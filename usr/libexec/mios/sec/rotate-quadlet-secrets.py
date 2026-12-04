@@ -18,7 +18,7 @@ import tempfile
 from typing import Dict, List, Optional, Tuple
 
 # The secret each service reads, in a file of its own: a container must not see the keys of the others.
-SERVICE_FILES = {"open-webui.env": "WEBUI_SECRET_KEY", "searxng.env": "SEARXNG_SECRET"}
+SERVICE_FILES = {"k3s.env": "K3S_TOKEN", "open-webui.env": "WEBUI_SECRET_KEY", "searxng.env": "SEARXNG_SECRET"}
 
 
 def _publish(path: str, lines: List[str]) -> None:

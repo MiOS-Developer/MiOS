@@ -1,5 +1,5 @@
-<!-- AI-hint: Documentation for the K3s + Cockpit (+ Ceph, libvirt/QEMU) cluster/admin surface of MiOS; explains how the same immutable bootc image that ships the desktop and the local agent stack can also grow in-place into a one-node Kubernetes+Ceph cluster, the K3s native-service vs Podman-Quadlet paths, the Cockpit web console on :9090 (and the mios-cockpit-link discovery shim on :19090), and the LAW 6 (UNPRIVILEGED-QUADLETS) exceptions for the root-privileged mios-k3s/mios-ceph containers.
-     AI-related: mios-k3s, mios-k3s.container, ceph-bootstrap.sh, mios-cockpit-link, mios-cockpit-link.container, k3s.service, mios-k3s-init.service, cockpit.socket, 36-ceph-k3s.sh, 37-k3s-selinux.sh -->
+<!-- AI-hint: Documentation for the K3s + Cockpit (+ Ceph, libvirt/QEMU) cluster/admin surface of MiOS; explains how the same immutable bootc image that ships the desktop and the local agent stack can also grow in-place into a one-node Kubernetes+Ceph cluster, the K3s container, the Cockpit web console on :9090 (and the mios-cockpit-link discovery shim on :19090), and the LAW 6 (UNPRIVILEGED-QUADLETS) exceptions for the root-privileged mios-k3s/mios-ceph containers.
+     AI-related: mios-k3s, mios-k3s.container, ceph-bootstrap.sh, mios-cockpit-link, mios-cockpit-link.container, k3s.service, cockpit.socket, 36-ceph-k3s.sh, 37-k3s-selinux.sh -->
 # K3s + Cockpit on MiOS
 
 > **What this is.** The cluster-and-administration face of MiOS. MiOS is one
@@ -33,51 +33,20 @@
 - Version pin: `docker.io/rancher/k3s:v1.32.1-k3s1` (`k3s_version` /
   `k3s` in `mios.toml [versions]`); the native-service path bakes the matching
   binary into `/usr/bin/k3s`.
-- API server: `https://<host>:6443` after boot (`k3s_api = 6443`)
+- API server: `https://<host>:8450` after boot (`[ports].k3s_api`)
 - Install step: `automation/36-ceph-k3s.sh` (installs Ceph client tools, the
   K3s prerequisites, and the K3s binary + install script — vendored-offline if
   `/usr/share/mios/vendored/k3s` exists, else fetched + SHA256-verified).
 - SELinux integration: `automation/37-k3s-selinux.sh` compiles the custom
   `k3s-selinux` policy from source.
 
-### Two K3s shapes ship; both gate off cleanly
+### One K3s runs, beside the Podman services
 
-The image carries **two** ways to run K3s, so an admin can pick the one that
-fits the host:
+K3s is the Podman container `mios-k3s` (`[containers.mios-k3s]` in `mios.toml`). It keeps its data in
+`/var/lib/rancher/k3s` and its join token in `/etc/mios/secrets/k3s.env`. The image also has the native
+`k3s.service`, which is off. It uses the same data, so it stops the container when it starts.
 
-1. **Native systemd service — `k3s.service`.** Runs the baked
-   `/usr/bin/k3s server --disable traefik` directly on the host (no container
-   layer). The binary lives at `/usr/bin/k3s` (the immutable image surface;
-   `/usr/local/bin` is `→/var/usrlocal/bin` on bootc/FCOS and mutable per-host,
-   so the unit pins to `/usr/bin`). Ordered after `mios-k3s-init.service`, which
-   stages the manifests. `kubectl`/`crictl`/`ctr` are symlinks to the same
-   binary when no RPM claims those names. K3s manifests are shipped read-only at
-   `/usr/share/mios/k3s-manifests/` (never in `/var` — that would violate Law 2,
-   NO-MKDIR-IN-VAR) and copied to
-   `/var/lib/rancher/k3s/server/manifests/` at first boot.
-
-2. **Podman Quadlet — `mios-k3s.container`.** Runs the
-   `docker.io/rancher/k3s:v1.32.1-k3s1` image under Podman with
-   `PodmanArgs=--privileged` (the portable form; the `Privileged=` key needs
-   podman 5.7+ and is silently dropped by older quadlet-generators). It binds the
-   same `/usr/share/mios/k3s-manifests` read-only and the `/var/lib/rancher/k3s`
-   state volume, runs `server --disable=traefik`, and carries the default
-   cluster token `K3S_TOKEN=mios-cluster-secret` (the bootstrap repo overrides
-   it via a `token.conf` drop-in at ignition — the in-image default is visible
-   and must never be set to a real secret).
-
-Both K3s shapes need cgroup v2, eBPF, and full kernel namespaces, none of which
-work reliably under WSL2 or inside a nested container — so the Quadlet gates on:
-
-```
-ConditionVirtualization=!wsl
-ConditionVirtualization=!container
-```
-
-The Quadlet is enabled by default (the "defaults policy: enabled, auto-skips on
-incompatible hosts") and simply no-ops on WSL2/container shapes rather than
-failing. Profile control over which cluster Quadlets ship is in
-`mios.toml [quadlets.enable]` (`mios-k3s = true`).
+MiOS hands K3s no services to run: Podman runs them. See `/usr/share/mios/k3s/README.md`.
 
 ### Why K3s, not a full kubeadm cluster
 

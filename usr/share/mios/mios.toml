@@ -12731,7 +12731,6 @@ share_branding_dir       = "${MIOS_SHARE_DIR}/branding"
 share_fastfetch_dir      = "${MIOS_SHARE_DIR}/fastfetch"
 share_kb_dir             = "${MIOS_SHARE_DIR}/kb"
 share_configurator_dir   = "${MIOS_SHARE_DIR}/configurator"
-share_k3s_manifests_dir  = "${MIOS_SHARE_DIR}/k3s-manifests"
 etc_dir                  = "/etc/mios"
 etc_ai_dir               = "${MIOS_ETC_DIR}/ai"
 etc_forge_dir            = "${MIOS_ETC_DIR}/forge"
@@ -17714,15 +17713,14 @@ Wants = "network-online.target"
 
 [containers.mios-k3s.Container]
 ContainerName = "mios-k3s"
-EnvironmentFile = "-/etc/mios/secrets.env"
-Exec = "k3s server --disable=traefik --kubelet-arg=cgroup-driver=cgroupfs --https-listen-port=${MIOS_PORTS_K3S_API:-8450}"
+EnvironmentFile = "/etc/mios/secrets/k3s.env"     # only the K3s token, made by mios-secret-init
+Exec = "server --disable=traefik --kubelet-arg=cgroup-driver=cgroupfs --https-listen-port=${MIOS_PORTS_K3S_API:-8450}"
 Group = "root"
 Image = "${MIOS_K3S_IMAGE:-docker.io/rancher/k3s:latest}"
 Pod = "mios-system.pod"
 PodmanArgs = "--privileged"
 User = "root"
-# K3s starts whatever is in server/manifests, so usr/share/mios/k3s/generated is not
-# mounted there: its pods are second copies of services this machine already runs.
+# K3s starts whatever is in server/manifests. MiOS puts nothing there: Podman runs its services.
 Volume = "/var/lib/rancher/k3s:/var/lib/rancher/k3s:Z"
 
 [containers.mios-k3s.Install]
@@ -19003,7 +19001,7 @@ mios-embed-backfill            = ["service-plane"]
 mios-forge-firstboot           = ["service-plane"]
 mios-forgejo-runner-firstboot  = ["service-plane"]
 mios-git-root-init             = ["service-plane"]
-mios-k3s-master                = ["service-plane"]
+mios-k3s-master    = ["controller", "service-plane"]
 mios-passport-provision        = ["service-plane"]
 mios-pgvector-backup           = ["service-plane"]
 mios-skills-miner              = ["service-plane"]
@@ -22883,7 +22881,6 @@ replaces = [
   "usr/libexec/mios/ux/fastfetch_gen.py",
 ]
 scope = [
-  "tools/generate-*.sh", "tools/generate-*.ps1",
   "usr/libexec/mios/win/*.py",
   "usr/libexec/mios/ux/theme_sync.py",
   "usr/libexec/mios/ux/editor_config_gen.py", "usr/libexec/mios/ux/wm_config_gen.py",
@@ -25065,8 +25062,10 @@ WantedBy = 'multi-user.target'
 comment = "# AI-hint: Systemd unit file defining the K3s Kubernetes server service, managing the lifecycle, resource limits, and startup sequence for the MiOS cluster orchestration layer.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = 'Lightweight Kubernetes (K3s)'
 Documentation = 'https://k3s.io'
-Wants = 'network-online.target mios-k3s-init.service'
-After = 'network-online.target mios-k3s-init.service'
+Wants = 'network-online.target'
+comment_1 = "# The container uses the same data folder and port. Without After=, systemd starts this\n# while the container is still stopping."
+After = 'network-online.target mios-k3s.service'
+Conflicts = 'mios-k3s.service'
 
 [units."k3s.service".Service]
 Type = 'notify'
@@ -26522,28 +26521,11 @@ RemainAfterExit = 'yes'
 [units."mios-hyperv-enhanced.service".Install]
 WantedBy = 'graphical.target'
 
-[units."mios-k3s-init.service".Unit]
-comment = "# AI-hint: Systemd unit that seeds K3s with MiOS-specific manifests by copying files from /usr/share/mios/k3s-manifests to the K3s server datastore during boot.\n# AI-doc: usr/share/doc/mios/manual/system.md"
-Description = "'MiOS' K3s Manifest Seeder"
-Before = 'k3s.service'
-ConditionPathExists = '/usr/share/mios/k3s-manifests'
-comment_1 = "# Pure file-copy oneshot -- no kernel/hardware coupling. Run on every\n# shape including WSL."
-ConditionVirtualization = ['|!container', '|wsl']
-
-[units."mios-k3s-init.service".Service]
-Type = 'oneshot'
-RemainAfterExit = 'yes'
-comment_1 = "\n# Copy the immutable manifests into the persistent datastore"
-ExecStart = '/bin/bash -c "cp -a /usr/share/mios/k3s-manifests/*.yaml /var/lib/rancher/k3s/server/manifests/ 2>/dev/null || true"'
-ExecStartPost = '/bin/chmod 0600 /var/lib/rancher/k3s/server/manifests/*.yaml'
-
-[units."mios-k3s-init.service".Install]
-WantedBy = 'multi-user.target'
-
 [units."mios-k3s-master.target".Unit]
 comment = "# AI-hint: Defines the systemd target for a K3s master node role, ensuring the K3s service is active and mutually exclusive with other MiOS node profiles like desktop or headless.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' K3s Master Role"
-Requires = 'multi-user.target k3s.service'
+Requires = 'multi-user.target'
+Wants = 'mios-k3s.service'
 After = 'multi-user.target'
 Conflicts = 'mios-compute.target mios-controller.target mios-desktop.target mios-endpoint.target mios-ha-node.target mios-headless.target mios-hybrid.target'
 AllowIsolate = 'yes'

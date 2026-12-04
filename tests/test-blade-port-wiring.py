@@ -34,8 +34,9 @@ class BladePortWiring(unittest.TestCase):
         return execs[0]
 
     def test_k3s_quadlet_listens_on_ssot_port(self):
-        e = self.quadlet_exec("mios-k3s.container")
-        self.assertIn(f"--https-listen-port={self.ports['k3s_api']}", e.split())
+        argv = self.quadlet_exec("mios-k3s.container").split()
+        self.assertEqual(argv[0], "server")     # the image starts k3s itself
+        self.assertIn(f"--https-listen-port={self.ports['k3s_api']}", argv)
 
     def test_the_trace_viewer_sends_its_own_traces_to_its_own_receiver(self):
         # Its default, 4317, has no listener here: it then logged a failed connection every few seconds.
@@ -44,11 +45,19 @@ class BladePortWiring(unittest.TestCase):
         self.assertEqual(environment.get("OTEL_EXPORTER_OTLP_ENDPOINT"), f"http://localhost{port}")
 
     def test_k3s_does_not_start_second_copies_of_the_services(self):
-        # K3s deploys every file in server/manifests at start.
+        # K3s deploys every .yaml, .yml and .json file in server/manifests at start.
         volumes = self.containers["mios-k3s"]["Container"]["Volume"]
         volumes = [volumes] if isinstance(volumes, str) else volumes
         self.assertIn("/var/lib/rancher/k3s:/var/lib/rancher/k3s:Z", volumes)
         self.assertEqual([v for v in volumes if "server/manifests" in v], [])
+        # An older K3s file in /etc still mounts this folder there.
+        shipped = {p.name for p in (ROOT / "usr/share/mios/k3s-manifests").iterdir()}
+        self.assertEqual(shipped, {"README.md"})
+        native = self.units["k3s.service"]["Unit"]
+        self.assertEqual(native["Conflicts"], "mios-k3s.service")
+        self.assertIn("mios-k3s.service", native["After"].split())  # one stops before the other starts
+        role = self.units["mios-k3s-master.target"]["Unit"]
+        self.assertEqual((role["Requires"], role["Wants"]), ("multi-user.target", "mios-k3s.service"))
 
     # Quadlet refuses the whole unit for one key it does not know, so a typo here
     # is a service that does not exist. podman-container.unit(5), as the SSOT uses it.
@@ -67,6 +76,15 @@ class BladePortWiring(unittest.TestCase):
             for key in part.get("Container", {}) if key not in self.QUADLET_KEYS
         }
         self.assertEqual(unknown, set())
+
+    def test_every_container_environment_file_has_a_full_path(self):
+        # Podman has no "-" for an optional file. It looks for a folder named "-" beside the unit.
+        files = {}
+        for name, spec in self.containers.items():
+            for part in (spec, *spec.get("engine", {}).values()):
+                value = part.get("Container", {}).get("EnvironmentFile", []) if isinstance(part, dict) else []
+                files.setdefault(name, []).extend([value] if isinstance(value, str) else value)
+        self.assertEqual({n: f for n, v in files.items() for f in v if not f.startswith("/")}, {})
 
     def test_the_network_killing_policy_is_the_owners_to_install(self):
         unit = self.containers["mios-enforcer"]["Unit"]

@@ -2856,7 +2856,7 @@ class qsr_TestQuadletSecretsRotation(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="mios-sec-svc-") as tmpdir:
             folder = os.path.join(tmpdir, "secrets")
             keys = rotate_quadlet_secrets.init_secrets_env(os.path.join(tmpdir, "secrets.env"))
-            self.assertEqual(sorted(rotate_quadlet_secrets.write_service_files(keys, folder)), ["open-webui.env", "searxng.env"])
+            self.assertEqual(sorted(rotate_quadlet_secrets.write_service_files(keys, folder)), ["k3s.env", "open-webui.env", "searxng.env"])
             for name, key in rotate_quadlet_secrets.SERVICE_FILES.items():
                 with open(os.path.join(folder, name), encoding="utf-8") as f:
                     self.assertEqual(f.read(), f"{key}={keys[key]}\n")
@@ -2872,7 +2872,7 @@ class qsr_TestQuadletSecretsRotation(unittest.TestCase):
         for name, key in rotate_quadlet_secrets.SERVICE_FILES.items():
             body = containers["mios-" + name.removesuffix(".env")]["Container"]
             self.assertIn(f"/etc/mios/secrets/{name}", body["EnvironmentFile"])
-            self.assertEqual([e for e in body["Environment"] if e.strip('"').startswith(key)], [])
+            self.assertEqual([e for e in body.get("Environment", []) if e.strip('"').startswith(key)], [])
         for path, pattern in (("usr/share/containers/systemd/mios-open-webui.container", "WEBUI_SECRET_KEY="),
                               ("usr/share/mios/searxng/settings.yml", "\n  secret_key:")):
             with open(os.path.join(qsr__ROOT, path), encoding="utf-8") as f:

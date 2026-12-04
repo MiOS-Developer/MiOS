@@ -1603,8 +1603,8 @@ try:
 except ModuleNotFoundError:  # pragma: no cover
     import tomli as tomllib  # type: ignore
 
-tfs_K3S_SERVER = "[Container]\nExec=k3s server --disable=traefik\n"
-tfs_K3S_JOIN = "[Container]\nEnvironment=K3S_URL=https://blade-01:6443\nExec=k3s agent\n"
+tfs_K3S_SERVER = "[Container]\nExec=server --disable=traefik\n"
+tfs_K3S_JOIN = "[Container]\nEnvironment=K3S_URL=https://blade-01:6443\nExec=agent\n"
 
 def tfs_data(accepted=(), max_accepted=None, max_nodes=6, grantors=2,
          hazards_table=True, requires=("controller",)):
@@ -1668,7 +1668,7 @@ class tfs_TestK3sDetector(unittest.TestCase):
                          tfs_mod.fs_detect(tfs_data(), self.make(k3s_body=tfs_K3S_JOIN)))
 
     def test_a_commented_out_server_is_not_a_hazard(self):
-        r = self.make(k3s_body="[Container]\n# Exec=k3s server\nExec=/bin/true\n")
+        r = self.make(k3s_body="[Container]\n# Exec=server\nExec=/bin/true\n")
         self.assertNotIn("k3s-multi-server", tfs_mod.fs_detect(tfs_data(), r))
 
     def test_the_detail_names_the_grantors(self):

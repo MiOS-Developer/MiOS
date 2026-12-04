@@ -11,7 +11,7 @@ node_ip = ""
 [security.privileged_quadlets]
 root = ["mios-k3s"]
 [containers.mios-k3s.Container]
-Exec = "k3s server --disable=traefik"
+Exec = "server --disable=traefik"
 Image = "example.invalid/k3s:fixture"
 User = "root"
 Group = "root"
@@ -46,7 +46,7 @@ def generate(binary, override, vendor=VENDOR):
 def positive(binary):
     result, unit = generate(binary, '[k3s]\nnode_ip = "198.51.100.8"\n')
     assert result.returncode == 0, result.stderr
-    assert "Exec=k3s server --disable=traefik --node-ip=198.51.100.8\n" in unit, unit
+    assert "Exec=server --disable=traefik --node-ip=198.51.100.8\n" in unit, unit
 
 
 def main():
@@ -57,19 +57,19 @@ def main():
     positive(args.generator)
     result, unit = generate(args.generator, "")
     assert result.returncode == 0, result.stderr
-    assert "Exec=k3s server --disable=traefik\n" in unit and "--node-ip" not in unit
+    assert "Exec=server --disable=traefik\n" in unit and "--node-ip" not in unit
     for override, vendor in [
         ('[k3s]\nnode_ip = "not-an-ip"\n', VENDOR),
         ('[k3s]\nnode_ip = "198.51.100.8"\n', VENDOR.replace(
-            'Exec = "k3s server --disable=traefik"',
-            'Exec = "k3s server --disable=traefik --node-ip=198.51.100.7"')),
+            'Exec = "server --disable=traefik"',
+            'Exec = "server --disable=traefik --node-ip=198.51.100.7"')),
     ]:
         result, _ = generate(args.generator, override, vendor)
         assert result.returncode != 0 and "[k3s].node_ip" in result.stderr, result.stderr
     if args.negative_generator:
         result, unit = generate(args.negative_generator, '[k3s]\nnode_ip = "198.51.100.8"\n')
         assert result.returncode == 0, result.stderr
-        assert "Exec=k3s server --disable=traefik\n" in unit and "--node-ip" not in unit, unit
+        assert "Exec=server --disable=traefik\n" in unit and "--node-ip" not in unit, unit
         print("PASS: functioning unpatched generator omits the required CLI flag")
     print("PASS: actual generated argv; host, empty, invalid, conflict and poisoned-env controls")
 

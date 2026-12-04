@@ -193,18 +193,6 @@ if [[ -d /usr/libexec/mios ]]; then
     find /usr/libexec/mios -type f -exec chmod +x {} + || true
 fi
 
-if [[ "${MIOS_INSTALL_MODE:-}" != "fhs" ]]; then
-    if [[ ! -e "/usr/share/mios/k3s-manifests" ]]; then
-        ln -sf "k3s/generated" "/usr/share/mios/k3s-manifests"
-        mios_ok "Path: symlinked /usr/share/mios/k3s-manifests -> k3s/generated"
-    fi
-else
-    if [[ -L "/usr/share/mios/k3s-manifests" ]]; then
-        rm -f "/usr/share/mios/k3s-manifests"
-    fi
-    mkdir -p "/usr/share/mios/k3s-manifests"
-fi
-
 mios_step "Relabel overlaid files"
 restorecon -RFv /usr/ 2>/dev/null || true
 restorecon -RFv /etc/ 2>/dev/null || true

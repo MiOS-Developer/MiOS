@@ -436,7 +436,6 @@ disable mios-ha-node.target
 disable mios-headless.target
 disable mios-headscale-firstboot.service
 disable mios-hybrid.target
-disable mios-k3s-init.service
 disable mios-k3s-master.target
 disable mios-k3s-worker.target
 disable mios-kvmfr-load.service
