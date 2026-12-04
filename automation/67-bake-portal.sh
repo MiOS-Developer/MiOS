@@ -116,6 +116,15 @@ TARBALL="${RUN}/${PKG}"
 python3 -I "$TREE_TOOL" verify-stage --stage "${RUN}/stage.json" --overlay "${RUN}/install-overlay" \
     || { mios_err "Stage hash check failed: ${RUN} was not built from the current src/mios-portal"; exit 1; }
 
+ROOT_OWNED=()
+[ "$(id -u)" -ne 0 ] || ROOT_OWNED=(--root-owned)
+_verify_install() { python3 -I "$TREE_TOOL" verify-install --run "$RUN" --dest "$DEST" --binary "$BIN" "${ROOT_OWNED[@]}"; }
+# Replacing an identical tree would only make an open browser ask for a restart.
+if [ "${MIOS_LIVE_APPLY:-0}" = 1 ] && [ -d "$DEST" ] && _verify_install >/dev/null 2>&1; then
+    mios_ok "${NAME} ${VERSION} is already installed in ${DEST}"
+    exit 0
+fi
+
 mios_log "Installing ${NAME} ${VERSION} from ${TARBALL} into ${DEST}"
 PARENT="$(dirname "$DEST")"
 mkdir -p "$PARENT"
@@ -146,9 +155,7 @@ if [ "$(id -u)" -eq 0 ] && command -v selinuxenabled >/dev/null 2>&1 && selinuxe
     restorecon -R "$DEST" || { mios_err "restorecon -R ${DEST} failed"; exit 1; }
 fi
 
-ROOT_OWNED=()
-[ "$(id -u)" -ne 0 ] || ROOT_OWNED=(--root-owned)
-if ! python3 -I "$TREE_TOOL" verify-install --run "$RUN" --dest "$DEST" --binary "$BIN" "${ROOT_OWNED[@]}"; then
+if ! _verify_install; then
     mios_err "${DEST} is not the artifact ${RUN} after install"
     if [ -n "$OLD" ]; then
         rm -rf "$DEST" && mv "$OLD" "$DEST" && OLD="" && mios_err "rolled back to the previous ${DEST}"

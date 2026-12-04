@@ -330,6 +330,17 @@ class TestBakePortal(unittest.TestCase):
         self.ok(self.f.phase())
         self.assertFalse(os.path.exists(os.path.join(self.f.dest, "stray-hand-copied-file")))
 
+    def test_live_rerun_keeps_an_identical_browser_in_place(self):
+        """Replacing the tree under an open browser makes it ask for a restart."""
+        self.ok(self.f.phase())
+        before = os.stat(self.f.dest).st_ino
+        self.ok(self.f.phase(MIOS_LIVE_APPLY="1"))
+        self.assertEqual(os.stat(self.f.dest).st_ino, before)
+        with open(os.path.join(self.f.dest, "mios-autoconfig.cfg"), "a") as fh:
+            fh.write("x")
+        self.ok(self.f.phase(MIOS_LIVE_APPLY="1"))
+        self.assertNotEqual(os.stat(self.f.dest).st_ino, before)
+
     def test_positive_icon_derivation_is_deterministic(self):
         again = self.f.stage_into(os.path.join(self.f.path, "stage2"))
         bdir = "configs/branding/mios"
