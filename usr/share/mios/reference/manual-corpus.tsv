@@ -31953,6 +31953,8 @@ usr/lib/systemd/system/mios-mcp.service	25	25	1	12	5dc094eaec4a	STAY	local-scope
 usr/lib/systemd/system/mios-mcp.service	33	34	2	13	0df50e7646f2	STAY	local-scoped		0				0
 usr/lib/systemd/system/mios-mcp.service	38	39	2	18	d55331476a6e	STAY	local-scoped		0				0
 usr/lib/systemd/system/mios-mdns-mesh.service	1	2	2	16	1dda19d0ecb8	STAY	ai-header		0				0
+usr/lib/systemd/system/mios-mesh-lanes.service	1	2	2	22	a8add40a7bc4	STAY	ai-header		0				0
+usr/lib/systemd/system/mios-mesh-lanes.timer	1	2	2	19	92bad3767fa2	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-model-router.service	1	2	2	29	b3c5fb096513	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-model-router.service	13	13	1	8	60b58f80458a	STAY	local-scoped		0				0
 usr/lib/systemd/system/mios-models-firstboot.service	1	2	2	21	41204c7595af	STAY	ai-header		0				0
@@ -32122,10 +32124,10 @@ usr/lib/systemd/system/mios-wsl-interop-priority.service	6	19	14	130	735884b1b34
 usr/lib/systemd/system/mios-wsl-keepalive.service	1	2	2	27	ddf1fb2bc954	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-wsl-keepalive.service	11	11	1	10	81ad5aef3e02	STAY	local-scoped		0				0
 usr/lib/systemd/system/mios-wsl-kms.service	1	2	2	47	4a768efa19a2	MIGRATE_HEADER	overlong-hint		0				0
-usr/lib/systemd/system/mios-wsl-runtime-dir.service	1	2	2	29	95de38edce7a	STAY	ai-header		0				0
-usr/lib/systemd/system/mios-wsl-runtime-dir.service	4	13	10	92	16e0a3f4b96c	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/system.md	mios-src:16e0a3f4b96c	92	0
-usr/lib/systemd/system/mios-wsl-runtime-dir.service	23	25	3	31	8d03a2455bfd	STAY	midsize-why		0				0
-usr/lib/systemd/system/mios-wsl-runtime-dir.service	30	32	3	26	9be58b7e4ba3	STAY	midsize-why		0				0
+usr/lib/systemd/system/mios-wsl-runtime-dir.service	1	2	2	28	d105bc3bbde7	STAY	ai-header		0				0
+usr/lib/systemd/system/mios-wsl-runtime-dir.service	4	13	10	92	dd4f22b1641a	MIGRATE	narrative-rationale		0				0
+usr/lib/systemd/system/mios-wsl-runtime-dir.service	23	24	2	19	b4e032c5f0e0	STAY	local-scoped		0				0
+usr/lib/systemd/system/mios-wsl-runtime-dir.service	28	30	3	26	9be58b7e4ba3	STAY	midsize-why		0				0
 usr/lib/systemd/system/mios-wslg-permissions-fix.service	1	2	2	31	902f8ea90c13	STAY	ai-header		0	usr/share/doc/mios/manual/_harvest/system.md	mios-src:902f8ea90c13	31	0
 usr/lib/systemd/system/mios-wslg-permissions-fix.service	8	26	19	155	2f640cad5b85	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/system.md	mios-src:2f640cad5b85	155	0
 usr/lib/systemd/system/mios-wslg-permissions-fix.service	38	47	10	83	cdfae792d28a	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/system.md	mios-src:cdfae792d28a	83	0
@@ -32175,6 +32177,7 @@ usr/lib/systemd/system/systemd-suspend-then-hibernate.service.d/nvidia-suspend-n
 usr/lib/systemd/system/systemd-suspend.service.d/nvidia-suspend-nofreeze.conf	1	7	7	58	82b8ec366137	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/systemd-suspend.service.d.md	mios-src:82b8ec366137	58	0
 usr/lib/systemd/system/systemd-timedated.service.d/10-remain-after-exit.conf	1	1	1	10	d986a79d11b0	STAY	ai-header		0				0
 usr/lib/systemd/system/systemd-udevd.service.d/syscall-architecture.conf	1	1	1	24	60c0bd143d14	STAY	ai-header		0				0
+usr/lib/systemd/system/tailscaled.service.d/10-mios.conf	1	2	2	20	42d9a408114b	STAY	ai-header		0				0
 usr/lib/systemd/system/ublue-nvctk-cdi.service.d/10-mios.conf	1	1	1	31	88bc31b441ad	STAY	ai-header		0				0
 usr/lib/systemd/system/upower.service.d/10-mios-wsl2.conf	1	1	1	23	cfdacc65c271	STAY	ai-header		0				0
 usr/lib/systemd/system/upower.service.d/10-mios-wsl2.conf	3	4	2	20	4083ac15f74b	STAY	local-scoped		0				0

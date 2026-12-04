@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4594,
-  "total_metadata_entries": 3728,
-  "total_hints": 3721,
+  "total_files_scanned": 4597,
+  "total_metadata_entries": 3731,
+  "total_hints": 3724,
   "total_functions_indexed": 2780,
-  "total_related_links": 7910,
+  "total_related_links": 7915,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -26129,6 +26129,30 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-mesh-lanes.service",
+      "hint": "Adds the AI lanes of the owner's other MiOS machines on the tailnet ([tailscale.ai_lanes]) to this machine.",
+      "related": [
+        "/usr/libexec/mios/mios-mesh-lanes",
+        "mios-mesh-lanes.timer"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-mesh-lanes.timer",
+      "hint": "Re-runs mios-mesh-lanes so the AI lanes follow the machines that join and leave the tailnet.",
+      "related": [
+        "mios-mesh-lanes.service",
+        "timers.target"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-model-router.service",
       "hint": "Loopback model router on [ports].model_router: one OpenAI-compatible /v1 front door that fails over and fans out across the local inference lanes (light, cpu, igpu, heavy).",
       "related": [],
@@ -27034,7 +27058,7 @@
     },
     {
       "path": "usr/lib/systemd/system/mios-wsl-runtime-dir.service",
-      "hint": "Ensures the /run/user/1000 directory and Wayland symlinks exist for the mios user on WSL2 to prevent GTK/dbus failures when pam_systemd is bypassed.",
+      "hint": "Ensures the /run/user/1000 directory and Wayland symlinks exist for the login on WSL2 to prevent GTK/dbus failures when pam_systemd is bypassed.",
       "related": [
         "systemd-sysusers.service",
         "user@.service",
@@ -27381,6 +27405,17 @@
       "path": "usr/lib/systemd/system/systemd-udevd.service.d/syscall-architecture.conf",
       "hint": "Configures the allowed syscall architectures for the systemd-udevd service to ensure compatibility with multi-arch binaries and prevent SIGSYS failures during hardware device discovery.",
       "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/tailscaled.service.d/10-mios.conf",
+      "hint": "A WSL guest is on the tailnet through its Windows host, so tailscaled does not start there.",
+      "related": [
+        "mios-tailscale-sync.service"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
