@@ -1,0 +1,110 @@
+# AI-hint: Asks the login database that all MiOS machines share. An answer counts only when the server could still save after reading it.
+# AI-related: usr/lib/mios/agent-pipe/mios_pipe/auth.py, usr/share/mios/mios.toml [shared_login], usr/lib/mios/agent-pipe/test_mios_shared_login.py, tests/test-shared-login.py
+# AI-functions: ask, enabled
+"""The login database all MiOS machines share: the people, their logins, the programs and their codes.
+
+A server that was cut off or replaced still has its old copy, and there a login that ended meanwhile looks fine. So every
+answer ends with a save, and counts only when PostgreSQL finished it. It does that when another machine has the save too
+(synchronous_standby_names), and the machines stop confirming the old server's saves before another one takes over."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import socket
+
+from mios_pipe.kernel.config import _toml_section
+from mios_pipe.memory import pg
+
+TIMEOUT_S = 2       # for one question, over all servers
+_SAVE = "SELECT pg_logical_emit_message(true, 'mios', 'shared login')"      # a save that changes no table
+
+SERVERS = list((_toml_section("shared_login") or {}).get("servers") or [])
+_free: dict[str, list] = {}         # server -> connections nobody is using
+_asked = set()                      # questions that are not finished
+
+
+def enabled():
+    """Whether the machines share a login database. Without one, this machine's own PostgreSQL answers."""
+    return bool(SERVERS)
+
+
+async def _connect(server):
+    import psycopg
+    from psycopg.rows import dict_row
+    conn = await psycopg.AsyncConnection.connect(server, autocommit=True, connect_timeout=TIMEOUT_S, row_factory=dict_row)
+    conn.warnings = []
+    conn.add_notice_handler(lambda notice: conn.warnings.append(notice) if notice.severity_nonlocalized == "WARNING" else None)
+    return conn
+
+
+def _hang_up(conn):
+    with socket.socket(fileno=os.dup(conn.fileno())) as s:
+        s.shutdown(socket.SHUT_RDWR)
+
+
+def _question(sql):
+    """Whether this only asks, so it may run twice. PostgreSQL refuses it when it changes data after all, for example
+    through a function."""
+    return sql.lstrip().upper().startswith("SELECT ")
+
+
+class _NothingSaved(Exception):
+    """The server failed before it was told to save, so another one may do the same."""
+
+
+async def _answer(conn, sql, params):
+    try:
+        conn.warnings.clear()
+        try:
+            await conn.execute("BEGIN READ ONLY" if _question(sql) else "BEGIN")
+            cur = await conn.execute(sql, params or {})
+            rows = await cur.fetchall() if cur.description else []
+            await conn.execute(_SAVE)
+        except Exception as exc:
+            raise _NothingSaved from exc
+        await conn.execute("COMMIT")
+        # A save whose wait for the other machine was interrupted ends with a warning only, and can still be lost.
+        if conn.warnings:
+            raise RuntimeError("the save was not confirmed")
+        return rows
+    except BaseException:
+        conn.pgconn.finish()
+        raise
+
+
+async def ask(sql, params=None):
+    """The rows of one statement ([] when it has none), or None when no machine can say yes. After None nobody knows
+    whether a change was saved. Only a question (a SELECT) is ever asked twice, and it cannot change anything."""
+    question = asyncio.ensure_future(_ask(sql, params))
+    _asked.add(question)
+    question.add_done_callback(_asked.discard)
+    return await asyncio.shield(question)       # a caller that stops waiting would interrupt the save
+
+
+async def _ask(sql, params):
+    loop = asyncio.get_running_loop()
+    end = loop.time() + TIMEOUT_S
+    for server in list(SERVERS) or [pg.dsn()]:
+        for reuse in (True, False):         # a free connection may have ended meanwhile
+            if reuse and not _free.get(server):
+                continue
+            conn, late = _free[server].pop() if reuse else None, None
+            try:
+                if not conn:
+                    async with asyncio.timeout_at(end):
+                        conn = await _connect(server)
+                late = loop.call_at(end, _hang_up, conn)
+                rows = await _answer(conn, sql, params)
+                _free.setdefault(server, []).append(conn)
+                SERVERS.sort(key=lambda s: s != server)     # the one that can save comes first
+                return rows
+            except Exception as exc:  # noqa: BLE001 -- whatever went wrong, this server did not say yes
+                pg.log.warning("shared login: a server gave no answer (%s)", type(exc.__cause__ or exc).__name__)
+                if loop.time() >= end or not (_question(sql) or conn is None or isinstance(exc, _NothingSaved)):
+                    SERVERS.sort(key=lambda s: s == server)     # the next question starts with another one
+                    return None
+            finally:
+                if late:
+                    late.cancel()
+    return None
