@@ -102,6 +102,14 @@ class SessionEnvironment(unittest.TestCase):
     def test_the_compositor_does_not_replace_the_cursor_setting(self):
         self.assertIs(SSOT["desktop"]["hyprland"]["config"]["cursor"].get("sync_gsettings_theme"), False)
 
+    def test_nothing_replaces_the_look_of_modern_gnome_apps(self):
+        """With GTK_THEME set, libadwaita leaves out its own style: no MiOS colours, small headings, old buttons."""
+        files = [*(ROOT / "usr/lib/environment.d").glob("*.conf"), ROOT / "var/lib/flatpak/overrides/global",
+                 ROOT / "automation/10-locale-theme.sh",
+                 *(ROOT / "usr/libexec/mios" / name for name in ("mios-flatpak-init", "mios-gui-launch"))]
+        setters = [str(p) for p in files if re.search(r"^(?!\s*#).*\bGTK_THEME=[\w\"$]", p.read_text(encoding="utf-8"), re.M)]
+        self.assertEqual(setters, [])
+
     @unittest.skipUnless(shutil.which("qt6ct"), "qt6ct is not installed")
     def test_qt_apps_know_the_style_they_are_told_to_use(self):
         env = {}

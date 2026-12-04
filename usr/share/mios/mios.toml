@@ -9107,12 +9107,12 @@ noninteractive   = true       # all install/update operations are headless
 # need com.canonical.AppMenu.Registrar: it is owned by `miosd appmenu serve`, and talking to it is what makes the
 # exporter's connection visible through the app's xdg-dbus-proxy, so the exporter can read and activate the app's
 # org.gtk.Menus / com.canonical.dbusmenu menus (Qt and Electron also only export a menubar when they can see it).
-# environment_from: override environment variable -> the SSOT key holding its value.
+# environment_from: override environment variable -> the SSOT key holding its value. Never GTK_THEME: it
+# replaces the look of modern GNOME apps, and GTK 3 apps take gtk_theme from settings.ini.
 [flatpak.overrides.global]
 filesystems = ["xdg-config/gtk-4.0:ro", "/etc/gtk-3.0:ro", "xdg-data/themes:ro", "xdg-data/icons:ro", "xdg-config/gtk-3.0:ro", "/etc/gtk-4.0:ro", "!/usr/share/icons", "!/usr/share/themes", "!/usr/share/fonts"]
 session_bus_talk = ["com.canonical.AppMenu.Registrar"]
 [flatpak.overrides.global.environment_from]
-GTK_THEME = "appearance.gtk_theme"
 ADW_DEBUG_COLOR_SCHEME = "appearance.adw_color_scheme"
 XCURSOR_SIZE = "appearance.cursor_size"
 XCURSOR_THEME = "appearance.cursor_theme"

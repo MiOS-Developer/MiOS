@@ -19,7 +19,8 @@ mios_log "Flatpak global dark theme + cursor overrides"
 flatpak override --system --env=ADW_DEBUG_COLOR_SCHEME=prefer-dark 2>/dev/null || true
 flatpak override --system --env=XCURSOR_THEME=Bibata-Modern-Classic 2>/dev/null || true
 flatpak override --system --env=XCURSOR_SIZE=24 2>/dev/null || true
-flatpak override --system --env=GTK_THEME=adw-gtk3-dark 2>/dev/null || true
+# GTK_THEME replaces the look of modern GNOME apps. GTK 3 apps take their theme from settings.ini.
+flatpak override --system --unset-env=GTK_THEME 2>/dev/null || true
 flatpak override --system --filesystem=xdg-config/gtk-3.0:ro 2>/dev/null || true
 flatpak override --system --filesystem=xdg-config/gtk-4.0:ro 2>/dev/null || true
 flatpak override --system --filesystem=xdg-data/icons:ro 2>/dev/null || true
