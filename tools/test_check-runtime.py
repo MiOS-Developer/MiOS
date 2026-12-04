@@ -168,8 +168,8 @@ def tpq_main():
             content = f.read()
 
         bad_content = content.replace(
-            '"mios-ceph.container",                    # Ceph OSD/MON -- uid 0 for block devices',
-            '"mios-ceph.container",',
+            '"mios-radosgw.container",                 # Ceph RADOS Gateway -- uid 0 for ceph admin/storage access',
+            '"mios-radosgw.container",',
         )
         with open(toml_path, "w", encoding="utf-8") as f:
             f.write(bad_content)

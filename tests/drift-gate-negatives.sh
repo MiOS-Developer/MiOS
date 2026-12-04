@@ -612,7 +612,7 @@ EOF
 
 test_render_quadlets() {
     log "Testing check_render_quadlets"
-    local unit="${ROOT}/usr/share/containers/systemd/mios-ceph.container"
+    local unit="${ROOT}/usr/share/containers/systemd/mios-radosgw.container"
     local toml="${ROOT}/usr/share/mios/mios.toml"
     local ubak tbak
     ubak="$(mktemp)"; cp "$unit" "$ubak"
@@ -1058,12 +1058,12 @@ EOF
 }
 test_bake_unresolved_image() {
     log "Testing check_bake_plan detects an Image= that resolves nowhere"
-    local q="${ROOT}/usr/share/containers/systemd/mios-ceph.container"
+    local q="${ROOT}/usr/share/containers/systemd/mios-radosgw.container"
     local bak="${q}.bak"
     cp "$q" "$bak"
     # Restore on EVERY exit path. Without this, the `die` on the message
     # assertion below returned before the `cp` at the end of the function and
-    # left mios-ceph.container mutated, which then failed two later bake tests
+    # left the container file mutated, which then failed two later bake tests
     # that read the same file -- one wording change cost three failures.
     _bui_restore() { [ -f "$bak" ] && cp "$bak" "$q" && rm -f "$bak"; }
     trap _bui_restore EXIT INT TERM
@@ -3554,7 +3554,7 @@ test_privileged_quadlets_minimal() {
     cp "$toml" "$backup"
 
     # Strip comment from a root entry
-    sed -i 's/"mios-ceph.container",.*#.*/"mios-ceph.container",/' "$toml"
+    sed -i 's/"mios-radosgw.container",.*#.*/"mios-radosgw.container",/' "$toml"
 
     MIOS_DRIFT_ROOT="$ROOT" MIOS_DRIFT_CHECK_ROOT="$ROOT" bash "${ROOT}/automation/98-drift-checks.sh" check_privileged_quadlets_minimal >/dev/null 2>&1 && die "check_privileged_quadlets_minimal passed despite un-commented root entry"
     mv "$backup" "$toml"

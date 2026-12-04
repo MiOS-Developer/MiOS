@@ -249,7 +249,6 @@ class TestRADOSGWGateway(unittest.TestCase):
 
         vol_lines = [l.split("=", 1)[1].strip() for l in lines if l.startswith("Volume=")]
         self.assertTrue(any("/etc/ceph" in v for v in vol_lines), "Missing /etc/ceph volume mount")
-        self.assertTrue(any("/var/lib/ceph" in v for v in vol_lines), "Missing /var/lib/ceph volume mount")
         self.assertTrue(any("radosgw" in v for v in vol_lines), "Missing radosgw data volume mount")
 
     def test_healthcheck_configuration(self):

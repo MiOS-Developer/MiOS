@@ -2435,9 +2435,8 @@ key_paths = ["/usr/share/pki/containers/mios-cosign.pub", "/usr/share/pki/contai
 signed_identity = "matchRepository"
 
 [security.privileged_quadlets]
-max_privileged_root = 13
+max_privileged_root = 12
 root = [
-  "mios-ceph.container",                    # Ceph OSD/MON -- uid 0 for block devices
   "mios-radosgw.container",                 # Ceph RADOS Gateway -- uid 0 for ceph admin/storage access
   "mios-k3s.container",                     # k3s server -- uid 0 (CNI, kubelet mounts)
   "mios-forge.container",                   # Forgejo data bootstrap as 0
@@ -12146,7 +12145,7 @@ forge_runner       = "mios-forgejo-runner.service"
 llm_light          = "mios-llm-light.service"
 pgvector           = "mios-pgvector.service"
 agent_pipe         = "mios-agent-pipe.service"
-ceph               = "mios-ceph.service"
+ceph               = "ceph.target"
 k3s                = "mios-k3s.service"
 cockpit_link       = "mios-cockpit-link.service"
 searxng            = "mios-searxng.service"
@@ -12392,7 +12391,6 @@ wants       = ["network-online.target"]
 wanted_by   = ["multi-user.target", "default.target"]
 members     = [
   "mios-adguard",
-  "mios-ceph",
   "mios-pxe-hub",
   "mios-k3s",
   "mios-guacamole",
@@ -16140,7 +16138,6 @@ total_timeout_sec   = 120
 user = ["mios-sunshine", "mios-ide"]
 
 [quadlets.enable]
-mios-ceph             = true
 mios-k3s              = true
 mios-forge            = true
 mios-open-webui       = true
@@ -17045,32 +17042,6 @@ Description = "'MiOS' Headscale Mesh VPN Control Plane Coordinator"
 Requires = "mios-headscale-firstboot.service"
 Wants = "network-online.target"
 
-[containers.mios-ceph.Container]
-ContainerName = "mios-ceph"
-Exec = "mon"
-Group = "root"
-Image = "${MIOS_CEPH_IMAGE:-quay.io/ceph/ceph:v21}"
-Pod = "mios-system.pod"
-User = "root"
-Volume = [
-  "/var/lib/ceph:/var/lib/ceph:Z",
-  "/etc/ceph:/etc/ceph:Z"
-]
-
-[containers.mios-ceph.Install]
-WantedBy = "multi-user.target"
-
-[containers.mios-ceph.Service]
-Delegate = "yes"
-Restart = "always"
-
-[containers.mios-ceph.Unit]
-After = "network-online.target"
-ConditionPathExists = "/etc/ceph/ceph.conf"
-ConditionVirtualization = "!container"
-Description = "'MiOS' Ceph Monitor (Podman-native)"
-Wants = "network-online.target"
-
 [containers.mios-radosgw.Container]
 ContainerName = "mios-radosgw"
 Exec = 'radosgw -d --cluster ceph --name client.rgw.gateway --rgw-frontends="beast endpoint=127.0.0.1:${MIOS_PORTS_RADOSGW:-8470}"'
@@ -17089,8 +17060,7 @@ Pod = "mios-system.pod"
 PublishPort = "127.0.0.1:${MIOS_PORTS_RADOSGW:-8470}:${MIOS_PORTS_RADOSGW:-8470}"
 User = "root"
 Volume = [
-  "/etc/ceph:/etc/ceph:Z",
-  "/var/lib/ceph:/var/lib/ceph:Z",
+  "/etc/ceph:/etc/ceph:ro,z",
   "/var/lib/mios/radosgw:/var/lib/radosgw:Z"
 ]
 
@@ -17103,8 +17073,8 @@ Restart = "always"
 RestartSec = "10s"
 
 [containers.mios-radosgw.Unit]
-After = "network-online.target mios-ceph.service"
-ConditionPathExists = "/etc/ceph/ceph.conf"
+After = "network-online.target ceph.target"
+ConditionPathExists = "/etc/ceph/ceph.client.rgw.gateway.keyring"
 ConditionVirtualization = "!container"
 Description = "'MiOS' Ceph RADOS Gateway (S3 Object Storage)"
 Documentation = "file:///usr/share/doc/mios/manual/ch66-v5-authority-inversion-and-cephfs-tiering.md"
@@ -18645,7 +18615,7 @@ wired_by = ""
 role     = "CephFS -- a NATIVE service of the Mini platform, on bare metal. Never travels to a transient OCI image"
 owner    = "mini"
 markers  = ["ceph-common", "cephadm"]
-wired_by = "usr/share/containers/systemd/mios-ceph.container"
+wired_by = "usr/lib/systemd/system/mios-ceph-bootstrap.service"
 
 [blade.planes.orchestrator]
 role     = "k3s: places containers. One server per box serving [blade.cluster].localhost_hosts logical hosts; boxes federate over the mesh and sync by hand (ADR-0016 D14)"
@@ -18723,7 +18693,6 @@ mios-llm-heavy     = ["gpu-serving", "service-plane"]
 "mios-llm-worker@" = ["gpu-serving", "service-plane"]
 # The rest of the service plane: offloaded wholesale on a seat.
 mios-adguard                   = ["service-plane"]
-mios-ceph                      = ["service-plane"]
 mios-cockpit-link              = ["service-plane"]
 mios-code-server               = ["service-plane"]
 mios-cpu-node                  = ["service-plane"]
