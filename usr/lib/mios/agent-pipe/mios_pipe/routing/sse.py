@@ -506,8 +506,20 @@ def disconnect_aware_response(response):
             if self.background is not None:
                 await self.background()
 
+    async def display_events():
+        # Format after aggregate queue ordering, never in concurrent producers.
+        # One previous heading bounds state independently of participant count.
+        display = _ParticipantDisplay()
+        try:
+            async for chunk in response.body_iterator:
+                yield display.render(chunk)
+        finally:
+            close = getattr(response.body_iterator, "aclose", None)
+            if close is not None:
+                await close()
+
     wrapped = DisconnectAwareStreamingResponse(
-        response.body_iterator, status_code=response.status_code,
+        display_events(), status_code=response.status_code,
         media_type=response.media_type, background=response.background)
     wrapped.raw_headers = response.raw_headers
     return wrapped
@@ -551,6 +563,66 @@ def _sse_chunk(content: Optional[str], *, chat_id: str, model: str,
     return ("data: " + json.dumps(chunk) + "\n\n").encode("utf-8")
 
 
+class _ParticipantDisplay:
+    """Request-local fallback headings in actual aggregate emission order."""
+
+    __slots__ = ("previous",)
+
+    def __init__(self):
+        self.previous = None
+
+    def render(self, chunk):
+        # Managed chunks are complete single SSE frames. Leave arbitrary
+        # upstream fragments, Responses events and heartbeat bytes untouched.
+        raw = chunk.encode("utf-8") if isinstance(chunk, str) else chunk
+        if (not isinstance(raw, bytes) or len(raw) > 8 * 1024 * 1024
+                or not raw.startswith(b"data: ") or not raw.endswith(b"\n\n")):
+            if raw and not (isinstance(raw, bytes) and raw.startswith(b":")):
+                self.previous = None
+            return chunk
+        try:
+            payload = json.loads(raw[6:])
+        except (ValueError, UnicodeDecodeError):
+            # A fragmented/multi-frame upstream chunk may contain visible text.
+            # Pass it through exactly and conservatively end the prior heading.
+            self.previous = None
+            return chunk
+        if not isinstance(payload, dict):
+            self.previous = None
+            return chunk
+        choices = payload.get("choices") or []
+        if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+            if choices:
+                self.previous = None
+            return chunk
+        delta = choices[0].get("delta") or {}
+        if not isinstance(delta, dict):
+            self.previous = None
+            return chunk
+        text = delta.get("reasoning_content") or delta.get("reasoning")
+        participant = payload.get("mios_participant")
+        if (payload.get("object") == "chat.completion.chunk" and isinstance(participant, dict)
+                and isinstance(participant.get("id"), str) and type(participant.get("sequence")) is int
+                and participant.get("kind") in {"content", "reasoning"}
+                and isinstance(text, str) and text):
+            def label(value):
+                return str(value or "unknown").replace("\n", " ").replace("\r", " ")[:120]
+            labels = tuple(label(participant.get(key)) for key in ("model", "agent", "lane", "stage", "kind"))
+            key = tuple(participant.get(field) for field in ("id", "model", "agent", "lane", "stage", "kind"))
+            if key != self.previous:
+                self.previous = key
+                text = f"\n[{' · '.join(labels)}] {text}"
+                for field in ("reasoning_content", "reasoning"):
+                    if field in delta:
+                        delta[field] = text
+                return ("data: " + json.dumps(payload) + "\n\n").encode("utf-8")
+        elif delta.get("content") or text:
+            # Returning from aggregate output or unlabelled reasoning must name
+            # the participant again, even when its identity has not changed.
+            self.previous = None
+        return chunk
+
+
 def _sse_participant(event, *, chat_id, model):
     """Advisory output stays out of the aggregate answer, including inline UI.
 
@@ -560,13 +632,8 @@ def _sse_participant(event, *, chat_id, model):
     """
     metadata = {key: value for key, value in event.items() if key != "text"}
     text = event.get("text") if event.get("kind") in {"content", "reasoning"} else None
-    if text:
-        # Truthful wire labels survive clients that ignore extension metadata.
-        # Labels never enter the model's clean merge input or final answer.
-        def label(value):
-            return str(value or "unknown").replace("\n", " ").replace("\r", " ")[:120]
-        heading = " · ".join(label(event.get(key)) for key in ("model", "agent", "lane", "stage", "kind"))
-        text = f"\n[{heading}] {text}"
+    # The aggregate response adds truthful fallback headings at emission time.
+    # Text used by producers and clean model merge inputs remains untouched.
     status = None
     if event.get("kind") in {"start", "done", "error"}:
         status = {"label": f"{event['stage']} · {event['model']}",
