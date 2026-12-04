@@ -1824,8 +1824,9 @@ public_host = ""
 require_login = true     # false ONLY if a reverse proxy already authenticates; the tailnet always signs in
 # The Portal is the login of the other MiOS services. For each of its requests a service on this machine asks
 # GET http://<[network].loopback>:<[ports].agent_pipe>/portal/session: 200 {"signed_in": true, "user": "..."}, and any
-# other answer refuses. With the caller's Cookie it is the Portal's own session; with ?host=<the service's host> and the
-# caller's Authorization, a token made for that host, which a program gets through the MCP authorization flow.
+# other answer refuses. With the caller's Cookie it is the Portal's own session; with ?host=<the service's address without
+# https://> and the caller's Authorization, a token made for exactly that address, which a program gets through the MCP
+# authorization flow. So each of two services under one name needs its own token.
 # Through the tailnet a login also needs an enabled user in PostgreSQL who may use the Portal (account.meta, or the
 # owner). It ends when they log out, are disabled or get a new password. The password is the one below until
 # [accounts].apply names "portal"; then each person signs in with their own from PostgreSQL. Do that only once PostgreSQL

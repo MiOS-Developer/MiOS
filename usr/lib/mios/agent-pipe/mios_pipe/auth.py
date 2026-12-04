@@ -322,8 +322,8 @@ def _signature(text, host):
 
 
 async def _session(token, host=""):
-    """The login a token belongs to: one made for host, or the Portal's own without it. {} when it does not count (any
-    more), None when PostgreSQL gives no answer."""
+    """The login a token belongs to: one made for exactly this service (its address without https://), or the Portal's
+    own without it. {} when it does not count (any more), None when PostgreSQL gives no answer."""
     from mios_pipe.routing import portal
     text, _, signature = (token or "").partition(".")
     if not token or not token.isascii() or not (
@@ -442,7 +442,7 @@ async def tailnet_login(request):
 
 
 # The Portal is the login of the other MiOS services: they ask /portal/session about each request. A program gets a
-# token for one service's host through the MCP authorization flow (OAuth 2.1 with PKCE). The programs and their
+# token for one service's address through the MCP authorization flow (OAuth 2.1 with PKCE). The programs and their
 # single-use codes are in PostgreSQL (portal_client, portal_code), and no answer from it refuses.
 signin_router = APIRouter()
 CODE_TTL_S = 60
@@ -555,10 +555,10 @@ async def oauth_authorize(request: Request) -> Response:
         response.set_cookie("mios_next", f"{request.url.path}?{request.url.query}", max_age=600, httponly=True,
                             samesite="lax", path="/portal/login", secure=request.scope["scheme"] == "https")
         return response
-    to, host = _url(back), _url(resource).netloc
+    to, service = _url(back), resource.removeprefix("https://")
     if request.method == "GET":
         who = "A program on this device" if to.hostname in _LOOPBACK else f"The website <b>{html.escape(to.hostname)}</b>"
-        return _page(f"<h1>Allow this program?</h1><p>{who} asks to use <b>{html.escape(host)}</b> as"
+        return _page(f"<h1>Allow this program?</h1><p>{who} asks to use <b>{html.escape(service)}</b> as"
                      f" <b>{html.escape(session['username'])}</b>.</p><form method=\"post\"><button>Allow</button></form>"
                      "<p>If you did not start this, close the page.</p>")
     code, now = secrets.token_urlsafe(32), time.time()
@@ -576,7 +576,7 @@ async def oauth_authorize(request: Request) -> Response:
 
 @signin_router.post("/portal/token")
 async def oauth_token(request: Request) -> JSONResponse:
-    """Change a code for a token that works on one host. Only the program, callback, resource and proof it was made for
+    """Change a code for a token that works for one service. Only the program, callback, resource and proof it was made for
     can use it, and only while the login it came from lasts."""
     form = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
     # One statement takes the code out, so of two exchanges at once only one finds it, on any machine of this database.
@@ -590,12 +590,12 @@ async def oauth_token(request: Request) -> JSONResponse:
             and all(form.get(name) == rows[0][name] for name in ("client_id", "redirect_uri", "resource"))
             and re.fullmatch(r"[A-Za-z0-9._~-]{43,128}", verifier) and hmac.compare_digest(proof, rows[0]["challenge"])):
         return _refuse("invalid_grant")
-    host, text = _url(rows[0]["resource"]).netloc, secrets.token_urlsafe(32)
-    token = f"{text}.{_signature(text, host)}"
+    service, text = rows[0]["resource"].removeprefix("https://"), secrets.token_urlsafe(32)
+    token = f"{text}.{_signature(text, service)}"
     made = await _db("INSERT INTO portal_session (id, login, host, username, password, expires) SELECT CAST(%(id)s AS text),"
                      " id, CAST(%(host)s AS text), username, password, expires FROM portal_session"
                      " WHERE id = %(login)s AND expires > %(now)s RETURNING expires",
-                     {"id": _hash(token), "host": host, "login": rows[0]["login"], "now": now})
+                     {"id": _hash(token), "host": service, "login": rows[0]["login"], "now": now})
     if not made:
         return _refuse("temporarily_unavailable", 503) if made is None else _refuse("invalid_grant")
     return JSONResponse({"access_token": token, "token_type": "Bearer", "expires_in": int(made[0]["expires"] - now)},
