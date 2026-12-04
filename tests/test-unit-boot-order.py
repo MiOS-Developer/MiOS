@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import tomllib
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 HOST_UNITS = pathlib.Path("/usr/lib/systemd/system")
@@ -57,8 +58,8 @@ class BootGraph(unittest.TestCase):
         cls.vendor.mkdir(parents=True)
         cls.admin.mkdir(parents=True)
         # systemd's own units first, then the tree's, which win.
-        own = subprocess.run(["rpm", "-ql", "systemd", "systemd-udev", "systemd-resolved", "systemd-networkd"],
-                             capture_output=True, text=True).stdout.splitlines()
+        own = subprocess.run(["rpm", "-ql", "systemd", "systemd-udev", "systemd-resolved"],
+                             capture_output=True, text=True, check=True).stdout.splitlines()
         for path in own:
             if path.startswith(f"{HOST_UNITS}/") and os.path.exists(path):
                 dest = cls.vendor / path[len(str(HOST_UNITS)) + 1:]
@@ -68,6 +69,9 @@ class BootGraph(unittest.TestCase):
                 elif not dest.exists():
                     subprocess.run(["cp", "-a", path, str(dest)], check=True)
         subprocess.run(["cp", "-a", "--remove-destination", f"{ROOT}/usr/lib/systemd/system/.", str(cls.vendor)], check=True)
+        # The HA role cannot start without these services of other packages.
+        for name in ("corosync.service", "pacemaker.service"):
+            (cls.vendor / name).write_text("[Service]\nExecStart=/usr/bin/true\n")
         cls.enabled = roster(ROOT / "usr/lib/systemd/system")
         done = subprocess.run(["systemctl", f"--root={cls.root}", "enable", "--", *cls.enabled],
                               capture_output=True, text=True)
@@ -78,11 +82,32 @@ class BootGraph(unittest.TestCase):
         cls.tmp.cleanup()
 
     def cycles(self, target):
-        env = dict(os.environ, SYSTEMD_UNIT_PATH=f"{self.admin}:{self.vendor}", SYSTEMD_LOG_LEVEL="info")
-        out = subprocess.run(["systemd-analyze", "verify", "--man=no", "--generators=no", target],
-                             capture_output=True, text=True, env=env, timeout=120)
-        return sorted({line.strip() for line in (out.stdout + out.stderr).splitlines()
-                       if "ordering cycle" in line.lower()})
+        """The ordering cycles of a boot into target. Fails when the command fails, or when a target that the
+        boot starts does not load: systemd leaves it out, and with it every cycle through it."""
+        # A wanted target that does not load is a debug message, and the command still succeeds.
+        env = dict(os.environ, SYSTEMD_UNIT_PATH=f"{self.admin}:{self.vendor}", SYSTEMD_LOG_LEVEL="debug")
+        done = subprocess.run(["systemd-analyze", "verify", "--man=no", "--generators=no", target],
+                              capture_output=True, text=True, env=env, timeout=120)
+        lines = sorted({line.strip() for line in (done.stdout + done.stderr).splitlines()})
+        self.assertEqual(done.returncode, 0, [line for line in lines if f"{target}/start: " in line or line.startswith(f"Unit {target}")])
+        self.assertEqual([line for line in lines if re.search(r"ignoring: Unit \S+\.target ", line)], [])
+        return [line for line in lines if "ordering cycle" in line.lower()]
+
+    def test_the_check_fails_when_its_command_fails(self):
+        failed = subprocess.CompletedProcess([], 1, "", "")
+        with mock.patch("subprocess.run", return_value=failed), self.assertRaises(self.failureException):
+            self.cycles("multi-user.target")
+
+    def test_the_check_fails_when_a_target_is_missing(self):
+        # The role itself, and a target that its boot only wants.
+        for missing in ("mios-compute.target", "local-fs.target"):
+            with self.subTest(missing=missing):
+                (self.vendor / missing).rename(self.root / missing)
+                try:
+                    with self.assertRaises(self.failureException):
+                        self.cycles("mios-compute.target")
+                finally:
+                    (self.root / missing).rename(self.vendor / missing)
 
     def test_the_check_sees_a_cycle(self):
         unit = self.vendor / "test-cycle.service"
@@ -98,7 +123,6 @@ class BootGraph(unittest.TestCase):
     def test_no_role_target_has_an_ordering_cycle(self):
         for role in ROLES:
             with self.subTest(role=role):
-                self.assertTrue((self.vendor / f"mios-{role}.target").exists(), role)
                 self.assertEqual(self.cycles(f"mios-{role}.target"), [])
 
     def test_no_unit_is_ordered_both_before_and_after_the_same_unit(self):
