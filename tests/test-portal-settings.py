@@ -106,6 +106,13 @@ class TheDescriptionIsChecked(unittest.TestCase):
                 for n, (low, high) in zip(v, f["each"]) if "each" in f else ():
                     self.assertTrue(low <= n <= high)
 
+    def test_what_the_windows_installation_reads_is_on_the_page(self):
+        """mios-bootstrap reads these (New-MiOSAutounattend.ps1, MiOS-Provision.lib.ps1); the old page offered them."""
+        want = ["autounattend." + k for k in ("computer_name", "accounts", "c_partition_gb", "bootstrap_url", "layout.strip_defaults", "layout.strip_folders", "layout.linux_tree",
+                                              "layout.lowercase_userfolders", "layout.strip_thispc")]
+        want += ["branding." + k for k in ("windows.enable", "wallpaper", "wallpaper_style", "ui_font", "font_substitute", "cursor", "cursor_dir", "cursor_scheme")]
+        self.assertEqual([k for k in want if k not in fields(*want)], [])
+
     def test_settings_have_to_fit_together(self):
         got = run_node(r"""
 const m = settings.makeModel(shipped, null, null);

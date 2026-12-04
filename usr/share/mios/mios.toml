@@ -2956,6 +2956,23 @@ fields = [
   { key = "theme.enable_preview_features", type = "switch", label = "Preview features of Windows Terminal" },
   { key = "web_research.recency_range", type = "text", label = "How new web results should be", text = "day, week, month or year.", options = ["day", "week", "month", "year"] },
   { key = "agents.hermes.model", type = "text", label = "Model" },
+  { key = "autounattend.c_partition_gb", label = "Size of drive C: (GB)", text = "The rest of the disk is for MiOS.", min = 64 },
+  { key = "autounattend.bootstrap_url", label = "Address of the MiOS installer", text = "Left empty, it is the published one." },
+  { key = "autounattend.layout", label = "Folders in Windows" },
+  { key = "autounattend.layout.strip_defaults", label = "Remove folders nobody needs" },
+  { key = "autounattend.layout.strip_folders", label = "Folders to remove", text = "Separated by semicolons." },
+  { key = "autounattend.layout.linux_tree", label = "Linux folders to create", text = "Separated by spaces." },
+  { key = "autounattend.layout.lowercase_userfolders", label = "Names of personal folders in small letters" },
+  { key = "autounattend.layout.strip_thispc", label = "Entries to remove from “This PC”", text = "Separated by semicolons." },
+  { key = "branding.windows", label = "MiOS look in Windows" },
+  { key = "branding.windows.enable", label = "Windows looks like MiOS" },
+  { key = "branding.wallpaper", label = "Windows: picture behind the desktop", text = "Left empty, it is the moving MiOS background." },
+  { key = "branding.wallpaper_style", label = "Windows: how the picture fits", text = "0 is centered, 2 stretched, 6 fitted, 10 filled." },
+  { key = "branding.ui_font", label = "Windows: font" },
+  { key = "branding.font_substitute", label = "Windows: use this font everywhere" },
+  { key = "branding.cursor", label = "Windows: MiOS mouse pointer" },
+  { key = "branding.cursor_dir", label = "Windows: folder of the mouse pointer" },
+  { key = "branding.cursor_scheme", label = "Windows: name of the mouse pointer" },
   { key = "autounattend.computer_name", type = "text", label = "Name of the Windows computer", text = "Left empty, Windows gets a name by itself." },
   { key = "nodes.local-heavy.blade", type = "text", label = "Machine it runs on", text = "Left empty, it is this machine." },
   { key = "nodes.local-cpu.blade", type = "text", label = "Machine it runs on", text = "Left empty, it is this machine." },
@@ -3159,6 +3176,16 @@ autologon_user       = ""     # "" -> [identity].username (the desktop admin; op
 autologon_persistent = true   # console-style sign-in that never expires: LogonCount 9999999 + FirstLogon deletes
                               # Winlogon AutoLogonCount; MiOS-Provision.ps1 never de-arms auto sign-in
 autologon_count      = 1      # used ONLY when autologon_persistent = false (positive integer; required then)
+c_partition_gb       = 128    # Windows' own drive C:; the rest of the disk is for MiOS
+bootstrap_url        = ""     # "" -> the published Get-MiOS.ps1
+
+# Read by mios-bootstrap's MiOS-Provision.lib.ps1, like the two keys above: vendor defaults of its host layer (Law 15).
+[autounattend.layout]
+strip_defaults        = true
+strip_folders         = "3D Objects;Contacts;Favorites;Links;Saved Games;Searches;OneDrive"
+linux_tree            = "bin dev etc home lib lib64 media mnt opt proc root run sbin srv sys tmp usr var"
+lowercase_userfolders = true
+strip_thispc          = "{0DB7E03F-FC29-4DC6-9020-FF41B59E513A}"
 
 [autounattend.service]
 enable       = true           # the RID-500 service account plane
@@ -16288,6 +16315,17 @@ oem_model           = "My Personal Operating System"
 oem_support_url     = "https://github.com/mios-dev"
 oem_support_hours   = "Always on"
 oem_logo            = 'C:\Windows\Web\MiOS\mios-logo.bmp'   # OEMInformation/Logo: the bitmap's path on the installed system
+# How Windows itself looks; also vendor defaults of the mios-bootstrap host layer.
+wallpaper           = ""                 # "" -> the living wallpaper
+wallpaper_style     = "10"
+ui_font             = "Geist"
+font_substitute     = true
+cursor              = true
+cursor_dir          = '%SystemRoot%\Cursors\Bibata-Modern-Classic'
+cursor_scheme       = "Bibata-Modern-Classic"
+
+[branding.windows]
+enable              = true
 
 [branding.dashboard]
 frame_width_cols    = 80
