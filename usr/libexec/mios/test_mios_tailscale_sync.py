@@ -1501,6 +1501,84 @@ class TestTailscaleServices(unittest.TestCase):
         self.assertEqual(calls, [f"serve --bg --service=svc:ai --https=443 --set-path=/ {self.web}",
                                  f"serve --bg --service=svc:ai --https={self.up} --set-path=/ {self.web}"])
 
+    def test_a_route_that_is_down_takes_only_its_own_endpoint_away(self):
+        """Speech is down: the model lane and MCP are offered on their own upstreams. Speech keeps its port, because
+        Tailscale routes a name only to a machine that has every port of it."""
+        down, dead = _free_port(), _free_port()
+
+        def ai(mcp=self.up, speech=self.up, llm=self.up):
+            toml = _svc_toml(self.d, llm, f'''
+[tailscale.serve.routes.whisper]
+proto = "https"
+upstream = "whisper"
+[tailscale.serve.routes.mcp_gateway]
+proto = "https"
+path = "/mcp/"
+upstream = "mcp_gateway"
+target_path = "/mcp"
+require_auth = true
+auth_probe_paths = ["/mcp", "post:/mcp"]
+[tailscale.services.ai]
+enabled = true
+routes = ["llm_light", "whisper", "mcp_gateway"]
+data = "stateless"
+partial = true
+[mcp.gateway]
+service = "ai"
+sign_in = "portal"
+portal = "http://${{MIOS_NETWORK_LOOPBACK}}:${{MIOS_PORTS_LLM_LIGHT}}"
+settings = "{self.d}/gateway.json"
+[mcp.gateway.backends]
+mcp = "http://127.0.0.1:1/mcp"
+''')
+            return toml.replace("[ports]\n", f"[ports]\nmcp_gateway = {mcp}\nwhisper = {speech}\n")
+
+        def http_(port):
+            return f"http://127.0.0.1:{port}"
+
+        def offer(port, path, target):
+            return f"serve --bg --service=svc:ai --https={port} --set-path={path} {target}"
+
+        def hosted(speech, mcp):
+            """(live, owned) of a machine that already offers all three."""
+            targets = {(443, "/"): self.web, (443, "/mcp/"): http_(mcp) + "/mcp", (speech, "/"): http_(speech)}
+            web = {}
+            for (port, path), target in targets.items():
+                web.setdefault(f"ai.{_SUFFIX}:{port}", {"Handlers": {}})["Handlers"][path] = {"Proxy": target}
+            return ({"Services": {"svc:ai": {"TCP": {str(p): {"HTTPS": True} for p, _path in targets}, "Web": web}}},
+                    {f"svc:ai|https:{p}:{path}": target for (p, path), target in targets.items()})
+        self._run("", toml=ai(speech=down), args=["--check"])
+        self.assertFalse(os.path.exists(f"{self.d}/gateway.json"), "--check wrote the gateway's settings")
+        healthy = [offer(443, "/", self.web), offer(443, "/mcp/", self.web + "/mcp")]
+        calls = self._run("", toml=ai(speech=down))
+        self.assertEqual([c for c in calls if c in healthy], healthy, "a healthy endpoint left its own upstream")
+        self.assertEqual([c for c in calls if c not in healthy], [offer(down, "/", http_(down))])
+        with open(f"{self.d}/gateway.json") as f:
+            self.assertEqual(json.load(f), {"host": f"ai.{_SUFFIX}", "sign_in": f"https://portal.{_SUFFIX}",
+                                            "portal": self.web, "backends": {"/mcp": "http://127.0.0.1:1/mcp"},
+                                            "hosted": True})
+        # One of them goes down later: nothing changes for the others, and it comes back without a new setting.
+        for broken in (down, self.up):
+            live, owned = hosted(broken, self.up)
+            self.assertEqual(self._run("", toml=ai(speech=broken), live=live, owned=owned, prefs=["svc:ai"]), [])
+        live, owned = hosted(self.up, down)
+        self.assertEqual(self._run("", toml=ai(mcp=down), live=live, owned=owned, prefs=["svc:ai"]), [])
+        # Everything is down: the name goes to another machine, and the gateway ends what is still open here.
+        live, owned = hosted(down, down)
+        self.assertEqual(self._run("", toml=ai(down, down, dead), live=live, owned=owned, prefs=["svc:ai"]), ["serve drain svc:ai"])
+        with open(f"{self.d}/gateway.json") as f:
+            self.assertIs(json.load(f)["hosted"], False)
+        # The gateway has not shown its login yet: it waits, the others do not.
+        self.assertEqual(self._run("", toml=ai(mcp=down), owned={}), [offer(443, "/", self.web), offer(self.up, "/", self.web)])
+        # It answers without a login: it alone is withdrawn, and the run reports it.
+        _Upstream.paths = {"POST /mcp": 200}
+        live, owned = hosted(self.up, self.up)
+        self.assertEqual(self._run("", toml=ai(), live=live, owned=owned, prefs=["svc:ai"]),
+                         ["serve --service=svc:ai --https=443 --set-path=/mcp/ off"])
+        self.assertEqual(self.out["rc"], 1)
+        _Upstream.paths = {}
+        self.assertEqual(self._run("", toml=ai(down, down, dead), owned={}), [], "nothing answers, yet the name was offered")
+
     def test_one_machine_of_the_order_answers_for_a_per_host_service(self):
         def run(order: str, online: bool, **kw):
             toml = _svc_toml(self.d, self.up, _S_FORGE + _S_LLM).replace(
@@ -1628,7 +1706,9 @@ class TestTailscaleServices(unittest.TestCase):
                          ('[tailscale.services.x]\nenabled = true\nroutes = ["llm_light"]\ndata = "pinned"\n',
                           "exactly one host"),
                          ('[tailscale.services.x]\nenabled = true\nroutes = ["llm_light"]\ndata = "pinned"\n'
-                          'hosts = ["host:a", "host:b"]\n', "exactly one host")):
+                          'hosts = ["host:a", "host:b"]\n', "exactly one host"),
+                         ('[tailscale.serve.routes.y]\nproto = "https"\nupstream = "llm_light"\ntarget_path = "/a/"\n'
+                          '[tailscale.services.x]\nenabled = true\nroutes = ["y"]\n' + ok, "target_path")):
             data = tomllib.loads(_svc_toml(self.d, 8400, bad))
             services, errors, _settings = mod.render_services(data)
             self.assertEqual(services, [], bad)

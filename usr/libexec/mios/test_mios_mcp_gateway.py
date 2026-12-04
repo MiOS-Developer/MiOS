@@ -1,0 +1,483 @@
+#!/usr/bin/env python3
+# AI-hint: Tests mios-mcp-gateway through the routes mios-tailscale-sync renders: the real gateway program between an MCP SDK client and stand-in MCP servers on two machines, with a stand-in Portal and, when this tree has it, the real one.
+# AI-related: /usr/libexec/mios/mios-mcp-gateway, /usr/libexec/mios/mios-tailscale-sync, /usr/share/mios/mios.toml [mcp.gateway] [tailscale.services.ai], /usr/lib/mios/agent-pipe/test_mios_portal.py
+# AI-functions: Tailnet, Machine, GatewayCase, TestGateway, TestOneSignIn
+"""WHEN a request reaches https://ai.<tailnet>/mcp THE SYSTEM SHALL serve it only for a person the Portal names."""
+import asyncio
+import contextlib
+import importlib.machinery
+import importlib.util
+import json
+import logging
+import os
+import posixpath
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import tomllib
+import unittest
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+ROOT = Path(__file__).resolve().parents[3]
+SSOT = ROOT / "usr/share/mios/mios.toml"
+PIPE = ROOT / "usr/lib/mios/agent-pipe"
+if importlib.util.find_spec("mcp") is None:
+    python = tomllib.loads(SSOT.read_text())["mcp"]["python"]
+    if os.path.realpath(python) == os.path.realpath(sys.executable) or not os.access(python, os.X_OK):
+        raise SystemExit("the MCP SDK ([mcp].python) is required")
+    os.execv(python, [python, *sys.argv])
+
+import httpx2  # noqa: E402
+import uvicorn  # noqa: E402
+from mcp import types  # noqa: E402
+from mcp.client import Client  # noqa: E402
+from mcp.client.auth import OAuthClientProvider  # noqa: E402
+from mcp.client.streamable_http import streamable_http_client  # noqa: E402
+from mcp.server import Server  # noqa: E402
+from mcp.shared.auth import AuthorizationCodeResult, OAuthClientMetadata  # noqa: E402
+from starlette.applications import Starlette  # noqa: E402
+from starlette.responses import JSONResponse, StreamingResponse  # noqa: E402
+from starlette.routing import Route  # noqa: E402
+
+loader = importlib.machinery.SourceFileLoader("mios_tailscale_sync", str(ROOT / "usr/libexec/mios/mios-tailscale-sync"))
+SYNC = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(SYNC)
+
+logging.getLogger("asyncio").setLevel(logging.ERROR)
+SUFFIX = "tail0000.ts.net"
+HOST = f"ai.{SUFFIX}"
+FORGED = {"Tailscale-User-Login": "owner@example.com", "X-Forwarded-User": "owner", "X-Remote-User": "owner",
+          "X-Forwarded-For": "127.0.0.1", "Forwarded": "for=127.0.0.1", "X-MiOS-User": "owner"}
+
+
+def ssot(**ports):
+    """The vendor SSOT with this test's ports."""
+    data = tomllib.loads(SSOT.read_text())
+    data["ports"].update(ports)
+    data["computer_use"]["server_port"] = ports.get("computer", 1)
+    return data
+
+
+def routes(**ports):
+    """{host name: {path: target}}: the HTTPS routes the sync gives `tailscale serve` for each service's bare name."""
+    services, errors, _settings = SYNC.render_services(ssot(**ports))
+    assert not errors, errors
+    return {f"{s['key']}.{SUFFIX}": {ep["path"]: ep["target"] for ep in s["endpoints"] if ep["port"] == 443}
+            for s in services}
+
+
+class Tailnet(httpx2.AsyncBaseTransport):
+    """`tailscale serve` as tailscaled does it (getServeHandler, serveWebHandler, reverseProxy): the closest mount at
+    or above the path is cut off, the target's own path takes its place, and Host and an identity header go along."""
+
+    def __init__(self):
+        self.names, self.http = {}, httpx2.AsyncHTTPTransport()
+
+    async def handle_async_request(self, request):
+        mounts, path = self.names[request.url.host], request.url.path
+        mount, up = path if path in mounts else "", posixpath.normpath(path)
+        while not mount:
+            mount = next((m for m in (up.rstrip("/") + "/", up) if m in mounts), "")
+            up = posixpath.dirname(up)
+        target = httpx2.URL(mounts[mount])
+        out = target.path.rstrip("/") + path.removeprefix(mount.rstrip("/")) or "/"
+        headers = httpx2.Headers(request.headers)
+        headers.update({"Tailscale-User-Login": "visitor@example.com", "X-Forwarded-For": "100.101.102.103",
+                        "X-Forwarded-Host": request.headers["host"], "X-Forwarded-Proto": "https"})
+        return await self.http.handle_async_request(httpx2.Request(
+            request.method, target.copy_with(path=out, query=request.url.query), headers=headers,
+            stream=request.stream, extensions=request.extensions))
+
+
+def serve(app):
+    """(port, stop) of an ASGI app on loopback."""
+    sock = socket.create_server(("127.0.0.1", 0))
+    server = uvicorn.Server(uvicorn.Config(app, log_level="critical", timeout_graceful_shutdown=1, lifespan="on"))
+    thread = threading.Thread(target=server.run, args=([sock],), daemon=True)
+    thread.start()
+
+    def stop():
+        server.should_exit = True
+        thread.join(10)
+        sock.close()
+    while not server.started:
+        time.sleep(0.02)
+    return sock.getsockname()[1], stop
+
+
+class Machine:
+    """One MiOS machine: MiOS-MCP (an SDK server set up as mios-mcp-server does it), a desktop control stand-in that
+    answers with the headers it got, and the gateway program."""
+
+    def __init__(self, name, portal, service="ai"):
+        self.name, self.seen, self.bodies, self.stops = name, [], [], {}
+        self.mcp, self.stops["mcp"] = serve(self.record(self.control()))
+        self.computer, self.stops["computer"] = serve(self.record(Starlette(routes=[
+            Route("/mcp", self.desktop, methods=["GET", "POST", "DELETE"])])))
+        with socket.create_server(("127.0.0.1", 0)) as free:
+            self.port = free.getsockname()[1]
+        self.dir = tempfile.TemporaryDirectory(prefix="mios-mcp-gateway-")
+        self.ports = {"mcp_gateway": self.port, "mcp": self.mcp, "computer": self.computer, "agent_pipe": portal}
+        data = ssot(**self.ports)
+        data["mcp"]["gateway"].update(settings=f"{self.dir.name}/settings.json", service=service)
+        SYNC.write_gateway_settings(data, SUFFIX, {f"svc:{service}|https:443:/mcp/": "x"})
+        self.log = open(f"{self.dir.name}/log", "w+", encoding="utf-8")
+        self.process = subprocess.Popen(
+            [sys.executable, str(ROOT / "usr/libexec/mios/mios-mcp-gateway"), f"{self.dir.name}/settings.json"],
+            env={"MIOS_PORTS_MCP_GATEWAY": str(self.port), "PATH": os.environ.get("PATH", "")},
+            stdout=self.log, stderr=subprocess.STDOUT)
+        for _ in range(300):
+            with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", self.port)):
+                return
+            time.sleep(0.05)
+        raise AssertionError("the gateway did not start: " + Path(self.log.name).read_text())
+
+    def control(self):
+        async def tools(_ctx, _params):
+            return types.ListToolsResult(tools=[types.Tool(name="where", inputSchema={"type": "object"})])
+
+        async def call(_ctx, _params):
+            return types.CallToolResult(content=[types.TextContent(type="text", text=self.name)])
+        return Server(name="control", on_list_tools=tools, on_call_tool=call).streamable_http_app(
+            streamable_http_path="/mcp", json_response=True, stateless_http=False, host="127.0.0.1")
+
+    def record(self, app):
+        async def recorded(scope, receive, send):
+            if scope["type"] == "http":
+                self.seen.append((scope["method"], scope["path"],
+                                  {k.decode(): v.decode() for k, v in scope["headers"]}))
+            await app(scope, receive, send)
+        return recorded
+
+    async def desktop(self, request):
+        body = (await request.body()).decode()
+        self.bodies.append(body)
+        if "wait" in body:
+            await asyncio.sleep(30)
+        if request.method != "GET" and "stream" not in body:
+            return JSONResponse({"got": body}, headers={"Set-Cookie": "planted=1", "Mcp-Session-Id": "d1"})
+
+        async def events():
+            yield b"data: first\n\n"
+            for _ in range(150):
+                await asyncio.sleep(0.2)
+                yield b"data: more\n\n"
+        return StreamingResponse(events(), media_type="text/event-stream")
+
+    def stop(self):
+        self.process.terminate()
+        self.process.wait(20)
+        for stop in self.stops.values():
+            stop()
+        self.log.close()
+        self.dir.cleanup()
+
+
+class GatewayCase(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tailnet = Tailnet()
+        self.addAsyncCleanup(self.tailnet.http.aclose)
+
+    def publish(self, machine, name=HOST):
+        """This machine now answers for the shared name."""
+        self.tailnet.names[name] = routes(**machine.ports)[name]
+
+    async def ask(self, method="POST", path="/mcp", token="", host=HOST, **headers):
+        sent = {"Authorization": f"Bearer {token}"} if token else {}
+        sent.update({k.replace("_", "-"): v for k, v in headers.items()})
+        async with httpx2.AsyncClient(transport=self.tailnet, timeout=20) as client:
+            return await client.request(method, f"https://{host}{path}", headers=sent)
+
+    @contextlib.asynccontextmanager
+    async def mcp(self, token, mode="legacy", path="/mcp"):
+        async with httpx2.AsyncClient(transport=self.tailnet, timeout=20,
+                                      headers={"Authorization": f"Bearer {token}"}) as http:
+            async with Client(streamable_http_client(f"https://{HOST}{path}", http_client=http), mode=mode) as client:
+                yield client
+
+    async def where(self, token, mode="legacy"):
+        async with self.mcp(token, mode) as client:
+            return (await client.call_tool("where", {})).content[0].text
+
+
+class TestGateway(GatewayCase):
+    """With a stand-in Portal that answers as the sign-in contract says."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.tokens = {"owner-token": ("owner", HOST), "guest-token": ("guest", HOST), "friend-token": ("friend", HOST),
+                       "forge-token": ("owner", f"forge.{SUFFIX}"), "portal-session": ("owner", "")}
+        self.asked, self.portal_answers = [], True
+
+        async def session(request):
+            self.asked.append(dict(request.headers))
+            if self.portal_answers is None:
+                await asyncio.sleep(30)                     # a database that hangs
+            if not self.portal_answers:
+                return JSONResponse({"signed_in": False}, 503)
+            token = request.headers.get("authorization", "").removeprefix("Bearer ")
+            user, host = self.tokens.get(token, ("", ""))
+            good = bool(user) and host == request.query_params.get("host", "")
+            return JSONResponse({"signed_in": good, **({"user": user, "admin": user != "friend"} if good else {})},
+                                200 if good else 401)
+        self.portal, self.stop_portal = serve(Starlette(routes=[Route("/portal/session", session)]))
+        self.machines = []
+        self.one = self.machine("one")
+        self.publish(self.one)
+
+    def machine(self, name, **kwargs):
+        self.machines.append(Machine(name, self.portal, **kwargs))
+        return self.machines[-1]
+
+    async def asyncTearDown(self):
+        for machine in self.machines:
+            machine.stop()
+        self.stop_portal()
+
+    async def test_anonymous_is_401_on_every_method_and_path(self):
+        for path in ("/mcp", "/mcp/", "/mcp/computer", "/mcp/other", "/mcp/.well-known/other"):
+            for method in ("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"):
+                for headers in ({}, {"Accept": "text/event-stream", "Mcp-Session-Id": "x"}, FORGED,
+                                {"Cookie": "mios_portal=owner-token"}, {"Authorization": "Basic b3duZXI6"}):
+                    got = await self.ask(method, path, **headers)
+                    self.assertEqual(got.status_code, 401, (method, path, headers))
+                    self.assertTrue(got.headers["www-authenticate"].startswith("Bearer resource_metadata="))
+        self.assertEqual((self.one.seen, self.asked), ([], []), "an anonymous request got past the gateway")
+
+    async def test_the_refusal_tells_an_mcp_client_where_to_sign_in(self):
+        for path in ("/mcp", "/mcp/computer"):
+            refusal = await self.ask(path=path)
+            address = re.search(r'resource_metadata="([^"]+)"', refusal.headers["www-authenticate"])[1]
+            self.assertEqual(address, f"https://{HOST}{path}/.well-known/oauth-protected-resource")
+            got = await self.ask("GET", urlsplit(address).path)
+            self.assertEqual((got.status_code, got.json()), (200, {
+                "resource": f"https://{HOST}{path}", "authorization_servers": [f"https://portal.{SUFFIX}"],
+                "bearer_methods_supported": ["header"]}))
+
+    async def test_a_signed_in_person_works_with_old_and_new_clients(self):
+        self.assertEqual(await self.where("owner-token"), "one")
+        self.assertEqual(await self.where("owner-token", "auto"), "one")
+        methods = [method for method, path, _headers in self.one.seen if path == "/mcp"]
+        self.assertTrue({"GET", "POST", "DELETE"} <= set(methods), methods)
+        self.assertTrue(any("mcp-session-id" in headers for _m, _p, headers in self.one.seen))
+        self.assertTrue(any("mcp-protocol-version" in headers for _m, _p, headers in self.one.seen))
+        self.assertTrue(all(set(h) <= {"authorization", "host"} for h in self.asked), "the Portal got more than the token")
+        self.assertGreaterEqual(len(self.asked), len(methods), "a request did not ask the Portal")
+
+    async def test_a_token_works_on_its_own_host_only_and_until_it_is_revoked(self):
+        for token in ("wrong", "forge-token", "portal-session"):
+            got = await self.ask(token=token)
+            self.assertEqual((got.status_code, 'error="invalid_token"' in got.headers["www-authenticate"]), (401, True), token)
+        other = self.machine("other", service="forge")      # the same token at a gateway that answers for another name
+        self.tailnet.names[f"forge.{SUFFIX}"] = routes(**other.ports)[HOST]
+        self.assertEqual((await self.ask(token="owner-token", host=f"forge.{SUFFIX}")).status_code, 401)
+        self.assertEqual((await self.ask(path="/mcp/computer", token="friend-token")).status_code, 403,
+                         "signed in, but no administrator")
+        self.assertEqual((await self.ask(path="/mcp/computer", token="owner-token")).status_code, 200)
+        del self.tokens["owner-token"]                      # expired, or the user was disabled
+        self.assertEqual((await self.ask(path="/mcp/computer", token="owner-token")).status_code, 401)
+        self.assertEqual([seen[1] for seen in self.one.seen + other.seen], ["/mcp"])
+
+    async def test_no_answer_from_the_portal_refuses(self):
+        self.portal_answers = False
+        self.assertEqual((await self.ask(token="owner-token")).status_code, 503)
+        self.stop_portal()
+        self.assertEqual((await self.ask(token="owner-token")).status_code, 503)
+        self.assertEqual(self.one.seen, [])
+
+    async def test_the_mcp_servers_never_see_who_called_or_the_token(self):
+        for _ in range(2):      # the second request would carry a cookie the first answer planted
+            got = await self.ask(path="/mcp/computer", token="owner-token", Cookie="mios_portal=x", **FORGED)
+            self.assertNotIn("set-cookie", got.headers)
+        for method, path, headers in self.one.seen:
+            self.assertEqual((method, path), ("POST", "/mcp"))
+            self.assertLessEqual(set(headers), {"host", "accept", "content-type", "content-length"})
+            self.assertTrue(headers["host"].startswith("127.0.0.1:"))
+
+    async def test_only_the_exact_host_and_origin_are_served(self):
+        good = {"Host": f"{HOST}:443"}, {"Origin": f"https://{HOST}"}
+        wrong = [(421, {"Host": h}) for h in (f"one.{SUFFIX}", f"x.{HOST}", f"{HOST}.evil.example", f"{HOST}:8443", "127.0.0.1")]
+        wrong += [(403, {"Origin": o}) for o in (f"https://portal.{SUFFIX}", f"http://{HOST}", f"https://{HOST}.evil.example", "null")]
+        for status, headers in [(200, h) for h in good] + wrong:
+            got = await self.ask(path="/mcp/computer", token="owner-token", **headers)
+            self.assertEqual(got.status_code, status, headers)
+        self.assertEqual(len(self.one.seen), len(good))
+        self.assertEqual((await self.ask(path="/mcp/other", token="owner-token")).status_code, 404)
+
+    async def test_a_missing_server_does_not_break_the_other(self):
+        self.one.stops.pop("computer")()
+        self.assertEqual((await self.ask(path="/mcp/computer", token="owner-token")).status_code, 503)
+        self.assertEqual(await self.where("owner-token"), "one")
+        self.one.stops.pop("mcp")()
+        self.assertEqual((await self.ask(token="owner-token")).status_code, 503)
+        self.assertEqual((await self.ask()).status_code, 401, "the probe of the name must keep its sign-in answer")
+
+    async def test_events_arrive_while_the_stream_is_open(self):
+        async with httpx2.AsyncClient(transport=self.tailnet, timeout=10) as client, client.stream(
+                "GET", f"https://{HOST}/mcp/computer", headers={"Authorization": "Bearer owner-token"}) as got:
+            self.assertEqual((got.status_code, got.headers["content-type"].partition(";")[0]), (200, "text/event-stream"))
+            self.assertEqual(await anext(got.aiter_raw()), b"data: first\n\n")
+
+    async def start_session(self, token):
+        body = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}
+        headers = {"Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream"}
+        async with httpx2.AsyncClient(transport=self.tailnet, timeout=20) as client:
+            return (await client.post(f"https://{HOST}/mcp", json=body, headers=headers)).headers["mcp-session-id"]
+
+    async def test_a_session_stays_with_its_machine_and_its_user(self):
+        session = await self.start_session("owner-token")
+        listen = {"Mcp-Session-Id": session, "Accept": "application/json, text/event-stream"}
+        reached = len(self.one.seen)
+        for method in ("POST", "GET", "DELETE"):            # GET is the event stream
+            self.assertEqual((await self.ask(method, token="guest-token", **listen)).status_code, 404, "another user's session")
+            self.assertEqual((await self.ask(method, **listen)).status_code, 401, "nobody signed in")
+            self.assertEqual((await self.ask(method, "/mcp/computer", "owner-token", **listen)).status_code, 404)
+        self.assertEqual(len(self.one.seen), reached, "a stolen session id reached an MCP server")
+        two = self.machine("two")
+        self.publish(two)                                   # the first machine went away
+        for method in ("POST", "GET", "DELETE"):
+            got = await self.ask(method, token="owner-token", **listen)
+            self.assertEqual((got.status_code, got.json()["error"]["message"]), (404, "Session not found: start a new one"))
+        self.assertEqual(two.seen, [], "a session of another machine reached an MCP server")
+        self.assertEqual(await self.where("owner-token"), "two", "the same sign-in starts a new session on the new machine")
+        self.publish(self.one)
+        self.assertEqual((await self.ask("DELETE", token="owner-token", **listen)).status_code, 200)
+
+    async def test_an_open_request_ends_soon_after_the_person_loses_access(self):
+        session = (await self.ask(path="/mcp/computer", token="owner-token")).headers["mcp-session-id"]
+        headers = {"Authorization": "Bearer owner-token", "Mcp-Session-Id": session}
+        settings = Path(self.one.dir.name, "settings.json")
+        hosted = settings.read_text()
+        events = {"logged out": lambda: self.tokens.pop("owner-token"),
+                  "switched off": lambda: self.tokens.update({"owner-token": ("friend", HOST)}),
+                  "the database is down": lambda: setattr(self, "portal_answers", False),
+                  "the database hangs": lambda: setattr(self, "portal_answers", None),
+                  "another machine took over": lambda: settings.write_text(hosted.replace('"hosted": true', '"hosted": false'))}
+        for method, body in (("GET", ""), ("POST", '{"id": 7, "method": "stream"}'), ("POST", '{"id": 8, "method": "wait"}')):
+            for label, event in events.items():
+                self.tokens["owner-token"], self.portal_answers = ("owner", HOST), True
+                settings.write_text(hosted)
+                self.one.bodies.clear()
+                async with httpx2.AsyncClient(transport=self.tailnet, timeout=20) as client:
+                    if "wait" in body:                      # a tool that has not answered yet
+                        asyncio.get_running_loop().call_later(0.5, event)
+                        began = time.monotonic()
+                        got = await client.request(method, f"https://{HOST}/mcp/computer", headers=headers, content=body)
+                        self.assertEqual(got.status_code, 401)
+                    else:
+                        async with client.stream(method, f"https://{HOST}/mcp/computer", headers=headers, content=body) as got:
+                            chunks = got.aiter_raw()
+                            self.assertEqual(await anext(chunks), b"data: first\n\n")
+                            event()
+                            began = time.monotonic()
+                            async for _chunk in chunks:
+                                self.assertLess(time.monotonic() - began, 5, (method, label))
+                self.assertLess(time.monotonic() - began, 5.5, (method, label))
+                if method == "POST":
+                    await asyncio.sleep(0.5)                # the server hears of it after the person's stream has ended
+                    cancelled = [json.loads(b) for b in self.one.bodies if "notifications/cancelled" in b]
+                    self.assertEqual([c["params"]["requestId"] for c in cancelled], [json.loads(body)["id"]], label)
+
+    async def test_the_log_has_no_credentials(self):
+        await self.where("owner-token")
+        self.one.stops.pop("computer")()
+        for headers in ({}, {"Host": "wrong"}, {"Origin": "null"}):
+            await self.ask(path="/mcp/computer?token=owner-token", token="owner-token", Cookie="owner-token", **headers)
+        self.one.process.terminate()
+        self.one.process.wait(20)
+        self.assertNotIn("owner-token", Path(self.one.log.name).read_text())
+
+    async def test_without_its_settings_the_gateway_refuses_everything(self):
+        os.unlink(f"{self.one.dir.name}/settings.json")
+        self.assertEqual((await self.ask()).status_code, 401)
+        self.assertEqual((await self.ask(token="owner-token")).status_code, 421)
+
+    def test_the_shipped_unit_reads_the_settings_the_sync_writes(self):
+        data = tomllib.loads(SSOT.read_text())
+        unit = data["units"]["mios-mcp-gateway.service"]["Service"]
+        self.assertEqual(unit["ExecStart"].split(), [
+            data["mcp"]["python"], "/usr/libexec/mios/mios-mcp-gateway", data["mcp"]["gateway"]["settings"].replace("/run", "%t", 1)])
+        self.assertEqual((unit["DynamicUser"], unit["IPAddressDeny"], unit["IPAddressAllow"]), ("yes", "any", "localhost"))
+
+
+class Device:
+    """The person's device: a browser with its cookies, and the MCP program's token store."""
+
+    def __init__(self, tailnet):
+        self.browser = httpx2.AsyncClient(transport=tailnet, timeout=20)
+        self.back, self.tokens, self.info, self.pages = None, None, None, []
+
+    async def open(self, address):
+        page = await self.browser.get(address)
+        self.pages.append((page.status_code, page.headers.get("location", "")))
+        if page.status_code == 303:         # not signed in: the one login
+            login = f"https://portal.{SUFFIX}/portal/login"
+            answer = await self.browser.post(login, data={"password": "planted login"})
+            address = f"https://portal.{SUFFIX}{answer.headers['location']}"
+        self.back = parse_qs(urlsplit((await self.browser.post(address)).headers["location"]).query)
+
+    async def code(self):
+        return AuthorizationCodeResult(**{name: self.back[name][0] for name in ("code", "state", "iss")})
+
+    async def get_tokens(self): return self.tokens
+    async def set_tokens(self, tokens): self.tokens = tokens
+    async def get_client_info(self): return self.info
+    async def set_client_info(self, info): self.info = info
+
+
+@unittest.skipUnless("class _Store" in (PIPE / "test_mios_portal.py").read_text() and importlib.util.find_spec("fastapi"),
+                     "needs the Portal's sign-in for other services, and agent-pipe's interpreter")
+class TestOneSignIn(GatewayCase):
+    """With the real Portal: one login covers both names, through the standard MCP authorization flow."""
+
+    async def test_one_login_covers_both_names_and_no_token_works_on_another_host(self):
+        sys.path.insert(0, str(PIPE))
+        import test_mios_portal as live
+        with live._LiveAgentPipe() as pipe:
+            machines = [Machine(name, pipe.local) for name in ("one", "two")]
+            self.addCleanup(lambda: [m.stop() for m in machines])
+            self.publish(machines[0])
+            self.tailnet.names[f"portal.{SUFFIX}"] = routes(portal_tailnet=pipe.tailnet)[f"portal.{SUFFIX}"]
+            device = Device(self.tailnet)
+            for path, machine in (("/mcp", machines[0]), ("/mcp/computer", machines[0]), ("/mcp", machines[1])):
+                self.publish(machine)
+                device.tokens = device.tokens if machine is machines[1] else None   # each program gets its own token
+                auth = OAuthClientProvider(f"https://{HOST}{path}", OAuthClientMetadata(
+                    redirect_uris=["http://127.0.0.1:5999/callback"]), device, device.open, device.code)
+                async with httpx2.AsyncClient(transport=self.tailnet, timeout=20, auth=auth) as http:
+                    if path == "/mcp":
+                        async with Client(streamable_http_client(f"https://{HOST}{path}", http_client=http)) as client:
+                            self.assertEqual((await client.call_tool("where", {})).content[0].text, machine.name)
+                    else:
+                        self.assertEqual((await http.post(f"https://{HOST}{path}", json={})).status_code, 200)
+            self.assertEqual(device.pages, [(303, "/login"), (200, "")], "a second login, or a question after the takeover")
+            token = device.tokens.access_token
+            cookies = {c.domain for c in device.browser.cookies.jar}
+            self.assertEqual({d.lstrip(".") for d in cookies}, {f"portal.{SUFFIX}"}, "a cookie left the Portal's own name")
+            session = "; ".join(f"{c.name}={c.value}" for c in device.browser.cookies.jar)
+            value = next(c.value for c in device.browser.cookies.jar if c.name == "mios_portal")
+            self.assertEqual((await self.ask(path="/mcp/computer", token=token)).status_code, 200)
+            for label, got in (
+                    ("the Portal's cookie at ai", await self.ask(Cookie=session)),
+                    ("the Portal's session as a token at ai", await self.ask(token=value)),
+                    ("the ai token at the Portal", await self.ask("GET", "/v1", token=token, host=f"portal.{SUFFIX}"))):
+                self.assertEqual(got.status_code, 401, label)
+            async with httpx2.AsyncClient(transport=self.tailnet, timeout=20) as client, client.stream(
+                    "GET", f"https://{HOST}/mcp/computer", headers={"Authorization": f"Bearer {token}"}) as got:
+                chunks = got.aiter_raw()
+                await anext(chunks)
+                pipe.store.run("UPDATE account SET enabled = 0 WHERE name = 'owner'")
+                began = time.monotonic()
+                async for _chunk in chunks:
+                    self.assertLess(time.monotonic() - began, 5, "PostgreSQL switched the person off")
+            await device.browser.aclose()
+
+
+if __name__ == "__main__":
+    unittest.main()

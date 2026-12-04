@@ -524,6 +524,7 @@ class _LiveAgentPipe:
             mock.patch.object(portal, "PORTAL_USER", "owner"),
             mock.patch.object(auth, "_db", self.store.answer),
             mock.patch.object(auth, "RECHECK_S", 0.2),
+            mock.patch("mios_callers.counted_as", lambda _scope, client: client),     # these tests are tailscaled, which is root
             mock.patch.object(config, "_toml_section", lambda name: {"gateway": {"settings": str(settings)}} if name == "mcp"
                               else {"apply": self.apply} if name == "accounts" else real(name))]
         for patch in self.patches:

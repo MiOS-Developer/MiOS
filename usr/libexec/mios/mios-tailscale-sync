@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Enrolls a logged-out node, syncs Tailscale to SSOT [tailscale]/[headscale], keeps an exit node only while it beats the uplink, applies the [tailscale.serve.routes.*] proxies and the [tailscale.services.*] svc: named services it owns (advertise / drain / clear for failover across every matching host), prints the tailnet policy they need (--policy) and serves the read-only agent share (--share-serve).
 # AI-related: /usr/share/mios/mios.toml, /etc/mios/mios.toml, tailscaled.service, mios-headscale, mios-tailscale-sync.timer, test_mios_tailscale_sync.py, usr/share/mios/windows/mios-tailscale-serve.ps1
-# AI-functions: _load_data, _load_config, _health_config, _ts, find_tailscale, get_status, select_exit_node, _node_flags, build_set_cmd, _mint_token, _api_message, mint_auth_key, _auth_key_source, build_up_cmd, enroll, probe, direct_interface, exit_is_worse, _active_exit_ip, sync_mesh, dns_name, render_routes, live_routes, plan_serve, serve_cmd, legacy_ttyd_handler, dropin_path, forge_dropin, render_services, node_identity, selects, live_services, machine_ahead, windows_host_cli, plan_services, svc_cmd, gate_service, sync_services, render_policy, sync_serve, share_serve
+# AI-functions: _load_data, _load_config, _health_config, _ts, find_tailscale, get_status, select_exit_node, _node_flags, build_set_cmd, _mint_token, _api_message, mint_auth_key, _auth_key_source, build_up_cmd, enroll, probe, direct_interface, exit_is_worse, _active_exit_ip, sync_mesh, dns_name, render_routes, live_routes, plan_serve, serve_cmd, legacy_ttyd_handler, dropin_path, forge_dropin, render_services, node_identity, selects, live_services, machine_ahead, windows_host_cli, plan_services, svc_cmd, gate_service, sync_services, render_policy, write_gateway_settings, sync_serve, share_serve
 """'MiOS' Tailscale mesh client synchronization daemon/helper.
 
 Derives Tailscale connection settings from layered mios.toml SSOT:
@@ -82,7 +82,8 @@ each endpoint: a service whose upstream stops answering is drained (`serve drain
 connections, open ones finish) and advertised again once it answers; a service this node
 no longer hosts is drained, then cleared drain_s later (`serve clear` when every handler
 in it is ours, else `off` per endpoint); a per-host service (its data does not replicate)
-is hosted by the first online machine of `order` alone; a refused one (an open upstream behind
+is hosted by the first online machine of `order` alone; a `partial` service stays while any
+of its routes answers; a refused one (an open upstream behind
 require_auth, a vendor-default login) is withdrawn at once. Ownership is the same
 serve-owned.json record; a hand-made or foreign handler is never touched, a service
 drained by hand stays drained, and `serve reset` is never run. When this node serves the
@@ -684,6 +685,9 @@ def _render_endpoint(name, r: dict, ports: dict, loop: str) -> tuple[dict | None
     path = "" if proto == "tcp" else str(r.get("path") or "/")
     if proto == "https" and not _SERVE_PATH.match(path):
         return None, "path must be / or /segment/.../ (ending in /)"
+    target_path = str(r.get("target_path") or "")
+    if target_path and (proto != "https" or not _SERVE_PATH.match(target_path + "/")):
+        return None, "target_path must be /segment/... (not ending in /) on an https route"
     probes = r.get("auth_probe_paths", ["/"])
     if not (isinstance(probes, list) and probes and all(isinstance(p, str) and _PROBE_PATH.match(p)
                                                          for p in probes)):
@@ -700,7 +704,7 @@ def _render_endpoint(name, r: dict, ports: dict, loop: str) -> tuple[dict | None
 
     return {"name": str(name), "proto": proto, "upstream": up, "loopback": loop, "path": path,
             "require_auth": bool(r.get("require_auth")), "credential": cred,
-            "target": f"tcp://{auth}" if proto == "tcp" else f"{'https+insecure' if tls else 'http'}://{auth}",
+            "target": f"tcp://{auth}" if proto == "tcp" else f"{'https+insecure' if tls else 'http'}://{auth}{target_path}",
             "probes": [] if proto == "tcp" else [probe_url(p) for p in probes]}, ""
 
 
@@ -1147,7 +1151,7 @@ def render_services(data: dict) -> tuple[list[dict], list[str], dict | None]:
             errors.append(f"{svc}: {bad}")
             continue
         out.append({"key": str(label), "svc": svc, "hosts": list(hosts), "clients": list(clients),
-                    "data": data_kind, "endpoints": eps})
+                    "data": data_kind, "endpoints": eps, "partial": s.get("partial") is True})
     return out, errors, settings
 
 
@@ -1338,15 +1342,28 @@ def _tcp_alive(host: str, port: int) -> bool:
 
 
 def gate_service(data: dict, s: dict) -> str:
-    """'up', 'down' or 'refused: <why>' for a service this node would host. Its login rules
-    are its routes' (credential, require_auth with every auth probe) and one refused
-    endpoint refuses the service; it is up only while EVERY endpoint answers."""
-    for ep in s["endpoints"]:
+    """'up', 'down' or 'refused: <why>' for a service this node would host: all its endpoints
+    together, or, when it is `partial`, each alone. A partial service is up while any endpoint
+    answers. Only a refused one leaves it (s["refused"]); one that is down keeps its listener,
+    where tailscaled answers 502, because Tailscale routes a name only to a host with all its ports."""
+    if not s.get("partial"):
+        return _gate_endpoints(data, s["endpoints"])
+    states = [(ep, _gate_endpoints(data, [ep])) for ep in s["endpoints"]]
+    s["refused"] = [(ep, state) for ep, state in states if state.startswith("refused")]
+    s["endpoints"] = [ep for ep, state in states if not state.startswith("refused")]
+    return "up" if any(state == "up" for _ep, state in states) else s["refused"][0][1] if s["refused"] else "down"
+
+
+def _gate_endpoints(data: dict, endpoints: list[dict]) -> str:
+    """The gate of endpoints that are offered together. Their login rules are their routes'
+    (credential, require_auth with every auth probe) and one refused endpoint refuses all; they
+    are up only while EVERY one answers."""
+    for ep in endpoints:
         why = _vendor_default_login(data, ep["credential"]) if ep.get("credential") else ""
         why = why or (_auth_refusal(ep) if ep.get("require_auth") else "")
         if why:
             return f"refused: {ep['name']}: {why}"
-    for ep in s["endpoints"]:
+    for ep in endpoints:
         if ep.get("require_auth"):
             down = ep.get("down")
         elif ep["proto"] == "tcp":
@@ -1415,6 +1432,9 @@ def sync_services(ts_bin: str, data: dict, status: dict, serve_status: dict, own
         if not (tags and selects(s["hosts"], tags, names)):
             continue
         state = gate_service(data, s)
+        for ep, why in s.get("refused", []) if state == "up" else []:
+            _log(f"services: {s['svc']}: {why}")
+            rc = 1 if _rkey(ep["proto"], ep["port"], ep["path"]) in owned_eps.get(s["svc"], {}) else rc
         if state.startswith("refused"):
             _log(f"services: {s['svc']}: {state}")
             # A service this machine never offered is simply not offered; one it did offer is withdrawn.
@@ -1435,6 +1455,9 @@ def sync_services(ts_bin: str, data: dict, status: dict, serve_status: dict, own
         label = f"{svc} ({ep['proto']}:{ep['port']}{ep['path']})" if ep else svc
         if action in ("keep",):
             published.setdefault(svc, set()).add(ep["name"])
+            continue
+        if action in ("add", "replace", "adopt") and ep.get("down"):
+            _log(f"services: {label}: it has not shown its login yet -- not published until it answers")
             continue
         if action in ("conflict", "hold", "down", "standby", "wait", "hand-drained"):
             _log({"conflict": f"services: {label}: a different hand-made handler or protocol holds this "
@@ -1540,6 +1563,22 @@ def render_policy(data: dict) -> dict:
         grants.append({"src": sorted(settings["clients"]), "dst": tags, "ip": list(settings["host_access"])})
     return {"tagOwners": {t: list(settings["tag_owners"]) for t in tags},
             "autoApprovers": {"services": approvers}, "grants": grants, "serviceDefinitions": defs}
+
+
+def write_gateway_settings(data: dict, suffix: str, owned: dict) -> None:
+    """What mios-mcp-gateway needs of [mcp.gateway] and the tailnet's name: it runs as a
+    throwaway uid that reads no mios.toml tier. No secret is in it. `hosted`: this machine offers the name now."""
+    gw = (data.get("mcp") or {}).get("gateway")
+    if not (gw and suffix):
+        return
+    eps, drained = _svc_owned(owned)
+    svc = f"svc:{gw['service']}"
+    urls = {name: mios_toml.expand_refs(data, url) for name, url in gw["backends"].items()}
+    _write_private(gw["settings"], json.dumps({
+        "host": f"{gw['service']}.{suffix}", "sign_in": f"https://{gw['sign_in']}.{suffix}",
+        "portal": mios_toml.expand_refs(data, gw["portal"]),
+        "backends": {"/mcp" if name == "mcp" else f"/mcp/{name}": url for name, url in urls.items()},
+        "hosted": svc in eps and svc not in drained}), 0o644)
 
 
 def sync_serve(dry_run: bool = False, check: bool = False, data: dict | None = None) -> int:
@@ -1652,6 +1691,8 @@ def sync_serve(dry_run: bool = False, check: bool = False, data: dict | None = N
         if migrate:
             owned[LEGACY_TTYD_MARK] = "done"
         _write_private(state, json.dumps(owned, sort_keys=True))
+    if not (check or dry_run):
+        write_gateway_settings(data, tailnet_suffix(status), owned)
     return 1 if (check and drift) else rc
 
 

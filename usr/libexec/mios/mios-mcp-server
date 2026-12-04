@@ -75,6 +75,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 
 sys.path.insert(0, os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib", "mios"))
+import mios_callers  # noqa: E402
 import mios_toml  # noqa: E402  -- the ONE shared layered-mios.toml resolver
 
 
@@ -2029,7 +2030,7 @@ def _serve_http(server, port: int, host: str = "127.0.0.1") -> None:
         f"[mios-mcp] SDK Streamable HTTP on {host}:{port}/mcp "
         f"(verb relay -> {AGENT_PIPE_URL})\n"
     )
-    uvicorn.run(app, host=host, port=port, log_level="warning")
+    uvicorn.run(mios_callers.LocalCallers(app), host=host, port=port, log_level="warning", proxy_headers=False)
 
 
 FORBIDDEN_SINGLE_FLAGS = {

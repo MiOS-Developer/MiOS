@@ -4884,7 +4884,8 @@ def main() -> int:
              ROUTER_ENABLED, ROUTER_MODEL)
 
     tailnet = ((_toml_section("remote") or {}).get("rdp") or {}).get("tailscale_cidrs")
-    served = _TailnetSignIn(app, local_port=PORT, tailnet=tailnet)
+    from mios_callers import LocalCallers
+    served = _TailnetSignIn(LocalCallers(app, {"/portal/session"}), local_port=PORT, tailnet=tailnet)
 
     async def _serve_all():
         http_cls = _make_peercred_protocol()
