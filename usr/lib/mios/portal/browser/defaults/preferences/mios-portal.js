@@ -17,11 +17,10 @@ pref("general.config.sandbox_enabled", false);
 pref("sidebar.revamp", true);
 pref("sidebar.verticalTabs", true);
 pref("sidebar.position_start", true);
-pref("sidebar.visibility", "expand-on-hover");
+pref("sidebar.visibility", "always-show");
 pref("sidebar.main.tools", "aichat,history,bookmarks");
 pref("browser.ml.chat.sidebar", true);
 pref("mios.portal.chat.end", true);
-pref("mios.portal.chat.autohide", true);
 pref("mios.portal.hide-window-controls", true);
 
 // Compact density, dark MiOS glass behind the pages.
@@ -95,6 +94,10 @@ pref("media.gmp-manager.chromium-update-url", "");
 pref("media.gmp-gmpopenh264.autoupdate", false);
 pref("media.gmp-widevinecdm.autoupdate", false);
 pref("media.gmp-widevinecdm.allow-chromium-update", false);
+
+// Cameras: WebRTC pickers list PipeWire cameras through the camera portal, including MiOS RDP
+// remote cameras (media.role=Camera); false limits Gecko to direct /dev/video* devices.
+pref("media.webrtc.camera.allow-pipewire", true);
 
 // Region URL
 pref("browser.region.network.url", "");
