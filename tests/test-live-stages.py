@@ -233,6 +233,45 @@ dconf() {{ echo compiled > "{self.root}/etc/dconf/db/local"; }}
             self.assertTrue(self.path("etc/dconf/db/local").is_file(), "the compiled database was moved away")
 
 
+class CursorDefaultTests(StageFixture):
+    def cursor(self,extra=""):
+        # Exercise only the real file-writing block. No package, download, theme renderer or host stage runs.
+        source=(ROOT/'automation/57-gnome.sh').read_text()
+        block=source[source.index('# The "default" theme'):source.index('mkdir -p /usr/share/cursors/xorg-x11')]
+        block=block.replace('/usr/share/icons/',str(self.root)+'/usr/share/icons/')
+        harness='set -euo pipefail\ndie(){ printf "%s\\n" "$*" >&2; exit 1; }; mios_ok(){ :; }\nBIBATA_DIR=/usr/share/icons/Bibata-Modern-Classic\n'+extra+'\n'+block
+        return subprocess.run(['bash','-c',harness],capture_output=True,text=True,timeout=5,
+                              env={'PATH':os.environ['PATH'],'HOME':str(self.root)})
+
+    def test_regular_default_is_installed_and_identical_rerun_keeps_inode(self):
+        dest=self.put('usr/share/icons/default/index.theme','[Icon Theme]\nInherits=Adwaita\n')
+        result=self.cursor();self.assertEqual(result.returncode,0,result.stderr)
+        self.assertIn('Inherits=Bibata-Modern-Classic\n',dest.read_text())
+        before=dest.stat();result=self.cursor();self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual((dest.stat().st_ino,dest.stat().st_mtime_ns),(before.st_ino,before.st_mtime_ns))
+        self.assertEqual(dest.stat().st_mode&0o777,0o644)
+
+    def test_existing_theme_symlink_target_is_not_overwritten(self):
+        target=self.put('operator-selected-theme/cursor.theme','operator theme\n');before=target.stat()
+        dest=self.path('usr/share/icons/default/index.theme');dest.parent.mkdir(parents=True);dest.symlink_to(target)
+        result=self.cursor();self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(target.read_text(),'operator theme\n')
+        self.assertEqual((target.stat().st_ino,target.stat().st_mtime_ns),(before.st_ino,before.st_mtime_ns))
+        self.assertFalse(dest.is_symlink());self.assertIn('Inherits=Bibata-Modern-Classic\n',dest.read_text())
+
+    def test_linked_default_directory_refuses_without_changing_theme(self):
+        target=self.put('operator-selected-theme/index.theme','operator theme\n')
+        dest=self.path('usr/share/icons/default');dest.parent.mkdir(parents=True);dest.symlink_to(target.parent,target_is_directory=True)
+        result=self.cursor();self.assertNotEqual(result.returncode,0)
+        self.assertTrue(dest.is_symlink());self.assertEqual(target.read_text(),'operator theme\n')
+
+    def test_failed_atomic_replace_keeps_old_entry_and_cleans_own_temporary(self):
+        dest=self.put('usr/share/icons/default/index.theme','operator theme\n')
+        result=self.cursor('mv(){ return 42; }')
+        self.assertNotEqual(result.returncode,0);self.assertEqual(dest.read_text(),'operator theme\n')
+        self.assertEqual(list(dest.parent.glob('.mios-index.*')),[])
+
+
 class ModelPrepTests(StageFixture):
     seed, store = "usr/share/mios/llamacpp/models", "var/lib/mios/llamacpp/models"
     spec = "head.gguf=org/repo:head,embed.gguf=org/repo:embed"

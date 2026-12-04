@@ -45,11 +45,22 @@ mios_record_resolved Bibata-Modern-Classic "v${mios_pin_version}" \
 mios_ok "Bibata cursor installed: $(find "$BIBATA_DIR/cursors/" -mindepth 1 -maxdepth 1 | wc -l) cursors"
 
 # The "default" theme is what the compositor and every client without a cursor setting of its own load. libXcursor owns
-# the file that names it (Inherits=Adwaita), so update-alternatives refuses to link over it: write the file itself.
-install -d -m 0755 /usr/share/icons/default
-printf '[Icon Theme]\nName=Default\nComment=MiOS default cursor\nInherits=%s\n' "${BIBATA_DIR##*/}" \
-    > /usr/share/icons/default/index.theme
-chmod 0644 /usr/share/icons/default/index.theme
+# the file that names it (Inherits=Adwaita), so update-alternatives refuses to link over it. Replace only the managed
+# entry: writing through an existing alternatives/custom-theme link would truncate the selected theme's own file.
+(
+    _default_cursor_dir=/usr/share/icons/default
+    [ ! -L "$_default_cursor_dir" ] || die "Default cursor directory is a link; preserve its selected theme"
+    install -d -m 0755 "$_default_cursor_dir"
+    _cursor_tmp="$(mktemp "$_default_cursor_dir/.mios-index.XXXXXX")"
+    trap 'rm -f -- "$_cursor_tmp"' EXIT
+    printf '[Icon Theme]\nName=Default\nComment=MiOS default cursor\nInherits=%s\n' "${BIBATA_DIR##*/}" > "$_cursor_tmp"
+    chmod 0644 "$_cursor_tmp"
+    if [ ! -L "$_default_cursor_dir/index.theme" ] && cmp -s -- "$_cursor_tmp" "$_default_cursor_dir/index.theme"; then
+        : # An identical rerun preserves the installed inode and metadata.
+    else
+        mv -Tf -- "$_cursor_tmp" "$_default_cursor_dir/index.theme"
+    fi
+)
 mios_ok "Default cursor theme: ${BIBATA_DIR##*/}"
 
 mkdir -p /usr/share/cursors/xorg-x11
