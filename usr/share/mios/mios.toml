@@ -10232,13 +10232,12 @@ enable = true
 pkgs = [
     "steam",                  # Steam launcher + bundled Proton runtime
     "wine",                   # Win32/Win64 compatibility layer (>=11 in Fedora 44)
-    "wine-staging",           # patchset for newer-game compat
     "winetricks",             # script collection for game prereqs
     "lutris",                 # game launcher with multiple runners
     "gamescope",              # Valve's microcompositor (HDR / FSR upscaling)
     "mangohud",               # in-game perf HUD
-    "vkbasalt",               # post-processing (sharpening, AO)
-    "goverlay",               # GUI for mangohud / vkbasalt config
+    "vkBasalt",               # post-processing (sharpening, AO); dnf matches the name's case
+    "goverlay",               # GUI for mangohud / vkBasalt config
     "protontricks",           # winetricks for Steam-installed games
 ]
 

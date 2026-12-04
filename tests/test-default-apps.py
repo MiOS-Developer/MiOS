@@ -89,6 +89,13 @@ class DesktopPackages(unittest.TestCase):
     def test_fonts_cover_emoji_and_east_asian_text(self):
         self.declared("gnome", ["google-noto-color-emoji-fonts", "google-noto-sans-cjk-vf-fonts"])
 
+    def test_declared_features_are_installed_by_a_stage(self):
+        stage = (ROOT / "automation/21-virt.sh").read_text()
+        for section in ("steam", "docgen", "nut"):
+            self.assertIn(f'\ninstall_packages "{section}"\n', stage)
+        self.declared("steam", ["vkBasalt"])
+        self.assertNotIn("wine-staging", SSOT["packages"]["steam"]["pkgs"])
+
 
 if __name__ == "__main__":
     unittest.main()
