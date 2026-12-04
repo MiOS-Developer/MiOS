@@ -148,6 +148,11 @@ class BootGraph(unittest.TestCase):
                     wrong[path.name] = sorted(both)
         self.assertEqual(wrong, {})
 
+    def test_the_secrets_wait_for_a_writable_root_without_local_fs(self):
+        # systemd drops local-fs.target when another package's unit makes a cycle with it.
+        d = directives(ROOT / "usr/lib/systemd/system/mios-secret-init.service")
+        self.assertIn("systemd-remount-fs.service", d["After"])
+
     def pulled_in(self):
         """Every unit a boot into any role target starts, by Wants-type dependencies and .wants links."""
         seen, queue = set(), ["default.target", "graphical.target"] + [f"mios-{r}.target" for r in ROLES]
