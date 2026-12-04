@@ -12,6 +12,7 @@ its token nor its identity headers reach the MCP servers.
 mios-tailscale-sync writes the settings file (argv[1]) from [mcp.gateway] and the tailnet's name. Without
 that file the gateway knows no host of its own, so it refuses everything.
 """
+import asyncio
 import json
 import os
 import sys
@@ -19,6 +20,7 @@ import sys
 import httpx2
 import uvicorn
 from starlette.background import BackgroundTask
+from starlette.exceptions import HTTPException
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, StreamingResponse
 
@@ -26,7 +28,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import mios_callers  # noqa: E402
 
 METADATA = "/.well-known/oauth-protected-resource"      # RFC 9728: where an MCP client learns who signs people in
-ANSWER_S = 10       # the Portal's answer, and the connection to an MCP server
+ANSWER_S = 10       # the Portal's answer, the connection to an MCP server, and the next piece of a request
+BODY_BYTES = 4 * 1024 * 1024        # the MCP SDK's own limit for a request, so MiOS-MCP takes no more either
 REQUEST_HEADERS = {"accept", "content-type", "last-event-id"}
 ANSWER_HEADERS = {"allow", "cache-control", "content-type"}
 
@@ -38,6 +41,21 @@ def mcp_headers(headers, known):
 
 def rpc_error(status, message):
     return JSONResponse({"jsonrpc": "2.0", "id": None, "error": {"code": -32001, "message": message}}, status)
+
+
+async def read_body(request):
+    """The whole body, unless it stops coming or is too long."""
+    body = bytearray()
+    try:
+        async with asyncio.timeout(ANSWER_S) as limit:
+            async for piece in request.stream():
+                limit.reschedule(asyncio.get_running_loop().time() + ANSWER_S)
+                body += piece
+                if len(body) > BODY_BYTES:
+                    raise HTTPException(413, "this request is too long")
+    except TimeoutError:
+        raise HTTPException(408, "the rest of this request did not come") from None
+    return bytes(body)
 
 
 class Gateway:
@@ -148,11 +166,25 @@ class Gateway:
         def cut_off(response):
             response.background = BackgroundTask(self.cancel, url, headers, body)       # once the person's answer has ended
             return response
+
+        def end(status, message):       # no MCP server has heard of this request, and the rest of it is not read
+            response = rpc_error(status, message)
+            response.headers["connection"] = "close"
+            return response, None
+        sent = False
         try:
-            body = await request.body()
             async with allowed():
+                body = await read_body(request)
+                # The upload took its time. Ask once more, and wait no longer than the watch does.
+                if not await asyncio.wait_for(self.may_go_on(authorization, user), mios_callers.ANSWER_S):
+                    return end(401, "signed out")
+                sent = True
                 upstream = await self.send(request.method, url, headers, body)
+        except HTTPException as refusal:
+            return end(refusal.status_code, refusal.detail)
         except TimeoutError:
+            if not sent:
+                return end(401, "signed out")
             return cut_off(rpc_error(401, "signed out")), None
         except (httpx2.HTTPError, ClientDisconnect):
             return rpc_error(503, "this MCP server is not running on this machine"), None

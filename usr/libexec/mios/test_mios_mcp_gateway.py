@@ -384,6 +384,59 @@ class TestGateway(GatewayCase):
                     cancelled = [json.loads(b) for b in self.one.bodies if "notifications/cancelled" in b]
                     self.assertEqual([c["params"]["requestId"] for c in cancelled], [json.loads(body)["id"]], label)
 
+    async def upload(self, pieces, event=None, length=0):
+        """A tool call whose body arrives in pieces, half a second apart. event() comes after the first piece. Returns
+        the answer's status (0: none), the seconds it took since the event, and how many requests reached the server."""
+        session = (await self.ask(path="/mcp/computer", token="owner-token")).headers["mcp-session-id"]
+        self.one.seen.clear()
+        reader, writer = await asyncio.open_connection("127.0.0.1", self.one.port)
+        writer.write((f"POST /mcp/computer HTTP/1.1\r\nHost: {HOST}\r\nAuthorization: Bearer owner-token\r\n"
+                      f"Mcp-Session-Id: {session}\r\nContent-Length: {length or len(b''.join(pieces))}\r\n\r\n").encode())
+        answer, began = asyncio.create_task(reader.readline()), time.monotonic()
+        for number, piece in enumerate(pieces):
+            if number == 1 and event:
+                event()
+                began = time.monotonic()
+            writer.write(piece)
+            await asyncio.wait({answer}, timeout=0.5)
+            if answer.done():
+                break
+        await asyncio.wait({answer}, timeout=15)
+        took, status = time.monotonic() - began, int(answer.result().split()[1]) if answer.done() else 0
+        await asyncio.sleep(0.5)                            # a cancel message would follow the answer
+        answer.cancel()
+        writer.close()
+        return status, took, len(self.one.seen)
+
+    async def assert_access_ends(self, pieces):
+        for label, event in {"logged out": lambda: self.tokens.pop("owner-token"),
+                             "the database hangs": lambda: setattr(self, "portal_answers", None)}.items():
+            self.tokens["owner-token"], self.portal_answers = ("owner", HOST), True
+            status, took, reached = await self.upload(pieces, event)
+            self.assertEqual((status, reached), (401, 0), label)
+            self.assertLess(took, 5, label)
+
+    async def test_an_upload_ends_when_the_person_loses_access(self):
+        call = b'{"id": 7, "method": "tools/call"}'
+        pieces = [call[i:i + 3] for i in range(0, len(call), 3)]        # five seconds
+        status, _took, reached = await self.upload(pieces)
+        self.assertEqual((status, reached), (200, 1), "a slow upload of a person who may use this")
+        await self.assert_access_ends(pieces)
+
+    async def test_access_is_asked_again_right_before_a_request_is_sent_on(self):
+        await self.assert_access_ends([b'{"id": 7,', b' "method": "tools/call"}'])     # over before the watch looks
+
+    async def test_an_upload_that_stalls_is_ended(self):
+        status, took, reached = await self.upload([b'{"id": 7,'], length=40)
+        self.assertEqual((status, reached), (408, 0))
+        self.assertLess(took, 12)
+
+    async def test_a_request_may_be_as_long_as_the_mcp_sdk_takes(self):
+        longest = b"x" * 4 * 1024 * 1024
+        for body, expected in ((longest, (200, 1)), (longest + b"x", (413, 0))):
+            status, _took, reached = await self.upload([body])
+            self.assertEqual((status, reached), expected)
+
     async def test_the_log_has_no_credentials(self):
         await self.where("owner-token")
         self.one.stops.pop("computer")()
