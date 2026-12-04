@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # AI-hint: One login on several machines, against real PostgreSQL servers: it continues on another machine, ends everywhere at once, and a machine that is cut off refuses.
-# AI-related: usr/lib/mios/agent-pipe/mios_pipe/shared_login.py, usr/lib/mios/agent-pipe/mios_pipe/auth.py, tests/with-postgres.sh
+# AI-related: usr/lib/mios/agent-pipe/mios_pipe/shared_login.py, usr/lib/mios/agent-pipe/mios_pipe/auth.py, tests/fixtures/with-postgres.sh
 """Three machines, each with its own PostgreSQL server and certificate; a and b also run the Portal.
 
-    tests/with-postgres.sh '$PY tests/test-shared-login.py'             every check must pass
-    tests/with-postgres.sh '$PY tests/test-shared-login.py without'     each protection taken away: its check must fail
+    tests/fixtures/with-postgres.sh '$PY tests/test-shared-login.py'             every check must pass
+    tests/fixtures/with-postgres.sh '$PY tests/test-shared-login.py without'     each protection taken away: its check must fail
 """
 import asyncio
 import base64
@@ -25,6 +25,10 @@ import time
 from contextlib import suppress
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+if os.geteuid() == 0:       # as in CI; PostgreSQL refuses to run as root
+    os.setgroups([])
+    os.setgid(65534)
+    os.setuid(65534)
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PIPE = ROOT / "usr/lib/mios/agent-pipe"
 LOGIN_DB = ROOT / "usr/libexec/mios/db/mios-login-db.py"       # makes the files a real machine has, from mios.toml
@@ -231,33 +235,51 @@ PROOF = "p" * 43
 PROGRAM = {"redirect_uri": "http://127.0.0.1/cb", "resource": f"https://{AI}/mcp"}
 
 
-def portal_process(servers, without):
+def load_shared_login(without):
+    """The module as it is shipped, without one protection."""
     sys.path[:0] = [str(PIPE), str(ROOT / "usr/lib/mios")]
+    from mios_pipe import shared_login
+    if without == "changes-sent-once":          # whatever went wrong, the next server or connection gets the same change
+        shared_login._NothingSaved = Exception
+    if without == "save-after-reading":         # any server counts, also one that cannot save
+        shared_login._SAVE = "SELECT 1"
+    if without in ("interrupted-saves-refused", "read-only-questions"):
+        connect = shared_login._connect
+
+        async def loose(server):
+            conn = await connect(server)
+            execute = conn.execute
+            if without == "read-only-questions":
+                conn.execute = lambda sql, *params: execute(sql.replace("BEGIN READ ONLY", "BEGIN"), *params)
+            else:
+                conn.warnings = type("Deaf", (list,), {"append": lambda *_: None})()
+            return conn
+        shared_login._connect = loose
+    return shared_login
+
+
+def ask(link, sql, without=""):
+    """One question from this process, to one server."""
+    shared_login = load_shared_login(without)
+    shared_login.SERVERS[:], shared_login._free = [link], {}
+    return asyncio.run(shared_login.ask(sql))
+
+
+def portal_process(servers, without):
     import importlib.util
     from unittest import mock
     if not importlib.util.find_spec("smolagents"):      # the login does not use it, and the container has none
         sys.modules["smolagents"] = mock.MagicMock()
+    shared_login = load_shared_login(without)
     import test_mios_portal
-    from mios_pipe import auth, shared_login
+    from mios_pipe import auth
     from mios_pipe.routing import portal
     shared_login.SERVERS[:] = json.loads(servers)
-    ask = shared_login.ask
-    if without == "save-after-reading":     # any server counts, also one that cannot save
-        shared_login._SAVE = "SELECT 1"
-    if without == "interrupted-saves-refused":
-        connect = shared_login._connect
-
-        async def deaf(server):
-            conn = await connect(server)
-            conn.warnings = type("Deaf", (list,), {"append": lambda *_: None})()
-            return conn
-        shared_login._connect = deaf
-    if without == "changes-sent-once":      # whatever went wrong, the next server or connection gets the same change
-        shared_login._NothingSaved = Exception
+    answer = shared_login.ask
     if without == "shared-database":        # as today: every machine has its own
         shared_login.SERVERS[1:] = []
     if without == "single-step-code":       # a code is looked up first and deleted later
-        async def ask(sql, params=None):
+        async def answer(sql, params=None):
             if sql.startswith("DELETE FROM portal_code WHERE code_hash"):
                 found = await shared_login.ask(sql.replace("DELETE", "SELECT client_id, redirect_uri, resource, challenge, login, expires").split(" RETURNING")[0], params)
                 await asyncio.sleep(1)
@@ -265,7 +287,7 @@ def portal_process(servers, without):
                 return found
             return await shared_login.ask(sql, params)
     with test_mios_portal._LiveAgentPipe() as pipe:
-        auth._db = ask
+        auth._db = answer
         pipe.apply.append("portal")         # everybody signs in with their own password from PostgreSQL
         if without != "random-tokens":      # the Portal drops the signature once the database is shared
             portal._PORTAL_SECRET = b""
@@ -342,26 +364,11 @@ def one_login(a, on_a, on_b):
 def questions(a, c, without=""):
     """A SELECT may run twice, so PostgreSQL must refuse one that changes data."""
     print("-- a question cannot change anything")
-    sys.path[:0] = [str(PIPE), str(ROOT / "usr/lib/mios")]
-    from mios_pipe import shared_login
-    if without:
-        connect = shared_login._connect
-
-        async def loose(server):
-            conn = await connect(server)
-            execute = conn.execute
-            conn.execute = lambda sql, *params: execute(sql.replace("BEGIN READ ONLY", "BEGIN"), *params)
-            return conn
-        shared_login._connect = loose
     a.psql("CREATE FUNCTION sneaky() RETURNS text LANGUAGE sql AS $$INSERT INTO portal_client VALUES ('sneaky', '[]', 0, 0) RETURNING client_id$$")
-
-    def ask(sql):
-        shared_login.SERVERS[:], shared_login._free = [c.link(a)], {}
-        return asyncio.run(shared_login.ask(sql))
-    check("an ordinary question is answered", ask("SELECT 1 AS one") == [{"one": 1}])
-    got = ask("SELECT sneaky()"), a.psql("SELECT count(*) FROM portal_client WHERE client_id = 'sneaky'")
+    check("an ordinary question is answered", ask(c.link(a), "SELECT 1 AS one", without) == [{"one": 1}])
+    got = ask(c.link(a), "SELECT sneaky()", without), a.psql("SELECT count(*) FROM portal_client WHERE client_id = 'sneaky'")
     check("a SELECT that changes data is refused", got == (None, "0"), got)
-    got = ask("SELECT client_id FROM portal_client FOR UPDATE")
+    got = ask(c.link(a), "SELECT client_id FROM portal_client FOR UPDATE", without)
     check("so is a SELECT that locks rows", got is None, got)
 
 
@@ -383,7 +390,8 @@ def lost_answers(a, b, on_a, on_b):
                 os.kill(receiver, signal.SIGCONT)
                 return answer.result()
         finally:
-            os.kill(receiver, signal.SIGCONT)
+            with suppress(ProcessLookupError):      # it starts again after a broken connection
+                os.kill(receiver, signal.SIGCONT)
 
     def settled(sql):
         wait("the save is finished", lambda: a.psql("SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'SyncRep'") == "0")
@@ -427,7 +435,7 @@ def rules(a):
         check(f"{name} is the same as in schema-init.sql", table(TMP / "tables.sql", name) == table(ROOT / "usr/share/mios/postgres/schema-init.sql", name))
 
 
-def cut_off(a, b, c, on_a, on_b):
+def cut_off(a, b, c, on_a, on_b, without=""):
     token = on_a.login()
     check("before: the login works on both machines", [p.who(token) for p in (on_a, on_b)] == [200, 200])
     print("-- machine a is cut off; b and c go on")
@@ -440,12 +448,13 @@ def cut_off(a, b, c, on_a, on_b):
     check("nobody can sign in there", got == 503, got)
     opened = on_a.ask("/portal/login", "POST", urlencode({"password": "planted login"}), local=True)
     check("its owner still gets in at the machine itself", "mios_portal=" in opened[1].get("set-cookie", ""), opened)
+    interrupt = "SELECT count(pg_cancel_backend(pid)) FROM pg_stat_activity WHERE wait_event = 'SyncRep'"
+    wait("earlier saves have ended", lambda: a.psql(interrupt) == "0")
     with concurrent.futures.ThreadPoolExecutor() as pool:
-        answer = pool.submit(on_a.who, token)
-        wait("the answer waits for a second machine", lambda: a.psql(
-            "SELECT count(pg_cancel_backend(pid)) FROM pg_stat_activity WHERE wait_event = 'SyncRep'") != "0", 5)
+        answer = pool.submit(ask, a.link(a), "SELECT 1 AS one", without)
+        wait("the answer waits for another machine", lambda: a.psql(interrupt) == "1", 5)
         got = answer.result()
-    check("an answer whose save was interrupted is refused", got == 503, got)
+    check("an answer whose save was interrupted is refused", got is None, got)
     take_over(b, c)
     got = [on_b.who(token) for _ in range(2)]       # the first question may still go to the old server, and is refused then
     check("the other machines know the login from before, at the latest at the second question", got[1] == 200, got)
@@ -459,7 +468,7 @@ def cut_off(a, b, c, on_a, on_b):
     split("a", cut=False)
     check("its server still says it is", a.psql("SELECT pg_is_in_recovery()") == "f")
     got = [p.who(later) for p in (on_a, on_b)], [p.who(token) for p in (on_a, on_b)]
-    check("its Portal uses the server that is", got == ([200, 200], [401, 401]), got)
+    check("its Portal refuses the login that ended and knows the new one", got == ([200, 200], [401, 401]), got)
     run("pg_ctl", "-D", a.data, "-m", "immediate", "stop")      # it joins again as a copy; its old data is kept
     shutil.move(a.data, a.dir / "before")
     a.copy_of(b)
@@ -501,7 +510,7 @@ WITHOUT = {
     "single-step-code": ("login", "ten tries at once on both machines change a sign-in code for one token"),
     "changes-sent-once": ("answers", "creating a login: the person is told that it failed, and it was saved once, not twice"),
     "read-only-questions": ("questions", "a SELECT that changes data is refused"),
-    "save-after-reading": ("outage", "is refused on the cut-off machine as well"),
+    "save-after-reading": ("outage", "its Portal refuses the login that ended and knows the new one"),
     "interrupted-saves-refused": ("outage", "an answer whose save was interrupted is refused"),
     "confirmed-saves": ("outage", "nobody can sign in there"),
 }
@@ -520,7 +529,7 @@ def test(without=""):
     if part in ("all", "answers"):
         lost_answers(a, b, on_a, on_b)
     if part in ("all", "outage"):
-        cut_off(a, b, c, on_a, on_b)
+        cut_off(a, b, c, on_a, on_b, without)
     if part == "all":
         crash(a, b, c, on_a, on_b)
 
@@ -529,7 +538,7 @@ def main():
     if sys.argv[1:2] == ["--portal"]:
         return portal_process(*sys.argv[2:])
     if not shutil.which("initdb"):
-        print("NOT RUN: there is no PostgreSQL server here. Use tests/with-postgres.sh")
+        print("NOT RUN: there is no PostgreSQL server here. Use tests/fixtures/with-postgres.sh")
         return 77
     if sys.argv[1:2] == ["without"]:
         for protection in sys.argv[2:] or WITHOUT:

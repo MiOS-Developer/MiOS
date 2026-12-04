@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # AI-hint: Runs a test against real PostgreSQL servers in a throwaway container: no network, no volumes, no rights, only images that are already here.
-# AI-related: tests/test-shared-login.py
-# usage: tests/with-postgres.sh '<command from the repo root>'     $PY is a Python with the agent-pipe's libraries.
+# AI-related: tests/test-shared-login.py, tests/test-people-merge.py
+# usage: tests/fixtures/with-postgres.sh '<command from the repo root>'     $PY is a Python with the agent-pipe's libraries.
 # A test starts its own servers with initdb and pg_ctl. Everything ends with the container.
 set -euo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 PG_IMAGE="${MIOS_TEST_PG_IMAGE:-docker.io/pgvector/pgvector:pg18}"
 PY_IMAGE="${MIOS_TEST_PY_IMAGE:-ghcr.io/open-webui/open-webui:main}"
 

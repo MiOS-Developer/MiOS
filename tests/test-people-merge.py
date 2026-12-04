@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Rehearses moving the people of three machines into one login database, on real PostgreSQL databases made from the shipped schema: dump, compare, load, go back.
-# AI-related: usr/libexec/mios/db/mios-people-merge.py, tests/with-postgres.sh, usr/share/mios/postgres/schema-init.sql
-"""tests/with-postgres.sh '$PY tests/test-people-merge.py'"""
+# AI-related: usr/libexec/mios/db/mios-people-merge.py, tests/fixtures/with-postgres.sh, usr/share/mios/postgres/schema-init.sql
+"""tests/fixtures/with-postgres.sh '$PY tests/test-people-merge.py'"""
 import json
 import os
 import pathlib
@@ -10,6 +10,10 @@ import subprocess
 import sys
 import tempfile
 
+if os.geteuid() == 0:       # as in CI; PostgreSQL refuses to run as root
+    os.setgroups([])
+    os.setgid(65534)
+    os.setuid(65534)
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 MERGE = ROOT / "usr/libexec/mios/db/mios-people-merge.py"
 EXPORT = "SELECT jsonb_agg(to_jsonb(a)) FROM account a"
@@ -113,6 +117,6 @@ if __name__ == "__main__":
         finally:
             subprocess.run(["pg_ctl", "-D", str(TMP / "data"), "-m", "immediate", "stop"], capture_output=True)
     else:
-        print("NOT RUN: the rehearsal on real databases. Use tests/with-postgres.sh")
+        print("NOT RUN: the rehearsal on real databases. Use tests/fixtures/with-postgres.sh")
     print(f"{len(failed)} failed")
     sys.exit(bool(failed) or (0 if shutil.which("initdb") else 77))

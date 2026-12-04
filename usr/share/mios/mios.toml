@@ -21787,13 +21787,14 @@ repos = ["https://packages.microsoft.com/config/rhel/9/packages-microsoft-prod.r
 # (xdg-utils) over isolated XDG dirs whose association caches update-desktop-database
 # (desktop-file-utils) builds.
 # mios-ssh-ca's integration test signs real certificates with ssh-keygen (openssh).
+# The shared login is tested against real PostgreSQL servers (postgresql-server).
 # .NET is Fedora's current LTS SDK: Fedora ships no 8.0, and Microsoft's repo may
 # not supply it ([ci.fedora.repo_excludepkgs]); pwsh carries its own runtime.
 packages = ["bubblewrap", "composefs", "systemd", "python3-pillow", "dotnet-sdk-10.0", "powershell",
             "systemd-ukify", "systemd-boot-unsigned", "lua", "edk2-ovmf",
             "quickshell", "qt6-qtdeclarative-devel", "python3-gobject",
             "perl-hivex", "wimlib-utils", "glib2", "xdg-utils", "desktop-file-utils",
-            "openssh"]
+            "openssh", "postgresql-server"]
 
 [ci.fedora.repo_excludepkgs]
 # Per-repository package exclusions, keyed by the repo id the [ci.fedora].repos
@@ -21941,6 +21942,9 @@ unit = [
     "tests/test-diff-accrual.py",
     "tests/test-node-mesh.py",
     "tests/test-db.py",
+    "tests/test-login-files.py",
+    "tests/test-people-merge.py",
+    "tests/test-shared-login.py",
     "tests/test-storage-ceph.py",
     "tests/test-looking-glass.py",
     "tests/test-cat-launcher.py",
@@ -22301,6 +22305,7 @@ tier = "unit"
 
 # Argument-driven fixtures belong to a registered suite; they are not standalone suites.
 [ci.fixture_helpers]
+"tests/fixtures/with-postgres.sh" = "tests/test-shared-login.py"
 "tests/fixtures/mios-rdp/cap-meter.sh" = "tests/test-mios-rdp-native.py"
 "tests/fixtures/mios-rdp/e2e.sh" = "tests/test-mios-rdp-native.py"
 "tests/fixtures/mios-rdp/meter.sh" = "tests/test-mios-rdp-native.py"
