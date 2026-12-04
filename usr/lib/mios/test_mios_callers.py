@@ -108,11 +108,14 @@ class TestWhoIsAllowed(unittest.TestCase):
             return callers.may_use_tools(uid, group)
 
     def test_people_need_postgresql_and_the_admin_group(self):
-        self.assertIs(self.allowed(1000, groups=[10], administrator=True), True)
-        self.assertIs(self.allowed(1000, groups=[10], administrator=False), False)
+        self.assertIs(self.allowed(1007, groups=[10], administrator=True), True)
+        self.assertIs(self.allowed(1007, groups=[10], administrator=False), False)
+        for says in (None, False):      # every program can write to PostgreSQL, or stop it
+            self.assertIs(self.allowed(1000, groups=[10], administrator=says), True, "the owner is never locked out of their own machine")
+            self.assertIs(self.allowed(1000, groups=[1000], administrator=says), False, "not an administrator of this machine")
         self.assertIs(self.allowed(1006, groups=[1006], administrator=True), False,
                       "mios-editor made itself an administrator in PostgreSQL")
-        self.assertIsNone(self.allowed(1000, groups=[10], administrator=None), "no answer from PostgreSQL is not a yes")
+        self.assertIsNone(self.allowed(1007, groups=[10], administrator=None), "no answer from PostgreSQL is not a yes")
         self.assertIs(self.allowed(1006, groups=[10], administrator=True), False,
                       "the login of the cloud machines is in the admin group on one machine, and made itself an administrator")
 
