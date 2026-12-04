@@ -289,6 +289,9 @@ async def _v1_secondary_tool_loop(client, ep: str, model: str, headers: dict,
             from mios_sse import visible_thinking_payload
             nb.pop("chat_template_kwargs", None)  # inherited helper default, not caller policy
             nb = visible_thinking_payload(nb, caller_template=chat_template_kwargs)
+        # A processor's few tokens go to the tool call: a model that thinks first is cut off before it names a tool.
+        if _cpu_ep and iter_tools:
+            nb["chat_template_kwargs"] = {**(nb.get("chat_template_kwargs") or {}), "enable_thinking": False}
         if not iter_tools and _cpu_ep and _seen and not (on_delta is not None and nb["chat_template_kwargs"]["enable_thinking"]):
             nb["max_tokens"] = min(int(max_tokens or 150), 150)
         elif max_tokens is not None:

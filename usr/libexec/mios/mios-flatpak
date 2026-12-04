@@ -98,6 +98,33 @@ _resolve_scope() {
     esac
 }
 
+# People and models say "spotify" or guess an ID. An ID the remote doesn't have becomes the one app with exactly that
+# name; with none or several, the answer lists the real IDs and nothing is installed.
+_resolve_install_id() {
+    local found
+    flatpak remote-info "${FLATPAK_REMOTE:-flathub}" "$1" >/dev/null 2>&1 && return 0
+    found="$(flatpak search --columns=application,name "$(python3 - "$1" <<'PYEOF'
+import re, sys
+generic = {"org", "com", "net", "io", "app", "dev", "flatpak", "client", "desktop", "linux", "stable"}
+words = [w for w in re.split(r"[^\w-]+", sys.argv[1]) if w]
+print(" ".join(w for w in words if w.lower() not in generic) or sys.argv[1])
+PYEOF
+)" 2>/dev/null | python3 -c '
+import json, re, sys
+asked = sys.argv[1].lower()
+rows = [l.rstrip("\n").split("\t")[:2] for l in sys.stdin if "\t" in l]
+words = set(re.split(r"[^\w-]+", asked)) | {asked}
+exact = sorted({r[0] for r in rows if r[1].lower() in words})
+if len(exact) == 1: print(exact[0])
+else: print(json.dumps({"ok": False, "verb": "install", "id": sys.argv[1], "error": "no app with this ID; nothing was installed",
+                        "did_you_mean": [{"id": r[0], "name": r[1]} for r in rows[:8]]}))
+' "$1")"
+    case "$found" in
+        "{"*) printf '%s\n' "$found"; exit 1 ;;
+        ?*)   id="$found" ;;
+    esac
+}
+
 case "$sub" in
     search)
         query="${1:-}"
@@ -164,6 +191,7 @@ PYEOF
         id="${1:-}"
         [[ -z "$id" ]] && { _emit_json_error "install" "id required"; exit 2; }
         shift
+        _resolve_install_id "$id"
         scope="$(_resolve_scope "${1:-}")"
         if [[ "$scope" == "--system" ]] && [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
             exec sudo -E "$0" install "$id" "$scope"

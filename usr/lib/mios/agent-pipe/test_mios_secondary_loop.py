@@ -289,6 +289,8 @@ def _test_cpu_final_iter_drops_tools_after_success():
             terminal_response=terminal))
     assert len(seen_payloads) == 2, seen_payloads
     assert len(seen_payloads[0]["tools"]) == 1, seen_payloads[0]
+    # Thinking would use up the processor's tokens before the model names a tool.
+    assert seen_payloads[0].get("chat_template_kwargs") == {"enable_thinking": False}, seen_payloads[0]
     assert "tools" not in seen_payloads[1], seen_payloads[1]
     assert seen_payloads[1].get("max_tokens") == 150, seen_payloads[1]
     assert seen_payloads[1].get("chat_template_kwargs") == {"enable_thinking": False}, seen_payloads[1]
