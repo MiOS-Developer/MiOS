@@ -37,6 +37,12 @@ class BladePortWiring(unittest.TestCase):
         e = self.quadlet_exec("mios-k3s.container")
         self.assertIn(f"--https-listen-port={self.ports['k3s_api']}", e.split())
 
+    def test_the_trace_viewer_sends_its_own_traces_to_its_own_receiver(self):
+        # Its default, 4317, has no listener here: it then logged a failed connection every few seconds.
+        environment = dict(e.split("=", 1) for e in self.containers["mios-otelcol"]["Container"]["Environment"])
+        port = environment["COLLECTOR_OTLP_GRPC_HOST_PORT"]
+        self.assertEqual(environment.get("OTEL_EXPORTER_OTLP_ENDPOINT"), f"http://localhost{port}")
+
     def test_k3s_does_not_start_second_copies_of_the_services(self):
         # K3s deploys every file in server/manifests at start.
         volumes = self.containers["mios-k3s"]["Container"]["Volume"]

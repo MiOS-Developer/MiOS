@@ -18407,7 +18407,9 @@ Image = "${MIOS_OTELCOL_IMAGE:-docker.io/jaegertracing/all-in-one:latest}"
 Environment = [
   "COLLECTOR_OTLP_ENABLED=true",
   "COLLECTOR_OTLP_GRPC_HOST_PORT=:${MIOS_PORTS_OTELCOL_OTLP:-8575}",
-  "QUERY_HTTP_SERVER_HOST_PORT=:${MIOS_PORTS_OTELCOL_UI:-8580}"
+  "QUERY_HTTP_SERVER_HOST_PORT=:${MIOS_PORTS_OTELCOL_UI:-8580}",
+  # It also sends its own traces, and would look for a receiver on the default port.
+  "OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:${MIOS_PORTS_OTELCOL_OTLP:-8575}"
 ]
 Label = [
   "org.opencontainers.image.title=mios-otelcol",
