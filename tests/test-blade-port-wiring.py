@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Asserts the cluster/remote daemons bind the SSOT [ports] value instead of their upstream defaults: k3s API (Quadlet and native unit) on [ports].k3s_api, guacd on [ports].guacd with mios-guacamole pointed at it, matchbox on [ports].pxe_hub_api, guacamole Tomcat on [ports].guacamole_web, mios-guacamole reading the GUACAMOLE_HOME template render-guacamole writes ([guacamole]); image-entrypoint Exec= lines start with a flag so the port options are parsed. Each case is checked against the rendered unit the image ships.
+# AI-hint: Asserts the cluster/remote daemons bind the SSOT [ports] value instead of their upstream defaults: k3s API (Quadlet and native unit) on [ports].k3s_api, guacd on [ports].guacd with mios-guacamole pointed at it, matchbox on [ports].pxe_hub_api, guacamole Tomcat on [ports].guacamole_web, mios-guacamole reading the GUACAMOLE_HOME template render-guacamole writes ([guacamole]); image-entrypoint Exec= lines start with a flag so the port options are parsed. Each case is checked against the rendered unit the image ships. Also: every container uses only keys Quadlet knows, K3s starts no second copy of a service, and a WSL guest runs every container it can.
 # AI-related: usr/share/mios/mios.toml, usr/share/containers/systemd/mios-k3s.container, usr/lib/systemd/system/k3s.service, usr/share/containers/systemd/mios-guacd.container, usr/share/containers/systemd/mios-guacamole.container, usr/share/containers/systemd/mios-pxe-hub.container
 # AI-doc: usr/share/doc/mios/manual/tests.md
 import re
@@ -43,6 +43,28 @@ class BladePortWiring(unittest.TestCase):
         volumes = [volumes] if isinstance(volumes, str) else volumes
         self.assertIn("/var/lib/rancher/k3s:/var/lib/rancher/k3s:Z", volumes)
         self.assertEqual([v for v in volumes if "server/manifests" in v], [])
+
+    # Quadlet refuses the whole unit for one key it does not know, so a typo here
+    # is a service that does not exist. podman-container.unit(5), as the SSOT uses it.
+    QUADLET_KEYS = set(
+        "AddCapability AddDevice AddHost AutoUpdate ContainerName DropCapability Entrypoint Environment "
+        "EnvironmentFile Exec GlobalArgs Group GroupAdd HealthCmd HealthInterval HealthRetries HealthStartPeriod "
+        "HealthTimeout Image Label Mount Network NoNewPrivileges Pod PodmanArgs PublishPort Pull ReadOnly Secret "
+        "SeccompProfile SecurityLabelDisable ShmSize Sysctl Tmpfs Ulimit User UserNS Volume WorkingDir".split()
+    )
+
+    def test_every_container_key_is_one_podman_knows(self):
+        unknown = {
+            f"{name}: {key}"
+            for name, spec in self.containers.items()
+            for part in (spec, *spec.get("engine", {}).values()) if isinstance(part, dict)
+            for key in part.get("Container", {}) if key not in self.QUADLET_KEYS
+        }
+        self.assertEqual(unknown, set())
+
+    def test_the_network_killing_policy_is_the_owners_to_install(self):
+        unit = self.containers["mios-enforcer"]["Unit"]
+        self.assertEqual(unit.get("ConditionDirectoryNotEmpty"), "/etc/tetragon/tetragon.tp.d")
 
     # Containers a WSL guest cannot run, each with the part of the machine it lacks.
     NOT_ON_WSL = {
