@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
-from starlette.responses import Response, JSONResponse
+from starlette.requests import HTTPConnection
+from starlette.responses import JSONResponse, RedirectResponse, Response
 
 _loads_lenient = None
 _usage_estimate = None
@@ -158,3 +160,53 @@ async def peercred_auth_mw(request, call_next):
         content={"error": {
             "message": f"unauthorized caller: uid {caller_uid} not permitted on unix domain socket",
             "type": "peercred_auth_error", "code": 401}})
+
+
+# What a browser loads before it can sign in. Everything else behind the Portal needs the session.
+SIGN_IN_PATHS = frozenset({
+    "/login", "/portal/login", "/portal/logout", "/sw.js", "/portal/manifest.webmanifest",
+    "/portal/icon.svg", "/portal/icon-192.png", "/portal/icon-512.png"})
+
+
+class TailnetSignIn:
+    """Outermost ASGI app: a request that comes through the tailnet needs a Portal session, websockets included.
+
+    The accepted socket decides, so no header takes the sign-in away. The [ports].agent_pipe listener and the unix
+    socket serve this machine; any other listener is the one `tailscale serve` forwards to. A tailnet address on
+    [ports].agent_pipe signs in too: a host that binds it wider, or an older forward that names its caller."""
+
+    def __init__(self, app, *, local_port, tailnet, signed_in):
+        self.app, self.local_port, self.signed_in = app, local_port, signed_in
+        self.tailnet = [ipaddress.ip_network(cidr) for cidr in tailnet or ("0.0.0.0/0", "::/0")]
+
+    def _on_tailnet(self, address):
+        try:
+            ip = ipaddress.ip_address(address)
+        except ValueError:
+            return True
+        return any((getattr(ip, "ipv4_mapped", None) or ip) in net for net in self.tailnet)
+
+    def _through_tailnet(self, scope):
+        here, port = scope.get("server") or ("", None)
+        if port != self.local_port:
+            return port is not None         # None: the unix socket, which checks the caller's uid
+        peer = scope["client"][0] if scope.get("client") else None
+        return peer != here and any(self._on_tailnet(a) for a in (here, peer) if a)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "lifespan" or not self._through_tailnet(scope):
+            return await self.app(scope, receive, send)
+        scope["mios_tailnet"] = True        # [portal].require_login = false never applies here (portal.py)
+        conn = HTTPConnection(scope)
+        # To a browser every machine of a tailnet is one site, so a page on another one sends the Portal's cookie too.
+        origin = conn.headers.get("origin")
+        own_page = origin is None or origin.partition("://")[2] == conn.headers.get("host")
+        if own_page and (scope["path"] in SIGN_IN_PATHS or self.signed_in(conn)):
+            return await self.app(scope, receive, send)
+        if scope["type"] == "websocket":
+            return await send({"type": "websocket.close", "code": 1008})
+        if scope["method"] == "GET" and "text/html" in conn.headers.get("accept", ""):
+            response = RedirectResponse("/login", status_code=303)
+        else:
+            response = JSONResponse({"error": "sign in to the MiOS Portal first"}, status_code=401)
+        await response(scope, receive, send)

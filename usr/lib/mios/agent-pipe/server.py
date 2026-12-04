@@ -4352,6 +4352,7 @@ from mios_pipe.auth import (
     usage_completeness_mw as _usage_completeness_mw,
     inbound_auth_mw as _inbound_auth_mw,
     peercred_auth_mw as _peercred_auth_mw,
+    TailnetSignIn as _TailnetSignIn,
     configure as _configure_auth
 )
 
@@ -4880,12 +4881,16 @@ def main() -> int:
              host, PORT, uds_path, BACKEND, BACKEND_MODEL,
              ROUTER_ENABLED, ROUTER_MODEL)
 
+    tailnet = ((_toml_section("remote") or {}).get("rdp") or {}).get("tailscale_cidrs")
+    served = _TailnetSignIn(app, local_port=PORT, tailnet=tailnet,
+                            signed_in=sys.modules["mios_portal"]._portal_authed)
+
     async def _serve_all():
         http_cls = _make_peercred_protocol()
         if inherited_sockets:
             log.info("using %d systemd listeners", len(inherited_sockets))
             config = uvicorn.Config(
-                app,
+                served,
                 http=http_cls,
                 log_level="info",
                 access_log=False,
@@ -4894,7 +4899,7 @@ def main() -> int:
             return
 
         tcp_cfg = uvicorn.Config(
-            app,
+            served,
             host=host,
             port=PORT,
             http=http_cls,
@@ -4915,7 +4920,7 @@ def main() -> int:
                     except OSError:
                         pass
                 uds_cfg = uvicorn.Config(
-                    app,
+                    served,
                     uds=uds_path,
                     http=http_cls,
                     log_level="info",

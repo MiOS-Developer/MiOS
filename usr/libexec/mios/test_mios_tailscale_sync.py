@@ -1712,8 +1712,11 @@ class TestTailscaleServices(unittest.TestCase):
         routes = ts["serve"]["routes"]
         published = {routes[ep["name"]]["upstream"] for s in services for ep in s["endpoints"]}
         self.assertEqual(published & loopback_only, set(), "loopback-only plumbing is published on the tailnet")
-        for key in ("open_webui", "forge_http", "llm_light", "agent_pipe", "cockpit", "code_server", "searxng"):
+        for key in ("open_webui", "forge_http", "llm_light", "portal_tailnet", "cockpit", "code_server", "searxng"):
             self.assertIn(key, published, f"[ports].{key} has no named service")
+        # These answer this machine's programs without a login; the Portal is published from portal_tailnet.
+        every = {r["upstream"] for r in routes.values()}
+        self.assertEqual(every & {"agent_pipe", "ai_legacy"}, set())
 
     def test_a_forbidden_answer_counts_as_a_login(self):
         from unittest import mock

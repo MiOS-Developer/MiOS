@@ -78,7 +78,8 @@ function Get-PortFromSsot([string]$envVar, [string]$key, [int]$default) {
 # in 98-drift-checks.sh fails the gate if any literal here drifts from the SSOT.
 $openWebuiPort = Get-PortFromSsot 'MIOS_PORTS_OPEN_WEBUI' 'open_webui' 8200
 $hermesPort    = Get-PortFromSsot 'MIOS_PORTS_HERMES' 'hermes' 8720
-$agentPipePort = Get-PortFromSsot 'MIOS_PORTS_AGENT_PIPE' 'agent_pipe' 8700
+# Where agent-pipe asks for the Portal login. Its own port asks this machine's programs for none: never served.
+$portalPort    = Get-PortFromSsot 'MIOS_PORTS_PORTAL_TAILNET' 'portal_tailnet' 8730
 $hermesDashPort= Get-PortFromSsot 'MIOS_PORTS_HERMES_DASHBOARD' 'hermes_dashboard' 8210
 $forgePort     = Get-PortFromSsot 'MIOS_PORTS_FORGE_HTTP' 'forge_http' 8400
 $cockpitPort   = Get-PortFromSsot 'MIOS_PORTS_COCKPIT' 'cockpit' 8110
@@ -108,7 +109,6 @@ if ($searxngPort -lt 1 -or $searxngPort -gt 65535) {
 $SERVICES = @(
     @{ port=$openWebuiPort;  name='open-webui';  label='Open WebUI' }
     @{ port=$hermesPort;     name='hermes';      label='Hermes-Agent (/v1 + agent)' }
-    @{ port=$agentPipePort;  name='agent-pipe';  label='agent-pipe (/v1 MiOS-Agent)' }
     @{ port=$hermesDashPort; name='hermes-dash'; label='Hermes Dashboard' }
     @{ port=$forgePort;      name='forgejo';     label='Forgejo (git web)' }
     @{ port=$cockpitPort;    name='cockpit';     label='Cockpit (host console)' }
@@ -262,15 +262,15 @@ foreach ($s in $SERVICES) {
     }
 }
 
-# Portal FRONT DOOR at the BARE address (https://<node>, no port) -> agent-pipe ($agentPipePort),
+# Portal FRONT DOOR at the BARE address (https://<node>, no port) -> agent-pipe ($portalPort),
 # which serves the MiOS Portal at GET / (password-gated -> /login). Uses --https (port
 # 443 is allowed for --https; HTTP-aware so it forwards X-Forwarded-Proto and the
 # portal's login cookie + 303->/login redirect work, unlike raw tls-terminated-tcp).
-if (Test-Port $agentPipePort) {
+if (Test-Port $portalPort) {
     if ($DryRun) {
-        Write-Host ("  WOULD  tailscale serve --bg --https=443 http://127.0.0.1:{0}   (Portal root)" -f $agentPipePort) -ForegroundColor Yellow
+        Write-Host ("  WOULD  tailscale serve --bg --https=443 http://127.0.0.1:{0}   (Portal root)" -f $portalPort) -ForegroundColor Yellow
     } else {
-        $o = (& $ts serve --bg --https=443 ("http://127.0.0.1:{0}" -f $agentPipePort) 2>&1) -join ' '
+        $o = (& $ts serve --bg --https=443 ("http://127.0.0.1:{0}" -f $portalPort) 2>&1) -join ' '
         if ($LASTEXITCODE -eq 0) {
             Write-Host ("  serve  {0,-14} https://{1}   (Portal front door)" -f 'portal', $dns) -ForegroundColor Green
             $served = @(@{ label='MiOS Portal (root)'; port=443 }) + $served
@@ -279,7 +279,7 @@ if (Test-Port $agentPipePort) {
         }
     }
 } else {
-    Write-Host ("  skip   portal         (agent-pipe :{0} not reachable)" -f $agentPipePort) -ForegroundColor DarkGray
+    Write-Host ("  skip   portal         (agent-pipe :{0} not reachable)" -f $portalPort) -ForegroundColor DarkGray
 }
 
 Write-Host "`n=== tailscale serve status ===" -ForegroundColor Cyan

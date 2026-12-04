@@ -451,73 +451,150 @@ def test_portal_login_reads_the_applied_operator_credential():
     finally:
         mios_portal.PORTAL_PASSWORD, mios_portal.PORTAL_REQUIRE_LOGIN = saved
 
-def test_front_door_probes_meet_the_real_routes():
-    """The vendor portal route's probes against the real routers and auth middleware
-    (api_require_auth on) refuse it; v2's three probes published it."""
+class _LiveAgentPipe:
+    """server.main() over the two TCP listeners systemd hands it: [ports].agent_pipe and [ports].portal_tailnet."""
+
+    def __enter__(self):
+        import functools
+        import socket
+        import threading
+        import time
+        from unittest import mock
+
+        import uvicorn
+        from test_server_import import _resolve_toml
+        _resolve_toml()
+        import server
+        listeners = [socket.create_server(("127.0.0.1", 0)) for _ in range(2)]
+        self.local, self.tailnet = [s.getsockname()[1] for s in listeners]
+        started = []
+
+        class Server(uvicorn.Server):
+            def __init__(self, config):
+                super().__init__(config)
+                started.append(self)
+        self.patches = [
+            mock.patch.object(server, "PORT", self.local),
+            mock.patch.object(server, "_systemd_listen_sockets", lambda: listeners),
+            mock.patch.object(uvicorn, "Config", functools.partial(uvicorn.Config, lifespan="off")),
+            mock.patch.object(uvicorn, "Server", Server),
+            mock.patch.object(sys.modules["mios_pipe.routing.portal"], "PORTAL_PASSWORD", "planted login")]
+        for patch in self.patches:
+            patch.start()
+        self.thread = threading.Thread(target=server.main, daemon=True)
+        self.thread.start()
+        deadline = time.time() + 30
+        while not (started and started[0].started) and time.time() < deadline:
+            time.sleep(0.05)
+        self.uvicorn = started[0]
+        return self
+
+    def __exit__(self, *_exc):
+        self.uvicorn.should_exit = self.uvicorn.force_exit = True
+        self.thread.join(10)
+        for patch in self.patches:
+            patch.stop()
+
+    def ask(self, port, path, method="GET", body=None, **headers):
+        """(status, headers) of one request; a "ws:" path is a websocket handshake (101 = accepted)."""
+        import http.client
+        hdrs = {k.replace("_", "-"): v for k, v in headers.items()}
+        if path.startswith("ws:"):
+            path = path[3:]
+            hdrs.update({"Connection": "Upgrade", "Upgrade": "websocket", "Sec-WebSocket-Version": "13",
+                         "Sec-WebSocket-Key": "bWlvcy1wb3J0YWwtdGVzdA=="})
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+        try:
+            conn.request(method, path, body=body, headers=hdrs)
+            resp = conn.getresponse()
+            return resp.status, dict(resp.getheaders())
+        finally:
+            conn.close()
+
+def test_the_tailnet_signs_in_and_this_machine_does_not():
+    """The tailnet listener refuses every anonymous request, websockets included, and the vendor route publishes it;
+    the local one keeps serving programs on this machine without a login."""
     import importlib.machinery
     import importlib.util
     import os
-    import threading
-    import time
     import tomllib
-
-    import uvicorn
-    from fastapi import FastAPI
-    from mios_pipe import auth as _auth
-    from mios_pipe.federation.http_caps import http_caps_router
-    from mios_pipe.routing.portal import portal_router
+    from unittest import mock
 
     root = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", ".."))
     loader = importlib.machinery.SourceFileLoader(
         "mios_tailscale_sync_rt", os.path.join(root, "usr", "libexec", "mios", "mios-tailscale-sync"))
     sync = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(sync)
-    app = FastAPI()
-    app.include_router(portal_router)
-    app.include_router(http_caps_router)
-    _auth.configure(api_require_auth=True, auth_open_paths=frozenset(), auth_gated_prefixes=("/v1/", "/a2a"),
-                    check_inbound_principal=lambda tok: None)
-    app.middleware("http")(_auth.inbound_auth_mw)
-    app.middleware("http")(_auth.peercred_auth_mw)
-    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="critical", lifespan="off"))
-    th = threading.Thread(target=srv.run, daemon=True)
-    th.start()
-    deadline = time.time() + 30
-    while not srv.started and time.time() < deadline:
-        time.sleep(0.05)
-    try:
-        port = srv.servers[0].sockets[0].getsockname()[1]
-        with open(os.path.join(root, "usr", "share", "mios", "mios.toml"), "rb") as fh:
-            data = tomllib.load(fh)
-        data["tailscale"]["serve"]["enabled"] = True
-        data["tailscale"]["serve"]["routes"]["portal"]["enabled"] = True
-        data["ports"]["agent_pipe"] = port
-        routes, errors = sync.render_routes(data)
-        portal = next((r for r in routes if r["name"] == "portal"), None)
-        check("the vendor portal route renders", portal is not None and not errors, errors)
-        why = sync._auth_refusal(dict(portal))
-        check("the vendor probes refuse a front door while a real route answers without a login",
-              why.startswith("the upstream answered /v1 without a login"), why)
-        v2 = dict(portal, probes=[f"http://127.0.0.1:{port}{p}" for p in ("/", "/v1/chat/completions", "/a2a")])
-        why = sync._auth_refusal(v2)
-        check("negative control: v2's three probes would have published it", why == "", why)
-        for path, want in (("/skills/run", "open"), ("/dci/deliberate", "open"), ("/kg/lookup", "open"),
-                           ("/iostest", "open"), ("/portal/config", "login"), ("/v1/chat/completions", "login"),
-                           ("/mios.html", "login"), ("/portal/terminal/0", "login"), ("/portal/search", "login"),
-                           ("/portal/proxy/0", "login"), ("/portal/proxy/0/0", "login")):
-            got = sync._probe(f"http://127.0.0.1:{port}{path}")
-            check(f"probe {path} reads {want}", got == want, got)
-        for wsp in ("/portal/term/0", "/portal/proxy/0/0"):
-            got = sync._probe(f"ws://127.0.0.1:{port}{wsp}")
-            check(f"the {wsp} websocket refuses an anonymous handshake", got == "login", got)
-    finally:
-        srv.should_exit = True
-        th.join(10)
-        _auth.configure(api_require_auth=False)
+    with open(os.path.join(root, "usr", "share", "mios", "mios.toml"), "rb") as fh:
+        data = tomllib.load(fh)
+    reported = ("/v1", "/skills/list", "/dci/schema", "/kg/lookup", "/iostest", "/portal/app/webresearch", "ws:/v1/events/ws")
+    local_open = ("/v1", "/dci/schema", "/iostest", "ws:/v1/events/ws")     # no database and no model behind them
+    portal = sys.modules["mios_pipe.routing.portal"]
+    with _LiveAgentPipe() as pipe:
+        data["ports"].update(agent_pipe=pipe.local, portal_tailnet=pipe.tailnet)
+        services, errors, _settings = sync.render_services(data)
+        service = next((s for s in services if s["key"] == "portal"), None)
+        check("the Portal has its own tailnet name", service is not None and not errors, errors)
+        route = dict(service["endpoints"][0])
+        why = sync._auth_refusal(route)
+        check("every probed path of the published Portal asks for a login", why == "" and not route["down"], why)
+        why = sync._auth_refusal(dict(route, probes=[u.replace(f":{pipe.tailnet}", f":{pipe.local}") for u in route["probes"]]))
+        check("negative control: the local listener would be refused", "without a login" in why, why)
+
+        session = "mios_portal=" + portal._portal_make_token("owner")
+        for path in reported:
+            got = pipe.ask(pipe.tailnet, path)[0]
+            check(f"anonymous tailnet request to {path} is refused", got == (403 if path.startswith("ws:") else 401), got)
+            got = pipe.ask(pipe.tailnet, path, X_Forwarded_For="127.0.0.1", X_Real_IP="127.0.0.1", Host="localhost",
+                           Forwarded="for=127.0.0.1", Tailscale_User_Login="owner@example.com",
+                           Authorization="Bearer forged", Cookie="mios_portal=forged.0")[0]
+            check(f"forged headers do not open {path}", got in (401, 403), got)
+            got = pipe.ask(pipe.local, path, X_Forwarded_For="100.101.102.103")[0]
+            check(f"an older forward to the local port does not open {path}", got in (401, 403), got)
+        for path in local_open:
+            opens = (101, 403) if path.startswith("ws:") else (200, 401)        # (served, refused)
+            anonymous = pipe.ask(pipe.tailnet, path)[0]
+            got = pipe.ask(pipe.local, path)[0], anonymous
+            check(f"a program on this machine needs no login for {path}, the tailnet does", got == opens, got)
+            got = pipe.ask(pipe.tailnet, path, Cookie=session)[0], anonymous
+            check(f"{path} works through the tailnet once signed in, not before", got == opens, got)
+            got = tuple(pipe.ask(pipe.tailnet, path, Cookie=session, Origin=f"https://{name}.tail0000.ts.net",
+                                 Host="portal.tail0000.ts.net")[0] for name in ("portal", "other"))
+            check(f"only the Portal's own page can use the session on {path}", got == opens, got)
+
+        got = pipe.ask(pipe.tailnet, "/", Accept="text/html")
+        check("a browser is sent to the login page", got[0] == 303 and got[1].get("location") == "/login", got)
+        for off in (False, True):      # [portal].require_login = false opens the Portal to this machine only
+            with mock.patch.object(portal, "PORTAL_REQUIRE_LOGIN", not off):
+                label = "off" if off else "on"
+                check(f"the login page loads (require_login {label})", pipe.ask(pipe.tailnet, "/login")[0] == 200)
+                got = pipe.ask(pipe.tailnet, "/portal/login", "POST", urlencode({"password": "wrong"}))
+                check(f"a wrong password signs nobody in (require_login {label})", "set-cookie" not in got[1], got)
+                got = pipe.ask(pipe.tailnet, "/portal/login", "POST", urlencode({"password": "planted login"}))
+                cookie = got[1].get("set-cookie", "").partition(";")[0]
+                check(f"the Portal login signs in (require_login {label})",
+                      pipe.ask(pipe.tailnet, "/v1", Cookie=cookie)[0] == 200, got)
+
+def test_a_wider_listener_still_tells_the_tailnet_apart():
+    """[ports].agent_pipe bound to every address: the socket's own addresses decide who signs in."""
+    from mios_pipe.auth import TailnetSignIn
+    gate = TailnetSignIn(None, local_port=8700, tailnet=["100.64.0.0/10", "fd7a:115c:a1e0::/48"], signed_in=lambda _c: False)
+    for label, server, client, want in (
+            ("another tailnet machine", "100.64.0.1", "100.64.0.9", True),
+            ("another tailnet machine over IPv6", "fd7a:115c:a1e0::1", "fd7a:115c:a1e0::9", True),
+            ("another tailnet machine on a dual-stack socket", "::ffff:100.64.0.1", "::ffff:100.64.0.9", True),
+            ("a tailnet machine that already hung up", "100.64.0.1", None, True),
+            ("this machine by its tailnet address", "100.64.0.1", "100.64.0.1", False),
+            ("a program over loopback", "127.0.0.1", "127.0.0.1", False),
+            ("a container over the bridge", "10.89.0.1", "10.89.0.7", False)):
+        got = gate._through_tailnet({"server": (server, 8700), "client": client and (client, 40000)})
+        check(f"{label} {'signs in' if want else 'needs no login'}", got is want, got)
+    check("the unix socket needs no login", gate._through_tailnet({"server": ("/run/a.sock", None), "client": None}) is False)
 
 def main():
     test_portal_login_reads_the_applied_operator_credential()
-    test_front_door_probes_meet_the_real_routes()
+    test_the_tailnet_signs_in_and_this_machine_does_not()
+    test_a_wider_listener_still_tells_the_tailnet_apart()
     test_token_roundtrip()
     test_authed_flag()
     test_manifest_shape()
