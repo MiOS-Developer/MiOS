@@ -105,10 +105,10 @@ _hl_produce() {
     _rpm_artifacts retain --producer hyprland --rpm "${_hl_binary_rpms[@]}" --source-rpm "${_hl_sources[@]}"
 }
 if [[ "${MIOS_LIVE_APPLY:-0}" == 1 ]]; then
-    # A live host that is no admitted build context and has no bake-cache hit cannot produce the
-    # patched compositor: it keeps the installed one and the plugins built against it.
-    set +e; ( set -e; _hl_produce ); _hl_rc=$?; set -e
-    (( _hl_rc == 0 )) || mios_warn "Patched compositor not rebuilt on this host; keeping the installed compositor and plugins"
+    # Only the build container compiles the plugins, which must match the compositor. A live host keeps
+    # both: a compositor installed here from the bake cache would leave the desktop without its plugins.
+    _hl_rc=1
+    mios_warn "Patched compositor not rebuilt on this host; keeping the installed compositor and plugins"
 else
     _hl_produce
     _hl_rc=0

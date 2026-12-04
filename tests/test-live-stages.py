@@ -110,6 +110,28 @@ semodule_package() { touch "$2"; }
             self.assertEqual("load mios_coderun_broker.pp" in self.calls.read_text(), live)
 
 
+class HyprlandTests(StageFixture):
+    def test_live_host_keeps_its_compositor_with_its_plugins(self):
+        """A bake-cache hit would install a compositor whose plugins only the build container can compile."""
+        source = (ROOT / "automation/65-bake-hyprland.sh").read_text()
+        produce = source[source.index("_hl_rpms="):source.index('install_packages_strict "console-pointer"')]
+        for live, calls in ((True, ""), (False, "install hyprland.rpm\n")):
+            result = subprocess.run(["bash", "-euo", "pipefail", "-c", """
+mios_warn() { :; }
+rpm() { echo hyprland; }
+dnf() { [[ "$2" != install ]] || echo "install hyprland.rpm" >> "$CALLS"; }
+_rpm_artifacts() { :; }
+mios-bake-plan() {
+    [[ "$2" != key ]] || echo cached
+    [[ "$2" != restore ]] || { mkdir "$5/source"; touch "$5/hyprland-0.rpm" "$5/source/hyprland.src.rpm"; }
+}
+SCRIPT_DIR=.
+""" + produce.replace("/usr/libexec/mios/", "") + '\necho "rc=$_hl_rc"'], capture_output=True, text=True, timeout=60,
+                env={"PATH": os.environ["PATH"], "CALLS": str(self.put("calls")), "MIOS_LIVE_APPLY": str(int(live))})
+            self.assertEqual((result.returncode, result.stdout), (0, f"rc={int(live)}\n"), result.stderr)
+            self.assertEqual(self.path("calls").read_text(), calls)
+
+
 class LocaleThemeTests(StageFixture):
     def test_compiled_dconf_databases_stay_where_dconf_reads_them(self):
         """Moving them away took the theme, fonts and MiOS shortcuts out of every session."""
