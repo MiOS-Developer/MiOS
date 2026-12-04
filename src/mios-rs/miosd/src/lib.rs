@@ -286,29 +286,52 @@ pub mod secret {
         prompt_tty(message)
     }
 
+    const SECRET_PROMPT_QML: &str = "/usr/share/mios/quickshell/SecretPrompt.qml";
+
+    /// The answer typed into the MiOS dialog. It comes back in a private file, not on standard output:
+    /// there Quickshell writes its log.
+    fn prompt_quickshell(
+        program: &Path,
+        runtime: &Path,
+        title: &str,
+        message: &str,
+    ) -> Option<String> {
+        // Without a runtime directory the answer would land in whatever directory the caller is in.
+        if !runtime.is_absolute() {
+            return None;
+        }
+        let reply = runtime.join(format!("mios-secret-{}", std::process::id()));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options.open(&reply).ok()?;
+        let status = Command::new(program)
+            .arg("-p")
+            .arg(SECRET_PROMPT_QML)
+            .env("MIOS_SECRET_PROMPT_TITLE", title)
+            .env("MIOS_SECRET_PROMPT_MSG", message)
+            .env("MIOS_SECRET_PROMPT_REPLY", &reply)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let answer = fs::read_to_string(&reply);
+        let _ = fs::remove_file(&reply);
+        match (status, answer) {
+            (Ok(status), Ok(answer)) if status.success() && !answer.is_empty() => Some(answer),
+            _ => None,
+        }
+    }
+
     /// Prompt via GUI dialog (Quickshell, zenity, or pinentry).
     fn prompt_gui(title: &str, message: &str) -> Result<String, Box<dyn std::error::Error>> {
         // 1. Try Quickshell native Wayland prompt if available
-        let qml_path = "/usr/share/mios/quickshell/SecretPrompt.qml";
-        if Path::new(qml_path).exists() && std::env::var_os("WAYLAND_DISPLAY").is_some() {
-            if let Ok(child) = Command::new("quickshell")
-                .arg("-p")
-                .arg(qml_path)
-                .env("MIOS_SECRET_PROMPT_TITLE", title)
-                .env("MIOS_SECRET_PROMPT_MSG", message)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
+        if Path::new(SECRET_PROMPT_QML).exists() && std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            let runtime = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default();
+            if let Some(secret) =
+                prompt_quickshell(Path::new("quickshell"), Path::new(&runtime), title, message)
             {
-                if let Ok(output) = child.wait_with_output() {
-                    if output.status.success() && !output.stdout.is_empty() {
-                        let s = String::from_utf8_lossy(&output.stdout);
-                        let trimmed = s.trim_end_matches(['\r', '\n']).to_string();
-                        if !trimmed.is_empty() {
-                            return Ok(trimmed);
-                        }
-                    }
-                }
+                return Ok(secret);
             }
         }
 
@@ -644,6 +667,25 @@ pub mod secret {
 
         use super::*;
         use tempfile::tempdir;
+
+        #[cfg(unix)]
+        #[test]
+        fn the_dialog_answer_is_not_mixed_with_its_log() {
+            use std::os::unix::fs::PermissionsExt;
+            let tmp = tempdir().unwrap();
+            let dialog = tmp.path().join("quickshell");
+            std::fs::write(
+                &dialog,
+                "#!/bin/sh\necho ' INFO: Launching config'\nprintf typed >\"$MIOS_SECRET_PROMPT_REPLY\"\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&dialog, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let answer = prompt_quickshell(&dialog, tmp.path(), "title", "message");
+            assert_eq!(answer.as_deref(), Some("typed"));
+            assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+            let nowhere = prompt_quickshell(&dialog, Path::new(""), "title", "message");
+            assert_eq!(nowhere, None);
+        }
 
         #[test]
         fn test_secret_fallback_store_and_get() {

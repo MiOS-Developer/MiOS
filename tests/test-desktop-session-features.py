@@ -4,7 +4,7 @@
 #          pop-ups become MiOS notifications, the desktop target starts every service that belongs to it, the on-screen
 #          keyboard types and the lock screen comes up. Each case runs the real install stage or program in private and reads the result the way an application does.
 # AI-related: automation/10-locale-theme.sh, automation/57-gnome.sh, etc/dconf/db/local.d/00-mios-theme, usr/share/mios/mios.toml, usr/libexec/mios/mios-steam-notify-bridge, usr/share/mios/quickshell/VirtualKeyboard.qml, usr/share/mios/theme/templates/hyprlock.conf.tmpl
-# AI-functions: Sandbox, SystemThemeDefaults, SteamNotifications, SessionServices, OnScreenKeyboard, LockScreen, Launchers
+# AI-functions: Sandbox, SystemThemeDefaults, SteamNotifications, SessionServices, OnScreenKeyboard, LockScreen, Launchers, AdministratorPrompt
 import importlib.machinery
 import importlib.util
 import json
@@ -224,6 +224,85 @@ class Launchers(unittest.TestCase):
     def test_a_service_tile_opens_a_page_not_an_api(self):
         self.assertEqual([name for name, entry in SSOT["desktop"]["launchers"].items()
                           if isinstance(entry, dict) and str(entry.get("path", "")).startswith("/v1")], [])
+
+
+@unittest.skipUnless(shutil.which("quickshell"), "Quickshell is not installed")
+class AdministratorPrompt(unittest.TestCase):
+    """The shell's polkit agent and password dialog, run off screen in an ordinary window with a made-up request."""
+
+    AGENT = """QtObject {
+        id: agent
+        property bool isActive: true
+        property QtObject flow: QtObject {
+            property var identities: [{id: 4242, string: "wheel", isGroup: true}, {id: 1, string: "other", isGroup: false},
+                                      {id: 4242, string: "renamed", isGroup: false}]
+            property var selectedIdentity: identities[1]
+            signal authenticationFailed()
+            onSelectedIdentityChanged: { failed = true; authenticationFailed() }  // what Quickshell does: the first session ends
+            property string message: "Install software"
+            property string supplementaryMessage: ""
+            property bool responseVisible: false
+            property bool failed: false
+            function submit(secret) {
+                console.warn("ANSWER", selectedIdentity.string, secret)
+                if (secret === "wrong") authenticationFailed()
+            }
+            function cancelAuthenticationRequest() { console.warn("CANCELLED") }
+        }
+    }"""
+
+    def run_shell(self, body: str, **env) -> str:
+        with tempfile.TemporaryDirectory(prefix="mios-prompt-") as tmp:
+            home = pathlib.Path(tmp)
+            runtime = home / "4242"  # the user's number, as in /run/user/<uid>
+            runtime.mkdir(mode=0o700)
+            shutil.copytree(ROOT / "usr/share/mios/quickshell", home / "qs")
+            dialog, polkit = home / "qs/SecretPrompt.qml", home / "qs/PolkitPrompt.qml"
+            text = re.sub(r"^    (WlrLayershell\.|exclusionMode|anchors \{ top).*\n", "", dialog.read_text(), flags=re.M)
+            text = text.replace("PanelWindow {", "FloatingWindow {\n    property alias input: passwordInput", 1)
+            dialog.write_text(text)
+            if polkit.exists():
+                text = polkit.read_text().replace("PolkitAgent { id: agent }", self.AGENT)
+                polkit.write_text(text.replace("QS.LazyLoader {", "property alias dialog: shown\n    QS.LazyLoader {\n        id: shown"))
+            (home / "qs/shell.qml").write_text("import QtQuick\nimport Quickshell as QS\nQS.ShellRoot {\n" + body + "\n}\n")
+            result = subprocess.run(["timeout", "15", "quickshell", "--no-color", "-p", str(home / "qs/shell.qml")],
+                                    env={"PATH": "/usr/bin", "HOME": tmp, "XDG_RUNTIME_DIR": str(runtime), "QT_QPA_PLATFORM": "offscreen",
+                                         "QT_QUICK_BACKEND": "software", "USER": "me", **env},
+                                    capture_output=True, text=True, timeout=30)
+            return result.stdout + result.stderr
+
+    def test_a_request_for_an_administrator_asks_for_the_users_password(self):
+        config = (ROOT / "usr/share/mios/quickshell/Config.qml").read_text(encoding="utf-8")
+        loader = re.search(r"QS\.LazyLoader \{ (.*PolkitPrompt\.qml.*) \}", config)
+        self.assertIsNotNone(loader, "the shell does not load a polkit agent")
+        said = self.run_shell("QS.LazyLoader { id: agent; " + loader.group(1) + """ }
+            Timer { running: true; repeat: true; interval: 300; onTriggered: {
+                const dialog = agent.item ? agent.item.dialog.item : null
+                if (!dialog) return
+                const show = () => console.warn("SHOWN [" + dialog.promptMessage.replace(/\\n/g, " ") + "] [" + dialog.problem + "]")
+                const answer = secret => { dialog.input.text = secret; dialog.submitSecret() }
+                show()
+                answer("wrong")
+                show()
+                answer("pw")
+                show()
+                dialog.cancelPrompt()
+                Qt.quit()
+            } }""")
+        asked = "SHOWN [Install software  Password of renamed:] "
+        self.assertEqual([line[line.index("SHOWN"):] for line in said.splitlines() if "SHOWN" in line],
+                         [asked + "[]", asked + "[That password was not accepted. Try again.]", asked + "[]"], said)
+        self.assertIn("ANSWER renamed pw", said)
+        self.assertIn("CANCELLED", said)
+
+    def test_the_dialog_takes_typing_and_returns_the_answer_in_its_private_file(self):
+        self.assertIn("keyboardFocus: WlrKeyboardFocus.Exclusive",
+                      (ROOT / "usr/share/mios/quickshell/SecretPrompt.qml").read_text(encoding="utf-8"))
+        with tempfile.NamedTemporaryFile(prefix="mios-reply-") as reply:
+            said = self.run_shell("""SecretPrompt { id: dialog }
+                Timer { running: true; interval: 500; onTriggered: { dialog.input.text = "pw"; dialog.submitSecret() } }""",
+                                  MIOS_SECRET_PROMPT_REPLY=reply.name)
+            self.assertEqual(pathlib.Path(reply.name).read_text(), "pw", said)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,8 @@
 // AI-hint: MiOS Native Wayland Secret & Keyring Prompt Dialog for Quickshell.
-// Secure modal dialog for operator passwords, private keys, and keyring unlocks.
+// Secure modal dialog for operator passwords, private keys, and keyring unlocks. On its own (`miosd secret prompt`) it
+// writes the answer to the private file miosd names and quits; PolkitPrompt.qml shows it inside the shell (standalone = false).
 // Theme and colors are SSOT-driven from Theme.qml (/etc/mios/theme/theme.json).
-// AI-related: usr/share/mios/quickshell/Theme.qml, src/mios-rs/miosd/src/lib.rs
+// AI-related: usr/share/mios/quickshell/Theme.qml, usr/share/mios/quickshell/PolkitPrompt.qml, src/mios-rs/miosd/src/lib.rs
 
 import QtQuick
 import QtQuick.Controls
@@ -14,6 +15,16 @@ PanelWindow {
     id: secretPromptWindow
     anchors { top: true; bottom: true; left: true; right: true }
     color: "transparent"
+    // A panel takes no keyboard input unless it asks for it.
+    WlrLayershell.layer: WlrLayer.Overlay
+    WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
+    exclusionMode: ExclusionMode.Ignore
+
+    property bool standalone: true
+    property bool showTyping: false   // the question is not a secret (polkit: "responseVisible")
+    property string problem: ""       // why the last answer was not accepted
+    signal submitted(string secret)
+    signal cancelled()
 
     property QtObject theme: Theme {}
     // miosd passes the caller's title and message in the environment (Quickshell.env; Process has no env table)
@@ -78,6 +89,16 @@ PanelWindow {
                     Layout.fillWidth: true
                 }
 
+                Text {
+                    visible: secretPromptWindow.problem !== ""
+                    text: secretPromptWindow.problem
+                    color: theme.error
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontSize
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
+                }
+
                 // Password input box
                 GlassSurface {
                     Layout.fillWidth: true
@@ -92,11 +113,12 @@ PanelWindow {
                         anchors.leftMargin: Glass.bar / 2
                         anchors.rightMargin: Glass.bar / 2
                         verticalAlignment: TextInput.AlignVCenter
-                        echoMode: TextInput.Password
+                        echoMode: secretPromptWindow.showTyping ? TextInput.Normal : TextInput.Password
                         color: theme.fg
                         font.family: theme.fontFamily
                         font.pixelSize: theme.fontSize
                         focus: true
+                        Component.onCompleted: forceActiveFocus()
 
                         onAccepted: submitSecret()
                         Keys.onEscapePressed: cancelPrompt()
@@ -152,14 +174,26 @@ PanelWindow {
         }
     }
 
+    // Not standard output: there Quickshell writes its log, which it also keeps on disk.
+    FileView {
+        id: reply
+        path: Quickshell.env("MIOS_SECRET_PROMPT_REPLY") || ""
+        preload: false
+        atomicWrites: false
+        blockWrites: true
+    }
+
     function submitSecret() {
-        if (passwordInput.text.length > 0) {
-            console.log(passwordInput.text);
-            Qt.quit();
-        }
+        const secret = passwordInput.text
+        if (secret.length === 0) return
+        passwordInput.text = ""
+        if (!standalone) { submitted(secret); return }
+        if (reply.path !== "") reply.setText(secret)
+        Qt.quit()
     }
 
     function cancelPrompt() {
+        if (!standalone) { cancelled(); return }
         Qt.exit(1);
     }
 }

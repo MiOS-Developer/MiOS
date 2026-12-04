@@ -367,6 +367,8 @@ QS.ShellRoot {
         function close(): void { workspaceState.searchOpen = false }
     }
     MiOS.Keymap {}
+    // Loaded by URL: a Quickshell built without polkit support then loses only this prompt, not the shell.
+    QS.LazyLoader { activeAsync: true; source: Qt.resolvedUrl("PolkitPrompt.qml") }
     // Notification bus: the shell's org.freedesktop.Notifications server and its own toasts (Shot.qml `shot toast`,
     // the "notifications" IPC post) post here; the Notifications surface of the focused output grows them out of its
     // status island (Notifications.qml, [desktop.notifications]).
