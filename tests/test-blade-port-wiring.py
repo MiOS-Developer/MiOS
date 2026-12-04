@@ -50,7 +50,7 @@ class BladePortWiring(unittest.TestCase):
         "AddCapability AddDevice AddHost AutoUpdate ContainerName DropCapability Entrypoint Environment "
         "EnvironmentFile Exec GlobalArgs Group GroupAdd HealthCmd HealthInterval HealthRetries HealthStartPeriod "
         "HealthTimeout Image Label Mount Network NoNewPrivileges Pod PodmanArgs PublishPort Pull ReadOnly Secret "
-        "SeccompProfile SecurityLabelDisable ShmSize Sysctl Tmpfs Ulimit User UserNS Volume WorkingDir".split()
+        "SeccompProfile SecurityLabelDisable ShmSize StartWithPod Sysctl Tmpfs Ulimit User UserNS Volume WorkingDir".split()
     )
 
     def test_every_container_key_is_one_podman_knows(self):
