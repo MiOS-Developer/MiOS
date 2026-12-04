@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise only mios-pull's extracted trust function, with every command replaced by a private stub."""
+from fnmatch import fnmatchcase
 from pathlib import Path
 import re
 import shutil
@@ -48,6 +49,61 @@ class BuildFolder(unittest.TestCase):
         self.assertLess(rules.index(mine), rules.index("deny_audit perm=execute all : all"))
         # Nobody else may write there.
         self.assertIn(f"d {folder} 0755 1000 1000 -\n", (ROOT / "usr/lib/tmpfiles.d/50-mios.conf").read_text())
+
+
+class AppsRun(unittest.TestCase):
+    RULES = ROOT / "etc/fapolicyd/fapolicyd.rules"
+
+    def runs(self, path, uid=1000):
+        """What fapolicyd.rules(5) says about a program that fapolicyd does not know."""
+        def glob(pattern):
+            pairs = list(zip(pattern.split("/"), path.split("/")))
+            return pattern.count("/") == path.count("/") and all(
+                fnmatchcase(name, part) and (name[:1] != "." or part[:1] == ".") for part, name in pairs)
+
+        for rule in self.RULES.read_text().splitlines():
+            if not re.match(r"\w+ perm=(any|execute) ", rule):
+                continue
+            subject, target = rule.split(" ", 2)[2].split(" : ")
+            key, _, value = target.partition("=")
+            if subject in ("all", f"uid={uid}") and (
+                    target == "all" or (key == "dir" and path.startswith(value)) or (key == "path" and any(
+                        glob(v[5:]) if v.startswith("glob:") else v == path for v in value.split(",")))):
+                return rule.startswith("allow")
+
+    def test_apps_and_games_run(self):
+        for home in ("/home/anna", "/var/home/anna"):
+            for program in (".local/share/Steam/steam.sh", ".local/share/Steam/ubuntu12_32/reaper",
+                            ".local/share/Steam/steamapps/common/Proton - Experimental/files/bin/wine64",
+                            ".local/share/Steam/steamrt64/pv-runtime/r/pressure-vessel/libexec/steam-runtime-tools-0/srt-bwrap",
+                            ".local/share/lutris/runners/wine/ge/bin/wine", ".local/share/umu/steamrt3/umu", "Games/doom/doom",
+                            ".cache/protontricks/proton/Proton 11.0/bin/wine", "AppImages/app.appimage",
+                            ".local/share/mios/blender/blender-5/blender"):
+                self.assertTrue(self.runs(f"{home}/{program}"), program)
+                self.assertFalse(self.runs(f"{home}/{program}", uid=1001), program)
+                self.assertFalse(self.runs(f"{home}/{program}", uid=0), program)
+        for program in ("/usr/share/code/code", "/usr/share/cockpit/issue/update-issue"):
+            self.assertTrue(self.runs(program, uid=0) and self.runs(program, uid=1001), program)
+        self.assertTrue(self.runs("/var/lib/mios/agent-cli/npm/bin/codex"))
+        self.assertFalse(self.runs("/var/lib/mios/agent-cli/npm/bin/codex", uid=0))
+
+    def test_everything_else_stays_blocked(self):
+        for program in ("/home/anna/Downloads/x", "/home/anna/Desktop/x", "/home/anna/x", "/home/anna/.local/bin/x",
+                        "/home/anna/.config/x", "/home/anna/Downloads/AppImages/x", "/tmp/x", "/var/tmp/x", "/run/media/anna/usb/x",
+                        "/usr/lib/containers/storage/overlay/0/diff/tmp/x", "/var/lib/mios/ai/x"):
+            self.assertFalse(self.runs(program), program)
+
+    def test_scripts_of_services_are_in_the_trust_list(self):
+        roots = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())["security"]["fapolicyd_trust"]["roots"]
+        for script in ("/etc/tuned/profiles/p/hook.sh", "/etc/greenboot/check/required.d/x.sh", "/etc/grub.d/10_linux",
+                       "/etc/kernel/install.d/99-x.install", "/etc/smartmontools/smartd_warning.sh",
+                       "/usr/lib/systemd/system-sleep/ventulusd", "/usr/local/lib/steam/bin_steam.sh"):
+            self.assertTrue(any(script.startswith(root + "/") for root in roots), script)
+
+    @unittest.skipUnless(shutil.which("fapolicyd-cli"), "fapolicyd is not installed")
+    def test_fapolicyd_accepts_the_rules(self):
+        done = subprocess.run(["fapolicyd-cli", "--check-rules", self.RULES], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
 
 if __name__ == "__main__":
