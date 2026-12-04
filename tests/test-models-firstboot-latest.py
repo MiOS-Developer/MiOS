@@ -532,24 +532,6 @@ esac
         self.assertTrue((self.state / ".models-firstboot-done").exists())
         self.assertFalse((self.models / "lfm2-700m.gguf").exists())
 
-    def test_a_model_beside_built_in_weights_can_be_read_by_the_lanes(self):
-        seed = self.t / "usr/share/mios/llamacpp/models"
-        seed.mkdir(parents=True)
-        (seed / "built-in.gguf").write_bytes(b"GGUF-built-in")
-        (seed / ".ready").touch()
-        with self.toml.open("a") as config:
-            config.write(f'\n[llamacpp]\nmodels_dir="{seed}"\nbake_models=""\n')
-        for _ in range(2):   # the download, then a run that finds the file
-            result = self._run()
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual((seed / "lfm2-700m.gguf").read_bytes(), self.weights)
-            self.assertTrue((seed / "lfm2-700m.gguf").is_symlink())
-            (seed / "lfm2-700m.gguf").unlink()
-        seed.chmod(0o555)   # an image: /usr takes no new link
-        result = self._run()
-        self.assertIn("the lanes cannot read it", result.stdout)
-        self.assertTrue((self.state / ".models-firstboot-done").exists(), result.stdout)
-
     def test_existing_bake_sbom_is_accepted_without_network(self):
         seed = self.t / "usr/share/mios/llamacpp/models"
         seed.mkdir(parents=True)

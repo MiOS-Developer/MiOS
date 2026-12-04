@@ -209,17 +209,6 @@ def _seed_digest(directory, name, source):
     return ""
 
 
-def _link_into_seed(seed, name):
-    """The lanes read the built-in weights in `seed`: name a model of the writable store there."""
-    link = seed / name
-    if os.path.lexists(link):
-        return
-    try:
-        link.symlink_to(MODELS_DIR / name)
-    except OSError as error:
-        print(f"WARN: {name} is downloaded, but the lanes cannot read it: {link}: {error.strerror}")
-
-
 def _provision():
     global _ready_marker
     # Use one shared layered resolver for pull policy, optional models and the
@@ -336,8 +325,6 @@ def _provision():
             if not baked or name not in required:
                 _publish_access(dest, directory)
                 _record(name, source, commit, digest, directory)
-            if baked and name not in required:
-                _link_into_seed(serving, name)
             verified.add(name)
             continue
         if baked and name in required:
@@ -365,8 +352,6 @@ def _provision():
         _publish_access(part_dest, directory)
         part_dest.replace(dest)
         _record(name, source, commit, actual, directory)
-        if baked:
-            _link_into_seed(serving, name)
         verified.add(name)
         print(f"Successfully provisioned {name}")
 
