@@ -39,9 +39,8 @@ async def ask(request: Request) -> Response:
     from mios_callers import counted_as
     from mios_pipe.routing import portal
     if "mios_tailnet" not in request.scope:
-        person = await _person(request)
-        return auth._welcome(request, portal._portal_make_token(person["username"]), portal.PORTAL_SESSION_TTL) if person else (
-            auth._page(auth.NO_ANSWER, 503) if person is None else auth._page(NOBODY, 403))
+        return auth._welcome(request, portal._portal_make_token(portal.PORTAL_USER), portal.PORTAL_SESSION_TTL) if (
+            await _in_front(request)) else auth._page(NOBODY, 403)
     address = await asyncio.to_thread(counted_as, request.scope, request.client.host if request.client else "")
     if auth._too_many_attempts(address):
         return auth._page(f"<p>Too many attempts. Try again in {auth.ATTEMPTS_S // 60} minutes.</p>", 429)
@@ -92,21 +91,24 @@ async def wait(request: Request) -> Response:
     return response
 
 
-async def _person(request):
-    """Whose devices these are: the person who signed in, or on the machine itself the Linux account that owns the caller's
-    connection, which needs no password. {} for nobody, None when PostgreSQL gives no answer."""
-    if "mios_tailnet" in request.scope:
-        return await auth._signed_in(request)
-    from mios_access import OWNER_UID
+async def _in_front(request):
+    """The user number of the person in front of this machine, whose account owns the caller's connection, or 0."""
     from mios_callers import LocalCallers
     # A website can give its own name this machine's address. The browser then takes that site for the Portal.
     if auth._url(f"//{request.headers.get('host')}").hostname not in auth._LOOPBACK or not auth._own_page(request):
-        return {}
+        return 0
     found, allowed = await asyncio.to_thread(LocalCallers.caller, request.scope)
-    if not allowed or found[0] < OWNER_UID:
-        return {}
+    return found[0] if allowed and found[0] >= auth.OWNER_UID else 0
+
+
+async def _person(request):
+    """Whose devices these are: the person who signed in, or the one in front of this machine, who needs no password. {} for
+    nobody, None when PostgreSQL gives no answer."""
+    if "mios_tailnet" in request.scope:
+        return await auth._signed_in(request)
+    uid = await _in_front(request)
     rows = await auth._db("SELECT name AS username FROM account WHERE uid = %(uid)s AND kind = 'user' AND enabled"
-                          " AND password_hash IS NOT NULL", {"uid": found[0]})
+                          " AND password_hash IS NOT NULL", {"uid": uid}) if uid else []
     return rows[0] if rows else rows if rows is None else {}
 
 

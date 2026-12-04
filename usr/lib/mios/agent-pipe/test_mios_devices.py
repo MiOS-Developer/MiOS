@@ -66,9 +66,11 @@ def run(shared):
         check(f"the published password signs nobody in from another machine {label}", pipe.sign_in("mios", "owner") == "")
         got = [b'formaction="/portal/device"' in pipe.ask(port, "/login")[2] for port in (pipe.tailnet, pipe.local)]
         check(f"the login page offers to sign in without a password {label}", got == [True, True], got)
-        for uid, want in ((1000, (200, 401)), (1234, (401, 401))):
+        for uid, want in ((1000, (200, 401)), (850, (401, 401))):
+            pipe.store.down = True      # the machine's own person gets in without the database, too
             with local(uid):
                 got = here("/portal/device", "", Origin=f"http://localhost:{pipe.local}", Host=f"localhost:{pipe.local}")[1].get("set-cookie", "")
+            pipe.store.down = False
             got = [pipe.ask(port, path, Cookie=got.partition(";")[0])[0] for port, path in ((pipe.local, "/portal/home/desktops"), (pipe.tailnet, "/v1"))]
             got = (200 if got[0] != 401 else 401, got[1])
             check(f"the machine itself lets {'its person' if uid == 1000 else 'nobody else'} in without any password, and only there {label}", got == want, got)
