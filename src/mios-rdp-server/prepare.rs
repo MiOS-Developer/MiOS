@@ -117,19 +117,6 @@ fn camera_extension(source: &str) -> Result<Option<String>, String> {
     Ok(Some(result))
 }
 
-// Channel IDs are assigned monotonically and never reused by this allocator.
-// Dropped slots therefore identify retired channels without retaining payloads
-// or an ever-growing tombstone set. Never-issued IDs still fail validation.
-fn retired_dvc_data(source: &str) -> Result<Option<String>, String> {
-    let old = "    fn process_data(&mut self, data: crate::pdu::DrdynvcDataPdu) -> PduResult<Vec<SvcMessage>> {\n        let channel_id = data.channel_id();\n        let c = self.channel_by_id(channel_id).map_err(|e| decode_err!(e))?;";
-    let new = "    fn process_data(&mut self, data: crate::pdu::DrdynvcDataPdu) -> PduResult<Vec<SvcMessage>> {\n        let channel_id = data.channel_id();\n        // MiOS: discard data for retired dynamic-channel slots.\n        if channel_id < self.dynamic_channels.next_channel_id\n            && !self.dynamic_channels.dynamic_channels.contains_key(&channel_id)\n        {\n            debug!(channel_id, \"Ignoring in-flight data for retired dynamic channel\");\n            return Ok(Vec::new());\n        }\n        let c = self.channel_by_id(channel_id).map_err(|e| decode_err!(e))?;";
-    if source.contains("// MiOS: discard data for retired dynamic-channel slots.") {
-        return if source.matches(new).count()==1 {Ok(None)} else {Err("upstream retired-channel guard changed; no source changed".into())};
-    }
-    if source.matches(old).count()!=1 {return Err("upstream DVC data boundary changed; no source changed".into());}
-    Ok(Some(source.replacen(old,new,1)))
-}
-
 fn prepare(root: &Path) -> Result<bool, String> {
     let root = root.canonicalize().map_err(|e| e.to_string())?;
     let path = root.join("crates/ironrdp-rdpdr/src/server.rs");
@@ -147,21 +134,15 @@ fn prepare(root: &Path) -> Result<bool, String> {
     }
     let dynamic_source = fs::read_to_string(&dynamic_path).map_err(|e| e.to_string())?;
     let dynamic_update = camera_extension(&dynamic_source)?;
-    let dvc_path=root.join("crates/ironrdp-dvc/src/server.rs");
-    if !dvc_path.canonicalize().map_err(|e|e.to_string())?.starts_with(&root) {
-        return Err("DVC data source resolves outside upstream checkout".into());
-    }
-    let dvc_update=retired_dvc_data(&fs::read_to_string(&dvc_path).map_err(|e|e.to_string())?)?;
     let source = fs::read_to_string(&path).map_err(|e| e.to_string())?;
     let server_update = replacement(&source)?;
     // A future upstream implementation needs no MiOS capability accessor.
     if server_update.is_none() && !source.contains("// MiOS: negotiated RDPDR logon notification.")
     {
-        let changed=dynamic_update.is_some()||dvc_update.is_some();
+        let changed = dynamic_update.is_some();
         if let Some(updated) = dynamic_update {
             write_atomic(&dynamic_path, &updated)?;
         }
-        if let Some(updated)=dvc_update {write_atomic(&dvc_path,&updated)?;}
         return Ok(changed);
     }
     let efs = root.join("crates/ironrdp-rdpdr/src/pdu/efs.rs");
@@ -185,8 +166,7 @@ fn prepare(root: &Path) -> Result<bool, String> {
             1,
         ))
     };
-    let changed = server_update.is_some() || efs_update.is_some() || dynamic_update.is_some() || dvc_update.is_some();
-    if let Some(updated)=dvc_update {write_atomic(&dvc_path,&updated)?;}
+    let changed = server_update.is_some() || efs_update.is_some() || dynamic_update.is_some();
     if let Some(updated) = dynamic_update {
         write_atomic(&dynamic_path, &updated)?;
     }
@@ -254,8 +234,6 @@ mod tests {
             )
             .unwrap();
             fs::create_dir_all(root.join("crates/ironrdp-server/src")).unwrap();
-            fs::create_dir_all(root.join("crates/ironrdp-dvc/src")).unwrap();
-            fs::write(root.join("crates/ironrdp-dvc/src/server.rs"),include_str!("../ironrdp/crates/ironrdp-dvc/src/server.rs")).unwrap();
             fs::write(
                 root.join("crates/ironrdp-server/src/server.rs"),
                 include_str!("../ironrdp/crates/ironrdp-server/src/server.rs"),
@@ -272,9 +250,6 @@ mod tests {
             let _ = fs::remove_file(self.0.join("crates/ironrdp-server/src/server.rs"));
             let _ = fs::remove_dir(self.0.join("crates/ironrdp-server/src"));
             let _ = fs::remove_dir(self.0.join("crates/ironrdp-server"));
-            let _ = fs::remove_file(self.0.join("crates/ironrdp-dvc/src/server.rs"));
-            let _ = fs::remove_dir(self.0.join("crates/ironrdp-dvc/src"));
-            let _ = fs::remove_dir(self.0.join("crates/ironrdp-dvc"));
             for directory in [
                 "crates/ironrdp-rdpdr/src",
                 "crates/ironrdp-rdpdr",
@@ -331,15 +306,5 @@ mod tests {
                 .unwrap_err()
                 .contains("boundary changed")
         );
-    }
-    #[test]
-    fn retired_channel_guard_is_idempotent_and_rejects_unknown_upstream_shapes() {
-        let source=include_str!("../ironrdp/crates/ironrdp-dvc/src/server.rs");
-        let updated=retired_dvc_data(source).unwrap().unwrap_or_else(||source.into());
-        assert!(updated.contains("channel_id < self.dynamic_channels.next_channel_id"));
-        assert!(updated.contains("!self.dynamic_channels.dynamic_channels.contains_key(&channel_id)"));
-        assert!(retired_dvc_data(&updated).unwrap().is_none());
-        assert!(retired_dvc_data("unfamiliar DVC source").is_err());
-        assert!(retired_dvc_data(&updated.replace("return Ok(Vec::new());","return Err(unknown());")).is_err());
     }
 }

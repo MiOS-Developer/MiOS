@@ -1026,10 +1026,12 @@ mod tests {
     use super::*;
     #[test]
     fn retired_camera_data_is_discarded_without_accepting_unknown_or_unopened_channels() {
-        use ironrdp_dvc::pdu::{DrdynvcClientPdu,DrdynvcDataPdu,DataPdu,DataFirstPdu};
+        use ironrdp_dvc::pdu::{CapabilitiesResponsePdu,CapsVersion,DrdynvcClientPdu,DrdynvcDataPdu,DataPdu,DataFirstPdu};
         let data=|id|ironrdp_core::encode_vec(&DrdynvcClientPdu::Data(DrdynvcDataPdu::Data(DataPdu::new(id,vec![1])))).unwrap();
         let mut server=DrdynvcServer::new();
         assert!(server.process(&data(0)).is_err(),"never-issued IDs must fail");
+        let negotiated=DrdynvcClientPdu::Capabilities(CapabilitiesResponsePdu::new(CapsVersion::V1));
+        server.process(&ironrdp_core::encode_vec(&negotiated).unwrap()).unwrap();
         server.create_channel(camera()).unwrap();
         assert!(server.process(&data(0)).is_err(),"an unopened live channel is not retired");
         assert!(server.close_channel(0).is_some());
