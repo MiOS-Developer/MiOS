@@ -45,4 +45,13 @@ if ! "$_renderer" --root "$ROOT"; then
 fi
 
 mios_ok "Quadlet placeholders rendered"
+
+# Every Quadlet hands podman the bootc image store. On an installed Fedora that is a link into /sysroot where nothing
+# creates the directory, and podman then starts no container at all. An image build and a bootc host have the real one.
+ensure_image_store() { # STORE RUN_DIRECTORY
+    [[ -L "$1" && ! -e "$1" && -d "$2/systemd/system" && ! -e "$2/ostree-booted" ]] || return 0
+    install -d -m 0755 "$(readlink -m "$1")"
+    mios_ok "Created the empty image store $1 that the containers are started with"
+}
+ensure_image_store "${MIOS_BUILD_BAKE_ADDITIONAL_IMAGE_STORE:?[build.bake].additional_image_store is unset}" /run
 exit 0

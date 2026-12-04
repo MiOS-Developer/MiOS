@@ -90,5 +90,44 @@ class GraphicsCardNames(unittest.TestCase):
             self.assertIn(profile["device"], ("/dev/dri/igpu", "/dev/dri/dgpu"))
 
 
+class ContainerImageStore(unittest.TestCase):
+    """automation/34-render-quadlets.sh: podman refuses every container whose extra image store does not exist."""
+
+    def run_stage(self, systemd=True, ostree=False, existing=False):
+        text = (ROOT / "automation/34-render-quadlets.sh").read_text(encoding="utf-8")
+        function = text[text.index("ensure_image_store() {"):]
+        function = function[:function.index("\n}\n") + 3]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "usr/lib/bootc").mkdir(parents=True)
+            (root / "run").mkdir()
+            if systemd:
+                (root / "run/systemd/system").mkdir(parents=True)
+            if ostree:
+                (root / "run/ostree-booted").touch()
+            target = root / "sysroot/ostree/bootc/storage"
+            if existing:
+                (target / "overlay-images").mkdir(parents=True)
+            (root / "usr/lib/bootc/storage").symlink_to("../../../sysroot/ostree/bootc/storage")
+            subprocess.run(["bash", "-euo", "pipefail", "-c", "mios_ok() { :; }\n" + function
+                            + '\nensure_image_store "$1/usr/lib/bootc/storage" "$1/run"', "_", tmp], check=True, timeout=30)
+            return target.is_dir(), sorted(p.name for p in target.iterdir()) if target.is_dir() else []
+
+    def test_a_converted_machine_gets_an_empty_store(self):
+        self.assertEqual(self.run_stage(), (True, []))
+
+    def test_image_builds_and_bootc_hosts_are_left_alone(self):
+        self.assertEqual(self.run_stage(systemd=False), (False, []))
+        self.assertEqual(self.run_stage(ostree=True), (False, []))
+        self.assertEqual(self.run_stage(existing=True), (True, ["overlay-images"]))
+
+    def test_the_store_the_stage_creates_is_the_one_the_containers_use(self):
+        text = (ROOT / "automation/34-render-quadlets.sh").read_text(encoding="utf-8")
+        self.assertIn('ensure_image_store "${MIOS_BUILD_BAKE_ADDITIONAL_IMAGE_STORE:?', text)
+        store = SSOT["build"]["bake"]["additional_image_store"]
+        quadlets = list((ROOT / "usr/share/containers/systemd").glob("*.container"))
+        self.assertTrue(any("--storage-opt=additionalimagestore=" + store in q.read_text(encoding="utf-8") for q in quadlets))
+
+
 if __name__ == "__main__":
     unittest.main()
