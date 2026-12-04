@@ -21,6 +21,7 @@ _SAVE = "SELECT pg_logical_emit_message(true, 'mios', 'shared login')"      # a 
 
 SERVERS = list((_toml_section("shared_login") or {}).get("servers") or [])
 _free: dict[str, list] = {}         # server -> connections nobody is using
+_asked = set()                      # questions that are not finished
 
 
 def enabled():
@@ -65,6 +66,13 @@ async def _answer(conn, sql, params):
 async def ask(sql, params=None):
     """The rows of one statement ([] when it has none), or None when no machine can say yes. After None nobody knows
     whether a change was saved. Only a SELECT is ever asked twice, because it changes nothing."""
+    question = asyncio.ensure_future(_ask(sql, params))
+    _asked.add(question)
+    question.add_done_callback(_asked.discard)
+    return await asyncio.shield(question)       # a caller that stops waiting would interrupt the save
+
+
+async def _ask(sql, params):
     loop = asyncio.get_running_loop()
     end, reads = loop.time() + TIMEOUT_S, sql.lstrip().upper().startswith("SELECT ")
     for server in list(SERVERS) or [pg.dsn()]:

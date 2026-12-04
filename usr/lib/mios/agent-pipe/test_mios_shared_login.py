@@ -113,6 +113,16 @@ def main():
                   (got.saved, got.answer) == ([sql], None), (got.saved, got.answer))
         got = ask("cannot save", "says yes", sql=sql)
         check(f"{what}: a server that did not save it does not stop the next one", (got.saved, got.answer) == ([sql], "b"), (got.saved, got.answer))
+
+    async def impatient():
+        try:
+            await asyncio.wait_for(login.ask(CHANGES["logging out"]), 0.1)
+        except TimeoutError:
+            return len(login._asked)
+    ask("never answers")
+    login.SERVERS[:], login._free = ["a"], {}
+    got = asyncio.run(impatient())
+    check("a caller that stops waiting does not interrupt the save", got == 1, got)
     got = ask("loses the answer", "says yes")
     check("a question that changes nothing is asked again", got.answer == "b", vars(got))
     got = ask("says yes", free="has ended", sql=CHANGES["creating a login"])

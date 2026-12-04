@@ -404,7 +404,7 @@ def cut_off(a, b, c, on_a, on_b):
     began = time.time()
     got = on_a.who(token)
     check("the cut-off machine refuses a login that is still fine", got == 503, got)
-    print(f"   its answer took {time.time() - began:.0f} s")
+    check("it answers within 3 seconds", time.time() - began < 3, time.time() - began)
     got = on_a.login()
     check("nobody can sign in there", got == 503, got)
     opened = on_a.ask("/portal/login", "POST", urlencode({"password": "planted login"}), local=True)

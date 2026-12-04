@@ -21,9 +21,16 @@ FIELDS = ("kind", "display", "uid", "gid", "groups", "is_admin", "os_targets", "
 
 
 def people(rows):
-    """The rows that let someone in: with a password, a service or a tailnet login, also when switched off."""
-    return {row["name"]: {field: row.get(field) for field in FIELDS} for row in rows or [] if row.get("kind") == "user" and (
-        row.get("password_hash") or (row.get("meta") or {}).get("services") or (row.get("meta") or {}).get("tailscale"))}
+    """The rows that let someone in: with a password, a service or a tailnet login, also when switched off. An empty
+    password is none, which is a locked login."""
+    found = {}
+    for row in rows or []:
+        meta = row.get("meta") or {}
+        if row.get("kind") == "user" and (row.get("password_hash") or meta.get("services") or meta.get("tailscale")):
+            found[row["name"]] = {**{field: row.get(field) for field in FIELDS}, "os_targets": row.get("os_targets") or "none",
+                                  "password_hash": row.get("password_hash") or None, "is_admin": row.get("is_admin") is True,
+                                  "enabled": row.get("enabled") is True}
+    return found
 
 
 def compare(machines, take):
