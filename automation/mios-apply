@@ -203,7 +203,7 @@ def trust_new_programs(since):
     if not subprocess.run(["find", *filter(os.path.isdir, roots), "-type", "f", "-newerct", f"@{since - 1:.3f}",
                            "-print", "-quit"], capture_output=True).stdout:
         return
-    for command in ([MIOSD, "harden", "--refresh-trust"], ["fapolicyd-cli", "--update"]):
+    for command in ([MIOSD, "harden", "--refresh-trust-only"], ["fapolicyd-cli", "--update"]):
         if subprocess.run(command, stdout=subprocess.DEVNULL).returncode:
             print(f"[WARN] mios-apply: fapolicyd may refuse new programs: {' '.join(command)} failed", file=sys.stderr)
 

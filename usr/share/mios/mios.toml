@@ -21898,6 +21898,7 @@ unit = [
     "tests/test-miosd-supervisor.py",
     "tests/test-mios-check-ssot.py",
     "tests/test-mios-cli-dispatcher.py",
+    "tests/test-trust-refresh-scope.py",
     "tests/test-live-stages.py",
     "tests/test-wsl-guest.py",
     "tests/test-node.py",

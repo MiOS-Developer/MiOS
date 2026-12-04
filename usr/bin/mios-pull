@@ -130,7 +130,7 @@ fi
 # fapolicyd refuses a program that is not in its trust list, as every program this update added.
 trust_new_programs() {
     $NS systemctl -q is-active fapolicyd.service 2>/dev/null || return 0
-    if ! { $NS /usr/libexec/mios/miosd harden --refresh-trust && $NS fapolicyd-cli --update; } >/dev/null; then
+    if ! { $NS /usr/libexec/mios/miosd harden --refresh-trust-only && $NS fapolicyd-cli --update; } >/dev/null; then
         warn "fapolicyd did not get the new trust list: it blocks the programs this update added"
         return 0
     fi

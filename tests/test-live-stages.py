@@ -517,7 +517,9 @@ class ApplyTests(unittest.TestCase):
         runner.write_text(f"""import runpy, subprocess, sys
 real = subprocess.run
 def run(command, **options):
-    if command[0] in ("systemctl", "fapolicyd-cli") or "--refresh-trust" in command:
+    if command[0] in ("systemctl", "fapolicyd-cli") or "harden" in command:
+        if "harden" in command:
+            assert command[1:] == ["harden", "--refresh-trust-only"], command
         if command[0] != "systemctl":
             open({str(self.trace)!r}, "a").write("trust\\n")
         return subprocess.CompletedProcess(command, 0)
