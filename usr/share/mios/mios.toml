@@ -18928,6 +18928,7 @@ mios-cron-director             = ["service-plane"]
 mios-daemon                    = ["service-plane"]
 mios-finetune-serve            = ["service-plane"]
 mios-mcp                       = ["service-plane"]
+mios-mcp-gateway               = ["service-plane"]   # the tailnet way to mios-mcp
 mios-opencode-gateway          = ["service-plane"]
 mios-model-router              = ["service-plane"]
 mios-policy-arbiter            = ["service-plane"]

@@ -817,7 +817,7 @@ class TestRoleApplyProvisioners(unittest.TestCase):
     def test_role_apply_runs_it_for_every_resolved_role(self):
         with open(_ROLE_APPLY) as f:
             text = f.read()
-        self.assertIn('[[ -z "$ROLE" ]] || _remote_provisioners /usr/bin/mios-gen "${STATE_DIR}/presets" "$START_ON_CHANGE"',
+        self.assertIn('[[ -z "$ROLE" ]] || _remote_provisioners "$_mios_gen" "${STATE_DIR}/presets" "$START_ON_CHANGE"',
                       text)
 
 
