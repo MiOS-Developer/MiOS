@@ -310,6 +310,20 @@ def t_tools_council_stream():
     out2 = asyncio.run(f.tools_council([{"role": "assistant", "content": "x"}], seen.append))
     check("tools-council: no council when the last turn is not a user message", out2 == [])
 
+def t_tools_council_ends_with_last_answer():
+    import time
+    async def stream(name, cfg, body, headers, client, q, prefer_cpu=True):
+        await q.put(("SF", name, "answer"))
+        await asyncio.sleep(0.01)                         # a server closes its reply after the last word
+        return name, "answer"
+    tc_setup(stream)
+    def once():
+        start = time.monotonic()
+        asyncio.run(f.tools_council([{"role": "user", "content": "q"}], None))
+        return time.monotonic() - start
+    took = min(once() for _ in range(3))
+    check("tools-council: ends when the last node has answered", took < 0.15, f"{took:.3f}s")
+
 def t_tools_council_partial():
     async def stream(name, cfg, body, headers, client, q, prefer_cpu=True):
         if name == "node:b550-cpu":
@@ -986,6 +1000,7 @@ def main():
     t_route_event()
     t_tools_council_members()
     t_tools_council_stream()
+    t_tools_council_ends_with_last_answer()
     t_tools_council_partial()
     t_tools_council_complete()
     t_tools_council_followup_and_selfheal()

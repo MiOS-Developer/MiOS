@@ -243,7 +243,8 @@ async def test_warning_and_eviction():
 
     msgs = [
         _m_tiered_memory("system", "You are an assistant."),
-        _m_tiered_memory("user", "Hello " * 50) # ~75 tokens
+        _m_tiered_memory("user", "Hello"),
+        _m_tiered_memory("user", "Hello " * 4000) # ~6000 tokens of the 8000 that every chat has at least
     ]
 
     class MockKernel:
@@ -275,13 +276,13 @@ async def test_warning_and_eviction():
 
     msgs_over = [
         _m_tiered_memory("system", "You are an assistant."),
-        _m_tiered_memory("user", "Hello " * 10),  # ~15 tokens
-        _m_tiered_memory("assistant", "Hi " * 10), # ~15 tokens
-        _m_tiered_memory("user", "Hello " * 10),
-        _m_tiered_memory("assistant", "Hi " * 10),
-        _m_tiered_memory("user", "Hello " * 10),
-        _m_tiered_memory("assistant", "Hi " * 10),
-        _m_tiered_memory("user", "Hello " * 10),
+        _m_tiered_memory("user", "Hello " * 2000),  # ~3000 tokens
+        _m_tiered_memory("assistant", "Hi " * 2000),
+        _m_tiered_memory("user", "Hello " * 2000),
+        _m_tiered_memory("assistant", "Hi " * 2000),
+        _m_tiered_memory("user", "Hello " * 2000),
+        _m_tiered_memory("assistant", "Hi " * 2000),
+        _m_tiered_memory("user", "Hello " * 2000),
     ]
 
     class MockKernelEvict:

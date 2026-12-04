@@ -784,6 +784,69 @@ def _test_planned_swarm_uses_live_discovery_and_real_responder_signature():
           agents == {"live-a", "live-b"}, repr(agents))
 
 
+def _test_tool_rounds_reuse_findings():
+    """A client that runs its own tools sends the question again after every tool
+    call. Fake model servers measure what the second round still costs."""
+    import time
+    def server(tag, answer, seconds):
+        async def call(*a, **k):
+            CALLS.append(tag)
+            await asyncio.sleep(seconds)
+            return answer
+        return call
+    sent, who, chat = [], {}, ["chat-1"]
+    async def client_tools(body, *a):
+        sent.append(body["messages"])
+        return S_CLIENT
+    _wire_common(_has_client_tools=lambda body: True, _client_tools_complete=client_tools,
+                 _route_domain=server("domain", "web", .1),
+                 refine_intent=server("refine", {"intent": "agent"}, .1),
+                 _web_research_enrich=server("research", " EVIDENCE\n", .4),
+                 _scratchpad_key=lambda body, cid: chat[0],
+                 _client_env=lambda body, headers: dict(who))
+    question = {"role": "user", "content": "which release of the kernel is newest?"}
+    rounds = [{"role": "assistant", "content": "", "tool_calls": [
+                  {"id": "c1", "function": {"name": "read_page", "arguments": "{}"}}]},
+              {"role": "tool", "tool_call_id": "c1", "name": "read_page", "content": "page"}]
+    def ask(*messages):
+        start = time.monotonic()
+        _run({"messages": list(messages), "tools": [{"type": "function", "function": {"name": "read_page"}}]})
+        return time.monotonic() - start, list(CALLS)
+    work = ["domain", "refine", "research"]
+    first, calls = ask(question)
+    check("tool rounds: a new question is classified and researched", calls == work, repr(calls))
+    second, calls = ask(question, *rounds)
+    check("tool rounds: the next round asks no model again", calls == [], repr(calls))
+    check("tool rounds: the next round starts at once",
+          first >= .6 and second < .3, f"first {first:.2f}s, next {second:.2f}s")
+    check("tool rounds: the next round gets the same evidence, unchanged",
+          sent[0][-1] == sent[1][-1] == {"role": "system", "content": " EVIDENCE\n"}, repr(sent[1][-1]))
+    _, calls = ask(question, {"role": "assistant", "content": "6.1"}, question)
+    check("tool rounds: the same question asked again is researched again", calls == work, repr(calls))
+    _, calls = ask(question)
+    _, calls = ask(question, {"role": "assistant", "content": "", "tool_calls": [
+                       {"id": "k", "function": {"name": "list_attached_knowledge", "arguments": "{}"}}]},
+                   {"role": "tool", "tool_call_id": "k", "name": "list_attached_knowledge", "content": "[]"})
+    check("tool rounds: a look at the attached files is a tool call too", calls == [], repr(calls))
+    who["user_name"] = "somebody else"
+    _, calls = ask(question, *rounds)
+    check("tool rounds: nothing is reused for another person", calls == work, repr(calls))
+    chat[0] = "chat-2"
+    _, calls = ask(question, *rounds)
+    check("tool rounds: nothing is reused in another chat", calls == work, repr(calls))
+    async def broken(*a, **k):
+        CALLS.append("research")
+        raise RuntimeError("the search engine does not answer")
+    for what, new, work in (
+            ("that found nothing", {"_web_research_enrich": server("research", "", 0)}, work),
+            ("that failed", {"_web_research_enrich": broken}, work),
+            ("that a conversation does not need", {"_route_domain": server("domain", None, 0)}, ["domain"])):
+        _apply(**new)
+        _, calls = ask(question)
+        _, again = ask(question, *rounds)
+        check(f"tool rounds: a search {what} is not repeated", (calls, again) == (work, []), repr((calls, again)))
+
+
 def main():
     _wire_common()
     r = _run({"model": "m"})
@@ -804,6 +867,8 @@ def main():
     check("client-tools turn -> client-tools passthrough (vision skipped)",
           r is S_CLIENT and "client_tools" in CALLS and "vision" not in CALLS,
           f"calls={CALLS}")
+
+    _test_tool_rounds_reuse_findings()
 
     _wire_common(_has_client_tools=lambda body: True,
                  _deterministic_action_route=lambda text: {"tool": "open_app", "args": {}})
