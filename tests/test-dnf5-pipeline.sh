@@ -24,6 +24,18 @@ if ! grep -q "clean_requirements_on_remove=1" "${COMMON_SH}"; then
 fi
 echo "PASS: DNF_SETOPT contains cachedir, keepcache, and clean_requirements_on_remove"
 
+# Weak dependencies are off for package sections only. dnf reads neither /usr/lib/dnf/dnf.conf
+# nor a capitalised option name, so a stage that writes either one changes nothing.
+if ! grep -q -- "--setopt=install_weak_deps=False" "${COMMON_SH}"; then
+    echo "FAIL: DNF_SETOPT in ${COMMON_SH} does not turn weak dependencies off" >&2
+    exit 1
+fi
+if grep -nE "/usr/lib/dnf/|Install_weak_deps" "${ROOT_DIR}"/automation/[0-9]*.sh; then
+    echo "FAIL: a build stage writes dnf settings that dnf does not read" >&2
+    exit 1
+fi
+echo "PASS: package sections install no weak dependencies and no stage writes unread dnf settings"
+
 # 2. Verify Containerfile cache mounts
 CONTAINERFILE="${ROOT_DIR}/Containerfile"
 if ! grep -q "dst=/var/cache/dnf5" "${CONTAINERFILE}"; then
