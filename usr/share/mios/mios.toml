@@ -23422,6 +23422,7 @@ file_min_chars = 2
 Description = "MiOS native global input controller bridge"
 After = "graphical-session.target mios-gamepad-hypr3d.service"
 Conflicts = "mios-gamepad-hypr3d.service"
+ConditionUser = "!@system"
 ConditionFileIsExecutable = "/usr/libexec/mios/mios-inputd"
 StartLimitIntervalSec = "60"
 StartLimitBurst = "5"
@@ -27800,6 +27801,7 @@ Description = "'MiOS' computer-use server (dual MCP + A2A + executor for this de
 Documentation = 'file:///usr/libexec/mios/mios-computer-use-server'
 After = 'graphical-session.target'
 PartOf = 'graphical-session.target'
+ConditionUser = '!@system'
 
 [user_units."mios-computer-use-server.service".Service]
 Type = 'simple'

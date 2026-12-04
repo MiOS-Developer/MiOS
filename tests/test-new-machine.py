@@ -315,5 +315,12 @@ class CodingAgent(unittest.TestCase):
             self.assertEqual(provider["options"]["baseURL"], f"http://localhost:{SSOT['ports']['llm_light']}/v1", path)
 
 
+class ServiceAccounts(unittest.TestCase):
+    def test_they_do_not_take_over_the_desktop(self):
+        """The mios and mios-ai accounts keep a service manager running, which starts every enabled user service."""
+        for name in ("mios-inputd.service", "mios-computer-use-server.service"):
+            self.assertEqual(SSOT["user_units"][name]["Unit"].get("ConditionUser"), "!@system", name)
+
+
 if __name__ == "__main__":
     unittest.main()
