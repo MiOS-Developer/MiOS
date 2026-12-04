@@ -148,6 +148,15 @@ class SessionServices(unittest.TestCase):
         self.assertIn("mios-shell.service", members)
         self.assertEqual([name for name in members if name not in wanted], [])
 
+    @unittest.skipUnless(shutil.which("hyprctl"), "the compositor is not installed")
+    def test_the_shell_is_skipped_while_no_compositor_runs(self):
+        """Exit codes 1 to 254 of ExecCondition skip the unit; anything else starts it or counts as a failure to retry."""
+        condition = SSOT["user_units"]["mios-shell.service"]["Service"].get("ExecCondition", "/usr/bin/true").split()
+        with tempfile.TemporaryDirectory(prefix="mios-no-session-") as runtime:
+            ended = {"PATH": "/usr/bin", "XDG_RUNTIME_DIR": runtime, "HYPRLAND_INSTANCE_SIGNATURE": "ended_1_1"}
+            for env in (ended, {"PATH": "/usr/bin", "XDG_RUNTIME_DIR": runtime}):
+                self.assertIn(subprocess.run(condition, env=env, capture_output=True, timeout=20).returncode, range(1, 255))
+
     @unittest.skipUnless(os.access("/usr/libexec/ibus-portal", os.X_OK) and shutil.which("dbus-run-session"),
                          "IBus or dbus-run-session is not installed")
     def test_the_ibus_portal_finds_a_daemon_in_the_session(self):

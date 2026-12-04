@@ -23139,6 +23139,9 @@ After = "graphical-session.target"
 Requisite = "graphical-session.target"
 [user_units."mios-shell.service".Service]
 Type = "exec"
+# A session that ends without its shutdown hook leaves mios-desktop.target running: without a compositor the shell
+# aborts, and systemd would start it again every two seconds. Skipped here, it starts with the next session.
+ExecCondition = "/usr/bin/hyprctl -q version"
 ExecStart = "/usr/bin/quickshell --no-duplicate --path /usr/share/mios/quickshell/Config.qml"
 # The shell launches native apps; a HUD refresh must not signal those clients or their tmux servers.
 KillMode = "process"
