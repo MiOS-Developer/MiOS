@@ -54,7 +54,8 @@ vm.createContext(ctx);vm.runInContext(match[0],ctx);
 const first=vm.runInContext('ensureMiOSChatProvider()',ctx);
 const once=JSON.stringify([...providers]);
 const second=vm.runInContext('ensureMiOSChatProvider()',ctx);
-process.stdout.write(JSON.stringify({first,second,before,after:info(),providers:[...providers],
+process.stdout.write(JSON.stringify({first,second,before,after:info(),
+  beforeTitle:String(before.name),afterTitle:String(info().name),providers:[...providers],
   stable:once===JSON.stringify([...providers]),errors}));
 '''
 
@@ -71,8 +72,10 @@ class TestChatProvider(unittest.TestCase):
     def test_named_iframe_provider_fixes_sidebar_label_without_changing_peers_or_selection(self):
         result=self.run_registration()
         self.assertNotIn('name',result['before'])
+        self.assertEqual(result['beforeTitle'],'undefined')
         self.assertTrue(result['first'])
         self.assertEqual(result['after']['name'],'MiOS AI')
+        self.assertEqual(result['afterTitle'],'MiOS AI')
         self.assertEqual(result['providers'][0],['https://operator.example/',{'id':'operator','name':'Private provider','custom':{'keep':True}}])
         self.assertTrue(result['second'])
         self.assertTrue(result['stable'])
@@ -81,6 +84,14 @@ class TestChatProvider(unittest.TestCase):
         existing={'id':'custom','name':'Operator name','iconUrl':'','custom':{'keep':True}}
         result=self.run_registration(providers=[['http://localhost:8200',existing]])
         self.assertEqual(result['providers'],[['http://localhost:8200',existing]])
+        self.assertTrue(result['stable'])
+
+    def test_null_provider_fields_receive_configured_metadata(self):
+        result=self.run_registration(providers=[['http://localhost:8200',
+            {'id':None,'name':None,'iconUrl':None,'custom':{'keep':True}}]])
+        self.assertEqual(result['after']['name'],'MiOS AI')
+        self.assertEqual(result['after']['id'],'mios')
+        self.assertEqual(result['after']['custom'],{'keep':True})
         self.assertTrue(result['stable'])
 
     def test_iframe_web_addresses_have_separate_configuration_controls(self):
@@ -97,6 +108,87 @@ class TestChatProvider(unittest.TestCase):
                 self.assertFalse(result['first'])
                 self.assertEqual(len(result['providers']),1)
                 self.assertNotIn('fixture private',str(result['errors']))
+
+
+SIDEBAR_FOOTER_NODE = r'''
+const fs=require('fs'),vm=require('vm');
+const input=JSON.parse(fs.readFileSync(0,'utf8'));
+const source=fs.readFileSync(input.path,'utf8');
+const apps=source.match(/^const miosApps = \[[\s\S]*?^\];/m);
+if(!apps)throw new Error('missing configured launcher declarations');
+const nativeViews=new Map(input.registered.map(view=>[view,{id:view}]));
+const calls=[],toggles=[],tabs=[],errors=[];
+let tools=input.tools;
+const sm={requestUpdate(){},updated(){},
+  async showView(...args){calls.push(args);return 'native-result';}};
+const win={document:{querySelector(selector){if(selector!=='sidebar-main')throw new Error('wrong selector');return sm;}},
+  SidebarController:{sidebars:nativeViews,async toggle(view){toggles.push(view);}},
+  openTrustedLinkIn(...args){tabs.push(args);}};
+const ctx={miosHomeUrl:'@MIOS:desktop.portal.gecko.home_url@',miosConfigUrl:'/configure',
+  Services:{prefs:{getStringPref(key){if(key!=='sidebar.main.tools')throw new Error('invented pref');return tools;}}},
+  Cu:{reportError(error){errors.push(String(error));}},syncSidebarShadow(){},syncTabstripHeight(){}};
+vm.createContext(ctx);vm.runInContext(apps[0],ctx);
+for(const name of ['miosLauncherActions','hydrateSidebarFooter']){
+  const match=source.match(new RegExp('^function '+name+'\\([^\\n]*\\n[\\s\\S]*?^}', 'm'));
+  if(match)vm.runInContext(match[0],ctx);
+  else if(name==='hydrateSidebarFooter')throw new Error('missing real footer adapter');
+}
+ctx.win=win;vm.runInContext('hydrateSidebarFooter(win)',ctx);
+const first=sm.getLauncherActions(),handler=sm.showView;
+vm.runInContext('hydrateSidebarFooter(win)',ctx);
+const stable=handler===sm.showView;
+if(input.nextTools!==undefined)tools=input.nextTools;
+const after=sm.getLauncherActions();
+(async()=>{
+  const dispatch=input.dispatch?await sm.showView(...input.dispatch):null;
+  const nativeChat=tools.split(',').map(x=>x.trim()).includes('aichat')&&nativeViews.has('viewGenaiChatSidebar');
+  process.stdout.write(JSON.stringify({first,after,stable,dispatch,calls,toggles,tabs,errors,
+    canonicalCount:Number(nativeChat)+after.filter(a=>a.miosSidebar==='viewGenaiChatSidebar').length}));
+})().catch(error=>{console.error(error);process.exitCode=1;});
+'''
+
+
+class TestSidebarEntrypoint(unittest.TestCase):
+    def footer(self, **changes):
+        payload={'path':os.path.join(REPO,'usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl'),
+                 'tools':'aichat,history,bookmarks','registered':['viewGenaiChatSidebar'],**changes}
+        proc=subprocess.run(['node','-e',SIDEBAR_FOOTER_NODE],input=json.dumps(payload),
+                            capture_output=True,text=True,check=True,timeout=15)
+        return json.loads(proc.stdout)
+
+    def test_registered_configured_native_chat_has_one_canonical_entrypoint(self):
+        result=self.footer(dispatch=['viewGenaiChatSidebar'])
+        self.assertEqual(result['canonicalCount'],1)
+        self.assertFalse(any(a.get('miosSidebar')=='viewGenaiChatSidebar' for a in result['after']))
+        self.assertEqual([a['view'] for a in result['after']],['mios-app-portal','mios-app-settings'])
+        self.assertEqual(result['calls'],[['viewGenaiChatSidebar']])
+        self.assertEqual(result['dispatch'],'native-result')
+        self.assertTrue(result['stable'])
+
+    def test_missing_native_view_or_tool_keeps_one_custom_fallback(self):
+        for changes in ({'registered':[]},{'tools':'history,bookmarks'}):
+            with self.subTest(changes=changes):
+                result=self.footer(**changes,dispatch=['mios-app-ai-chat'])
+                self.assertEqual(result['canonicalCount'],1)
+                self.assertEqual(result['toggles'],['viewGenaiChatSidebar'])
+                self.assertEqual(result['calls'],[])
+
+    def test_native_other_tools_and_arguments_keep_the_original_dispatch(self):
+        result=self.footer(dispatch=['viewHistorySidebar','keyboard'])
+        self.assertEqual(result['calls'],[['viewHistorySidebar','keyboard']])
+        self.assertEqual(result['dispatch'],'native-result')
+        self.assertEqual(result['toggles'],[])
+        portal=self.footer(dispatch=['mios-app-portal'])
+        self.assertEqual(portal['tabs'],[['@MIOS:desktop.portal.gecko.home_url@','tab']])
+        self.assertEqual(portal['calls'],[])
+
+    def test_changed_native_tool_selection_recomputes_without_rewrapping(self):
+        result=self.footer(tools='history',nextTools='history, aichat ')
+        self.assertTrue(any(a.get('miosSidebar')=='viewGenaiChatSidebar' for a in result['first']))
+        self.assertFalse(any(a.get('miosSidebar')=='viewGenaiChatSidebar' for a in result['after']))
+        self.assertEqual(result['canonicalCount'],1)
+        self.assertTrue(result['stable'])
+        self.assertEqual(result['errors'],[])
 
 
 class Root:

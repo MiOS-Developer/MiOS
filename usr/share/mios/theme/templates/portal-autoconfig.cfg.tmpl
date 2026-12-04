@@ -159,7 +159,7 @@ function ensureMiOSChatProvider() {
     const previous = GenAI.chatProviders.get(miosChatUrl) || {};
     // Register only this configured iframe URL. Keep operator metadata and
     // other providers intact; do not change the current browser selection.
-    if (previous.name !== undefined && previous.id !== undefined && previous.iconUrl !== undefined) return true;
+    if ([previous.name, previous.id, previous.iconUrl].every(value => value !== undefined && value !== null)) return true;
     GenAI.chatProviders.set(miosChatUrl, {
       ...previous,
       id: previous.id ?? "mios",
@@ -404,13 +404,31 @@ function syncTabstripHeight(win) {
   } catch (e) {}
 }
 
+function miosLauncherActions(win) {
+  let nativeChat = false;
+  try {
+    const tools = Services.prefs.getStringPref("sidebar.main.tools", "").split(",").map(tool => tool.trim());
+    const sidebars = win.SidebarController && win.SidebarController.sidebars;
+    nativeChat = tools.includes("aichat") && sidebars && typeof sidebars.get === "function" &&
+      !!sidebars.get("viewGenaiChatSidebar");
+  } catch (e) {}
+  const seen = new Set();
+  return miosApps.filter(app => {
+    // The native tool and the fallback launcher open the same canonical view.
+    const view = app.miosSidebar || app.view;
+    if ((nativeChat && view === "viewGenaiChatSidebar") || seen.has(view)) return false;
+    seen.add(view);
+    return true;
+  }).map(app => Object.assign({}, app));
+}
+
 function hydrateSidebarFooter(win) {
   try {
     const sm = win.document.querySelector("sidebar-main");
     if (!sm) return;
     if (!sm._miosFooterWired) {
       sm._miosFooterWired = true;
-      sm.getLauncherActions = () => miosApps.map(a => Object.assign({}, a));
+      sm.getLauncherActions = () => miosLauncherActions(win);
       sm.bottomActions = [];
       sm.isToolsOverflowing = () => false;
       Object.defineProperty(sm, "shouldShowOverflowButton", {
@@ -418,9 +436,10 @@ function hydrateSidebarFooter(win) {
         set: () => {},
         configurable: true
       });
-      sm.showView = async function(view) {
+      const originalShowView = typeof sm.showView === "function" ? sm.showView.bind(sm) : null;
+      sm.showView = async function(view, ...args) {
         const app = miosApps.find(a => a.view === view);
-        if (!app) return;
+        if (!app) return originalShowView ? originalShowView(view, ...args) : undefined;
         if (app.miosSidebar && win.SidebarController) {
           await win.SidebarController.toggle(app.miosSidebar);
         } else if (app.miosUrl && typeof win.openTrustedLinkIn === "function") {

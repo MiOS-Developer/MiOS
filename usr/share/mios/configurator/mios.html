@@ -4613,6 +4613,19 @@
         <p>The sidebar opens a chat web page. Native model requests use the AI endpoint configured under AI endpoints and models.</p>
         <label>Zen AI chat sidebar width (pixels) <input data-key="browser.zen.ai_sidebar_width_px" data-type="int" type="number" min="200"></label>
         <label>Zen AI chat sidebar hidden edge strip (pixels) <input data-key="browser.zen.ai_sidebar_peek_px" data-type="int" type="number" min="1"></label>
+        <label><input data-key="browser.zen.chat_metadata.enabled" data-type="bool" type="checkbox"> Name the local chat provider in a verified private Zen copy on its next start</label>
+        <label>Zen launcher name <input data-key="browser.zen.chat_metadata.launcher" data-inherit="true" type="text"></label>
+        <label>Zen launcher within the Flatpak files <input data-key="browser.zen.chat_metadata.launcher_file" data-inherit="true" type="text"></label>
+        <label>Zen application directory <input data-key="browser.zen.chat_metadata.app_dir" data-inherit="true" type="text"></label>
+        <label>Zen executable within that directory <input data-key="browser.zen.chat_metadata.binary" data-inherit="true" type="text"></label>
+        <label>Zen resource archive <input data-key="browser.zen.chat_metadata.archive" data-inherit="true" type="text"></label>
+        <label>GenAI module member <input data-key="browser.zen.chat_metadata.member" data-inherit="true" type="text"></label>
+        <label>Private chat cache folder name <input data-key="browser.zen.chat_metadata.cache_subdir" data-inherit="true" type="text"></label>
+        <label>Maximum archive size (MiB) <input data-key="browser.zen.chat_metadata.max_archive_mib" data-type="int" data-inherit="true" type="number" min="1" max="512"></label>
+        <label>Maximum chat module size (KiB) <input data-key="browser.zen.chat_metadata.max_member_kib" data-type="int" data-inherit="true" type="number" min="1" max="4096"></label>
+        <label>Maximum application size (MiB) <input data-key="browser.zen.chat_metadata.max_app_mib" data-type="int" data-inherit="true" type="number" min="1" max="8192"></label>
+        <label>Total private chat cache budget (MiB) <input data-key="browser.zen.chat_metadata.max_cache_mib" data-type="int" data-inherit="true" type="number" min="1" max="32768"></label>
+        <label>Maximum application resource files <input data-key="browser.zen.chat_metadata.max_files" data-type="int" data-inherit="true" type="number" min="1" max="65534"></label>
         <label>Global search width <input data-key="theme.search.width_px" data-type="int" type="number" min="200"></label>
         <label>Search top position (screen fraction) <input data-key="theme.search.top_fraction" data-type="float" type="number" min="0" max="0.8" step="0.01"></label>
         <label>Global search row height <input data-key="theme.search.row_height_px" data-type="int" type="number" min="24"></label>

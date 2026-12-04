@@ -252,6 +252,42 @@ class _DataKeys(HTMLParser):
 
 class TestConfiguratorSecurity(unittest.TestCase):
 
+    def test_zen_private_metadata_controls_roundtrip_typed_vendor_settings(self):
+        html = ROOT / "usr/share/mios/configurator/mios.html"
+        prefix = "browser.zen.chat_metadata."
+        class Controls(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.by_key = {}
+            def handle_starttag(self, tag, attrs):
+                a = dict(attrs)
+                key = a.get("data-key", "")
+                if tag == "input" and key.startswith(prefix):
+                    name = key[len(prefix):]
+                    if name in self.by_key:
+                        raise AssertionError("Duplicate Zen metadata control: " + name)
+                    self.by_key[name] = {"tagName": "INPUT", "type": a.get("type", ""), "value": "",
+                        "dataset": {"key": key, "inherit": a.get("data-inherit"), "type": a.get("data-type")}}
+        parser = Controls()
+        parser.feed(html.read_text())
+        vendor = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())["browser"]["zen"]["chat_metadata"]
+        self.assertEqual(set(parser.by_key), set(vendor))
+        for key, value in vendor.items():
+            control = parser.by_key[key]
+            if isinstance(value, bool):
+                self.assertEqual(control["dataset"]["type"], "bool")
+                control["checked"] = value
+            else:
+                self.assertEqual(control["dataset"]["inherit"], "true")
+                self.assertEqual(control["dataset"]["type"], "int" if isinstance(value, int) else None)
+                control["value"] = str(value)
+        run = subprocess.run(["node", "-e", MON_FORM_NODE], input=json.dumps({"path": str(html),
+            "initial": {"operator": {"custom": "keep"}}, "controls": list(parser.by_key.values())}),
+            capture_output=True, text=True, check=True, timeout=15)
+        parsed = tomllib.loads(json.loads(run.stdout)["toml"])
+        self.assertEqual(parsed["browser"]["zen"]["chat_metadata"], vendor)
+        self.assertEqual(parsed["operator"], {"custom": "keep"})
+
     def test_native_primary_choices_preserve_retired_value_until_explicit_migration(self):
         html = ROOT / "usr/share/mios/configurator/mios.html"
         for legacy in ("vllm", "sglang"):
