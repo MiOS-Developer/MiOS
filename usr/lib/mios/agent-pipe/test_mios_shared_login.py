@@ -99,9 +99,21 @@ def main():
         for tier, file in files.items():
             with open(file, "w", encoding="utf-8") as f:
                 f.write(f'[shared_login]\nservers = ["{tier}"]\n')
-        with mock.patch.dict(os.environ, files):
+        with mock.patch.dict(os.environ, files), mock.patch.object(login, "USED", f"{tmp}/used"):
             got = login._servers()
-    check("the Portal's own settings cannot name another database", got == ["MIOS_HOST_TOML"], got)
+            check("the Portal's own settings cannot name another database", got == ["MIOS_HOST_TOML"], got)
+            with open(files["MIOS_HOST_TOML"], "a", encoding="utf-8") as f:
+                f.write("broken = [")
+            with mock.patch.object(login, "SERVERS", login._servers()), mock.patch.object(login, "_free", {}):
+                got = login.enabled(), asyncio.run(login.ask("SELECT 1"))
+            check("a broken settings file does not bring the machine's own logins back", got == (True, None), got)
+            with open(files["MIOS_HOST_TOML"], "w", encoding="utf-8") as f:
+                f.write("[shared_login]\nservers = []\n")
+            got = [login._servers()]
+            with open(files["MIOS_HOST_TOML"], "a", encoding="utf-8") as f:
+                f.write("broken = [")
+            got.append(login._servers())
+            check("nor does it lock anyone out of a machine that does not share its logins", got == [[], []], got)
     got = ask("says yes")
     check("a server that can save answers", got.answer == "a", vars(got))
     check("every answer is read first and saved after", got.made[0].asked == ["BEGIN READ ONLY", "SELECT 1", login._SAVE, "COMMIT"], got.made[0].asked)
