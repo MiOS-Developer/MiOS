@@ -29,7 +29,7 @@ SRC="$ROOT_DIR/src/mios-rdp-server"
 # "latest" floats with upstream: IronRDP's default-branch HEAD, resolved now, never pinned.
 SHA="$(git ls-remote "$URL" HEAD | awk '{print $1; exit}')" || true
 [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { mios_err "IronRDP HEAD of $URL could not be resolved"; exit 1; }
-SRC_HASH="$(cd "$SRC" && find . -type f \( -name '*.rs' -o -name '*.toml' \) -not -path './target/*' -print0 | sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}')"
+SRC_HASH="$(cd "$SRC" && find . -type f \( -name '*.rs' -o -name '*.toml' \) -not -path './target/*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}')"
 mios_log "IronRDP HEAD resolves to $SHA; MiOS source ${SRC_HASH:0:12}"
 
 if [[ "${RDP_FORCE:-0}" != 1 && -x "$OUT_DIR/mios-rdp-server" && -r "$OUT_DIR/build.json" ]] \
