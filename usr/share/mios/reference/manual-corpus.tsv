@@ -31628,6 +31628,7 @@ usr/lib/systemd/system/gnome-remote-desktop.service.d/10-network-wait.conf	1	2	2
 usr/lib/systemd/system/gnome-remote-desktop.service.d/20-mios.conf	1	1	1	23	b2f20fce5558	STAY	ai-header		0				0
 usr/lib/systemd/system/greenboot-healthcheck.service.d/10-network-online.conf	1	2	2	12	05f2ddd038ca	STAY	ai-header		0				0
 usr/lib/systemd/system/greenboot-healthcheck.service.d/10-network-online.conf	5	5	1	9	c969c7da43f7	STAY	local-scoped		0				0
+usr/lib/systemd/system/greenboot-healthcheck.service.d/20-mios-boot-checks.conf	1	2	2	32	e80f2d09c2c2	STAY	ai-header		0				0
 usr/lib/systemd/system/greenboot-success.target.d/10-mios-wsl2.conf	1	1	1	26	e419efdf7981	STAY	ai-header		0				0
 usr/lib/systemd/system/hermes-dashboard.service	1	2	2	32	21989c8ec473	STAY	ai-header		0				0
 usr/lib/systemd/system/hermes-dashboard.service	6	7	2	21	2a0b194ce96e	STAY	local-scoped		0				0
@@ -31704,7 +31705,7 @@ usr/lib/systemd/system/mios-ai-firstboot.service	15	18	4	44	bc653911bb96	STAY	mi
 usr/lib/systemd/system/mios-ai-firstboot.service	20	21	2	25	1f79750b5238	STAY	local-scoped		0				0
 usr/lib/systemd/system/mios-ai-firstboot.timer	1	2	2	33	c2564a1febbb	STAY	ai-header		0	usr/share/doc/mios/manual/_harvest/system.md	mios-src:c2564a1febbb	33	0
 usr/lib/systemd/system/mios-ai-firstboot.timer	6	10	5	50	05924f622575	STAY	midsize-why		0				0
-usr/lib/systemd/system/mios-ai-firstboot.timer	14	17	4	41	c68f826bb9fe	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/system.md	mios-src:c68f826bb9fe	41	0
+usr/lib/systemd/system/mios-ai-firstboot.timer	14	16	3	32	78febdfcb73f	MIGRATE	midsize-narrative		0				0
 usr/lib/systemd/system/mios-ai-legacy-forward.service	1	2	2	19	5590ee8252a2	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-ai.target	1	2	2	11	960c5214cf39	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-aios-refresh.service	1	2	2	34	8ed4c988e461	STAY	ai-header		0	usr/share/doc/mios/manual/_harvest/system.md	mios-src:8ed4c988e461	34	0
@@ -31859,8 +31860,8 @@ usr/lib/systemd/system/mios-hermes-tail.service	32	32	1	8	8ae2d7dc8f16	STAY	loca
 usr/lib/systemd/system/mios-hybrid.target	1	2	2	30	00ddfc038cc5	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-hyperv-enhanced.service	1	2	2	22	a326e8023230	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-k3s-init.service	1	2	2	23	ab9c82908b62	STAY	ai-header		0				0
-usr/lib/systemd/system/mios-k3s-init.service	7	9	3	26	e0cb6560df5c	STAY	midsize-why		0				0
-usr/lib/systemd/system/mios-k3s-init.service	17	17	1	8	14ec4dfc61fc	STAY	local-scoped		0				0
+usr/lib/systemd/system/mios-k3s-init.service	7	8	2	12	c39876d717f6	STAY	local-scoped		0				0
+usr/lib/systemd/system/mios-k3s-init.service	16	16	1	8	14ec4dfc61fc	STAY	local-scoped		0				0
 usr/lib/systemd/system/mios-k3s-master.target	1	2	2	31	ef7a352fe337	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-k3s-worker.target	1	2	2	30	c3f98a520d6d	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-kvmfr-load.service	1	2	2	27	909f48b3d38c	STAY	ai-header		0				0
@@ -32000,7 +32001,7 @@ usr/lib/systemd/system/mios-sys-env-refresh.service	31	35	5	58	89b2d8d93c05	MIGR
 usr/lib/systemd/system/mios-sys-env-refresh.service	38	39	2	20	98585d0c941d	STAY	local-scoped		0				0
 usr/lib/systemd/system/mios-sys-env-refresh.timer	1	2	2	30	a0902f99cee1	STAY	ai-header		0	usr/share/doc/mios/manual/_harvest/system.md	mios-src:a0902f99cee1	30	0
 usr/lib/systemd/system/mios-sys-env-refresh.timer	7	10	4	43	49a86851b405	STAY	midsize-why		0				0
-usr/lib/systemd/system/mios-tailscale-sync.service	1	2	2	26	50415ed083be	STAY	ai-header		0				0
+usr/lib/systemd/system/mios-tailscale-sync.service	1	2	2	47	766c1b9d3861	MIGRATE_HEADER	overlong-hint		0				0
 usr/lib/systemd/system/mios-tailscale-sync.timer	1	2	2	18	6419be0536a2	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-thermald.service	1	2	2	19	cee25aa7a2c2	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-tmpfs-spill.service	1	2	2	15	c72e8c3f3ec7	STAY	ai-header		0				0
@@ -32021,10 +32022,11 @@ usr/lib/systemd/system/mios-user-snapshot@.service	1	1	1	20	d8d207d34571	STAY	ai
 usr/lib/systemd/system/mios-user-snapshot@.timer	1	1	1	13	91ef2e70c296	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-userdb-render.service	1	2	2	20	367898cfae04	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-verify-root.service	1	2	2	25	0f43a071fcdc	STAY	ai-header		0				0
-usr/lib/systemd/system/mios-verify-root.service	9	12	4	40	6676790c48e0	STAY	midsize-why		0				0
-usr/lib/systemd/system/mios-verify-root.service	20	20	1	11	c96743427b37	STAY	local-scoped		0				0
-usr/lib/systemd/system/mios-verify.service	1	2	2	28	8534100fd29d	STAY	ai-header		0				0
-usr/lib/systemd/system/mios-verify.service	14	14	1	8	122afae881f7	STAY	local-scoped		0				0
+usr/lib/systemd/system/mios-verify-root.service	7	8	2	21	a345914cd48b	STAY	local-scoped		0				0
+usr/lib/systemd/system/mios-verify-root.service	11	14	4	40	6676790c48e0	STAY	midsize-why		0				0
+usr/lib/systemd/system/mios-verify-root.service	22	22	1	11	c96743427b37	STAY	local-scoped		0				0
+usr/lib/systemd/system/mios-verify.service	1	2	2	29	fa0365861911	STAY	ai-header		0				0
+usr/lib/systemd/system/mios-verify.service	13	13	1	8	122afae881f7	STAY	local-scoped		0				0
 usr/lib/systemd/system/mios-vfio-setup.service	1	2	2	21	276bfc48bb2c	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-vfio-setup.service	12	13	2	21	95462fd4e3ac	STAY	local-scoped		0				0
 usr/lib/systemd/system/mios-vnc-firewall.service	1	2	2	33	88e63bbb8493	STAY	ai-header		0				0
@@ -32167,6 +32169,7 @@ usr/lib/systemd/user/mios-launcher.service	26	31	6	48	d10bb55aa545	MIGRATE	narra
 usr/lib/systemd/user/mios-launcher.service	36	39	4	47	09b634164cff	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/user.md	mios-src:09b634164cff	47	0
 usr/lib/systemd/user/mios-portal-sessions.service	1	2	2	57	2cfdebd19b8d	MIGRATE_HEADER	overlong-hint		0				0
 usr/lib/systemd/user/mios-portal-sessions.timer	1	2	2	23	a3336c959f7c	STAY	ai-header		0				0
+usr/lib/systemd/user/mios-shell-settings.service	1	2	2	17	17943305bec3	STAY	ai-header		0				0
 usr/lib/systemd/user/mios-shell.service.d/10-mios-memory.conf	1	2	2	26	95c195ac7787	STAY	ai-header		0				0
 usr/lib/systemd/user/mios-status-agents.service	1	2	2	32	8b62242cb9e9	STAY	ai-header		0				0
 usr/lib/systemd/user/mios-vnc.service	1	2	2	35	8800916eb8e5	STAY	ai-header		0				0
@@ -32393,6 +32396,7 @@ usr/lib/tmpfiles.d/50-mios.conf	920	921	2	20	256d79d05bb0	STAY	local-scoped		0		
 usr/lib/tmpfiles.d/mios-greeter.conf	1	2	2	21	ce9aaa5f0336	STAY	ai-header		0				0
 usr/lib/tuned/profiles/mios-host-performance/tuned.conf	1	2	2	11	842764dc8292	STAY	ai-header		0				0
 usr/lib/tuned/profiles/mios-host-powersave/gpu-power-cap.sh	1	3	3	34	6d406291e9cc	STAY	ai-header		0				0
+usr/lib/tuned/profiles/mios-host-powersave/tuned.conf	1	2	2	11	842764dc8292	STAY	ai-header		0				0
 usr/lib/tuned/profiles/mios-host/tuned.conf	1	2	2	11	842764dc8292	STAY	ai-header		0				0
 usr/lib/usbguard/usbguard-daemon.conf	1	2	2	33	b1bb776bcf22	STAY	ai-header		0				0
 usr/lib/usbguard/usbguard-daemon.conf	4	12	9	31	d2b079991341	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/usbguard.md	mios-src:d2b079991341	31	0
