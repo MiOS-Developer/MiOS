@@ -12,7 +12,7 @@ On DC (Battery):
 On AC (Mains):
   - Restores full inference model allocations ('heavy').
   - Unpauses background fine-tuning containers.
-  - Sets CPU EPP to 'balance_performance' and governor to 'performance'.
+  - Gives the CPU EPP and governor back to the power profile.
   - Restores GPU full power state.
 
 Architectural Invariant:
@@ -54,6 +54,7 @@ class PowerProfileState:
     governor: str = "performance"
     gpu_power_state: str = "high"  # "high" | "low"
     last_transition_ts: float = field(default_factory=time.time)
+    before_battery: Optional[List[Optional[str]]] = None  # see cpu_settings()
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert state to serializable dictionary strictly conforming to interface contract."""
@@ -68,6 +69,7 @@ class PowerProfileState:
             "governor": self.governor,
             "gpu_power_state": self.gpu_power_state,
             "last_transition_ts": self.last_transition_ts,
+            "before_battery": self.before_battery,
         }
 
 class PowerDaemon:
@@ -163,6 +165,7 @@ class PowerDaemon:
                     governor=data.get("governor", "performance"),
                     gpu_power_state=data.get("gpu_power_state", "high"),
                     last_transition_ts=data.get("last_transition_ts", time.time()),
+                    before_battery=data.get("before_battery"),
                 )
             except (OSError, json.JSONDecodeError) as e:
                 logger.debug("Could not parse existing state file %s: %s", self.state_file, e)
@@ -195,6 +198,8 @@ class PowerDaemon:
 
         for dev_path in devices:
             name = os.path.basename(dev_path)
+            if self._read_file_safe(os.path.join(dev_path, "scope")) == "Device":
+                continue  # the battery of a mouse or gamepad does not power the machine
             dev_type = (self._read_file_safe(os.path.join(dev_path, "type")) or "").lower()
             name_lower = name.lower()
 
@@ -274,6 +279,13 @@ class PowerDaemon:
             "battery_status": battery_status or "Full",
             "power_source": power_source,
         }
+
+    def cpu_settings(self) -> List[Optional[str]]:
+        """The TuneD profile, and the CPU EPP and governor in force."""
+        cpufreq = os.path.join(self.cpu_base_dir, "cpu0", "cpufreq")
+        return [self._read_file_safe(path) for path in (
+            os.path.join(self.sysfs_root, "etc/tuned/active_profile"),
+            os.path.join(cpufreq, "energy_performance_preference"), os.path.join(cpufreq, "scaling_governor"))]
 
     def set_cpu_epp_and_governor(self, epp: str, governor: str) -> bool:
         """Applies energy performance preference and scaling governor across all CPUs."""
@@ -383,6 +395,7 @@ class PowerDaemon:
             # - Model Tier -> light_3b
             # - Pause background fine-tuning containers
             # - GPU power state -> low
+            self.state.before_battery = self.cpu_settings()
             self.set_cpu_epp_and_governor(epp="power", governor="powersave")
             self.set_active_model_tier("light_3b")
             self.manage_containers("pause")
@@ -393,11 +406,14 @@ class PowerDaemon:
                 self.state.battery_status = "Discharging"
         else:
             # AC Power Profile:
-            # - CPU EPP -> balance_performance, Governor -> performance
+            # - CPU EPP and governor -> as before, unless another power profile was chosen on battery
             # - Model Tier -> heavy
             # - Unpause background fine-tuning containers
             # - GPU power state -> high
-            self.set_cpu_epp_and_governor(epp="balance_performance", governor="performance")
+            before, now = self.state.before_battery, self.cpu_settings()
+            if before:
+                _, epp, governor = before if before[0] == now[0] else now
+                self.set_cpu_epp_and_governor(epp=epp or "balance_performance", governor=governor or "performance")
             self.set_active_model_tier("heavy")
             self.manage_containers("unpause")
             self.state.power_source = "AC"

@@ -2560,7 +2560,7 @@ exempt_patterns = [
 
 [security.fapolicyd_trust]
 # Rebuilt after the final payload; writable trees, symlinks and ordinary data are excluded.
-roots = ["/usr/bin", "/usr/sbin", "/usr/libexec", "/usr/lib/mios", "/usr/lib64/mios", "/usr/local/bin", "/usr/local/libexec"]
+roots = ["/usr/bin", "/usr/sbin", "/usr/libexec", "/usr/lib/mios", "/usr/lib64/mios", "/usr/local/bin", "/usr/local/libexec", "/usr/lib/tuned/profiles"]
 manifest_path = "/etc/fapolicyd/trust.d/mios-native"
 max_path_bytes = 400
 
@@ -13596,6 +13596,7 @@ rename_distro       = false
 # ----------------------------------------------------------------------------
 # Host CPU policy, projected to native TuneD INI profiles by mios-gen render-tuned.
 # Balanced retains VM/container settings while allowing idle and burst scaling.
+# etc/tuned/ppd.conf maps the three desktop power modes to these profiles.
 [host.tuning.profiles.mios-host.main]
 summary = "MiOS balanced host: containers, KVM and responsive desktop"
 include = "virtual-host"
@@ -13604,6 +13605,7 @@ governor = "powersave"
 energy_performance_preference = "balance_performance"
 min_perf_pct = 0
 energy_perf_bias = "normal"
+boost = 1
 [host.tuning.profiles.mios-host.acpi]
 platform_profile = "balanced"
 [host.tuning.profiles.mios-host.vm]
@@ -13626,6 +13628,31 @@ min_perf_pct = 100
 energy_perf_bias = "performance"
 [host.tuning.profiles.mios-host-performance.acpi]
 platform_profile = "performance"
+[host.tuning.profiles.mios-host-performance.sysfs]
+"/sys/bus/platform/drivers/amd_x3d_vcache/*/amd_x3d_mode" = "cache"   # games run on the large-cache cores first
+
+[host.tuning.profiles.mios-host-powersave.main]
+summary = "MiOS power saver: VMs and containers keep running; no CPU boost, capped NVIDIA GPU"
+include = "mios-host"
+[host.tuning.profiles.mios-host-powersave.variables]
+gpu_power_pct = 55               # share of each NVIDIA GPU's default power limit (RTX 4090: 450 W -> 247 W)
+[host.tuning.profiles.mios-host-powersave.cpu]
+energy_performance_preference = "power"
+energy_perf_bias = "powersave"
+boost = 0
+[host.tuning.profiles.mios-host-powersave.acpi]
+platform_profile = "low-power|quiet"
+[host.tuning.profiles.mios-host-powersave.audio]
+timeout = 10
+[host.tuning.profiles.mios-host-powersave.scsi_host]
+alpm = "med_power_with_dipm"
+[host.tuning.profiles.mios-host-powersave.sysctl]
+"vm.dirty_writeback_centisecs" = 1500
+"kernel.nmi_watchdog" = 0
+[host.tuning.profiles.mios-host-powersave.sysfs]
+"/sys/bus/platform/drivers/amd_x3d_vcache/*/amd_x3d_mode" = "cache"
+[host.tuning.profiles.mios-host-powersave.script]
+script = "/usr/lib/tuned/profiles/mios-host-powersave/gpu-power-cap.sh"   # TuneD runs only scripts in its profile directories
 
 [bootstrap.linux]
 # [packages.<name>] categories installed by the prereqs stage.
@@ -14363,6 +14390,15 @@ volume_scroll              = true   # false = the island ignores the wheel (the 
 volume_scroll_step_pct     = 5      # percent per wheel notch (high-resolution wheels/touchpads accumulate to a notch)
 volume_max_pct             = 100    # the wheel never raises the volume above this
 volume_osd_ms              = 1500   # how long the percentage stays up after a change (0 = never shown)
+# The MiOS power profiles in the power popup. gaming = performance plus GameMode, which also selects the gaming tier of
+# [desktop.framerate]; the other three are the desktop power modes (etc/tuned/ppd.conf). settings = the name GNOME
+# Settings has for the mode; mios-settings-names shows the label there instead.
+power_profiles = [
+  { profile = "power-saver", label = "MiOS Power Saver", icon = "\U000F032A", settings = "P_ower Saver" },
+  { profile = "balanced",    label = "MiOS Balanced",    icon = "\U000F05D1", settings = "Ba_lanced" },
+  { profile = "performance", label = "MiOS Performance", icon = "\U000F04C5", settings = "P_erformance" },
+  { profile = "gaming",      label = "MiOS Gaming",      icon = "\U000F0297" },
+]
 # The island appearance menu writes these switches to the user TOML; all outputs update together.
 # Its settings button remains available when every optional item is hidden.
 [desktop.topbar.visibility]
@@ -14386,7 +14422,8 @@ fps        = false
 #          settings -- opens [desktop.topbar.commands].sound
 # network: status   -- online / offline and each network device with its state
 #          settings -- opens [desktop.topbar.commands].network
-# power:   settings -- Settings, Display, Sound, Network, Power, Account ([desktop.topbar.commands])
+# power:   profile  -- the MiOS power profiles ([desktop.topbar] power_profiles); a click selects one
+#          settings -- Settings, Display, Sound, Network, Power, Account ([desktop.topbar.commands])
 #          session  -- Lock, Log out
 #          power    -- Suspend, Restart, Shut down
 [desktop.topbar.popups.sound.modules.output]
@@ -14404,15 +14441,18 @@ order = 1
 [desktop.topbar.popups.network.modules.settings]
 enabled = true
 order = 2
-[desktop.topbar.popups.power.modules.settings]
+[desktop.topbar.popups.power.modules.profile]
 enabled = true
 order = 1
-[desktop.topbar.popups.power.modules.session]
+[desktop.topbar.popups.power.modules.settings]
 enabled = true
 order = 2
-[desktop.topbar.popups.power.modules.power]
+[desktop.topbar.popups.power.modules.session]
 enabled = true
 order = 3
+[desktop.topbar.popups.power.modules.power]
+enabled = true
+order = 4
 
 # Commands the bar runs; settings panels need XDG_CURRENT_DESKTOP=GNOME outside GNOME Shell.
 [desktop.topbar.commands]
@@ -21933,6 +21973,7 @@ unit = [
     "tests/test-mios-xbox-build.py",
     "tests/test-mios-xbox-capture.py",
     "tests/test-mios-xbox-legacy-retired.py",
+    "tests/test-power-profiles.py",
     "tests/test-power-sampler.py",
     "tests/test-hypr3d-quality.py",
     "tests/test-shell-reserve.py",
@@ -23076,7 +23117,7 @@ bevel_alpha = 1.0
 
 [user_units."mios-desktop.target".Unit]
 Description = "MiOS graphical user session"
-Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-framerate.service mios-rdp-vnc.service mios-vnc.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service"
+Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-shell-settings.path mios-wallpaper.service mios-appmenu.service mios-placement.service mios-framerate.service mios-rdp-vnc.service mios-vnc.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service"
 Requires = "graphical-session.target"
 After = "graphical-session.target"
 BindsTo = "graphical-session.target"
@@ -23156,6 +23197,24 @@ Restart = "on-failure"
 RestartSec = 2
 [user_units."mios-shell.service".Install]
 WantedBy = "mios-desktop.target"
+
+# The panel reads its settings from a file that the login writes. These two rewrite it when a mios.toml layer changes.
+[user_units."mios-shell-settings.path".Unit]
+comment = "# AI-hint: Starts mios-shell-settings.service when a mios.toml layer changes, so that the running panel follows it.\n# AI-related: usr/share/mios/mios.toml, usr/share/mios/quickshell/Theme.qml"
+Description = "Watch mios.toml for the MiOS desktop shell"
+PartOf = "mios-desktop.target"
+[user_units."mios-shell-settings.path".Path]
+PathChanged = ["/usr/share/mios/mios.toml", "/usr/lib/mios/mios.d", "/etc/mios/mios.toml", "/etc/mios/mios.d", "%E/mios/mios.toml", "%E/mios/mios.d"]
+[user_units."mios-shell-settings.path".Install]
+WantedBy = "mios-desktop.target"
+[user_units."mios-shell-settings.service".Unit]
+comment = "# AI-hint: Rewrites the desktop shell's theme.json (colours, panel and menu settings) from mios.toml.\n# AI-related: usr/libexec/mios/mios-sync-theme, usr/share/mios/quickshell/Theme.qml"
+Description = "Write the MiOS desktop shell settings"
+StartLimitIntervalSec = 0   # several quick changes must not stop the path unit
+[user_units."mios-shell-settings.service".Service]
+Type = "oneshot"
+Environment = "MIOS_THEME_OUT_DIR=%S/mios/theme"
+ExecStart = "/usr/libexec/mios/mios-sync-theme --bridge-only"
 
 # Application menu exporter (src/mios-rs/miosd/src/appmenu.rs): writes the focused window's
 # GTK org.gtk.Menus / dbusmenu menus to $XDG_RUNTIME_DIR/mios/appmenu.json for the top bar and owns
@@ -26965,7 +27024,7 @@ Before = 'mios-agent-pipe.service hermes-dashboard.service'
 [units."mios-sync-theme.service".Service]
 Type = 'oneshot'
 RemainAfterExit = 'yes'
-ExecStart = '/usr/libexec/mios/mios-sync-theme'
+ExecStart = '/usr/libexec/mios/mios-sync-theme --bridge-only'
 comment_1 = "# Best-effort: a missing python3/tomllib must never block boot. Consumers\n# (Theme.qml, mios-app-shell.css include sites) all degrade-open to the\n# vendor-default palette when /etc/mios/theme/* is absent."
 SuccessExitStatus = '0 1'
 

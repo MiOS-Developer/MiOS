@@ -119,8 +119,8 @@ The daemon monitors Linux kernel sysfs abstractions and vendor interfaces withou
 | **CPU Package Temp** | `/sys/class/hwmon/hwmon*/temp*_input` | Millidegrees C ($10^{-3}\ ^\circ\text{C}$) | Scans `temp*_label` for `package id 0`, `tctl`, `tdie`, `cpu`, or `soc`. If no label matches, selects the maximum reported core temperature across all hwmon nodes. If hwmon is unreadable, returns safe fallback `(45.0, "fallback:no_temp_nodes")`. |
 | **GPU Core Temp (DRM)** | `/sys/class/drm/card*/device/hwmon/hwmon*/temp1_input` | Millidegrees C ($10^{-3}\ ^\circ\text{C}$) | Native DRM hwmon interface for AMDGPU, Intel Xe/i915, and Nouveau. Converted via $\text{val} / 1000.0$. |
 | **GPU Current Power (DRM)** | `/sys/class/drm/card*/device/hwmon/hwmon*/power1_average` | Microwatts ($10^{-6}\ \text{W}$) | Instantaneous board power draw. Converted to Watts via $\text{val} / 10^6$ (defaults to 50W if unreadable). |
-| **GPU Power Cap (DRM)** | `/sys/class/drm/card*/device/hwmon/hwmon*/power1_cap` | Microwatts ($10^{-6}\ \text{W}$) | Active hardware TDP limit. Written in microwatts ($\text{Watts} \times 10^6$). Baseline defaults to 250W. |
-| **GPU Telemetry (NVIDIA)** | `nvidia-smi --query-gpu=temperature.gpu,power.draw,power.limit --format=csv,noheader,nounits` | Degrees C / Watts | Direct NVML CLI query fallback when proprietary NVIDIA hardware is present. Actuates via `nvidia-smi -pl <Watts>`. |
+| **GPU Power Cap (DRM)** | `/sys/class/drm/card*/device/hwmon/hwmon*/power1_cap` | Microwatts ($10^{-6}\ \text{W}$) | Active hardware TDP limit. Written in microwatts ($\text{Watts} \times 10^6$). The baseline is the limit the power profile set. |
+| **GPU Telemetry (NVIDIA)** | `nvidia-smi --query-gpu=temperature.gpu,power.draw,power.limit --format=csv,noheader,nounits` | Degrees C / Watts | Direct NVML CLI query fallback when proprietary NVIDIA hardware is present, every 5 seconds. Actuates via `nvidia-smi -pl <Watts>`. |
 | **CPU Scaling Frequency** | `/sys/devices/system/cpu/cpu*/cpufreq/scaling_cur_freq` | Kilohertz ($10^3\ \text{Hz}$) | Reads instantaneous scaling frequency across all online CPU cores, reporting the arithmetic average in MHz ($\text{kHz} / 1000.0$). |
 | **CPU EPP Profile** | `/sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference` | String Profile | Queries and applies EPP across all discovered CPU cores (`cpu0`, `cpu1`, etc.). Supported profiles: `performance`, `balance_performance`, `balance_power`, `power`. |
 
@@ -134,7 +134,7 @@ The daemon monitors Linux kernel sysfs abstractions and vendor interfaces withou
 
 | Governor State | Trigger Conditions | CPU EPP Action | GPU Power Cap Modulation |
 | :--- | :--- | :--- | :--- |
-| **`NORMAL`** | $T_{\text{eff}} < 70^\circ\text{C}$ sustained for $\ge 10\text{s}$, or clean initial startup | `performance` | 100% Baseline TDP (e.g. 250W) |
+| **`NORMAL`** | $T_{\text{eff}} < 70^\circ\text{C}$ sustained for $\ge 10\text{s}$, or clean initial startup | The power profile's; the other states only lower it | The power profile's limit (the baseline TDP) |
 | **`PROACTIVE_THROTTLE` (Mild)** | $78^\circ\text{C} \le T < 80^\circ\text{C}$ OR ($T \ge 75^\circ\text{C} \land \frac{dT}{dt} \ge 1.2^\circ\text{C/s}$) OR $u(t_k) \ge 12.0$ | `balance_performance` | 85% Baseline TDP (-15% reduction, e.g. 212.5W) |
 | **`PROACTIVE_THROTTLE` (High)** | $80^\circ\text{C} \le T < 85^\circ\text{C}$ OR $\frac{dT}{dt} \ge 2.0^\circ\text{C/s}$ | `balance_power` | 80% Baseline TDP (-20% reduction, e.g. 200.0W) |
 | **`EMERGENCY_THROTTLE`** | $T_{\text{eff}} \ge 85^\circ\text{C}$ (critical threshold) | `balance_power` | 75% Baseline TDP (-25% reduction, e.g. 187.5W) |
@@ -153,7 +153,7 @@ To guarantee thermal and acoustic stability, the governor implements a non-oscil
 1. **Throttle Engagement**: Whenever temperatures cross into `PROACTIVE_THROTTLE` or `EMERGENCY_THROTTLE`, `recovery_seconds` is cleared to `0.0`.
 2. **Cooldown Entry**: Once effective temperature drops strictly below $70.0^\circ\text{C}$ (`DEFAULT_RECOVERY_TEMP`), cooling commences and the system transitions into `RECOVERING`.
 3. **Smooth Stepped Restoration**: During `RECOVERING`, the daemon applies an intermediate power profile (90% GPU TDP and `balance_performance` EPP). This allows compute pipelines to accelerate without triggering immediate thermal relapse.
-4. **Hysteresis Hold Timer**: Each evaluation tick advances `recovery_seconds += dt`. If temperature remains continuously below $70.0^\circ\text{C}$ for a full $10.0$ seconds ($t_{\text{rec}} \ge 10.0$), the state transitions back to `NORMAL`, unlocking 100% baseline TDP, `performance` EPP, and resetting the PID integral accumulator ($I_k = 0.0$).
+4. **Hysteresis Hold Timer**: Each evaluation tick advances `recovery_seconds += dt`. If temperature remains continuously below $70.0^\circ\text{C}$ for a full $10.0$ seconds ($t_{\text{rec}} \ge 10.0$), the state transitions back to `NORMAL`, giving back the power profile's GPU limit and EPP, and resetting the PID integral accumulator ($I_k = 0.0$).
 5. **Relapse Reset**: If at any point during recovery temperature rebounds to $\ge 70.0^\circ\text{C}$, the recovery timer resets immediately to $0.0$, holding current mitigation until true equilibrium is re-established.
 6. **Deadband Protection**: In the intermediate zone ($70.0^\circ\text{C} \le T < 78.0^\circ\text{C}$), if the system is already throttled, it does not advance the recovery timer or exit mitigation. This eliminates cyclic fan ramp-up and clock jitter around threshold boundaries.
 

@@ -18,6 +18,8 @@ profile after temperature remains below 70°C for at least 10 seconds.
 from __future__ import annotations
 
 import argparse
+import errno
+import glob
 import json
 import logging
 import os
@@ -35,6 +37,8 @@ DEFAULT_CRITICAL_TEMP = 85.0    # °C - Aggressive emergency throttle threshold
 DEFAULT_RECOVERY_TEMP = 70.0    # °C - Recovery hysteresis threshold
 RECOVERY_HOLD_SECONDS = 10.0    # Minimum sustained seconds below recovery temp
 DEFAULT_GPU_TDP_WATTS = 250.0   # Baseline GPU TDP in Watts
+NVIDIA_POLL_SECONDS = 5.0       # nvidia-smi is a process; the sysfs sensors are read on every tick
+EPP_ORDER = ["performance", "balance_performance", "balance_power", "power"]
 DEFAULT_EPP_NORMAL = "performance"
 DEFAULT_EPP_MODERATE = "balance_performance"
 DEFAULT_EPP_AGGRESSIVE = "balance_power"
@@ -52,6 +56,8 @@ class ThermalSensors:
     def __init__(self, sysfs_root: str = "/", mock: bool = False):
         self.sysfs_root = os.path.abspath(sysfs_root)
         self.mock = mock
+        self.nvidia: Optional[Tuple[float, float, float]] = None
+        self.nvidia_due = 0.0
 
     def read_cpu_temp(self) -> Tuple[float, str]:
         """Read CPU package / die temperature in °C and sensor path."""
@@ -110,55 +116,52 @@ class ThermalSensors:
 
         return (45.0, "fallback:no_temp_nodes")
 
-    def read_gpu_temp_and_power(self) -> Tuple[float, float, float, str]:
-        """Read GPU temperature (°C), current power draw (W), power limit (W), and source."""
+    def read_gpu_temp_and_power(self) -> Tuple[float, float, Optional[float], str]:
+        """Hottest GPU (°C), power draw (W) and power limit (W) of the GPU whose limit can be set, and source.
+
+        The limit is None when it was not read on this call."""
+        temp, draw, cap, source = None, 40.0, None, "fallback:default"
         # 1. Check DRM sysfs hwmon under mock or real sysfs
         drm_base = os.path.join(self.sysfs_root, "sys/class/drm")
-        if os.path.isdir(drm_base):
-            for card in sorted(os.listdir(drm_base)):
-                if not card.startswith("card"):
-                    continue
-                hwmon_cand = os.path.join(drm_base, card, "device", "hwmon")
-                if os.path.isdir(hwmon_cand):
-                    for h in sorted(os.listdir(hwmon_cand)):
-                        h_dir = os.path.join(hwmon_cand, h)
-                        temp_file = os.path.join(h_dir, "temp1_input")
-                        pwr_file = os.path.join(h_dir, "power1_average")
-                        cap_file = os.path.join(h_dir, "power1_cap")
-
-                        if os.path.isfile(temp_file):
-                            try:
-                                with open(temp_file, "r", encoding="utf-8") as f:
-                                    t = float(f.read().strip()) / 1000.0
-                                p = 50.0
-                                if os.path.isfile(pwr_file):
-                                    with open(pwr_file, "r", encoding="utf-8") as f:
-                                        p = float(f.read().strip()) / 1000000.0
-                                cap = DEFAULT_GPU_TDP_WATTS
-                                if os.path.isfile(cap_file):
-                                    with open(cap_file, "r", encoding="utf-8") as f:
-                                        cap = float(f.read().strip()) / 1000000.0
-                                return (t, p, cap, f"drm:{temp_file}")
-                            except (ValueError, OSError):
-                                pass
+        for hwmon in sorted(glob.glob(os.path.join(drm_base, "card*", "device", "hwmon", "*"))):
+            try:
+                with open(os.path.join(hwmon, "temp1_input"), "r", encoding="utf-8") as f:
+                    t = float(f.read().strip()) / 1000.0
+            except (ValueError, OSError):
+                continue
+            if temp is None or t > temp:
+                temp, source = t, f"drm:{hwmon}/temp1_input"
+            try:
+                if cap is None:
+                    with open(os.path.join(hwmon, "power1_cap"), "r", encoding="utf-8") as f:
+                        cap = float(f.read().strip()) / 1000000.0
+                    with open(os.path.join(hwmon, "power1_average"), "r", encoding="utf-8") as f:
+                        draw = float(f.read().strip()) / 1000000.0
+            except (ValueError, OSError):
+                pass
 
         # 2. Try nvidia-smi if running on live host
-        if not self.mock and self.sysfs_root == "/" and shutil.which("nvidia-smi"):
-            try:
-                cmd = ["nvidia-smi", "--query-gpu=temperature.gpu,power.draw,power.limit", "--format=csv,noheader,nounits"]
-                res = subprocess.run(cmd, capture_output=True, text=True, timeout=2, check=False)
-                if res.returncode == 0 and res.stdout.strip():
-                    first_line = res.stdout.strip().splitlines()[0]
-                    parts = [p.strip() for p in first_line.split(",")]
-                    if len(parts) >= 3:
-                        t = float(parts[0])
-                        p = float(parts[1])
-                        cap = float(parts[2])
-                        return (t, p, cap, "nvidia-smi")
-            except Exception as exc:
-                logger.debug(f"nvidia-smi query failed: {exc}")
+        if cap is None and not self.mock and self.sysfs_root == "/" and os.path.isdir("/proc/driver/nvidia/gpus"):
+            if time.monotonic() >= self.nvidia_due:
+                self.nvidia, self.nvidia_due = self.query_nvidia(), time.monotonic() + NVIDIA_POLL_SECONDS
+                cap = self.nvidia and self.nvidia[2]
+            if self.nvidia:
+                t, draw, _ = self.nvidia
+                if temp is None or t > temp:
+                    temp, source = t, "nvidia-smi"
 
-        return (42.0, 40.0, DEFAULT_GPU_TDP_WATTS, "fallback:default")
+        return (42.0 if temp is None else temp, draw, cap, source)
+
+    def query_nvidia(self) -> Optional[Tuple[float, float, float]]:
+        """Temperature (°C), power draw (W) and power limit (W) of the first NVIDIA GPU."""
+        try:
+            cmd = ["nvidia-smi", "--query-gpu=temperature.gpu,power.draw,power.limit", "--format=csv,noheader,nounits"]
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=2, check=False)
+            temp, draw, cap = (float(v) for v in res.stdout.strip().splitlines()[0].split(","))
+            return (temp, draw, cap)
+        except Exception as exc:
+            logger.debug(f"nvidia-smi query failed: {exc}")
+            return None
 
     def read_cpufreq_and_epp(self) -> Tuple[str, float, int]:
         """Read CPU Energy Performance Preference (EPP), average frequency (MHz), and core count."""
@@ -224,6 +227,9 @@ class ThermalActuator:
                             f.write(f"{epp_profile}\n")
                         modified_cores += 1
                     except OSError as exc:
+                        if exc.errno == errno.EBUSY:
+                            logger.info("CPU EPP is fixed by the performance governor")
+                            return False
                         logger.warning(f"Failed to write EPP to {epp_path}: {exc}")
                         success = False
 
@@ -414,6 +420,11 @@ class PIDThermalGovernor:
                 target_epp = self.default_epp
                 target_gpu_cap = self.default_gpu_cap
 
+        # Never above the power profile's own setting; whole watts, as the drivers store them.
+        if target_epp in EPP_ORDER and self.default_epp in EPP_ORDER:
+            target_epp = max(target_epp, self.default_epp, key=EPP_ORDER.index)
+        target_gpu_cap = float(int(target_gpu_cap))
+
         policy_changed = (target_epp != self.current_epp) or (abs(target_gpu_cap - self.current_gpu_cap) > 0.5)
 
         self.current_epp = target_epp
@@ -487,6 +498,10 @@ def run_daemon(
         initial_state=initial_state,
         initial_recovery_seconds=initial_rec_sec,
     )
+    # The power profile owns the CPU EPP and the GPU limit; this daemon lowers each of them and gives it back.
+    # found: both as this daemon left them. A value that differs was set by a profile since.
+    found, profile = (cached or {}).get("found") or {}, (cached or {}).get("profile") or {}
+    gpu_due = False
 
     logger.info(
         f"Starting mios-thermald daemon (interval={interval}s, sysfs_root={sysfs_root}, "
@@ -509,9 +524,13 @@ def run_daemon(
         gpu_temp, gpu_draw, gpu_cap, gpu_source = sensors.read_gpu_temp_and_power()
         cur_epp, cur_freq, core_count = sensors.read_cpufreq_and_epp()
 
-        if tick_count == 1:
-            governor.current_epp = cur_epp
-            governor.current_gpu_cap = gpu_cap
+        seen = {"epp": cur_epp, "gpu_cap": found.get("gpu_cap", DEFAULT_GPU_TDP_WATTS) if gpu_cap is None else gpu_cap}
+        for knob, value in seen.items():
+            if value != found.get(knob):
+                profile[knob] = value
+            if value != found.get(knob) or tick_count == 1:
+                setattr(governor, f"current_{knob}", value)
+            setattr(governor, f"default_{knob}", profile[knob])
 
         result = governor.update(
             cpu_temp=cpu_temp,
@@ -527,7 +546,13 @@ def run_daemon(
                 f"EPP: {result['target_epp']}, GPU Cap: {result['target_gpu_cap']}W"
             )
             actuator.set_cpu_epp(result["target_epp"])
-            actuator.set_gpu_power_cap(result["target_gpu_cap"])
+            seen["epp"] = sensors.read_cpufreq_and_epp()[0]
+            gpu_due = True
+        if gpu_due and gpu_cap is not None:
+            gpu_due = False
+            if actuator.set_gpu_power_cap(result["target_gpu_cap"]) and not dry_run:
+                seen["gpu_cap"] = result["target_gpu_cap"]
+        found = seen
 
         # Update cached state
         state_snapshot = {
@@ -542,6 +567,8 @@ def run_daemon(
             "cpu_cores": core_count,
             "active_epp": result["target_epp"],
             "governor_state": result["state"],
+            "found": found,
+            "profile": profile,
             "rate_of_rise": result["rate_of_rise"],
             "pid_output": result["pid_output"],
             "recovery_seconds": result["recovery_seconds"],
@@ -574,13 +601,13 @@ def report_status(
     governor_state = STATE_NORMAL
     rate_of_rise = 0.0
     recovery_sec = 0.0
-    active_gpu_cap = gpu_cap
+    active_gpu_cap = DEFAULT_GPU_TDP_WATTS if gpu_cap is None else gpu_cap
 
     if cached and (time.time() - cached.get("timestamp", 0) < 60.0):
         governor_state = cached.get("governor_state", STATE_NORMAL)
         rate_of_rise = cached.get("rate_of_rise", 0.0)
         recovery_sec = cached.get("recovery_seconds", 0.0)
-        active_gpu_cap = cached.get("gpu_cap_watts", gpu_cap)
+        active_gpu_cap = cached.get("gpu_cap_watts", active_gpu_cap)
 
     # If temperature currently indicates throttle threshold
     eff_temp = max(cpu_temp, gpu_temp)

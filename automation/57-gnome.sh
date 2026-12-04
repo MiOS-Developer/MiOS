@@ -77,4 +77,7 @@ mios_log "Flatpaks installed on first boot"
 mios_log "Project GTK palette, font and cursor defaults from layered SSOT"
 python3 /usr/libexec/mios/mios-theme-render --gtk --config-root /etc/skel/.config
 
+mios_log "Name the power modes in GNOME Settings after the MiOS power profiles"
+python3 /usr/libexec/mios/mios-settings-names
+
 exit 0

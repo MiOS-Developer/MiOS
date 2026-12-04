@@ -1,0 +1,26 @@
+#!/usr/bin/env python3
+# AI-hint: Gives the power modes in GNOME Settings the names of the MiOS power profiles. Settings takes its texts from gettext; no package ships an en_US catalog for it, and every text that this one lacks comes from the next catalog or the program.
+# AI-related: usr/share/mios/mios.toml [desktop.topbar] power_profiles, automation/57-gnome.sh, tests/test-power-profiles.py
+import os
+import struct
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../lib/mios"))
+import mios_toml
+
+out = sys.argv[1] if len(sys.argv) > 1 else "/usr/share/locale/en_US/LC_MESSAGES/gnome-control-center-2.0.mo"
+texts = {"": "Content-Type: text/plain; charset=UTF-8\n"}
+for p in mios_toml.load_merged()["desktop"]["topbar"]["power_profiles"]:
+    name = p.get("settings")
+    if name:   # keep the underscore: it marks the shortcut key
+        texts["Power profile\x04" + name] = p["label"].replace(name.replace("_", ""), name)
+
+# GNU MO: header, (length, offset) of each sorted key, the same for each text, then the NUL-terminated strings.
+keys = sorted(texts)
+table, data = [], b""
+for s in keys + [texts[k] for k in keys]:
+    table += [len(s.encode()), 28 + 16 * len(keys) + len(data)]
+    data += s.encode() + b"\0"
+os.makedirs(os.path.dirname(out), exist_ok=True)
+with open(out, "wb") as f:
+    f.write(struct.pack(f"<{7 + len(table)}I", 0x950412DE, 0, len(keys), 28, 28 + 8 * len(keys), 0, 0, *table) + data)
