@@ -13,7 +13,7 @@ def _role():
     """This program's own role: the one of the systemd service it runs in, else the one of its Linux account."""
     try:
         with open(f"{FOLDER}/logins", encoding="utf-8") as f:
-            logins = [line.split() for line in f]
+            logins = [line.split() for line in f if line.strip()]
         with open("/proc/self/cgroup", encoding="utf-8") as f:
             services = f.read().replace("\n", "/").split("/")
     except OSError:

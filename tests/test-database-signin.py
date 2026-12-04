@@ -101,6 +101,7 @@ def logins():
     check("a service takes its own login", takes("mios-ai", "0::/system.slice/mios-daemon.service\n") == ("mios_daemon", socket))
     check("another program of that account takes the account's", takes("mios-ai", "0::/system.slice/mios-mcp.service\n") == ("mios_agents", socket))
     check("a program that is not listed connects as before", takes("mios-editor", "0::/\n") == ("mios", "localhost"))
+    check("with an empty list too, as shipped", takes("mios-ai", "0::/\n", text="\n") == ("mios", "localhost"))
     check("without the list too", takes("mios-ai", "0::/\n", text=None) == ("mios", "localhost"))
     check("a database on another machine is not replaced", takes("mios-ai", "0::/\n", {"MIOS_PGVECTOR_HOST": "db.example"}) == ("mios", "db.example"))
     check("the address works for a socket", mios_db_login.url({"user": "a", "password": "", "host": socket, "port": 8600, "dbname": "mios"}) ==

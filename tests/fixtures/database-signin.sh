@@ -9,6 +9,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 WITHOUT="${1:-}"
 PG_IMAGE="${MIOS_TEST_PG_IMAGE:-docker.io/pgvector/pgvector:pg18}"
 PY_IMAGE="${MIOS_TEST_PY_IMAGE:-ghcr.io/open-webui/open-webui:main}"
+VENV="${MIOS_TEST_VENV:-}"      # this machine's own Python libraries for PY_IMAGE, read only: /usr/lib/mios/agents/.venv
 OPERATOR=$(sed -n '/^\[identity\]/,/^\[/s/^username *= *"\([^"]*\)".*/\1/p' usr/share/mios/mios.toml | head -1)
 declare -A UIDS=([root]=5000 [mios-pgvector]=826 [mios-ai]=850 [$OPERATOR]=1000 [mios-editor]=1006 [unknown]=4242)
 failed=0
@@ -22,17 +23,18 @@ end() {
 trap end EXIT
 made=$(podman create --name "mios-test-pgauth-$$-$RANDOM" --init --timeout 600 --pull never --network none --read-only --image-volume ignore \
     --user 826:826 --passwd=false --cap-drop all --security-opt no-new-privileges \
-    --memory 4g --memory-swap 4g --cpus 6 --pids-limit 1000 --tmpfs /tmp:rw,exec,size=2g,mode=1777 --tmpfs /run:rw,size=16m,mode=1777 \
+    --memory 2g --memory-swap 2g --cpus 2 --pids-limit 1000 --tmpfs /tmp:rw,exec,size=1g,mode=1777 --tmpfs /run:rw,size=16m,mode=1777 \
+    ${VENV:+--volume "$VENV:$VENV:ro" --env "PATH=$VENV/bin:/usr/bin:/usr/sbin"} \
     --mount "type=image,source=$PG_IMAGE,destination=/pg" --entrypoint /bin/sleep "$PY_IMAGE" 600)
 ID="$made"
 # The repository over an existing system, as an installation does it, and this machine's accounts.
 git ls-files -z usr/lib/mios usr/libexec/mios usr/share/mios/mios.toml usr/share/mios/postgres ':!usr/lib/mios/portal' |
     tar --null -T - --owner=0 --group=0 -cf - | podman cp - "$ID:/"
-mkdir "$TEMP/etc"
+mkdir "$TEMP/etc" "$TEMP/docker-entrypoint-initdb.d"
 for name in "${!UIDS[@]}"; do
     [ "$name" = unknown ] || echo "$name:x:${UIDS[$name]}:${UIDS[$name]}::/tmp:/bin/bash"
 done > "$TEMP/etc/passwd"
-tar -C "$TEMP" --owner=0 --group=0 -cf - etc/passwd | podman cp - "$ID:/"
+tar -C "$TEMP" --owner=0 --group=0 -cf - etc/passwd docker-entrypoint-initdb.d | podman cp - "$ID:/"
 podman start "$ID" >/dev/null
 
 # as <account> <command...>: runs it in the container as that Linux account
@@ -68,13 +70,14 @@ EOF
 # server <command line>: (re)starts PostgreSQL the way the container does
 server() {
     as mios-pgvector bash -c 'pg_ctl -D /tmp/pgdata -m fast -w stop >/dev/null 2>&1 || true'
-    podman exec -d --user 826:826 --env HOME=/tmp --env PGDATA=/tmp/pgdata --env POSTGRES_USER=mios --env POSTGRES_DB=mios \
+    podman exec -d --user 826:826 --env HOME=/tmp --env PGDATA=/tmp/pgdata --env POSTGRES_USER=mios --env POSTGRES_DB=mios --env POSTGRES_INITDB_ARGS=--encoding=UTF8 \
         "$ID" bash -c '. /tmp/env
             if [ -f /run/mios-pgvector/first.env ]; then set -a; . /run/mios-pgvector/first.env; set +a; else export POSTGRES_PASSWORD=mios; fi
-            # The server knows only the accounts in its own list, as in its own container.
+            # The server knows only the accounts in its own list, as in its own container. The space keeps the entrypoint from
+            # taking the wrapper for its own, whose files it deletes.
             wrapper=$(ls /pg/usr/lib/*/libnss_wrapper.so 2>/dev/null | head -1)
             if [ -f /run/mios-pgvector/passwd ] && [ -n "$wrapper" ]; then
-                export LD_PRELOAD=$wrapper NSS_WRAPPER_PASSWD=/run/mios-pgvector/passwd NSS_WRAPPER_GROUP=/etc/group; fi
+                export LD_PRELOAD="$wrapper " NSS_WRAPPER_PASSWD=/run/mios-pgvector/passwd NSS_WRAPPER_GROUP=/etc/group; fi
             exec bash /pg/usr/local/bin/docker-entrypoint.sh "$@" >>/tmp/server.log 2>&1' - "$@"
     for _ in $(seq 1 60); do as mios-pgvector pg_isready -q -h 127.0.0.1 -p 8600 && return 0; sleep 1; done
     as mios-pgvector tail -20 /tmp/server.log; exit 1
@@ -134,14 +137,15 @@ may() { local role="$1" who="$2"; shift 2; as mios-pgvector bash -c 'echo "$1 * 
 cannot() { refused "$1 cannot $2" socket "$3" "$1" -c "$4"; }
 works "mios_agents: remembers" may mios_agents mios-ai bash -c 'echo "{\"sql\": \"INSERT INTO agent_memory (mem_key, scope, fact) VALUES (\$1, \$2, \$3)\", \"params\": [\"k\", \"global\", \"f\"]}" | python3 /usr/libexec/mios/mios-pg-query --exec-json'
 works "mios_agent_pipe: its own database code" may mios_agent_pipe mios-ai python3 -c '
-import asyncio, sys
+import asyncio, sys, traceback
 sys.path.insert(0, "/usr/lib/mios/agent-pipe")
 from mios_pipe.memory import pg
+pg._pg_mark_down = traceback.print_exc        # it hides every error
 async def main():
     assert await pg.insert("event", {"source": "test", "kind": "test", "summary": "s"})
     assert await pg.insert("knowledge", {"q": "q", "answer": "a", "emb": [0.1] * 768})
     assert await pg.recall([0.1] * 768)
-    assert (await pg.execute("SELECT current_user AS me"))[0]["me"] == "mios_agent_pipe"
+    assert (await pg.execute("SELECT current_user AS me", fetch=True))[0]["me"] == "mios_agent_pipe"
     assert await pg.execute("SELECT password_hash FROM account") is not None
 asyncio.run(main())'
 works "mios_agent_pipe: reads its settings" may mios_agent_pipe mios-ai python3 -c '
