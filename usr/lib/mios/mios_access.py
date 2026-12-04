@@ -1,0 +1,119 @@
+# AI-hint: The people in PostgreSQL and what each of them may reach. mios-account-sync reads them and keeps a signed copy for the Tailscale rules, image builds and while PostgreSQL is down.
+# AI-related: usr/libexec/mios/mios-account-sync, usr/libexec/mios/mios-tailscale-sync, usr/libexec/mios/mios-ai-firstboot, account (pgvector table)
+# AI-functions: from_database, save, load, people, image_list
+"""The people in PostgreSQL and what each of them may reach. Nobody else has access.
+
+A person is an enabled row of the `account` table with a password, a service or a Tailscale login:
+  os_targets  'both' or 'linux' gives a Linux login, 'none' gives none
+  groups      extra Linux groups, only the ones [accounts].groups allows
+  meta        {"services": ["open-webui"], "tailscale": "anna@example.com"}: the names under
+              [tailscale.services] this person may reach, and the login they have on the tailnet
+
+`mios_access.py image` prints the list for an image that is being built."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import mios_toml  # noqa: E402
+
+OWNER_UID = 1000  # the owner's login on every machine; smaller numbers are system accounts
+FOLDER = "/var/lib/mios/access"
+IMAGE_LIST = "/usr/share/mios/access/people.json"
+PG_QUERY = os.environ.get("MIOS_PG_QUERY_BIN", "/usr/libexec/mios/mios-pg-query")
+SQL = ("SELECT coalesce(jsonb_agg(to_jsonb(a) - 'id' - 'created_at' ORDER BY a.name), '[]') "
+       "FROM account a WHERE a.kind = 'user' AND a.enabled")
+_NAME = re.compile(r"[a-z_][a-z0-9_-]{0,30}")
+_PASSWORD = re.compile(r"\$[0-9a-z]+\$[A-Za-z0-9./$=,+-]+")  # a hash; a line break would change other logins too
+_TAILSCALE = re.compile(r"[^\s@\"]+@[A-Za-z0-9.-]+")
+
+
+def from_database() -> list[dict] | None:
+    """The rows of the people, or None while PostgreSQL does not answer or does not know the owner
+    yet: a database that is being set up must not take anyone's access away."""
+    try:
+        done = subprocess.run([PG_QUERY, SQL], capture_output=True, text=True, timeout=15)
+        rows = json.loads(done.stdout) if done.returncode == 0 else []
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    if not any(row.get("uid") == OWNER_UID for row in rows):
+        return None
+    return [row for row in rows if row.get("password_hash") or (row.get("meta") or {}).get("services")
+            or (row.get("meta") or {}).get("tailscale")]
+
+
+def _ssh_keygen(*args: str, text: str) -> str:
+    return subprocess.run(["ssh-keygen", "-Y", *args, "-n", "mios-access"], input=text, capture_output=True,
+                          text=True, check=True, timeout=15).stdout
+
+
+def load() -> list[dict] | None:
+    """The rows of the signed copy, or None when there is none or its signature does not fit."""
+    path = os.path.join(FOLDER, "people.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        _ssh_keygen("verify", "-f", os.path.join(FOLDER, "signers"), "-I", "mios", "-s", path + ".sig", text=text)
+        return json.loads(text)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def save(rows: list[dict]) -> None:
+    """Keeps a signed copy of the rows, without the passwords."""
+    rows = [{k: v for k, v in row.items() if k != "password_hash"} for row in rows]
+    if load() == rows:
+        return
+    os.makedirs(FOLDER, exist_ok=True)
+    path, key = os.path.join(FOLDER, "people.json"), os.path.join(FOLDER, "key")
+    if not os.path.exists(key):
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", key], check=True, timeout=15)
+    with open(key + ".pub", encoding="utf-8") as f:
+        mios_toml.write_atomic(os.path.join(FOLDER, "signers"), "mios " + f.read(), mode=0o644)
+    text = json.dumps(rows, indent=1, sort_keys=True) + "\n"
+    mios_toml.write_atomic(path + ".sig", _ssh_keygen("sign", "-f", key, text=text), mode=0o644)
+    mios_toml.write_atomic(path, text, mode=0o644)
+
+
+def people(rows: list[dict]) -> list[dict]:
+    """What the rows say, reduced to values that cannot do anything else."""
+    out = []
+    for row in rows:
+        meta, uid = row.get("meta") or {}, row.get("uid")
+        groups = [g.strip() for g in (row.get("groups") or "").split(",")] + ["wheel"] * bool(row.get("is_admin"))
+        if not _NAME.fullmatch(str(row.get("name"))):
+            continue
+        out.append({
+            "name": row["name"],
+            "uid": uid if isinstance(uid, int) else 0,
+            "display": re.sub(r"[^\w .'-]", "", row.get("display") or ""),
+            "linux": row.get("os_targets") in ("both", "linux"),
+            "groups": {g for g in groups if _NAME.fullmatch(g)},
+            "services": {str(s) for s in meta.get("services") or []},
+            "tailscale": meta["tailscale"] if _TAILSCALE.fullmatch(str(meta.get("tailscale"))) else "",
+            "password": row["password_hash"] if _PASSWORD.fullmatch(str(row.get("password_hash"))) else "",
+        })
+    return out
+
+
+def image_list() -> str:
+    """The list an image carries for the first start of a new machine. An image can be published, so
+    it stays out until the owner adds "image" to [accounts].apply."""
+    others = [row for row in load() or [] if (row.get("uid") or 0) > OWNER_UID]
+    if not others:
+        return ""
+    if "image" in mios_toml.base_view()["accounts"].get("apply", []):
+        return json.dumps(others)
+    print("[accounts].apply does not name \"image\": the image would also carry "
+          + ", ".join(row["name"] for row in others), file=sys.stderr)
+    return ""
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] != ["image"]:
+        sys.exit(__doc__)
+    sys.stdout.write(image_list())

@@ -1091,15 +1091,12 @@ comment = "# AI-hint: Systemd unit that executes /usr/libexec/mios/mios-account-
 Description = "'MiOS' live PostgreSQL-to-OS user account sync daemon"
 Documentation = 'file:///usr/libexec/mios/mios-account-sync'
 After = 'mios-pgvector.service'
-Requires = 'mios-pgvector.service'
-StartLimitIntervalSec = '300'
-StartLimitBurst = '5'
+Wants = 'mios-pgvector.service'
 
 [units."mios-account-sync.service".Service]
-comment = '# Ensure postgres container is ready before launching the daemon'
+comment = "# Without PostgreSQL it follows its signed copy. /etc stays read-only until the owner lets it change logins."
 Type = 'simple'
 EnvironmentFile = '-/etc/mios/install.env'
-ExecStartPre = "/usr/libexec/mios/mios-pg-query -c 'SELECT 1'"
 ExecStart = '/usr/libexec/mios/mios-account-sync --daemon'
 Restart = 'always'
 RestartSec = '10s'
@@ -1172,9 +1169,18 @@ name = ""
 pronouns = ""
 bio = ""
 
+# [accounts] -- the people in PostgreSQL decide who has a login and who reaches which service;
+# usr/lib/mios/mios_access.py says how a person is written there. Nobody else has access, and the
+# owner's login (UID 1000) is never changed.
 [accounts]
 db_backed = true
 db_render_prefs = false
+# What PostgreSQL really changes: "logins" (the Linux logins of this machine) and "image" (an image built
+# here carries the list of people). Everything else is only reported: sudo /usr/libexec/mios/mios-account-sync
+apply = []
+# The Linux groups PostgreSQL decides about. wheel, docker and libvirt give full control of the machine:
+# name them only once PostgreSQL asks every program for a password.
+groups = []
 
 # ----------------------------------------------------------------------------
 # [mios] -- AI Agent Persona. Replaces hardcoded identity strings in the
@@ -2624,8 +2630,8 @@ enable = false
 # Turn one on with `systemctl enable --now <unit>`.
 [security.preset_hold]
 units = [
-  # Logins and sshd.
-  "mios-account-sync.service", "mios-ssh-ca.service", "mios-ssh-host-cert.service", "mios-ssh-host-cert.timer",
+  # sshd.
+  "mios-ssh-ca.service", "mios-ssh-host-cert.service", "mios-ssh-host-cert.timer",
   # Keyboards and programs: a policy that does not know them blocks them.
   "usbguard.service", "fapolicyd.service",
   # Network.

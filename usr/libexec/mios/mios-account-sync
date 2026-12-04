@@ -1,362 +1,160 @@
 #!/usr/bin/env python3
-# AI-hint: Daemon script that synchronizes PostgreSQL-defined accounts and aliases with the host UNIX user accounts (/etc/passwd, /etc/shadow, and /etc/group).
-# AI-related: /usr/libexec/mios/mios-account-sync, mios-account-sync.service, mios-pg-query, account (pgvector table), aliases (pgvector table)
+# AI-hint: Makes the Linux logins of this machine follow the people in PostgreSQL (mios_access). It only reports until [accounts].apply names "logins", and never changes the owner's login (UID 1000) or a system account.
+# AI-related: usr/lib/mios/mios_access.py, mios-account-sync.service, usr/share/mios/mios.toml, account (pgvector table)
+# AI-functions: shadow, packaged_logins, plan, change_login, sync, forge_logins, main
+"""Makes the Linux logins of this machine follow the people in PostgreSQL.
 
+  mios-account-sync            one pass, which also compares the logins of Forge
+  mios-account-sync --daemon   a pass every 30 seconds; prints only what is new
+
+It changes nothing and prints what it would change, until the owner adds "logins" to
+[accounts].apply in /etc/mios/mios.toml and the service may write /etc. The owner's login
+(UID 1000) and the system accounts are never changed, whatever PostgreSQL says. Everyone
+else who is not in PostgreSQL is blocked: the password, SSH keys and cron jobs stop working."""
+import glob
+import grp
 import os
+import pwd
+import subprocess
 import sys
 import time
-import subprocess
-import pwd
-import grp
-import logging
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] mios-account-sync: %(message)s")
-logger = logging.getLogger("mios-account-sync")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib", "mios"))
+import mios_access  # noqa: E402
+import mios_toml  # noqa: E402
 
-PG_QUERY = os.environ.get("MIOS_PG_QUERY_BIN", "/usr/libexec/mios/mios-pg-query")
-STATE_FILE = "/var/lib/mios/account-sync-state.json"
-OWNER_UID = 1000  # the owner's login on every host; smaller numbers are system accounts
-
-def load_state() -> dict[str, str]:
-    import json
-    if os.path.isfile(STATE_FILE):
-        try:
-            with open(STATE_FILE, "r") as f:
-                return json.load(f)
-        except Exception as e:
-            logger.error(f"Failed to load state file: {e}")
-    return {}
-
-def save_state(state: dict[str, str]):
-    import json
-    try:
-        os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
-        with open(STATE_FILE, "w") as f:
-            json.dump(state, f, indent=2)
-    except Exception as e:
-        logger.error(f"Failed to write state file: {e}")
-
-def update_db_password(username: str, new_hash: str) -> bool:
-    envelope = {
-        "statements": [
-            {
-                "sql": "UPDATE account SET password_hash = $1 WHERE name = $2",
-                "params": [new_hash, username]
-            },
-            {
-                "sql": "UPDATE mios_identity.aliases SET password_hash_sha512 = $1 WHERE alias_username = $2",
-                "params": [new_hash, username]
-            }
-        ]
-    }
-    import json
-    try:
-        p = subprocess.run([PG_QUERY, "--exec-json"], input=json.dumps(envelope), capture_output=True, text=True, timeout=10)
-        if p.returncode != 0:
-            logger.error(f"Failed to write back password for {username} to DB: {p.stderr}")
-        else:
-            logger.info(f"Successfully wrote back password for {username} to DB.")
-        return p.returncode == 0
-    except Exception as e:
-        logger.error(f"Failed to execute write-back query: {e}")
-        return False
+BLOCKED = "1"  # a blocked login expired on day 1 of 1970
 
 
-def query_db_accounts() -> list[dict]:
-    """Queries both legacy accounts and canonical aliases from pgvector."""
-    sql = """
-    SELECT 
-        name AS username, 
-        password_hash, 
-        uid, 
-        gid, 
-        display, 
-        home_dir, 
-        shell, 
-        groups, 
-        is_admin, 
-        enabled,
-        false AS is_alias
-    FROM account 
-    WHERE enabled = true AND (os_targets = 'both' OR os_targets = 'linux')
-    UNION
-    SELECT 
-        a.alias_username AS username, 
-        a.password_hash_sha512 AS password_hash, 
-        c.uid, 
-        c.gid, 
-        c.display_name AS display, 
-        c.homedir AS home_dir, 
-        c.shell, 
-        '' AS groups, 
-        false AS is_admin, 
-        a.is_active AS enabled,
-        true AS is_alias
-    FROM mios_identity.aliases a
-    JOIN mios_identity.canonical_users c ON a.canonical_id = c.id
-    WHERE a.is_active = true;
-    """
-    try:
-        p = subprocess.run([PG_QUERY, sql], capture_output=True, text=True, timeout=15)
-        if p.returncode != 0:
-            logger.error(f"PostgreSQL query failed: {(p.stderr or '').strip()}")
-            return []
-        
-        accounts = []
-        for line in p.stdout.splitlines():
-            if not line.strip():
+def shadow() -> dict:
+    """{login: (password hash, expiry day)}"""
+    with open("/etc/shadow", encoding="utf-8") as f:
+        return {p[0]: (p[1], p[7]) for p in (line.split(":") for line in f) if len(p) > 7}
+
+
+def packaged_logins() -> set:
+    """The logins that packages declare for themselves, such as the one of Podman machines."""
+    names = set()
+    for path in glob.glob("/usr/lib/sysusers.d/*.conf") + glob.glob("/etc/sysusers.d/*.conf"):
+        with open(path, encoding="utf-8") as f:
+            names.update(words[1] for words in map(str.split, f) if words[1:] and words[0][0] == "u")
+    return names
+
+
+def plan(people, logins, passwords, members, packaged, allowed) -> list[tuple]:
+    """[(what, login, command, input)]: the changes that make the logins follow the people.
+    `members` is {group: its logins}, `allowed` the groups PostgreSQL decides about."""
+    steps = []
+    have = {login.pw_name: login for login in logins
+            if login.pw_uid > mios_access.OWNER_UID and login.pw_name not in packaged}
+    taken = {login.pw_uid for login in logins}
+    reserved = packaged | {login.pw_name for login in logins} - have.keys()
+    people = [p for p in people if p["linux"] and p["uid"] > mios_access.OWNER_UID]
+    for p in people:
+        name, uid = p["name"], p["uid"]
+        if name not in have:
+            if uid in taken or name in reserved:
+                steps.append((f"not create {name}: the name or the number {uid} is taken here", name, [], None))
                 continue
-            parts = line.split("\t")
-            if len(parts) < 10:
-                continue
-            
-            name = parts[0].strip()
-            pwhash = parts[1].strip() if parts[1].strip() != "None" else ""
-            uid = int(parts[2].strip()) if parts[2].strip() and parts[2].strip() != "None" else None
-            gid = int(parts[3].strip()) if parts[3].strip() and parts[3].strip() != "None" else None
-            display = parts[4].strip() if parts[4].strip() != "None" else ""
-            home_dir = parts[5].strip() if parts[5].strip() != "None" else f"/var/home/{name}"
-            shell = parts[6].strip() if parts[6].strip() != "None" else "/bin/bash"
-            groups = parts[7].strip() if parts[7].strip() != "None" else ""
-            is_admin = parts[8].strip().lower() in ("t", "true", "y", "yes", "1")
-            enabled = parts[9].strip().lower() in ("t", "true", "y", "yes", "1")
-            
-            accounts.append({
-                "name": name,
-                "password_hash": pwhash,
-                "uid": uid,
-                "gid": gid,
-                "display": display,
-                "home_dir": home_dir,
-                "shell": shell,
-                "groups": groups,
-                "is_admin": is_admin,
-                "enabled": enabled,
-                "is_alias": len(parts) > 10 and parts[10].strip().lower() in ("t", "true")
-            })
-        return accounts
-    except Exception as e:
-        logger.error(f"Error querying database: {e}")
-        return []
+            steps.append((f"create the login {name}", name,
+                          ["useradd", "-m", "-U", "-u", str(uid), "-c", p["display"], name], None))
+            taken.add(uid)
+        password, expiry = passwords.get(name, ("", ""))
+        if expiry == BLOCKED:
+            steps.append((f"let {name} in again", name, ["usermod", "-e", "", name], None))
+        if p["password"] not in ("", password):  # on stdin: an argument shows in the process list
+            steps.append((f"give {name} the password in PostgreSQL", name, ["chpasswd", "-e"], f"{name}:{p['password']}\n"))
+        for group in sorted(members.keys() & set(allowed)):
+            if (group in p["groups"]) != (name in members[group]):
+                verb, flag = ("add", "-a") if group in p["groups"] else ("remove", "-d")
+                steps.append((f"{verb} {name}: group {group}", name, ["gpasswd", flag, name, group], None))
+    for name in sorted(have.keys() - {p["name"] for p in people}):
+        login = have[name]
+        if os.path.basename(login.pw_shell) in ("nologin", "false") or passwords.get(name, ("", ""))[1] == BLOCKED:
+            continue
+        steps.append((f"block {name}: PostgreSQL gives no login", name, ["usermod", "-e", BLOCKED, name], None))
+        if os.path.isdir(f"/run/user/{login.pw_uid}"):
+            steps.append((f"end the sessions of {name}", name, ["loginctl", "terminate-user", name], None))
+    return steps
 
-def get_local_shadow_hashes() -> dict[str, str]:
-    """Reads local shadow hashes from /etc/shadow."""
-    shadow = {}
-    if not os.path.isfile("/etc/shadow"):
-        return shadow
-    try:
-        with open("/etc/shadow", "r") as f:
-            for line in f:
-                parts = line.strip().split(":")
-                if len(parts) >= 2:
-                    shadow[parts[0]] = parts[1]
-    except Exception as e:
-        logger.error(f"Failed to read /etc/shadow: {e}")
-    return shadow
-
-def get_local_supplementary_groups(username: str) -> list[str]:
-    """Returns the supplementary groups for a given user."""
-    groups = []
-    for g in grp.getgrall():
-        if username in g.gr_mem:
-            groups.append(g.gr_name)
-    return groups
-
-def query_db_scalar(sql: str) -> str:
-    """Executes a scalar query via mios-pg-query."""
-    try:
-        p = subprocess.run([PG_QUERY, sql], capture_output=True, text=True, timeout=15)
-        if p.returncode == 0:
-            for line in (p.stdout or "").splitlines():
-                l = line.strip()
-                if l and not l.startswith("-") and not l.startswith("row"):
-                    return l
-    except Exception as e:
-        logger.error(f"Scalar query failed ({sql}): {e}")
-    return ""
-
-def update_db_uid(name: str, uid: int):
-    sql = f"UPDATE account SET uid = {int(uid)} WHERE name = '{name}';"
-    try:
-        subprocess.run([PG_QUERY, sql], capture_output=True, text=True, timeout=15)
-    except Exception as e:
-        logger.error(f"Failed to update UID for {name}: {e}")
-
-def update_db_gid(name: str, gid: int):
-    sql = f"UPDATE account SET gid = {int(gid)} WHERE name = '{name}';"
-    try:
-        subprocess.run([PG_QUERY, sql], capture_output=True, text=True, timeout=15)
-    except Exception as e:
-        logger.error(f"Failed to update GID for {name}: {e}")
-
-def merge_accounts(rows: list[dict]) -> list[dict]:
-    """One record per login. An alias repeats its account without groups and with an old home, so
-    the account row decides and an alias row only counts for a login without one."""
-    merged: dict[str, dict] = {}
-    for row in rows:
-        if merged.setdefault(row["name"], row).get("is_alias"):
-            merged[row["name"]] = row
-    return list(merged.values())
-
-def local_login(name: str):
-    try:
-        return pwd.getpwnam(name)
-    except KeyError:
-        return None
 
 def change_login(name: str, command: list[str], stdin: str | None = None) -> bool:
     """Every command that changes a login runs here. The owner's login and the system accounts are
-    the host's own: no command ever runs for them, whatever the database says."""
-    login = local_login(name)
-    if login and login.pw_uid <= OWNER_UID:
-        logger.error(f"Refused for {name} (UID {login.pw_uid}): {command[0]}")
+    the machine's own: no command ever runs for them, whatever PostgreSQL says."""
+    try:
+        uid = pwd.getpwnam(name).pw_uid
+    except KeyError:
+        uid = None
+    if uid is not None and uid <= mios_access.OWNER_UID:
+        print(f"Refused for {name} (UID {uid}): {command[0]}", flush=True)
         return False
     done = subprocess.run(command, input=stdin, text=True)
     if done.returncode != 0:
-        logger.error(f"{command[0]} failed for {name} (exit status {done.returncode})")
+        print(f"{command[0]} failed for {name} (exit status {done.returncode})", flush=True)
     return done.returncode == 0
 
-def etc_is_writable() -> bool:
-    """Not under the unit's ProtectSystem=full: there only password changes reach the database."""
-    return os.access("/etc", os.W_OK)
 
-def sync_accounts():
-    db_accounts = merge_accounts(query_db_accounts())
-    if not db_accounts:
-        logger.info("No DB accounts retrieved. Skipping sync pass.")
-        return
-
-    shadow_hashes = get_local_shadow_hashes()
-    state = load_state()
-    saved_state = dict(state)
-    writable = etc_is_writable()
-
-    active_db_users = set()
-
-    for db_user in db_accounts:
-        name = db_user["name"]
-        active_db_users.add(name)
-        login = local_login(name)
-
-        if login and login.pw_uid < OWNER_UID:
-            continue  # a system account that shares the name
-
-        # A password moves only when one side changed it. A login seen for the first time keeps the
-        # one its owner signs in with, and a locked login has none to write back.
-        db_hash = db_user["password_hash"]
-        local_hash = shadow_hashes.get(name, "")
-        if login:
-            if local_hash and not local_hash.startswith(("!", "*")) and state.setdefault(name, local_hash) != local_hash:
-                logger.info(f"Local password hash change detected for {name}. Writing back to DB...")
-                if update_db_password(name, local_hash):
-                    state[name] = state[f"db:{name}"] = local_hash
-                db_hash = ""
-            elif state.setdefault(f"db:{name}", db_hash) == db_hash:
-                db_hash = ""
-
-        if login and login.pw_uid == OWNER_UID:
-            continue
-
-        gid = db_user["gid"]
-        if gid is None:
-            alloc_gid_str = query_db_scalar("SELECT allocate_gid();")
-            if alloc_gid_str and alloc_gid_str.isdigit():
-                gid = int(alloc_gid_str)
-                update_db_gid(name, gid)
-            else:
-                logger.error(f"Failed to allocate GID for user {name}")
-                continue
-
-        uid = db_user["uid"]
-        if uid is None:
-            alloc_uid_str = query_db_scalar("SELECT allocate_uid();")
-            if alloc_uid_str and alloc_uid_str.isdigit():
-                uid = int(alloc_uid_str)
-                update_db_uid(name, uid)
-            else:
-                logger.error(f"Failed to allocate UID for user {name}")
-                continue
-        if not writable or uid <= OWNER_UID:  # another name for the owner or a system account
-            continue
-
-        try:
-            grp.getgrgid(gid)
-        except KeyError:
-            logger.info(f"Creating local group {name} (GID {gid})")
-            if not change_login(name, ["groupadd", "-g", str(gid), name]):
-                continue
-
-        if not login:
-            cmd = ["useradd", "-m", "-u", str(uid), "-g", str(gid)]
-            if db_user["home_dir"]:
-                cmd += ["-d", db_user["home_dir"]]
-            if db_user["shell"]:
-                cmd += ["-s", db_user["shell"]]
-            if db_user["display"]:
-                cmd += ["-c", db_user["display"]]
-            logger.info(f"Creating local user account: {name} (UID {uid})")
-            if not change_login(name, cmd + [name]):
-                continue
-        else:
-            # Never the home: the login's files are in the one it has. Never a shell this host lacks.
-            update = []
-            if db_user["shell"] and login.pw_shell != db_user["shell"] and os.access(db_user["shell"], os.X_OK):
-                update += ["-s", db_user["shell"]]
-            if db_user["display"] and login.pw_gecos != db_user["display"]:
-                update += ["-c", db_user["display"]]
-            if update:
-                logger.info(f"Updating local user account parameters: {name}")
-                change_login(name, ["usermod", *update, name])
-
-        if db_hash and db_hash != local_hash:
-            logger.info(f"Updating shadow password hash for {name}")
-            # On stdin: an argument shows in the process list and in the log of a failure.
-            if change_login(name, ["chpasswd", "-e"], stdin=f"{name}:{db_hash}\n"):
-                state[name] = state[f"db:{name}"] = db_hash
-
-        # Only adds: the database does not know the groups that packages and the owner gave the login.
-        wanted = {g.strip() for g in db_user["groups"].split(",") if g.strip()}
-        if db_user["is_admin"]:
-            wanted.add("wheel")
-        try:
-            wanted.discard(grp.getgrgid(gid).gr_name)
-        except KeyError:
-            pass
-        missing = sorted(wanted - set(get_local_supplementary_groups(name)))
-        missing = [group for group in missing if change_login(name, ["groupadd", "-f", group])]
-        if missing:
-            logger.info(f"Adding {name} to {missing}")
-            change_login(name, ["usermod", "-aG", ",".join(missing), name])
-
-    for login in pwd.getpwall() if writable else ():
-        # Only a login the database had, and never an administrator.
-        if login.pw_uid <= OWNER_UID or login.pw_name in active_db_users or login.pw_name not in state \
-                or login.pw_name in ("nobody", "nfsnobody") or "wheel" in get_local_supplementary_groups(login.pw_name):
-            continue
-        pwd_hash = shadow_hashes.get(login.pw_name, "")
-        if pwd_hash and not pwd_hash.startswith(("!", "*")):
-            logger.info(f"Locking disabled local account: {login.pw_name}")
-            change_login(login.pw_name, ["usermod", "-L", login.pw_name])
-
-    if state != saved_state:
-        save_state(state)
-
-def main():
-    if "--daemon" in sys.argv:
-        logger.info("Starting mios-account-sync in daemon mode (15s polling loop)...")
-        if not etc_is_writable():
-            logger.info("/etc is read-only here: logins are left alone, only password changes reach the database.")
-        time.sleep(2)
-        while True:
-            try:
-                sync_accounts()
-            except Exception as e:
-                logger.error(f"Unhandled error in sync loop: {e}")
-            time.sleep(15)
+def sync(settings: dict) -> tuple[list[str], list[dict]]:
+    """One pass: (what it did or would do, the people it followed)."""
+    rows = mios_access.from_database()
+    if rows is None:
+        rows = mios_access.load()
+        if rows is None:
+            return ["PostgreSQL does not answer and there is no signed copy of its people: nothing changes"], []
     else:
-        logger.info("Executing single account sync pass...")
-        sync_accounts()
-        logger.info("Sync pass completed.")
+        try:
+            mios_access.save(rows)
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"The signed copy of the people was not renewed: {exc}", flush=True)
+    people = mios_access.people(rows)
+    steps = plan(people, pwd.getpwall(), shadow(), {g.gr_name: g.gr_mem for g in grp.getgrall()},
+                 packaged_logins(), settings["groups"])
+    apply = "logins" in settings["apply"] and os.access("/etc", os.W_OK)
+    for _what, name, command, stdin in steps if apply else ():
+        if command:
+            change_login(name, command, stdin)
+    return [("" if apply else "would ") + what for what, *_rest in steps], people
+
+
+def forge_logins(people: list[dict], data: dict) -> list[str]:
+    """Forge keeps logins of its own. They are only compared."""
+    import mios_credentials
+    listed = mios_credentials._forge_cli(data, ["admin", "user", "list"])
+    if listed.returncode != 0:
+        return ["Forge does not answer"]
+    rows = [row.split() for row in listed.stdout.splitlines()]
+    have = {row[1].lower() for row in rows if row[1:] and row[0].isdigit()}
+    owner = {p["name"] for p in people if p["uid"] <= mios_access.OWNER_UID} | {mios_credentials.surface_user("forge", data).lower()}
+    have, want = have - owner, {p["name"] for p in people if "forge" in p["services"]} - owner
+    return [f"would give {n} a login on Forge" for n in sorted(want - have)] + \
+           [f"would block {n} on Forge: PostgreSQL gives no access" for n in sorted(have - want)]
+
+
+def main() -> int:
+    if sys.argv[1:] not in ([], ["--daemon"]):
+        print(__doc__)
+        return 0 if sys.argv[1:] in (["-h"], ["--help"]) else 2
+    if os.geteuid() != 0:
+        sys.exit("mios-account-sync reads /etc/shadow: run it with sudo")
+    data = mios_toml.base_view()
+    settings = data["accounts"]
+    if not sys.argv[1:]:
+        lines, people = sync(settings)
+        print("\n".join(lines) or "Nothing to change")
+        print("\n".join(forge_logins(people, data)) or "Nothing to change on Forge")
+        return 0
+    del data  # the whole of mios.toml
+    last = None
+    while True:
+        try:
+            lines, _people = sync(settings)
+        except Exception as exc:  # a pass that fails changes nothing; the next one tries again
+            lines = [f"pass failed: {exc!r}"]
+        if lines != last:
+            print("\n".join(lines) or "Nothing to change", flush=True)
+            last = lines
+        time.sleep(30)
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
