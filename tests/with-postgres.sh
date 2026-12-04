@@ -8,10 +8,11 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 PG_IMAGE="${MIOS_TEST_PG_IMAGE:-docker.io/pgvector/pgvector:pg18}"
 PY_IMAGE="${MIOS_TEST_PY_IMAGE:-ghcr.io/open-webui/open-webui:main}"
 
-git ls-files -co --exclude-standard -z usr/lib/mios usr/share/mios usr/libexec/mios tests |
+git ls-files -co --exclude-standard -z usr/lib/mios usr/share/mios usr/libexec/mios tests ':!usr/share/mios/vendored' ':!usr/lib/mios/portal' |
   tar --null --ignore-failed-read -T - -cf - 2>/dev/null |
-  timeout "${MIOS_TEST_TIMEOUT_S:-600}" podman run --rm -i --pull never --network none --read-only --image-volume ignore \
-    --user 65534:65534 --cap-drop all --security-opt no-new-privileges --memory 4g --cpus 6 --pids-limit 1000 \
+  podman run --name mios-test-postgres --rm -i --init --timeout "${MIOS_TEST_TIMEOUT_S:-600}" --pull never --network none \
+    --read-only --image-volume ignore --user 65534:65534 --cap-drop all --security-opt no-new-privileges \
+    --memory 4g --memory-swap 4g --cpus 6 --pids-limit 1000 \
     --tmpfs /tmp:rw,exec,size=2g,mode=1777 --mount "type=image,source=$PG_IMAGE,destination=/pg" \
     --entrypoint /bin/bash "$PY_IMAGE" -c '
 set -euo pipefail

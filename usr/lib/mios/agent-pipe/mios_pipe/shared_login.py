@@ -12,12 +12,11 @@ from __future__ import annotations
 import asyncio
 import os
 import socket
-import time
 
 from mios_pipe.kernel.config import _toml_section
 from mios_pipe.memory import pg
 
-TIMEOUT_S = 2       # for one answer of one server
+TIMEOUT_S = 2       # for one question, over all servers
 _SAVE = "SELECT pg_logical_emit_message(true, 'mios', 'shared login')"      # a save that changes no table
 
 SERVERS = list((_toml_section("shared_login") or {}).get("servers") or [])
@@ -43,43 +42,53 @@ def _hang_up(conn):
         s.shutdown(socket.SHUT_RDWR)
 
 
+class _NothingSaved(Exception):
+    """The server failed before it was told to save, so another one may do the same."""
+
+
 async def _answer(conn, sql, params):
-    late, rows = asyncio.get_running_loop().call_later(TIMEOUT_S, _hang_up, conn), None
     conn.warnings.clear()
     try:
-        async with conn.transaction():
-            cur = await conn.execute(sql, params or {})
-            found = await cur.fetchall() if cur.description else []
-            await conn.execute(_SAVE)
-        # A save whose wait for the other machine was interrupted ends with a warning only, and can still be lost.
-        if conn.warnings:
-            raise RuntimeError("the save was not confirmed")
-        rows = found
-        return rows
-    finally:
-        late.cancel()
-        if rows is None:
-            conn.pgconn.finish()
+        await conn.execute("BEGIN")
+        cur = await conn.execute(sql, params or {})
+        rows = await cur.fetchall() if cur.description else []
+        await conn.execute(_SAVE)
+    except Exception as exc:
+        raise _NothingSaved from exc
+    await conn.execute("COMMIT")
+    # A save whose wait for the other machine was interrupted ends with a warning only, and can still be lost.
+    if conn.warnings:
+        raise RuntimeError("the save was not confirmed")
+    return rows
 
 
 async def ask(sql, params=None):
     """The rows of one statement ([] when it has none), or None when no machine can say yes. After None nobody knows
-    whether a change was saved."""
+    whether a change was saved. Only a SELECT is ever asked twice, because it changes nothing."""
+    loop = asyncio.get_running_loop()
+    end, reads = loop.time() + TIMEOUT_S, sql.lstrip().upper().startswith("SELECT ")
     for server in list(SERVERS) or [pg.dsn()]:
-        free = _free.get(server)
-        for conn in ([free.pop()] if free else []) + [None]:
-            began = time.monotonic()
+        for reuse in (True, False):         # a free connection may have ended meanwhile
+            if reuse and not _free.get(server):
+                continue
+            conn, late, rows = _free[server].pop() if reuse else None, None, None
             try:
-                conn = conn or await _connect(server)
+                if not conn:
+                    async with asyncio.timeout_at(end):
+                        conn = await _connect(server)
+                late = loop.call_at(end, _hang_up, conn)
                 rows = await _answer(conn, sql, params)
+                _free.setdefault(server, []).append(conn)
+                SERVERS.sort(key=lambda s: s != server)     # the one that can save comes first
+                return rows
             except Exception as exc:  # noqa: BLE001 -- whatever went wrong, this server did not say yes
-                pg.log.warning("shared login: a server gave no answer (%s)", type(exc).__name__)
-                for old in _free.pop(server, []):
-                    old.pgconn.finish()
-                if time.monotonic() - began < TIMEOUT_S:
-                    continue        # a free connection that had ended says nothing about the server
-                break
-            _free.setdefault(server, []).append(conn)
-            SERVERS.sort(key=lambda s: s != server)     # the one that can save comes first
-            return rows
+                pg.log.warning("shared login: a server gave no answer (%s)", type(exc.__cause__ or exc).__name__)
+                if loop.time() >= end or not (reads or conn is None or isinstance(exc, _NothingSaved)):
+                    SERVERS.sort(key=lambda s: s == server)     # the next question starts with another one
+                    return None
+            finally:
+                if late:
+                    late.cancel()
+                if conn and rows is None:
+                    conn.pgconn.finish()
     return None

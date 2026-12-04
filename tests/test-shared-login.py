@@ -223,6 +223,10 @@ PROGRAM = {"redirect_uri": "http://127.0.0.1/cb", "resource": f"https://{AI}/mcp
 
 def portal_process(servers, without):
     sys.path[:0] = [str(PIPE), str(ROOT / "usr/lib/mios")]
+    import importlib.util
+    from unittest import mock
+    if not importlib.util.find_spec("smolagents"):      # the login does not use it, and the container has none
+        sys.modules["smolagents"] = mock.MagicMock()
     import test_mios_portal
     from mios_pipe import auth, shared_login
     from mios_pipe.routing import portal
