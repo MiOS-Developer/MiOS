@@ -715,7 +715,7 @@ mod typed_build_phases {
                 .collect::<Vec<_>>(),
             expected
         );
-        assert_eq!(phases.len(), 80);
+        assert_eq!(phases.len(), 82);
         assert_eq!(
             phases.iter().filter(|p| p.get("native").is_some()).count(),
             2
@@ -966,7 +966,7 @@ _run_stage after true
         );
         let rows: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
         let rows = rows.as_array().unwrap();
-        assert_eq!(rows.len(), 80);
+        assert_eq!(rows.len(), 82);
         assert_eq!(
             rows.iter()
                 .filter(|row| row.get("native").is_some())
