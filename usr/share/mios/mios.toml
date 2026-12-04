@@ -21998,7 +21998,6 @@ unit = [
     "tests/test-git-ops.py",
     "tests/test-iommu-validator.py",
     "tests/test-drift-reconciler.py",
-    "tests/test-raft-coordinator.py",
     "tests/test-webrtc-stream.py",
     "tests/test-kernel-crash-triage.py",
     "tests/test-app-snapshot.py",
@@ -22878,7 +22877,6 @@ description = "MiOS edge mesh VPN coordinator and node daemon"
 replaces = []
 scope = [
   "usr/lib/mios/blade.sh", "usr/libexec/mios/reconcile-blade.py",
-  "usr/libexec/mios/cluster/raft_coordinator.py",
   "usr/share/mios/windows/mios-tailscale-serve.ps1",
 ]
 
@@ -26845,23 +26843,6 @@ comment_3 = "# Public keys: 0640 group=mios-ai (group-read only by the AI bucket
 "ExecStartPost#3" = ['/usr/bin/find /var/lib/mios/agent-passports -type f -name public.key -exec chmod 0640 {} \;', '/usr/bin/find /var/lib/mios/agent-passports -type f -name public.key -exec chgrp mios-ai {} \;']
 
 [units."mios-passport-provision.service".Install]
-WantedBy = 'multi-user.target'
-
-[units."mios-pg-replica.service".Unit]
-comment = "# AI-hint: Systemd service for PostgreSQL hot-standby replication monitoring and state management.\n# AI-related: usr/libexec/mios/db/mios-pg-replica.py, tests/test-db.py, usr/share/containers/systemd/mios-pgvector.container\n\n"
-Description = 'MiOS PostgreSQL Hot-Standby Streaming Replication Service'
-Documentation = 'man:pg_basebackup(1) man:pg_stat_replication(1) file:///usr/share/doc/mios/manual/ch66-v5-authority-inversion-and-cephfs-tiering.md'
-After = 'network.target mios-pgvector.service'
-
-[units."mios-pg-replica.service".Service]
-Type = 'oneshot'
-ExecStart = '/usr/bin/python3 /usr/libexec/mios/db/mios-pg-replica.py --action health'
-RemainAfterExit = 'yes'
-User = 'root'
-StandardOutput = 'journal'
-StandardError = 'journal'
-
-[units."mios-pg-replica.service".Install]
 WantedBy = 'multi-user.target'
 
 [units."mios-pgvector-backup.service".Unit]

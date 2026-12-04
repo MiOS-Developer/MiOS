@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Comprehensive empirical adversarial test suite for task_345..task_350 (Database, Storage, Encryption, and Replication).
-# AI-related: usr/libexec/mios/db/mios-pgvector-optimize.py, usr/libexec/mios/storage/mios-ledger-sync, usr/libexec/mios/storage/mios-cephfs-quota, usr/libexec/mios/db/mios-pg-replica.py, usr/libexec/mios/db/mios-db-doctor.py, usr/libexec/mios/db/mios-db-migrate.py, usr/libexec/mios/sec/mios-luks-rotate
+# AI-related: usr/libexec/mios/db/mios-pgvector-optimize.py, usr/libexec/mios/storage/mios-ledger-sync, usr/libexec/mios/storage/mios-cephfs-quota, usr/libexec/mios/db/mios-db-doctor.py, usr/libexec/mios/db/mios-db-migrate.py, usr/libexec/mios/sec/mios-luks-rotate
 """MiOS Empirical Adversarial Test Harness (Challenger 1).  Adversarially tests and stress-tests: - pgvector Automated VACUUM & Concurrent HNSW Reindexing (task_345) - CephFS Transactional Ledger Replication & Integrity Hashing (task_346) - CephFS Dynamic Quota Enforcement & Subvolume Sizing (task_347) - Ceph RADOS Gateway Quadlet Isolation (task_348) - LUKS2 / dm-crypt Automated Key Rotation & Safety Rollback (task_349) - PostgreSQL Hot-Standby Streaming Replication & Fencing Coordinator (task_350) - Database Corruption Detector & Non-Destructive Repair Engine (task_351) - Database Schema Migration Runner & Rollback Safety (task_356)"""
 
 from __future__ import annotations
@@ -47,7 +47,6 @@ sys.path.insert(0, os.path.join(_ROOT, "lib", "mios"))
 pg_opt_mod = load_module("pgvector_optimize", "usr/libexec/mios/db/mios-pgvector-optimize.py")
 ledger_mod = load_module("ledger_sync", "usr/libexec/mios/storage/mios-ledger-sync")
 quota_mod = load_module("cephfs_quota", "usr/libexec/mios/storage/mios-cephfs-quota")
-replica_mod = load_module("pg_replica", "usr/libexec/mios/db/mios-pg-replica.py")
 doctor_mod = load_module("db_doctor", "usr/libexec/mios/db/mios-db-doctor.py")
 migrate_mod = load_module("db_migrate", "usr/libexec/mios/db/mios-db-migrate.py")
 luks_mod = load_module("luks_rotate", "usr/libexec/mios/sec/mios-luks-rotate")
@@ -317,64 +316,6 @@ class TestAdversarialCephFSQuota(unittest.TestCase):
         info110 = mgr.get_quota(self.tenant_dir)
         self.assertEqual(info110["status"], "EXCEEDED")
         self.assertEqual(info110["bytes_percent"], 110.0)
-
-class TestAdversarialPgReplica(unittest.TestCase):
-    """Stress tests on PostgreSQL replication management, split-brain fencing invariants, and promotion."""
-
-    def setUp(self):
-        self.test_dir = tempfile.mkdtemp(prefix="mios-adv-replica-")
-        self.data_dir = os.path.join(self.test_dir, "pgdata")
-        self.fence_dir = os.path.join(self.test_dir, "fencing")
-        self.manager = replica_mod.PgReplicaManager(
-            primary_host="192.168.1.10",
-            primary_port=5432,
-            replica_host="192.168.1.11",
-            replica_port=5433,
-            data_dir=self.data_dir,
-            fence_dir=self.fence_dir,
-            max_lag_ms=50.0,
-            mock=True,
-        )
-
-    def tearDown(self):
-        shutil.rmtree(self.test_dir, ignore_errors=True)
-
-    def test_promotion_strictly_blocked_when_primary_unfenced(self):
-        """Invariant: Old primary MUST be fenced before promotion to prevent split-brain writes."""
-        self.manager.unfence_primary()
-        self.assertFalse(self.manager.is_primary_fenced())
-
-        with self.assertRaises(RuntimeError) as ctx:
-            self.manager.promote_replica(force_unfenced=False)
-        self.assertIn("Old primary is NOT fenced", str(ctx.exception))
-
-    def test_promotion_succeeds_when_fenced(self):
-        self.manager.provision_replica()
-        fence_info = self.manager.fence_primary(reason="planned_switchover")
-        self.assertEqual(fence_info["status"], "fenced")
-        self.assertTrue(self.manager.is_primary_fenced())
-
-        res = self.manager.promote_replica(force_unfenced=False)
-        self.assertEqual(res["status"], "promoted")
-        self.assertTrue(res["primary_fenced"])
-
-    def test_emergency_promotion_force_unfenced(self):
-        self.manager.provision_replica()
-        self.manager.unfence_primary()
-        res = self.manager.promote_replica(force_unfenced=True)
-        self.assertEqual(res["status"], "promoted")
-
-    def test_replication_health_lag_thresholds(self):
-        # Health check passes within threshold
-        self.manager.max_lag_ms = 50.0
-        health = self.manager.health_check()
-        self.assertTrue(health["healthy"])
-
-        # Health check fails when max_lag is below observed lag (12.4ms in mock)
-        self.manager.max_lag_ms = 5.0
-        health_fail = self.manager.health_check()
-        self.assertFalse(health_fail["healthy"])
-        self.assertIn("exceeds threshold", health_fail["reason"])
 
 class TestAdversarialDbDoctor(unittest.TestCase):
     """Stress tests on Database Corruption Detector and Non-Destructive Repair Engine."""

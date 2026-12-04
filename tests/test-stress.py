@@ -1284,7 +1284,7 @@ class es603_TestEmpiricalStressT603T612(unittest.TestCase):
 # ======================================================================
 # from tests/test-stress.py
 # ======================================================================
-# Tests boundary conditions across WirePlumber audio, git merge fuzzing, IOMMU isolation, config drift, and Raft consensus.
+# Tests boundary conditions across WirePlumber audio, git merge fuzzing, IOMMU isolation and config drift.
 import unittest
 import sys
 import os
@@ -1295,13 +1295,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "usr", "libexec
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "usr", "libexec", "mios", "git"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "usr", "libexec", "mios", "hw"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "usr", "libexec", "mios", "cfg"))
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "usr", "libexec", "mios", "cluster"))
 
 from wireplumber_manager import WirePlumberManager
 from merge_fuzzer import MergeFuzzHarness
 from iommu_validator import IOMMUValidator
 from drift_reconciler import ConfigDriftReconciler
-from raft_coordinator import RaftClusterCoordinator
 
 class es613_TestEmpiricalStressT613T622(unittest.TestCase):
     def setUp(self):
@@ -1342,17 +1340,6 @@ class es613_TestEmpiricalStressT613T622(unittest.TestCase):
         res = reconciler.reconcile_state()
         self.assertEqual(res["status"], "reconciled")
         self.assertEqual(res["state"], "consistent")
-
-    # --- 5. Raft Consensus Stress Tests ---
-    def test_raft_odd_quorum_calculation(self):
-        """Stress: 5-node cluster must require 3 nodes for quorum."""
-        coord = RaftClusterCoordinator(
-            peer_nodes=["node1", "node2", "node3", "node4", "node5"],
-            dry_run=True,
-        )
-        status = coord.check_quorum_status()
-        self.assertEqual(status["quorum_needed"], 3)
-
 
 # ======================================================================
 # from tests/test-stress.py
