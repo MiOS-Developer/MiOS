@@ -49,8 +49,9 @@ async def ask(request: Request) -> Response:
     address = await asyncio.to_thread(counted_as, request.scope, request.client.host if request.client else "")
     if auth._too_many_attempts(address):
         return auth._page(f"<p>Too many attempts. Try again in {auth.ATTEMPTS_S // 60} minutes.</p>", 429)
-    number, secret, now = f"{secrets.randbelow(10 ** 6):06}", secrets.token_urlsafe(32), time.time()
-    device, waiting = await auth.device(address), auth._hash(secret)
+    device, addresses = await auth.device(address)
+    number, secret, now = f"{secrets.randbelow(10 ** 6):06}", auth.random_text(addresses), time.time()
+    waiting = auth._hash(secret)
     await auth._db("DELETE FROM portal_code WHERE expires < %(now)s", {"now": now})
     if await auth._db("INSERT INTO portal_code (code_hash, client_id, redirect_uri, resource, challenge, login, expires) VALUES"
                       " (%(number)s, %(asked)s, %(device)s, 'device', %(waiting)s, '', %(expires)s)",
@@ -70,7 +71,8 @@ async def wait(request: Request) -> Response:
     from mios_pipe.routing import portal
     number, _, secret = request.cookies.get(auth.own_cookie(request, COOKIE), "").partition(".")
     values = {"number": auth._hash(number), "waiting": auth._hash(secret), "now": time.time()}
-    rows = await auth._db("SELECT login FROM portal_code" + _WAITS + " AND challenge = %(waiting)s", values)
+    rows = await auth._db("SELECT login FROM portal_code" + _WAITS + " AND challenge = %(waiting)s", values
+                          ) if await auth.for_this_device(request, secret) else []
     if rows and rows[0]["login"]:       # one statement takes it out, so it works once
         rows = await auth._db("DELETE FROM portal_code" + _WAITS + " AND challenge = %(waiting)s RETURNING login, redirect_uri", values)
         user = rows[0]["login"] if rows else ""
@@ -80,7 +82,8 @@ async def wait(request: Request) -> Response:
                                 " AND password_hash IS NOT NULL", {"user": user}) if user else []
         if people and secrets.compare_digest(rows[0]["login"], _allowed_by(user, values["waiting"])):
             ttl = int(portal._pcfg("portal", "device_ttl") or portal.PORTAL_SESSION_TTL)
-            token = await auth._log_in(user, people[0]["password_hash"], rows[0]["redirect_uri"], ttl)
+            address = request.client.host if request.client else ""
+            token = await auth._log_in(user, people[0]["password_hash"], rows[0]["redirect_uri"], (await auth.device(address))[1], ttl)
             if token:
                 return auth._welcome(request, token, ttl)
         rows = []

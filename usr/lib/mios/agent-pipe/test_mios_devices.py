@@ -169,13 +169,14 @@ def device_names():
             return SimpleNamespace(communicate=communicate, returncode=0)
         with mock.patch.object(auth.asyncio, "create_subprocess_exec", program):
             return asyncio.run(auth.device(address)), len(ran)
-    node = {"ComputedName": "phone", "Hostinfo": {"OS": "iOS"}}
+    node = {"ComputedName": "phone", "Hostinfo": {"OS": "iOS"}, "Addresses": ["100.64.0.9/32", "fd7a:115c:a1e0::9/128"]}
+    addresses = ["100.64.0.9", "fd7a:115c:a1e0::9"]
     got = asked({"Node": node, "UserProfile": {"LoginName": "anna@example.com"}})
-    check("the page names the device and whose it is", got == ("phone (iOS), anna@example.com", 1), got)
+    check("the page names the device and whose it is", got == (("phone (iOS), anna@example.com", addresses), 1), got)
     got = asked({"Node": {**node, "Tags": ["tag:mios"]}, "UserProfile": {"LoginName": "tagged-devices"}})
-    check("a tagged machine belongs to nobody", got == ("phone (iOS)", 1), got)
+    check("a tagged machine belongs to nobody", got == (("phone (iOS)", addresses), 1), got)
     got = asked("no match"), asked({}, "--socket=/tmp/x")
-    check("an address is only asked about when it is one", got == (("100.64.0.9", 1), ("--socket=/tmp/x", 0)), got)
+    check("an address is only asked about when it is one", got == ((("100.64.0.9", []), 1), (("--socket=/tmp/x", []), 0)), got)
 
 
 def published_key():

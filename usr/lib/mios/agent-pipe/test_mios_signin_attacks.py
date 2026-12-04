@@ -124,10 +124,48 @@ def containers(pipe):
         got = [pipe.ask(pipe.tailnet, f"/portal/proxy/{port}/", **HERE, **headers)[0] for headers in (
             {"Cookie": f"{session}; {phone.cookie}; theirs=1"}, {"Authorization": f"Bearer {token}"},
             {"Cookie": session, "Authorization": "Bearer theirs"})]
+    link = {"Sec_Fetch_Site": "same-site", "Sec_Fetch_Mode": "navigate", "Accept": "text/html"}
+    with mock.patch.object(portal, "_PORTAL_SERVICES", [{"port": port, "local": f"http://127.0.0.1:{port}/"}]):
+        sent = [pipe.ask(at, path, Cookie=session, **via, **headers)[0] for at, via in ((pipe.tailnet, HERE), (pipe.local, {}))
+                for path, headers in ((f"/portal/proxy/{port}/", link), ("/portal/search?q=x", link), ("/v1", link))]
     service.shutdown()
+    check("a service's page on its own port cannot send the browser to its page inside the Portal",
+          sent == [401, 401, 200, 403, 403, 200], sent)
     check("a service behind the Portal gets its own cookies and tokens and none of the Portal's",
           got == [200] * 3 and [(s.get("cookie"), s.get("authorization")) for s in seen] == [("theirs=1", None), (None, None), (None, "Bearer theirs")],
           (got, seen))
+
+
+def copied_cookie(pipe, shared):
+    """Guacamole and the editor are under the Portal's name on other ports, so the browser gives them the Portal's cookies."""
+    address, theirs, root = "100.64.6.1", "100.64.6.2", mock.patch("mios_callers.owner", lambda *_: (0, 0))
+    addresses = [address, "fd7a:115c:a1e0::61"]
+
+    async def known(asked):
+        return ("the owner's phone", addresses) if asked in addresses else ("another machine", [asked])
+    label = f"(shared login: {shared})"
+    with mock.patch.object(auth, "device", known):
+        with root:
+            phone = Phone(pipe, address)
+            with OWNER:
+                allow(here(pipe), phone)
+            early = Phone(pipe, theirs)
+            early.cookie = phone.cookie
+            check(f"another machine cannot use the cookie of a device that waits {label}", early.look() == (403, ""))
+            session = phone.look()[1]
+
+        def opened(of, cookie=session):
+            return pipe.ask(pipe.tailnet, "/v1", Cookie=cookie, X_Forwarded_For=of, **HERE)[0]
+        with root:
+            got = [opened(of) for of in (*addresses, theirs)]
+            check(f"a copied session works on no other machine {label}", got == [200, 200, 401], got)
+            password = pipe.sign_in("planted login", "owner", X_Forwarded_For=address, **HERE) if not shared else session
+            got = [opened(of, password) for of in (address, theirs)]
+            check(f"nor does one that was made with a password {label}", got == [200, 401], got)
+        with mock.patch("mios_callers.owner", lambda *_: (810, 0)):
+            check(f"a container of this machine cannot pass for the phone with it {label}", opened(address) == 401)
+        with mock.patch("mios_callers.owner", lambda *_: None):
+            check(f"the phone stays signed in when the kernel gives no answer {label}", opened(address) == 200)
 
 
 def another_page(pipe):
@@ -210,8 +248,10 @@ if __name__ == "__main__":
         number_is_no_code(live)
         containers(live)
         another_page(live)
+        copied_cookie(live, False)
         another_machine(live, False)
         locked_out(live)
     with portal_tests._LiveAgentPipe(True) as live:
         another_machine(live, True)
+        copied_cookie(live, True)
     sys.exit(bool(portal_tests._fails))
