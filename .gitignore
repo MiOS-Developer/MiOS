@@ -1048,8 +1048,6 @@ usr/share/mios/virtio/*.iso
 !/usr/share/mios/quickshell/Search.qml
 # Per-build record of the resolved upstream Looking Glass commit (written at bake time; never a pin).
 /usr/share/mios/looking-glass/build.json
-# Which source the installed native programs were built from (written by the native build).
-/usr/share/mios/native-build.json
 
 # Private keys and signing material are never committed, wherever they appear (MiOS cosign keys live
 # root-only in /etc/mios/keys; only *.pub trust anchors under usr/share/pki are tracked).

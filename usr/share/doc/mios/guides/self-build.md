@@ -257,40 +257,6 @@ Rustup component downloads use a separate build cache so an interrupted fetch
 can resume on the next build. Rustup still verifies the component checksum;
 the cache is not copied into the final image.
 
-### Updating the programs of a running host
-
-An enforcing fapolicyd refuses the build scripts that a compile runs, so hosts install a build made once in MiOS-DEV.
-There, from a checkout of the revision the hosts run:
-
-```bash
-OUT=$(mktemp -d /var/tmp/native.XXXXXX)
-MIOS_NATIVE_INSTALL_ROOT=$OUT bash automation/55-native-build.sh
-RDP_DESTDIR=$OUT MIOS_TOML_GET=$OUT/usr/bin/mios-toml-get bash automation/71-bake-rdp-server.sh
-tar -C "$OUT" -cf native.tar usr
-```
-
-Copy `native.tar` to each host. There, as root:
-
-```bash
-set -euo pipefail
-OUT=$(mktemp -d /var/tmp/native.XXXXXX)
-tar -C "$OUT" --no-same-owner --no-same-permissions -xf native.tar
-(cd "$OUT" && find usr ! -type d) | tar -C / --ignore-failed-read -cf /var/backups/native-before.tar -T -
-# Only the first time: the installed miosd does not know native-install yet.
-miosd native-install --help >/dev/null 2>&1 || {
-    install -m 0755 "$OUT/usr/bin/miosd" /usr/bin/.miosd.new && mv -fT /usr/bin/.miosd.new /usr/bin/miosd; }
-miosd native-install --source "$OUT"
-miosd native-status
-```
-
-`native-install` refuses a build of other source, a damaged one, and a directory that others can change. It tells
-fapolicyd to trust the new programs and restarts the services that ran the old ones. Extracting `native-before.tar` over
-`/` undoes it.
-
-`native-status` names what no longer matches the host's source: a program, a link from `[build.native]`, or the source
-itself. Tests in that source do not count. `mios-pull` runs it, and a live install compiles the
-programs only when it finds a difference, so install the new build before the live install.
-
 ## Projection preparation
 
 Stage the intended source changes before running `tools/sync-generated.sh`.

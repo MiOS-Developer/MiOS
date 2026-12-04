@@ -59,11 +59,6 @@ if [[ -z "${CARGO_HOME:-}" ]]; then
         fi
     fi
 fi
-prefix="${MIOS_NATIVE_INSTALL_ROOT:-}"
-[[ -n "$prefix" ]] || { if [[ "$EUID" -eq 0 ]]; then prefix=/; else prefix="$ROOT_DIR"; fi; }
-if [[ "$prefix" == / ]] && "${MIOS_MIOSD_BIN:-/usr/bin/miosd}" native-status --catalog-only --root "$ROOT_DIR"; then
-    exit 0
-fi
 target_dir="${CARGO_TARGET_DIR:-$ROOT_DIR/tools/native/target}"
 mkdir -p "$target_dir"
 target_dir="$(cd "$target_dir" && pwd)"
@@ -71,12 +66,8 @@ host="$(rustc -vV | sed -n 's/^host: //p')"
 [[ -n "$host" ]] || { echo '[55-native-build] Rust host target unavailable' >&2; exit 1; }
 # This temporary compiler-host management binary is not a shipped artifact.
 # The native engine builds, lints and verifies every shipped static binary.
-if ! (cd "$ROOT_DIR/src/mios-rs" && RUSTFLAGS='' CARGO_ENCODED_RUSTFLAGS='' \
-    cargo build --release --locked -p miosd --target "$host" --target-dir "$target_dir"); then
-    # An enforcing fapolicyd refuses the build scripts that a compile creates and runs.
-    echo "[55-native-build] ERROR: this host cannot compile the programs; install a build made in MiOS-DEV: miosd native-install --source DIR" >&2
-    exit 1
-fi
+(cd "$ROOT_DIR/src/mios-rs" && RUSTFLAGS='' CARGO_ENCODED_RUSTFLAGS='' \
+    cargo build --release --locked -p miosd --target "$host" --target-dir "$target_dir")
 # Fedora's rustup RPM installs rustup-init, not the rustup proxy. Keep the
 # bootstrap compiler on its existing PATH; initialize proxies only after it
 # has produced the management binary. That binary selects the SSOT channel.
@@ -86,5 +77,7 @@ if ! command -v rustup >/dev/null 2>&1; then
     export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
     command -v rustup >/dev/null 2>&1 || { echo '[55-native-build] Rustup initialization did not provide its proxy.' >&2; exit 1; }
 fi
+prefix="${MIOS_NATIVE_INSTALL_ROOT:-}"
+[[ -n "$prefix" ]] || { if [[ "$EUID" -eq 0 ]]; then prefix=/; else prefix="$ROOT_DIR"; fi; }
 exec "$target_dir/$host/release/miosd" native-build --root "$ROOT_DIR" \
     --target-dir "$target_dir" --install-root "$prefix"

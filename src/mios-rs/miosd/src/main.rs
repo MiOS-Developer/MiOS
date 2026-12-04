@@ -670,27 +670,6 @@ enum Commands {
         #[arg(long, default_value = std::env::consts::ARCH)]
         arch: String,
     },
-    /// Install the Linux programs another MiOS built from this source, trust them and restart their services
-    NativeInstall {
-        #[arg(long, default_value = "/")]
-        root: std::path::PathBuf,
-        #[arg(long)]
-        source: std::path::PathBuf,
-        #[arg(long, default_value = "/")]
-        install_root: std::path::PathBuf,
-        #[arg(long, default_value = std::env::consts::ARCH)]
-        arch: String,
-    },
-    /// Fail when the installed Linux programs and their links are not what this source builds
-    NativeStatus {
-        #[arg(long, default_value = "/")]
-        root: std::path::PathBuf,
-        #[arg(long, default_value = "/")]
-        installed_root: std::path::PathBuf,
-        /// Leave out the native RDP server, which has its own build stage
-        #[arg(long)]
-        catalog_only: bool,
-    },
     /// Lint, cross-build and verify the Windows catalog, or one selected executable
     NativeWindowsBuild {
         #[arg(long, default_value = ".")]
@@ -1996,60 +1975,18 @@ async fn main() {
             install_root,
             arch,
         } => {
-            let root = std::path::Path::new(root);
-            let trust = || trust_native_programs(install_root).map_err(|e| e.to_string());
-            let result =
-                mios_build::native_build::build_linux(root, target_dir, install_root, arch, trust)
-                    .map_err(Into::into)
-                    .and_then(|count| {
-                        println!("[miosd] {count} native Linux artifacts built and installed");
-                        restart_outdated_services(root, install_root)
-                    });
-            if let Err(error) = result {
-                eprintln!("[miosd] Native build: {error}");
-                std::process::exit(1);
-            }
-        }
-        Commands::NativeInstall {
-            root,
-            source,
-            install_root,
-            arch,
-        } => {
-            let trust = || trust_native_programs(install_root).map_err(|e| e.to_string());
-            let result =
-                mios_build::linux_install::install(root, source, install_root, arch, trust)
-                    .map_err(Into::into)
-                    .and_then(|count| {
-                        println!("[miosd] {count} files replaced from {}", source.display());
-                        restart_outdated_services(root, install_root)
-                    });
-            if let Err(error) = result {
-                eprintln!("[miosd] Native install: {error}");
-                std::process::exit(1);
-            }
-        }
-        Commands::NativeStatus {
-            root,
-            installed_root,
-            catalog_only,
-        } => {
-            use mios_build::linux_install::{outdated, rdp_matches};
-            let found = outdated(root, installed_root, std::env::consts::ARCH).and_then(|mut f| {
-                if !catalog_only && !rdp_matches(root, installed_root)? {
-                    f.push("the native RDP server is not what this source builds".into());
+            match mios_build::native_build::build_linux(
+                std::path::Path::new(root),
+                target_dir,
+                install_root,
+                arch,
+            ) {
+                Ok(count) => println!("[miosd] {count} native Linux artifacts built and installed"),
+                Err(error) => {
+                    eprintln!("[miosd] Native build: {error}");
+                    std::process::exit(1);
                 }
-                Ok(f)
-            });
-            let found = found.unwrap_or_else(|error| vec![error]);
-            if found.is_empty() {
-                println!("[miosd] the installed programs match this source");
-                return;
             }
-            for difference in found {
-                eprintln!("[miosd] {difference}");
-            }
-            std::process::exit(1);
         }
         Commands::NativeWindowsBuild {
             root,
@@ -5342,99 +5279,6 @@ fn refresh_native_trust(root: &str) -> Result<(), Box<dyn std::error::Error>> {
         output.display()
     );
     Ok(())
-}
-
-/// Whether programs installed below `install_root` are the ones this running system uses.
-fn installs_on_running_system(install_root: &std::path::Path) -> bool {
-    install_root == std::path::Path::new("/")
-        && std::path::Path::new("/run/systemd/system").exists()
-}
-
-/// Let the running fapolicyd, if any, accept the programs just installed.
-fn trust_native_programs(install_root: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
-    use std::process::Command;
-    let active = ["is-active", "--quiet", "fapolicyd.service"];
-    if !installs_on_running_system(install_root)
-        || !Command::new("systemctl").args(active).status()?.success()
-    {
-        return Ok(());
-    }
-    refresh_native_trust("/")?;
-    let reload = Command::new("fapolicyd-cli").arg("--update").status()?;
-    if !reload.success() {
-        return Err("fapolicyd did not reload its trust list".into());
-    }
-    // It reads the list in the background; a service restarted before that would not start.
-    for _ in 0..30 {
-        let new = Command::new("/usr/bin/miosd").arg("--help").output();
-        if new.is_ok_and(|output| output.status.success()) {
-            return Ok(());
-        }
-        std::thread::sleep(std::time::Duration::from_secs(1));
-    }
-    Err("fapolicyd still refuses the installed programs".into())
-}
-
-/// Restart the services of the running system that still run a replaced program.
-#[cfg(unix)]
-fn restart_outdated_services(
-    root: &std::path::Path,
-    install_root: &std::path::Path,
-) -> Result<(), Box<dyn std::error::Error>> {
-    use std::os::unix::process::CommandExt;
-    use std::process::Command;
-    if !installs_on_running_system(install_root) {
-        return Ok(());
-    }
-    let config = mios_resolver::resolve_merged(Some(root), false)?;
-    // The person's whole desktop runs in this unit; it changes at the next login.
-    let desktop = config
-        .get("wsl2")
-        .and_then(|v| v.get("kernel"))
-        .and_then(|v| v.get("desktop_unit"))
-        .and_then(toml::Value::as_str);
-    let services = mios_build::linux_install::outdated_services(
-        std::path::Path::new("/"),
-        std::path::Path::new("/proc"),
-    );
-    let own = std::fs::read_to_string("/proc/self/cgroup")?;
-    for (unit, pid, user) in services {
-        let systemctl = |args: &[&str]| {
-            let mut command = Command::new("systemctl");
-            if let Some(uid) = user {
-                command
-                    .arg("--user")
-                    .uid(uid)
-                    .env("XDG_RUNTIME_DIR", format!("/run/user/{uid}"));
-            }
-            command.args(args).arg(&unit).output()
-        };
-        let shown = systemctl(&["show", "--property=MainPID,Type"])?;
-        let shown = String::from_utf8_lossy(&shown.stdout).into_owned();
-        // Not a program some other service started, the service this runs in, or a job that ends
-        // by itself.
-        if !shown.lines().any(|line| line == format!("MainPID={pid}"))
-            || shown.lines().any(|line| line == "Type=oneshot")
-            || own.contains(&format!("/{unit}"))
-            || desktop == Some(unit.as_str())
-        {
-            continue;
-        }
-        let restarted = systemctl(&["try-restart"])?.status.success();
-        println!(
-            "[miosd] {unit} ran a replaced program: {}",
-            if restarted { "restarted" } else { "restart it" }
-        );
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn restart_outdated_services(
-    _: &std::path::Path,
-    _: &std::path::Path,
-) -> Result<(), Box<dyn std::error::Error>> {
-    Err("Linux programs are installed on Linux".into())
 }
 
 #[cfg(not(unix))]

@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 pub mod artifacts;
-pub mod linux_install;
 pub mod monitor;
 pub mod images {
     use serde::Serialize;
@@ -725,13 +724,11 @@ pub mod native_build {
 
     /// Compile every Linux role from both workspaces. Output and installation roots
     /// are explicit; a caller's inherited Cargo output cannot select stale artifacts.
-    /// `trust` lets the running system run the programs once they are all installed.
     pub fn build_linux(
         root: &Path,
         output: &Path,
         install_root: &Path,
         arch: &str,
-        trust: impl FnOnce() -> Result<(), String>,
     ) -> Result<usize, String> {
         if std::env::consts::OS != "linux" {
             return Err("Linux native builds require a Linux builder".into());
@@ -822,8 +819,7 @@ pub mod native_build {
         // Pass linker as two encoded Rust arguments: paths may contain spaces.
         let mut flags = policy.rustflags.clone();
         flags.extend(["-C".into(), format!("linker={}", linker.display())]);
-        let source = super::linux_install::native_source(&root)?;
-        let mut installed = Vec::new();
+        let mut installed = 0;
         for selected in plan {
             for verb in ["clippy", "build"] {
                 println!(
@@ -860,14 +856,9 @@ pub mod native_build {
                 .join("release")
                 .join(&selected.binary);
             install_verified(&root, &artifact, install_root, arch, &selected)?;
-            installed.push(format!(
-                "{}/{}",
-                selected.install_dir.trim_start_matches('/'),
-                selected.binary
-            ));
+            installed += 1;
         }
-        super::linux_install::finish_build(&root, install_root, source, &installed, trust)?;
-        Ok(installed.len())
+        Ok(installed)
     }
 
     #[cfg(unix)]

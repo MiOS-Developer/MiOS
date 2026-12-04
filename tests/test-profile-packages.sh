@@ -336,28 +336,6 @@ EOF
     elif grep -q 'Use MIOS_NATIVE_INSTALL_ROOT' "$TMP/native.log"; then
         pass "obsolete destination fails with the current FHS migration diagnostic"
     else fail "obsolete destination lacked its diagnostic"; fi
-    : > "$TMP/cargo.log"
-    # The RDP server has its own stage: an old one is no reason to compile the catalog.
-    printf '#!/bin/sh\n[ "$1 $2" = "native-status --catalog-only" ]\n' > "$TMP/bin/status"
-    chmod +x "$TMP/bin/status"
-    if MIOS_NATIVE_INSTALL_ROOT=/ MIOS_MIOSD_BIN=status bash "$fixture/automation/55-native-build.sh" \
-        && [[ ! -s "$TMP/cargo.log" ]]; then
-        pass "a host whose programs match this source compiles nothing"
-    else fail "current programs were compiled again"; fi
-    printf '#!/bin/sh\nexit 1\n' > "$TMP/bin/cargo"
-    if bash "$fixture/automation/55-native-build.sh" > "$TMP/native.log" 2>&1; then
-        fail "a failed compile was swallowed"
-    elif grep -q 'miosd native-install --source' "$TMP/native.log"; then
-        pass "a host that cannot compile is told how to install a finished build"
-    else fail "a host that cannot compile got no way forward"; fi
-    printf '#!/bin/sh\nexit 0\n' > "$TMP/bin/git"
-    printf '#!/bin/sh\n[ "$1" != native-status ] || echo "built from other source"\nexit 1\n' > "$TMP/bin/miosd"
-    chmod +x "$TMP/bin/git" "$TMP/bin/miosd"
-    bash "$ROOT/usr/bin/mios-pull" --check > "$TMP/native.log" 2>&1 || cat "$TMP/native.log"
-    if grep -q 'built from other source' "$TMP/native.log" && grep -q 'miosd native-install --source' "$TMP/native.log"; then
-        pass "mios-pull reports programs that are older than the source"
-    else fail "mios-pull says nothing about old programs"; fi
-    (( fails == 0 ))  # this subshell's count never reaches main
 )
 
 # $1 = BUILD_PROFILE_SECTIONS (or "unset"), $2 = install function, $3 = section; prints dnf call count.
