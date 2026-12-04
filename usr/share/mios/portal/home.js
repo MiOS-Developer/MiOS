@@ -2466,7 +2466,7 @@ function mountSettings(box             , store               , say              
   };
   const settle = async (edits            )                => {
     let late = edits;
-    for (const ms of [0, 1500, 4000, 8000]) {
+    for (const ms of [0, 1000, 3000, 5000]) {
       if (ms) await new Promise((done) => window.setTimeout(done, ms));
       const text = await store.read().catch(() => "");
       if (!text || !m) return;

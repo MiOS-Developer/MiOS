@@ -185,7 +185,7 @@ export function mountSettings(box: HTMLElement, store: SettingsStore, say: (text
   /** The machine takes some things over after a moment. Names those it did not take over, because something else decides them. */
   const settle = async (edits: TomlEdit[]): Promise<void> => {
     let late = edits;
-    for (const ms of [0, 1500, 4000, 8000]) {
+    for (const ms of [0, 1000, 3000, 5000]) {
       if (ms) await new Promise((done) => window.setTimeout(done, ms));
       const text = await store.read().catch(() => "");
       if (!text || !m) return;
