@@ -55,7 +55,7 @@ for entry in "${_entries[@]}"; do
         mios_warn "Malformed entry '${entry}'"
         continue
     fi
-    if [[ -s "${SEED_DIR}/${dest}" ]]; then
+    if [[ -s "${SEED_DIR}/${dest}" && ! -L "${SEED_DIR}/${dest}" ]]; then
         mios_skip "${dest} already present"
         baked=$((baked + 1))
         continue
@@ -90,6 +90,17 @@ for entry in "${_entries[@]}"; do
         mios_warn "Download failed for ${repo}:${file}"
     fi
 done
+
+# The first boot downloads [[ai.firstboot_models]] into the store in /var, and the lanes read this directory. An image
+# cannot change it later, so each of those models gets its name here now; the link works once the file has arrived.
+store="/var/lib/mios/llamacpp/models"
+if [[ "$(readlink -m -- "$SEED_DIR")" != "$(readlink -m -- "$store")" ]]; then
+    later="$(python3 -c 'import sys, tomllib
+for model in tomllib.load(open(sys.argv[1], "rb")).get("ai", {}).get("firstboot_models", []): print(model["name"])' "/usr/share/mios/mios.toml")"
+    while IFS= read -r name; do
+        [[ -z "$name" || -e "${SEED_DIR}/${name}" || -L "${SEED_DIR}/${name}" ]] || ln -s -- "${store}/${name}" "${SEED_DIR}/${name}"
+    done <<< "$later"
+fi
 
 if [[ "$requested" -gt 0 && "$baked" -eq "$requested" ]]; then
     : > "${SEED_DIR}/.ready"   # the quadlet's ConditionPathExists gate -> lane eligible

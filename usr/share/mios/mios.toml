@@ -7535,6 +7535,8 @@ WantedBy = "mios-llm-heavy.service"
 [llamacpp]
 enable     = true   # additive + gated; flip on after GGUFs baked + verified live
 slot_dir   = "/var/lib/mios/llamacpp/slots"
+# What the lanes read. On an image it holds the built-in weights, plus a link for every [[ai.firstboot_models]] entry
+# into the store the first boot downloads to (/var/lib/mios/llamacpp/models, which the lanes mount as well).
 models_dir = "/usr/share/mios/llamacpp/models"
 config     = "/usr/share/mios/llamacpp/mios-llm-light.yaml"
 # --threads for the mios-cpu-node CPU lane (rendered into its quadlet Exec). Sized
@@ -17236,6 +17238,7 @@ Pod = "mios-ai.pod"
 User = "${MIOS_SERVICES_LLAMACPP_UID:-827}"
 Volume = [
   "/usr/share/mios/llamacpp/models:/models:ro",
+  "/var/lib/mios/llamacpp/models:/var/lib/mios/llamacpp/models:ro",
   "${MIOS_LLAMACPP_SLOT_DIR:-/var/lib/mios/llamacpp/slots}:${MIOS_LLAMACPP_SLOT_DIR:-/var/lib/mios/llamacpp/slots}:Z"
 ]
 
@@ -17621,6 +17624,7 @@ Environment = [
 ]
 Volume = [
  "${MIOS_LLAMACPP_MODELS_DIR}:/models:ro",
+ "/var/lib/mios/llamacpp/models:/var/lib/mios/llamacpp/models:ro",
  "${MIOS_LLAMACPP_HEAVY_SLOT_DIR}:${MIOS_LLAMACPP_HEAVY_SLOT_DIR}:Z"
 ]
 HealthCmd = "curl -fsS http://localhost:${MIOS_PORTS_LLM_HEAVY}/health || exit 1"
@@ -17664,6 +17668,7 @@ Environment = [
 ]
 Volume = [
  "${MIOS_LLAMACPP_MODELS_DIR}:/models:ro",
+ "/var/lib/mios/llamacpp/models:/var/lib/mios/llamacpp/models:ro",
  "${MIOS_LLAMACPP_HEAVY_SLOT_DIR}:${MIOS_LLAMACPP_HEAVY_SLOT_DIR}:Z"
 ]
 HealthCmd = "curl -fsS http://localhost:${MIOS_PORTS_LLM_HEAVY}/health || exit 1"
@@ -17700,6 +17705,7 @@ Environment = [
 ]
 Volume = [
  "${MIOS_LLAMACPP_MODELS_DIR}:/models:ro",
+ "/var/lib/mios/llamacpp/models:/var/lib/mios/llamacpp/models:ro",
  "${MIOS_LLAMACPP_HEAVY_SLOT_DIR}:${MIOS_LLAMACPP_HEAVY_SLOT_DIR}:Z"
 ]
 HealthCmd = "curl -fsS http://localhost:${MIOS_PORTS_LLM_HEAVY}/health || exit 1"
@@ -17760,6 +17766,7 @@ Pod = "mios-ai.pod"
 User = "${MIOS_SERVICES_LLAMACPP_UID:-827}"
 Volume = [
   "/usr/share/mios/llamacpp/models:/models:ro",
+  "/var/lib/mios/llamacpp/models:/var/lib/mios/llamacpp/models:ro",
   # /app/config.yaml comes from the light-backend drop-in: the backend's
   # [llamacpp.light_backends.<b>].config (a second Volume= here would clash).
   "${MIOS_LLAMACPP_SLOT_DIR:-/var/lib/mios/llamacpp/slots}:${MIOS_LLAMACPP_SLOT_DIR:-/var/lib/mios/llamacpp/slots}:Z"
