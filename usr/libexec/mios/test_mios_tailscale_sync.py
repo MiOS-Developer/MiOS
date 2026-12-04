@@ -1519,6 +1519,19 @@ class TestTailscaleServices(unittest.TestCase):
                   status={**_TAGGED, "Peer": {"a": _peer("lead", "100.64.0.9", True, False)}})
         self.assertTrue(os.path.exists(dropin), "a standby machine renamed its Forgejo")
 
+    def test_a_service_this_machine_never_offered_does_not_fail_the_run(self):
+        _Upstream.paths = {"/api/v1/chats/": 200}
+        self.assertEqual(self._run(_S_OWUI), [])
+        self.assertEqual(self.out["rc"], 0, "a machine without this service reports a failed unit for ever")
+        self.assertIn("refused", self.out["log"])
+        live = {"Services": {"svc:open-webui": {"TCP": {"443": {"HTTPS": True}}, "Web": {
+            f"open-webui.{_SUFFIX}:443": {"Handlers": {"/": {"Proxy": self.web}}}}}}}
+        self._run(_S_OWUI, live=live, owned={"svc:open-webui|https:443:/": self.web}, prefs=["svc:open-webui"])
+        self.assertEqual(self.out["rc"], 1, "withdrawing a live service that lost its login went unreported")
+        _Upstream.paths, _Upstream.code = {}, 503
+        self.assertEqual(self._run(_S_LLM), [])
+        self.assertEqual(self.out["rc"], 0, "a service that does not run here failed the run")
+
     def test_post_and_tls_upstreams_are_probed_as_such(self):
         from unittest import mock
         mod = load_sync(_SCRIPT)

@@ -1416,7 +1416,7 @@ def sync_services(ts_bin: str, data: dict, status: dict, serve_status: dict, own
                   "wait": f"services: {svc}: draining -- cleared {settings['drain_s']} s after the drain",
                   "hand-drained": f"services: {svc}: drained by hand -- left drained "
                                   f"(`tailscale serve advertise {svc}` resumes it)"}[action])
-            rc = 1 if action in ("conflict", "down") else rc
+            rc = 1 if action == "conflict" else rc
             continue
         if action == "unmark":
             if not (check or dry_run):
@@ -1522,7 +1522,11 @@ def sync_serve(dry_run: bool = False, check: bool = False, data: dict | None = N
         why = _vendor_default_login(data, r["credential"]) if r.get("credential") else ""
         why = why or (_auth_refusal(r) if r.get("require_auth") else "")
         if why:
-            errors.append(f"{r['name']}: refused, {why}")
+            # A route this machine never published is simply not published; a live one is withdrawn.
+            if _rkey(r["proto"], r["port"], r["path"]) in owned:
+                errors.append(f"{r['name']}: refused, {why}")
+            else:
+                _log(f"serve: route {r['name']}: refused, {why}")
             desired.remove(r)
     for e in errors:
         _log(f"serve: route {e}")
@@ -1574,7 +1578,6 @@ def sync_serve(dry_run: bool = False, check: bool = False, data: dict | None = N
         label = f"{r['name']} ({r['proto']}:{r['port']}{r['path']})"
         if action in ("add", "replace", "adopt") and r.get("down"):
             _log(f"serve: {label}: its upstream is not answering -- not published yet")
-            rc = 1
             continue
         if action == "conflict":
             _log(f"serve: {label}: a different hand-made route or protocol holds this listener -- left alone")
