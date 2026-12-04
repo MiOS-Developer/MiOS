@@ -288,7 +288,7 @@ fapolicyd to trust the new programs and restarts the services that ran the old o
 `/` undoes it.
 
 `native-status` names what no longer matches the host's source: a program, a link from `[build.native]`, or the source
-itself. Tests in that source do not count. `mios-pull` runs it, and a live install compiles the
+itself. Tests in that source do not count. `mios-pull` and `mios-apply --status` run it, and a live install compiles the
 programs only when it finds a difference, so install the new build before the live install.
 
 ## Projection preparation

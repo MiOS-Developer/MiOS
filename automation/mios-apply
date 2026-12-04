@@ -94,14 +94,10 @@ def plan(kind):
     return sorted(chosen, key=lambda p: p["script"] != FIRST)
 
 
-def git(*args):
-    return subprocess.run(["git", "-c", f"safe.directory={ROOT}", "-C", str(ROOT), *args],
-                          capture_output=True, text=True)
-
-
 def commit():
     """The tree the stages come from."""
-    return git("rev-parse", "HEAD").stdout.strip() or "unknown"
+    return subprocess.run(["git", "-c", f"safe.directory={ROOT}", "-C", str(ROOT), "rev-parse", "HEAD"],
+                          capture_output=True, text=True).stdout.strip() or "unknown"
 
 
 class Receipt:
@@ -139,17 +135,16 @@ class Receipt:
         new.replace(self.path)
 
 
-def programs_current(receipt, head):
-    """Whether stage 55 installed the programs of this source. Older ones write older configuration."""
-    entry = receipt.stages.get(FIRST, {})
-    if entry.get("status") != "applied" or not entry.get("commit"):
+def programs_current():
+    """Whether the installed native programs are what this source builds. Older ones write older configuration."""
+    try:
+        return subprocess.run([MIOSD, "native-status", "--catalog-only", "--root", str(ROOT)],
+                              capture_output=True).returncode == 0
+    except OSError:
         return False
-    return entry["commit"] == head or git(
-        "diff", "--quiet", entry["commit"], head, "--", *ssot()["build"]["native"]["workspaces"],
-        ":(exclude,glob)**/tests/**").returncode == 0
 
 
-def state(phase, kind, receipt, head):
+def state(phase, kind, receipt):
     """(state, note) of one stage. Only "applied" and "skipped" leave nothing to do."""
     script, entry = phase["script"], receipt.stages.get(phase["script"], {})
     if phase["apply_class"] not in CLASSES[kind]:
@@ -157,8 +152,12 @@ def state(phase, kind, receipt, head):
         if product and not glob.glob(str(ROOT / product.lstrip("/"))):
             return "missing", f"only an image build runs this stage, and {product} is not here"
         return "skipped", REASONS[phase["apply_class"]]
-    if script == FIRST and entry.get("status") == "applied" and not programs_current(receipt, head):
-        return "stale", "the source of the native programs has changed since they were installed"
+    if script == FIRST:
+        # A finished build can be installed without this stage.
+        if programs_current():
+            return "applied", ""
+        if entry.get("status") == "applied":
+            return "stale", "the installed programs are not what this source builds: miosd native-status"
     return entry.get("status", "not run"), entry.get("reason", "")
 
 
@@ -216,7 +215,7 @@ def apply(kind, resume, only):
     receipt.save()
     if only:
         stages = [p for p in stages if p["script"] in only]
-    done = {p["script"] for p in stages if state(p, kind, receipt, head)[0] in ("applied", "unconfirmed")}
+    done = {p["script"] for p in stages if state(p, kind, receipt)[0] in ("applied", "unconfirmed")}
     stages = [p for p in stages if p["script"] not in done or not (resume or p.get("access")) or p["script"] in only]
     if not stages:
         print("[mios-apply] every selected stage is applied")
@@ -228,7 +227,7 @@ def apply(kind, resume, only):
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     for phase in stages:
         script, began = phase["script"], time.time()
-        if phase.get("renders") and not programs_current(receipt, head):
+        if phase.get("renders") and not programs_current():
             code, entry = None, dict(status="held", reason=f"needs the native programs of this source: {FIRST} first")
         else:
             print(f"[mios-apply] {script}", flush=True)
@@ -267,9 +266,9 @@ def mark_applied(only):
 
 
 def status(kind):
-    receipt, head, pending = Receipt(), commit(), 0
+    receipt, pending = Receipt(), 0
     for phase in phases():
-        now, note = state(phase, kind, receipt, head)
+        now, note = state(phase, kind, receipt)
         pending += now not in ("applied", "skipped")
         warnings = receipt.stages.get(phase["script"], {}).get("warnings", []) if now == "applied" else []
         print(f"{now:11} {phase['script']:32} {'; '.join(filter(None, (note, *warnings[-1:])))}".rstrip())
