@@ -124,8 +124,8 @@ fi
 # before Cargo sees the dependency; build.rs would run too late for that.
 PREP_TARGET="$(get build.native.linux.targets "$(uname -m)")"
 [[ -n "$PREP_TARGET" ]] || { mios_err "native static Rust target missing from SSOT"; exit 1; }
-rustc --edition=2024 --target="$PREP_TARGET" -O -C codegen-units=1 "$SRC/prepare.rs" -o "$BUILD_DIR/mios-rdp-source-prepare"
-rustc --edition=2024 --target="$PREP_TARGET" --test "$SRC/prepare.rs" -o "$BUILD_DIR/mios-rdp-source-prepare-tests"
+rustc --edition=2024 --target="$PREP_TARGET" -O -C codegen-units=1 "$BUILD_DIR/src/prepare.rs" -o "$BUILD_DIR/mios-rdp-source-prepare"
+rustc --edition=2024 --target="$PREP_TARGET" --test "$BUILD_DIR/src/prepare.rs" -o "$BUILD_DIR/mios-rdp-source-prepare-tests"
 "$BUILD_DIR/mios-rdp-source-prepare-tests"
 "$BUILD_DIR/mios-rdp-source-prepare" "$BUILD_DIR/ironrdp" > "$BUILD_DIR/source-preparation.json"
 
