@@ -32,8 +32,6 @@ mod ide_agents;
 mod rpm_artifacts;
 mod tuigreet_build;
 mod usb_storage;
-#[cfg(target_os = "linux")]
-mod zen_chat;
 use render::desktop_boot;
 mod device_forwarding;
 mod global_bindings;
@@ -1532,10 +1530,6 @@ mod tmux_root_tests {
 
 fn run_application_exec(root: &Path, args: &[String]) -> Result<u8, String> {
     let merged = mios_resolver::resolve_merged(Some(root), false).map_err(|e| e.to_string())?;
-    #[cfg(target_os = "linux")]
-    let prepared = zen_chat::prepare_launch(root, &merged, args)?;
-    #[cfg(target_os = "linux")]
-    let args = prepared.as_slice();
     let remove = mios_resolver::emit_shell::application_unset_names(
         &merged,
         &root.join("usr/share/mios/referenced_names.txt"),
