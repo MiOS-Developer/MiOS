@@ -19501,7 +19501,17 @@ template = "usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl"
 target   = "src/mios-portal/install/mios-autoconfig.cfg"
 literals = "js"
 
-# The copy of the startup file that a machine installs with the system files.
+# The copies of these three that a machine installs with the system files.
+[dotfiles.registry.portal-policies-installed]
+template = "usr/share/mios/theme/templates/portal-policies.json.tmpl"
+target   = "usr/lib/mios/portal/distribution/policies.json"
+literals = "js"
+
+[dotfiles.registry.portal-prefs-installed]
+template = "usr/share/mios/theme/templates/portal-prefs.js.tmpl"
+target   = "usr/lib/mios/portal/browser/defaults/preferences/mios-portal.js"
+literals = "js"
+
 [dotfiles.registry.portal-autoconfig-installed]
 template = "usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl"
 target   = "usr/lib/mios/portal/mios-autoconfig.cfg"
@@ -21406,21 +21416,24 @@ disable_pocket            = true
 disable_feedback          = true
 disable_default_check     = true        # DontCheckDefaultBrowser
 disable_firefox_accounts  = true        # no Mozilla account / sync cloud
-genai_enabled             = true        # GenerativeAI.Enabled: the local chat sidebar stays available
-genai_chatbot             = true        # GenerativeAI.Chatbot: the sidebar chat, pointed at chat_url
-genai_link_previews       = false       # GenerativeAI.LinkPreviews: Mozilla-model link previews off
-genai_tab_groups          = false       # GenerativeAI.TabGroups: smart tab groups (model download) off
-genai_locked              = true
 
-# Mozilla AI and cloud features that would leave the host (MP-7 / Law 5). false = off.
+# The browser's AI features. MiOS AI ([ai].endpoint) does all of them and nothing is downloaded or asked outside (Law 5).
+# true = on until the person turns it off in the browser's settings.
 [desktop.portal.gecko.ai]
-ml_engine          = false              # browser.ml.enable: local inference engine (downloads Mozilla models)
-smart_window       = false              # browser.smartwindow.enabled: the cloud "AI Window"
-page_assist        = false              # browser.ml.pageAssist.enabled
-link_preview       = false              # browser.ml.linkPreview.enabled
-smart_tab_groups   = false              # browser.tabs.groups.smart.enabled
-chat_enabled       = true               # browser.ml.chat.enabled: sidebar chat with chat_url as the provider
-chat_shortcuts     = true               # browser.ml.chat.shortcuts: selection prompts go to chat_url
+smart_window       = true               # browser.smartwindow.enabled: the chat panel is built on it
+page_tools         = false              # true: the chat itself may read open pages and tabs. That makes a question so long that a processor needs many minutes
+memories           = false              # browser.smartwindow.memories.*: learns from chats and visited pages, which keeps MiOS AI busy
+chat_enabled       = true               # browser.ml.chat.enabled
+search_suggestions = false              # browser.search.suggest.enabled: true sends what is typed into the chat to the search engine, letter by letter
+chat_shortcuts     = true               # browser.ml.chat.shortcuts: questions about a selection or a page
+page_chars         = 8000               # "Summarize page": so much text of the page goes with the question
+page_assist        = false              # browser.ml.pageAssist.enabled: an unfinished panel of the browser's that answers with a placeholder
+link_preview       = true               # browser.ml.linkPreview.*: key points in link previews
+smart_tab_groups   = true               # browser.tabs.groups.smart.*: names and tabs for tab groups
+alt_text           = true               # pdfjs.enableAltText: descriptions of images in PDFs
+translations       = true               # browser.translations.enable
+translate_chars    = 2000               # so much text of a page is translated with one question
+speech_pause_ms    = 1200               # dictation in web pages: a pause this long ends what is written down at once
 
 [desktop.launchers.mios-svc-ceph]
 port_key = "ceph_dashboard"

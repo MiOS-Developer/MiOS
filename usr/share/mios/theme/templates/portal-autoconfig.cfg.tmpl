@@ -1,7 +1,7 @@
 // AI-hint: MiOS-Portal autoconfig: points new-tab to Portal, wires the left rail MiOS apps footer and right-edge local AI chat panel, and enforces complete network isolation / prefs lockdown via lockPref.
 // AI-related: usr/share/mios/mios.toml, src/mios-portal/install/browser/defaults/preferences/mios-portal.js
-// A startup file has only the language itself; the rest of it needs these two.
-Cu.importGlobalProperties(["fetch", "URL"]);
+// A startup file has only the language itself; the rest of it needs these.
+Cu.importGlobalProperties(["fetch", "URL", "Blob", "FormData"]);
 
 try {
   const { AboutNewTab } = ChromeUtils.importESModule("resource:///modules/AboutNewTab.sys.mjs");
@@ -64,6 +64,13 @@ const prefsToLock = [
   ["browser.newtabpage.activity-stream.showSponsoredTopSites", false],
   ["browser.newtabpage.activity-stream.default.sites", ""],
 
+  // The list of installed add-ons
+  ["extensions.getAddons.cache.enabled", false],
+
+  // The AI features: no lookup of where the person is, no copy of the whole history for a search by meaning
+  ["browser.smartwindow.location.enabled", false],
+  ["places.semanticHistory.smartwindow.featureGate", false],
+
   // Region URL
   ["browser.region.network.url", ""],
   ["browser.region.update.enabled", false],
@@ -90,6 +97,10 @@ const miosConfigUrl = miosHomeUrl.replace(/\/?$/, "@MIOS:desktop.launchers.mios-
 const miosChatUrl = "@MIOS:desktop.portal.gecko.chat_url@";
 const miosInferenceEndpoint = "@MIOS:ai.endpoint@";
 const miosChatName = "@MIOS:ai.agent_model@";
+const miosEmbeddingModel = "@MIOS:ai.embed_model@";
+const miosPageTools = @MIOS:desktop.portal.gecko.ai.page_tools@;
+const miosPageChars = @MIOS:desktop.portal.gecko.ai.page_chars@;
+const miosTranslateChars = @MIOS:desktop.portal.gecko.ai.translate_chars@;
 const miosBakeModels = "@MIOS:ai.bake_models@".split(",").map(s => s.trim()).filter(Boolean);
 const miosFastModel = miosBakeModels.find(m => m.startsWith("lfm")) || "@MIOS:ai.model@";
 const miosModels = {
@@ -178,7 +189,7 @@ function miosPanelState(options, timers, draw) {
   };
   const set = value => {
     cancel();
-    if (panel.shown === value) return;
+    if (panel.shown === value || (value && panel.off())) return;
     panel.shown = value;
     draw(panel);
   };
@@ -195,6 +206,8 @@ function miosPanelState(options, timers, draw) {
   const panel = {
     shown: false,
     pinned: false,
+    // Turned off in the settings.
+    off: () => false,
     // "edge": near the window's edge, "panel": on the panel, "away": anywhere else.
     pointer(where) {
       near = where;
@@ -465,13 +478,9 @@ function ensureMiOSSmartWindowPrefs() {
   try {
     const P = Services.prefs;
     const setPref = (fn, k, v) => {
-      try { P.unlockPref(k); } catch (e) {}
       try { fn.call(P, k, v); } catch (e) {}
     };
     setPref(P.setBoolPref, "layout.css.backdrop-filter.enabled", true);
-    setPref(P.setBoolPref, "browser.smartwindow.enabled", true);
-    setPref(P.setStringPref, "browser.smartwindow.endpoint", miosInferenceEndpoint);
-    setPref(P.setStringPref, "browser.smartwindow.customEndpoint", miosInferenceEndpoint);
     setPref(P.setStringPref, "browser.smartwindow.model", miosModels["1"].model);
     setPref(P.setStringPref, "browser.smartwindow.firstrun.modelChoice", "1");
     setPref(P.setBoolPref, "browser.smartwindow.firstrun.hasCompleted", true);
@@ -484,6 +493,421 @@ function ensureMiOSSmartWindowPrefs() {
   }
 }
 
+// Whatever server or model the browser names, the request stays with MiOS AI.
+async function miosAsk(path, body) {
+  const res = await fetch(miosInferenceEndpoint.replace(/\/?$/, "/" + path), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+  if (res.status >= 400) throw Object.assign(new Error("MiOS AI: " + res.status + " status code"), { status: res.status });
+  return res.json();
+}
+
+async function miosAnswer(body) {
+  const data = await miosAsk("chat/completions", { model: miosChatName, ...body, stream: false });
+  const message = data && data.choices && data.choices[0] && data.choices[0].message;
+  return { text: (message && message.content) || "", toolCalls: (message && message.tool_calls) || [] };
+}
+
+// A single job that needs no tools. With a shape, the answer is JSON of that shape.
+async function miosJob(job, input, shape) {
+  const { text } = await miosAnswer({
+    tool_choice: "none",
+    messages: [{ role: "system", content: job }, { role: "user", content: input }],
+    ...(shape && { response_format: { type: "json_schema", json_schema: { name: "answer", schema: {
+      type: "object", properties: shape, required: Object.keys(shape), additionalProperties: false } } } })
+  });
+  return shape ? JSON.parse(text) : text.trim();
+}
+
+async function miosImageAddress({ data, width, height, channels }) {
+  const { ImageData, OffscreenCanvas } = Services.wm.getMostRecentWindow("navigator:browser");
+  const pixels = new Uint8ClampedArray(width * height * 4).fill(255);
+  for (let i = 0; i < width * height; i++) {
+    for (let c = 0; c < 4; c++) {
+      if (c < channels) pixels[4 * i + c] = data[channels * i + c];
+      else if (c < 3) pixels[4 * i + c] = data[channels * i];
+    }
+  }
+  const canvas = new OffscreenCanvas(width, height);
+  canvas.getContext("2d").putImageData(new ImageData(pixels, width, height), 0, 0);
+  const bytes = new Uint8Array(await (await canvas.convertToBlob({ type: "image/png" })).arrayBuffer());
+  return "data:image/png;base64," + bytes.toBase64();
+}
+
+// The text of an open page that a question names by its address, as "Summarize page" does. MiOS AI could not open a page
+// that the person has signed in to.
+async function miosNamedPage(question) {
+  const words = question.split(/\s+/);
+  for (const win of Services.wm.getEnumerator("navigator:browser")) {
+    for (const { linkedBrowser } of win.gBrowser.tabs) {
+      const sourceUrl = linkedBrowser.currentURI.spec;
+      if (!/^https?:/.test(sourceUrl) || !words.includes(sourceUrl)) continue;
+      const reader = linkedBrowser.browsingContext.currentWindowGlobal.getActor("PageExtractor");
+      const page = await reader.getText(
+        { sufficientLength: miosPageChars, cleanWhitespace: true, removeBoilerplate: true, sourceUrl });
+      return page && page.text.slice(0, miosPageChars);
+    }
+  }
+  return null;
+}
+
+// What the browser's AI features ask their engine for. They would load a model file from outside for each of these.
+const miosTasks = {
+  // The chat of Smart Window, and its small jobs like the name of a chat, which come without tools.
+  async "text-generation"(request, cfg) {
+    const choice = Services.prefs.getStringPref("browser.smartwindow.firstrun.modelChoice", "1");
+    const own = Object.values(miosModels).find(entry => entry.model === cfg.modelId);
+    const { tool_choice, response_format } = request.inferenceParams || {};
+    // MiOS AI searches the web itself instead of opening an outside company's page for it.
+    const tools = (request.tools || []).filter(
+      tool => !["run_search", "search_the_web"].includes(tool.function && tool.function.name));
+    let messages = Array.isArray(request) ? request : request.args || request.messages || [];
+    if (!miosPageTools && tools.length) {
+      // A long text about the browser's tools comes first. Without them it only costs time; the open page is what counts.
+      const { selectedBrowser } = Services.wm.getMostRecentWindow("navigator:browser").gBrowser;
+      const open = "The person has this page open: " + selectedBrowser.contentTitle + " " + selectedBrowser.currentURI.spec;
+      messages = [{ role: "system", content: open }, ...messages.filter((message, i) => i || message.role !== "system")];
+    }
+    const question = messages.length && messages[messages.length - 1].content;
+    const page = !miosPageTools && tools.length && typeof question === "string" && await miosNamedPage(question);
+    if (page) return { text: await miosJob("Answer from the text of this page.\n\n" + page, question), toolCalls: [] };
+    return miosAnswer({
+      model: (own || miosModels[choice] || miosModels["1"]).model,
+      messages,
+      response_format,
+      ...(!tools.length ? { tool_choice: "none" } : miosPageTools ? { tools, tool_choice } : {})
+    });
+  },
+  // Key points in link previews.
+  async "llama-text-generation"(request) {
+    return miosAnswer({ messages: request.prompt, tool_choice: "none" });
+  },
+  // The name of a tab group.
+  async "text2text-generation"(request) {
+    const text = await miosJob("Name this group of browser tabs in one to three words. Answer with the name only.", request.args[0]);
+    return [{ generated_text: text.replace(/^["'\s]+|["'.\s]+$/g, "") }];
+  },
+  // Image alt text.
+  async "moz-image-to-text"(request) {
+    const { text } = await miosAnswer({ messages: [{ role: "user", content: [
+      { type: "text", text: "Describe this image in one short sentence for a person who cannot see it." },
+      { type: "image_url", image_url: { url: await miosImageAddress(request) } }
+    ] }] });
+    return { output: text.trim() };
+  },
+  // Which tabs, settings pages and memories are about the same thing.
+  async "feature-extraction"(request) {
+    const { data } = await miosAsk("embeddings", { model: miosEmbeddingModel, input: request.args.flat() });
+    const vectors = data.map(entry => entry.embedding);
+    return Array.isArray(request.args[0]) ? [vectors] : vectors;
+  }
+};
+
+function miosEngine(cfg, notify) {
+  const task = miosTasks[cfg.taskName || "text-generation"];
+  if (!task) throw new Error("MiOS AI does not do " + cfg.taskName);
+  // There is nothing to download.
+  if (notify) notify({ type: "load_from_cache", statusText: "initiate", id: "mios", ok: true });
+  if (notify) notify({ type: "load_from_cache", statusText: "done", id: "mios", ok: true });
+  const run = async request => {
+    const out = await task(request, cfg);
+    return typeof out.text === "string" ? { ...out, done: true, finalOutput: out.text, ok: true } : out;
+  };
+  return {
+    engineStatus: "ready",
+    pipelineOptions: { ...cfg, backend: "openai" },
+    run,
+    async *runWithGenerator(request) {
+      const out = await run(request);
+      // A reader takes an answer piece by piece, and an empty piece is its end.
+      for (const text of out.text.split(/(?<=\s)/)) yield { text };
+      yield { ...out, text: "" };
+      return out;
+    },
+    async terminate() {}
+  };
+}
+
+// Translates the texts of a page, as many at a time as fit in one question.
+const miosTranslator = {
+  pages: new Map(),
+  startTranslation({ sourceLanguage, targetLanguage }, port, page) {
+    const names = new Intl.DisplayNames(["en"], { type: "language" });
+    const job = "Translate each text from " + names.of(sourceLanguage) + " to " + names.of(targetLanguage) +
+      ". Keep every HTML tag and its attributes as they are. Answer with the translations in the same order.";
+    const waiting = new Map();
+    if (page) this.pages.set(page.innerWindowId, waiting);
+    const answer = (translationId, targetText) =>
+      port.postMessage({ type: "TranslationsPort:TranslationResponse", translationId, targetText });
+    let busy = false;
+    const work = async () => {
+      if (busy) return;
+      busy = true;
+      while (waiting.size) {
+        const batch = [];
+        let size = 0;
+        for (const [id, text] of waiting) {
+          if (batch.length && size + text.length > miosTranslateChars) break;
+          size += text.length;
+          batch.push([id, text]);
+          waiting.delete(id);
+        }
+        // A text without a translation stays as it is.
+        let texts = batch.map(() => null);
+        try {
+          const { texts: translated } = await miosJob(job, JSON.stringify(batch.map(([, text]) => text)), { texts: {
+            type: "array", items: { type: "string" }, minItems: batch.length, maxItems: batch.length } });
+          if (translated.length !== batch.length) throw new Error("not every text was translated");
+          texts = translated;
+        } catch (e) {
+          Cu.reportError("mios-autoconfig: translation: " + e);
+        }
+        batch.forEach(([id], i) => answer(id, texts[i]));
+      }
+      busy = false;
+    };
+    port.onmessage = ({ data }) => {
+      switch (data.type) {
+        case "TranslationsPort:GetEngineStatusRequest":
+          if (page && page.languageState) page.languageState.isEngineReady = true;
+          port.postMessage({ type: "TranslationsPort:GetEngineStatusResponse", status: "ready" });
+          break;
+        case "TranslationsPort:TranslationRequest":
+          waiting.set(data.translationId, data.sourceText);
+          work();
+          break;
+        case "TranslationsPort:Passthrough":
+        case "TranslationsPort:CachedTranslation":
+          answer(data.translationId, data.cachedTranslation || null);
+          break;
+        case "TranslationsPort:CancelSingleTranslation":
+          waiting.delete(data.translationId);
+          break;
+        case "TranslationsPort:DiscardTranslations":
+          waiting.clear();
+          break;
+        case "TranslationsPort:Close":
+          waiting.clear();
+          port.close();
+      }
+    };
+  },
+  // The person has left the page.
+  discardTranslations(id) {
+    const waiting = this.pages.get(id);
+    if (waiting) waiting.clear();
+    this.pages.delete(id);
+  }
+};
+
+// A web page that takes dictation asks for SpeechRecognition. The browser's own one loads a model from outside, so a page
+// gets this one: it listens until the person pauses and MiOS AI writes down what was said.
+function miosSpeechRecognition(pause) {
+  const events = ["start", "audiostart", "speechstart", "speechend", "audioend", "result", "nomatch", "error", "end"];
+  class SpeechRecognition extends EventTarget {
+    static available = async () => "available";
+    static install = async () => true;
+    lang = "";
+    continuous = false;
+    interimResults = false;
+    maxAlternatives = 1;
+    #running = null;
+    #tell(type, more) {
+      const event = Object.assign(new Event(type), more);
+      const handler = this["on" + type];
+      this.dispatchEvent(event);
+      if (typeof handler === "function") handler.call(this, event);
+    }
+    start() {
+      if (this.#running) throw new DOMException("recognition has already started", "InvalidStateError");
+      this.#running = { stopped: false, aborted: false };
+      this.#listen(this.#running);
+    }
+    stop() {
+      if (this.#running) this.#running.stopped = true;
+    }
+    abort() {
+      if (this.#running) this.#running.stopped = this.#running.aborted = true;
+    }
+    async #listen(run) {
+      let stream = null;
+      let context = null;
+      const results = [];
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        context = new AudioContext();
+        const meter = context.createAnalyser();
+        context.createMediaStreamSource(stream).connect(meter);
+        const wave = new Float32Array(meter.fftSize);
+        this.#tell("start");
+        this.#tell("audiostart");
+        do {
+          const audio = await this.#record(run, stream, meter, wave);
+          if (run.aborted) throw { name: "aborted" };
+          const transcript = audio && (await miosTranscribe(await audio.arrayBuffer(), audio.type, this.lang)).trim();
+          if (run.aborted) throw { name: "aborted" };
+          if (transcript) {
+            results.push(Object.assign([{ transcript, confidence: 1 }], { isFinal: true }));
+            this.#tell("result", { results, resultIndex: results.length - 1 });
+          }
+        } while (this.continuous && !run.stopped);
+        if (!results.length) this.#tell("nomatch", { results, resultIndex: 0 });
+      } catch (e) {
+        this.#tell("error", { message: String(e), error: e.name === "aborted" ? "aborted" :
+          e.name === "NotAllowedError" ? "not-allowed" : stream ? "network" : "audio-capture" });
+      }
+      if (stream) stream.getTracks().forEach(track => track.stop());
+      if (context) context.close();
+      this.#running = null;
+      this.#tell("audioend");
+      this.#tell("end");
+    }
+    // What was said until the pause after it, or null when nobody spoke. Without a sound device the browser cannot tell
+    // a pause, so the recording has a fixed length.
+    async #record(run, stream, meter, wave) {
+      const deaf = meter.context.state !== "running";
+      const recorder = new MediaRecorder(stream);
+      const parts = [];
+      recorder.ondataavailable = event => parts.push(event.data);
+      recorder.start();
+      let spoke = false;
+      let heard = Date.now();
+      while (!run.stopped && Date.now() - heard < (spoke ? pause : 8 * pause)) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+        meter.getFloatTimeDomainData(wave);
+        if (Math.hypot(...wave) / Math.sqrt(wave.length) < 0.01) continue;
+        heard = Date.now();
+        if (!spoke) this.#tell("speechstart");
+        spoke = true;
+      }
+      if (spoke) this.#tell("speechend");
+      await new Promise(resolve => { recorder.onstop = resolve; recorder.stop(); });
+      return spoke || deaf ? new Blob(parts, { type: parts[0].type }) : null;
+    }
+  }
+  for (const type of events) SpeechRecognition.prototype["on" + type] = null;
+  return SpeechRecognition;
+}
+
+// Runs in every process that shows web pages.
+function miosSpeechInPages(recognition) {
+  let last = 0;
+  const waiting = new Map();
+  Services.cpmm.addMessageListener("mios:speech", ({ data }) => {
+    const answer = waiting.get(data.id);
+    waiting.delete(data.id);
+    if (answer) answer(data.text);
+  });
+  Services.obs.addObserver(page => {
+    if (!/^https?:$/.test(page.location.protocol) || !page.isSecureContext || !("SpeechRecognition" in page)) return;
+    let made = null;
+    const make = () => {
+      const box = Cu.Sandbox(page, { sandboxPrototype: page, sameZoneAs: page, wantXrays: false });
+      Cu.exportFunction((audio, type, language) => new page.Promise((resolve, reject) => {
+        // Only a page that the person uses may ask.
+        if (!page.document.hasBeenUserGestureActivated) return reject(new page.Error("no click"));
+        waiting.set(++last, text => typeof text === "string" ? resolve(text) : reject(new page.Error("no answer")));
+        Services.cpmm.sendAsyncMessage("mios:speech", { id: last, audio, type, language });
+      }), box, { defineAs: "miosTranscribe" });
+      return Cu.evalInSandbox(recognition, box);
+    };
+    for (const name of ["SpeechRecognition", "webkitSpeechRecognition"]) {
+      if (!(name in page)) continue;
+      Object.defineProperty(page.wrappedJSObject, name, {
+        get: Cu.exportFunction(() => made = made || make(), page),
+        set: Cu.exportFunction(value => { made = value; }, page),
+        configurable: true
+      });
+    }
+  }, "content-document-global-created");
+}
+
+function ensureMiOSSpeech() {
+  const { SpeechRecognitionFeature } = ChromeUtils.importESModule(
+    "moz-src:///dom/media/webspeech/recognition/SpeechRecognitionFeature.sys.mjs"
+  );
+  Services.ppmm.addMessageListener("mios:speech", async ({ target, data }) => {
+    let text = null;
+    try {
+      if (SpeechRecognitionFeature.isBlocked) throw new Error("turned off in the settings");
+      const form = new FormData();
+      form.append("file", new Blob([data.audio], { type: data.type }), "speech");
+      form.append("language", String(data.language || "").split("-")[0]);
+      const res = await fetch(miosInferenceEndpoint.replace(/\/?$/, "/audio/transcriptions"), { method: "POST", body: form });
+      text = (await res.json()).text;
+    } catch (e) {
+      Cu.reportError("mios-autoconfig: speech: " + e);
+    }
+    target.sendAsyncMessage("mios:speech", { id: data.id, text });
+  });
+  const recognition = "(" + miosSpeechRecognition + ")(@MIOS:desktop.portal.gecko.ai.speech_pause_ms@)";
+  Services.ppmm.loadProcessScript("data:application/javascript;charset=utf-8," + encodeURIComponent(
+    "(" + miosSpeechInPages + ")(" + JSON.stringify(recognition) + ");"), true);
+}
+
+// What the settings say about who looks after this browser and who answers.
+function nameMiOSInSettings() {
+  const texts = {
+    "managed-notice-nav": { label: "@MIOS:desktop.portal.gecko.vendor@ looks after this browser's settings." },
+    "preferences-ai-controls-on-device-group": { label: miosChatName, description: miosChatName + " does these. Nothing is downloaded for them." },
+    "preferences-ai-controls-speech-recognition-control": { label: "Speech recognition", description: miosChatName + " writes down what you say." },
+    "preferences-ai-controls-sidebar-chatbot-group-3": { label: "Chat in the side panel", description: "Keep " + miosChatName + " in view as you browse." },
+    "preferences-ai-controls-sidebar-chatbot-control": { label: "Chat" }
+  };
+  const source = Object.entries(texts).map(([id, parts]) =>
+    id + " =" + Object.entries(parts).map(([name, text]) => "\n    ." + name + " = " + text).join("") + "\n").join("");
+  const path = "browser/preferences/preferences.ftl";
+  const { AppConstants } = ChromeUtils.importESModule("resource://gre/modules/AppConstants.sys.mjs");
+  const { L10nFileSource, L10nRegistry } = Cu.getGlobalForObject(AppConstants);
+  L10nRegistry.getInstance().registerSources([
+    L10nFileSource.createMock("mios", "app", ["en-US"], "mios/", [{ path: "mios/" + path, source }])
+  ]);
+  // Two settings have nothing to set: no language is downloaded, and the chat opens when the pointer comes near it.
+  const sheets = Cc["@mozilla.org/content/style-sheet-service;1"].getService(Ci.nsIStyleSheetService);
+  sheets.loadAndRegisterSheet(Services.io.newURI("data:text/css," + encodeURIComponent(
+    '@-moz-document url-prefix("about:preferences") { #setting-control-openSidebarByDefault, ' +
+    'setting-group[groupid="translationsDownloadLanguages"] { display: none !important; } }')), sheets.USER_SHEET);
+}
+
+// The other AI features of the browser.
+function ensureMiOSFeatures() {
+  const { EngineProcess } = ChromeUtils.importESModule("chrome://global/content/ml/EngineProcess.sys.mjs");
+  EngineProcess.getMLEngineParent = async () => ({
+    getEngine: async ({ pipelineOptions, notificationsCallback }) => miosEngine(pipelineOptions, notificationsCallback)
+  });
+  EngineProcess.getTranslationsEngineParent = async () => miosTranslator;
+  // The languages the browser knows, from its own list of the model files that it would load from outside.
+  const { TranslationsParent } = ChromeUtils.importESModule("resource://gre/actors/TranslationsParent.sys.mjs");
+  let languages = null;
+  TranslationsParent.getNonPivotLanguagePairs = () => languages = languages || (async () => {
+    const files = await fetch("resource://app/defaults/settings/main/translations-models.json");
+    const pairs = (await files.json()).data.map(file => file.fromLang + " " + file.toLang);
+    return [...new Set(pairs)].map(pair => ({ sourceLanguage: pair.split(" ")[0], targetLanguage: pair.split(" ")[1] }));
+  })();
+  const { TextGenerationEngine } = ChromeUtils.importESModule(
+    "moz-src:///toolkit/components/ml/textgeneration/TextGenerationEngine.sys.mjs"
+  );
+  TextGenerationEngine.shouldRoute = () => false;
+  const { LinkPreview } = ChromeUtils.importESModule("moz-src:///browser/components/genai/LinkPreview.sys.mjs");
+  Object.defineProperty(LinkPreview, "canRunOnDevice", { get: () => true, configurable: true });
+  const { SmartTabGroupingManager } = ChromeUtils.importESModule(
+    "moz-src:///browser/components/tabbrowser/SmartTabGrouping.sys.mjs"
+  );
+  // The browser compares numbers of one certain model here.
+  SmartTabGroupingManager.prototype.findSimilarTabsLogisticRegression = async function(
+    { allTabs, groupedIndices, alreadyGroupedIndices, groupLabel }) {
+    const others = this.getTabsToSuggest(allTabs, groupedIndices, alreadyGroupedIndices).map(i => allTabs[i]);
+    if (!others.length) return [];
+    const { tabs } = await miosJob("Which of the other browser tabs belong to this group? Answer with their numbers.",
+      "Group: " + (groupLabel || "") + "\n" + groupedIndices.map(i => "- " + allTabs[i].label).join("\n") +
+      "\n\nOther tabs:\n" + others.map((tab, i) => i + ". " + tab.label).join("\n"),
+      { tabs: { type: "array", items: { type: "integer" } } });
+    return others.filter((tab, i) => tabs.includes(i));
+  };
+}
+
 let _miosSmartWindowReady = false;
 function ensureMiOSSmartWindowSubsystem() {
   ensureMiOSChatProvider();
@@ -492,13 +916,37 @@ function ensureMiOSSmartWindowSubsystem() {
   _miosSmartWindowReady = true;
 
   try {
+    nameMiOSInSettings();
+  } catch (e) {
+    Cu.reportError("mios-autoconfig: settings texts: " + e);
+  }
+
+  try {
+    ensureMiOSFeatures();
+  } catch (e) {
+    Cu.reportError("mios-autoconfig: AI features: " + e);
+  }
+
+  try {
+    ensureMiOSSpeech();
+  } catch (e) {
+    Cu.reportError("mios-autoconfig: speech: " + e);
+  }
+
+  try {
     const { AIWindow } = ChromeUtils.importESModule(
       "moz-src:///browser/components/aiwindow/ui/modules/AIWindow.sys.mjs"
     );
-    AIWindow.isAIWindowEnabled = () => true;
-    AIWindow.isAIWindowActive = () => true;
+    AIWindow.isAIWindowActive = () => AIWindow.isAvailable;
     AIWindow.isAIWindowContentActive = () => true;
     AIWindow.isSmartWindowFirstRun = () => false;
+    // The browser moves its own chat sidebar from tab to tab. The panel belongs to the window and has one chat.
+    AIWindow._aiWindowTabStateManagers = { has: () => true, get() {}, set() {}, delete() {} };
+    // Its background jobs also look up where the person is and have a model grade the chats.
+    const { MemoriesSchedulers } = ChromeUtils.importESModule(
+      "moz-src:///browser/components/aiwindow/models/memories/MemoriesSchedulers.sys.mjs"
+    );
+    AIWindow._startSchedulers = () => MemoriesSchedulers.maybeRunAndSchedule();
   } catch (e) {
     Cu.reportError("mios-autoconfig: AIWindow hook: " + e);
   }
@@ -567,9 +1015,7 @@ function ensureMiOSSmartWindowSubsystem() {
               kind: "params",
               model_choice_id: choiceId,
               model: m.model,
-              owner_name: m.ownerName,
-              short_name: m.shortName,
-              generic_label_id: m.labelId,
+              model_details: m,
               is_default: choiceId === "1",
               temperature: 0.3
             });
@@ -590,38 +1036,22 @@ function ensureMiOSSmartWindowSubsystem() {
       "moz-src:///browser/components/aiwindow/models/openAIEngine.sys.mjs"
     );
     openAIEngine.getFxAccountToken = async () => "mios-local";
-    openAIEngine._createEngine = async function(cfg) {
-      // Whatever server or model the browser names, the request stays with MiOS AI.
-      const resolveModel = () => {
-        const choice = Services.prefs.getStringPref("browser.smartwindow.firstrun.modelChoice", "1");
-        const own = Object.values(miosModels).find(entry => cfg && entry.model === cfg.modelId);
-        return (own || miosModels[choice] || miosModels["1"]).model;
-      };
-      const callLocalOpenAI = async (opts) => {
-        const msgs = Array.isArray(opts) ? opts : ((opts && (opts.args || opts.messages)) || []);
-        const res = await fetch(miosInferenceEndpoint.replace(/\/?$/, "/chat/completions"), {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            model: resolveModel(),
-            messages: msgs,
-            stream: false
-          })
-        });
-        const data = await res.json();
-        const choice = data && data.choices && data.choices[0] && data.choices[0].message;
-        const text = (choice && choice.content) || "";
-        const toolCalls = (choice && choice.tool_calls) || [];
-        return { text, toolCalls, done: true, finalOutput: text, ok: true };
-      };
-      return {
-        run: callLocalOpenAI,
-        runWithGenerator: async function*(opts) {
-          const out = await callLocalOpenAI(opts);
-          yield out;
-          return out;
-        }
-      };
+    openAIEngine._createEngine = async cfg => miosEngine(cfg);
+    // Answers of the maker's own models are graded by asking a model once more. These are not.
+    Object.defineProperty(openAIEngine.prototype, "isCustomEndpoint", { get: () => true, configurable: true });
+
+    // The browser puts a short name in place of every web address, which only its own tools can look up.
+    const { ChatConversation } = ChromeUtils.importESModule(
+      "moz-src:///browser/components/aiwindow/ui/modules/ChatConversation.sys.mjs"
+    );
+    const { expandUrlTokens } = ChromeUtils.importESModule(
+      "moz-src:///browser/components/aiwindow/ui/modules/UrlTokenizer.sys.mjs"
+    );
+    const send = ChatConversation.prototype.runWithGenerator;
+    ChatConversation.prototype.runWithGenerator = function(request) {
+      if (miosPageTools || !request.args) return send.call(this, request);
+      return send.call(this, { ...request, args: request.args.map(message => typeof message.content !== "string" ? message :
+        { ...message, content: expandUrlTokens(message.content, this.tokenToUrl) }) });
     };
   } catch (e) {
     Cu.reportError("mios-autoconfig: openAIEngine hook: " + e);
@@ -648,13 +1078,19 @@ function ensureMiOSSmartWindowSubsystem() {
   } catch (e) {}
 }
 
+// Smart Window, which the chat panel is made of, is turned off in the settings.
+function miosChatOff() {
+  const { AIWindow } = ChromeUtils.importESModule("moz-src:///browser/components/aiwindow/ui/modules/AIWindow.sys.mjs");
+  return !AIWindow.isAvailable;
+}
+
 function hydrateSidebarFooter(win) {
   try {
     const sm = win.document.querySelector("sidebar-main");
     if (!sm) return;
     if (!sm._miosFooterWired) {
       sm._miosFooterWired = true;
-      sm.getLauncherActions = () => miosApps.map(a => Object.assign({}, a));
+      sm.getLauncherActions = () => miosApps.filter(a => !a.miosSidebar || !miosChatOff()).map(a => Object.assign({}, a));
       sm.bottomActions = [];
       sm.isToolsOverflowing = () => false;
       Object.defineProperty(sm, "shouldShowOverflowButton", {
@@ -1158,6 +1594,7 @@ function routeSidebarToPanels(win) {
   if (!win._miosPanels || sc._miosRouted) return;
   sc._miosRouted = true;
   const { tabs, chat } = win._miosPanels;
+  chat.off = miosChatOff;
   const { show, hide } = sc;
   const chatView = "viewGenaiChatSidebar";
   const current = () => sc.isOpen ? sc.currentID : chatView;
@@ -1193,6 +1630,15 @@ function routeSidebarToPanels(win) {
     "moz-src:///browser/components/aiwindow/ui/modules/AIWindowUI.sys.mjs"
   );
   AIWindowUI.toggleSidebar = other => other.SidebarController.toggle(chatView);
+  // A question that comes from the page (a selection, "Summarize page") shows the panel too.
+  AIWindowUI.isSidebarOpen = other => Boolean(other && other._miosPanels && other._miosPanels.chat.shown);
+  AIWindowUI.openSidebar = async (other, conversation) => {
+    if (!other._miosPanels) return;
+    if (!AIWindowUI.isSidebarOpen(other)) await other.SidebarController.toggle(chatView);
+    const element = await AIWindowUI.getAiWindowElement(other, other.document.getElementById(AIWindowUI.BROWSER_ID));
+    if (element && conversation) element.openConversation(conversation);
+  };
+  AIWindowUI.closeSidebar = () => {};
 }
 
 try {
@@ -1212,6 +1658,7 @@ try {
       win.document.documentElement.setAttribute("ai-window", "true");
       routeSidebarToPanels(win);
       hydrateSidebarFooter(win);
+      ChromeUtils.importESModule("moz-src:///browser/components/aiwindow/ui/modules/AIWindow.sys.mjs").AIWindow._startSchedulers();
     } catch (e) {
       Cu.reportError("mios-autoconfig: window startup hook: " + e);
     }

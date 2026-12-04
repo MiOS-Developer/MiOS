@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Hermetic positive and negative controls for the MiOS-Portal SSOT spec (mp-01..03): the [desktop.portal.gecko] table renders every src/mios-portal product file through [dotfiles.registry.portal-*]; the portal-product gate rejects a pinned version, a literal colour or port, an unregistered file, a missing Gecko linkage exception and a phase header that disagrees with [build.phases]; the stager fills @BUILD sentinels only in the build copy.
 # AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-dotfiles-render, usr/libexec/mios/mios-portal-tree, tools/drift-checks.py, automation/67-bake-portal.sh
-# AI-functions: Root, TestRender, TestSidePanels, TestChatAnswers, TestGate, TestStage
+# AI-functions: Root, TestRender, TestSidePanels, TestChatAnswers, TestBrowserFeatures, TestGate, TestStage
 """Every case runs in a throwaway copy of the files it needs; the repository is only read."""
 
 import json
@@ -24,13 +24,15 @@ NEEDED = [
     "usr/libexec/mios/mios-portal-tree",
     "usr/share/mios/portal/icon-512.png",
     "usr/lib/mios/portal/mios-autoconfig.cfg",
+    "usr/lib/mios/portal/distribution/policies.json",
+    "usr/lib/mios/portal/browser/defaults/preferences/mios-portal.js",
     "tools/drift-checks.py",
     "automation/67-bake-portal.sh",
     "usr/bin/mios-portal",
 ]
 SURFACES = ["portal-surfer", "portal-mozconfig-common", "portal-mozconfig-linux", "portal-lane-artifact",
             "portal-lane-full", "portal-branding-prefs", "portal-chrome", "portal-policies", "portal-prefs",
-            "portal-autoconfig", "portal-autoconfig-installed"]
+            "portal-autoconfig", "portal-policies-installed", "portal-prefs-installed", "portal-autoconfig-installed"]
 
 
 CHAT_PROVIDER_NODE = r'''
@@ -194,8 +196,6 @@ class TestRender(Case):
         auto = self.root.read(f"{TREE}/install/mios-autoconfig.cfg")
         self.assertIn(f'const miosInferenceEndpoint = "http://localhost:{port}/v1";', auto)
         self.assertIn(f'const miosChatUrl = "http://localhost:{d["ports"]["open_webui"]}";', auto)
-        for off in ("browser.smartwindow.enabled", "browser.ml.enable", "browser.ml.linkPreview.enabled"):
-            self.assertIs(pol["Preferences"][off]["Value"], False, off)
         self.assertNotRegex(json.dumps(pol), r"mozilla\.(org|com|net)|firefox\.com")
         # App-level defaults (read after omni.ja's firefox.js), never the GRE defaults/pref/ where
         # firefox.js overrides every sidebar.* / uidensity key (the horizontal-tabs regression).
@@ -210,6 +210,30 @@ class TestRender(Case):
         self.assertIn("--profile", self.root.read("usr/bin/mios-portal"))
         self.assertNotIn("--enable-lto", self.root.read(f"{TREE}/configs/lanes/full.mozconfig"))
         self.assertIn("--enable-artifact-builds", self.root.read(f"{TREE}/configs/lanes/artifact.mozconfig"))
+
+    def test_every_ai_feature_is_on_and_the_person_may_turn_it_off(self):
+        """A policy that blocks a feature or locks its switch greys it out in the settings, whatever MiOS AI could do."""
+        self.assertOk(self.root.render())
+        d = self.root.ssot()
+        policies = json.loads(self.root.read(f"{TREE}/install/distribution/policies.json"))["policies"]
+        self.assertFalse({"GenerativeAI", "AIControls"} & set(policies))
+        prefs = policies["Preferences"]
+        for pref in ("browser.smartwindow.enabled", "browser.ml.chat.enabled", "browser.ml.linkPreview.enabled",
+                     "browser.ml.linkPreview.optin", "browser.tabs.groups.smart.enabled",
+                     "browser.tabs.groups.smart.userEnabled", "browser.tabs.groups.smart.optin", "pdfjs.enableAltText",
+                     "pdfjs.enableGuessAltText", "pdfjs.enableAltTextModelDownload", "browser.translations.enable"):
+            self.assertEqual(prefs[pref], {"Value": True, "Status": "default"}, pref)
+        self.assertIs(prefs["browser.ml.enable"]["Value"], True)
+        for pref in ("browser.smartwindow.endpoint", "browser.smartwindow.customEndpoint"):
+            self.assertEqual(prefs[pref], {"Value": f"http://localhost:{d['ports']['agent_pipe']}/v1", "Status": "locked"})
+        # The chat's field asks the search engine for suggestions while the person types to MiOS AI.
+        self.assertIs(prefs["browser.search.suggest.enabled"]["Value"], False)
+        self.assertEqual(prefs["browser.ml.chat.provider"]["Status"], "default")
+        self.assertEqual(prefs["browser.ml.chat.providers"], {"Value": "mios", "Status": "locked"})
+
+    def test_a_machine_installs_what_is_rendered(self):
+        for rel in ("mios-autoconfig.cfg", "distribution/policies.json", "browser/defaults/preferences/mios-portal.js"):
+            self.assertEqual(self.root.read(f"usr/lib/mios/portal/{rel}"), self.root.read(f"{TREE}/install/{rel}"), rel)
 
     def test_negative_flipping_the_chat_side_changes_the_render_and_fails_the_drift_gate(self):
         self.root.edit("usr/share/mios/mios.toml", "chat_at_end          = true", "chat_at_end          = false")
@@ -278,6 +302,7 @@ const timers={setTimeout(fn,ms){due.set(next,[now+ms,fn]);return next++;},clearT
 const ctx={timers,options:{revealDelay:100,hideDelay:600},draw:panel=>drawn.push(panel.shown)};
 vm.createContext(ctx);vm.runInContext(match[0]+';this.panel=miosPanelState(options,timers,draw)',ctx);
 const seen=[ctx.panel.shown];
+ctx.panel.turnOff=()=>{ctx.panel.off=()=>true;};
 for(const [call,...args] of input.steps){
   if(call==='wait'){
     now+=args[0];
@@ -334,6 +359,10 @@ class TestSidePanels(unittest.TestCase):
         self.assertEqual(self.seen(["pointer", "edge"], ["leave"], ["pointer", "edge"], ["wait", 5000],
                                    ["pointer", "away"], ["pointer", "edge"], ["wait", 100]), [False, False, True])
 
+    def test_a_panel_that_is_turned_off_stays_away(self):
+        self.assertEqual(self.seen(["turnOff"], ["pointer", "edge"], ["wait", 5000], ["show"], ["wait", 0]),
+                         [False, False, False])
+
     def test_the_pin_keeps_it_open_until_it_is_released(self):
         shown = [["pointer", "edge"], ["wait", 100], ["pin", True], ["pointer", "away"], ["leave"], ["wait", 5000]]
         self.assertEqual(self.seen(*shown), [False, True, True])
@@ -351,36 +380,115 @@ const shipped=[{feature:'chat',kind:'params',model:'generic',model_choice_id:'0'
 const utils={GENERIC_MODEL_NAME:'generic',FEATURE_MAJOR_VERSIONS:{chat:12},FALLBACK_MODELS:{},
   checkMajorVersion:(version,major)=>version.split('.')[0]===String(major),
   _setRemoteClientForTesting(client){utils.client=client;},async refreshModelsDataCache(){}};
-const modules={Utils:utils,openAIEngine:{openAIEngine:{}},IntentClassifier:{IntentClassifier:{async getPromptIntent(){return 'search';}}},
-  AuthProvider:{AuthProvider:{}},AIWindow:{AIWindow:{}}};
+class Tabs {getTabsToSuggest(tabs,grouped){return tabs.map((t,i)=>i).filter(i=>!grouped.includes(i));}}
+const AIWindow={isAvailable:true},AIWindowUI={BROWSER_ID:'chat',async getAiWindowElement(win){return win.element;}};
+const modules={Utils:utils,openAIEngine:{openAIEngine:class {}},IntentClassifier:{IntentClassifier:{async getPromptIntent(){return 'search';}}},
+  AuthProvider:{AuthProvider:{}},AIWindow:{AIWindow},AIWindowUI:{AIWindowUI},MemoriesSchedulers:{MemoriesSchedulers:{}},
+  EngineProcess:{EngineProcess:{async getMLEngineParent(){throw new Error('loads a model');}}},
+  TextGenerationEngine:{TextGenerationEngine:{shouldRoute:()=>true}},LinkPreview:{LinkPreview:{canRunOnDevice:false}},
+  SmartTabGrouping:{SmartTabGroupingManager:Tabs},TranslationsParent:{TranslationsParent:{}},
+  ChatConversation:{ChatConversation:class {tokenToUrl={A_1:'https://x.example/a'};runWithGenerator(r){return r.args;}}},
+  UrlTokenizer:{expandUrlTokens:(text,urls)=>text.replace(/§(\w+)§/g,(m,name)=>urls[name])},
+  SpeechRecognitionFeature:{SpeechRecognitionFeature:{isBlocked:false}},AppConstants:{AppConstants:{}},AboutNewTab:{AboutNewTab:{}},GenAI:{GenAI:{chatProviders:new Map()}}};
+const texts=[],heard={},scripts=[];
 const answer=body=>({json:async()=>body});
-const extras={URL,fetch:async(url,options)=>{
+let say='local answer';const asked=[];
+const extras={URL,Blob,FormData,fetch:async(url,options)=>{
+  if(url.includes('translations-models'))return answer({data:[{fromLang:'de',toLang:'en'},{fromLang:'de',toLang:'en'},{fromLang:'en',toLang:'fr'}]});
   if(!options)return answer({data:shipped});
-  requests.push([url,JSON.parse(options.body).model]);
-  return answer({choices:[{message:{content:'local answer'}}]});}};
-const ctx={lockPref(){},Ci:{},Cc:new Proxy({},{get:()=>({getService:()=>({loadAndRegisterSheet(){}})})}),
-  Cu:{importGlobalProperties(names){for(const name of names)ctx[name]=extras[name];},reportError(e){errors.push(String(e));}},
+  if(url.endsWith('/audio/transcriptions'))return answer({text:'spoken '+options.body.get('language')});
+  const body=JSON.parse(options.body);asked.push({url,...body});
+  if(url.endsWith('/embeddings'))return answer({data:body.input.map(t=>({embedding:[t.length]}))});
+  requests.push([url,body.model]);
+  return answer({choices:[{message:{content:say}}]});}};
+const ctx={locked:{},lockPref(k,v){ctx.locked[k]=v;},Ci:{},Cc:new Proxy({},{get:()=>({getService:()=>({loadAndRegisterSheet(){}})})}),
+  Cu:{getGlobalForObject:()=>({L10nFileSource:{createMock:(...a)=>a[4][0].source},L10nRegistry:{getInstance:()=>({registerSources:x=>texts.push(...x)})}}),importGlobalProperties(names){for(const name of names)ctx[name]=extras[name];},reportError(e){errors.push(String(e));}},
   ChromeUtils:{importESModule(uri){
     const name=uri.split('/').pop().split('.')[0];
     if(modules[name])return modules[name];
     throw new Error('not in this browser: '+uri);}},
   Services:{prefs:{unlockPref(){},setBoolPref(){},setStringPref(){},setIntPref(){},getStringPref:(key,other)=>other},
+    ppmm:{addMessageListener:(name,fn)=>{heard[name]=fn;},loadProcessScript:(url,later)=>scripts.push([url,later])},
+    wm:{getMostRecentWindow:()=>({gBrowser:{selectedBrowser:{contentTitle:'Harbour',currentURI:{spec:'https://x.example/a'}}}}),getEnumerator:()=>[{gBrowser:{tabs:['https://x.example/','https://x.example/a'].map(spec=>({linkedBrowser:{currentURI:{spec},
+      browsingContext:{currentWindowGlobal:{getActor:()=>({getText:async()=>({text:spec+'x'.repeat(99999)})})}}}}))}}]},
     obs:{addObserver(){}},io:{newURI:x=>x}}};
 vm.createContext(ctx);vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),ctx);
 (async()=>{
   const engine=await modules.openAIEngine.openAIEngine._createEngine({baseURL:'https://cloud.example/v1',modelId:'cloud'});
   const said=await engine.run({args:[{role:'user',content:'what is this?'}]});
-  process.stdout.write(JSON.stringify({requests,errors,said:said.text,records:await utils.client.get(),
-    intent:await modules.IntentClassifier.IntentClassifier.getPromptIntent('what is this?')}));
+  const result={requests:[...requests],errors:[...errors],said:said.text,records:await utils.client.get(),
+    intent:await modules.IntentClassifier.IntentClassifier.getPromptIntent('what is this?')};
+  const use=async(taskName,request,words)=>{
+    say=words;asked.length=0;
+    const parent=await modules.EngineProcess.EngineProcess.getMLEngineParent();
+    const engine=await parent.getEngine({pipelineOptions:{taskName}});
+    const pieces=[];
+    if(request.prompt)for await(const piece of engine.runWithGenerator(request))pieces.push(piece.text);
+    return {out:request.prompt?pieces:await engine.run(request),asked:[...asked]};
+  };
+  const tools=['get_page_content','search_the_web','run_search'].map(name=>({type:'function',function:{name}}));
+  result.tools=await use('text-generation',{args:[{role:'system',content:'your tools'},{role:'user',content:'x'}],tools,inferenceParams:{tool_choice:'auto'}},'answer');
+  result.chatName=await use('text-generation',{args:[{role:'user',content:'x'}]},'A name');
+  result.addresses=new modules.ChatConversation.ChatConversation().runWithGenerator({args:[{role:'user',content:'Summarize page: §A_1§'}]});
+  result.keyPoints=await use('llama-text-generation',{prompt:[{role:'user',content:'x'}]},'One. Two.');
+  result.groupName=await use('text2text-generation',{args:['titles: a']},'"Linux News".');
+  result.vectors=await use('feature-extraction',{args:[['a','bb']]},'');
+  result.llama=modules.TextGenerationEngine.TextGenerationEngine.shouldRoute({backend:'llama.cpp'});
+  result.canRun=modules.LinkPreview.LinkPreview.canRunOnDevice;
+  result.page=await use('text-generation',{args:[{role:'user',content:'Summarize page: https://x.example/a'}],tools},'about harbours');
+  say='{"tabs":[1]}';
+  result.tabs=await new Tabs().findSimilarTabsLogisticRegression({groupedIndices:[0],alreadyGroupedIndices:[],
+    allTabs:[{label:'one'},{label:'two'},{label:'three'}]});
+  result.languages=await modules.TranslationsParent.TranslationsParent.getNonPivotLanguagePairs();
+  const sent=[],port={postMessage:m=>sent.push(m),close(){}},page={innerWindowId:7,languageState:{}};
+  const translator=await modules.EngineProcess.EngineProcess.getTranslationsEngineParent();
+  translator.startTranslation({sourceLanguage:'de',targetLanguage:'en'},port,page);
+  port.onmessage({data:{type:'TranslationsPort:GetEngineStatusRequest'}});
+  asked.length=0;say='{"texts":["<b>harbour</b>"]}';
+  port.onmessage({data:{type:'TranslationsPort:TranslationRequest',translationId:1,sourceText:'<b>Hafen</b>'}});
+  // These two wait for the first answer and then go into one question, which comes back too short.
+  port.onmessage({data:{type:'TranslationsPort:TranslationRequest',translationId:2,sourceText:'Stadt'}});
+  port.onmessage({data:{type:'TranslationsPort:TranslationRequest',translationId:3,sourceText:'Land'}});
+  await new Promise(r=>setTimeout(r,20));
+  say='{"other":1}';
+  port.onmessage({data:{type:'TranslationsPort:TranslationRequest',translationId:6,sourceText:'anders'}});
+  await new Promise(r=>setTimeout(r,20));
+  port.onmessage({data:{type:'TranslationsPort:TranslationRequest',translationId:4,sourceText:'weg'}});
+  port.onmessage({data:{type:'TranslationsPort:TranslationRequest',translationId:5,sourceText:'nie gefragt'}});
+  translator.discardTranslations(7);
+  await new Promise(r=>setTimeout(r,20));
+  result.translation={sent,asked:asked.map(a=>a.messages[1].content),ready:page.languageState.isEngineReady};
+  const spoken=[];
+  for(const isBlocked of [false,true]){
+    modules.SpeechRecognitionFeature.SpeechRecognitionFeature.isBlocked=isBlocked;
+    await heard['mios:speech']({target:{sendAsyncMessage:(n,m)=>spoken.push(m)},data:{id:1,audio:new ArrayBuffer(4),type:'audio/ogg',language:'de-DE'}});
+  }
+  result.speech={spoken,everyProcess:scripts.map(x=>x[1]),url:scripts[0][0].slice(0,5)};
+  result.texts=texts.join('');result.locked=ctx.locked;
+  // The browser's own ways into its chat sidebar.
+  const opened=[],chat={shown:false,hold(){},show(){chat.shown=true;},hide(){chat.shown=false;},box:{getBoundingClientRect(){}},focus(){}};
+  const win={_miosPanels:{tabs:{inUse:()=>false,hold(){},show(){},hide(){}},chat},document:{getElementById:()=>null},
+    element:{openConversation:c=>opened.push(c)},SidebarController:{async show(){return true;},hide(){},isOpen:false,_state:{}}};
+  ctx.win=win;vm.runInContext('routeSidebarToPanels(win)',ctx);
+  const before=AIWindowUI.isSidebarOpen(win);
+  await AIWindowUI.openSidebar(win,'talk');
+  AIWindowUI.closeSidebar(win);
+  result.sidebar={before,after:AIWindowUI.isSidebarOpen(win),opened,ownTabs:AIWindow._aiWindowTabStateManagers.has(win)};
+  AIWindow.isAvailable=false;
+  result.off=[AIWindow.isAIWindowActive(win),vm.runInContext('miosChatOff()',ctx)];
+  process.stdout.write(JSON.stringify(result));
 })().catch(error=>{console.error(error,errors);process.exitCode=1;});
 '''
 
 
-class TestChatAnswers(Case):
+class Startup(Case):
     """Runs the whole startup file with stand-ins for the browser's modules."""
 
     def setUp(self):
         super().setUp()
+        self.start()
+
+    def start(self):
         self.assertOk(self.root.render("portal-autoconfig"))
         proc = subprocess.run(["node", "-e", STARTUP_NODE, self.root.p(f"{TREE}/install/mios-autoconfig.cfg")],
                               capture_output=True, text=True, timeout=15)
@@ -388,6 +496,8 @@ class TestChatAnswers(Case):
         self.result = json.loads(proc.stdout)
         self.model = self.root.ssot()["ai"]["model"]
 
+
+class TestChatAnswers(Startup):
     def test_a_question_is_for_the_chat_and_not_a_web_search(self):
         self.assertEqual(self.result["intent"], "chat")
 
@@ -402,6 +512,87 @@ class TestChatAnswers(Case):
         for record in own:
             self.assertEqual((record["version"], record["modules"]), ("12.4", "kept"))
         self.assertNotIn("cloud", [r["model"] for r in self.result["records"]])
+
+
+class TestBrowserFeatures(Startup):
+    """What the browser's AI features ask their model for is asked of MiOS AI."""
+
+    def asked(self, name):
+        port = self.root.ssot()["ports"]["agent_pipe"]
+        for request in self.result[name]["asked"]:
+            self.assertTrue(request["url"].startswith(f"http://localhost:{port}/v1/"), request["url"])
+        return self.result[name]["asked"]
+
+    def test_the_startup_file_runs_without_an_error(self):
+        self.assertEqual(self.result["errors"], [])
+
+    def test_the_chat_reads_pages_only_where_the_model_is_fast_enough(self):
+        self.assertFalse({"tools", "tool_choice"} & set(self.asked("tools")[0]))
+        self.assertEqual(self.asked("tools")[0]["messages"],
+                         [{"role": "system", "content": "The person has this page open: Harbour https://x.example/a"},
+                          {"role": "user", "content": "x"}])
+        self.root.edit("usr/share/mios/mios.toml", "page_tools         = false", "page_tools         = true")
+        self.start()
+        self.assertEqual(len(self.asked("tools")[0]["messages"]), 2)
+        # Web searches are left to MiOS AI.
+        self.assertEqual([t["function"]["name"] for t in self.asked("tools")[0]["tools"]], ["get_page_content"])
+
+    def test_a_small_job_of_the_chat_does_not_start_the_tools(self):
+        self.assertEqual(self.asked("chatName")[0]["tool_choice"], "none")
+
+    def test_key_points_come_piece_by_piece_and_end(self):
+        self.assertEqual(self.asked("keyPoints")[0]["tool_choice"], "none")
+        self.assertEqual(self.result["keyPoints"]["out"], ["One. ", "Two.", ""])
+        self.assertIs(self.result["llama"], False)
+        self.assertIs(self.result["canRun"], True)
+
+    def test_a_tab_group_gets_a_name_and_its_tabs(self):
+        self.asked("groupName")
+        self.assertEqual(self.result["groupName"]["out"], [{"generated_text": "Linux News"}])
+        self.assertEqual(self.result["tabs"], [{"label": "three"}])
+
+    def test_summarize_page_carries_the_text_of_the_page(self):
+        limit = self.root.ssot()["desktop"]["portal"]["gecko"]["ai"]["page_chars"]
+        request = self.asked("page")[0]
+        self.assertEqual(self.result["addresses"][0]["content"], "Summarize page: https://x.example/a")
+        self.assertEqual(self.result["page"]["out"]["text"], "about harbours")
+        self.assertEqual(request["tool_choice"], "none")
+        text = request["messages"][0]["content"].split("\n\n")[1]
+        self.assertEqual((text[:20], len(text)), ("https://x.example/ax", limit))
+
+    def test_likeness_is_measured_with_the_embedding_model(self):
+        self.assertEqual(self.asked("vectors")[0]["model"], self.root.ssot()["ai"]["embed_model"])
+        self.assertEqual(self.result["vectors"]["out"], [[[1], [2]]])
+
+    def test_pages_are_translated(self):
+        self.assertEqual(self.result["languages"], [{"sourceLanguage": "de", "targetLanguage": "en"},
+                                                    {"sourceLanguage": "en", "targetLanguage": "fr"}])
+        sent = {m.get("translationId"): m.get("targetText") for m in self.result["translation"]["sent"]}
+        self.assertIs(self.result["translation"]["ready"], True)
+        self.assertEqual((sent[1], sent[2], sent[3], sent[6]), ("<b>harbour</b>", None, None, None))
+        self.assertEqual(self.result["translation"]["asked"],
+                         ['["<b>Hafen</b>"]', '["Stadt","Land"]', '["anders"]', '["weg"]'])
+
+    def test_speech_is_written_down_unless_it_is_turned_off(self):
+        self.assertEqual(self.result["speech"]["spoken"], [{"id": 1, "text": "spoken de"}, {"id": 1, "text": None}])
+        self.assertEqual((self.result["speech"]["everyProcess"], self.result["speech"]["url"]), ([True], "data:"))
+
+    def test_the_settings_name_mios(self):
+        texts = self.result["texts"]
+        self.assertIn("managed-notice-nav =\n    .label = MiOS ", texts)
+        self.assertNotRegex(texts, "= .*(organization|[Cc]hatbot|download to your device)")
+
+    def test_nothing_is_looked_up_outside(self):
+        for pref in ("browser.smartwindow.location.enabled", "places.semanticHistory.smartwindow.featureGate",
+                     "extensions.getAddons.cache.enabled"):
+            self.assertIs(self.result["locked"][pref], False, pref)
+
+    def test_a_question_from_the_page_shows_the_chat_panel(self):
+        """The browser opens a sidebar of its own, which the panels hide, and takes the chat into it."""
+        self.assertEqual(self.result["sidebar"], {"before": False, "after": True, "opened": ["talk"], "ownTabs": True})
+
+    def test_smart_window_turned_off_in_the_settings_turns_the_chat_off(self):
+        self.assertEqual(self.result["off"], [False, True])
 
 
 class TestGate(Case):
@@ -457,12 +648,12 @@ class TestGate(Case):
                                  ("model-hub.mozilla.ai", "Mozilla AI host")):
             with self.subTest(bad_host=bad_host):
                 self.root.edit(f"{TREE}/install/distribution/policies.json",
-                               '"browser.smartwindow.endpoint": { "Value": "", "Status": "locked" }',
-                               f'"browser.smartwindow.endpoint": {{ "Value": "{bad_host}", "Status": "locked" }}')
+                               '"browser.smartwindow.searchQuery.endpointURL": { "Value": "", "Status": "locked" }',
+                               f'"browser.smartwindow.searchQuery.endpointURL": {{ "Value": "{bad_host}", "Status": "locked" }}')
                 self.assertFails(self.root.gate(), needle)
                 self.root.edit(f"{TREE}/install/distribution/policies.json",
-                               f'"browser.smartwindow.endpoint": {{ "Value": "{bad_host}", "Status": "locked" }}',
-                               '"browser.smartwindow.endpoint": { "Value": "", "Status": "locked" }')
+                               f'"browser.smartwindow.searchQuery.endpointURL": {{ "Value": "{bad_host}", "Status": "locked" }}',
+                               '"browser.smartwindow.searchQuery.endpointURL": { "Value": "", "Status": "locked" }')
 
     def test_negative_a_phase_header_that_disagrees_with_the_ssot_fails(self):
         self.root.edit("automation/67-bake-portal.sh", "# MIOS_APPLY_CLASS=universal", "# MIOS_APPLY_CLASS=bake-only")
