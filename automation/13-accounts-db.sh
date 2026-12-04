@@ -33,7 +33,8 @@ done
 
 if [[ "${MIOS_ACCOUNTS_DB_BACKED:-false}" =~ ^(true|1|yes)$ ]]; then
     mios_log "Enable account-sync daemon & userdb-render"
-    systemctl enable mios-account-sync.service || true
+    # It changes logins: on an installed host the owner turns it on ([security.preset_hold]).
+    [[ "${MIOS_LIVE_APPLY:-0}" == 1 ]] || systemctl enable mios-account-sync.service || true
     systemctl enable mios-userdb-render.service || true
 else
     mios_skip "account sync flag-gated off (db_backed=false)"

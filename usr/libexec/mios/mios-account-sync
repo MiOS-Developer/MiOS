@@ -15,6 +15,7 @@ logger = logging.getLogger("mios-account-sync")
 
 PG_QUERY = os.environ.get("MIOS_PG_QUERY_BIN", "/usr/libexec/mios/mios-pg-query")
 STATE_FILE = "/var/lib/mios/account-sync-state.json"
+OWNER_UID = 1000  # the owner's login on every host; smaller numbers are system accounts
 
 def load_state() -> dict[str, str]:
     import json
@@ -35,7 +36,7 @@ def save_state(state: dict[str, str]):
     except Exception as e:
         logger.error(f"Failed to write state file: {e}")
 
-def update_db_password(username: str, new_hash: str):
+def update_db_password(username: str, new_hash: str) -> bool:
     envelope = {
         "statements": [
             {
@@ -55,8 +56,10 @@ def update_db_password(username: str, new_hash: str):
             logger.error(f"Failed to write back password for {username} to DB: {p.stderr}")
         else:
             logger.info(f"Successfully wrote back password for {username} to DB.")
+        return p.returncode == 0
     except Exception as e:
         logger.error(f"Failed to execute write-back query: {e}")
+        return False
 
 
 def query_db_accounts() -> list[dict]:
@@ -72,7 +75,8 @@ def query_db_accounts() -> list[dict]:
         shell, 
         groups, 
         is_admin, 
-        enabled
+        enabled,
+        false AS is_alias
     FROM account 
     WHERE enabled = true AND (os_targets = 'both' OR os_targets = 'linux')
     UNION
@@ -86,7 +90,8 @@ def query_db_accounts() -> list[dict]:
         c.shell, 
         '' AS groups, 
         false AS is_admin, 
-        a.is_active AS enabled
+        a.is_active AS enabled,
+        true AS is_alias
     FROM mios_identity.aliases a
     JOIN mios_identity.canonical_users c ON a.canonical_id = c.id
     WHERE a.is_active = true;
@@ -126,7 +131,8 @@ def query_db_accounts() -> list[dict]:
                 "shell": shell,
                 "groups": groups,
                 "is_admin": is_admin,
-                "enabled": enabled
+                "enabled": enabled,
+                "is_alias": len(parts) > 10 and parts[10].strip().lower() in ("t", "true")
             })
         return accounts
     except Exception as e:
@@ -183,21 +189,73 @@ def update_db_gid(name: str, gid: int):
     except Exception as e:
         logger.error(f"Failed to update GID for {name}: {e}")
 
+def merge_accounts(rows: list[dict]) -> list[dict]:
+    """One record per login. An alias repeats its account without groups and with an old home, so
+    the account row decides and an alias row only counts for a login without one."""
+    merged: dict[str, dict] = {}
+    for row in rows:
+        if merged.setdefault(row["name"], row).get("is_alias"):
+            merged[row["name"]] = row
+    return list(merged.values())
+
+def local_login(name: str):
+    try:
+        return pwd.getpwnam(name)
+    except KeyError:
+        return None
+
+def change_login(name: str, command: list[str], stdin: str | None = None) -> bool:
+    """Every command that changes a login runs here. The owner's login and the system accounts are
+    the host's own: no command ever runs for them, whatever the database says."""
+    login = local_login(name)
+    if login and login.pw_uid <= OWNER_UID:
+        logger.error(f"Refused for {name} (UID {login.pw_uid}): {command[0]}")
+        return False
+    done = subprocess.run(command, input=stdin, text=True)
+    if done.returncode != 0:
+        logger.error(f"{command[0]} failed for {name} (exit status {done.returncode})")
+    return done.returncode == 0
+
+def etc_is_writable() -> bool:
+    """Not under the unit's ProtectSystem=full: there only password changes reach the database."""
+    return os.access("/etc", os.W_OK)
+
 def sync_accounts():
-    db_accounts = query_db_accounts()
+    db_accounts = merge_accounts(query_db_accounts())
     if not db_accounts:
         logger.info("No DB accounts retrieved. Skipping sync pass.")
         return
 
     shadow_hashes = get_local_shadow_hashes()
     state = load_state()
-    state_changed = False
+    saved_state = dict(state)
+    writable = etc_is_writable()
 
     active_db_users = set()
 
     for db_user in db_accounts:
         name = db_user["name"]
         active_db_users.add(name)
+        login = local_login(name)
+
+        if login and login.pw_uid < OWNER_UID:
+            continue  # a system account that shares the name
+
+        # A password moves only when one side changed it. A login seen for the first time keeps the
+        # one its owner signs in with, and a locked login has none to write back.
+        db_hash = db_user["password_hash"]
+        local_hash = shadow_hashes.get(name, "")
+        if login:
+            if local_hash and not local_hash.startswith(("!", "*")) and state.setdefault(name, local_hash) != local_hash:
+                logger.info(f"Local password hash change detected for {name}. Writing back to DB...")
+                if update_db_password(name, local_hash):
+                    state[name] = state[f"db:{name}"] = local_hash
+                db_hash = ""
+            elif state.setdefault(f"db:{name}", db_hash) == db_hash:
+                db_hash = ""
+
+        if login and login.pw_uid == OWNER_UID:
+            continue
 
         gid = db_user["gid"]
         if gid is None:
@@ -218,37 +276,17 @@ def sync_accounts():
             else:
                 logger.error(f"Failed to allocate UID for user {name}")
                 continue
+        if not writable or uid <= OWNER_UID:  # another name for the owner or a system account
+            continue
 
         try:
             grp.getgrgid(gid)
         except KeyError:
-            try:
-                logger.info(f"Creating local group {name} (GID {gid})")
-                subprocess.run(["groupadd", "-g", str(gid), name], check=True)
-            except subprocess.CalledProcessError as e:
-                logger.error(f"Failed to create group {name}: {e}")
+            logger.info(f"Creating local group {name} (GID {gid})")
+            if not change_login(name, ["groupadd", "-g", str(gid), name]):
                 continue
 
-        try:
-            local_user = pwd.getpwnam(name)
-            user_exists = True
-        except KeyError:
-            user_exists = False
-
-        db_hash = db_user["password_hash"]
-        local_hash = shadow_hashes.get(name, "")
-        last_seen_hash = state.get(name)
-
-        if user_exists and last_seen_hash and local_hash and local_hash != last_seen_hash:
-            logger.info(f"Local password hash change detected for {name}. Writing back to DB...")
-            update_db_password(name, local_hash)
-            state[name] = local_hash
-            db_hash = local_hash
-            state_changed = True
-        elif db_hash and db_hash != local_hash:
-            pass
-
-        if not user_exists:
+        if not login:
             cmd = ["useradd", "-m", "-u", str(uid), "-g", str(gid)]
             if db_user["home_dir"]:
                 cmd += ["-d", db_user["home_dir"]]
@@ -256,122 +294,58 @@ def sync_accounts():
                 cmd += ["-s", db_user["shell"]]
             if db_user["display"]:
                 cmd += ["-c", db_user["display"]]
-            if db_hash:
-                cmd += ["-p", db_hash]
-            cmd.append(name)
-
-            try:
-                logger.info(f"Creating local user account: {name} (UID {uid})")
-                subprocess.run(cmd, check=True)
-            except subprocess.CalledProcessError as e:
-                logger.error(f"Failed to useradd {name}: {e}")
+            logger.info(f"Creating local user account: {name} (UID {uid})")
+            if not change_login(name, cmd + [name]):
                 continue
-
-        groups_str = db_user["groups"]
-        if groups_str:
-            target_groups = [g.strip() for g in groups_str.split(",") if g.strip()]
-            for group in target_groups:
-                try:
-                    subprocess.run(["groupadd", "-f", group], check=True)
-                    subprocess.run(["usermod", "-aG", group, name], check=True)
-                except subprocess.CalledProcessError as e:
-                    logger.error(f"Failed to add user {name} to group {group}: {e}")
+        else:
+            # Never the home: the login's files are in the one it has. Never a shell this host lacks.
+            update = []
+            if db_user["shell"] and login.pw_shell != db_user["shell"] and os.access(db_user["shell"], os.X_OK):
+                update += ["-s", db_user["shell"]]
+            if db_user["display"] and login.pw_gecos != db_user["display"]:
+                update += ["-c", db_user["display"]]
+            if update:
+                logger.info(f"Updating local user account parameters: {name}")
+                change_login(name, ["usermod", *update, name])
 
         if db_hash and db_hash != local_hash:
-            try:
-                logger.info(f"Updating shadow password hash for {name}")
-                p = subprocess.Popen(["chpasswd", "-e"], stdin=subprocess.PIPE, text=True)
-                p.communicate(input=f"{name}:{db_hash}\n")
-                if p.returncode == 0:
-                    state[name] = db_hash
-                    state_changed = True
-            except Exception as e:
-                logger.error(f"Failed to update password for {name}: {e}")
+            logger.info(f"Updating shadow password hash for {name}")
+            # On stdin: an argument shows in the process list and in the log of a failure.
+            if change_login(name, ["chpasswd", "-e"], stdin=f"{name}:{db_hash}\n"):
+                state[name] = state[f"db:{name}"] = db_hash
 
-        if not user_exists:
-            continue
-
-        update_cmd = ["usermod"]
-        needs_update = False
-        if db_user["home_dir"] and local_user.pw_dir != db_user["home_dir"]:
-            update_cmd += ["-d", db_user["home_dir"]]
-            needs_update = True
-        if db_user["shell"] and local_user.pw_shell != db_user["shell"]:
-            update_cmd += ["-s", db_user["shell"]]
-            needs_update = True
-        if db_user["display"] and local_user.pw_gecos != db_user["display"]:
-            update_cmd += ["-c", db_user["display"]]
-            needs_update = True
-        if db_hash and local_hash != db_hash:
-            update_cmd += ["-p", db_hash]
-            needs_update = True
-            state[name] = db_hash
-            state_changed = True
-            
-        if needs_update:
-            update_cmd.append(name)
-            try:
-                logger.info(f"Updating local user account parameters: {name}")
-                subprocess.run(update_cmd, check=True)
-            except subprocess.CalledProcessError as e:
-                    logger.error(f"Failed to update user {name}: {e}")
-
-        if user_exists and name not in state and local_hash:
-            state[name] = local_hash
-            state_changed = True
-
-        
-        target_groups = set()
-        if db_user["groups"]:
-            target_groups.update([g.strip() for g in db_user["groups"].split(",") if g.strip()])
+        # Only adds: the database does not know the groups that packages and the owner gave the login.
+        wanted = {g.strip() for g in db_user["groups"].split(",") if g.strip()}
         if db_user["is_admin"]:
-            target_groups.add("wheel")
-            
+            wanted.add("wheel")
         try:
-            primary_group_name = grp.getgrgid(gid).gr_name
-            target_groups.discard(primary_group_name)
+            wanted.discard(grp.getgrgid(gid).gr_name)
         except KeyError:
             pass
-            
-        valid_groups = []
-        for gname in target_groups:
-            try:
-                grp.getgrnam(gname)
-                valid_groups.append(gname)
-            except KeyError:
-                try:
-                    logger.info(f"Creating missing supplementary group: {gname}")
-                    subprocess.run(["groupadd", gname], check=True)
-                    valid_groups.append(gname)
-                except subprocess.CalledProcessError:
-                    logger.error(f"Failed to resolve or create group {gname}, skipping membership mapping.")
-        
-        current_groups = set(get_local_supplementary_groups(name))
-        if set(valid_groups) != current_groups:
-            try:
-                logger.info(f"Syncing supplementary group memberships for {name} -> {valid_groups}")
-                subprocess.run(["usermod", "-G", ",".join(valid_groups), name], check=True)
-            except subprocess.CalledProcessError as e:
-                logger.error(f"Failed to set groups for user {name}: {e}")
+        missing = sorted(wanted - set(get_local_supplementary_groups(name)))
+        missing = [group for group in missing if change_login(name, ["groupadd", "-f", group])]
+        if missing:
+            logger.info(f"Adding {name} to {missing}")
+            change_login(name, ["usermod", "-aG", ",".join(missing), name])
 
-    for local_user in pwd.getpwall():
-        if local_user.pw_uid < 1000 or local_user.pw_name in ("nobody", "nfsnobody"):
+    for login in pwd.getpwall() if writable else ():
+        # Only a login the database had, and never an administrator.
+        if login.pw_uid <= OWNER_UID or login.pw_name in active_db_users or login.pw_name not in state \
+                or login.pw_name in ("nobody", "nfsnobody") or "wheel" in get_local_supplementary_groups(login.pw_name):
             continue
-        if local_user.pw_name not in active_db_users:
-            pwd_hash = shadow_hashes.get(local_user.pw_name, "")
-            if pwd_hash and not (pwd_hash.startswith("!") or pwd_hash.startswith("*")):
-                try:
-                    logger.info(f"Locking disabled local account: {local_user.pw_name}")
-                    subprocess.run(["usermod", "-L", local_user.pw_name], check=True)
-                except subprocess.CalledProcessError as e:
-                    logger.error(f"Failed to lock user {local_user.pw_name}: {e}")
+        pwd_hash = shadow_hashes.get(login.pw_name, "")
+        if pwd_hash and not pwd_hash.startswith(("!", "*")):
+            logger.info(f"Locking disabled local account: {login.pw_name}")
+            change_login(login.pw_name, ["usermod", "-L", login.pw_name])
 
-    if state_changed:
+    if state != saved_state:
         save_state(state)
 
 def main():
     if "--daemon" in sys.argv:
         logger.info("Starting mios-account-sync in daemon mode (15s polling loop)...")
+        if not etc_is_writable():
+            logger.info("/etc is read-only here: logins are left alone, only password changes reach the database.")
         time.sleep(2)
         while True:
             try:
