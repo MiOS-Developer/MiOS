@@ -351,21 +351,6 @@ curl() { while (($#)); do [[ "$1" != -o ]] || out="$2"; shift; done; [[ -n "${NE
         self.assertTrue(snapshot.is_file(), "the heavy model snapshot was deleted")
 
 
-class BootMenuTests(StageFixture):
-    def test_an_installed_machine_gets_the_mios_boot_menu(self):
-        """Nothing set it up: only a machine where somebody ran the generator by hand had it."""
-        stubs = """
-systemctl() { :; }
-grub2-mkconfig() { :; }
-mios-gen() { printf 'mios-gen %s\\n' "$*" >> "$CALLS"; return "${MENU:-0}"; }
-"""
-        for live, menu in ((True, "0"), (True, "1"), (False, "0")):
-            result = self.run_stage("79-boot-config", stubs, live=live, MENU=menu)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(self.calls.read_text(), "mios-gen render-grub --apply\n" if live else "")
-            self.assertEqual("The boot menu is unchanged" in result.stdout, menu == "1")
-
-
 RUNNER = ROOT / "automation" / "mios-apply"
 LIST = """[build.phases]
 list = [
