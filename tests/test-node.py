@@ -3526,6 +3526,23 @@ def ws_main() -> int:
 
 
 # ============================================================================
+# mios-node-container: the default-off alternative to the native mios-node.service
+# ============================================================================
+import tomllib
+
+
+class TestNodeContainerDefaultOff(unittest.TestCase):
+    def test_a_pod_member_without_an_install_target_is_not_started_by_its_pod(self):
+        # Quadlet adds every member to its pod Wants= unless StartWithPod=false.
+        with open(os.path.join(am1_REPO_ROOT, "usr/share/mios/mios.toml"), "rb") as source:
+            containers = tomllib.load(source)["containers"]
+        off = {name: spec["Container"].get("StartWithPod") for name, spec in containers.items()
+               if isinstance(spec, dict) and spec.get("Container", {}).get("Pod") and spec.get("Install", {}).get("WantedBy") == ""}
+        self.assertIn("mios-node-container", off)
+        self.assertEqual({name for name, value in off.items() if value != "false"}, set())
+
+
+# ============================================================================
 # entry point
 # ============================================================================
 import sys as _sys

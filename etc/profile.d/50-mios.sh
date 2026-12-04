@@ -1034,6 +1034,9 @@ _mios_profile_step() {
 
 [ -d /mnt/wslg ] || return 0
 
+# nvidia-smi and the other host GPU tools: WSL adds this directory only to the sessions wsl.exe starts, not to ssh or tmux.
+case ":$PATH:" in *:/usr/lib/wsl/lib:*) ;; *) [ ! -d /usr/lib/wsl/lib ] || export PATH="$PATH:/usr/lib/wsl/lib" ;; esac
+
 if [ "${MIOS_GPU_HARDWARE:-0}" = "1" ]; then
     export LIBGL_KOPPER_DISABLE="${LIBGL_KOPPER_DISABLE:-1}"
 else
