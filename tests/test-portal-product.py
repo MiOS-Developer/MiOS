@@ -687,6 +687,16 @@ class TestWebAssistants(Case):
                                        ["Alpha", "chrome://icons/Alpha"], ["Zeta", "chrome://icons/Zeta"]])
         self.assertEqual(out["titles"], ["On the web"])
 
+    def test_the_whole_menu_is_in_view_in_a_low_panel(self):
+        self.assertOk(self.root.render("portal-autoconfig"))
+        sheet = self.root.read(f"{TREE}/install/mios-autoconfig.cfg")
+        height = re.search(r"\.mios-assistants \.model-item \{ height: clamp\((\d+)px, \(100vh - (\d+)px\) / 7,", sheet)
+        self.assertTrue(height)
+        least, rest = map(int, height.groups())
+        # Measured: the chat bar under the menu takes 87 px, and what is in the menu besides its seven rows 88 px.
+        for room in (354, 395):
+            self.assertLessEqual(7 * max(least, (room - rest) / 7) + 87 + 88, room)
+
     def test_an_address_is_asked_for_only_when_the_person_chooses_it(self):
         out = self.menu()
         self.assertEqual(out["before"], [])
