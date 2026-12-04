@@ -919,7 +919,6 @@ Description = "Periodic reap of idle MiOS shell sessions"
 [units."mios-shell-session-gc.timer".Timer]
 OnBootSec = "10min"
 OnUnitInactiveSec = "10min"
-Persistent = "true"
 
 [units."mios-shell-session-gc.timer".Install]
 WantedBy = "timers.target"
@@ -24953,10 +24952,9 @@ comment_1 = "# Re-fire mios-ai-firstboot.service until the venv+GGUFs+vLLM weigh
 ConditionPathExists = '!/var/lib/mios/.ai-firstboot-done'
 
 [units."mios-ai-firstboot.timer".Timer]
-comment_1 = "# First retry shortly after boot, then every 10min while the service sits\n# inactive and the sentinel is still absent. Persistent catches up a missed\n# window across a shutdown. The timer OWNS retry now (the .service no longer\n# carries Restart=on-failure / StartLimitBurst)."
+comment_1 = "# First retry shortly after boot, then every 10min while the service sits\n# inactive and the sentinel is still absent. The timer OWNS retry now (the .service no longer\n# carries Restart=on-failure / StartLimitBurst)."
 OnBootSec = '2min'
 OnUnitInactiveSec = '10min'
-Persistent = 'true'
 Unit = 'mios-ai-firstboot.service'
 
 [units."mios-ai-firstboot.timer".Install]
@@ -25011,7 +25009,6 @@ Description = 'Periodic MiOS AIOS refresh (SSOT role SYSTEMs + A2A fleet discove
 comment_1 = "# 2 min after boot (agent-pipe up by then), then every 15 min so the role\n# SYSTEMs track catalog/SSOT changes and the peer list tracks the live fleet."
 OnBootSec = '2min'
 OnUnitActiveSec = '15min'
-Persistent = 'true'
 
 [units."mios-aios-refresh.timer".Install]
 WantedBy = 'timers.target'
@@ -25496,7 +25493,6 @@ OnBootSec = '5min'
 OnUnitActiveSec = '15min'
 AccuracySec = '1min'
 Unit = 'mios-embed-backfill.service'
-Persistent = 'true'
 
 [units."mios-embed-backfill.timer".Install]
 WantedBy = 'timers.target'
@@ -26882,7 +26878,6 @@ OnBootSec = '10min'
 OnUnitActiveSec = '60min'
 AccuracySec = '2min'
 Unit = 'mios-skills-miner.service'
-Persistent = 'true'
 
 [units."mios-skills-miner.timer".Install]
 WantedBy = 'timers.target'
@@ -26933,7 +26928,6 @@ comment_2 = '# Then every 10 min while running.'
 OnUnitActiveSec = '10min'
 AccuracySec = '1min'
 Unit = 'mios-suggestion-refresh.service'
-Persistent = 'true'
 
 [units."mios-suggestion-refresh.timer".Install]
 WantedBy = 'timers.target'
@@ -26991,7 +26985,6 @@ comment_1 = "# Mirrors the daemon's directory_entry refresh cadence (~15 min): i
 OnBootSec = '45s'
 OnUnitActiveSec = '900s'
 AccuracySec = '10s'
-Persistent = 'true'
 
 [units."mios-sys-env-refresh.timer".Install]
 WantedBy = 'timers.target'
@@ -27938,7 +27931,6 @@ OnActiveSec = '30s'
 OnUnitActiveSec = '5min'
 AccuracySec = '30s'
 Unit = 'mios-wsl-flatpak-heal.service'
-Persistent = 'true'
 
 [user_units."mios-wsl-flatpak-heal.timer".Install]
 WantedBy = 'timers.target'
