@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import tomllib
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,6 +36,18 @@ class PullTrustScope(unittest.TestCase):
                 "fapolicyd-cli --update",
                 "mios-unit-presets --help",
             ])
+
+
+class BuildFolder(unittest.TestCase):
+    def test_only_the_owner_runs_programs_and_only_from_the_build_folder(self):
+        ssot = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())
+        folder = ssot["paths"]["build_dir"]
+        rules = [r for r in (ROOT / "etc/fapolicyd/fapolicyd.rules").read_text().splitlines() if r and r[0] != "#"]
+        mine = f"allow perm=execute uid=1000 : dir={folder}/"
+        self.assertEqual([r for r in rules if folder in r], [mine])
+        self.assertLess(rules.index(mine), rules.index("deny_audit perm=execute all : all"))
+        # Nobody else may write there.
+        self.assertIn(f"d {folder} 0755 1000 1000 -\n", (ROOT / "usr/lib/tmpfiles.d/50-mios.conf").read_text())
 
 
 if __name__ == "__main__":
