@@ -1909,7 +1909,7 @@ pins = ["open_webui", "forge_http", "code_server"]
 # The AI lanes Overview probes on their OpenAI /v1/models: [ports] keys.
 lanes = ["llm_light", "cpu_node", "llm_heavy", "agent_pipe"]
 # Route ids, [urls] keys or [ports] keys that are no app tile: this page, API-only listeners, repo links.
-hide_apps = ["portal", "mcp_gateway", "llm_light", "llm_heavy", "cpu_node", "hermes", "radosgw", "whisper", "piper",
+hide_apps = ["portal", "mcp_gateway", "ttyd_bash", "ttyd_powershell", "llm_light", "llm_heavy", "cpu_node", "hermes", "radosgw", "whisper", "piper",
              "chrome_cdp", "local_forge_repo"]
 
 # Tile labels by [ports] key (a key without one is title-cased).

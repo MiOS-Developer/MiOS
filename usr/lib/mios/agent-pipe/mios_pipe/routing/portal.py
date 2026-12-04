@@ -746,8 +746,13 @@ async def portal_stats_logic(request: Request) -> JSONResponse:
         t0 = time.time()
         ok = False
         try:
-            r = await client.get(svc["local"])
-            ok = r.status_code < 500
+            if svc.get("kind") == "terminal":           # it has a private socket, not a port
+                _reader, writer = await asyncio.wait_for(asyncio.open_unix_connection(_terminal_socket(svc["port"])), 3)
+                writer.close()
+                ok = True
+            else:
+                r = await client.get(svc["local"])
+                ok = r.status_code < 500
         except Exception:
             ok = False
         cinfo = (pmap["port"].get(svc["port"])
