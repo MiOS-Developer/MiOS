@@ -29,6 +29,8 @@ _check_user_units() (
 mios_log "Installing Hyprland compositor & tools"
 # Select the compositor before installation using the same ABI hold as its native rebuild/plugins.
 _hl_package="$(/usr/libexec/mios/mios-gen build-hyprland --root / --package-spec)"
+# A live host keeps the build it has: a newer stock release would replace the patched one and strand its plugins.
+if [[ "${MIOS_LIVE_APPLY:-0}" == 1 ]] && rpm -q --quiet hyprland; then _hl_package="$(rpm -q hyprland)"; fi
 install_packages_strict "hyprland" "hyprland" "$_hl_package"
 # MiOS compositor patch series ([desktop.hyprland.compositor]): rebuild the installed release with it and replace the
 # stock package (Release tagged, e.g. 2.mios1) before any plugin is built against it.

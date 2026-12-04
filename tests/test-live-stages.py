@@ -143,6 +143,18 @@ SCRIPT_DIR=.
             self.assertEqual(self.path("calls").read_text(), calls)
 
 
+    def test_live_host_holds_its_patched_release(self):
+        """The strict install names only the version, so a newer stock release would replace the patched build."""
+        source = (ROOT / "automation/65-bake-hyprland.sh").read_text()
+        select = source[source.index('_hl_package="$('):source.index("_hl_rpms=")]
+        for live, package in (("1", "hyprland-1.0-1.mios3"), ("0", "hyprland-1.0")):
+            result = subprocess.run(["bash", "-euo", "pipefail", "-c", """
+rpm() { [[ "$2" == --quiet ]] || echo hyprland-1.0-1.mios3; }
+generator() { echo hyprland-1.0; }
+install_packages_strict() { echo "$3"; }
+""" + select.replace("/usr/libexec/mios/mios-gen", "generator")], capture_output=True, text=True, timeout=60,
+                env={"PATH": os.environ["PATH"], "MIOS_LIVE_APPLY": live})
+            self.assertEqual((result.returncode, result.stdout), (0, package + "\n"), result.stderr)
 
 
 class LocaleThemeTests(StageFixture):
