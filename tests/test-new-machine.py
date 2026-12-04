@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
 # AI-hint: What a machine needs to work straight from the repository, where the first machines were set up by hand: graphics card names, container privileges and settings.
 # AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-gpu-roles
+import contextlib
 import hashlib
+import importlib.machinery
+import importlib.util
+import io
 import json
 import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SSOT = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text(encoding="utf-8"))
@@ -323,48 +329,164 @@ class ServiceAccounts(unittest.TestCase):
 
 
 class UsbApprovals(unittest.TestCase):
-    """mios-usbguard --sync-peers: a device the owner allowed on one machine is allowed on all."""
+    """mios-usbguard --sync-peers: a USB device the owner approved on one machine is approved on all.
 
-    PEER_RULES = '''1: allow with-interface match-all { 03:*:* }
-2: allow id 1d6b:0002 serial "0000:0e:00.0" name "xHCI Host Controller" with-interface 09:00:00
-3: allow id 1111:0001 serial "a { ff:00:00 }" name "Audio" hash "xx" via-port "1-7" with-interface { 01:01:20 03:00:00 }
-4: allow id 1111:0002 with-interface 03:01:01
-5: allow id 1111:0003
-6: block id 1111:0004
-7: allow id 1111:0005 with-interface { 08:06:50 03:01:01 }'''
+    Three machines with real SSH host keys. USBGuard, the tailnet and the way to the other machines are simulated."""
 
-    def sync(self, own_rules="", peer=None):
-        with tempfile.TemporaryDirectory() as tmp:
-            peer = dict({"Online": True, "OS": "linux", "UserID": 7, "DNSName": "mios-b.example.ts.net."}, **(peer or {}))
-            files = {"status": json.dumps({"Self": {"UserID": 7}, "Peer": {"x": peer}}), "own": own_rules, "peer": self.PEER_RULES}
-            for name, text in files.items():
-                (pathlib.Path(tmp) / name).write_text(text + "\n")
-            stubs = {"tailscale": f"cat {tmp}/status", "mios-toml-get": "echo 8100", "ssh": f"cat {tmp}/peer",
-                     "usbguard": f'if [ "$1" = list-rules ]; then cat {tmp}/own; else echo "$2" >> {tmp}/added; fi'}
-            for name, body in stubs.items():
-                (pathlib.Path(tmp) / name).write_text("#!/bin/sh\n" + body + "\n")
-                (pathlib.Path(tmp) / name).chmod(0o755)
-            run = subprocess.run(["python3", str(ROOT / "usr/libexec/mios/mios-usbguard"), "--sync-peers"],
-                                 env=dict(os.environ, PATH=f"{tmp}:/usr/bin:/bin"), capture_output=True, text=True, timeout=60)
-            self.assertEqual(run.returncode, 0, run.stderr)
-            added = pathlib.Path(tmp) / "added"
-            return added.read_text().splitlines() if added.exists() else []
+    HASH = "A" * 43 + "="
+    DEVICE = f'allow id 1111:0001 serial "S1" hash "{HASH}" with-connect-type "hotplug"'
+    # As `usbguard allow-device -p` writes it; the name must not be mistaken for attributes.
+    NATIVE = (f'allow id 1111:0001 serial "S1" name "x serial \\"S2\\" hash " hash "{HASH}" parent-hash "{HASH}" via-port "1-7" '
+              'with-interface { 01:01:20 03:00:00 } with-connect-type "hotplug"')
 
-    def test_approvals_of_another_machine_are_taken_over(self):
-        self.assertEqual(self.sync(), ["allow id 1111:0001 with-interface match-all { 01:*:* 03:*:* }", "allow id 1111:0003",
-                                       "allow id 1111:0005 with-interface match-all { 03:*:* 08:*:* }"])
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.tmp = pathlib.Path(folder.name)
+        loader = importlib.machinery.SourceFileLoader("mios_usbguard", str(ROOT / "usr/libexec/mios/mios-usbguard"))
+        self.guard = importlib.util.module_from_spec(importlib.util.spec_from_loader("mios_usbguard", loader))
+        loader.exec_module(self.guard)
+        self.run_real = self.guard._run
+        self.now, self.off, self.rules, self.refused = 1_800_000_000, set(), {}, []
+        self.nodes, known_hosts = {}, ""
+        for number, name in enumerate(("mios-a", "mios-b", "mios-c"), 1):
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", self.tmp / name], check=True)
+            known_hosts += f"[100.64.0.{number}]:8100 {(self.tmp / (name + '.pub')).read_text()}"
+            self.nodes[name] = {"DNSName": f"{name}.example.ts.net.", "OS": "linux", "UserID": 9, "Tags": ["tag:mios-blade"],
+                                "TailscaleIPs": ["fd7a::1", f"100.64.0.{number}"]}
+            self.rules[name] = {1: "allow with-interface match-all { 03:*:* }"}
+        (self.tmp / "known_hosts").write_text(known_hosts)
+        self.config = {"security": {"usb_approvals": {"machines": list(self.nodes), "max_age_s": 3600}}, "ports": {"ssh": 8100},
+                       "terminal": {"sessions": {"known_hosts_file": str(self.tmp / "known_hosts"), "mesh_identity_file": "~/k"}},
+                       "identity": {"username": "user"}}
 
-    def test_nothing_is_added_twice_and_a_local_block_wins(self):
-        own = "1: allow id 1111:0001 with-interface match-all { 01:*:* 03:*:* }\n2: block id 1111:0003\n3: allow id 1111:0005"
-        self.assertEqual(self.sync(own), [])
+    def sync(self, *names):
+        """One run on each machine, in this order."""
+        for name in names:
+            self.now += 60
+            rules = self.rules[name]
 
-    def test_only_the_owners_own_machines_count(self):
-        for other in ({"UserID": 8}, {"Tags": ["tag:shared"]}, {"Online": False}, {"OS": "windows"}):
-            self.assertEqual(self.sync(peer=other), [], other)
+            def run(*command, text=""):
+                if command[0] == "ssh-keygen":
+                    return self.run_real(*command, text=text)
+                if command[:2] == ("usbguard", "list-rules"):
+                    return "".join(f"{number}: {rule}\n" for number, rule in rules.items())
+                if command[:2] == ("usbguard", "append-rule"):
+                    rules[max(rules) + 1] = command[2]
+                elif command[:2] == ("usbguard", "remove-rule"):
+                    del rules[int(command[2])]
+                elif command[0] == "tailscale":
+                    peers = {n: dict(node, Online=n not in self.off) for n, node in self.nodes.items() if n != name}
+                    return json.dumps({"Self": self.nodes[name], "Peer": peers})
+                else:
+                    self.assertEqual(command[0], "runuser")
+                    peer = next(n for n, node in self.nodes.items() if node["TailscaleIPs"][1] in command)
+                    return (self.tmp / f"{peer}.json").read_text()
+                return ""
 
-    def test_every_login_runs_it(self):
-        self.assertIn("--sync-peers", SSOT["user_units"]["mios-usb-allow-sync.service"]["Service"]["ExecStart"])
-        self.assertIn("enable mios-usb-allow-sync.timer", (ROOT / "usr/lib/systemd/user-preset/90-mios.preset").read_text().splitlines())
+            config = dict(self.config, ssh={"host_ca": {"host_key_file": str(self.tmp / f"{name}.pub")}})
+            sys.path.insert(0, str(ROOT / "usr/lib/mios"))
+            with mock.patch.multiple(self.guard, _run=run, APPROVALS=str(self.tmp / f"{name}.json"),
+                                     log_security_event=lambda event, details: self.refused.append((event, details["machine"]))), \
+                    mock.patch("time.time", return_value=self.now), mock.patch("mios_toml.base_view", return_value=config), \
+                    mock.patch("mios_fleet_peers.load_policy", return_value={"tag:mios-blade"}), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(self.guard.sync_peers(), 0)
+
+    def has(self, name):
+        return [rule for number, rule in self.rules[name].items() if number > 1]
+
+    def sign(self, name, payload):
+        signature = self.run_real("ssh-keygen", "-Y", "sign", "-f", str(self.tmp / name), "-n", self.guard.NAMESPACE, text=payload)
+        (self.tmp / "mios-a.json").write_text(json.dumps({"payload": payload, "signature": signature}))
+
+    def test_an_approval_becomes_one_exact_rule_on_the_others(self):
+        self.rules["mios-a"][2] = self.NATIVE
+        self.sync("mios-a", "mios-b", "mios-c", "mios-a", "mios-b")
+        self.assertEqual((self.has("mios-a"), self.has("mios-b"), self.has("mios-c")), ([self.NATIVE], [self.DEVICE], [self.DEVICE]))
+        self.assertEqual(self.refused, [])
+
+    def test_general_rules_and_built_in_devices_stay_where_they_are(self):
+        self.rules["mios-a"].update({2: "allow id 1111:0002", 3: "allow id 1111:0003 with-interface match-all { 01:*:* }",
+                                     4: 'allow id 1111:0004 serial "S"', 5: self.DEVICE.replace("hotplug", "hardwired"),
+                                     6: self.DEVICE.replace("allow", "block"), 7: self.DEVICE + " if true"})
+        self.sync("mios-a", "mios-b")
+        self.assertEqual(self.has("mios-b"), [])
+
+    def test_a_removal_on_any_machine_counts_everywhere_until_the_next_approval(self):
+        self.rules["mios-a"][2] = self.NATIVE
+        self.rules["mios-c"][2] = self.DEVICE.replace("hotplug", "unknown")  # the same device, approved there too
+        self.sync("mios-a", "mios-b", "mios-c")
+        del self.rules["mios-b"][2]
+        self.sync("mios-b", "mios-c", "mios-a", "mios-b")
+        self.assertEqual([self.has(name) for name in self.nodes], [[], [], []])
+        self.rules["mios-c"][9] = self.DEVICE
+        self.sync("mios-c", "mios-a", "mios-b")
+        self.assertEqual([self.has(name) for name in self.nodes], [[self.DEVICE]] * 3)
+
+    def test_a_machine_that_is_off_catches_up(self):
+        self.rules["mios-a"][2] = self.DEVICE
+        self.sync("mios-a", "mios-b", "mios-c")
+        self.off = {"mios-a"}
+        del self.rules["mios-b"][2]
+        self.sync("mios-b", "mios-c")
+        self.off = {"mios-b"}          # the machine it was removed on is off; the third one passes it on
+        self.sync("mios-a")
+        self.assertEqual(self.has("mios-a"), [])
+
+    def test_an_approval_comes_only_from_the_machine_it_was_made_on(self):
+        self.rules["mios-a"][2] = self.DEVICE
+        self.sync("mios-a", "mios-b")
+        self.off = {"mios-a"}
+        self.sync("mios-c")
+        self.assertEqual((self.has("mios-b"), self.has("mios-c")), ([self.DEVICE], []))
+        self.off = set()
+        self.sync("mios-c")
+        self.assertEqual(self.has("mios-c"), [self.DEVICE])
+
+    def test_a_device_this_machine_blocks_stays_blocked(self):
+        self.rules["mios-a"][2], self.rules["mios-b"][2] = self.DEVICE, "block id 1111:0001"
+        self.sync("mios-a", "mios-b")
+        self.assertEqual(self.has("mios-b"), ["block id 1111:0001"])
+
+    def test_only_named_machines_of_this_owner_and_tailnet_count(self):
+        self.rules["mios-a"][2] = self.DEVICE
+        self.sync("mios-a")
+        node = self.nodes["mios-a"]
+        for change in ({"DNSName": "mios-a.other.ts.net."}, {"Tags": ["tag:mios"]}, {"Tags": None, "UserID": 8}):
+            self.nodes["mios-a"], self.refused = {**node, **change}, []
+            self.sync("mios-b")
+            self.assertEqual((self.has("mios-b"), self.refused), ([], [("usb_approval_refused", "mios-a")]), change)
+        self.nodes["mios-a"], self.refused = node, []
+        self.config["security"]["usb_approvals"]["machines"].remove("mios-a")
+        self.sync("mios-b")
+        self.assertEqual((self.has("mios-b"), self.refused), ([], [("usb_approval_refused", "mios-a")]))
+
+    def test_unsigned_old_and_general_approvals_are_refused(self):
+        def payload(rule=self.DEVICE, age=0):
+            return json.dumps({"time": self.now - age, "approved": {rule: [self.now, ""]}, "removed": {}})
+        self.sync("mios-b")
+        for signer, text in (("mios-c", payload()), ("mios-a", payload(age=7200)), ("mios-a", payload(age=-7200)),
+                             ("mios-a", payload("allow id 1111:0001")), ("mios-a", payload(self.NATIVE)), ("mios-a", "[]"),
+                             ("mios-a", payload("allow id *:* " + self.DEVICE[19:])), ("mios-a", payload(self.DEVICE + "\nallow"))):
+            self.sign(signer, text)
+            self.refused = []
+            self.sync("mios-b")
+            self.assertEqual((self.has("mios-b"), self.refused), ([], [("usb_approval_refused", "mios-a")]), text)
+        self.sign("mios-a", payload())
+        (self.tmp / "mios-a.json").write_text((self.tmp / "mios-a.json").read_text().replace("S1", "S2"))  # changed after signing
+        self.sync("mios-b")
+        self.assertEqual(self.has("mios-b"), [])
+        self.sign("mios-a", payload())
+        self.sync("mios-b")
+        self.assertEqual(self.has("mios-b"), [self.DEVICE], "the same approval counts once it is signed and recent")
+
+    def test_every_machine_runs_it_and_the_old_timers_are_gone(self):
+        service = SSOT["units"]["mios-usb-approvals.service"]["Service"]
+        self.assertEqual(service["ExecStart"], "/usr/libexec/mios/mios-usbguard --sync-peers")
+        self.assertIn("disable --now", service["ExecStartPre"])
+        self.assertIn("enable mios-usb-approvals.timer", (ROOT / "usr/lib/systemd/system-preset/90-mios.preset").read_text().splitlines())
+        self.assertNotIn("mios-usb-allow-sync.timer", SSOT["user_units"])
 
 
 if __name__ == "__main__":
