@@ -13421,6 +13421,9 @@ upstream = "rdp_gnome"
 #                 Set it alike on every machine, in /etc/mios/mios.toml.
 #   pinned     -- exactly one host: set hosts = ["host:<blade>"] in /etc/mios/mios.toml.
 #
+# A service is offered while EVERY route of it answers, or, with partial = true, while any does. A route that is down
+# then keeps its port, where Tailscale answers 502: it routes a name only to a machine that has every port of it.
+#
 # `clients` (default the table's) is who the tailnet grant lets reach it: the tailnet's owner,
 # because these are terminals, an IDE and consoles; "autogroup:member" opens them to everyone in
 # the tailnet. host_access is what the rendered policy grants `clients` on every host tag, so
@@ -13487,6 +13490,7 @@ data    = "per-host"
 enabled = true
 routes  = ["llm_light", "cpu_node", "searxng", "whisper", "piper"]
 data    = "stateless"
+partial = true
 
 # A name of its own: only machines with a GPU lane host it.
 [tailscale.services.llm-heavy]
