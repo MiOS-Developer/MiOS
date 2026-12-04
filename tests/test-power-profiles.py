@@ -95,13 +95,18 @@ class Profiles(unittest.TestCase):
         self.assertTrue(hook.startswith("/usr/lib/tuned/profiles/"), "TuneD ignores a script outside its profile directories")
         self.assertTrue(os.access(ROOT + hook, os.X_OK))
         self.assertIn("/usr/lib/tuned/profiles", ssot()["security"]["fapolicyd_trust"]["roots"], "fapolicyd refuses the script")
-        fake = ('nvidia-smi() { case $1 in --query*) printf "0, 450.00\\n1, [N/A]\\n" ;; *) echo "$@" >&2 ;; esac; }\n')
-        with open(ROOT + hook) as f:
-            script = fake + f.read()
-        env = dict(os.environ, TUNED_gpu_power_pct=str(profile["variables"]["gpu_power_pct"]))
-        for argument, want in (("start", "-i 0 -pl 247"), ("verify", ""), ("stop", "-i 0 -pl 450")):
-            got = subprocess.run(["sh", "-c", script, "hook", argument], env=env, capture_output=True, text=True)
-            self.assertEqual(got.stderr.strip(), want)
+        # A real executable on a private PATH works under both dash and Fedora's bash-as-sh;
+        # dash rejects a function named nvidia-smi before it can exercise the hook at all.
+        with tempfile.TemporaryDirectory(prefix="mios-power-hook-") as bindir:
+            fake = Path(bindir, "nvidia-smi")
+            fake.write_text('#!/bin/sh\ncase $1 in --query*) printf "0, 450.00\\n1, [N/A]\\n" ;; *) echo "$@" >&2 ;; esac\n')
+            fake.chmod(0o755)
+            env = dict(os.environ, PATH=bindir + os.pathsep + os.defpath,
+                       TUNED_gpu_power_pct=str(profile["variables"]["gpu_power_pct"]))
+            for argument, want in (("start", "-i 0 -pl 247"), ("verify", ""), ("stop", "-i 0 -pl 450")):
+                got = subprocess.run([ROOT + hook, argument], env=env, capture_output=True, text=True)
+                self.assertEqual(got.returncode, 0, got.stderr)
+                self.assertEqual(got.stderr.strip(), want)
 
 
 class ThermalGovernor(unittest.TestCase):
