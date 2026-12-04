@@ -1180,6 +1180,9 @@ apply = []
 # The Linux groups PostgreSQL decides about. wheel, docker and libvirt give full control of the machine:
 # name them only once PostgreSQL asks every program for a password.
 groups = []
+# Linux logins that PostgreSQL does not decide about: never changed, never blocked. mios-editor is the login of the cloud
+# machines. Someone who signs in with an SSH key only, without a password in PostgreSQL, belongs here too.
+keep = ["mios-editor"]
 
 # ----------------------------------------------------------------------------
 # [mios] -- AI Agent Persona. Replaces hardcoded identity strings in the
@@ -2648,8 +2651,8 @@ enable = false
 # Turn one on with `systemctl enable --now <unit>`.
 [security.preset_hold]
 units = [
-  # sshd.
-  "mios-ssh-ca.service", "mios-ssh-host-cert.service", "mios-ssh-host-cert.timer",
+  # Logins and sshd. mios-account-sync stays off until PostgreSQL asks every program for a password.
+  "mios-account-sync.service", "mios-ssh-ca.service", "mios-ssh-host-cert.service", "mios-ssh-host-cert.timer",
   # Keyboards and programs: a policy that does not know them blocks them.
   "usbguard.service", "fapolicyd.service",
   # Network.

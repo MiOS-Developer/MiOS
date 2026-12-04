@@ -49,10 +49,15 @@ def plan(people, logins, passwords, members, packaged, allowed) -> list[tuple]:
             if login.pw_uid > mios_access.OWNER_UID and login.pw_name not in packaged}
     taken = {login.pw_uid for login in logins}
     reserved = packaged | {login.pw_name for login in logins} - have.keys()
-    people = [p for p in people if p["linux"] and p["uid"] > mios_access.OWNER_UID]
+    people = [p for p in people if p["linux"]]
     for p in people:
         name, uid = p["name"], p["uid"]
+        if 0 < uid <= mios_access.OWNER_UID:    # the owner, or a system account
+            continue
         if name not in have:
+            if uid <= 0:
+                steps.append((f"not create {name}: PostgreSQL has no user number for this person", name, [], None))
+                continue
             if uid in taken or name in reserved:
                 steps.append((f"not create {name}: the name or the number {uid} is taken here", name, [], None))
                 continue
@@ -108,7 +113,7 @@ def sync(settings: dict) -> tuple[list[str], list[dict]]:
             print(f"The signed copy of the people was not renewed: {exc}", flush=True)
     people = mios_access.people(rows)
     steps = plan(people, pwd.getpwall(), shadow(), {g.gr_name: g.gr_mem for g in grp.getgrall()},
-                 packaged_logins(), settings["groups"])
+                 packaged_logins() | set(settings["keep"]), settings["groups"])
     apply = "logins" in settings["apply"] and os.access("/etc", os.W_OK)
     for _what, name, command, stdin in steps if apply else ():
         if command:

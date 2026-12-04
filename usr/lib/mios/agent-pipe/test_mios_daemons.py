@@ -490,13 +490,13 @@ class TestMiosAccountSync(unittest.TestCase):
             target.start()
             self.addCleanup(target.stop)
 
-    def _pass(self, *rows, apply=("logins",), groups=("video", "wheel"), etc_writable=True):
+    def _pass(self, *rows, apply=("logins",), groups=("video", "wheel"), etc_writable=True, keep=("mios-editor",)):
         """One pass over the database rows given: (the report, the commands it ran)."""
         with patch.object(access, "from_database", return_value=list(rows) or None), \
                 patch.object(sync_mod.os, "access", return_value=etc_writable), \
                 patch.object(access, "save"), patch.object(sync_mod, "subprocess") as programs:
             programs.run.return_value = MagicMock(returncode=0)
-            report, _people = sync_mod.sync({"apply": list(apply), "groups": list(groups)})
+            report, _people = sync_mod.sync({"apply": list(apply), "groups": list(groups), "keep": list(keep)})
         calls = programs.run.call_args_list
         self.stdin = [c.kwargs["input"] for c in calls if c.kwargs["input"]]
         return report, [c.args[0] for c in calls]
@@ -540,6 +540,34 @@ class TestMiosAccountSync(unittest.TestCase):
         self.assertEqual(self._pass(self.OWNER)[1], [])
         back = dict(self.ANNA, name="bob", password_hash="$6$b$b", groups="", is_admin=False)
         self.assertEqual(self._pass(self.OWNER, back)[1], [["usermod", "-e", "", "bob"]])
+
+    def test_a_person_without_a_number_is_neither_blocked_nor_skipped_silently(self):
+        for uid in (None, 0):
+            new = dict(self.ANNA, uid=uid)
+            self.logins = self.logins[:3]
+            report, commands = self._pass(self.OWNER, new)
+            self.assertEqual((report, commands), (["not create anna: PostgreSQL has no user number for this person"], []), uid)
+            self.logins.append(_login("anna", 2001))
+            self.shadow["anna"] = (self.ANNA["password_hash"], "")
+            report, commands = self._pass(self.OWNER, new, groups=())
+            self.assertEqual((report, commands), ([], []), uid)
+
+    def test_a_login_the_owner_keeps_is_never_changed_or_blocked(self):
+        self.logins.append(_login("mios-editor", 1006))
+        self.assertEqual(self._pass(self.OWNER), ([], []))
+        self.assertEqual(self._pass(self.OWNER, keep=())[1], [["usermod", "-e", "1", "mios-editor"]])
+        row = dict(self.ANNA, name="mios-editor", uid=1006)
+        report, commands = self._pass(self.OWNER, row)
+        self.assertEqual(commands, [])
+        self.assertTrue(report[0].startswith("not create mios-editor"), report)
+
+    def test_one_wrong_row_does_not_stop_the_others(self):
+        bad = [dict(self.ANNA, name=f"bad{n}", uid=2100 + n, meta=meta)
+               for n, meta in enumerate((["open-webui"], "open-webui", 1, {"services": "x"}, {"services": 1}))]
+        with patch.object(access.subprocess, "run", return_value=MagicMock(returncode=0, stdout=json.dumps([self.OWNER, *bad, self.ANNA]))):
+            rows = access.from_database()
+        self.assertEqual([p["services"] for p in access.people(rows) if p["name"] != "anna"], [set()] * 6)
+        self.assertEqual(access.people(rows)[-1]["services"], {"open-webui"})
 
     def test_only_the_allowed_groups_follow_the_database(self):
         self.logins.append(_login("anna", 2001))
@@ -597,8 +625,10 @@ class TestMiosAccountSync(unittest.TestCase):
     def test_the_vendor_default_changes_nothing(self):
         import tomllib
         with open(os.path.join(root_dir, "usr/share/mios/mios.toml"), "rb") as f:
-            accounts = tomllib.load(f)["accounts"]
-        self.assertEqual((accounts["apply"], accounts["groups"]), ([], []))
+            data = tomllib.load(f)
+        self.assertEqual((data["accounts"]["apply"], data["accounts"]["groups"]), ([], []))
+        self.assertIn("mios-editor", data["accounts"]["keep"], "the login of the cloud machines would be blocked")
+        self.assertIn("mios-account-sync.service", data["security"]["preset_hold"]["units"], "an update would switch it on")
 
 def _run_extra_account_sync(): return 0
 

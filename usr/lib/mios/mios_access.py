@@ -1,6 +1,6 @@
 # AI-hint: The people in PostgreSQL and what each of them may reach. mios-account-sync reads them and keeps a signed copy for the Tailscale rules, image builds and while PostgreSQL is down.
 # AI-related: usr/libexec/mios/mios-account-sync, usr/libexec/mios/mios-tailscale-sync, usr/libexec/mios/mios-ai-firstboot, account (pgvector table)
-# AI-functions: from_database, save, load, people, image_list
+# AI-functions: _meta, from_database, save, load, people, image_list
 """The people in PostgreSQL and what each of them may reach. Nobody else has access.
 
 A person is an enabled row of the `account` table with a password, a service or a Tailscale login:
@@ -32,6 +32,11 @@ _PASSWORD = re.compile(r"\$[0-9a-z]+\$[A-Za-z0-9./$=,+-]+")  # a hash; a line br
 _TAILSCALE = re.compile(r"[^\s@\"]+@[A-Za-z0-9.-]+")
 
 
+def _meta(row: dict) -> dict:
+    """The column takes any JSON, and one wrong row must not stop everyone else's."""
+    return row["meta"] if isinstance(row.get("meta"), dict) else {}
+
+
 def from_database() -> list[dict] | None:
     """The rows of the people, or None while PostgreSQL does not answer or does not know the owner
     yet: a database that is being set up must not take anyone's access away."""
@@ -42,8 +47,7 @@ def from_database() -> list[dict] | None:
         return None
     if not any(row.get("uid") == OWNER_UID for row in rows):
         return None
-    return [row for row in rows if row.get("password_hash") or (row.get("meta") or {}).get("services")
-            or (row.get("meta") or {}).get("tailscale")]
+    return [row for row in rows if row.get("password_hash") or _meta(row).get("services") or _meta(row).get("tailscale")]
 
 
 def _ssh_keygen(*args: str, text: str) -> str:
@@ -83,7 +87,8 @@ def people(rows: list[dict]) -> list[dict]:
     """What the rows say, reduced to values that cannot do anything else."""
     out = []
     for row in rows:
-        meta, uid = row.get("meta") or {}, row.get("uid")
+        meta, uid = _meta(row), row.get("uid")
+        services = meta.get("services")
         groups = [g.strip() for g in (row.get("groups") or "").split(",")] + ["wheel"] * bool(row.get("is_admin"))
         if not _NAME.fullmatch(str(row.get("name"))):
             continue
@@ -93,7 +98,7 @@ def people(rows: list[dict]) -> list[dict]:
             "display": re.sub(r"[^\w .'-]", "", row.get("display") or ""),
             "linux": row.get("os_targets") in ("both", "linux"),
             "groups": {g for g in groups if _NAME.fullmatch(g)},
-            "services": {str(s) for s in meta.get("services") or []},
+            "services": {str(s) for s in services} if isinstance(services, list) else set(),
             "tailscale": meta["tailscale"] if _TAILSCALE.fullmatch(str(meta.get("tailscale"))) else "",
             "password": row["password_hash"] if _PASSWORD.fullmatch(str(row.get("password_hash"))) else "",
         })
