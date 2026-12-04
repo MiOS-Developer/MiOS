@@ -125,21 +125,21 @@ class TestLayoutSurfaceChecks(unittest.TestCase):
 
     def test_positive_footer_tools_collapsed_and_expanded(self):
         st = {"inner": {"w": 1440, "h": 810}, "tools": self._valid_tools()}
-        self.assertEqual(P.check_footer_tools("tabs-collapsed", st, {"right": 49}), [])
-        self.assertEqual(P.check_footer_tools("tabs-expanded", st, {"right": 242}), [])
+        self.assertEqual(P.check_footer_tools("tabs-shown", st, {"right": 49}), [])
+        self.assertEqual(P.check_footer_tools("tabs-shown", st, {"right": 242}), [])
 
     def test_negative_clipped_footer_button_in_collapsed_rail_fails(self):
         tools = self._valid_tools()
         tools[2]["y"] = 829  # off-screen below 810px window
         st = {"inner": {"w": 1440, "h": 810}, "tools": tools}
-        errs = P.check_footer_tools("tabs-collapsed", st, {"right": 49})
+        errs = P.check_footer_tools("tabs-shown", st, {"right": 49})
         self.assertTrue(any("clipped or off-screen" in e for e in errs), errs)
 
     def test_negative_firefox_builtin_sidebar_tool_fails(self):
         tools = self._valid_tools()
         tools[0] = {"view": "viewBookmarksSidebar", "miosApp": "", "x": 8, "y": 680, "w": 32, "h": 32, "shown": True}
         st = {"inner": {"w": 1440, "h": 810}, "tools": tools}
-        errs = P.check_footer_tools("tabs-collapsed", st, {"right": 49})
+        errs = P.check_footer_tools("tabs-shown", st, {"right": 49})
         self.assertTrue(any("Firefox built-in tool" in e for e in errs), errs)
 
     def test_positive_chat_surface_valid(self):
@@ -231,6 +231,54 @@ class TestLayoutSurfaceChecks(unittest.TestCase):
         }
         errs = P.check_chat_surface(rv)
         self.assertTrue(any("MiOS-AI model selector" in e for e in errs), errs)
+
+
+class TestPanelChecks(unittest.TestCase):
+    LAYOUT = {"chat_at_end": True, "tabs_width_px": 260, "chat_width_px": 380}
+
+    def states(self):
+        def box(x, w, hidden):
+            return {"x": x, "w": w, "right": x + w, "hidden": hidden}
+
+        def state(tabs_shown, chat_shown):
+            return {"inner": {"w": 1440, "h": 810}, "content": {"x": 0, "y": 0, "w": 1440, "h": 810},
+                    "edgesArePage": [not tabs_shown, not chat_shown], "pageCut": tabs_shown or chat_shown,
+                    "boxes": {"#sidebar-container": box(8 if tabs_shown else -268, 260, not tabs_shown),
+                              "#sidebar-box": box(1052 if chat_shown else 1448, 380, not chat_shown)}}
+
+        return {"panels-hidden": state(False, False), "tabs-shown": state(True, False),
+                "chat-shown": state(False, True), "panels-hidden-again": state(False, False)}
+
+    def test_positive_hidden_by_default_and_shown_at_their_edges(self):
+        self.assertEqual(P.check_panels(self.states(), self.LAYOUT), [])
+
+    def test_negative_each_wrong_state_is_reported(self):
+        def shown_at_startup(s):
+            s["panels-hidden"]["boxes"]["#sidebar-box"]["hidden"] = False
+
+        def takes_clicks(s):
+            s["panels-hidden-again"]["edgesArePage"] = [True, False]
+
+        def wrong_width(s):
+            s["chat-shown"]["boxes"]["#sidebar-box"].update(x=1126, w=306)
+
+        def wrong_side(s):
+            s["tabs-shown"]["boxes"]["#sidebar-container"].update(x=1172, right=1432)
+
+        def page_behind(s):
+            s["tabs-shown"]["pageCut"] = False
+
+        def page_resized(s):
+            s["chat-shown"]["content"]["w"] = 1060
+
+        for change, needle in ((shown_at_startup, "panels-hidden: #sidebar-box is shown"), (takes_clicks, "takes clicks"),
+                               (wrong_width, "306px wide, SSOT 380px"), (wrong_side, "not on the left"),
+                               (page_behind, "painted behind"), (page_resized, "does not fill the window")):
+            with self.subTest(change=change.__name__):
+                states = self.states()
+                change(states)
+                errs = P.check_panels(states, self.LAYOUT)
+                self.assertTrue(any(needle in e for e in errs), errs)
 
 
 @unittest.skipUnless(LIVE, "set MIOS_PORTAL_LIVE=1 to launch headless MiOS-Portal instances")

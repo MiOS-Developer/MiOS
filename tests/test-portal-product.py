@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Hermetic positive and negative controls for the MiOS-Portal SSOT spec (mp-01..03): the [desktop.portal.gecko] table renders every src/mios-portal product file through [dotfiles.registry.portal-*]; the portal-product gate rejects a pinned version, a literal colour or port, an unregistered file, a missing Gecko linkage exception and a phase header that disagrees with [build.phases]; the stager fills @BUILD sentinels only in the build copy.
 # AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-dotfiles-render, usr/libexec/mios/mios-portal-tree, tools/drift-checks.py, automation/67-bake-portal.sh
-# AI-functions: Root, TestRender, TestGate, TestStage
+# AI-functions: Root, TestRender, TestSidePanels, TestChatAnswers, TestGate, TestStage
 """Every case runs in a throwaway copy of the files it needs; the repository is only read."""
 
 import json
@@ -23,13 +23,14 @@ NEEDED = [
     "usr/libexec/mios/mios-dotfiles-render",
     "usr/libexec/mios/mios-portal-tree",
     "usr/share/mios/portal/icon-512.png",
+    "usr/lib/mios/portal/mios-autoconfig.cfg",
     "tools/drift-checks.py",
     "automation/67-bake-portal.sh",
     "usr/bin/mios-portal",
 ]
 SURFACES = ["portal-surfer", "portal-mozconfig-common", "portal-mozconfig-linux", "portal-lane-artifact",
             "portal-lane-full", "portal-branding-prefs", "portal-chrome", "portal-policies", "portal-prefs",
-            "portal-autoconfig"]
+            "portal-autoconfig", "portal-autoconfig-installed"]
 
 
 CHAT_PROVIDER_NODE = r'''
@@ -264,6 +265,37 @@ class TestRender(Case):
         self.assertOk(self.root.render("portal-prefs"))
         self.assertIn('pref("mios.portal.chat.end", false);', self.root.read(f"{TREE}/install/browser/defaults/preferences/mios-portal.js"))
 
+    def test_no_side_panel_is_shown_or_pinned_at_startup(self):
+        # A panel that is shown lies over the page and takes its clicks; only the person may show one.
+        self.assertOk(self.root.render())
+        auto = self.root.read(f"{TREE}/install/mios-autoconfig.cfg")
+        startup = auto[auto.rindex("\ntry {"):]
+        self.assertIn('"browser-window-before-show"', startup)
+        for opens in (".show(", ".pin(", "expanded", "-pinned", "-open"):
+            self.assertNotIn(opens, startup)
+        panel = auto[auto.index("\n    [mios-side] {"):]
+        self.assertIn("visibility: hidden !important;", panel[:panel.index("}")])
+
+    def test_the_side_panels_are_styled_in_one_place(self):
+        baked = self.root.read(f"{TREE}/src/browser/themes/custom/shared/shared.inc.css")
+        for rule in ("position: fixed", "backdrop-filter", "::before", ".tabbrowser-tab"):
+            self.assertNotIn(rule, baked)
+
+    def test_the_side_panels_take_their_sizes_and_glass_from_the_ssot(self):
+        for key, new, rendered in (("panel_reveal_px      = 24", "31", "revealPx: 31,"),
+                                   ("panel_reveal_delay_ms = 120", "133", "revealDelay: 133,"),
+                                   ("panel_transition_ms  = 220", "234", "transition: 234,"),
+                                   ("panel_page_min_px    = 480", "487", "pageMinPx: 487\n"),
+                                   ("dock_hide_delay_ms       = 600", "613", "hideDelay: 613,"),
+                                   ("tabs_width_px        = 260", "271", ', 271);'),
+                                   ("chat_width_px        = 380", "401", ', 401);'),
+                                   ("\nfill_opacity_pct = 22", "29", "--mios-fill: color-mix(in srgb, {bg} 29%")):
+            with self.subTest(key=key):
+                self.root.edit("usr/share/mios/mios.toml", key, key[:key.rindex(" ") + 1] + new)
+                self.assertOk(self.root.render("portal-autoconfig"))
+                self.assertIn(rendered.format(bg=self.root.ssot()["colors"]["bg"]),
+                              self.root.read(f"{TREE}/install/mios-autoconfig.cfg"))
+
     def test_negative_a_palette_change_reaches_the_chrome_css(self):
         bg = self.root.ssot()["colors"]["bg"]
         text = self.root.read("usr/share/mios/mios.toml")
@@ -282,6 +314,142 @@ class TestRender(Case):
         self.root.edit("usr/share/mios/mios.toml", 'home_url     = "http://localhost:${MIOS_PORTS_AGENT_PIPE}/"',
                        'home_url     = "http://localhost:${MIOS_PORTS_NO_SUCH_PORT}/"')
         self.assertFails(self.root.render("portal-prefs"), "unresolved reference")
+
+
+PANEL_NODE = r'''
+const fs=require('fs'),vm=require('vm');
+const input=JSON.parse(fs.readFileSync(0,'utf8'));
+const match=fs.readFileSync(input.path,'utf8').match(/^function miosPanelState\([^\n]*\n[\s\S]*?^}/m);
+if(!match)throw new Error('missing miosPanelState');
+let now=0,next=1;const due=new Map(),drawn=[];
+const timers={setTimeout(fn,ms){due.set(next,[now+ms,fn]);return next++;},clearTimeout(id){due.delete(id);}};
+const ctx={timers,options:{revealDelay:100,hideDelay:600},draw:panel=>drawn.push(panel.shown)};
+vm.createContext(ctx);vm.runInContext(match[0]+';this.panel=miosPanelState(options,timers,draw)',ctx);
+const seen=[ctx.panel.shown];
+for(const [call,...args] of input.steps){
+  if(call==='wait'){
+    now+=args[0];
+    for(const [id,[at,fn]] of [...due])if(at<=now&&due.delete(id))fn();
+    seen.push(ctx.panel.shown);
+  }else ctx.panel[call](...args);
+}
+process.stdout.write(JSON.stringify({seen,pinned:ctx.panel.pinned,drawn}));
+'''
+
+
+class TestSidePanels(unittest.TestCase):
+    """A panel shows 100 ms after the pointer came to its edge and hides 600 ms after it left."""
+
+    def panel(self, *steps):
+        payload = {"path": os.path.join(REPO, "usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl"), "steps": steps}
+        proc = subprocess.run(["node", "-e", PANEL_NODE], input=json.dumps(payload), capture_output=True, text=True,
+                              check=True, timeout=15)
+        return json.loads(proc.stdout)
+
+    def seen(self, *steps):
+        return self.panel(*steps)["seen"]
+
+    def test_hidden_until_the_pointer_rests_at_the_edge(self):
+        self.assertEqual(self.seen(["wait", 5000]), [False, False])
+        self.assertEqual(self.seen(["pointer", "edge"], ["wait", 99], ["wait", 1]), [False, False, True])
+        self.assertEqual(self.seen(["pointer", "edge"], ["wait", 50], ["pointer", "away"], ["wait", 5000]),
+                         [False, False, False])
+
+    def test_hides_after_the_pointer_left_and_not_while_it_is_inside(self):
+        shown = [["pointer", "edge"], ["wait", 100]]
+        self.assertEqual(self.seen(*shown, ["pointer", "panel"], ["wait", 5000]), [False, True, True])
+        self.assertEqual(self.seen(*shown, ["pointer", "away"], ["wait", 599], ["pointer", "away"], ["wait", 1]),
+                         [False, True, True, False])
+        self.assertEqual(self.seen(*shown, ["pointer", "away"], ["wait", 500], ["pointer", "panel"], ["wait", 5000]),
+                         [False, True, True, True])
+
+    def test_a_menu_a_dragged_tab_and_typing_hold_it(self):
+        for reason in ("menu", "drag", "typing"):
+            with self.subTest(reason=reason):
+                self.assertEqual(self.seen(["pointer", "edge"], ["wait", 100], ["hold", reason, True], ["pointer", "away"],
+                                           ["wait", 5000], ["hold", reason, False], ["wait", 600]),
+                                 [False, True, True, False])
+
+    def test_a_field_that_holds_a_hidden_panel_does_not_show_it(self):
+        self.assertEqual(self.seen(["hold", "typing", True], ["wait", 5000]), [False, False])
+
+    def test_a_click_on_the_page_hides_it_at_once(self):
+        result = self.panel(["pointer", "edge"], ["wait", 100], ["hold", "typing", True], ["pointer", "away"],
+                            ["leave"], ["wait", 0])
+        self.assertEqual(result["seen"], [False, True, False])
+
+    def test_a_click_at_the_edge_is_for_the_page(self):
+        self.assertEqual(self.seen(["pointer", "edge"], ["leave"], ["pointer", "edge"], ["wait", 5000],
+                                   ["pointer", "away"], ["pointer", "edge"], ["wait", 100]), [False, False, True])
+
+    def test_the_pin_keeps_it_open_until_it_is_released(self):
+        shown = [["pointer", "edge"], ["wait", 100], ["pin", True], ["pointer", "away"], ["leave"], ["wait", 5000]]
+        self.assertEqual(self.seen(*shown), [False, True, True])
+        self.assertEqual(self.seen(*shown, ["pin", False], ["wait", 600]), [False, True, True, False])
+        self.assertFalse(self.panel(*shown, ["hide"])["pinned"])
+
+
+STARTUP_NODE = r'''
+const fs=require('fs'),vm=require('vm');
+const requests=[],errors=[];
+// The shipped chat records of a browser that wants version 12 of them.
+const shipped=[{feature:'chat',kind:'params',model:'generic',model_choice_id:'0',version:'12.4',modules:'kept'},
+  {feature:'chat',kind:'params',model:'generic',model_choice_id:'0',version:'11.4',modules:'old'},
+  {feature:'chat',kind:'params',model:'cloud',model_choice_id:'1',version:'12.4'}];
+const utils={GENERIC_MODEL_NAME:'generic',FEATURE_MAJOR_VERSIONS:{chat:12},FALLBACK_MODELS:{},
+  checkMajorVersion:(version,major)=>version.split('.')[0]===String(major),
+  _setRemoteClientForTesting(client){utils.client=client;},async refreshModelsDataCache(){}};
+const modules={Utils:utils,openAIEngine:{openAIEngine:{}},IntentClassifier:{IntentClassifier:{async getPromptIntent(){return 'search';}}},
+  AuthProvider:{AuthProvider:{}},AIWindow:{AIWindow:{}}};
+const answer=body=>({json:async()=>body});
+const extras={URL,fetch:async(url,options)=>{
+  if(!options)return answer({data:shipped});
+  requests.push([url,JSON.parse(options.body).model]);
+  return answer({choices:[{message:{content:'local answer'}}]});}};
+const ctx={lockPref(){},Ci:{},Cc:new Proxy({},{get:()=>({getService:()=>({loadAndRegisterSheet(){}})})}),
+  Cu:{importGlobalProperties(names){for(const name of names)ctx[name]=extras[name];},reportError(e){errors.push(String(e));}},
+  ChromeUtils:{importESModule(uri){
+    const name=uri.split('/').pop().split('.')[0];
+    if(modules[name])return modules[name];
+    throw new Error('not in this browser: '+uri);}},
+  Services:{prefs:{unlockPref(){},setBoolPref(){},setStringPref(){},setIntPref(){},getStringPref:(key,other)=>other},
+    obs:{addObserver(){}},io:{newURI:x=>x}}};
+vm.createContext(ctx);vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),ctx);
+(async()=>{
+  const engine=await modules.openAIEngine.openAIEngine._createEngine({baseURL:'https://cloud.example/v1',modelId:'cloud'});
+  const said=await engine.run({args:[{role:'user',content:'what is this?'}]});
+  process.stdout.write(JSON.stringify({requests,errors,said:said.text,records:await utils.client.get(),
+    intent:await modules.IntentClassifier.IntentClassifier.getPromptIntent('what is this?')}));
+})().catch(error=>{console.error(error,errors);process.exitCode=1;});
+'''
+
+
+class TestChatAnswers(Case):
+    """Runs the whole startup file with stand-ins for the browser's modules."""
+
+    def setUp(self):
+        super().setUp()
+        self.assertOk(self.root.render("portal-autoconfig"))
+        proc = subprocess.run(["node", "-e", STARTUP_NODE, self.root.p(f"{TREE}/install/mios-autoconfig.cfg")],
+                              capture_output=True, text=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.result = json.loads(proc.stdout)
+        self.model = self.root.ssot()["ai"]["model"]
+
+    def test_a_question_is_for_the_chat_and_not_a_web_search(self):
+        self.assertEqual(self.result["intent"], "chat")
+
+    def test_a_question_stays_with_mios_ai(self):
+        port = self.root.ssot()["ports"]["agent_pipe"]
+        self.assertEqual(self.result["requests"], [[f"http://localhost:{port}/v1/chat/completions", self.model]])
+        self.assertEqual(self.result["said"], "local answer")
+
+    def test_the_local_models_fit_the_browsers_version_of_the_records(self):
+        own = [r for r in self.result["records"] if r["model"] == self.model]
+        self.assertTrue(own)
+        for record in own:
+            self.assertEqual((record["version"], record["modules"]), ("12.4", "kept"))
+        self.assertNotIn("cloud", [r["model"] for r in self.result["records"]])
 
 
 class TestGate(Case):

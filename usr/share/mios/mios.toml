@@ -19560,6 +19560,12 @@ template = "usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl"
 target   = "src/mios-portal/install/mios-autoconfig.cfg"
 literals = "js"
 
+# The copy of the startup file that a machine installs with the system files.
+[dotfiles.registry.portal-autoconfig-installed]
+template = "usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl"
+target   = "usr/lib/mios/portal/mios-autoconfig.cfg"
+literals = "js"
+
 # Cockpit selects branding/<os-release ID>; logo.png/favicon.ico/apple-touch-icon.png link to usr/share/mios/branding/icon.png.
 [dotfiles.registry.cockpit-branding]
 template = "usr/share/mios/theme/templates/cockpit-branding.css.tmpl"
@@ -21430,21 +21436,22 @@ chat_url     = "${MIOS_BROWSER_AI_PROVIDER_URL}"
 # cameras (media.role=Camera); false keeps Gecko's direct /dev/video* enumeration only.
 pipewire_camera = true                 # media.webrtc.camera.allow-pipewire
 
-# Sketch layout (MP-5): left vertical tab sidebar, collapsible, with the apps/tools footer; web content
-# edge to edge; right chat panel that auto-hides to a peek strip; compact density; no window controls.
-# The booleans become mios.portal.* prefs that the baked chrome CSS (custom/shared/shared.inc.css)
-# reads with @media -moz-pref(), so flipping one here changes the render after a re-render.
+# Sketch layout (MP-5): web content edge to edge, tabs and apps in a panel on the left, the chat in a panel on the right,
+# compact density, no window controls. The booleans become sidebar.* and mios.portal.* prefs.
+# Both panels are hidden until the pointer comes near their edge, and hide [theme.shell].dock_hide_delay_ms after it has
+# left them; the pin in a panel keeps it open. Their glass is the shell's ([theme.shell], hyprglass preset "mios").
 [desktop.portal.gecko.layout]
 vertical_tabs        = true             # sidebar.verticalTabs
 tabs_at_start        = true             # sidebar.position_start: the tab sidebar on the left (LTR)
-tabs_visibility      = "expand-on-hover"  # sidebar.visibility: collapsed rail that expands on hover
+tabs_visibility      = "always-show"    # sidebar.visibility: the tab panel hides as a whole, its rows never shrink to icons
 tools                = "aichat,history,bookmarks"   # sidebar.main.tools: the apps/tools footer of the tab sidebar
-chat_at_end          = true             # mios.portal.chat.end: the chat panel docks opposite the tabs (right)
-chat_autohide        = true             # mios.portal.chat.autohide: chat overlays the page, hidden to a peek strip
-chat_width_px        = 380              # chat panel width when revealed
-chat_peek_px         = 6                # visible edge strip of the hidden chat panel; hover it to slide in
-chat_peek_opacity   = 0.35             # opacity of the collapsed chat panel peek strip
-chat_transition_ms  = 220              # slide-in transition duration in ms
+chat_at_end          = true             # mios.portal.chat.end: chat panel right, tab panel left; false swaps them
+tabs_width_px        = 260              # tab panel width
+chat_width_px        = 380              # chat panel width
+panel_reveal_px      = 24               # a pointer this close to the window's left or right edge shows the panel there
+panel_reveal_delay_ms = 120             # after the pointer has rested there this long
+panel_transition_ms  = 220              # sliding in and out
+panel_page_min_px    = 480              # a pinned panel stands beside the page while the page keeps this width, else over it
 uidensity            = 1                # browser.uidensity: 1 = compact
 hide_window_controls = true             # mios.portal.hide-window-controls: window controls are the shell's
 transparent_content  = true             # browser.tabs.allow_transparent_browser: pages composite over the glass
