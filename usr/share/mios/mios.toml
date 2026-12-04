@@ -1058,6 +1058,8 @@ SupplementaryGroups = "mios-hermes mios-agent-pipe"
 WorkingDirectory = "/var/lib/mios/agent-pipe"
 comment_credential = "# Portal login: mios-credential-apply.service writes the mios.html credential to\n# /run/credstore (0400 root); ImportCredential hands it to this uid."
 ImportCredential = ["mios.portal.password", "mios.portal.user"]
+comment_key = "# This machine's key for the login database. Only root can read the file, so no other service of mios-ai has it."
+OpenFile = "/var/lib/mios/login/key:login-key:read-only,graceful"
 EnvironmentFile = ["-/etc/mios/agent-pipe.env", "-/etc/mios/install.env"]
 Environment = [
   "MIOS_PORTS_AGENT_PIPE=${MIOS_PORTS_AGENT_PIPE}",
@@ -1348,12 +1350,10 @@ provenance_taint = true
 # MIOS_PGVECTOR_PASS in the build environment bakes that value into a 0644 file under
 # /usr and the key-only gate stayed green. Every value below is a placeholder
 # and none is a secret; changing any of them is a NEW finding by design.
-max_literals = 4
+max_literals = 2
 grandfathered = [
   "usr/lib/systemd/system/mios-ha-bootstrap.service:HA_PASSWORD=mios",
-  "usr/share/containers/systemd/mios-guacamole.container:POSTGRESQL_PASSWORD=mios",
   "usr/share/containers/systemd/mios-open-webui.container:RAG_OPENAI_API_KEY=sk-noop",
-  "usr/share/containers/systemd/mios-pgvector.container:POSTGRES_PASSWORD=mios",
 ]
 
 # [security.redact] -- task_3237 redaction on PERSIST; every schema table sits in
@@ -1787,14 +1787,16 @@ max_proposals_per_pass = 3   # cap proposals drafted per loop pass (bounded chan
 # an overlay. The people are not here: PostgreSQL decides who they are. Without servers, every machine asks its own.
 # ----------------------------------------------------------------------------
 [shared_login]
-servers          = []     # vendor/host only: how the Portal reaches the database on each machine (PostgreSQL connection texts)
-certificate_days = 365    # each machine's own certificate
+machine          = ""     # host only: which of the machines below this one is
+machines         = {}     # host only: the machines that hold the login database, each with its address on the tailnet. Empty: none
+certificate_days = 3650   # each machine's own certificate. The others know it by heart, so a new one has to reach them all
 
 # Who may connect: a machine with its own certificate, always encrypted. The certificate's name is the role. No
 # passwords exist. The socket is inside the container and shared with nobody, so only the machine's root reaches it.
 connections = [
-  "hostssl  login  +portal   all  cert",
-  "local    all    postgres       trust",
+  "hostssl  login        +portal   all  cert",
+  "hostssl  replication  +portal   all  cert",      # the copies
+  "local    all          postgres       trust",
 ]
 
 tables = '''
@@ -1845,7 +1847,7 @@ CREATE TABLE portal_session (
     device   text
 );
 
--- Each machine signs in as itself: CREATE ROLE "<machine>" LOGIN IN ROLE portal
+-- Each machine signs in as itself, with a role that mios-login-db.py makes.
 -- It reads the people and never changes them. People are switched off, not deleted, so nobody gets an old user number.
 CREATE ROLE portal NOLOGIN;
 GRANT SELECT ON account TO portal;
@@ -1855,6 +1857,7 @@ COMMIT;
 '''
 
 [shared_login.settings]   # postgresql.conf
+listen_addresses         = "127.0.0.1"     # [tailscale.serve.routes.login_db] takes it to the other machines
 ssl                      = "on"
 ssl_min_protocol_version = "TLSv1.3"
 synchronous_commit       = "on"     # a login counts only once it is saved
@@ -1881,7 +1884,7 @@ require_login = true     # false ONLY if a reverse proxy already authenticates; 
 # asks every program for a password: until then any program on the machine could write itself a login.
 # The Portal's own pages, terminals and tools have the owner's rights, so only the owner and administrators get them.
 # Everyone else can still sign in for the services they may use.
-# Once [shared_login].servers is set, the login database of all machines decides all of this, and everyone uses their own
+# Once [shared_login].machines is set, the login database of all machines decides all of this, and everyone uses their own
 # password. On the machine itself (http://localhost:<[ports].agent_pipe>) the password below keeps working.
 user          = ""       # empty = inherits [identity].username
 password      = ""       # empty = inherits [identity].default_password
@@ -7674,7 +7677,7 @@ memory_provider = "pgvector"
 memguard_judge_mode = "model"
 host        = "127.0.0.1"
 user        = "mios"
-pass        = "mios"
+pass        = ""
 db          = "mios"
 data_dir    = "/var/lib/mios/pgvector"
 restore_sql = "/var/lib/mios/pgvector-restore.sql"
@@ -7716,6 +7719,52 @@ backup_keep    = 7
 # the quadlet renders; flip false to bind 0.0.0.0 (off-box exposure -- only for
 # a deliberately federated deployment).
 listen_loopback = true
+
+# ----------------------------------------------------------------------------
+# [pgvector.signin] -- who may use this machine's PostgreSQL, and for what. The kernel proves who is asking (`peer`), so
+# there are no passwords. mios-db-signin.py makes the server's files from this table at every start and reload of
+# mios-pgvector, the same way on an image, a package installation, Windows and an overlay.
+# ----------------------------------------------------------------------------
+[pgvector.signin]
+moved  = []      # step 2: the roles below whose programs use them. All other programs still connect as [pgvector].user.
+closed = false   # step 3: nobody connects without proof, and every program uses its own role
+
+# pg_hba.conf. The second list is what PostgreSQL's own file allows; it goes away with `closed`.
+connections               = ["local  all  all  peer  map=mios"]
+connections_without_proof = ["host   all  all  127.0.0.1/32  trust", "host   all  all  ::1/128       trust"]
+
+# A role belongs to the programs of a Linux account: those in `services` (systemd), or all that have no role of their
+# own. `may` and `in` are its rights, as in GRANT. One without an account only holds rights for others. The kernel cannot
+# tell two programs of the same account apart: there, the roles only keep honest programs from doing damage.
+[pgvector.signin.roles]
+mios = { account = "root" }       # the administrator: sudo, and the programs that set up the database
+
+mios_memory = { may = [
+  "SELECT, INSERT, UPDATE, DELETE ON agent_inbox, agent_memory, alias, app_install, directory_entry, drift_snapshot, embeddings, event, fact_ledger, gateway_sessions, kanban, knowledge, log_digest, mios_rag, peer_reputation, pending_action, person, person_app_install, person_device, person_pref, progress_ledger, quota_ledger, resolves_to, run_template, scratch, session, skill, skill_invocation, skill_tool_call, sys_env, system_logs, tasks, threat_events, tool_call",
+  "SELECT ON agent_keypair, config_kv, config_layer, domain_verb, system_config, verb",
+  "SELECT (id, kind, name, uid, enabled, is_admin) ON account",      # who is an administrator, never a password
+] }
+
+mios_agent_pipe = { account = "mios-ai", services = ["mios-agent-pipe.service"], in = ["mios_memory"], may = [
+  "SELECT ON account",                                  # the Portal's sign-in
+  "SELECT, INSERT, UPDATE, DELETE ON portal_client, portal_code, portal_session",
+  "UPDATE (emb, emb_model, emb_version) ON verb",
+  "INSERT ON config_event",                             # verb's own record of changes
+] }
+mios_daemon         = { account = "mios-ai", services = ["mios-daemon.service"], in = ["mios_memory"] }
+mios_skills         = { account = "mios-ai", services = ["mios-skills-miner.service"], may = ["SELECT ON skill_invocation, tool_call, event", "SELECT, INSERT, UPDATE, DELETE ON skill"] }
+mios_embed_backfill = { account = "mios-ai", services = ["mios-embed-backfill.service"], may = ["SELECT, UPDATE ON agent_memory, directory_entry, event, knowledge, log_digest, mios_rag, session, skill, tool_call"] }
+mios_agents         = { account = "mios-ai", in = ["mios_memory"] }     # Hermes, the MCP server and the agents' tools
+mios_operator       = { account = "operator", in = ["mios_memory"] }
+
+mios_account_sync   = { account = "root", services = ["mios-account-sync.service"], may = ["SELECT ON account"] }
+mios_tailscale_sync = { account = "root", services = ["mios-tailscale-sync.service"], may = ["SELECT ON account"] }
+mios_backup         = { account = "root", services = ["mios-pgvector-backup.service", "mios-backup-pgvector.service"], in = ["pg_read_all_data"], with = "BYPASSRLS" }
+mios_optimize       = { account = "root", services = ["mios-pgvector-optimize.service"], in = ["pg_maintain", "pg_read_all_data"] }
+mios_passport       = { account = "root", services = ["mios-passport-provision.service"], may = ["SELECT, INSERT, UPDATE ON agent_keypair"] }
+mios_suggestions    = { account = "root", services = ["mios-suggestion-refresh.service"], may = ["SELECT ON event, kanban"] }
+mios_sys_env        = { account = "root", services = ["mios-sys-env-refresh.service"], may = ["SELECT, INSERT, UPDATE ON sys_env"] }
+mios_health         = { account = "root", services = ["greenboot-healthcheck.service"], may = ["INSERT ON event"] }
 
 [lsfs]
 enable      = true
@@ -12190,6 +12239,7 @@ rdp_gnome          = 8340     # GNOME remote login over RDP: GNOME Remote Deskto
 vnc                = 8350     # mios-vnc: wayvnc (VeNCrypt TLS / RSA-AES, PAM) into the live MiOS (Hyprland) session on a HEADLESS-* output ([remote.vnc]); opened on the tailnet zone only by mios-vnc-firewall.service
 windows_rdp        = 3389     # a Windows host's own RDP listener (Remote Desktop Services), protocol-pinned; [windows.remote]
 pgvector           = 8600     # PostgreSQL + pgvector unified agent DB (WS-9, FOSS; sole agent DB since the WS-A3 cutover)
+login_db           = 8610     # the login database that machines share ([shared_login]), always encrypted
 pgvector_internal  = 5432     # PostgreSQL internal container listening port (upstream standard 5432; host maps 8600->5432)
 llm_light          = 8500    # mios-llm-light: the primary llama.cpp multi-model + KV-paging lane (WS-10, FOSS; served via the upstream llama-swap proxy image)
 win_llm_light      = 11450   # Windows host llama-swap light lane proxy port
@@ -12300,9 +12350,9 @@ doc     = "Model-serving lanes: local light and CPU, gated dGPU, proof-gated nat
 [ports.categories.data]
 base    = 8600
 stride  = 10
-members = ["pgvector"]
+members = ["pgvector", "login_db"]
 pinned  = { pgvector_internal = 5432 }
-doc     = "Datastores (the unified agent DB)."
+doc     = "Datastores (the unified agent DB, and the login database that machines share)."
 
 [ports.categories.agent]
 base    = 8700
@@ -13428,7 +13478,7 @@ require_auth = true
 auth_probe_paths = [
   "/", "/v1/chat/completions", "/a2a", "/configure", "/v1", "/iostest",
   "/portal/stats", "/portal/status", "/portal/status.js", "/portal/service/0", "/portal/swarm",
-  "/portal/configurator", "/portal/config", "/portal/config/status", "/portal/app/webresearch",
+  "/portal/administrator", "/portal/configurator", "/portal/config", "/portal/config/status", "/portal/app/webresearch",
   "/portal/app/webresearch/render", "/portal/app/webresearch/stream",
   "/skills/list", "/skills/show", "/skills/openai-tools", "/skills/run",
   "/dci/schema", "/dci/deliberate", "/kg/lookup",
@@ -13610,6 +13660,13 @@ credential = "ttyd"
 enabled = false
 proto = "tcp"
 upstream = "k3s_api"
+
+# The login database for the owner's other machines ([shared_login]). It asks for a machine's own certificate. Switched on
+# in the host settings of the machines that hold it.
+[tailscale.serve.routes.login_db]
+enabled = false
+proto = "tcp"
+upstream = "login_db"
 
 [tailscale.serve.routes.pgvector]
 enabled = false
@@ -17673,11 +17730,6 @@ Wants = "network-online.target mios-forge.service mios-forgejo-runner-firstboot.
 AutoUpdate = "registry"
 ContainerName = "mios-guacamole"
 Environment = [
-  "POSTGRESQL_HOSTNAME=localhost",
-  "POSTGRESQL_PORT=${MIOS_PORTS_PGVECTOR:-8600}",
-  "POSTGRESQL_DATABASE=${MIOS_PGVECTOR_DB:-mios}",
-  "POSTGRESQL_USERNAME=${MIOS_PGVECTOR_USER:-mios}",
-  "POSTGRESQL_PASSWORD=${MIOS_PGVECTOR_PASS:-mios}",
   "GUACD_HOSTNAME=localhost",
   "GUACD_PORT=${MIOS_PORTS_GUACD:-8560}",
   "CATALINA_OPTS=-Dmios.guacamole.port=${MIOS_PORTS_GUACAMOLE_WEB:-8220}",
@@ -18221,15 +18273,54 @@ ConditionPathExists = "/etc/mios/hermes/api.env"
 Description = "'MiOS' Open WebUI"
 Wants = "network-online.target mios-agent-pipe.service mios-cdi-detect.service"
 
+# The login database that all MiOS machines share [shared_login]. mios-login-db.py makes its folder at every start, and
+# login-db.sh decides whether this machine is in charge or holds a copy.
+[containers.mios-login-db.Container]
+ContainerName = "mios-login-db"
+Entrypoint = "/usr/bin/bash"
+Exec = "/login-db.sh start"
+Group = "${MIOS_SERVICES_PGVECTOR_GID:-826}"
+Image = "${MIOS_PGVECTOR_IMAGE:-docker.io/pgvector/pgvector:pg18}"
+Label = [
+  "org.opencontainers.image.title=mios-login-db",
+  "org.opencontainers.image.documentation=https://www.postgresql.org/docs/18/"
+]
+Network = "host"
+RunInit = "true"
+User = "${MIOS_SERVICES_PGVECTOR_UID:-826}"
+Volume = [
+  "/var/lib/mios/login:/login:Z",
+  "/usr/share/mios/postgres/login-db.sh:/login-db.sh:ro"
+]
+
+[containers.mios-login-db.Install]
+WantedBy = "multi-user.target default.target"
+
+[containers.mios-login-db.Service]
+Delegate = "yes"
+ExecStartPre = "/usr/bin/python3 /usr/libexec/mios/db/mios-login-db.py server"
+Restart = "always"
+RestartSec = "10s"
+TimeoutStartSec = "180s"
+
+[containers.mios-login-db.Unit]
+After = "network-online.target"
+ConditionPathExists = "/var/lib/mios/login/crt"
+ConditionVirtualization = [
+  "|!container",
+  "|wsl"
+]
+Description = "'MiOS' login database, shared by all machines"
+Wants = "network-online.target"
+
 [containers.mios-pgvector.Container]
 ContainerName = "mios-pgvector"
 Environment = [
   "POSTGRES_USER=${MIOS_PGVECTOR_USER:-mios}",
-  "POSTGRES_PASSWORD=${MIOS_PGVECTOR_PASS:-mios}",
   "POSTGRES_DB=${MIOS_PGVECTOR_DB:-mios}",
   "PGDATA=/var/lib/postgresql/data/pgdata"
 ]
-Exec = "postgres -c port=${MIOS_PORTS_PGVECTOR} -c listen_addresses=${MIOS_PG_BIND_ADDR:-127.0.0.1} -c hnsw.iterative_scan=${MIOS_PGVECTOR_HNSW_ITERATIVE_SCAN:-strict_order} -c hnsw.max_scan_tuples=${MIOS_PGVECTOR_HNSW_MAX_SCAN_TUPLES:-20000} -c hnsw.scan_mem_multiplier=${MIOS_PGVECTOR_HNSW_SCAN_MEM_MULTIPLIER:-1}"
+Exec = "postgres -c port=${MIOS_PORTS_PGVECTOR} -c listen_addresses=${MIOS_PG_BIND_ADDR:-127.0.0.1} -c unix_socket_directories=/run/mios-pgvector/socket,/var/run/postgresql -c hba_file=/run/mios-pgvector/pg_hba.conf -c ident_file=/run/mios-pgvector/pg_ident.conf -c log_connections=authentication -c hnsw.iterative_scan=${MIOS_PGVECTOR_HNSW_ITERATIVE_SCAN:-strict_order} -c hnsw.max_scan_tuples=${MIOS_PGVECTOR_HNSW_MAX_SCAN_TUPLES:-20000} -c hnsw.scan_mem_multiplier=${MIOS_PGVECTOR_HNSW_SCAN_MEM_MULTIPLIER:-1}"
 Group = "${MIOS_SERVICES_PGVECTOR_GID:-826}"
 Image = "${MIOS_PGVECTOR_IMAGE:-docker.io/pgvector/pgvector:pg18}"
 Label = [
@@ -18241,9 +18332,11 @@ User = "${MIOS_SERVICES_PGVECTOR_UID:-826}"
 Volume = [
   "${MIOS_PGVECTOR_DATA_DIR:-/var/lib/mios/pgvector}:/var/lib/postgresql/data:Z",
   "/usr/share/mios/postgres/schema-init.sql:/docker-entrypoint-initdb.d/10-mios-schema.sql:ro",
-  "${MIOS_PGVECTOR_RESTORE_SQL:-/var/lib/mios/pgvector-restore.sql}:/docker-entrypoint-initdb.d/20-mios-restore.sql:ro"
+  "${MIOS_PGVECTOR_RESTORE_SQL:-/var/lib/mios/pgvector-restore.sql}:/docker-entrypoint-initdb.d/20-mios-restore.sql:ro",
+  "/run/mios-pgvector:/run/mios-pgvector:z",
+  "/run/mios-pgvector/passwd:/etc/passwd:ro"
 ]
-EnvironmentFile = "/etc/mios/install.env"
+EnvironmentFile = ["/etc/mios/install.env", "/run/mios-pgvector/first.env"]
 
 [containers.mios-pgvector.Install]
 WantedBy = "multi-user.target default.target"
@@ -18251,7 +18344,13 @@ WantedBy = "multi-user.target default.target"
 [containers.mios-pgvector.Service]
 Delegate = "yes"
 EnvironmentFile = "/etc/mios/install.env"
-ExecStartPost = "/usr/bin/bash -c 'for i in $(seq 1 45); do /usr/bin/podman exec mios-pgvector pg_isready -p ${MIOS_PORTS_PGVECTOR:-8600} -U ${MIOS_PGVECTOR_USER:-mios} -d ${MIOS_PGVECTOR_DB:-mios} -q && break; sleep 2; done; /usr/bin/podman exec mios-pgvector psql -p ${MIOS_PORTS_PGVECTOR:-8600} -v ON_ERROR_STOP=0 -U ${MIOS_PGVECTOR_USER:-mios} -d ${MIOS_PGVECTOR_DB:-mios} -f /docker-entrypoint-initdb.d/10-mios-schema.sql || true'"
+ExecStartPre = "/usr/bin/python3 /usr/libexec/mios/db/mios-db-signin.py /run/mios-pgvector"
+ExecReload = [
+  "/usr/bin/python3 /usr/libexec/mios/db/mios-db-signin.py /run/mios-pgvector",
+  "/usr/bin/podman exec mios-pgvector psql -p ${MIOS_PORTS_PGVECTOR:-8600} -U ${MIOS_PGVECTOR_USER:-mios} -d ${MIOS_PGVECTOR_DB:-mios} -v ON_ERROR_STOP=1 -q -f /run/mios-pgvector/roles.sql -c 'SELECT pg_reload_conf()'"
+]
+RuntimeDirectory = "mios-pgvector"
+ExecStartPost = "/usr/bin/bash -c 'for i in $(seq 1 45); do /usr/bin/podman exec mios-pgvector pg_isready -p ${MIOS_PORTS_PGVECTOR:-8600} -U ${MIOS_PGVECTOR_USER:-mios} -d ${MIOS_PGVECTOR_DB:-mios} -q && break; sleep 2; done; /usr/bin/podman exec mios-pgvector psql -p ${MIOS_PORTS_PGVECTOR:-8600} -v ON_ERROR_STOP=0 -U ${MIOS_PGVECTOR_USER:-mios} -d ${MIOS_PGVECTOR_DB:-mios} -f /docker-entrypoint-initdb.d/10-mios-schema.sql -f /run/mios-pgvector/roles.sql || true'"
 Restart = "on-failure"
 RestartSec = "10s"
 TimeoutStartSec = "180s"
@@ -18988,6 +19087,7 @@ mios-log-streamer              = ["service-plane"]
 mios-mdns-mesh                 = ["service-plane"]
 mios-open-webui                = ["service-plane"]
 mios-otelcol                   = ["service-plane"]
+mios-login-db                  = ["service-plane"]   # only once the machine has its certificate
 mios-pgvector                  = ["service-plane"]
 mios-piper                     = ["service-plane"]
 mios-powerd                    = ["service-plane"]   # pauses the LLM lane on battery
@@ -22287,6 +22387,9 @@ unit = [
     "tests/test-tetragon-quarantine.py",
     "tests/test-dgm-loop.py",
     "tests/test-pgvector-rls.py",
+    "tests/test-database-signin.py",
+    "tests/test-shared-login.py",
+    "tests/test-login-db.py",
     "tests/test-upstream-latest.sh",
     "tests/test-cosign-trust-anchor.sh",
     "tests/test-models-firstboot-latest.py",
@@ -22505,6 +22608,8 @@ tier = "unit"
 "tests/fixtures/mios-rdp/camlab.sh" = "tests/test-mios-rdp-native.py"
 "tests/fixtures/tmux/client-focus.py" = "tests/test-tmux-os.py"
 "tests/fixtures/owui/preload-context-contract.py" = "tests/test-owui-preload-context.py"
+"tests/fixtures/database-signin.sh" = "tests/test-database-signin.py"
+"tests/fixtures/with-postgres.sh" = "tests/test-shared-login.py"
 
 [ci.tool_skips]
 "tests/test-composefs-seal.sh" = "mkcomposefs + composefs-info: no Ubuntu 24.04 package (noble, noble-updates, noble-backports universe)"
@@ -27047,8 +27152,8 @@ comment_3 = "# SSOT [ports].pgvector: the pgvector container's postgres listens 
 comment_4 = "# Runs as root to `podman exec` into the mios-ai.pod pgvector container -- the SAME\n# proven pattern mios-sys-env-refresh uses. The pg listens loopback-only INSIDE the\n# pod (no PublishPort), so the old unprivileged host-side pg_dump could never reach\n# it (silent degrade). podman needs its runtime writable, so ProtectSystem=strict /\n# ReadWritePaths are dropped; keep the light hardening below."
 ProtectHome = 'true'
 PrivateTmp = 'true'
-comment_5 = "# Logical dump over loopback-trust, gzip'd + timestamped, then prune to the\n# newest N. Pure POSIX sh so it runs on the minimal base. Every branch exits 0\n# (degrade-open): gate-off, missing client, or a dump error logs and succeeds."
-ExecStart = "/bin/sh -c '\\\n  case \"$$MIOS_PGVECTOR_BACKUP_ENABLE\" in \\\n    0|false|False|FALSE|no|off) echo \"mios-pgvector-backup: disabled (MIOS_PGVECTOR_BACKUP_ENABLE=$$MIOS_PGVECTOR_BACKUP_ENABLE)\"; exit 0 ;; \\\n  esac; \\\n  DIR=\"$$MIOS_PGVECTOR_BACKUP_DIR\"; [ -z \"$$DIR\" ] && DIR=\"/var/lib/mios/backups\"; \\\n  KEEP=\"$$MIOS_PGVECTOR_BACKUP_KEEP\"; [ -z \"$$KEEP\" ] && KEEP=\"7\"; \\\n  case \"$$KEEP\" in *[!0-9]*|\"\") KEEP=7 ;; esac; \\\n  [ \"$$KEEP\" -lt 1 ] && KEEP=1; \\\n  PORT=\"$$MIOS_PORTS_PGVECTOR\"; [ -z \"$$PORT\" ] && PORT=\"${MIOS_PORTS_PGVECTOR}\"; \\\n  USR=\"$$MIOS_PGVECTOR_USER\"; [ -z \"$$USR\" ] && USR=\"mios\"; \\\n  DB=\"$$MIOS_PGVECTOR_DB\"; [ -z \"$$DB\" ] && DB=\"mios\"; \\\n  if ! command -v podman >/dev/null 2>&1; then \\\n    echo \"mios-pgvector-backup: podman not found on PATH -- skipping (need podman to exec pg_dump inside the pod)\"; \\\n    exit 0; \\\n  fi; \\\n  mkdir -p \"$$DIR\" 2>/dev/null || true; \\\n  TS=$$(date -u +%%Y%%m%%dT%%H%%M%%SZ); \\\n  OUT=\"$$DIR/mios-pgvector-$$TS.sql.gz\"; \\\n  RAW=\"$$DIR/.mios-pgvector-$$TS.sql.partial\"; \\\n  ERR=\"$$DIR/.mios-pgbackup.err\"; \\\n  rc=0; \\\n  podman exec mios-pgvector pg_dump -h 127.0.0.1 -p \"$$PORT\" -U \"$$USR\" --no-password \"$$DB\" > \"$$RAW\" 2>\"$$ERR\" || rc=$$?; \\\n  if [ \"$$rc\" -ne 0 ] || [ ! -s \"$$RAW\" ]; then \\\n    echo \"mios-pgvector-backup: pg_dump failed (rc=$$rc, degrade-open): $$(tail -n1 \"$$ERR\" 2>/dev/null)\"; \\\n    rm -f \"$$RAW\" \"$$ERR\" 2>/dev/null || true; \\\n    exit 0; \\\n  fi; \\\n  if gzip -c \"$$RAW\" > \"$$OUT.partial\" && mv -f \"$$OUT.partial\" \"$$OUT\"; then \\\n    chmod 0640 \"$$OUT\" 2>/dev/null || true; \\\n    echo \"mios-pgvector-backup: wrote $$OUT\"; \\\n  else \\\n    echo \"mios-pgvector-backup: gzip failed (degrade-open)\"; \\\n    rm -f \"$$OUT.partial\" \"$$RAW\" \"$$ERR\" 2>/dev/null || true; \\\n    exit 0; \\\n  fi; \\\n  rm -f \"$$RAW\" \"$$ERR\" 2>/dev/null || true; \\\n  N=$$(ls -1 \"$$DIR\"/mios-pgvector-*.sql.gz 2>/dev/null | wc -l); \\\n  if [ \"$$N\" -gt \"$$KEEP\" ]; then \\\n    ls -1t \"$$DIR\"/mios-pgvector-*.sql.gz 2>/dev/null | tail -n +$$((KEEP+1)) | while IFS= read -r f; do rm -f \"$$f\" && echo \"mios-pgvector-backup: pruned $$f\"; done; \\\n  fi; \\\n  exit 0'"
+comment_5 = "# Logical dump, gzip'd + timestamped, then prune to the\n# newest N. Pure POSIX sh so it runs on the minimal base. Every branch exits 0\n# (degrade-open): gate-off, missing client, or a dump error logs and succeeds."
+ExecStart = "/bin/sh -c '\\\n  case \"$$MIOS_PGVECTOR_BACKUP_ENABLE\" in \\\n    0|false|False|FALSE|no|off) echo \"mios-pgvector-backup: disabled (MIOS_PGVECTOR_BACKUP_ENABLE=$$MIOS_PGVECTOR_BACKUP_ENABLE)\"; exit 0 ;; \\\n  esac; \\\n  DIR=\"$$MIOS_PGVECTOR_BACKUP_DIR\"; [ -z \"$$DIR\" ] && DIR=\"/var/lib/mios/backups\"; \\\n  KEEP=\"$$MIOS_PGVECTOR_BACKUP_KEEP\"; [ -z \"$$KEEP\" ] && KEEP=\"7\"; \\\n  case \"$$KEEP\" in *[!0-9]*|\"\") KEEP=7 ;; esac; \\\n  [ \"$$KEEP\" -lt 1 ] && KEEP=1; \\\n  if ! command -v podman >/dev/null 2>&1; then \\\n    echo \"mios-pgvector-backup: podman not found on PATH -- skipping (need podman to exec pg_dump inside the pod)\"; \\\n    exit 0; \\\n  fi; \\\n  mkdir -p \"$$DIR\" 2>/dev/null || true; \\\n  TS=$$(date -u +%%Y%%m%%dT%%H%%M%%SZ); \\\n  OUT=\"$$DIR/mios-pgvector-$$TS.sql.gz\"; \\\n  RAW=\"$$DIR/.mios-pgvector-$$TS.sql.partial\"; \\\n  ERR=\"$$DIR/.mios-pgbackup.err\"; \\\n  rc=0; \\\n  python3 /usr/lib/mios/mios_db_login.py podman exec -e PGHOST -e PGPORT -e PGUSER -e PGDATABASE mios-pgvector pg_dump --no-password > \"$$RAW\" 2>\"$$ERR\" || rc=$$?; \\\n  if [ \"$$rc\" -ne 0 ] || [ ! -s \"$$RAW\" ]; then \\\n    echo \"mios-pgvector-backup: pg_dump failed (rc=$$rc, degrade-open): $$(tail -n1 \"$$ERR\" 2>/dev/null)\"; \\\n    rm -f \"$$RAW\" \"$$ERR\" 2>/dev/null || true; \\\n    exit 0; \\\n  fi; \\\n  if gzip -c \"$$RAW\" > \"$$OUT.partial\" && mv -f \"$$OUT.partial\" \"$$OUT\"; then \\\n    chmod 0640 \"$$OUT\" 2>/dev/null || true; \\\n    echo \"mios-pgvector-backup: wrote $$OUT\"; \\\n  else \\\n    echo \"mios-pgvector-backup: gzip failed (degrade-open)\"; \\\n    rm -f \"$$OUT.partial\" \"$$RAW\" \"$$ERR\" 2>/dev/null || true; \\\n    exit 0; \\\n  fi; \\\n  rm -f \"$$RAW\" \"$$ERR\" 2>/dev/null || true; \\\n  N=$$(ls -1 \"$$DIR\"/mios-pgvector-*.sql.gz 2>/dev/null | wc -l); \\\n  if [ \"$$N\" -gt \"$$KEEP\" ]; then \\\n    ls -1t \"$$DIR\"/mios-pgvector-*.sql.gz 2>/dev/null | tail -n +$$((KEEP+1)) | while IFS= read -r f; do rm -f \"$$f\" && echo \"mios-pgvector-backup: pruned $$f\"; done; \\\n  fi; \\\n  exit 0'"
 
 [units."mios-pgvector-backup.service".Install]
 WantedBy = 'multi-user.target'

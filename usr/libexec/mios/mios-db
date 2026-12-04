@@ -13,11 +13,6 @@ if [ "${1:-}" = "--config" ]; then
             break
         fi
     done
-    PG_HOST="${MIOS_PGVECTOR_HOST:-localhost}"
-    PG_PORT="${MIOS_PORTS_PGVECTOR:-8600}"
-    PG_USER="${MIOS_PGVECTOR_USER:-mios}"
-    PG_PASS="${MIOS_PGVECTOR_PASS:-mios}"
-    PG_DB="${MIOS_PGVECTOR_DB:-mios}"
 
     if [ "${1:-}" = "get" ]; then
         VAL_ESCAPED=$(echo "${2:-}" | sed "s/'/''/g")
@@ -48,11 +43,6 @@ done
 OWUI_DB="${MIOS_OWUI_DB:-/var/lib/mios/open-webui/webui.db}"
 EMBED_URL="${MIOS_EMBED_URL:-http://localhost:${MIOS_PORTS_LLM_LIGHT:-8500}}"
 EMBED_MODEL="${MIOS_EMBED_MODEL:-nomic-embed-text}"
-PG_HOST="${MIOS_PGVECTOR_HOST:-localhost}"
-PG_PORT="${MIOS_PORTS_PGVECTOR:-8600}"
-PG_USER="${MIOS_PGVECTOR_USER:-mios}"
-PG_PASS="${MIOS_PGVECTOR_PASS:-mios}"
-PG_DB="${MIOS_PGVECTOR_DB:-mios}"
 
 JSON=0
 FILE=""
@@ -129,30 +119,18 @@ print(json.dumps({"model": sys.argv[1], "input": sys.argv[2]}))
 fi
 
 if [ "$MODE" = "pg" ]; then
-    export PGPASSWORD="$PG_PASS"
+    login=(python3 "${BASH_SOURCE[0]%/*}/../../lib/mios/mios_db_login.py")
+    pa=(-w)
+    [ "$JSON" = "1" ] && pa+=(-At)
+    if [ -n "$FILE" ]; then pa+=(-f -); else pa+=(-c "$PG_SQL"); fi
     if command -v psql >/dev/null 2>&1; then
-        pa=(-h "$PG_HOST" -p "$PG_PORT" -U "$PG_USER" -d "$PG_DB" -w)
-        [ "$JSON" = "1" ] && pa+=(-At)
-        if [ -n "$FILE" ]; then
-            exec psql "${pa[@]}" -f "$FILE"
-        else
-            exec psql "${pa[@]}" -c "$PG_SQL"
-        fi
+        exec "${login[@]}" psql "${pa[@]}" < "${FILE:-/dev/null}"
     fi
     if command -v podman >/dev/null 2>&1 \
        && podman ps --format '{{.Names}}' 2>/dev/null | grep -q '^mios-pgvector$'; then
-        pa=(exec -i -e "PGPASSWORD=$PG_PASS" mios-pgvector
-            psql -h 127.0.0.1 -p "$PG_PORT" -U "$PG_USER" -d "$PG_DB" -w)
-        [ "$JSON" = "1" ] && pa+=(-At)
-        if [ -n "$FILE" ]; then
-            exec podman "${pa[@]}" -f - < "$FILE"
-        else
-            exec podman "${pa[@]}" -c "$PG_SQL"
-        fi
+        exec "${login[@]}" podman exec -i -e PGHOST -e PGPORT -e PGUSER -e PGDATABASE mios-pgvector psql "${pa[@]}" < "${FILE:-/dev/null}"
     fi
     if [ -x /usr/libexec/mios/mios-pg-query ]; then
-        export MIOS_PGVECTOR_HOST="$PG_HOST" MIOS_PG_PORT="$PG_PORT" \
-               MIOS_PGVECTOR_USER="$PG_USER" MIOS_PGVECTOR_DB="$PG_DB"
         if [ -n "$FILE" ]; then
             exec /usr/libexec/mios/mios-pg-query < "$FILE"
         else
@@ -166,8 +144,6 @@ fi
 
 if [ "$MODE" = "pgjson" ]; then
     if [ -x /usr/libexec/mios/mios-pg-query ]; then
-        export MIOS_PGVECTOR_HOST="$PG_HOST" MIOS_PG_PORT="$PG_PORT" \
-               MIOS_PGVECTOR_USER="$PG_USER" MIOS_PGVECTOR_DB="$PG_DB"
         exec /usr/libexec/mios/mios-pg-query --exec-json
     fi
     echo "Mios-db:" >&2

@@ -582,6 +582,15 @@ async def portal_session(request: Request, host: str = "") -> JSONResponse:
     return JSONResponse({"signed_in": False}, status_code=503 if session is None else 401)
 
 
+@signin_router.get("/portal/administrator")
+async def portal_administrator(request: Request, uid: int) -> JSONResponse:
+    """Whether this user number is an administrator: for the other tool servers of this machine (mios_callers)."""
+    if "mios_tailnet" in request.scope:
+        return _refuse("this machine only", 404)
+    rows = await _db("SELECT 1 FROM account WHERE uid = %(uid)s AND kind = 'user' AND enabled AND is_admin", {"uid": uid})
+    return _refuse("temporarily_unavailable", 503) if rows is None else JSONResponse({"admin": bool(rows)}, headers={"Cache-Control": "no-store"})
+
+
 @signin_router.get("/.well-known/oauth-authorization-server")
 async def oauth_metadata(request: Request) -> JSONResponse:
     here, _resources = _public()

@@ -99,10 +99,8 @@ def _load_routing_domains() -> tuple[dict, bool]:
         try:
             import psycopg
             from psycopg.rows import dict_row
-            from mios_pipe.memory.pg import pg_config
-            pcfg = pg_config()
-            conn_str = (f"postgresql://{pcfg['user']}:{pcfg['password']}"
-                        f"@{pcfg['host']}:{pcfg['port']}/{pcfg['dbname']}")
+            from mios_pipe.memory.pg import dsn
+            conn_str = dsn()
             with psycopg.connect(conn_str, connect_timeout=2) as conn:
                 with conn.cursor(row_factory=dict_row) as cur:
                     cur.execute("SELECT domain, verb_name FROM domain_verb;")

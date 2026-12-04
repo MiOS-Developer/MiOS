@@ -98,17 +98,21 @@ def main():
         files = {f"MIOS_{tier}_TOML": f"{tmp}/{tier}" for tier in ("HOST", "USER")}
         for tier, file in files.items():
             with open(file, "w", encoding="utf-8") as f:
-                f.write(f'[shared_login]\nservers = ["{tier}"]\n')
+                f.write(f'[shared_login]\nmachine = "one"\nmachines = {{ one = "192.0.2.1", {tier.lower()} = "192.0.2.2" }}\n')
+        files["MIOS_TOML"] = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../share/mios/mios.toml")
         with mock.patch.dict(os.environ, files), mock.patch.object(login, "USED", f"{tmp}/used"):
             got = login._servers()
-            check("the Portal's own settings cannot name another database", got == ["MIOS_HOST_TOML"], got)
+            check("the Portal's own settings cannot name another database", [s.split()[0] for s in got] == ["host=one", "host=mios_host_toml"], got)
+            check("this machine's own server is reached directly, the others on the tailnet",
+                  [s.split()[1] for s in got] == ["hostaddr=127.0.0.1", "hostaddr=192.0.2.2"], got)
+            check("every connection is encrypted and checks the other side", all("sslmode=verify-full" in s and "user=one" in s for s in got), got)
             with open(files["MIOS_HOST_TOML"], "a", encoding="utf-8") as f:
                 f.write("broken = [")
             with mock.patch.object(login, "SERVERS", login._servers()), mock.patch.object(login, "_free", {}):
                 got = login.enabled(), asyncio.run(login.ask("SELECT 1"))
             check("a broken settings file does not bring the machine's own logins back", got == (True, None), got)
             with open(files["MIOS_HOST_TOML"], "w", encoding="utf-8") as f:
-                f.write("[shared_login]\nservers = []\n")
+                f.write("[shared_login]\nmachines = {}\n")
             got = [login._servers()]
             with open(files["MIOS_HOST_TOML"], "a", encoding="utf-8") as f:
                 f.write("broken = [")

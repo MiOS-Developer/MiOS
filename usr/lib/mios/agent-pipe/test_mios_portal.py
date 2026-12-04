@@ -1044,7 +1044,7 @@ def test_each_service_needs_its_own_token():
                 check("a program that writes to this machine's database cannot change what a token is for", got == ["/mcp/computer"], got)
 
 def test_the_shared_login_database_decides_everything():
-    """With [shared_login].servers every sign-in decision is the shared database's, on every machine, and no answer is a no."""
+    """With [shared_login].machines every sign-in decision is the shared database's, on every machine, and no answer is a no."""
     from unittest import mock
 
     from mios_pipe import auth, shared_login
@@ -1081,6 +1081,9 @@ def test_the_shared_login_database_decides_everything():
         check("someone who is no administrator cannot use the Portal's pages, terminals and tools", got == ((403, 403, 403), True), got)
         pipe.store.run("UPDATE account SET is_admin = 1 WHERE name = 'anna'")
         check("an administrator can", opened(anna) == everything)
+        got = ([pipe.ask(pipe.local, f"/portal/administrator?uid={uid}")[2] for uid in (1006, 1005)],
+               pipe.ask(pipe.tailnet, "/portal/administrator?uid=1006", Cookie=anna)[0])
+        check("the tool servers of this machine learn who is one, and nobody on another machine", got == ([b'{"admin":true}', b'{"admin":false}'], 404), got)
         stored = "$y$j9T$abcdefghijklmnopqrstu.$L0YYRZsQ65SDT2LzX6DQlHOVYjz6dgdt7SsJHM2JV9D"     # as Fedora writes it
         pipe.store.run("UPDATE account SET password_hash = :h WHERE name = 'anna'", {"h": stored})
         got = [bool(pipe.sign_in(pw, "anna")) for pw in ("own phrase", "own phrasE")]

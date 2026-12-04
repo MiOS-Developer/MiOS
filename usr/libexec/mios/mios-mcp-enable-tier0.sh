@@ -38,7 +38,7 @@ cat > /etc/mios/ai/v1/mcp.json <<JSON
   { "id":"postgres","label":"Postgres (restricted, reads pgvector)","enabled":true,"transport":"stdio",
     "command":"/var/lib/mios/ai/mcp-venv/bin/postgres-mcp","args":["--access-mode","restricted"],
     "cwd":"/var/lib/mios/ai",
-    "env":{"HOME":"/var/lib/mios/ai","TMPDIR":"/var/lib/mios/ai/tmp","DATABASE_URI":"postgresql://mios:mios@127.0.0.1:\${_PGPORT}/mios"},
+    "env":{"HOME":"/var/lib/mios/ai","TMPDIR":"/var/lib/mios/ai/tmp","DATABASE_URI":"postgresql://mios_agents@%2Frun%2Fmios-pgvector%2Fsocket:${_PGPORT}/mios"},
     "tier":"rare","namespace":"pg_","taint":"",
     "examples":["query the postgres database read-only","run a select over the data","look up rows in pgvector"] } ]}
 JSON

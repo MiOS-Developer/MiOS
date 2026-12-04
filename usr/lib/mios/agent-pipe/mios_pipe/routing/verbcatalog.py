@@ -114,10 +114,8 @@ def _load_verb_catalog() -> dict:
         try:
             import psycopg
             from psycopg.rows import dict_row
-            from mios_pipe.memory.pg import pg_config
-            cfg = pg_config()
-            conn_str = (f"postgresql://{cfg['user']}:{cfg['password']}"
-                        f"@{cfg['host']}:{cfg['port']}/{cfg['dbname']}")
+            from mios_pipe.memory.pg import dsn
+            conn_str = dsn()
 
             locale = os.environ.get("MIOS_LOCALE_LANGUAGE") or os.environ.get("LANG", "en")
             lang = locale.split("_")[0].split(".")[0].lower()
@@ -217,10 +215,8 @@ def _load_verb_catalog_from_db() -> dict:
     try:
         import psycopg
         from psycopg.rows import dict_row
-        from mios_pipe.memory.pg import pg_config
-        cfg = pg_config()
-        conn_str = (f"postgresql://{cfg['user']}:{cfg['password']}"
-                    f"@{cfg['host']}:{cfg['port']}/{cfg['dbname']}")
+        from mios_pipe.memory.pg import dsn
+        conn_str = dsn()
 
         locale = os.environ.get("MIOS_LOCALE_LANGUAGE") or os.environ.get("LANG", "en")
         lang = locale.split("_")[0].split(".")[0].lower()

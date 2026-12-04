@@ -8,9 +8,13 @@ import json
 import logging
 import os
 import re
+import sys
 import time
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Mapping, Optional
+
+sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", ".."))
+import mios_db_login  # noqa: E402
 
 log = logging.getLogger("mios-agent-pipe")
 
@@ -64,20 +68,11 @@ def rid_to_pg_id(rid: Any) -> "Optional[int]":
 def pg_config(env: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
     """Resolve connection settings from the environment (already layered from
     mios.toml by userenv.sh). Local-only defaults match the quadlet."""
-    e = env if env is not None else os.environ
-    return {
-        "host": e.get("MIOS_PGVECTOR_HOST", "localhost"),
-        "port": int(e.get("MIOS_PORTS_PGVECTOR", "8600") or 8600),
-        "user": e.get("MIOS_PGVECTOR_USER", "mios"),
-        "password": e.get("MIOS_PGVECTOR_PASS", "mios"),
-        "dbname": e.get("MIOS_PGVECTOR_DB", "mios"),
-    }
+    return mios_db_login.login(env)
 
 def dsn(cfg: Optional[dict[str, Any]] = None) -> str:
     """Build a libpq connection URI from a config dict (or the env)."""
-    c = cfg or pg_config()
-    return (f"postgresql://{c['user']}:{c['password']}"
-            f"@{c['host']}:{c['port']}/{c['dbname']}")
+    return mios_db_login.url(cfg or pg_config())
 
 def vector_literal(vec: Any) -> str:
     """Format a float sequence as a pgvector text literal: '[0.1,0.2,...]'.
