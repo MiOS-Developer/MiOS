@@ -12233,7 +12233,7 @@ placeholders             = ["FEDORA_VERSION", "MIOS_VERSION", "MIOS_VERSIONS_FED
 fedora                   = "45"   # the base image's Fedora release; 05-repos.sh refuses a build where they differ
 k3s                      = "latest"
 forgejo                  = "latest"
-ceph                     = "latest"
+ceph                     = "v21"     # quay.io has no "latest"; must be the release of the cephadm package
 
 # ----------------------------------------------------------------------------
 # [image.sidecars] -- pinned upstream container references for every
@@ -12926,7 +12926,7 @@ core = [
   "ghcr.io/mios-dev/mios-micro:latest",
   "ghcr.io/open-webui/open-webui:main",
   "quay.io/centos-bootc/bootc-image-builder:latest",
-  "quay.io/ceph/ceph:latest",
+  "quay.io/ceph/ceph:v21",
   "quay.io/cilium/tetragon:v1.8.0",
   "quay.io/poseidon/matchbox:latest"
 ]
@@ -17049,7 +17049,7 @@ Wants = "network-online.target"
 ContainerName = "mios-ceph"
 Exec = "mon"
 Group = "root"
-Image = "${MIOS_CEPH_IMAGE:-quay.io/ceph/ceph:latest}"
+Image = "${MIOS_CEPH_IMAGE:-quay.io/ceph/ceph:v21}"
 Pod = "mios-system.pod"
 User = "root"
 Volume = [
@@ -17079,7 +17079,7 @@ HealthCmd = "/usr/bin/curl -sf http://127.0.0.1:${MIOS_PORTS_RADOSGW:-8470}/ || 
 HealthInterval = "30s"
 HealthRetries = 3
 HealthTimeout = "5s"
-Image = "${MIOS_CEPH_IMAGE:-quay.io/ceph/ceph:latest}"
+Image = "${MIOS_CEPH_IMAGE:-quay.io/ceph/ceph:v21}"
 Label = [
   "io.podman_desktop.openInBrowser=http://127.0.0.1:${MIOS_PORTS_RADOSGW:-8470}/",
   "org.opencontainers.image.title=mios-radosgw",

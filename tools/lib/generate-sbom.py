@@ -87,7 +87,7 @@ OCI_IMAGES = [
      "FallbackHash / FallbackConvert in mios-build-local.ps1"),
     ("anchore/syft:latest",                             "oci-tool",      "CycloneDX/SPDX SBOM generator",
      "Justfile sbom + automation/90-generate-sbom.sh"),
-    ("quay.io/ceph/ceph:latest",                        "oci-quadlet",   "Ceph storage cluster (mios-ceph)",
+    ("quay.io/ceph/ceph:v21",                           "oci-quadlet",   "Ceph storage cluster (mios-ceph)",
      "etc/containers/systemd/mios-ceph.container"),
     ("docker.io/rancher/k3s:latest",                    "oci-quadlet",   "Kubernetes control plane (mios-k3s)",
      "etc/containers/systemd/mios-k3s.container"),
