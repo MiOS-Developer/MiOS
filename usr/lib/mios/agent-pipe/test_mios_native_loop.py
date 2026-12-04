@@ -210,7 +210,7 @@ def _run():
                 return b"".join([chunk async for chunk in resp.body_iterator])
             wire = asyncio.run(collect()).decode("utf-8")
             assert '"code": "inference_unavailable"' in wire, wire
-            assert '"finish_reason": "stop"' not in wire, wire
+            assert _finish_reasons(wire) == [], wire
         else:
             assert resp.status_code == 503
             assert json.loads(resp.body)["error"]["code"] == "inference_unavailable"
@@ -546,6 +546,11 @@ def _run_terminal_completion_reuse():
         secondary._rescue_tool_calls = lambda *a: []
         class Client(_FakeClient):
             calls = 0
+            stream_content = "An opaque terminal assistant answer."
+            def stream(self, *args, **kwargs):
+                Client.calls += 1
+                assert Client.calls == 1, "accepted tool-loop answer triggered repeated inference"
+                return super().stream(*args, **kwargs)
             async def post(self, url, **kwargs):
                 Client.calls += 1
                 assert Client.calls == 1, "accepted tool-loop answer triggered repeated inference"
@@ -729,6 +734,13 @@ def _run_registered_cpu_fallback():
         asyncio.run(run(case))
     print("registered CPU fallback: real registry/readiness/auth/admission/model/cancellation and policy controls: OK")
 
+
+
+def _finish_reasons(wire):
+    """How the answer ended. A model that took part has its own finish_reason in mios_participant."""
+    choices = [choice for line in wire.splitlines() if line.startswith("data: {")
+               for choice in json.loads(line[6:]).get("choices") or []]
+    return [choice["finish_reason"] for choice in choices if choice["finish_reason"]]
 
 
 def _run_progress_and_completion_contract():
