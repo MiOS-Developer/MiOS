@@ -266,5 +266,40 @@ class TestDesignLanguage(unittest.TestCase):
             self.assertFalse(any(x.startswith("Bad.qml:13") for x in e), e)
 
 
+class TestDesignReference(unittest.TestCase):
+    """The design page (usr/share/doc/mios/reference/mios-design.html) carries the settings it explains, and nothing else."""
+
+    def test_the_page_has_the_settings_as_they_are(self):
+        page = (TREE / "usr/share/doc/mios/reference/mios-design.html").read_text()
+        tables = json.loads(re.search(r"(?s)const T=(\{.*?\});\nconst PHI", page).group(1))
+        ssot = tomllib.loads((TREE / "usr/share/mios/mios.toml").read_text())
+        for path, shown in tables.items():
+            real = ssot
+            for key in path.split("."):
+                real = real[key]
+            self.assertEqual(shown, real, f"[{path}]: run mios-dotfiles-render render design-reference")
+        for path in ("colors", "theme.shell", "desktop.hyprland.config.decoration", "mcp.tmux.workspace.layout"):
+            self.assertIn(path, tables)
+        self.assertNotIn("@MIOS:", page)
+
+    def test_a_machines_own_settings_never_reach_the_page(self):
+        with tempfile.TemporaryDirectory() as t:
+            host = Path(t) / "mios.toml"
+            host.write_text('[theme.shell]\nedge_margin_px = 4321\n[theme.terminal]\nown_machine = "private-name"\n')
+            code = ("import importlib.machinery as m, importlib.util as u, sys; l = m.SourceFileLoader('r', sys.argv[1]); "
+                    "r = u.module_from_spec(u.spec_from_loader('r', l)); l.exec_module(r); "
+                    "merged = r.mios_toml.load_merged(r.mios_toml.layer_paths()); assert merged['theme']['shell']['edge_margin_px'] == 4321; "
+                    "print(r._render_text('@MIOS:json.theme.shell@ @MIOS:json.theme.terminal@', {}, merged, 'js'))")
+            out = subprocess.run([sys.executable, "-c", code, str(TREE / "usr/libexec/mios/mios-dotfiles-render")], text=True, capture_output=True,
+                                 env={**os.environ, "MIOS_THEME_ROOT": str(TREE), "MIOS_HOST_TOML": str(host)})
+            self.assertEqual(out.returncode, 0, out.stderr[-400:])
+            self.assertNotIn("4321", out.stdout)
+            self.assertNotIn("private-name", out.stdout)
+
+    def test_the_page_loads_nothing_from_outside(self):
+        page = (TREE / "usr/share/doc/mios/reference/mios-design.html").read_text()
+        self.assertNotRegex(page, r"(?:src|href)=.https?:", "the page loads nothing from outside")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1,0 +1,146 @@
+<!doctype html>
+<!-- AI-hint: The MiOS design reference: a simulator and lists of every size, ratio, corner, glass, color and motion value of the desktop. Rendered from mios.toml through [dotfiles.registry.design-reference]; change the settings or this template, never the rendered page. Agents: read the JSON in T. -->
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>MiOS design</title>
+<style>
+:root{color-scheme:dark;--bg:@MIOS:bg@;--fg:@MIOS:fg@;--subtle:@MIOS:subtle@;--cursor:@MIOS:cursor@;--accent:@MIOS:accent@;
+ --R:@MIOS:desktop.hyprland.config.decoration.rounding@px;--gap:@MIOS:theme.shell.edge_margin_px@px;--inset:@MIOS:theme.shell.inset_px@px;
+ --page:color-mix(in srgb,var(--bg) 45%,black);--card:color-mix(in srgb,var(--bg) 78%,black);--line:color-mix(in srgb,var(--subtle) 22%,transparent);--soft:color-mix(in srgb,var(--fg) 74%,var(--bg));
+ --edge:clamp(14px,4vw,64px)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--page);color:var(--fg);font:clamp(15px,14px + .16vw,17px)/1.5 system-ui,sans-serif;overflow-wrap:break-word}
+header,main{padding-inline:max(var(--edge),env(safe-area-inset-left)) max(var(--edge),env(safe-area-inset-right))}
+header{padding-block:clamp(20px,4vw,48px) 8px}
+h1{font-size:clamp(1.9rem,1.2rem + 3vw,3.4rem);line-height:1.08;margin:0 0 .3em;letter-spacing:-.02em}
+h2{font-size:clamp(1.25rem,1.1rem + .8vw,1.7rem);line-height:1.2;margin:clamp(36px,5vw,64px) 0 6px}
+h3{font-size:1em;margin:0 0 4px}p{margin:0 0 12px;max-width:68ch}.soft,small{color:var(--soft)}small{font-size:.86em}
+code,input,.n{font-family:"@MIOS:theme.font.family@",ui-monospace,monospace;font-variant-numeric:tabular-nums}code{font-size:.86em;color:var(--subtle);overflow-wrap:anywhere}
+button,input{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:999px;min-height:40px;padding:0 14px}
+button{cursor:pointer}button[aria-pressed=true]{background:var(--fg);color:var(--bg);border-color:var(--fg)}
+:focus-visible{outline:2px solid var(--cursor);outline-offset:2px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}.bar label{display:flex;align-items:center;gap:6px}.bar input{width:5.4em;text-align:center}
+.stage{position:relative;width:100%;display:grid;place-items:center;padding:10px;background:var(--card);border-radius:var(--R);overflow:hidden;touch-action:pan-y}
+.screen{position:relative;overflow:hidden;border-radius:10px;background:radial-gradient(90% 120% at 12% 8%,color-mix(in srgb,var(--subtle) 55%,var(--bg)),transparent 60%),radial-gradient(80% 100% at 92% 96%,color-mix(in srgb,var(--cursor) 42%,var(--bg)),transparent 62%),var(--bg)}
+.b{position:absolute;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;overflow:hidden;font-size:12px;line-height:1.25;padding:2px 6px;
+ background:color-mix(in srgb,var(--bg) @MIOS:theme.shell.fill_opacity_pct@%,transparent);backdrop-filter:blur(6px);box-shadow:inset 0 1px 0 color-mix(in srgb,var(--fg) 45%,transparent),inset 0 0 0 1px color-mix(in srgb,var(--subtle) 34%,transparent)}
+.b.page{background:color-mix(in srgb,var(--fg) 88%,var(--bg));color:var(--bg)}.b.on{background:color-mix(in srgb,var(--bg) 72%,transparent)}.b.tiny span,.b.tiny b{display:none}
+.grip{position:absolute;right:0;bottom:0;width:44px;height:44px;min-height:0;padding:0;border:0;background:none;cursor:nwse-resize;touch-action:none}
+.grip::after{content:"";position:absolute;right:8px;bottom:8px;width:14px;height:14px;border:solid var(--fg);border-width:0 3px 3px 0;border-radius:0 0 5px 0}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;vertical-align:top;padding:8px 14px 8px 0;border-bottom:1px solid var(--line)}th{font-weight:500;color:var(--soft);font-size:.88em}td.n,td:first-child{white-space:nowrap}
+.grid{display:grid;gap:clamp(12px,1.6vw,24px);grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr))}.two{grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr))}
+.card{background:var(--card);border-radius:20px;padding:clamp(14px,1.6vw,22px)}
+.corner{height:96px;margin-bottom:12px;border:2px solid var(--subtle);border-width:2px 0 0 2px;background:linear-gradient(135deg,color-mix(in srgb,var(--subtle) 24%,transparent),transparent 70%)}
+.others{display:flex;flex-wrap:wrap;align-items:end;gap:clamp(12px,2vw,28px);margin:14px 0}.others button{display:grid;gap:6px;justify-items:center;min-height:0;padding:8px;border:0;background:none;border-radius:16px}.others .b{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--subtle) 45%,transparent);backdrop-filter:none}.sw{height:64px;border-radius:14px;margin-bottom:8px;box-shadow:inset 0 0 0 1px var(--line)}.colors{grid-template-columns:repeat(auto-fill,minmax(128px,1fr))}
+svg{display:block;width:100%;height:auto}.time{height:8px;border-radius:4px;background:var(--subtle);margin:6px 0}
+details{border-bottom:1px solid var(--line)}summary{cursor:pointer;padding:12px 0;font-weight:600}summary .soft{font-weight:400}
+footer{padding:48px 0 64px;color:var(--soft)}
+@media (max-width:640px){table.fold thead{display:none}table.fold tr{display:block;padding:10px 0;border-bottom:1px solid var(--line)}table.fold td{display:block;border:0;padding:1px 0}}
+@media (orientation:landscape) and (max-height:500px){header{padding-top:12px}h1{font-size:1.6rem}h2{margin-top:24px}}
+</style></head><body>
+<header><h1>MiOS design</h1>
+<p>Every size, ratio, corner, glass value and color of the MiOS desktop. This page is made from the MiOS settings, so the numbers here are the ones your machines use.</p></header>
+<main>
+<h2 style="margin-top:12px">Try a screen</h2>
+<p>Pick a screen or drag the corner. Everything is drawn to scale.</p>
+<div class="bar" id="screens" role="group" aria-label="Screen"></div>
+<div class="bar"><label>Width <input id="w" inputmode="numeric" class="n"></label><label>Height <input id="h" inputmode="numeric" class="n"></label><button id="turn">Turn</button></div>
+<div class="bar" id="scenes" role="group" aria-label="What to show"></div>
+<div class="stage" id="stage"><div class="screen" id="screen"></div><button class="grip" id="grip" aria-label="Drag to resize the screen"></button></div>
+<div class="others" id="others" role="group" aria-label="The same view on other screens"></div>
+<table class="fold"><thead><tr><th>Part</th><th>Size in pixels</th><th>Rule</th><th>Setting</th></tr></thead><tbody id="parts"></tbody></table>
+
+<h2>Golden ratio</h2>
+<p>The larger part is to the smaller part as the whole is to the larger part. Each split leaves a rest, and the rest is split the same way again.</p>
+<div class="grid two"><div class="card"><svg id="spiral" viewBox="0 0 89 55" role="img" aria-label="Golden spiral with squares of 55, 34, 21, 13, 8, 5 and 3"></svg></div>
+<div class="card"><table><thead><tr><th>Share</th><th>Where MiOS uses it</th></tr></thead><tbody id="shares"></tbody></table></div></div>
+
+<h2>Corners</h2><p>One corner radius for windows. Everything inside a shape gets a smaller radius, so that both curves share one center. Shown at real size.</p><div class="grid" id="corners"></div>
+<h2>Glass</h2><p>From the bottom up. The compositor draws the glass behind each window, the dock and the bars.</p><table class="fold"><thead><tr><th>Layer</th><th>Value</th><th>Setting</th></tr></thead><tbody id="glass"></tbody></table>
+<h2>Colors</h2><div class="grid colors" id="colors"></div>
+<h2>Text</h2><p id="text"></p>
+<h2>Motion</h2><div class="grid" id="motion"></div>
+<h2>All values</h2><div class="bar"><label style="flex:1;max-width:480px">Find <input id="find" type="search" style="flex:1;width:auto;text-align:left" placeholder="radius, dock, 0.618"></label></div><div id="all"></div>
+<footer>Made from <code>usr/share/mios/mios.toml</code>. To change a value, use MiOS Settings.</footer>
+</main>
+<script>
+const T={"colors":@MIOS:json.colors@,"mcp.tmux.workspace.layout":@MIOS:json.mcp.tmux.workspace.layout@,"browser.zen":@MIOS:json.browser.zen@,
+"desktop.hyprland.placement":@MIOS:json.desktop.hyprland.placement@,"desktop.hyprland.hypr3d.spawn":@MIOS:json.desktop.hyprland.hypr3d.spawn@,
+"theme.shell":@MIOS:json.theme.shell@,"theme.font":@MIOS:json.theme.font@,"theme.search":@MIOS:json.theme.search@,"theme.web":@MIOS:json.theme.web@,"theme.terminal":@MIOS:json.theme.terminal@,"theme.tmux":@MIOS:json.theme.tmux@,"theme.edge":@MIOS:json.theme.edge@,
+"desktop.hyprland.config.decoration":@MIOS:json.desktop.hyprland.config.decoration@,"desktop.hyprland.hyprglass.presets.mios":@MIOS:json.desktop.hyprland.hyprglass.presets.mios@,"desktop.hyprland.hyprglass.config":@MIOS:json.desktop.hyprland.hyprglass.config@,
+"desktop.hyprland.hyprbars.config":@MIOS:json.desktop.hyprland.hyprbars.config@,"desktop.hyprland.hyprbars.mobile":@MIOS:json.desktop.hyprland.hyprbars.mobile@,"desktop.hyprland.hyprbars.buttons":@MIOS:json.desktop.hyprland.hyprbars.buttons@,
+"desktop.hyprland.curves":@MIOS:json.desktop.hyprland.curves@,"desktop.hyprland.animations":@MIOS:json.desktop.hyprland.animations@,
+"desktop.topbar":@MIOS:json.desktop.topbar@,"desktop.dock":@MIOS:json.desktop.dock@,"desktop.notifications":@MIOS:json.desktop.notifications@,"desktop.pip_gravity":@MIOS:json.desktop.pip_gravity@,"desktop.mobile":@MIOS:json.desktop.mobile@,"desktop.scaling":@MIOS:json.desktop.scaling@,
+"desktop.portal.gecko.layout":@MIOS:json.desktop.portal.gecko.layout@};
+const PHI=@MIOS:mcp.tmux.workspace.golden_ratio@;
+const F={};(function walk(p,t){if(t&&typeof t==='object')for(const k in t)walk(p?p+'.'+k:k,t[k]);else F[p]=t})('',T);
+const val=p=>{let v=F[p],n=0;while(typeof v==='string'&&v in F&&n++<9)v=F[v];return v};
+const $=i=>document.getElementById(i),el=(t,x,c)=>{const e=document.createElement(t);if(x!=null)e.textContent=x;if(c)e.className=c;return e};
+const pct=x=>(x*100).toFixed(1).replace('.0','')+'%',r0=Math.round;
+const S='theme.shell.',gap=val(S+'edge_margin_px'),inset=val(S+'inset_px'),bar=val(S+'top_height_px'),dock=val(S+'dock_height_px'),R=val('desktop.hyprland.config.decoration.rounding');
+Object.assign(F,{'design.control_px':bar-2*inset,'design.tab_offset_px':R+Math.min(R,bar)/2+inset});
+const corner=h=>Math.min(R,h/2),L='mcp.tmux.workspace.layout.',P='desktop.hyprland.placement.',G='desktop.hyprland.hypr3d.spawn.';
+const col=val(L+'column_share'),chat=val(L+'chat_share'),slim=val(L+'monitor_share'),spiral=val(L+'spiral_share'),tall=val('browser.zen.compact_height_ratio'),A4=val(P+'aspect');
+
+/* A new window: a grid of text cells plus its frame, kept in proportion and inside the limits (mios-resolver, window opening). */
+function opening(w,h,ppm){const portrait=h>w,c=portrait?'portrait_cells':'landscape_cells',k=val('theme.font.size')/val(G+'text_reference_px');
+ const W=val(G+c+'.0')*val('theme.font.cell_w_px')*k+val('theme.font.chrome_w_px'),H=val(G+c+'.1')*val('theme.font.cell_h_px')*k+val('theme.font.chrome_h_px'),m=val(G+'fit_margin_px'),mm=val(G+'paper_long_edge_mm')*ppm;
+ let cw=Math.min(w*val(P+'max_width_ratio'),val(P+'max_width_px'),w-2*m,val(P+'max_width_mm')*ppm),ch=Math.min(h*val(P+'max_height_ratio'),h-2*m);if(portrait)ch=Math.min(ch,mm);else cw=Math.min(cw,mm);
+ const s=Math.min(Math.max(val(P+'min_width_px')/W,val(P+'min_height_px')/H,1),cw/W,ch/H);return{w:Math.floor(W*s),h:Math.floor(H*s),cells:val(G+c+'.0')+' × '+val(G+c+'.1')}}
+const area=(w,h)=>{const t=bar+2*gap,b=dock+2*gap;return{x:0,y:t,w,h:h-t-b}};
+const phone=(w,h)=>Math.min(w,h)<=val('desktop.scaling.mobile_short_side_px')&&Math.max(w,h)<=val('desktop.scaling.mobile_max_long_side_px');
+const SCENES={
+ 'New window'(w,h,ppm){const a=area(w,h);if(phone(w,h)){const g=val('desktop.mobile.gaps_out_px');return[{n:'Window',x:g,y:a.y,w:w-2*g,h:a.h-g,r:R,rule:'Fills the screen on a phone',set:'desktop.mobile.gaps_out_px',on:1}]}
+  const o=opening(a.w,a.h,ppm);return[{n:'Window',x:(a.w-o.w)/2,y:a.y+(a.h-o.h)/2,w:o.w,h:o.h,r:R,rule:o.cells+' text cells plus the frame, centered',set:G+(a.h>a.w?'portrait_cells':'landscape_cells'),on:1}]},
+ 'Browser panels'(w,h){const a=area(w,h),H=a.h*tall,narrow=a.h>a.w||a.w*col<300,out=[{n:'Page',...a,r:R,rule:'The whole window',set:'desktop.portal.gecko.layout.transparent_content',page:1}];
+  const maxChat=Math.max(H/A4,300),tw=Math.min(Math.max(Math.min(a.w*slim,maxChat/PHI),200),a.w-2*gap);
+  const over=narrow?a.h*chat:a.h,th=over*tall;out.push({n:'Tabs',x:gap,y:a.y+(over-th)/2,w:tw,h:th,r:R,rule:pct(tall)+' of the height of the page it lies on, '+pct(slim)+' of the width, limited by an upright A4 page',set:'browser.zen.compact_height_ratio',on:1});
+  out.push(narrow?{n:'Chat',x:gap,y:a.y+a.h*chat,w:a.w-2*gap,h:a.h*(1-chat)-gap,r:R,rule:'Lower '+pct(1-chat)+' when the window is upright or narrow',set:L+'chat_share',on:1}
+   :{n:'Chat',x:a.w-gap-Math.min(a.w*col,maxChat),y:a.y+(a.h-H)/2,w:Math.min(a.w*col,maxChat),h:H,r:R,rule:pct(tall)+' of the height, '+pct(col)+' of the width, limited by an upright A4 page',set:L+'column_share',on:1});return out},
+ 'Terminal panes'(w,h){const a=area(w,h),cols=a.w/val('theme.font.cell_w_px'),big=cols>=160&&a.w>a.h,out=[],add=(n,b,rule,set)=>out.push({n,...b,r:0,rule,set,on:1});
+  if(!big){add('Agents',{x:0,y:a.y,w:a.w,h:a.h*chat},'Upper '+pct(chat)+' on narrow screens',L+'chat_share');add('Chat',{x:0,y:a.y+a.h*chat,w:a.w,h:a.h*(1-chat)},'Lower '+pct(1-chat),L+'chat_share');return out}
+  const lw=a.w*col;add('Chat',{x:0,y:a.y,w:lw,h:a.h*chat},pct(chat)+' of the left column',L+'chat_share');add('Metrics',{x:0,y:a.y+a.h*chat,w:lw,h:a.h*(1-chat)},'The other '+pct(1-chat),L+'chat_share');
+  let q={x:lw,y:a.y,w:a.w-lw,h:a.h};add('Agents',{...q,h:q.h*slim},pct(slim)+' of the right side',L+'monitor_share');q={x:q.x,y:q.y+q.h*slim,w:q.w,h:q.h*(1-slim)};
+  const turn=val(L+'spiral_turn')==='clockwise'?['down','left','up','right']:['down','right','up','left'];let d=turn.indexOf(val(L+'spiral_start'));const n=val(L+'spiral_depth');
+  for(let i=1;i<=n;i++){d=(d+1)%4;const c={...q};if(i<n){const to=turn[d],s=spiral;if(to==='left'||to==='right'){c.w=q.w*s;const rest=q.w-c.w;if(to==='left'){c.x=q.x+rest;q={...q,w:rest}}else q={...q,x:q.x+c.w,w:rest}}
+    else{c.h=q.h*s;const rest=q.h-c.h;if(to==='up'){c.y=q.y+rest;q={...q,h:rest}}else q={...q,y:q.y+c.h,h:rest}}}add('Worker '+i,c,i<n?pct(spiral)+' of what is left':'The rest',L+'spiral_share')}return out},
+ 'Floating parts'(w,h){const a=area(w,h),sw=Math.min(val('theme.search.width_px'),w-2*gap),rows=val('theme.search.visible_rows'),sh=Math.min((rows+1)*val('theme.search.row_height_px')+2*inset,a.h),pw=Math.max(w*slim,val('desktop.pip_gravity.min_width_px')),nw=Math.min(val(S+'notification_width_px'),w-2*gap);
+  return[{n:'Search',x:(w-sw)/2,y:Math.min(h*val('theme.search.top_fraction'),a.y+a.h-sh),w:sw,h:sh,r:corner(sh),rule:rows+' rows, '+pct(val('theme.search.top_fraction'))+' from the top',set:'theme.search.width_px',on:1},
+   {n:'Picture in picture',x:w-gap-pw,y:a.y+a.h-pw*9/16-gap,w:pw,h:pw*9/16,r:R,rule:pct(slim)+' of the screen width',set:'desktop.pip_gravity.rails',on:1},
+   {n:'Notification',x:(w-nw)/2,y:a.y,w:nw,h:bar*2+2*inset,r:corner(bar*2+2*inset),rule:'Grows out of the top bar',set:S+'notification_width_px',on:1}]}};
+const SCREENS=[['Desktop',1920,1080,600],['Large 4K',2560,1440,700],['Wide',3440,1440,797],['Laptop',1536,960,302],['Tablet',820,1180,158],['Phone',412,915,71]];
+let scene='New window',w=1920,h=1080,mm=600,ref=1920;
+function shell(w,h){const tw=Math.min(val(S+'top_width_px'),w-2*gap),n=val(S+'dock_pinned.length')||Object.keys(F).filter(k=>k.startsWith(S+'dock_pinned.')).length,tile=dock-2*inset,dw=Math.min(n*tile+(n+1)*inset,w-2*gap);
+ return[{n:'Top bar',x:(w-tw)/2,y:gap,w:tw,h:bar,r:corner(bar),rule:gap+' from the edge, as wide as its content needs',set:S+'top_height_px'},{n:'Dock',x:(w-dw)/2,y:h-gap-dock,w:dw,h:dock,r:corner(dock),rule:gap+' from the edge',set:S+'dock_height_px'}]}
+const plan=(w,h,ppm)=>{const p=SCENES[scene](w,h,ppm).concat(shell(w,h));return p};
+function paint(s,parts,w,h,k,small){s.style.width=w*k+'px';s.style.height=h*k+'px';s.replaceChildren(...parts.map(p=>{const e=el('div',null,'b'+(p.page?' page':p.on?' on':''));
+ Object.assign(e.style,{left:p.x*k+'px',top:p.y*k+'px',width:p.w*k+'px',height:p.h*k+'px',borderRadius:p.r*k+'px'});if(small)return e;
+ if(p.w*k<54||p.h*k<30)e.classList.add('tiny');e.append(el('b',p.n),el('span',r0(p.w)+' × '+r0(p.h),'n'));e.title=p.n+': '+r0(p.w)+' × '+r0(p.h);return e}))}
+function draw(){const box=$('stage'),maxH=Math.max(260,Math.min(innerHeight*.74,760)),k=Math.min((box.clientWidth-20)/w,maxH/h),parts=plan(w,h,ref/mm);paint($('screen'),parts,w,h,k);
+ $('others').replaceChildren(...[SCREENS[0],SCREENS[4],SCREENS[5],['Phone on its side',SCREENS[5][2],SCREENS[5][1],SCREENS[5][3]*SCREENS[5][2]/SCREENS[5][1]]].map(([n,a,c,m])=>{const x=el('button'),d=el('div',null,'screen');paint(d,plan(a,c,a/m),a,c,Math.min(.15,118/c),true);x.append(d,el('small',n));x.onclick=()=>{mm=m;ref=a;size(a,c)};return x}));
+ $('parts').replaceChildren(...parts.map(p=>{const r=el('tr'),c=el('td');c.append(el('code',p.set));r.append(el('td',p.n),el('td',r0(p.w)+' × '+r0(p.h)+(p.r?', radius '+r0(p.r):''),'n'),el('td',p.rule),c);return r}));
+ if(document.activeElement!==$('w'))$('w').value=r0(w);if(document.activeElement!==$('h'))$('h').value=r0(h);
+ for(const b of $('screens').children)b.setAttribute('aria-pressed',SCREENS.some(([n,a,c])=>n===b.textContent&&((a===w&&c===h)||(a===h&&c===w))));for(const b of $('scenes').children)b.setAttribute('aria-pressed',b.textContent===scene)}
+const size=(a,b)=>{w=Math.min(5120,Math.max(320,r0(a)||w));h=Math.min(2880,Math.max(320,r0(b)||h));draw()};
+$('screens').append(...SCREENS.map(([n,a,b,m])=>{const x=el('button',n);x.onclick=()=>{mm=m;ref=a;size(a,b)};return x}));$('scenes').append(...Object.keys(SCENES).map(n=>{const x=el('button',n);x.onclick=()=>{scene=n;draw()};return x}));
+$('turn').onclick=()=>size(h,w);$('w').onchange=$('w').onkeyup=e=>(e.type==='change'||e.key==='Enter')&&size(+$('w').value,h);$('h').onchange=$('h').onkeyup=e=>(e.type==='change'||e.key==='Enter')&&size(w,+$('h').value);
+let from=null;$('grip').onpointerdown=e=>{const k=$('screen').clientWidth/w;from={x:e.clientX,y:e.clientY,w,h,k};e.target.setPointerCapture(e.pointerId)};$('grip').onpointermove=e=>from&&size(from.w+(e.clientX-from.x)/from.k,from.h+(e.clientY-from.y)/from.k);$('grip').onpointerup=$('grip').onpointercancel=()=>from=null;
+$('grip').onkeydown=e=>{const d={ArrowRight:[40,0],ArrowLeft:[-40,0],ArrowDown:[0,40],ArrowUp:[0,-40]}[e.key];if(d){e.preventDefault();size(w+d[0],h+d[1])}};
+
+/* Golden spiral: each square takes the short side of what is left. */
+(()=>{const NS='http://www.w3.org/2000/svg',g=$('spiral'),add=(t,a,x)=>{const e=document.createElementNS(NS,t);for(const k in a)e.setAttribute(k,a[k]);if(x!=null)e.textContent=x;g.append(e)};let q={x:0,y:0,w:89,h:55},path='M0 55';
+ for(let i=0;i<7;i++){const s=Math.min(q.w,q.h),d=i%4,x=d===2?q.x+q.w-s:q.x,y=d===3?q.y+q.h-s:q.y,e=[[x+s,y],[x+s,y+s],[x,y+s],[x,y]][d];
+  add('rect',{x,y,width:s,height:s,fill:'none',stroke:'var(--line)','stroke-width':.4});if(s>4)add('text',{x:x+s/2,y:y+s/2,fill:'var(--fg)','font-size':Math.max(2.4,s/7),'text-anchor':'middle','dominant-baseline':'central'},r0(s));
+  path+=` A${s} ${s} 0 0 1 ${e[0]} ${e[1]}`;q=d%2?{x:q.x,y:d===1?q.y+s:q.y,w:q.w,h:q.h-s}:{x:d===0?q.x+s:q.x,y:q.y,w:q.w-s,h:q.h}}
+ add('path',{d:path,fill:'none',stroke:'var(--cursor)','stroke-width':.9,'stroke-linecap':'round'})})();
+$('shares').append(...[[chat,'Chat pane, the larger part of every split'],[tall,'Height of the browser side panels'],[col,'Left column, chat panel'],[slim,'Agents strip, tab panel, picture in picture']].map(([x,t])=>{const r=el('tr');r.append(el('td',pct(x),'n'),el('td',t));return r}));
+$('corners').append(...[['Windows',R,'desktop.hyprland.config.decoration.rounding'],['Panels and menus',Math.min(R,bar/2+inset),'Half the bar height plus the inset'],['Bars, buttons and pills',corner(bar),'Half their own height'],['Inside a window',R-inset,'Window radius minus the inset']].map(([n,r,t])=>{const c=el('div',null,'card'),s=el('div',null,'corner');s.style.borderTopLeftRadius=r+'px';c.append(s,el('h3',n),el('div',r+' px','n'),el('small',t));return c}));
+const row=(a,b,c)=>{const r=el('tr'),k=el('td');k.append(el('code',c));r.append(el('td',a),el('td',b,'n'),k);return r},H='desktop.hyprland.hyprglass.presets.mios.',C='desktop.hyprland.config.decoration.';
+$('glass').append(row('Frost',val(H+'blur_strength')+' × '+val(H+'blur_iterations'),H+'blur_strength'),row('Bending of what lies behind',val(H+'refraction_strength'),H+'refraction_strength'),row('Color fringe at the edge',val(H+'chromatic_aberration'),H+'chromatic_aberration'),row('Color layer',val(S+'fill_opacity_pct')+'% background color',S+'fill_opacity_pct'),row('Rim light',val(H+'fresnel_strength')+' in '+val(H+'dark.palette_fresnel'),H+'fresnel_strength'),row('Lit top edge',val(H+'specular_strength'),H+'specular_strength'),row('Raised edge',val(H+'bevel_strength')+', '+val(H+'bevel_size')+' px wide',H+'bevel_strength'),row('Shadow',val(C+'shadow.range')+' px',C+'shadow.range'),row('Unfocused window',pct(val(C+'inactive_opacity')),C+'inactive_opacity'));
+$('colors').append(...Object.entries(T.colors).map(([n,c])=>{const d=el('div'),s=el('div',null,'sw');s.style.background=c;d.append(s,el('div',n.replace(/^ansi_\d+_/,'terminal ').replaceAll('_',' ')),el('code',c));return d}));
+$('text').textContent=val('theme.font.family')+', '+val('theme.font.size')+' px. One character is '+val('theme.font.cell_w_px')+' × '+val('theme.font.cell_h_px')+' px, and window sizes are counted in these cells.';
+$('motion').append(...[['Side panels slide','desktop.portal.gecko.layout.panel_transition_ms'],['Menus open','desktop.topbar.popup_ms'],['Dock opens','desktop.dock.expand_ms'],['Dock and bars hide after',S+'dock_hide_delay_ms'],['Notification stays','desktop.notifications.timeout_ms']].filter(x=>val(x[1])!=null).map(([n,p])=>{const c=el('div',null,'card'),t=el('div',null,'time');t.style.width=Math.max(4,Math.min(100,val(p)/10))+'%';c.append(el('h3',n),t,el('div',val(p)+' ms','n'),el('code',p));return c}));
+const groups=Object.keys(T).map(g=>{const d=el('details'),s=el('summary',g+' '),b=el('tbody'),t=el('table');const rows=Object.keys(F).filter(k=>k.startsWith(g+'.')&&!(typeof F[k]==='string'&&F[k].length>70)&&!Object.keys(T).some(o=>o.length>g.length&&o.startsWith(g+'.')&&k.startsWith(o+'.'))).map(k=>{const v=val(k),r=el('tr');r.append(el('td',k.slice(g.length+1).replaceAll('_',' ')),el('td',String(v)+(v!==F[k]?' (from '+F[k]+')':''),'n'));r.dataset.k=(k+' '+v).toLowerCase();b.append(r);return r});s.append(el('span',rows.length+' values','soft'));t.append(b);d.append(s,t);d.rows=rows;return d});
+$('all').append(...groups);$('find').oninput=()=>{const q=$('find').value.trim().toLowerCase().replaceAll(' ','_');for(const d of groups){let n=0;for(const r of d.rows){const hit=!q||r.dataset.k.includes(q);r.hidden=!hit;n+=hit}d.hidden=!n;d.open=!!q&&n>0}};
+new ResizeObserver(draw).observe($('stage'));draw();
+</script></body></html>
