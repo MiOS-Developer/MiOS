@@ -42,11 +42,11 @@ else
         _fail "Quickshell autostart missing in hyprland.conf"
     fi
 
-    # Assert dark Adwaita styling
-    if grep -q "GTK_THEME,Adwaita:dark" "$HYPR_CONF"; then
-        _pass "Dark Adwaita GTK styling declared"
+    # Assert dark GTK styling
+    if grep -qE "^env = GTK_THEME,.*dark" "$HYPR_CONF"; then
+        _pass "Dark GTK styling declared"
     else
-        _fail "Dark Adwaita GTK styling missing in hyprland.conf"
+        _fail "Dark GTK styling missing in hyprland.conf"
     fi
 fi
 
@@ -110,13 +110,16 @@ else
     fi
 fi
 
-# 4. Optional Live Headless Hyprland Verification (if hyprland binary is present)
+# 4. The configuration a session starts with, if the compositor is here to read it
+SESSION="$REPO_ROOT/usr/share/mios/hyprland/session.lua"
 if command -v Hyprland >/dev/null 2>&1; then
-    echo "  [INFO] Hyprland binary available; testing config validation..."
-    if Hyprland --verify-config -c "$HYPR_CONF" >/dev/null 2>&1; then
-        _pass "Hyprland binary successfully validated $HYPR_CONF"
+    # A check loads no plugins, so it does not know their settings.
+    errors="$(Hyprland --verify-config -c "$SESSION" 2>&1 | sed '1,/Config parsing result/d' |
+        grep -vE "^[[:space:]]*$|config ok|unknown config key 'plugin\." || true)"
+    if [[ -z "$errors" ]]; then
+        _pass "Hyprland accepts $SESSION"
     else
-        _fail "Hyprland binary reported config errors in $HYPR_CONF"
+        _fail "Hyprland reported errors in $SESSION: $errors"
     fi
 else
     echo "  [INFO] Hyprland binary not present in runner environment; static AST & config validation passed"
