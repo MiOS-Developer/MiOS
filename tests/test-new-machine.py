@@ -322,5 +322,50 @@ class ServiceAccounts(unittest.TestCase):
             self.assertEqual(SSOT["user_units"][name]["Unit"].get("ConditionUser"), "!@system", name)
 
 
+class UsbApprovals(unittest.TestCase):
+    """mios-usbguard --sync-peers: a device the owner allowed on one machine is allowed on all."""
+
+    PEER_RULES = '''1: allow with-interface match-all { 03:*:* }
+2: allow id 1d6b:0002 serial "0000:0e:00.0" name "xHCI Host Controller" with-interface 09:00:00
+3: allow id 1111:0001 serial "a { ff:00:00 }" name "Audio" hash "xx" via-port "1-7" with-interface { 01:01:20 03:00:00 }
+4: allow id 1111:0002 with-interface 03:01:01
+5: allow id 1111:0003
+6: block id 1111:0004
+7: allow id 1111:0005 with-interface { 08:06:50 03:01:01 }'''
+
+    def sync(self, own_rules="", peer=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            peer = dict({"Online": True, "OS": "linux", "UserID": 7, "DNSName": "mios-b.example.ts.net."}, **(peer or {}))
+            files = {"status": json.dumps({"Self": {"UserID": 7}, "Peer": {"x": peer}}), "own": own_rules, "peer": self.PEER_RULES}
+            for name, text in files.items():
+                (pathlib.Path(tmp) / name).write_text(text + "\n")
+            stubs = {"tailscale": f"cat {tmp}/status", "mios-toml-get": "echo 8100", "ssh": f"cat {tmp}/peer",
+                     "usbguard": f'if [ "$1" = list-rules ]; then cat {tmp}/own; else echo "$2" >> {tmp}/added; fi'}
+            for name, body in stubs.items():
+                (pathlib.Path(tmp) / name).write_text("#!/bin/sh\n" + body + "\n")
+                (pathlib.Path(tmp) / name).chmod(0o755)
+            run = subprocess.run(["python3", str(ROOT / "usr/libexec/mios/mios-usbguard"), "--sync-peers"],
+                                 env=dict(os.environ, PATH=f"{tmp}:/usr/bin:/bin"), capture_output=True, text=True, timeout=60)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            added = pathlib.Path(tmp) / "added"
+            return added.read_text().splitlines() if added.exists() else []
+
+    def test_approvals_of_another_machine_are_taken_over(self):
+        self.assertEqual(self.sync(), ["allow id 1111:0001 with-interface match-all { 01:*:* 03:*:* }", "allow id 1111:0003",
+                                       "allow id 1111:0005 with-interface match-all { 03:*:* 08:*:* }"])
+
+    def test_nothing_is_added_twice_and_a_local_block_wins(self):
+        own = "1: allow id 1111:0001 with-interface match-all { 01:*:* 03:*:* }\n2: block id 1111:0003\n3: allow id 1111:0005"
+        self.assertEqual(self.sync(own), [])
+
+    def test_only_the_owners_own_machines_count(self):
+        for other in ({"UserID": 8}, {"Tags": ["tag:shared"]}, {"Online": False}, {"OS": "windows"}):
+            self.assertEqual(self.sync(peer=other), [], other)
+
+    def test_every_login_runs_it(self):
+        self.assertIn("--sync-peers", SSOT["user_units"]["mios-usb-allow-sync.service"]["Service"]["ExecStart"])
+        self.assertIn("enable mios-usb-allow-sync.timer", (ROOT / "usr/lib/systemd/user-preset/90-mios.preset").read_text().splitlines())
+
+
 if __name__ == "__main__":
     unittest.main()
