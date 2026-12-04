@@ -1791,16 +1791,28 @@ desktops_cache_s   = 60     # one host's resolved desktop targets
 probe_timeout_s    = 3      # per probe: HTTP, systemctl, tailscale, miosd, mios-rdp
 phone_max_px       = 760    # at or below this viewport width the sidebar is a drawer (phones, portrait and landscape)
 hosts_show_offline = true   # offline mesh hosts stay listed, dimmed
-# Sidebar order and labels; each id is a section the Portal renders.
+# Sidebar order, labels and groups; each id is a page the Portal renders and the first one opens after signing in.
+# services = the [ports] keys of the web apps listed on that page, and only there (the rest are on "apps").
+# cockpit  = the page of that machine's Cockpit that goes deeper.
 nav = [
-  { id = "overview",  label = "Overview" },
-  { id = "apps",      label = "Apps & Services" },
-  { id = "terminals", label = "Terminals" },
-  { id = "desktops",  label = "Desktops" },
-  { id = "hosts",     label = "Hosts" },
-  { id = "chat",      label = "AI Chat" },
-  { id = "settings",  label = "Settings" },
+  { id = "home",      label = "Home",                  services = ["searxng"] },
+  { id = "chat",      label = "AI chat",               services = ["open_webui"] },
+  { id = "overview",  label = "Overview",              group = "System", cockpit = "/system", services = ["cockpit"] },
+  { id = "services",  label = "Containers & services", group = "System", cockpit = "/system/services" },
+  { id = "storage",   label = "Storage",               group = "System", cockpit = "/storage", services = ["ceph_dashboard"] },
+  { id = "network",   label = "Networking",            group = "System", cockpit = "/network", services = ["adguard_ui"] },
+  { id = "logs",      label = "Logs",                  group = "System", cockpit = "/system/logs", services = ["otelcol_ui"] },
+  { id = "accounts",  label = "Accounts",              group = "System", cockpit = "/users" },
+  { id = "updates",   label = "Updates",               group = "System", cockpit = "/updates" },
+  { id = "terminals", label = "Terminal",              group = "Tools", cockpit = "/system/terminal", services = ["ttyd_bash", "ttyd_powershell"] },
+  { id = "files",     label = "Files & Forge",         group = "Tools", cockpit = "/files", services = ["forge_http", "code_server", "agent_share"] },
+  { id = "desktops",  label = "Remote desktops",       group = "Tools", services = ["guacamole_web"] },
+  { id = "apps",      label = "Apps",                  group = "Tools" },
+  { id = "models",    label = "AI models",             group = "Tools", services = ["hermes_dashboard"] },
+  { id = "settings",  label = "Settings",              group = "Tools" },
 ]
+# Services pinned in the sidebar and on Home until a person pins their own ([ports] keys).
+pins = ["open_webui", "forge_http", "code_server"]
 # The AI lanes Overview probes on their OpenAI /v1/models: [ports] keys.
 lanes = ["llm_light", "cpu_node", "llm_heavy", "agent_pipe", "model_router"]
 # Route ids, [urls] keys or [ports] keys that are no app tile: this page, API-only listeners, repo links.

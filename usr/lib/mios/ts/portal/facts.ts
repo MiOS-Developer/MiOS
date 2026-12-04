@@ -15,9 +15,21 @@ export interface Route {
   require_auth: boolean;
 }
 
+/** One [portal.home].nav page: its sidebar group, the [ports] keys whose web app lives there, its Cockpit page. */
 export interface NavItem {
   id: string;
   label: string;
+  group?: string;
+  services?: string[];
+  cockpit?: string;
+}
+
+/** The glass tokens of [theme.shell] and the window rounding, as the page uses them. */
+export interface Glass {
+  radius: number;
+  inset: number;
+  fill: number;
+  outline: number;
 }
 
 /** [portal.home] as agent-pipe resolves it from the layered SSOT. */
@@ -32,6 +44,7 @@ export interface HomeConfig {
   category_labels: Record<string, string>;
   app_paths: Record<string, string>;
   hosts_show_offline: boolean;
+  pins?: string[];
 }
 
 /** One [[terminal.sessions.peers]] row: identity files and known_hosts paths never leave the server. */
@@ -64,6 +77,49 @@ export interface HostStats {
   mem_used_pct?: number;
   mem_total_gb?: number;
   uptime_s?: number;
+  os?: string;
+  kernel?: string;
+  model?: string;
+  cpu_model?: string;
+  swap_used_pct?: number;
+  /** Counters since boot: the page turns two samples into a rate. */
+  cpu_ticks?: [number, number];
+  net_bytes?: [number, number];
+  disk_bytes?: [number, number];
+}
+
+/** A mounted file system; size_gb and used_pct are null for a network one (a dead server would hang the probe). */
+export interface Volume {
+  mount: string;
+  source: string;
+  type: string;
+  size_gb: number | null;
+  used_pct: number | null;
+  network: boolean;
+}
+
+export interface NetInterface {
+  name: string;
+  state: string;
+  speed_mbps: number | null;
+  addresses: string[];
+  rx: number;
+  tx: number;
+}
+
+export interface ContainerState {
+  name: string;
+  state: string;
+  image: string;
+  ports: number[];
+}
+
+export interface Account {
+  name: string;
+  full: string;
+  uid: number;
+  admin: boolean;
+  role: string;
 }
 
 export interface TailnetNode {
@@ -86,6 +142,10 @@ export interface UnitState {
   active: string;
   sub: string;
   file: string;
+  desc?: string;
+  result?: string;
+  /** The start conditions that were not met, as the unit file states them. */
+  unmet?: string[];
 }
 
 export interface Probe {
@@ -152,7 +212,31 @@ export interface Facts {
     lanes: Record<string, Probe>;
     apps: Record<string, Probe>;
     sessions: SessionsSnapshot;
+    /** null: the probe did not answer, so the page says so instead of showing an empty list. */
+    volumes?: Volume[] | null;
+    network?: NetInterface[] | null;
+    containers?: ContainerState[] | null;
+    accounts?: Account[] | null;
+    failed_units?: string[] | null;
+    /** Whether another machine's Portal answers, by MagicDNS name or address. */
+    portals?: Record<string, Probe>;
   };
+}
+
+/** What GET /portal/status tells the Updates page about this machine's image. */
+export interface SpecNode {
+  local: boolean;
+  state: string;
+  mios_version: string | null;
+  os_version: string | null;
+  image_ref: string | null;
+  bootc_state: string;
+  booted_image: string | null;
+  booted_digest: string | null;
+  staged_image: string | null;
+  rollback_image: string | null;
+  git_head: string | null;
+  git_branch: string | null;
 }
 
 /** A credential-free launch target from `miosd remote-session resolve` ([remote.sessions]). */
@@ -246,6 +330,8 @@ export interface HostRow {
   portal: string;
   terminal: string;
   ssh: string;
+  /** Does its Portal answer? null: not asked (this machine, offline, Windows). */
+  portalUp: boolean | null;
 }
 
 export interface UnitRow {
@@ -256,6 +342,9 @@ export interface UnitRow {
   sub: string;
   file: string;
   tone: Tone;
+  desc: string;
+  /** Why it is off, in words; "" while it runs. */
+  reason: string;
 }
 
 export interface AppTile {
@@ -269,6 +358,17 @@ export interface AppTile {
   tone: Tone;
   ms: number | null;
   unit: UnitRow | null;
+  /** The one page that lists it. */
+  page: string;
+  /** Why it is off, in words; "" while it answers. */
+  off: string;
+}
+
+/** Something on this machine a person should know about, with the page that shows more. */
+export interface Notice {
+  tone: Tone;
+  text: string;
+  page: string;
 }
 
 export interface AppGroup {
@@ -305,6 +405,7 @@ export interface LocalTerminal {
   port: number;
   embed: string;
   tone: Tone;
+  off: string;
 }
 
 export interface View {
@@ -319,6 +420,20 @@ export interface View {
   lanes: LaneRow[];
   groups: AppGroup[];
   units: UnitRow[];
+  pins: string[];
+  volumes: Volume[] | null;
+  network: NetInterface[] | null;
+  containers: ContainerState[] | null;
+  accounts: Account[] | null;
+  failed: string[] | null;
+  notices: Notice[];
+  /** Web addresses this machine publishes on the tailnet. */
+  published: { label: string; href: string }[];
+  /** This machine's image; undefined while loading, null when GET /portal/status has no answer. */
+  spec: SpecNode | null | undefined;
+  /** False until the first facts arrive: pages then say they are loading. */
+  ready: boolean;
+  suffix: string;
   terminals: {
     state: string;
     detail: string;

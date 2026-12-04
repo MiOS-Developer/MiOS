@@ -1,10 +1,11 @@
-# AI-hint: The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session`, its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and /portal/classic. Never sends a credential, identity file or probe list to the browser.
+# AI-hint: The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session`, its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and /portal/classic. Never sends a credential, identity file or probe list to the browser.
 # AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, /usr/lib/mios/ts/portal/facts.ts, /usr/share/mios/portal/home.js, src/mios-rs/miosd/src/sessions.rs (miosd sessions --publish), /usr/lib/mios/agent-pipe/test_mios_portal_home.py, /usr/share/mios/mios.toml, mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions]
-# AI-functions: home_config, ssot_facts, boot_payload, shell_html, parse_tailnet, parse_units, parse_sessions, app_probe_targets, read_sessions, collect_probes, collect_facts, host_index, catalogue_roles, desktop_facts, home_enabled, shell_response, home_or_classic
+# AI-functions: home_config, ssot_facts, glass_tokens, boot_payload, shell_html, parse_tailnet, parse_units, parse_sessions, app_probe_targets, system_facts, parse_volumes, volumes, parse_interfaces, containers, accounts, portal_probe_targets, read_sessions, collect_probes, collect_facts, host_index, catalogue_roles, desktop_facts, home_enabled, shell_response, home_or_classic
 
 from __future__ import annotations
 
 import asyncio
+import grp
 import hashlib
 import json
 import logging
@@ -68,7 +69,9 @@ def home_config(merged: Json) -> Optional[Json]:
     timeout = h.get("probe_timeout_s")
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 30:
         return None
-    nav = [{"id": n["id"], "label": n["label"][:_MAX_TEXT]} for n in h.get("nav") or []
+    nav = [{"id": n["id"], "label": n["label"][:_MAX_TEXT], "group": _text(n.get("group")), "services": _strs(n.get("services")),
+            "cockpit": _text(n.get("cockpit")) if re.fullmatch(r"(/[a-z][a-z-]*)+", _text(n.get("cockpit"))) else ""}
+           for n in h.get("nav") or []
            if isinstance(n, dict) and isinstance(n.get("id"), str) and _ID.fullmatch(n["id"]) and isinstance(n.get("label"), str)]
     if not nav or not isinstance(h.get("lanes"), list) or not isinstance(h.get("hide_apps"), list):
         return None
@@ -77,7 +80,7 @@ def home_config(merged: Json) -> Optional[Json]:
             "phone_max_px": h["phone_max_px"], "nav": nav, "lanes": _strs(h["lanes"]), "hide_apps": _strs(h["hide_apps"]),
             "labels": _str_map(h.get("labels")), "category_labels": _str_map(h.get("category_labels")),
             "app_paths": {k: v for k, v in _str_map(h.get("app_paths")).items() if v.startswith("/")},
-            "hosts_show_offline": h["hosts_show_offline"]}
+            "hosts_show_offline": h["hosts_show_offline"], "pins": _strs(h.get("pins"))}
 
 
 def ssot_facts(merged: Json, home: Json) -> Json:
@@ -102,7 +105,7 @@ def ssot_facts(merged: Json, home: Json) -> Json:
     remote = _table(merged, "remote", "sessions")
     public = _text(_table(merged, "portal").get("public_host"), 253)
     return {"home": {k: home[k] for k in ("title", "refresh_s", "phone_max_px", "nav", "lanes", "hide_apps", "labels",
-                                          "category_labels", "app_paths", "hosts_show_offline")},
+                                          "category_labels", "app_paths", "hosts_show_offline", "pins")},
             "public_host": os.environ.get("MIOS_PUBLIC_HOST", "").strip() or public,
             "ports": ports, "port_categories": cats,
             "serve": {"enabled": serve.get("enabled") is True, "routes": routes},
@@ -112,10 +115,23 @@ def ssot_facts(merged: Json, home: Json) -> Json:
             "remote_sessions": remote.get("enabled") is True}
 
 
-def boot_payload(home: Json, user: str, host: str) -> Json:
-    """What the shell renders before the first facts: title, user, host, navigation, breakpoint, cadence."""
-    return {"title": home["title"], "user": user, "host": host, "nav": home["nav"],
-            "phone_max_px": home["phone_max_px"], "refresh_s": home["refresh_s"]}
+def glass_tokens(merged: Json) -> Json:
+    """The [theme.shell] design language for the page: a panel's corner, its padding, the glass fill and outline."""
+    shell = _table(merged, "theme", "shell")
+    n = {k: v for k, v in {"bar": shell.get("top_height_px"), "inset": shell.get("inset_px"), "fill": shell.get("fill_opacity_pct"),
+                           "outline": shell.get("outline_opacity_pct"),
+                           "round": _table(merged, "desktop", "hyprland", "config", "decoration").get("rounding")}.items() if type(v) is int}
+    out = {k: n[k] for k in ("inset", "fill", "outline") if k in n}
+    if {"bar", "inset", "round"} <= set(n):
+        out["radius"] = min(n["round"], n["bar"] // 2 + n["inset"])
+    return out
+
+
+def boot_payload(home: Json, user: str, host: str, merged: Optional[Json] = None) -> Json:
+    """What the shell renders before the first facts: title, user, host, navigation, pins, breakpoint, cadence, theme."""
+    return {"title": home["title"], "user": user, "host": host, "nav": home["nav"], "pins": home["pins"],
+            "phone_max_px": home["phone_max_px"], "refresh_s": home["refresh_s"],
+            "mode": _text(_table(merged or {}, "theme").get("mode"), 8), "glass": glass_tokens(merged or {})}
 
 
 def shell_html(theme_css: str, theme_color: str, boot: Json) -> str:
@@ -160,14 +176,140 @@ def parse_tailnet(raw: str) -> Optional[Json]:
 
 
 def parse_units(raw: str) -> dict[str, Json]:
-    """`systemctl show -p Id,LoadState,ActiveState,SubState,UnitFileState` blocks -> {unit: state}."""
+    """`systemctl show` blocks -> {unit: state}. unmet: the start conditions of a unit that was skipped for them."""
     out: dict[str, Json] = {}
     for block in raw.split("\n\n"):
         kv = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
         unit = kv.get("Id", "")
         if unit:
             out[unit] = {"load": kv.get("LoadState", ""), "active": kv.get("ActiveState", ""),
-                         "sub": kv.get("SubState", ""), "file": kv.get("UnitFileState", "")}
+                         "sub": kv.get("SubState", ""), "file": kv.get("UnitFileState", ""), "desc": _text(kv.get("Description")),
+                         "result": _text(kv.get("Result"), 32), "unmet": []}
+            # ConditionResult is also "no" before the first start, when ConditionTimestampMonotonic is still 0.
+            if kv.get("ConditionResult") == "no" and kv.get("ConditionTimestampMonotonic", "0") != "0":
+                out[unit]["unmet"] = re.findall(r"^Condition([A-Za-z]+=\S.*)$", _read(kv.get("FragmentPath", "")), re.M)[:3] or ["a start condition"]
+    return out
+
+
+def _read(path: str, limit: int = 1 << 18) -> str:
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(limit).decode("utf-8", "replace")
+    except (OSError, ValueError):
+        return ""
+
+
+def system_facts() -> Json:
+    """What this machine is, and its counters since boot (the page turns two readings into a rate)."""
+    out: Json = {"kernel": os.uname().release}
+    release = re.search(r'^PRETTY_NAME="?([^"\n]+)', _read("/etc/os-release"), re.M)
+    cpu = re.search(r"^model name\s*:\s*(.+)$", _read("/proc/cpuinfo", 8192), re.M)
+    dmi = [_read(f"/sys/class/dmi/id/{k}", 200).strip() for k in ("sys_vendor", "product_name")]
+    out.update({k: _text(v) for k, v in (("os", release and release.group(1)), ("cpu_model", cpu and cpu.group(1)),
+                                        ("model", " ".join(v for v in dmi if v))) if v})
+    ticks = [int(v) for v in _read("/proc/stat", 4096).split("\n", 1)[0].split()[1:9] if v.isdigit()]
+    if len(ticks) >= 5:
+        out["cpu_ticks"] = [sum(ticks) - ticks[3] - ticks[4], sum(ticks)]  # busy = not idle and not waiting for a disk
+    mem = dict(re.findall(r"^(Swap(?:Total|Free)):\s+(\d+)", _read("/proc/meminfo"), re.M))
+    if int(mem.get("SwapTotal", 0)):
+        out["swap_used_pct"] = round(100 - 100 * int(mem.get("SwapFree", 0)) / int(mem["SwapTotal"]))
+    net = [v.split() for k, v in re.findall(r"^\s*(\S+):(.+)$", _read("/proc/net/dev"), re.M) if os.path.exists(f"/sys/class/net/{k}/device")]
+    out["net_bytes"] = [sum(int(v[0]) for v in net), sum(int(v[8]) for v in net)]
+    disks = [v for v in (line.split() for line in _read("/proc/diskstats").splitlines())
+             if len(v) > 9 and os.path.exists(f"/sys/block/{v[2]}/device")]
+    out["disk_bytes"] = [512 * sum(int(v[5]) for v in disks), 512 * sum(int(v[9]) for v in disks)]
+    return out
+
+
+_LOCAL_FS = ("btrfs", "ext4", "f2fs", "vfat", "xfs", "zfs")
+_NETWORK_FS = ("9p", "ceph", "cifs", "fuse.ceph", "fuse.sshfs", "glusterfs", "nfs", "nfs4", "smb3", "virtiofs")
+
+
+def parse_volumes(mountinfo: str) -> list[Json]:
+    """/proc/self/mountinfo -> one row per device (its shortest mount point) and per network mount, sizes still unknown."""
+    rows: dict[str, Json] = {}
+    for line in mountinfo.splitlines():
+        left, _, right = line.partition(" - ")
+        a, b = left.split(), right.split()
+        if len(a) < 5 or len(b) < 2 or b[0] not in _LOCAL_FS + _NETWORK_FS:
+            continue
+        mount = a[4].replace("\\040", " ")
+        if b[1] not in rows or len(mount) < len(rows[b[1]]["mount"]):
+            rows[b[1]] = {"mount": mount[:_MAX_TEXT], "source": b[1][:_MAX_TEXT], "type": b[0], "size_gb": None, "used_pct": None,
+                          "network": b[0] in _NETWORK_FS}
+    return sorted(rows.values(), key=lambda v: v["mount"])[:_MAX_LIST]
+
+
+def volumes() -> list[Json]:
+    """The mounted file systems with their use. A network one is never measured: a dead server would hang the call."""
+    rows = parse_volumes(_read("/proc/self/mountinfo"))
+    for v in rows:
+        if v["network"]:
+            continue
+        try:
+            st = os.statvfs(v["mount"])
+        except OSError:
+            continue
+        if st.f_blocks:
+            used = st.f_blocks - st.f_bfree
+            v.update(size_gb=round(st.f_blocks * st.f_frsize / 1e9), used_pct=round(100 * used / max(1, used + st.f_bavail)))
+    return rows
+
+
+def parse_interfaces(raw: bytes) -> Optional[list[Json]]:
+    """`ip -j -s address` -> the interfaces a person knows: no loopback, no container ends; global addresses only."""
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        return None
+    out = []
+    for i in doc if isinstance(doc, list) else []:
+        name = _text(i.get("ifname"), 32) if isinstance(i, dict) else ""
+        if not name or i.get("link_type") == "loopback" or name.startswith("veth"):
+            continue
+        stats = _table(i, "stats64")
+        speed = _read(f"/sys/class/net/{name}/speed", 16).strip() if "/" not in name else ""
+        up = i.get("operstate") == "UP" or (i.get("operstate") == "UNKNOWN" and "UP" in (i.get("flags") or []))
+        out.append({"name": name, "state": "up" if up else "down", "speed_mbps": int(speed) if speed.isdigit() and int(speed) else None,
+                    "addresses": [_text(a.get("local"), 64) for a in i.get("addr_info") or [] if isinstance(a, dict) and a.get("scope") == "global"][:8],
+                    "rx": int(_table(stats, "rx").get("bytes") or 0), "tx": int(_table(stats, "tx").get("bytes") or 0)})
+    return out[:_MAX_LIST]
+
+
+def containers(podman: Json) -> list[Json]:
+    """The Portal's container snapshot as rows: name, state, image and host ports; never its command or environment."""
+    ports: dict[str, list[int]] = {}
+    for port, c in podman["port"].items():
+        ports.setdefault(c["container"], []).append(int(port))
+    return [{"name": _text(n, 96), "state": _text(c.get("state"), 32), "image": _text(c.get("image")), "ports": sorted(ports.get(c["container"], []))[:8]}
+            for n, c in sorted(podman["name"].items())][:4 * _MAX_LIST]
+
+
+def accounts(users: Optional[list[Any]] = None, admins: Optional[list[str]] = None) -> list[Json]:
+    """The accounts that can sign in here: names and roles from the user database; no password field is read."""
+    if admins is None:
+        try:
+            admins = grp.getgrnam("wheel").gr_mem
+        except KeyError:
+            admins = []
+    out = []
+    for u in pwd.getpwall() if users is None else users:
+        if os.path.basename(u.pw_shell) in ("nologin", "false", "sync", "halt", "shutdown", "git-shell", "") or 0 < u.pw_uid < 1000 or u.pw_uid >= 60000:
+            continue
+        out.append({"name": _text(u.pw_name, 64), "full": _text(u.pw_gecos.split(",")[0]), "uid": u.pw_uid, "admin": u.pw_uid == 0 or u.pw_name in admins,
+                    "role": "system administrator" if u.pw_uid == 0 else "person"})
+    return sorted(out, key=lambda a: (a["uid"] == 0, a["name"]))[:_MAX_LIST]
+
+
+def portal_probe_targets(ssot: Json, tailnet: Optional[Json]) -> dict[str, str]:
+    """{MagicDNS name or address: Portal URL} of the MiOS machines that are on, where links.ts portalRoot sends the browser."""
+    route = ssot["serve"]["routes"].get("portal") or {}
+    front = ssot["serve"]["enabled"] and route.get("enabled") and route.get("proto") == "https" and route.get("front_door")
+    out = {}
+    for p in (tailnet or {}).get("peers") or []:
+        host = p["dns_name"] or p["address"]
+        if p["online"] and host and (p["os"].lower() in [o.lower() for o in ssot["node_os"]] or set(p["tags"]) & set(ssot["host_tags"])):
+            out[host] = f"https://{p['dns_name']}/login" if front and p["dns_name"] else f"http://{host}:{ssot['ports'].get('agent_pipe')}/login"
     return out
 
 
@@ -305,17 +447,31 @@ async def collect_probes(merged: Json, ssot: Json, timeout: float) -> Json:
         lane_jobs = {k: _http_probe(client, f"http://{host}:{p}/v1/models", True) for k, p in lanes.items()} if loop else {}
         app_jobs = {k: _http_probe(client, f"{s}://{host}:{p}{path}", False) for k, (s, p, path) in apps.items()} if loop else {}
         keys = list(lane_jobs) + list(app_jobs)
-        results = await asyncio.gather(_run(["tailscale", "status", "--json"], timeout),
-                                       _run(["systemctl", "show", "-p", "Id", "-p", "LoadState", "-p", "ActiveState",
-                                             "-p", "SubState", "-p", "UnitFileState", "--", *units], timeout) if units else _none(),
+        async def mesh() -> tuple[Optional[Json], Json]:
+            """The tailnet, then whether each other machine's sign-in page answers; no session goes with the question."""
+            rc, out = await _run(["tailscale", "status", "--json"], timeout)
+            tailnet = parse_tailnet(out.decode("utf-8", "replace")) if rc == 0 else None
+            urls = portal_probe_targets(ssot, tailnet)
+            return tailnet, dict(zip(urls, await asyncio.gather(*(_http_probe(client, u, False) for u in urls.values()))))
+
+        results = await asyncio.gather(mesh(),
+                                       _run(["systemctl", "show", *(a for p in _UNIT_PROPERTIES for a in ("-p", p)), "--", *units], timeout) if units else _none(),
                                        asyncio.to_thread(lambda: read_sessions(_pinned(), time.time())),
+                                       _run(["systemctl", "list-units", "--state=failed", "--plain", "--no-legend", "--full"], timeout),
+                                       _run(["ip", "-j", "-s", "address"], timeout),
+                                       asyncio.to_thread(lambda: (system_facts(), volumes(), accounts())), _portal._podman_ps(),
                                        *lane_jobs.values(), *app_jobs.values())
-    ts_rc, ts_out = results[0]
-    _u_rc, u_out = results[1]
-    probed = dict(zip(keys, results[3:]))
-    return {"host": _portal._host_stats(), "tailnet": parse_tailnet(ts_out.decode("utf-8", "replace")) if ts_rc == 0 else None,
+    (tailnet, portals), (_rc, u_out), sessions, (failed_rc, failed), (_ip_rc, ip_out), (system, disks, people), podman = results[:7]
+    probed = dict(zip(keys, results[7:]))
+    return {"host": {**_portal._host_stats(), **system}, "tailnet": tailnet, "portals": portals,
             "units": parse_units(u_out.decode("utf-8", "replace")) if u_out else {},
-            "lanes": {k: probed[k] for k in lane_jobs}, "apps": {k: probed[k] for k in app_jobs}, "sessions": results[2]}
+            "failed_units": [line.split()[0][:_MAX_TEXT] for line in failed.decode("utf-8", "replace").splitlines() if line.strip()][:_MAX_LIST] if failed_rc == 0 else None,
+            "volumes": disks, "network": parse_interfaces(ip_out), "containers": containers(podman), "accounts": people,
+            "lanes": {k: probed[k] for k in lane_jobs}, "apps": {k: probed[k] for k in app_jobs}, "sessions": sessions}
+
+
+_UNIT_PROPERTIES = ("Id", "LoadState", "ActiveState", "SubState", "UnitFileState", "Description", "Result", "ConditionResult",
+                    "ConditionTimestampMonotonic", "FragmentPath")
 
 
 async def _none() -> tuple[int, bytes]:
@@ -495,7 +651,7 @@ def shell_response(merged: Json, theme_css: str, user: str) -> HTMLResponse:
     import mios_toml
     home = home_config(merged)
     assert home is not None
-    return HTMLResponse(shell_html(theme_css, str(mios_toml.colors().get("bg") or ""), boot_payload(home, user, _hostname())),
+    return HTMLResponse(shell_html(theme_css, str(mios_toml.colors().get("bg") or ""), boot_payload(home, user, _hostname(), merged)),
                         headers={"Cache-Control": "no-store, must-revalidate"})
 
 

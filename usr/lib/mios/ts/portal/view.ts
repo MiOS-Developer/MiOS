@@ -1,9 +1,9 @@
 // AI-hint: Builds the MiOS Portal home view model from the /portal/home.json facts: mesh hosts (tailnet peers, [[terminal.sessions.peers]] and the global selector's nodes), web apps grouped by [ports.categories] with their resolved links, [units] states, the AI lanes [portal.home].lanes names, tmux sessions across the mesh and the desktop hosts. Pure: no DOM, no fetch.
 // AI-related: /usr/lib/mios/ts/portal/facts.ts, /usr/lib/mios/ts/portal/links.ts, /usr/lib/mios/ts/portal/render.ts, /usr/share/mios/mios.toml [portal.home] [ports.categories] [tailscale.serve] [urls] [units] [terminal.sessions]
-// AI-functions: titleCase, unitTone, unitRow, hostRows, appGroups, laneRows, unitRows, terminalView, chatHref, stubView, buildView
+// AI-functions: titleCase, unitTone, offReason, unitRow, hostRows, pageOf, appGroups, laneRows, unitRows, terminalView, chatHref, noticesFor, stubView, buildView
 
-import type { AppGroup, AppTile, Facts, HostRow, LaneRow, LocalTerminal, NavItem, TerminalNode, Tone, UnitRow, View } from "./facts.ts";
-import { appLinks, bareDns, parseUrlTemplate, portalRoot, sshHref, webTerminal } from "./links.ts";
+import type { AppGroup, AppTile, Facts, Glass, HostRow, LaneRow, LocalTerminal, NavItem, Notice, SpecNode, TerminalNode, Tone, UnitRow, UnitState, View } from "./facts.ts";
+import { appLinks, bareDns, parseUrlTemplate, portalRoot, serveHref, sshHref, webTerminal } from "./links.ts";
 import type { LinkContext } from "./links.ts";
 
 /** "open_webui" -> "Open Webui": the fallback when [portal.home.labels] names nothing. */
@@ -18,12 +18,25 @@ export function unitTone(active: string): Tone {
   return "muted";
 }
 
+/** Why a service is off on this machine, in words a person can act on; "" while it runs or starts. */
+export function offReason(st: UnitState | undefined): string {
+  if (!st) return "systemd did not answer.";
+  if (["active", "activating", "reloading"].includes(st.active)) return "";
+  if (st.load === "not-found") return "Not installed on this machine.";
+  if (st.load === "masked" || st.file === "masked") return "Switched off on this machine (masked).";
+  if (st.active === "failed") return "Stopped with an error" + (st.result && st.result !== "success" ? " (" + st.result + ")" : "") + ".";
+  if (st.unmet && st.unmet.length) return "Not used on this machine: " + st.unmet.join(", ") + " is not met.";
+  if (st.file === "disabled") return "Not set to start on this machine.";
+  return "Stopped.";
+}
+
 export function unitRow(f: Facts, key: string): UnitRow | null {
   const unit = f.ssot.units[key];
   if (!unit || unit.includes("${")) return null;
   const st = f.probes.units[unit];
   const active = st ? st.active : "unknown";
-  return { key, unit, load: st ? st.load : "unknown", active, sub: st ? st.sub : "", file: st ? st.file : "", tone: unitTone(active) };
+  return { key, unit, load: st ? st.load : "unknown", active, sub: st ? st.sub : "", file: st ? st.file : "", tone: unitTone(active),
+    desc: (st && st.desc) || "", reason: offReason(st) };
 }
 
 function lc(s: string): string {
@@ -74,7 +87,7 @@ export function hostRows(f: Facts): HostRow[] {
   };
   const blank = (name: string): HostRow => ({
     name, label: name, dns: "", address: "", os: "", kind: "mios", tags: [], online: false,
-    self: false, configured: false, portal: "", terminal: "", ssh: "",
+    self: false, configured: false, portal: "", terminal: "", ssh: "", portalUp: null,
   });
   const selfName = (tn && tn.self && tn.self.name) || f.probes.host.host || f.request.host || "this host";
   const me = blank(selfName);
@@ -121,6 +134,8 @@ export function hostRows(f: Facts): HostRow[] {
     r.portal = portalRoot(ssot, r.dns, r.address, r.self);
     r.terminal = webTerminal(ssot, r.dns, r.portal, r.self);
     r.ssh = sshHref(ssot, r.dns, r.address || (r.self ? f.request.host : ""));
+    const probe = (f.probes.portals || {})[r.dns || r.address];
+    r.portalUp = !r.self && probe ? probe.ok : null;
   }
   return out.sort((a, b) => Number(b.self) - Number(a.self) || Number(b.online) - Number(a.online) || lc(a.label).localeCompare(lc(b.label)));
 }
@@ -131,6 +146,21 @@ interface AppSeed {
   urlKey: string;
   scheme: string;
   path: string;
+}
+
+/** The page that lists a web app: the one [portal.home].nav names it on, else Apps. */
+export function pageOf(nav: NavItem[], portKey: string): string {
+  const owner = nav.find((n) => (n.services || []).includes(portKey));
+  return owner ? owner.id : "apps";
+}
+
+/** Why a web app is off: its unit's reason, its container's state, or that nothing answers. */
+function appOff(f: Facts, port: number, ok: boolean | null, unit: UnitRow | null): string {
+  if (ok !== false) return "";
+  if (unit && unit.reason) return unit.reason;
+  const box = (f.probes.containers || []).find((c) => c.ports.includes(port) && c.state !== "running");
+  if (box) return "Its container " + box.name + " is " + box.state + ".";
+  return unit ? "It is running but does not answer yet." : "Nothing answers on port " + port + ".";
 }
 
 /**
@@ -183,6 +213,8 @@ export function appGroups(f: Facts): AppGroup[] {
       tone: probe ? (probe.ok ? "ok" : "bad") : "muted",
       ms: probe ? probe.ms : null,
       unit,
+      page: pageOf(ssot.home.nav, s.portKey),
+      off: appOff(f, ssot.ports[s.portKey], probe ? probe.ok : null, unit),
     });
   }
   const order = Object.keys(ssot.port_categories).concat(["other"]);
@@ -243,8 +275,8 @@ export function terminalView(f: Facts, hosts: HostRow[]): View["terminals"] {
     const port = f.ssot.ports[key];
     if (typeof port !== "number") continue;
     const unit = unitRow(f, key);
-    if (unit && (unit.load === "not-found" || unit.load === "masked")) continue;
-    local.push({ key, label: f.ssot.home.labels[key] || titleCase(key), port, embed: "/portal/terminal/" + port, tone: unit ? unit.tone : "muted" });
+    local.push({ key, label: f.ssot.home.labels[key] || titleCase(key), port, embed: "/portal/terminal/" + port,
+      tone: unit ? unit.tone : "muted", off: unit && unit.active !== "unknown" ? unit.reason : "" });
   }
   return { state: snap.state, detail: snap.detail, age_s: snap.age_s, nodes, local };
 }
@@ -258,6 +290,26 @@ export function chatHref(groups: AppGroup[]): string {
   return owui ? owui.primary.href : "/v1";
 }
 
+/** What a person should know about this machine, worst first. */
+export function noticesFor(f: Facts, lanes: LaneRow[], spec: SpecNode | null | undefined): Notice[] {
+  const out: Notice[] = [];
+  const p = f.probes;
+  const failed = p.failed_units || [];
+  if (failed.length) {
+    out.push({ tone: "bad", page: "services", text: (failed.length === 1 ? "A service has" : failed.length + " services have") +
+      " stopped with an error: " + failed.slice(0, 3).join(", ") + (failed.length > 3 ? " and more" : "") + "." });
+  }
+  for (const v of p.volumes || []) {
+    if (v.used_pct == null || v.used_pct < 90) continue;
+    out.push({ tone: v.used_pct >= 95 ? "bad" : "warn", page: "storage", text: "Storage " + v.mount + " is " + v.used_pct + "% full." });
+  }
+  if ((p.host.mem_used_pct || 0) >= 95) out.push({ tone: "warn", page: "overview", text: "Memory is " + p.host.mem_used_pct + "% used." });
+  if (!p.tailnet) out.push({ tone: "warn", page: "network", text: "Tailscale does not answer, so other machines are not listed." });
+  if (lanes.length && lanes.every((l) => l.tone !== "ok")) out.push({ tone: "warn", page: "models", text: "No AI model answers on this machine." });
+  if (spec && spec.staged_image) out.push({ tone: "warn", page: "updates", text: "An update is ready. It starts with the next restart." });
+  return out.sort((a, b) => Number(b.tone === "bad") - Number(a.tone === "bad"));
+}
+
 /** What the shell page carries before the first facts arrive (agent-pipe embeds it as #mh-boot). */
 export interface Boot {
   title: string;
@@ -266,27 +318,36 @@ export interface Boot {
   nav: NavItem[];
   phone_max_px: number;
   refresh_s: number;
+  mode?: string;
+  glass?: Glass;
+  pins?: string[];
 }
 
 /** The empty view the shell renders at once from #mh-boot, so the navigation answers before any probe. */
 export function stubView(boot: Boot): View {
   const self: HostRow = {
     name: boot.host, label: boot.host, dns: "", address: "", os: "", kind: "mios", tags: [], online: true,
-    self: true, configured: false, portal: "/", terminal: "", ssh: "",
+    self: true, configured: false, portal: "/", terminal: "", ssh: "", portalUp: null,
   };
   return {
     title: boot.title || "MiOS", user: boot.user, self, hosts: [self], nav: boot.nav || [],
     refresh_s: boot.refresh_s, phone_max_px: boot.phone_max_px, host: {}, lanes: [], groups: [], units: [],
+    pins: boot.pins || [], volumes: null, network: null, containers: null, accounts: null, failed: null, notices: [], published: [],
+    spec: undefined, ready: false, suffix: "",
     terminals: { state: "loading", detail: "", age_s: null, nodes: [], local: [] },
     desktops: { remote_sessions: true, systems: [], nested: [], hosts: [] }, chat: "",
   };
 }
 
-export function buildView(f: Facts): View {
+export function buildView(f: Facts, spec?: SpecNode | null): View {
   const hosts = hostRows(f);
   const self = hosts.find((h) => h.self) || hosts[0];
   const groups = appGroups(f);
   const home = f.ssot.home;
+  const lanes = laneRows(f);
+  const published = Object.entries(f.ssot.serve.routes)
+    .map(([id, r]) => ({ label: home.labels[id] || (!r.front_door && home.labels[r.upstream]) || titleCase(id), href: serveHref(f.ssot, id, self.dns, "/") }))
+    .filter((r) => r.href);
   return {
     title: home.title || "MiOS",
     user: f.user,
@@ -296,9 +357,20 @@ export function buildView(f: Facts): View {
     refresh_s: home.refresh_s,
     phone_max_px: home.phone_max_px,
     host: f.probes.host,
-    lanes: laneRows(f),
+    lanes,
     groups,
     units: unitRows(f),
+    pins: home.pins || [],
+    volumes: f.probes.volumes || null,
+    network: f.probes.network || null,
+    containers: f.probes.containers || null,
+    accounts: f.probes.accounts || null,
+    failed: f.probes.failed_units || null,
+    notices: noticesFor(f, lanes, spec),
+    published,
+    spec,
+    ready: true,
+    suffix: bareDns(f.probes.tailnet ? f.probes.tailnet.suffix : ""),
     terminals: terminalView(f, hosts),
     desktops: {
       remote_sessions: f.ssot.remote_sessions,

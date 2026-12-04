@@ -1,6 +1,6 @@
-// AI-hint: MiOS Portal link resolution: a web app or host surface opens through its tailscale serve route on the node's MagicDNS name when that route is on, else [portal].public_host, else the host:port the client reached the Portal by, else localhost; also each mesh host's Portal root, web terminal and ssh:// link.
+// AI-hint: MiOS Portal link resolution: a web app or host surface opens through its tailscale serve route on the node's MagicDNS name when that route is on, else [portal].public_host, else the host:port the client reached the Portal by, else localhost; also each mesh host's Portal root, web terminal and ssh:// link, and the Portal's own page addresses (#/page, #/@machine/page).
 // AI-related: /usr/lib/mios/ts/portal/facts.ts, /usr/lib/mios/ts/portal/view.ts, /usr/share/mios/mios.toml [tailscale.serve] [tailscale.services] [ports] [urls] [portal]
-// AI-functions: bareDns, isLoopback, hostPart, joinPath, serveHref, parseUrlTemplate, appLinks, portalRoot, webTerminal, sshHref
+// AI-functions: bareDns, isLoopback, hostPart, joinPath, serveHref, parseUrlTemplate, appLinks, portalRoot, webTerminal, sshHref, routeHref, parseRoute, startPlace, frameHref
 
 import type { Link, Route, Ssot } from "./facts.ts";
 
@@ -143,4 +143,51 @@ export function sshHref(ssot: Ssot, dns: string, address: string): string {
   const port = ssot.ports["ssh"];
   if (!host || isLoopback(host) || typeof port !== "number") return "";
   return "ssh://" + host + ":" + port;
+}
+
+/** Where the Portal stands: a machine ("" = all machines), a page, and one service on it. */
+export interface Place {
+  host: string;
+  page: string;
+  item: string;
+}
+
+/** "#/storage", "#/@mios-b550/storage", "#/files/forge_http". */
+export function routeHref(host: string, page: string, item = ""): string {
+  return "#/" + [host ? "@" + encodeURIComponent(host) : "", encodeURIComponent(page), encodeURIComponent(item)].filter(Boolean).join("/");
+}
+
+/** A page address back to its parts; null for no address, an unknown page or a broken escape. */
+export function parseRoute(hash: string, pages: string[]): Place | null {
+  const parts = String(hash || "").replace(/^#\/?/, "").split("/").filter(Boolean);
+  try {
+    const host = parts.length && parts[0].startsWith("@") ? decodeURIComponent(String(parts.shift()).slice(1)) : "";
+    const page = decodeURIComponent(parts[0] || "");
+    return pages.includes(page) ? { host, page, item: decodeURIComponent(parts[1] || "") } : null;
+  } catch (_e) {
+    return null;
+  }
+}
+
+/**
+ * The first page: the address in the link, else the last page and machine of someone who comes back. Right after
+ * signing in it is the first page (search and chat), still for the chosen machine.
+ */
+export function startPlace(hash: string, pathname: string, saved: string, signedIn: boolean, pages: string[]): Place {
+  const linked = parseRoute(hash, pages);
+  if (linked) return linked;
+  const last = parseRoute(saved, pages) || { host: "", page: pages[0] || "", item: "" };
+  if (pathname === "/configure" && pages.includes("settings")) return { host: "", page: "settings", item: "" };
+  return signedIn ? { host: last.host, page: pages[0] || "", item: "" } : last;
+}
+
+/**
+ * Another machine's page inside this one, or "" when the browser would not keep its sign-in there: both pages must be
+ * https names of the same tailnet. That machine signs the person in itself; no session is passed on.
+ */
+export function frameHref(portal: string, page: string, here: { protocol: string; hostname: string }, suffix: string): string {
+  const tail = "." + bareDns(suffix).toLowerCase();
+  const m = /^https:\/\/([A-Za-z0-9.-]+)(?::[0-9]+)?\/$/.exec(portal);
+  if (!m || tail === "." || here.protocol !== "https:" || !here.hostname.toLowerCase().endsWith(tail) || !m[1].toLowerCase().endsWith(tail)) return "";
+  return portal + routeHref("", page);
 }
