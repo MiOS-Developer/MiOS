@@ -195,22 +195,24 @@ def scan_host_devices() -> List[Dict[str, Any]]:
     return devices
 
 
-_TEXT = r'"(?:[^"\\\x00-\x1f]|\\.)*"'
+_TEXT = r'"(?:[ !#-\[\]-~]|\\[ -~])*"'
 # A rule as `usbguard list-rules` prints it for one device that can move to another machine.
 _ONE_DEVICE = re.compile(
     rf'allow (id [0-9a-f]{{4}}:[0-9a-f]{{4}} serial {_TEXT})(?: name {_TEXT})?( hash "[A-Za-z0-9+/]{{43}}=")'
     rf'(?: parent-hash {_TEXT})?(?: via-port {_TEXT})?(?: with-interface (?:[a-z-]+ )?(?:\{{[^}}]*\}}|\S+))?'
-    r'( with-connect-type "(?:hotplug|unknown)")')
+    r'(?: with-connect-type "(?:hotplug|unknown)")?')
 
 
 def _exact(rule: str) -> str:
-    """The rule reduced to id, serial, hash and port type, or "" when it is not for exactly one device."""
+    """The rule reduced to id, serial and hash, or "" when it is not for exactly one device.
+
+    Nothing about the port: the same device is "hotplug" in one machine and "unknown" behind a hub of the next."""
     m = _ONE_DEVICE.fullmatch(rule)
     return "allow " + "".join(m.groups()) if m else ""
 
 
 def _device(rule: str) -> str:
-    """The id and serial of an exact rule. A removal counts for every hash and port type of the device."""
+    """The id and serial of an exact rule. A removal counts for every hash of the device."""
     return rule.removeprefix("allow ").rpartition(" hash ")[0]
 
 
@@ -250,6 +252,7 @@ def _checked(name: str, address: str, signed: str, config: Dict[str, Any], now: 
 
 
 def _refuse(machine: str, reason: str) -> None:
+    reason = reason[:300]
     print(f"[mios-usbguard] refused USB approvals of {machine}: {reason}", file=sys.stderr)
     log_security_event("usb_approval_refused", {"machine": machine, "reason": reason})
 
@@ -277,11 +280,16 @@ def sync_peers() -> int:
         with open(APPROVALS, encoding="utf-8") as f:
             last = json.loads(json.load(f)["payload"])
         approved, removed, since = last["approved"], last["removed"], now
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError, TypeError):
         approved, removed, since = {}, {}, 0  # older than any removal elsewhere
+    if approved and not listed:  # MiOS ships rules, and a crash can leave an empty file
+        sys.exit("[mios-usbguard] USBGuard has no rules at all. That does not count as removing every device: restore its rules first.")
+    known = {_device(rule) for rule in here}
     # Never older than the decision it changes, whatever the clocks of the machines say.
     for rule in approved.keys() - here.keys():
-        removed[_device(rule)] = max(now, approved.pop(rule)[0])
+        when = approved.pop(rule)[0]
+        if _device(rule) not in known:  # else it only got a new rule: its hash is another one on a slower port
+            removed[_device(rule)] = max(now, when)
     for rule in here.keys() - approved.keys():
         approved[rule] = [max(since, removed.get(_device(rule), -1) + 1), ""]  # "": approved on this machine
 
@@ -301,8 +309,8 @@ def sync_peers() -> int:
             lists[name] = _checked(name, address, _read_peer(address, config), config, now)
         except (OSError, subprocess.SubprocessError):
             print(f"[mios-usbguard] {name} has no list or cannot be reached", file=sys.stderr)
-        except (ValueError, KeyError, TypeError, AttributeError, StopIteration) as exc:
-            _refuse(name, str(exc))
+        except Exception as exc:  # noqa: BLE001 - whatever one machine sends, the others still count
+            _refuse(name, str(exc) or type(exc).__name__)
 
     for theirs in lists.values():
         for device, when in theirs["removed"].items():
@@ -319,7 +327,7 @@ def sync_peers() -> int:
             elif rule not in approved and when > removed.get(_device(rule), -1) and rule.split()[2] not in blocked:
                 try:
                     _run("usbguard", "append-rule", rule)
-                except subprocess.CalledProcessError:
+                except (subprocess.CalledProcessError, OSError):  # OSError: too long for a command
                     _refuse(name, f"USBGuard does not take the rule: {rule!r}")
                     continue
                 approved[rule] = [when, name]

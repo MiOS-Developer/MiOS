@@ -2792,8 +2792,8 @@ forwarders = ["tailscaled.service", "mios-ai-legacy-forward.service"]
 # A USB device the owner approves on one of these machines (`usbguard allow-device -p`) is approved on the others, and
 # one removed on any of them is removed on all (mios-usbguard --sync-peers, every five minutes). Each machine signs its
 # list with its SSH host key. The others take it only from a named machine of the same owner and tailnet, whose key
-# [terminal.sessions].known_hosts_file has, and only within max_age_s. Every device is one exact rule: id, serial, hash
-# and port type. An approval that fails a check is refused and logged.
+# [terminal.sessions].known_hosts_file has, and only within max_age_s. Every device is one exact rule: id, serial
+# and hash. An approval that fails a check is refused and logged.
 # A machine that is off keeps what it knows and catches up when it is back.
 machines  = ["mios-b550", "mios-x870e"]
 max_age_s = 3600

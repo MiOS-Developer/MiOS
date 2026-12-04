@@ -334,7 +334,7 @@ class UsbApprovals(unittest.TestCase):
     Three machines with real SSH host keys. USBGuard, the tailnet and the way to the other machines are simulated."""
 
     HASH = "A" * 43 + "="
-    DEVICE = f'allow id 1111:0001 serial "S1" hash "{HASH}" with-connect-type "hotplug"'
+    DEVICE = f'allow id 1111:0001 serial "S1" hash "{HASH}"'  # the port belongs to one machine
     # As `usbguard allow-device -p` writes it; the name must not be mistaken for attributes.
     NATIVE = (f'allow id 1111:0001 serial "S1" name "x serial \\"S2\\" hash " hash "{HASH}" parent-hash "{HASH}" via-port "1-7" '
               'with-interface { 01:01:20 03:00:00 } with-connect-type "hotplug"')
@@ -408,14 +408,15 @@ class UsbApprovals(unittest.TestCase):
 
     def test_general_rules_and_built_in_devices_stay_where_they_are(self):
         self.rules["mios-a"].update({2: "allow id 1111:0002", 3: "allow id 1111:0003 with-interface match-all { 01:*:* }",
-                                     4: 'allow id 1111:0004 serial "S"', 5: self.DEVICE.replace("hotplug", "hardwired"),
-                                     6: self.DEVICE.replace("allow", "block"), 7: self.DEVICE + " if true"})
+                                     4: 'allow id 1111:0004 serial "S"', 5: self.NATIVE.replace("hotplug", "hardwired"),
+                                     6: self.DEVICE.replace("allow", "block"), 7: self.DEVICE + " if true",
+                                     8: self.NATIVE.replace("hotplug", "not used")})
         self.sync("mios-a", "mios-b")
         self.assertEqual(self.has("mios-b"), [])
 
     def test_a_removal_on_any_machine_counts_everywhere_until_the_next_approval(self):
         self.rules["mios-a"][2] = self.NATIVE
-        self.rules["mios-c"][2] = self.DEVICE.replace("hotplug", "unknown")  # the same device, approved there too
+        self.rules["mios-c"][2] = self.NATIVE.replace("hotplug", "unknown")  # the same device, approved there too
         self.sync("mios-a", "mios-b", "mios-c")
         del self.rules["mios-b"][2]
         self.sync("mios-b", "mios-c", "mios-a", "mios-b")
@@ -423,6 +424,35 @@ class UsbApprovals(unittest.TestCase):
         self.rules["mios-c"][9] = self.DEVICE
         self.sync("mios-c", "mios-a", "mios-b")
         self.assertEqual([self.has(name) for name in self.nodes], [[self.DEVICE]] * 3)
+
+    def test_a_new_rule_for_a_device_does_not_remove_it_elsewhere(self):
+        # Its hash is another one on a slower port, and a machine may keep only the newest rule.
+        self.rules["mios-a"][2], other = self.DEVICE, self.DEVICE.replace("A" * 43, "B" * 43)
+        self.sync("mios-a", "mios-b")
+        self.rules["mios-b"] = {1: self.rules["mios-b"][1], 3: other}
+        self.sync("mios-b", "mios-a", "mios-b")
+        self.assertEqual((self.has("mios-a"), sorted(self.has("mios-b"))), ([self.DEVICE, other], [self.DEVICE, other]))
+
+    def test_an_empty_rules_file_removes_nothing_elsewhere(self):
+        self.rules["mios-a"][2] = self.DEVICE
+        self.sync("mios-a", "mios-b")
+        kept, self.rules["mios-b"] = self.rules["mios-b"], {}      # a crash left an empty rules.conf
+        with self.assertRaises(SystemExit):
+            self.sync("mios-b")
+        self.sync("mios-a")
+        self.assertEqual(self.has("mios-a"), [self.DEVICE])
+        self.rules["mios-b"] = kept
+        self.sync("mios-b", "mios-a")
+        self.assertEqual((self.has("mios-a"), self.has("mios-b")), ([self.DEVICE], [self.DEVICE]))
+
+    def test_a_broken_list_does_not_stop_the_others(self):
+        self.rules["mios-c"][2] = self.DEVICE
+        self.sync("mios-c")
+        for removed in ('{"id 1111:0001 serial \\"S1\\"": Infinity}', "[" * 100_000):
+            self.sign("mios-a", f'{{"time": {self.now}, "approved": {{}}, "removed": {removed}}}')
+            self.refused = []
+            self.sync("mios-b")
+            self.assertEqual((self.has("mios-b"), self.refused), ([self.DEVICE], [("usb_approval_refused", "mios-a")]))
 
     def test_a_machine_that_is_off_catches_up(self):
         self.rules["mios-a"][2] = self.DEVICE
