@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 import os
+from typing import NamedTuple
 
 log = logging.getLogger("mios-agent-pipe")
 
@@ -678,19 +679,16 @@ def _take_operator_tier(cfg: dict, base_cfg: dict, live_config, mios_toml) -> di
                 updates[dotted] = value
     return updates
 
-def write_user_config(cfg: dict, dest_path: str = None, live_config: dict = None,
-                      proof: str = "") -> None:
-    """Atomically write what cfg changes over vendor..host.d to the user tier.
+class LowerTiers(NamedTuple):
+    """vendor..host.d merged, their files, and the person's own layer above them."""
+    base: dict
+    paths: list
+    user: str
+    user_d: str
 
-    cfg's REDACTED markers restore from vendor..host.d plus that user tier, so a
-    secret stays in its own layer. TiersUnresolved, writing nothing: a tier does
-    not parse, or live_config (the handler's merged load) is None.
-
-    The operator credential and the enable toggles ([security.operator_tier]) are
-    not this process's to keep: they are queued for the root helper
-    (mios_credentials.inbox_submit, proved by `proof` -- the credential the Portal
-    session logged in with), which merges them into the OPERATOR's user tier. A
-    queue that fails refuses the whole save."""
+def lower_tiers() -> LowerTiers:
+    """What applies without the person's own layer. TiersUnresolved when a file of it does not parse:
+    an empty base would copy every tier upward."""
     import sys
     if "/usr/lib/mios" not in sys.path:
         sys.path.insert(0, "/usr/lib/mios")
@@ -708,8 +706,40 @@ def write_user_config(cfg: dict, dest_path: str = None, live_config: dict = None
         # (GET serves load_merged); derive the base the same way so a derived
         # value is not frozen into the user tier. miosd's save does the same.
         mios_toml.derive_ports(base_cfg)
-    except Exception:  # noqa: BLE001 -- an empty base would copy every tier upward
+    except Exception:  # noqa: BLE001
         raise TiersUnresolved("the tiers below the user tier did not resolve; nothing was written") from None
+    return LowerTiers(base_cfg, paths, user, user_d)
+
+def _only_saved_here(delta: dict, live, own: dict) -> dict:
+    """delta without the values that are in use already and come from elsewhere (the environment, a fragment):
+    a save of the whole configuration would copy them into the person's file."""
+    out = {}
+    for k, v in delta.items():
+        have = isinstance(live, dict) and k in live
+        mine = own[k] if isinstance(own, dict) and k in own else None
+        if isinstance(v, dict) and have and isinstance(live[k], dict):
+            sub = _only_saved_here(v, live[k], mine)
+            if sub:
+                out[k] = sub
+        elif mine is not None or not have or not _same_config_value(v, live[k]):
+            out[k] = v
+    return out
+
+def write_user_config(cfg: dict, dest_path: str = None, live_config: dict = None,
+                      proof: str = "") -> None:
+    """Atomically write what cfg changes over vendor..host.d to the user tier.
+
+    cfg's REDACTED markers restore from vendor..host.d plus that user tier, so a
+    secret stays in its own layer. TiersUnresolved, writing nothing: a tier does
+    not parse, or live_config (the handler's merged load) is None.
+
+    The operator credential and the enable toggles ([security.operator_tier]) are
+    not this process's to keep: they are queued for the root helper
+    (mios_credentials.inbox_submit, proved by `proof` -- the credential the Portal
+    session logged in with), which merges them into the OPERATOR's user tier. A
+    queue that fails refuses the whole save."""
+    base_cfg, paths, user, user_d = lower_tiers()
+    import mios_toml
     if dest_path is None:
         dest_path = user
     import copy
@@ -739,7 +769,7 @@ def write_user_config(cfg: dict, dest_path: str = None, live_config: dict = None
                 diff[k] = v
         return diff
 
-    delta_cfg = _dict_diff(cfg, base_cfg)
+    delta_cfg = _only_saved_here(_dict_diff(cfg, base_cfg), live_config, mios_toml._load_one(dest_path))
 
     os.makedirs(os.path.dirname(dest_path), exist_ok=True)
     temp_path = dest_path + ".tmp"

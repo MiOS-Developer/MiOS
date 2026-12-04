@@ -112,7 +112,7 @@ path in place via the File System Access API.
 ### Pass the staging path to the HTML via a query param so the...
 
 Pass the staging path to the HTML via a query param so the banner
-shows the operator exactly where to save (use Pick file -> select
+shows the operator exactly where to save (use Open a file -> select
 this file -> edit -> Save).
 
 <!-- mios-src:48195b5c1444 from installation/mios-install.sh:731-733 -->

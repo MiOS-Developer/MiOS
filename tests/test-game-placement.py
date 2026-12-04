@@ -27,6 +27,8 @@ import time
 import tomllib
 import unittest
 from pathlib import Path
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from settings_page import fields  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SSOT = Path(os.environ.get('MIOS_VENDOR_TOML') or ROOT / 'usr/share/mios/mios.toml')
@@ -65,10 +67,8 @@ class TestGamePlacementWiring(unittest.TestCase):
         self.assertIs(self.doc['desktop']['hyprland']['config']['xwayland']['force_zero_scaling'], False)
 
     def test_configurator_exposes_every_key(self):
-        html = (ROOT / 'usr/share/mios/configurator/mios.html').read_text()
-        for k in GAME_KEYS:
-            self.assertIn(f'data-key="desktop.hyprland.placement.games.{k}"', html, k)
-        self.assertIn('data-key="desktop.hyprland.config.xwayland.force_zero_scaling"', html)
+        keys = [f'desktop.hyprland.placement.games.{k}' for k in GAME_KEYS] + ['desktop.hyprland.config.xwayland.force_zero_scaling']
+        self.assertEqual(set(fields(*keys)), set(keys))
 
     def test_projection_carries_resizable_and_fixed_rules(self):
         rules = placement_rules((ROOT / 'usr/share/mios/hyprland/hyprland.lua').read_text())

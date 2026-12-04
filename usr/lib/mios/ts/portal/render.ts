@@ -190,7 +190,6 @@ export function renderShell(view: View, place: Place): string {
       '<button type="button" data-act="mode" data-value="' + v + '" aria-pressed="false">' + l + "</button>").join("") + "</div>" +
     '<button type="button" data-act="install">Install app</button>' +
     '<a href="/portal/devices">Devices</a>' +
-    '<a href="/portal/classic">Classic dashboard</a>' +
     '<a href="/portal/home.json" target="_blank" rel="noopener">Raw facts (JSON)</a>' +
     '<a href="/portal/logout" data-act="logout">Log out</a>' +
     "</div></details></header>" +
@@ -219,7 +218,8 @@ function persistent(id: string): string {
   if (id === "logs") return '<div data-self><div data-log-pick></div><div data-log></div></div>';
   if (id === "apps") return '<div class="mh-section" data-keep="services"></div><div class="mh-section" data-keep="appsearch"></div>';
   if (id === "terminals") return '<div class="mh-dock" data-dock="terminals"></div>';
-  if (id === "chat" || id === "settings") return '<div class="mh-frame tall" data-frame="' + id + '"></div>';
+  if (id === "settings") return "<div data-settings></div>";
+  if (id === "chat") return '<div class="mh-frame tall" data-frame="chat"></div>';
   return "";
 }
 

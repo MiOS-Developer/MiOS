@@ -1030,10 +1030,9 @@ def t_headings_name_the_processor():
     check("headings: the setting wins over the kind of machine",switched)
     share=Path(__file__).parents[3]/"share/mios"
     with open(share/"mios.toml","rb") as handle:vendor=tomllib.load(handle)
-    page=(share/"configurator/mios.html").read_text()
-    control=re.search(r'data-key="observability.debug_headings">(.*?)</select>',page,re.S)
+    control=next((f for f in vendor["settings_page"]["fields"] if f["key"]=="observability.debug_headings"),{})
     check("headings: the default follows the machine and MiOS Settings can switch it",
-        vendor["observability"]["debug_headings"]=="auto" and re.findall('value="(.*?)"',control[1])==["","on","off"])
+        vendor["observability"]["debug_headings"]=="auto" and control.get("options")==["auto","on","off"])
 
 
 def t_a_stream_is_closed_when_the_client_leaves_before_it_starts():

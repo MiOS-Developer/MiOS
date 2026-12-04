@@ -13,6 +13,8 @@ import sys
 import tempfile
 import tomllib
 import unittest
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from settings_page import fields  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.environ.get("MIOS_ROOT") or os.path.normpath(os.path.join(HERE, ".."))
@@ -98,10 +100,8 @@ class TestChatProvider(unittest.TestCase):
         self.assertTrue(result['stable'])
 
     def test_iframe_web_addresses_have_separate_configuration_controls(self):
-        with open(os.path.join(REPO,'usr/share/mios/configurator/mios.html')) as source:
-            html=source.read()
-        for key in ('browser_ai.provider_url','desktop.portal.gecko.chat_url','ai.endpoint'):
-            self.assertEqual(html.count('data-key="'+key+'"'),1)
+        keys={'browser_ai.provider_url','desktop.portal.gecko.chat_url','ai.endpoint'}
+        self.assertEqual(set(fields(*keys)),keys)
 
     def test_unsupported_api_or_invalid_url_cannot_mutate_provider_metadata(self):
         for changes in ({'url':'javascript:alert(1)'},{'url':'http://u:p@localhost:8200'},

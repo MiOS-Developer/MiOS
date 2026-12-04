@@ -15,9 +15,10 @@ This chapter covers the documentation for **Web Management and Configurator UI**
 The configuration dashboard allows graphical form editing of system parameters.
 
 ## Details
-- **Dashboard**: Shipped in [mios.html](usr/share/mios/configurator/mios.html).
-- **Precedence**: Writes updates back to user and host files.
-- **Sync**: Triggers `mios-sync-env` to apply updates.
+- **Where**: Settings in the MiOS Portal. The same page is a file for a machine without one: [mios.html](usr/share/mios/configurator/mios.html).
+- **What is on it**: every table and value of `mios.toml`, with its comment as the explanation. `[settings_page]` adds the groups, the start page, words for people, allowed values and ranges.
+- **Precedence**: a save writes only what was changed to the person's own file (`~/.config/mios/mios.toml`).
+- **Source**: `usr/lib/mios/ts/portal/`; `node usr/lib/mios/ts/portal/bundle.ts` builds both the Portal's `home.js` and the file.
 
 **Without a password:** the login page offers to show a number. The person enters it on a device that is already signed in (the menu with their name, then Devices), or on the machine itself at `http://localhost:<[ports].agent_pipe>/portal/devices`. That device then stays signed in for `[portal].device_ttl`. The same page signs out a lost device. A published default password works on the machine itself only.
 

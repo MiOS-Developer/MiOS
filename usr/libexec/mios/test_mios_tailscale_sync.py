@@ -1803,9 +1803,10 @@ mcp = "http://127.0.0.1:1/mcp"
         self.assertEqual(next(d["ports"] for d in policy["serviceDefinitions"] if d["name"] == "svc:ai"),
                          [f"tcp:{n}" for n in (443, 8178, 8179, 8510, 8800)])
         self.assertTrue(all(ep["require_auth"] for ep in ai["endpoints"]), "a port of MiOS AI answers without a sign-in")
-        with open(os.path.join(_ROOT, "usr", "share", "mios", "configurator", "mios.html"), encoding="utf-8") as f:
-            toggles = re.findall(r'data-key="tailscale\.services\.([a-z0-9-]+)\.enabled"', f.read())
-        self.assertEqual(sorted(toggles), declared, "mios.html offers a service that does not exist, or misses one")
+        sys.path.insert(0, os.path.join(_ROOT, "tests"))
+        from settings_page import fields
+        toggles = fields(*(f"tailscale.services.{k}.enabled" for k in declared + ["no-such-service"]))
+        self.assertEqual(sorted(k.split(".")[2] for k in toggles), declared, "the settings page offers a service that does not exist, or misses one")
         # Terminals, an IDE and consoles: the tailnet's owner alone reaches them by default.
         sources = {src for g in policy["grants"] for src in g["src"] if not src.startswith("tag:")}
         self.assertEqual(sources, {"autogroup:owner"})

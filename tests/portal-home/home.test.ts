@@ -180,8 +180,7 @@ test("shell: one page per nav item in SSOT order, search and chat first, the ope
   assert.match(html, /<summary aria-label="Session">mios /);
   assert.match(html, /data-act="nav-toggle" aria-label="Navigation" aria-expanded="false" aria-controls="mh-side"/);
   for (const n of view.nav) assert.match(html, new RegExp('data-page="' + n.id + '"'));
-  assert.match(html, /data-frame="settings"/);
-  assert.match(html, /href="\/portal\/classic"/, "the classic dashboard stays reachable");
+  assert.match(html, /data-settings/);
   assert.match(html, /<a class="mh-skip" href="#mh-main"/, "the keyboard can skip the sidebar");
 });
 

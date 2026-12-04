@@ -18,6 +18,7 @@
     "GET /mios.html -> portal_mios_html_redirect",
     "GET /passport/public-key -> passport_public_key",
     "GET /portal/addon-fit.js -> portal_addon_fit",
+    "GET /portal/administrator -> portal_administrator",
     "GET /portal/app/webresearch -> _page",
     "GET /portal/app/webresearch/render -> _render",
     "GET /portal/app/webresearch/stream -> _stream",
@@ -25,7 +26,7 @@
     "GET /portal/classic -> portal_classic",
     "GET /portal/config -> get_portal_config",
     "GET /portal/config/status -> get_portal_config_status",
-    "GET /portal/configurator -> portal_configurator_iframe",
+    "GET /portal/configurator -> portal_configurator_redirect",
     "GET /portal/device -> wait",
     "GET /portal/devices -> devices",
     "GET /portal/home.js -> portal_home_js",
@@ -679,7 +680,6 @@
     "_PLANNER_SYSTEM",
     "_PODMAN_PS_SNAPSHOT",
     "_POLISH_SYSTEM",
-    "_PORTAL_HTML",
     "_PORTAL_ICON",
     "_PORTAL_ICON_192",
     "_PORTAL_ICON_512",
@@ -1502,7 +1502,7 @@
     "websockets"
   ],
   "counts": {
-    "routes": 126,
-    "provided": 1372
+    "routes": 127,
+    "provided": 1371
   }
 }

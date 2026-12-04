@@ -8,6 +8,8 @@
 # MIOS_REMOTE_DESKTOP_PRE names the pre-change commit.
 import json, os, shutil, subprocess, sys, tempfile, tomllib, unittest
 from pathlib import Path
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from settings_page import fields  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SSOT = ROOT / 'usr/share/mios/mios.toml'
@@ -139,9 +141,8 @@ class Ssot(unittest.TestCase):
         self.assertEqual(ssot_checks(doc, preset, pam), [])
 
     def test_configurator_exposes_every_vnc_key(self):
-        html = (ROOT / 'usr/share/mios/configurator/mios.html').read_text()
-        for key in ['ports.vnc'] + [f'remote.vnc.{k}' for k in VNC_KEYS]:
-            self.assertIn(f'data-key="{key}"', html, key)
+        keys = ['ports.vnc'] + [f'remote.vnc.{k}' for k in VNC_KEYS]
+        self.assertEqual(set(fields(*keys)), set(keys))
 
     def test_port_projects_into_both_globals_twins(self):
         port = derived_ports(tomllib.loads(SSOT.read_text()))['vnc']

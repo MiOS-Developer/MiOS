@@ -3905,7 +3905,7 @@ from mios_portal import (  # noqa: E402
     PORTAL_COOKIE, _portal_secret_cfg, _PORTAL_SECRET, _portal_make_token,
     _portal_token_ok, _portal_authed, _portal_unit_hidden,
     _discover_portal_services, _PORTAL_SERVICES, _host_stats,
-    _PODMAN_PS_SNAPSHOT, _podman_ps, _PORTAL_HTML, _portal_theme_css,
+    _PODMAN_PS_SNAPSHOT, _podman_ps, _portal_theme_css,
     _PORTAL_ICON, _read_portal_asset, _PORTAL_ICON_192, _PORTAL_ICON_512,
     _PORTAL_MANIFEST, _PORTAL_SW, _PORTAL_LOGIN_HTML, _IOSTEST_HTML,
     portal_router,
@@ -3934,7 +3934,7 @@ sys.modules["mios_portal"].configure(
 app.include_router(portal_router)
 from mios_pipe.portal_status import status_router  # noqa: E402
 app.include_router(status_router)
-from mios_pipe.routing.portal_home import home_router  # noqa: E402 -- the Portal home's facts, desktops, bundle, /portal/classic
+from mios_pipe.routing.portal_home import home_router  # noqa: E402 -- the Portal home's facts, desktops and bundle
 app.include_router(home_router)
 
 from mios_http_caps import (  # noqa: E402
@@ -4737,7 +4737,6 @@ globals()["portal_swarm_logic"] = sys.modules["mios_portal"].portal_swarm_logic
 globals()["portal_term_ws_logic"] = sys.modules["mios_portal"].portal_term_ws_logic
 globals()["portal_login_page_logic"] = sys.modules["mios_portal"].portal_login_page_logic
 globals()["portal_login_logic"] = sys.modules["mios_portal"].portal_login_logic
-globals()["portal_page_logic"] = sys.modules["mios_portal"].portal_page_logic
 
 from mios_webhook import WebhookReceiver as _WebhookReceiver  # noqa: E402
 _webhook_receiver = _WebhookReceiver()

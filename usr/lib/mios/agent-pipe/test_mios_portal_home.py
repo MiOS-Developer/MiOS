@@ -8,7 +8,9 @@ import os
 import pwd
 import sys
 import tempfile
+import tomllib
 import unittest
+from unittest import mock
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _LIB = os.path.normpath(os.path.join(_HERE, ".."))
@@ -60,7 +62,7 @@ class TestPortalHome(unittest.TestCase):
         self.assertIn("portal", home["hide_apps"])
         self.assertEqual(home["app_paths"]["guacamole_web"], "/guacamole/")
 
-    def test_a_missing_or_mistyped_key_falls_back_to_the_classic_dashboard(self):
+    def test_a_missing_or_mistyped_key_falls_back_to_the_plain_list(self):
         for key, value in (("enabled", False), ("refresh_s", "15"), ("probe_timeout_s", 0), ("nav", []), ("hosts_show_offline", 1)):
             merged = _vendor()
             merged["portal"]["home"][key] = value
@@ -349,29 +351,62 @@ globalThis.fetch = async (url, o) => { sent.push(JSON.parse(o.body).messages.map
         self.assertEqual(_run(portal_home.portal_home_facts(_Req("/portal/home.json"))).status_code, 401)
         self.assertEqual(_run(portal_home.portal_home_js(_Req("/portal/home.js"))).status_code, 401)
         self.assertEqual(_run(portal_home.portal_home_desktops(_Req("/portal/home/desktops"), host="x570")).status_code, 401)
-        classic = _run(portal_home.portal_classic(_Req("/portal/classic")))
-        self.assertEqual((classic.status_code, classic.headers.get("location")), (303, "/login"))
-        for page in (mios_portal.portal_page, mios_portal.portal_configure_page):
+        for page in (portal_home.portal_classic, mios_portal.portal_configurator_redirect, mios_portal.portal_mios_html_redirect,
+                     mios_portal.portal_page, mios_portal.portal_configure_page):
             root = _run(page(_Req("/")))
             self.assertEqual((root.status_code, root.headers.get("location")), (303, "/login"))
 
-    def test_root_serves_the_home_shell_and_classic_stays_reachable(self):
+    def test_root_serves_the_portal_and_old_addresses_lead_to_it(self):
         import mios_portal
         saved, merged = mios_portal.PORTAL_REQUIRE_LOGIN, portal_home._merged
         try:
             mios_portal.PORTAL_REQUIRE_LOGIN = False
             portal_home._merged = _vendor  # this tree's SSOT, not the host's
             home = bytes(_run(mios_portal.portal_page(_Req("/"))).body).decode("utf-8")
-            classic = bytes(_run(portal_home.portal_classic(_Req("/portal/classic"))).body).decode("utf-8")
+            settings = bytes(_run(mios_portal.portal_configure_page(_Req("/configure"))).body).decode("utf-8")
+            moved = {p: _run(f(_Req(p))).headers.get("location") for p, f in (("/portal/classic", portal_home.portal_classic), (
+                "/portal/configurator", mios_portal.portal_configurator_redirect), ("/mios.html", mios_portal.portal_mios_html_redirect))}
             portal_home._merged = lambda: {**_vendor(), "portal": {}}
             off = bytes(_run(mios_portal.portal_page(_Req("/"))).body).decode("utf-8")
         finally:
             mios_portal.PORTAL_REQUIRE_LOGIN, portal_home._merged = saved, merged
-        self.assertIn('id="statussec"', off, "[portal.home] off: / is the classic dashboard")
+        self.assertEqual(moved, {"/portal/classic": "/", "/portal/configurator": "/configure", "/mios.html": "/configure"})
+        for page in (off, home.split("<noscript>")[1].split("</noscript>")[0]):  # no Portal, or no JavaScript: a plain list
+            self.assertRegex(page, r'<li><a href="https?://[^"]+">[^<]+</a></li>')
         if os.path.isfile(portal_home.BUNDLE):
             self.assertIn('id="mh-boot"', home)
+            self.assertIn('id="mh-boot"', settings)
             self.assertIn('<script src="/portal/home.js" defer></script>', home)
-        self.assertIn('id="statussec"', classic, "the classic dashboard keeps its status mount")
+
+    def test_the_settings_page_learns_what_the_person_changed_and_no_secret(self):
+        import mios_toml
+        from mios_pipe.kernel import config
+        from mios_pipe.routing import portal_settings
+        with tempfile.TemporaryDirectory() as tmp:
+            user, vendor = os.path.join(tmp, "user.toml"), os.path.join(_TREE, "usr/share/mios/mios.toml")
+            with open(user, "w", encoding="utf-8") as fh:
+                fh.write('[identity]\nhostname = "neu"\nfullname = "MiOS Operator"\ndefault_password = "fixture-secret"\n[brand_new]\nx = 1\n')
+            env = {"MIOS_VENDOR_TOML": vendor, "MIOS_VENDOR_TOML_D": tmp + "/none", "MIOS_HOST_TOML": tmp + "/none.toml", "MIOS_HOST_TOML_D": tmp + "/none",
+                   "MIOS_USER_TOML": user, "MIOS_USER_TOML_D": tmp + "/none"}
+            with mock.patch.dict(os.environ, env):
+                mios_toml.clear_cache()
+                got = portal_settings.about()
+                # A save of the whole configuration writes the change, and not what came from elsewhere.
+                live = mios_toml.load_merged()
+                live["locale"]["timezone"] = "From/Elsewhere"
+                cfg = json.loads(json.dumps(live))
+                cfg["identity"]["hostname"] = "later"
+                cfg["identity"].pop("default_password")
+                config.write_user_config(cfg, live_config=live)
+                with open(user, "rb") as fh:
+                    saved = tomllib.load(fh)
+            mios_toml.clear_cache()
+        own = {".".join(o["path"]): o["below"] for o in got["own"]}
+        self.assertEqual(own, {"identity.hostname": '"mios"', "identity.default_password": '"<redacted>"', "brand_new.x": None})
+        self.assertNotIn("fixture-secret", json.dumps(got))
+        self.assertRegex(got["shipped"], r'(?m)^default_password\s*= "<redacted>"')
+        self.assertIn("\n# ", got["shipped"], "the explanations are the file's comments")
+        self.assertEqual(saved, {"identity": {"hostname": "later"}, "brand_new": {"x": 1}})
 
 
 if __name__ == "__main__":

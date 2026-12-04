@@ -12,6 +12,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from settings_page import fields  # noqa: E402
 
 class TestThemeMerge(unittest.TestCase):
 
@@ -602,13 +604,12 @@ class TestGtkImport(unittest.TestCase):
 
 class TestConfigurator(unittest.TestCase):
     def test_every_edge_scalar_has_an_input(self):
-        html = _read(os.path.join(REPO, "usr/share/mios/configurator/mios.html"))
         data = mios_toml.load_merged([os.path.join(REPO, "usr/share/mios/mios.toml")])
         keys = [f"theme.edge.{k}" for k, v in mios_toml.section(data, "theme.edge").items()
                 if not isinstance(v, (dict, list))]
         keys += [f"theme.fastfetch.{k}" for k in mios_toml.section(data, "theme.fastfetch") if k.startswith("logo_padding_")]
         self.assertGreaterEqual(len(keys), 11)
-        self.assertEqual([k for k in keys if not re.search(r'data-key="%s"' % re.escape(k), html)], [])
+        self.assertEqual(set(fields(*keys)), set(keys))
 
 
 if __name__ == "__main__":

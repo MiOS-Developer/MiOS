@@ -12,6 +12,8 @@ import sys
 import tempfile
 import tomllib
 import unittest
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from settings_page import fields  # noqa: E402
 
 ROOT = Path(os.environ.get("MIOS_TEST_ROOT", Path(__file__).resolve().parents[1]))
 SSOT = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())
@@ -141,12 +143,10 @@ mios_install_open_terminal
         self.assertEqual(len(lines), 48)
 
     def test_configurator_declares_install_shell_and_port_controls(self):
-        html = (ROOT / "usr/share/mios/configurator/mios.html").read_text()
-        for section in ["install", "shell"]:
-            for key in SSOT["open_terminal"][section]:
-                self.assertIn(f'data-key="open_terminal.{section}.{key}"', html)
-        self.assertIn('data-key="ports.open_terminal"', html)
-        self.assertIn('data-key="open_terminal.shell.environment" data-type="json-array"', html)
+        keys = {f"open_terminal.{section}.{key}" for section in ["install", "shell"] for key in SSOT["open_terminal"][section]} | {"ports.open_terminal"}
+        got = fields(*keys)
+        self.assertEqual(set(got), keys)
+        self.assertEqual(got["open_terminal.shell.environment"]["kind"], "list")
 
 
 if __name__ == "__main__":

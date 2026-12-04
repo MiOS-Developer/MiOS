@@ -1,12 +1,13 @@
-# AI-hint: The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session`, its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and /portal/classic. Never sends a credential, identity file or probe list to the browser.
+# AI-hint: The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session`, its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and a plain list of the services for a browser without JavaScript. Never sends a credential, identity file or probe list to the browser.
 # AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, /usr/lib/mios/ts/portal/facts.ts, /usr/share/mios/portal/home.js, src/mios-rs/miosd/src/sessions.rs (miosd sessions --publish), /usr/lib/mios/agent-pipe/test_mios_portal_home.py, /usr/share/mios/mios.toml, mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions]
-# AI-functions: home_config, ssot_facts, glass_tokens, boot_payload, shell_html, parse_tailnet, parse_units, parse_sessions, app_probe_targets, system_facts, parse_volumes, volumes, parse_interfaces, containers, accounts, portal_probe_targets, read_sessions, collect_probes, collect_facts, host_index, catalogue_roles, desktop_facts, home_enabled, shell_response, home_or_classic
+# AI-functions: home_config, ssot_facts, glass_tokens, boot_payload, shell_html, parse_tailnet, parse_units, parse_sessions, app_probe_targets, system_facts, parse_volumes, volumes, parse_interfaces, containers, accounts, portal_probe_targets, read_sessions, collect_probes, collect_facts, host_index, catalogue_roles, desktop_facts, home_enabled, plain_list, shell_response, home_page
 
 from __future__ import annotations
 
 import asyncio
 import grp
 import hashlib
+import html
 import json
 import logging
 import os
@@ -59,7 +60,7 @@ def _str_map(value: Any) -> dict[str, str]:
 
 
 def home_config(merged: Json) -> Optional[Json]:
-    """[portal.home] validated, or None (the classic dashboard answers /) when a required key is missing or mistyped."""
+    """[portal.home] validated, or None (/ is then a plain list of the services) when a required key is missing or mistyped."""
     h = _table(merged, "portal", "home")
     ints = ("refresh_s", "cache_s", "phone_max_px", "desktops_cache_s")
     if h.get("enabled") is not True or not isinstance(h.get("title"), str) or type(h.get("hosts_show_offline")) is not bool:
@@ -134,8 +135,14 @@ def boot_payload(home: Json, user: str, host: str, merged: Optional[Json] = None
             "mode": _text(_table(merged or {}, "theme").get("mode"), 8), "glass": glass_tokens(merged or {})}
 
 
-def shell_html(theme_css: str, theme_color: str, boot: Json) -> str:
-    """The page: PWA heads, the [colors] projection, #mh-boot (</script>-safe) and the deferred bundle."""
+def plain_list(services: list[Json]) -> str:
+    """The services of this machine as links: all a browser without JavaScript can show."""
+    items = "".join(f'<li><a href="{html.escape(s["url"], quote=True)}">{html.escape(s["name"])}</a></li>' for s in services)
+    return f"<h1>Services on this machine</h1><ul>{items}</ul>" if items else "<h1>No service runs on this machine</h1>"
+
+
+def shell_html(theme_css: str, theme_color: str, boot: Json, plain: str = "") -> str:
+    """The page: PWA heads, the [colors] projection, #mh-boot (</script>-safe), the deferred bundle, and plain without JavaScript."""
     data = json.dumps(boot, separators=(",", ":")).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
     color = f'<meta name="theme-color" content="{theme_color}">' if re.fullmatch(r"#[0-9A-Fa-f]{3,8}", theme_color or "") else ""
     title = re.sub(r"[<>&\"]", "", str(boot.get("title") or ""))
@@ -147,8 +154,7 @@ def shell_html(theme_css: str, theme_color: str, boot: Json) -> str:
             '<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">'
             f'<meta name="apple-mobile-web-app-title" content="{title}">'
             '<link rel="icon" href="/portal/icon.svg"><link rel="apple-touch-icon" href="/portal/icon-192.png">'
-            + theme_css + '</head><body><div id="mh-root"><noscript>The MiOS Portal home needs JavaScript; '
-            '<a href="/portal/classic">the classic dashboard</a> lists the services without it.</noscript></div>'
+            + theme_css + '</head><body><div id="mh-root"><noscript>' + plain + '</noscript></div>'
             f'<script type="application/json" id="mh-boot">{data}</script>'
             '<script src="/portal/home.js" defer></script></body></html>')
 
@@ -439,7 +445,7 @@ def _pinned() -> Json:
 async def collect_probes(merged: Json, ssot: Json, timeout: float) -> Json:
     """Every live probe at once, each bounded by [portal.home].probe_timeout_s."""
     from mios_pipe.kernel.config import PROBE_VERIFY_TLS
-    from mios_pipe.routing import portal as _portal  # host stats from /proc, as the classic dashboard reads them
+    from mios_pipe.routing import portal as _portal  # host stats from /proc
     loop = _text(_table(merged, "network").get("loopback"), 64)
     units = sorted({u for u in ssot["units"].values() if "${" not in u})
     apps = app_probe_targets(ssot, _str_map(_table(merged, "urls")))
@@ -634,10 +640,10 @@ async def _windows_sessions(host: Json, timeout: float, run: Callable[[list[str]
 
 
 def home_enabled(merged: Json) -> bool:
-    """True when [portal.home] validates and the bundle is on disk: / then serves the home."""
+    """True when [portal.home] validates and the bundle is on disk: / then serves the Portal."""
     try:
         return home_config(merged) is not None and os.path.isfile(BUNDLE)
-    except Exception:  # noqa: BLE001 -- a bad tier never takes / down: the classic dashboard answers
+    except Exception:  # noqa: BLE001 -- a bad tier never takes / down: the plain list answers
         return False
 
 
@@ -649,23 +655,27 @@ def _hostname() -> str:
         return ""
 
 
-def shell_response(merged: Json, theme_css: str, user: str) -> HTMLResponse:
+def shell_response(merged: Json, theme_css: str, user: str, plain: str = "") -> HTMLResponse:
     import mios_toml
     home = home_config(merged)
     assert home is not None
-    return HTMLResponse(shell_html(theme_css, str(mios_toml.colors().get("bg") or ""), boot_payload(home, user, _hostname(), merged)),
+    return HTMLResponse(shell_html(theme_css, str(mios_toml.colors().get("bg") or ""), boot_payload(home, user, _hostname(), merged), plain),
                         headers={"Cache-Control": "no-store, must-revalidate"})
 
 
-async def home_or_classic(request: Request) -> Response:
-    """GET / and /configure: the home shell while [portal.home] validates and its bundle exists, else the classic page."""
-    from mios_pipe.routing import portal as _portal
+async def home_page(request: Request) -> Response:
+    """GET / and /configure: the Portal while [portal.home] validates and its bundle exists, else a plain list of the services."""
+    from mios_pipe.routing import portal as _portal, portal_proxy
     if not _portal._portal_authed(request):
         return RedirectResponse("/login", status_code=303)
     merged = _merged()
+    public = str(_table(merged, "portal").get("public_host") or "")
+    plain = plain_list([{"name": s["name"], "url": portal_proxy.resolve_public_url(request, s, _portal.PORTAL_PUBLIC_HOST, public)}
+                        for s in _portal._PORTAL_SERVICES])
     if home_enabled(merged):
-        return shell_response(merged, _portal._portal_theme_css(), _portal.PORTAL_USER)
-    return await _portal.portal_page_logic(request)
+        return shell_response(merged, _portal._portal_theme_css(), _portal.PORTAL_USER, plain)
+    return HTMLResponse('<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+                        f"<title>MiOS</title></head><body>{plain}</body></html>", headers={"Cache-Control": "no-store, must-revalidate"})
 
 
 def _request_origin(request: Request) -> tuple[str, str]:
@@ -731,10 +741,8 @@ async def portal_home_js(request: Request) -> Response:
     return Response(body, media_type="application/javascript", headers={"ETag": tag, "Cache-Control": "no-cache"})
 
 
-@home_router.get("/portal/classic", response_class=HTMLResponse)
+@home_router.get("/portal/classic")
 async def portal_classic(request: Request) -> Response:
-    """The classic single-page dashboard, kept beside the home."""
+    """The old dashboard's address leads to the Portal."""
     from mios_pipe.routing import portal as _portal
-    if not _portal._portal_authed(request):
-        return RedirectResponse("/login", status_code=303)
-    return await _portal.portal_page_logic(request)
+    return RedirectResponse("/" if _portal._portal_authed(request) else "/login", status_code=303)

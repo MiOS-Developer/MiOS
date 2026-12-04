@@ -24,6 +24,9 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+import sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from settings_page import fields  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 PACING = ROOT / "usr/share/mios/hyprland/plugins/mios-pacing"
@@ -85,8 +88,7 @@ class SsotAndSource(unittest.TestCase):
     def test_ssot_switch_and_configurator(self) -> None:
         d = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())
         self.assertIs(d["desktop"]["topbar"]["window_fps"], True)
-        html = (ROOT / "usr/share/mios/configurator/mios.html").read_text()
-        self.assertRegex(html, r'data-key="desktop\.topbar\.window_fps" data-type="bool"')
+        self.assertEqual(fields("desktop.topbar.window_fps")["desktop.topbar.window_fps"]["kind"], "switch")
 
     def test_plugin_meter_contract(self) -> None:
         main = (PACING / "main.cpp").read_text()

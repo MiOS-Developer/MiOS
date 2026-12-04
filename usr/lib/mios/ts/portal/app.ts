@@ -1,5 +1,5 @@
-// AI-hint: MiOS Portal browser entry: renders the shell at once from #mh-boot, polls GET /portal/home.json every [portal.home].refresh_s (paused while hidden) and shows the page in the address (#/page, #/@machine/page): search and chat on Home (/portal/search, the /v1 chat pane), one topic per page, another machine's own Portal in a frame. Keeps the last page, machine, pins, colors and recent questions in this browser, and the existing Portal features: status.js, configuration, agents, logs, app search, terminals, Open WebUI, the configurator, PWA install, logout.
-// AI-related: /usr/lib/mios/ts/portal/render.ts, /usr/lib/mios/ts/portal/view.ts, /usr/lib/mios/ts/portal/links.ts, /usr/lib/mios/ts/portal/desktops.ts, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/share/mios/portal/home.js
+// AI-hint: MiOS Portal browser entry: renders the shell at once from #mh-boot, polls GET /portal/home.json every [portal.home].refresh_s (paused while hidden) and shows the page in the address (#/page, #/@machine/page): search and chat on Home (/portal/search, the /v1 chat pane), one topic per page, another machine's own Portal in a frame. Keeps the last page, machine, pins, colors and recent questions in this browser, and the existing Portal features: status.js, configuration, agents, logs, app search, terminals, Open WebUI, settings, PWA install, logout.
+// AI-related: /usr/lib/mios/ts/portal/render.ts, /usr/lib/mios/ts/portal/view.ts, /usr/lib/mios/ts/portal/links.ts, /usr/lib/mios/ts/portal/desktops.ts, /usr/lib/mios/ts/portal/setpage.ts, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/share/mios/portal/home.js
 // AI-functions: bootPortalHome
 
 import type { DesktopFacts, Facts, HostRow, HostStats, SpecNode, View } from "./facts.ts";
@@ -10,6 +10,8 @@ import type { Place } from "./links.ts";
 import { homeCss } from "./styles.ts";
 import { dot, drawer, esc, findHost, hitsOf, MACHINE_PAGES, onSelf, renderAccounts, renderApps, renderBlockedFrame, renderChatOff, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderIdeTiles, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderState, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "./render.ts";
 import type { LogSource, Recent, Sample, SearchOutcome } from "./render.ts";
+import { mountSettings, serverStore } from "./setpage.ts";
+import type { SettingsStore, SettingsView } from "./setpage.ts";
 import { buildView, stubView } from "./view.ts";
 import type { Boot } from "./view.ts";
 
@@ -64,12 +66,15 @@ function stored<T>(key: string): T[] | null {
 }
 
 /** Tell a screen reader, and unless quiet show it for a moment too. */
+let toastEnd = 0;
+
 function toast(text: string, quiet = false): void {
   const t = q("[data-toast]");
   if (!t) return;
   t.textContent = text;
   t.classList.toggle("open", !quiet);
-  window.setTimeout(() => t.classList.remove("open"), 2600);
+  window.clearTimeout(toastEnd);
+  toastEnd = window.setTimeout(() => t.classList.remove("open"), Math.max(2600, text.length * 70));
 }
 
 async function getJson(url: string): Promise<Record<string, unknown> | null> {
@@ -247,7 +252,7 @@ function go(s: HomeState, place: Place, moveFocus = true): void {
   loadFeeds(s);
   document.querySelectorAll("details.mh-menu[open]").forEach((d) => d.removeAttribute("open"));
   if (isPhone(s)) setDrawer(s, false);
-  if (place.page === "settings" && !peerOf(s)) openFrame("settings", "/portal/configurator", "");
+  if (place.page === "settings" && !peerOf(s)) openSettings(s);
   if (moveFocus) {
     q('.mh-page[data-page="' + open + '"] h1')?.focus({ preventScroll: true });
     const main = q("#mh-main");
@@ -261,6 +266,19 @@ function go(s: HomeState, place: Place, moveFocus = true): void {
   }
   if (!embedded) store("last", routeHref(place.host, place.page));
   else if (moveFocus) window.parent.postMessage({ mios: "page", page: place.page }, "*");
+}
+
+let settings: { store: SettingsStore; view: SettingsView } | null = null;
+
+function openSettings(s: HomeState): void {
+  const box = q("[data-settings]");
+  if (!box) return;
+  if (!settings) {
+    const store = serverStore("");
+    settings = { store, view: mountSettings(box, store, toast) };
+  }
+  settings.store.base = routeHref(s.place.host, "settings");
+  settings.view.show(s.place.item);
 }
 
 function openFrame(name: string, src: string, empty: string, off = ""): void {
@@ -277,7 +295,7 @@ function openFrame(name: string, src: string, empty: string, off = ""): void {
     return;
   }
   const f = document.createElement("iframe");
-  f.title = name === "chat" ? "AI chat" : "Settings";
+  f.title = "AI chat";
   f.src = src;
   f.setAttribute("allow", "clipboard-read; clipboard-write; microphone");
   box.textContent = "";

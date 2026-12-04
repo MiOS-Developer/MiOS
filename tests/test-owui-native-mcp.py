@@ -8,12 +8,11 @@ import io
 import json
 import os
 from pathlib import Path
-import runpy
+import sys
 import subprocess
 import tomllib
 import unittest
 import urllib.error
-from html.parser import HTMLParser
 from types import SimpleNamespace
 from unittest import mock
 
@@ -199,40 +198,15 @@ def providers():
 
 
 class ProviderTests(unittest.TestCase):
-    def test_configurator_enum_field_and_real_form_serializer_roundtrip(self):
-        class Field(HTMLParser):
-            def __init__(self):
-                super().__init__()
-                self.selected, self.count, self.values = False, 0, []
-            def handle_starttag(self, tag, attrs):
-                values = dict(attrs)
-                if tag == "select" and values.get("data-key") == "owui.api_type":
-                    self.selected = True
-                    self.count += 1
-                elif self.selected and tag == "option":
-                    self.values.append(values.get("value"))
-            def handle_endtag(self, tag):
-                if tag == "select":
-                    self.selected = False
-        html = ROOT / "usr/share/mios/configurator/mios.html"
-        field = Field()
-        field.feed(html.read_text())
-        self.assertEqual(field.count, 1)
-        self.assertEqual(field.values, ["responses", "chat_completions"])
-        # Reuse the existing browser-form fixture against the real HTML functions.
-        script = runpy.run_path(str(ROOT / "tools/test_configurator_security.py"))["MON_FORM_NODE"]
-        for value in field.values:
-            initial = {"owui": {"api_type": "responses", "model_id": "operator-model", "display_name": "Operator name"},
-                       "operator": {"custom": "preserved"}}
-            payload = {"path": str(html), "initial": initial, "controls": [
-                {"dataset": {"key": "owui.api_type"}, "tagName": "SELECT", "value": value}]}
-            run = subprocess.run(["node", "-e", script], input=json.dumps(payload),
-                                 capture_output=True, text=True, check=True, timeout=15)
-            actual = json.loads(run.stdout)
-            expected = copy.deepcopy(initial)
-            expected["owui"]["api_type"] = value
-            self.assertEqual(actual["data"], expected)
-            self.assertEqual(tomllib.loads(actual["toml"])["owui"], expected["owui"])
+    def test_the_settings_page_offers_the_api_types_and_saves_only_that_value(self):
+        sys.path.insert(0, str(ROOT / "tests"))
+        from settings_page import fields, run_node
+        field = fields("owui.api_type")["owui.api_type"]
+        self.assertEqual((field["kind"], field["options"]), ("choice", ["responses", "chat_completions"]))
+        initial = '[owui]\napi_type = "responses"\nmodel_id = "operator-model"\n\n[operator]\ncustom = "preserved"\n'
+        for value in field["options"]:
+            saved = run_node('out(toml.editToml(input.text, [{ path: ["owui", "api_type"], value: input.value }]));', {"text": initial, "value": value})
+            self.assertEqual(saved, initial.replace('"responses"', f'"{value}"'))
 
     def test_typed_setting_is_optional_and_rejects_invalid_values(self):
         for raw in ({}, {"model_id": "mios-ai"}):

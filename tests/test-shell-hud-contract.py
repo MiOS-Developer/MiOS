@@ -21,12 +21,14 @@ import subprocess
 import tempfile
 import tomllib
 import unittest
+import sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from settings_page import fields  # noqa: E402
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 SSOT = os.path.join(ROOT, "usr", "share", "mios", "mios.toml")
 QS = os.path.join(ROOT, "usr", "share", "mios", "quickshell")
 LUA = os.path.join(ROOT, "usr", "share", "mios", "hyprland", "hyprland.lua")
-HTML = os.path.join(ROOT, "usr", "share", "mios", "configurator", "mios.html")
 PATCH = os.path.join(ROOT, "src", "quickshell", "patches", "hyprland-event-socket-reconnect.patch")
 BAKE = os.path.join(ROOT, "automation", "66-bake-quickshell.sh")
 GATE = os.path.join(ROOT, "src", "quickshell", "check-update-groups.py")
@@ -132,9 +134,8 @@ class TestSsot(unittest.TestCase):
         self.assertIn('["on_focus_under_fullscreen"] = 2', lua)
         r = d["desktop"]["hyprland"]["hyprbars"]["config"]["reveal_radius"]
         self.assertIn(f'["reveal_radius"] = {r}', lua)
-        html = read(HTML)
-        for k in ("volume_scroll", "volume_scroll_step_pct", "volume_max_pct", "volume_osd_ms"):
-            self.assertIn(f'data-key="desktop.topbar.{k}"', html, k)
+        keys = {f"desktop.topbar.{k}" for k in ("volume_scroll", "volume_scroll_step_pct", "volume_max_pct", "volume_osd_ms")}
+        self.assertEqual(set(fields(*keys)), keys)
 
 
 QML_TOOL = os.environ.get("MIOS_QML_TOOL", "/usr/lib64/qt6/bin/qml")

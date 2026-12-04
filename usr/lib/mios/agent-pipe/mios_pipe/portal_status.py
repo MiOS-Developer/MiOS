@@ -680,5 +680,5 @@ async def portal_status(request: Request) -> JSONResponse:
 
 @status_router.get("/portal/status.js")
 async def portal_status_js(request: Request) -> Response:
-    """The one status & goals renderer: fills #statussec; mios.html mounts it via MiosStatus.mount."""
+    """The one status & goals renderer: the Portal mounts it via MiosStatus.mount."""
     return await status_js_logic(request)

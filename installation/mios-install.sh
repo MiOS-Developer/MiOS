@@ -727,12 +727,12 @@ launch_configurator() {
     if [[ -n "$src" ]]; then
         cp -f "$src" "$staging"
     else
-        : > "$staging"   # empty placeholder; operator can click "Defaults" in the UI
+        : > "$staging"   # empty placeholder; the page opens it as a new settings file
     fi
     chmod 0644 "$staging"
 
     # Pass the staging path to the HTML via a query param so the banner
-    # shows the operator exactly where to save (use Pick file -> select
+    # shows the operator exactly where to save (use Open a file -> select
     # this file -> edit -> Save).
     local url
     url="file://${html}?suggested_path=$(printf '%s' "$staging" | sed 's/ /%20/g')"
@@ -740,7 +740,7 @@ launch_configurator() {
     log_info ""
     log_info "Opening configurator: ${url}"
     log_info "  Staging file: ${staging}"
-    log_info "  After editing: click 'Pick file' -> open the staging file -> Save"
+    log_info "  In the page: click 'Open a file' -> the staging file -> change what you want -> Save"
     log_info ""
 
     # Pick a browser opener. xdg-open works on most desktop sessions;

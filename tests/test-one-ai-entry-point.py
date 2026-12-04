@@ -101,11 +101,12 @@ def second_addresses(data, root=ROOT, read=lambda p: p.read_text(encoding="utf-8
     lanes = set(data["ports"]["categories"]["inference"]["members"])
     out += [f"Portal AI model {k}" for k in home["lanes"] if k not in lanes | {"agent_pipe"}]
     here = f"localhost:{data['ports']['agent_pipe']}"
-    html = read(root / "usr/share/mios/configurator/mios.html")
+    # What the Settings page puts in front of a person. Deeper down it lists every value of the settings file.
     values = {".".join(path): v[0] for path, v in walk(data) if len(v) == 1}
-    fields = [k for k in re.findall(r'data-key="([\w.-]+)"', html) if values.get(k) == data["ai"]["endpoint"]]
-    if fields != ["ai.endpoint"] or f'data-key="ai.endpoint" placeholder="http://{here}/v1"' not in html:
-        out.append(f"configurator fields for the address: {fields}")
+    settings = data["settings_page"]
+    first = [k for c in settings["cards"] for k in c["keys"] if values.get(k) == data["ai"]["endpoint"]]
+    if set(first) - {"ai.endpoint"}:
+        out.append(f"settings cards for the address: {first}")
     manifests = [p for p in sorted((root / "usr/share/mios/ai/v1").glob("*.json")) if p.name != "metadata.json"]
     for path in [*manifests, *(root / c for c in CLIENTS)]:
         text = read(path)
@@ -165,7 +166,7 @@ class OneEntryPoint(unittest.TestCase):
             "a Portal tile": {"change": lambda d: d["portal"]["home"]["hide_apps"].remove("llm_heavy")},
             "a Windows shortcut": {"file": WINDOWS[0], "text": "@{ Key='llm_light';  Name='x' }"},
             "a Windows tailnet address": {"file": WINDOWS[1], "text": "Get-PortFromSsot 'MIOS_PORTS_HERMES' 'hermes' 1"},
-            "a configurator field": {"file": "mios.html", "text": '<input data-key="agent_pipe.endpoint">'},
+            "a settings card": {"change": lambda d: d["settings_page"]["cards"][0]["keys"].append("agent_pipe.endpoint")},
             "an AI manifest": {"file": "v1/surface.json", "text": "http://localhost:8640/v1"},
             "a client's settings": {"file": "aichat/config.yaml", "text": "http://localhost:8730/v1"},
             "a doc": {"file": "reference/api.md", "text": "http://localhost:<[ports].hermes>/v1"},

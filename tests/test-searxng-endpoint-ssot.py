@@ -63,6 +63,8 @@ import tempfile
 import threading
 import tomllib
 import unittest
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from settings_page import fields  # noqa: E402
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.environ.get("MIOS_TOML_ROOT") or os.path.dirname(_HERE)
@@ -304,14 +306,12 @@ def web_search_cli(stack: Stack, **extra) -> subprocess.CompletedProcess:
 
 
 def portal_port(stack: Stack, **extra) -> subprocess.CompletedProcess:
-    code = ("import asyncio, re, sys\n"
+    code = ("import asyncio, sys\n"
             f"sys.path.insert(0, {_PIPE!r}); sys.path.insert(0, {_LIB!r})\n"
-            "from mios_pipe.routing import portal\n"
-            "portal.PORTAL_REQUIRE_LOGIN = False\n"
-            "class R:\n    cookies = {}\n    headers = {}\n"
-            "resp = asyncio.run(portal.portal_page_logic(R()))\n"
-            "m = re.search(r'var _MIOS_PORT_SEARXNG=([^;]*);', bytes(resp.body).decode())\n"
-            "print(m.group(1) if m else 'ABSENT')\n")
+            "from mios_pipe.routing import portal_proxy\n"
+            "async def asked(request, port, *a, **k): print(port)\n"
+            "portal_proxy.proxy_http = asked\n"
+            "asyncio.run(portal_proxy.proxy_search(None))\n")
     return run_py(code, stack.env(**extra))
 
 
@@ -1255,12 +1255,9 @@ class TestDefaultConsumers(Base):
 
     def test_configurator_hints_mirror_the_ssot(self):
         data = _vendor()
+        self.assertEqual(set(fields("ports.searxng", "search.endpoint")), {"ports.searxng", "search.endpoint"})
         with open(os.path.join(_ROOT, "usr/share/mios/configurator/mios.html"), encoding="utf-8") as fh:
-            html = fh.read()
-        port = re.search(r'data-key="ports\.searxng"[^>]*placeholder="([^"]*)"', html).group(1)
-        endpoint = re.search(r'data-key="search\.endpoint"[^>]*placeholder="([^"]*)"', html).group(1)
-        self.assertEqual(str(data["ports"]["searxng"]), port)
-        self.assertEqual(data["search"]["endpoint"], endpoint)
+            self.assertNotIn(f':{data["ports"]["searxng"]}', fh.read(), "the settings page has an address of its own")
 
     def test_launcher_entry_names_the_key(self):
         entry = _vendor()["desktop"]["launchers"]["mios-svc-searxng"]
@@ -1816,7 +1813,7 @@ class TestScanner(Base):
     def test_the_scan_covers_every_consumer(self):
         paths = set(scanned_paths(_ROOT))
         for rel in ("usr/share/mios/mios.toml", "usr/lib/mios/gateway-agent/tool_registry.py",
-                    "usr/libexec/mios/mios-web-search", "usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
+                    "usr/libexec/mios/mios-web-search", "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
                     "usr/libexec/mios/mios-owui-apply-websearch", "usr/libexec/mios/mios-show-image",
                     "usr/libexec/mios/mios-launch", "usr/libexec/mios/mios-apps",
                     "usr/lib/systemd/system/hermes-worker.service",
@@ -1872,7 +1869,7 @@ class TestScanner(Base):
              '"GRANIAN_PORT=${MIOS_PORTS_SEARXNG:-8800}"'),
             ("usr/lib/systemd/system/hermes-worker.service", ":${MIOS_PORTS_SEARXNG}\n",
              ":${MIOS_PORTS_SEARXNG:-8800}\n"),
-            ("usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
+            ("usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
              'int(mios_toml.resolved_export("MIOS_PORTS_SEARXNG"))',
              '_portal_port("MIOS_PORTS_SEARXNG", "searxng", 8800)'),
             ("usr/libexec/mios/mios-web-search", 'mios_toml.resolved_export("MIOS_URLS_SEARXNG")',
