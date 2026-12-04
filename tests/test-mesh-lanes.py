@@ -10,8 +10,10 @@ import json
 import io
 import contextlib
 import os
+import stat
 import tempfile
 import tomllib
+import types
 import unittest
 from unittest import mock
 
@@ -163,6 +165,14 @@ class FleetPolicyTests(unittest.TestCase):
                 self.assertEqual(fleet.load_policy(root), {"tag:mios-full"})
                 (host / "91-policy.toml").write_text('[tailscale.services]\ntag_owners = ["autogroup:member"]\n')
                 self.assertEqual(fleet.load_policy(root), set())
+
+    def test_a_directory_of_the_group_root_is_protected(self):
+        """/usr/share is root:root 775 on an installed machine."""
+        def check(gid, mode=0o775):
+            fleet._protected(types.SimpleNamespace(st_mode=stat.S_IFDIR | mode, st_uid=0, st_gid=gid, st_nlink=3), directory=True)
+        check(0)
+        with self.assertRaises(ValueError): check(1000)
+        with self.assertRaises(ValueError): check(0, 0o777)
 
     def test_unsafe_policy_files_and_parents_are_refused(self):
         with tempfile.TemporaryDirectory(prefix="mios-fleet-policy-") as directory:

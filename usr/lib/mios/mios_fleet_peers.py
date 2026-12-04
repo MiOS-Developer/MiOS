@@ -1,5 +1,5 @@
-# AI-hint: Shared declarative MiOS peer eligibility for AI lane discovery and USB approval sync; never grants access or proves human ownership.
-# AI-related: usr/libexec/mios/mios-mesh-lanes, usr/libexec/mios/mios-usbguard, usr/share/mios/mios.toml [remote.sessions.roles] [tailscale.services]
+# AI-hint: Shared declarative MiOS peer eligibility for AI lane discovery; never grants access or proves human ownership.
+# AI-related: usr/libexec/mios/mios-mesh-lanes, usr/share/mios/mios.toml [remote.sessions.roles] [tailscale.services]
 # AI-functions: approved_tags, eligible_peer, load_policy
 """Tagged candidates follow the existing declared MiOS role relationship, not tag overlap or UserID0.
 
@@ -74,8 +74,10 @@ def eligible_peer(own, peer, trusted_tags):
 
 
 def _protected(info, directory=False):
+    # Installed trees can be root:root 775: writable by the group root, which is root itself.
+    others = 0o002 if info.st_gid == 0 else 0o022
     if (not (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode))
-            or info.st_uid not in (0, _OWNER_UID) or info.st_mode & 0o022
+            or info.st_uid not in (0, _OWNER_UID) or info.st_mode & others
             or not directory and info.st_nlink != 1):
         raise ValueError("fleet policy is not protected")
 
