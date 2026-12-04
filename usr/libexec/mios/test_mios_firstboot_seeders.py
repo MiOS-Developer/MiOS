@@ -302,6 +302,16 @@ class TestPeopleSeed(unittest.TestCase):
                 self.assertEqual(f"{column} = COALESCE(account.{column}," in sql, not name.startswith("agent-"), (name, column))
 
 
+class TestHermesFirstboot(unittest.TestCase):
+    def test_a_graphics_driver_that_does_not_answer_counts_as_no_graphics_memory(self) -> None:
+        with open(os.path.join(_HERE, "mios-hermes-firstboot")) as source:
+            text = source.read()
+        detect = text[text.index("_vram_gb=0\n"):text.index('_AI_MODEL_RESOLVED="$_AI_MODEL_DEFAULT"')]
+        script = f"set -euo pipefail; nvidia-smi() {{ return 9; }}\n{detect}\necho $_vram_gb"
+        run = subprocess.run(["/bin/bash", "-c", script], env={"PATH": "/usr/bin"}, capture_output=True, text=True)
+        self.assertEqual((run.returncode, run.stdout), (0, "0\n"), run.stderr)
+
+
 class TestScopedStartupMigrations(unittest.TestCase):
     # The code-server last-folder repair left with code-server: mios-agents serves no editor, and
     # the IDE opens [ide].open explicitly (src/mios-rs/miosd/src/ide.rs).

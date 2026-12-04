@@ -44,11 +44,11 @@ for _c in rocm-smi /opt/rocm/bin/rocm-smi /usr/bin/rocm-smi; do
 done
 if [[ -n "$_nvsmi" ]]; then
     _vram_mib="$("$_nvsmi" --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null \
-        | awk 'BEGIN{m=0} {if ($1+0 > m) m=$1+0} END{print m}')"
+        | awk 'BEGIN{m=0} {if ($1+0 > m) m=$1+0} END{print m}' || true)"
     _vram_gb=$(( ${_vram_mib:-0} / 1024 ))
 elif [[ -n "$_rocmsmi" ]]; then
     _vram_mib="$("$_rocmsmi" --showmeminfo vram --csv 2>/dev/null \
-        | awk -F, 'NR>1 {gsub(/[^0-9]/,"",$2); if ($2+0 > m) m=$2+0} END{print m+0}')"
+        | awk -F, 'NR>1 {gsub(/[^0-9]/,"",$2); if ($2+0 > m) m=$2+0} END{print m+0}' || true)"
     _vram_gb=$(( ${_vram_mib:-0} / 1024 / 1024 / 1024 ))
 fi
 
