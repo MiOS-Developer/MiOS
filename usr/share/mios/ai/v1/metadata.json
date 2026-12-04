@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4591,
-  "total_metadata_entries": 3725,
-  "total_hints": 3718,
-  "total_functions_indexed": 2778,
-  "total_related_links": 7897,
+  "total_files_scanned": 4594,
+  "total_metadata_entries": 3728,
+  "total_hints": 3721,
+  "total_functions_indexed": 2780,
+  "total_related_links": 7910,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -2237,10 +2237,12 @@
     },
     {
       "path": "automation/install-bootstrap.sh",
-      "hint": "bash Executes the full MiOS system bootstrap to transform a bare Fedora host into a complete MiOS workstation by installing all core components, ...",
-      "related": [],
+      "hint": "Converts this machine to MiOS with the one Linux installer: from the checkout this file is in, or from a fresh clone when it is piped to bash.",
+      "related": [
+        "installation/mios-install.sh"
+      ],
       "functions": [],
-      "doc": "usr/share/doc/mios/manual/automation.md",
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -4157,7 +4159,7 @@
     },
     {
       "path": "etc/wsl.conf",
-      "hint": "Defines the core WSL2 environment configuration for MiOS, enabling systemd, setting the default 'mios' user, and configuring mount options and network behavior for the WSL subsystem.",
+      "hint": "Defines the core WSL2 environment configuration for MiOS, enabling systemd, setting the default login, and configuring mount options and network behavior for the WSL subsystem.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/lib.md",
@@ -7162,6 +7164,19 @@
       "has_shebang": false
     },
     {
+      "path": "tests/powershell/TailnetNode.Tests.ps1",
+      "hint": "Pester tests for build-mios.ps1 Set-MiosTailnetNode: a Windows host is named after its mainboard on the tailnet and offers itself as an exit node. A stand-in records the call; no Tailscale is started.",
+      "related": [
+        "build-mios.ps1",
+        "usr/libexec/mios/mios-tailscale-sync",
+        "usr/share/mios/mios.toml [tailscale]"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "tests/powershell/VerifiedInstaller.Tests.ps1",
       "hint": "Proves Windows agent installer downloads reject corrupted bytes and missing SSOT hashes before execution.",
       "related": [],
@@ -9949,6 +9964,18 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-mesh-lanes.py",
+      "hint": "mios-mesh-lanes gives a new machine the AI lanes of the owner's other MiOS machines, and of nobody else's.",
+      "related": [
+        "usr/libexec/mios/mios-mesh-lanes",
+        "usr/share/mios/mios.toml [tailscale.ai_lanes]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-microvm-live-migration.py",
       "hint": "Tests for task_912 & task_913: MicroVM live state migration (<50ms handover).",
       "related": [],
@@ -12493,11 +12520,8 @@
       "hint": "Unit and regression test suite for test-uid-enforcement functionality.",
       "related": [],
       "functions": [
-        "test_generate_sysusers_remediation",
-        "test_audit_user_environment_mock_valid",
-        "test_audit_user_environment_mock_system_uid",
-        "test_subuid_subgid_parsing",
-        "TestUidEnforcement",
+        "TestMachineAccounts",
+        "TestClaimLogin",
         "TestIdentityGuard",
         "TestRootExtractOwner",
         "TestMiosAccountPrivilege",
@@ -28089,7 +28113,7 @@
     },
     {
       "path": "usr/lib/wsl.conf",
-      "hint": "Defines the core WSL2 environment configuration for MiOS, enabling systemd, setting the default 'mios' user, and configuring mount options and network behavior for the WSL subsystem.",
+      "hint": "Defines the core WSL2 environment configuration for MiOS, enabling systemd, setting the default login, and configuring mount options and network behavior for the WSL subsystem.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/lib.md",
@@ -32133,6 +32157,26 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-mesh-lanes",
+      "hint": "Gives this machine the AI lanes of the owner's other MiOS machines: it finds them on the tailnet and writes them as [nodes.*] into the host tier.",
+      "related": [
+        "/usr/share/mios/mios.toml [tailscale.ai_lanes] [nodes.*]",
+        "mios-mesh-lanes.timer",
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/agentreg.py"
+      ],
+      "functions": [
+        "tailnet_status",
+        "machines",
+        "lane_templates",
+        "served_models",
+        "render",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-metal-mesh-gen",
       "hint": "Generates Headscale/Tailscale mesh configuration from mios.toml [metal.mesh] SSOT.",
       "related": [],
@@ -35610,13 +35654,17 @@
     },
     {
       "path": "usr/libexec/mios/user/uid_enforce.py",
-      "hint": "MiOS system and orchestration module providing uid enforce capabilities.",
-      "related": [],
+      "hint": "Gives the uid-1000 login of a Fedora installation the MiOS login name ([identity].username) during the conversion; home, password, groups and files stay.",
+      "related": [
+        "/usr/share/mios/mios.toml",
+        "usr/lib/sysusers.d/50-mios.conf",
+        "automation/11-user.sh",
+        "installation/mios-install.sh"
+      ],
       "functions": [
-        "check_user_uid",
-        "check_subuid_subgid",
-        "audit_user_environment",
-        "generate_sysusers_remediation",
+        "read_table",
+        "write_table",
+        "claim_login",
         "main"
       ],
       "doc": null,

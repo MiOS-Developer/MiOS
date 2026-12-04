@@ -1,0 +1,11 @@
+# AI-hint: Re-runs mios-mesh-lanes so the AI lanes follow the machines that join and leave the tailnet.
+# AI-related: mios-mesh-lanes.service, timers.target
+[Unit]
+Description=Periodic 'MiOS' AI lane discovery
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+
+[Install]
+WantedBy=timers.target

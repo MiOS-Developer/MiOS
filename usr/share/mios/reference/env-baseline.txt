@@ -4174,7 +4174,7 @@ MIOS_NODES_LOCAL_LLAMASWAP_API=llamacpp
 MIOS_NODES_LOCAL_LLAMASWAP_ENDPOINT=http://localhost:8500/v1
 MIOS_NODES_LOCAL_LLAMASWAP_HEALTH_GATE=true
 MIOS_NODES_LOCAL_LLAMASWAP_LANE=cpu
-MIOS_NODES_LOCAL_LLAMASWAP_MODEL=mios-agent-cpu
+MIOS_NODES_LOCAL_LLAMASWAP_MODEL=lfm2:700m
 MIOS_NODE_ID=machine
 MIOS_NODE_IMAGE=localhost/mios-node:latest
 MIOS_NODE_PORT=8650
@@ -5656,6 +5656,10 @@ MIOS_TAILNET_HTTPS_PORT=443
 MIOS_TAILSCALE_ACCEPT_DNS=true
 MIOS_TAILSCALE_ACCEPT_ROUTES=true
 MIOS_TAILSCALE_ADVERTISE_EXIT_NODE=true
+MIOS_TAILSCALE_AI_LANES_ENABLED=true
+MIOS_TAILSCALE_AI_LANES_HOSTS=mios-*
+MIOS_TAILSCALE_AI_LANES_NODES=local-heavy,local-cpu,local-llamaswap
+MIOS_TAILSCALE_AI_LANES_TIMEOUT_S=4
 MIOS_TAILSCALE_AUTH_KEY_MINT_API=https://api.tailscale.com/api/v2
 MIOS_TAILSCALE_AUTH_KEY_MINT_DESCRIPTION=mios-cloud
 MIOS_TAILSCALE_AUTH_KEY_MINT_ENABLED=false
@@ -6659,7 +6663,7 @@ MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_INSTALL_WANTEDBY=default.target
 MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_SERVICE_COMMENT_1=# XDG_SESSION_CLASS=user is required by localsearch-3 (the renamed\n# tracker3 indexer) and several other GNOME services that gate on\n# being a real "user" session. WSLg has no display manager to set\n# it; without it, dbus activation of org.freedesktop.Tracker3.Miner.Files\n# fails with "unit failed", nautilus then crashes on the SPARQL\n# backend ServiceUnknown error -> GLib G_IS_OBJECT assertion.\n# Operator-confirmed 2026-05-10 via journalctl --user -u\n# localsearch-3.service: "skipped, unmet condition check\n# ConditionEnvironment=XDG_SESSION_CLASS=user".  Force-setting it\n# here unblocks the whole chain.
 MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_SERVICE_COMMENT_2=# XDG_DATA_DIRS must include flatpak's exports/share dirs so WSLg's\n# app-list-monitor sees the flatpak .desktop files and registers them\n# as native Windows Start Menu entries via the RDP-RAIL bridge.\n# Without this, only system /usr/share/applications/*.desktop are\n# discovered -- every installed flatpak (Epiphany, Nautilus, gnome-\n# software, etc.) is invisible to Windows. Operator-flagged\n# 2026-05-10 "flatpak apps no longer showing in windows as native apps."\n# Order: ~/.local first (per-user installs), then /var/lib (system-wide\n# installs), then standard /usr/local/share + /usr/share.
 MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_SERVICE_EXECSTART=/usr/bin/systemctl --user set-environment XDG_SESSION_CLASS=user
-MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_SERVICE_EXECSTART_2=/usr/bin/systemctl --user set-environment XDG_DATA_DIRS=/var/home/mios/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share,/usr/bin/systemctl --user import-environment XDG_CURRENT_DESKTOP WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE XDG_SESSION_CLASS XDG_DATA_DIRS XDG_RUNTIME_DIR PULSE_SERVER,/usr/bin/dbus-update-activation-environment --systemd XDG_CURRENT_DESKTOP WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE XDG_SESSION_CLASS XDG_DATA_DIRS XDG_RUNTIME_DIR PULSE_SERVER
+MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_SERVICE_EXECSTART_2=/usr/bin/systemctl --user set-environment XDG_DATA_DIRS=%h/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share,/usr/bin/systemctl --user import-environment XDG_CURRENT_DESKTOP WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE XDG_SESSION_CLASS XDG_DATA_DIRS XDG_RUNTIME_DIR PULSE_SERVER,/usr/bin/dbus-update-activation-environment --systemd XDG_CURRENT_DESKTOP WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE XDG_SESSION_CLASS XDG_DATA_DIRS XDG_RUNTIME_DIR PULSE_SERVER
 MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_SERVICE_REMAINAFTEREXIT=yes
 MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_SERVICE_TYPE=oneshot
 MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_AFTER=basic.target

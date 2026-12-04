@@ -1,0 +1,14 @@
+# AI-hint: Adds the AI lanes of the owner's other MiOS machines on the tailnet ([tailscale.ai_lanes]) to this machine.
+# AI-related: /usr/libexec/mios/mios-mesh-lanes, mios-mesh-lanes.timer
+[Unit]
+Description='MiOS' AI lanes of the other machines
+After=tailscaled.service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/mios/mios-mesh-lanes
+ProtectSystem=strict
+ReadWritePaths=/etc/mios
+PrivateTmp=yes

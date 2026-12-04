@@ -4624,7 +4624,7 @@ _mios_input MIOS_NETWORK_QUADLET_SUBNET MIOS_QUADLET_SUBNET || { return 1 2>/dev
 [ -n "${MIOS_NODES_LOCAL_LLAMASWAP_ENDPOINT+x}" ] || MIOS_NODES_LOCAL_LLAMASWAP_ENDPOINT='http://localhost:'"${MIOS_PORTS_LLM_LIGHT:-}"'/v1'
 : "${MIOS_NODES_LOCAL_LLAMASWAP_HEALTH_GATE:=true}"
 : "${MIOS_NODES_LOCAL_LLAMASWAP_LANE:=cpu}"
-: "${MIOS_NODES_LOCAL_LLAMASWAP_MODEL:=mios-agent-cpu}"
+: "${MIOS_NODES_LOCAL_LLAMASWAP_MODEL:=lfm2:700m}"
 : "${MIOS_NODE_ID:=machine}"
 _mios_input MIOS_SERVICES_NODE_IMAGE MIOS_NODE_IMAGE || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_SERVICES_NODE_IMAGE:=localhost/mios-node:latest}"
@@ -6140,6 +6140,10 @@ _mios_input MIOS_STORAGE_CEPHFS_XDG_CACHE_HOME_OVERRIDE MIOS_XDG_CACHE_LOCAL_PAT
 : "${MIOS_TAILSCALE_ACCEPT_DNS:=true}"
 : "${MIOS_TAILSCALE_ACCEPT_ROUTES:=true}"
 : "${MIOS_TAILSCALE_ADVERTISE_EXIT_NODE:=true}"
+: "${MIOS_TAILSCALE_AI_LANES_ENABLED:=true}"
+: "${MIOS_TAILSCALE_AI_LANES_HOSTS:=mios-*}"
+: "${MIOS_TAILSCALE_AI_LANES_NODES:=local-heavy,local-cpu,local-llamaswap}"
+: "${MIOS_TAILSCALE_AI_LANES_TIMEOUT_S:=4}"
 : "${MIOS_TAILSCALE_AUTH_KEY_MINT_API:=https://api.tailscale.com/api/v2}"
 : "${MIOS_TAILSCALE_AUTH_KEY_MINT_DESCRIPTION:=mios-cloud}"
 : "${MIOS_TAILSCALE_AUTH_KEY_MINT_ENABLED:=false}"
@@ -7199,7 +7203,7 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 # Order: ~/.local first (per-user installs), then /var/lib (system-wide
 # installs), then standard /usr/local/share + /usr/share.'
 : "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_SERVICE_EXECSTART:=/usr/bin/systemctl --user set-environment XDG_SESSION_CLASS=user}"
-: "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_SERVICE_EXECSTART_2:=/usr/bin/systemctl --user set-environment XDG_DATA_DIRS=/var/home/mios/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share,/usr/bin/systemctl --user import-environment XDG_CURRENT_DESKTOP WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE XDG_SESSION_CLASS XDG_DATA_DIRS XDG_RUNTIME_DIR PULSE_SERVER,/usr/bin/dbus-update-activation-environment --systemd XDG_CURRENT_DESKTOP WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE XDG_SESSION_CLASS XDG_DATA_DIRS XDG_RUNTIME_DIR PULSE_SERVER}"
+: "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_SERVICE_EXECSTART_2:=/usr/bin/systemctl --user set-environment XDG_DATA_DIRS=%h/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share,/usr/bin/systemctl --user import-environment XDG_CURRENT_DESKTOP WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE XDG_SESSION_CLASS XDG_DATA_DIRS XDG_RUNTIME_DIR PULSE_SERVER,/usr/bin/dbus-update-activation-environment --systemd XDG_CURRENT_DESKTOP WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE XDG_SESSION_CLASS XDG_DATA_DIRS XDG_RUNTIME_DIR PULSE_SERVER}"
 : "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_SERVICE_REMAINAFTEREXIT:=yes}"
 : "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_SERVICE_TYPE:=oneshot}"
 : "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_AFTER:=basic.target}"
