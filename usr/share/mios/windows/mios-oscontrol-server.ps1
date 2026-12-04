@@ -1394,7 +1394,11 @@ while ($listener.IsListening) {
         $path   = $ctx.Request.Url.AbsolutePath.TrimEnd('/')
         if ($path -eq '') { $path = '/' }
 
-        if ($method -eq 'GET' -and $path -eq '/health') {
+        # A web page reaches a loopback port too. Its browser always says so, and no program of the owner sends these.
+        if ($ctx.Request.Headers['Origin'] -or $ctx.Request.Headers['Sec-Fetch-Site']) {
+            Write-JsonResponse $ctx 403 @{ ok = $false; error = 'a web page may not use this service' }
+        }
+        elseif ($method -eq 'GET' -and $path -eq '/health') {
             Write-JsonResponse $ctx 200 @{ ok = $true; implementation = 'powershell-win32'; capabilities = @('windows','launch','window','input','screenshot','screen-layout','ui'); host = $env:COMPUTERNAME;
                                            ts = [int][double]::Parse((Get-Date -UFormat %s)) }
         }

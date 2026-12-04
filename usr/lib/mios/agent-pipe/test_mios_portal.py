@@ -817,7 +817,7 @@ def test_who_may_sign_in_through_the_tailnet():
         check("opening the login address is no attempt", bool(pipe.sign_in(X_Forwarded_For="100.64.2.3")))
 
 def test_the_portal_is_the_login_of_other_services():
-    """/portal/session names the signed-in PostgreSQL user, and the MCP authorization flow makes a token for one host."""
+    """/portal/session names the signed-in PostgreSQL user, and the MCP authorization flow makes a token for one service."""
     import base64
     import hashlib
     import importlib.util
@@ -835,6 +835,7 @@ def test_the_portal_is_the_login_of_other_services():
     with _LiveAgentPipe() as pipe:
         ai, store = pipe.AI, pipe.store
         resource, session = f"https://{ai}/mcp", pipe.sign_in()
+        tools, desktop = f"{ai}/mcp", f"{ai}/mcp/computer"
 
         def asked(host="", bearer="", **headers):
             path = "/portal/session" + (f"?host={host}" if host else "")
@@ -882,7 +883,7 @@ def test_the_portal_is_the_login_of_other_services():
         got = pipe.ask(pipe.tailnet, "/portal/login", "POST", urlencode({"password": "planted login"}), Cookie=cookie)
         check("the login returns to that request", got[1].get("location") == page(client), got)
         got = pipe.ask(pipe.tailnet, page(client, hosted), Cookie=session)
-        check("the person sees who asks for what", got[0] == 200 and ai.encode() in got[2] and b"app.example.com" in got[2]
+        check("the person sees who asks for what", got[0] == 200 and f"<b>{tools}</b>".encode() in got[2] and b"app.example.com" in got[2]
               and "frame-ancestors 'none'" in got[1].get("content-security-policy", ""), got)
         got = pipe.ask(pipe.tailnet, page(client), "POST", Cookie=session, Host="portal.tail0000.ts.net", Origin="https://other.tail0000.ts.net")
         check("another machine's page cannot allow it", got[0] != 303, got)
@@ -955,18 +956,26 @@ def test_the_portal_is_the_login_of_other_services():
         check("no answer from PostgreSQL refuses everything", got == (503, 503, 503, 503), got)
         store.down = False
 
-        # one host
+        # one service
         made = first[1].get("access_token", "")
-        check("the token works on its own host", asked(ai, made)[0] == 200)
-        for label, got in (("another host", asked("forge.tail0000.ts.net", made)), ("the Portal check", asked("", made)),
+        status, answer = allow(client, resource=resource + "/computer")
+        operates = exchange(client, answer.get("code", ""), resource=resource + "/computer")[1].get("access_token", "")
+        got = [[asked(service, token)[0] for service in (tools, desktop)] for token in (made, operates)]
+        check("a program that may use the tools cannot operate the desktop, nor the other way round", got == [[200, 401], [401, 200]], got)
+        store.run("UPDATE portal_session SET host = :host WHERE id = :id", {"host": desktop, "id": auth._hash(made)})
+        got = asked(desktop, made)[0]
+        check("a program that writes to the database cannot change what a token is for", got == 401, got)
+        store.run("UPDATE portal_session SET host = :host WHERE id = :id", {"host": tools, "id": auth._hash(made)})
+        for label, got in (("another host", asked("forge.tail0000.ts.net", made)), ("its whole host", asked(ai, made)),
+                           ("an address below its own", asked(f"{tools}/x", made)), ("the Portal check", asked("", made)),
                            ("the Portal", pipe.ask(pipe.tailnet, "/v1", Authorization=f"Bearer {made}")),
                            ("the Portal as a cookie", pipe.ask(pipe.tailnet, "/v1", Cookie=f"mios_portal={made}"))):
-            check(f"a token for {ai} is refused by {label}", got[0] == 401, got[0])
+            check(f"a token for {tools} is refused by {label}", got[0] == 401, got[0])
         check("the Portal's own session is refused on another host",
-              (asked(ai, session.partition("=")[2])[0], asked(ai, Cookie=session)[0]) == (401, 401))
+              (asked(tools, session.partition("=")[2])[0], asked(tools, Cookie=session)[0]) == (401, 401))
         store.run("INSERT INTO portal_session SELECT :id, login, :host, username, password, expires FROM portal_session"
-                  " WHERE id = login LIMIT 1", {"id": auth._hash("text.signature"), "host": ai})
-        check("a row in the database without the signature signs nobody in", asked(ai, "text.signature")[0] == 401)
+                  " WHERE id = login LIMIT 1", {"id": auth._hash("text.signature"), "host": tools})
+        check("a row in the database without the signature signs nobody in", asked(tools, "text.signature")[0] == 401)
 
         # the end of a token
         for label, end in (
@@ -975,9 +984,9 @@ def test_the_portal_is_the_login_of_other_services():
                 ("the password changes", lambda: store.run("UPDATE account SET password_hash = 'z' WHERE name = 'owner'"))):
             session = pipe.sign_in()
             made, pending = exchange(client, code())[1].get("access_token", ""), code()
-            before = asked(ai, made)[0]
+            before = asked(tools, made)[0]
             end()
-            got = before, asked(ai, made)[0]
+            got = before, asked(tools, made)[0]
             check(f"a program's token ends when {label}", got == (200, 401), got)
             store.run("UPDATE account SET enabled = 1 WHERE name = 'owner'")
             if "logs out" in label:
@@ -985,7 +994,7 @@ def test_the_portal_is_the_login_of_other_services():
         session = pipe.sign_in()
         made = exchange(client, code())[1].get("access_token", "")
         store.run("UPDATE account SET uid = 1006, meta = '{\"services\": [\"portal\"]}' WHERE name = 'owner'")
-        check("a person with the Portal but not ai is refused there", (asked(Cookie=session)[0], asked(ai, made)[0]) == (200, 401))
+        check("a person with the Portal but not ai is refused there", (asked(Cookie=session)[0], asked(tools, made)[0]) == (200, 401))
 
 def test_a_wider_listener_still_tells_the_tailnet_apart():
     """[ports].agent_pipe bound to every address: the socket's own addresses decide who signs in."""

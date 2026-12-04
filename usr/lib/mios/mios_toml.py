@@ -637,6 +637,12 @@ def load_vendor():
         deep_merge(merged, _load_one(p))
     return merged
 
+def load_host():
+    """The vendor and host tiers, which only root writes, without a user's tier and without the database: for settings
+    that say who may do what. Like load_merged it reads past a broken file."""
+    vendor, vendor_d, host, host_d, *_ = _tier_dirs()
+    return load_merged([vendor, *_frags(vendor_d), host, *_frags(host_d)])
+
 def section(data, name):
     """A [table] (or dotted [a.b]) sub-dict, or {} if absent."""
     cur = data

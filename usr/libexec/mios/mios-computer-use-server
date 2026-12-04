@@ -23,7 +23,7 @@ ONE capability, THREE HTTP surfaces, all backed by the local `mios-computer-use`
                        is OPTIONAL for request/response tool calls).
        * GET  /mcp  -- opens a text/event-stream keepalive channel (server->client
                        notifications); spec allows 405 but we serve a minimal SSE.
-       * Origin validation (DNS-rebinding guard) + MCP-Protocol-Version tolerance.
+       * MCP-Protocol-Version tolerance. (No web page may use any of the three surfaces.)
      The pipe's MCP client (add this URL to /etc/mios/ai/v1/mcp.json) surfaces the
      tools as `mcp.<server>.cu.*` IN THE AGENT LOOP (_mcp_tool_to_openai_tool).
 
@@ -56,13 +56,14 @@ import socket
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 sys.path.insert(0, os.path.join(
     os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib", "mios"))
 import mios_callers  # noqa: E402
 import mios_toml  # noqa: E402  -- the ONE shared layered-mios.toml resolver
 
-from fastapi import FastAPI, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 import uvicorn
 
@@ -262,26 +263,27 @@ async def _a2a_handle_send(params: dict) -> dict:
     }
 
 
-app = FastAPI(title="mios-computer-use-server", docs_url=None, redoc_url=None)
+def _no_web_page(request: Request) -> None:
+    """A page in the owner's browser reaches a loopback port too, and the browser runs as the owner. But it cannot hide its
+    Origin, and a name that it points at this machine is none of ours ([security].allowlist_hosts)."""
+    names = {*((_toml().get("security") or {}).get("allowlist_hosts") or []), str(_cu_cfg("bind_address", ""))}
+    origin, allowed = request.headers.get("origin"), _allowed_origins()
+    asked = [f"//{request.headers.get('host', '')}"] + ([origin] if origin and not {origin, "*"} & set(allowed) else [])
+    try:
+        good = all(urlsplit(address).hostname in names for address in asked)
+    except ValueError:
+        good = False
+    if not good:
+        raise HTTPException(403, "this page may not use this service")
+
+
+app = FastAPI(title="mios-computer-use-server", docs_url=None, redoc_url=None, dependencies=[Depends(_no_web_page)])
 
 
 def _base(request: Request) -> str:
     host = request.headers.get("host") or f"127.0.0.1:{_port()}"
     scheme = request.headers.get("x-forwarded-proto") or request.url.scheme or "http"
     return f"{scheme}://{host}"
-
-
-def _origin_ok(request: Request) -> bool:
-    """DNS-rebinding guard (MCP spec security requirement). Allow same-host +
-    any configured origin; allow missing Origin (non-browser clients like the pipe)."""
-    origin = request.headers.get("origin")
-    if not origin:
-        return True  # server-to-server (the agent-pipe) sends no Origin
-    allow = _allowed_origins()
-    if origin in allow or "*" in allow:
-        return True
-    host = request.headers.get("host", "")
-    return host and (origin.endswith("//" + host) or origin.endswith("://" + host))
 
 
 def _auth_ok(request: Request) -> bool:
@@ -294,8 +296,6 @@ def _auth_ok(request: Request) -> bool:
 
 @app.post("/mcp")
 async def mcp_post(request: Request):
-    if not _origin_ok(request):
-        return JSONResponse({"error": "origin not allowed"}, status_code=403)
     try:
         req = await request.json()
     except (json.JSONDecodeError, ValueError):
@@ -337,8 +337,6 @@ async def mcp_post(request: Request):
 async def mcp_get(request: Request):
     """Open a server->client SSE channel (spec-legal; we send keepalives only --
     no server-initiated requests for this stateless tool server)."""
-    if not _origin_ok(request):
-        return JSONResponse({"error": "origin not allowed"}, status_code=403)
 
     async def stream():
         yield ": mios-computer-use-server mcp stream\n\n"

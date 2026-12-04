@@ -101,7 +101,7 @@ class TestWhoIsAllowed(unittest.TestCase):
     def allowed(self, uid, groups=(), administrator=False, group=0, accounts=("root", "mios-ai")):
         account = mock.Mock(pw_name="mios-editor" if uid == 1006 else f"name-{uid}", pw_gid=uid)
         with mock.patch.object(callers, "OWN_UID", -1), mock.patch.object(callers, "_policy", lambda: {
-                **POLICY, "accounts": list(accounts)}), mock.patch.object(callers.pwd, "getpwuid", lambda _uid: account), \
+                **POLICY, "accounts": list(accounts), "keep": ["mios-editor"]}), mock.patch.object(callers.pwd, "getpwuid", lambda _uid: account), \
                 mock.patch.object(callers.os, "getgrouplist", lambda *_: list(groups)), \
                 mock.patch.object(callers.grp, "getgrnam", lambda _name: mock.Mock(gr_gid=10)), \
                 mock.patch.object(callers, "_administrator", lambda _uid: administrator):
@@ -113,6 +113,8 @@ class TestWhoIsAllowed(unittest.TestCase):
         self.assertIs(self.allowed(1006, groups=[1006], administrator=True), False,
                       "mios-editor made itself an administrator in PostgreSQL")
         self.assertIsNone(self.allowed(1000, groups=[10], administrator=None), "no answer from PostgreSQL is not a yes")
+        self.assertIs(self.allowed(1006, groups=[10], administrator=True), False,
+                      "the login of the cloud machines is in the admin group on one machine, and made itself an administrator")
 
     def test_services_are_named_and_need_no_database(self):
         self.assertIs(self.allowed(850, accounts=["name-850"], administrator=None), True)
@@ -122,6 +124,10 @@ class TestWhoIsAllowed(unittest.TestCase):
         with mock.patch.object(callers.os, "stat", lambda path: mock.Mock(st_ino=77 if "tailscaled" in path else 0)):
             self.assertIs(self.allowed(0, group=77, accounts=["name-0"]), False)
             self.assertIs(self.allowed(0, group=78, accounts=["name-0"]), True)
+        with mock.patch.object(callers.os, "stat", lambda path: mock.Mock(st_ino=1 if path == "/sys/fs/cgroup//" else 0)):
+            self.assertIs(self.allowed(0, group=1, accounts=["name-0"]), True)
+            with mock.patch.dict(POLICY, forwarders=["/"]):         # a Windows program, through the relay of WSL
+                self.assertIs(self.allowed(0, group=1, accounts=["name-0"]), False)
 
     def test_a_database_that_is_down_gives_no_answer(self):
         with socket.create_server(("127.0.0.1", 0)) as closed:
@@ -136,9 +142,23 @@ class TestWhoIsAllowed(unittest.TestCase):
         policy = data["security"]["local_callers"]
         self.assertLessEqual({"mios-ai", "mios-open-webui", "mios-mcp-gateway"}, set(policy["accounts"]))
         self.assertFalse({"mios-editor", "agent", "nobody"} & set(policy["accounts"]))
+        self.assertIn("mios-editor", data["accounts"]["keep"])
         for unit in ("mios-mcp.service", "mios-agent-pipe.service"):
             self.assertIn(data["units"][unit]["Service"]["User"], policy["accounts"])
         self.assertIn("mios-ai-legacy-forward.service", policy["forwarders"], "socat runs as root for every caller")
+
+    def test_only_files_of_root_say_who_is_allowed(self):
+        import mios_db_config
+        with tempfile.TemporaryDirectory() as tmp:
+            for tier, name in (("HOST", "root's"), ("USER", "someone's")):
+                Path(tmp, tier).write_text(f'[security.local_callers]\naccounts = ["{name}"]\n')
+            with mock.patch.dict(os.environ, {f"MIOS_{tier}_TOML": f"{tmp}/{tier}" for tier in ("HOST", "USER")}), \
+                    mock.patch.object(mios_db_config, "is_db_authoritative", lambda: True), \
+                    mock.patch.object(mios_db_config, "load_db_config", lambda: {
+                        "security": {"local_callers": {"accounts": ["mios-editor"]}}}):
+                callers._policy.cache_clear()
+                self.assertEqual(callers._policy()["accounts"], ["root's"])
+        callers._policy.cache_clear()
 
 
 class TestServers(unittest.TestCase):
@@ -172,6 +192,36 @@ class TestServers(unittest.TestCase):
                     for headers in ({}, FORGED, {"Mcp-Session-Id": "s1", "Accept": "text/event-stream"}):
                         self.assertEqual(ask(port, method, path, "{}", **headers)[0], 401, (name, method, path, headers))
 
+    def test_no_web_page_operates_the_desktop(self):
+        """The owner's browser runs as the owner, so the account alone does not tell a page from the owner's program."""
+        done, started = [], {}
+        server = load("mios-computer-use-server")
+
+        async def run(*args):
+            done.append(args)
+            return {"ok": True}
+        with mock.patch.object(uvicorn, "run", lambda app, **kwargs: started.update(app=app, kwargs=kwargs)):
+            server.main()
+        server._call_tool = server._run_json = run
+        port = self.port(started)
+        call = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "cu.type", "arguments": {}}})
+        requests = [("POST", "/input/type", '{"text": "x"}'), ("POST", "/window/focus", "{}"), ("POST", "/mcp", call),
+                    ("GET", "/windows", None)]
+        for label, headers in {"another site": {"Origin": "https://evil.example"}, "a sandboxed frame": {"Origin": "null"},
+                               "a name that points here": {"Host": f"evil.example:{port}", "Origin": f"http://evil.example:{port}"},
+                               "the same without an Origin": {"Host": f"evil.example:{port}"},
+                               "a broken address": {"Origin": "http://[x"}}.items():
+            for method, path, body in requests:         # text/plain: a browser sends that without asking first
+                self.assertEqual(ask(port, method, path, body, Content_Type="text/plain", **headers)[0], 403, (label, path))
+        self.assertEqual(done, [])
+        for headers in ({}, {"Host": f"localhost:{port}"}, {"Origin": "http://localhost:8200"}):
+            for method, path, body in requests:
+                self.assertEqual(ask(port, method, path, body, **headers)[0], 200, (headers, path))
+        self.assertEqual(len(done), 12)
+        loop = (ROOT / "usr/share/mios/windows/mios-oscontrol-server.ps1").read_text(encoding="utf-8-sig").split("while ($listener.IsListening)")[1]
+        first = loop[:loop.index("elseif")]     # every request of the Windows desktop server asks this before anything else
+        self.assertRegex(first, r"if \(\$ctx\.Request\.Headers\['Origin'\] -or \$ctx\.Request\.Headers\['Sec-Fetch-Site'\]\) \{\s+Write-JsonResponse \$ctx 403")
+
     def test_a_session_stays_with_the_account_that_opened_it(self):
         port = self.port(self.mcp_server())
         sealed = ask(port, "POST", "/mcp", "{}")[1]["mcp-session-id"]
@@ -199,6 +249,45 @@ class TestServers(unittest.TestCase):
                              "services still ask who is signed in")
             cookie = pipe.sign_in()
             self.assertEqual(pipe.ask(pipe.tailnet, "/v1", Cookie=cookie)[0], 200, "the signed-in way stays open to everyone")
+
+    def test_a_program_that_may_use_the_tools_cannot_operate_the_desktop(self):
+        """The gateway says so to MiOS-MCP, and agent-pipe, which knows every name of a tool, refuses the call."""
+        import asyncio
+
+        import httpx2
+        import mios_dispatch
+        import test_mios_portal as live
+        from mcp.client import Client
+        from mcp.client.streamable_http import streamable_http_client
+        from mios_pipe.routing import toolcatalogue
+        reached = []
+
+        async def run(tool, args, **_):
+            reached.append(tool)
+            return {"success": True, "output": ""}
+
+        async def calls(port, headers):
+            async with httpx2.AsyncClient(headers=headers, timeout=20) as http, Client(streamable_http_client(
+                    f"http://127.0.0.1:{port}/mcp", http_client=http)) as client:
+                return [(await client.call_tool(tool, args)).content[0].text for tool, args in (
+                    ("linux_desktop_click", {"x": 1, "y": 1}), ("cu_type()", {"text": "x"}), ("`pc_key`", {"key": "x"}),
+                    ("linux_input", {"action": "type", "text": "x"}), ("linux_input", {"action": "screenshot"}),
+                    ("system_status", {}))]
+        free = {**toolcatalogue._cfg(), "require_approval": False}      # as the owner set it on every machine
+        with live._LiveAgentPipe() as pipe, mock.patch.object(mios_dispatch, "_dispatch_bounded", run), \
+                mock.patch.object(toolcatalogue, "_cfg", lambda: free), mock.patch.dict(
+                os.environ, {"MIOS_AGENT_PIPE_URL": f"http://127.0.0.1:{pipe.local}", "MIOS_MCP_TOOLS_CACHE": f"{pipe.tmp.name}/tools"}):
+            server, started = load("mios-mcp-server"), {}
+            with mock.patch.object(uvicorn, "run", lambda app, **kwargs: started.update(app=app, kwargs={**kwargs, "lifespan": "on"})):
+                server._serve_http(server._sdk_server(http=True), 1)
+            port = self.port(started)
+            answers = asyncio.run(calls(port, {"Mios-Without": "desktop"}))
+            self.assertEqual(["not operate the desktop" in answer for answer in answers], [True] * 4 + [False] * 2, answers)
+            self.assertEqual(reached, ["linux_input", "system_status"])
+            reached.clear()
+            asyncio.run(calls(port, {}))
+            self.assertEqual(reached, ["cu_click", "cu_type", "pc_key", "linux_input", "linux_input", "system_status"],
+                             "the owner's own programs on this machine")
 
     def test_the_unix_socket_names_its_caller_too(self):
         served = []

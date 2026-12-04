@@ -211,7 +211,9 @@ class TestGateway(GatewayCase):
 
     async def asyncSetUp(self):
         await super().asyncSetUp()
+        # The first three stand for a program that the person allowed to use both services.
         self.tokens = {"owner-token": ("owner", HOST), "guest-token": ("guest", HOST), "friend-token": ("friend", HOST),
+                       "tools-token": ("owner", f"{HOST}/mcp"), "desktop-token": ("owner", f"{HOST}/mcp/computer"),
                        "forge-token": ("owner", f"forge.{SUFFIX}"), "portal-session": ("owner", "")}
         self.asked, self.portal_answers = [], True
 
@@ -222,8 +224,9 @@ class TestGateway(GatewayCase):
             if not self.portal_answers:
                 return JSONResponse({"signed_in": False}, 503)
             token = request.headers.get("authorization", "").removeprefix("Bearer ")
-            user, host = self.tokens.get(token, ("", ""))
-            good = bool(user) and host == request.query_params.get("host", "")
+            user, service = self.tokens.get(token, ("", ""))
+            asked = request.query_params.get("host", "")
+            good = bool(user) and asked in ([f"{service}/mcp", f"{service}/mcp/computer"] if service == HOST else [service])
             return JSONResponse({"signed_in": good, **({"user": user, "admin": user != "friend"} if good else {})},
                                 200 if good else 401)
         self.portal, self.stop_portal = serve(Starlette(routes=[Route("/portal/session", session)]))
@@ -284,6 +287,25 @@ class TestGateway(GatewayCase):
         self.assertEqual((await self.ask(path="/mcp/computer", token="owner-token")).status_code, 401)
         self.assertEqual([seen[1] for seen in self.one.seen + other.seen], ["/mcp"])
 
+    async def test_a_program_that_may_use_the_tools_cannot_operate_the_desktop(self):
+        for token, opens, closed in (("tools-token", "/mcp", "/mcp/computer"), ("desktop-token", "/mcp/computer", "/mcp")):
+            self.one.seen.clear()
+            for method in ("POST", "GET", "DELETE"):
+                for path in (closed, closed + "/"):
+                    got = await self.ask(method, path, token)
+                    self.assertEqual((got.status_code, 'error="invalid_token"' in got.headers["www-authenticate"]), (401, True))
+                    self.assertIn(f'resource_metadata="https://{HOST}{closed}/.well-known', got.headers["www-authenticate"],
+                                  "the program must learn how to ask the person for this one")
+            self.assertEqual(self.one.seen, [], "a token reached the other service")
+            self.assertNotEqual((await self.ask(path=opens, token=token)).status_code, 401)
+            self.assertEqual(len(self.one.seen), 1)
+        self.assertEqual(await self.where("tools-token"), "one")
+        async with httpx2.AsyncClient(transport=self.tailnet, timeout=10) as client, client.stream(
+                "GET", f"https://{HOST}/mcp/computer", headers={"Authorization": "Bearer desktop-token"}) as got:
+            chunks, began = got.aiter_raw(), time.monotonic()
+            while time.monotonic() - began < 5:         # the Portal is asked again for the same service
+                self.assertTrue(await anext(chunks))
+
     async def test_no_answer_from_the_portal_refuses(self):
         self.portal_answers = False
         self.assertEqual((await self.ask(token="owner-token")).status_code, 503)
@@ -293,11 +315,12 @@ class TestGateway(GatewayCase):
 
     async def test_the_mcp_servers_never_see_who_called_or_the_token(self):
         for _ in range(2):      # the second request would carry a cookie the first answer planted
-            got = await self.ask(path="/mcp/computer", token="owner-token", Cookie="mios_portal=x", **FORGED)
+            got = await self.ask(path="/mcp/computer", token="owner-token", Cookie="mios_portal=x", Mios_Without="", **FORGED)
             self.assertNotIn("set-cookie", got.headers)
         for method, path, headers in self.one.seen:
             self.assertEqual((method, path), ("POST", "/mcp"))
-            self.assertLessEqual(set(headers), {"host", "accept", "content-type", "content-length"})
+            self.assertLessEqual(set(headers), {"host", "accept", "content-type", "content-length", "mios-without"})
+            self.assertEqual(headers["mios-without"], "desktop", "a program with the tools' token may operate the desktop")
             self.assertTrue(headers["host"].startswith("127.0.0.1:"))
 
     async def test_only_the_exact_host_and_origin_are_served(self):
@@ -488,7 +511,7 @@ class Device:
 @unittest.skipUnless("class _Store" in (PIPE / "test_mios_portal.py").read_text() and importlib.util.find_spec("fastapi"),
                      "needs the Portal's sign-in for other services, and agent-pipe's interpreter")
 class TestOneSignIn(GatewayCase):
-    """With the real Portal: one login covers both names, through the standard MCP authorization flow."""
+    """With the real Portal: one login and one question per service, through the standard MCP authorization flow."""
 
     async def test_one_login_covers_both_names_and_no_token_works_on_another_host(self):
         sys.path.insert(0, str(PIPE))
@@ -498,10 +521,10 @@ class TestOneSignIn(GatewayCase):
             self.addCleanup(lambda: [m.stop() for m in machines])
             self.publish(machines[0])
             self.tailnet.names[f"portal.{SUFFIX}"] = routes(portal_tailnet=pipe.tailnet)[f"portal.{SUFFIX}"]
-            device = Device(self.tailnet)
+            device, tokens = Device(self.tailnet), {}
             for path, machine in (("/mcp", machines[0]), ("/mcp/computer", machines[0]), ("/mcp", machines[1])):
                 self.publish(machine)
-                device.tokens = device.tokens if machine is machines[1] else None   # each program gets its own token
+                device.tokens = tokens.get(path)        # the second machine takes the token of the first
                 auth = OAuthClientProvider(f"https://{HOST}{path}", OAuthClientMetadata(
                     redirect_uris=["http://127.0.0.1:5999/callback"]), device, device.open, device.code)
                 async with httpx2.AsyncClient(transport=self.tailnet, timeout=20, auth=auth) as http:
@@ -510,8 +533,12 @@ class TestOneSignIn(GatewayCase):
                             self.assertEqual((await client.call_tool("where", {})).content[0].text, machine.name)
                     else:
                         self.assertEqual((await http.post(f"https://{HOST}{path}", json={})).status_code, 200)
+                tokens[path] = device.tokens
             self.assertEqual(device.pages, [(303, "/login"), (200, "")], "a second login, or a question after the takeover")
-            token = device.tokens.access_token
+            token = tokens["/mcp/computer"].access_token
+            for path in tokens:
+                got = [(await self.ask(path=path, token=tokens[other].access_token)).status_code == 401 for other in tokens]
+                self.assertEqual(got, [other != path for other in tokens], f"{path} opened with the other service's token")
             cookies = {c.domain for c in device.browser.cookies.jar}
             self.assertEqual({d.lstrip(".") for d in cookies}, {f"portal.{SUFFIX}"}, "a cookie left the Portal's own name")
             session = "; ".join(f"{c.name}={c.value}" for c in device.browser.cookies.jar)

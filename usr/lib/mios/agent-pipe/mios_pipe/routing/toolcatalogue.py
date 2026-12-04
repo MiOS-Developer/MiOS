@@ -426,13 +426,18 @@ def refusal_correction(tool_names: Iterable[str]) -> str:
               "or asking them to do it by hand. If a tool then fails, report its exact error.")
 
 
-def approval_required(tool: str, args: Optional[dict] = None) -> bool:
-    """[computer_use].require_approval gate for injected desktop input."""
+def operates_desktop(tool: str, args: Optional[dict] = None) -> bool:
+    """Whether this call injects keyboard, mouse or controller input ([computer_use].approval_verbs)."""
     cfg = _cfg()
-    if not cfg.get("require_approval") or tool not in cfg.get("approval_verbs", ()):
+    if tool not in cfg.get("approval_verbs", ()):
         return False
     action = str((args or {}).get("action") or "").strip().lower()
     return not (action and action in cfg.get("approval_read_actions", ()))
+
+
+def approval_required(tool: str, args: Optional[dict] = None) -> bool:
+    """[computer_use].require_approval gate for injected desktop input."""
+    return bool(_cfg().get("require_approval")) and operates_desktop(tool, args)
 
 
 def approval_reason(tool: str, model_name: str = "") -> str:

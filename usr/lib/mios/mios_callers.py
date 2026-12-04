@@ -1,6 +1,6 @@
 # AI-hint: The one check of who on this machine may use the MiOS tools: the kernel says which account owns the caller's socket, [security.local_callers] names the services and PostgreSQL the people.
 # AI-related: /usr/share/mios/mios.toml [security.local_callers], /usr/libexec/mios/mios-mcp-server, /usr/libexec/mios/mios-computer-use-server, /usr/lib/mios/agent-pipe/server.py, /usr/libexec/mios/mios-mcp-gateway, /usr/lib/mios/test_mios_callers.py
-# AI-functions: owner, may_use_tools, counted_as, while_allowed, Seal, LocalCallers
+# AI-functions: owner, may_use_tools, counted_as, while_allowed, without, Seal, LocalCallers
 """Which account on this machine is calling, and whether it may use the MiOS tools.
 
 A tool runs with the operator's rights, so a loopback port is no sign-in. The answer comes from the kernel
@@ -8,6 +8,7 @@ alone, never from a header. Whoever is not allowed signs in to the Portal and us
 """
 import asyncio
 import contextlib
+import contextvars
 import functools
 import grp
 import hashlib
@@ -20,6 +21,8 @@ import secrets
 import socket
 import struct
 
+WITHOUT = "mios-without"    # a request header: what this one caller may not do ("desktop"). It only ever takes away.
+without = contextvars.ContextVar("mios_without", default="")        # the same, while its request is served
 OWN_UID = os.geteuid()      # it can already do everything this process can
 RECHECK_S = ANSWER_S = 2    # an open request asks again this often and waits this long for the answer: never 5 seconds
 
@@ -60,7 +63,8 @@ def counted_as(scope, client):
 @functools.lru_cache(maxsize=1)
 def _policy():
     import mios_toml
-    return mios_toml.load_merged()["security"]["local_callers"]
+    data = mios_toml.load_host()        # every program can write to the database, and a service to its own user's files
+    return {**data["security"]["local_callers"], "keep": data["accounts"]["keep"]}
 
 
 @functools.lru_cache(maxsize=1)
@@ -91,7 +95,7 @@ def may_use_tools(uid, group):
     if uid == 0:        # a forwarder runs as root for anyone who connects to it
         for unit in _policy()["forwarders"]:
             try:
-                if os.stat(f"/sys/fs/cgroup/system.slice/{unit}").st_ino == group:
+                if os.stat(f"/sys/fs/cgroup/{unit if '/' in unit else f'system.slice/{unit}'}").st_ino == group:
                     return False
             except OSError:
                 pass
@@ -100,8 +104,11 @@ def may_use_tools(uid, group):
         groups = os.getgrouplist(account.pw_name, account.pw_gid)
     except KeyError:
         account, groups = None, []
-    if uid == OWN_UID or (account.pw_name if account else str(uid)) in _policy()["accounts"]:
+    name = account.pw_name if account else str(uid)
+    if uid == OWN_UID or name in _policy()["accounts"]:
         return True
+    if name in _policy().get("keep", ()):       # PostgreSQL does not decide about these logins, so it never makes one an administrator
+        return False
     # Every program here can write to PostgreSQL, so its word alone makes nobody an administrator.
     try:
         return grp.getgrnam(_policy()["group"]).gr_gid in groups and _administrator(uid)
@@ -164,6 +171,8 @@ class LocalCallers:
         uid, started = found[0], []
         headers = []
         for name, value in scope["headers"]:
+            if name == WITHOUT.encode():
+                without.set(value.decode("latin-1"))
             if name == b"mcp-session-id":
                 value = self.seal.open(value.decode("latin-1"), uid).encode()
                 if not value:
