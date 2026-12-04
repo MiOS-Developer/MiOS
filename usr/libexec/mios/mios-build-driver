@@ -144,8 +144,24 @@ else
 fi
 mkdir -p "$WORKDIR" 2>/dev/null || _fail "mkdir $WORKDIR failed (uid=$(id -u))"
 
+# Whether ROOT holds the MiOS source: Git must report it as the top of a working tree. An image keeps the history under
+# /var and points .git at it; a pointer counts only when it is the one the image recorded. Any other .git stops the
+# build, because the fallback below would build another source. Nothing here changes a repository.
+_root_is_source() { # ROOT RECEIPT
+    local root="$1" receipt="$2" top recorded
+    [[ -e "$root/.git" || -L "$root/.git" ]] || return 1
+    if [[ ! -d "$root/.git" ]]; then
+        recorded="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["root_git"]["gitfile_sha256"])' "$receipt" 2>/dev/null)" || recorded=""
+        [[ -n "$recorded" && ! -L "$root/.git" && "$(sha256sum < "$root/.git")" == "$recorded "* ]] \
+            || _fail "$root/.git points at a Git store that this image did not record in $receipt"
+    fi
+    top="$(env -u GIT_DIR -u GIT_WORK_TREE git -c safe.directory='*' -C "$root" rev-parse --show-toplevel 2>/dev/null)" || top=""
+    [[ -n "$top" && "$top" -ef "$root" ]] \
+        || _fail "Git cannot open the source at $root; mios-git-root-init.service sets up its history"
+}
+
 MIOS_REPO=""
-if [[ -d /.git ]]; then
+if _root_is_source / "$(/usr/libexec/mios/mios-toml-get services.forge source_seed_dir)/revision.json"; then
     MIOS_REPO="/"
     _log "MiOS repo: live root (/.git present -- self-replication path)"
 elif [[ -d "$WORKDIR/mios/.git" ]]; then
@@ -208,7 +224,7 @@ fi
 if [[ "${MIOS_NO_PULL:-0}" == "1" ]]; then
     _log "MIOS_NO_PULL=1 -- skipping origin pull, using local $MIOS_REPO as-is"
 elif [[ ! -d "${MIOS_REPO:-/}/.git" ]]; then
-    _log "no .git at $MIOS_REPO -- skipping origin pull (not a git working tree)"
+    _log "no .git directory at $MIOS_REPO -- skipping origin pull (its source comes with the image)"
 else
     _branch="$(git -C "$MIOS_REPO" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)"
     _remote_url="$(git -C "$MIOS_REPO" remote get-url origin 2>/dev/null || echo '<no origin>')"
