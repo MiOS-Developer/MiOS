@@ -14353,6 +14353,7 @@ batteries  = true
 sysmon     = false
 date       = false
 clock      = true
+notifications = true          # the bell: what past notifications said, and do not disturb
 power      = true
 fps        = false
 

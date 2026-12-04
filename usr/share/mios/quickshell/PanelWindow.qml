@@ -714,6 +714,15 @@ QS.PanelWindow {
                     color: pill.theme.outlineColor
                 }
                 Glyph {
+                    id: notificationsGlyph
+                    visible: !pill.mobile && pill.shown("notifications")
+                    width: height
+                    horizontalAlignment: Text.AlignHCenter
+                    text: NotifModel.dnd ? "\u{f009b}" : NotifModel.historyList.length > 0 ? "\u{f009a}" : "\u{f009c}"
+                    Accessible.name: NotifModel.historyList.length + " notifications" + (NotifModel.dnd ? ", do not disturb" : "")
+                    Hit { onClicked: pill.popup = pill.popup === "notifications" ? "" : "notifications" }
+                }
+                Glyph {
                     id: settingsGlyph
                     width: height
                     horizontalAlignment: Text.AlignHCenter
@@ -954,6 +963,7 @@ QS.PanelWindow {
         function openSysmon(): void { pill.popup = "sysmon" }
         function openSettings(): void { pill.popup = "settings" }
         function openBatteries(): void { pill.popup = "batteries" }
+        function openNotifications(): void { pill.popup = "notifications" }
         // The island's wheel handler, headlessly (angleDelta.y; 120 = one notch up): returns the new level or -1.
         function volumeWheel(deltaY: int): int { return pill.volumeWheel(deltaY) }
         function reloadSettings(): void { if (typeof pill.shellState.saveNextTopbar === "function") pill.shellState.saveNextTopbar() }
@@ -981,7 +991,7 @@ QS.PanelWindow {
     }
     // A click anywhere outside the island and its open popup dismisses the popup.
     HyprlandFocusGrab {
-        windows: [pill, calendarPanel, powerPanel, soundPanel, networkPanel, controlsPanel, appMenuPanel, sysmonPanel, settingsPanel, batteriesPanel]
+        windows: [pill, calendarPanel, powerPanel, soundPanel, networkPanel, controlsPanel, appMenuPanel, sysmonPanel, settingsPanel, batteriesPanel, notificationsPanel]
         active: pill.popup !== ""
         onCleared: pill.popup = ""
     }
@@ -1035,6 +1045,23 @@ QS.PanelWindow {
                 text: pill.shellState.topbarError || ""; visible: text !== ""
                 color: pill.theme.error; font.pixelSize: pill.theme.smallFontSize
             }
+        }
+    }
+    // What the pop-ups said, kept until it is cleared, and do not disturb.
+    MeltPopup {
+        id: notificationsPanel
+        anchor.window: pill
+        theme: pill.theme
+        trigger: notificationsGlyph
+        open: pill.popup === "notifications"
+        duration: pill.popupMs
+        panelWidth: Math.min(notificationCenter.implicitWidth, pill.outputWidth - 2 * Glass.gap)
+        panelHeight: notificationCenter.implicitHeight
+        NotificationCenter {
+            id: notificationCenter
+            theme: pill.theme
+            width: notificationsPanel.panelWidth
+            height: notificationsPanel.panelHeight
         }
     }
     MeltPopup {

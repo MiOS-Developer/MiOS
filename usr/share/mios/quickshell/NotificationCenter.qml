@@ -16,7 +16,7 @@ Item {
     readonly property var items: MiOS.NotifModel.historyList || []
     readonly property int count: root.items.length
 
-    implicitWidth: Math.max(320, MiOS.NotifModel.width)
+    implicitWidth: Math.max(MiOS.NotifModel.width, header.implicitWidth + 2 * Glass.panelPad)
     implicitHeight: layout.implicitHeight + 2 * Glass.panelPad
 
     ColumnLayout {
@@ -25,8 +25,9 @@ Item {
         anchors.margins: Glass.panelPad
         spacing: Glass.gap
 
-        // Header: Title, count badge, and Clear All button
+        // Header: Title, count badge, do not disturb and Clear All
         RowLayout {
+            id: header
             Layout.fillWidth: true
             spacing: Glass.gap
 
@@ -59,6 +60,33 @@ Item {
             }
 
             Item { Layout.fillWidth: true }
+
+            GlassSurface {
+                id: quietBtn
+                implicitWidth: quietLabel.implicitWidth + Glass.inset * 2
+                implicitHeight: Glass.bar
+                color: MiOS.NotifModel.dnd || quietMa.containsMouse
+                    ? root.theme.withAlpha(root.theme.accent, MiOS.NotifModel.dnd ? root.theme.selectionOpacity : root.theme.hoverOpacity)
+                    : root.theme.withAlpha(root.theme.subtle, root.theme.outlineOpacity)
+                radius: Glass.corner(height)
+
+                Text {
+                    id: quietLabel
+                    anchors.centerIn: parent
+                    text: "Do not disturb"
+                    color: root.theme.fg
+                    font.family: root.theme.fontFamily
+                    font.pixelSize: root.theme.smallFontSize
+                }
+
+                MouseArea {
+                    id: quietMa
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: MiOS.NotifModel.setDnd(!MiOS.NotifModel.dnd)
+                }
+            }
 
             GlassSurface {
                 id: clearBtn

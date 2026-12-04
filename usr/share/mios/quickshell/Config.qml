@@ -194,7 +194,8 @@ QS.ShellRoot {
             {key: "network", label: "Network"}, {key: "sound", label: "Sound"},
             {key: "batteries", label: "Device batteries"}, {key: "sysmon", label: "System monitor"},
             {key: "fps", label: "Frames per second"},
-            {key: "date", label: "Date"}, {key: "clock", label: "Clock"}, {key: "power", label: "Power"}
+            {key: "date", label: "Date"}, {key: "clock", label: "Clock"},
+            {key: "notifications", label: "Notifications"}, {key: "power", label: "Power"}
         ]
         function topbarShown(key) { return !topbarConfig.visibility || topbarConfig.visibility[key] !== false }
         function setTopbarShown(key, shown) {
@@ -448,7 +449,7 @@ QS.ShellRoot {
         }
         function post(title: string, body: string, kind: string): void { notifBus.post({ title: title, body: body, kind: kind || "info" }) }
         function dismissAll(): void { for (const v of MiOS.NotifModel.views) v.dismissAll() }
-        function dnd(on: bool): void { MiOS.NotifModel.dndOverride = true; MiOS.NotifModel.dndRuntime = on }
+        function dnd(on: bool): void { MiOS.NotifModel.setDnd(on) }
         function reload(): void { MiOS.NotifModel.reload() }
     }
     // mios-shot's selector, flash and toast endpoint (IPC target "shot").

@@ -364,6 +364,7 @@ mod topbar_runtime {
         "sysmon",
         "date",
         "clock",
+        "notifications",
         "power",
         "fps",
         "shaderglass",

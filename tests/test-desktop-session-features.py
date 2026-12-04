@@ -4,7 +4,7 @@
 #          pop-ups become MiOS notifications, the desktop target starts every service that belongs to it, the on-screen
 #          keyboard types and the lock screen comes up. Each case runs the real install stage or program in private and reads the result the way an application does.
 # AI-related: automation/10-locale-theme.sh, automation/57-gnome.sh, etc/dconf/db/local.d/00-mios-theme, usr/share/mios/mios.toml, usr/libexec/mios/mios-steam-notify-bridge, usr/share/mios/quickshell/VirtualKeyboard.qml, usr/share/mios/theme/templates/hyprlock.conf.tmpl
-# AI-functions: Sandbox, SystemThemeDefaults, SteamNotifications, SessionServices, OnScreenKeyboard, LockScreen, Launchers, AdministratorPrompt, Packages
+# AI-functions: Sandbox, SystemThemeDefaults, SteamNotifications, SessionServices, OnScreenKeyboard, LockScreen, Launchers, AdministratorPrompt, Packages, ShellParts
 import importlib.machinery
 import importlib.util
 import json
@@ -309,6 +309,33 @@ class Packages(unittest.TestCase):
     def test_the_compositor_finds_its_dialog_program(self):
         """Hyprland looks for hyprland-dialog at every start and puts a warning on screen when it is missing."""
         self.assertIn("hyprland-guiutils", SSOT["packages"]["hyprland"]["pkgs"])
+
+
+class ShellParts(unittest.TestCase):
+    """Every part of the shell can be reached, and the bar's menu can show and hide each item it has."""
+
+    QML = ROOT / "usr/share/mios/quickshell"
+    ENTRIES = {"Config", "Nested", "SecretPrompt",  # each started on its own
+               "PortalData"}  # the native portal client that no panel uses yet
+
+    def test_every_component_is_loaded_by_the_shell(self):
+        parts = {path.stem: re.sub(r"//[^\n]*", "", path.read_text(encoding="utf-8")) for path in self.QML.glob("*.qml")}
+        seen, queue = set(), list(self.ENTRIES)
+        while queue:
+            name = queue.pop()
+            if name not in seen:
+                seen.add(name)
+                queue += [other for other in parts if re.search(rf"\b{other}\b", parts[name])]
+        self.assertEqual(set(parts) - seen, set())
+
+    def test_the_bar_items_agree(self):
+        shown = {key for path in self.QML.glob("*.qml") for key in re.findall(r'shown\("(\w+)"\)', path.read_text(encoding="utf-8"))}
+        menu = set(re.findall(r'\{key: "(\w+)", label:', (self.QML / "Config.qml").read_text(encoding="utf-8")))
+        items = (ROOT / "src/mios-rs/miosd/src/main.rs").read_text(encoding="utf-8")
+        accepted = set(re.findall(r'"(\w+)"', re.search(r"pub const ITEMS: &\[&str\] = &\[(.*?)\];", items, re.S).group(1)))
+        declared = set(SSOT["desktop"]["topbar"]["visibility"])
+        self.assertIn("notifications", shown)
+        self.assertEqual((menu - accepted, declared - menu, menu - declared), (set(), set(), set()))
 
 
 if __name__ == "__main__":

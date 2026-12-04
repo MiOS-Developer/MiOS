@@ -74,6 +74,7 @@ Singleton {
     property bool dndOverride: false
     property bool dndRuntime: false
     readonly property bool dnd: dndOverride ? dndRuntime : cfg.do_not_disturb === true
+    function setDnd(on) { dndOverride = true; dndRuntime = on }
 
     // ---- compositor ----------------------------------------------------------------------------------------------------
     // The notification layer's box follows the blob (Notifications.qml); Hyprland animates every layer box change on its
