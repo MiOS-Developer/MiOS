@@ -1,5 +1,5 @@
 # AI-hint: Tests for task_910 & task_911: autonomous self-replication build trigger and digest verification.
-# AI-functions: test_build_context_ignores_generated_artifacts, test_build_context_preserves_tracked_sources, test_source_stage_accepts_the_image_build_context, test_bound_images_hold_only_links, test_the_recipe_runs_only_programs_the_tree_ships, test_self_replication_build_and_digest
+# AI-functions: test_build_context_ignores_generated_artifacts, test_build_context_preserves_tracked_sources, test_source_stage_accepts_the_image_build_context, test_every_builder_gives_the_recipe_its_inputs, test_bound_images_hold_only_links, test_the_recipe_runs_only_programs_the_tree_ships, test_self_replication_build_and_digest
 
 """Tests for task_910 & task_911: autonomous self-replication build trigger and digest verification."""
 import os
@@ -86,6 +86,15 @@ def test_source_stage_accepts_the_image_build_context():
             run = subprocess.run([*git, *command], capture_output=True, text=True)
             assert run.returncode == 0, f"git {command} needs a writable checkout: {run.stderr}"
 
+def test_every_builder_gives_the_recipe_its_inputs():
+    """The self-hosted workflow and `mios build` staged no Portal browser and passed no signing key."""
+    root = Path(__file__).resolve().parents[1]
+    for builder in (".github/workflows/mios-ci.yml", ".forgejo/workflows/build-mios.yml", "Justfile", "usr/libexec/mios/mios-build-driver"):
+        text = (root / builder).read_text()
+        assert re.search(r"tools/stage-portal\.sh|path: \.staged-portal", text), f"{builder} builds without the Portal browser"
+        assert re.search(r"id=mios_rpm_signing_key,|_rpm_signing_mount", text), f"{builder} builds without the package signing key"
+        assert "BASE_IMAGE=" in text, f"{builder} names no base image"
+
 def test_bound_images_hold_only_links():
     """bootc cannot install or switch to an image with any other file in bound-images.d."""
     root = Path(__file__).resolve().parents[1]
@@ -164,6 +173,7 @@ if __name__ == "__main__":
     test_build_context_ignores_generated_artifacts()
     test_build_context_preserves_tracked_sources()
     test_source_stage_accepts_the_image_build_context()
+    test_every_builder_gives_the_recipe_its_inputs()
     test_bound_images_hold_only_links()
     test_the_recipe_runs_only_programs_the_tree_ships()
     test_self_replication_build_and_digest()
