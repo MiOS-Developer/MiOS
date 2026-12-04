@@ -33,44 +33,37 @@ def test_empty_dir_failure():
         proc = subprocess.run(["bash", script_copy], capture_output=True, text=True)
         assert proc.returncode != 0, f"Expected non-zero exit code when run on empty dir/non-root, got 0\n{proc.stdout}"
 
-def test_apply_stage_selection():
-    apply = os.path.join(_ROOT, "automation", "mios-apply")
-    skip = {"01-system-files-overlay.sh", "97-ssot-lint.sh",
-            "98-drift-checks.sh", "99-postcheck.sh"}
-    classes = {}
-    for name in sorted(os.listdir(os.path.dirname(apply))):
-        if re.fullmatch(r"[0-9][0-9]-.*\.sh", name) and name not in skip:
-            with open(os.path.join(os.path.dirname(apply), name), encoding="utf-8") as src:
-                match = re.search(r"^# MIOS_APPLY_CLASS=([a-z-]+)", src.read(), re.M)
-            classes[name] = match.group(1) if match else "universal"
-    assert "universal" in classes.values(), "fixture must contain universal stages"
-    for substrate, allowed in (
-        ("oci-bake", {"universal", "bake-only", "dev-only", "boot-only"}),
-        ("bootc-live", {"universal", "boot-only"}),
-        ("wsl-dev", {"universal", "dev-only"}),
-        ("fhs-host", {"universal", "boot-only"}),
-    ):
-        env = dict(os.environ, MIOS_SUBSTRATE=substrate)
-        result = subprocess.run(["bash", apply, "--list-stages"],
-                                env=env, capture_output=True, text=True)
-        assert result.returncode == 0, result.stderr
-        expected = [name for name, cls in classes.items() if cls in allowed]
-        assert expected and result.stdout.splitlines() == expected, (
-            substrate, expected, result.stdout)
-        rejected = subprocess.run(["bash", apply], env=env,
-                                  capture_output=True, text=True)
-        assert rejected.returncode != 0, "unimplemented apply reported success"
-        assert "[FAIL]" in rejected.stderr and "not implemented" in rejected.stderr
-    for args, substrate in (
-        (["--list-stages"], "unknown-substrate"),
-        ([], "unknown-substrate"),
-        (["--list-stages", "extra"], "fhs-host"),
-        (["--unknown"], "fhs-host"),
-    ):
-        result = subprocess.run(["bash", apply, *args],
-                                env=dict(os.environ, MIOS_SUBSTRATE=substrate),
-                                capture_output=True, text=True)
-        assert result.returncode == 2 and "[FAIL]" in result.stderr, result
+def test_package_list_comes_from_the_toml_not_its_comments():
+    """dnf got words like "browsers" and winget names, refused the list, and a new machine got no package."""
+    source = pathlib.Path(_ROOT, "installation", "mios-install.sh").read_text()
+    functions = "".join(_function(source, name) for name in
+                        ("_packages_matching", "get_packages_from_toml", "get_all_packages_except"))
+    with tempfile.TemporaryDirectory(prefix="mios-install-packages-") as tmp:
+        host, vendor = pathlib.Path(tmp, "host.toml"), pathlib.Path(tmp, "vendor.toml")
+        host.write_text('[packages.gaming]\nenable = false\n[packages.utils]\npkgs = ["jq", "fzf"]\n')
+        vendor.write_text("""[packages]
+sections = ["utils"]
+[packages.repos]
+pkgs = ["repo-release"]
+[packages.windows]
+pkgs = ["Git.Git"]
+[packages.gaming]
+pkgs = ["steam"]
+[packages.utils]
+pkgs = ["jq"]
+[packages.build-toolchain]
+pkgs = [
+  "rust",  # stage 55, the native build, needs it
+  "cargo",
+]
+""")
+        for call, expected in (("get_all_packages_except", {"jq", "fzf", "rust", "cargo"}),
+                               ("get_packages_from_toml repos", {"repo-release"}),
+                               ("get_packages_from_toml absent", set())):
+            result = subprocess.run(["bash", "-c", functions + call], capture_output=True, text=True,
+                                    env=dict(os.environ, MIOS_TOML_LAYERS=f"{host}:{vendor}"))
+            assert set(result.stdout.split()) == expected, (call, result)
+            assert (result.returncode == 0) == bool(expected), (call, result)
 
 
 def test_linux_core_dispatch():
@@ -504,10 +497,9 @@ def test_linux_install_failure_propagation():
     trigger = _function(source, "trigger_mios_install")
     # Redirect file probes and mutation commands into an isolated fixture.
     for path in ("/usr/libexec/mios/system-sync-env.sh",
-                 "/usr/libexec/mios/miosd", '"/automation/'):
+                 "/usr/libexec/mios/miosd", "/automation/mios-apply"):
         assert path in trigger, path
-        prefix = '"$MIOS_TEST_ROOT' if path.startswith('"') else "$MIOS_TEST_ROOT"
-        trigger = trigger.replace(path, prefix + path.lstrip('"'))
+        trigger = trigger.replace(path, "$MIOS_TEST_ROOT" + path)
     harness = r"""
 set -euo pipefail
 log_info() { printf '[INFO] %s\n' "$*"; }
@@ -544,6 +536,7 @@ dnf5() {
     printf 'Fixture transaction completed\n'
 }
 dnf() { dnf5 "$@"; }
+rpm() { printf 'no package provides fixture-system\n'; return 1; }
 systemd-sysusers() {
     printf 'sysusers\n' >> "$MIOS_TEST_TRACE"
     [[ "$MIOS_TEST_FAIL" != sysusers ]]
@@ -588,11 +581,9 @@ MIOS_FHS_TOTAL_ROOT_MERGE=1
         "environment": "Environment synchronization failed",
         "merge": "Failed to merge mios.git",
         "ssot-untracked": "does not track the SSOT",
-        "native": "stage 55-native-build.sh failed",
-        "quadlet-generate": "stage 33-generate-quadlets.sh failed",
-        "quadlet": "stage 34-render-quadlets.sh failed",
+        "stages": "Some MiOS stages failed",
+        "stages-refused": "install stages could not be run",
         "runtime": "Native runtime catalog is incomplete",
-        "stage-missing": "lacks /automation/34-render-quadlets.sh",
         "presets": "MiOS unit enablement failed",
     }
     with tempfile.TemporaryDirectory(prefix="mios-install-failures-") as tmp:
@@ -607,23 +598,18 @@ MIOS_FHS_TOTAL_ROOT_MERGE=1
         for name, failure in (
             ("usr/libexec/mios/system-sync-env.sh", "environment"),
             ("usr/libexec/mios/miosd", "runtime"),
-            ("automation/55-native-build.sh", "native"),
-            ("automation/33-generate-quadlets.sh", "quadlet-generate"),
-            ("automation/34-render-quadlets.sh", "quadlet"),
         ):
             script = root / name
             script.write_text('#!/bin/bash\necho "' + name + ' $*" >> "$MIOS_TEST_TRACE"\n'
                               '[[ "$MIOS_TEST_FAIL" != ' + failure + ' ]]\n')
             script.chmod(0o755)
+        (root / "automation/mios-apply").write_text(
+            'import os, sys\n'
+            'open(os.environ["MIOS_TEST_TRACE"], "a").write("mios-apply " + " ".join(sys.argv[1:]) + "\\n")\n'
+            'sys.exit({"stages": 3, "stages-refused": 1}.get(os.environ["MIOS_TEST_FAIL"], 0))\n')
         trace = root / "trace"
-        last_stage = root / "automation/34-render-quadlets.sh"
-        stage_source = last_stage.read_text()
         for failure in ("", *failures):
             trace.write_text("")
-            if failure == "stage-missing":
-                last_stage.unlink()
-            elif not last_stage.exists():
-                last_stage.write_text(stage_source)
             env = dict(os.environ, MIOS_TEST_ROOT=tmp,
                        MIOS_TEST_TRACE=str(trace), MIOS_TEST_FAIL=failure)
             result = subprocess.run(
@@ -631,21 +617,24 @@ MIOS_FHS_TOTAL_ROOT_MERGE=1
                 env=env, capture_output=True, text=True)
             recorded = trace.read_text()
             assert "MUTATION" not in recorded, recorded
-            assert "--skip-unavailable" not in recorded, recorded
+            assert "dnf install -y fixture-repo" in recorded or "dnf install" not in recorded, recorded
             if failure:
                 assert result.returncode != 0, (failure, result)
                 assert failures[failure] in result.stderr, (failure, result)
                 assert "FHS system init complete" not in result.stdout, result
+                # A failed stage does not keep the installed units disabled.
+                assert (result.returncode == 3) == (failure == "stages"), (failure, result)
+                assert failure != "stages" or "presets /" in recorded, recorded
             else:
                 assert result.returncode == 0, result
                 assert "FHS system init complete" in result.stdout, result
-                assert "dnf install -y --best fixture-system" in recorded
+                assert "dnf install -y --best --skip-unavailable fixture-system" in recorded
+                assert "No repository offers: fixture-system" in result.stdout + result.stderr, result
                 assert "sysusers" in recorded and "tmpfiles" in recorded
                 assert "root-merge / fixture-system-repository main" in recorded
                 order = [recorded.index(step) for step in (
                     "root-merge", "dnf install -y --best", "tmpfiles",
-                    "automation/55-native-build.sh", "automation/33-generate-quadlets.sh",
-                    "automation/34-render-quadlets.sh",
+                    "mios-apply --apply",
                     "usr/libexec/mios/miosd native-runtime-check --root /",
                     "presets /")]
                 assert order == sorted(order), recorded
@@ -1608,7 +1597,7 @@ LINUX_USER=operator
 def main() -> int:
     print("[test-install-fhs] Running install-fhs verification...")
     test_empty_dir_failure()
-    test_apply_stage_selection()
+    test_package_list_comes_from_the_toml_not_its_comments()
     test_linux_core_dispatch()
     test_password_prompt_preserves_literal_values()
     test_invalid_password_refused_before_account_mutation()
@@ -1628,7 +1617,7 @@ def main() -> int:
     test_legacy_bootstrap_failures()
     test_operator_credential_writer()
     test_operator_credential_failure_propagates()
-    print("[test-install-fhs] PASS: overlay refusal, four substrate plans, fail-closed apply, Linux core dispatch, failure propagation and host rejection.")
+    print("[test-install-fhs] PASS: overlay refusal, Linux core dispatch, failure propagation and host rejection.")
     return 0
 
 if __name__ == "__main__":

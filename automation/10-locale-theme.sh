@@ -39,9 +39,12 @@ fi
 export GIO_USE_VFS=local
 dconf update || true
 
-if [ -d /etc/dconf/db ]; then
-    mkdir -p /usr/share/dconf/db
-    find /etc/dconf/db -maxdepth 1 -type f -exec mv -f {} /usr/share/dconf/db/ \; 2>/dev/null || true
-fi
+# /etc/dconf/profile/user names "system-db:local", which dconf opens as /etc/dconf/db/local and nowhere else: the
+# compiled databases stay there. A copy under /usr/share/dconf/db is one this stage used to move away; nothing reads it.
+for _db in /etc/dconf/db/*.d; do
+    [ -d "$_db" ] || continue
+    _db="$(basename "$_db" .d)"
+    [ ! -f "/etc/dconf/db/$_db" ] || rm -f -- "/usr/share/dconf/db/$_db" 2>/dev/null || true
+done
 
 mios_ok "System Flatpak overrides, 90-mios.gschema.override, dconf update applied"

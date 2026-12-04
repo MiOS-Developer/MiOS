@@ -244,4 +244,9 @@ container_use_devices=on
 EOBOOL
 mios_ok "Booleans.conf staged for runtime selinux-init"
 
+# An image loads the staged modules when it boots; on a running host they take effect now.
+if [[ "${MIOS_LIVE_APPLY:-0}" == 1 ]] && command -v selinuxenabled >/dev/null && selinuxenabled; then
+    bash /usr/libexec/mios/selinux-init
+fi
+
 mios_ok "SELinux configured"

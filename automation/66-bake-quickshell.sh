@@ -158,5 +158,7 @@ ShellRoot {
 EOF
     chmod 0644 "${DESTDIR}/usr/share/mios/quickshell/Config.qml"
 fi
+# Fedora's own package installs the same program; this file tells the two apart on a running machine.
+printf '{"ref": "%s", "commit": "%s"}\n' "$PIN_REF" "$_qs_commit" > "${DESTDIR}/usr/share/mios/quickshell/build.json"
 mios_ok "Installed ${DESTDIR}/usr/bin/quickshell and verified ${DESTDIR}/usr/share/mios/quickshell/Config.qml"
 

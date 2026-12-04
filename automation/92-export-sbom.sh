@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# MIOS_APPLY_CLASS=universal
+# MIOS_APPLY_CLASS=bake-only
 # AI-hint: Hermetic Podman OCI image synthesis and Syft SPDX SBOM generation pipeline (task_453).
 # AI-doc: usr/share/doc/mios/manual/ch18-supply-chain-and-image-integrity.md
 set -euo pipefail

@@ -1,62 +1,316 @@
-#!/usr/bin/env bash
-# AI-hint: Linux apply stage planner; unavailable execution fails closed.
-# AI-functions: apply_substrate_classes, apply_list_stages, main
-# AI-related: automation/lib/root-merge.sh, automation/build.sh, tests/test-install-fhs.py
-set -uo pipefail
+#!/usr/bin/env python3
+# AI-hint: Plans and runs the install stages of mios.toml [build.phases] on a running machine, and keeps a per-machine receipt of every stage: applied, skipped (with the reason), held back or failed (with the last error).
+# AI-functions: substrate, plan, state, run_stage, apply, status
+# AI-related: usr/share/mios/mios.toml, installation/mios-install.sh, automation/build.sh, tests/test-live-stages.py
+"""mios-apply: install stages on a running machine.
 
-APPLY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"   # automation/
-MIOS_SUBSTRATE="${MIOS_SUBSTRATE:-oci-bake}"
-MIOS_ROOT="${MIOS_ROOT:-/}"
+  --apply                       every stage this machine takes; the run goes on after a failed stage
+  --apply --resume              only those still missing, failed or held back
+  --apply --stage NAME          exactly the named stages (repeatable)
+  --mark-applied --stage NAME   record stages that an earlier install ran, without running them
+  --status                      what this machine has and lacks
+  --list-stages                 the stages this machine takes, in order
 
-apply_substrate_classes() {
-    case "$1" in
-        oci-bake)   echo "universal bake-only dev-only boot-only" ;;
-        bootc-live) echo "universal boot-only" ;;
-        wsl-dev)    echo "universal dev-only" ;;
-        fhs-host)   echo "universal boot-only" ;;
-        *)          echo "" ;;
-    esac
+A stage that decides who can reach or log in to the machine (access = true in [build.phases]) runs once.
+After that it runs only when it is named, whatever changed in the source since.
+
+Exit 3: a required stage failed, or --status found something missing. Any other failure: nothing to rely on.
+
+An image build runs automation/build.sh instead. This is Python because stage 55 installs the native
+MiOS programs: nothing it needs may come from them.
+"""
+import argparse
+import datetime
+import fcntl
+import functools
+import glob
+import json
+import os
+import pathlib
+import re
+import signal
+import socket
+import subprocess
+import sys
+import time
+import tomllib
+
+ROOT = pathlib.Path(os.environ.get("MIOS_ROOT") or pathlib.Path(__file__).resolve().parents[1])
+STATE = pathlib.Path(os.environ.get("MIOS_VAR_DIR", "/var/lib/mios"))
+LOGS = pathlib.Path(os.environ.get("MIOS_APPLY_LOG_DIR", "/var/log/mios/apply"))
+BACKUPS = pathlib.Path(os.environ.get("MIOS_APPLY_BACKUP_DIR", "/var/backups"))
+MIOSD = os.environ.get("MIOS_MIOSD_BIN", "/usr/libexec/mios/miosd")
+
+# [build.phases].apply_class values each kind of machine takes.
+CLASSES = {
+    "oci-bake": {"universal", "bake-only", "dev-only", "boot-only"},
+    "bootc-live": {"universal", "boot-only"},
+    "wsl-dev": {"universal", "dev-only"},
+    "fhs-host": {"universal", "boot-only"},
 }
-
-APPLY_SKIP="01-system-files-overlay.sh 97-ssot-lint.sh 98-drift-checks.sh 99-postcheck.sh"
-
-apply_list_stages() {
-    local allowed base cls s
-    allowed=" $(apply_substrate_classes "$MIOS_SUBSTRATE") "
-    shopt -s nullglob
-    for s in "$APPLY_DIR"/[0-9][0-9]-*.sh; do
-        base="$(basename "$s")"
-        case " $APPLY_SKIP " in *" $base "*) continue ;; esac
-        cls="$(grep -oE '^# MIOS_APPLY_CLASS=[a-z-]+' "$s" | head -1 | cut -d= -f2)"
-        [ -z "$cls" ] && cls="universal"   # unclassified defaults universal; the drift-gate enforces exactly one
-        case "$allowed" in *" $cls "*) echo "$base" ;; esac
-    done
-    shopt -u nullglob
+REASONS = {
+    "bake-only": "image build only",
+    "containerfile": "run by the image build or CI",
+    "dev-only": "MiOS-DEV guest only",
+    "boot-only": "machines that boot their own kernel only",
 }
+# The later stages dispatch to the programs this one installs.
+FIRST = "55-native-build.sh"
+INCOMPLETE = 3
+# What a stage could change that decides whether the machine can still be reached.
+ACCESS = ("ssh", "pam.d", "authselect", "nsswitch.conf", "passwd", "group", "shadow", "gshadow", "subuid",
+          "subgid", "sudoers", "sudoers.d", "firewalld", "containers", "usbguard", "fapolicyd",
+          "selinux/config", "systemd/resolved.conf.d", "NetworkManager/conf.d")
 
-main() {
-    if [ -z "$(apply_substrate_classes "$MIOS_SUBSTRATE")" ]; then
-        echo "[FAIL] mios-apply: unknown MIOS_SUBSTRATE='$MIOS_SUBSTRATE'" >&2
-        return 2
-    fi
-    case "${1:-}" in
-        --list-stages)
-            if [ "$#" -ne 1 ]; then
-                echo "[FAIL] mios-apply: --list-stages accepts no arguments" >&2
-                return 2
-            fi
-            apply_list_stages
-            ;;
-        "")
-            echo "[FAIL] mios-apply: execution is not implemented (substrate=$MIOS_SUBSTRATE root=$MIOS_ROOT)" >&2
-            echo "[FAIL] No overlay or installation stages were applied; --list-stages only plans stages." >&2
-            return 1
-            ;;
-        *)
-            echo "[FAIL] mios-apply: unsupported argument '$1'; only --list-stages is available" >&2
-            return 2
-            ;;
-    esac
-}
 
-main "$@"
+def fail(message):
+    print(f"[FAIL] mios-apply: {message}", file=sys.stderr)
+    return 2
+
+
+def substrate():
+    named = os.environ.get("MIOS_SUBSTRATE")
+    if named:
+        return named
+    if os.path.exists("/run/ostree-booted"):
+        return "bootc-live"
+    kernel = pathlib.Path("/proc/sys/kernel/osrelease").read_text().lower()
+    return "wsl-dev" if "microsoft" in kernel else "fhs-host"
+
+
+@functools.cache
+def ssot():
+    with open(ROOT / "usr/share/mios/mios.toml", "rb") as handle:
+        return tomllib.load(handle)
+
+
+def phases():
+    return ssot()["build"]["phases"]["list"]
+
+
+def plan(kind):
+    """The stages `kind` takes, in [build.phases] order with the native build first."""
+    chosen = [p for p in phases() if p["apply_class"] in CLASSES[kind]]
+    return sorted(chosen, key=lambda p: p["script"] != FIRST)
+
+
+def git(*args):
+    return subprocess.run(["git", "-c", f"safe.directory={ROOT}", "-C", str(ROOT), *args],
+                          capture_output=True, text=True)
+
+
+def commit():
+    """The tree the stages come from."""
+    return git("rev-parse", "HEAD").stdout.strip() or "unknown"
+
+
+class Receipt:
+    path = STATE / "install-stages.json"
+
+    def __init__(self):
+        try:
+            self.data = json.loads(self.path.read_text())
+            self.stages = self.data["stages"]
+        except FileNotFoundError:
+            self.data = {"schema": 1, "stages": {}}
+            self.stages = self.data["stages"]
+            # Native programs without a receipt: an earlier install or an image made this machine. Nothing
+            # tells which stages it took, and repeating one of these could lock its owner out.
+            if (ROOT / "usr/libexec/mios/miosd").exists():
+                for phase in phases():
+                    if phase.get("access"):
+                        self.record(phase["script"], status="unconfirmed", reason="MiOS was here before this "
+                                    "receipt: run it with --stage, or record it with --mark-applied")
+        except (ValueError, KeyError, TypeError):
+            raise SystemExit(fail(f"{self.path} is damaged; move it away and record the stages with --mark-applied"))
+
+    def record(self, script, **entry):
+        entry["at"] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+        self.stages[script] = entry
+
+    def save(self):
+        self.data.update(host=socket.gethostname(), substrate=substrate())
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        new = self.path.with_suffix(".new")
+        with open(new, "w") as handle:
+            handle.write(json.dumps(self.data, indent=1) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())  # a crash must not leave an empty receipt
+        new.replace(self.path)
+
+
+def programs_current(receipt, head):
+    """Whether stage 55 installed the programs of this source. Older ones write older configuration."""
+    entry = receipt.stages.get(FIRST, {})
+    if entry.get("status") != "applied" or not entry.get("commit"):
+        return False
+    return entry["commit"] == head or git(
+        "diff", "--quiet", entry["commit"], head, "--", *ssot()["build"]["native"]["workspaces"],
+        ":(exclude,glob)**/tests/**").returncode == 0
+
+
+def state(phase, kind, receipt, head):
+    """(state, note) of one stage. Only "applied" and "skipped" leave nothing to do."""
+    script, entry = phase["script"], receipt.stages.get(phase["script"], {})
+    if phase["apply_class"] not in CLASSES[kind]:
+        product = phase.get("product")
+        if product and not glob.glob(str(ROOT / product.lstrip("/"))):
+            return "missing", f"only an image build runs this stage, and {product} is not here"
+        return "skipped", REASONS[phase["apply_class"]]
+    if script == FIRST and entry.get("status") == "applied" and not programs_current(receipt, head):
+        return "stale", "the source of the native programs has changed since they were installed"
+    return entry.get("status", "not run"), entry.get("reason", "")
+
+
+def run_stage(phase, env):
+    """Run one stage with its output in a log. Returns (exit code, log path, last line, warnings)."""
+    script = phase["script"]
+    log = LOGS / f"{script.removesuffix('.sh')}.log"
+    if phase.get("native"):
+        command = [MIOSD, "build-phase", "--root", str(ROOT), "--phase", script]
+    else:
+        command = ["bash", str(ROOT / "automation" / script)]
+    with open(log, "w") as out:
+        try:
+            code = subprocess.run(command, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                                  stdout=out, stderr=subprocess.STDOUT).returncode
+        except OSError as error:
+            out.write(f"{error}\n")
+            code = 126
+    lines = [line.strip() for line in log.read_text(errors="replace").splitlines() if line.strip()]
+    warnings = [line[:300] for line in lines if re.search(r"\bWARN(ING)?\b", line)]
+    return code, log, (lines[-1][:300] if lines else ""), warnings[-5:]
+
+
+def snapshot():
+    """Save the files that decide access to this machine; the copy holds password hashes, so root only."""
+    saved = [f"etc/{name}" for name in ACCESS if (ROOT / "etc" / name).exists()]
+    BACKUPS.mkdir(parents=True, exist_ok=True)
+    target = BACKUPS / f"mios-apply-{datetime.datetime.now():%Y%m%d-%H%M%S-%f}.tgz"
+    os.close(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    # tar exits 1 when a file changed while it was read; the copy is still usable.
+    if subprocess.run(["tar", "-C", str(ROOT), "--xattrs", "--selinux", "-czpf", str(target), *saved]).returncode > 1:
+        raise SystemExit(fail("the access files could not be saved, so no stage was run"))
+    print(f"[mios-apply] access files saved; undo with: tar -C {ROOT} --xattrs --selinux -xzpf {target}")
+
+
+def trust_new_programs(since):
+    """fapolicyd refuses a program it has not recorded, including the one a stage has just installed."""
+    if subprocess.run(["systemctl", "is-active", "--quiet", "fapolicyd.service"], stderr=subprocess.DEVNULL).returncode:
+        return
+    # File times come from a coarser clock than time.time(), hence the second of margin.
+    roots = [ROOT / root.lstrip("/") for root in ssot()["security"]["fapolicyd_trust"]["roots"]]
+    if not subprocess.run(["find", *filter(os.path.isdir, roots), "-type", "f", "-newerct", f"@{since - 1:.3f}",
+                           "-print", "-quit"], capture_output=True).stdout:
+        return
+    for command in ([MIOSD, "harden", "--refresh-trust"], ["fapolicyd-cli", "--update"]):
+        if subprocess.run(command, stdout=subprocess.DEVNULL).returncode:
+            print(f"[WARN] mios-apply: fapolicyd may refuse new programs: {' '.join(command)} failed", file=sys.stderr)
+
+
+def apply(kind, resume, only):
+    stages, receipt, head = plan(kind), Receipt(), commit()
+    for phase in phases():
+        if phase["apply_class"] not in CLASSES[kind]:
+            receipt.record(phase["script"], status="skipped", reason=REASONS[phase["apply_class"]])
+    receipt.save()
+    if only:
+        stages = [p for p in stages if p["script"] in only]
+    done = {p["script"] for p in stages if state(p, kind, receipt, head)[0] in ("applied", "unconfirmed")}
+    stages = [p for p in stages if p["script"] not in done or not (resume or p.get("access")) or p["script"] in only]
+    if not stages:
+        print("[mios-apply] every selected stage is applied")
+        return 0
+    LOGS.mkdir(parents=True, exist_ok=True)
+    snapshot()
+    env = {"HOME": "/root", **os.environ, "MIOS_LIVE_APPLY": "1"}
+    failed = []
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    for phase in stages:
+        script, began = phase["script"], time.time()
+        if phase.get("renders") and not programs_current(receipt, head):
+            code, entry = None, dict(status="held", reason=f"needs the native programs of this source: {FIRST} first")
+        else:
+            print(f"[mios-apply] {script}", flush=True)
+            # A stage cut short by a reboot must not keep the "applied" of an earlier run.
+            receipt.record(script, status="failed", reason="interrupted", commit=head)
+            receipt.save()
+            try:
+                code, log, last, warnings = run_stage(phase, env)
+            finally:
+                trust_new_programs(began)
+            entry = dict(status="applied", commit=head, seconds=round(time.time() - began), log=str(log))
+            if warnings:
+                entry["warnings"] = warnings
+            if code:
+                entry.update(status="failed", exit=code, reason=last)
+        receipt.record(script, **entry)
+        receipt.save()
+        if code != 0:
+            # [build.phases].fatal = false marks a stage the machine is complete without.
+            print(f"[{'FAIL' if phase['fatal'] else 'WARN'}] {script} {entry['status']}: {entry['reason']}"
+                  f" ({entry.get('log', 'not run')})", file=sys.stderr, flush=True)
+            if phase["fatal"]:
+                failed.append(script)
+    print(f"[mios-apply] {len(stages)} stage(s) selected, {len(failed)} required one(s) failed or held back;"
+          f" receipt {receipt.path}")
+    return INCOMPLETE if failed else 0
+
+
+def mark_applied(only):
+    receipt = Receipt()
+    for script in sorted(only):
+        receipt.record(script, status="applied", reason="by an earlier install")
+    receipt.save()
+    print(f"[mios-apply] {len(only)} stage(s) recorded in {receipt.path}")
+    return 0
+
+
+def status(kind):
+    receipt, head, pending = Receipt(), commit(), 0
+    for phase in phases():
+        now, note = state(phase, kind, receipt, head)
+        pending += now not in ("applied", "skipped")
+        warnings = receipt.stages.get(phase["script"], {}).get("warnings", []) if now == "applied" else []
+        print(f"{now:11} {phase['script']:32} {'; '.join(filter(None, (note, *warnings[-1:])))}".rstrip())
+    return INCOMPLETE if pending else 0
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="mios-apply", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    action = parser.add_mutually_exclusive_group(required=True)
+    for name in ("--list-stages", "--apply", "--mark-applied", "--status"):
+        action.add_argument(name, action="store_true")
+    parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--stage", action="append", default=[], metavar="NAME")
+    args = parser.parse_args()
+    kind = substrate()
+    if kind not in CLASSES:
+        return fail(f"unknown MIOS_SUBSTRATE {kind!r}")
+    if args.resume and not args.apply or args.stage and not (args.apply or args.mark_applied):
+        return fail("--resume belongs to --apply, --stage to --apply or --mark-applied")
+    if args.mark_applied and not args.stage:
+        return fail("--mark-applied needs --stage")
+    if args.list_stages:
+        print("\n".join(p["script"] for p in plan(kind)))
+        return 0
+    if args.status:
+        return status(kind)
+    if kind not in ("fhs-host", "wsl-dev"):
+        return fail(f"a {kind} machine takes its stages from its image")
+    only = {s if s.endswith(".sh") else f"{s}.sh" for s in args.stage}
+    unknown = only - {p["script"] for p in plan(kind)}
+    if unknown:
+        return fail(f"not a stage of this machine ({kind}): {', '.join(sorted(unknown))}")
+    STATE.mkdir(parents=True, exist_ok=True)
+    with open(STATE / ".install-stages.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return fail("another run is in progress")
+        return mark_applied(only) if args.mark_applied else apply(kind, args.resume, only)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

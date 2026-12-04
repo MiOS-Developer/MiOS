@@ -14,7 +14,7 @@ fi
 mios_log "Hyper-V Enhanced Session"
 
 if ! grep -q 'hv_sock' /usr/lib/modules-load.d/mios.conf 2>/dev/null; then
-    echo "Hv_sock" >> /usr/lib/modules-load.d/mios.conf
+    echo "hv_sock" >> /usr/lib/modules-load.d/mios.conf
 fi
 
 systemctl enable mios-hyperv-enhanced.service 2>/dev/null || true

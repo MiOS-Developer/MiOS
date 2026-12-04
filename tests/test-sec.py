@@ -4009,9 +4009,18 @@ elif cmd=='mios-resolver':
 elif cmd=='semodule':
  if a==['-l']:
   if s.get('installed'): print('mios_cockpit_proxy 1.0')
+  for m in s.get('modules',[]): print(m)
  elif a and a[0]=='-i':
   if s.get('fail_load'): sys.exit(1)
-  s['installed']=True; save()
+  names=[pathlib.Path(m).stem for m in a[1:]]
+  for m in names:
+   if m in s.get('refused',[]):
+    sys.exit(f'Failed to resolve allow statement at /var/lib/selinux/targeted/tmp/modules/400/{m}/cil:3\\nsemodule:  Failed!')
+  if names==['mios_cockpit_proxy']: s['installed']=True
+  else:
+   if s.get('locked'): sys.exit('libsemanage.semanage_get_lock: Could not get direct transaction lock')
+   s['modules']=sorted({*s.get('modules',[]),*names})
+  save()
  else: sys.exit(2)
 elif cmd=='semanage':
  if a[:2]==['port','-l']:
@@ -4166,6 +4175,42 @@ source "$1"
         self.change(ports=["bad", 8120])
         self.assertNotEqual(self.run_loader().returncode, 0)
         self.assertFalse(any(c[:2] == ["semodule", "-i"] for c in self.calls()))
+
+    def module_loads(self):
+        """The modules of each semodule transaction, without the Cockpit policy's own."""
+        runs = [sorted(os.path.basename(path)[:-len(".pp")] for path in c[2:])
+                for c in self.calls() if c[:2] == ["semodule", "-i"]]
+        return [names for names in runs if names != ["mios_cockpit_proxy"]]
+
+    def test_staged_modules_load_whenever_the_store_lacks_them(self):
+        """A distribution upgrade emptied the store of one Blade and the first-boot marker kept it empty."""
+        for name in ("mios_grd", "mios_gdm", "mios_unsupported"):
+            (self.modules / f"{name}.pp").write_bytes(b"v1")
+        self.change(refused=["mios_unsupported"])
+        result = self.run_loader()
+        self.assertEqual(result.returncode, 0)
+        # One transaction for all, and one more without the module the policy named.
+        self.assertEqual(self.module_loads(), [["mios_gdm", "mios_grd", "mios_unsupported"], ["mios_gdm", "mios_grd"]])
+        self.assertRegex(result.stderr, r"refuses mios_unsupported: Failed to resolve allow statement")
+        self.assertEqual(self.run_loader().returncode, 0)
+        self.assertEqual(len(self.module_loads()), 2, "nothing changed, yet modules were loaded again")
+        self.change(modules=[])  # the upgrade
+        self.assertEqual(self.run_loader().returncode, 0)
+        self.assertEqual(self.module_loads()[2:], [["mios_gdm", "mios_grd"]])
+        (self.modules / "mios_grd.pp").write_bytes(b"v2")  # stage 38 re-staged it
+        self.assertEqual(self.run_loader().returncode, 0)
+        self.assertEqual(self.module_loads()[3:], [["mios_grd"]])
+
+    def test_a_held_policy_lock_is_not_a_refusal(self):
+        """Recorded as refused, the modules stayed out until the base policy or their bytes changed."""
+        (self.modules / "mios_grd.pp").write_bytes(b"v1")
+        self.change(locked=True)
+        result = self.run_loader()
+        self.assertEqual(result.returncode, 0)
+        self.assertRegex(result.stderr, r"WARN: modules not loaded.*mios_grd.*transaction lock")
+        self.change(locked=False)
+        self.assertEqual(self.run_loader().returncode, 0)
+        self.assertEqual(self.module_loads(), [["mios_grd"], ["mios_grd"]])
 
     def test_disabled_selinux_needs_no_proxy_policy(self):
         self.change(mode="Disabled")
