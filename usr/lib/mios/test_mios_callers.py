@@ -218,6 +218,9 @@ class TestServers(unittest.TestCase):
             for method, path, body in requests:
                 self.assertEqual(ask(port, method, path, body, **headers)[0], 200, (headers, path))
         self.assertEqual(len(done), 12)
+        loop = (ROOT / "usr/share/mios/windows/mios-oscontrol-server.ps1").read_text(encoding="utf-8-sig").split("while ($listener.IsListening)")[1]
+        first = loop[:loop.index("elseif")]     # every request of the Windows desktop server asks this before anything else
+        self.assertRegex(first, r"if \(\$ctx\.Request\.Headers\['Origin'\] -or \$ctx\.Request\.Headers\['Sec-Fetch-Site'\]\) \{\s+Write-JsonResponse \$ctx 403")
 
     def test_a_session_stays_with_the_account_that_opened_it(self):
         port = self.port(self.mcp_server())
