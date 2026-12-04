@@ -7102,8 +7102,9 @@ extra_verbs = ["mios_apps", "app_search", "mios_find", "everything_search", "fs_
 owned_elsewhere = ["run_command", "list_files", "read_file", "write_file", "cu_screenshot", "cu_window_list", "cu_click", "cu_type", "cu_key", "cu_key_combo"]
 
 [owui.native_mcp]
-# Reuse the installed native endpoint; host opt-in connects only the canonical model.
-enabled = false
+# The chat's terminal, web, app and system tools: the machine's own MCP endpoint on
+# loopback, connected to the canonical model and readable by the operator only.
+enabled = true
 id = "mios_native"
 name = "MiOS Native Systems"
 description = "Native MiOS terminal, web tools, applications and system operations."
@@ -10086,6 +10087,7 @@ pkgs = [
     "composer-cli",
     "rpm-ostree",
     "crun",
+    "crun-krun",                      # the krun runtime of the micro-VM sandbox (/dev/kvm)
     "netavark",
     "aardvark-dns",
     "slirp4netns",
@@ -17276,7 +17278,7 @@ Exec = "--bpf-lib=/var/lib/tetragon/bpf --tracing-policy-dir=/etc/tetragon/tetra
 Group = "mios-enforcer"
 Image = "quay.io/cilium/tetragon:v1.8.0"
 Network = "host"
-PID = "host"
+PodmanArgs = "--pid=host"
 SecurityLabelDisable = true
 User = "mios-enforcer"
 Volume = [
@@ -17299,6 +17301,9 @@ TimeoutStopSec = "15s"
 
 [containers.mios-enforcer.Unit]
 After = "network-online.target local-fs.target"
+# It starts only where the owner has installed a TracingPolicy: the policy kills programs
+# that open network connections, so MiOS installs none on its own.
+ConditionDirectoryNotEmpty = "/etc/tetragon/tetragon.tp.d"
 # Inert on WSL2 / container virtualization, where eBPF tracepoints and debugfs are restricted.
 ConditionPathExists = "/sys/kernel/debug"
 ConditionVirtualization = ["!wsl", "!container"]
@@ -17412,8 +17417,9 @@ ConditionVirtualization = [
 ]
 Description = "'MiOS' Forgejo Runner (self-hosted CI for /=git working tree)"
 Documentation = "https://forgejo.org/docs/latest/admin/actions/"
-Requires = "mios-forge.service"
-Wants = "network-online.target mios-forgejo-runner-firstboot.service"
+# Wants, not Requires: a first start of the forge that fails and is retried must not
+# leave the runner off until the next boot. The runner retries until the forge answers.
+Wants = "network-online.target mios-forge.service mios-forgejo-runner-firstboot.service"
 
 [containers.mios-guacamole.Container]
 AutoUpdate = "registry"
@@ -17497,10 +17503,9 @@ Image = "${MIOS_K3S_IMAGE:-docker.io/rancher/k3s:latest}"
 Pod = "mios-system.pod"
 PodmanArgs = "--privileged"
 User = "root"
-Volume = [
-  "/var/lib/rancher/k3s:/var/lib/rancher/k3s:Z",
-  "/usr/share/mios/k3s-manifests:/var/lib/rancher/k3s/server/manifests:O"
-]
+# K3s starts whatever is in server/manifests, so usr/share/mios/k3s/generated is not
+# mounted there: its pods are second copies of services this machine already runs.
+Volume = "/var/lib/rancher/k3s:/var/lib/rancher/k3s:Z"
 
 [containers.mios-k3s.Install]
 WantedBy = "multi-user.target"
@@ -17512,10 +17517,7 @@ RestartSec = "10s"
 
 [containers.mios-k3s.Unit]
 After = "network-online.target mios-webtools-firstboot.service"
-ConditionVirtualization = [
-  "!wsl",
-  "!container"
-]
+ConditionVirtualization = ["|!container", "|wsl"]
 Description = "'MiOS' K3s Service (Podman-native)"
 Wants = "network-online.target"
 
@@ -18037,10 +18039,7 @@ RestartSec = "10"
 
 [containers.mios-pxe-hub.Unit]
 After = "network-online.target mios-webtools-firstboot.service"
-ConditionVirtualization = [
-  "!wsl",
-  "!container"
-]
+ConditionVirtualization = ["|!container", "|wsl"]
 Description = "'MiOS' PXE Boot Hub"
 Wants = "network-online.target"
 
@@ -18459,21 +18458,23 @@ metal.gpu.assignments        = { mios-guest = ["0000:01:00.0"] }
 [blade]
 type = "hybrid"
 
-# Where the hardware sniff demotes to, and where role-apply falls back when the
-# resolved archetype ships no target. Must itself be an archetype, and must be
-# an archetype that survives on any hardware -- it is chosen precisely when the
-# machine cannot do what the resolved role implies. Gate: check_role_ssot.
+# The boot target a machine without a display gets, and where role-apply falls
+# back when the resolved archetype ships no target. Must itself be an archetype,
+# and must be one that boots on any hardware. It changes what the machine boots
+# to, never its features: a demoted machine keeps every capability [blade].type
+# grants, and [blade.hardware_caps] withholds only what the hardware cannot do.
+# Gate: check_role_ssot.
 fallback = "headless"
 
 # Where the same sniff demotes a WSL guest that the host verifiably hands a CUDA
 # GPU, proven with [llamacpp.heavy_wsl] (the CUDA heavy engine's WSL transport):
 # its device_node matches the kernel's misc registration and lib_dir/libcuda is an
 # ELF inside lib_dir. Such a guest is no Blade -- it owns no NIC, radio or boot
-# chain -- but it can serve the GPU lanes, so it keeps gpu-serving instead of
-# losing it with the rest of the vendor role. Must be an archetype that grants
-# gpu-serving and everything [blade].fallback grants; empty turns the exemption
-# off and every WSL guest demotes to [blade].fallback. The role grants no CDI
-# device: the heavy lane's own admission still requires the WSL CDI spec.
+# chain -- but it can serve the GPU lanes, so its role is named for that. Must be
+# an archetype that grants gpu-serving and everything [blade].fallback grants;
+# empty turns the exemption off and every WSL guest takes [blade].fallback. The
+# role grants no CDI device: the heavy lane's own admission still requires the
+# WSL CDI spec.
 # Gate: check_role_ssot.
 wsl_gpu_fallback = "compute"
 
@@ -18494,9 +18495,9 @@ seat_side = [
   "mios-agent-pipe",            # the local front door; MIOS_AI_ENDPOINT points it at a blade
   "mios-ai-legacy-forward",     # compatibility listener for the same local front door
   "hermes-dashboard",           # browser UI
-  # CDP browser the agent tools drive. A seat runs it; a Blade (service-plane
-  # without agent-browser) does not -- `mios-hermes-browser allowed` is its
-  # ExecCondition and gates `ensure`, so agent tools cannot start it there either.
+  # CDP browser the agent tools drive. A seat runs it, and so does a Blade with the
+  # agent-browser capability -- `mios-hermes-browser allowed` is its ExecCondition
+  # and gates `ensure`, so agent tools cannot start it anywhere else.
   "mios-hermes-browser",
   "mios-hermes-tail",           # journal tail into the UI
   "mios-ttyd-bash",             # browser pty
@@ -18660,14 +18661,16 @@ wired_by = "usr/share/containers/systemd/mios-llm-light.container"
 # The GPU and desktop archetypes grant it, and role-apply materializes it only where
 # [blade.hardware_caps] proves the encoder: a hosted guest never holds it.
 [blade.archetypes]
-hybrid     = ["gpu-serving", "controller", "service-plane", "stream-host"]
+# hybrid is [blade].type and grants everything MiOS ships: a machine runs the whole
+# distribution unless its operator picks a smaller role.
+hybrid     = ["gpu-serving", "controller", "service-plane", "stream-host", "agent-browser"]
 compute    = ["gpu-serving", "service-plane", "stream-host"]
 controller = ["controller", "service-plane"]
 headless   = ["service-plane"]
 # agent-browser: the headless ChromeDev (CDP) the Hermes agent tools drive. A seat
-# (no capabilities) runs it; among Blades only a desktop grants it, and any other
-# Blade that should keep it adds FEATURES=agent-browser to /etc/mios/role.conf
-# (or mios.features= on the kernel command line).
+# (no capabilities) runs it too. A Blade set to a smaller role keeps it with
+# FEATURES=agent-browser in /etc/mios/role.conf (or mios.features= on the kernel
+# command line).
 desktop    = ["service-plane", "agent-browser", "stream-host"]
 endpoint   = []
 # Cluster roles. They already shipped mios-k3s-master.target / mios-ha-node.target
@@ -26261,7 +26264,7 @@ comment = "# AI-hint: Systemd unit that seeds K3s with MiOS-specific manifests b
 Description = "'MiOS' K3s Manifest Seeder"
 Before = 'k3s.service'
 ConditionPathExists = '/usr/share/mios/k3s-manifests'
-comment_1 = "# Pure file-copy oneshot -- no kernel/hardware coupling. Run on every\n# shape including WSL (k3s.container itself stays !wsl-gated; this\n# seeder is harmless if k3s ultimately doesn't start)."
+comment_1 = "# Pure file-copy oneshot -- no kernel/hardware coupling. Run on every\n# shape including WSL."
 ConditionVirtualization = ['|!container', '|wsl']
 
 [units."mios-k3s-init.service".Service]
@@ -26380,7 +26383,7 @@ WantedBy = 'multi-user.target'
 comment = "# AI-hint: Initializes libvirtd configuration and creates a completion flag on first boot if not in a container, ensuring virtualization services are wired and ready for MiOS.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' first-boot libvirtd wiring"
 ConditionPathExists = '!/var/lib/mios/libvirtd-setup.done'
-ConditionVirtualization = '!container'
+ConditionVirtualization = ['|!container', '|wsl']
 After = 'libvirtd.socket virtqemud.socket virtnetworkd.socket virtstoraged.socket'
 Wants = 'libvirtd.socket virtqemud.socket virtnetworkd.socket virtstoraged.socket'
 

@@ -11,7 +11,7 @@ Milestone M5: 4-Tier Sandbox Execution Ladder & Permissive Licensing (R5)
      toolkit output), generated against a fixture /dev, binding /dev/nvidia* without --privileged. Acceptance on
      real NVIDIA hardware is a separate, hardware-gated check; no static /etc/cdi/nvidia.json is ever required.
 3. Tier 3 Sandbox (MicroVMs libkrun <=90ms):
-   - Runtime=krun with /dev/kvm hardware acceleration and single virtio-net namespace isolation (task_170 ISOL-01).
+   - the krun runtime with /dev/kvm hardware acceleration and single virtio-net namespace isolation (task_170 ISOL-01).
 4. Tier 4 Sandbox (Hardware VMs KVM/VFIO):
    - Hardware VM isolation specifications, whole-device RTX dGPU passthrough via vfio-pci, 128 MB IVSHMEM (/dev/kvmfr0).
 5. Permissive Licensing Migration (Elimination of Copyleft Taint):
@@ -186,12 +186,13 @@ class M5Validator:
     @staticmethod
     def validate_microvm_quadlet(quadlet_text: str) -> Tuple[bool, str]:
         """Validates MicroVM Quadlet template for libkrun execution and hardware acceleration gating."""
-        has_runtime_krun = bool(re.search(r"Runtime\s*=\s*krun", quadlet_text))
+        # podman's Quadlet has no Runtime= key and drops a unit that uses one.
+        has_runtime_krun = bool(re.search(r"^GlobalArgs=--runtime=krun$", quadlet_text, re.M))
         has_kvm_cond = bool(re.search(r"ConditionPathExists\s*=\s*/dev/kvm", quadlet_text))
         has_net_none = bool(re.search(r"Network\s*=\s*none", quadlet_text))
 
         if not has_runtime_krun:
-            return False, "Missing Runtime=krun"
+            return False, "Missing GlobalArgs=--runtime=krun"
         if not has_kvm_cond:
             return False, "Missing ConditionPathExists=/dev/kvm hardware acceleration gate"
         if not has_net_none:
@@ -523,6 +524,9 @@ class TestMilestoneM5SandboxLicensing(unittest.TestCase):
 
         ok, msg = self.validator.validate_microvm_quadlet(quadlet_content)
         self.assertTrue(ok, f"MicroVM Quadlet failed validation: {msg}")
+        with open(find_file(["usr/share/mios/mios.toml"]), "rb") as f:
+            packages = tomllib.load(f)["packages"]["containers"]["pkgs"]
+        self.assertIn("crun-krun", packages, "the krun runtime must be installed")
 
     def test_tier3_isolation_ladder_engine(self):
         """Tier 3: Verify mios_isolation.py tier resolution and taint promotion (task_170 ISOL-01)."""

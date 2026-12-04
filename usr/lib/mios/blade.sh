@@ -160,9 +160,10 @@ _wsl_gpu_handed() {
     [[ "$magic" == "7f454c46" ]]
 }
 
-# A safety demotion applied to tier 3 only. Emits a REASON; what each reason
-# demotes TO is _demotion_target's, and with no [blade].fallback it demotes to
-# nothing. Callers set VIRT and IS_BLACKWELL.
+# A hardware demotion of the boot target, applied to tier 3 only. Emits a REASON;
+# what each reason demotes TO is _demotion_target's, and with no [blade].fallback
+# it demotes to nothing. It never takes a feature away: see _role_caps. Callers
+# set VIRT.
 _hw_demotion() {
     [[ -n "${SSOT_FALLBACK:-}" ]] || return 0
     if [[ "${VIRT:-}" == "wsl" || ( -n "${SSOT_WSL_GPU_NODE:-}" && -e "${HW_ROOT}${SSOT_WSL_GPU_NODE}" ) ]]; then
@@ -171,8 +172,6 @@ _hw_demotion() {
         else
             printf 'wsl'
         fi
-    elif [[ "${IS_BLACKWELL:-false}" == "true" ]]; then
-        printf 'blackwell-safety'
     elif ! compgen -G "/dev/dri/renderD*" >/dev/null && [[ ! -e /sys/class/drm/card0 ]]; then
         printf 'no-drm'
     fi
@@ -239,6 +238,17 @@ _caps_for() {
     local var
     var="SSOT_ARCH_$(printf '%s' "$1" | tr -c '[:alnum:]' '_' | tr '[:lower:]' '[:upper:]')"
     printf '%s' "${!var:-}"
+}
+
+# The capabilities of a resolved role, given where it came from. A role the
+# hardware sniff chose ("hardware:<reason>") picks what the machine boots to; the
+# machine still holds everything [blade].type grants, and _proven_caps withholds
+# each capability its hardware cannot back. A role a person chose grants its own.
+_role_caps() { # role source
+    case "${2:-}" in
+        hardware:*) _caps_for "${SSOT_TYPE:-}" ;;
+        *)          _caps_for "$1" ;;
+    esac
 }
 
 _is_legal_cap() {

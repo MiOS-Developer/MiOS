@@ -290,6 +290,44 @@ class TestSeatActivatesNothing(unittest.TestCase):
         # A system Quadlet, not a rootless per-user one ([quadlets.scope].user).
         self.assertNotIn("mios-llm-heavy", self.d["quadlets"]["scope"]["user"])
 
+    def _presets(self):
+        out = {}
+        with open(os.path.join(_ROOT, "usr/lib/systemd/system-preset/90-mios.preset"), encoding="utf-8") as fh:
+            for line in fh:
+                words = line.split()
+                if len(words) >= 2 and words[0] in ("enable", "disable"):
+                    out.setdefault(words[1], words[0])
+        return out
+
+    # Containers that are off on a new machine, each with the reason.
+    OFF = {
+        "mios-ceph": "no Ceph cluster: it needs disks of its own",
+        "mios-radosgw": "no Ceph cluster",
+        "mios-code-server": "replaced by mios-ide",
+        "mios-headscale": "the owner uses Tailscale's own control server",
+        "mios-llm-worker@": "a template that mios-llm starts per worker",
+    }
+
+    def test_every_container_is_on_unless_there_is_a_reason(self):
+        presets, users = self._presets(), set(self.d["quadlets"]["scope"]["user"])
+        off = {name for name, spec in self.d["containers"].items()
+               if name not in users and spec.get("Install", {}).get("WantedBy")
+               and presets.get(name + ".service") != "enable"}
+        self.assertEqual(off, set(self.OFF))
+
+    def test_no_container_stays_off_because_another_one_started_late(self):
+        # A container that fails once is retried; systemd does not start what Requires= it again.
+        for name, spec in self.d["containers"].items():
+            requires = spec.get("Unit", {}).get("Requires", "").split()
+            self.assertEqual([r for r in requires if r[:-len(".service")] in self.d["containers"]], [], name)
+
+    def test_what_the_person_touches_is_on(self):
+        presets = self._presets()
+        for name in self.d["blade"]["seat_side"]:
+            install = self.d["units"].get(name + ".service", {}).get("Install", {})
+            if install.get("WantedBy"):
+                self.assertEqual(presets.get(name + ".service"), "enable", name)
+
     def test_every_required_capability_is_grantable(self):
         granted = set()
         for caps in self.d["blade"]["archetypes"].values():

@@ -320,8 +320,10 @@ were not what they looked like.
      operator changed it, so it wins;
   2. `ROLE=` in `/etc/mios/role.conf` — the host tier (Law 1);
   3. `[blade].type`, equivalently the generated karg — the vendor tier;
-  4. the hardware sniff, which demotes **tier 3 only** to `[blade].fallback`: it corrects a role
-     the vendor guessed and never overrules one a person chose. One reason has its own target: a
+  4. the hardware sniff, which moves **tier 3 only** to `[blade].fallback`: it corrects a role
+     the vendor guessed and never overrules one a person chose. It changes the boot target, not
+     the features: the machine keeps every capability `[blade].type` grants, and
+     `[blade.hardware_caps]` withholds only what its hardware cannot do. One reason has its own target: a
      WSL guest that the host verifiably hands a CUDA GPU (the `[llamacpp.heavy_wsl]` dxg node
      matches its misc registration and `lib_dir`/`libcuda` is an ELF inside `lib_dir`, the proof
      the CUDA heavy engine's WSL admission uses) demotes to `[blade].wsl_gpu_fallback`, an

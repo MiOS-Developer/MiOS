@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Asserts the cluster/remote daemons bind the SSOT [ports] value instead of their upstream defaults: k3s API (Quadlet and native unit) on [ports].k3s_api, guacd on [ports].guacd with mios-guacamole pointed at it, matchbox on [ports].pxe_hub_api, guacamole Tomcat on [ports].guacamole_web, mios-guacamole reading the GUACAMOLE_HOME template render-guacamole writes ([guacamole]); image-entrypoint Exec= lines start with a flag so the port options are parsed. Each case is checked against the rendered unit the image ships.
+# AI-hint: Asserts the cluster/remote daemons bind the SSOT [ports] value instead of their upstream defaults: k3s API (Quadlet and native unit) on [ports].k3s_api, guacd on [ports].guacd with mios-guacamole pointed at it, matchbox on [ports].pxe_hub_api, guacamole Tomcat on [ports].guacamole_web, mios-guacamole reading the GUACAMOLE_HOME template render-guacamole writes ([guacamole]); image-entrypoint Exec= lines start with a flag so the port options are parsed. Each case is checked against the rendered unit the image ships. Also: every container uses only keys Quadlet knows, K3s starts no second copy of a service, and a WSL guest runs every container it can.
 # AI-related: usr/share/mios/mios.toml, usr/share/containers/systemd/mios-k3s.container, usr/lib/systemd/system/k3s.service, usr/share/containers/systemd/mios-guacd.container, usr/share/containers/systemd/mios-guacamole.container, usr/share/containers/systemd/mios-pxe-hub.container
 # AI-doc: usr/share/doc/mios/manual/tests.md
 import re
@@ -25,6 +25,8 @@ class BladePortWiring(unittest.TestCase):
             ssot = tomllib.load(f)
         cls.ports = ssot["ports"]
         cls.guacamole = ssot["guacamole"]
+        cls.containers = ssot["containers"]
+        cls.units = ssot["units"]
 
     def quadlet_exec(self, name: str) -> str:
         execs = directive((QUADLETS / name).read_text(encoding="utf-8"), "Exec")
@@ -34,6 +36,64 @@ class BladePortWiring(unittest.TestCase):
     def test_k3s_quadlet_listens_on_ssot_port(self):
         e = self.quadlet_exec("mios-k3s.container")
         self.assertIn(f"--https-listen-port={self.ports['k3s_api']}", e.split())
+
+    def test_k3s_does_not_start_second_copies_of_the_services(self):
+        # K3s deploys every file in server/manifests at start.
+        volumes = self.containers["mios-k3s"]["Container"]["Volume"]
+        volumes = [volumes] if isinstance(volumes, str) else volumes
+        self.assertIn("/var/lib/rancher/k3s:/var/lib/rancher/k3s:Z", volumes)
+        self.assertEqual([v for v in volumes if "server/manifests" in v], [])
+
+    # Quadlet refuses the whole unit for one key it does not know, so a typo here
+    # is a service that does not exist. podman-container.unit(5), as the SSOT uses it.
+    QUADLET_KEYS = set(
+        "AddCapability AddDevice AddHost AutoUpdate ContainerName DropCapability Entrypoint Environment "
+        "EnvironmentFile Exec GlobalArgs Group GroupAdd HealthCmd HealthInterval HealthRetries HealthStartPeriod "
+        "HealthTimeout Image Label Mount Network NoNewPrivileges Pod PodmanArgs PublishPort Pull ReadOnly Secret "
+        "SeccompProfile SecurityLabelDisable ShmSize Sysctl Tmpfs Ulimit User UserNS Volume WorkingDir".split()
+    )
+
+    def test_every_container_key_is_one_podman_knows(self):
+        unknown = {
+            f"{name}: {key}"
+            for name, spec in self.containers.items()
+            for part in (spec, *spec.get("engine", {}).values()) if isinstance(part, dict)
+            for key in part.get("Container", {}) if key not in self.QUADLET_KEYS
+        }
+        self.assertEqual(unknown, set())
+
+    def test_the_network_killing_policy_is_the_owners_to_install(self):
+        unit = self.containers["mios-enforcer"]["Unit"]
+        self.assertEqual(unit.get("ConditionDirectoryNotEmpty"), "/etc/tetragon/tetragon.tp.d")
+
+    # Containers a WSL guest cannot run, each with the part of the machine it lacks.
+    NOT_ON_WSL = {
+        "mios-enforcer": "kernel tracepoints are restricted in the WSL kernel",
+        "mios-ceph": "Ceph needs disks of its own",
+        "mios-radosgw": "serves the Ceph cluster of mios-ceph",
+    }
+
+    @staticmethod
+    def starts_on_wsl(conditions) -> bool:
+        """ConditionVirtualization= in a WSL guest, which systemd also counts as a container."""
+        rows = [conditions] if isinstance(conditions, str) else list(conditions or [])
+
+        def holds(row: str) -> bool:
+            want = row.lstrip("|")
+            return (want.lstrip("!") in ("wsl", "container", "yes")) != want.startswith("!")
+
+        any_of = [holds(r) for r in rows if r.startswith("|")]
+        return all(holds(r) for r in rows if not r.startswith("|")) and (any(any_of) or not any_of)
+
+    def test_a_wsl_guest_runs_every_container_it_can(self):
+        off = {
+            name for name, spec in self.containers.items()
+            if not self.starts_on_wsl(spec.get("Unit", {}).get("ConditionVirtualization"))
+        }
+        self.assertEqual(off, set(self.NOT_ON_WSL))
+        # WSL has /dev/kvm: the libvirt network and image pool are set up there too.
+        setup = self.units["mios-libvirtd-setup.service"]["Unit"]
+        self.assertTrue(self.starts_on_wsl(setup["ConditionVirtualization"]))
 
     def test_k3s_native_unit_listens_on_ssot_port(self):
         text = (UNITS / "k3s.service").read_text(encoding="utf-8")

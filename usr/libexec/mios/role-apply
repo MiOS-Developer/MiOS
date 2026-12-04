@@ -139,7 +139,7 @@ fi
 IS_BLACKWELL=false
 if lspci -d 10de: 2>/dev/null | grep -qi "GB20\|GB10"; then
     IS_BLACKWELL=true
-    log "RTX 50 Blackwell detected - enforcing safety parameters"
+    log "RTX 50 Blackwell detected"
 fi
 
 # ---------------------------------------------------------------------------
@@ -167,7 +167,7 @@ fi
 ROLE="$(_canon_role "$RAW_ROLE")"
 [[ "$ROLE" == "$RAW_ROLE" ]] || log "Role alias '$RAW_ROLE' resolves to archetype '$ROLE'"
 
-CAPS="$(_caps_for "$ROLE")"
+CAPS="$(_role_caps "$ROLE" "$ROLE_SOURCE")"
 # [blade.hardware_caps]: a capability whose hardware this box cannot prove is
 # withheld, so a hosted guest never holds a hardware-facing role.
 # shellcheck disable=SC2086

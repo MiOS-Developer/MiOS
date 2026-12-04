@@ -117,6 +117,8 @@ enable mios-cockpit-link.service
 enable mios-searxng.service
 enable mios-webtools-crawl4ai.service
 enable mios-hermes-firstboot.service
+# The Hermes page (chat, kanban, skills) that the desktop and Portal tiles open.
+enable hermes-dashboard.service
 enable mios-agent-pipe.service
 enable mios-opencode-gateway.service
 enable mios-model-router.service
@@ -171,8 +173,8 @@ enable mios-webtools-firecrawl-worker.service
 enable mios-webtools-redis.service
 disable mios-ceph.service
 disable mios-headscale.service
-disable mios-k3s.service
-disable mios-llm-heavy.service
+enable mios-k3s.service
+enable mios-llm-heavy.service
 # Oneshot the heavy unit Requires before each start (its image drop-in); its [Install] only names that unit, never boot on its own.
 disable mios-heavy-engine.service
 # Oneshot the light unit Requires before each start (its validated backend); its [Install] only names that unit, never boot on its own.
@@ -279,11 +281,13 @@ disable ceph-osd@.service
 # --- Optional / Fail-silent (default disabled) ---
 enable fapolicyd.service
 disable tailscaled.service
-disable mios-pxe-hub.service
+enable mios-pxe-hub.service
 # Optional Open Terminal backend: the image installs it but never starts it; the
 # operator enables it once /etc/mios/open-terminal/api.key is provisioned.
 disable mios-open-terminal.service
-disable waydroid-container.service
+# Android apps. The service is small; the Android system (about 1.5 GB) downloads when
+# the owner initializes Waydroid from its menu entry, not at boot.
+enable waydroid-container.service
 disable smb.service
 disable nmb.service
 disable nfs-server.service
@@ -313,6 +317,8 @@ enable mios-copy-build-log.service
 enable mios-cpu-isolate.service
 enable mios-credential-apply.service
 enable mios-daemon.service
+# The native supervisor takes over from mios-daemon once task_2574 is done; never both.
+disable miosd.service
 disable mios-finetune-serve.service
 enable mios-firewall.service
 enable mios-flatpak-install.service

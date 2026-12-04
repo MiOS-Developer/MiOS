@@ -189,8 +189,8 @@ case "$cmd" in
                 printf '  %-12s proof: %s\n' "${pair%%=*}" "${pair#*=}"
             done
         fi
-        printf 'Hardware demotion of the vendor tier\n'
-        printf '  %-28s -> %s\n' "wsl, no-drm, blackwell-safety" \
+        printf 'Boot target on hardware without a display (features stay those of %s)\n' "${SSOT_TYPE:-unset}"
+        printf '  %-28s -> %s\n' "wsl, no-drm" \
             "${SSOT_FALLBACK:-<none> -- the vendor tier is never demoted}"
         if [[ -n "${SSOT_FALLBACK:-}" ]]; then
             printf '  %-28s -> %s\n' "wsl-gpu (WSL handed a GPU)" \
