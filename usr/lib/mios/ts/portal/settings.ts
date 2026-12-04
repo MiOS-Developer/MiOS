@@ -1,6 +1,6 @@
 // AI-hint: The Settings page's model and HTML (pure strings, every value escaped), built from the settings file itself: every table and value in it is a section and a field, so a new setting appears by itself. [settings_page] adds the groups, the start page, words for people, allowed values and ranges; the comments in the shipped file explain the rest. A secret is never shown and its placeholder is never saved.
 // AI-related: /usr/lib/mios/ts/portal/toml.ts, /usr/lib/mios/ts/portal/setpage.ts, /usr/lib/mios/ts/portal/editor.ts, /usr/share/mios/mios.toml [settings_page], /tests/test-portal-settings.sh
-// AI-functions: REDACTED_VALUE, splitPath, wordsOf, makeModel, humanName, fieldOf, countFields, groupOf, searchSettings, readControl, checkValue, checkRules, shownValue, renderField, renderTable, renderSetup, renderGroup, renderChanges, renderFound, renderSettingsNav, renderSaveBar, appliesText, settingsPage, withPart, emptyEntry, themeVars
+// AI-functions: REDACTED_VALUE, splitPath, wordsOf, makeModel, humanName, fieldOf, countFields, groupOf, searchSettings, isSecret, labelOf, readControl, checkValue, checkRules, shownValue, valueText, renderField, renderTable, renderSetup, renderGroup, renderChanges, renderFound, renderSettingsNav, renderSaveBar, appliesText, settingsPage, withPart, emptyEntry, themeVars
 
 import { copyValue, emitValue, isTable, newTable, parseToml, pathId, TomlNum, valueAt } from "./toml.ts";
 import type { TomlDoc, TomlEdit, TomlTable, TomlValue } from "./toml.ts";
@@ -20,16 +20,23 @@ export interface SettingWords {
   from?: string;
   min?: number;
   max?: number;
+  /** A whole number may have decimals too. */
+  decimal?: boolean;
   /** A list with exactly these numbers: the smallest and largest of each. */
   each?: [number, number][];
   /** Entries that stay: their shortcut or values change, but not their id and action. */
   keep?: string[];
-  /** A setting the shipped file does not carry: its type. */
-  type?: "text" | "switch" | "list" | "rows";
+  /** A setting the shipped file does not carry: its type. Emptied, it is taken out of the file again. */
+  type?: "text" | "whole" | "number" | "switch" | "list" | "rows";
   /** A table people add entries to: the button, an example name and what a new entry holds. */
   add?: string;
   example?: string;
   entry?: TomlTable;
+  /** Parts an entry can have or not. */
+  more?: string[];
+  /** What its names may look like, and the parts of which every entry has exactly one. */
+  names?: string;
+  one_of?: string[];
 }
 
 export interface SettingsGroup {
@@ -127,7 +134,7 @@ export function wordsOf(root: TomlTable): SettingsWords {
   for (const f of tables(s.fields)) {
     const key = words(f.key);
     fields.set(pathId(splitPath(key)), { key, label: words(f.label), text: words(f.text), options: texts(f.options), other: f.other === true, from: words(f.from),
-      min: numeric(f.min), max: numeric(f.max), type: words(f.type) as SettingWords["type"], keep: texts(f.keep),
+      min: numeric(f.min), max: numeric(f.max), decimal: f.decimal === true, names: words(f.names), more: texts(f.more), one_of: texts(f.one_of), type: words(f.type) as SettingWords["type"], keep: texts(f.keep),
       each: Array.isArray(f.each) ? f.each.map((r): [number, number] => { const [a, b] = (r as TomlValue[]).map((x) => numeric(x) as number); return [a, b]; }) : undefined, add: words(f.add), example: words(f.example), entry: isTable(f.entry) ? f.entry : undefined });
   }
   return {
@@ -168,15 +175,20 @@ function noteFor(m: SettingsModel, id: string): string {
   return note.length > 420 ? note.slice(0, note.lastIndexOf(" ", 420)) + " ..." : note;
 }
 
-function isSecret(m: SettingsModel, path: string[], v: TomlValue | undefined): boolean {
+export function isSecret(m: SettingsModel, path: string[], v: TomlValue | undefined): boolean {
   if (v === REDACTED_VALUE || m.secretPaths.includes(path.filter((p) => !/^\d+$/.test(p)).join("."))) return true;
   const leaf = path[path.length - 1].toLowerCase();
   return m.secretKeys.some((k) => k === leaf || k === "mios_" + leaf);
 }
 
-function labelOf(m: SettingsModel, path: string[]): string {
+/** The words for a setting; a key with a * stands for the same part of every entry of a table. */
+function wordsAt(m: SettingsModel, path: string[]): SettingWords | undefined {
+  return m.words.fields.get(pathId(path)) || (path.length > 2 ? m.words.fields.get(pathId(path.slice(0, -2).concat("*", path[path.length - 1]))) : undefined);
+}
+
+export function labelOf(m: SettingsModel, path: string[]): string {
   const named = m.words.fields.get(pathId(path.slice(0, -1)))?.add; // an entry a person named is called just that
-  return m.words.fields.get(pathId(path))?.label || (named ? path[path.length - 1] : humanName(path[path.length - 1] || ""));
+  return wordsAt(m, path)?.label || (named ? path[path.length - 1] : humanName(path[path.length - 1] || ""));
 }
 
 /** The value in use, with what was changed on the page and not saved yet. */
@@ -187,7 +199,7 @@ export function shownValue(m: SettingsModel, path: string[]): TomlValue | undefi
 
 export function fieldOf(m: SettingsModel, path: string[]): SettingField {
   const id = pathId(path);
-  const w: SettingWords = m.words.fields.get(id) || { key: id };
+  const w: SettingWords = wordsAt(m, path) || { key: id };
   const v = shownValue(m, path);
   const was = valueAt(m.doc.root, path);
   const like = v === undefined ? was : v;
@@ -199,10 +211,10 @@ export function fieldOf(m: SettingsModel, path: string[]): SettingField {
   let kind: SettingField["kind"] = "text";
   if (isSecret(m, path, was) && !Array.isArray(like)) kind = "secret";
   else if (typeof like === "boolean" || w.type === "switch") kind = "switch";
-  else if (like instanceof TomlNum) kind = /^[+-]?[\d_]+$/.test(like.raw) ? "whole" : /^[+-]?[\d._]+(?:[eE][+-]?\d+)?$/.test(like.raw) ? "number" : "raw";
+  else if (like instanceof TomlNum) kind = /^[+-]?[\d_]+$/.test(like.raw) ? (w.decimal ? "number" : "whole") : /^[+-]?[\d._]+(?:[eE][+-]?\d+)?$/.test(like.raw) ? "number" : "raw";
   else if (id === "desktop.flatpaks" && m.words.apps.length) kind = "apps";
-  else if (Array.isArray(like)) kind = like.length && like.every(isTable) || w.type === "rows" ? "rows" : like.some((x) => typeof x === "object" && !(x instanceof TomlNum)) ? "raw" : "list";
-  else if (w.type) kind = w.type === "list" || w.type === "rows" ? w.type : "text";
+  else if (Array.isArray(like)) kind = (like.length ? like.every(isTable) : Boolean(w.entry)) || w.type === "rows" ? "rows" : like.every((x) => typeof x === "string" && !x.includes("\n")) || like.every((x) => x instanceof TomlNum) ? "list" : "raw";
+  else if (w.type) kind = w.type;
   else if (isTable(like)) kind = "raw";
   else if (options.length && !w.other) kind = "choice";
   else if (/^#[0-9a-f]{6}$/i.test(words(like))) kind = "color";
@@ -215,13 +227,15 @@ export function fieldOf(m: SettingsModel, path: string[]): SettingField {
 export function readControl(f: SettingField, raw: string | boolean, was: TomlValue | undefined): TomlValue | undefined {
   if (typeof raw === "boolean") return raw;
   const text = raw.trim();
+  if (text === "" && f.words.type) return undefined;
   if (f.kind === "secret") {
     if (text === REDACTED_VALUE) throw new Error("Type the new password itself.");
     return raw === "" ? was : raw;
   }
   if (f.kind === "whole" || f.kind === "number") {
-    if (!/^[+-]?\d+(\.\d+)?$/.test(text) || (f.kind === "whole" && text.includes("."))) throw new Error(f.kind === "whole" ? "This needs a whole number." : "This needs a number.");
-    return new TomlNum(f.kind === "number" && !text.includes(".") ? text + ".0" : text.replace(/^([+-]?)0+(?=\d)/, "$1"));
+    const n = text.replace(/^([+-]?)0+(?=\d)/, "$1");
+    if (!/^[+-]?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(n) || (f.kind === "whole" && /\D/.test(n.slice(1)))) throw new Error(f.kind === "whole" ? "This needs a whole number." : "This needs a number.");
+    return new TomlNum(f.kind === "number" && !f.words.decimal && !/[.eE]/.test(n) ? n + ".0" : n);
   }
   if (f.kind === "raw") {
     try {
@@ -233,13 +247,19 @@ export function readControl(f: SettingField, raw: string | boolean, was: TomlVal
   if (f.kind === "list" || f.kind === "apps") {
     const list = Array.isArray(was) ? was : [];
     const nums = list.length > 0 && list.every((x) => x instanceof TomlNum);
-    return raw.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => {
+    let lines = raw.replace(/\r/g, "").split(f.kind === "apps" ? /[,\n]/ : "\n");
+    // Where an empty line or a space in front means something, every line counts as it is.
+    if (!list.some((x) => typeof x === "string" && (x === "" || x !== x.trim()))) lines = lines.map((l) => l.trim()).filter(Boolean);
+    else while (lines.length && !lines[lines.length - 1] && list[list.length - 1] !== "") lines.pop();
+    return lines.map((l) => {
       const item = f.kind === "apps" ? l.replace(/^https?:\/\/(?:dl\.)?flathub\.org\/apps\/(?:details\/)?/i, "").split("/")[0] : l;
+      if (f.kind === "apps" && !/^([a-z0-9-]+:)?[A-Za-z][\w-]*(\.[\w-]+){2,}$/.test(item)) throw new Error("“" + item + "” is no name of a program, such as org.gnome.Maps.");
       if (nums && !/^[+-]?\d+(\.\d+)?$/.test(item)) throw new Error("“" + item + "” is not a number.");
       return nums ? new TomlNum(item) : item;
     });
   }
-  return f.kind === "long" ? raw.replace(/\r\n/g, "\n") : text;
+  if (f.kind === "color") return text.toLowerCase() === words(was).toLowerCase() ? was : text.toUpperCase();
+  return f.kind === "long" ? raw.replace(/\r\n/g, "\n") : words(was) !== words(was).trim() ? raw : text; // some texts end with a space on purpose
 }
 
 /** "" or what is wrong with a value, in words. */
@@ -266,11 +286,16 @@ function amount(v: TomlValue | undefined): number | undefined {
 
 /** Changed settings that do not fit together, in words. */
 export function checkRules(m: SettingsModel): string[] {
-  return m.words.rules.filter((r) => m.edits.has(pathId(splitPath(r.key))) || m.edits.has(pathId(splitPath(r.than)))).flatMap((r) => {
+  const entries = Array.from(m.words.fields.values()).filter((w) => w.one_of?.length).flatMap((w) => {
+    const top = splitPath(w.key);
+    return childrenOf(m, top).filter((k) => isSection(m, top.concat(k)) && Array.from(m.edits.keys()).some((id) => id.startsWith(pathId(top.concat(k)) + ".")) && (w.one_of as string[]).filter((p) => words(shownValue(m, top.concat(k, p))).trim()).length !== 1)
+      .map((k) => "“" + k + "” needs exactly one of these: " + (w.one_of as string[]).map((p) => labelOf(m, top.concat(k, p))).join(", ") + ".");
+  });
+  return entries.concat(m.words.rules.filter((r) => m.edits.has(pathId(splitPath(r.key))) || m.edits.has(pathId(splitPath(r.than)))).flatMap((r) => {
     const a = amount(shownValue(m, splitPath(r.key))), b = amount(shownValue(m, splitPath(r.than)));
     if (a === undefined || b === undefined || a * r.times < b || (r.most && a * r.times === b) || (r.zero && b === 0)) return [];
     return ["“" + labelOf(m, splitPath(r.key)) + "”" + (r.times === 1 ? "" : ", " + r.times + " times over,") + (r.most ? " must not be more than “" : " must be less than “") + labelOf(m, splitPath(r.than)) + "”."];
-  });
+  }));
 }
 
 export function countFields(v: TomlValue | undefined): number {
@@ -309,9 +334,16 @@ function settingsHref(base: string, item: string): string {
 
 // ---------------------------------------------------------------- one field
 
+/** What is said about a field, with its range and how to fill it in. */
+function aboutText(f: SettingField): string {
+  const more = (f.words.min !== undefined && f.words.max !== undefined ? " From " + f.words.min + " to " + f.words.max + "." : "") + (f.kind === "list" ? " One per line." : "");
+  return (f.text + (f.text && more && !/[.!?]$/.test(f.text) ? "." : "") + more).trim();
+}
+
 function control(m: SettingsModel, f: SettingField, at: string): string {
-  const a = ' id="' + at + '" data-set="' + esc(f.id) + '"' + (f.text ? ' aria-describedby="' + at + '-t"' : "");
+  const a = ' id="' + at + '" data-set="' + esc(f.id) + '"' + (aboutText(f) ? ' aria-describedby="' + at + '-t"' : "");
   const v = f.value;
+  if (v === undefined && isTable(valueAt(m.doc.root, f.path))) return '<p class="mh-empty">Removed.</p>';
   if (f.kind === "switch") return '<input class="mh-switch" type="checkbox" role="switch"' + a + (v === true ? " checked" : "") + ">";
   if (f.kind === "choice") return "<select" + a + ">" + f.options.map((o) => '<option value="' + esc(o) + '"' + (o === v ? " selected" : "") + ">" + esc(humanName(o)) + "</option>").join("") + "</select>";
   if (f.kind === "secret") {
@@ -320,17 +352,17 @@ function control(m: SettingsModel, f: SettingField, at: string): string {
     return '<input type="password" autocomplete="new-password"' + a + ' value="' + esc(typed) + '" placeholder="' + (set && !typed ? "Hidden. Type here to change it." : "Not set") + '">';
   }
   if (f.kind === "whole" || f.kind === "number") {
-    return '<input type="text" inputmode="' + (f.kind === "whole" && (f.words.min === undefined || f.words.min >= 0) ? "numeric" : "text") + '"' + a + ' value="' + esc(v instanceof TomlNum ? v.raw : "") + '">';
+    return '<input type="text" inputmode="' + ((f.words.min ?? (v instanceof TomlNum ? Number(v.raw) : 0)) < 0 ? "text" : f.kind === "whole" ? "numeric" : "decimal") + '"' + a + ' value="' + esc(v instanceof TomlNum ? v.raw : "") + '">';
   }
   if (f.kind === "color") return '<span class="mh-color"><input type="color"' + a + ' value="' + esc(words(v).toLowerCase()) + '"><code>' + esc(words(v)) + "</code></span>";
   if (f.kind === "list") {
     const rows = Array.isArray(v) ? v.map((x) => (x instanceof TomlNum ? x.raw : String(x))) : [];
-    return '<textarea rows="' + Math.min(8, Math.max(2, rows.length + 1)) + '" placeholder="One per line"' + a + ">" + esc(rows.join("\n")) + "</textarea>";
+    return '<textarea rows="' + Math.min(8, Math.max(2, rows.length + 1)) + '"' + a + ">\n" + esc(rows.join("\n")) + "</textarea>";
   }
   if (f.kind === "apps") return appsControl(m, f, a);
   if (f.kind === "rows") return rowsControl(m, f);
-  if (f.kind === "raw") return '<textarea rows="3" spellcheck="false" class="mh-code"' + a + ">" + esc(v === undefined ? "" : emitValue(v)) + "</textarea>";
-  if (f.kind === "long") return '<textarea rows="4"' + a + ">" + esc(words(v)) + "</textarea>";
+  if (f.kind === "raw") return '<textarea rows="3" spellcheck="false" class="mh-code"' + a + ">\n" + esc(v === undefined ? "" : emitValue(v)) + "</textarea>";
+  if (f.kind === "long") return '<textarea rows="4"' + a + ">\n" + esc(words(v)) + "</textarea>";
   const list = f.options.length ? ' list="' + at + '-l"' : "";
   return '<input type="text" autocomplete="off"' + a + list + ' value="' + esc(words(v)) + '">' + (list ? '<datalist id="' + at + '-l">' + f.options.map((o) => '<option value="' + esc(o) + '">').join("") + "</datalist>" : "");
 }
@@ -342,23 +374,34 @@ function appsControl(m: SettingsModel, f: SettingField, a: string): string {
   const groups = Array.from(new Set(m.words.apps.map((x) => x.group)));
   return '<div class="mh-apps">' + groups.map((g) => "<fieldset><legend>" + esc(g) + "</legend>" + m.words.apps.filter((x) => x.group === g).map((x) =>
     '<label class="mh-tick"><input type="checkbox" data-app-of="' + esc(f.id) + '" value="' + esc(x.id) + '"' + (have.includes(x.id) ? " checked" : "") + "><span><b>" + esc(x.label) + "</b> <small>" + esc(x.text) + "</small></span></label>").join("") + "</fieldset>").join("") +
-    '<label class="mh-others">Other programs, one Flathub name or address per line<textarea rows="3"' + a + ">" + esc(have.filter((x) => !ids.includes(x)).join("\n")) + "</textarea></label></div>";
+    '<label class="mh-others">Other programs, one Flathub name or address per line<textarea rows="3"' + a + ">\n" + esc(have.filter((x) => !ids.includes(x)).join("\n")) + "</textarea></label></div>";
+}
+
+/** A value as this part has it somewhere: here, in another entry or in a new one. */
+function partLike(f: SettingField, row: TomlTable | undefined, part: string): TomlValue | undefined {
+  return row && row[part] !== undefined ? row[part] : tables(f.value).map((r) => r[part]).find((v) => v !== undefined) ?? (f.words.entry || {})[part];
+}
+
+/** A list of short names, which people separate by commas. */
+function isNames(v: TomlValue | undefined): boolean {
+  return Array.isArray(v) && v.every((x) => typeof x === "string" && x.trim() === x && x !== "" && !/[,\n]/.test(x));
 }
 
 /** A list of entries with the same parts: one card each. Keys of a part are in the first entry or in the description. */
 function rowsControl(m: SettingsModel, f: SettingField): string {
   const rows = tables(f.value);
-  const keys = Array.from(new Set(rows.flatMap((r) => Object.keys(r)).concat(Object.keys(f.words.entry || {}))));
+  const keys = Array.from(new Set(rows.flatMap((r) => Object.keys(r)).concat(Object.keys(f.words.entry || {}), f.words.more || [])));
   return '<div class="mh-rows">' + rows.map((r, n) => {
     const kept = (f.words.keep || []).includes(words(r.id));
     const title = words(r.label) || words(r.name) || words(r.id) || words(r.title) || "Entry " + (n + 1);
     return '<details class="mh-row"><summary>' + esc(title) + "</summary>" + keys.map((k) => {
-      const sub = fieldOf({ ...m, edits: new Map(), doc: { ...m.doc, root: r }, words: { ...m.words, fields: new Map() } }, [k]);
-      const text = r[k] === undefined ? "" : typeof r[k] === "string" ? words(r[k]) : emitValue(r[k]);
+      const like = partLike(f, r, k);
+      const text = r[k] === undefined ? "" : typeof r[k] === "string" ? words(r[k]) : isNames(r[k]) ? texts(r[k]).join(", ") : emitValue(r[k]);
       const secret = isSecret(m, f.path.concat(k), r[k]);
-      return '<label class="mh-part">' + esc(sub.label) + (typeof r[k] === "boolean"
-        ? '<input class="mh-switch" type="checkbox" role="switch" data-row-of="' + esc(f.id) + '" data-row="' + n + '" data-part="' + esc(k) + '"' + (r[k] === true ? " checked" : "") + ">"
-        : '<input type="' + (secret ? "password" : "text") + '" autocomplete="' + (secret ? "new-password" : "off") + '" data-row-of="' + esc(f.id) + '" data-row="' + n + '" data-part="' + esc(k) + '" value="' + esc(secret && text === REDACTED_VALUE ? "" : text) + '"' + (secret && text ? ' placeholder="Type it again"' : "") + (kept && ["id", "action"].includes(k) ? " readonly" : "") + ">") + "</label>";
+      const at = ' data-row-of="' + esc(f.id) + '" data-row="' + n + '" data-part="' + esc(k) + '"';
+      return '<label class="mh-part">' + esc(humanName(k)) + (typeof like === "boolean" ? '<input class="mh-switch" type="checkbox" role="switch"' + at + (r[k] === true ? " checked" : "") + ">"
+        : '<input type="' + (secret ? "password" : "text") + '" autocomplete="' + (secret ? "new-password" : "off") + '"' + at + ' value="' + esc(secret && text === REDACTED_VALUE ? "" : text) + '"' +
+          (secret && text ? ' placeholder="Type it again"' : Array.isArray(like) && isNames(like) ? ' placeholder="Separated by commas"' : "") + (kept && ["id", "action"].includes(k) ? " readonly" : "") + ">") + "</label>";
     }).join("") + (kept ? "" : '<button class="mh-btn" type="button" data-act="row-remove" data-id="' + esc(f.id) + '" data-index="' + n + '">Remove this entry</button>') + "</details>";
   }).join("") + '<button class="mh-btn" type="button" data-act="row-add" data-id="' + esc(f.id) + '">Add an entry</button></div>';
 }
@@ -368,7 +411,7 @@ export function renderFieldState(m: SettingsModel, f: SettingField, problem = ""
   const edited = m.edits.has(f.id);
   const own = ownValue(m, f.id);
   return (problem ? '<span class="mh-warning" role="alert">' + esc(problem) + "</span>" : "") +
-    (edited ? '<span class="mh-badge warn">Not saved</span><button class="mh-link" type="button" data-act="set-undo" data-id="' + esc(f.id) + '">Undo</button>' : own ? '<span class="mh-badge">Changed by you</span>' : "") +
+    (edited ? '<span class="mh-badge warn">Not saved</span>' : "") + (edited || problem ? '<button class="mh-link" type="button" data-act="set-undo" data-id="' + esc(f.id) + '">Undo</button>' : own ? '<span class="mh-badge">Changed by you</span>' : "") +
     (own && !edited && !m.kept.includes(f.path.join(".")) ? '<button class="mh-link" type="button" data-act="set-default" data-id="' + esc(f.id) + '">Back to default</button>' : "");
 }
 
@@ -383,9 +426,9 @@ export function renderField(m: SettingsModel, path: string[], crumb = ""): strin
   const f = fieldOf(m, path);
   const at = "mh-set-" + ++fieldCount;
   const wide = ["long", "list", "apps", "rows", "raw"].includes(f.kind);
-  const range = f.words.min !== undefined && f.words.max !== undefined ? " From " + f.words.min + " to " + f.words.max + "." : "";
+  const about = aboutText(f);
   return '<div class="mh-field' + (wide ? " wide" : "") + '" data-field="' + esc(f.id) + '"><div class="mh-about"><label for="' + at + '">' + esc(f.label) + "</label>" +
-    (crumb ? "<small>" + esc(crumb) + "</small>" : "") + (f.text || range ? '<p id="' + at + '-t">' + esc((f.text + (f.text && range && !/[.!?]$/.test(f.text) ? "." : "") + range).trim()) + "</p>" : "") + details(f.note) + "</div>" +
+    (crumb ? "<small>" + esc(crumb) + "</small>" : "") + (about ? '<p id="' + at + '-t">' + esc(about) + "</p>" : "") + details(f.note) + "</div>" +
     '<div class="mh-control">' + control(m, f, at) + '<div class="mh-set-state" data-field-state>' + renderFieldState(m, f) + "</div></div></div>";
 }
 
@@ -405,7 +448,7 @@ function childrenOf(m: SettingsModel, path: string[]): string[] {
   const have = isTable(t) ? Object.keys(t) : [];
   for (const [id, w] of m.words.fields) {
     const p = splitPath(id);
-    if (w.type && p.length === path.length + 1 && path.every((x, n) => x === p[n]) && !have.includes(p[path.length])) have.push(p[path.length]);
+    if (w.type && p.length === path.length + 1 && path.every((x, n) => x === p[n] || p[n] === "*") && !have.includes(p[path.length])) have.push(p[path.length]);
   }
   for (const e of m.edits.values()) {
     const k = e.path[path.length];
@@ -492,10 +535,15 @@ export function renderGroup(m: SettingsModel, base: string, g: SettingsGroup): s
   return renderCards(m, g.id) + '<h2 class="mh-set-h">' + (cardsOf(m, g.id).length ? "More" : "Settings") + '</h2><ul class="mh-set-links">' + g.tables.filter((t) => isTable(m.doc.root[t]) && childrenOf(m, [t]).length).map((t) => tableLink(m, base, [t])).join("") + "</ul>";
 }
 
+/** A value in words; a secret is never said. */
+export function valueText(m: SettingsModel, path: string[], v: TomlValue | undefined): string {
+  return (v === undefined ? "not set" : isSecret(m, path, valueAt(m.doc.root, path)) ? (v === "" ? "not set" : "a secret") : typeof v === "boolean" ? (v ? "on" : "off") : typeof v === "string" ? v || "empty" : Array.isArray(v) && v.some(isTable) ? v.length + (v.length === 1 ? " entry" : " entries") : emitValue(v)).slice(0, 120);
+}
+
 /** Everything the person changed: in this visit (not saved yet) and before. */
 export function renderChanges(m: SettingsModel): string {
   const was = (e: TomlEdit) => valueAt(m.doc.root, e.path);
-  const say = (path: string[], v: TomlValue | undefined) => (v === undefined ? "not set" : isSecret(m, path, valueAt(m.doc.root, path)) ? (v === "" ? "not set" : "a secret") : typeof v === "boolean" ? (v ? "on" : "off") : typeof v === "string" ? v || "empty" : emitValue(v)).slice(0, 120);
+  const say = (path: string[], v: TomlValue | undefined) => valueText(m, path, v);
   const own = m.own ? Array.from(m.own.values()).filter((o) => !m.edits.has(pathId(o.path)) && valueAt(m.doc.root, o.path) !== undefined) : [];
   return '<section class="mh-card mh-setcard"><h2>Not saved yet</h2>' + (m.edits.size ? '<ul class="mh-notices">' + Array.from(m.edits.entries()).map(([id, e]) =>
     "<li><span><b>" + esc(labelOf(m, e.path)) + "</b><br><small>" + esc(crumbOf(m, e.path)) + "</small><br>" + esc(say(e.path, was(e))) + " → " + esc(say(e.path, e.value)) + '</span><button class="mh-btn" type="button" data-act="set-undo" data-id="' + esc(id) + '">Undo</button></li>').join("") + "</ul>"
@@ -545,13 +593,13 @@ export function renderSettingsNav(m: SettingsModel, base: string, item: string):
 }
 
 /** The bar that follows the page while something is not saved. */
-export function renderSaveBar(m: SettingsModel, busy: boolean, problems: string[], base: string): string {
+export function renderSaveBar(m: SettingsModel, busy: boolean, problems: string[], base: string, title = "Nothing was saved."): string {
   const n = m.edits.size;
   if (!n && !problems.length) return "";
-  return (problems.length ? '<div class="mh-problems" role="alert"><b>Nothing was saved.</b><ul>' + problems.map((p) => "<li>" + esc(p) + "</li>").join("") + "</ul></div>" : "") +
+  return (problems.length ? '<div class="mh-problems" role="alert"><b>' + esc(title) + "</b><ul>" + problems.map((p) => "<li>" + esc(p) + "</li>").join("") + "</ul></div>" : "") + (!n ? "" :
     '<div class="mh-savebar"><a href="' + esc(settingsHref(base, "changes")) + '">' + n + (n === 1 ? " change" : " changes") + ' not saved</a>' +
     '<button class="mh-btn" type="button" data-act="set-undo-all"' + (busy ? " disabled" : "") + ">Undo all</button>" +
-    '<button class="mh-btn primary" type="button" data-act="set-save"' + (busy ? " disabled" : "") + ">" + (busy ? "Saving..." : "Save") + "</button></div>";
+    '<button class="mh-btn primary" type="button" data-act="set-save"' + (busy ? " disabled" : "") + ">" + (busy ? "Saving..." : "Save") + "</button></div>");
 }
 
 /** When the changes of these fields take effect: one sentence per group. */
@@ -585,17 +633,18 @@ export function settingsPage(m: SettingsModel, base: string, item: string, query
     '<h2 class="mh-set-title" tabindex="-1">' + esc(labelOf(m, path)) + "</h2>" + note(home) + (m.words.fields.get(pathId(path))?.text ? '<p class="mh-doc">' + esc(m.words.fields.get(pathId(path))?.text) + "</p>" : "") + details(noteFor(m, pathId(path))) + renderTable(m, base, path);
 }
 
-/** The value with one part of one entry changed. */
+/** The value with one part of one entry changed. A part an entry can do without is taken out when it is emptied. */
 export function withPart(m: SettingsModel, f: SettingField, row: number, part: string, raw: string | boolean): TomlValue {
   const list = copyValue(f.value === undefined ? [] : f.value) as TomlTable[];
   const r = list[row];
-  const was = r[part];
+  const like = partLike(f, r, part);
+  const spare = f.words.more?.includes(part) || (!(part in (f.words.entry || {})) && tables(f.value).some((x) => !(part in x)));
   if (typeof raw === "boolean") r[part] = raw;
-  else if (raw === "" && isSecret(m, f.path.concat(part), was)) return list;
-  else if (was === undefined || typeof was === "string") {
-    if (raw === "" && was === undefined) return list;
-    r[part] = raw;
-  } else r[part] = readControl({ ...f, kind: was instanceof TomlNum ? (/[.eE]/.test(was.raw) ? "number" : "whole") : "raw" }, raw, was) as TomlValue;
+  else if (raw === "" && isSecret(m, f.path.concat(part), r[part])) return list;
+  else if (raw.trim() === "" && (spare || r[part] === undefined)) delete r[part];
+  else if (like === undefined || typeof like === "string") r[part] = raw;
+  else if (isNames(like)) r[part] = raw.split(",").map((x) => x.trim()).filter(Boolean);
+  else r[part] = readControl({ ...f, words: { key: part }, kind: like instanceof TomlNum ? (/[.eE]/.test(like.raw) ? "number" : "whole") : "raw" }, raw, like) as TomlValue;
   return list;
 }
 

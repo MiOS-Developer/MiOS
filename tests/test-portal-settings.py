@@ -84,6 +84,7 @@ class TheDescriptionIsChecked(unittest.TestCase):
         self.assertEqual([i for i in ids if i in data], [], "a group and a table share their address")
         self.assertEqual([c["group"] for c in s["cards"] if c["group"] not in ids], [])
         typed = {f["key"] for f in s["fields"] if "type" in f}
+        self.assertEqual([k for k in typed if "*" in k and not any(f["key"] == k.split(".*")[0] and "add" in f for f in s["fields"])], [], "entries nobody can add")
         known = [f["key"] for f in s["fields"]] + [k for c in s["cards"] for k in c["keys"]] + s["essentials"] + s["fixed"] + [r[k] for r in s["rules"] for k in ("key", "than")]
         self.assertEqual([k for k in known if k not in typed and at(data, k) is None], [], "no such setting")
         self.assertEqual([k for k in typed if at(data, k) is not None], [], "a setting with a value needs no type")
@@ -106,6 +107,10 @@ class TheDescriptionIsChecked(unittest.TestCase):
                 for n, (low, high) in zip(v, f["each"]) if "each" in f else ():
                     self.assertTrue(low <= n <= high)
 
+    def test_no_description_asks_for_commas(self):
+        """A list is written one per line; the old page's hints said otherwise."""
+        self.assertEqual([f["key"] for f in ssot()["settings_page"]["fields"] if re.search(r"\b(CSV|comma|JSON)\b", f.get("label", "") + f.get("text", ""))], [])
+
     def test_what_the_windows_installation_reads_is_on_the_page(self):
         """mios-bootstrap reads these (New-MiOSAutounattend.ps1, MiOS-Provision.lib.ps1); the old page offered them."""
         want = ["autounattend." + k for k in ("computer_name", "accounts", "c_partition_gb", "bootstrap_url", "layout.strip_defaults", "layout.strip_folders", "layout.linux_tree",
@@ -126,7 +131,58 @@ out({ fine, wrong: settings.checkRules(m) });
         self.assertEqual(len(got["wrong"]), 2, got["wrong"])
 
 
+    def test_a_graphics_card_has_exactly_one_address(self):
+        """Any other number of them stops the program that finds the cards (gpu_topology.rs)."""
+        got = run_node(r"""
+const tryIt = (parts) => { const m = settings.makeModel(shipped, null, null); for (const k of Object.keys(parts)) m.edits.set("gpu.resources.render." + k, { path: ["gpu", "resources", "render", k], value: parts[k] }); return settings.checkRules(m); };
+const m = settings.makeModel(shipped, null, null), w = m.words.fields.get("gpu.resources");
+out({ none: tryIt({ pci: "" }), both: tryIt({ pci: "a", pci_file: "/b" }), one: tryIt({ pci: "a" }), file: tryIt({ pci: "", pci_file: "/b" }), name: new RegExp("^(?:" + w.names + ")$").test("Render_1") });
+""")
+        self.assertEqual((len(got["none"]), len(got["both"]), got["one"], got["file"], got["name"]), (1, 1, [], [], False))
+        self.assertIn("Address, File that holds the address", got["none"][0])
+
+
 class WhatIsSaved(unittest.TestCase):
+    def test_a_field_gives_back_the_value_it_shows(self):
+        """Changing one line of a list, or a letter, changes nothing else: what a control holds is read back as the value it stands for."""
+        got = run_node(r"""
+const m = settings.makeModel(shipped, toml.parseToml(shipped), null), bad = []; let n = 0;
+const plain = (s) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
+const walk = (t, path) => { for (const k of Object.keys(t)) {
+  const at = path.concat(k), v = t[k], f = settings.fieldOf(m, at);
+  if (toml.isTable(v) && Object.keys(v).length) { walk(v, at); continue; }
+  if (["switch", "rows", "apps", "secret", "choice"].includes(f.kind)) continue;
+  const html = settings.renderField(m, at), area = /<textarea[^>]*>([\s\S]*?)<\/textarea>/.exec(html); n++;
+  const held = plain(area ? area[1].replace(/^\n/, "") : / value="([^"]*)"/.exec(html)[1]); // the browser drops a newline after <textarea>
+  let back; try { back = settings.readControl(f, held, v); } catch (e) { back = e.message; }
+  if (!toml.sameValue(back, v)) bad.push(toml.pathId(at));
+} };
+walk(m.doc.root, []);
+out({ bad, n });
+""")
+        self.assertEqual(got["bad"], [])
+        self.assertGreater(got["n"], 10000)
+
+    def test_an_entry_keeps_the_type_of_its_parts(self):
+        got = run_node(r"""
+const m = settings.makeModel(shipped, null, null), f = settings.fieldOf(m, ["keybindings", "global", "bindings"]), rows = f.value, row = (id) => rows.findIndex((r) => r.id === id);
+const part = (id, k, raw) => settings.withPart(m, f, row(id), k, raw)[row(id)][k];
+const s = settings.fieldOf(m, ["keybindings", "global", "controller", "sessions"]), one = { ...s, value: [settings.emptyEntry(s)] };
+out({ list: part("close-window", "contexts", "terminal, console"), gone: part("app-drawer", "bypass", "") === undefined, tier: part("app-drawer", "tier", "2").raw, text: part("app-drawer", "chord", "SUPER+P"),
+  kind: s.kind, controllers: settings.withPart(m, one, 0, "controllers", "/dev/a, /dev/b")[0].controllers, host: "ssh_host" in settings.withPart(m, one, 0, "ssh_host", "")[0] });
+""")
+        self.assertEqual(got, {"list": ["terminal", "console"], "gone": True, "tier": "2", "text": "SUPER+P", "kind": "rows", "controllers": ["/dev/a", "/dev/b"], "host": False})
+
+    def test_a_screen_can_be_turned_and_switched_off(self):
+        got = run_node(r"""
+const m = settings.makeModel(shipped, null, null), of = (k) => ["desktop", "hyprland", "monitors", "DP-9", k];
+for (const [k, v] of Object.entries(m.words.fields.get("desktop.hyprland.monitors").entry)) m.edits.set(toml.pathId(of(k)), { path: of(k), value: v });
+const html = settings.settingsPage(m, "#", "desktop.hyprland.monitors", "", -1), res = {};
+for (const k of ["mode", "position", "scale", "transform", "primary", "disabled"]) res[k] = html.includes('data-field="desktop.hyprland.monitors.DP-9.' + k + '"') && settings.fieldOf(m, of(k)).kind;
+out({ ...res, turned: settings.readControl(settings.fieldOf(m, of("transform")), "1", undefined).raw, cleared: settings.readControl(settings.fieldOf(m, of("mode")), "", "preferred") === undefined });
+""")
+        self.assertEqual(got, {"mode": "text", "position": "text", "scale": "number", "transform": "whole", "primary": "switch", "disabled": "switch", "turned": "1", "cleared": True})
+
     def test_the_text_is_read_as_the_machine_reads_it(self):
         got = run_node(r"""
 const plain = (v) => (v instanceof toml.TomlNum ? (/^[+-]?[\d_]+$/.test(v.raw) ? ["int", v.raw] : ["float", String(Number(v.raw))]) : Array.isArray(v) ? v.map(plain)
@@ -183,14 +239,19 @@ out(res);
             self.assertNotIn(f'value="{secret}"', got["html"])
 
     SERVER = r"""
-const calls = []; let status = input.status || 200, body = input.body || { status: "ok" };
+const calls = []; let status = input.status || 200, body = input.body || { status: "ok" }, seen = 0;
+const marks = [];
 globalThis.window = { location: {} };
 globalThis.fetch = async (url, o) => { calls.push([url, o.method || "GET", o.body || ""]);
   if (input.down) throw new Error("gone");
-  const post = o.method === "POST"; return { ok: !post || status < 300, status: post ? status : 200, text: async () => input.text, json: async () => body }; };
+  const post = o.method === "POST"; if (post) marks.push(o.headers["If-Match"]);
+  if (input.signed_out) return { ok: false, status: 401, json: async () => ({}) };
+  const now = post && input.texts && seen < input.texts.length ? 412 : status; // somebody else saved: the next text is theirs
+  const text = input.texts && seen ? input.texts[seen - 1] : input.text; if (now === 412) seen++;
+  return { ok: !post || now < 300, status: post ? now : 200, headers: new Headers({ etag: '"' + seen + '"' }), text: async () => text, json: async () => body }; };
 const { serverStore } = await import(at + "/usr/lib/mios/ts/portal/setpage.ts");
-const problems = await serverStore("#").write([{ path: ["identity", "hostname"], value: "neu" }]);
-out({ calls, problems, sent: calls.length > 1 ? JSON.parse(calls[1][2]).toml : "" });
+const problems = await serverStore("#").write([{ path: ["identity", "hostname"], value: "neu" }], input.refuse ? () => [input.refuse] : undefined);
+out({ calls, problems, marks, href: window.location.href || "", sent: calls.length > 1 ? JSON.parse(calls[calls.length - 1][2]).toml : "" });
 """
 
     def test_the_portal_gets_the_settings_in_use_with_the_change_in_them(self):
@@ -199,6 +260,21 @@ out({ calls, problems, sent: calls.length > 1 ? JSON.parse(calls[1][2]).toml : "
         self.assertEqual([c[:2] for c in got["calls"]], [["/portal/config", "GET"], ["/portal/config", "POST"]])
         self.assertEqual(got["sent"], text.replace("alt", "neu"))
         self.assertEqual(got["problems"], [])
+
+    def test_a_save_is_made_on_top_of_one_that_came_first(self):
+        theirs = '[identity]\nhostname = "alt"\nfullname = "theirs"\n'
+        got = run_node(self.SERVER, {"text": '[identity]\nhostname = "alt"\n', "texts": [theirs]})
+        self.assertEqual(got["marks"], ['"0"', '"1"'])
+        self.assertEqual((got["problems"], got["sent"]), ([], theirs.replace("alt", "neu")))
+
+    def test_a_save_stops_when_the_same_setting_was_changed_elsewhere(self):
+        got = run_node(self.SERVER, {"text": '[identity]\nhostname = "theirs"\n', "refuse": "changed"})
+        self.assertEqual((got["problems"], got["marks"]), (["changed"], []))
+
+    def test_signed_out_nothing_is_lost(self):
+        got = run_node(self.SERVER, {"text": "", "signed_out": True})
+        self.assertIn("signed out", got["problems"][0])
+        self.assertEqual((got["marks"], got["href"]), ([], ""), "the page is left and the changes with it")
 
     def test_a_refused_save_says_why_and_is_not_saved_elsewhere(self):
         text = '[identity]\nhostname = "alt"\n'
@@ -218,7 +294,9 @@ res.engine = settings.fieldOf(m, ["ai", "heavy_engine"]);
 out(res);
 """, {"cases": [["mons.animation_frame_ms", "39"], ["mons.animation_frame_ms", "40"], ["mons.animation_frame_ms", "4.5"], ["mons.animation_frame_ms", "x"], ["desktop.scaling.max_scale", "2"],
                 ["keybindings.global.controller.nav.apps.mon.repeat.LS_UP", "49\n100"], ["keybindings.global.controller.nav.apps.mon.repeat.LS_UP", "60\n100"],
-                ["keybindings.global.controller.nav.apps.mon.repeat.LS_UP", "60"], ["desktop.flatpaks", "https://flathub.org/apps/details/org.example.App"]]})
+                ["keybindings.global.controller.nav.apps.mon.repeat.LS_UP", "60"], ["desktop.flatpaks", "https://flathub.org/apps/details/org.example.App"],
+                ["desktop.flatpaks", "org.example.One, org.example.Two"], ["desktop.flatpaks", "not a program"], ["desktop.hyprland.monitor.scale", "1.5"], ["desktop.hyprland.monitor.scale", "2"],
+                ["finetune.learning_rate", "3e-4"], ["desktop.scaling.max_scale", "007"]]})
         self.assertEqual(got["mons.animation_frame_ms=39"], "The smallest value is 40.")
         self.assertEqual(got["mons.animation_frame_ms=40"], "40")
         self.assertIn("whole number", got["mons.animation_frame_ms=4.5"])
@@ -229,6 +307,10 @@ out(res);
         for bad in ("49\n100", "60"):
             self.assertIn("2 numbers", got[repeat + bad])
         self.assertEqual(got["desktop.flatpaks=https://flathub.org/apps/details/org.example.App"], '["org.example.App"]')
+        self.assertEqual(got["desktop.flatpaks=org.example.One, org.example.Two"], '["org.example.One", "org.example.Two"]')
+        self.assertIn("no name of a program", got["desktop.flatpaks=not a program"])
+        self.assertEqual([got["desktop.hyprland.monitor.scale=" + n] for n in ("1.5", "2")], ["1.5", "2"], "a screen can be enlarged by half")
+        self.assertEqual((got["finetune.learning_rate=3e-4"], got["desktop.scaling.max_scale=007"]), ("3e-4", "7.0"))
         self.assertIn("retired-engine", got["engine"]["options"], "a value that is no longer offered is lost without a word")
 
 

@@ -43,25 +43,37 @@ export function fileStore(seed: string, start: string, save: (text: string, hand
   const base = parseToml(seed).root;
   // The whole settings file of an install is shown and changed as it is; a person's own file holds only their changes.
   const whole = (): boolean => valueAt(parseToml(file).root, splitPath("settings_page.groups")) !== undefined;
+  const shown = (): string => (whole() ? file : editToml(seed, leavesOf(parseToml(file).root).filter((e) => !sameValue(e.value, valueAt(base, e.path)))));
   return {
     base: "#", saved: "Saved as mios.toml.",
     open: (text, h) => { parseToml(text); file = text; handle = h; },
     name: () => (handle ? handle.name : file ? "mios.toml" : "New settings file"),
-    read: async () => (whole() ? file : editToml(seed, leavesOf(parseToml(file).root).filter((e) => !sameValue(e.value, valueAt(base, e.path))))),
+    read: async () => shown(),
     about: async () => {
       if (whole()) return { shipped: file, own: null };
       const own: OwnValues = new Map();
       for (const e of leavesOf(parseToml(file).root)) if (!sameValue(e.value, valueAt(base, e.path))) own.set(pathId(e.path), { path: e.path, below: valueAt(base, e.path) });
       return { shipped: seed, own };
     },
-    write: async (edits) => {
+    write: async (edits, check) => {
+      if (handle) {
+        try {
+          file = await (await handle.getFile()).text(); // another program may have changed it
+        } catch (_e) {
+          handle = null;
+        }
+      }
+      const wrong = check ? check(shown()) : [];
+      if (wrong.length) return wrong;
       // A value that is the shipped one again leaves the person's file.
       const all = whole();
       const next = editToml(file, edits.map((e) => (!all && sameValue(e.value, valueAt(base, e.path)) ? { path: e.path, value: undefined } : e)));
       try {
         handle = await save(next, handle);
       } catch (e) {
-        return [(e as Error).name === "AbortError" ? "You closed the window that asks where to save." : "The file could not be written: " + (e as Error).message];
+        if ((e as Error).name === "AbortError") return ["You closed the window that asks where to save."];
+        handle = null;
+        return ["The file could not be written: " + (e as Error).message + " Press Save again to choose another place."];
       }
       file = next;
       return [];
@@ -69,9 +81,14 @@ export function fileStore(seed: string, start: string, save: (text: string, hand
   };
 }
 
+/** The file an installer waits for: it opens this page with ?suggested_path=... */
+function awaitedFile(): string {
+  return new URLSearchParams(window.location.search).get("suggested_path") || "";
+}
+
 async function saveFile(text: string, handle: FileHandle | null): Promise<FileHandle | null> {
   const pick = (window as unknown as PickerWindow).showSaveFilePicker;
-  const to = handle || (pick ? await pick({ suggestedName: "mios.toml", types: [{ description: "MiOS settings", accept: { "text/plain": [".toml"] } }] }) : null);
+  const to = handle || (pick ? await pick({ suggestedName: awaitedFile().split(/[\\/]/).pop() || "mios.toml", types: [{ description: "MiOS settings", accept: { "text/plain": [".toml"] } }] }) : null);
   if (to) {
     const w = await to.createWritable();
     await w.write(text);
@@ -92,7 +109,7 @@ export function bootEditor(): void {
   if (!root) return;
   const win = window as unknown as PickerWindow;
   const local = window.location.protocol === "file:";
-  const staged = win.MIOS_BOOTSTRAP_TOML || "";
+  const staged = win.MIOS_BOOTSTRAP_TOML || "", awaited = local ? awaitedFile() : "";
   const files = fileStore(seed, staged.trim() ? staged : "", saveFile);
   const store: SettingsStore = local ? files : serverStore("#");
   const style = document.createElement("style");
@@ -100,12 +117,13 @@ export function bootEditor(): void {
   document.head.appendChild(style);
   root.innerHTML = '<div class="mh-shell" data-nav-hidden="true"><header class="mh-top"><a class="mh-brand" href="' + (local ? "#" : "/") + '">Mi<b>OS</b></a>' +
     (local ? '<span class="mh-note mh-t mh-file" data-file></span><button class="mh-btn" type="button" data-file-act="new">New</button><button class="mh-btn" type="button" data-file-act="open">Open a file</button><input type="file" accept=".toml,text/plain" hidden>' : "") +
-    '</header><main class="mh-main" id="mh-main" tabindex="-1"><header class="mh-page-head"><h1 tabindex="-1">Settings</h1></header><div data-settings></div></main><div class="mh-toast" data-toast role="status"></div></div>';
+    '</header><main class="mh-main" id="mh-main" tabindex="-1"><header class="mh-page-head"><h1 tabindex="-1">Settings</h1></header>' +
+    (awaited ? '<section class="mh-card mh-doc"><b>The installer waits for this file:</b> <code>' + esc(awaited) + "</code><br>Choose “Open a file” and open it, change what you want, and save. Then go back to the installer and press Enter.</section><br>" : "") + '<div data-settings></div></main><div class="mh-toast" data-toast role="status"></div></div>';
   const toast = root.querySelector<HTMLElement>("[data-toast]") as HTMLElement;
   const say = (text: string): void => {
-    toast.textContent = text + (local && text.startsWith(store.saved) ? " Keep it in .config/mios in your home folder, then run “mios build”." : "");
+    toast.textContent = text + (local && text.startsWith(store.saved) ? (awaited ? " Go back to the installer and press Enter." : " Keep it in .config/mios in your home folder, then run “mios build”.") : "");
     toast.classList.add("open");
-    window.setTimeout(() => toast.classList.remove("open"), 8000);
+    window.setTimeout(() => toast.classList.remove("open"), 10000);
   };
   const item = (): string => {
     try { return decodeURIComponent(window.location.hash.replace(/^#\/?/, "")); } catch (_e) { return ""; }
@@ -135,7 +153,10 @@ export function bootEditor(): void {
     if (!win.showOpenFilePicker) { input?.click(); return; }
     void win.showOpenFilePicker({ types: [{ description: "MiOS settings", accept: { "text/plain": [".toml"] } }] }).then(async ([h]) => opened(await (await h.getFile()).text(), h)).catch(() => undefined);
   });
-  window.addEventListener("hashchange", () => view.show(item()));
+  window.addEventListener("hashchange", () => {
+    view.show(item());
+    root.querySelector("h1")?.focus();
+  });
   view.show(item());
   void view.reload().then(paint);
 }

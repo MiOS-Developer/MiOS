@@ -211,6 +211,11 @@ background:var(--mh-solid);border:1px solid var(--mh-line);border-radius:999px;p
 .mh-set-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:0 28px;align-items:start}
 .mh-set-top input,.mh-control :is(input:not([type=checkbox],[type=color]),select,textarea),.mh-others textarea,.mh-part input:not([type=checkbox]){width:100%;min-height:40px;background:var(--c-page);color:var(--c-text);border:1px solid var(--mh-line);border-radius:calc(var(--mh-rad) - var(--mh-inset));padding:8px 14px;font:inherit;font-size:14px}
 .mh-set-top input{border-radius:999px;padding:0 16px}
+@media (pointer:coarse){.mh-set-top input,.mh-control :is(input:not([type=checkbox],[type=color]),select,textarea),.mh-others textarea,.mh-part input:not([type=checkbox]){font-size:16px;min-height:44px}
+.mh-more>summary,.mh-crumbs a{padding:8px 0}
+.mh-link{min-height:40px}
+.mh-tick{padding:10px 0}}
+.mh-set-body:focus{outline:none}
 .mh-control textarea{resize:vertical;line-height:1.45}
 .mh-control .mh-code{font-family:var(--mh-mono);font-size:12.5px}
 .mh-set-nav{margin:12px 0 16px;min-width:0}

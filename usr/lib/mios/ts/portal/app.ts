@@ -66,12 +66,15 @@ function stored<T>(key: string): T[] | null {
 }
 
 /** Tell a screen reader, and unless quiet show it for a moment too. */
+let toastEnd = 0;
+
 function toast(text: string, quiet = false): void {
   const t = q("[data-toast]");
   if (!t) return;
   t.textContent = text;
   t.classList.toggle("open", !quiet);
-  window.setTimeout(() => t.classList.remove("open"), 2600);
+  window.clearTimeout(toastEnd);
+  toastEnd = window.setTimeout(() => t.classList.remove("open"), Math.max(2600, text.length * 70));
 }
 
 async function getJson(url: string): Promise<Record<string, unknown> | null> {

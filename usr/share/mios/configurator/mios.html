@@ -2145,6 +2145,11 @@ background:var(--mh-solid);border:1px solid var(--mh-line);border-radius:999px;p
 .mh-set-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:0 28px;align-items:start}
 .mh-set-top input,.mh-control :is(input:not([type=checkbox],[type=color]),select,textarea),.mh-others textarea,.mh-part input:not([type=checkbox]){width:100%;min-height:40px;background:var(--c-page);color:var(--c-text);border:1px solid var(--mh-line);border-radius:calc(var(--mh-rad) - var(--mh-inset));padding:8px 14px;font:inherit;font-size:14px}
 .mh-set-top input{border-radius:999px;padding:0 16px}
+@media (pointer:coarse){.mh-set-top input,.mh-control :is(input:not([type=checkbox],[type=color]),select,textarea),.mh-others textarea,.mh-part input:not([type=checkbox]){font-size:16px;min-height:44px}
+.mh-more>summary,.mh-crumbs a{padding:8px 0}
+.mh-link{min-height:40px}
+.mh-tick{padding:10px 0}}
+.mh-set-body:focus{outline:none}
 .mh-control textarea{resize:vertical;line-height:1.45}
 .mh-control .mh-code{font-family:var(--mh-mono);font-size:12.5px}
 .mh-set-nav{margin:12px 0 16px;min-width:0}
@@ -3024,6 +3029,13 @@ function sameValue(a                       , b                       )          
   return a === b || (a !== undefined && b !== undefined && emitValue(a) === emitValue(b));
 }
 
+function equalValue(a                       , b                       )          {
+  if (a instanceof TomlNum && b instanceof TomlNum) return a.raw === b.raw || Number(a.raw.replace(/_/g, "")) === Number(b.raw.replace(/_/g, ""));
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, n) => equalValue(x, b[n]));
+  if (isTable(a) && isTable(b)) return Object.keys(a).length === Object.keys(b).length && Object.keys(a).every((k) => k in b && equalValue(a[k], b[k]));
+  return a === b;
+}
+
 function editToml(text        , edits            )         {
   const doc = parseToml(text);
   const cuts                                               = [];
@@ -3127,7 +3139,7 @@ function wordsOf(root           )                {
   for (const f of tables(s.fields)) {
     const key = words(f.key);
     fields.set(pathId(splitPath(key)), { key, label: words(f.label), text: words(f.text), options: texts(f.options), other: f.other === true, from: words(f.from),
-      min: numeric(f.min), max: numeric(f.max), type: words(f.type)                        , keep: texts(f.keep),
+      min: numeric(f.min), max: numeric(f.max), decimal: f.decimal === true, names: words(f.names), more: texts(f.more), one_of: texts(f.one_of), type: words(f.type)                        , keep: texts(f.keep),
       each: Array.isArray(f.each) ? f.each.map((r)                   => { const [a, b] = (r               ).map((x) => numeric(x)          ); return [a, b]; }) : undefined, add: words(f.add), example: words(f.example), entry: isTable(f.entry) ? f.entry : undefined });
   }
   return {
@@ -3172,9 +3184,13 @@ function isSecret(m               , path          , v                       )   
   return m.secretKeys.some((k) => k === leaf || k === "mios_" + leaf);
 }
 
+function wordsAt(m               , path          )                           {
+  return m.words.fields.get(pathId(path)) || (path.length > 2 ? m.words.fields.get(pathId(path.slice(0, -2).concat("*", path[path.length - 1]))) : undefined);
+}
+
 function labelOf(m               , path          )         {
   const named = m.words.fields.get(pathId(path.slice(0, -1)))?.add; // an entry a person named is called just that
-  return m.words.fields.get(pathId(path))?.label || (named ? path[path.length - 1] : humanName(path[path.length - 1] || ""));
+  return wordsAt(m, path)?.label || (named ? path[path.length - 1] : humanName(path[path.length - 1] || ""));
 }
 
 function shownValue(m               , path          )                        {
@@ -3184,7 +3200,7 @@ function shownValue(m               , path          )                        {
 
 function fieldOf(m               , path          )               {
   const id = pathId(path);
-  const w               = m.words.fields.get(id) || { key: id };
+  const w               = wordsAt(m, path) || { key: id };
   const v = shownValue(m, path);
   const was = valueAt(m.doc.root, path);
   const like = v === undefined ? was : v;
@@ -3196,10 +3212,10 @@ function fieldOf(m               , path          )               {
   let kind                       = "text";
   if (isSecret(m, path, was) && !Array.isArray(like)) kind = "secret";
   else if (typeof like === "boolean" || w.type === "switch") kind = "switch";
-  else if (like instanceof TomlNum) kind = /^[+-]?[\d_]+$/.test(like.raw) ? "whole" : /^[+-]?[\d._]+(?:[eE][+-]?\d+)?$/.test(like.raw) ? "number" : "raw";
+  else if (like instanceof TomlNum) kind = /^[+-]?[\d_]+$/.test(like.raw) ? (w.decimal ? "number" : "whole") : /^[+-]?[\d._]+(?:[eE][+-]?\d+)?$/.test(like.raw) ? "number" : "raw";
   else if (id === "desktop.flatpaks" && m.words.apps.length) kind = "apps";
-  else if (Array.isArray(like)) kind = like.length && like.every(isTable) || w.type === "rows" ? "rows" : like.some((x) => typeof x === "object" && !(x instanceof TomlNum)) ? "raw" : "list";
-  else if (w.type) kind = w.type === "list" || w.type === "rows" ? w.type : "text";
+  else if (Array.isArray(like)) kind = (like.length ? like.every(isTable) : Boolean(w.entry)) || w.type === "rows" ? "rows" : like.every((x) => typeof x === "string" && !x.includes("\n")) || like.every((x) => x instanceof TomlNum) ? "list" : "raw";
+  else if (w.type) kind = w.type;
   else if (isTable(like)) kind = "raw";
   else if (options.length && !w.other) kind = "choice";
   else if (/^#[0-9a-f]{6}$/i.test(words(like))) kind = "color";
@@ -3211,13 +3227,15 @@ function fieldOf(m               , path          )               {
 function readControl(f              , raw                  , was                       )                        {
   if (typeof raw === "boolean") return raw;
   const text = raw.trim();
+  if (text === "" && f.words.type) return undefined;
   if (f.kind === "secret") {
     if (text === REDACTED_VALUE) throw new Error("Type the new password itself.");
     return raw === "" ? was : raw;
   }
   if (f.kind === "whole" || f.kind === "number") {
-    if (!/^[+-]?\d+(\.\d+)?$/.test(text) || (f.kind === "whole" && text.includes("."))) throw new Error(f.kind === "whole" ? "This needs a whole number." : "This needs a number.");
-    return new TomlNum(f.kind === "number" && !text.includes(".") ? text + ".0" : text.replace(/^([+-]?)0+(?=\d)/, "$1"));
+    const n = text.replace(/^([+-]?)0+(?=\d)/, "$1");
+    if (!/^[+-]?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(n) || (f.kind === "whole" && /\D/.test(n.slice(1)))) throw new Error(f.kind === "whole" ? "This needs a whole number." : "This needs a number.");
+    return new TomlNum(f.kind === "number" && !f.words.decimal && !/[.eE]/.test(n) ? n + ".0" : n);
   }
   if (f.kind === "raw") {
     try {
@@ -3229,13 +3247,18 @@ function readControl(f              , raw                  , was                
   if (f.kind === "list" || f.kind === "apps") {
     const list = Array.isArray(was) ? was : [];
     const nums = list.length > 0 && list.every((x) => x instanceof TomlNum);
-    return raw.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => {
+    let lines = raw.replace(/\r/g, "").split(f.kind === "apps" ? /[,\n]/ : "\n");
+    if (!list.some((x) => typeof x === "string" && (x === "" || x !== x.trim()))) lines = lines.map((l) => l.trim()).filter(Boolean);
+    else while (lines.length && !lines[lines.length - 1] && list[list.length - 1] !== "") lines.pop();
+    return lines.map((l) => {
       const item = f.kind === "apps" ? l.replace(/^https?:\/\/(?:dl\.)?flathub\.org\/apps\/(?:details\/)?/i, "").split("/")[0] : l;
+      if (f.kind === "apps" && !/^([a-z0-9-]+:)?[A-Za-z][\w-]*(\.[\w-]+){2,}$/.test(item)) throw new Error("“" + item + "” is no name of a program, such as org.gnome.Maps.");
       if (nums && !/^[+-]?\d+(\.\d+)?$/.test(item)) throw new Error("“" + item + "” is not a number.");
       return nums ? new TomlNum(item) : item;
     });
   }
-  return f.kind === "long" ? raw.replace(/\r\n/g, "\n") : text;
+  if (f.kind === "color") return text.toLowerCase() === words(was).toLowerCase() ? was : text.toUpperCase();
+  return f.kind === "long" ? raw.replace(/\r\n/g, "\n") : words(was) !== words(was).trim() ? raw : text; // some texts end with a space on purpose
 }
 
 function checkValue(f              , v                       )         {
@@ -3259,11 +3282,16 @@ function amount(v                       )                     {
 }
 
 function checkRules(m               )           {
-  return m.words.rules.filter((r) => m.edits.has(pathId(splitPath(r.key))) || m.edits.has(pathId(splitPath(r.than)))).flatMap((r) => {
+  const entries = Array.from(m.words.fields.values()).filter((w) => w.one_of?.length).flatMap((w) => {
+    const top = splitPath(w.key);
+    return childrenOf(m, top).filter((k) => isSection(m, top.concat(k)) && Array.from(m.edits.keys()).some((id) => id.startsWith(pathId(top.concat(k)) + ".")) && (w.one_of            ).filter((p) => words(shownValue(m, top.concat(k, p))).trim()).length !== 1)
+      .map((k) => "“" + k + "” needs exactly one of these: " + (w.one_of            ).map((p) => labelOf(m, top.concat(k, p))).join(", ") + ".");
+  });
+  return entries.concat(m.words.rules.filter((r) => m.edits.has(pathId(splitPath(r.key))) || m.edits.has(pathId(splitPath(r.than)))).flatMap((r) => {
     const a = amount(shownValue(m, splitPath(r.key))), b = amount(shownValue(m, splitPath(r.than)));
     if (a === undefined || b === undefined || a * r.times < b || (r.most && a * r.times === b) || (r.zero && b === 0)) return [];
     return ["“" + labelOf(m, splitPath(r.key)) + "”" + (r.times === 1 ? "" : ", " + r.times + " times over,") + (r.most ? " must not be more than “" : " must be less than “") + labelOf(m, splitPath(r.than)) + "”."];
-  });
+  }));
 }
 
 function countFields(v                       )         {
@@ -3298,9 +3326,15 @@ function settingsHref(base        , item        )         {
   return base + (item ? "/" + encodeURIComponent(item) : "");
 }
 
+function aboutText(f              )         {
+  const more = (f.words.min !== undefined && f.words.max !== undefined ? " From " + f.words.min + " to " + f.words.max + "." : "") + (f.kind === "list" ? " One per line." : "");
+  return (f.text + (f.text && more && !/[.!?]$/.test(f.text) ? "." : "") + more).trim();
+}
+
 function control(m               , f              , at        )         {
-  const a = ' id="' + at + '" data-set="' + esc(f.id) + '"' + (f.text ? ' aria-describedby="' + at + '-t"' : "");
+  const a = ' id="' + at + '" data-set="' + esc(f.id) + '"' + (aboutText(f) ? ' aria-describedby="' + at + '-t"' : "");
   const v = f.value;
+  if (v === undefined && isTable(valueAt(m.doc.root, f.path))) return '<p class="mh-empty">Removed.</p>';
   if (f.kind === "switch") return '<input class="mh-switch" type="checkbox" role="switch"' + a + (v === true ? " checked" : "") + ">";
   if (f.kind === "choice") return "<select" + a + ">" + f.options.map((o) => '<option value="' + esc(o) + '"' + (o === v ? " selected" : "") + ">" + esc(humanName(o)) + "</option>").join("") + "</select>";
   if (f.kind === "secret") {
@@ -3309,17 +3343,17 @@ function control(m               , f              , at        )         {
     return '<input type="password" autocomplete="new-password"' + a + ' value="' + esc(typed) + '" placeholder="' + (set && !typed ? "Hidden. Type here to change it." : "Not set") + '">';
   }
   if (f.kind === "whole" || f.kind === "number") {
-    return '<input type="text" inputmode="' + (f.kind === "whole" && (f.words.min === undefined || f.words.min >= 0) ? "numeric" : "text") + '"' + a + ' value="' + esc(v instanceof TomlNum ? v.raw : "") + '">';
+    return '<input type="text" inputmode="' + ((f.words.min ?? (v instanceof TomlNum ? Number(v.raw) : 0)) < 0 ? "text" : f.kind === "whole" ? "numeric" : "decimal") + '"' + a + ' value="' + esc(v instanceof TomlNum ? v.raw : "") + '">';
   }
   if (f.kind === "color") return '<span class="mh-color"><input type="color"' + a + ' value="' + esc(words(v).toLowerCase()) + '"><code>' + esc(words(v)) + "</code></span>";
   if (f.kind === "list") {
     const rows = Array.isArray(v) ? v.map((x) => (x instanceof TomlNum ? x.raw : String(x))) : [];
-    return '<textarea rows="' + Math.min(8, Math.max(2, rows.length + 1)) + '" placeholder="One per line"' + a + ">" + esc(rows.join("\n")) + "</textarea>";
+    return '<textarea rows="' + Math.min(8, Math.max(2, rows.length + 1)) + '"' + a + ">\n" + esc(rows.join("\n")) + "</textarea>";
   }
   if (f.kind === "apps") return appsControl(m, f, a);
   if (f.kind === "rows") return rowsControl(m, f);
-  if (f.kind === "raw") return '<textarea rows="3" spellcheck="false" class="mh-code"' + a + ">" + esc(v === undefined ? "" : emitValue(v)) + "</textarea>";
-  if (f.kind === "long") return '<textarea rows="4"' + a + ">" + esc(words(v)) + "</textarea>";
+  if (f.kind === "raw") return '<textarea rows="3" spellcheck="false" class="mh-code"' + a + ">\n" + esc(v === undefined ? "" : emitValue(v)) + "</textarea>";
+  if (f.kind === "long") return '<textarea rows="4"' + a + ">\n" + esc(words(v)) + "</textarea>";
   const list = f.options.length ? ' list="' + at + '-l"' : "";
   return '<input type="text" autocomplete="off"' + a + list + ' value="' + esc(words(v)) + '">' + (list ? '<datalist id="' + at + '-l">' + f.options.map((o) => '<option value="' + esc(o) + '">').join("") + "</datalist>" : "");
 }
@@ -3330,22 +3364,31 @@ function appsControl(m               , f              , a        )         {
   const groups = Array.from(new Set(m.words.apps.map((x) => x.group)));
   return '<div class="mh-apps">' + groups.map((g) => "<fieldset><legend>" + esc(g) + "</legend>" + m.words.apps.filter((x) => x.group === g).map((x) =>
     '<label class="mh-tick"><input type="checkbox" data-app-of="' + esc(f.id) + '" value="' + esc(x.id) + '"' + (have.includes(x.id) ? " checked" : "") + "><span><b>" + esc(x.label) + "</b> <small>" + esc(x.text) + "</small></span></label>").join("") + "</fieldset>").join("") +
-    '<label class="mh-others">Other programs, one Flathub name or address per line<textarea rows="3"' + a + ">" + esc(have.filter((x) => !ids.includes(x)).join("\n")) + "</textarea></label></div>";
+    '<label class="mh-others">Other programs, one Flathub name or address per line<textarea rows="3"' + a + ">\n" + esc(have.filter((x) => !ids.includes(x)).join("\n")) + "</textarea></label></div>";
+}
+
+function partLike(f              , row                       , part        )                        {
+  return row && row[part] !== undefined ? row[part] : tables(f.value).map((r) => r[part]).find((v) => v !== undefined) ?? (f.words.entry || {})[part];
+}
+
+function isNames(v                       )          {
+  return Array.isArray(v) && v.every((x) => typeof x === "string" && x.trim() === x && x !== "" && !/[,\n]/.test(x));
 }
 
 function rowsControl(m               , f              )         {
   const rows = tables(f.value);
-  const keys = Array.from(new Set(rows.flatMap((r) => Object.keys(r)).concat(Object.keys(f.words.entry || {}))));
+  const keys = Array.from(new Set(rows.flatMap((r) => Object.keys(r)).concat(Object.keys(f.words.entry || {}), f.words.more || [])));
   return '<div class="mh-rows">' + rows.map((r, n) => {
     const kept = (f.words.keep || []).includes(words(r.id));
     const title = words(r.label) || words(r.name) || words(r.id) || words(r.title) || "Entry " + (n + 1);
     return '<details class="mh-row"><summary>' + esc(title) + "</summary>" + keys.map((k) => {
-      const sub = fieldOf({ ...m, edits: new Map(), doc: { ...m.doc, root: r }, words: { ...m.words, fields: new Map() } }, [k]);
-      const text = r[k] === undefined ? "" : typeof r[k] === "string" ? words(r[k]) : emitValue(r[k]);
+      const like = partLike(f, r, k);
+      const text = r[k] === undefined ? "" : typeof r[k] === "string" ? words(r[k]) : isNames(r[k]) ? texts(r[k]).join(", ") : emitValue(r[k]);
       const secret = isSecret(m, f.path.concat(k), r[k]);
-      return '<label class="mh-part">' + esc(sub.label) + (typeof r[k] === "boolean"
-        ? '<input class="mh-switch" type="checkbox" role="switch" data-row-of="' + esc(f.id) + '" data-row="' + n + '" data-part="' + esc(k) + '"' + (r[k] === true ? " checked" : "") + ">"
-        : '<input type="' + (secret ? "password" : "text") + '" autocomplete="' + (secret ? "new-password" : "off") + '" data-row-of="' + esc(f.id) + '" data-row="' + n + '" data-part="' + esc(k) + '" value="' + esc(secret && text === REDACTED_VALUE ? "" : text) + '"' + (secret && text ? ' placeholder="Type it again"' : "") + (kept && ["id", "action"].includes(k) ? " readonly" : "") + ">") + "</label>";
+      const at = ' data-row-of="' + esc(f.id) + '" data-row="' + n + '" data-part="' + esc(k) + '"';
+      return '<label class="mh-part">' + esc(humanName(k)) + (typeof like === "boolean" ? '<input class="mh-switch" type="checkbox" role="switch"' + at + (r[k] === true ? " checked" : "") + ">"
+        : '<input type="' + (secret ? "password" : "text") + '" autocomplete="' + (secret ? "new-password" : "off") + '"' + at + ' value="' + esc(secret && text === REDACTED_VALUE ? "" : text) + '"' +
+          (secret && text ? ' placeholder="Type it again"' : Array.isArray(like) && isNames(like) ? ' placeholder="Separated by commas"' : "") + (kept && ["id", "action"].includes(k) ? " readonly" : "") + ">") + "</label>";
     }).join("") + (kept ? "" : '<button class="mh-btn" type="button" data-act="row-remove" data-id="' + esc(f.id) + '" data-index="' + n + '">Remove this entry</button>') + "</details>";
   }).join("") + '<button class="mh-btn" type="button" data-act="row-add" data-id="' + esc(f.id) + '">Add an entry</button></div>';
 }
@@ -3354,7 +3397,7 @@ function renderFieldState(m               , f              , problem = "")      
   const edited = m.edits.has(f.id);
   const own = ownValue(m, f.id);
   return (problem ? '<span class="mh-warning" role="alert">' + esc(problem) + "</span>" : "") +
-    (edited ? '<span class="mh-badge warn">Not saved</span><button class="mh-link" type="button" data-act="set-undo" data-id="' + esc(f.id) + '">Undo</button>' : own ? '<span class="mh-badge">Changed by you</span>' : "") +
+    (edited ? '<span class="mh-badge warn">Not saved</span>' : "") + (edited || problem ? '<button class="mh-link" type="button" data-act="set-undo" data-id="' + esc(f.id) + '">Undo</button>' : own ? '<span class="mh-badge">Changed by you</span>' : "") +
     (own && !edited && !m.kept.includes(f.path.join(".")) ? '<button class="mh-link" type="button" data-act="set-default" data-id="' + esc(f.id) + '">Back to default</button>' : "");
 }
 
@@ -3368,9 +3411,9 @@ function renderField(m               , path          , crumb = "")         {
   const f = fieldOf(m, path);
   const at = "mh-set-" + ++fieldCount;
   const wide = ["long", "list", "apps", "rows", "raw"].includes(f.kind);
-  const range = f.words.min !== undefined && f.words.max !== undefined ? " From " + f.words.min + " to " + f.words.max + "." : "";
+  const about = aboutText(f);
   return '<div class="mh-field' + (wide ? " wide" : "") + '" data-field="' + esc(f.id) + '"><div class="mh-about"><label for="' + at + '">' + esc(f.label) + "</label>" +
-    (crumb ? "<small>" + esc(crumb) + "</small>" : "") + (f.text || range ? '<p id="' + at + '-t">' + esc((f.text + (f.text && range && !/[.!?]$/.test(f.text) ? "." : "") + range).trim()) + "</p>" : "") + details(f.note) + "</div>" +
+    (crumb ? "<small>" + esc(crumb) + "</small>" : "") + (about ? '<p id="' + at + '-t">' + esc(about) + "</p>" : "") + details(f.note) + "</div>" +
     '<div class="mh-control">' + control(m, f, at) + '<div class="mh-set-state" data-field-state>' + renderFieldState(m, f) + "</div></div></div>";
 }
 
@@ -3387,7 +3430,7 @@ function childrenOf(m               , path          )           {
   const have = isTable(t) ? Object.keys(t) : [];
   for (const [id, w] of m.words.fields) {
     const p = splitPath(id);
-    if (w.type && p.length === path.length + 1 && path.every((x, n) => x === p[n]) && !have.includes(p[path.length])) have.push(p[path.length]);
+    if (w.type && p.length === path.length + 1 && path.every((x, n) => x === p[n] || p[n] === "*") && !have.includes(p[path.length])) have.push(p[path.length]);
   }
   for (const e of m.edits.values()) {
     const k = e.path[path.length];
@@ -3471,9 +3514,13 @@ function renderGroup(m               , base        , g               )         {
   return renderCards(m, g.id) + '<h2 class="mh-set-h">' + (cardsOf(m, g.id).length ? "More" : "Settings") + '</h2><ul class="mh-set-links">' + g.tables.filter((t) => isTable(m.doc.root[t]) && childrenOf(m, [t]).length).map((t) => tableLink(m, base, [t])).join("") + "</ul>";
 }
 
+function valueText(m               , path          , v                       )         {
+  return (v === undefined ? "not set" : isSecret(m, path, valueAt(m.doc.root, path)) ? (v === "" ? "not set" : "a secret") : typeof v === "boolean" ? (v ? "on" : "off") : typeof v === "string" ? v || "empty" : Array.isArray(v) && v.some(isTable) ? v.length + (v.length === 1 ? " entry" : " entries") : emitValue(v)).slice(0, 120);
+}
+
 function renderChanges(m               )         {
   const was = (e          ) => valueAt(m.doc.root, e.path);
-  const say = (path          , v                       ) => (v === undefined ? "not set" : isSecret(m, path, valueAt(m.doc.root, path)) ? (v === "" ? "not set" : "a secret") : typeof v === "boolean" ? (v ? "on" : "off") : typeof v === "string" ? v || "empty" : emitValue(v)).slice(0, 120);
+  const say = (path          , v                       ) => valueText(m, path, v);
   const own = m.own ? Array.from(m.own.values()).filter((o) => !m.edits.has(pathId(o.path)) && valueAt(m.doc.root, o.path) !== undefined) : [];
   return '<section class="mh-card mh-setcard"><h2>Not saved yet</h2>' + (m.edits.size ? '<ul class="mh-notices">' + Array.from(m.edits.entries()).map(([id, e]) =>
     "<li><span><b>" + esc(labelOf(m, e.path)) + "</b><br><small>" + esc(crumbOf(m, e.path)) + "</small><br>" + esc(say(e.path, was(e))) + " → " + esc(say(e.path, e.value)) + '</span><button class="mh-btn" type="button" data-act="set-undo" data-id="' + esc(id) + '">Undo</button></li>').join("") + "</ul>"
@@ -3520,13 +3567,13 @@ function renderSettingsNav(m               , base        , item        )        
   return list + '<details class="mh-menu"><summary><span>' + esc(open ? open.label : "Your changes") + '</span><span class="mh-caret" aria-hidden="true">&#9662;</span></summary><div class="mh-drop">' + list + "</div></details>";
 }
 
-function renderSaveBar(m               , busy         , problems          , base        )         {
+function renderSaveBar(m               , busy         , problems          , base        , title = "Nothing was saved.")         {
   const n = m.edits.size;
   if (!n && !problems.length) return "";
-  return (problems.length ? '<div class="mh-problems" role="alert"><b>Nothing was saved.</b><ul>' + problems.map((p) => "<li>" + esc(p) + "</li>").join("") + "</ul></div>" : "") +
+  return (problems.length ? '<div class="mh-problems" role="alert"><b>' + esc(title) + "</b><ul>" + problems.map((p) => "<li>" + esc(p) + "</li>").join("") + "</ul></div>" : "") + (!n ? "" :
     '<div class="mh-savebar"><a href="' + esc(settingsHref(base, "changes")) + '">' + n + (n === 1 ? " change" : " changes") + ' not saved</a>' +
     '<button class="mh-btn" type="button" data-act="set-undo-all"' + (busy ? " disabled" : "") + ">Undo all</button>" +
-    '<button class="mh-btn primary" type="button" data-act="set-save"' + (busy ? " disabled" : "") + ">" + (busy ? "Saving..." : "Save") + "</button></div>";
+    '<button class="mh-btn primary" type="button" data-act="set-save"' + (busy ? " disabled" : "") + ">" + (busy ? "Saving..." : "Save") + "</button></div>");
 }
 
 function appliesText(m               , edits            )         {
@@ -3561,13 +3608,14 @@ function settingsPage(m               , base        , item        , query       
 function withPart(m               , f              , row        , part        , raw                  )            {
   const list = copyValue(f.value === undefined ? [] : f.value)               ;
   const r = list[row];
-  const was = r[part];
+  const like = partLike(f, r, part);
+  const spare = f.words.more?.includes(part) || (!(part in (f.words.entry || {})) && tables(f.value).some((x) => !(part in x)));
   if (typeof raw === "boolean") r[part] = raw;
-  else if (raw === "" && isSecret(m, f.path.concat(part), was)) return list;
-  else if (was === undefined || typeof was === "string") {
-    if (raw === "" && was === undefined) return list;
-    r[part] = raw;
-  } else r[part] = readControl({ ...f, kind: was instanceof TomlNum ? (/[.eE]/.test(was.raw) ? "number" : "whole") : "raw" }, raw, was)             ;
+  else if (raw === "" && isSecret(m, f.path.concat(part), r[part])) return list;
+  else if (raw.trim() === "" && (spare || r[part] === undefined)) delete r[part];
+  else if (like === undefined || typeof like === "string") r[part] = raw;
+  else if (isNames(like)) r[part] = raw.split(",").map((x) => x.trim()).filter(Boolean);
+  else r[part] = readControl({ ...f, words: { key: part }, kind: like instanceof TomlNum ? (/[.eE]/.test(like.raw) ? "number" : "whole") : "raw" }, raw, like)             ;
   return list;
 }
 
@@ -3584,6 +3632,8 @@ function themeVars(m               )                     {
 }
 
 // ---- setpage.ts
+const SIGNED_OUT = "You are signed out. Sign in to the Portal in another tab, then press Save again: your changes stay here.";
+
 function serverStore(base        )                {
   const get = async (url        )                    => {
     const r = await fetch(url, { credentials: "same-origin", cache: "no-store" });
@@ -3599,20 +3649,33 @@ function serverStore(base        )                {
       if (typeof j.shipped !== "string" || !Array.isArray(j.own)) return null;
       return { shipped: j.shipped, own: new Map(j.own.map((o) => [pathId(o.path), { path: o.path, below: o.below === null ? undefined : parseToml("v = " + o.below).root.v }])) };
     },
-    write: async (edits) => {
+    write: async (edits, check) => {
       let r          ;
       try {
-        const toml = editToml(await (await get("/portal/config")).text(), edits);
-        r = await fetch("/portal/config", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ toml }) });
+        let tries = 5;
+        do {
+          const now = await fetch("/portal/config", { credentials: "same-origin", cache: "no-store" });
+          if (now.status === 401) return [SIGNED_OUT];
+          if (!now.ok) throw new Error("HTTP " + now.status);
+          const text = await now.text();
+          const wrong = check ? check(text) : [];
+          if (wrong.length) return wrong;
+          const mark = now.headers.get("etag");
+          r = await fetch("/portal/config", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", ...(mark ? { "If-Match": mark } : {}) }, body: JSON.stringify({ toml: editToml(text, edits) }) });
+        } while (r.status === 412 && --tries);
       } catch (_e) {
         return ["This machine did not answer. Open the page again to see what is saved."];
       }
       if (r.ok) return [];
-      if (r.status === 401) window.location.href = "/login";
+      if (r.status === 401) return [SIGNED_OUT];
       const j = (await r.json().catch(() => ({})))                                         ;
       return Array.isArray(j.errors) && j.errors.length ? j.errors : [j.error || "This machine refused the change (" + r.status + ")."];
     },
   };
+}
+
+function nameOf(el                    )         {
+  return el ? el.tagName + JSON.stringify(el.dataset) + (el.getAttribute("href") || "") + (el.dataset.appOf ? (el                    ).value : "") : "";
 }
 
 function mountSettings(box             , store               , say                        )               {
@@ -3620,24 +3683,51 @@ function mountSettings(box             , store               , say              
   let shipped                 = null;
   let item = "", query = "", step = -1, busy = false;
   let problems           = [];
-  const wrong = new Map                ();
+  let title                    ;
+  const wrong = new Map                                                    ();
   box.className = "mh-settings";
   box.innerHTML = '<div class="mh-set-grid"><div class="mh-set-top"><input type="search" data-set-search placeholder="Search settings" aria-label="Search settings" autocomplete="off"></div>' +
-    '<nav class="mh-set-nav" aria-label="Settings"></nav><div class="mh-set-body">' + renderState("loading", "Loading the settings...") + '</div><div class="mh-set-foot"></div></div>';
+    '<nav class="mh-set-nav" aria-label="Settings"></nav><div class="mh-set-body" tabindex="-1">' + renderState("loading", "Loading the settings...") + '</div><div class="mh-set-foot"></div></div>';
   const part = (cls        ) => box.querySelector             ("." + cls)               ;
+  const find = (root             , name        ) => Array.from(root.querySelectorAll             ("input,select,textarea,button,a,summary")).find((x) => nameOf(x) === name);
 
+  const redraw = (root             , html        )       => {
+    const was = root.contains(document.activeElement) ? (document.activeElement                    ) : null;
+    const name = nameOf(was), field = was?.closest             ("[data-field]")?.dataset.field;
+    const typed = was && was.matches("input:not([type=checkbox],[type=color]),textarea") ? [was.value, was.selectionStart, was.selectionEnd]                                           : null;
+    const row = (d         ) => (d.closest             ("[data-field]")?.dataset.field || "") + "|" + Array.from(d.closest("[data-field]")?.querySelectorAll("details") || []).indexOf(d                      );
+    const open = new Set(Array.from(root.querySelectorAll("[data-field] details[open]")).map(row));
+    root.innerHTML = html;
+    root.querySelectorAll("[data-field] details").forEach((d) => { if (open.has(row(d))) d.setAttribute("open", ""); });
+    if (!was) return;
+    const same = find(root, name)                                ;
+    const near = field && Array.from(root.querySelectorAll             ("[data-field]")).find((x) => x.dataset.field === field)?.querySelector             (".mh-control :is(input,select,textarea,summary,button)");
+    const to = same || near || (root.hasAttribute("tabindex") ? root : null);
+    to?.focus({ preventScroll: true });
+    if (same && typed) {
+      same.value = typed[0];
+      if (typed[1] !== null) same.setSelectionRange(typed[1], typed[2]);
+    }
+  };
   const paintFoot = ()       => {
     if (!m) return;
-    part("mh-set-foot").innerHTML = renderSaveBar(m, busy, problems, store.base);
-    part("mh-set-nav").innerHTML = renderSettingsNav(m, store.base, item);
+    redraw(part("mh-set-foot"), renderSaveBar(m, busy, problems, store.base, title));
+    redraw(part("mh-set-nav"), renderSettingsNav(m, store.base, item));
+  };
+  const paintState = (id        )       => {
+    for (const el of box.querySelectorAll             ("[data-field]")) {
+      const state = m && el.dataset.field === id ? el.querySelector("[data-field-state]") : null;
+      if (state && m) state.innerHTML = renderFieldState(m, fieldOf(m, splitPath(id)), wrong.get(id)?.why);
+    }
   };
   const paintAll = ()       => {
     if (!m) return;
-    const open = Array.from(box.querySelectorAll("details.mh-row")).map((d) => d.hasAttribute("open"));
-    const at = (document.activeElement                      )?.dataset?.set;
-    part("mh-set-body").innerHTML = settingsPage(m, store.base, item, query, step);
-    box.querySelectorAll("details.mh-row").forEach((d, n) => d.toggleAttribute("open", Boolean(open[n])));
-    if (at) Array.from(box.querySelectorAll             ("[data-set]")).find((x) => x.dataset.set === at)?.focus({ preventScroll: true });
+    redraw(part("mh-set-body"), settingsPage(m, store.base, item, query, step));
+    for (const [id, w] of wrong) {
+      const el = find(part("mh-set-body"), w.at)                                ;
+      if (el) el.value = w.typed;
+      paintState(id);
+    }
     paintFoot();
   };
   const tint = ()       => { if (m) for (const [k, v] of themeVars(m)) document.documentElement.style.setProperty(k, v); };
@@ -3647,17 +3737,10 @@ function mountSettings(box             , store               , say              
     if (sameValue(value, valueAt(m.doc.root, path))) m.edits.delete(id);
     else m.edits.set(id, { path, value });
     problems = [];
+    title = undefined;
     if (path[0] === "colors") tint();
   };
-  const paintField = (id        )       => {
-    if (!m) return;
-    for (const el of box.querySelectorAll             ("[data-field]")) {
-      const state = el.dataset.field === id ? el.querySelector("[data-field-state]") : null;
-      if (state) state.innerHTML = renderFieldState(m, fieldOf(m, splitPath(id)), wrong.get(id));
-    }
-    paintFoot();
-  };
-  const take = (id        , next                             )       => {
+  const take = (id        , next                             , from                   )       => {
     if (!m) return;
     const path = splitPath(id);
     try {
@@ -3667,9 +3750,10 @@ function mountSettings(box             , store               , say              
       wrong.delete(id);
       setEdit(path, v);
     } catch (e) {
-      wrong.set(id, (e         ).message);
+      wrong.set(id, { why: (e         ).message, at: nameOf(from || null), typed: from ? from.value : "" });
     }
-    paintField(id);
+    paintState(id);
+    paintFoot();
   };
   const load = async ()                => {
     try {
@@ -3688,19 +3772,47 @@ function mountSettings(box             , store               , say              
     m = { ...makeModel(m.doc.text, shipped, about.own), edits: m.edits };
     paintAll();
   };
+  const adopt = (text        )       => { if (m) m = { ...makeModel(text, shipped, m.own), edits: m.edits }; };
+  const moved = (now        , edits            )           => {
+    const root = parseToml(now).root, was = (m                 ).doc.root;
+    const list = edits.filter((e) => { const v = valueAt(root, e.path); return !equalValue(v, valueAt(was, e.path)) && !equalValue(v, e.value); });
+    if (list.length) adopt(now);
+    return list.map((e) => "“" + labelOf(m                 , e.path) + "” was changed somewhere else in the meantime, to: " + valueText(m                 , e.path, valueAt(root, e.path)) + ". Press Save again to use your value.");
+  };
+  const settle = async (edits            )                => {
+    let late = edits;
+    for (const ms of [0, 1500, 4000, 8000]) {
+      if (ms) await new Promise((done) => window.setTimeout(done, ms));
+      const text = await store.read().catch(() => "");
+      if (!text || !m) return;
+      const now = parseToml(text).root;
+      late = edits.filter((e) => !equalValue(valueAt(now, e.path), e.value) && !isSecret(m                 , e.path, valueAt(now, e.path)));
+      if (!late.length) return;
+    }
+    problems = late.map((e) => "“" + labelOf(m                 , e.path) + "”: another settings file or program on this machine decides it.");
+    title = "Saved, but this stayed as it was.";
+  };
   const save = async ()                => {
     if (!m || busy) return;
     const edits = Array.from(m.edits.values());
-    problems = edits.filter((e) => e.value === REDACTED_VALUE).map((e) => e.path.join(".") + " holds a placeholder instead of a password.").concat(Array.from(wrong.values()), checkRules(m));
+    title = undefined;
+    problems = edits.filter((e) => e.value === REDACTED_VALUE).map((e) => e.path.join(".") + " holds a placeholder instead of a password.")
+      .concat(Array.from(wrong, ([id, w]) => "“" + labelOf(m                 , splitPath(id)) + "”: " + w.why), checkRules(m));
     if (problems.length) { paintFoot(); return; }
+    const here = part("mh-set-foot").contains(document.activeElement);
+    const back = ()       => { if (here && !box.contains(document.activeElement)) (box.querySelector             ('[data-act="set-save"]') || part("mh-set-body")).focus({ preventScroll: true }); };
     busy = true;
     paintFoot();
     const note = appliesText(m, edits);
-    problems = await store.write(edits);
+    problems = await store.write(edits, (now) => moved(now, edits));
     busy = false;
-    if (problems.length) { paintFoot(); return; }
-    edits.forEach((e) => m?.edits.delete(pathId(e.path)));
+    if (problems.length) { paintAll(); back(); return; }
+    for (const e of edits) if (m.edits.get(pathId(e.path)) === e) m.edits.delete(pathId(e.path));
+    adopt(editToml(m.doc.text, edits.map((e) => (typeof e.value === "string" && e.value && isSecret(m                 , e.path, valueAt((m                 ).doc.root, e.path)) ? { ...e, value: REDACTED_VALUE } : e))));
     say(store.saved + " " + note);
+    paintAll();
+    back();
+    await settle(edits);
     await load();
   };
 
@@ -3710,14 +3822,14 @@ function mountSettings(box             , store               , say              
     const id = t.dataset.set;
     if (!m || t.type === "checkbox" || t.tagName === "SELECT") return;
     const row = t.dataset.rowOf;
-    if (row) { take(row, () => withPart(m                 , fieldOf(m                 , splitPath(row)), Number(t.dataset.row), t.dataset.part || "", t.value)); return; }
+    if (row) { take(row, () => withPart(m                 , fieldOf(m                 , splitPath(row)), Number(t.dataset.row), t.dataset.part || "", t.value), t); return; }
     if (!id) return;
     const f = fieldOf(m, splitPath(id));
     take(id, () => {
       const v = readControl(f, t.value, valueAt((m                 ).doc.root, f.path));
       const ticked = f.kind === "apps" ? Array.from(box.querySelectorAll                  ("[data-app-of]")).filter((x) => x.dataset.appOf === id && x.checked).map((x) => x.value) : [];
       return f.kind === "apps" ? ticked.concat(v            ) : v;
-    });
+    }, t);
     const shown = t.parentElement && t.type === "color" ? t.parentElement.querySelector("code") : null;
     if (shown) shown.textContent = t.value;
   });
@@ -3737,17 +3849,18 @@ function mountSettings(box             , store               , say              
     const path = splitPath(form.dataset.id || "");
     const name = (form.elements.namedItem("name")                    ).value.trim();
     const w = m.words.fields.get(pathId(path));
-    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(name) || valueAt(m.doc.root, path.concat(name)) !== undefined) { say("Type a new name of letters, digits and hyphens, for example " + ((w && w.example) || "name") + "."); return; }
+    if (!new RegExp("^(?:" + (w?.names || "[A-Za-z0-9][A-Za-z0-9_.-]*") + ")$").test(name) || valueAt(m.doc.root, path.concat(name)) !== undefined) { say("Type a new name of letters, digits and hyphens, for example " + ((w && w.example) || "name") + "."); return; }
     const entry = (w && w.entry) || {};
     for (const k of Object.keys(entry)) setEdit(path.concat(name, k), entry[k]);
     paintAll();
+    Array.from(box.querySelectorAll             ("[data-field]")).find((x) => (x.dataset.field || "").startsWith(pathId(path.concat(name)) + "."))?.querySelector             ("[data-set]")?.focus();
   });
   box.addEventListener("click", (e) => {
     const b = (e.target           ).closest             ("[data-act]");
     if (!m || !b) { if (b && b.dataset.act === "set-again") void load(); return; }
     const act = b.dataset.act, id = b.dataset.id || "", path = splitPath(id);
     if (act === "set-save") void save();
-    else if (act === "set-undo-all") { m.edits.clear(); wrong.clear(); problems = []; tint(); paintAll(); }
+    else if (act === "set-undo-all") { m.edits.clear(); wrong.clear(); problems = []; title = undefined; tint(); paintAll(); }
     else if (act === "set-undo") { m.edits.delete(id); wrong.delete(id); tint(); paintAll(); }
     else if (act === "set-default") {
       const below = m.own && m.own.get(id) ? m.own.get(id)?.below : undefined;
@@ -3764,9 +3877,16 @@ function mountSettings(box             , store               , say              
       const rows = (Array.isArray(f.value) ? f.value : [])               ;
       take(id, () => (act === "row-add" ? rows.concat(emptyEntry(f)) : rows.filter((_r, n) => n !== Number(b.dataset.index))));
       paintAll();
+      const rowsOf = Array.from(box.querySelectorAll             ("[data-field]")).find((x) => x.dataset.field === id)?.querySelectorAll             ("details.mh-row");
+      if (act === "row-add" && rowsOf && rowsOf.length) { rowsOf[rowsOf.length - 1].setAttribute("open", ""); rowsOf[rowsOf.length - 1].querySelector("input")?.focus(); }
     } else if (act === "entry-remove") { for (const k of Array.from(m.edits.keys())) if (k.startsWith(id + ".")) m.edits.delete(k); setEdit(path, undefined); paintAll(); }
   });
-  window.addEventListener("beforeunload", (e) => { if (m && m.edits.size) e.preventDefault(); });
+  box.addEventListener("keydown", (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "s") return;
+    e.preventDefault();
+    if (m && m.edits.size) void save();
+  });
+  window.addEventListener("beforeunload", (e) => { if (m && (m.edits.size || wrong.size)) e.preventDefault(); });
   void load();
   return {
     show: (next) => {
@@ -3795,24 +3915,36 @@ function fileStore(seed        , start        , save                            
   let handle                    = null;
   const base = parseToml(seed).root;
   const whole = ()          => valueAt(parseToml(file).root, splitPath("settings_page.groups")) !== undefined;
+  const shown = ()         => (whole() ? file : editToml(seed, leavesOf(parseToml(file).root).filter((e) => !sameValue(e.value, valueAt(base, e.path)))));
   return {
     base: "#", saved: "Saved as mios.toml.",
     open: (text, h) => { parseToml(text); file = text; handle = h; },
     name: () => (handle ? handle.name : file ? "mios.toml" : "New settings file"),
-    read: async () => (whole() ? file : editToml(seed, leavesOf(parseToml(file).root).filter((e) => !sameValue(e.value, valueAt(base, e.path))))),
+    read: async () => shown(),
     about: async () => {
       if (whole()) return { shipped: file, own: null };
       const own            = new Map();
       for (const e of leavesOf(parseToml(file).root)) if (!sameValue(e.value, valueAt(base, e.path))) own.set(pathId(e.path), { path: e.path, below: valueAt(base, e.path) });
       return { shipped: seed, own };
     },
-    write: async (edits) => {
+    write: async (edits, check) => {
+      if (handle) {
+        try {
+          file = await (await handle.getFile()).text(); // another program may have changed it
+        } catch (_e) {
+          handle = null;
+        }
+      }
+      const wrong = check ? check(shown()) : [];
+      if (wrong.length) return wrong;
       const all = whole();
       const next = editToml(file, edits.map((e) => (!all && sameValue(e.value, valueAt(base, e.path)) ? { path: e.path, value: undefined } : e)));
       try {
         handle = await save(next, handle);
       } catch (e) {
-        return [(e         ).name === "AbortError" ? "You closed the window that asks where to save." : "The file could not be written: " + (e         ).message];
+        if ((e         ).name === "AbortError") return ["You closed the window that asks where to save."];
+        handle = null;
+        return ["The file could not be written: " + (e         ).message + " Press Save again to choose another place."];
       }
       file = next;
       return [];
@@ -3820,9 +3952,13 @@ function fileStore(seed        , start        , save                            
   };
 }
 
+function awaitedFile()         {
+  return new URLSearchParams(window.location.search).get("suggested_path") || "";
+}
+
 async function saveFile(text        , handle                   )                             {
   const pick = (window                           ).showSaveFilePicker;
-  const to = handle || (pick ? await pick({ suggestedName: "mios.toml", types: [{ description: "MiOS settings", accept: { "text/plain": [".toml"] } }] }) : null);
+  const to = handle || (pick ? await pick({ suggestedName: awaitedFile().split(/[\\/]/).pop() || "mios.toml", types: [{ description: "MiOS settings", accept: { "text/plain": [".toml"] } }] }) : null);
   if (to) {
     const w = await to.createWritable();
     await w.write(text);
@@ -3843,7 +3979,7 @@ function bootEditor()       {
   if (!root) return;
   const win = window                           ;
   const local = window.location.protocol === "file:";
-  const staged = win.MIOS_BOOTSTRAP_TOML || "";
+  const staged = win.MIOS_BOOTSTRAP_TOML || "", awaited = local ? awaitedFile() : "";
   const files = fileStore(seed, staged.trim() ? staged : "", saveFile);
   const store                = local ? files : serverStore("#");
   const style = document.createElement("style");
@@ -3851,12 +3987,13 @@ function bootEditor()       {
   document.head.appendChild(style);
   root.innerHTML = '<div class="mh-shell" data-nav-hidden="true"><header class="mh-top"><a class="mh-brand" href="' + (local ? "#" : "/") + '">Mi<b>OS</b></a>' +
     (local ? '<span class="mh-note mh-t mh-file" data-file></span><button class="mh-btn" type="button" data-file-act="new">New</button><button class="mh-btn" type="button" data-file-act="open">Open a file</button><input type="file" accept=".toml,text/plain" hidden>' : "") +
-    '</header><main class="mh-main" id="mh-main" tabindex="-1"><header class="mh-page-head"><h1 tabindex="-1">Settings</h1></header><div data-settings></div></main><div class="mh-toast" data-toast role="status"></div></div>';
+    '</header><main class="mh-main" id="mh-main" tabindex="-1"><header class="mh-page-head"><h1 tabindex="-1">Settings</h1></header>' +
+    (awaited ? '<section class="mh-card mh-doc"><b>The installer waits for this file:</b> <code>' + esc(awaited) + "</code><br>Choose “Open a file” and open it, change what you want, and save. Then go back to the installer and press Enter.</section><br>" : "") + '<div data-settings></div></main><div class="mh-toast" data-toast role="status"></div></div>';
   const toast = root.querySelector             ("[data-toast]")               ;
   const say = (text        )       => {
-    toast.textContent = text + (local && text.startsWith(store.saved) ? " Keep it in .config/mios in your home folder, then run “mios build”." : "");
+    toast.textContent = text + (local && text.startsWith(store.saved) ? (awaited ? " Go back to the installer and press Enter." : " Keep it in .config/mios in your home folder, then run “mios build”.") : "");
     toast.classList.add("open");
-    window.setTimeout(() => toast.classList.remove("open"), 8000);
+    window.setTimeout(() => toast.classList.remove("open"), 10000);
   };
   const item = ()         => {
     try { return decodeURIComponent(window.location.hash.replace(/^#\/?/, "")); } catch (_e) { return ""; }
@@ -3886,7 +4023,10 @@ function bootEditor()       {
     if (!win.showOpenFilePicker) { input?.click(); return; }
     void win.showOpenFilePicker({ types: [{ description: "MiOS settings", accept: { "text/plain": [".toml"] } }] }).then(async ([h]) => opened(await (await h.getFile()).text(), h)).catch(() => undefined);
   });
-  window.addEventListener("hashchange", () => view.show(item()));
+  window.addEventListener("hashchange", () => {
+    view.show(item());
+    root.querySelector("h1")?.focus();
+  });
   view.show(item());
   void view.reload().then(paint);
 }

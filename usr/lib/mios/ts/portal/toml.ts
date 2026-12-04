@@ -1,6 +1,6 @@
 // AI-hint: TOML for the Settings page: reads a settings file into tables with the place and the comment of every value, and changes single values in the text so that everything else (order, comments, numbers as written) stays as it was. Numbers and dates keep their written form: a 1.0 never comes back as a 1.
 // AI-related: /usr/lib/mios/ts/portal/settings.ts, /usr/lib/mios/ts/portal/setpage.ts, /usr/lib/mios/ts/portal/editor.ts, /tests/test-portal-settings.sh
-// AI-functions: TomlNum, newTable, isTable, pathId, parseToml, emitValue, emitKey, valueAt, copyValue, sameValue, editToml
+// AI-functions: TomlNum, newTable, isTable, pathId, parseToml, emitValue, emitKey, valueAt, copyValue, sameValue, equalValue, editToml
 
 /** A number or a date, as written. */
 export class TomlNum {
@@ -273,6 +273,14 @@ export function copyValue(v: TomlValue): TomlValue {
 /** The same value? 1 and 1.0 are not. */
 export function sameValue(a: TomlValue | undefined, b: TomlValue | undefined): boolean {
   return a === b || (a !== undefined && b !== undefined && emitValue(a) === emitValue(b));
+}
+
+/** The same for the machine? 1.50 and 1.5 are, whoever wrote the file. */
+export function equalValue(a: TomlValue | undefined, b: TomlValue | undefined): boolean {
+  if (a instanceof TomlNum && b instanceof TomlNum) return a.raw === b.raw || Number(a.raw.replace(/_/g, "")) === Number(b.raw.replace(/_/g, ""));
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, n) => equalValue(x, b[n]));
+  if (isTable(a) && isTable(b)) return Object.keys(a).length === Object.keys(b).length && Object.keys(a).every((k) => k in b && equalValue(a[k], b[k]));
+  return a === b;
 }
 
 export interface TomlEdit {
