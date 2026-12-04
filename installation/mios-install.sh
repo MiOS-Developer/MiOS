@@ -664,7 +664,7 @@ check_network() {
 
 install_prerequisites() {
     local missing=()
-    for cmd in git curl openssl; do
+    for cmd in git curl openssl python3; do
         command -v "$cmd" &>/dev/null || missing+=("$cmd")
     done
     [[ ${#missing[@]} -eq 0 ]] && return 0
@@ -1532,86 +1532,32 @@ _resolve_mios_toml() {
     return 1
 }
 
-_get_pkgs_from_file() {
-    local category="$1"
-    local file="$2"
-    [[ -f "$file" ]] || return 1
-
-    awk -v section="packages.${category}" '
-        /^\[/ {
-            in_section = 0
-            collecting = 0
-            line = $0
-            sub(/^\[/, "", line); sub(/\][[:space:]]*$/, "", line)
-            gsub(/[[:space:]]/, "", line)
-            if (line == section) in_section = 1
-            next
-        }
-        in_section && /^[[:space:]]*pkgs[[:space:]]*=/ {
-            sub(/^[^=]*=[[:space:]]*/, "", $0)
-            collecting = 1
-        }
-        collecting {
-            print
-            if ($0 ~ /\][[:space:]]*$/) { collecting = 0 }
-        }
-    ' "$file" \
-        | tr -d '[]' \
-        | tr ',' '\n' \
-        | sed -E "s/[[:space:]]*\"([^\"]*)\"[[:space:]]*\$/\\1/" \
-        | sed '/^[[:space:]]*$/d' \
-        | sed -E 's/[[:space:]]*#.*$//' \
-        | tr '\n' ' '
+# The packages of every enabled [packages.*] section whose name matches $1; the host's mios.toml wins. A text
+# search took words out of the comments for package names, and dnf then refused the whole list.
+_packages_matching() {
+    python3 -I - "$1" "${MIOS_TOML_LAYERS:-/etc/mios/mios.toml:/usr/share/mios/mios.toml}" <<'PY'
+import os, re, sys, tomllib
+layers = []
+for path in filter(os.path.isfile, sys.argv[2].split(":")):
+    with open(path, "rb") as handle:
+        layers.append(tomllib.load(handle).get("packages", {}))
+packages = {}
+for name in dict.fromkeys(key for layer in layers for key in layer if re.match(sys.argv[1], key)):
+    found = [layer[name] for layer in layers if isinstance(layer.get(name), dict)]
+    if next((section["enable"] for section in found if "enable" in section), True):
+        packages.update(dict.fromkeys(next((section["pkgs"] for section in found if section.get("pkgs")), [])))
+print(*packages)
+sys.exit(not packages)
+PY
 }
 
 get_packages_from_toml() {
-    local category="$1"
-    local pkgs
-
-    if [[ -f "/etc/mios/mios.toml" ]]; then
-        pkgs=$(_get_pkgs_from_file "$category" "/etc/mios/mios.toml")
-        if [[ -n "${pkgs// }" ]]; then
-            echo "$pkgs"
-            return 0
-        fi
-    fi
-
-    if [[ -f "/usr/share/mios/mios.toml" ]]; then
-        pkgs=$(_get_pkgs_from_file "$category" "/usr/share/mios/mios.toml")
-        if [[ -n "${pkgs// }" ]]; then
-            echo "$pkgs"
-            return 0
-        fi
-    fi
-
-    return 1
+    _packages_matching "${1}\$"
 }
 
+# Stage 55 compiles the native programs before any stage can install the toolchain, so that is not excluded.
 get_all_packages_except() {
-    local excl="^(repos|kernel|k3s-selinux-build|looking-glass-build|cockpit-plugins-build|self-build|build-toolchain)$"
-    local master_toml
-    master_toml="$(_resolve_mios_toml)"
-    [[ -n "$master_toml" ]] || return 1
-
-    local categories
-    categories=$(awk '/^\[packages\./ {
-        line = $0
-        sub(/^\[packages\./, "", line)
-        sub(/\][[:space:]]*$/, "", line)
-        gsub(/[[:space:]]/, "", line)
-        print line
-    }' "$master_toml")
-
-    local cat pkgs
-    for cat in $categories; do
-        if [[ ! "$cat" =~ $excl ]]; then
-            pkgs=$(get_packages_from_toml "$cat")
-            if [[ -n "$pkgs" ]]; then
-                echo -n "$pkgs "
-            fi
-        fi
-    done
-    echo ""
+    _packages_matching '(?!(repos|kernel|windows|k3s-selinux-build|looking-glass-build|cockpit-plugins-build|self-build)$)'
 }
 
 trigger_mios_install() {
@@ -1776,13 +1722,19 @@ trigger_mios_install() {
             if [[ -n "$pkgs" ]]; then
                 log_info "Installing full 'MiOS' component stack..."
                 spin_start "dnf install (this takes several minutes)"
+                # One name that no repository offers must not withhold the rest. What a stage cannot do
+                # without, it installs strictly itself.
                 # shellcheck disable=SC2086
-                if ! $dnf_cmd install -y --best $pkgs; then
+                if ! $dnf_cmd install -y --best --skip-unavailable $pkgs; then
                     spin_stop
                     log_err "System package installation failed"
                     return 1
                 fi
                 spin_stop
+                local absent
+                # shellcheck disable=SC2086
+                absent="$(LC_ALL=C rpm -q --whatprovides $pkgs | sed -n 's/^no package provides //p' | paste -sd ' ')" || true
+                [[ -z "$absent" ]] || log_warn "No repository offers: ${absent}"
                 log_ok "Package installation complete"
             else
                 log_err "No system packages resolved from mios.toml"
@@ -1913,7 +1865,7 @@ do_install_core() {
     fi
 
     if [[ $system_rc -ne 0 ]]; then
-        log_err "Installation incomplete: 'python3 /automation/mios-apply --status' lists the stages that failed"
+        log_err "Installation incomplete: 'sudo python3 /automation/mios-apply --status' lists what is missing"
         return 1
     fi
 

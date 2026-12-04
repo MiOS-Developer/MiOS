@@ -33,6 +33,39 @@ def test_empty_dir_failure():
         proc = subprocess.run(["bash", script_copy], capture_output=True, text=True)
         assert proc.returncode != 0, f"Expected non-zero exit code when run on empty dir/non-root, got 0\n{proc.stdout}"
 
+def test_package_list_comes_from_the_toml_not_its_comments():
+    """dnf got words like "browsers" and winget names, refused the list, and a new machine got no package."""
+    source = pathlib.Path(_ROOT, "installation", "mios-install.sh").read_text()
+    functions = "".join(_function(source, name) for name in
+                        ("_packages_matching", "get_packages_from_toml", "get_all_packages_except"))
+    with tempfile.TemporaryDirectory(prefix="mios-install-packages-") as tmp:
+        host, vendor = pathlib.Path(tmp, "host.toml"), pathlib.Path(tmp, "vendor.toml")
+        host.write_text('[packages.gaming]\nenable = false\n[packages.utils]\npkgs = ["jq", "fzf"]\n')
+        vendor.write_text("""[packages]
+sections = ["utils"]
+[packages.repos]
+pkgs = ["repo-release"]
+[packages.windows]
+pkgs = ["Git.Git"]
+[packages.gaming]
+pkgs = ["steam"]
+[packages.utils]
+pkgs = ["jq"]
+[packages.build-toolchain]
+pkgs = [
+  "rust",  # stage 55, the native build, needs it
+  "cargo",
+]
+""")
+        for call, expected in (("get_all_packages_except", {"jq", "fzf", "rust", "cargo"}),
+                               ("get_packages_from_toml repos", {"repo-release"}),
+                               ("get_packages_from_toml absent", set())):
+            result = subprocess.run(["bash", "-c", functions + call], capture_output=True, text=True,
+                                    env=dict(os.environ, MIOS_TOML_LAYERS=f"{host}:{vendor}"))
+            assert set(result.stdout.split()) == expected, (call, result)
+            assert (result.returncode == 0) == bool(expected), (call, result)
+
+
 def test_linux_core_dispatch():
     installer = pathlib.Path(_ROOT, "installation", "mios-install.sh")
     for mode in ("fhs", "bootc"):
@@ -503,6 +536,7 @@ dnf5() {
     printf 'Fixture transaction completed\n'
 }
 dnf() { dnf5 "$@"; }
+rpm() { printf 'no package provides fixture-system\n'; return 1; }
 systemd-sysusers() {
     printf 'sysusers\n' >> "$MIOS_TEST_TRACE"
     [[ "$MIOS_TEST_FAIL" != sysusers ]]
@@ -583,7 +617,7 @@ MIOS_FHS_TOTAL_ROOT_MERGE=1
                 env=env, capture_output=True, text=True)
             recorded = trace.read_text()
             assert "MUTATION" not in recorded, recorded
-            assert "--skip-unavailable" not in recorded, recorded
+            assert "dnf install -y fixture-repo" in recorded or "dnf install" not in recorded, recorded
             if failure:
                 assert result.returncode != 0, (failure, result)
                 assert failures[failure] in result.stderr, (failure, result)
@@ -594,7 +628,8 @@ MIOS_FHS_TOTAL_ROOT_MERGE=1
             else:
                 assert result.returncode == 0, result
                 assert "FHS system init complete" in result.stdout, result
-                assert "dnf install -y --best fixture-system" in recorded
+                assert "dnf install -y --best --skip-unavailable fixture-system" in recorded
+                assert "No repository offers: fixture-system" in result.stdout + result.stderr, result
                 assert "sysusers" in recorded and "tmpfiles" in recorded
                 assert "root-merge / fixture-system-repository main" in recorded
                 order = [recorded.index(step) for step in (
@@ -1489,6 +1524,7 @@ LINUX_USER=operator
 def main() -> int:
     print("[test-install-fhs] Running install-fhs verification...")
     test_empty_dir_failure()
+    test_package_list_comes_from_the_toml_not_its_comments()
     test_linux_core_dispatch()
     test_password_prompt_preserves_literal_values()
     test_invalid_password_refused_before_account_mutation()
