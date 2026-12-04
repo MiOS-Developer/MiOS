@@ -58,6 +58,11 @@ class OpenWebUIOnAnInstalledMachine(unittest.TestCase):
         self.assertEqual([launchers[name]['port_key'] for name in chat],['open_webui'])
         self.assertIn(chat[0],self.config['theme']['shell']['dock_pinned'])
 
+    def test_the_microphone_uses_the_local_speech_service(self):
+        env=dict(row.strip('"').split('=',1) for row in self.config['containers']['mios-open-webui']['Container']['Environment'])
+        self.assertEqual(env.get('AUDIO_STT_ENGINE'),'openai')
+        self.assertEqual(env.get('AUDIO_STT_OPENAI_API_BASE_URL'),env['OPENAI_API_BASE_URL'])
+
     def test_no_launcher_opens_an_api_base(self):
         # GET /v1 on the Hermes gateway is a bare 404.
         self.assertEqual([name for name,entry in self.config['desktop']['launchers'].items()

@@ -17808,6 +17808,10 @@ Environment = [
   "RAG_EMBEDDING_MODEL=nomic-embed-text",
   "RAG_OPENAI_API_BASE_URL=http://host.containers.internal:${MIOS_PORTS_LLM_LIGHT:-8500}/v1",
   "RAG_OPENAI_API_KEY=sk-noop",
+  # The microphone: MiOS speech-to-text, not a model Open WebUI would download on first use.
+  "AUDIO_STT_ENGINE=openai",
+  "AUDIO_STT_MODEL=whisper-1",
+  "AUDIO_STT_OPENAI_API_BASE_URL=http://host.containers.internal:${MIOS_PORTS_AGENT_PIPE:-8700}/v1",
   "TASK_MODEL_EXTERNAL=${MIOS_OWUI_MODEL_ID}",
   "ENABLE_TITLE_GENERATION=True",
   "ENABLE_TAGS_GENERATION=True",
