@@ -4,7 +4,7 @@
 #          pop-ups become MiOS notifications, the desktop target starts every service that belongs to it, the on-screen
 #          keyboard types and the lock screen comes up. Each case runs the real install stage or program in private and reads the result the way an application does.
 # AI-related: automation/10-locale-theme.sh, automation/57-gnome.sh, etc/dconf/db/local.d/00-mios-theme, usr/share/mios/mios.toml, usr/libexec/mios/mios-steam-notify-bridge, usr/share/mios/quickshell/VirtualKeyboard.qml, usr/share/mios/theme/templates/hyprlock.conf.tmpl
-# AI-functions: Sandbox, SystemThemeDefaults, SteamNotifications, SessionServices, OnScreenKeyboard, LockScreen, Launchers, AdministratorPrompt
+# AI-functions: Sandbox, SystemThemeDefaults, SteamNotifications, SessionServices, OnScreenKeyboard, LockScreen, Launchers, AdministratorPrompt, Packages
 import importlib.machinery
 import importlib.util
 import json
@@ -303,6 +303,12 @@ class AdministratorPrompt(unittest.TestCase):
                 Timer { running: true; interval: 500; onTriggered: { dialog.input.text = "pw"; dialog.submitSecret() } }""",
                                   MIOS_SECRET_PROMPT_REPLY=reply.name)
             self.assertEqual(pathlib.Path(reply.name).read_text(), "pw", said)
+
+
+class Packages(unittest.TestCase):
+    def test_the_compositor_finds_its_dialog_program(self):
+        """Hyprland looks for hyprland-dialog at every start and puts a warning on screen when it is missing."""
+        self.assertIn("hyprland-guiutils", SSOT["packages"]["hyprland"]["pkgs"])
 
 
 if __name__ == "__main__":

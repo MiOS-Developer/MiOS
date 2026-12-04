@@ -11561,6 +11561,7 @@ force_zero_scaling = false
 enable = true
 pkgs = [
     "hyprland",
+    "hyprland-guiutils",  # the "application is not responding" dialog; without it the compositor warns at every login
     # The configured glass login uses greetd, cage and the tuigreet fallback.
     "greetd", "cage", "tuigreet",
     "alacritty",
