@@ -593,7 +593,8 @@ CREATE TABLE IF NOT EXISTS gateway_sessions (
 
 -- ── the Portal as the login of the other services (agent-pipe mios_pipe/auth.py) ──
 --   portal_client: a program and the exact callbacks it registered (a JSON list); allowed = 1 once a person allowed it.
---   portal_code:   a single-use authorization code, stored as its SHA-256. Times are epoch seconds.
+--   portal_code:   a single-use authorization code, stored as its SHA-256, or the number of a device that waits to be
+--                  let in (resource = 'device', redirect_uri = which device). Times are epoch seconds.
 --   portal_session: a login (id = login) and the tokens made under it, each stored as its SHA-256. Without the row of
 --   its login a token is worth nothing. password is the SHA-256 of the user's password_hash when they signed in.
 CREATE TABLE IF NOT EXISTS portal_client (
@@ -617,8 +618,10 @@ CREATE TABLE IF NOT EXISTS portal_session (
     host     text NOT NULL,
     username text NOT NULL,
     password text NOT NULL,
-    expires  double precision NOT NULL
+    expires  double precision NOT NULL,
+    device   text
 );
+ALTER TABLE portal_session ADD COLUMN IF NOT EXISTS device text;
 
 -- ── WS-5: native Postgres Row-Level Security (defense-in-depth owner scoping) ──
 -- RESEARCHED best practice (AWS / Supabase / Postgres RLS guides): the app sets a

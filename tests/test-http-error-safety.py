@@ -310,6 +310,7 @@ class PortalSessionTests(unittest.TestCase):
         scope = {"os": os, "hashlib": hashlib, "hmac": hmac, "base64": base64,
                  "time": time, "Optional": __import__("typing").Optional,
                  "_portal_login": lambda: applied,
+                 "mios_credentials": SimpleNamespace(session_key=lambda _password: None),     # test_mios_devices.py
                  "_PORTAL_TOML": {"portal": config or {}, "identity": {"default_password": "test-password"}}}
         with patch.dict(os.environ, environment or {}, clear=True):
             exec(compile(ast.Module(nodes, type_ignores=[]), PORTAL, "exec"), scope)

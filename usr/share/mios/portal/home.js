@@ -1027,6 +1027,7 @@ function renderShell(view      , place       )         {
     '<div class="mh-seg" role="group" aria-label="Colors">' + [["dark", "Dark"], ["light", "Light"], ["auto", "Device"]].map(([v, l]) =>
       '<button type="button" data-act="mode" data-value="' + v + '" aria-pressed="false">' + l + "</button>").join("") + "</div>" +
     '<button type="button" data-act="install">Install app</button>' +
+    '<a href="/portal/devices">Devices</a>' +
     '<a href="/portal/classic">Classic dashboard</a>' +
     '<a href="/portal/home.json" target="_blank" rel="noopener">Raw facts (JSON)</a>' +
     '<a href="/portal/logout" data-act="logout">Log out</a>' +

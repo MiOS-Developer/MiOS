@@ -977,7 +977,7 @@ def test_the_portal_is_the_login_of_other_services():
             check(f"a token for {tools} is refused by {label}", got[0] == 401, got[0])
         check("the Portal's own session is refused on another host",
               (asked(tools, session.partition("=")[2])[0], asked(tools, Cookie=session)[0]) == (401, 401))
-        store.run("INSERT INTO portal_session SELECT :id, login, :host, username, password, expires FROM portal_session"
+        store.run("INSERT INTO portal_session SELECT :id, login, :host, username, password, expires, device FROM portal_session"
                   " WHERE id = login LIMIT 1", {"id": auth._hash("text.signature"), "host": tools})
         check("a row in the database without the signature signs nobody in", asked(tools, "text.signature")[0] == 401)
 

@@ -180,7 +180,7 @@ async def peercred_auth_mw(request, call_next):
 
 # What a browser loads before it can sign in. Everything else behind the Portal needs the session.
 SIGN_IN_PATHS = frozenset({
-    "/login", "/portal/login", "/portal/logout", "/sw.js", "/portal/manifest.webmanifest",
+    "/login", "/portal/login", "/portal/logout", "/portal/device", "/portal/devices", "/sw.js", "/portal/manifest.webmanifest",
     "/portal/icon.svg", "/portal/icon-192.png", "/portal/icon-512.png",
     "/.well-known/oauth-authorization-server", "/portal/register", "/portal/authorize", "/portal/token"})
 # A stream or terminal that is already open outlives its session by at most these two together, 5 seconds.
@@ -227,10 +227,14 @@ def _own_page(conn):
 def _page(text, status=200):
     """A plain page for the person in front of the browser."""
     return HTMLResponse(f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>MiOS sign-in</title>
-<meta name="viewport" content="width=device-width, initial-scale=1"></head><body>{text}</body></html>""", status,
+<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark">
+<style>body{{font:18px/1.5 system-ui,sans-serif;max-width:34em;margin:2em auto;padding:0 1em}}button,input{{font:inherit;padding:.4em 1em}}
+li{{margin:.8em 0}}</style></head><body>{text}</body></html>""", status,
                         {"Cache-Control": "no-store", "Content-Security-Policy": "frame-ancestors 'none'"})
 
 
+# On the login page (devices.py).
+WITHOUT_PASSWORD = '<button class="other" formaction="/portal/device" formnovalidate>Sign in without a password</button>'
 NO_ANSWER = "<p>MiOS cannot check your sign-in: its database does not answer. Try again in a minute.</p>"
 
 
@@ -266,11 +270,16 @@ class TailnetSignIn:
         await self.forwarded(scope, receive, send)
 
     async def _gate(self, scope, receive, send):
+        scope["mios_offer"] = WITHOUT_PASSWORD
         if scope["type"] == "lifespan" or not self._through_tailnet(scope):
             return await self.app(scope, receive, send)
         scope["mios_tailnet"] = True        # [portal].require_login = false never applies here (portal.py)
         scope["mios_people"] = shared_login.enabled()       # the login page asks for a name
+        scope["mios_offer"] += '<div class="hint">You then allow this device where you are already signed in.</div>'
         conn, http, path = HTTPConnection(scope), scope["type"] == "http", scope["path"]
+        if "tailscale-funnel-request" in conn.headers:      # published to the internet: not even the login page
+            return await (_refuse("tailnet only", 403)(scope, receive, send) if http else
+                          send({"type": "websocket.close", "code": 1008}))
         own = _own_page(conn)
         if own and http and path in SIGN_IN_PATHS:
             if path == "/portal/login" and scope["method"] == "POST":
@@ -341,7 +350,7 @@ async def _session(token, host=""):
     if not token or not token.isascii() or not (shared_login.enabled() or (
             hmac.compare_digest(signature, _signature(text, host)) if host else portal._portal_token_ok(token))):
         return {}
-    rows = await _db("SELECT l.id, l.username, l.password, l.expires, t.host, a.uid, a.is_admin, a.meta,"
+    rows = await _db("SELECT l.id, l.username, l.password, t.expires, t.host, a.uid, a.is_admin, a.meta,"
                  " a.password_hash"
                      " FROM portal_session t JOIN portal_session l ON l.id = t.login JOIN account a ON a.name = l.username"
                      " WHERE t.id = %(id)s AND a.kind = 'user' AND a.enabled AND a.password_hash IS NOT NULL",
@@ -438,22 +447,55 @@ async def tailnet_login(request):
     if not (rows and _may_use(rows[0], "portal")
             and await asyncio.to_thread(_password_ok, user, password, rows[0]["password_hash"])):
         return _refuse("incorrect password", 401) if wants_json else RedirectResponse("/login?e=1", status_code=303)
-    token = secrets.token_urlsafe(32) if shared_login.enabled() else portal._portal_make_token(secrets.token_urlsafe(16))
-    now = time.time()
-    await _db("DELETE FROM portal_session WHERE expires < %(now)s", {"now": now})
-    if await _db("INSERT INTO portal_session (id, login, host, username, password, expires) VALUES"
-                 " (%(id)s, %(id)s, '', %(user)s, %(password)s, %(expires)s)",
-                 {"id": _hash(token), "user": user, "password": _hash(rows[0]["password_hash"]),
-                  "expires": now + portal.PORTAL_SESSION_TTL}) is None:
+    token = await _log_in(user, rows[0]["password_hash"], await device(request), portal.PORTAL_SESSION_TTL)
+    if token is None:
         return _refuse("temporarily_unavailable", 503) if wants_json else _page(NO_ANSWER, 503)
     _ATTEMPTS.pop(address, None)
     if wants_json:
         return JSONResponse({"token": token, "user": user, "expires_in": portal.PORTAL_SESSION_TTL},
                             headers={"Cache-Control": "no-store"})
+    return _welcome(request, token, portal.PORTAL_SESSION_TTL)
+
+
+async def device(request):
+    """What Tailscale knows about the device behind a request, for the person who reads it. It opens nothing: the owner's
+    Tailscale login is also on cloud machines, and their own computers are tagged, so they belong to nobody there."""
+    address = request.client.host if request.client else ""
+    try:
+        ipaddress.ip_address(address)
+        asked = await asyncio.create_subprocess_exec("tailscale", "whois", "--json", address, stdout=asyncio.subprocess.PIPE,
+                                                     stderr=asyncio.subprocess.DEVNULL)
+        try:
+            found = json.loads((await asyncio.wait_for(asked.communicate(), ANSWER_S))[0])
+        finally:
+            if asked.returncode is None:
+                asked.kill()
+        node = found["Node"]
+        name = f"{node['ComputedName']} ({node['Hostinfo']['OS']})"
+        return name if node.get("Tags") else f"{name}, {found['UserProfile']['LoginName']}"
+    except (OSError, ValueError, KeyError, TypeError, TimeoutError):
+        return address
+
+
+async def _log_in(user, password_hash, where, ttl):
+    """The token of a new login on the device `where`, or None when PostgreSQL did not save it."""
+    from mios_pipe.routing import portal
+    token = secrets.token_urlsafe(32) if shared_login.enabled() else portal._portal_make_token(secrets.token_urlsafe(16), ttl)
+    now = time.time()
+    await _db("DELETE FROM portal_session WHERE expires < %(now)s", {"now": now})
+    saved = await _db("INSERT INTO portal_session (id, login, host, username, password, expires, device) VALUES"
+                      " (%(id)s, %(id)s, '', %(user)s, %(password)s, %(expires)s, %(device)s)",
+                      {"id": _hash(token), "user": user, "password": _hash(password_hash), "expires": now + ttl, "device": where})
+    return None if saved is None else token
+
+
+def _welcome(request, token, ttl):
+    """Send a browser that just signed in to the page it came for."""
+    from mios_pipe.routing import portal
     page = request.cookies.get("mios_next", "")
     response = RedirectResponse(page if page.startswith("/portal/authorize?") else "/", status_code=303)
-    response.set_cookie(portal.PORTAL_COOKIE, token, max_age=portal.PORTAL_SESSION_TTL, httponly=True, samesite="lax",
-                        path="/", secure=request.scope["scheme"] == "https")
+    response.set_cookie(portal.PORTAL_COOKIE, token, max_age=ttl, httponly=True, samesite="lax", path="/",
+                        secure=request.scope["scheme"] == "https")
     return response
 
 
@@ -570,7 +612,7 @@ async def oauth_authorize(request: Request) -> Response:
         response = RedirectResponse("/login", status_code=303)
         response.delete_cookie("mios_portal", path="/")
         response.set_cookie("mios_next", f"{request.url.path}?{request.url.query}", max_age=600, httponly=True,
-                            samesite="lax", path="/portal/login", secure=request.scope["scheme"] == "https")
+                            samesite="lax", path="/portal", secure=request.scope["scheme"] == "https")
         return response
     to, service = _url(back), resource.removeprefix("https://")
     if request.method == "GET":
@@ -595,6 +637,7 @@ async def oauth_authorize(request: Request) -> Response:
 async def oauth_token(request: Request) -> JSONResponse:
     """Change a code for a token that works for one service. Only the program, callback, resource and proof it was made for
     can use it, and only while the login it came from lasts."""
+    from mios_pipe.routing import portal
     form = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
     # One statement takes the code out, so of two exchanges at once only one finds it, on any machine of this database.
     rows = await _db("DELETE FROM portal_code WHERE code_hash = %(code)s RETURNING client_id, redirect_uri, resource,"
@@ -610,9 +653,10 @@ async def oauth_token(request: Request) -> JSONResponse:
     service, text = rows[0]["resource"].removeprefix("https://"), secrets.token_urlsafe(32)
     token = text if shared_login.enabled() else f"{text}.{_signature(text, service)}"
     made = await _db("INSERT INTO portal_session (id, login, host, username, password, expires) SELECT CAST(%(id)s AS text),"
-                     " id, CAST(%(host)s AS text), username, password, expires FROM portal_session"
-                     " WHERE id = %(login)s AND expires > %(now)s RETURNING expires",
-                     {"id": _hash(token), "host": service, "login": rows[0]["login"], "now": now})
+                     " id, CAST(%(host)s AS text), username, password, CASE WHEN expires < %(end)s THEN expires ELSE %(end)s END"
+                     " FROM portal_session WHERE id = %(login)s AND expires > %(now)s RETURNING expires",
+                     {"id": _hash(token), "host": service, "login": rows[0]["login"], "now": now,
+                      "end": now + portal.PORTAL_SESSION_TTL})
     if not made:
         return _refuse("temporarily_unavailable", 503) if made is None else _refuse("invalid_grant")
     return JSONResponse({"access_token": token, "token_type": "Bearer", "expires_in": int(made[0]["expires"] - now)},

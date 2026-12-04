@@ -4402,6 +4402,8 @@ _configure_auth(
 )
 
 app.include_router(_signin_router)
+from mios_pipe.devices import device_router as _device_router  # noqa: E402
+app.include_router(_device_router)
 app.middleware("http")(_usage_completeness_mw)
 app.middleware("http")(_inbound_auth_mw)
 

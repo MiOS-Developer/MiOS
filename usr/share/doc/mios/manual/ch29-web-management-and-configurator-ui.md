@@ -19,6 +19,10 @@ The configuration dashboard allows graphical form editing of system parameters.
 - **Precedence**: Writes updates back to user and host files.
 - **Sync**: Triggers `mios-sync-env` to apply updates.
 
+**Without a password:** the login page offers to show a number. The person enters it on a device that is already signed in (the menu with their name, then Devices), or on the machine itself at `http://localhost:<[ports].agent_pipe>/portal/devices`. That device then stays signed in for `[portal].device_ttl`. The same page signs out a lost device. A published default password works on the machine itself only.
+
+Tailscale says which device asks, and the page shows it. It does not let anyone in: the owner's Tailscale login is also on cloud machines, and a machine with a tag belongs to nobody.
+
 #### System References
 
 - Relevant configurations: `mios.toml`
@@ -62,6 +66,10 @@ A program gets its token through the MCP authorization flow (OAuth 2.1 with PKCE
 
 Every request from the tailnet asks PostgreSQL. A login and all tokens made under it end when the person logs out, is disabled or gets a new password. A terminal or stream that is already open ends within 5 seconds. When PostgreSQL does not answer, nobody gets in through the tailnet; the login on the machine itself, `http://localhost:<[ports].agent_pipe>`, still works.
 
+**Without a password:** the login page offers to show a number. The person enters it on a device that is already signed in (the menu with their name, then Devices), or on the machine itself at `http://localhost:<[ports].agent_pipe>/portal/devices`. That device then stays signed in for `[portal].device_ttl`. The same page signs out a lost device. A published default password works on the machine itself only.
+
+Tailscale says which device asks, and the page shows it. It does not let anyone in: the owner's Tailscale login is also on cloud machines, and a machine with a tag belongs to nobody.
+
 #### System References
 
 - Relevant configurations: `mios.toml`
@@ -87,6 +95,10 @@ Config settings are synchronized back to target system files on save.
 - **Sync script**: Syncing handled by Python and PowerShell tools.
 - **Update Checks**: Validates configuration integrity before reboot.
 - **State Merging**: Merges updates without breaking custom changes.
+
+**Without a password:** the login page offers to show a number. The person enters it on a device that is already signed in (the menu with their name, then Devices), or on the machine itself at `http://localhost:<[ports].agent_pipe>/portal/devices`. That device then stays signed in for `[portal].device_ttl`. The same page signs out a lost device. A published default password works on the machine itself only.
+
+Tailscale says which device asks, and the page shows it. It does not let anyone in: the owner's Tailscale login is also on cloud machines, and a machine with a tag belongs to nobody.
 
 #### System References
 

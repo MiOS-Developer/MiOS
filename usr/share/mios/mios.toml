@@ -1798,7 +1798,8 @@ CREATE TABLE portal_session (
     host     text NOT NULL,
     username text NOT NULL,
     password text NOT NULL,
-    expires  double precision NOT NULL
+    expires  double precision NOT NULL,
+    device   text
 );
 
 -- Each machine signs in as itself: CREATE ROLE "<machine>" LOGIN IN ROLE portal
@@ -1827,6 +1828,9 @@ require_login = true     # false ONLY if a reverse proxy already authenticates; 
 # other answer refuses. With the caller's Cookie it is the Portal's own session; with ?host=<the service's address without
 # https://> and the caller's Authorization, a token made for exactly that address, which a program gets through the MCP
 # authorization flow. So each of two services under one name needs its own token.
+# Without a password (mios_pipe/devices.py): a phone or computer shows a number, and the person enters it on a device that
+# is signed in, or on the machine itself at http://localhost:<[ports].agent_pipe>/portal/devices. That page also signs out a
+# lost device. So a published default password never has to work from another machine, and it does not.
 # Through the tailnet a login also needs an enabled user in PostgreSQL who may use the Portal (account.meta, or the
 # owner). It ends when they log out, are disabled or get a new password. The password is the one below until
 # [accounts].apply names "portal"; then each person signs in with their own from PostgreSQL. Do that only once PostgreSQL
@@ -1838,6 +1842,7 @@ require_login = true     # false ONLY if a reverse proxy already authenticates; 
 user          = ""       # empty = inherits [identity].username
 password      = ""       # empty = inherits [identity].default_password
 session_ttl   = 604800   # signed-cookie lifetime in seconds (default 7 days)
+device_ttl    = 7776000  # how long a device that was let in with a number stays signed in (90 days)
 session_kdf_iterations = 600000  # PBKDF2-HMAC-SHA-256; minimum 600000, derived once per worker
 # secret: empty = derive the cookie-HMAC key from the password (so rotating the
 # password or KDF work factor invalidates live sessions). Set a stable value
@@ -13338,6 +13343,7 @@ enabled    = true
 # the vendor default refuses it. test_mios_tailscale_sync checks the portal list against
 # agent-pipe's route table. The Portal is published from [ports].portal_tailnet, where agent-pipe
 # asks every request for the Portal login; never from agent_pipe, which is for this machine's own programs.
+# It needs no `credential`: that login refuses a published default itself, and the owner gets in without a password.
 [tailscale.serve.routes.portal]
 enabled = true
 proto = "https"
@@ -13354,10 +13360,9 @@ auth_probe_paths = [
   "/dci/schema", "/dci/deliberate", "/kg/lookup",
   "/mios.html", "/portal/terminal/0", "/portal/search",
   "/portal/proxy/0", "/portal/proxy/0/0", "/portal/session",
-  "/portal/home.json", "/portal/home.js", "/portal/home/desktops", "/portal/classic",
+  "/portal/home.json", "/portal/home.js", "/portal/home/desktops", "/portal/classic", "/portal/device", "/portal/devices",
   "ws:/v1/events/ws", "ws:/portal/term/0", "ws:/portal/proxy/0/0",
 ]
-credential = "portal"
 
 # The read-only inter-agent share: mios-agent-share.service (a DynamicUser that serves
 # only world-readable regular files and refuses every symlink) behind this proxy.

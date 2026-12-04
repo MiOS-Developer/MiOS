@@ -99,6 +99,8 @@ input:focus{outline:none;border-color:var(--accent)}
 button{width:100%;background:var(--accent);border:0;color:#1a1230;font-weight:700;
 font-size:15px;border-radius:10px;padding:12px;cursor:pointer}
 button:hover{background:color-mix(in srgb,var(--accent) 85%,#fff)}
+.other{background:none;border:1px solid var(--line);color:var(--fg);margin-top:18px}
+.other:hover{background:color-mix(in srgb,var(--fg) 8%,transparent)}
 .err{background:color-mix(in srgb,var(--bad) 18%,transparent);
 border:1px solid color-mix(in srgb,var(--bad) 50%,transparent);color:var(--fg);
 border-radius:9px;padding:9px 12px;font-size:13px;margin-bottom:14px}
@@ -112,6 +114,7 @@ border-radius:9px;padding:9px 12px;font-size:13px;margin-bottom:14px}
     autocomplete="current-password" required>
   <button type="submit">Sign in</button>
   <div class="hint">Sign in with your MiOS password.</div>
+  {OTHER}
 </form>
 <script>
 // Register the SW on the login page too so the app is installable BEFORE auth

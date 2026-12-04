@@ -1,0 +1,158 @@
+# AI-hint: Signs a phone or computer in to the Portal without a password: it shows a number, and the person enters that number where they are already signed in, or on the MiOS machine itself. Their list of signed-in devices locks a lost one.
+# AI-related: usr/lib/mios/agent-pipe/mios_pipe/auth.py, usr/lib/mios/agent-pipe/test_mios_devices.py, usr/share/mios/mios.toml [portal].device_ttl
+# AI-functions: ask, wait, devices
+"""The number is no secret and opens nothing by itself: only the browser that shows it gets in, with the random text in its
+cookie, and only after the person allowed it. It waits in portal_code, like the single-use codes of the programs."""
+
+from __future__ import annotations
+
+import asyncio
+import html
+import re
+import secrets
+import socket
+import time
+from urllib.parse import parse_qsl
+
+from fastapi import APIRouter, Request
+from fastapi.responses import RedirectResponse, Response
+
+from mios_pipe import auth, shared_login
+
+device_router = APIRouter()
+WAIT_S, AGAIN_S = 600, 3        # how long a number can be entered, and how often the device looks
+COOKIE = "mios_device"
+NOBODY = "<p>Open this page with the Linux account of the person who uses this machine.</p>"
+_WAITS = " WHERE code_hash = %(number)s AND resource = 'device' AND expires > %(now)s"
+
+
+def _allowed_by(user, waiting):
+    """What says that this person allowed this device. Any program can write to this machine's own database, so there it
+    is signed. The shared database opens only with a machine's certificate."""
+    return user if shared_login.enabled() else f"{user}.{auth._signature(user, waiting)}"
+
+
+@device_router.post("/portal/device")
+async def ask(request: Request) -> Response:
+    """A device that is not signed in asks for a number. The machine itself knows who is in front of it, so there its
+    person is in: whatever happens to a password or a device, they never lock themselves out."""
+    from mios_callers import counted_as
+    from mios_pipe.routing import portal
+    if "mios_tailnet" not in request.scope:
+        person = await _person(request)
+        return auth._welcome(request, portal._portal_make_token(person["username"]), portal.PORTAL_SESSION_TTL) if person else (
+            auth._page(auth.NO_ANSWER, 503) if person is None else auth._page(NOBODY, 403))
+    address = await asyncio.to_thread(counted_as, request.scope, request.client.host if request.client else "")
+    if auth._too_many_attempts(address):
+        return auth._page(f"<p>Too many attempts. Try again in {auth.ATTEMPTS_S // 60} minutes.</p>", 429)
+    number, secret, now = f"{secrets.randbelow(10 ** 6):06}", secrets.token_urlsafe(32), time.time()
+    await auth._db("DELETE FROM portal_code WHERE expires < %(now)s", {"now": now})
+    if await auth._db("INSERT INTO portal_code (code_hash, client_id, redirect_uri, resource, challenge, login, expires) VALUES"
+                      " (%(number)s, '', %(device)s, 'device', %(waiting)s, '', %(expires)s)",
+                      {"number": auth._hash(number), "device": await auth.device(request), "waiting": auth._hash(secret),
+                       "expires": now + WAIT_S}) is None:
+        return auth._page(auth.NO_ANSWER, 503)
+    response = RedirectResponse("/portal/device", status_code=303)
+    response.set_cookie(COOKIE, f"{number}.{secret}", max_age=WAIT_S, httponly=True, samesite="lax", path="/portal/device",
+                        secure=request.scope["scheme"] == "https")
+    return response
+
+
+@device_router.get("/portal/device")
+async def wait(request: Request) -> Response:
+    """The page with the number. It looks again by itself and is signed in once the person allowed it."""
+    import mios_toml
+    from mios_pipe.routing import portal
+    number, _, secret = request.cookies.get(COOKIE, "").partition(".")
+    values = {"number": auth._hash(number), "waiting": auth._hash(secret), "now": time.time()}
+    rows = await auth._db("SELECT login FROM portal_code" + _WAITS + " AND challenge = %(waiting)s", values)
+    if rows and rows[0]["login"]:       # one statement takes it out, so it works once
+        rows = await auth._db("DELETE FROM portal_code" + _WAITS + " AND challenge = %(waiting)s RETURNING login, redirect_uri", values)
+        user = rows[0]["login"].partition(".")[0] if rows else ""
+        people = await auth._db("SELECT password_hash FROM account WHERE name = %(user)s AND kind = 'user' AND enabled"
+                                " AND password_hash IS NOT NULL", {"user": user}) if user else []
+        if people and secrets.compare_digest(rows[0]["login"], _allowed_by(user, values["waiting"])):
+            ttl = int(portal._pcfg("portal", "device_ttl") or portal.PORTAL_SESSION_TTL)
+            token = await auth._log_in(user, people[0]["password_hash"], rows[0]["redirect_uri"], ttl)
+            if token:
+                return auth._welcome(request, token, ttl)
+        rows = []
+    if rows is None:
+        response = auth._page(auth.NO_ANSWER, 503)
+    elif not rows:
+        return auth._page('<p>This number does not work any more.</p><p><a href="/login">Try again</a></p>', 403)
+    else:
+        here = f"http://localhost:{mios_toml.resolved_export('MIOS_PORTS_AGENT_PIPE')}/portal/devices"
+        response = auth._page(
+            f'<h1 style="font-size:4em">{number[:3]} {number[3:]}</h1><p>Enter this number:</p><ul><li>where you are already signed'
+            " in: open the menu with your name and choose <b>Devices</b>, or</li>"
+            f"<li>on the machine {html.escape(socket.gethostname())} itself: open <b>{here}</b></li></ul>"
+            "<p>This page then continues by itself.</p>")
+    response.headers["Refresh"] = str(AGAIN_S)
+    return response
+
+
+async def _person(request):
+    """Whose devices these are: the person who signed in, or on the machine itself the Linux account that owns the caller's
+    connection, which needs no password. {} for nobody, None when PostgreSQL gives no answer."""
+    if "mios_tailnet" in request.scope:
+        return await auth._signed_in(request)
+    from mios_access import OWNER_UID
+    from mios_callers import LocalCallers
+    # A website can give its own name this machine's address. The browser then takes that site for the Portal.
+    if auth._url(f"//{request.headers.get('host')}").hostname not in auth._LOOPBACK or not auth._own_page(request):
+        return {}
+    found, allowed = await asyncio.to_thread(LocalCallers.caller, request.scope)
+    if not allowed or found[0] < OWNER_UID:
+        return {}
+    rows = await auth._db("SELECT name AS username FROM account WHERE uid = %(uid)s AND kind = 'user' AND enabled"
+                          " AND password_hash IS NOT NULL", {"uid": found[0]})
+    return rows[0] if rows else rows if rows is None else {}
+
+
+@device_router.api_route("/portal/devices", methods=["GET", "POST"])
+async def devices(request: Request) -> Response:
+    """The person's signed-in devices: let another one in with its number, or sign one out."""
+    person = await _person(request)
+    if person is None:
+        return auth._page(auth.NO_ANSWER, 503)
+    if not person:
+        return RedirectResponse("/login", status_code=303) if "mios_tailnet" in request.scope else auth._page(NOBODY, 403)
+    form = dict(parse_qsl((await request.body()).decode("utf-8", "replace"))) if request.method == "POST" else {}
+    user, now, told = person["username"], time.time(), ""
+    if "end" in form:
+        if await auth._db("DELETE FROM portal_session WHERE id = %(id)s AND username = %(user)s",
+                          {"id": form["end"], "user": user}) is None:
+            return auth._page(auth.NO_ANSWER, 503)
+        told = "The device is signed out."
+    elif "number" in form:
+        number = re.sub(r"\D", "", form["number"])
+        values = {"number": auth._hash(number), "now": now, "waiting": form.get("allow", "")}
+        if "allow" in form:         # exactly the device whose name was on the page, not another one with the same number
+            rows = await auth._db("UPDATE portal_code SET login = %(login)s" + _WAITS + " AND challenge = %(waiting)s AND login = ''"
+                                  " RETURNING redirect_uri", {**values, "login": _allowed_by(user, values["waiting"])})
+        else:
+            rows = await auth._db("SELECT redirect_uri, challenge FROM portal_code" + _WAITS + " AND login = ''", values)
+        if rows is None:
+            return auth._page(auth.NO_ANSWER, 503)
+        if rows and "allow" not in form:
+            return auth._page(
+                f"<h1>Sign in this device?</h1><p><b>{html.escape(rows[0]['redirect_uri'])}</b> wants to use MiOS as"
+                f' <b>{html.escape(user)}</b>.</p><form method="post"><input type="hidden" name="number" value="{number}">'
+                f'<button name="allow" value="{html.escape(rows[0]["challenge"])}">Sign in</button></form>'
+                "<p>If this is not your device, or someone asked you to enter the number, close this page.</p>")
+        told = f"{rows[0]['redirect_uri']} is signed in." if rows else "No device shows this number. It works for 10 minutes."
+    rows = await auth._db("SELECT id, device, expires FROM portal_session WHERE username = %(user)s AND id = login"
+                          " AND expires > %(now)s ORDER BY expires DESC", {"user": user, "now": now})
+    if rows is None:
+        return auth._page(auth.NO_ANSWER, 503)
+    mine = {auth._hash(token) for token in auth._tokens(request)}
+    listed = "".join(
+        f'<li><form method="post">{html.escape(row["device"] or "A device without a name")}'
+        f'{" (this device)" if row["id"] in mine else ""}, until {time.strftime("%d %B %Y", time.localtime(row["expires"]))}'
+        f' <button name="end" value="{html.escape(row["id"])}">Sign out</button></form></li>' for row in rows)
+    return auth._page(
+        f"<h1>Devices of {html.escape(user)}</h1><p>{html.escape(told)}</p>"
+        '<form method="post"><label>Number on the new device: <input name="number" inputmode="numeric" autocomplete="off" required>'
+        f"</label> <button>Continue</button></form><h2>Signed in</h2><ul>{listed or '<li>None</li>'}</ul>"
+        '<p><a href="/">Back to the Portal</a></p>')

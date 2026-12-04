@@ -781,6 +781,26 @@ def published_defaults(surface: str) -> set:
     return out
 
 
+SESSION_KEY = "/var/lib/mios/agent-pipe/portal-key"
+
+
+def session_key(password: str) -> bytes | None:
+    """This machine's own key for the Portal's sessions while the Portal still has a published password, else None."""
+    if password not in published_defaults("portal") | set(_RETIRED_PASSWORDS):
+        return None
+    try:
+        try:
+            with open(os.open(SESSION_KEY, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as fh:
+                fh.write(os.urandom(32))
+        except FileExistsError:
+            pass
+        with open(SESSION_KEY, "rb") as fh:
+            key = fh.read()
+    except OSError:
+        key = b""
+    return key if len(key) == 32 else os.urandom(32)        # no place for it: the sessions end with this process
+
+
 def _generated_for_default(surface: str, got: dict, ledger, create: bool) -> dict:
     """A GENERATED_FOR_DEFAULT surface still on the published default gets its own login
     (<ledger dir>/<surface>.generated, 0600 root, made once); any other value stands."""
