@@ -48,7 +48,8 @@ class BladePortWiring(unittest.TestCase):
         shipped = {p.name for p in (ROOT / "usr/share/mios/k3s-manifests").iterdir()}
         self.assertEqual(shipped, {"README.md"})
         self.assertEqual(self.units["k3s.service"]["Unit"]["Conflicts"], "mios-k3s.service")
-        self.assertIn("mios-k3s.service", self.units["mios-k3s-master.target"]["Unit"]["Requires"].split())
+        role = self.units["mios-k3s-master.target"]["Unit"]
+        self.assertEqual((role["Requires"], role["Wants"]), ("multi-user.target", "mios-k3s.service"))
 
     # Quadlet refuses the whole unit for one key it does not know, so a typo here
     # is a service that does not exist. podman-container.unit(5), as the SSOT uses it.

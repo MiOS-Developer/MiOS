@@ -26485,7 +26485,8 @@ WantedBy = 'graphical.target'
 [units."mios-k3s-master.target".Unit]
 comment = "# AI-hint: Defines the systemd target for a K3s master node role, ensuring the K3s service is active and mutually exclusive with other MiOS node profiles like desktop or headless.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' K3s Master Role"
-Requires = 'multi-user.target mios-k3s.service'
+Requires = 'multi-user.target'
+Wants = 'mios-k3s.service'
 After = 'multi-user.target'
 Conflicts = 'mios-compute.target mios-controller.target mios-desktop.target mios-endpoint.target mios-ha-node.target mios-headless.target mios-hybrid.target'
 AllowIsolate = 'yes'
