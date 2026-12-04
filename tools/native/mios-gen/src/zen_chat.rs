@@ -1171,7 +1171,10 @@ enabled=false
             "about:blank".into(),
         ];
         assert!(Policy::parse(&doc).unwrap().is_none());
-        assert_eq!(prepare_launch(&unavailable_root, &doc, &args).unwrap(), args);
+        assert_eq!(
+            prepare_launch(&unavailable_root, &doc, &args).unwrap(),
+            args
+        );
         assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
     }
 

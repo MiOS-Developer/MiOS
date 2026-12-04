@@ -22,8 +22,6 @@ mod docs;
 mod dotfiles_sync;
 mod env_snapshot;
 mod flatpak_overrides;
-#[cfg(target_os = "linux")]
-mod zen_chat;
 mod gpu_topology;
 mod greeter;
 mod grub;
@@ -34,6 +32,8 @@ mod ide_agents;
 mod rpm_artifacts;
 mod tuigreet_build;
 mod usb_storage;
+#[cfg(target_os = "linux")]
+mod zen_chat;
 use render::desktop_boot;
 mod device_forwarding;
 mod global_bindings;
