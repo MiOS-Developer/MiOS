@@ -13193,8 +13193,7 @@ enabled    = true
 # handshake, post: = an empty POST) must answer 401 or a login redirect anonymously, and a `credential` still on
 # the vendor default refuses it. test_mios_tailscale_sync checks the portal list against
 # agent-pipe's route table. The Portal is published from [ports].portal_tailnet, where agent-pipe
-# asks every request for the Portal login; never from agent_pipe, which serves this machine's own
-# programs without one.
+# asks every request for the Portal login; never from agent_pipe, which is for this machine's own programs.
 [tailscale.serve.routes.portal]
 enabled = true
 proto = "https"
