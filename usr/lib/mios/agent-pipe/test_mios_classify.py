@@ -110,6 +110,23 @@ class TestRouteDomain(unittest.TestCase):
         self.assertIn(None, domain["enum"])
         self.assertIn("web", domain["enum"])
 
+    def test_a_card_chooses_the_capability_unless_the_router_is_pinned(self):
+        from unittest import mock
+        _configure(enable=True)
+        asked = []
+        class Client(_FakeClient):
+            async def post(self, url, **kwargs):
+                asked.append((url, kwargs["json"]["model"]))
+                return _FakeResp(200, {"choices": [{"message": {"content": '{"domain":null}'}}]})
+        async def card(): return "http://card.invalid/v1", "big"
+        async def nothing(): return None
+        M.httpx.AsyncClient = Client
+        from mios_pipe.routing import classify
+        for leading, pins in ((card, {}), (nothing, {}), (card, {"MIOS_AGENT_PIPE_ROUTER_MODEL": "small"})):
+            with mock.patch.object(classify, "_leading_card", leading), mock.patch.dict(os.environ, pins):
+                asyncio.run(classify._route_domain("Tell me a story."))
+        self.assertEqual([True, False, False], [url.startswith("http://card.invalid") for url, _model in asked], asked)
+
     def test_out_of_enum_fails_open_to_none(self):
         _configure(enable=True)
         _FakeClient._resp = (200, {"choices": [
@@ -152,6 +169,22 @@ class TestRouteDomain(unittest.TestCase):
         self.assertIsNone(M._ssot_domain_override("Open source software history", None))
         self.assertEqual(M._ssot_domain_override("check status of mios-agent-pipe.service", "files"), "system")
         self.assertIsNone(M._ssot_domain_override("What was the last item number acknowledged?", None))
+
+
+class TestConversationStaysConversation(unittest.TestCase):
+    def test_a_greeting_is_not_a_desktop_task(self):
+        """The shipped verbs have examples that type "hello" somewhere; saying hello must not start a desktop task."""
+        ssot = tomllib.loads((Path(__file__).resolve().parents[3] / "share/mios/mios.toml").read_text())
+        catalog = {name: cfg for name, cfg in ssot["verbs"].items() if isinstance(cfg, dict)}
+        _configure(domains=ssot["routing"]["domains"])
+        M.configure(verb_catalog=catalog)
+        try:
+            for text in ("hello", "Hello!", "thanks", "ok", "good morning"):
+                self.assertIsNone(M._ssot_domain_override(text, None), text)
+            self.assertEqual(M._ssot_domain_override("take a screenshot", "computer_use"), "computer_use")
+            self.assertEqual(M._ssot_domain_override("screenshot", "computer_use"), "computer_use")
+        finally:
+            _configure()
 
 
 class TestCanonicalMicroModel(unittest.TestCase):

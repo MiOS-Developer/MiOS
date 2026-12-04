@@ -2062,14 +2062,12 @@ Stream a reasoning/trace delta on the correct channel for the surface.
       renders live in the native Thinking pane and never pollutes the answer
       ``content`` (final answer stays the only thing in ``content`` -- KV-safe,
       OWUI #21815). Full visibility, replay-safe.
-    * ``False`` -- a surface that DECLARED itself content-only: fold the trace
-      inline as ``content`` so strict clients (which ignore ``reasoning_content``)
-      still render it. Visibility preserved; MiOS owns the replay-strip.
+    * ``False`` -- a program that shows only the answer: the trace stays in
+      ``delta.reasoning_content``, which it skips, so its answer stays clean.
     * ``None``  -- unknown surface: legacy routing, ``[observability].debug``
       decides (byte-identical to before the hint existed -- degrade-open).
 
-    The mandate is full visibility on EVERY surface; this only routes WHICH
-    channel carries the trace, never suppresses it.
+    This only routes WHICH channel carries the trace, never suppresses it.
 
 <!-- mios-src:2484901f8e75 from usr/lib/mios/agent-pipe/mios_pipe/routing/sse.py:67-85 -->
 

@@ -25,7 +25,7 @@ Environment=NCCL_SOCKET_IFNAME=lo
 Environment=HOME=/tmp
 Environment=HOME=/var/lib/mios/llamacpp/heavy
 Environment=XDG_CACHE_HOME=/var/lib/mios/llamacpp/heavy/cache
-Exec=--model /models/${MIOS_LLAMACPP_HEAVY_MODEL_FILE} --alias mios-heavy --host 0.0.0.0 --port ${MIOS_PORTS_LLM_HEAVY:-8520} --device ${MIOS_LLAMACPP_HEAVY_LLAMA_DEVICE} --n-gpu-layers ${MIOS_LLAMACPP_HEAVY_GPU_LAYERS} --fit-target ${MIOS_LLAMACPP_HEAVY_FIT_TARGET_MIB} --ctx-size ${MIOS_LLAMACPP_HEAVY_CONTEXT} --threads 4 --batch-size 2048 --ubatch-size 512 --parallel 1 --flash-attn on --cache-type-k ${MIOS_LLAMACPP_HEAVY_CACHE_TYPE} --cache-type-v ${MIOS_LLAMACPP_HEAVY_CACHE_TYPE} --slot-save-path /var/lib/mios/llamacpp/heavy/slots --jinja
+Exec=--model /models/${MIOS_LLAMACPP_HEAVY_MODEL_FILE} --alias mios-heavy --host 0.0.0.0 --port ${MIOS_PORTS_LLM_HEAVY:-8520} --device ${MIOS_LLAMACPP_HEAVY_LLAMA_DEVICE} --n-gpu-layers ${MIOS_LLAMACPP_HEAVY_GPU_LAYERS} --fit-target ${MIOS_LLAMACPP_HEAVY_FIT_TARGET_MIB} --ctx-size ${MIOS_LLAMACPP_HEAVY_CONTEXT} --threads 4 --batch-size 2048 --ubatch-size 512 --parallel 1 --flash-attn on --cache-type-k ${MIOS_LLAMACPP_HEAVY_CACHE_TYPE} --cache-type-v ${MIOS_LLAMACPP_HEAVY_CACHE_TYPE} --slot-save-path /var/lib/mios/llamacpp/heavy/slots --jinja --path /proof --log-verbosity 4
 GlobalArgs=--storage-opt=additionalimagestore=/usr/lib/bootc/storage
 Group=827
 GroupAdd=${MIOS_LLAMACPP_HEAVY_DEVICE_GID}
@@ -43,6 +43,7 @@ ReadOnly=true
 User=827
 Volume=/usr/share/mios/llamacpp/models:/models:ro
 Volume=/var/lib/mios/llamacpp/heavy:/var/lib/mios/llamacpp/heavy:Z
+Volume=/run/mios/inference/mesh:/proof:ro,z
 
 [Install]
 WantedBy=multi-user.target default.target

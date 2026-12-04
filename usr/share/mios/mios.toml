@@ -2897,6 +2897,11 @@ fields = [
   { key = "dispatch.mode", text = "Council = equal-weight all eligible · relevance = model-picked subset" },
   { key = "dispatch.council_default", text = "Substantive turns engage the council by default" },
   { key = "dispatch.council_review_max_tokens", text = "Concise reasoning per reviewer" },
+  { key = "dispatch.council_max", label = "Processors that think along", text = "How many per question. 0: all of all machines.", min = 0 },
+  { key = "dispatch.council_settle_s", label = "Time to finish a thought after the answer (seconds)", min = 0 },
+  { key = "dispatch.council_additions", label = "Add to an answer what it lacks", text = "From what the other processors thought." },
+  { key = "dispatch.council_beside_answer", label = "The machine that writes the answer thinks along too" },
+  { key = "dispatch.compact_context", label = "Short prompts for small graphics cards", text = "For cards with this context or less.", min = 0 },
   { key = "dispatch.autonomy.autonomous_priority", text = "Low | normal | high" },
   { key = "hitl.enable", text = "Human-in-the-loop approval gate" },
   { key = "security.principal_bind_mode", label = "[security].principal_bind_mode — bind the memory owner to the authenticated caller-key", text = "Off = trust the forwarded user · verify = audit a mismatch, still trust · enforce = the token-bound account IS the owner" },
@@ -4588,6 +4593,13 @@ fanout_select_timeout_s = 8       # micro-model relevance-pick timeout (degrade-
 # wall-clock deadline. Unfinished reviews are cancelled and awaited.
 council_review_timeout_s = 15.0
 council_review_max_tokens = 96
+# The fastest lane writes the answer at once; the other lanes of all machines think along.
+council_settle_s       = 1.0    # so long they may still finish when the answer is complete
+council_additions      = true   # add what the answer lacks, when the other lanes know it
+council_beside_answer  = false  # also the processors of the machine that writes the answer; on an RTX 3060 Ti they made it 1.5 to 2.5 times slower
+# A card with this much context or less gets short prompts and the few best tools, like a processor. An RTX 3060 Ti
+# with an 8B model needed half a minute for the full set of tools, and as long for a plan of its own.
+compact_context        = 65536
 max_sources          = 8
 sources_registry_cap = 64
 dag_empty_native_fallback = true
@@ -4652,7 +4664,7 @@ llm_num_predict_cap = 2048   # hard per-generation token ceiling on AGENT dispat
 llm_num_predict_cap_cpu = 512   # token ceiling on CPU/iGPU (mios-llm-light / host-iGPU) dispatches
 turn_deadline_s        = 600    # wall-clock backstop per turn (s); generous so deep research still finishes
 runaway_reap           = true   # on a BLOWN deadline (not supersede), unload CPU-lane models (keep_alive:0) -- the only real release for an un-abortable gen
-council_max          = 4      # max council SECONDARIES per turn (0 = all; was uncapped)
+council_max          = 0      # how many other lanes think along per question (0 = all of all machines)
 # SWARM/DAG width cap ("16-agent explosion"): the swarm/DAG
 # fan-out had NO cap (council_max only bounds the council path). Bound the swarm
 # to at most this many DISTINCT (endpoint,model) targets AFTER de-dup. 0=uncapped.
@@ -9050,6 +9062,11 @@ heavy_context = 65536
 heavy_batch_size = 2048
 heavy_ubatch_size = 512
 heavy_parallel = 1
+# The proof of the running engine ([ai.engine_policy].primary_receipt_file), signed with this machine's SSH host
+# key ([llamacpp.sharing].signing_key). The lane serves it at /primary.json, so the MiOS AI of another machine can
+# let this card write its answers. That machine accepts only the host keys in its [llamacpp.sharing].ssh_known_hosts.
+heavy_proof_dir = "/run/mios/inference/mesh"
+heavy_log_verbosity = 4   # the engine says from 4 on how many layers are on the GPU; its primary proof needs that line
 # --n-gpu-layers of the llama.cpp heavy engines: all, a positive count, or auto, which
 # lets llama.cpp's --fit (on by default at b12464/b12602) size the layers against the
 # device memory free at load. A dedicated dGPU or APU takes all; the WSL transport
@@ -19109,7 +19126,7 @@ Description = "'MiOS' heavy lane, SGLang engine (OpenAI /v1, HiCache CPU KV-offl
 [containers.mios-llm-heavy.engine.llamacpp.Container]
 AddDevice = "${MIOS_GPU_CDI_NVIDIA_DEVICE}"
 Entrypoint = "/app/llama-server"
-Exec = "--model /models/${MIOS_LLAMACPP_HEAVY_MODEL_FILE} --alias ${MIOS_NODES_LOCAL_HEAVY_MODEL} --host 0.0.0.0 --port ${MIOS_PORTS_LLM_HEAVY} --device CUDA0 --n-gpu-layers ${MIOS_LLAMACPP_HEAVY_GPU_LAYERS} --fit-target ${MIOS_LLAMACPP_HEAVY_FIT_TARGET_MIB} --ctx-size ${MIOS_LLAMACPP_HEAVY_CONTEXT} --threads ${MIOS_LLAMACPP_HEAVY_THREADS} --batch-size ${MIOS_LLAMACPP_HEAVY_BATCH_SIZE} --ubatch-size ${MIOS_LLAMACPP_HEAVY_UBATCH_SIZE} --parallel ${MIOS_LLAMACPP_HEAVY_PARALLEL} --flash-attn on --cache-type-k ${MIOS_LLAMACPP_HEAVY_CACHE_TYPE} --cache-type-v ${MIOS_LLAMACPP_HEAVY_CACHE_TYPE} --slot-save-path ${MIOS_LLAMACPP_HEAVY_SLOT_DIR}/slots --jinja"
+Exec = "--model /models/${MIOS_LLAMACPP_HEAVY_MODEL_FILE} --alias ${MIOS_NODES_LOCAL_HEAVY_MODEL} --host 0.0.0.0 --port ${MIOS_PORTS_LLM_HEAVY} --device CUDA0 --n-gpu-layers ${MIOS_LLAMACPP_HEAVY_GPU_LAYERS} --fit-target ${MIOS_LLAMACPP_HEAVY_FIT_TARGET_MIB} --ctx-size ${MIOS_LLAMACPP_HEAVY_CONTEXT} --threads ${MIOS_LLAMACPP_HEAVY_THREADS} --batch-size ${MIOS_LLAMACPP_HEAVY_BATCH_SIZE} --ubatch-size ${MIOS_LLAMACPP_HEAVY_UBATCH_SIZE} --parallel ${MIOS_LLAMACPP_HEAVY_PARALLEL} --flash-attn on --cache-type-k ${MIOS_LLAMACPP_HEAVY_CACHE_TYPE} --cache-type-v ${MIOS_LLAMACPP_HEAVY_CACHE_TYPE} --slot-save-path ${MIOS_LLAMACPP_HEAVY_SLOT_DIR}/slots --jinja --path /proof --log-verbosity ${MIOS_LLAMACPP_HEAVY_LOG_VERBOSITY}"
 Image = "${MIOS_LLM_HEAVY_LLAMACPP_IMAGE}"
 User = "${MIOS_LLAMACPP_UID}"
 Group = "${MIOS_LLAMACPP_GID}"
@@ -19119,7 +19136,8 @@ Environment = [
 ]
 Volume = [
  "${MIOS_LLAMACPP_MODELS_DIR}:/models:ro",
- "${MIOS_LLAMACPP_HEAVY_SLOT_DIR}:${MIOS_LLAMACPP_HEAVY_SLOT_DIR}:Z"
+ "${MIOS_LLAMACPP_HEAVY_SLOT_DIR}:${MIOS_LLAMACPP_HEAVY_SLOT_DIR}:Z",
+ "${MIOS_LLAMACPP_HEAVY_PROOF_DIR}:/proof:ro,z"
 ]
 HealthCmd = "curl -fsS http://localhost:${MIOS_PORTS_LLM_HEAVY}/health || exit 1"
 HealthInterval = "30s"
@@ -19152,7 +19170,7 @@ ConditionPathExists = "${MIOS_LLAMACPP_MODELS_DIR}/.ready"
 AddDevice = "${MIOS_LLAMACPP_HEAVY_DEVICE}"
 GroupAdd = "${MIOS_LLAMACPP_HEAVY_DEVICE_GID}"
 Entrypoint = "/app/llama-server"
-Exec = "--model /models/${MIOS_LLAMACPP_HEAVY_MODEL_FILE} --alias ${MIOS_NODES_LOCAL_HEAVY_MODEL} --host 0.0.0.0 --port ${MIOS_PORTS_LLM_HEAVY} --device Vulkan0 --n-gpu-layers ${MIOS_LLAMACPP_HEAVY_GPU_LAYERS} --fit-target ${MIOS_LLAMACPP_HEAVY_FIT_TARGET_MIB} --ctx-size ${MIOS_LLAMACPP_HEAVY_CONTEXT} --threads ${MIOS_LLAMACPP_HEAVY_THREADS} --batch-size ${MIOS_LLAMACPP_HEAVY_BATCH_SIZE} --ubatch-size ${MIOS_LLAMACPP_HEAVY_UBATCH_SIZE} --parallel ${MIOS_LLAMACPP_HEAVY_PARALLEL} --flash-attn on --cache-type-k ${MIOS_LLAMACPP_HEAVY_CACHE_TYPE} --cache-type-v ${MIOS_LLAMACPP_HEAVY_CACHE_TYPE} --slot-save-path ${MIOS_LLAMACPP_HEAVY_SLOT_DIR}/slots --jinja"
+Exec = "--model /models/${MIOS_LLAMACPP_HEAVY_MODEL_FILE} --alias ${MIOS_NODES_LOCAL_HEAVY_MODEL} --host 0.0.0.0 --port ${MIOS_PORTS_LLM_HEAVY} --device Vulkan0 --n-gpu-layers ${MIOS_LLAMACPP_HEAVY_GPU_LAYERS} --fit-target ${MIOS_LLAMACPP_HEAVY_FIT_TARGET_MIB} --ctx-size ${MIOS_LLAMACPP_HEAVY_CONTEXT} --threads ${MIOS_LLAMACPP_HEAVY_THREADS} --batch-size ${MIOS_LLAMACPP_HEAVY_BATCH_SIZE} --ubatch-size ${MIOS_LLAMACPP_HEAVY_UBATCH_SIZE} --parallel ${MIOS_LLAMACPP_HEAVY_PARALLEL} --flash-attn on --cache-type-k ${MIOS_LLAMACPP_HEAVY_CACHE_TYPE} --cache-type-v ${MIOS_LLAMACPP_HEAVY_CACHE_TYPE} --slot-save-path ${MIOS_LLAMACPP_HEAVY_SLOT_DIR}/slots --jinja --path /proof --log-verbosity ${MIOS_LLAMACPP_HEAVY_LOG_VERBOSITY}"
 Image = "${MIOS_LLM_LIGHT_VULKAN_IMAGE}"
 User = "${MIOS_LLAMACPP_UID}"
 Group = "${MIOS_LLAMACPP_GID}"
@@ -19162,7 +19180,8 @@ Environment = [
 ]
 Volume = [
  "${MIOS_LLAMACPP_MODELS_DIR}:/models:ro",
- "${MIOS_LLAMACPP_HEAVY_SLOT_DIR}:${MIOS_LLAMACPP_HEAVY_SLOT_DIR}:Z"
+ "${MIOS_LLAMACPP_HEAVY_SLOT_DIR}:${MIOS_LLAMACPP_HEAVY_SLOT_DIR}:Z",
+ "${MIOS_LLAMACPP_HEAVY_PROOF_DIR}:/proof:ro,z"
 ]
 HealthCmd = "curl -fsS http://localhost:${MIOS_PORTS_LLM_HEAVY}/health || exit 1"
 HealthInterval = "30s"
@@ -19188,7 +19207,7 @@ ConditionPathExists = "${MIOS_LLAMACPP_MODELS_DIR}/.ready"
 AddDevice = "${MIOS_LLAMACPP_HEAVY_DEVICE}"
 GroupAdd = "${MIOS_LLAMACPP_HEAVY_DEVICE_GID}"
 Entrypoint = "/app/llama-server"
-Exec = "--model /models/${MIOS_LLAMACPP_HEAVY_MODEL_FILE} --alias ${MIOS_NODES_LOCAL_HEAVY_MODEL} --host 0.0.0.0 --port ${MIOS_PORTS_LLM_HEAVY} --device ${MIOS_LLAMACPP_HEAVY_LLAMA_DEVICE} --n-gpu-layers ${MIOS_LLAMACPP_HEAVY_GPU_LAYERS} --fit-target ${MIOS_LLAMACPP_HEAVY_FIT_TARGET_MIB} --ctx-size ${MIOS_LLAMACPP_HEAVY_CONTEXT} --threads ${MIOS_LLAMACPP_HEAVY_THREADS} --batch-size ${MIOS_LLAMACPP_HEAVY_BATCH_SIZE} --ubatch-size ${MIOS_LLAMACPP_HEAVY_UBATCH_SIZE} --parallel ${MIOS_LLAMACPP_HEAVY_PARALLEL} --flash-attn on --cache-type-k ${MIOS_LLAMACPP_HEAVY_CACHE_TYPE} --cache-type-v ${MIOS_LLAMACPP_HEAVY_CACHE_TYPE} --slot-save-path ${MIOS_LLAMACPP_HEAVY_SLOT_DIR}/slots --jinja"
+Exec = "--model /models/${MIOS_LLAMACPP_HEAVY_MODEL_FILE} --alias ${MIOS_NODES_LOCAL_HEAVY_MODEL} --host 0.0.0.0 --port ${MIOS_PORTS_LLM_HEAVY} --device ${MIOS_LLAMACPP_HEAVY_LLAMA_DEVICE} --n-gpu-layers ${MIOS_LLAMACPP_HEAVY_GPU_LAYERS} --fit-target ${MIOS_LLAMACPP_HEAVY_FIT_TARGET_MIB} --ctx-size ${MIOS_LLAMACPP_HEAVY_CONTEXT} --threads ${MIOS_LLAMACPP_HEAVY_THREADS} --batch-size ${MIOS_LLAMACPP_HEAVY_BATCH_SIZE} --ubatch-size ${MIOS_LLAMACPP_HEAVY_UBATCH_SIZE} --parallel ${MIOS_LLAMACPP_HEAVY_PARALLEL} --flash-attn on --cache-type-k ${MIOS_LLAMACPP_HEAVY_CACHE_TYPE} --cache-type-v ${MIOS_LLAMACPP_HEAVY_CACHE_TYPE} --slot-save-path ${MIOS_LLAMACPP_HEAVY_SLOT_DIR}/slots --jinja --path /proof --log-verbosity ${MIOS_LLAMACPP_HEAVY_LOG_VERBOSITY}"
 Image = "${MIOS_LLM_HEAVY_LLAMACPP_IMAGE}"
 User = "${MIOS_LLAMACPP_UID}"
 Group = "${MIOS_LLAMACPP_GID}"
@@ -19198,7 +19217,8 @@ Environment = [
 ]
 Volume = [
  "${MIOS_LLAMACPP_MODELS_DIR}:/models:ro",
- "${MIOS_LLAMACPP_HEAVY_SLOT_DIR}:${MIOS_LLAMACPP_HEAVY_SLOT_DIR}:Z"
+ "${MIOS_LLAMACPP_HEAVY_SLOT_DIR}:${MIOS_LLAMACPP_HEAVY_SLOT_DIR}:Z",
+ "${MIOS_LLAMACPP_HEAVY_PROOF_DIR}:/proof:ro,z"
 ]
 HealthCmd = "curl -fsS http://localhost:${MIOS_PORTS_LLM_HEAVY}/health || exit 1"
 HealthInterval = "30s"

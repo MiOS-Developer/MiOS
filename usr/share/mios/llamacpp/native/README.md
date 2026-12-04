@@ -30,6 +30,43 @@ from the kernel and the GPU's driver, never from an engine, because OpenVINO and
 Hexagon call an NPU a GPU. `--check FILE` refuses saved entries that are false, old or
 listed twice. It is a manual command: no service runs it and no lane reads it yet.
 
+## One question, all machines
+
+Every question goes to all live `[nodes.*]` lanes at the same time. The fastest lane
+writes the answer, word by word, from its first word on: the largest free card of the
+mesh, wherever it is. The other lanes think about the same question. Their text goes to
+the thinking channel; when the answer lacks a fact that they know, it follows the answer.
+Nobody waits longer than `[dispatch].council_review_timeout_s` for another machine, and
+when a machine stops in the middle of an answer, the next lane goes on after the last word.
+
+Another machine's card may only lead with proof of the engine that runs there:
+
+1. `mios-primary-inference-proof` on that machine checks its running heavy lane as before
+   and signs the receipt with the machine's SSH host key.
+2. The heavy lane serves the signed receipt at `/primary.json`. This needs no other port
+   and no other rule than the lane itself.
+3. The machine that asks accepts only host keys that an administrator wrote into
+   `[llamacpp.sharing].ssh_known_hosts` (root's file, one `address keytype key` per line).
+   The receipt must be fresh and name the same port and model.
+
+A machine without that file, or a lane without a valid receipt, still thinks along. It
+just never writes the answer.
+
+## Split model or independent lanes
+
+Measured on 2026-12-04 with the pinned engine, B550 (Ryzen 5700G, overloaded) and X570
+(processor only, reached over Tailscale with 6 to 17 ms and about 8 MB/s), one sentence
+of 40 tokens:
+
+| Model | B550 alone | split over both |
+|---|---|---|
+| LFM2 700M | 8 to 18 tokens/s, loaded in 4 s | 1.4 to 1.6 tokens/s, loaded in 40 s |
+| LFM3 1.7B | 0.7 to 1.1 tokens/s, loaded in 2 s | 1.0 to 1.2 tokens/s, loaded in 130 s |
+
+For comparison, the X570's RTX 3060 Ti answered alone with 16 tokens/s from an 8B model.
+Every token of a split model crosses the network once per machine. Use a split model only
+for a model that fits on no single machine; independent lanes answer faster otherwise.
+
 ## Producer and installation
 
 `[llamacpp.distributed]` selects an exact official llama.cpp source commit. The

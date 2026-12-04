@@ -1555,6 +1555,11 @@ fields = [
 { key = "dispatch.mode", text = "Council = equal-weight all eligible · relevance = model-picked subset" },
 { key = "dispatch.council_default", text = "Substantive turns engage the council by default" },
 { key = "dispatch.council_review_max_tokens", text = "Concise reasoning per reviewer" },
+{ key = "dispatch.council_max", label = "Processors that think along", text = "How many per question. 0: all of all machines.", min = 0 },
+{ key = "dispatch.council_settle_s", label = "Time to finish a thought after the answer (seconds)", min = 0 },
+{ key = "dispatch.council_additions", label = "Add to an answer what it lacks", text = "From what the other processors thought." },
+{ key = "dispatch.council_beside_answer", label = "The machine that writes the answer thinks along too" },
+{ key = "dispatch.compact_context", label = "Short prompts for small graphics cards", text = "For cards with this context or less.", min = 0 },
 { key = "dispatch.autonomy.autonomous_priority", text = "Low | normal | high" },
 { key = "hitl.enable", text = "Human-in-the-loop approval gate" },
 { key = "security.principal_bind_mode", label = "[security].principal_bind_mode — bind the memory owner to the authenticated caller-key", text = "Off = trust the forwarded user · verify = audit a mismatch, still trust · enforce = the token-bound account IS the owner" },
@@ -2369,6 +2374,10 @@ fanout_select_mode = "model"
 fanout_select_timeout_s = 8
 council_review_timeout_s = 15.0
 council_review_max_tokens = 96
+council_settle_s = 1.0
+council_additions = true
+council_beside_answer = false
+compact_context = 65536
 max_sources = 8
 sources_registry_cap = 64
 dag_empty_native_fallback = true
@@ -2412,7 +2421,7 @@ llm_num_predict_cap = 2048
 llm_num_predict_cap_cpu = 512
 turn_deadline_s = 600
 runaway_reap = true
-council_max = 4
+council_max = 0
 swarm_max_width = 3
 swarm_max_cpu_nodes = 2
 endpoint_concurrency = 4
@@ -4100,6 +4109,8 @@ heavy_context = 65536
 heavy_batch_size = 2048
 heavy_ubatch_size = 512
 heavy_parallel = 1
+heavy_proof_dir = "/run/mios/inference/mesh"
+heavy_log_verbosity = 4
 heavy_gpu_layers = "all"
 heavy_fit_target_mib = 1024
 heavy_cache_type = "q8_0"

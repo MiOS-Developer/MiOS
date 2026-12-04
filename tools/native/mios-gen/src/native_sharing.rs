@@ -3,6 +3,7 @@
 use super::*;
 use std::io::Write;
 const NAMESPACE: &str = "mios-native-inference-v1";
+const PRIMARY_NAMESPACE: &str = "mios-primary-inference-v1";
 const MAX_ENVELOPE: usize = 65536;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1067,7 +1068,7 @@ fn refreshed_workers(
     facts.captured_unix_s = now();
     Ok((facts, before_graphs))
 }
-fn publicly_readable_json(path: &Path, value: &Value) -> Result<(), String> {
+pub(super) fn publicly_readable_json(path: &Path, value: &Value) -> Result<(), String> {
     write_json(path, value)?;
     #[cfg(unix)]
     {
@@ -1135,6 +1136,43 @@ pub(super) fn prepare(root: &Path, apply: bool) -> Result<Value, String> {
         )?;
     }
     Ok(json!({"state":"current_workers_admitted","plan_sha256":plan.plan_sha256,"applied":apply}))
+}
+fn sign(payload: String, key: &Path, namespace: &str) -> Result<Envelope, String> {
+    let mut input = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
+    input
+        .write_all(payload.as_bytes())
+        .map_err(|e| e.to_string())?;
+    // ssh-keygen opens the existing root host key itself. Private key bytes are never read/exported.
+    capture(
+        Command::new("ssh-keygen")
+            .args(["-Y", "sign", "-f"])
+            .arg(key)
+            .args(["-n", namespace])
+            .arg(input.path()),
+        5,
+    )?;
+    let signature_path = PathBuf::from(format!("{}.sig", input.path().display()));
+    let signature = fs::read_to_string(&signature_path).map_err(|e| e.to_string())?;
+    fs::remove_file(signature_path).map_err(|e| e.to_string())?;
+    Ok(Envelope { payload, signature })
+}
+/// The receipt of this machine's heavy lane, signed for the other machines (lanes_resolver.py checks it).
+pub(super) fn publish_primary(
+    data: &toml::Value,
+    file: &Path,
+    receipt: &Value,
+) -> Result<(), String> {
+    let key = data
+        .get("llamacpp")
+        .and_then(|v| v.get("sharing"))
+        .and_then(|v| v.get("signing_key"))
+        .and_then(toml::Value::as_str)
+        .ok_or("missing llamacpp.sharing.signing_key")?;
+    let envelope = sign(receipt.to_string(), Path::new(key), PRIMARY_NAMESPACE)?;
+    publicly_readable_json(
+        file,
+        &serde_json::to_value(envelope).map_err(|e| e.to_string())?,
+    )
 }
 fn produce_inner(root: &Path, p: &SharingPolicy) -> Result<Value, String> {
     if root != Path::new("/") || !p.producer {
@@ -1228,23 +1266,7 @@ fn produce_inner(root: &Path, p: &SharingPolicy) -> Result<Value, String> {
         probe_tokens,
     };
     let payload = serde_json::to_string(&lease).map_err(|e| e.to_string())?;
-    let mut input = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
-    input
-        .write_all(payload.as_bytes())
-        .map_err(|e| e.to_string())?;
-    // ssh-keygen opens the existing root host key itself. Private key bytes are never read/exported.
-    capture(
-        Command::new("ssh-keygen")
-            .args(["-Y", "sign", "-f"])
-            .arg(&p.signing_key)
-            .args(["-n", NAMESPACE])
-            .arg(input.path()),
-        5,
-    )?;
-    let signature_path = PathBuf::from(format!("{}.sig", input.path().display()));
-    let signature = fs::read_to_string(&signature_path).map_err(|e| e.to_string())?;
-    fs::remove_file(signature_path).map_err(|e| e.to_string())?;
-    let envelope = Envelope { payload, signature };
+    let envelope = sign(payload, &p.signing_key, NAMESPACE)?;
     verify_envelope(&envelope, &lease.binding, p.max_age_s)?;
     serde_json::to_value(envelope).map_err(|e| e.to_string())
 }
@@ -1274,6 +1296,51 @@ pub(super) fn produce(root: &Path, apply: bool) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn published_receipt_is_signed_by_this_machine() {
+        let folder = tempfile::tempdir().unwrap();
+        let (key, file) = (
+            folder.path().join("key"),
+            folder.path().join("primary.json"),
+        );
+        let keygen = |args: &[&str]| {
+            Command::new("ssh-keygen")
+                .args(args)
+                .arg(&key)
+                .status()
+                .unwrap()
+        };
+        assert!(keygen(&["-q", "-t", "ed25519", "-N", "", "-C", "", "-f"]).success());
+        let data: toml::Value = format!("[llamacpp.sharing]\nsigning_key = {key:?}")
+            .parse()
+            .unwrap();
+        publish_primary(&data, &file, &json!({"model": "big"})).unwrap();
+        let envelope: Envelope = load_json(&file).unwrap();
+        assert_eq!(envelope.payload, r#"{"model":"big"}"#);
+        let (allowed, signature, payload) = (
+            folder.path().join("a"),
+            folder.path().join("s"),
+            folder.path().join("p"),
+        );
+        let public = fs::read_to_string(folder.path().join("key.pub")).unwrap();
+        fs::write(&allowed, format!("peer {public}")).unwrap();
+        fs::write(&signature, envelope.signature).unwrap();
+        let verify = |text: &str| {
+            fs::write(&payload, text).unwrap();
+            Command::new("ssh-keygen")
+                .args(["-Y", "verify", "-I", "peer", "-n", PRIMARY_NAMESPACE, "-f"])
+                .arg(&allowed)
+                .arg("-s")
+                .arg(&signature)
+                .stdin(File::open(&payload).unwrap())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert!(verify(&envelope.payload) && !verify(r#"{"model":"other"}"#));
+    }
     fn fixture() -> Binding {
         let process = Process {
             machine_id: "a".repeat(32),

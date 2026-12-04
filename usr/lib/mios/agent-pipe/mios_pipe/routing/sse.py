@@ -178,7 +178,8 @@ async def bounded_response_lines(response):
         yield bytes(pending).decode("utf-8")
 
 
-async def collect_chat_stream(client, url, payload, *, headers, timeout, on_delta, on_http_error=None):
+async def collect_chat_stream(client, url, payload, *, headers, timeout, on_delta, on_http_error=None,
+                              finishes=("stop", "tool_calls")):
     """Read genuine OpenAI deltas with backpressure and a bounded accumulator.
 
     Tool fragments are assembled for the existing executor; no tool runs here.
@@ -289,7 +290,7 @@ async def collect_chat_stream(client, url, payload, *, headers, timeout, on_delt
                 await consume({**raw, "choices": choices})
             except (ValueError, KeyError, TypeError):
                 raise ChatStreamError("invalid_completion_fallback") from None
-    if finish not in ("stop", "tool_calls"):
+    if finish not in finishes:
         raise ChatStreamError("incomplete_stream")
     message = {"role": "assistant", "content": "".join(content)}
     if reasoning:
@@ -577,11 +578,8 @@ def _sse_participant(event, *, chat_id, model):
 
 def _sse_reasoning(text: str, *, chat_id: str, model: str,
                    reasoning_ok: Optional[bool] = None) -> bytes:
-    if reasoning_ok is True:
-        return _sse_chunk(None, chat_id=chat_id, model=model, reasoning=text)
-    if reasoning_ok is False:
-        return _sse_chunk(text, chat_id=chat_id, model=model)
-    if _SURFACE_DEFAULT == "inline":
+    # A program that shows only the answer skips the thinking channel; its answer stays clean.
+    if reasoning_ok is not True and _SURFACE_DEFAULT == "inline":
         return _sse_chunk(text, chat_id=chat_id, model=model)
     return _sse_chunk(None, chat_id=chat_id, model=model, reasoning=text)
 

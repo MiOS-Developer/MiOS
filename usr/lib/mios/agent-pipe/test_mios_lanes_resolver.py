@@ -12,8 +12,12 @@ import asyncio
 import importlib
 import json
 import os
+import pathlib
+import subprocess
+import tempfile
 import time
 import copy
+import types
 import unittest
 from unittest import mock
 
@@ -321,6 +325,89 @@ class ConfiguredHeavyProbeTests(unittest.TestCase):
             self.assertNotIn("remote:remote-lane", resolver.snapshot()["lanes"])
             self.assertFalse(asyncio.run(resolver._probe(remote)))
         self.assertEqual([], self.client.requests)
+
+
+class PeerLaneTests(unittest.TestCase):
+    """Another machine's card leads only with a receipt that its own pinned SSH host key signed."""
+
+    def setUp(self):
+        self.module = importlib.import_module("mios_pipe.routing.lanes_resolver")
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = pathlib.Path(folder.name)
+        for name in ("peer", "stranger"):
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", self.folder / name], check=True)
+        self.pinned = "peer.invalid,other.invalid " + (self.folder / "peer.pub").read_text()
+        self.receipt = _native_receipt("http://127.0.0.1:49160/v1", "big")
+        self.signer, self.namespace, self.busy, self.requests = "peer", "mios-primary-inference-v1", set(), []
+        nodes = {"small": {"lane": "gpu", "endpoint": "http://other.invalid:49160/v1", "model": "big", "blade": "b"},
+                 "large": {"lane": "gpu", "endpoint": "http://peer.invalid:49160/v1", "model": "big", "blade": "a"},
+                 "processor": {"lane": "cpu", "endpoint": "http://peer.invalid:49161/v1", "model": "big", "blade": "a"},
+                 "off": {"lane": "gpu", "endpoint": "http://off.invalid:49160/v1", "model": "big", "enabled": False}}
+        config = {"nodes": nodes, "blades": {"a": {"vram_budget_mb": 24576}, "b": {"vram_budget_mb": 8192}},
+                  "dispatch": {"compact_context": 32768}}
+        async def client(): return self
+        for patch in (
+                mock.patch.multiple(self.module, _LANE_RESOLVER=None, _get_client=client, _context={},
+                    _toml_section=lambda section: config.get(section, {}),
+                    _is_remote_endpoint=lambda url: ".invalid" in url, _TOOL_BACKEND="http://localhost:49162/v1",
+                    _TOOL_BACKEND_HEAVY="http://localhost:49163/v1",
+                    _read_primary_receipt=mock.Mock(side_effect=FileNotFoundError)),
+                mock.patch.multiple(self.module.mios_native_sharing, config=lambda: {"ssh_known_hosts": "/etc/pinned"},
+                    _protected=lambda path: self.pinned.encode())):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    async def get(self, url, timeout=None, headers=None):
+        self.requests.append(url)
+        if "/slots" in url:
+            return types.SimpleNamespace(status_code=503 if any(host in url for host in self.busy) else 200)
+        if url.endswith("/models"):
+            body = {"data": [{"id": "big", "meta": {"n_ctx": 24576}}]}
+        else:
+            source = self.folder / "receipt"
+            source.write_text(json.dumps(self.receipt))
+            subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", self.folder / self.signer, "-n", self.namespace, source],
+                           check=True, capture_output=True)
+            signature = self.folder / "receipt.sig"
+            body = {"payload": source.read_text(), "signature": signature.read_text()}
+            signature.unlink()
+        return types.SimpleNamespace(status_code=200, content=json.dumps(body).encode(), json=lambda: body)
+
+    def pick(self):
+        self.module._LANE_RESOLVER = None
+        return asyncio.run(self.module._pick_tool_backend())[0]
+
+    def test_the_largest_card_of_the_mesh_leads_and_a_busy_one_is_left_out(self):
+        self.assertEqual("http://peer.invalid:49160/v1", self.pick())
+        self.busy = {"peer.invalid"}
+        self.assertEqual("http://other.invalid:49160/v1", self.pick())
+        self.busy = {"peer.invalid", "other.invalid"}
+        self.assertEqual("http://peer.invalid:49160/v1", self.pick(), "a busy card is still faster than the processor")
+        self.assertFalse([url for url in self.requests if "off.invalid" in url or "49161" in url])
+
+    def test_without_a_valid_signature_the_processor_answers(self):
+        floor = "http://localhost:49162/v1"
+        self.signer = "stranger"
+        self.assertEqual(floor, self.pick(), "a key that nobody pinned")
+        self.signer, self.namespace = "peer", "file"
+        self.assertEqual(floor, self.pick(), "a signature for something else")
+        self.namespace, self.pinned = "mios-primary-inference-v1", "# nobody\n"
+        self.assertEqual(floor, self.pick(), "no pinned key")
+
+    def test_the_signed_receipt_must_be_fresh_and_for_this_lane(self):
+        floor, valid = "http://localhost:49162/v1", self.receipt
+        for change in ({"endpoint": "http://127.0.0.1:1/v1"}, {"model": "other"}, {"native_gpu_layers": 0},
+                       {"expires_unix_s": time.time() - 1}):
+            with self.subTest(change=change):
+                self.receipt = {**valid, **change}
+                self.assertEqual(floor, self.pick())
+
+    def test_a_card_with_a_small_context_gets_short_prompts(self):
+        self.pick()
+        self.assertTrue(self.module.is_compact_lane("http://peer.invalid:49160/v1"))
+        self.module._context["http://peer.invalid:49160/v1"] = 65536
+        self.assertFalse(self.module.is_compact_lane("http://peer.invalid:49160/v1"))
 
 
 class InferenceSelectionTests(unittest.TestCase):

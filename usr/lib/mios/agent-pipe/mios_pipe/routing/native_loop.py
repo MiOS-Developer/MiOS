@@ -6,8 +6,13 @@ from __future__ import annotations
 import mios_lanes_resolver
 from mios_lanes_resolver import _pick_inference_backend, _inference_headers
 
-def _is_cpu_lane(ep: str) -> bool:
+def _is_cpu_node(ep: str) -> bool:
     fn = getattr(mios_lanes_resolver, "is_cpu_node_endpoint", None)
+    return bool(fn(ep)) if callable(fn) else False
+
+def _is_cpu_lane(ep: str) -> bool:
+    """True for a processor, and for a card that is too small for the full set of tools."""
+    fn = getattr(mios_lanes_resolver, "is_compact_lane", None)
     return bool(fn(ep)) if callable(fn) else False
 
 import asyncio
@@ -46,6 +51,7 @@ COUNCIL_REVIEW_TIMEOUT_S = _cfg_num(
     _DISPATCH_TOML, "MIOS_COUNCIL_REVIEW_TIMEOUT_S", "council_review_timeout_s", 15.0, cast=float)
 COUNCIL_REVIEW_MAX_TOKENS = _cfg_num(
     _DISPATCH_TOML, "MIOS_COUNCIL_REVIEW_MAX_TOKENS", "council_review_max_tokens", 96, cast=int)
+COUNCIL_SETTLE_S = _cfg_num(_DISPATCH_TOML, "MIOS_DISPATCH_COUNCIL_SETTLE_S", "council_settle_s", 1.0, cast=float)
 
 def _is_punt(_out: str) -> bool:
     t = (_out or "").strip().lower()
@@ -356,8 +362,9 @@ async def _registered_cpu_completion(messages: list, attempted: set, max_tokens=
     return ""
 
 async def _selected_council_reviews(names, query, main_endpoint, max_tokens=None,
-                                    messages=None, on_event=None, turn_id="", caller_template=None):
-    """Independent, read-only second opinions run alongside the main tool loop."""
+                                    messages=None, on_event=None, turn_id="", caller_template=None, answered=None):
+    """Independent, read-only second opinions run alongside the main tool loop. Once the main
+    answer is there (`answered`), they have [dispatch].council_settle_s to finish."""
     caller = (_call_agent_stream or _call_agent_complete) if on_event is not None else _call_agent_complete
     if not names or not all((_get_agent_registry, _live_agent_names, caller, _get_client)):
         return []
@@ -463,7 +470,13 @@ async def _selected_council_reviews(names, query, main_endpoint, max_tokens=None
                         return name, ""
                 tasks.append(asyncio.create_task(review()))
             if tasks:
-                await asyncio.wait(tasks, return_when=asyncio.ALL_COMPLETED)
+                thinking, end = set(tasks), asyncio.create_task((answered or asyncio.Event()).wait())
+                tasks.append(end)  # cancelled with the others below
+                while thinking and not end.done():
+                    done, _ = await asyncio.wait({*thinking, end}, return_when=asyncio.FIRST_COMPLETED)
+                    thinking -= done
+                if thinking:
+                    await asyncio.wait(thinking, timeout=COUNCIL_SETTLE_S)
     except TimeoutError:
         timed_out = True
         log.info("council: review deadline reached; using completed perspectives")
@@ -477,6 +490,22 @@ async def _selected_council_reviews(names, query, main_endpoint, max_tokens=None
     return [(name, text.strip()) for result in results
             if isinstance(result, tuple) and len(result) == 2
             for name, text in [result] if isinstance(text, str) and text.strip()]
+
+
+async def _speak_answer(payload, send, chat_id, lane, *, alone):
+    """Send the words of the answer as they come, and return them: "" when no lane could say anything."""
+    from mios_pipe.routing.mesh_answer import words
+    said = ""
+    try:
+        async for value in words(payload, await _get_client(), chat_id=chat_id, first=lane, alone=alone):
+            if value and value["kind"] == "content":
+                said += value["text"]
+                await send({"content": value["text"], "answer": True, "final_participant": value["participant"]})
+            elif value and value["kind"] == "reasoning":
+                await send({"participant": value["participant"]})
+    except Exception as exc:  # noqa: BLE001 -- what was said stays; without a word the fallbacks below answer
+        log.warning("native-loop answer stopped: %s", type(exc).__name__)
+    return said
 
 
 async def _respond_native_loop_direct(
@@ -1226,7 +1255,8 @@ async def _respond_native_loop_direct(
             _compact_cap = max(3, _toolcat.compact_tool_cap()) if _action_cats else 3
             _loop_tools = [_compact_cpu_tool(_loop_tools[i]) for i in _ranked[:_compact_cap]]
         _loop_max_tokens = kwargs.get("max_tokens")
-        if (_cpu_pure_web or _cpu_pure_chat or _cpu_grounded_lse) and _loop_max_tokens is None:
+        _short = _is_cpu_node(_backend)  # a card has the time for a longer answer
+        if _short and (_cpu_pure_web or _cpu_pure_chat or _cpu_grounded_lse) and _loop_max_tokens is None:
             _loop_max_tokens = 300 if _cpu_grounded_lse else 240
         if _cpu_pure_web:
             _msgs.append({"role": "system", "content":
@@ -1234,7 +1264,7 @@ async def _respond_native_loop_direct(
         elif _cpu_grounded_lse:
             _msgs.append({"role": "system", "content":
                 "Summarize concisely in 3-5 short bullets (names/states only, max 80 words) from the evidence above."})
-        elif _cpu_pure_chat:
+        elif _cpu_pure_chat and _short:
             _msgs.append({"role": "system", "content":
                 "Keep your reply concise and direct (max 100 words) so it finishes cleanly."})
         _live_emit = kwargs.get("_stream_emit") or emit
@@ -1243,7 +1273,7 @@ async def _respond_native_loop_direct(
             _backend, _backend_model, _get_agent_registry() if _get_agent_registry else {}),
             caller_template=kwargs.get("chat_template_kwargs"))["chat_template_kwargs"]
         _primary_stream = ParticipantStream(chat_id, str(force_delegate or "primary"),
-            model=_backend_model, lane="cpu" if _is_cpu_lane(_backend) else "backend", stage="primary",
+            model=_backend_model, lane="cpu" if _is_cpu_node(_backend) else "backend", stage="primary",
             endpoint=_backend)
         _primary_state = {"terminal": False}
         async def primary_delta(value):
@@ -1259,20 +1289,34 @@ async def _respond_native_loop_direct(
             _primary_state["terminal"] = value["kind"] == "error"
         if _live_emit:
             await send_stream({"participant": _primary_stream.event("start")})
+        _answered, _others, _said = asyncio.Event(), [], ""
+        _explicit = bool(force_delegate or kwargs.get("explicit_route", bool(target_agents)))
         _reviews = asyncio.create_task(_selected_council_reviews(
             target_agents if not force_delegate else [], last_user_text,
-            _backend, kwargs.get("max_tokens"), messages=messages,
+            _backend, kwargs.get("max_tokens"), messages=messages, answered=_answered,
             on_event=send_stream if _live_emit else None, turn_id=chat_id,
             caller_template=kwargs.get("chat_template_kwargs")))
         try:
             _stream_options = {"on_delta": primary_delta, "chat_template_kwargs": _visible_template} if _live_emit else {}
-            _m2 = await _v1_secondary_tool_loop(
-                _c, _backend, _backend_model, _hdrs, _msgs, _loop_tools,
-                _nl_timeout, _push, allow_write=_allow_write, tool_choice=tool_choice,
-                terminal_response=_terminal_response, max_tokens=_loop_max_tokens,
-                action_steps=len(_action_cats), **_stream_options)
+            if _live_emit and not _loop_tools and not _explicit:
+                # Without tools there is one round, and its words are the answer.
+                _m2 = _msgs
+                _said = await _speak_answer(
+                    {"messages": _msgs, "max_tokens": _loop_max_tokens, "chat_template_kwargs": _visible_template},
+                    send_stream, chat_id, (_backend, _backend_model), alone=not automatic_fallback)
+                _terminal_response.update(content=_said, _finish_reason="stop", _backend_failed=not _said)
+            else:
+                _m2 = await _v1_secondary_tool_loop(
+                    _c, _backend, _backend_model, _hdrs, _msgs, _loop_tools,
+                    _nl_timeout, _push, allow_write=_allow_write, tool_choice=tool_choice,
+                    terminal_response=_terminal_response, max_tokens=_loop_max_tokens,
+                    action_steps=len(_action_cats), **_stream_options)
+            _answered.set()
             # A failed backend discards the notes below; waiting for them only delays the fallback.
             _notes = [] if _terminal_response.get("_backend_failed") else await _reviews
+            if not _explicit:
+                # Nobody asked for a council: the answer stays, and only what it lacks is added below.
+                _others, _notes = [text for _, text in _notes], []
         finally:
             if not _reviews.done():
                 _reviews.cancel()
@@ -1321,12 +1365,11 @@ async def _respond_native_loop_direct(
             _pb["max_tokens"] = kwargs["max_tokens"]
         elif _cpu_compact:
             _pb["max_tokens"] = 240
-        _live_streamed = False
-        _answer_started = False
+        _live_streamed = _answer_started = bool(_said)
         _buffer_protocol = None
         _recovered_final = False
         _final_stream = ParticipantStream(chat_id, "combined", model=_backend_model,
-            lane="cpu" if _is_cpu_lane(_backend) else "backend", stage="final", endpoint=_backend)
+            lane="cpu" if _is_cpu_node(_backend) else "backend", stage="final", endpoint=_backend)
         if emit is not None:
             _pb["stream"] = True
 
@@ -1505,6 +1548,13 @@ async def _respond_native_loop_direct(
         min_entities=_antifab_min_entities(), ground_min=_antifab_ground_min(),
         note="*(Some content above could not be verified against the fetched "
              "sources and was omitted.)*")
+    if _others and _ans.strip():
+        from mios_pipe.routing.mesh_answer import addition
+        _more = await addition(messages, _ans, _others, await _get_client(), evidence=_lse + _fetched_corpus)
+        if _more:
+            _ans += "\n\n" + _more
+            if _live_streamed and emit is not None:
+                await send_stream({"content": "\n\n" + _more, "answer": True})
     try:   # harvest the answer's OWN inline citations so metadata matches the text
         _src_record_from_text(_ans)
     except Exception:  # noqa: BLE001
