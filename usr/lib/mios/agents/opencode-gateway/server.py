@@ -59,6 +59,11 @@ TIMEOUT = int(
     or "90"
 )
 
+# A helper agent of MiOS AI only reads; opencode would allow itself everything.
+READ_ONLY = json.dumps({"*": "deny", "edit": "deny", "bash": "deny", "task": "deny",
+                        "read": {"*": "allow", "*.env": "deny", "*.env.*": "deny"},
+                        "glob": "allow", "grep": "allow", "webfetch": "allow"})
+
 def _selector(model: str) -> str:
     """Return the configured selector; requests cannot change providers."""
     canonical = (OPENCODE_MODEL if "/" in OPENCODE_MODEL
@@ -116,7 +121,7 @@ def _flatten_messages(messages):
         prompt = transcript
     return system_prompt, prompt
 
-def _run_opencode(prompt: str, model: str):
+def _run_opencode(prompt: str, model: str, read_only: bool = False):
     """Invoke `opencode run` with the unified config + model selector.
 
     Returns the assistant text. Raises on failure.
@@ -133,6 +138,8 @@ def _run_opencode(prompt: str, model: str):
     """
     env = dict(os.environ)
     env["OPENCODE_CONFIG"] = OPENCODE_CONFIG
+    if read_only:
+        env["OPENCODE_PERMISSION"] = READ_ONLY
     cfg_dir = os.path.dirname(os.path.dirname(OPENCODE_CONFIG))
     if cfg_dir:
         env.setdefault("XDG_CONFIG_HOME", cfg_dir)
@@ -248,7 +255,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         try:
-            out = _run_opencode(prompt, run_model)
+            out = _run_opencode(prompt, run_model, "X-MiOS-Read-Only" in self.headers)
         except Exception as e:
             self._send(500, {"error": {"message": f"opencode failed: {e}"}})
             return
@@ -281,7 +288,7 @@ class Handler(BaseHTTPRequestHandler):
         subprocess selector (defaults to `model` for back-compat callers).
         """
         try:
-            out = _run_opencode(prompt, run_model or model)
+            out = _run_opencode(prompt, run_model or model, "X-MiOS-Read-Only" in self.headers)
             err = None
         except Exception as e:
             out, err = "", str(e)

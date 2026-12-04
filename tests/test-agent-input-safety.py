@@ -108,6 +108,20 @@ class InputSafety(unittest.TestCase):
                 self.assertNotIn("shell", run.call_args.kwargs)
                 self.assertEqual(run.call_args.kwargs["env"]["OPENCODE_CONFIG"], GATEWAY.OPENCODE_CONFIG)
 
+    def test_helper_agents_only_read(self):
+        response = SimpleNamespace(stdout='{"part":{"type":"text","text":"answer"}}', stderr="", returncode=0)
+        for stream in (False, True):
+            for headers, read_only in (({}, False), ({"X-MiOS-Read-Only": "1"}, True)):
+                with self.subTest(stream=stream, read_only=read_only), patch.object(GATEWAY.subprocess, "run", return_value=response) as run:
+                    payload = json.dumps({"stream": stream, "messages": [{"role": "user", "content": "task"}]}).encode()
+                    handler = object.__new__(GATEWAY.Handler)
+                    handler.path, handler.rfile = "/v1/chat/completions", io.BytesIO(payload)
+                    handler.headers = {"Content-Length": str(len(payload)), **headers}
+                    handler._send = handler._sse_headers = handler._sse_write = handler.wfile = unittest.mock.Mock()
+                    handler.do_POST()
+                    permission = json.loads(run.call_args.kwargs["env"].get("OPENCODE_PERMISSION", "{}"))
+                    self.assertEqual([permission.get(tool) == "deny" for tool in ("*", "edit", "bash", "task")], [read_only] * 4)
+
     def test_invalid_selector_never_launches(self):
         for model in ("-flag/model", "local/line\nbreak", "local/carriage\rreturn", "local/nul\0value"):
             with self.subTest(model=model), patch.object(GATEWAY.subprocess, "run") as run:
