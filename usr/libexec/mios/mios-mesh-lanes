@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Gives this machine the AI lanes of the owner's other MiOS machines: it finds them on the tailnet and writes them as [nodes.*] into the host tier.
-# AI-related: /usr/share/mios/mios.toml [tailscale.ai_lanes] [nodes.*], mios-mesh-lanes.timer, usr/lib/mios/agent-pipe/mios_pipe/routing/agentreg.py
+# AI-related: /usr/share/mios/mios.toml [tailscale.ai_lanes] [tailscale.services].host_tags [nodes.*], mios-mesh-lanes.timer, usr/lib/mios/agent-pipe/mios_pipe/routing/agentreg.py
 # AI-functions: tailnet_status, machines, lane_templates, served_models, render, main
 """mios-mesh-lanes: the AI lanes of the owner's other MiOS machines.
 
@@ -33,17 +33,23 @@ def tailnet_status(config: dict) -> dict:
     return json.loads(result.stdout)
 
 
-def machines(status: dict, pattern: str) -> dict[str, str]:
-    """{name: tailnet IPv4} of the owner's other MiOS machines. Prompts go to these lanes, so a machine of
-    another account never counts; a tagged machine counts when this one has the same tag."""
-    own = status["Self"]
+def machines(status: dict, pattern: str, host_tags: list[str]) -> dict[str, str]:
+    """{name: tailnet IPv4} of the owner's other MiOS machines. Prompts go to these lanes, so a machine of another
+    account or tailnet never counts. A tag hides the owner: a tagged machine counts when this one and it both have a
+    tag of MiOS machines ([tailscale.services].host_tags), which the tailnet policy lets only the owner give."""
+    own, trusted = status["Self"], set(host_tags)
+    tailnet = str(own.get("DNSName") or "").partition(".")[2]
     found = {}
     for peer in (status.get("Peer") or {}).values():
         name = str(peer.get("DNSName") or peer.get("HostName") or "").split(".")[0].lower()
         tags = set(peer.get("Tags") or ())
         if not re.fullmatch(r"[a-z0-9-]+", name) or not fnmatch.fnmatch(name, pattern):
             continue
-        if not (tags & set(own.get("Tags") or ()) if tags else peer.get("UserID") == own.get("UserID")):
+        if tags:
+            same_tailnet = tailnet and str(peer.get("DNSName") or "").partition(".")[2] == tailnet
+            if not (same_tailnet and tags & trusted and set(own.get("Tags") or ()) & trusted):
+                continue
+        elif peer.get("UserID") != own.get("UserID"):
             continue
         for address in peer.get("TailscaleIPs") or ():
             if ipaddress.ip_address(address).version == 4:
@@ -72,7 +78,7 @@ def served_models(endpoint: str, timeout: float) -> list[str]:
 def render(config: dict, status: dict, previous: dict, others: set[str], models=served_models) -> str:
     settings = config["tailscale"]["ai_lanes"]
     nodes = {}
-    for machine, address in sorted(machines(status, settings["hosts"]).items()):
+    for machine, address in sorted(machines(status, settings["hosts"], config["tailscale"]["services"]["host_tags"]).items()):
         for lane, (port, template) in lane_templates(config).items():
             name, endpoint = f"{machine}-{lane}", f"http://{address}:{port}/v1"
             if endpoint in others:

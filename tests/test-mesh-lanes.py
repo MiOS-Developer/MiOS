@@ -15,8 +15,8 @@ lanes = importlib.util.module_from_spec(importlib.util.spec_from_loader("mesh_la
 LOADER.exec_module(lanes)
 
 
-def peer(name, address, user=1, tags=None):
-    return {"DNSName": f"{name}.example.ts.net.", "HostName": name, "UserID": user, "Tags": tags, "TailscaleIPs": [address, "fd7a::1"]}
+def peer(name, address, user=1, tags=None, tailnet="example.ts.net"):
+    return {"DNSName": f"{name}.{tailnet}.", "HostName": name, "UserID": user, "Tags": tags, "TailscaleIPs": [address, "fd7a::1"]}
 
 
 class TestMeshLanes(unittest.TestCase):
@@ -54,9 +54,24 @@ class TestMeshLanes(unittest.TestCase):
     def test_nobody_elses_machine_is_contacted(self):
         self.nodes({})
         self.assertEqual({url.split("/")[2].split(":")[0] for url in self.asked}, {"100.64.0.2", "100.64.0.3"})
+
+    def test_machines_with_the_tags_of_mios_machines_know_each_other(self):
+        """A Blade left out the MiOS-DEV machine: the two have different tags."""
+        self.status["Self"]["Tags"] = ["tag:mios-blade"]
+        self.status["Peer"].update(
+            blade=peer("mios-x7", "100.64.0.7", user=9, tags=["tag:mios-blade"]),
+            dev=peer("mios-x8", "100.64.0.8", user=9, tags=["tag:mios-dev"]),
+            unknown=peer("mios-x9", "100.64.0.9", user=9, tags=["tag:mios"]),
+            foreign=peer("mios-x10", "100.64.0.10", user=9, tags=["tag:mios-dev"], tailnet="stranger.ts.net"))
+        self.nodes({})
+        self.assertEqual({url.split("/")[2].split(":")[0] for url in self.asked if "100.64.0.2:" not in url and "100.64.0.3:" not in url},
+                         {"100.64.0.7", "100.64.0.8"})
+        # A machine whose own tag is not one of them asks no tagged machine, not even one with the same tag.
+        self.asked.clear()
         self.status["Self"]["Tags"] = ["tag:other"]
         self.nodes({})
-        self.assertIn("http://100.64.0.6:8500/v1", self.asked)
+        self.assertNotIn("100.64.0.6", " ".join(self.asked))
+        self.assertNotIn("100.64.0.8", " ".join(self.asked))
 
     def test_a_machine_that_is_off_keeps_its_lanes_until_it_leaves(self):
         up = {"http://100.64.0.2:8520/v1": ["mios-heavy"]}
