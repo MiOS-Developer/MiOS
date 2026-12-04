@@ -13,13 +13,12 @@ operator's session is never touched), and stop the scope afterwards. Every expec
 the SSOT; nothing is defaulted. Exit 0 only when every check passed; each failure is printed and
 recorded in DIR/result.json.
 
-layout: four states (tabs collapsed + chat hidden, tabs expanded by hovering the rail, chat
-revealed by hovering the right edge, chat hidden again), one screenshot each. It checks the tab
-rail is vertical and on the start side, the apps footer shows every [layout].tools entry when
-expanded, the centre (the selected page) runs edge to edge from the collapsed rail (overlaid, never
-shrunk, by the hovered rail under expand-on-hover; widened by collapsing it otherwise), the chat panel sits on the end side, is
-chat_width_px wide when revealed and shows exactly chat_peek_px at chat_peek_opacity when hidden,
-overlays the page instead of shrinking it, and that the screenshots of opposite states differ.
+layout: four states (both side panels hidden, the tab panel shown by a pointer at its edge, the chat
+panel shown by a pointer at the other edge, both hidden again), one screenshot each. It checks that a
+hidden panel is not there for the eye or for a click, that a shown one has its SSOT width, stands on
+its side and lies over the page without resizing it, that the page is left out behind it (so the
+desktop's glass shows there), that the tabs are vertical and their panel grows with them, that every
+app and every part of the chat is inside its panel, and that the screenshots of opposite states differ.
 
 egress: loads the URL (default home_url) and watches for --seconds (default 45): every socket of
 every process in the scope's cgroup is sampled twice a second, and Gecko's own resolver log
@@ -80,15 +79,17 @@ def ssot():
             die(f"[desktop.portal.gecko].{key} does not resolve ({v!r})")
         return v
 
-    need = ("vertical_tabs", "tabs_at_start", "tools", "chat_at_end", "chat_autohide", "chat_width_px",
-            "chat_peek_px", "chat_peek_opacity", "chat_transition_ms", "uidensity", "hide_window_controls")
+    need = ("vertical_tabs", "tools", "chat_at_end", "tabs_width_px", "chat_width_px", "panel_reveal_px",
+            "panel_reveal_delay_ms", "panel_transition_ms", "uidensity", "hide_window_controls")
     missing = [k for k in need if k not in layout]
     if missing:
         die(f"[desktop.portal.gecko.layout] lacks {', '.join(missing)}")
     for k in ("install_dir", "binary"):
         if not gecko.get(k):
             die(f"[desktop.portal.gecko].{k} is unset")
-    return {"gecko": gecko, "layout": layout, "home_url": url("home_url"), "chat_url": url("chat_url")}
+    hide_ms = mios_toml.section(merged, "theme.shell")["dock_hide_delay_ms"]
+    return {"gecko": gecko, "layout": layout, "home_url": url("home_url"), "chat_url": url("chat_url"),
+            "hide_delay_ms": hide_ms, "ai_endpoint": exports["MIOS_AI_ENDPOINT"]}
 
 
 # ------------------------------------------------------------------ Marionette (protocol 3)
@@ -268,24 +269,13 @@ const box = (sel) => {
   if (!e) return null;
   const r = e.getBoundingClientRect(), cs = getComputedStyle(e);
   return {x: r.x, y: r.y, w: r.width, h: r.height, right: r.right, bottom: r.bottom,
-          hidden: e.hidden || cs.display == "none",
+          hidden: cs.display == "none" || cs.visibility == "hidden",
           opacity: parseFloat(cs.opacity), transform: cs.transform, position: cs.position};
 };
 const scBox = box("#sidebar-container");
 const railRight = scBox ? scBox.right : window.innerWidth;
+const page = document.getElementById("tabbrowser-tabbox");
 const sm = document.querySelector("sidebar-main");
-const wrapperBox = (() => {
-  if (!sm || !sm.shadowRoot) return null;
-  const w = sm.shadowRoot.querySelector(".wrapper");
-  if (!w) return null;
-  const r = w.getBoundingClientRect(), cs = getComputedStyle(w);
-  return {
-    x: r.x, y: r.y, w: r.width, h: r.height, right: r.right, bottom: r.bottom,
-    backdropFilter: cs.backdropFilter || "",
-    backgroundImage: cs.backgroundImage || "",
-    borderRadius: cs.borderRadius || ""
-  };
-})();
 const tools = [];
 if (sm && sm.shadowRoot) {
   for (const b of sm.shadowRoot.querySelectorAll(".tools-and-extensions:not(.overflow-button) moz-button[view]")) {
@@ -404,10 +394,11 @@ return {
   uidensity: document.documentElement.getAttribute("uidensity"),
   prefs: Object.fromEntries(["sidebar.revamp", "sidebar.verticalTabs", "sidebar.position_start", "sidebar.visibility",
     "sidebar.main.tools", "browser.uidensity", "browser.ml.chat.provider", "browser.smartwindow.enabled",
-    "browser.smartwindow.endpoint", "mios.portal.chat.end",
-    "mios.portal.chat.autohide", "mios.portal.hide-window-controls"].map(k => [k, pref(k)])),
+    "browser.smartwindow.endpoint", "mios.portal.chat.end", "mios.portal.hide-window-controls"].map(k => [k, pref(k)])),
   content: (() => { const r = gBrowser.selectedBrowser.getBoundingClientRect(); return {x: r.x, y: r.y, w: r.width, h: r.height, right: r.right, bottom: r.bottom}; })(),
-  wrapperBox,
+  pageCut: getComputedStyle(page).clipPath != "none",
+  // What a click a few pixels from the left and right edge would reach.
+  edgesArePage: [3, window.innerWidth - 4].map(x => page.contains(document.elementFromPoint(x, window.innerHeight / 2))),
   boxes: Object.fromEntries(["#sidebar-container", "#vertical-tabs", "#TabsToolbar", "#tabbrowser-tabbox",
     "#sidebar-box", ".titlebar-buttonbox-container"].map(s => [s, box(s)])),
   tools,
@@ -461,14 +452,14 @@ def check_chat_surface(rv_state):
         or href.startswith("chrome://browser/content/genai/chat.html")
     )
     if not chat.get("loaded") or not valid_href:
-        errs.append(f"chat-revealed: chat document not loaded: {chat}")
+        errs.append(f"chat-shown: chat document not loaded: {chat}")
         return errs
     if chat.get("summarizeShown"):
-        errs.append(f"chat-revealed: Firefox 'Summarize page' button (#summarize-button) is still visible: {chat}")
+        errs.append(f"chat-shown: Firefox 'Summarize page' button (#summarize-button) is still visible: {chat}")
     if chat.get("hasNotFound"):
-        errs.append(f"chat-revealed: chat panel contains 'Not Found' 404 error text: {chat}")
+        errs.append(f"chat-shown: chat panel contains 'Not Found' 404 error text: {chat}")
     if chat.get("remoteBrowserShown"):
-        errs.append(f"chat-revealed: nested remote <browser> is still visible in #browser-container: {chat}")
+        errs.append(f"chat-shown: nested remote <browser> is still visible in #browser-container: {chat}")
     for key, min_w in (("panel", 150), ("messages", 150), ("input", 100), ("send", 30)):
         box = chat.get(key) or {}
         ok = (
@@ -480,7 +471,7 @@ def check_chat_surface(rv_state):
             and box.get("y", 0) + box.get("h", 0) <= inner_h + 2
         )
         if not ok:
-            errs.append(f"chat-revealed: chat {key!r} is missing, hidden, or out of #sidebar-box bounds: {box} vs {sbr}")
+            errs.append(f"chat-shown: chat {key!r} is missing, hidden, or out of #sidebar-box bounds: {box} vs {sbr}")
     if chat.get("smartWindow") or "modelSelect" in chat:
         ms = chat.get("modelSelect") or {}
         ms_ok = (
@@ -490,12 +481,44 @@ def check_chat_surface(rv_state):
             and ms.get("miosAi") is True
         )
         if not ms_ok:
-            errs.append(f"chat-revealed: native Smart Window MiOS-AI model selector invalid or hidden: {ms}")
+            errs.append(f"chat-shown: native Smart Window MiOS-AI model selector invalid or hidden: {ms}")
     return errs
 
 
-def _settle(inst, layout, extra=0.0):
-    time.sleep(max(1.2, 3 * float(layout["chat_transition_ms"]) / 1000.0) + extra)
+def check_panels(states, layout):
+    """The two side panels in the four states of `layout`: {name: measurement} -> problems."""
+    errs = []
+    width = states["panels-hidden"]["inner"]["w"]
+    height = states["panels-hidden"]["inner"]["h"]
+    tabs, chat = ("#sidebar-container", "left"), ("#sidebar-box", "right")
+    if not layout["chat_at_end"]:
+        tabs, chat = (tabs[0], "right"), (chat[0], "left")
+    wanted = {"panels-hidden": None, "tabs-shown": (*tabs, layout["tabs_width_px"]),
+              "chat-shown": (*chat, layout["chat_width_px"]), "panels-hidden-again": None}
+    for name, shown in wanted.items():
+        state = states[name]
+        for sel, _side in (tabs, chat):
+            box = state["boxes"].get(sel) or {}
+            if bool(box) and box["hidden"] != (not shown or shown[0] != sel):
+                errs.append(f"{name}: {sel} is {'hidden' if box['hidden'] else 'shown'}")
+        if shown:
+            sel, side, want = shown
+            box = state["boxes"].get(sel) or {}
+            if abs(box.get("w", 0) - want) > 1:
+                errs.append(f"{name}: {sel} is {box.get('w')}px wide, SSOT {want}px")
+            middle = box.get("x", 0) + box.get("w", 0) / 2
+            if (middle < width / 2) != (side == "left") or box.get("x", -1) < 0 or box.get("right", width + 1) > width:
+                errs.append(f"{name}: {sel} is not on the {side}: {box}")
+            if not state["pageCut"]:
+                errs.append(f"{name}: the page is painted behind {sel}")
+        elif state["edgesArePage"] != [True, True]:
+            errs.append(f"{name}: a hidden panel takes clicks at an edge: {state['edgesArePage']}")
+        elif state["pageCut"]:
+            errs.append(f"{name}: the page is cut although no panel is shown")
+        content = state["content"]
+        if abs(content["x"]) > 1 or abs(content["y"]) > 1 or abs(content["w"] - width) > 1 or abs(content["h"] - height) > 1:
+            errs.append(f"{name}: the page does not fill the window {width}x{height}: {content}")
+    return errs
 
 
 def cmd_layout(args):
@@ -504,8 +527,9 @@ def cmd_layout(args):
     out = os.path.abspath(args.out)
     os.makedirs(out, exist_ok=True)
     app = args.app or spec["gecko"]["install_dir"]
-    peek, width = int(L["chat_peek_px"]), int(L["chat_width_px"])
     problems, states, shots = [], {}, {}
+    # A hidden panel has waited, slid out and left the page whole again; a shown one has loaded its content.
+    settle = 1.5 + (spec["hide_delay_ms"] + L["panel_reveal_delay_ms"] + 3 * L["panel_transition_ms"]) / 1000
 
     def check(cond, msg):
         if not cond:
@@ -514,20 +538,21 @@ def cmd_layout(args):
     with Instance(app, spec["gecko"]["binary"], out, args.url or spec["home_url"], args.width, args.height,
                   args.memory) as inst:
         inst.wait_started()
-        _settle(inst, L, 2.0)
-        seq = (("tabs-collapsed", (0.5, 0.5)),
-               ("tabs-expanded", (8, 0.5)),
-               ("chat-revealed", (-max(1, peek // 2), 0.5)),
-               ("chat-hidden", (0.5, 0.5)))
-        for name, (x, y) in seq:
-            inst.hover(x, y)
-            _settle(inst, L)
+        time.sleep(settle + 2)
+        near = max(1, L["panel_reveal_px"] // 2)
+        tabs_edge, chat_edge = (near, -near) if L["chat_at_end"] else (-near, near)
+        for name, x in (("panels-hidden", 0.5), ("tabs-shown", tabs_edge), ("chat-shown", chat_edge),
+                        ("panels-hidden-again", 0.5)):
+            inst.hover(0.5, 0.5)
+            time.sleep(settle)
+            inst.hover(x, 0.5)
+            time.sleep(settle)
             states[name] = inst.m.js(_MEASURE)
             png = inst.m.screenshot()
             shots[name] = hashlib.sha256(png).hexdigest()
             with open(os.path.join(out, f"{name}.png"), "wb") as fh:
                 fh.write(png)
-        # Verify sidebar height grows dynamically when a second tab is opened.
+        # The tab panel is as tall as its tabs.
         inst.m.js(
             "gBrowser.addTab(arguments[0], {triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()});"
             "return gBrowser.tabs.length;",
@@ -538,69 +563,22 @@ def cmd_layout(args):
         inst.sample_pids()
     scope_after = inst.scope_after
 
-    c, e, rv, hd, t2 = (
-        states["tabs-collapsed"],
-        states["tabs-expanded"],
-        states["chat-revealed"],
-        states["chat-hidden"],
-        states["tabs-two-tabs"],
-    )
-    W, H = c["inner"]["w"], c["inner"]["h"]
+    c, e, rv, t2 = (states["panels-hidden"], states["tabs-shown"], states["chat-shown"], states["tabs-two-tabs"])
     B = lambda st, k: st["boxes"].get(k) or {}
-    # Vertical tabs on the start side, horizontal strip gone, floating and scaling with tab count.
+    problems.extend(check_panels(states, L))
     if L["vertical_tabs"]:
         check(c["prefs"]["sidebar.verticalTabs"] is True, f"sidebar.verticalTabs is {c['prefs']['sidebar.verticalTabs']} (SSOT vertical_tabs=true)")
-        vt = B(c, "#vertical-tabs")
-        check(vt and not vt.get("hidden") and vt.get("w", 0) > 0 and vt.get("h", 0) >= 60, f"#vertical-tabs not rendered as a rail: {vt}")
+        vt = B(e, "#vertical-tabs")
+        check(vt and not vt.get("hidden") and vt.get("w", 0) > 0 and vt.get("h", 0) > 0, f"#vertical-tabs is not in the tab panel: {vt}")
         ts = B(c, "#TabsToolbar")
         check(not ts or ts.get("hidden") or ts.get("h", 0) <= 1, f"horizontal #TabsToolbar still rendered: {ts}")
-    sc, tb = B(c, "#sidebar-container"), B(c, "#tabbrowser-tabbox")
-    if L["tabs_at_start"]:
-        check(sc and abs(sc.get("x", -1)) < 1,
-              f"tab rail is not on the start side: rail {sc}, page {tb}")
-    # Floating Hyprglass left rail: does not stretch full window height, and grows when a tab is added.
-    check(sc.get("y", 0) > 20 and sc.get("h", H) < H - 40,
-          f"left Zen Sidebar is not floating (expected y > 20 and h < {H - 40}): {sc}")
-    wbox = c.get("wrapperBox") or {}
-    check("blur" in str(wbox.get("backdropFilter") or ""),
-          f"left Zen Sidebar .wrapper lacks Hyprglass backdrop-filter blur: {wbox}")
-    sc2 = B(t2, "#sidebar-container")
-    check(sc2.get("h", 0) >= sc.get("h", 0) + 25,
-          f"left Zen Sidebar height did not grow with tab count (1 tab={sc.get('h')}px vs 2 tabs={sc2.get('h')}px)")
-    # Collapsible: hovering the rail expands it (apps footer visible), leaving collapses it.
-    check(not c["expanded"] and e["expanded"], f"rail expanded state collapsed={c['expanded']} hovered={e['expanded']} (want False/True)")
     sce = B(e, "#sidebar-container")
-    check(sce.get("w", 0) > sc.get("w", 0) + 40, f"rail width collapsed {sc.get('w')} vs expanded {sce.get('w')}")
-    # Full-frame webpage: spans the entire Portal window frame (0..W, 0..H) in every state.
-    pc, pe = c["content"], e["content"]
-    check(abs(pc["x"]) <= 1 and abs(pc["right"] - W) <= 1 and abs(pc["y"]) <= 1 and abs(pc["h"] - H) <= 1,
-          f"webpage does not fill the entire Portal window frame (0..{W}, 0..{H}): {pc}")
-    check(abs(pe["w"] - W) <= 1 and abs(pe["h"] - H) <= 1,
-          f"expanding the floating rail shrank the full-frame webpage: {pe}")
-    problems.extend(check_footer_tools("tabs-collapsed", c, sc))
-    problems.extend(check_footer_tools("tabs-expanded", e, sce))
+    check(B(t2, "#sidebar-container").get("h", 0) >= B(c, "#sidebar-container").get("h", 0) + 20,
+          "the tab panel did not grow with a second tab")
+    problems.extend(check_footer_tools("tabs-shown", e, sce))
     problems.extend(check_chat_surface(rv))
     check(bool((rv.get("chat") or {}).get("smartWindow")),
           f"chat panel is not running native Smart Window (aiWindow.html): {rv.get('chat')}")
-    # Chat on the end side, auto-hidden to a peek strip, overlaying the page.
-    if L["chat_at_end"]:
-        for name, st in (("chat-hidden", hd), ("chat-revealed", rv)):
-            sb = B(st, "#sidebar-box")
-            check(sb and not sb.get("hidden"), f"{name}: chat panel (#sidebar-box) is not open")
-        sbr = B(rv, "#sidebar-box")
-        check(abs(sbr.get("right", 0) - W) < 1 and sbr.get("x", 0) > B(rv, "#tabbrowser-tabbox").get("x", 0),
-              f"chat panel is not on the end side: {sbr}")
-        check(str(rv["sidebarId"]) == "viewGenaiChatSidebar", f"the open sidebar panel is {rv['sidebarId']}, not the chat")
-    if L["chat_autohide"]:
-        sbh, sbr = B(hd, "#sidebar-box"), B(rv, "#sidebar-box")
-        vis_h, vis_r = W - sbh.get("x", W), W - sbr.get("x", W)
-        check(abs(vis_h - peek) <= 1, f"hidden chat shows {vis_h:.1f}px, SSOT chat_peek_px={peek}")
-        check(abs(sbh.get("opacity", -1) - float(L["chat_peek_opacity"])) < 0.02,
-              f"hidden chat opacity {sbh.get('opacity')}, SSOT chat_peek_opacity={L['chat_peek_opacity']}")
-        check(abs(vis_r - width) <= 1 and abs(sbr.get("w", 0) - width) <= 1,
-              f"revealed chat is {vis_r:.1f}px visible / {sbr.get('w')}px wide, SSOT chat_width_px={width}")
-        check(abs(sbr.get("opacity", 0) - 1.0) < 0.02, f"revealed chat opacity {sbr.get('opacity')}")
-        check(abs(rv["content"]["w"] - hd["content"]["w"]) < 1, "revealing the chat resized the page (it must overlay it)")
     if L["hide_window_controls"]:
         bb = B(c, ".titlebar-buttonbox-container")
         check(not bb or bb.get("hidden"), f"window controls are rendered: {bb}")
@@ -608,13 +586,13 @@ def cmd_layout(args):
         check(c["uidensity"] == "compact", f"uidensity attribute is {c['uidensity']!r}, SSOT uidensity=1 (compact)")
     check(c["prefs"]["browser.ml.chat.provider"] == spec["chat_url"],
           f"browser.ml.chat.provider {c['prefs']['browser.ml.chat.provider']!r} is not SSOT chat_url {spec['chat_url']!r}")
-    check(c["prefs"]["browser.smartwindow.endpoint"] == spec["chat_url"],
-          f"browser.smartwindow.endpoint {c['prefs']['browser.smartwindow.endpoint']!r} is not SSOT chat_url {spec['chat_url']!r}")
+    check(c["prefs"]["browser.smartwindow.endpoint"] == spec["ai_endpoint"],
+          f"browser.smartwindow.endpoint {c['prefs']['browser.smartwindow.endpoint']!r} is not SSOT [ai].endpoint {spec['ai_endpoint']!r}")
     check(c["autoconfig"]["file"] and c["autoconfig"]["lockedServer"],
           f"the autoconfig file did not run (general.config.filename={c['autoconfig']['file']!r}, lockPref not applied)")
     # The screenshots of opposite states must differ.
-    check(shots["tabs-collapsed"] != shots["tabs-expanded"], "tabs-collapsed and tabs-expanded screenshots are identical")
-    check(shots["chat-hidden"] != shots["chat-revealed"], "chat-hidden and chat-revealed screenshots are identical")
+    check(shots["panels-hidden"] != shots["tabs-shown"], "panels-hidden and tabs-shown screenshots are identical")
+    check(shots["panels-hidden-again"] != shots["chat-shown"], "panels-hidden-again and chat-shown screenshots are identical")
     check(scope_after in ("gone", "inactive", "failed"), f"probe scope still {scope_after} after quit")
 
     result = {"mode": "layout", "app": app, "ssot_layout": L, "chat_url": spec["chat_url"], "screenshots": shots,

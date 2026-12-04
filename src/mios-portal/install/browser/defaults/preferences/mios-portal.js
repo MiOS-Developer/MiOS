@@ -17,11 +17,10 @@ pref("general.config.sandbox_enabled", false);
 pref("sidebar.revamp", true);
 pref("sidebar.verticalTabs", true);
 pref("sidebar.position_start", true);
-pref("sidebar.visibility", "expand-on-hover");
+pref("sidebar.visibility", "always-show");
 pref("sidebar.main.tools", "aichat,history,bookmarks");
 pref("browser.ml.chat.sidebar", true);
 pref("mios.portal.chat.end", true);
-pref("mios.portal.chat.autohide", true);
 pref("mios.portal.hide-window-controls", true);
 
 // Compact density, dark MiOS glass behind the pages.
