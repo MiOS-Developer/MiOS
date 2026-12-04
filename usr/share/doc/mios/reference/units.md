@@ -112,7 +112,6 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-hyperv-enhanced.service` | `usr/lib/systemd/system` | MiOS' Hyper-V Enhanced Session Setup (gnome-remote-desktop) |
 | `mios-ibus.service` | `usr/lib/systemd/user` | MiOS input methods (IBus daemon) |
 | `mios-inputd.service` | `usr/lib/systemd/user` | MiOS native global input controller bridge |
-| `mios-k3s-init.service` | `usr/lib/systemd/system` | MiOS' K3s Manifest Seeder |
 | `mios-k3s-master.target` | `usr/lib/systemd/system` | MiOS' K3s Master Role |
 | `mios-k3s-worker.target` | `usr/lib/systemd/system` | MiOS' K3s worker role (agent) |
 | `mios-k3s.container` | `usr/share/containers/systemd` | MiOS' K3s Service (Podman-native) |
@@ -227,8 +226,8 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-tmpfs-spill.timer` | `usr/lib/systemd/system` | MiOS Periodic Memory Pressure & tmpfs Spillover Monitor Timer |
 | `mios-ttyd-bash.service` | `usr/lib/systemd/system` | MiOS' ttyd -- browser pty bridge (Linux bash session) |
 | `mios-ttyd-powershell.service` | `usr/lib/systemd/system` | MiOS' ttyd -- browser pty bridge (Windows PowerShell session) |
-| `mios-usb-allow-sync.service` | `usr/lib/systemd/user` | Allow the USB devices that are allowed on the owner's other MiOS machines |
-| `mios-usb-allow-sync.timer` | `usr/lib/systemd/user` | Share USB device approvals between the owner's MiOS machines |
+| `mios-usb-approvals.service` | `usr/lib/systemd/system` | MiOS' USB approvals of the owner's machines |
+| `mios-usb-approvals.timer` | `usr/lib/systemd/system` | Periodic 'MiOS' USB approval sync |
 | `mios-user-snapshot@.service` | `usr/lib/systemd/system` | Hourly CephFS delta snapshot and mesh replication for user %i |
 | `mios-user-snapshot@.timer` | `usr/lib/systemd/system` | Hourly CephFS delta snapshot schedule for user %i |
 | `mios-verify-root.service` | `usr/lib/systemd/system` | MiOS' Root Filesystem Verification |
@@ -273,5 +272,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (265 unit(s)) -->
+<!-- derived from tracked unit files (264 unit(s)) -->
 <!-- /MIOS-GEN:units -->

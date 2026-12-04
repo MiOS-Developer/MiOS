@@ -3,8 +3,11 @@
 [Unit]
 Description=Lightweight Kubernetes (K3s)
 Documentation=https://k3s.io
-Wants=network-online.target mios-k3s-init.service
-After=network-online.target mios-k3s-init.service
+Wants=network-online.target
+# The container uses the same data folder and port. Without After=, systemd starts this
+# while the container is still stopping.
+After=network-online.target mios-k3s.service
+Conflicts=mios-k3s.service
 
 [Service]
 Type=notify

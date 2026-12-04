@@ -21,11 +21,10 @@ EnvironmentFile=-/etc/mios/install.env
 # WSL terminal.
 User=user
 Group=user
-# ttyd's OWN login (never the operator credential: ttyd takes it on argv, which every
-# local uid can read in /proc), written to /run/credstore by mios-credential-apply.service
-# (root); mios-credential exec ttyd reads only $CREDENTIALS_DIRECTORY.
-ImportCredential=mios.ttyd.password
-ImportCredential=mios.ttyd.user
+# No login: ttyd listens on a private socket in RuntimeDirectory. Only its owner and the Portal's process (the group)
+# may open it, and the Portal asks for its own login first.
+RuntimeDirectory=mios-ttyd-bash
+SupplementaryGroups=mios-agent-pipe
 ExecStart=/usr/libexec/mios/mios-ttyd-launch bash
 
 Restart=on-failure

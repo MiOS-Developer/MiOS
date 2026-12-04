@@ -211,8 +211,12 @@ services:
         effect: "NoSchedule"
   mios-k3s-master:
     nodeSelector:
+      mios.capability/controller: "true"
       mios.capability/service-plane: "true"
     tolerations:
+      - key: "mios.capability/controller"
+        operator: "Exists"
+        effect: "NoSchedule"
       - key: "mios.capability/service-plane"
         operator: "Exists"
         effect: "NoSchedule"
@@ -267,6 +271,13 @@ services:
         operator: "Exists"
         effect: "NoSchedule"
   mios-mcp:
+    nodeSelector:
+      mios.capability/service-plane: "true"
+    tolerations:
+      - key: "mios.capability/service-plane"
+        operator: "Exists"
+        effect: "NoSchedule"
+  mios-mcp-gateway:
     nodeSelector:
       mios.capability/service-plane: "true"
     tolerations:

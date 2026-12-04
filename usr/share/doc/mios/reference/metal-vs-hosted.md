@@ -79,9 +79,9 @@ Part 1 asked what a machine *owns*. This asks what a machine *starts*. The two a
 |---|---|---|
 | Image | identical OCI image and tag | identical |
 | Bake | every payload baked, including model weights | identical |
-| Units started | **7** | **77** |
+| Units started | **7** | **78** |
 | Capabilities granted | *(none)* | `agent-browser`, `controller`, `gpu-serving`, `service-plane`, `stream-host` |
-| Capability-gated units it starts | 0 | 70 |
+| Capability-gated units it starts | 0 | 71 |
 | Always-on units (`[blade].seat_side`) | 7 | 7 |
 | Local inference lanes | **0** | up to 5 |
 | Greenboot probes | 1 of 4 critical services | 4 of 4 |
@@ -103,12 +103,12 @@ Part 1 asked what a machine *owns*. This asks what a machine *starts*. The two a
 
 ## What a seat does not run
 
-70 units are capability-gated off. A failed `ConditionPathExists` is a clean skip, not a failure — the unit is *baked and present*, it simply never starts.
+71 units are capability-gated off. A failed `ConditionPathExists` is a clean skip, not a failure — the unit is *baked and present*, it simply never starts.
 
 | Withheld capability | Units it gates off |
 |---|---|
 | `agent-browser, service-plane` | 1 |
-| `controller, service-plane` | 3 |
+| `controller, service-plane` | 4 |
 | `gpu-serving, service-plane` | 2 |
 | `service-plane` | 63 |
 | `service-plane, stream-host` | 1 |

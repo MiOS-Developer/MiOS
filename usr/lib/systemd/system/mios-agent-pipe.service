@@ -26,14 +26,12 @@ Sockets=mios-agent-pipe.socket
 RuntimeDirectoryPreserve=yes
 User=mios-ai
 Group=mios-ai
-SupplementaryGroups=mios-hermes
+SupplementaryGroups=mios-hermes mios-agent-pipe
 WorkingDirectory=/var/lib/mios/agent-pipe
 # Portal login: mios-credential-apply.service writes the mios.html credential to
 # /run/credstore (0400 root); ImportCredential hands it to this uid.
 ImportCredential=mios.portal.password
 ImportCredential=mios.portal.user
-ImportCredential=mios.ttyd.password
-ImportCredential=mios.ttyd.user
 EnvironmentFile=-/etc/mios/agent-pipe.env
 EnvironmentFile=-/etc/mios/install.env
 Environment=MIOS_PORTS_AGENT_PIPE=${MIOS_PORTS_AGENT_PIPE}

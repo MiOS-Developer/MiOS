@@ -2,7 +2,8 @@
 # AI-doc: usr/share/doc/mios/manual/system.md
 [Unit]
 Description='MiOS' K3s Master Role
-Requires=multi-user.target k3s.service
+Requires=multi-user.target
+Wants=mios-k3s.service
 After=multi-user.target
 Conflicts=mios-compute.target mios-controller.target mios-desktop.target mios-endpoint.target mios-ha-node.target mios-headless.target mios-hybrid.target
 AllowIsolate=yes

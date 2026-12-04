@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4607,
-  "total_metadata_entries": 3738,
-  "total_hints": 3731,
-  "total_functions_indexed": 2863,
-  "total_related_links": 7964,
+  "total_files_scanned": 4608,
+  "total_metadata_entries": 3739,
+  "total_hints": 3732,
+  "total_functions_indexed": 2868,
+  "total_related_links": 7973,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -2578,6 +2578,8 @@
       ],
       "functions": [
         "substrate",
+        "mutation_target",
+        "target_refusal",
         "plan",
         "state",
         "run_stage",
@@ -3193,8 +3195,7 @@
         "usr/share/doc/mios/adr/0017-blade-workload-mobility.md",
         "usr/share/mios/mios.toml",
         "docs/design/doc-mios-metal-blade.md",
-        "automation/36-ceph-k3s.sh",
-        "tools/generate-k3s-manifests.sh"
+        "automation/36-ceph-k3s.sh"
       ],
       "functions": [],
       "doc": null,
@@ -4531,7 +4532,8 @@
       "path": "src/mios-portal/src/browser/themes/custom/shared/shared.inc.css",
       "hint": "MiOS-Portal chrome CSS, baked into omni.ja: Surfer's theme include patch makes",
       "related": [
-        "usr/share/mios/mios.toml"
+        "usr/share/mios/mios.toml",
+        "usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl"
       ],
       "functions": [],
       "doc": null,
@@ -8140,6 +8142,17 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-compute-devices.py",
+      "hint": "Tests compute_devices.py with made-up hardware: what a machine really has, and which saved entries are refused.",
+      "related": [
+        "usr/libexec/mios/ai/compute_devices.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-configurator-server.sh",
       "hint": "Contract suite for miosd's config server (mios.html & /portal/config): login-gated GET, lossless {\"toml\"} saves, redaction markers never written, delta-only user tier.",
       "related": [
@@ -11304,6 +11317,8 @@
       "functions": [
         "Root",
         "TestRender",
+        "TestSidePanels",
+        "TestChatAnswers",
         "TestGate",
         "TestStage"
       ],
@@ -11808,6 +11823,7 @@
         "test_build_context_preserves_tracked_sources",
         "test_source_stage_accepts_the_image_build_context",
         "test_every_builder_gives_the_recipe_its_inputs",
+        "test_the_shipped_key_is_the_one_that_signs_the_packages",
         "test_the_published_image_reuses_compiled_outputs",
         "test_bound_images_hold_only_links",
         "test_bound_local_images_are_in_the_image",
@@ -12690,6 +12706,18 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-valkey-damaged-data.py",
+      "hint": "Runs the command that valkey.service runs after it stopped: data that valkey cannot read is moved aside and kept, and healthy data stays, whatever the reason of the stop.",
+      "related": [
+        "usr/lib/systemd/system/valkey.service.d/10-mios-damaged-data.conf",
+        "usr/share/mios/mios.toml [units]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-varlink-socket-activation.py",
       "hint": "Tests for task_687 & task_688: Varlink schema validation and sub-1ms RPC.",
       "related": [
@@ -13444,37 +13472,6 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": false
-    },
-    {
-      "path": "tools/generate-k3s-manifests.ps1",
-      "hint": "GENERATED k3s/k8s manifest for the MiOS mios-node pod (pods-as-SSOT, WS-7). DO NOT EDIT -- regenerate via tools/generate-k3s-manifests.sh or generate-k3s-manifests.ps1.",
-      "related": [
-        "usr/share/mios/k3s",
-        "usr/share/containers/systemd",
-        "usr/share/mios/mios.toml"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "tools/generate-k3s-manifests.sh",
-      "hint": "Generate k3s/k8s manifests from the live MiOS pods (pods-as-SSOT, WS-7 #61).",
-      "related": [
-        "usr/share/mios/k3s",
-        "usr/share/containers/systemd",
-        "usr/share/mios/mios.toml",
-        "tools/native/mios-gen/src/ai.rs"
-      ],
-      "functions": [
-        "_emit_header",
-        "_hide_credentials",
-        "main"
-      ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
     },
     {
       "path": "tools/get-secureboot-ovmf.sh",
@@ -18861,15 +18858,6 @@
       "has_shebang": false
     },
     {
-      "path": "usr/lib/environment.d/70-mios-theme.conf",
-      "hint": "Configures the GTK_THEME environment variable to adw-gtk3-dark to ensure consistent visual styling for legacy GTK3 applications within the MiOS desktop environment.",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/lib/fapolicyd/fapolicyd.conf",
       "hint": "Configuration file for the fapolicyd daemon defining security policies, filesystem monitoring, and RPM database paths to enforce integrity and execution restrictions on the MiOS immutable filesystem.",
       "related": [],
@@ -20955,6 +20943,15 @@
         "strip_owui_scaffold"
       ],
       "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/participant_display.py",
+      "hint": "Headings for models that think at the same time: one speaks live, the others follow in whole blocks. sse.disconnect_aware_response puts it around every chat stream.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/routing.md",
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -24134,6 +24131,7 @@
         "may_use_tools",
         "counted_as",
         "while_allowed",
+        "without",
         "Seal",
         "LocalCallers"
       ],
@@ -24178,8 +24176,7 @@
         "ingest_inbox",
         "apply_lock",
         "publish_operator_toggles",
-        "apply",
-        "ttyd_argv"
+        "apply"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -24199,6 +24196,22 @@
       "hint": "Shared environment helper for stripping empty MIOS_* environment variables.",
       "related": [],
       "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/mios_fleet_peers.py",
+      "hint": "Shared declarative MiOS peer eligibility for AI lane discovery; never grants access or proves human ownership.",
+      "related": [
+        "usr/libexec/mios/mios-mesh-lanes",
+        "usr/share/mios/mios.toml [remote.sessions.roles] [tailscale.services]"
+      ],
+      "functions": [
+        "approved_tags",
+        "eligible_peer",
+        "load_policy"
+      ],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": false
@@ -26123,15 +26136,6 @@
       "has_shebang": false
     },
     {
-      "path": "usr/lib/systemd/system/mios-k3s-init.service",
-      "hint": "Systemd unit that seeds K3s with MiOS-specific manifests by copying files from /usr/share/mios/k3s-manifests to the K3s server datastore during boot.",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/system.md",
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/lib/systemd/system/mios-k3s-master.target",
       "hint": "Defines the systemd target for a K3s master node role, ensuring the K3s service is active and mutually exclusive with other MiOS node profiles like desktop or headless.",
       "related": [],
@@ -27037,6 +27041,31 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-usb-approvals.service",
+      "hint": "Shares the USB devices the owner approved between their MiOS machines ([security.usb_approvals]).",
+      "related": [
+        "/usr/libexec/mios/mios-usbguard",
+        "/etc/usbguard/rules.conf",
+        "mios-usb-approvals.timer"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-usb-approvals.timer",
+      "hint": "Runs mios-usb-approvals.service every five minutes.",
+      "related": [
+        "mios-usb-approvals.service",
+        "timers.target"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-user-snapshot@.service",
       "hint": "Oneshot per user: takes a CephFS delta snapshot of the user's subvolume, then replicates it across the mesh.",
       "related": [],
@@ -27702,6 +27731,19 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/valkey.service.d/10-mios-damaged-data.conf",
+      "hint": "valkey keeps the history of Cockpit's metrics, a copy of pmlogger's archives. A data file that it cannot read, as after a crash, is renamed to dump.rdb.damaged and valkey starts empty instead of failing at each boot.",
+      "related": [
+        "valkey.service",
+        "pmproxy.service",
+        "tests/test-valkey-damaged-data.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/var-home.mount",
       "hint": "Systemd mount unit for mapping the CephFS cluster to /var/home, providing persistent storage for user home directories using the mios.secret for authentication.",
       "related": [
@@ -27941,27 +27983,6 @@
         "mios.toml [portal.status]",
         "[mcp.agents.observation]"
       ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/lib/systemd/user/mios-usb-allow-sync.service",
-      "hint": "Takes over the USB devices the owner allowed on their other MiOS machines.",
-      "related": [
-        "/usr/libexec/mios/mios-usbguard",
-        "/etc/usbguard/rules.conf"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/lib/systemd/user/mios-usb-allow-sync.timer",
-      "hint": "Runs mios-usb-allow-sync.service every five minutes.",
-      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -28565,6 +28586,19 @@
         "generate_ed25519_keypair",
         "main"
       ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/ai/compute_devices.py",
+      "hint": "Lists the compute devices (CPU, GPU, NPU) this machine really has, and refuses saved entries that are false or old. Opt-in: nothing starts it and no lane reads it yet.",
+      "related": [
+        "usr/share/mios/mios.toml [llamacpp.tier_policy]",
+        "usr/share/mios/llamacpp/native/README.md",
+        "tests/test-compute-devices.py"
+      ],
+      "functions": [],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -33972,7 +34006,7 @@
     },
     {
       "path": "usr/libexec/mios/mios-ttyd-launch",
-      "hint": "Builds the ttyd argv for the bash or powershell web terminal from MIOS_TTYD_* and mios.toml (the bash terminal opens the remote logon, `miosd remote-login web`, unless [ttyd].bash_shell is set or [terminal.remote_login].web_entry is off), then execs it through mios-credential exec ttyd, which adds ttyd's own login from the credstore root writes.",
+      "hint": "Builds the ttyd argv for the bash or powershell web terminal from MIOS_TTYD_* and mios.toml (the bash terminal opens the remote logon, `miosd remote-login web`, unless [ttyd].bash_shell is set or [terminal.remote_login].web_entry is off), then execs it on a private socket that only the owner and the Portal may open, so no password is on its command line.",
       "related": [
         "/usr/libexec/mios/mios-ttyd-launch",
         "/etc/mios/userenv.sh",
@@ -38021,8 +38055,7 @@
         "docs/design/doc-k3s-fleet-conversion.md",
         "usr/share/doc/mios/adr/0016-blade-node-topology.md",
         "usr/share/doc/mios/adr/0017-blade-workload-mobility.md",
-        "usr/share/mios/mios.toml",
-        "tools/generate-k3s-manifests.sh"
+        "usr/share/mios/mios.toml"
       ],
       "functions": [],
       "doc": null,
@@ -42211,6 +42244,15 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/doc/mios/reference/mios-design.html",
+      "hint": "The MiOS design reference: a simulator and lists of every size, ratio, corner, glass, color and motion value of the desktop. Rendered from mios.toml through [dotfiles.registry.design-reference]; change the settings or this template, never the rendered page. Agents: read the JSON in T.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/doc/mios/reference/naming-unification.md",
       "hint": "The WS-NAME workflow -- a TRUE GLOBAL minification of MiOS naming: collapse the entire TOML-key/env-var/verb/const surface onto ONE deterministic, capability-matched unified names+keys registry (mios.toml section.key <-> MIOS_SECTION_KEY, 1:1), deleting the hand-maintained translation tables. Convention + registry + phased global migration + drift-gate.",
       "related": [
@@ -42649,7 +42691,7 @@
     },
     {
       "path": "usr/share/doc/mios/upstream/k3s-cockpit.md",
-      "hint": "Documentation for the K3s + Cockpit (+ Ceph, libvirt/QEMU) cluster/admin surface of MiOS; explains how the same immutable bootc image that ships the desktop and the local agent stack can also grow in-place into a one-node Kubernetes+Ceph cluster, the K3s native-service vs Podman-Quadlet paths, the Cockpit web console on :9090 (and the mios-cockpit-link discovery shim on :19090), and the LAW 6 (UNPRIVILEGED-QUADLETS) exceptions for the root-privileged mios-k3s/mios-ceph containers.",
+      "hint": "Documentation for the K3s + Cockpit (+ Ceph, libvirt/QEMU) cluster/admin surface of MiOS; explains how the same immutable bootc image that ships the desktop and the local agent stack can also grow in-place into a one-node Kubernetes+Ceph cluster, the K3s container, the Cockpit web console on :9090 (and the mios-cockpit-link discovery shim on :19090), and the LAW 6 (UNPRIVILEGED-QUADLETS) exceptions for the root-privileged mios-k3s/mios-ceph containers.",
       "related": [
         "mios-k3s",
         "mios-k3s.container",
@@ -42657,7 +42699,6 @@
         "mios-cockpit-link",
         "mios-cockpit-link.container",
         "k3s.service",
-        "mios-k3s-init.service",
         "cockpit.socket",
         "36-ceph-k3s.sh",
         "37-k3s-selinux.sh"
@@ -44571,47 +44612,11 @@
     },
     {
       "path": "usr/share/mios/k3s/README.md",
-      "hint": "MiOS k3s manifests -- how the generated/ k8s manifests are produced from the pod SSOT (WS-7 #61), how to regenerate, and the k3s adaptation caveats before they can deploy.",
+      "hint": "What K3s runs on a MiOS machine and what Podman keeps, and how to clean a machine whose K3s was handed second copies of the services.",
       "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/share/mios/k3s/generated/mios-ai.yaml",
-      "hint": "GENERATED k3s/k8s manifest for the MiOS mios-ai pod (pods-as-SSOT, WS-7). DO NOT EDIT -- regenerate via tools/generate-k3s-manifests.sh.",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/share/mios/k3s/generated/mios-node.yaml",
-      "hint": "GENERATED k3s/k8s manifest for the MiOS mios-node pod (pods-as-SSOT, WS-7). DO NOT EDIT -- regenerate via tools/generate-k3s-manifests.sh or generate-k3s-manifests.ps1.",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/share/mios/k3s/generated/mios-system.yaml",
-      "hint": "GENERATED k3s/k8s manifest for the MiOS mios-system pod (pods-as-SSOT, WS-7). DO NOT EDIT -- regenerate via tools/generate-k3s-manifests.sh.",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/share/mios/k3s/generated/mios-webtools.yaml",
-      "hint": "GENERATED k3s/k8s manifest for the MiOS mios-webtools pod (pods-as-SSOT, WS-7). DO NOT EDIT -- regenerate via tools/generate-k3s-manifests.sh.",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
       "has_shebang": false
     },
     {
@@ -46427,6 +46432,19 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/mios/theme/templates/fapolicyd.rules.tmpl",
+      "hint": "Require trusted executable objects for root and ordinary users; native artifacts enter the hash trust database after the final image payload is installed.",
+      "related": [
+        "Containerfile",
+        "src/mios-rs/miosd/src/main.rs",
+        "usr/share/mios/mios.toml [security.fapolicyd_trust]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/mios/theme/templates/fastfetch-config.jsonc.tmpl",
       "hint": "fastfetch config template; mios-dotfiles-render fills its tokens from mios.toml into usr/share/mios/fastfetch/config.jsonc.",
       "related": [],
@@ -46498,6 +46516,15 @@
         "tools/native/mios-gen/src/terminal.rs",
         "usr/share/mios/mios.toml"
       ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/theme/templates/mios-design.html.tmpl",
+      "hint": "The MiOS design reference: a simulator and lists of every size, ratio, corner, glass, color and motion value of the desktop. Rendered from mios.toml through [dotfiles.registry.design-reference]; change the settings or this template, never the rendered page. Agents: read the JSON in T.",
+      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -46599,7 +46626,8 @@
       "path": "usr/share/mios/theme/templates/portal-shared.inc.css.tmpl",
       "hint": "MiOS-Portal chrome CSS, baked into omni.ja: Surfer's theme include patch makes",
       "related": [
-        "usr/share/mios/mios.toml"
+        "usr/share/mios/mios.toml",
+        "usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl"
       ],
       "functions": [],
       "doc": null,

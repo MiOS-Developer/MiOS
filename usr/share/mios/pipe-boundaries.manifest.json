@@ -811,7 +811,9 @@
         "strip_think_tags",
         "v1_secondary_tool_loop"
       ],
-      "public_symbols": []
+      "public_symbols": [
+        "progress"
+      ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/agentreg.py": {
       "configure_kwargs": [
@@ -852,6 +854,7 @@
         "invalid_input",
         "location",
         "message_content",
+        "open_reasoning",
         "open_tool",
         "output_items",
         "response_usage",
@@ -979,7 +982,10 @@
         "worker_tools_surface_async"
       ],
       "public_symbols": [
-        "parse_research_claims"
+        "NodeQueue",
+        "parse_research_claims",
+        "put_nowait",
+        "tagged"
       ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/dag_validate.py": {
@@ -1041,6 +1047,7 @@
         "route_on_card_skills"
       ],
       "public_symbols": [
+        "ContextOverflow",
         "configure_tools_council"
       ]
     },
@@ -1090,6 +1097,9 @@
     "usr/lib/mios/agent-pipe/mios_pipe/routing/native_loop.py": {
       "configure_kwargs": [],
       "public_symbols": [
+        "Queue",
+        "progress",
+        "put_nowait",
         "read_only"
       ]
     },
@@ -1125,6 +1135,17 @@
       "public_symbols": [
         "is_owui_task_prompt",
         "strip_owui_scaffold"
+      ]
+    },
+    "usr/lib/mios/agent-pipe/mios_pipe/routing/participant_display.py": {
+      "configure_kwargs": [
+        "debug_headings"
+      ],
+      "public_symbols": [
+        "ParticipantDisplay",
+        "hardware",
+        "host",
+        "label"
       ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/planner.py": {
@@ -1205,8 +1226,7 @@
         "embed_metadata",
         "render_terminal_html",
         "render_v1_chat_html",
-        "resolve_public_url",
-        "ttyd_ws_connect_kwargs"
+        "resolve_public_url"
       ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/provider_translate.py": {
@@ -1399,9 +1419,15 @@
         "surface_default"
       ],
       "public_symbols": [
+        "ChatStreamError",
         "DisconnectAwareStreamingResponse",
+        "ParticipantStream",
         "deferred_chat_response",
-        "disconnect_aware_response"
+        "disconnect_aware_response",
+        "event",
+        "key",
+        "target_thinking_config",
+        "visible_thinking_payload"
       ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/swarm.py": {
@@ -1469,6 +1495,7 @@
         "mcp_tools_of",
         "merge_catalogue_tools",
         "model_names",
+        "operates_desktop",
         "pending_approval_note",
         "ranked_verbs",
         "refusal_correction",
@@ -1687,7 +1714,8 @@
         "blade_vram_budget",
         "endpoint_blade_map",
         "load_blade_pool",
-        "local_blade_name"
+        "local_blade_name",
+        "machines"
       ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/scheduler/evict.py": {

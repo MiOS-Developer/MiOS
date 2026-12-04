@@ -633,7 +633,7 @@ _mios_input MIOS_PATHS_BLADE_ENV MIOS_BLADE_ENV || { return 1 2>/dev/null || exi
 : "${MIOS_BLADE_REQUIRES_MIOS_HERMES_BROWSER_WORKER:=service-plane,agent-browser}"
 : "${MIOS_BLADE_REQUIRES_MIOS_IDE:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_K3S:=controller,service-plane}"
-: "${MIOS_BLADE_REQUIRES_MIOS_K3S_MASTER:=service-plane}"
+: "${MIOS_BLADE_REQUIRES_MIOS_K3S_MASTER:=controller,service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_LLM_DISTRIBUTED:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_LLM_HEAVY:=gpu-serving,service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_LLM_LIGHT:=service-plane}"
@@ -641,6 +641,7 @@ _mios_input MIOS_PATHS_BLADE_ENV MIOS_BLADE_ENV || { return 1 2>/dev/null || exi
 : "${MIOS_BLADE_REQUIRES_MIOS_LOG_ARCHIVER:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_LOG_STREAMER:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_MCP:=service-plane}"
+: "${MIOS_BLADE_REQUIRES_MIOS_MCP_GATEWAY:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_MDNS_MESH:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_MODEL_ROUTER:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_NODE:=service-plane}"
@@ -825,6 +826,9 @@ _mios_input MIOS_PORTS_OPEN_WEBUI MIOS_PORT_OPEN_WEBUI MIOS_OPEN_WEBUI_PORT || {
 : "${MIOS_BUILD_BAKE_REFS_VENTULUSD:=latest}"
 : "${MIOS_BUILD_BAKE_RUNNER_DISK_BUDGET_GB:=40}"
 : "${MIOS_BUILD_CURL_TRIGGER_FALLBACK:=true}"
+_mios_input MIOS_PATHS_BUILD_DIR MIOS_BUILD_DIR || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_PATHS_BUILD_DIR:=/var/lib/mios/build}"
+[ -n "${MIOS_BUILD_DIR+x}" ] || MIOS_BUILD_DIR="${MIOS_PATHS_BUILD_DIR:-}"
 : "${MIOS_BUILD_FLOAT_EXEMPT_GLOBS:=.devloop/handoff/*}"
 [ -n "${MIOS_BUILD_FLOAT_GIT_SHAPES+x}" ] || MIOS_BUILD_FLOAT_GIT_SHAPES='^v?\d+(\.\d+)*$,^[A-Z]\d+(\.\d+)*$'
 [ -n "${MIOS_BUILD_FLOAT_IMAGE_SHAPES+x}" ] || MIOS_BUILD_FLOAT_IMAGE_SHAPES='^\d+$,^v\d+$,^pg\d+$,^\d+\.\d+$,^v?\d+\.\d+\.\d+$'
@@ -2293,7 +2297,7 @@ _mios_input MIOS_DESKTOP_FLATPAKS MIOS_FLATPAKS || { return 1 2>/dev/null || exi
 : "${MIOS_DESKTOP_PORTAL_BUILDER_CONTAINER_CPUS:=8}"
 : "${MIOS_DESKTOP_PORTAL_BUILDER_CONTAINER_MEMORY:=14g}"
 : "${MIOS_DESKTOP_PORTAL_BUILDER_CONTAINER_MEMORY_SWAP:=14g}"
-: "${MIOS_DESKTOP_PORTAL_BUILDER_HEAVY_LOCK:=/home/mios/mios-desktop-work-1/heavy.lock}"
+: "${MIOS_DESKTOP_PORTAL_BUILDER_HEAVY_LOCK:=/var/lib/mios-build/portal/heavy.lock}"
 : "${MIOS_DESKTOP_PORTAL_BUILDER_IMAGE:=localhost/mios-portal-build:latest}"
 : "${MIOS_DESKTOP_PORTAL_BUILDER_IONICE_CLASS:=3}"
 : "${MIOS_DESKTOP_PORTAL_BUILDER_JOBS:=6}"
@@ -2327,14 +2331,15 @@ _mios_input MIOS_DESKTOP_FLATPAKS MIOS_FLATPAKS || { return 1 2>/dev/null || exi
 : "${MIOS_DESKTOP_PORTAL_GECKO_ICON_SOURCE:=usr/share/mios/portal/icon-512.png}"
 : "${MIOS_DESKTOP_PORTAL_GECKO_INSTALL_DIR:=/usr/lib/mios/portal}"
 : "${MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_CHAT_AT_END:=true}"
-: "${MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_CHAT_AUTOHIDE:=true}"
-: "${MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_CHAT_PEEK_OPACITY:=0.35}"
-: "${MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_CHAT_PEEK_PX:=6}"
-: "${MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_CHAT_TRANSITION_MS:=220}"
 : "${MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_CHAT_WIDTH_PX:=380}"
 : "${MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_HIDE_WINDOW_CONTROLS:=true}"
+: "${MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_PANEL_PAGE_MIN_PX:=480}"
+: "${MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_PANEL_REVEAL_DELAY_MS:=120}"
+: "${MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_PANEL_REVEAL_PX:=24}"
+: "${MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_PANEL_TRANSITION_MS:=220}"
 : "${MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_TABS_AT_START:=true}"
-: "${MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_TABS_VISIBILITY:=expand-on-hover}"
+: "${MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_TABS_VISIBILITY:=always-show}"
+: "${MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_TABS_WIDTH_PX:=260}"
 : "${MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_TOOLS:=aichat,history,bookmarks}"
 : "${MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_TRANSPARENT_CONTENT:=true}"
 : "${MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_UIDENSITY:=1}"
@@ -2639,7 +2644,7 @@ _mios_input MIOS_URLS_DEV_LOOP_REPO MIOS_DEV_LOOP_REPO_URL || { return 1 2>/dev/
 : "${MIOS_DISPATCH_COUNCIL_DEFAULT:=true}"
 : "${MIOS_DISPATCH_COUNCIL_MAX:=4}"
 : "${MIOS_DISPATCH_COUNCIL_REVIEW_MAX_TOKENS:=96}"
-: "${MIOS_DISPATCH_COUNCIL_REVIEW_TIMEOUT_S:=8.0}"
+: "${MIOS_DISPATCH_COUNCIL_REVIEW_TIMEOUT_S:=15.0}"
 : "${MIOS_DISPATCH_CUA_ENABLE:=false}"
 : "${MIOS_DISPATCH_CUA_MAX_STEPS:=12}"
 : "${MIOS_DISPATCH_DAG_EMPTY_NATIVE_FALLBACK:=true}"
@@ -3049,11 +3054,11 @@ _mios_input MIOS_SERVICES_WEBTOOLS_FIRECRAWL_WORKERS MIOS_FIRECRAWL_WORKERS || {
 _mios_input MIOS_NETWORK_FIREWALLD_DEFAULT_ZONE MIOS_FIREWALLD_ZONE || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_NETWORK_FIREWALLD_DEFAULT_ZONE:=drop}"
 [ -n "${MIOS_FIREWALLD_ZONE+x}" ] || MIOS_FIREWALLD_ZONE="${MIOS_NETWORK_FIREWALLD_DEFAULT_ZONE:-}"
-: "${MIOS_FIREWALL_OPEN_PORTS:=forge_http,open_webui,code_server,hermes,searxng,cockpit,hermes_dashboard,llm_light,pgvector,cockpit_link,adguard_ui,ssh,forge_ssh,llm_heavy,cpu_node,rpc_igpu,ssh_ca,agent_pipe,cockpit_internal,whisper,piper,otelcol_otlp,otelcol_ui,guacamole_web,k3s_api,ceph_dashboard}"
+: "${MIOS_FIREWALL_OPEN_PORTS:=forge_http,open_webui,code_server,searxng,cockpit,hermes_dashboard,llm_light,pgvector,cockpit_link,adguard_ui,ssh,forge_ssh,llm_heavy,cpu_node,rpc_igpu,ssh_ca,agent_pipe,cockpit_internal,whisper,piper,otelcol_otlp,otelcol_ui,guacamole_web,k3s_api,ceph_dashboard}"
 : "${MIOS_FIREWALL_OPEN_UDP_PORTS:=node}"
 : "${MIOS_FIREWALL_TAILNET_SERVICES:=ssh,cockpit,samba,nfs,rpc-bind,mountd,high-availability,kubelet,libvirt}"
 : "${MIOS_FIREWALL_WINDOWS_DISABLE_RULES:=RemoteDesktop-Shadow-In-TCP,MiOS-WSL-SSH}"
-: "${MIOS_FIREWALL_WINDOWS_EXPOSE:=forge_http,open_webui,hermes,cockpit,llm_light,cpu_node,llm_heavy,code_server,guacamole_web,rdp,rdp_gnome,ssh_wsl,vnc}"
+: "${MIOS_FIREWALL_WINDOWS_EXPOSE:=forge_http,open_webui,cockpit,llm_light,cpu_node,llm_heavy,code_server,guacamole_web,rdp,rdp_gnome,ssh_wsl,vnc}"
 : "${MIOS_FIREWALL_WINDOWS_PROFILES:=Private,Domain}"
 : "${MIOS_FIREWALL_WINDOWS_REMOTE_ADDRESSES:=LocalSubnet,100.64.0.0/10,fd7a:115c:a1e0::/48}"
 : "${MIOS_FIREWALL_WINDOWS_REQUIRES_WSL2:=vnc:kms}"
@@ -3072,7 +3077,6 @@ _mios_input MIOS_PATHS_FIRSTBOOT_SENTINEL MIOS_FIRSTBOOT_SENTINEL || { return 1 
 : "${MIOS_FLATPAK_DEFAULT_SCOPE:=system}"
 : "${MIOS_FLATPAK_NONINTERACTIVE:=true}"
 : "${MIOS_FLATPAK_OVERRIDES_GLOBAL_ENVIRONMENT_FROM_ADW_DEBUG_COLOR_SCHEME:=appearance.adw_color_scheme}"
-: "${MIOS_FLATPAK_OVERRIDES_GLOBAL_ENVIRONMENT_FROM_GTK_THEME:=appearance.gtk_theme}"
 : "${MIOS_FLATPAK_OVERRIDES_GLOBAL_ENVIRONMENT_FROM_XCURSOR_SIZE:=appearance.cursor_size}"
 : "${MIOS_FLATPAK_OVERRIDES_GLOBAL_ENVIRONMENT_FROM_XCURSOR_THEME:=appearance.cursor_theme}"
 : "${MIOS_FLATPAK_OVERRIDES_GLOBAL_FILESYSTEMS:=xdg-config/gtk-4.0:ro,/etc/gtk-3.0:ro,xdg-data/themes:ro,xdg-data/icons:ro,xdg-config/gtk-3.0:ro,/etc/gtk-4.0:ro,!/usr/share/icons,!/usr/share/themes,!/usr/share/fonts}"
@@ -4650,6 +4654,7 @@ _mios_input MIOS_SERVICES_NODE_IMAGE MIOS_NODE_IMAGE || { return 1 2>/dev/null |
 : "${MIOS_OBSERVABILITY_CHANNELS_TOOL_CALL:=status+reasoning}"
 : "${MIOS_OBSERVABILITY_CHANNELS_TOOL_RESULT:=reasoning}"
 : "${MIOS_OBSERVABILITY_DEBUG:=true}"
+: "${MIOS_OBSERVABILITY_DEBUG_HEADINGS:=auto}"
 : "${MIOS_OBSERVABILITY_OTEL_ENABLE:=false}"
 _mios_input MIOS_PORTS_OTELCOL_OTLP MIOS_PORT_OTELCOL_OTLP MIOS_OTELCOL_OTLP_PORT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PORTS_OTELCOL_OTLP:=8575}"
@@ -4822,8 +4827,6 @@ _mios_input MIOS_PATHS_SHARE_DISTROBOX_DIR MIOS_SHARE_DISTROBOX_DIR || { return 
 [ -n "${MIOS_PATHS_SHARE_DISTROBOX_DIR+x}" ] || MIOS_PATHS_SHARE_DISTROBOX_DIR="${MIOS_SHARE_DIR:-}"'/distrobox'
 _mios_input MIOS_PATHS_SHARE_FASTFETCH_DIR MIOS_SHARE_FASTFETCH_DIR || { return 1 2>/dev/null || exit 1; }
 [ -n "${MIOS_PATHS_SHARE_FASTFETCH_DIR+x}" ] || MIOS_PATHS_SHARE_FASTFETCH_DIR="${MIOS_SHARE_DIR:-}"'/fastfetch'
-_mios_input MIOS_PATHS_SHARE_K3S_MANIFESTS_DIR MIOS_SHARE_K3S_MANIFESTS_DIR || { return 1 2>/dev/null || exit 1; }
-[ -n "${MIOS_PATHS_SHARE_K3S_MANIFESTS_DIR+x}" ] || MIOS_PATHS_SHARE_K3S_MANIFESTS_DIR="${MIOS_SHARE_DIR:-}"'/k3s-manifests'
 _mios_input MIOS_PATHS_SHARE_KB_DIR MIOS_SHARE_KB_DIR || { return 1 2>/dev/null || exit 1; }
 [ -n "${MIOS_PATHS_SHARE_KB_DIR+x}" ] || MIOS_PATHS_SHARE_KB_DIR="${MIOS_SHARE_DIR:-}"'/kb'
 _mios_input MIOS_PATHS_SRV_AGENT_SHARE_DIR MIOS_SRV_AGENT_SHARE_DIR || { return 1 2>/dev/null || exit 1; }
@@ -5054,7 +5057,7 @@ _mios_input MIOS_POLISH_TIMEOUT_SECONDS MIOS_POLISH_TIMEOUT_S || { return 1 2>/d
 : "${MIOS_PORTAL_HOME_CATEGORY_LABELS_WEBUI:=Web apps}"
 : "${MIOS_PORTAL_HOME_DESKTOPS_CACHE_S:=60}"
 : "${MIOS_PORTAL_HOME_ENABLED:=true}"
-: "${MIOS_PORTAL_HOME_HIDE_APPS:=portal,mcp_gateway,llm_light,llm_heavy,cpu_node,hermes,radosgw,whisper,piper,chrome_cdp,local_forge_repo}"
+: "${MIOS_PORTAL_HOME_HIDE_APPS:=portal,mcp_gateway,ttyd_bash,ttyd_powershell,llm_light,llm_heavy,cpu_node,hermes,radosgw,whisper,piper,chrome_cdp,local_forge_repo}"
 : "${MIOS_PORTAL_HOME_HOSTS_SHOW_OFFLINE:=true}"
 : "${MIOS_PORTAL_HOME_LABELS_ADGUARD_UI:=AdGuard Home}"
 : "${MIOS_PORTAL_HOME_LABELS_AGENT_PIPE:=MiOS AI}"
@@ -5410,7 +5413,7 @@ _mios_input MIOS_WSL2_DEV_VM_QUADLET_NETWORK_MODE MIOS_QUADLET_DEV_NETWORK_MODE 
 [ -n "${MIOS_RECHUNK_MAX_LAYERS+x}" ] || MIOS_RECHUNK_MAX_LAYERS="${MIOS_BUILD_RECHUNK_MAX_LAYERS:-}"
 [ -n "${MIOS_REDIS_PORT+x}" ] || MIOS_REDIS_PORT="${MIOS_PORTS_REDIS:-}"
 : "${MIOS_REFACTOR_MAX_LINES:=800}"
-[ -n "${MIOS_REFACTOR_OVERSIZE+x}" ] || MIOS_REFACTOR_OVERSIZE='{ lines = 1375, path = "mios_pipe/federation/a2a.py" },{ lines = 686, path = "mios_pipe/federation/http_caps.py" },{ lines = 835, path = "mios_pipe/memory/knowledge.py" },{ lines = 1093, path = "mios_pipe/routing/agent_call.py" },{ lines = 1611, path = "mios_pipe/routing/chat.py" },{ lines = 1127, path = "mios_pipe/routing/dag_exec.py" },{ lines = 1143, path = "mios_pipe/routing/native_loop.py" },{ lines = 1273, path = "mios_pipe/routing/portal.py" },{ lines = 1071, path = "mios_pipe/routing/refine.py" },{ lines = 992, path = "mios_pipe/routing/swarm.py" },{ lines = 908, path = "mios_pipe/routing/web_research.py" }'
+[ -n "${MIOS_REFACTOR_OVERSIZE+x}" ] || MIOS_REFACTOR_OVERSIZE='{ lines = 1375, path = "mios_pipe/federation/a2a.py" },{ lines = 686, path = "mios_pipe/federation/http_caps.py" },{ lines = 835, path = "mios_pipe/memory/knowledge.py" },{ lines = 1093, path = "mios_pipe/routing/agent_call.py" },{ lines = 1611, path = "mios_pipe/routing/chat.py" },{ lines = 1127, path = "mios_pipe/routing/dag_exec.py" },{ lines = 1143, path = "mios_pipe/routing/native_loop.py" },{ lines = 1266, path = "mios_pipe/routing/portal.py" },{ lines = 1071, path = "mios_pipe/routing/refine.py" },{ lines = 992, path = "mios_pipe/routing/swarm.py" },{ lines = 908, path = "mios_pipe/routing/web_research.py" }'
 : "${MIOS_REFACTOR_SUBMODULE_ROOTS:=mios_pipe/}"
 : "${MIOS_REFINE_BYPASS_CHARS:=24}"
 : "${MIOS_REFINE_CHAT_CHARS:=40}"
@@ -5779,7 +5782,7 @@ _mios_input MIOS_ROUTING_WEB_SEARCH_TRIGGER_PHRASES MIOS_WEB_SEARCH_TRIGGER_PHRA
 : "${MIOS_RUST_CATEGORIES_GEN_CRATES:=generate-names-registry,mios-render-quadlets,mios-unit-gen,mios-template-compile,mios-template-conform}"
 : "${MIOS_RUST_CATEGORIES_GEN_DESCRIPTION:=Configuration generators, Quadlet renderers, and document projectors}"
 : "${MIOS_RUST_CATEGORIES_GEN_REPLACES:=tools/generate-names-registry.py,tools/generate-cosign-policy.py,tools/generate-egress-firewall.py,tools/generate-gate-index.py,tools/generate-pipeline-index.py,tools/generate-adr-index.py,tools/generate-metal-vs-hosted.py,tools/roadmap-index.py,tools/generate-ai-manifest.py,tools/render-ports.py,tools/render-desktop.py,tools/render-manpages.py,tools/render-globals.py,tools/generate-bib-configs.py,tools/generate-cargo-manifests.py,tools/compile-templates.py,tools/gen-pipe-boundary-manifest.py,tools/standardize-docs.py,tools/sync-wiki.py,tools/generate-pod-quadlets.py,usr/libexec/mios/ux/tmux_theme.py,usr/libexec/mios/ux/btop_theme.py,usr/libexec/mios/ux/fastfetch_gen.py}"
-: "${MIOS_RUST_CATEGORIES_GEN_SCOPE:=tools/generate-*.sh,tools/generate-*.ps1,usr/libexec/mios/win/*.py,usr/libexec/mios/ux/theme_sync.py,usr/libexec/mios/ux/editor_config_gen.py,usr/libexec/mios/ux/wm_config_gen.py,tools/lib/generate-sbom.py,tools/sync-dotfiles.py,usr/libexec/mios/config/nix_project.py,usr/libexec/mios/mios-ai-metadata.py,usr/libexec/mios/win/xbox/answer.py,usr/libexec/mios/win/xbox/render_spec.py,usr/libexec/mios/win/xbox/capture.py}"
+: "${MIOS_RUST_CATEGORIES_GEN_SCOPE:=usr/libexec/mios/win/*.py,usr/libexec/mios/ux/theme_sync.py,usr/libexec/mios/ux/editor_config_gen.py,usr/libexec/mios/ux/wm_config_gen.py,tools/lib/generate-sbom.py,tools/sync-dotfiles.py,usr/libexec/mios/config/nix_project.py,usr/libexec/mios/mios-ai-metadata.py,usr/libexec/mios/win/xbox/answer.py,usr/libexec/mios/win/xbox/render_spec.py,usr/libexec/mios/win/xbox/capture.py}"
 : "${MIOS_RUST_CATEGORIES_INPUT_BINARY:=mios-inputd}"
 : "${MIOS_RUST_CATEGORIES_INPUT_DESCRIPTION:=Native global controller input policy and evdev/uinput bridge; observe-first migration of the existing input daemon}"
 : "${MIOS_RUST_CATEGORIES_INPUT_SCOPE:=usr/libexec/mios/mios-gamepad-hypr3d,usr/libexec/mios/ui/libei_input.py}"
@@ -5990,7 +5993,6 @@ COMMIT;
 [ -n "${MIOS_SHARE_CONFIGURATOR_DIR+x}" ] || MIOS_SHARE_CONFIGURATOR_DIR="${MIOS_PATHS_SHARE_CONFIGURATOR_DIR:-}"
 [ -n "${MIOS_SHARE_DISTROBOX_DIR+x}" ] || MIOS_SHARE_DISTROBOX_DIR="${MIOS_PATHS_SHARE_DISTROBOX_DIR:-}"
 [ -n "${MIOS_SHARE_FASTFETCH_DIR+x}" ] || MIOS_SHARE_FASTFETCH_DIR="${MIOS_PATHS_SHARE_FASTFETCH_DIR:-}"
-[ -n "${MIOS_SHARE_K3S_MANIFESTS_DIR+x}" ] || MIOS_SHARE_K3S_MANIFESTS_DIR="${MIOS_PATHS_SHARE_K3S_MANIFESTS_DIR:-}"
 [ -n "${MIOS_SHARE_KB_DIR+x}" ] || MIOS_SHARE_KB_DIR="${MIOS_PATHS_SHARE_KB_DIR:-}"
 : "${MIOS_SHELL_ALIAS_GP:=git push}"
 : "${MIOS_SHELL_ALIAS_GS:=git status}"
@@ -6360,7 +6362,7 @@ _mios_input MIOS_STORAGE_CEPHFS_XDG_CACHE_HOME_OVERRIDE MIOS_XDG_CACHE_LOCAL_PAT
 : "${MIOS_TAILSCALE_SERVE_ROUTES_SEARXNG_REQUIRE_AUTH:=false}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_SEARXNG_UPSTREAM:=searxng}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_TTYD_BASH_CREDENTIAL:=ttyd}"
-: "${MIOS_TAILSCALE_SERVE_ROUTES_TTYD_BASH_ENABLED:=true}"
+: "${MIOS_TAILSCALE_SERVE_ROUTES_TTYD_BASH_ENABLED:=false}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_TTYD_BASH_PATH:=/}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_TTYD_BASH_PROTO:=https}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_TTYD_BASH_REQUIRE_AUTH:=true}"
@@ -6413,7 +6415,8 @@ _mios_input MIOS_STORAGE_CEPHFS_XDG_CACHE_HOME_OVERRIDE MIOS_XDG_CACHE_LOCAL_PAT
 : "${MIOS_TAILSCALE_SERVICES_TAG_OWNERS:=autogroup:owner}"
 : "${MIOS_TAILSCALE_SERVICES_TTYD_DATA:=per-host}"
 : "${MIOS_TAILSCALE_SERVICES_TTYD_ENABLED:=true}"
-: "${MIOS_TAILSCALE_SERVICES_TTYD_ROUTES:=ttyd_bash,ttyd_powershell}"
+: "${MIOS_TAILSCALE_SERVICES_TTYD_PORTS:=ttyd_powershell}"
+: "${MIOS_TAILSCALE_SERVICES_TTYD_ROUTES:=portal}"
 : "${MIOS_TAILSCALE_SHIELDS_UP:=false}"
 : "${MIOS_TAILSCALE_STATUS_TIMEOUT_MS:=2000}"
 : "${MIOS_TAILSCALE_STATUS_WINDOWS_CLI:=/mnt/c/Program Files/Tailscale/tailscale.exe}"
@@ -6823,7 +6826,6 @@ _mios_input MIOS_STORAGE_CEPHFS_XDG_CACHE_HOME_OVERRIDE MIOS_XDG_CACHE_LOCAL_PAT
 [ -n "${MIOS_TOML_HOST+x}" ] || MIOS_TOML_HOST="${MIOS_PATHS_TOML_HOST:-}"
 [ -n "${MIOS_TOML_VENDOR+x}" ] || MIOS_TOML_VENDOR="${MIOS_PATHS_TOML_VENDOR:-}"
 [ -n "${MIOS_TTYD_BASH_PORT+x}" ] || MIOS_TTYD_BASH_PORT="${MIOS_PORTS_TTYD_BASH:-}"
-: "${MIOS_TTYD_BIND:=127.0.0.1}"
 : "${MIOS_TTYD_ENABLE:=true}"
 : "${MIOS_TTYD_FONT_SIZE:=14}"
 : "${MIOS_TTYD_MAX_CLIENTS:=0}"
@@ -6831,6 +6833,7 @@ _mios_input MIOS_STORAGE_CEPHFS_XDG_CACHE_HOME_OVERRIDE MIOS_XDG_CACHE_LOCAL_PAT
 : "${MIOS_TTYD_PAGE_SHA256:=6f3716ebd951e101df883bb14922f067c023f11561aa088ef487814183727cf3}"
 [ -n "${MIOS_TTYD_PAGE_SOURCE+x}" ] || MIOS_TTYD_PAGE_SOURCE='https://raw.githubusercontent.com/tsl0922/ttyd/{version}/src/html.h'
 [ -n "${MIOS_TTYD_POWERSHELL_PORT+x}" ] || MIOS_TTYD_POWERSHELL_PORT="${MIOS_PORTS_TTYD_POWERSHELL:-}"
+[ -n "${MIOS_TTYD_SOCKET+x}" ] || MIOS_TTYD_SOCKET='/run/mios-ttyd-{variant}/ttyd.sock'
 : "${MIOS_TTYD_VERSION:=1.7.7}"
 : "${MIOS_TTYD_WRITABLE:=true}"
 _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev/null || exit 1; }
@@ -7171,18 +7174,6 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 : "${MIOS_USER_UNITS_MIOS_STEAM_BRIDGE_SERVICE_UNIT_AFTER:=graphical-session.target}"
 : "${MIOS_USER_UNITS_MIOS_STEAM_BRIDGE_SERVICE_UNIT_DESCRIPTION:=MiOS Steam Notification Bridge}"
 : "${MIOS_USER_UNITS_MIOS_STEAM_BRIDGE_SERVICE_UNIT_PARTOF:=mios-desktop.target}"
-: "${MIOS_USER_UNITS_MIOS_USB_ALLOW_SYNC_SERVICE_SERVICE_EXECSTART:=/usr/libexec/mios/mios-usbguard --sync-peers}"
-: "${MIOS_USER_UNITS_MIOS_USB_ALLOW_SYNC_SERVICE_SERVICE_TIMEOUTSTARTSEC:=300}"
-: "${MIOS_USER_UNITS_MIOS_USB_ALLOW_SYNC_SERVICE_SERVICE_TYPE:=oneshot}"
-: "${MIOS_USER_UNITS_MIOS_USB_ALLOW_SYNC_SERVICE_UNIT_CONDITIONGROUP:=wheel}"
-: "${MIOS_USER_UNITS_MIOS_USB_ALLOW_SYNC_SERVICE_UNIT_CONDITIONUSER:=!@system}"
-: "${MIOS_USER_UNITS_MIOS_USB_ALLOW_SYNC_SERVICE_UNIT_CONDITIONVIRTUALIZATION:=!container,!wsl}"
-[ -n "${MIOS_USER_UNITS_MIOS_USB_ALLOW_SYNC_SERVICE_UNIT_DESCRIPTION+x}" ] || MIOS_USER_UNITS_MIOS_USB_ALLOW_SYNC_SERVICE_UNIT_DESCRIPTION='Allow the USB devices that are allowed on the owner'"'"'s other MiOS machines'
-: "${MIOS_USER_UNITS_MIOS_USB_ALLOW_SYNC_TIMER_INSTALL_WANTEDBY:=timers.target}"
-: "${MIOS_USER_UNITS_MIOS_USB_ALLOW_SYNC_TIMER_TIMER_ONBOOTSEC:=2min}"
-: "${MIOS_USER_UNITS_MIOS_USB_ALLOW_SYNC_TIMER_TIMER_ONUNITINACTIVESEC:=5min}"
-: "${MIOS_USER_UNITS_MIOS_USB_ALLOW_SYNC_TIMER_UNIT_CONDITIONUSER:=!@system}"
-[ -n "${MIOS_USER_UNITS_MIOS_USB_ALLOW_SYNC_TIMER_UNIT_DESCRIPTION+x}" ] || MIOS_USER_UNITS_MIOS_USB_ALLOW_SYNC_TIMER_UNIT_DESCRIPTION='Share USB device approvals between the owner'"'"'s MiOS machines'
 : "${MIOS_USER_UNITS_MIOS_VNC_SERVICE_INSTALL_WANTEDBY:=mios-desktop.target}"
 : "${MIOS_USER_UNITS_MIOS_VNC_SERVICE_SERVICE_EXECCONDITION:=/usr/bin/mios-gen remote-desktop vnc-enabled}"
 : "${MIOS_USER_UNITS_MIOS_VNC_SERVICE_SERVICE_EXECSTART:=/usr/bin/mios-gen remote-desktop vnc-serve}"
