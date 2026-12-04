@@ -9665,6 +9665,7 @@ pkgs = [
     "arndawg.tmux-windows",          # native tmux for Windows (terminal multiplexer)
     "fastfetch-cli.fastfetch",       # fastfetch
     "Anchore.Syft",                  # syft (CycloneDX / SPDX SBOM generator)
+    "Tailscale.Tailscale",           # the machine's tailnet node (its MiOS-DEV guest has none)
 ]
 
 # Post-install PATH verification probes -- the binaries build-mios.ps1's

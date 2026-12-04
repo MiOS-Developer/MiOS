@@ -5926,6 +5926,22 @@ function Install-MiosWindowsTools {
     Install-MiosWindowsTools
 }
 
+# The Windows host is the machine's tailnet node; its MiOS-DEV guest has none. As mios-tailscale-sync does on Linux
+# ([tailscale]): the node is named after the mainboard, and every machine offers itself as an exit node.
+function Set-MiosTailnetNode {
+    param([string]$Board, [string]$Tailscale = (Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'))
+    if (-not (Test-Path -LiteralPath $Tailscale -PathType Leaf)) {
+        Log-Warn 'Tailscale is not installed: this machine is not on the tailnet'
+        return
+    }
+    if (-not $Board) { $Board = [string](Get-CimInstance Win32_BaseBoard).Product }
+    $settings = @('set', '--advertise-exit-node')
+    if ($Board.ToUpperInvariant() -cmatch '\b[A-Z]{1,3}\d{2,4}[A-Z]?\b') { $settings += "--hostname=mios-$($Matches[0].ToLowerInvariant())" }
+    & $Tailscale @settings 2>&1 | ForEach-Object { Write-Log "tailscale: $_" }
+    if ($LASTEXITCODE -eq 0) { Log-Ok 'Tailnet node set: sign in to Tailscale if this machine is new' }
+    else { Log-Warn "tailscale set failed (exit $LASTEXITCODE)" }
+}
+
 function Install-MiOSTmuxProfile {
     param([switch]$Required)
     # Bootstrap may run before the native catalog is installed. Final installation
@@ -8846,6 +8862,7 @@ exit 0
 
     Restore-PodmanPrefix   # auto-recover from any previous rename
     Install-MiosWindowsTools   # winget install [packages.windows] (fastfetch, btop, pwsh, ...)
+    Set-MiosTailnetNode
     Install-WindowsBranding
     Install-MiOSTmuxProfile    # stage .tmux.conf and reload running tmux servers
 
