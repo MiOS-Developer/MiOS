@@ -264,8 +264,10 @@ def run_sync(script: str, toml: str, peers: dict, state: str = "Running",
                    MIOS_USER_TOML_D=os.path.join(tmp, "user.d"))
         env.pop("TS_AUTHKEY", None)
         env.update(extra_env or {})
-        subprocess.run([sys.executable, "-I", "-c", driver], env=env,
-                       capture_output=True, text=True, timeout=60)
+        done = subprocess.run([sys.executable, "-I", "-c", driver], env=env,
+                              capture_output=True, text=True, timeout=60)
+        if out is not None:
+            out["rc"], out["log"] = done.returncode, done.stdout
         if os.path.exists(failure_file):
             with open(failure_file) as failure:
                 raise AssertionError(failure.read())
@@ -803,6 +805,11 @@ class _Upstream(http.server.BaseHTTPRequestHandler):
             self.send_header("Location", "/login")
         self.end_headers()
 
+    def do_POST(self):  # noqa: N802
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        self.send_response(self.paths.get("POST " + self.path, self.code))
+        self.end_headers()
+
     def log_message(self, *a):
         pass
 
@@ -1253,7 +1260,8 @@ class TestTailscaleServe(unittest.TestCase):
 
 # ---------------------------------------------------------------- tailnet named services (svc:)
 _SUFFIX = "tail0000.ts.net"
-_TAGGED = {"Self": {"Tags": ["tag:mios-blade"], "HostName": "blade"}, "MagicDNSSuffix": _SUFFIX}
+_TAGGED = {"Self": {"Tags": ["tag:mios-blade"], "HostName": "blade",
+                    "CapMap": {"service-host": [{"svc:forge": ["100.64.9.9"]}]}}, "MagicDNSSuffix": _SUFFIX}
 
 
 def _svc_toml(d: str, up: int, services: str, drain_s: int = 300) -> str:
@@ -1323,6 +1331,7 @@ class TestTailscaleServices(unittest.TestCase):
     and never touch a handler, service or drain it did not make."""
 
     def setUp(self):
+        self.out: dict = {}
         self.d = tempfile.mkdtemp(prefix="mios-ts-svc-")
         self.quadlet = os.path.join(self.d, "quadlet")
         self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Upstream)
@@ -1352,7 +1361,8 @@ class TestTailscaleServices(unittest.TestCase):
         calls = run_sync(_SCRIPT, toml or _svc_toml(self.d, self.up, services, drain_s), {}, args=args,
                          extra_env={"FAKE_SERVE": live_path, "FAKE_PREFS": prefs_path}, operator=operator,
                          module_patch={"QUADLET_RUNTIME_DIR": self.quadlet}, module_code=code,
-                         status_patch=_TAGGED if status is None else status)
+                         status_patch=_TAGGED if status is None else status, out=self.out)
+        self.calls = calls
         self.systemctl = [c for c in calls if c.startswith("systemctl")]   # the Forgejo drop-in's reload
         return [c for c in calls if c.startswith("serve")]
 
@@ -1479,6 +1489,99 @@ class TestTailscaleServices(unittest.TestCase):
                           f"serve --bg --service=svc:forge --tcp={self.up} {self.tcp}"],
                          "the operator tier steered more than the enabled toggle")
 
+    def test_a_second_app_of_a_service_listens_on_its_own_port(self):
+        calls = self._run('[tailscale.services.ai]\nenabled = true\ndata = "stateless"\n'
+                          'routes = ["llm_light", "forge_http"]\n')
+        self.assertEqual(calls, [f"serve --bg --service=svc:ai --https=443 --set-path=/ {self.web}",
+                                 f"serve --bg --service=svc:ai --https={self.up} --set-path=/ {self.web}"])
+
+    def test_one_machine_of_the_order_answers_for_a_per_host_service(self):
+        def run(order: str, online: bool, **kw):
+            toml = _svc_toml(self.d, self.up, _S_FORGE + _S_LLM).replace(
+                "drain_s = 300", f"drain_s = 300\norder = {order}")
+            return self._run("", toml=toml, status={**_TAGGED, "Peer": {"a": _peer("lead", "100.64.0.9", online, False)}}, **kw)
+        llm = f"serve --bg --service=svc:llm-light --https=443 --set-path=/ {self.web}"
+        self.assertEqual(run('["lead", "blade"]', True), [llm], "two machines answered with different data")
+        self.assertIn("lead answers for it", self.out["log"])
+        live, owned = self._forge_live(), self._forge_owned()
+        calls = run('["lead", "blade"]', True, live=live, owned=owned, prefs=["svc:forge"])
+        self.assertIn("serve drain svc:forge", calls, "the name kept two machines after the first came back")
+        calls = run('["lead", "blade"]', False, live=live, prefs=[])
+        self.assertIn("serve advertise svc:forge", calls, "nobody took over from an offline machine")
+        os.unlink(os.path.join(self.d, "serve-owned.json"))
+        for order in ('["blade", "lead"]', "[]", '["elsewhere"]'):
+            self.assertIn(f"serve --bg --service=svc:forge --tcp={self.up} {self.tcp}", run(order, True), order)
+            os.unlink(os.path.join(self.d, "serve-owned.json"))
+
+    def test_forgejo_takes_the_shared_name_only_once_the_tailnet_routes_it(self):
+        dropin = os.path.join(self.quadlet, "mios-forge.container.d", "60-mios-tailnet.conf")
+        waiting = {"Self": {"Tags": ["tag:mios-blade"], "HostName": "blade"}, "MagicDNSSuffix": _SUFFIX}
+        self._run(_S_FORGE, status=waiting)
+        self.assertFalse(os.path.exists(dropin), "Forgejo moved to a name that resolves nowhere yet")
+        self._run(_S_FORGE, live=self._forge_live(), prefs=["svc:forge"])
+        self.assertTrue(os.path.exists(dropin))
+        # Standing by keeps the shared name; withdrawing the service retires it.
+        toml = _svc_toml(self.d, self.up, _S_FORGE).replace("drain_s = 300", 'drain_s = 300\norder = ["lead"]')
+        self._run("", toml=toml, live=self._forge_live(), prefs=["svc:forge"],
+                  status={**_TAGGED, "Peer": {"a": _peer("lead", "100.64.0.9", True, False)}})
+        self.assertTrue(os.path.exists(dropin), "a standby machine renamed its Forgejo")
+
+    def test_a_service_this_machine_never_offered_does_not_fail_the_run(self):
+        _Upstream.paths = {"/api/v1/chats/": 200}
+        self.assertEqual(self._run(_S_OWUI), [])
+        self.assertEqual(self.out["rc"], 0, "a machine without this service reports a failed unit for ever")
+        self.assertIn("refused", self.out["log"])
+        live = {"Services": {"svc:open-webui": {"TCP": {"443": {"HTTPS": True}}, "Web": {
+            f"open-webui.{_SUFFIX}:443": {"Handlers": {"/": {"Proxy": self.web}}}}}}}
+        self._run(_S_OWUI, live=live, owned={"svc:open-webui|https:443:/": self.web}, prefs=["svc:open-webui"])
+        self.assertEqual(self.out["rc"], 1, "withdrawing a live service that lost its login went unreported")
+        _Upstream.paths, _Upstream.code = {}, 503
+        self.assertEqual(self._run(_S_LLM), [])
+        self.assertEqual(self.out["rc"], 0, "a service that does not run here failed the run")
+
+    def test_a_wsl_guest_hosts_services_on_its_windows_host_and_changes_nothing_else(self):
+        release = os.path.join(self.d, "osrelease")
+        with open(release, "w") as f:
+            f.write("6.18.0-microsoft-standard-WSL2\n")
+        guest = (f"m.OSRELEASE = {release!r}\n"
+                 "view = m.mios_toml.operator_view\n"
+                 "def patched(*a, **k):\n"
+                 "    got = view(*a, **k)\n"
+                 "    got[0]['tailscale']['status'] = {'wsl_source': 'windows-host', 'windows_cli': CLI}\n"
+                 "    return got\n"
+                 "m.mios_toml.operator_view = patched\n")
+        want = [f"serve --bg --service=svc:llm-light --https=443 --set-path=/ {self.web}"]
+        route = "[tailscale.serve.routes.llm_light]\nenabled = false"
+        toml = _svc_toml(self.d, self.up, _S_LLM).replace("[tailscale.serve]\nenabled = false", "[tailscale.serve]\nenabled = true")
+        toml = toml.replace(route, route.replace("false", "true"))
+        self._run("", toml=toml, code="import os\nCLI = os.environ['PATH'].split(':')[0] + '/tailscale'\n" + guest)
+        self.assertEqual(self.calls, want, "the guest changed its Windows host's own Tailscale settings or routes")
+        os.unlink(os.path.join(self.d, "serve-owned.json"))
+        self._run("", toml=toml, code="CLI = '/nonexistent/tailscale.exe'\n" + guest)
+        self.assertEqual((self.calls, self.out["rc"]), ([], 0), "a guest without interop fell back to its own tailscale")
+        self._run("", toml=toml)                      # control: the same SSOT on a machine with its own tailscaled
+        self.assertTrue([c for c in self.calls if c.startswith("set ")])
+        self.assertIn(f"serve --bg --https={self.up} --set-path=/ {self.web}", self.calls)
+
+    def test_post_and_tls_upstreams_are_probed_as_such(self):
+        from unittest import mock
+        mod = load_sync(_SCRIPT)
+        _Upstream.paths = {"/v1/chat/completions": 405}
+        self.assertEqual(mod._probe(self.web + "/v1/chat/completions"), "open")
+        self.assertEqual(mod._probe(self.web.replace("http", "post") + "/v1/chat/completions"), "login")
+        _Upstream.paths = {"POST /v1/chat/completions": 400}
+        self.assertEqual(mod._probe(self.web.replace("http", "post") + "/v1/chat/completions"), "open")
+        ep, why = mod._render_endpoint("cockpit", {"proto": "https", "upstream": "cockpit", "tls": True,
+                                                   "auth_probe_paths": ["/", "ws:/socket", "post:/x"]},
+                                       {"cockpit": 8110}, "127.0.0.1")
+        self.assertEqual(why, "")
+        self.assertEqual(ep["target"], "https+insecure://127.0.0.1:8110")
+        self.assertEqual(ep["probes"], ["https://127.0.0.1:8110/", "wss://127.0.0.1:8110/socket", "posts://127.0.0.1:8110/x"])
+        with mock.patch("http.client.HTTPSConnection") as tls, mock.patch("http.client.HTTPConnection") as plain:
+            tls.return_value.getresponse.return_value.status = 401
+            self.assertEqual(mod._probe(ep["probes"][0]), "login")
+            self.assertFalse(plain.called)
+
     def test_unreadable_prefs_never_read_as_drained(self):
         live, owned = self._forge_live(), self._forge_owned()
         self.assertEqual(self._run(_S_FORGE, live=live, owned=owned, prefs="not json"), [])
@@ -1583,7 +1686,19 @@ class TestTailscaleServices(unittest.TestCase):
         self.assertTrue(all(s["data"] in mod.SERVICE_DATA for s in services))
         self.assertTrue(all(s["hosts"] == settings["host_tags"] for s in services),
                         "a vendor service is pinned to fewer than every MiOS Blade and node")
-        self.assertTrue(mod.render_policy(data)["serviceDefinitions"])
+        policy = mod.render_policy(data)
+        # A tailnet may define 10 Tailscale Services: an eleventh entry could never get its name.
+        self.assertLessEqual(len(policy["serviceDefinitions"]), 10)
+        self.assertGreaterEqual(len([v for v in ts["services"].values() if isinstance(v, dict) and v["enabled"]]), 9)
+        with open(os.path.join(_ROOT, "usr", "share", "mios", "configurator", "mios.html"), encoding="utf-8") as f:
+            toggles = re.findall(r'data-key="tailscale\.services\.([a-z0-9-]+)\.enabled"', f.read())
+        self.assertEqual(sorted(toggles), declared, "mios.html offers a service that does not exist, or misses one")
+        # Terminals, an IDE and consoles: the tailnet's owner alone reaches them by default.
+        sources = {src for g in policy["grants"] for src in g["src"] if not src.startswith("tag:")}
+        self.assertEqual(sources, {"autogroup:owner"})
+        self.assertNotIn("replicated", {s["data"] for s in services}, "nothing here replicates its data yet")
+        self.assertNotIn("ConditionVirtualization", data["units"]["mios-tailscale-sync.service"]["Unit"],
+                         "a WSL guest never hosts a service")
         loopback_only = set()
         with open(toml_path, encoding="utf-8") as f:
             in_ports = False

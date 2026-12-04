@@ -134,6 +134,8 @@ Goal: `https://<name>.<tailnet>.ts.net` works from every tailnet device regardle
 | `mios-share` | agent-share |
 | `mios-infer` | per-lane `/v1` endpoints (light, cpu, heavy) |
 
+The catalogue as built is `[tailscale.services]` in `mios.toml`: ten names, kept to that number by `test_mios_tailscale_sync.py`.
+
 That is 10; any addition needs a grouping, not a new name. Authentication stays at the application, because a tailnet grant is network access, not login.
 
 **Headscale (stays off).** [vendor: github.com/juanfont/headscale CHANGELOG, fetched] Latest release 0.29.7 (2026-10-30). Its features page lists tags, grants and serve; I found no doc or changelog entry for Tailscale Services; third-party notes say unsupported. 0.30.0 (unreleased in the changelog I read) adds OAuth client credentials and the v2 API, described as letting the Kubernetes operator drive Headscale. **So A and B require Tailscale SaaS**, which the operator confirmed. Headscale remains a possible future fallback only (per-node serve plus AdGuard records, no automatic name failover).

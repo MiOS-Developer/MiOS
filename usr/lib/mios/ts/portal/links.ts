@@ -64,7 +64,10 @@ export function parseUrlTemplate(value: string): { scheme: string; portKey: stri
   return { scheme: m[1], portKey: m[2].toLowerCase(), path: m[3] || "/" };
 }
 
-/** The named Tailscale Service carrying a route, as svc:<label> at <label>.<tailnet>. */
+/**
+ * The named Tailscale Service carrying a route, as svc:<label> at <label>.<tailnet>: the first https route of a
+ * service under a path answers on the bare name, a later one on its upstream's port (mios-tailscale-sync).
+ */
 function serviceHref(ssot: Ssot, routeId: string, suffix: string, appPath: string): string {
   const sfx = bareDns(suffix);
   if (!ssot.services.enabled || !sfx) return "";
@@ -72,7 +75,11 @@ function serviceHref(ssot: Ssot, routeId: string, suffix: string, appPath: strin
   if (!route || route.proto !== "https") return "";
   for (const [label, item] of Object.entries(ssot.services.items)) {
     if (item.enabled && item.routes.includes(routeId) && bareDns(label + "." + sfx)) {
-      return "https://" + label + "." + sfx + joinPath(route.front_door ? route.path || "/" : "/", appPath);
+      const before = item.routes.slice(0, item.routes.indexOf(routeId)).map((id) => ssot.serve.routes[id]);
+      const taken = before.some((r) => r && r.proto === "https" && (r.path || "/") === (route.path || "/"));
+      const port = taken ? ssot.ports[route.upstream] : 443;
+      if (typeof port !== "number") return "";
+      return "https://" + label + "." + sfx + portSuffix("https", port) + joinPath(route.front_door ? route.path || "/" : "/", appPath);
     }
   }
   return "";

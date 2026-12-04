@@ -3499,53 +3499,27 @@
         <legend>Tailscale Services -- named tailnet services (svc:&lt;name&gt; at &lt;name&gt;.&lt;tailnet&gt;.ts.net)</legend>
         <label for="f-ts-svc">enabled (master toggle; every tagged MiOS node that hosts a service advertises it -- placement, failover and the policy it needs: mios-tailscale-sync --policy)</label>
         <input type="text" id="f-ts-svc" data-key="tailscale.services.enabled" data-type="bool" placeholder="false">
-        <label style="opacity:.7">per-host services serve each host's own data; failover lands on another host's copy (data = replicated / pinned in mios.toml)</label>
-        <label for="f-ts-svc-portal">portal (Portal + agent share) -- per-host</label>
-        <input type="text" id="f-ts-svc-portal" data-key="tailscale.services.portal.enabled" data-type="bool" placeholder="false">
-        <label for="f-ts-svc-forge">forge (Forgejo web + git+ssh; ROOT_URL follows the service name) -- per-host</label>
-        <input type="text" id="f-ts-svc-forge" data-key="tailscale.services.forge.enabled" data-type="bool" placeholder="false">
-        <label for="f-ts-svc-owui">open-webui -- per-host</label>
-        <input type="text" id="f-ts-svc-owui" data-key="tailscale.services.open-webui.enabled" data-type="bool" placeholder="false">
-        <label for="f-ts-svc-llm">llm-light (OpenAI-compatible /v1 of the primary lane; the tailnet grant is its gate) -- stateless</label>
-        <input type="text" id="f-ts-svc-llm" data-key="tailscale.services.llm-light.enabled" data-type="bool" placeholder="false">
-        <label for="f-ts-svc-llm-heavy">llm-heavy (heavy GPU lane /v1) -- stateless</label>
-        <input type="text" id="f-ts-svc-llm-heavy" data-key="tailscale.services.llm-heavy.enabled" data-type="bool" placeholder="false">
-        <label for="f-ts-svc-cpu-node">cpu-node (CPU lane /v1) -- stateless</label>
-        <input type="text" id="f-ts-svc-cpu-node" data-key="tailscale.services.cpu-node.enabled" data-type="bool" placeholder="false">
-        <label for="f-ts-svc-hermes">hermes (agent gateway /v1; published only while it asks for a key) -- per-host</label>
-        <input type="text" id="f-ts-svc-hermes" data-key="tailscale.services.hermes.enabled" data-type="bool" placeholder="false">
-        <label for="f-ts-svc-hermes-dash">hermes-dashboard -- per-host</label>
-        <input type="text" id="f-ts-svc-hermes-dash" data-key="tailscale.services.hermes-dashboard.enabled" data-type="bool" placeholder="false">
-        <label for="f-ts-svc-code">code-server -- per-host</label>
-        <input type="text" id="f-ts-svc-code" data-key="tailscale.services.code-server.enabled" data-type="bool" placeholder="false">
-        <label for="f-ts-svc-ttyd">ttyd (bash) -- per-host</label>
-        <input type="text" id="f-ts-svc-ttyd" data-key="tailscale.services.ttyd.enabled" data-type="bool" placeholder="false">
-        <label for="f-ts-svc-ttyd-ps">ttyd-powershell -- per-host</label>
-        <input type="text" id="f-ts-svc-ttyd-ps" data-key="tailscale.services.ttyd-powershell.enabled" data-type="bool" placeholder="false">
-        <label for="f-ts-svc-cockpit">cockpit (add its service URL to [cockpit] Origins first) -- per-host</label>
-        <input type="text" id="f-ts-svc-cockpit" data-key="tailscale.services.cockpit.enabled" data-type="bool" placeholder="false">
-        <label for="f-ts-svc-guac">guacamole -- per-host</label>
+        <label style="opacity:.7">per-host services keep their data on each machine; [tailscale.services].order in mios.toml makes one machine answer at a time</label>
+        <label for="f-ts-svc-portal">portal: Portal (published once every Portal page asks for a login) -- per-host</label>
+        <input type="text" id="f-ts-svc-portal" data-key="tailscale.services.portal.enabled" data-type="bool" placeholder="true">
+        <label for="f-ts-svc-forge">forge: Forgejo web + git+ssh; ROOT_URL follows the shared name -- per-host</label>
+        <input type="text" id="f-ts-svc-forge" data-key="tailscale.services.forge.enabled" data-type="bool" placeholder="true">
+        <label for="f-ts-svc-owui">open-webui: Open WebUI, and the agent gateway /v1 on its own port -- per-host</label>
+        <input type="text" id="f-ts-svc-owui" data-key="tailscale.services.open-webui.enabled" data-type="bool" placeholder="true">
+        <label for="f-ts-svc-code">code-server: code-server IDE -- per-host</label>
+        <input type="text" id="f-ts-svc-code" data-key="tailscale.services.code-server.enabled" data-type="bool" placeholder="true">
+        <label for="f-ts-svc-guac">guacamole: Guacamole; turn on last, browser desktop links use the shared name from then on -- per-host</label>
         <input type="text" id="f-ts-svc-guac" data-key="tailscale.services.guacamole.enabled" data-type="bool" placeholder="false">
-        <label for="f-ts-svc-adguard">adguard (web UI) -- per-host</label>
-        <input type="text" id="f-ts-svc-adguard" data-key="tailscale.services.adguard.enabled" data-type="bool" placeholder="false">
-        <label for="f-ts-svc-ceph">ceph-dashboard -- replicated</label>
-        <input type="text" id="f-ts-svc-ceph" data-key="tailscale.services.ceph-dashboard.enabled" data-type="bool" placeholder="false">
-        <label for="f-ts-svc-rgw">radosgw (S3) -- replicated</label>
-        <input type="text" id="f-ts-svc-rgw" data-key="tailscale.services.radosgw.enabled" data-type="bool" placeholder="false">
-        <label for="f-ts-svc-k3s">k3s (Kubernetes API) -- per-host until servers join</label>
-        <input type="text" id="f-ts-svc-k3s" data-key="tailscale.services.k3s.enabled" data-type="bool" placeholder="false">
-        <label for="f-ts-svc-pg">pgvector (agent datastore) -- per-host</label>
-        <input type="text" id="f-ts-svc-pg" data-key="tailscale.services.pgvector.enabled" data-type="bool" placeholder="false">
-        <label for="f-ts-svc-rdp">rdp (remote desktop) -- per-host</label>
-        <input type="text" id="f-ts-svc-rdp" data-key="tailscale.services.rdp.enabled" data-type="bool" placeholder="false">
-        <label for="f-ts-svc-searxng">searxng -- stateless</label>
-        <input type="text" id="f-ts-svc-searxng" data-key="tailscale.services.searxng.enabled" data-type="bool" placeholder="false">
-        <label for="f-ts-svc-whisper">whisper (speech to text) -- stateless</label>
-        <input type="text" id="f-ts-svc-whisper" data-key="tailscale.services.whisper.enabled" data-type="bool" placeholder="false">
-        <label for="f-ts-svc-piper">piper (text to speech) -- stateless</label>
-        <input type="text" id="f-ts-svc-piper" data-key="tailscale.services.piper.enabled" data-type="bool" placeholder="false">
-        <label for="f-ts-svc-otel">otelcol (trace UI) -- per-host</label>
-        <input type="text" id="f-ts-svc-otel" data-key="tailscale.services.otelcol.enabled" data-type="bool" placeholder="false">
+        <label for="f-ts-svc-cockpit">cockpit: Cockpit -- per-host</label>
+        <input type="text" id="f-ts-svc-cockpit" data-key="tailscale.services.cockpit.enabled" data-type="bool" placeholder="true">
+        <label for="f-ts-svc-ttyd">ttyd: web terminals (bash, and PowerShell on its own port) -- per-host</label>
+        <input type="text" id="f-ts-svc-ttyd" data-key="tailscale.services.ttyd.enabled" data-type="bool" placeholder="true">
+        <label for="f-ts-svc-ai">ai: AI backends without a login: light and CPU lanes, search, speech -- stateless</label>
+        <input type="text" id="f-ts-svc-ai" data-key="tailscale.services.ai.enabled" data-type="bool" placeholder="true">
+        <label for="f-ts-svc-llm-heavy">llm-heavy: heavy GPU lane /v1 -- stateless</label>
+        <input type="text" id="f-ts-svc-llm-heavy" data-key="tailscale.services.llm-heavy.enabled" data-type="bool" placeholder="true">
+        <label for="f-ts-svc-rdp-gnome">rdp-gnome: GNOME remote login over RDP -- per-host</label>
+        <input type="text" id="f-ts-svc-rdp-gnome" data-key="tailscale.services.rdp-gnome.enabled" data-type="bool" placeholder="true">
       </fieldset>
     </div>
   </div>

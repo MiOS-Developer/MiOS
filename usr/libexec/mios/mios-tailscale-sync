@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Enrolls a logged-out node, syncs Tailscale to SSOT [tailscale]/[headscale], keeps an exit node only while it beats the uplink, applies the [tailscale.serve.routes.*] proxies and the [tailscale.services.*] svc: named services it owns (advertise / drain / clear for failover across every matching host), prints the tailnet policy they need (--policy) and serves the read-only agent share (--share-serve).
 # AI-related: /usr/share/mios/mios.toml, /etc/mios/mios.toml, tailscaled.service, mios-headscale, mios-tailscale-sync.timer, test_mios_tailscale_sync.py, usr/share/mios/windows/mios-tailscale-serve.ps1
-# AI-functions: _load_data, _load_config, _health_config, _ts, find_tailscale, get_status, select_exit_node, _node_flags, build_set_cmd, _mint_token, _api_message, mint_auth_key, _auth_key_source, build_up_cmd, enroll, probe, direct_interface, exit_is_worse, _active_exit_ip, sync_mesh, dns_name, render_routes, live_routes, plan_serve, serve_cmd, legacy_ttyd_handler, dropin_path, forge_dropin, render_services, node_identity, selects, live_services, plan_services, svc_cmd, gate_service, sync_services, render_policy, sync_serve, share_serve
+# AI-functions: _load_data, _load_config, _health_config, _ts, find_tailscale, get_status, select_exit_node, _node_flags, build_set_cmd, _mint_token, _api_message, mint_auth_key, _auth_key_source, build_up_cmd, enroll, probe, direct_interface, exit_is_worse, _active_exit_ip, sync_mesh, dns_name, render_routes, live_routes, plan_serve, serve_cmd, legacy_ttyd_handler, dropin_path, forge_dropin, render_services, node_identity, selects, live_services, machine_ahead, windows_host_cli, plan_services, svc_cmd, gate_service, sync_services, render_policy, sync_serve, share_serve
 """'MiOS' Tailscale mesh client synchronization daemon/helper.
 
 Derives Tailscale connection settings from layered mios.toml SSOT:
@@ -81,11 +81,16 @@ and the tailnet routes to the ones up. Tailscale requires a tagged host. Every r
 each endpoint: a service whose upstream stops answering is drained (`serve drain`: no new
 connections, open ones finish) and advertised again once it answers; a service this node
 no longer hosts is drained, then cleared drain_s later (`serve clear` when every handler
-in it is ours, else `off` per endpoint); a refused one (an open upstream behind
+in it is ours, else `off` per endpoint); a per-host service (its data does not replicate)
+is hosted by the first online machine of `order` alone; a refused one (an open upstream behind
 require_auth, a vendor-default login) is withdrawn at once. Ownership is the same
 serve-owned.json record; a hand-made or foreign handler is never touched, a service
 drained by hand stays drained, and `serve reset` is never run. When this node serves the
 forge_http endpoint of a service, the Forgejo drop-in follows that service's name.
+A WSL guest whose tailnet node is its Windows host ([tailscale.status].wsl_source)
+publishes its services there, through that host's tailscale.exe, and nothing else of that
+node is read or changed. A service or route that a machine cannot offer (its upstream is
+not running, or asks for no login) is logged; only one it already offered fails the run.
 --policy prints the tagOwners, autoApprovers.services, grants and service definitions
 the SSOT needs, for the operator to review -- this sync never edits tailnet policy.
 
@@ -212,6 +217,25 @@ def _load_config(data: dict | None = None) -> dict:
 
 
 _SOCKET = ""  # --socket=PATH: a tailscaled on its own socket
+_CLI = ""     # the Windows host's tailscale.exe while a WSL guest publishes its services there
+OSRELEASE = "/proc/sys/kernel/osrelease"
+
+
+def windows_host_cli(data: dict) -> str | None:
+    """None on a machine with a tailscaled of its own. On a WSL guest whose tailnet node is its Windows
+    host ([tailscale.status].wsl_source = "windows-host"): that host's tailscale.exe, or "" when WSL
+    cannot run it. Windows forwards its own 127.0.0.1:<port> to the guest's listener on that port, so a
+    service proxy to [network].loopback reaches the guest's upstream from either side."""
+    status = (data.get("tailscale") or {}).get("status") or {}
+    try:
+        with open(OSRELEASE, encoding="ascii", errors="replace") as f:
+            wsl = "microsoft" in f.read().lower()
+    except OSError:
+        wsl = False
+    if not wsl or status.get("wsl_source") != "windows-host":
+        return None
+    cli = str(status.get("windows_cli") or "")
+    return cli if os.path.isabs(cli) and os.path.isfile(cli) and os.access(cli, os.X_OK) else ""
 
 
 def _ts(ts_bin: str, *args: str) -> list[str]:
@@ -219,6 +243,8 @@ def _ts(ts_bin: str, *args: str) -> list[str]:
 
 
 def find_tailscale() -> str:
+    if _CLI:
+        return _CLI
     for b in ("tailscale", "/usr/bin/tailscale", "/usr/sbin/tailscale"):
         if shutil.which(b) or os.path.isfile(b):
             return b
@@ -510,6 +536,10 @@ def _fmt(path: tuple[float, float]) -> str:
 
 
 def sync_mesh(dry_run: bool = False, data: dict | None = None) -> int:
+    data = _load_data() if data is None else data
+    if windows_host_cli(data) is not None:
+        _log("the Windows host is this guest's tailnet node -- its Tailscale settings are left as they are")
+        return 0
     cfg = _load_config(data)
     if not cfg["enabled"]:
         _log("Tailscale is disabled in SSOT [tailscale].enabled=false")
@@ -579,7 +609,8 @@ QUADLET_RUNTIME_DIR = "/run/containers/systemd"   # Quadlet's runtime search dir
 OWNED_STATE_NAME = "serve-owned.json"             # in [paths].var_tailscale_sync_dir
 DROPIN_NAME = "60-mios-tailnet.conf"
 LEGACY_TTYD_MARK = "migrated:ttyd-expose"         # owned-state marker, not a route key
-_PROBE_PATH = re.compile(r"^(?:ws:)?/[A-Za-z0-9._~/-]*$")   # ws: = a websocket handshake probe
+_PROBE_PATH = re.compile(r"^(?:ws:|post:)?/[A-Za-z0-9._~/-]*$")   # ws: = a websocket handshake, post: = an empty POST
+_PROBE_SCHEMES = {"": ("http", "https"), "ws": ("ws", "wss"), "post": ("post", "posts")}   # kind -> (plain, TLS)
 HTTPS_DEFAULT_PORT = 443                          # RFC 9110 4.2.2: the https scheme's own port, never in a URL
 _SOURCE = re.compile(r"^\[tailscale\.(?:serve\.routes\.[a-z0-9_]+|services\.[a-z0-9-]+)\]$")
 # Tailscale Services: a service is svc:<DNS label> (tailcfg.ServiceName.Validate); a host
@@ -591,6 +622,7 @@ _TAG = re.compile(r"^tag:[A-Za-z][A-Za-z0-9-]*$")
 _SELECTOR = re.compile(rf"^(?:tag:[A-Za-z][A-Za-z0-9-]*|host:{_DNS_LABEL})$")
 _GRANT_SRC = re.compile(r"^(?:autogroup:[a-z-]+|tag:[A-Za-z][A-Za-z0-9-]*|group:[A-Za-z0-9._-]+|\*)$")
 _GRANT_PORT = re.compile(r"^(?:\*|[0-9]{1,5}(?:-[0-9]{1,5})?)$")
+_NODE_NAME = re.compile(rf"^{_DNS_LABEL}$")
 # [tailscale.services.<label>].data: how a service's state behaves when several hosts serve
 # it. stateless = any host is interchangeable; replicated = its hosts share one replicated
 # backend (Ceph, etcd); per-host = each host serves its own copy, so a client that fails
@@ -660,11 +692,16 @@ def _render_endpoint(name, r: dict, ports: dict, loop: str) -> tuple[dict | None
     if cred and cred not in _credential_surfaces():
         return None, "credential must name a mios-credential surface"
     auth = _authority(loop, up)
+    tls = r.get("tls") is True      # the upstream speaks TLS with its own self-signed certificate
+
+    def probe_url(p: str) -> str:
+        kind, _, rest = p.rpartition(":")
+        return f"{_PROBE_SCHEMES[kind][tls]}://{auth}{rest}"
+
     return {"name": str(name), "proto": proto, "upstream": up, "loopback": loop, "path": path,
             "require_auth": bool(r.get("require_auth")), "credential": cred,
-            "target": f"tcp://{auth}" if proto == "tcp" else f"http://{auth}",
-            "probes": [] if proto == "tcp" else [
-                f"ws://{auth}{p[3:]}" if p.startswith("ws:") else f"http://{auth}{p}" for p in probes]}, ""
+            "target": f"tcp://{auth}" if proto == "tcp" else f"{'https+insecure' if tls else 'http'}://{auth}",
+            "probes": [] if proto == "tcp" else [probe_url(p) for p in probes]}, ""
 
 
 def _collisions(eps: list[dict]) -> list[str]:
@@ -793,22 +830,33 @@ def _probe(url: str) -> str:
     """An anonymous GET of url: 'login' (401, 403, or a redirect to a login page), 'down' (no
     answer, or a 5xx while it starts) or 'open' (anything else served without a login).
     A ws:// url is an anonymous websocket handshake (HTTP middleware never sees one): 'open'
-    when the server switches protocols, 'login' when it refuses the upgrade. A malformed
-    probe URL is 'invalid', so its configured route is refused rather than kept as down."""
+    when the server switches protocols, 'login' when it refuses the upgrade. A post:// url sends
+    an empty JSON object, for an endpoint that answers a GET 405 before it asks for a login.
+    https, wss and posts are the same over TLS, whose certificate a loopback probe does not check.
+    A malformed probe URL is 'invalid', so its configured route is refused rather than kept as down."""
     import base64
     import http.client
+    import ssl
     import urllib.parse
     conn = None
     try:
         u = urllib.parse.urlsplit(url)
         host, port = u.hostname, u.port
-        if u.scheme not in ("http", "ws") or not host or (port is not None and not _port(port)):
+        if u.scheme not in sum(_PROBE_SCHEMES.values(), ()) or not host or (port is not None and not _port(port)):
             return "invalid"
-        ws = u.scheme == "ws"
+        ws, post = u.scheme in _PROBE_SCHEMES["ws"], u.scheme in _PROBE_SCHEMES["post"]
         hdrs = {"Connection": "Upgrade", "Upgrade": "websocket", "Sec-WebSocket-Version": "13",
                 "Sec-WebSocket-Key": base64.b64encode(os.urandom(16)).decode()} if ws else {}
-        conn = http.client.HTTPConnection(host, port, timeout=6)
-        conn.request("GET", u.path or "/", headers=hdrs)
+        if u.scheme in [tls for _plain, tls in _PROBE_SCHEMES.values()]:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+            conn = http.client.HTTPSConnection(host, port, timeout=6, context=ctx)
+        else:
+            conn = http.client.HTTPConnection(host, port, timeout=6)
+        if post:
+            conn.request("POST", u.path or "/", body="{}", headers={"Content-Type": "application/json"})
+        else:
+            conn.request("GET", u.path or "/", headers=hdrs)
         resp = conn.getresponse()
         loc = resp.getheader("Location") or ""
     except (ValueError, http.client.InvalidURL):
@@ -843,7 +891,7 @@ def _auth_refusal(r: dict) -> str:
             return "an auth probe URL is invalid"
         if state == "open":
             u = urllib.parse.urlsplit(url)
-            kind = "a websocket on " if u.scheme == "ws" else ""
+            kind = "a websocket on " if u.scheme in _PROBE_SCHEMES["ws"] else ""
             return f"the upstream answered {kind}{u.path or '/'} without a login"
         down = down or state == "down"
     r["down"] = down
@@ -955,6 +1003,14 @@ def _sync_forge_dropin(data: dict, desired: list[dict], status: dict, check: boo
     if not path:
         _log("serve: [units].forge names no container -- forge drop-in left alone")
         return False
+    if forge_svc and forge_svc.get("keep"):
+        try:
+            with open(path) as f:
+                if f.readline().startswith("# GENERATED by mios-tailscale-sync from [tailscale.services."):
+                    return False
+        except OSError:
+            pass
+        forge_svc = None
     by = {r["name"]: r for r in desired}
     want = ""
     if forge_svc:
@@ -1016,14 +1072,15 @@ def render_services(data: dict) -> tuple[list[dict], list[str], dict | None]:
     """(services, errors, settings) from [tailscale.services]. settings is None when the
     table itself is unusable (no service is then planned and every owned one is kept).
     A service's endpoints are its `routes` -- [tailscale.serve.routes.*] definitions,
-    whether or not that node route is enabled -- each https one on [ports].tailnet_https
-    under its path (every service has its own address, so no port is shared with another),
-    each tcp one on its upstream's port number. Only the enabled toggles may come from the
-    operator tier (operator_view enforces that)."""
+    whether or not that node route is enabled. The first https one under a path listens on
+    [ports].tailnet_https (the bare name); a later one under the same path, and every tcp one,
+    listens on its upstream's port number (every service has its own address, so no port is
+    shared with another). Only the enabled toggles may come from the operator tier
+    (operator_view enforces that)."""
     ts = data.get("tailscale") or {}
     svcs = ts.get("services") or {}
     if not isinstance(svcs, dict) or not svcs:
-        return [], [], {"drain_s": 0, "host_tags": [], "clients": [], "tag_owners": [], "host_access": []}
+        return [], [], {"drain_s": 0, "host_tags": [], "clients": [], "tag_owners": [], "host_access": [], "order": []}
     errors = []
     try:
         drain_s = int(svcs.get("drain_s"))
@@ -1033,8 +1090,8 @@ def render_services(data: dict) -> tuple[list[dict], list[str], dict | None]:
         return [], ["*: [tailscale.services].drain_s must be a whole number of seconds >= 0"], None
     lists = {}
     for key, rx in (("host_tags", _TAG), ("clients", _GRANT_SRC), ("tag_owners", _GRANT_SRC),
-                    ("host_access", _GRANT_PORT)):
-        v = svcs.get(key)
+                    ("host_access", _GRANT_PORT), ("order", _NODE_NAME)):
+        v = svcs.get(key, [] if key == "order" else None)
         if not (isinstance(v, list) and all(isinstance(x, str) and rx.match(x) for x in v)):
             return [], [f"*: [tailscale.services].{key} must be a list matching {rx.pattern}"], None
         lists[key] = list(v)
@@ -1075,14 +1132,15 @@ def render_services(data: dict) -> tuple[list[dict], list[str], dict | None]:
                 and len(set(names)) == len(names)):
             errors.append(f"{svc}: routes must name one or more distinct [tailscale.serve.routes.*]")
             continue
-        eps, bad = [], ""
+        eps, bad, roots = [], "", set()
         for n in names:
             r = routes.get(n)
             ep, why = _render_endpoint(n, r, ports, loop) if isinstance(r, dict) else (None, "no such route")
             if ep is None:
                 bad = f"route {n}: {why}"
                 break
-            ep["port"] = front if ep["proto"] == "https" else ep["upstream"]
+            ep["port"] = front if ep["proto"] == "https" and ep["path"] not in roots else ep["upstream"]
+            roots.add(ep["path"])
             eps.append(ep)
         bad = bad or "; ".join(_collisions(eps))
         if bad:
@@ -1104,6 +1162,22 @@ def node_identity(status: dict) -> tuple[frozenset, frozenset]:
 def selects(hosts: list[str], tags: frozenset, names: frozenset) -> bool:
     """True when a selector names this node: one of its tags (a role), or its name."""
     return any((h in tags) if h.startswith("tag:") else (h[len("host:"):].lower() in names) for h in hosts)
+
+
+def machine_ahead(order: list[str], names: frozenset, status: dict) -> str:
+    """The online machine of [tailscale.services].order that comes before this one, else "".
+    A per-host service answers on one machine at a time, so every visitor meets the same data;
+    the next machine takes over (with its own data) only while the ones before it are offline."""
+    online = set()
+    for peer in (status.get("Peer") or {}).values():
+        if isinstance(peer, dict) and peer.get("Online"):
+            online |= _peer_names(peer)
+    for node in (n.lower() for n in order):
+        if node in names:
+            return ""
+        if node in online:
+            return node
+    return ""
 
 
 def tailnet_suffix(status: dict) -> str:
@@ -1175,13 +1249,14 @@ def _ep_of(k: str, target: str) -> dict:
 def plan_services(desired: list[dict], live: dict, foreign: dict, owned: dict,
                   advertised: frozenset | None, now: float, drain_s: int) -> list[tuple[str, str, dict | None]]:
     """Pure plan: [(action, svc, endpoint or None)] for the services this node hosts or
-    once hosted. A desired service carries state 'up', 'down' or 'refused'; one absent
-    from `desired` is not (or no longer) this node's to host.
+    once hosted. A desired service carries state 'up', 'down', 'standby' or 'refused'; one
+    absent from `desired` is not (or no longer) this node's to host.
       up:      add | adopt | keep | replace per endpoint, remove | forget for an owned endpoint
                the service dropped; any endpoint held by a different unowned handler makes
                the whole service a conflict (nothing of it changes). advertise when this
                sync drained it; hand-drained when someone else did (left drained).
-      down:    drain an owned, live service (its config stays; it advertises again once up).
+      down, standby (another machine answers for it): drain an owned, live service (its config
+               stays; it advertises again once up).
       refused / not hosted: drain, wait drain_s, then clear (every live handler is ours) or
                remove each owned endpoint; a refused service is withdrawn at once. A
                service nothing of ours is live in is forgotten."""
@@ -1218,11 +1293,11 @@ def plan_services(desired: list[dict], live: dict, foreign: dict, owned: dict,
                     a in ("add", "replace") for a, _ep in eps):
                 plan.append(("hand-drained", svc, None))
             continue
-        if s and s["state"] == "down":
+        if s and s["state"] in ("down", "standby"):
             if live_mine and not (drained and advertised is not None and svc not in advertised):
                 plan.append(("drain", svc, None))
             else:
-                plan.append(("down", svc, None))
+                plan.append((s["state"], svc, None))
             continue
         # not hosted here (any more), or refused: withdraw what is ours
         plan += [("forget", svc, _ep_of(k, t)) for k, t in sorted(mine.items()) if k not in live_mine]
@@ -1335,13 +1410,17 @@ def sync_services(ts_bin: str, data: dict, status: dict, serve_status: dict, own
         _log("services: this node is untagged, so it hosts no service -- Tailscale lets only a tagged node "
              f"host one; tag it with one of {', '.join(settings['host_tags']) or '[tailscale.services].host_tags'}")
     desired = []
+    ahead = machine_ahead(settings["order"], names, status)
     for s in services:
         if not (tags and selects(s["hosts"], tags, names)):
             continue
         state = gate_service(data, s)
         if state.startswith("refused"):
             _log(f"services: {s['svc']}: {state}")
-            rc = 1
+            # A service this machine never offered is simply not offered; one it did offer is withdrawn.
+            rc = 1 if s["svc"] in owned_eps else rc
+        elif state == "up" and s["data"] == "per-host" and ahead:
+            state = "standby"
         desired.append({**s, "state": "refused" if state.startswith("refused") else state})
     live, foreign = live_services(serve_status, suffix)
     for svc, hps in sorted(foreign.items()):
@@ -1357,15 +1436,16 @@ def sync_services(ts_bin: str, data: dict, status: dict, serve_status: dict, own
         if action in ("keep",):
             published.setdefault(svc, set()).add(ep["name"])
             continue
-        if action in ("conflict", "hold", "down", "wait", "hand-drained"):
+        if action in ("conflict", "hold", "down", "standby", "wait", "hand-drained"):
             _log({"conflict": f"services: {label}: a different hand-made handler or protocol holds this "
                               f"listener -- the service is left alone",
                   "hold": f"services: {label}: held while another endpoint of {svc} conflicts",
                   "down": f"services: {svc}: an upstream is not answering -- not advertised from this node",
+                  "standby": f"services: {svc}: {ahead} answers for it -- this node takes over while that one is offline",
                   "wait": f"services: {svc}: draining -- cleared {settings['drain_s']} s after the drain",
                   "hand-drained": f"services: {svc}: drained by hand -- left drained "
                                   f"(`tailscale serve advertise {svc}` resumes it)"}[action])
-            rc = 1 if action in ("conflict", "down") else rc
+            rc = 1 if action == "conflict" else rc
             continue
         if action == "unmark":
             if not (check or dry_run):
@@ -1379,8 +1459,8 @@ def sync_services(ts_bin: str, data: dict, status: dict, serve_status: dict, own
             if kind == "per-host" and svc not in noted:
                 noted.add(svc)
                 _log(f'services: {svc} is data = "per-host": this host serves its own copy, so a client that '
-                     f'fails over lands on another host\'s data -- set data = "replicated" once its data '
-                     f'replicates, or "pinned" with one host:<node>')
+                     f'fails over lands on another host\'s data -- name the machines in [tailscale.services].order '
+                     f'so one answers at a time, and set data = "replicated" once its data replicates')
         if check or dry_run:
             if dry_run and action not in ("adopt", "forget"):
                 print(" ".join(svc_cmd(ts_bin, action, svc, ep)))
@@ -1417,7 +1497,12 @@ def sync_services(ts_bin: str, data: dict, status: dict, serve_status: dict, own
         mine = published.get(s["svc"], set())
         eps = {ep["name"]: ep for ep in s["endpoints"]}
         host = dns_name(f"{s['key']}.{suffix}")
-        if s["state"] == "up" and host and "forge_http" in mine and "forge_http" in eps:
+        if s["state"] == "standby" and "forge_http" in eps:
+            forge_svc = {"keep": True}       # the shared name stays Forgejo's address while another machine answers
+            break
+        # Forgejo takes the shared name only once the tailnet routes it here: before the approval it resolves nowhere.
+        if s["state"] == "up" and host and "forge_http" in mine and "forge_http" in eps and (
+                approved is None or s["svc"] in approved):
             forge_svc = {"key": s["key"], "host": host, "port": eps["forge_http"]["port"],
                          "ssh": "forge_ssh" in mine}
             break
@@ -1458,19 +1543,32 @@ def render_policy(data: dict) -> dict:
 
 
 def sync_serve(dry_run: bool = False, check: bool = False, data: dict | None = None) -> int:
+    global _CLI
     data = _load_data() if data is None else data
     state = _owned_state_path(data)
     owned = _read_json(state) if state else {}
-    desired, errors = render_routes(data)
+    guest = windows_host_cli(data)
+    if guest == "":
+        _log("serve: WSL cannot run the Windows host's tailscale ([tailscale.status].windows_cli) -- nothing published")
+        return 0
+    if guest:
+        # The Windows host's port forward carries the node-name ports ([firewall.windows].expose).
+        _CLI, desired, errors = guest, [], []
+    else:
+        desired, errors = render_routes(data)
     for r in list(desired):
         why = _vendor_default_login(data, r["credential"]) if r.get("credential") else ""
         why = why or (_auth_refusal(r) if r.get("require_auth") else "")
         if why:
-            errors.append(f"{r['name']}: refused, {why}")
+            # A route this machine never published is simply not published; a live one is withdrawn.
+            if _rkey(r["proto"], r["port"], r["path"]) in owned:
+                errors.append(f"{r['name']}: refused, {why}")
+            else:
+                _log(f"serve: route {r['name']}: refused, {why}")
             desired.remove(r)
     for e in errors:
         _log(f"serve: route {e}")
-    migrate = bool(state) and LEGACY_TTYD_MARK not in owned
+    migrate = bool(state) and not guest and LEGACY_TTYD_MARK not in owned
     services, svc_errors, _settings = render_services(data)       # logged by sync_services
     in_play = (bool(desired) or any(_is_rkey(k) for k in owned) or bool(services) or bool(svc_errors)
                or any(k.startswith("svc:") for k in owned))
@@ -1518,7 +1616,6 @@ def sync_serve(dry_run: bool = False, check: bool = False, data: dict | None = N
         label = f"{r['name']} ({r['proto']}:{r['port']}{r['path']})"
         if action in ("add", "replace", "adopt") and r.get("down"):
             _log(f"serve: {label}: its upstream is not answering -- not published yet")
-            rc = 1
             continue
         if action == "conflict":
             _log(f"serve: {label}: a different hand-made route or protocol holds this listener -- left alone")

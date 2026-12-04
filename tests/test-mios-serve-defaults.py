@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-# AI-hint: Tests for the vendor serve defaults (operator decision "Enable serve"): [tailscale.serve] is on with the portal, Guacamole and ttyd routes (each still proving its login before it publishes), the node-name RDP routes and svc:rdp stay off because the RDP servers listen on the tailnet themselves, svc:rdp-gnome is on, and a Windows host serves MiOS-DEV through its tailnet-only portproxy, never `tailscale serve`.
+# AI-hint: Tests for the vendor serve defaults (operator decision "Enable serve"): [tailscale.serve] is on with the portal, Guacamole and ttyd routes (each still proving its login before it publishes), the node-name RDP routes and svc:rdp stay off because the RDP servers listen on the tailnet themselves, svc:rdp-gnome is on, and a Windows host serves MiOS-DEV's own ports through its tailnet-only portproxy, never `tailscale serve`.
 # AI-related: usr/share/mios/mios.toml, mios.toml [tailscale.serve] [tailscale.services] [firewall.windows], usr/libexec/mios/mios-tailscale-sync, Get-MiOS.ps1, build-mios.ps1
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ class TestServeDefaults(unittest.TestCase):
         self.assertIs(ts["services"]["enabled"], True)
         self.assertIs(ts["services"]["rdp-gnome"]["enabled"], True)
         self.assertEqual(ts["services"]["rdp-gnome"]["routes"], ["rdp_gnome"])
-        self.assertIs(ts["services"]["rdp"]["enabled"], False)  # the native server binds tailscale0 only
+        self.assertNotIn("rdp", ts["services"])  # the native server binds tailscale0 only
 
     def test_windows_hosts_serve_through_the_portproxy_never_tailscale_serve(self):
         fw = SSOT["firewall"]["windows"]
