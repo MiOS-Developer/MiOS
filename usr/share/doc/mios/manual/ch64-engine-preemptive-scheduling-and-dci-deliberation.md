@@ -12,7 +12,7 @@ Governed by ADR-0019, `WS-SCHED`, and `WS-ORCH`, MiOS implements **Engine-Level 
 
 #### <a name="64_priority_scheduling_preemption"></a>64.1 Priority Tiers & Token-Boundary Preemption
 
-`agent-pipe` (`:8640`) classifies incoming inference requests into three distinct priority classes:
+`agent-pipe` classifies incoming inference requests into three distinct priority classes:
 1. **Interactive Tier** (`Priority: 100`): User chat, UI actions, real-time command dispatch.
 2. **Batch Tier** (`Priority: 50`): Code generation, document indexing, synthetic dataset generation.
 3. **Background Tier** (`Priority: 10`): Log surveillance, memory compaction, ambient reflection.

@@ -9,7 +9,7 @@ echo "── direct shim ──"
 
 echo
 echo "── agent-pipe verb dispatch ──"
-PORT=8640
+PORT="${MIOS_PORTS_AGENT_PIPE:-8700}"
 KEY=$(grep -oE 'API_SERVER_KEY=[a-f0-9]+' /etc/mios/hermes/api.env 2>/dev/null | head -1 | cut -d= -f2)
 [ -z "$KEY" ] && KEY="dummy"
 curl -s -X POST "http://127.0.0.1:$PORT/v1/chat/completions" \

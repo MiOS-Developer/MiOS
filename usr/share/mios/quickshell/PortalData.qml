@@ -1,5 +1,5 @@
 // AI-hint: Native Quickshell client for the REAL MiOS Portal API (served by
-// mios-agent-pipe at :8640 -- usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py).
+// mios-agent-pipe -- usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py).
 // This is the first concrete step of the native-unification roadmap (design
 // spec §"Native unification roadmap"): instead of embedding the Portal's
 // HTML/iframe in a WebView, this talks to the SAME JSON endpoints
@@ -25,11 +25,12 @@
 // exactly what any Qt/QML app's XHR would do.
 
 import QtQuick
+import Quickshell
 
 QtObject {
     id: portal
 
-    property string baseUrl: "http://127.0.0.1:8640"
+    property string baseUrl: "http://127.0.0.1:" + (Quickshell.env("MIOS_PORTS_AGENT_PIPE") || "8700")
     property string token: ""
     property bool authed: false
     property bool loading: false

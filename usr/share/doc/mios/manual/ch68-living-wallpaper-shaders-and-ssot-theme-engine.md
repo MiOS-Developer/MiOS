@@ -17,7 +17,7 @@ Under Architectural Law 8 (SSOT-AS-SYSTEM-DOTFILES / ADR-0010), `mios.toml` is t
 
 #### <a name="68_live_theme_sync"></a>68.2 Real-Time Multi-Surface Theme Synchronization
 
-When the operator changes palette colors in the Portal (`:8640/`):
+When the operator changes palette colors in the Portal:
 1. Updates write to PostgreSQL and materialize `mios.toml`.
 2. `mios-theme-render` projects GTK CSS, Windows Registry entries, and terminal configs.
 3. SIGHUP signals reload running daemons (tmux, btop, Hyprland).

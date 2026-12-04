@@ -261,10 +261,10 @@ if (-not $catalog.Contains($Target)) {
 $entry = $catalog[$Target]
 if ($entry.Contains('special')) {
     if ($entry['special'] -eq 'configure') {
-        # SSOT-resolved configurator port ([ports].agent_pipe); '8640' is only the
+        # SSOT-resolved configurator port ([ports].agent_pipe); '8700' is only the
         # last-resort fallback if the TOML can't be read. Get-MiosSsotValue is the
         # real resolver (mios-common.ps1:30) -- AGY's Get-MiosTomlValue does not exist.
-        $port = Get-MiosSsotValue -Section 'ports' -Key 'agent_pipe' -Default '8640'
+        $port = Get-MiosSsotValue -Section 'ports' -Key 'agent_pipe' -Default '8700'
         Start-Process "http://localhost:${port}/configure"
         exit 0
     }

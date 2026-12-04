@@ -4,7 +4,7 @@
 set -euo pipefail
 
 echo "== /v1/verbs =="
-curl -sf http://localhost:8640/v1/verbs > /tmp/mcp-verbs.json
+curl -sf "http://localhost:${MIOS_PORTS_AGENT_PIPE:-8700}/v1/verbs" > /tmp/mcp-verbs.json
 python3 - <<'PY'
 import json
 d = json.load(open("/tmp/mcp-verbs.json"))
@@ -14,7 +14,7 @@ print(f"schema keys: {list(d['tools'][0]['inputSchema'].keys())}")
 PY
 echo
 echo "== /v1/dispatch =="
-curl -sf -X POST http://localhost:8640/v1/dispatch \
+curl -sf -X POST "http://localhost:${MIOS_PORTS_AGENT_PIPE:-8700}/v1/dispatch" \
     -H "Content-Type: application/json" \
     -d '{"tool":"list_windows","args":{}}' > /tmp/mcp-disp.json
 python3 - <<'PY'

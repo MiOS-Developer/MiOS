@@ -977,7 +977,7 @@ mios() {
     mios dash    -- FULL dashboard: ASCII banner + services + extended sys specs
     mios mon     -- resource monitor + unified stack table (refreshes every 5s)
     mios build   -- run /usr/libexec/mios/mios-build-driver (OCI image build)
-    mios config  -- open the unified MiOS Settings surface (:8640/configure; offline HTML fallback)
+    mios config  -- open MiOS Settings in the Portal (offline HTML fallback)
     mios dotfiles [status|diff|sync] -- project the SSOT dotfiles (theme, btop, gitconfig, VS Code / Windows Terminal) to your HOME
     mios dev     -- nested bash session (you're already in MiOS-DEV)
     mios pull    -- git fetch + reset M:\ to origin/main

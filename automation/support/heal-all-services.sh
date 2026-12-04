@@ -47,7 +47,7 @@ journalctl -u mios-gateway-agent.service --since '20 sec ago' --no-pager \
 
 echo
 echo "── final listening-port summary ──"
-for p in 8640 8642 8000 11434 11435 3030 8888 7681 7682 9119; do
+for p in "${MIOS_PORTS_AGENT_PIPE:-8700}" 8000 11434 11435 3030 8888 7681 7682 9119; do
     if ss -ltn 2>/dev/null | grep -qE "[:.]${p}\\b"; then
         printf '  :%-5s  LISTEN\n' "$p"
     else

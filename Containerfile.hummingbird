@@ -15,4 +15,4 @@ ENV PATH=/opt/venv/bin:$PATH
 ENV PYTHONPATH=/opt/venv/lib/python3.13/site-packages
 WORKDIR /app
 USER 65534:65534
-CMD ["/opt/venv/bin/uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8640", "--workers", "1", "--loop", "uvloop"]
+CMD ["/opt/venv/bin/uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8700", "--workers", "1", "--loop", "uvloop"]
