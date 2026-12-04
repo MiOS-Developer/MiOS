@@ -290,7 +290,7 @@ class ProgramTrust(unittest.TestCase):
             return run.returncode, calls.read_text().splitlines() if calls.exists() else []
 
     def test_a_converted_machine_records_its_programs(self):
-        self.assertEqual(self.run_stage(), (0, ["harden --refresh-trust"]))
+        self.assertEqual(self.run_stage(), (0, ["harden --refresh-trust-only"]))
 
     def test_a_failure_is_reported(self):
         self.assertNotEqual(self.run_stage(miosd="exit 1")[0], 0)

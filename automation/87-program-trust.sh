@@ -12,7 +12,7 @@ if [[ "${MIOS_LIVE_APPLY:-0}" != 1 ]]; then
 elif [[ "$(systemctl is-enabled fapolicyd.service 2>/dev/null)" == masked ]]; then
     mios_skip "fapolicyd is masked on this machine"
 else
-    "${MIOS_MIOSD_BIN:-/usr/libexec/mios/miosd}" harden --refresh-trust
+    "${MIOS_MIOSD_BIN:-/usr/libexec/mios/miosd}" harden --refresh-trust-only
     fapolicyd-cli --update >/dev/null 2>&1 || true # only a running daemon answers; it reads the list when it starts
     mios_ok "fapolicyd trusts the installed MiOS programs"
 fi

@@ -906,7 +906,7 @@ run() {
     esac
 }
 """ + function + "\ntrust_new_programs\necho done\n"
-    steps = ["/usr/libexec/mios/miosd harden --refresh-trust", "fapolicyd-cli --update"]
+    steps = ["/usr/libexec/mios/miosd harden --refresh-trust-only", "fapolicyd-cli --update"]
     for active, fails, want in (("0", "none", []), ("1", "none", steps), ("1", "/usr", steps[:1])):
         result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, timeout=60,
                                 env=dict(os.environ, ACTIVE=active, FAILS=fails))
