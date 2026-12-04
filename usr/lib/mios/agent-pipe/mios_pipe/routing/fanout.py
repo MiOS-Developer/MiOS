@@ -506,7 +506,7 @@ async def _tools_council(messages: list, emit=None, *, followup: bool = False,
             if remaining <= 0 or (all(t.done() for t in tasks) and q.empty()):
                 break
             try:
-                item = await asyncio.wait_for(q.get(), timeout=min(0.25, remaining))
+                item = await asyncio.wait_for(q.get(), timeout=min(0.02, remaining))
             except (asyncio.TimeoutError, TimeoutError):
                 continue
             await _consume(item)

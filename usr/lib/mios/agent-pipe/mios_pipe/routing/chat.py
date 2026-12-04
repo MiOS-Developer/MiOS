@@ -114,6 +114,7 @@ from mios_pipe.routing.chat_history import (  # noqa: F401 -- re-exported
     _cap_tool_outputs, _safe_keep_recent,
     _get_gateway_session, _save_gateway_session,
 )
+from mios_pipe.routing.fanout_guards import _tc_question_facts
 
 log = logging.getLogger("mios-agent-pipe")
 
@@ -1576,7 +1577,13 @@ async def chat_completions_logic(request: Request) -> Any:
             _loc_reply = await _ask_for_location(last_user_text)
             return _location_prompt_response(
                 _loc_reply, streaming=streaming, chat_id=chat_id, model=model)
-    _routed_domain_var.set(await _route_domain(last_user_text))
+    _facts = {}
+    if _client_tools_turn:
+        _who = _client_env_var.get() or {}
+        _facts = _tc_question_facts(messages, _conv_key_var.get(), last_user_text, *(
+            _who.get(_k) for _k in ("user_name", "user_email", "location", "timezone")))
+    _facts["domain"] = _facts.get("domain") or await _route_domain(last_user_text)
+    _routed_domain_var.set(_facts["domain"])
     if _client_tools_turn:
         _ct_user = last_user_text
         if not _incoming_turn and not _force_council and not _force_delegate and not _launch_followup:
@@ -1623,23 +1630,24 @@ async def chat_completions_logic(request: Request) -> Any:
                 and _routed_domain_var.get(None) == "web"
                 and "web_search" not in _ct_names):
             try:
-                _refined = (_cpu_fast_refine(_ct_user)
-                            if await _is_cpu_refine_lane()
-                            else await refine_intent(_ct_user))
-                if not _refined or _refined.get("intent") != "chat":
-                    _search_q = str((_refined or {}).get("refined_text") or "").strip() or _ct_user
-                    _time_sensitive = bool((_refined or {}).get("news") or (_refined or {}).get("needs_recency"))
-                    if _time_sensitive and not re.search(r"\b(?:19|20)\d{2}\b", _search_q):
-                        _search_q = f"{_search_q} {_current_year()}".strip()
-                        if isinstance(_refined, dict):
-                            _refined["refined_text"] = _search_q
-                    _wtext = await _web_research_enrich(_search_q, _refined)
-                    if _wtext.strip():
-                        body = dict(body)
-                        body["messages"] = list(body.get("messages") or []) + [{
-                            "role": "system", "content": _wtext}]
-                        log.info("client-tools: web-grounded research turn "
-                                 "(prefetched deep web_research, anti-fabrication)")
+                if not _facts.get("web"):
+                    _refined = (_cpu_fast_refine(_ct_user)
+                                if await _is_cpu_refine_lane()
+                                else await refine_intent(_ct_user))
+                    if not _refined or _refined.get("intent") != "chat":
+                        _search_q = str((_refined or {}).get("refined_text") or "").strip() or _ct_user
+                        _time_sensitive = bool((_refined or {}).get("news") or (_refined or {}).get("needs_recency"))
+                        if _time_sensitive and not re.search(r"\b(?:19|20)\d{2}\b", _search_q):
+                            _search_q = f"{_search_q} {_current_year()}".strip()
+                            if isinstance(_refined, dict):
+                                _refined["refined_text"] = _search_q
+                        _facts["web"] = await _web_research_enrich(_search_q, _refined)
+                if (_facts.get("web") or "").strip():
+                    body = dict(body)
+                    body["messages"] = list(body.get("messages") or []) + [{
+                        "role": "system", "content": _facts["web"]}]
+                    log.info("client-tools: web-grounded research turn "
+                             "(prefetched deep web_research, anti-fabrication)")
             except Exception as _e:  # noqa: BLE001 -- degrade-open
                 log.debug("client-tools web prefetch skipped: %s", _e)
         if (_ct_user and _routed_domain_var.get(None) == "files"

@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import collections
 import datetime
+import hashlib
 import json
 import re
 from typing import Optional
@@ -422,3 +424,21 @@ def _tc_is_first_leg(messages: list) -> bool:
         else:
             return False
     return True
+
+
+_TC_QUESTIONS: "collections.OrderedDict" = collections.OrderedDict()
+
+
+def _tc_question_facts(messages: list, *asked) -> dict:
+    """What the server already found out about this question.
+
+    After every tool call the client sends the whole question again. Only a new
+    question starts with nothing, so its web research is always fresh.
+    `asked` is everything the findings depend on: conversation, text, person, place."""
+    key = hashlib.sha256(repr(asked).encode("utf-8", "replace")).digest()
+    if _tc_is_first_leg(messages) or key not in _TC_QUESTIONS:
+        _TC_QUESTIONS[key] = {}
+    _TC_QUESTIONS.move_to_end(key)
+    while len(_TC_QUESTIONS) > 64:
+        _TC_QUESTIONS.popitem(last=False)
+    return _TC_QUESTIONS[key]
