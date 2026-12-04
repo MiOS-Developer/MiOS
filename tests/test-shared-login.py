@@ -6,6 +6,7 @@
     tests/with-postgres.sh '$PY tests/test-shared-login.py'             every check must pass
     tests/with-postgres.sh '$PY tests/test-shared-login.py without'     each protection taken away: its check must fail
 """
+import asyncio
 import base64
 import concurrent.futures
 import hashlib
@@ -258,7 +259,6 @@ def portal_process(servers, without):
     if without == "single-step-code":       # a code is looked up first and deleted later
         async def ask(sql, params=None):
             if sql.startswith("DELETE FROM portal_code WHERE code_hash"):
-                import asyncio
                 found = await shared_login.ask(sql.replace("DELETE", "SELECT client_id, redirect_uri, resource, challenge, login, expires").split(" RETURNING")[0], params)
                 await asyncio.sleep(1)
                 await shared_login.ask(sql.split(" RETURNING")[0], params)
@@ -337,6 +337,32 @@ def one_login(a, on_a, on_b):
     on_b.ask("/portal/logout", Cookie=f"mios_portal={token}")
     check("logging out on one machine ends the login on both", [p.who(token) for p in (on_a, on_b)] == [401, 401])
     check("and every program's token made under it", [p.who(program, AI) for p in (on_a, on_b)] == [401, 401])
+
+
+def questions(a, c, without=""):
+    """A SELECT may run twice, so PostgreSQL must refuse one that changes data."""
+    print("-- a question cannot change anything")
+    sys.path[:0] = [str(PIPE), str(ROOT / "usr/lib/mios")]
+    from mios_pipe import shared_login
+    if without:
+        connect = shared_login._connect
+
+        async def loose(server):
+            conn = await connect(server)
+            execute = conn.execute
+            conn.execute = lambda sql, *params: execute(sql.replace("BEGIN READ ONLY", "BEGIN"), *params)
+            return conn
+        shared_login._connect = loose
+    a.psql("CREATE FUNCTION sneaky() RETURNS text LANGUAGE sql AS $$INSERT INTO portal_client VALUES ('sneaky', '[]', 0, 0) RETURNING client_id$$")
+
+    def ask(sql):
+        shared_login.SERVERS[:], shared_login._free = [c.link(a)], {}
+        return asyncio.run(shared_login.ask(sql))
+    check("an ordinary question is answered", ask("SELECT 1 AS one") == [{"one": 1}])
+    got = ask("SELECT sneaky()"), a.psql("SELECT count(*) FROM portal_client WHERE client_id = 'sneaky'")
+    check("a SELECT that changes data is refused", got == (None, "0"), got)
+    got = ask("SELECT client_id FROM portal_client FOR UPDATE")
+    check("so is a SELECT that locks rows", got is None, got)
 
 
 def lost_answers(a, b, on_a, on_b):
@@ -474,6 +500,7 @@ WITHOUT = {
     "random-tokens": ("login", "it continues on another machine"),
     "single-step-code": ("login", "ten tries at once on both machines change a sign-in code for one token"),
     "changes-sent-once": ("answers", "creating a login: the person is told that it failed, and it was saved once, not twice"),
+    "read-only-questions": ("questions", "a SELECT that changes data is refused"),
     "save-after-reading": ("outage", "is refused on the cut-off machine as well"),
     "interrupted-saves-refused": ("outage", "an answer whose save was interrupted is refused"),
     "confirmed-saves": ("outage", "nobody can sign in there"),
@@ -488,6 +515,8 @@ def test(without=""):
         one_login(a, on_a, on_b)
     if part == "all":
         rules(a)
+    if part in ("all", "questions"):
+        questions(a, c, without)
     if part in ("all", "answers"):
         lost_answers(a, b, on_a, on_b)
     if part in ("all", "outage"):

@@ -94,7 +94,7 @@ CHANGES = {
 def main():
     got = ask("says yes")
     check("a server that can save answers", got.answer == "a", vars(got))
-    check("every answer is read first and saved after", got.made[0].asked == ["BEGIN", "SELECT 1", login._SAVE, "COMMIT"], got.made[0].asked)
+    check("every answer is read first and saved after", got.made[0].asked == ["BEGIN READ ONLY", "SELECT 1", login._SAVE, "COMMIT"], got.made[0].asked)
     for does in ("cannot save", "was interrupted", "never answers", "has ended", "cannot be reached"):
         got = ask(does)
         check(f"a server that {does} is never a yes", got.answer is None, vars(got))

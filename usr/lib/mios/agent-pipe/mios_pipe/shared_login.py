@@ -43,6 +43,12 @@ def _hang_up(conn):
         s.shutdown(socket.SHUT_RDWR)
 
 
+def _question(sql):
+    """Whether this only asks, so it may run twice. PostgreSQL refuses it when it changes data after all, for example
+    through a function."""
+    return sql.lstrip().upper().startswith("SELECT ")
+
+
 class _NothingSaved(Exception):
     """The server failed before it was told to save, so another one may do the same."""
 
@@ -51,7 +57,7 @@ async def _answer(conn, sql, params):
     try:
         conn.warnings.clear()
         try:
-            await conn.execute("BEGIN")
+            await conn.execute("BEGIN READ ONLY" if _question(sql) else "BEGIN")
             cur = await conn.execute(sql, params or {})
             rows = await cur.fetchall() if cur.description else []
             await conn.execute(_SAVE)
@@ -69,7 +75,7 @@ async def _answer(conn, sql, params):
 
 async def ask(sql, params=None):
     """The rows of one statement ([] when it has none), or None when no machine can say yes. After None nobody knows
-    whether a change was saved. Only a SELECT is ever asked twice, because it changes nothing."""
+    whether a change was saved. Only a question (a SELECT) is ever asked twice, and it cannot change anything."""
     question = asyncio.ensure_future(_ask(sql, params))
     _asked.add(question)
     question.add_done_callback(_asked.discard)
@@ -78,7 +84,7 @@ async def ask(sql, params=None):
 
 async def _ask(sql, params):
     loop = asyncio.get_running_loop()
-    end, reads = loop.time() + TIMEOUT_S, sql.lstrip().upper().startswith("SELECT ")
+    end = loop.time() + TIMEOUT_S
     for server in list(SERVERS) or [pg.dsn()]:
         for reuse in (True, False):         # a free connection may have ended meanwhile
             if reuse and not _free.get(server):
@@ -95,7 +101,7 @@ async def _ask(sql, params):
                 return rows
             except Exception as exc:  # noqa: BLE001 -- whatever went wrong, this server did not say yes
                 pg.log.warning("shared login: a server gave no answer (%s)", type(exc.__cause__ or exc).__name__)
-                if loop.time() >= end or not (reads or conn is None or isinstance(exc, _NothingSaved)):
+                if loop.time() >= end or not (_question(sql) or conn is None or isinstance(exc, _NothingSaved)):
                     SERVERS.sort(key=lambda s: s == server)     # the next question starts with another one
                     return None
             finally:
