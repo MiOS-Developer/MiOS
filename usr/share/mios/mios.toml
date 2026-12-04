@@ -13333,9 +13333,8 @@ upstream = "open_webui"
 require_auth = true
 auth_probe_paths = ["/api/v1/chats/", "/api/v1/users/", "/ollama/api/tags", "/openai/models"]
 
-# The primary inference lane's OpenAI-compatible /v1. It has no login of its own: the
-# tailnet grant for svc:ai (clients + host tags, mios-tailscale-sync --policy) is
-# its only gate, which is what lets one Blade's agents fail over to another's lane.
+# The primary inference lane's OpenAI-compatible /v1. It has no login of its own, so no shared name carries it:
+# the other MiOS machines use it at this machine's own address ([tailscale.ai_lanes]).
 [tailscale.serve.routes.llm_light]
 enabled = false
 proto = "https"
@@ -13487,7 +13486,7 @@ upstream = "rdp_gnome"
 # TAGGED host: until a machine is tagged it hosts none of these.
 #
 # `data` is the explicit failover choice for the service's state, required on every entry:
-#   stateless  -- any host is interchangeable (inference lanes, search, speech);
+#   stateless  -- any host is interchangeable;
 #   replicated -- its hosts share one replicated backend; nothing here does today;
 #   per-host   -- each host serves its own copy (Forgejo repos, Open WebUI chats, IDE
 #                 workspaces, shells, desktops). `order` makes one machine answer at a time:
@@ -13508,7 +13507,8 @@ upstream = "rdp_gnome"
 # apply in the admin console. Only the enabled toggles follow the operator tier.
 #
 # A tailnet may define 10 Tailscale Services, so the catalogue has at most 10 entries. No name of
-# their own: agent_share, adguard, otelcol_ui and hermes_dashboard (one machine's own settings and
+# their own: the inference lanes, search and speech (no login), agent_share, adguard, otelcol_ui and
+# hermes_dashboard (one machine's own settings and
 # records, or no login), pgvector and k3s_api (a write or a kubectl must never land on another
 # machine's database or cluster), ceph_dashboard and radosgw (no Ceph cluster runs yet), and rdp
 # (mios-rdp-server binds tailscale0 only, so a proxy on loopback never reaches it).
@@ -13520,6 +13520,9 @@ tag_owners  = ["autogroup:owner"]
 host_access = ["*"]
 order       = []
 drain_s     = 300
+# The only routes without require_auth that a name may carry; a name with any other one is not offered. The Forge's
+# pages are readable without a login on purpose (decision Q8), and git over SSH and remote desktop ask for their own.
+open_routes = ["forge_http", "forge_ssh", "rdp_gnome"]
 
 [tailscale.services.portal]
 enabled = true
@@ -13558,21 +13561,15 @@ enabled = true
 routes  = ["ttyd_bash", "ttyd_powershell"]
 data    = "per-host"
 
-# MiOS AI: https://ai.<tailnet>.ts.net, its one address from another machine, with the Portal login. The lanes,
-# search and speech behind it keep their own ports, for the other MiOS machines. Those ask for no login: the tailnet
-# grant is their only gate.
+# MiOS AI: https://ai.<tailnet>.ts.net, its one address from another machine, with the Portal login. The lanes, search
+# and speech behind it ask for no login, so they are not under this name: the other MiOS machines reach them at each
+# machine's own address ([tailscale.ai_lanes]).
 # /mcp asks for the Portal's login and works on the machine that answers, so a session ends when another takes over.
 [tailscale.services.ai]
 enabled = true
-routes  = ["portal", "llm_light", "cpu_node", "searxng", "whisper", "piper", "mcp_gateway"]
+routes  = ["portal", "mcp_gateway"]
 data    = "per-host"
 partial = true
-
-# A name of its own: only machines with a GPU lane host it.
-[tailscale.services.llm-heavy]
-enabled = true
-routes  = ["llm_heavy"]
-data    = "stateless"
 
 [tailscale.services.rdp-gnome]
 enabled = true

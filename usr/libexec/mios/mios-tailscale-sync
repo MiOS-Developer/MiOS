@@ -1079,7 +1079,8 @@ def render_services(data: dict) -> tuple[list[dict], list[str], dict | None]:
     whether or not that node route is enabled. The first https one under a path listens on
     [ports].tailnet_https (the bare name); a later one under the same path, and every tcp one,
     listens on its upstream's port number (every service has its own address, so no port is
-    shared with another). Only the enabled toggles may come from the operator tier
+    shared with another). A route that asks for no sign-in needs a place in `open_routes`.
+    Only the enabled toggles may come from the operator tier
     (operator_view enforces that)."""
     ts = data.get("tailscale") or {}
     svcs = ts.get("services") or {}
@@ -1094,8 +1095,8 @@ def render_services(data: dict) -> tuple[list[dict], list[str], dict | None]:
         return [], ["*: [tailscale.services].drain_s must be a whole number of seconds >= 0"], None
     lists = {}
     for key, rx in (("host_tags", _TAG), ("clients", _GRANT_SRC), ("tag_owners", _GRANT_SRC),
-                    ("host_access", _GRANT_PORT), ("order", _NODE_NAME)):
-        v = svcs.get(key, [] if key == "order" else None)
+                    ("host_access", _GRANT_PORT), ("order", _NODE_NAME), ("open_routes", _ROUTE_NAME)):
+        v = svcs.get(key, [] if key in ("order", "open_routes") else None)
         if not (isinstance(v, list) and all(isinstance(x, str) and rx.match(x) for x in v)):
             return [], [f"*: [tailscale.services].{key} must be a list matching {rx.pattern}"], None
         lists[key] = list(v)
@@ -1140,6 +1141,8 @@ def render_services(data: dict) -> tuple[list[dict], list[str], dict | None]:
         for n in names:
             r = routes.get(n)
             ep, why = _render_endpoint(n, r, ports, loop) if isinstance(r, dict) else (None, "no such route")
+            if ep and not ep["require_auth"] and n not in settings["open_routes"]:
+                ep, why = None, "it asks for no sign-in and [tailscale.services].open_routes does not name it"
             if ep is None:
                 bad = f"route {n}: {why}"
                 break

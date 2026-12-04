@@ -1321,6 +1321,7 @@ host_tags = ["tag:mios-blade"]
 clients = ["autogroup:member"]
 tag_owners = ["autogroup:admin"]
 host_access = ["*"]
+open_routes = ["forge_http", "forge_ssh", "llm_light", "whisper"]
 drain_s = {drain_s}
 """ + services
 
@@ -1717,6 +1718,21 @@ mcp = "http://127.0.0.1:1/mcp"
                                                                           "drain_s": "soon"}}}
         self.assertIsNone(mod.render_services(broken)[2], "an unusable table still planned withdrawals")
 
+    def test_a_name_never_carries_a_route_without_a_sign_in_unless_it_is_listed(self):
+        """Also when a file of the machine adds the route to the name, or turns the name on."""
+        import tomllib
+        mod = load_sync(_SCRIPT)
+        data = tomllib.loads(_svc_toml(self.d, 8400, _S_LLM + _S_OWUI))
+        self.assertEqual([s["svc"] for s in mod.render_services(data)[0]], ["svc:llm-light", "svc:open-webui"])
+        for listed in ([], ["forge_http"], None):
+            settings = data["tailscale"]["services"]
+            settings.pop("open_routes", None)
+            if listed is not None:
+                settings["open_routes"] = listed
+            services, errors, _settings = mod.render_services(data)
+            self.assertEqual([s["svc"] for s in services], ["svc:open-webui"], listed)
+            self.assertTrue(any("svc:llm-light" in e and "no sign-in" in e for e in errors), errors)
+
     def test_plan_is_pure_and_owns_only_what_it_added_or_adopted(self):
         mod = load_sync(_SCRIPT)
         ep = {"name": "llm_light", "proto": "https", "port": 443, "path": "/", "target": "http://127.0.0.1:1"}
@@ -1781,7 +1797,7 @@ mcp = "http://127.0.0.1:1/mcp"
         policy = mod.render_policy(data)
         # A tailnet may define 10 Tailscale Services: an eleventh entry could never get its name.
         self.assertLessEqual(len(policy["serviceDefinitions"]), 10)
-        self.assertGreaterEqual(len([v for v in ts["services"].values() if isinstance(v, dict) and v["enabled"]]), 9)
+        self.assertEqual({k for k in declared if not ts["services"][k]["enabled"]}, {"guacamole"})
         with open(os.path.join(_ROOT, "usr", "share", "mios", "configurator", "mios.html"), encoding="utf-8") as f:
             toggles = re.findall(r'data-key="tailscale\.services\.([a-z0-9-]+)\.enabled"', f.read())
         self.assertEqual(sorted(toggles), declared, "mios.html offers a service that does not exist, or misses one")
@@ -1804,8 +1820,14 @@ mcp = "http://127.0.0.1:1/mcp"
         routes = ts["serve"]["routes"]
         published = {routes[ep["name"]]["upstream"] for s in services for ep in s["endpoints"]}
         self.assertEqual(published & loopback_only, set(), "loopback-only plumbing is published on the tailnet")
-        for key in ("open_webui", "forge_http", "llm_light", "portal_tailnet", "cockpit", "code_server", "searxng"):
+        for key in ("open_webui", "forge_http", "portal_tailnet", "cockpit", "code_server", "mcp_gateway"):
             self.assertIn(key, published, f"[ports].{key} has no named service")
+        # Nothing answers under a shared name without a sign-in, except what [tailscale.services].open_routes names.
+        open_ = {n for s in ts["services"].values() if isinstance(s, dict) for n in s["routes"]
+                 if not routes[n].get("require_auth")}
+        self.assertEqual(open_ - set(ts["services"]["open_routes"]), set(), "a name offers a port without a sign-in")
+        self.assertEqual(set(ts["services"]["ai"]["routes"]), {"portal", "mcp_gateway"}, "MiOS AI has one entry point")
+        self.assertEqual(published & {"llm_light", "llm_heavy", "cpu_node", "searxng", "whisper", "piper"}, set())
         # These answer this machine's programs without a login; the Portal is published from portal_tailnet.
         every = {r["upstream"] for r in routes.values()}
         self.assertNotIn("agent_pipe", every)
