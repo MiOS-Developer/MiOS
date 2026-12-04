@@ -22043,6 +22043,8 @@ unit = [
     "tests/test-gpu-p2p-bandwidth.sh",
     "tests/test-storage-segregate.py",
     "tests/test-unit-boot-order.py",
+    "tests/test-valkey-damaged-data.py",
+    "tests/test-compute-devices.py",
     "tests/test-unit-preset-evidence.py",
     "tests/test-snapshot-transport-restore.py",
     "tests/test-wol-proxy.py",
