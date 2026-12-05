@@ -49,7 +49,7 @@ defaults = {
     "scale_dpi_hint": True, "scale_reference_dpi": 120, "min_logical_short_px": 400,
     "small_screen_px": 1300, "small_screen_scale": 2.0, "max_scale": 3.0, "size_align": 0,
     "output_scale": True, "wayvnc_binary": "auto", "wayvnc_restarts": 5,
-    "server": "xrdp", "native_binary": "auto",
+    "server": "xrdp", "native_binary": "auto", "live_desktop": "owner",
 }
 # target_hz (refresh ceiling of the remote display + wayvnc -f); a layered legacy max_fps counts only when
 # no tier sets target_hz. refresh_pacing/min_hz are validated by the bridge (Pacer).
@@ -103,6 +103,7 @@ sys.stdout.write("\0".join(fields + ["MIOS_RDP_CONFIG_COMPLETE"]) + "\0")
     FRONT_SOCK="${VNC_DIR}/rfb.sock"    # mios-rdp-rfb-bridge (RFB 3.3 for xrdp libvnc)
     [[ "$RDP_MODE" == virtual ]] && RDP_MODE=own   # the old name: a second display in the live session
     case "$RDP_MODE" in own|mirror) ;; *) log "invalid [remote.rdp].mode '$RDP_MODE' (own|mirror)"; exit 1 ;; esac
+    case "$RDP_LIVE_DESKTOP" in owner|nobody) ;; *) log "invalid [remote.rdp].live_desktop '$RDP_LIVE_DESKTOP' (owner|nobody)"; exit 1 ;; esac
     # Dynamic resize (rotation, window resize) arrives over the DISP dynamic channel, which needs
     # drdynvc. Without GFX, cap the colour depth at 24 bpp: xrdp only negotiates GFX for 32 bpp
     # sessions, so drdynvc carries DISP while bitmap updates stay on the classic path.
@@ -118,9 +119,17 @@ sys.stdout.write("\0".join(fields + ["MIOS_RDP_CONFIG_COMPLETE"]) + "\0")
 ACCESS_GROUP=mios-rdp   # managed: members = [remote.rdp].allowed_users (default: the operator only)
 
 # Accounts xrdp-sesman may admit: allowed_users, or the operator alone. Every one of them
-# attaches to the OPERATOR's live session, so the default is the operator only.
+# attaches to the OPERATOR's live session, so the default is the operator only. While the live desktop is the owner's
+# alone ([remote.rdp].live_desktop = "owner", the owner's answer of 5 December 04:40), nobody else is admitted:
+# everyone else uses a desktop of their own.
 admitted_users() { # -> one valid account name per line
     local u out=()
+    if [[ "${RDP_LIVE_DESKTOP:-owner}" == owner ]]; then
+        for u in ${RDP_ALLOWED_USERS:-}; do
+            [[ "$u" == "$OP_USER" ]] || log "allowed_users: '${u}' gets a desktop of their own, never the owner's live one (live_desktop = owner)"
+        done
+        printf '%s\n' "$OP_USER"; return 0
+    fi
     for u in ${RDP_ALLOWED_USERS:-}; do
         if [[ ! "$u" =~ ^[a-z_][a-z0-9_.-]*[$]?$ ]] || ! getent passwd "$u" >/dev/null; then
             log "allowed_users: '${u}' is not an account; ignored"; continue
@@ -136,7 +145,9 @@ operator_identity() {
     local ent members
     ent="$(getent passwd "$RDP_OPERATOR_UID")" || { log "no account with uid ${RDP_OPERATOR_UID}"; exit 1; }
     OP_USER="${ent%%:*}"
-    if [[ -n "$RDP_ALLOWED_GROUP" ]]; then
+    if [[ -n "$RDP_ALLOWED_GROUP" && "$RDP_LIVE_DESKTOP" == owner ]]; then
+        log "allowed_group '${RDP_ALLOWED_GROUP}' is not used: the live desktop is the owner's alone (live_desktop = owner)"
+    elif [[ -n "$RDP_ALLOWED_GROUP" ]]; then
         # Legacy opt-in: every PAM user of an existing group (all of them see the operator's session).
         ALLOWED_GROUP="$RDP_ALLOWED_GROUP"
         getent group "$ALLOWED_GROUP" >/dev/null || { log "allowed_group '$ALLOWED_GROUP' does not exist"; exit 1; }
@@ -432,10 +443,12 @@ _live_instance() {
     [[ -n "$best" ]] && printf '%s\n' "$best"
 }
 
-# The desktop RDP clients get. mode "own": the person's own without a screen ([desktop.nested.targets.headless]), started
-# by the first connection -- its display, sound and size belong to it, and the touch and pen devices of the machine, which
-# the live session would read, are not created. Else the live session's, which a WSL guest (no screen) serves either way.
-_own_desktop() { [[ "$RDP_MODE" == own && "$(systemd-detect-virt 2>/dev/null || true)" != wsl ]]; }
+# The desktop RDP clients get. The server runs as the operator, the owner of the machine: with live_desktop = "owner" its
+# connections get the live session, with a display of their own in it ([remote.rdp].virtual_output; its windows wait for
+# it, [desktop.remote_windows]). Else mode "own": the person's own without a screen ([desktop.nested.targets.headless]),
+# started by the first connection -- its display, sound and size belong to it, and the touch and pen devices of the
+# machine, which the live session would read, are not created. A WSL guest (no screen) serves the live session either way.
+_own_desktop() { [[ "$RDP_LIVE_DESKTOP" != owner && "$RDP_MODE" == own && "$(systemd-detect-virt 2>/dev/null || true)" != wsl ]]; }
 _desktop() { # runtime dir -> WAYLAND_DISPLAY, RDP_JSON; returns 1 without one
     local rt="$1" inst own
     if ! _own_desktop; then

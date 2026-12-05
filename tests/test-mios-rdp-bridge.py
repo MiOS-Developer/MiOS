@@ -452,20 +452,30 @@ class TestFirewallScrub(_FakeEnv):
 
 
 class TestAllowedUsers(_FakeEnv):
-    def _admitted(self, users: str) -> tuple[list[str], str]:
+    def _admitted(self, users: str, live: str = "nobody") -> tuple[list[str], str]:
         script = ("set -euo pipefail\nlog() { printf '%s\\n' \"$*\" >&2; }\n"
                   + re.search(r"^admitted_users\(\) \{.*?^\}\n", _read(_RDP), re.S | re.M).group(0)
-                  + 'OP_USER=mios\nRDP_ALLOWED_USERS="$1"\nadmitted_users\n')
-        r = subprocess.run(["bash", "-c", script, "t", users], capture_output=True, text=True,
+                  + 'OP_USER=mios\nRDP_ALLOWED_USERS="$1"\nRDP_LIVE_DESKTOP="$2"\nadmitted_users\n')
+        r = subprocess.run(["bash", "-c", script, "t", users, live], capture_output=True, text=True,
                            timeout=30, env=self.env())
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.split(), r.stderr
 
     def test_positive_default_is_operator_only(self):
         self.assertEqual(self._admitted("")[0], ["mios"])
+        self.assertEqual(self._admitted("", "owner")[0], ["mios"])
 
     def test_positive_listed_user_admitted(self):
         self.assertEqual(self._admitted("alice mios")[0], ["alice", "mios"])
+
+    def test_the_live_desktop_is_the_owners_alone(self):
+        # The owner, 5 December 04:40: only the owner gets the live desktop over RDP, everyone else one of their own.
+        got, err = self._admitted("alice mios", "owner")
+        self.assertEqual(got, ["mios"])
+        self.assertIn("'alice' gets a desktop of their own", err)
+        src = _read(_RDP)
+        self.assertIn('"live_desktop": "owner"', src)       # the default when no tier says otherwise
+        self.assertIn("is not used: the live desktop is the owner's alone", src)   # nor a legacy allowed_group
 
     def test_negative_root_unknown_and_malformed_rejected(self):
         got, err = self._admitted("root toor ghost 'x;rm' Alice")
@@ -511,6 +521,7 @@ class TestStaticSurfaces(unittest.TestCase):
             r = tomllib.load(f)["remote"]["rdp"]
         self.assertEqual(r["allowed_users"], [])
         self.assertEqual(r["allowed_group"], "")
+        self.assertEqual(r["live_desktop"], "owner")    # the owner, 5 December 04:40
         self.assertEqual(sorted(r["stale_ports"]), ["3389/tcp", "3390/tcp", "5900-5999/tcp"])
         self.assertEqual(r["virtual_attach"], "below-center")  # remote displays attach under the primary
         self.assertNotIn("virtual_position", r)  # old right-of-layout / far-away placement removed
@@ -1684,9 +1695,17 @@ class TestOwnDesktop(_FakeEnv):
         with open(os.path.join(out, "bridge.json")) as f:
             return json.load(f)
 
+    def test_the_owner_gets_the_live_desktop(self):
+        # The server runs as the owner: with live_desktop = "owner" (the default) its connections get the live session,
+        # with a display of their own in it, not a desktop without a screen.
+        for rdp in ({}, {"live_desktop": "owner"}, {"live_desktop": "owner", "mode": "own"}):
+            c = self.config(**rdp)
+            self.assertNotIn("own_desktop", c)
+            self.assertEqual((c["mode"], c["virtual_output"]), ("virtual", "HEADLESS-MIOS-RDP"))
+
     def test_default_is_the_own_desktop(self):
         for rdp in ({}, {"mode": "virtual"}):  # "virtual", the second display in the live session, is its old name
-            c = self.config(**rdp)
+            c = self.config(live_desktop="nobody", **rdp)
             self.assertEqual((c["own_desktop"], c["mode"], c["virtual_output"], c["virtual_attach"], c["keep_virtual_output"]),
                              (True, "virtual", "HEADLESS-MIOS", "0x0", True))
             # Input devices of the machine would reach the live session; sound is the desktop's.

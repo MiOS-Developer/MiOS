@@ -147,12 +147,17 @@ NanoKVM) act on the real screen only.
 
 | You connect with | You get |
 |---|---|
-| VNC on `[ports].vnc`, RDP on `[ports].rdp`, the Portal's and Guacamole's **MiOS** | your own desktop, in the size of your window |
+| VNC on `[ports].vnc`, the Portal's and Guacamole's **MiOS** | your own desktop, in the size of your window |
+| RDP on `[ports].rdp`, as the owner of the machine | the live desktop, with a display of its own for your client (`[remote.rdp].live_desktop = "owner"`) |
 | VNC on `[ports].vnc_live`, Guacamole's **MiOS, the shared screen** | the screen of the machine, as it is: to help somebody or to look |
 | Moonlight (Sunshine) | the screen of the machine: games use its graphics card, and Sunshine's input devices belong to the machine |
 
 Both kinds of VNC and RDP connection sign in the same way and are reachable from
-the same places. `[remote.vnc].mode = "mirror"` and `[remote.rdp].mode =
+the same places. Only the owner gets the live desktop over RDP (the owner's
+answer of 5 December 04:40): while `[remote.rdp].live_desktop = "owner"`, the RDP
+server, which runs as the owner, admits nobody else, whatever `allowed_users` or
+`allowed_group` say; everyone else uses a desktop of their own (VNC, the Portal,
+Guacamole). `live_desktop = "nobody"` gives every RDP connection `mode`'s desktop. `[remote.vnc].mode = "mirror"` and `[remote.rdp].mode =
 "mirror"` make the shared screen the default again.
 
 **What runs where.** The desktop (`mios-desktop-session@remote.service`) has its
@@ -186,9 +191,9 @@ Your files, settings and installed programs are the same. So:
 
 **Where windows open, and where they wait** (`[desktop.remote_windows]`, run
 by `miosd placement` in both kinds of desktop). An app you start from the dock
-or the app menu opens on the display that dock is on. With
-`[remote.rdp].mode = "virtual"`, and in a WSL guest, the RDP client is a
-second display of the live session (`[remote.rdp].virtual_output`,
+or the app menu opens on the display that dock is on. For the owner's RDP
+connection (`[remote.rdp].live_desktop = "owner"`), and in a WSL guest, the RDP
+client is a second display of the live session (`[remote.rdp].virtual_output`,
 `HEADLESS-MIOS-RDP`), and so:
 
 - an app started from the dock on the RDP display opens there, even when

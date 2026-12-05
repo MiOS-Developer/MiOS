@@ -2304,6 +2304,7 @@ fields = [
   { key = "remote.gnome.enabled", label = "GNOME remote login over RDP", text = "[remote.gnome]; credentials only in /etc/mios/secrets.env" },
   { key = "remote.rdp.max_bpp", text = "Capped at 24 while dynamic_resize is on and gfx is off" },
   { key = "remote.rdp.mode", label = "Remote desktop (RDP)", options = ["own", "mirror"], text = "own = a MiOS desktop of your own, without a screen; mirror = share the screen of this machine" },
+  { key = "remote.rdp.live_desktop", label = "Live desktop over RDP", options = ["owner", "nobody"], text = "owner = the owner's RDP connections show the screen of this machine, with a display of their own, and nobody else may connect; nobody = every connection gets the desktop above" },
   { key = "remote.vnc.mode", label = "Remote desktop (VNC, Portal)", options = ["own", "mirror"], text = "own = a MiOS desktop of your own, without a screen; mirror = share the screen of this machine" },
   { key = "remote.vnc.share_live", label = "Share this screen on request", text = "A second VNC connection shows the screen of this machine" },
   { key = "desktop.nested.targets.headless.end_unused_min", label = "End an unused remote desktop after (minutes)", text = "0 = never" },
@@ -9720,6 +9721,12 @@ cert_dir            = "/var/lib/mios-rdp"   # self-signed host cert + key, gener
 cert_days           = 397           # Apple clients refuse a certificate that is valid for more than 825 days
 keyboard_layout     = "us"          # wayvnc -k <layout>[-<variant>]
 mode                = "own"         # "own" = the person's MiOS desktop without a screen, in the client's size | "mirror" = share a live output
+# The owner, 5 December 04:40: only the owner gets the live desktop over RDP, everyone else a desktop of their own.
+# "owner" = the RDP server (it runs as the operator, operator_uid) gives the owner's connections the live session with a
+# display of their own in it (virtual_output; [desktop.remote_windows] brings its windows back when it reconnects), and
+# admits nobody else while it does (allowed_users and allowed_group then name nobody but the operator). "nobody" = every
+# connection gets `mode`'s desktop.
+live_desktop        = "owner"
 # In a shared live session (mirror, a WSL guest) Hyprland has ONE pointer and ONE keyboard focus; wayvnc injects the remote client's
 # input on that same seat, so while the remote client moves its pointer the operator's cursor is on
 # the remote display (local and remote users cannot point independently). The bridge never warps on
