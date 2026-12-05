@@ -758,13 +758,26 @@ def _render_endpoint(name, r: dict, ports: dict, loop: str) -> tuple[dict | None
         return None, "credential must name a mios-credential surface"
     auth = _authority(loop, up)
     tls = r.get("tls") is True      # the upstream speaks TLS with its own self-signed certificate
+    through = r.get("through_portal")
+    if through is not None and not isinstance(through, bool):
+        return None, "through_portal must be true or false"
+    if through:
+        # ADR-0033 D1.4: the tailnet reaches this service only through the Portal's sign-in with its second factor. The
+        # route still listens at its upstream's port number (every link stays as it is), but tailscale serve hands each
+        # request to the Portal's tailnet listener under /portal/gate/<route>, which asks the sign-in and only then passes
+        # it on to the upstream. The service's own login is then the one of the machine itself.
+        gate = _port(ports.get("portal_tailnet"))
+        if proto != "https" or path != "/" or target_path or not r.get("require_auth") or not gate:
+            return None, "through_portal is an https route on / with require_auth, and [ports].portal_tailnet"
+        auth, tls, target_path = _authority(loop, gate), False, f"/portal/gate/{name}"
 
     def probe_url(p: str) -> str:
         kind, _, rest = p.rpartition(":")
-        return f"{_PROBE_SCHEMES[kind][tls]}://{auth}{rest}"
+        return f"{_PROBE_SCHEMES[kind][tls]}://{auth}{target_path if through else ''}{rest}"
 
     return {"name": str(name), "proto": proto, "upstream": up, "loopback": loop, "path": path,
             "require_auth": bool(r.get("require_auth")), "credential": cred,
+            "through_portal": bool(through),
             "target": f"tcp://{auth}" if proto == "tcp" else f"{'https+insecure' if tls else 'http'}://{auth}{target_path}",
             "probes": [] if proto == "tcp" else [probe_url(p) for p in probes],
             "public": [] if proto == "tcp" else [probe_url(p) for p in public]}, ""

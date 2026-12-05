@@ -4,7 +4,9 @@
 # SSH authenticates transport. This independent PAM session authorizes the
 # selected MiOS account; the root IPC broker also refuses system/root UIDs.
 auth       requisite    pam_succeed_if.so uid >= 1000 quiet
-auth       include      password-auth
+auth       required     pam_env.so  # mios-sign-in
+auth       substack     mios-second-factor  # mios-sign-in
+#mios-sign-in was: auth       include      password-auth
 account    requisite    pam_succeed_if.so uid >= 1000 quiet
 account    include      password-auth
 password   include      password-auth
@@ -18,3 +20,4 @@ session    include      password-auth
 # The common password stack can omit logind or mark it optional.
 # A genuine remote user session and runtime directory are mandatory.
 session    required     pam_systemd.so type=tty
+-session   optional     pam_mios_approve.so notify socket=/run/mios-sign-in/sign-in.sock  # mios-sign-in

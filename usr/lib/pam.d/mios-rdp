@@ -4,7 +4,9 @@
 # backoff is enforced in mios-rdp-server (auth.rs). Membership of the managed group mios-rdp
 # ([remote.rdp].allowed_users, set by `mios-rdp render`) is checked here and again in mios-rdp-priv;
 # root is refused in both.
-auth       include      password-auth
+auth       required     pam_env.so  # mios-sign-in
+auth       substack     mios-second-factor  # mios-sign-in
+#mios-sign-in was: auth       include      password-auth
 account    required     pam_succeed_if.so user ingroup mios-rdp
 account    required     pam_succeed_if.so uid >= 1000 quiet
 account    include      password-auth

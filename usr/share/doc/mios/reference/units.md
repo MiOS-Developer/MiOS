@@ -209,6 +209,9 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-shell-settings.path` | `usr/lib/systemd/user` | Watch mios.toml for the MiOS desktop shell |
 | `mios-shell-settings.service` | `usr/lib/systemd/user` | Write the MiOS desktop shell settings |
 | `mios-shell.service` | `usr/lib/systemd/user` | MiOS Quickshell desktop surfaces |
+| `mios-sign-in-helper.socket` | `usr/lib/systemd/system` | MiOS sign-in helper for lock screens and VNC |
+| `mios-sign-in-helper@.service` | `usr/lib/systemd/system` | MiOS sign-in helper (one answer) |
+| `mios-sign-in.socket` | `usr/lib/systemd/system` | MiOS sign-in approvals (root only) |
 | `mios-skills-miner.service` | `usr/lib/systemd/system` | MiOS' Phase C.2 Sequential Pattern Mining over tool_call history |
 | `mios-skills-miner.timer` | `usr/lib/systemd/system` | MiOS' Phase C.2 skill-miner cadence (sequential pattern mining) |
 | `mios-sriov-init.service` | `usr/lib/systemd/system` | MiOS' Universal SR-IOV Initialization |
@@ -286,4 +289,5 @@ This document is derived directly from the systemd unit files in the repository.
 
 <!-- derived from tracked unit files (274 unit(s)) -->
 <!-- derived from tracked unit files (267 unit(s)) -->
+<!-- derived from tracked unit files (273 unit(s)) -->
 <!-- /MIOS-GEN:units -->

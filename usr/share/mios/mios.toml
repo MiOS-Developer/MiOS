@@ -1156,7 +1156,8 @@ ConditionPathExists = "/usr/lib/mios/agents/.venv/bin/python3"
 
 [units."mios-agent-pipe.service".Service]
 Type = "simple"
-Sockets = "mios-agent-pipe.socket"
+comment_sockets = "# mios-sign-in.socket (ADR-0033 D3): root's own socket for approval requests and the owner's hash (mios_pipe/approvals.py); the Portal answers root only there."
+Sockets = ["mios-agent-pipe.socket", "mios-sign-in.socket"]
 RuntimeDirectoryPreserve = "yes"
 User = "mios-ai"
 Group = "mios-ai"
@@ -1987,13 +1988,39 @@ CREATE POLICY adds_its_own ON machine_copy FOR INSERT WITH CHECK (machine = curr
 CREATE POLICY removes_its_own ON machine_copy FOR DELETE USING (machine = current_user);
 
 -- Each machine signs in as itself, with a role that mios-login-db.py makes.
--- It reads the people and never changes them. People are switched off, not deleted, so nobody gets an old user number.
+-- It reads the people and never changes them, except what `upgrade` below allows. People are switched off, not deleted,
+-- so nobody gets an old user number.
 CREATE ROLE portal NOLOGIN;
 GRANT SELECT ON account TO portal;
 GRANT SELECT, INSERT, UPDATE, DELETE ON portal_client, portal_code, portal_session TO portal;
 GRANT SELECT, INSERT, DELETE ON machine_copy TO portal;
 
 COMMIT;
+'''
+
+# What a database made before needs too. The machine in charge runs it at every start, after `tables` made a new one, in
+# one transaction; a copy never does. Each statement must be safe to run again. A failure is logged and changes nothing.
+#   * ADR-0033 D1.3, the owner's choice of 5 December 04:50: the Portal of every machine may set the owner's password hash,
+#     so a password changed on one machine reaches all. The risk, accepted by the owner: the root of ANY machine (one
+#     compromised Portal) can set the password of every machine. The column is granted, not the row: MiOS writes only
+#     the owner's row (uid 1000), but a compromised machine could write any person's hash.
+#   * ADR-0033 D2: one TOTP secret per person for all machines, kept here with the password hashes and copied to each
+#     machine like the password (`mios-credential apply second_factor`). Every machine's root can read it, as it can read
+#     the hashes; it never goes into mios.toml.
+#   * It never waits: login-db.sh watches whether another machine took over only after it, so a commit that waited for
+#     a copy (synchronous_standby_names) or a lock would keep this machine in charge for ever. A wait that is cut off
+#     changes nothing, and the next start tries again.
+upgrade = '''
+SET LOCAL synchronous_commit = local;
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '30s';
+GRANT UPDATE (password_hash) ON account TO portal;
+CREATE TABLE IF NOT EXISTS second_factor (
+    name   text PRIMARY KEY REFERENCES account (name),
+    secret text NOT NULL CHECK (secret ~ '^[A-Z2-7]{16,128}$'),
+    since  double precision NOT NULL
+);
+GRANT SELECT, INSERT, UPDATE, DELETE ON second_factor TO portal;
 '''
 
 [shared_login.settings]   # postgresql.conf
@@ -4142,9 +4169,28 @@ paths = [
 # block of the login's authorized_keys equal to the operator tier's [auth].existing_ssh_key;
 # ssh_ca keeps [ssh.ca].ca_file equal to the vendor/host [ssh.ca].public_key (or removes it).
 [security.credential_apply]
-surfaces = ["portal", "forge", "code_server", "ttyd", "owui", "shadow", "ssh", "ssh_ca", "ssh_host_trust"]
+surfaces = ["portal", "forge", "code_server", "ttyd", "owui", "shadow", "ssh", "ssh_ca", "ssh_host_trust", "guacamole", "login_db", "second_factor"]
 retry_backoff_s     = 300   # a failed surface backs off, doubling to retry_backoff_max_s
 retry_backoff_max_s = 86400
+
+# [security.sign_in] -- ADR-0033 D2/D3: every MiOS sign-in needs the password AND a second factor: the FIDO2 key
+# touched on this machine, a code of the owner's authenticator app, or the owner's yes on another MiOS screen. Host
+# tier only (no user tier, no Portal save): `mios-credential sign-in render` builds usr/lib/pam.d/mios-second-factor and the
+# stacks of `services` from it, and the Portal asks the same. mode: "off" leaves every stack as it was; "dry-run" asks
+# for the second factor, lets in anyway and logs "this sign-in would have been refused"; "on" refuses. Only the owner
+# switches a machine to "on", one machine at a time, with an SSH session open. system-auth, password-auth, sudo and
+# sshd never change; SSH keeps public keys only (ssh_password = true is refused until it is built).
+[security.sign_in]
+mode       = "dry-run"           # off | dry-run | on, per machine, host tier
+services   = ["login", "greetd", "hyprlock", "cockpit", "mios-rdp", "wayvnc", "mios-remote-login", "portal", "guacamole"]
+methods    = ["fido2", "totp", "approval"]
+ssh_password = false
+approval_timeout_s = 60
+approval_max_pending = 3
+approval_without_number = true
+notify_connections = true
+totp = { digits = 6, period_s = 30, window = 1 }
+fido2 = { origin = "pam://mios", user_presence = true, pin = false }
 
 # [security.operator_tier] -- the ONLY keys root code (mios-credential apply,
 # mios-tailscale-sync, mios-vpn-killswitch) takes from the operator's user tier, a
@@ -15134,7 +15180,9 @@ state              = "/run/mios-tailscale-sync/exit-health.json"
 # and never runs `serve reset`. Every route is a PROXY to [network].loopback:<[ports].upstream>
 # -- never a path handler on a directory (tailscaled runs as root and follows symlinks). A
 # route listens on the tailnet at its upstream's port number, or, with front_door = true, on
-# [ports].tailnet_https under its path. Only the enabled toggles follow the operator tier
+# [ports].tailnet_https under its path. With through_portal = true (an https route on / with require_auth) the requests
+# go to the Portal's tailnet listener under /portal/gate/<route>, which asks the Portal's sign-in and its second factor
+# before it passes them on to the upstream (ADR-0033 D1.4); the service's own login is then the machine's. Only the enabled toggles follow the operator tier
 # ([security.operator_tier]); everything else is vendor/host.
 # Serve is ON (operator decision) where tailscaled runs (Blades, Linux nodes). MiOS-DEV has none: a Windows host
 # publishes its node-name ports through its portproxy ([firewall.windows] tailnet_only), never with a serve route;
@@ -15166,6 +15214,8 @@ auth_probe_paths = [
   "/mios.html", "/portal/terminal/0", "/portal/search",
   "/portal/proxy/0", "/portal/proxy/0/0", "/portal/session",
   "/portal/home.json", "/portal/home.js", "/portal/home/desktops", "/portal/desktop", "/portal/classic", "/portal/device", "/portal/devices",
+  "/portal/second-step", "/portal/second-factor", "/portal/approvals", "/portal/approvals/answer", "/portal/approvals/open",
+  "/portal/approvals/wait", "/portal/approvals/connected", "/portal/sign-in/password", "/portal/sign-in/second-factor",
   "ws:/v1/events/ws", "ws:/portal/term/0", "ws:/portal/proxy/0/0",
 ]
 # Probed pages that answer without a login on purpose (exact paths): the device sign-in page.
@@ -15195,9 +15245,11 @@ enabled = false
 proto = "tcp"
 upstream = "forge_ssh"
 
-# The IDE ([ide]) on the host's own MagicDNS name, behind code-server's login (never the published
-# default: the reconciler generates one, `sudo mios ide credentials --show`). svc:code-server
-# carries it on the shared name, one machine at a time ([tailscale.services].order).
+# The IDE ([ide]) on the host's own MagicDNS name. svc:code-server carries it on the shared name, one machine at a time
+# ([tailscale.services].order). through_portal (ADR-0033 D1.4, owner 5 December 04:50): the tailnet reaches it only
+# through the Portal's sign-in with its second factor (mios_pipe/gate.py); code-server's own login (never the published
+# default: the reconciler generates one, `sudo mios ide credentials --show`) then follows, and alone it is the login of
+# the machine itself (http://localhost). Same address and port as before.
 [tailscale.serve.routes.code_server]
 enabled = true
 proto = "https"
@@ -15205,6 +15257,7 @@ path = "/"
 upstream = "code_server"
 require_auth = true
 credential = "code_server"
+through_portal = true
 
 # Off: the bash terminal is in the Portal, behind its login. (Was [ttyd].tailnet_expose and the retired
 # mios-ttyd-expose.service, whose handler the sync adopts once and then follows this toggle).
@@ -15295,12 +15348,16 @@ upstream = "headlamp"
 require_auth = true
 auth_probe_paths = ["/clusters/main/api", "/clusters/main/version"]
 
+# through_portal: as code_server, the tailnet reaches Guacamole only through the Portal's sign-in with its second factor;
+# its own file login is the machine's.
 [tailscale.serve.routes.guacamole]
 enabled = true
 proto = "https"
+path = "/"
 upstream = "guacamole_web"
 require_auth = true
 auth_probe_paths = ["/guacamole/api/session/data/postgresql/users"]
+through_portal = true
 
 [tailscale.serve.routes.adguard]
 enabled = false
@@ -24265,6 +24322,11 @@ unit = [
     "tests/test-settings-save.py",
     "tools/test_configurator_security.py",
     "tests/test-credential-ssot.py",
+    "tests/test-credential-sign-in.py",
+    "tests/test-sign-in-pam.py",
+    "tests/test-sign-in-approvals.py",
+    "tests/test-sign-in-helper.py",
+    "tests/test-portal-gate.py",
     "tests/test-build-github-secret.py",
     "tests/test-windows-credential-pure-render.py",
     "tests/test-windows-login-credential.py",
@@ -26219,6 +26281,67 @@ Service = 'mios-agent-pipe.service'
 
 [units."mios-agent-pipe.socket".Install]
 WantedBy = 'sockets.target'
+
+# ADR-0033: the Portal's root-only sign-in socket, and the small root helper for sign-ins that run as the person.
+[units."mios-sign-in.socket".Unit]
+comment = "# AI-hint: ADR-0033 D3: the Portal's root-only socket. pam_mios_approve.so (PAM stacks of greetd, login, cockpit, mios-rdp, mios-remote-login) opens approval requests here, and `mios-credential apply login_db` asks for the owner's password hash; only root can connect, and the module refuses a socket or folder anyone else could have made.\n# AI-related: usr/lib/mios/agent-pipe/mios_pipe/approvals.py, usr/lib/mios/pam/pam_mios_approve.c, usr/lib/mios/mios_sign_in.py, usr/lib/systemd/system/mios-agent-pipe.service"
+Description = "MiOS sign-in approvals (root only)"
+Documentation = "file:///usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md"
+
+[units."mios-sign-in.socket".Socket]
+ListenStream = "/run/mios-sign-in/sign-in.sock"
+SocketUser = "root"
+SocketGroup = "root"
+SocketMode = "0600"
+DirectoryMode = "0700"
+Service = "mios-agent-pipe.service"
+
+[units."mios-sign-in.socket".Install]
+WantedBy = "sockets.target"
+
+[units."mios-sign-in-helper.socket".Unit]
+comment = "# AI-hint: ADR-0033, the owner's choice of 5 December 04:50: the root helper's socket for sign-ins that run as the person (hyprlock, wayvnc). Everybody may connect; mios-sign-in-helper answers each caller only for its own account and only with its right password. The folder is root's, so nobody else can put a socket there.\n# AI-related: usr/libexec/mios/mios-sign-in-helper, usr/lib/systemd/system/mios-sign-in-helper@.service, usr/lib/mios/pam/pam_mios_approve.c, usr/lib/mios/mios_sign_in.py"
+Description = "MiOS sign-in helper for lock screens and VNC"
+Documentation = "file:///usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md"
+
+[units."mios-sign-in-helper.socket".Socket]
+ListenStream = "/run/mios-sign-in-person/helper.sock"
+SocketUser = "root"
+SocketGroup = "root"
+SocketMode = "0666"
+DirectoryMode = "0755"
+Accept = "yes"
+MaxConnections = "16"
+MaxConnectionsPerSource = "4"
+
+[units."mios-sign-in-helper.socket".Install]
+WantedBy = "sockets.target"
+
+[units."mios-sign-in-helper@.service".Unit]
+comment = "# AI-hint: ADR-0033: one answer of the sign-in helper per connection (Accept=yes): a code or an approval for the caller's own account. Root, because PAM's code file and the Portal's socket are root's alone; it writes only its own state folder.\n# AI-related: usr/libexec/mios/mios-sign-in-helper, usr/lib/systemd/system/mios-sign-in-helper.socket"
+Description = "MiOS sign-in helper (one answer)"
+Documentation = "file:///usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md"
+CollectMode = "inactive-or-failed"
+
+[units."mios-sign-in-helper@.service".Service]
+Type = "oneshot"
+ExecStart = "/usr/libexec/mios/mios-sign-in-helper"
+StandardInput = "socket"
+StandardOutput = "journal"
+StandardError = "journal"
+User = "root"
+StateDirectory = "mios/sign-in-helper"
+StateDirectoryMode = "0700"
+RuntimeMaxSec = "900"
+NoNewPrivileges = "yes"
+PrivateTmp = "yes"
+PrivateNetwork = "yes"
+ProtectSystem = "strict"
+ProtectHome = "yes"
+ProtectKernelTunables = "yes"
+ProtectControlGroups = "yes"
+RestrictAddressFamilies = "AF_UNIX"
+CapabilityBoundingSet = "CAP_DAC_READ_SEARCH"
 
 # Playable local virtual-pet sample; social features and full device emulation remain separate tasks.
 [mons]

@@ -245,6 +245,7 @@ def server(folder=mios_db_login.SHARED, inside=INSIDE):
     # A copy cannot run it, and has the roles from the server in charge.
     write(folder, "machines.sql", "SELECT NOT pg_is_in_recovery() AS writes \\gset\n\\if :writes\n" + "".join(
         f"SELECT 'CREATE ROLE \"{name}\" LOGIN REPLICATION IN ROLE portal' WHERE to_regrole('\"{name}\"') IS NULL \\gexec\n" for name in machines) + "\\endif\n")
+    write(folder, "upgrade.sql", upgrade(login))
     if voters(view):
         write(folder, "patroni.yml", patroni(view, inside))
     else:
@@ -273,6 +274,13 @@ def vote(folder=mios_db_login.SHARED, inside=INSIDE):
     write(folder, "vote.yml", text)
     if os.geteuid() == 0:
         firewall(view)
+
+
+def upgrade(login):
+    """[shared_login].upgrade for the machine in charge, in one transaction; a copy skips it. login-db.sh runs it after
+    machines.sql, at every start, so a database made before gets what a new one has."""
+    return ("SELECT NOT pg_is_in_recovery() AS writes \\gset\n\\if :writes\nBEGIN;\n" + login.get("upgrade", "").strip()
+            + "\nCOMMIT;\n\\endif\n")
 
 
 def first_account():

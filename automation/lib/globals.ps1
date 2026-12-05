@@ -5960,7 +5960,8 @@ CREATE POLICY adds_its_own ON machine_copy FOR INSERT WITH CHECK (machine = curr
 CREATE POLICY removes_its_own ON machine_copy FOR DELETE USING (machine = current_user);
 
 -- Each machine signs in as itself, with a role that mios-login-db.py makes.
--- It reads the people and never changes them. People are switched off, not deleted, so nobody gets an old user number.
+-- It reads the people and never changes them, except what `upgrade` below allows. People are switched off, not deleted,
+-- so nobody gets an old user number.
 CREATE ROLE portal NOLOGIN;
 GRANT SELECT ON account TO portal;
 GRANT SELECT, INSERT, UPDATE, DELETE ON portal_client, portal_code, portal_session TO portal;
@@ -5972,6 +5973,17 @@ $script:MIOS_SHARED_LOGIN_TAKEOVER = if ($env:MIOS_SHARED_LOGIN_TAKEOVER) { $env
 $script:MIOS_SHARED_LOGIN_VOTE_ELECTION_MS = if ($env:MIOS_SHARED_LOGIN_VOTE_ELECTION_MS) { $env:MIOS_SHARED_LOGIN_VOTE_ELECTION_MS } else { 5000 }
 $script:MIOS_SHARED_LOGIN_VOTE_HEARTBEAT_MS = if ($env:MIOS_SHARED_LOGIN_VOTE_HEARTBEAT_MS) { $env:MIOS_SHARED_LOGIN_VOTE_HEARTBEAT_MS } else { 500 }
 $script:MIOS_SHARED_LOGIN_VOTE_TOKEN = if ($env:MIOS_SHARED_LOGIN_VOTE_TOKEN) { $env:MIOS_SHARED_LOGIN_VOTE_TOKEN } else { 'mios-login-vote' }
+$script:MIOS_SHARED_LOGIN_UPGRADE = if ($env:MIOS_SHARED_LOGIN_UPGRADE) { $env:MIOS_SHARED_LOGIN_UPGRADE } else { 'SET LOCAL synchronous_commit = local;
+SET LOCAL lock_timeout = ''5s'';
+SET LOCAL statement_timeout = ''30s'';
+GRANT UPDATE (password_hash) ON account TO portal;
+CREATE TABLE IF NOT EXISTS second_factor (
+    name   text PRIMARY KEY REFERENCES account (name),
+    secret text NOT NULL CHECK (secret ~ ''^[A-Z2-7]{16,128}$''),
+    since  double precision NOT NULL
+);
+GRANT SELECT, INSERT, UPDATE, DELETE ON second_factor TO portal;
+' }
 $script:MIOS_SHARE_BRANDING_DIR = if ($env:MIOS_SHARE_BRANDING_DIR) { $env:MIOS_SHARE_BRANDING_DIR } else { "$($script:MIOS_PATHS_SHARE_BRANDING_DIR)" }
 $script:MIOS_SHARE_CONFIGURATOR_DIR = if ($env:MIOS_SHARE_CONFIGURATOR_DIR) { $env:MIOS_SHARE_CONFIGURATOR_DIR } else { "$($script:MIOS_PATHS_SHARE_CONFIGURATOR_DIR)" }
 $script:MIOS_SHARE_DISTROBOX_DIR = if ($env:MIOS_SHARE_DISTROBOX_DIR) { $env:MIOS_SHARE_DISTROBOX_DIR } else { "$($script:MIOS_PATHS_SHARE_DISTROBOX_DIR)" }
@@ -6276,6 +6288,7 @@ $script:MIOS_TAILSCALE_SERVE_ROUTES_CODE_SERVER_ENABLED = if ($env:MIOS_TAILSCAL
 $script:MIOS_TAILSCALE_SERVE_ROUTES_CODE_SERVER_PATH = if ($env:MIOS_TAILSCALE_SERVE_ROUTES_CODE_SERVER_PATH) { $env:MIOS_TAILSCALE_SERVE_ROUTES_CODE_SERVER_PATH } else { '/' }
 $script:MIOS_TAILSCALE_SERVE_ROUTES_CODE_SERVER_PROTO = if ($env:MIOS_TAILSCALE_SERVE_ROUTES_CODE_SERVER_PROTO) { $env:MIOS_TAILSCALE_SERVE_ROUTES_CODE_SERVER_PROTO } else { 'https' }
 $script:MIOS_TAILSCALE_SERVE_ROUTES_CODE_SERVER_REQUIRE_AUTH = if ($env:MIOS_TAILSCALE_SERVE_ROUTES_CODE_SERVER_REQUIRE_AUTH) { $env:MIOS_TAILSCALE_SERVE_ROUTES_CODE_SERVER_REQUIRE_AUTH } else { 'true' }
+$script:MIOS_TAILSCALE_SERVE_ROUTES_CODE_SERVER_THROUGH_PORTAL = if ($env:MIOS_TAILSCALE_SERVE_ROUTES_CODE_SERVER_THROUGH_PORTAL) { $env:MIOS_TAILSCALE_SERVE_ROUTES_CODE_SERVER_THROUGH_PORTAL } else { 'true' }
 $script:MIOS_TAILSCALE_SERVE_ROUTES_CODE_SERVER_UPSTREAM = if ($env:MIOS_TAILSCALE_SERVE_ROUTES_CODE_SERVER_UPSTREAM) { $env:MIOS_TAILSCALE_SERVE_ROUTES_CODE_SERVER_UPSTREAM } else { 'code_server' }
 $script:MIOS_TAILSCALE_SERVE_ROUTES_CPU_NODE_ENABLED = if ($env:MIOS_TAILSCALE_SERVE_ROUTES_CPU_NODE_ENABLED) { $env:MIOS_TAILSCALE_SERVE_ROUTES_CPU_NODE_ENABLED } else { 'false' }
 $script:MIOS_TAILSCALE_SERVE_ROUTES_CPU_NODE_PROTO = if ($env:MIOS_TAILSCALE_SERVE_ROUTES_CPU_NODE_PROTO) { $env:MIOS_TAILSCALE_SERVE_ROUTES_CPU_NODE_PROTO } else { 'https' }
@@ -6292,8 +6305,10 @@ $script:MIOS_TAILSCALE_SERVE_ROUTES_FORGE_SSH_PROTO = if ($env:MIOS_TAILSCALE_SE
 $script:MIOS_TAILSCALE_SERVE_ROUTES_FORGE_SSH_UPSTREAM = if ($env:MIOS_TAILSCALE_SERVE_ROUTES_FORGE_SSH_UPSTREAM) { $env:MIOS_TAILSCALE_SERVE_ROUTES_FORGE_SSH_UPSTREAM } else { 'forge_ssh' }
 $script:MIOS_TAILSCALE_SERVE_ROUTES_GUACAMOLE_AUTH_PROBE_PATHS = if ($env:MIOS_TAILSCALE_SERVE_ROUTES_GUACAMOLE_AUTH_PROBE_PATHS) { $env:MIOS_TAILSCALE_SERVE_ROUTES_GUACAMOLE_AUTH_PROBE_PATHS } else { '/guacamole/api/session/data/postgresql/users' }
 $script:MIOS_TAILSCALE_SERVE_ROUTES_GUACAMOLE_ENABLED = if ($env:MIOS_TAILSCALE_SERVE_ROUTES_GUACAMOLE_ENABLED) { $env:MIOS_TAILSCALE_SERVE_ROUTES_GUACAMOLE_ENABLED } else { 'true' }
+$script:MIOS_TAILSCALE_SERVE_ROUTES_GUACAMOLE_PATH = if ($env:MIOS_TAILSCALE_SERVE_ROUTES_GUACAMOLE_PATH) { $env:MIOS_TAILSCALE_SERVE_ROUTES_GUACAMOLE_PATH } else { '/' }
 $script:MIOS_TAILSCALE_SERVE_ROUTES_GUACAMOLE_PROTO = if ($env:MIOS_TAILSCALE_SERVE_ROUTES_GUACAMOLE_PROTO) { $env:MIOS_TAILSCALE_SERVE_ROUTES_GUACAMOLE_PROTO } else { 'https' }
 $script:MIOS_TAILSCALE_SERVE_ROUTES_GUACAMOLE_REQUIRE_AUTH = if ($env:MIOS_TAILSCALE_SERVE_ROUTES_GUACAMOLE_REQUIRE_AUTH) { $env:MIOS_TAILSCALE_SERVE_ROUTES_GUACAMOLE_REQUIRE_AUTH } else { 'true' }
+$script:MIOS_TAILSCALE_SERVE_ROUTES_GUACAMOLE_THROUGH_PORTAL = if ($env:MIOS_TAILSCALE_SERVE_ROUTES_GUACAMOLE_THROUGH_PORTAL) { $env:MIOS_TAILSCALE_SERVE_ROUTES_GUACAMOLE_THROUGH_PORTAL } else { 'true' }
 $script:MIOS_TAILSCALE_SERVE_ROUTES_GUACAMOLE_UPSTREAM = if ($env:MIOS_TAILSCALE_SERVE_ROUTES_GUACAMOLE_UPSTREAM) { $env:MIOS_TAILSCALE_SERVE_ROUTES_GUACAMOLE_UPSTREAM } else { 'guacamole_web' }
 $script:MIOS_TAILSCALE_SERVE_ROUTES_HEADLAMP_AUTH_PROBE_PATHS = if ($env:MIOS_TAILSCALE_SERVE_ROUTES_HEADLAMP_AUTH_PROBE_PATHS) { $env:MIOS_TAILSCALE_SERVE_ROUTES_HEADLAMP_AUTH_PROBE_PATHS } else { '/clusters/main/api,/clusters/main/version' }
 $script:MIOS_TAILSCALE_SERVE_ROUTES_HEADLAMP_ENABLED = if ($env:MIOS_TAILSCALE_SERVE_ROUTES_HEADLAMP_ENABLED) { $env:MIOS_TAILSCALE_SERVE_ROUTES_HEADLAMP_ENABLED } else { 'false' }
@@ -6344,6 +6359,7 @@ $script:MIOS_TAILSCALE_SERVE_ROUTES_PIPER_REQUIRE_AUTH = if ($env:MIOS_TAILSCALE
 $script:MIOS_TAILSCALE_SERVE_ROUTES_PIPER_UPSTREAM = if ($env:MIOS_TAILSCALE_SERVE_ROUTES_PIPER_UPSTREAM) { $env:MIOS_TAILSCALE_SERVE_ROUTES_PIPER_UPSTREAM } else { 'piper' }
 $script:MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_AUTH_PROBE_PATHS = if ($env:MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_AUTH_PROBE_PATHS) { $env:MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_AUTH_PROBE_PATHS } else { '/,/v1/chat/completions,/a2a,/configure,/v1,/iostest,/portal/stats,/portal/status,/portal/status.js,/portal/service/0,/portal/swarm,/portal/administrator,/portal/configurator,/portal/config,/portal/config/status,/portal/app/webresearch,/portal/app/webresearch/render,/portal/app/webresearch/stream,/skills/list,/skills/show,/skills/openai-tools,/skills/run,/dci/schema,/dci/deliberate,/kg/lookup,/mios.html,/portal/terminal/0,/portal/search,/portal/proxy/0,/portal/proxy/0/0,/portal/session,/portal/home.json,/portal/home.js,/portal/home/desktops,/portal/desktop,/portal/classic,/portal/device,/portal/devices,ws:/v1/events/ws,ws:/portal/term/0,ws:/portal/proxy/0/0' }
 $script:MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_AUTH_PROBE_PATHS = if ($env:MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_AUTH_PROBE_PATHS) { $env:MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_AUTH_PROBE_PATHS } else { '/,/v1/chat/completions,/a2a,/configure,/v1,/iostest,/portal/stats,/portal/status,/portal/status.js,/portal/service/0,/portal/swarm,/portal/administrator,/portal/configurator,/portal/config,/portal/config/status,/portal/app/webresearch,/portal/app/webresearch/render,/portal/app/webresearch/stream,/skills/list,/skills/show,/skills/openai-tools,/skills/run,/dci/schema,/dci/deliberate,/kg/lookup,/mios.html,/portal/terminal/0,/portal/search,/portal/proxy/0,/portal/proxy/0/0,/portal/session,/portal/home.json,/portal/home.js,/portal/home/desktops,/portal/classic,/portal/devices,ws:/v1/events/ws,ws:/portal/term/0,ws:/portal/proxy/0/0' }
+$script:MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_AUTH_PROBE_PATHS = if ($env:MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_AUTH_PROBE_PATHS) { $env:MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_AUTH_PROBE_PATHS } else { '/,/v1/chat/completions,/a2a,/configure,/v1,/iostest,/portal/stats,/portal/status,/portal/status.js,/portal/service/0,/portal/swarm,/portal/administrator,/portal/configurator,/portal/config,/portal/config/status,/portal/app/webresearch,/portal/app/webresearch/render,/portal/app/webresearch/stream,/skills/list,/skills/show,/skills/openai-tools,/skills/run,/dci/schema,/dci/deliberate,/kg/lookup,/mios.html,/portal/terminal/0,/portal/search,/portal/proxy/0,/portal/proxy/0/0,/portal/session,/portal/home.json,/portal/home.js,/portal/home/desktops,/portal/classic,/portal/device,/portal/devices,/portal/second-step,/portal/second-factor,/portal/approvals,/portal/approvals/answer,/portal/approvals/open,/portal/approvals/wait,/portal/approvals/connected,/portal/sign-in/password,/portal/sign-in/second-factor,ws:/v1/events/ws,ws:/portal/term/0,ws:/portal/proxy/0/0' }
 $script:MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_ENABLED = if ($env:MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_ENABLED) { $env:MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_ENABLED } else { 'true' }
 $script:MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_FRONT_DOOR = if ($env:MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_FRONT_DOOR) { $env:MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_FRONT_DOOR } else { 'true' }
 $script:MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_PATH = if ($env:MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_PATH) { $env:MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_PATH } else { '/' }

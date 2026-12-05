@@ -52,6 +52,10 @@ create() {
 watch() {
     local lost=0 mine other
     until here -f ../machines.sql >/dev/null 2>&1; do sleep 1; kill -0 "$1" 2>/dev/null || return 0; done
+    # What a database made before needs too ([shared_login].upgrade). A failure changes nothing and stops nothing else.
+    if [ -s ../upgrade.sql ] && ! here -f ../upgrade.sql >/dev/null 2>&1; then
+        echo "The login database's upgrade did not run; it is tried again at the next start."
+    fi
     while sleep "${LOGIN_CHECK_S:-10}" && kill -0 "$1" 2>/dev/null; do
         mine=$(here -c "SELECT CASE WHEN NOT pg_is_in_recovery() THEN 'in charge' WHEN EXISTS (SELECT 1 FROM pg_stat_wal_receiver WHERE status = 'streaming') THEN 'copy' END" 2>/dev/null) || continue
         if [ "$mine" = copy ]; then lost=0; continue; fi
@@ -154,7 +158,13 @@ patroni_watch() {
             if [ ! -e taking-over ]; then mark "$copy"; fi
         else
             mark false
-            if [ "$now" != "$applied" ] && here -f ../machines.sql >/dev/null 2>&1; then applied=$now; fi
+            if [ "$now" != "$applied" ] && here -f ../machines.sql >/dev/null 2>&1; then
+                applied=$now
+                # [shared_login].upgrade, as watch() runs it without Patroni; a failure changes nothing and stops nothing else.
+                if [ -s ../upgrade.sql ] && ! here -f ../upgrade.sql >/dev/null 2>&1; then
+                    echo "The login database's upgrade did not run; it is tried again when this machine is in charge next."
+                fi
+            fi
         fi
     done
 }

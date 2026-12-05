@@ -1,0 +1,18 @@
+# AI-hint: ADR-0033, the owner's choice of 5 December 04:50: the root helper's socket for sign-ins that run as the person (hyprlock, wayvnc). Everybody may connect; mios-sign-in-helper answers each caller only for its own account and only with its right password. The folder is root's, so nobody else can put a socket there.
+# AI-related: usr/libexec/mios/mios-sign-in-helper, usr/lib/systemd/system/mios-sign-in-helper@.service, usr/lib/mios/pam/pam_mios_approve.c, usr/lib/mios/mios_sign_in.py
+[Unit]
+Description=MiOS sign-in helper for lock screens and VNC
+Documentation=file:///usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md
+
+[Socket]
+ListenStream=/run/mios-sign-in-person/helper.sock
+SocketUser=root
+SocketGroup=root
+SocketMode=0666
+DirectoryMode=0755
+Accept=yes
+MaxConnections=16
+MaxConnectionsPerSource=4
+
+[Install]
+WantedBy=sockets.target

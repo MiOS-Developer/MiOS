@@ -321,8 +321,8 @@ def bake_password_hash(env: dict | None = None) -> str:
 # A system service resolving "~" reads its own home, never the tier mios.html writes; root
 # code takes from that tier only [security.operator_tier] (mios_toml.operator_view).
 
-SURFACES = ("portal", "forge", "code_server", "ttyd", "owui", "shadow")
-KEY_SURFACES = ("ssh", "ssh_ca", "ssh_host_trust")  # public-key material, not a password
+SURFACES = ("portal", "forge", "code_server", "ttyd", "owui", "shadow", "guacamole", "login_db")
+KEY_SURFACES = ("ssh", "ssh_ca", "ssh_host_trust", "second_factor")  # keys and code apps, not the password
 RANDOM_OPT_IN = "__random__"          # explicit opt-in to a generated value (owui only)
 _RANDOM_OK = ("owui",)
 _SURFACE_ENV = {"forge": "MIOS_FORGE_ADMIN_PASSWORD", "owui": "MIOS_OWUI_ADMIN_PASSWORD",
@@ -1766,10 +1766,161 @@ def _apply_ssh_host_trust(data: dict, *, check: bool = False) -> str:
     return "changed" if entries else "changed (no mesh host trust)"
 
 
+# ------------------------------------------------------------------ guacamole and login_db (ADR-0033 D1)
+GUACAMOLE_KEY = "MIOS_GUACAMOLE_PASSWORD"       # [guacamole].login_password_keys names it first
+
+
+def _apply_guacamole(data, user, secret, ctx):
+    """Guacamole's file login takes the operator credential, as forge does: its renderer (`mios-gen render-guacamole`,
+    the unit's ExecStartPre) reads the first of [guacamole].login_password_keys from secrets.env and keeps only its
+    SHA-256. This surface owns that one line of secrets.env (0600 root); a restart renders it again. Only an
+    operator-set credential is written, never a vendor default."""
+    import stat as _stat
+    if not ctx["operator_set"]:
+        ctx["no_record"] = True
+        return "skipped (no operator-set credential: Guacamole keeps its own login)"
+    keys = [_s(k) for k in (_sect(data, "guacamole").get("login_password_keys") or [])]
+    if not keys or keys[0] != GUACAMOLE_KEY:
+        return f"failed ([guacamole].login_password_keys must name {GUACAMOLE_KEY} first, or the file login would not read it)"
+    path = secrets_env_path(data)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        fd = -1
+    lines = []
+    if fd >= 0:
+        with os.fdopen(fd, "r", encoding="utf-8", errors="replace") as fh:
+            st = os.fstat(fh.fileno())
+            if not _stat.S_ISREG(st.st_mode) or _stat.S_IMODE(st.st_mode) != 0o600 or st.st_uid not in (0, os.geteuid()):
+                raise CredentialError(f"refusing {path}: not a regular 0600 file of root")
+            lines = fh.read().splitlines()
+    want = f"{GUACAMOLE_KEY}={secret}"
+    if "\n" in secret or "\r" in secret:
+        return "failed (the credential holds a line break, which secrets.env cannot keep)"
+    have = [ln for ln in lines if ln.split("=", 1)[0].strip() == GUACAMOLE_KEY]
+    if have == [want]:
+        return "unchanged"
+    if ctx["check"]:
+        return "drift"
+    keep = [ln for ln in lines if ln.split("=", 1)[0].strip() != GUACAMOLE_KEY]
+    _stage_restarts(ctx)
+    _atomic(path, "\n".join(keep + [want]) + "\n", 0o600, *((0, 0) if os.geteuid() == 0 else (-1, -1)))
+    return "changed"
+
+
+def _portal_sign_in(form: dict, timeout: float = 10, path: str = "/portal/sign-in/password") -> str:
+    """One question to this machine's Portal over its root-only socket (mios-sign-in.socket): the first line of the
+    answer, or "" when the Portal does not answer. The hash travels here, never the password."""
+    import http.client
+    import socket as _socket
+    import urllib.parse
+    import mios_sign_in  # noqa: PLC0415
+
+    class Unix(http.client.HTTPConnection):
+        def connect(self):
+            self.sock = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+            self.sock.settimeout(timeout)
+            self.sock.connect(mios_sign_in.SOCKET)
+    try:
+        conn = Unix("localhost", timeout=timeout)
+        conn.request("POST", path, urllib.parse.urlencode(form),
+                     {"Content-Type": "application/x-www-form-urlencoded", "Accept": "text/plain"})
+        answer = conn.getresponse()
+        text = answer.read(65536).decode("utf-8", "replace")
+        return text.splitlines()[0] if answer.status == 200 and text else ""
+    except (OSError, http.client.HTTPException):
+        return ""
+
+
+def _shadow_hash(user: str) -> str:
+    try:
+        with open(SHADOW_FILE, encoding="utf-8", errors="replace") as fh:
+            return next((ln.split(":")[1] for ln in fh if ln.split(":")[0] == user and ln.count(":") >= 2), "")
+    except OSError:
+        return ""
+
+
+def _apply_login_db(data, user, secret, ctx):
+    """The owner's row (uid 1000) of the shared login database gets the hash of the operator credential, so the Portal of
+    every machine checks the same password; the other machines take that hash for shadow (and so for every service that
+    asks PAM). The password is never sent as text and never logged.
+      * the credential changed here since the last run: its hash goes to the database;
+      * otherwise, when the database has another hash, the password was changed on another machine: this machine takes
+        it for shadow. Its own services that keep a copy of the text (Forge, code-server, Guacamole, the Portal's
+        own login) keep the old one until the owner sets the password here too: a hash cannot give them the text;
+      * the first run on a machine takes the database's hash: an older password never overwrites a newer one;
+      * the database does not answer: this machine keeps the hash it has, and says so.
+    Every run tells the database which password this machine has, so the Settings page can name the machines that
+    still have the old one."""
+    if not ctx["operator_set"]:
+        ctx["no_record"] = True
+        return "skipped (no operator-set credential: the image's login is kept)"
+    import hashlib
+    mine = ctx["ledger"].has(ctx["surface"]) and not ctx["fp_same"]
+    if ctx["check"]:
+        return "unchanged" if ctx["fp_same"] else "drift"
+    if mine:
+        h = _sha512_crypt(secret)
+        answer = _portal_sign_in({"set": h})
+        if answer != "saved":
+            ctx["no_record"] = answer == ""
+            return ("failed (the login database does not answer: this machine keeps its password, the others keep the "
+                    "old one until it does)" if answer in ("", "unavailable") else f"failed (the login database: {answer})")
+        return "changed"
+    answer = _portal_sign_in({"get": "1"})
+    if not answer.startswith("hash "):
+        ctx["no_record"] = True
+        return ("skipped (the login database does not answer: this machine keeps the password it has)"
+                if answer in ("", "unavailable") else f"failed (the login database: {answer})")
+    h = answer[5:].strip()
+    if crypt_accepts(secret, h):
+        _portal_sign_in({"have": hashlib.sha256(h.encode()).hexdigest()[:16]})
+        return "unchanged"
+    if not h.startswith("$"):
+        return "failed (the login database holds no usable hash for the owner)"
+    # Whoever can write the owner's row would otherwise set a password anyone can read in the image, on every machine.
+    if any(crypt_accepts(published, h) for published in published_defaults(ctx["surface"]) | set(_RETIRED_PASSWORDS)):
+        return "failed (the login database holds a published password for the owner: this machine keeps its own)"
+    targets = [name for name in _shadow_targets(user) if _shadow_hash(name) != h]
+    for target in targets:
+        res = _run(["chpasswd", "-e"], stdin=f"{target}:{h}\n")
+        if res.returncode != 0:
+            return f"failed (chpasswd exit {res.returncode})"
+    _portal_sign_in({"have": hashlib.sha256(h.encode()).hexdigest()[:16]})
+    ctx["notes"].append("login_db: the password was changed on another machine; this machine's sign-in takes it. "
+                        "Set it here too so Forge, code-server, Guacamole and the Portal's own login follow")
+    return "changed" if targets else "unchanged"
+
+
+def _apply_second_factor(data, *, check=False):
+    """ADR-0033 D2, the owner's choice of 5 December 04:50: one code app per person for all machines. The Portal copies
+    the secrets from the shared login database into its store (only it reads them there), then PAM's root-only code files
+    are rendered from that store, as `mios-credential sign-in render` does, without touching any PAM stack. A machine
+    that cannot reach the database keeps the codes it has. Never prints a secret."""
+    import mios_sign_in  # noqa: PLC0415
+    try:
+        s = mios_sign_in.settings(data)
+    except mios_sign_in.SignInError as exc:
+        return f"failed ({exc})"
+    told = ""
+    if not check:
+        answer = _portal_sign_in({"sync": "1"}, path="/portal/sign-in/second-factor")
+        if answer in ("", "unavailable"):
+            told = "; the login database does not answer: this machine keeps the code apps it has"
+        elif answer not in ("local",) and not answer.startswith("synced "):
+            return f"failed (the Portal: {answer})"
+    changed = mios_sign_in.render_codes(s, "/", check=check)
+    if check:
+        return "drift" if changed else "unchanged"
+    return ("changed" if changed else "unchanged") + told
+
+
 _APPLY = {"portal": _apply_portal, "forge": _apply_forge, "code_server": _apply_code_server,
-          "ttyd": _apply_ttyd, "owui": _apply_owui, "shadow": _apply_shadow}
+          "ttyd": _apply_ttyd, "owui": _apply_owui, "shadow": _apply_shadow,
+          "guacamole": _apply_guacamole, "login_db": _apply_login_db}
 _RESTART_KEYS = {"portal": ("agent_pipe",), "code_server": ("code_server",),
                  "ttyd": ("ttyd_bash", "ttyd_powershell")}
+_RESTART_CONTAINERS = {"guacamole": "mios-guacamole"}    # a [containers.<name>] Quadlet's own unit
 
 
 def enabled_surfaces(data: dict) -> list:
@@ -2220,6 +2371,7 @@ def apply(surfaces, data: dict, *, check=False, verify=False, wait=False, bootst
             try:
                 state = (_apply_ssh_keys(data, taken, check=check) if surface == "ssh"
                          else _apply_ssh_ca(data, check=check) if surface == "ssh_ca"
+                         else _apply_second_factor(data, check=check) if surface == "second_factor"
                          else _apply_ssh_host_trust(data, check=check))
             except CredentialError as exc:
                 state = f"failed ({exc})"
@@ -2263,7 +2415,9 @@ def apply(surfaces, data: dict, *, check=False, verify=False, wait=False, bootst
                    "user_units": _user_units(data),
                    "restart_units": [_s(_sect(data, "units").get(key)).strip()
                                      for key in _RESTART_KEYS.get(surface, ())
-                                     if _s(_sect(data, "units").get(key)).strip()]}
+                                     if _s(_sect(data, "units").get(key)).strip()]
+                                    + [f"{name}.service" for name in [_RESTART_CONTAINERS.get(surface)]
+                                       if name and name in (_sect(data, "containers") or {})]}
             if (surface in _OWN_LOGIN or got["tier"] == OWN_GENERATED) and not got["value"]:
                 state = "drift"                 # --check before the first apply generated it
             elif check and surface == "forge":

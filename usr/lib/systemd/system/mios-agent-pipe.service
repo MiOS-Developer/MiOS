@@ -22,7 +22,9 @@ ConditionPathExists=/usr/lib/mios/agents/.venv/bin/python3
 
 [Service]
 Type=simple
+# mios-sign-in.socket (ADR-0033 D3): root's own socket for approval requests and the owner's hash (mios_pipe/approvals.py); the Portal answers root only there.
 Sockets=mios-agent-pipe.socket
+Sockets=mios-sign-in.socket
 RuntimeDirectoryPreserve=yes
 User=mios-ai
 Group=mios-ai

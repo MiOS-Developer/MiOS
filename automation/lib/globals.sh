@@ -6379,7 +6379,8 @@ CREATE POLICY adds_its_own ON machine_copy FOR INSERT WITH CHECK (machine = curr
 CREATE POLICY removes_its_own ON machine_copy FOR DELETE USING (machine = current_user);
 
 -- Each machine signs in as itself, with a role that mios-login-db.py makes.
--- It reads the people and never changes them. People are switched off, not deleted, so nobody gets an old user number.
+-- It reads the people and never changes them, except what `upgrade` below allows. People are switched off, not deleted,
+-- so nobody gets an old user number.
 CREATE ROLE portal NOLOGIN;
 GRANT SELECT ON account TO portal;
 GRANT SELECT, INSERT, UPDATE, DELETE ON portal_client, portal_code, portal_session TO portal;
@@ -6391,6 +6392,17 @@ COMMIT;
 : "${MIOS_SHARED_LOGIN_VOTE_ELECTION_MS:=5000}"
 : "${MIOS_SHARED_LOGIN_VOTE_HEARTBEAT_MS:=500}"
 : "${MIOS_SHARED_LOGIN_VOTE_TOKEN:=mios-login-vote}"
+[ -n "${MIOS_SHARED_LOGIN_UPGRADE+x}" ] || MIOS_SHARED_LOGIN_UPGRADE='SET LOCAL synchronous_commit = local;
+SET LOCAL lock_timeout = '"'"'5s'"'"';
+SET LOCAL statement_timeout = '"'"'30s'"'"';
+GRANT UPDATE (password_hash) ON account TO portal;
+CREATE TABLE IF NOT EXISTS second_factor (
+    name   text PRIMARY KEY REFERENCES account (name),
+    secret text NOT NULL CHECK (secret ~ '"'"'^[A-Z2-7]{16,128}$'"'"'),
+    since  double precision NOT NULL
+);
+GRANT SELECT, INSERT, UPDATE, DELETE ON second_factor TO portal;
+'
 [ -n "${MIOS_SHARE_BRANDING_DIR+x}" ] || MIOS_SHARE_BRANDING_DIR="${MIOS_PATHS_SHARE_BRANDING_DIR:-}"
 [ -n "${MIOS_SHARE_CONFIGURATOR_DIR+x}" ] || MIOS_SHARE_CONFIGURATOR_DIR="${MIOS_PATHS_SHARE_CONFIGURATOR_DIR:-}"
 [ -n "${MIOS_SHARE_DISTROBOX_DIR+x}" ] || MIOS_SHARE_DISTROBOX_DIR="${MIOS_PATHS_SHARE_DISTROBOX_DIR:-}"
@@ -6696,6 +6708,7 @@ _mios_input MIOS_STORAGE_CEPHFS_XDG_CACHE_HOME_OVERRIDE MIOS_XDG_CACHE_LOCAL_PAT
 : "${MIOS_TAILSCALE_SERVE_ROUTES_CODE_SERVER_PATH:=/}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_CODE_SERVER_PROTO:=https}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_CODE_SERVER_REQUIRE_AUTH:=true}"
+: "${MIOS_TAILSCALE_SERVE_ROUTES_CODE_SERVER_THROUGH_PORTAL:=true}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_CODE_SERVER_UPSTREAM:=code_server}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_CPU_NODE_ENABLED:=false}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_CPU_NODE_PROTO:=https}"
@@ -6712,8 +6725,10 @@ _mios_input MIOS_STORAGE_CEPHFS_XDG_CACHE_HOME_OVERRIDE MIOS_XDG_CACHE_LOCAL_PAT
 : "${MIOS_TAILSCALE_SERVE_ROUTES_FORGE_SSH_UPSTREAM:=forge_ssh}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_GUACAMOLE_AUTH_PROBE_PATHS:=/guacamole/api/session/data/postgresql/users}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_GUACAMOLE_ENABLED:=true}"
+: "${MIOS_TAILSCALE_SERVE_ROUTES_GUACAMOLE_PATH:=/}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_GUACAMOLE_PROTO:=https}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_GUACAMOLE_REQUIRE_AUTH:=true}"
+: "${MIOS_TAILSCALE_SERVE_ROUTES_GUACAMOLE_THROUGH_PORTAL:=true}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_GUACAMOLE_UPSTREAM:=guacamole_web}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_HEADLAMP_AUTH_PROBE_PATHS:=/clusters/main/api,/clusters/main/version}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_HEADLAMP_ENABLED:=false}"
@@ -6764,6 +6779,7 @@ _mios_input MIOS_STORAGE_CEPHFS_XDG_CACHE_HOME_OVERRIDE MIOS_XDG_CACHE_LOCAL_PAT
 : "${MIOS_TAILSCALE_SERVE_ROUTES_PIPER_UPSTREAM:=piper}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_AUTH_PROBE_PATHS:=/,/v1/chat/completions,/a2a,/configure,/v1,/iostest,/portal/stats,/portal/status,/portal/status.js,/portal/service/0,/portal/swarm,/portal/administrator,/portal/configurator,/portal/config,/portal/config/status,/portal/app/webresearch,/portal/app/webresearch/render,/portal/app/webresearch/stream,/skills/list,/skills/show,/skills/openai-tools,/skills/run,/dci/schema,/dci/deliberate,/kg/lookup,/mios.html,/portal/terminal/0,/portal/search,/portal/proxy/0,/portal/proxy/0/0,/portal/session,/portal/home.json,/portal/home.js,/portal/home/desktops,/portal/desktop,/portal/classic,/portal/device,/portal/devices,ws:/v1/events/ws,ws:/portal/term/0,ws:/portal/proxy/0/0}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_AUTH_PROBE_PATHS:=/,/v1/chat/completions,/a2a,/configure,/v1,/iostest,/portal/stats,/portal/status,/portal/status.js,/portal/service/0,/portal/swarm,/portal/administrator,/portal/configurator,/portal/config,/portal/config/status,/portal/app/webresearch,/portal/app/webresearch/render,/portal/app/webresearch/stream,/skills/list,/skills/show,/skills/openai-tools,/skills/run,/dci/schema,/dci/deliberate,/kg/lookup,/mios.html,/portal/terminal/0,/portal/search,/portal/proxy/0,/portal/proxy/0/0,/portal/session,/portal/home.json,/portal/home.js,/portal/home/desktops,/portal/classic,/portal/devices,ws:/v1/events/ws,ws:/portal/term/0,ws:/portal/proxy/0/0}"
+: "${MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_AUTH_PROBE_PATHS:=/,/v1/chat/completions,/a2a,/configure,/v1,/iostest,/portal/stats,/portal/status,/portal/status.js,/portal/service/0,/portal/swarm,/portal/administrator,/portal/configurator,/portal/config,/portal/config/status,/portal/app/webresearch,/portal/app/webresearch/render,/portal/app/webresearch/stream,/skills/list,/skills/show,/skills/openai-tools,/skills/run,/dci/schema,/dci/deliberate,/kg/lookup,/mios.html,/portal/terminal/0,/portal/search,/portal/proxy/0,/portal/proxy/0/0,/portal/session,/portal/home.json,/portal/home.js,/portal/home/desktops,/portal/classic,/portal/device,/portal/devices,/portal/second-step,/portal/second-factor,/portal/approvals,/portal/approvals/answer,/portal/approvals/open,/portal/approvals/wait,/portal/approvals/connected,/portal/sign-in/password,/portal/sign-in/second-factor,ws:/v1/events/ws,ws:/portal/term/0,ws:/portal/proxy/0/0}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_ENABLED:=true}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_FRONT_DOOR:=true}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_PATH:=/}"

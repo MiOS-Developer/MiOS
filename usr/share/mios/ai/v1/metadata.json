@@ -7084,6 +7084,39 @@
       "has_shebang": true
     },
     {
+      "path": "tests/fixtures/pam/pam-converse.c",
+      "hint": "Test harness: one PAM sign-in against a throwaway PAM folder (pam_start_confdir), unprivileged. It answers the",
+      "related": [
+        "tests/test-sign-in-pam.py",
+        "tests/fixtures/pam/pam_mios_test_unix.c"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "tests/fixtures/pam/pam_mios_test_key.c",
+      "hint": "Test stand-in for a FIDO2 key that is plugged in and touched: succeeds while the file touched=<path> exists,",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "tests/fixtures/pam/pam_mios_test_unix.c",
+      "hint": "Test stand-in for pam_unix against a fake user database (db=<file> of \"user:password\" lines), so PAM",
+      "related": [
+        "tests/test-sign-in-pam.py",
+        "tests/fixtures/pam/pam-converse.c"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "tests/fixtures/shell-appmenu/menu_app.py",
       "hint": "GTK 3 fixture application for tests/test-shell-appmenu-live.py: a GtkApplication that exports a real menubar",
       "related": [
@@ -8540,6 +8573,20 @@
       "related": [
         "usr/libexec/mios/kernel/crash_dedupe.py",
         "tests/test-crash-dedupe.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-credential-sign-in.py",
+      "hint": "`mios-credential apply guacamole login_db second_factor` (ADR-0033 D1/D2), unprivileged and on throwaway files: Guacamole's file login takes the operator credential through its secrets.env key; the owner's hash goes to the login database through a fake of the Portal's root-only socket, another machine's hash is taken for shadow (with a fake chpasswd), a first run never overwrites a newer password, and a database that does not answer keeps the old one. No password, hash or secret is printed.",
+      "related": [
+        "usr/lib/mios/mios_credentials.py",
+        "usr/libexec/mios/mios-credential",
+        "usr/lib/mios/agent-pipe/mios_pipe/approvals.py",
+        "usr/share/mios/mios.toml [security.credential_apply]"
       ],
       "functions": [],
       "doc": null,
@@ -11702,6 +11749,20 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-portal-gate.py",
+      "hint": "ADR-0033 D1.4 (owner, 5 December 04:50): code-server and Guacamole are reached from the tailnet only behind the Portal's sign-in with its second factor. Drives auth.TailnetSignIn and mios_pipe/gate.py against a real loopback service (HTTP and websocket) and checks what mios-tailscale-sync makes of the routes. Unprivileged; no tailscale, no PostgreSQL (the session check is a stand-in).",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/gate.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/auth.py",
+        "usr/libexec/mios/mios-tailscale-sync",
+        "usr/share/mios/mios.toml [tailscale.serve.routes.code_server] [tailscale.serve.routes.guacamole]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-portal-home.sh",
       "hint": "Runs the MiOS Portal home TypeScript suite (tests/portal-home/*.test.ts: the Settings page with keys and clicks, sections rendered from fixture SSOT/catalogue facts, link and desktop-target resolution, the phone-width layout contract, no colour literals) and the bundle drift check, under Node's own TypeScript stripping (node --test), or Bun when Node is absent. Installs nothing.",
       "related": [
@@ -12491,6 +12552,51 @@
       "related": [
         "usr/lib/mios/agent-pipe/mios_shm_kv.py",
         "tests/test-shm-kv.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-sign-in-approvals.py",
+      "hint": "The Portal's side of ADR-0033 D2/D3 through its real routes: approval requests (root only, a number out of three, a wrong pick is a no, per-source limits, timeouts, a database that does not answer), desktops that are locked see only a count, connection notices, the owner's hash for login_db, TOTP codes (once each, no clock jump) and their enrolment page, and the Portal's second step. On a throwaway PostgreSQL with the shared login database's own tables when initdb is on PATH (tests/fixtures/with-postgres.sh), else the same statements on SQLite. Fakes of tailscale and loginctl; never root.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/approvals.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/auth.py",
+        "usr/share/mios/mios.toml",
+        "tests/fixtures/with-postgres.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-sign-in-helper.py",
+      "hint": "The root helper of ADR-0033 for sign-ins that run as the person (hyprlock, wayvnc), unprivileged and on throwaway files: it answers only for the account the kernel names, only for the person's own listed services, only with the right password; a code opens once and attempts are limited as the code file says; approvals reach the Portal for the caller's own account; its units keep it small. Never root, never a real shadow or code file.",
+      "related": [
+        "usr/libexec/mios/mios-sign-in-helper",
+        "usr/lib/systemd/system/mios-sign-in-helper.socket",
+        "usr/lib/systemd/system/mios-sign-in-helper@.service",
+        "usr/lib/mios/mios_sign_in.py",
+        "usr/lib/mios/pam/pam_mios_approve.c"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-sign-in-pam.py",
+      "hint": "PAM conversation tests of ADR-0033 D2/D3, unprivileged: the stacks `mios-credential sign-in render` builds are loaded from a throwaway PAM folder (pam_start_confdir) with a fake user database, the real pam_google_authenticator/pam_u2f when their files are given, pam_mios_approve.so built from source and a fake Portal on a unix socket. Every method and mode, wrong and empty codes, timeouts, a database that does not answer, a forged socket. Never a live /etc/pam.d, never root.",
+      "related": [
+        "usr/lib/mios/mios_sign_in.py",
+        "usr/lib/mios/pam/pam_mios_approve.c",
+        "tests/fixtures/pam/pam-converse.c",
+        "tests/fixtures/pam/pam_mios_test_unix.c",
+        "tests/fixtures/pam/pam_mios_test_key.c",
+        "usr/lib/pam.d/mios-second-factor"
       ],
       "functions": [],
       "doc": null,
@@ -20638,6 +20744,35 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/approvals.py",
+      "hint": "ADR-0033 D2/D3 in the Portal: approval requests of sign-ins (opened by pam_mios_approve.so or the Portal's own second step, shown on the person's unlocked MiOS desktops by ApprovalPrompt.qml, answered with one of three numbers), connection notices, the TOTP code check and enrolment page, and the owner's password hash for `mios-credential apply login_db`. Everything is a confirmed save in portal_code of the login database; no answer is a no.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/auth.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/devices.py",
+        "usr/lib/mios/pam/pam_mios_approve.c",
+        "usr/share/mios/quickshell/ApprovalPrompt.qml",
+        "usr/lib/mios/mios_sign_in.py",
+        "usr/lib/mios/mios_credentials.py",
+        "usr/share/mios/mios.toml [security.sign_in]",
+        "usr/lib/systemd/system/mios-sign-in.socket",
+        "tests/test-sign-in-approvals.py"
+      ],
+      "functions": [
+        "sign_in_settings",
+        "open_request",
+        "answer_of",
+        "connected",
+        "totp_ok",
+        "pending",
+        "answer",
+        "password",
+        "second_factor_page"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/auth.py",
       "hint": "Extracted module for auth.py.",
       "related": [],
@@ -20836,6 +20971,24 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/federation.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/gate.py",
+      "hint": "ADR-0033 D1.4, owner 5 December 04:50: code-server and Guacamole are reached from the tailnet only behind the Portal's sign-in with its second factor. tailscale serve hands their routes (through_portal = true) to the Portal's tailnet listener under /portal/gate/<route>; auth.TailnetSignIn asks the sign-in there and then this module passes the request, websockets included, on to the service on loopback, unchanged. Their own logins are then the machine's.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/auth.py (TailnetSignIn._gated)",
+        "usr/libexec/mios/mios-tailscale-sync (_render_endpoint)",
+        "usr/share/mios/mios.toml [tailscale.serve.routes.code_server] [tailscale.serve.routes.guacamole]",
+        "tests/test-portal-gate.py"
+      ],
+      "functions": [
+        "upstream",
+        "split",
+        "proxy"
+      ],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -24909,6 +25062,32 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/mios_sign_in.py",
+      "hint": "ADR-0033 D2: the second factor of every MiOS sign-in, built from [security.sign_in]. It checks the settings, renders the PAM substack mios-second-factor and switches the listed services' stacks to it (reversibly), and renders the root-only TOTP files PAM reads from the store the Portal keeps. system-auth, password-auth, sudo and sshd are never touched.",
+      "related": [
+        "usr/share/mios/mios.toml [security.sign_in]",
+        "usr/libexec/mios/mios-credential (sign-in)",
+        "usr/lib/pam.d/mios-second-factor",
+        "usr/lib/mios/pam/pam_mios_approve.c",
+        "usr/lib/mios/agent-pipe/mios_pipe/approvals.py",
+        "tests/test-sign-in-pam.py",
+        "usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md"
+      ],
+      "functions": [
+        "settings",
+        "substack",
+        "switch_service",
+        "totp_file",
+        "render",
+        "own_logins",
+        "cli",
+        "SignInError"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/mios_toml.py",
       "hint": "The single shared Python resolver for the layered mios.toml SSOT -- the Python peer of tools/lib/userenv.sh.",
       "related": [],
@@ -24924,6 +25103,19 @@
         "usr/libexec/mios/mios-mcp-server",
         "usr/share/mios/mios.toml [mcp]",
         "usr/lib/mios/mios_translate.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/pam/pam_mios_approve.c",
+      "hint": "PAM module of ADR-0033 D3: after the password, it asks the local Portal (over its root-only unix socket) to",
+      "related": [
+        "usr/lib/mios/mios_sign_in.py",
+        "usr/lib/pam.d/mios-second-factor",
+        "usr/lib/mios/agent-pipe/mios_pipe/approvals.py"
       ],
       "functions": [],
       "doc": null,
@@ -27642,6 +27834,46 @@
       "hint": "Fires mios-shell-session-gc.service periodically so idle persistent shells are reclaimed without an operator.",
       "related": [
         "mios-shell-session-gc.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-sign-in-helper.socket",
+      "hint": "ADR-0033, the owner's choice of 5 December 04:50: the root helper's socket for sign-ins that run as the person (hyprlock, wayvnc). Everybody may connect; mios-sign-in-helper answers each caller only for its own account and only with its right password. The folder is root's, so nobody else can put a socket there.",
+      "related": [
+        "usr/libexec/mios/mios-sign-in-helper",
+        "usr/lib/systemd/system/mios-sign-in-helper@.service",
+        "usr/lib/mios/pam/pam_mios_approve.c",
+        "usr/lib/mios/mios_sign_in.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-sign-in-helper@.service",
+      "hint": "ADR-0033: one answer of the sign-in helper per connection (Accept=yes): a code or an approval for the caller's own account. Root, because PAM's code file and the Portal's socket are root's alone; it writes only its own state folder.",
+      "related": [
+        "usr/libexec/mios/mios-sign-in-helper",
+        "usr/lib/systemd/system/mios-sign-in-helper.socket"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-sign-in.socket",
+      "hint": "ADR-0033 D3: the Portal's root-only socket. pam_mios_approve.so (PAM stacks of greetd, login, cockpit, mios-rdp, mios-remote-login) opens approval requests here, and `mios-credential apply login_db` asks for the owner's password hash; only root can connect, and the module refuses a socket or folder anyone else could have made.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/approvals.py",
+        "usr/lib/mios/pam/pam_mios_approve.c",
+        "usr/lib/mios/mios_sign_in.py",
+        "usr/lib/systemd/system/mios-agent-pipe.service"
       ],
       "functions": [],
       "doc": null,
@@ -34543,6 +34775,29 @@
         "main",
         "check_git_diff",
         "prompt_user"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-sign-in-helper",
+      "hint": "ADR-0033 D2/D3, the owner's choice of 5 December 04:50: the small root helper for sign-ins that run as the person (hyprlock, wayvnc). pam_mios_approve.so asks it on mios-sign-in-helper.socket; it answers only for the caller's own account (the kernel says which), only with that account's right password, checks a code against PAM's root-only code file, and relays approvals to the Portal's root-only socket. One connection, one answer; systemd starts it per connection.",
+      "related": [
+        "usr/lib/mios/pam/pam_mios_approve.c",
+        "usr/lib/mios/mios_sign_in.py",
+        "usr/lib/systemd/system/mios-sign-in-helper.socket",
+        "usr/lib/systemd/system/mios-sign-in-helper@.service",
+        "usr/lib/mios/agent-pipe/mios_pipe/approvals.py",
+        "tests/test-sign-in-helper.py"
+      ],
+      "functions": [
+        "answer",
+        "check_code",
+        "password_ok",
+        "relay",
+        "serve",
+        "main"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -46721,6 +46976,21 @@
       "related": [
         "usr/share/mios/quickshell/MeltPopup.qml",
         "usr/share/mios/quickshell/PanelWindow.qml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/quickshell/ApprovalPrompt.qml",
+      "hint": "ADR-0033 D3: the MiOS dialog that asks the person at this unlocked desktop whether a sign-in somewhere else may go",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/approvals.py",
+        "usr/share/mios/quickshell/PolkitPrompt.qml",
+        "usr/share/mios/quickshell/SecretPrompt.qml",
+        "usr/share/mios/quickshell/Config.qml",
+        "usr/share/mios/mios.toml [security.sign_in]"
       ],
       "functions": [],
       "doc": null,

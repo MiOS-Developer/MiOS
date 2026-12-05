@@ -1,0 +1,16 @@
+# AI-hint: ADR-0033 D3: the Portal's root-only socket. pam_mios_approve.so (PAM stacks of greetd, login, cockpit, mios-rdp, mios-remote-login) opens approval requests here, and `mios-credential apply login_db` asks for the owner's password hash; only root can connect, and the module refuses a socket or folder anyone else could have made.
+# AI-related: usr/lib/mios/agent-pipe/mios_pipe/approvals.py, usr/lib/mios/pam/pam_mios_approve.c, usr/lib/mios/mios_sign_in.py, usr/lib/systemd/system/mios-agent-pipe.service
+[Unit]
+Description=MiOS sign-in approvals (root only)
+Documentation=file:///usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md
+
+[Socket]
+ListenStream=/run/mios-sign-in/sign-in.sock
+SocketUser=root
+SocketGroup=root
+SocketMode=0600
+DirectoryMode=0700
+Service=mios-agent-pipe.service
+
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,26 @@
+# AI-hint: ADR-0033: one answer of the sign-in helper per connection (Accept=yes): a code or an approval for the caller's own account. Root, because PAM's code file and the Portal's socket are root's alone; it writes only its own state folder.
+# AI-related: usr/libexec/mios/mios-sign-in-helper, usr/lib/systemd/system/mios-sign-in-helper.socket
+[Unit]
+Description=MiOS sign-in helper (one answer)
+Documentation=file:///usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md
+CollectMode=inactive-or-failed
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/mios/mios-sign-in-helper
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+User=root
+StateDirectory=mios/sign-in-helper
+StateDirectoryMode=0700
+RuntimeMaxSec=900
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH

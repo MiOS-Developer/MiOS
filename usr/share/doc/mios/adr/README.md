@@ -128,6 +128,7 @@ they are enforced by `automation/98-drift-checks.sh` (offline), `automation/99-p
 | [0015](0015-unified-key-library-architecture.md) | Unified key library architecture & full de-duplication campaign | accepted | 7, 8, 9, 13 | WS-DEDUP-DISCOVER, WS-DEDUP-SIGNOFF |
 | [0026](0026-global-task-store.md) | One canonical task store, merged losslessly from every task list | proposed | 1, 2, 8, 14, 16 | WS-DEBT, WS-PROCESS |
 | [0027](0027-dual-tier-oci-ai-artifacts.md) | Dual-tier OCI AI artifact architecture for resident inference and daily training corpora | accepted | 1, 3, 5, 12, 14, 16 | WS-DEPRED, WS-SBOM |
+| [0033](0033-one-password-second-factor-and-trusted-keys.md) | One password with a second factor everywhere, trusted USB keys, and a 48-hour mesh rule nobody can be locked out by | accepted | 1, 7, 8, 11, 13 | WS-BLADE |
 
 ## New MiOS decisions — how to add an ADR
 

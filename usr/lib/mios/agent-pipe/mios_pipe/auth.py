@@ -23,7 +23,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.requests import HTTPConnection
 
-from mios_pipe import shared_login
+from mios_pipe import gate, shared_login
 
 _loads_lenient = None
 _usage_estimate = None
@@ -142,8 +142,16 @@ async def peercred_auth_mw(request, call_next):
 # What a browser loads before it can sign in. Everything else behind the Portal needs the session.
 SIGN_IN_PATHS = frozenset({
     "/login", "/portal/login", "/portal/logout", "/portal/device", "/portal/devices", "/sw.js", "/portal/manifest.webmanifest",
-    "/portal/icon.svg", "/portal/icon-192.png", "/portal/icon-512.png",
+    "/portal/icon.svg", "/portal/icon-192.png", "/portal/icon-512.png", "/portal/second-step",
     "/.well-known/oauth-authorization-server", "/portal/register", "/portal/authorize", "/portal/token"})
+
+
+def gate_sign_in_paths():
+    """The sign-in pages the Portal serves under the name of a service behind it (gate.py). The service never has a
+    /portal/ path of its own; "/login" and "/sw.js" are the service's."""
+    return frozenset(p for p in SIGN_IN_PATHS if p.startswith("/portal/"))
+
+
 # Pages that services write and the Portal shows as its own: no other page may send the browser there.
 SERVICE_PAGES = ("/portal/proxy/", "/portal/search")
 # A stream or terminal that is already open outlives its session by at most these two together, 5 seconds.
@@ -272,6 +280,8 @@ class TailnetSignIn:
         scope["mios_offer"] += '<div class="hint">You then allow this device where you are already signed in.</div>'
         if "tailscale-funnel-request" in conn.headers:      # published to the internet: not even the login page
             return await refuse("tailnet only")
+        if scope["path"].startswith(gate.PREFIX):          # a service of this machine behind the Portal (gate.py)
+            return await self._gated(scope, receive, send)
         own, path = _own_page(conn), scope["path"]
         if own and http and path in SIGN_IN_PATHS:
             if path == "/portal/login" and scope["method"] == "POST":
@@ -301,9 +311,60 @@ class TailnetSignIn:
             response = JSONResponse({"error": "sign in to the MiOS Portal first"}, status_code=401)
         await response(scope, receive, send)
 
-    async def _while_signed_in(self, conn, scope, receive, send):
+    async def _gated(self, scope, receive, send):
+        """A request for a service behind the Portal (ADR-0033 D1.4): the Portal's sign-in pages under the service's own
+        name, and the service itself only for a session that may use the Portal (the password and its second factor)."""
+        http = scope["type"] == "http"
+        found = gate.split(scope["path"])
+        target = gate.upstreams().get(found[0]) if found else None
+        if target is None:
+            response = JSONResponse({"error": "no such service"}, status_code=404)
+            return await (response(scope, receive, send) if http else send({"type": "websocket.close", "code": 1008}))
+        rest = found[1]
+        # The service gets the path as the browser escaped it; split() checked its decoded form.
+        raw, prefix = scope.get("raw_path") or b"", (gate.PREFIX + found[0]).encode()
+        raw = raw[len(prefix):] if raw.startswith(prefix) and raw[len(prefix):][:1] in (b"", b"/") else rest.encode()
+        inner = {**scope, "path": rest, "raw_path": raw or b"/", "mios_gate": found[0]}
+        conn = HTTPConnection(inner)
+        own = _own_page(conn)
+        if own and http and rest in gate_sign_in_paths():
+            if rest == "/portal/login" and scope["method"] == "POST":
+                return await (await tailnet_login(Request(inner, receive)))(inner, receive, send)
+            if rest == "/portal/login":      # the login page; "/login" is the service's own
+                inner = {**inner, "path": "/login", "raw_path": b"/login"}
+            if rest == "/portal/logout" and conn.headers.get("sec-fetch-site", "none") in ("none", "same-origin"):
+                if not await _log_out(conn):
+                    return await _page(NO_ANSWER, 503)(inner, receive, send)
+            return await self.app(inner, receive, send)
+        session = await _signed_in(conn) if own else {}
+        if _operates(session):
+            inner["mios_signed_in"] = True
+            if conn.headers.get("authorization") and session["id"] == _hash(_tokens(conn)[-1]):
+                inner = {**inner, "headers": [(k, v) for k, v in inner["headers"] if k != b"authorization"]}
+
+            async def service(s, r, w):
+                await gate.proxy(s, r, w, target)
+            return await self._while_signed_in(conn, inner, receive, send, app=service)
+        if not http:
+            return await send({"type": "websocket.close", "code": 1008})
+        browser = scope["method"] == "GET" and "text/html" in conn.headers.get("accept", "")
+        if session is None:
+            response = _page(NO_ANSWER, 503) if browser else _refuse("temporarily_unavailable", 503)
+        elif session:
+            response = _page("<p>Only an administrator may use this. It runs with the owner's rights.</p>", 403
+                             ) if browser else _refuse("administrators only", 403)
+        elif browser and own and rest == "/login":     # after a wrong password: the Portal's login page says why
+            return await self.app(inner, receive, send)
+        elif browser and own:       # the Portal's login page, under this service's own name
+            response = RedirectResponse("/portal/login", status_code=303)
+            _forget(response, conn)
+        else:
+            response = JSONResponse({"error": "sign in to the MiOS Portal first"}, status_code=401)
+        await response(inner, receive, send)
+
+    async def _while_signed_in(self, conn, scope, receive, send, app=None):
         """Serve the request, and end it within 5 seconds when its session ends: a terminal can stay open for days."""
-        app = asyncio.ensure_future(self.app(scope, receive, send))
+        app = asyncio.ensure_future((app or self.app)(scope, receive, send))
         try:
             while not (await asyncio.wait({app}, timeout=RECHECK_S))[0]:
                 if not _operates(await _signed_in(conn)):
@@ -475,10 +536,30 @@ async def tailnet_login(request):
         # Says why a published password is refused, whatever the person's own one is.
         why = 2 if password in _published_passwords() else 1
         return _refuse("incorrect password", 401) if wants_json else RedirectResponse(f"/login?e={why}", status_code=303)
-    token = await _log_in(user, rows[0]["password_hash"], *await device(address), portal.PORTAL_SESSION_TTL)
+    where, addresses = await device(address)
+    # ADR-0033 D2: the password alone is not enough. A browser gets a second step; a program sends `code` with it.
+    from mios_pipe import approvals
+    need = approvals.portal_needs_second_factor()
+    if need is None:
+        return _refuse("temporarily_unavailable", 503) if wants_json else _page(
+            "<p>MiOS cannot check your sign-in: the sign-in settings of this machine do not load.</p>", 503)
+    if need and not wants_json:
+        step = await approvals.start_step(user, where, [_hash(address)])
+        if step is None:
+            return _page(NO_ANSWER, 503)
+        response = RedirectResponse("/portal/second-step", status_code=303)
+        response.set_cookie(own_cookie(request, approvals.STEP_COOKIE), step, max_age=approvals.STEP_S, httponly=True,
+                            samesite="strict", path="/portal/second-step", secure=request.scope["scheme"] == "https")
+        return response
+    if need and not await asyncio.to_thread(approvals.totp_ok, user, form.get("code", "")):
+        if need["mode"] == "on":
+            return _refuse("second_factor_required: send the code of your app as `code` with the password", 401)
+        approvals.log.warning("sign-in (dry run): this Portal sign-in of %s would have been refused: no right code", user)
+    token = await _log_in(user, rows[0]["password_hash"], where, addresses, portal.PORTAL_SESSION_TTL)
     if token is None:
         return _refuse("temporarily_unavailable", 503) if wants_json else _page(NO_ANSWER, 503)
     _ATTEMPTS.pop(address, None)
+    await approvals.connected(user, "portal", device=where)
     if wants_json:
         return JSONResponse({"token": token, "user": user, "expires_in": portal.PORTAL_SESSION_TTL},
                             headers={"Cache-Control": "no-store"})
@@ -521,7 +602,7 @@ async def _log_in(user, password_hash, where, addresses, ttl):
     return None if saved is None else token
 
 
-def _welcome(request, token, ttl):
+def _welcome(request, token, ttl):  # noqa: D401
     """Send a browser that just signed in to the page it came for."""
     from mios_pipe.routing import portal
     page = request.cookies.get("mios_next", "")
@@ -702,3 +783,15 @@ async def oauth_token(request: Request) -> JSONResponse:
         return _refuse("temporarily_unavailable", 503) if made is None else _refuse("invalid_grant")
     return JSONResponse({"access_token": token, "token_type": "Bearer", "expires_in": int(made[0]["expires"] - now)},
                         headers={"Cache-Control": "no-store"})
+
+
+@signin_router.api_route("/portal/second-step", methods=["GET", "POST"])
+async def portal_second_step(request: Request) -> Response:
+    from mios_pipe import approvals
+    return await approvals.second_step(request)
+
+
+# ADR-0033 D3: approval requests, connection notices, codes. Mounted with the sign-in's own routes.
+from mios_pipe.approvals import approval_router  # noqa: E402
+
+signin_router.include_router(approval_router)

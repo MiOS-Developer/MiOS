@@ -242,6 +242,7 @@ decision is always a new record, never a rewrite of the old one.
 | `usr/share/doc/mios/adr/0030-source-file-budget.md` | ADR-0030 caps EACH MiOS repo (mios.git and mios-bootstrap) at 500 tracked files TOTAL (dependencies included): shrink-only per-domain budgets in [legibility.file_budget], projections become build... |
 | `usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md` | ADR-0031 (superseded by ADR-0032) decided how non-hardware MiOS services move to k3s across 2-6 Blades with failover, and how each gets a tailnet MagicDNS name; the reasoning, inventory and open... |
 | `usr/share/doc/mios/adr/0032-high-availability-on-k3s.md` | ADR-0032 (accepted): how MiOS becomes highly available -- one native K3s cluster that grows from one machine to three voters, Headlamp in Cockpit instead of Pacemaker, kube-vip, KubeVirt for VMs,... |
+| `usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md` | ADR-0033 (accepted): one password for every MiOS sign-in on every machine, always with a second factor (FIDO2 key, TOTP code, or an approval prompt on the owner's other screens); two trusted USB keys... |
 | `usr/share/doc/mios/adr/README.md` | Index + process spec for MiOS Architecture Decision Records; read this first to learn the ADR format, status lifecycle, and which ADR governs the workstream you are implementing. |
 
 <!-- derived from the AI-hint headers of 33 file(s) matching usr/share/doc/mios/adr/*.md -->

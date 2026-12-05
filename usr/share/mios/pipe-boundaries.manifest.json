@@ -156,6 +156,17 @@
         "taint_verb_set"
       ]
     },
+    "usr/lib/mios/agent-pipe/mios_pipe/approvals.py": {
+      "configure_kwargs": [],
+      "public_symbols": [
+        "QR",
+        "code_at",
+        "portal_needs_second_factor",
+        "sign_in_settings",
+        "totp_ok",
+        "unlocked"
+      ]
+    },
     "usr/lib/mios/agent-pipe/mios_pipe/auth.py": {
       "configure_kwargs": [
         "api_require_auth",
@@ -169,6 +180,7 @@
       "public_symbols": [
         "TailnetSignIn",
         "address",
+        "gate_sign_in_paths",
         "own_cookie",
         "random_text"
       ]
@@ -363,6 +375,13 @@
         "verb_to_openai_tool"
       ],
       "public_symbols": []
+    },
+    "usr/lib/mios/agent-pipe/mios_pipe/gate.py": {
+      "configure_kwargs": [],
+      "public_symbols": [
+        "split",
+        "upstreams"
+      ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/health.py": {
       "configure_kwargs": [],

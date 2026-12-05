@@ -4,6 +4,8 @@
 # operator's own account password verifies (pam_unix asks unix_chkpwd, which checks the caller's
 # account only). No session phase: the session is the operator's own live one. System accounts and
 # root are refused.
-auth       include      password-auth
+auth       required     pam_env.so  # mios-sign-in
+auth       substack     mios-second-factor  # mios-sign-in
+#mios-sign-in was: auth       include      password-auth
 account    required     pam_succeed_if.so uid >= 1000 quiet
 account    include      password-auth

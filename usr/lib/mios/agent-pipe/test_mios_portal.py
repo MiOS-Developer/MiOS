@@ -527,6 +527,8 @@ class _LiveAgentPipe:
             mock.patch.object(shared_login, "SERVERS", ["one"] if self.shared else []),
             mock.patch.object(*((shared_login, "ask") if self.shared else (auth, "_db")), self.store.answer),
             mock.patch.object(auth, "RECHECK_S", 0.2),
+            # these tests are about the password; the second step (ADR-0033) is tests/test-sign-in-approvals.py's
+            mock.patch("mios_pipe.approvals.portal_needs_second_factor", lambda: False),
             mock.patch("mios_callers.counted_as", lambda _scope, client: client),     # these tests are tailscaled, which is root
             mock.patch.object(config, "_toml_section", lambda name: {"gateway": {"settings": str(settings)}} if name == "mcp"
                               else {"apply": self.apply} if name == "accounts" else real(name))]
