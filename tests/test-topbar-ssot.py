@@ -205,13 +205,16 @@ class Qml(unittest.TestCase):
                               {"rdp": {"client": {"peer": "192.0.2.8:3389"}}},
                               {"rdp": {"client": {"peer": "[2001:db8::1]:3389"}}}, {"rdp": {}}])
         self.assertEqual(out, ["192.0.2.7", "192.0.2.8", "2001:db8::1", ""])
+        # The owner's decision of 5 December 03:50: the connected device is an icon, never its address; the address
+        # is the accessible name, the frames are the fps module's (it is not hidden while the remote icon shows).
         self.assertIn("text: pill.remoteText", self.pw)
         text = binding(self.pw, "remoteText")
-        self.assertIn('" RDP FPS"', text)
-        out = evaluate(text, [{"remoteCompact": False, "remoteHost": "192.0.2.7", "rdpFps": 24.4},
-                              {"remoteCompact": True, "remoteHost": "192.0.2.7", "rdpFps": 24.4},
-                              {"remoteCompact": True, "remoteHost": "192.0.2.7", "rdpFps": -1}])
-        self.assertEqual(out, ["\U000f011c 192.0.2.7  24 RDP FPS", "\U000f011c 24 RDP FPS", "\U000f011c 192.0.2.7"])
+        out = evaluate(text, [{"remoteHost": "192.0.2.7"}, {"remoteHost": ""}])
+        self.assertEqual(out, ["\U000f011c", "\U000f011c"])
+        glyph = self.pw.split("id: remoteGlyph", 1)[1].split("Glyph {", 1)[0]
+        self.assertIn("Accessible.name: \"Remote device connected: \" + pill.remoteHost", glyph)
+        fps = self.pw.split("text: pill.fpsText", 1)[0].rsplit("visible:", 1)[1].splitlines()[0]
+        self.assertNotIn("remoteGlyph", fps)
 
     def test_controls_act_on_this_outputs_window(self):
         # the bar's controls belong to a window of ITS output: the focused one there, else the one last focused there

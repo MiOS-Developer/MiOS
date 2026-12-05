@@ -240,9 +240,9 @@ QS.PanelWindow {
         for (const k in m) if (wanted(k) && avail(k)) out[k] = m[k]
         return out
     }
-    // The remote module: who is watching (the RDP client's address, without IPv4-mapped prefix and port) and the frames
-    // per second it gets. A collapsed bar on a mobile output shows the frames only (the address is its accessible name
-    // and returns when the bar grows).
+    // The remote module: an icon like every element of the bar (the owner's decision of 5 December 03:50). Who is
+    // connected (the RDP client's address, without IPv4-mapped prefix and port) is its accessible name and in the
+    // device's controls (click); the frames per second are the fps module's, on the output they are delivered to.
     readonly property var rdp: shellState.rdpStats || ({})
     readonly property string remoteHost: {
         let p = String(((rdp.client || {}).peer) || "")
@@ -251,10 +251,7 @@ QS.PanelWindow {
         else if (/^[^:]+:\d+$/.test(p)) p = p.replace(/:\d+$/, "")
         return p.replace(/^::ffff:/i, "")
     }
-    readonly property real rdpFps: shellState.remoteAttached === true && isFinite(Number(rdp.fps)) && rdp.fps !== null && rdp.fps !== undefined ? Number(rdp.fps) : -1
-    readonly property bool remoteCompact: mobile && !grown
-    readonly property string remoteText: "\u{f011c} " + (remoteCompact && rdpFps >= 0 ? "" : remoteHost)
-                                         + (rdpFps >= 0 ? (remoteCompact ? "" : "  ") + Math.round(rdpFps) + " RDP FPS" : "")
+    readonly property string remoteText: "\u{f011c}"
     readonly property bool controlIcons: mobile || !Glass.iconOnHover || controlsHover.hovered
 
     // ---- mobile island geometry (output-local compositor px) -------------------------------------------------------
@@ -892,7 +889,7 @@ QS.PanelWindow {
                 Glyph {
                     id: fpsGlyph
                     // on a remote output the remote module carries the frames the client gets
-                    visible: pill.fits("fps") && !(pill.remoteFrames && remoteGlyph.visible)
+                    visible: pill.fits("fps")
                     text: pill.fpsText
                     Hit { onClicked: pill.popup = pill.popup === "sysmon" ? "" : "sysmon" }
                 }

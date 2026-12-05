@@ -203,8 +203,8 @@ def main():
             check(f'{kind}: grown height = phi x row', abs(st.get('drawn', {}).get('height', 0) - round(row * PHI)) <= 1,
                   st.get('drawn'))
             check(f'{kind}: remote connection is a module of the bar',
-                  st.get('modules', {}).get('remote') is True and '192.0.2.10' in st.get('remote_text', '')
-                  and 'RDP FPS' in st.get('remote_text', '') and st.get('modules', {}).get('clock') is True,
+                  st.get('modules', {}).get('remote') is True and st.get('remote_text') == '\U000f011c'
+                  and st.get('modules', {}).get('clock') is True,
                   st.get('remote_text'))
             check(f'{kind}: window opened', open_window())
             st = shot(f'{kind}-window')
@@ -215,7 +215,7 @@ def main():
             check(f'{kind}: collapsed to its content', st.get('grown') is False
                   and st.get('drawn', {}).get('width', 0) <= span and st.get('drawn', {}).get('height') == round(row), st.get('drawn'))
             check(f'{kind}: the remote module stays in the collapsed bar',
-                  st.get('modules', {}).get('remote') is True and 'RDP FPS' in st.get('remote_text', ''), st.get('dropped'))
+                  st.get('modules', {}).get('remote') is True and st.get('remote_text') == '\U000f011c', st.get('dropped'))
             if phone:
                 check('phone: the row and every target are the touch target tall',
                       row >= st.get('touch_target', 1e9) and st.get('hit', 0) >= st.get('touch_target', 1e9), (row, st.get('hit')))

@@ -194,6 +194,21 @@ class ReorderEndsByItself(unittest.TestCase):
         self.assertIn("lamp.touchReorder()", lamp.split("function movePin(", 1)[1].split("\n", 3)[1])
 
 
+class RemoteDeviceIsAnIcon(unittest.TestCase):
+    """The top bar shows a connected remote device as an icon, never as its network address."""
+
+    def test_the_remote_element_is_only_a_glyph(self):
+        with open(os.path.join(QS_DIR, "PanelWindow.qml"), encoding="utf-8") as fh:
+            bar = fh.read()
+        block = bar.split("id: remoteGlyph", 1)[1].split("Glyph {", 1)[0]
+        text = [line.strip() for line in block.splitlines() if line.strip().startswith("text:")][0]
+        if text == "text: pill.remoteText":         # the top bar's own binding (one bar on every output)
+            text = bar.split("readonly property string remoteText:", 1)[1].splitlines()[0]
+        self.assertNotIn("peer", text)
+        self.assertNotIn("remoteHost", text)
+        self.assertRegex(block.split("Accessible.name:", 1)[1].splitlines()[0], r"peer|remoteHost")
+
+
 class PluginHostTests(unittest.TestCase):
     """Runs the C++ unit tests for wobble_model.hpp and lampmath.hpp (positive and negative controls)."""
 
