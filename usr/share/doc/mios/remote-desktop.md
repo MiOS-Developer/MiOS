@@ -184,6 +184,30 @@ Your files, settings and installed programs are the same. So:
 - The 3D room, touch and pen devices, and game controllers belong to the screen.
   Touch on an RDP client works as a pointer.
 
+**Where windows open, and where they wait** (`[desktop.remote_windows]`, run
+by `miosd placement` in both kinds of desktop). An app you start from the dock
+or the app menu opens on the display that dock is on. With
+`[remote.rdp].mode = "virtual"`, and in a WSL guest, the RDP client is a
+second display of the live session (`[remote.rdp].virtual_output`,
+`HEADLESS-MIOS-RDP`), and so:
+
+- an app started from the dock on the RDP display opens there, even when
+  somebody at the machine moved the mouse in the meantime;
+- an app started any other way (MiOS AI, a terminal) opens on the display
+  that has the focus, which is the one the last pointer was on, and belongs
+  to it when that is the RDP display;
+- when the client disconnects, the server removes its display
+  `[remote.rdp].linger_seconds` later, and its windows move to the main
+  display (`[desktop.hyprland.monitors.<name>].primary`, else the screen at
+  0,0);
+- when the client connects again, they go back to its display;
+- a window you drag to the machine's screen while connected stays there.
+
+A desktop of your own has only its own display. It is switched off, never
+removed, while nobody watches, so its windows wait on it for the next
+connection. Moving a running window into another desktop is not possible
+(Wayland has no handoff between compositors).
+
 **Several clients** of the same person share one remote desktop; its display has
 the size of the one that changed it last. VNC and RDP reach the same one.
 

@@ -26,6 +26,8 @@ mod placement;
 #[cfg(target_os = "linux")]
 mod remote_login;
 #[cfg(target_os = "linux")]
+mod remote_windows;
+#[cfg(target_os = "linux")]
 mod remote_sessions;
 #[cfg(target_os = "linux")]
 mod resume;

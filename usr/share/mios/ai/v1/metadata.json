@@ -3,8 +3,8 @@
   "total_files_scanned": 4644,
   "total_metadata_entries": 3775,
   "total_hints": 3768,
-  "total_functions_indexed": 2929,
-  "total_related_links": 8084,
+  "total_functions_indexed": 2934,
+  "total_related_links": 8092,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -1308,7 +1308,7 @@
     },
     {
       "path": "automation/10-locale-theme.sh",
-      "hint": "Lets every Flatpak app see the shared look and compiles the dconf and GSettings defaults of the desktop.",
+      "hint": "Configures a unified dark theme across all UI toolkits (GTK3/4, Qt5/6, Electron, Flatpak) by applying dconf settings, environment variables, and global Flatpak overrides.",
       "related": [
         "mios-flatpak-init"
       ],
@@ -3803,6 +3803,28 @@
       "has_shebang": false
     },
     {
+      "path": "etc/gtk-3.0/gtk.css",
+      "hint": "System-wide GTK3 CSS override providing mandatory rounded corners and shadows for all GTK3 applications, including Flatpaks, to ensure consistent UI styling across legacy and modern desktop components. */ */ */ */ */",
+      "related": [
+        "mios-flatpak-overrides-apply */"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "etc/gtk-4.0/gtk.css",
+      "hint": "System-wide GTK4/libadwaita CSS override that enforces 15px rounded corners and drop shadows on window.csd elements to ensure consistent UI styling across native and Flatpak applications. */ */ */ */ */",
+      "related": [
+        "mios-flatpak-overrides-apply */"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "etc/kdump.conf",
       "hint": "Kdump configuration for automated zstd crash dump extraction (task_459).",
       "related": [],
@@ -5709,53 +5731,12 @@
       "has_shebang": false
     },
     {
-      "path": "src/mios-rs/miosd/src/bin/mios-compositor-exec.rs",
-      "hint": "Starts Hyprland with CAP_SYS_NICE, which Intel and NVIDIA demand for a high-priority graphics context. Only",
-      "related": [
-        "tools/native/mios-gen/src/render.rs",
-        "automation/65-bake-hyprland.sh",
-        "usr/share/doc/mios/compositor-priority.md"
-      ],
-      "functions": [
-        "main",
-        "trusted",
-        "pass_on"
-      ],
-      "doc": null,
-      "comment_style": "slash",
-      "has_shebang": false
-    },
-    {
       "path": "src/mios-rs/miosd/src/cli.rs",
       "hint": "Entry dispatcher for mios CLI: the binary verb dispatcher, shell completions and the OpenAI-compatible /v1 chat fallback.",
       "related": [
         "usr/bin/mios",
         "MIOS_AI_ENDPOINT",
         "usr/libexec/mios/"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "slash",
-      "has_shebang": false
-    },
-    {
-      "path": "src/mios-rs/miosd/src/compositor.rs",
-      "hint": "miosd compositor -- keeps every compositor smooth on a busy machine: priority, processor cores and graphics memory",
-      "related": [
-        "src/mios-rs/miosd/src/compositor/plan.rs",
-        "usr/share/mios/mios.toml"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "slash",
-      "has_shebang": false
-    },
-    {
-      "path": "src/mios-rs/miosd/src/compositor/plan.rs",
-      "hint": "miosd compositor, pure part: the [desktop.compositor] settings, how many hardware threads a compositor needs",
-      "related": [
-        "src/mios-rs/miosd/src/compositor.rs",
-        "usr/share/mios/mios.toml"
       ],
       "functions": [],
       "doc": null,
@@ -6329,6 +6310,21 @@
         "Catalogue::ssh_reach",
         "run"
       ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/remote_windows.rs",
+      "hint": "miosd placement for remote displays ([desktop.remote_windows]): an app started from a dock or the app menu opens on that dock's display, and the windows of a remote display go to the main display when its client disconnects and back to it when the client reconnects.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "src/mios-rs/miosd/src/placement.rs",
+        "usr/share/mios/quickshell/DockLamp.qml",
+        "usr/share/mios/quickshell/AppLaunch.qml",
+        "usr/share/doc/mios/remote-desktop.md"
+      ],
+      "functions": [],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -6930,6 +6926,18 @@
       "has_shebang": true
     },
     {
+      "path": "tests/fixtures/mios-vnc/rfb.py",
+      "hint": "A small RFB 3.8 client for tests: VeNCrypt X509Plain sign-in, asks for a desktop size, sends pointer and keys, and reads the server's size changes.",
+      "related": [
+        "tests/test-remote-own-desktop.py",
+        "tools/native/mios-gen/src/remote_desktop.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "tests/fixtures/mios-xbox/fixture-identity.toml",
       "hint": "Test-only identity and SSH-key overlay layer for the mios-xbox spec, build and provisioning tests; holds no real credential.",
       "related": [
@@ -7328,20 +7336,6 @@
         "usr/share/mios/mios.toml [wsl2.kernel]",
         "tools/native/mios-gen/src/wsl_kernel.rs",
         "usr/share/doc/mios/wsl-kms.md"
-      ],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/tests.md",
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "tests/powershell/WslMirrored.Tests.ps1",
-      "hint": "Pester unit tests for MiOS-DEV under WSL mirrored networking and for where the guest is started: build-mios.ps1 Set-MiosLanPortProxy removes every forward on a MiOS port (it would hold that port on Windows, where the guest now listens itself) and leaves foreign forwards; Get-MiosLanExposureDrift reports such forwards; the keep-alive and the session task start the guest only from a Windows desktop session, never session 0 (WSLg's window client runs in the session that starts the guest). Stubs and TestDrive only: no netsh, registry, task or WSL of the host is touched.",
-      "related": [
-        "build-mios.ps1",
-        "usr/share/mios/windows/mios-wsl-keepalive.ps1",
-        "usr/share/mios/windows/mios-wsl-session-task.ps1",
-        "usr/share/mios/mios.toml [wsl2]"
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
@@ -8263,19 +8257,6 @@
       "has_shebang": true
     },
     {
-      "path": "tests/test-compositor-priority.py",
-      "hint": "Compositors before everything else ([desktop.compositor]): every compositor MiOS starts is covered, the service",
-      "related": [
-        "usr/share/mios/mios.toml",
-        "src/mios-rs/miosd/src/compositor.rs",
-        "usr/lib/systemd/system/mios-compositor.service"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "tests/test-compute-devices.py",
       "hint": "Tests compute_devices.py with made-up hardware: what a machine really has, and which saved entries are refused.",
       "related": [
@@ -8558,7 +8539,6 @@
         "Sandbox",
         "SystemThemeDefaults",
         "SessionEnvironment",
-        "FlatpakEnvironment",
         "SteamNotifications",
         "SessionServices",
         "OnScreenKeyboard",
@@ -10575,19 +10555,6 @@
       "has_shebang": true
     },
     {
-      "path": "tests/test-mios-wsl-sshd-ports.py",
-      "hint": "Tests for usr/libexec/mios/mios-wsl-sshd-ports and the sshd.service drop-in that runs it: under WSL mirrored networking the guest's sshd drops [ports].ssh from its configured ports and keeps the rest, podman's machine port too (the Windows host's admin sshd holds [ports].ssh on the shared ports); NAT guests, Blades and bare metal keep their configured ports; a failing helper never stops sshd. Fake systemd-detect-virt, wslinfo, sshd -T and mios-toml-get only.",
-      "related": [
-        "usr/libexec/mios/mios-wsl-sshd-ports",
-        "usr/share/mios/mios.toml [units.\"sshd.service.d/10-mios-wsl2.conf\"]",
-        "usr/lib/systemd/system/sshd.service.d/10-mios-wsl2.conf"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "tests/test-mios-xbox-aio-devices.py",
       "hint": "Two-sided tests for xbox-bm-01/37: one MiOS-Xbox image for VMs and bare metal (guest steps gated per PCI device at setup, executed in PowerShell) and one Looking Glass server; spec, image gate and probe each name a planted defect.",
       "related": [
@@ -11530,7 +11497,6 @@
         "TestSidePanels",
         "TestChatAnswers",
         "TestBrowserFeatures",
-        "TestBuiltInModels",
         "TestWebAssistants",
         "TestGate",
         "TestStage"
@@ -11865,6 +11831,23 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-remote-own-desktop.py",
+      "hint": "Opt-in end-to-end check of a remote connection's own MiOS desktop (MIOS_REMOTE_DESKTOP_LIVE=1): the real `mios-gen remote-desktop vnc-serve`, wayvnc, the headless desktop and an RFB client on 127.0.0.1 -- nothing starts before sign-in, the display takes the client's size, pointer and keys arrive in it, a second connection comes back to the same windows, and neither input devices nor the user manager of the machine change.",
+      "related": [
+        "tools/native/mios-gen/src/nested_headless.rs",
+        "tools/native/mios-gen/src/remote_desktop.rs",
+        "tests/fixtures/mios-vnc/rfb.py",
+        "usr/share/doc/mios/remote-desktop.md"
+      ],
+      "functions": [
+        "outer",
+        "Desk"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-remote-session-catalogue.py",
       "hint": "SSOT tests for the remote-session catalogue ([remote.sessions]) and the web-terminal logon: every role, transport and entry reference names an SSOT key, each MiOS host offers its IDE (code-server) over its serve route and an ssh tunnel, a guest role can never claim a GPU-encoded stream (the Blade owns the hardware), Windows RDP signs in only with local [identity] accounts and warns before another user, and the bash web terminal opens the remote logon. With a miosd (MIOSD, else a built or installed one) it resolves real targets per transport and proves no credential reaches them.",
       "related": [
@@ -11872,6 +11855,23 @@
         "src/mios-rs/miosd/src/remote_sessions.rs",
         "src/mios-rs/miosd/src/sessions.rs",
         "usr/libexec/mios/mios-ttyd-launch"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-remote-windows.py",
+      "hint": "Contract tests for windows of remote displays ([desktop.remote_windows], miosd placement): SSOT keys, the dock's launch record, both kinds of desktop and the guide hold here and fail before the change; MIOS_CARGO_TESTS=1 also runs the Rust decisions (a remote dock's app opens on the remote display, its windows go to the main display on disconnect and back on reconnect).",
+      "related": [
+        "src/mios-rs/miosd/src/remote_windows.rs",
+        "src/mios-rs/miosd/src/placement.rs",
+        "usr/share/mios/mios.toml",
+        "usr/share/mios/quickshell/DockLamp.qml",
+        "usr/share/mios/quickshell/AppLaunch.qml",
+        "usr/share/mios/quickshell/Search.qml",
+        "usr/share/doc/mios/remote-desktop.md"
       ],
       "functions": [],
       "doc": null,
@@ -15207,7 +15207,7 @@
     },
     {
       "path": "tools/native/mios-gen/src/mem_admit.rs",
-      "hint": "Memory admission (`mios-gen mem-admit`, nested-session launches): refuse, or wait, while /proc/meminfo MemAvailable is below the floor, so agent builds and nested sessions cannot drive the operator's host into the OOM killer. Heavy work keeps [system.memory_admission].min_available_mb; a nested desktop has its own, lower nested_session_min_available_mb.",
+      "hint": "Memory admission for heavy work (`mios-gen mem-admit`, nested-session launches): refuse, or wait, while /proc/meminfo MemAvailable is below [system.memory_admission].min_available_mb, so agent builds and nested sessions cannot drive the operator's host into the OOM killer.",
       "related": [
         "usr/share/mios/mios.toml [system.memory_admission]",
         "tools/native/mios-gen/src/nested_session.rs",
@@ -15278,6 +15278,22 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-gen/src/nested_headless.rs",
+      "hint": "The MiOS desktop without a screen that a remote connection gets (`mios-gen nested-session --target headless`,",
+      "related": [
+        "tools/native/mios-gen/src/nested_session.rs",
+        "tools/native/mios-gen/src/wl_screenless.rs"
+      ],
+      "functions": [
+        "Desk",
+        "Session",
+        "Clients"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-gen/src/nested_session.rs",
       "hint": "Isolated native MiOS desktop sessions for many uses: a parent PiP/window (default), a whole attached output for a second local user, the parent's remote display output (RDP/VNC), or a Hypr3D room window; per-session seat/user identity, private tmux namespace and assigned evdev nodes bound into its namespace.",
       "related": [
@@ -15324,8 +15340,9 @@
     },
     {
       "path": "tools/native/mios-gen/src/remote_desktop.rs",
-      "hint": "[remote.sessions] + [remote.transports] + [remote.vnc] consumer: the desktop session type -> remote transport map with per-host availability and how a client reaches the host on the tailnet (`transports`; a WSL guest: its Windows host's address), the VNC transport into the operator's LIVE MiOS (Hyprland) session -- wayvnc on a dedicated HEADLESS-* output so it works without a physical display, PAM auth inside VeNCrypt X.509 TLS with a host certificate generated on first start (`vnc-enabled`, `vnc-config`, `vnc-serve`, `vnc-stop`) -- and its tailnet-only firewalld allowance (`firewall`).",
+      "hint": "[remote.sessions] + [remote.transports] + [remote.vnc] consumer: the desktop session type -> remote transport map with per-host availability and how a client reaches the host on the tailnet (`transports`; a WSL guest: its Windows host's address), the VNC transport -- wayvnc attached per connection to the person's own desktop without a screen (nested_headless.rs) or, on [ports].vnc_live, to the live one, PAM auth inside VeNCrypt X.509 TLS with a host certificate generated on first start (`vnc-enabled`, `vnc-config`, `vnc-serve`) -- and its tailnet-only firewalld allowance (`firewall`).",
       "related": [
+        "tools/native/mios-gen/src/nested_headless.rs",
         "tools/native/mios-service-core/src/remote_avail.rs",
         "tools/native/mios-service-core/src/tailnet.rs",
         "usr/share/mios/mios.toml [remote.vnc]",
@@ -15341,6 +15358,7 @@
         "wayvnc_config",
         "wayvnc_argv",
         "HostFacts",
+        "attach",
         "sessions_report",
         "Firewall",
         "firewall_apply",
@@ -15569,6 +15587,22 @@
         "tools/native/mios-gen/src/gpu_topology.rs"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-gen/src/wl_screenless.rs",
+      "hint": "The parent of a MiOS desktop that has no screen (`mios-gen nested-session --target headless`): a Wayland server",
+      "related": [
+        "tools/native/mios-gen/src/nested_session.rs",
+        "tools/native/mios-gen/src/wl_device_proxy.rs (wire helpers)"
+      ],
+      "functions": [
+        "Screenless",
+        "serve",
+        "Client"
+      ],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -26040,19 +26074,6 @@
       "has_shebang": false
     },
     {
-      "path": "usr/lib/systemd/system/mios-compositor.service",
-      "hint": "Priority, cores and graphics memory for every compositor ([desktop.compositor]). Not root: root could write to",
-      "related": [
-        "src/mios-rs/miosd/src/compositor.rs",
-        "usr/share/doc/mios/compositor-priority.md",
-        "usr/lib/systemd/system-preset/90-mios.preset"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/lib/systemd/system/mios-compute.target",
       "hint": "Defines the compute systemd target for MiOS, representing a compute/worker node.",
       "related": [
@@ -27903,7 +27924,7 @@
     },
     {
       "path": "usr/lib/systemd/system/sshd.service.d/10-mios-wsl2.conf",
-      "hint": "Configures sshd.service to only start if not in a WSL environment or if a podman-specific SSH config exists, preventing port 22 collisions with Windows host services while ensuring podman-machine functionality. Under WSL mirrored networking the guest shares the Windows host ports: mios-wsl-sshd-ports drops [ports].ssh from the ports of sshd (it keeps [ports].ssh_wsl and the podman machine port), since the Windows admin sshd holds [ports].ssh; elsewhere it adds nothing.",
+      "hint": "Configures sshd.service to only start if not in a WSL environment or if a podman-specific SSH config exists, preventing port 22 collisions with Windows host services while ensuring podman-machine functionality.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -28350,6 +28371,21 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/user/mios-desktop-session@.service",
+      "hint": "A MiOS desktop without a screen for remote connections (instance = seat label): own compositor, outputs, input, sound, D-Bus and runtime directory -- `mios-gen nested-session --target headless`.",
+      "related": [
+        "tools/native/mios-gen/src/nested_headless.rs",
+        "tools/native/mios-gen/src/nested_session.rs",
+        "usr/lib/systemd/user/mios-vnc.service",
+        "usr/share/doc/mios/remote-desktop.md",
+        "mios.toml [desktop.nested.targets.headless]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/user/mios-hardware-fallback.service",
       "hint": "Automated network and audio fallback manager with operator desktop alert daemon (task_476, task_2709).",
       "related": [],
@@ -28415,10 +28451,9 @@
     },
     {
       "path": "usr/lib/systemd/user/mios-shell-settings.service",
-      "hint": "Rewrites the desktop shell's theme.json (colours, panel and menu settings) and the look of all other programs from mios.toml.",
+      "hint": "Rewrites the desktop shell's theme.json (colours, panel and menu settings) from mios.toml.",
       "related": [
         "usr/libexec/mios/mios-sync-theme",
-        "usr/libexec/mios/mios-theme-render",
         "usr/share/mios/quickshell/Theme.qml"
       ],
       "functions": [],
@@ -28453,10 +28488,25 @@
       "has_shebang": false
     },
     {
-      "path": "usr/lib/systemd/user/mios-vnc.service",
-      "hint": "wayvnc into the operator's live MiOS (Hyprland) session on a HEADLESS-* output: TLS with PAM sign-in on [ports].vnc, gated by [remote.vnc].enabled -- `mios-gen remote-desktop vnc-serve`.",
+      "path": "usr/lib/systemd/user/mios-vnc-live.service",
+      "hint": "wayvnc into the live MiOS session's own screen, for a connection that asks for it ([ports].vnc_live, [remote.vnc].share_live); same sign-in as mios-vnc.service, no output is added.",
       "related": [
         "tools/native/mios-gen/src/remote_desktop.rs",
+        "usr/lib/systemd/user/mios-vnc.service",
+        "usr/share/doc/mios/remote-desktop.md",
+        "mios.toml [remote.vnc]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/user/mios-vnc.service",
+      "hint": "wayvnc into the person's own MiOS desktop without a screen: TLS with PAM sign-in on [ports].vnc, gated by [remote.vnc].enabled -- `mios-gen remote-desktop vnc-serve`.",
+      "related": [
+        "tools/native/mios-gen/src/remote_desktop.rs",
+        "usr/lib/systemd/user/mios-desktop-session@.service",
         "usr/lib/systemd/system/mios-vnc-firewall.service",
         "usr/lib/pam.d/wayvnc",
         "usr/share/doc/mios/remote-desktop.md",
@@ -32097,7 +32147,8 @@
         "mios-flatpak-init.service"
       ],
       "functions": [
-        "_log"
+        "_log",
+        "_toml_get"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -32131,15 +32182,17 @@
     },
     {
       "path": "usr/libexec/mios/mios-flatpak-overrides-apply",
-      "hint": "Gives every Flatpak app the MiOS permissions and environment from mios.toml: folders of the shared look, cursor, and how apps draw (Wayland and the newest renderer, software rendering on WSLg). With --environment only the environment.",
+      "hint": "Executes `flatpak override` to apply global theme, portal, and cursor settings from `mios.toml` to all flatpak applications, ensuring consistent UI styling across the system.",
       "related": [
         "/usr/libexec/mios/mios-flatpak-overrides-apply",
-        "/usr/libexec/mios/mios-flatpak-init",
+        "/etc/mios/mios.toml",
         "/usr/share/mios/mios.toml",
-        "mios-hermes-firstboot"
+        "mios-hermes-firstboot",
+        "mios-flatpak-init",
+        "mios-cursor-ensure"
       ],
       "functions": [
-        "main"
+        "_toml_get"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -33477,7 +33530,7 @@
     },
     {
       "path": "usr/libexec/mios/mios-portal-probe",
-      "hint": "MiOS-Portal live probe: launches an isolated headless MiOS-Portal (temporary profile, its own memory-capped user scope, Marionette) and checks (layout) the sketch layout against [desktop.portal.gecko.layout] with per-state screenshots and DOM geometry, (beyond) that what comes next in a page lies under its pinned panels, (assistants) that the browser still puts a question into an assistant's text box, or (egress) that no DNS lookup or socket leaves loopback, tracking every process of the scope's cgroup (the real firefox-bin and its children, never a wrapper PID).",
+      "hint": "MiOS-Portal live probe: launches an isolated headless MiOS-Portal (temporary profile, its own memory-capped user scope, Marionette) and checks (layout) the sketch layout against [desktop.portal.gecko.layout] with per-state screenshots and DOM geometry, (beyond) that what comes next in a page lies under its pinned panels, or (egress) that no DNS lookup or socket leaves loopback, tracking every process of the scope's cgroup (the real firefox-bin and its children, never a wrapper PID).",
       "related": [
         "usr/share/mios/mios.toml",
         "src/mios-portal/install/",
@@ -34831,19 +34884,6 @@
       ],
       "functions": [],
       "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "usr/libexec/mios/mios-wsl-sshd-ports",
-      "hint": "Writes the sshd port arguments of a WSL guest before sshd starts (sshd.service ExecStartPre). Under WSL mirrored networking the guest shares the Windows host's addresses and ports, and the Windows host's own admin sshd holds [ports].ssh, so the guest's sshd listens on every port of its configuration but [ports].ssh, and always on [ports].ssh_wsl (\"-p\" per port, which makes sshd ignore the Port lines; the list comes from `sshd -T`, so podman's machine port stays; without that list sshd keeps its configured ports). Everywhere else (NAT guests, Blades, bare metal) the file is empty and sshd keeps its configured ports.",
-      "related": [
-        "usr/share/mios/mios.toml [ports].ssh [ports].ssh_wsl [units.\"sshd.service.d/10-mios-wsl2.conf\"]",
-        "automation/46-sshd-port.sh",
-        "tests/test-mios-wsl-sshd-ports.py"
-      ],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/windows.md",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -38703,21 +38743,6 @@
         "tests/test-mcp-federation.py",
         "tests/test-blender-mcp-real.py",
         "tests/test-blender-mcp-live.py"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/share/doc/mios/compositor-priority.md",
-      "hint": "Why and how MiOS gives every compositor priority, the fewest processor cores and its graphics memory; what the rights allow, what each make of graphics card supports, the measurements, how to check and switch off.",
-      "related": [
-        "usr/share/mios/mios.toml",
-        "src/mios-rs/miosd/src/compositor.rs",
-        "src/mios-rs/miosd/src/bin/mios-compositor-exec.rs",
-        "usr/share/mios/hyprland/plugins/mios-pacing/fork_guard.hpp",
-        "usr/lib/systemd/system/mios-compositor.service"
       ],
       "functions": [],
       "doc": null,
@@ -42983,7 +43008,7 @@
     },
     {
       "path": "usr/share/doc/mios/remote-desktop.md",
-      "hint": "Operator guide for the remote desktop transports per desktop session type: the [remote.sessions] map (MiOS/Hyprland -> RDP live or VNC, GNOME -> the GRD remote login on [ports].rdp, MiOS-Tmux -> SSH or ttyd), the VNC transport into the live Hyprland session on a headless output (mios-vnc.service, PAM over TLS, tailnet-only firewall), and how headless Hyprland and headless GNOME behave inside the MiOS-DEV WSL guest.",
+      "hint": "Operator guide for the remote desktop transports per desktop session type: the [remote.sessions] map (MiOS/Hyprland -> RDP live or VNC, GNOME -> the GRD remote login on [ports].rdp, MiOS-Tmux -> SSH or ttyd), the desktop of one's own a remote connection gets (mios-desktop-session@.service), what opens where in it, the shared live screen, the VNC transport (PAM over TLS, tailnet-only firewall), and how headless Hyprland and headless GNOME behave inside the MiOS-DEV WSL guest.",
       "related": [
         "usr/share/mios/mios.toml",
         "tools/native/mios-gen/src/remote_desktop.rs",
@@ -44904,35 +44929,11 @@
       "has_shebang": false
     },
     {
-      "path": "usr/share/mios/hyprland/plugins/mios-pacing/fork_guard.hpp",
-      "hint": "mios-pacing fork guard: lets the compositor be pinned to a few cores without pinning what it starts.",
-      "related": [
-        "src/mios-rs/miosd/src/compositor.rs",
-        "usr/share/mios/hyprland/plugins/mios-pacing/main.cpp"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/share/mios/hyprland/plugins/mios-pacing/main.cpp",
       "hint": "mios-pacing -- a per-output compositor frame cap for Hyprland 0.57 (MiOS original source; [desktop.framerate]).",
       "related": [
         "usr/share/mios/hyprland/plugins/mios-pacing/pacing.hpp",
         "usr/share/mios/hyprland/plugins/mios-pacing/Makefile"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/share/mios/hyprland/plugins/mios-pacing/nice_cap.hpp",
-      "hint": "mios-pacing: gives up CAP_SYS_NICE. On Intel and NVIDIA cards the desktop session starts Hyprland through",
-      "related": [
-        "src/mios-rs/miosd/src/bin/mios-compositor-exec.rs",
-        "usr/share/mios/hyprland/plugins/mios-pacing/main.cpp"
       ],
       "functions": [],
       "doc": null,
@@ -44958,15 +44959,6 @@
         "usr/share/mios/hyprland/plugins/mios-pacing/capture_guard.hpp",
         "usr/share/mios/hyprland/plugins/mios-pacing/Makefile"
       ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/share/mios/hyprland/plugins/mios-pacing/tests/fork_guard_test.cpp",
-      "hint": "Host test of the fork guard: what a pinned process starts gets every core, the process itself stays pinned.",
-      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -47389,6 +47381,18 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/mios/wayvnc/detached-size.patch",
+      "hint": "wayvnc that listens detached (mios-gen remote-desktop vnc-serve) keeps the size a client asks for until it is attached to an output; applied by automation/70-bake-wayvnc-upstream.sh.",
+      "related": [
+        "automation/70-bake-wayvnc-upstream.sh",
+        "tools/native/mios-gen/src/remote_desktop.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/mios/web/Containerfile",
       "hint": "Consolidated web tools container image ('mios-web') deriving FROM localhost/mios-base. Combines searxng + firecrawl + crawl4ai.",
       "related": [
@@ -47646,7 +47650,7 @@
     },
     {
       "path": "usr/share/mios/windows/mios-wsl-keepalive.ps1",
-      "hint": "Keeps MiOS-DEV running on a Windows host ([wsl2].keep_alive). WSL stops a guest about 15 seconds after the last Windows process that uses it exits, whatever its systemd services do, and nothing starts it again. -Install turns that timeout off in the account's .wslconfig, stages this script in its profile and starts it at each of its logons (HKCU\\Run, no elevation); it then holds one `sleep infinity` in the guest and starts the guest again when it stops, so `wsl --shutdown` restarts it. It starts the guest only from a Windows desktop session, never from session 0 (services, SSH, tasks that run without a logon): WSL runs WSLg's window client (msrdc.exe) in the session that started the guest, and from session 0 no Linux window reaches the screen while WSLg's compositor restarts every 100 seconds. -Uninstall undoes all of that and lasts until somebody runs -Install on Windows. To stop the guest and free its memory: -Uninstall, then `wsl --shutdown`; -Install -Distro <name> brings it back.",
+      "hint": "Keeps MiOS-DEV running on a Windows host ([wsl2].keep_alive). WSL stops a guest about 15 seconds after the last Windows process that uses it exits, whatever its systemd services do, and nothing starts it again. -Install turns that timeout off in the account's .wslconfig, stages this script in its profile and starts it at each of its logons (HKCU\\Run, no elevation); it then holds one `sleep infinity` in the guest and starts the guest again when it stops, so `wsl --shutdown` restarts it. -Uninstall undoes all of that and lasts until somebody runs -Install on Windows. To stop the guest and free its memory: -Uninstall, then `wsl --shutdown`; -Install -Distro <name> brings it back.",
       "related": [
         "usr/share/mios/mios.toml [wsl2]",
         "build-mios.ps1 (Set-MiosGuestKeepAlive)",
@@ -47769,6 +47773,18 @@
         "usr/libexec/mios/mios-terminal",
         "src/mios-rs/miosd/src/sessions.rs",
         "usr/share/mios/mios.toml [terminal.sessions]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/wireplumber/wireplumber.conf.d/50-mios-desktop-session.conf",
+      "hint": "WirePlumber profile of a MiOS desktop without a screen: it manages streams and the remote client's speaker and microphone, opens no sound card, camera or Bluetooth device and keeps no state, so the live session's sound stays untouched. Used only with `wireplumber -p mios-desktop-session`.",
+      "related": [
+        "tools/native/mios-gen/src/nested_headless.rs",
+        "usr/share/mios/mios.toml [desktop.nested.targets.headless]"
       ],
       "functions": [],
       "doc": null,

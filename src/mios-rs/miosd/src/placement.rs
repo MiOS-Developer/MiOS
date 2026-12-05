@@ -32,6 +32,8 @@ use regex::Regex;
 use serde_json::Value as Json;
 use toml::Value;
 
+use crate::remote_windows::{self, Client as RemoteClient, Monitor};
+
 #[derive(clap::Subcommand, Debug)]
 pub enum PlacementCommand {
     /// Watch the Hyprland event socket: size and center rule-floated windows, tile them once moved
@@ -81,6 +83,8 @@ pub struct Config {
     pub opening: Option<mios_resolver::window_opening::Policy>,
     /// [desktop.hyprland.placement.games]: game windows open on the focused output (see [`game_plan`]).
     pub games: Option<mios_resolver::window_opening::Games>,
+    /// [desktop.remote_windows] when enabled: windows of remote displays ([`crate::remote_windows`]).
+    pub remote: Option<crate::remote_windows::Config>,
 }
 
 /// One SSOT window rule (other than placement) reduced to the match keys a client JSON carries.
@@ -152,6 +156,7 @@ impl Config {
             excludes: exclusions(doc)?,
             opening: mios_resolver::window_opening::Policy::from_ssot(doc)?,
             games: mios_resolver::window_opening::Games::from_ssot(doc)?,
+            remote: crate::remote_windows::Config::from_ssot(doc)?.filter(|r| r.enabled),
         };
         let ratio = |v: f64| v > 0.0 && v <= 1.0;
         if !ratio(cfg.width_ratio) || !ratio(cfg.max_width_ratio) || !ratio(cfg.max_height_ratio) {
@@ -645,6 +650,18 @@ pub struct GamePlan {
     /// their requested position falls in, e.g. 0,0 of the XWayland root = the leftmost output).
     pub workspace: Option<i64>,
     pub lua: String,
+}
+
+/// `monitors` (`j/monitors`) with display `id` as the only focused one.
+pub fn focus_on(monitors: &Json, id: i64) -> Json {
+    let mut m = monitors.clone();
+    for o in m.as_array_mut().into_iter().flatten() {
+        let f = o.get("id").and_then(Json::as_i64) == Some(id);
+        if let Some(o) = o.as_object_mut() {
+            o.insert("focused".into(), Json::Bool(f));
+        }
+    }
+    m
 }
 
 /// Lua pinning a fixed-size game's min_size/max_size (drags clamp to it). Refreshed whenever the game changes its
@@ -1516,6 +1533,10 @@ struct Server {
     x11: X11,
     pending: HashMap<String, u8>,
     buttons: Buttons,
+    /// Windows of remote displays; `opened_on`: the display a window was mapped on before it was moved to the
+    /// display of its launch (the placement rule sized it for that one).
+    homes: crate::remote_windows::Homes,
+    opened_on: HashMap<String, i64>,
 }
 
 fn geom_of(c: &Json) -> Option<(f64, f64, f64, f64)> {
@@ -1588,6 +1609,9 @@ impl Server {
 
     /// Decide on a freshly mapped window. Returns false while it should be retried.
     fn on_open(&mut self, address: &str) -> Result<bool, String> {
+        if !self.cfg.enabled {
+            return Ok(true);
+        }
         let clients = self.clients()?;
         let Some(c) = clients
             .iter()
@@ -1660,10 +1684,17 @@ impl Server {
             let pin = kind == GameKind::Fixed
                 && xwayland
                 && self.cfg.games.as_ref().is_some_and(|x| x.pin_fixed_size);
+            // A game moved to the display of its dock launch stays there: that display counts as the focused one.
+            let mut monitors = self.hypr.json("monitors")?;
+            if self.opened_on.contains_key(address) {
+                if let Some(id) = c.get("monitor").and_then(Json::as_i64) {
+                    monitors = focus_on(&monitors, id);
+                }
+            }
             let Some(plan) = game_plan(
                 &self.cfg,
                 c,
-                &self.hypr.json("monitors")?,
+                &monitors,
                 kind,
                 declared,
                 Some(&self.cfg.managed_tag),
@@ -1725,9 +1756,15 @@ impl Server {
         // pixel-mode sizes depending on Hyprland internals, so accept either basis.
         let tol = self.cfg.size_tolerance;
         let fits = |(rw, rh): (f64, f64)| (rw - w).abs() <= tol && (rh - h).abs() <= tol;
-        let scale = monitors_scale(&self.hypr, mon_id);
-        if !fits(rule_size(&self.cfg, m.w, m.h))
-            && !fits(rule_size(&self.cfg, m.w * scale, m.h * scale))
+        // A window moved to the display of its launch was sized by the rule for the display it was mapped on.
+        let (fit_id, fm) = self
+            .opened_on
+            .get(address)
+            .and_then(|i| monitors.get(i).map(|b| (*i, b)))
+            .unwrap_or((mon_id, m));
+        let scale = monitors_scale(&self.hypr, fit_id);
+        if !fits(rule_size(&self.cfg, fm.w, fm.h))
+            && !fits(rule_size(&self.cfg, fm.w * scale, fm.h * scale))
         {
             self.log(&format!(
                 "{address}: floated at {w}x{h}, not the placement size; left alone"
@@ -1764,6 +1801,145 @@ impl Server {
         Ok(true)
     }
 
+    fn remote_state(&self) -> Result<(Vec<Monitor>, Vec<RemoteClient>), String> {
+        Ok((
+            remote_windows::monitors(&self.hypr.json("monitors")?),
+            remote_windows::clients(&self.hypr.json("clients")?),
+        ))
+    }
+
+    fn remote_apply(&self, moves: Vec<remote_windows::Move>) -> Result<(), String> {
+        for m in moves {
+            self.hypr.eval(&m.lua())?;
+            self.log(&format!("{}: to {} (remote display)", m.address, m.output));
+        }
+        Ok(())
+    }
+
+    fn instance(&self) -> String {
+        self.hypr
+            .dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    /// Where windows belong survives a restart of this service (not of the compositor).
+    fn remote_save(&self) {
+        let Some(r) = &self.cfg.remote else {
+            return;
+        };
+        let path = runtime_dir().join(&r.state_file);
+        let tmp = path.with_extension("new");
+        let body = self.homes.to_json(&self.instance()).to_string();
+        if let Err(e) = std::fs::write(&tmp, body + "\n").and_then(|_| std::fs::rename(&tmp, &path))
+        {
+            self.log(&format!("{}: {e}", path.display()));
+        }
+    }
+
+    fn remote_load(&mut self) -> Result<(), String> {
+        self.homes = remote_windows::Homes::default();
+        self.opened_on.clear();
+        let Some(r) = self.cfg.remote.clone() else {
+            return Ok(());
+        };
+        let saved = std::fs::read_to_string(runtime_dir().join(&r.state_file))
+            .ok()
+            .and_then(|t| serde_json::from_str::<Json>(&t).ok())
+            .unwrap_or(Json::Null);
+        self.homes = remote_windows::Homes::from_json(&saved, &self.instance());
+        let (mons, all) = self.remote_state()?;
+        self.homes.adopt(&r, &all, &mons);
+        self.remote_save();
+        Ok(())
+    }
+
+    /// A window was mapped: to the display of its dock launch, and it belongs to a remote display it is on.
+    fn remote_open(&mut self, r: &remote_windows::Config, address: &str) -> Result<(), String> {
+        let raw = self.hypr.json("clients")?;
+        let Some(cj) = raw.as_array().and_then(|v| {
+            v.iter()
+                .find(|c| c.get("address").and_then(Json::as_str) == Some(address))
+        }) else {
+            return Ok(());
+        };
+        if !self.filtered(cj) {
+            return Ok(());
+        }
+        let all = remote_windows::clients(&raw);
+        let Some(c) = all.iter().find(|c| c.address == address) else {
+            return Ok(());
+        };
+        let mons = remote_windows::monitors(&self.hypr.json("monitors")?);
+        let record = std::env::var_os("MIOS_LAMP_LAUNCH_JSON")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| runtime_dir().join(&r.launch_file));
+        let pending =
+            remote_windows::launches(&std::fs::read_to_string(record).unwrap_or_default());
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as f64)
+            .unwrap_or(0.0);
+        if let Some(m) = self.homes.opened(r, c, &mons, &pending, now_ms) {
+            self.opened_on.insert(address.to_owned(), c.monitor);
+            self.remote_apply(vec![m])?;
+        }
+        Ok(())
+    }
+
+    /// Hyprland events for windows of remote displays; runs before placement sees the event.
+    fn remote_event(&mut self, name: &str, data: &str) -> Result<(), String> {
+        let Some(r) = self.cfg.remote.clone() else {
+            return Ok(());
+        };
+        let first = || addr(data.split(',').next().unwrap_or(""));
+        match name {
+            "openwindow" => self.remote_open(&r, &first())?,
+            "closewindow" => {
+                self.homes.closed(&addr(data));
+                self.opened_on.remove(&addr(data));
+            }
+            "movewindowv2" => {
+                let a = first();
+                let (mons, all) = self.remote_state()?;
+                if let Some(c) = all.iter().find(|c| c.address == a) {
+                    self.homes.moved(&r, c, &mons, Instant::now());
+                }
+            }
+            "moveworkspacev2" => {
+                let (mons, all) = self.remote_state()?;
+                self.homes.adopt(&r, &all, &mons);
+            }
+            "monitorremoved" => {
+                let (mons, all) = self.remote_state()?;
+                let moves = self
+                    .homes
+                    .removed(&r, data.trim(), &mons, &all, Instant::now());
+                self.remote_apply(moves)?;
+            }
+            "monitoradded" => self.homes.added(&r, data.trim(), Instant::now()),
+            _ => return Ok(()),
+        }
+        self.remote_save();
+        Ok(())
+    }
+
+    /// Returns to remote displays that came back, once they settled.
+    fn remote_due(&mut self) -> Result<(), String> {
+        if !self.homes.has_due() {
+            return Ok(());
+        }
+        let (mons, all) = self.remote_state()?;
+        let moves = self.homes.due(&mons, &all, Instant::now());
+        self.remote_apply(moves)
+    }
+
+    fn busy(&self) -> bool {
+        !(self.tracked.is_empty() && self.pending.is_empty() && self.games.is_empty())
+            || self.homes.has_due()
+    }
+
     fn rearm_all(&mut self) {
         let now = Instant::now();
         for t in self.tracked.values_mut() {
@@ -1777,6 +1953,13 @@ impl Server {
 
     fn handle(&mut self, line: &str) -> Result<(), String> {
         let (name, data) = line.split_once(">>").unwrap_or((line, ""));
+        if let Err(e) = self.remote_event(name, data) {
+            self.log(&format!("remote displays: {line}: {e}"));
+        }
+        if !self.cfg.enabled {
+            // Only the windows of remote displays: [desktop.hyprland.placement].enabled = false.
+            return Ok(());
+        }
         match name {
             "openwindow" => {
                 let a = addr(data.split(',').next().unwrap_or(""));
@@ -1944,6 +2127,9 @@ impl Server {
     }
 
     fn tick(&mut self) -> Result<(), String> {
+        if let Err(e) = self.remote_due() {
+            self.log(&format!("remote displays: {e}"));
+        }
         let pending: Vec<String> = self.pending.keys().cloned().collect();
         let mut first_err: Option<String> = None;
         for a in pending {
@@ -2094,8 +2280,8 @@ fn monitors_scale(h: &Hypr, id: i64) -> f64 {
 }
 
 fn serve(cfg: Config, class_filter: Option<String>) -> Result<(), String> {
-    if !cfg.enabled {
-        eprintln!("[miosd placement] disabled by [desktop.hyprland.placement].enabled");
+    if !cfg.enabled && cfg.remote.is_none() {
+        eprintln!("[miosd placement] disabled by [desktop.hyprland.placement].enabled and [desktop.remote_windows].enabled");
         return Ok(());
     }
     let class_filter = class_filter
@@ -2112,6 +2298,8 @@ fn serve(cfg: Config, class_filter: Option<String>) -> Result<(), String> {
         x11: X11::new(),
         pending: HashMap::new(),
         buttons: Buttons::new(),
+        homes: remote_windows::Homes::default(),
+        opened_on: HashMap::new(),
     };
     srv.log(&format!(
         "serving on {} (pointer buttons {})",
@@ -2122,13 +2310,16 @@ fn serve(cfg: Config, class_filter: Option<String>) -> Result<(), String> {
             "via evdev"
         }
     ));
-    srv.adopt()?;
+    if srv.cfg.enabled {
+        srv.adopt()?;
+    }
+    srv.remote_load()?;
     // Ticks run on a clock, not on receive timeouts: follow_mouse floods the stream with
     // activewindow events while the pointer moves, which must not starve drag detection.
     let mut next_tick = Instant::now();
     let mut stale = false;
     loop {
-        let idle = srv.tracked.is_empty() && srv.pending.is_empty() && srv.games.is_empty();
+        let idle = !srv.busy();
         let period = if idle {
             Duration::from_secs(5)
         } else {
@@ -2161,7 +2352,10 @@ fn serve(cfg: Config, class_filter: Option<String>) -> Result<(), String> {
                     srv.pending.clear();
                     srv.games.clear();
                     srv.x11 = X11::new();
-                    let _ = srv.adopt();
+                    if srv.cfg.enabled {
+                        let _ = srv.adopt();
+                    }
+                    let _ = srv.remote_load();
                     stale = false;
                 }
                 Ok(_) => stale = false,
@@ -2174,14 +2368,14 @@ fn serve(cfg: Config, class_filter: Option<String>) -> Result<(), String> {
                 srv.log(&format!("poll: {e}"));
                 stale = true;
             }
-            let idle = srv.tracked.is_empty() && srv.pending.is_empty() && srv.games.is_empty();
+            let idle = !srv.busy();
             next_tick = now
                 + if idle {
                     Duration::from_secs(5)
                 } else {
                     srv.cfg.poll
                 };
-        } else if !srv.pending.is_empty() || !srv.tracked.is_empty() || !srv.games.is_empty() {
+        } else if srv.busy() {
             next_tick = next_tick.min(now + srv.cfg.poll);
         }
     }
@@ -2506,6 +2700,45 @@ candidate_tag = "mios-place-game-candidate"
         serde_json::json!({"address": "0x55c311fcf040", "class": class, "at": [at.0, at.1], "size": [size.0, size.1],
             "monitor": 0, "workspace": {"id": 1, "name": "1"}, "floating": true, "fullscreen": 0, "pinned": false,
             "xwayland": true, "tags": tags})
+    }
+
+    #[test]
+    fn a_game_moved_to_its_launch_display_stays_on_it() {
+        // Started from the remote dock while the pointer was on the machine's screen: miosd moved it to DP-3's
+        // neighbour HDMI-A-1 (its launch's display); the focused one (DP-3) must not take it back.
+        let c = cfg_games("fit");
+        let w = game(
+            "steam_app_12",
+            (100, 100),
+            (640, 480),
+            &["mios-place-game-fixed*"],
+        );
+        let focused = game_plan(
+            &c,
+            &w,
+            &two_outputs(),
+            GameKind::Fixed,
+            Some((640.0, 480.0)),
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(focused.monitor, 1);
+        let mons = focus_on(&two_outputs(), 0);
+        assert_eq!(mons[0]["focused"], true);
+        assert_eq!(mons[1]["focused"], false);
+        let p = game_plan(
+            &c,
+            &w,
+            &mons,
+            GameKind::Fixed,
+            Some((640.0, 480.0)),
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(p.monitor, 0);
+        assert!(p.geometry.x < 1920 && p.workspace.is_none(), "{:?}", p);
     }
 
     #[test]

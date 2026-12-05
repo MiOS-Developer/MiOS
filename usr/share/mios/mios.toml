@@ -12215,6 +12215,25 @@ size_tolerance_px = 4
 open_tag = "mios-place-new"
 managed_tag = "mios-placed"
 
+# Windows of remote displays (`miosd placement`, mios-placement.service, in the live session and in a desktop of
+# one's own). A remote display is an output whose name starts with a [desktop.mobile].remote_name_prefixes entry
+# (the RDP display [remote.rdp].virtual_output, the own desktop's [desktop.nested.targets.headless].output).
+# An app started from the dock or the app menu opens on the display that dock is on: its window, mapped within
+# launch_match_ms of the launch (the dock's launch record launch_file in $XDG_RUNTIME_DIR, DockLamp.recordLaunch),
+# is moved there when Hyprland put it on another one. A window on a remote display belongs to it; one the person
+# drags to a local display while the remote one is there does not any more. When the remote display goes (its client
+# disconnected; [remote.rdp].linger_seconds later the server removes it), its windows move to the main display
+# ([desktop.hyprland.monitors.<name>].primary, else the local display at 0,0, else the first local one). When it comes
+# again, they go back to it return_settle_ms later. A desktop of one's own has only its own display, which is switched
+# off but never removed while nobody watches, so its windows wait on it. Where windows belong is kept in state_file
+# ($XDG_RUNTIME_DIR) across restarts of the service, for the same compositor.
+[desktop.remote_windows]
+enabled = true
+launch_match_ms = 30000
+return_settle_ms = 1500
+launch_file = "mios-lamp-launch.json"
+state_file = "mios-remote-windows.json"
+
 # Game windows (Steam/Proton/Wine/SDL/gamescope) open on the FOCUSED output, centred, resizable ones at the same
 # DPI-aware window_opening size as every window. Games defeated the general rule two ways: a game that declares a
 # fixed size (WM_NORMAL_HINTS min == max: Wine non-resizable windows, SDL without RESIZABLE) is floated by Hyprland
@@ -24092,6 +24111,7 @@ unit = [
     "tests/test-visual-glass-uniformity.py",
     "tests/test-device-forwarding.py",
     "tests/test-remote-desktop.py",
+    "tests/test-remote-windows.py",
     "tests/test-stream-host-capability.py",
     "tests/test-stream-ports-firewall.py",
     "tests/test-stream-launch-hints.py",
