@@ -204,7 +204,6 @@ MIOS_AGENT_PIPE_NO_PROGRESS_WINDOW	MIOS_MCP_AGENTS_OBSERVATION_REFRESH_S	keep-di
 MIOS_AGENT_PIPE_TOOL_LOOP_LIMIT	MIOS_DOCS_MAX_RETIRED_CODE_EXEMPTIONS	keep-distinct	# a tool-loop iteration cap vs a shrink-only ceiling that must equal its exemption register's size
 MIOS_TERMINAL_ROWS	MIOS_TERMINAL_MONITOR_ROWS	keep-distinct	# the default terminal's height vs the monitor window profile's own height; [terminal.install] and [terminal.reading] size their windows independently the same way
 MIOS_CRAWL_MIN_CHARS	MIOS_MCP_TMUX_WORKSPACE_PORTRAIT_RATIO_PERCENT	keep-distinct	# the shortest page text a crawl keeps vs the height-to-width ratio past which a terminal counts as portrait
-MIOS_APPEARANCE_CURSOR_SIZE	MIOS_PIPELINE_CONSOLE_BAR_WIDTH	keep-distinct	# the desktop cursor size in pixels vs the pipeline console's progress-bar width in cells
 MIOS_DEV_VM_DISK_RESERVE_GB	MIOS_MCP_AGENTS_OBSERVATION_MAX_ROWS	keep-distinct	# GB of host disk the dev VM leaves free vs the most agent rows one observation lists
 MIOS_DEV_VM_DISK_RESERVE_GB	MIOS_MCP_TMUX_WORKSPACE_DESKTOP_MIN_ROWS	keep-distinct	# GB of host disk the dev VM leaves free vs the shortest terminal that still gets the desktop layout
 MIOS_DISPATCH_COUNCIL_MAX	MIOS_MCP_TMUX_WORKSPACE_WORKER_PANES	keep-distinct	# the most council members one deliberation seats vs the worker panes the tmux workspace opens

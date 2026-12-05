@@ -7568,30 +7568,13 @@ report("again")
         if !status.success() {
             return Err("Launcher theme projection failed".into());
         }
-        // Keep GTK/libadwaita on their supported settings/CSS path.
-        let status = Command::new("/usr/libexec/mios/mios-theme-render")
-            .args(["--gtk", "--qt"])
+        // Every other program: its toolkit's own files and the session's settings. A look never stops a login.
+        match Command::new("/usr/libexec/mios/mios-theme-render")
+            .args(["--gtk", "--qt", "--settings"])
             .status()
-            .map_err(|e| e.to_string())?;
-        if !status.success() {
-            return Err("Desktop theme projection failed".into());
-        }
-        for (key, value) in [
-            ("color-scheme", data["desktop"]["color_scheme"].as_str()),
-            ("gtk-theme", data["appearance"]["gtk_theme"].as_str()),
-        ] {
-            let status = Command::new("gsettings")
-                .args([
-                    "set",
-                    "org.gnome.desktop.interface",
-                    key,
-                    value.ok_or("Missing desktop appearance setting")?,
-                ])
-                .status()
-                .map_err(|e| e.to_string())?;
-            if !status.success() {
-                return Err(format!("Failed to activate {key}"));
-            }
+        {
+            Ok(status) if status.success() => {}
+            result => eprintln!("mios-gen: the look of some programs was not updated: {result:?}"),
         }
         let mut command = Command::new("flock");
         command

@@ -1,6 +1,7 @@
 
 [org/gnome/desktop/interface]
 color-scheme='prefer-dark'
+accent-color='blue'
 gtk-theme='adw-gtk3-dark'
 icon-theme='Adwaita'
 cursor-theme='Bibata-Modern-Classic'

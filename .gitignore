@@ -361,11 +361,6 @@ etc/fapolicyd/*
 !/etc/btop/themes/
 !/etc/btop/themes/mios.theme
 
-!/etc/gtk-3.0/
-!/etc/gtk-3.0/gtk.css
-!/etc/gtk-4.0/
-!/etc/gtk-4.0/gtk.css
-
 
 !/etc/profile.d/
 !/etc/profile.d/*mios*.sh

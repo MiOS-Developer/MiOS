@@ -1,7 +1,7 @@
 #!/bin/bash
 # AI-hint: Initializes system-wide flatpak overrides at first boot to grant all flatpaks read/write access to standard XDG user directories and shared themes, ensuring persistent data access in bootc-compatible environments.
 # AI-related: /usr/libexec/mios/mios-flatpak-init, /etc/mios/mios.toml, /usr/share/mios/mios.toml., /usr/share/mios/mios.toml, mios-flatpak-install, mios-flatpak-init.service
-# AI-functions: _log, _toml_get
+# AI-functions: _log
 set -euo pipefail
 
 set -eu
@@ -19,10 +19,8 @@ if ! command -v flatpak >/dev/null 2>&1; then
     exit 0
 fi
 
-# GTK_THEME replaces the look of modern GNOME apps, and earlier versions set it here.
-if grep -q '^GTK_THEME=' "$OVERRIDE_FILE" 2>/dev/null; then
-    flatpak override --system --unset-env=GTK_THEME
-fi
+# The environment follows mios.toml at every start, also on a machine that an earlier version set up.
+"$(dirname "$0")/mios-flatpak-overrides-apply" --environment || _log "WARN: environment of the Flatpak apps not updated"
 
 SKIP_OVERRIDE_APPLY=0
 if [ -f "$OVERRIDE_FILE" ] && grep -q "$MARKER" "$OVERRIDE_FILE" 2>/dev/null; then
@@ -30,38 +28,7 @@ if [ -f "$OVERRIDE_FILE" ] && grep -q "$MARKER" "$OVERRIDE_FILE" 2>/dev/null; th
     SKIP_OVERRIDE_APPLY=1
 fi
 
-_toml_get() {
-    local key="$1" default="$2" val=""
-    for f in /etc/mios/mios.toml /usr/share/mios/mios.toml; do
-        [ -r "$f" ] || continue
-        val=$(python3 - "$f" "$key" <<'PYEOF' 2>/dev/null
-import sys, tomllib
-path, dotted = sys.argv[1], sys.argv[2]
-with open(path, "rb") as fh: data = tomllib.load(fh)
-node = data
-for k in dotted.split("."):
-    if isinstance(node, dict) and k in node:
-        node = node[k]
-    else:
-        sys.exit(0)
-print(node)
-PYEOF
-)
-        [ -n "$val" ] && { echo "$val"; return; }
-    done
-    echo "$default"
-}
-
-_adw_color=$(_toml_get appearance.adw_color_scheme "prefer-dark")
-_curs_theme=$(_toml_get appearance.cursor_theme "Bibata-Modern-Classic")
-_curs_size=$(_toml_get appearance.cursor_size "24")
-_xcurs_path=$(_toml_get appearance.xcursor_path \~/.icons:\~/.local/share/icons:/usr/share/icons:/usr/share/pixmaps)
-_log "appearance: ADW=$_adw_color XCURSOR_THEME=$_curs_theme size=$_curs_size"
-
 if [ "$SKIP_OVERRIDE_APPLY" = 0 ]; then
-flatpak override --system --nofilesystem=/usr/share/themes 2>/dev/null || true
-flatpak override --system --nofilesystem=/usr/share/icons 2>/dev/null || true
-
 flatpak override --system \
     --filesystem=xdg-documents \
     --filesystem=xdg-download \
@@ -75,13 +42,10 @@ flatpak override --system \
     --filesystem=xdg-config/dconf:ro \
     --filesystem=xdg-config/gtk-3.0:ro \
     --filesystem=xdg-config/gtk-4.0:ro \
+    --filesystem=xdg-config/kdeglobals:ro \
     --talk-name=org.freedesktop.secrets \
     --talk-name=org.gnome.keyring \
-    --talk-name=org.freedesktop.portal.Secret \
-    --env=ADW_DEBUG_COLOR_SCHEME="$_adw_color" \
-    --env=XCURSOR_THEME="$_curs_theme" \
-    --env=XCURSOR_SIZE="$_curs_size" \
-    --env=XCURSOR_PATH="$_xcurs_path"
+    --talk-name=org.freedesktop.portal.Secret
 
 if [ ! -f "$OVERRIDE_FILE" ]; then
     _log "WARN: flatpak override apply succeeded but $OVERRIDE_FILE not present -- skipping marker write"

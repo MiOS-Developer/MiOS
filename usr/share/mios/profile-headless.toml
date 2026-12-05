@@ -64,7 +64,6 @@ mcp_registry    = "/usr/share/mios/ai/mcp.json"
 #------------------------------------------------------------------------------
 [desktop]
 session       = "headless"   # not "gnome" -- do not auto-start a graphical session
-color_scheme  = "prefer-dark"
 flatpaks      = []           # no desktop flatpaks on a server node
 
 [image]

@@ -120,9 +120,9 @@ next MiOS forever (Day-0 → Day-1 → Day-N).
   repodata).
 - xRDP MUST use Xorg backend via `xorgxrdp-glamor` and `lib=libxup.so` in
   `/etc/xrdp/xrdp.ini`. Never Xvnc.
-- GTK theming: set `ADW_DEBUG_COLOR_SCHEME=prefer-dark` + dconf only; NEVER set
-  `GTK_THEME=Adwaita-dark` (wrong API for libadwaita apps, breaks per-app
-  themes).
+- Look of programs: change `[colors]`, `[theme]` and `[appearance]` in `mios.toml`; `mios-theme-render` gives them to every
+  toolkit. NEVER set `GTK_THEME` or `ADW_DEBUG_COLOR_SCHEME`: the first breaks modern GNOME apps, the second pins dark or
+  light.
 - `ceph-bootstrap.service` uses `ConditionVirtualization=no` (documented
   antonym), NOT `!container` (does not cover Hyper-V or KVM bare-metal).
 - kargs.d TOML: flat `kargs = [...]` array only — no `[kargs]` section headers.

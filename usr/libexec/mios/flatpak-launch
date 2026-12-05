@@ -181,12 +181,17 @@ if [ -x /usr/libexec/mios/mios-theme-render ]; then
 fi
 
 EXTRA_FLAGS=""
-for _flagfile in /etc/mios/flatpak-flags/"$APP_ID".flags \
-                 /usr/share/mios/flatpak-flags/"$APP_ID".flags; do
-    if [ -r "$_flagfile" ]; then
-        EXTRA_FLAGS=$(grep -vE '^\s*(#|$)' "$_flagfile" | tr '\n' ' ')
-        break
-    fi
+# NAME.wsl.flags: what an app needs on WSLg only.
+_kinds="flags"
+[ "$IS_WSL" = "0" ] || _kinds="flags wsl.flags"
+for _kind in $_kinds; do
+    for _flagfile in /etc/mios/flatpak-flags/"$APP_ID.$_kind" \
+                     /usr/share/mios/flatpak-flags/"$APP_ID.$_kind"; do
+        if [ -r "$_flagfile" ]; then
+            EXTRA_FLAGS="$EXTRA_FLAGS$(grep -vE '^\s*(#|$)' "$_flagfile" | tr '\n' ' ')"
+            break
+        fi
+    done
 done
 
 

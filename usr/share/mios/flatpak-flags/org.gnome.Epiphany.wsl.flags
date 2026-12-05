@@ -1,5 +1,5 @@
-# /usr/share/mios/flatpak-flags/org.gnome.Epiphany.flags
-# Per-app launch flags for GNOME Web (Epiphany), read by flatpak-launch.
+# /usr/share/mios/flatpak-flags/org.gnome.Epiphany.wsl.flags
+# Launch flags for GNOME Web (Epiphany) on WSLg, read by flatpak-launch. Elsewhere it draws with the GPU.
 #
 # 2026-06-15 CORRECTION: the "no window" was NOT a renderer abort -- flatpak-launch
 # appended these --env flags AFTER the app-id, so flatpak passed them to epiphany

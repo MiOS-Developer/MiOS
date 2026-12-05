@@ -39,7 +39,6 @@ mcp_registry    = "/usr/share/mios/ai/v1/mcp.json"
 
 [desktop]
 session       = "gnome"
-color_scheme  = "prefer-dark"
 flatpaks      = [
     "org.gnome.Epiphany",
     "com.github.tchx84.Flatseal",

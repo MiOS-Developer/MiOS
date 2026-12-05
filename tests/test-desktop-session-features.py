@@ -4,7 +4,7 @@
 #          pop-ups become MiOS notifications, the desktop target starts every service that belongs to it, the on-screen
 #          keyboard types and the lock screen comes up. Each case runs the real install stage or program in private and reads the result the way an application does.
 # AI-related: automation/10-locale-theme.sh, automation/57-gnome.sh, etc/dconf/db/local.d/00-mios-theme, usr/share/mios/mios.toml, usr/libexec/mios/mios-steam-notify-bridge, usr/share/mios/quickshell/VirtualKeyboard.qml, usr/share/mios/theme/templates/hyprlock.conf.tmpl
-# AI-functions: Sandbox, SystemThemeDefaults, SessionEnvironment, SteamNotifications, SessionServices, OnScreenKeyboard, LockScreen, LockingOnRequest, Launchers, AdministratorPrompt, Packages, ShellParts
+# AI-functions: Sandbox, SystemThemeDefaults, SessionEnvironment, FlatpakEnvironment, SteamNotifications, SessionServices, OnScreenKeyboard, LockScreen, LockingOnRequest, Launchers, AdministratorPrompt, Packages, ShellParts
 import importlib.machinery
 import importlib.util
 import json
@@ -21,6 +21,15 @@ import unittest.mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SSOT = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text(encoding="utf-8"))
+
+
+def load(name: str):
+    """A program of usr/libexec/mios as a module."""
+    loader = importlib.machinery.SourceFileLoader(name.replace("-", "_"), str(ROOT / "usr/libexec/mios" / name))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
 
 
 class Sandbox(unittest.TestCase):
@@ -71,10 +80,13 @@ class SystemThemeDefaults(Sandbox):
             "/org/gnome/desktop/interface/cursor-theme": SSOT["theme"]["cursor_linux"]["theme"],
             "/org/gnome/desktop/wm/preferences/button-layout": SSOT["appearance"]["client_decoration_layout"],
         }
+        # ... and everything the theme renderer sets at a login: a new user and the login screen get the same.
+        wanted.update({f"/org/gnome/desktop/interface/{key}": value.strip("'")
+                       for key, value in load("mios-theme-render").desktop_settings(SSOT).items()})
         for key, value in wanted.items():
             with self.subTest(key=key):
                 read = self.run_in(["dconf", "read", key], binds, {"XDG_CONFIG_HOME": "/tmp/none"})
-                self.assertEqual(read.stdout.strip(), f"'{value}'", read.stderr)
+                self.assertEqual(read.stdout.strip().strip("'"), value, read.stderr)
 
     def test_default_cursor_theme_is_the_mios_one(self):
         text = (ROOT / "automation/57-gnome.sh").read_text(encoding="utf-8")
@@ -103,12 +115,22 @@ class SessionEnvironment(unittest.TestCase):
         self.assertIs(SSOT["desktop"]["hyprland"]["config"]["cursor"].get("sync_gsettings_theme"), False)
 
     def test_nothing_replaces_the_look_of_modern_gnome_apps(self):
-        """With GTK_THEME set, libadwaita leaves out its own style: no MiOS colours, small headings, old buttons."""
+        """With GTK_THEME set, libadwaita leaves out its own style: no MiOS colours, small headings, old buttons.
+        With ADW_DEBUG_COLOR_SCHEME it stays dark or light, whatever the settings say."""
         files = [*(ROOT / "usr/lib/environment.d").glob("*.conf"), ROOT / "var/lib/flatpak/overrides/global",
                  ROOT / "automation/10-locale-theme.sh",
                  *(ROOT / "usr/libexec/mios" / name for name in ("mios-flatpak-init", "mios-gui-launch"))]
-        setters = [str(p) for p in files if re.search(r"^(?!\s*#).*\bGTK_THEME=[\w\"$]", p.read_text(encoding="utf-8"), re.M)]
+        setters = [str(p) for p in files if re.search(r"^(?!\s*#).*\b(GTK_THEME|ADW_DEBUG_COLOR_SCHEME)=[\w\"$]", p.read_text(encoding="utf-8"), re.M)]
         self.assertEqual(setters, [])
+
+    def test_the_first_programs_of_a_session_have_the_mios_cursor(self):
+        env = dict(re.findall(r"^(XCURSOR_\w+)=(.*)$", (ROOT / "usr/lib/environment.d/50-mios.conf").read_text(encoding="utf-8"), re.M))
+        cursor = SSOT["theme"]["cursor_linux"]
+        self.assertEqual(env, {"XCURSOR_THEME": cursor["theme"], "XCURSOR_SIZE": str(cursor["size"])})
+
+    def test_a_changed_setting_reaches_every_program(self):
+        unit = (ROOT / "usr/lib/systemd/user/mios-shell-settings.service").read_text(encoding="utf-8")
+        self.assertRegex(unit, r"(?m)^ExecStart=/usr/libexec/mios/mios-theme-render --gtk --qt --settings$")
 
     @unittest.skipUnless(shutil.which("qt6ct"), "qt6ct is not installed")
     def test_qt_apps_know_the_style_they_are_told_to_use(self):
@@ -121,6 +143,49 @@ class SessionEnvironment(unittest.TestCase):
                                          "QT_QPA_PLATFORM": "offscreen", "QT_FORCE_STDERR_LOGGING": "1"})
         self.assertEqual(result.returncode, 124, result.stderr)
         self.assertNotIn("invalid style override", result.stderr)
+
+
+@unittest.skipUnless(shutil.which("bwrap"), "bubblewrap is not installed")
+class FlatpakEnvironment(Sandbox):
+    """How sandboxed apps draw: the newest way on a PC, the one that works on WSLg."""
+
+    OLD = ("# a note of the owner\n[Context]\nsockets=x11;\n\n[Environment]\nGSK_RENDERER=ngl\nGDK_BACKEND=x11\n"
+           "GDK_VULKAN_DISABLE=1\nMY_OWN=1\n")
+
+    def environment(self, kernel: str) -> dict[str, dict[str, str]]:
+        overrides = self.base / "overrides"
+        overrides.mkdir()
+        (overrides / "global").write_text(self.OLD)
+        (overrides / "org.gnome.Epiphany").write_text("[Context]\n\n[Environment]\nGDK_BACKEND=x11\n")
+        version = self.base / "version"
+        version.write_text(f"Linux version 7.0 ({kernel})\n")
+        (self.bin / "flatpak").symlink_to("/usr/bin/false")  # `flatpak override` would drop the notes of the file
+        result = self.run_in(["bash", "/tmp/tree/usr/libexec/mios/mios-flatpak-overrides-apply", "--environment"],
+                             {"/var/lib/flatpak/overrides": overrides, "/proc/version": version,
+                              "/usr/share/mios/mios.toml": ROOT / "usr/share/mios/mios.toml"},
+                             {"MIOS_HOST_TOML": "/nonexistent", "MIOS_USER_TOML": "/nonexistent"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        text = (overrides / "global").read_text()
+        self.assertIn("# a note of the owner\n", text)
+        self.assertIn("\nsockets=x11;\nunset-environment=GTK_THEME;ADW_DEBUG_COLOR_SCHEME;\n", text)
+        return {path.name: dict(re.findall(r"^(\w+)=(.*)$", path.read_text().partition("[Environment]")[2], re.M))
+                for path in overrides.iterdir()}
+
+    def test_apps_draw_the_newest_way_on_a_pc(self):
+        env = self.environment("gcc")
+        self.assertEqual(env["global"]["MY_OWN"], "1")
+        self.assertEqual(env["global"]["PLASMA_INTEGRATION_USE_PORTAL"], "1")  # or KDE's file dialog sees only the sandbox
+        for name in ("GSK_RENDERER", "GDK_BACKEND", "GDK_VULKAN_DISABLE", "LIBGL_ALWAYS_SOFTWARE", "ADW_DEBUG_COLOR_SCHEME"):
+            self.assertNotIn(name, env["global"])
+        self.assertNotIn("org.gnome.Epiphany", env)  # it had nothing but the old WSLg values
+        # Chrome takes the GTK colours only on a desktop it knows.
+        self.assertIn("GNOME", env["com.google.ChromeDev"]["XDG_CURRENT_DESKTOP"].split(":"))
+        self.assertEqual(env["global"]["XCURSOR_THEME"], SSOT["theme"]["cursor_linux"]["theme"])
+
+    def test_apps_draw_the_safe_way_on_wslg(self):
+        env = self.environment("microsoft-standard-WSL2")
+        self.assertEqual((env["global"]["GSK_RENDERER"], env["global"]["GDK_BACKEND"]), ("cairo", "x11"))
+        self.assertEqual(env["org.gnome.Epiphany"]["WEBKIT_DISABLE_DMABUF_RENDERER"], "1")
 
 
 class SteamNotifications(unittest.TestCase):

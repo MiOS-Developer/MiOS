@@ -11,13 +11,7 @@
 # Empty lines and `#` comments are ignored; remaining lines are
 # tokenised on whitespace and appended to `flatpak run --system <id>`.
 
-# Wayland window decorations (modern title bar instead of legacy X11 silver)
---ozone-platform=wayland
---enable-features=UseOzonePlatform,WaylandWindowDecorations,WebUIDarkMode
---gtk-version=4
-
-# Force dark UI (Chrome's own Aura, not GTK theming)
---force-dark-mode
+# Colours, font and dark or light come from GTK 4 ([desktop.apps] overrides in mios.toml); Wayland is Chrome's own default.
 
 # CDP for Hermes-Agent's browser_* tools.
 # --user-data-dir is MANDATORY for Chrome 134+ to enable CDP (security default).

@@ -197,7 +197,7 @@ Currently TOML-driven:
 - `[paths].everything_cli` (es.exe probe list)
 - `[paths].powershell_exe` + `[paths].cmd_exe` (Windows tools)
 - `[paths].launcher_socket` (broker)
-- `[appearance].gtk_theme` + `[appearance].cursor_*` + `[appearance].adw_color_scheme`
+- `[appearance].gtk_theme` + `[theme.cursor_linux]` + `[theme].mode`
 - `[ai].endpoint` + `[ai.host_thresholds].micro_model` etc.
 - `/usr/share/mios/ai/refusal-patterns.txt` (operator-extensible regex list)
 

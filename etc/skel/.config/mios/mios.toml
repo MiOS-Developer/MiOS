@@ -29,10 +29,6 @@ endpoint = "http://localhost:8700/v1"
 model    = "default"
 api_key  = ""
 
-[desktop]
-# Per-user desktop preferences override the system defaults.
-color_scheme = "prefer-dark"
-
 [env]
 # Free-form per-user env overrides. Keys must match POSIX env-var rules
 # ([A-Za-z_][A-Za-z0-9_]*). Anything here is exported verbatim by

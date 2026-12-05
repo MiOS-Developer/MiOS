@@ -177,6 +177,10 @@ def _render_text(tmpl_text, resolved, merged=None, style=None):
                 return edge[tok]
         if tok.startswith("panel.") and merged is not None:
             return _panel_tokens(merged)[tok]
+        if tok.startswith("ground.") and merged is not None:
+            # Pages and windows on the [colors] background ask for the dark or light side that is readable on it.
+            scheme = "dark" if mios_toml.is_dark_colour(resolved["bg"]) else "light"
+            return {"scheme": scheme, "dark": str(int(scheme == "dark")), "light": str(int(scheme == "light"))}[tok[7:]]
         if tok == "fapolicyd.home_apps" and merged is not None:
             return _home_app_rules(merged)
         if tok.startswith("json.") and merged is not None:

@@ -2045,7 +2045,7 @@ cards = [
   { group = "setup", label = "Programs", text = "These are part of the next MiOS image.", keys = ["desktop.session", "desktop.flatpaks"] },
   { group = "people", label = "SSH keys", text = "", keys = ["auth.ssh_key_action", "auth.existing_ssh_key"] },
   { group = "look", label = "Colors", text = "", keys = ["colors", "theme.mode"] },
-  { group = "look", label = "Fonts and pointer", text = "", keys = ["theme.font.family", "theme.font.size", "appearance.cursor_theme", "appearance.cursor_size"] },
+  { group = "look", label = "Fonts, icons and pointer", text = "", keys = ["theme.font.family", "theme.font.size", "appearance.icon_theme", "appearance.qt_icon_theme", "theme.cursor_linux.theme", "theme.cursor_linux.size"] },
   { group = "look", label = "Top bar", text = "", keys = ["desktop.topbar.clock_24h", "desktop.topbar.show_seconds", "desktop.topbar.week_starts_on", "desktop.topbar.fullscreen_reveal"] },
   { group = "assistant", label = "Everyday", text = "", keys = ["ai.model", "ai.ask_to_run", "ai.ask_clarify"] },
   { group = "networking", label = "Tailscale", text = "", keys = ["tailscale.enabled", "tailscale.serve.enabled", "tailscale.accept_routes", "tailscale.advertise_exit_node", "network.vpn.killswitch"] },
@@ -2955,8 +2955,10 @@ fields = [
   { key = "auth.existing_ssh_key", label = "Keys that may sign in", text = "One public key per line." },
   { key = "theme.font.family", label = "Font of terminals" },
   { key = "theme.font.size", label = "Font size" },
-  { key = "appearance.cursor_theme", label = "Mouse pointer" },
-  { key = "appearance.cursor_size", label = "Size of the mouse pointer" },
+  { key = "appearance.icon_theme", label = "Icons" },
+  { key = "appearance.qt_icon_theme", label = "Icons of Qt and KDE programs" },
+  { key = "theme.cursor_linux.theme", label = "Mouse pointer" },
+  { key = "theme.cursor_linux.size", label = "Size of the mouse pointer", min = 1 },
   { key = "desktop.topbar.clock_24h", label = "24-hour clock" },
   { key = "desktop.topbar.show_seconds", label = "Show seconds" },
   { key = "desktop.topbar.week_starts_on", label = "The week starts on", text = "0 is Sunday, 1 is Monday." },
@@ -7078,7 +7080,6 @@ prefs = [
     "browser.tabs.allow_transparent_browser|bool|true",               # pages composite over the window glass
     "zen.widget.linux.transparency|bool|true",                        # Linux: transparent window for Hyprglass
     "zen.theme.acrylic-elements|bool|true",                           # Windows: acrylic backdrop
-    "layout.css.prefers-color-scheme.content-override|int|0",         # sites render their dark scheme
     "zen.theme.content-element-separation|int|0",                     # edge-to-edge content pane, no window margin
     "zen.theme.acrylic-sidebar|bool|true",                            # compact-mode popout is glass
     "zen.view.compact.enable-at-startup|bool|true",                   # compact mode: floating tab popout
@@ -10456,31 +10457,36 @@ noninteractive   = true       # all install/update operations are headless
 # exporter's connection visible through the app's xdg-dbus-proxy, so the exporter can read and activate the app's
 # org.gtk.Menus / com.canonical.dbusmenu menus (Qt and Electron also only export a menubar when they can see it).
 # environment_from: override environment variable -> the SSOT key holding its value. Never GTK_THEME: it
-# replaces the look of modern GNOME apps, and GTK 3 apps take gtk_theme from settings.ini.
+# replaces the look of modern GNOME apps, and GTK 3 apps take gtk_theme from settings.ini. Never
+# ADW_DEBUG_COLOR_SCHEME: it pins dark or light, which every app reads from the settings portal.
 [flatpak.overrides.global]
-filesystems = ["xdg-config/gtk-4.0:ro", "/etc/gtk-3.0:ro", "xdg-data/themes:ro", "xdg-data/icons:ro", "xdg-config/gtk-3.0:ro", "/etc/gtk-4.0:ro", "!/usr/share/icons", "!/usr/share/themes", "!/usr/share/fonts"]
+filesystems = ["xdg-config/gtk-3.0:ro", "xdg-config/gtk-4.0:ro", "xdg-config/kdeglobals:ro", "xdg-data/icons:ro", "xdg-data/themes:ro"]   # Flatpak never shares anything below /etc or /usr
 session_bus_talk = ["com.canonical.AppMenu.Registrar"]
 [flatpak.overrides.global.environment_from]
-ADW_DEBUG_COLOR_SCHEME = "appearance.adw_color_scheme"
-XCURSOR_SIZE = "appearance.cursor_size"
-XCURSOR_THEME = "appearance.cursor_theme"
+QT_QPA_PLATFORMTHEME = "appearance.qt_flatpak_theme"
+XCURSOR_SIZE = "theme.cursor_linux.size"
+XCURSOR_THEME = "theme.cursor_linux.theme"
 
+# What programs of every toolkit have in common, with [colors], [theme.font], [theme.cursor_linux], [theme].opacity,
+# the corners of [theme.shell] and [theme].mode (dark or light). mios-theme-render gives it to GTK, Qt and KDE
+# programs and to the session's settings, from where the settings portal hands it to browsers, Electron and sandboxed apps.
 [appearance]
-gtk_theme        = "adw-gtk3-dark"              # GTK3 + libadwaita color-scheme target
+gtk_theme        = "adw-gtk3-dark"              # GTK 3: the libadwaita look; a -dark theme turns light with [theme].mode
+qt_flatpak_theme = "kde"                        # Qt in a Flatpak: the KDE runtime's own theme, which reads kdeglobals
 icon_theme       = "Adwaita"                    # gtk-icon-theme-name (GTK settings.ini + dconf interface icon-theme)
+qt_icon_theme    = "breeze-dark"                # Qt and KDE programs: Qt leaves Adwaita's icons black. A -dark theme turns light on a light [colors] bg
 # Window buttons drawn by apps themselves (GTK/libadwaita header bars). MiOS owns window controls
 # globally (per-window hyprbars glass tab, [desktop.hyprland.hyprbars]), so apps draw none: ":" is
 # "nothing left, nothing right" for gtk-decoration-layout and org.gnome.desktop.wm.preferences button-layout.
 client_decoration_layout = ":"
-adw_color_scheme = "prefer-dark"                # ADW_DEBUG_COLOR_SCHEME for libadwaita apps
-cursor_theme     = "Bibata-Modern-Classic"      # XCURSOR_THEME (matches /usr/share/icons/)
-cursor_size      = 24                           # XCURSOR_SIZE. 24 matches the Windows-side CursorBaseSize -- 16px read SMALLER than Windows Bibata under x11/Xwayland. Mirrors [theme.cursor_linux].size.
 
+# How Flatpak apps draw. "" leaves the choice to the app's own toolkit: Wayland and the newest renderer. On WSLg
+# mios-flatpak-overrides-apply uses software rendering and [wsl2.desktop_compat] instead.
 [graphics]
-gsk_renderer       = "ngl"        # modern GTK4 node-GL renderer (was cairo)
+gsk_renderer       = ""           # GSK_RENDERER for GTK 4
 force_software_gl  = false        # use real hardware GL via /dev/dri (was true)
-disable_vulkan     = true         # GDK_VULKAN_DISABLE=1 (WSLg Vulkan still flaky)
-gdk_backend        = "x11"        # x11 = route flatpak GTK through XWayland.
+disable_vulkan     = false
+gdk_backend        = ""           # GDK_BACKEND: "x11" sends GTK apps through XWayland
 xcursor_path = "~/.local/share/icons:~/.icons:/run/host/user-share/icons:/run/host/share/icons:/usr/share/icons:/usr/share/pixmaps"
 
 [ai.engine_policy]
@@ -10818,7 +10824,6 @@ micro_keep_alive_seconds = -1
 # baked into the image stay, nothing is installed at runtime.
 runtime_installs = true
 session       = "gnome"
-color_scheme  = "prefer-dark"   # libadwaita / dconf color-scheme
 flatpaks      = [
     # GTK theme extensions so flatpak apps honor host dark-Adwaita.
     "org.gtk.Gtk3theme.adw-gtk3-dark",
@@ -10850,13 +10855,12 @@ id          = "org.gnome.Epiphany"
 remote      = "flathub"
 role        = "browser"
 default     = false
-description = "GNOME Web -- secondary MiOS flatpak browser (libadwaita, native dark, WSLg-compatible with the split-renderer override below)."
-[desktop.apps.overrides]
+description = "GNOME Web -- secondary MiOS flatpak browser (libadwaita, native dark; on WSLg with the overrides below)."
+# overrides: the app's own environment on every machine. wsl_overrides: only on WSLg.
+[desktop.apps.wsl_overrides]
 GDK_BACKEND                              = "x11"
 WEBKIT_DISABLE_COMPOSITING_MODE          = 1
 WEBKIT_DISABLE_DMABUF_RENDERER           = 1
-# Note: GSK_RENDERER=cairo + LIBGL_ALWAYS_SOFTWARE=1 + GDK_VULKAN_DISABLE
-# inherited from the global [graphics] override. Do NOT duplicate here.
 
 [[desktop.apps]]
 id          = "app.zen_browser.zen"
@@ -10887,13 +10891,9 @@ role        = "browser"
 default     = false
 launcher    = "mios-chrome"
 description = "Google Chrome Dev channel. Default secondary browser and Hermes-Agent CDP target. `launcher = mios-chrome` so dispatch sets the CDP port + WSLg env BEFORE flatpak-run."
-[desktop.apps.com.google.ChromeDev.overrides]
-# Hint Chrome to use Wayland natively (WSLg compositor) instead of
-# launching XWayland which has no GPU acceleration on this host.
-GDK_BACKEND        = "wayland"
-# Ozone-Wayland + WaylandWindowDecorations so Chrome draws its own
-# libadwaita-aware decorations and gets rounded corners on WSLg.
-CHROME_DEFAULT_ARGS = "--ozone-platform=wayland --enable-features=UseOzonePlatform,WaylandWindowDecorations --gtk-version=4 --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1"
+# Chrome takes its colours, font and dark or light from GTK 4 only on a desktop it knows; it does not know Hyprland.
+[desktop.apps.overrides]
+XDG_CURRENT_DESKTOP = "Hyprland:GNOME"
 
 [[desktop.apps]]
 id          = "org.chromium.Chromium"
@@ -10902,9 +10902,8 @@ role        = "browser"
 default     = false
 launcher    = "mios-chromium"
 description = "Chromium Web Browser (FOSS upstream). Operator-facing alt browser + CDP automation target."
-[desktop.apps.org.chromium.Chromium.overrides]
-GDK_BACKEND         = "wayland"
-CHROME_DEFAULT_ARGS = "--ozone-platform=wayland --enable-features=UseOzonePlatform,WaylandWindowDecorations --gtk-version=4 --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1"
+[desktop.apps.overrides]
+XDG_CURRENT_DESKTOP = "Hyprland:GNOME"
 
 # code-editor role is served by code-server (mios-code-server.container,
 # http://localhost:8220, editing the live root at /mnt/mios-root) -- the
@@ -15834,7 +15833,7 @@ cols                = 100
 rows                = 50
 
 [theme]
-mode                = "dark"             # "dark" | "light" (rare; vendor=dark)
+mode                = "dark"             # "dark" | "light": what Windows and programs of every toolkit are asked for. Windows and pages with the MiOS [colors] take the side readable on them
 acrylic             = true               # WT useAcrylic ON
 opacity             = 50                 # WT opacity 0..100 (50 = 50% transparency)
 unfocused_acrylic   = true               # Windows 11 acrylic transparency while Terminal is inactive
@@ -24967,7 +24966,8 @@ RestartSec = 2
 [user_units."mios-shell.service".Install]
 WantedBy = "mios-desktop.target"
 
-# The panel reads its settings from a file that the login writes. These two rewrite it when a mios.toml layer changes.
+# The panel reads its settings from a file that the login writes. These two rewrite it when a mios.toml layer changes,
+# and give every other program the new look: colours, fonts, icons, cursor, dark or light.
 [user_units."mios-shell-settings.path".Unit]
 comment = "# AI-hint: Starts mios-shell-settings.service when a mios.toml layer changes, so that the running panel follows it.\n# AI-related: usr/share/mios/mios.toml, usr/share/mios/quickshell/Theme.qml"
 Description = "Watch mios.toml for the MiOS desktop shell"
@@ -24977,13 +24977,13 @@ PathChanged = ["/usr/share/mios/mios.toml", "/usr/lib/mios/mios.d", "/etc/mios/m
 [user_units."mios-shell-settings.path".Install]
 WantedBy = "mios-desktop.target"
 [user_units."mios-shell-settings.service".Unit]
-comment = "# AI-hint: Rewrites the desktop shell's theme.json (colours, panel and menu settings) from mios.toml.\n# AI-related: usr/libexec/mios/mios-sync-theme, usr/share/mios/quickshell/Theme.qml"
+comment = "# AI-hint: Rewrites the desktop shell's theme.json (colours, panel and menu settings) and the look of all other programs from mios.toml.\n# AI-related: usr/libexec/mios/mios-sync-theme, usr/libexec/mios/mios-theme-render, usr/share/mios/quickshell/Theme.qml"
 Description = "Write the MiOS desktop shell settings"
 StartLimitIntervalSec = 0   # several quick changes must not stop the path unit
 [user_units."mios-shell-settings.service".Service]
 Type = "oneshot"
 Environment = "MIOS_THEME_OUT_DIR=%S/mios/theme"
-ExecStart = "/usr/libexec/mios/mios-sync-theme --bridge-only"
+ExecStart = ["/usr/libexec/mios/mios-sync-theme --bridge-only", "/usr/libexec/mios/mios-theme-render --gtk --qt --settings"]
 
 # Application menu exporter (src/mios-rs/miosd/src/appmenu.rs): writes the focused window's
 # GTK org.gtk.Menus / dbusmenu menus to $XDG_RUNTIME_DIR/mios/appmenu.json for the top bar and owns

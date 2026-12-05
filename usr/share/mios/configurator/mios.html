@@ -705,7 +705,7 @@ cards = [
 { group = "setup", label = "Programs", text = "These are part of the next MiOS image.", keys = ["desktop.session", "desktop.flatpaks"] },
 { group = "people", label = "SSH keys", text = "", keys = ["auth.ssh_key_action", "auth.existing_ssh_key"] },
 { group = "look", label = "Colors", text = "", keys = ["colors", "theme.mode"] },
-{ group = "look", label = "Fonts and pointer", text = "", keys = ["theme.font.family", "theme.font.size", "appearance.cursor_theme", "appearance.cursor_size"] },
+{ group = "look", label = "Fonts, icons and pointer", text = "", keys = ["theme.font.family", "theme.font.size", "appearance.icon_theme", "appearance.qt_icon_theme", "theme.cursor_linux.theme", "theme.cursor_linux.size"] },
 { group = "look", label = "Top bar", text = "", keys = ["desktop.topbar.clock_24h", "desktop.topbar.show_seconds", "desktop.topbar.week_starts_on", "desktop.topbar.fullscreen_reveal"] },
 { group = "assistant", label = "Everyday", text = "", keys = ["ai.model", "ai.ask_to_run", "ai.ask_clarify"] },
 { group = "networking", label = "Tailscale", text = "", keys = ["tailscale.enabled", "tailscale.serve.enabled", "tailscale.accept_routes", "tailscale.advertise_exit_node", "network.vpn.killswitch"] },
@@ -1613,8 +1613,10 @@ fields = [
 { key = "auth.existing_ssh_key", label = "Keys that may sign in", text = "One public key per line." },
 { key = "theme.font.family", label = "Font of terminals" },
 { key = "theme.font.size", label = "Font size" },
-{ key = "appearance.cursor_theme", label = "Mouse pointer" },
-{ key = "appearance.cursor_size", label = "Size of the mouse pointer" },
+{ key = "appearance.icon_theme", label = "Icons" },
+{ key = "appearance.qt_icon_theme", label = "Icons of Qt and KDE programs" },
+{ key = "theme.cursor_linux.theme", label = "Mouse pointer" },
+{ key = "theme.cursor_linux.size", label = "Size of the mouse pointer", min = 1 },
 { key = "desktop.topbar.clock_24h", label = "24-hour clock" },
 { key = "desktop.topbar.show_seconds", label = "Show seconds" },
 { key = "desktop.topbar.week_starts_on", label = "The week starts on", text = "0 is Sunday, 1 is Monday." },
@@ -3753,7 +3755,7 @@ epiphany = ["epiphany", "gnome.web", "gnome.epiphany"]
 [browser.zen]
 flatpak = "app.zen_browser.zen"
 profile_roots = ["~/.var/app/app.zen_browser.zen/.zen", "~/.zen", "~/.mozilla/firefox", "~/.var/app/org.mozilla.firefox/.mozilla/firefox"]
-prefs = ["toolkit.legacyUserProfileCustomizations.stylesheets|bool|true", "browser.tabs.allow_transparent_browser|bool|true", "zen.widget.linux.transparency|bool|true", "zen.theme.acrylic-elements|bool|true", "layout.css.prefers-color-scheme.content-override|int|0", "zen.theme.content-element-separation|int|0", "zen.theme.acrylic-sidebar|bool|true", "zen.view.compact.enable-at-startup|bool|true", "zen.tabs.vertical.right-side|bool|false", "sidebar.position_start|bool|false", "browser.ml.chat.sidebar|bool|true", "sidebar.visibility|string|hide-on-close", "mios.zen.ai-sidebar.autohide|bool|true", "mios.zen.essentials-bottom|bool|true", "zen.view.hide-window-controls|bool|true"]
+prefs = ["toolkit.legacyUserProfileCustomizations.stylesheets|bool|true", "browser.tabs.allow_transparent_browser|bool|true", "zen.widget.linux.transparency|bool|true", "zen.theme.acrylic-elements|bool|true", "zen.theme.content-element-separation|int|0", "zen.theme.acrylic-sidebar|bool|true", "zen.view.compact.enable-at-startup|bool|true", "zen.tabs.vertical.right-side|bool|false", "sidebar.position_start|bool|false", "browser.ml.chat.sidebar|bool|true", "sidebar.visibility|string|hide-on-close", "mios.zen.ai-sidebar.autohide|bool|true", "mios.zen.essentials-bottom|bool|true", "zen.view.hide-window-controls|bool|true"]
 global_menu = true
 compact_height_ratio = 0.618
 ai_sidebar_width_px = 380
@@ -4769,24 +4771,23 @@ default_remote = "flathub"
 default_scope = "system"
 noninteractive = true
 [flatpak.overrides.global]
-filesystems = ["xdg-config/gtk-4.0:ro", "/etc/gtk-3.0:ro", "xdg-data/themes:ro", "xdg-data/icons:ro", "xdg-config/gtk-3.0:ro", "/etc/gtk-4.0:ro", "!/usr/share/icons", "!/usr/share/themes", "!/usr/share/fonts"]
+filesystems = ["xdg-config/gtk-3.0:ro", "xdg-config/gtk-4.0:ro", "xdg-config/kdeglobals:ro", "xdg-data/icons:ro", "xdg-data/themes:ro"]
 session_bus_talk = ["com.canonical.AppMenu.Registrar"]
 [flatpak.overrides.global.environment_from]
-ADW_DEBUG_COLOR_SCHEME = "appearance.adw_color_scheme"
-XCURSOR_SIZE = "appearance.cursor_size"
-XCURSOR_THEME = "appearance.cursor_theme"
+QT_QPA_PLATFORMTHEME = "appearance.qt_flatpak_theme"
+XCURSOR_SIZE = "theme.cursor_linux.size"
+XCURSOR_THEME = "theme.cursor_linux.theme"
 [appearance]
 gtk_theme = "adw-gtk3-dark"
+qt_flatpak_theme = "kde"
 icon_theme = "Adwaita"
+qt_icon_theme = "breeze-dark"
 client_decoration_layout = ":"
-adw_color_scheme = "prefer-dark"
-cursor_theme = "Bibata-Modern-Classic"
-cursor_size = 24
 [graphics]
-gsk_renderer = "ngl"
+gsk_renderer = ""
 force_software_gl = false
-disable_vulkan = true
-gdk_backend = "x11"
+disable_vulkan = false
+gdk_backend = ""
 xcursor_path = "~/.local/share/icons:~/.icons:/run/host/user-share/icons:/run/host/share/icons:/usr/share/icons:/usr/share/pixmaps"
 [ai]
 firstboot_pulls = true
@@ -4974,15 +4975,14 @@ unified_radix_tree = true
 [desktop]
 runtime_installs = true
 session = "gnome"
-color_scheme = "prefer-dark"
 flatpaks = ["org.gtk.Gtk3theme.adw-gtk3-dark", "org.gtk.Gtk3theme.adw-gtk3", "app.devsuite.Ptyxis", "gnome-nightly:org.gnome.Nautilus.Devel", "fedora:org.gnome.Epiphany", "flathub:app.zen_browser.zen", "com.github.tchx84.Flatseal", "com.mattjakeman.ExtensionManager", "com.google.ChromeDev", "org.gnome.TextEditor", "org.gnome.Loupe", "org.gnome.Papers", "org.gnome.Showtime", "org.gnome.Decibels"]
 apps = [
-{ id = "org.gnome.Epiphany", remote = "flathub", role = "browser", default = false, description = "GNOME Web -- secondary MiOS flatpak browser (libadwaita, native dark, WSLg-compatible with the split-renderer override below).", overrides = { GDK_BACKEND = "x11", WEBKIT_DISABLE_COMPOSITING_MODE = 1, WEBKIT_DISABLE_DMABUF_RENDERER = 1 } },
+{ id = "org.gnome.Epiphany", remote = "flathub", role = "browser", default = false, description = "GNOME Web -- secondary MiOS flatpak browser (libadwaita, native dark; on WSLg with the overrides below).", wsl_overrides = { GDK_BACKEND = "x11", WEBKIT_DISABLE_COMPOSITING_MODE = 1, WEBKIT_DISABLE_DMABUF_RENDERER = 1 } },
 { id = "app.zen_browser.zen", remote = "flathub", role = "browser", default = false, desktop = "mios-zen", description = "Zen -- secondary MiOS flatpak browser; SSOT web/chrome CSS and prefs from [browser.zen] via mios-theme-render --web; launched through mios-flatpak-run." },
 { id = "org.gnome.Nautilus.Devel", remote = "gnome-nightly", role = "file-manager", default = true, description = "GNOME Files (Nautilus). Devel build because Flathub stable is EOL on GNOME 3.28 runtime." },
 { id = "app.devsuite.Ptyxis", remote = "flathub", role = "terminal", default = true, description = "Ptyxis -- GNOME 47-era libadwaita terminal (the rename of org.gnome.Ptyxis)." },
-{ id = "com.google.ChromeDev", remote = "flathub", role = "browser", default = false, launcher = "mios-chrome", description = "Google Chrome Dev channel. Default secondary browser and Hermes-Agent CDP target. `launcher = mios-chrome` so dispatch sets the CDP port + WSLg env BEFORE flatpak-run.", com = { google = { ChromeDev = { overrides = { GDK_BACKEND = "wayland", CHROME_DEFAULT_ARGS = "--ozone-platform=wayland --enable-features=UseOzonePlatform,WaylandWindowDecorations --gtk-version=4 --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1" } } } } },
-{ id = "org.chromium.Chromium", remote = "flathub", role = "browser", default = false, launcher = "mios-chromium", description = "Chromium Web Browser (FOSS upstream). Operator-facing alt browser + CDP automation target.", org = { chromium = { Chromium = { overrides = { GDK_BACKEND = "wayland", CHROME_DEFAULT_ARGS = "--ozone-platform=wayland --enable-features=UseOzonePlatform,WaylandWindowDecorations --gtk-version=4 --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1" } } } } },
+{ id = "com.google.ChromeDev", remote = "flathub", role = "browser", default = false, launcher = "mios-chrome", description = "Google Chrome Dev channel. Default secondary browser and Hermes-Agent CDP target. `launcher = mios-chrome` so dispatch sets the CDP port + WSLg env BEFORE flatpak-run.", overrides = { XDG_CURRENT_DESKTOP = "Hyprland:GNOME" } },
+{ id = "org.chromium.Chromium", remote = "flathub", role = "browser", default = false, launcher = "mios-chromium", description = "Chromium Web Browser (FOSS upstream). Operator-facing alt browser + CDP automation target.", overrides = { XDG_CURRENT_DESKTOP = "Hyprland:GNOME" } },
 { id = "com.mattjakeman.ExtensionManager", remote = "flathub", role = "extensions", default = true, description = "GNOME shell extensions manager." },
 { id = "com.github.tchx84.Flatseal", remote = "flathub", role = "flatpak-permissions", default = true, description = "Flatseal -- per-flatpak permissions UI." },
 { id = "org.gtk.Gtk3theme.adw-gtk3-dark", remote = "flathub", description = "adw-gtk3-dark theme extension (consumed by GTK3 apps inside flatpak sandboxes)." },
@@ -5408,6 +5408,8 @@ on_focus_under_fullscreen = 2
 [desktop.hyprland.config.general]
 layout = "dwindle"
 allow_tearing = false
+[desktop.hyprland.config.dwindle]
+preserve_split = true
 [desktop.hyprland.config.render]
 direct_scanout = 1
 [desktop.hyprland.config.input]

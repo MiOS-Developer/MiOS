@@ -30,7 +30,7 @@ EOMOD
     fi
 
     cat > "$RENDERER_CONF" <<'EORENDER'
-GSK_RENDERER=ngl
+GSK_RENDERER=gl
 EORENDER
 
     case "$VIRT" in

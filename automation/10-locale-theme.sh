@@ -1,6 +1,6 @@
 #!/bin/bash
 # MIOS_APPLY_CLASS=universal
-# AI-hint: Configures a unified dark theme across all UI toolkits (GTK3/4, Qt5/6, Electron, Flatpak) by applying dconf settings, environment variables, and global Flatpak overrides.
+# AI-hint: Lets every Flatpak app see the shared look and compiles the dconf and GSettings defaults of the desktop.
 # AI-related: mios-flatpak-init
 set -euo pipefail
 for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mios/log.sh; do [ -r "$_mlog" ] && . "$_mlog" && break; done
@@ -15,21 +15,13 @@ mios_skip "GTK4 theme via etc/gtk-4.0/settings.ini overlay"
 
 mios_skip "toolkit env vars via etc/environment.d/ overlay"
 
-mios_log "Flatpak global dark theme + cursor overrides"
-flatpak override --system --env=ADW_DEBUG_COLOR_SCHEME=prefer-dark 2>/dev/null || true
-flatpak override --system --env=XCURSOR_THEME=Bibata-Modern-Classic 2>/dev/null || true
-flatpak override --system --env=XCURSOR_SIZE=24 2>/dev/null || true
-# GTK_THEME replaces the look of modern GNOME apps. GTK 3 apps take their theme from settings.ini.
-flatpak override --system --unset-env=GTK_THEME 2>/dev/null || true
-flatpak override --system --filesystem=xdg-config/gtk-3.0:ro 2>/dev/null || true
-flatpak override --system --filesystem=xdg-config/gtk-4.0:ro 2>/dev/null || true
-flatpak override --system --filesystem=xdg-data/icons:ro 2>/dev/null || true
-flatpak override --system --filesystem=xdg-data/themes:ro 2>/dev/null || true
-flatpak override --system --filesystem=/etc/gtk-3.0:ro 2>/dev/null || true
-flatpak override --system --filesystem=/etc/gtk-4.0:ro 2>/dev/null || true
-flatpak override --system --nofilesystem=/usr/share/themes 2>/dev/null || true
-flatpak override --system --nofilesystem=/usr/share/icons 2>/dev/null || true
-flatpak override --system --nofilesystem=/usr/share/fonts 2>/dev/null || true
+mios_log "Flatpak: programs in a sandbox see the shared look"
+# GTK_THEME replaces the look of modern GNOME apps and ADW_DEBUG_COLOR_SCHEME pins dark or light. The other variables are
+# in var/lib/flatpak/overrides/global and follow mios.toml at every start (mios-flatpak-init).
+flatpak override --system --unset-env=GTK_THEME --unset-env=ADW_DEBUG_COLOR_SCHEME 2>/dev/null || true
+for _place in xdg-config/gtk-3.0 xdg-config/gtk-4.0 xdg-config/kdeglobals xdg-data/icons xdg-data/themes; do
+    flatpak override --system --filesystem="$_place:ro" 2>/dev/null || true
+done
 
 if [ -f /usr/share/glib-2.0/schemas/90-mios.gschema.override ]; then
     mios_log "GSchema overrides compile"

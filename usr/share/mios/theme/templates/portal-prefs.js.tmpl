@@ -30,10 +30,10 @@ pref("browser.compactmode.show", true);
 pref("browser.uidensity", @MIOS:desktop.portal.gecko.layout.uidensity@);
 pref("browser.tabs.allow_transparent_browser", @MIOS:desktop.portal.gecko.layout.transparent_content@);
 pref("browser.tabs.inTitlebar", 1);
-pref("layout.css.prefers-color-scheme.content-override", 0);
-pref("ui.systemUsesDarkTheme", 1);
-pref("browser.theme.content-theme", 0);
-pref("browser.theme.toolbar-theme", 0);
+pref("layout.css.prefers-color-scheme.content-override", @MIOS:ground.light@);
+pref("ui.systemUsesDarkTheme", @MIOS:ground.dark@);
+pref("browser.theme.content-theme", @MIOS:ground.light@);
+pref("browser.theme.toolbar-theme", @MIOS:ground.light@);
 
 // Lockdown Mozilla cloud AI & telemetry defaults
 pref("browser.smartwindow.endpoint", "");

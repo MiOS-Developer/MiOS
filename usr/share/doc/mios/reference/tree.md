@@ -341,7 +341,7 @@ deployed `/` IS a git working tree of `mios.git` (`mios_root_git`).
 │   ├─ lib/sysctl.d/                 90-mios-overlayfs / 90-mios-le9uo + hardening tuning
 │   ├─ lib/modprobe.d/               nvidia-open / nvidia / blacklist-nouveau / kvmfr
 │   ├─ lib/profile.d/                login-shell snippets (motd, wsl2 nudges)
-│   ├─ lib/environment.d/            70-mios-theme (env-vars at session start)
+│   ├─ lib/environment.d/            50-mios (env-vars at session start)
 │   ├─ lib/sssd/conf.d/              SSSD config
 │   ├─ lib/dracut/                   vendored dracut scaffolding
 │   ├─ lib/greenboot/check/          greenboot health checks (composefs-verity, etc.)
@@ -734,9 +734,7 @@ artifacts have been renamed or removed in the live tree).
 |  |  |  `- dnf.conf
 |  |  +- dracut/                          (vendored upstream dracut module tree -- carried verbatim)
 |  |  +- environment.d/
-|  |  |  +- 50-mios.conf
-|  |  |  +- 60-mios-qt-adwaita.conf
-|  |  |  `- 70-mios-theme.conf
+|  |  |  `- 50-mios.conf
 |  |  +- fapolicyd/
 |  |  |  +- rules.d/
 |  |  |  |  +- 70-bootc-ostree.rules

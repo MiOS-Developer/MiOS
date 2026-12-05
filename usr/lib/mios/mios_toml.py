@@ -682,6 +682,13 @@ PALETTE_DEFAULTS = {
     "ansi_15_bright_white": "#FFFFFF",
 }
 
+def is_dark_colour(colour):
+    """White text reads better on this #RRGGBB colour than black text."""
+    red, green, blue = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+                        for c in (int(colour[i:i + 2], 16) / 255 for i in (1, 3, 5)))
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue < 0.179
+
+
 def colors(data=None):
     """Resolved palette: mios.toml [colors] over PALETTE_DEFAULTS (SSOT wins)."""
     if data is None:

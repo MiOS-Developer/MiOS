@@ -48,10 +48,4 @@ if [[ $USE_CDP -eq 1 ]]; then
     cdp_args+=("--user-data-dir=${HOME}/.local/share/mios-chrome-profile")
 fi
 
-wayland_args=(
-    "--ozone-platform=wayland"
-    "--enable-features=UseOzonePlatform,WaylandWindowDecorations"
-    "--gtk-version=4"
-)
-
-exec flatpak run "$FLATPAK_ID" "${wayland_args[@]}" "${cdp_args[@]}" "$@"
+exec flatpak run "$FLATPAK_ID" "${cdp_args[@]}" "$@"

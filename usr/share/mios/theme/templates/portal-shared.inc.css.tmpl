@@ -10,7 +10,7 @@
    src/mios-portal/install/browser/defaults/preferences/mios-portal.js, src/mios-portal/src/browser/themes/shared/ */
 
 :root, #main-window {
-  color-scheme: dark !important;
+  color-scheme: @MIOS:ground.scheme@ !important;
   --mios-chrome-fill: color-mix(in srgb, @MIOS:bg@ @MIOS:theme.shell.fill_opacity_pct@%, transparent);
   --mios-chrome-outline: color-mix(in srgb, @MIOS:subtle@ @MIOS:theme.shell.outline_opacity_pct@%, transparent);
   --mios-chrome-radius: @MIOS:desktop.hyprland.config.decoration.rounding@px;

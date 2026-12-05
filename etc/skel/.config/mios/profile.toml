@@ -21,9 +21,5 @@ endpoint = "http://localhost:8700/v1"
 model    = "default"
 api_key  = ""
 
-[desktop]
-# Per-user desktop preferences override the system defaults.
-color_scheme = "prefer-dark"
-
 [mios]
 # Reserved for per-user feature flags. Bootstrap leaves this empty.

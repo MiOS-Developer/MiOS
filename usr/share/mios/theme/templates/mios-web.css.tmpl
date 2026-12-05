@@ -8,7 +8,7 @@
    usr/libexec/mios/mios-theme-render (apply_web), usr/share/mios/branding/mios-app-shell.css */
 
 :root {
-  color-scheme: dark !important;
+  color-scheme: @MIOS:ground.scheme@ !important;
   accent-color: @MIOS:accent@ !important;
   scrollbar-color: color-mix(in srgb, @MIOS:fg@ @MIOS:theme.web.scrollbar_opacity_pct@%, transparent) transparent !important;
   /* WebKitGTK paints an opaque view under every page, so a translucent page would blend
