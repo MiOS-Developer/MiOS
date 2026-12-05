@@ -879,10 +879,12 @@ class Node {
   querySelector(selector){return this.querySelectorAll(selector)[0]||null;}
   getElementById(id){return this.querySelector('#'+id);}
 }
-const uri=spec=>{const u=new URL(spec);return {spec,host:u.hostname,asciiHostPort:u.host,filePath:u.pathname};};
+const uri=spec=>{const u=new URL(spec);return {spec,host:u.hostname,asciiHost:u.hostname,asciiHostPort:u.host,filePath:u.pathname};};
+// What the names stand for: this computer, its networks, and the rest of the world.
+const names={localhost:['127.0.0.1','::1'],'127.0.0.1':'127.0.0.1','192.168.1.2':'192.168.1.2','nas.example':'192.168.1.2','pc.tailnet.example':['8.8.4.4','100.101.2.3'],'page.example':['8.8.8.8','2001:db8::1']};
 // The assistants' pages: what they load, and what their text box gets.
 const loaded=[],told=[],opened=[],mios=[],prefs={};
-const sites={'zeta.example':{box:true},'alpha.example':{box:true,own:'/talk/abcd1234'},'sign-in.example':{box:false}};
+const sites={'zeta.example':{box:true},'mail.zeta.example':{box:true},'alpha.example':{box:true,own:'/talk/abcd1234'},'sign-in.example':{box:false}};
 class Page extends Node {
   constructor(){super('browser');this.currentURI=uri('https://none.example/');this.currentURI.spec='about:blank';const heard={};
     this.messageManager={addMessageListener:(key,fn)=>{heard[key]=fn;},removeMessageListener:key=>{delete heard[key];},loadFrameScript(){},
@@ -904,17 +906,19 @@ const GenAI={isBlocked:false,getPageUrl:({currentURI})=>/^http/.test(currentURI.
 const kept={};
 const modules={GenAI,SessionStore:{setCustomWindowValue:(_,key,value)=>{kept[key]=value;},getCustomWindowValue:(_,key)=>kept[key]||''},
   AIWindowUI:{BROWSER_ID:'ai-window-browser',openSidebar:async()=>{chat.shown=true;}}};
-const ctx={URL,URLSearchParams,Ci:{nsIWebProgressListener:{STATE_STOP:1,STATE_IS_DOCUMENT:2,LOCATION_CHANGE_SAME_DOCUMENT:1},nsIWebProgress:{},nsIChannel:{[Symbol.hasInstance]:()=>true}},
+const ctx={URL,URLSearchParams,Ci:{nsIWebProgressListener:{STATE_STOP:1,STATE_IS_DOCUMENT:2,LOCATION_CHANGE_SAME_DOCUMENT:1},nsIWebProgress:{},nsIChannel:{[Symbol.hasInstance]:()=>true},nsIDNSService:{}},
   Cc:new Proxy({},{get:()=>({createInstance:()=>({setByteStringData(value){this.text=value;}})})}),ChromeUtils:{importESModule:()=>modules,generateQI(){}},miosPanelHeaderCss:'',
-  Services:{scriptSecurityManager:{createNullPrincipal(){}},uuid:{generateUUID:()=>Math.random()},eTLD:{getBaseDomain:({host})=>host},
-    io:{newURI:uri,hostnameIsLocalIPAddress:({host})=>host.startsWith('192.168.')},prefs:{getStringPref:(key,other)=>prefs[key]||other,setStringPref:(key,value)=>{prefs[key]=value;}}}};
+  Services:{scriptSecurityManager:{createNullPrincipal(){}},uuid:{generateUUID:()=>Math.random()},tm:{},
+    io:{newURI:uri,hostnameIsLocalIPAddress:({host})=>host.startsWith('192.168.'),hostnameIsSharedIPAddress:({host})=>host.startsWith('100.')},
+    dns:{asyncResolve(host,_,__,___,{onLookupComplete}){const ips=[names[host]].flat().filter(Boolean);
+      setImmediate(()=>onLookupComplete(null,ips.length?{QueryInterface(){},hasMore:()=>ips.length,getNextAddrAsString:()=>ips.shift()}:null));}},prefs:{getStringPref:(key,other)=>prefs[key]||other,setStringPref:(key,value)=>{prefs[key]=value;}}}};
 vm.createContext(ctx);
 vm.runInContext(text.match(/^const mios(HomeUrl|ConfigUrl|ChatUrl|ChatName|WebAllowed) = .*;$/gm).join('\n')+
   text.slice(text.indexOf('\nconst miosAdd = '),text.indexOf('\nfunction allowSidebarInSmartWindow(')),ctx);
 GenAI.chatProviders.set(vm.runInContext('miosChatUrl',ctx),entry('MiOS AI'));
 
 const box=new Node('box'),stack=box.appendChild(new Node('stack'));
-const place=Object.assign(stack.appendChild(new Node('browser')),{id:'ai-window-browser'});
+const place=Object.assign(stack.appendChild(new Node('browser')),{id:'ai-window-browser',isConnected:true});
 const element=Object.assign(new Node('ai-window'),{mode:'sidebar',availableModels:{1:{model:'m',brandName:'MiOS AI'}},shadowRoot:new Node('root'),isConnected:true,
   submitChatMessage:({text})=>mios.push(text),onCreateNewChatClick:()=>mios.push('new chat'),focusSmartbar(){this.asked=true;},loadStarterPrompts(){},requestUpdate(){}});
 const root=element.shadowRoot;root.adoptedStyleSheets=[];
@@ -940,18 +944,20 @@ const result={rows:rows().map(row=>[row.textContent,row.querySelector('img').src
 if(rows().length>1)(async()=>{
   choose('Zeta');await settled();result.chosen=[take(loaded),pane(),Object.values(element.availableModels)[0].brandName,kept['mios-agent']];
   await ask('one');result.first=[take(loaded),take(told),note()];
-  await ask('two',{contextPageUrl:'https://page.example/a',contextMentions:[{url:'http://localhost:8700/'},{url:'http://192.168.1.2/'},{url:'about:config'},{url:'https://page.example/b'}]});
+  await ask('two',{contextPageUrl:'https://page.example/a',contextMentions:[{url:'http://localhost:8700/'},{url:'http://127.0.0.1/'},{url:'http://192.168.1.2/'},{url:'http://nas.example/'},{url:'https://pc.tailnet.example/'},{url:'https://gone.example/'},{url:'about:config'},{url:'https://page.example/b'}]});
   result.second=[take(loaded),take(told),note()];
   const zeta=page();result.asks=[win.PopupNotifications._isActiveBrowser(zeta)];
   choose('Big Alpha');await ask('three');result.header=[take(loaded),take(told),Object.values(element.availableModels)[0].brandName,zeta.parentNode.hidden];
   result.asks.push(win.PopupNotifications._isActiveBrowser(zeta));
   choose('MiOS AI');result.back=[pane(),rows().map(row=>row.querySelectorAll('img').length>1)];await ask('four');element.onCreateNewChatClick();result.mios=[take(mios),take(loaded)];
   choose('Zeta');result.again=[page()===zeta,take(loaded)];
-  zeta.arrive('https://elsewhere.example/');await settled();await ask('five');result.elsewhere=[take(loaded),take(told)];
+  result.elsewhere=[];for(const other of ['https://elsewhere.example/','https://mail.zeta.example/']){zeta.arrive(other);await settled();await ask('five');result.elsewhere.push([take(loaded),take(told)]);}
   sites['zeta.example'].typed=true;await ask('six');result.typed=[take(told),note()];
   element.onCreateNewChatClick();result.renewed=[pane(),take(mios)];sites['zeta.example']={box:false};await ask('seven');result.signIn=[take(loaded),take(told),note()];
   sites['zeta.example']={box:true};page().arrive('https://zeta.example/new');await settled();result.signedIn=[take(loaded),take(told)];
   chat.shown=false;await GenAI.handleAskChat({value:'What is '},{selection:'this',window:win});await settled();result.selected=[chat.shown,take(told),take(mios)];
+  for(const pageUrl of ['https://page.example/a','http://localhost:8700/?key=1']){await GenAI.handleAskChat({value:'Summarize '},{contentType:'page',pageUrl,selection:pageUrl,window:win});await settled();}
+  result.page=[take(told),take(mios),kept['mios-agent']];choose('Zeta');
   inside.heard['smartwindow-history-menu:open-chat']();result.old=[pane(),kept['mios-agent']];
   inside.heard['aiwindow-input-model-select:open-settings']({stopPropagation(){}});result.settings=opened;
   process.stdout.write(JSON.stringify(result));
@@ -962,19 +968,20 @@ if(rows().length>1)(async()=>{
 QUESTION_NODE = r'''
 const fs=require('fs'),vm=require('vm');
 const source=fs.readFileSync(process.argv[1],'utf8').match(/^function miosPutQuestion\(\) \{[\s\S]*?^}/m)[0];
-const put=async(box,way,auto)=>{
+const put=async(box,way,auto,enter=()=>{})=>{
   let heard;const out=[],calls=[];
-  Object.assign(box,{checkVisibility:()=>true,clientWidth:9,childNodes:[],focus(){calls.push('focus');}});
-  const page={setTimeout:fn=>setImmediate(fn),windowGlobalChild:{getActor:()=>({async autoSubmitClick({promptText}){calls.push('auto');auto(page,promptText);}})},
+  Object.assign(box,{checkVisibility:()=>true,clientWidth:9,childNodes:[],focus(){calls.push('focus');},dispatchEvent({key}){calls.push(key);enter(box);}});
+  const page={setTimeout:fn=>setImmediate(fn),KeyboardEvent:class{constructor(_,more){Object.assign(this,more);}},windowGlobalChild:{getActor:()=>({async autoSubmitClick({promptText}){calls.push('auto');auto(page,promptText);}})},
     document:{querySelectorAll:()=>box.none?[]:[box],getSelection:()=>({collapse(){}}),execCommand:(_,__,text)=>{if('value' in box)box.value+=text;else box.textContent+=text;}}};
   const ctx={content:page,addMessageListener:(_,fn)=>{heard=fn;},removeMessageListener(){},sendAsyncMessage:(_,data)=>out.push(data)};
   vm.createContext(ctx);vm.runInContext(`(${source})()`,ctx);await heard({data:{key:'k',way,question:'what is it?'}});
   return [out[0],box.value??box.textContent,calls];
 };
-const sends=page=>{page._autosent=true;},finds=()=>{},throws=()=>{throw new Error('gone');};
+const sends=page=>{page._autosent=true;},finds=()=>{},throws=()=>{throw new Error('gone');},takes=box=>{box.value=box.textContent='';};
 (async()=>process.stdout.write(JSON.stringify({
   look:await put({textContent:''},'look',sends),none:await put({none:true,textContent:''},'look',sends),
-  sent:await put({textContent:''},'send',sends),notFound:await put({value:''},'send',finds),broken:await put({textContent:''},'send',throws),
+  sent:await put({textContent:''},'send',sends),notFound:await put({textContent:''},'send',finds),broken:await put({textContent:''},'send',throws),
+  entered:await put({textContent:''},'send',finds,takes),plain:await put({value:''},'send',sends,takes),
   left:await put({textContent:''},'type',sends),draft:await put({value:'my own words'},'send',sends)
 })))();
 '''
@@ -1016,7 +1023,7 @@ class TestWebAssistants(Case):
         out = self.menu()
         loaded, told, note = out["first"]
         self.assertEqual((loaded, told), ([["https://zeta.example/new", None]], [["zeta.example", "send", "one"]]))
-        self.assertIn("This leaves your computer: your questions and the addresses of the chosen pages go to Zeta.", note)
+        self.assertIn("This leaves your computer for Zeta: questions, chosen text and page addresses.", note)
         self.assertEqual(out["second"][2], "")
 
     def test_a_second_question_goes_on_in_the_same_page_with_the_chosen_public_pages(self):
@@ -1034,7 +1041,7 @@ class TestWebAssistants(Case):
         self.assertEqual(out["again"], [True, []])
 
     def test_a_question_is_never_put_into_another_site(self):
-        self.assertEqual(self.menu()["elsewhere"], [[["https://zeta.example/new", None]], [["zeta.example", "send", "five"]]])
+        self.assertEqual(self.menu()["elsewhere"], [[[["https://zeta.example/new", None]], [["zeta.example", "send", "five"]]]] * 2)
 
     def test_the_person_learns_when_a_question_waits_in_the_text_box(self):
         told, note = self.menu()["typed"]
@@ -1051,6 +1058,9 @@ class TestWebAssistants(Case):
 
     def test_ask_for_selected_text_follows_the_chosen_assistant(self):
         self.assertEqual(self.menu()["selected"], [True, [["zeta.example", "send", "What is this"]], []])
+
+    def test_mios_ai_summarizes_the_pages_of_this_computer(self):
+        self.assertEqual(self.menu()["page"], [[["zeta.example", "send", "Summarize https://page.example/a"]], ["Summarize "], ""])
 
     def test_an_old_chat_with_mios_ai_is_shown_by_mios_ai(self):
         self.assertEqual(self.menu()["old"], [None, ""])
@@ -1071,7 +1081,9 @@ class TestWebAssistants(Case):
         self.assertEqual((out["look"][0], out["none"][0]), (True, False))
         self.assertEqual(out["sent"], ["sent", "", ["auto"]])
         for case in ("notFound", "broken"):
-            self.assertEqual(out[case], ["typed", "what is it?", ["auto", "focus"]])
+            self.assertEqual(out[case], ["typed", "what is it?", ["auto", "focus", "Enter"]])
+        self.assertEqual(out["entered"], ["sent", "", ["auto", "focus", "Enter"]])
+        self.assertEqual(out["plain"], ["sent", "", ["focus", "Enter"]])
         self.assertEqual(out["left"], ["typed", "what is it?", ["focus"]])
 
     def test_in_the_page_the_persons_own_words_are_never_sent_or_lost(self):
