@@ -1850,7 +1850,7 @@ mcp = "http://127.0.0.1:1/mcp"
         routes = ts["serve"]["routes"]
         published = {routes[ep["name"]]["upstream"] for s in services for ep in s["endpoints"]}
         self.assertEqual(published & loopback_only, set(), "loopback-only plumbing is published on the tailnet")
-        for key in ("open_webui", "forge_http", "portal_tailnet", "cockpit", "code_server", "mcp_gateway"):
+        for key in ("open_webui_tailnet", "forge_http", "portal_tailnet", "cockpit", "code_server", "mcp_gateway"):
             self.assertIn(key, published, f"[ports].{key} has no named service")
         # Nothing answers under a shared name without a sign-in, except what [tailscale.services].open_routes names.
         open_ = {n for s in ts["services"].values() if isinstance(s, dict) for n in s["routes"]
@@ -1862,6 +1862,9 @@ mcp = "http://127.0.0.1:1/mcp"
         # These answer this machine's programs without a login; the Portal is published from portal_tailnet.
         every = {r["upstream"] for r in routes.values()}
         self.assertNotIn("agent_pipe", every)
+        # Open WebUI's own address signs in this machine's programs by the kernel's answer; the tailnet reaches Open
+        # WebUI only through its sign-in listener for the tailnet (the owner, 5 December 04:40).
+        self.assertNotIn("open_webui", every)
 
     def test_a_forbidden_answer_counts_as_a_login(self):
         from unittest import mock
