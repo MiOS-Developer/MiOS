@@ -110,6 +110,19 @@ class TestDeclared(unittest.TestCase):
                 self.assertEqual(people, [])
                 self.assertIn(says, refused["gaboo"])
 
+    def test_the_same_entries_are_refused_on_windows(self):
+        """tests/powershell/WindowsPeople.Tests.ps1 refuses these same entries: a refused entry changes nothing anywhere."""
+        w = {"os": ["windows"]}
+        data = with_people(anna={**w, "uid": 2001, "dispaly": "Anna"}, **{"mios-editor": {**w, "uid": 2002}},
+                           operator={**w, "uid": 2003}, carl={**w, "uid": 2004}, dora={**w, "uid": 2004},
+                           emil={**w, "uid": 2005, "services": ["code-server"]}, fritz={"uid": 2006, "os": ["windows", "macos"]},
+                           greta={**w, "uid": 2007, "enabled": "yes"}, hans={**w, "uid": 2008, "services": ["nowhere"]})
+        people, refused = mios_people.declared(data)
+        self.assertEqual((people, sorted(refused)),
+                         ([], ["anna", "carl", "dora", "emil", "fritz", "greta", "hans", "mios-editor", "operator"]))
+        people, refused = mios_people.declared(with_people(gaboo={**GABOO, "admin": True, "services": ["portal", "code-server"]}))
+        self.assertEqual((len(people), refused), (1, {}))
+
     def test_service_and_program_names_are_no_people(self):
         names = ["mios", "mios-ai", "root", "mios-editor", "mios-open-webui", "mios-cli-1a2b3c"]
         people, refused = mios_people.declared(with_people(**{n: {**GABOO, "uid": 2001 + i} for i, n in enumerate(names)}))

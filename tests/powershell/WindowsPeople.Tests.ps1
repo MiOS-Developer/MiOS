@@ -1,4 +1,4 @@
-# AI-hint: Pester tests for Get-MiOS.ps1's people of mios.toml on Windows (SSOT ADDS USERS): a [users.<name>] entry of the host tier with os "windows" becomes a LOCAL standard account, made switched off and without a password, never a Microsoft account or an administrator; removed people are switched off, never deleted; accounts MiOS did not make are never taken over; no login while the login database lets every local program in; the first sign-in is opened only from the owner's own console session. Every Windows cmdlet is a recording stub.
+# AI-hint: Pester tests for Get-MiOS.ps1's people of mios.toml on Windows (SSOT ADDS USERS): a [users.<name>] entry of the host tier with os "windows" becomes a LOCAL standard account, made switched off and without a password, never a Microsoft account or an administrator; removed people are switched off, never deleted; what mios-people refuses on Linux is refused here too; accounts MiOS did not make are never taken over; no login while the login database lets every local program in; the first sign-in is opened only from the owner's own console session. Every Windows cmdlet is a recording stub.
 # AI-doc: usr/share/doc/mios/manual/tests.md
 
 BeforeAll {
@@ -111,6 +111,34 @@ Describe 'People of mios.toml on Windows' {
         $plan = Get-MiosWindowsPeoplePlan
         $plan.Create.Count | Should -Be 0
         $plan.Refused.Count | Should -Be 3
+    }
+
+    It 'refuses what mios-people refuses on Linux, so a refused entry changes nothing anywhere' {
+        $bad = "[users.anna]`nuid = 2001`nos = [`"windows`"]`ndispaly = `"Anna`"`n" +             # a mistyped key
+               "[users.mios-editor]`nuid = 2002`nos = [`"windows`"]`n" +                       # [accounts].keep
+               "[users.operator]`nuid = 2003`nos = [`"windows`"]`n" +                          # a database role's account
+               "[users.carl]`nuid = 2004`nos = [`"windows`"]`n" +
+               "[users.dora]`nuid = 2004`nos = [`"windows`"]`n" +                              # one number for two
+               "[users.emil]`nuid = 2005`nos = [`"windows`"]`nservices = [`"code-server`"]`n" + # an administrator's service
+               "[users.fritz]`nuid = 2006`nos = [`"windows`", `"macos`"]`n" +
+               "[users.greta]`nuid = 2007`nos = [`"windows`"]`nenabled = `"yes`"`n" +
+               "[users.hans]`nuid = 2008`nos = [`"windows`"]`nservices = [`"nowhere`"]`n"
+        New-Fixture -HostTexts @($bad, $script:Open) -Users @{ anna = (New-FakeUser 2001 $script:Marker -Enabled $true -PasswordLastSet (Get-Date)) }
+        $plan = Get-MiosWindowsPeoplePlan
+        $plan.Create.Count | Should -Be 0
+        $plan.Disable.Count | Should -Be 0 -Because 'a refused entry keeps its account as it is'
+        ($plan.Refused -join "`n") | Should -Match 'anna\]: unknown keys dispaly'
+        foreach ($n in 'mios-editor', 'operator', 'carl', 'dora', 'emil', 'fritz', 'greta', 'hans') {
+            ($plan.Refused -join "`n") | Should -Match ([regex]::Escape("[users.$n]"))
+        }
+        $plan.Refused.Count | Should -Be 9
+    }
+
+    It 'takes an administrator''s service with admin = true' {
+        New-Fixture -HostTexts @(($script:Gaboo + "admin = true`nservices = [`"portal`", `"code-server`"]`n"), $script:Open)
+        $plan = Get-MiosWindowsPeoplePlan
+        $plan.Refused.Count | Should -Be 0
+        $plan.Create.Name | Should -Be 'gaboo'
     }
 
     It 'reads past the person''s MiOS AI rules, over several lines too' {

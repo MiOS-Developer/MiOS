@@ -6764,11 +6764,14 @@ function Get-MiosTomlPeople {
         foreach ($m in [regex]::Matches($txt, '(?ms)^\[users\.(?<name>[^\]\s]+)\][ \t]*(?:#[^\r\n]*)?\r?\n(?<body>.*?)(?=^\[|\z)')) {
             $name = $m.Groups['name'].Value
             if (-not $people.Contains($name)) { $people[$name] = @{} }
+            if (-not $people[$name].ContainsKey('_keys')) { $people[$name]['_keys'] = @() }
             foreach ($line in ($m.Groups['body'].Value -split "`r?`n")) {
                 if ($line -match '^\s*(#|$)') { continue }
-                $kv = [regex]::Match($line, '^\s*(?<k>[A-Za-z_]+)\s*=\s*(?<v>.*)$')
+                $kv = [regex]::Match($line, '^\s*(?<k>[A-Za-z0-9_-]+)\s*=\s*(?<v>.*)$')
+                if (-not $kv.Success) { continue }       # a further line of a value over several lines
+                $people[$name]['_keys'] += $kv.Groups['k'].Value
                 # Only who the person is matters here; their MiOS AI rules (possibly over several lines) do not.
-                if (-not $kv.Success -or $kv.Groups['k'].Value -notin @('display', 'uid', 'admin', 'enabled', 'machines', 'os', 'groups')) { continue }
+                if ($kv.Groups['k'].Value -notin @('display', 'uid', 'admin', 'enabled', 'machines', 'os', 'groups', 'services')) { continue }
                 try { $people[$name][$kv.Groups['k'].Value] = ConvertFrom-MiosPeopleValue $kv.Groups['v'].Value }
                 catch { $people[$name]['_error'] = "$($kv.Groups['k'].Value): $($_.Exception.Message)" }
             }
@@ -6821,14 +6824,55 @@ function Get-MiosWindowsPeoplePlan {
         $plan.Refused += '[accounts.people].windows_groups names an administrators group: no Windows account is changed'
         return $plan
     }
+    $people = Get-MiosTomlPeople -Texts $hostTexts
     $owner = ([string](Get-MiosHostOrVendorValue -Section 'identity' -Key 'username' -Default '' -HostTexts $hostTexts)).ToLowerInvariant()
+    # What mios-people refuses on Linux (usr/lib/mios/mios_people.py) is refused here too, so a refused entry changes
+    # nothing on any machine: unknown keys, a name of a service account, one number for two people, an administrator's
+    # service without admin = true, an os or a service mios.toml does not know.
+    $targets = Get-MiosTomlStringArray -Section 'accounts.people' -Key 'targets' -VendorOnly
+    $adminServices = Get-MiosTomlStringArray -Section 'accounts.people' -Key 'admin_services' -VendorOnly
+    if ($null -eq $targets -or $null -eq $adminServices) {
+        $plan.Refused += 'the system mios.toml has no [accounts.people]: no Windows account is changed'
+        return $plan
+    }
+    $known = @('display', 'uid', 'admin', 'machines', 'os', 'groups', 'services', 'enabled', 'tailscale',
+               'allowed_verbs', 'denied_verbs', 'max_permission', 'catalog_only', 'email', 'rpm_limit', 'daily_budget')
+    $reserved = @()
+    foreach ($k in @('name', 'admin_username')) {
+        $v = [string](Get-MiosHostOrVendorValue -Section 'identity' -Key $k -Default '' -HostTexts $hostTexts)
+        if ($v) { $reserved += $v.ToLowerInvariant() }
+    }
+    foreach ($pair in @(@('accounts', 'keep'), @('security.local_callers', 'accounts'))) {
+        $list = Get-MiosTomlStringArray -Section $pair[0] -Key $pair[1] -VendorOnly
+        if ($null -ne $list) { $reserved += @($list | ForEach-Object { ([string]$_).ToLowerInvariant() }) }
+        $v = Get-MiosHostOrVendorValue -Section $pair[0] -Key $pair[1] -Default @() -HostTexts $hostTexts
+        $reserved += @($v | Where-Object { $_ } | ForEach-Object { ([string]$_).ToLowerInvariant() })
+    }
+    $vendorText = [string](Resolve-MiosVendorTomlText)
+    $roles = [regex]::Match($vendorText, '(?ms)^\[pgvector\.signin\.roles\][ \t]*\r?\n(?<body>.*?)(?=^\[|\z)')
+    if ($roles.Success) {
+        $reserved += @([regex]::Matches($roles.Groups['body'].Value, 'account\s*=\s*"(?<a>[^"]+)"') | ForEach-Object { $_.Groups['a'].Value.ToLowerInvariant() })
+    }
+    $services = @()
+    foreach ($txt in @($vendorText) + @($hostTexts)) {
+        if (-not $txt) { continue }
+        $services += @([regex]::Matches($txt, '(?m)^\[tailscale\.services\.(?<s>[^\]\.\s]+)\]') | ForEach-Object { $_.Groups['s'].Value })
+    }
+    $newPersonServices = Get-MiosTomlStringArray -Section 'accounts.new_person' -Key 'services' -VendorOnly
+    if ($null -eq $newPersonServices) { $newPersonServices = [string[]]@() }
+    $uidOwners = @{}
+    foreach ($name in @($people.Keys)) {
+        $u = $people[$name]['uid']
+        if ($name -ieq $owner -or $u -isnot [int]) { continue }
+        if (-not $uidOwners.ContainsKey($u)) { $uidOwners[$u] = @() }
+        $uidOwners[$u] += $name
+    }
     $closed = (Get-MiosHostOrVendorValue -Section 'pgvector.signin' -Key 'closed' -Default $false -HostTexts $hostTexts) -eq $true
     $allowOpen = (Get-MiosHostOrVendorValue -Section 'accounts.people' -Key 'logins_before_database_closed' -Default $false -HostTexts $hostTexts) -eq $true
     $machine = ''
     $local = @{}
     foreach ($u in @(Get-LocalUser -ErrorAction Stop)) { $local[([string]$u.Name).ToLowerInvariant()] = $u }
     $wanted = @{}
-    $people = Get-MiosTomlPeople -Texts $hostTexts
     foreach ($name in @($people.Keys)) {
         $p = $people[$name]
         if ($name -ieq $owner) { continue }       # the owner is [identity], never a person of [users]
@@ -6839,6 +6883,13 @@ function Get-MiosWindowsPeoplePlan {
         elseif ($p['uid'] -isnot [int] -or $p['uid'] -eq 1000 -or $p['uid'] -lt $uids[0] -or $p['uid'] -gt $uids[1]) { $why = "no uid from [accounts.people].uids $($uids[0])..$($uids[1])" }
         elseif ($p.ContainsKey('admin') -and $p['admin'] -isnot [bool]) { $why = 'admin must be true or false' }
         elseif (-not $p['admin'] -and @(@($p['groups']) | Where-Object { $_ -and $adminGroups -contains $_ }).Count) { $why = 'its groups make an administrator: that needs admin = true' }
+        elseif (@($p['_keys'] | Where-Object { $known -notcontains $_ }).Count) { $why = 'unknown keys ' + (@($p['_keys'] | Where-Object { $known -notcontains $_ }) -join ', ') }
+        elseif ($reserved -contains $name.ToLowerInvariant()) { $why = 'the name belongs to a service account' }
+        elseif ($uidOwners[$p['uid']].Count -gt 1) { $why = "uid $($p['uid']) is also " + (@($uidOwners[$p['uid']] | Where-Object { $_ -ne $name }) -join ', ') + "'s" }
+        elseif ($p.ContainsKey('enabled') -and $p['enabled'] -isnot [bool]) { $why = 'enabled must be true or false' }
+        elseif (@(@($p['os']) | Where-Object { $_ -and $targets -notcontains $_ }).Count) { $why = 'os names a target not in [accounts.people].targets' }
+        elseif (-not $p['admin'] -and @(@($(if ($p.ContainsKey('services')) { $p['services'] } else { $newPersonServices })) | Where-Object { $_ -and $adminServices -contains $_ }).Count) { $why = 'its services make an administrator: that needs admin = true' }
+        elseif (@(@($p['services']) | Where-Object { $_ -and $services -notcontains $_ }).Count) { $why = 'services names one not in [tailscale.services]' }
         if ($why) { $plan.Refused += "[users.$name]: $why"; $wanted[$name] = 'keep'; continue }
         $machines = $(if ($p.ContainsKey('machines')) { @($p['machines']) } else { @('*') })
         if ($machines -notcontains '*') {
