@@ -1507,7 +1507,11 @@ impl Catalogue {
                 match portal.filter(|_| !route.enabled) {
                     Some((p, r)) => format!(
                         "https://{name}{}{}{}/{}",
-                        if r.port == 443 { String::new() } else { format!(":{}", r.port) },
+                        if r.port == 443 {
+                            String::new()
+                        } else {
+                            format!(":{}", r.port)
+                        },
                         r.path.trim_end_matches('/'),
                         p.prefix,
                         p.port
@@ -1600,8 +1604,8 @@ fn services_by_port(doc: &Value) -> BTreeMap<String, String> {
             .flatten()
             .filter_map(Value::as_str)
         {
-            if let Some(upstream) = at(doc, &format!("tailscale.serve.routes.{route}.upstream"))
-                .and_then(Value::as_str)
+            if let Some(upstream) =
+                at(doc, &format!("tailscale.serve.routes.{route}.upstream")).and_then(Value::as_str)
             {
                 out.entry(upstream.to_owned())
                     .or_insert_with(|| label.clone());
@@ -2774,7 +2778,12 @@ delivery = ["both", "app", "browser"]
         );
         let on = Catalogue::from_doc(&doc(&on)).unwrap().unwrap();
         assert!(on
-            .resolve("gnome", Some(Kind::GuacamoleBrowser), &b550, &Mesh::default())
+            .resolve(
+                "gnome",
+                Some(Kind::GuacamoleBrowser),
+                &b550,
+                &Mesh::default()
+            )
             .unwrap()
             .browser
             .unwrap()
@@ -2787,11 +2796,20 @@ delivery = ["both", "app", "browser"]
         );
         let none = Catalogue::from_doc(&doc(&none)).unwrap().unwrap();
         assert!(none
-            .resolve("gnome", Some(Kind::GuacamoleBrowser), &b550, &Mesh::default())
+            .resolve(
+                "gnome",
+                Some(Kind::GuacamoleBrowser),
+                &b550,
+                &Mesh::default()
+            )
             .unwrap_err()
             .contains("[guacamole].portal_route"));
         // A proxy path is a path: no trailing slash, never a host.
-        let bad = text.replacen("portal_proxy = \"/portal/proxy\"", "portal_proxy = \"/portal/proxy/\"", 1);
+        let bad = text.replacen(
+            "portal_proxy = \"/portal/proxy\"",
+            "portal_proxy = \"/portal/proxy/\"",
+            1,
+        );
         assert!(Catalogue::from_doc(&doc(&bad)).is_err());
     }
 
@@ -2812,8 +2830,14 @@ delivery = ["both", "app", "browser"]
         let gnome = c
             .resolve("gnome", Some(Kind::Rdp), &b550, &Mesh::default())
             .unwrap();
-        assert_eq!(gnome.service.as_deref(), Some("rdp-gnome.tailnet.ts.net:8340"));
-        assert!(gnome.app.unwrap().contains("8340"), "the node's own address stays the app's");
+        assert_eq!(
+            gnome.service.as_deref(),
+            Some("rdp-gnome.tailnet.ts.net:8340")
+        );
+        assert!(
+            gnome.app.unwrap().contains("8340"),
+            "the node's own address stays the app's"
+        );
         // No service carries the MiOS desktop's RDP: it has none.
         let mios = c
             .resolve("mios", Some(Kind::Rdp), &b550, &Mesh::default())

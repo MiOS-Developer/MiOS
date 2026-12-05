@@ -978,7 +978,11 @@ pub fn render(
                 .and_then(b64_decode)
                 .and_then(|b| String::from_utf8(b).ok())
                 .filter(|pem| !pem.trim().is_empty());
-            let login = if s.username.is_empty() { &st.login_user } else { &s.username };
+            let login = if s.username.is_empty() {
+                &st.login_user
+            } else {
+                &s.username
+            };
             match (pem, st.ports.get(&files.port_key), login.is_empty()) {
                 (Some(pem), Some(port), false) => {
                     params.insert("enable-sftp".into(), "true".into());
@@ -989,8 +993,14 @@ pub fn render(
                     if let Some(v) = self::secret(secrets, &files.passphrase_key) {
                         params.insert("sftp-passphrase".into(), v.to_string());
                     }
-                    params.insert("sftp-root-directory".into(), files.root.replace("{user}", login));
-                    params.insert("sftp-directory".into(), files.upload_dir.replace("{user}", login));
+                    params.insert(
+                        "sftp-root-directory".into(),
+                        files.root.replace("{user}", login),
+                    );
+                    params.insert(
+                        "sftp-directory".into(),
+                        files.upload_dir.replace("{user}", login),
+                    );
                 }
                 (None, _, _) => notes.push(format!(
                     "{}: {} is unset in secrets.env -- no file transfer on it",
@@ -1000,7 +1010,9 @@ pub fn render(
                     "{}: [ports].{} is not set -- no file transfer on it",
                     p.id, files.port_key
                 )),
-                (_, _, true) => notes.push(format!("{}: no login name -- no file transfer on it", p.id)),
+                (_, _, true) => {
+                    notes.push(format!("{}: no login name -- no file transfer on it", p.id))
+                }
             }
         }
         if !prompts.is_empty() && !own {
@@ -1810,7 +1822,8 @@ warning = "disconnects the console session"
 
     #[test]
     fn desktops_share_the_persons_home_for_files_over_sftp() {
-        let shared = settings(&toml::from_str::<Value>(&format!("{SSOT}{FILES}")).unwrap()).unwrap();
+        let shared =
+            settings(&toml::from_str::<Value>(&format!("{SSOT}{FILES}")).unwrap()).unwrap();
         let (xml, cat, notes) = rendered(&shared, &status(&[]), &secrets_all());
         let user = shared.login_user.clone();
         assert!(!user.is_empty());
@@ -1825,7 +1838,10 @@ warning = "disconnects the console session"
                 ("sftp-root-directory", format!("/home/{user}")),
                 ("sftp-directory", format!("/home/{user}/Downloads")),
             ] {
-                assert!(c.contains(&format!("<param name=\"{k}\">{}</param>", xml_escape(&v))), "{id} {k}: {c}");
+                assert!(
+                    c.contains(&format!("<param name=\"{k}\">{}</param>", xml_escape(&v))),
+                    "{id} {k}: {c}"
+                );
             }
             assert!(c.contains(&xml_escape(PEM)), "{id}: the key pair signs in");
         }
@@ -1838,7 +1854,12 @@ warning = "disconnects the console session"
         no_key.remove("MIOS_GUACAMOLE_SSH_KEY");
         let (xml, _, notes) = rendered(&shared, &status(&[]), &no_key);
         assert!(!connection(&xml, "gnome@b550").contains("enable-sftp"));
-        assert!(notes.iter().any(|n| n.contains("gnome@b550: MIOS_GUACAMOLE_SSH_KEY is unset")), "{notes:?}");
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("gnome@b550: MIOS_GUACAMOLE_SSH_KEY is unset")),
+            "{notes:?}"
+        );
         // Without [guacamole.files] nothing changes.
         let (xml, _, _) = rendered(&st(), &status(&[]), &secrets_all());
         assert!(!xml.contains("enable-sftp"));
