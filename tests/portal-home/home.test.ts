@@ -10,9 +10,9 @@ import { fileURLToPath } from "node:url";
 
 import type { DesktopFacts, Facts, SpecNode, View } from "../../usr/lib/mios/ts/portal/facts.ts";
 import { appLinks, frameHref, joinPath, parseRoute, parseUrlTemplate, portalRoot, routeHref, serveHref, sshHref, startPlace, webTerminal } from "../../usr/lib/mios/ts/portal/links.ts";
-import { clientPlatform, desktopOptions, filterDelivery, fullScreenHref, ideTiles, nativeLinks, rdpFilename, remoteAuthority, sshReach } from "../../usr/lib/mios/ts/portal/desktops.ts";
+import { actionAddress, clientPlatform, desktopOptions, filterDelivery, fullScreenHref, ideTiles, nativeLinks, rdpFilename, remoteAuthority, sshReach, tailnetOnly } from "../../usr/lib/mios/ts/portal/desktops.ts";
 import { appGroups, buildView, hostRows, laneRows, offReason, stubView } from "../../usr/lib/mios/ts/portal/view.ts";
-import { drawer, esc, MACHINE_PAGES, renderAccounts, renderApps, renderBlockedFrame, renderChart, renderChatOff, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderHosts, renderIdeTiles, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "../../usr/lib/mios/ts/portal/render.ts";
+import { drawer, esc, MACHINE_PAGES, renderAccounts, renderApps, renderBlockedFrame, renderChart, renderChatOff, renderAddresses, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderHosts, renderIdeTiles, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "../../usr/lib/mios/ts/portal/render.ts";
 import { homeCss } from "../../usr/lib/mios/ts/portal/styles.ts";
 import { buildBundle } from "../../usr/lib/mios/ts/portal/bundle.ts";
 
@@ -498,9 +498,49 @@ test("the full-screen page takes only a Guacamole client id, and leaves another 
     "https://x/#/client/abc\"onload=\"x", "http://x/#/client/abc"]) assert.equal(fullScreenHref(bad), "", bad);
   const view = desktopOptions(desktops("blade"));
   const html = renderDesktopOptions(view.options, view.state, view.detail);
-  assert.match(html, /<a class="mh-btn mh-touch" href="\/portal\/desktop\?c=bWlvc0BtaW9zLTEAYwBkZWZhdWx0" data-act="launch" target="_top">Full screen<\/a>/);
-  // A desktop browser (a mouse) never shows it: its Remote desktops page stays as it was.
-  assert.match(homeCss(760), /@media \(hover:hover\) and \(pointer:fine\)\{\.mh-touch\{display:none\}\}/);
+  assert.match(html, /<a class="mh-btn" href="\/portal\/desktop\?c=bWlvc0BtaW9zLTEAYwBkZWZhdWx0" data-act="launch" target="_top">Full screen<\/a>/);
+  // On every device (owner, 5 December 16:25): a computer with a mouse gets the Full screen button too.
+  assert.ok(!html.includes("mh-touch"));
+  assert.ok(!/pointer:fine/.test(homeCss(760)), "no rule hides a desktop action from a mouse");
+});
+
+test("every way in is listed with its address: full-screen link, browser stream, RDP, VNC and Moonlight host:port", () => {
+  const origin = "https://mios-1.tail1234.ts.net";
+  const view = desktopOptions(desktops("blade"), origin);
+  const by = (id: string) => view.options.find((o) => o.id === id)!;
+  assert.deepEqual(by("mios:rdp").addresses.map((x) => [x.label, x.value, x.tailnet]), [["RDP address", "mios-1.tail1234.ts.net:8300", true]]);
+  assert.deepEqual(by("gnome:rdp").addresses.map((x) => x.value), ["mios-1.tail1234.ts.net:8340"]);
+  assert.deepEqual(by("mios:sunshine").addresses.map((x) => [x.label, x.value]), [["Moonlight host", "mios-1.tail1234.ts.net:47989"]]);
+  assert.deepEqual(by("mios:steam").addresses, []);
+  assert.deepEqual(by("mios:guacamole-browser").addresses.map((x) => [x.label, x.value]), [
+    ["Full-screen link", origin + "/portal/desktop?c=bWlvc0BtaW9zLTEAYwBkZWZhdWx0"],
+    ["Browser stream link", "https://mios-1.tail1234.ts.net:8220/guacamole/#/client/bWlvc0BtaW9zLTEAYwBkZWZhdWx0"]]);
+  // Without the Portal's own https origin the full-screen link is left out rather than given relative.
+  assert.deepEqual(desktopOptions(desktops("blade")).options.find((o) => o.id === "mios:guacamole-browser")!.addresses.map((x) => x.label), ["Browser stream link"]);
+  // The delivery choice hides an address together with its action.
+  assert.ok(filterDelivery(view, "app").every((o) => o.addresses.every((x) => x.kind !== "browser")));
+  assert.deepEqual(filterDelivery(view, "browser").find((o) => o.id === "mios:guacamole-browser")!.addresses.length, 2);
+  // Windows: the address without a port is still the RDP address (3389 by the client's default).
+  assert.deepEqual(desktopOptions(desktops("windows"), origin).options.find((o) => o.id === "windows:rdp")!.addresses.map((x) => x.value), ["x570.tail1234.ts.net"]);
+  const html = renderDesktopOptions(view.options, view.state, view.detail);
+  assert.match(html, /<li><b>RDP address<\/b><code>mios-1\.tail1234\.ts\.net:8300<\/code><span class="mh-badge[^"]*">tailnet only<\/span><button class="mh-btn mh-copy" type="button" data-act="copy" data-value="mios-1\.tail1234\.ts\.net:8300"/);
+  assert.match(html, /data-act="copy" data-value="https:\/\/mios-1\.tail1234\.ts\.net\/portal\/desktop\?c=bWlvc0BtaW9zLTEAYwBkZWZhdWx0"/);
+});
+
+test("addresses: tailnet-only marking, odd values dropped, everything escaped", () => {
+  for (const h of ["mios-b550.taildd86d0.ts.net", "rdp-gnome.taildd86d0.ts.net.", "100.125.31.103", "100.64.0.1"]) assert.equal(tailnetOnly(h), true, h);
+  for (const h of ["example.com", "192.168.1.5", "100.63.0.1", "100.128.0.1", ""]) assert.equal(tailnetOnly(h), false, h);
+  const act = (href: string, kind: "app" | "rdp-file" | "browser" = "app", file = "") => ({ kind, label: "", href, file, filename: "" });
+  assert.equal(actionAddress(act("vnc://mios-1.tail1234.ts.net:8350"), "")!.value, "mios-1.tail1234.ts.net:8350");
+  assert.equal(actionAddress(act("vnc://h.example:8350"), "")!.tailnet, false);
+  assert.equal(actionAddress(act("rdp://full%20address=s:a%20b:1"), ""), null, "a host with a space is no address");
+  assert.equal(actionAddress(act("rdp://full%20address=s:%E0%A4%A"), ""), null, "bad percent-encoding");
+  assert.equal(actionAddress(act("steam://open/bigpicture"), ""), null);
+  assert.equal(actionAddress(act("/portal/desktop?c=x", "browser"), "javascript:alert(1)"), null);
+  assert.equal(actionAddress(act("", "rdp-file", "screen mode id:i:2\r\n"), ""), null);
+  const html = renderAddresses([{ kind: "browser", label: "<b>", value: 'https://x/"><script>', tailnet: false }]);
+  assert.ok(!html.includes("<script>") && !html.includes("<b><b>") && !html.includes("tailnet only"));
+  assert.equal(renderAddresses([]), "");
 });
 
 test("windows desktops: stream first, console reconnect next, another user last behind its warning", () => {

@@ -48,8 +48,31 @@ What you get:
 In a normal Chrome tab (not installed), the page shows a **Full screen** button
 next to **Back** that hides Chrome's bars until you swipe.
 
-The **Full screen** button shows on phones and tablets only. On a computer with
-a mouse, Remote desktops looks as it did before.
+The **Full screen** button shows on every device: phones, tablets and
+computers.
+
+## The addresses, listed in the Portal
+
+Under every session on **Remote desktops**, the Portal lists each way in as an
+address with a **Copy** button, so you can type or paste it on another device:
+
+- **Full-screen link**: `https://<machine>.<tailnet>.ts.net/portal/desktop?c=<id>`,
+  the page above. `<id>` names the Guacamole connection: base64 of
+  `<session>@<machine>`, a zero byte, `c`, a zero byte, and the
+  `[guacamole].data_source`. Bookmark it or add it to the Home Screen.
+- **Browser stream link**: Guacamole's own page for the same session.
+- **RDP address**: `host:port` for the Windows App, Remmina or any RDP client.
+- **VNC address** and **Moonlight host**: `host:port` for those clients.
+
+Every address comes from the machine itself (`miosd remote-session resolve`,
+from `[remote.sessions]`, `[remote.rdp]` and the tailnet's own names), never
+from a list typed by hand. **tailnet only** marks an address that works only on
+a device signed in to your tailnet.
+
+The Full-screen and Browser stream links show only when Guacamole has a login
+(a `[guacamole].login_password_keys` secret is set) and its
+`[tailscale.serve.routes.guacamole]` route is on. Without them the session has
+no browser stream, and the Portal lists the native addresses only.
 
 The Full screen page opens only from the Portal itself, a bookmark or the Home
 Screen app. A link on another website takes you to Remote desktops instead, so

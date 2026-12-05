@@ -1,8 +1,8 @@
 // AI-hint: MiOS Portal desktop launch options: turns the [remote.sessions] targets `miosd remote-session resolve` returns (or, without the catalogue, `mios-rdp windows-sessions` options) into ordered open actions -- the client's default app (rdp://, moonlight://, steam://), a generated .rdp file, or a Guacamole browser stream -- with the stream first, the console reconnect next and any option that disconnects someone last, behind its warning; and the host's IDE (code-server) tile with the native links [portal.home.ide_open] offers the browser's platform (an editor's ssh-remote link to the host; the phone client opened with its command copied, so no link carries a secret), the browser beside them.
 // AI-related: /usr/lib/mios/ts/portal/facts.ts, /usr/lib/mios/ts/portal/render.ts, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, /usr/libexec/mios/mios-rdp, /usr/share/mios/mios.toml [remote.sessions] [windows.remote]
-// AI-functions: appLabel, rdpFilename, fullScreenHref, deliveryChoices, desktopOptions, filterDelivery, clientPlatform, sshReach, remoteAuthority, nativeLinks, ideTiles
+// AI-functions: appLabel, rdpFilename, fullScreenHref, tailnetOnly, actionAddress, optionAddresses, deliveryChoices, desktopOptions, filterDelivery, clientPlatform, sshReach, remoteAuthority, nativeLinks, ideTiles
 
-import type { DesktopAction, DesktopFacts, DesktopOption, DesktopView, IdeOpen, IdeTile, NativeLink, Target, WindowsOption } from "./facts.ts";
+import type { DesktopAction, DesktopAddress, DesktopFacts, DesktopOption, DesktopView, IdeOpen, IdeTile, NativeLink, Target, WindowsOption } from "./facts.ts";
 
 const APP_LABELS: ReadonlyArray<[string, string]> = [
   ["rdp:", "Remote Desktop app"],
@@ -38,7 +38,7 @@ function targetActions(host: string, t: Target): DesktopAction[] {
   if (t.rdp_file) out.push({ kind: "rdp-file", label: ".rdp file", href: "", file: t.rdp_file, filename: rdpFilename(host, t.entry) });
   const browser = /^https:\/\//i.test(String(t.browser || "")) ? String(t.browser) : "";
   const full = fullScreenHref(browser);
-  if (full) out.push({ kind: "browser", touch: true, label: "Full screen", href: full, file: "", filename: "" });
+  if (full) out.push({ kind: "browser", label: "Full screen", href: full, file: "", filename: "" });
   if (browser) out.push({ kind: "browser", label: "Browser stream", href: browser, file: "", filename: "" });
   return out;
 }
@@ -51,6 +51,57 @@ function targetActions(host: string, t: Target): DesktopAction[] {
 export function fullScreenHref(browser: string): string {
   const m = /^https:\/\/[^\s#]+\/#\/client\/([A-Za-z0-9%._~-]{1,512})$/.exec(String(browser || ""));
   return m ? "/portal/desktop?c=" + m[1] : "";
+}
+
+/** A host only the tailnet reaches: a MagicDNS name (*.ts.net) or a Tailscale address (100.64.0.0/10). */
+export function tailnetOnly(host: string): boolean {
+  const h = String(host || "").toLowerCase().replace(/\.$/, "");
+  const ip = /^100\.([0-9]{1,3})\.[0-9]{1,3}\.[0-9]{1,3}$/.exec(h);
+  return /\.ts\.net$/.test(h) || (!!ip && Number(ip[1]) >= 64 && Number(ip[1]) <= 127);
+}
+
+const HOST_PORT = /^(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+)(?::([0-9]{1,5}))?$/;
+
+function hostPort(kind: DesktopAction["kind"], label: string, raw: string): DesktopAddress | null {
+  const m = HOST_PORT.exec(raw);
+  return m ? { kind, label, value: raw, tailnet: tailnetOnly(m[1]) } : null;
+}
+
+/**
+ * The address behind one action, for a person to copy: the full-screen page as an absolute link on `origin` (the
+ * Portal's own address), the browser stream's link, and host:port for a native RDP, VNC or Moonlight client (from
+ * the rdp:// URI's or the .rdp file's "full address"). null for anything without one (Steam, a malformed value).
+ */
+export function actionAddress(a: DesktopAction, origin: string): DesktopAddress | null {
+  if (a.kind === "browser") {
+    const abs = a.href.startsWith("/") ? (/^https:\/\/[^\s/]+$/i.test(origin) ? origin + a.href : "") : a.href;
+    if (!/^https:\/\/[^\s]+$/i.test(abs)) return null;
+    return { kind: a.kind, label: a.href.startsWith("/") ? "Full-screen link" : "Browser stream link", value: abs, tailnet: tailnetOnly(new URL(abs).hostname) };
+  }
+  if (a.kind === "rdp-file") {
+    const m = /(?:^|\n)full address:s:([^\r\n]+)/.exec(a.file);
+    return m ? hostPort(a.kind, "RDP address", m[1].trim()) : null;
+  }
+  const href = String(a.href || "");
+  const rdp = /^rdp:\/\/(?:[^&]*&)*full%20address=s:([^&]+)/i.exec(href);
+  if (rdp) {
+    let raw = "";
+    try { raw = decodeURIComponent(rdp[1]); } catch (_e) { return null; }
+    return hostPort(a.kind, "RDP address", raw);
+  }
+  const plain = /^(vnc|moonlight):\/\/([^/?#]+)/i.exec(href);
+  if (plain) return hostPort(a.kind, plain[1].toLowerCase() === "vnc" ? "VNC address" : "Moonlight host", plain[2]);
+  return null;
+}
+
+/** Every distinct address of an option's actions, in action order. */
+export function optionAddresses(actions: DesktopAction[], origin: string): DesktopAddress[] {
+  const out: DesktopAddress[] = [];
+  for (const a of actions) {
+    const got = actionAddress(a, origin);
+    if (got && !out.some((x) => x.value === got.value)) out.push(got);
+  }
+  return out;
 }
 
 function windowsActions(host: string, o: WindowsOption): DesktopAction[] {
@@ -81,9 +132,10 @@ export function deliveryChoices(facts: DesktopFacts): string[] {
  * The host's desktop options. Catalogue targets keep catalogue order (entry, then transport); without any,
  * the Windows probe's options keep theirs (stream, console reconnect, other accounts). Either way an option
  * that carries a warning (it disconnects a signed-in user) is moved after every option that does not, and
- * terminal entries are left to the Terminals section.
+ * terminal entries are left to the Terminals section. `origin` is the Portal's own https origin: it makes the
+ * full-screen link absolute in the option's addresses ("" leaves that address out).
  */
-export function desktopOptions(facts: DesktopFacts): DesktopView {
+export function desktopOptions(facts: DesktopFacts, origin = ""): DesktopView {
   const host = facts.host;
   const entries = facts.catalogue ? facts.catalogue.entries : [];
   const transports = facts.catalogue ? facts.catalogue.transports : [];
@@ -115,6 +167,7 @@ export function desktopOptions(facts: DesktopFacts): DesktopView {
         warning: String(t.warning || ""),
         isDefault: n === 0,
         actions: targetActions(host, t),
+        addresses: [],
       });
     });
   } else if (facts.windows) {
@@ -128,6 +181,7 @@ export function desktopOptions(facts: DesktopFacts): DesktopView {
         warning: String(o.warning || ""),
         isDefault: Boolean(o.default),
         actions: windowsActions(host, o),
+        addresses: [],
       });
     }
   }
@@ -138,7 +192,7 @@ export function desktopOptions(facts: DesktopFacts): DesktopView {
     state: facts.state,
     detail: facts.detail,
     delivery: deliveryChoices(facts),
-    options: calm.concat(warned).filter((o) => o.actions.length > 0),
+    options: calm.concat(warned).filter((o) => o.actions.length > 0).map((o) => ({ ...o, addresses: optionAddresses(o.actions, origin) })),
   };
 }
 
@@ -265,8 +319,8 @@ export function ideTiles(facts: DesktopFacts, open?: IdeOpen, platform = "other"
 
 /** Keep only the actions a delivery choice admits: app = app URIs and .rdp files, browser = browser streams. */
 export function filterDelivery(view: DesktopView, delivery: string): DesktopOption[] {
-  const keep = (a: DesktopAction) => delivery === "both" || (delivery === "browser" ? a.kind === "browser" : a.kind !== "browser");
+  const keep = (a: { kind: DesktopAction["kind"] }) => delivery === "both" || (delivery === "browser" ? a.kind === "browser" : a.kind !== "browser");
   return view.options
-    .map((o) => ({ ...o, actions: o.actions.filter(keep) }))
+    .map((o) => ({ ...o, actions: o.actions.filter(keep), addresses: o.addresses.filter(keep) }))
     .filter((o) => o.actions.length > 0);
 }

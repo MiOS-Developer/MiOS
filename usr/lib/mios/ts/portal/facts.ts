@@ -517,8 +517,6 @@ export interface IdeTile {
 /** One way to open a desktop session: an app URI, a generated .rdp file or a browser stream. */
 export interface DesktopAction {
   kind: "app" | "rdp-file" | "browser";
-  /** Shown only where the main pointer is a finger: a page made for a phone's screen, which a desktop browser never offers. */
-  touch?: boolean;
   label: string;
   href: string;
   file: string;
@@ -534,6 +532,17 @@ export interface DesktopOption {
   warning: string;
   isDefault: boolean;
   actions: DesktopAction[];
+  /** The addresses behind the actions, to copy into another device or a native client; `kind` is the action kind each comes from. */
+  addresses: DesktopAddress[];
+}
+
+/** One address of a desktop option: a full-screen or browser link, or host:port for a native RDP, VNC or Moonlight client. */
+export interface DesktopAddress {
+  kind: DesktopAction["kind"];
+  label: string;
+  value: string;
+  /** Only reachable on the tailnet (a *.ts.net name or a 100.64.0.0/10 address). */
+  tailnet: boolean;
 }
 
 export interface DesktopView {

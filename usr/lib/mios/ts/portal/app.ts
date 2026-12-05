@@ -560,7 +560,7 @@ function paintDesktops(s: HomeState, host: string): void {
   const slot = desktopSlot(host);
   const facts = s.desktops[host];
   if (!slot || !facts) return;
-  const dv = desktopOptions(facts);
+  const dv = desktopOptions(facts, window.location.origin);
   const open = s.facts ? s.facts.ssot.ide_open : undefined;
   slot.innerHTML = renderIdeTiles(ideTiles(facts, open, devicePlatform())) + renderDesktopOptions(filterDelivery(dv, s.delivery), dv.state, dv.detail);
 }
@@ -603,6 +603,14 @@ async function loadDesktops(s: HomeState, host: string): Promise<void> {
   }
   const slot = desktopSlot(host);
   if (slot) slot.innerHTML = renderState("error", "The desktop sessions could not be listed.", "Close this card and open it again to try once more.");
+}
+
+/** Copy an address: the Clipboard API where the page may use it, else a prompt with the text selected for a manual copy. */
+function copyText(text: string): void {
+  const manual = () => { window.prompt("Copy this address:", text); };
+  if (!text) return;
+  if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(() => toast("Copied: " + text), manual);
+  else manual();
 }
 
 function confirmed(el: Element): boolean {
