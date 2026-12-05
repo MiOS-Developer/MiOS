@@ -445,6 +445,15 @@ class TestFirstPassword(unittest.TestCase):
             with self.subTest(why):
                 self.assertTrue(first_password.owner_session(loginuid, {**self.DESK, **change}))
 
+    def test_only_typed_at_a_terminal(self):
+        read, write = os.pipe()
+        try:
+            self.assertIn("terminal", first_password.at_a_terminal((read, write)))
+        finally:
+            os.close(read)
+            os.close(write)
+        self.assertEqual(first_password.at_a_terminal(()), "")
+
     def test_once_and_only_for_a_declared_person(self):
         data = with_people(gaboo=GABOO)
         self.assertEqual(first_password.may_set("gaboo", data, "", [{"enabled": True, "first": True}]), "")
