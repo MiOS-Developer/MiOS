@@ -104,7 +104,8 @@ def main():
     psql("INSERT INTO account (name, kind, display, uid, is_admin, os_targets, password_hash) VALUES "
          "('user', 'user', 'MiOS Operator', 1000, true, 'both', '$6$fakesalt$fakehash'),"
          "('mios-ai', 'service', NULL, NULL, false, 'none', NULL),"
-         "('mios-cli-1a2b3c', 'user', NULL, NULL, false, 'both', NULL)")
+         "('mios-cli-1a2b3c', 'user', NULL, NULL, false, 'both', NULL),"
+         "('anna', 'user', 'Anna', 2001, false, 'both', NULL)")      # a person mios.toml never declared
 
     people_cli = load("mios_people_cli", ROOT / "usr/libexec/mios/mios-people")
     read, write = as_role("mios_people")
@@ -134,8 +135,8 @@ def main():
           psql("SELECT enabled, uid FROM account WHERE name = 'gaboo'") == "f|2000" and status == 0, (status, lines))
     others = psql("SELECT string_agg(name || ':' || enabled || ':' || coalesce(uid::text, '-'), ',' ORDER BY name) FROM account "
                   "WHERE name <> 'gaboo'")
-    check("the owner, the service and the program's row are as they were",
-          others == "mios-ai:true:-,mios-cli-1a2b3c:true:-,user:true:1000", others)
+    check("the owner, the service, the program's row and a row mios.toml never made are as they were",
+          others == "anna:true:2001,mios-ai:true:-,mios-cli-1a2b3c:true:-,user:true:1000", others)
 
     cfg = mios_people.settings(vendor)
     ok, _ = write(mios_people.statements([("disable", "user"), ("disable", "mios-ai"), ("disable", "mios-cli-1a2b3c"),

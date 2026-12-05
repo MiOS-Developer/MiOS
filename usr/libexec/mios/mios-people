@@ -11,6 +11,7 @@
 A person is a [users.<name>] entry of the vendor or host tier, checked against [accounts.people]. The owner is
 [identity] and never changes here. A person who is removed, switched off (enabled = false) or not meant for this
 machine (machines) is switched off in the login database; a row is never deleted and a user number never changes.
+A row mios.toml never declared is never changed (--check names it), nor is an administrator mios.toml did not make.
 No password is read or written: a person sets their own (mios-first-password).
 
 Exit status: 0 done (or nothing to do), 4 the login database does not answer or does not know the owner yet,
@@ -54,6 +55,9 @@ def run(data: dict, check: bool, read=None, machine=None, write=None) -> tuple[l
     lines = [f"refused [users.{name}]: {why}" for name, why in sorted(refused.items())]
     status = 5 if refused else 0
     if check:
+        # Rows nobody declared stay as they are; --check names them, so the owner declares or switches them off.
+        lines += [f"left as it is: {name} (in the login database, not declared in mios.toml and not made from it)"
+                  for name in mios_people.others(rows, cfg, people)]
         return lines + ["would " + mios_people.describe(s) for s in steps] or ["Nothing to change"], status
     ok, why = (write or mios_people.write)(mios_people.statements(steps, cfg))
     if not ok:
