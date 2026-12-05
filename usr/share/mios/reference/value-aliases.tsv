@@ -110,26 +110,11 @@ MIOS_PGVECTOR_RLS_MODE	MIOS_PG_RLS_MODE	derive	# family 3 pgvector/pg
 MIOS_PGVECTOR_SCHEMA_INIT	MIOS_PG_SCHEMA_INIT	derive	# family 3 pgvector/pg
 MIOS_PGVECTOR_SCRATCH_PERSIST	MIOS_PG_SCRATCH_PERSIST	derive	# family 3 pgvector/pg
 MIOS_ROUTING_BOOLEAN_PARAM_KEYWORDS	MIOS_BOOLEAN_PARAM_KEYWORDS	derive	# family 4 routing
-MIOS_ROUTING_BROWSER_ACTION_VERBS	MIOS_BROWSER_ACTION_VERBS	derive	# family 4 routing
-MIOS_ROUTING_COMPOUND_ACTIONS	MIOS_COMPOUND_ACTIONS	derive	# family 4 routing
-MIOS_ROUTING_COMPOUND_CONJUNCTIONS	MIOS_COMPOUND_CONJUNCTIONS	derive	# family 4 routing
-MIOS_ROUTING_COMPOUND_CONNECTIVES	MIOS_COMPOUND_CONNECTIVES	derive	# family 4 routing
 MIOS_ROUTING_INTEGER_PARAM_KEYWORDS	MIOS_INTEGER_PARAM_KEYWORDS	derive	# family 4 routing
-MIOS_ROUTING_LAUNCH_FILLER_PHRASES	MIOS_LAUNCH_FILLER_PHRASES	derive	# family 4 routing
-MIOS_ROUTING_LAUNCH_FOLLOWUP_PHRASES	MIOS_LAUNCH_FOLLOWUP_PHRASES	derive	# family 4 routing
-MIOS_ROUTING_LAUNCH_RETRY_PHRASES	MIOS_LAUNCH_RETRY_PHRASES	derive	# family 4 routing
-MIOS_ROUTING_LAUNCH_TARGET_LEAD_PHRASES	MIOS_LAUNCH_TARGET_LEAD_PHRASES	derive	# family 4 routing
-MIOS_ROUTING_LAUNCH_TARGET_TRAIL_PHRASES	MIOS_LAUNCH_TARGET_TRAIL_PHRASES	derive	# family 4 routing
-MIOS_ROUTING_LOCATION_SENSITIVE_PHRASES	MIOS_LOCATION_SENSITIVE_PHRASES	derive	# family 4 routing
 MIOS_ROUTING_MODEL_MODALITIES_EMBEDDINGS	MIOS_MODEL_MODALITIES_EMBEDDINGS	derive	# family 4 routing
 MIOS_ROUTING_MODEL_MODALITIES_IMAGE	MIOS_MODEL_MODALITIES_IMAGE	derive	# family 4 routing
-MIOS_ROUTING_PREFILTER_CLASSIFY_TIMEOUT_S	MIOS_PREFILTER_CLASSIFY_TIMEOUT_S	derive	# family 4 routing
-MIOS_ROUTING_PREFILTER_CONVERSATIONAL_BYPASS_MODE	MIOS_PREFILTER_CONVERSATIONAL_BYPASS_MODE	derive	# family 4 routing
-MIOS_ROUTING_REMEMBER_TRIGGER_PHRASES	MIOS_REMEMBER_TRIGGER_PHRASES	derive	# family 4 routing
 MIOS_ROUTING_ROUTER_CTX	MIOS_ROUTER_CTX	derive	# family 4 routing
 MIOS_ROUTING_ROUTER_ENABLE	MIOS_ROUTER_ENABLE	derive	# family 4 routing
-MIOS_ROUTING_WEB_SEARCH_TRIGGER_CONTEXTS	MIOS_WEB_SEARCH_TRIGGER_CONTEXTS	derive	# family 4 routing
-MIOS_ROUTING_WEB_SEARCH_TRIGGER_PHRASES	MIOS_WEB_SEARCH_TRIGGER_PHRASES	derive	# family 4 routing
 MIOS_SERVICES_ADGUARD_GID	MIOS_ADGUARD_GID	derive	# family 2 service-acct identity
 MIOS_SERVICES_ADGUARD_UID	MIOS_ADGUARD_UID	derive	# family 2 service-acct identity
 MIOS_SERVICES_ADGUARD_USER	MIOS_ADGUARD_USER	derive	# family 2 service-acct identity
@@ -234,9 +219,6 @@ MIOS_TERMINAL_ROWS	MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_MISC_TARGET_FILES	keep-di
 MIOS_WEB_RESEARCH_ANCHOR_MIN_LEN	MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_ETC_TARGET_FILES	keep-distinct	# ADR-0030 per-domain fold target; the number is this domain's own goal, set by what that domain can fold to, and may move without the canonical key being wrong
 MIOS_GATEWAY_MAX_STEPS	MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_TOOLS_TARGET_FILES	keep-distinct	# ADR-0030 per-domain fold target; the number is this domain's own goal, set by what that domain can fold to, and may move without the canonical key being wrong
 MIOS_DISPATCH_COUNCIL_MAX	MIOS_DEPLOY_FORMATS_VHDX_VM_PROCESSORS	keep-distinct	# a VHDX guest's vCPU count and the council size are unrelated facts that coincide at four
-MIOS_REFINE_CHAT_CHARS	MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_AGENT_PIPE_TARGET_FILES	keep-distinct	# ADR-0030 per-domain fold target; the number is this domain's own goal, set by what that domain can fold to, and may move without the canonical key being wrong
-MIOS_REFINE_CHAT_CHARS	MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_DOCS_TARGET_FILES	keep-distinct	# ADR-0030 per-domain fold target; the number is this domain's own goal, set by what that domain can fold to, and may move without the canonical key being wrong
-MIOS_REFINE_CHAT_CHARS	MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_TESTS_TARGET_FILES	keep-distinct	# ADR-0030 per-domain fold target; the number is this domain's own goal, set by what that domain can fold to, and may move without the canonical key being wrong
 MIOS_REFINE_TIMEOUT_S	MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_MODULES_TARGET_FILES	keep-distinct	# ADR-0030 per-domain fold target; the number is this domain's own goal, set by what that domain can fold to, and may move without the canonical key being wrong
 MIOS_SCHED_URGENCY_DEFAULT	MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_DEPENDENCY_TARGET_FILES	keep-distinct	# ADR-0030 per-domain fold target; the number is this domain's own goal, set by what that domain can fold to, and may move without the canonical key being wrong
 MIOS_SCHED_URGENCY_DEFAULT	MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_PROJECTIONS_TARGET_FILES	keep-distinct	# ADR-0030 per-domain fold target; the number is this domain's own goal, set by what that domain can fold to, and may move without the canonical key being wrong

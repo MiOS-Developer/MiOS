@@ -666,15 +666,15 @@
     {
       "path": "definitions/app-launch/SKILL.md",
       "source": "/usr/share/mios/hermes/skills/app-launch/SKILL.md",
-      "sha256": "31dca9224fee2263f9260590b6442f95c38e80f0bab82e68fce2389ca89eab1b",
-      "bytes": 7875,
+      "sha256": "0c70ed27c8b0d1f90608a95fe5193c617ca4960584c57f4d7470b4133bfc67e9",
+      "bytes": 7751,
       "kind": "instruction-skill"
     },
     {
       "path": "definitions/find-files-and-apps/SKILL.md",
       "source": "/usr/share/mios/hermes/skills/find-files-and-apps/SKILL.md",
-      "sha256": "a7725144b56df9524d42e86f44124d65493c64a7ea7e60127a192c024b1e34fa",
-      "bytes": 10222,
+      "sha256": "e20be2a44b5618389fd3e6f4f844039148302722870ec97be08ff1c57b40590f",
+      "bytes": 10114,
       "kind": "instruction-skill"
     },
     {
@@ -687,15 +687,15 @@
     {
       "path": "definitions/mios-environment/SKILL.md",
       "source": "/usr/share/mios/hermes/skills/mios-environment/SKILL.md",
-      "sha256": "921500b756751d9e004ab7503165b170a754c13525e844be332bcd0f57f04b9e",
-      "bytes": 5981,
+      "sha256": "fb2b50f7335efd07a1fb018d75385bb13a18863bbc196708c8708aa177e6d2c9",
+      "bytes": 5939,
       "kind": "instruction-skill"
     },
     {
       "path": "definitions/mios-skill-catalog/SKILL.md",
       "source": "/usr/share/mios/hermes/skills/mios-skill-catalog/SKILL.md",
-      "sha256": "b9337d8eeea56798a6469b1d5fd23673b32d4cbbe1f77ddee005c32806dc2616",
-      "bytes": 3513,
+      "sha256": "f37755a97db84842ff2bc0142b5b930914fa8fca119a724662ab4584f22e6102",
+      "bytes": 3408,
       "kind": "instruction-skill"
     },
     {
@@ -708,8 +708,8 @@
     {
       "path": "definitions/package-management/SKILL.md",
       "source": "/usr/share/mios/hermes/skills/package-management/SKILL.md",
-      "sha256": "9ddcdcb43064cba5b2341aa352ad680ba8beb657431f18936be69cbc40ccbec1",
-      "bytes": 4969,
+      "sha256": "5300e624f676a97669ce079a7e8063c1c505562470f4d9ed5d8a42b137294ea5",
+      "bytes": 4882,
       "kind": "instruction-skill"
     },
     {
@@ -729,8 +729,8 @@
     {
       "path": "definitions/windows-control/SKILL.md",
       "source": "/usr/share/mios/hermes/skills/windows-control/SKILL.md",
-      "sha256": "eff8d15f6b88bd95a5e5c5412baf475f701e6600db8286ab0da7efcacf29db14",
-      "bytes": 9536,
+      "sha256": "e71d7b4f930c6dd23db4ffdb7fd9a2364040099b9aca0869a0235f600bae73d2",
+      "bytes": 9313,
       "kind": "instruction-skill"
     },
     {
