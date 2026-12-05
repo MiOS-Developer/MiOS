@@ -995,6 +995,8 @@ function ensureMiOSSmartWindowSubsystem() {
     AIWindow.isAIWindowActive = () => AIWindow.isAvailable;
     AIWindow.isAIWindowContentActive = () => true;
     AIWindow.isSmartWindowFirstRun = () => false;
+    // Restoring a session switches a window to the kind it was saved as, by turning the mark over. Here every window is one.
+    AIWindow.toggleAIWindow = win => win.document.documentElement.setAttribute("ai-window", "true");
     // The browser moves its own chat sidebar from tab to tab. The panel belongs to the window and has one chat.
     AIWindow._aiWindowTabStateManagers = { has: () => true, get() {}, set() {}, delete() {} };
     // Its background jobs also look up where the person is and have a model grade the chats.
