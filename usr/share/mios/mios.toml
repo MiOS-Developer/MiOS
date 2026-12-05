@@ -15026,7 +15026,7 @@ proto = "https"
 upstream = "open_webui_tailnet"
 require_auth = true
 auth_probe_paths = ["/", "/api/v1/chats/", "/api/v1/users/", "/ollama/api/tags", "/openai/models", "/api/v1/auths/signin",
-                    "ws:/ws/socket.io/"]
+                    "ws:/ws/socket.io/", "/login"]
 public_paths = ["/login"]
 
 # The primary inference lane's OpenAI-compatible /v1. It has no login of its own, so no shared name carries it:
