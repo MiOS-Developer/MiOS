@@ -16,7 +16,7 @@ pub const CATALOG_FILE: &str = "connections.json";
 const PROTOCOLS: [&str; 3] = ["rdp", "vnc", "ssh"];
 /// guacd parameters a session table may not set: the renderer owns the target and
 /// every credential comes from secrets.env, never from an SSOT value.
-const RESERVED: [&str; 7] = [
+const RESERVED: [&str; 14] = [
     "hostname",
     "port",
     "username",
@@ -24,6 +24,13 @@ const RESERVED: [&str; 7] = [
     "domain",
     "private-key",
     "passphrase",
+    "enable-sftp",
+    "sftp-hostname",
+    "sftp-port",
+    "sftp-username",
+    "sftp-private-key",
+    "sftp-passphrase",
+    "sftp-password",
 ];
 
 fn get<'a>(data: &'a Value, path: &str) -> Option<&'a Value> {
@@ -201,6 +208,21 @@ pub struct Settings {
     /// [tailscale.serve.routes.<serve_route>] is on: the web app on this node's name.
     pub node_route: bool,
     pub web_port: Option<u16>,
+    /// [guacamole.files]: the person's own folders in a desktop's file transfer (Guacamole's SFTP).
+    pub files: Option<Files>,
+}
+
+/// [guacamole.files]: which session types share the person's home for upload and download, and the
+/// SFTP sign-in they use (the same key pair the tmux-os session signs in with).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Files {
+    pub sessions: Vec<String>,
+    pub port_key: String,
+    pub private_key_key: String,
+    pub passphrase_key: String,
+    /// sftp-root-directory and sftp-directory (where an upload lands); {user} = the login.
+    pub root: String,
+    pub upload_dir: String,
 }
 
 /// A guacd parameter table: string, integer or boolean values, never a key the renderer owns.
@@ -461,6 +483,37 @@ pub fn settings(data: &Value) -> Result<Settings, String> {
         "" => String::new(),
         src => text(get(data, src)),
     };
+    let files = match g.get("files") {
+        None => None,
+        Some(f) if f.is_table() => {
+            let need = |k: &str| -> Result<String, String> {
+                match text(f.get(k)) {
+                    v if v.is_empty() => Err(format!("[guacamole.files].{k} must be set")),
+                    v => Ok(v),
+                }
+            };
+            let path_ok = |k: &str, v: &str| -> Result<(), String> {
+                if v.starts_with('/') && !v.chars().any(char::is_control) {
+                    Ok(())
+                } else {
+                    Err(format!("[guacamole.files].{k} must be an absolute path"))
+                }
+            };
+            let root = need("root")?;
+            let upload_dir = need("upload_dir")?;
+            path_ok("root", &root)?;
+            path_ok("upload_dir", &upload_dir)?;
+            Some(Files {
+                sessions: texts(f.get("sessions")),
+                port_key: need("port_key")?,
+                private_key_key: need("private_key_key")?,
+                passphrase_key: text(f.get("passphrase_key")),
+                root,
+                upload_dir,
+            })
+        }
+        Some(_) => return Err("[guacamole.files] must be a table".into()),
+    };
     let host_glob = match text(get(data, "terminal.sessions.node_host_glob")).as_str() {
         "" => "*".to_string(),
         g => g.to_string(),
@@ -494,6 +547,7 @@ pub fn settings(data: &Value) -> Result<Settings, String> {
         service,
         node_route,
         web_port,
+        files,
     })
 }
 
@@ -916,6 +970,37 @@ pub fn render(
             }
             if let Some(v) = secret(&s.passphrase_key) {
                 params.insert("passphrase".into(), v.to_string());
+            }
+        }
+        if let Some(files) = st.files.as_ref().filter(|f| f.sessions.contains(&s.key)) {
+            // One key pair for every host (the mesh's), whoever's sign-in the session itself carries.
+            let pem = self::secret(secrets, &files.private_key_key)
+                .and_then(b64_decode)
+                .and_then(|b| String::from_utf8(b).ok())
+                .filter(|pem| !pem.trim().is_empty());
+            let login = if s.username.is_empty() { &st.login_user } else { &s.username };
+            match (pem, st.ports.get(&files.port_key), login.is_empty()) {
+                (Some(pem), Some(port), false) => {
+                    params.insert("enable-sftp".into(), "true".into());
+                    params.insert("sftp-hostname".into(), p.host.address.clone());
+                    params.insert("sftp-port".into(), port.to_string());
+                    params.insert("sftp-username".into(), login.clone());
+                    params.insert("sftp-private-key".into(), pem);
+                    if let Some(v) = self::secret(secrets, &files.passphrase_key) {
+                        params.insert("sftp-passphrase".into(), v.to_string());
+                    }
+                    params.insert("sftp-root-directory".into(), files.root.replace("{user}", login));
+                    params.insert("sftp-directory".into(), files.upload_dir.replace("{user}", login));
+                }
+                (None, _, _) => notes.push(format!(
+                    "{}: {} is unset in secrets.env -- no file transfer on it",
+                    p.id, files.private_key_key
+                )),
+                (_, None, _) => notes.push(format!(
+                    "{}: [ports].{} is not set -- no file transfer on it",
+                    p.id, files.port_key
+                )),
+                (_, _, true) => notes.push(format!("{}: no login name -- no file transfer on it", p.id)),
             }
         }
         if !prompts.is_empty() && !own {
@@ -1717,6 +1802,54 @@ warning = "disconnects the console session"
             .unwrap_or_else(|| panic!("{id} not rendered: {xml}"));
         let len = xml[start..].find("</connection>").unwrap();
         &xml[start..start + len]
+    }
+
+    const FILES: &str = "\n[guacamole.files]\nsessions = [\"mios\", \"gnome\"]\nport_key = \"ssh\"\n\
+        private_key_key = \"MIOS_GUACAMOLE_SSH_KEY\"\npassphrase_key = \"MIOS_GUACAMOLE_SSH_PASSPHRASE\"\n\
+        root = \"/home/{user}\"\nupload_dir = \"/home/{user}/Downloads\"\n";
+
+    #[test]
+    fn desktops_share_the_persons_home_for_files_over_sftp() {
+        let shared = settings(&toml::from_str::<Value>(&format!("{SSOT}{FILES}")).unwrap()).unwrap();
+        let (xml, cat, notes) = rendered(&shared, &status(&[]), &secrets_all());
+        let user = shared.login_user.clone();
+        assert!(!user.is_empty());
+        // gnome is named (mios too, though this fixture renders no VNC session).
+        for id in ["gnome@b550"] {
+            let c = connection(&xml, id);
+            for (k, v) in [
+                ("enable-sftp", "true".to_string()),
+                ("sftp-hostname", "127.0.0.1".to_string()),
+                ("sftp-port", "8100".to_string()),
+                ("sftp-username", user.clone()),
+                ("sftp-root-directory", format!("/home/{user}")),
+                ("sftp-directory", format!("/home/{user}/Downloads")),
+            ] {
+                assert!(c.contains(&format!("<param name=\"{k}\">{}</param>", xml_escape(&v))), "{id} {k}: {c}");
+            }
+            assert!(c.contains(&xml_escape(PEM)), "{id}: the key pair signs in");
+        }
+        // Only the sessions named; the key never reaches the catalog or a note.
+        assert!(!connection(&xml, "tmux-os@b550").contains("enable-sftp"));
+        assert!(!cat.to_string().contains("stub-not-a-key"));
+        assert!(!notes.iter().any(|n| n.contains("stub-not-a-key")));
+        // No key: the desktops render without file transfer and say why.
+        let mut no_key = secrets_all();
+        no_key.remove("MIOS_GUACAMOLE_SSH_KEY");
+        let (xml, _, notes) = rendered(&shared, &status(&[]), &no_key);
+        assert!(!connection(&xml, "gnome@b550").contains("enable-sftp"));
+        assert!(notes.iter().any(|n| n.contains("gnome@b550: MIOS_GUACAMOLE_SSH_KEY is unset")), "{notes:?}");
+        // Without [guacamole.files] nothing changes.
+        let (xml, _, _) = rendered(&st(), &status(&[]), &secrets_all());
+        assert!(!xml.contains("enable-sftp"));
+        // A session table cannot set the file transfer's sign-in itself.
+        let own = SSOT.replace(
+            "parameters = { security = \"any\", ignore-cert = \"true\" }",
+            "parameters = { security = \"any\", sftp-private-key = \"x\" }",
+        );
+        assert!(settings(&toml::from_str::<Value>(&own).unwrap()).is_err());
+        let rel = FILES.replace("root = \"/home/{user}\"", "root = \"home\"");
+        assert!(settings(&toml::from_str::<Value>(&format!("{SSOT}{rel}")).unwrap()).is_err());
     }
 
     #[test]
