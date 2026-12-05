@@ -10834,6 +10834,11 @@ file_group        = "mios-guacamole"   # the only group that may read user-mappi
 data_source         = "default"          # the file provider's identifier, part of every client URL
 url_path            = "/guacamole"       # the web app's path on [ports].guacamole_web
 serve_route         = "guacamole"        # [tailscale.serve.routes.<serve_route>]: the catalog's URL origin (its service, else its node route)
+# While that route is off (owner, 5 December 04:50: Guacamole only behind the Portal's sign-in) the browser stream is the
+# Portal's proxy to this Guacamole: https://<host><portal_route's path><portal_proxy>/<[ports].guacamole_web><url_path>/...
+# (`miosd remote-session resolve`, the Portal's full-screen page). portal_proxy is the Portal's proxy path, no trailing /.
+portal_route        = "portal"
+portal_proxy        = "/portal/proxy"
 login_user_source   = "identity.username"   # dotted SSOT path of the Guacamole login name
 login_password_keys = ["MIOS_GUACAMOLE_PASSWORD", "MIOS_OPERATOR_PASSWORD"]   # secrets.env keys, first set wins; none set = no file login
 skip_if_unavailable = "postgresql"       # SKIP_IF_UNAVAILABLE: providers whose failure must not block the file login (the JDBC schema is not seeded)

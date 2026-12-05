@@ -225,6 +225,18 @@ struct Guacamole {
     data_source: String,
     service: Option<String>,
     https_port: Option<u16>,
+    /// The Portal's own proxy to this Guacamole ([guacamole].portal_route, portal_proxy and
+    /// [ports].guacamole_web): the browser stream while Guacamole has no tailnet route of its
+    /// own, behind the Portal's sign-in (owner, 5 December 04:50).
+    portal: Option<PortalProxy>,
+}
+
+/// <portal route>/<proxy path>/<Guacamole's port>: where a Portal serves its machine's Guacamole.
+#[derive(Clone, Debug)]
+struct PortalProxy {
+    route: String,
+    prefix: String,
+    port: u16,
 }
 
 #[derive(Clone, Debug)]
@@ -241,6 +253,9 @@ pub struct Catalogue {
     /// [guacamole.sessions.<entry>].port_key: the server a browser row's connection dials.
     guacamole_ports: BTreeMap<String, String>,
     guacamole: Option<Guacamole>,
+    /// [ports] key -> the enabled Tailscale Service ([tailscale.services.<label>]) one of whose
+    /// routes leads to it: the tailnet-wide name a native client dials (rdp-gnome.<tailnet>:8340).
+    services: BTreeMap<String, String>,
     /// The availability report of a host nobody probed, by its roles' virtualization class
     /// ("wsl" = MiOS-DEV, "none" = a Blade): hardware assumed, nothing live.
     assumed: BTreeMap<String, Report>,
@@ -307,6 +322,10 @@ pub struct Target {
     pub rdp_file: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub browser: Option<String>,
+    /// The same server under the Tailscale Service that carries it, host:port
+    /// (rdp-gnome.<tailnet>:8340): the address a native client keeps when machines change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     /// Shown and confirmed before the target is opened.
@@ -486,10 +505,12 @@ impl Catalogue {
             streams: BTreeMap::new(),
             guacamole_ports: BTreeMap::new(),
             guacamole: None,
+            services: BTreeMap::new(),
             assumed: BTreeMap::new(),
             loopback: None,
         };
         catalogue.validate(doc)?;
+        catalogue.services = services_by_port(doc);
         // A browser row opens the entry's own Guacamole connection (entry ids are its sessions).
         for entry in &catalogue.entries {
             if let Some(key) = at(doc, &format!("guacamole.sessions.{}.port_key", entry.id))
@@ -667,12 +688,33 @@ impl Catalogue {
                             })
                         })
                         .map(|(label, _)| label.clone());
+                // Optional: without portal_route the stream needs Guacamole's own route, as before.
+                let portal = match at(doc, "guacamole.portal_route") {
+                    None => None,
+                    Some(_) => {
+                        let portal_route = text("portal_route")?;
+                        let prefix = text("portal_proxy")?;
+                        if !prefix.starts_with('/') || prefix.ends_with('/') {
+                            return Err(format!(
+                                "remote.sessions transport {id}: [guacamole].portal_proxy must be a URL path without a trailing /"
+                            ));
+                        }
+                        self.routes
+                            .insert(portal_route.clone(), route_of(doc, &portal_route)?);
+                        Some(PortalProxy {
+                            route: portal_route,
+                            prefix,
+                            port: port_of(doc, "guacamole_web")?,
+                        })
+                    }
+                };
                 self.guacamole = Some(Guacamole {
                     url_path: text("url_path")?,
                     data_source: text("data_source")?,
                     route,
                     service,
                     https_port: port_of(doc, FRONT_DOOR_PORT_KEY).ok(),
+                    portal,
                 });
             } else if !transport.route.is_empty() {
                 self.routes
@@ -1278,6 +1320,7 @@ impl Catalogue {
                 let full = with_port(&dial()?);
                 target.rdp_file = Some(rdp_file(&full, account.as_deref(), &transport.settings));
                 target.app = Some(rdp_uri(&full, account.as_deref(), &transport.settings));
+                target.service = self.service_address(entry, transport, host);
             }
             Kind::Vnc => {
                 let user = account
@@ -1442,9 +1485,16 @@ impl Catalogue {
                     .routes
                     .get(&g.route)
                     .ok_or_else(|| format!("[tailscale.serve.routes.{}] is unknown", g.route))?;
-                if !route.enabled {
+                // Guacamole's own route off (the owner's choice: only behind the Portal's sign-in):
+                // the server's Portal serves it through its proxy, on the Portal's route.
+                let portal = g
+                    .portal
+                    .as_ref()
+                    .and_then(|p| self.routes.get(&p.route).map(|r| (p, r)))
+                    .filter(|(_, r)| r.enabled);
+                if !route.enabled && portal.is_none() {
                     return Err(format!(
-                        "the browser stream needs [tailscale.serve.routes.{}] (or the Tailscale Service carrying it) enabled",
+                        "the browser stream needs [tailscale.serve.routes.{}] (or the Tailscale Service carrying it, or the Portal's route [guacamole].portal_route) enabled",
                         g.route
                     ));
                 }
@@ -1454,7 +1504,16 @@ impl Catalogue {
                         server.name
                     ));
                 }
-                format!("https://{name}:{}", route.port)
+                match portal.filter(|_| !route.enabled) {
+                    Some((p, r)) => format!(
+                        "https://{name}{}{}{}/{}",
+                        if r.port == 443 { String::new() } else { format!(":{}", r.port) },
+                        r.path.trim_end_matches('/'),
+                        p.prefix,
+                        p.port
+                    ),
+                    None => format!("https://{name}:{}", route.port),
+                }
             }
         };
         // The host as Guacamole labels it: its tailnet HostName (its own render's self label).
@@ -1472,6 +1531,25 @@ impl Catalogue {
             "{origin}{}",
             client_path(&g.url_path, &id, &g.data_source)
         ))
+    }
+
+    /// `<service>.<tailnet>:<port>` of the enabled Tailscale Service that carries the server of
+    /// this row (its [ports] key), on `host`'s tailnet; None when no service carries it.
+    fn service_address(&self, entry: &Entry, transport: &Transport, host: &Host) -> Option<String> {
+        let key = if transport.port.is_empty() {
+            return None;
+        } else {
+            entry.port.as_deref().unwrap_or(&transport.port)
+        };
+        let label = self.services.get(key)?;
+        let port = self.ports.get(key)?;
+        let suffix = host
+            .dns_name
+            .trim_end_matches('.')
+            .split_once('.')
+            .map(|(_, suffix)| suffix)
+            .filter(|suffix| !suffix.is_empty() && host_ok(suffix))?;
+        Some(format!("{label}.{suffix}:{port}"))
     }
 
     fn browser_url(&self, transport: &Transport, server: &Host) -> Result<String, String> {
@@ -1499,6 +1577,38 @@ impl Catalogue {
             transport.path.trim_start_matches('/')
         ))
     }
+}
+
+/// [ports] key -> the first enabled [tailscale.services.<label>] (label order) whose routes lead
+/// to it ([tailscale.serve.routes.<route>].upstream), while [tailscale.services].enabled.
+fn services_by_port(doc: &Value) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    if at(doc, "tailscale.services.enabled").and_then(Value::as_bool) != Some(true) {
+        return out;
+    }
+    let Some(services) = at(doc, "tailscale.services").and_then(Value::as_table) else {
+        return out;
+    };
+    for (label, svc) in services {
+        if !id_ok(label) || svc.get("enabled").and_then(Value::as_bool) != Some(true) {
+            continue;
+        }
+        for route in svc
+            .get("routes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            if let Some(upstream) = at(doc, &format!("tailscale.serve.routes.{route}.upstream"))
+                .and_then(Value::as_str)
+            {
+                out.entry(upstream.to_owned())
+                    .or_insert_with(|| label.clone());
+            }
+        }
+    }
+    out
 }
 
 fn computer_name(host: &Host) -> String {
@@ -2601,6 +2711,134 @@ delivery = ["both", "app", "browser"]
             )
             .unwrap_err()
             .contains("[tailscale.serve.routes.guacamole]"));
+    }
+
+    /// The fixture with Guacamole's own route off (the owner's 04:50 choice) and the Portal's
+    /// route and proxy named, as the vendor SSOT has them.
+    fn portal_only() -> String {
+        fixture()
+            .replacen(
+                "enabled = true\nproto = \"https\"\nupstream = \"guacamole_web\"",
+                "enabled = false\nproto = \"https\"\nupstream = \"guacamole_web\"",
+                1,
+            )
+            .replacen(
+                "data_source = \"default\"\n",
+                "data_source = \"default\"\nportal_route = \"portal\"\nportal_proxy = \"/portal/proxy\"\n",
+                1,
+            )
+            .replacen("tailnet_https = 443\n", "tailnet_https = 443\nportal_tailnet = 8090\n", 1)
+            + "\n[tailscale.serve.routes.portal]\nenabled = true\nproto = \"https\"\nfront_door = true\npath = \"/\"\nupstream = \"portal_tailnet\"\n"
+    }
+
+    #[test]
+    fn with_guacamoles_route_off_the_browser_stream_goes_through_the_portal() {
+        let text = portal_only();
+        let c = Catalogue::from_doc(&doc(&text)).unwrap().unwrap();
+        let b550 = host("mios-b550", &["blade"]);
+        for entry in ["mios", "gnome"] {
+            let t = c
+                .resolve(entry, Some(Kind::GuacamoleBrowser), &b550, &Mesh::default())
+                .unwrap();
+            // The Portal's own address on the front door (443 is left out), its proxy to this
+            // machine's Guacamole, and the same connection id render-guacamole gives it.
+            assert_eq!(
+                t.browser,
+                Some(format!(
+                    "https://mios-b550.tailnet.ts.net/portal/proxy/8220{}",
+                    client_path("/guacamole", &format!("{entry}@mios-b550"), "default")
+                ))
+            );
+        }
+        // A relayed Windows desktop opens on the gateway's Portal.
+        let relayed = c
+            .resolve(
+                "windows",
+                Some(Kind::GuacamoleBrowser),
+                &host("mios-x570", &["windows"]),
+                &Mesh {
+                    gateway: Some(&b550),
+                    hosts: &[],
+                },
+            )
+            .unwrap();
+        assert!(relayed
+            .browser
+            .unwrap()
+            .starts_with("https://mios-b550.tailnet.ts.net/portal/proxy/8220/guacamole/#/client/"));
+        // Guacamole's own route, when it is on, stays the stream's origin.
+        let on = text.replacen(
+            "enabled = false\nproto = \"https\"\nupstream = \"guacamole_web\"",
+            "enabled = true\nproto = \"https\"\nupstream = \"guacamole_web\"",
+            1,
+        );
+        let on = Catalogue::from_doc(&doc(&on)).unwrap().unwrap();
+        assert!(on
+            .resolve("gnome", Some(Kind::GuacamoleBrowser), &b550, &Mesh::default())
+            .unwrap()
+            .browser
+            .unwrap()
+            .starts_with("https://mios-b550.tailnet.ts.net:8220/guacamole/"));
+        // With the Portal's route off too, there is no browser stream and the reason names both.
+        let none = text.replacen(
+            "[tailscale.serve.routes.portal]\nenabled = true",
+            "[tailscale.serve.routes.portal]\nenabled = false",
+            1,
+        );
+        let none = Catalogue::from_doc(&doc(&none)).unwrap().unwrap();
+        assert!(none
+            .resolve("gnome", Some(Kind::GuacamoleBrowser), &b550, &Mesh::default())
+            .unwrap_err()
+            .contains("[guacamole].portal_route"));
+        // A proxy path is a path: no trailing slash, never a host.
+        let bad = text.replacen("portal_proxy = \"/portal/proxy\"", "portal_proxy = \"/portal/proxy/\"", 1);
+        assert!(Catalogue::from_doc(&doc(&bad)).is_err());
+    }
+
+    #[test]
+    fn rdp_rows_name_the_tailscale_service_that_carries_their_server() {
+        let text = fixture()
+            .replacen("[tailscale.services]\n", "[tailscale.services]\nenabled = true\n", 1)
+            .replacen("rdp = 8300\n", "rdp = 8300\nrdp_gnome = 8340\n", 1)
+            .replacen(
+                "[[remote.sessions.entries]]\nid = \"gnome\"\nlabel = \"GNOME\"\ntype = \"graphical\"\n",
+                "[[remote.sessions.entries]]\nid = \"gnome\"\nlabel = \"GNOME\"\ntype = \"graphical\"\nport = \"rdp_gnome\"\n",
+                1,
+            )
+            + "\n[tailscale.serve.routes.rdp_gnome]\nenabled = false\nproto = \"tcp\"\nupstream = \"rdp_gnome\"\n"
+            + "\n[tailscale.services.rdp-gnome]\nenabled = true\nroutes = [\"rdp_gnome\"]\n";
+        let c = Catalogue::from_doc(&doc(&text)).unwrap().unwrap();
+        let b550 = host("mios-b550", &["blade"]);
+        let gnome = c
+            .resolve("gnome", Some(Kind::Rdp), &b550, &Mesh::default())
+            .unwrap();
+        assert_eq!(gnome.service.as_deref(), Some("rdp-gnome.tailnet.ts.net:8340"));
+        assert!(gnome.app.unwrap().contains("8340"), "the node's own address stays the app's");
+        // No service carries the MiOS desktop's RDP: it has none.
+        let mios = c
+            .resolve("mios", Some(Kind::Rdp), &b550, &Mesh::default())
+            .unwrap();
+        assert_eq!(mios.service, None);
+        // A disabled service, or [tailscale.services] off, names none.
+        let off = text.replacen(
+            "[tailscale.services.rdp-gnome]\nenabled = true",
+            "[tailscale.services.rdp-gnome]\nenabled = false",
+            1,
+        );
+        let off = Catalogue::from_doc(&doc(&off)).unwrap().unwrap();
+        assert_eq!(
+            off.resolve("gnome", Some(Kind::Rdp), &b550, &Mesh::default())
+                .unwrap()
+                .service,
+            None
+        );
+        assert_eq!(
+            catalogue()
+                .resolve("gnome", Some(Kind::Rdp), &b550, &Mesh::default())
+                .unwrap()
+                .service,
+            None
+        );
     }
 
     #[test]
