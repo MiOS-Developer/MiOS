@@ -287,15 +287,19 @@ class TestOwuiVerbsTool(unittest.TestCase):
             mod = importlib.util.module_from_spec(spec)
             loader.exec_module(mod)
         seen = []
-        mod._dispatch_verb = lambda verb, args, conversation, timeout: seen.append(
-            (verb, args, conversation)) or {"success": True, "output": "fixture"}
+        # Since mios-wf-owui-launch the call names Open WebUI's signed-in person and its chat; agent-pipe makes the
+        # conversation key from the chat (X-OpenWebUI-Chat-Id), as for every Open WebUI request.
+        mod._dispatch_verb = lambda verb, args, *, user, chat, timeout: seen.append(
+            (verb, args, chat, user)) or {"success": True, "output": "fixture"}
         tool = mod.Tools()
         fn = tool.windows_desktop_type_text
         self.assertEqual(fn.__doc__, VENDOR["verbs"]["pc_type"]["desc"])
-        out = asyncio.run(fn(__metadata__={"chat_id": "chat-1"}, text="hello", hwnd=None))
+        person = {"id": "u1", "email": "user@localhost", "name": "user", "role": "admin"}
+        out = asyncio.run(fn(__user__=person, __metadata__={"chat_id": "chat-1"}, text="hello", hwnd=None))
         self.assertEqual(json.loads(out)["output"], "fixture")
+        self.assertEqual(seen, [("pc_type", {"text": "hello"}, "chat-1", person)])
         key = _catalogue_reader().conversation_key({}, {"x-openwebui-chat-id": "chat-1"})
-        self.assertEqual(seen, [("pc_type", {"text": "hello"}, key)])
+        self.assertTrue(key)
         self.assertFalse(hasattr(tool, "not_a_catalogue_tool"))
         self.assertFalse(hasattr(tool, "file_handler"))
         self.assertTrue(callable(tool.open_app), "an implemented verb keeps its own method")

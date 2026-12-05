@@ -16,6 +16,13 @@ import tomllib
 import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
+def toml_value(v):
+    """A value of [desktop.launch] as TOML: JSON writes scalars and arrays the same way, but not tables."""
+    if isinstance(v, dict):
+        return "{" + ", ".join(json.dumps(k) + " = " + toml_value(x) for k, x in v.items()) + "}"
+    if isinstance(v, list):
+        return "[" + ", ".join(toml_value(x) for x in v) + "]"
+    return json.dumps(v, ensure_ascii=False)
 BINARY=os.environ.get('MIOS_APP_LAUNCH_BIN','/usr/bin/mios-gen')
 LIVE=os.environ.get('MIOS_APP_LAUNCH_LIVE')=='1' and os.getuid()!=0
 
@@ -49,7 +56,7 @@ subprocess.run(['gdbus','call','--session','--dest','org.freedesktop.portal.Docu
     def save(self):
         path=self.root/'usr/share/mios/mios.toml'
         (path.parent/'referenced_names.txt').write_text('')
-        path.write_text('[desktop.launch]\n'+''.join(k+' = '+json.dumps(v,ensure_ascii=False)+'\n' for k,v in self.policy.items()))
+        path.write_text('[desktop.launch]\n'+''.join(k+' = '+toml_value(v)+'\n' for k,v in self.policy.items()))
 
     def command(self,*args):return [BINARY,'app-preflight','--root',str(self.root),*args]
     def call(self,*args):return subprocess.run(self.command(*args),env=self.env,capture_output=True,text=True,timeout=8)
@@ -509,7 +516,7 @@ os.execv(command[0],command)
     def save(self):
         (self.root/"usr/share/mios/referenced_names.txt").write_text("")
         (self.root/"usr/share/mios/mios.toml").write_text('[secret]\nfixture="must-not-reach-app"\n[desktop.launch]\n'+
-            "".join(key+" = "+json.dumps(value)+"\n" for key,value in self.policy.items()))
+            "".join(key+" = "+toml_value(value)+"\n" for key,value in self.policy.items()))
 
     def invoke(self,*args):
         done=subprocess.run([BINARY,"desktop-dispatch","--root",str(self.root),"--",str(self.desktop),*args],

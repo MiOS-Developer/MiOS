@@ -22,6 +22,7 @@ import os
 import re
 import shlex
 import stat
+import shutil
 import subprocess
 import tempfile
 import tomllib
@@ -140,7 +141,7 @@ class HookRoot(unittest.TestCase):
 
     def tree(self, with_ssot=True):
         tree = tempfile.mkdtemp(prefix="mios-ide-root-")
-        self.addCleanup(lambda: subprocess.run(["rm", "-rf", tree]))
+        self.addCleanup(shutil.rmtree, tree, True)
         os.makedirs(os.path.join(tree, "usr/bin"))
         os.makedirs(os.path.join(tree, "usr/share/mios"))
         if with_ssot:

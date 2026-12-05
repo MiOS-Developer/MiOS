@@ -12,6 +12,8 @@ import json
 import os
 import statistics
 import sys
+import atexit
+import shutil
 import tempfile
 import time
 from pathlib import Path
@@ -39,6 +41,7 @@ def arguments():
 def isolate(tree: Path, cpu_port: str = "8510") -> None:
     """No settings of this machine, no database, no home: only the tree and the model lanes."""
     home = tempfile.mkdtemp(prefix="ai-requests-")
+    atexit.register(shutil.rmtree, home, True)
     keep = {key: os.environ[key] for key in ("PATH", "TMPDIR", "LANG") if key in os.environ}
     os.environ.clear()
     os.environ.update(keep, HOME=home, MIOS_TOML=str(tree / "usr/share/mios/mios.toml"),
