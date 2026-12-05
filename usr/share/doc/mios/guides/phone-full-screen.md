@@ -59,7 +59,10 @@ address with a **Copy** button, so you can type or paste it on another device:
 - **Full-screen link**: `https://<machine>.<tailnet>.ts.net/portal/desktop?c=<id>`,
   the page above. `<id>` names the Guacamole connection: base64 of
   `<session>@<machine>`, a zero byte, `c`, a zero byte, and the
-  `[guacamole].data_source`. Bookmark it or add it to the Home Screen.
+  `[guacamole].data_source`. Bookmark it, or paste it into the browser's
+  address bar on another device. Adding this page to the Home Screen installs
+  the Portal app instead (the app always starts at the Portal); in the app, open
+  it with **Remote desktops > Full screen**.
 - **Browser stream link**: Guacamole's own page for the same session.
 - **RDP address**: `host:port` for the Windows App, Remmina or any RDP client.
 - **VNC address** and **Moonlight host**: `host:port` for those clients.
