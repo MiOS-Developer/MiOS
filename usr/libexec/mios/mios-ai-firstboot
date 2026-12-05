@@ -303,53 +303,10 @@ if isinstance(ident, dict) and ident.get("username"):
         "strengths": []
     })
 
-autounattend = merged.get("autounattend", {})
-if isinstance(autounattend, dict):
-    accts_list = autounattend.get("accounts", []) if new_database else []
-    if isinstance(accts_list, list):
-        for a in accts_list:
-            if not isinstance(a, dict):
-                continue
-            name = a.get("name")
-            if not name:
-                continue
-            if str(name).lower() == str(_cred["username"]).lower():
-                continue  # the [identity] operator row above already carries this account
-            display = a.get("display_name", name)
-            password = a.get("password") or _cred["default_password"]  # "" -> inherit (one SSOT chain)
-            group = a.get("group", "Users")
-            is_admin = True if group.lower() in ("admin", "administrators", "wheel") else False
-            
-            pwhash = None
-            if password:
-                pwhash = _sha512(password)
-                
-            likes = a.get("likes", [])
-            if isinstance(likes, str):
-                likes = [l.strip() for l in likes.split(",") if l.strip()]
-            elif not isinstance(likes, list):
-                likes = []
-                
-            accounts.append({
-                "name": name,
-                "display": display,
-                "kind": "user",
-                "groups": group,
-                "is_admin": is_admin,
-                "os_targets": "both",
-                "password_hash": pwhash,
-                "enabled": True,
-                "uid": a.get("uid"),
-                "gid": a.get("gid"),
-                "raw_password": password,
-                "email": a.get("email"),
-                "pronouns": a.get("pronouns"),
-                "bio": a.get("bio"),
-                "likes": likes,
-                "role": "user",
-                "job": "Local User",
-                "strengths": []
-            })
+# People come from [users.<name>] of the vendor and host tiers only (the owner, 5 December 13:05: "SSOT ADDS USERS";
+# mios-people renders them). [[autounattend.accounts]] are the accounts of the unattended Windows setup: they are no
+# rows of the login database, so neither a person's own tier nor the database can make one, an administrator or a
+# login with the published default password from here.
 
 agents = merged.get("agents", {})
 if isinstance(agents, dict):

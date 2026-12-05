@@ -449,6 +449,13 @@ class TestFirstPassword(unittest.TestCase):
 
 
 class TestTiers(unittest.TestCase):
+    def test_no_other_path_makes_a_person(self):
+        """The first start seeds the owner and the agents, never people of [[autounattend.accounts]]: that table is
+        editable from a person's own tier and the database, and it gave administrators and the published password."""
+        seed = (ROOT / "usr/libexec/mios/mios-ai-firstboot").read_text(encoding="utf-8")
+        self.assertNotIn('merged.get("autounattend"', seed)
+        self.assertNotIn('"role": "user"', seed, "no person row besides the owner's")
+
     def test_a_persons_own_tier_adds_nobody(self):
         """People and the account rules are decided by root: a person's own tier or the database cannot add one."""
         own = {"users": {"mallory": {**GABOO, "admin": True, "groups": ["wheel"]}},
