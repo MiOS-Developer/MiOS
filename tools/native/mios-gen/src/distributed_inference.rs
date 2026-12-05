@@ -590,6 +590,10 @@ pub struct Policy {
     pub max_proof_age_s: u64,
     pub probe_timeout_s: u64,
     pub min_machines: usize,
+    /// Kinds of [nodes.*] lanes that leave their processors and memory to this engine while it serves. MiOS AI and the
+    /// engine's units read it; here it is only part of the table, so that the table stays readable as a whole.
+    #[serde(default)]
+    pub give_way_lanes: Vec<String>,
     #[serde(skip)]
     pub native_vram_reserve_mib: u64,
 }
@@ -2158,6 +2162,11 @@ mod tests {
             .parse()
             .unwrap();
         data["llamacpp"]["distributed"].clone().try_into().unwrap()
+    }
+    #[test]
+    fn the_vendor_table_is_read_with_the_lanes_that_give_way() {
+        // [llamacpp.distributed].give_way_lanes is MiOS AI's; the engine's own settings still read the whole table.
+        assert_eq!(policy().give_way_lanes, ["cpu"]);
     }
     pub(super) fn fixture() -> (tempfile::TempDir, Policy, Facts) {
         let root = tempfile::tempdir().unwrap();
