@@ -1093,6 +1093,73 @@ class TestIdeContainerfile(unittest.TestCase):
         self.assertTrue(any("CODE_SERVER_PERIMETER_PX=4" in e for e in containerfile_violations(text)))
 
 
+COMPACT_CF = os.path.join(ROOT, "usr/share/mios/ide/compact.Containerfile")
+
+
+def compact_violations(text, toml):
+    """Every way the compact IDE base fails to take its values from [ide.compact] or to give the IDE its account."""
+    errs = []
+    lines = [ln.strip() for ln in text.replace("\\\n", " ").splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+    for ln in lines:
+        if re.match(r"ARG \w+=", ln):
+            errs.append(f"compact.Containerfile: {ln} (a default bypasses mios.toml)")
+    froms = [ln for ln in lines if ln.startswith("FROM ")]
+    if froms != ["FROM ${MIOS_IDE_COMPACT_BASE}"]:
+        errs.append(f"compact.Containerfile: {froms} is not the one [ide.compact].base_image")
+    runs = " ".join(ln for ln in lines if ln.startswith("RUN "))
+    if "install ${MIOS_IDE_COMPACT_PACKAGES:?}" not in runs:
+        errs.append("compact.Containerfile: the packages are not [ide.compact].packages")
+    if not re.search(r'useradd [^;]*--uid 1000 "\$user"', runs) or 'user="${MIOS_IDENTITY_USERNAME:?}"' not in runs:
+        errs.append("compact.Containerfile: the account is not [identity].username at UID 1000, as in the full image")
+    if "USER ${MIOS_IDENTITY_USERNAME}" not in lines:
+        errs.append("compact.Containerfile: the image does not run as that account")
+    ide = toml.get("ide", {})
+    compact = ide.get("compact", {})
+    if ide.get("flavor") not in ("auto", "full", "compact"):
+        errs.append(f"[ide].flavor {ide.get('flavor')!r} is not auto, full or compact")
+    for key in ("image", "containerfile", "base_image", "packages", "min_free_gb"):
+        if key not in compact:
+            errs.append(f"[ide.compact].{key} missing")
+    if compact.get("containerfile") != "/usr/share/mios/ide/compact.Containerfile":
+        errs.append("[ide.compact].containerfile is not the shipped recipe")
+    if compact.get("image") in (ide.get("image"), toml.get("image", {}).get("dev_local_tag")):
+        errs.append("[ide.compact].image shares a tag with a full image")
+    if not compact.get("min_free_gb", 0) < toml.get("deployment", {}).get("cloud", {}).get("min_free_gb", 0):
+        errs.append("[ide.compact].min_free_gb is not below the full image's need")
+    return errs
+
+
+class TestCompactIde(unittest.TestCase):
+
+    def setUp(self):
+        with open(TOML, "rb") as f:
+            self.toml = tomllib.load(f)
+        self.text = _read(COMPACT_CF)
+
+    def test_the_compact_base_is_clean(self):
+        self.assertEqual(compact_violations(self.text, self.toml), [])
+
+    def test_a_defaulted_base_is_named(self):
+        text = self.text.replace("ARG MIOS_IDE_COMPACT_BASE\n", "ARG MIOS_IDE_COMPACT_BASE=fedora\n")
+        self.assertIn("compact.Containerfile: ARG MIOS_IDE_COMPACT_BASE=fedora (a default bypasses mios.toml)",
+                      compact_violations(text, self.toml))
+
+    def test_literal_packages_are_named(self):
+        text = self.text.replace("${MIOS_IDE_COMPACT_PACKAGES:?}", "git")
+        self.assertIn("compact.Containerfile: the packages are not [ide.compact].packages",
+                      compact_violations(text, self.toml))
+
+    def test_a_shared_tag_is_named(self):
+        self.toml["ide"]["compact"]["image"] = self.toml["image"]["dev_local_tag"]
+        self.assertIn("[ide.compact].image shares a tag with a full image", compact_violations(self.text, self.toml))
+
+    def test_the_layer_on_top_is_the_one_the_full_image_gets(self):
+        # One IDE layer for both bases: the editor, its bake and its entrypoint are the same.
+        layer = _read(CF)
+        self.assertIn("FROM ${MIOS_IDE_BASE}", layer)
+        self.assertNotIn("MIOS_IDE_COMPACT", layer)
+
+
 class TestBuilders(unittest.TestCase):
 
     # The one builder is miosd (`build-if-missing ide`); its SSOT reads, pin refusal and the

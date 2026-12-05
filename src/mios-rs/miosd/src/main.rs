@@ -3408,29 +3408,178 @@ fn parent_dir(recipe: &str) -> Result<String, Box<dyn std::error::Error>> {
         .ok_or_else(|| format!("{recipe} is not an absolute recipe path").into())
 }
 
-/// The IDE's two local images, in order ([ide]): the devcontainer -- the deployed tree's
-/// [build.images.devcontainer] recipe FROM [image].ref (the FULL MiOS image), tagged as that
-/// target's tag_key names -- and the IDE layer ([ide].containerfile) FROM it, rebuilt whenever
-/// the devcontainer is newer. Both are required: a host that cannot build them reports why.
-fn ide_builds(get: SsotGet) -> Result<Vec<LocalImageBuild>, Box<dyn std::error::Error>> {
-    let recipe = format!(
-        "/{}",
-        get("build.images.devcontainer", "containerfile")?.trim_start_matches('/')
-    );
+/// Tag of the devcontainer image: the key its build target names.
+fn devcontainer_tag(get: SsotGet) -> Result<String, Box<dyn std::error::Error>> {
     let tag_key = get("build.images.devcontainer", "tag_key")?;
     let (section, key) = tag_key.rsplit_once('.').ok_or_else(|| {
         format!("[build.images.devcontainer].tag_key '{tag_key}' is not a dotted key")
     })?;
-    let base = get(section, key)?;
-    let user = get("identity", "username")?;
-    let layer = get("ide", "containerfile")?;
-    let mut layer_args = vec![
-        "--build-arg".into(),
-        format!("MIOS_IDE_BASE={base}"),
-        "--build-arg".into(),
-        format!("MIOS_IDENTITY_USERNAME={user}"),
+    get(section, key)
+}
+
+/// Label of a compact IDE image; its value is the digest of everything it was built from.
+const COMPACT_LABEL: &str = "os.mios.ide.compact";
+
+/// The compact label of a local image: None when there is no such image, "" on a full one.
+fn compact_mark(podman: &std::path::Path, img: &str) -> Option<String> {
+    let format = format!("{{{{index .Labels \"{COMPACT_LABEL}\"}}}}");
+    std::process::Command::new(podman)
+        .args(["image", "inspect", "-f", &format, img])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
+/// Free space, in GB, where this account's podman keeps its images. Unknown counts as none:
+/// a pull that fills the disk is worse than one that did not start.
+fn image_store_free_gb(podman: &std::path::Path) -> u64 {
+    let store = std::process::Command::new(podman)
+        .args(["info", "-f", "{{.Store.GraphRoot}}"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    free_gb(&store)
+}
+
+#[cfg(unix)]
+fn free_gb(dir: &str) -> u64 {
+    let Ok(path) = std::ffi::CString::new(dir) else {
+        return 0;
+    };
+    // SAFETY: `path` is NUL-terminated and `stat` is a zeroed statvfs the call fills in.
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
+        return 0;
+    }
+    #[allow(clippy::unnecessary_cast)]
+    let bytes = (stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64);
+    bytes >> 30
+}
+
+#[cfg(not(unix))]
+fn free_gb(_dir: &str) -> u64 {
+    0
+}
+
+/// Why the disk cannot hold a build that needs `need` GB, or None when it can.
+fn no_room(free: u64, need: u64, key: &str) -> Option<String> {
+    (free < need).then(|| format!("{free} GB free, {need} GB needed ({key})"))
+}
+
+/// The IDE's local images, in order ([ide].flavor): the full MiOS image's when one is already
+/// here or the disk can hold it, else the compact ones. A compact IDE stays compact in "auto".
+/// `mark` is an image's `compact_mark`, `free` the GB left beside the images now (it decides the
+/// flavor; each build measures the disk again right before it starts).
+fn ide_builds(
+    get: SsotGet,
+    mark: &dyn Fn(&str) -> Option<String>,
+    free: u64,
+) -> Result<Vec<LocalImageBuild>, Box<dyn std::error::Error>> {
+    let need = |section: &str, key: &str| -> Result<u64, Box<dyn std::error::Error>> {
+        let text = get(section, key)?;
+        text.parse()
+            .map_err(|_| format!("[{section}].{key} '{text}' is not a number of GB").into())
+    };
+    let (full_gb, compact_gb) = (
+        need("deployment.cloud", "min_free_gb")?,
+        need("ide.compact", "min_free_gb")?,
+    );
+    let pulled = mark(&get("image", "ref")?).is_some();
+    let ide = mark(&get("ide", "image")?);
+    let is_full = |m: &Option<String>| m.as_deref() == Some("");
+    let compact = match get("ide", "flavor")?.as_str() {
+        "compact" => true,
+        "full" => false,
+        "auto" => {
+            !pulled
+                && !is_full(&ide)
+                && !is_full(&mark(&devcontainer_tag(get)?))
+                && (ide.is_some() || free < full_gb)
+        }
+        other => return Err(format!("[ide].flavor '{other}' is not auto, full or compact").into()),
+    };
+    let mut builds = if compact {
+        compact_ide_builds(get, mark)?
+    } else {
+        full_ide_builds(get)?
+    };
+    for build in &mut builds {
+        build.need = Some((compact_gb, "[ide.compact].min_free_gb".into()));
+        // A compact image under the tag of a full one is no full image.
+        if !compact && mark(&build.image).is_some_and(|m| !m.is_empty()) {
+            build.outdated = Some(true);
+        }
+    }
+    // Without [image].ref in the store the devcontainer build begins with its pull.
+    if !compact && !pulled {
+        builds[0].need = Some((full_gb, "[deployment.cloud].min_free_gb".into()));
+    }
+    Ok(builds)
+}
+
+/// The compact IDE ([ide.compact]): its Fedora base and the same IDE layer on top of it. Each
+/// carries the digest of its recipe, sources and arguments, and is rebuilt when that changes.
+fn compact_ide_builds(
+    get: SsotGet,
+    mark: &dyn Fn(&str) -> Option<String>,
+) -> Result<Vec<LocalImageBuild>, Box<dyn std::error::Error>> {
+    use sha2::Digest;
+    let recipe = get("ide.compact", "containerfile")?;
+    let tree = format!(
+        "{}/{}",
+        get("workspace", "root")?,
+        get("workspace", "primary")?
+    );
+    let mut args = vec!["--build-context".to_string(), "mios=/".into()];
+    for (name, value) in [
+        ("MIOS_IDE_COMPACT_BASE", get("ide.compact", "base_image")?),
+        ("MIOS_IDE_COMPACT_PACKAGES", get("ide.compact", "packages")?),
+        ("MIOS_IDENTITY_USERNAME", get("identity", "username")?),
+        ("MIOS_IDE_TREE", tree),
+    ] {
+        args.extend(["--build-arg".into(), format!("{name}={value}")]);
+    }
+    let base = get("ide.compact", "image")?;
+    let mut builds = vec![
+        LocalImageBuild {
+            image: base.clone(),
+            context: parent_dir(&recipe)?,
+            recipe,
+            required: true,
+            args,
+            ..Default::default()
+        },
+        ide_layer(get, base)?,
     ];
-    layer_args.extend(code_server_bake_args(get)?);
+    let mut digest = String::new();
+    for build in &mut builds {
+        let mut hash = sha2::Sha256::new_with_prefix(&digest);
+        for path in std::iter::once(&build.recipe).chain(&build.sources) {
+            hash.update(std::fs::read(path).unwrap_or_default());
+        }
+        hash.update(build.args.join("\n"));
+        digest = format!("{:x}", hash.finalize());
+        build
+            .args
+            .extend(["--label".into(), format!("{COMPACT_LABEL}={digest}")]);
+        build.outdated = Some(mark(&build.image).as_ref() != Some(&digest));
+    }
+    // The base is only an ingredient: a current IDE image needs none.
+    if builds[1].outdated == Some(false) {
+        builds.remove(0);
+    }
+    Ok(builds)
+}
+
+/// The full IDE: the devcontainer -- the deployed tree's [build.images.devcontainer] recipe FROM
+/// [image].ref (the FULL MiOS image), tagged as that target's tag_key names -- and the IDE layer.
+fn full_ide_builds(get: SsotGet) -> Result<Vec<LocalImageBuild>, Box<dyn std::error::Error>> {
+    let recipe = format!(
+        "/{}",
+        get("build.images.devcontainer", "containerfile")?.trim_start_matches('/')
+    );
+    let base = devcontainer_tag(get)?;
     Ok(vec![
         LocalImageBuild {
             image: base.clone(),
@@ -3441,24 +3590,38 @@ fn ide_builds(get: SsotGet) -> Result<Vec<LocalImageBuild>, Box<dyn std::error::
                 "--build-arg".into(),
                 format!("MIOS_IMAGE_REF={}", get("image", "ref")?),
                 "--build-arg".into(),
-                format!("MIOS_IDENTITY_USERNAME={user}"),
+                format!("MIOS_IDENTITY_USERNAME={}", get("identity", "username")?),
             ],
-            sources: Vec::new(),
-            base: None,
+            ..Default::default()
         },
-        LocalImageBuild {
-            image: get("ide", "image")?,
-            context: parent_dir(&layer)?,
-            recipe: layer,
-            required: true,
-            args: layer_args,
-            sources: CODE_SERVER_BAKE_SOURCES
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            base: Some(base),
-        },
+        ide_layer(get, base)?,
     ])
+}
+
+/// The IDE layer ([ide].containerfile) FROM `base`, rebuilt whenever that image is newer.
+fn ide_layer(get: SsotGet, base: String) -> Result<LocalImageBuild, Box<dyn std::error::Error>> {
+    let user = get("identity", "username")?;
+    let layer = get("ide", "containerfile")?;
+    let mut layer_args = vec![
+        "--build-arg".into(),
+        format!("MIOS_IDE_BASE={base}"),
+        "--build-arg".into(),
+        format!("MIOS_IDENTITY_USERNAME={user}"),
+    ];
+    layer_args.extend(code_server_bake_args(get)?);
+    Ok(LocalImageBuild {
+        image: get("ide", "image")?,
+        context: parent_dir(&layer)?,
+        recipe: layer,
+        required: true,
+        args: layer_args,
+        sources: CODE_SERVER_BAKE_SOURCES
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+        base: Some(base),
+        ..Default::default()
+    })
 }
 
 fn image_created_epoch(podman: &std::path::Path, img: &str) -> u64 {
@@ -3542,7 +3705,7 @@ fn run_registered_phase(root: &std::path::Path, identity: &str) -> Result<(), (S
 }
 
 /// One local image a `build-if-missing` spec produces.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct LocalImageBuild {
     image: String,
     context: String,
@@ -3559,6 +3722,11 @@ struct LocalImageBuild {
     sources: Vec<String>,
     /// The local image this one is built FROM: newer than this one, it triggers a rebuild.
     base: Option<String>,
+    /// Whether the image is outdated, where its label tells; None goes by the file times.
+    outdated: Option<bool>,
+    /// The free GB this build needs and the key that says so, measured right before it would
+    /// start: with less it never starts, also when an earlier build of the same start used the room.
+    need: Option<(u64, String)>,
 }
 
 /// The two webtools consumers' images, read from their layered SSOT Quadlet
@@ -3602,9 +3770,7 @@ fn webtools_builds_from(
             context: context.into(),
             recipe: format!("{context}/{recipe}"),
             required: true,
-            args: Vec::new(),
-            sources: Vec::new(),
-            base: None,
+            ..Default::default()
         })
     })
     .collect()
@@ -3628,8 +3794,7 @@ fn sunshine_builds(get: SsotGet) -> Result<Vec<LocalImageBuild>, Box<dyn std::er
                 get("services.sunshine", "runtime_packages")?
             ),
         ],
-        sources: Vec::new(),
-        base: None,
+        ..Default::default()
     }])
 }
 
@@ -3653,6 +3818,7 @@ fn user_unit_exec_start(unit: &str) -> String {
 }
 
 fn run_build_if_missing(spec: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let podman = std::path::Path::new("/usr/bin/podman");
     let builds = match spec {
         // The war room only: code-server and its bake are the IDE's ("ide").
         "agents" => vec![LocalImageBuild {
@@ -3660,20 +3826,20 @@ fn run_build_if_missing(spec: &str) -> Result<(), Box<dyn std::error::Error>> {
             context: "/usr/share/mios/agents".into(),
             recipe: "/usr/share/mios/agents/Containerfile".into(),
             required: false,
-            args: Vec::new(),
-            sources: Vec::new(),
-            base: None,
+            ..Default::default()
         }],
         "forgejo-runner" => vec![LocalImageBuild {
             image: "localhost/mios-forgejo-runner:latest".into(),
             context: "/usr/share/mios/forgejo-runner".into(),
             recipe: "/usr/share/mios/forgejo-runner/Containerfile".into(),
             required: false,
-            args: Vec::new(),
-            sources: Vec::new(),
-            base: None,
+            ..Default::default()
         }],
-        "ide" => ide_builds(&toml_get)?,
+        "ide" => ide_builds(
+            &toml_get,
+            &|img| compact_mark(podman, img),
+            image_store_free_gb(podman),
+        )?,
         "sunshine" => builds_the_unit_runs(
             sunshine_builds(&toml_get)?,
             &user_unit_exec_start("mios-sunshine.service"),
@@ -3691,9 +3857,26 @@ fn run_build_if_missing(spec: &str) -> Result<(), Box<dyn std::error::Error>> {
         }
         _ => return Err(format!("unknown build spec '{spec}'").into()),
     };
-    let podman = std::path::Path::new("/usr/bin/podman");
+    build_local_images(spec, &builds, podman)
+}
+
+/// Build what is missing or outdated. The IDE keeps running the image it has when a newer one
+/// cannot be built, for lack of disk or network.
+fn build_local_images(
+    spec: &str,
+    builds: &[LocalImageBuild],
+    podman: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
     for build in builds {
-        build_local_image(spec, &build, podman)?;
+        if let Err(error) = build_local_image(spec, build, podman) {
+            let kept = builds
+                .last()
+                .map(|last| last.image.as_str())
+                .filter(|img| spec == "ide" && compact_mark(podman, img).is_some());
+            let Some(img) = kept else { return Err(error) };
+            println!("[miosd] {error}; running the existing {img}");
+            return Ok(());
+        }
     }
     Ok(())
 }
@@ -3733,7 +3916,11 @@ fn build_local_image(
         Some(1) => false,
         _ => return Err(format!("cannot inspect image {img}: {exists}").into()),
     };
-    let stale = if present {
+    let stale = if !present {
+        None
+    } else if let Some(outdated) = build.outdated {
+        outdated.then(|| format!("what {img} is built from has changed"))
+    } else {
         let img_epoch = image_created_epoch(podman, img);
         std::iter::once(cf)
             .chain(build.sources.iter().map(String::as_str))
@@ -3746,13 +3933,19 @@ fn build_local_image(
                     .filter(|b| img_epoch > 0 && image_created_epoch(podman, b) > img_epoch)
                     .map(|b| format!("base image {b}"))
             })
-    } else {
-        None
+            .map(|path| format!("{path} newer than {img}"))
     };
-    if let Some(path) = &stale {
-        println!("[miosd] {path} newer than {img} -> rebuild");
+    if let Some(why) = &stale {
+        println!("[miosd] {why} -> rebuild");
     }
     if !present || stale.is_some() {
+        if let Some(why) = build
+            .need
+            .as_ref()
+            .and_then(|(gb, key)| no_room(image_store_free_gb(podman), *gb, key))
+        {
+            return Err(format!("not building {img}: {why}").into());
+        }
         println!("[miosd] building {img} from {cf}...");
         let status = std::process::Command::new(podman)
             .arg("build")
@@ -3772,6 +3965,13 @@ fn build_local_image(
             .status()?;
         if !verified.success() {
             return Err(format!("built image {img} is not available: {verified}").into());
+        }
+        if build.outdated.is_some() {
+            // The replaced image is of no more use, and this disk is a small one.
+            let _ = std::process::Command::new(podman)
+                .args(["image", "prune", "-f", "--filter"])
+                .arg(format!("label={COMPACT_LABEL}"))
+                .status();
         }
     } else {
         println!("[miosd] image {img} current; nothing to build");
@@ -3814,8 +4014,11 @@ if [ "$1" = image ] && [ "$2" = exists ]; then
     grep -Fxq -- "$3" "$root/cache"
 elif [ "$1" = image ] && [ "$2" = inspect ]; then
     if [ -f "$root/stale" ]; then echo 1; else echo 4102444800; fi
+elif [ "$1" = info ]; then
+    if [ -f "$root/disk-full" ]; then echo "$root/no-such-store"; else echo "$root"; fi
 elif [ "$1" = build ]; then
     [ ! -f "$root/build-error" ] || exit 42
+    [ ! -f "$root/build-fills" ] || : > "$root/disk-full"
     [ ! -f "$root/unavailable" ] || exit 0
     while [ "$#" -gt 0 ]; do
         if [ "$1" = -t ]; then shift; printf '%s\n' "$1" >> "$root/cache"; exit 0; fi
@@ -3845,9 +4048,7 @@ fi
                     .to_string_lossy()
                     .into(),
                 required: true,
-                args: Vec::new(),
-                sources: Vec::new(),
-                base: None,
+                ..Default::default()
             }
         }
 
@@ -3884,7 +4085,7 @@ fi
 
     #[test]
     fn ide_builds_the_devcontainer_then_the_layer_from_ssot_reads() {
-        let builds = ide_builds(&vendor_get).unwrap();
+        let builds = ide_builds(&vendor_get, &none_here, 500).unwrap();
         let doc = vendor_doc();
         let tree = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         assert_eq!(builds.len(), 2);
@@ -3918,6 +4119,245 @@ fi
                 b.recipe
             );
         }
+    }
+
+    /// A store holding none of the IDE's images.
+    fn none_here(_: &str) -> Option<String> {
+        None
+    }
+
+    /// The vendor SSOT with one key replaced.
+    fn vendor_with<'a>(
+        section: &'a str,
+        key: &'a str,
+        value: &'a str,
+    ) -> impl Fn(&str, &str) -> Result<String, Box<dyn std::error::Error>> + 'a {
+        move |s, k| {
+            if (s, k) == (section, key) {
+                Ok(value.to_string())
+            } else {
+                vendor_get(s, k)
+            }
+        }
+    }
+
+    fn images(builds: &[LocalImageBuild]) -> Vec<&str> {
+        builds.iter().map(|b| b.image.as_str()).collect()
+    }
+
+    fn compact_digests() -> Vec<String> {
+        compact_ide_builds(&vendor_get, &none_here)
+            .unwrap()
+            .iter()
+            .map(|b| {
+                let label = b
+                    .args
+                    .iter()
+                    .find(|a| a.starts_with(COMPACT_LABEL))
+                    .unwrap();
+                label.rsplit_once('=').unwrap().1.to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_small_disk_gets_the_compact_ide_never_the_full_pull() {
+        let doc = vendor_doc();
+        let full_gb = doc["deployment"]["cloud"]["min_free_gb"]
+            .as_integer()
+            .unwrap() as u64;
+        let compact_gb = doc["ide"]["compact"]["min_free_gb"].as_integer().unwrap() as u64;
+        assert!(compact_gb < full_gb);
+        let builds = ide_builds(&vendor_get, &none_here, full_gb - 1).unwrap();
+        let compact_base = doc["ide"]["compact"]["image"].as_str().unwrap();
+        let ide = doc["ide"]["image"].as_str().unwrap();
+        assert_eq!(images(&builds), [compact_base, ide]);
+        let layer = &builds[1];
+        assert_eq!(layer.recipe, doc["ide"]["containerfile"].as_str().unwrap());
+        assert!(layer
+            .args
+            .contains(&format!("MIOS_IDE_BASE={compact_base}")));
+        let base = &builds[0];
+        let tree = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        assert!(tree.join(base.recipe.trim_start_matches('/')).is_file());
+        let packages = doc["ide"]["compact"]["packages"].as_str().unwrap();
+        assert!(base
+            .args
+            .contains(&format!("MIOS_IDE_COMPACT_PACKAGES={packages}")));
+        let compact_need = Some((compact_gb, "[ide.compact].min_free_gb".to_string()));
+        for b in &builds {
+            assert_eq!(b.outdated, Some(true), "{b:?}");
+            assert_eq!(b.need, compact_need, "{b:?}");
+            assert!(b
+                .args
+                .windows(2)
+                .any(|w| w == ["--build-context", "mios=/"]));
+        }
+        // Below even the compact need each build still carries it, measured when it would start.
+        let tight = ide_builds(&vendor_get, &none_here, compact_gb - 1).unwrap();
+        assert_eq!(images(&tight), [compact_base, ide]);
+        assert!(tight.iter().all(|b| b.need == compact_need));
+    }
+
+    #[test]
+    fn a_full_image_already_here_is_kept_on_a_small_disk() {
+        let doc = vendor_doc();
+        let dev = doc["image"]["dev_local_tag"].as_str().unwrap();
+        for here in [
+            doc["image"]["ref"].as_str().unwrap(),
+            dev,
+            doc["ide"]["image"].as_str().unwrap(),
+        ] {
+            let mark = |img: &str| (img == here).then(String::new);
+            let builds = ide_builds(&vendor_get, &mark, 10).unwrap();
+            assert_eq!(builds[0].image, dev, "{here}");
+            assert_eq!(builds[0].outdated, None, "{here}");
+        }
+        let full_gb = doc["deployment"]["cloud"]["min_free_gb"]
+            .as_integer()
+            .unwrap() as u64;
+        let compact_gb = doc["ide"]["compact"]["min_free_gb"].as_integer().unwrap() as u64;
+        let full_need = Some((full_gb, "[deployment.cloud].min_free_gb".to_string()));
+        let compact_need = Some((compact_gb, "[ide.compact].min_free_gb".to_string()));
+        // With the base pulled the devcontainer build needs no room for the pull.
+        let pulled = |img: &str| (img == doc["image"]["ref"].as_str().unwrap()).then(String::new);
+        let builds = ide_builds(&vendor_get, &pulled, 10).unwrap();
+        assert!(builds.iter().all(|b| b.need == compact_need));
+        // Without it, the pull the build would begin needs the full image's room, naming the key.
+        let mark = |img: &str| (img == dev).then(String::new);
+        let builds = ide_builds(&vendor_get, &mark, 10).unwrap();
+        assert_eq!(builds[0].need, full_need);
+        assert_eq!(builds[1].need, compact_need);
+        // A disk that holds it builds the full image as before.
+        let builds = ide_builds(&vendor_get, &none_here, 500).unwrap();
+        assert_eq!(builds[0].image, dev);
+        assert_eq!(builds[0].need, full_need);
+    }
+
+    #[test]
+    fn a_compact_ide_stays_compact_until_full_is_chosen() {
+        let doc = vendor_doc();
+        let ide = doc["ide"]["image"].as_str().unwrap();
+        let digests = compact_digests();
+        let current = |img: &str| (img == ide).then(|| digests[1].clone());
+        // Current: no build at all, not even of its base.
+        let builds = ide_builds(&vendor_get, &current, 500).unwrap();
+        assert_eq!(images(&builds), [ide]);
+        assert_eq!(builds[0].outdated, Some(false));
+        // After an update changed what it is built from: the compact image again, not the full pull.
+        let old = |img: &str| (img == ide).then(|| "an older digest".to_string());
+        let builds = ide_builds(&vendor_get, &old, 500).unwrap();
+        assert_eq!(
+            builds[0].image,
+            doc["ide"]["compact"]["image"].as_str().unwrap()
+        );
+        assert!(builds.iter().all(|b| b.outdated == Some(true)));
+        // flavor = "full": the compact image under the full tags is outdated, the full one is built.
+        let full = vendor_with("ide", "flavor", "full");
+        let dev = doc["image"]["dev_local_tag"].as_str().unwrap();
+        let aliased = |img: &str| (img == ide || img == dev).then(|| digests[1].clone());
+        let builds = ide_builds(&full, &aliased, 500).unwrap();
+        assert_eq!(images(&builds), [dev, ide]);
+        assert!(builds.iter().all(|b| b.outdated == Some(true)));
+        let compact = vendor_with("ide", "flavor", "compact");
+        let builds = ide_builds(&compact, &none_here, 500).unwrap();
+        assert_eq!(builds[1].outdated, Some(true));
+        let bad = vendor_with("ide", "flavor", "small");
+        assert!(ide_builds(&bad, &none_here, 500).is_err());
+    }
+
+    #[test]
+    fn the_compact_digest_follows_what_the_image_is_built_from() {
+        let digests = compact_digests();
+        assert_ne!(digests[0], digests[1]);
+        assert_eq!(digests, compact_digests());
+        let other = vendor_with("ide.compact", "packages", "git");
+        let changed: Vec<String> = compact_ide_builds(&other, &none_here)
+            .unwrap()
+            .iter()
+            .map(|b| b.args.last().unwrap().clone())
+            .collect();
+        assert_ne!(changed[0], format!("{COMPACT_LABEL}={}", digests[0]));
+        // The layer's digest includes its base's.
+        assert_ne!(changed[1], format!("{COMPACT_LABEL}={}", digests[1]));
+    }
+
+    #[test]
+    fn no_room_never_starts_a_build_and_the_ide_keeps_its_image() {
+        let f = Fixture::new();
+        let mut build = f.build("localhost/mios-test:latest");
+        build.need = Some((u64::MAX, "[ide.compact].min_free_gb".into()));
+        let error = build_local_image("ide", &build, &f.runtime)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&format!(
+                "GB free, {} GB needed ([ide.compact].min_free_gb)",
+                u64::MAX
+            )),
+            "{error}"
+        );
+        assert!(!f.calls().lines().any(|l| l.starts_with("build ")));
+        // The IDE image is there: the start goes on with it and says why.
+        std::fs::write(
+            f.root.path().join("cache"),
+            "localhost/mios-ide-test:latest\n",
+        )
+        .unwrap();
+        build.outdated = Some(true);
+        let mut layer = f.build("localhost/mios-ide-test:latest");
+        layer.outdated = Some(true);
+        build_local_images("ide", &[build, layer], &f.runtime).unwrap();
+        assert!(!f.calls().lines().any(|l| l.starts_with("build ")));
+        // Any other spec still fails.
+        let mut other = f.build("localhost/mios-test:latest");
+        other.need = Some((u64::MAX, "key".into()));
+        assert!(build_local_images("webtools", &[other], &f.runtime).is_err());
+    }
+
+    #[test]
+    fn each_build_measures_the_disk_right_before_it_starts() {
+        let f = Fixture::new();
+        // The store has room for the first build, and that build uses it up.
+        let mut first = f.build("localhost/mios-test-base:latest");
+        first.need = Some((1, "[ide.compact].min_free_gb".into()));
+        let mut second = f.build("localhost/mios-test:latest");
+        second.need = first.need.clone();
+        f.mark("build-fills");
+        let error = build_local_images("webtools", &[first, second], &f.runtime)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.starts_with("not building localhost/mios-test:latest: 0 GB free, 1 GB needed"),
+            "{error}"
+        );
+        let calls = f.calls();
+        assert_eq!(
+            calls.lines().filter(|l| l.starts_with("build ")).count(),
+            1,
+            "{calls}"
+        );
+    }
+
+    #[test]
+    fn a_label_decides_instead_of_file_times() {
+        let f = Fixture::new();
+        std::fs::write(f.root.path().join("cache"), "localhost/mios-test:latest\n").unwrap();
+        f.mark("stale");
+        let mut build = f.build("localhost/mios-test:latest");
+        build.outdated = Some(false);
+        build_local_image("ide", &build, &f.runtime).unwrap();
+        assert!(!f.calls().lines().any(|l| l.starts_with("build ")));
+        build.outdated = Some(true);
+        build_local_image("ide", &build, &f.runtime).unwrap();
+        let calls = f.calls();
+        assert!(calls.lines().any(|l| l.starts_with("build ")), "{calls}");
+        assert!(
+            calls
+                .lines()
+                .any(|l| l == format!("image prune -f --filter label={COMPACT_LABEL}")),
+            "{calls}"
+        );
     }
 
     #[test]
@@ -3989,7 +4429,7 @@ fi
                     vendor_get(s, k)
                 }
             };
-            let err = ide_builds(&get).unwrap_err().to_string();
+            let err = ide_builds(&get, &none_here, 500).unwrap_err().to_string();
             assert!(err.contains(&format!("'{img}' has no pinned tag")), "{err}");
         }
     }

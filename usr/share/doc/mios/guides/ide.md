@@ -9,13 +9,36 @@ MiOS repository at once. It is configured in `mios.toml [ide]`.
 
 | Piece | Source |
 |---|---|
-| Image `[ide].image` | the devcontainer (`[build.images.devcontainer]`: `.devcontainer/Containerfile` FROM `[image].ref`, tagged `[image].dev_local_tag`) plus the IDE layer `/usr/share/mios/ide/Containerfile` |
+| Image `[ide].image` | on a small disk the compact base (below); otherwise the devcontainer (`[build.images.devcontainer]`: `.devcontainer/Containerfile` FROM `[image].ref`, tagged `[image].dev_local_tag`) plus the IDE layer `/usr/share/mios/ide/Containerfile` |
 | code-server | the `[image.sidecars].code_server` pin with both `[theme.edge]` workbench bake patches: kept from the full image when it is that release and verifies, else laid in from the pinned upstream release and patched; the build fails if the patches do not verify |
 | Unit | the user Quadlet `mios-ide` (`[containers.mios-ide]`, `[quadlets.scope].user`), in the operator's user manager (the operator lingers, so it starts at boot) |
 | Who and where | `miosd ide allowed` (its ExecCondition): `[ide].enabled`, the operator's own account (`[identity].username`), and the capability `[blade.requires].mios-ide` names (`service-plane`: every Blade and node archetype except a seat, and MiOS-DEV) |
 | Network | `[network].loopback:[ports].code_server` only; the tailnet reaches it through `[tailscale.serve.routes.code_server]` (on MiOS-DEV, the Windows host's forward of `code_server`) |
 | Privilege | rootless, `UserNS=keep-id`: the image's passwordless sudo is root of the operator's user namespace, never of the host |
 | cgroup | `[ide].memory_high`, `memory_max`, `cpu_weight`, `io_weight` on the unit, so the AI lanes keep serving |
+
+## On a small disk
+
+The full image needs about 23 GB of download and 49 GB unpacked. `[ide].flavor` decides which
+image the IDE runs; `miosd build-if-missing ide` reads it at every start:
+
+| `[ide].flavor` | Image |
+|---|---|
+| `auto` (default) | the full image when `[image].ref`, the devcontainer or a full IDE image is already in the store, or the store has `[deployment.cloud].min_free_gb` free; else the compact one. A compact IDE stays compact. |
+| `full` / `compact` | always that one |
+
+The compact IDE is `[ide.compact]`: Fedora (`base_image`) with `packages` (git, gh, Python, Node,
+ripgrep, the C, C++ and Rust compilers, a podman client that talks to the operator's own podman
+through the mounted tree), built from `/usr/share/mios/ide/compact.Containerfile`, with the same
+IDE layer, login, settings, data and mounts on top: about 2.7 GB. The MiOS tree is the host's,
+mounted as for the full image. Each compact image carries the digest of what it is built from
+(label `os.mios.ide.compact`); a start after an update that changed it rebuilds the compact
+image, and never swaps it for the full pull.
+
+No build begins that the disk cannot hold, measured right before each build (the compact base
+and the IDE layer each check again): the log says how much is free and which key asks for more (`[ide.compact].min_free_gb`, or `[deployment.cloud].min_free_gb` for a full image whose
+`[image].ref` is not in the store yet). When a newer image cannot be built, for lack of disk or
+network, the IDE starts with the image it has.
 
 ## Persistence and the workspace
 

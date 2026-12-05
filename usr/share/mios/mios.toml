@@ -14468,7 +14468,7 @@ firstboot_tokens = ["crawl4ai", "firecrawl", "mios-micro", "mios-ide", "coderun-
 "crawl4ai" = "Webtools heavy crawl runtime deferred from Day-0 bake"
 "firecrawl" = "Webtools heavy crawl runtime deferred from Day-0 bake"
 "mios-micro" = "Resident miniature model OCI artifact deferred to firstboot"
-"mios-ide" = "The IDE image is the full MiOS devcontainer (~49 GB unpacked) built on the host by its first start (miosd build-if-missing ide), never bound"
+"mios-ide" = "The IDE image is the full MiOS devcontainer (~49 GB unpacked) or, on a small disk, the compact one ([ide.compact]), built on the host by its first start (miosd build-if-missing ide), never bound"
 "coderun-sandbox" = "Built on the host by mios-ai-firstboot, in the store of the account that runs the sandboxes"
 
 [build.bake.group_members]
@@ -20850,6 +20850,10 @@ enabled         = true
 unit            = "mios-ide.service"
 image           = "localhost/mios-ide:latest"
 containerfile   = "/usr/share/mios/ide/Containerfile"
+# auto = the full MiOS image when it is already here or the disk can hold it
+# ([deployment.cloud].min_free_gb), else the compact one ([ide.compact]), which then stays;
+# full and compact always take that one. No start begins a pull the disk cannot hold.
+flavor          = "auto"
 workspaces_dir  = "${MIOS_PATHS_VAR_IDE_DIR}/workspaces"
 open            = "${MIOS_WORKSPACE_ROOT}/${MIOS_WORKSPACE_PRIMARY}/mios.code-workspace"
 # The SSOT code-server settings and keybindings, relative to the deployed root, the first
@@ -20865,6 +20869,15 @@ memory_high     = "30%"
 memory_max      = "40%"
 cpu_weight      = 50              # below the default 100 every lane runs at
 io_weight       = 50
+
+# The compact IDE (~2 GB): Fedora with these packages under the same IDE layer, for a machine
+# whose disk cannot hold the full image. The MiOS tree and the workspaces are the host's mounts.
+[ide.compact]
+image         = "localhost/mios-ide-base:latest"
+containerfile = "/usr/share/mios/ide/compact.Containerfile"
+base_image    = "registry.fedoraproject.org/fedora:latest"
+packages      = "bash-completion curl diffutils findutils gcc gcc-c++ gh git glibc-langpack-en hostname iproute jq just less make nodejs npm openssh-clients patch podman-remote procps-ng python3 python3-pip ripgrep cargo rust sudo tar tmux unzip vim-minimal which xz zip"
+min_free_gb   = 8      # free space a build of it needs
 
 [dotfiles.devcontainer]
 forward_port_keys  = ["code_server", "agent_pipe", "llm_light", "pgvector"]
@@ -25054,6 +25067,8 @@ Requisite = "graphical-session.target"
 ConditionFileIsExecutable = "/usr/bin/ibus-daemon"
 [user_units."mios-ibus.service".Service]
 Type = "dbus"
+# It refuses to start when $USER is not the account's name, as in a session that began before the account was renamed.
+Environment = "USER=%u LOGNAME=%u"
 BusName = "org.freedesktop.IBus"
 ExecStart = "/usr/bin/ibus-daemon --panel disable"
 Restart = "on-failure"

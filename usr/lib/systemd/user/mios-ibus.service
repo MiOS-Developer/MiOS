@@ -8,6 +8,7 @@ ConditionFileIsExecutable=/usr/bin/ibus-daemon
 
 [Service]
 Type=dbus
+Environment=USER=%u LOGNAME=%u
 BusName=org.freedesktop.IBus
 ExecStart=/usr/bin/ibus-daemon --panel disable
 Restart=on-failure
