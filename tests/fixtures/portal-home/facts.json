@@ -102,9 +102,9 @@
     "remote_sessions": true,
     "ide_open": {
       "links": [
-        {"id": "vscode", "label": "VS Code", "template": "vscode://vscode-remote/ssh-remote+{authority}{path}", "key_label": ""},
-        {"id": "vscodium", "label": "VSCodium", "template": "vscodium://vscode-remote/ssh-remote+{authority}{path}", "key_label": ""},
-        {"id": "blink", "label": "Blink Shell", "template": "blinkshell://run?key={key}&cmd={command}", "key_label": "Blink Shell X Callback URL key"}
+        {"id": "vscode", "label": "VS Code", "template": "vscode://vscode-remote/ssh-remote+{authority}{path}", "copy": false},
+        {"id": "vscodium", "label": "VSCodium", "template": "vscodium://vscode-remote/ssh-remote+{authority}{path}", "copy": false},
+        {"id": "blink", "label": "Blink Shell", "template": "blinkshell://run", "copy": true}
       ],
       "platforms": {"windows": ["vscode", "vscodium"], "macos": ["vscode", "vscodium"], "linux": ["vscode", "vscodium"], "ios": ["blink"], "android": [], "other": []},
       "path": "/mios.code-workspace"

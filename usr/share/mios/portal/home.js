@@ -294,39 +294,29 @@ function appLink(href        )         {
   return m && !["javascript", "data", "file", "vbscript", "blob", "http", "https"].includes(m[1]) ? href : "";
 }
 
-function nativeLinks(open                     , platform        , tunnel        , client        , keys                         = {})               {
+function nativeLinks(open                     , platform        , tunnel        , client        )               {
   if (!open || !Array.isArray(open.links)) return [];
   const reach = sshReach(tunnel);
   const path = /^\/[^?#\u0000-\u001f]*$/.test(String(open.path || "")) ? encodeURI(open.path) : "";
   const out               = [];
   for (const id of (open.platforms && open.platforms[platform]) || []) {
     const link = open.links.find((l) => l.id === id);
-    if (!link || !appLink(link.template.replace(/\{[a-z]+\}/g, "x"))) continue;
-    const t = link.template;
+    const t = link ? String(link.template || "") : "";
+    if (!link || !appLink(t.replace(/\{(authority|path|command)\}/g, "x")) || /[{}]/.test(t.replace(/\{(authority|path|command)\}/g, ""))) continue;
     if (t.includes("{authority}") && !reach) continue;
-    if (t.includes("{command}") && !client) continue;
-    const key = String(keys[id] || "");
-    const needsKey = t.includes("{key}");
-    const href = needsKey && !key ? "" : appLink(t
+    if ((t.includes("{command}") || link.copy) && !client) continue;
+    const filled = appLink(t
       .replace(/\{authority\}/g, () => (reach ? remoteAuthority(reach) : ""))
       .replace(/\{path\}/g, () => path)
-      .replace(/\{command\}/g, () => encodeURIComponent(client))
-      .replace(/\{key\}/g, () => encodeURIComponent(key)));
-    if (!href && !(needsKey && !key && client)) continue;
-    out.push({
-      id,
-      label: link.label,
-      href,
-      keyLabel: needsKey ? link.key_label || link.label : "",
-      hasKey: needsKey && !!key,
-      copy: href ? "" : client,
-      open: href ? "" : appLink(t.split("?")[0].replace(/\{[a-z]+\}/g, "")) || t.split(":")[0] + "://",
-    });
+      .replace(/\{command\}/g, () => encodeURIComponent(client)));
+    if (!filled) continue;
+    const copy = link.copy === true;
+    out.push({ id, label: link.label, href: copy ? "" : filled, copy: copy ? client : "", open: copy ? filled : "" });
   }
   return out;
 }
 
-function ideTiles(facts              , open          , platform = "other", keys                         = {})            {
+function ideTiles(facts              , open          , platform = "other")            {
   const entries = facts.catalogue ? facts.catalogue.entries : [];
   const out            = [];
   for (const t of facts.targets) {
@@ -349,7 +339,7 @@ function ideTiles(facts              , open          , platform = "other", keys 
       clientLabel: String(t.client_label || ""),
       note: String(t.note || ""),
       ssh: reach ? (reach.user ? reach.user + "@" : "") + (reach.host.includes(":") ? "[" + reach.host + "]" : reach.host) + ":" + reach.port : "",
-      native: nativeLinks(open, platform, tunnel, shown, keys),
+      native: nativeLinks(open, platform, tunnel, shown),
     });
   }
   return out;
@@ -1513,12 +1503,8 @@ function nativeButton(n            , primary         )         {
   return '<button class="' + cls + '" type="button" data-act="ide-app" data-value="' + esc(n.copy) + '" data-open="' + esc(n.open) + '">Open in ' + esc(n.label) + "</button>";
 }
 
-function nativeKey(n            )         {
-  if (!n.keyLabel) return "";
-  if (n.hasKey) return '<div class="mh-actions"><button class="mh-btn" type="button" data-act="ide-key-forget" data-link="' + esc(n.id) + '">Forget the ' + esc(n.keyLabel) + "</button></div>";
-  return '<p class="mh-kv">Without the ' + esc(n.keyLabel) + ", " + esc(n.label) + " opens and the command is copied: paste it there. With it, the link runs the command.</p>" +
-    '<form class="mh-form" data-act="ide-key" data-link="' + esc(n.id) + '"><input name="key" type="password" autocomplete="off" spellcheck="false" placeholder="' +
-    esc(n.keyLabel) + '" aria-label="' + esc(n.keyLabel) + '"><button class="mh-btn" type="submit">Keep in this browser</button></form>';
+function nativeNote(n            )         {
+  return n.copy ? '<p class="mh-kv">' + esc(n.label) + " opens with the command copied: paste it there.</p>" : "";
 }
 
 function renderIdeTiles(tiles           )         {
@@ -1531,7 +1517,7 @@ function renderIdeTiles(tiles           )         {
       '<div class="mh-option" data-ide="' + esc(t.id) + '"><div class="mh-option-head">' + dot(t.href ? "ok" : "warn") + "<b>" +
       esc(t.href ? "On the tailnet" : "Through an ssh tunnel") + "</b></div>" +
       '<div class="mh-actions">' + native.map((n, i) => nativeButton(n, i === 0)).join("") + browser + "</div>" +
-      native.map(nativeKey).join("") +
+      native.map(nativeNote).join("") +
       (native.length && t.ssh ? kv("Signs in as", t.ssh) : "") +
       (t.client ? copyKv(t.clientLabel || "Phone", t.client) : "") + (t.tunnel ? copyKv("ssh tunnel", t.tunnel) : "") +
       (t.note ? '<div class="mh-kv">' + esc(t.note) + "</div>" : "") + "</div>";
@@ -3205,9 +3191,7 @@ function paintDesktops(s           , host        )       {
   if (!slot || !facts) return;
   const dv = desktopOptions(facts);
   const open = s.facts ? s.facts.ssot.ide_open : undefined;
-  const keys                         = {};
-  for (const l of (open && open.links) || []) if (l.key_label) keys[l.id] = store("ide-key." + l.id);
-  slot.innerHTML = renderIdeTiles(ideTiles(facts, open, devicePlatform(), keys)) + renderDesktopOptions(filterDelivery(dv, s.delivery), dv.state, dv.detail);
+  slot.innerHTML = renderIdeTiles(ideTiles(facts, open, devicePlatform())) + renderDesktopOptions(filterDelivery(dv, s.delivery), dv.state, dv.detail);
 }
 
 function copyText(text        )          {
@@ -3305,7 +3289,6 @@ function wire(s           )       {
       if (open) window.location.href = open;
       return;
     }
-    if (name === "ide-key-forget" && act) { store("ide-key." + (act.getAttribute("data-link") || ""), ""); Object.keys(s.desktops).forEach((h) => paintDesktops(s, h)); return; }
     if (name === "delivery") {
       s.delivery = store("delivery", value || "both");
       renderDelivery(s);
@@ -3325,13 +3308,6 @@ function wire(s           )       {
     const form = e.target                   ;
     const act = form.getAttribute("data-act");
     const input = form.querySelector("input[name=q]")                           ;
-    if (act === "ide-key") {
-      e.preventDefault();
-      const key = (form.querySelector("input[name=key]")                           )?.value.trim() || "";
-      if (key) store("ide-key." + (form.getAttribute("data-link") || ""), key);
-      Object.keys(s.desktops).forEach((h) => paintDesktops(s, h));
-      return;
-    }
     if (act !== "ask" && act !== "appsearch") return;
     e.preventDefault();
     if (act === "ask") submitAsk(s);

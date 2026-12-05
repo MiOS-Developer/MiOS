@@ -2250,15 +2250,17 @@ guacamole_web = "/guacamole/"
 #   {authority} = the editor's ssh-remote host: the user, MagicDNS name and ssh port of the target's ssh tunnel, hex-encoded JSON
 #   {path}      = the workspace [ide].open names, as a path on the host (the IDE's Quadlet mounts the host's / there)
 #   {command}   = the phone client's command (the code-server transport's client_command over the IDE's URL), URL-encoded
-#   {key}       = a key the app requires in its links (key_label names it); the person enters it once, and only that
-#                 browser keeps it. A link that needs a key and has none copies {command} and opens the app instead.
+# No other placeholder exists: a link never carries a password, key or token. copy = true makes the button copy the
+# phone client's command and then open the link, for an app that runs a command from a link only with its secret.
+# Blink Shell's run link (blinkshell://run?key=K&cmd=C) needs its X Callback URL key, which no web page should hold,
+# and its own vscode:// handler opens only local, sftp and Codespaces links in Blink Code, not this IDE, so on
+# iOS the button copies `code <IDE address>` and opens Blink, where it is pasted.
 [portal.home.ide_open]
 platforms = { windows = ["vscode", "vscodium"], macos = ["vscode", "vscodium"], linux = ["vscode", "vscodium"], ios = ["blink"], android = [], other = [] }
 links = [
   { id = "vscode",   label = "VS Code",     template = "vscode://vscode-remote/ssh-remote+{authority}{path}" },
   { id = "vscodium", label = "VSCodium",    template = "vscodium://vscode-remote/ssh-remote+{authority}{path}" },
-  # Blink Shell > Settings > X Callback URL: turn it on; its key is the one asked for here.
-  { id = "blink",    label = "Blink Shell", template = "blinkshell://run?key={key}&cmd={command}", key_label = "Blink Shell X Callback URL key" },
+  { id = "blink",    label = "Blink Shell", template = "blinkshell://run", copy = true },
 ]
 
 # The Portal as an app on a phone: Safari "Add to Home Screen" on an iPhone, Chrome "Install app" on Android.

@@ -99,11 +99,13 @@ class TestPortalHome(unittest.TestCase):
             self.assertEqual(json.load(f)["ssot"]["ide_open"], ide, "the Portal suite's fixture is the vendor projection")
         table = merged["portal"]["home"]["ide_open"]
         table["links"] = table["links"] + [{"id": "bad", "label": "Bad", "template": "javascript://x/{authority}"},
-                                           {"id": "web", "label": "Web", "template": "https://example.invalid/{authority}"}]
-        table["platforms"]["linux"] = ["bad", "web", "nope", "vscode"]
+                                           {"id": "web", "label": "Web", "template": "https://example.invalid/{authority}"},
+                                           {"id": "keyed", "label": "Keyed", "template": "app://run?key={key}&cmd={command}"}]
+        table["platforms"]["linux"] = ["bad", "web", "keyed", "nope", "vscode"]
         ide = portal_home.ide_open(merged)
-        self.assertNotIn("bad", [link["id"] for link in ide["links"]])
-        self.assertNotIn("web", [link["id"] for link in ide["links"]])
+        for dropped in ("bad", "web", "keyed"):
+            self.assertNotIn(dropped, [link["id"] for link in ide["links"]], "app schemes only, and no placeholder for a secret")
+        self.assertEqual([link["id"] for link in ide["links"] if link["copy"]], ["blink"], "the phone client's link copies its command")
         self.assertEqual(ide["platforms"]["linux"], ["vscode"], "a platform names only links that are left")
         merged["ide"]["open"] = "/elsewhere/x.code-workspace"
         self.assertEqual(portal_home.ide_open(merged)["path"], "", "no path outside the host's mount")

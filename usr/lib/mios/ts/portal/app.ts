@@ -562,9 +562,7 @@ function paintDesktops(s: HomeState, host: string): void {
   if (!slot || !facts) return;
   const dv = desktopOptions(facts);
   const open = s.facts ? s.facts.ssot.ide_open : undefined;
-  const keys: Record<string, string> = {};
-  for (const l of (open && open.links) || []) if (l.key_label) keys[l.id] = store("ide-key." + l.id);
-  slot.innerHTML = renderIdeTiles(ideTiles(facts, open, devicePlatform(), keys)) + renderDesktopOptions(filterDelivery(dv, s.delivery), dv.state, dv.detail);
+  slot.innerHTML = renderIdeTiles(ideTiles(facts, open, devicePlatform())) + renderDesktopOptions(filterDelivery(dv, s.delivery), dv.state, dv.detail);
 }
 
 /** Puts text on the clipboard; false where the browser refuses. */
@@ -663,7 +661,6 @@ function wire(s: HomeState): void {
       if (open) window.location.href = open;
       return;
     }
-    if (name === "ide-key-forget" && act) { store("ide-key." + (act.getAttribute("data-link") || ""), ""); Object.keys(s.desktops).forEach((h) => paintDesktops(s, h)); return; }
     if (name === "delivery") {
       s.delivery = store("delivery", value || "both");
       renderDelivery(s);
@@ -684,13 +681,6 @@ function wire(s: HomeState): void {
     const form = e.target as HTMLFormElement;
     const act = form.getAttribute("data-act");
     const input = form.querySelector("input[name=q]") as HTMLInputElement | null;
-    if (act === "ide-key") {
-      e.preventDefault();
-      const key = (form.querySelector("input[name=key]") as HTMLInputElement | null)?.value.trim() || "";
-      if (key) store("ide-key." + (form.getAttribute("data-link") || ""), key);
-      Object.keys(s.desktops).forEach((h) => paintDesktops(s, h));
-      return;
-    }
     if (act !== "ask" && act !== "appsearch") return;
     e.preventDefault();
     if (act === "ask") submitAsk(s);

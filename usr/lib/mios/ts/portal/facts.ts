@@ -72,12 +72,15 @@ export interface Ssot {
   ide_open?: IdeOpen;
 }
 
-/** One native "Open in IDE" link: a template over {authority}, {path}, {command} and {key}. */
+/**
+ * One native "Open in IDE" link: a template over {authority}, {path} and {command}, never a secret. copy: the button copies the
+ * phone client's command and opens the link, for an app that runs a command from a link only with its own key.
+ */
 export interface IdeLink {
   id: string;
   label: string;
   template: string;
-  key_label: string;
+  copy: boolean;
 }
 
 /** [portal.home.ide_open]: the native links, which ones each platform offers, and the workspace path on the host. */
@@ -468,15 +471,13 @@ export interface View {
 }
 
 /**
- * A native "Open in IDE" link: href opens the app with the IDE; without the key the app requires, href is "" and the
- * button copies copy (the phone client's command) and opens the app at open.
+ * A native "Open in IDE" link: href opens the app with the IDE; for a copy link href is "" and the button copies copy
+ * (the phone client's command) and opens the app at open.
  */
 export interface NativeLink {
   id: string;
   label: string;
   href: string;
-  keyLabel: string;
-  hasKey: boolean;
   copy: string;
   open: string;
 }

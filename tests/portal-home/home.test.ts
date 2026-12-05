@@ -612,18 +612,30 @@ test("Open in IDE on a desktop: the editor's native ssh-remote link to the host'
     "the tailnet URL is the browser fallback while its route is on");
 });
 
-test("Open in IDE on an iPhone or iPad: the phone client's run link with its key, else copy the command and open the app", () => {
+test("Open in IDE on an iPhone or iPad: copy the phone client's command and open the app, no key in the page", () => {
   const d = desktops("blade");
   const open = facts().ssot.ide_open;
-  const [bare] = ideTiles(d, open, clientPlatform(UA.iphone));
-  assert.deepEqual(bare.native.map((n) => [n.id, n.href, n.copy, n.open]), [["blink", "", "code http://localhost:8900/", "blinkshell://run"]]);
-  const html = renderIdeTiles([bare]);
+  const [tile] = ideTiles(d, open, clientPlatform(UA.iphone));
+  assert.deepEqual(tile.native.map((n) => [n.id, n.href, n.copy, n.open]), [["blink", "", "code http://localhost:8900/", "blinkshell://run"]]);
+  const html = renderIdeTiles([tile]);
   assert.match(html, /<button class="mh-btn primary" type="button" data-act="ide-app" data-value="code http:\/\/localhost:8900\/" data-open="blinkshell:\/\/run">Open in Blink Shell<\/button>/);
-  assert.match(html, /<form class="mh-form" data-act="ide-key" data-link="blink"><input name="key" type="password"[^>]*aria-label="Blink Shell X Callback URL key">/);
-  const [keyed] = ideTiles(d, open, "ios", { blink: "k&y 1" });
-  assert.equal(keyed.native[0].href, "blinkshell://run?key=k%26y%201&cmd=code%20http%3A%2F%2Flocalhost%3A8900%2F");
-  assert.match(renderIdeTiles([keyed]), /data-act="ide-key-forget" data-link="blink"/);
-  assert.ok(!renderIdeTiles([keyed]).includes('data-act="ide-key"'), "the key is asked for once");
+  assert.match(html, /href="http:\/\/localhost:8900\/" target="_blank" rel="noopener">Open in browser instead</, "the browser stays beside it");
+  assert.ok(!/key=|type="password"|data-act="ide-key/.test(html), "no app key is asked for, kept or put in a link");
+});
+
+test("no native link carries a secret: a template with any placeholder but {authority}, {path} and {command} is dropped", () => {
+  const d = desktops("blade");
+  const open = structuredClone(facts().ssot.ide_open!);
+  open.links[2] = { id: "blink", label: "Blink Shell", template: "blinkshell://run?key={key}&cmd={command}", copy: false };
+  open.links[0] = { id: "vscode", label: "VS Code", template: "vscode://vscode-remote/ssh-remote+{authority}{path}?tkn={password}", copy: false };
+  assert.deepEqual(ideTiles(d, open, "ios")[0].native, []);
+  assert.deepEqual(ideTiles(d, open, "windows")[0].native.map((n) => n.id), ["vscodium"]);
+  const ssot = JSON.stringify(facts().ssot.ide_open);
+  for (const t of ideTiles(d, facts().ssot.ide_open, "windows")[0].native) {
+    const json = JSON.stringify(hexJson(/ssh-remote\+([0-9a-f]+)/.exec(t.href)![1]));
+    assert.ok(!/pass|token|key/i.test(json + t.href), t.href);
+  }
+  assert.ok(!/\{key\}|password|token/i.test(ssot), "the vendor table names no secret");
 });
 
 test("Open in IDE where no editor takes the link (Android, ChromeOS, an older Portal server): the IDE in the browser", () => {
@@ -639,7 +651,7 @@ test("Open in IDE where no editor takes the link (Android, ChromeOS, an older Po
 test("every scheme, label and path of a native link is the SSOT's; a web or script scheme and a link without its values are dropped", () => {
   const d = desktops("blade");
   const open = structuredClone(facts().ssot.ide_open!);
-  open.links[0] = { id: "vscode", label: "Editor", template: "editor-x://open/{authority}{path}", key_label: "" };
+  open.links[0] = { id: "vscode", label: "Editor", template: "editor-x://open/{authority}{path}", copy: false };
   open.path = "/srv/work space/a.code-workspace";
   const [tile] = ideTiles(d, open, "linux");
   assert.match(tile.native[0].href, /^editor-x:\/\/open\/[0-9a-f]+\/srv\/work%20space\/a\.code-workspace$/);

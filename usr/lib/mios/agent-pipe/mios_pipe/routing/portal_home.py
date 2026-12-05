@@ -87,6 +87,8 @@ def home_config(merged: Json) -> Optional[Json]:
 _LINK_SCHEME = re.compile(r"[a-z][a-z0-9+.-]{0,31}://[^\s<>\"'`]+")
 _UNSAFE_SCHEMES = ("javascript", "data", "file", "vbscript", "blob", "http", "https")
 _PLATFORMS = ("windows", "macos", "linux", "ios", "android", "other")
+# The only values a native link is filled with; none is a password, key or token.
+_PLACEHOLDERS = frozenset(("authority", "path", "command"))
 
 
 def ide_workspace_path(merged: Json) -> str:
@@ -105,7 +107,8 @@ def ide_workspace_path(merged: Json) -> str:
 
 def ide_open(merged: Json) -> Json:
     """[portal.home.ide_open] for the browser: the native "Open in IDE" links per platform (app link schemes only,
-    never a web or script scheme) and the workspace path on the host."""
+    never a web or script scheme, no placeholder but {authority}, {path} and {command}, so no link carries a secret) and
+    the workspace path on the host."""
     t = _table(merged, "portal", "home", "ide_open")
     links = []
     for link in (t.get("links") or [])[:_MAX_LIST] if isinstance(t.get("links"), list) else []:
@@ -114,7 +117,9 @@ def ide_open(merged: Json) -> Json:
         template, label = _text(link.get("template"), 400), _text(link.get("label"))
         if not label or not _LINK_SCHEME.fullmatch(template) or template.split(":", 1)[0] in _UNSAFE_SCHEMES:
             continue
-        links.append({"id": link["id"], "label": label, "template": template, "key_label": _text(link.get("key_label"))})
+        if not set(re.findall(r"\{([^{}]*)\}", template)) <= _PLACEHOLDERS:
+            continue
+        links.append({"id": link["id"], "label": label, "template": template, "copy": link.get("copy") is True})
     known = {link["id"] for link in links}
     platforms = _table(t, "platforms")
     return {"links": links, "path": ide_workspace_path(merged),

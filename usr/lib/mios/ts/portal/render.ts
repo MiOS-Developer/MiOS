@@ -549,20 +549,16 @@ function copyKv(k: string, v: string): string {
     esc(v) + '" aria-label="Copy ' + esc(k) + '">Copy</button></div>';
 }
 
-/** A native link: the app opens with the IDE; without the key the app wants, the button copies the command and opens the app. */
+/** A native link: the app opens with the IDE; a copy link copies the phone client's command and opens the app to paste it. */
 function nativeButton(n: NativeLink, primary: boolean): string {
   const cls = "mh-btn" + (primary ? " primary" : "");
   if (n.href) return '<a class="' + cls + '" href="' + esc(n.href) + '" data-act="launch">Open in ' + esc(n.label) + "</a>";
   return '<button class="' + cls + '" type="button" data-act="ide-app" data-value="' + esc(n.copy) + '" data-open="' + esc(n.open) + '">Open in ' + esc(n.label) + "</button>";
 }
 
-/** Where a link's key is entered once, kept by this browser alone, or forgotten again. */
-function nativeKey(n: NativeLink): string {
-  if (!n.keyLabel) return "";
-  if (n.hasKey) return '<div class="mh-actions"><button class="mh-btn" type="button" data-act="ide-key-forget" data-link="' + esc(n.id) + '">Forget the ' + esc(n.keyLabel) + "</button></div>";
-  return '<p class="mh-kv">Without the ' + esc(n.keyLabel) + ", " + esc(n.label) + " opens and the command is copied: paste it there. With it, the link runs the command.</p>" +
-    '<form class="mh-form" data-act="ide-key" data-link="' + esc(n.id) + '"><input name="key" type="password" autocomplete="off" spellcheck="false" placeholder="' +
-    esc(n.keyLabel) + '" aria-label="' + esc(n.keyLabel) + '"><button class="mh-btn" type="submit">Keep in this browser</button></form>';
+/** What a copy link's button does, said beside it. */
+function nativeNote(n: NativeLink): string {
+  return n.copy ? '<p class="mh-kv">' + esc(n.label) + " opens with the command copied: paste it there.</p>" : "";
 }
 
 /**
@@ -579,7 +575,7 @@ export function renderIdeTiles(tiles: IdeTile[]): string {
       '<div class="mh-option" data-ide="' + esc(t.id) + '"><div class="mh-option-head">' + dot(t.href ? "ok" : "warn") + "<b>" +
       esc(t.href ? "On the tailnet" : "Through an ssh tunnel") + "</b></div>" +
       '<div class="mh-actions">' + native.map((n, i) => nativeButton(n, i === 0)).join("") + browser + "</div>" +
-      native.map(nativeKey).join("") +
+      native.map(nativeNote).join("") +
       (native.length && t.ssh ? kv("Signs in as", t.ssh) : "") +
       (t.client ? copyKv(t.clientLabel || "Phone", t.client) : "") + (t.tunnel ? copyKv("ssh tunnel", t.tunnel) : "") +
       (t.note ? '<div class="mh-kv">' + esc(t.note) + "</div>" : "") + "</div>";
