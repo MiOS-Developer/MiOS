@@ -1921,44 +1921,36 @@ const miosAssistantSheet = `
     .mios-assistants h2 { margin: 0; padding: var(--mios-inset) var(--mios-gap) 0; font: inherit; opacity: 0.8; }
   }
   @-moz-document url("chrome://browser/content/browser.xhtml") {
-    .mios-agents { position: relative; isolation: isolate; }
-    .mios-web { position: absolute; z-index: 1; display: flex; flex-direction: column; gap: var(--mios-inset); }
+    ${miosPanelHeaderCss}
+    /* An assistant's page has the whole panel, with a question box of its own. */
+    .mios-agents { position: relative; }
+    .mios-agents:has(> .mios-web:not([hidden])) > browser { visibility: hidden; }
+    .mios-web { position: absolute; inset: 0; display: flex; flex-direction: column; gap: var(--mios-inset); }
     .mios-web[hidden], .mios-web > [hidden] { display: none; }
     .mios-web > browser { flex: 1 1 auto; min-height: 0; border-radius: var(--mios-inner-radius); overflow: clip; }
-    /* An open menu of the Smart Window is over the page. */
-    .mios-agents.menu > .mios-web { z-index: -1; }
-    .mios-web > button {
+    /* In a tab the header would be in the round corners of the window. */
+    .browserStack > .mios-web > .mios-panel-header { margin-inline: var(--mios-radius) !important; }
+    .mios-web img { width: 16px; height: 16px; -moz-context-properties: fill; fill: currentColor; }
+    .mios-web span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .mios-web button:not(.mios-pin) {
       appearance: none;
       flex: none;
+      display: flex;
+      align-items: center;
+      gap: var(--mios-inset);
+      min-height: var(--mios-row);
       margin: 0;
-      padding: var(--mios-inset) var(--mios-gap);
+      padding: 0 calc((var(--mios-row) - 16px) / 2);
       border: none;
       border-radius: var(--mios-inner-radius);
-      background: var(--mios-selected);
-      color: var(--mios-fg);
+      background: none;
+      color: inherit;
       font: inherit;
-      font-size: 0.85em !important;
       text-align: start;
     }
-    @media (max-height: 480px) { .mios-web > button { padding-block: 2px !important; font-size: 0.7em !important; line-height: 1.15 !important; } }
-    .mios-web > button:focus-visible { outline: 1px solid var(--mios-focus); outline-offset: -1px; }
-  }
-`;
-
-// A Smart Window that shows the page of an assistant on the web. While it is not in use, its question box is only its row
-// of buttons, and in use it covers the page's own text box: there is one question box to see.
-const miosAgentSheet = `
-  :host([mios-agent]) #aichat-browser { visibility: hidden; }
-  :host([mios-web][mode="fullpage"]) { grid-template: "browser" minmax(0, 1fr) "smartbar" auto / 1fr; box-shadow: none; }
-  :host([mios-web]) :is(smartwindow-heading, smartwindow-prompts, smartwindow-topsites, smartwindow-promo,
-    smartwindow-resume-section, smartwindow-footer, .smartpage-chat-message, .disclaimer) { display: none !important; }
-  :host([mios-web]) #smartbar-wrapper { height: 40px; margin: 0; }
-  :host([mios-web][mode="fullpage"]) #smartbar-wrapper { margin-block: 4px; }
-  :host([mios-web]) .smartbar-button-container { padding: 4px 8px; }
-  :host([mios-web]) #ai-window-smartbar:not([focused], [open]) {
-    .smartbar-context-chips-header, .urlbarView { display: none !important; }
-    /* It still takes the focus. */
-    .urlbar-input-container { flex: none !important; height: 0 !important; padding: 0 !important; overflow: clip !important; opacity: 0; }
+    .mios-web > button { background: var(--mios-selected) !important; font-size: 0.85em !important; }
+    .mios-web button:not(.mios-pin):hover { background: var(--mios-line); }
+    .mios-web button:focus-visible { outline: 1px solid var(--mios-focus); outline-offset: -1px; }
   }
 `;
 
@@ -2006,7 +1998,7 @@ function chooseMiOSAgent(win, address) {
   win._miosAgent = address;
   const { SessionStore } = ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/SessionStore.sys.mjs");
   SessionStore.setCustomWindowValue(win, "mios-agent", address || "");
-  miosSmartWindowPlaces(win).forEach(showMiOSAgent);
+  miosSmartWindowPlaces(win).forEach(offerMiOSAgent);
 }
 
 const miosSmartWindowPlaces = win => win.document.querySelectorAll("#ai-window-browser, .browserStack > browser");
@@ -2023,25 +2015,20 @@ function miosGoTo(part) {
   if (chat.box.contains(part)) chat.hold("typing", true);
 }
 
+// The side panel always has the page of the agent. A tab has it once the agent is chosen or asked there.
+function offerMiOSAgent(place) {
+  if (place.id !== "ai-window-browser" || !openMiOSAgent(place, false)) showMiOSAgent(place);
+}
+
 // What a place shows: the page of the window's agent once it has been asked something there, or the Smart Window itself.
 function showMiOSAgent(place) {
   const win = place.ownerDocument.defaultView;
   const element = miosSmartWindow(place);
   const agent = element && miosAgent(win);
-  let shown = null;
   for (const pane of place.parentNode.querySelectorAll(":scope > .mios-web")) {
     pane.hidden = !agent || pane.miosAddress !== agent.address;
-    if (!pane.hidden) shown = pane;
   }
-  if (!element || !element.miosArrange) return;
-  element.toggleAttribute("mios-agent", Boolean(agent));
-  element.toggleAttribute("mios-web", Boolean(shown));
-  const bar = element.shadowRoot.getElementById("ai-window-smartbar");
-  if (bar) {
-    const low = shown || element.mode === "sidebar" || element.classList.contains("chat-active");
-    bar.setAttribute("suggestions-position", low ? "top" : "bottom");
-  }
-  element.miosArrange();
+  if (!element || !element.miosHasAgent) return;
   const title = element.shadowRoot.querySelector(".mios-panel-title");
   if (title) title.textContent = agent ? agent.name : miosChatName;
   // The bar's menu has the name of the chosen model.
@@ -2059,83 +2046,41 @@ function showMiOSAgent(place) {
 // The Smart Window stays the browser's own. Only what the person asks in it goes to the window's agent.
 function giveMiOSAgent(place) {
   const element = miosSmartWindow(place);
-  if (!element || element.miosArrange) return;
+  if (!element || element.miosHasAgent) return;
+  element.miosHasAgent = true;
   const doc = element.ownerDocument;
   const root = element.shadowRoot;
   // A tab can move to another window.
   const here = () => doc.defaultView.browsingContext.embedderElement;
   const win = () => here().ownerDocument.defaultView;
-  const bar = () => root.getElementById("ai-window-smartbar");
-  const focusSmartbar = element.focusSmartbar;
-  element.focusSmartbar = () => {
-    // An assistant's page has the focus of the window.
-    if (element.hasAttribute("mios-web")) miosGoTo(here());
-    return focusSmartbar.call(element);
-  };
-  const sheet = new doc.defaultView.CSSStyleSheet();
-  sheet.replaceSync(miosAgentSheet);
-  root.adoptedStyleSheets.push(sheet);
+  const shown = () => here().parentNode.querySelector(":scope > .mios-web:not([hidden])");
+  const { focusSmartbar } = element;
+  // An assistant's page has the question box.
+  element.focusSmartbar = () => shown() ? miosGoTo(shown().querySelector("browser")) : focusSmartbar.call(element);
 
   const { submitChatMessage, onCreateNewChatClick } = element;
   element.submitChatMessage = question => {
     const agent = miosAgent(win());
     if (agent && !question.skipPromptGeneration && !question.aitabSource) return askMiOSAgent(here(), agent, question);
     // What the browser itself asks for, like a page that it makes of tabs, is done by MiOS AI.
-    if (element.hasAttribute("mios-web")) chooseMiOSAgent(win(), null);
+    if (shown()) chooseMiOSAgent(win(), null);
     return submitChatMessage.call(element, question);
   };
   // A new chat with the agent. The old one is in its own history, and the one with MiOS AI stays.
   element.onCreateNewChatClick = () => {
     if (!miosAgent(win())) return onCreateNewChatClick.call(element);
-    const pane = here().parentNode.querySelector(":scope > .mios-web:not([hidden])");
-    if (pane) pane.remove();
+    if (shown()) shown().remove();
     openMiOSAgent(here());
   };
   element.requestUpdate();
 
-  // The page lies over the answers of the Smart Window, up to the question box.
-  const arrange = element.miosArrange = () => {
-    const pane = here().parentNode.querySelector(":scope > .mios-web:not([hidden])");
-    const header = root.querySelector(".mios-panel-header");
-    const answers = root.getElementById("aichat-browser");
-    const box = bar();
-    const { innerWidth, innerHeight } = doc.defaultView;
-    // A low panel has no room for its header besides the page. It is back while the question box is in use.
-    if (header) header.classList.toggle("away", Boolean(pane && box && !box.hasAttribute("focused")) && innerHeight < 300);
-    if (!pane || !answers || !box) return;
-    for (const part of [answers, box]) sizes.observe(part);
-    uses.observe(box, { attributeFilter: ["focused", "open"] });
-    const { left, right, top, bottom, width, height } = answers.getBoundingClientRect();
-    const share = (part, whole) => 100 * part / whole + "%";
-    pane.style.inset = [share(top, innerHeight), share(innerWidth - right, innerWidth),
-      share(innerHeight - bottom, innerHeight), share(left, innerWidth)].join(" ");
-    pane.style.clipPath = `inset(0 0 ${share(Math.max(0, bottom - box.getBoundingClientRect().top), height)} 0)`;
-    // Such a page is made for a phone at least.
-    pane.querySelector("browser").fullZoom = Math.min(Math.max(width / 360, 0.67), 1);
-  };
-  const sizes = new doc.defaultView.ResizeObserver(arrange);
-  const uses = new doc.defaultView.MutationObserver(arrange);
-  // The row of buttons opens the question box.
-  root.addEventListener("mousedown", event => {
-    const box = bar();
-    if (!element.hasAttribute("mios-web") || !box || !box.contains(event.target) || box.hasAttribute("focused")) return;
-    if (!event.target.closest("input-model-select")) element.focusSmartbar();
-  }, true);
-
-  const menus = new Set();
   doc.addEventListener("showing", ({ composedTarget: list }) => {
-    menus.add(list);
-    here().parentNode.classList.add("menu");
     const { host } = list.getRootNode();
     if (!host || host.localName !== "input-model-select") return;
     offerMiOSAssistants(list, miosAgent(win()) && miosAgent(win()).address, address => {
       chooseMiOSAgent(win(), address);
       if (!openMiOSAgent(here())) element.focusSmartbar();
     }).classList.toggle("in-tab", here().id !== "ai-window-browser");
-  }, true);
-  doc.addEventListener("hidden", ({ composedTarget: list }) => {
-    menus.delete(list);
-    here().parentNode.classList.toggle("menu", menus.size > 0);
   }, true);
   doc.addEventListener("aiwindow-input-model-select:open-settings", event => {
     event.stopPropagation();
@@ -2247,9 +2192,27 @@ function miosPutQuestion() {
 // in its address, or through the browser's "auto-submit" into its text box.
 function miosAgentPane(place, agent) {
   const doc = place.ownerDocument;
-  const { address, name, id, header, queryParam = "q", supportAutoSubmit, maxLength } = agent;
+  const win = doc.defaultView;
+  const { address, name, iconUrl, id, header, queryParam = "q", supportAutoSubmit, maxLength } = agent;
   place.parentNode.classList.add("mios-agents");
   const pane = Object.assign(miosAdd(place.parentNode, "div", { className: "mios-web" }), { miosAddress: address });
+  const row = miosAdd(pane, "div", { className: "mios-panel-header" });
+  const back = miosAdd(row, "button", { type: "button", title: "Back to " + miosChatName });
+  miosAdd(back, "img", { src: "chrome://browser/skin/back.svg", alt: "" });
+  back.append(miosChatName);
+  back.addEventListener("click", () => {
+    chooseMiOSAgent(win, null);
+    miosSmartWindow(place).focusSmartbar();
+  });
+  miosAdd(row, "img", { src: iconUrl, alt: "" });
+  miosAdd(row, "span", { textContent: agent.short, title: name });
+  if (place.id === "ai-window-browser") {
+    const { GenAI } = ChromeUtils.importESModule("moz-src:///browser/components/genai/GenAI.sys.mjs");
+    const include = miosAdd(row, "button", { type: "button", title: "Summarize the open page with " + name });
+    miosAdd(include, "img", { src: "chrome://browser/content/aiwindow/assets/smart-page-16.svg", alt: include.title });
+    include.addEventListener("click", () => GenAI.summarizeCurrentPage(win, "footer"));
+    row.append(miosPinButton(doc, win._miosPanels.chat));
+  }
   const note = miosAdd(pane, "button", { type: "button", title: "Close", hidden: true });
   note.addEventListener("click", () => { note.hidden = true; });
   let leaves = "";
@@ -2265,9 +2228,12 @@ function miosAgentPane(place, agent) {
   }
   pane.append(page);
   page.addEventListener("oop-browser-crashed", () => {
+    const inView = !pane.hidden;
     pane.remove();
-    showMiOSAgent(place);
+    if (inView) chooseMiOSAgent(win, null);
   });
+  // Such a page is made for a phone at least.
+  new win.ResizeObserver(() => { page.fullZoom = Math.min(Math.max(pane.clientWidth / 360, 0.67), 1); }).observe(pane);
 
   // A question is for the assistant's own pages, not for others of its company. Where its address leads to is one of them.
   const home = Services.io.newURI(address);
@@ -2383,8 +2349,7 @@ function offerMiOSAgents(win) {
   const { SessionStore } = ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/SessionStore.sys.mjs");
   const offer = () => miosSmartWindowPlaces(win).forEach(place => {
     giveMiOSAgent(place);
-    // The side panel has its assistant's page again after a restart.
-    if (place.id !== "ai-window-browser" || !openMiOSAgent(place, false)) showMiOSAgent(place);
+    offerMiOSAgent(place);
   });
   win.addEventListener("ai-window:connected", offer);
   offer();
