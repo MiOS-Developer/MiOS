@@ -125,6 +125,7 @@ units = ["mios-account-sync.service", "mios-ssh-ca.service", "mios-ssh-host-cert
 [security.local_callers]
 accounts = ["root", "mios-ai", "mios-open-webui", "mios-mcp-gateway", "830"]
 group = "wheel"
+front_ends = ["mios-open-webui"]
 forwarders = ["tailscaled.service", "mios-ai-legacy-forward.service"]
 [security.usb_approvals]
 machines = ["mios-b550", "mios-x870e"]
@@ -222,6 +223,10 @@ db_render_prefs = false
 apply = []
 groups = []
 keep = ["mios-editor"]
+[accounts.new_person]
+allowed_verbs = ["web_search", "fetch_page"]
+max_permission = "read"
+catalog_only = true
 [mios]
 name = "MiOS AI"
 role = "the ONE name you go by on EVERY surface (the `@`/`mios` CLI, OWUI, Discord, the desktop app, the API)"
@@ -343,7 +348,7 @@ install_dir = "/usr/bin"
 expose_bin = false
 compat_dirs = []
 [build.native.categories.services]
-binaries = ["mios-agent-relay", "mios-ssh-ca", "mios-open-terminal-shell"]
+binaries = ["mios-agent-relay", "mios-ssh-ca", "mios-open-terminal-shell", "mios-compositor-exec"]
 install_dir = "/usr/libexec/mios"
 expose_bin = false
 compat_dirs = []
@@ -451,7 +456,7 @@ vllm = "Heavy GPU inference image (~27GB)"
 crawl4ai = "Webtools heavy crawl runtime deferred from Day-0 bake"
 firecrawl = "Webtools heavy crawl runtime deferred from Day-0 bake"
 mios-micro = "Resident miniature model OCI artifact deferred to firstboot"
-mios-ide = "The IDE image is the full MiOS devcontainer (~49 GB unpacked) built on the host by its first start (miosd build-if-missing ide), never bound"
+mios-ide = "The IDE image is the full MiOS devcontainer (~49 GB unpacked) or, on a small disk, the compact one ([ide.compact]), built on the host by its first start (miosd build-if-missing ide), never bound"
 coderun-sandbox = "Built on the host by mios-ai-firstboot, in the store of the account that runs the sandboxes"
 [build.bake.group_members]
 sys = ["sys", "piper", "sunshine", "mios-node", "mios-forge", "mios-llamacpp-native"]
@@ -714,7 +719,7 @@ cards = [
 { group = "setup", label = "Programs", text = "These are part of the next MiOS image.", keys = ["desktop.session", "desktop.flatpaks"] },
 { group = "people", label = "SSH keys", text = "", keys = ["auth.ssh_key_action", "auth.existing_ssh_key"] },
 { group = "look", label = "Colors", text = "", keys = ["colors", "theme.mode"] },
-{ group = "look", label = "Fonts and pointer", text = "", keys = ["theme.font.family", "theme.font.size", "appearance.cursor_theme", "appearance.cursor_size"] },
+{ group = "look", label = "Fonts, icons and pointer", text = "", keys = ["theme.font.family", "theme.font.size", "appearance.icon_theme", "appearance.qt_icon_theme", "theme.cursor_linux.theme", "theme.cursor_linux.size"] },
 { group = "look", label = "Top bar", text = "", keys = ["desktop.topbar.clock_24h", "desktop.topbar.show_seconds", "desktop.topbar.week_starts_on", "desktop.topbar.fullscreen_reveal"] },
 { group = "assistant", label = "Everyday", text = "", keys = ["ai.model", "ai.ask_to_run", "ai.ask_clarify"] },
 { group = "networking", label = "Tailscale", text = "", keys = ["tailscale.enabled", "tailscale.serve.enabled", "tailscale.accept_routes", "tailscale.advertise_exit_node", "network.vpn.killswitch"] },
@@ -888,6 +893,8 @@ fields = [
 { key = "remote.rdp.native.progressive_quant", label = "Progressive wavelet quantization (6 = most detail)", min = 6, max = 15 },
 { key = "remote.rdp.redirect.microphone", label = "Allow microphone forwarding when the client enables it" },
 { key = "remote.rdp.native.microphone_queue_packets", min = 1, max = 128 },
+{ key = "remote.rdp.native.microphone_poll_ms", min = 250, max = 2000 },
+{ key = "remote.rdp.native.microphone_idle_stop_ms", label = "Close the client microphone this long after the last app stops listening (ms)", min = 0, max = 60000 },
 { key = "remote.rdp.redirect.audio_output", label = "Forward session audio to the client's speakers" },
 { key = "remote.rdp.native.speaker_packet_ms", min = 10, max = 100 },
 { key = "remote.rdp.native.speaker_max_latency_ms", label = "Speaker latency limit: withhold waves while this much audio is unconfirmed (ms)", min = 10, max = 2000 },
@@ -902,6 +909,7 @@ fields = [
 { key = "remote.rdp.native.camera_max_devices", min = 1, max = 8 },
 { key = "remote.rdp.native.camera_poll_ms", min = 250, max = 2000 },
 { key = "remote.rdp.native.camera_timeout_ms", min = 2000, max = 30000 },
+{ key = "remote.rdp.native.camera_idle_stop_ms", label = "Stop the client camera this long after the last app stops watching (ms)", min = 0, max = 60000 },
 { key = "remote.rdp.native.camera_provider_restarts", label = "Camera provider restarts after a decoder exit (0 closes the camera)", min = 0, max = 8 },
 { key = "remote.rdp.native.camera_v4l2", label = "Serve V4L2-only apps too" },
 { key = "remote.rdp.native.camera_v4l2_library", label = "PipeWire V4L2 compatibility library" },
@@ -1626,8 +1634,10 @@ fields = [
 { key = "auth.existing_ssh_key", label = "Keys that may sign in", text = "One public key per line." },
 { key = "theme.font.family", label = "Font of terminals" },
 { key = "theme.font.size", label = "Font size" },
-{ key = "appearance.cursor_theme", label = "Mouse pointer" },
-{ key = "appearance.cursor_size", label = "Size of the mouse pointer" },
+{ key = "appearance.icon_theme", label = "Icons" },
+{ key = "appearance.qt_icon_theme", label = "Icons of Qt and KDE programs" },
+{ key = "theme.cursor_linux.theme", label = "Mouse pointer" },
+{ key = "theme.cursor_linux.size", label = "Size of the mouse pointer", min = 1 },
 { key = "desktop.topbar.clock_24h", label = "24-hour clock" },
 { key = "desktop.topbar.show_seconds", label = "Show seconds" },
 { key = "desktop.topbar.week_starts_on", label = "The week starts on", text = "0 is Sunday, 1 is Monday." },
@@ -1795,7 +1805,7 @@ fields = [
 { key = "deployment.target_pxe_tar_xz", label = "PXE network-boot tarball" },
 { key = "keybindings.global.bindings", label = "Shortcuts", keep = ["app-drawer", "terminal", "close-window", "toggle-placement", "fullscreen", "hypr3d-toggle", "keymap", "vm-passthrough-toggle", "vm-fullscreen", "vm-command-modifier"], entry = { id = "", tier = 1, chord = "", action = "", realized_by = "hyprland", passthrough = ["vm-passthrough"] } },
 ]
-fixed = ["portal.status.snapshot_dir", "portal.status.repo_root", "portal.status.probe_timeout_s", "portal.status.request_timeout_s", "settings_page", "security.secret_keys", "security.operator_tier"]
+fixed = ["portal.status.snapshot_dir", "portal.status.repo_root", "portal.status.probe_timeout_s", "portal.status.request_timeout_s", "settings_page", "security.secret_keys", "security.operator_tier", "orchestration.conductor_enable", "orchestration.conductor_allowed_exec_commands", "code_mode.enable", "code_mode.allow_net", "security.mcp_sandbox", "mcp.tmux.allowed_tools", "agents._defaults.allowed_verbs", "agents._defaults.denied_verbs", "agents._defaults.max_permission", "security.arbiter_allow", "security.arbiter_deny", "security.arbiter_block_tier", "security.allowlist_hosts", "security.local_callers", "ai.pdp_audit_allow"]
 rules = [
 { key = "keybindings.global.controller.nav.app_query_timeout_ms", than = "keybindings.global.controller.nav.app_poll_ms", most = true },
 { key = "mons.camera.motion_frame_ms", than = "mons.animation_frame_ms", most = true },
@@ -2343,7 +2353,7 @@ oversize = [
 { path = "mios_pipe/routing/chat.py", lines = 1611 },
 { path = "mios_pipe/routing/dag_exec.py", lines = 1127 },
 { path = "mios_pipe/routing/native_loop.py", lines = 1143 },
-{ path = "mios_pipe/routing/portal.py", lines = 840 },
+{ path = "mios_pipe/routing/portal.py", lines = 811 },
 { path = "mios_pipe/routing/swarm.py", lines = 992 },
 { path = "mios_pipe/routing/web_research.py", lines = 908 },
 ]
@@ -2918,6 +2928,7 @@ enabled = true
 unit = "mios-ide.service"
 image = "localhost/mios-ide:latest"
 containerfile = "/usr/share/mios/ide/Containerfile"
+flavor = "auto"
 workspaces_dir = "${MIOS_PATHS_VAR_IDE_DIR}/workspaces"
 open = "${MIOS_WORKSPACE_ROOT}/${MIOS_WORKSPACE_PRIMARY}/mios.code-workspace"
 settings = [".dotfiles/code-server/settings.json", "etc/skel/.local/share/code-server/User/settings.json"]
@@ -2979,6 +2990,15 @@ terminal_only = [
 { agent = "jules", reason = "no Open VSX extension" },
 { agent = "gh-agent-task", reason = "a command of the system gh CLI" },
 ]
+tools = [
+{ id = "ms-azuretools.vscode-containers", purpose = "containers, images, volumes and networks of the person's own rootless podman" },
+]
+[ide.compact]
+image = "localhost/mios-ide-base:latest"
+containerfile = "/usr/share/mios/ide/compact.Containerfile"
+base_image = "registry.fedoraproject.org/fedora:latest"
+packages = "bash-completion curl diffutils findutils gcc gcc-c++ gh git glibc-langpack-en hostname iproute jq just less make nodejs npm openssh-clients patch podman-remote procps-ng python3 python3-pip ripgrep cargo rust sudo tar tmux unzip vim-minimal which xz zip"
+min_free_gb = 8
 [keybindings]
 enabled = true
 tmux_prefix = "C-b"
@@ -3754,7 +3774,7 @@ epiphany = ["epiphany", "gnome.web", "gnome.epiphany"]
 [browser.zen]
 flatpak = "app.zen_browser.zen"
 profile_roots = ["~/.var/app/app.zen_browser.zen/.zen", "~/.zen", "~/.mozilla/firefox", "~/.var/app/org.mozilla.firefox/.mozilla/firefox"]
-prefs = ["toolkit.legacyUserProfileCustomizations.stylesheets|bool|true", "browser.tabs.allow_transparent_browser|bool|true", "zen.widget.linux.transparency|bool|true", "zen.theme.acrylic-elements|bool|true", "layout.css.prefers-color-scheme.content-override|int|0", "zen.theme.content-element-separation|int|0", "zen.theme.acrylic-sidebar|bool|true", "zen.view.compact.enable-at-startup|bool|true", "zen.tabs.vertical.right-side|bool|false", "sidebar.position_start|bool|false", "browser.ml.chat.sidebar|bool|true", "sidebar.visibility|string|hide-on-close", "mios.zen.ai-sidebar.autohide|bool|true", "mios.zen.essentials-bottom|bool|true", "zen.view.hide-window-controls|bool|true"]
+prefs = ["toolkit.legacyUserProfileCustomizations.stylesheets|bool|true", "browser.tabs.allow_transparent_browser|bool|true", "zen.widget.linux.transparency|bool|true", "zen.theme.acrylic-elements|bool|true", "zen.theme.content-element-separation|int|0", "zen.theme.acrylic-sidebar|bool|true", "zen.view.compact.enable-at-startup|bool|true", "zen.tabs.vertical.right-side|bool|false", "sidebar.position_start|bool|false", "browser.ml.chat.sidebar|bool|true", "sidebar.visibility|string|hide-on-close", "mios.zen.ai-sidebar.autohide|bool|true", "mios.zen.essentials-bottom|bool|true", "zen.view.hide-window-controls|bool|true"]
 global_menu = true
 compact_height_ratio = 0.618
 ai_sidebar_width_px = 380
@@ -3778,6 +3798,20 @@ private = "--incognito-mode"
 model_id = "mios-ai"
 display_name = "${MIOS_AI_AGENT_MODEL}"
 api_type = "responses"
+[owui.accounts]
+enabled = true
+email_domain = "localhost"
+role = "user"
+others_role = "pending"
+default_role = "pending"
+signin_paths = ["/api/v1/auths/signin"]
+signin_secret = "/etc/mios/secrets/open-webui-signin.env"
+listen = "${MIOS_NETWORK_BIND_ALL}"
+portal_cookies = ["mios_portal", "mios_device"]
+people_map = "/run/mios-owui-accounts/people.json"
+database = "/var/lib/mios/open-webui/webui.db"
+backup_dir = "/var/lib/mios/owui-accounts"
+backups = 20
 [owui.skills]
 managed = true
 source_dir = "/SKILLS/definitions"
@@ -4051,6 +4085,10 @@ in = ["mios_memory"]
 account = "root"
 services = ["mios-account-sync.service"]
 may = ["SELECT ON account"]
+[pgvector.signin.roles.mios_owui_accounts]
+account = "root"
+services = ["mios-owui-accounts.service"]
+may = ["SELECT (name, kind, uid, enabled, is_admin) ON account"]
 [pgvector.signin.roles.mios_tailscale_sync]
 account = "root"
 services = ["mios-tailscale-sync.service"]
@@ -4455,6 +4493,8 @@ audio_server = ""
 audio_recovery_attempts = 60
 audio_recovery_interval_ms = 500
 microphone_queue_packets = 8
+microphone_poll_ms = 500
+microphone_idle_stop_ms = 3000
 speaker_packet_ms = 20
 speaker_max_latency_ms = 200
 speaker_idle_ms = 500
@@ -4466,6 +4506,7 @@ camera_max_fps = 30
 camera_max_devices = 4
 camera_poll_ms = 500
 camera_timeout_ms = 10000
+camera_idle_stop_ms = 3000
 camera_provider_restarts = 3
 camera_v4l2 = true
 camera_v4l2_library = "/usr/lib64/pipewire-0.3/v4l2/libpw-v4l2.so"
@@ -4789,24 +4830,23 @@ default_remote = "flathub"
 default_scope = "system"
 noninteractive = true
 [flatpak.overrides.global]
-filesystems = ["xdg-config/gtk-4.0:ro", "/etc/gtk-3.0:ro", "xdg-data/themes:ro", "xdg-data/icons:ro", "xdg-config/gtk-3.0:ro", "/etc/gtk-4.0:ro", "!/usr/share/icons", "!/usr/share/themes", "!/usr/share/fonts"]
+filesystems = ["xdg-config/gtk-3.0:ro", "xdg-config/gtk-4.0:ro", "xdg-config/kdeglobals:ro", "xdg-data/icons:ro", "xdg-data/themes:ro"]
 session_bus_talk = ["com.canonical.AppMenu.Registrar"]
 [flatpak.overrides.global.environment_from]
-ADW_DEBUG_COLOR_SCHEME = "appearance.adw_color_scheme"
-XCURSOR_SIZE = "appearance.cursor_size"
-XCURSOR_THEME = "appearance.cursor_theme"
+QT_QPA_PLATFORMTHEME = "appearance.qt_flatpak_theme"
+XCURSOR_SIZE = "theme.cursor_linux.size"
+XCURSOR_THEME = "theme.cursor_linux.theme"
 [appearance]
 gtk_theme = "adw-gtk3-dark"
+qt_flatpak_theme = "kde"
 icon_theme = "Adwaita"
+qt_icon_theme = "breeze-dark"
 client_decoration_layout = ":"
-adw_color_scheme = "prefer-dark"
-cursor_theme = "Bibata-Modern-Classic"
-cursor_size = 24
 [graphics]
-gsk_renderer = "ngl"
+gsk_renderer = ""
 force_software_gl = false
-disable_vulkan = true
-gdk_backend = "x11"
+disable_vulkan = false
+gdk_backend = ""
 xcursor_path = "~/.local/share/icons:~/.icons:/run/host/user-share/icons:/run/host/share/icons:/usr/share/icons:/usr/share/pixmaps"
 [ai]
 firstboot_pulls = true
@@ -5007,15 +5047,14 @@ unified_radix_tree = true
 [desktop]
 runtime_installs = true
 session = "gnome"
-color_scheme = "prefer-dark"
 flatpaks = ["org.gtk.Gtk3theme.adw-gtk3-dark", "org.gtk.Gtk3theme.adw-gtk3", "app.devsuite.Ptyxis", "gnome-nightly:org.gnome.Nautilus.Devel", "fedora:org.gnome.Epiphany", "flathub:app.zen_browser.zen", "com.github.tchx84.Flatseal", "com.mattjakeman.ExtensionManager", "com.google.ChromeDev", "org.gnome.TextEditor", "org.gnome.Loupe", "org.gnome.Papers", "org.gnome.Showtime", "org.gnome.Decibels"]
 apps = [
-{ id = "org.gnome.Epiphany", remote = "flathub", role = "browser", default = false, description = "GNOME Web -- secondary MiOS flatpak browser (libadwaita, native dark, WSLg-compatible with the split-renderer override below).", overrides = { GDK_BACKEND = "x11", WEBKIT_DISABLE_COMPOSITING_MODE = 1, WEBKIT_DISABLE_DMABUF_RENDERER = 1 } },
+{ id = "org.gnome.Epiphany", remote = "flathub", role = "browser", default = false, description = "GNOME Web -- secondary MiOS flatpak browser (libadwaita, native dark; on WSLg with the overrides below).", wsl_overrides = { GDK_BACKEND = "x11", WEBKIT_DISABLE_COMPOSITING_MODE = 1, WEBKIT_DISABLE_DMABUF_RENDERER = 1 } },
 { id = "app.zen_browser.zen", remote = "flathub", role = "browser", default = false, desktop = "mios-zen", description = "Zen -- secondary MiOS flatpak browser; SSOT web/chrome CSS and prefs from [browser.zen] via mios-theme-render --web; launched through mios-flatpak-run." },
 { id = "org.gnome.Nautilus.Devel", remote = "gnome-nightly", role = "file-manager", default = true, description = "GNOME Files (Nautilus). Devel build because Flathub stable is EOL on GNOME 3.28 runtime." },
 { id = "app.devsuite.Ptyxis", remote = "flathub", role = "terminal", default = true, description = "Ptyxis -- GNOME 47-era libadwaita terminal (the rename of org.gnome.Ptyxis)." },
-{ id = "com.google.ChromeDev", remote = "flathub", role = "browser", default = false, launcher = "mios-chrome", description = "Google Chrome Dev channel. Default secondary browser and Hermes-Agent CDP target. `launcher = mios-chrome` so dispatch sets the CDP port + WSLg env BEFORE flatpak-run.", com = { google = { ChromeDev = { overrides = { GDK_BACKEND = "wayland", CHROME_DEFAULT_ARGS = "--ozone-platform=wayland --enable-features=UseOzonePlatform,WaylandWindowDecorations --gtk-version=4 --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1" } } } } },
-{ id = "org.chromium.Chromium", remote = "flathub", role = "browser", default = false, launcher = "mios-chromium", description = "Chromium Web Browser (FOSS upstream). Operator-facing alt browser + CDP automation target.", org = { chromium = { Chromium = { overrides = { GDK_BACKEND = "wayland", CHROME_DEFAULT_ARGS = "--ozone-platform=wayland --enable-features=UseOzonePlatform,WaylandWindowDecorations --gtk-version=4 --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1" } } } } },
+{ id = "com.google.ChromeDev", remote = "flathub", role = "browser", default = false, launcher = "mios-chrome", description = "Google Chrome Dev channel. Default secondary browser and Hermes-Agent CDP target. `launcher = mios-chrome` so dispatch sets the CDP port + WSLg env BEFORE flatpak-run.", overrides = { XDG_CURRENT_DESKTOP = "Hyprland:GNOME" } },
+{ id = "org.chromium.Chromium", remote = "flathub", role = "browser", default = false, launcher = "mios-chromium", description = "Chromium Web Browser (FOSS upstream). Operator-facing alt browser + CDP automation target.", overrides = { XDG_CURRENT_DESKTOP = "Hyprland:GNOME" } },
 { id = "com.mattjakeman.ExtensionManager", remote = "flathub", role = "extensions", default = true, description = "GNOME shell extensions manager." },
 { id = "com.github.tchx84.Flatseal", remote = "flathub", role = "flatpak-permissions", default = true, description = "Flatseal -- per-flatpak permissions UI." },
 { id = "org.gtk.Gtk3theme.adw-gtk3-dark", remote = "flathub", description = "adw-gtk3-dark theme extension (consumed by GTK3 apps inside flatpak sandboxes)." },
@@ -5056,6 +5095,29 @@ activation_fallback_program = "gtk-launch"
 environment_program = "env"
 terminal_command = ["alacritty", "--title", "{name}", "-e"]
 application_dirs = ["$XDG_DATA_HOME/applications", "~/.local/share/flatpak/exports/share/applications", "/var/lib/flatpak/exports/share/applications", "/usr/local/share/applications", "/usr/share/applications"]
+[desktop.launch.browser_profiles]
+variable = "MIOS_REMOTE_DESKTOP"
+own_profile = false
+profile = "remote"
+category = "WebBrowser"
+native_dir = "{data}/mios/browser-profiles/{name}/{app}"
+flatpak_dir = "{home}/.var/app/{app}/mios-profiles/{name}"
+program_dirs = ["/usr/lib64/{program}", "/usr/lib/{program}"]
+engines = [
+{ marker = "omni.ja", args = ["--profile", "{dir}"] },
+{ marker = "resources.pak", args = ["--user-data-dir={dir}"] },
+]
+[desktop.resume]
+enabled = true
+state = "mios/session.json"
+settle_ms = 3000
+refresh_s = 60
+start_delay_ms = 1500
+open_timeout_s = 60
+launch_gap_ms = 300
+desktop_launcher = "/usr/libexec/mios/mios-desktop-launch"
+flatpak = ["flatpak", "run", "{app}"]
+command = ["systemd-run", "--user", "--scope", "--slice=app.slice", "--collect", "--quiet", "--"]
 [desktop.hyprland]
 hardware_profile = "igpu"
 main_modifier = "SUPER"
@@ -5079,7 +5141,6 @@ window_rules = [
 { name = "mios-browser-pip", match = { class = "^(app\\.zen_browser\\.zen|zen|firefox|org\\.mozilla\\.firefox|mios-webshell|mios-portal)$", title = "^(Picture-in-Picture)$" }, float = true, pin = true, keep_aspect_ratio = true, size = "monitor_w*0.236 monitor_w*0.13275", move = "monitor_w*0.75 monitor_h*0.68" },
 { name = "mios-chromium-pip", match = { class = "^(chromium|chromium-browser|Chromium-browser|org\\.chromium\\.Chromium|google-chrome|brave-browser|com\\.brave\\.Browser|microsoft-edge)$", title = "^(Picture in picture)$" }, float = true, pin = true, keep_aspect_ratio = true, size = "monitor_w*0.236 monitor_w*0.13275", move = "monitor_w*0.75 monitor_h*0.68" },
 { name = "mios-browser-dialogs", match = { class = "^(app\\.zen_browser\\.zen|zen|firefox|org\\.mozilla\\.firefox|mios-webshell|mios-portal|org\\.gnome\\.Epiphany)$", title = "^(Library|About .*|Extension: .*|Page Info.*|Downloads|Print.*|Save As.*|Open File.*|Choose .*|Enter name of file.*)$" }, float = true, center = true },
-{ name = "mios-portal", match = { class = "^(mios-portal)$" }, float = true, center = true, size = "window_w window_h" },
 { name = "mios-modal-dialogs", match = { modal = true }, float = true, center = true },
 { name = "mios-file-portals", match = { class = "^(xdg-desktop-portal-gtk|xdg-desktop-portal-gnome|org\\.freedesktop\\.impl\\.portal\\..*)$" }, float = true, center = true },
 { name = "mios-looking-glass", match = { class = "^(looking-glass-client)$" }, float = true, center = true },
@@ -5441,6 +5502,8 @@ on_focus_under_fullscreen = 2
 [desktop.hyprland.config.general]
 layout = "dwindle"
 allow_tearing = false
+[desktop.hyprland.config.dwindle]
+preserve_split = true
 [desktop.hyprland.config.render]
 direct_scanout = 1
 [desktop.hyprland.config.input]
@@ -5488,6 +5551,12 @@ sync_gsettings_theme = false
 force_zero_scaling = false
 [desktop.hyprland.config.binds]
 allow_pin_fullscreen = true
+[desktop.remote_windows]
+enabled = true
+launch_match_ms = 30000
+return_settle_ms = 1500
+launch_file = "mios-lamp-launch.json"
+state_file = "mios-remote-windows.json"
 [desktop.framerate]
 enabled = true
 unlocked = false
@@ -5538,6 +5607,27 @@ wallpaper_divisor = 2
 desktop_hz = 60
 glass_divisor = 3
 wallpaper_divisor = 2
+[desktop.compositor]
+enabled = true
+priority = 1
+pin = true
+interval_ms = 500
+min_threads = 2
+busy_pct = 30
+wait_pct = 2
+shrink_after_s = 60
+max_share_pct = 50
+runaway_ms = 1500
+wakeups_per_s = 10
+gpu_priority = true
+gpu_priority_exec = "/usr/libexec/mios/mios-compositor-exec"
+gpu_memory_pct = 90
+programs = [
+{ path = "/usr/bin/Hyprland", pin = "guard" },
+{ path = "/usr/bin/cage", pin = "started" },
+{ path = "/usr/bin/gnome-shell", pin = "never" },
+{ path = "/usr/bin/gamescope", pin = "never" },
+]
 [desktop.displays]
 ui = "/usr/share/mios/displays/Displays.qml"
 fragment = "50-displays.toml"
@@ -5775,6 +5865,18 @@ power_profiles = [
 { profile = "performance", label = "MiOS Performance", icon = "󰓅", settings = "P_erformance" },
 { profile = "gaming", label = "MiOS Gaming", icon = "󰊗" },
 ]
+[desktop.topbar.layout]
+window_controls = true
+window_tabs = false
+controls_collapse = "narrow"
+grow_when_empty = true
+grown_width_ratio = 0.618
+grown_width_ratio_portrait = 1.0
+grown_height_ratio = 1.618
+grown_items = ["date"]
+motion = "fadeIn"
+motion_hold = ["windowsOut", "fadeOut"]
+drop_order = ["date", "workspaces", "network", "sound", "notifications", "fps", "batteries", "sysmon", "remote", "power"]
 [desktop.topbar.visibility]
 app_menu = true
 workspaces = false
@@ -5787,6 +5889,7 @@ clock = true
 notifications = true
 power = true
 fps = false
+remote = true
 [desktop.topbar.popups.sound.modules.output]
 enabled = true
 order = 1
@@ -5885,7 +5988,7 @@ remote_name_prefixes = ["HEADLESS-"]
 layout = "monocle"
 gaps_in_px = 0
 gaps_out_px = 6
-hyprbars_tab = "mobile"
+hyprbars_tab = false
 notch_gap_px = 6
 shoulder_dot_px = 14
 app_menu = true
@@ -6270,6 +6373,7 @@ page_tools = false
 memories = false
 chat_enabled = true
 web_assistants = true
+builtin_models = false
 search_suggestions = false
 chat_shortcuts = true
 page_chars = 8000
@@ -6334,6 +6438,7 @@ expand_ms = 220
 label_lines = 2
 label_min_font_px = 9
 tooltip_delay_ms = 450
+reorder_idle_ms = 8000
 [desktop.dock.capture.border_glow]
 enabled = true
 color = "#F35C15"
@@ -6403,6 +6508,8 @@ end_unused_min = 1440
 end_empty_min = 15
 [desktop.nested.targets.headless.env]
 MIOS_PORTAL_PROFILE = "{home}/.mios-portal-{seat}"
+MIOS_REMOTE_DESKTOP = "{seat}"
+CONTAINER_HOST = "unix://{runtime}/podman/podman.sock"
 SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT = "0x0000/0x0000"
 [desktop.nested.targets.hypr3d]
 open_room = true
@@ -6826,6 +6933,7 @@ firecrawl_internal = 3002
 hermes = 8720
 hermes_dashboard = 8210
 open_webui = 8200
+open_webui_app = 8230
 code_server = 8900
 devpod_agent = 8910
 k3s_api = 8450
@@ -6908,7 +7016,7 @@ ssh_wsl = 22
 [ports.categories.webui]
 base = 8200
 stride = 10
-members = ["open_webui", "hermes_dashboard", "guacamole_web"]
+members = ["open_webui", "hermes_dashboard", "guacamole_web", "open_webui_app"]
 doc = "Browser-facing application UIs a human opens directly."
 [ports.categories.desktop]
 base = 8300
@@ -7007,7 +7115,7 @@ repo = "https://github.com/mios-developer/MiOS.git"
 bootstrap_repo = "https://github.com/mios-developer/mios-bootstrap.git"
 dev_loop_repo = "https://github.com/mios-developer/-dev-loop.git"
 micro_repo = "https://github.com/mios-developer/mios-micro.git"
-non_addressable = ["adguard_dns", "adguard_ui", "agent_pipe", "agent_share", "arbiter", "ceph_dashboard", "mcp_gateway", "cockpit_internal", "crawl4ai", "crawl4ai_internal", "field_live_chat", "firecrawl_internal", "hermes", "llm_heavy", "llm_light", "llm_distributed", "login_db", "node", "pgvector", "pgvector_internal", "chrome_cdp_worker", "cockpit_link", "cpu_node", "daemon_agent", "devpod_agent", "igpu", "win_llm_light", "firecrawl", "forge_ssh", "guacamole_web", "guacd", "headscale", "hermes_dashboard", "llm_igpu", "rpc_igpu", "k3s_api", "mcp", "model_router", "opencode_gateway", "oscontrol", "otelcol_otlp", "piper", "portal_tailnet", "pxe_hub_api", "radosgw", "rdp", "rdp_gnome", "redis", "registry", "registry_internal", "windows_rdp", "ssh_wsl", "ssh", "ssh_ca", "tailnet_https", "ttyd_bash", "ttyd_powershell", "whisper", "open_terminal", "sunshine_https", "sunshine", "sunshine_web", "sunshine_video", "sunshine_control", "sunshine_audio", "sunshine_rtsp", "steam_stream_udp", "steam_remote_play", "steam_stream_tcp", "vnc"]
+non_addressable = ["adguard_dns", "adguard_ui", "agent_pipe", "agent_share", "arbiter", "ceph_dashboard", "mcp_gateway", "cockpit_internal", "crawl4ai", "crawl4ai_internal", "field_live_chat", "firecrawl_internal", "hermes", "llm_heavy", "llm_light", "llm_distributed", "login_db", "node", "pgvector", "pgvector_internal", "chrome_cdp_worker", "cockpit_link", "cpu_node", "daemon_agent", "devpod_agent", "igpu", "win_llm_light", "firecrawl", "forge_ssh", "guacamole_web", "guacd", "open_webui_app", "headscale", "hermes_dashboard", "llm_igpu", "rpc_igpu", "k3s_api", "mcp", "model_router", "opencode_gateway", "oscontrol", "otelcol_otlp", "piper", "portal_tailnet", "pxe_hub_api", "radosgw", "rdp", "rdp_gnome", "redis", "registry", "registry_internal", "windows_rdp", "ssh_wsl", "ssh", "ssh_ca", "tailnet_https", "ttyd_bash", "ttyd_powershell", "whisper", "open_terminal", "sunshine_https", "sunshine", "sunshine_web", "sunshine_video", "sunshine_control", "sunshine_audio", "sunshine_rtsp", "steam_stream_udp", "steam_remote_play", "steam_stream_tcp", "vnc", "vnc_live"]
 [generator]
 placeholders = ["FEDORA_VERSION", "MIOS_VERSION", "MIOS_VERSIONS_FEDORA", "MIOS_LLAMACPP_CPU_NODE_MODEL_FILE", "MIOS_LLAMACPP_CPU_NODE_CONTEXT", "MIOS_LLAMACPP_CPU_NODE_CACHE_TYPE", "MIOS_LLAMACPP_CPU_NODE_THREADS", "MIOS_LLAMACPP_HEAVY_MODEL_FILE", "MIOS_LLAMACPP_HEAVY_CONTEXT", "MIOS_LLAMACPP_HEAVY_CACHE_TYPE", "MIOS_LLAMACPP_HEAVY_DEVICE", "MIOS_LLAMACPP_HEAVY_DEVICE_GID", "MIOS_LLAMACPP_HEAVY_LLAMA_DEVICE", "MIOS_LLAMACPP_HEAVY_GPU_LAYERS", "MIOS_LLAMACPP_HEAVY_FIT_TARGET_MIB", "MIOS_PORTS_SUNSHINE", "MIOS_PORTS_SUNSHINE_WEB"]
 [versions]
@@ -7470,6 +7578,7 @@ path = "/"
 upstream = "portal_tailnet"
 require_auth = true
 auth_probe_paths = ["/", "/v1/chat/completions", "/a2a", "/configure", "/v1", "/iostest", "/portal/stats", "/portal/status", "/portal/status.js", "/portal/service/0", "/portal/swarm", "/portal/administrator", "/portal/configurator", "/portal/config", "/portal/config/status", "/portal/app/webresearch", "/portal/app/webresearch/render", "/portal/app/webresearch/stream", "/skills/list", "/skills/show", "/skills/openai-tools", "/skills/run", "/dci/schema", "/dci/deliberate", "/kg/lookup", "/mios.html", "/portal/terminal/0", "/portal/search", "/portal/proxy/0", "/portal/proxy/0/0", "/portal/session", "/portal/home.json", "/portal/home.js", "/portal/home/desktops", "/portal/desktop", "/portal/classic", "/portal/device", "/portal/devices", "ws:/v1/events/ws", "ws:/portal/term/0", "ws:/portal/proxy/0/0"]
+public_paths = ["/portal/device"]
 [tailscale.serve.routes.agent_share]
 enabled = false
 proto = "https"
@@ -8834,7 +8943,7 @@ wsl_gpu_fallback = "compute"
 ungated = []
 optional_planes = ["radio"]
 soft_ok = ["hermes-worker", "mios-hermes-browser", "mios-ai-firstboot"]
-seat_side = ["mios-agent-pipe", "hermes-dashboard", "mios-hermes-browser", "mios-hermes-tail", "mios-ttyd-bash", "mios-ttyd-powershell", "mios-gdm-remote"]
+seat_side = ["mios-agent-pipe", "hermes-dashboard", "mios-hermes-browser", "mios-hermes-tail", "mios-ttyd-bash", "mios-ttyd-powershell", "mios-gdm-remote", "mios-compositor"]
 [blade.placement]
 containers = "k3s"
 vms = "pacemaker"
@@ -8956,6 +9065,8 @@ mios-log-archiver = ["service-plane"]
 mios-log-streamer = ["service-plane"]
 mios-mdns-mesh = ["service-plane"]
 mios-open-webui = ["service-plane"]
+mios-owui-signin = ["service-plane"]
+mios-owui-accounts = ["service-plane"]
 mios-otelcol = ["service-plane"]
 mios-login-db = ["service-plane"]
 mios-pgvector = ["service-plane"]
@@ -11791,11 +11902,17 @@ function themeVars(m               )                     {
 // ---- setpage.ts
 const SIGNED_OUT = "You are signed out. Sign in to the Portal in another tab, then press Save again: your changes stay here.";
 
+async function reason(r          )                    {
+  const j = (await r.json().catch(() => ({})))                                          ;
+  if (Array.isArray(j.errors) && j.errors.length) return j.errors;
+  return [typeof j.error === "string" ? j.error : r.status === 429 ? "This machine is very busy. Try again in a moment." : "This machine refused it (" + r.status + ")."];
+}
+
 function serverStore(base        )                {
   const get = async (url        )                    => {
     const r = await fetch(url, { credentials: "same-origin", cache: "no-store" });
     if (r.status === 401) window.location.href = "/login";
-    if (!r.ok) throw new Error("HTTP " + r.status);
+    if (!r.ok) throw { words: await reason(r) };
     return r;
   };
   return {
@@ -11813,7 +11930,7 @@ function serverStore(base        )                {
         do {
           const now = await fetch("/portal/config", { credentials: "same-origin", cache: "no-store" });
           if (now.status === 401) return [SIGNED_OUT];
-          if (!now.ok) throw new Error("HTTP " + now.status);
+          if (!now.ok) return reason(now);
           const text = await now.text();
           const wrong = check ? check(text) : [];
           if (wrong.length) return wrong;
@@ -11825,8 +11942,7 @@ function serverStore(base        )                {
       }
       if (r.ok) return [];
       if (r.status === 401) return [SIGNED_OUT];
-      const j = (await r.json().catch(() => ({})))                                         ;
-      return Array.isArray(j.errors) && j.errors.length ? j.errors : [j.error || "This machine refused the change (" + r.status + ")."];
+      return reason(r);
     },
   };
 }
@@ -11919,8 +12035,9 @@ function mountSettings(box             , store               , say              
       m = makeModel(text, shipped, m ? m.own : null);
       m.edits = edits;
       paintAll();
-    } catch (_e) {
-      part("mh-set-body").innerHTML = renderState("error", "The settings could not be read.", "Open the page again in a moment.", '<button class="mh-btn" type="button" data-act="set-again">Try again</button>');
+    } catch (e) {
+      const why = (e                        ).words || ["Open the page again in a moment."];
+      part("mh-set-body").innerHTML = renderState("error", "The settings could not be read.", why.join(" "), '<button class="mh-btn" type="button" data-act="set-again">Try again</button>');
       return;
     }
     const about = await store.about().catch(() => null);

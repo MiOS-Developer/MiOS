@@ -154,6 +154,9 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-opencode-gateway.service` | `usr/lib/systemd/system` | MiOS' OpenCode /v1 gateway (OpenAI adapter fronting the opencode CLI) |
 | `mios-operator-identity.service` | `usr/lib/systemd/system` | MiOS protected host identity projection for operator services |
 | `mios-otelcol.container` | `usr/share/containers/systemd` | MiOS' OpenTelemetry Collector and Jaeger Trace Viewer |
+| `mios-owui-accounts.service` | `usr/lib/systemd/system` | MiOS' Open WebUI accounts from the MiOS accounts |
+| `mios-owui-accounts.timer` | `usr/lib/systemd/system` | MiOS' Open WebUI accounts schedule |
+| `mios-owui-signin.service` | `usr/lib/systemd/system` | MiOS' sign-in to Open WebUI |
 | `mios-passport-provision.service` | `usr/lib/systemd/system` | MiOS' Phase C.3 agent passport provisioning (Ed25519 keypairs) |
 | `mios-pgvector-backup.service` | `usr/lib/systemd/system` | MiOS' daily pg_dump backup of the unified agent-plane datastore (pgvector) |
 | `mios-pgvector-backup.timer` | `usr/lib/systemd/system` | MiOS' daily pgvector datastore backup schedule |
@@ -196,6 +199,8 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-self-heal.service` | `usr/lib/systemd/system` | MiOS Autonomous Self-Healing Code Remediation Agent |
 | `mios-selinux-init.service` | `usr/lib/systemd/system` | MiOS' SELinux Policy Loader |
 | `mios-session-resume.service` | `usr/lib/systemd/user` | MiOS desktop resume: what was open opens again where it was ([desktop.resume]) |
+| `mios-settings.service` | `usr/lib/systemd/user` | MiOS settings of this person |
+| `mios-settings.socket` | `usr/lib/systemd/user` | MiOS settings of this person |
 | `mios-shared-data@.service` | `usr/lib/systemd/system` | MiOS' shared data of mios-%i |
 | `mios-shared-inference-proof.service` | `usr/lib/systemd/system` | MiOS root-signed current shared native inference lease |
 | `mios-shared-inference-proof.timer` | `usr/lib/systemd/system` | Refresh the one admitted shared native pool lease |
@@ -277,5 +282,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (269 unit(s)) -->
+<!-- derived from tracked unit files (274 unit(s)) -->
 <!-- /MIOS-GEN:units -->
