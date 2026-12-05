@@ -343,7 +343,7 @@ install_dir = "/usr/bin"
 expose_bin = false
 compat_dirs = []
 [build.native.categories.services]
-binaries = ["mios-agent-relay", "mios-ssh-ca", "mios-open-terminal-shell"]
+binaries = ["mios-agent-relay", "mios-ssh-ca", "mios-open-terminal-shell", "mios-compositor-exec"]
 install_dir = "/usr/libexec/mios"
 expose_bin = false
 compat_dirs = []
@@ -5507,6 +5507,27 @@ wallpaper_divisor = 2
 desktop_hz = 60
 glass_divisor = 3
 wallpaper_divisor = 2
+[desktop.compositor]
+enabled = true
+priority = 1
+pin = true
+interval_ms = 500
+min_threads = 2
+busy_pct = 30
+wait_pct = 2
+shrink_after_s = 60
+max_share_pct = 50
+runaway_ms = 1500
+wakeups_per_s = 10
+gpu_priority = true
+gpu_priority_exec = "/usr/libexec/mios/mios-compositor-exec"
+gpu_memory_pct = 90
+programs = [
+{ path = "/usr/bin/Hyprland", pin = "guard" },
+{ path = "/usr/bin/cage", pin = "started" },
+{ path = "/usr/bin/gnome-shell", pin = "never" },
+{ path = "/usr/bin/gamescope", pin = "never" },
+]
 [desktop.displays]
 ui = "/usr/share/mios/displays/Displays.qml"
 fragment = "50-displays.toml"
@@ -8790,7 +8811,7 @@ wsl_gpu_fallback = "compute"
 ungated = []
 optional_planes = ["radio"]
 soft_ok = ["hermes-worker", "mios-hermes-browser", "mios-ai-firstboot"]
-seat_side = ["mios-agent-pipe", "hermes-dashboard", "mios-hermes-browser", "mios-hermes-tail", "mios-ttyd-bash", "mios-ttyd-powershell", "mios-gdm-remote"]
+seat_side = ["mios-agent-pipe", "hermes-dashboard", "mios-hermes-browser", "mios-hermes-tail", "mios-ttyd-bash", "mios-ttyd-powershell", "mios-gdm-remote", "mios-compositor"]
 [blade.placement]
 containers = "k3s"
 vms = "pacemaker"

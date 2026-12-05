@@ -79,10 +79,10 @@ Part 1 asked what a machine *owns*. This asks what a machine *starts*. The two a
 |---|---|---|
 | Image | identical OCI image and tag | identical |
 | Bake | every payload baked, including model weights | identical |
-| Units started | **7** | **79** |
+| Units started | **8** | **80** |
 | Capabilities granted | *(none)* | `agent-browser`, `controller`, `gpu-serving`, `service-plane`, `stream-host` |
 | Capability-gated units it starts | 0 | 72 |
-| Always-on units (`[blade].seat_side`) | 7 | 7 |
+| Always-on units (`[blade].seat_side`) | 8 | 8 |
 | Local inference lanes | **0** | up to 5 |
 | Greenboot probes | 1 of 4 critical services | 4 of 4 |
 | Addressing | `/etc/mios` overlay repoints the canonical keys | vendor defaults, all `localhost` |
@@ -95,6 +95,7 @@ Part 1 asked what a machine *owns*. This asks what a machine *starts*. The two a
 |---|---|
 | `hermes-dashboard` | local I/O |
 | `mios-agent-pipe` | local I/O |
+| `mios-compositor` | local I/O |
 | `mios-gdm-remote` | local I/O |
 | `mios-hermes-browser` | local I/O |
 | `mios-hermes-tail` | local I/O |
