@@ -22931,7 +22931,7 @@ disable_studies           = true
 disable_pocket            = true
 disable_feedback          = true
 disable_default_check     = true        # DontCheckDefaultBrowser
-disable_firefox_accounts  = true        # no Mozilla account / sync cloud
+disable_firefox_accounts  = true        # no Mozilla account / sync cloud, except for a person who has builtin_models on
 
 # The browser's AI features. MiOS AI ([ai].endpoint) does all of them and nothing is downloaded or asked outside (Law 5).
 # true = on until the person turns it off in the browser's settings.
@@ -22941,6 +22941,7 @@ page_tools         = false              # true: the chat itself may read open pa
 memories           = false              # browser.smartwindow.memories.*: learns from chats and visited pages, which keeps MiOS AI busy
 chat_enabled       = true               # browser.ml.chat.enabled
 web_assistants     = true               # the Smart Window's menu also offers the assistants on the web that the browser knows. One is contacted when the person asks it something
+builtin_models     = false              # true: the menu also offers the browser's own models (Gemini, Qwen, Mistral). They answer in the chat itself, through Mozilla, for who signs in there and accepts its terms. A person's own mios.toml decides
 search_suggestions = false              # browser.search.suggest.enabled: true sends what is typed into the chat to the search engine, letter by letter
 chat_shortcuts     = true               # browser.ml.chat.shortcuts: questions about a selection or a page
 page_chars         = 8000               # "Summarize page": so much text of the page goes with the question
