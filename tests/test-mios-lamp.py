@@ -178,6 +178,27 @@ class SsotAndProjection(unittest.TestCase):
         self.assertTrue(minimize_action_errors(d_act))
 
 
+class EachWindowKeepsItsMinimize(unittest.TestCase):
+    """The lamp's minimize is on every window again (owner 2026-12-05 14:50: the controls belong on the windows, not the
+    top bar): the projection keeps every window's hyprbars tab with the lamp-aware minimize button, and phone windows
+    keep the hyprbars mobile tabs whose menu holds the mobile Minimize."""
+
+    def test_every_window_tab_carries_the_lamp_minimize(self):
+        d = load_ssot()
+        self.assertEqual(minimize_action_errors(d), [])
+        lay = d.get("desktop", {}).get("topbar", {}).get("layout", {})
+        self.assertFalse(lay.get("window_controls") is True and lay.get("window_tabs") is False,
+                         "the top bar carries the controls and every window's own tab is off")
+        self.assertEqual(d["desktop"]["mobile"]["hyprbars_tab"], "mobile")
+        with open(os.path.join(ROOT, "usr", "share", "mios", "hyprland", "hyprland.lua"), encoding="utf-8") as fh:
+            lua = fh.read()
+        self.assertNotIn('"mios-topbar-controls"', lua, "a window rule hides every window's controls tab")
+        buttons = [l for l in lua.splitlines() if "hl.plugin.hyprbars.add_button(" in l]
+        self.assertTrue(any("hl.plugin.mios_lamp and hl.plugin.mios_lamp.minimize()" in b for b in buttons),
+                        "no window tab button minimizes through the lamp")
+        self.assertIn('hyprbars_tab = "mobile"}', lua)
+
+
 class ReorderEndsByItself(unittest.TestCase):
     """A long press on a touch screen or over remote desktop starts rearranging; it must never stay on."""
 

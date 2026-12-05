@@ -8622,27 +8622,38 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
             d
         }
 
-        /// The top bar carries the focused window's controls ([desktop.topbar.layout] window_controls, window_tabs =
-        /// false): every window's own hyprbars tab is hidden by one rule, and a phone profile that would still put
-        /// the plugin's touch tabs on its windows is refused. Negative: window_tabs = true keeps the tabs.
+        /// Each window carries its own controls (owner 2026-12-05 14:50): the vendor SSOT keeps every window's hyprbars
+        /// tab (no hide-all rule) and the phone touch tabs. Only a profile that puts the focused window's controls in
+        /// the top bar ([desktop.topbar.layout] window_controls, window_tabs = false) hides every window's tab by one
+        /// rule, and such a profile that would still put the plugin's touch tabs on phone windows is refused.
         #[test]
         fn topbar_window_controls_hide_every_window_tab() {
             let vendor = real_ssot();
             let out = record_rules(&vendor);
+            assert!(
+                rule_line(&out, "mios-topbar-controls").is_none(),
+                "the vendor SSOT hides every window's own controls tab: {out}"
+            );
+            assert_eq!(vendor["desktop"]["mobile"]["hyprbars_tab"].as_str(), Some("mobile"));
+            let mut owns = vendor.clone();
+            owns["desktop"]["topbar"]["layout"]["window_controls"] = Value::Boolean(true);
+            owns["desktop"]["topbar"]["layout"]["window_tabs"] = Value::Boolean(false);
+            owns["desktop"]["mobile"]["hyprbars_tab"] = Value::Boolean(false);
+            let out = record_rules(&owns);
             let rule = rule_line(&out, "mios-topbar-controls")
                 .unwrap_or_else(|| panic!("no window-tab rule while the bar carries the controls: {out}"));
             assert!(rule.contains("hyprbars:no_bar=true"), "{rule}");
             assert!(rule.contains("match={class=.*}"), "{rule}");
-            let mut tabs = vendor.clone();
+            let mut tabs = owns.clone();
             tabs["desktop"]["topbar"]["layout"]["window_tabs"] = Value::Boolean(true);
             assert!(rule_line(&record_rules(&tabs), "mios-topbar-controls").is_none());
-            let mut off = vendor.clone();
+            let mut off = owns.clone();
             off["desktop"]["topbar"]["layout"]["window_controls"] = Value::Boolean(false);
             assert!(rule_line(&record_rules(&off), "mios-topbar-controls").is_none());
-            let mut both = vendor.clone();
+            let mut both = owns.clone();
             both["desktop"]["mobile"]["hyprbars_tab"] = Value::String("mobile".into());
             assert!(project(&both).is_err(), "bar controls and the phone touch tabs together accepted");
-            let mut bad = vendor;
+            let mut bad = owns;
             bad["desktop"]["topbar"]["layout"]["window_tabs"] = Value::String("no".into());
             assert!(project(&bad).is_err());
         }

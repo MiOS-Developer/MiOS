@@ -212,11 +212,16 @@ QS.ShellRoot {
             topbarSettings.running = true
         }
         function isRemoteOutput(name) { return name === rdpOutput || name.startsWith(rdpOutput + "-") }
+        // A remote output's client is attached and its statistics are fresh: the bar shows the frames the client gets.
+        function fpsDelivered(name) {
+            const s = rdpStats
+            return isRemoteOutput(name) && s.output === name && s.attached === true && Math.abs(frameSampleTime - Number(s.time)) < 10
+                && s.fps !== null && s.fps !== undefined && s.fps !== "" && isFinite(Number(s.fps))
+        }
+        // The output's frames per second: those its remote client gets (fpsDelivered), else the compositor's rate for the
+        // output (mios-pacing) -- on every output, a remote one without a client included; -1 = unknown.
         function fpsFor(name) {
-            if (isRemoteOutput(name)) {
-                const s = rdpStats
-                return s.output === name && s.attached && Math.abs(frameSampleTime - Number(s.time)) < 10 && isFinite(s.fps) ? Number(s.fps) : -1
-            }
+            if (fpsDelivered(name)) return Number(rdpStats.fps)
             for (const output of frameOutputs) if (output.name === name && isFinite(output.rendered_fps)) return Math.round(output.rendered_fps)
             return -1
         }

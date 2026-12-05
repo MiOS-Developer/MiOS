@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Focused-window frame rate beside the host rate on the status island ("144 FPS/92 FPS"): the SSOT switch and
+# AI-hint: Focused-window frame rate beside the host rate on the status island ("<monitor> 144 FPS  <window> 92 FPS"): the SSOT switch and
 #          configurator input, the mios-pacing meter (source contract + its host test, which the pre-change header
 #          cannot build: negative control), and the shell formulas evaluated with node from the QML sources themselves
 #          (Config.qml / Nested.qml windowFpsFor, PanelWindow.qml fpsText; the pre-change shells have none). Subsurface
@@ -243,7 +243,11 @@ for (const c of {json.dumps(cases)}) {{
 }}
 console.log(JSON.stringify(out));
 """
-        self.assertEqual(node(js), ["144 FPS/92 FPS", "144 FPS", "FPS —/30 FPS", "60 FPS/0 FPS", "59.9 RDP FPS/30 FPS"])
+        # Each rate names its source by an icon (owner 2026-12-05 14:55: the FPS item must read clearly on every desktop;
+        # "60 FPS/0 FPS" read as a missing remote client): the display (monitor), the frames a remote client gets (remote
+        # desktop), the focused window (window).
+        self.assertEqual(node(js), ["\U000f0379 144 FPS  \U000f08c6 92 FPS", "\U000f0379 144 FPS", "\U000f0379 — FPS  \U000f08c6 30 FPS",
+                                    "\U000f0379 60 FPS  \U000f08c6 0 FPS", "\U000f08b9 59.9 FPS  \U000f08c6 30 FPS"])
 
 
 if __name__ == "__main__":

@@ -16596,9 +16596,12 @@ week_starts_on  = 1               # calendar first weekday: 0 = Sunday, 1 = Mond
 app_menu        = true            # focused app's exported menu (GTK org.gtk.Menus / dbusmenu) when one exists
 popup_ms        = 200             # shell popups (calendar, power, app-menu dropdowns) grow out of their trigger over this long
 sample_interval_ms = 1000         # one shared FPS / ShaderGlass sampler for all islands
-# The fps item reads "<output> FPS/<window> FPS": the output's rendered rate beside the focused window's own committed
-# frame rate (mios-pacing's focused-window meter: buffer commits with damage of the window's surface tree, in 2D and
-# Hypr3D, nested sessions included); the window part shows on the island of the window's output and hides when unknown.
+# The fps item shows on every output -- the monitor, a remote or phone display, a desktop of one's own, a nested session
+# (owner 2026-12-05 14:55) -- and reads "<monitor icon> 60 FPS  <window icon> 0 FPS": the output's rendered rate (on a
+# remote output with a client attached, a remote-desktop icon and the frames that client gets) beside the focused window's
+# own committed frame rate (mios-pacing's focused-window meter: buffer commits with damage of the window's surface tree,
+# in 2D and Hypr3D, nested sessions included; 0 = the window drew nothing); the window part shows on the bar of the
+# window's output and hides when unknown. It is never dropped for room and never waits for a remote client.
 window_fps = true                 # false = the output rate alone
 # Under a fullscreen window the status island and app-menu pills hide and reserve nothing; touching the
 # top screen edge reveals them as overlays above the window until the pointer leaves (EdgeReveal.qml).
@@ -16620,44 +16623,47 @@ power_profiles = [
   { profile = "performance", label = "MiOS Performance", icon = "\U000F04C5", settings = "P_erformance" },
   { profile = "gaming",      label = "MiOS Gaming",      icon = "\U000F0297" },
 ]
-# The one top bar on every output (PanelWindow.qml; owner 2026-12-05, phone photo ws5/layouts/phone-rdp-topbar-0223.png):
-# the monitor, a remote or phone display, a desktop of one's own and a nested session all run this bar -- the same
-# modules, glass and window controls; only its size follows the output (scale, orientation, the [desktop.mobile] verdict).
-#   window controls  window_controls = true: the focused window's controls ride in the bar, at its start -- the
-#                    [[desktop.hyprland.hyprbars.buttons]] (close, minimize, maximize: their colours, icons, size and
-#                    actions) and the window menu (the [desktop.hyprland.hyprbars.mobile] menu_* look; it opens
-#                    [desktop.mobile] window_controls and the app's exported menu). They belong to the focused window of
-#                    the bar's output (else the one last focused there) and move with it; with no window on the output
-#                    they collapse out of the bar. window_tabs = false switches the windows' own controls tabs (hyprbars)
-#                    off while the bar carries them (mios-gen render-hyprland: a hyprbars:no_bar rule), so no window has
-#                    a second set; [desktop.mobile] hyprbars_tab must then be false too.
-#   collapse         controls_collapse: "narrow" = on a mobile output, or when the bar has no room for every button, the
-#                    controls collapse to close + the window menu (the menu still holds minimize and float); "always",
+# The one top bar on every output (PanelWindow.qml; owner 2026-12-05 02:25 and 14:50): the monitor, a remote or phone
+# display, a desktop of one's own and a nested session all run this bar -- the same modules and glass; only its size
+# follows the output (scale, orientation, the [desktop.mobile] verdict).
+#   window controls  each window carries its own controls (owner 14:50): the hyprbars tab of [desktop.hyprland.hyprbars]
+#                    on a desktop output, the hyprbars mobile tabs ([desktop.mobile] hyprbars_tab = "mobile") on a phone
+#                    or narrow remote output. window_controls = true would instead put the focused window's controls in
+#                    the bar, at its start (the [[desktop.hyprland.hyprbars.buttons]] and the window menu), and
+#                    window_tabs = false would then switch every window's own tab off (mios-gen render-hyprland: a
+#                    hyprbars:no_bar rule; [desktop.mobile] hyprbars_tab must then be false too).
+#   collapse         controls_collapse (only while the bar carries the controls): "narrow" = on a mobile output, or when
+#                    the bar has no room for every button, the controls collapse to close + the window menu; "always",
 #                    "never".
-#   reactive size    with a window on the output the bar collapses to what its modules need (centred); with none it grows
-#                    (grow_when_empty) to grown_width_ratio of the top row (portrait and mobile outputs:
-#                    grown_width_ratio_portrait) and grown_height_ratio times its height, and shows grown_items too. It
-#                    collapses at once when a window comes and grows once the motion_hold leaves (the window closing)
-#                    have run, on the motion leaf of [desktop.hyprland] animations. The reserved zone stays the collapsed
-#                    bar's, so windows never move when it grows.
-#   fit              a module that does not fit drops out in drop_order (first entry first); the window controls, clock
-#                    and settings always stay. Every module is the same on every output.
-#   touch            on a mobile output the bar row is [desktop.hyprland.hyprbars.mobile] touch_target tall and every
-#                    item and window button is at least that wide a target.
-# Remote connection facts (client address, RDP FPS) are the bar's "remote" module (visibility.remote), never a bar of
-# their own.
+#   reactive size    the bar is as wide as what its modules need (centred; on a mobile output inside the room the
+#                    windows' tabs leave) and one bar row tall ([theme.shell] bar_px). With no window on the output it may
+#                    grow (grow_when_empty): "narrow" = only on a small output -- one the [desktop.mobile] verdict calls
+#                    mobile (a phone, a portrait or narrow remote display: the scaled short side under breakpoint_px /
+#                    [desktop.scaling]); a desktop monitor keeps the thin bar with or without windows (owner 14:50: it
+#                    "only grows on small displays/mobile"); "always" = on every output; "never". Grown, it is
+#                    grown_width_ratio of the top row (portrait and mobile outputs: grown_width_ratio_portrait) and
+#                    grown_height_ratio times its height, and shows grown_items too. It collapses at once when a window
+#                    comes and grows once the motion_hold leaves (the window closing) have run, on the motion leaf of
+#                    [desktop.hyprland] animations. The reserved zone stays the collapsed bar's, so windows never move.
+#   fit              a module that does not fit drops out in drop_order (first entry first); the window controls, clock,
+#                    settings and the frames per second (owner 14:55: "FPS shows on all desktops") always stay. Every
+#                    module is the same on every output.
+#   touch            while the bar carries the controls, on a mobile output its row is [desktop.hyprland.hyprbars.mobile]
+#                    touch_target tall; otherwise the row is the bar height, level with the windows' tabs.
+# A remote device watching this desktop is the bar's "remote" module (visibility.remote): an icon (owner 03:50), never a
+# bar of its own; the frames it gets are the fps module's on the output they are delivered to.
 [desktop.topbar.layout]
-window_controls            = true
-window_tabs                = false
+window_controls            = false                          # true: the focused window's controls ride in the bar
+window_tabs                = true                           # false (only with window_controls): no window keeps its own tab
 controls_collapse          = "narrow"                       # "narrow" | "always" | "never"
-grow_when_empty            = true
+grow_when_empty            = "narrow"                       # "narrow" (small / mobile outputs only) | "always" | "never"
 grown_width_ratio          = 0.618                          # golden ratio of the top row (landscape)
 grown_width_ratio_portrait = 1.0                            # portrait / mobile: the whole row between the edge margins
 grown_height_ratio         = 1.618                          # golden ratio of the bar height
 grown_items                = ["date"]                       # modules shown only while the bar is grown (beside visibility)
 motion                     = "fadeIn"                       # [desktop.hyprland] animations leaf the bar collapses / grows on
 motion_hold                = ["windowsOut", "fadeOut"]      # leaves that must have run before it grows (a window closing)
-drop_order                 = ["date", "workspaces", "network", "sound", "notifications", "fps", "batteries", "sysmon", "remote", "power"]
+drop_order                 = ["date", "workspaces", "network", "sound", "notifications", "batteries", "sysmon", "remote", "power"]
 
 # The island appearance menu writes these switches to the user TOML; all outputs update together.
 # Its settings button remains available when every optional item is hidden.
@@ -16672,8 +16678,8 @@ date       = false
 clock      = true
 notifications = true          # the bell: what past notifications said, and do not disturb
 power      = true
-fps        = false
-remote     = true             # a remote device watching this desktop (RDP): its address and the frames per second it gets
+fps        = true             # frames per second, on every desktop and output (owner 2026-12-05 14:55); see [desktop.topbar]
+remote     = true             # a remote device watching this desktop (RDP): an icon; its address is the icon's name
 
 # Island popups (operator 2026-10-30: the sound / network / power "controls" were bloated: make their information
 # relevant, modular, toggleable and customizable). Each popup is built from SSOT-declared modules in `order` (lower
@@ -16845,7 +16851,7 @@ gaps_in_px           = 0
 gaps_out_px          = 6                # window gap to the left/right/bottom edge (and the dock); the top is 0 so the window meets its shoulders
 # Mobile windows use the GLOBAL [desktop.hyprland] decoration (rounding, border, shadow, hyprglass) exactly like
 # desktop windows; window_border / window_rounding / window_decorations overrides are rejected by mios-gen.
-hyprbars_tab         = false            # false while [desktop.topbar.layout] window_controls puts the controls in the top bar; "mobile": the controls are the window's own glass split into two touch tabs (hyprbars:mobile, [desktop.hyprland.hyprbars.mobile]); false: no hyprbars tab, the shell draws them; true: the desktop tab
+hyprbars_tab         = "mobile"         # "mobile": the controls are the window's own glass split into two touch tabs (hyprbars:mobile, [desktop.hyprland.hyprbars.mobile]); false: no hyprbars tab, the shell draws them (and must be false while [desktop.topbar.layout] window_controls with window_tabs = false puts them in the top bar); true: the desktop tab
 notch_gap_px         = 6                # space between the pill and each shoulder
 shoulder_dot_px      = 14               # control dot diameter
 app_menu             = true             # right dot opens the focused app's exported menu (appmenu.json contract)
@@ -26341,9 +26347,14 @@ bevel_alpha = 1.0
 
 # Wants= starts the desktop's services. Nothing enables them one by one, so a unit with WantedBy = "mios-desktop.target"
 # runs only when it is listed here too (tests/test-desktop-session-features.py). Each unit's own conditions still gate it.
+# Upholds= keeps a service running for as long as the desktop runs: systemd starts it whenever it is not running while the
+# target is active -- also right after it is installed into a desktop that is already up (the next daemon-reload), where
+# Wants= would wait for the next login. The desktop resume must record the session that is running now, or the next
+# logout reopens nothing (owner 2026-12-05 14:50, update 9). `systemctl --user mask` still switches it off.
 [user_units."mios-desktop.target".Unit]
 Description = "MiOS graphical user session"
 Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-session-resume.service mios-framerate.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service hypridle.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-vnc-live.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service mios-shell-settings.path"
+Upholds = "mios-session-resume.service"
 Requires = "graphical-session.target"
 After = "graphical-session.target"
 BindsTo = "graphical-session.target"
@@ -26532,6 +26543,9 @@ Requisite = "graphical-session.target"
 [user_units."mios-session-resume.service".Service]
 Type = "exec"
 ExecStart = "/usr/bin/miosd resume serve"
+# mios-desktop.target upholds it (Upholds=): when it ends by itself ([desktop.resume] enabled = false, the compositor
+# ended) it stays "active (exited)" instead of being started again and again; a failure still restarts it.
+RemainAfterExit = true
 Restart = "on-failure"
 RestartSec = 2
 [user_units."mios-session-resume.service".Install]

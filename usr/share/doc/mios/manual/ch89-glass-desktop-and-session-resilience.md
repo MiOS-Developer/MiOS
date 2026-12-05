@@ -296,27 +296,32 @@ When the pointer departs the window tab area, `RAISED` flips to `0`, and the men
 #### One Bar on Every Output (`[desktop.topbar.layout]`)
 Every output runs the same top bar ([`PanelWindow.qml`](file:///usr/share/mios/quickshell/PanelWindow.qml)): the
 monitor at the desk, a remote or phone display, a desktop of one's own (`mios-gen nested-session --target headless`)
-and a nested session. Only its size follows the output; its modules, glass and window controls are the same.
+and a nested session. Only its size follows the output; its modules and glass are the same.
 
-- **Window controls in the bar.** With `window_controls = true` the focused window's controls ride at the start of the
-  bar: the `[[desktop.hyprland.hyprbars.buttons]]` (close, minimize, maximize, with their colours, icons, size and
-  actions) and the window menu (`[desktop.hyprland.hyprbars.mobile]` `menu_*`), which holds `[desktop.mobile]`
-  `window_controls` and the app's exported menu. They belong to the focused window on the bar's output (else the
-  one last focused there; a window of a special workspace shown there counts). `window_tabs = false` turns the windows' own controls tabs off: `mios-gen render-hyprland`
-  adds one `hyprbars:no_bar` rule (`mios-topbar-controls`) and refuses `[desktop.mobile] hyprbars_tab` other than
-  `false`, so no window has two sets of controls.
-- **Collapse.** `controls_collapse = "narrow"` folds the controls to close + window menu on a mobile output or when
-  the bar has no room for every button (`"always"`, `"never"`).
-- **Reactive size.** With a window on the output the bar collapses to what its modules need. With none it grows to
-  `grown_width_ratio` (0.618) of the top row (`grown_width_ratio_portrait` on portrait and mobile outputs) and
-  `grown_height_ratio` (1.618) times its height, and shows `grown_items` too. It collapses at once and grows only after
-  the `motion_hold` leaves (the window closing) have run, on the `motion` leaf of `[desktop.hyprland] animations`. The
-  reserved zone stays the collapsed bar's, so windows never move.
-- **Fit.** A module that does not fit drops out in `drop_order`; the controls, clock and settings always stay.
-- **Touch.** On a mobile output the row is `touch_target` (44) logical pixels tall and every item that wide a target.
-- **Remote connection.** The `remote` module (`[desktop.topbar.visibility].remote`) shows the RDP client's address and
-  the frames per second it gets (`[::ffff:a.b.c.d]:port` reads `a.b.c.d`); a collapsed bar on a phone shows the frames
-  only. On the remote display it carries the frame rate, so the `fps` item steps aside there.
+- **Window controls on each window.** Every window carries its own controls (the owner's decision of 5 December 14:50):
+  its hyprbars tab on a desktop output, the hyprbars mobile tabs (`[desktop.mobile] hyprbars_tab = "mobile"`) on a
+  phone or narrow remote output, where the bar sits in the room the tabs leave. The vendor sets
+  `window_controls = false` and `window_tabs = true`. `window_controls = true` would put the focused window's controls
+  at the start of the bar instead (the `[[desktop.hyprland.hyprbars.buttons]]` and the window menu, folded to close +
+  menu per `controls_collapse`); `window_tabs = false` then turns the windows' own tabs off (`mios-gen
+  render-hyprland` adds one `hyprbars:no_bar` rule, `mios-topbar-controls`, and refuses `[desktop.mobile]
+  hyprbars_tab` other than `false`).
+- **Reactive size.** The bar is as wide as its modules need and one bar row (`[theme.shell] bar_px`) tall. With no
+  window on the output it may grow (`grow_when_empty`): `"narrow"` (the vendor) only on a small output, one the
+  `[desktop.mobile]` verdict calls mobile (a phone, a portrait or narrow remote display), so a desktop monitor keeps
+  the thin bar with or without windows; `"always"`; `"never"`. Grown, it is `grown_width_ratio` (0.618) of the top
+  row (`grown_width_ratio_portrait` on portrait and mobile outputs) and `grown_height_ratio` (1.618) times its height,
+  and shows `grown_items` too. It collapses at once and grows only after the `motion_hold` leaves (the window closing)
+  have run, on the `motion` leaf of `[desktop.hyprland] animations`. The reserved zone stays the collapsed bar's, so
+  windows never move.
+- **Fit.** A module that does not fit drops out in `drop_order`; the clock, the settings item and the frames per
+  second always stay.
+- **Frames per second.** The `fps` item shows on every output (`[desktop.topbar.visibility].fps`, the owner's decision
+  of 5 December 14:55): a monitor icon and the output's rendered rate (mios-pacing), or on a remote output with a client
+  attached a remote-desktop icon and the frames the client gets, beside a window icon and the focused window's own rate
+  (0 when the window drew nothing). A remote output without a client shows its compositor rate.
+- **Remote connection.** The `remote` module (`[desktop.topbar.visibility].remote`) is an icon; the RDP client's
+  address (`[::ffff:a.b.c.d]:port` reads `a.b.c.d`) is its accessible name and in the device's controls.
 
 The bar's state is scriptable per output: `quickshell ipc --path <Config.qml> call bar-<output> state` (also
 `openMenu`, `close`). `tests/test-topbar-ssot.py` checks the SSOT and the QML; `tests/test-topbar-ssot-live.py`

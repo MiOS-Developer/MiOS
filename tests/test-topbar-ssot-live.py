@@ -3,13 +3,14 @@
 # desktop without a screen (`mios-gen nested-session --target headless`, a private seat and user tier): never the live
 # outputs. Its shell is this tree's Config.qml with a theme bridge from this tree's SSOT. On a landscape monitor
 # (1920x1080 @1) and on the phone's remote display (1100x2080 @2.5, the size of ws5/layouts/phone-rdp-topbar-0223.png) it
-# checks, through the bar's IPC state (target "bar-<output>"), that the bar grows with no window (golden ratio of the row
-# and of its height), collapses to its content with one and carries that window's controls (all hyprbars buttons and the
-# window menu on the monitor, close + menu on the phone), that the phone row is the touch target tall, that the remote
-# connection is a module of the bar (a fixture stats file of the session's own RDP slot, documentation address), that
-# with every module switched on the phone bar still fits the row (modules drop out in drop_order) and that it grows again
-# once the window closed, and that with a second output each bar's controls keep the window last focused on its own
-# output. Pictures go to MIOS_LIVE_OUT (kept) or a temporary folder (removed).
+# checks, through the bar's IPC state (target "bar-<output>"), the owner's decisions of 5 December 14:50 / 14:55: the
+# monitor's bar stays the thin bar (one bar row tall, as wide as its content) with or without a window, the phone's bar
+# grows with no window (golden ratio of the row and of its height) and collapses to its content with one; the bar never
+# carries a window's controls (each window has its own tab; on the phone the window menu opens from the window's tab);
+# the frames per second show on both outputs; the remote connection is an icon module of the bar (a fixture stats file
+# of the session's own RDP slot, documentation address); with every module switched on the phone bar still fits the row
+# (modules drop out in drop_order) and it grows again once the window closed; with a second output each bar keeps the
+# window last focused on its own output. Pictures go to MIOS_LIVE_OUT (kept) or a temporary folder (removed).
 # Negative control: MIOS_TOPBAR_TREE=<base tree> (its shell has no bar-<output> state: the checks FAIL).
 # AI-related: tests/test-topbar-ssot.py, usr/share/mios/quickshell/PanelWindow.qml, usr/share/mios/mios.toml
 # [desktop.topbar.layout] [desktop.nested.targets.headless], tools/native/mios-gen/src/nested_headless.rs
@@ -196,37 +197,40 @@ def main():
             phone = kind == 'phone'
             row = st.get('row_height', 0)
             check(f'{kind}: mobile verdict', st.get('mobile') is phone, st.get('mobile'))
-            check(f'{kind}: no window -> grown', st.get('grown') is True and not st.get('controls'), st.get('grown'))
-            want_w = span if phone else round(span / PHI)
-            check(f'{kind}: grown width = golden share of the row', abs(st.get('drawn', {}).get('width', 0) - want_w) <= 1,
-                  (st.get('drawn'), want_w))
-            check(f'{kind}: grown height = phi x row', abs(st.get('drawn', {}).get('height', 0) - round(row * PHI)) <= 1,
-                  st.get('drawn'))
+            if phone:
+                check('phone: no window -> grown', st.get('grown') is True and not st.get('controls'), st.get('grown'))
+                check('phone: grown width = the row', abs(st.get('drawn', {}).get('width', 0) - span) <= 1, st.get('drawn'))
+                check('phone: grown height = phi x row', abs(st.get('drawn', {}).get('height', 0) - round(row * PHI)) <= 1,
+                      st.get('drawn'))
+            else:
+                check('landscape: no window -> the thin bar (not grown, one row tall, as wide as its content)',
+                      st.get('grown') is False and st.get('surface', {}).get('height') == round(row)
+                      and st.get('surface', {}).get('width', 1e9) <= round(st.get('content_width', 0)) + 1, (st.get('surface'), st.get('content_width')))
+            check(f'{kind}: the frames per second show', st.get('modules', {}).get('fps') is True
+                  and str(st.get('fps_text', '')).endswith(' FPS'), st.get('fps_text'))
             check(f'{kind}: remote connection is a module of the bar',
                   st.get('modules', {}).get('remote') is True and st.get('remote_text') == '\U000f011c'
                   and st.get('modules', {}).get('clock') is True,
                   st.get('remote_text'))
             check(f'{kind}: window opened', open_window())
             st = shot(f'{kind}-window')
-            want = ['close', 'menu'] if phone else None
-            ctl = st.get('controls') or []
-            check(f'{kind}: the window controls are in the bar',
-                  ctl == want if phone else (ctl[0] == 'close' and ctl[-1] == 'menu' and len(ctl) >= 4), ctl)
+            check(f'{kind}: the bar carries no window controls (each window has its own tab)',
+                  not st.get('controls') and st.get('controls_in_bar') is False, st.get('controls'))
             check(f'{kind}: collapsed to its content', st.get('grown') is False
-                  and st.get('drawn', {}).get('width', 0) <= span and st.get('drawn', {}).get('height') == round(row), st.get('drawn'))
+                  and st.get('drawn', {}).get('width', 0) <= span and round(st.get('drawn', {}).get('height', 0)) == round(row), st.get('drawn'))
             check(f'{kind}: the remote module stays in the collapsed bar',
                   st.get('modules', {}).get('remote') is True and st.get('remote_text') == '\U000f011c', st.get('dropped'))
+            check(f'{kind}: the frames per second stay', st.get('modules', {}).get('fps') is True, st.get('dropped'))
             if phone:
-                check('phone: the row and every target are the touch target tall',
-                      row >= st.get('touch_target', 1e9) and st.get('hit', 0) >= st.get('touch_target', 1e9), (row, st.get('hit')))
-            ipc(f'bar-{output}', 'openMenu')
-            time.sleep(1.2)
-            st = shot(f'{kind}-window-menu')
-            check(f'{kind}: the window menu opens from the bar', st.get('popup') == 'controls', st.get('popup'))
-            ipc(f'bar-{output}', 'close')
+                check('phone: the bar sits between the window\'s tabs', st.get('tabs_in_row') is True, st.get('tabs_in_row'))
+                ipc(f'bar-{output}', 'openMenu')
+                time.sleep(1.2)
+                st = shot(f'{kind}-window-menu')
+                check('phone: the window menu opens from the window\'s tab', st.get('popup') == 'controls', st.get('popup'))
+                ipc(f'bar-{output}', 'close')
             close_all()
             st = shot(f'{kind}-closed-again')
-            check(f'{kind}: grows again with the window gone', st.get('grown') is True, st.get('drawn'))
+            check(f'{kind}: grows again with the window gone only on the phone', st.get('grown') is phone, st.get('drawn'))
         # every module on: the phone bar still fits its row (modules drop out in drop_order)
         # (written into the private user tier only: never the operator's settings)
         user.write_text(user_tier(bridge / 'theme.json', '[desktop.topbar.visibility]\n' + ''.join(

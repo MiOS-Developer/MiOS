@@ -8,6 +8,7 @@ Requisite=graphical-session.target
 [Service]
 Type=exec
 ExecStart=/usr/bin/miosd resume serve
+RemainAfterExit=yes
 Restart=on-failure
 RestartSec=2
 

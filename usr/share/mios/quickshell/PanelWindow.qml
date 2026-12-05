@@ -1,15 +1,18 @@
 // AI-hint: MiOS top bar, the ONE bar of every output ([desktop.topbar.layout]): the monitor, a remote or phone display,
 // a desktop of one's own and a nested session run this same bar with the same modules and glass; only its size follows
-// the output. With layout.window_controls the bar carries the focused window's controls at its start (the hyprbars
-// buttons -- close, minimize, maximize -- and the window menu; collapsed to close + menu on mobile or narrow outputs,
-// controls_collapse) and the surface spans the output's top row: the bar collapses to its content when a window is on
-// the output and grows (grown_width_ratio / _portrait, grown_height_ratio, grown_items) when none is, on the layout's
-// motion leaf; modules that do not fit drop out in drop_order; on a mobile output the row is the hyprbars touch_target
-// tall and every item that wide a target. Remote connection facts are the "remote" module.
+// the output. Each window carries its own controls (its hyprbars tab; on a mobile output the hyprbars mobile tabs, and
+// the bar sits in the room between them); the bar is as wide as its content and one bar row tall. With no window on
+// the output it grows (grown_width_ratio / _portrait, grown_height_ratio, grown_items) where grow_when_empty allows it:
+// "narrow" = only on a small output (the [desktop.mobile] verdict), "always", "never" -- a desktop monitor keeps the
+// thin bar. Modules that do not fit drop out in drop_order (clock, settings and fps never do). The frames per second
+// show on every output: the output's own rate (a monitor icon) or, on a remote output with a client, the frames the
+// client gets (a remote-desktop icon), beside the focused window's rate (a window icon). The connected remote device
+// is the "remote" module, an icon. Optional (layout.window_controls): the focused window's controls ride at the bar's
+// start instead (the hyprbars buttons and the window menu; collapsed to close + menu per controls_collapse; on a mobile
+// output the row is then the hyprbars touch_target tall).
 // The status island. Width follows its live contents: drawer mark, workspace, network/sound/battery, system
 // monitor (Sysmon.qml: CPU, RAM, GPU, hottest temperature, network rate, [desktop.topbar.sysmon]; hover or tap opens
-// its details), frames per second ("<output> FPS/<focused window> FPS", the window part from mios-pacing's
-// focused-window meter, hidden when unknown), brief date (opens a native calendar),
+// its details), frames per second ("<monitor icon> 60 FPS  <window icon> 0 FPS"; fpsText), brief date (opens a native calendar),
 // SSOT 12/24-hour clock, and a power menu with settings and account. Every command and format
 // resolves from [desktop.topbar] through the SSOT bridge. Popups grow out of their trigger and melt
 // back into it (MeltPopup.qml, [desktop.topbar] popup_ms); IPC target "topbar" opens them headlessly.
@@ -63,14 +66,20 @@ QS.PanelWindow {
     function shown(key) {
         return typeof shellState.topbarShown === "function" ? shellState.topbarShown(key) : (!bar.visibility || bar.visibility[key] !== false)
     }
+    // Frames per second, on every output (owner 2026-12-05 14:55: "FPS shows on all desktops"): what this output shows
+    // per second -- the compositor's rate for it (mios-pacing), or on a remote output with a client attached the frames
+    // that client gets (remoteFrames) -- and the focused window's own committed rate beside it when that window is on
+    // this output (mios-pacing's focused-window meter; 0 = the window drew nothing, hidden when unknown). Each part
+    // names its source by an icon, so "60 / 0" never reads as a missing remote client.
     readonly property real outputFps: typeof shellState.fpsFor === "function" ? shellState.fpsFor(screen.name) : -1
-    // The focused window's own frame rate beside the output's: "<host> FPS/<window> FPS"; the window part is hidden
-    // when unknown (mios-pacing's focused-window meter; only the island of the window's output shows it).
     readonly property real windowFps: typeof shellState.windowFpsFor === "function" ? shellState.windowFpsFor(screen.name) : -1
-    readonly property string fpsText: (remoteFrames ? (outputFps >= 0 ? outputFps.toFixed(1) + " RDP FPS" : "RDP FPS —")
-                                                    : (outputFps >= 0 ? outputFps + " FPS" : "FPS —"))
-                                      + (windowFps >= 0 ? "/" + windowFps + " FPS" : "")
-    readonly property bool remoteFrames: typeof shellState.isRemoteOutput === "function" && shellState.isRemoteOutput(screen.name)
+    readonly property bool remoteFrames: typeof shellState.fpsDelivered === "function" && shellState.fpsDelivered(screen.name)
+    readonly property string fpsText: (remoteFrames ? "\u{f08b9} " : "\u{f0379} ")
+                                      + (outputFps < 0 ? "—" : remoteFrames ? outputFps.toFixed(1) : String(Math.round(outputFps))) + " FPS"
+                                      + (windowFps >= 0 ? "  \u{f08c6} " + windowFps + " FPS" : "")
+    readonly property string fpsName: (remoteFrames ? "Frames the remote device gets: " : "Frames this display shows: ")
+                                      + (outputFps < 0 ? "unknown" : (remoteFrames ? outputFps.toFixed(1) : String(Math.round(outputFps))) + " per second")
+                                      + (windowFps >= 0 ? "; focused window: " + windowFps + " per second" : "")
     property bool batteryHoverOpen: false
     property bool batteryPanelHovered: false
     readonly property bool batteryHovering: batteryItemsHover.hovered || batteryPanelHovered
@@ -146,10 +155,22 @@ QS.PanelWindow {
 
     // ---- the one bar ([desktop.topbar.layout]) -------------------------------------------------------------------
     readonly property var layout: bar.layout || ({})
-    // The focused window's controls ride in the bar (and the windows' own tabs are off: mios-gen render-hyprland).
+    // Optional: the focused window's controls ride in the bar (window_controls; the vendor keeps them on each window).
     readonly property bool controlsInBar: layout.window_controls === true
-    // The surface spans the output's top row and the bar moves and resizes inside it (mobile, or controls in the bar).
-    readonly property bool spanRow: mobile || controlsInBar
+    // The windows' own mobile tabs share this output's row: the bar sits in the room between them.
+    readonly property bool tabsInRow: mobile && !controlsInBar
+    // grow_when_empty: "narrow" (the default) = only on a small output -- the [desktop.mobile] verdict (Mobile.qml: a
+    // phone, a portrait or narrow remote display) --, "always", "never"; true / false as "always" / "never".
+    readonly property string growMode: {
+        const g = layout.grow_when_empty
+        if (g === true) return "always"
+        if (g === false) return "never"
+        return g === "always" || g === "never" ? g : "narrow"
+    }
+    readonly property bool growsHere: growMode === "always" || (growMode === "narrow" && mobile)
+    // The surface spans the output's top row and the bar moves and resizes inside it (mobile, the controls in the bar,
+    // or an output the bar may grow on); elsewhere it is the bar itself, centred.
+    readonly property bool spanRow: mobile || controlsInBar || growsHere
     readonly property bool portrait: !!screen && screen.height > screen.width
     // Windows shown on this output now (its active workspace and a special workspace shown over it; hidden / unmapped
     // ones do not count).
@@ -158,7 +179,7 @@ QS.PanelWindow {
         return !!t && !(o && (o.hidden === true || o.mapped === false))
     })
     readonly property bool hasWindow: shownWindows.length > 0
-    readonly property bool grown: controlsInBar && layout.grow_when_empty !== false && !hasWindow && !overFullscreen
+    readonly property bool grown: growsHere && spanRow && !hasWindow && !overFullscreen
     function ratio(v, d) { const n = Number(v); return isFinite(n) && n > 0 ? n : d }
     // grown_width_ratio(_portrait) / grown_height_ratio from the SSOT; unset = no growth (the content's width, the row's
     // height): the shell types no ratio of its own.
@@ -194,9 +215,10 @@ QS.PanelWindow {
     // that drop out in drop_order until the rest fits the row. Widths are the items' own (independent of visibility).
     readonly property var dropOrder: Array.isArray(layout.drop_order) ? layout.drop_order : []
     function wanted(key) { return shown(key) || (grown && grownItems.indexOf(key) >= 0) }
-    readonly property real rowMaxWidth: Math.max(0, outputWidth / ui - 2 * Glass.gap - Glass.bar)
+    // The room the bar may take (shell units, the bar's own end padding off): the row between the edge margins, or on a
+    // mobile output the room the windows' tabs leave.
+    readonly property real rowMaxWidth: Math.max(0, (tabsInRow ? tabsGoal.w : outputWidth - 2 * islandMargin) / ui - Glass.bar)
     readonly property var dropped: {
-        if (!spanRow) return []
         const items = moduleWidths()
         let total = 0, n = 0
         for (const k in items) { total += items[k]; n++ }
@@ -286,17 +308,23 @@ QS.PanelWindow {
         for (const t of (screenWindows || [])) out = out.concat(tabsOf(t))
         return out
     }
-    // The island's goal: the largest contiguous free horizontal segment between [islandMargin, W - islandMargin]
-    // that maintains at least islandMargin clearance from every tab on its row (1D free-span interval algorithm).
-    readonly property var islandGoal: controlsInBar ? barGoal : tabsGoal
-    // The one bar: collapsed to its content (centred) with a window on the output, grown with none.
+    readonly property var islandGoal: barGoal
+    // The one bar: collapsed to its content with a window on the output, grown with none where it may grow. Its room is
+    // the row between the edge margins, or on a mobile output the largest room the windows' tabs leave (tabsGoal); it is
+    // centred on the output when it fits there, else centred in its room.
     readonly property real contentWidth: (row.implicitWidth + Glass.bar) * ui
     readonly property var barGoal: {
         const W = outputWidth
-        const span = Math.max(0, W - 2 * islandMargin)
-        const w = Math.round(Math.min(span, Math.max(contentWidth, grown ? span * grownWidthRatio : 0)))
-        return ({ x: Math.round((W - w) / 2), w: w, h: Math.round(rowHeight * (grown ? grownHeightRatio : 1) * ui) })
+        const room = tabsInRow ? tabsGoal : ({ x: islandMargin, w: Math.max(0, W - 2 * islandMargin) })
+        const h = Math.round(rowHeight * (grown ? grownHeightRatio : 1) * ui)
+        if (!(room.w > 0)) return ({ x: room.x, w: 0, h: h })
+        const w = Math.round(Math.min(room.w, Math.max(contentWidth, grown ? room.w * grownWidthRatio : 0)))
+        let x = Math.round((W - w) / 2)
+        if (x < room.x || x + w > room.x + room.w) x = Math.round(room.x + (room.w - w) / 2)
+        return ({ x: x, w: w, h: h })
     }
+    // The room between the windows' tabs: the largest contiguous free horizontal segment between [islandMargin,
+    // W - islandMargin] that keeps at least islandMargin clear of every tab on its row (1D free-span interval algorithm).
     readonly property var tabsGoal: {
         const W = screen ? screen.width : 0
         if (W <= 2 * islandMargin) return ({ x: 0, w: 0 })
@@ -379,10 +407,12 @@ QS.PanelWindow {
     property real islandH: islandHeight
     property bool islandPlaced: false
     property var islandTarget: ({ x: 0, w: 0 })
-    readonly property var islandMotion: controlsInBar ? Mobile.motion(typeof layout.motion === "string" ? layout.motion : "fadeIn")
-                                                      : Mobile.motion(typeof mobileCfg.island_motion === "string" ? mobileCfg.island_motion : "fadeIn")
+    // Between the windows' tabs the bar moves on the tabs' leaf ([desktop.mobile] island_motion / island_hold); elsewhere
+    // on the layout's (motion / motion_hold).
+    readonly property var islandMotion: !tabsInRow ? Mobile.motion(typeof layout.motion === "string" ? layout.motion : "fadeIn")
+                                                   : Mobile.motion(typeof mobileCfg.island_motion === "string" ? mobileCfg.island_motion : "fadeIn")
     readonly property int islandHoldMs: {
-        const leaves = controlsInBar && Array.isArray(layout.motion_hold) ? layout.motion_hold
+        const leaves = !tabsInRow && Array.isArray(layout.motion_hold) ? layout.motion_hold
                      : Array.isArray(mobileCfg.island_hold) ? mobileCfg.island_hold : ["windowsOut", "fadeOut"]
         let ms = 0
         for (const l of leaves) { const m = Mobile.motion(String(l)); if (m) ms = Math.max(ms, m.duration) }
@@ -402,8 +432,9 @@ QS.PanelWindow {
         if (Math.abs(g.x - islandTarget.x) < 0.5 && Math.abs(g.w - islandTarget.w) < 0.5 && Math.abs(gh - (islandTarget.h !== undefined ? islandTarget.h : islandHeight)) < 0.5) return
         // an edge moving inward = a tab (or a window) arrived: out of its way now; only outward = it left: after it melted
         const inward = g.x > islandX + 0.5 || g.x + g.w < islandX + islandW - 0.5 || gh < islandH - 0.5
-        // the one bar waits only to grow (the last window closing); content changes follow at once
-        if (controlsInBar ? !(gh > islandH + 0.5) : inward) { islandHold.stop(); animateIsland() }
+        // the bar waits only to grow (the last window closing) or, between tabs, to widen (a tab left); the rest follows
+        // at once
+        if (tabsInRow ? inward : !(gh > islandH + 0.5)) { islandHold.stop(); animateIsland() }
         else islandHold.restart()
     }
     function animateIsland() {
@@ -528,8 +559,9 @@ QS.PanelWindow {
     margins.top: islandTop
     implicitWidth: spanRow ? outputWidth
                            : Math.min(Math.ceil((row.implicitWidth + Glass.bar) * ui), outputWidth - Math.round(2 * Glass.gap * ui))
-    // the surface is as tall as the grown bar (the reserved zone stays the collapsed row's: windows never move)
-    implicitHeight: Math.round(rowHeight * (controlsInBar && layout.grow_when_empty !== false ? grownHeightRatio : 1) * ui)
+    // the bar row tall; on an output the bar may grow on, as tall as the grown bar (the reserved zone stays the collapsed
+    // row's: windows never move)
+    implicitHeight: Math.round(rowHeight * (growsHere ? grownHeightRatio : 1) * ui)
     // Design language ([theme.shell]): the zone is the bar row itself and the compositor adds margins.top, so a window
     // under the row starts at edge margin + bar -- its controls tab (bar tall, hyprbars) rises exactly into the row and
     // shares the island's and the app-menu pills' vertical centre (Glass.barCentre); desktop and mobile alike. Under a fullscreen window the zone is 0 (nothing
@@ -823,7 +855,7 @@ QS.PanelWindow {
                 }
                 Glyph {
                     id: wsGlyph
-                    visible: (pill.controlsInBar || !pill.mobile) && pill.fits("workspaces")
+                    visible: pill.fits("workspaces")
                     text: Hyprland.focusedWorkspace ? "\u{f0570} " + Hyprland.focusedWorkspace.id : ""
                     color: pill.theme.subtle
                 }
@@ -847,7 +879,7 @@ QS.PanelWindow {
                 }
                 Glyph {
                     id: soundGlyph
-                    visible: (pill.controlsInBar || !pill.mobile) && pill.fits("sound") && !!pill.sink && !!pill.sink.audio
+                    visible: pill.fits("sound") && !!pill.sink && !!pill.sink.audio
                     text: pill.volumeText
                     font.bold: pill.volumeOsd
                     Accessible.name: !pill.sink || !pill.sink.audio ? "Sound" : "Volume " + Math.round(pill.sink.audio.volume * 100) + "%"
@@ -881,16 +913,17 @@ QS.PanelWindow {
                     theme: pill.theme
                     keys: pill.mobile ? Sysmon.mobileItems : Sysmon.items
                     compact: pill.mobile
-                    // mobile: what is left of the island between the tabs after the other items
-                    maxWidth: pill.controlsInBar ? Math.max(0, pill.rowMaxWidth - pill.rowFixedWidth)
-                            : pill.mobile ? Math.max(0, island.width - 2 * Glass.gap - pill.rowFixedWidth) : 1e6
+                    // what is left of the bar's room (the row, or between the windows' tabs) after the other items
+                    maxWidth: Math.max(0, pill.rowMaxWidth - pill.rowFixedWidth)
                     onTapped: pill.popup = pill.popup === "sysmon" ? "" : "sysmon"
                 }
                 Glyph {
                     id: fpsGlyph
-                    // on a remote output the remote module carries the frames the client gets
+                    // on every output (never dropped for room, never tied to a remote client)
                     visible: pill.fits("fps")
                     text: pill.fpsText
+                    textFormat: Text.PlainText
+                    Accessible.name: pill.fpsName
                     Hit { onClicked: pill.popup = pill.popup === "sysmon" ? "" : "sysmon" }
                 }
 
@@ -901,7 +934,7 @@ QS.PanelWindow {
                 }
                 Glyph {
                     id: dateGlyph
-                    visible: (pill.controlsInBar || !pill.mobile) && pill.fits("date")
+                    visible: pill.fits("date")
                     text: Qt.formatDateTime(pill.now, pill.bar.date_format || "ddd d MMM")
                     color: pill.theme.subtle
                     Hit { onClicked: pill.popup = pill.popup === "calendar" ? "" : "calendar" }
@@ -920,7 +953,7 @@ QS.PanelWindow {
                 }
                 Glyph {
                     id: notificationsGlyph
-                    visible: (pill.controlsInBar || !pill.mobile) && pill.fits("notifications")
+                    visible: pill.fits("notifications")
                     width: height
                     horizontalAlignment: Text.AlignHCenter
                     text: NotifModel.dnd ? "\u{f009b}" : NotifModel.historyList.length > 0 ? "\u{f009a}" : "\u{f009c}"
@@ -1165,6 +1198,7 @@ QS.PanelWindow {
             for (const c of row.children) if (c.visible && c.width > 0) rowItems.push({ x: Math.round(c.x), w: Math.round(c.width) })
             return JSON.stringify({ output: pill.screen ? pill.screen.name : "", mobile: pill.mobile, portrait: pill.portrait,
                                     span: pill.spanRow, controls_in_bar: pill.controlsInBar, grown: pill.grown,
+                                    grow: pill.growMode, grows_here: pill.growsHere, tabs_in_row: pill.tabsInRow,
                                     has_window: pill.hasWindow, windows: pill.shownWindows.length,
                                     target: pill.targetAddress, focused: !!(pill.target && pill.target.activated),
                                     controls: pill.controlButtons.map(c => c.kind === "menu" ? "menu" : (c.button.closes ? "close" : c.button.icon)),
@@ -1179,6 +1213,7 @@ QS.PanelWindow {
                                                notifications: notificationsGlyph.visible, settings: settingsGlyph.visible,
                                                power: powerGlyph.visible },
                                     dropped: pill.dropped, remote_text: remoteGlyph.visible ? remoteGlyph.text : "",
+                                    fps_text: fpsGlyph.visible ? fpsGlyph.text : "", fps_source: pill.remoteFrames ? "rdp-delivered" : "compositor",
                                     glass: { fill: String(Glass.fill), radius: island.radius, namespace: pill.WlrLayershell.namespace,
                                              loaded: Glass.loaded },
                                     items: rowItems, popup: pill.popup })

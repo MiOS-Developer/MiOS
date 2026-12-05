@@ -44,6 +44,15 @@ are kept every `refresh_s`.
 The list is opened once per desktop: a restart of the service in the same
 desktop opens nothing.
 
+The service runs for as long as the desktop runs: `mios-desktop.target` upholds
+it (`Upholds=`), so systemd starts it whenever it is not running while the
+desktop is up -- also right after it is installed into a desktop that is
+already running (at the next `systemctl --user daemon-reload`), not only at the
+next login. Otherwise the desktop that runs when the update arrives would keep
+no list, and the first logout after the update would open nothing again. When
+it ends by itself (`enabled = false`, the desktop ending) it stays "active
+(exited)" and is not started again.
+
 A command line opens again exactly as it was started: a terminal started as
 `alacritty -e htop` runs `htop` again. The list keeps command lines as they were
 written; it is readable only by you. A program of another account, and the
@@ -56,6 +65,7 @@ opens again through its menu entry, with its own memory check and sandbox.
 - For yourself: `[desktop.resume] enabled = false` in `~/.config/mios/mios.toml`,
   or `systemctl --user mask mios-session-resume.service`
   (`systemctl --user unmask mios-session-resume.service` turns it on again).
+  `systemctl --user stop` does not turn it off: the desktop starts it again.
 - To forget the kept list: delete `~/.local/state/mios/session.json`.
 
 ## Checking it
