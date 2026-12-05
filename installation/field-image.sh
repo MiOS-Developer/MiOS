@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# AI-hint: Builds MiOS-Field images as an ordinary user: `memtest` (small UEFI memory test), `toolkit` (the MediCat-like repair tools of [field.toolkit], fetched, checked and laid out), `installer` (the MiOS ISO: the image live, and its installer), `plan` (what fits on the drive), `build` (the whole Ventoy drive, after a size plan against [field.image].size_mb) and `mios` (replace only the MiOS sources on a drive or image). Settings: mios.toml [field.*], [boot.grub.theme], [bootc_install].
-# AI-related: usr/share/mios/mios.toml, installation/mios-common.sh, tests/test-usb-format.py, tests/test-field-toolkit.py, tests/test-field-installer.py, usr/lib/dracut/modules.d/90mios-live/module-setup.sh, usr/libexec/mios/mios-field-install, usr/share/mios/ventoy/ventoy.json
+# AI-hint: Builds MiOS-Field images as an ordinary user: `memtest` (small UEFI memory test), `toolkit` (the MediCat-like repair tools of [field.toolkit], fetched, checked and laid out), `installer` (the MiOS ISO: the image live, and its installer), `xbox` (MiOS-Xbox: Windows 11 from Microsoft's own ESD, set up from [windows.xbox], asks which disk before it erases anything), `plan` (what fits on the drive), `build` (the whole Ventoy drive, after a size plan against [field.image].size_mb) and `mios` (replace only the MiOS sources on a drive or image). Settings: mios.toml [field.*], [boot.grub.theme], [bootc_install].
+# AI-related: usr/share/mios/mios.toml, installation/mios-common.sh, tests/test-usb-format.py, tests/test-field-toolkit.py, tests/test-field-installer.py, tests/test-mios-xbox-field-media.py, usr/lib/dracut/modules.d/90mios-live/module-setup.sh, usr/libexec/mios/mios-field-install, usr/libexec/mios/win/xbox/field_media.py, usr/share/mios/ventoy/ventoy.json
 set -euo pipefail
 
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -16,6 +16,9 @@ DATA_GUID=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7
 MEMTEST_PATH="Live_Operating_Systems/Memtest86+.efi"
 TARGET_COPY=/root/mios-field-drive   # the gitconfig maps the published addresses to a copy of the volume here
 LIVE=/run/mios-live                  # where the live MiOS mounts its medium (90mios-live)
+XBOX_MEDIA="$ROOT/usr/libexec/mios/win/xbox/field_media.py"
+# The Python side reads the same SSOT: this tree's mios.toml as the vendor layer, then /etc and the user's own.
+export MIOS_VENDOR_TOML="${MIOS_VENDOR_TOML:-$_MIOS_REPO_ROOT/mios.toml}" MIOS_VENDOR_TOML_D="${MIOS_VENDOR_TOML_D:-$ROOT/usr/lib/mios/mios.d}" 
 
 usage() {
     cat <<USAGE
@@ -31,11 +34,15 @@ Usage: ${0##*/} COMMAND ...
                              the person picks and confirms. IMAGE is in this user's podman
                              store; the default is [field.installer].image ([image].local_tag,
                              what 'just build' makes). ISO may be the file on a mounted drive.
+  xbox ISO                   MiOS-Xbox: Windows 11 from Microsoft's own download, set up
+                             from mios.toml [windows.xbox]. It lists the disks and erases
+                             only the one a person picks and confirms by typing.
   plan [DIR...]              What the drive holds and the space left; fails when less than
                              [field.image].reserve_mb would stay free.
   build IMAGE [DIR...]       The field drive: Ventoy, the start entries in mios.toml
-                             [field.image.files.*], the memory test and the MiOS sources. The
-                             content of each DIR is copied to the drive.
+                             [field.image.files.*] (downloaded, or made by the command their
+                             `build` names), the memory test, the toolkit and MiOS sources.
+                             The content of each DIR is copied to the drive.
   mios TARGET [MIOS [BOOTSTRAP]]
                              Replace only the MiOS sources. TARGET is an image, or the mounted
                              $(mios_ssot_value field.repo_partition label) volume of a drive. MIOS and BOOTSTRAP are a Git
@@ -106,6 +113,53 @@ cmd_memtest() { # IMAGE [FILE...]
     mcopy -i "$part" "$efi" ::/EFI/BOOT/BOOTX64.EFI
     for f in "$@"; do mcopy -i "$part" "$f" ::/; done
     log_ok "$img: Memtest86+ $(setting field.memtest version), starts with UEFI while Secure Boot is off"
+}
+
+cmd_xbox() { # ISO
+    (( $# == 1 )) || { usage >&2; exit 2; }
+    need curl python3 wimlib-imagex xorriso
+    local iso="$1" dir="$CACHE/xbox" esd sha edition layout media pe setup inst install stage pin ver from repo zip build
+    mkdir -p "$dir"
+    # Microsoft's catalog names the ESD and its sha256; the settings must agree with it before anything is fetched
+    fetch "$(setting field.xbox catalog_url)" "$(setting field.xbox catalog_sha256)" "$dir/catalog-$(setting field.xbox catalog_sha256 | head -c 12).xml"
+    python3 "$XBOX_MEDIA" catalog "$dir/catalog-$(setting field.xbox catalog_sha256 | head -c 12).xml" || die "the Windows download is not the one Microsoft's catalog lists"
+    sha="$(setting field.xbox esd_sha256)"; esd="$dir/windows-${sha:0:12}.esd"
+    fetch "$(setting field.xbox esd_url)" "$sha" "$esd"
+    layout="$(python3 "$XBOX_MEDIA" layout "$esd")" || die "$esd is not Microsoft's Windows ESD"
+    read -r media pe setup inst <<<"$layout"
+    edition="$(setting windows.xbox.source edition)"
+    install="$dir/install-${sha:0:12}-$edition-$(setting field.xbox compress | tr -c 'A-Za-z0-9\n' _).esd"
+    if [[ ! -f "$install" ]]; then
+        log_info "packing the $edition edition (once; this takes a while)"
+        rm -f "$install.part"
+        wimlib-imagex export "$esd" "$inst" "$install.part" --solid --recompress \
+            --compress="$(setting field.xbox compress)" --threads="$(setting field.xbox threads)" >/dev/null
+        mv "$install.part" "$install"
+    fi
+    pin="$(setting field.xbox cursor_pin)"; ver="$(setting "$pin" version)"
+    zip="$dir/$(setting "$pin.assets.windows" name)"
+    from="$(setting "$pin" repository_from)"; repo="$(setting "${from%.*}" "${from##*.}")"
+    fetch "https://github.com/$repo/releases/download/$(setting "$pin" tag_prefix)$ver/$(setting "$pin.assets.windows" name)" \
+        "$(setting "$pin.assets.windows" sha256)" "$zip"
+
+    stage="$dir/stage"; rm -rf "$stage"; mkdir -p "$stage"
+    wimlib-imagex apply "$esd" "$media" "$stage" --no-acls >/dev/null
+    rm -f "$stage/sources/install.wim" "$stage/sources/install.esd" "$stage/autounattend.xml"; mkdir -p "$stage/sources"
+    wimlib-imagex export "$esd" "$pe" "$stage/sources/boot.wim" --compress=LZX >/dev/null
+    wimlib-imagex export "$esd" "$setup" "$stage/sources/boot.wim" --compress=LZX --boot >/dev/null
+    ln -f "$install" "$stage/sources/install.esd" 2>/dev/null || cp "$install" "$stage/sources/install.esd"
+    build="$(wimlib-imagex info "$esd" "$inst" | sed -n 's/^Build: *//p;s/^Service Pack Build: *//p' | paste -sd. -)"
+    python3 "$XBOX_MEDIA" render --out "$stage" --cursor-zip "$zip" --windows-build "$build" || die "the MiOS part of MiOS-Xbox could not be made"
+    # an ISO 9660 file holds at most 4 GiB in one piece, and Windows reads no larger one
+    (( $(stat -c %s "$stage/sources/install.esd") < 4294967296 )) || die "install.esd is 4 GiB or more; raise [field.xbox].compress"
+    rm -f "$iso.part"
+    xorriso -as mkisofs -quiet -iso-level 3 -J -joliet-long -V "$(setting windows.xbox.build iso_label)" \
+        -b boot/etfsboot.com -no-emul-boot -boot-load-size 8 -hide boot.catalog \
+        -eltorito-alt-boot -e efi/microsoft/boot/efisys.bin -no-emul-boot \
+        -o "$iso.part" "$stage"
+    mv "$iso.part" "$iso"
+    rm -rf "$stage"
+    log_ok "$iso: Windows $build $edition from Microsoft, MiOS from $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo this tree) ($(( $(stat -c %s "$iso") / 1048576 )) MB)"
 }
 
 # The start entries of the drive: one name per [field.image.files.NAME] table.
@@ -339,11 +393,10 @@ cmd_fill() { # PARTITION_FILE MEMTEST_EFI [DIR...]
 cmd_build() { # IMAGE [DIR...]
     (( $# >= 1 )) || { usage >&2; exit 2; }
     need sfdisk mkntfs mkfs.vfat mcopy jq curl tar xzcat unshare ntfs-3g
-    local img="$1" efi n v vt p1 p1_end p3 total part
+    local img="$1" efi n b v vt p1 p1_end p3 total part
     shift
     efi="$(memtest_efi)" || exit 1
     for n in $(entries); do entry_file "$n" >/dev/null; done
-    budget "$efi" "$@" || die "the files do not fit on the drive (see above)"
     v="$(setting field.image ventoy_version)"
     fetch "$(setting field.image ventoy_url)/v$v/ventoy-$v-linux.tar.gz" "$(setting field.image ventoy_sha256)" "$CACHE/ventoy-$v.tar.gz"
     tar -xzf "$CACHE/ventoy-$v.tar.gz" -C "$CACHE"
@@ -354,7 +407,7 @@ cmd_build() { # IMAGE [DIR...]
     sfdisk -q "$img" <<TABLE
 label: gpt
 start=$START, size=$p1, type=$DATA_GUID, name="Ventoy"
-start=$p1_end, size=$VENTOY_SECTORS, type=$DATA_GUID, name="VTOYEFI", attrs="GUID:63"
+start=$p1_end, size=$VENTOY_SECTORS, type=$DATA_GUID, name="$(setting field.image ventoy_efi_label)", attrs="GUID:63"
 start=$p3, size=$(( total - START - p3 )), type=$DATA_GUID, name="$(setting field.repo_partition label)"
 TABLE
     # The same writes as Ventoy's own installer (VentoyWorker.sh) makes on a GPT drive.
@@ -402,6 +455,7 @@ entry_file() { # NAME -> path
     if [[ -n "$b" ]]; then
         case "$b" in
             installer) [[ -f "$file" ]] || cmd_installer "$file" >&2 ;;
+            xbox)      [[ -f "$file" ]] || { mkdir -p "$CACHE/files"; cmd_xbox "$file" >&2; } ;;
             *) die "[field.image.files.$n].build names no command of ${0##*/}: $b" ;;
         esac
     else
@@ -773,6 +827,7 @@ case "${1:-}" in
     memtest) shift; cmd_memtest "$@" ;;
     toolkit) shift; cmd_toolkit "$@" ;;
     installer) shift; cmd_installer "$@" ;;
+    xbox)    shift; cmd_xbox "$@" ;;
     plan)    shift; cmd_plan "$@" ;;
     build)   shift; cmd_build "$@" ;;
     mios)    shift; cmd_mios "$@" ;;

@@ -14944,7 +14944,8 @@ rpms_from = ["packages.looking-glass-build.pkgs"]
 # Refreshed by `just refresh-pins` (mios-bake-plan refresh-pins), never at build time.
 # `repository` (owner/name) or `repository_from` (the SSOT key that already names it);
 # `version_from` names an SSOT ref whose tag is the release (else the newest release);
-# asset `name` may carry {version}; asset tables are keyed by `uname -m` or noarch.
+# asset `name` may carry {version}; asset tables are keyed by `uname -m` or noarch (the image bake), or by
+# the system an asset is for (windows: MiOS-Xbox on the field drive).
 [build.pins.bibata]
 repository_from = "theme.cursor_linux.source_repo"   # [theme.cursor_linux].theme, read by automation/57-gnome.sh
 tag_prefix = "v"
@@ -14954,6 +14955,12 @@ version    = "2.0.7"
 name     = "Bibata-Modern-Classic.tar.xz"
 sha256   = "7d3495864e5bbef02f5e77de760b2905903b63c71495a78ef6306d19a3b556d8"
 vendored = "/usr/share/mios/vendored/cursors/bibata.tar.xz"   # baked offline when its sha256 matches
+
+# The Windows build of the same release, for MiOS-Xbox on the field drive ([field.xbox].cursor_pin). The
+# publisher lists no digest for this asset; the sha256 was taken from it on 5 December 2026, as for noarch.
+[build.pins.bibata.assets.windows]
+name     = "Bibata-Modern-Classic-Windows.zip"
+sha256   = "b98eca4077d6e7796ff7e710e4d220ca13439f1118160d1e7b3db9e91fdec2be"
 
 [build.pins.code_server]
 repository   = "coder/code-server"      # read by automation/59-tools.sh
@@ -21392,6 +21399,7 @@ label              = "MiOS-Field"
 ventoy_version     = "1.1.19"
 ventoy_url         = "https://github.com/ventoy/Ventoy/releases/download"
 ventoy_sha256      = "7eaa775fc5ecaef75ee81b5f0e98c976560db8e1d4032190ea8d70144da1e4a9"
+ventoy_efi_label   = "VTOYEFI"                  # Ventoy's own boot partition (its name in the table and its FAT label)
 
 # One table per start entry: where the file goes, its menu text, and where it comes from:
 # `url` and the publisher's `sha256` (downloaded once and checked), or `build`, the
@@ -21445,6 +21453,60 @@ dracut_omit        = "ostree dmsquash-live dmsquash-live-autooverlay dmsquash-li
 ram                = "50%"
 compression        = "zstd"
 compression_level  = 15
+
+# A start entry with `build` instead of url/sha256 is made by `installation/field-image.sh <build>`.
+[field.image.files.mios_xbox]
+path               = "Live_Operating_Systems/MiOS-Xbox.iso"
+build              = "xbox"
+title              = "MiOS-Xbox: Windows 11 gaming (asks which disk before it erases anything)"
+
+# MiOS-Xbox on the field drive, made by `installation/field-image.sh xbox ISO`. Windows comes only from
+# Microsoft: the Windows 11 Product XML Microsoft publishes on its download center (id 108396) names the
+# ESD file and its sha256; the build checks that this address and checksum are the ones in that catalog,
+# for the [windows.xbox.source] edition and the SSOT language, and then checks the file. Everything else is
+# MiOS's own, rendered from [windows.xbox] by usr/libexec/mios/win/xbox/field_media.py: local accounts,
+# region, OOBE, gaming home, registry settings, theme, cursors, fonts and OEM branding. The start of Windows
+# Setup runs <media_dir>/install.cmd: it lists the disks (model, size, volumes) and erases only the disk a
+# person picks and confirms by typing "<confirm_word> <number>"; Enter or anything else turns the machine
+# off with every disk unchanged. The install media itself (this drive, labels below) cannot be chosen.
+# Microsoft serves the ESD over http only; its integrity is the sha256 of Microsoft's https catalog.
+[field.xbox]
+catalog_url        = "https://download.microsoft.com/download/eb1cc454-1c9a-4c94-adf8-b30c7f3d03d1/products.xml"
+catalog_sha256     = "9a4da97c5b856fbf84850e8a347c16ef22184dfa58aa54e965b2db4143754da3"
+esd_url            = "http://dl.delivery.mp.microsoft.com/filestreamingservice/files/21e11ad2-318a-44c8-ba9d-a732655fcc35/26200.6584.250915-1905.25h2_ge_release_svc_refresh_CLIENTCONSUMER_RET_x64FRE_en-us.esd"
+esd_sha256         = "12fd7f1dd9a93244dd0f0aa55b9cea1f71697f183b6e20aa3fcf798383f28039"
+compress           = "LZMS:20"                  # wimlib-imagex: the one edition is re-packed solid at this level
+threads            = 4
+media_dir          = "MiOS-Xbox"                # folder on the ISO with install.cmd, unattend.xml and the MiOS files
+confirm_word       = "ERASE"                    # typed with the disk number: "ERASE 1"
+system_letter      = "S"                        # WinPE letters while installing (must be free)
+windows_letter     = "W"
+compact            = false                      # true = DISM /Compact (CompactOS): smaller, a little slower
+reboot_wait_s      = 15
+# Owner decision of 4 December 2026: [identity].default_password is the one login password everywhere,
+# also the published default, the way [field.sysrescue].password uses it.
+allow_published_password = true
+# Registry owners of [windows.xbox] whose software this media does not install (the OpenSSH server).
+registry_skip      = ["settings.ssh"]
+cursor_pin         = "build.pins.bibata"        # the Windows cursors: [build.pins.bibata].version, assets.windows
+
+[field.xbox.text]
+title              = "MiOS-Xbox: Windows 11 gaming"
+intro              = "This puts Windows 11 on ONE disk of this machine. Nothing has been changed yet."
+disks              = "The disks of this machine:"
+stick              = "this MiOS stick: cannot be chosen"
+empty              = "no volumes"
+choose             = "Type the number of the disk for Windows, or press Enter to cancel: "
+not_a_disk         = "There is no disk with that number."
+is_stick           = "That is the MiOS stick. Choose another disk."
+letters_busy       = "A drive letter needed for the installation is in use. Nothing was changed."
+warn               = "EVERYTHING on this disk will be erased:"
+confirm            = "To erase it and install Windows, type exactly:"
+other_cancels      = "Anything else cancels and turns the machine off."
+cancelled          = "Cancelled. No disk was changed. The machine turns off."
+working            = "Installing Windows. This takes 10 to 30 minutes. Do not turn the machine off."
+done               = "Windows is installed. Take the stick out: the machine starts Windows."
+failed             = "The installation stopped (see above). The machine stays on so you can read this."
 
 [field.live_chat]
 enabled            = true

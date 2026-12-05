@@ -219,8 +219,10 @@ def _walk_refs(node, prefix=""):
                 yield from _walk_refs(v, p)
 
 
-def resolve_ref(merged: dict, ref_path: str, target: str, credential: bool = False):
-    """Resolve one *_ref; missing or blank target -> SpecError naming both keys."""
+def resolve_ref(merged: dict, ref_path: str, target: str, credential: bool = False, published_default_ok: bool = False):
+    """Resolve one *_ref; missing or blank target -> SpecError naming both keys. A credential equal to the published
+    vendor default is refused unless the caller follows the owner's decision that it is the one login password
+    (published_default_ok: the field drive, [field.xbox].allow_published_password)."""
     val = _get(merged, target)
     if credential and target in ("identity.admin_password", "identity.user_password") and (
             val is _MISSING or val is None or (isinstance(val, str) and not val.strip())):
@@ -235,7 +237,7 @@ def resolve_ref(merged: dict, ref_path: str, target: str, credential: bool = Fal
         raise SpecError(target, f"{kind} (referenced by {_full(ref_path)})")
     if credential and not isinstance(val, str):
         raise SpecError(target, f"credential must be a string (referenced by {_full(ref_path)})")
-    if credential and isinstance(val, str) and val.strip().lower() == "mios":
+    if credential and not published_default_ok and isinstance(val, str) and val.strip().lower() == "mios":
         raise SpecError(target, f"credential equals vendor default 'mios' (referenced by {_full(ref_path)})")
     return val
 
@@ -377,7 +379,7 @@ def _lang_tag(locale_value: str, key: str) -> str:
     return f"{m.group(1)}-{m.group(2).upper()}"
 
 
-def render(merged: dict, layers: list[str] | None = None) -> dict:
+def render(merged: dict, layers: list[str] | None = None, published_default_ok: bool = False) -> dict:
     merged = copy.deepcopy(merged)
     x = _get(merged, ROOT)
     if x is _MISSING or not isinstance(x, dict):
@@ -390,7 +392,8 @@ def render(merged: dict, layers: list[str] | None = None) -> dict:
 
     resolved = {}
     for path, target in _walk_refs(x):
-        resolved[path] = resolve_ref(merged, path, target, credential=path in CREDENTIAL_REFS)
+        resolved[path] = resolve_ref(merged, path, target, credential=path in CREDENTIAL_REFS,
+                                     published_default_ok=published_default_ok)
 
     for i, comp in enumerate(x["components"]["ship"]):
         for f in ("name", "kind", "source"):
@@ -1484,10 +1487,10 @@ def _layers_with_fragment(fragment: str) -> list[str]:
     return vend + [fragment] + [host] + mios_toml._frags(host_d) + [user] + mios_toml._frags(user_d)
 
 
-def render_layers(layers: list[str] | None) -> dict:
+def render_layers(layers: list[str] | None, published_default_ok: bool = False) -> dict:
     merged = mios_toml.load_merged(layers) if layers is not None else mios_toml.load_merged()
     used = layers if layers is not None else mios_toml.layer_paths()
-    return render(merged, [p for p in used if os.path.isfile(p)])
+    return render(merged, [p for p in used if os.path.isfile(p)], published_default_ok=published_default_ok)
 
 
 def _write_atomic(path: str, text: str) -> None:

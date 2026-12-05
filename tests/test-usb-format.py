@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Unit and integration tests for the removable USB partition formatter and for the MiOS-Field image builder (memory test image, the size plan that stops an over-full drive, replacing the MiOS sources on a drive).
-# AI-related: usr/libexec/mios/deploy/usb_format.py, installation/field-image.sh, usr/share/mios/mios.toml, https://github.com/mios-dev/mios-bootstrap/blob/main/field/MiOS-Field.sh
+# AI-related: usr/libexec/mios/deploy/usb_format.py, installation/field-image.sh, tests/test-mios-xbox-field-media.py, usr/share/mios/mios.toml, https://github.com/mios-dev/mios-bootstrap/blob/main/field/MiOS-Field.sh
 """Unit and integration test suite for UsbFormatEngine and CLI."""
 
 from __future__ import annotations
@@ -278,6 +278,20 @@ reason = "not here"
         r = self.plan(16)
         self.assertNotEqual(r.returncode, 0, "a drive without room for reports was accepted")
         self.assertIn("5 MiB stay free (at least 8 MiB)", r.stdout)
+
+    def test_mios_xbox_is_a_start_entry_made_by_field_image(self):
+        import tomllib
+        with open(os.path.join(_ROOT, "usr", "share", "mios", "mios.toml"), "rb") as fh:
+            files = tomllib.load(fh)["field"]["image"]["files"]
+        commands = self.run_cmd("bash", FIELD_IMAGE, "--help").stdout
+        built = {n: f["build"] for n, f in files.items() if "build" in f}
+        self.assertEqual(built.get("mios_xbox"), "xbox")
+        for name, build in built.items():
+            self.assertIn(f"\n  {build} ", commands, f"[field.image.files.{name}].build names no command")
+            self.assertNotIn("url", files[name])
+        self.assertEqual(files["mios_xbox"]["path"], "Live_Operating_Systems/MiOS-Xbox.iso")
+        r = self.run_cmd("bash", FIELD_IMAGE, "xbox", check=False)
+        self.assertEqual(r.returncode, 2)
 
     def test_mios_refuses_a_folder_that_is_not_the_drive(self):
         self.repo("boot", {"a": "x"})
