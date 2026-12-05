@@ -287,7 +287,6 @@ _mios_input MIOS_SERVICES_AGENT_PIPE_GID MIOS_AGENT_PIPE_GID || { return 1 2>/de
 [ -n "${MIOS_AGENT_PIPE_PORT+x}" ] || MIOS_AGENT_PIPE_PORT="${MIOS_PORTS_AGENT_PIPE:-}"
 : "${MIOS_AGENT_PIPE_QUALITY_CHECK_EMPTY:=true}"
 : "${MIOS_AGENT_PIPE_QUALITY_CHECK_JSON:=true}"
-: "${MIOS_AGENT_PIPE_QUALITY_CHECK_PUNT:=true}"
 : "${MIOS_AGENT_PIPE_QUALITY_MIN_LENGTH:=5}"
 : "${MIOS_AGENT_PIPE_REFLEXION_ENABLE:=true}"
 : "${MIOS_AGENT_PIPE_REFLEXION_LIMIT:=2}"
@@ -765,9 +764,6 @@ _mios_input MIOS_ROUTING_BOOLEAN_PARAM_KEYWORDS MIOS_BOOLEAN_PARAM_KEYWORDS || {
 : "${MIOS_BRANDING_UI_FONT:=Geist}"
 : "${MIOS_BRANDING_WALLPAPER_STYLE:=10}"
 : "${MIOS_BRANDING_WINDOWS_ENABLE:=true}"
-_mios_input MIOS_ROUTING_BROWSER_ACTION_VERBS MIOS_BROWSER_ACTION_VERBS || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_ROUTING_BROWSER_ACTION_VERBS:=quote,read,tell,summarise,summarize,what is,what does,what say,what says,first sentence,the content,browse,extract,scrape,headline,article,say}"
-[ -n "${MIOS_BROWSER_ACTION_VERBS+x}" ] || MIOS_BROWSER_ACTION_VERBS="${MIOS_ROUTING_BROWSER_ACTION_VERBS:-}"
 : "${MIOS_BROWSER_AI_ENABLE:=true}"
 : "${MIOS_BROWSER_AI_PACKAGE:=Zen-Team.Zen-Browser.Twilight}"
 : "${MIOS_BROWSER_AI_PREFS:=browser.ml.enable|bool|true,browser.smartwindow.enabled|bool|true,browser.ml.chat.enabled|bool|true,browser.ml.chat.hideLocalhost|bool|false,browser.ml.chat.shortcuts|bool|true,browser.ml.chat.menu|bool|true,browser.ml.pageAssist.enabled|bool|true,browser.ml.linkPreview.enabled|bool|true}"
@@ -1170,15 +1166,6 @@ _mios_input MIOS_DESKTOP_COLOR_SCHEME MIOS_COLOR_SCHEME || { return 1 2>/dev/nul
 : "${MIOS_COMPLIANCE_REMEDIATE:=false}"
 : "${MIOS_COMPLIANCE_REPORT_PATH:=/usr/share/mios/compliance}"
 : "${MIOS_COMPLIANCE_SEVERITY_GATE:=high}"
-_mios_input MIOS_ROUTING_COMPOUND_ACTIONS MIOS_COMPOUND_ACTIONS || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_ROUTING_COMPOUND_ACTIONS:=type,write,enter,input,paste,put}"
-[ -n "${MIOS_COMPOUND_ACTIONS+x}" ] || MIOS_COMPOUND_ACTIONS="${MIOS_ROUTING_COMPOUND_ACTIONS:-}"
-_mios_input MIOS_ROUTING_COMPOUND_CONJUNCTIONS MIOS_COMPOUND_CONJUNCTIONS || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_ROUTING_COMPOUND_CONJUNCTIONS:=and,then}"
-[ -n "${MIOS_COMPOUND_CONJUNCTIONS+x}" ] || MIOS_COMPOUND_CONJUNCTIONS="${MIOS_ROUTING_COMPOUND_CONJUNCTIONS:-}"
-_mios_input MIOS_ROUTING_COMPOUND_CONNECTIVES MIOS_COMPOUND_CONNECTIVES || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_ROUTING_COMPOUND_CONNECTIVES:=in,and,then,with,on,to}"
-[ -n "${MIOS_COMPOUND_CONNECTIVES+x}" ] || MIOS_COMPOUND_CONNECTIVES="${MIOS_ROUTING_COMPOUND_CONNECTIVES:-}"
 : "${MIOS_COMPUTER_USE_APPROVAL_READ_ACTIONS:=find,list-element,screenshot,ground,atspi,window-list}"
 : "${MIOS_COMPUTER_USE_APPROVAL_VERBS:=pc_type,pc_key,pc_click,pc_click_element,pc_uia_set_value,cu_type,cu_key,cu_key_combo,cu_click,cu_act,windows_input,linux_input,virtual_controller}"
 : "${MIOS_COMPUTER_USE_BIND_ADDRESS:=127.0.0.1}"
@@ -2751,7 +2738,17 @@ _mios_input MIOS_URLS_DEV_LOOP_REPO MIOS_DEV_LOOP_REPO_URL || { return 1 2>/dev/
 : "${MIOS_DISPATCH_NODES_RESEARCH_ONLY:=false}"
 : "${MIOS_DISPATCH_NO_TOOL_CHOICE_HINTS:=llm_igpu}"
 : "${MIOS_DISPATCH_OFFLOAD_CPU:=false}"
+: "${MIOS_DISPATCH_OWN_WORDS_CHARS:=600}"
+: "${MIOS_DISPATCH_OWN_WORDS_ON_PROCESSOR:=false}"
+: "${MIOS_DISPATCH_OWN_WORDS_START_S:=3.0}"
 : "${MIOS_DISPATCH_PARALLEL_TOOLS_HINTS:=llm_heavy}"
+[ -n "${MIOS_DISPATCH_PARTS_AGAIN+x}" ] || MIOS_DISPATCH_PARTS_AGAIN='Writing {count} sections again'
+: "${MIOS_DISPATCH_PARTS_CHECKED:=true}"
+: "${MIOS_DISPATCH_PARTS_CHECKING:=Checking that the sections agree}"
+[ -n "${MIOS_DISPATCH_PARTS_PROGRESS+x}" ] || MIOS_DISPATCH_PARTS_PROGRESS='{done} of {total} sections are written'
+: "${MIOS_DISPATCH_PARTS_TIMEOUT_S:=300.0}"
+: "${MIOS_DISPATCH_PART_MAX_TOKENS:=700}"
+: "${MIOS_DISPATCH_PART_TIMEOUT_S:=45.0}"
 : "${MIOS_DISPATCH_PRIORITY_QUEUE_ENABLE:=true}"
 : "${MIOS_DISPATCH_PRIORITY_STARVATION_MS:=4000}"
 : "${MIOS_DISPATCH_REPUTATION_FLUSH_S:=300.0}"
@@ -4159,24 +4156,6 @@ _mios_input MIOS_VERSIONS_K3S MIOS_VERSION_K3S || { return 1 2>/dev/null || exit
 _mios_input MIOS_PATHS_LAUNCHER_SOCKET MIOS_LAUNCHER_SOCKET || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PATHS_LAUNCHER_SOCKET:=/run/mios-launcher/launcher.sock}"
 [ -n "${MIOS_LAUNCHER_SOCKET+x}" ] || MIOS_LAUNCHER_SOCKET="${MIOS_PATHS_LAUNCHER_SOCKET:-}"
-_mios_input MIOS_ROUTING_LAUNCH_FILLER_PHRASES MIOS_LAUNCH_FILLER_PHRASES || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_ROUTING_LAUNCH_FILLER_PHRASES:=for me please,on my desktop,on the desktop,right now,real quick,thank you,for me,please,thanks,now}"
-[ -n "${MIOS_LAUNCH_FILLER_PHRASES+x}" ] || MIOS_LAUNCH_FILLER_PHRASES="${MIOS_ROUTING_LAUNCH_FILLER_PHRASES:-}"
-_mios_input MIOS_ROUTING_LAUNCH_FOLLOWUP_EXCLUDE_PHRASES MIOS_LAUNCH_FOLLOWUP_EXCLUDE_PHRASES || { return 1 2>/dev/null || exit 1; }
-[ -n "${MIOS_ROUTING_LAUNCH_FOLLOWUP_EXCLUDE_PHRASES+x}" ] || MIOS_ROUTING_LAUNCH_FOLLOWUP_EXCLUDE_PHRASES='explain,what is,what does,what'"'"'s,mean,means,meaning,define,definition,how does,how to'
-[ -n "${MIOS_LAUNCH_FOLLOWUP_EXCLUDE_PHRASES+x}" ] || MIOS_LAUNCH_FOLLOWUP_EXCLUDE_PHRASES="${MIOS_ROUTING_LAUNCH_FOLLOWUP_EXCLUDE_PHRASES:-}"
-_mios_input MIOS_ROUTING_LAUNCH_FOLLOWUP_PHRASES MIOS_LAUNCH_FOLLOWUP_PHRASES || { return 1 2>/dev/null || exit 1; }
-[ -n "${MIOS_ROUTING_LAUNCH_FOLLOWUP_PHRASES+x}" ] || MIOS_ROUTING_LAUNCH_FOLLOWUP_PHRASES='didn'"'"'t launch,did not launch,didn'"'"'t open,did not open,didn'"'"'t start,did not start,didn'"'"'t come up,did not come up,didn'"'"'t work,did not work,wouldn'"'"'t open,would not open,no window,nothing happened,nothing opened,never opened,never launched,not opening,not launching,isn'"'"'t open,is not open,isn'"'"'t running,is not running,won'"'"'t open,won'"'"'t launch,doesn'"'"'t open,does not open,failed to open,failed to launch'
-[ -n "${MIOS_LAUNCH_FOLLOWUP_PHRASES+x}" ] || MIOS_LAUNCH_FOLLOWUP_PHRASES="${MIOS_ROUTING_LAUNCH_FOLLOWUP_PHRASES:-}"
-_mios_input MIOS_ROUTING_LAUNCH_RETRY_PHRASES MIOS_LAUNCH_RETRY_PHRASES || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_ROUTING_LAUNCH_RETRY_PHRASES:=attempt to launch and verify,launch and verify,launch it and verify,try to launch and verify,open and verify,open it and verify,try launching it again,try launching again,try opening it again,try opening again,launch it again,open it again,start it again,run it again,try again,attempt again,retry,relaunch,re-launch,reopen,re-open,try once more,one more time,attempt to launch,attempt the launch,verify the launch,launch and confirm,open and confirm}"
-[ -n "${MIOS_LAUNCH_RETRY_PHRASES+x}" ] || MIOS_LAUNCH_RETRY_PHRASES="${MIOS_ROUTING_LAUNCH_RETRY_PHRASES:-}"
-_mios_input MIOS_ROUTING_LAUNCH_TARGET_LEAD_PHRASES MIOS_LAUNCH_TARGET_LEAD_PHRASES || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_ROUTING_LAUNCH_TARGET_LEAD_PHRASES:=the,a,an,my}"
-[ -n "${MIOS_LAUNCH_TARGET_LEAD_PHRASES+x}" ] || MIOS_LAUNCH_TARGET_LEAD_PHRASES="${MIOS_ROUTING_LAUNCH_TARGET_LEAD_PHRASES:-}"
-_mios_input MIOS_ROUTING_LAUNCH_TARGET_TRAIL_PHRASES MIOS_LAUNCH_TARGET_TRAIL_PHRASES || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_ROUTING_LAUNCH_TARGET_TRAIL_PHRASES:=application,program,app,window}"
-[ -n "${MIOS_LAUNCH_TARGET_TRAIL_PHRASES+x}" ] || MIOS_LAUNCH_TARGET_TRAIL_PHRASES="${MIOS_ROUTING_LAUNCH_TARGET_TRAIL_PHRASES:-}"
 [ -n "${MIOS_LAWS_LAWS+x}" ] || MIOS_LAWS_LAWS='{ applies_to = "both", enforced_by = "98-drift-checks.sh:check_usr_over_etc", id = 1, slug = "USR-OVER-ETC" },{ applies_to = "both", enforced_by = "98-drift-checks.sh:check_no_mkdir_in_var", id = 2, slug = "NO-MKDIR-IN-VAR" },{ applies_to = "bootc", enforced_by = "99-postcheck.sh:BOUND-IMAGES", id = 3, slug = "BOUND-IMAGES" },{ applies_to = "bootc", enforced_by = "98-drift-checks.sh:check_lint_is_final", id = 4, slug = "BOOTC-CONTAINER-LINT" },{ applies_to = "both", enforced_by = "99-postcheck.sh:UNIFIED-AI-REDIRECTS", id = 5, slug = "UNIFIED-AI-REDIRECTS" },{ applies_to = "bootc", enforced_by = "98-drift-checks.sh:check_quadlet_privilege", id = 6, slug = "UNPRIVILEGED-QUADLETS" },{ applies_to = "both", enforced_by = "98-drift-checks.sh:check_no_hardcode", id = 7, slug = "NO-HARDCODE" },{ applies_to = "both", enforced_by = "98-drift-checks.sh:check_projection_registry", id = 8, slug = "SSOT-PROJECTION" },{ applies_to = "both", enforced_by = "98-drift-checks.sh:check_var_closure", id = 9, slug = "ONE-CANONICAL-NAME" },{ applies_to = "both", enforced_by = "99-postcheck.sh:BARE-SAFE-ENV", id = 10, slug = "BARE-SAFE-ENV" },{ applies_to = "bootc", enforced_by = "99-postcheck.sh:SECRETS-NEVER-IN-ENV", id = 11, slug = "SECRETS-NEVER-IN-ENV" },{ applies_to = "both", enforced_by = "98-drift-checks.sh:check_dag_integrity,check_firstboot_degrade_open", id = 12, slug = "BAKE-NOT-FETCH" },{ applies_to = "both", enforced_by = "98-drift-checks.sh:check_resolver_twin_parity", id = 13, slug = "NATIVE-DROPINS" },{ applies_to = "both", enforced_by = "98-drift-checks.sh:check_target_languages,check_agentpipe_mypy", id = 14, slug = "TARGET-LANGUAGES" },{ applies_to = "both", enforced_by = "process:CLAUDE.md/AGENTS.md (both repos); parity via 98-drift-checks.sh checks 22+27", id = 15, slug = "DOUBLE-REPO-TRIPLE-CHECK" },{ applies_to = "both", enforced_by = "98-drift-checks.sh:check_template_conformance", id = 16, slug = "ONE-TEMPLATE-PER-TYPE" }'
 [ -n "${MIOS_LAWS_PROJECTION_REGISTRY_EXEMPT+x}" ] || MIOS_LAWS_PROJECTION_REGISTRY_EXEMPT='{ generator = "tools/native/mios-gen/src/hyprland_build.rs", reason = "builds the patched compositor RPM from the installed SRPM and [desktop.hyprland.compositor].patches; its only output is the RPM in --out (never a tracked file), and every patch is checked against the pristine source before the build" },{ generator = "tools/native/mios-gen/src/rpm_artifacts.rs", reason = "signs, retains and seals the custom RPMs a bake or fleet transaction built; it writes only those RPMs and their manifest under the --out/retention directories it is given (never a tracked file)" },{ generator = "tools/native/mios-gen/src/source_stage.rs", reason = "stages the root-overlay source and the exact-release Git seed into the image root during the Containerfile build; its outputs exist only in the built image, never in the tracked tree" }'
 : "${MIOS_LAWS_PROJECTION_REGISTRY_GENERATOR_GLOBS:=tools/generate-*.py,tools/render-*.py,tools/gen-*.py,tools/native/mios-gen/src/*.rs,tools/native/mios-unit-gen/src/lib*.rs,tools/native/mios-bake-plan/src/main*.rs,tools/native/generate-names-registry/src/main*.rs,tools/native/mios-task/src/overrides*.rs,tools/native/mios-size-ceiling/src/main*.rs,tools/native/mios-toolchain-pin/src/main*.rs,tools/native/mios-ai-config/src/main*.rs,tools/native/xtask/src/main*.rs,tools/native/mios-edge-status/src/main*.rs}"
@@ -4245,7 +4224,7 @@ _mios_input MIOS_ROUTING_LAUNCH_TARGET_TRAIL_PHRASES MIOS_LAUNCH_TARGET_TRAIL_PH
 : "${MIOS_LEGIBILITY_MAX_SHELL_LINES:=62131}"
 : "${MIOS_LEGIBILITY_MAX_TOOLING_PYTHON_LINES:=103348}"
 : "${MIOS_LEGIBILITY_MAX_TRACKED_FILES:=4397}"
-: "${MIOS_LEGIBILITY_MAX_TRACKED_MB:=716}"
+: "${MIOS_LEGIBILITY_MAX_TRACKED_MB:=715}"
 : "${MIOS_LEGIBILITY_PYTHON_AI_PLANE_PREFIXES:=usr/lib/mios/agent-pipe/,usr/lib/mios/agents/}"
 : "${MIOS_LEGIBILITY_TRACKED_MB_HEADROOM:=1}"
 _mios_input MIOS_PATHS_LIBEXEC_DIR MIOS_LIBEXEC_DIR || { return 1 2>/dev/null || exit 1; }
@@ -4260,13 +4239,16 @@ _mios_input MIOS_PATHS_LIBEXEC_DIR MIOS_LIBEXEC_DIR || { return 1 2>/dev/null ||
 : "${MIOS_LLAMACPP_CPU_NODE_MEMORY_SWAP_MAX:=512M}"
 : "${MIOS_LLAMACPP_CPU_NODE_MODEL_FILE:=LFM3-1.7B-Q8_0.gguf}"
 : "${MIOS_LLAMACPP_DISTRIBUTED_ARTIFACT_DIR:=/usr/libexec/mios/llamacpp-native}"
-: "${MIOS_LLAMACPP_DISTRIBUTED_BATCH:=512}"
+: "${MIOS_LLAMACPP_DISTRIBUTED_BATCH:=2048}"
 : "${MIOS_LLAMACPP_DISTRIBUTED_BUILD_BASE:=registry.fedoraproject.org/fedora:44}"
 : "${MIOS_LLAMACPP_DISTRIBUTED_BUILD_JOBS:=2}"
 : "${MIOS_LLAMACPP_DISTRIBUTED_CONTEXT:=32768}"
+: "${MIOS_LLAMACPP_DISTRIBUTED_CONTEXT_CHECKPOINTS:=4}"
 : "${MIOS_LLAMACPP_DISTRIBUTED_ENGINE:=llamacpp-rpc}"
 : "${MIOS_LLAMACPP_DISTRIBUTED_FACTS_FILE:=/var/lib/mios/distributed-inference/facts.json}"
+: "${MIOS_LLAMACPP_DISTRIBUTED_GIVE_WAY_LANES:=cpu}"
 : "${MIOS_LLAMACPP_DISTRIBUTED_HOST_RESERVE_MIB:=4096}"
+[ -n "${MIOS_LLAMACPP_DISTRIBUTED_HOST_TENSORS+x}" ] || MIOS_LLAMACPP_DISTRIBUTED_HOST_TENSORS='^(output|output_norm|token_embd)\.weight'
 : "${MIOS_LLAMACPP_DISTRIBUTED_IMAGE:=localhost/mios-llamacpp-native:latest}"
 : "${MIOS_LLAMACPP_DISTRIBUTED_MAX_FACT_AGE_S:=120}"
 : "${MIOS_LLAMACPP_DISTRIBUTED_MAX_PROOF_AGE_S:=86400}"
@@ -4278,9 +4260,9 @@ _mios_input MIOS_PATHS_LIBEXEC_DIR MIOS_LIBEXEC_DIR || { return 1 2>/dev/null ||
 : "${MIOS_LLAMACPP_DISTRIBUTED_ROUTE_FILE:=/var/lib/mios/distributed-inference/route.json}"
 : "${MIOS_LLAMACPP_DISTRIBUTED_SOURCE_COMMIT:=713fee7fb05ceb2d5850dece2233019254da2055}"
 : "${MIOS_LLAMACPP_DISTRIBUTED_SOURCE_URL:=https://github.com/ggml-org/llama.cpp.git}"
-: "${MIOS_LLAMACPP_DISTRIBUTED_UBATCH:=128}"
-: "${MIOS_LLAMACPP_DISTRIBUTED_WORKER_MEMORY_MIB:=4096}"
-: "${MIOS_LLAMACPP_DISTRIBUTED_WORKER_THREADS:=2}"
+: "${MIOS_LLAMACPP_DISTRIBUTED_UBATCH:=256}"
+: "${MIOS_LLAMACPP_DISTRIBUTED_WORKER_MEMORY_MIB:=16384}"
+: "${MIOS_LLAMACPP_DISTRIBUTED_WORKER_THREADS:=6}"
 : "${MIOS_LLAMACPP_DISTRIBUTED_WORKSPACE_MIB_PER_DEVICE:=1024}"
 : "${MIOS_LLAMACPP_ENABLE:=true}"
 : "${MIOS_LLAMACPP_GGUF_EMBEDDINGGEMMA_2_Q8_0_GGUF_FAMILY:=gemma}"
@@ -4490,9 +4472,6 @@ _mios_input MIOS_URLS_LOCAL_FORGE_REPO MIOS_LOCAL_FORGE_REPO || { return 1 2>/de
 [ -n "${MIOS_URLS_LOCAL_FORGE_REPO+x}" ] || MIOS_URLS_LOCAL_FORGE_REPO='http://localhost:'"${MIOS_PORTS_FORGE_HTTP:-}"'/mios/mios.git'
 [ -n "${MIOS_LOCAL_FORGE_REPO+x}" ] || MIOS_LOCAL_FORGE_REPO="${MIOS_URLS_LOCAL_FORGE_REPO:-}"
 : "${MIOS_LOCAL_TAG:=localhost/mios:latest}"
-_mios_input MIOS_ROUTING_LOCATION_SENSITIVE_PHRASES MIOS_LOCATION_SENSITIVE_PHRASES || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_ROUTING_LOCATION_SENSITIVE_PHRASES:=weather,forecast,near me,nearby,near here,around here,local news,local weather,local forecast,local events,local time,local traffic,local restaurants,my area,things to do,restaurants,closest store,closest restaurant,closest hospital,closest pharmacy,directions to}"
-[ -n "${MIOS_LOCATION_SENSITIVE_PHRASES+x}" ] || MIOS_LOCATION_SENSITIVE_PHRASES="${MIOS_ROUTING_LOCATION_SENSITIVE_PHRASES:-}"
 : "${MIOS_LOGGING_PIPELINE_BATCH_SIZE:=50}"
 : "${MIOS_LOGGING_PIPELINE_EMBEDDING_DIM:=768}"
 : "${MIOS_LOGGING_PIPELINE_ENABLE:=true}"
@@ -5562,12 +5541,6 @@ _mios_input MIOS_PORTS_WIN_LLM_LIGHT MIOS_PORT_WIN_LLM_LIGHT MIOS_WIN_LLM_LIGHT_
 : "${MIOS_POWER_UPS_DESC:=MiOS Uninterruptible Power Supply}"
 : "${MIOS_POWER_UPS_DRIVER:=usbhid-ups}"
 : "${MIOS_POWER_UPS_PORT:=auto}"
-_mios_input MIOS_ROUTING_PREFILTER_CLASSIFY_TIMEOUT_S MIOS_PREFILTER_CLASSIFY_TIMEOUT_S || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_ROUTING_PREFILTER_CLASSIFY_TIMEOUT_S:=6}"
-[ -n "${MIOS_PREFILTER_CLASSIFY_TIMEOUT_S+x}" ] || MIOS_PREFILTER_CLASSIFY_TIMEOUT_S="${MIOS_ROUTING_PREFILTER_CLASSIFY_TIMEOUT_S:-}"
-_mios_input MIOS_ROUTING_PREFILTER_CONVERSATIONAL_BYPASS_MODE MIOS_PREFILTER_CONVERSATIONAL_BYPASS_MODE || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_ROUTING_PREFILTER_CONVERSATIONAL_BYPASS_MODE:=model}"
-[ -n "${MIOS_PREFILTER_CONVERSATIONAL_BYPASS_MODE+x}" ] || MIOS_PREFILTER_CONVERSATIONAL_BYPASS_MODE="${MIOS_ROUTING_PREFILTER_CONVERSATIONAL_BYPASS_MODE:-}"
 : "${MIOS_PREFLIGHT_BUILD_MIN_DISK_FREE_GB:=20}"
 : "${MIOS_PREFLIGHT_BUILD_REQUIRED_TOOLS:=podman,git,just}"
 : "${MIOS_PREFLIGHT_MIN_DISK_FREE_GB:=280}"
@@ -5639,17 +5612,12 @@ _mios_input MIOS_WSL2_DEV_VM_QUADLET_NETWORK_MODE MIOS_QUADLET_DEV_NETWORK_MODE 
 [ -n "${MIOS_RECHUNK_MAX_LAYERS+x}" ] || MIOS_RECHUNK_MAX_LAYERS="${MIOS_BUILD_RECHUNK_MAX_LAYERS:-}"
 [ -n "${MIOS_REDIS_PORT+x}" ] || MIOS_REDIS_PORT="${MIOS_PORTS_REDIS:-}"
 : "${MIOS_REFACTOR_MAX_LINES:=800}"
-[ -n "${MIOS_REFACTOR_OVERSIZE+x}" ] || MIOS_REFACTOR_OVERSIZE='{ lines = 1375, path = "mios_pipe/federation/a2a.py" },{ lines = 686, path = "mios_pipe/federation/http_caps.py" },{ lines = 835, path = "mios_pipe/memory/knowledge.py" },{ lines = 1093, path = "mios_pipe/routing/agent_call.py" },{ lines = 1611, path = "mios_pipe/routing/chat.py" },{ lines = 1127, path = "mios_pipe/routing/dag_exec.py" },{ lines = 1143, path = "mios_pipe/routing/native_loop.py" },{ lines = 840, path = "mios_pipe/routing/portal.py" },{ lines = 1071, path = "mios_pipe/routing/refine.py" },{ lines = 992, path = "mios_pipe/routing/swarm.py" },{ lines = 908, path = "mios_pipe/routing/web_research.py" }'
+[ -n "${MIOS_REFACTOR_OVERSIZE+x}" ] || MIOS_REFACTOR_OVERSIZE='{ lines = 1375, path = "mios_pipe/federation/a2a.py" },{ lines = 686, path = "mios_pipe/federation/http_caps.py" },{ lines = 835, path = "mios_pipe/memory/knowledge.py" },{ lines = 1093, path = "mios_pipe/routing/agent_call.py" },{ lines = 1611, path = "mios_pipe/routing/chat.py" },{ lines = 1127, path = "mios_pipe/routing/dag_exec.py" },{ lines = 1143, path = "mios_pipe/routing/native_loop.py" },{ lines = 840, path = "mios_pipe/routing/portal.py" },{ lines = 992, path = "mios_pipe/routing/swarm.py" },{ lines = 908, path = "mios_pipe/routing/web_research.py" }'
 : "${MIOS_REFACTOR_SUBMODULE_ROOTS:=mios_pipe/}"
-: "${MIOS_REFINE_BYPASS_CHARS:=24}"
-: "${MIOS_REFINE_CHAT_CHARS:=40}"
-: "${MIOS_REFINE_DISPATCH_ARG_MAX_WORDS:=3}"
-: "${MIOS_REFINE_DISPATCH_CHARS:=60}"
 : "${MIOS_REFINE_ENABLE:=true}"
 [ -n "${MIOS_REFINE_ENDPOINT+x}" ] || MIOS_REFINE_ENDPOINT='http://localhost:'"${MIOS_PORTS_LLM_LIGHT:-}"
 : "${MIOS_REFINE_MAX_TOKENS:=1200}"
 : "${MIOS_REFINE_MODEL:=mios-agent}"
-: "${MIOS_REFINE_PROMOTE_CHARS:=100}"
 _mios_input MIOS_REFINE_TIMEOUT_SECONDS MIOS_REFINE_TIMEOUT_S || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_REFINE_TIMEOUT_SECONDS:=45}"
 [ -n "${MIOS_REFINE_TIMEOUT_S+x}" ] || MIOS_REFINE_TIMEOUT_S="${MIOS_REFINE_TIMEOUT_SECONDS:-}"
@@ -5659,9 +5627,6 @@ _mios_input MIOS_REFINE_TIMEOUT_SECONDS MIOS_REFINE_TIMEOUT_S || { return 1 2>/d
 : "${MIOS_RELIABILITY_GATE_ENABLED:=false}"
 : "${MIOS_RELIABILITY_PASS_AND_K_COUNT:=3}"
 : "${MIOS_RELIABILITY_PASS_AND_K_DGM_COUNT:=5}"
-_mios_input MIOS_ROUTING_REMEMBER_TRIGGER_PHRASES MIOS_REMEMBER_TRIGGER_PHRASES || { return 1 2>/dev/null || exit 1; }
-[ -n "${MIOS_ROUTING_REMEMBER_TRIGGER_PHRASES+x}" ] || MIOS_ROUTING_REMEMBER_TRIGGER_PHRASES='remember,note,save,keep in mind,don'"'"'t forget,make a note'
-[ -n "${MIOS_REMEMBER_TRIGGER_PHRASES+x}" ] || MIOS_REMEMBER_TRIGGER_PHRASES="${MIOS_ROUTING_REMEMBER_TRIGGER_PHRASES:-}"
 : "${MIOS_REMOTE_APPS_IDE_LABEL:=MiOS IDE (code-server in the full MiOS devcontainer image)}"
 : "${MIOS_REMOTE_APPS_IDE_TRANSPORT:=code-server}"
 : "${MIOS_REMOTE_APPS_ORDER:=ide}"
@@ -5972,10 +5937,6 @@ _mios_input MIOS_ROUTING_ROUTER_CTX MIOS_ROUTER_CTX || { return 1 2>/dev/null ||
 _mios_input MIOS_ROUTING_ROUTER_ENABLE MIOS_ROUTER_ENABLE || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_ROUTING_ROUTER_ENABLE:=true}"
 [ -n "${MIOS_ROUTER_ENABLE+x}" ] || MIOS_ROUTER_ENABLE="${MIOS_ROUTING_ROUTER_ENABLE:-}"
-_mios_input MIOS_ROUTING_WEB_SEARCH_TRIGGER_CONTEXTS MIOS_WEB_SEARCH_TRIGGER_CONTEXTS || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_ROUTING_WEB_SEARCH_TRIGGER_CONTEXTS:=web,internet,online}"
-_mios_input MIOS_ROUTING_WEB_SEARCH_TRIGGER_PHRASES MIOS_WEB_SEARCH_TRIGGER_PHRASES || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_ROUTING_WEB_SEARCH_TRIGGER_PHRASES:=search,look up,google,find,search the web,search online}"
 [ -n "${MIOS_RPC_IGPU_PORT+x}" ] || MIOS_RPC_IGPU_PORT="${MIOS_PORTS_RPC_IGPU:-}"
 [ -n "${MIOS_RUN_CREDENTIAL_INBOX_DIR+x}" ] || MIOS_RUN_CREDENTIAL_INBOX_DIR="${MIOS_PATHS_RUN_CREDENTIAL_INBOX_DIR:-}"
 [ -n "${MIOS_RUN_OPERATOR_TOGGLES+x}" ] || MIOS_RUN_OPERATOR_TOGGLES="${MIOS_PATHS_RUN_OPERATOR_TOGGLES:-}"
@@ -7803,8 +7764,6 @@ _mios_input MIOS_VERSIONS_FORGEJO MIOS_VERSION_FORGEJO || { return 1 2>/dev/null
 : "${MIOS_WEB_RESEARCH_SLUG_MIN_LEN:=12}"
 : "${MIOS_WEB_RESEARCH_SLUG_WEIGHT:=2}"
 : "${MIOS_WEB_RESEARCH_TOP_N:=6}"
-[ -n "${MIOS_WEB_SEARCH_TRIGGER_CONTEXTS+x}" ] || MIOS_WEB_SEARCH_TRIGGER_CONTEXTS="${MIOS_ROUTING_WEB_SEARCH_TRIGGER_CONTEXTS:-}"
-[ -n "${MIOS_WEB_SEARCH_TRIGGER_PHRASES+x}" ] || MIOS_WEB_SEARCH_TRIGGER_PHRASES="${MIOS_ROUTING_WEB_SEARCH_TRIGGER_PHRASES:-}"
 [ -n "${MIOS_WHISPER_GID+x}" ] || MIOS_WHISPER_GID="${MIOS_SERVICES_WHISPER_GID:-}"
 [ -n "${MIOS_WHISPER_PORT+x}" ] || MIOS_WHISPER_PORT="${MIOS_PORTS_WHISPER:-}"
 [ -n "${MIOS_WHISPER_UID+x}" ] || MIOS_WHISPER_UID="${MIOS_SERVICES_WHISPER_UID:-}"

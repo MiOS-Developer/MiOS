@@ -821,8 +821,9 @@ class Tools:
         driver, RAM, disk, failed/active service count, MiOS service health
         roll-up, and the full model list. ONE tool call, deterministic JSON.
 
-        Use this for any hardware/OS/system-overview question. NEVER guess
-        GPU or OS versions from memory -- always call this tool.
+        Use this for every question about the hardware, the OS or the state
+        of this machine. NEVER guess GPU or OS versions
+        from memory -- always call this tool.
 
         :return: JSON string with {ts, uptime_s, os{distro, kernel, arch,
             is_wsl, windows_host}, cpu{}, gpu[], memory{}, disk[],

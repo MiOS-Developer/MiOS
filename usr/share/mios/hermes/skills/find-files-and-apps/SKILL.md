@@ -5,9 +5,8 @@ description: |
   real filesystems generatively -- never from a hardcoded list of names
   or paths, never by guessing. Load this whenever you need to find where
   something IS (a binary, a config, a document, an installed app, a game,
-  an .exe/.lnk) before acting on it: "where is X", "find the X config",
-  "is X installed", "is X on disk anywhere", "resolve X to a launch
-  target", or any step that needs a concrete path. MiOS spans TWO
+  an .exe/.lnk) before acting on it, or for any step that needs a
+  concrete path. MiOS spans TWO
   filesystems -- the Linux side (FHS: /usr, /etc, /var, /home, flatpak
   app-ids, .desktop entries, $PATH) and the Windows side (/mnt/<drive>,
   the App Paths registry, the Start Menu, the NTFS file index). Each has

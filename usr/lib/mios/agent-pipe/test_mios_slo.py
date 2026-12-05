@@ -143,13 +143,6 @@ class TestQualityGate(unittest.TestCase):
         self.assertEqual(reason, "below_min_length")
         self.assertTrue(should_escalate(ok, local_exhausted=False))
 
-    def test_refusal_or_punt_fails(self):
-        punt = "I do not have access to that information in the provided context."
-        ok, reason = evaluate_quality(punt)
-        self.assertFalse(ok)
-        self.assertEqual(reason, "refusal_or_punt")
-        self.assertTrue(should_escalate(ok, local_exhausted=False))
-
     def test_malformed_json_fails(self):
         bad_json = '{"key": "value", "unclosed": '
         ok, reason = evaluate_quality(bad_json)

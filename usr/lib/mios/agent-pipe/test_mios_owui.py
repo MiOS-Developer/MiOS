@@ -208,6 +208,11 @@ def t_is_owui_task_prompt():
         "What is my monitor resolution, GPU, and Windows OS version?",
         "Search the web for the latest BeamNG.drive release version",
         "Can you suggest 3 games with realistic graphics?",
+        "Create a compact summary of ~/notes.txt",
+        "Summarize the conversation history in ~/chat.log",
+        "### Task: find search queries in my log and save them",
+        "Suggest 3 short follow up actions after my meeting with the landlord",
+        "Output a 3 to 6 word title for this chat about my trip",
     ]
     for n in negatives:
         check(f"task_prompt negative: {str(n)[:45]!r}", owui.is_owui_task_prompt(n) is False)

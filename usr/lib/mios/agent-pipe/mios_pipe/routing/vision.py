@@ -320,7 +320,7 @@ _CLIENT_TOOLS_IDENTITY = (
     "verify, never assume \"Windows 10\"). "
     "For reading web pages or articles, use fetch_page or fetch_url_markdown "
     "(NEVER run curl/wget via run_command to dump raw HTML). "
-    "For any 'latest', 'recent', 'current', 'new', or 'today' query, ALWAYS search "
+    "For facts that change with time, ALWAYS search "
     "with the current year shown at the top (NEVER 2023/2024/2025 unless the user "
     "explicitly requested that year). NEVER claim a past knowledge cutoff and NEVER "
     "fabricate specs, editions, or model names if fetch_page fails -- instead try a "
@@ -506,10 +506,6 @@ async def _client_tools_backend(req: dict) -> dict:
             target = await _pick_tool_backend_alternative(attempted)
     raise _ClientToolsBackendError("The tool backend is unavailable")
 
-_RECENCY_INTENT_RE = re.compile(
-    r"\b(?:latest|newest|most\s+recent|recent|current|today|this\s+year|new\s+releases?|upcoming)\b",
-    re.I,
-)
 _YEAR_RE = re.compile(r"\b(20\d{2})\b")
 _TOOL_CALL_TAG_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.S | re.I)
 _FENCE_JSON_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.S | re.I)
@@ -605,8 +601,8 @@ def _salvage_inline_tool_calls(msg: dict, tools: list, chat_id: str) -> dict:
 
 def _rewrite_stale_search_year(msg: dict, messages: list) -> dict:
     """Prevent local models from injecting hallucinated past years (e.g. 2024)
-    into `web_search` queries when the user asked for latest/recent information
-    without mentioning that past year."""
+    into `web_search` queries that ask for recent results (time_range), when the
+    user did not mention that past year."""
     if not isinstance(msg, dict) or not msg.get("tool_calls"):
         return msg
     user_texts = []
@@ -618,7 +614,7 @@ def _rewrite_stale_search_year(msg: dict, messages: list) -> dict:
             elif isinstance(c, list):
                 user_texts.append(" ".join(
                     str(p.get("text") or "") for p in c if isinstance(p, dict) and p.get("type") == "text"))
-    if not user_texts or not _RECENCY_INTENT_RE.search(user_texts[-1]):
+    if not user_texts:
         return msg
     user_years = set(_YEAR_RE.findall("\n".join(user_texts)))
     cur_year = datetime.datetime.now().astimezone().year
@@ -637,7 +633,7 @@ def _rewrite_stale_search_year(msg: dict, messages: list) -> dict:
                 args_obj = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
             except Exception:
                 args_obj = None
-            if isinstance(args_obj, dict) and isinstance(args_obj.get("query"), str):
+            if isinstance(args_obj, dict) and isinstance(args_obj.get("query"), str) and args_obj.get("time_range"):
                 orig_q = args_obj["query"]
 
                 def _fix_year(match):
@@ -688,20 +684,6 @@ _LIST_ITEM_RE = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s+")
 _TABLE_ROW_RE = re.compile(r"^\s*\|.*\|\s*$")
 _TABLE_SEP_RE = re.compile(r"^\s*\|[\s:\-|]+\|\s*$")
 _VERSION_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_.])(?:v\d+\.\d+(?:\.\d+)*|\d+\.\d+\.\d+)(?![A-Za-z0-9_.])", re.I)
-_HTTP_URL_RE = re.compile(r"https?://[^\s<>\"'\)\]]+", re.I)
-_EXPLICIT_WEB_SEARCH_RE = re.compile(
-    r"\b(?:search\s+the\s+web|web\s+search|look\s+up\b.{0,40}\b(?:web|online|internet)|from\s+the\s+web|search\s+online)\b",
-    re.I,
-)
-_EXPLICIT_OPEN_URL_RE = re.compile(
-    r"\b(?:open|browse|visit|navigate\s+to|load|launch)\b.{0,60}https?://",
-    re.I,
-)
-_PROTOCOL_URI_RE = re.compile(r"\b([a-zA-Z][a-zA-Z0-9+.-]{1,24}://[^\s<>\"'\)\]]+)")
-_EXPLICIT_URI_OPEN_RE = re.compile(
-    r"\b(?:open|browse|visit|navigate\s+to|load|launch|start|run)\b.{0,80}([a-zA-Z][a-zA-Z0-9+.-]{1,24}://[^\s<>\"'\)\]]+)",
-    re.I,
-)
 _SHELL_TOOL_NAMES = frozenset({
     "run_command", "run_in_shell", "run_sandboxed_code", "coderun",
     "mios_native_run_command", "mios_native_run_sandboxed_code", "mios_native_coderun",
@@ -742,11 +724,6 @@ _PY_GUI_CMD_ARG_RE = re.compile(
     r"['\"](?:xdg-open|gio|kioclient|wslview|mios-launch|mios-open-url|mios-gui|explorer(?:\.exe)?)['\"]",
     re.I,
 )
-_FALSE_WINDOW_CLAIM_RE = re.compile(
-    r"(?:open_app|launch_app|launch_windows_app).{0,80}(?:already\s+open|open\s+window|existing\s+window|must\s+be\s+open)"
-    r"|(?:only\s+works?\s+(?:when|if)\s+(?:a|the)\s+window\s+is\s+(?:already\s+)?open)",
-    re.I,
-)
 _SYNTHESIS_GROUNDING_ANCHOR = (
     "[Tool synthesis rule: Base your final reply strictly on the actual tool outputs "
     "returned in this turn. Include requested tool results (folder/file names, apps, "
@@ -772,93 +749,6 @@ def _last_user_text_and_tail(messages: list) -> tuple[str, list]:
     if last_idx < 0:
         return "", []
     return last_text, messages[last_idx + 1:]
-
-
-def _turn_called_tool_names(messages: list) -> set[str]:
-    _, tail = _last_user_text_and_tail(messages)
-    called: set[str] = set()
-    for m in tail:
-        if not isinstance(m, dict):
-            continue
-        if m.get("role") == "assistant":
-            for tc in (m.get("tool_calls") or []):
-                if isinstance(tc, dict):
-                    fn = str((tc.get("function") or {}).get("name") or "").strip().lower()
-                    if fn:
-                        called.add(fn)
-        elif m.get("role") == "tool":
-            nm = str(m.get("name") or "").strip().lower()
-            if nm:
-                called.add(nm)
-    return called
-
-
-def _missing_required_client_tool(messages: list, tools: list) -> tuple[Optional[str], str]:
-    """Detect when a user explicitly requested an advertised web_search or
-    open_url action that has NOT been executed yet in this turn, so the model
-    cannot skip the tool and fabricate results or fake browser-open claims."""
-    if not tools:
-        return None, ""
-    tool_names = {
-        str(((t.get("function") or {}).get("name") or t.get("name") or "")).strip()
-        for t in tools if isinstance(t, dict)
-    }
-    user_text, _ = _last_user_text_and_tail(messages)
-    if not user_text.strip():
-        return None, ""
-    called = _turn_called_tool_names(messages)
-
-    if "web_search" in tool_names and not called.intersection({
-        "web_search", "fetch_page", "mios_native_web_search", "mios_native_fetch_page"
-    }):
-        routed_domain = None
-        try:
-            from mios_pipe.routing import chat as _chat_mod
-            rd_var = getattr(_chat_mod, "_routed_domain_var", None)
-            if rd_var is not None and hasattr(rd_var, "get"):
-                routed_domain = rd_var.get(None)
-        except Exception:  # noqa: BLE001
-            routed_domain = None
-        if _EXPLICIT_WEB_SEARCH_RE.search(user_text) or routed_domain == "web":
-            return (
-                "web_search",
-                "The user explicitly requested live web information that has NOT been searched yet. "
-                "Call `web_search` right now with a concise query using the live current year; "
-                "do NOT answer from memory or claim search was unnecessary.",
-            )
-
-    if "open_url" in tool_names and not called.intersection({"open_url", "mios_native_open_url"}):
-        if _EXPLICIT_OPEN_URL_RE.search(user_text):
-            m_url = _HTTP_URL_RE.search(user_text)
-            url_str = m_url.group(0).rstrip(".,;:") if m_url else ""
-            if url_str:
-                return (
-                    "open_url",
-                    f"The user asked to open {url_str} in their browser, and `open_url` has NOT "
-                    f"been called yet. Call `open_url(url={url_str!r})` now — NEVER claim a URL "
-                    "was opened without calling `open_url`.",
-                )
-    if not called.intersection({
-        "open_app", "launch_windows_app", "launch_app", "open_url",
-        "mios_native_open_app", "mios_native_launch_windows_app", "mios_native_open_url",
-    }):
-        m_uri = _EXPLICIT_URI_OPEN_RE.search(user_text)
-        if m_uri:
-            uri_str = m_uri.group(1).rstrip(".,;:")
-            if not uri_str.lower().startswith(("http://", "https://")):
-                chosen = next(
-                    (c for c in ("open_app", "launch_windows_app", "launch_app", "open_url") if c in tool_names),
-                    None,
-                )
-                if chosen:
-                    arg_key = "url" if chosen == "open_url" else "name"
-                    return (
-                        chosen,
-                        f"The user asked to launch protocol URI {uri_str}, and `{chosen}` has NOT "
-                        f"been called yet. Call `{chosen}({arg_key}={uri_str!r})` now — NEVER run "
-                        "scheme:// URIs in run_command or claim open_app requires an already-open window.",
-                    )
-    return None, ""
 
 
 def _strip_shell_heredocs(text: str) -> str:
@@ -1321,7 +1211,6 @@ async def _client_tools_loop(body: dict, client_names: set, chat_id: str,
     if not client_names and body.get("tools"):
         client_names = {((t.get("function") or {}).get("name") or t.get("name"))
                         for t in (body.get("tools") or []) if isinstance(t, dict)}
-    _action_cats = _toolcat.action_match(_intent, body.get("messages"))
 
     if str(body.get("tool_choice") or "").strip().lower() == "none":
         tools = []
@@ -1359,9 +1248,8 @@ async def _client_tools_loop(body: dict, client_names: set, chat_id: str,
             t for t in _catalogue
             if ((t.get("function") or {}).get("name") or t.get("name")) not in _sel_names]
         if _catalogue:
-            log.info("client-tools: %d SSOT catalogue tool(s) merged beside %d client tool(s)%s",
-                     len(_catalogue), len(client_names),
-                     (" for " + "+".join(_action_cats)) if _action_cats else "")
+            log.info("client-tools: %d SSOT catalogue tool(s) merged beside %d client tool(s)",
+                     len(_catalogue), len(client_names))
 
         raw_tools = [t for t in (body.get("tools") or []) if isinstance(t, dict)] + _mios_sel
         seen_names = set()
@@ -1399,13 +1287,9 @@ async def _client_tools_loop(body: dict, client_names: set, chat_id: str,
     _guardrail_retries = 0
     _max_iters = max(1, max_iters)
     server_results = False
-    _force_choice = None
     _approval_pending = False
     for _iter_idx in range(_max_iters):
         req = dict(base_req)
-        if _force_choice and tools:
-            req["tool_choice"] = _force_choice
-        _force_choice = None
         req["messages"] = messages
         resp = await _client_tools_backend(req)
         _accumulate_usage(usage_out, resp)
@@ -1416,72 +1300,20 @@ async def _client_tools_loop(body: dict, client_names: set, chat_id: str,
         tcs = msg.get("tool_calls") or []
         if not tcs:
             _content_str = str(msg.get("content") or "").strip()
-            if _content_str:
-                if (tools and _action_cats and "__refusal" not in _seen
-                        and str(base_req.get("tool_choice") or "").strip().lower() != "none"
-                        and _iter_idx + 1 < _max_iters and _toolcat.is_refusal(_content_str)):
-                    _seen.add("__refusal")
-                    log.warning("client-tools: refusal-type answer to a %s request -> one forced tool retry",
-                                "+".join(_action_cats))
-                    messages.append(msg)
-                    messages.append({"role": "system", "content": _toolcat.refusal_correction(
-                        [_toolcat.tool_name(t) for t in tools])})
-                    _force_choice = "required"
-                    continue
-                if (tools and str(base_req.get("tool_choice") or "").strip().lower() != "none"
-                        and _FALSE_WINDOW_CLAIM_RE.search(_content_str)
-                        and _guardrail_retries < 2
-                        and _iter_idx + 1 < _max_iters):
-                    _guardrail_retries += 1
-                    messages.append(msg)
-                    messages.append({
-                        "role": "system",
-                        "content": (
-                            "CORRECTION: `open_app` / `launch_windows_app` cold-starts applications directly "
-                            "and does NOT require a window to already be open. Call `mios_apps` / `app_search` / "
-                            "`mios_find` if you need to discover installed apps, or call `open_app` / "
-                            "`launch_windows_app` directly."
-                        ),
-                    })
-                    continue
-                if tools and str(base_req.get("tool_choice") or "").strip().lower() != "none":
-                    missing_tool, nudge_text = _missing_required_client_tool(messages, tools)
-                    if missing_tool and f"__nudge:{missing_tool}" not in _seen:
-                        _seen.add(f"__nudge:{missing_tool}")
-                        log.warning(
-                            "client-tools: model skipped required tool %r -> forcing single tool call",
-                            missing_tool,
-                        )
-                        narrow_tools = [
-                            t for t in tools
-                            if isinstance(t, dict)
-                            and ((t.get("function") or {}).get("name") or t.get("name")) == missing_tool
-                        ] or tools
-                        for _choice in (
-                            {"type": "function", "function": {"name": missing_tool}},
-                            "required",
-                        ):
-                            nudge_req = dict(base_req)
-                            nudge_req["tools"] = narrow_tools
-                            nudge_req["max_tokens"] = min(int(nudge_req.get("max_tokens") or 256), 256)
-                            nudge_req["messages"] = list(messages) + [
-                                {"role": "system", "content": nudge_text},
-                            ]
-                            nudge_req["tool_choice"] = _choice
-                            try:
-                                nudge_resp = await _client_tools_backend(nudge_req)
-                                _accumulate_usage(usage_out, nudge_resp)
-                                nudge_msg = ((nudge_resp.get("choices") or [{}])[0] or {}).get("message") or {}
-                                nudge_msg = _salvage_inline_tool_calls(nudge_msg, narrow_tools, chat_id)
-                                nudge_msg = _rewrite_stale_search_year(nudge_msg, messages)
-                                if nudge_msg.get("tool_calls"):
-                                    return nudge_msg
-                            except Exception as exc:  # noqa: BLE001 -- try next choice / degrade-open
-                                log.warning("client-tools missing-tool nudge (%s, %r) failed: %s",
-                                            missing_tool, _choice, type(exc).__name__)
+            if (_content_str and tools and "__checked" not in _seen and _iter_idx + 1 < _max_iters
+                    and str(base_req.get("tool_choice") or "auto").strip().lower() == "auto"
+                    and not any(isinstance(m, dict) and m.get("role") == "tool"
+                                for m in _last_user_text_and_tail(messages)[1])):
+                # No tool ran for this request: does the answer only pretend?
+                _seen.add("__checked")
+                tcs = await _toolcat.missing_calls(_client_tools_backend, {**base_req, "messages": messages}, _content_str, [])
+                if tcs:
+                    msg = {"role": "assistant", "content": "", "tool_calls": tcs}
+            if not tcs and _content_str:
                 return _with_approval_note(
                     await _apply_client_tools_verity(msg, messages, base_req, usage_out=usage_out))
-            break
+            if not tcs:
+                break
         _guard_err = _validate_client_tool_calls(tcs)
         if _guard_err and _guardrail_retries < 2 and _iter_idx + 1 < _max_iters:
             _guardrail_retries += 1

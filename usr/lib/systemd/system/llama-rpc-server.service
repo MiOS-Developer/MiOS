@@ -17,6 +17,13 @@ Environment=LLAMA_CACHE=%C/mios/llama-rpc
 Environment=GGML_RPC_NO_RDMA=1
 Environment=GGML_RPC_DEBUG=2
 ExecCondition=/usr/bin/mios-gen distributed-inference worker
+ExecStartPre=-+/bin/sh -c 'case $$(systemctl is-active mios-cpu-node.service) in inactive|failed) systemctl list-jobs --no-legend mios-cpu-node.service | grep -q . || exit 0;; esac; mkdir -p /run/mios && touch /run/mios/cpu-node-gave-way; exec systemctl stop mios-cpu-node.service'
+ExecStartPre=+/usr/bin/mios-gen distributed-inference worker-peers --apply
+ExecStopPost=-+/bin/sh -c '[ "$$SERVICE_RESULT" = success ] && [ -e /run/mios/cpu-node-gave-way ] || exit 0; systemctl is-active -q llama-rpc-server.service mios-llm-distributed.service && exit 0; rm -f /run/mios/cpu-node-gave-way; exec systemctl start --no-block mios-cpu-node.service'
+
+# The worker has no sign-in and no encryption of its own. It listens on the tailnet address only, and the kernel drops every packet that does not come from the owner's other MiOS nodes.
+IPAddressDeny=any
+IPAddressAllow=localhost
 ExecStart=/usr/bin/mios-gen distributed-inference worker --exec
 Restart=on-failure
 RestartSec=5s
@@ -27,8 +34,8 @@ SupplementaryGroups=video render
 
 LimitNOFILE=1048576
 LimitMEMLOCK=infinity
-MemoryHigh=4096M
-MemoryMax=4096M
+MemoryHigh=16384M
+MemoryMax=16384M
 MemorySwapMax=0
 
 NoNewPrivileges=true

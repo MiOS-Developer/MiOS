@@ -23,7 +23,7 @@ from mios_config import (
     BACKEND, BACKEND_MODEL, ROUTER_ENABLED, ROUTER_MODEL, ROUTER_ENDPOINT,
     PLANNER_ENABLED, PLANNER_MODEL, PLANNER_ENDPOINT, PLANNER_MAX_NODES,
     PLANNER_REFLEXION_CAP, REFINE_ENABLED, REFINE_MODEL, REFINE_ENDPOINT,
-    REFINE_BYPASS_CHARS, POLISH_ENABLED, POLISH_MODEL, POLISH_ENDPOINT, PORT,
+    POLISH_ENABLED, POLISH_MODEL, POLISH_ENDPOINT, PORT,
     COUNCIL_DIVERSITY_GATE, COUNCIL_AGGREGATOR_BYPASS,
 )
 from mios_dci import (
@@ -507,7 +507,6 @@ async def health_logic() -> dict[str, Any]:
             "enabled": REFINE_ENABLED,
             "model": REFINE_MODEL,
             "endpoint": REFINE_ENDPOINT,
-            "bypass_chars": REFINE_BYPASS_CHARS,
         },
         "polish": {
             "enabled": POLISH_ENABLED,

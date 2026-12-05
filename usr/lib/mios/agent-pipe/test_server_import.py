@@ -88,15 +88,12 @@ _EXTRACTED = {
                     "_skill_attribute_tool_call", "_SKILL_INV_META",
                     "_slug_for_skill", "_render_skill_md", "_write_skill_md_fire"],
     "mios_pipe.routing.fanout": ["_pick_fanout_agents"],
-    "mios_pipe.routing.routing": ["_load_routing_domains", "_load_routing_phrases",
-                     "_load_launch_fillers", "_deterministic_action_route"],
+    "mios_pipe.routing.routing": ["_load_routing_domains"],
     "mios_pipe.routing.agentreg": ["_load_agent_registry", "_load_node_pool", "_build_agent_engines",
                       "_agent_lane", "_render_agent_catalog", "_role_system",
                       "_dedup_pool_by_target"],
     "mios_pipe.memory.knowledge": ["_store_knowledge", "_recall_knowledge", "_recency_mult",
                        "_rls_owner", "_recall_agent_memory", "kg_lookup"],
-    "mios_pipe.routing.refine": ["refine_intent", "_salvage_refine_dispatch", "_REFINE_SYSTEM",
-                    "_critic_refine_agent"],
     "mios_pipe.routing.planner": ["decompose_intent", "_topological_order", "_dag_levels", "_PLANNER_SYSTEM"],
     "mios_pipe.routing.toolexec": ["_exec_tool_calls", "_rescue_tool_calls", "_cap_verb_result",
                       "_format_tool_error", "_record_mcp_tool_call"],
@@ -107,9 +104,8 @@ _EXTRACTED = {
                         "_rr_run",
                         "_trip_breaker", "_num_predict_cap_for"],
     "mios_pipe.routing.secondary_loop": ["_v1_secondary_tool_loop",
-                            "_daemon_diagnose", "_TOOL_NUDGE", "_REPLAN_NUDGE",
-                            "_tool_call_sig", "_looks_like_disclaimer",
-                            "_tmsgs_indicate_failure", "_DISCLAIM_MARKERS"],
+                            "_daemon_diagnose", "_REPLAN_NUDGE",
+                            "_tool_call_sig", "_tmsgs_indicate_failure"],
     "mios_pipe.routing.web_research": ["_web_research_enrich", "_is_port_open",
                           "_url_has_path", "_clean_web_text",
                           "_anchor_tokens", "_shares_anchor",
@@ -193,7 +189,7 @@ _EXTRACTED = {
     "mios_pipe.context.promptfmt": ["_council_role_lens", "_format_satisfaction_block", "_format_tool_history",
                        "_build_agent_hint", "_multi_task_preamble"],
     "mios_pipe.context.tokenize": ["_usage_estimate"],
-    "mios_pipe.routing.classify": ["classify_intent", "_route_domain"],
+
     "mios_pipe.routing.reflect": ["_inline_satisfaction_check", "reflect_on_step_failure",
                      "_recent_satisfaction_verdicts", "_recent_tool_history",
                      "_judge_answer_satisfied"],
@@ -208,7 +204,6 @@ _EXPORT_ALIASES = {
     ("mios_pipe.routing.provider_translate", "_oai_msgs_to_anthropic"): "oai_msgs_to_anthropic",
 }
 _TRACED_EXPORTS = {
-    ("mios_pipe.routing.refine", "refine_intent"),
     ("mios_pipe.routing.swarm", "_plan_swarm"),
 }
 

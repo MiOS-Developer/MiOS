@@ -11,6 +11,7 @@ from typing import Optional
 
 from mios_toolexec import _exec_tool_calls, _rescue_tool_calls, _unfinished_tool_text
 from mios_jsonsalvage import loads_lenient as _loads_lenient
+from mios_pipe.routing import toolcatalogue as _toolcat
 
 log = logging.getLogger("mios-agent-pipe")
 
@@ -31,18 +32,6 @@ def _tool_call_sig(tc: dict) -> str:
     except Exception:  # noqa: BLE001
         a = str(args)
     return name + "\0" + a
-
-_DISCLAIM_MARKERS = (
-    "not available", "no data", "no information", "no specific",
-    "provided context", "i cannot", "i can't", "unable to", "i do not have",
-    "i don't have", "use my search", "use your search", "knowledge is current",
-    "as of my knowledge", "no relevant", "could not find", "couldn't find",
-    "no news", "try a different", "would you like me to",
-)
-
-def _looks_like_disclaimer(text: str) -> bool:
-    t = (text or "").strip().lower()
-    return bool(t) and any(m in t for m in _DISCLAIM_MARKERS)
 
 def _tmsgs_indicate_failure(tmsgs: list) -> bool:
     """True if any tool-result message in this batch reports a genuine FAILURE (broker
@@ -134,13 +123,6 @@ def _batch_has_write_verb(tcs: list) -> bool:
             return True
     return False
 
-_TOOL_NUDGE = (
-    "You DID NOT call a tool. You are NOT knowledge-frozen and you DO have live "
-    "tools (e.g. web_search) — do not disclaim, do not say 'no data' or 'use my "
-    "tools'. CALL the relevant tool NOW to fetch what you need, then answer from "
-    "the real results."
-)
-
 _REPLAN_NUDGE = (
     "One of your previous tool results reported a FAILURE or an UNVERIFIED outcome "
     "(the action did not actually take effect). Re-attempt that step now with a tool "
@@ -184,7 +166,9 @@ async def _v1_secondary_tool_loop(client, ep: str, model: str, headers: dict,
                                   push, allow_write: bool = False, tool_choice=None,
                                   session_id: Optional[str] = None,
                                   terminal_response: Optional[dict] = None, max_tokens=None,
-                                  action_steps: int = 0, on_delta=None, chat_template_kwargs=None) -> list:
+                                  first: Optional[dict] = None, on_delta=None, chat_template_kwargs=None) -> list:
+    """Ask the model, run the tools it calls, and go on until it calls none: the model decides how many
+    steps a request has. `first` is its first reply when the caller already has it."""
     import sys
     import time
     msgs = list(messages)
@@ -202,19 +186,19 @@ async def _v1_secondary_tool_loop(client, ep: str, model: str, headers: dict,
     wall_clock_budget_s = float(agent_cfg.get("wall_clock_budget_s", 300))
     _tool_max_iters = int(agent_cfg.get("tool_max_iters", SECONDARY_TOOL_MAX_ITERS))
     _replan_max = int(agent_cfg.get("replan_max", SECONDARY_REPLAN_MAX))
-    _cpu_ep = False
+    _cpu_ep, _result_chars, _own_limit, _temperature = False, 0, False, None
     try:
-        from mios_lanes_resolver import is_cpu_node_endpoint as _is_cpu_ep
-        if _is_cpu_ep(ep):
-            _cpu_ep = True
+        from mios_lanes_resolver import is_compact_lane, is_cpu_node_endpoint as _is_cpu_ep
+        _cpu_ep = _is_cpu_ep(ep)
+        if is_compact_lane(ep):
+            _result_chars = _toolcat.result_chars(_cpu_ep)
+            _temperature = _toolcat.TEMPERATURE
+        if _cpu_ep:
             wall_clock_budget_s = max(wall_clock_budget_s, 165.0)
             reflexion_enable = False
-            # An action goes on until the model calls no more tools ("install X and then launch it"); a lookup needs one round.
-            if not action_steps:
-                _tool_max_iters = min(max(1, _tool_max_iters), 2)
             _replan_max = 0
             if max_tokens is None:
-                max_tokens = 240
+                max_tokens, _own_limit = 240, True
     except Exception:
         pass
 
@@ -234,7 +218,8 @@ async def _v1_secondary_tool_loop(client, ep: str, model: str, headers: dict,
             log.warning("Failed to load ReAct checkpoint: %s", _ckpt_err)
 
     _seen: set = set()   # tool-call signatures already made -> loop guard
-    _nudged = False      # one-shot anti-disclaimer nudge already injected?
+    _checks = 2          # how often an answer may still be checked
+    _checked: dict = {}  # the answer whose missing tools run now
     _replan = 0          # supervisory closed-loop re-engages used (bounded)
     _last_failed = False # did the previous tool batch report a genuine failure?
     _hdrs = dict(headers or {})
@@ -245,7 +230,7 @@ async def _v1_secondary_tool_loop(client, ep: str, model: str, headers: dict,
     consecutive_failures = 0
     blacklist = set()
     signature_history = []
-    tool_name_history = []
+    ran: list = []       # the tool calls of this turn, in order
 
     for _ in range(start_iter, max(1, _tool_max_iters)):
         if time.monotonic() - start_time >= wall_clock_budget_s:
@@ -278,12 +263,14 @@ async def _v1_secondary_tool_loop(client, ep: str, model: str, headers: dict,
                     f"{_u_last}\n\nVERIFIED TOOL OUTPUT:\n" + "\n\n".join(_tool_ev)},
             ]
         nb = {"model": model, "messages": nb_msgs, "stream": False}
+        if _temperature is not None:
+            nb["temperature"] = _temperature
         if iter_tools:
             nb["tools"] = iter_tools
             nb["parallel_tool_calls"] = _endpoint_supports_parallel_tools(ep)
         else:
             nb["chat_template_kwargs"] = {"enable_thinking": False}
-        if tool_choice and _ == 0 and iter_tools:
+        if iter_tools and tool_choice and _ == 0:
             nb["tool_choice"] = tool_choice
         if on_delta is not None:
             from mios_sse import visible_thinking_payload
@@ -297,7 +284,9 @@ async def _v1_secondary_tool_loop(client, ep: str, model: str, headers: dict,
         elif max_tokens is not None:
             nb["max_tokens"] = max_tokens
         try:
-            if on_delta is not None:
+            if first is not None:
+                reply, first = first, None
+            elif on_delta is not None:
                 from mios_sse import collect_chat_stream, emit_stream_event
                 async def streamed(value):
                     await emit_stream_event(on_delta, {**value, "round": _})
@@ -322,6 +311,9 @@ async def _v1_secondary_tool_loop(client, ep: str, model: str, headers: dict,
             finish_reason = (ch[0].get("finish_reason") if ch else None)
             if terminal_response is not None:
                 terminal_response["_finish_reason"] = finish_reason
+            # The limit of a processor's answer is ours: what it said until then is the answer.
+            if finish_reason == "length" and _own_limit and msg.get("content") and not msg.get("tool_calls"):
+                finish_reason = "stop"
             if finish_reason not in ("stop", "tool_calls"):
                 if terminal_response is not None:
                     terminal_response["_backend_failed"] = True
@@ -363,19 +355,35 @@ async def _v1_secondary_tool_loop(client, ep: str, model: str, headers: dict,
                 _c = re.sub(r"```(?:json)?\s*\{.*?\}\s*```", "", _c, flags=re.DOTALL | re.IGNORECASE)
                 _c = re.sub(r"<function=.*?</function>", "", _c, flags=re.DOTALL | re.IGNORECASE)
                 msg["content"] = _c.strip()
+        if (not tcs and iter_tools and _checks and not _last_failed and finish_reason == "stop"
+                and "none" not in (tool_choice, nb.get("tool_choice")) and str(msg.get("content") or "").strip()):
+            _checks -= 1
+
+            async def ask(request):
+                # The strongest engine of the mesh checks the answer, whichever lane wrote it.
+                url, headers = ep, _hdrs
+                try:
+                    from mios_pipe.routing import lanes_resolver, mesh_answer
+                    strongest = await mesh_answer._voice()
+                except ImportError:  # a program without the mesh: the lane checks its own answer
+                    strongest = None
+                if strongest and strongest[0].rstrip("/") != ep.rstrip("/"):
+                    url, headers = strongest[0].rstrip("/"), lanes_resolver._inference_headers(strongest[0])
+                    request = {**request, "model": strongest[1]}
+                reply = await client.post(f"{url}/chat/completions", content=json.dumps(request).encode("utf-8"),
+                                          headers=headers, timeout=timeout)
+                return reply.json()
+            tcs = await _toolcat.missing_calls(ask, nb, str(msg["content"]), ran)
+            if tcs:
+                _checked = msg
+                push(" 🪤")
+                msg = {"content": "", "tool_calls": tcs}
         if not tcs:
             if finish_reason != "stop":
                 if terminal_response is not None:
                     terminal_response["_backend_failed"] = True
                     terminal_response["_incomplete"] = True
                 break
-            if iter_tools and not _nudged and _looks_like_disclaimer(msg.get("content") or ""):
-                _nudged = True
-                push(" 🪤")
-                msgs.append({"role": "assistant",
-                             "content": msg.get("content") or ""})
-                msgs.append({"role": "user", "content": _TOOL_NUDGE})
-                continue
             if _last_failed and _replan < _replan_max:
                 _replan += 1
                 _last_failed = False
@@ -406,25 +414,21 @@ async def _v1_secondary_tool_loop(client, ep: str, model: str, headers: dict,
 
         _sigs = [_tool_call_sig(_tc) for _tc in tcs]
         if _sigs and all(_s in _seen for _s in _sigs):
-            break   # loop guard: no NEW tool calls this round -> stop (runaway)
+            # Loop guard: no NEW tool calls this round -> stop (runaway). What it said before its last tools ran is true by now.
+            if terminal_response is not None and _checked and not _last_failed:
+                terminal_response.update(_checked, _finish_reason="stop")
+            break
         _seen.update(_sigs)
 
-        turn_names = tuple(sorted(str(tc.get("function", {}).get("name") or "") for tc in tcs))
+        ran += tcs
         turn_sigs = tuple(sorted(_tool_call_sig(tc) for tc in tcs))
         signature_history.append(turn_sigs)
-        tool_name_history.append(turn_names)
 
         if len(signature_history) >= no_progress_window:
             last_n_sigs = signature_history[-no_progress_window:]
             if len(set(last_n_sigs)) == 1:
                 log.warning("tool-loop runaway detected: same tool signatures called consecutively %d times", no_progress_window)
                 msgs.append({"role": "user", "content": "SYSTEM ALERT: Runaway loop detected (repeated identical tool calls). Terminating loop."})
-                break
-
-            last_n_names = tool_name_history[-no_progress_window:]
-            if len(set(last_n_names)) == 1:
-                log.warning("tool-loop runaway detected: same tool names called consecutively %d times", no_progress_window)
-                msgs.append({"role": "user", "content": "SYSTEM ALERT: Runaway loop detected (repeated identical tool names). Terminating loop."})
                 break
 
         active_tcs = []
@@ -451,7 +455,11 @@ async def _v1_secondary_tool_loop(client, ep: str, model: str, headers: dict,
         _tmsgs = []
         ran_read = False
         if active_tcs:
+            _began = time.monotonic()
             _tmsgs, ran_read = await _exec_tool_calls(active_tcs, push, allow_write=allow_write)
+            start_time += time.monotonic() - _began  # the budget is for thinking; installing an app takes minutes
+            if _result_chars:
+                _tmsgs = [{**_m, "content": str(_m.get("content") or "")[:_result_chars]} for _m in _tmsgs]
         _tmsgs.extend(blacklisted_tmsgs)
         msgs.extend(_tmsgs)
 

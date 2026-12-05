@@ -462,6 +462,13 @@ def _env_grounding_dynamic() -> str:
         parts.append(e)
     return "\n".join(parts)
 
+def _brief_facts() -> str:
+    """What every answer may need to know of today, in one line for a lane with a small context."""
+    env = (_client_env_var.get() if _client_env_var is not None else None) or {}
+    place = _effective_location(env)
+    return (f"Today is {datetime.date.fromisoformat(_current_date_str()):%A, %Y-%m-%d}. "
+            + (f"The person is in {place}." if place else "Where the person is, is not known."))
+
 def _env_grounding() -> str:
     return _env_grounding_static() + "\n" + _env_grounding_dynamic()
 
@@ -712,6 +719,5 @@ def _temporal_reference(env=None, *, fallback_date=None) -> dict:
 
 
 from mios_pipe.context.time_window import (  # noqa: E402,F401 -- re-exported
-    _validate_requested_time_window, _REQUESTED_TIME_WINDOW_PROMPT, _REQUESTED_TIME_WINDOW_SCHEMA,
-    _temporal_reference_prompt, _refine_requested_time_window,
+    _validate_requested_time_window,
 )

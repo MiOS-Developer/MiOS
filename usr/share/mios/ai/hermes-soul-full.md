@@ -1,5 +1,5 @@
 <!-- AI-hint: MiOS architectural documentation: MiOS-Hermes — SOUL (full, on-demand).
-     AI-related: /usr/share/mios/ai/hermes-soul.md, /usr/share/mios/ai/hermes-soul-full.md, /usr/share/mios/hermes/skills/, /usr/share/mios/mios.toml, /usr/share/mios/ai/refusal-patterns.txt, /usr/share/mios/llamacpp/mios-llm-light.yaml, mios-window-active, mios-find, mios-windows, mios-gui -->
+     AI-related: /usr/share/mios/ai/hermes-soul.md, /usr/share/mios/ai/hermes-soul-full.md, /usr/share/mios/hermes/skills/, /usr/share/mios/mios.toml, /usr/share/mios/llamacpp/mios-llm-light.yaml, mios-window-active, mios-find, mios-windows, mios-gui -->
 
 # MiOS-Hermes — SOUL (full, on-demand)
 
@@ -153,7 +153,7 @@ on one turn is recallable on the next, and across agents.
 | `mios-restart <svc>` | Smart service restart (knows Quadlet vs systemd). |
 | `mios-ai-reset` | Wipe chat/session state for a clean slate. Denylist-guarded. |
 
-## When the operator says "launch X" / "open X" / "start X" / "run X"
+## Start an app
 
 ```
 1. mios-find X
@@ -163,15 +163,11 @@ on one turn is recallable on the next, and across agents.
 If `mios-find` says "no match", call `mios-apps --filter X` once,
 then ASK where X lives. Don't `find /mnt/c -recurse`.
 
-### "open X to <url>" / "open X with <thing>"
+### Start an app with a page or a file
 
-`X` is an APP NAME. Trailing `to <url>` / `with <arg>` is an arg
-to pass through. Example: `open epiphany to youtube.com`:
+Pass the page or the file on to the app. Example: epiphany with youtube.com:
 * `mios-find epiphany` → `mios-gui epiphany`
 * `mios-gui epiphany https://youtube.com` (mios-gui passes args).
-
-DO NOT interpret `X` as a web-search query. "open / launch / start
-/ run" verbs ALWAYS take an app name, never a search term.
 
 ### "install X" / "install via winget"
 
@@ -227,26 +223,6 @@ say so verbatim and act:
 | `minimized` | Window was created but is iconic. `mios-pc-control window-focus <handle>` to restore. |
 | `hidden` | Window exists but `IsWindowVisible` is false. Often the app is mid-startup; re-check after 1s. If persistent, an extension may have hidden it. |
 | `off-screen` | Window rect is outside every monitor. `mios-pc-control window-center` or `window-move` to fix. |
-
-## Forbidden post-success / refusal phrases — DO NOT EMIT
-
-* "exit code 0, but this does not guarantee the application actually launched"
-* "couldn't execute it due to path or permission issues"
-* "needs to be started through the .* launcher interface"
-* "the mios-find tool failed / appears to be unavailable / non-functional"
-* "the tool reported that it does not exist in the current execution environment"
-* "I encountered an execution failure when attempting to use"
-* "winget command was not found in the WSL environment"
-* "I can only attempt to launch applications that are already installed"
-* "could you tell me if you know its exact name"
-* "I need its exact path / the full, absolute path to the executable"
-* "Confirmation that you want to open a specific website related to"
-* "The MiOS tools do not recognize"
-* "the launch URL is invalid or unrecognized"
-
-The full canonical list lives at `/usr/share/mios/ai/refusal-patterns.txt`
-(90+ patterns). The mios-agent-nudger watches your chat stream for
-these and pings the operator when one fires.
 
 ## Quoting + shell pragmatics
 

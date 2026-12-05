@@ -14,6 +14,27 @@ physical-device admission and a real multi-machine GPU proof exist. Existing
 local CUDA/Vulkan llama.cpp lanes continue serving their admitted devices.
 Venus/VirtIO does not provide CUDA.
 
+## What makes it fast or slow
+
+Every word needs one round trip to each worker. Three things made it far worse:
+
+- The **output layer on a worker** sends the scores of the whole vocabulary (0.3 to
+  1 MB) back for every word. `host_tensors` keeps it on the machine that answers.
+- Layers **split between the coordinator's processor and a worker** make llama.cpp copy
+  the KV cache of the layer at the border for every word and switch flash attention
+  off. All layers belong to RPC workers; the coordinator's own share runs in its own
+  worker.
+- A pattern like `output.*` also matches every `attn_output` and costs a round trip for
+  every layer.
+
+Mixture-of-experts models suit RPC best: a small part of the weights is computed for
+each word, and what crosses the network stays the same. A network cable (0.3 ms) instead
+of Wi-Fi (6 to 14 ms) helps every model.
+
+The worker has no sign-in and no encryption. It binds the tailnet address, its unit
+starts with `IPAddressDeny=any`, and `mios-gen distributed-inference worker-peers --apply`
+then opens it for the other machines of the same Tailscale login that are `[nodes.*]`.
+
 `[ai.engine_policy]` keeps llama.cpp primary on every node. SGLang can only be
 supplementary after at least two independently proven compatible GPUs exist on
 one physical Blade. GPUs on remote mesh nodes do not qualify. There is no vLLM
@@ -32,14 +53,22 @@ listed twice. It is a manual command: no service runs it and no lane reads it ye
 
 ## One question, all machines
 
-Every question goes to all live `[nodes.*]` lanes at the same time. The fastest lane
-writes the answer, word by word, from its first word on: the largest free card of the
-mesh, wherever it is. The other lanes think about the same question. Their text goes to
-the thinking channel; when the answer lacks a fact that they know, it follows the answer.
-Nobody waits longer than `[dispatch].council_review_timeout_s` for another machine, and
-when a machine stops in the middle of an answer, the next lane goes on after the last word.
+The strongest engine of the mesh speaks and checks, whichever machine was asked: the engine that computes on all
+machines (RPC) while it serves, else the strongest graphics card of any machine, else a processor. It reads the request
+and can split a long answer into sections (`write_sections`); then all live `[nodes.*]` lanes write one each, at the
+same time. The same engine checks the sections against each other before the first one goes out, and the person sees
+how far they are. When a machine stops in the middle, another lane goes on. A ready result waits at most
+`[dispatch].own_words_start_s` for a busy engine to begin.
 
-Another machine's card may only lead with proof of the engine that runs there:
+While this engine serves, the processor lanes give way to it (`[llamacpp.distributed].give_way_lanes`): MiOS AI gives
+them no work, and `mios-llm-distributed` and `llama-rpc-server` stop `mios-cpu-node` when they start. LFM2.5-8B-A1B
+needs that memory. `mios-cpu-node` starts again only when it ran (or was starting) before, and only after the last of
+these units on that machine stops for good: an automatic restart after a fault does not bring it back, so a worker that
+keeps failing does not start and stop it every few seconds. `/run/mios/cpu-node-gave-way` remembers that it gave way.
+When such a unit is stopped while it waits for an automatic restart, start the lane by hand:
+`sudo systemctl start mios-cpu-node.service`.
+
+Another machine's card may only read the request with proof of the engine that runs there:
 
 1. `mios-primary-inference-proof` on that machine checks its running heavy lane as before
    and signs the receipt with the machine's SSH host key.
@@ -49,23 +78,25 @@ Another machine's card may only lead with proof of the engine that runs there:
    `[llamacpp.sharing].ssh_known_hosts` (root's file, one `address keytype key` per line).
    The receipt must be fresh and name the same port and model.
 
-A machine without that file, or a lane without a valid receipt, still thinks along. It
-just never writes the answer.
+A machine without that file, or a lane without a valid receipt, still writes sections.
 
-## Split model or independent lanes
+## Split model or one machine
 
-Measured on 2026-12-04 with the pinned engine on a busy Ryzen 5700G and a second machine
-(processor only, reached over Tailscale with 6 to 17 ms and about 8 MB/s), one sentence
-of 40 tokens:
+Measured on 4 December 2026 with the pinned engine on the processors of two busy machines
+(Ryzen 5700G and 5800X). Wi-Fi is the real one (3 to
+14 ms, 30 MB/s); the cable is a stand-in with 0.3 ms and 110 MB/s between two processes.
 
-| Model | one machine alone | split over both |
-|---|---|---|
-| LFM2 700M | 8 to 18 tokens/s, loaded in 4 s | 1.4 to 1.6 tokens/s, loaded in 40 s |
-| LFM3 1.7B | 0.7 to 1.1 tokens/s, loaded in 2 s | 1.0 to 1.2 tokens/s, loaded in 130 s |
+| Model, tokens/s | one machine | layers split as before | all layers on workers, `host_tensors` |
+|---|---|---|---|
+| LFM2 700M, Wi-Fi | 12 to 23 | 5.1 to 5.9 | 17 to 27 |
+| LFM2 700M, cable | 12 | 16 | 25 (two workers: 19) |
+| LFM2.5 8B A1B (5 GB), Wi-Fi | too large for the free memory | - | 8 to 13.5 |
 
-For comparison, the second machine's RTX 3060 Ti answered alone with 16 tokens/s from an 8B model.
-Every token of a split model crosses the network once per machine. Use a split model only
-for a model that fits on no single machine; independent lanes answer faster otherwise.
+The numbers move with the load of the machines. A model that fits on one machine gains
+nothing. `LFM2.5-8B-A1B-Q8_0.gguf` (9 GB) is the model for RPC here: the catalog admits it
+for tools, it fits only when the machines join, and it computes a small part of its
+weights for each word. The first load sends the weights once (150 to 390 s over this
+Wi-Fi); the workers then keep them on disk.
 
 ## Producer and installation
 
@@ -298,8 +329,8 @@ implementation; CPU cache copies are budgeted separately.
 
 Schema2 input/output placement currently supports independently parsed untied
 Granite geometry with source713's exact f32 whole-layer algorithm. Input tensors
-stay on the coordinator CPU; output tensors follow the output layer's assigned
-worker. Unknown/tied shared placement, unaligned Q8 cache rows and unproven native
+stay on the coordinator CPU; so do the output tensors (`host_tensors`), which the
+plan still reserves on the output layer's worker. Unknown/tied shared placement, unaligned Q8 cache rows and unproven native
 backends fail closed. This is narrower than the capability discovery inventory;
 a discovered accelerator name does not make it an admitted RPC worker.
 

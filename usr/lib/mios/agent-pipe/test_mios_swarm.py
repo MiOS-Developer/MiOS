@@ -95,7 +95,7 @@ def test_punt_drop():
         "summary": "s", "nodes_total": 2, "nodes_executed": 2, "success": True,
         "node_results": [
             {"tool": "agent:a", "node_id": "t1", "success": True,
-             "satisfied": True, "output": PUNT, "latency_ms": 1},
+             "satisfied": False, "output": PUNT, "latency_ms": 1},  # what the judge, a model, said
             {"tool": "agent:b", "node_id": "t2", "success": True,
              "satisfied": True, "output": GOOD, "latency_ms": 1},
         ],

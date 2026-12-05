@@ -89,13 +89,13 @@ def _run(scripted, exec_result=([], False)):
     return out, nudges, client
 
 out, nudges, client = _run([
-    _msg(content="I cannot do that, use my tools."),   # disclaim -> nudge
-    _msg(content="The latest news is X."),              # clean final after nudge
-])
-assert any(m.get("role") == "user" and m.get("content") == M._TOOL_NUDGE
-           for m in out), "TOOL_NUDGE not injected on a no-tool-call disclaimer"
-assert client.calls == 2, f"expected re-loop after nudge, got {client.calls} calls"
-print("TEST 1 PASS: disclaimer triggers _TOOL_NUDGE re-loop")
+    _msg(content="I looked it up: nothing new."),                                                        # only pretends
+    _msg(tool_calls=[{"id": "1", "function": {"name": "web_search", "arguments": "{}"}}]),                # when asked
+    _msg(content="The latest news is X."),
+], exec_result=([{"role": "tool", "tool_call_id": "1", "content": "X"}], True))
+assert any(m.get("content") == "X" for m in out), "the tool did not run"
+assert client.calls == 4, f"answer, check, answer, check: {client.calls} calls"
+print("TEST 1 PASS: an answer that only pretends is followed by the tool call that it lacks")
 
 fail_tmsgs = [{"role": "tool", "content": json.dumps({"success": False})}]
 _wire(exec_result=(fail_tmsgs, True))
@@ -118,12 +118,11 @@ print("TEST 2 PASS: failed tool batch + give-up triggers _REPLAN_NUDGE closed lo
 out, nudges, client = _run([
     _msg(content="Here is a plain final answer."),
 ])
-assert client.calls == 1, f"clean answer should be one pass, got {client.calls}"
-assert not any(m.get("content") in (M._TOOL_NUDGE,) for m in out), \
-    "no nudge should be injected on a clean answer"
+assert client.calls == 2, f"a clean answer is checked once, got {client.calls}"
+assert len(out) == 1, "the check leaves nothing in the conversation"
 assert not any(str(m.get("content") or "").startswith(M._REPLAN_NUDGE)
                for m in out), "no replan on a clean answer"
-print("TEST 3 PASS: clean final answer terminates in one pass")
+print("TEST 3 PASS: clean final answer needs no second one")
 
 for reason in (None, "length", "content_filter", "tool_calls"):
     _wire(exec_result=([], False))
@@ -156,9 +155,6 @@ sig_c = M._tool_call_sig({"function": {"name": "web_search",
 assert sig_a == sig_b == sig_c, "tool_call_sig must be stable + arg-order independent"
 assert M._tool_call_sig({"function": {"name": "open_url"}}) != sig_a, \
     "different verbs must produce different signatures"
-assert M._looks_like_disclaimer("I cannot find that, no data available.")
-assert not M._looks_like_disclaimer("Here is the concrete answer you asked for.")
-assert not M._looks_like_disclaimer("")
 assert M._tmsgs_indicate_failure(
     [{"role": "tool", "content": json.dumps({"success": False})}])
 assert M._tmsgs_indicate_failure(
@@ -166,14 +162,14 @@ assert M._tmsgs_indicate_failure(
 assert not M._tmsgs_indicate_failure(
     [{"role": "tool", "content": json.dumps({"success": True, "data": []})}])
 assert not M._tmsgs_indicate_failure([{"role": "tool", "content": ""}])
-print("TEST 6 PASS: _tool_call_sig / _looks_like_disclaimer / _tmsgs_indicate_failure")
+print("TEST 6 PASS: _tool_call_sig / _tmsgs_indicate_failure")
 
 _wire(exec_result=([], True))
 nudges = []
 client = _FakeClient([
     _msg(tool_calls=[{"id": "t1", "function": {"name": "web_search", "arguments": '{"q": "1"}'}}]),
     _msg(tool_calls=[{"id": "t2", "function": {"name": "web_search", "arguments": '{"q": "2"}'}}]),
-    _msg(tool_calls=[{"id": "t3", "function": {"name": "web_search", "arguments": '{"q": "3"}'}}]),
+    _msg(tool_calls=[{"id": "t3", "function": {"name": "web_search", "arguments": '{"q": "2"}'}}]),
 ])
 sys_agent_cfg = {"no_progress_window": 2}
 _orig_mios_config = sys.modules.get("mios_config")
@@ -190,9 +186,9 @@ sys.modules["mios_config"] = FakeConfig()
 out = asyncio.run(M._v1_secondary_tool_loop(
     client, "http://ep/v1", "m", {}, [{"role": "user", "content": "go"}],
     [{"function": {"name": "web_search"}}], None, nudges.append))
-print("DEBUG: out =", out)
-assert any("Runaway loop detected" in str(m.get("content")) for m in out), "runaway loop should terminate"
-print("TEST 7 PASS: same tool signatures trigger runaway loop termination")
+assert [call["id"] for m in out for call in m.get("tool_calls") or []] == ["t1", "t2"], out
+assert client.calls == 3, "the same call again ends the loop"
+print("TEST 7 PASS: a tool may be called again for something else, but not with the same arguments")
 
 from types import ModuleType
 fake_reflect_mod = ModuleType("mios_reflect")
@@ -262,7 +258,7 @@ def _test_literal_tool_examples_do_not_execute():
 _test_literal_tool_examples_do_not_execute()
 
 
-def _test_cpu_final_iter_drops_tools_after_success():
+def _test_a_processor_thinks_in_tool_calls():
     from mios_pipe.routing import secondary_loop as actual
     from mios_pipe.routing import lanes_resolver as lanes_mod
     from unittest import mock
@@ -279,6 +275,7 @@ def _test_cpu_final_iter_drops_tools_after_success():
     client = CaptureClient([
         _msg(tool_calls=[{"id": "c1", "function": {"name": "service_status", "arguments": '{"service":"x"}'}}]),
         _msg(content="Service x is active."),
+        _msg(content="Nothing to do."),
     ])
     terminal = {}
     with mock.patch.object(lanes_mod, "is_cpu_node_endpoint", lambda ep: "cpu" in str(ep)):
@@ -287,15 +284,10 @@ def _test_cpu_final_iter_drops_tools_after_success():
             [{"role": "user", "content": "check x"}],
             [{"function": {"name": "service_status"}}], None, lambda s: None,
             terminal_response=terminal))
-    assert len(seen_payloads) == 2, seen_payloads
-    assert len(seen_payloads[0]["tools"]) == 1, seen_payloads[0]
-    # Thinking would use up the processor's tokens before the model names a tool.
-    assert seen_payloads[0].get("chat_template_kwargs") == {"enable_thinking": False}, seen_payloads[0]
-    assert "tools" not in seen_payloads[1], seen_payloads[1]
-    assert seen_payloads[1].get("max_tokens") == 150, seen_payloads[1]
-    assert seen_payloads[1].get("chat_template_kwargs") == {"enable_thinking": False}, seen_payloads[1]
-    assert all("tool_calls" not in m and m.get("role") != "tool" for m in seen_payloads[1]["messages"]), seen_payloads[1]
-    assert "VERIFIED TOOL OUTPUT:" in seen_payloads[1]["messages"][-1]["content"], seen_payloads[1]
+    assert len(seen_payloads) == 3, seen_payloads
+    # The same tools every time, so the processor has read them; thinking would use up its tokens before it names one.
+    assert all(p["tools"] == seen_payloads[0]["tools"] and p["chat_template_kwargs"] == {"enable_thinking": False}
+               and p["max_tokens"] == 240 for p in seen_payloads), seen_payloads
     assert terminal.get("content") == "Service x is active.", terminal
     tearDownModule()
 
@@ -314,9 +306,9 @@ def _test_cpu_final_iter_drops_tools_after_success():
             [], None, lambda s: None, terminal_response=term_lse, max_tokens=300))
     assert seen_lse and seen_lse[0].get("max_tokens") == 300, seen_lse
     tearDownModule()
-    print("CPU lane drops tools on final synthesis iteration after successful tool call: OK")
+    print("a processor keeps the same tools and does not think: OK")
 
-_test_cpu_final_iter_drops_tools_after_success()
+_test_a_processor_thinks_in_tool_calls()
 
 
 def _test_real_streamed_tool_round_trip():
@@ -356,7 +348,8 @@ def _test_real_streamed_tool_round_trip():
                     [{"role": "user", "content": "check x"}], [{"type": "function", "function": {"name": "service_status"}}],
                     None, lambda status: None, terminal_response=terminal, max_tokens=17, on_delta=events.append)
             assert not client.is_closed
-        assert len(requests) == 2 and all(r["stream"] and r["max_tokens"] == 17 for r in requests)
+        assert [r["stream"] for r in requests] == [True, True, False], "the check of the answer is not for the person"
+        assert all(r["max_tokens"] == 17 for r in requests)
         assert len(executed) == 1 and executed[0][1] is False
         assert executed[0][0] == [{"id": "owned-read", "type": "function", "function": {
             "name": "service_status", "arguments": '{"service":"x"}'}}]
@@ -409,3 +402,35 @@ def _test_stream_error_callbacks_share_loop_deadline():
     print("STREAM ERROR DEADLINE PASS: real Q1 stall/error closes own response and returns within original budget")
 
 _test_stream_error_callbacks_share_loop_deadline()
+
+
+def _test_the_strongest_engine_checks_the_answer():
+    """The answer of a small lane is checked by the strongest engine of the mesh: a small model calls tools for talk."""
+    from mios_pipe.routing import secondary_loop as actual
+    from mios_pipe.routing import mesh_answer
+    from unittest import mock
+    asked = []
+
+    class Lanes:
+        async def post(self, url, content=None, headers=None, timeout=None):
+            asked.append((url, json.loads(content)["model"]))
+            return _Resp({"choices": [{"message": {"content": "Hello!" if len(asked) == 1 else "Nothing to do."},
+                                       "finish_reason": "stop"}]})
+
+    async def strongest():
+        return "http://strong.invalid/v1", "big"
+    _wire(exec_result=([], False))
+    terminal = {}
+    try:
+        with mock.patch.object(mesh_answer, "_voice", strongest):
+            asyncio.run(actual._v1_secondary_tool_loop(
+                Lanes(), "http://small.invalid/v1", "small", {}, [{"role": "user", "content": "hi"}],
+                [{"function": {"name": "web_search"}}], None, lambda text: None, terminal_response=terminal))
+    finally:
+        tearDownModule()
+    assert asked == [("http://small.invalid/v1/chat/completions", "small"),
+                     ("http://strong.invalid/v1/chat/completions", "big")], asked
+    assert terminal["content"] == "Hello!", terminal
+    print("ANSWER CHECK PASS: the strongest engine checks what a small lane answered")
+
+_test_the_strongest_engine_checks_the_answer()

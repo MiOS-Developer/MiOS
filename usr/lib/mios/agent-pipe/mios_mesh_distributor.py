@@ -17,7 +17,6 @@ from dataclasses import asdict, dataclass, field
 import json
 import os
 import pathlib
-import re
 import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -485,107 +484,22 @@ class CapabilityAwareRouter:
 
 
 # ==============================================================================
-# Workload Partitioner (Composite Workflow Analyzer)
+# Workload Partitioner
 # ==============================================================================
 
 class WorkloadPartitioner:
-    """Analyzes composite agent requests and decomposes them into discrete subtasks."""
+    """Makes subtasks of the steps that the caller names: what a prompt needs is the model's decision."""
 
     def __init__(self, verbose: bool = False):
         self.verbose = verbose
 
-    def classify_single_prompt(self, prompt: str) -> str:
-        """Classifies a prompt into its primary execution role."""
-        lower = prompt.lower()
-
-        # Embeddings / vector operations
-        if any(k in lower for k in ["embed", "nomic-embed", "vector search", "semantic search", "embedding similarity", "embeddings"]):
-            return ROLE_EMBEDDINGS
-
-        # Tool execution / sandbox
-        if any(k in lower for k in ["sandbox", "run command", "run test", "execute bash", "compile", "bwrap", "seccomp", "execute script"]):
-            return ROLE_TOOL_SANDBOX
-
-        # Heavy reasoning / deep architecture / proof
-        if any(k in lower for k in ["prove", "deep reasoning", "vllm", "sglang", "architectural invariant", "formal verification", "complex math", "multi-step planning"]):
-            return ROLE_HEAVY_REASONING
-
-        # Code generation / refactoring / debugging
-        if any(k in lower for k in ["def ", "class ", "function", "write python", "implement", "refactor", "bugfix", "write code", "opencode"]):
-            return ROLE_CODING
-
-        return ROLE_LIGHT_CHAT
-
-    def analyze_and_partition(self, prompt: str, forced_role: Optional[str] = None) -> List[Subtask]:
-        """Decomposes an incoming prompt into one or more subtasks."""
-        if forced_role:
-            if forced_role not in SUPPORTED_ROLES:
-                raise PartitionError(f"Unsupported role '{forced_role}'. Supported: {SUPPORTED_ROLES}")
-            return [Subtask(
-                subtask_id=f"task-{uuid.uuid4().hex[:8]}",
-                role=forced_role,
-                prompt=prompt,
-                priority=1,
-            )]
-
-        subtasks: List[Subtask] = []
-
-        # Check for explicit multi-step or composite instructions
-        # Example pattern: "Step 1: ... Step 2: ... Step 3: ..."
-        step_matches = list(re.finditer(r"(?:^|\n)\s*(?:Step\s*(\d+)|\d+\.)[:\s]+(.*?)(?=(?:\n\s*(?:Step\s*\d+|\d+\.)[:\s]+)|\Z)", prompt, re.DOTALL | re.IGNORECASE))
-
-        if len(step_matches) >= 2:
-            for idx, m in enumerate(step_matches, 1):
-                step_text = m.group(2).strip()
-                if not step_text:
-                    continue
-                step_role = self.classify_single_prompt(step_text)
-                subtasks.append(Subtask(
-                    subtask_id=f"subtask-{idx}-{uuid.uuid4().hex[:6]}",
-                    role=step_role,
-                    prompt=step_text,
-                    priority=idx,
-                    metadata={"step_index": idx},
-                ))
-            if subtasks:
-                return subtasks
-
-        # Check for compound sentence directives (e.g. "search embeddings for X, write code for Y, and run in sandbox Z")
-        has_embed = bool(re.search(r"\b(embed|vector search|semantic search)\b", prompt, re.IGNORECASE))
-        has_code = bool(re.search(r"\b(write|implement|code|refactor|function)\b", prompt, re.IGNORECASE))
-        has_sandbox = bool(re.search(r"\b(sandbox|execute|run tests?|compile)\b", prompt, re.IGNORECASE))
-        has_heavy = bool(re.search(r"\b(prove|architectural reasoning|deep planning|formal verification)\b", prompt, re.IGNORECASE))
-
-        detected_roles = []
-        if has_embed:
-            detected_roles.append((ROLE_EMBEDDINGS, "Extract semantic vector embeddings and search context."))
-        if has_heavy:
-            detected_roles.append((ROLE_HEAVY_REASONING, "Perform deep architectural reasoning and constraint verification."))
-        if has_code:
-            detected_roles.append((ROLE_CODING, "Synthesize robust implementation code and tests."))
-        if has_sandbox:
-            detected_roles.append((ROLE_TOOL_SANDBOX, "Execute isolated unit test verification inside container sandbox."))
-
-        if len(detected_roles) >= 2:
-            for idx, (r, desc) in enumerate(detected_roles, 1):
-                subtasks.append(Subtask(
-                    subtask_id=f"comp-{idx}-{uuid.uuid4().hex[:6]}",
-                    role=r,
-                    prompt=f"[{r.upper()}] {desc} Target query: {prompt}",
-                    priority=idx,
-                    metadata={"composite": True, "clause_index": idx},
-                ))
-            return subtasks
-
-        # Single subtask fallback
-        primary_role = self.classify_single_prompt(prompt)
-        return [Subtask(
-            subtask_id=f"subtask-1-{uuid.uuid4().hex[:6]}",
-            role=primary_role,
-            prompt=prompt,
-            priority=1,
-            metadata={"composite": False},
-        )]
+    def partition(self, steps: List[Tuple[str, str]]) -> List[Subtask]:
+        """One subtask for each (role, prompt), in this order."""
+        for role, _prompt in steps:
+            if role not in SUPPORTED_ROLES:
+                raise PartitionError(f"Unsupported role '{role}'. Supported: {SUPPORTED_ROLES}")
+        return [Subtask(subtask_id=f"subtask-{i}-{uuid.uuid4().hex[:6]}", role=role, prompt=prompt, priority=i)
+                for i, (role, prompt) in enumerate(steps, 1)]
 
 
 # ==============================================================================
@@ -674,14 +588,13 @@ class MeshDistributor:
 
     def dispatch_workload(
         self,
-        prompt: str,
-        role_override: Optional[str] = None,
+        steps: List[Tuple[str, str]],
         mock: bool = False,
         dry_run: bool = False,
     ) -> Dict[str, Any]:
         """Full pipeline: Partition -> Route -> Dispatch -> Gather & Merge."""
         # Step 1: Workload Partitioning
-        subtasks = self.partitioner.analyze_and_partition(prompt, forced_role=role_override)
+        subtasks = self.partitioner.partition(steps)
         if self.verbose:
             print(f"[INFO] Partitioned into {len(subtasks)} subtask(s):", file=sys.stderr)
             for st in subtasks:
@@ -832,13 +745,13 @@ def build_parser() -> argparse.ArgumentParser:
     route_cmd.add_argument(
         "--prompt",
         default="Perform deep architectural reasoning and write python implementation.",
-        help="Prompt text to analyze, partition, and route.",
+        help="Prompt text to route.",
     )
     route_cmd.add_argument(
         "--role",
         choices=SUPPORTED_ROLES,
-        default=None,
-        help="Force a specific capability role instead of dynamic classification.",
+        default=ROLE_LIGHT_CHAT,
+        help="The capability that the prompt needs.",
     )
 
     # Command: status
@@ -871,8 +784,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.command == "route":
         try:
             result = distributor.dispatch_workload(
-                prompt=args.prompt,
-                role_override=args.role,
+                steps=[(args.role, args.prompt)],
                 mock=args.mock,
                 dry_run=args.dry_run,
             )

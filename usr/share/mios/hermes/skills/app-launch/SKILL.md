@@ -2,10 +2,9 @@
 name: app-launch
 description: |
   The canonical chain for launching ANY app, game, URL, or system
-  service on a MiOS host. Load this skill whenever the operator says
-  "launch / open / start / run X", whether X is a Windows .exe, a
-  Steam/Epic/Xbox game, a flatpak, an RPM with a .desktop entry, or
-  an internal MiOS service URL. There is exactly ONE entry point:
+  service on a MiOS host: a Windows .exe, a Steam/Epic/Xbox game, a
+  flatpak, an RPM with a .desktop entry, or an internal MiOS service
+  URL. Load this skill before something has to start. There is exactly ONE entry point:
   the native `launch_windows_app` tool. Do NOT shell out to wsl / cmd /
   powershell / start-process / xdg-open / flatpak run / steam.exe
   yourself -- those paths consistently fail in the agent's execution
@@ -126,7 +125,7 @@ confirm.
 
 ## Retry / "it didn't launch" follow-ups — re-fire, don't re-ask
 
-When the operator follows a launch turn with a follow-up or retry phrase (as defined in SSOT `[routing].launch_followup_phrases` / `launch_retry_phrases`):
+When the operator says that the app of the last launch turn did not come up, or wants it tried again:
 
 1. The app is whatever the IMMEDIATELY-PRIOR launch turn was about. Pull the
    name from the carried session context / scratchpad — these follow-ups almost
@@ -161,5 +160,5 @@ with the discovered path.
 
 ## When to deviate
 
-Only when the operator says "I want to run this raw shell command"
-(verbatim instruction to use `powershell_run`). Otherwise: `launch_windows_app`.
+Only when the operator wants their own shell command to run as it is
+(`powershell_run`). Otherwise: `launch_windows_app`.

@@ -5,11 +5,8 @@ description: |
   MANAGEMENT (list / focus / move / position / resize / minimize /
   maximize / restore / close / query geometry / read the monitor layout)
   and DESKTOP CONTROL (clicking UI elements, typing text, and pressing
-  keys / key-combos into the focused window). Load this skill whenever
-  the operator references arranging or interacting with windows --
-  "move X to the right", "make X fullscreen", "minimize all the chat
-  windows", "put X at 100,100", "resize X to 1920x1080", "click the OK
-  button", "type 'hello' here", "press Ctrl+S". One verb per intent; the
+  keys / key-combos into the focused window). Load this skill before
+  arranging or operating windows. One verb per intent; the
   dispatcher resolves title patterns to windows internally and runs the
   Win32 helper through the broker. LAUNCHING apps is a separate concern
   -- see the app-launch skill.

@@ -2285,7 +2285,6 @@ fields = [
   { key = "ai.cli.connect_timeout_s", label = "Interactive connection timeout (seconds)", min = 0.001 },
   { key = "ai.tool_catalogue.enable", label = "MiOS tool catalogue on every AI entry point", text = "Terminal @, agent-pipe, Hermes, Open WebUI" },
   { key = "ai.tool_catalogue.grounding_file", label = "Shared capability grounding file", text = "{catalogue} renders the live tool names" },
-  { key = "ai.tool_catalogue.compact_tool_cap", label = "Catalogue tools a compact CPU lane keeps for a desktop/app/file request", min = 3 },
   { key = "ai.model", options = ["granite4.1:8b", "lfm2:700m", "mistral-magistral-small-2509"], other = true, label = "Main model" },
   { key = "llamacpp.light_backend", options = ["cpu", "cuda", "vulkan"] },
   { key = "llamacpp.light_gpu_resource", label = "Compute GPU resource ID" },
@@ -4624,7 +4623,6 @@ oversize = [
     { path = "mios_pipe/routing/dag_exec.py",     lines =  1127 },
     { path = "mios_pipe/routing/native_loop.py",  lines =  1143 },
     { path = "mios_pipe/routing/portal.py",       lines =   811 },
-    { path = "mios_pipe/routing/refine.py",       lines =  1071 },
     { path = "mios_pipe/routing/swarm.py",        lines =   992 },
     { path = "mios_pipe/routing/web_research.py", lines =   908 },
 ]
@@ -4706,7 +4704,29 @@ fanout_select_timeout_s = 8       # micro-model relevance-pick timeout (degrade-
 # wall-clock deadline. Unfinished reviews are cancelled and awaited.
 council_review_timeout_s = 15.0
 council_review_max_tokens = 96
-# The fastest lane writes the answer at once; the other lanes of all machines think along.
+# One answer, made by all machines (usr/share/mios/docs/ai-pipeline-map.md, section 0): every ready lane writes a part of
+# it at the same time, and the strongest engine of the mesh speaks and checks: the RPC engine while it serves, else the
+# strongest graphics card of any machine. No answer comes from a lone small processor while a stronger engine is there.
+part_max_tokens        = 700    # the longest part
+part_timeout_s         = 45.0   # when no lane has written a word for so long, what is missing is left out
+parts_timeout_s        = 300.0  # and in any case after this long
+own_words_chars        = 600    # a weaker engine's result up to this length is said in the strongest engine's own words
+own_words_start_s      = 3.0    # when that engine is too busy to begin by then, the ready result goes out as it is
+# Also when the strongest engine is a processor. Its small model changed the meaning of 6 of 10 short results (lfm2-700m,
+# 5 December 2026: "I could not find that." became "The capital of Norway is Oslo.", "Spotify is open." became "Spotify
+# is freely accessible"), so there the result goes out as the mesh made it.
+own_words_on_processor = false
+parts_checked          = true   # the strongest engine checks the sections against each other first: one that contradicts
+                                # the others, is off its heading or gives orders is written again by the other machines, once. The
+                                # answer then begins when all are written; meanwhile the person sees the three lines below.
+# Measured 5 December 2026 on the X570's graphics card alone (mios-heavy, 8.8B), one request at a time: a greeting
+# had its first word after 0.2 s and was done after 0.4 s; a plan was split into 5 sections in 1.2 s, each section took
+# 7.8 to 9.8 s (400 to 500 tokens at 43 to 54 tokens/s), and the check of all of them 2.2 s (2107 tokens read). So a
+# checked plan that this card writes alone begins after about 50 s; lanes that write at the same time shorten that.
+parts_progress         = "{done} of {total} sections are written"
+parts_checking         = "Checking that the sections agree"
+parts_again            = "Writing {count} sections again"
+# When a program runs its own tools, the other lanes work on the question beside its tool model.
 council_settle_s       = 1.0    # so long they may still finish when the answer is complete
 council_additions      = true   # add what the answer lacks, when the other lanes know it
 council_beside_answer  = false  # also the processors of the machine that writes the answer; on an RTX 3060 Ti they made it 1.5 to 2.5 times slower
@@ -4990,23 +5010,13 @@ endpoint         = "http://localhost:${MIOS_PORTS_LLM_LIGHT}"   # mios-llm-light
 # Timeout headroom: on bare-metal Fedora-bootc with real ROCm/
 # CUDA, qwen3:1.7b emits a 400-token JSON in <1s. On WSL2 dev
 # (CPU only -- /dev/kfd isn't exposed for ROCm) it takes 15-30s
-# for the same call. 45s is generous for either deployment;
-# the bypass path still keeps trivial input fast.
+# for the same call. 45s is generous for either deployment.
 timeout_seconds  = 45
 # Token budget for the refine JSON answer. qwen3 reasoning models
 # can consume ~200 tokens on chain-of-thought even with /no_think
 # in the prompt; 1200 leaves plenty of room for both. On a non-
 # reasoning model this could drop to ~300.
 max_tokens       = 1200
-# Trivial-input shortcut: when the user message is shorter than
-# this many chars AND matches one of the bypass patterns
-# (greetings, single-word commands), skip refine and emit a
-# minimal plan inline. Pure-bash latency on the fast path.
-bypass_chars     = 24
-chat_chars             = 40
-dispatch_chars         = 60
-promote_chars          = 100
-dispatch_arg_max_words = 3
 
 [planner]
 short_prompt_chars = 60   # below this char count, skip the planner
@@ -6772,74 +6782,10 @@ router_enable = true   # master switch; false = legacy full-surface behaviour
 # router read before (value-aliases.tsv: derive), so both always carry this value.
 router_ctx = 16384
 
-# Trailing courtesy/location phrases the agent-pipe fast-path (_deterministic_action_
-# route) STRIPS from a launch target so the app name is clean and the launch stays
-# deterministic: "open notepad for me" -> open_app(name="notepad"); "open spotify on
-# my desktop" -> name="spotify". SSOT (no hardcoded English in code); stripped
-# longest-match-first from the END of the target. Add phrases your launches pick up.
-launch_filler_phrases = [
-  "for me please", "on my desktop", "on the desktop", "right now", "real quick",
-  "thank you", "for me", "please", "thanks", "now",
-]
-
-launch_target_lead_phrases = ["the", "a", "an", "my"]
-
-# Trailing generic nouns dropped from a launch target so "open the calculator app"
-# -> name="calculator", "open the photos application" -> name="photos". Single
-# words, stripped from the END while the trailing word matches (word-boundary, so
-# "whatsapp" is never truncated). Add nouns your phrasings pick up.
-launch_target_trail_phrases = ["application", "program", "app", "window"]
-
-remember_trigger_phrases = ["remember", "note", "save", "keep in mind", "don't forget", "make a note"]
-# web_search: a TRIGGER verb phrase co-occurring (within ~40 chars) with a WEB
-# CONTEXT phrase -> set web=true (e.g. "search ... online", "look up ... on the web").
-web_search_trigger_phrases = ["search", "look up", "google", "find", "search the web", "search online"]
-web_search_trigger_contexts = ["web", "internet", "online"]
-location_sensitive_phrases = ["weather", "forecast", "near me", "nearby", "near here", "around here", "local news", "local weather", "local forecast", "local events", "local time", "local traffic", "local restaurants", "my area", "things to do", "restaurants", "closest store", "closest restaurant", "closest hospital", "closest pharmacy", "directions to"]
-browser_action_verbs = ["quote", "read", "tell", "summarise", "summarize", "what is", "what does", "what say", "what says", "first sentence", "the content", "browse", "extract", "scrape", "headline", "article", "say"]
-compound_conjunctions = ["and", "then"]
-compound_actions = ["type", "write", "enter", "input", "paste", "put"]
-# Two-target connectives: a bare 'launch <app>' that still carries one of these
-# (a preposition/conjunction joining a SECOND target, e.g. 'open X in Y') is a
-# COMPOUND phrase the deterministic open_app fast-path must DECLINE, so the LLM
-# router splits content from target. SSOT (was an inline English regex in
-# routing.py -- NO hardcoded keyword gate in code). Empty => guard degrades open.
-compound_connectives = ["in", "and", "then", "with", "on", "to"]
 model_modalities_embeddings = ["embed", "bert", "text-embedding", "bge"]
 model_modalities_image      = ["diffuse", "flux", "dall", "midjourney", "sd"]
 integer_param_keywords = ["limit", "count", "timeout", "port", "every", "concurrency", "maxsize"]
 boolean_param_keywords = ["enable", "force", "success", "active", "dryrun"]
-
-prefilter_conversational_bypass_mode = "model"
-prefilter_classify_timeout_s = 6
-
-launch_followup_phrases = [
-  "didn't launch", "did not launch", "didn't open", "did not open",
-  "didn't start", "did not start", "didn't come up", "did not come up",
-  "didn't work", "did not work", "wouldn't open", "would not open",
-  "no window", "nothing happened", "nothing opened", "never opened",
-  "never launched", "not opening", "not launching", "isn't open",
-  "is not open", "isn't running", "is not running", "won't open",
-  "won't launch", "doesn't open", "does not open", "failed to open",
-  "failed to launch",
-]
-# launch_retry_phrases -> an explicit ask to try again / launch+verify ("try
-# again", "attempt to launch and verify", "launch and verify", "open it
-# again", "retry"). Re-fires the launch+verify against the persisted last app.
-launch_retry_phrases = [
-  "attempt to launch and verify", "launch and verify", "launch it and verify",
-  "try to launch and verify", "open and verify", "open it and verify",
-  "try launching it again", "try launching again", "try opening it again",
-  "try opening again", "launch it again", "open it again", "start it again",
-  "run it again", "try again", "attempt again", "retry", "relaunch",
-  "re-launch", "reopen", "re-open", "try once more", "one more time",
-  "attempt to launch", "attempt the launch", "verify the launch",
-  "launch and confirm", "open and confirm",
-]
-launch_followup_exclude_phrases = [
-  "explain", "what is", "what does", "what's", "mean", "means", "meaning",
-  "define", "definition", "how does", "how to",
-]
 
 [routing.domains.web]
 desc  = "LOOK UP INFORMATION on the internet: current events, news, trending topics, weather, prices, world facts. NOT for performing an action in an app, sending/posting/sharing a message, or controlling the screen."
@@ -9277,18 +9223,36 @@ facts_file = "/var/lib/mios/distributed-inference/facts.json"
 proof_file = "/var/lib/mios/distributed-inference/proof.json"
 route_file = "/var/lib/mios/distributed-inference/route.json"
 model_name = "mios-distributed"
-worker_threads = 2
-worker_memory_mib = 4096
+worker_threads = 6
+# The most a worker may use. It gets what the machine has free beyond host_reserve_mib, up to this.
+worker_memory_mib = 16384
 host_reserve_mib = 4096
 workspace_mib_per_device = 1024
 context = 32768
 parallel = 1
-batch = 512
-ubatch = 128
+batch = 2048
+ubatch = 256
+# These tensors stay on the machine that answers. On a worker, the output layer would send the scores of the whole
+# vocabulary (0.3 to 1 MB) over the network for every word. Measured over Wi-Fi, 4 December 2026, 700M model:
+# 5.1 tokens/s with the layers split between this processor and a worker, 9.8 with all on the worker, 17.0 with this.
+# The dot and the start of the line matter: every attention layer has an attn_output, too.
+host_tensors = '^(output|output_norm|token_embd)\.weight'
+# llama.cpp's --spec-type; empty for none. "ngram-simple" makes repeated text (edited files, lists) faster, "draft-mtp"
+# needs a model with its own draft layers; with a 0.8B model on processors it was slower than none.
+speculative = ""
+# Copies of the state of a hybrid or sliding-window model, so that the next chat reads only what is new. Each one is fetched
+# from the workers: good with LFM2.5 8B A1B (268 of 1500 tokens read again), but Granite 4 H has a large state, and over Wi-Fi
+# its first words took 8.1 s with copies and 1.6 s with 0.
+context_checkpoints = 4
 max_fact_age_s = 120
 max_proof_age_s = 86400
 probe_timeout_s = 10
 min_machines = 2
+# The processor lanes give way while this engine runs: it needs their memory (LFM2.5-8B-A1B Q8_0 is 9 GB) and their
+# cores. MiOS AI gives no work to these kinds of [nodes.*] lanes while the engine serves, and the coordinator
+# (mios-llm-distributed) and every worker (llama-rpc-server) stop mios-cpu-node when they start. It starts again only
+# when it ran before, after the last of them on that machine stops for good, not between automatic restarts ([units.*]).
+give_way_lanes = ["cpu"]
 
 [llamacpp.sharing]
 # A provisioner pins stable machine/model/artifact/approved-plan identity and the
@@ -10831,51 +10795,63 @@ connect_timeout_s = 5.0
 # worker (mios-mcp-server with MIOS_MCP_TOOL_SCOPE=catalogue). Entries are [verbs.*]
 # keys; the model sees each verb's model_name. Hidden verbs belong here on purpose:
 # hidden only keeps a verb off the generic worker surface, never off this catalogue.
-# Per category: `verbs`, the clause-leading phrases (`leading`) and the anywhere
-# phrases (`anywhere`) that mark a request as needing it. A request matching an
-# `action_categories` entry is routed to a tool lane (never a tool-less chat path),
-# keeps its catalogue tools on compact CPU lanes, and a refusal-type answer to it
-# (`refusal_phrases`) is corrected once with a forced tool call.
 # The shared grounding prose lives in grounding_file ({catalogue} renders the tools).
 [ai.tool_catalogue]
 enable = true
 grounding_file = "/usr/share/mios/ai/tool-grounding.md"
-compact_tool_cap = 8
+# When tools ran but no answer could be written, this is the reply; {tools} names them.
+final_failed = "The answer could not be written. These tools ran: {tools}."
 # Tools in these [verbs.*] sections may take this many seconds (an app of 1 GB on a slow line); all others are lookups.
 slow_sections = ["Package management"]
 slow_timeout_s = 900
 categories = ["desktop", "apps", "files", "web", "terminal"]
-action_categories = ["desktop", "apps", "files", "terminal"]
-clause_lead_words = ["please", "pls", "kindly", "can you", "could you", "would you", "will you", "can u", "just", "now", "then", "also", "go ahead and", "i want you to", "i need you to", "i'd like you to", "for me", "and", "so", "ok", "okay", "yes", "directly"]
-refusal_phrases = ["i don't have the ability", "i do not have the ability", "i don't have a way to", "i do not have a way to", "i'm not able to open", "i am not able to open", "i'm unable to open", "i am unable to open", "i can't open", "i cannot open", "i can't directly", "i cannot directly", "i can't type", "i cannot type", "i can't interact", "i cannot interact", "unable to interact with", "not able to interact with", "i don't have access to your", "i do not have access to your", "i don't have direct access", "i do not have direct access", "no access to your desktop", "can't access your desktop", "cannot access your desktop", "i lack the ability", "outside of my capabilities", "beyond my capabilities", "you can copy-paste", "you can copy and paste", "copy-paste it into", "copy and paste it into", "paste it into notepad yourself"]
+# The tools of every turn on a lane with a small context ([dispatch].compact_context), in this order. The model
+# decides from these sentences, in any language, whether it needs a tool, which one and how many steps: say what
+# the tool does, never which words a person may use. `takes` names the parameters it sees ("?" = may be left out);
+# their types come from [verbs.*]. `windows = true`: only with a Windows desktop.
+brief = [
+  { verb = "open_app", does = "Start an app or game, or bring it up if it runs.", takes = ["name"] },
+  { verb = "close_app", does = "Close an app or its window.", takes = ["title"] },
+  { verb = "window_op", does = "Arrange an open window: bring it to the front, resize, maximize, minimize or move it.", takes = ["op", "title", "position?"] },
+  { verb = "pkg", does = "Install, remove, update or search for software.", takes = ["action", "id"] },
+  { verb = "apps", does = "List the apps and games that are installed.", takes = ["mode", "query?"] },
+  { verb = "web_search", does = "Search the web: weather, news, prices, results, everything that changes or that you do not know.", takes = ["query", "time_range?"] },
+  { verb = "fetch_page", does = "Read a web page whose address you know.", takes = ["url"] },
+  { verb = "open_url", does = "Show a web page to the person in their browser.", takes = ["url"] },
+  { verb = "find_file", does = "Find files on this computer by name.", takes = ["query"] },
+  { verb = "list_dir", does = "List the files in a folder.", takes = ["path"] },
+  { verb = "text_view", does = "Show what is in a text file.", takes = ["path"] },
+  { verb = "file_edit", does = "Change files on the disk: create a file, replace text in it or insert text.", takes = ["op", "path", "content?", "find?", "replace?"] },
+  { verb = "linux_input", does = "See and use the desktop: take a screenshot, list the open windows, type text, press a key, click.", takes = ["action", "text?", "key?", "x?", "y?"] },
+  { verb = "windows_input", does = "Use the Windows desktop: type text, press a key, click.", takes = ["action", "text?", "key?", "name?", "x?", "y?"], windows = true },
+  { verb = "pc_screenshot", does = "Take a screenshot of the Windows desktop.", takes = ["path?"], windows = true },
+  { verb = "list_windows", does = "List the open windows of the Windows desktop.", takes = [], windows = true },
+  { verb = "shell_session", does = "Run a command in the terminal: for everything that no other tool does, such as counting or calculating.", takes = ["command"] },
+  { verb = "system", does = "Look at this computer: disk, memory, processes, services, containers, logs.", takes = ["query", "target?"] },
+  { verb = "service_restart", does = "Restart a system service.", takes = ["name"] },
+  { verb = "memory", does = "Keep a fact about the person for later, or look one up.", takes = ["op", "fact?", "query?"] },
+  { verb = "schedule", does = "Do a task again and again: every hour, every morning.", takes = ["prompt", "every"] },
+]
+# A processor reads slowly: it gets this many characters of a tool's result, a small graphics card the other number.
+brief_result_chars = { cpu = 1200, gpu = 6000 }
 
 [ai.tool_catalogue.desktop]
 verbs = ["pc_type", "pc_key", "pc_screenshot", "list_windows", "pc_click", "window_op", "cu_type", "cu_key", "cu_screenshot", "cu_click"]
-leading = ["type", "click", "double-click", "double click", "right-click", "right click", "press", "hit enter", "scroll", "take a screenshot", "take screenshot", "screenshot", "capture the screen", "capture my screen", "show me my screen", "focus", "switch to", "maximize", "minimize"]
-anywhere = ["screenshot", "screen shot", "on my screen", "into notepad", "in notepad", "into the window"]
 
 [ai.tool_catalogue.apps]
 verbs = ["open_app", "apps", "close_app"]
-leading = ["open", "launch", "start", "run the app", "bring up", "pull up", "fire up", "close", "quit"]
-anywhere = []
 
 [ai.tool_catalogue.files]
 verbs = ["text_create", "file_edit", "text_view", "list_dir", "find_file"]
-leading = ["create a file", "create file", "create a text file", "create a note", "create a document", "make a file", "make a note", "write a file", "write it to", "write that to", "write the", "save", "edit the file", "append", "put it in a file", "put that in a file", "read the file", "list the files"]
-anywhere = ["a file on my desktop", "file on my desktop", "to a file", "into a file", "in a file", "a text file", ".txt"]
 
 [ai.tool_catalogue.web]
 verbs = ["web_search", "fetch_page", "open_url"]
-leading = ["search", "look up", "google", "fetch", "get the latest", "get me the latest", "find out", "browse to", "go to"]
-anywhere = ["latest", "news", "headlines", "weather", "current events"]
 
 [ai.tool_catalogue.terminal]
 verbs = ["shell_session", "powershell_run"]
 # Native terminal tools the MiOS MCP server serves itself (not [verbs.*]); a
 # catalogue-scoped MCP client (the Hermes gateway worker) gets exactly these.
 mcp_tools = ["mios_tmux_session_open", "mios_tmux_execute_command", "mios_tmux_capture_pane", "mios_tmux_session_close"]
-leading = ["run the command", "run command", "run this command", "execute", "open a terminal", "in the terminal", "in tmux"]
-anywhere = ["in the terminal", "in a terminal", "tmux", "in a shell", "powershell"]
 
 # Executor-unavailable reasons a dispatch result is annotated with (mios_unavailable)
 # so the model reports the SPECIFIC cause and the offered alternatives instead of a
@@ -15316,7 +15292,6 @@ hermes     = { unit = "hermes-worker.service" }
 [agent_pipe.quality]
 min_length  = 5
 check_json  = true
-check_punt  = true
 check_empty = true
 
 [agent_pipe.council]
@@ -18228,7 +18203,7 @@ sig = "query, scope"
 desc = "Search for files on disk. scope='fast' (cached DB, sub-100ms, use FIRST), 'windows' (NTFS exhaustive search), or 'linux' (exhaustive Linux search). Use 'fast' unless a recent file is missing."
 model_name = "find_local_file"
 tier = "core"
-cmd = "if [ {scope} = 'fast' ]; then mios-directory-lookup --json --limit 20 {query}; elif [ {scope} = 'windows' ]; then mios-everything --json -n 10 {query}; else mios-locate --json -n 20 {query}; fi"
+cmd = "if [ {scope=fast} = 'fast' ]; then mios-directory-lookup --json --limit 20 {query}; elif [ {scope=fast} = 'windows' ]; then mios-everything --json -n 10 {query}; else mios-locate --json -n 20 {query}; fi"
   [verbs.find_file.params.query]
   type = "string"
   aliases = ["name", "filename", "term"]
@@ -18258,7 +18233,7 @@ desc = "Fetch ONE real target web page content (NEVER pass a search-engine SERP 
 tier = "core"
 # stealth-md: the Camoufox fetch, kept as an option (the owner's answer of 5 December 02:00). The crawl service
 # refuses it while [services.webtools].camoufox is off.
-cmd = "if [ {format} = 'text' ]; then mios-web-extract -n 4000 {url}; elif [ {format} = 'article-md' ]; then mios-crawl --json --max-chars 20000 {url}; elif [ {format} = 'stealth-md' ]; then mios-crawl --camoufox --json --max-chars 20000 {url}; else mios-firecrawl --max-chars 20000 {url}; fi"
+cmd = "if [ {format=text} = 'text' ]; then mios-web-extract -n 4000 {url}; elif [ {format=text} = 'article-md' ]; then mios-crawl --json --max-chars 20000 {url}; elif [ {format=text} = 'stealth-md' ]; then mios-crawl --camoufox --json --max-chars 20000 {url}; else mios-firecrawl --max-chars 20000 {url}; fi"
   [verbs.fetch_page.params.url]
   type = "string"
   [verbs.fetch_page.params.format]
@@ -23426,7 +23401,7 @@ max_bootstrap_files = 224
 # (83% of the measurement, and Law 12 forbids shedding it) and re-baseline down
 # the way generated globals are excluded from the shell/PowerShell counts -- is
 # recorded in task_988 with the numbers.
-max_tracked_mb    = 716
+max_tracked_mb    = 715
 # The allowance, and the only operator-tunable half: how far the tree may grow
 # between regenerations before the gate says anything. 0 makes the ceiling exact
 # and every MiB boundary a failure, which is the state task_988 was filed about.
@@ -23835,7 +23810,7 @@ unit = [
     "tests/test-ek-substitution.py",
     "tests/test-launch-args.py",
     "tests/test-m4-root-git-substrate.py",
-    "tests/test-refine-guards.py",
+    "tests/test-ai-requests.py",
     "tests/test-context-processing.py",
     "tests/test-atomic-writes.py",
     "tests/test-audit-image-provisioning.py",
@@ -23858,7 +23833,6 @@ unit = [
     "tests/test-speculative-decoding-config.py",
     "tests/test-shm-kv.py",
     "tests/test-tool-timeout.py",
-    "tests/test-sample-tune.py",
     "tests/test-json-grammar-compiler.py",
     "tests/test-tool-batch.py",
     "tests/test-drain-handler.py",
@@ -23871,7 +23845,6 @@ unit = [
     "tests/test-knowledge-graph.py",
     "tests/test-a2a.py",
     "tests/test-adversarial-roadmap.py",
-    "tests/test-agent-persona.py",
     "tests/test-bounded-reflection.py",
     "tests/test-miosd-supervisor.py",
     "tests/test-mios-check-ssot.py",
@@ -27034,6 +27007,14 @@ CacheDirectory = 'mios/llama-rpc'
 EnvironmentFile = ['-/etc/default/%N', '-/etc/sysconfig/%N']
 Environment = ['LLAMA_CACHE=%C/mios/llama-rpc', 'GGML_RPC_NO_RDMA=1', 'GGML_RPC_DEBUG=2']
 ExecCondition = '/usr/bin/mios-gen distributed-inference worker'
+# This machine takes part: its processor lane gives way ([llamacpp.distributed]). It comes back only when it ran (or was
+# starting) before, when this unit stops for good (not before an automatic restart) and no other RPC unit of this machine
+# still runs; /run/mios/cpu-node-gave-way remembers it.
+ExecStartPre = ["-+/bin/sh -c 'case $$(systemctl is-active mios-cpu-node.service) in inactive|failed) systemctl list-jobs --no-legend mios-cpu-node.service | grep -q . || exit 0;; esac; mkdir -p /run/mios && touch /run/mios/cpu-node-gave-way; exec systemctl stop mios-cpu-node.service'", '+/usr/bin/mios-gen distributed-inference worker-peers --apply']
+ExecStopPost = "-+/bin/sh -c '[ \"$$SERVICE_RESULT\" = success ] && [ -e /run/mios/cpu-node-gave-way ] || exit 0; systemctl is-active -q llama-rpc-server.service mios-llm-distributed.service && exit 0; rm -f /run/mios/cpu-node-gave-way; exec systemctl start --no-block mios-cpu-node.service'"
+comment_0 = "\n# The worker has no sign-in and no encryption of its own. It listens on the tailnet address only, and the kernel drops every packet that does not come from the owner's other MiOS nodes."
+IPAddressDeny = 'any'
+IPAddressAllow = 'localhost'
 ExecStart = '/usr/bin/mios-gen distributed-inference worker --exec'
 Restart = 'on-failure'
 RestartSec = '5s'
@@ -27075,8 +27056,10 @@ User = '${MIOS_IDENTITY_USERNAME}'
 Group = '${MIOS_IDENTITY_USERNAME}'
 SupplementaryGroups = 'mios-llamacpp'
 Environment = 'GGML_RPC_NO_RDMA=1'
-ExecStartPre = '+/usr/bin/mios-gen distributed-inference shared-prepare --apply'
+# The processor lane gives way and comes back as in [units."llama-rpc-server.service"].
+ExecStartPre = ["-+/bin/sh -c 'case $$(systemctl is-active mios-cpu-node.service) in inactive|failed) systemctl list-jobs --no-legend mios-cpu-node.service | grep -q . || exit 0;; esac; mkdir -p /run/mios && touch /run/mios/cpu-node-gave-way; exec systemctl stop mios-cpu-node.service'", '+/usr/bin/mios-gen distributed-inference shared-prepare --apply']
 ExecStart = '/usr/bin/mios-gen distributed-inference serve'
+ExecStopPost = "-+/bin/sh -c '[ \"$$SERVICE_RESULT\" = success ] && [ -e /run/mios/cpu-node-gave-way ] || exit 0; systemctl is-active -q llama-rpc-server.service mios-llm-distributed.service && exit 0; rm -f /run/mios/cpu-node-gave-way; exec systemctl start --no-block mios-cpu-node.service'"
 Restart = 'on-failure'
 RestartSec = '10s'
 MemoryHigh = '4G'

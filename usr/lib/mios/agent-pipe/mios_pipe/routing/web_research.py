@@ -30,7 +30,6 @@ _SOURCES_REGISTRY = None
 _SOURCES_REGISTRY_CAP = 64
 MAX_SOURCES = 8
 _WEB_ENRICH_VERBS = frozenset()
-_LOCATION_SENSITIVE_PHRASES = ()
 _JUDGE_MODEL = None
 _JUDGE_ENDPOINT = None
 WEB_RESEARCH_ENABLED = True
@@ -57,7 +56,7 @@ def configure(*, is_action_domain=None, current_date_str=None, current_year=None
               client_env_var=None, sources_var=None, conv_key_var=None,
               src_turn_var=None, sources_registry=None, sources_registry_cap=None,
               max_sources=None, web_enrich_verbs=None,
-              location_sensitive_phrases=None, judge_model=None,
+              judge_model=None,
               judge_endpoint=None, web_research_enabled=None, web_research_passes=None,
               web_research_results=None, web_research_fanout=None,
               web_research_fetch_n=None, web_research_fetch_chars=None,
@@ -77,7 +76,7 @@ def configure(*, is_action_domain=None, current_date_str=None, current_year=None
     global _routed_domain_var, _client_env_var, _WEB_ENRICH_VERBS
     global _sources_var, _conv_key_var, _src_turn_var, _SOURCES_REGISTRY
     global _SOURCES_REGISTRY_CAP, MAX_SOURCES
-    global _LOCATION_SENSITIVE_PHRASES, _JUDGE_MODEL, _JUDGE_ENDPOINT
+    global _JUDGE_MODEL, _JUDGE_ENDPOINT
     global WEB_RESEARCH_ENABLED, WEB_RESEARCH_PASSES, WEB_RESEARCH_RESULTS
     global WEB_RESEARCH_FANOUT, WEB_RESEARCH_FETCH_N, WEB_RESEARCH_FETCH_CHARS
     global WEB_RESEARCH_BLOCK_CHARS, WEB_RESEARCH_SEARCH_TIMEOUT
@@ -101,7 +100,6 @@ def configure(*, is_action_domain=None, current_date_str=None, current_year=None
     if sources_registry_cap is not None: _SOURCES_REGISTRY_CAP = sources_registry_cap
     if max_sources is not None: MAX_SOURCES = max_sources
     if web_enrich_verbs is not None: _WEB_ENRICH_VERBS = web_enrich_verbs
-    if location_sensitive_phrases is not None: _LOCATION_SENSITIVE_PHRASES = location_sensitive_phrases
     if judge_model is not None: _JUDGE_MODEL = judge_model
     if judge_endpoint is not None: _JUDGE_ENDPOINT = judge_endpoint
     if web_research_enabled is not None: WEB_RESEARCH_ENABLED = web_research_enabled
@@ -510,10 +508,7 @@ async def _web_research_enrich(query: str, refined: Optional[dict],
     try:
         _cenv = _client_env_var.get() if isinstance(_client_env_var.get(), dict) else {}
         _q_loc = str(_cenv.get("location") or "").strip()
-        _ql = search_q.lower()
-        _loc_sensitive = bool((refined or {}).get("needs_location")) or any(
-            bool(_ph) and re.search(r"(?<![a-z0-9])" + re.escape(str(_ph).lower()) + r"(?![a-z0-9])", _ql)
-            for _ph in _LOCATION_SENSITIVE_PHRASES)
+        _loc_sensitive = bool((refined or {}).get("needs_location"))
         if (_q_loc and _loc_sensitive
                 and _q_loc.split(",")[0].strip().lower() not in search_q.lower()):
             search_q = f"{search_q} {_q_loc}".strip()

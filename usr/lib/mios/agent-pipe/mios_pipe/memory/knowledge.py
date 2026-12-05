@@ -42,7 +42,6 @@ _MEMORY = None
 _PG_PRIMARY = False
 _turn_volatile_var = None
 _client_env_var = None
-_RECALL_POSSESSIVE_RE = None
 _KNOWLEDGE_URL_RE = None
 EMB_MODEL = None
 EMB_VERSION = None
@@ -89,7 +88,7 @@ def configure(*, db_fire=None, db_post=None, db_create=None, db_update=None,
               db_read=None, pg_mirror=None, recent_satisfaction_verdicts=None,
               embed_one=None, cosine=None, anchor_tokens=None, shares_anchor=None,
               memory=None, pg_primary=None, turn_volatile_var=None,
-              client_env_var=None, recall_possessive_re=None, knowledge_url_re=None,
+              client_env_var=None, knowledge_url_re=None,
               agent_memory_recall_enabled=None, agent_memory_table=None,
               agent_memory_recall_k=None, agent_memory_recall_min_score=None,
               emb_model=None, emb_version=None, knowledge_table=None,
@@ -114,7 +113,7 @@ def configure(*, db_fire=None, db_post=None, db_create=None, db_update=None,
     global _db_fire, _db_post, _db_create, _db_update, _db_read, _pg_mirror
     global _recent_satisfaction_verdicts, _embed_one, _cosine, _anchor_tokens
     global _shares_anchor, _MEMORY, _PG_PRIMARY
-    global _turn_volatile_var, _client_env_var, _RECALL_POSSESSIVE_RE, _KNOWLEDGE_URL_RE
+    global _turn_volatile_var, _client_env_var, _KNOWLEDGE_URL_RE
     global AGENT_MEMORY_RECALL_ENABLED, AGENT_MEMORY_TABLE
     global AGENT_MEMORY_RECALL_K, AGENT_MEMORY_RECALL_MIN_SCORE
     global EMB_MODEL, EMB_VERSION, KNOWLEDGE_TABLE, KNOWLEDGE_STORE_ENABLED
@@ -142,7 +141,6 @@ def configure(*, db_fire=None, db_post=None, db_create=None, db_update=None,
     if pg_primary is not None: _PG_PRIMARY = pg_primary
     if turn_volatile_var is not None: _turn_volatile_var = turn_volatile_var
     if client_env_var is not None: _client_env_var = client_env_var
-    if recall_possessive_re is not None: _RECALL_POSSESSIVE_RE = recall_possessive_re
     if knowledge_url_re is not None: _KNOWLEDGE_URL_RE = knowledge_url_re
     if agent_memory_recall_enabled is not None: AGENT_MEMORY_RECALL_ENABLED = agent_memory_recall_enabled
     if agent_memory_table is not None: AGENT_MEMORY_TABLE = agent_memory_table
@@ -177,13 +175,9 @@ def configure(*, db_fire=None, db_post=None, db_create=None, db_update=None,
     if knowledge_rag_hybrid is not None: KNOWLEDGE_RAG_HYBRID = knowledge_rag_hybrid
     if knowledge_rag_rerank is not None: KNOWLEDGE_RAG_RERANK = knowledge_rag_rerank
 
-def _recall_floor(query: str) -> float:
-    try:
-        if query and _RECALL_POSSESSIVE_RE.search(query):
-            return min(KNOWLEDGE_RECALL_PREF_MIN_SCORE, KNOWLEDGE_RECALL_MIN_SCORE)
-    except Exception:  # noqa: BLE001
-        pass
-    return KNOWLEDGE_RECALL_MIN_SCORE
+def _recall_floor() -> float:
+    """How alike a stored question must be, in every language."""
+    return min(KNOWLEDGE_RECALL_PREF_MIN_SCORE, KNOWLEDGE_RECALL_MIN_SCORE)
 
 def _recency_mult(row: dict) -> float:
     """Bounded multiplicative recency factor in [1 - rank_age, 1.0] for a recalled
@@ -340,7 +334,7 @@ async def _recall_knowledge_pg(query: str) -> "Optional[str]":
             rerank=KNOWLEDGE_RAG_RERANK)
         if rows is None:
             return None
-        _floor = _recall_floor(query)
+        _floor = _recall_floor()
         cands = [r for r in rows if float(r.get("score") or 0.0) >= _floor]
         if not cands:
             return ""
@@ -411,7 +405,7 @@ async def _recall_knowledge(query: str) -> str:
             if isinstance(st, dict) and isinstance(st.get("result"), list):
                 rows = st["result"]
         _q_anchor = _anchor_tokens(query)
-        _floor = _recall_floor(query)
+        _floor = _recall_floor()
         scored = []
         for r in rows:
             emb = r.get("emb")

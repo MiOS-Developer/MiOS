@@ -13,8 +13,10 @@ User=user
 Group=user
 SupplementaryGroups=mios-llamacpp
 Environment=GGML_RPC_NO_RDMA=1
+ExecStartPre=-+/bin/sh -c 'case $$(systemctl is-active mios-cpu-node.service) in inactive|failed) systemctl list-jobs --no-legend mios-cpu-node.service | grep -q . || exit 0;; esac; mkdir -p /run/mios && touch /run/mios/cpu-node-gave-way; exec systemctl stop mios-cpu-node.service'
 ExecStartPre=+/usr/bin/mios-gen distributed-inference shared-prepare --apply
 ExecStart=/usr/bin/mios-gen distributed-inference serve
+ExecStopPost=-+/bin/sh -c '[ "$$SERVICE_RESULT" = success ] && [ -e /run/mios/cpu-node-gave-way ] || exit 0; systemctl is-active -q llama-rpc-server.service mios-llm-distributed.service && exit 0; rm -f /run/mios/cpu-node-gave-way; exec systemctl start --no-block mios-cpu-node.service'
 Restart=on-failure
 RestartSec=10s
 MemoryHigh=4G

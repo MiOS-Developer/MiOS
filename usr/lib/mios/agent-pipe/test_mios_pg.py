@@ -692,7 +692,7 @@ class TestMiosDbConfig(unittest.TestCase):
             PASSPORT_ENABLE=False, PASSPORT_ALGO="RS256", PASSPORT_AGENT_NAME="test",
             PASSPORT_KEY_DIR="/test", PASSPORT_VERIFY_ON_READ=False,
             _passport_load_priv=lambda: None, _passport_kid=lambda: None,
-            REFINE_ENABLED=False, REFINE_MODEL="test", REFINE_ENDPOINT="test", REFINE_BYPASS_CHARS=0,
+            REFINE_ENABLED=False, REFINE_MODEL="test", REFINE_ENDPOINT="test",
             POLISH_ENABLED=False, POLISH_MODEL="test", POLISH_ENDPOINT="test",
             _AGENT_REGISTRY={}, _agent_lane=lambda a: "gpu", LAUNCHER_SOCK="/test.sock",
             DB_URL="postgresql://test", PORT=8640,

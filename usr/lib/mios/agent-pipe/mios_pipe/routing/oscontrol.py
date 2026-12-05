@@ -766,6 +766,15 @@ async def _respond_os_control(
         }],
     })
 
+async def launch_and_look(tool: str, args: dict, *, session_id: Optional[str] = None) -> dict:
+    """Start an app and look whether its window came up, so that the model reports what was seen."""
+    reply = await _respond_os_control(tool, args, None, streaming=False, chat_id="", model="",
+                                      session_id=session_id, last_user_text="")
+    outcome, _, details = _loads_lenient(bytes(reply.body).decode("utf-8"))["choices"][0]["message"]["content"].partition(
+        "\n\n<details")
+    result = _loads_lenient(details[details.index("{"):details.rindex("}") + 1]).get("tool_result") or {}
+    return {**result, "output": outcome}
+
 def _render_os_control_verbs() -> str:
     """One line per fast-path verb (name(sig) -- desc) for the refine prompt, so
     the micro maps a single concrete action to the right catalog verb WITHOUT a

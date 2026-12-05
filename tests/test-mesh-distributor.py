@@ -189,28 +189,25 @@ def test_3_composite_workflow_decomposition() -> None:
     distributor = mmd.MeshDistributor()
     distributor.topology.discover(mock=True)
 
-    # 3a. Multi-step explicit prompt
-    composite_prompt = (
-        "Step 1: Extract vector embeddings from nomic-embed database.\n"
-        "Step 2: Synthesize a python class for token bucket rate limiting.\n"
-        "Step 3: Run unit tests inside container sandbox."
-    )
+    # 3a. The caller names the steps
+    steps = [(mmd.ROLE_EMBEDDINGS, "Extract vector embeddings."), (mmd.ROLE_CODING, "Write a token bucket class."),
+             (mmd.ROLE_TOOL_SANDBOX, "Run its tests.")]
 
-    subtasks = distributor.partitioner.analyze_and_partition(composite_prompt)
+    subtasks = distributor.partitioner.partition(steps)
     if len(subtasks) == 3:
-        assert_pass(f"Multi-step prompt successfully decomposed into {len(subtasks)} discrete subtasks")
+        assert_pass(f"Steps became into {len(subtasks)} discrete subtasks")
     else:
         assert_fail(f"Expected 3 subtasks, got {len(subtasks)}: {[s.to_dict() for s in subtasks]}")
 
     expected_roles = [mmd.ROLE_EMBEDDINGS, mmd.ROLE_CODING, mmd.ROLE_TOOL_SANDBOX]
     actual_roles = [s.role for s in subtasks]
     if actual_roles == expected_roles:
-        assert_pass(f"Subtask roles correctly classified: {actual_roles}")
+        assert_pass(f"Subtask roles kept: {actual_roles}")
     else:
         assert_fail(f"Subtask roles mismatch. Expected {expected_roles}, got {actual_roles}")
 
     # 3b. Dispatch and gather in mock mode
-    response = distributor.dispatch_workload(composite_prompt, mock=True)
+    response = distributor.dispatch_workload(steps, mock=True)
     log_diag(f"Dispatched composite response: {json.dumps(response, indent=2)}")
 
     # Verify standard OpenAI chat completion schema

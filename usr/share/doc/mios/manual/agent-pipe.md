@@ -1091,25 +1091,6 @@ _heavy_lane_up probe caches + degrades closed. Run: ``python test_mios_lanes_res
 
 <!-- mios-src:74d2d1438d2c from usr/lib/mios/agent-pipe/test_mios_lanes_resolver.py:3-10 -->
 
-### Standalone unit test for the deterministic launch-target...
-
-Standalone unit test for the deterministic launch-target extraction
-(server.py `_deterministic_action_route`: SSOT trailing-filler strip + word-count
-+ compound-connective guard that binds an unambiguous 'open/launch <app>' to
-open_app(name=<app>)).
-
-Pure stdlib -- no server.py import, so it runs on any Python 3.11+ without the
-agent-pipe runtime deps. Mirrors the test_mios_kvfork standalone pattern: a
-reference impl PINS the contract, and the REAL mios.toml
-[routing].launch_filler_phrases SSOT is loaded so a drift in either the list or the
-logic is caught. Regression guard for the operator e2e bug where
-'open notepad for me' bound name='notepad for me' and 'open spotify on my desktop'
-fell through to the LLM path and mis-routed to discovery.
-
-Run:  python test_mios_launch.py
-
-<!-- mios-src:61ce4340e077 from usr/lib/mios/agent-pipe/test_mios_launch.py:4-18 -->
-
 ### Standalone unit test for the #54 mTLS provisioning tool....
 
 Standalone unit test for the #54 mTLS provisioning tool.
@@ -1271,16 +1252,6 @@ or encounters the maximum iteration ceiling (default: 3) to prevent token waste 
 
 <!-- mios-src:10cd7e103e6b from usr/lib/mios/agent-pipe/mios_deliberate.py:4-10 -->
 
-### Dynamic Agent Persona Synthesis (task_328 / task_2561)...
-
-Dynamic Agent Persona Synthesis (task_328 / task_2561)
-
-Classifies user query intent across 6 specialized technical domains (Kernel/Systems,
-Database/Storage, Security/Crypto, Networking/Mesh, AI/Inference, DevOps/CI) and
-synthesizes enriched system prompts with domain-specific technical rigor and guidelines
-while strictly preserving canonical project laws and OpenAI endpoint contracts.
-
-<!-- mios-src:febae7f109cf from usr/lib/mios/agent-pipe/mios_persona.py:4-11 -->
 ### Hierarchical semantic context compactor and invariant...
 
 Hierarchical semantic context compactor and invariant pinning manager for MiOS agent-pipe.

@@ -105,7 +105,6 @@ import mios_chat  # noqa: E402 -- after stubs so the import succeeds on a bare c
 _REAL_PLAIN_CHAT_COMPLETE = mios_chat._plain_chat_complete
 _REAL_BUDGET_ADMIT = mios_chat._budget_admit
 _REAL_BUDGET_RELEASE = mios_chat._budget_release_inflight
-_REAL_NEEDS_EXTERNAL_KNOWLEDGE = mios_chat._needs_external_knowledge
 
 CALLS: list = []
 
@@ -134,15 +133,12 @@ class FakeKernel:
         import mios_dispatcher
         self.router = mios_router.Router()
         self.dispatcher = mios_dispatcher.Dispatcher({
-            "chat": mios_chat._kernel_chat_handler,
-            "dispatch": mios_chat._kernel_dispatch_handler,
-            "multi_task": mios_chat._kernel_multi_task_handler,
             "agent": mios_chat._kernel_agent_handler,
         })
     def managers(self):
         return {"scheduler": True, "memory": True}
 
-S_VISION, S_CLIENT, S_OS, S_NATIVE, S_LOCAL, S_DAG, S_PLAIN = (object() for _ in range(7))
+S_VISION, S_CLIENT, S_NATIVE, S_PLAIN = (object() for _ in range(4))
 
 def _wire_common(**over):
     """Fresh ContextVars + safe stubs for every dep the precedence paths touch.
@@ -153,10 +149,8 @@ def _wire_common(**over):
         _HOP_HEADER="x-mios-hop", _VIA_HEADER="x-mios-via",
         _SRC_TURN_HEADER="x-mios-src-turn",
         _TOOL_BACKEND="tb", _TOOL_BACKEND_MODEL="tbm",
-        _FASTPATH_VERBS={"open_app"}, _VERB_CATALOG={},
         KERNEL_ROUTE=False, COUNCIL_DEFAULT=False, _KERNEL=FakeKernel(),
-        SWARM_DECOMPOSE_MIN_WORDS=6, AUTONOMOUS_PRIORITY=1.0,
-        LOCAL_STATE_FASTPATH=True, NATIVE_LOOP_ENABLE=True, NATIVE_LOOP_MATH_HINT=False,
+        AUTONOMOUS_PRIORITY=1.0,
         _conv_key_var=contextvars.ContextVar("conv", default=None),
         _sources_var=contextvars.ContextVar("src", default=None),
         _trace_id_var=contextvars.ContextVar("trace", default=None),
@@ -181,24 +175,16 @@ def _wire_common(**over):
         _sched_priority=lambda refined: {"score": 5.0},
         _budget_admit=_ahandler("budget_admit", (True, "")),  # returns (ok, reason)
         _recall_agent_memory=_ahandler("recall", ""),
-        _is_memory_question=_ahandler("memq", False),
-        _needs_external_knowledge=_ahandler("knowledge_gap", False),
-        _quick_chat_reply=_ahandler("quick_chat", ""),
         _write_skill_md_fire=lambda *a, **k: None,
         _messages_have_image=lambda msgs: False,
         _has_client_tools=lambda body: False,
-        _deterministic_action_route=lambda text: None,
         _plain_chat_complete=_ahandler("plain", S_PLAIN),
-        _respond_with_mesh=_ahandler("plain", S_PLAIN), _get_client=_anoop,
+        _get_client=_anoop,
         _vision_complete=_ahandler("vision", S_VISION),
         _client_tools_complete=_ahandler("client_tools", S_CLIENT),
-        _respond_os_control=_ahandler("os_control", S_OS),
         _respond_native_loop_direct=_ahandler("native", S_NATIVE),
-        _respond_local_state=_ahandler("local_state", S_LOCAL),
-        _respond_agent_dag=_ahandler("agent_dag", S_DAG),
         _live_agent_names=_ahandler("live", set()),
         _store_knowledge=lambda *a, **k: None,
-        refine_intent=_ahandler("refine", None),
     )
     base.update(over)
     _apply(**base)
@@ -206,93 +192,6 @@ def _wire_common(**over):
 def _run(body, headers=None):
     CALLS.clear()
     return asyncio.run(mios_chat.chat_completions_logic(FakeRequest(body, headers)))
-
-def _test_exact_action_fastpath():
-    from mios_pipe.routing import routing as routes
-    with mock.patch.multiple(routes, _FASTPATH_VERBS=frozenset({"open_app"}),
-            _LAUNCH_TRIGGERS=frozenset({"open", "launch"}), _LAUNCH_FILLERS=[],
-            _LAUNCH_LEAD_WORDS=frozenset(), _LAUNCH_TRAIL_WORDS=frozenset(),
-            _COMPOUND_ACTION_ALT="", _COMPOUND_CONNECTIVE_ALT="and|then|with|in|on|to"):
-        parser = routes._deterministic_action_route
-        for streaming in (False, True):
-            _wire_common(_deterministic_action_route=parser,
-                         _route_domain=_ahandler("domain", None))
-            response = _run({"messages": [{"role": "user", "content": "open OBS"}],
-                             "stream": streaming})
-            check(f"exact launch bypasses all inference (stream={streaming})",
-                  response is S_OS and CALLS == ["os_control"], repr(CALLS))
-        for query in ("open OBS and delete files", "delete OBS", "how do I open OBS?",
-                      "please explain how to configure OBS"):
-            _wire_common(_deterministic_action_route=parser,
-                         _route_domain=_ahandler("domain", None), SWARM_DECOMPOSE_MIN_WORDS=100,
-                         refine_intent=_ahandler("refine", {"intent": "chat", "reply": "normal path"}))
-            _run({"messages": [{"role": "user", "content": query}]})
-            check(f"ambiguous/destructive request keeps normal path: {query}",
-                  "os_control" not in CALLS and "domain" in CALLS and "refine" in CALLS, repr(CALLS))
-        _wire_common(_deterministic_action_route=parser, _has_client_tools=lambda b: True,
-                     _INGRESS_KEY="fixture-key", _route_domain=_ahandler("domain", None))
-        response = _run({"messages": [{"role": "user", "content": "open OBS"}],
-                         "tools": [{"type": "function"}]})
-        check("exact client-tools launch still requires ingress authentication",
-              getattr(response, "status_code", None) == 401 and not CALLS, repr(CALLS))
-        response = _run({"messages": [{"role": "user", "content": "open OBS"}],
-                         "tools": [{"type": "function"}]},
-                        {"Authorization": "Bearer fixture-key"})
-        check("authenticated exact client-tools launch takes native path",
-              response is S_OS and CALLS == ["os_control"], repr(CALLS))
-        for flags in ({"force_council": True}, {"force_delegate": True}):
-            _wire_common(_deterministic_action_route=parser, _has_client_tools=lambda b: True)
-            response = _run({"messages": [{"role": "user", "content": "open OBS"}],
-                             "tools": [{"type": "function"}], "mios_flags": flags})
-            check(f"explicit routing override suppresses early action: {flags}",
-                  response is S_CLIENT and "os_control" not in CALLS, repr(CALLS))
-        _wire_common(_deterministic_action_route=parser,
-                     _has_client_tools=lambda b: bool(b.get("tools")),
-                     refine_intent=_ahandler("refine", {"intent": "chat", "reply": "normal path"}))
-        _run({"messages": [{"role": "user", "content": "open OBS"}],
-              "tools": [{"type": "function"}], "tool_choice": "none"})
-        check("tool_choice none suppresses early side effects",
-              CALLS == ["plain"], repr(CALLS))
-
-
-def _test_refine_disconnect_cleanup():
-    async def exercise(mode):
-        started, closed = asyncio.Event(), asyncio.Event()
-        async def refine(*args, **kwargs):
-            await kwargs["on_token"]("reasoning", True)
-            started.set()
-            try:
-                await asyncio.Event().wait()
-            finally:
-                closed.set()
-        _wire_common(refine_intent=refine,
-                     _sse_status_phase=lambda **kwargs: b"",
-                     _sse_status=lambda **kwargs: b"",
-                     _sse_reasoning=lambda *args, **kwargs: b"")
-        response = await mios_chat.chat_completions_logic(FakeRequest({
-            "messages": [{"role": "user", "content": "hello"}], "stream": True}))
-        async def consume():
-            async for _ in response.body_iterator:
-                pass
-        if mode == "cancel":
-            reader = asyncio.create_task(consume())
-            await asyncio.wait_for(started.wait(), 0.5)
-            reader.cancel()
-            try:
-                await reader
-            except asyncio.CancelledError:
-                pass
-            check("disconnect cancellation propagates", reader.cancelled())
-        else:
-            # Close the response while it is yielding a reasoning event.
-            for _ in range(3):
-                await asyncio.wait_for(anext(response.body_iterator), 0.5)
-            await response.body_iterator.aclose()
-        check(f"disconnect {mode} awaits in-flight refine", closed.is_set())
-        check(f"disconnect {mode} leaves no refine child", len(asyncio.all_tasks()) == 1)
-    for mode in ("cancel", "close"):
-        asyncio.run(exercise(mode))
-
 
 def _test_explicit_agent_contract():
     import time
@@ -343,8 +242,7 @@ def _test_explicit_agent_contract():
     result = asyncio.run(handler("Process this task.", forced="worker-added"))
     check("newly registered ready endpoint remains routable", result["target_agents"] == ["worker-added"])
     _wire_common(_AGENT_REGISTRY=registry, _live_agent_names=turn._live_agent_names,
-                 _pick_agent=turn._pick_agent, _respond_native_loop_direct=native,
-                 refine_intent=_ahandler("refine", {"intent": "agent"}))
+                 _pick_agent=turn._pick_agent, _respond_native_loop_direct=native)
     result = _run({"messages": [{"role": "user", "content": "Process this task."}],
                    "mios_flags": {"force_delegate": "worker-online"}})
     check("request preserves named force_delegate instead of bool", result["force_delegate"] == "worker-online")
@@ -379,8 +277,7 @@ app.include_router(chat.chat_router)
 async def live(): return set()
 def wire(**extra):
     fixture._wire_common(_AGENT_REGISTRY={"offline": {"endpoint": "", "enabled": False}},
-        _live_agent_names=live, refine_intent=fixture._ahandler("refine", {"intent": "agent"}),
-        _sse_status_phase=sse._sse_status_phase, _sse_status=sse._sse_status,
+        _live_agent_names=live, _sse_status_phase=sse._sse_status_phase, _sse_status=sse._sse_status,
         _sse_reasoning=sse._sse_reasoning, _sse_chunk=sse._sse_chunk,
         _sse_done=sse._sse_done, **extra)
 async def run():
@@ -547,317 +444,6 @@ asyncio.run(run())
           result.stderr if result.returncode else "real ASGI validation/auth, nonstream parity, SSOT interval, early headers")
 
 
-def _test_refine_preserves_constraints_and_tool_free_chat():
-    from fastapi.responses import JSONResponse, StreamingResponse
-    from mios_pipe.routing import sse
-    original = "Write a brief response with the requested capitalization only. Do not use tools or change any files."
-    history = [{"role": "developer", "content": "Preserve the caller's requested response format."},
-               {"role": "user", "content": original}]
-    seen, relayed = [], []
-
-    def reply(content, streaming):
-        if streaming:
-            async def chunks():
-                yield sse._sse_chunk(content, chat_id="constraint", model="m")
-                yield sse._sse_done()
-            return StreamingResponse(chunks(), media_type="text/event-stream")
-        return JSONResponse(content={"choices": [{"message": {"content": content}}]})
-
-    async def native(*args, **kwargs):
-        CALLS.append("native")
-        seen.append(("native", kwargs))
-        return reply("toolful-route", kwargs["streaming"])
-
-    async def local(*args, **kwargs):
-        CALLS.append("local_state")
-        seen.append(("local_state", kwargs))
-        return reply("observed-state", kwargs["streaming"])
-
-    async def plain(body):
-        CALLS.append("plain")
-        relayed.append(body)
-        return reply("generated-without-tools", body["stream"])
-
-    async def collect(result, streaming):
-        if not streaming:
-            return result.content["choices"][0]["message"]["content"]
-        text = []
-        async for chunk in result.body_iterator:
-            for line in chunk.decode().splitlines():
-                if line.startswith("data: ") and line != "data: [DONE]":
-                    item = json.loads(line[6:])
-                    if item.get("error"):
-                        raise AssertionError(item)
-                    choices = item.get("choices") or []
-                    if choices:
-                        text.append((choices[0].get("delta") or {}).get("content") or "")
-        return "".join(text)
-
-    async def exercise(refined, streaming, domain=None, flags=None):
-        seen.clear()
-        relayed.clear()
-        _wire_common(
-            refine_intent=_ahandler("refine", dict(refined)),
-            _route_domain=_ahandler("domain", domain),
-            _respond_native_loop_direct=native, _respond_local_state=local,
-            _plain_chat_complete=plain, _live_agent_names=_ahandler("live", []),
-            SWARM_DECOMPOSE_MIN_WORDS=1,
-            _sse_status_phase=sse._sse_status_phase, _sse_status=sse._sse_status,
-            _sse_chunk=sse._sse_chunk, _sse_done=sse._sse_done,
-            _sse_reasoning=sse._sse_reasoning, _stream_answer=sse._stream_answer,
-            _budget_release_inflight=_anoop)
-        body = {"model": "m", "messages": history, "stream": streaming,
-                "max_tokens": 17, "stop": ["END"], "store": False}
-        if flags:
-            body["mios_flags"] = flags
-        result = await mios_chat.chat_completions_logic(FakeRequest(body))
-        return await collect(result, streaming)
-
-    for streaming in (False, True):
-        CALLS.clear()
-        text = asyncio.run(exercise(
-            {"intent": "agent", "refined_text": "Shortened", "domain_type": "internal"}, streaming))
-        check(f"refine keeps original text and constraints on executor path stream={streaming}",
-              text == "toolful-route" and len(seen) == 1
-              and seen[0][1]["last_user_text"] == original
-              and seen[0][1]["messages"] == history
-              and seen[0][1].get("persist_response") is False, repr(seen))
-
-        CALLS.clear()
-        pure = {"intent": "chat", "refined_text": "Shortened", "reply": "Inferred answer",
-                "domain_type": "external", "web": False, "news": False, "local_state": False}
-        text = asyncio.run(exercise(pure, streaming))
-        check(f"domain-null conversation ignores advisory domain/length and never executes stream={streaming}",
-              text == "Inferred answer" and not seen and not relayed
-              and not ({"native", "local_state", "plain", "quick_chat", "recall"} & set(CALLS)), repr(CALLS))
-
-        for inferred in ("", '{"tool":"coderun","success":true}'):
-            CALLS.clear()
-            text = asyncio.run(exercise(dict(pure, reply=inferred), streaming))
-            check(f"missing/unverified chat reply has one original tool-free fallback stream={streaming} inferred={bool(inferred)}",
-                  text == "generated-without-tools" and not seen and len(relayed) == 1
-                  and relayed[0]["tool_choice"] == "none" and relayed[0]["messages"] == history
-                  and relayed[0]["max_tokens"] == 17 and relayed[0]["stop"] == ["END"]
-                  and CALLS.count("plain") == 1 and "native" not in CALLS, repr(CALLS))
-
-        controls = (
-            ("local-state", dict(pure, local_state=True, domain="local_state", domain_type="internal"), "local_state", None, "local_state"),
-            ("web", dict(pure, web=True), "web", None, "native"),
-            ("action-domain", pure, "applications", None, "native"),
-            ("compute-required", dict(pure, hint_tools=["coderun"], _needs_compute=True), None, None, "native"),
-            ("forced-tool", pure, None, {"force_tool": True}, "native"),
-        )
-        for label, refined, domain, flags, expected in controls:
-            CALLS.clear()
-            text = asyncio.run(exercise(refined, streaming, domain=domain, flags=flags))
-            check(f"required {label} retains executor routing stream={streaming}",
-                  len(seen) == 1 and seen[0][0] == expected and not relayed
-                  and seen[0][1]["last_user_text"] == original, repr(CALLS))
-
-
-def _test_real_refine_conversation_chain():
-    import types
-    import test_mios_refine as refine
-    import mios_pipe.routing.refine as actual_refine
-    import mios_pipe.routing.classify as classify
-    import mios_pipe.routing.sse as sse
-    saved_refine = vars(actual_refine).copy()
-    saved_fake = vars(refine._FAKE).copy()
-    saved_classify = vars(classify).copy()
-    try:
-        refine._configure()
-        state = {"domain": None}
-        captured = []
-        class Client:
-            def __init__(self, **kwargs): pass
-            async def __aenter__(self): return self
-            async def __aexit__(self, *args): return False
-            async def post(self, url, **kwargs):
-                captured.append(kwargs["json"])
-                return refine._FakeResp({"choices": [{"message": {"content": json.dumps({"domain": state["domain"]})}}]})
-        classify.configure(routing_domains={"web": {"desc": "External research", "verbs": ["web_search"]}}, routing_enable=True)
-        classify.httpx = types.SimpleNamespace(AsyncClient=Client, HTTPError=Exception)
-        class ReplyStream(refine._FakeResp):
-            async def __aenter__(self): return self
-            async def __aexit__(self, *args): return False
-            async def aiter_lines(self):
-                content = self._body["choices"][0]["message"]["content"]
-                yield "data: " + json.dumps({"model": "refine-fixture", "choices": [{"delta": {"content": content}, "finish_reason": "stop"}]})
-                yield ""
-                yield "data: [DONE]"
-            async def aiter_bytes(self, chunk_size=None):
-                if getattr(self, "status_code", 200) != 200 and hasattr(self, "aread"):
-                    yield await self.aread()
-                    return
-                async for line in self.aiter_lines():
-                    yield (line + "\n").encode()
-            async def aiter_raw(self):
-                async for block in self.aiter_bytes():
-                    yield block
-        class ReplyClient(refine._FakeClient):
-            def stream(self, *args, **kwargs): return ReplyStream(self._body)
-        refine._FAKE.AsyncClient = lambda timeout=None: ReplyClient(refine._FAKE.body)
-        reply = "Model-produced conversational reply."
-        refine._FAKE.body = {"choices": [{"message": {"content": json.dumps({
-            "intent": "chat", "reply": reply, "web": False, "news": False, "local_state": False})}}]}
-        async def run(streaming):
-            _wire_common(_route_domain=classify._route_domain, refine_intent=actual_refine.refine_intent,
-                _sse_status_phase=sse._sse_status_phase, _sse_status=sse._sse_status,
-                _sse_chunk=sse._sse_chunk, _sse_done=sse._sse_done,
-                _sse_reasoning=sse._sse_reasoning, _stream_answer=sse._stream_answer,
-                _budget_release_inflight=_anoop)
-            result = await mios_chat.chat_completions_logic(FakeRequest({
-                "messages": [{"role": "user", "content":
-                    "A conversation that is too long to be answered without a plan by a model first."}], "stream": streaming}))
-            if streaming:
-                pieces = []
-                async for chunk in result.body_iterator:
-                    for line in chunk.decode().splitlines():
-                        if line.startswith("data: ") and line != "data: [DONE]":
-                            item = json.loads(line[6:])
-                            pieces.append(item["choices"][0]["delta"].get("content") or "")
-                return "".join(pieces)
-            return result.content["choices"][0]["message"]["content"]
-        for streaming in (False, True):
-            CALLS.clear()
-            text = asyncio.run(run(streaming))
-            check(f"real domain/refine/chat chain reuses inferred reply stream={streaming}",
-                  text == reply and "native" not in CALLS and "quick_chat" not in CALLS)
-        schema = captured[0]["response_format"]["json_schema"]["schema"]["properties"]["domain"]
-        check("real domain schema can represent conversation", None in schema["enum"])
-        for flags, expected in (({"local_state": True}, "internal"), ({"web": True, "news": True}, "external")):
-            parsed = refine._run("An opaque request.", json.dumps({"intent": "agent", **flags}))
-            check("tool-required refinement retains its evidence domain", parsed["domain_type"] == expected)
-    finally:
-        vars(actual_refine).clear(); vars(actual_refine).update(saved_refine)
-        vars(refine._FAKE).clear(); vars(refine._FAKE).update(saved_fake)
-        vars(classify).clear(); vars(classify).update(saved_classify)
-
-
-def _test_short_questions_need_no_plan_by_a_model():
-    async def card(*args, **kwargs): return "http://card.invalid/v1", "big"
-    from mios_pipe.routing import chat
-    _wire_common()
-    with mock.patch.multiple(chat, refine_intent=chat._REAL_REFINE_INTENT, _pick_inference_backend=card):
-        plans = [asyncio.run(mios_chat._rules_plan(text)) for text in ("hello", "word " * 40)]
-    check("a short question goes to the answer at once, a long one is planned on a card", plans == [True, False], repr(plans))
-
-
-def _test_planned_swarm_uses_live_discovery_and_real_responder_signature():
-    """Exercise the planner fallback past the permissive responder stubs."""
-    import inspect
-    from mios_pipe.routing import swarm as mios_swarm
-    from mios_pipe.routing import chat as actual_chat
-    registry = {name: {"model": name, "endpoint": "http://" + name + ".invalid/v1"}
-                for name in ("live-a", "live-b", "down-c")}
-    planned = [{"title": "first perspective"}, {"title": "second perspective"}]
-    discovery, builds, dispatched = [], [], []
-    real_build = mios_swarm._agent_dag_from_tasks
-    real_signature = inspect.signature(mios_swarm._respond_agent_dag)
-
-    async def live():
-        discovery.append(True)
-        return {"live-a", "live-b"}
-
-    async def plan(*args):
-        return planned
-
-    def build(*args, **kwargs):
-        bound = inspect.signature(real_build).bind(*args, **kwargs)
-        builds.append(bound.arguments.get("live_agents"))
-        return real_build(*args, **kwargs)
-
-    async def respond(*args, **kwargs):
-        # The real callee rejects unknown/missing keywords before any model I/O.
-        bound = real_signature.bind(*args, **kwargs)
-        dispatched.append(bound.arguments)
-        return S_DAG
-
-    query = "compare the two independent perspectives"
-    with mock.patch.multiple(actual_chat, _plan_swarm=plan, _live_agent_names=live,
-            _agent_dag_from_tasks=build, _respond_agent_dag=respond,
-            SWARM_TRUST_ATOMIC=False), mock.patch.multiple(mios_swarm, _AGENT_REGISTRY=registry,
-            _dedup_pool_by_target=lambda names: names,
-            _is_slow_lane_ep=lambda endpoint: False,
-            _pick_agent=lambda target: ("live-a", registry["live-a"])):
-        result = asyncio.run(mios_chat._kernel_multi_task_handler(
-            types.SimpleNamespace(mode="multi_task"), refined={},
-            last_user_text=query, messages=[], streaming=True, chat_id="fixture",
-            model="mios-ai", session_id=None, _persona_system=""))
-    check("planned swarm dispatch binds the real responder signature",
-          result is S_DAG and len(dispatched) == 1
-          and dispatched[0]["last_user_text"] == query)
-    check("planned swarm uses the actual discovered live-agent set",
-          discovery == [True] and builds == [{"live-a", "live-b"}]
-          and type(builds[0]) is set, repr(builds))
-    agents = {n["agent"] for n in dispatched[0]["dag"]["nodes"]}
-    check("planned swarm excludes the registered but unavailable agent",
-          agents == {"live-a", "live-b"}, repr(agents))
-
-
-def _test_tool_rounds_reuse_findings():
-    """A client that runs its own tools sends the question again after every tool
-    call. Fake model servers measure what the second round still costs."""
-    import time
-    def server(tag, answer, seconds):
-        async def call(*a, **k):
-            CALLS.append(tag)
-            await asyncio.sleep(seconds)
-            return answer
-        return call
-    sent, who, chat = [], {}, ["chat-1"]
-    async def client_tools(body, *a):
-        sent.append(body["messages"])
-        return S_CLIENT
-    _wire_common(_has_client_tools=lambda body: True, _client_tools_complete=client_tools,
-                 _route_domain=server("domain", "web", .1),
-                 refine_intent=server("refine", {"intent": "agent"}, .1),
-                 _web_research_enrich=server("research", " EVIDENCE\n", .4),
-                 _scratchpad_key=lambda body, cid: chat[0],
-                 _client_env=lambda body, headers: dict(who))
-    question = {"role": "user", "content": "which release of the kernel is newest?"}
-    rounds = [{"role": "assistant", "content": "", "tool_calls": [
-                  {"id": "c1", "function": {"name": "read_page", "arguments": "{}"}}]},
-              {"role": "tool", "tool_call_id": "c1", "name": "read_page", "content": "page"}]
-    def ask(*messages):
-        start = time.monotonic()
-        _run({"messages": list(messages), "tools": [{"type": "function", "function": {"name": "read_page"}}]})
-        return time.monotonic() - start, list(CALLS)
-    work = ["domain", "refine", "research"]
-    first, calls = ask(question)
-    check("tool rounds: a new question is classified and researched", calls == work, repr(calls))
-    second, calls = ask(question, *rounds)
-    check("tool rounds: the next round asks no model again", calls == [], repr(calls))
-    check("tool rounds: the next round starts at once",
-          first >= .6 and second < .3, f"first {first:.2f}s, next {second:.2f}s")
-    check("tool rounds: the next round gets the same evidence, unchanged",
-          sent[0][-1] == sent[1][-1] == {"role": "system", "content": " EVIDENCE\n"}, repr(sent[1][-1]))
-    _, calls = ask(question, {"role": "assistant", "content": "6.1"}, question)
-    check("tool rounds: the same question asked again is researched again", calls == work, repr(calls))
-    _, calls = ask(question)
-    _, calls = ask(question, {"role": "assistant", "content": "", "tool_calls": [
-                       {"id": "k", "function": {"name": "list_attached_knowledge", "arguments": "{}"}}]},
-                   {"role": "tool", "tool_call_id": "k", "name": "list_attached_knowledge", "content": "[]"})
-    check("tool rounds: a look at the attached files is a tool call too", calls == [], repr(calls))
-    who["user_name"] = "somebody else"
-    _, calls = ask(question, *rounds)
-    check("tool rounds: nothing is reused for another person", calls == work, repr(calls))
-    chat[0] = "chat-2"
-    _, calls = ask(question, *rounds)
-    check("tool rounds: nothing is reused in another chat", calls == work, repr(calls))
-    async def broken(*a, **k):
-        CALLS.append("research")
-        raise RuntimeError("the search engine does not answer")
-    for what, new, work in (
-            ("that found nothing", {"_web_research_enrich": server("research", "", 0)}, work),
-            ("that failed", {"_web_research_enrich": broken}, work),
-            ("that a conversation does not need", {"_route_domain": server("domain", None, 0)}, ["domain"])):
-        _apply(**new)
-        _, calls = ask(question)
-        _, again = ask(question, *rounds)
-        check(f"tool rounds: a search {what} is not repeated", (calls, again) == (work, []), repr((calls, again)))
-
-
 def main():
     _wire_common()
     r = _run({"model": "m"})
@@ -879,42 +465,19 @@ def main():
           r is S_CLIENT and "client_tools" in CALLS and "vision" not in CALLS,
           f"calls={CALLS}")
 
-    _test_tool_rounds_reuse_findings()
 
-    _wire_common(_has_client_tools=lambda body: True,
-                 _deterministic_action_route=lambda text: {"tool": "open_app", "args": {}})
-    r = _run({"model": "m", "messages": [{"role": "user", "content": "open notepad"}],
-              "tools": [{"type": "function"}]})
-    check("client-tools + OS action -> OS fast-path wins over hybrid",
-          r is S_OS and CALLS == ["os_control"], f"calls={CALLS}")
-
-    _wire_common(refine_intent=_ahandler("refine", {"intent": "chat", "reply": "hi there"}))
-    r = _run({"model": "m", "messages": [{"role": "user", "content": "hey"}]})
-    body = getattr(r, "content", {}) or {}
-    reply = (((body.get("choices") or [{}])[0].get("message") or {}).get("content"))
-    heavy = {"vision", "client_tools", "os_control", "native", "local_state", "agent_dag"}
-    check("trivial chat -> short-circuit reply, no heavy handler",
-          reply == "hi there" and not (heavy & set(CALLS)),
-          f"reply={reply!r} calls={CALLS}")
-
-    _test_exact_action_fastpath()
+    for text in ("hey", "open notepad", "what's the weather?", "Öffne Spotify"):
+        _wire_common()
+        r = _run({"model": "m", "messages": [{"role": "user", "content": text}]})
+        check(f"the model answers {text!r}: no word of it chooses another way",
+              r is S_NATIVE and "native" in CALLS, repr(CALLS))
 
     _test_explicit_agent_contract()
 
-    _test_planned_swarm_uses_live_discovery_and_real_responder_signature()
 
     _test_real_asgi_error_and_disconnect()
 
     _test_stream_route_preflight_and_early_headers()
-
-    with mock.patch.object(mios_chat.httpx, "AsyncClient", side_effect=AssertionError(
-            "routing unit fixture must not open a classifier HTTP client")) as classifier_clients:
-        _test_refine_preserves_constraints_and_tool_free_chat()
-    check("routing unit fixture never attempts classifier HTTP even when failures would be swallowed",
-          classifier_clients.call_count == 0, str(classifier_clients.call_count))
-
-    _test_real_refine_conversation_chain()
-    _test_short_questions_need_no_plan_by_a_model()
 
     _test_responses_api()
 
@@ -922,11 +485,8 @@ def main():
 
     _test_budget()
 
-    _test_microreply()
 
-    _test_refine_orchestration()
 
-    _test_refine_disconnect_cleanup()
 
     _test_developer_role()
 
@@ -934,7 +494,7 @@ def main():
 
     _test_memory_compaction_tools()
 
-    _test_f8_f19_followup_and_location_gates()
+    _test_plain_chat_on_a_processor()
 
     print(f"\n{'ok' if _fails == 0 else str(_fails) + ' FAILED'}")
     return 1 if _fails else 0
@@ -1593,19 +1153,13 @@ def _test_responses_api():
 
 def _test_store_policy():
     for supplied, persist in ((None, True), (True, True), (False, False)):
-        writes = []
-        _wire_common(refine_intent=_ahandler("refine", {"intent": "chat", "reply": "hello"}),
-                     _store_knowledge=lambda **kwargs: writes.append("knowledge"),
-                     _write_skill_md_fire=lambda **kwargs: writes.append("skill"))
+        _wire_common()
         _apply(_get_gateway_session=_ahandler("history_load", []))
         request = {"model": "m", "messages": [{"role": "user", "content": "hello"}],
                    "metadata": {"session_id": "synthetic", "session_replay": True}}
         if supplied is not None:
             request["store"] = supplied
         result = _run(request)
-        check(f"store policy -> supplied {supplied!r} preserves expected passive storage",
-              writes == (["knowledge", "skill"] if persist else []),
-              f"writes={writes}")
         check(f"store policy -> supplied {supplied!r} gates configured history replay",
               ("history_load" in CALLS) is persist)
 
@@ -1684,90 +1238,6 @@ class _BoomHttpxClient:
 
 class _BoomHttpx:
     AsyncClient = _BoomHttpxClient
-
-def _test_microreply():
-    """The micro-LLM early-reply helpers (intent=chat reply, memory-hit judge,
-    location-ask), now owned by mios_chat (the injection was reversed). Asserts
-    (1) the no-network GUARDS short-circuit and (2) the degrade-open except path.
-    Inputs are SYNTHETIC opaque tokens (no English example words); the REFINE lane
-    is never actually called -- httpx is swapped for a client that raises and
-    _env_grounding is stubbed so the system-prompt assembly stays local."""
-    mc = mios_chat
-    check("micro: _quick_chat_reply('') short-circuits to ''",
-          asyncio.run(mc._quick_chat_reply("")) == "")
-    check("micro: _is_memory_question with empty facts is False (no judge call)",
-          asyncio.run(mc._is_memory_question("zxq-1", "")) is False)
-    check("micro: _is_memory_question with blank facts is False",
-          asyncio.run(mc._is_memory_question("zxq-1", "   ")) is False)
-
-    orig_httpx, orig_env = mc.httpx, mc._env_grounding
-    mc.httpx = _BoomHttpx
-    mc._env_grounding = lambda: ""
-    try:
-        check("micro: _quick_chat_reply degrades to '' on a REFINE-lane error",
-              asyncio.run(mc._quick_chat_reply("zxq-token", None)) == "")
-        check("micro: _is_memory_question degrades to False on a REFINE-lane error",
-              asyncio.run(mc._is_memory_question("zxq-token", "zxq-fact")) is False)
-        loc = asyncio.run(mc._ask_for_location("zxq-token"))
-        check("micro: _ask_for_location degrades to a non-empty plain fallback",
-              isinstance(loc, str) and bool(loc.strip()) and "zxq" not in loc,
-              f"loc={loc!r}")
-    finally:
-        mc.httpx, mc._env_grounding = orig_httpx, orig_env
-
-def _test_refine_orchestration():
-    """The refine-driven orchestration helpers, now owned by mios_chat (the
-    injection was reversed): the action-hint gate (_hints_write_action), the
-    micro-LLM knowledge-gap judge (_needs_external_knowledge) and the multi-task
-    queue writer (_shadow_queue_tasks). SYNTHETIC opaque verb tokens + permissions
-    (no English example words); no network (the judge degrades open via the
-    raising httpx stub) and no DB (the queue writer's guard paths return early)."""
-    mc = mios_chat
-    mc.configure(_VERB_CATALOG={
-        "zxq_mutate": {"permission": "write"},
-        "zxq_inspect": {"permission": "read"},
-    })
-    check("hints: non-dict refined -> False",
-          mc._hints_write_action(None) is False)
-    check("hints: chat-class intent never forces an action",
-          mc._hints_write_action({"intent": "chat",
-                                  "hint_tools": ["zxq_mutate"]}) is False)
-    check("hints: agent intent + non-read verb -> True",
-          mc._hints_write_action({"intent": "agent",
-                                  "hint_tools": ["zxq_mutate"]}) is True)
-    check("hints: agent intent + read-only verb -> False",
-          mc._hints_write_action({"intent": "agent",
-                                  "hint_tools": ["zxq_inspect"]}) is False)
-
-    check("queue: empty task list -> [] (no DB)",
-          mc._shadow_queue_tasks([], None) == [])
-    check("queue: non-list input -> [] (no DB)",
-          mc._shadow_queue_tasks("not-a-list", None) == [])
-
-    check("kgap: empty input short-circuits to False",
-          asyncio.run(_REAL_NEEDS_EXTERNAL_KNOWLEDGE("   ")) is False)
-    orig_httpx = mc.httpx
-    mc.httpx = _BoomHttpx
-    try:
-        check("kgap: degrades to False on a micro-lane error",
-              asyncio.run(_REAL_NEEDS_EXTERNAL_KNOWLEDGE("zxq-token")) is False)
-    finally:
-        mc.httpx = orig_httpx
-    for expected in (False, True):
-        class ClassifierClient:
-            def __init__(self, **kwargs): pass
-            async def __aenter__(self): return self
-            async def __aexit__(self, *args): return False
-            async def post(self, url, **kwargs):
-                assert url == "http://classifier.invalid/v1/chat/completions", url
-                return types.SimpleNamespace(status_code=200, json=lambda: {"choices": [{
-                    "message": {"content": json.dumps({"needs_external": expected})}}]})
-        from mios_pipe.routing import chat as implementation
-        with mock.patch.object(mc.httpx, "AsyncClient", ClassifierClient), mock.patch.multiple(
-                implementation, _pick_inference_backend=_ahandler("pick", ("http://classifier.invalid/v1", "fixture")),
-                _inference_headers=lambda endpoint: {}):
-            check(f"kgap: actual judge preserves explicit classifier result {expected}",
-                  asyncio.run(_REAL_NEEDS_EXTERNAL_KNOWLEDGE("zxq-token")) is expected)
 
 def _test_developer_role():
     from mios_pipe.routing.provider_translate import oai_msgs_to_gemini, oai_msgs_to_anthropic
@@ -2115,282 +1585,67 @@ def _test_memory_compaction_tools():
     check("compaction tokens: empty tools has 0 overhead",
           mios_tokenize.count_messages(msgs, tools=[]) == tok_no_tools)
 
-def _test_f8_f19_followup_and_location_gates():
-    from mios_pipe.routing import oscontrol as oc, routing as routes
-    # 1. F8 retry & follow-up routing bypasses memory recall
-    with mock.patch.multiple(
-        routes,
-        _FASTPATH_VERBS=frozenset({"open_app"}),
-        _LAUNCH_TRIGGERS=frozenset({"open", "launch"}),
-        _LAUNCH_FILLERS=[],
-        _LAUNCH_LEAD_WORDS=frozenset(),
-        _LAUNCH_TRAIL_WORDS=frozenset(),
-        _COMPOUND_ACTION_ALT="",
-        _COMPOUND_CONNECTIVE_ALT="and|then|with|in|on|to",
-        _LAUNCH_FOLLOWUP_PHRASES=("nothing happened", "didn't open"),
-        _LAUNCH_RETRY_PHRASES=("try again",),
-    ):
-        with mock.patch.dict(oc._LAST_LAUNCH_ATTEMPT, {
-            "conv-f8": {"verb": "open_app", "target_name": "fixture-app",
-                        "args": {"name": "fixture-app"}, "status": "dispatched_unconfirmed",
-                        "exit_code": 69, "window_match": None},
-        }, clear=True):
-            _wire_common(
-                _deterministic_action_route=routes._deterministic_action_route,
-                _scratchpad_key=lambda body, cid: "conv-f8",
-            )
-            r_retry = _run({"messages": [{"role": "user", "content": "try again"}]})
-            check("F8 retry phrase dispatches back to os_control",
-                  r_retry is S_OS and CALLS == ["os_control"], repr(CALLS))
-
-            _wire_common(
-                _deterministic_action_route=routes._deterministic_action_route,
-                _scratchpad_key=lambda body, cid: "conv-f8",
-                refine_intent=_ahandler("refine", {"intent": "chat", "reply": "memory guess"}),
-                _recall_agent_memory=_ahandler("recall", "[0.9] unrelated memory"),
-                _is_memory_question=_ahandler("memq", True),
-            )
-            r_stat = _run({"messages": [{"role": "user", "content": "nothing happened"}]})
-            check("F8 status follow-up bypasses memory-recall short-circuit to agent",
-                  r_stat is S_NATIVE and "native" in CALLS, repr(CALLS))
-
-            # F8: direct intent="agent" from refine_intent still injects PRIOR LAUNCH CONTEXT
-            seen_agent_msgs = []
-            async def _capture_agent_native(refined, **kw):
-                seen_agent_msgs.extend(kw.get("messages") or [])
-                return S_NATIVE
-            _wire_common(
-                _deterministic_action_route=routes._deterministic_action_route,
-                _scratchpad_key=lambda body, cid: "conv-f8",
-                refine_intent=_ahandler("refine", {"intent": "agent"}),
-                _respond_native_loop_direct=_capture_agent_native,
-                _live_agent_names=_ahandler("live", set()),
-            )
-            r_ag = _run({"messages": [{"role": "user", "content": "nothing happened"}]})
-            check("F8 direct agent route injects PRIOR LAUNCH CONTEXT",
-                  r_ag is S_NATIVE and any("PRIOR LAUNCH CONTEXT:" in str(m.get("content") or "") for m in seen_agent_msgs),
-                  repr(seen_agent_msgs))
-
-    # 2. F19 missing-location pure weather query returns _ask_for_location fast without native/web_search
-    import time as _time
+def _test_plain_chat_on_a_processor():
     import mios_pipe.routing.chat as _real_chat
-    import mios_config as _real_cfg
-    _ssot_routing = (_real_cfg._toml_section("routing") or {})
-    _ssot_phrases = _ssot_routing.get("location_sensitive_phrases") or ["weather", "forecast", "near me"]
-    check("SSOT location_sensitive_phrases excludes bare local and closest",
-          "local" not in _ssot_phrases and "closest" not in _ssot_phrases,
-          repr(_ssot_phrases))
-    with mock.patch.object(_real_chat, "_toml_section", side_effect=lambda name: (
-        {"location": ""} if name == "identity"
-        else ({"location_sensitive_phrases": _ssot_phrases} if name == "routing" else {})
-    )), mock.patch.object(_real_chat, "_ask_for_location", _ahandler("ask_loc", "Which city or area should I use?")):
-        _wire_common(refine_intent=_ahandler("refine", {"intent": "agent", "web": True, "needs_location": True}))
-        t0 = _time.monotonic()
-        r_loc = _run({"messages": [{"role": "user", "content": "what's the weather"}]})
-        dt_loc = _time.monotonic() - t0
-        body_loc = getattr(r_loc, "content", {}) or {}
-        reply_loc = (((body_loc.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
-        check("F19 missing-location pure weather turn calls _ask_for_location before refine/native loop (<2s)",
-              "Which city" in reply_loc and "native" not in CALLS and "refine" not in CALLS and "ask_loc" in CALLS and dt_loc < 2.0,
-              repr((reply_loc, CALLS, dt_loc)))
+    # _plain_chat_complete strips llama.cpp timings and caps CPU max_tokens=180
+    plain_sent = []
+    class _PlainHttp:
+        async def post(self, url, json=None, headers=None):
+            plain_sent.append(dict(json or {}))
+            return types.SimpleNamespace(
+                status_code=200,
+                json=lambda: {
+                    "choices": [{"message": {"role": "assistant", "content": "Cobalt-7"}, "finish_reason": "stop"}],
+                    "timings": {"prompt_per_token_ms": 864.685},
+                },
+            )
+    from unittest import mock as _mock
+    import mios_pipe.routing.lanes_resolver as _real_lanes
+    _real_chat.configure(
+        BACKEND="http://cpu-lane.test/v1",
+        BACKEND_MODEL="granite4.1:8b",
+        _budget_admit=_ahandler("budget", (True, "")),
+        _budget_release_inflight=_anoop,
+        _scratchpad_key=lambda b, c: c,
+        _toml_section=lambda n: {},
+        _get_client=_ahandler("client", _PlainHttp()),
+        _inference_headers=lambda ep: {},
+    )
+    with _mock.patch.dict(sys.modules, {"mios_lanes_resolver": _real_lanes}), \
+         _mock.patch.object(_real_chat, "_pick_inference_backend", _ahandler("pick", ("http://cpu-lane.test/v1", "granite4.1:8b"))), \
+         _mock.patch.object(_real_lanes, "is_cpu_node_endpoint", lambda ep: "cpu-lane" in str(ep)):
+        r_plain = asyncio.run(_REAL_PLAIN_CHAT_COMPLETE({
+            "model": "MiOS AI", "stream": False,
+            "messages": [{"role": "user", "content": "codename?"}],
+        }))
+    plain_body = (getattr(r_plain, "content", None)
+                  or json.loads(bytes(getattr(r_plain, "body", b"{}")).decode("utf-8")))
+    check("_plain_chat_complete strips timings and sets CPU max_tokens=180 + enable_thinking=False",
+          "timings" not in plain_body and plain_sent
+          and plain_sent[0].get("max_tokens") == 180
+          and plain_sent[0].get("chat_template_kwargs") == {"enable_thinking": False},
+          repr((plain_body, plain_sent)))
 
-        # Streaming missing-location fast-path also skips refine and returns <2s
-        _wire_common(refine_intent=_ahandler("refine", {"intent": "agent", "web": True, "needs_location": True}))
-        t_s0 = _time.monotonic()
-        r_loc_s = _run({"messages": [{"role": "user", "content": "what's the weather"}], "stream": True})
-        async def _drain(resp):
-            return b"".join([c async for c in resp.body_iterator]).decode("utf-8", errors="replace")
-        wire_s = asyncio.run(_drain(r_loc_s))
-        dt_s = _time.monotonic() - t_s0
-        check("F19 streaming pure weather turn skips refine and returns <2s",
-              "Which city" in wire_s and "refine" not in CALLS and dt_s < 2.0, repr((CALLS, dt_s)))
-
-        # Non-location & explicit-city queries must NOT ask for location
-        for non_loc_q, ref_obj in (
-            ("explain local variables in Python", {"intent": "chat", "needs_location": False}),
-            ("list local docker containers", None),
-            ("list local git branches", None),
-            ("what is the closest prime number to 100?", {"intent": "chat", "needs_location": False}),
-            ("what's the weather like in Tokyo?", {"intent": "agent", "web": True, "needs_location": True}),
-            ("Tokyo weather today", {"intent": "agent", "web": True, "needs_location": True}),
-            ("tokyo weather today", None),
-            ("toronto weather", None),
-            ("weather tokyo", None),
-            ("in Tokyo, what's the weather?", None),
-            ("how do weather models work?", None),
-            ("explain local weather phenomena like tornadoes", None),
-            ("write a python script to fetch local weather", None),
-        ):
-            pure_q, mixed_q = _real_chat._is_missing_location_turn(non_loc_q, ref_obj, {})
-            check(f"F19 non-location/explicit-city does not ask location: {non_loc_q!r}",
-                  (pure_q, mixed_q) == (False, False), repr((pure_q, mixed_q)))
-
-        # Generic location-dependent queries MUST still return (True, False)
-        for gen_loc_q in (
-            "weather today",
-            "local weather",
-            "weather forecast",
-            "current weather",
-            "what's the weather",
-            "what is the weather today",
-            "forecast today",
-            "restaurants near me",
-            "Hey MiOS, what's the weather?",
-            "Hey MiOS, could you please tell me what the current weather conditions and forecast are right now?",
-        ):
-            pure_g, mixed_g = _real_chat._is_missing_location_turn(gen_loc_q, None, {})
-            check(f"F19 generic/greeted weather asks location pre-refine: {gen_loc_q!r}",
-                  (pure_g, mixed_g) == (True, False), repr((pure_g, mixed_g)))
-
-        # Greeted >14-word pure weather fast-path returns <2s without refine/route_domain
-        _wire_common(refine_intent=_ahandler("refine", {"intent": "agent", "web": True, "needs_location": True}))
-        t_g0 = _time.monotonic()
-        r_greet = _run({"messages": [{"role": "user", "content": "Hey MiOS, could you please tell me what the current weather conditions and forecast are right now?"}]})
-        dt_g = _time.monotonic() - t_g0
-        body_g = getattr(r_greet, "content", {}) or {}
-        reply_g = (((body_g.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
-        check("F19 greeted >14-word pure weather fast-paths <2s without refine",
-              "Which city" in reply_g and "refine" not in CALLS and dt_g < 2.0,
-              repr((reply_g, CALLS, dt_g)))
-
-        # Conceptual weather queries reach refine_intent instead of aborting pre-refine
-        for concept_q in (
-            "how do weather models work?",
-            "explain local weather phenomena like tornadoes",
-            "write a python script to fetch local weather",
-        ):
-            _wire_common(refine_intent=_ahandler("refine", {"intent": "chat", "needs_location": False}))
-            r_con = _run({"messages": [{"role": "user", "content": concept_q}]})
-            check(f"F19 conceptual/code query reaches refine instead of pre-refine abort: {concept_q!r}",
-                  "refine" in CALLS and "ask_loc" not in CALLS and r_con is S_PLAIN,
-                  repr((CALLS, r_con)))
-
-        # Mixed multi-clause pre-refine checks still detect mixed even with greeting
-        for mix_pre_q in (
-            "check my PC specs, weather, and news",
-            "hello--how are you today? whats 10 things or more you know about my PC and its hardware, location, time, weather, news, etc? create a detailed report",
-        ):
-            check(f"F19 mixed pre-refine stays (False, True): {mix_pre_q!r}",
-                  _real_chat._is_missing_location_turn(mix_pre_q, None, {}) == (False, True),
-                  repr(_real_chat._is_missing_location_turn(mix_pre_q, None, {})))
-
-        # >14-word pure weather query still asks for location
-        long_weather = "Could you please tell me what the current weather forecast is looking like outside for today?"
-        check("F19 >14-word pure weather query is pure missing location",
-              _real_chat._is_missing_location_turn(long_weather, {"intent": "agent", "web": True, "needs_location": True}, {}) == (True, False))
-
-        # Client-tools path asks for location fast on pure weather, but NOT on short mixed queries
-        _wire_common(_has_client_tools=lambda b: True)
-        r_ct_loc = _run({"messages": [{"role": "user", "content": "what's the weather"}],
-                         "tools": [{"type": "function", "function": {"name": "web_search"}}]})
-        ct_body = getattr(r_ct_loc, "content", {}) or {}
-        ct_reply = (((ct_body.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
-        check("F19 client-tools missing-location weather turn triggers _ask_for_location",
-              "Which city" in ct_reply and "client_tools" not in CALLS, repr((ct_reply, CALLS)))
-
-        _wire_common(_has_client_tools=lambda b: True)
-        r_ct_mix = _run({"messages": [{"role": "user", "content": "check my PC specs, weather, and news"}],
-                         "tools": [{"type": "function", "function": {"name": "web_search"}}]})
-        check("F19 short mixed client-tools query is not hijacked into _ask_for_location",
-              r_ct_mix is S_CLIENT and "ask_loc" not in CALLS, repr(CALLS))
-
-        # Mixed multi-facet query does NOT abort; passes _missing_location flag to native loop
-        seen_refined = []
-        async def _capture_native(refined, **kw):
-            seen_refined.append(dict(refined or {}))
-            return S_NATIVE
-        _wire_common(
-            refine_intent=_ahandler("refine", {"intent": "agent", "local_state": True, "web": True, "news": True}),
-            _respond_native_loop_direct=_capture_native,
-            _live_agent_names=_ahandler("live", set()),
-            _pick_agent=lambda _: None,
-        )
-        r_mix = _run({"messages": [{"role": "user", "content": "hello how are you today? what do you know about my PC hardware, location, time, weather, news, etc?"}]})
-        check("F19 mixed missing-location query sets _missing_location without aborting turn",
-              r_mix is S_NATIVE and seen_refined and seen_refined[0].get("_missing_location") is True,
-              repr(seen_refined))
-
-        # CPU fast-refine + single-slot fanout skip regression checks
-        _rdv = _real_chat._routed_domain_var
-        _tok_w = _rdv.set("apps_windows")
-        try:
-            fast_win = _real_chat._cpu_fast_refine("list my open windows", [])
-            check("CPU fast refine maps window list to apps_windows live state",
-                  fast_win.get("intent") == "agent" and fast_win.get("local_state") is True
-                  and "list_windows" in (fast_win.get("hint_tools") or []), repr(fast_win))
-            fast_ed = _real_chat._cpu_fast_refine("Open your dark\u2011theme editor for a coding session.", [])
-            check("CPU fast refine maps editor launch to app_search/launch_windows_app",
-                  fast_ed.get("intent") == "agent" and fast_ed.get("local_state") is False
-                  and "app_search" in (fast_ed.get("hint_tools") or []), repr(fast_ed))
-        finally:
-            _rdv.reset(_tok_w)
-        _tok_n = _rdv.set(None)
-        try:
-            fast_chat = _real_chat._cpu_fast_refine("What was the last item number acknowledged?", [])
-            check("CPU fast refine maps domain=None to pure chat without tools",
-                  fast_chat.get("intent") == "chat" and not fast_chat.get("local_state"), repr(fast_chat))
-        finally:
-            _rdv.reset(_tok_n)
-
-        # _plain_chat_complete strips llama.cpp timings and caps CPU max_tokens=180
-        plain_sent = []
-        class _PlainHttp:
-            async def post(self, url, json=None, headers=None):
-                plain_sent.append(dict(json or {}))
-                return types.SimpleNamespace(
-                    status_code=200,
-                    json=lambda: {
-                        "choices": [{"message": {"role": "assistant", "content": "Cobalt-7"}, "finish_reason": "stop"}],
-                        "timings": {"prompt_per_token_ms": 864.685},
-                    },
-                )
-        from unittest import mock as _mock
-        import mios_pipe.routing.lanes_resolver as _real_lanes
-        _real_chat.configure(
-            BACKEND="http://cpu-lane.test/v1",
-            BACKEND_MODEL="granite4.1:8b",
-            _budget_admit=_ahandler("budget", (True, "")),
-            _budget_release_inflight=_anoop,
-            _scratchpad_key=lambda b, c: c,
-            _toml_section=lambda n: {},
-            _get_client=_ahandler("client", _PlainHttp()),
-            _inference_headers=lambda ep: {},
-        )
-        with _mock.patch.dict(sys.modules, {"mios_lanes_resolver": _real_lanes}), \
-             _mock.patch.object(_real_chat, "_pick_inference_backend", _ahandler("pick", ("http://cpu-lane.test/v1", "granite4.1:8b"))), \
-             _mock.patch.object(_real_lanes, "is_cpu_node_endpoint", lambda ep: "cpu-lane" in str(ep)):
-            r_plain = asyncio.run(_REAL_PLAIN_CHAT_COMPLETE({
-                "model": "MiOS AI", "stream": False,
-                "messages": [{"role": "user", "content": "codename?"}],
-            }))
-        plain_body = (getattr(r_plain, "content", None)
-                      or json.loads(bytes(getattr(r_plain, "body", b"{}")).decode("utf-8")))
-        check("_plain_chat_complete strips timings and sets CPU max_tokens=180 + enable_thinking=False",
-              "timings" not in plain_body and plain_sent
-              and plain_sent[0].get("max_tokens") == 180
-              and plain_sent[0].get("chat_template_kwargs") == {"enable_thinking": False},
-              repr((plain_body, plain_sent)))
-
-        plain_sent.clear()
-        long_msgs = []
-        for idx in range(12):
-            long_msgs.append({"role": "user", "content": f"Turn {idx}: note item {idx}."})
-            long_msgs.append({"role": "assistant", "content": f"Acknowledged item {idx}."})
-        long_msgs.append({"role": "user", "content": "What was the last item number acknowledged?"})
-        with _mock.patch.dict(sys.modules, {"mios_lanes_resolver": _real_lanes}), \
-             _mock.patch.object(_real_chat, "_pick_inference_backend", _ahandler("pick", ("http://cpu-lane.test/v1", "granite4.1:8b"))), \
-             _mock.patch.object(_real_lanes, "is_cpu_node_endpoint", lambda ep: "cpu-lane" in str(ep)):
-            r_long = asyncio.run(_REAL_PLAIN_CHAT_COMPLETE({
-                "model": "MiOS AI", "stream": False, "messages": long_msgs,
-            }))
-        compacted_msgs = plain_sent[0].get("messages") or []
-        check("_plain_chat_complete compacts >12 CPU turns while preserving all facts",
-              getattr(r_long, "status_code", None) == 200
-              and len(compacted_msgs) == 9
-              and "Earlier conversation turns:" in compacted_msgs[0].get("content", "")
-              and "Turn 0: note item 0." in compacted_msgs[0].get("content", "")
-              and "Acknowledged item 11." in compacted_msgs[-2].get("content", ""),
-              repr(compacted_msgs))
+    plain_sent.clear()
+    long_msgs = []
+    for idx in range(12):
+        long_msgs.append({"role": "user", "content": f"Turn {idx}: note item {idx}."})
+        long_msgs.append({"role": "assistant", "content": f"Acknowledged item {idx}."})
+    long_msgs.append({"role": "user", "content": "What was the last item number acknowledged?"})
+    with _mock.patch.dict(sys.modules, {"mios_lanes_resolver": _real_lanes}), \
+         _mock.patch.object(_real_chat, "_pick_inference_backend", _ahandler("pick", ("http://cpu-lane.test/v1", "granite4.1:8b"))), \
+         _mock.patch.object(_real_lanes, "is_cpu_node_endpoint", lambda ep: "cpu-lane" in str(ep)):
+        r_long = asyncio.run(_REAL_PLAIN_CHAT_COMPLETE({
+            "model": "MiOS AI", "stream": False, "messages": long_msgs,
+        }))
+    compacted_msgs = plain_sent[0].get("messages") or []
+    check("_plain_chat_complete compacts >12 CPU turns while preserving all facts",
+          getattr(r_long, "status_code", None) == 200
+          and len(compacted_msgs) == 9
+          and "Earlier conversation turns:" in compacted_msgs[0].get("content", "")
+          and "Turn 0: note item 0." in compacted_msgs[0].get("content", "")
+          and "Acknowledged item 11." in compacted_msgs[-2].get("content", ""),
+          repr(compacted_msgs))
 
 if __name__ == "__main__":
     sys.exit(main())

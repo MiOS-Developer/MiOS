@@ -101,6 +101,15 @@ pub enum Action {
         #[arg(long)]
         exec: bool,
     },
+    /// Show which machines may reach this machine's worker; --apply opens its unit for exactly these.
+    WorkerPeers {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long, default_value = "llama-rpc-server.service")]
+        unit: String,
+        #[arg(long)]
+        apply: bool,
+    },
     /// Plan one genuinely sharded model from fresh, provisioner-verified device facts.
     Plan {
         #[arg(long)]
@@ -570,6 +579,13 @@ pub struct Policy {
     pub parallel: u64,
     pub batch: u64,
     pub ubatch: u64,
+    /// Regex of the tensors that stay on the machine that answers. Without it the whole
+    /// vocabulary's scores cross the network for every word.
+    pub host_tensors: String,
+    /// llama.cpp's --spec-type; empty for none.
+    pub speculative: String,
+    /// Copies of a hybrid model's state that llama.cpp keeps for the next question. Each crosses the network.
+    pub context_checkpoints: u64,
     pub max_fact_age_s: u64,
     pub max_proof_age_s: u64,
     pub probe_timeout_s: u64,
@@ -736,10 +752,23 @@ impl Policy {
             || self.min_machines > 16
             || self.build_jobs == 0
             || self.build_jobs > 8
+            || self.context_checkpoints > 64
         {
             return Err(
                 "native inference budgets or deadlines are outside the admitted bounds".into(),
             );
+        }
+        if self
+            .host_tensors
+            .chars()
+            .any(|c| c.is_whitespace() || "=,".contains(c))
+            || regex::Regex::new(&self.host_tensors).is_err()
+            || !self
+                .speculative
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-,".contains(&b))
+        {
+            return Err("invalid host_tensors pattern or speculative type".into());
         }
         if self.model_name.is_empty()
             || !self
@@ -972,6 +1001,100 @@ fn discover(root: &Path, p: &Policy, port: u16) -> Result<Value, String> {
     )
 }
 
+/// What a worker may use: what the machine has free beyond its reserve, up to the limit.
+fn worker_budget_mib(available: u64, p: &Policy) -> Result<u64, String> {
+    let budget = available
+        .saturating_sub(p.host_reserve_mib)
+        .min(p.worker_memory_mib);
+    if budget < p.workspace_mib_per_device.saturating_mul(2) {
+        return Err(format!("RPC worker admission refused: {available} MiB available, needs {} MiB plus {} MiB host reserve", p.workspace_mib_per_device * 2, p.host_reserve_mib));
+    }
+    Ok(budget)
+}
+
+/// The addresses that may talk to this machine's worker, which has no sign-in of its own: the
+/// other machines of the same Tailscale login that are MiOS nodes. Tagged devices, machines that
+/// somebody shared and this machine's other devices are not among them.
+fn worker_peers(inventory: &Value, data: &toml::Value) -> Vec<Ipv4Addr> {
+    let hosts: BTreeSet<String> = data
+        .get("nodes")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flatten()
+        .filter_map(|(_, node)| node.get("endpoint")?.as_str())
+        .filter_map(|url| {
+            let host = url.split("://").nth(1)?.split(['/', ':']).next()?;
+            Some(host.trim_end_matches('.').to_ascii_lowercase())
+        })
+        .collect();
+    let Some(owner) = inventory.pointer("/Self/UserID").and_then(Value::as_u64) else {
+        return Vec::new();
+    };
+    let mut out = BTreeSet::new();
+    for peer in inventory
+        .get("Peer")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|peers| peers.values())
+    {
+        let tagged = peer
+            .get("Tags")
+            .and_then(Value::as_array)
+            .is_some_and(|tags| !tags.is_empty());
+        if tagged
+            || peer.get("ShareeNode").and_then(Value::as_bool) == Some(true)
+            || peer.get("UserID").and_then(Value::as_u64) != Some(owner)
+        {
+            continue;
+        }
+        let name = peer
+            .get("DNSName")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        let ips: Vec<Ipv4Addr> = peer
+            .get("TailscaleIPs")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|ip| ip.as_str()?.parse().ok())
+            .filter(|ip| tailnet(*ip))
+            .collect();
+        if (!name.is_empty() && hosts.contains(&name))
+            || ips.iter().any(|ip| hosts.contains(&ip.to_string()))
+        {
+            out.extend(ips);
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// Open the worker's socket filter (IPAddressDeny=any in its unit) for exactly these machines.
+fn admit_peers(root: &Path, p: &Policy, unit: &str, apply: bool) -> Result<Value, String> {
+    let data = mios_resolver::resolve_merged(Some(root), false).map_err(|e| e.to_string())?;
+    let peers = worker_peers(&mesh(root, p.probe_timeout_s)?, &data);
+    // set-property knows no names, unlike the unit file.
+    let list = std::iter::once("127.0.0.0/8 ::1/128".to_string())
+        .chain(peers.iter().map(ToString::to_string))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if apply {
+        // An empty value first drops a machine that has left.
+        capture(
+            Command::new("systemctl").args([
+                "set-property",
+                "--runtime",
+                unit,
+                "IPAddressAllow=",
+                &format!("IPAddressAllow={list}"),
+            ]),
+            p.probe_timeout_s,
+        )?;
+    }
+    Ok(json!({"state":if apply {"applied"} else {"planned"}, "unit":unit, "allowed":list}))
+}
+
 fn worker(root: &Path, p: &Policy, port: u16, exec: bool) -> Result<Value, String> {
     verify(root, p)?;
     if let Some(device) = backends::local_device(root, p)? {
@@ -983,13 +1106,7 @@ fn worker(root: &Path, p: &Policy, port: u16, exec: bool) -> Result<Value, Strin
     let avail = crate::mem_admit::parse_available_mb(
         &fs::read_to_string(rooted(root, Path::new("/proc/meminfo"))).map_err(|e| e.to_string())?,
     )?;
-    if avail
-        < p.host_reserve_mib
-            .checked_add(p.worker_memory_mib)
-            .ok_or("worker budget overflow")?
-    {
-        return Err(format!("RPC worker admission refused: {avail} MiB available, needs {} MiB plus {} MiB host reserve", p.worker_memory_mib, p.host_reserve_mib));
-    }
+    let budget = worker_budget_mib(avail, p)?;
     let bind = mesh(root, p.probe_timeout_s)
         .ok()
         .and_then(|v| mesh_ips(&v, true).first().copied())
@@ -1024,7 +1141,7 @@ fn worker(root: &Path, p: &Policy, port: u16, exec: bool) -> Result<Value, Strin
         replace(cmd)?;
     }
     Ok(
-        json!({"state":"admitted", "bind":bind, "backend":"cpu", "memory_budget_bytes":p.worker_memory_mib*MIB, "argv":argv}),
+        json!({"state":"admitted", "bind":bind, "backend":"cpu", "memory_budget_bytes":budget*MIB, "argv":argv}),
     )
 }
 
@@ -1129,7 +1246,25 @@ fn geometry(path: &Path) -> Result<Geometry, String> {
         }
     }
     if ![
-        "llama", "qwen2", "qwen3", "gemma", "gemma2", "gemma3", "granite", "lfm2",
+        "llama",
+        "qwen2",
+        "qwen3",
+        "gemma",
+        "gemma2",
+        "gemma3",
+        "granite",
+        "lfm2",
+        // Mixture-of-experts and hybrid families: same KV keys. A hybrid's recurrent layers count as
+        // attention, which is more than they need.
+        "qwen2moe",
+        "qwen3moe",
+        "granitemoe",
+        "granitehybrid",
+        "gpt-oss",
+        "lfm2moe",
+        "olmoe",
+        "qwen35",
+        "qwen35moe",
     ]
     .contains(&arch.as_str())
     {
@@ -1174,8 +1309,8 @@ fn geometry(path: &Path) -> Result<Geometry, String> {
         if n_head == 0 || n_head > 1024 || n_kv > n_head {
             return Err("unsupported attention head geometry".into());
         }
-        if n_kv == 0 && arch != "lfm2" {
-            return Err("zero KV heads require the supported LFM2 hybrid geometry".into());
+        if n_kv == 0 && !(arch.starts_with("lfm2") || arch == "granitehybrid") {
+            return Err("zero KV heads require a supported hybrid geometry".into());
         }
         let head_dim = hidden.div_ceil(n_head);
         let key_dim = vals
@@ -1419,19 +1554,30 @@ fn plan(
     if p.context > geometry.context {
         return Err("requested context exceeds GGUF context_length".into());
     }
-    // f16 K+V upper-bounds the required q8 cache, using the actual GQA/per-layer
-    // hybrid geometry; non-attention LFM2 state is covered by the workspace reserve.
-    let kv_layers = geometry
-        .kv_widths
-        .iter()
-        .map(|width| {
-            width
+    // The server asks for a q8_0 K/V cache: 34 bytes for 32 values. Rows that do not fill whole
+    // blocks fall back to f16. Non-attention state is covered by the workspace reserve.
+    let kv_layers = (0..geometry.kv_widths.len())
+        .map(|layer| {
+            let whole = geometry.kv_key_widths[layer] % 32 == 0
+                && geometry.kv_value_widths[layer] % 32 == 0;
+            let elements = geometry.kv_widths[layer]
                 .checked_mul(p.context)
                 .and_then(|x| x.checked_mul(p.parallel))
-                .and_then(|x| x.checked_mul(2))
-                .ok_or("KV budget overflow")
+                .ok_or("KV budget overflow")?;
+            if whole {
+                (elements / 32).checked_mul(34)
+            } else {
+                elements.checked_mul(2)
+            }
+            .ok_or("KV budget overflow")
         })
         .collect::<Result<Vec<_>, _>>()?;
+    // What every worker may hold besides its layers: nothing that stays on the host.
+    let shared = if p.host_tensors.is_empty() {
+        geometry.shared_weights
+    } else {
+        geometry.unplaced_weights
+    };
     let kv = kv_layers
         .iter()
         .try_fold(0u64, |sum, n| sum.checked_add(*n))
@@ -1499,12 +1645,7 @@ fn plan(
             let available = d
                 .admitted_bytes
                 .checked_sub(p.workspace_mib_per_device * MIB)
-                .and_then(|n| {
-                    geometry
-                        .shared_weights
-                        .checked_mul(2)
-                        .and_then(|shared| n.checked_sub(shared))
-                })
+                .and_then(|n| n.checked_sub(shared))
                 .filter(|x| *x >= MIB)
                 .ok_or(
                     "device has no capacity after shared tensor/cache and workspace reservations",
@@ -1523,13 +1664,9 @@ fn plan(
             .ok_or("backend reservation overflow")?;
         (required, usage)
     } else {
-        // Native CPU RPC's --cache retains tensor-file pages as well as allocated
-        // model buffers. Account for both; the bounded single incoming tensor copy,
-        // graph structures and temporary compute buffers use the workspace reserve.
-        let required = size
-            .checked_mul(2)
-            .and_then(|n| n.checked_add(kv))
-            .ok_or("model memory budget overflow")?;
+        // The weights count once: what --cache keeps on the worker's disk is page cache, which the
+        // kernel takes back. The incoming tensor and the compute buffers use the workspace reserve.
+        let required = size.checked_add(kv).ok_or("model memory budget overflow")?;
         let capacity = split
             .iter()
             .try_fold(0u64, |s, x| s.checked_add(*x * MIB))
@@ -1550,10 +1687,7 @@ fn plan(
             })
             .collect();
         let mut usage = vec![
-            geometry
-                .shared_weights
-                .checked_mul(2)
-                .ok_or("shared tensor/cache overflow")?
+            shared
                 .checked_add(p.workspace_mib_per_device * MIB)
                 .ok_or("workspace overflow")?;
             facts.devices.len()
@@ -1566,11 +1700,7 @@ fn plan(
                 .position(|v| *v > fraction)
                 .ok_or("invalid native layer split")?;
             usage[device] = usage[device]
-                .checked_add(
-                    weights
-                        .checked_mul(2)
-                        .ok_or("layer tensor/cache overflow")?,
-                )
+                .checked_add(*weights)
                 .and_then(|n| n.checked_add(kv))
                 .ok_or("device allocation overflow")?;
         }
@@ -1637,7 +1767,23 @@ fn plan(
         "0".into(),
         "--fit".into(),
         "off".into(),
+        // Waiting for another machine is not work: no busy loop on the person's processor.
+        "--poll".into(),
+        "0".into(),
     ];
+    argv.extend([
+        "--ctx-checkpoints".into(),
+        p.context_checkpoints.to_string(),
+    ]);
+    if !p.host_tensors.is_empty() {
+        argv.extend([
+            "--override-tensor".into(),
+            format!("{}=CPU", p.host_tensors),
+        ]);
+    }
+    if !p.speculative.is_empty() {
+        argv.extend(["--spec-type".into(), p.speculative.clone()]);
+    }
     if typed {
         argv.extend(["--jinja".into(), "--slots".into()]);
     }
@@ -1901,6 +2047,7 @@ pub fn run(action: Action) -> Result<Value, String> {
         | Action::BuildInputs { root }
         | Action::VerifyArtifact { root }
         | Action::Worker { root, .. }
+        | Action::WorkerPeers { root, .. }
         | Action::Plan { root, .. }
         | Action::Apply { root, .. }
         | Action::Serve { root } => root.clone().unwrap_or_else(|| "/".into()),
@@ -1935,6 +2082,7 @@ pub fn run(action: Action) -> Result<Value, String> {
         Action::VerifyArtifact { .. } => verify(&root, &p),
         Action::Discover { .. } => discover(&root, &p, rpc_port),
         Action::Worker { exec, .. } => worker(&root, &p, rpc_port, exec),
+        Action::WorkerPeers { unit, apply, .. } => admit_peers(&root, &p, &unit, apply),
         Action::Plan { facts, sharing, .. } => {
             let plan = checked_plan(&root, &p, rpc_port, http_port, &models, &load_json(&facts)?)?;
             if sharing {
@@ -2161,6 +2309,67 @@ mod tests {
             .any(|a| a == ["--rpc", "100.64.0.1:8550,100.64.0.2:8550"]));
         assert!(x.argv.windows(2).any(|a| a == ["--split-mode", "layer"]));
         assert!(x.required_bytes > MIB);
+    }
+    #[test]
+    fn the_vocabulary_scores_never_cross_the_network() {
+        let (r, p, f) = fixture();
+        let x = make_plan(r.path(), &p, &f).unwrap();
+        let pattern = x
+            .argv
+            .windows(2)
+            .find(|a| a[0] == "--override-tensor")
+            .and_then(|a| a[1].strip_suffix("=CPU"))
+            .map(|v| regex::Regex::new(v).unwrap())
+            .unwrap();
+        for host in ["output.weight", "output_norm.weight", "token_embd.weight"] {
+            assert!(pattern.is_match(host), "{host}");
+        }
+        // Attention layers have an output, too. They belong to the workers.
+        for worker in ["blk.3.attn_output.weight", "blk.3.ffn_gate_exps.weight"] {
+            assert!(!pattern.is_match(worker), "{worker}");
+        }
+        assert!(x.argv.windows(2).any(|a| a == ["--flash-attn", "on"]));
+        // Copies of a hybrid model's state cross it, too: only as many as the settings say.
+        assert!(x
+            .argv
+            .windows(2)
+            .any(|a| a == ["--ctx-checkpoints", &p.context_checkpoints.to_string()]));
+    }
+    #[test]
+    fn weights_count_once_and_the_cache_as_q8() {
+        let (r, p, f) = fixture();
+        let size = fs::metadata(rooted(r.path(), &f.model)).unwrap().len();
+        let x = make_plan(r.path(), &p, &f).unwrap();
+        // 8 layers, K and V of 256 values each, 34 bytes for 32 values
+        assert_eq!(x.required_bytes, size + 8 * 512 * p.context / 32 * 34);
+    }
+    #[test]
+    fn a_worker_uses_the_room_that_is_free() {
+        let (_r, p, _f) = fixture();
+        let all = p.host_reserve_mib + p.worker_memory_mib;
+        assert_eq!(worker_budget_mib(all + 999, &p), Ok(p.worker_memory_mib));
+        assert_eq!(
+            worker_budget_mib(all - 999, &p),
+            Ok(p.worker_memory_mib - 999)
+        );
+        assert!(worker_budget_mib(p.host_reserve_mib + 100, &p).is_err());
+    }
+    #[test]
+    fn only_the_owners_other_nodes_reach_the_worker() {
+        let data: toml::Value = "[nodes.a]\nendpoint='http://100.64.0.1:8520/v1'\n[nodes.b]\nendpoint='http://blade.net.ts.net:8520/v1'\n[nodes.c]\nendpoint='http://100.64.0.3:8520/v1'\n[nodes.d]\nendpoint='http://100.64.0.4:8520/v1'\n".parse().unwrap();
+        let mesh = json!({"Self":{"UserID":7,"TailscaleIPs":["100.64.0.9"]},"Peer":{
+            "a":{"UserID":7,"TailscaleIPs":["100.64.0.1","fd7a::1"]},
+            "b":{"UserID":7,"DNSName":"Blade.net.ts.net.","TailscaleIPs":["100.64.0.2"]},
+            "tagged":{"UserID":7,"Tags":["tag:ci"],"TailscaleIPs":["100.64.0.3"]},
+            "shared":{"UserID":8,"TailscaleIPs":["100.64.0.4"]},
+            "phone":{"UserID":7,"TailscaleIPs":["100.64.0.5"]}}});
+        let ips =
+            |list: &[&str]| -> Vec<Ipv4Addr> { list.iter().map(|v| v.parse().unwrap()).collect() };
+        assert_eq!(
+            worker_peers(&mesh, &data),
+            ips(&["100.64.0.1", "100.64.0.2"])
+        );
+        assert!(worker_peers(&json!({}), &data).is_empty());
     }
     #[test]
     fn telemetry_changes_re_admit_without_changing_reserved_plan() {

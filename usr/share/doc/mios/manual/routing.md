@@ -2,6 +2,16 @@
 
 # routing
 
+### How MiOS AI knows what a message needs
+
+The model decides. No list of words does: `[routing]` has no phrases, and nothing looks at the text of a message before the model reads it.
+
+1. Every message goes to the model with the same instructions and the same tools. On a processor or a small graphics card these are the sentences in `[ai.tool_catalogue].brief`: they say what a tool does, never which words a person may use. Because they are always the same, the lane has read them already.
+2. The model answers, or it calls a tool, sees the result and goes on until nothing is left to do.
+3. An answer is checked once: the strongest engine of the mesh (the RPC engine while it serves, else the strongest graphics card) is asked whether the answer says that it did or found something that no tool did, and then calls that tool. So an answer never only says that something was done. When tools ran but no answer could be written, the reply names them in a few plain words (`[ai.tool_catalogue].final_failed`) instead of an error. The question is about the answer, not about the message: asked whether a message needs a tool, a small model calls one for a mere greeting.
+
+`tests/ai-requests.py` measures this on a real lane with the messages in `tests/fixtures/ai-requests.json`; all tools are stand-ins. `tests/test-ai-requests.py` needs no model.
+
 ### mios_aci -- pure Agent-Computer Interface output normalizer...
 
 mios_aci -- pure Agent-Computer Interface output normalizer (WS-5).
@@ -417,17 +427,6 @@ OpenAI Responses API (Tier-2, additive). A THIN facade: translates the
     usage; `instructions` -> a system message. Streaming/items/hosted-tools TODO.
 
 <!-- mios-src:d1292eac08c0 from usr/lib/mios/agent-pipe/mios_pipe/routing/chat.py:1434-1439 -->
-
-### Stage-1 of the domain router
-
-Stage-1 of the domain router: classify the query into ONE [routing.domains]
-    label via a constrained enum (response_format json_schema), THINKING-OFF
-    (llama.cpp #20345 silently drops the grammar when thinking is on). Returns the
-    validated domain, or None to fall through to the FULL surface (router off / no
-    domains / classify error / out-of-enum result). We VALIDATE the label in code
-    and never trust HTTP 200 alone (fail-open #19051).
-
-<!-- mios-src:073a9eccad06 from usr/lib/mios/agent-pipe/mios_pipe/routing/classify.py:129-134 -->
 
 ### Council diversity gate + aggregation bypass (task_47 GAP-1 /...
 
@@ -1632,87 +1631,6 @@ Evaluate output quality against deterministic rules.
 
 <!-- mios-src:cf7bb41b5fd5 from usr/lib/mios/agent-pipe/mios_pipe/routing/quality_gate.py:56-62 -->
 
-### MiOS agent-pipe -- REFINE intent classifier (extracted from...
-
-MiOS agent-pipe -- REFINE intent classifier (extracted from server.py).
-
-Verbatim move: the refine pass is the primary classifier feeding routing.
-The _REFINE_SYSTEM / _REFINE_SYSTEM_LITE prompts and the refine_intent /
-_salvage_refine_dispatch bodies are byte-identical to their server.py origin
-(prompt-sensitive -- do not edit). server.py injects every dep that stays
-behind via :func:`configure` and re-imports the names verbatim.
-
-<!-- mios-src:653b493e232d from usr/lib/mios/agent-pipe/mios_pipe/routing/refine.py:4-11 -->
-
-### Inject the server.py symbols the refine classifier reads....
-
-Inject the server.py symbols the refine classifier reads. Each arg keeps
-    its original server name as a module global; None means 'leave as-is' so a
-    partial re-inject (e.g. the live agent-registry refresh) is safe. The routing
-    cutoff args (promote_chars / dispatch_arg_max_words / chat_chars /
-    dispatch_chars) carry the SSOT [refine] thresholds; injecting any of them
-    re-renders _REFINE_SYSTEM so its length cues match the new gates.
-
-<!-- mios-src:3d3c1734afcd from usr/lib/mios/agent-pipe/mios_pipe/routing/refine.py:80-85 -->
-
-### Render the full REFINE classifier prompt, interpolating the...
-
-Render the full REFINE classifier prompt, interpolating the SSOT length
-    cues (REFINE_CHAT_CHARS / REFINE_DISPATCH_CHARS / REFINE_PROMOTE_CHARS) into
-    the 'Length cue' block so the prompt's char hints always match the runtime
-    promotion guards (one constant feeds both). Byte-identical to the original
-    apart from those three interpolated cue numbers; configure() re-renders it
-    after the cutoffs are injected so an mios.toml override flows into the cue.
-
-<!-- mios-src:ea7bbec00ecd from usr/lib/mios/agent-pipe/mios_pipe/routing/refine.py:173-178 -->
-
-### Recover a deterministic one-verb dispatch when refine emits...
-
-Recover a deterministic one-verb dispatch when refine emits PROSE.
-
-    A small refine model (qwen3.5:4b) occasionally NARRATES instead of emitting
-    the JSON envelope -- even with format=json -- when the request invites
- reasoning ("Open discord on my desktop" -> the model
-    replied 'To open Discord on your desktop, I will launch_app(Discord PTB)'
-    as prose, json.loads failed at char 0, the turn DROPPED to the research
-    swarm -> 477s, 8 agents, fabrication, NO launch). Rather than discard the
-    obvious action, salvage it. Fully generative: it only matches verb NAMES
-    from the live fast-path catalog (no hardcoded app/English list).
-
-    Returns a {"intent":"dispatch","tool":...,"args":...} dict or None.
-
-<!-- mios-src:e8ac3c23e59c from usr/lib/mios/agent-pipe/mios_pipe/routing/refine.py:570-582 -->
-
-### Quick-refine pass. Returns the parsed plan dict or None on...
-
-Quick-refine pass. Returns the parsed plan dict or None on
-    bypass / error (caller falls through to the legacy router path).
-
-    Bypass: trivial inputs (greetings, single-word commands) skip
-    refine entirely. The existing classify_intent router handles
-    them with its own chat-reply path in one LLM call -- adding a
-    refine pass on top would be wasted latency. Local-compute-aware
- per operator directive 'fast and efficient for pure
-    local compute'.
-
-<!-- mios-src:5583c82b606c from usr/lib/mios/agent-pipe/mios_pipe/routing/refine.py:621-629 -->
-
-### Critic->refiner for the HEAVY agent path (ref AIOS B.1 /...
-
-Critic->refiner for the HEAVY agent path (ref AIOS B.1 / OS-Copilot
-    executor-critic-refiner). Run the DCI critic on the buffered agent
-    answer; if it raises a high-confidence challenge/ask (a genuinely
-    contested/complex resolution), re-invoke the backend ONCE with the
-    critic's concern so the answer is revised, then return the revision.
-
-    Fires AS NEEDED: short/simple answers (< CRITIC_REFINE_MIN_CHARS) and
-    the mios-os-control dispatch fast path never reach here, so CPU
-    usecases stay fast; GPU/heavy answers earn the loop. Bounded by
-    CRITIC_REFINE_MAX; returns the ORIGINAL answer on any error or when
-    the critic is satisfied (the common case).
-
-<!-- mios-src:741ccf697188 from usr/lib/mios/agent-pipe/mios_pipe/routing/refine.py:1051-1061 -->
-
 ### Reflection / self-assessment cluster (per-turn DoD verdict...
 
 Reflection / self-assessment cluster (per-turn DoD verdict + failed-step reflection).
@@ -1825,29 +1743,6 @@ Modes (the execution shape the Dispatcher will run):
   agent      -- general single-agent tool-loop (the safe default; may deepen)
 
 <!-- mios-src:facc301ef708 from usr/lib/mios/agent-pipe/mios_pipe/routing/router.py:4-21 -->
-
-### ROUTING layer -- deterministic SSOT-config routing loaders...
-
-ROUTING layer -- deterministic SSOT-config routing loaders + the
-catalog-derived deterministic pre-router.
-
-Extracted verbatim from ``server.py``. ``_load_routing_domains`` /
-``_load_routing_phrases`` / ``_load_launch_fillers`` read the routing
-vocabulary from ``mios.toml`` ``[routing]`` (domains, launch fillers,
-trigger phrases) -- all SSOT data, no hardcoded English. ``_deterministic
-_action_route`` maps an unambiguous launch / type request to a single
-concrete verb override before the refine micro can mis-route it.
-
-The fast-path verb sets and launch phrase frozensets (``_FASTPATH_VERBS``,
-``_LAUNCH_TRIGGERS``, ``_LAUNCH_FILLERS``, ``_LAUNCH_LEAD_WORDS``,
-``_LAUNCH_TRAIL_WORDS``, ``_COMPOUND_ACTION_ALT``) and the module logger
-are injected via :func:`configure` -- they stay in ``server.py`` because
-they derive from the ``_VERB_CATALOG`` server global. ``server.py``
-re-imports every name under its original alias so the module's public
-surface is byte-identical (one-way boundary: this module never imports
-``server``).
-
-<!-- mios-src:88be9c73b0d1 from usr/lib/mios/agent-pipe/mios_pipe/routing/routing.py:4-22 -->
 
 ### Parse mios.toml [routing.domains.*] -> {domain...
 

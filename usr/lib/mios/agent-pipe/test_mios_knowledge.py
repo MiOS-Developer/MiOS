@@ -4,7 +4,6 @@
 """Unit tests for mios_knowledge (refactor R6). No DB / network / pytest."""
 
 import asyncio
-import re
 import sys
 import time
 
@@ -19,21 +18,10 @@ def check(name, cond, detail=""):
     print(f"[{'PASS' if cond else 'FAIL'}] {name}" + (f" -- {detail}" if detail else ""))
 
 def t_recall_floor():
-    k.configure(
-        recall_possessive_re=re.compile(r"\b(my|mine|your|yours|our|ours)\b", re.I),
-        knowledge_recall_min_score=0.62,
-        knowledge_recall_pref_min_score=0.50,
-    )
-    check("recall_floor default (no possessive)",
-          k._recall_floor("what is the capital of France") == 0.62,
-          str(k._recall_floor("what is the capital of France")))
-    check("recall_floor preference (possessive)",
-          k._recall_floor("what is my favorite editor") == 0.50,
-          str(k._recall_floor("what is my favorite editor")))
+    k.configure(knowledge_recall_min_score=0.62, knowledge_recall_pref_min_score=0.50)
+    check("recall_floor is the same for every wording and language", k._recall_floor() == 0.50)
     k.configure(knowledge_recall_pref_min_score=0.99)
-    check("recall_floor never above default",
-          k._recall_floor("what is my X") == 0.62,
-          str(k._recall_floor("what is my X")))
+    check("recall_floor never above default", k._recall_floor() == 0.62)
     k.configure(knowledge_recall_pref_min_score=0.50)
 
 def t_recency_mult():

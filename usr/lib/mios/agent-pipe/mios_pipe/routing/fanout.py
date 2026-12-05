@@ -366,18 +366,22 @@ async def council_lanes() -> list:
     if callable(_TC["tool_backend"]):
         endpoint, model = await _TC["tool_backend"]()
         exclude.add((_tc_ep_key(endpoint), str(model or "")))
-    members = _tools_council_members(live, exclude)
+    members = await _lanes.make_way(_tools_council_members(live, exclude))
     if _TC["beside"]:
         return members
+    return [(name, cfg) for name, cfg in members if not beside(cfg, endpoint)]
 
-    # The processor that writes the answer, or feeds the card that does, has no time for a second thought.
-    def machine(address):
-        row = next((cfg for cfg in _AGENT_REGISTRY.values() if isinstance(cfg, dict)
-                    and cfg.get("blade") and _tc_ep_key(cfg.get("endpoint")) == _tc_ep_key(address)), {})
-        return row.get("blade") if _lanes._is_remote_endpoint(address) else "localhost"
 
-    return [(name, cfg) for name, cfg in members
-            if cfg.get("lane") not in ("cpu", "igpu") or machine(cfg["endpoint"]) != machine(endpoint)]
+def _machine(address):
+    row = next((cfg for cfg in _AGENT_REGISTRY.values() if isinstance(cfg, dict)
+                and cfg.get("blade") and _tc_ep_key(cfg.get("endpoint")) == _tc_ep_key(address)), {})
+    return row.get("blade") if _lanes._is_remote_endpoint(address) else "localhost"
+
+
+def beside(cfg: dict, endpoint: str) -> bool:
+    """A processor of the machine whose engine at `endpoint` writes the answer: it writes it, or feeds the card that
+    does, and has no time for a second thought."""
+    return cfg.get("lane") in ("cpu", "igpu") and _machine(cfg["endpoint"]) == _machine(endpoint)
 
 
 async def tools_council(messages: list, emit=None, *, followup: bool = False,

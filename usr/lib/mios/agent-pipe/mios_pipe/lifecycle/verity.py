@@ -383,8 +383,9 @@ async def _polish_response(raw_text: str,
         r.get("success") is False for r in tool_history
     )
     if not intended and len(raw_text) < 200 and not has_failed_tool:
-        log.info("polish: skipped (no intended_outcome + raw<200 chars + no failed tools)")
-        return None
+        from mios_pipe.routing import mesh_answer
+        async with httpx.AsyncClient(timeout=POLISH_TIMEOUT_S) as client:
+            return await mesh_answer.retell(user_q, raw_text, client)
     system = _POLISH_SYSTEM + "\n" + _env_grounding() + (
         f"\nIntended outcome: {intended}\n" if intended else ""
     )
@@ -427,10 +428,20 @@ async def _polish_response(raw_text: str,
     endpoint, selected_model = await _pick_inference_backend(
         POLISH_ENDPOINT, POLISH_MODEL, endpoint_env=("MIOS_POLISH_ENDPOINT",),
         model_env=("MIOS_POLISH_MODEL",))
+    said = [{"role": "system", "content": system}, {"role": "user", "content": user_msg}]
+    if not (os.environ.get("MIOS_POLISH_ENDPOINT") or os.environ.get("MIOS_POLISH_MODEL")):
+        # Whoever did the work: the words to the person are this machine's own. A processor says a short result;
+        # a long one it could not read in time, nor the evidence that the result must be checked against.
+        from mios_lanes_resolver import is_cpu_node_endpoint
+        from mios_pipe.routing import mesh_answer
+        own = await mesh_answer.own_voice(endpoint, selected_model)
+        evidence = bool(_src or _fc_block or has_failed_tool)
+        if not is_cpu_node_endpoint(own[0]) or (len(raw_text) <= mesh_answer.OWN_WORDS and not evidence):
+            endpoint, selected_model = own
+        if is_cpu_node_endpoint(own[0]) and endpoint == own[0] and not evidence and mesh_answer.PROCESSOR_VOICE:
+            said = mesh_answer.short([{"role": "user", "content": user_q}], raw_text)
     url, payload = _polish_post(
-        endpoint.rstrip("/").removesuffix("/v1"), selected_model,
-        [{"role": "system", "content": system},
-         {"role": "user", "content": user_msg}],
+        endpoint.rstrip("/").removesuffix("/v1"), selected_model, said,
         int(max_tokens) if max_tokens else POLISH_MAX_TOKENS)
     if on_delta is not None:
         from mios_sse import visible_thinking_payload, target_thinking_config

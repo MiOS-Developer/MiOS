@@ -59,42 +59,6 @@ Exits 0 on PASS, 1 on FAIL.
 
 <!-- mios-src:2cc352692064 from tests/test-expand-from.py:5-12 -->
 
-### Smoke-test the refine chat-promotion guard. Calls...
-
-Smoke-test the refine chat-promotion guard.
-
-Calls refine_intent() with three actionable inputs that a small
-refine model has historically misclassified as chat (operator-
-flagged trace: 'mios-open-url https://...' returned intent=chat
-+ fabricated 'Wikipedia has been opened' confirmation when nothing
-was actually executed). Verifies the post-parse guard rewrites
-chat -> dispatch.
-
-<!-- mios-src:eeb00086dc8c from tests/test-refine-guard.py:5-13 -->
-
-### Verify the new refine post-parse guards demote...
-
-Verify the new refine post-parse guards demote misclassified
-intents to `agent`. Three cases:
-
-  1. Long multi-step prompt -- exact operator-flagged trace:
-     "find all of my installed games; research all their ratings,
-     review and launch the highest reviewed game I have installed
-     for me on my PC". Refine model may emit intent=dispatch (as
-     it did in the failure trace); the length guard should promote
-     to agent so the planner can decompose.
-  2. Short legitimate dispatch -- "open chrome". Should pass
-     through as intent=dispatch (length under threshold).
-  3. Multi-word arg value -- simulate a refine output via direct
-     guard invocation (refine model is non-deterministic, so we
-     can't always force it; this case is exercised by calling the
-     guard logic directly with a forged envelope).
-
-Live test against the real refine endpoint -- slow (15-30s per
-call on CPU).
-
-<!-- mios-src:7f133c2ab83a from tests/test-refine-guards.py:5-23 -->
-
 ### Smoke-test reflect_on_step_failure. Calls the reflection...
 
 Smoke-test reflect_on_step_failure.
@@ -827,63 +791,6 @@ going back to the alias -- or to a hand-composed address -- fails here.
 If this fails, revisit ADR-0016 Decision 1 rather than deleting it.
 
 <!-- mios-src:aa4dafff1bc3 from tests/test-offload-overlay.py:182-184 -->
-
-### Entrypoint shim
-
-Entrypoint shim: delegates to the canonical consolidated suite.
-
-This filename stays because it is an externally referenced entrypoint
-(registered in ``[ci.tiers] unit`` in usr/share/mios/mios.toml and mirrored in
-usr/share/mios/ai/v1/metadata.json), but ALL refine guard coverage --
-including this file's former live chat-promotion smoke cases
-("mios-open-url https://www.wikipedia.org", "https://example.com",
-"git status") -- now lives once, losslessly, in
-``tests/test-refine-guards.py``, which exercises the REAL production
-``refine_intent`` (imported from ``usr/lib/mios/agent-pipe/mios_refine.py``)
-rather than an inline copy.
-
-Running this shim == running the canonical suite (offline deterministic
-guards verified; live integration tests SKIP explicitly unless
-``MIOS_REFINE_LIVE_ENDPOINT`` is set).
-
-<!-- mios-src:9e94a75ddae3 from tests/test-refine-guard.py:4-19 -->
-
-### Refine post-parse guard suite (canonical, consolidated)....
-
-Refine post-parse guard suite (canonical, consolidated).
-
-Covers the REAL production guard -- ``refine_intent`` imported from its real
-module path (``usr/lib/mios/agent-pipe/mios_refine.py`` re-exporting
-``mios_pipe/routing/refine.py``) -- NOT any inline copy of its logic.
-
-Two layers, honestly separated:
-
-* Deterministic offline tests drive the real ``refine_intent`` through a
-  canned OpenAI-compatible transport (the stub recipe the upstream unit suite
-  ``test_mios_refine.py`` uses), so they need NO live model endpoint. They
-  prove positive and negative controls for every guard: chat-promotion for
-  actionable text, long-prompt promotion, short-dispatch passthrough,
-  wordy-arg (arg-shape) demotion, multi_task shape repair, and
-  malformed/failure behavior (backend error, unparseable prose, empty
-  content -> None, never a fabricated result).
-
-* Live integration tests (3, named ``test_live_*``) exercise the deployed
-  stack through ``server.refine_intent`` (the traced production entrypoint).
-  They are OPT-IN via ``MIOS_REFINE_LIVE_ENDPOINT``. When that env var is
-  absent they SKIP explicitly -- under pytest as a reported skip, standalone
-  as a printed ``[SKIP]`` line that is never counted as a passed check.
-
-Standalone entrypoint (run-suites.sh unit tier)::
-
-    python3 tests/test-refine-guards.py      # pass=N skip=M fail=K summary
-
-History: this file consolidated (losslessly) the former
-tests/test-refine-guards.py (3 cases) and tests/test-refine-guard.py
-(3 chat-promotion smoke cases). The old case 3 validated an INLINE COPY of
-the wordy-arg guard instead of the production function -- that defect is
-fixed here by driving the real ``refine_intent`` with the forged envelope.
-
-<!-- mios-src:0c5b20cb9280 from tests/test-refine-guards.py:4-36 -->
 
 ### Positive control
 

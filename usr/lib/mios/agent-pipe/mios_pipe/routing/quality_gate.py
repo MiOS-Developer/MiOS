@@ -8,32 +8,10 @@ import json
 import logging
 from typing import Any, Dict, Optional, Tuple
 
-try:
-    from mios_pipe.routing.native_loop import _is_punt
-except Exception:  # noqa: BLE001
-    import re
-    def _is_punt(_out: str) -> bool:
-        t = (_out or "").strip().lower()
-        if not t:
-            return True
-        _markers = (
-            "no specific", "no information", "no data", "not available",
-            "provided context", "cannot provide", "i cannot", "unable to",
-            "no relevant", "i do not have enough", "don't have enough",
-            "would you like me to", "rephrase the search", "search again",
-            "no direct information", "not present in the current context",
-            "don't have access", "do not have access",
-        )
-        if not any(m in t for m in _markers):
-            return False
-        _facty = bool(re.search(r"\[\d+\]|\b20\d\d\b|\b\d{3,}\b", t)) or len(t) > 600
-        return not _facty
-
 log = logging.getLogger("mios-agent-pipe")
 
 _DEFAULT_MIN_LENGTH = 5
 _DEFAULT_CHECK_EMPTY = True
-_DEFAULT_CHECK_PUNT = True
 _DEFAULT_CHECK_JSON = True
 
 def _load_quality_config() -> Dict[str, Any]:
@@ -55,7 +33,6 @@ def evaluate_quality(output: str, config: Optional[Dict[str, Any]] = None) -> Tu
         cfg = config if config is not None else _load_quality_config()
         min_length = int(cfg.get("min_length", _DEFAULT_MIN_LENGTH))
         check_empty = bool(cfg.get("check_empty", _DEFAULT_CHECK_EMPTY))
-        check_punt = bool(cfg.get("check_punt", _DEFAULT_CHECK_PUNT))
         check_json = bool(cfg.get("check_json", _DEFAULT_CHECK_JSON))
 
         text = output or ""
@@ -66,9 +43,6 @@ def evaluate_quality(output: str, config: Optional[Dict[str, Any]] = None) -> Tu
 
         if len(stripped) < min_length:
             return False, "below_min_length"
-
-        if check_punt and _is_punt(stripped):
-            return False, "refusal_or_punt"
 
         if check_json and (stripped.startswith("{") or stripped.startswith("[")):
             try:

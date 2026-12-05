@@ -3,10 +3,8 @@ name: package-management
 description: |
   How to discover, install, upgrade, and remove apps on MiOS across
   BOTH platforms in one consistent dispatch surface: winget for the
-  Windows side and flatpak for the Linux side. Load this skill
-  whenever the operator says "install X", "find X", "uninstall X",
-  "update everything", or any phrase that maps to package
-  management. Pick the right platform by the app's nature (see
+  Windows side and flatpak for the Linux side. Load this skill before
+  software is installed, updated or removed. Pick the right platform by the app's nature (see
   decision table below) rather than asking the operator.
 metadata:
   hermes:

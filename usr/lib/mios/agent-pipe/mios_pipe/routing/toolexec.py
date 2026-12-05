@@ -624,10 +624,11 @@ async def _exec_tool_calls(tcs: list, push, allow_write: bool = False) -> tuple:
                         "error": "Refused search-engine SERP URL; call fetch_page on a real target result URL from web_search instead.",
                     }
                 else:
-                    from mios_pipe.routing import toolcatalogue as _toolcat
+                    from mios_pipe.routing import oscontrol, toolcatalogue as _toolcat
+                    looks = _key in oscontrol._LAUNCH_VERBS and _key != "open_url"
                     res = await asyncio.wait_for(
-                        dispatch_mios_verb(_key, args),
-                        timeout=_toolcat.time_limit(v, READ_TOOL_ENRICH_TIMEOUT * 2))
+                        oscontrol.launch_and_look(_key, args, session_id=_sess) if looks else dispatch_mios_verb(_key, args),
+                        timeout=_toolcat.time_limit(v, READ_TOOL_ENRICH_TIMEOUT * (5 if looks else 2)))
                     if (_key == "fetch_page"
                             and str(args.get("format") or "text").strip().lower() == "text"
                             and str(args.get("url") or "").strip()):

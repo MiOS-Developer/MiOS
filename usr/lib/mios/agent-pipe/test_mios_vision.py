@@ -491,7 +491,7 @@ def test_client_tools_loop_tool_choice_none() -> None:
             "tool_choice": "auto"
         }
         res_neg = asyncio.run(mios_vision._client_tools_loop(body_neg, {"f1"}, "cid-auto"))
-        assert len(captured_reqs) == 2, captured_reqs
+        assert len(captured_reqs) == 3, captured_reqs  # the last one asks whether the answer lacks a tool
         assert "tools" in captured_reqs[1] and len(captured_reqs[1]["tools"]) >= 1, captured_reqs[1]
         assert captured_reqs[1].get("tool_choice") == "auto", captured_reqs[1]
     finally:
@@ -1170,13 +1170,14 @@ def test_client_tools_temporal_lead_usage_and_temperature() -> None:
             "tools": [{"type": "function", "function": {"name": "system_status"}}],
         }
         msg = asyncio.run(mios_vision._client_tools_loop(body, {"system_status"}, "cid-u", usage_out=usage_out))
-        assert captured_reqs[-1].get("temperature") == 0.15, captured_reqs[-1]
+        assert captured_reqs[0].get("temperature") == 0.15, captured_reqs[0]
         assert usage_out == {"prompt_tokens": 120, "completion_tokens": 12, "total_tokens": 132}, usage_out
 
         # Explicit caller temperature is preserved
         body_explicit = {**body, "temperature": 0.6}
+        captured_reqs.clear()
         asyncio.run(mios_vision._client_tools_loop(body_explicit, {"system_status"}, "cid-t"))
-        assert captured_reqs[-1].get("temperature") == 0.6, captured_reqs[-1]
+        assert captured_reqs[0].get("temperature") == 0.6, captured_reqs[0]
     finally:
         mios_vision._client_tools_backend = orig_backend
 
@@ -1236,7 +1237,7 @@ def test_salvage_inline_tool_calls_and_stale_search_year() -> None:
         "content": "",
         "tool_calls": [{"id": "c1", "type": "function", "function": {
             "name": "web_search",
-            "arguments": json.dumps({"query": f"latest realistic graphics games {stale_year}"}),
+            "arguments": json.dumps({"query": f"latest realistic graphics games {stale_year}", "time_range": "month"}),
         }}],
     }
     rewritten = mios_vision._rewrite_stale_search_year(
@@ -1295,31 +1296,6 @@ def test_client_tools_verity_grounding_and_audio_routes() -> None:
     ver_clean, ver_stripped = mios_vision._verity_ground_web_text(
         ver_draft, "BeamNG.drive on Steam store page", min_entities=3, ground_min=0.34)
     assert ver_stripped is True and "v1.38.0" not in ver_clean, (ver_clean, ver_stripped)
-
-    # 1c. Missing required web_search / open_url detection (two-sided controls)
-    ws_tools = [
-        {"type": "function", "function": {"name": "web_search"}},
-        {"type": "function", "function": {"name": "open_url"}},
-    ]
-    miss_ws, _ = mios_vision._missing_required_client_tool(
-        [{"role": "user", "content": "Search the web for latest 2026 realistic games"}], ws_tools)
-    assert miss_ws == "web_search", miss_ws
-    # Once web_search has already run this turn, do NOT re-nudge
-    miss_ws_done, _ = mios_vision._missing_required_client_tool([
-        {"role": "user", "content": "Search the web for latest 2026 realistic games"},
-        {"role": "assistant", "content": "", "tool_calls": [
-            {"id": "1", "type": "function", "function": {"name": "web_search", "arguments": "{}"}}]},
-        {"role": "tool", "tool_call_id": "1", "content": corpus},
-    ], ws_tools)
-    assert miss_ws_done is None, miss_ws_done
-
-    miss_url, _ = mios_vision._missing_required_client_tool(
-        [{"role": "user", "content": "Open https://www.beamng.com in my browser"}], ws_tools)
-    assert miss_url == "open_url", miss_url
-    # Negative control: plain non-web chat without URL triggers nothing
-    miss_none, _ = mios_vision._missing_required_client_tool(
-        [{"role": "user", "content": "What is 2 + 2?"}], ws_tools)
-    assert miss_none is None, miss_none
 
     # 2. All-fabricated web draft triggers bounded grounded recovery pass
     recovery_calls = []
@@ -1394,16 +1370,11 @@ def test_f9_f18_uri_guardrail_and_cu_async_offload() -> None:
     assert "run_command" in ident and "run_sandboxed_code" in ident
     assert "mios_apps" in ident and "app_search" in ident and "mios_find" in ident
 
-    # 2. _missing_required_client_tool detects non-HTTP scheme:// protocol URIs
     uri_tools = [
         {"type": "function", "function": {"name": "open_app"}},
         {"type": "function", "function": {"name": "run_command"}},
     ]
-    miss_proto, _ = mios_vision._missing_required_client_tool(
-        [{"role": "user", "content": "Launch customproto://launch/999"}], uri_tools)
-    assert miss_proto == "open_app", miss_proto
-
-    # 3. _client_tools_loop runtime guardrail rejects run_command / run_sandboxed_code with bare scheme:// URI
+    # 2. _client_tools_loop runtime guardrail rejects run_command / run_sandboxed_code with bare scheme:// URI
     calls_seen = []
     async def _guard_backend(req):
         calls_seen.append(req)

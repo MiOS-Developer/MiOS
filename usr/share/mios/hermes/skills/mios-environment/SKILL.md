@@ -27,7 +27,7 @@ is a git working tree, the operator chats with you via OWUI as
 **MiOS-Agent**. The prefilter already refined the prompt with a
 reasoning template before you saw it.
 
-## Operator says "launch X" / "open X" — the canonical chain
+## Launching something — the canonical chain
 
 ```
 mios-find X            ← ~60ms; Voidtools Everything + Steam/Epic/GOG
@@ -74,8 +74,7 @@ memorise paths.
 | `mios-cron-director.service` | `/etc/mios/cron-rules.toml`, micro-LLM-gated | `/var/lib/mios/cron-director/state.json` |
 | `mios-agent-nudger.service` | hermes journal for refusal patterns | `/var/lib/mios/agent-nudger/latest.json` |
 
-Read these freely when the operator asks "what happened" / "anything
-broken" / "what fired".
+Read these freely to learn what happened, what broke and what ran.
 
 ## Shared scratchpad
 

@@ -684,7 +684,7 @@ def t_reflexion_httpx_wire_contract():
                     session_id="wire-session", terminal_response=terminal, max_tokens=41)
         primary = [(url, body) for url, body in requests if "selected.invalid" in url]
         monitors = [(url, body) for url, body in requests if "monitor.invalid" in url]
-        assert len(primary) == 4 and len(monitors) == 1, requests
+        assert len(primary) == 5 and len(monitors) == 1, requests  # the last one checks the answer
         assert all(url == "http://selected.invalid/v1/chat/completions"
                    and body["model"] == "selected-model"
                    and body["max_tokens"] == 41 for url, body in primary)

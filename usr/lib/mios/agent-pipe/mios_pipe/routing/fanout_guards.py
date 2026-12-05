@@ -3,9 +3,7 @@
 
 from __future__ import annotations
 
-import collections
 import datetime
-import hashlib
 import json
 import re
 from typing import Optional
@@ -38,11 +36,6 @@ _TC_FOLLOWUP_SYSTEM = (
 )
 
 _YEAR_RE = re.compile(r"\b(20\d{2})\b")
-_RECENCY_RE = re.compile(
-    r"\b(?:latest|recent|current|currently|today|tonight|this\s+year|new|newest|"
-    r"now|news|update|updates|trending|released)\b",
-    re.I,
-)
 _STALE_AS_OF_RE = re.compile(
     r"\b(as\s+of\s+|knowledge\s+cutoff\s+(?:is\s+|in\s+|of\s+)?)"
     r"(202[0-5])(?:-\d{2}-\d{2})?\b",
@@ -75,10 +68,6 @@ _TC_IDENTITY_SCRUB = (
     (re.compile(r"\bibm[-\s]+developed\b", re.I), "MiOS project-built"),
     (re.compile(r"\bi\s+am\s+granite\b", re.I), "I am MiOS AI"),
     (re.compile(r"\bibm\b", re.I), "MiOS"),
-    (re.compile(r"\bcannot\s+(?:directly\s+)?(?:launch|open)\s+(?:graphical\s+)?(?:applications|apps)(?:\s+like\s+notepad)?\b", re.I),
-     "launches graphical apps (including browsers and Notepad) via open_app"),
-    (re.compile(r"\bcannot\s+(?:directly\s+)?open\s+notepad\b", re.I),
-     "opens Notepad via open_app and types via windows_input"),
 )
 
 
@@ -281,7 +270,7 @@ def _tc_failed_calls_advisory(messages: list) -> Optional[str]:
 
 
 def _tc_rewrite_tool_args(fn_name: str, raw_args: str, user_texts: list[str]) -> str:
-    """Rewrite hallucinated stale past years in web_search queries on recency turns,
+    """Rewrite hallucinated stale past years in web_search queries that ask for recent results,
     and strip bogus stringified boolean __labels__ fields if a model emitted them."""
     if not isinstance(raw_args, str) or not raw_args.strip():
         return raw_args
@@ -300,7 +289,7 @@ def _tc_rewrite_tool_args(fn_name: str, raw_args: str, user_texts: list[str]) ->
         changed = True
     if fn_name == "web_search" and isinstance(obj.get("query"), str):
         orig_q = obj["query"]
-        if user_texts and _RECENCY_RE.search(user_texts[-1]):
+        if obj.get("time_range"):  # the model wants recent results
             user_years = set(_YEAR_RE.findall("\n".join(user_texts)))
             _, cur_yr_s = _cur_date_year()
             cur_yr = int(cur_yr_s)
@@ -409,24 +398,3 @@ def _tc_is_first_leg(messages: list) -> bool:
         else:
             return False
     return True
-
-
-_TC_QUESTIONS: "collections.OrderedDict" = collections.OrderedDict()
-
-
-def _tc_question_facts(messages: list, conversation, text: str, who: Optional[dict]) -> dict:
-    """What the server already found out about this question, also when it found nothing.
-
-    After every tool call the client sends the whole question again. Only a new
-    question starts with nothing, so its web research is always fresh. The findings
-    belong to one conversation, text, person and place."""
-    asked = [conversation, text] + [(who or {}).get(k) for k in ("user_name", "user_email", "location", "timezone")]
-    key = hashlib.sha256(repr(asked).encode("utf-8", "replace")).digest()
-    last = next((m.get("role") for m in reversed(messages or [])
-                 if isinstance(m, dict) and m.get("role") not in ("system", "developer")), None)
-    if last == "user" or key not in _TC_QUESTIONS:
-        _TC_QUESTIONS[key] = {}
-    _TC_QUESTIONS.move_to_end(key)
-    while len(_TC_QUESTIONS) > 64:
-        _TC_QUESTIONS.popitem(last=False)
-    return _TC_QUESTIONS[key]

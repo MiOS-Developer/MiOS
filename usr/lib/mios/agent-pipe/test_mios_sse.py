@@ -653,22 +653,8 @@ def t_raw_byte_bounds_literal_tool_fragments_and_pipe_fallback():
 def t_stage_callback_deadlines_reap_only_owned_work():
     import types
     from unittest import mock
-    from mios_pipe.routing import refine, native_loop, fanout
+    from mios_pipe.routing import native_loop, fanout
     from mios_pipe.lifecycle import verity
-    async def refine_case(result_mode):
-        q=asyncio.Queue(maxsize=1);closed=asyncio.Event()
-        async def inner(user,history,on_token,on_event=None,**kwargs):
-            try:
-                await on_event({"kind":"start","model":"fixture"})
-                if result_mode=="stall":await asyncio.Event().wait()
-                return {"intent":"chat"} if result_mode=="done" else None
-            finally:closed.set()
-        foreign=asyncio.create_task(asyncio.Event().wait())
-        try:
-            with mock.patch.multiple(refine,_refine_intent=inner,REFINE_TIMEOUT_S=.01,log=types.SimpleNamespace(warning=lambda *args:None)):
-                assert await asyncio.wait_for(refine.refine_intent("q",on_event=q.put),.2) is None
-            assert closed.is_set() and not foreign.done()
-        finally:foreign.cancel();await asyncio.gather(foreign,return_exceptions=True)
     async def polish_case(mode):
         q=asyncio.Queue(maxsize=1);closed=asyncio.Event()
         async def inner(*args,on_delta=None,**kwargs):
@@ -713,10 +699,9 @@ def t_stage_callback_deadlines_reap_only_owned_work():
                 "binding":None,"timeout_s":.5,"max_tokens":8}):
             notes=await asyncio.wait_for(fanout.tools_council([{"role":"user","content":"q"}],emit_event=outer.put),.75)
         assert dict(notes)=={"node:done":"Completed finding before the deadline."} and closed.is_set()
-    for mode in ("stall","done","error"):asyncio.run(refine_case(mode))
     for mode in ("stall","done","error"):asyncio.run(polish_case(mode))
     asyncio.run(reviewers())
-    check("stopped callback consumers cannot extend refine/polish/native/frontend stage deadlines or leak owned engines",True)
+    check("stopped callback consumers cannot extend polish/native/frontend stage deadlines or leak owned engines",True)
 
 
 def t_actual_pipe_final_ack_and_error_contract():

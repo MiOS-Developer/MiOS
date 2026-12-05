@@ -585,7 +585,6 @@
         "memory_guard_mode",
         "pg_mirror",
         "pg_primary",
-        "recall_possessive_re",
         "recent_satisfaction_verdicts",
         "shares_anchor",
         "turn_volatile_var"
@@ -852,17 +851,6 @@
         "valid_usage"
       ]
     },
-    "usr/lib/mios/agent-pipe/mios_pipe/routing/classify.py": {
-      "configure_kwargs": [
-        "db_create",
-        "db_fire",
-        "db_post",
-        "routing_domains",
-        "routing_enable",
-        "verb_catalog"
-      ],
-      "public_symbols": []
-    },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/conductor.py": {
       "configure_kwargs": [
         "allowed_exec_commands",
@@ -1039,8 +1027,8 @@
       ],
       "public_symbols": [
         "ContextOverflow",
-        "configure_tools_council",
-        "machine"
+        "beside",
+        "configure_tools_council"
       ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/hopbudget.py": {
@@ -1090,7 +1078,8 @@
     "usr/lib/mios/agent-pipe/mios_pipe/routing/mesh_answer.py": {
       "configure_kwargs": [],
       "public_symbols": [
-        "for_lane"
+        "for_lane",
+        "short"
       ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/native_loop.py": {
@@ -1281,44 +1270,6 @@
         "evaluate_quality"
       ]
     },
-    "usr/lib/mios/agent-pipe/mios_pipe/routing/refine.py": {
-      "configure_kwargs": [
-        "agent_registry",
-        "browser_action_alt",
-        "chat_chars",
-        "critic_refine_enabled",
-        "critic_refine_max",
-        "critic_refine_min_chars",
-        "db_create",
-        "db_fire",
-        "db_post",
-        "dispatch_arg_max_words",
-        "dispatch_chars",
-        "emit_session_event",
-        "fastpath_verbs",
-        "logger",
-        "os_control_verbs_rendered",
-        "over_global_ceiling",
-        "promote_chars",
-        "refine_attempts",
-        "refine_enabled",
-        "refine_endpoint",
-        "refine_max_tokens",
-        "refine_model",
-        "refine_timeout_s",
-        "remember_triggers",
-        "resolve_preferences_inject",
-        "resolve_verb_key",
-        "route_domain",
-        "routed_domain_var",
-        "routing_domains",
-        "routing_enable",
-        "verb_catalog",
-        "web_search_contexts",
-        "web_search_triggers"
-      ],
-      "public_symbols": []
-    },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/reflect.py": {
       "configure_kwargs": [
         "consensus_enabled",
@@ -1364,21 +1315,9 @@
     },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/routing.py": {
       "configure_kwargs": [
-        "compound_action_alt",
-        "compound_connective_alt",
-        "fastpath_verbs",
-        "launch_fillers",
-        "launch_followup_exclude_phrases",
-        "launch_followup_phrases",
-        "launch_lead_words",
-        "launch_retry_phrases",
-        "launch_trail_words",
-        "launch_triggers",
         "logger"
       ],
-      "public_symbols": [
-        "match_launch_followup"
-      ]
+      "public_symbols": []
     },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/ruleof2.py": {
       "configure_kwargs": [],
@@ -1494,31 +1433,27 @@
     "usr/lib/mios/agent-pipe/mios_pipe/routing/toolcatalogue.py": {
       "configure_kwargs": [],
       "public_symbols": [
-        "action_match",
         "annotate_unavailable",
         "approval_note",
         "approval_reason",
         "approval_required",
+        "brief_tools",
         "catalogue_tools",
         "catalogue_verbs",
         "categories",
-        "compact_grounding",
-        "compact_tool_cap",
         "conversation_key",
         "enabled",
-        "ensure_action_route",
+        "final_failed_text",
         "grounding_text",
-        "is_refusal",
-        "match_categories",
+        "has_windows",
         "mcp_tool_names",
         "mcp_tools_of",
         "merge_catalogue_tools",
         "model_names",
         "operates_desktop",
         "pending_approval_note",
-        "ranked_verbs",
-        "refusal_correction",
         "reload",
+        "result_chars",
         "scope_names",
         "time_limit",
         "tool_name",
@@ -1655,7 +1590,6 @@
         "is_action_domain",
         "judge_endpoint",
         "judge_model",
-        "location_sensitive_phrases",
         "max_sources",
         "routed_domain_var",
         "shares_anchor",

@@ -107,28 +107,6 @@ def _ssot_list(env: str, section: str, key: str, default: tuple) -> tuple:
     return default
 
 
-_RECENCY_CUE_RE = re.compile(
-    r"\b(?:latest|newest|recent|current|today(?:'s)?|this\s+year|breaking)\b",
-    re.IGNORECASE,
-)
-_EXPLICIT_YEAR_RE = re.compile(r"\b(19\d\d|20\d\d)\b")
-
-
-def _infer_recency_time_range(query: str, category: str, time_range: str) -> str:
-    """Default to time_range='year' when a general query asks for 'latest'/
-    'newest'/'recent'/'today' without naming an explicit past year, so stale
-    prior-year listicles do not crowd out current-year articles."""
-    if (time_range or "").strip() or (category or "").strip():
-        return time_range
-    if not _RECENCY_CUE_RE.search(query or ""):
-        return ""
-    cur_year = time.localtime().tm_year
-    years = [int(y) for y in _EXPLICIT_YEAR_RE.findall(query or "")]
-    if any(y < cur_year for y in years):
-        return ""
-    return "year"
-
-
 def search(query: str, limit: int, timeout: float, category: str = "",
            time_range: str = "") -> dict:
     """One SearXNG JSON query. Returns the FULL result list (caller slices)
@@ -141,12 +119,11 @@ def search(query: str, limit: int, timeout: float, category: str = "",
     news category returns only stale wikinews; a time_range on GENERAL search
     pulls CURRENT content (CNBC/Reuters/FT/2026 outlooks) and drops the evergreen
     Wikipedia / stale-listicle junk WITHOUT needing the blocked news engines."""
-    eff_range = _infer_recency_time_range(query, category, time_range)
     params = {"q": query, "format": "json"}
     if category:
         params["categories"] = category
-    if eff_range:
-        params["time_range"] = eff_range
+    if time_range:
+        params["time_range"] = time_range
     qs = urllib.parse.urlencode(params)
     req = urllib.request.Request(
         f"{searxng_url()}/search?{qs}",

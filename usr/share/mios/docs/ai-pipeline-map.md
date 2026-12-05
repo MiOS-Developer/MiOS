@@ -48,6 +48,23 @@ which consolidates it into the operator's voice. Sub-agent reasoning is shown
 to the user only inside a collapsible `<details type="reasoning">` think-block;
 the visible answer is always polish's output.
 
+**The mesh speaks, all machines work.** Every compute device of every Node and Blade takes part, and no answer
+comes from a lone small processor while a stronger engine is there. The strongest engine of the mesh speaks and checks:
+the llama.cpp engine that computes on all machines (RPC, `[llamacpp.distributed]`) while it serves, else the strongest
+graphics card of any machine, else a processor. It reads the request and answers, calls a tool, or splits a long answer
+into sections (`write_sections`); then every ready lane of every Node and Blade writes a different section at the same
+time (`mios_pipe/routing/mesh_answer.py`), the speaking engine as well. While the RPC engine serves, the processor lanes
+(`give_way_lanes`) give way to it: MiOS AI gives them no work, and the engine's units stop `mios-cpu-node` for as long as
+they run, so its memory is free for the model. The strongest engine checks the sections against each other before the
+first one goes out (`parts_checked`); meanwhile the person sees how far they are (`parts_progress`, `parts_checking`,
+`parts_again`). One that contradicts the others, is off its heading or gives orders is written once more by the machines
+that agree. The same engine checks whether a finished answer only claims what no tool did (`missing_calls`). A short
+result that a weaker engine wrote is said in the strongest engine's words when that is a card or the RPC engine; a
+processor passes it on as made, since its small model changed the facts (`own_words_on_processor`). Sections and code
+go into the answer as they were made. When tools ran but no answer could be written, the reply says in a few plain words
+which tools ran (`[ai.tool_catalogue].final_failed`) instead of an error. A machine that is off, busy or leaves costs
+only time.
+
 ---
 
 ## 1. Components (the 10,000-ft view)

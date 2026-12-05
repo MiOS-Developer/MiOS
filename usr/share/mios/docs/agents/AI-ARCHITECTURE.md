@@ -199,7 +199,6 @@ Currently TOML-driven:
 - `[paths].launcher_socket` (broker)
 - `[appearance].gtk_theme` + `[theme.cursor_linux]` + `[theme].mode`
 - `[ai].endpoint` + `[ai.host_thresholds].micro_model` etc.
-- `/usr/share/mios/ai/refusal-patterns.txt` (operator-extensible regex list)
 
 Intentionally fixed (not lifted to TOML): service-unit `ExecStart=` paths
 (systemd unit syntax) and any remaining SKILL.md path mentions, which should

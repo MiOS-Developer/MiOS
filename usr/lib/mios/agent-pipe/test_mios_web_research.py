@@ -54,7 +54,6 @@ def _configure(**over):
         sources_registry_cap=64,
         max_sources=8,
         web_enrich_verbs={"web_search", "web_extract", "crawl"},
-        location_sensitive_phrases=(),
         judge_model="judge",
         judge_endpoint="http://127.0.0.1:1/v1",
         web_research_enabled=True,

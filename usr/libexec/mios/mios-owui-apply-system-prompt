@@ -41,6 +41,7 @@ LEGACY_PIPE_SRC = Path("/usr/share/mios/owui/pipes/mios_agent_pipe.py")
 LEGACY_PIPE_SHIPPED = {
     "5e1182ad72249ad6ed9636ccfd4e3a4bdcccdecf354578e695999835d8422c9b",
     "aa7a32403a2a2e4c372db52ea4ce1e166cf3b06180165ea81a06bb27cd6aed4e",
+    "03730a57e0d806c22c82032256b30ac69644922f8cd4f3b52f222a4dd47a9b4c",
 }
 
 

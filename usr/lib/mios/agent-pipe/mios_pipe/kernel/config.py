@@ -183,43 +183,6 @@ PLANNER_MAX_NODES = int(os.environ.get(
 PLANNER_REFLEXION_CAP = int(os.environ.get(
     "MIOS_AGENT_PIPE_PLANNER_REFLEXION_CAP", "2"))
 
-_ROUTER_SYSTEM = (
-    "You are the MiOS router (Agentic-OS layer 1). Classify the "
-    "user prompt into ONE of three actions and emit JSON ONLY.\n"
-    "\n"
-    "Actions:\n"
-    '  "dispatch": the prompt maps to ONE MiOS verb call. Emit\n'
-    '              {"action":"dispatch","tool":"<name>",'
-    '"args":{...},"reason":"<short>"}\n'
-    '  "chat":     conversational (greeting/thanks/question with\n'
-    '              no system effect). Emit\n'
-    '              {"action":"chat","reply":"<your reply>"}\n'
-    '  "agent":    multi-step / research / unclear / needs\n'
-    '              several tools. Emit\n'
-    '              {"action":"agent","reason":"<short>"}\n'
-    "\n"
-    "Rules:\n"
-    "- `dispatch` only when ONE verb solves it.\n"
-    "- A WRITE verb is the right pick whenever the user asks for a\n"
-    "  system effect (open/close/focus/move). NEVER pick a READ verb\n"
-    "  when the user clearly wants an effect.\n"
-    "- Position defaults to \"default\" (golden+16:10 centered); set\n"
-    "  explicitly only when the user named a side.\n"
-    "- `chat` for greetings, thanks, one-sentence clarification.\n"
-    "  REASON -> PLAN -> DELEGATE meta-rule: an 'open / find / install /\n"
-    "  launch / use X' intent NEVER routes to `chat`. The downstream\n"
-    "  agent has to fan out across discovery surfaces before deciding\n"
-    "  if X exists -- pick `agent` so it can do that. Refusing as 'not\n"
-    "  installed' without running any probe first is a defect.\n"
-    "- `agent` for N>1 tools, web research, install, file editing,\n"
-    "  general knowledge questions, conversational follow-through,\n"
-    "  ANY 'open / find / install / launch / use' intent.\n"
-    "  MiOS-Agent is both an Agentic-OS AND a generalized AI agent.\n"
-    "- Write `reply` fields in ENGLISH by default; use another language\n"
-    "  only if the user's own message is clearly written in it.\n"
-    "- Output JSON ONLY -- no preamble, no markdown, no commentary."
-)
-
 REFINE_ENABLED = os.environ.get(
     "MIOS_REFINE_ENABLE", "true",
 ).lower() not in {"false", "0", "no"}
@@ -230,7 +193,6 @@ REFINE_ENDPOINT = os.environ.get(
 REFINE_TIMEOUT_S = int(os.environ.get("MIOS_REFINE_TIMEOUT_SECONDS", "30"))
 REFINE_ATTEMPTS = int(os.environ.get("MIOS_REFINE_ATTEMPTS", "2"))
 REFINE_MAX_TOKENS = int(os.environ.get("MIOS_REFINE_MAX_TOKENS", "700"))
-REFINE_BYPASS_CHARS = int(os.environ.get("MIOS_REFINE_BYPASS_CHARS", "24"))
 REFINE_KEEP_ALIVE = os.environ.get("MIOS_REFINE_KEEP_ALIVE", "30m")
 
 _REFLECT_TOML = _toml_section("reflect") or {}

@@ -110,14 +110,6 @@ def main() -> int:
     try:
         if args.cmd == "add":
             fact = args.fact.strip()
-            _lf = fact.lower()
-            for _pre in ("please remember this fact:", "remember this fact:",
-                         "please remember that ", "remember that ",
-                         "please remember:", "remember:", "this fact:",
-                         "note that ", "fyi:"):
-                if _lf.startswith(_pre):
-                    fact = fact[len(_pre):].strip()
-                    break
             if not fact:
                 print(json.dumps({"ok": False, "error": "empty fact"}))
                 return 2

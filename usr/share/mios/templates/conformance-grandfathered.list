@@ -26,7 +26,6 @@ usr/lib/mios/agent-pipe/test_mios_budget.py
 usr/lib/mios/agent-pipe/test_mios_build_catalog.py
 usr/lib/mios/agent-pipe/test_mios_capreg.py
 usr/lib/mios/agent-pipe/test_mios_chat.py
-usr/lib/mios/agent-pipe/test_mios_classify.py
 usr/lib/mios/agent-pipe/test_mios_clusterhealth.py
 usr/lib/mios/agent-pipe/test_mios_codemode.py
 usr/lib/mios/agent-pipe/test_mios_cold_evict.py
@@ -98,7 +97,6 @@ usr/lib/mios/agent-pipe/test_mios_quota.py
 usr/lib/mios/agent-pipe/test_mios_react_reflexion.py
 usr/lib/mios/agent-pipe/test_mios_record_replay.py
 usr/lib/mios/agent-pipe/test_mios_redact.py
-usr/lib/mios/agent-pipe/test_mios_refine.py
 usr/lib/mios/agent-pipe/test_mios_reflect.py
 usr/lib/mios/agent-pipe/test_mios_registry.py
 usr/lib/mios/agent-pipe/test_mios_reputation.py

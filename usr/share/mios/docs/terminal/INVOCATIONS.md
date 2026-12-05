@@ -113,16 +113,6 @@ served by the inference lanes), not chosen per request; the request `model`
 defaults to `hermes-agent` (`MIOS_AI_GATEWAY_MODEL`). `MIOS_AI_MODEL` remains the
 raw model-tag SSOT for the image build and lane config, which is a separate knob.
 
-### Deterministic launch pre-route
-
-In tool-using chat mode, an unambiguous `open|launch|start|run <app>` is treated
-as one concrete action and dispatched straight to `mios-launch`, bypassing the
-small Hermes model's tool loop (which is unreliable for launches). Filler/lead/
-trail phrases come from the SSOT `[routing].*` lists in `mios.toml` — the *same*
-lists the agent-pipe deterministic route uses, so there are **no hardcoded
-English app/topic deny-lists**. Falls through to ordinary chat if `mios-launch`
-is missing or the prompt is ambiguous.
-
 ## `@` — Shell-Position-Free Invocation
 
 `@` is the shorthand for the chat path — it delegates to `/usr/bin/mios` so

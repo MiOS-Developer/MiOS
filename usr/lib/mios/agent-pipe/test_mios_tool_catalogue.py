@@ -1,4 +1,4 @@
-# AI-hint: Regression suite for the ONE MiOS tool catalogue: every agent-pipe entry (native loop, Hermes TUI / Open WebUI client-tools turns) gets the full SSOT catalogue and the shared grounding, desktop/app/file intents route to a tool lane, refusal-type answers are caught, and the computer-use approval gate and unavailable reasons hold.
+# AI-hint: Regression suite for the ONE MiOS tool catalogue: every agent-pipe entry (native loop, Hermes TUI / Open WebUI client-tools turns) gets the full SSOT catalogue and the shared grounding, an answer that only pretends becomes the tool call that it lacks, and the computer-use approval gate and unavailable reasons hold.
 # AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/toolcatalogue.py, /usr/lib/mios/agent-pipe/test_mios_tool_catalogue.py, mios_pipe/routing/vision.py, mios_pipe/routing/native_loop.py, mios_pipe/routing/chat.py, mios_pipe/routing/toolsurface.py, mios_dispatch.py, usr/share/mios/mios.toml, usr/share/mios/ai/tool-grounding.md
 # AI-functions: TestToolCatalogue
 
@@ -93,16 +93,6 @@ OWUI_TOOLS = [
     "container_restart", "open_app", "focus_window", "move_window", "close_window",
     "list_windows", "screen_layout", "open_url", "search_memories", "run_command",
     "list_files", "read_file", "write_file", "cu_window_list", "cu_screenshot"]
-# The capability denials MiOS AI gave the operator in the Hermes TUI.
-OPERATOR_REFUSALS = [
-    "I'm sorry, but I don't have the ability to open or write directly to files on your "
-    "desktop (or any other user-specific filesystem).",
-    "I can't open or write directly to files on your desktop, but I can use the tools that "
-    "MiOS provides to fetch the latest information and then let you copy it into a text file.",
-    "I'm not able to open Notepad on your desktop or paste any map data directly onto your "
-    "desktop, because I don't have a way to interact with the Windows UI or file system.",
-]
-
 
 def _source(*parts):
     with open(os.path.join(HERE, *parts), encoding="utf-8") as fh:
@@ -149,62 +139,47 @@ class TestToolCatalogue(unittest.TestCase):
         self.assertIn('replying "yes"', g)
         for name in tc.model_names(VERBS):
             self.assertIn(name, g)
-        compact = tc.compact_grounding(VERBS, ["desktop", "apps"])
-        self.assertIn("windows_desktop_type_text", compact)
-        self.assertIn("launch_windows_app", compact)
-        self.assertLess(len(compact), len(g))
 
-    # ------------------------------------------------------------- routing
-    def test_action_intents_route_to_a_tool_lane(self):
-        cases = {
-            "open notepad and type hello": {"open_app", "pc_type"},
-            "create a file on my desktop with the latest Toronto news": {"text_create", "web_search"},
-            "take a screenshot": {"pc_screenshot"},
-            "just get the latest and open notepad directly and type directly into it":
-                {"open_app", "pc_type", "web_search"},
-        }
-        for text, need in cases.items():
-            plan = tc.ensure_action_route({"intent": "chat", "reply": "canned", "hint_tools": []},
-                                          text, None, VERBS)
-            self.assertEqual(plan["intent"], "agent", text)
-            self.assertNotIn("reply", plan, text)
-            self.assertTrue(need.issubset(set(plan["hint_tools"])), (text, plan["hint_tools"]))
-        # A router timeout leaves no plan at all: the request still reaches a tool lane.
-        plan = tc.ensure_action_route(None, "open notepad and type hello", None, VERBS)
-        self.assertEqual(plan["intent"], "agent")
-        # Conversation and pure web lookups keep their path.
-        for text in ("hello! how are you today MiOS? :)", "what type of model are you?",
-                     "search the web for rust news"):
-            chat = {"intent": "chat", "reply": "hi"}
-            self.assertIs(tc.ensure_action_route(chat, text, None, VERBS), chat, text)
-        # Deterministic dispatch plans are never rewritten.
-        disp = {"intent": "dispatch", "tool": "open_app", "args": {"name": "notepad"}}
-        self.assertEqual(tc.ensure_action_route(disp, "open notepad", None, VERBS)["intent"], "dispatch")
+    # ---------------------------------------------------- what the model decides from
+    def test_the_short_list_says_what_each_tool_does(self):
+        with mock.patch.object(tc, "has_windows", return_value=True):
+            tools = tc.brief_tools(VERBS)
+        rows = VENDOR["ai"]["tool_catalogue"]["brief"]
+        self.assertEqual(_names(tools), [row["verb"] for row in rows], "a row names a verb that [verbs] lacks")
+        for tool, row in zip(tools, rows):
+            self.assertTrue(tool["function"]["description"])
+            for name in row["takes"]:
+                self.assertIn(name.rstrip("?"), VERBS[row["verb"]]["params"], row["verb"])
+        with mock.patch.object(tc, "has_windows", return_value=False):
+            self.assertEqual(_names(tc.brief_tools(VERBS)), [r["verb"] for r in rows if not r.get("windows")])
 
-    def test_short_follow_up_inherits_the_previous_request(self):
-        msgs = [{"role": "user", "content": "just get the latest and open notepad directly and type directly into it"},
-                {"role": "assistant", "content": OPERATOR_REFUSALS[0]},
-                {"role": "user", "content": "yes you do with MiOS and MCP use computer use browser use etc-etc"}]
-        self.assertIn("desktop", tc.action_match(msgs[-1]["content"], msgs))
-        self.assertEqual(tc.action_match("Review the conversation above and update the skills "
-                                         "library with anything new that is worth keeping for "
-                                         "later turns and sessions", msgs), [])
+    # ------------------------------------------- answers that only pretend
+    def test_the_model_says_which_call_an_answer_lacks(self):
+        def call(tool, **args):
+            return {"id": "c", "type": "function", "function": {"name": tool, "arguments": json.dumps(args)}}
+        asked = []
+        tools = tc.brief_tools(VERBS)
 
-    def test_chat_router_applies_the_action_route_on_every_refine_path(self):
-        src = _source("mios_pipe", "routing", "chat.py")
-        self.assertGreaterEqual(src.count("_toolcat.ensure_action_route("), 2,
-                                "streaming and non-streaming refine paths must both promote action intents")
-        self.assertIn("_toolcat.conversation_key(body, request.headers)", src)
+        def check(answer, done=(), calls=()):
+            async def ask(request):
+                asked.append(request)
+                return {"choices": [{"message": {"content": "", "tool_calls": list(calls)}}]}
+            request = {"messages": [{"role": "user", "content": "Öffne Spotify"}], "tools": tools, "stream": True}
+            return asyncio.run(tc.missing_calls(ask, request, answer, done))
+        self.assertEqual(check("Spotify läuft."), [])
+        self.assertEqual([m["role"] for m in asked[0]["messages"]], ["user", "assistant", "user"])
+        self.assertEqual((asked[0]["tools"], asked[0]["stream"]), (tools, False))
+        opened = call("open_app", name="spotify")
+        self.assertEqual(check("Spotify läuft.", calls=[opened]), [opened])
+        self.assertEqual(check("Spotify läuft.", done=[opened], calls=[opened]), [], "a call that ran does not run again")
+        self.assertIn("open_app", asked[-1]["messages"][-1]["content"])
+        written = call("file_edit", op="insert", path="~/notes.txt", content="milk")
+        self.assertEqual(check("Done.", done=[written], calls=[call("file_edit", op="create", path="~/notes.txt", content="milk")]), [],
+                         "nothing is written twice")
 
-    # ------------------------------------------------------------ refusals
-    def test_refusal_type_answers_are_caught(self):
-        for text in OPERATOR_REFUSALS:
-            self.assertTrue(tc.is_refusal(text), text)
-        for text in ("Opened Notepad and typed hello.", "Here are the latest Toronto headlines:",
-                     "Typing needs your OK: reply yes to run windows_desktop_type_text."):
-            self.assertFalse(tc.is_refusal(text), text)
-        corr = tc.refusal_correction(["launch_windows_app", "windows_desktop_type_text"])
-        self.assertIn("launch_windows_app", corr)
+        async def broken(_request):
+            raise OSError
+        self.assertEqual(asyncio.run(tc.missing_calls(broken, {"messages": []}, "Hello!", [])), [])
 
     # --------------------------------------------------- native-loop surface
     def test_native_loop_surface_carries_hidden_catalogue_verbs(self):
@@ -222,27 +197,6 @@ class TestToolCatalogue(unittest.TestCase):
         if hidden_other:
             facing = str(VERBS[hidden_other[0]].get("model_name") or hidden_other[0])
             self.assertNotIn(facing, names)
-
-    def test_compact_lane_keeps_the_matched_catalogue_tools(self):
-        from mios_pipe.routing.verbcatalog import _verb_to_openai_tool
-        cats = tc.action_match("open notepad and type hello")
-        merged = tc.merge_catalogue_tools(_tools(["web_search", "apps"]), cats, VERBS,
-                                          _verb_to_openai_tool)
-        ranked = tc.ranked_verbs(cats, VERBS)[:max(3, tc.compact_tool_cap())]
-        self.assertIn("pc_type", ranked)
-        self.assertIn("open_app", ranked)
-        self.assertIn("windows_desktop_type_text", _names(merged))
-        self.assertEqual(_names(merged)[:2], ["web_search", "apps"], "stable prefix is kept")
-        src = _source("mios_pipe", "routing", "native_loop.py")
-        for needle in ("_toolcat.grounding_text(_VERB_CATALOG)",
-                       "_toolcat.compact_grounding(_VERB_CATALOG, _action_cats)",
-                       "_toolcat.merge_catalogue_tools(", "_toolcat.compact_tool_cap()",
-                       "_toolcat.is_refusal(_raw)", 'tool_choice="required"',
-                       "_toolcat.pending_approval_note()", "action_steps=len(_action_cats)"):
-            self.assertIn(needle, src)
-        # A CPU lane keeps one tool round per matched category ("open X and type Y").
-        loop = _source("mios_pipe", "routing", "secondary_loop.py")
-        self.assertIn("if not action_steps:", loop)
 
     # ------------------------------------------------ client-tools entry points
     def _vision(self):
@@ -302,21 +256,17 @@ class TestToolCatalogue(unittest.TestCase):
         self.assertNotIn("launch_windows_app", names, "the caller's open_app owns the launch verb")
         self.assertEqual(names.count("open_app"), 1)
 
-    def test_client_tools_refusal_is_corrected_with_a_forced_tool_call(self):
-        refusal = {"choices": [{"message": {"role": "assistant", "content": OPERATOR_REFUSALS[0]}}]}
+    def test_a_client_tools_answer_that_only_pretends_becomes_the_tool_call(self):
+        done = {"choices": [{"message": {"role": "assistant", "content": "Notepad is open."}}]}
         call = {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [
             {"id": "c1", "type": "function", "function": {"name": "terminal",
                                                           "arguments": "{\"command\": \"true\"}"}}]}}]}
-        captured, out = self._run_loop(HERMES_TUI_TOOLS, "open notepad and type hello",
-                                       [refusal, call])
-        self.assertEqual(len(captured), 2, "the refusal must trigger exactly one retry")
-        self.assertEqual(captured[1].get("tool_choice"), "required")
-        self.assertTrue(any("CORRECTION" in str(m.get("content")) for m in captured[1]["messages"]))
-        self.assertTrue(out.get("tool_calls"), "the corrected turn hands the tool call back")
-        # Conversation is never pushed into a tool call.
-        hello = {"choices": [{"message": {"role": "assistant", "content": "I don't have a way to feel, but I'm well!"}}]}
+        captured, out = self._run_loop(HERMES_TUI_TOOLS, "open notepad and type hello", [done, call])
+        self.assertEqual(len(captured), 2)
+        self.assertTrue(out.get("tool_calls"), "the client gets its own tool to run")
+        hello = {"choices": [{"message": {"role": "assistant", "content": "I'm well!"}}]}
         captured, out = self._run_loop(HERMES_TUI_TOOLS, "hello how are you?", [hello])
-        self.assertEqual(len(captured), 1)
+        self.assertEqual((len(captured), out["content"]), (2, "I'm well!"))
 
     # ------------------------------------------------------------ approvals
     def test_computer_use_input_waits_for_approval(self):
@@ -370,11 +320,6 @@ class TestToolCatalogue(unittest.TestCase):
         lane = tc.unavailable_text("lane_unavailable")
         self.assertIn("nothing changed", lane)
         self.assertIn("What I can do instead", lane)
-        # A failed tool lane on an action request never returns tool-less fallback prose
-        # (it claimed "Notepad launched and hello was typed" with no tool run).
-        src = _source("mios_pipe", "routing", "native_loop.py")
-        self.assertIn("if _action_cats and not _fired and _tool_loop_failed:", src)
-        self.assertIn('_toolcat.unavailable_text("lane_unavailable")', src)
         from mios_pipe.routing.toolexec import _format_tool_error
         err = _format_tool_error(out)
         self.assertEqual(err["mios_unavailable"]["reason_code"], "input_injection_blocked")

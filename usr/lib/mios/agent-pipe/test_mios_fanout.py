@@ -401,11 +401,10 @@ def t_tools_council_followup_and_selfheal():
           "Apache-2.0" in f._TC_FOLLOWUP_SYSTEM and "IBM" not in f._TC_FOLLOWUP_SYSTEM
           and "MiOS" in f._TC_FOLLOWUP_SYSTEM)
     scrubbed = f._tc_sanitize_identity(
-        "I am Granite, a large language model developed by IBM (International Business Machines Corporation). I cannot open Notepad."
+        "I am Granite, a large language model developed by IBM (International Business Machines Corporation)."
     )
-    check("tools-council: _tc_sanitize_identity scrubs vendor/no-Notepad reflexes (positive)",
-          "ibm" not in scrubbed.lower() and "cannot open notepad" not in scrubbed.lower()
-          and "MiOS" in scrubbed and "open_app" in scrubbed, scrubbed)
+    check("tools-council: _tc_sanitize_identity names the project, not the model's vendor (positive)",
+          "ibm" not in scrubbed.lower() and "MiOS" in scrubbed, scrubbed)
     clean_in = "Use open_app to launch browser and verify via list_windows."
     check("tools-council: _tc_sanitize_identity leaves normal technical text untouched (negative)",
           f._tc_sanitize_identity(clean_in) == clean_in)
@@ -535,7 +534,7 @@ def t_tools_council_parallel_gpu_sticky_and_guards():
     # 2. web_search stale-year rewrite + bogus __labels__ strip (positive + negative)
     rw_pos = fg._tc_rewrite_tool_args(
         "web_search",
-        json.dumps({"query": "latest JDM cars 2024", "__labels__": {"running": "true", "completed": "false"}}),
+        json.dumps({"query": "latest JDM cars 2024", "time_range": "month", "__labels__": {"running": "true", "completed": "false"}}),
         ["research web for latest on JDM cars"],
     )
     rw_pos_o = json.loads(rw_pos)
@@ -543,7 +542,7 @@ def t_tools_council_parallel_gpu_sticky_and_guards():
           rw_pos_o.get("query") == f"latest JDM cars {cur_yr}" and "__labels__" not in rw_pos_o, rw_pos)
     rw_neg = fg._tc_rewrite_tool_args(
         "web_search",
-        json.dumps({"query": "best JDM cars 2024"}),
+        json.dumps({"query": "best JDM cars 2024", "time_range": "month"}),
         ["what were the best JDM cars of 2024?"],
     )
     check("web_search stale-year rewrite preserves explicit user-named 2024 (negative)",
@@ -1022,13 +1021,10 @@ def main():
     t_real_frontend_council_and_combined_stream()
     from mios_pipe.routing.fanout import _tc_sanitize_identity
     _bad = _tc_sanitize_identity(
-        "I am Granite, a large language model developed by IBM (International Business Machines Corporation). "
-        "I cannot directly open applications like Notepad."
+        "I am Granite, a large language model developed by IBM (International Business Machines Corporation)."
     )
-    check("identity scrub removes Granite/IBM/no-Notepad reflexes",
-          "MiOS AI" in _bad and "open_app" in _bad
-          and "ibm" not in _bad.lower() and "granite" not in _bad.lower()
-          and "cannot directly open applications" not in _bad.lower(),
+    check("identity scrub removes the model's vendor",
+          "MiOS AI" in _bad and "ibm" not in _bad.lower() and "granite" not in _bad.lower(),
           _bad)
     _good = "MiOS AI runs on Fedora/bootc Linux and uses open_app to launch Notepad."
     check("identity scrub preserves clean MiOS text unchanged",

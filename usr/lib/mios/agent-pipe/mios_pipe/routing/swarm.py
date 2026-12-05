@@ -370,28 +370,10 @@ async def _respond_agent_dag(dag: dict, refined: Optional[dict], *,
                         pass
         except Exception as _re_err:  # noqa: BLE001 -- degrade-open, never break synth
             log.warning("DAG closed-loop replan skipped: %s", _re_err)
-        def _is_punt(_out: str) -> bool:
-            t = (_out or "").strip().lower()
-            if not t:
-                return True
-            _markers = (
-                "no specific", "no information", "no data", "not available",
-                "provided context", "cannot provide", "i cannot", "unable to",
-                "no relevant", "i do not have enough", "don't have enough",
-                "would you like me to", "rephrase the search", "search again",
-                "no direct information", "not present in the current context",
-                "don't have access", "do not have access",
-            )
-            if not any(m in t for m in _markers):
-                return False
-            _facty = bool(re.search(r"\[\d+\]|\b20\d\d\b|\b\d{3,}\b", t)) or len(t) > 600
-            return not _facty
-
         _all_nodes = [n for n in dag_result.get("node_results", [])
                       if (n.get("output") or "").strip()]
         _good_nodes = [n for n in _all_nodes
-                       if n.get("satisfied") is not False
-                       and not _is_punt(n.get("output"))]
+                       if n.get("satisfied") is not False]
         _use_nodes = _good_nodes if _good_nodes else _all_nodes
         _bypass_main = None
         if COUNCIL_DIVERSITY_GATE or COUNCIL_AGGREGATOR_BYPASS:
@@ -552,10 +534,10 @@ async def _respond_agent_dag(dag: dict, refined: Optional[dict], *,
             main = polished.strip() or _strip_think_tags(merged)
         if COUNCIL_AGGREGATOR_BYPASS and (_bypass_main is not None or _synth_in.strip()):
             note_aggregator(bypassed=_bypass_main is not None)
-        if _is_punt(main) and _good_nodes:
+        if not main.strip() and _good_nodes:
             _best = max(_good_nodes, key=lambda n: len(str(n.get("output") or "")))
             _cand = _strip_think_tags(str(_best.get("output") or "")).strip()
-            if _cand and not _is_punt(_cand):
+            if _cand:
                 log.warning("synth: polish punted but a grounded node answered "
                             "-> using the grounded sibling (%d chars)", len(_cand))
                 main = _cand
@@ -565,8 +547,7 @@ async def _respond_agent_dag(dag: dict, refined: Optional[dict], *,
                                       or refined.get("deep_research"))) \
             or (_routed_domain_var.get(None) == "web")
         _ungrounded_web = bool(_web_turn and not _research.strip())
-        _empty_or_punt = (not main.strip()) or _is_punt(main)
-        _needs_fallback = bool((_grounded_nothing and (_empty_or_punt or _web_turn))
+        _needs_fallback = bool((_grounded_nothing and (not main.strip() or _web_turn))
                                or _ungrounded_web)
         return envelope, main, _needs_fallback
 

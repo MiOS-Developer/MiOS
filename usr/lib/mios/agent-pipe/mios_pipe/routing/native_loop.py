@@ -16,6 +16,7 @@ def _is_cpu_lane(ep: str) -> bool:
     return bool(fn(ep)) if callable(fn) else False
 
 import asyncio
+import datetime
 import json
 import os
 import re
@@ -52,23 +53,6 @@ COUNCIL_REVIEW_TIMEOUT_S = _cfg_num(
 COUNCIL_REVIEW_MAX_TOKENS = _cfg_num(
     _DISPATCH_TOML, "MIOS_COUNCIL_REVIEW_MAX_TOKENS", "council_review_max_tokens", 96, cast=int)
 COUNCIL_SETTLE_S = _cfg_num(_DISPATCH_TOML, "MIOS_DISPATCH_COUNCIL_SETTLE_S", "council_settle_s", 1.0, cast=float)
-
-def _is_punt(_out: str) -> bool:
-    t = (_out or "").strip().lower()
-    if not t:
-        return True
-    _markers = (
-        "no specific", "no information", "no data", "not available",
-        "provided context", "cannot provide", "i cannot", "unable to",
-        "no relevant", "i do not have enough", "don't have enough",
-        "would you like me to", "rephrase the search", "search again",
-        "no direct information", "not present in the current context",
-        "don't have access", "do not have access",
-    )
-    if not any(m in t for m in _markers):
-        return False
-    _facty = bool(re.search(r"\[\d+\]|\b20\d\d\b|\b\d{3,}\b", t)) or len(t) > 600
-    return not _facty
 
 _ANTIFAB_ENABLE = os.environ.get(
     "MIOS_VERITY_ANTIFAB_ENABLE", "true").strip().lower() not in {"false", "0", "no", "off"}
@@ -215,7 +199,6 @@ def _guard_entity_grounding(ans, corpus, *, gate, enable, min_entities, ground_m
 
 dispatch_mios_verb = None
 _usage_estimate = None
-_identity_answer = None
 _agent_contract = None
 _capability_grounding = None
 _env_grounding = None
@@ -285,7 +268,7 @@ _endpoint_key = None
 _INJECTED = frozenset((
     "_get_agent_registry", "_live_agent_names", "_agent_lane",
     "_call_agent_complete", "_call_agent_stream", "_get_client", "_endpoint_key",
-    "dispatch_mios_verb", "_usage_estimate", "_identity_answer", "_agent_contract",
+    "dispatch_mios_verb", "_usage_estimate", "_agent_contract",
     "_capability_grounding", "_env_grounding", "_recall_agent_memory", "_recall_knowledge",
     "_rag_enrich", "_tool_pref_block", "_current_date_str", "_worker_tools_surface_async",
     "_read_tool_enrich", "_needs_compute",
@@ -492,20 +475,74 @@ async def _selected_council_reviews(names, query, main_endpoint, max_tokens=None
             for name, text in [result] if isinstance(text, str) and text.strip()]
 
 
+_BRIEF_SYSTEM = (
+    "You are MiOS AI, made by the open-source MiOS project, and run on the person's own computer. Answer in the "
+    "language of the person, short and plain. You can do things on this computer with your tools: when the person "
+    "wants something done, call the tool, do not describe it. Use a tool also for facts that change or that only "
+    "this computer knows. Talk, explain, translate and write texts in your answer, without a tool. Say that something is "
+    "done only when its tool said so. When something that a tool needs is missing, ask for it.")
+
+
+def _brief_system() -> str:
+    """The same all day, so the lane has read it and the tools already."""
+    from mios_grounding import _brief_facts
+    return _BRIEF_SYSTEM + " " + _brief_facts()
+
+
+async def read_ahead() -> None:
+    """When a processor answers, it reads the instructions and the tools before the first question of the day."""
+    while True:
+        try:
+            endpoint, model = await _pick_inference_backend(BACKEND, BACKEND_MODEL)
+            if _is_cpu_node(endpoint):
+                await (await _get_client()).post(
+                    f"{endpoint}/chat/completions", headers=_inference_headers(endpoint), timeout=NATIVE_LOOP_TIMEOUT_S,
+                    json={"model": model, "max_tokens": 1, "tools": _toolcat.brief_tools(_VERB_CATALOG or {}),
+                          "messages": [{"role": "system", "content": _brief_system()}, {"role": "user", "content": "."}],
+                          "chat_template_kwargs": {"enable_thinking": False}})
+        except Exception as exc:  # noqa: BLE001 -- the first answer only takes longer
+            log.info("the processor could not read ahead: %s", type(exc).__name__)
+        now = datetime.datetime.now()
+        midnight = datetime.datetime.combine(now.date() + datetime.timedelta(days=1), datetime.time(0, 0, 5))
+        await asyncio.sleep((midnight - now).total_seconds())
+
+
+_THINK_END_RE = re.compile(r"(?i)</think>")
+
+
+def _answer_only(text: str) -> str:
+    """The answer without the model's thinking. A small lane may close a thinking block that it never opened:
+    what it wrote before the closing tag was thought, the answer follows it."""
+    text = re.sub(r"(?is)<think>.*?</think>", "", text or "")
+    after = _THINK_END_RE.split(text)[-1]
+    return (after if after.strip() else re.sub(r"(?i)</?think>", "", text)).strip()
+
+
 async def _speak_answer(payload, send, chat_id, lane, *, alone):
-    """Send the words of the answer as they come, and return them: "" when no lane could say anything."""
+    """Send the words of the answer as they come. Returns them and the model's whole reply: it may call
+    tools instead of answering. ("", None) when no lane could say anything."""
     from mios_pipe.routing.mesh_answer import words
-    said = ""
+    said, held, reply = "", "", None
     try:
         async for value in words(payload, await _get_client(), chat_id=chat_id, first=lane, alone=alone):
             if value and value["kind"] == "content":
-                said += value["text"]
-                await send({"content": value["text"], "answer": True, "final_participant": value["participant"]})
+                held += _THINK_END_RE.sub("", value["text"])  # the words before it are sent already
+                # A tool call that the lane writes as text is not for the person.
+                if said or held.lstrip()[:1] not in ("", "<", "{", "["):
+                    said, held = said + held, await send(
+                        {"content": held, "answer": True, "final_participant": value["participant"]}) or ""
             elif value and value["kind"] == "reasoning":
                 await send({"participant": value["participant"]})
+            elif value and value["kind"] == "progress":
+                await send({"label": value["text"]})  # how far the sections of a long answer are
+            elif value and value["kind"] == "done":
+                reply = value
+        if held.strip() and not _toolexec._unfinished_tool_text(held, payload.get("tools")):
+            said += held
+            await send({"content": held, "answer": True})
     except Exception as exc:  # noqa: BLE001 -- what was said stays; without a word the fallbacks below answer
         log.warning("native-loop answer stopped: %s", type(exc).__name__)
-    return said
+    return said, reply
 
 
 async def _respond_native_loop_direct(
@@ -517,63 +554,6 @@ async def _respond_native_loop_direct(
     """Native agentic tool-loop: mios-heavy + the full MiOS tool surface, one
     standard call->tool_calls->execute->repeat loop, then polish. The model routes
     itself via tool choice -- no bespoke classify/route/decompose layers."""
-    _rmemo = re.match(
-        r"\s*(?:please\s+)?(?:remember|note|keep in mind|don'?t forget)"
-        r"(?:\s+that)?\s+(.+)", last_user_text or "", re.IGNORECASE)
-    if _rmemo and len(_rmemo.group(1).strip()) > 2 and "remember" in (_VERB_CATALOG or {}):
-        _fact = re.split(r",?\s*\b(?:then|and then)\b", _rmemo.group(1),
-                         maxsplit=1)[0].strip().rstrip(".")
-        _ok = False
-        try:
-            _rr = await dispatch_mios_verb("remember", {"fact": _fact},
-                                           session_id=session_id)
-            _ok = isinstance(_rr, dict) and _rr.get("success")
-        except Exception:  # noqa: BLE001
-            _ok = False
-        _memans = (f"Got it -- I'll remember that {_fact}." if _ok
-                   else f"I tried to save \"{_fact[:80]}\" to memory but it didn't confirm.")
-        log.info("native-loop: deterministic remember (ok=%s)", _ok)
-        if streaming:
-            async def _stream_memo() -> AsyncGenerator[bytes, None]:
-                yield _sse_chunk("", chat_id=chat_id, model=model, role="assistant")
-                yield _sse_chunk(_memans, chat_id=chat_id, model=model)
-                yield _sse_chunk("", chat_id=chat_id, model=model, finish_reason="stop")
-                yield _sse_done()
-            return StreamingResponse(_stream_memo(), media_type="text/event-stream")
-        return JSONResponse(content={
-            "id": chat_id, "object": "chat.completion", "created": int(time.time()),
-            "model": model,
-            "choices": [{"index": 0,
-                         "message": {"role": "assistant", "content": _memans},
-                         "finish_reason": "stop"}],
-            "usage": _usage_estimate(last_user_text, _memans)})
-    _idq = re.match(
-        r"\s*(?:hey|hi|hello|yo|ok|okay|so)?[,\s]*"
-        r"(?:can you\s+|could you\s+|please\s+)?"
-        r"(?:who\s+(?:are|r)\s+(?:you|u)|what\s+(?:are|r)\s+(?:you|u)|"
-        r"what\s+can\s+(?:you|u)\s+do|what\s+do\s+(?:you|u)\s+do|"
-        r"introduce\s+yourself|tell\s+me\s+about\s+yourself|"
-        r"what\s+are\s+your\s+(?:capabilities|abilities|features|functions)|"
-        r"what(?:'s| is)\s+your\s+(?:purpose|function|job|role))\b",
-        last_user_text or "", re.IGNORECASE)
-    if NATIVE_LOOP_CAPABILITY_GROUNDING and _idq and len(last_user_text or "") <= 80:
-        _idans = _identity_answer()
-        if _idans:
-            log.info("native-loop: deterministic identity answer")
-            if streaming:
-                async def _stream_id() -> AsyncGenerator[bytes, None]:
-                    yield _sse_chunk("", chat_id=chat_id, model=model, role="assistant")
-                    yield _sse_chunk(_idans, chat_id=chat_id, model=model)
-                    yield _sse_chunk("", chat_id=chat_id, model=model, finish_reason="stop")
-                    yield _sse_done()
-                return StreamingResponse(_stream_id(), media_type="text/event-stream")
-            return JSONResponse(content={
-                "id": chat_id, "object": "chat.completion", "created": int(time.time()),
-                "model": model,
-                "choices": [{"index": 0,
-                             "message": {"role": "assistant", "content": _idans},
-                             "finish_reason": "stop"}],
-                "usage": _usage_estimate(last_user_text, _idans)})
     if streaming and emit is None:
         async def _stream_native() -> AsyncGenerator[bytes, None]:
             yield _sse_status_phase(chat_id=chat_id, model=model, phase="prompt")
@@ -667,8 +647,8 @@ async def _respond_native_loop_direct(
                     return
                 yield _sse_status_phase(chat_id=chat_id, model=model,
                                         phase="subagent_done", done=True)
-                _streamed = "".join(_streamed_parts)
-                _remaining = ("" if _content.strip() == _streamed.strip() else
+                _streamed = "".join(_streamed_parts).strip()
+                _remaining = ("" if _content == _streamed else
                               _content[len(_streamed):] if _content.startswith(_streamed)
                               else _content)
                 if _remaining:
@@ -714,24 +694,8 @@ async def _respond_native_loop_direct(
 
     from mios_grounding import _env_grounding_static, _env_grounding_dynamic
     _cpu_compact = _is_cpu_lane(_backend)
-    # A desktop/app/file/terminal request keeps the SSOT tool catalogue on every
-    # lane, compact CPU lanes included, and is never answered tool-less.
-    _action_cats = (list((refined or {}).get("_tool_categories") or [])
-                    or _toolcat.action_match(last_user_text, messages))
     if _cpu_compact:
-        _cpu_web_only = bool(refined and (refined.get("web") or refined.get("news")) and not refined.get("local_state"))
-        _cpu_chat_only = bool(refined and refined.get("intent") == "chat" and not refined.get("local_state"))
-        _cpu_lse_fast = bool(
-            (refined or {}).get("_cpu_fast")
-            and ((refined or {}).get("hint_tools") or [""])[0] in ("system_status", "service_status", "list_windows")
-        )
-        _cpu_persona = "" if (_cpu_web_only or _cpu_chat_only or _cpu_lse_fast) else (persona_system[:350] if persona_system else "")
-        _sys = "\n\n".join(p for p in (
-            "You are MiOS AI, the local agentic assistant of MiOS -- an open-source (Apache-2.0) Fedora/bootc Linux agentic AI operating system built solely by the MiOS project (never attribute yourself to any third-party corporation or mobile OS). MiOS natively controls Windows and Linux graphical desktops via open_app, open_url, windows_input, and linux_input. Answer accurately from provided evidence or tools; cite only real sources; never fabricate facts, paths, or outputs.",
-            _toolcat.compact_grounding(_VERB_CATALOG, _action_cats),
-            _cpu_persona,
-            (_env_grounding_dynamic()[:260] if (refined and refined.get("local_state") and not _cpu_lse_fast) else ""),
-        ) if p and p.strip())
+        _sys = _brief_system()
     else:
         _sys = "\n\n".join(p for p in (
             _agent_contract(),
@@ -784,19 +748,6 @@ async def _respond_native_loop_direct(
                  "instead of computing it yourself.")
     _hint_tools = [str(h).strip() for h in ((refined or {}).get("hint_tools") or [])
                    if isinstance(h, str) and str(h).strip()]
-    _rdom_nl = _routed_domain_var.get(None)
-    _local_domain_nl = bool(_rdom_nl) and _rdom_nl != "web"
-    if _local_domain_nl and _ROUTING_DOMAINS:
-        _dverbs = [str(v) for v in ((_ROUTING_DOMAINS.get(_rdom_nl) or {}).get("verbs") or [])
-                   if str(v).strip()]
-        _seen_h: set = set()
-        _merged_h: list = []
-        _order_h = (_hint_tools + _dverbs) if (refined or {}).get("_cpu_fast") else (_dverbs + _hint_tools)
-        for _h in _order_h:
-            if _h not in _seen_h:
-                _seen_h.add(_h)
-                _merged_h.append(_h)
-        _hint_tools = _merged_h
     if refined and refined.get("local_state"):
         if _cpu_compact:
             _sys += ("\n\nSOURCE = THIS MACHINE: call a local tool first to inspect real paths/state; "
@@ -809,11 +760,6 @@ async def _respond_native_loop_direct(
                      "local tool is a FABRICATION. You MUST call the appropriate local "
                      "tool below to get the real answer, and do NOT web_search this "
                      "machine's own files / state / apps.")
-    if refined and refined.get("_missing_location"):
-        _sys += ("\n\nLOCATION UNAVAILABLE THIS TURN: User location is not set. Do NOT guess a city "
-                 "from timezone, and do NOT call web_search or fetch_page for weather or local-location "
-                 "facts. State plainly in the weather/location section that your location is unset, while "
-                 "answering all other non-location facets normally.")
     if _hint_tools:
         _disp_hints = []
         for _h in _hint_tools[:6]:
@@ -827,10 +773,6 @@ async def _respond_native_loop_direct(
             _sys += ("\n\nTOOL PREFERENCE for THIS request: if a tool is needed, strongly "
                      "prefer these (refine selected them for this query): "
                      + ", ".join(_disp_hints) + ".")
-    _target_recipe = str((refined or {}).get("_target_recipe") or "").strip()
-    if _target_recipe:
-        _sys += (f"\n\nTo execute the requested OS recipe, call `run_named_os_recipe` "
-                 f"with `name={_target_recipe!r}`.")
     log.info("native-loop start: intent=%s news=%s web=%s hint_tools=%s",
              (refined or {}).get("intent"),
              bool(refined and refined.get("news")),
@@ -849,15 +791,7 @@ async def _respond_native_loop_direct(
     _user_msgs = [m for m in (messages or [])
                   if isinstance(m, dict) and m.get("role") != "system"]
     _recall_text = ""
-    _cpu_skip_heavy_recall = (
-        _cpu_compact
-        and (
-            (refined or {}).get("intent") == "chat"
-            or _rdom_nl in ("files", "system", "apps_windows", "code_shell", "web")
-            or bool((refined or {}).get("web"))
-            or bool((refined or {}).get("news"))
-        )
-    )
+    _cpu_skip_heavy_recall = _cpu_compact
     try:
         if _cpu_skip_heavy_recall:
             if len(_user_msgs) <= 1:
@@ -889,7 +823,9 @@ async def _respond_native_loop_direct(
                    "authoritative over this refinement:\n"
                    + "\n".join(_plan_bits) + "\n\n") if _plan_bits else ""
     _date_block = ""
-    if NATIVE_LOOP_DATE_ANCHOR and (not _cpu_compact or (refined and (refined.get("web") or refined.get("news")))):
+    if _cpu_compact:
+        _date_block = persona_system[:350] + "\n" if persona_system else ""
+    elif NATIVE_LOOP_DATE_ANCHOR:
         _date_block = ("CURRENT_DATE: " + _current_date_str() + ". This is the "
                        "authoritative date for resolving any relative time reference "
                        "('today', 'this week', 'recent', 'latest', 'current'). NEVER "
@@ -915,15 +851,17 @@ async def _respond_native_loop_direct(
             _ctx += _pref + "\n\n"
         _user_msgs = _user_msgs[:-1] + [{
             "role": _last.get("role", "user"),
-            "content": _ctx + "---\nUser's question: " + str(_last.get("content") or "")}]
+            "content": _ctx + ("" if _cpu_compact else "---\nUser's question: ") + str(_last.get("content") or "")}]
     _msgs = ([{"role": "system", "content": _sys}] if _sys else []) + _user_msgs
     _eff_cap = (len(_worker_tools_core_cache() or []) + STABLE_PREFIX_TAIL
                 if STABLE_PREFIX else NATIVE_LOOP_TOOL_CAP)
-    _tools = list(await _worker_tools_surface_async(cap=_eff_cap, intent=last_user_text))
-    if _action_cats:
+    if _cpu_compact:
+        _tools = _toolcat.brief_tools(_VERB_CATALOG or {})
+    else:
         from mios_pipe.routing.verbcatalog import _verb_to_openai_tool as _catalogue_tool
         _tools = _toolcat.merge_catalogue_tools(
-            _tools, _action_cats, _VERB_CATALOG or {}, _catalogue_tool)
+            list(await _worker_tools_surface_async(cap=_eff_cap, intent=last_user_text)),
+            _VERB_CATALOG or {}, _catalogue_tool)
     if not _cpu_compact:
         _tools = _tools + [{
         "type": "function",
@@ -1024,17 +962,9 @@ async def _respond_native_loop_direct(
         _enriched_deep = False
         if (refined and (refined.get("web") or refined.get("news"))):
             try:
-                _skip_loc = bool(refined.get("_missing_location"))
                 _wq = last_user_text
-                if (NATIVE_LOOP_QUERY_REFORMULATE
-                        and not (refined or {}).get("_deterministic")):
-                    _wq = await _formulate_web_query(
-                        last_user_text, _lse or "", skip_location=_skip_loc)
-                elif (_lse and _lse.strip()) or _skip_loc:
-                    _wq = await _formulate_web_query(
-                        last_user_text, _lse or "", skip_location=_skip_loc)
-                _wq = _sanitize_formulated_web_query(
-                    _wq, last_user_text, skip_location=_skip_loc) if (_wq or "").strip() else ""
+                if NATIVE_LOOP_QUERY_REFORMULATE or (_lse and _lse.strip()):
+                    _wq = await _formulate_web_query(last_user_text, _lse or "")
                 if _wq.strip() and refined.get("web") and not refined.get("news"):
                     try:
                         from mios_web_research import _web_research_enrich as _nl_web_enrich
@@ -1094,8 +1024,8 @@ async def _respond_native_loop_direct(
                 and not _policy.needs_approval("coderun")):
             try:
                 _nc = (refined or {}).get("_needs_compute")
-                if _nc is None and ((refined or {}).get("_deterministic") or (refined or {}).get("web")):
-                    _nc = False
+                if _nc is None and (_cpu_compact or (refined or {}).get("web")):
+                    _nc = False  # a small lane has a tool that calculates and no time for this question
                 if _nc is None:
                     _nc = await _needs_compute(last_user_text)
                 if _nc:
@@ -1128,145 +1058,9 @@ async def _respond_native_loop_direct(
                              "sandbox result is correct."})
             except Exception as _e:  # noqa: BLE001 -- degrade-open, never block the turn
                 log.debug("native-loop compute prefetch skipped: %s", _e)
-        _files_hits_grounded = False
-        if _rdom_nl == "files":
-            _mfn = (re.search(r"['\"]([^'\"]+\.[A-Za-z0-9]{1,8})['\"]", last_user_text)
-                    or re.search(r"\b([\w.+-]+\.[A-Za-z0-9]{1,8})\b", last_user_text))
-            _fn = _mfn.group(1).strip() if _mfn else None
-            if _fn:
-                _hits = []
-                for _sv in ("everything_search", "fs_search"):
-                    if _sv not in _VERB_CATALOG:
-                        continue
-                    try:
-                        _sr = await dispatch_mios_verb(_sv, {"query": _fn},
-                                                       session_id=session_id)
-                        _st = (str(_sr.get("output") or _sr.get("result") or _sr)
-                               if isinstance(_sr, dict) else str(_sr or "")).strip()
-                        if _st and _st not in ("{}", "null", "[]", '""'):
-                            _hits.append(_sv + " -> " + _st[:(600 if _cpu_compact else 1500)])
-                    except Exception:  # noqa: BLE001 -- degrade-open
-                        pass
-                if _hits:
-                    _files_hits_grounded = (
-                        _is_cpu_lane(_backend)
-                        and bool((refined or {}).get("_cpu_fast"))
-                        and not re.search(
-                            r"\b(?:read|edit|modify|write|delete|create|open|cat|show\s+contents)\b",
-                            last_user_text or "", re.I)
-                    )
-                    _push(" 📁")
-                    _msgs.append({"role": "system", "content":
-                        "LIVE local file-search results for '" + _fn + "' on THIS "
-                        "machine (real paths from the file index). Report the ACTUAL "
-                        "full path(s) found below; do NOT invent or template a path "
-                        "(no '<YourUsername>' placeholders):\n" + "\n".join(_hits)})
         _terminal_response: dict = {}
-        _cpu_pure_web = (
-            _enriched_deep
-            and _is_cpu_lane(_backend)
-            and _rdom_nl == "web"
-            and not (refined or {}).get("local_state")
-            and not (refined or {}).get("browser_action")
-            and not (refined or {}).get("tasks")
-            and not force_delegate
-        )
-        _cpu_pure_chat = (
-            _is_cpu_lane(_backend)
-            and (refined or {}).get("intent") == "chat"
-            and not (refined or {}).get("local_state")
-            and not (refined or {}).get("web")
-            and not (refined or {}).get("news")
-            and not (refined or {}).get("browser_action")
-            and not force_delegate
-        )
-        _cpu_grounded_lse = bool(
-            _is_cpu_lane(_backend)
-            and (
-                (_lse and (refined or {}).get("_cpu_fast")
-                 and ((refined or {}).get("hint_tools") or [""])[0] in ("system_status", "service_status", "list_windows"))
-                or _files_hits_grounded
-            )
-        )
-        if _action_cats:
-            _cpu_pure_web = _cpu_pure_chat = _cpu_grounded_lse = False
-        _loop_tools = [] if (_cpu_pure_web or _cpu_pure_chat or _cpu_grounded_lse) else _tools
-        if _loop_tools and _is_cpu_lane(_backend):
-            _keep_names: list[str] = []
-            for _h in (_hint_tools or ()):
-                _keep_names.append(_h)
-                _mn = str(((_VERB_CATALOG or {}).get(_h) or {}).get("model_name") or "").strip()
-                if _mn:
-                    _keep_names.append(_mn)
-            _fallback_names = (
-                "web_search", "fetch_page", "system", "system_status", "service_status",
-                "list_windows", "window_op", "app_search", "launch_windows_app",
-                "list_installed_apps", "apps", "find_local_file", "list_directory",
-                "read_file", "run_named_os_recipe", "run_code", "memory", "recall", "remember",
-            )
-            _keep_set = set(_keep_names) | set(_fallback_names)
-            _qlow = re.sub(r"[\u2010-\u2015]", "-", (last_user_text or "").lower())
-            _qdash = re.sub(r"[^\w-]+", "-", _qlow)
-            def _cpu_tool_rank(t: dict) -> tuple[int, int]:
-                fn = (t.get("function") or {})
-                nm = str(fn.get("name") or "")
-                xv = str(t.get("x-mios-verb") or "")
-                if nm.startswith("mios_recipe__"):
-                    slug = nm[len("mios_recipe__"):].lower().replace("_", "-")
-                    if slug and (slug in _qdash or slug.replace("-", " ") in _qlow):
-                        return (0, 0)
-                if nm in _hint_tools or xv in _hint_tools:
-                    try:
-                        idx = _hint_tools.index(nm if nm in _hint_tools else xv)
-                    except ValueError:
-                        idx = 99
-                    return (1, idx)
-                if nm in _keep_set or xv in _keep_set:
-                    return (2, 0)
-                return (3, 0)
-            _cat_rank = {v: i for i, v in enumerate(
-                _toolcat.ranked_verbs(_action_cats, _VERB_CATALOG or {}))}
-            def _catalogue_first(t: dict) -> tuple:
-                _cv = str(t.get("x-mios-verb") or "")
-                return (0, _cat_rank[_cv]) if _cv in _cat_rank else (1, 0)
-            _ranked = sorted(range(len(_loop_tools)), key=lambda i: (
-                _catalogue_first(_loop_tools[i]), _cpu_tool_rank(_loop_tools[i]), i))
-            def _compact_cpu_tool(t: dict) -> dict:
-                fn = t.get("function") or {}
-                fn2 = dict(fn)
-                if isinstance(fn2.get("description"), str) and len(fn2["description"]) > 120:
-                    fn2["description"] = fn2["description"][:117] + "..."
-                params = fn2.get("parameters")
-                if isinstance(params, dict) and isinstance(params.get("properties"), dict):
-                    p2 = dict(params)
-                    props2 = {}
-                    for pk, pv in params["properties"].items():
-                        if isinstance(pv, dict) and isinstance(pv.get("description"), str) and len(pv["description"]) > 48:
-                            pv2 = dict(pv)
-                            pv2["description"] = pv2["description"][:45] + "..."
-                            props2[pk] = pv2
-                        else:
-                            props2[pk] = pv
-                    p2["properties"] = props2
-                    fn2["parameters"] = p2
-                t2 = dict(t)
-                t2["function"] = fn2
-                return t2
-            _compact_cap = max(3, _toolcat.compact_tool_cap()) if _action_cats else 3
-            _loop_tools = [_compact_cpu_tool(_loop_tools[i]) for i in _ranked[:_compact_cap]]
+        _loop_tools = _tools
         _loop_max_tokens = kwargs.get("max_tokens")
-        _short = _is_cpu_node(_backend)  # a card has the time for a longer answer
-        if _short and (_cpu_pure_web or _cpu_pure_chat or _cpu_grounded_lse) and _loop_max_tokens is None:
-            _loop_max_tokens = 300 if _cpu_grounded_lse else 240
-        if _cpu_pure_web:
-            _msgs.append({"role": "system", "content":
-                "Keep the response concise (3-4 short bullets, max 80 words, plus **Sources:**) so it finishes cleanly."})
-        elif _cpu_grounded_lse:
-            _msgs.append({"role": "system", "content":
-                "Summarize concisely in 3-5 short bullets (names/states only, max 80 words) from the evidence above."})
-        elif _cpu_pure_chat and _short:
-            _msgs.append({"role": "system", "content":
-                "Keep your reply concise and direct (max 100 words) so it finishes cleanly."})
         _live_emit = kwargs.get("_stream_emit") or emit
         from mios_sse import visible_thinking_payload, target_thinking_config
         _visible_template = visible_thinking_payload({}, model_config=target_thinking_config(
@@ -1293,26 +1087,39 @@ async def _respond_native_loop_direct(
             await send_stream({"participant": _primary_stream.event("start")})
         _answered, _others, _said = asyncio.Event(), [], ""
         _explicit = bool(force_delegate or kwargs.get("explicit_route", bool(target_agents)))
-        _reviews = asyncio.create_task(_selected_council_reviews(
+        # The model's first words decide, and every lane of the mesh helps to make them (mesh_answer.words).
+        _together = _live_emit and not _explicit and tool_choice in (None, "auto")
+        _reviews = asyncio.create_task(asyncio.sleep(0, []) if _together and not _loop_tools else _selected_council_reviews(
             target_agents if not force_delegate else [], last_user_text,
             _backend, kwargs.get("max_tokens"), messages=messages, answered=_answered,
             on_event=send_stream if _live_emit else None, turn_id=chat_id,
             caller_template=kwargs.get("chat_template_kwargs")))
         try:
             _stream_options = {"on_delta": primary_delta, "chat_template_kwargs": _visible_template} if _live_emit else {}
-            if _live_emit and not _loop_tools and not _explicit:
-                # Without tools there is one round, and its words are the answer.
-                _m2 = _msgs
-                _said = await _speak_answer(
-                    {"messages": _msgs, "max_tokens": _loop_max_tokens, "chat_template_kwargs": _visible_template},
+            _first = None
+            if _together:
+                # The model's first words decide: they are the answer, which the person reads while it is
+                # written, or they call a tool.
+                _limit = _loop_max_tokens or (240 if _is_cpu_node(_backend) else None)
+                _said, _first = await _speak_answer(
+                    {"messages": _msgs, "max_tokens": _limit,
+                     **({"temperature": _toolcat.TEMPERATURE} if _cpu_compact else {}),
+                     "chat_template_kwargs": ({"enable_thinking": False} if _is_cpu_node(_backend) else _visible_template),
+                     **({"tools": _loop_tools, "parallel_tool_calls": _endpoint_supports_parallel_tools(_backend)}
+                        if _loop_tools else {})},
                     send_stream, chat_id, (_backend, _backend_model), alone=not automatic_fallback)
-                _terminal_response.update(content=_said, _finish_reason="stop", _backend_failed=not _said)
+                if _first and _first["lane"] != (_backend, _backend_model):
+                    _backend, _backend_model = _first["lane"]
+                    _hdrs = _inference_headers(_backend)
+            if _said and _first is None:
+                _m2 = _msgs  # the last lane went away in the middle of the answer
+                _terminal_response.update(content=_said, _finish_reason="stop")
             else:
                 _m2 = await _v1_secondary_tool_loop(
                     _c, _backend, _backend_model, _hdrs, _msgs, _loop_tools,
                     _nl_timeout, _push, allow_write=_allow_write, tool_choice=tool_choice,
-                    terminal_response=_terminal_response, max_tokens=_loop_max_tokens,
-                    action_steps=len(_action_cats), **_stream_options)
+                    terminal_response=_terminal_response, max_tokens=_loop_max_tokens, first=_first,
+                    **_stream_options)
             _answered.set()
             # A failed backend discards the notes below; waiting for them only delays the fallback.
             _notes = [] if _terminal_response.get("_backend_failed") else await _reviews
@@ -1324,27 +1131,12 @@ async def _respond_native_loop_direct(
                 _reviews.cancel()
             await asyncio.gather(_reviews, return_exceptions=True)
         _raw = str(_terminal_response.get("content") or "")
-        if (_action_cats and _loop_tools and _toolcat.is_refusal(_raw)
-                and not any(isinstance(_mm, dict) and _mm.get("tool_calls") for _mm in _m2)):
-            log.warning("native-loop: refusal-type answer to a %s request -> one forced tool retry",
-                        "+".join(_action_cats))
-            _retry_response: dict = {}
-            _m2 = await _v1_secondary_tool_loop(
-                _c, _backend, _backend_model, _hdrs,
-                list(_msgs) + [{"role": "assistant", "content": _raw},
-                               {"role": "system", "content": _toolcat.refusal_correction(
-                                   [_toolcat.tool_name(_t) for _t in _loop_tools])}],
-                _loop_tools, _nl_timeout, _push, allow_write=_allow_write,
-                tool_choice="required", terminal_response=_retry_response,
-                max_tokens=_loop_max_tokens, action_steps=len(_action_cats), **_stream_options)
-            _terminal_response = _retry_response
-            _raw = str(_terminal_response.get("content") or "")
         if _live_emit and not _primary_state["terminal"]:
             await send_stream({"participant": _primary_stream.event(
                 "error" if _terminal_response.get("_backend_failed") else "done",
                 finish_reason=_terminal_response.get("_finish_reason"),
                 error="inference_unavailable" if _terminal_response.get("_backend_failed") else None)})
-        _tool_loop_failed = bool(_terminal_response.get("_backend_failed")) or not _raw.strip()
+        _tool_loop_failed = bool(_terminal_response.get("_backend_failed"))
         _council_draft = ""
         if _notes and not _terminal_response.get("_backend_failed"):
             # A review of the request is independent of the draft; synthesis now
@@ -1367,7 +1159,9 @@ async def _respond_native_loop_direct(
             _pb["max_tokens"] = kwargs["max_tokens"]
         elif _cpu_compact:
             _pb["max_tokens"] = 240
-        _live_streamed = _answer_started = bool(_said)
+        # What the model said before it called a tool stays in front of its answer.
+        _before = _said.rstrip() + "\n\n" if _said and _raw.strip() != _said.strip() else ""
+        _live_streamed = _answer_started = bool(_said) and not _before
         _buffer_protocol = None
         _recovered_final = False
         _final_stream = ParticipantStream(chat_id, "combined", model=_backend_model,
@@ -1431,7 +1225,7 @@ async def _respond_native_loop_direct(
             automatic_fallback = False
             _raw = await _recover_final_answer(
                 _c, _backend, _backend_model, _hdrs, _m2, _raw,
-                max_tokens=kwargs.get("max_tokens"))
+                max_tokens=_pb.get("max_tokens"))  # a processor writes 240 words in time, not 800
             _recovered_final = True
         if not _raw.strip() and _council_draft and not _answer_started and not _invalid_final:
             # A failed optional synthesis must not erase a completed GPU answer.
@@ -1477,23 +1271,16 @@ async def _respond_native_loop_direct(
                 _fn = (_tc.get("function") or {}).get("name")
                 if _fn:
                     _fired.append(_fn)
-    _stripped = re.sub(r"(?is)<think>.*?</think>", "", _raw).strip()
-    if not _stripped and _raw.strip():
-        _stripped = re.sub(r"(?is)</?think>", "", _raw).strip()
-    _raw = _stripped
+    _raw = _answer_only(_raw)
     _ans = _raw
-    if _action_cats and not _fired and _tool_loop_failed:
-        # The tool loop never ran a tool and a tool-less fallback answered: that
-        # prose can claim the action happened. State what really occurred.
-        _honest = _toolcat.unavailable_text("lane_unavailable")
-        if _honest:
-            log.warning("native-loop: %s request, tool lane failed and no tool ran -> "
-                        "honest unavailable answer instead of tool-less fallback prose",
-                        "+".join(_action_cats))
-            _ans = _raw = _honest
-            _recovered_final = True
-    _skip_cpu_polish = (_is_cpu_lane(_backend) and len(_raw.strip()) >= 16
+    if _raw.strip() and not _fired and _tool_loop_failed:
+        # A lane without tools answered: whatever it says was done did not happen.
+        _ans = _raw = (_raw + "\n\n" + _toolcat.unavailable_text("lane_unavailable")).strip()
+        _recovered_final = True
+    _skip_cpu_polish = (_is_cpu_lane(_backend) and _raw.strip()
                         and not _toolexec._unfinished_tool_text(_raw, _tools))
+    # Another machine's small engine did the work: this machine still says it (mesh_answer.retell).
+    _skip_cpu_polish = _skip_cpu_polish and not (mios_lanes_resolver._is_remote_endpoint or (lambda _url: False))(_backend)
     if not _live_streamed and not _recovered_final and not _skip_cpu_polish:
         try:
             _polish_stream = ParticipantStream(chat_id, "combined-polish", model="", lane="polish", stage="synthesis")
@@ -1516,7 +1303,9 @@ async def _respond_native_loop_direct(
         _ans = "" if _toolexec._unfinished_tool_text(_raw, _tools) else _raw
     # Tool output is evidence, not a substitute for a completed assistant answer.
     # Missing synthesis reaches the explicit inference error below.
-    if _routed_domain_var.get(None) == "web":
+    _looked_up = any((getattr(_toolexec, "_resolve_verb_key", None) or str)(_n) in (*_toolexec._WEB_ENRICH_VERBS, "fetch_page")
+                     for _n in _fired) or bool((refined or {}).get("web") or (refined or {}).get("news"))
+    if _looked_up:
         try:
             _real_norm = {re.sub(r"[/\s.]+$", "", str(_s.get("url") or ""))
                           for _s in (_src_collected() or []) if isinstance(_s, dict)}
@@ -1543,10 +1332,8 @@ async def _respond_native_loop_direct(
                                     + " " + str(_s.get("url") or ""))
     except Exception:  # noqa: BLE001 -- degrade-open (corpus stays partial/empty)
         pass
-    _fab02_gate = bool((refined or {}).get("web") or (refined or {}).get("news")
-                       or _routed_domain_var.get(None) == "web")
     _ans = _guard_entity_grounding(
-        _ans, _fetched_corpus, gate=_fab02_gate, enable=_ANTIFAB_ENABLE,
+        _ans, _fetched_corpus, gate=_looked_up, enable=_ANTIFAB_ENABLE,
         min_entities=_antifab_min_entities(), ground_min=_antifab_ground_min(),
         note="*(Some content above could not be verified against the fetched "
              "sources and was omitted.)*")
@@ -1570,17 +1357,23 @@ async def _respond_native_loop_direct(
             if _live_streamed and emit is not None:
                 emit({"content": _append, "answer": True})
             log.info("native-loop: appended %d real source(s)", len(_refs))
+    if _ans and _before:
+        _ans = _before + _ans
     _approval = _toolcat.pending_approval_note()
     if _approval and "mios_proposed_action" not in (_ans or ""):
         _ans = ((_ans or "").rstrip() + "\n\n" + _approval).strip()
         if _live_streamed and emit is not None:
             emit({"content": "\n\n" + _approval, "answer": True})
+    _no_answer = (not _ans or not _ans.strip()) and bool(_fired)
+    if _no_answer:
+        # Tools ran and changed or found something: the person learns which, in a few plain words, not an error.
+        _ans = _toolcat.final_failed_text(_fired)
     if not _ans or not _ans.strip():
         return JSONResponse(status_code=503, content={"error": {
             "message": "The configured inference backends returned no output",
             "type": "server_error", "code": "inference_unavailable",
         }})
-    if persist_response and "could not be verified against the fetched sources" not in _ans:
+    if persist_response and not _no_answer and "could not be verified against the fetched sources" not in _ans:
         try:
             _store_knowledge(query=last_user_text, answer=_ans,
                              session_id=session_id, tool_history=[])
@@ -1756,90 +1549,37 @@ async def _formulate_compute_snippet(user_text: str) -> str:
         log.debug("compute-snippet formulation failed (-> none): %s", e)
         return ""
 
-_REFUSAL_QUERY_RE = re.compile(
-    r"\b(?:i(?:\s+am|['’]?m)\s+an?\s+ai|as\s+an\s+ai|"
-    r"(?:do\s+not|don['’]?t)\s+(?:have\s+(?:real[- ]time|access|personal)|know)|"
-    r"without\s+real[- ]time\s+(?:access|data|weather|info(?:rmation)?)|"
-    r"(?:cannot|can['’]?t)\s+(?:access|provide|determine|see|check|know|answer|fetch|retrieve|view|read|inspect|verify)|"
-    r"sorry[, ]+i\s+(?:cannot|can['’]?t|do\s+not|don['’]?t|am\s+unable)|"
-    r"unable\s+to|here\s+is\s+(?:a|an)\s+overview)\b",
-    re.I,
-)
-
-def _sanitize_formulated_web_query(q: str, user_text: str, *, skip_location: bool = False) -> str:
-    cleaned = re.sub(r"(?s)<think>.*?</think>", "", str(q or "")).strip().strip('"').strip("'").strip()
-    if not cleaned or cleaned.upper() in ("NONE", "N/A", "NULL"):
-        return ""
-    is_refusal = bool(_REFUSAL_QUERY_RE.search(cleaned))
-    is_prose = len(cleaned) > 120 or ("." in cleaned and len(cleaned.split()) > 12)
-    if not is_refusal and not is_prose:
-        return cleaned[:200]
-    src_for_tokens = user_text or ""
-    if skip_location:
-        try:
-            from mios_config import _toml_section
-            phrases = (_toml_section("routing") or {}).get("location_sensitive_phrases") or []
-            for p in sorted((str(x).strip() for x in phrases if str(x).strip()), key=len, reverse=True):
-                src_for_tokens = re.sub(
-                    r"(?<![a-z0-9])" + re.escape(p) + r"(?![a-z0-9])",
-                    " ",
-                    src_for_tokens,
-                    flags=re.I,
-                )
-        except Exception:
-            pass
-    try:
-        from mios_web_research import _anchor_tokens
-        toks = _anchor_tokens(src_for_tokens)
-    except Exception:
-        toks = {t.lower() for t in re.findall(r"[a-zA-Z0-9]{3,}", src_for_tokens)}
-    ordered = [
-        t for t in re.findall(r"[a-zA-Z0-9]+", src_for_tokens.lower())
-        if t in toks or (len(t) >= 5 and t.endswith("s") and t[:-1] in toks)
-    ]
-    deduped = list(dict.fromkeys(ordered))
-    return " ".join(deduped[:8])
-
-async def _formulate_web_query(user_text: str, local_grounding: str, *, skip_location: bool = False) -> str:
+async def _formulate_web_query(user_text: str, local_grounding: str) -> str:
     """For a HYBRID local+web turn, rewrite a vague SELF-referential question ("the
     theoretical specs of MY GPU") into a CONCRETE web query naming the components the
     local tools just IDENTIFIED -- so web_search finds the actual GPU/CPU spec pages,
     not dictionary definitions of "theoretical". Model-formulated (no templates);
-    degrade-open to sanitized keywords on any error/empty."""
+    the question itself on any error or when the reply is not a short query."""
     if not (user_text or "").strip():
         return user_text
     _has_local = bool((local_grounding or "").strip())
-    if not _has_local and not NATIVE_LOOP_QUERY_REFORMULATE and not skip_location:
+    if not _has_local and not NATIVE_LOOP_QUERY_REFORMULATE:
         return user_text
-    _date = _current_date_str()
-    _loc_rule = (
-        " User location is UNAVAILABLE: do NOT include weather or local-location searches; "
-        "extract ONLY non-location external web facets, or output NONE if only weather/local was asked."
-        if skip_location else ""
-    )
     if _has_local:
-        sys = ("Write ONE concise web-search query (2-10 keywords ONLY -- no quotes, no "
-               "preamble, NEVER write conversational sentences or 'I'm an AI...') that finds "
-               "the EXTERNAL facts needed to answer the user's question about THIS machine. "
-               "Ignore local PC/hardware/personal-context clauses unless naming specific "
-               "components from the context. Never write 'this system' or 'my'." + _loc_rule)
+        sys = ("Write ONE concise web-search query (2-10 keywords) that finds the EXTERNAL facts needed to answer "
+               "the user's question about THIS machine. Leave out personal and hardware context unless it names "
+               "specific components. An empty query means that nothing has to be looked up.")
         msg = ("User question: " + user_text[:500]
                + "\n\nThis machine's components (from local tools):\n"
                + local_grounding[:1500])
     else:
-        sys = ("Rewrite the user's request into ONE concise web-search query (2-10 keywords ONLY "
-               "-- no quotes, no preamble, NEVER write conversational sentences, apologies, or "
-               "'I'm an AI...') containing just the SALIENT ENTITIES and TOPIC. Drop conversational "
-               "and imperative framing and bare quantity words. If the request asks for current / "
-               "recent / latest / this-week information, append the recency anchor '" + _date + "' "
-               "(the current date) so results are present-dated, not training-era. If there is no "
-               "external web facet, output NONE." + _loc_rule)
+        sys = ("Rewrite the user's request into ONE concise web-search query (2-10 keywords) with just the entities "
+               "and the topic. When the request is about the present, add the date '" + _current_date_str() + "'. "
+               "An empty query means that nothing has to be looked up.")
         msg = (user_text or "")[:500]
     payload = {
         "model": ROUTER_MODEL,
         "messages": [{"role": "system", "content": sys},
                      {"role": "user", "content": msg}],
         "chat_template_kwargs": {"enable_thinking": False},
+        "response_format": {"type": "json_schema", "json_schema": {"name": "query", "strict": True, "schema": {
+            "type": "object", "additionalProperties": False, "required": ["query"],
+            "properties": {"query": {"type": "string", "maxLength": 120}}}}},
         "temperature": 0.0, "max_tokens": 60, "stream": False,
     }
     try:
@@ -1851,14 +1591,11 @@ async def _formulate_web_query(user_text: str, local_grounding: str, *, skip_loc
             r = await s.post(f"{endpoint}/chat/completions", json=payload,
                              headers=_inference_headers(endpoint))
         if r.status_code != 200:
-            return _sanitize_formulated_web_query("", user_text, skip_location=skip_location) if skip_location else user_text
-        q = ((r.json().get("choices") or [{}])[0].get("message", {})
-             .get("content") or "").strip()
-        sanitized = _sanitize_formulated_web_query(q, user_text, skip_location=skip_location)
-        return sanitized if (sanitized or q.strip().upper() in ("NONE", "N/A", "NULL")) else ("" if skip_location else user_text)
+            return user_text
+        return str(json.loads(r.json()["choices"][0]["message"]["content"])["query"]).strip()
     except Exception as e:  # noqa: BLE001 -- degrade-open (-> raw query)
         log.debug("web-query formulation failed (-> raw query): %s", e)
-        return _sanitize_formulated_web_query("", user_text, skip_location=skip_location) if skip_location else user_text
+        return user_text
 
 async def _format_local_state(question: str, grounding: str,
                               persona_system: str = "") -> Optional[str]:

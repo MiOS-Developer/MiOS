@@ -5,9 +5,7 @@ description: |
   Promoted skills are surfaced through `tool_search`, which returns the
   promoted-skill projection of the catalog, and run through the
   agent-pipe Semantic Firewall the same way native verbs do. Load this
-  skill when the operator says "what skills do I have", "run my <name>
-  skill", "automate <chain>", or any phrase referencing learned / saved
-  procedures.
+  skill to list, run or record a learned procedure.
 metadata:
   hermes:
     requires_tools:

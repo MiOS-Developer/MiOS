@@ -1,13 +1,13 @@
-# AI-hint: The ONE MiOS tool catalogue every AI entry point exposes (SSOT [ai.tool_catalogue]): catalogue verbs and OpenAI tool specs, action-intent matching for routing, the shared capability grounding, refusal detection, the [computer_use] approval gate and executor-unavailable annotation.
+# AI-hint: The ONE MiOS tool catalogue every AI entry point exposes (SSOT [ai.tool_catalogue]): catalogue verbs and OpenAI tool specs, the short tool list from which the model decides, the check for an answer that a tool is missing from, the shared capability grounding, the [computer_use] approval gate and executor-unavailable annotation.
 # AI-related: usr/share/mios/mios.toml, usr/share/mios/ai/tool-grounding.md, mios_pipe/routing/native_loop.py, mios_pipe/routing/vision.py, mios_pipe/routing/toolsurface.py, mios_pipe/routing/chat.py, mios_dispatch.py, usr/libexec/mios/mios-mcp-server, usr/libexec/mios/mios-hermes-firstboot, test_mios_tool_catalogue.py
-# AI-functions: reload, enabled, categories, catalogue_verbs, ranked_verbs, compact_tool_cap, model_names, mcp_tool_names, mcp_tools_of, scope_names, catalogue_tools, tool_name, merge_catalogue_tools, match_categories, action_match, ensure_action_route, grounding_text, compact_grounding, is_refusal, refusal_correction, approval_required, approval_reason, annotate_unavailable, unavailable_text, conversation_key, approval_note, pending_approval_note
+# AI-functions: reload, enabled, categories, catalogue_verbs, brief_tools, result_chars, model_names, mcp_tool_names, mcp_tools_of, scope_names, catalogue_tools, tool_name, merge_catalogue_tools, missing_calls, grounding_text, approval_required, approval_reason, annotate_unavailable, unavailable_text, conversation_key, approval_note, pending_approval_note
 """The single MiOS tool catalogue, shared by every AI entry point.
 
 Every front end (terminal `@`, agent-pipe /v1, Hermes TUI, Open WebUI, the
 Hermes gateway worker through MCP) exposes the same catalogue, declared once
 in mios.toml [ai.tool_catalogue]. This module reads that table through the
-layered SSOT and never hardcodes verb names, phrases or reasons: the lists are
-data. Imports are lazy so the MCP server and firstboot seeders can load the
+layered SSOT and never hardcodes verb names or reasons: the lists are
+data. No list of words decides what a person wants: the model does, from what the tools do. Imports are lazy so the MCP server and firstboot seeders can load the
 file standalone (python3 toolcatalogue.py --grounding | --model-names).
 """
 
@@ -22,6 +22,8 @@ import sys
 from typing import Callable, Iterable, Optional
 
 log = logging.getLogger("mios-agent-pipe")
+
+TEMPERATURE = 0.1  # a small model that chooses a tool must not roll dice
 
 _CFG: Optional[dict] = None
 _GROUNDING_CACHE: dict = {}
@@ -72,8 +74,6 @@ def _load() -> dict:
                                         if str(v).strip())),
             "mcp_tools": list(dict.fromkeys(str(v).strip() for v in (raw.get("mcp_tools") or [])
                                             if str(v).strip())),
-            "leading": _phrases(raw.get("leading")),
-            "anywhere": _phrases(raw.get("anywhere")),
         }
     unavailable: list = []
     for code, spec in (sec.get("unavailable") or {}).items():
@@ -84,21 +84,14 @@ def _load() -> dict:
                 "alternatives": [str(a).strip() for a in (spec.get("alternatives") or [])
                                  if str(a).strip()],
             }))
-    try:
-        cap = int(sec.get("compact_tool_cap") or 0)
-    except (TypeError, ValueError):
-        cap = 0
-    routing = _ai_section("routing") or {}
     cu = _ai_section("computer_use") or {}
     return {
         "enable": bool(cats) and sec.get("enable", True) is not False,
         "categories": cats,
-        "action_categories": [c for c in (sec.get("action_categories") or []) if c in cats],
-        "lead_words": _phrases(sec.get("clause_lead_words")),
-        "conjunctions": _phrases(routing.get("compound_conjunctions")),
-        "refusals": _phrases(sec.get("refusal_phrases")),
         "grounding_file": str(sec.get("grounding_file") or "").strip(),
-        "compact_tool_cap": max(0, cap),
+        "brief": [row for row in (sec.get("brief") or []) if isinstance(row, dict) and row.get("verb")],
+        "final_failed": str(sec.get("final_failed") or "").strip(),
+        "result_chars": dict(sec.get("brief_result_chars") or {}),
         "slow_sections": [str(name) for name in (sec.get("slow_sections") or [])],
         "slow_timeout_s": float(sec.get("slow_timeout_s") or 0),
         "unavailable": unavailable,
@@ -150,21 +143,47 @@ def catalogue_verbs(cats: Optional[Iterable[str]] = None,
     return out
 
 
-def ranked_verbs(cats: Iterable[str], verb_catalog: Optional[dict] = None) -> list:
-    """Catalogue verbs of the matched categories, interleaved round-robin so a
-    capped (compact) tool list still carries the first tool of every category."""
-    columns = [catalogue_verbs([c], verb_catalog) for c in cats]
+def has_windows() -> bool:
+    """Whether this machine controls a Windows desktop: its own, the host of its WSL, or a registered one."""
+    if os.name == "nt" or os.path.exists("/mnt/c/Windows/System32"):
+        return True
+    try:
+        from mios_pipe.routing.oscontrol_evidence import _load_oscontrol_endpoints
+        return bool(_load_oscontrol_endpoints())
+    except Exception:  # noqa: BLE001 -- standalone use
+        return False
+
+
+def brief_tools(verb_catalog: dict) -> list:
+    """The tools of a turn as a lane with a small context gets them: one sentence each, always in
+    the same order, so that the lane reads them once and keeps them for the next turn."""
     out: list = []
-    depth = max((len(col) for col in columns), default=0)
-    for i in range(depth):
-        for col in columns:
-            if i < len(col) and col[i] not in out:
-                out.append(col[i])
+    windows = None
+    for row in (_cfg().get("brief") or []) if enabled() else []:
+        verb, cfg = row["verb"], verb_catalog.get(row["verb"])
+        if cfg is None:
+            continue
+        if row.get("windows"):
+            windows = has_windows() if windows is None else windows
+            if not windows:
+                continue
+        props, required = {}, []
+        for name in row.get("takes") or []:
+            optional, name = name.endswith("?"), name.rstrip("?")
+            spec = (cfg.get("params") or {}).get(name) or {}
+            props[name] = {"type": spec.get("type") or "string",
+                           **({"enum": list(spec["enum"])} if spec.get("enum") else {})}
+            if not optional:
+                required.append(name)
+        out.append({"type": "function", "x-mios-verb": verb, "x-mios-permission": cfg.get("permission", "read"),
+                    "function": {"name": verb, "description": str(row.get("does") or ""), "parameters": {
+                        "type": "object", "properties": props, "required": required}}})
     return out
 
 
-def compact_tool_cap() -> int:
-    return int(_cfg().get("compact_tool_cap") or 0)
+def result_chars(processor: bool) -> int:
+    """How much of a tool's result a lane with a small context reads."""
+    return int((_cfg().get("result_chars") or {}).get("cpu" if processor else "gpu") or 0)
 
 
 def time_limit(verb: Optional[dict], default: float) -> float:
@@ -245,62 +264,17 @@ def tool_name(tool: dict) -> str:
     return str((tool.get("function") or {}).get("name") or tool.get("name") or "")
 
 
-def merge_catalogue_tools(tools: list, cats: Iterable[str], verb_catalog: dict,
-                          to_tool: Callable[[str, dict], dict]) -> list:
-    """`tools` plus the matched catalogue tools it lacks. They are appended, so a
-    stable cached tool prefix is kept; compact lanes rank them first themselves."""
+def merge_catalogue_tools(tools: list, verb_catalog: dict, to_tool: Callable[[str, dict], dict]) -> list:
+    """`tools` plus the catalogue tools it lacks. They are appended, so a stable cached prefix is kept."""
     have = {tool_name(t) for t in tools}
     have_verbs = {str(t.get("x-mios-verb") or "") for t in tools}
-    extra = [t for t in catalogue_tools(verb_catalog, to_tool, cats=cats,
-                                        exclude_verbs=have_verbs)
-             if tool_name(t) not in have]
-    return list(tools) + extra
+    return list(tools) + [t for t in catalogue_tools(verb_catalog, to_tool, exclude_verbs=have_verbs)
+                          if tool_name(t) not in have]
 
 
 def _norm(text: str) -> str:
     t = _DASHES_RE.sub("-", str(text or "")).translate(_QUOTES).lower()
     return " ".join(t.split())
-
-
-def _bounded(phrase: str, text: str, *, at_start: bool = False) -> bool:
-    pat = (r"^" if at_start else r"(?<![a-z0-9])") + re.escape(phrase) + r"(?![a-z0-9])"
-    return re.search(pat, text) is not None
-
-
-def _clauses(text: str) -> list:
-    cfg = _cfg()
-    norm = _norm(text)
-    conj = "|".join(re.escape(c) for c in cfg["conjunctions"] if c)
-    pattern = r"[.;:!?\n,()\[\]]+" + (r"|\b(?:" + conj + r")\b" if conj else "")
-    out: list = []
-    for part in re.split(pattern, norm):
-        clause = part.strip(" -'\"")
-        changed = True
-        while clause and changed:
-            changed = False
-            for word in cfg["lead_words"]:
-                if _bounded(word, clause, at_start=True):
-                    clause = clause[len(word):].strip(" -'\"")
-                    changed = True
-                    break
-        if clause:
-            out.append(clause)
-    return out
-
-
-def match_categories(text: str) -> list:
-    """Categories whose clause-leading or anywhere phrases the text carries."""
-    if not enabled() or not str(text or "").strip():
-        return []
-    norm = _norm(text)
-    clauses = _clauses(text)
-    hits: list = []
-    for name, cat in _cfg()["categories"].items():
-        lead = any(_bounded(p, c, at_start=True) for c in clauses for p in cat["leading"])
-        anywhere = any(_bounded(p, norm) for p in cat["anywhere"])
-        if lead or anywhere:
-            hits.append(name)
-    return hits
 
 
 def _user_texts(messages) -> list:
@@ -313,47 +287,6 @@ def _user_texts(messages) -> list:
             if isinstance(c, str) and c.strip():
                 out.append(c)
     return out
-
-
-def action_match(text: str, messages=None, *, followup_words: int = 20) -> list:
-    """Matched categories when at least one is an action category, else [].
-
-    A short follow-up with no trigger of its own ("yes you can, do it") inherits
-    the previous user request's categories."""
-    cats = match_categories(text)
-    if not cats and messages and len(str(text or "").split()) <= followup_words:
-        prior = _user_texts(messages)
-        if prior and prior[-1].strip() == str(text or "").strip():
-            prior = prior[:-1]
-        if prior:
-            cats = match_categories(prior[-1])
-    actions = set(_cfg().get("action_categories") or [])
-    return cats if actions.intersection(cats) else []
-
-
-def ensure_action_route(refined, text: str, messages=None,
-                        verb_catalog: Optional[dict] = None):
-    """Never let a desktop/file/app/terminal request reach a tool-less chat path:
-    promote a chat (or missing) plan to an agent plan and add the catalogue
-    verbs as hints. Deterministic dispatch and multi-task plans stay as they are."""
-    cats = action_match(text, messages)
-    if not cats:
-        return refined
-    plan = dict(refined) if isinstance(refined, dict) else {
-        "refined_text": str(text or ""), "web": False, "news": False,
-        "local_state": False, "needs_location": False, "browser_action": False}
-    if plan.get("intent") in (None, "", "chat"):
-        plan["intent"] = "agent"
-        plan.pop("reply", None)
-    hints = [h for h in (plan.get("hint_tools") or []) if isinstance(h, str)]
-    for v in ranked_verbs(cats, verb_catalog):
-        if v not in hints:
-            hints.append(v)
-    plan["hint_tools"] = hints
-    plan["_tool_categories"] = cats
-    if "web" in cats and not plan.get("web"):
-        plan["web"] = True
-    return plan
 
 
 def _render_catalogue(verb_catalog: Optional[dict]) -> str:
@@ -402,37 +335,33 @@ def grounding_text(verb_catalog: Optional[dict] = None) -> str:
     return body.replace("{catalogue}", _render_catalogue(verb_catalog)).strip()
 
 
-def compact_grounding(verb_catalog: Optional[dict] = None, cats: Optional[Iterable[str]] = None) -> str:
-    """First paragraph of the grounding plus the tools of the matched categories,
-    for compact CPU-lane prompts."""
-    full = grounding_text(verb_catalog)
-    if not full:
-        return ""
-    head = full.split("\n\n", 1)[0].strip()
-    names: list = []
-    if verb_catalog is not None and cats:
-        cap = compact_tool_cap() or None
-        for v in ranked_verbs(cats, verb_catalog)[:cap]:
-            name = str((verb_catalog.get(v) or {}).get("model_name") or "").strip() or v
-            if name not in names:
-                names.append(name)
-    return head + (("\nTools for this request: " + ", ".join(names) + ".") if names else "")
-
-
-def is_refusal(text: str) -> bool:
-    """True for a capability-denial answer (SSOT refusal_phrases)."""
-    if not enabled():
-        return False
-    norm = _norm(text)
-    return bool(norm) and any(p in norm for p in _cfg()["refusals"])
-
-
-def refusal_correction(tool_names: Iterable[str]) -> str:
-    names = [n for n in tool_names if n]
-    return ("CORRECTION: that answer is wrong. You DO have MiOS tools for this request"
-            + (": " + ", ".join(names[:12]) if names else "")
-            + ". Call the matching tool now instead of telling the user you cannot do it "
-              "or asking them to do it by hand. If a tool then fails, report its exact error.")
+async def missing_calls(ask: Callable, request: dict, answer: str, done: Iterable[dict]) -> list:
+    """The tool calls that the last request still needs although the model has answered, so that an answer never
+    only pretends. The model decides: it is asked once more, behind its own answer and with the same tools, so the
+    lane has read all but these few words. `done` are the calls that ran for this request: their tools do
+    not run again, so no text is written twice. `ask` sends a request."""
+    done, last = list(done), (_user_texts(request["messages"]) or [""])[-1]
+    ran = [f"{tool_name(call)} {(call.get('function') or {}).get('arguments') or ''}"[:200] for call in done]
+    question = (f"These tools have run: {'; '.join(ran)}. Is a part of my request still not done? Then call the tool for "
+                "it now. Otherwise say: nothing to do." if ran else
+                # Without the message itself a small model does an earlier request again, after a mere "thanks". Asked
+                # about the message, it calls tools for talk; asked about its own answer, it finds what only pretends.
+                f"No tool has run for my last message, \"{last[-300:]}\". Does your answer to that message say that you "
+                "did or found something just now? Only a tool can do that: call it now. If your answer only talks, say: "
+                "nothing to do.")
+    try:
+        reply = await ask({**request, "stream": False, "temperature": 0, "tool_choice": "auto", "messages": [
+            *request["messages"], {"role": "assistant", "content": answer}, {"role": "user", "content": question}],
+            "stop": ["othing to do"], "chat_template_kwargs": {"enable_thinking": False}})  # more words say nothing
+        calls = reply["choices"][0]["message"].get("tool_calls") or []
+    except Exception as exc:  # noqa: BLE001 -- the answer stays as it is
+        log.info("the answer could not be checked: %s", type(exc).__name__)
+        return []
+    known = {tool_name(call) for call in done}
+    calls = [call for call in calls if tool_name(call) not in known]
+    if calls:
+        log.warning("the answer was not true yet: %s had not run", ", ".join(map(tool_name, calls)))
+    return calls
 
 
 def operates_desktop(tool: str, args: Optional[dict] = None) -> bool:
@@ -474,6 +403,14 @@ def annotate_unavailable(result):
                                        "alternatives": list(spec["alternatives"])}
             return out
     return result
+
+
+def final_failed_text(tools: Iterable[str]) -> str:
+    """The short plain reply when tools ran but no answer could be written ([ai.tool_catalogue].final_failed): it says
+    which tools ran, each once, in their order."""
+    ran = list(dict.fromkeys(str(name) for name in tools if name))
+    text = _cfg().get("final_failed") or ""
+    return text.format(tools=", ".join(ran)) if text and ran else ""
 
 
 def unavailable_text(code: str) -> str:

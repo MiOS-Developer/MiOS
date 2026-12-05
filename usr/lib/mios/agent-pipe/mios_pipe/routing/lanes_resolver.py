@@ -468,6 +468,62 @@ async def _should_bypass_light_cpu_proxy(endpoint: str, model: str) -> bool:
     return direct
 
 
+_mesh_probe = {"ok": False, "ts": -1e9}
+MESH_PAUSE_S = 300
+
+
+def _mesh_url() -> str:
+    port = os.environ.get("MIOS_PORTS_LLM_DISTRIBUTED") or (_toml_section("ports") or {}).get("llm_distributed")
+    return f"http://127.0.0.1:{port}/v1" if port else ""
+
+
+def _mesh_engine_failed() -> None:
+    """A machine of it left in the middle of an answer. It may still listen while it waits for that machine, so
+    nothing is asked of it for a while."""
+    _mesh_probe.update(ok=False, ts=time.monotonic() + MESH_PAUSE_S)
+
+
+async def _mesh_engine():
+    """(url, model) of the llama.cpp engine that computes on all machines (RPC), while it serves here.
+    Its own service proves the machines and the memory first; without them nothing listens."""
+    model = ((_toml_section("llamacpp") or {}).get("distributed") or {}).get("model_name")
+    url = _mesh_url()
+    if not model or not url or _get_client is None:
+        return None
+    if time.monotonic() - _mesh_probe["ts"] > 10:
+        try:
+            reply = await (await _get_client()).get(f"{url}/models", timeout=1.0, headers=_inference_headers(url))
+            _mesh_probe["ok"] = mios_lanes.serves_model(reply, model)
+        except Exception:  # noqa: BLE001 -- not serving: this machine's own engine answers
+            _mesh_probe["ok"] = False
+        _mesh_probe["ts"] = time.monotonic()
+    return (url, model) if _mesh_probe["ok"] else None
+
+
+async def make_way(rows: list) -> list:
+    """The (name, cfg) lanes of [nodes.*] that may work now: while the engine that computes on all machines (RPC) serves,
+    the kinds in [llamacpp.distributed].give_way_lanes leave their processors and memory to it."""
+    if not rows or not await _mesh_engine():
+        return rows
+    kinds = set(((_toml_section("llamacpp") or {}).get("distributed") or {}).get("give_way_lanes") or ())
+    mesh = _mesh_url().rstrip("/")
+    return [(name, cfg) for name, cfg in rows
+            if cfg.get("lane") not in kinds or str(cfg.get("endpoint") or "").rstrip("/") == mesh]
+
+
+async def _own_lanes() -> list:
+    """The engines that speak for this machine, the best first: the one that computes on all machines,
+    its own graphics card, its processor. Another machine's engine is never among them."""
+    if _get_client is None or _is_remote_endpoint is None:
+        return []
+    found = [await _mesh_engine()]
+    if not _is_remote_endpoint(_TOOL_BACKEND_HEAVY) and await _heavy_lane_up():
+        found.append((_TOOL_BACKEND_HEAVY, _TOOL_BACKEND_HEAVY_MODEL))
+    floor = (_cpu_node_base() if await _should_bypass_light_cpu_proxy(_TOOL_BACKEND, _TOOL_BACKEND_MODEL)
+             else _TOOL_BACKEND)
+    return [lane for lane in (*found, (floor, _TOOL_BACKEND_MODEL)) if lane]
+
+
 async def _pick_tool_backend() -> tuple:
     """(url, model) for the client-tools loop -- delegated to the WS-1 unified lane
     resolver: the proven native heavy reasoner when reachable, else the always-on
@@ -475,6 +531,8 @@ async def _pick_tool_backend() -> tuple:
     evidence before a heavy request; model identity alone is insufficient."""
     if mios_native_sharing.primary_enabled():
         return await mios_native_sharing.selected(await _get_client())
+    if (mesh := await _mesh_engine()) is not None:
+        return mesh
     gpu_state = get_gpu_arbiter_state()
     if gpu_state != "AI_EXCLUSIVE" and not _peer_lanes():
         # Proactive Zero-Latency Gaming Failover: GPU is not in AI_EXCLUSIVE mode

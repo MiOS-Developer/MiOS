@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4644,
-  "total_metadata_entries": 3775,
-  "total_hints": 3768,
-  "total_functions_indexed": 2934,
-  "total_related_links": 8084,
+  "total_files_scanned": 4621,
+  "total_metadata_entries": 3751,
+  "total_hints": 3744,
+  "total_functions_indexed": 2915,
+  "total_related_links": 8035,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -6618,6 +6618,20 @@
       "has_shebang": false
     },
     {
+      "path": "tests/ai-requests.py",
+      "hint": "Sends the messages of tests/fixtures/ai-requests.json through the whole agent pipe of a MiOS tree on one real model lane and reports which tools each one started. Every tool is a recording stand-in: nothing is installed, opened, typed or written.",
+      "related": [
+        "/tests/fixtures/ai-requests.json",
+        "/usr/lib/mios/agent-pipe/server.py",
+        "/usr/lib/mios/agent-pipe/mios_dispatch.py",
+        "/usr/lib/mios/agent-pipe/test_mios_requests.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/bake-smoke.sh",
       "hint": "Runtime smoke test harness that boots a built MiOS container image to verify load-bearing binaries, units, and Python compilation from SSOT.",
       "related": [],
@@ -6909,18 +6923,6 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
-    },
-    {
-      "path": "tests/fixtures/mios-vnc/rfb.py",
-      "hint": "A small RFB 3.8 client for tests: VeNCrypt X509Plain sign-in, asks for a desktop size, sends pointer and keys, and reads the server's size changes.",
-      "related": [
-        "tests/test-remote-own-desktop.py",
-        "tools/native/mios-gen/src/remote_desktop.rs"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
     },
     {
       "path": "tests/fixtures/mios-xbox/fixture-identity.toml",
@@ -7600,18 +7602,6 @@
       "has_shebang": true
     },
     {
-      "path": "tests/test-agent-persona.py",
-      "hint": "Automated unit test suite for task_328 Dynamic Agent Persona Synthesis.",
-      "related": [
-        "usr/lib/mios/agent-pipe/mios_persona.py",
-        "usr/lib/mios/agent-pipe/server.py"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "tests/test-agent-pipe-scheduling.py",
       "hint": "Consolidated unit test suite for MiOS Agent Pipe Scheduling domain: continuous batch preemption, quantum slicing, token-bucket quotas, and engine-level priority routing (task_3353 / GATECAT-01).",
       "related": [
@@ -7687,6 +7677,19 @@
         "plant_edge_cases",
         "TestAiMetadataNativeParity"
       ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-ai-requests.py",
+      "hint": "Checks without a model that no word of a message decides what it needs: every message reaches the model the same way, only the model's tool calls run, and an answer that only pretends is made true.",
+      "related": [
+        "/tests/ai-requests.py",
+        "/tests/fixtures/ai-requests.json",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/toolcatalogue.py"
+      ],
+      "functions": [],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -11770,15 +11773,6 @@
       "has_shebang": true
     },
     {
-      "path": "tests/test-refine-guards.py",
-      "hint": "Canonical consolidated refine post-parse guard suite (absorbed tests/test-refine-guard.py, which is now a delegating shim). Deterministic ...",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/tests.md",
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "tests/test-reflection.py",
       "hint": "Smoke-test script for the `reflect_on_step_failure` logic; use to verify that the refine model correctly identifies and corrects malformed tool ...",
       "related": [],
@@ -11810,23 +11804,6 @@
         "RenderedConfigOnRealWayvnc",
         "FirewallVerb",
         "PreChangeNegative"
-      ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tests/test-remote-own-desktop.py",
-      "hint": "Opt-in end-to-end check of a remote connection's own MiOS desktop (MIOS_REMOTE_DESKTOP_LIVE=1): the real `mios-gen remote-desktop vnc-serve`, wayvnc, the headless desktop and an RFB client on 127.0.0.1 -- nothing starts before sign-in, the display takes the client's size, pointer and keys arrive in it, a second connection comes back to the same windows, and neither input devices nor the user manager of the machine change.",
-      "related": [
-        "tools/native/mios-gen/src/nested_headless.rs",
-        "tools/native/mios-gen/src/remote_desktop.rs",
-        "tests/fixtures/mios-vnc/rfb.py",
-        "usr/share/doc/mios/remote-desktop.md"
-      ],
-      "functions": [
-        "outer",
-        "Desk"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -11913,17 +11890,6 @@
       "hint": "Automated unit test suite for WS-AI model route table hot-reload.",
       "related": [
         "usr/lib/mios/agent-pipe/mios_route_reload.py"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tests/test-sample-tune.py",
-      "hint": "Automated unit test suite for WS-AI dynamic sampling scheduler.",
-      "related": [
-        "usr/lib/mios/agent-pipe/mios_sample_tune.py"
       ],
       "functions": [],
       "doc": null,
@@ -12767,30 +12733,6 @@
       "related": [
         "usr/lib/mios/agent-pipe/mios_tool_timeout.py",
         "tests/test-tool-timeout.py"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tests/test-topbar-ssot-live.py",
-      "hint": "LIVE opt-in (MIOS_LIVE_NESTED=1) pictures and checks of the ONE top bar ([desktop.topbar.layout]) in an OWNED",
-      "related": [
-        "tests/test-topbar-ssot.py",
-        "usr/share/mios/quickshell/PanelWindow.qml",
-        "usr/share/mios/mios.toml"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tests/test-topbar-ssot.py",
-      "hint": "The ONE top bar of every output ([desktop.topbar.layout], PanelWindow.qml): the focused window's controls ride in",
-      "related": [
-        "usr/share/mios/mios.toml [desktop.topbar.layout] [desktop.topbar.visibility] [desktop.mobile]"
       ],
       "functions": [],
       "doc": null,
@@ -15270,22 +15212,6 @@
       "has_shebang": false
     },
     {
-      "path": "tools/native/mios-gen/src/nested_headless.rs",
-      "hint": "The MiOS desktop without a screen that a remote connection gets (`mios-gen nested-session --target headless`,",
-      "related": [
-        "tools/native/mios-gen/src/nested_session.rs",
-        "tools/native/mios-gen/src/wl_screenless.rs"
-      ],
-      "functions": [
-        "Desk",
-        "Session",
-        "Clients"
-      ],
-      "doc": null,
-      "comment_style": "slash",
-      "has_shebang": false
-    },
-    {
       "path": "tools/native/mios-gen/src/nested_session.rs",
       "hint": "Isolated native MiOS desktop sessions for many uses: a parent PiP/window (default), a whole attached output for a second local user, the parent's remote display output (RDP/VNC), or a Hypr3D room window; per-session seat/user identity, private tmux namespace and assigned evdev nodes bound into its namespace.",
       "related": [
@@ -15332,9 +15258,8 @@
     },
     {
       "path": "tools/native/mios-gen/src/remote_desktop.rs",
-      "hint": "[remote.sessions] + [remote.transports] + [remote.vnc] consumer: the desktop session type -> remote transport map with per-host availability and how a client reaches the host on the tailnet (`transports`; a WSL guest: its Windows host's address), the VNC transport -- wayvnc attached per connection to the person's own desktop without a screen (nested_headless.rs) or, on [ports].vnc_live, to the live one, PAM auth inside VeNCrypt X.509 TLS with a host certificate generated on first start (`vnc-enabled`, `vnc-config`, `vnc-serve`) -- and its tailnet-only firewalld allowance (`firewall`).",
+      "hint": "[remote.sessions] + [remote.transports] + [remote.vnc] consumer: the desktop session type -> remote transport map with per-host availability and how a client reaches the host on the tailnet (`transports`; a WSL guest: its Windows host's address), the VNC transport into the operator's LIVE MiOS (Hyprland) session -- wayvnc on a dedicated HEADLESS-* output so it works without a physical display, PAM auth inside VeNCrypt X.509 TLS with a host certificate generated on first start (`vnc-enabled`, `vnc-config`, `vnc-serve`, `vnc-stop`) -- and its tailnet-only firewalld allowance (`firewall`).",
       "related": [
-        "tools/native/mios-gen/src/nested_headless.rs",
         "tools/native/mios-service-core/src/remote_avail.rs",
         "tools/native/mios-service-core/src/tailnet.rs",
         "usr/share/mios/mios.toml [remote.vnc]",
@@ -15350,7 +15275,6 @@
         "wayvnc_config",
         "wayvnc_argv",
         "HostFacts",
-        "attach",
         "sessions_report",
         "Firewall",
         "firewall_apply",
@@ -15579,22 +15503,6 @@
         "tools/native/mios-gen/src/gpu_topology.rs"
       ],
       "functions": [],
-      "doc": null,
-      "comment_style": "slash",
-      "has_shebang": false
-    },
-    {
-      "path": "tools/native/mios-gen/src/wl_screenless.rs",
-      "hint": "The parent of a MiOS desktop that has no screen (`mios-gen nested-session --target headless`): a Wayland server",
-      "related": [
-        "tools/native/mios-gen/src/nested_session.rs",
-        "tools/native/mios-gen/src/wl_device_proxy.rs (wire helpers)"
-      ],
-      "functions": [
-        "Screenless",
-        "serve",
-        "Client"
-      ],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -19595,15 +19503,6 @@
       "has_shebang": false
     },
     {
-      "path": "usr/lib/mios/agent-pipe/mios_classify.py",
-      "hint": "Re-export shim for mios_pipe.routing.classify",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/lib/mios/agent-pipe/mios_clusterhealth.py",
       "hint": "Re-export shim for mios_pipe.kernel.clusterhealth",
       "related": [],
@@ -20190,18 +20089,6 @@
       "has_shebang": false
     },
     {
-      "path": "usr/lib/mios/agent-pipe/mios_persona.py",
-      "hint": "Dynamic agent persona synthesis based on task domain classification.",
-      "related": [
-        "usr/lib/mios/agent-pipe/server.py",
-        "usr/share/mios/ai/system.md"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "usr/lib/mios/agent-pipe/mios_pg.py",
       "hint": "Re-export shim for mios_pipe.memory.pg",
       "related": [],
@@ -20455,17 +20342,13 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/context/time_window.py",
-      "hint": "Requested publication window (news freshness intent) for the refiner: the prompt and JSON schema the classifier fills, validation of the model's bounds, and the narrow today/yesterday/tomorrow resolution. Moved verbatim out of context/grounding.py, which re-exports every name.",
+      "hint": "Validates the publication window of a news request: whole dates, in order, not in the future.",
       "related": [
         "usr/lib/mios/agent-pipe/mios_pipe/context/grounding.py",
-        "usr/lib/mios/agent-pipe/mios_pipe/routing/refine.py",
-        "usr/lib/mios/agent-pipe/mios_pipe/lifecycle/verity.py",
-        "usr/lib/mios/agent-pipe/test_mios_refine.py"
+        "usr/lib/mios/agent-pipe/mios_pipe/lifecycle/verity.py"
       ],
       "functions": [
-        "_validate_requested_time_window",
-        "_temporal_reference_prompt",
-        "_refine_requested_time_window"
+        "_validate_requested_time_window"
       ],
       "doc": "usr/share/doc/mios/manual/context.md",
       "comment_style": "hash",
@@ -21001,25 +20884,6 @@
       "has_shebang": false
     },
     {
-      "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/classify.py",
-      "hint": "Layer-1 micro-LLM CLASSIFIER cluster, extracted verbatim from server.py",
-      "related": [
-        "server.py",
-        "mios_config.py",
-        "mios_jsonsalvage.py",
-        "mios_chat.py",
-        "mios_refine.py"
-      ],
-      "functions": [
-        "classify_intent",
-        "_route_domain",
-        "configure"
-      ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/conductor.py",
       "hint": "MiOS system and orchestration module providing constrained conductor capabilities.",
       "related": [
@@ -21173,7 +21037,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/mesh_answer.py",
-      "hint": "One question, all machines: the fastest lane writes the answer at once, every other lane thinks about the same question and adds what is missing.",
+      "hint": "One question, all machines, one answer: the parts are made at the same time on every lane, the strongest engine of the mesh speaks and checks.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/routing.md",
@@ -21417,15 +21281,6 @@
       "has_shebang": false
     },
     {
-      "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/refine.py",
-      "hint": "REFINE intent-classifier extracted verbatim from server.py (refactor R5/mios_refine wave).",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/routing.md",
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/reflect.py",
       "hint": "Reflection / self-assessment cluster extracted verbatim from server.py (strangler-fig wave).",
       "related": [],
@@ -21463,7 +21318,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/routing.py",
-      "hint": "ROUTING layer extracted verbatim from server.py (refactor R2/mios_routing wave).",
+      "hint": "The tool groups of [routing.domains], with the database overlay of their members.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/routing.md",
@@ -21526,7 +21381,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/toolcatalogue.py",
-      "hint": "The ONE MiOS tool catalogue every AI entry point exposes (SSOT [ai.tool_catalogue]): catalogue verbs and OpenAI tool specs, action-intent matching for routing, the shared capability grounding, refusal detection, the [computer_use] approval gate and executor-unavailable annotation.",
+      "hint": "The ONE MiOS tool catalogue every AI entry point exposes (SSOT [ai.tool_catalogue]): catalogue verbs and OpenAI tool specs, the short tool list from which the model decides, the check for an answer that a tool is missing from, the shared capability grounding, the [computer_use] approval gate and executor-unavailable annotation.",
       "related": [
         "usr/share/mios/mios.toml",
         "usr/share/mios/ai/tool-grounding.md",
@@ -21544,8 +21399,8 @@
         "enabled",
         "categories",
         "catalogue_verbs",
-        "ranked_verbs",
-        "compact_tool_cap",
+        "brief_tools",
+        "result_chars",
         "model_names",
         "mcp_tool_names",
         "mcp_tools_of",
@@ -21553,13 +21408,8 @@
         "catalogue_tools",
         "tool_name",
         "merge_catalogue_tools",
-        "match_categories",
-        "action_match",
-        "ensure_action_route",
+        "missing_calls",
         "grounding_text",
-        "compact_grounding",
-        "is_refusal",
-        "refusal_correction",
         "approval_required",
         "approval_reason",
         "annotate_unavailable",
@@ -21931,15 +21781,6 @@
       "has_shebang": false
     },
     {
-      "path": "usr/lib/mios/agent-pipe/mios_refine.py",
-      "hint": "Re-export shim for mios_pipe.routing.refine",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/lib/mios/agent-pipe/mios_reflect.py",
       "hint": "Re-export shim for mios_pipe.routing.reflect",
       "related": [],
@@ -22022,18 +21863,6 @@
       "path": "usr/lib/mios/agent-pipe/mios_ruleof2.py",
       "hint": "Re-export shim for mios_pipe.routing.ruleof2",
       "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/lib/mios/agent-pipe/mios_sample_tune.py",
-      "hint": "Dynamic sampling hyperparameter scheduler based on task entropy estimation.",
-      "related": [
-        "usr/lib/mios/agent-pipe/server.py",
-        "tests/test-sample-tune.py"
-      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -22702,18 +22531,6 @@
       "has_shebang": false
     },
     {
-      "path": "usr/lib/mios/agent-pipe/test_mios_classify.py",
-      "hint": "Stdlib unit tests for mios_classify (layer-1 micro-LLM classifiers).",
-      "related": [
-        "mios_classify.py",
-        "mios_config.py"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/lib/mios/agent-pipe/test_mios_clusterhealth.py",
       "hint": "Stdlib unit test for mios_clusterhealth -- the cluster/scheduler/health route LOGIC extracted VERBATIM from server.py (refactor ROUTE-SURFACE wave).",
       "related": [],
@@ -23240,7 +23057,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_mesh_answer.py",
-      "hint": "Tests of mesh_answer: the fastest lane answers at once, the next one goes on when it fails, the others add what is missing.",
+      "hint": "Tests of mesh_answer: the strongest engine of the mesh speaks and checks, all lanes make the parts at the same time, the next lane goes on when one fails.",
       "related": [
         "mios_pipe/routing/mesh_answer.py",
         "mios_pipe/routing/fanout.py"
@@ -23316,15 +23133,6 @@
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_pdp.py",
       "hint": "Standalone assert-script unit test for mios_pdp (WS-A9 PDP capability gate).",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/agent-pipe.md",
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "usr/lib/mios/agent-pipe/test_mios_persona.py",
-      "hint": "Standalone unit test for mios_persona sibling module.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
@@ -23496,15 +23304,6 @@
       "has_shebang": true
     },
     {
-      "path": "usr/lib/mios/agent-pipe/test_mios_refine.py",
-      "hint": "Offline refine regressions using canned completions and real HTTPX streaming transports; no server process, database, network or pytest.",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/agent-pipe.md",
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "usr/lib/mios/agent-pipe/test_mios_reflect.py",
       "hint": "Standalone assert-script unit test for mios_reflect (strangler-fig extraction). Pure stdlib, no server.py/DB/network/pytest.",
       "related": [],
@@ -23584,15 +23383,6 @@
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
       "has_shebang": false
-    },
-    {
-      "path": "usr/lib/mios/agent-pipe/test_mios_sample_tune.py",
-      "hint": "Standalone unit test for mios_sample_tune sibling module.",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/agent-pipe.md",
-      "comment_style": "hash",
-      "has_shebang": true
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_sandbox.py",
@@ -23855,7 +23645,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_tool_catalogue.py",
-      "hint": "Regression suite for the ONE MiOS tool catalogue: every agent-pipe entry (native loop, Hermes TUI / Open WebUI client-tools turns) gets the full SSOT catalogue and the shared grounding, desktop/app/file intents route to a tool lane, refusal-type answers are caught, and the computer-use approval gate and unavailable reasons hold.",
+      "hint": "Regression suite for the ONE MiOS tool catalogue: every agent-pipe entry (native loop, Hermes TUI / Open WebUI client-tools turns) gets the full SSOT catalogue and the shared grounding, an answer that only pretends becomes the tool call that it lacks, and the computer-use approval gate and unavailable reasons hold.",
       "related": [
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/toolcatalogue.py",
         "/usr/lib/mios/agent-pipe/test_mios_tool_catalogue.py",
@@ -28363,21 +28153,6 @@
       "has_shebang": false
     },
     {
-      "path": "usr/lib/systemd/user/mios-desktop-session@.service",
-      "hint": "A MiOS desktop without a screen for remote connections (instance = seat label): own compositor, outputs, input, sound, D-Bus and runtime directory -- `mios-gen nested-session --target headless`.",
-      "related": [
-        "tools/native/mios-gen/src/nested_headless.rs",
-        "tools/native/mios-gen/src/nested_session.rs",
-        "usr/lib/systemd/user/mios-vnc.service",
-        "usr/share/doc/mios/remote-desktop.md",
-        "mios.toml [desktop.nested.targets.headless]"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/lib/systemd/user/mios-hardware-fallback.service",
       "hint": "Automated network and audio fallback manager with operator desktop alert daemon (task_476, task_2709).",
       "related": [],
@@ -28480,25 +28255,10 @@
       "has_shebang": false
     },
     {
-      "path": "usr/lib/systemd/user/mios-vnc-live.service",
-      "hint": "wayvnc into the live MiOS session's own screen, for a connection that asks for it ([ports].vnc_live, [remote.vnc].share_live); same sign-in as mios-vnc.service, no output is added.",
-      "related": [
-        "tools/native/mios-gen/src/remote_desktop.rs",
-        "usr/lib/systemd/user/mios-vnc.service",
-        "usr/share/doc/mios/remote-desktop.md",
-        "mios.toml [remote.vnc]"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/lib/systemd/user/mios-vnc.service",
-      "hint": "wayvnc into the person's own MiOS desktop without a screen: TLS with PAM sign-in on [ports].vnc, gated by [remote.vnc].enabled -- `mios-gen remote-desktop vnc-serve`.",
+      "hint": "wayvnc into the operator's live MiOS (Hyprland) session on a HEADLESS-* output: TLS with PAM sign-in on [ports].vnc, gated by [remote.vnc].enabled -- `mios-gen remote-desktop vnc-serve`.",
       "related": [
         "tools/native/mios-gen/src/remote_desktop.rs",
-        "usr/lib/systemd/user/mios-desktop-session@.service",
         "usr/lib/systemd/system/mios-vnc-firewall.service",
         "usr/lib/pam.d/wayvnc",
         "usr/share/doc/mios/remote-desktop.md",
@@ -33522,7 +33282,7 @@
     },
     {
       "path": "usr/libexec/mios/mios-portal-probe",
-      "hint": "MiOS-Portal live probe: launches an isolated headless MiOS-Portal (temporary profile, its own memory-capped user scope, Marionette) and checks (layout) the sketch layout against [desktop.portal.gecko.layout] with per-state screenshots and DOM geometry, (beyond) that what comes next in a page lies under its pinned panels, or (egress) that no DNS lookup or socket leaves loopback, tracking every process of the scope's cgroup (the real firefox-bin and its children, never a wrapper PID).",
+      "hint": "MiOS-Portal live probe: launches an isolated headless MiOS-Portal (temporary profile, its own memory-capped user scope, Marionette) and checks (layout) the sketch layout against [desktop.portal.gecko.layout] with per-state screenshots and DOM geometry, (beyond) that what comes next in a page lies under its pinned panels, (assistants) that the browser still puts a question into an assistant's text box, or (egress) that no DNS lookup or socket leaves loopback, tracking every process of the scope's cgroup (the real firefox-bin and its children, never a wrapper PID).",
       "related": [
         "usr/share/mios/mios.toml",
         "src/mios-portal/install/",
@@ -43000,7 +42760,7 @@
     },
     {
       "path": "usr/share/doc/mios/remote-desktop.md",
-      "hint": "Operator guide for the remote desktop transports per desktop session type: the [remote.sessions] map (MiOS/Hyprland -> RDP live or VNC, GNOME -> the GRD remote login on [ports].rdp, MiOS-Tmux -> SSH or ttyd), the desktop of one's own a remote connection gets (mios-desktop-session@.service), what opens where in it, the shared live screen, the VNC transport (PAM over TLS, tailnet-only firewall), and how headless Hyprland and headless GNOME behave inside the MiOS-DEV WSL guest.",
+      "hint": "Operator guide for the remote desktop transports per desktop session type: the [remote.sessions] map (MiOS/Hyprland -> RDP live or VNC, GNOME -> the GRD remote login on [ports].rdp, MiOS-Tmux -> SSH or ttyd), the VNC transport into the live Hyprland session on a headless output (mios-vnc.service, PAM over TLS, tailnet-only firewall), and how headless Hyprland and headless GNOME behave inside the MiOS-DEV WSL guest.",
       "related": [
         "usr/share/mios/mios.toml",
         "tools/native/mios-gen/src/remote_desktop.rs",
@@ -43642,7 +43402,6 @@
         "/usr/share/mios/ai/hermes-soul-full.md",
         "/usr/share/mios/hermes/skills/",
         "/usr/share/mios/mios.toml",
-        "/usr/share/mios/ai/refusal-patterns.txt",
         "/usr/share/mios/llamacpp/mios-llm-light.yaml",
         "mios-window-active",
         "mios-find",
@@ -43668,26 +43427,6 @@
       "functions": [],
       "doc": null,
       "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/share/mios/ai/refusal-patterns.txt",
-      "hint": "Canonical regex list of phrases indicating agent refusal, hedging, or fabrication, used by mios-agent-nudger, mios-delegation-prefilter, and mios-agent-pipe to detect and intercept non-compliant responses.",
-      "related": [
-        "/usr/share/mios/ai/refusal-patterns.txt",
-        "/usr/share/mios/hermes/skills/launch-app/",
-        "mios-agent-nudger",
-        "mios-delegation-prefilter",
-        "mios-agent-pipe",
-        "mios-windows",
-        "mios-find",
-        "mios-window-active",
-        "mios-pc-control",
-        "mios-gui"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
       "has_shebang": false
     },
     {
@@ -45380,15 +45119,6 @@
       "has_shebang": false
     },
     {
-      "path": "usr/share/mios/owui/pipes/mios_antimeta_filter.py",
-      "hint": "Processes the OWUI output stream to wrap meta-narrative and reasoning lines in <think> tags for collapsible UI rendering while stripping hard...",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/owui.md",
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/share/mios/owui/pipes/mios_sidecar_filter.py",
       "hint": "Injects sibling-agent activities (Sys-Agent, nudger, log-watcher, cron-director) into the OWUI chat stream by polling state files and emitting...",
       "related": [],
@@ -45418,15 +45148,6 @@
     {
       "path": "usr/share/mios/owui/pipes/mios_swarm_forcetool_filter.py",
       "hint": "Injects force_tool=true into the request body to force the executor proxy to use tool_choice=required, preventing models from narratin...",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/owui.md",
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/share/mios/owui/tool-hints.yaml",
-      "hint": "Source of truth for the MiOS-Agent refine pipe; maps canonical_verbs to intent descriptions and examples to make the model tool-aware and steer it toward specific shims like mios-find or mios-web-search.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/owui.md",
@@ -46160,7 +45881,7 @@
     },
     {
       "path": "usr/share/mios/quickshell/PanelWindow.qml",
-      "hint": "MiOS top bar, the ONE bar of every output ([desktop.topbar.layout]): the monitor, a remote or phone display,",
+      "hint": "MiOS status island. Width follows its live contents: drawer mark, workspace, network/sound/battery, system",
       "related": [
         "usr/share/mios/quickshell/Theme.qml",
         "usr/share/mios/quickshell/MeltPopup.qml"
@@ -47373,18 +47094,6 @@
       "has_shebang": false
     },
     {
-      "path": "usr/share/mios/wayvnc/detached-size.patch",
-      "hint": "wayvnc that listens detached (mios-gen remote-desktop vnc-serve) keeps the size a client asks for until it is attached to an output; applied by automation/70-bake-wayvnc-upstream.sh.",
-      "related": [
-        "automation/70-bake-wayvnc-upstream.sh",
-        "tools/native/mios-gen/src/remote_desktop.rs"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/share/mios/web/Containerfile",
       "hint": "Consolidated web tools container image ('mios-web') deriving FROM localhost/mios-base. Combines searxng + firecrawl + crawl4ai.",
       "related": [
@@ -47765,18 +47474,6 @@
         "usr/libexec/mios/mios-terminal",
         "src/mios-rs/miosd/src/sessions.rs",
         "usr/share/mios/mios.toml [terminal.sessions]"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/share/wireplumber/wireplumber.conf.d/50-mios-desktop-session.conf",
-      "hint": "WirePlumber profile of a MiOS desktop without a screen: it manages streams and the remote client's speaker and microphone, opens no sound card, camera or Bluetooth device and keeps no state, so the live session's sound stays untouched. Used only with `wireplumber -p mios-desktop-session`.",
-      "related": [
-        "tools/native/mios-gen/src/nested_headless.rs",
-        "usr/share/mios/mios.toml [desktop.nested.targets.headless]"
       ],
       "functions": [],
       "doc": null,

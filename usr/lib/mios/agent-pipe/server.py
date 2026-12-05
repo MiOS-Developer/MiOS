@@ -209,14 +209,12 @@ from mios_config import (   # noqa: E402
     PLANNER_MAX_TOKENS,
     PLANNER_MAX_NODES,
     PLANNER_REFLEXION_CAP,
-    _ROUTER_SYSTEM,
     REFINE_ENABLED,
     REFINE_MODEL,
     REFINE_ENDPOINT,
     REFINE_TIMEOUT_S,
     REFINE_ATTEMPTS,
     REFINE_MAX_TOKENS,
-    REFINE_BYPASS_CHARS,
     REFINE_KEEP_ALIVE,
     JUDGE_EXAMPLES,
     _PG_ENABLED,
@@ -814,6 +812,7 @@ async def lifespan(app):
         except Exception as e:
             log.warning("app inventory warmup failed: %s", e)
     asyncio.create_task(_warm())
+    asyncio.create_task(_read_ahead())
 
     if AUDIT_CHAIN_ENABLE:
         await mios_audit.seed_from_db(_mios_pg.execute)
@@ -838,8 +837,7 @@ async def lifespan(app):
     if (_qn := await sys.modules["mios_policy"].quota_preload()):
         log.info("quota ledger: %d principal budget(s) restored", _qn)
 
-    for _pn, _pc in (("router", _ROUTER_SYSTEM), ("refine", _REFINE_SYSTEM),
-                     ("polish", _POLISH_SYSTEM), ("planner", _PLANNER_SYSTEM),
+    for _pn, _pc in (("polish", _POLISH_SYSTEM), ("planner", _PLANNER_SYSTEM),
                      ("reflect", _REFLECT_SYSTEM), ("swarm", _SWARM_SYSTEM),
                      ("dci_critic", _DCI_CRITIC_SYSTEM),
                      ("dci_framer", _DCI_FRAMER_SYSTEM),
@@ -1594,9 +1592,7 @@ from mios_toolexec import (   # noqa: E402
 
 from mios_secondary_loop import _tool_call_sig  # noqa: E402
 
-from mios_secondary_loop import _DISCLAIM_MARKERS, _looks_like_disclaimer  # noqa: E402
 
-from mios_secondary_loop import _TOOL_NUDGE  # noqa: E402
 
 SECONDARY_REPLAN_MAX = int(os.environ.get("MIOS_SECONDARY_REPLAN_MAX", "") or _AGENT_PIPE_TOML.get("replan_max", 5))
 DAG_REPLAN_MAX = int(os.environ.get("MIOS_DAG_REPLAN_MAX", "1") or 1)
@@ -1685,41 +1681,9 @@ _VERB_CATALOG_RENDERED = _render_verb_catalog(_VERB_CATALOG)
 
 from mios_routing import (  # noqa: E402
     _load_routing_domains,
-    _load_routing_phrases,
-    _load_launch_fillers,
-    _deterministic_action_route,
 )
 
 _ROUTING_DOMAINS, _ROUTING_ENABLE = _load_routing_domains()
-
-from mios_classify import classify_intent, _route_domain  # noqa: E402
-sys.modules["mios_classify"].configure(
-    verb_catalog=_VERB_CATALOG,
-    routing_domains=_ROUTING_DOMAINS,
-    routing_enable=_ROUTING_ENABLE,
-    db_create=_db_create,
-    db_post=_db_post,
-    db_fire=_db_fire,
-)
-
-_LAUNCH_FILLERS = _load_launch_fillers()
-_LAUNCH_LEAD_WORDS = frozenset(_load_routing_phrases("launch_target_lead_phrases"))
-_LAUNCH_TRAIL_WORDS = frozenset(_load_routing_phrases("launch_target_trail_phrases"))
-_REMEMBER_TRIGGERS = _load_routing_phrases("remember_trigger_phrases")
-_WEB_SEARCH_TRIGGERS = _load_routing_phrases("web_search_trigger_phrases")
-_WEB_SEARCH_CONTEXTS = _load_routing_phrases("web_search_trigger_contexts")
-_LOCATION_SENSITIVE_PHRASES = _load_routing_phrases("location_sensitive_phrases")
-_BROWSER_ACTION_VERBS = _load_routing_phrases("browser_action_verbs")
-_BROWSER_ACTION_ALT = "|".join(re.escape(p) for p in _BROWSER_ACTION_VERBS)
-_COMPOUND_CONJUNCTIONS = _load_routing_phrases("compound_conjunctions")
-_COMPOUND_ACTIONS = _load_routing_phrases("compound_actions")
-_COMPOUND_CONNECTIVES = _load_routing_phrases("compound_connectives")
-_LAUNCH_FOLLOWUP_PHRASES = _load_routing_phrases("launch_followup_phrases")
-_LAUNCH_RETRY_PHRASES = _load_routing_phrases("launch_retry_phrases")
-_LAUNCH_FOLLOWUP_EXCLUDE_PHRASES = _load_routing_phrases("launch_followup_exclude_phrases")
-_COMPOUND_CONJ_ALT = "|".join(re.escape(p) for p in _COMPOUND_CONJUNCTIONS)
-_COMPOUND_ACTION_ALT = "|".join(re.escape(p) for p in _COMPOUND_ACTIONS)
-_COMPOUND_CONNECTIVE_ALT = "|".join(re.escape(p) for p in _COMPOUND_CONNECTIVES)
 
 _OS_CONTROL_SECTION = os.environ.get(
     "MIOS_OS_CONTROL_SECTION", "Window / app launch")
@@ -1760,22 +1724,7 @@ _OS_CONTROL_ACTION_VERBS = frozenset(
 )
 _LAUNCH_VERBS = frozenset({"open_app", "launch_app", "launch_verified", "open_url"})
 
-_LAUNCH_TRIGGERS = frozenset(
-    v.split("_", 1)[0] for v in _LAUNCH_VERBS if v in _FASTPATH_VERBS)
-
-sys.modules["mios_routing"].configure(
-    logger=log,
-    compound_action_alt=_COMPOUND_ACTION_ALT,
-    compound_connective_alt=_COMPOUND_CONNECTIVE_ALT,
-    fastpath_verbs=_FASTPATH_VERBS,
-    launch_triggers=_LAUNCH_TRIGGERS,
-    launch_fillers=_LAUNCH_FILLERS,
-    launch_lead_words=_LAUNCH_LEAD_WORDS,
-    launch_trail_words=_LAUNCH_TRAIL_WORDS,
-    launch_followup_phrases=_LAUNCH_FOLLOWUP_PHRASES,
-    launch_retry_phrases=_LAUNCH_RETRY_PHRASES,
-    launch_followup_exclude_phrases=_LAUNCH_FOLLOWUP_EXCLUDE_PHRASES,
-)
+sys.modules["mios_routing"].configure(logger=log)
 
 OS_CONTROL_RETRY_ATTEMPTS = int(os.environ.get("MIOS_OS_CONTROL_RETRY", "2") or 2)
 OS_CONTROL_RETRY_SETTLE_S = float(
@@ -1972,15 +1921,6 @@ from mios_pipe.context.scratchpad import (
     _scratchpad_render,
     configure as _configure_scratchpad,
 )
-
-from mios_refine import (  # noqa: E402
-    _REFINE_SYSTEM,
-    _REFINE_SYSTEM_LITE,
-    _critic_refine_agent,
-    _salvage_refine_dispatch,
-    refine_intent,
-)
-refine_intent = _traced_stage("refine")(refine_intent)  # noqa: E402  WS-A8 span
 
 RAG_ENABLED = os.environ.get(
     "MIOS_AGENT_PIPE_RAG_ENABLED", "true").lower() not in {"false", "0", "no"}
@@ -2302,14 +2242,6 @@ from mios_reflect import (   # noqa: E402
     _recent_tool_history,
     _judge_answer_satisfied,
 )
-from mios_persona import (   # noqa: E402  -- task_328 Dynamic Agent Persona Synthesis
-    DomainCategory,
-    PersonaClassifier,
-    PersonaSynthesizer,
-    classify_intent as classify_persona_intent,
-    synthesize_persona_prompt,
-    get_domain_guidelines,
-)
 from mios_deliberate import (   # noqa: E402  -- task_329 Bounded Reflection Loop Convergence
     DeliberationConfig,
     DeliberationState,
@@ -2352,11 +2284,6 @@ KNOWLEDGE_RECALL_STRICT_SCORE = _cfg_num(
     _KN_TOML, "MIOS_KNOWLEDGE_RECALL_STRICT_SCORE", "recall_strict_score", 0.82, float)
 KNOWLEDGE_RECALL_PREF_MIN_SCORE = _cfg_num(
     _KN_TOML, "MIOS_KNOWLEDGE_RECALL_PREF_MIN_SCORE", "recall_pref_min_score", 0.50, float)
-_RECALL_POSSESSIVE_RE = re.compile(
-    r"\b(" + "|".join(re.escape(w) for w in (_load_routing_phrases("recall_possessives") or _load_routing_phrases("launch_target_lead_phrases"))) + r")\b",
-    re.I
-)
-
 from mios_knowledge import (   # noqa: E402
     MEMORY_GUARD_MODE,
     _recall_floor,
@@ -2464,12 +2391,6 @@ from mios_skills import (  # noqa: E402
     _slug_for_skill, _render_skill_md, _write_skill_md_fire,
 )
 
-CRITIC_REFINE_ENABLED = os.environ.get(
-    "MIOS_AGENT_PIPE_CRITIC_REFINE", "1") not in ("0", "false", "False", "")
-CRITIC_REFINE_MAX = int(os.environ.get(
-    "MIOS_AGENT_PIPE_CRITIC_REFINE_MAX", "1"))
-CRITIC_REFINE_MIN_CHARS = int(os.environ.get(
-    "MIOS_AGENT_PIPE_CRITIC_REFINE_MIN_CHARS", "500"))
 
 _HIGH_PRIVILEGE_CURATED = {
     "service_restart",
@@ -2854,42 +2775,6 @@ sys.modules["mios_fanout"].configure(
     db_post=_db_post,
     db_fire=_db_fire,
 )
-
-sys.modules["mios_refine"].configure(
-    logger=log,
-    agent_registry=_AGENT_REGISTRY,
-    verb_catalog=_VERB_CATALOG,
-    routed_domain_var=_routed_domain_var,
-    over_global_ceiling=_over_global_ceiling,
-    resolve_verb_key=_resolve_verb_key,
-    route_domain=_route_domain,
-    db_fire=_db_fire,
-    db_post=_db_post,
-    db_create=_db_create,
-    refine_enabled=REFINE_ENABLED,
-    refine_model=REFINE_MODEL,
-    refine_endpoint=REFINE_ENDPOINT,
-    refine_max_tokens=REFINE_MAX_TOKENS,
-    refine_timeout_s=REFINE_TIMEOUT_S,
-    refine_attempts=REFINE_ATTEMPTS,
-    os_control_verbs_rendered=_OS_CONTROL_VERBS_RENDERED,
-    browser_action_alt=_BROWSER_ACTION_ALT,
-    web_search_triggers=_WEB_SEARCH_TRIGGERS,
-    web_search_contexts=_WEB_SEARCH_CONTEXTS,
-    remember_triggers=_REMEMBER_TRIGGERS,
-    fastpath_verbs=_FASTPATH_VERBS,
-    routing_enable=_ROUTING_ENABLE,
-    routing_domains=_ROUTING_DOMAINS,
-    emit_session_event=_emit_session_event,
-    critic_refine_enabled=CRITIC_REFINE_ENABLED,
-    critic_refine_max=CRITIC_REFINE_MAX,
-    critic_refine_min_chars=CRITIC_REFINE_MIN_CHARS,
-    chat_chars=(_toml_section("refine") or {}).get("chat_chars"),
-    dispatch_chars=(_toml_section("refine") or {}).get("dispatch_chars"),
-    promote_chars=(_toml_section("refine") or {}).get("promote_chars"),
-    dispatch_arg_max_words=(_toml_section("refine") or {}).get("dispatch_arg_max_words"),
-)
-from mios_refine import _REFINE_SYSTEM  # noqa: E402,F811
 
 sys.modules["mios_planner"].configure(
     verb_catalog_rendered=_VERB_CATALOG_RENDERED,
@@ -3443,7 +3328,6 @@ async def _reload_membership(reason: str = "manual") -> dict:
         _AGENT_REGISTRY = _reg
         _rebuild_blade_topology()
         sys.modules["mios_fanout"].configure(agent_registry=_AGENT_REGISTRY)
-        sys.modules["mios_refine"].configure(agent_registry=_AGENT_REGISTRY)
         sys.modules["mios_planner"].configure(agent_registry=_AGENT_REGISTRY)
         sys.modules["mios_agent_call"].configure(agent_registry=_AGENT_REGISTRY)
         sys.modules["mios_policy"].configure(agent_registry=_AGENT_REGISTRY)
@@ -3587,7 +3471,6 @@ sys.modules["mios_knowledge"].configure(   # noqa: E402
     agent_memory_table=AGENT_MEMORY_TABLE,
     agent_memory_recall_k=AGENT_MEMORY_RECALL_K,
     agent_memory_recall_min_score=AGENT_MEMORY_RECALL_MIN_SCORE,
-    recall_possessive_re=_RECALL_POSSESSIVE_RE,
     knowledge_url_re=_KNOWLEDGE_URL_RE,
     emb_model=EMB_MODEL,
     emb_version=EMB_VERSION,
@@ -3632,7 +3515,6 @@ sys.modules["mios_web_research"].configure(   # noqa: E402
     sources_registry_cap=_SOURCES_REGISTRY_CAP,
     max_sources=MAX_SOURCES,
     web_enrich_verbs=_WEB_ENRICH_VERBS,
-    location_sensitive_phrases=_LOCATION_SENSITIVE_PHRASES,
     judge_model=_JUDGE_MODEL,
     judge_endpoint=_JUDGE_ENDPOINT,
     web_research_enabled=WEB_RESEARCH_ENABLED,
@@ -4217,7 +4099,7 @@ _NATIVE_LOOP_REFLECTION_PROSE = (
 
 from mios_native_loop import (  # noqa: E402
     _respond_native_loop_direct, _respond_local_state,
-    _format_local_state, _formulate_web_query, _formulate_compute_snippet,
+    _format_local_state, _formulate_web_query, _formulate_compute_snippet, read_ahead as _read_ahead,
 )
 
 from mios_tokenize import _usage_estimate  # noqa: E402
@@ -4291,7 +4173,6 @@ sys.modules["mios_native_loop"].configure(
     _recency_ctx_var=_recency_ctx_var,
     dispatch_mios_verb=dispatch_mios_verb,
     _usage_estimate=_usage_estimate,
-    _identity_answer=_identity_answer,
     _agent_contract=_agent_contract,
     _capability_grounding=_capability_grounding,
     _env_grounding=_env_grounding,
@@ -4490,7 +4371,6 @@ sys.modules["mios_chat"].configure(
     _AGENT_REGISTRY=_AGENT_REGISTRY,
     _BACKEND_IS_LIGHT=_BACKEND_IS_LIGHT,
     _BACKEND_KEY=_BACKEND_KEY,
-    _BROWSER_ACTION_ALT=_BROWSER_ACTION_ALT,
     _FASTPATH_VERBS=_FASTPATH_VERBS,
     _HOP_HEADER=_HOP_HEADER,
     _HUMAN_LABELS=_HUMAN_LABELS,
@@ -4513,7 +4393,6 @@ sys.modules["mios_chat"].configure(
     _conv_key_var=_conv_key_var,
     _council_mode_var=_council_mode_var,
     _council_role_lens=_council_role_lens,
-    _critic_refine_agent=_critic_refine_agent,
     _current_year=_current_year,
     _db_create=_db_create,
     _db_fire=_db_fire,
@@ -4541,7 +4420,6 @@ sys.modules["mios_chat"].configure(
     _read_tool_enrich=_read_tool_enrich,
     _recall_agent_memory=_recall_agent_memory,
     _role_system=_role_system,
-    _route_domain=_route_domain,
     _routed_domain_var=_routed_domain_var,
     _sanitize_tool_text=_sanitize_tool_text,
     _sched_priority=_sched_priority,
@@ -4570,7 +4448,6 @@ sys.modules["mios_chat"].configure(
     _vram_checkpoint=_vram_checkpoint,
     _worker_tools_surface_async=_worker_tools_surface_async,
     _write_skill_md_fire=_write_skill_md_fire,
-    classify_intent=classify_intent,
     _DEBUG_ENABLE=_DEBUG_ENABLE,
 )
 from mios_chat import (   # noqa: E402
@@ -4581,13 +4458,7 @@ from mios_chat import (   # noqa: E402
     _budget_debit, _budget_prune_inflight, _budget_admit, _budget_release_inflight,
 )
 from mios_chat import (   # noqa: E402
-    _quick_chat_reply, _is_memory_question, _ask_for_location,
-)
-from mios_chat import (   # noqa: E402
     _pretty_name, _trim_sys_prefix,
-)
-from mios_chat import (   # noqa: E402
-    _hints_write_action, _needs_external_knowledge, _shadow_queue_tasks,
 )
 from mios_chat import chat_router, responses_api, chat_completions   # noqa: E402
 # Client-tools mesh council (mios_fanout.tools_council_complete): every Open WebUI /

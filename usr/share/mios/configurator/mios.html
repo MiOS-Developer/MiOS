@@ -858,7 +858,6 @@ fields = [
 { key = "ai.cli.connect_timeout_s", label = "Interactive connection timeout (seconds)", min = 0.001 },
 { key = "ai.tool_catalogue.enable", label = "MiOS tool catalogue on every AI entry point", text = "Terminal @, agent-pipe, Hermes, Open WebUI" },
 { key = "ai.tool_catalogue.grounding_file", label = "Shared capability grounding file", text = "{catalogue} renders the live tool names" },
-{ key = "ai.tool_catalogue.compact_tool_cap", label = "Catalogue tools a compact CPU lane keeps for a desktop/app/file request", min = 3 },
 { key = "ai.model", options = ["granite4.1:8b", "lfm2:700m", "mistral-magistral-small-2509"], other = true, label = "Main model" },
 { key = "llamacpp.light_backend", options = ["cpu", "cuda", "vulkan"] },
 { key = "llamacpp.light_gpu_resource", label = "Compute GPU resource ID" },
@@ -2345,7 +2344,6 @@ oversize = [
 { path = "mios_pipe/routing/dag_exec.py", lines = 1127 },
 { path = "mios_pipe/routing/native_loop.py", lines = 1143 },
 { path = "mios_pipe/routing/portal.py", lines = 840 },
-{ path = "mios_pipe/routing/refine.py", lines = 1071 },
 { path = "mios_pipe/routing/swarm.py", lines = 992 },
 { path = "mios_pipe/routing/web_research.py", lines = 908 },
 ]
@@ -2388,6 +2386,16 @@ fanout_select_mode = "model"
 fanout_select_timeout_s = 8
 council_review_timeout_s = 15.0
 council_review_max_tokens = 96
+part_max_tokens = 700
+part_timeout_s = 45.0
+parts_timeout_s = 300.0
+own_words_chars = 600
+own_words_start_s = 3.0
+own_words_on_processor = false
+parts_checked = true
+parts_progress = "{done} of {total} sections are written"
+parts_checking = "Checking that the sections agree"
+parts_again = "Writing {count} sections again"
 council_settle_s = 1.0
 council_additions = true
 council_beside_answer = false
@@ -2577,11 +2585,6 @@ model = "mios-agent"
 endpoint = "http://localhost:${MIOS_PORTS_LLM_LIGHT}"
 timeout_seconds = 45
 max_tokens = 1200
-bypass_chars = 24
-chat_chars = 40
-dispatch_chars = 60
-promote_chars = 100
-dispatch_arg_max_words = 3
 [planner]
 short_prompt_chars = 60
 short_prompt_words = 10
@@ -3713,26 +3716,10 @@ socket_dir = "mios-inputd/vpad"
 [routing]
 router_enable = true
 router_ctx = 16384
-launch_filler_phrases = ["for me please", "on my desktop", "on the desktop", "right now", "real quick", "thank you", "for me", "please", "thanks", "now"]
-launch_target_lead_phrases = ["the", "a", "an", "my"]
-launch_target_trail_phrases = ["application", "program", "app", "window"]
-remember_trigger_phrases = ["remember", "note", "save", "keep in mind", "don't forget", "make a note"]
-web_search_trigger_phrases = ["search", "look up", "google", "find", "search the web", "search online"]
-web_search_trigger_contexts = ["web", "internet", "online"]
-location_sensitive_phrases = ["weather", "forecast", "near me", "nearby", "near here", "around here", "local news", "local weather", "local forecast", "local events", "local time", "local traffic", "local restaurants", "my area", "things to do", "restaurants", "closest store", "closest restaurant", "closest hospital", "closest pharmacy", "directions to"]
-browser_action_verbs = ["quote", "read", "tell", "summarise", "summarize", "what is", "what does", "what say", "what says", "first sentence", "the content", "browse", "extract", "scrape", "headline", "article", "say"]
-compound_conjunctions = ["and", "then"]
-compound_actions = ["type", "write", "enter", "input", "paste", "put"]
-compound_connectives = ["in", "and", "then", "with", "on", "to"]
 model_modalities_embeddings = ["embed", "bert", "text-embedding", "bge"]
 model_modalities_image = ["diffuse", "flux", "dall", "midjourney", "sd"]
 integer_param_keywords = ["limit", "count", "timeout", "port", "every", "concurrency", "maxsize"]
 boolean_param_keywords = ["enable", "force", "success", "active", "dryrun"]
-prefilter_conversational_bypass_mode = "model"
-prefilter_classify_timeout_s = 6
-launch_followup_phrases = ["didn't launch", "did not launch", "didn't open", "did not open", "didn't start", "did not start", "didn't come up", "did not come up", "didn't work", "did not work", "wouldn't open", "would not open", "no window", "nothing happened", "nothing opened", "never opened", "never launched", "not opening", "not launching", "isn't open", "is not open", "isn't running", "is not running", "won't open", "won't launch", "doesn't open", "does not open", "failed to open", "failed to launch"]
-launch_retry_phrases = ["attempt to launch and verify", "launch and verify", "launch it and verify", "try to launch and verify", "open and verify", "open it and verify", "try launching it again", "try launching again", "try opening it again", "try opening again", "launch it again", "open it again", "start it again", "run it again", "try again", "attempt again", "retry", "relaunch", "re-launch", "reopen", "re-open", "try once more", "one more time", "attempt to launch", "attempt the launch", "verify the launch", "launch and confirm", "open and confirm"]
-launch_followup_exclude_phrases = ["explain", "what is", "what does", "what's", "mean", "means", "meaning", "define", "definition", "how does", "how to"]
 [routing.domains.web]
 desc = "LOOK UP INFORMATION on the internet: current events, news, trending topics, weather, prices, world facts. NOT for performing an action in an app, sending/posting/sharing a message, or controlling the screen."
 verbs = ["web_search", "fetch_page", "web_scrape", "crawl", "web_extract"]
@@ -3992,7 +3979,6 @@ ingress_key = ""
 [agent_pipe.quality]
 min_length = 5
 check_json = true
-check_punt = true
 check_empty = true
 [agent_pipe.council]
 diversity_gate = false
@@ -4151,18 +4137,22 @@ facts_file = "/var/lib/mios/distributed-inference/facts.json"
 proof_file = "/var/lib/mios/distributed-inference/proof.json"
 route_file = "/var/lib/mios/distributed-inference/route.json"
 model_name = "mios-distributed"
-worker_threads = 2
-worker_memory_mib = 4096
+worker_threads = 6
+worker_memory_mib = 16384
 host_reserve_mib = 4096
 workspace_mib_per_device = 1024
 context = 32768
 parallel = 1
-batch = 512
-ubatch = 128
+batch = 2048
+ubatch = 256
+host_tensors = "^(output|output_norm|token_embd)\\.weight"
+speculative = ""
+context_checkpoints = 4
 max_fact_age_s = 120
 max_proof_age_s = 86400
 probe_timeout_s = 10
 min_machines = 2
+give_way_lanes = ["cpu"]
 [llamacpp.sharing]
 enabled = false
 producer = false
@@ -4915,34 +4905,47 @@ connect_timeout_s = 5.0
 [ai.tool_catalogue]
 enable = true
 grounding_file = "/usr/share/mios/ai/tool-grounding.md"
-compact_tool_cap = 8
+final_failed = "The answer could not be written. These tools ran: {tools}."
 slow_sections = ["Package management"]
 slow_timeout_s = 900
 categories = ["desktop", "apps", "files", "web", "terminal"]
-action_categories = ["desktop", "apps", "files", "terminal"]
-clause_lead_words = ["please", "pls", "kindly", "can you", "could you", "would you", "will you", "can u", "just", "now", "then", "also", "go ahead and", "i want you to", "i need you to", "i'd like you to", "for me", "and", "so", "ok", "okay", "yes", "directly"]
-refusal_phrases = ["i don't have the ability", "i do not have the ability", "i don't have a way to", "i do not have a way to", "i'm not able to open", "i am not able to open", "i'm unable to open", "i am unable to open", "i can't open", "i cannot open", "i can't directly", "i cannot directly", "i can't type", "i cannot type", "i can't interact", "i cannot interact", "unable to interact with", "not able to interact with", "i don't have access to your", "i do not have access to your", "i don't have direct access", "i do not have direct access", "no access to your desktop", "can't access your desktop", "cannot access your desktop", "i lack the ability", "outside of my capabilities", "beyond my capabilities", "you can copy-paste", "you can copy and paste", "copy-paste it into", "copy and paste it into", "paste it into notepad yourself"]
+brief = [
+{ verb = "open_app", does = "Start an app or game, or bring it up if it runs.", takes = ["name"] },
+{ verb = "close_app", does = "Close an app or its window.", takes = ["title"] },
+{ verb = "window_op", does = "Arrange an open window: bring it to the front, resize, maximize, minimize or move it.", takes = ["op", "title", "position?"] },
+{ verb = "pkg", does = "Install, remove, update or search for software.", takes = ["action", "id"] },
+{ verb = "apps", does = "List the apps and games that are installed.", takes = ["mode", "query?"] },
+{ verb = "web_search", does = "Search the web: weather, news, prices, results, everything that changes or that you do not know.", takes = ["query", "time_range?"] },
+{ verb = "fetch_page", does = "Read a web page whose address you know.", takes = ["url"] },
+{ verb = "open_url", does = "Show a web page to the person in their browser.", takes = ["url"] },
+{ verb = "find_file", does = "Find files on this computer by name.", takes = ["query"] },
+{ verb = "list_dir", does = "List the files in a folder.", takes = ["path"] },
+{ verb = "text_view", does = "Show what is in a text file.", takes = ["path"] },
+{ verb = "file_edit", does = "Change files on the disk: create a file, replace text in it or insert text.", takes = ["op", "path", "content?", "find?", "replace?"] },
+{ verb = "linux_input", does = "See and use the desktop: take a screenshot, list the open windows, type text, press a key, click.", takes = ["action", "text?", "key?", "x?", "y?"] },
+{ verb = "windows_input", does = "Use the Windows desktop: type text, press a key, click.", takes = ["action", "text?", "key?", "name?", "x?", "y?"], windows = true },
+{ verb = "pc_screenshot", does = "Take a screenshot of the Windows desktop.", takes = ["path?"], windows = true },
+{ verb = "list_windows", does = "List the open windows of the Windows desktop.", takes = [], windows = true },
+{ verb = "shell_session", does = "Run a command in the terminal: for everything that no other tool does, such as counting or calculating.", takes = ["command"] },
+{ verb = "system", does = "Look at this computer: disk, memory, processes, services, containers, logs.", takes = ["query", "target?"] },
+{ verb = "service_restart", does = "Restart a system service.", takes = ["name"] },
+{ verb = "memory", does = "Keep a fact about the person for later, or look one up.", takes = ["op", "fact?", "query?"] },
+{ verb = "schedule", does = "Do a task again and again: every hour, every morning.", takes = ["prompt", "every"] },
+]
+[ai.tool_catalogue.brief_result_chars]
+cpu = 1200
+gpu = 6000
 [ai.tool_catalogue.desktop]
 verbs = ["pc_type", "pc_key", "pc_screenshot", "list_windows", "pc_click", "window_op", "cu_type", "cu_key", "cu_screenshot", "cu_click"]
-leading = ["type", "click", "double-click", "double click", "right-click", "right click", "press", "hit enter", "scroll", "take a screenshot", "take screenshot", "screenshot", "capture the screen", "capture my screen", "show me my screen", "focus", "switch to", "maximize", "minimize"]
-anywhere = ["screenshot", "screen shot", "on my screen", "into notepad", "in notepad", "into the window"]
 [ai.tool_catalogue.apps]
 verbs = ["open_app", "apps", "close_app"]
-leading = ["open", "launch", "start", "run the app", "bring up", "pull up", "fire up", "close", "quit"]
-anywhere = []
 [ai.tool_catalogue.files]
 verbs = ["text_create", "file_edit", "text_view", "list_dir", "find_file"]
-leading = ["create a file", "create file", "create a text file", "create a note", "create a document", "make a file", "make a note", "write a file", "write it to", "write that to", "write the", "save", "edit the file", "append", "put it in a file", "put that in a file", "read the file", "list the files"]
-anywhere = ["a file on my desktop", "file on my desktop", "to a file", "into a file", "in a file", "a text file", ".txt"]
 [ai.tool_catalogue.web]
 verbs = ["web_search", "fetch_page", "open_url"]
-leading = ["search", "look up", "google", "fetch", "get the latest", "get me the latest", "find out", "browse to", "go to"]
-anywhere = ["latest", "news", "headlines", "weather", "current events"]
 [ai.tool_catalogue.terminal]
 verbs = ["shell_session", "powershell_run"]
 mcp_tools = ["mios_tmux_session_open", "mios_tmux_execute_command", "mios_tmux_capture_pane", "mios_tmux_session_close"]
-leading = ["run the command", "run command", "run this command", "execute", "open a terminal", "in the terminal", "in tmux"]
-anywhere = ["in the terminal", "in a terminal", "tmux", "in a shell", "powershell"]
 [ai.tool_catalogue.unavailable.input_injection_blocked]
 match = ["input_injection_blocked", "input injection blocked"]
 reason = "Keyboard and mouse input was blocked: the Windows desktop session is locked or disconnected, or an elevated window holds the foreground."
@@ -9595,7 +9598,7 @@ purged = ["DEDUP-CROSSSURFACE-[0-9]{2}", "DEDUP-STRUCTURAL-[0-9]{2}", "DEDUP-DIS
 [legibility]
 max_tracked_files = 4397
 max_bootstrap_files = 224
-max_tracked_mb = 716
+max_tracked_mb = 715
 tracked_mb_headroom = 1
 max_shell_lines = 62131
 max_ps_lines = 33043

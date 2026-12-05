@@ -137,13 +137,7 @@ The candidate node yielding the highest non-negative score is selected for dispa
 
 #### Composite Workflow Analysis
 
-The `WorkloadPartitioner` decomposes complex queries into atomic, role-specific subtasks. For example, given the multi-clause directive:
-> *"Search vector embeddings for authentication mechanisms, implement a token verification class in Python, and execute unit tests in a secure sandbox."*
-
-The partitioner detects three discrete execution requirements:
-1. **Subtask 1 (`embeddings`)**: Query vector index via `nomic-embed-text` on `blade-02`.
-2. **Subtask 2 (`coding`)**: Synthesize Python implementation code via `mios-opencode` on `blade-02`.
-3. **Subtask 3 (`tool_sandbox`)**: Execute test suite inside Bubblewrap sandbox on `blade-01` or `blade-04`.
+The `WorkloadPartitioner` makes one subtask of each step that the caller names, for example `("embeddings", "…")`, `("coding", "…")` and `("tool_sandbox", "…")`. It never guesses a role or a number of steps from the words of a prompt: that is the model's decision.
 
 #### Asynchronous Parallel Dispatch & Gathering
 
@@ -211,11 +205,11 @@ The distributor provides direct CLI inspection and dry-run routing:
 
 # Inspect capability routing decision and score breakdown
 /usr/lib/mios/agent-pipe/mios_mesh_distributor.py route --mock --dry-run \
-  --prompt "Perform formal verification of UKI signing chain and compile test binary."
+  --role heavy_reasoning --prompt "Verify the UKI signing chain."
 
 # Execute simulated composite workload dispatch
 /usr/lib/mios/agent-pipe/mios_mesh_distributor.py route --mock \
-  --prompt "Search vector embeddings and refactor security module."
+  --role coding --prompt "Refactor the security module."
 ```
 
 #### Programmatic Python Library Interface
@@ -230,9 +224,9 @@ topology.discover(mock=True)
 # Instantiate distributor facade
 distributor = MeshDistributor(topology=topology)
 
-# Dispatch workflow with dynamic partitioning
+# Dispatch the steps
 response = distributor.dispatch_workload(
-    prompt="Perform deep architectural reasoning and write python implementation.",
+    steps=[("heavy_reasoning", "Compare both designs."), ("coding", "Write the better one.")],
     mock=True,
 )
 
