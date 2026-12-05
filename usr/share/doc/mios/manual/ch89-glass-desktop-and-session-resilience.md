@@ -315,7 +315,9 @@ and a nested session. Only its size follows the output; its modules and glass ar
   have run, on the `motion` leaf of `[desktop.hyprland] animations`. The reserved zone stays the collapsed bar's, so
   windows never move.
 - **Fit.** A module that does not fit drops out in `drop_order`; the clock, the settings item and the frames per
-  second always stay.
+  second always stay. Only the focused window's part of the frames per second (`window_fps` in `drop_order`, before
+  `remote` and `power`) gives way, so on a phone between its windows' tabs the output's rate and the remote icon keep
+  their place.
 - **Frames per second.** The `fps` item shows on every output (`[desktop.topbar.visibility].fps`, the owner's decision
   of 5 December 14:55): a monitor icon and the output's rendered rate (mios-pacing), or on a remote output with a client
   attached a remote-desktop icon and the frames the client gets, beside a window icon and the focused window's own rate

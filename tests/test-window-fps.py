@@ -198,7 +198,11 @@ class ShellFormula(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.config = qml_function((QS / "Config.qml").read_text(), "windowFpsFor")
         cls.nested = qml_function((QS / "Nested.qml").read_text(), "windowFpsFor")
-        cls.text = qml_property((QS / "PanelWindow.qml").read_text(), "fpsText")
+        panel = (QS / "PanelWindow.qml").read_text()
+        # fpsText and the parts it is bound from, in one block (as QML binds them)
+        parts = [(n, qml_property(panel, n)) for n in ("fpsOutputText", "fpsWindowText", "fpsWindowShown", "fpsText")]
+        cls.text = None if any(b is None for _, b in parts) else (
+            "(function () { " + " ".join(f"const {n} = ({b});" for n, b in parts) + " return fpsText })()")
         assert cls.config and cls.nested and cls.text
 
     def window_fps(self, src: str, cases: list) -> list:
@@ -239,7 +243,7 @@ console.log(JSON.stringify(out));
 const out = [];
 for (const c of {json.dumps(cases)}) {{
   const f = new Function("c", "with (c) {{ return (" + {json.dumps(self.text)} + ") }}");
-  out.push(f(c));
+  out.push(f(Object.assign({{dropped: []}}, c)));
 }}
 console.log(JSON.stringify(out));
 """

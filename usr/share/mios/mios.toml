@@ -16601,7 +16601,8 @@ sample_interval_ms = 1000         # one shared FPS / ShaderGlass sampler for all
 # remote output with a client attached, a remote-desktop icon and the frames that client gets) beside the focused window's
 # own committed frame rate (mios-pacing's focused-window meter: buffer commits with damage of the window's surface tree,
 # in 2D and Hypr3D, nested sessions included; 0 = the window drew nothing); the window part shows on the bar of the
-# window's output and hides when unknown. It is never dropped for room and never waits for a remote client.
+# window's output and hides when unknown, or where the row is short ("window_fps" in [desktop.topbar.layout] drop_order).
+# The item itself is never dropped for room and never waits for a remote client.
 window_fps = true                 # false = the output rate alone
 # Under a fullscreen window the status island and app-menu pills hide and reserve nothing; touching the
 # top screen edge reveals them as overlays above the window until the pointer leaves (EdgeReveal.qml).
@@ -16646,8 +16647,10 @@ power_profiles = [
 #                    comes and grows once the motion_hold leaves (the window closing) have run, on the motion leaf of
 #                    [desktop.hyprland] animations. The reserved zone stays the collapsed bar's, so windows never move.
 #   fit              a module that does not fit drops out in drop_order (first entry first); the window controls, clock,
-#                    settings and the frames per second (owner 14:55: "FPS shows on all desktops") always stay. Every
-#                    module is the same on every output.
+#                    settings and the frames per second (owner 14:55: "FPS shows on all desktops") always stay -- only
+#                    the focused window's part of the fps item ("window_fps") gives way, so on a phone between its
+#                    windows' tabs the display's rate and the remote icon keep their place. Every module is the same on
+#                    every output.
 #   touch            while the bar carries the controls, on a mobile output its row is [desktop.hyprland.hyprbars.mobile]
 #                    touch_target tall; otherwise the row is the bar height, level with the windows' tabs.
 # A remote device watching this desktop is the bar's "remote" module (visibility.remote): an icon (owner 03:50), never a
@@ -16663,7 +16666,7 @@ grown_height_ratio         = 1.618                          # golden ratio of th
 grown_items                = ["date"]                       # modules shown only while the bar is grown (beside visibility)
 motion                     = "fadeIn"                       # [desktop.hyprland] animations leaf the bar collapses / grows on
 motion_hold                = ["windowsOut", "fadeOut"]      # leaves that must have run before it grows (a window closing)
-drop_order                 = ["date", "workspaces", "network", "sound", "notifications", "batteries", "sysmon", "remote", "power"]
+drop_order                 = ["date", "workspaces", "network", "sound", "notifications", "batteries", "sysmon", "window_fps", "remote", "power"]
 
 # The island appearance menu writes these switches to the user TOML; all outputs update together.
 # Its settings button remains available when every optional item is hidden.

@@ -74,6 +74,14 @@ def node(script: str):
     return json.loads(r.stdout)
 
 
+def fps_text(pw: str) -> str | None:
+    """fpsText as one block: its parts (fpsOutputText, fpsWindowText, fpsWindowShown) bound before it, as QML does."""
+    parts = [(n, binding(pw, n)) for n in ("fpsOutputText", "fpsWindowText", "fpsWindowShown", "fpsText")]
+    if any(b is None for _, b in parts):
+        return None
+    return "{ " + " ".join(f"const {n} = ({b});" for n, b in parts) + " return fpsText }"
+
+
 def evaluate(expr: str, scopes: list[dict]) -> list:
     """Evaluate a QML binding expression (a block or an expression) once per scope dict, `with (scope)`."""
     body = expr if expr.lstrip().startswith("{") else "{ return (" + expr + ") }"
@@ -114,12 +122,19 @@ class Ssot(unittest.TestCase):
         self.assertIn(lay["motion"], motions)
         for leaf in lay["motion_hold"]:
             self.assertIn(leaf, motions)
-        modules = set(self.top["visibility"]) | {"settings"}
+        # window_fps: the focused window's part of the fps item (the item itself stays)
+        modules = set(self.top["visibility"]) | {"settings", "window_fps"}
         for key in lay["drop_order"] + lay["grown_items"]:
             self.assertIn(key, modules, f"{key} is not a bar module")
         # the controls, the clock, the settings item and the frames per second (owner 14:55) never drop out
         for key in ("controls", "clock", "settings", "fps"):
             self.assertNotIn(key, lay["drop_order"])
+        # on a short row (a phone between its windows' tabs) the window's rate gives way before the remote icon (owner
+        # 03:50) and the power menu
+        order = lay["drop_order"]
+        self.assertIn("window_fps", order, "the fps item cannot give up its window part: it pushes the remote icon out")
+        self.assertLess(order.index("window_fps"), order.index("remote"))
+        self.assertLess(order.index("window_fps"), order.index("power"))
 
     def test_fps_shows_on_every_desktop(self):
         # owner 14:55: "FPS shows on all desktops" -- on from the vendor SSOT, for every output
@@ -278,6 +293,17 @@ class Qml(unittest.TestCase):
         self.assertEqual(out[0], ["date", "notifications", "remote"])   # 536 + 6 gaps of 8: drop in order until it fits 400
         self.assertEqual(out[1], [])
         self.assertEqual(out[2], out[0])   # the same fitting on a monitor's centred bar
+        # The fps item's window part (window_fps) is part of the fps item: no gap of its own. On the phone's row between
+        # the tabs (228 of room, measured live: settings 46, clock 36, fps 65 + 57, remote 8, power 28) it gives way and
+        # the remote icon and the power menu stay.
+        phone = {"settings": 46, "clock": 36, "fps": 65, "window_fps": 57, "remote": 8, "power": 28, "notifications": 28}
+        order = ["date", "workspaces", "network", "sound", "notifications", "batteries", "sysmon", "window_fps", "remote", "power"]
+        out = evaluate(src, [dict(scope, rowMaxWidth=228, dropOrder=order, __w=phone),
+                             dict(scope, rowMaxWidth=1864, dropOrder=order, __w=phone),
+                             dict(scope, rowMaxWidth=308, dropOrder=order, __w=phone)])
+        self.assertEqual(out[0], ["notifications", "window_fps"])
+        self.assertEqual(out[1], [])
+        self.assertEqual(out[2], [])   # 268 of items + 5 gaps = 308: a gap of the window part's own would drop one
         # the room: the row between the edge margins, or on a phone the room the windows' tabs leave
         room = binding(self.pw, "rowMaxWidth")
         self.assertEqual(evaluate(room, [{"tabsInRow": False, "tabsGoal": {"w": 100}, "outputWidth": 1920, "islandMargin": 8, "ui": 1, "Glass": {"bar": 28}},
@@ -309,17 +335,26 @@ class Qml(unittest.TestCase):
         # missing remote client.
         fps = self.pw.split("text: pill.fpsText", 1)[0].rsplit("visible:", 1)[1].splitlines()[0].strip()
         self.assertEqual(fps, 'pill.fits("fps")')
-        text = binding(self.pw, "fpsText")
+        text = fps_text(self.pw)
         self.assertIsNotNone(text)
-        out = evaluate(text, [{"remoteFrames": False, "outputFps": 60, "windowFps": 0},
-                              {"remoteFrames": False, "outputFps": 144, "windowFps": -1},
-                              {"remoteFrames": False, "outputFps": -1, "windowFps": 30},
-                              {"remoteFrames": True, "outputFps": 59.94, "windowFps": 30}])
+        out = evaluate(text, [{"remoteFrames": False, "outputFps": 60, "windowFps": 0, "dropped": []},
+                              {"remoteFrames": False, "outputFps": 144, "windowFps": -1, "dropped": []},
+                              {"remoteFrames": False, "outputFps": -1, "windowFps": 30, "dropped": []},
+                              {"remoteFrames": True, "outputFps": 59.94, "windowFps": 30, "dropped": []},
+                              {"remoteFrames": False, "outputFps": 60, "windowFps": 0, "dropped": ["window_fps"]},
+                              {"remoteFrames": True, "outputFps": 24, "windowFps": 60, "dropped": ["sysmon", "window_fps"]}])
         self.assertEqual(out, ["\U000f0379 60 FPS  \U000f08c6 0 FPS", "\U000f0379 144 FPS", "\U000f0379 — FPS  \U000f08c6 30 FPS",
-                               "\U000f08b9 59.9 FPS  \U000f08c6 30 FPS"])
+                               "\U000f08b9 59.9 FPS  \U000f08c6 30 FPS", "\U000f0379 60 FPS", "\U000f08b9 24.0 FPS"])
         for s in out:
             self.assertNotIn("/", s)
             self.assertNotIn("RDP", s)
+        # the fit measures the two parts from their texts (the glyph's own width follows the fit: no binding loop)
+        widths = function(self.pw, "moduleWidths")
+        self.assertIn("fps: fpsOutputMetrics.advanceWidth", widths)
+        self.assertIn("out.window_fps = fpsWindowMetrics.advanceWidth", widths)
+        glyph = self.pw.split("id: fpsGlyph", 1)[1].split("Glyph {", 1)[0]
+        self.assertIn("text: pill.fpsOutputText", glyph)
+        self.assertIn("text: pill.fpsWindowText", glyph)
         self.assertIn("Accessible.name: pill.fpsName", self.pw.split("id: fpsGlyph", 1)[1].split("Glyph {", 1)[0])
 
     def test_remote_output_without_client_shows_its_own_rate(self):

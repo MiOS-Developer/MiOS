@@ -4,12 +4,13 @@
 // the bar sits in the room between them); the bar is as wide as its content and one bar row tall. With no window on
 // the output it grows (grown_width_ratio / _portrait, grown_height_ratio, grown_items) where grow_when_empty allows it:
 // "narrow" = only on a small output (the [desktop.mobile] verdict), "always", "never" -- a desktop monitor keeps the
-// thin bar. Modules that do not fit drop out in drop_order (clock, settings and fps never do). The frames per second
-// show on every output: the output's own rate (a monitor icon) or, on a remote output with a client, the frames the
-// client gets (a remote-desktop icon), beside the focused window's rate (a window icon). The connected remote device
-// is the "remote" module, an icon. Optional (layout.window_controls): the focused window's controls ride at the bar's
-// start instead (the hyprbars buttons and the window menu; collapsed to close + menu per controls_collapse; on a mobile
-// output the row is then the hyprbars touch_target tall).
+// thin bar. Modules that do not fit drop out in drop_order (clock, settings and fps never do; only the fps item's
+// window part may, "window_fps"). The frames per second show on every output: the output's own rate (a monitor icon)
+// or, on a remote output with a client, the frames the client gets (a remote-desktop icon), beside the focused
+// window's rate (a window icon). The connected remote device is the "remote" module, an icon. Optional
+// (layout.window_controls): the focused window's controls ride at the bar's start instead (the hyprbars buttons and
+// the window menu; collapsed to close + menu per controls_collapse; on a mobile output the row is then the hyprbars
+// touch_target tall).
 // The status island. Width follows its live contents: drawer mark, workspace, network/sound/battery, system
 // monitor (Sysmon.qml: CPU, RAM, GPU, hottest temperature, network rate, [desktop.topbar.sysmon]; hover or tap opens
 // its details), frames per second ("<monitor icon> 60 FPS  <window icon> 0 FPS"; fpsText), brief date (opens a native calendar),
@@ -74,9 +75,14 @@ QS.PanelWindow {
     readonly property real outputFps: typeof shellState.fpsFor === "function" ? shellState.fpsFor(screen.name) : -1
     readonly property real windowFps: typeof shellState.windowFpsFor === "function" ? shellState.windowFpsFor(screen.name) : -1
     readonly property bool remoteFrames: typeof shellState.fpsDelivered === "function" && shellState.fpsDelivered(screen.name)
-    readonly property string fpsText: (remoteFrames ? "\u{f08b9} " : "\u{f0379} ")
-                                      + (outputFps < 0 ? "—" : remoteFrames ? outputFps.toFixed(1) : String(Math.round(outputFps))) + " FPS"
-                                      + (windowFps >= 0 ? "  \u{f08c6} " + windowFps + " FPS" : "")
+    readonly property string fpsOutputText: (remoteFrames ? "\u{f08b9} " : "\u{f0379} ")
+                                            + (outputFps < 0 ? "—" : remoteFrames ? outputFps.toFixed(1) : String(Math.round(outputFps))) + " FPS"
+    readonly property string fpsWindowText: windowFps >= 0 ? "  \u{f08c6} " + windowFps + " FPS" : ""
+    // The item itself never drops; where the row is short (a phone between its windows' tabs) the window's part gives
+    // way at its place in drop_order ("window_fps", before remote and power), so the output's rate and the remote icon
+    // keep their place.
+    readonly property bool fpsWindowShown: fpsWindowText !== "" && dropped.indexOf("window_fps") < 0
+    readonly property string fpsText: fpsOutputText + (fpsWindowShown ? fpsWindowText : "")
     readonly property string fpsName: (remoteFrames ? "Frames the remote device gets: " : "Frames this display shows: ")
                                       + (outputFps < 0 ? "unknown" : (remoteFrames ? outputFps.toFixed(1) : String(Math.round(outputFps))) + " per second")
                                       + (windowFps >= 0 ? "; focused window: " + windowFps + " per second" : "")
@@ -220,14 +226,16 @@ QS.PanelWindow {
     readonly property real rowMaxWidth: Math.max(0, (tabsInRow ? tabsGoal.w : outputWidth - 2 * islandMargin) / ui - Glass.bar)
     readonly property var dropped: {
         const items = moduleWidths()
+        // the window's part of the fps item (window_fps) is part of that item: no gap of its own
+        const own = k => k !== "window_fps"
         let total = 0, n = 0
-        for (const k in items) { total += items[k]; n++ }
+        for (const k in items) { total += items[k]; if (own(k)) n++ }
         const room = rowMaxWidth
         const out = []
         for (const k of dropOrder) {
             if (total + Math.max(0, n - 1) * Glass.gap <= room) break
             if (items[k] === undefined) continue
-            total -= items[k]; n--; out.push(k)
+            total -= items[k]; if (own(k)) n--; out.push(k)
         }
         return out
     }
@@ -254,12 +262,14 @@ QS.PanelWindow {
     readonly property real sysmonMinWidth: sysmonItems.available.length ? Math.ceil(sysmonItems.cellsFor(sysmonItems.available[0], false) * sysmonItems.cellWidth) : 0
     function moduleWidths() {
         const m = { workspaces: wsGlyph.width, network: netGlyph.width, remote: remoteGlyph.width, sound: soundGlyph.width,
-                    batteries: batteryItems.implicitWidth, sysmon: pill.sysmonMinWidth, fps: fpsGlyph.width,
+                    batteries: batteryItems.implicitWidth, sysmon: pill.sysmonMinWidth, fps: fpsOutputMetrics.advanceWidth,
                     date: dateGlyph.width, clock: timeGlyph.width, notifications: notificationsGlyph.width, power: powerGlyph.width }
         // the settings item, the separators and the window controls always take their room
         const out = { settings: settingsGlyph.width + 2 * (Glass.hairline + Glass.gap) }
         if (controlsShown) out.controls = controlsGroup.implicitWidth
         for (const k in m) if (wanted(k) && avail(k)) out[k] = m[k]
+        // the fps item measured in its two parts (from the text, not the glyph whose text depends on the fit)
+        if (out.fps !== undefined && fpsWindowText !== "") out.window_fps = fpsWindowMetrics.advanceWidth
         return out
     }
     // The remote module: an icon like every element of the bar (the owner's decision of 5 December 03:50). Who is
@@ -919,12 +929,15 @@ QS.PanelWindow {
                 }
                 Glyph {
                     id: fpsGlyph
-                    // on every output (never dropped for room, never tied to a remote client)
+                    // on every output (never dropped for room, never tied to a remote client; only its window part
+                    // gives way, window_fps in drop_order)
                     visible: pill.fits("fps")
                     text: pill.fpsText
                     textFormat: Text.PlainText
                     Accessible.name: pill.fpsName
                     Hit { onClicked: pill.popup = pill.popup === "sysmon" ? "" : "sysmon" }
+                    TextMetrics { id: fpsOutputMetrics; font: fpsGlyph.font; text: pill.fpsOutputText }
+                    TextMetrics { id: fpsWindowMetrics; font: fpsGlyph.font; text: pill.fpsWindowText }
                 }
 
                 Rectangle {
@@ -1214,6 +1227,7 @@ QS.PanelWindow {
                                                power: powerGlyph.visible },
                                     dropped: pill.dropped, remote_text: remoteGlyph.visible ? remoteGlyph.text : "",
                                     fps_text: fpsGlyph.visible ? fpsGlyph.text : "", fps_source: pill.remoteFrames ? "rdp-delivered" : "compositor",
+                                    fps_window_shown: pill.fpsWindowShown,
                                     glass: { fill: String(Glass.fill), radius: island.radius, namespace: pill.WlrLayershell.namespace,
                                              loaded: Glass.loaded },
                                     items: rowItems, popup: pill.popup })
