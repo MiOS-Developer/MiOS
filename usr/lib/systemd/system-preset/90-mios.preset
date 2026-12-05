@@ -181,6 +181,8 @@ disable mios-llm-worker@.service
 disable mios-shared-data@.service
 # Explicit container alternative to the native mios-node.service (they Conflict); never on by default.
 disable mios-node-container.service
+# The people's sign-in in its own container: started by hand until [shared_login].socket names it.
+disable mios-home.service
 disable mios-radosgw.service
 # Forge bootstrap: admin user + initial repo + runner registration token
 # all minted on first boot. mios-forgejo-runner reads the token and

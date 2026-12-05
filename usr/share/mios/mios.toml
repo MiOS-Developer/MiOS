@@ -1956,6 +1956,12 @@ connections = [
   "local    replication  +portal        trust",     # Patroni asks its own server as the machine, through that socket
 ]
 
+# vendor/host only: "/run/mios-home/socket/people" once the container mios-home answers who may sign in. The Portal then has
+# neither the database's key nor a password hash. Empty: it asks the database itself. Keep it empty until the second
+# factor, the approvals and the connection notices (mios_pipe/approvals.py, ADR-0033) answer from mios-home too: with it
+# set, the Portal's second step refuses everyone, because the Portal no longer asks the database itself.
+socket = ""
+
 tables = '''
 BEGIN;
 
@@ -20514,6 +20520,52 @@ After = "network-online.target mios-webtools-firstboot.service"
 Description = "'MiOS' web-tools redis (firecrawl queue + ratelimit store)"
 Wants = "network-online.target"
 
+# ----------------------------------------------------------------------------
+# [containers.mios-home] -- what belongs to the people and to no other program: their sign-in today, and later their HOME
+# folders, keys and secrets. It answers the questions in mios_pipe/people.py and gives away no key and no password hash.
+# No image: it runs this machine's own programs, read only. Nothing starts it yet ([shared_login].socket).
+# ----------------------------------------------------------------------------
+[containers.mios-home.Container]
+ContainerName = "mios-home"
+DropCapability = "ALL"
+Environment = ["MIOS_HOME_PORTAL=${MIOS_AI_UID:-850}", "PYTHONDONTWRITEBYTECODE=1"]
+Exec = "/usr/lib/mios/agents/.venv/bin/python3 /usr/libexec/mios/mios-home serve"
+Group = "${MIOS_HOME_UID:-834}"
+Label = "org.opencontainers.image.title=mios-home"
+Network = "host"          # the login databases of the other machines
+NoNewPrivileges = "true"
+PidsLimit = "64"
+ReadOnly = "true"
+Rootfs = "/run/mios-home/root"
+Secret = [
+  "mios-login-key,uid=${MIOS_HOME_UID:-834},mode=0400",
+  "mios-login-crt,uid=${MIOS_HOME_UID:-834},mode=0400",
+  "mios-login-machines,uid=${MIOS_HOME_UID:-834},mode=0400"
+]
+User = "${MIOS_HOME_UID:-834}"
+Volume = [
+  "/usr:/usr:ro",
+  "/etc/mios:/etc/mios:ro",
+  "/run/mios-home/socket:/run/mios-home/socket:z"
+]
+
+[containers.mios-home.Install]
+WantedBy = ""
+
+[containers.mios-home.Service]
+Delegate = "yes"
+Environment = "MIOS_HOME_UID=834"
+ExecStartPre = "/usr/lib/mios/agents/.venv/bin/python3 /usr/libexec/mios/mios-home prepare /var/lib/mios/login"
+Restart = "always"
+RestartSec = "10s"
+RuntimeDirectory = "mios-home"
+
+[containers.mios-home.Unit]
+After = "network-online.target"
+ConditionPathExists = "/var/lib/mios/login/key"
+Description = "'MiOS' people: who may sign in"
+Wants = "network-online.target"
+
 [containers.mios-otelcol.Container]
 ContainerName = "mios-otelcol"
 Group = "${MIOS_OTELCOL_GID:-829}"
@@ -21009,6 +21061,7 @@ mios-powerd                    = ["service-plane"]   # pauses the LLM lane on ba
 mios-pxe-hub       = ["controller", "service-plane"]
 mios-radosgw                   = ["service-plane"]
 mios-self-heal                 = ["service-plane"]
+mios-home                      = ["service-plane"]   # only once the machine has its key
 mios-sunshine                  = ["service-plane", "stream-host"]   # a user unit: the fanout drops these under usr/lib/systemd/user ([quadlets.scope].user)
 mios-whisper                   = ["service-plane"]
 mios-webtools-crawl4ai         = ["service-plane"]
@@ -24351,6 +24404,7 @@ unit = [
     "tests/test-m5-sandbox-licensing.py",
     "tests/test-fhs-sync-e2e.py",
     "tests/test-rde-engine.py",
+    "tests/test-people-postgres.py",
     "tests/test-workspace-overlay-dryrun.sh",
     "tests/test-cua-wayland.py",
     "tests/test-tetragon-quarantine.py",

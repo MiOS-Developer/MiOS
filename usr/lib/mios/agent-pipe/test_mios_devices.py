@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_mios_portal as portal_tests  # noqa: E402
 import mios_callers  # noqa: E402
 import mios_credentials  # noqa: E402
-from mios_pipe import auth, devices  # noqa: E402
+from mios_pipe import auth, devices, people  # noqa: E402
 from mios_pipe.routing import portal  # noqa: E402
 
 check = portal_tests.check
@@ -144,9 +144,9 @@ def run(shared):
         asked, forged = Phone(pipe, "100.64.3.4"), Phone(pipe, "100.64.3.5")
         remote(laptop)("/portal/devices", urlencode({"number": forged.number, "allow": auth._hash(asked.cookie.partition(".")[2])}))
         check(f"another device cannot take the place of the one that was confirmed {label}", forged.look() == (200, ""))
-        with mock.patch.object(devices.time, "time", lambda now=time.time() + devices.WAIT_S + 1: now):
+        with mock.patch.object(people.time, "time", lambda now=time.time() + people.WAIT_S + 1: now):
             got = allow(remote(laptop), asked), asked.look()[0]
-        check(f"a number ends after {devices.WAIT_S // 60} minutes {label}", b"No device shows this number" in got[0] and got[1] == 403, got)
+        check(f"a number ends after {people.WAIT_S // 60} minutes {label}", b"No device shows this number" in got[0] and got[1] == 403, got)
 
         many = [Phone(pipe, "100.64.3.6").page[0] for _ in range(6)]
         check(f"one address gets five numbers {label}", many == [303] * 5 + [429], many)

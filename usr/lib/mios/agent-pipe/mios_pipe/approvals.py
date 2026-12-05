@@ -69,7 +69,12 @@ def sign_in_settings():
 
 
 async def _db(sql, params=None):
-    from mios_pipe import auth
+    """The login database, as the sign-in asks it; no answer while the container mios-home answers the sign-in: this
+    process then has no key for the database, and approvals, codes and notices have not moved there yet (every caller
+    takes no answer as a no, so the second step refuses and a notice is only lost)."""
+    from mios_pipe import auth, people
+    if people.in_home():
+        return None
     return await auth._db(sql, params)
 
 
@@ -819,9 +824,7 @@ async def second_step(request):
     async def finish(why=""):
         if why:
             log.warning("sign-in (dry run): this Portal sign-in of %s would have been refused (%s)", user, why)
-        rows = await auth._db("SELECT password_hash FROM account WHERE name = %(user)s AND kind = 'user' AND enabled"
-                              " AND password_hash IS NOT NULL", {"user": user})
-        token_ = await auth._log_in(user, rows[0]["password_hash"], step["where"], [], portal.PORTAL_SESSION_TTL) if rows else None
+        token_ = await auth._log_in(user, step["where"], [], portal.PORTAL_SESSION_TTL)
         if token_ is None:
             return auth._page(auth.NO_ANSWER, 503)
         await end_step(token)

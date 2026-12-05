@@ -1,0 +1,69 @@
+#!/usr/bin/python3
+# AI-hint: The container that keeps the people's secrets away from every other program. So far it holds the sign-in: the key of the login database and the password hashes. Also the command that lets a new device in from this machine.
+# AI-related: usr/lib/mios/agent-pipe/mios_pipe/people.py, usr/share/mios/mios.toml [containers.mios-home] [shared_login].socket, usr/lib/mios/agent-pipe/test_mios_people.py
+# AI-functions: prepare, serve, let_in
+"""mios-home <number>       sign in the device that shows this number, as the person who runs this
+
+For the service itself:
+mios-home prepare <folder>  root, before the container starts: its empty root folder, and this machine's key and certificates
+mios-home serve          in the container"""
+import asyncio
+import os
+import pathlib
+import signal
+import subprocess
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "lib/mios/agent-pipe"))
+from mios_pipe import people, shared_login  # noqa: E402
+
+# What the container gets of the login database: libpq's name for it, and the file. Each is a podman secret.
+KEYS = {"sslkey": "key", "sslcert": "crt", "sslrootcert": "machines"}
+
+
+def prepare(folder, account):
+    """The container has no image: it runs this machine's own programs (/usr), which nobody can change, in an empty root."""
+    root = pathlib.Path(folder, "root")
+    for name in ("usr", "etc/mios", "proc", "sys", "dev", "run", "tmp", "var"):
+        (root / name).mkdir(parents=True, exist_ok=True)
+    for name in ("bin", "sbin", "lib", "lib64"):
+        if not (root / name).is_symlink():
+            (root / name).symlink_to(f"usr/{name}")
+    sockets = pathlib.Path(folder, "socket")
+    sockets.mkdir(exist_ok=True)
+    os.chown(sockets, account, account)
+
+
+def serve():
+    signal.signal(signal.SIGTERM, lambda *_: os._exit(0))       # the first process of a container has to ask for this
+    keys = "".join(f" {name}=/run/secrets/mios-login-{file}" for name, file in KEYS.items())
+    shared_login.SERVERS[:] = [server + keys for server in shared_login.SERVERS]        # the last one of a name counts
+    asyncio.run(people.serve(people.SOCKET, int(os.environ["MIOS_HOME_PORTAL"])))
+
+
+async def let_in(number):
+    number = people._hash("".join(c for c in number if c.isdigit()))
+    found = await people.ask("devices", number=number)
+    if not found:
+        return "MiOS cannot check that now: the login database does not answer, or it does not know you."
+    if not found["asks"]:
+        return "No device shows this number. It works for 10 minutes."
+    if input(f"{found['asks']['device']} wants to use MiOS as {found['user']}. Sign it in? [y/N] ").strip().lower() not in ("y", "yes"):
+        return "Nothing was changed."
+    found = await people.ask("devices", number=number, allow=found["asks"]["secret"])
+    return f"{found['allowed']} is signed in." if found and found["allowed"] else "That did not work. Ask for a new number on the device."
+
+
+if __name__ == "__main__":
+    match sys.argv[1:]:
+        case ["prepare", folder]:
+            prepare(os.environ["RUNTIME_DIRECTORY"], int(os.environ["MIOS_HOME_UID"]))
+            for name in KEYS.values():
+                subprocess.run(["podman", "secret", "create", "--replace", f"mios-login-{name}", f"{folder}/{name}"],
+                               check=True, stdout=subprocess.DEVNULL)
+        case ["serve"]:
+            serve()
+        case [number] if any(c.isdigit() for c in number):
+            print(asyncio.run(let_in(number)))
+        case _:
+            sys.exit(__doc__)

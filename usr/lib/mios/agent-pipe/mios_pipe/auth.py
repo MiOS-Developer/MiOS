@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import functools
 import hashlib
 import hmac
 import html
@@ -23,7 +22,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.requests import HTTPConnection
 
-from mios_pipe import gate, shared_login
+from mios_pipe import gate, people, shared_login
 
 _loads_lenient = None
 _usage_estimate = None
@@ -379,11 +378,11 @@ class TailnetSignIn:
             app.cancel()
 
 
-# Who is signed in. A token is signed, and PostgreSQL must still have its login (portal_session) and its enabled user:
+# Who is signed in (people.py). A token is signed, and PostgreSQL must still have its login (portal_session) and its enabled user:
 # a row without the signature, or a signature without the row, signs nobody in. Any program can write to this machine's
 # own database. The shared one opens only with a machine's certificate, so there a token is just a random text, which
 # works on every machine.
-OWNER_UID = 1000                        # the owner's login on every machine, as in mios_access
+OWNER_UID = people.OWNER_UID            # the owner's login on every machine, as in mios_access
 MAX_ATTEMPTS, ATTEMPTS_S = 5, 900       # wrong passwords from one address, and for how long they count
 _ATTEMPTS: dict[str, list[float]] = {}
 
@@ -408,16 +407,7 @@ async def _session(token, host=""):
     # The machine's own login names its user. A browser gives that cookie to every program on localhost, so it opens nothing else.
     if not host and _text(token) == portal.PORTAL_USER:
         return {}
-    rows = await _db("SELECT l.id, l.username, l.password, t.expires, t.host, a.uid, a.is_admin, a.meta,"
-                 " a.password_hash"
-                     " FROM portal_session t JOIN portal_session l ON l.id = t.login JOIN account a ON a.name = l.username"
-                     " WHERE t.id = %(id)s AND a.kind = 'user' AND a.enabled AND a.password_hash IS NOT NULL",
-                     {"id": _hash(token)})
-    if not rows:
-        return None if rows is None else {}
-    row = rows[0]
-    return row if (row["host"] == host and row["expires"] > time.time() and row["password"] == _hash(row["password_hash"])
-                   and _may_use(row, host.partition(".")[0] or "portal")) else {}
+    return await people.ask("session", token=_hash(token), service=host)
 
 
 def _text(token):
@@ -440,11 +430,6 @@ async def for_this_device(conn, text):
         return True         # Tailscale did not know the device
     caller = await asyncio.to_thread(owner, peer, conn.scope["server"]) if peer else None
     return not (caller and caller[0]) and _hash(conn.client.host if conn.client else "")[:12] in codes
-
-
-def _may_use(person, service):
-    """The owner, or someone PostgreSQL gives this [tailscale.services] name (account.meta, see mios_access)."""
-    return person["uid"] == OWNER_UID or service in ((person["meta"] or {}).get("services") or [])
 
 
 def _tokens(conn):
@@ -481,29 +466,9 @@ async def _log_out(conn):
     """End the login, and with it every token that was made under it, even while the user is disabled. False when
     PostgreSQL gives no answer."""
     for token in _tokens(conn):
-        if await _db("DELETE FROM portal_session WHERE id = %(id)s", {"id": _hash(token)}) is None:
+        if await people.ask("log_out", token=_hash(token)) is None:
             return False
     return True
-
-
-@functools.lru_cache(maxsize=1)
-def _published_passwords():
-    import mios_credentials
-    return mios_credentials.published_defaults("portal") | set(mios_credentials._RETIRED_PASSWORDS)
-
-
-def _password_ok(user, password, stored):
-    """The operator's own password, or, once [accounts].apply names "portal", the one PostgreSQL has for the user. Any
-    program on the machine can write to a database that asks for no password, so that is the owner's decision. In the
-    shared database one machine's password would open every machine, so there it is always the person's own."""
-    import mios_credentials
-    from mios_pipe.kernel.config import _toml_section
-    from mios_pipe.routing import portal
-    if not password or password in _published_passwords():
-        return False
-    if shared_login.enabled() or "portal" in (_toml_section("accounts").get("apply") or []):
-        return mios_credentials.crypt_accepts(password, stored)
-    return user == portal.PORTAL_USER and bool(portal.PORTAL_PASSWORD) and portal._cteq(password, portal.PORTAL_PASSWORD)
 
 
 def _too_many_attempts(address):
@@ -527,14 +492,12 @@ async def tailnet_login(request):
             f"<p>Too many attempts. Try again in {ATTEMPTS_S // 60} minutes.</p>", 429)
     form = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
     user, password = form.get("username") or portal.PORTAL_USER, form.get("password", "")
-    rows = await _db("SELECT uid, meta, password_hash FROM account WHERE name = %(user)s AND kind = 'user' AND enabled"
-                     " AND password_hash IS NOT NULL", {"user": user})
-    if rows is None:
+    right = await people.ask("password", user=user, password=password)
+    if right is None:
         return _refuse("temporarily_unavailable", 503) if wants_json else _page(NO_ANSWER, 503)
-    if not (rows and _may_use(rows[0], "portal")
-            and await asyncio.to_thread(_password_ok, user, password, rows[0]["password_hash"])):
+    if not right:
         # Says why a published password is refused, whatever the person's own one is.
-        why = 2 if password in _published_passwords() else 1
+        why = 2 if password in people._published_passwords() else 1
         return _refuse("incorrect password", 401) if wants_json else RedirectResponse(f"/login?e={why}", status_code=303)
     where, addresses = await device(address)
     # ADR-0033 D2: the password alone is not enough. A browser gets a second step; a program sends `code` with it.
@@ -555,8 +518,9 @@ async def tailnet_login(request):
         if need["mode"] == "on":
             return _refuse("second_factor_required: send the code of your app as `code` with the password", 401)
         approvals.log.warning("sign-in (dry run): this Portal sign-in of %s would have been refused: no right code", user)
-    token = await _log_in(user, rows[0]["password_hash"], where, addresses, portal.PORTAL_SESSION_TTL)
-    if token is None:
+    token = _new_token(portal.PORTAL_SESSION_TTL, addresses)
+    saved = await people.ask("log_in", token=_hash(token), user=user, password=password, device=where, ttl=portal.PORTAL_SESSION_TTL)
+    if not saved:       # the password was right a moment ago: only a database that does not answer says no now
         return _refuse("temporarily_unavailable", 503) if wants_json else _page(NO_ANSWER, 503)
     _ATTEMPTS.pop(address, None)
     await approvals.connected(user, "portal", device=where)
@@ -589,17 +553,18 @@ async def device(address):
         return address, []
 
 
-async def _log_in(user, password_hash, where, addresses, ttl):
-    """The token of a new login on the device `where`, or None when PostgreSQL did not save it."""
+def _new_token(ttl, addresses=()):
+    """A new token of the Portal, for the device with these addresses. It signs nobody in before people.py has its login."""
     from mios_pipe.routing import portal
     text = random_text(addresses)
-    token = text if shared_login.enabled() else portal._portal_make_token(text, ttl)
-    now = time.time()
-    await _db("DELETE FROM portal_session WHERE expires < %(now)s", {"now": now})
-    saved = await _db("INSERT INTO portal_session (id, login, host, username, password, expires, device) VALUES"
-                      " (%(id)s, %(id)s, '', %(user)s, %(password)s, %(expires)s, %(device)s)",
-                      {"id": _hash(token), "user": user, "password": _hash(password_hash), "expires": now + ttl, "device": where})
-    return None if saved is None else token
+    return text if shared_login.enabled() else portal._portal_make_token(text, ttl)
+
+
+async def _log_in(user, where, addresses, ttl):
+    """The token of a new login, after the second step (approvals.py), or None when PostgreSQL did not save it. Only in
+    this process: mios-home makes no login without the password (people.log_in_after_step)."""
+    token = _new_token(ttl, addresses)
+    return token if await people.log_in_after_step(_hash(token), user, where, ttl) else None
 
 
 def _welcome(request, token, ttl):  # noqa: D401
@@ -616,8 +581,6 @@ def _welcome(request, token, ttl):  # noqa: D401
 # token for one service's address through the MCP authorization flow (OAuth 2.1 with PKCE). The programs and their
 # single-use codes are in PostgreSQL (portal_client, portal_code), and no answer from it refuses.
 signin_router = APIRouter()
-CODE_TTL_S = 60
-MAX_UNUSED_CLIENTS = 1000       # anyone on the tailnet may register; a program nobody allowed yet makes room
 _LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
 
@@ -670,8 +633,8 @@ async def portal_administrator(request: Request, uid: int) -> JSONResponse:
     """Whether this user number is an administrator: for the other tool servers of this machine (mios_callers)."""
     if "mios_tailnet" in request.scope:
         return _refuse("this machine only", 404)
-    rows = await _db("SELECT 1 FROM account WHERE uid = %(uid)s AND kind = 'user' AND enabled AND is_admin", {"uid": uid})
-    return _refuse("temporarily_unavailable", 503) if rows is None else JSONResponse({"admin": bool(rows)}, headers={"Cache-Control": "no-store"})
+    admin = await people.ask("administrator", account=uid)
+    return _refuse("temporarily_unavailable", 503) if admin is None else JSONResponse({"admin": admin}, headers={"Cache-Control": "no-store"})
 
 
 @signin_router.get("/.well-known/oauth-authorization-server")
@@ -696,11 +659,8 @@ async def oauth_register(request: Request) -> JSONResponse:
     if not (isinstance(redirects, list) and 0 < len(redirects) <= 10 and all(_redirect_ok(uri) for uri in redirects)):
         return _refuse("invalid_redirect_uri")
     client = uuid.uuid4().hex
-    if await _db("INSERT INTO portal_client (client_id, redirect_uris, created, allowed) VALUES (%(id)s, %(uris)s, %(now)s, 0)",
-                 {"id": client, "uris": json.dumps(redirects), "now": time.time()}) is None:
+    if await people.ask("add_program", program=client, callbacks=redirects) is None:
         return _refuse("temporarily_unavailable", 503)
-    await _db("DELETE FROM portal_client WHERE allowed = 0 AND client_id NOT IN (SELECT client_id FROM portal_client"
-              " WHERE allowed = 0 ORDER BY created DESC LIMIT %(keep)s)", {"keep": MAX_UNUSED_CLIENTS})
     return JSONResponse({"client_id": client, "redirect_uris": redirects, "token_endpoint_auth_method": "none",
                          "grant_types": ["authorization_code"], "response_types": ["code"]}, status_code=201,
                         headers={"Cache-Control": "no-store"})
@@ -718,14 +678,14 @@ async def oauth_authorize(request: Request) -> Response:
             and re.fullmatch(r"[A-Za-z0-9_-]{43}", ask.get("code_challenge", "")) and ask.get("response_type") == "code"
             and ask.get("code_challenge_method") == "S256" and _own_page(request)):
         return _page("<p>This program asked for a MiOS sign-in in a way MiOS does not accept.</p>", 400)
-    rows = await _db("SELECT redirect_uris FROM portal_client WHERE client_id = %(id)s", {"id": client})
-    if rows is None:
+    registered = await people.ask("callbacks", program=client)
+    if registered is None:
         return _page(NO_ANSWER, 503)
-    if not rows:
+    if not registered:
         own_list = "" if shared_login.enabled() else " Each machine keeps its own list of programs."
         return _page(f"<p>This MiOS machine does not know this program.{own_list}</p>"
                      "<p>Remove the saved MiOS login in the program, then connect it again.</p>", 400)
-    if not any(_same_redirect(back, uri) for uri in json.loads(rows[0]["redirect_uris"])):
+    if not any(_same_redirect(back, uri) for uri in registered):
         return _page("<p>This program asked for an answer at an address it did not register.</p>", 400)
     session = await _signed_in(request)
     if session is None:
@@ -742,14 +702,9 @@ async def oauth_authorize(request: Request) -> Response:
         return _page(f"<h1>Allow this program?</h1><p>{who} asks to use <b>{html.escape(service)}</b> as"
                      f" <b>{html.escape(session['username'])}</b>.</p><form method=\"post\"><button>Allow</button></form>"
                      "<p>If you did not start this, close the page.</p>")
-    code, now = secrets.token_urlsafe(32), time.time()
-    await _db("DELETE FROM portal_code WHERE expires < %(now)s", {"now": now})
-    saved = await _db(
-        "INSERT INTO portal_code (code_hash, client_id, redirect_uri, resource, challenge, login, expires) VALUES"
-        " (%(code)s, %(id)s, %(back)s, %(resource)s, %(challenge)s, %(login)s, %(expires)s)",
-        {"code": _hash(code), "id": client, "back": back, "resource": resource, "challenge": ask["code_challenge"],
-         "login": session["id"], "expires": now + CODE_TTL_S})
-    if saved is None or await _db("UPDATE portal_client SET allowed = 1 WHERE client_id = %(id)s", {"id": client}) is None:
+    code = secrets.token_urlsafe(32)
+    if not await people.ask("allow_program", login=session["id"], code=_hash(code), program=client, callback=back, service=resource,
+                            proof=ask["code_challenge"]):
         return _page(NO_ANSWER, 503)
     answer = urlencode({"code": code, "iss": here, **({"state": ask["state"]} if "state" in ask else {})})
     return RedirectResponse(f"{back}{'&' if to.query else '?'}{answer}", status_code=303)
@@ -761,27 +716,15 @@ async def oauth_token(request: Request) -> JSONResponse:
     can use it, and only while the login it came from lasts."""
     from mios_pipe.routing import portal
     form = dict(parse_qsl((await request.body()).decode("utf-8", "replace")))
-    # One statement takes the code out, so of two exchanges at once only one finds it, on any machine of this database.
-    rows = await _db("DELETE FROM portal_code WHERE code_hash = %(code)s AND resource <> 'device' RETURNING client_id, redirect_uri,"
-                     " resource, challenge, login, expires", {"code": _hash(form.get("code"))})
-    if rows is None:
-        return _refuse("temporarily_unavailable", 503)
-    verifier, now = form.get("code_verifier", ""), time.time()
+    verifier, service, text = form.get("code_verifier", ""), form.get("resource", ""), secrets.token_urlsafe(32)
     proof = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-    if not (rows and rows[0]["expires"] > now and form.get("grant_type") == "authorization_code"
-            and all(form.get(name) == rows[0][name] for name in ("client_id", "redirect_uri", "resource"))
-            and re.fullmatch(r"[A-Za-z0-9._~-]{43,128}", verifier) and hmac.compare_digest(proof, rows[0]["challenge"])):
-        return _refuse("invalid_grant")
-    service, text = rows[0]["resource"].removeprefix("https://"), secrets.token_urlsafe(32)
-    token = text if shared_login.enabled() else f"{text}.{_signature(text, service)}"
-    made = await _db("INSERT INTO portal_session (id, login, host, username, password, expires) SELECT CAST(%(id)s AS text),"
-                     " id, CAST(%(host)s AS text), username, password, CASE WHEN expires < %(end)s THEN expires ELSE %(end)s END"
-                     " FROM portal_session WHERE id = %(login)s AND expires > %(now)s RETURNING expires",
-                     {"id": _hash(token), "host": service, "login": rows[0]["login"], "now": now,
-                      "end": now + portal.PORTAL_SESSION_TTL})
-    if not made:
-        return _refuse("temporarily_unavailable", 503) if made is None else _refuse("invalid_grant")
-    return JSONResponse({"access_token": token, "token_type": "Bearer", "expires_in": int(made[0]["expires"] - now)},
+    token = text if shared_login.enabled() else f"{text}.{_signature(text, service.removeprefix('https://'))}"
+    asked = form.get("grant_type") == "authorization_code" and re.fullmatch(r"[A-Za-z0-9._~-]{43,128}", verifier)
+    lasts = await people.ask("program_token", token=_hash(token), code=_hash(form.get("code")), callback=form.get("redirect_uri", ""),
+                             program=form.get("client_id", "") if asked else "", service=service, proof=proof, ttl=portal.PORTAL_SESSION_TTL)
+    if not lasts:       # any failed try also spends the code
+        return _refuse("temporarily_unavailable", 503) if lasts is None else _refuse("invalid_grant")
+    return JSONResponse({"access_token": token, "token_type": "Bearer", "expires_in": lasts},
                         headers={"Cache-Control": "no-store"})
 
 

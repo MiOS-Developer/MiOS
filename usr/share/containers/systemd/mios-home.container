@@ -1,0 +1,41 @@
+# AI-hint: MiOS mios-home container. (WS-7 pods-as-SSOT).
+# DO NOT EDIT -- regenerate via tools/generate-pod-quadlets.py from [containers.mios-home] in mios.toml.
+# /usr/share/containers/systemd/mios-home.container
+
+[Unit]
+After=network-online.target
+ConditionPathExists=/var/lib/mios/login/key
+Description='MiOS' people: who may sign in
+Wants=network-online.target
+
+[Container]
+ContainerName=mios-home
+DropCapability=ALL
+Environment=MIOS_HOME_PORTAL=850
+Environment=PYTHONDONTWRITEBYTECODE=1
+Exec=/usr/lib/mios/agents/.venv/bin/python3 /usr/libexec/mios/mios-home serve
+Group=834
+Label=org.opencontainers.image.title=mios-home
+Network=host
+NoNewPrivileges=true
+PidsLimit=64
+ReadOnly=true
+Rootfs=/run/mios-home/root
+Secret=mios-login-key,uid=834,mode=0400
+Secret=mios-login-crt,uid=834,mode=0400
+Secret=mios-login-machines,uid=834,mode=0400
+User=834
+Volume=/usr:/usr:ro
+Volume=/etc/mios:/etc/mios:ro
+Volume=/run/mios-home/socket:/run/mios-home/socket:z
+
+[Install]
+WantedBy=
+
+[Service]
+Delegate=yes
+Environment=MIOS_HOME_UID=834
+ExecStartPre=/usr/lib/mios/agents/.venv/bin/python3 /usr/libexec/mios/mios-home prepare /var/lib/mios/login
+Restart=always
+RestartSec=10s
+RuntimeDirectory=mios-home
