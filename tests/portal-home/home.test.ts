@@ -537,6 +537,12 @@ test("addresses: tailnet-only marking, odd values dropped, everything escaped", 
   assert.equal(actionAddress(act("rdp://full%20address=s:%E0%A4%A"), ""), null, "bad percent-encoding");
   assert.equal(actionAddress(act("steam://open/bigpicture"), ""), null);
   assert.equal(actionAddress(act("/portal/desktop?c=x", "browser"), "javascript:alert(1)"), null);
+  assert.equal(actionAddress(act("https://[x", "browser"), ""), null, "an unparsable stream link");
+  // One malformed browser target leaves the other sessions' addresses in place instead of throwing.
+  const blade = desktops("blade");
+  const bad = { ...blade, targets: blade.targets.map((t) => t.transport === "guacamole-browser" ? { ...t, browser: "https://[x" } : t) };
+  const got = desktopOptions(bad, "https://mios-1.tail1234.ts.net").options;
+  assert.deepEqual(got.find((o) => o.id === "mios:rdp")!.addresses.map((x) => x.value), ["mios-1.tail1234.ts.net:8300"]);
   assert.equal(actionAddress(act("", "rdp-file", "screen mode id:i:2\r\n"), ""), null);
   const html = renderAddresses([{ kind: "browser", label: "<b>", value: 'https://x/"><script>', tailnet: false }]);
   assert.ok(!html.includes("<script>") && !html.includes("<b><b>") && !html.includes("tailnet only"));

@@ -76,7 +76,10 @@ export function actionAddress(a: DesktopAction, origin: string): DesktopAddress 
   if (a.kind === "browser") {
     const abs = a.href.startsWith("/") ? (/^https:\/\/[^\s/]+$/i.test(origin) ? origin + a.href : "") : a.href;
     if (!/^https:\/\/[^\s]+$/i.test(abs)) return null;
-    return { kind: a.kind, label: a.href.startsWith("/") ? "Full-screen link" : "Browser stream link", value: abs, tailnet: tailnetOnly(new URL(abs).hostname) };
+    // A value URL cannot parse ("https://[x") is no address: never let one malformed target break the whole list.
+    let hostname = "";
+    try { hostname = new URL(abs).hostname; } catch (_e) { return null; }
+    return { kind: a.kind, label: a.href.startsWith("/") ? "Full-screen link" : "Browser stream link", value: abs, tailnet: tailnetOnly(hostname) };
   }
   if (a.kind === "rdp-file") {
     const m = /(?:^|\n)full address:s:([^\r\n]+)/.exec(a.file);
