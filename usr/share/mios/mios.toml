@@ -21331,6 +21331,8 @@ partition_scheme  = "GPT"
 secure_boot       = "Enabled"
 build_xbox        = "Enabled"
 gaming_optimize   = "Enabled"
+# medicat* and cache_path: the whole MediCat archive, read only by mios-bootstrap's
+# installation/MiOS-Field.bat. field-image.sh puts [field.toolkit] on the drive instead.
 medicatver        = "21.12"
 cache_path        = "M:\\MediCat.USB.v21.12.7z"
 # medicat_sha1 / medicat_md5 : upstream-published hashes of MediCat.USB.v<medicatver>.7z,
@@ -21394,12 +21396,15 @@ path               = "Live_Operating_Systems/SystemRescue/SystemRescue.iso"
 url                = "https://fastly-cdn.system-rescue.org/releases/13.03/systemrescue-13.03-amd64.iso"
 sha256             = "b71b98ba6b92145524cb1a72206b9888a59861ad6fb05d127faf618ca0136891"
 title              = "SystemRescue (repair, disks, file recovery)"
+size_mb            = 1368                       # room on the drive; the plan before the image is made uses it until the file is fetched
+packages           = "sysresccd/pkglist.x86_64.txt"   # its package list, read by the toolkit check
 
 [field.image.files.fedora_server]
 path               = "Live_Operating_Systems/Fedora-Server.iso"
 url                = "https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Server/x86_64/iso/Fedora-Server-dvd-x86_64-45-1.4.iso"
 sha256             = "fcc0f623708ddbd7656df152510ba018bad618bfc99879e73809255fb11a48ff"
 title              = "Install MiOS, step 1: Fedora Server"
+size_mb            = 3911
 
 [field.live_chat]
 enabled            = true
@@ -21422,6 +21427,541 @@ nofirewall        = true          # REQUIRED: default SystemRescue firewall bloc
 ar_source_label   = "MiOS-Field"  # Ventoy data-partition label the autorun scanner mounts
 connection_header = true          # print live IP + hardware banner on every boot AND every login
 wipe_passphrase   = "mios"        # generic default passphrase gating the "Wipe MiOS" GRUB menu entry
+
+# The field drive's toolkit: the part of MediCat that MiOS needs, nothing else. The owner,
+# 5 December 2026: "a custom version of medicat stripped back to just MiOS Specs". Each tool
+# comes from its original publisher (PortableApps.com for the Platform and its packages), at a
+# pinned version with a pinned sha256. `installation/field-image.sh toolkit DIR` fetches,
+# checks and lays them out; `build` puts them on the drive. The 23 GB MediCat archive
+# ([field].medicat*) is no longer what the drive is made from.
+#
+# [field.toolkit.tools.NAME], one per tool:
+#   name, category ([field.toolkit.categories]), platform (windows | linux | boot),
+#   publisher, source (the page the version and checksum were read from), version, url,
+#   sha256, sha256_from (who published the checksum; "none published" when the publisher
+#   publishes none and the value was taken from the publisher's own file), licence,
+#   path (on the drive; "." is the drive's top), menu (text in the start menu and Toolkit.txt),
+#   size_mb (room it takes on the drive, NTFS clusters included; the stage fails when a tool
+#   takes more, so an update that grows is noticed), unpack:
+#     nsis      a PortableApps.com installer, unpacked without running it; its
+#               App/AppInfo/appinfo.ini must name `version` as DisplayVersion
+#     zip       a zip; `zip_root` takes one folder of it, `exclude` drops patterns, `check`
+#               is a file that must be there afterwards
+#     copy      the file itself, for example an ISO that gets an entry in the start menu
+#     in_image  nothing to fetch: `package` is in the package list of the start entry
+#               [field.image.files.<in_image>] (`packages` names that list inside its ISO)
+# [field.toolkit.left_out.NAME]: what MediCat has that is not on the drive, and why.
+[field.toolkit]
+budget_mb          = 1100                       # all tools together, room on the drive (1007 MB on 5 December 2026)
+reserve_mb         = 1024                       # left free on the drive: reports, ClamAV's signatures (about 400 MB), saved files
+programs_dir       = "Programs"
+readme             = "Toolkit.txt"
+title              = "MiOS-Field toolkit"
+
+[field.toolkit.categories]
+repair             = "Repair"
+disks              = "Disks and partitions"
+backup             = "Backup and disk images"
+passwords          = "Passwords of your own machines"
+malware            = "Malware scan"
+hardware           = "Hardware tests"
+drivers            = "Drivers"
+files              = "Files and text"
+
+# Windows: the PortableApps.com Platform (Start.exe at the top of the drive) and its packages.
+[field.toolkit.tools.portableapps_platform]
+name               = "PortableApps.com Platform"
+category           = "files"
+platform           = "windows"
+publisher          = "PortableApps.com"
+source             = "https://portableapps.com/download"
+version            = "30.6.2"
+url                = "https://download2.portableapps.com/portableapps/PortableApps.comPlatform/PortableApps.com_Platform_Setup_30.6.2.paf.exe"
+sha256             = "a4bd88670066393a97ab93f06fcecd194b188d909b57eb2c8617ba4a4f404fd5"
+sha256_from        = "publisher: portableapps.com/download, SHA256 Hash"
+licence            = "GPL (some MIT, some CC images; trademarks not included)"
+appinfo            = "PortableApps/PortableApps.com/App/AppInfo/appinfo.ini"
+path               = "."
+menu               = "Start.exe: the menu of the Windows tools"
+size_mb            = 84
+unpack             = "nsis"
+
+[field.toolkit.tools.sevenzip]
+name               = "7-Zip"
+category           = "files"
+platform           = "windows"
+publisher          = "Igor Pavlov; package by PortableApps.com"
+source             = "https://portableapps.com/apps/utilities/7-zip_portable"
+version            = "26.06"
+url                = "https://download2.portableapps.com/portableapps/7-ZipPortable/7-ZipPortable_26.06.paf.exe"
+sha256             = "633cd61492f3b22d298c2f6bdd24c9e2ac120a0a71bce689b6008f29b7c858f3"
+sha256_from        = "publisher: portableapps.com app page, SHA256 Hash"
+licence            = "LGPL (unRAR restriction)"
+path               = "PortableApps/7-ZipPortable"
+menu               = "7-Zip: open and make archives, also .tar.zst"
+size_mb            = 22
+unpack             = "nsis"
+
+[field.toolkit.tools.notepadpp]
+name               = "Notepad++"
+category           = "files"
+platform           = "windows"
+publisher          = "Don Ho; package by PortableApps.com"
+source             = "https://portableapps.com/apps/development/notepadpp_portable"
+version            = "8.9.9.1"
+url                = "https://download2.portableapps.com/portableapps/Notepad++Portable/NotepadPlusPlusPortable_8.9.9.1.paf.exe"
+sha256             = "b6c4383c728b49fefc9c480cc08d94744bb347367cd4f9194e84be6c07be45ca"
+sha256_from        = "publisher: portableapps.com app page, SHA256 Hash"
+licence            = "GPL"
+path               = "PortableApps/Notepad++Portable"
+menu               = "Notepad++: read and edit text, logs and settings"
+size_mb            = 55
+unpack             = "nsis"
+
+[field.toolkit.tools.everything]
+name               = "Everything"
+category           = "files"
+platform           = "windows"
+publisher          = "voidtools; package by PortableApps.com"
+source             = "https://portableapps.com/apps/utilities/everything-portable"
+version            = "1.4.1.1032"
+url                = "https://download2.portableapps.com/portableapps/EverythingPortable/EverythingPortable_1.4.1.1032.paf.exe"
+sha256             = "2735db26706609113ff57de020937d2cf7d2060b88ce61ae500565f990103a89"
+sha256_from        = "publisher: portableapps.com app page, SHA256 Hash"
+licence            = "Freeware (MIT)"
+path               = "PortableApps/EverythingPortable"
+menu               = "Everything: find a file by name on NTFS disks"
+size_mb            = 7
+unpack             = "nsis"
+
+[field.toolkit.tools.windirstat]
+name               = "WinDirStat"
+category           = "disks"
+platform           = "windows"
+publisher          = "WinDirStat team; package by PortableApps.com"
+source             = "https://portableapps.com/apps/utilities/windirstat_portable"
+version            = "2.7.0"
+url                = "https://download2.portableapps.com/portableapps/WinDirStatPortable/WinDirStatPortable_2.7.0.paf.exe"
+sha256             = "e0e44318c27db321b7fe971c09d9fc207096d98e72f2eb8d23b2f258e97b9885"
+sha256_from        = "publisher: portableapps.com app page, SHA256 Hash"
+licence            = "GPL"
+path               = "PortableApps/WinDirStatPortable"
+menu               = "WinDirStat: what fills a disk"
+size_mb            = 15
+unpack             = "nsis"
+
+[field.toolkit.tools.rufus]
+name               = "Rufus"
+category           = "disks"
+platform           = "windows"
+publisher          = "Pete Batard; package by PortableApps.com"
+source             = "https://portableapps.com/apps/utilities/rufus-portable"
+version            = "4.15"
+url                = "https://download2.portableapps.com/portableapps/RufusPortable/RufusPortable_4.15.paf.exe"
+sha256             = "3d8de9ede8ef160ab21525d6e9938412c5d85327968ebd974e3e6fc4666ad6ac"
+sha256_from        = "publisher: portableapps.com app page, SHA256 Hash"
+licence            = "GPL"
+path               = "PortableApps/RufusPortable"
+menu               = "Rufus: write an image to another USB drive"
+size_mb            = 4
+unpack             = "nsis"
+
+[field.toolkit.tools.crystaldiskinfo]
+name               = "CrystalDiskInfo"
+category           = "hardware"
+platform           = "windows"
+publisher          = "Crystal Dew World; package by PortableApps.com"
+source             = "https://portableapps.com/apps/utilities/crystaldiskinfo_portable"
+version            = "9.9.1"
+url                = "https://download2.portableapps.com/portableapps/CrystalDiskInfoPortable/CrystalDiskInfoPortable_9.9.1.paf.exe"
+sha256             = "ad4b10313d07942cb9277463b4ecc9129c0637ecc06e27e32b6c34e9e3d28454"
+sha256_from        = "publisher: portableapps.com app page, SHA256 Hash"
+licence            = "MIT"
+path               = "PortableApps/CrystalDiskInfoPortable"
+menu               = "CrystalDiskInfo: disk health (SMART)"
+size_mb            = 58
+unpack             = "nsis"
+
+[field.toolkit.tools.crystaldiskmark]
+name               = "CrystalDiskMark"
+category           = "hardware"
+platform           = "windows"
+publisher          = "Crystal Dew World; package by PortableApps.com"
+source             = "https://portableapps.com/apps/utilities/crystaldiskmark_portable"
+version            = "9.0.3"
+url                = "https://download2.portableapps.com/portableapps/CrystalDiskMarkPortable/CrystalDiskMarkPortable_9.0.3.paf.exe"
+sha256             = "5f7145516e968a9fbc6f18c1a713c816b74f8bbf998b07cf570aa0930f940ca7"
+sha256_from        = "publisher: portableapps.com app page, SHA256 Hash"
+licence            = "MIT"
+path               = "PortableApps/CrystalDiskMarkPortable"
+menu               = "CrystalDiskMark: disk speed"
+size_mb            = 23
+unpack             = "nsis"
+
+[field.toolkit.tools.hwinfo]
+name               = "HWiNFO"
+category           = "hardware"
+platform           = "windows"
+publisher          = "Martin Malik (REALiX); package by PortableApps.com"
+source             = "https://portableapps.com/apps/utilities/hwinfo-portable"
+version            = "8.60.6120"
+url                = "https://download2.portableapps.com/portableapps/HWiNFOPortable/HWiNFOPortable_8.60.6120.paf.exe"
+sha256             = "7da2d54953d89fd844919db04bc564fa3a9a14907c9402e550676e5dc05d7fe4"
+sha256_from        = "publisher: portableapps.com app page, SHA256 Hash"
+licence            = "Freeware: personal use (64-bit business use needs a licence)"
+path               = "PortableApps/HWiNFOPortable"
+menu               = "HWiNFO: every sensor and part of the machine"
+size_mb            = 23
+unpack             = "nsis"
+
+[field.toolkit.tools.cpuz]
+name               = "CPU-Z"
+category           = "hardware"
+platform           = "windows"
+publisher          = "CPUID; package by PortableApps.com"
+source             = "https://portableapps.com/apps/utilities/cpu-z-portable"
+version            = "2.20.2"
+url                = "https://download2.portableapps.com/portableapps/CPU-ZPortable/CPU-ZPortable_2.20.2_English.paf.exe"
+sha256             = "bd48589a3872feb57a3156b81f5cabecf3e4f97887834d593e8fc7e1d94feeec"
+sha256_from        = "publisher: portableapps.com app page, SHA256 Hash"
+licence            = "Freeware (personal and business use)"
+path               = "PortableApps/CPU-ZPortable"
+menu               = "CPU-Z: processor, memory timings, board"
+size_mb            = 15
+unpack             = "nsis"
+
+# Windows, straight from the publisher (Programs folder).
+[field.toolkit.tools.autoruns]
+name               = "Autoruns"
+category           = "malware"
+platform           = "windows"
+publisher          = "Microsoft Sysinternals"
+source             = "https://learn.microsoft.com/sysinternals/downloads/autoruns"
+version            = "2026-06-17"                 # Microsoft's URL has no version: the file's Last-Modified date
+url                = "https://download.sysinternals.com/files/Autoruns.zip"
+sha256             = "7b3a8eed819f732a3e4c134aecaeaebb8d643a46490ccddb82cc8a1a745c4cf7"
+sha256_from        = "none published: taken from Microsoft's file of 2026-06-17 (binaries are Authenticode-signed)"
+licence            = "Sysinternals Software License Terms (use; no redistribution)"
+path               = "Programs/Sysinternals"
+check              = "Autoruns64.exe"
+menu               = "Autoruns: everything that starts with Windows"
+size_mb            = 10
+unpack             = "zip"
+
+[field.toolkit.tools.process_explorer]
+name               = "Process Explorer"
+category           = "malware"
+platform           = "windows"
+publisher          = "Microsoft Sysinternals"
+source             = "https://learn.microsoft.com/sysinternals/downloads/process-explorer"
+version            = "2026-11-05"
+url                = "https://download.sysinternals.com/files/ProcessExplorer.zip"
+sha256             = "22551d0181dde6cb6af1bc134a190d867d883673f9c35c33039e4e8f9ac75df1"
+sha256_from        = "none published: taken from Microsoft's file of 2026-11-05 (binaries are Authenticode-signed)"
+licence            = "Sysinternals Software License Terms (use; no redistribution)"
+path               = "Programs/Sysinternals"
+check              = "procexp64.exe"
+menu               = "Process Explorer: what runs, and its signature"
+size_mb            = 10
+unpack             = "zip"
+
+[field.toolkit.tools.process_monitor]
+name               = "Process Monitor"
+category           = "repair"
+platform           = "windows"
+publisher          = "Microsoft Sysinternals"
+source             = "https://learn.microsoft.com/sysinternals/downloads/procmon"
+version            = "2026-11-05"
+url                = "https://download.sysinternals.com/files/ProcessMonitor.zip"
+sha256             = "97330813853e0e514a11ee16a47d4c6fe90148fae834649839afb30487cc8b0b"
+sha256_from        = "none published: taken from Microsoft's file of 2026-11-05 (binaries are Authenticode-signed)"
+licence            = "Sysinternals Software License Terms (use; no redistribution)"
+path               = "Programs/Sysinternals"
+check              = "Procmon64.exe"
+menu               = "Process Monitor: which file or setting a program fails on"
+size_mb            = 9
+unpack             = "zip"
+
+[field.toolkit.tools.tcpview]
+name               = "TCPView"
+category           = "malware"
+platform           = "windows"
+publisher          = "Microsoft Sysinternals"
+source             = "https://learn.microsoft.com/sysinternals/downloads/tcpview"
+version            = "2023-04-11"
+url                = "https://download.sysinternals.com/files/TCPView.zip"
+sha256             = "4fc5ceba3e1b27ad95a24df35d094b454ec5f9478e12a8ca2b1b222705b9683b"
+sha256_from        = "none published: taken from Microsoft's file of 2023-04-11 (binaries are Authenticode-signed)"
+licence            = "Sysinternals Software License Terms (use; no redistribution)"
+path               = "Programs/Sysinternals"
+check              = "tcpview64.exe"
+menu               = "TCPView: which program talks to which address"
+size_mb            = 4
+unpack             = "zip"
+
+[field.toolkit.tools.sigcheck]
+name               = "Sigcheck"
+category           = "malware"
+platform           = "windows"
+publisher          = "Microsoft Sysinternals"
+source             = "https://learn.microsoft.com/sysinternals/downloads/sigcheck"
+version            = "2026-10-15"
+url                = "https://download.sysinternals.com/files/Sigcheck.zip"
+sha256             = "8756099c1ce3d3f450245c0d4b39aeb5b29309f56bf77f8c18f1469c418abf12"
+sha256_from        = "none published: taken from Microsoft's file of 2026-10-15 (binaries are Authenticode-signed)"
+licence            = "Sysinternals Software License Terms (use; no redistribution)"
+path               = "Programs/Sysinternals"
+check              = "sigcheck64.exe"
+menu               = "Sigcheck: unsigned programs in a folder"
+size_mb            = 2
+unpack             = "zip"
+
+[field.toolkit.tools.disk2vhd]
+name               = "Disk2vhd"
+category           = "backup"
+platform           = "windows"
+publisher          = "Microsoft Sysinternals"
+source             = "https://learn.microsoft.com/sysinternals/downloads/disk2vhd"
+version            = "2021-10-12"
+url                = "https://download.sysinternals.com/files/Disk2vhd.zip"
+sha256             = "c294d279bf98645f84452989f320b561bf58609e35d85de47ea19ef583880821"
+sha256_from        = "none published: taken from Microsoft's file of 2021-10-12 (binaries are Authenticode-signed)"
+licence            = "Sysinternals Software License Terms (use; no redistribution)"
+path               = "Programs/Sysinternals"
+check              = "disk2vhd64.exe"
+menu               = "Disk2vhd: a running Windows as a disk image"
+size_mb            = 5
+unpack             = "zip"
+
+[field.toolkit.tools.sdio]
+name               = "Snappy Driver Installer Origin"
+category           = "drivers"
+platform           = "windows"
+publisher          = "Glenn Delahoy"
+source             = "https://www.glenn.delahoy.com/snappy-driver-installer-origin/"
+version            = "2.0.8.891"
+url                = "https://www.glenn.delahoy.com/downloads/sdio/SDIO_2.0.8.891.zip"
+sha256             = "96f48d84d97ebda6e60fd67c45eaf388ae7d3b3db8e171d3c5d7e5381065ba89"
+sha256_from        = "none published: taken from the publisher's file of 2026-11-15"
+licence            = "GPL-3.0"
+path               = "Programs/SnappyDriverInstallerOrigin"
+check              = "SDIO_x64_R891.exe"
+menu               = "Snappy Driver Installer Origin: drivers for a machine (downloads only what it needs)"
+size_mb            = 40
+unpack             = "zip"
+
+[field.toolkit.tools.clamav]
+name               = "ClamAV"
+category           = "malware"
+platform           = "windows"
+publisher          = "Cisco Talos"
+source             = "https://github.com/Cisco-Talos/clamav/releases/tag/clamav-1.5.5"
+version            = "1.5.5"
+url                = "https://github.com/Cisco-Talos/clamav/releases/download/clamav-1.5.5/clamav-1.5.5.win.x64.zip"
+sha256             = "90169f5e551010bfbd0208b50d9b2fa8988ef396cccbd46b0cc8cae03e22a4a4"
+sha256_from        = "publisher: GitHub release asset digest (Cisco-Talos/clamav, also signed: .zip.sig)"
+licence            = "GPL-2.0"
+path               = "Programs/ClamAV"
+zip_root           = "clamav-1.5.5.win.x64"
+exclude            = "*.pdb *.lib include/* UserManual/*"   # debugging and building files: 570 MB the scan does not need
+check              = "clamscan.exe"
+menu               = "ClamAV: virus scan (freshclam fetches the signatures first)"
+size_mb            = 131
+unpack             = "zip"
+
+# Started from the drive's start menu.
+[field.toolkit.tools.clonezilla]
+name               = "Clonezilla live"
+category           = "backup"
+platform           = "boot"
+publisher          = "Clonezilla project (NCHC)"
+source             = "https://free.nchc.org.tw/clonezilla-live/stable/CHECKSUMS.TXT"
+version            = "3.3.5-3"
+url                = "https://downloads.sourceforge.net/project/clonezilla/clonezilla_live_stable/3.3.5-3/clonezilla-live-3.3.5-3-amd64.iso"
+sha256             = "92724d46b5b53b921665fdccaa2fdf5275c7b4f98cb4543331c3c851cbbb1885"
+sha256_from        = "publisher: CHECKSUMS.TXT (signed: CHECKSUMS.TXT.gpg)"
+licence            = "GPL-2.0"
+path               = "Live_Operating_Systems/Clonezilla/Clonezilla.iso"
+menu               = "Clonezilla (back up or restore a whole disk)"
+size_mb            = 499
+unpack             = "copy"
+
+# Linux tools that SystemRescue already holds ([field.image.files.systemrescue]).
+[field.toolkit.tools.chntpw]
+name               = "chntpw"
+category           = "passwords"
+platform           = "linux"
+publisher          = "Petter Nordahl-Hagen (in SystemRescue)"
+source             = "https://www.system-rescue.org/"
+version            = "140201"
+licence            = "GPL-2.0"
+in_image           = "systemrescue"
+package            = "chntpw"
+path               = "Live_Operating_Systems/SystemRescue/SystemRescue.iso"
+menu               = "chntpw in SystemRescue: clear or reset a Windows password of your own machine"
+unpack             = "in_image"
+
+[field.toolkit.tools.gparted]
+name               = "GParted"
+category           = "disks"
+platform           = "linux"
+publisher          = "GParted project (in SystemRescue)"
+source             = "https://www.system-rescue.org/"
+version            = "1.8.1"
+licence            = "GPL-2.0"
+in_image           = "systemrescue"
+package            = "gparted"
+path               = "Live_Operating_Systems/SystemRescue/SystemRescue.iso"
+menu               = "GParted in SystemRescue: partitions"
+unpack             = "in_image"
+
+[field.toolkit.tools.testdisk]
+name               = "TestDisk and PhotoRec"
+category           = "repair"
+platform           = "linux"
+publisher          = "CGSecurity (in SystemRescue)"
+source             = "https://www.system-rescue.org/"
+version            = "7.2"
+licence            = "GPL-2.0"
+in_image           = "systemrescue"
+package            = "testdisk"
+path               = "Live_Operating_Systems/SystemRescue/SystemRescue.iso"
+menu               = "TestDisk and PhotoRec in SystemRescue: lost partitions and deleted files"
+unpack             = "in_image"
+
+[field.toolkit.tools.ddrescue]
+name               = "GNU ddrescue"
+category           = "backup"
+platform           = "linux"
+publisher          = "GNU project (in SystemRescue)"
+source             = "https://www.system-rescue.org/"
+version            = "1.30"
+licence            = "GPL-2.0"
+in_image           = "systemrescue"
+package            = "ddrescue"
+path               = "Live_Operating_Systems/SystemRescue/SystemRescue.iso"
+menu               = "ddrescue in SystemRescue: copy a failing disk"
+unpack             = "in_image"
+
+[field.toolkit.tools.smartmontools]
+name               = "smartmontools"
+category           = "hardware"
+platform           = "linux"
+publisher          = "smartmontools project (in SystemRescue)"
+source             = "https://www.system-rescue.org/"
+version            = "7.5"
+licence            = "GPL-2.0"
+in_image           = "systemrescue"
+package            = "smartmontools"
+path               = "Live_Operating_Systems/SystemRescue/SystemRescue.iso"
+menu               = "smartctl in SystemRescue: disk health"
+unpack             = "in_image"
+
+[field.toolkit.tools.stress_ng]
+name               = "stress-ng"
+category           = "hardware"
+platform           = "linux"
+publisher          = "Colin Ian King (in SystemRescue)"
+source             = "https://www.system-rescue.org/"
+version            = "0.22.02"
+licence            = "GPL-2.0"
+in_image           = "systemrescue"
+package            = "stress-ng"
+path               = "Live_Operating_Systems/SystemRescue/SystemRescue.iso"
+menu               = "stress-ng in SystemRescue: load the processor and memory"
+unpack             = "in_image"
+
+[field.toolkit.tools.rkhunter]
+name               = "Rootkit Hunter"
+category           = "malware"
+platform           = "linux"
+publisher          = "rkhunter project (in SystemRescue)"
+source             = "https://www.system-rescue.org/"
+version            = "1.4.6"
+licence            = "GPL-2.0"
+in_image           = "systemrescue"
+package            = "rkhunter"
+path               = "Live_Operating_Systems/SystemRescue/SystemRescue.iso"
+menu               = "rkhunter in SystemRescue: rootkits on a Linux disk"
+unpack             = "in_image"
+
+# MediCat's Mini Windows. Windows PE may be used for deployment and recovery only
+# (learn.microsoft.com/windows-hardware/manufacture/desktop/winpe-intro, Limitations), which is
+# what this drive does, and a plain WinPE fits (about 400 MB). It is not built: Microsoft ships
+# the WinPE add-on only through adkwinpesetup.exe, a Windows program that downloads its parts
+# itself, with no published checksum, and copype/MakeWinPEMedia need the ADK installed on a
+# Windows machine. Building it means installing the ADK on the X570's Windows: the owner decides.
+# MediCat's own Mini Windows is made from a full Windows image, which no licence allows here.
+[field.toolkit.winpe]
+built              = false
+adk_version        = "10.1.26100.9457"          # September 2026
+adk_source         = "https://learn.microsoft.com/windows-hardware/get-started/adk-install"
+winpe_addon_url    = "https://go.microsoft.com/fwlink/?linkid=2289981"
+reason             = "Windows PE comes only from Microsoft's ADK setup program, which needs Windows and publishes no checksums; building it on the X570's Windows waits for the owner"
+
+[field.toolkit.left_out.medicat_archive]
+name               = "MediCat.USB archive (23 GB)"
+reason             = "a repackaged archive of other publishers' programs; this toolkit takes them from their publishers"
+
+[field.toolkit.left_out.mini_windows]
+name               = "Mini Windows (Windows 10 PE desktop)"
+reason             = "made from a full Windows image, which no licence allows on this drive; see [field.toolkit.winpe]"
+
+[field.toolkit.left_out.aomei_partition_assistant]
+name               = "AOMEI Partition Assistant"
+reason             = "the publisher offers no portable edition and licenses the free edition for home installs only; GParted does it"
+
+[field.toolkit.left_out.macrium_reflect]
+name               = "Macrium Reflect Free"
+reason             = "the publisher ended the free edition in 2024; Clonezilla and Disk2vhd do it"
+
+[field.toolkit.left_out.kaspersky_rescue_disk]
+name               = "Kaspersky Rescue Disk and Virus Removal Tool"
+reason             = "not offered in the United States since 2024; ClamAV and Rootkit Hunter scan instead"
+
+[field.toolkit.left_out.eset_sysrescue]
+name               = "ESET SysRescue Live"
+reason             = "discontinued by the publisher"
+
+[field.toolkit.left_out.malwarebytes]
+name               = "Malwarebytes"
+reason             = "installs into Windows; the publisher offers no portable edition"
+
+[field.toolkit.left_out.ms_safety_scanner]
+name               = "Microsoft Safety Scanner"
+reason             = "stops working 10 days after it is downloaded"
+
+[field.toolkit.left_out.clamwin]
+name               = "ClamWin Portable"
+reason             = "its ClamAV 0.103 engine is past end of life and gets no signatures; ClamAV 1.5 is on the drive"
+
+[field.toolkit.left_out.password_resetters]
+name               = "Lazesoft Recover My Password, PassFab and similar"
+reason             = "commercial licences; chntpw in SystemRescue does it"
+
+[field.toolkit.left_out.wiztree]
+name               = "WizTree"
+reason             = "free for personal use only; WinDirStat (GPL) does the same"
+
+[field.toolkit.left_out.diskgenius]
+name               = "DiskGenius"
+reason             = "the free edition keeps recovery and imaging for a paid licence; TestDisk, PhotoRec and Clonezilla do it"
+
+[field.toolkit.left_out.sysinternals_suite]
+name               = "the whole Sysinternals Suite"
+reason             = "375 MB; only the tools listed above"
+
+[field.toolkit.left_out.sdi_driverpacks]
+name               = "Snappy Driver Installer driver packs"
+reason             = "about 40 GB, published only by torrent; SDIO downloads the drivers a machine needs"
+
+[field.toolkit.left_out.bootice]
+name               = "Bootice"
+reason             = "abandoned, no publisher download left; Ventoy and efibootmgr (SystemRescue) cover it"
+
+[field.toolkit.left_out.hirens]
+name               = "Hiren's BootCD PE"
+reason             = "a repackaged archive of other publishers' programs"
 
 [dotfiles]
 

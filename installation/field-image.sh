@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AI-hint: Builds MiOS-Field images as an ordinary user: `memtest` (small UEFI memory test), `build` (the whole Ventoy drive) and `mios` (replace only MiOS on a drive or image). Settings: mios.toml [field.*].
+# AI-hint: Builds MiOS-Field images as an ordinary user: `memtest` (small UEFI memory test), `toolkit` (the MediCat-like repair tools of [field.toolkit], fetched, checked and laid out), `build` (the whole Ventoy drive, after a size plan against [field.image].size_mb) and `mios` (replace only MiOS on a drive or image). Settings: mios.toml [field.*].
 # AI-related: usr/share/mios/mios.toml, installation/mios-common.sh, tests/test-usb-format.py, usr/share/mios/ventoy/ventoy.json
 set -euo pipefail
 
@@ -11,6 +11,7 @@ export PATH="$PATH:/usr/sbin" MTOOLS_SKIP_CHECK=1
 CACHE="${MIOS_FIELD_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/mios/field}"
 START=2048            # first partition, in 512-byte sectors
 VENTOY_SECTORS=65536  # Ventoy's own partition has this fixed size
+CLUSTER=65536         # cluster size of the drive's NTFS volume (mkntfs -c below): every file takes whole clusters
 DATA_GUID=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7
 MEMTEST_PATH="Live_Operating_Systems/Memtest86+.efi"
 TARGET_COPY=/root/mios-field-drive   # where install-mios.sh copies MiOS on the new machine
@@ -22,9 +23,14 @@ Usage: ${0##*/} COMMAND ...
   memtest IMAGE [FILE...]    Small image that starts Memtest86+ on a UEFI machine (Secure
                              Boot off). FILE... is copied next to it, for example
                              instructions. Memtest86+ saves its reports there too.
+  toolkit DIR                The tools of mios.toml [field.toolkit.tools.*]: fetched from
+                             their publishers, checked, and laid out in DIR as on the drive,
+                             with $(mios_ssot_value field.toolkit readme Toolkit.txt). Shows the size plan of the whole drive.
   build IMAGE [DIR...]       The field drive: Ventoy, the start entries in mios.toml
-                             [field.image.files.*], the memory test and MiOS. The content
-                             of each DIR is copied to the drive.
+                             [field.image.files.*], the memory test, the toolkit and MiOS.
+                             The content of each DIR is copied to the drive. Stops before
+                             the image is made when it would not fit [field.image].size_mb
+                             with [field.toolkit].reserve_mb left free.
   mios TARGET [MIOS [BOOTSTRAP]]
                              Replace only MiOS. TARGET is an image, or the mounted
                              $(mios_ssot_value field.repo_partition label) volume of a drive. MIOS and BOOTSTRAP are a Git
@@ -42,6 +48,8 @@ setting() { # SECTION KEY
     [[ -n "$v" ]] || die "mios.toml has no [$1].$2"
     printf '%s\n' "$v"
 }
+
+opt() { mios_ssot_value "$1" "$2"; }   # SECTION KEY -- a setting that may be empty
 
 fetch() { # URL SHA256 FILE -- download once; a file with a wrong checksum is never kept
     local url="$1" sum="$2" file="$3"
@@ -89,12 +97,24 @@ cmd_memtest() { # IMAGE [FILE...]
 }
 
 # The start entries of the drive: one name per [field.image.files.NAME] table.
-entries() { sed -n 's/^\[field\.image\.files\.\([a-z0-9_]*\)\].*/\1/p' "$_MIOS_REPO_ROOT/mios.toml"; }
+entries() { tables field.image.files; }
+# The tools: one name per [field.toolkit.tools.NAME] table; what was left out, per [field.toolkit.left_out.NAME].
+tools() { tables field.toolkit.tools; }
+keys() { # SECTION -- the key names of [SECTION], in their order in mios.toml
+    sed -n "/^\[${1//./\\.}\]/,/^\[/s/^\([a-z0-9_]*\)[[:space:]]*=.*/\1/p" "$_MIOS_REPO_ROOT/mios.toml"
+}
+tables() { # PREFIX -- the NAMEs of the [PREFIX.NAME] tables, in their order in mios.toml
+    sed -n "s/^\[${1//./\\.}\.\([a-z0-9_]*\)\].*/\1/p" "$_MIOS_REPO_ROOT/mios.toml"
+}
 
 menu_json() { # DIR -- Ventoy's settings for the files that are in DIR
     local n titles=()
     for n in $(entries); do
         titles+=("/$(setting "field.image.files.$n" path)" "$(setting "field.image.files.$n" title)")
+    done
+    for n in $(tools); do
+        [[ "$(setting "field.toolkit.tools.$n" platform)" == boot ]] || continue
+        titles+=("/$(setting "field.toolkit.tools.$n" path)" "$(setting "field.toolkit.tools.$n" menu)")
     done
     titles+=("/$MEMTEST_PATH" "Memory test (Memtest86+, Secure Boot off)")
     # shellcheck disable=SC2016  # jq variables
@@ -102,6 +122,162 @@ menu_json() { # DIR -- Ventoy's settings for the files that are in DIR
         {control: [{VTOY_DEFAULT_MENU_MODE: "0"}, {VTOY_WIN11_BYPASS_CHECK: "1"}],
          menu_alias: [$ARGS.positional as $a | range(0; $a | length; 2) | {image: $a[.], alias: $a[. + 1]}]}
         + if $theme == "" then {} else {theme: {file: $theme}} end' --args "${titles[@]}"
+}
+
+# ---- The toolkit: [field.toolkit] ------------------------------------------------------
+
+mb_used() { # PATH... -- MB the files take on the drive (whole clusters)
+    find "$@" -type f -printf '%s\n' | awk -v c="$CLUSTER" '
+        { n += int(($1 + c - 1) / c) } END { printf "%d\n", int((n * c + 1048575) / 1048576) }'
+}
+
+package_version() { # IMAGE PACKAGE -- version of PACKAGE in the package list inside the start entry IMAGE
+    local img="$1" list="$CACHE/toolkit/$1.packages"
+    if [[ ! -s "$list" ]]; then
+        get_file "$img" >&2
+        mkdir -p "$(dirname "$list")"
+        7z e -so "$CACHE/files/$img" "$(setting "field.image.files.$img" packages)" > "$list.part" 2>/dev/null \
+            && [[ -s "$list.part" ]] || { rm -f "$list.part"; die "$img has no package list $(opt "field.image.files.$img" packages)"; }
+        mv "$list.part" "$list"
+    fi
+    # "name 1:2.3-4": epoch and package release are not part of the version
+    awk -v p="$2" '$1 == p { v = $2; sub(/^[0-9]+:/, "", v); sub(/-[^-]*$/, "", v); print v; exit }' "$list"
+}
+
+get_file() { # NAME -- the start entry [field.image.files.NAME] in the cache
+    fetch "$(setting "field.image.files.$1" url)" "$(setting "field.image.files.$1" sha256)" "$CACHE/files/$1"
+}
+
+stage_tool() { # NAME STAGE -- fetch, check and unpack one tool into STAGE; prints the MB it takes
+    local n="$1" stage="$2" t="field.toolkit.tools.$1" kind path url file out raw src dest v got pat mb max
+    local -a pats
+    kind="$(setting "$t" unpack)"; path="$(setting "$t" path)"; v="$(setting "$t" version)"
+    setting "$t" licence >/dev/null
+    if [[ "$kind" == in_image ]]; then
+        got="$(package_version "$(setting "$t" in_image)" "$(setting "$t" package)")" || exit 1
+        [[ -n "$got" ]] || die "$n: $(setting "$t" in_image) has no package $(setting "$t" package)"
+        [[ "$got" == "$v" ]] || die "$n: $(setting "$t" in_image) holds version $got, [$t].version is $v"
+        echo 0; return
+    fi
+    url="$(setting "$t" url)"
+    file="$CACHE/toolkit/$n/${url##*/}"
+    fetch "$url" "$(setting "$t" sha256)" "$file" >&2
+    out="$CACHE/toolkit/unpack/$n"; raw="$CACHE/toolkit/raw/$n"
+    rm -rf "$out" "$raw"; mkdir -p "$out" "$raw"
+    dest="$out/$path"
+    case "$kind" in
+        copy)
+            mkdir -p "$(dirname "$dest")"; cp "$file" "$dest" ;;
+        zip)
+            unzip -q "$file" -d "$raw" || die "$n: cannot unpack $file"
+            src="$raw/$(opt "$t" zip_root)"
+            [[ -d "$src" ]] || die "$n: $file has no folder $(opt "$t" zip_root)"
+            read -ra pats <<<"$(opt "$t" exclude)"
+            for pat in "${pats[@]}"; do find "$src" -path "$src/$pat" -prune -exec rm -rf {} +; done
+            find "$src" -type d -empty -delete
+            mkdir -p "$dest"; cp -rT "$src" "$dest"
+            [[ -f "$dest/$(setting "$t" check)" ]] || die "$n: $(setting "$t" check) is not in $file" ;;
+        nsis)
+            # A PortableApps.com installer is an NSIS archive: unpacked, never run.
+            7z x -tNsis -y -bso0 -bsp0 -o"$raw" "$file" >/dev/null || die "$n: cannot unpack $file"
+            rm -rf "$raw"/'$'* "$raw/[NSIS].nsi"
+            src="$raw/$(mios_ssot_value "$t" appinfo App/AppInfo/appinfo.ini)"
+            [[ -f "$src" ]] || die "$n: $file is not a PortableApps.com package (no ${src#"$raw/"})"
+            got="$(tr -d '\r' < "$src" | sed -n 's/^DisplayVersion=//p')"
+            [[ "$got" == "$v" ]] || die "$n: $file holds version $got, [$t].version is $v"
+            mkdir -p "$dest"; cp -rT "$raw" "$dest" ;;
+        *) die "[$t].unpack = $kind: not one of nsis, zip, copy, in_image" ;;
+    esac
+    rm -rf "$raw"
+    mb="$(mb_used "$out")"; max="$(setting "$t" size_mb)"
+    (( mb <= max )) || die "$n takes $mb MB on the drive, more than [$t].size_mb = $max"
+    cp -rT "$out" "$stage"; rm -rf "$out"
+    echo "$mb"
+}
+
+readme() { # -- the drive's list of tools, by category, and what was left out
+    local c n t title where
+    title="$(setting field.toolkit title)"
+    printf '%s\n%s\n' "$title" "${title//?/=}"
+    for c in $(keys field.toolkit.categories); do
+        printf '\n%s\n' "$(setting field.toolkit.categories "$c")"
+        for n in $(tools); do
+            t="field.toolkit.tools.$n"
+            [[ "$(setting "$t" category)" == "$c" ]] || continue
+            where="$(setting "$t" path)"; [[ "$where" != . ]] || where="the top of the drive"
+            printf '  %s\n      %s %s, %s. %s\n' "$(setting "$t" menu)" "$(setting "$t" name)" "$(setting "$t" version)" \
+                "$(setting "$t" licence)" "$where"
+        done
+    done
+    printf '\nLeft out\n'
+    for n in $(tables field.toolkit.left_out); do
+        printf '  %s: %s\n' "$(setting "field.toolkit.left_out.$n" name)" "$(setting "field.toolkit.left_out.$n" reason)"
+    done
+    [[ "$(opt field.toolkit.winpe built)" == true ]] || printf '  Windows PE: %s\n' "$(setting field.toolkit.winpe reason)"
+}
+
+toolkit() { # STAGE -- every tool laid out in STAGE as on the drive; fails over [field.toolkit].budget_mb
+    need curl unzip 7z find awk
+    local stage="$1" n c mb total=0 budget d hold
+    mkdir -p "$stage"
+    [[ -z "$(ls -A "$stage")" ]] || die "$stage is not empty"
+    for n in $(tools); do
+        c="$(setting "field.toolkit.tools.$n" category)"
+        [[ -n "$(opt field.toolkit.categories "$c")" ]] || die "[field.toolkit.tools.$n].category = $c is not in [field.toolkit.categories]"
+        mb="$(stage_tool "$n" "$stage")" || exit 1
+        printf '  %-28s %6s MB\n' "$n" "$mb" >&2
+        total=$(( total + mb ))
+    done
+    # Ventoy lists every ISO, WIM, IMG, VHD and EFI file on the drive: it skips the
+    # folders without a start entry.
+    for d in "$stage"/*/; do
+        hold=""
+        for n in $(tools); do
+            [[ "$(setting "field.toolkit.tools.$n" platform)" == boot && "$(setting "field.toolkit.tools.$n" path)/" == "$(basename "$d")/"* ]] && hold=1
+        done
+        [[ -n "$hold" ]] || : > "$d/.ventoyignore"
+    done
+    readme > "$stage/$(setting field.toolkit readme)"
+    total="$(mb_used "$stage")"; budget="$(setting field.toolkit budget_mb)"
+    printf '  %-28s %6s MB of [field.toolkit].budget_mb = %s\n' "toolkit" "$total" "$budget" >&2
+    (( total <= budget )) || die "the toolkit takes $total MB, more than [field.toolkit].budget_mb = $budget"
+}
+
+geometry() { # -> total, p3, p1_end, p1 (sectors) of the drive [field.image] describes
+    total=$(( $(setting field.image size_mb) * 2048 ))
+    p3=$(( total - START - $(setting field.image repo_mb) * 2048 ))
+    p1_end=$(( p3 - VENTOY_SECTORS ))
+    p1=$(( p1_end - START ))
+}
+
+plan() { # MEMTEST_EFI|- DIR... -- what goes on the drive's big volume; fails when it does not fit [field.image].size_mb
+    local efi="$1" n f mb sum=0 room reserve total p3 p1_end p1
+    shift
+    geometry
+    row() { printf '  %-56s %6s MB\n' "$1" "$2" >&2; sum=$(( sum + $2 )); }
+    log_info "size plan of the $(setting field.image size_mb) MB drive"
+    for n in $(entries); do
+        f="$CACHE/files/$n"
+        if [[ -f "$f" ]]; then mb="$(mb_used "$f")"; else mb="$(setting "field.image.files.$n" size_mb)"; fi
+        row "$(setting "field.image.files.$n" path)" "$mb"
+    done
+    [[ "$efi" == - ]] || row "$MEMTEST_PATH" "$(mb_used "$efi")"
+    for f in "$@"; do row "$f" "$(mb_used "$f")"; done
+    reserve="$(setting field.toolkit reserve_mb)"
+    row "free, [field.toolkit].reserve_mb" "$reserve"
+    room=$(( p1 / 2048 ))
+    printf '  %-56s %6s MB of %s MB\n' "together" "$sum" "$room" >&2
+    (( sum <= room )) || die "the drive needs $sum MB and its $(setting field.image label) volume holds $room MB: take something out of mios.toml [field.*]"
+}
+
+cmd_toolkit() { # DIR
+    (( $# == 1 )) || { usage >&2; exit 2; }
+    local efi
+    efi="$CACHE/memtest-$(setting field.memtest version)/memtest.efi"
+    [[ -f "$efi" ]] || efi=-
+    toolkit "$1"
+    plan "$efi" "$1"
+    log_ok "$1: the toolkit, $(mb_used "$1") MB"
 }
 
 # Runs in a private user and mount namespace, where an ordinary user may mount the NTFS file.
@@ -123,26 +299,27 @@ cmd_fill() { # PARTITION_FILE MEMTEST_EFI [DIR...]
     cp "$efi" "$mnt/$MEMTEST_PATH"
     menu_json "$mnt" > "$mnt/ventoy/ventoy.json"
     df -h --output=used,avail "$mnt" | tail -1
+    (( $(df -m --output=avail "$mnt" | tail -1) >= $(setting field.toolkit reserve_mb) )) \
+        || die "less than [field.toolkit].reserve_mb = $(setting field.toolkit reserve_mb) MB is left free on the drive"
 }
 
 cmd_build() { # IMAGE [DIR...]
     (( $# >= 1 )) || { usage >&2; exit 2; }
     need sfdisk mkntfs mkfs.vfat mcopy jq curl tar xzcat unshare ntfs-3g
-    local img="$1" efi n v vt p1 p1_end p3 total part
+    local img="$1" efi n v vt p1 p1_end p3 total part kit="$CACHE/toolkit/drive"
     shift
     efi="$(memtest_efi)" || exit 1
-    for n in $(entries); do
-        fetch "$(setting "field.image.files.$n" url)" "$(setting "field.image.files.$n" sha256)" "$CACHE/files/$n"
-    done
+    for n in $(entries); do get_file "$n"; done
+    log_info "the toolkit"
+    rm -rf "$kit"
+    toolkit "$kit"
+    plan "$efi" "$kit" "$@"
     v="$(setting field.image ventoy_version)"
     fetch "$(setting field.image ventoy_url)/v$v/ventoy-$v-linux.tar.gz" "$(setting field.image ventoy_sha256)" "$CACHE/ventoy-$v.tar.gz"
     tar -xzf "$CACHE/ventoy-$v.tar.gz" -C "$CACHE"
     vt="$CACHE/ventoy-$v"
 
-    total=$(( $(setting field.image size_mb) * 2048 ))
-    p3=$(( total - START - $(setting field.image repo_mb) * 2048 ))
-    p1_end=$(( p3 - VENTOY_SECTORS ))
-    p1=$(( p1_end - START ))
+    geometry
     rm -f "$img"; truncate -s $(( total * 512 )) "$img"
     sfdisk -q "$img" <<TABLE
 label: gpt
@@ -165,7 +342,7 @@ TABLE
     truncate -s $(( p1 * 512 )) "$part"
     mkntfs -q -F -f -c 65536 -p "$START" -H 255 -S 63 -s 512 -L "$(setting field.image label)" "$part" 2>/dev/null
     log_info "copying the files"
-    unshare --user --map-root-user --map-auto --mount bash "$SELF/${0##*/}" _fill "$part" "$efi" "$@"
+    unshare --user --map-root-user --map-auto --mount bash "$SELF/${0##*/}" _fill "$part" "$efi" "$kit" "$@"
     dd if="$part" of="$img" bs=1M seek=$(( START * 512 )) oflag=seek_bytes conv=notrunc,sparse status=none
     rm -f "$part"
 
@@ -253,6 +430,7 @@ INSTALLER
 
 case "${1:-}" in
     memtest) shift; cmd_memtest "$@" ;;
+    toolkit) shift; cmd_toolkit "$@" ;;
     build)   shift; cmd_build "$@" ;;
     mios)    shift; cmd_mios "$@" ;;
     _fill)   shift; cmd_fill "$@" ;;
