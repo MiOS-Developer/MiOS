@@ -464,5 +464,49 @@ globalThis.fetch = async (url, o) => { sent.push(JSON.parse(o.body).messages.map
         self.assertEqual(saved, {"identity": {"hostname": "later", "fullname": "MiOS Operator", "default_password": "fixture-secret"}, "brand_new": {"x": 1}})
 
 
+class TestPortalHomePerson(unittest.TestCase):
+    """Owner 04:40 and 15:40: the screen of the machine is the owner's alone; the browser stream (the owner's Guacamole
+    login) too; what still waits for a changed password and how to install the Portal reach the page."""
+
+    def _desktops(self):
+        return {"object": "mios.portal.home.desktops", "host": "mios-b550", "state": "ok", "windows": None, "targets": [
+            {"entry": "mios", "transport": "rdp", "app": "rdp://x"},
+            {"entry": "mios", "transport": "guacamole-browser", "browser": "https://b/portal/proxy/8220/guacamole/#/client/x"},
+            {"entry": "mios-live", "transport": "vnc", "app": "vnc://b:8360"},
+            {"entry": "gnome", "transport": "rdp", "app": "rdp://g", "service": "rdp-gnome.t.ts.net:8340"}]}
+
+    def test_the_owner_sees_everything_and_others_a_desktop_of_their_own(self):
+        d = self._desktops()
+        self.assertEqual(portal_home.for_person(d, True, ["mios-live"]), d)
+        other = portal_home.for_person(d, False, ["mios-live"])
+        self.assertEqual([(t["entry"], t["transport"]) for t in other["targets"]], [("mios", "rdp"), ("gnome", "rdp")])
+        self.assertEqual(other["targets"][1]["service"], "rdp-gnome.t.ts.net:8340")
+        self.assertEqual(len(d["targets"]), 4, "the shared cache is not changed")
+        none = portal_home.for_person({**d, "targets": d["targets"][1:3]}, False, ["mios-live"])
+        self.assertEqual(none["state"], "unavailable")
+
+    def test_the_service_name_of_a_target_reaches_the_page(self):
+        self.assertIn("service", portal_home._TARGET_KEYS)
+
+    def test_what_waits_for_a_changed_password(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as d:
+            path = os.path.join(d, "s.json")
+            merged = {"paths": {"run_credential_status": path}}
+            self.assertEqual(portal_home.credential_status(merged), {}, "no file: nothing waits")
+            with open(path, "w") as fh:
+                json.dump({"pending": {"code_server": {"since": 1733400000, "why": "connected"}, "../x": {"since": 1}}}, fh)
+            self.assertEqual(portal_home.credential_status(merged), {"code_server": {"since": 1733400000, "why": "connected"}})
+            with open(path, "w") as fh:
+                fh.write("not json")
+            self.assertEqual(portal_home.credential_status(merged), {})
+        self.assertTrue(_vendor()["paths"]["run_credential_status"].startswith("/run/"))
+
+    def test_install_steps_per_platform_come_from_the_ssot(self):
+        got = portal_home.app_install(_vendor())["steps"]
+        self.assertTrue({"iPhone and iPad", "Android", "Windows", "macOS", "Linux"} <= {x["platform"] for x in got})
+        self.assertTrue(all(x["steps"] for x in got))
+        self.assertEqual(portal_home.app_install({})["steps"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

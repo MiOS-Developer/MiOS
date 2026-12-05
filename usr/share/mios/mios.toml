@@ -2315,6 +2315,21 @@ devtools  = "Developer tools"
 sidecar   = "Supporting daemons"
 audio     = "Speech"
 
+# Remote desktops > Served on this machine: these web apps, each at its address (the Tailscale Service, else its route on
+# this machine, else the Portal's proxy) with Copy and a QR code. service: a [tailscale.services] label.
+[[portal.home.served]]
+label = "Open WebUI"
+service = "open-webui"
+[[portal.home.served]]
+label = "IDE (code-server)"
+service = "code-server"
+[[portal.home.served]]
+label = "Guacamole (browser desktops)"
+service = "guacamole"
+[[portal.home.served]]
+label = "Cockpit"
+service = "cockpit"
+
 # An app's page under its upstream when it is not the root.
 [portal.home.app_paths]
 guacamole_web = "/guacamole/"
@@ -2362,6 +2377,27 @@ theme_color      = "bg"           # the [colors] key of the colour around the ap
 background_color = "bg"           # the [colors] key of the screen shown while it starts
 stream_max_width_px  = 4096       # largest remote desktop the full-screen page asks for, in device pixels per side
 stream_max_height_px = 4096
+# The full-screen page's small toolbar: it folds to a handle after this long without a touch.
+toolbar_hide_ms  = 3000
+# How a finger drives the desktop at first (each device keeps its own choice): "touchpad" = the finger moves the pointer,
+# tap clicks, two fingers scroll, pinch zooms | "direct" = the finger is the pointer, press and hold is the right click.
+touch_mode       = "touchpad"
+# While the page is open and the connection has ended, it reconnects by itself every this many seconds (0 = only when
+# the network returns or the app comes back to the front).
+reconnect_s      = 15
+# The Portal signs the owner in to Guacamole (the same SSOT username and password) and waits this long for it.
+guacamole_sign_in_timeout_s = 5
+# Sessions only the owner gets (owner, 5 December 04:40): the screen of the machine. Remote desktops shows them to nobody
+# else, and the full-screen page opens browser desktops for the owner only (Guacamole has the owner's login alone).
+owner_only_sessions = ["mios-live"]
+# How a phone, tablet or computer installs the Portal as an app (the Portal shows the steps beside its address and QR code).
+install_steps = [
+  { platform = "iPhone and iPad", steps = "Open the Portal's address in Safari, tap Share, then Add to Home Screen. Open MiOS from the Home Screen: it fills the screen." },
+  { platform = "Android", steps = "Open the address in Chrome, tap the menu (three dots), then Install app (or Add to Home screen)." },
+  { platform = "Windows", steps = "Open the address in Edge or Chrome, then App available (the install icon) in the address bar." },
+  { platform = "macOS", steps = "Safari: File, then Add to Dock. Chrome or Edge: the install icon in the address bar." },
+  { platform = "Linux", steps = "Chrome, Chromium or Edge: the install icon in the address bar. Firefox keeps it as a pinned tab." },
+]
 
 # ----------------------------------------------------------------------------
 # [settings_page] -- The Settings page, in the Portal and as a file (usr/share/mios/configurator/mios.html).
@@ -10875,6 +10911,20 @@ username_source = "identity.username"   # the operator's own account, except whe
 security      = "nla"
 ignore-cert   = "true"
 resize-method = "display-update"
+# The browser's microphone reaches the remote desktop only while an app there records: Guacamole asks the browser for it
+# when the desktop opens its audio input and lets go when it closes. The desktop's sound plays in the browser (RDP's default).
+enable-audio-input = "true"
+
+# Files in a browser desktop: these session types share the person's own home over SFTP (Guacamole's file transfer:
+# drag files onto the desktop or use Files on the full-screen page; Menu > Devices downloads), signed in as the person with
+# the key pair the tmux-os session uses. Without that key in secrets.env they render without file transfer.
+[guacamole.files]
+sessions        = ["mios", "mios-live", "gnome"]
+port_key        = "ssh"
+private_key_key = "MIOS_GUACAMOLE_SSH_KEY"
+passphrase_key  = "MIOS_GUACAMOLE_SSH_PASSPHRASE"
+root            = "/home/{user}"            # what the file browser shows; {user} = the login
+upload_dir      = "/home/{user}/Downloads"  # where an upload lands
 
 # One table per session type. protocol: rdp | vnc | ssh. port_key: the [ports] key of its
 # listener on the target; an absent key skips the session with a message. username_source:

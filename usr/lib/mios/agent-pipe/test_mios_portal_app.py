@@ -49,6 +49,20 @@ def _page(merged=None, cid=CID):
 
 
 class TestPortalApp(unittest.TestCase):
+    def _as(self, uid, token=""):
+        """The person the page sees, and what Guacamole answers the Portal's sign-in with."""
+        person, sign_in = portal_app._person, portal_app.guacamole_token
+
+        async def who(_request):
+            return uid
+
+        async def guac(merged, user, password, timeout):
+            self.signed_in_with = (user, password)
+            return token
+        portal_app._person, portal_app.guacamole_token = who, guac
+        self.addCleanup(setattr, portal_app, "_person", person)
+        self.addCleanup(setattr, portal_app, "guacamole_token", sign_in)
+
     def test_manifest_is_made_from_the_ssot(self):
         v = _vendor()
         m = json.loads(portal_app.manifest_json(v))
@@ -84,8 +98,10 @@ class TestPortalApp(unittest.TestCase):
         self.assertEqual(insets, ["#bar"], "safe-area insets only where a control must stay tappable")
         cfg = json.loads(re.search(r'<script type="application/json" id="cfg">(.*?)</script>', page).group(1))
         v = _vendor()
-        self.assertEqual(cfg, {"src": f"/portal/proxy/{v['ports']['guacamole_web']}{v['guacamole']['url_path']}/#/client/{CID}",
-                               "maxW": v["portal"]["app"]["stream_max_width_px"], "maxH": v["portal"]["app"]["stream_max_height_px"]})
+        a = v["portal"]["app"]
+        self.assertEqual(cfg, {"src": f"{v['guacamole']['portal_proxy']}/{v['ports']['guacamole_web']}{v['guacamole']['url_path']}/#/client/{CID}",
+                               "maxW": a["stream_max_width_px"], "maxH": a["stream_max_height_px"], "hideMs": a["toolbar_hide_ms"],
+                               "mode": a["touch_mode"], "reconnectS": a["reconnect_s"], "signedIn": False})
         self.assertIn('href="/#/desktops"', page)
 
     def test_only_a_guacamole_client_id_reaches_the_page(self):
@@ -106,6 +122,7 @@ class TestPortalApp(unittest.TestCase):
             self.skipTest("fastapi is not installed")
         import mios_portal
         saved, merged = mios_portal.PORTAL_REQUIRE_LOGIN, portal_home._merged
+        self._as(1000)
         try:
             mios_portal.PORTAL_REQUIRE_LOGIN = False
             portal_home._merged = _vendor
@@ -160,6 +177,7 @@ class TestPortalApp(unittest.TestCase):
 
     def test_sign_in_stays_required(self):
         import mios_portal
+        self._as(1000)
         saved, merged = mios_portal.PORTAL_REQUIRE_LOGIN, portal_home._merged
         try:
             mios_portal.PORTAL_REQUIRE_LOGIN = True
@@ -189,6 +207,106 @@ class TestPortalApp(unittest.TestCase):
         out = portal_proxy._rewrite_html(page, 8220, '/"><script>alert(1)</script>/x')
         self.assertNotIn("<script>", out)
         self.assertIn('<base href="/portal/proxy/8220/%22%3E%3Cscript%3Ealert%281%29%3C/script%3E/">', out)
+
+    # ---- owner 15:40: the full-screen page opens the session without a second Guacamole login
+    def _desktop(self, uid, token):
+        import mios_portal
+        self._as(uid, token)
+        saved = (mios_portal.PORTAL_REQUIRE_LOGIN, portal_home._merged, mios_portal.PORTAL_USER, mios_portal.PORTAL_PASSWORD)
+        try:
+            mios_portal.PORTAL_REQUIRE_LOGIN, portal_home._merged = False, _vendor
+            mios_portal.PORTAL_USER, mios_portal.PORTAL_PASSWORD = "user", "fixture-portal-pass"
+            return asyncio.run(portal_app.portal_desktop(_Req("/portal/desktop"), c=CID))
+        finally:
+            mios_portal.PORTAL_REQUIRE_LOGIN, portal_home._merged, mios_portal.PORTAL_USER, mios_portal.PORTAL_PASSWORD = saved
+
+    def test_the_portal_signs_the_owner_in_to_guacamole(self):
+        token = "A" * 64
+        r = self._desktop(1000, token)
+        page = bytes(r.body).decode()
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.signed_in_with, ("user", "fixture-portal-pass"), "the Portal's own login: the SSOT username and password")
+        cfg = json.loads(re.search(r'<script type="application/json" id="cfg">(.*?)</script>', page).group(1))
+        self.assertTrue(cfg["src"].endswith(f"/#/client/{CID}?token={token}"))
+        self.assertTrue(cfg["signedIn"])
+        self.assertNotIn("fixture-portal-pass", page, "only the token reaches the browser")
+        self.assertEqual(r.headers.get("referrer-policy"), "no-referrer")
+        # Without a token (no login rendered yet, another password) the page still opens and Guacamole asks.
+        page = bytes(self._desktop(1000, "").body).decode()
+        self.assertNotIn("?token=", page)
+
+    def test_nobody_but_the_owner_gets_the_owners_guacamole(self):
+        for uid in (0, 1001):
+            r = self._desktop(uid, "A" * 64)
+            self.assertEqual(r.status_code, 403, uid)
+            self.assertNotIn("token", bytes(r.body).decode())
+            self.assertIn("owner only", bytes(r.body).decode())
+
+    def test_guacamoles_sign_in_is_its_own_login_api_on_loopback(self):
+        import http.server
+        import threading
+        seen = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+                seen.append((self.path, body))
+                ok = "password=right" in body
+                self.send_response(200 if ok else 403)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"authToken": "B" * 64} if ok else {"message": "no"}).encode())
+
+            def log_message(self, *a):
+                pass
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        v = {**_vendor(), "ports": {**_vendor()["ports"], "guacamole_web": srv.server_address[1]}}
+        self.assertEqual(asyncio.run(portal_app.guacamole_token(v, "user", "right", 5)), "B" * 64)
+        self.assertEqual(seen[0][0], v["guacamole"]["url_path"].rstrip("/") + "/api/tokens")
+        self.assertEqual(asyncio.run(portal_app.guacamole_token(v, "user", "wrong", 5)), "")
+        self.assertEqual(asyncio.run(portal_app.guacamole_token(v, "", "", 5)), "", "no login, no question")
+        far = {**v, "network": {"loopback": "192.0.2.1"}}
+        self.assertEqual(asyncio.run(portal_app.guacamole_token(far, "user", "right", 5)), "", "the password never leaves the machine")
+
+    def test_the_session_of_a_client_id(self):
+        import base64
+        cid = lambda s: base64.b64encode(s.encode()).decode()  # noqa: E731
+        self.assertEqual(portal_app.session_of(cid("mios-live@mios-b550\0c\0default")), "mios-live")
+        self.assertEqual(portal_app.session_of(CID), "mios")
+        for bad in ("", "!!", cid("mios-live"), cid("a@b\0x\0default")):
+            self.assertEqual(portal_app.session_of(bad), "", bad)
+
+    def test_the_page_has_its_toolbar_microphone_and_keyboard(self):
+        page = _page()
+        for control in ('id="handle"', 'id="keys"', 'id="mode"', 'id="filesbtn"', 'id="menu"', 'id="again"', 'id="full"', 'id="mic"', 'id="kbd"'):
+            self.assertIn(control, page)
+        allow = re.search(r'<iframe id="stream"[^>]* allow="([^"]*)"', page).group(1)
+        self.assertIn("microphone", allow, "Guacamole asks for the microphone when the remote app records")
+        self.assertIn("autoplay", allow, "the desktop's sound plays")
+        self.assertNotIn("camera", allow, "no camera reaches a page that cannot pass it on")
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        js = portal_app._KEYS_JS + "\nconsole.log(JSON.stringify([..." + json.dumps(["a", "Z", " ", "~", "\u00e9", "\u20ac", "\n", "\t"]) + ".map(keysymOf),nextMode('touchpad'),nextMode('direct')]));"
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as d:
+            path = os.path.join(d, "keys.js")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(js)
+            out = json.loads(subprocess.run([node, path], capture_output=True, text=True, timeout=30, check=True).stdout)
+        self.assertEqual(out, [0x61, 0x5A, 0x20, 0x7E, 0xE9, 0x010020AC, 0xFF0D, 0xFF09, "direct", "touchpad"])
+
+    def test_the_app_settings_come_from_the_ssot(self):
+        v = _vendor()
+        cfg = portal_app.app_config(v)
+        self.assertEqual(cfg["owner_only"], ["mios-live"], "owner, 04:40: the screen of the machine is the owner's alone")
+        self.assertIn(cfg["touch_mode"], ("touchpad", "direct"))
+        self.assertGreater(cfg["toolbar_hide_ms"], 0)
+        bad = {**v, "portal": {**v["portal"], "app": {"touch_mode": "mouse", "owner_only_sessions": "mios-live"}}}
+        self.assertEqual((portal_app.app_config(bad)["touch_mode"], portal_app.app_config(bad)["owner_only"]), ("touchpad", []))
+        self.assertEqual(portal_app.stream_src({**v, "guacamole": {**v["guacamole"], "portal_proxy": "/p x"}}, CID)[:14], "/portal/proxy/")
 
 
 if __name__ == "__main__":

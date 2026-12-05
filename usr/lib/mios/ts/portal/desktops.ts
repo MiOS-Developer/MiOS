@@ -1,8 +1,9 @@
 // AI-hint: MiOS Portal desktop launch options: turns the [remote.sessions] targets `miosd remote-session resolve` returns (or, without the catalogue, `mios-rdp windows-sessions` options) into ordered open actions -- the client's default app (rdp://, moonlight://, steam://), a generated .rdp file, or a Guacamole browser stream -- with the stream first, the console reconnect next and any option that disconnects someone last, behind its warning; and the host's IDE (code-server) tile with the native links [portal.home.ide_open] offers the browser's platform (an editor's ssh-remote link to the host; the phone client opened with its command copied, so no link carries a secret), the browser beside them.
 // AI-related: /usr/lib/mios/ts/portal/facts.ts, /usr/lib/mios/ts/portal/render.ts, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, /usr/libexec/mios/mios-rdp, /usr/share/mios/mios.toml [remote.sessions] [windows.remote]
-// AI-functions: appLabel, rdpFilename, fullScreenHref, tailnetOnly, actionAddress, optionAddresses, deliveryChoices, desktopOptions, filterDelivery, clientPlatform, sshReach, remoteAuthority, nativeLinks, ideTiles
+// AI-functions: appLabel, rdpFilename, fullScreenHref, tailnetOnly, actionAddress, optionAddresses, serviceAddress, deliveryChoices, desktopOptions, filterDelivery, clientPlatform, sshReach, remoteAuthority, nativeLinks, ideTiles, servedAddresses
 
-import type { DesktopAction, DesktopAddress, DesktopFacts, DesktopOption, DesktopView, IdeOpen, IdeTile, NativeLink, Target, WindowsOption } from "./facts.ts";
+import type { DesktopAction, DesktopAddress, DesktopFacts, DesktopOption, DesktopView, IdeOpen, IdeTile, NativeLink, Ssot, Target, WindowsOption } from "./facts.ts";
+import { bareDns, joinPath, serveHref } from "./links.ts";
 
 const APP_LABELS: ReadonlyArray<[string, string]> = [
   ["rdp:", "Remote Desktop app"],
@@ -107,6 +108,41 @@ export function optionAddresses(actions: DesktopAction[], origin: string): Deskt
   return out;
 }
 
+/** A target's Tailscale Service name (rdp-gnome.<tailnet>:8340) as an address of its RDP app; null for anything else. */
+export function serviceAddress(t: Target): DesktopAddress | null {
+  const raw = String(t.service || "");
+  const got = t.transport === "rdp" ? hostPort("app", "RDP service name", raw) : null;
+  return got && /\.[A-Za-z0-9-]+\.ts\.net:[0-9]{1,5}$/.test(raw) ? got : null;
+}
+
+/**
+ * The web apps this machine serves ([portal.home].served: Open WebUI, code-server, Guacamole, Cockpit), each at its
+ * address: the Tailscale Service carrying it (https://<service>.<tailnet>), else its route on this machine's name,
+ * else through this Portal's proxy (/portal/proxy/<port><path>), behind the Portal's sign-in. `portal` is the
+ * Portal's own address; an app with none of these is left out.
+ */
+export function servedAddresses(ssot: Ssot, selfDns: string, suffix: string, portal: string): DesktopAddress[] {
+  const out: DesktopAddress[] = [];
+  const tail = bareDns(suffix);
+  for (const item of ssot.home.served || []) {
+    const svc = ssot.services.items[item.service];
+    const routeId = svc && svc.routes.length ? svc.routes[0] : "";
+    const route = ssot.serve.routes[routeId];
+    if (!route) continue;
+    const path = ssot.home.app_paths[route.upstream] || "/";
+    let value = "";
+    if (ssot.services.enabled && svc.enabled && tail && route.proto === "https") {
+      const port = route.front_door ? ssot.ports["tailnet_https"] : ssot.ports[route.upstream];
+      if (typeof port === "number") value = "https://" + item.service + "." + tail + (port === 443 ? "" : ":" + port) + joinPath(route.path || "/", path);
+    }
+    if (!value) value = serveHref(ssot, routeId, selfDns, path);
+    const port = ssot.ports[route.upstream];
+    if (!value && portal && typeof port === "number") value = portal.replace(/\/+$/, "") + "/portal/proxy/" + port + path;
+    if (value && !out.some((x) => x.value === value)) out.push({ kind: "browser", label: item.label, value, tailnet: true });
+  }
+  return out;
+}
+
 function windowsActions(host: string, o: WindowsOption): DesktopAction[] {
   const out: DesktopAction[] = [];
   if (o.transport === "moonlight" && o.address) {
@@ -148,6 +184,7 @@ export function desktopOptions(facts: DesktopFacts, origin = ""): DesktopView {
     return t ? t.label : String(id || "");
   };
   const options: DesktopOption[] = [];
+  const services: Record<string, DesktopAddress> = {};
   const graphical = facts.targets.filter((t) => {
     const e = entryOf(t.entry);
     return t.transport && (!e || e.type === "graphical");
@@ -161,6 +198,8 @@ export function desktopOptions(facts: DesktopFacts, origin = ""): DesktopView {
     };
     graphical.slice().sort((a, b) => order(a) - order(b)).forEach((t, n) => {
       const e = entryOf(t.entry);
+      const svc = serviceAddress(t);
+      if (svc) services[t.entry + ":" + t.transport] = svc;
       options.push({
         id: t.entry + ":" + t.transport,
         label: transportLabel(t.transport),
@@ -195,7 +234,8 @@ export function desktopOptions(facts: DesktopFacts, origin = ""): DesktopView {
     state: facts.state,
     detail: facts.detail,
     delivery: deliveryChoices(facts),
-    options: calm.concat(warned).filter((o) => o.actions.length > 0).map((o) => ({ ...o, addresses: optionAddresses(o.actions, origin) })),
+    options: calm.concat(warned).filter((o) => o.actions.length > 0)
+      .map((o) => ({ ...o, addresses: optionAddresses(o.actions, origin).concat(services[o.id] ? [services[o.id]] : []) })),
   };
 }
 

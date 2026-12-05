@@ -5,6 +5,7 @@
 import type { AppGroup, AppTile, Facts, Glass, HostRow, LaneRow, LocalTerminal, NavItem, Notice, SpecNode, TerminalNode, Tone, UnitRow, UnitState, View } from "./facts.ts";
 import { appLinks, bareDns, parseUrlTemplate, portalRoot, serveHref, sshHref, webTerminal } from "./links.ts";
 import type { LinkContext } from "./links.ts";
+import { servedAddresses } from "./desktops.ts";
 
 /** "open_webui" -> "Open Webui": the fallback when [portal.home.labels] names nothing. */
 export function titleCase(key: string): string {
@@ -291,6 +292,12 @@ export function chatHref(groups: AppGroup[]): string {
 }
 
 /** What a person should know about this machine, worst first. */
+/** The sign-ins mios-credential applies, as a person names them. */
+const CREDENTIAL_SURFACES: Record<string, string> = {
+  code_server: "The IDE (code-server)", guacamole: "Guacamole (browser desktops)", portal: "The Portal", owui: "Open WebUI",
+  forge: "Forge", shadow: "The Linux login", ttyd: "The web terminal",
+};
+
 export function noticesFor(f: Facts, lanes: LaneRow[], spec: SpecNode | null | undefined): Notice[] {
   const out: Notice[] = [];
   const p = f.probes;
@@ -307,6 +314,13 @@ export function noticesFor(f: Facts, lanes: LaneRow[], spec: SpecNode | null | u
   if (!p.tailnet) out.push({ tone: "warn", page: "network", text: "Tailscale does not answer, so other machines are not listed." });
   if (lanes.length && lanes.every((l) => l.tone !== "ok")) out.push({ tone: "warn", page: "models", text: "No AI model answers on this machine." });
   if (spec && spec.staged_image) out.push({ tone: "warn", page: "updates", text: "An update is ready. It starts with the next restart." });
+  for (const [surface, w] of Object.entries(f.credentials_pending || {})) {
+    const name = CREDENTIAL_SURFACES[surface];
+    if (!name) continue;
+    const since = w.since ? new Date(w.since * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+    out.push({ tone: "warn", page: "desktops", text: name + " still takes the old password" + (since ? " (changed at " + since + ")" : "") + ": " +
+      (w.why === "connected" ? "it takes the new one as soon as nobody is connected to it. Close its open tabs to finish." : "it takes the new one at its next restart.") });
+  }
   return out.sort((a, b) => Number(b.tone === "bad") - Number(a.tone === "bad"));
 }
 
@@ -335,7 +349,7 @@ export function stubView(boot: Boot): View {
     pins: boot.pins || [], volumes: null, network: null, containers: null, accounts: null, failed: null, notices: [], published: [],
     spec: undefined, ready: false, suffix: "",
     terminals: { state: "loading", detail: "", age_s: null, nodes: [], local: [] },
-    desktops: { remote_sessions: true, systems: [], nested: [], hosts: [] }, chat: "",
+    desktops: { remote_sessions: true, systems: [], nested: [], hosts: [], portal: "", install: [], served: [] }, chat: "",
   };
 }
 
@@ -377,6 +391,9 @@ export function buildView(f: Facts, spec?: SpecNode | null): View {
       systems: f.probes.sessions.systems || [],
       nested: f.probes.sessions.nested || [],
       hosts,
+      portal: serveHref(f.ssot, "portal", self.dns, "/"),
+      install: (f.app && f.app.steps) || [],
+      served: servedAddresses(f.ssot, self.dns, f.probes.tailnet ? f.probes.tailnet.suffix : "", serveHref(f.ssot, "portal", self.dns, "/")),
     },
     chat: chatHref(groups),
   };

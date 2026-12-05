@@ -45,6 +45,8 @@ export interface HomeConfig {
   app_paths: Record<string, string>;
   hosts_show_offline: boolean;
   pins?: string[];
+  /** [portal.home].served: the web apps the Remote desktops page lists with their addresses ([tailscale.services] labels). */
+  served?: { label: string; service: string }[];
 }
 
 /** One [[terminal.sessions.peers]] row: identity files and known_hosts paths never leave the server. */
@@ -235,6 +237,10 @@ export interface Facts {
   object: string;
   ts: number;
   user: string;
+  /** Surfaces still waiting to take a changed password (mios-credential apply): since when, and why. */
+  credentials_pending?: Record<string, { since: number; why: string }>;
+  /** [portal.app].install_steps. */
+  app?: { steps: InstallStep[] };
   request: { host: string; scheme: string };
   proxy_ports: number[];
   ssot: Ssot;
@@ -283,6 +289,8 @@ export interface Target {
   app?: string | null;
   rdp_file?: string | null;
   browser?: string | null;
+  /** The Tailscale Service carrying the same server, host:port (rdp-gnome.<tailnet>:8340). */
+  service?: string | null;
   note?: string | null;
   warning?: string | null;
   /** A web app's (the IDE's) ssh port forward, the URL it opens on the client, and the phone client's command. */
@@ -398,6 +406,11 @@ export interface AppTile {
 }
 
 /** Something on this machine a person should know about, with the page that shows more. */
+export interface InstallStep {
+  platform: string;
+  steps: string;
+}
+
 export interface Notice {
   tone: Tone;
   text: string;
@@ -479,6 +492,11 @@ export interface View {
     systems: DesktopSystem[];
     nested: NestedSession[];
     hosts: HostRow[];
+    /** The Portal's own address (its tailnet route), to install it as an app. */
+    portal: string;
+    install: InstallStep[];
+    /** The other web apps this machine serves, each with its address. */
+    served: DesktopAddress[];
   };
   chat: string;
 }

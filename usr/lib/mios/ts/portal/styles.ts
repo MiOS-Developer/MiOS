@@ -171,6 +171,10 @@ border:1px solid var(--mh-line);border-radius:var(--mh-rad);padding:calc(var(--m
 .mh-addrs b{font-weight:400;color:var(--mh-dim);min-width:7rem;flex:none}
 .mh-addrs code{overflow-wrap:anywhere;min-width:0;flex:1 1 12rem;user-select:all;-webkit-user-select:all}
 .mh-addrs .mh-copy{min-height:30px;padding:0 12px;font-size:13px}
+.mh-qrbox{flex-basis:100%}.mh-qrbox summary{cursor:pointer;color:var(--mh-dim)}
+.mh-qr{display:block;width:min(240px,70vw);height:auto;margin:6px 0;border-radius:6px}
+.mh-steps{display:grid;grid-template-columns:minmax(6rem,max-content) 1fr;gap:6px 12px;margin:12px 0 0;font-size:13px}
+.mh-steps dt{color:var(--mh-dim)}.mh-steps dd{margin:0;min-width:0}
 .mh-seg{display:inline-flex;border:1px solid var(--mh-line);border-radius:999px;padding:3px;background:var(--mh-glass)}
 .mh-seg :is(button,span){display:flex;align-items:center;min-height:34px;padding:0 16px;border:0;border-radius:999px;background:transparent;color:var(--c-text);font:inherit;font-size:14px;cursor:pointer}
 .mh-seg :is([aria-pressed=true],input:checked+span){background:var(--c-text);color:var(--c-page)}

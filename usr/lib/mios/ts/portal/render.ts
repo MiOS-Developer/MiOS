@@ -5,6 +5,7 @@
 import type { AppTile, DesktopAddress, DesktopOption, HostRow, HostStats, IdeTile, Link, NativeLink, NavItem, Tone, UnitRow, View } from "./facts.ts";
 import type { Place } from "./links.ts";
 import { routeHref } from "./links.ts";
+import { qrSvg } from "./qr.ts";
 
 export function esc(value: unknown): string {
   return String(value == null ? "" : value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] || c);
@@ -523,7 +524,12 @@ export function renderDesktops(view: View): string {
   const note = d.remote_sessions ? "" : '<div class="mh-banner info">The [remote.sessions] catalogue is not on this host: Windows hosts still offer their live console stream and RDP options.</div>';
   return note + renderSection("Open a desktop", '<div class="mh-actions" data-delivery></div><div class="mh-grid wide">' + d.hosts.map((h) => desktopHost(h, h.self)).join("") + "</div>",
     "Each opens in its default app (Remote Desktop, Moonlight, Steam) or in the browser. The other machine asks for the password.") +
-    renderSection("Sessions on this machine", sys) + placed(view, "desktops", "Desktop gateway");
+    renderSection("Sessions on this machine", sys) +
+    (d.served.length ? renderSection("Served on this machine", renderAddresses(d.served),
+      "Each opens in a browser behind the Portal's sign-in, with the same username and password.") : "") +
+    (d.portal ? renderSection("The Portal as an app", renderInstall(d.portal, d.install),
+      "Install it once on each phone, tablet or computer: it opens full screen, and Remote desktops > Full screen opens a desktop in it.") : "") +
+    placed(view, "desktops", "Desktop gateway");
 }
 
 /** One host's desktop options; an option with a warning asks before it opens. */
@@ -543,12 +549,22 @@ export function renderDesktopOptions(options: DesktopOption[], state: string, de
   }).join("");
 }
 
-/** An option's addresses, each with a Copy button, for another device or a native client; tailnet-only ones say so. */
+/** An option's addresses, each with a Copy button and its QR code for a phone, for another device or a native client; tailnet-only ones say so. */
 export function renderAddresses(addresses: DesktopAddress[]): string {
   if (!addresses.length) return "";
-  return '<ul class="mh-addrs" aria-label="Addresses">' + addresses.map((x) => "<li><b>" + esc(x.label) + "</b><code>" + esc(x.value) + "</code>" +
-    (x.tailnet ? badge("tailnet only") : "") +
-    '<button class="mh-btn mh-copy" type="button" data-act="copy" data-value="' + esc(x.value) + '" aria-label="Copy ' + esc(x.label) + '">Copy</button></li>').join("") + "</ul>";
+  return '<ul class="mh-addrs" aria-label="Addresses">' + addresses.map((x) => {
+    const qr = qrSvg(x.value, "QR code of " + x.label);
+    return "<li><b>" + esc(x.label) + "</b><code>" + esc(x.value) + "</code>" + (x.tailnet ? badge("tailnet only") : "") +
+      '<button class="mh-btn mh-copy" type="button" data-act="copy" data-value="' + esc(x.value) + '" aria-label="Copy ' + esc(x.label) + '">Copy</button>' +
+      (qr ? '<details class="mh-qrbox"><summary>QR code</summary>' + qr + "</details>" : "") + "</li>";
+  }).join("") + "</ul>";
+}
+
+/** The Portal as an app: its address with Copy and QR code, and how each platform installs it. */
+export function renderInstall(portal: string, steps: { platform: string; steps: string }[]): string {
+  if (!portal) return "";
+  return renderAddresses([{ kind: "browser", label: "Portal", value: portal, tailnet: true }]) +
+    (steps.length ? '<dl class="mh-steps">' + steps.map((s) => "<dt>" + esc(s.platform) + "</dt><dd>" + esc(s.steps) + "</dd>").join("") + "</dl>" : "");
 }
 
 /** A value to read off and its copy button. */

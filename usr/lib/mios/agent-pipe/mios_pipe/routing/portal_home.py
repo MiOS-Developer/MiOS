@@ -81,7 +81,9 @@ def home_config(merged: Json) -> Optional[Json]:
             "phone_max_px": h["phone_max_px"], "nav": nav, "lanes": _strs(h["lanes"]), "hide_apps": _strs(h["hide_apps"]),
             "labels": _str_map(h.get("labels")), "category_labels": _str_map(h.get("category_labels")),
             "app_paths": {k: v for k, v in _str_map(h.get("app_paths")).items() if v.startswith("/")},
-            "hosts_show_offline": h["hosts_show_offline"], "pins": _strs(h.get("pins"))}
+            "hosts_show_offline": h["hosts_show_offline"], "pins": _strs(h.get("pins")),
+            "served": [{"label": _text(x.get("label")), "service": x["service"]} for x in (h.get("served") or [])[:_MAX_LIST]
+                       if isinstance(x, dict) and _text(x.get("label")) and isinstance(x.get("service"), str) and _ID.fullmatch(x["service"])]}
 
 
 _LINK_SCHEME = re.compile(r"[a-z][a-z0-9+.-]{0,31}://[^\s<>\"'`]+")
@@ -182,7 +184,7 @@ def ssot_facts(merged: Json, home: Json) -> Json:
     remote = _table(merged, "remote", "sessions")
     public = _text(_table(merged, "portal").get("public_host"), 253)
     return {"home": {k: home[k] for k in ("title", "refresh_s", "phone_max_px", "nav", "lanes", "hide_apps", "labels",
-                                          "category_labels", "app_paths", "hosts_show_offline", "pins")},
+                                          "category_labels", "app_paths", "hosts_show_offline", "pins", "served")},
             "public_host": os.environ.get("MIOS_PUBLIC_HOST", "").strip() or public,
             "ports": ports, "port_categories": cats,
             "serve": {"enabled": serve.get("enabled") is True, "routes": routes},
@@ -587,7 +589,8 @@ async def collect_facts(request_host: str, scheme: str, user: str, proxy_ports: 
         probed = await (probes or collect_probes)(merged, ssot, home["probe_timeout_s"])
         _CACHE["facts"] = (now, ssot, probed)
     return {"object": FACTS_OBJECT, "ts": int(now), "user": user, "request": {"host": request_host, "scheme": scheme},
-            "proxy_ports": sorted(proxy_ports), "ssot": ssot, "probes": probed}
+            "proxy_ports": sorted(proxy_ports), "ssot": ssot, "probes": probed,
+            "credentials_pending": credential_status(merged), "app": app_install(merged)}
 
 
 def host_index(facts: Json) -> list[Json]:
@@ -637,8 +640,38 @@ def _catalogue_view(catalogue: Json) -> Json:
     return {"entries": entries, "transports": transports}
 
 
-_TARGET_KEYS = ("entry", "label", "transport", "host", "session", "account", "app", "rdp_file", "browser", "note", "warning",
-                "tunnel", "local", "client_label", "client")
+_TARGET_KEYS = ("entry", "label", "transport", "host", "session", "account", "app", "rdp_file", "browser", "service", "note",
+                "warning", "tunnel", "local", "client_label", "client")
+
+
+def for_person(desktops: Json, owner: bool, owner_only: list[str]) -> Json:
+    """One host's desktops as one person may use them: the owner all of them; anybody else none of the sessions only the
+    owner gets ([portal.app].owner_only_sessions, the screen of the machine) and no browser stream, whose Guacamole
+    has the owner's login alone (they keep their RDP and app targets: a desktop of their own)."""
+    if owner:
+        return desktops
+    targets = [t for t in desktops.get("targets") or [] if t.get("entry") not in owner_only and t.get("transport") != "guacamole-browser"]
+    return {**desktops, "targets": targets, "state": desktops.get("state") if targets or desktops.get("windows") else "unavailable"}
+
+
+def credential_status(merged: Json) -> Json:
+    """<[paths].run_credential_status>: the surfaces that still wait to take a changed password ({surface: {since, why}}),
+    as mios-credential apply last wrote it. Names and times only."""
+    path = _text(_table(merged, "paths").get("run_credential_status"), 256)
+    try:
+        pending = json.loads(_read(path, 1 << 16) or "{}").get("pending") if path.startswith("/") else {}
+    except (ValueError, AttributeError):
+        return {}
+    return {k: {"since": int(v.get("since") or 0), "why": _text(v.get("why"), 16)}
+            for k, v in (pending or {}).items() if _ID.fullmatch(str(k)) and isinstance(v, dict)} if isinstance(pending, dict) else {}
+
+
+def app_install(merged: Json) -> Json:
+    """[portal.app].install_steps: per platform, how to install the Portal as an app."""
+    steps = _table(merged, "portal", "app").get("install_steps")
+    return {"steps": [{"platform": _text(x.get("platform")), "steps": _text(x.get("steps"), 600)}
+                      for x in (steps if isinstance(steps, list) else [])[:_MAX_LIST]
+                      if isinstance(x, dict) and _text(x.get("platform")) and _text(x.get("steps"), 600)]}
 
 
 async def desktop_facts(facts: Json, host_name: str, merged: Json, timeout: float,
@@ -799,17 +832,21 @@ async def portal_home_desktops(request: Request, host: str = "") -> JSONResponse
     home = home_config(merged)
     if home is None or not _name(host):
         return JSONResponse({"error": "unknown host"}, status_code=404)
+    from mios_callers import OWNER_UID
+    from mios_pipe.routing import portal_app
+    owner = await portal_app._person(request) == OWNER_UID
+    owner_only = portal_app.app_config(merged)["owner_only"]
     key, now = "desktops:" + host.lower(), time.time()
     hit = _CACHE.get(key)
     if hit and now - hit[0] < home["desktops_cache_s"]:
-        return JSONResponse(hit[1], headers={"Cache-Control": "no-store"})
+        return JSONResponse(for_person(hit[1], owner, owner_only), headers={"Cache-Control": "no-store"})
     origin, scheme = _request_origin(request)
     facts = await collect_facts(origin, scheme, _portal.PORTAL_USER, [], merged=merged)
     out = await desktop_facts(facts, host, merged, home["probe_timeout_s"]) if facts else None
     if out is None:
         return JSONResponse({"error": "unknown host"}, status_code=404)
     _CACHE[key] = (now, out)
-    return JSONResponse(out, headers={"Cache-Control": "no-store"})
+    return JSONResponse(for_person(out, owner, owner_only), headers={"Cache-Control": "no-store"})
 
 
 @home_router.get("/portal/home.js")
