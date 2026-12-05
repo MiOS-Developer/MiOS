@@ -233,5 +233,103 @@ class SignInThroughMiOS(unittest.TestCase):
         self.assertNotIn("DEFAULT_USER_ROLE=admin", quadlet)
 
 
+class OnTheTailnetOnlyThroughThePortal(unittest.TestCase):
+    """The owner, 5 December 04:40: Open WebUI on the tailnet through its own shared name open-webui.<tailnet>, behind
+    the Portal's sign-in and device approval. The tailnet's listener passes nothing to Open WebUI without a Portal
+    session, hands the Portal's sign-in pages to the Portal under the same name, and never asks the kernel."""
+
+    def setUp(self):
+        self.portal, self.owui = Recorder(portal_reply), Recorder(owui_reply)
+        self.tailnet = Recorder(lambda path, headers: (200, {"page": path}, [("Set-Cookie", "__Host-mios_portal=new; Path=/; Secure")]))
+        self.gate = gate_module()
+        data = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text(encoding="utf-8"))
+        self.paths = data["owui"]["accounts"]["tailnet_portal_paths"]
+        cfg = {"email_domain": "localhost", "signin_paths": ["/api/v1/auths/signin"], "tailnet_portal_paths": self.paths,
+               "portal_cookies": ["mios_portal", "mios_device"], "people_map": "/nonexistent", "local_hosts": ["localhost"]}
+        self.app = self.gate.SignIn(cfg, HEADER, self.owui.url, self.portal.url, self.tailnet.url)
+        # Whatever the kernel says (the caller is tailscaled), it names nobody here.
+        self.kernel = mock.patch.object(self.gate.mios_callers, "owner", return_value=(1000, 0))
+        self.kernel.start()
+        self.login = mock.patch.object(self.gate, "in_own_login", return_value=True)
+        self.login.start()
+
+    def tearDown(self):
+        self.login.stop()
+        self.kernel.stop()
+        for r in (self.portal, self.owui, self.tailnet):
+            r.close()
+
+    def ask(self, method, path, headers=None, content=None):
+        async def go():
+            transport = httpx.ASGITransport(app=self.app, client=("127.0.0.1", 40000))
+            async with httpx.AsyncClient(transport=transport, base_url="https://open-webui.example.ts.net") as client:
+                return await client.request(method, path, headers=headers or {}, content=content)
+        return asyncio.run(go())
+
+    def test_without_the_portals_sign_in_nothing_reaches_open_webui(self):
+        page = self.ask("GET", "/", {"accept": "text/html"})
+        self.assertEqual((page.status_code, page.headers.get("location")), (303, "/login"))
+        for path in ("/api/v1/chats/", "/api/v1/users/", "/ollama/api/tags", "/openai/models"):
+            self.assertEqual(self.ask("GET", path).status_code, 401, path)
+        own = {"origin": "https://open-webui.example.ts.net", "content-type": "application/json"}
+        self.assertEqual(self.ask("POST", "/api/v1/auths/signin", own, b"{}").status_code, 401)
+        self.assertEqual(self.owui.seen, [], "Open WebUI never sees a request without the Portal's sign-in")
+
+    def test_the_kernel_names_nobody_here(self):
+        own = {"origin": "https://open-webui.example.ts.net", "content-type": "application/json"}
+        self.assertEqual(self.ask("POST", "/api/v1/auths/signin", {**own, "host": "localhost"}, b"{}").status_code, 401)
+        self.assertEqual(self.owui.seen, [])
+
+    def test_a_portal_session_signs_its_person_in_here(self):
+        own = {"origin": "https://open-webui.example.ts.net", "content-type": "application/json",
+               "cookie": "__Host-mios_portal=good; token=t"}
+        self.assertEqual(self.ask("POST", "/api/v1/auths/signin", own, b"{}").status_code, 200)
+        sent = self.owui.seen[-1]["headers"]
+        self.assertEqual(sent[HEADER.lower()], "ana@localhost")
+        self.assertNotIn("mios_portal", sent.get("cookie", ""), "the Portal's cookie never reaches Open WebUI")
+        self.assertEqual(self.ask("GET", "/api/v1/chats/", {"cookie": "__Host-mios_portal=good; token=t"}).status_code, 200)
+        self.assertNotIn(HEADER.lower(), self.owui.seen[-1]["headers"])
+
+    def test_the_portals_sign_in_pages_answer_under_this_name(self):
+        self.assertIn("/portal/device", self.paths, "the sign-in without a password that the person allows")
+        forwarded = {"cookie": "__Host-mios_device=d; token=t", "x-forwarded-for": "100.64.0.9",
+                     "accept": "text/html"}
+        answer = self.ask("POST", "/portal/device", forwarded, b"")
+        self.assertEqual(answer.status_code, 200)
+        got = self.tailnet.seen[-1]
+        self.assertEqual((got["method"], got["path"]), ("POST", "/portal/device"))
+        self.assertEqual(got["headers"].get("x-forwarded-for"), "100.64.0.9", "the Portal checks the device by it")
+        self.assertEqual(got["headers"].get("host"), "open-webui.example.ts.net", "the cookie belongs to this name")
+        self.assertIn("mios_device=d", got["headers"].get("cookie", ""))
+        self.assertIn("__Host-mios_portal=new", answer.headers.get("set-cookie", ""))
+        self.ask("GET", "/login", {"accept": "text/html"})
+        self.assertEqual(self.tailnet.seen[-1]["path"], "/login")
+        self.assertEqual(self.owui.seen, [], "Open WebUI never sees the Portal's pages")
+
+    def test_a_websocket_without_the_sign_in_is_closed(self):
+        from starlette.testclient import TestClient
+        from starlette.websockets import WebSocketDisconnect
+        client = TestClient(self.app)        # no lifespan: the service runs without one
+        with self.assertRaises(WebSocketDisconnect):
+            with client.websocket_connect("/ws/socket.io/?EIO=4&transport=websocket") as ws:
+                ws.receive_text()
+
+    def test_the_shared_name_leads_to_this_listener(self):
+        data = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text(encoding="utf-8"))
+        route = data["tailscale"]["serve"]["routes"]["open_webui"]
+        self.assertEqual((route["upstream"], route["require_auth"]), ("open_webui_tailnet", True))
+        self.assertIn("/", route["auth_probe_paths"])
+        self.assertIn("ws:/ws/socket.io/", route["auth_probe_paths"])
+        self.assertEqual(data["tailscale"]["services"]["open-webui"]["routes"], ["open_webui"])
+        self.assertIn("open_webui_tailnet", data["ports"]["categories"]["webui"]["members"])
+        self.assertIn("open_webui_tailnet", data["urls"]["non_addressable"])
+        source = (ROOT / "usr/libexec/mios/mios-owui-signin").read_text(encoding="utf-8")
+        self.assertIn('ports["open_webui_tailnet"]', source)
+        self.assertIn("ports['portal_tailnet']", source)
+        # None of the Portal's pages is a path of Open WebUI's own.
+        for path in self.paths:
+            self.assertFalse(path.startswith(("/api/", "/ws/", "/ollama/", "/openai/", "/static/")), path)
+
+
 if __name__ == "__main__":
     unittest.main()

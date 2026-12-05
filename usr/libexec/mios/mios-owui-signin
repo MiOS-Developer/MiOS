@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Open WebUI's front door on [ports].open_webui: passes everything on to Open WebUI on [ports].open_webui_app, and signs a person in through Open WebUI's trusted header only when MiOS knows who it is (the Portal's session, or the kernel naming a person's own program). The header's name is this machine's secret; a client's copy is removed.
+# AI-hint: Open WebUI's front door on [ports].open_webui: passes everything on to Open WebUI on [ports].open_webui_app, and signs a person in through Open WebUI's trusted header only when MiOS knows who it is (the Portal's session, or the kernel naming a person's own program). The header's name is this machine's secret; a client's copy is removed. Its second listener, [ports].open_webui_tailnet, is Open WebUI's shared name on the tailnet: there every request needs the Portal's sign-in, whose pages (with the device approval) it passes to the Portal.
 # AI-related: usr/lib/mios/mios_owui_accounts.py, usr/libexec/mios/mios-owui-accounts, usr/lib/mios/mios_callers.py, usr/lib/mios/agent-pipe/mios_pipe/auth.py (/portal/session), mios-owui-signin.service, usr/share/mios/mios.toml
 # AI-functions: local_name, in_own_login, own_page, raw_target, strip, SignIn, main
 """mios-owui-signin: people sign in to Open WebUI through MiOS.
@@ -19,7 +19,14 @@ sign-in ([owui.accounts].signin_paths) it adds the header with the person MiOS k
 
 Only Open WebUI's own page may sign in (its Origin), so another site open in the same browser cannot. A page that
 loads for a different person than before has its stored Open WebUI login cleared, so it signs in again as the one
-who is there now."""
+who is there now.
+
+The second listener ([ports].open_webui_tailnet, loopback) is what `tailscale serve` publishes as open-webui.<tailnet>
+(the owner, 5 December 04:40): the accepted socket decides, so no header makes a request local. There nothing reaches
+Open WebUI without the Portal's sign-in: the Portal's own sign-in pages ([owui.accounts].tailnet_portal_paths, with
+the sign-in without a password that the person allows on a device where they are signed in) pass to the Portal's
+tailnet listener ([ports].portal_tailnet) under this name, so its cookie is this name's; every other request needs that
+session, a browser is sent to /login, and the kernel never names anybody."""
 from __future__ import annotations
 
 import asyncio
@@ -36,7 +43,7 @@ from urllib.parse import quote, urlsplit
 import httpx
 import uvicorn
 from starlette.requests import ClientDisconnect, Request
-from starlette.responses import JSONResponse, StreamingResponse
+from starlette.responses import JSONResponse, RedirectResponse, StreamingResponse
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib", "mios"))
@@ -136,8 +143,10 @@ def strip(pairs, header: str, cookies: tuple) -> list[tuple[str, str]]:
 class SignIn:
     """The ASGI app."""
 
-    def __init__(self, cfg: dict, header: str, upstream: str, portal: str):
+    def __init__(self, cfg: dict, header: str, upstream: str, portal: str, tailnet_portal: str = ""):
         self.cfg, self.header, self.upstream, self.portal = cfg, header, upstream.rstrip("/"), portal.rstrip("/")
+        # Set on the tailnet's listener: the Portal's tailnet listener, which signs people in under this name.
+        self.tailnet_portal = tailnet_portal.rstrip("/")
         self.cookies = tuple(cfg.get("portal_cookies") or ())
         self.key = hashlib.sha256(("mios-owui-signin|" + header).encode()).digest()
         # A transport, not a client: a client keeps cookies and would give one person's to the next.
@@ -168,6 +177,8 @@ class SignIn:
             except (httpx.HTTPError, ValueError, AttributeError):
                 pass
         peer, here = request.scope.get("client"), request.scope.get("server")
+        if self.tailnet_portal:         # the caller is tailscaled, for somebody on another device
+            return ""
         if peer and here and local_name(request.headers.get("host", ""), self.cfg.get("local_hosts")):
             found = await asyncio.to_thread(mios_callers.owner, tuple(peer), tuple(here))
             email = accounts.read_people_map(self.cfg["people_map"]).get(found[0], "") if found else ""
@@ -182,6 +193,18 @@ class SignIn:
         headers = strip(request.headers.items(), self.header, self.cookies)
         extra, path, method = [], request.url.path, request.method
         navigation = method == "GET" and "text/html" in request.headers.get("accept", "")
+        if self.tailnet_portal:
+            if path in self.cfg["tailnet_portal_paths"]:
+                # The Portal's sign-in under this name: everything as the client sent it, its cookies and the
+                # addresses tailscale serve wrote (the Portal checks the device by them); its answer as it is.
+                portal = [(k, v) for k, v in request.headers.items() if k.lower() not in HOP or k.lower() == "host"]
+                return await self.relay(request, send, self.tailnet_portal, portal, [], "The Portal")
+            if not await self.person(request):
+                if navigation:
+                    return await RedirectResponse("/login", 303, {"Cache-Control": "no-store"})(
+                        request.scope, request.receive, send)
+                return await JSONResponse({"detail": "Sign in to the MiOS Portal first."}, 401,
+                                          {"Cache-Control": "no-store"})(request.scope, request.receive, send)
         # Without the secret header Open WebUI does not take the MiOS sign-in: everything passes on as it is.
         signin = bool(self.header) and path in self.cfg["signin_paths"] and method == "POST"
         email = await self.person(request) if (signin or navigation) and self.header else ""
@@ -200,7 +223,12 @@ class SignIn:
                 extra = [("clear-site-data", '"storage"'), ("set-cookie", "token=; Max-Age=0; Path=/; SameSite=Lax"),
                          ("set-cookie", f"{MARK}={self.mark(email)}; Path=/; HttpOnly; SameSite=Lax")]
         headers.append(("host", request.headers.get("host", "")))
-        url = self.upstream + raw_target(request.scope)
+        return await self.relay(request, send, self.upstream, headers, extra, "Open WebUI")
+
+    async def relay(self, request: Request, send, upstream: str, headers, extra, name: str):
+        """The request to upstream with these headers, and its answer, streamed, with extra headers added."""
+        method = request.method
+        url = upstream + raw_target(request.scope)
 
         async def body():
             try:
@@ -214,11 +242,11 @@ class SignIn:
                 method, url, headers=headers, content=body() if has_body else None,
                 extensions={"timeout": {"connect": 10, "read": None, "write": None, "pool": None}}))
         except httpx.HTTPError:
-            return await JSONResponse({"detail": "Open WebUI is not running on this machine."}, 502)(
+            return await JSONResponse({"detail": f"{name} is not running on this machine."}, 502)(
                 request.scope, request.receive, send)
         answer = [(k, v) for k, v in upstream.headers.multi_items() if k.lower() not in HOP] + extra
 
-        async def relay():
+        async def stream():
             try:
                 async for chunk in upstream.aiter_raw():
                     yield chunk
@@ -226,13 +254,15 @@ class SignIn:
                 return
             finally:
                 await upstream.aclose()
-        response = StreamingResponse(relay(), upstream.status_code)
+        response = StreamingResponse(stream(), upstream.status_code)
         response.raw_headers = [(k.encode("latin-1"), v.encode("latin-1")) for k, v in answer]
         await response(request.scope, request.receive, send)
 
     async def websocket(self, ws: WebSocket):
         from websockets.asyncio.client import connect
         from websockets.exceptions import WebSocketException
+        if self.tailnet_portal and not await self.person(ws):
+            return await ws.close(1008)
         target = self.upstream.replace("http", "ws", 1) + raw_target(ws.scope)
         headers = [(k, v) for k, v in strip(ws.headers.items(), self.header, self.cookies)
                    if not k.lower().startswith("sec-websocket-")]
@@ -281,10 +311,18 @@ def main():
         print("mios-owui-signin: no sign-in header (credential open-webui-signin): nobody is signed in through MiOS",
               file=sys.stderr, flush=True)
     loopback, ports = data["network"]["loopback"], data["ports"]
-    app = SignIn(cfg, header, f"http://{loopback}:{ports['open_webui_app']}", f"http://{loopback}:{ports['agent_pipe']}")
-    uvicorn.run(app, host=cfg["listen"], port=int(ports["open_webui"]), ws="websockets", lifespan="off",
-                proxy_headers=False, server_header=False, date_header=False, access_log=False, log_level="warning",
-                timeout_graceful_shutdown=5)
+    owui, portal = f"http://{loopback}:{ports['open_webui_app']}", f"http://{loopback}:{ports['agent_pipe']}"
+    servers = [(SignIn(cfg, header, owui, portal), cfg["listen"], ports["open_webui"]),
+               # Open WebUI's shared name on the tailnet ([tailscale.serve.routes.open_webui]): loopback only.
+               (SignIn(cfg, header, owui, portal, f"http://{loopback}:{ports['portal_tailnet']}"), loopback,
+                ports["open_webui_tailnet"])]
+
+    async def serve():
+        await asyncio.gather(*(uvicorn.Server(uvicorn.Config(
+            app, host=host, port=int(port), ws="websockets", lifespan="off", proxy_headers=False, server_header=False,
+            date_header=False, access_log=False, log_level="warning", timeout_graceful_shutdown=5)).serve()
+            for app, host, port in servers))
+    asyncio.run(serve())
 
 
 if __name__ == "__main__":

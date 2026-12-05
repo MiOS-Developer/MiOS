@@ -8635,6 +8635,12 @@ signin_paths   = ["/api/v1/auths/signin"]
 signin_secret  = "/etc/mios/secrets/open-webui-signin.env"   # its name, made by mios-secret-init
 listen         = "${MIOS_NETWORK_BIND_ALL}"                  # where people reach Open WebUI, as before
 portal_cookies = ["mios_portal", "mios_device"]              # the Portal's own: never passed on to Open WebUI
+# Open WebUI's shared name on the tailnet (the owner, 5 December 04:40): mios-owui-signin's listener on
+# [ports].open_webui_tailnet needs the Portal's sign-in for every request. These pages of the Portal's sign-in (the
+# password, and the sign-in without one that the person allows where they are signed in) pass to the Portal's tailnet
+# listener under that name; Open WebUI has none of these paths.
+tailnet_portal_paths = ["/login", "/portal/login", "/portal/logout", "/portal/device", "/portal/icon.svg",
+                        "/portal/icon-192.png", "/portal/icon-512.png"]
 people_map     = "/run/mios-owui-accounts/people.json"       # {uid: address}, for a person's own programs here
 database       = "/var/lib/mios/open-webui/webui.db"
 # A copy of Open WebUI's database before every pass that changes an account; the newest `backups` stay.
@@ -13695,6 +13701,7 @@ hermes             = 8720     # Hermes gateway (canonical /v1). ONE key: hermes-
 hermes_dashboard   = 8210     # Hermes Dashboard web UI (sessions, skills, stats)
 open_webui         = 8200     # Open WebUI's address for people and programs: mios-owui-signin, which signs people in through MiOS
 open_webui_app     = 8230     # Open WebUI itself, on loopback only: everybody else goes through open_webui
+open_webui_tailnet = 8240     # Open WebUI's shared name on the tailnet: mios-owui-signin's second listener, where every request needs the Portal's sign-in. Loopback, published by [tailscale.serve.routes.open_webui]
 # hermes_workspace REMOVED (port 3033 freed) -- use the
 # hermes-agent dashboard at port 9119 instead.
 code_server        = 8900     # code-server (VS Code in a browser; matches image default)
@@ -13787,7 +13794,7 @@ doc     = "Host administration surfaces (operator SSH, Cockpit console + discove
 [ports.categories.webui]
 base    = 8200
 stride  = 10
-members = ["open_webui", "hermes_dashboard", "guacamole_web", "open_webui_app"]
+members = ["open_webui", "hermes_dashboard", "guacamole_web", "open_webui_app", "open_webui_tailnet"]
 doc     = "Browser-facing application UIs a human opens directly."
 
 [ports.categories.desktop]
@@ -13953,7 +13960,7 @@ non_addressable = [
   "chrome_cdp_worker", "cockpit_link", "cpu_node", "daemon_agent",
   "devpod_agent", "igpu", "win_llm_light",
   "firecrawl",
-  "forge_ssh", "guacamole_web", "guacd", "open_webui_app", "headscale", "hermes_dashboard", "llm_igpu", "rpc_igpu",
+  "forge_ssh", "guacamole_web", "guacd", "open_webui_app", "open_webui_tailnet", "headscale", "hermes_dashboard", "llm_igpu", "rpc_igpu",
   "k3s_api", "mcp", "model_router", "opencode_gateway", "oscontrol",
   "otelcol_otlp", "piper", "portal_tailnet", "pxe_hub_api", "radosgw", "rdp", "rdp_gnome", "redis", "registry", "registry_internal",
   "windows_rdp", "ssh_wsl",
@@ -15007,15 +15014,20 @@ upstream = "ttyd_bash"
 require_auth = true
 credential = "ttyd"
 
-# Open WebUI's SPA shell is public by design, so the gate probes its API instead: every
-# path must ask for the OWUI login. Its upstream is mios-owui-signin ([owui.accounts]): accounts are the MiOS
-# accounts, and a person signs in through the Portal's session on the same name, never with a password of Open WebUI.
+# Open WebUI on the tailnet, behind the Portal's sign-in and its device approval (the owner, 5 December 04:40): the
+# upstream is mios-owui-signin's tailnet listener ([owui.accounts]), where nothing, not even Open WebUI's own page,
+# reaches Open WebUI without a Portal session; accounts are the MiOS accounts, and nobody has a password of Open
+# WebUI. The Portal's sign-in pages answer under the same name (public_paths). The shared
+# name open-webui.<tailnet> ([tailscale.services.open-webui]) is offered only while every probe below asks for that
+# sign-in (mios-tailscale-sync's check of the shared names); the node-name route stays off.
 [tailscale.serve.routes.open_webui]
 enabled = false
 proto = "https"
-upstream = "open_webui"
+upstream = "open_webui_tailnet"
 require_auth = true
-auth_probe_paths = ["/api/v1/chats/", "/api/v1/users/", "/ollama/api/tags", "/openai/models"]
+auth_probe_paths = ["/", "/api/v1/chats/", "/api/v1/users/", "/ollama/api/tags", "/openai/models", "/api/v1/auths/signin",
+                    "ws:/ws/socket.io/"]
+public_paths = ["/login"]
 
 # The primary inference lane's OpenAI-compatible /v1. It has no login of its own, so no shared name carries it:
 # the other MiOS machines use it at this machine's own address ([tailscale.ai_lanes]).
