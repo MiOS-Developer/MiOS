@@ -590,12 +590,21 @@ def load_merged(layers=None):
     import copy
     native_canonical = (isinstance(nat, dict) and isinstance(nat.get("merged"), dict)
                         and normalize_mons_layer(copy.deepcopy(nat["merged"])) == nat["merged"])
+    # A person's or a service's own layers, kept to see whether they set what only root decides ([settings_page].fixed).
+    own, above = set(), []
+    if layers is None:
+        _, _, _, _, user, user_d = _tier_dirs()
+        own = {user, *_frags(user_d)}
     if native_canonical:
         merged = nat["merged"]
+        above = [_own_layer(p) for p in sorted(own) if os.path.isfile(p)]       # the resolver merged them already
     else:
         merged = {}
         for p in (layers if layers is not None else layer_paths()):
-            deep_merge(merged, _load_one(p))
+            layer = _load_one(p)
+            deep_merge(merged, layer)
+            if layers is None and p in own:
+                above.append(layer)
 
     db_cfg, db_used = None, False
     if layers is None:
@@ -618,8 +627,7 @@ def load_merged(layers=None):
             pass
 
     if layers is None:      # what a person's or a service's own file, or the database, may not change
-        _, _, _, _, user, user_d = _tier_dirs()
-        keep_fixed(merged, [_load_one(p) for p in [user, *_frags(user_d)]] + ([db_cfg] if db_used else []))
+        keep_fixed(merged, above + ([db_cfg] if db_used else []))
 
     # Allocate ports from [ports.categories] AFTER every layer (and the DB
     # overlay) has merged, so operator/user overrides of a category base or
@@ -648,6 +656,14 @@ def load_host():
     that say who may do what. Like load_merged it reads past a broken file."""
     vendor, vendor_d, host, host_d, *_ = _tier_dirs()
     return load_merged([vendor, *_frags(vendor_d), host, *_frags(host_d)])
+
+def _own_layer(path):
+    """One file of a person's or a service's own tier, read only to see what it sets; {} when it does not parse."""
+    try:
+        with open(path, "rb") as fh:
+            return _toml.load(fh)
+    except Exception:  # noqa: BLE001 -- a broken layer sets nothing
+        return {}
 
 def fixed_paths(data):
     """[settings_page].fixed of data: the dotted settings that only the shipped file and the machine's own files set."""

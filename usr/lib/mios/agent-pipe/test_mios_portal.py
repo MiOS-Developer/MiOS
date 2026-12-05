@@ -1844,7 +1844,7 @@ def test_portal_status_git_dirty_skips_unreadable():
 
 def test_portal_status_user_tier_pins():
     """Writer and reader take [units.*] from the vendor tier (what boots) and snapshot_dir/repo_root from
-    vendor+host: a user layer moving them is ignored, so a 2x probe budget the unit cannot hold fails closed."""
+    vendor+host: a user layer moving them is ignored, and so is its probe_timeout_s ([settings_page].fixed)."""
     import mios_toml
     keys = ("MIOS_VENDOR_TOML", "MIOS_HOST_TOML", "MIOS_USER_TOML", "MIOS_VENDOR_TOML_D", "MIOS_HOST_TOML_D",
             "MIOS_USER_TOML_D", "MIOS_RESOLVER_NATIVE", "MIOS_DB_AUTHORITATIVE", "MIOS_TOML_ROOT", "MIOS_TOML")
@@ -1879,8 +1879,13 @@ def test_portal_status_user_tier_pins():
         got = (doc["portal"]["status"]["snapshot_dir"], doc["portal"]["status"]["repo_root"],
                doc["units"]["mios-podman-ps.service"]["Service"]["TimeoutStopSec"])
         check(f"pins ({name}): snapshot_dir/repo_root from vendor+host, [units.*] from vendor", got == want, str(got))
-        check(f"pins ({name}): probe_timeout_s=100 against the vendor 60s TimeoutStopSec fails closed",
-              doc["portal"]["status"]["probe_timeout_s"] == 100 and portal_status._cfg(doc) is None)
+        # probe_timeout_s is one of [settings_page].fixed: where mios_toml merges (the reader) the vendor value holds, so a
+        # user layer cannot break its relation to TimeoutStopSec; where a view takes it from the layers itself, the
+        # broken relation fails closed. Either way nothing runs with the 2x budget the unit cannot hold.
+        probe = doc["portal"]["status"]["probe_timeout_s"]
+        check(f"pins ({name}): probe_timeout_s=100 in the user layer is ignored or fails closed",
+              (probe == _VENDOR["portal"]["status"]["probe_timeout_s"] and portal_status._cfg(doc) is not None)
+              or (probe == 100 and portal_status._cfg(doc) is None), str(probe))
     check("pins (negative): unpinned, the user layer moves both and the 600s budget is accepted",
           raw["portal"]["status"]["snapshot_dir"] == "/nonexistent/user-dir"
           and raw["units"]["mios-podman-ps.service"]["Service"]["TimeoutStopSec"] == "600s"

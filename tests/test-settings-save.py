@@ -170,6 +170,12 @@ class WhatOnlyTheMachineDecides(unittest.TestCase):
         self.files({self.host: '[orchestration]\nconductor_allowed_exec_commands = ["/usr/bin/printf", "/usr/bin/true"]\n',
                     self.user: '[orchestration]\nconductor_allowed_exec_commands = ["/usr/bin/bash"]\n'})
         self.assertEqual(self.allowed(), ["/usr/bin/printf", "/usr/bin/true"])
+        # The same when the native resolver merged the layers, the person's one with them.
+        native = self.toml.load_merged(self.toml.layer_paths())
+        self.assertEqual(native["orchestration"]["conductor_allowed_exec_commands"], ["/usr/bin/bash"])
+        with unittest.mock.patch.object(self.toml, "_native_resolver_json", return_value={"merged": native}):
+            self.toml.clear_cache()
+            self.assertEqual(self.allowed(), ["/usr/bin/printf", "/usr/bin/true"])
 
     def test_nor_does_the_database(self):
         self.db._IS_DB_AUTHORITATIVE_CACHE = True
