@@ -4219,6 +4219,11 @@ paths = [
 surfaces = ["portal", "forge", "code_server", "ttyd", "owui", "shadow", "ssh", "ssh_ca", "ssh_host_trust", "guacamole", "login_db", "second_factor"]
 retry_backoff_s     = 300   # a failed surface backs off, doubling to retry_backoff_max_s
 retry_backoff_max_s = 86400
+# Surfaces that get a login of their own (generated once, 0600 root; `sudo mios ide credentials --show`) while the
+# SSOT password is still the published [identity].default_password. Empty: they take the SSOT password like every other
+# sign-in (the owner, 5 December: "SSOT password now, behind Portal later"). ["code_server"] keeps the IDE, which has a
+# terminal, off the published password.
+own_login_on_default = []
 
 # [security.sign_in] -- ADR-0033 D2/D3: every MiOS sign-in needs the password AND a second factor: the FIDO2 key
 # touched on this machine, a code of the owner's authenticator app, or the owner's yes on another MiOS screen. Host

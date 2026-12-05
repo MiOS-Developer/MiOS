@@ -141,6 +141,21 @@ class IdeLogin(unittest.TestCase):
         fresh = mc.Ledger(os.path.join(self.tmp.name, "fresh"))
         self.assertEqual(mc._generated_for_default("code_server", got, fresh, create=False)["value"], "")
 
+    def test_the_ssot_decides_whether_the_ide_gets_its_own_login(self):
+        got = {"value": "fixture-vendor-pw", "tier": "[identity].default_password", "shadowed": False}
+        ssot = {"security": {"credential_apply": {"own_login_on_default": []}}}
+        self.assertIs(mc._generated_for_default("code_server", got, self.ledger, create=True, data=ssot), got,
+                      "own_login_on_default = []: the IDE takes the SSOT password")
+        self.assertFalse(os.path.exists(os.path.join(self.ledger.dir, "code_server.generated")))
+        keep = {"security": {"credential_apply": {"own_login_on_default": ["code_server"]}}}
+        self.assertEqual(mc._generated_for_default("code_server", got, self.ledger, create=True, data=keep)["tier"],
+                         mc.OWN_GENERATED)
+        self.assertEqual(mc._generated_for_default("code_server", got, self.ledger, create=True, data={})["tier"],
+                         mc.OWN_GENERATED, "without the key: the old, safer rule")
+        vendor = (Path(__file__).resolve().parents[1] / "usr/share/mios/mios.toml").read_text(encoding="utf-8")
+        import tomllib
+        self.assertEqual(tomllib.loads(vendor)["security"]["credential_apply"]["own_login_on_default"], [])
+
     def _data(self, password: str) -> dict:
         return {"identity": {"username": "fixop", "default_password": password},
                 "paths": {"var_credential_apply_dir": self.ledger.dir}}

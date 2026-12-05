@@ -331,7 +331,18 @@ _SURFACE_TOML = {"portal": ("portal", "password"), "ttyd": ("ttyd", "auth_pass")
 _SURFACE_USER_TOML = {"portal": ("portal", "user"), "forge": ("services.forge", "admin_user"), "ttyd": ("ttyd", "auth_user")}
 _OWN_LOGIN = ("ttyd",)                # argv-only consumers: never the shared operator credential
 OWN_GENERATED = "generated"           # tier of an _OWN_LOGIN surface with no own login set
-GENERATED_FOR_DEFAULT = ("code_server",)  # a published vendor-default login becomes a generated one
+GENERATED_FOR_DEFAULT = ("code_server",)  # surfaces that CAN get a generated login on the published default
+# Which of them DO is the SSOT's: [security.credential_apply].own_login_on_default (owner, 5 December: [] --
+# code-server takes the SSOT password like every other sign-in, until it is behind the Portal's sign-in).
+
+
+def own_login_on_default(data) -> tuple:
+    """[security.credential_apply].own_login_on_default; without the key, every GENERATED_FOR_DEFAULT surface."""
+    cfg = ((data or {}).get("security") or {}).get("credential_apply") or {}
+    want = cfg.get("own_login_on_default")
+    if not isinstance(want, list):
+        return GENERATED_FOR_DEFAULT
+    return tuple(s for s in GENERATED_FOR_DEFAULT if s in want)
 SECRETS_ENV_NAME = "secrets.env"      # Law 11: <[paths].etc_dir>/secrets.env, 0600 root
 CREDSTORE_DIR = "/run/credstore"      # systemd's ImportCredential= search dir -- not a tunable
 TOKEN_PREFIX = "mios-credential-apply-"
@@ -805,10 +816,12 @@ def session_key(password: str) -> bytes | None:
         return os.urandom(32)       # no place for it: the sessions end with this process
 
 
-def _generated_for_default(surface: str, got: dict, ledger, create: bool) -> dict:
+def _generated_for_default(surface: str, got: dict, ledger, create: bool, data=None) -> dict:
     """A GENERATED_FOR_DEFAULT surface still on the published default gets its own login
-    (<ledger dir>/<surface>.generated, 0600 root, made once); any other value stands."""
-    if surface not in GENERATED_FOR_DEFAULT or got["value"] not in published_defaults(surface):
+    (<ledger dir>/<surface>.generated, 0600 root, made once) when the SSOT asks for it
+    (own_login_on_default); any other value stands."""
+    chosen = own_login_on_default(data) if data is not None else GENERATED_FOR_DEFAULT
+    if surface not in chosen or got["value"] not in published_defaults(surface):
         return got
     return {"value": ledger.own_secret(surface, create=create), "tier": OWN_GENERATED, "shadowed": False}
 
@@ -2383,7 +2396,7 @@ def apply(surfaces, data: dict, *, check=False, verify=False, wait=False, bootst
             continue
         try:
             got = _generated_for_default(surface, surface_password(surface, data, env=env), ledger,
-                                         create=not check)
+                                         create=not check, data=data)
             user = surface_user(surface, data)
             collides = False
             if surface in _OWN_LOGIN:
@@ -2470,7 +2483,7 @@ def login_report(surface: str, data: dict, *, reveal: bool = False, env=None) ->
     if surface not in GENERATED_FOR_DEFAULT:
         raise CredentialError(f"show reports {', '.join(GENERATED_FOR_DEFAULT)}, not '{surface}'")
     ledger = Ledger(_paths(data, "var_credential_apply_dir"), readonly=True)
-    got = _generated_for_default(surface, surface_password(surface, data, env=env), ledger, create=False)
+    got = _generated_for_default(surface, surface_password(surface, data, env=env), ledger, create=False, data=data)
     lines = [f"user: {surface_user(surface, data)}"]
     if got["tier"] != OWN_GENERATED:
         return lines + [f"source: the operator credential ({got['tier']}), your mios.html login"]
