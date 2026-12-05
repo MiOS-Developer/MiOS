@@ -1495,6 +1495,7 @@ const ctx={URL,URLSearchParams,Ci:{nsIWebProgressListener:{STATE_STOP:1,STATE_IS
       setImmediate(()=>onLookupComplete(null,ips.length?{QueryInterface(){},hasMore:()=>ips.length,getNextAddrAsString:()=>ips.shift()}:null));}},prefs:{getStringPref:(key,other)=>prefs[key]||other,setStringPref:(key,value)=>{prefs[key]=value;}}}};
 vm.createContext(ctx);
 vm.runInContext(text.match(/^const mios(HomeUrl|ConfigUrl|ChatUrl|ChatName|WebAllowed) = .*;$/gm).join('\n')+
+  text.match(/^function miosPinButton[\s\S]*?^}/m)[0]+
   text.slice(text.indexOf('\nconst miosAdd = '),text.indexOf('\nfunction allowSidebarInSmartWindow(')),ctx);
 GenAI.chatProviders.set(vm.runInContext('miosChatUrl',ctx),entry('MiOS AI'));
 
@@ -1507,9 +1508,9 @@ for(const id of ['aichat-browser','ai-window-smartbar'])root.appendChild(Object.
 const inside=place.contentDocument=Object.assign(new Node('document'),{documentURI:'chrome://browser/content/aiwindow/aiWindow.html',querySelector:()=>element,
   defaultView:{innerWidth:300,innerHeight:500,browsingContext:{embedderElement:place},CSSStyleSheet:class{replaceSync(){}},ResizeObserver:class{observe(){}},MutationObserver:class{observe(){}}}});
 Object.defineProperty(element,'ownerDocument',{value:inside});
-const chat={box,shown:true,hold(){}};
+const chat={box,shown:true,hold(){},pins:[]};
 const win={document:Object.assign(doc,{querySelectorAll:()=>[place],getElementById:()=>place,l10n:{}}),_miosPanels:{chat},PopupNotifications:{_isActiveBrowser:()=>false},setTimeout:(fn)=>setImmediate(fn),
-  openTrustedLinkIn:(...a)=>opened.push(a),addEventListener(){},gBrowser:{addTabsProgressListener(){},selectedBrowser:new Node('browser')}};
+  ResizeObserver:class{observe(){}},openTrustedLinkIn:(...a)=>opened.push(a),addEventListener(){},gBrowser:{addTabsProgressListener(){},selectedBrowser:new Node('browser')}};
 win.browsingContext={topChromeWindow:win};doc.defaultView=win;
 Object.assign(ctx,{win});vm.runInContext('offerMiOSAgents(win)',ctx);
 
@@ -1518,8 +1519,8 @@ const rows=()=>{inside.heard.showing({composedTarget:list});return list.querySel
 const choose=name=>rows().find(row=>row.textContent===name).heard.click();
 const settled=async()=>{for(let i=0;i<60;i++)await new Promise(setImmediate);};
 const ask=async(text,more)=>{element.submitChatMessage({text,...more});await settled();};
-const pane=()=>stack.querySelector(':scope > .mios-web:not([hidden])'),page=()=>pane()&&pane().children[1];
-const note=()=>{const n=pane().children[0];return n.hidden?'':n.textContent;};
+const pane=()=>stack.querySelector(':scope > .mios-web:not([hidden])'),page=()=>pane()&&pane().children[2];
+const note=()=>{const n=pane().children[1];return n.hidden?'':n.textContent;};
 const take=list=>list.splice(0);
 const result={rows:rows().map(row=>[row.textContent,row.querySelector('img').src,row.querySelectorAll('img').length>1]),titles:list.querySelectorAll('h2').map(h=>h.textContent)};
 if(rows().length>1)(async()=>{
@@ -1539,6 +1540,7 @@ if(rows().length>1)(async()=>{
   chat.shown=false;await GenAI.handleAskChat({value:'What is '},{selection:'this',window:win});await settled();result.selected=[chat.shown,take(told),take(mios)];
   for(const pageUrl of ['https://page.example/a','http://localhost:8700/?key=1']){await GenAI.handleAskChat({value:'Summarize '},{contentType:'page',pageUrl,selection:pageUrl,window:win});await settled();}
   result.page=[take(told),take(mios),kept['mios-agent']];choose('Zeta');
+  result.header_row=pane().children[0].children.map(part=>part.title||part.textContent||part.src);pane().children[0].children[0].heard.click();result.backButton=[pane(),kept['mios-agent'],element.asked];choose('Zeta');
   inside.heard['smartwindow-history-menu:open-chat']();result.old=[pane(),kept['mios-agent']];
   inside.heard['aiwindow-input-model-select:open-settings']({stopPropagation(){}});result.settings=opened;
   process.stdout.write(JSON.stringify(result));
@@ -1599,6 +1601,12 @@ class TestWebAssistants(Case):
 
     def test_choosing_one_shows_its_page_at_once_and_its_name_in_the_bar(self):
         self.assertEqual(self.menu()["chosen"], [[["https://zeta.example/new", None]], True, "Zeta", "https://zeta.example/new"])
+
+    def test_the_page_has_the_panel_under_a_row_with_the_way_back_its_name_and_the_open_page(self):
+        out = self.menu()
+        self.assertEqual(out["header_row"], ["Back to MiOS AI", "chrome://icons/Zeta", "Zeta",
+                                             "Summarize the open page with Zeta", "Keep this panel open"])
+        self.assertEqual(out["backButton"], [None, "", True])
 
     def test_a_question_goes_into_the_text_box_and_the_window_says_once_that_it_leaves(self):
         out = self.menu()
