@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4653,
-  "total_metadata_entries": 3783,
-  "total_hints": 3776,
-  "total_functions_indexed": 2954,
-  "total_related_links": 8112,
+  "total_files_scanned": 4644,
+  "total_metadata_entries": 3775,
+  "total_hints": 3768,
+  "total_functions_indexed": 2929,
+  "total_related_links": 8084,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -6327,37 +6327,6 @@
         "Catalogue::offers",
         "Catalogue::resolve",
         "Catalogue::ssh_reach",
-        "ThisNode::is",
-        "ThisNode::roles",
-        "run"
-      ],
-      "doc": null,
-      "comment_style": "slash",
-      "has_shebang": false
-    },
-    {
-      "path": "src/mios-rs/miosd/src/resume.rs",
-      "hint": "miosd resume: after a logout or a restart the live desktop opens again what was open, on its workspace, floating or tiled, at its size, without asking ([desktop.resume], mios-session-resume.service). `serve` keeps the list in $XDG_STATE_HOME as the desktop changes and, at the first start of a new compositor, opens every app once (its desktop entry, its Flatpak or its command line) and puts each window it shows where its record was. Apps that keep their own windows and tabs (the Portal) open once and restore the rest themselves.",
-      "related": [
-        "usr/share/mios/mios.toml [desktop.resume]",
-        "usr/lib/systemd/user/mios-session-resume.service",
-        "src/mios-rs/miosd/src/placement.rs",
-        "usr/libexec/mios/mios-desktop-launch",
-        "usr/share/doc/mios/desktop-resume.md"
-      ],
-      "functions": [
-        "Config",
-        "Facts",
-        "Launch",
-        "Window",
-        "State",
-        "launch_of",
-        "record",
-        "plan",
-        "place_lua",
-        "workspace_selector",
-        "fresh_desktop",
-        "serve",
         "run"
       ],
       "doc": null,
@@ -6961,18 +6930,6 @@
       "has_shebang": true
     },
     {
-      "path": "tests/fixtures/mios-vnc/rfb.py",
-      "hint": "A small RFB 3.8 client for tests: VeNCrypt X509Plain sign-in, asks for a desktop size, sends pointer and keys, and reads the server's size changes.",
-      "related": [
-        "tests/test-remote-own-desktop.py",
-        "tools/native/mios-gen/src/remote_desktop.rs"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "tests/fixtures/mios-xbox/fixture-identity.toml",
       "hint": "Test-only identity and SSH-key overlay layer for the mios-xbox spec, build and provisioning tests; holds no real credential.",
       "related": [
@@ -7371,6 +7328,20 @@
         "usr/share/mios/mios.toml [wsl2.kernel]",
         "tools/native/mios-gen/src/wsl_kernel.rs",
         "usr/share/doc/mios/wsl-kms.md"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "tests/powershell/WslMirrored.Tests.ps1",
+      "hint": "Pester unit tests for MiOS-DEV under WSL mirrored networking and for where the guest is started: build-mios.ps1 Set-MiosLanPortProxy removes every forward on a MiOS port (it would hold that port on Windows, where the guest now listens itself) and leaves foreign forwards; Get-MiosLanExposureDrift reports such forwards; the keep-alive and the session task start the guest only from a Windows desktop session, never session 0 (WSLg's window client runs in the session that starts the guest). Stubs and TestDrive only: no netsh, registry, task or WSL of the host is touched.",
+      "related": [
+        "build-mios.ps1",
+        "usr/share/mios/windows/mios-wsl-keepalive.ps1",
+        "usr/share/mios/windows/mios-wsl-session-task.ps1",
+        "usr/share/mios/mios.toml [wsl2]"
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
@@ -10604,6 +10575,19 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-mios-wsl-sshd-ports.py",
+      "hint": "Tests for usr/libexec/mios/mios-wsl-sshd-ports and the sshd.service drop-in that runs it: under WSL mirrored networking the guest's sshd drops [ports].ssh from its configured ports and keeps the rest, podman's machine port too (the Windows host's admin sshd holds [ports].ssh on the shared ports); NAT guests, Blades and bare metal keep their configured ports; a failing helper never stops sshd. Fake systemd-detect-virt, wslinfo, sshd -T and mios-toml-get only.",
+      "related": [
+        "usr/libexec/mios/mios-wsl-sshd-ports",
+        "usr/share/mios/mios.toml [units.\"sshd.service.d/10-mios-wsl2.conf\"]",
+        "usr/lib/systemd/system/sshd.service.d/10-mios-wsl2.conf"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-mios-xbox-aio-devices.py",
       "hint": "Two-sided tests for xbox-bm-01/37: one MiOS-Xbox image for VMs and bare metal (guest steps gated per PCI device at setup, executed in PowerShell) and one Looking Glass server; spec, image gate and probe each name a planted defect.",
       "related": [
@@ -11875,23 +11859,6 @@
         "RenderedConfigOnRealWayvnc",
         "FirewallVerb",
         "PreChangeNegative"
-      ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tests/test-remote-own-desktop.py",
-      "hint": "Opt-in end-to-end check of a remote connection's own MiOS desktop (MIOS_REMOTE_DESKTOP_LIVE=1): the real `mios-gen remote-desktop vnc-serve`, wayvnc, the headless desktop and an RFB client on 127.0.0.1 -- nothing starts before sign-in, the display takes the client's size, pointer and keys arrive in it, a second connection comes back to the same windows, and neither input devices nor the user manager of the machine change.",
-      "related": [
-        "tools/native/mios-gen/src/nested_headless.rs",
-        "tools/native/mios-gen/src/remote_desktop.rs",
-        "tests/fixtures/mios-vnc/rfb.py",
-        "usr/share/doc/mios/remote-desktop.md"
-      ],
-      "functions": [
-        "outer",
-        "Desk"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -15240,7 +15207,7 @@
     },
     {
       "path": "tools/native/mios-gen/src/mem_admit.rs",
-      "hint": "Memory admission for heavy work (`mios-gen mem-admit`, nested-session launches): refuse, or wait, while /proc/meminfo MemAvailable is below [system.memory_admission].min_available_mb, so agent builds and nested sessions cannot drive the operator's host into the OOM killer.",
+      "hint": "Memory admission (`mios-gen mem-admit`, nested-session launches): refuse, or wait, while /proc/meminfo MemAvailable is below the floor, so agent builds and nested sessions cannot drive the operator's host into the OOM killer. Heavy work keeps [system.memory_admission].min_available_mb; a nested desktop has its own, lower nested_session_min_available_mb.",
       "related": [
         "usr/share/mios/mios.toml [system.memory_admission]",
         "tools/native/mios-gen/src/nested_session.rs",
@@ -15311,22 +15278,6 @@
       "has_shebang": false
     },
     {
-      "path": "tools/native/mios-gen/src/nested_headless.rs",
-      "hint": "The MiOS desktop without a screen that a remote connection gets (`mios-gen nested-session --target headless`,",
-      "related": [
-        "tools/native/mios-gen/src/nested_session.rs",
-        "tools/native/mios-gen/src/wl_screenless.rs"
-      ],
-      "functions": [
-        "Desk",
-        "Session",
-        "Clients"
-      ],
-      "doc": null,
-      "comment_style": "slash",
-      "has_shebang": false
-    },
-    {
       "path": "tools/native/mios-gen/src/nested_session.rs",
       "hint": "Isolated native MiOS desktop sessions for many uses: a parent PiP/window (default), a whole attached output for a second local user, the parent's remote display output (RDP/VNC), or a Hypr3D room window; per-session seat/user identity, private tmux namespace and assigned evdev nodes bound into its namespace.",
       "related": [
@@ -15373,9 +15324,8 @@
     },
     {
       "path": "tools/native/mios-gen/src/remote_desktop.rs",
-      "hint": "[remote.sessions] + [remote.transports] + [remote.vnc] consumer: the desktop session type -> remote transport map with per-host availability and how a client reaches the host on the tailnet (`transports`; a WSL guest: its Windows host's address), the VNC transport -- wayvnc attached per connection to the person's own desktop without a screen (nested_headless.rs) or, on [ports].vnc_live, to the live one, PAM auth inside VeNCrypt X.509 TLS with a host certificate generated on first start (`vnc-enabled`, `vnc-config`, `vnc-serve`) -- and its tailnet-only firewalld allowance (`firewall`).",
+      "hint": "[remote.sessions] + [remote.transports] + [remote.vnc] consumer: the desktop session type -> remote transport map with per-host availability and how a client reaches the host on the tailnet (`transports`; a WSL guest: its Windows host's address), the VNC transport into the operator's LIVE MiOS (Hyprland) session -- wayvnc on a dedicated HEADLESS-* output so it works without a physical display, PAM auth inside VeNCrypt X.509 TLS with a host certificate generated on first start (`vnc-enabled`, `vnc-config`, `vnc-serve`, `vnc-stop`) -- and its tailnet-only firewalld allowance (`firewall`).",
       "related": [
-        "tools/native/mios-gen/src/nested_headless.rs",
         "tools/native/mios-service-core/src/remote_avail.rs",
         "tools/native/mios-service-core/src/tailnet.rs",
         "usr/share/mios/mios.toml [remote.vnc]",
@@ -15391,7 +15341,6 @@
         "wayvnc_config",
         "wayvnc_argv",
         "HostFacts",
-        "attach",
         "sessions_report",
         "Firewall",
         "firewall_apply",
@@ -15620,22 +15569,6 @@
         "tools/native/mios-gen/src/gpu_topology.rs"
       ],
       "functions": [],
-      "doc": null,
-      "comment_style": "slash",
-      "has_shebang": false
-    },
-    {
-      "path": "tools/native/mios-gen/src/wl_screenless.rs",
-      "hint": "The parent of a MiOS desktop that has no screen (`mios-gen nested-session --target headless`): a Wayland server",
-      "related": [
-        "tools/native/mios-gen/src/nested_session.rs",
-        "tools/native/mios-gen/src/wl_device_proxy.rs (wire helpers)"
-      ],
-      "functions": [
-        "Screenless",
-        "serve",
-        "Client"
-      ],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -21385,7 +21318,6 @@
         "collect_facts",
         "host_index",
         "catalogue_roles",
-        "blade_markers",
         "desktop_facts",
         "home_enabled",
         "plain_list",
@@ -27971,7 +27903,7 @@
     },
     {
       "path": "usr/lib/systemd/system/sshd.service.d/10-mios-wsl2.conf",
-      "hint": "Configures sshd.service to only start if not in a WSL environment or if a podman-specific SSH config exists, preventing port 22 collisions with Windows host services while ensuring podman-machine functionality.",
+      "hint": "Configures sshd.service to only start if not in a WSL environment or if a podman-specific SSH config exists, preventing port 22 collisions with Windows host services while ensuring podman-machine functionality. Under WSL mirrored networking the guest shares the Windows host ports: mios-wsl-sshd-ports drops [ports].ssh from the ports of sshd (it keeps [ports].ssh_wsl and the podman machine port), since the Windows admin sshd holds [ports].ssh; elsewhere it adds nothing.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -28418,21 +28350,6 @@
       "has_shebang": false
     },
     {
-      "path": "usr/lib/systemd/user/mios-desktop-session@.service",
-      "hint": "A MiOS desktop without a screen for remote connections (instance = seat label): own compositor, outputs, input, sound, D-Bus and runtime directory -- `mios-gen nested-session --target headless`.",
-      "related": [
-        "tools/native/mios-gen/src/nested_headless.rs",
-        "tools/native/mios-gen/src/nested_session.rs",
-        "usr/lib/systemd/user/mios-vnc.service",
-        "usr/share/doc/mios/remote-desktop.md",
-        "mios.toml [desktop.nested.targets.headless]"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/lib/systemd/user/mios-hardware-fallback.service",
       "hint": "Automated network and audio fallback manager with operator desktop alert daemon (task_476, task_2709).",
       "related": [],
@@ -28536,25 +28453,10 @@
       "has_shebang": false
     },
     {
-      "path": "usr/lib/systemd/user/mios-vnc-live.service",
-      "hint": "wayvnc into the live MiOS session's own screen, for a connection that asks for it ([ports].vnc_live, [remote.vnc].share_live); same sign-in as mios-vnc.service, no output is added.",
-      "related": [
-        "tools/native/mios-gen/src/remote_desktop.rs",
-        "usr/lib/systemd/user/mios-vnc.service",
-        "usr/share/doc/mios/remote-desktop.md",
-        "mios.toml [remote.vnc]"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/lib/systemd/user/mios-vnc.service",
-      "hint": "wayvnc into the person's own MiOS desktop without a screen: TLS with PAM sign-in on [ports].vnc, gated by [remote.vnc].enabled -- `mios-gen remote-desktop vnc-serve`.",
+      "hint": "wayvnc into the operator's live MiOS (Hyprland) session on a HEADLESS-* output: TLS with PAM sign-in on [ports].vnc, gated by [remote.vnc].enabled -- `mios-gen remote-desktop vnc-serve`.",
       "related": [
         "tools/native/mios-gen/src/remote_desktop.rs",
-        "usr/lib/systemd/user/mios-desktop-session@.service",
         "usr/lib/systemd/system/mios-vnc-firewall.service",
         "usr/lib/pam.d/wayvnc",
         "usr/share/doc/mios/remote-desktop.md",
@@ -34933,6 +34835,19 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-wsl-sshd-ports",
+      "hint": "Writes the sshd port arguments of a WSL guest before sshd starts (sshd.service ExecStartPre). Under WSL mirrored networking the guest shares the Windows host's addresses and ports, and the Windows host's own admin sshd holds [ports].ssh, so the guest's sshd listens on every port of its configuration but [ports].ssh, and always on [ports].ssh_wsl (\"-p\" per port, which makes sshd ignore the Port lines; the list comes from `sshd -T`, so podman's machine port stays; without that list sshd keeps its configured ports). Everywhere else (NAT guests, Blades, bare metal) the file is empty and sshd keeps its configured ports.",
+      "related": [
+        "usr/share/mios/mios.toml [ports].ssh [ports].ssh_wsl [units.\"sshd.service.d/10-mios-wsl2.conf\"]",
+        "automation/46-sshd-port.sh",
+        "tests/test-mios-wsl-sshd-ports.py"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/windows.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-wslg-env-import",
       "hint": "Injects WSLg display, Wayland, and PulseAudio environment variables into the systemd --user manager and D-Bus activation environment to ensure GUI applications and Flatpaks can reach the WSLg compositor.",
       "related": [
@@ -39481,20 +39396,6 @@
       "has_shebang": false
     },
     {
-      "path": "usr/share/doc/mios/desktop-resume.md",
-      "hint": "Operator guide for the desktop resume: after a logout or a restart, what was open opens again on its workspace, floating or tiled, at its size, without asking -- the Portal with its tabs, pinned panel and conversation, Flatpak and native apps ([desktop.resume], mios-session-resume.service, `miosd resume`).",
-      "related": [
-        "usr/share/mios/mios.toml",
-        "src/mios-rs/miosd/src/resume.rs",
-        "usr/lib/systemd/user/mios-session-resume.service",
-        "usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
       "path": "usr/share/doc/mios/examples/open-terminal/58-open-terminal.host.toml",
       "hint": "Example host-tier overlay for the optional Open Terminal backend (port, native shell selection and operator unit), reviewed before it is merged into the native SSOT.",
       "related": [
@@ -43082,7 +42983,7 @@
     },
     {
       "path": "usr/share/doc/mios/remote-desktop.md",
-      "hint": "Operator guide for the remote desktop transports per desktop session type: the [remote.sessions] map (MiOS/Hyprland -> RDP live or VNC, GNOME -> the GRD remote login on [ports].rdp, MiOS-Tmux -> SSH or ttyd), the desktop of one's own a remote connection gets (mios-desktop-session@.service), what opens where in it, the shared live screen, the VNC transport (PAM over TLS, tailnet-only firewall), and how headless Hyprland and headless GNOME behave inside the MiOS-DEV WSL guest.",
+      "hint": "Operator guide for the remote desktop transports per desktop session type: the [remote.sessions] map (MiOS/Hyprland -> RDP live or VNC, GNOME -> the GRD remote login on [ports].rdp, MiOS-Tmux -> SSH or ttyd), the VNC transport into the live Hyprland session on a headless output (mios-vnc.service, PAM over TLS, tailnet-only firewall), and how headless Hyprland and headless GNOME behave inside the MiOS-DEV WSL guest.",
       "related": [
         "usr/share/mios/mios.toml",
         "tools/native/mios-gen/src/remote_desktop.rs",
@@ -45228,20 +45129,6 @@
         "/usr/share/containers/systemd/users/mios-ide.container",
         "/src/mios-rs/miosd/src/main.rs",
         "/src/mios-rs/miosd/src/ide.rs"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/share/mios/ide/compact.Containerfile",
-      "hint": "The compact base of the ONE IDE ([ide.compact]): Fedora with git, the GitHub CLI, the language toolchains and a podman client, for a machine whose disk cannot hold the full MiOS image. The IDE layer (usr/share/mios/ide/Containerfile) goes on top of it unchanged, so the editor, theme, login and mounts are the same; the MiOS tree comes from the host mount. Built by `miosd build-if-missing ide`.",
-      "related": [
-        "/usr/share/mios/mios.toml",
-        "/usr/share/mios/ide/Containerfile",
-        "/src/mios-rs/miosd/src/main.rs",
-        "/usr/share/doc/mios/guides/ide.md"
       ],
       "functions": [],
       "doc": null,
@@ -47502,18 +47389,6 @@
       "has_shebang": false
     },
     {
-      "path": "usr/share/mios/wayvnc/detached-size.patch",
-      "hint": "wayvnc that listens detached (mios-gen remote-desktop vnc-serve) keeps the size a client asks for until it is attached to an output; applied by automation/70-bake-wayvnc-upstream.sh.",
-      "related": [
-        "automation/70-bake-wayvnc-upstream.sh",
-        "tools/native/mios-gen/src/remote_desktop.rs"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/share/mios/web/Containerfile",
       "hint": "Consolidated web tools container image ('mios-web') deriving FROM localhost/mios-base. Combines searxng + firecrawl + crawl4ai.",
       "related": [
@@ -47771,7 +47646,7 @@
     },
     {
       "path": "usr/share/mios/windows/mios-wsl-keepalive.ps1",
-      "hint": "Keeps MiOS-DEV running on a Windows host ([wsl2].keep_alive). WSL stops a guest about 15 seconds after the last Windows process that uses it exits, whatever its systemd services do, and nothing starts it again. -Install turns that timeout off in the account's .wslconfig, stages this script in its profile and starts it at each of its logons (HKCU\\Run, no elevation); it then holds one `sleep infinity` in the guest and starts the guest again when it stops, so `wsl --shutdown` restarts it. -Uninstall undoes all of that and lasts until somebody runs -Install on Windows. To stop the guest and free its memory: -Uninstall, then `wsl --shutdown`; -Install -Distro <name> brings it back.",
+      "hint": "Keeps MiOS-DEV running on a Windows host ([wsl2].keep_alive). WSL stops a guest about 15 seconds after the last Windows process that uses it exits, whatever its systemd services do, and nothing starts it again. -Install turns that timeout off in the account's .wslconfig, stages this script in its profile and starts it at each of its logons (HKCU\\Run, no elevation); it then holds one `sleep infinity` in the guest and starts the guest again when it stops, so `wsl --shutdown` restarts it. It starts the guest only from a Windows desktop session, never from session 0 (services, SSH, tasks that run without a logon): WSL runs WSLg's window client (msrdc.exe) in the session that started the guest, and from session 0 no Linux window reaches the screen while WSLg's compositor restarts every 100 seconds. -Uninstall undoes all of that and lasts until somebody runs -Install on Windows. To stop the guest and free its memory: -Uninstall, then `wsl --shutdown`; -Install -Distro <name> brings it back.",
       "related": [
         "usr/share/mios/mios.toml [wsl2]",
         "build-mios.ps1 (Set-MiosGuestKeepAlive)",
@@ -47894,18 +47769,6 @@
         "usr/libexec/mios/mios-terminal",
         "src/mios-rs/miosd/src/sessions.rs",
         "usr/share/mios/mios.toml [terminal.sessions]"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/share/wireplumber/wireplumber.conf.d/50-mios-desktop-session.conf",
-      "hint": "WirePlumber profile of a MiOS desktop without a screen: it manages streams and the remote client's speaker and microphone, opens no sound card, camera or Bluetooth device and keeps no state, so the live session's sound stays untouched. Used only with `wireplumber -p mios-desktop-session`.",
-      "related": [
-        "tools/native/mios-gen/src/nested_headless.rs",
-        "usr/share/mios/mios.toml [desktop.nested.targets.headless]"
       ],
       "functions": [],
       "doc": null,

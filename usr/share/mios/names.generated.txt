@@ -8329,6 +8329,9 @@ units.sshd-keygen@.service.d/disable-sshd-keygen-if-cloud-init-active.conf.Unit.
 units.sshd.service.d/10-mios-wsl2.conf.Unit.comment  MIOS_UNITS_SSHD_SERVICE_D_10_MIOS_WSL2_CONF_UNIT_COMMENT
 units.sshd.service.d/10-mios-wsl2.conf.Unit.ConditionVirtualization  MIOS_UNITS_SSHD_SERVICE_D_10_MIOS_WSL2_CONF_UNIT_CONDITIONVIRTUALIZATION
 units.sshd.service.d/10-mios-wsl2.conf.Unit.ConditionPathExists  MIOS_UNITS_SSHD_SERVICE_D_10_MIOS_WSL2_CONF_UNIT_CONDITIONPATHEXISTS
+units.sshd.service.d/10-mios-wsl2.conf.Service.ExecStartPre  MIOS_UNITS_SSHD_SERVICE_D_10_MIOS_WSL2_CONF_SERVICE_EXECSTARTPRE
+units.sshd.service.d/10-mios-wsl2.conf.Service.EnvironmentFile  MIOS_UNITS_SSHD_SERVICE_D_10_MIOS_WSL2_CONF_SERVICE_ENVIRONMENTFILE
+units.sshd.service.d/10-mios-wsl2.conf.Service.ExecStart  MIOS_UNITS_SSHD_SERVICE_D_10_MIOS_WSL2_CONF_SERVICE_EXECSTART
 units.subagent.slice.Unit.comment  MIOS_UNITS_SUBAGENT_SLICE_UNIT_COMMENT
 units.subagent.slice.Unit.Description  MIOS_UNITS_SUBAGENT_SLICE_UNIT_DESCRIPTION
 units.subagent.slice.Unit.Before  MIOS_UNITS_SUBAGENT_SLICE_UNIT_BEFORE
@@ -15185,6 +15188,7 @@ desktop.dock.targets.relaunch_timeout_ms  MIOS_DESKTOP_DOCK_TARGETS_RELAUNCH_TIM
 desktop.dock.targets.stateless_apps  MIOS_DESKTOP_DOCK_TARGETS_STATELESS_APPS
 desktop.dock.targets.waypipe_hosts  MIOS_DESKTOP_DOCK_TARGETS_WAYPIPE_HOSTS
 system.memory_admission.min_available_mb  MIOS_SYSTEM_MEMORY_ADMISSION_MIN_AVAILABLE_MB
+system.memory_admission.nested_session_min_available_mb  MIOS_SYSTEM_MEMORY_ADMISSION_NESTED_SESSION_MIN_AVAILABLE_MB
 system.memory_admission.poll_ms  MIOS_SYSTEM_MEMORY_ADMISSION_POLL_MS
 system.memory_admission.wait_timeout_s  MIOS_SYSTEM_MEMORY_ADMISSION_WAIT_TIMEOUT_S
 desktop.nested.resize_poll_ms  MIOS_DESKTOP_NESTED_RESIZE_POLL_MS

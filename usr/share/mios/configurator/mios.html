@@ -1313,6 +1313,7 @@ fields = [
 { key = "desktop.nested.devices.include_joystick", label = "Also assign the legacy joystick node" },
 { key = "desktop.nested.devices.virtual_pad_wait_ms", min = 0, max = 60000 },
 { key = "system.memory_admission.min_available_mb", min = 0, max = 1048576 },
+{ key = "system.memory_admission.nested_session_min_available_mb", min = 0, max = 1048576 },
 { key = "system.memory_admission.poll_ms", min = 1, max = 60000 },
 { key = "system.memory_admission.wait_timeout_s", min = 0, max = 86400 },
 { key = "desktop.nested.resize_poll_ms", label = "Viewport resize check (ms)", min = 20, max = 5000 },
@@ -9753,6 +9754,7 @@ all = true
 targets = ["oci", "wsl2", "devcontainer", "cloud", "codespace"]
 [system.memory_admission]
 min_available_mb = 12288
+nested_session_min_available_mb = 2048
 poll_ms = 2000
 wait_timeout_s = 1800
 [mons]

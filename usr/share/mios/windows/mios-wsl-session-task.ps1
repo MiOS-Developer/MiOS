@@ -17,13 +17,15 @@ $psExe     = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershe
 $inner     = "& '$wslExe' -d $Distro -- /bin/true"
 $action    = New-ScheduledTaskAction -Execute $toolExe `
     -Argument "-Run `"$psExe`" -NoProfile -ExecutionPolicy Bypass -Command `"$inner`""
-$trigger   = New-ScheduledTaskTrigger -AtStartup
-# SYSTEM + ServiceAccount: starts the WSL VM pre-graphical logon
-$principal = New-ScheduledTaskPrincipal -UserId "NT AUTHORITY\SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+$account   = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+# At the calling account's own logon, in its desktop session. Never SYSTEM at startup: WSL runs WSLg's window client
+# (msrdc.exe) in the session that starts the guest, and from session 0 no Linux window reaches the screen.
+$trigger   = New-ScheduledTaskTrigger -AtLogOn -User $account
+$principal = New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive -RunLevel Limited
 $settings  = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries `
                 -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5) `
                 -MultipleInstances IgnoreNew
-$desc      = "Starts the MiOS WSL VM at system startup as SYSTEM pre-graphical logon so backend VM services are active immediately."
+$desc      = "Starts the MiOS WSL VM at $account's logon, in that desktop session, so Linux windows (WSLg) reach the screen."
 
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger `
     -Principal $principal -Settings $settings -Description $desc -Force | Out-Null

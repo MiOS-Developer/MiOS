@@ -1,0 +1,37 @@
+#!/usr/bin/bash
+# AI-hint: Writes the sshd port arguments of a WSL guest before sshd starts (sshd.service ExecStartPre). Under WSL mirrored networking the guest shares the Windows host's addresses and ports, and the Windows host's own admin sshd holds [ports].ssh, so the guest's sshd listens on every port of its configuration but [ports].ssh, and always on [ports].ssh_wsl ("-p" per port, which makes sshd ignore the Port lines; the list comes from `sshd -T`, so podman's machine port stays; without that list sshd keeps its configured ports). Everywhere else (NAT guests, Blades, bare metal) the file is empty and sshd keeps its configured ports.
+# AI-related: usr/share/mios/mios.toml [ports].ssh [ports].ssh_wsl [units."sshd.service.d/10-mios-wsl2.conf"], automation/46-sshd-port.sh, tests/test-mios-wsl-sshd-ports.py
+# AI-doc: usr/share/doc/mios/manual/windows.md
+set -u
+out="${MIOS_WSL_SSHD_ENV:-/run/mios/sshd-wsl.env}"
+toml_get="${MIOS_TOML_GET:-/usr/libexec/mios/mios-toml-get}"
+sshd="${MIOS_SSHD:-/usr/sbin/sshd}"
+
+ports=""
+if [[ "$(systemd-detect-virt 2>/dev/null || true)" == wsl ]] \
+    && [[ "$(wslinfo --networking-mode 2>/dev/null || true)" == mirrored ]]; then
+    port="$("$toml_get" ports ssh_wsl 2>/dev/null || true)"
+    admin="$("$toml_get" ports ssh 2>/dev/null || true)"
+    if [[ "$port" =~ ^[0-9]+$ ]] && (( port >= 1 && port <= 65535 )) && [[ "$port" != "$admin" ]]; then
+        # The configured ports (09-mios-ssh-port.conf, podman's machine port in sshd_config) without [ports].ssh. Port is
+        # global; -C only satisfies the Match blocks, which sshd -T refuses to evaluate without a connection.
+        keep=("$port"); seen=0
+        while read -r key value; do
+            [[ "${key,,}" == port && "$value" =~ ^[0-9]+$ ]] || continue
+            seen=1
+            if [[ "$value" != "$admin" && " ${keep[*]} " != *" $value "* ]]; then keep+=("$value"); fi
+        done < <("$sshd" -T -C user=root,host=localhost,addr=127.0.0.1,laddr=127.0.0.1,lport="$port" 2>/dev/null || true)
+        if (( seen )); then
+            for p in "${keep[@]}"; do ports+="${ports:+ }-p $p"; done
+            echo "WSL mirrored networking: sshd listens on ${keep[*]}; [ports].ssh ${admin:-?} belongs to the Windows host" >&2
+        else
+            echo "WSL mirrored networking, but sshd -T names no port; sshd keeps its configured ports" >&2
+        fi
+    else
+        echo "WSL mirrored networking, but [ports].ssh_wsl ('$port') is no usable port apart from [ports].ssh; sshd keeps its configured ports" >&2
+    fi
+fi
+
+mkdir -p "$(dirname "$out")"
+tmp="$out.$$"
+printf 'MIOS_SSHD_PORTS=%s\n' "$ports" > "$tmp" && mv -f "$tmp" "$out"

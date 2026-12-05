@@ -5054,12 +5054,30 @@ function Set-MiosLanFirewallRules {
     }
 }
 
+function Get-MiosOwnedPortProxyForwards {
+    # The 0.0.0.0 portproxy listeners on MiOS [ports] values (Get-MiosVendorPortSet), as listen port -> 'address:port'.
+    $owned = Get-MiosVendorPortSet
+    $forwards = [ordered]@{}
+    foreach ($line in @(& netsh interface portproxy show v4tov4 2>$null)) {
+        if ([string]$line -match '^\s*0\.0\.0\.0\s+([0-9]+)\s+(\S+)\s+([0-9]+)\s*$' -and $owned.ContainsKey($Matches[1])) {
+            $forwards[$Matches[1]] = "$($Matches[2]):$($Matches[3])"
+        }
+    }
+    return $forwards
+}
+
 function Set-MiosLanPortProxy {
-    # Under mirrored networking Windows already exposes container ports on the host, so netsh portproxy is both
-    # impossible (no distinct VM eth0) and unnecessary. The mode is the SSOT one every .wslconfig writer renders.
+    # Under mirrored networking the guest shares the host's addresses and ports, so netsh portproxy is both
+    # impossible (no distinct VM eth0) and unnecessary. A forward an earlier NAT run left holds its port on Windows,
+    # and the guest's own service could no longer bind it: every forward on a MiOS port is removed. The mode is the
+    # SSOT one every .wslconfig writer renders.
     param([string]$WslAddress = '')   # the VM address resolved before elevation; empty asks WSL here
     if ((Resolve-MiosWslNetworkingMode) -eq 'mirrored') {
-        Log-Ok "portproxy: skipped (mios.toml [wsl2].networking_mode=mirrored exposes container ports on the host directly)"
+        foreach ($listen in @((Get-MiosOwnedPortProxyForwards).Keys)) {
+            & netsh interface portproxy delete v4tov4 listenaddress=0.0.0.0 listenport=$listen 2>&1 | Out-Null
+            Write-Log "portproxy: removed 0.0.0.0:$listen (mirrored networking: the guest listens on this port itself)"
+        }
+        Log-Ok "portproxy: none (mios.toml [wsl2].networking_mode=mirrored: the guest shares the host's ports)"
         return
     }
     $plan = Get-MiosLanExposurePlan
@@ -5295,9 +5313,11 @@ function Get-MiosLanExposureDrift {
             if ($r -and [string]$r.DisplayName -ne 'Tailscale-In' -and [string]$r.Enabled -eq 'True') { $drift.Add("disable Windows rule '$n'") }
         }
     }
-    # The port proxy follows Set-MiosLanPortProxy: nothing under mirrored networking, and nothing to measure without a
-    # VM address (it skips forwarding then too).
-    if ((Resolve-MiosWslNetworkingMode) -ne 'mirrored' -and $WslAddress) {
+    # The port proxy follows Set-MiosLanPortProxy: under mirrored networking no forward on a MiOS port may remain, and
+    # without a VM address there is nothing to measure (it skips forwarding then too).
+    if ((Resolve-MiosWslNetworkingMode) -eq 'mirrored') {
+        foreach ($listen in @((Get-MiosOwnedPortProxyForwards).Keys)) { $drift.Add("remove forward 0.0.0.0:$listen") }
+    } elseif ($WslAddress) {
         $forwards = @{}
         foreach ($line in @(& netsh interface portproxy show v4tov4 2>$null)) {
             if ([string]$line -match '^\s*0\.0\.0\.0\s+([0-9]+)\s+(\S+)\s+([0-9]+)\s*$') { $forwards[$Matches[1]] = "$($Matches[2]):$($Matches[3])" }
@@ -5445,7 +5465,7 @@ function Get-MiosLanExposureWorkerScript {
     if ($errors.Count) { throw 'Cannot prepare the exposure worker from an invalid build-mios.ps1 source.' }
     $names = @('Resolve-MiosTomlLayers', 'Get-MiosTomlValue', 'Get-MiosVendorTomlValue', 'Get-MiosSsotPort', 'ConvertTo-MiosNetworkPrefix',
         'Test-MiosPrefixWithin', 'Resolve-MiosWslNetworkingMode', 'Get-MiosLanExposurePlan', 'Get-MiosVendorPortSet',
-        'Resolve-MiosBuilderDistribution', 'Resolve-MiosWslVmAddress', 'Set-MiosLanFirewallRules', 'Set-MiosLanPortProxy',
+        'Resolve-MiosBuilderDistribution', 'Resolve-MiosWslVmAddress', 'Set-MiosLanFirewallRules', 'Get-MiosOwnedPortProxyForwards', 'Set-MiosLanPortProxy',
         'Update-MiosLanPortProxyTarget', 'Get-MiosLanPortProxyRefreshTask', 'Register-MiosLanPortProxyRefresh',
         'Test-MiosWslNatAddress', 'Test-MiosLanExposureLayerText', 'Initialize-MiosPipePeerApi', 'Read-MiosPipeLine',
         'Invoke-MiosLanExposureRequest', 'ConvertTo-MiosLanExposureReply', 'Invoke-MiosLanExposureWorker')

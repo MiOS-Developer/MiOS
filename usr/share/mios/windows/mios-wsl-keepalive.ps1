@@ -1,4 +1,4 @@
-# AI-hint: Keeps MiOS-DEV running on a Windows host ([wsl2].keep_alive). WSL stops a guest about 15 seconds after the last Windows process that uses it exits, whatever its systemd services do, and nothing starts it again. -Install turns that timeout off in the account's .wslconfig, stages this script in its profile and starts it at each of its logons (HKCU\Run, no elevation); it then holds one `sleep infinity` in the guest and starts the guest again when it stops, so `wsl --shutdown` restarts it. -Uninstall undoes all of that and lasts until somebody runs -Install on Windows. To stop the guest and free its memory: -Uninstall, then `wsl --shutdown`; -Install -Distro <name> brings it back.
+# AI-hint: Keeps MiOS-DEV running on a Windows host ([wsl2].keep_alive). WSL stops a guest about 15 seconds after the last Windows process that uses it exits, whatever its systemd services do, and nothing starts it again. -Install turns that timeout off in the account's .wslconfig, stages this script in its profile and starts it at each of its logons (HKCU\Run, no elevation); it then holds one `sleep infinity` in the guest and starts the guest again when it stops, so `wsl --shutdown` restarts it. It starts the guest only from a Windows desktop session, never from session 0 (services, SSH, tasks that run without a logon): WSL runs WSLg's window client (msrdc.exe) in the session that started the guest, and from session 0 no Linux window reaches the screen while WSLg's compositor restarts every 100 seconds. -Uninstall undoes all of that and lasts until somebody runs -Install on Windows. To stop the guest and free its memory: -Uninstall, then `wsl --shutdown`; -Install -Distro <name> brings it back.
 # AI-related: usr/share/mios/mios.toml [wsl2], build-mios.ps1 (Set-MiosGuestKeepAlive), mios-wsl-keepalive.service, tests/powershell/WslKeepAlive.Tests.ps1
 # AI-doc: usr/share/doc/mios/manual/windows.md
 
@@ -109,16 +109,28 @@ function Set-MiosKeepAlive {
     return "$Distro is started and held open at each logon"
 }
 
+function Test-MiosDesktopSession {
+    # True in a Windows desktop session (any session but 0). Session 0 holds services, the SSH server's logons and
+    # scheduled tasks that run without a logon; a guest started there gets WSLg's window client in session 0 too.
+    param([int]$SessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId)
+    return ($SessionId -ne 0)
+}
+
 function Invoke-MiosKeepAlive {
     # One `sleep infinity` per pass. It returns when the guest stops (out of memory, `wsl --shutdown`, a reboot of the
     # guest, a WSL update); the next pass starts the guest again, later each time while it fails at once, not while the
     # installer works on it, and never after an uninstall. wsl.exe starts it, not `podman machine start`, which can
-    # move the guest's ssh port to another one.
+    # move the guest's ssh port to another one. Outside a desktop session it starts nothing (Test-MiosDesktopSession).
     param(
         [scriptblock]$Hold = { param($Name) & "$env:SystemRoot\System32\wsl.exe" -d $Name --exec /usr/bin/sleep infinity *> $null },
         [scriptblock]$Wait = { param($Seconds) Start-Sleep -Seconds $Seconds },
-        [scriptblock]$Clock = { Get-Date }
+        [scriptblock]$Clock = { Get-Date },
+        [bool]$DesktopSession = (Test-MiosDesktopSession)
     )
+    if (-not $DesktopSession) {
+        Write-Warning 'MiOS-DEV is not started from session 0: Linux windows would not reach the screen. It starts at the next logon to the Windows desktop.'
+        return
+    }
     $delay = 5
     while ($guest = Get-MiosKeepAliveGuest) {
         if (Test-MiosInstallerRunning) { & $Wait 10; continue }

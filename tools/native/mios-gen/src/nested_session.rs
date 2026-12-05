@@ -1087,7 +1087,9 @@ pub fn run(root: &Path, dry_run: bool, o: &Options) -> Result<(), String> {
         return Ok(());
     }
     // Memory admission before anything starts: a nested session must not push the host into the OOM killer.
-    let mut admission = crate::mem_admit::Policy::from_ssot(&data)?;
+    // It has its own floor ([system.memory_admission].nested_session_min_available_mb); heavy work keeps min_available_mb.
+    // A desktop without a screen has its own ([desktop.nested.targets.headless].min_available_mb) and never waits.
+    let mut admission = crate::mem_admit::Policy::nested_session(&data)?;
     if let Some(d) = &desk {
         admission.min_available_mb = d.min_available_mb;
         admission.wait_timeout_s = 0;

@@ -2743,6 +2743,7 @@ fields = [
   { key = "desktop.nested.devices.include_joystick", label = "Also assign the legacy joystick node" },
   { key = "desktop.nested.devices.virtual_pad_wait_ms", min = 0, max = 60000 },
   { key = "system.memory_admission.min_available_mb", min = 0, max = 1048576 },
+  { key = "system.memory_admission.nested_session_min_available_mb", min = 0, max = 1048576 },
   { key = "system.memory_admission.poll_ms", min = 1, max = 60000 },
   { key = "system.memory_admission.wait_timeout_s", min = 0, max = 86400 },
   { key = "desktop.nested.resize_poll_ms", label = "Viewport resize check (ms)", min = 20, max = 5000 },
@@ -25765,11 +25766,13 @@ waypipe_hosts = []                # remote hosts offered as waypipe targets (onl
 # namespace, launched as a parent PiP/window, a whole attached output (second local user), the parent's remote display
 # output (served by the existing RDP/VNC path) or a Hypr3D room window; seat/user identity and assigned input devices.
 # AI-related: tools/native/mios-gen/src/nested_session.rs, tools/native/mios-gen/src/nested_devices.rs, usr/share/mios/quickshell/Nested.qml, usr/share/doc/mios/desktop-pip.md
-# Memory admission (operator 2026-10-30): `mios-gen mem-admit [--wait]` and every nested-session launch
-# refuse to start while MemAvailable is below min_available_mb; --wait polls every poll_ms for up to
-# wait_timeout_s. Agent lanes run it before each build and nested session.
+# Memory admission (operator 2026-10-30): `mios-gen mem-admit [--wait]` refuses to start heavy work while
+# MemAvailable is below min_available_mb; --wait polls every poll_ms for up to wait_timeout_s. Agent lanes run
+# it before each build. A nested desktop (mios-gen nested-session) has its own floor (owner, 2026-12-05):
+# nested_session_min_available_mb, so a desktop opens on a machine where a heavy job would wait.
 [system.memory_admission]
 min_available_mb = 12288
+nested_session_min_available_mb = 2048
 poll_ms          = 2000
 wait_timeout_s   = 1800
 
@@ -29828,9 +29831,13 @@ comment = "# AI-hint: Configuration profile for disable-sshd-keygen-if-cloud-ini
 ConditionPathExists = '!/run/systemd/generator.early/multi-user.target.wants/cloud-init.target'
 
 [units."sshd.service.d/10-mios-wsl2.conf".Unit]
-comment = '# AI-hint: Configures sshd.service to only start if not in a WSL environment or if a podman-specific SSH config exists, preventing port 22 collisions with Windows host services while ensuring podman-machine functionality.'
+comment = '# AI-hint: Configures sshd.service to only start if not in a WSL environment or if a podman-specific SSH config exists, preventing port 22 collisions with Windows host services while ensuring podman-machine functionality. Under WSL mirrored networking the guest shares the Windows host ports: mios-wsl-sshd-ports drops [ports].ssh from the ports of sshd (it keeps [ports].ssh_wsl and the podman machine port), since the Windows admin sshd holds [ports].ssh; elsewhere it adds nothing.'
 ConditionVirtualization = '|!wsl'
 ConditionPathExists = '|/etc/ssh/sshd_config.d/99-podman-sshd.conf'
+[units."sshd.service.d/10-mios-wsl2.conf".Service]
+ExecStartPre = "-/usr/libexec/mios/mios-wsl-sshd-ports"
+EnvironmentFile = "-/run/mios/sshd-wsl.env"
+ExecStart = ["", "/usr/sbin/sshd -D $OPTIONS $MIOS_SSHD_PORTS"]
 
 [units."subagent.slice".Unit]
 comment = "# AI-hint: MiOS Subagent Worker Slice with active ManagedOOMMemoryPressure=kill policy (task_764).\n# AI-related: etc/systemd/oomd.conf, usr/libexec/mios/kernel/oomd_psi.py, tests/test-systemd-oomd-psi.sh\n\n"
