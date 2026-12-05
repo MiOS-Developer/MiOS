@@ -314,8 +314,8 @@ def main():
     owui, portal = f"http://{loopback}:{ports['open_webui_app']}", f"http://{loopback}:{ports['agent_pipe']}"
     servers = [(SignIn(cfg, header, owui, portal), cfg["listen"], ports["open_webui"]),
                # Open WebUI's shared name on the tailnet ([tailscale.serve.routes.open_webui]): loopback only.
-               (SignIn(cfg, header, owui, portal, f"http://{loopback}:{ports['portal_tailnet']}"), loopback,
-                ports["open_webui_tailnet"])]
+               (SignIn(cfg, header, owui, portal, f"http://{loopback}:{data['ports']['portal_tailnet']}"), loopback,
+                data["ports"]["open_webui_tailnet"])]
 
     async def serve():
         await asyncio.gather(*(uvicorn.Server(uvicorn.Config(
