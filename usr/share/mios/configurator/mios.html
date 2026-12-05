@@ -882,6 +882,8 @@ fields = [
 { key = "remote.gnome.enabled", label = "GNOME remote login over RDP", text = "[remote.gnome]; credentials only in /etc/mios/secrets.env" },
 { key = "remote.rdp.max_bpp", text = "Capped at 24 while dynamic_resize is on and gfx is off" },
 { key = "remote.rdp.mode", label = "Remote desktop (RDP)", options = ["own", "mirror"], text = "own = a MiOS desktop of your own, without a screen; mirror = share the screen of this machine" },
+{ key = "remote.rdp.live_desktop", label = "Live desktop over RDP", options = ["owner", "nobody"], text = "owner = the owner's RDP connections show the screen of this machine, with a display of their own, and nobody else may connect; nobody = every connection gets the desktop above" },
+{ key = "desktop.remote_windows.return_within_min", label = "Windows go back to a remote display that comes again within (minutes)", min = 1, max = 525600 },
 { key = "remote.vnc.mode", label = "Remote desktop (VNC, Portal)", options = ["own", "mirror"], text = "own = a MiOS desktop of your own, without a screen; mirror = share the screen of this machine" },
 { key = "remote.vnc.share_live", label = "Share this screen on request", text = "A second VNC connection shows the screen of this machine" },
 { key = "desktop.nested.targets.headless.end_unused_min", label = "End an unused remote desktop after (minutes)", text = "0 = never" },
@@ -3808,6 +3810,7 @@ signin_paths = ["/api/v1/auths/signin"]
 signin_secret = "/etc/mios/secrets/open-webui-signin.env"
 listen = "${MIOS_NETWORK_BIND_ALL}"
 portal_cookies = ["mios_portal", "mios_device"]
+tailnet_portal_paths = ["/login", "/portal/login", "/portal/logout", "/portal/device", "/portal/icon.svg", "/portal/icon-192.png", "/portal/icon-512.png"]
 people_map = "/run/mios-owui-accounts/people.json"
 database = "/var/lib/mios/open-webui/webui.db"
 backup_dir = "/var/lib/mios/owui-accounts"
@@ -4425,6 +4428,7 @@ cert_dir = "/var/lib/mios-rdp"
 cert_days = 397
 keyboard_layout = "us"
 mode = "own"
+live_desktop = "owner"
 output = ""
 gfx = false
 dynamic_resize = true
@@ -5555,6 +5559,7 @@ allow_pin_fullscreen = true
 enabled = true
 launch_match_ms = 30000
 return_settle_ms = 1500
+return_within_min = 1440
 launch_file = "mios-lamp-launch.json"
 state_file = "mios-remote-windows.json"
 [desktop.framerate]
@@ -6934,6 +6939,7 @@ hermes = 8720
 hermes_dashboard = 8210
 open_webui = 8200
 open_webui_app = 8230
+open_webui_tailnet = 8240
 code_server = 8900
 devpod_agent = 8910
 k3s_api = 8450
@@ -7016,7 +7022,7 @@ ssh_wsl = 22
 [ports.categories.webui]
 base = 8200
 stride = 10
-members = ["open_webui", "hermes_dashboard", "guacamole_web", "open_webui_app"]
+members = ["open_webui", "hermes_dashboard", "guacamole_web", "open_webui_app", "open_webui_tailnet"]
 doc = "Browser-facing application UIs a human opens directly."
 [ports.categories.desktop]
 base = 8300
@@ -7115,7 +7121,7 @@ repo = "https://github.com/mios-developer/MiOS.git"
 bootstrap_repo = "https://github.com/mios-developer/mios-bootstrap.git"
 dev_loop_repo = "https://github.com/mios-developer/-dev-loop.git"
 micro_repo = "https://github.com/mios-developer/mios-micro.git"
-non_addressable = ["adguard_dns", "adguard_ui", "agent_pipe", "agent_share", "arbiter", "ceph_dashboard", "mcp_gateway", "cockpit_internal", "crawl4ai", "crawl4ai_internal", "field_live_chat", "firecrawl_internal", "hermes", "llm_heavy", "llm_light", "llm_distributed", "login_db", "node", "pgvector", "pgvector_internal", "chrome_cdp_worker", "cockpit_link", "cpu_node", "daemon_agent", "devpod_agent", "igpu", "win_llm_light", "firecrawl", "forge_ssh", "guacamole_web", "guacd", "open_webui_app", "headscale", "hermes_dashboard", "llm_igpu", "rpc_igpu", "k3s_api", "mcp", "model_router", "opencode_gateway", "oscontrol", "otelcol_otlp", "piper", "portal_tailnet", "pxe_hub_api", "radosgw", "rdp", "rdp_gnome", "redis", "registry", "registry_internal", "windows_rdp", "ssh_wsl", "ssh", "ssh_ca", "tailnet_https", "ttyd_bash", "ttyd_powershell", "whisper", "open_terminal", "sunshine_https", "sunshine", "sunshine_web", "sunshine_video", "sunshine_control", "sunshine_audio", "sunshine_rtsp", "steam_stream_udp", "steam_remote_play", "steam_stream_tcp", "vnc", "vnc_live"]
+non_addressable = ["adguard_dns", "adguard_ui", "agent_pipe", "agent_share", "arbiter", "ceph_dashboard", "mcp_gateway", "cockpit_internal", "crawl4ai", "crawl4ai_internal", "field_live_chat", "firecrawl_internal", "hermes", "llm_heavy", "llm_light", "llm_distributed", "login_db", "node", "pgvector", "pgvector_internal", "chrome_cdp_worker", "cockpit_link", "cpu_node", "daemon_agent", "devpod_agent", "igpu", "win_llm_light", "firecrawl", "forge_ssh", "guacamole_web", "guacd", "open_webui_app", "open_webui_tailnet", "headscale", "hermes_dashboard", "llm_igpu", "rpc_igpu", "k3s_api", "mcp", "model_router", "opencode_gateway", "oscontrol", "otelcol_otlp", "piper", "portal_tailnet", "pxe_hub_api", "radosgw", "rdp", "rdp_gnome", "redis", "registry", "registry_internal", "windows_rdp", "ssh_wsl", "ssh", "ssh_ca", "tailnet_https", "ttyd_bash", "ttyd_powershell", "whisper", "open_terminal", "sunshine_https", "sunshine", "sunshine_web", "sunshine_video", "sunshine_control", "sunshine_audio", "sunshine_rtsp", "steam_stream_udp", "steam_remote_play", "steam_stream_tcp", "vnc", "vnc_live"]
 [generator]
 placeholders = ["FEDORA_VERSION", "MIOS_VERSION", "MIOS_VERSIONS_FEDORA", "MIOS_LLAMACPP_CPU_NODE_MODEL_FILE", "MIOS_LLAMACPP_CPU_NODE_CONTEXT", "MIOS_LLAMACPP_CPU_NODE_CACHE_TYPE", "MIOS_LLAMACPP_CPU_NODE_THREADS", "MIOS_LLAMACPP_HEAVY_MODEL_FILE", "MIOS_LLAMACPP_HEAVY_CONTEXT", "MIOS_LLAMACPP_HEAVY_CACHE_TYPE", "MIOS_LLAMACPP_HEAVY_DEVICE", "MIOS_LLAMACPP_HEAVY_DEVICE_GID", "MIOS_LLAMACPP_HEAVY_LLAMA_DEVICE", "MIOS_LLAMACPP_HEAVY_GPU_LAYERS", "MIOS_LLAMACPP_HEAVY_FIT_TARGET_MIB", "MIOS_PORTS_SUNSHINE", "MIOS_PORTS_SUNSHINE_WEB"]
 [versions]
@@ -7614,9 +7620,10 @@ credential = "ttyd"
 [tailscale.serve.routes.open_webui]
 enabled = false
 proto = "https"
-upstream = "open_webui"
+upstream = "open_webui_tailnet"
 require_auth = true
-auth_probe_paths = ["/api/v1/chats/", "/api/v1/users/", "/ollama/api/tags", "/openai/models"]
+auth_probe_paths = ["/", "/api/v1/chats/", "/api/v1/users/", "/ollama/api/tags", "/openai/models", "/api/v1/auths/signin", "ws:/ws/socket.io/"]
+public_paths = ["/login"]
 [tailscale.serve.routes.llm_light]
 enabled = false
 proto = "https"

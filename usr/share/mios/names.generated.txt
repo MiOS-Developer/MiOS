@@ -3212,6 +3212,7 @@ owui.accounts.signin_paths  MIOS_OWUI_ACCOUNTS_SIGNIN_PATHS
 owui.accounts.signin_secret  MIOS_OWUI_ACCOUNTS_SIGNIN_SECRET
 owui.accounts.listen  MIOS_OWUI_ACCOUNTS_LISTEN
 owui.accounts.portal_cookies  MIOS_OWUI_ACCOUNTS_PORTAL_COOKIES
+owui.accounts.tailnet_portal_paths  MIOS_OWUI_ACCOUNTS_TAILNET_PORTAL_PATHS
 owui.accounts.people_map  MIOS_OWUI_ACCOUNTS_PEOPLE_MAP
 owui.accounts.database  MIOS_OWUI_ACCOUNTS_DATABASE
 owui.accounts.backup_dir  MIOS_OWUI_ACCOUNTS_BACKUP_DIR
@@ -3715,6 +3716,7 @@ remote.rdp.cert_dir  MIOS_REMOTE_RDP_CERT_DIR
 remote.rdp.cert_days  MIOS_REMOTE_RDP_CERT_DAYS
 remote.rdp.keyboard_layout  MIOS_REMOTE_RDP_KEYBOARD_LAYOUT
 remote.rdp.mode  MIOS_REMOTE_RDP_MODE
+remote.rdp.live_desktop  MIOS_REMOTE_RDP_LIVE_DESKTOP
 remote.rdp.output  MIOS_REMOTE_RDP_OUTPUT
 remote.rdp.gfx  MIOS_REMOTE_RDP_GFX
 remote.rdp.dynamic_resize  MIOS_REMOTE_RDP_DYNAMIC_RESIZE
@@ -4472,6 +4474,7 @@ desktop.hyprland.placement.managed_tag  MIOS_DESKTOP_HYPRLAND_PLACEMENT_MANAGED_
 desktop.remote_windows.enabled  MIOS_DESKTOP_REMOTE_WINDOWS_ENABLED
 desktop.remote_windows.launch_match_ms  MIOS_DESKTOP_REMOTE_WINDOWS_LAUNCH_MATCH_MS
 desktop.remote_windows.return_settle_ms  MIOS_DESKTOP_REMOTE_WINDOWS_RETURN_SETTLE_MS
+desktop.remote_windows.return_within_min  MIOS_DESKTOP_REMOTE_WINDOWS_RETURN_WITHIN_MIN
 desktop.remote_windows.launch_file  MIOS_DESKTOP_REMOTE_WINDOWS_LAUNCH_FILE
 desktop.remote_windows.state_file  MIOS_DESKTOP_REMOTE_WINDOWS_STATE_FILE
 desktop.hyprland.placement.games.enabled  MIOS_DESKTOP_HYPRLAND_PLACEMENT_GAMES_ENABLED
@@ -5070,6 +5073,7 @@ ports.hermes  MIOS_PORTS_HERMES
 ports.hermes_dashboard  MIOS_PORTS_HERMES_DASHBOARD
 ports.open_webui  MIOS_PORTS_OPEN_WEBUI
 ports.open_webui_app  MIOS_PORTS_OPEN_WEBUI_APP
+ports.open_webui_tailnet  MIOS_PORTS_OPEN_WEBUI_TAILNET
 ports.code_server  MIOS_PORTS_CODE_SERVER
 ports.devpod_agent  MIOS_PORTS_DEVPOD_AGENT
 ports.k3s_api  MIOS_PORTS_K3S_API
@@ -9106,6 +9110,7 @@ tailscale.serve.routes.open_webui.proto  MIOS_TAILSCALE_SERVE_ROUTES_OPEN_WEBUI_
 tailscale.serve.routes.open_webui.upstream  MIOS_TAILSCALE_SERVE_ROUTES_OPEN_WEBUI_UPSTREAM
 tailscale.serve.routes.open_webui.require_auth  MIOS_TAILSCALE_SERVE_ROUTES_OPEN_WEBUI_REQUIRE_AUTH
 tailscale.serve.routes.open_webui.auth_probe_paths  MIOS_TAILSCALE_SERVE_ROUTES_OPEN_WEBUI_AUTH_PROBE_PATHS
+tailscale.serve.routes.open_webui.public_paths  MIOS_TAILSCALE_SERVE_ROUTES_OPEN_WEBUI_PUBLIC_PATHS
 tailscale.serve.routes.llm_light.enabled  MIOS_TAILSCALE_SERVE_ROUTES_LLM_LIGHT_ENABLED
 tailscale.serve.routes.llm_light.proto  MIOS_TAILSCALE_SERVE_ROUTES_LLM_LIGHT_PROTO
 tailscale.serve.routes.llm_light.upstream  MIOS_TAILSCALE_SERVE_ROUTES_LLM_LIGHT_UPSTREAM

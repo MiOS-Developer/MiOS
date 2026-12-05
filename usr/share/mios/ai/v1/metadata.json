@@ -33721,7 +33721,7 @@
     },
     {
       "path": "usr/libexec/mios/mios-owui-signin",
-      "hint": "Open WebUI's front door on [ports].open_webui: passes everything on to Open WebUI on [ports].open_webui_app, and signs a person in through Open WebUI's trusted header only when MiOS knows who it is (the Portal's session, or the kernel naming a person's own program). The header's name is this machine's secret; a client's copy is removed.",
+      "hint": "Open WebUI's front door on [ports].open_webui: passes everything on to Open WebUI on [ports].open_webui_app, and signs a person in through Open WebUI's trusted header only when MiOS knows who it is (the Portal's session, or the kernel naming a person's own program). The header's name is this machine's secret; a client's copy is removed. Its second listener, [ports].open_webui_tailnet, is Open WebUI's shared name on the tailnet: there every request needs the Portal's sign-in, whose pages (with the device approval) it passes to the Portal.",
       "related": [
         "usr/lib/mios/mios_owui_accounts.py",
         "usr/libexec/mios/mios-owui-accounts",
