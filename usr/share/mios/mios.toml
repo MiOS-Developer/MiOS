@@ -2255,7 +2255,15 @@ guacamole_web = "/guacamole/"
 # Blink Shell's run link (blinkshell://run?key=K&cmd=C) needs its X Callback URL key, which no web page should hold,
 # and its own vscode:// handler opens only local, sftp and Codespaces links in Blink Code, not this IDE, so on
 # iOS the button copies `code <IDE address>` and opens Blink, where it is pasted.
+# targets: where a link with {authority} or {path} opens, each its own button, in this order. ssh_port = a [ports] key
+# ("" = the ssh port of the IDE target's ssh tunnel, the machine's sshd); workspace = "host" ([ide].open as a path on the
+# host, the machine's own tools) or "container" ([ide].open in the IDE container, code-server's tools and workspace
+# folders; offered while [ide.ssh].enabled).
 [portal.home.ide_open]
+targets = [
+  { id = "host",      label = "This machine",  ssh_port = "",        workspace = "host" },
+  { id = "container", label = "IDE container", ssh_port = "ide_ssh", workspace = "container" },
+]
 platforms = { windows = ["vscode", "vscodium"], macos = ["vscode", "vscodium"], linux = ["vscode", "vscodium"], ios = ["blink"], android = [], other = [] }
 links = [
   { id = "vscode",   label = "VS Code",     template = "vscode://vscode-remote/ssh-remote+{authority}{path}" },
@@ -4357,6 +4365,10 @@ folders = [
 ]
 homes = ["/home", "/var/home"]    # image installs use the second one
 depth = 12                        # levels of subfolders
+# The server an editor app installs in the home it connects to over ssh ("Open in IDE": VS Code's Remote-SSH,
+# VSCodium's Open Remote - SSH). Only these folders, only for the owner's login (UID 1000), like the folders above;
+# the rest of the home stays blocked, and so does every other login.
+editor_servers = [".vscode-server", ".vscodium-server"]
 
 [security.fapolicyd_observe]
 enable = false
@@ -14027,6 +14039,7 @@ open_webui_tailnet = 8240     # Open WebUI's shared name on the tailnet: mios-ow
 # hermes-agent dashboard at port 9119 instead.
 code_server        = 8900     # code-server (VS Code in a browser; matches image default)
 devpod_agent       = 8910     # DevPod client agent transport port
+ide_ssh            = 8920     # ssh into the IDE container ([ide.ssh]): the operator's user socket on loopback, keys only; published on the tailnet by [tailscale.serve.routes.ide_ssh]
 k3s_api            = 8450     # K3s Kubernetes API; mios-k3s opens it to the cluster's machines alone ([k3s].ipset)
 k3s_etcd           = 2379     # K3s embedded etcd clients (servers of a three-voter cluster). Upstream-pinned
 k3s_etcd_peer      = 2380     # K3s embedded etcd peers. Upstream-pinned
@@ -14185,8 +14198,8 @@ doc     = "Search, crawl and scrape backends (the mios-webtools pod). LOOPBACK-o
 [ports.categories.devtools]
 base    = 8900
 stride  = 10
-members = ["code_server", "devpod_agent"]
-doc     = "Developer surfaces served to a browser."
+members = ["code_server", "devpod_agent", "ide_ssh"]
+doc     = "Developer surfaces: the IDE in a browser, the DevPod agent, and ssh into the IDE container for an editor app."
 
 [ports.categories.sidecar]
 base    = 8560
@@ -15385,6 +15398,13 @@ credential = "forge"
 enabled = false
 proto = "tcp"
 upstream = "forge_ssh"
+
+# ssh into the IDE container ([ide.ssh]) at the host's MagicDNS name and [ports].ide_ssh, for "Open in IDE" in an editor
+# app. Its loopback listener takes the operator's own ssh keys only, so the tailnet reaches it and the LAN does not.
+[tailscale.serve.routes.ide_ssh]
+enabled = true
+proto = "tcp"
+upstream = "ide_ssh"
 
 # The IDE ([ide]) on the host's own MagicDNS name. svc:code-server carries it on the shared name, one machine at a time
 # ([tailscale.services].order). through_portal (ADR-0033 D1.4, owner 5 December 04:50): the tailnet reaches it only
@@ -22295,13 +22315,25 @@ memory_max      = "40%"
 cpu_weight      = 50              # below the default 100 every lane runs at
 io_weight       = 50
 
+# ssh into the IDE container, so an editor app on another device opens the IDE's own environment (its tools, /workspaces
+# and the MiOS tree it mounts) the way it opens a machine: VS Code's Remote-SSH and VSCodium's Open Remote - SSH take
+# only a host, user and port from a link, so the container answers ssh itself. The operator's user socket
+# mios-ide-ssh.socket listens on [network].loopback at [ports].ide_ssh ([tailscale.serve.routes.ide_ssh] publishes it on
+# the tailnet); every connection starts sshd in inetd mode inside the running IDE container (`podman exec -i`, as the
+# operator, no root): keys only, the keys in the operator's ~/.ssh/authorized_keys on the host (copied at each connection),
+# no password, no PAM. Consumers: /usr/libexec/mios/mios-ide-ssh, usr/lib/systemd/user/mios-ide-ssh.socket.
+[ide.ssh]
+enabled   = true
+state_dir = "${MIOS_PATHS_VAR_IDE_DIR}/ssh"   # the container's ssh host key (made once) and the copied keys; mounted in the IDE
+sshd      = "/usr/sbin/sshd"                  # in the IDE image (openssh-server; [ide.compact].packages)
+
 # The compact IDE (~2 GB): Fedora with these packages under the same IDE layer, for a machine
 # whose disk cannot hold the full image. The MiOS tree and the workspaces are the host's mounts.
 [ide.compact]
 image         = "localhost/mios-ide-base:latest"
 containerfile = "/usr/share/mios/ide/compact.Containerfile"
 base_image    = "registry.fedoraproject.org/fedora:latest"
-packages      = "bash-completion curl diffutils findutils gcc gcc-c++ gh git glibc-langpack-en hostname iproute jq just less make nodejs npm openssh-clients patch podman-remote procps-ng python3 python3-pip ripgrep cargo rust sudo tar tmux unzip vim-minimal which xz zip"
+packages      = "bash-completion curl diffutils findutils gcc gcc-c++ gh git glibc-langpack-en hostname iproute jq just less make nodejs npm openssh-clients openssh-server patch podman-remote procps-ng python3 python3-pip ripgrep cargo rust sudo tar tmux unzip vim-minimal which xz zip"
 min_free_gb   = 8      # free space a build of it needs
 
 [dotfiles.devcontainer]

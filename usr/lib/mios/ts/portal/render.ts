@@ -552,13 +552,20 @@ function copyKv(k: string, v: string): string {
 /** A native link: the app opens with the IDE; a copy link copies the phone client's command and opens the app to paste it. */
 function nativeButton(n: NativeLink, primary: boolean): string {
   const cls = "mh-btn" + (primary ? " primary" : "");
-  if (n.href) return '<a class="' + cls + '" href="' + esc(n.href) + '" data-act="launch">Open in ' + esc(n.label) + "</a>";
+  if (n.href) return '<a class="' + cls + '" href="' + esc(n.href) + '" data-act="launch">Open in ' + esc(n.label) + (n.target ? " (" + esc(n.target) + ")" : "") + "</a>";
   return '<button class="' + cls + '" type="button" data-act="ide-app" data-value="' + esc(n.copy) + '" data-open="' + esc(n.open) + '">Open in ' + esc(n.label) + "</button>";
 }
 
 /** What a copy link's button does, said beside it. */
 function nativeNote(n: NativeLink): string {
   return n.copy ? '<p class="mh-kv">' + esc(n.label) + " opens with the command copied: paste it there.</p>" : "";
+}
+
+/** Where the native links sign in, once per target: "Signs in as" alone with one target, else with the target's label. */
+function signsIn(native: NativeLink[], fallback: string): string {
+  const seen = new Map<string, string>();
+  for (const n of native) if ((n.ssh || fallback) && !n.copy && !seen.has(n.target)) seen.set(n.target, n.ssh || fallback);
+  return Array.from(seen, ([target, ssh]) => kv(target ? "Signs in as (" + target + ")" : "Signs in as", ssh)).join("");
 }
 
 /**
@@ -576,7 +583,7 @@ export function renderIdeTiles(tiles: IdeTile[]): string {
       esc(t.href ? "On the tailnet" : "Through an ssh tunnel") + "</b></div>" +
       '<div class="mh-actions">' + native.map((n, i) => nativeButton(n, i === 0)).join("") + browser + "</div>" +
       native.map(nativeNote).join("") +
-      (native.length && t.ssh ? kv("Signs in as", t.ssh) : "") +
+      signsIn(native, t.ssh) +
       (t.client ? copyKv(t.clientLabel || "Phone", t.client) : "") + (t.tunnel ? copyKv("ssh tunnel", t.tunnel) : "") +
       (t.note ? '<div class="mh-kv">' + esc(t.note) + "</div>" : "") + "</div>";
   }).join("");

@@ -1,0 +1,14 @@
+# AI-hint: Where an editor app reaches the IDE container over ssh ([ide.ssh]): loopback at [ports].ide_ssh, published on the tailnet by [tailscale.serve.routes.ide_ssh]. Every connection starts mios-ide-ssh@.service, which runs sshd in inetd mode inside the IDE container as the operator.
+# AI-related: /usr/libexec/mios/mios-ide-ssh, /usr/lib/systemd/user/mios-ide-ssh@.service, /usr/share/mios/mios.toml
+[Unit]
+Description=MiOS IDE container over ssh (keys only)
+# The owner's login (UID 1000) runs the IDE; one listener per machine.
+ConditionUser=1000
+
+[Socket]
+ListenStream=${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_IDE_SSH:-8920}
+Accept=yes
+MaxConnections=16
+
+[Install]
+WantedBy=sockets.target

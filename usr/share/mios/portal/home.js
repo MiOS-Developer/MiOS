@@ -294,24 +294,37 @@ function appLink(href        )         {
   return m && !["javascript", "data", "file", "vbscript", "blob", "http", "https"].includes(m[1]) ? href : "";
 }
 
+function reachText(reach                                              )         {
+  return (reach.user ? reach.user + "@" : "") + (reach.host.includes(":") ? "[" + reach.host + "]" : reach.host) + ":" + reach.port;
+}
+
 function nativeLinks(open                     , platform        , tunnel        , client        )               {
   if (!open || !Array.isArray(open.links)) return [];
   const reach = sshReach(tunnel);
-  const path = /^\/[^?#\u0000-\u001f]*$/.test(String(open.path || "")) ? encodeURI(open.path) : "";
+  const given = Array.isArray(open.targets) ? open.targets : [{ id: "host", label: "", port: 0, path: open.path }];
+  const targets = given.filter((t) => t && Number.isInteger(t.port) && t.port >= 0 && t.port < 65536);
   const out               = [];
-  for (const id of (open.platforms && open.platforms[platform]) || []) {
-    const link = open.links.find((l) => l.id === id);
-    const t = link ? String(link.template || "") : "";
-    if (!link || !appLink(t.replace(/\{(authority|path|command)\}/g, "x")) || /[{}]/.test(t.replace(/\{(authority|path|command)\}/g, ""))) continue;
-    if (t.includes("{authority}") && !reach) continue;
-    if ((t.includes("{command}") || link.copy) && !client) continue;
-    const filled = appLink(t
-      .replace(/\{authority\}/g, () => (reach ? remoteAuthority(reach) : ""))
-      .replace(/\{path\}/g, () => path)
-      .replace(/\{command\}/g, () => encodeURIComponent(client)));
-    if (!filled) continue;
-    const copy = link.copy === true;
-    out.push({ id, label: link.label, href: copy ? "" : filled, copy: copy ? client : "", open: copy ? filled : "" });
+  for (const [n, target] of (targets.length ? targets : [null]).entries()) {
+    for (const id of (open.platforms && open.platforms[platform]) || []) {
+      const link = open.links.find((l) => l.id === id);
+      const t = link ? String(link.template || "") : "";
+      if (!link || !appLink(t.replace(/\{(authority|path|command)\}/g, "x")) || /[{}]/.test(t.replace(/\{(authority|path|command)\}/g, ""))) continue;
+      if ((t.includes("{command}") || link.copy) && !client) continue;
+      const perTarget = t.includes("{authority}") || t.includes("{path}");
+      if (perTarget ? !target : n > 0) continue;
+      const at = perTarget && target && reach ? { ...reach, port: target.port || reach.port } : null;
+      if (t.includes("{authority}") && !at) continue;
+      const raw = perTarget && target ? String(target.path || "") : "";
+      const path = /^\/[^?#\u0000-\u001f]*$/.test(raw) ? encodeURI(raw) : "";
+      const filled = appLink(t
+        .replace(/\{authority\}/g, () => (at ? remoteAuthority(at) : ""))
+        .replace(/\{path\}/g, () => path)
+        .replace(/\{command\}/g, () => encodeURIComponent(client)));
+      if (!filled) continue;
+      const copy = link.copy === true;
+      out.push({ id, label: link.label, href: copy ? "" : filled, copy: copy ? client : "", open: copy ? filled : "",
+        target: perTarget && target && targets.length > 1 ? String(target.label || "") : "", ssh: at && !copy ? reachText(at) : "" });
+    }
   }
   return out;
 }
@@ -338,7 +351,7 @@ function ideTiles(facts              , open          , platform = "other")      
       client: shown,
       clientLabel: String(t.client_label || ""),
       note: String(t.note || ""),
-      ssh: reach ? (reach.user ? reach.user + "@" : "") + (reach.host.includes(":") ? "[" + reach.host + "]" : reach.host) + ":" + reach.port : "",
+      ssh: reach ? reachText(reach) : "",
       native: nativeLinks(open, platform, tunnel, shown),
     });
   }
@@ -1499,12 +1512,18 @@ function copyKv(k        , v        )         {
 
 function nativeButton(n            , primary         )         {
   const cls = "mh-btn" + (primary ? " primary" : "");
-  if (n.href) return '<a class="' + cls + '" href="' + esc(n.href) + '" data-act="launch">Open in ' + esc(n.label) + "</a>";
+  if (n.href) return '<a class="' + cls + '" href="' + esc(n.href) + '" data-act="launch">Open in ' + esc(n.label) + (n.target ? " (" + esc(n.target) + ")" : "") + "</a>";
   return '<button class="' + cls + '" type="button" data-act="ide-app" data-value="' + esc(n.copy) + '" data-open="' + esc(n.open) + '">Open in ' + esc(n.label) + "</button>";
 }
 
 function nativeNote(n            )         {
   return n.copy ? '<p class="mh-kv">' + esc(n.label) + " opens with the command copied: paste it there.</p>" : "";
+}
+
+function signsIn(native              , fallback        )         {
+  const seen = new Map                ();
+  for (const n of native) if ((n.ssh || fallback) && !n.copy && !seen.has(n.target)) seen.set(n.target, n.ssh || fallback);
+  return Array.from(seen, ([target, ssh]) => kv(target ? "Signs in as (" + target + ")" : "Signs in as", ssh)).join("");
 }
 
 function renderIdeTiles(tiles           )         {
@@ -1518,7 +1537,7 @@ function renderIdeTiles(tiles           )         {
       esc(t.href ? "On the tailnet" : "Through an ssh tunnel") + "</b></div>" +
       '<div class="mh-actions">' + native.map((n, i) => nativeButton(n, i === 0)).join("") + browser + "</div>" +
       native.map(nativeNote).join("") +
-      (native.length && t.ssh ? kv("Signs in as", t.ssh) : "") +
+      signsIn(native, t.ssh) +
       (t.client ? copyKv(t.clientLabel || "Phone", t.client) : "") + (t.tunnel ? copyKv("ssh tunnel", t.tunnel) : "") +
       (t.note ? '<div class="mh-kv">' + esc(t.note) + "</div>" : "") + "</div>";
   }).join("");

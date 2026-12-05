@@ -83,11 +83,24 @@ export interface IdeLink {
   copy: boolean;
 }
 
-/** [portal.home.ide_open]: the native links, which ones each platform offers, and the workspace path on the host. */
+/**
+ * Where an editor's ssh-remote link opens ([portal.home.ide_open].targets): port 0 = the ssh port of the IDE target's
+ * tunnel (the machine), else that port on the same host (the IDE container's ssh); path = the workspace there.
+ */
+export interface IdeTarget {
+  id: string;
+  label: string;
+  port: number;
+  path: string;
+}
+
+/** [portal.home.ide_open]: the native links, which ones each platform offers, the workspace path on the host and the targets. */
 export interface IdeOpen {
   links: IdeLink[];
   platforms: Record<string, string[]>;
   path: string;
+  /** Absent from a Portal server older than it: the one target is then the machine at path. */
+  targets?: IdeTarget[];
 }
 
 export interface HostStats {
@@ -480,6 +493,10 @@ export interface NativeLink {
   href: string;
   copy: string;
   open: string;
+  /** The target's label ([portal.home.ide_open].targets) while there is more than one; "" for a copy link. */
+  target: string;
+  /** user@host:port this link signs in to; "" for a copy link. */
+  ssh: string;
 }
 
 /** One host's IDE (code-server): its tailnet URL, the ssh tunnel and the URL that opens, the phone client's command, the native links. */

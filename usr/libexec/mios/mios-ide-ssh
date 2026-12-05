@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+# AI-hint: ssh into the IDE container ([ide.ssh]): one connection of the operator's mios-ide-ssh.socket (stdin and stdout are the socket) becomes sshd in inetd mode inside the running mios-ide container, as the operator through `podman exec -i`, keys only (the keys of the operator's ~/.ssh/authorized_keys on the host, copied at each connection), no password, no PAM, no root. The container's own host key is made once in [ide.ssh].state_dir. `args` prints the sshd command line without starting anything.
+# AI-related: /usr/share/mios/mios.toml, /usr/lib/systemd/user/mios-ide-ssh.socket, /usr/lib/systemd/user/mios-ide-ssh@.service, /usr/share/containers/systemd/users/mios-ide.container, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py
+# AI-functions: settings, sshd_argv, prepare, serve, main
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+_SELF = os.path.abspath(__file__)
+ROOT = os.environ.get("MIOS_TOML_ROOT") or os.path.abspath(os.path.join(os.path.dirname(_SELF), "..", "..", ".."))
+sys.path.insert(0, os.path.join(ROOT, "usr/lib/mios"))
+sys.path.insert(1, "/usr/lib/mios")
+
+PODMAN = "/usr/bin/podman"
+SSH_KEYGEN = "/usr/bin/ssh-keygen"
+
+
+def settings(merged):
+    """[ide.ssh] with its paths expanded, the IDE container's name and the IDE home it mounts; ValueError when unusable."""
+    import mios_toml
+    t = merged.get("ide", {}).get("ssh", {})
+    if not isinstance(t, dict) or t.get("enabled") is not True:
+        raise ValueError("[ide.ssh].enabled is not true")
+    ide_dir = mios_toml.expand_refs(merged, merged["paths"]["var_ide_dir"]).rstrip("/")
+    state = os.path.normpath(mios_toml.expand_refs(merged, str(t.get("state_dir", ""))))
+    sshd = str(t.get("sshd", ""))
+    # The state folder must be inside the IDE home, which the container mounts at the same path.
+    if not state.startswith(ide_dir + "/") or not os.path.isabs(sshd):
+        raise ValueError(f"[ide.ssh].state_dir {state!r} is not inside {ide_dir} or sshd {sshd!r} is no absolute path")
+    name = merged.get("containers", {}).get("mios-ide", {}).get("Container", {}).get("ContainerName", "mios-ide")
+    return {"state": state, "sshd": sshd, "container": str(name)}
+
+
+def sshd_argv(sshd, state):
+    """sshd in inetd mode for one connection: keys only, from the copied authorized keys; nothing from /etc/ssh."""
+    opts = {
+        "HostKey": f"{state}/host_ed25519",
+        "AuthorizedKeysFile": f"{state}/authorized_keys",
+        "AuthenticationMethods": "publickey",
+        "PubkeyAuthentication": "yes",
+        "PasswordAuthentication": "no",
+        "KbdInteractiveAuthentication": "no",
+        "UsePAM": "no",
+        "PermitRootLogin": "no",
+        "PermitUserEnvironment": "no",
+        "PidFile": "none",
+        # The editor's server is reached through local forwards; nothing is opened on the machine for anybody else.
+        "AllowTcpForwarding": "local",
+        "GatewayPorts": "no",
+        "X11Forwarding": "no",
+        "PermitTunnel": "no",
+        "Subsystem": "sftp internal-sftp",
+    }
+    argv = [sshd, "-i", "-e", "-f", "/dev/null"]
+    for k, v in opts.items():
+        argv += ["-o", f"{k}={v}"]
+    return argv
+
+
+def _atomic_copy(src, dst, mode):
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dst), prefix=".tmp-")
+    try:
+        with os.fdopen(fd, "wb") as out:
+            if src and os.path.isfile(src):
+                with open(src, "rb") as f:
+                    shutil.copyfileobj(f, out)
+        os.chmod(tmp, mode)
+        os.replace(tmp, dst)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def prepare(state, home):
+    """The state folder (0700), the container's host key (made once) and the operator's authorized keys, copied now so
+    a key added or removed on the host counts from the next connection. No keys on the host: nobody gets in."""
+    os.makedirs(state, mode=0o700, exist_ok=True)
+    os.chmod(state, 0o700)
+    key = os.path.join(state, "host_ed25519")
+    if not os.path.isfile(key):
+        tmpdir = tempfile.mkdtemp(dir=state, prefix=".key-")
+        try:
+            subprocess.run([SSH_KEYGEN, "-q", "-t", "ed25519", "-N", "", "-C", "mios-ide", "-f", os.path.join(tmpdir, "k")],
+                           check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+            try:
+                os.link(os.path.join(tmpdir, "k"), key)   # a second connection at the same moment keeps the first key
+                os.replace(os.path.join(tmpdir, "k.pub"), key + ".pub")
+            except FileExistsError:
+                pass
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+    _atomic_copy(os.path.join(home, ".ssh", "authorized_keys"), os.path.join(state, "authorized_keys"), 0o600)
+
+
+def serve(cfg):
+    """This connection: sshd inside the running IDE container, on this process's stdin and stdout."""
+    running = subprocess.run([PODMAN, "container", "inspect", "--format", "{{.State.Running}}", cfg["container"]],
+                             capture_output=True, text=True)
+    if running.returncode != 0 or running.stdout.strip() != "true":
+        print(f"[mios-ide-ssh] the IDE container {cfg['container']} is not running", file=sys.stderr)
+        return 69
+    prepare(cfg["state"], os.path.expanduser("~"))
+    os.execv(PODMAN, [PODMAN, "exec", "-i", cfg["container"], *sshd_argv(cfg["sshd"], cfg["state"])])
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("verb", choices=("serve", "args"))
+    args = ap.parse_args(argv)
+    import mios_toml
+    try:
+        cfg = settings(mios_toml.load_merged())
+    except (ValueError, KeyError, mios_toml.LayerError) as e:
+        print(f"[mios-ide-ssh] {e}", file=sys.stderr)
+        return 78
+    if args.verb == "args":
+        print("\n".join(sshd_argv(cfg["sshd"], cfg["state"])))
+        return 0
+    return serve(cfg)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

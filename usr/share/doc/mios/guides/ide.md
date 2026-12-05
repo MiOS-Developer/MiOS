@@ -90,6 +90,29 @@ writes a plaintext password of its own.
 editor. Its former code-server state is imported once, copy-only, at the IDE's first start
 (`[ide].migrate_from`); see `/usr/share/mios/agents/ACTIVATION.md`.
 
+## Open in an editor app
+
+The Portal's "Open in IDE" (Remote desktops) offers two targets from `[portal.home.ide_open].targets`, each as a
+`vscode://` and a `vscodium://` link:
+
+- **This machine**: the editor's Remote-SSH connects to the machine's sshd (`[ports].ssh`) and opens
+  `/mios.code-workspace` with the machine's own tools.
+- **IDE container**: the editor connects to `[ports].ide_ssh` on the same MagicDNS name and opens `[ide].open` inside the
+  container, with code-server's tools and its `/workspaces` folders.
+
+VS Code's Remote-SSH and VSCodium's Open Remote - SSH take only a host, a user and a port from a link: a ProxyCommand
+(for example `podman exec`) would have to sit in the device's own `~/.ssh/config`, and VS Code's attach-to-container
+link exists only in VS Code with its container extension, not in VSCodium. So the container answers ssh itself
+(`[ide.ssh]`): `mios-ide-ssh.socket` (the operator's user socket, loopback only, published on the tailnet by
+`[tailscale.serve.routes.ide_ssh]`) starts, for every connection, `sshd -i` inside the running container as the operator
+(`podman exec -i`, no root). It takes keys only: the keys in the operator's `~/.ssh/authorized_keys` on the host, copied
+at each connection. The container's host key is made once in `[ide.ssh].state_dir`. Check it with
+`systemctl --user status mios-ide-ssh.socket` and `/usr/libexec/mios/mios-ide-ssh args`.
+
+The editor installs its server in the home it connects to (`~/.vscode-server`, `~/.vscodium-server`). fapolicyd lets the
+owner's login run programs from those two folders only (`[security.fapolicyd_apps].editor_servers`); the rest of the
+home stays blocked. On an iPhone or iPad the button copies the phone client's command and opens Blink Shell.
+
 ## Checking it
 
 ```sh

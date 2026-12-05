@@ -71,3 +71,6 @@ enable mios-portal-sessions.timer
 
 # The Portal's Settings page: each administrator's own settings file, opened with their own rights.
 enable mios-settings.socket
+
+# ssh into the IDE container for an editor app ([ide.ssh]); its connections check [ide.ssh].enabled.
+enable mios-ide-ssh.socket

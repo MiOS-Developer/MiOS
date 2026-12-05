@@ -100,6 +100,26 @@ class AppsRun(unittest.TestCase):
                         ".local/share/.Steam/x", ".ssh/x", "Downloads/.x"):
             self.assertFalse(self.runs(f"/home/anna/{program}"), program)
 
+    def test_editor_servers_run_for_the_owner_only(self):
+        """Open in IDE: VS Code's and VSCodium's remote server in the owner's home (named after the login or not), from
+        [security.fapolicyd_apps].editor_servers, for the owner's login only; nothing else in the home."""
+        apps = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())["security"]["fapolicyd_apps"]
+        self.assertEqual(apps["editor_servers"], [".vscode-server", ".vscodium-server"])
+        for home in ("/home/kabu", "/var/home/user"):
+            for program in (".vscode-server/cli/servers/Stable-0123abcd/server/node",
+                            ".vscode-server/code-0123abcd",
+                            ".vscode-server/cli/servers/Stable-0123abcd/server/node_modules/@vscode/ripgrep/bin/rg",
+                            ".vscode-server/extensions/ms-python.python-2026.1.0/python-env-tools/bin/pet",
+                            ".vscodium-server/bin/0123abcd/node",
+                            ".vscodium-server/bin/0123abcd/node_modules/@vscode/ripgrep/bin/rg"):
+                self.assertTrue(self.runs(f"{home}/{program}"), program)
+                self.assertFalse(self.runs(f"{home}/{program}", uid=1001), program)
+                self.assertFalse(self.runs(f"{home}/{program}", uid=0), program)
+            for program in (".vscode-server-x/node", ".vscode/extensions/x/bin/y", ".vscode-serverx/node", "vscode-server/node",
+                            ".local/bin/code", ".cache/vscode-server/node", "bin/node", "Downloads/.vscode-server/node",
+                            ".config/Code/node"):
+                self.assertFalse(self.runs(f"{home}/{program}"), program)
+
     def test_everything_else_stays_blocked(self):
         for program in ("/home/anna/Downloads/x", "/home/anna/Desktop/x", "/home/anna/x", "/home/anna/.local/bin/x",
                         "/home/anna/.config/x", "/home/anna/Downloads/AppImages/x", "/tmp/x", "/var/tmp/x", "/run/media/anna/usb/x",

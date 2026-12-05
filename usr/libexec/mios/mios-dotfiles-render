@@ -115,14 +115,29 @@ def _panel_tokens(merged):
     return {"panel.pad_px": str(pad), "panel.inner_radius_px": str(max(0, rounding - pad))}
 
 
-def _home_app_rules(merged):
-    """One fapolicyd rule per folder. fapolicyd knows no ~ and no wildcard for subfolders, and its * skips names that start
-    with a dot. So every depth has a pattern, and one more for each place where one hidden file or folder may stand."""
-    apps = merged["security"]["fapolicyd_apps"]
+def _home_folder_rules(apps, folders):
+    """One fapolicyd rule per folder of a home, for the owner's login (UID 1000) only. fapolicyd knows no ~ (the owner's
+    home is not always named after the login) and no wildcard for subfolders, and its * skips names that start with a
+    dot. So every depth has a pattern, and one more for each place where one hidden file or folder may stand."""
     below = ["/".join(".*" if i == hidden else "*" for i in range(depth))
              for depth in range(1, apps["depth"] + 1) for hidden in range(-1, depth)]
+    for folder in folders:
+        if not re.fullmatch(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*", folder) or ".." in folder.split("/"):
+            raise KeyError(f"[security.fapolicyd_apps] folder {folder!r} is no folder of a home")
     return "\n".join("allow perm=execute uid=1000 : path=" + ",".join(
-        f"glob:{home}/*/{folder}/{path}" for home in apps["homes"] for path in below) for folder in apps["folders"])
+        f"glob:{home}/*/{folder}/{path}" for home in apps["homes"] for path in below) for folder in folders)
+
+
+def _home_app_rules(merged):
+    """[security.fapolicyd_apps].folders: games and apps in the owner's home."""
+    apps = merged["security"]["fapolicyd_apps"]
+    return _home_folder_rules(apps, apps["folders"])
+
+
+def _editor_server_rules(merged):
+    """[security.fapolicyd_apps].editor_servers: the server an editor app installs in the home it reaches over ssh."""
+    apps = merged["security"]["fapolicyd_apps"]
+    return _home_folder_rules(apps, apps.get("editor_servers") or [])
 
 
 def _token_map(resolved):
@@ -183,6 +198,8 @@ def _render_text(tmpl_text, resolved, merged=None, style=None):
             return {"scheme": scheme, "dark": str(int(scheme == "dark")), "light": str(int(scheme == "light"))}[tok[7:]]
         if tok == "fapolicyd.home_apps" and merged is not None:
             return _home_app_rules(merged)
+        if tok == "fapolicyd.editor_servers" and merged is not None:
+            return _editor_server_rules(merged)
         if tok.startswith("json.") and merged is not None:
             # A whole table as JSON, for a page that lists every value of it; "<" cannot end the page's script.
             # Vendor values only: a machine's own layers (names, logins, peers) never get into a shipped file.

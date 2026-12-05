@@ -181,30 +181,48 @@ function appLink(href: string): string {
   return m && !["javascript", "data", "file", "vbscript", "blob", "http", "https"].includes(m[1]) ? href : "";
 }
 
+/** user@host:port of an ssh reach, the host in brackets when it is an IPv6 address. */
+function reachText(reach: { user: string; host: string; port: number }): string {
+  return (reach.user ? reach.user + "@" : "") + (reach.host.includes(":") ? "[" + reach.host + "]" : reach.host) + ":" + reach.port;
+}
+
 /**
- * The native links [portal.home.ide_open] offers this platform for one IDE target, in its order: each template filled
- * with {authority} (from the target's ssh tunnel), {path} (the workspace on the host) and {command} (the phone client's
- * command, URL-encoded). Any other placeholder drops the link, so none carries a secret. A link whose values are
- * missing is left out; a copy link copies the phone client's command and opens the app.
+ * The native links [portal.home.ide_open] offers this platform for one IDE target, in its order, once for each of its
+ * targets (the machine, the IDE container): each template filled with {authority} (the user and host of the target's ssh
+ * tunnel, with the target's own ssh port when it has one), {path} (the workspace at that target) and {command} (the phone
+ * client's command, URL-encoded). A link with neither {authority} nor {path} is offered once. Any other placeholder drops
+ * the link, so none carries a secret. A link whose values are missing is left out; a copy link copies the phone client's
+ * command and opens the app.
  */
 export function nativeLinks(open: IdeOpen | undefined, platform: string, tunnel: string, client: string): NativeLink[] {
   if (!open || !Array.isArray(open.links)) return [];
   const reach = sshReach(tunnel);
-  const path = /^\/[^?#\u0000-\u001f]*$/.test(String(open.path || "")) ? encodeURI(open.path) : "";
+  const given = Array.isArray(open.targets) ? open.targets : [{ id: "host", label: "", port: 0, path: open.path }];
+  const targets = given.filter((t) => t && Number.isInteger(t.port) && t.port >= 0 && t.port < 65536);
   const out: NativeLink[] = [];
-  for (const id of (open.platforms && open.platforms[platform]) || []) {
-    const link = open.links.find((l) => l.id === id);
-    const t = link ? String(link.template || "") : "";
-    if (!link || !appLink(t.replace(/\{(authority|path|command)\}/g, "x")) || /[{}]/.test(t.replace(/\{(authority|path|command)\}/g, ""))) continue;
-    if (t.includes("{authority}") && !reach) continue;
-    if ((t.includes("{command}") || link.copy) && !client) continue;
-    const filled = appLink(t
-      .replace(/\{authority\}/g, () => (reach ? remoteAuthority(reach) : ""))
-      .replace(/\{path\}/g, () => path)
-      .replace(/\{command\}/g, () => encodeURIComponent(client)));
-    if (!filled) continue;
-    const copy = link.copy === true;
-    out.push({ id, label: link.label, href: copy ? "" : filled, copy: copy ? client : "", open: copy ? filled : "" });
+  // The first target's links first, so the main button opens the machine as it did before there were targets; a link
+  // that names no target (the phone client's) once, in the first pass.
+  for (const [n, target] of (targets.length ? targets : [null]).entries()) {
+    for (const id of (open.platforms && open.platforms[platform]) || []) {
+      const link = open.links.find((l) => l.id === id);
+      const t = link ? String(link.template || "") : "";
+      if (!link || !appLink(t.replace(/\{(authority|path|command)\}/g, "x")) || /[{}]/.test(t.replace(/\{(authority|path|command)\}/g, ""))) continue;
+      if ((t.includes("{command}") || link.copy) && !client) continue;
+      const perTarget = t.includes("{authority}") || t.includes("{path}");
+      if (perTarget ? !target : n > 0) continue;
+      const at = perTarget && target && reach ? { ...reach, port: target.port || reach.port } : null;
+      if (t.includes("{authority}") && !at) continue;
+      const raw = perTarget && target ? String(target.path || "") : "";
+      const path = /^\/[^?#\u0000-\u001f]*$/.test(raw) ? encodeURI(raw) : "";
+      const filled = appLink(t
+        .replace(/\{authority\}/g, () => (at ? remoteAuthority(at) : ""))
+        .replace(/\{path\}/g, () => path)
+        .replace(/\{command\}/g, () => encodeURIComponent(client)));
+      if (!filled) continue;
+      const copy = link.copy === true;
+      out.push({ id, label: link.label, href: copy ? "" : filled, copy: copy ? client : "", open: copy ? filled : "",
+        target: perTarget && target && targets.length > 1 ? String(target.label || "") : "", ssh: at && !copy ? reachText(at) : "" });
+    }
   }
   return out;
 }
@@ -238,7 +256,7 @@ export function ideTiles(facts: DesktopFacts, open?: IdeOpen, platform = "other"
       client: shown,
       clientLabel: String(t.client_label || ""),
       note: String(t.note || ""),
-      ssh: reach ? (reach.user ? reach.user + "@" : "") + (reach.host.includes(":") ? "[" + reach.host + "]" : reach.host) + ":" + reach.port : "",
+      ssh: reach ? reachText(reach) : "",
       native: nativeLinks(open, platform, tunnel, shown),
     });
   }

@@ -41,6 +41,9 @@ allow perm=execute uid=0 : dir=/var/lib/rancher/k3s/data/
 # Games and apps in the owner's home: [security.fapolicyd_apps]. Flatpaks, containers and most MiOS services need no rule:
 # fapolicyd does not see what runs in their own view of the disk.
 @MIOS:fapolicyd.home_apps@
+# The server an editor app installs over ssh ("Open in IDE"), for the owner's login only, nothing else in the home:
+# [security.fapolicyd_apps].editor_servers.
+@MIOS:fapolicyd.editor_servers@
 deny_audit perm=execute all : all
 
 # Execution is denied above; ordinary data reads remain permitted.

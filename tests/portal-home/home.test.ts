@@ -591,7 +591,8 @@ test("Open in IDE on a desktop: the editor's native ssh-remote link to the host'
   const d = desktops("blade");
   const f = facts();
   const [tile] = ideTiles(d, f.ssot.ide_open, clientPlatform(UA.windows));
-  assert.deepEqual(tile.native.map((n) => n.id), ["vscode", "vscodium"], "[portal.home.ide_open].platforms.windows, in its order");
+  assert.deepEqual(tile.native.map((n) => [n.id, n.target]), [["vscode", "This machine"], ["vscodium", "This machine"], ["vscode", "IDE container"], ["vscodium", "IDE container"]],
+    "[portal.home.ide_open].platforms.windows in its order, for each of its targets, the machine first");
   const want = { hostName: "mios-1.tail1234.ts.net", user: "user", port: 8100 };
   const m = /^vscode:\/\/vscode-remote\/ssh-remote\+([0-9a-f]+)\/mios\.code-workspace$/.exec(tile.native[0].href);
   assert.ok(m, tile.native[0].href);
@@ -599,9 +600,9 @@ test("Open in IDE on a desktop: the editor's native ssh-remote link to the host'
   assert.match(tile.native[1].href, /^vscodium:\/\/vscode-remote\/ssh-remote\+[0-9a-f]+\/mios\.code-workspace$/);
   assert.equal(tile.ssh, "user@mios-1.tail1234.ts.net:8100");
   const html = renderIdeTiles([tile]);
-  assert.match(html, /<a class="mh-btn primary" href="vscode:\/\/vscode-remote\/ssh-remote\+[0-9a-f]+\/mios\.code-workspace" data-act="launch">Open in VS Code<\/a>/,
+  assert.match(html, /<a class="mh-btn primary" href="vscode:\/\/vscode-remote\/ssh-remote\+[0-9a-f]+\/mios\.code-workspace" data-act="launch">Open in VS Code \(This machine\)<\/a>/,
     "the main button is the native link, opened in place (no empty tab)");
-  assert.match(html, /<a class="mh-btn" href="vscodium:[^"]+" data-act="launch">Open in VSCodium<\/a>/);
+  assert.match(html, /<a class="mh-btn" href="vscodium:[^"]+" data-act="launch">Open in VSCodium \(This machine\)<\/a>/);
   assert.match(html, /href="http:\/\/localhost:8900\/" target="_blank" rel="noopener">Open in browser instead</);
   assert.match(html, /<b>ssh tunnel<\/b><code>ssh -L 8900:127\.0\.0\.1:8900 -p 8100 user@mios-1\.tail1234\.ts\.net<\/code><button class="mh-btn mh-copy" type="button" data-act="copy" data-value="ssh -L 8900:127\.0\.0\.1:8900 -p 8100 user@mios-1\.tail1234\.ts\.net"/);
   assert.match(html, /<b>Blink Shell<\/b><code>code http:\/\/localhost:8900\/<\/code><button [^>]*data-act="copy" data-value="code http:\/\/localhost:8900\/"/);
@@ -610,6 +611,30 @@ test("Open in IDE on a desktop: the editor's native ssh-remote link to the host'
   const on = { ...d, targets: d.targets.map((t) => t.entry === "ide" ? { ...t, browser: "https://mios-1.tail1234.ts.net:8900/" } : t) };
   assert.match(renderIdeTiles(ideTiles(on, f.ssot.ide_open, "windows")), /href="https:\/\/mios-1\.tail1234\.ts\.net:8900\/" target="_blank" rel="noopener">Open in browser instead</,
     "the tailnet URL is the browser fallback while its route is on");
+});
+
+test("Open in IDE offers both targets: the machine over its sshd and the IDE container over [ports].ide_ssh, each with its workspace", () => {
+  const d = desktops("blade");
+  const open = facts().ssot.ide_open!;
+  const native = ideTiles(d, open, "linux")[0].native;
+  const at = (id: string, target: string) => native.find((n) => n.id === id && n.target === target)!;
+  for (const id of ["vscode", "vscodium"]) {
+    const host = /ssh-remote\+([0-9a-f]+)(\/.*)$/.exec(at(id, "This machine").href)!;
+    const box = /ssh-remote\+([0-9a-f]+)(\/.*)$/.exec(at(id, "IDE container").href)!;
+    assert.deepEqual([hexJson(host[1]), host[2]], [{ hostName: "mios-1.tail1234.ts.net", user: "user", port: 8100 }, "/mios.code-workspace"], id);
+    assert.deepEqual([hexJson(box[1]), box[2]], [{ hostName: "mios-1.tail1234.ts.net", user: "user", port: 8920 }, "/workspaces/MiOS/mios.code-workspace"],
+      id + ": the same user and MagicDNS name, the IDE container's ssh port, the workspace as the container has it");
+    assert.match(at(id, "IDE container").href, id === "vscode" ? /^vscode:\/\// : /^vscodium:\/\//);
+  }
+  const html = renderIdeTiles(ideTiles(d, open, "linux"));
+  assert.match(html, /data-act="launch">Open in VS Code \(IDE container\)<\/a>/);
+  assert.match(html, /<b>Signs in as \(This machine\)<\/b>[^]*user@mios-1\.tail1234\.ts\.net:8100/);
+  assert.match(html, /<b>Signs in as \(IDE container\)<\/b>[^]*user@mios-1\.tail1234\.ts\.net:8920/);
+  assert.deepEqual(ideTiles(d, open, "ios")[0].native.map((n) => n.id), ["blink"], "the phone client's copy link is offered once, for no target");
+  const older = { ...open, targets: undefined };
+  assert.deepEqual(ideTiles(d, older, "linux")[0].native.map((n) => [n.id, n.target]), [["vscode", ""], ["vscodium", ""]], "an older Portal server: the machine alone");
+  const one = { ...open, targets: open.targets!.slice(0, 1) };
+  assert.match(renderIdeTiles(ideTiles(d, one, "linux")), /data-act="launch">Open in VS Code<\/a>/, "one target: no target in the button");
 });
 
 test("Open in IDE on an iPhone or iPad: copy the phone client's command and open the app, no key in the page", () => {
@@ -626,6 +651,7 @@ test("Open in IDE on an iPhone or iPad: copy the phone client's command and open
 test("no native link carries a secret: a template with any placeholder but {authority}, {path} and {command} is dropped", () => {
   const d = desktops("blade");
   const open = structuredClone(facts().ssot.ide_open!);
+  open.targets = open.targets!.slice(0, 1);
   open.links[2] = { id: "blink", label: "Blink Shell", template: "blinkshell://run?key={key}&cmd={command}", copy: false };
   open.links[0] = { id: "vscode", label: "VS Code", template: "vscode://vscode-remote/ssh-remote+{authority}{path}?tkn={password}", copy: false };
   assert.deepEqual(ideTiles(d, open, "ios")[0].native, []);
@@ -652,7 +678,7 @@ test("every scheme, label and path of a native link is the SSOT's; a web or scri
   const d = desktops("blade");
   const open = structuredClone(facts().ssot.ide_open!);
   open.links[0] = { id: "vscode", label: "Editor", template: "editor-x://open/{authority}{path}", copy: false };
-  open.path = "/srv/work space/a.code-workspace";
+  open.targets = [{ ...open.targets![0], path: "/srv/work space/a.code-workspace" }];
   const [tile] = ideTiles(d, open, "linux");
   assert.match(tile.native[0].href, /^editor-x:\/\/open\/[0-9a-f]+\/srv\/work%20space\/a\.code-workspace$/);
   assert.equal(tile.native[0].label, "Editor");

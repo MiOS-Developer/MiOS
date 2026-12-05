@@ -110,7 +110,27 @@ class TestPortalHome(unittest.TestCase):
         merged["ide"]["open"] = "/elsewhere/x.code-workspace"
         self.assertEqual(portal_home.ide_open(merged)["path"], "", "no path outside the host's mount")
         del merged["portal"]["home"]["ide_open"]
-        self.assertEqual(portal_home.ide_open(merged), {"links": [], "path": "", "platforms": {p: [] for p in ("windows", "macos", "linux", "ios", "android", "other")}})
+        self.assertEqual(portal_home.ide_open(merged), {"links": [], "path": "", "targets": [],
+                                                        "platforms": {p: [] for p in ("windows", "macos", "linux", "ios", "android", "other")}})
+
+    def test_open_in_ide_targets_the_machine_and_the_ide_container(self):
+        """Both targets from the SSOT: the machine (its sshd, the workspace on the host) and the IDE container (its
+        own ssh on [ports].ide_ssh, [ide].open as the container has it), the latter only while [ide.ssh].enabled."""
+        merged = _vendor()
+        targets = portal_home.ide_open(merged)["targets"]
+        self.assertEqual(targets, [
+            {"id": "host", "label": "This machine", "port": 0, "path": "/mios.code-workspace"},
+            {"id": "container", "label": "IDE container", "port": merged["ports"]["ide_ssh"],
+             "path": "/workspaces/MiOS/mios.code-workspace"}])
+        self.assertIn("ide_ssh", merged["ports"]["categories"]["devtools"]["members"])
+        route = merged["tailscale"]["serve"]["routes"]["ide_ssh"]
+        self.assertEqual((route["enabled"], route["proto"], route["upstream"]), (True, "tcp", "ide_ssh"),
+                         "the tailnet reaches the loopback listener through serve, the LAN does not")
+        merged["ide"]["ssh"]["enabled"] = False
+        self.assertEqual([t["id"] for t in portal_home.ide_open(merged)["targets"]], ["host"], "no container ssh, no container link")
+        merged["ide"]["ssh"]["enabled"] = True
+        merged["portal"]["home"]["ide_open"]["targets"][1]["ssh_port"] = "no_such_port"
+        self.assertEqual([t["id"] for t in portal_home.ide_open(merged)["targets"]], ["host"], "a port that is no [ports] key: dropped")
 
     def test_shell_page_carries_the_phone_viewport_theme_and_safe_boot_data(self):
         home = portal_home.home_config(_vendor())

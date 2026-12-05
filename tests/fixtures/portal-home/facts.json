@@ -107,7 +107,11 @@
         {"id": "blink", "label": "Blink Shell", "template": "blinkshell://run", "copy": true}
       ],
       "platforms": {"windows": ["vscode", "vscodium"], "macos": ["vscode", "vscodium"], "linux": ["vscode", "vscodium"], "ios": ["blink"], "android": [], "other": []},
-      "path": "/mios.code-workspace"
+      "path": "/mios.code-workspace",
+      "targets": [
+        {"id": "host", "label": "This machine", "port": 0, "path": "/mios.code-workspace"},
+        {"id": "container", "label": "IDE container", "port": 8920, "path": "/workspaces/MiOS/mios.code-workspace"}
+      ]
     }
   },
   "probes": {

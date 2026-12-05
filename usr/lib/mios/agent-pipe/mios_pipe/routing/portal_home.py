@@ -1,6 +1,6 @@
 # AI-hint: The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session`, its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and a plain list of the services for a browser without JavaScript. Never sends a credential, identity file or probe list to the browser.
 # AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, /usr/lib/mios/ts/portal/facts.ts, /usr/share/mios/portal/home.js, src/mios-rs/miosd/src/sessions.rs (miosd sessions --publish), /usr/lib/mios/agent-pipe/test_mios_portal_home.py, /usr/share/mios/mios.toml, mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions]
-# AI-functions: home_config, ide_workspace_path, ide_open, ssot_facts, glass_tokens, boot_payload, shell_html, parse_tailnet, parse_units, parse_sessions, app_probe_targets, system_facts, parse_volumes, volumes, parse_interfaces, containers, accounts, portal_probe_targets, read_sessions, collect_probes, collect_facts, host_index, catalogue_roles, blade_markers, desktop_facts, home_enabled, plain_list, shell_response, home_page
+# AI-functions: home_config, ide_workspace_path, ide_open, ide_targets, ssot_facts, glass_tokens, boot_payload, shell_html, parse_tailnet, parse_units, parse_sessions, app_probe_targets, system_facts, parse_volumes, volumes, parse_interfaces, containers, accounts, portal_probe_targets, read_sessions, collect_probes, collect_facts, host_index, catalogue_roles, blade_markers, desktop_facts, home_enabled, plain_list, shell_response, home_page
 
 from __future__ import annotations
 
@@ -123,7 +123,41 @@ def ide_open(merged: Json) -> Json:
     known = {link["id"] for link in links}
     platforms = _table(t, "platforms")
     return {"links": links, "path": ide_workspace_path(merged),
-            "platforms": {p: [i for i in _strs(platforms.get(p)) if i in known] for p in _PLATFORMS}}
+            "platforms": {p: [i for i in _strs(platforms.get(p)) if i in known] for p in _PLATFORMS},
+            "targets": ide_targets(merged, t)}
+
+
+def _expanded(merged: Json, value: str) -> str:
+    """value with its ${MIOS_*} references filled from the same settings; "" when one stays unresolved."""
+    import mios_toml
+    try:
+        return mios_toml.expand_refs(merged, value)
+    except mios_toml.LayerError:
+        return ""
+
+
+def ide_targets(merged: Json, table: Json) -> list:
+    """[portal.home.ide_open].targets: where an editor's ssh-remote link opens, in order. port 0 = the ssh port of the IDE
+    target's tunnel (the machine's sshd), else the [ports] value of ssh_port; path = the workspace there: [ide].open as a
+    path on the host ("host") or as it is in the IDE container ("container", only while [ide.ssh].enabled)."""
+    ports, opened, out = _table(merged, "ports"), _text(_table(merged, "ide").get("open"), 1024), []
+    ssh_on = _table(merged, "ide", "ssh").get("enabled") is True
+    for t in (table.get("targets") or [])[:_MAX_LIST] if isinstance(table.get("targets"), list) else []:
+        if not isinstance(t, dict) or not isinstance(t.get("id"), str) or not _ID.fullmatch(t["id"]) or not _text(t.get("label")):
+            continue
+        key, where = _text(t.get("ssh_port"), 64), t.get("workspace")
+        port = ports.get(key) if key else 0
+        if type(port) is not int or not 0 <= port < 65536:
+            continue
+        if where == "host":
+            path = ide_workspace_path(merged)
+        elif where == "container" and ssh_on and port:
+            path = _expanded(merged, opened)
+            path = path if path.startswith("/") and ".." not in path.split("/") else ""
+        else:
+            continue
+        out.append({"id": t["id"], "label": _text(t.get("label")), "port": port, "path": path})
+    return out
 
 
 def ssot_facts(merged: Json, home: Json) -> Json:
