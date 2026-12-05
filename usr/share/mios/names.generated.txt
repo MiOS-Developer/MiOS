@@ -15057,6 +15057,7 @@ desktop.dock.expand_ms  MIOS_DESKTOP_DOCK_EXPAND_MS
 desktop.dock.label_lines  MIOS_DESKTOP_DOCK_LABEL_LINES
 desktop.dock.label_min_font_px  MIOS_DESKTOP_DOCK_LABEL_MIN_FONT_PX
 desktop.dock.tooltip_delay_ms  MIOS_DESKTOP_DOCK_TOOLTIP_DELAY_MS
+desktop.dock.reorder_idle_ms  MIOS_DESKTOP_DOCK_REORDER_IDLE_MS
 desktop.dock.capture.border_glow.enabled  MIOS_DESKTOP_DOCK_CAPTURE_BORDER_GLOW_ENABLED
 desktop.dock.capture.border_glow.color  MIOS_DESKTOP_DOCK_CAPTURE_BORDER_GLOW_COLOR
 desktop.dock.capture.border_glow.width_px  MIOS_DESKTOP_DOCK_CAPTURE_BORDER_GLOW_WIDTH_PX
