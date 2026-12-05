@@ -180,6 +180,14 @@ class TestPlan(unittest.TestCase):
         self.assertEqual([s[0] for s in steps], ["rename"])
         self.assertTrue(notes)
 
+    def test_the_memory_of_a_chat_is_nobody(self):
+        """usr/bin/mios keeps a chat as an account row named mios-cli-<id>: it gets no Open WebUI account."""
+        self.assertIn("NOT LIKE 'mios-cli-%'", accounts.SQL)
+        chat = {"name": "mios-cli-2acba6a637c94274", "uid": 1003, "enabled": True}
+        found, complete = accounts.people(cfg(), query=lambda: None,
+                                          signed_copy=lambda: [{"name": "user", "uid": 1000, "enabled": True}, chat])
+        self.assertNotIn(chat["name"], [p["name"] for p in found])
+
     def test_two_owner_accounts_are_left_as_they_are(self):
         new = {"id": "u-new", "email": "user@localhost", "name": "user", "role": "admin"}
         steps, notes = accounts.plan(PEOPLE[:1], [OWNER_BEFORE, new], cfg())

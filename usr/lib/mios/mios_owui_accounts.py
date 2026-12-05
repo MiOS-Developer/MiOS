@@ -30,7 +30,10 @@ import mios_toml  # noqa: E402
 
 OWNER_UID = mios_access.OWNER_UID
 SQL = ("SELECT coalesce(jsonb_agg(jsonb_build_object('name', name, 'uid', uid, 'is_admin', is_admin) ORDER BY name), "
-       "'[]') FROM account WHERE kind = 'user' AND enabled")
+       "'[]') FROM account WHERE kind = 'user' AND enabled AND name NOT LIKE 'mios-cli-%'")
+# Rows named mios-cli-<id> are the memory of a chat of the `mios` command (usr/bin/mios), not a person: like
+# mios-login-account, Open WebUI gets no account for them, from PostgreSQL or from the signed copy.
+CHAT_PREFIX = "mios-cli-"
 ROLES = ("admin", "user", "pending")
 
 
@@ -75,7 +78,8 @@ def people(cfg: dict, query=None, signed_copy=None) -> tuple[list[dict], bool]:
     out, seen = [], set()
     for row in rows or []:
         name = str(row.get("name") or "")
-        if not mios_access._NAME.fullmatch(name) or row.get("enabled") is False or name in seen:
+        if (not mios_access._NAME.fullmatch(name) or row.get("enabled") is False or name in seen
+                or name.startswith(CHAT_PREFIX)):
             continue
         seen.add(name)
         uid = row.get("uid")
