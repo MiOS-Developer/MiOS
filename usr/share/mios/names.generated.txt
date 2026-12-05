@@ -12414,6 +12414,7 @@ windows.xbox.provision.hydrate_task  MIOS_WINDOWS_XBOX_PROVISION_HYDRATE_TASK
 windows.xbox.provision.retry_task  MIOS_WINDOWS_XBOX_PROVISION_RETRY_TASK
 windows.xbox.provision.mirror_task  MIOS_WINDOWS_XBOX_PROVISION_MIRROR_TASK
 windows.xbox.provision.legacy_mirror_tasks  MIOS_WINDOWS_XBOX_PROVISION_LEGACY_MIRROR_TASKS
+windows.xbox.provision.console_host  MIOS_WINDOWS_XBOX_PROVISION_CONSOLE_HOST
 windows.xbox.provision.serial_port  MIOS_WINDOWS_XBOX_PROVISION_SERIAL_PORT
 windows.xbox.provision.serial_baud  MIOS_WINDOWS_XBOX_PROVISION_SERIAL_BAUD
 windows.xbox.provision.network_category  MIOS_WINDOWS_XBOX_PROVISION_NETWORK_CATEGORY

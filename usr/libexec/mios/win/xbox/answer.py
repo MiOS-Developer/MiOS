@@ -68,6 +68,19 @@ def _win_rel(p: str) -> str:
     return re.sub(r"^[A-Za-z]:", "", str(p)).replace("\\", "/").lstrip("/")
 
 
+def desktop_ps_action(pv: Dict[str, Any], ps_args: str) -> str:
+    """The New-ScheduledTaskAction of a task that runs PowerShell in the desktop user's session.
+    [windows.xbox.provision].console_host starts it (conhost --headless): a console program started at sign-in would
+    otherwise be handed to Windows Terminal, the default terminal app, and open its window. ps_args is a PowerShell
+    expression that yields PowerShell's own argument line."""
+    host = list(pv.get("console_host") or [])
+    if not host:
+        return f"    $a = New-ScheduledTaskAction -Execute $PsExe -Argument {ps_args}"
+    pre = " ".join(host[1:])
+    return (f"    $a = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot {_ps(host[0])}) "
+            f"-Argument ({_ps((pre + ' ') if pre else '')} + '\"' + $PsExe + '\" ' + {ps_args})")
+
+
 def _ps(v: Any) -> str:
     """PowerShell single-quoted literal."""
     return "'" + str(v).replace("'", "''") + "'"
@@ -743,7 +756,8 @@ def render_setup_script(doc: Dict[str, Any], inputs: Dict[str, Any], tree_root: 
         f"-Sha256 {_ps(ins['looking_glass_idd']['sha256'])} -Version {_ps(ins['looking_glass_idd']['version'])} "
         f"-Signer {_ps('CN=' + str(ins['looking_glass_idd']['signer']))} -Package $z "
         f"-ExclusiveMonitor {1 if lg['idd_exclusive'] else 0} -MirrorDisplays {1 if lg['mirror_displays'] else 0} "
-        f"-MirrorTask {_ps(pv['mirror_task'])} -LegacyMirrorTasks @({', '.join(_ps(t) for t in pv['legacy_mirror_tasks'])})",
+        f"-MirrorTask {_ps(pv['mirror_task'])} -LegacyMirrorTasks @({', '.join(_ps(t) for t in pv['legacy_mirror_tasks'])}) "
+        f"-ConsoleHost @({', '.join(_ps(t) for t in (pv.get('console_host') or []))})",
         "}",
     ]
     if gt["looking_glass_host"].get("install", True):
@@ -923,8 +937,9 @@ def render_setup_script(doc: Dict[str, Any], inputs: Dict[str, Any], tree_root: 
                 raise PayloadError(f"windows.xbox.tasks.{name}.port_ref: must resolve to a TCP port")
             port_arg = f" -Port {pr}"
         if target.lower().endswith(".ps1"):
-            action = (f"    $a = New-ScheduledTaskAction -Execute $PsExe -Argument "
-                      f"('-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{{0}}\"{port_arg}' -f {_ps(target)})")
+            ps_args = f"('-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{{0}}\"{port_arg}' -f {_ps(target)})"
+            action = (desktop_ps_action(pv, ps_args) if tk["run_as"] == "desktop"
+                      else f"    $a = New-ScheduledTaskAction -Execute $PsExe -Argument {ps_args}")
         else:
             action = f"    $a = New-ScheduledTaskAction -Execute {_ps(target)}" + (f" -Argument {_ps(port_arg.strip())}" if port_arg else "")
         if tk["run_as"] == "system":
@@ -988,7 +1003,7 @@ def render_setup_script(doc: Dict[str, Any], inputs: Dict[str, Any], tree_root: 
         hp, hn = _task_path(pv["hydrate_task"])
         out += ["Invoke-MiOSStep 'store_hydrate_task' {",
                 "    # Store installs are per user: the task runs AS the desktop user at its logon; SYSTEM only registers it",
-                "    $a = New-ScheduledTaskAction -Execute $PsExe -Argument ('-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{0}\" -Stage Hydrate' -f $Prov)",
+                desktop_ps_action(pv, "('-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{0}\" -Stage Hydrate' -f $Prov)"),
                 f"    $t = New-ScheduledTaskTrigger -AtLogOn -User {_ps(desk['name'])}",
                 f"    $p = New-ScheduledTaskPrincipal -UserId {_ps(desk['name'])} -LogonType Interactive -RunLevel Limited",
                 "    $s = New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 2)",

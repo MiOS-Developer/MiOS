@@ -10,6 +10,7 @@ param(
     [int]$MirrorDisplays = 1,                          # 1 = Windows Duplicate (clone) topology at every sign-in: Looking Glass (IDD), the emulated VNC/SPICE console and the dGPU output show the same picture; [vm.looking_glass] mirror_displays
     [Parameter(Mandatory = $true)][string]$MirrorTask, # task path\name of that sign-in task; [windows.xbox.provision] mirror_task (under \MiOS\)
     [string[]]$LegacyMirrorTasks = @(),                # earlier registrations of it, removed here; [windows.xbox.provision] legacy_mirror_tasks
+    [string[]]$ConsoleHost = @(),                      # [windows.xbox.provision] console_host: program under %SystemRoot%, then its arguments
     [switch]$Force
 )
 # Operator decision 2026-10-16: trust exactly this upstream publisher certificate (CN=HostFission, Sectigo-issued,
@@ -274,7 +275,16 @@ if ($rc -eq 5) {
     }
 }
 '@
-    $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$mirrorScript`""
+    $psArgs = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$mirrorScript`""
+    if ($ConsoleHost.Count) {
+        # A console program started at sign-in is handed to the default terminal app (Windows Terminal), whose window
+        # stays open; conhost started directly is not handed over, and --headless gives it no window.
+        $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $hostArgs = (@($ConsoleHost | Select-Object -Skip 1) + @("`"$psExe`"", $psArgs)) -join ' '
+        $action = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot $ConsoleHost[0]) -Argument $hostArgs
+    } else {
+        $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $psArgs
+    }
     $trigger = New-ScheduledTaskTrigger -AtLogOn
     $principal = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Limited   # BUILTIN\Users: runs in the signing-in user's session
     Register-ScheduledTask -TaskPath $mt[0] -TaskName $mt[1] -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null

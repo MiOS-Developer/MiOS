@@ -126,7 +126,7 @@ REQUIRED = {
     "features.capability_fod": dict, "features.fod_metadata": str,
     "provision.first_logon_commands": bool, "provision.state_dir": str, "provision.log_dir": str,
     "provision.verify_task": str, "provision.hydrate_task": str, "provision.retry_task": str, "provision.serial_port": str,
-    "provision.mirror_task": str, "provision.legacy_mirror_tasks": list,
+    "provision.mirror_task": str, "provision.legacy_mirror_tasks": list, "provision.console_host": list,
     "devices.record": str, "drivers.looking_glass_idd.required_device": str,
     "guest_tools.looking_glass_host.install": bool,
     "identity.accent_ref": str, "identity.cursor_ref": str, "identity.cursor_theme_ref": str, "identity.cursor_repo_ref": str,
@@ -1427,6 +1427,11 @@ def _check_provision(x: dict, resolved: dict) -> None:
         raise SpecError(_full("provision.network_category"), f"must be one of {NETWORK_CATEGORIES}")
     if not re.fullmatch(r"COM[1-9]", p["serial_port"]):
         raise SpecError(_full("provision.serial_port"), "must name a guest serial port COM1..COM9")
+    host = p["console_host"]
+    if host and (not all(isinstance(a, str) and a and '"' not in a and "'" not in a for a in host)
+                 or not host[0].lower().endswith(".exe") or re.match(r"^([A-Za-z]:|\\|/)", host[0])):
+        raise SpecError(_full("provision.console_host"),
+                        "must be [] or a program under %SystemRoot% (relative, ending in .exe) and its arguments, without quotes")
     comps = {c["name"]: c for c in x["components"]["ship"]}
     for i, c in enumerate(x["components"]["ship"]):
         if "invocation" in c and c["invocation"] not in COMPONENT_INVOCATIONS:

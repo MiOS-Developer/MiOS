@@ -18238,7 +18238,14 @@ retry_task   = 'MiOS\MiOS-GuestToolsRetry'   # SYSTEM startup task: re-runs a gu
                                              # 0x8004E00F while COM+ cannot reach MSDTC) until its service exists, then removes itself
 mirror_task  = 'MiOS\MiOS-DisplayMirror'     # [vm.looking_glass].mirror_displays: Duplicate topology at every sign-in; registered only with IVSHMEM
 legacy_mirror_tasks = ['\MiOS display mirror']   # earlier root-path registration of that task: removed on install, reported if present
-serial_port  = "COM1"                         # every provisioning log line is mirrored here (System.IO.Ports.SerialPort); host side: [vm.looking_glass].serial_log
+# The console host of every task that runs PowerShell in the desktop user's session (tasks with run_as = "desktop",
+# hydrate_task, mirror_task): the program under %SystemRoot%, then its arguments, then PowerShell and its own. With
+# Windows Terminal as the default terminal app, a console program started at sign-in is handed to Windows Terminal,
+# whose window stays open whatever -WindowStyle says (the X570, 5 Dec 2026: MiOS-OsControl's PowerShell opened
+# Windows Terminal at every sign-in). conhost.exe started directly is never handed over; --headless gives it no window.
+# Task Scheduler still watches the program, so a task's restart settings keep working. [] = PowerShell directly.
+console_host = ['System32\conhost.exe', '--headless']
+serial_port  = "COM1"                        # every provisioning log line is mirrored here (System.IO.Ports.SerialPort); host side: [vm.looking_glass].serial_log
 serial_baud  = 115200
 network_category = "Private"                  # Set-NetConnectionProfile before WinRM: a Public profile blocks the WinRM firewall exception
 network_wait_s   = 120                        # how long SetupComplete waits for Windows to identify the network

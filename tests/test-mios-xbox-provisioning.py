@@ -461,6 +461,48 @@ class TestItem4Componentry(PayloadBase):
             A.service_binpath(self.doc, "MiOS-FhsSync", tree)
 
 
+class TestDesktopTasksWithoutTerminal(PayloadBase):
+    """X570, 5 Dec 2026: with Windows Terminal as the default terminal app, MiOS-OsControl's PowerShell (a desktop-session
+    logon task) opened a Windows Terminal window at every sign-in. Desktop-session PowerShell tasks start through
+    [windows.xbox.provision].console_host (conhost --headless); SYSTEM tasks have no desktop and stay as they were."""
+
+    def test_positive_desktop_tasks_start_through_the_console_host(self):
+        host = self.x["provision"]["console_host"]
+        self.assertEqual(host, ["System32\\conhost.exe", "--headless"])
+        for name in ("task:MiOS-OsControl", "store_hydrate_task"):
+            st = self.step(name)
+            self.assertIn("-Execute (Join-Path $env:SystemRoot 'System32\\conhost.exe')", st, name)
+            self.assertIn("'--headless ' + '\"' + $PsExe + '\" ' + ", st, name)
+            self.assertNotIn("-Execute $PsExe", st, name)
+        self.assertIn("-ConsoleHost @('System32\\conhost.exe', '--headless')", self.step("looking_glass_idd"))
+        # SYSTEM tasks run in session 0: no terminal can open there, they keep PowerShell directly
+        self.assertIn("-Execute $PsExe", self.step("verify_task"))
+        self.assertIn("-Execute $PsExe", self.step("guest_tools_retry"))
+
+    def test_rendered_argument_line_is_the_powershell_command(self):
+        line = A.desktop_ps_action({"console_host": ["System32\\conhost.exe", "--headless"]}, "('-File \"{0}\"' -f 'C:\\x.ps1')")
+        self.assertTrue(line.strip().startswith("$a = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot"))
+        self.assertEqual(A.desktop_ps_action({"console_host": []}, "'-File x'").strip(),
+                         "$a = New-ScheduledTaskAction -Execute $PsExe -Argument '-File x'")
+
+    def test_negative_bad_console_host_refused(self):
+        for bad in (["C:\\Windows\\System32\\conhost.exe"], ["\\\\srv\\x.exe"], ["System32\\conhost"],
+                    ["System32\\conhost.exe", "a'b"], ["System32\\conhost.exe", ""]):
+            merged, _ = Fixture.get()
+            merged["windows"]["xbox"]["provision"]["console_host"] = bad
+            with self.assertRaises(R.SpecError, msg=repr(bad)):
+                R.render(merged, LAYERS)
+        merged, _ = Fixture.get()
+        merged["windows"]["xbox"]["provision"]["console_host"] = []
+        doc = R.render(merged, LAYERS)
+        self.assertEqual(doc["spec"]["provision"]["console_host"], [])
+
+    def test_mirror_script_uses_the_console_host(self):
+        ps = _rd(os.path.join(ROOT, "usr", "share", "mios", "windows", "mios-looking-glass-idd.ps1"))
+        self.assertIn("[string[]]$ConsoleHost = @()", ps)
+        self.assertIn("-Execute (Join-Path $env:SystemRoot $ConsoleHost[0])", ps)
+
+
 # ---------------------------------------------------------------------------
 # item 5: provisioning log reachable from the host
 # ---------------------------------------------------------------------------

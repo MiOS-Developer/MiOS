@@ -127,6 +127,7 @@ def lg_config(data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     prov = ((data.get("windows") or {}).get("xbox") or {}).get("provision") or {}
     cfg["guest_mirror_task"] = prov.get("mirror_task")
     cfg["guest_legacy_mirror_tasks"] = list(prov.get("legacy_mirror_tasks") or [])
+    cfg["guest_console_host"] = list(prov.get("console_host") or [])
     return cfg
 
 
@@ -772,7 +773,8 @@ def guest_commands(cfg: Dict[str, Any], plan: Dict[str, str], chunk: int = 2000)
         f"-ExclusiveMonitor {1 if cfg.get('idd_exclusive') else 0} "
         f"-MirrorDisplays {1 if cfg.get('mirror_displays', True) else 0} "
         f"-MirrorTask {_ps_quote(str(cfg['guest_mirror_task']))} "
-        f"-LegacyMirrorTasks @({', '.join(_ps_quote(str(t)) for t in cfg.get('guest_legacy_mirror_tasks') or [])})")
+        f"-LegacyMirrorTasks @({', '.join(_ps_quote(str(t)) for t in cfg.get('guest_legacy_mirror_tasks') or [])}) "
+        f"-ConsoleHost @({', '.join(_ps_quote(str(t)) for t in cfg.get('guest_console_host') or [])})")
     return cmds
 
 

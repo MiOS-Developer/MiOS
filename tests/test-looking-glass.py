@@ -397,6 +397,9 @@ class TestLookingGlassProfile(unittest.TestCase):
         cmds = setup_looking_glass.guest_commands(dict(self.cfg, guest_script=script), plan)
         self.assertTrue(all(len(c) < 2800 for c in cmds))  # WinRM: one cmd.exe line of UTF-16 base64 each
         self.assertIn("-Sha256 '" + "a" * 64 + "'", cmds[-1])
+        # the guest's sign-in mirror task starts through [windows.xbox.provision].console_host (no Windows Terminal window)
+        self.assertIn("-ConsoleHost @(" + ", ".join("'" + t + "'" for t in self.cfg["guest_console_host"]) + ")", cmds[-1])
+        self.assertTrue(self.cfg["guest_console_host"])
         with open(script, encoding="utf-8") as fh:
             body = fh.read().lower()
         self.assertNotIn("testsigning on", body)
