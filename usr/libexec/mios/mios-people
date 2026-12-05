@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+# AI-hint: Makes the login database (the account table) of this machine follow the people mios.toml declares ([users.<name>], [accounts.people]): adds, updates and switches off rows, never deletes one, never writes a password, never touches the owner, a service or a program's row. --check only prints; --validate only checks mios.toml (build, overlay).
+# AI-related: usr/lib/mios/mios_people.py, mios-people.service, mios-people.timer, usr/libexec/mios/mios-account-sync, usr/libexec/mios/mios-owui-accounts, usr/share/mios/mios.toml [accounts.people] [users]
+# AI-functions: run, validate, main
+"""Makes the login database of this machine follow the people mios.toml declares.
+
+  mios-people              one pass: changes what differs (mios-people.timer runs it every minute)
+  mios-people --check      prints what a pass would change, and changes nothing
+  mios-people --validate   only checks the [users.<name>] entries of mios.toml; needs no database (build, overlay)
+
+A person is a [users.<name>] entry of the vendor or host tier, checked against [accounts.people]. The owner is
+[identity] and never changes here. A person who is removed, switched off (enabled = false) or not meant for this
+machine (machines) is switched off in the login database; a row is never deleted and a user number never changes.
+No password is read or written: a person sets their own (mios-first-password).
+
+Exit status: 0 done (or nothing to do), 4 the login database does not answer or does not know the owner yet,
+5 an entry of mios.toml was refused (the others were done), 6 mios.toml cannot say who the people are, 7 the login
+database refused the change (nothing of this pass was saved)."""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib", "mios"))
+import mios_people  # noqa: E402
+import mios_toml  # noqa: E402
+
+
+def validate(data: dict) -> tuple[list[str], int]:
+    try:
+        cfg = mios_people.settings(data)
+    except mios_people.Refused as refused:
+        return [str(refused)], 6
+    people, refused = mios_people.declared(data, cfg)
+    lines = [f"{p['name']}: uid {p['uid']}, {'administrator' if p['admin'] else 'not an administrator'}, machines "
+             f"{', '.join(p['machines'])}, os {', '.join(p['os']) or 'none'}, services {', '.join(p['services']) or 'none'}"
+             + ("" if p["enabled"] else ", switched off") for p in people]
+    lines += [f"refused [users.{name}]: {why}" for name, why in sorted(refused.items())]
+    return lines or ["mios.toml declares no person besides the owner"], 5 if refused else 0
+
+
+def run(data: dict, check: bool, read=None, machine=None, write=None) -> tuple[list[str], int]:
+    """(lines to print, exit status) of one pass. read, machine and write stand in for the database and Tailscale."""
+    try:
+        cfg = mios_people.settings(data)
+    except mios_people.Refused as refused:
+        return [str(refused) + ": nothing changes"], 6
+    people, refused = mios_people.declared(data, cfg)
+    machine = mios_people.this_machine() if machine is None else machine
+    here, unknown, _elsewhere = mios_people.for_machine([p for p in people if p["enabled"]], machine)
+    rows = (read or mios_people.read_rows)()
+    if rows is None:
+        return ["The login database does not answer or does not know the owner yet: nothing changes"], 4
+    steps, not_placed = mios_people.plan(here, rows, cfg, keep=set(refused) | set(unknown))
+    refused = {**refused, **unknown, **not_placed}
+    lines = [f"refused [users.{name}]: {why}" for name, why in sorted(refused.items())]
+    status = 5 if refused else 0
+    if check:
+        return lines + ["would " + mios_people.describe(s) for s in steps] or ["Nothing to change"], status
+    ok, why = (write or mios_people.write)(mios_people.statements(steps, cfg))
+    if not ok:
+        return lines + [f"the login database refused the change ({why}): nothing was saved"], 7
+    return lines + [mios_people.describe(s) for s in steps] or ["Nothing to change"], status
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    if args not in ([], ["--check"], ["--validate"]):
+        print(__doc__)
+        return 0 if args in (["-h"], ["--help"]) else 2
+    try:
+        data = mios_toml.base_view()        # vendor and host tiers: only root decides who is a person
+    except mios_toml.LayerError as exc:
+        print(f"mios.toml cannot be read ({exc}): nothing changes")
+        return 6
+    lines, status = validate(data) if args == ["--validate"] else run(data, check=args == ["--check"])
+    print("\n".join(lines), flush=True)
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main())
