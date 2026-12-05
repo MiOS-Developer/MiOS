@@ -61,8 +61,11 @@ fetch the repo, then hand straight into `mios-install`. See
   theme. Other entrypoints migrate onto it incrementally (see UNIFY.md).
 - `field-image.sh` — builds field drive images as an ordinary user, from
   `mios.toml` `[field.*]`. `memtest IMAGE` writes a small UEFI memory test,
-  `build IMAGE` the whole drive, and `mios DRIVE-OR-IMAGE` replaces only the
-  MiOS on an existing one. Test: `tests/test-usb-format.py`.
+  `toolkit DIR` lays out the repair tools of `[field.toolkit]` (MediCat's tools
+  that MiOS needs, fetched from their publishers and checked), `build IMAGE`
+  the whole drive after a size plan against `[field.image].size_mb`, and
+  `mios DRIVE-OR-IMAGE` replaces only the MiOS on an existing one. Tests:
+  `tests/test-usb-format.py`, `tests/test-field-toolkit.py`.
 - `README.md` — this file. Human-readable target table + examples. The
   mapping data itself should not be hand-maintained twice — see
   "SSOT alignment" below.
