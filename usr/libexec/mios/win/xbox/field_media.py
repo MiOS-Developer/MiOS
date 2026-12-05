@@ -167,8 +167,7 @@ echo.
 echo   @@TITLE@@
 echo.
 echo   @@INTRO@@
-echo   @@DISKS@@
-echo.
+echo   @@READING@@
 set "FW=BIOS"
 wpeutil UpdateBootInfo >nul 2>&1
 for /f "tokens=3" %%a in ('reg query HKLM\System\CurrentControlSet\Control /v PEFirmwareType 2^>nul ^| find "0x"') do if "%%a"=="0x2" set "FW=UEFI"
@@ -176,7 +175,15 @@ echo list disk>"%T%\list.txt"
 diskpart /s "%T%\list.txt" >"%T%\disks.txt"
 set "DISKS="
 set "BLOCKED="
-for /f "tokens=2,3,4,5" %%a in ('findstr /r /c:"^  Disk [0-9]" "%T%\disks.txt"') do (
+cls
+echo.
+echo   @@TITLE@@
+echo.
+echo   @@INTRO@@
+echo   @@DISKS@@
+echo.
+rem Windows Setup's WinPE has find.exe only (no regular-expression search); the header line is not Online
+for /f "tokens=2,3,4,5" %%a in ('type "%T%\disks.txt" ^| find "  Disk "') do (
     if /i "%%b"=="Online" (
         set "DISKS=!DISKS! %%a"
         set "SIZE_%%a=%%c %%d"
@@ -282,6 +289,7 @@ for /f "usebackq delims=" %%l in ("%T%\d%N%.txt") do (
     )
     if "!ST!"=="0" if not "!L:is now the selected disk=!"=="!L!" set "ST=1"
     if "!L:~0,9!"=="Boot Disk" if not "!L:Yes=!"=="!L!" set "MINE=1"
+    if "!L:~2,7!"=="Volume " if /i "!L:~15,1!"=="%MEDIA:~0,1%" set "MINE=1"
 @@LABEL_TESTS@@
 )
 if defined MINE set "BLOCKED=!BLOCKED! %N%"
@@ -302,6 +310,7 @@ exit /b 0
 
 :busy
 echo   @@LETTERS_BUSY@@
+pause
 goto cancel
 
 :cancel
@@ -351,7 +360,7 @@ def render_install_cmd(m: Dict[str, Any]) -> bytes:
             raise MediaError(f"label {lb!r}: 1 to 11 of A-Z a-z 0-9 _ - (diskpart shows 11 characters)")
     tests = "\n".join(f'    if "!L:~2,7!"=="Volume " if not "!L: {lb} =!"=="!L!" set "MINE=1"' for lb in labels)
     values = {
-        "TITLE": _text(m, "title"), "INTRO": _text(m, "intro"), "DISKS": _text(m, "disks"),
+        "TITLE": _text(m, "title"), "INTRO": _text(m, "intro"), "DISKS": _text(m, "disks"), "READING": _text(m, "reading"),
         "CHOOSE": _text(m, "choose"), "NOT_A_DISK": _text(m, "not_a_disk"), "IS_STICK": _text(m, "is_stick"),
         "WARN": _text(m, "warn"), "CONFIRM": _text(m, "confirm"), "OTHER_CANCELS": _text(m, "other_cancels"),
         "WORKING": _text(m, "working"), "DONE": _text(m, "done"), "STICK": _text(m, "stick"),

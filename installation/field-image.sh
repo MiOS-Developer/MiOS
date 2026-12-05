@@ -158,7 +158,7 @@ cmd_xbox() { # ISO
         -o "$iso.part" "$stage"
     mv "$iso.part" "$iso"
     rm -rf "$stage"
-    log_ok "$iso: Windows $build $edition from Microsoft, MiOS from $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo this tree) ($(( $(stat -c %s "$iso") / 1048576 )) MB)"
+    log_ok "$iso: Windows $build $edition from Microsoft, MiOS from $([[ "$(git -C "$ROOT" rev-parse --show-toplevel 2>/dev/null)" == "$ROOT" ]] && git -C "$ROOT" rev-parse --short HEAD || echo "this tree") ($(( $(stat -c %s "$iso") / 1048576 )) MB)"
 }
 
 # The start entries of the drive: one name per [field.image.files.NAME] table.

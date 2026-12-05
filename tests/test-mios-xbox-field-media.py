@@ -199,8 +199,16 @@ class TestInstallCmd(unittest.TestCase):
             for p in k:
                 lb = lb[p]
             self.assertIn(f'if "!L:~2,7!"=="Volume " if not "!L: {lb} =!"=="!L!" set "MINE=1"', self.lines)
+        # the disk that holds this script's own volume (diskpart's Ltr column)
+        self.assertIn('if "!L:~2,7!"=="Volume " if /i "!L:~15,1!"=="%MEDIA:~0,1%" set "MINE=1"', self.lines)
         blocked = self.at('for %%n in (!BLOCKED!) do if "%%n"=="!CHOICE!" (')
         self.assertLess(blocked, self.at('if /i not "!ANSWER!"'))
+
+    def test_uses_only_programs_windows_setup_has(self):
+        # Windows Setup's WinPE (boot.wim image 2) has find.exe but no findstr.exe: a listing through
+        # findstr finds no disk, and the script cancels (seen in the VM test of 5 December 2026)
+        self.assertNotIn("findstr", self.cmd.lower())
+        self.assertIn('for /f "tokens=2,3,4,5" %%a in (\'type "%T%\\disks.txt" ^| find "  Disk "\') do (', self.lines)
 
     def test_shows_model_size_and_volumes(self):
         self.assertIn('echo   Disk %N%   !SIZE_%N%!   !MODEL!', self.lines)

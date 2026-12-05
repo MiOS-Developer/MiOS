@@ -21493,6 +21493,7 @@ cursor_pin         = "build.pins.bibata"        # the Windows cursors: [build.pi
 [field.xbox.text]
 title              = "MiOS-Xbox: Windows 11 gaming"
 intro              = "This puts Windows 11 on ONE disk of this machine. Nothing has been changed yet."
+reading            = "Reading the disks. This can take a minute..."
 disks              = "The disks of this machine:"
 stick              = "this MiOS stick: cannot be chosen"
 empty              = "no volumes"
