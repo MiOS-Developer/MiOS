@@ -54,9 +54,27 @@ unconfirmed backlog, recoveries and errors. The
 
 ## Microphone (client to server)
 
-MS-RDPEAI microphone forwarding is unchanged. It accepts 48 kHz 16-bit PCM,
-mono or stereo, and downmixes stereo. It writes to a per-connection
+MS-RDPEAI microphone forwarding accepts 48 kHz 16-bit PCM, mono or stereo, and
+downmixes stereo. It writes to a per-connection
 `mios-remote-microphone-<pid>-<generation>` pipe source through a bounded queue.
+
+The client's microphone records only while an application reads that source.
+Once formats are negotiated, the source is published, so applications and
+pickers list it, but no Open PDU (`MSG_SNDIN_OPEN`) is sent. Every
+`microphone_poll_ms` the server reads the PipeWire graph behind the audio
+server (`<runtime>/pipewire-0` next to `<runtime>/pulse/native`). When a link
+from the source reaches an application, it sends Open. Passive links do not
+count: an echo canceller or other filter that only listens in case its own
+output is used (`link.passive`, `node.passive`) counts only while an
+application reads that filter's output (`node.link-group`). When no
+application has read the source for `microphone_idle_stop_ms` (default
+3000 ms), the server closes the AUDIO_INPUT channel. MS-RDPEAI has no stop
+message; closing the channel is how a server ends recording. The source stays
+listed. The next reader makes the server create a new AUDIO_INPUT channel, and
+the server sends Open once that channel's formats are negotiated. A client that
+refuses Open or closes the channel itself ends the source for the connection.
+`microphone.client_capture` in the statistics JSON shows whether the client
+records.
 
 ## Audio-server restart recovery
 
@@ -86,6 +104,8 @@ first control call after a crash starts it again.
 | `remote.rdp.native.speaker_max_latency_ms` | Unconfirmed-audio ceiling before waves are withheld. |
 | `remote.rdp.native.speaker_idle_ms` | Silence before streaming pauses; `0` = always stream. |
 | `remote.rdp.native.microphone_queue_packets` | Bounded 10 ms microphone queue. |
+| `remote.rdp.native.microphone_poll_ms` | How often the source is checked for applications reading it, 250–2000 ms. |
+| `remote.rdp.native.microphone_idle_stop_ms` | How long the client microphone stays open after the last reader, 0–60000 ms. |
 | `remote.rdp.naming.speaker_sink_prefix`, `microphone_source_prefix` | Per-connection node name prefixes. |
 
 Every key appears in the configurator under **Native server**. A changed value
@@ -115,6 +135,15 @@ Run the same fixture against a build without this code (the pre-speaker
 `main`, `--pulse-namespace` for binaries that ignore `audio_server`) as the
 negative control: `speaker` never gets a sink, and `mic-restart` never gets its
 source back.
+
+`redirect.rs` has an ignored unit test,
+`microphone_rdpeai_opens_only_for_native_readers`. It takes
+`MIOS_REMOTE_MIC_LIVE=1` and `MIOS_REMOTE_MIC_RUNTIME=<lab runtime>` (a private
+PipeWire and PipeWire-Pulse, never `/run/user/<uid>`). It checks that no Open
+is sent before a reader, that a `parec` reader opens the microphone and
+receives the tone, that the channel closes only after
+`microphone_idle_stop_ms` once the reader stops, that a returning reader
+creates a new channel and that the source is removed when the connection ends.
 
 `remote_audio.rs` also has an ignored unit test,
 `speaker_sink_tone_reaches_rdpsnd_waves_in_private_lab`. It takes

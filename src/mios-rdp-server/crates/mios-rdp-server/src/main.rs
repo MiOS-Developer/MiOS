@@ -17,6 +17,7 @@ mod capture;
 mod clip;
 mod config;
 mod convert;
+mod demand;
 mod display;
 mod encode;
 mod gpu;
@@ -774,6 +775,7 @@ async fn stats_loop(s: Arc<Session>) {
             "microphone": {
                 "enabled": s.cfg.redirect.microphone,
                 "native_ready": s.stats.microphone_ready.load(Ordering::Relaxed),
+                "client_capture": s.stats.microphone_capturing.load(Ordering::Relaxed),
                 "source": s.stats.microphone_source.lock().unwrap().clone(),
                 "bytes_forwarded": s.stats.microphone_bytes.load(Ordering::Relaxed),
                 "packets_dropped": s.stats.microphone_dropped.load(Ordering::Relaxed),

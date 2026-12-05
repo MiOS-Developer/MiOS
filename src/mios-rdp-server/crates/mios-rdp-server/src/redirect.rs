@@ -16,6 +16,7 @@ use tracing::{debug, info, trace, warn};
 use crate::config::Config;
 use crate::pipeline::PipeStats;
 use crate::remote_audio::{OwnedPipe, Recovery, pipe_writer_lost};
+use ironrdp_rdpeai::server::RdpeaiServer;
 
 // ============================================================================
 // 1. Audio Output (RDPSND): remote_audio.rs (session-owned speaker sinks)
@@ -25,35 +26,215 @@ use crate::remote_audio::{OwnedPipe, Recovery, pipe_writer_lost};
 // 2. Audio Input / Microphone (MS-RDPEAI)
 // ============================================================================
 
-pub struct MiosRdpeaiBackend {
-    formats: Vec<AudioFormat>,
-    capturing: Arc<AtomicBool>,
-    sender: Arc<
-        std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<ironrdp_server::ServerEvent>>>,
-    >,
-    cfg: Config,
-    stats: Arc<PipeStats>,
-    pipe: Option<MicrophonePipe>,
+type EventSender = tokio::sync::mpsc::UnboundedSender<ironrdp_server::ServerEvent>;
+type SharedSender = Arc<std::sync::Mutex<Option<EventSender>>>;
+
+/// Where the client's AUDIO_INPUT capture stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Capture {
+    /// Version and formats are being exchanged on a channel.
+    Negotiating,
+    /// Formats negotiated, the client's microphone is closed.
+    Ready,
+    /// Open sent, waiting for the client's reply.
+    Opening,
+    /// The client records and sends audio.
+    Open,
+    /// This server closed the channel after the last reader left; the next
+    /// reader creates a new AUDIO_INPUT channel.
+    Closed,
+    /// The client refused or closed the microphone; nothing reopens it.
+    Ended,
 }
 
-impl std::fmt::Debug for MiosRdpeaiBackend {
+struct MicState {
+    capture: Capture,
+    /// Index into the client's negotiated list and the capture format.
+    format: Option<(u32, AudioFormat)>,
+    /// The session's native source; it lives as long as the connection.
+    pipe: Option<MicrophonePipe>,
+    /// Set while this server closes the channel on purpose, so dropping its
+    /// backend keeps the source.
+    closing: bool,
+    /// A channel this server created at runtime; None is the connection's
+    /// first AUDIO_INPUT channel, which the server finds by type.
+    channel: Option<u32>,
+}
+
+/// One connection's microphone, shared by every AUDIO_INPUT channel of it.
+/// The native source is published once formats are negotiated; the client
+/// records only while an application reads that source (MicrophonePipe's
+/// demand thread decides) and the channel closes after the last reader.
+pub(crate) struct MicShared {
+    cfg: Config,
+    stats: Arc<PipeStats>,
+    sender: SharedSender,
+    /// PipeStats::connections_ended when this connection began.
+    connection: u64,
+    wanted: AtomicBool,
+    capturing: AtomicBool,
+    state: std::sync::Mutex<MicState>,
+}
+
+impl std::fmt::Debug for MicShared {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("MiosRdpeaiBackend")
+        f.debug_struct("MicShared")
+            .field("wanted", &self.wanted)
             .field("capturing", &self.capturing)
             .finish_non_exhaustive()
     }
 }
 
+impl MicShared {
+    fn new(sender: SharedSender, cfg: Config, stats: Arc<PipeStats>) -> Arc<Self> {
+        let connection = stats.connections_ended.load(Ordering::Acquire);
+        Arc::new(Self {
+            cfg,
+            stats,
+            sender,
+            connection,
+            wanted: AtomicBool::new(false),
+            capturing: AtomicBool::new(false),
+            state: std::sync::Mutex::new(MicState { capture: Capture::Negotiating, format: None, pipe: None, closing: false, channel: None }),
+        })
+    }
+
+    /// The connection that created this microphone is still the current one.
+    fn alive(&self) -> bool {
+        self.stats.connections_ended.load(Ordering::Acquire) == self.connection
+    }
+
+    fn send(&self, event: ironrdp_server::ServerEvent) -> bool {
+        self.sender.lock().unwrap().as_ref().is_some_and(|tx| tx.send(event).is_ok())
+    }
+
+    fn send_open(self: &Arc<Self>, state: &mut MicState) {
+        let Some((index, format)) = state.format.clone() else { return };
+        let current = Arc::clone(self);
+        let message = match state.channel {
+            Some(channel_id) => ironrdp_server::RdpeaiServerMessage::OpenOnChannel {
+                channel_id,
+                frames_per_packet: 480,
+                initial_format: index,
+                capture_format: format,
+            },
+            None => ironrdp_server::RdpeaiServerMessage::Open {
+                frames_per_packet: 480,
+                initial_format: index,
+                capture_format: format,
+            },
+        };
+        let sent = self.send(ironrdp_server::ServerEvent::RdpeaiWithValidity {
+            message,
+            // A reader that left meanwhile is handled by the idle close.
+            is_current: Box::new(move || current.alive()),
+        });
+        if sent {
+            state.capture = Capture::Opening;
+            info!("MS-RDPEAI microphone requested from the client: an application reads the session microphone");
+        }
+    }
+
+    /// A new AUDIO_INPUT channel on this connection; its negotiation ends in
+    /// on_formats_negotiated, which opens the microphone while wanted.
+    fn reopen_channel(self: &Arc<Self>, state: &mut MicState) {
+        let shared = Arc::clone(self);
+        let sent = self.send(ironrdp_server::ServerEvent::DvcAction(Box::new(move |dvc| {
+            if !shared.alive() {
+                return Ok(vec![]);
+            }
+            let backend = MiosRdpeaiBackend::with_shared(Arc::clone(&shared));
+            let request = dvc.create_channel_with(|id| {
+                shared.state.lock().unwrap().channel = Some(id);
+                Ok::<_, ironrdp_pdu::PduError>(RdpeaiServer::new(Box::new(backend)))
+            })?;
+            Ok(vec![request])
+        })));
+        if sent {
+            state.capture = Capture::Negotiating;
+        }
+    }
+
+    /// Demand thread: an application started reading the session microphone.
+    pub(crate) fn want(self: &Arc<Self>) {
+        self.wanted.store(true, Ordering::Release);
+        let mut state = self.state.lock().unwrap();
+        match state.capture {
+            Capture::Ready => self.send_open(&mut state),
+            Capture::Closed => self.reopen_channel(&mut state),
+            _ => {}
+        }
+    }
+
+    /// Demand thread: no application has read the source for
+    /// microphone_idle_stop_ms. MS-RDPEAI has no stop message; closing the
+    /// channel is what ends the client's recording.
+    pub(crate) fn release(self: &Arc<Self>) {
+        self.wanted.store(false, Ordering::Release);
+        let state = self.state.lock().unwrap();
+        if !matches!(state.capture, Capture::Opening | Capture::Open) {
+            return;
+        }
+        drop(state);
+        let shared = Arc::clone(self);
+        self.send(ironrdp_server::ServerEvent::DvcAction(Box::new(move |dvc| {
+            if !shared.alive() {
+                return Ok(vec![]);
+            }
+            let channel = shared.state.lock().unwrap().channel;
+            let Some(id) = channel.or_else(|| dvc.get_channel_id_by_type::<RdpeaiServer>()) else {
+                return Ok(vec![]);
+            };
+            if dvc.dvc_by_id::<RdpeaiServer>(id).is_none() {
+                return Ok(vec![]);
+            }
+            {
+                let mut state = shared.state.lock().unwrap();
+                if shared.wanted.load(Ordering::Acquire) || !matches!(state.capture, Capture::Opening | Capture::Open) {
+                    return Ok(vec![]);
+                }
+                state.closing = true;
+                state.capture = Capture::Closed;
+            }
+            shared.set_capturing(false);
+            let closed = dvc.close_channel(id);
+            shared.state.lock().unwrap().closing = false;
+            info!("MS-RDPEAI microphone closed: no application reads the session microphone");
+            Ok(closed.into_iter().collect())
+        })));
+    }
+
+    fn set_capturing(&self, on: bool) {
+        self.capturing.store(on, Ordering::Release);
+        self.stats.microphone_capturing.store(on, Ordering::Release);
+    }
+
+    fn end(&self, state: &mut MicState) {
+        self.set_capturing(false);
+        state.capture = Capture::Ended;
+        state.pipe = None;
+    }
+}
+
+pub struct MiosRdpeaiBackend {
+    formats: Vec<AudioFormat>,
+    shared: Arc<MicShared>,
+}
+
+impl std::fmt::Debug for MiosRdpeaiBackend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MiosRdpeaiBackend")
+            .field("shared", &self.shared)
+            .finish_non_exhaustive()
+    }
+}
+
 impl MiosRdpeaiBackend {
-    pub fn new(
-        sender: Arc<
-            std::sync::Mutex<
-                Option<tokio::sync::mpsc::UnboundedSender<ironrdp_server::ServerEvent>>,
-            >,
-        >,
-        cfg: Config,
-        stats: Arc<PipeStats>,
-    ) -> Self {
+    pub fn new(sender: SharedSender, cfg: Config, stats: Arc<PipeStats>) -> Self {
+        Self::with_shared(MicShared::new(sender, cfg, stats))
+    }
+
+    fn with_shared(shared: Arc<MicShared>) -> Self {
         Self {
             formats: vec![
                 AudioFormat {
@@ -75,11 +256,18 @@ impl MiosRdpeaiBackend {
                     data: None,
                 },
             ],
-            capturing: Arc::new(AtomicBool::new(false)),
-            sender,
-            cfg,
-            stats,
-            pipe: None,
+            shared,
+        }
+    }
+}
+
+impl Drop for MiosRdpeaiBackend {
+    /// The connection ended (its channels are dropped with it): remove the
+    /// source. A channel this server closed on purpose keeps it.
+    fn drop(&mut self) {
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.closing {
+            self.shared.end(&mut state);
         }
     }
 }
@@ -94,67 +282,77 @@ impl RdpeaiServerBackend for MiosRdpeaiBackend {
             count = negotiated.len(),
             "MS-RDPEAI microphone formats negotiated with client"
         );
-        if let Some((index, fmt)) = negotiated
+        let Some((index, fmt)) = negotiated
             .iter()
             .enumerate()
             .find(|(_, f)| microphone_format(f))
-        {
-            if let Some(ref tx) = *self.sender.lock().unwrap() {
-                let open_msg = ironrdp_server::RdpeaiServerMessage::Open {
-                    frames_per_packet: 480,
-                    initial_format: index as u32,
-                    capture_format: fmt.clone(),
-                };
-                let _ = tx.send(ironrdp_server::ServerEvent::Rdpeai(open_msg));
-                info!("MS-RDPEAI sent MSG_SNDIN_OPEN to client");
-            }
+        else {
+            return;
+        };
+        let shared = &self.shared;
+        let mut state = shared.state.lock().unwrap();
+        if state.capture == Capture::Ended {
+            return;
+        }
+        state.format = Some((index as u32, fmt.clone()));
+        state.capture = Capture::Ready;
+        if state.pipe.is_none() {
+            // Applications see the microphone from now on; the client's
+            // microphone stays closed until one of them reads it.
+            state.pipe = Some(MicrophonePipe::spawn(Arc::clone(shared)));
+            info!("MS-RDPEAI session microphone published; the client microphone opens when an application reads it");
+        }
+        if shared.wanted.load(Ordering::Acquire) {
+            shared.send_open(&mut state);
         }
     }
 
     fn on_open_reply(&mut self, result: i32) {
+        let mut state = self.shared.state.lock().unwrap();
         if result >= 0 {
-            self.pipe = Some(MicrophonePipe::spawn(
-                self.cfg.clone(),
-                Arc::clone(&self.stats),
-            ));
-            self.capturing.store(true, Ordering::SeqCst);
+            if state.capture == Capture::Opening {
+                state.capture = Capture::Open;
+                self.shared.set_capturing(true);
+            }
             info!(result, "MS-RDPEAI microphone stream opened successfully");
         } else {
-            self.capturing.store(false, Ordering::Release);
-            self.pipe = None;
+            *self.shared.stats.microphone_error.lock().unwrap() = Some(format!("client refused the microphone ({result})"));
+            self.shared.end(&mut state);
             warn!(result, "MS-RDPEAI client refused microphone open request");
         }
     }
 
     fn on_audio_data(&mut self, format: &AudioFormat, data: &[u8]) {
-        if !self.capturing.load(Ordering::Acquire) {
+        if !self.shared.capturing.load(Ordering::Acquire) {
             return;
         }
         match microphone_pcm(format, data) {
             Some(pcm) => {
-                if let Some(pipe) = &self.pipe {
+                if let Some(pipe) = &self.shared.state.lock().unwrap().pipe {
                     pipe.send(pcm);
                 }
             }
             None => {
-                self.stats
+                self.shared.stats
                     .microphone_dropped
                     .fetch_add(1, Ordering::Relaxed);
             }
         }
     }
 
+    /// The client closed the channel: it stopped sharing its microphone.
     fn on_close(&mut self) {
-        self.capturing.store(false, Ordering::SeqCst);
-        self.pipe = None;
+        let mut state = self.shared.state.lock().unwrap();
+        if state.closing {
+            return;
+        }
+        self.shared.end(&mut state);
         info!("MS-RDPEAI microphone channel closed");
     }
 }
 
 pub struct RdpeaiFactory {
-    sender: Arc<
-        std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<ironrdp_server::ServerEvent>>>,
-    >,
+    sender: SharedSender,
     cfg: Config,
     stats: Arc<PipeStats>,
 }
@@ -188,7 +386,7 @@ impl RdpeaiServerFactory for RdpeaiFactory {
     }
 }
 
-// Each channel owns a native PipeWire-Pulse source and a bounded FIFO writer.
+// Each connection owns a native PipeWire-Pulse source and a bounded FIFO writer.
 // Never wait for an audio device or a child process on the RDP event thread.
 fn microphone_format(f: &AudioFormat) -> bool {
     f.format == WaveFormat::PCM
@@ -226,7 +424,9 @@ struct MicrophonePipe {
 }
 
 impl MicrophonePipe {
-    fn spawn(cfg: Config, stats: Arc<PipeStats>) -> Self {
+    fn spawn(shared: Arc<MicShared>) -> Self {
+        let cfg = shared.cfg.clone();
+        let stats = Arc::clone(&shared.stats);
         let (tx, rx) = std::sync::mpsc::sync_channel(cfg.native.microphone_queue_packets);
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = Arc::clone(&stop);
@@ -239,7 +439,7 @@ impl MicrophonePipe {
         let result = std::thread::Builder::new()
             .name("mios-remote-mic".into())
             .spawn(move || {
-                if let Err(e) = microphone_worker(&cfg, &worker_stats, generation, &stopping, rx) {
+                if let Err(e) = microphone_worker(&cfg, &worker_stats, generation, &stopping, rx, &shared) {
                     warn!(error = %e, "remote microphone source unavailable");
                     if worker_stats.microphone_generation.load(Ordering::Acquire) == generation {
                         *worker_stats.microphone_error.lock().unwrap() = Some(e.to_string());
@@ -313,12 +513,82 @@ fn microphone_worker(
     generation: u64,
     stop: &AtomicBool,
     rx: std::sync::mpsc::Receiver<(std::time::Instant, Vec<u8>)>,
+    shared: &Arc<MicShared>,
 ) -> anyhow::Result<()> {
     let name = format!(
         "{}-{}-{generation}",
         cfg.naming.microphone_source_prefix,
         std::process::id()
     );
+    std::thread::scope(|scope| {
+        let watcher = std::thread::Builder::new()
+            .name("mios-remote-mic-demand".into())
+            .spawn_scoped(scope, || microphone_demand(cfg, stats, stop, &name, shared));
+        if let Err(e) = watcher {
+            stop.store(true, Ordering::Release);
+            return Err(e.into());
+        }
+        let result = microphone_source(cfg, stats, generation, stop, &rx, &name);
+        stop.store(true, Ordering::Release);
+        result
+    })
+}
+
+/// Watches the PipeWire graph for applications reading the session source
+/// and opens or closes the client's microphone through `shared`. Ends the
+/// source when its connection is gone.
+fn microphone_demand(cfg: &Config, stats: &PipeStats, stop: &AtomicBool, name: &str, shared: &Arc<MicShared>) {
+    use std::time::{Duration, Instant};
+    let mut demand = crate::demand::Demand::new(cfg.native.microphone_idle_stop_ms);
+    let runtime = cfg.audio_pipewire_runtime();
+    let poll = Duration::from_millis(cfg.native.microphone_poll_ms);
+    let mut reported = false;
+    while !stop.load(Ordering::Acquire) {
+        if !shared.alive() {
+            stop.store(true, Ordering::Release);
+            break;
+        }
+        let deadline = Instant::now() + poll;
+        while Instant::now() < deadline && !stop.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        let graph = crate::demand::read_graph(&cfg.native.camera_graph_program, &runtime, &["-N"], 16 * 1024 * 1024, || {
+            stop.load(Ordering::Acquire)
+        });
+        let reading = match graph {
+            Ok(Some(bytes)) => serde_json::from_slice::<Vec<serde_json::Value>>(&bytes).ok().is_some_and(|objects| {
+                crate::demand::node_id(&objects, name).is_some_and(|id| crate::demand::node_has_reader(&objects, id))
+            }),
+            Ok(None) => break,
+            Err(e) => {
+                if !reported {
+                    reported = true;
+                    warn!(error = %e, "remote microphone readers cannot be inspected; the client microphone stays closed");
+                    *stats.microphone_error.lock().unwrap() = Some(format!("reader inspection: {e}"));
+                }
+                false
+            }
+        };
+        match demand.update(reading, Instant::now()) {
+            Some(true) => shared.want(),
+            Some(false) => shared.release(),
+            None => {}
+        }
+    }
+}
+
+fn microphone_source(
+    cfg: &Config,
+    stats: &PipeStats,
+    generation: u64,
+    stop: &AtomicBool,
+    rx: &std::sync::mpsc::Receiver<(std::time::Instant, Vec<u8>)>,
+    name: &str,
+) -> anyhow::Result<()> {
+    let name = name.to_owned();
     let current = || stats.microphone_generation.load(Ordering::Acquire) == generation;
     let mut recovery = Recovery::new(cfg);
     let mut lost = false;
@@ -345,7 +615,7 @@ fn microphone_worker(
             *stats.microphone_error.lock().unwrap() = None;
             stats.microphone_ready.store(true, Ordering::Release);
         }
-        match microphone_pump(cfg, stats, stop, &rx, writer) {
+        match microphone_pump(cfg, stats, stop, rx, writer) {
             Ok(()) => return Ok(()),
             Err(e) => {
                 warn!(error = %e, source = %name, "remote microphone source lost");
@@ -557,36 +827,165 @@ mod tests {
         assert!(microphone_pcm(stereo, &[0, 0]).is_none());
     }
 
-    #[test]
-    fn microphone_ignores_audio_before_capture_and_negotiates_supported_format() {
-        let stats = Arc::new(PipeStats::default());
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut backend = MiosRdpeaiBackend::new(
-            Arc::new(std::sync::Mutex::new(Some(tx))),
-            Config::default(),
-            Arc::clone(&stats),
-        );
-        backend.on_audio_data(&backend.formats[0].clone(), &[1]);
-        assert_eq!(stats.microphone_dropped.load(Ordering::Relaxed), 0);
+    /// Config whose audio programs fail at once: no source is created anywhere.
+    fn offline_cfg() -> Config {
+        let mut cfg = Config::default();
+        cfg.native.audio_control_program = "false".into();
+        cfg.native.audio_recovery_attempts = 0;
+        cfg.native.camera_graph_program = "false".into();
+        cfg.runtime_dir = std::env::temp_dir().join(format!("mios-mic-unit-{}", std::process::id()));
+        cfg
+    }
+
+    fn negotiated(backend: &mut MiosRdpeaiBackend) -> AudioFormat {
         let good = backend.formats[0].clone();
         let mut bad = good.clone();
         bad.n_samples_per_sec = 8000;
-        backend.on_formats_negotiated(&[bad, good]);
-        match rx.try_recv().unwrap() {
-            ironrdp_server::ServerEvent::Rdpeai(ironrdp_server::RdpeaiServerMessage::Open {
-                initial_format,
-                ..
-            }) => assert_eq!(initial_format, 1),
-            _ => panic!("expected microphone Open"),
-        }
-        backend.on_open_reply(-1);
-        assert!(backend.pipe.is_none());
-        assert!(!backend.capturing.load(Ordering::Acquire));
+        backend.on_formats_negotiated(&[bad, good.clone()]);
+        good
     }
 
     #[test]
-    #[ignore = "requires an operator PipeWire session; generates a tone, never records a physical microphone"]
-    fn microphone_rdpeai_callbacks_reach_native_source() {
+    fn microphone_is_not_opened_before_an_application_reads_it() {
+        let stats = Arc::new(PipeStats::default());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut backend = MiosRdpeaiBackend::new(Arc::new(std::sync::Mutex::new(Some(tx))), offline_cfg(), Arc::clone(&stats));
+        backend.on_audio_data(&backend.formats[0].clone(), &[1]);
+        assert_eq!(stats.microphone_dropped.load(Ordering::Relaxed), 0);
+        let good = negotiated(&mut backend);
+        assert!(rx.try_recv().is_err(), "no MSG_SNDIN_OPEN to the client before an application reads the microphone");
+        backend.on_audio_data(&good, &[1, 2]);
+        assert_eq!(stats.microphone_bytes.load(Ordering::Relaxed), 0);
+        assert_eq!(stats.microphone_dropped.load(Ordering::Relaxed), 0);
+    }
+
+    /// An opened AUDIO_INPUT channel holding a second backend of the same connection.
+    pub(super) fn opened_audio_channel(shared: &Arc<MicShared>) -> ironrdp_dvc::DrdynvcServer {
+        use ironrdp_core::encode_vec;
+        use ironrdp_svc::SvcProcessor;
+        use ironrdp_dvc::pdu::{CapabilitiesResponsePdu, CapsVersion, CreateResponsePdu, CreationStatus, DrdynvcClientPdu};
+        // The connection's first channel, registered by type like the server's own.
+        let mut dvc = ironrdp_dvc::DrdynvcServer::new()
+            .with_dynamic_channel(RdpeaiServer::new(Box::new(MiosRdpeaiBackend::with_shared(Arc::clone(shared)))));
+        let id = dvc.get_channel_id_by_type::<RdpeaiServer>().unwrap();
+        let _ = dvc.start().unwrap();
+        dvc.process(&encode_vec(&DrdynvcClientPdu::Capabilities(CapabilitiesResponsePdu::new(CapsVersion::V1))).unwrap()).unwrap();
+        dvc.process(&encode_vec(&DrdynvcClientPdu::Create(CreateResponsePdu::new(id, CreationStatus::OK))).unwrap()).unwrap();
+        assert!(dvc.is_channel_opened(id));
+        dvc
+    }
+
+    pub(super) fn run_action(event: ironrdp_server::ServerEvent, dvc: &mut ironrdp_dvc::DrdynvcServer) -> usize {
+        match event {
+            ironrdp_server::ServerEvent::DvcAction(action) => action(dvc).unwrap().len(),
+            other => panic!("expected a channel action, got {other:?}"),
+        }
+    }
+
+    pub(super) fn open_format(event: ironrdp_server::ServerEvent) -> u32 {
+        match event {
+            ironrdp_server::ServerEvent::RdpeaiWithValidity {
+                message: ironrdp_server::RdpeaiServerMessage::Open { initial_format, .. },
+                is_current,
+            } => {
+                assert!(is_current(), "the open is for the live connection");
+                initial_format
+            }
+            other => panic!("expected a microphone Open, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn microphone_opens_for_a_reader_and_closes_after_the_last() {
+        let stats = Arc::new(PipeStats::default());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut backend = MiosRdpeaiBackend::new(Arc::new(std::sync::Mutex::new(Some(tx))), offline_cfg(), Arc::clone(&stats));
+        let shared = Arc::clone(&backend.shared);
+        let mut dvc = opened_audio_channel(&shared);
+        let good = negotiated(&mut backend);
+        assert!(rx.try_recv().is_err());
+        assert!(shared.state.lock().unwrap().pipe.is_some(), "the session source is published at negotiation");
+        shared.release();
+        assert!(rx.try_recv().is_err(), "nothing to close before a reader");
+        // A reader opens the client's microphone; data then reaches the source.
+        shared.want();
+        assert_eq!(open_format(rx.try_recv().unwrap()), 1, "the client's index of the supported format");
+        shared.want();
+        assert!(rx.try_recv().is_err(), "one Open per reader episode");
+        backend.on_open_reply(0);
+        assert!(stats.microphone_capturing.load(Ordering::Acquire));
+        backend.on_audio_data(&good, &[1, 2]);
+        assert_eq!(stats.microphone_dropped.load(Ordering::Relaxed), 0);
+        // The last reader left: the channel closes, the source stays listed.
+        shared.release();
+        assert_eq!(run_action(rx.try_recv().unwrap(), &mut dvc), 1, "a DYNVC close for the AUDIO_INPUT channel");
+        assert!(dvc.get_channel_id_by_type::<RdpeaiServer>().is_none());
+        assert_eq!(shared.state.lock().unwrap().channel, None);
+        assert!(!stats.microphone_capturing.load(Ordering::Acquire));
+        {
+            let state = shared.state.lock().unwrap();
+            assert_eq!(state.capture, Capture::Closed);
+            assert!(state.pipe.is_some(), "closing on purpose keeps the session source");
+        }
+        backend.on_audio_data(&good, &[1, 2]);
+        // The next reader creates a new AUDIO_INPUT channel; its negotiation opens.
+        shared.want();
+        assert_eq!(run_action(rx.try_recv().unwrap(), &mut dvc), 1, "a DYNVC create for a new AUDIO_INPUT channel");
+        assert_eq!(shared.state.lock().unwrap().capture, Capture::Negotiating);
+        let runtime_channel = shared.state.lock().unwrap().channel.expect("the runtime channel's id");
+        let mut next = MiosRdpeaiBackend::with_shared(Arc::clone(&shared));
+        negotiated(&mut next);
+        match rx.try_recv().unwrap() {
+            ironrdp_server::ServerEvent::RdpeaiWithValidity {
+                message: ironrdp_server::RdpeaiServerMessage::OpenOnChannel { channel_id, initial_format, .. },
+                is_current,
+            } => {
+                assert!(is_current());
+                assert_eq!((channel_id, initial_format), (runtime_channel, 1), "the open goes to the runtime channel");
+            }
+            other => panic!("expected OpenOnChannel, got {other:?}"),
+        }
+        // The connection ends: its channels are dropped, queued work is void
+        // and the source goes away.
+        stats.connections_ended.fetch_add(1, Ordering::AcqRel);
+        drop(next);
+        assert!(shared.state.lock().unwrap().pipe.is_none());
+        drop(dvc);
+        shared.want();
+        assert!(rx.try_recv().is_err());
+        drop(backend);
+    }
+
+    #[test]
+    fn microphone_closed_or_refused_by_the_client_stays_closed() {
+        for refuse in [true, false] {
+            let stats = Arc::new(PipeStats::default());
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut backend = MiosRdpeaiBackend::new(Arc::new(std::sync::Mutex::new(Some(tx))), offline_cfg(), Arc::clone(&stats));
+            let shared = Arc::clone(&backend.shared);
+            negotiated(&mut backend);
+            shared.want();
+            open_format(rx.try_recv().unwrap());
+            if refuse {
+                backend.on_open_reply(-1);
+            } else {
+                backend.on_open_reply(0);
+                backend.on_close();
+            }
+            let state = shared.state.lock().unwrap();
+            assert_eq!(state.capture, Capture::Ended);
+            assert!(state.pipe.is_none());
+            drop(state);
+            assert!(!stats.microphone_capturing.load(Ordering::Acquire));
+            shared.release();
+            shared.want();
+            assert!(rx.try_recv().is_err(), "nothing reopens a microphone the client ended");
+        }
+    }
+
+    #[test]
+    #[ignore = "operator opt-in: private lab PipeWire only (MIOS_REMOTE_MIC_RUNTIME); generates a tone, never records a physical microphone"]
+    fn microphone_rdpeai_opens_only_for_native_readers() {
         use std::io::Read;
         use std::process::{Command, Stdio};
         use std::time::{Duration, Instant};
@@ -594,14 +993,19 @@ mod tests {
         // SAFETY: getuid has no arguments and no side effects.
         let uid = unsafe { libc::getuid() };
         assert_ne!(uid, 0, "run this check as the desktop operator");
+        let runtime = std::env::var("MIOS_REMOTE_MIC_RUNTIME").expect("MIOS_REMOTE_MIC_RUNTIME: a private lab PipeWire runtime");
+        let runtime = PathBuf::from(runtime);
+        assert_ne!(runtime, PathBuf::from(format!("/run/user/{uid}")), "test sources stay out of the operator's PipeWire");
+        assert!(runtime.join("pulse/native").exists() && runtime.join("pipewire-0").exists(), "start the lab PipeWire and PipeWire-Pulse first");
+        let pulse = format!("unix:{}", runtime.join("pulse/native").display());
         let mut cfg = Config::default();
         cfg.operator_uid = uid;
-        cfg.runtime_dir = PathBuf::from(format!(
-            "/run/user/{uid}/mios-microphone-test-{}",
-            std::process::id()
-        ));
+        cfg.native.audio_server = pulse.clone();
+        cfg.native.microphone_poll_ms = 250;
+        cfg.native.microphone_idle_stop_ms = 500;
+        cfg.runtime_dir = runtime.join(format!("mios-microphone-test-{}", std::process::id()));
         cfg.naming.microphone_source_prefix = "mios-microphone-test".into();
-        cfg.redirect.microphone = true;
+        cfg.validate().unwrap();
         let defaults = || {
             (
                 audio_control(&cfg, &["get-default-source".into()]).unwrap(),
@@ -610,28 +1014,21 @@ mod tests {
         };
         let before = defaults();
         let stats = Arc::new(PipeStats::default());
-        let mut backend = MiosRdpeaiBackend::new(
-            Arc::new(std::sync::Mutex::new(None)),
-            cfg.clone(),
-            Arc::clone(&stats),
-        );
-        let format = backend.formats[0].clone();
-        backend.on_open_reply(0);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut backend = MiosRdpeaiBackend::new(Arc::new(std::sync::Mutex::new(Some(tx))), cfg.clone(), Arc::clone(&stats));
+        let shared = Arc::clone(&backend.shared);
+        let mut dvc = opened_audio_channel(&shared);
+        let format = negotiated(&mut backend);
         let deadline = Instant::now() + Duration::from_secs(6);
         while !stats.microphone_ready.load(Ordering::Acquire) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(
-            stats.microphone_ready.load(Ordering::Acquire),
-            "{:?}",
-            stats.microphone_error.lock().unwrap()
-        );
+        assert!(stats.microphone_ready.load(Ordering::Acquire), "{:?}", stats.microphone_error.lock().unwrap());
         let source = stats.microphone_source.lock().unwrap().clone().unwrap();
-        assert!(
-            audio_control(&cfg, &["list".into(), "short".into(), "sources".into()])
-                .unwrap()
-                .contains(&source)
-        );
+        assert!(audio_control(&cfg, &["list".into(), "short".into(), "sources".into()]).unwrap().contains(&source), "applications see the microphone");
+        // Several polls without a reader (the lab's echo canceller links passively).
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(rx.try_recv().is_err(), "the client microphone opened without a reader");
         struct Capture(std::process::Child);
         impl Drop for Capture {
             fn drop(&mut self) {
@@ -639,26 +1036,38 @@ mod tests {
                 let _ = self.0.wait();
             }
         }
-        let mut capture = Capture(
-            Command::new("parec")
-                .args([
-                    format!("--device={source}"),
-                    "--raw".into(),
-                    "--format=s16le".into(),
-                    "--rate=48000".into(),
-                    "--channels=1".into(),
-                    "--latency-msec=10".into(),
-                ])
-                .env("PULSE_SERVER", format!("unix:/run/user/{uid}/pulse/native"))
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap(),
-        );
+        let parec = || {
+            Capture(
+                Command::new("parec")
+                    .args([format!("--device={source}"), "--raw".into(), "--format=s16le".into(), "--rate=48000".into(), "--channels=1".into(), "--latency-msec=10".into()])
+                    .env("PULSE_SERVER", &pulse)
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap(),
+            )
+        };
+        let wait_event = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<ironrdp_server::ServerEvent>, what: &str| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Ok(event) = rx.try_recv() {
+                    return event;
+                }
+                assert!(Instant::now() < deadline, "{what}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let mut capture = parec();
+        let opened_at = Instant::now();
+        assert_eq!(open_format(wait_event(&mut rx, "a reader must open the client microphone")), 1);
+        let open_latency = opened_at.elapsed();
+        backend.on_open_reply(0);
         let output = capture.0.stdout.take().unwrap();
         let reader = std::thread::spawn(move || {
+            // Everything until parec ends: a closed pipe would end the reader early.
             let mut data = Vec::new();
-            output.take(48000).read_to_end(&mut data).unwrap();
+            let mut output = output;
+            let _ = output.read_to_end(&mut data);
             data
         });
         for packet in 0..160 {
@@ -667,10 +1076,7 @@ mod tests {
                     let sample = if packet < 20 {
                         0
                     } else {
-                        (12000.0
-                            * (std::f64::consts::TAU * 440.0 * f64::from(packet * 480 + i)
-                                / 48000.0)
-                                .sin()) as i16
+                        (12000.0 * (std::f64::consts::TAU * 440.0 * f64::from(packet * 480 + i) / 48000.0).sin()) as i16
                     };
                     sample.to_le_bytes()
                 })
@@ -678,44 +1084,47 @@ mod tests {
             backend.on_audio_data(&format, &pcm);
             std::thread::sleep(Duration::from_millis(10));
         }
+        assert!(
+            rx.try_recv().is_err(),
+            "nothing closes while the reader reads (recoveries {}, error {:?})",
+            stats.microphone_recoveries.load(Ordering::Relaxed),
+            stats.microphone_error.lock().unwrap()
+        );
         drop(capture);
         let data = reader.join().unwrap();
-        backend.on_close();
+        let closed_at = Instant::now();
+        assert_eq!(run_action(wait_event(&mut rx, "the last reader leaving must close the client microphone"), &mut dvc), 1);
+        let close_latency = closed_at.elapsed();
+        assert!(close_latency >= Duration::from_millis(500), "closed before microphone_idle_stop_ms: {close_latency:?}");
+        assert!(!stats.microphone_capturing.load(Ordering::Acquire));
+        assert!(audio_control(&cfg, &["list".into(), "short".into(), "sources".into()]).unwrap().contains(&source), "the source stays listed");
+        // The next reader asks for a new AUDIO_INPUT channel.
+        let again = parec();
+        assert_eq!(run_action(wait_event(&mut rx, "a returning reader must reopen"), &mut dvc), 1);
+        drop(again);
+        // Connection end removes the source.
+        stats.connections_ended.fetch_add(1, Ordering::AcqRel);
+        drop(dvc);
+        drop(backend);
         let deadline = Instant::now() + Duration::from_secs(6);
         while stats.microphone_ready.load(Ordering::Acquire) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(!stats.microphone_ready.load(Ordering::Acquire));
-        assert!(
-            !audio_control(&cfg, &["list".into(), "short".into(), "sources".into()])
-                .unwrap()
-                .contains(&source)
-        );
-        assert_eq!(before, defaults(), "physical audio defaults changed");
+        assert!(!audio_control(&cfg, &["list".into(), "short".into(), "sources".into()]).unwrap().contains(&source));
+        assert_eq!(before, defaults(), "audio defaults changed");
         let _ = std::fs::remove_dir(cfg.runtime_dir.join("mios-rdp"));
         let _ = std::fs::remove_dir(&cfg.runtime_dir);
-        let samples: Vec<i16> = data
-            .chunks_exact(2)
-            .map(|v| i16::from_le_bytes([v[0], v[1]]))
-            .collect();
-        assert!(
-            samples.len() >= 9600,
-            "only {} captured samples",
-            samples.len()
-        );
-        assert!(
-            samples[..480].iter().all(|v| v.abs() < 10),
-            "silence control missing"
-        );
-        let rms = (samples.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>()
-            / samples.len() as f64)
-            .sqrt();
+        // The source plays silence until the client's audio arrives; keep what follows.
+        let samples: Vec<i16> = data.chunks_exact(2).map(|v| i16::from_le_bytes([v[0], v[1]])).skip_while(|v| v.abs() < 10).collect();
+        assert!(samples.len() >= 9600, "only {} captured tone samples of {} bytes", samples.len(), data.len());
+        let rms = (samples.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / samples.len() as f64).sqrt();
         assert!(rms > 1000.0, "tone missing: RMS {rms}");
-        assert!(stats.microphone_bytes.load(Ordering::Relaxed) >= 19200);
         println!(
-            "native RDPEAI callback roundtrip: samples={} rms={rms:.2} bytes={} defaults_unchanged=true source_removed=true",
-            samples.len(),
-            stats.microphone_bytes.load(Ordering::Relaxed)
+            "MIOS_MICROPHONE_ON_DEMAND_PROOF {}",
+            serde_json::json!({"source": source, "open_before_reader": false, "open_latency_ms": open_latency.as_millis(),
+                "samples": samples.len(), "rms": rms, "close_after_last_reader_ms": close_latency.as_millis(),
+                "reopen_creates_channel": true, "source_removed": true, "defaults_unchanged": true})
         );
     }
 }

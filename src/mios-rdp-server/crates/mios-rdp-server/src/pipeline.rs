@@ -245,12 +245,17 @@ pub struct PipeStats {
     /// Incremented once per established connection (ConnectionHandler::on_connection_info);
     /// remote USB claims are scoped to it.
     pub connection_serial: AtomicU64,
+    /// Incremented when a connection ends (Session::end_connection); work queued for a
+    /// connection (runtime microphone channels) checks it is still the same one.
+    pub connections_ended: AtomicU64,
     pub usb_workers: AtomicU64,
     pub usb_urbs: AtomicU64,
     /// (connection serial, devices the client announced on it)
     pub usb_announced: Mutex<(u64, u64)>,
     pub usb_devices: Mutex<Vec<serde_json::Value>>,
     pub microphone_ready: AtomicBool,
+    /// The client's microphone records: an application reads the session source.
+    pub microphone_capturing: AtomicBool,
     pub microphone_bytes: AtomicU64,
     pub microphone_dropped: AtomicU64,
     pub microphone_source: Mutex<Option<String>>,

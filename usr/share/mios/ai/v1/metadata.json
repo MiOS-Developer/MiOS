@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4662,
-  "total_metadata_entries": 3793,
-  "total_hints": 3786,
-  "total_functions_indexed": 2964,
-  "total_related_links": 8161,
+  "total_files_scanned": 4643,
+  "total_metadata_entries": 3774,
+  "total_hints": 3767,
+  "total_functions_indexed": 2938,
+  "total_related_links": 8087,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -1308,7 +1308,7 @@
     },
     {
       "path": "automation/10-locale-theme.sh",
-      "hint": "Lets every Flatpak app see the shared look and compiles the dconf and GSettings defaults of the desktop.",
+      "hint": "Configures a unified dark theme across all UI toolkits (GTK3/4, Qt5/6, Electron, Flatpak) by applying dconf settings, environment variables, and global Flatpak overrides.",
       "related": [
         "mios-flatpak-init"
       ],
@@ -3803,6 +3803,28 @@
       "has_shebang": false
     },
     {
+      "path": "etc/gtk-3.0/gtk.css",
+      "hint": "System-wide GTK3 CSS override providing mandatory rounded corners and shadows for all GTK3 applications, including Flatpaks, to ensure consistent UI styling across legacy and modern desktop components. */ */ */ */ */",
+      "related": [
+        "mios-flatpak-overrides-apply */"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "etc/gtk-4.0/gtk.css",
+      "hint": "System-wide GTK4/libadwaita CSS override that enforces 15px rounded corners and drop shadows on window.csd elements to ensure consistent UI styling across native and Flatpak applications. */ */ */ */ */",
+      "related": [
+        "mios-flatpak-overrides-apply */"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "etc/kdump.conf",
       "hint": "Kdump configuration for automated zstd crash dump extraction (task_459).",
       "related": [],
@@ -4572,6 +4594,27 @@
       "has_shebang": false
     },
     {
+      "path": "src/mios-rdp-server/crates/mios-rdp-server/src/demand.rs",
+      "hint": "On-demand client capture for redirected cameras and microphones: a client device opens only while a local application reads its PipeWire node and closes a configured delay after the last reader. Readers are found in the PipeWire graph; passive links (filters such as echo cancellation that only listen in case someone wants their output) count only when their own output is read.",
+      "related": [
+        "remote_camera.rs",
+        "redirect.rs",
+        "config.rs",
+        "usr/share/mios/mios.toml",
+        "usr/share/doc/mios/remote-camera.md",
+        "usr/share/doc/mios/remote-audio.md"
+      ],
+      "functions": [
+        "Demand",
+        "read_graph",
+        "node_id",
+        "node_has_reader"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "src/mios-rdp-server/crates/mios-rdp-server/src/remote_audio.rs",
       "hint": "Session-owned native audio for RDP: per-connection MS-RDPEA speaker sinks (PipeWire-Pulse pipe-sink -> negotiated PCM RDPSND waves, latency-gated by client confirms, silence-idle, cleanup on disconnect) and the shared ownership-checked pipe module, audio control and audio-server restart recovery the microphone also uses.",
       "related": [
@@ -4600,11 +4643,12 @@
     },
     {
       "path": "src/mios-rdp-server/crates/mios-rdp-server/src/remote_camera.rs",
-      "hint": "Connection-local RDPECAM server channels feed native PipeWire Video/Source nodes through bounded decoder pipes. Only client-selected cameras are advertised; connection close removes its nodes.",
+      "hint": "Connection-local RDPECAM server channels feed native PipeWire Video/Source nodes through bounded decoder pipes. Only client-selected cameras are advertised; a node is published from the client's media type list without capturing, the client stream starts only while an application reads the node and stops camera_idle_stop_ms after the last reader; connection close removes its nodes.",
       "related": [
         "config.rs",
         "pipeline.rs",
         "main.rs",
+        "demand.rs",
         "src/mios-rdp-server/prepare.rs",
         "usr/share/mios/mios.toml"
       ],
@@ -5709,53 +5753,12 @@
       "has_shebang": false
     },
     {
-      "path": "src/mios-rs/miosd/src/bin/mios-compositor-exec.rs",
-      "hint": "Starts Hyprland with CAP_SYS_NICE, which Intel and NVIDIA demand for a high-priority graphics context. Only",
-      "related": [
-        "tools/native/mios-gen/src/render.rs",
-        "automation/65-bake-hyprland.sh",
-        "usr/share/doc/mios/compositor-priority.md"
-      ],
-      "functions": [
-        "main",
-        "trusted",
-        "pass_on"
-      ],
-      "doc": null,
-      "comment_style": "slash",
-      "has_shebang": false
-    },
-    {
       "path": "src/mios-rs/miosd/src/cli.rs",
       "hint": "Entry dispatcher for mios CLI: the binary verb dispatcher, shell completions and the OpenAI-compatible /v1 chat fallback.",
       "related": [
         "usr/bin/mios",
         "MIOS_AI_ENDPOINT",
         "usr/libexec/mios/"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "slash",
-      "has_shebang": false
-    },
-    {
-      "path": "src/mios-rs/miosd/src/compositor.rs",
-      "hint": "miosd compositor -- keeps every compositor smooth on a busy machine: priority, processor cores and graphics memory",
-      "related": [
-        "src/mios-rs/miosd/src/compositor/plan.rs",
-        "usr/share/mios/mios.toml"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "slash",
-      "has_shebang": false
-    },
-    {
-      "path": "src/mios-rs/miosd/src/compositor/plan.rs",
-      "hint": "miosd compositor, pure part: the [desktop.compositor] settings, how many hardware threads a compositor needs",
-      "related": [
-        "src/mios-rs/miosd/src/compositor.rs",
-        "usr/share/mios/mios.toml"
       ],
       "functions": [],
       "doc": null,
@@ -8200,22 +8203,6 @@
       "has_shebang": true
     },
     {
-      "path": "tests/test-close-window-force.py",
-      "hint": "Hermetic proof of the owner's answer of 5 December 02:00: close_window mode \"force\" kills the window's process, on the Hyprland desktop and through the Windows executor, and \"graceful\" never does.",
-      "related": [
-        "usr/share/mios/mios.toml",
-        "usr/libexec/mios/mios-window",
-        "usr/libexec/mios/mios-pc-control",
-        "usr/share/mios/windows/mios-oscontrol-server.ps1",
-        "usr/share/mios/windows/mios-pc-control.ps1",
-        "usr/lib/mios/agent-pipe/mios_template.py"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "tests/test-cloud-overlay.py",
       "hint": "Two-sided tests for the cloud/container overlay: bootstrap.sh renders [deployment.cloud.overlay] as a host drop-in, the resolver merges it, and the first-boot model pullers and flatpak installer then do nothing; without it they run as before. gce-up's Fedora CoreOS node: its Ignition config bootc-switches the VM to [image].ref.",
       "related": [
@@ -8273,19 +8260,6 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/ch71-composefs-sealing.md",
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tests/test-compositor-priority.py",
-      "hint": "Compositors before everything else ([desktop.compositor]): every compositor MiOS starts is covered, the service",
-      "related": [
-        "usr/share/mios/mios.toml",
-        "src/mios-rs/miosd/src/compositor.rs",
-        "usr/lib/systemd/system/mios-compositor.service"
-      ],
-      "functions": [],
-      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -8572,7 +8546,6 @@
         "Sandbox",
         "SystemThemeDefaults",
         "SessionEnvironment",
-        "FlatpakEnvironment",
         "SteamNotifications",
         "SessionServices",
         "OnScreenKeyboard",
@@ -8886,20 +8859,6 @@
       "related": [
         "usr/libexec/mios/boot/fastboot_mgr.py",
         "tests/test-fastboot-mgr.py"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tests/test-fetch-page-camoufox.py",
-      "hint": "Hermetic proof of the owner's answer of 5 December 02:00: the Camoufox fetch stays an option of fetch_page, as [verbs.fetch_page] format stealth-md, which Open WebUI's tool reaches last or on request.",
-      "related": [
-        "usr/share/mios/mios.toml",
-        "usr/share/mios/owui/tools/mios_verbs.py",
-        "usr/libexec/mios/mios-crawl",
-        "usr/lib/mios/agent-pipe/mios_template.py"
       ],
       "functions": [],
       "doc": null,
@@ -11285,7 +11244,7 @@
     },
     {
       "path": "tests/test-owui-live-tools.py",
-      "hint": "Hermetic tests for the Open WebUI live tool fixes: the agent-pipe dispatch client, structured desktop dispatch, Windows launch resolution and app listing.",
+      "hint": "Hermetic tests for the Open WebUI live tool fixes: broker send fail-closed, structured desktop dispatch, Windows launch resolution and app listing.",
       "related": [
         "usr/libexec/mios/mios-launch",
         "usr/libexec/mios/mios-windows",
@@ -11333,20 +11292,6 @@
       "has_shebang": true
     },
     {
-      "path": "tests/test-owui-signin.py",
-      "hint": "Hermetic proof that people sign in to Open WebUI only through MiOS: mios-owui-signin adds the secret trusted header for the person the Portal's session or the kernel names, only on Open WebUI's own page, removes every copy a client sends, keeps the Portal's cookie from Open WebUI, and clears a browser's Open WebUI login when another person is there.",
-      "related": [
-        "usr/libexec/mios/mios-owui-signin",
-        "usr/lib/mios/mios_owui_accounts.py",
-        "usr/lib/mios/mios_callers.py",
-        "usr/share/mios/mios.toml"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "tests/test-owui-tool-visibility.py",
       "hint": "Hermetic contracts for Open WebUI native tool visibility: the vendor [owui] default derived from [ai.tool_catalogue] and explicit policy; no service, credential or tool run.",
       "related": [
@@ -11356,22 +11301,6 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": false
-    },
-    {
-      "path": "tests/test-owui-tools-via-agent-pipe.py",
-      "hint": "Hermetic proof that Open WebUI's MiOS tools reach the desktop only through agent-pipe /v1/dispatch for the signed-in person: no launcher socket, no mount, every call a catalogue verb, the app's name passed as the model gave it.",
-      "related": [
-        "usr/share/mios/owui/tools/mios_verbs.py",
-        "usr/share/mios/openwebui/tools/mios_computer_use.py",
-        "usr/share/containers/systemd/mios-open-webui.container",
-        "usr/share/mios/mios.toml [containers.mios-open-webui] [verbs.open_app]",
-        "usr/libexec/mios/mios-owui-install-tools",
-        "usr/lib/mios/agent-pipe/mios_dispatch.py"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
     },
     {
       "path": "tests/test-package-registry-switch.py",
@@ -11575,7 +11504,6 @@
         "TestSidePanels",
         "TestChatAnswers",
         "TestBrowserFeatures",
-        "TestBuiltInModels",
         "TestWebAssistants",
         "TestGate",
         "TestStage"
@@ -23393,19 +23321,6 @@
       "has_shebang": true
     },
     {
-      "path": "usr/lib/mios/agent-pipe/test_mios_people_rules.py",
-      "hint": "Offline assert-script for the owner's answer of 5 December 02:00: per-person rules come from the MiOS accounts. The owner may do everything, a new person chat and search, a person with [users.<name>] those rules.",
-      "related": [
-        "usr/lib/mios/agent-pipe/mios_pipe/access/policy.py",
-        "usr/lib/mios/agent-pipe/mios_pipe/access/pdp.py",
-        "usr/share/mios/mios.toml"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "usr/lib/mios/agent-pipe/test_mios_persona.py",
       "hint": "Standalone unit test for mios_persona sibling module.",
       "related": [],
@@ -23870,21 +23785,6 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": false
-    },
-    {
-      "path": "usr/lib/mios/agent-pipe/test_mios_taint_rows.py",
-      "hint": "Offline assert-script: every writer of a tainting tool_call row (MCP tool, DAG node, DCI dissent, /v1/dispatch) puts the row in its session for both stores, so the firewall finds the taint.",
-      "related": [
-        "usr/lib/mios/agent-pipe/mios_pipe/dbwrite.py",
-        "usr/lib/mios/agent-pipe/mios_pipe/routing/toolexec.py",
-        "usr/lib/mios/agent-pipe/mios_pipe/routing/dag_exec.py",
-        "usr/lib/mios/agent-pipe/mios_pipe/routing/dci.py",
-        "usr/lib/mios/agent-pipe/mios_pipe/access/firewall.py"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_template.py",
@@ -24570,7 +24470,6 @@
       ],
       "functions": [
         "owner",
-        "acts_for_people",
         "may_use_tools",
         "counted_as",
         "while_allowed",
@@ -24716,33 +24615,6 @@
       "has_shebang": false
     },
     {
-      "path": "usr/lib/mios/mios_owui_accounts.py",
-      "hint": "Open WebUI's accounts are the MiOS accounts: who they are (the people in PostgreSQL and the owner), their address and role in Open WebUI, the plan that makes Open WebUI follow them, and Open WebUI's own API to carry it out.",
-      "related": [
-        "usr/libexec/mios/mios-owui-accounts",
-        "usr/libexec/mios/mios-owui-signin",
-        "usr/lib/mios/mios_access.py",
-        "usr/share/mios/mios.toml",
-        "usr/lib/mios/agent-pipe/mios_pipe/access/policy.py",
-        "usr/lib/mios/test_mios_owui_accounts.py"
-      ],
-      "functions": [
-        "settings",
-        "email_for",
-        "role_for",
-        "people",
-        "plan",
-        "OpenWebUI",
-        "backup",
-        "write_people_map",
-        "read_people_map",
-        "read_header_name"
-      ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/lib/mios/mios_toml.py",
       "hint": "The single shared Python resolver for the layered mios.toml SSOT -- the Python peer of tools/lib/userenv.sh.",
       "related": [],
@@ -24868,26 +24740,6 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/mios.md",
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "usr/lib/mios/test_mios_owui_accounts.py",
-      "hint": "Tests that Open WebUI's accounts follow the MiOS accounts: the owner's account from before becomes user@localhost with all its chats, every person gets an account, admin only when MiOS says so, others are made pending and lose nothing, a copy of webui.db comes first, and nothing changes while MiOS does not know its people.",
-      "related": [
-        "/usr/lib/mios/mios_owui_accounts.py",
-        "/usr/libexec/mios/mios-owui-accounts",
-        "/usr/libexec/mios/mios-owui-bootstrap-admin",
-        "/usr/libexec/mios/sec/rotate-quadlet-secrets.py",
-        "/usr/share/mios/mios.toml"
-      ],
-      "functions": [
-        "FakeOpenWebUI",
-        "TestPlan",
-        "TestPass",
-        "TestSettings"
-      ],
-      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -26212,19 +26064,6 @@
       "has_shebang": false
     },
     {
-      "path": "usr/lib/systemd/system/mios-compositor.service",
-      "hint": "Priority, cores and graphics memory for every compositor ([desktop.compositor]). Not root: root could write to",
-      "related": [
-        "src/mios-rs/miosd/src/compositor.rs",
-        "usr/share/doc/mios/compositor-priority.md",
-        "usr/lib/systemd/system-preset/90-mios.preset"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/lib/systemd/system/mios-compute.target",
       "hint": "Defines the compute systemd target for MiOS, representing a compute/worker node.",
       "related": [
@@ -27104,48 +26943,6 @@
         "usr/share/mios/mios.toml [identity]",
         "tools/native/mios-unit-gen (operator-identity)",
         "usr/share/doc/mios/guides/deploy.md"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/lib/systemd/system/mios-owui-accounts.service",
-      "hint": "Oneshot that makes Open WebUI's accounts follow the MiOS accounts ([owui.accounts]): the people in PostgreSQL and the owner, admin only when MiOS says so, after a copy of webui.db.",
-      "related": [
-        "/usr/libexec/mios/mios-owui-accounts",
-        "/usr/lib/mios/mios_owui_accounts.py",
-        "mios-owui-accounts.timer",
-        "mios-open-webui.service",
-        "mios-pgvector.service"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/lib/systemd/system/mios-owui-accounts.timer",
-      "hint": "systemd timer that re-runs mios-owui-accounts.service, so a person added, removed or made an administrator in MiOS is so in Open WebUI within one interval.",
-      "related": [
-        "/usr/lib/systemd/system/mios-owui-accounts.service",
-        "/usr/share/mios/mios.toml [owui.accounts]"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/lib/systemd/system/mios-owui-signin.service",
-      "hint": "Open WebUI's address for people and programs ([ports].open_webui): passes every request on to Open WebUI on loopback and signs a person in through its trusted header, the person the Portal's session or the kernel names.",
-      "related": [
-        "/usr/libexec/mios/mios-owui-signin",
-        "/usr/lib/mios/mios_owui_accounts.py",
-        "mios-open-webui.service",
-        "mios-owui-accounts.service",
-        "mios-agent-pipe.service"
       ],
       "functions": [],
       "doc": null,
@@ -28644,10 +28441,9 @@
     },
     {
       "path": "usr/lib/systemd/user/mios-shell-settings.service",
-      "hint": "Rewrites the desktop shell's theme.json (colours, panel and menu settings) and the look of all other programs from mios.toml.",
+      "hint": "Rewrites the desktop shell's theme.json (colours, panel and menu settings) from mios.toml.",
       "related": [
         "usr/libexec/mios/mios-sync-theme",
-        "usr/libexec/mios/mios-theme-render",
         "usr/share/mios/quickshell/Theme.qml"
       ],
       "functions": [],
@@ -32341,7 +32137,8 @@
         "mios-flatpak-init.service"
       ],
       "functions": [
-        "_log"
+        "_log",
+        "_toml_get"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -32375,15 +32172,17 @@
     },
     {
       "path": "usr/libexec/mios/mios-flatpak-overrides-apply",
-      "hint": "Gives every Flatpak app the MiOS permissions and environment from mios.toml: folders of the shared look, cursor, and how apps draw (Wayland and the newest renderer, software rendering on WSLg). With --environment only the environment.",
+      "hint": "Executes `flatpak override` to apply global theme, portal, and cursor settings from `mios.toml` to all flatpak applications, ensuring consistent UI styling across the system.",
       "related": [
         "/usr/libexec/mios/mios-flatpak-overrides-apply",
-        "/usr/libexec/mios/mios-flatpak-init",
+        "/etc/mios/mios.toml",
         "/usr/share/mios/mios.toml",
-        "mios-hermes-firstboot"
+        "mios-hermes-firstboot",
+        "mios-flatpak-init",
+        "mios-cursor-ensure"
       ],
       "functions": [
-        "main"
+        "_toml_get"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -33443,24 +33242,6 @@
       "has_shebang": true
     },
     {
-      "path": "usr/libexec/mios/mios-owui-accounts",
-      "hint": "Makes Open WebUI's accounts follow the MiOS accounts on this machine: the people in PostgreSQL and the owner, each <name>@[owui.accounts].email_domain, admin only when MiOS says so; the owner's account from before becomes the owner's with its chats; a copy of webui.db first.",
-      "related": [
-        "usr/lib/mios/mios_owui_accounts.py",
-        "usr/libexec/mios/mios-owui-signin",
-        "mios-owui-accounts.service",
-        "mios-owui-accounts.timer",
-        "usr/share/mios/mios.toml"
-      ],
-      "functions": [
-        "run",
-        "main"
-      ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "usr/libexec/mios/mios-owui-apply-knowledge",
       "hint": "Registers the authoritative MiOS knowledge corpus from FHS paths into the Open WebUI database, linking specific files and their content to the MiOS-Agent model row for RAG-enabled context.",
       "related": [
@@ -33595,30 +33376,6 @@
         "mios-llm-light"
       ],
       "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "usr/libexec/mios/mios-owui-signin",
-      "hint": "Open WebUI's front door on [ports].open_webui: passes everything on to Open WebUI on [ports].open_webui_app, and signs a person in through Open WebUI's trusted header only when MiOS knows who it is (the Portal's session, or the kernel naming a person's own program). The header's name is this machine's secret; a client's copy is removed.",
-      "related": [
-        "usr/lib/mios/mios_owui_accounts.py",
-        "usr/libexec/mios/mios-owui-accounts",
-        "usr/lib/mios/mios_callers.py",
-        "usr/lib/mios/agent-pipe/mios_pipe/auth.py (/portal/session)",
-        "mios-owui-signin.service",
-        "usr/share/mios/mios.toml"
-      ],
-      "functions": [
-        "local_name",
-        "in_own_login",
-        "own_page",
-        "raw_target",
-        "strip",
-        "SignIn",
-        "main"
-      ],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -33763,7 +33520,7 @@
     },
     {
       "path": "usr/libexec/mios/mios-portal-probe",
-      "hint": "MiOS-Portal live probe: launches an isolated headless MiOS-Portal (temporary profile, its own memory-capped user scope, Marionette) and checks (layout) the sketch layout against [desktop.portal.gecko.layout] with per-state screenshots and DOM geometry, (beyond) that what comes next in a page lies under its pinned panels, (assistants) that the browser still puts a question into an assistant's text box, or (egress) that no DNS lookup or socket leaves loopback, tracking every process of the scope's cgroup (the real firefox-bin and its children, never a wrapper PID).",
+      "hint": "MiOS-Portal live probe: launches an isolated headless MiOS-Portal (temporary profile, its own memory-capped user scope, Marionette) and checks (layout) the sketch layout against [desktop.portal.gecko.layout] with per-state screenshots and DOM geometry, (beyond) that what comes next in a page lies under its pinned panels, or (egress) that no DNS lookup or socket leaves loopback, tracking every process of the scope's cgroup (the real firefox-bin and its children, never a wrapper PID).",
       "related": [
         "usr/share/mios/mios.toml",
         "src/mios-portal/install/",
@@ -35008,8 +34765,6 @@
       "functions": [
         "_resolve_hwnd",
         "_show_window",
-        "_force_pick",
-        "_force_close_linux",
         "usage",
         "_exec_post",
         "_exec_get",
@@ -38978,21 +38733,6 @@
         "tests/test-mcp-federation.py",
         "tests/test-blender-mcp-real.py",
         "tests/test-blender-mcp-live.py"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/share/doc/mios/compositor-priority.md",
-      "hint": "Why and how MiOS gives every compositor priority, the fewest processor cores and its graphics memory; what the rights allow, what each make of graphics card supports, the measurements, how to check and switch off.",
-      "related": [
-        "usr/share/mios/mios.toml",
-        "src/mios-rs/miosd/src/compositor.rs",
-        "src/mios-rs/miosd/src/bin/mios-compositor-exec.rs",
-        "usr/share/mios/hyprland/plugins/mios-pacing/fork_guard.hpp",
-        "usr/lib/systemd/system/mios-compositor.service"
       ],
       "functions": [],
       "doc": null,
@@ -45179,35 +44919,11 @@
       "has_shebang": false
     },
     {
-      "path": "usr/share/mios/hyprland/plugins/mios-pacing/fork_guard.hpp",
-      "hint": "mios-pacing fork guard: lets the compositor be pinned to a few cores without pinning what it starts.",
-      "related": [
-        "src/mios-rs/miosd/src/compositor.rs",
-        "usr/share/mios/hyprland/plugins/mios-pacing/main.cpp"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/share/mios/hyprland/plugins/mios-pacing/main.cpp",
       "hint": "mios-pacing -- a per-output compositor frame cap for Hyprland 0.57 (MiOS original source; [desktop.framerate]).",
       "related": [
         "usr/share/mios/hyprland/plugins/mios-pacing/pacing.hpp",
         "usr/share/mios/hyprland/plugins/mios-pacing/Makefile"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/share/mios/hyprland/plugins/mios-pacing/nice_cap.hpp",
-      "hint": "mios-pacing: gives up CAP_SYS_NICE. On Intel and NVIDIA cards the desktop session starts Hyprland through",
-      "related": [
-        "src/mios-rs/miosd/src/bin/mios-compositor-exec.rs",
-        "usr/share/mios/hyprland/plugins/mios-pacing/main.cpp"
       ],
       "functions": [],
       "doc": null,
@@ -45233,15 +44949,6 @@
         "usr/share/mios/hyprland/plugins/mios-pacing/capture_guard.hpp",
         "usr/share/mios/hyprland/plugins/mios-pacing/Makefile"
       ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/share/mios/hyprland/plugins/mios-pacing/tests/fork_guard_test.cpp",
-      "hint": "Host test of the fork guard: what a pinned process starts gets every core, the process itself stays pinned.",
-      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -45654,7 +45361,7 @@
     },
     {
       "path": "usr/share/mios/openwebui/tools/mios_computer_use.py",
-      "hint": "Open WebUI tools for desktop interaction (screenshot, AT-SPI grounding, input) and document generation; every call runs on the host through agent-pipe /v1/dispatch for the signed-in person, never through a socket in the container.",
+      "hint": "Provides Open WebUI tools for direct desktop interaction (vision, AT-SPI grounding, input actions) and document generation via the mios-launcher.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tools.md",
@@ -45726,7 +45433,7 @@
     },
     {
       "path": "usr/share/mios/owui/tools/mios_verbs.py",
-      "hint": "Typed Open WebUI tools for the MiOS verbs (open_app, searches, windows, services); every call runs on the host through agent-pipe /v1/dispatch for the signed-in person, never through a socket in the container.",
+      "hint": "Provides typed Python tools for the LLM to directly invoke MiOS shell verbs (launch_app, everything_search, mios_apps, mios_find) via a local Unix sock...",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tools.md",

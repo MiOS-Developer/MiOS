@@ -879,6 +879,8 @@ fields = [
 { key = "remote.rdp.native.progressive_quant", label = "Progressive wavelet quantization (6 = most detail)", min = 6, max = 15 },
 { key = "remote.rdp.redirect.microphone", label = "Allow microphone forwarding when the client enables it" },
 { key = "remote.rdp.native.microphone_queue_packets", min = 1, max = 128 },
+{ key = "remote.rdp.native.microphone_poll_ms", min = 250, max = 2000 },
+{ key = "remote.rdp.native.microphone_idle_stop_ms", label = "Close the client microphone this long after the last app stops listening (ms)", min = 0, max = 60000 },
 { key = "remote.rdp.redirect.audio_output", label = "Forward session audio to the client's speakers" },
 { key = "remote.rdp.native.speaker_packet_ms", min = 10, max = 100 },
 { key = "remote.rdp.native.speaker_max_latency_ms", label = "Speaker latency limit: withhold waves while this much audio is unconfirmed (ms)", min = 10, max = 2000 },
@@ -893,6 +895,7 @@ fields = [
 { key = "remote.rdp.native.camera_max_devices", min = 1, max = 8 },
 { key = "remote.rdp.native.camera_poll_ms", min = 250, max = 2000 },
 { key = "remote.rdp.native.camera_timeout_ms", min = 2000, max = 30000 },
+{ key = "remote.rdp.native.camera_idle_stop_ms", label = "Stop the client camera this long after the last app stops watching (ms)", min = 0, max = 60000 },
 { key = "remote.rdp.native.camera_provider_restarts", label = "Camera provider restarts after a decoder exit (0 closes the camera)", min = 0, max = 8 },
 { key = "remote.rdp.native.camera_v4l2", label = "Serve V4L2-only apps too" },
 { key = "remote.rdp.native.camera_v4l2_library", label = "PipeWire V4L2 compatibility library" },
@@ -4463,6 +4466,8 @@ audio_server = ""
 audio_recovery_attempts = 60
 audio_recovery_interval_ms = 500
 microphone_queue_packets = 8
+microphone_poll_ms = 500
+microphone_idle_stop_ms = 3000
 speaker_packet_ms = 20
 speaker_max_latency_ms = 200
 speaker_idle_ms = 500
@@ -4474,6 +4479,7 @@ camera_max_fps = 30
 camera_max_devices = 4
 camera_poll_ms = 500
 camera_timeout_ms = 10000
+camera_idle_stop_ms = 3000
 camera_provider_restarts = 3
 camera_v4l2 = true
 camera_v4l2_library = "/usr/lib64/pipewire-0.3/v4l2/libpw-v4l2.so"

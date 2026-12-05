@@ -53,6 +53,10 @@ pub struct Native {
     pub audio_recovery_attempts: u32,
     pub audio_recovery_interval_ms: u64,
     pub microphone_queue_packets: usize,
+    /// How often the session microphone source is checked for applications reading it.
+    pub microphone_poll_ms: u64,
+    /// The client microphone stays open this long after the last application stopped reading.
+    pub microphone_idle_stop_ms: u64,
     pub speaker_packet_ms: u32,
     pub speaker_max_latency_ms: u32,
     pub speaker_idle_ms: u32,
@@ -64,6 +68,8 @@ pub struct Native {
     pub camera_max_devices: usize,
     pub camera_poll_ms: u64,
     pub camera_timeout_ms: u64,
+    /// A client camera stays open this long after the last application stopped reading.
+    pub camera_idle_stop_ms: u64,
     /// Bounded provider restarts after the native decoder process exits (a
     /// consumer whose buffer negotiation fails ends it); 0 closes the camera.
     pub camera_provider_restarts: u32,
@@ -131,6 +137,8 @@ impl Default for Native {
             audio_recovery_attempts: 60,
             audio_recovery_interval_ms: 500,
             microphone_queue_packets: 8,
+            microphone_poll_ms: 500,
+            microphone_idle_stop_ms: 3000,
             speaker_packet_ms: 20,
             speaker_max_latency_ms: 200,
             speaker_idle_ms: 500,
@@ -142,6 +150,7 @@ impl Default for Native {
             camera_max_devices: 4,
             camera_poll_ms: 500,
             camera_timeout_ms: 10000,
+            camera_idle_stop_ms: 3000,
             camera_provider_restarts: 3,
             camera_v4l2: true,
             camera_v4l2_library: "/usr/lib64/pipewire-0.3/v4l2/libpw-v4l2.so".into(),
@@ -396,6 +405,9 @@ impl Config {
         if self.native.audio_control_program.is_empty() || self.native.audio_control_program.contains('\0') || !(1..=128).contains(&self.native.microphone_queue_packets) {
             bail!("audio_control_program must be nonempty and microphone_queue_packets must be 1..=128");
         }
+        if !(250..=2000).contains(&self.native.microphone_poll_ms) || self.native.microphone_idle_stop_ms > 60000 {
+            bail!("microphone_poll_ms must be 250..=2000 and microphone_idle_stop_ms 0..=60000");
+        }
         let server = &self.native.audio_server;
         if !server.is_empty()
             && (!server.starts_with("unix:/") || server.len() > 512 || server.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control()))
@@ -436,7 +448,7 @@ impl Config {
         if !(16..=1920).contains(&n.camera_max_width) || !(16..=1080).contains(&n.camera_max_height)
             || !(1..=60).contains(&n.camera_max_fps) || !(1..=8).contains(&n.camera_max_devices)
             || !(250..=2000).contains(&n.camera_poll_ms) || !(2000..=30000).contains(&n.camera_timeout_ms)
-            || n.camera_provider_restarts > 8
+            || n.camera_provider_restarts > 8 || n.camera_idle_stop_ms > 60000
             || n.camera_video_program.is_empty() || n.camera_graph_program.is_empty() {
             bail!("invalid native camera program, resolution, FPS, device or timing bounds");
         }
@@ -484,6 +496,21 @@ impl Config {
             format!("unix:/run/user/{}/pulse/native", self.operator_uid)
         } else {
             self.native.audio_server.clone()
+        }
+    }
+
+    /// PipeWire runtime directory behind the audio server: PipeWire-Pulse
+    /// listens on `<runtime>/pulse/native` next to `<runtime>/pipewire-0`.
+    /// Session microphone readers are looked up there.
+    pub fn audio_pipewire_runtime(&self) -> PathBuf {
+        let server = self.pulse_server();
+        let socket = Path::new(server.strip_prefix("unix:").unwrap_or(&server));
+        match socket.parent() {
+            Some(pulse) if pulse.file_name().is_some_and(|n| n == "pulse") => {
+                pulse.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("/"))
+            }
+            _ if !self.native.camera_pipewire_runtime.is_empty() => PathBuf::from(&self.native.camera_pipewire_runtime),
+            _ => PathBuf::from(format!("/run/user/{}", self.operator_uid)),
         }
     }
 
@@ -581,6 +608,11 @@ mod tests {
         }
         let mut cfg = Config::default(); cfg.native.audio_control_program.clear();
         assert!(cfg.validate().is_err());
+        for (poll, idle, ok) in [(500, 3000, true), (250, 0, true), (2000, 60000, true), (249, 3000, false), (2001, 3000, false), (500, 60001, false)] {
+            let mut cfg = Config::default();
+            (cfg.native.microphone_poll_ms, cfg.native.microphone_idle_stop_ms) = (poll, idle);
+            assert_eq!(cfg.validate().is_ok(), ok, "{poll} {idle}");
+        }
     }
     #[test]
     fn speaker_and_recovery_settings_are_bounded() {
@@ -670,6 +702,24 @@ mod tests {
         restarts.validate().unwrap();
         restarts.native.camera_provider_restarts = 9;
         assert!(restarts.validate().is_err());
+        let mut idle = Config::default();
+        assert_eq!(idle.native.camera_idle_stop_ms, 3000);
+        idle.native.camera_idle_stop_ms = 0;
+        idle.validate().unwrap();
+        idle.native.camera_idle_stop_ms = 60001;
+        assert!(idle.validate().is_err());
+    }
+
+    #[test]
+    fn microphone_readers_are_looked_up_behind_the_audio_server() {
+        let mut c = Config::default();
+        assert_eq!(c.audio_pipewire_runtime(), PathBuf::from("/run/user/1000"));
+        c.native.audio_server = "unix:/run/user/1000/mios-nested-desktop-7/pulse/native".into();
+        assert_eq!(c.audio_pipewire_runtime(), PathBuf::from("/run/user/1000/mios-nested-desktop-7"));
+        c.native.audio_server = "unix:/var/tmp/lab/a/native".into();
+        assert_eq!(c.audio_pipewire_runtime(), PathBuf::from("/run/user/1000"));
+        c.native.camera_pipewire_runtime = "/var/tmp/lab/a".into();
+        assert_eq!(c.audio_pipewire_runtime(), PathBuf::from("/var/tmp/lab/a"));
     }
 
     #[test]

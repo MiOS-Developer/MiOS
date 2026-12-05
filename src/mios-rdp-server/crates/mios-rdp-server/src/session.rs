@@ -145,6 +145,7 @@ impl Session {
 
     /// Connection over: stop capture/encode, release input, hand the cursor back, linger the output.
     pub fn end_connection(&self, result: &ServerResult<()>) {
+        self.stats.connections_ended.fetch_add(1, Ordering::AcqRel);
         self.stats.bitmap_write.lock().expect("bitmap write").clear();
         let dur = self.connected_at.lock().expect("t").take().map(|t| t.elapsed()).unwrap_or_default();
         let peer = self.peer.lock().expect("peer").map(|p| p.to_string()).unwrap_or_default();

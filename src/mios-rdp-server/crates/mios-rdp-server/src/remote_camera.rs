@@ -1,5 +1,5 @@
-// AI-hint: Connection-local RDPECAM server channels feed native PipeWire Video/Source nodes through bounded decoder pipes. Only client-selected cameras are advertised; connection close removes its nodes.
-// AI-related: config.rs, pipeline.rs, main.rs, src/mios-rdp-server/prepare.rs, usr/share/mios/mios.toml
+// AI-hint: Connection-local RDPECAM server channels feed native PipeWire Video/Source nodes through bounded decoder pipes. Only client-selected cameras are advertised; a node is published from the client's media type list without capturing, the client stream starts only while an application reads the node and stops camera_idle_stop_ms after the last reader; connection close removes its nodes.
+// AI-related: config.rs, pipeline.rs, main.rs, demand.rs, src/mios-rdp-server/prepare.rs, usr/share/mios/mios.toml
 // AI-functions: Factory, Enumerator, Camera, Worker, select_media
 
 use crate::{config::Config, pipeline::PipeStats};
@@ -17,7 +17,7 @@ use ironrdp_server::{Acceptor, ServerEvent, StaticChannelFactory};
 use ironrdp_svc::ChannelFlags;
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::{
     Arc, Mutex,
@@ -227,6 +227,9 @@ struct Camera {
     media: Option<MediaType>,
     frames: Option<mpsc::SyncSender<Vec<u8>>>,
     outstanding: bool,
+    /// An application reads this camera's node. Until the media type is known
+    /// the device is still activated once to read its formats, but no stream
+    /// starts before a reader.
     wanted: bool,
     capture_owner: Arc<Mutex<Option<u32>>>,
     siblings: Arc<Mutex<BTreeMap<String, u32>>>,
@@ -267,14 +270,18 @@ impl Camera {
             media: None,
             frames: None,
             outstanding: false,
-            wanted: true,
+            wanted: false,
             capture_owner: Arc::new(Mutex::new(None)),
             siblings: Arc::new(Mutex::new(BTreeMap::new())),
             waiting: Arc::new(AtomicBool::new(false)),
         }
     }
+    /// Formats are still unknown: the device is activated once to read them.
+    fn discovering(&self) -> bool {
+        self.media.is_none()
+    }
     fn activate(&mut self) -> Vec<DvcMessage> {
-        if !self.wanted || self.stop.load(Ordering::Acquire) {
+        if !(self.wanted || self.discovering()) || self.stop.load(Ordering::Acquire) {
             return vec![];
         }
         let mut owner = self.capture_owner.lock().unwrap();
@@ -310,7 +317,7 @@ impl Camera {
                         continue;
                     };
                     let camera = camera.processor_mut();
-                    if camera.state == State::Waiting && camera.wanted {
+                    if camera.state == State::Waiting && (camera.wanted || camera.discovering()) {
                         let messages = camera.activate();
                         if !messages.is_empty() {
                             return encode_dvc_messages(id, messages, ChannelFlags::SHOW_PROTOCOL)
@@ -394,6 +401,12 @@ impl DvcProcessor for Camera {
                 self.fail("client camera permission or capture failed")
             }
             DevicePdu::SuccessResponse => match self.state {
+                // The reader left, or the provider restarted, while the
+                // device activated: no stream without a reader.
+                State::Activating if self.media.is_some() && !self.wanted => {
+                    self.state = State::Deactivating;
+                    self.message(DevicePdu::DeactivateDeviceRequest)
+                }
                 State::Activating if self.media.is_some() => {
                     self.state = State::Starting;
                     self.message(DevicePdu::StartStreamsRequest(vec![StartStreamInfo {
@@ -469,11 +482,11 @@ impl DvcProcessor for Camera {
                         self.stats.camera_workers.fetch_sub(1, Ordering::AcqRel);
                         return Ok(self.fail(&format!("camera worker: {error}")));
                     }
-                    self.state = State::Starting;
-                    self.message(DevicePdu::StartStreamsRequest(vec![StartStreamInfo {
-                        stream_index: self.stream,
-                        media_type: media,
-                    }]))
+                    // The native node publishes this format by itself; the client
+                    // stream starts only when an application reads the node.
+                    tracing::info!(device=%self.display_name, "remote camera published; capture waits for an application");
+                    self.state = State::Deactivating;
+                    self.message(DevicePdu::DeactivateDeviceRequest)
                 } else {
                     self.fail("no supported camera format within configured resolution/FPS bounds")
                 }
@@ -642,10 +655,9 @@ impl Worker {
                 .retain(|v| v["name"] != name);
             self.stats.camera_restarts.fetch_add(1, Ordering::AcqRel);
             tracing::warn!(device=%self.display_name, error=%result.unwrap_err(), restarts, "restarting native camera provider");
-            // Stop, then want again: the client restarts its stream (a fresh
-            // key frame) and the new provider is primed exactly like the first.
+            // Stop the client stream; a reader of the new provider starts it
+            // again, so the decoder gets a fresh key frame.
             self.action(0, false);
-            self.action(0, true);
             while rx.try_recv().is_ok() {}
         };
         if let Err(error) = result {
@@ -663,60 +675,13 @@ impl Worker {
         self.stats.camera_workers.fetch_sub(1, Ordering::AcqRel);
     }
     fn read_graph(&self, name: &str) -> anyhow::Result<Option<Vec<u8>>> {
-        let mut child = Command::new(&self.cfg.native.camera_graph_program)
-            .args(["-N", name])
-            .env("PIPEWIRE_RUNTIME_DIR", pipewire_runtime(&self.cfg))
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let result = (|| -> anyhow::Result<Option<Vec<u8>>> {
-            let mut output = child
-                .stdout
-                .take()
-                .ok_or_else(|| anyhow::anyhow!("camera graph pipe missing"))?;
-            nonblocking(&output)?;
-            let mut result = Vec::new();
-            let deadline = Instant::now() + Duration::from_secs(2);
-            loop {
-                if self.stop.load(Ordering::Acquire) || !self.session_alive.load(Ordering::Acquire)
-                {
-                    return Ok(None);
-                }
-                if Instant::now() >= deadline {
-                    anyhow::bail!("native camera graph inspection timed out");
-                }
-                let mut bytes = [0u8; 8192];
-                match output.read(&mut bytes) {
-                    Ok(0) => {
-                        if let Some(status) = child.try_wait()? {
-                            if !status.success() {
-                                anyhow::bail!("native camera graph inspection failed");
-                            }
-                            return Ok(Some(result));
-                        }
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
-                    Ok(n) => {
-                        if result.len() + n > 1024 * 1024 {
-                            anyhow::bail!("camera graph response exceeds bound");
-                        }
-                        result.extend_from_slice(&bytes[..n]);
-                    }
-                    Err(e)
-                        if matches!(
-                            e.kind(),
-                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
-                        ) =>
-                    {
-                        std::thread::sleep(Duration::from_millis(5))
-                    }
-                    Err(e) => return Err(e.into()),
-                }
-            }
-        })();
-        let _ = child.kill();
-        let _ = child.wait();
-        result
+        crate::demand::read_graph(
+            &self.cfg.native.camera_graph_program,
+            &pipewire_runtime(&self.cfg),
+            &["-N", name],
+            1024 * 1024,
+            || self.stop.load(Ordering::Acquire) || !self.session_alive.load(Ordering::Acquire),
+        )
     }
     fn run_video(&self, rx: &mpsc::Receiver<Vec<u8>>, name: &str) -> anyhow::Result<()> {
         let mut cmd = Command::new(&self.cfg.native.camera_video_program);
@@ -739,7 +704,8 @@ impl Worker {
             let mut pending: Option<(Vec<u8>, usize)> = None;
             let mut poll_at = Instant::now();
             let mut next_frame = Instant::now();
-            let mut desired = true;
+            // No client capture until an application reads the node.
+            let mut demand = crate::demand::Demand::new(self.cfg.native.camera_idle_stop_ms);
             let mut node_seen = false;
             let started = Instant::now();
             let mut last_sample = Instant::now();
@@ -755,9 +721,8 @@ impl Worker {
                         break;
                     };
                     if let Some((id, active, formats_ready)) = video_node(&output, name) {
-                        // A provider node exists before its first decoded caps.
-                        // Stopping capture here leaves camera consumers with an
-                        // empty format list and no way to request a stream.
+                        // The provider publishes its format from a local primer
+                        // frame, before any client frame (see pipeline_args).
                         if !formats_ready {
                             if started.elapsed() > Duration::from_millis(self.cfg.native.camera_timeout_ms) {
                                 anyhow::bail!("native camera did not publish usable video formats");
@@ -779,10 +744,9 @@ impl Worker {
                         } else {
                             nodes.push(entry);
                         }
-                        if active != desired {
-                            desired = active;
-                            self.action(0, active);
-                            if active {
+                        if let Some(open) = demand.update(active, Instant::now()) {
+                            self.action(0, open);
+                            if open {
                                 last_sample = Instant::now();
                             }
                         }
@@ -801,7 +765,7 @@ impl Worker {
                     // waiting for it is not a stalled camera.
                     last_sample = Instant::now();
                 }
-                if desired
+                if demand.is_open()
                     && last_sample.elapsed()
                         > Duration::from_millis(self.cfg.native.camera_timeout_ms)
                 {
@@ -838,7 +802,7 @@ impl Worker {
                         self.stats.camera_frames.fetch_add(1, Ordering::Relaxed);
                         next_frame = Instant::now() + interval;
                     }
-                } else if desired && Instant::now() >= next_frame {
+                } else if demand.is_open() && Instant::now() >= next_frame {
                     self.action(1, true);
                     next_frame = Instant::now() + interval;
                 }
@@ -851,27 +815,35 @@ impl Worker {
         result
     }
 }
+/// The provider: a local black primer frame, then the decoded client stream,
+/// joined by `concat` in front of one fixed BGRA output. The primer's caps make
+/// pipewiresink publish the node's format before any client frame exists, so
+/// pickers list the camera while the client camera stays off. The sink copies
+/// into its own PipeWire buffers (use-bufferpool=false): a pooled primer frame
+/// would leave the pool unusable for the decoded stream that follows.
 fn pipeline_args(media: MediaType, name: &str, display_name: &str) -> Vec<String> {
-    let mut args: Vec<String> = [
-        "-q",
-        "fdsrc",
-        "fd=0",
-        "blocksize=65536",
-        "do-timestamp=true",
-        "!",
-    ]
-    .into_iter()
-    .map(String::from)
-    .collect();
+    let fps = format!("{}/{}", media.frame_rate_numerator, media.frame_rate_denominator);
+    let mut args: Vec<String> = vec![
+        "-q".into(),
+        "videotestsrc".into(),
+        "num-buffers=1".into(),
+        "pattern=black".into(),
+        "!".into(),
+        format!("{},framerate={fps}", output_caps(media)),
+        "!".into(),
+        "c.".into(),
+        "fdsrc".into(),
+        "fd=0".into(),
+        "blocksize=65536".into(),
+        "do-timestamp=true".into(),
+        "!".into(),
+    ];
     let decode = match media.format {
         MediaFormat::H264 => vec![
             "h264parse".into(),
             "!".into(),
             "capssetter".into(),
-            format!(
-                "caps=video/x-h264,framerate=(fraction){}/{}",
-                media.frame_rate_numerator, media.frame_rate_denominator
-            ),
+            format!("caps=video/x-h264,framerate=(fraction){fps}"),
             "!".into(),
             "openh264dec".into(),
         ],
@@ -880,10 +852,7 @@ fn pipeline_args(media: MediaType, name: &str, display_name: &str) -> Vec<String
             "rawvideoparse".into(),
             format!("width={}", media.width),
             format!("height={}", media.height),
-            format!(
-                "framerate={}/{}",
-                media.frame_rate_numerator, media.frame_rate_denominator
-            ),
+            format!("framerate={fps}"),
             format!(
                 "format={}",
                 match format {
@@ -898,7 +867,11 @@ fn pipeline_args(media: MediaType, name: &str, display_name: &str) -> Vec<String
     args.extend([
         "!".into(),
         "capssetter".into(),
-        format!("caps=video/x-raw,framerate=(fraction){}/{}",media.frame_rate_numerator,media.frame_rate_denominator),
+        format!("caps=video/x-raw,framerate=(fraction){fps}"),
+        "!".into(),
+        "c.".into(),
+        "concat".into(),
+        "name=c".into(),
         "!".into(),
         "videoconvert".into(),
         "!".into(),
@@ -915,11 +888,18 @@ fn pipeline_args(media: MediaType, name: &str, display_name: &str) -> Vec<String
                 .map(String::from),
         );
     }
+    // Primer and client stream reach the sink with identical caps.
+    args.extend([
+        "capssetter".into(),
+        "replace=true".into(),
+        format!("caps={},framerate=(fraction){fps},pixel-aspect-ratio=(fraction)1/1", output_caps(media)),
+        "!".into(),
+    ]);
     // The internal node name carries connection ownership; the label is what
     // pickers show. media.role=Camera is what camera pickers filter on
     // (xdg-desktop-portal Camera, WirePlumber portal access, libwebrtc).
     let label = camera_description(display_name);
-    args.extend(["pipewiresink".into(),"mode=provide".into(),"sync=false".into(),"async=false".into(),format!("stream-properties=\"props,node.name=(string){name},node.description=(string)\\\"{label}\\\",node.nick=(string)MiOS-Remote-Camera,media.class=(string)Video/Source,media.type=(string)Video,media.role=(string)Camera,media.category=(string)Capture,device.icon-name=(string)camera-web,node.virtual=(boolean)true\"")]);
+    args.extend(["pipewiresink".into(),"use-bufferpool=false".into(),"mode=provide".into(),"sync=false".into(),"async=false".into(),format!("stream-properties=\"props,node.name=(string){name},node.description=(string)\\\"{label}\\\",node.nick=(string)MiOS-Remote-Camera,media.class=(string)Video/Source,media.type=(string)Video,media.role=(string)Camera,media.category=(string)Capture,device.icon-name=(string)camera-web,node.virtual=(boolean)true\"")]);
     args
 }
 const PROVIDER_EXITED: &str = "native video process exited";
@@ -1209,6 +1189,90 @@ mod tests {
         );
     }
     #[test]
+    fn camera_formats_are_published_without_starting_a_stream() {
+        // The provider programs exit at once: only the protocol is under test.
+        let mut cfg = Config::default();
+        cfg.native.camera_video_program = "true".into();
+        cfg.native.camera_graph_program = "true".into();
+        cfg.native.camera_provider_restarts = 0;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut c = Camera::new(cfg, Arc::new(PipeStats::default()), tx, Arc::new(AtomicBool::new(true)),
+            ProtocolVersion::V2, "test-camera".into(), "Synthetic camera".into());
+        assert!(matches!(pdu(&c.start(1).unwrap()), DevicePdu::ActivateDeviceRequest), "formats are read once");
+        assert!(matches!(pdu(&response(&mut c, DevicePdu::SuccessResponse)), DevicePdu::StreamListRequest));
+        assert!(matches!(
+            pdu(&response(&mut c, DevicePdu::StreamListResponse(vec![StreamDescription::color(true, true)]))),
+            DevicePdu::MediaTypeListRequest(0)
+        ));
+        let offered = response(&mut c, DevicePdu::MediaTypeListResponse(vec![media(MediaFormat::H264)]));
+        assert!(
+            matches!(pdu(&offered), DevicePdu::DeactivateDeviceRequest),
+            "no StartStreamsRequest before an application reads the camera: {:?}",
+            pdu(&offered)
+        );
+        assert_eq!(c.media, Some(media(MediaFormat::H264)), "the format the node publishes");
+        assert!(response(&mut c, DevicePdu::SuccessResponse).is_empty());
+        assert_eq!(c.state, State::Dormant);
+        assert!(c.demand(false).is_empty(), "no reader, nothing to stop");
+        // A reader starts the client stream, the last reader leaving stops it.
+        assert!(matches!(pdu(&c.demand(true)), DevicePdu::ActivateDeviceRequest));
+        assert!(matches!(pdu(&response(&mut c, DevicePdu::SuccessResponse)), DevicePdu::StartStreamsRequest(_)));
+        assert!(matches!(pdu(&response(&mut c, DevicePdu::SuccessResponse)), DevicePdu::SampleRequest(0)));
+        assert!(matches!(pdu(&c.demand(false)), DevicePdu::StopStreamsRequest));
+        assert!(matches!(pdu(&response(&mut c, DevicePdu::SuccessResponse)), DevicePdu::DeactivateDeviceRequest));
+        assert!(response(&mut c, DevicePdu::SuccessResponse).is_empty());
+        assert_eq!(c.state, State::Dormant);
+        c.stop.store(true, Ordering::Release);
+    }
+    #[test]
+    fn a_reader_gone_during_activation_starts_no_stream() {
+        // The worker withdraws demand (the reader left, or the provider
+        // restarted) before the client confirmed the activation.
+        let mut c = camera();
+        c.media = Some(media(MediaFormat::I420));
+        c.state = State::Dormant;
+        assert!(matches!(pdu(&c.demand(true)), DevicePdu::ActivateDeviceRequest));
+        assert!(c.demand(false).is_empty());
+        assert!(matches!(
+            pdu(&response(&mut c, DevicePdu::SuccessResponse)),
+            DevicePdu::DeactivateDeviceRequest
+        ), "no StartStreamsRequest once no application reads the camera");
+        assert!(response(&mut c, DevicePdu::SuccessResponse).is_empty());
+        assert_eq!(c.state, State::Dormant);
+        // A reader arriving while the device deactivates starts it afterwards.
+        assert!(matches!(pdu(&c.demand(true)), DevicePdu::ActivateDeviceRequest));
+        assert!(c.demand(false).is_empty());
+        assert!(c.demand(true).is_empty());
+        assert!(matches!(
+            pdu(&response(&mut c, DevicePdu::SuccessResponse)),
+            DevicePdu::StartStreamsRequest(_)
+        ));
+    }
+    #[test]
+    fn discovery_runs_for_every_device_while_none_streams() {
+        let mut first = camera();
+        let mut second = camera();
+        let owner = Arc::new(Mutex::new(None));
+        first.capture_owner = owner.clone();
+        second.capture_owner = owner.clone();
+        assert!(!first.start(1).unwrap().is_empty());
+        assert!(second.start(2).unwrap().is_empty(), "one device at a time");
+        assert_eq!(second.state, State::Waiting);
+        // The first device's formats are known and it idles without a reader:
+        // the next device reads its formats too.
+        first.media = Some(media(MediaFormat::I420));
+        first.state = State::Deactivating;
+        response(&mut first, DevicePdu::SuccessResponse);
+        assert_eq!(first.state, State::Dormant);
+        assert!(!first.wanted);
+        assert!(matches!(pdu(&second.activate()), DevicePdu::ActivateDeviceRequest));
+        // A device with known formats and no reader never activates.
+        let mut idle = camera();
+        idle.media = Some(media(MediaFormat::I420));
+        idle.state = State::Dormant;
+        assert!(idle.activate().is_empty());
+    }
+    #[test]
     fn camera_rejects_unsolicited_and_malformed_samples() {
         for (outstanding, bytes) in [(false, 320 * 240 * 3 / 2), (true, 7)] {
             let mut c = camera();
@@ -1387,6 +1451,8 @@ mod tests {
     }
 
     struct Synthetic {
+        /// StartStreamsRequests the synthetic client camera received.
+        starts: Arc<std::sync::atomic::AtomicUsize>,
         sink: Option<SampleSink>,
         count: u8,
         deny: bool,
@@ -1419,6 +1485,7 @@ mod tests {
             _: &[StartStreamInfo],
             sink: SampleSink,
         ) -> Result<(), ErrorCode> {
+            self.starts.fetch_add(1, Ordering::AcqRel);
             if self.format == MediaFormat::H264 {
                 self.encoder = Some(
                     crate::encode::OpenH264::new(
@@ -1487,6 +1554,7 @@ mod tests {
         samples: mpsc::Receiver<Vec<SvcMessage>>,
         to_client: VecDeque<SvcMessage>,
         to_server: VecDeque<SvcMessage>,
+        starts: Arc<std::sync::atomic::AtomicUsize>,
     }
     impl Wire {
         fn new(stats: Arc<PipeStats>, enabled: bool, deny: bool) -> Self {
@@ -1512,9 +1580,12 @@ mod tests {
             } else {
                 vec![]
             };
+            let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let client_starts = starts.clone();
             let listener = device.listener(
                 move || {
                     Some(Synthetic {
+                        starts: client_starts.clone(),
                         sink: None,
                         count: 0,
                         deny,
@@ -1544,6 +1615,7 @@ mod tests {
                 samples,
                 to_client,
                 to_server: VecDeque::new(),
+                starts,
             }
         }
         fn camera_state(&self) -> Option<State> {
@@ -1596,6 +1668,7 @@ mod tests {
     fn lab_config() -> Config {
         let mut cfg = Config::default();
         cfg.native.camera_poll_ms = 250;
+        cfg.native.camera_idle_stop_ms = 500;
         cfg.native.camera_pipewire_runtime =
             std::env::var("MIOS_RDP_CAMERA_TEST_RUNTIME").unwrap_or_default();
         cfg.native.camera_v4l2 = std::env::var("MIOS_RDP_CAMERA_TEST_V4L2").as_deref() != Ok("0");
@@ -1757,6 +1830,17 @@ mod tests {
         assert_eq!(node["consumers"]["v4l2"], v4l2_enabled && std::path::Path::new(&lab_config().native.camera_v4l2_library).is_file());
         let portal_sees_camera = picker_probe(&mut wire);
         assert_ne!(portal_sees_camera, Some(false), "camera portal must report a camera");
+        // Published and listed with its format, but the client camera is off:
+        // no StartStreamsRequest and no frame before an application reads it.
+        let settle = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < settle {
+            wire.pump();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(wire.starts.load(Ordering::Acquire), 0, "client camera started before any reader");
+        assert_eq!(stats.camera_frames.load(Ordering::Acquire), 0);
+        assert_eq!(wire.camera_state(), Some(State::Dormant));
+        assert_eq!(picker_nodes(&runtime).len(), 1, "pickers list the camera before any capture");
         assert!(!output.exists());
         let mut consumer = Command::new("gst-launch-1.0")
             .args([
@@ -1792,6 +1876,7 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+        assert_eq!(wire.starts.load(Ordering::Acquire), 1, "the reader started the client camera once");
         let bytes = std::fs::read(&output).unwrap();
         assert_eq!(bytes.len(), 320 * 240 * 3 / 2 * 12);
         let means: Vec<_> = bytes
@@ -1860,6 +1945,30 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+        // Two readers: the camera keeps streaming until the last one ends.
+        wait_for(&mut wire, 5, "camera must idle before two readers", |w| w.camera_state() == Some(State::Dormant));
+        let name = node["name"].as_str().unwrap().to_string();
+        let mut long = native_reader(&name, 90).stdout(Stdio::null()).spawn().unwrap();
+        let short_ok = run_pumped(&mut wire, &mut native_reader(&name, 6), 15);
+        assert_eq!(short_ok, Some(true));
+        assert!(long.try_wait().unwrap().is_none(), "the longer reader is still reading");
+        let hold = Instant::now() + Duration::from_millis(1000);
+        while Instant::now() < hold && long.try_wait().unwrap().is_none() {
+            wire.pump();
+            assert_eq!(wire.camera_state(), Some(State::Streaming), "a remaining reader keeps the camera on");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let long_status = loop {
+            wire.pump();
+            if let Some(status) = long.try_wait().unwrap() {
+                break status;
+            }
+            assert!(Instant::now() < deadline, "long reader timed out");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(long_status.success());
+        wait_for(&mut wire, 5, "camera must stop after the last reader", |w| w.camera_state() == Some(State::Dormant));
         let mut obs_verified = false;
         if let Some(script) = std::env::var_os("MIOS_RDP_CAMERA_OBS_FIXTURE") {
             let (w,h) = dimensions();
@@ -1879,7 +1988,6 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
-        let name = node["name"].as_str().unwrap().to_string();
         let mut v4l2 = json!(null);
         let v4l2_output =
             std::env::temp_dir().join(format!("mios-camera-v4l2-{}.bgra", std::process::id()));
@@ -1966,6 +2074,7 @@ mod tests {
             }
             assert!(stats.camera_sources.lock().unwrap().is_empty());
         }
+        let wire_starts = wire.starts.load(Ordering::Acquire);
         drop(wire);
         let deadline = Instant::now() + Duration::from_secs(5);
         while stats.camera_workers.load(Ordering::Acquire) != 0 {
@@ -2013,7 +2122,7 @@ mod tests {
         }
         println!(
             "MIOS_CAMERA_NATIVE_PROOF {}",
-            json!({"frames":12,"bytes":bytes.len(),"luma_means":means,"source":node,"output":output,"advertised_video_format":true,"native_format":"BGRA","installed_obs_consumer":obs_verified,"picker_node":pickers[0],"portal_camera":portal_sees_camera,"v4l2":v4l2,"provider_restart":restart,"negatives":negatives,"consumer_dimensions_forced":false,"permission_controls":true,"consumer_idle_deactivates":true,"consumer_reopen_resumes":true,"hot_remove":hot_remove,"enumeration_close":enumeration_close,"disconnect_cleanup":true})
+            json!({"frames":12,"bytes":bytes.len(),"luma_means":means,"source":node,"output":output,"advertised_video_format":true,"native_format":"BGRA","installed_obs_consumer":obs_verified,"picker_node":pickers[0],"portal_camera":portal_sees_camera,"v4l2":v4l2,"provider_restart":restart,"negatives":negatives,"consumer_dimensions_forced":false,"permission_controls":true,"consumer_idle_deactivates":true,"consumer_reopen_resumes":true,"no_capture_before_reader":true,"last_reader_stops":true,"client_starts":wire_starts,"hot_remove":hot_remove,"enumeration_close":enumeration_close,"disconnect_cleanup":true})
         );
     }
     fn jpeg_frames() -> Vec<Vec<u8>> {

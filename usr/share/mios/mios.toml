@@ -2299,6 +2299,8 @@ fields = [
   { key = "remote.rdp.native.progressive_quant", label = "Progressive wavelet quantization (6 = most detail)", min = 6, max = 15 },
   { key = "remote.rdp.redirect.microphone", label = "Allow microphone forwarding when the client enables it" },
   { key = "remote.rdp.native.microphone_queue_packets", min = 1, max = 128 },
+  { key = "remote.rdp.native.microphone_poll_ms", min = 250, max = 2000 },
+  { key = "remote.rdp.native.microphone_idle_stop_ms", label = "Close the client microphone this long after the last app stops listening (ms)", min = 0, max = 60000 },
   { key = "remote.rdp.redirect.audio_output", label = "Forward session audio to the client's speakers" },
   { key = "remote.rdp.native.speaker_packet_ms", min = 10, max = 100 },
   { key = "remote.rdp.native.speaker_max_latency_ms", label = "Speaker latency limit: withhold waves while this much audio is unconfirmed (ms)", min = 10, max = 2000 },
@@ -2313,6 +2315,7 @@ fields = [
   { key = "remote.rdp.native.camera_max_devices", min = 1, max = 8 },
   { key = "remote.rdp.native.camera_poll_ms", min = 250, max = 2000 },
   { key = "remote.rdp.native.camera_timeout_ms", min = 2000, max = 30000 },
+  { key = "remote.rdp.native.camera_idle_stop_ms", label = "Stop the client camera this long after the last app stops watching (ms)", min = 0, max = 60000 },
   { key = "remote.rdp.native.camera_provider_restarts", label = "Camera provider restarts after a decoder exit (0 closes the camera)", min = 0, max = 8 },
   { key = "remote.rdp.native.camera_v4l2", label = "Serve V4L2-only apps too" },
   { key = "remote.rdp.native.camera_v4l2_library", label = "PipeWire V4L2 compatibility library" },
@@ -9805,17 +9808,20 @@ audio_server = ""                  # "" = the operator's PipeWire-Pulse socket (
 audio_recovery_attempts = 60       # per outage: recreate the session speaker sink / microphone source after PipeWire-Pulse restarts or drops them (0 = no recovery, 0..1000)
 audio_recovery_interval_ms = 500   # wait between recovery attempts, 100..10000 ms (60 x 500 ms = 30 s per outage)
 microphone_queue_packets = 8       # bounded 10ms remote microphone queue, drops stale audio
+microphone_poll_ms = 500           # how often the session microphone is checked for applications reading it, 250..2000 ms
+microphone_idle_stop_ms = 3000     # the client microphone opens only while an application reads the session microphone and closes this long after the last one stops, 0..60000 ms
 speaker_packet_ms = 20             # RDPSND wave size read from the session speaker sink, 10..100 ms
 speaker_max_latency_ms = 200       # withhold new waves while more than this much sent audio is unconfirmed by the client (speaker_packet_ms..2000)
 speaker_idle_ms = 500              # stop sending after this much digital silence and resume on the first sound; 0 = always stream (0..10000)
 camera_video_program = "gst-launch-1.0" # native decoder and PipeWire video provider
-camera_graph_program = "pw-dump"   # inspect only the session-owned video node
+camera_graph_program = "pw-dump"   # PipeWire graph inspection: readers of the session camera nodes and microphone source
 camera_max_width = 1280             # maximum negotiated camera dimensions (16..1920)
 camera_max_height = 720             # 16..1080
 camera_max_fps = 30                 # negotiated source rate ceiling, 1..60
 camera_max_devices = 4              # bounded camera announcements per connection, 1..8
 camera_poll_ms = 500                # native consumer detection interval, 250..2000 ms
 camera_timeout_ms = 10000           # startup/active source frame timeout, 2000..30000 ms
+camera_idle_stop_ms = 3000          # a client camera streams only while an application reads its source and stops this long after the last one stops, 0..60000 ms
 camera_provider_restarts = 3        # bounded native provider restarts after its decoder process exits (e.g. a consumer's failed buffer negotiation), 0..8; 0 closes the camera
 camera_v4l2 = true                  # also serve V4L2-only apps through PipeWire's V4L2 compatibility library: run them with `mios-camera-v4l2 <app>` (the BGRA source is single-plane; no kernel module)
 camera_v4l2_library = "/usr/lib64/pipewire-0.3/v4l2/libpw-v4l2.so" # pipewire-v4l2 compatibility library the launcher preloads; absolute path
