@@ -1,9 +1,5 @@
-// AI-hint: Starts the MiOS desktop's compositor with CAP_SYS_NICE, which the Intel and NVIDIA kernel drivers demand for a
-// high-priority graphics context (AMD's accepts the program that owns the screen). It is the one MiOS program with a file
-// capability (cap_sys_nice=p, set by automation/65-bake-hyprland.sh). It passes the capability on only to
-// /usr/bin/Hyprland with the MiOS session configuration and no loader or driver override in the environment; everything
-// else starts without it. Hyprland takes it out of what its children inherit, and mios-pacing gives it up as soon as the
-// graphics context exists. Without the file capability this is a plain exec.
+// AI-hint: Starts Hyprland with CAP_SYS_NICE, which Intel and NVIDIA demand for a high-priority graphics context. Only
+// /usr/bin/Hyprland with the MiOS session configuration gets it.
 // AI-related: tools/native/mios-gen/src/render.rs, automation/65-bake-hyprland.sh, usr/share/doc/mios/compositor-priority.md,
 // AI-related: usr/share/mios/hyprland/plugins/mios-pacing/nice_cap.hpp
 // AI-functions: main, trusted, pass_on

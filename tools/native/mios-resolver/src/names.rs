@@ -510,9 +510,7 @@ pub fn get_aliases(dotted_path: &str) -> Vec<String> {
         aliases.push(format!("MIOS_VERSION_{}", key));
     } else if let Some(rest) = dotted_path.strip_prefix("desktop.") {
         let key = rest.to_uppercase().replace(['.', '-', '/'], "_");
-        if key == "COLOR_SCHEME" {
-            aliases.push("MIOS_COLOR_SCHEME".into());
-        } else if key == "FLATPAKS" {
+        if key == "FLATPAKS" {
             aliases.push("MIOS_FLATPAKS".into());
         } else if key == "SESSION" {
             aliases.push(format!("MIOS_DESKTOP_{}", key));

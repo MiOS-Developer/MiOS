@@ -1113,9 +1113,7 @@ def get_aliases(dotted_path):
 
     elif dotted_path.startswith("desktop."):
         key = dotted_path[len("desktop."):].upper().replace(".", "_").replace("-", "_")
-        if key == "COLOR_SCHEME":
-            aliases.append("MIOS_COLOR_SCHEME")
-        elif key == "FLATPAKS":
+        if key == "FLATPAKS":
             aliases.append("MIOS_FLATPAKS")
         elif key == "SESSION":
             aliases.append(f"MIOS_DESKTOP_{key}")

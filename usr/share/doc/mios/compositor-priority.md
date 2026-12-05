@@ -45,7 +45,8 @@ and nested sessions, the greeter and GNOME. All settings are in `[desktop.compos
 A session that does not own a screen (remote, headless, nested) has normal graphics priority.
 Hyprland's log line "Got a high priority context" only says that it asked: Mesa falls back to normal without a word.
 
-Memory counts for a session only from its start. After the first installation it is protected from the next login on.
+The kernel protects the memory of all sessions together, and only while they use no more than the protected amount.
+It counts for a session only from its start. After the first installation it is protected from the next login on.
 
 ## Rights
 

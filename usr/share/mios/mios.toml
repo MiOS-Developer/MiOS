@@ -28584,7 +28584,7 @@ PrivateTmp = 'true'
 WantedBy = 'multi-user.target'
 
 [units."mios-compositor.service".Unit]
-comment = "# AI-hint: Priority, cores and graphics memory for every running compositor ([desktop.compositor]). CAP_SYS_NICE sets the\n# priority and cores of their threads; CAP_SYS_PTRACE is for reading which program a process is and whether its\n# fork guard is loaded (the calls that attach to or read another process are filtered out). Not root: with these rights\n# root could write to every program's memory through /proc. Only the one command for graphics memory runs as root.\n# AI-related: src/mios-rs/miosd/src/compositor.rs, usr/share/doc/mios/compositor-priority.md, usr/lib/systemd/system-preset/90-mios.preset"
+comment = "# AI-hint: Priority, cores and graphics memory for every compositor ([desktop.compositor]). Not root: root could write to\n# every program's memory through /proc.\n# AI-related: src/mios-rs/miosd/src/compositor.rs, usr/share/doc/mios/compositor-priority.md, usr/lib/systemd/system-preset/90-mios.preset"
 Description = 'MiOS priority, processor cores and graphics memory for compositors'
 Documentation = 'file:///usr/share/doc/mios/compositor-priority.md'
 Before = 'greetd.service display-manager.service'

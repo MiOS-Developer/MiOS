@@ -1,10 +1,5 @@
-// AI-hint: miosd compositor -- keeps every compositor MiOS runs smooth on a busy machine ([desktop.compositor]; system
-//          service mios-compositor.service). It finds the compositors by program file, gives the threads that draw a
-//          low real-time priority (round robin, reset on fork: what they start is normal again), pins them to the
-//          fewest cores their measured load needs (plan.rs). A thread that never sleeps loses the priority until it
-//          does. `memory` lets programs outside the sessions lose their graphics memory first. Stopping undoes it all.
-//          Affinity is inherited and has no reset on fork, so a compositor that starts programs is pinned only while its
-//          fork guard is loaded (usr/share/mios/hyprland/plugins/mios-pacing/fork_guard.hpp).
+// AI-hint: miosd compositor -- keeps every compositor smooth on a busy machine: priority, processor cores and graphics memory
+// ([desktop.compositor]). Cores are pinned only while the fork guard is loaded.
 // AI-related: src/mios-rs/miosd/src/compositor/plan.rs, usr/share/mios/mios.toml,
 // AI-related: usr/lib/systemd/system/mios-compositor.service, usr/share/mios/hyprland/plugins/mios-pacing
 
@@ -569,10 +564,7 @@ fn free_tree(pid: i32, pinned: &[usize], home: &[usize], depth: u32) {
 
 // ---------------------------------------------------------------- graphics memory
 
-/// When a card is full, programs outside user.slice (AI models) lose their memory there before the sessions do. The
-/// kernel protects a control group only while all of it uses no more than the protected amount, so this covers the
-/// sessions as a whole. It is a preference (dmem.low): nothing is refused memory because of it. Memory counts for the
-/// group it was allocated in, so this runs before the first login. systemd does not manage this controller.
+/// Sessions keep their graphics memory, AI models lose theirs first (dmem.low; a preference, no limit).
 fn memory(off: bool) -> Result<(), String> {
     let pct = match settings() {
         Ok(Some(c)) if !off => c.gpu_memory_pct,
