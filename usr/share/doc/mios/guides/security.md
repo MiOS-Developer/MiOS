@@ -249,6 +249,13 @@ exact rule per device: id, serial and hash.
 - **Rules you replace count as removed:** writing a new `rules.conf` on one machine removes the devices
   that are missing in it everywhere.
 - **Refused approvals** are in `journalctl -u mios-usb-approvals`.
+- **The trusted keys** of `mios-keys enrol` (ADR-0033) travel the same way, with their label
+  (`mios-key:fido2`, `mios-key:stick`); the FIDO2 key's rule may have no serial. Logs name them by label,
+  never by serial.
+- **Who can read the list:** each machine's signed list (`/var/lib/mios/usb-approvals/list.json`) names
+  devices by serial and hash, so it is root's and the owner's login's only (`root:<owner's group> 0640`).
+  An owner whose group has other members gets a list that only root reads, and the other machines cannot
+  read it until the owner has a group of their own.
 
 To add a machine, name it in `machines` on the others, add its host key to `/etc/ssh/ssh_known_hosts`,
 and let its login in with the mesh SSH key.

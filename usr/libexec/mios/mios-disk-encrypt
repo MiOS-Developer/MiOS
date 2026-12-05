@@ -1,0 +1,504 @@
+#!/usr/bin/env python3
+# AI-hint: In-place LUKS2 encryption (ADR-0033 D8.6): read-only plan per disk, backup-check, and apply for one disk at a time after the owner's yes and a fresh verified backup.
+# AI-related: usr/libexec/mios/mios-luks-enroll, usr/share/mios/mios.toml [security.disk_encryption] [security.keys.stick], usr/libexec/mios/test_mios_disk_encrypt.py, usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md
+"""mios-disk-encrypt: plan and apply in-place LUKS2 encryption, one disk at a time.
+
+cryptsetup-reencrypt(8): `--encrypt --reduce-device-size 32m` needs the last 32 MiB of the device free, so the file
+system is made smaller first. `--init-only` with a name opens the new mapping, the mount moves to it, and
+`--resume-only` finishes online. The data has no protection until it finishes, and a reliable backup comes first.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import random
+import re
+import subprocess
+import sys
+import time
+from typing import Any, Dict, Iterator, List, Optional
+
+ROOT = os.environ.get("MIOS_KEYS_ROOT", "")   # tests: throwaway files
+BIN = os.environ.get("MIOS_KEYS_BIN", "")     # tests: fake programs, called by absolute path
+TTY = "/dev/tty"
+LOCK = "/run/lock/mios-disk-encrypt.lock"
+RECEIPTS = "/var/lib/mios/disk-encrypt/backups"
+ESP = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+TAIL = 32 * 1024 * 1024                         # --reduce-device-size 32m
+RATE = 100 * 1024 * 1024                        # bytes per second for the estimate; real disks differ
+SAMPLED_FILES = 64                              # files compared byte for byte by backup-check
+BOOT_MOUNTS = ("/boot", "/boot/efi", "/efi")
+LUKS_ENROLL = "/usr/libexec/mios/mios-luks-enroll"
+PERSONAL = ("PASSWORD", "NEWPASSWORD", "PIN", "NEWPIN")
+
+
+class Refused(Exception):
+    pass
+
+
+def program(name: str) -> str:
+    if BIN:
+        return os.path.join(BIN, os.path.basename(name))
+    if os.path.isabs(name):
+        return name
+    for folder in ("/usr/bin", "/usr/sbin", "/bin", "/sbin"):
+        if os.access(os.path.join(folder, name), os.X_OK):
+            return os.path.join(folder, name)
+    raise Refused(f"{name} is not installed")
+
+
+def run(*command: str) -> str:
+    return subprocess.run([program(command[0]), *command[1:]], capture_output=True, text=True, check=True,
+                          stdin=subprocess.DEVNULL, timeout=120).stdout
+
+
+def settings() -> Dict[str, Any]:
+    sys.path.insert(0, "/usr/lib/mios")
+    import mios_toml
+    data = mios_toml.base_view()   # vendor and host tiers: root's settings only
+    disk = (data.get("security") or {}).get("disk_encryption") or {}
+    age = disk.get("backup_max_age_h", 24)
+    timeout = disk.get("token_timeout_s", 30)
+    if type(age) is not int or age < 1 or type(timeout) is not int or timeout < 1:
+        raise Refused("[security.disk_encryption] backup_max_age_h and token_timeout_s must be whole numbers")
+    stick = (((data.get("security") or {}).get("keys") or {}).get("stick") or {}).get("usb_rule", "")
+    serial = re.search(r'serial "((?:[^"\\]|\\.)*)"', stick or "")
+    return {"backup_max_age_h": age, "token_timeout_s": timeout, "stick_serial": serial.group(1) if serial else ""}
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# plan
+
+def block_devices() -> List[Dict[str, Any]]:
+    out = run("lsblk", "-J", "-b", "-p", "-o",
+              "NAME,PATH,TYPE,FSTYPE,SIZE,MOUNTPOINTS,RM,HOTPLUG,TRAN,SERIAL,UUID,PARTTYPE,PKNAME,FSUSED,START,LABEL")
+    return json.loads(out).get("blockdevices", [])
+
+
+def flatten(nodes: List[Dict[str, Any]], disk: Optional[Dict[str, Any]] = None, encrypted: Optional[str] = None,
+            removable: bool = False, parent: Optional[Dict[str, Any]] = None) -> Iterator[Dict[str, Any]]:
+    for node in nodes:
+        here_disk = node if node.get("type") == "disk" else disk
+        here_removable = removable or bool(node.get("rm")) or bool(node.get("hotplug")) or (here_disk or {}).get("tran") == "usb"
+        yield {"node": node, "disk": here_disk, "encrypted": encrypted, "removable": here_removable, "parent": parent}
+        inner = encrypted or (node.get("path") if node.get("fstype") == "crypto_LUKS" else None)
+        yield from flatten(node.get("children") or [], here_disk, inner, here_removable, node)
+
+
+def mounts(node: Dict[str, Any]) -> List[str]:
+    return [m for m in node.get("mountpoints") or [] if m]
+
+
+def free_after(item: Dict[str, Any]) -> int:
+    """Bytes of unpartitioned space right after this partition (XFS's way out)."""
+    node, disk = item["node"], item["disk"]
+    if node.get("type") != "part" or not disk or node.get("start") is None:
+        return 0
+    end = int(node["start"]) * 512 + int(node["size"])
+    later = [int(p["start"]) * 512 for p in disk.get("children") or [] if p.get("start") is not None
+             and int(p["start"]) * 512 >= end]
+    limit = min(later) if later else int(disk["size"]) - 1024 * 1024   # GPT keeps its backup at the very end
+    return max(0, limit - end)
+
+
+def receipt(uuid: str) -> Optional[Dict[str, Any]]:
+    try:
+        with open(ROOT + RECEIPTS + f"/{uuid}.json", encoding="utf-8") as fh:
+            value = json.load(fh)
+        return value if isinstance(value, dict) and value.get("uuid") == uuid and value.get("verified") is True else None
+    except (OSError, ValueError):
+        return None
+
+
+def backup_age_h(uuid: str) -> Optional[float]:
+    value = receipt(uuid)
+    if not value or not isinstance(value.get("checked_wall"), (int, float)):
+        return None
+    age = (time.time() - value["checked_wall"]) / 3600
+    return age if age >= 0 else None   # a receipt from the future counts as none
+
+
+def fstab_without_nofail(entry: Dict[str, Any]) -> List[str]:
+    """/etc/fstab lines that mount this file system without nofail. Once the LUKS2 header is on the device its file
+    system UUID is hidden until crypttab opens it, so a restart during the hours of encryption (a power cut, the
+    key watch) would stop the boot at such a line."""
+    names = {entry["device"]} | ({f"UUID={entry['uuid']}", f"/dev/disk/by-uuid/{entry['uuid']}"} if entry["uuid"] else set())
+    found = []
+    try:
+        with open(ROOT + "/etc/fstab", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                fields = line.split()
+                if len(fields) >= 4 and not fields[0].startswith("#") and fields[0].strip('"') in names \
+                        and "nofail" not in fields[3].split(","):
+                    found.append(line.strip())
+    except OSError:
+        pass
+    return found
+
+
+def estimate(size: int) -> str:
+    minutes = max(1, round(size / RATE / 60))
+    return f"about {minutes} min" if minutes < 120 else f"about {minutes / 60:.1f} h"
+
+
+def plan(s: Dict[str, Any]) -> List[Dict[str, Any]]:
+    items = list(flatten(block_devices()))
+    uuids: Dict[str, int] = {}
+    for item in items:
+        if item["node"].get("uuid"):
+            uuids[item["node"]["uuid"]] = uuids.get(item["node"]["uuid"], 0) + 1
+    out = []
+    for item in items:
+        node, fs = item["node"], (item["node"].get("fstype") or "")
+        if not fs or item["encrypted"] or node.get("type") in ("crypt",):
+            continue
+        if node.get("type") == "disk" and node.get("children"):
+            continue
+        where = mounts(node)
+        entry: Dict[str, Any] = {"device": node["path"], "fs": fs, "size": int(node.get("size") or 0), "mount": where,
+                                 "uuid": node.get("uuid") or "", "can_apply": False, "method": "", "notes": []}
+        serial = (item["disk"] or {}).get("serial") or node.get("serial") or ""
+        if any(m in BOOT_MOUNTS for m in where) or (node.get("parttype") or "").lower() == ESP:
+            entry.update(method="never", notes=["/boot or the EFI system partition: the firmware and the boot loader read it"])
+        elif s["stick_serial"] and serial == s["stick_serial"]:
+            entry.update(method="never", notes=["the trusted stick"])
+        elif item["removable"]:
+            entry.update(method="never", notes=["removable media"])
+        elif fs == "crypto_LUKS":
+            inner = [c.get("fstype") or c.get("type") for c in node.get("children") or []]
+            nested = [g.get("fstype") for c in node.get("children") or [] for g in c.get("children") or []]
+            what = "LVM on LUKS" if "LVM2_member" in inner else "LUKS"
+            entry.update(method="encrypted", notes=[f"already encrypted ({what}"
+                                                    + (f": {', '.join(sorted(set(f for f in nested if f)))})" if nested else ")")
+                                                    + ". mios-luks-enroll gives it the key, password and recovery slots"])
+        elif fs == "btrfs":
+            if uuids.get(entry["uuid"], 0) > 1:
+                entry.update(method="manual", notes=["Btrfs over several devices: not planned"])
+            elif not where:
+                entry.update(method="mount-first", notes=["Btrfs shrinks only while mounted: mount it, then plan again"])
+            elif "/" in where:
+                # The raw device must not be written once the LUKS2 header is on it, and the running root cannot be
+                # unmounted: in place it would be written through the old path until the restart (cryptsetup-reencrypt(8)).
+                entry.update(method="rescue-boot", notes=["the running root file system: encrypt it from a rescue boot "
+                                                          "(unmounted), never while the system runs from it"])
+            elif len(where) > 1:
+                entry.update(method="manual", notes=[f"mounted {len(where)} times ({', '.join(where)}: subvolumes or bind "
+                                                     "mounts): unmount all but one, then plan again"])
+            else:
+                entry.update(can_apply=True, method="shrink-online",
+                             notes=["Btrfs gives up its last 32 MiB while mounted, then encrypts online"])
+        elif fs in ("ext4", "ext3", "ext2"):
+            if where:
+                entry.update(method="unmount-first", notes=[
+                    "ext4 shrinks only unmounted: " + ("the root file system, so from a rescue boot" if "/" in where
+                                                       else "unmount it, then apply")])
+            else:
+                entry.update(can_apply=True, method="shrink-offline", notes=["ext4 gives up its last 32 MiB, unmounted"])
+        elif fs == "xfs":
+            room = free_after(item)
+            options = ["XFS cannot shrink"]
+            if room >= TAIL:
+                options.append(f"{room // (1024 * 1024)} MiB are free right after the partition: grow the partition "
+                               "by 32 MiB into them, then encrypt (not done by this tool)")
+            options.append("or a detached LUKS header kept on other media (--header)")
+            options.append("or a backup, an encrypted new file system, and the restore")
+            entry.update(method="xfs", notes=options)
+        elif fs == "ntfs":
+            entry.update(method="windows", notes=["used by Windows: as LUKS, Windows could no longer read it. "
+                                                  "BitLocker is the Windows way to encrypt it"])
+        elif fs == "LVM2_member":
+            entry.update(method="manual", notes=["an unencrypted LVM physical volume: its last 32 MiB must be free "
+                                                 "(pvresize) or a detached header used; not done by this tool"])
+        elif fs == "swap":
+            entry.update(method="manual", notes=["swap holds nothing worth keeping: use encrypted swap in crypttab"])
+        else:
+            entry.update(method="manual", notes=[f"{fs} cannot shrink in place: a backup, a new encrypted file system "
+                                                 "and the restore"])
+        if entry["method"] not in ("never", "encrypted"):
+            age = backup_age_h(entry["uuid"]) if entry["uuid"] else None
+            entry["backup_age_h"] = age
+            entry["backup"] = ("no verified backup" if age is None else f"verified backup {age:.1f} h old"
+                               + ("" if age < s["backup_max_age_h"] else f" (older than {s['backup_max_age_h']} h)"))
+            entry["time"] = estimate(entry["size"])
+            if entry["can_apply"] and fstab_without_nofail(entry):
+                entry["notes"].append("its /etc/fstab line has no nofail: add it before apply")
+        out.append(entry)
+    return out
+
+
+def show(entries: List[Dict[str, Any]]) -> None:
+    for e in entries:
+        size = f"{e['size'] / 1024 ** 3:.1f} GiB"
+        head = f"{e['device']}  {e['fs']}  {size}  {', '.join(e['mount']) or 'not mounted'}"
+        verdict = {"never": "never planned", "encrypted": "encrypted"}.get(e["method"],
+                                                                           "can be encrypted here" if e["can_apply"] else "not by this tool")
+        print(f"{head}: {verdict}")
+        for note in e["notes"]:
+            print(f"    {note}")
+        if "backup" in e:
+            print(f"    {e['backup']}; encryption takes {e['time']}")
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# backup-check
+
+def tree(top: str) -> Dict[str, int]:
+    files: Dict[str, int] = {}
+    device = os.stat(top).st_dev
+    for folder, dirs, names in os.walk(top):
+        dirs[:] = [d for d in dirs if os.lstat(os.path.join(folder, d)).st_dev == device]
+        for name in names:
+            path = os.path.join(folder, name)
+            info = os.lstat(path)
+            if os.path.isfile(path) and not os.path.islink(path):
+                files[os.path.relpath(path, top)] = info.st_size
+    return files
+
+
+def digest(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def same_media(backup: str, source: str, device: str = "") -> bool:
+    """True when the backup lives on the disk being encrypted. st_dev alone misses a Btrfs subvolume of the same file
+    system and another partition of the same disk, so the file system and the whole disk are compared too."""
+    if os.stat(backup).st_dev == os.stat(source).st_dev:
+        return True
+    return bool(device) and same_disk(backup, device)
+
+
+def same_disk(backup: str, device: str) -> bool:
+    try:
+        found = json.loads(run("findmnt", "-J", "-o", "UUID,SOURCE", "--target", backup)).get("filesystems") or [{}]
+    except (subprocess.CalledProcessError, OSError, ValueError):
+        raise Refused(f"cannot tell which disk holds {backup}; nothing was checked") from None
+    uuid, source = found[0].get("uuid") or "", (found[0].get("source") or "").split("[")[0]
+    items = list(flatten(block_devices()))
+    mine = next((i for i in items if i["node"].get("path") == device), None)
+    theirs = next((i for i in items if source and i["node"].get("path") == source), None)
+    if mine is None:
+        return True   # cannot place the disk itself: treat as the same, the owner names other media
+    if uuid and uuid == mine["node"].get("uuid"):
+        return True
+    return bool(theirs and theirs["disk"] and mine["disk"] and theirs["disk"].get("path") == mine["disk"].get("path"))
+
+
+def backup_check(s: Dict[str, Any], device: str, backup: str) -> int:
+    entry = next((e for e in plan(s) if e["device"] == device), None)
+    if not entry or not entry["mount"] or not entry["uuid"]:
+        raise Refused(f"{device} is not a mounted file system: mount it to compare it with the backup")
+    source = ROOT + entry["mount"][0] if ROOT else entry["mount"][0]
+    if not os.path.isdir(backup):
+        raise Refused(f"{backup} is not a folder")
+    if same_media(backup, source, device) or os.path.realpath(backup).startswith(os.path.realpath(source) + os.sep):
+        raise Refused("the backup is on the same disk; it must be on other media")
+    mine, theirs = tree(source), tree(backup)
+    missing = [p for p, size in mine.items() if theirs.get(p) != size]
+    sample = random.Random().sample(sorted(mine), min(SAMPLED_FILES, len(mine)))
+    differ = [p for p in sample if p not in missing and digest(os.path.join(source, p)) != digest(os.path.join(backup, p))]
+    if missing or differ:
+        listed = ", ".join((missing + differ)[:10])
+        raise Refused(f"the backup does not match: {len(missing)} files missing or of another size, {len(differ)} of "
+                      f"{len(sample)} compared differ ({listed})")
+    record = {"uuid": entry["uuid"], "device": device, "backup": os.path.realpath(backup), "files": len(mine),
+              "bytes": sum(mine.values()), "compared": len(sample), "verified": True, "checked_wall": time.time()}
+    os.makedirs(ROOT + RECEIPTS, mode=0o700, exist_ok=True)
+    with open(ROOT + RECEIPTS + f"/{entry['uuid']}.json", "w", encoding="utf-8") as fh:
+        json.dump(record, fh)
+    print(f"Backup verified: {len(mine)} files, {len(sample)} compared byte for byte. Good for "
+          f"{s['backup_max_age_h']} h.")
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# apply
+
+@contextlib.contextmanager
+def one_at_a_time() -> Iterator[None]:
+    os.makedirs(os.path.dirname(ROOT + LOCK), exist_ok=True)
+    fd = os.open(ROOT + LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refused("another disk is being encrypted; one at a time") from None
+        yield
+    finally:
+        os.close(fd)
+
+
+def reencrypting(device: str) -> bool:
+    try:
+        value = json.loads(run("cryptsetup", "luksDump", "--dump-json-metadata", device))
+    except (subprocess.CalledProcessError, ValueError):
+        return False
+    required = ((value.get("config") or {}).get("requirements") or {}).get("mandatory") or []
+    return any(str(r).startswith("online-reencrypt") for r in required)
+
+
+def busy_devices() -> List[str]:
+    return [i["node"]["path"] for i in flatten(block_devices())
+            if i["node"].get("fstype") == "crypto_LUKS" and reencrypting(i["node"]["path"])]
+
+
+def on_terminal(terminal, *command: str) -> None:
+    environment = {k: v for k, v in os.environ.items() if k not in PERSONAL}
+    code = subprocess.run([program(command[0]), *command[1:]], stdin=terminal, stdout=terminal, stderr=terminal,
+                          env=environment, check=False).returncode
+    if code:
+        raise Refused(f"{os.path.basename(command[0])} stopped (exit {code}); see the terminal. Nothing after it ran.")
+
+
+def say(terminal, text: str) -> None:
+    terminal.write((text + "\n").encode())
+    terminal.flush()
+
+
+def ask(terminal, question: str) -> str:
+    say(terminal, question)
+    return terminal.readline().decode(errors="replace").strip()
+
+
+def apply(s: Dict[str, Any], device: str, resume: bool) -> int:
+    entry = next((e for e in plan(s) if e["device"] == device), None)
+    name = "luks-" + os.path.basename(device)
+    with one_at_a_time():
+        busy = busy_devices()
+        if resume:
+            if device not in busy:
+                raise Refused(f"{device} is not being encrypted; nothing to resume")
+        else:
+            if entry is None:
+                raise Refused(f"{device} is not in the plan (mios-disk-encrypt plan)")
+            if not entry["can_apply"]:
+                raise Refused(f"{device}: " + "; ".join(entry["notes"]))
+            if busy:
+                raise Refused(f"{', '.join(busy)} is still being encrypted; finish it first (apply --resume)")
+            stops = fstab_without_nofail(entry)
+            if stops:
+                raise Refused(f"add nofail to its /etc/fstab line first ({stops[0]}): a restart while it encrypts would "
+                              "otherwise stop the boot at this disk; nothing changed")
+            age = entry.get("backup_age_h")
+            if age is None or age >= s["backup_max_age_h"]:
+                raise Refused(f"{device} needs a verified backup younger than {s['backup_max_age_h']} h "
+                              f"(mios-disk-encrypt backup-check --disk {device} --backup <folder on other media>)")
+        with open(ROOT + TTY if ROOT else TTY, "r+b", buffering=0) as terminal:
+            if not os.isatty(terminal.fileno()):
+                raise Refused("needs the owner's terminal")
+            if not resume:
+                say(terminal, f"{device}: {entry['fs']}, {entry['size'] / 1024 ** 3:.1f} GiB, "
+                              f"{', '.join(entry['mount']) or 'not mounted'}; {entry['backup']}; takes {entry['time']}.")
+                say(terminal, "Until it finishes the data has no protection; an interruption is safe and resumes.")
+                if ask(terminal, f"Type {os.path.basename(device)} to encrypt this disk now, anything else stops:") \
+                        != os.path.basename(device):
+                    raise Refused("not approved; nothing changed")
+                if len(entry["mount"]) > 1 or "/" in entry["mount"]:
+                    raise Refused(f"{device} is mounted as {', '.join(entry['mount'])}: not in place")   # plan says so too
+                mount = entry["mount"][0] if entry["mount"] else ""
+                options = mount_options(mount) if mount else ""
+                say(terminal, "[1/6] making the file system 32 MiB smaller")
+                if entry["fs"] == "btrfs":
+                    on_terminal(terminal, "btrfs", "filesystem", "resize", "-32m", mount)
+                else:
+                    on_terminal(terminal, "e2fsck", "-f", "-p", device)
+                    on_terminal(terminal, "resize2fs", device, f"{(entry['size'] - TAIL) // 1024}K")
+                if mount:
+                    # Unmounted BEFORE the LUKS2 header goes onto the device: a file system still mounted on the raw
+                    # device would write over the header and the moved first segment (cryptsetup-reencrypt(8) example:
+                    # --init-only on the unused device, then mount the new mapping, then --resume-only).
+                    say(terminal, f"[2/6] unmounting {mount}")
+                    on_terminal(terminal, "umount", mount)
+                say(terminal, "[3/6] starting the encryption: type the password for this disk")
+                try:
+                    on_terminal(terminal, "cryptsetup", "reencrypt", "--encrypt", "--type", "luks2", "--init-only",
+                                "--reduce-device-size", "32m", device, name)
+                except Refused:
+                    if mount:
+                        remount(terminal, device, mount, options)
+                    raise
+                if mount:
+                    say(terminal, f"    mounting /dev/mapper/{name} on {mount}")
+                    on_terminal(terminal, "mount", *(["-o", options] if options else []), f"/dev/mapper/{name}", mount)
+                say(terminal, "    Add this now, before the long part: a restart while it runs then finds the disk again "
+                              "(a fstab line without nofail would otherwise stop the boot at this disk):")
+                for line in restart_plan(device, s):
+                    say(terminal, "    " + line)
+            say(terminal, "[4/6] encrypting online (this takes a while; Ctrl+C is safe and it resumes)")
+            on_terminal(terminal, "cryptsetup", "reencrypt", "--resume-only", device)
+            say(terminal, "[5/6] the key, password and recovery slots")
+            on_terminal(terminal, LUKS_ENROLL, "--interactive", "--keys", "--device", device)
+            say(terminal, "[6/6] for the next start (plan only, nothing below was changed):")
+            for line in restart_plan(device, s):
+                say(terminal, "    " + line)
+    show([e for e in plan(s) if e["device"] == device])
+    return 0
+
+
+def mount_options(mount: str) -> str:
+    """The mount's options as they are now (subvol= and the rest), so the new mapping mounts the same thing."""
+    try:
+        return run("findmnt", "-n", "-o", "OPTIONS", "--mountpoint", mount).strip()
+    except (subprocess.CalledProcessError, OSError):
+        raise Refused(f"cannot read the mount options of {mount}; nothing changed") from None
+
+
+def remount(terminal, device: str, mount: str, options: str) -> None:
+    """The encryption did not start: the file system goes back where it was (it is only 32 MiB smaller)."""
+    try:
+        on_terminal(terminal, "mount", *(["-o", options] if options else []), device, mount)
+        say(terminal, f"    {mount} is mounted again from {device}; the data is unchanged")
+    except Refused:
+        say(terminal, f"    could not mount {device} on {mount} again: mount it by hand; the data is unchanged")
+
+
+def restart_plan(device: str, s: Dict[str, Any]) -> List[str]:
+    try:
+        uuid = run("cryptsetup", "luksUUID", device).strip()
+    except subprocess.CalledProcessError:
+        uuid = "<its LUKS UUID: cryptsetup luksUUID " + device + ">"
+    options = f"fido2-device=auto,token-timeout={s['token_timeout_s']}s"
+    return [f"/etc/crypttab: luks-{uuid} UUID={uuid} none {options}",
+            f"/etc/fstab: mount /dev/mapper/luks-{uuid} where the disk was mounted",
+            f"root file system: rd.luks.uuid={uuid} rd.luks.options={uuid}={options} (grubby or bootc kargs), "
+            "and dracut with the fido2 module"]
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="Plan and apply in-place LUKS2 encryption, one disk at a time.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("plan", help="read-only: every disk and what encrypting it would take")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("backup-check", help="verify a backup of a mounted disk against the disk")
+    p.add_argument("--disk", required=True)
+    p.add_argument("--backup", required=True, help="the backup's folder, on other media")
+    p = sub.add_parser("apply", help="encrypt one disk, after its backup and your yes")
+    p.add_argument("--disk", required=True)
+    p.add_argument("--resume", action="store_true", help="finish a disk whose encryption was started")
+    args = parser.parse_args(argv)
+    try:
+        s = settings()
+        if args.command == "plan":
+            entries = plan(s)
+            print(json.dumps(entries, indent=2)) if args.json else show(entries)
+            return 0
+        if args.command == "backup-check":
+            return backup_check(s, args.disk, args.backup)
+        return apply(s, args.disk, args.resume)
+    except Refused as exc:
+        print(f"mios-disk-encrypt: {exc}", file=sys.stderr)
+        return 1
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        print(f"mios-disk-encrypt: {type(exc).__name__}: {str(exc)[:300]}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

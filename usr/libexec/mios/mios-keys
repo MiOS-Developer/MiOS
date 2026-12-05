@@ -1,0 +1,1466 @@
+#!/usr/bin/env python3
+# AI-hint: Trusted USB keys (ADR-0033 D4-D9): enrol, the key watch service (lock on removal, power off after grace, 48-hour mesh rule from signed records), status, cancel, records. Dry run by default; a failing guard does nothing.
+# AI-related: usr/share/mios/mios.toml [security.keys] [security.keys.fido2], /etc/mios/keys/usb-rules.toml, usr/lib/systemd/system/mios-keys.service, etc/usbguard/IPCAccessControl.d/:mios-keys, usr/share/mios/quickshell/KeyWarning.qml, usr/libexec/mios/mios-usbguard, usr/libexec/mios/test_mios_keys.py, usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md
+"""mios-keys: trusted USB keys, the removal countdown and the 48-hour mesh rule.
+
+Safety rules this program keeps (ADR-0033 D6):
+* Every countdown runs on the boot clock (/proc/uptime, CLOCK_BOOTTIME). The wall clock is only shown, never used.
+* Unreadable input, settings that do not parse, or a crash: nothing is locked or powered off, and every screen says
+  that the key watch is not running.
+* No power-off within boot_grace_min of boot, none in dry run, none with mios.keys=off on the kernel command line,
+  and none before the last warning has been shown for its full time.
+* It never touches sshd, tailscaled, the firewall or USBGuard's rules (only `enrol`, run by the owner, adds a rule).
+* A removed key locks only screens (D5.1): console, Cockpit, SSH and a remote desktop that is already locked are spared
+  until the shutdown.
+* The keys' USB rules (serial and hash) live in [security.keys].usb_rules_file, root's and the owner's login's only.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import binascii
+import contextlib
+import json
+import math
+import os
+import pwd
+import re
+import secrets
+import select
+import shlex
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+NAMESPACE = "mios-key-presence"   # ssh-keygen -Y signature namespace of presence records
+RP_ID = "mios-key-presence"       # relying party of the silent presence credential (not a sign-in credential)
+KINDS = ("fido2", "stick")
+LABEL = {kind: f"mios-key:{kind}" for kind in KINDS}
+NANOKVM = "3346:1009"             # never a key, and its rule must stay (D6.6)
+CRED_PROTECT = "2"                # userVerificationOptionalWithCredentialIDList: a silent assertion needs the ID
+TICK_S = 5                        # how often the watch looks, between USBGuard events
+SAVE_S = 60                       # the count is saved every minute (D6.3)
+LOCK_CONFIRM_S = 20               # a session that has not locked by then is ended (D5.1)
+WINDOWS_NOTICE_S = 60             # shutdown.exe /t: Windows shows its own notice; shutdown.exe /a cancels it
+EVENTS_KEPT = 32                  # cancels and postpones a record carries on
+APPLIED_KEPT = 1024
+LOCKERS = ("hyprlock",)           # lock screens MiOS starts; a session with one running counts as locked
+IPC_USER, IPC_GROUP = "nobody", "mios-keys"   # USBGuard IPC as this group only: Devices=list,listen
+MARK = "--mios-keys--"
+
+# MIOS_KEYS_ROOT and MIOS_KEYS_BIN exist for the tests: every file under a throwaway folder, every program a fake
+# there. A fake that cannot run fails; it never falls through to the real program.
+ROOT = os.environ.get("MIOS_KEYS_ROOT", "")
+BIN = os.environ.get("MIOS_KEYS_BIN", "")
+SYSTEM_PATH = ("/usr/bin", "/usr/sbin", "/bin", "/sbin")
+STATE_DIR = "/var/lib/mios/key-presence"
+RECORD = STATE_DIR + "/record.json"   # read by the other machines over mesh SSH, so world-readable; no serial, no hash
+STATE = STATE_DIR + "/state.json"
+RUN_DIR = "/run/mios-keys"
+STATUS = RUN_DIR + "/status.json"     # read by the desktop (KeyWarning.qml), the Portal and `mios-keys status`
+SOCKET = RUN_DIR + "/control.sock"
+MOTD = "/run/motd.d/50-mios-keys"     # the SSH login message
+PEM_HEAD, PEM_TAIL = "-----BEGIN PUBLIC KEY-----", "-----END PUBLIC KEY-----"
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_REPO_ROOT = os.path.normpath(os.path.join(_HERE, "..", "..", ".."))
+
+
+class Broken(Exception):
+    """Settings or input that cannot be trusted: the watch does nothing."""
+
+
+def at(p: str) -> str:
+    return ROOT + p
+
+
+def program(name: str) -> str:
+    if os.path.isabs(name):
+        return name
+    if BIN:
+        return os.path.join(BIN, name)
+    for folder in SYSTEM_PATH:
+        candidate = os.path.join(folder, name)
+        if os.access(candidate, os.X_OK):
+            return candidate
+    return os.path.join(SYSTEM_PATH[0], name)
+
+
+def run(*command: str, text: str = "", timeout: int = 40, check: bool = True, **kw: Any) -> str:
+    argv = [program(command[0]), *command[1:]]
+    result = subprocess.run(argv, input=text, capture_output=True, text=True, timeout=timeout, check=check, **kw)
+    return result.stdout
+
+
+def ipc(*command: str, timeout: int = 20) -> str:
+    """USBGuard IPC with the rights of the mios-keys group only (IPCAccessControl.d/:mios-keys): list and listen."""
+    if os.geteuid() == 0 and not BIN:
+        return run("setpriv", f"--reuid={IPC_USER}", f"--regid={IPC_GROUP}", "--clear-groups", "--",
+                   program("usbguard"), *command, timeout=timeout)
+    return run("usbguard", *command, timeout=timeout)
+
+
+def write_file(p: str, content: str, mode: int = 0o644) -> None:
+    folder = os.path.dirname(p)
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".mios-keys.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, p)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def boot_clock() -> float:
+    """Seconds on CLOCK_BOOTTIME: /proc/uptime counts it, and peers read the same file of each other (D7.2)."""
+    with open(at("/proc/uptime"), encoding="ascii") as fh:
+        return float(fh.read().split()[0])
+
+
+def boot_id() -> str:
+    with open(at("/proc/sys/kernel/random/boot_id"), encoding="ascii") as fh:
+        return fh.read().strip()
+
+
+def kernel_off() -> bool:
+    try:
+        with open(at("/proc/cmdline"), encoding="utf-8", errors="replace") as fh:
+            return "mios.keys=off" in fh.read().split()
+    except OSError:
+        return True   # cannot tell: actions stay off
+
+
+def on_wsl() -> bool:
+    return os.path.exists(at("/proc/sys/fs/binfmt_misc/WSLInterop")) or os.path.exists(at("/run/WSL"))
+
+
+def clock_text(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    hours, rest = divmod(seconds, 3600)
+    return f"{hours} h {rest // 60:02d} min" if hours else f"{rest // 60} min {rest % 60:02d} s"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Settings
+
+def load_config() -> Dict[str, Any]:
+    """Vendor and host tiers only (root acts on them), strictly: a layer that does not parse raises."""
+    sys.path.insert(0, os.path.join(_REPO_ROOT, "usr/lib/mios"))
+    import mios_toml
+    try:
+        return mios_toml.derive_ports(mios_toml.base_view())
+    except Exception as exc:  # noqa: BLE001 - LayerError, TOML errors: all mean "do not act"
+        raise Broken(f"the settings do not parse: {exc}"[:300]) from None
+
+
+def _int(table: Dict[str, Any], key: str, low: int = 1) -> int:
+    value = table.get(key)
+    if type(value) is not int or value < low:
+        raise Broken(f"[security.keys].{key} must be a whole number of at least {low}")
+    return value
+
+
+def read_usb_rules(path: str) -> Dict[str, str]:
+    """kind -> the enrolled USB rule, from usb_rules_file. Absent: nothing enrolled. A file someone other than its
+    owner (root) may change, or one that does not parse, is broken settings."""
+    import tomllib
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return {}
+    except OSError as exc:
+        raise Broken(f"{path}: unreadable ({exc.strerror})") from None
+    with os.fdopen(fd, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        if not stat_regular(st) or st.st_uid != os.geteuid() or st.st_mode & 0o022:
+            raise Broken(f"{path}: not a file only its owner may change")
+        try:
+            data = tomllib.loads(fh.read(65536).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            raise Broken(f"{path}: does not parse as TOML") from None
+    rules = {}
+    for kind in KINDS:
+        table = data.get(kind, {})
+        if not isinstance(table, dict) or not isinstance(table.get("usb_rule", ""), str):
+            raise Broken(f"{path}: [{kind}].usb_rule must be a string")
+        rules[kind] = table.get("usb_rule", "")
+    return rules
+
+
+def stat_regular(st: os.stat_result) -> bool:
+    import stat
+    return stat.S_ISREG(st.st_mode) and st.st_nlink == 1
+
+
+def owner_group(s: Dict[str, Any]) -> Optional[int]:
+    """The owner's private group: files with the keys' serial and hash are root:<it> 0640 (0600 without one)."""
+    sys.path.insert(0, os.path.join(_REPO_ROOT, "usr/lib/mios"))
+    import mios_toml
+    return mios_toml.private_group(s.get("username", ""))
+
+
+def settings(config: Dict[str, Any], usb_rules: Optional[Dict[str, str]] = None, legacy: bool = False) -> Dict[str, Any]:
+    """[security.keys] checked; anything odd raises Broken, and then nothing is locked or powered off (D6.7).
+    `usb_rules`: kind -> rule instead of reading usb_rules_file (enrol --copy checks what it would write).
+    `legacy`: `enrol` takes a usb_rule an older enrol left in the host tier, to move it to usb_rules_file."""
+    keys = ((config.get("security") or {}).get("keys"))
+    if not isinstance(keys, dict):
+        raise Broken("[security.keys] is missing")
+    s: Dict[str, Any] = {}
+    s["mode"] = keys.get("mode")
+    if s["mode"] not in ("off", "dry-run", "on"):
+        raise Broken('[security.keys].mode must be "off", "dry-run" or "on"')
+    presence = keys.get("presence")
+    if not isinstance(presence, list) or not presence or any(p not in KINDS for p in presence):
+        raise Broken('[security.keys].presence must list "fido2" and/or "stick"')
+    s["presence"] = list(dict.fromkeys(presence))
+    machines = keys.get("machines")
+    if not isinstance(machines, list) or any(not isinstance(m, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", m)
+                                             for m in machines):
+        raise Broken("[security.keys].machines must be a list of machine names")
+    s["machines"] = machines
+    if type(keys.get("witness")) is not bool:
+        raise Broken("[security.keys].witness must be true or false")
+    s["witness"] = keys["witness"]
+    for key in ("removal_grace_min", "mesh_absence_h", "boot_grace_min", "postpone_h", "exchange_interval_s",
+                "max_record_age_s"):
+        s[key] = _int(keys, key)
+    warn = keys.get("warn_before_min")
+    if not isinstance(warn, list) or any(type(w) is not int or w < 1 for w in warn):
+        raise Broken("[security.keys].warn_before_min must be a list of minutes")
+    s["warn_before_min"] = sorted(set(warn), reverse=True)
+    if any(w >= s["mesh_absence_h"] * 60 for w in warn):
+        raise Broken("a warning in [security.keys].warn_before_min comes before the count even starts")
+    if s["removal_grace_min"] * 60 < 3 * s["exchange_interval_s"]:
+        raise Broken("removal_grace_min must leave a cancel from another machine time to arrive (3 exchanges)")
+    if s["max_record_age_s"] < 2 * s["exchange_interval_s"]:
+        raise Broken("max_record_age_s must be at least two exchange intervals")
+    for key in ("screen_types", "screen_services"):
+        value = keys.get(key)
+        if not isinstance(value, list) or any(not isinstance(v, str) or not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", v)
+                                               for v in value):
+            raise Broken(f"[security.keys].{key} must be a list of names")
+        s[key] = value
+    path = keys.get("usb_rules_file")
+    if not isinstance(path, str) or not os.path.isabs(path):
+        raise Broken("[security.keys].usb_rules_file must be an absolute path")
+    s["usb_rules_file"] = path
+    old: Dict[str, str] = {}
+    for kind in KINDS:
+        table = keys.get(kind) or {}
+        if not isinstance(table, dict) or any(not isinstance(table.get(k, ""), str) for k in table):
+            raise Broken(f"[security.keys.{kind}] must hold strings")
+        if table.get("usb_rule") and not legacy:
+            # Every login reads the settings: the serial and the hash belong in usb_rules_file (owner decision).
+            # An empty one (the old vendor default) names no device and is ignored.
+            raise Broken(f"[security.keys.{kind}].usb_rule belongs in {path}: run sudo mios-keys enrol {kind} again")
+        old[kind] = table.get("usb_rule", "")
+    s["fido2"] = {k: v for k, v in (keys.get("fido2") or {}).items() if k != "usb_rule"}
+    s["stick"] = {}
+    rules = read_usb_rules(at(path)) if usb_rules is None else usb_rules
+    for kind in KINDS:
+        if rules.get(kind) or old[kind]:
+            s[kind]["usb_rule"] = rules.get(kind) or old[kind]   # legacy only: enrol writes it to usb_rules_file
+    for kind in KINDS:
+        rule = s[kind].get("usb_rule", "")
+        if rule and not (parse_rule(rule) and LABEL[kind] in rule):
+            raise Broken(f"[security.keys.{kind}].usb_rule is not an exact rule labelled {LABEL[kind]}")
+    if s["fido2"].get("usb_rule") and not (s["fido2"].get("credential_id") and s["fido2"].get("public_key")):
+        raise Broken("[security.keys.fido2] has a USB rule but no presence credential: enrol it again")
+    try:
+        if s["fido2"].get("credential_id"):
+            base64.b64decode(s["fido2"]["credential_id"], validate=True)
+            base64.b64decode(s["fido2"]["public_key"], validate=True)
+    except (binascii.Error, ValueError):
+        raise Broken("[security.keys.fido2] credential is not base64") from None
+    identity = config.get("identity") or {}
+    s["username"] = identity.get("username", "")
+    sessions = (config.get("terminal") or {}).get("sessions") or {}
+    s["known_hosts"] = sessions.get("known_hosts_file", "")
+    s["mesh_identity"] = sessions.get("mesh_identity_file", "")
+    s["ssh_port"] = (config.get("ports") or {}).get("ssh", 22)
+    s["host_key"] = (((config.get("ssh") or {}).get("host_ca") or {}).get("host_key_file") or "").removesuffix(".pub")
+    status = ((config.get("tailscale") or {}).get("status")) or {}
+    cli = str(status.get("windows_cli") or "")
+    s["wsl_tailscale"] = cli if status.get("wsl_source") == "windows-host" and os.path.isabs(cli) else ""
+    recipes = config.get("recipes") or {}
+    s["windows"] = {name: (recipes.get(name) or {}).get("windows", "") for name in ("lock-screen", "shutdown", "run-powershell")}
+    return s
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# USBGuard rules as `usbguard list-devices` and `list-rules` print them
+
+_STR = r'"(?:[^"\\]|\\.)*"'
+_ATTR = re.compile(rf'\s+(?:(serial|name|hash|parent-hash|via-port|with-connect-type|label)\s+({_STR})'
+                   r'|(with-interface)\s+((?:[a-z-]+\s+)?\{[^}]*\}|\S+))')
+
+
+def parse_rule(rule: str) -> Optional[Dict[str, str]]:
+    """target, id and the quoted attributes of a rule for one kind of device, or None (conditions, sets, garbage)."""
+    m = re.match(r"\s*(allow|block|reject)\s+id\s+([0-9a-f]{4}:[0-9a-f]{4})", rule)
+    if not m:
+        return None
+    out = {"target": m.group(1), "id": m.group(2)}
+    pos = m.end()
+    while pos < len(rule.rstrip()):
+        a = _ATTR.match(rule, pos)
+        if not a:
+            return None
+        if a.group(1):
+            out[a.group(1)] = a.group(2)
+        else:
+            out[a.group(3)] = a.group(4)
+        pos = a.end()
+    return out
+
+
+def same_device(device: Dict[str, str], rule: Dict[str, str]) -> bool:
+    """id, serial and descriptor hash all equal; a key without a serial number matches serial ""."""
+    return (device.get("id") == rule.get("id") and "hash" in rule and device.get("hash") == rule["hash"]
+            and device.get("serial", '""') == rule.get("serial", '""'))
+
+
+def list_devices(text: str) -> List[Dict[str, str]]:
+    devices = []
+    for line in text.splitlines():
+        m = re.match(r"\s*(\d+):\s+(.*)$", line)
+        parsed = parse_rule(m.group(2)) if m else None
+        if parsed:
+            parsed["number"] = m.group(1)
+            devices.append(parsed)
+    return devices
+
+
+def exact_rule(device: Dict[str, str], kind: str) -> str:
+    """The enrolled rule: id, serial (when the device has one), descriptor hash, and the label (D4.1)."""
+    serial = device.get("serial", '""')
+    parts = [f"allow id {device['id']}"]
+    if serial != '""':
+        parts.append(f"serial {serial}")
+    parts.append(f"hash {device['hash']}")
+    parts.append(f'label "{LABEL[kind]}"')
+    return " ".join(parts)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# FIDO2: the silent assertion with the presence credential (D4.2)
+
+def pem(body: str) -> str:
+    lines = [body[i:i + 64] for i in range(0, len(body), 64)]
+    return "\n".join([PEM_HEAD, *lines, PEM_TAIL]) + "\n"
+
+
+def fido2_paths(vendor_product: str) -> List[str]:
+    vendor, product = vendor_product.split(":")
+    found = []
+    for line in run("fido2-token", "-L", timeout=15).splitlines():
+        m = re.match(r"(\S+?):?\s+vendor=0x([0-9a-f]{4}), product=0x([0-9a-f]{4})", line.strip(), re.I)
+        if m and m.group(2).lower() == vendor and m.group(3).lower() == product:
+            found.append(m.group(1).rstrip(":"))
+    return found
+
+
+def silent_assertion(device_path: str, credential_id: str, public_key: str) -> bool:
+    """True when the key holds the presence credential: an assertion without a touch, verified with its public key.
+
+    A key of the same model cannot answer it, so a copied USB identity does not count."""
+    challenge = base64.b64encode(secrets.token_bytes(32)).decode()
+    try:
+        out = run("fido2-assert", "-G", "-t", "up=false", device_path, text=f"{challenge}\n{RP_ID}\n{credential_id}\n",
+                  timeout=15).splitlines()
+    except (OSError, subprocess.SubprocessError):   # a refusal, a timeout (the key busy), a missing tool
+        return False
+    if len(out) < 4:
+        return False
+    with tempfile.NamedTemporaryFile("w", suffix=".pem", dir=at(RUN_DIR) if os.path.isdir(at(RUN_DIR)) else None) as fh:
+        fh.write(pem(public_key))
+        fh.flush()
+        try:   # our own challenge, not the one the key echoes: a replayed answer does not verify
+            run("fido2-assert", "-V", fh.name, "es256", text=f"{challenge}\n{RP_ID}\n{out[2]}\n{out[3]}\n", timeout=15)
+        except (OSError, subprocess.SubprocessError):
+            return False
+    return True
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Signed records (D7.2): like mios-usbguard --sync-peers, signed with the SSH host key, read over mesh SSH
+
+def sign(s: Dict[str, Any], payload: str) -> str:
+    return run("ssh-keygen", "-Y", "sign", "-f", s["host_key"], "-n", NAMESPACE, text=payload)
+
+
+def verify(s: Dict[str, Any], name: str, address: str, payload: str, signature: str) -> None:
+    try:
+        # known_hosts keeps port 22 as the bare address and every other port as [address]:port.
+        host = address if int(s["ssh_port"]) == 22 else f"[{address}]:{s['ssh_port']}"
+        hosts = run("ssh-keygen", "-F", host, "-f", s["known_hosts"])
+        with tempfile.TemporaryDirectory() as folder:
+            signers, sig = os.path.join(folder, "signers"), os.path.join(folder, "signature")
+            with open(signers, "w", encoding="utf-8") as fh:
+                fh.writelines(f"{name} {' '.join(line.split()[1:3])}\n" for line in hosts.splitlines()
+                              if line.strip() and not line.startswith(("#", "@")))
+            with open(sig, "w", encoding="utf-8") as fh:
+                fh.write(signature)
+            run("ssh-keygen", "-Y", "verify", "-f", signers, "-I", name, "-n", NAMESPACE, "-s", sig, text=payload)
+    except subprocess.CalledProcessError:
+        raise ValueError("not signed with the SSH host key this machine knows it by") from None
+
+
+def read_peer(s: Dict[str, Any], address: str, remote: str = "") -> str:
+    """The peer's signed record, its /proc/uptime and its boot ID, in one mesh SSH call as the owner's login; or what
+    `remote` prints there."""
+    remote = remote or f"cat {RECORD}; echo; echo {MARK}; cat /proc/uptime; cat /proc/sys/kernel/random/boot_id"
+    return run("runuser", "-u", s["username"], "--", program("ssh"), "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
+               "-o", "StrictHostKeyChecking=yes", "-o", f"GlobalKnownHostsFile={s['known_hosts']}",
+               "-o", "UserKnownHostsFile=/dev/null", "-p", str(s["ssh_port"]), "-i", s["mesh_identity"], address, remote,
+               timeout=30)
+
+
+def checked_record(s: Dict[str, Any], name: str, address: str, raw: str) -> Tuple[Dict[str, Any], float]:
+    """(record, its age on the peer's own boot clock), or ValueError. The record must be signed by that machine's
+    host key, from its current boot, and younger than max_record_age_s by its own clock (D7.3)."""
+    record_text, _, tail = raw.partition(f"\n{MARK}\n")
+    lines = tail.split()
+    if len(lines) < 3:
+        raise ValueError("the answer has no uptime and boot ID")
+    peer_now, peer_boot = float(lines[0]), lines[2]
+    envelope = json.loads(record_text)
+    payload, signature = envelope["payload"], envelope["signature"]
+    if not isinstance(payload, str) or not isinstance(signature, str):
+        raise ValueError("not a signed record")
+    verify(s, name, address, payload, signature)
+    record = json.loads(payload)
+    if record.get("machine") != name:
+        raise ValueError(f"signed for {record.get('machine')!r}")
+    if record.get("boot_id") != peer_boot:
+        raise ValueError("written before the machine last started")
+    count, written = record.get("count"), record.get("uptime")
+    if not all(isinstance(v, (int, float)) and math.isfinite(v) and v >= 0 for v in (count, written, peer_now)):
+        raise ValueError("count or time is not a number")
+    age = peer_now - written
+    if not 0 <= age <= s["max_record_age_s"]:
+        raise ValueError(f"{int(age)} s old by its own clock")
+    if not isinstance(record.get("events", []), list) or len(record.get("events", [])) > EVENTS_KEPT:
+        raise ValueError("too many events")
+    return record, age
+
+
+def peer_addresses(s: Dict[str, Any]) -> Tuple[Dict[str, str], str, List[str]]:
+    """(name -> address of the named and owned machines that are online, own name, refusals). Like the USB approvals."""
+    sys.path.insert(0, os.path.join(_REPO_ROOT, "usr/lib/mios"))
+    cli = s.get("wsl_tailscale") if on_wsl() else ""
+    try:   # a WSL guest runs no tailscaled: its tailnet node is the Windows host ([tailscale.status].wsl_source)
+        status = json.loads(run(cli or "tailscale", "status", "--json", timeout=15))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}, os.uname().nodename.split(".")[0], []   # alone: it counts its own (D7.4)
+    from mios_fleet_peers import eligible_peer, load_policy
+    own, tags, out, refused = status.get("Self") or {}, load_policy(), {}, []
+    me = own.get("DNSName", "").partition(".")[0] or os.uname().nodename.split(".")[0]
+    for peer in (status.get("Peer") or {}).values():
+        name, _, tailnet = peer.get("DNSName", "").partition(".")
+        named = name in s["machines"]
+        owned = tailnet == own.get("DNSName", "").partition(".")[2] and eligible_peer(own, peer, tags)
+        if not named or not peer.get("Online"):
+            continue
+        if not owned:
+            refused.append(f"{name}: not in this tailnet or not the owner's")
+            continue
+        address = next((a for a in peer.get("TailscaleIPs", []) if "." in a), "")
+        if address:
+            out[name] = address
+    return out, me, refused
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The watch
+
+class Watch:
+    """One machine's key watch. tick() is the whole decision; the loop around it only waits and listens."""
+
+    def __init__(self, s: Dict[str, Any], me: str, now: float):
+        self.s, self.me = s, me
+        self.boot = boot_id()
+        self.last = now
+        self.keyed: Optional[bool] = None     # unknown until USBGuard has been read once
+        self.keys = {kind: False for kind in KINDS}
+        self.blind: Optional[str] = None
+        self.blind_since: Optional[float] = None
+        self.count, self.seen_on, self.seen_at_wall = 0.0, "", 0.0
+        self.removal: Optional[float] = None
+        self.lock_check: Optional[float] = None
+        self.warned: Dict[int, float] = {}
+        self.events: Dict[str, Dict[str, Any]] = {}
+        self.applied: List[str] = []
+        self.peers: Dict[str, Dict[str, Any]] = {}
+        self.refused: List[str] = []
+        self.notes: List[str] = []
+        self.said: set = set()
+        self.fido2_ok, self.fido2_seen, self.fido2_retry = False, False, 0.0
+        self.heard_at: Optional[float] = None   # boot clock of the last accepted peer record
+        self.next_exchange, self.next_save = now, now + SAVE_S
+        self.powering_off = False
+        self.off_reason = ""                    # "mesh" once it powers off by the 48-hour rule
+        self.windows: Dict[str, Any] = {}
+        self.restore()
+
+    # -- state that survives a restart (D6.3) --
+    def restore(self) -> None:
+        try:
+            with open(at(STATE), encoding="utf-8") as fh:
+                saved = json.load(fh)
+            count = saved["count"]
+            if not isinstance(count, (int, float)) or not math.isfinite(count) or count < 0:
+                raise ValueError("count")
+        except (OSError, ValueError, KeyError, TypeError):
+            return   # nothing saved, or unreadable: start at 0, which only makes a shutdown later
+        self.count = float(count)
+        if saved.get("boot_id") != self.boot and saved.get("mesh_off") is True:
+            # Started after the 48-hour shutdown (owner decision): a full postpone_h from now, as a postpone gives, so
+            # the owner who starts it without a key has the time to bring one or postpone again.
+            self.count = min(self.count, max(0.0, self.limit - self.s["postpone_h"] * 3600))
+            self.note(f"started after the 48-hour shutdown: no shutdown for {self.s['postpone_h']} h")
+        if saved.get("boot_id") == self.boot:
+            # Same boot (the service restarted): the boot clock went on meanwhile. Another boot: off time is not counted.
+            self.count += max(0.0, self.last - float(saved.get("uptime", self.last)))
+            self.keyed = saved.get("keyed") if isinstance(saved.get("keyed"), bool) else None
+            removal = saved.get("removal")
+            self.removal = float(removal) if isinstance(removal, (int, float)) else None
+            if self.removal is not None:
+                # The watch was down (a crash, an update) and every screen said so. It does not come back and power
+                # off in the same second: the owner gets at least the time a cancel needs to arrive, with a warning.
+                floor = self.last + 3 * self.s["exchange_interval_s"]
+                if self.removal < floor:
+                    self.removal = floor
+                self.note(f"the removal countdown goes on after a restart: {clock_text(self.removal - self.last)} left")
+                self.wall(f"the key watch is running again and the trusted key is still not back. This machine "
+                          f"{'powers' if self.acting else 'would power'} off in {clock_text(self.removal - self.last)} "
+                          "unless a key comes back or you cancel (mios-keys cancel).")
+        self.seen_on = str(saved.get("seen_on", ""))[:64]
+        self.seen_at_wall = float(saved.get("seen_at_wall", 0) or 0)
+        self.applied = [str(i) for i in saved.get("applied", [])][-APPLIED_KEPT:]
+        self.events = {str(e["id"]): e for e in saved.get("events", []) if isinstance(e, dict) and "id" in e}
+
+    def save(self, now: float) -> None:
+        write_file(at(STATE), json.dumps({
+            "boot_id": self.boot, "uptime": now, "count": self.count, "keyed": self.keyed, "removal": self.removal,
+            "seen_on": self.seen_on, "seen_at_wall": self.seen_at_wall, "applied": self.applied[-APPLIED_KEPT:],
+            "events": list(self.events.values())[-EVENTS_KEPT:],
+            "mesh_off": self.powering_off and self.off_reason == "mesh"}), mode=0o600)
+
+    # -- what the owner sees --
+    def note(self, text: str, once: str = "") -> None:
+        if once:
+            if once in self.said:
+                return
+            self.said.add(once)
+        stamp = time.strftime("%H:%M:%S")
+        self.notes = (self.notes + [f"{stamp} {text}"])[-20:]
+        print(f"[mios-keys] {text}", flush=True)
+
+    def wall(self, text: str) -> None:
+        try:
+            run("wall", text=f"MiOS key watch: {text}\n", timeout=10, check=False)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    @property
+    def acting(self) -> bool:
+        return self.s["mode"] == "on" and not kernel_off()
+
+    def holds(self, now: float) -> List[str]:
+        """Why a power-off would not happen now."""
+        reasons = []
+        if self.s["mode"] == "dry-run":
+            reasons.append("dry run")
+        if kernel_off():
+            reasons.append("mios.keys=off on the kernel command line")
+        if now < self.s["boot_grace_min"] * 60:
+            reasons.append(f"boot grace for {clock_text(self.s['boot_grace_min'] * 60 - now)}")
+        if self.blind:
+            reasons.append(self.blind)
+        if (on_wsl() or not self.s["witness"]) and (self.heard_at is None or now - self.heard_at > self.s["max_record_age_s"]):
+            # It never sees a key itself (no USB in a WSL guest, or witness = false), so counting alone it would
+            # always reach the limit, also with the key in the next machine: unreadable input, nothing happens (D6.7).
+            reasons.append("this machine cannot see a key itself and hears no other machine")
+        return reasons
+
+    # -- presence (D4.2, D4.3) --
+    def presence(self, now: float) -> None:
+        if on_wsl():
+            self.blind = None   # no USB in the guest: never keyed here; Windows is only asked for the warnings
+            self.keys = {kind: False for kind in KINDS}
+            return
+        try:
+            devices = list_devices(ipc("list-devices"))
+        except (OSError, subprocess.SubprocessError):
+            self.blind = "USBGuard cannot be read"
+            return
+        seen = {}
+        for kind in KINDS:
+            rule = parse_rule(self.s[kind].get("usb_rule", "")) if self.s[kind].get("usb_rule") else None
+            seen[kind] = bool(rule) and any(same_device(d, rule) and d["target"] == "allow" for d in devices)
+        if seen["fido2"] and (not self.fido2_seen or (not self.fido2_ok and now >= self.fido2_retry)):
+            # Asked when it arrives, then it counts while USBGuard sees it: no flapping while pam_u2f uses it. A key
+            # that did not answer (busy, a timeout) is asked again every exchange, so one miss does not leave a
+            # plugged-in key uncounted until the 48 hours run out.
+            try:
+                paths = fido2_paths(parse_rule(self.s["fido2"]["usb_rule"])["id"])
+            except (OSError, subprocess.SubprocessError):
+                self.blind = "the FIDO2 tools cannot be run"
+                return
+            self.fido2_ok = any(silent_assertion(p, self.s["fido2"]["credential_id"], self.s["fido2"]["public_key"])
+                                for p in paths)
+            if not self.fido2_ok:
+                self.fido2_retry = now + self.s["exchange_interval_s"]
+                self.note("a key that looks like the FIDO2 key does not answer with its presence credential: not "
+                          "counted (asked again every exchange)", once="fido2-clone")
+        self.fido2_seen = seen["fido2"]
+        if not seen["fido2"]:
+            self.fido2_ok = False
+        self.keys = {"fido2": seen["fido2"] and self.fido2_ok, "stick": seen["stick"]}
+        self.blind = None
+
+    # -- removal (D5) --
+    def removed(self, now: float) -> None:
+        grace = self.s["removal_grace_min"] * 60
+        self.removal = now + grace
+        if self.acting:
+            self.lock_screens()
+            self.lock_check = now + LOCK_CONFIRM_S
+        else:
+            self.note(f"key removed: would lock every screen now ({', '.join(self.holds(now)) or 'dry run'})")
+        self.wall(f"the trusted key was removed. This machine {'would power' if not self.acting else 'powers'} off in "
+                  f"{clock_text(grace)} unless a key comes back or you cancel (mios-keys cancel).")
+
+    # -- screens (D5.1, owner decision): only a screen a person can sit at is locked, or ended when it cannot lock --
+    def sessions(self, strict: bool = True) -> Optional[List[Tuple[str, Dict[str, str]]]]:
+        """(id, properties) of every logind session, or None when logind cannot be asked. `strict`: None also when one
+        session cannot be described; else that one is left out (it may have ended in between)."""
+        try:
+            listed = run("loginctl", "list-sessions", "--no-legend", timeout=15)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        out = []
+        for sid in [line.split()[0] for line in listed.splitlines() if line.strip()]:
+            try:
+                text = run("loginctl", "show-session", sid, "-p", "Class", "-p", "Service", "-p", "LockedHint",
+                           "-p", "Seat", "-p", "User", "-p", "Remote", "-p", "Type", timeout=15)
+            except (OSError, subprocess.SubprocessError):
+                # A session that cannot be told apart might be a screen: then LockSessions() asks all (D5.1).
+                if strict:
+                    return None
+                continue
+            out.append((sid, dict(line.split("=", 1) for line in text.splitlines() if "=" in line)))
+        return out
+
+    def is_screen(self, p: Dict[str, str]) -> bool:
+        """A desktop on a seat or a remote desktop of its own. Console, Cockpit and SSH logins are none: they are
+        spared until the shutdown."""
+        return p.get("Class") == "user" and (p.get("Type") in self.s["screen_types"]
+                                             or p.get("Service") in self.s["screen_services"])
+
+    def lockers(self) -> Tuple[set, set]:
+        """(uids, (uid, session id) pairs) of the lock screens that run. A lock screen belongs to a session by its
+        logind login scope or its XDG_SESSION_ID, and only to a session of its own login: any process may name itself
+        hyprlock and set any environment, so another account's never makes the owner's screen look locked. Only one
+        that belongs to no session counts for its login's desktop on a seat (by uid), so a locked remote desktop never
+        makes the desktop on the seat look locked."""
+        uids, owned = set(), set()
+        for pid in os.listdir(at("/proc")):
+            try:
+                with open(at(f"/proc/{pid}/comm"), encoding="utf-8") as fh:
+                    if fh.read().strip() not in LOCKERS:
+                        continue
+                uid = os.stat(at(f"/proc/{pid}")).st_uid
+            except OSError:
+                continue
+            own = set()
+            with contextlib.suppress(OSError):
+                with open(at(f"/proc/{pid}/cgroup"), encoding="utf-8") as fh:
+                    # Only logind's own scope: a login may make "app.slice/session-2.scope" in its user manager.
+                    own.update(sid for owner, sid in re.findall(
+                        r"^0::/user\.slice/user-(\d+)\.slice/session-([A-Za-z0-9]+)\.scope(?:/|$)", fh.read(), re.M)
+                        if int(owner) == uid)
+            with contextlib.suppress(OSError):
+                with open(at(f"/proc/{pid}/environ"), "rb") as fh:
+                    for item in fh.read().split(b"\0"):
+                        if item.startswith(b"XDG_SESSION_ID="):
+                            own.add(item.partition(b"=")[2].decode("ascii", "replace"))
+            owned |= {(uid, sid) for sid in own}
+            if not own:
+                uids.add(uid)
+        return uids, owned
+
+    def locked(self, sid: str, p: Dict[str, str], lockers: Tuple[set, set]) -> bool:
+        uids, owned = lockers
+        if p.get("LockedHint") == "yes":
+            return True
+        if not p.get("User", "").isdigit():
+            return False
+        if (int(p["User"]), sid) in owned:
+            return True
+        # A desktop on a seat whose login has the MiOS lock screen running is locked (hyprlock covers the seat).
+        return bool(p.get("Seat")) and int(p["User"]) in uids
+
+    def lock_screens(self) -> None:
+        listed = self.sessions()
+        if listed is None:
+            try:   # logind cannot list: LockSessions() asks all, and only screens can lock
+                run("loginctl", "lock-sessions", timeout=15)
+                self.note("key removed: the sessions cannot be listed, every session was asked to lock")
+            except (OSError, subprocess.SubprocessError):
+                self.note("key removed: logind did not take the lock request")
+            return
+        lockers, asked = self.lockers(), []
+        for sid, p in listed:
+            if self.is_screen(p) and not self.locked(sid, p, lockers):
+                try:
+                    run("loginctl", "lock-session", sid, timeout=15)
+                    asked.append(sid)
+                except (OSError, subprocess.SubprocessError):
+                    self.note(f"logind did not take the lock request for session {sid}")
+        self.note(f"key removed: {len(asked)} screen(s) asked to lock; console, Cockpit, SSH and locked remote "
+                  "desktops are left as they are until the shutdown")
+
+    def end_unlocked_sessions(self) -> None:
+        """A screen that did not lock is ended (D5.1). Every other session is spared until the shutdown."""
+        listed = self.sessions(strict=False)
+        if listed is None:
+            self.note("cannot list the sessions to check that they locked")
+            return
+        lockers = self.lockers()
+        for sid, p in listed:
+            if not self.is_screen(p) or self.locked(sid, p, lockers):
+                continue
+            try:
+                run("loginctl", "terminate-session", sid, timeout=15)
+                self.note(f"session {sid} ({p.get('Service') or 'unknown'}) did not lock and was ended")
+            except (OSError, subprocess.SubprocessError):
+                self.note(f"session {sid} did not lock and could not be ended")
+
+    # -- cancels and postpones (D6.2) --
+    def apply(self, event: Dict[str, Any], now: float) -> bool:
+        eid = str(event.get("id", ""))
+        if not re.fullmatch(r"[0-9a-f]{16}", eid) or eid in self.applied:
+            return False
+        self.applied.append(eid)
+        self.events[eid] = {k: event.get(k) for k in ("id", "kind", "target", "by")}
+        by = str(event.get("by", "?"))[:80]
+        if event.get("kind") == "cancel" and event.get("target") in ("*", self.me):
+            if self.removal is not None:
+                self.removal = None
+                self.note(f"the removal shutdown was cancelled by {by}")
+                self.wall(f"the removal shutdown of {self.me} was cancelled by {by}.")
+            if self.windows.get("scheduled"):
+                # The X570's 48-hour shutdown runs in Windows: abort it, and give the owner postpone_h before the next.
+                self.windows_cancel()
+                self.powering_off = False
+                self.count = min(self.count, max(0.0, self.limit - self.s["postpone_h"] * 3600))
+                self.warned.clear()
+                self.note(f"the Windows shutdown was cancelled by {by}")
+        elif event.get("kind") == "postpone":
+            ceiling = max(0.0, self.limit - self.s["postpone_h"] * 3600)
+            if self.count > ceiling:
+                self.count = ceiling
+                self.warned.clear()
+            self.note(f"the 48-hour rule was postponed by {by}: no shutdown before {clock_text(self.limit - self.count)}")
+        return True
+
+    def request(self, op: Dict[str, Any], by: str, now: float) -> str:
+        target = op.get("machine") or "*"
+        if not isinstance(target, str) or not (target == "*" or re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", target)):
+            return "unknown machine"
+        event = {"id": secrets.token_hex(8), "kind": "postpone" if op.get("postpone") else "cancel",
+                 "target": target, "by": f"{by} on {self.me}"}
+        self.apply(event, now)
+        self.publish(now)
+        if event["kind"] == "postpone":
+            return f"postponed on every machine: no 48-hour shutdown in the next {self.s['postpone_h']} h"
+        return f"cancelled the removal shutdown of {'every machine' if target == '*' else target}"
+
+    # -- the mesh (D7) --
+    @property
+    def limit(self) -> float:
+        return float(self.s["mesh_absence_h"] * 3600)
+
+    def record(self, now: float) -> Dict[str, Any]:
+        # World-readable: the presence credential (not a secret), never a USB rule (serial, hash).
+        keys = {"fido2": {k: self.s["fido2"].get(k, "") for k in ("credential_id", "public_key")}}
+        return {"v": 1, "machine": self.me, "boot_id": self.boot, "uptime": now, "count": self.count,
+                "keyed": bool(self.keyed) and self.s["witness"], "seen_on": self.seen_on, "mode": self.s["mode"],
+                "events": list(self.events.values())[-EVENTS_KEPT:], "keys": keys,
+                "removal_left": None if self.removal is None else max(0.0, self.removal - now)}
+
+    def publish(self, now: float) -> None:
+        payload = json.dumps(self.record(now), sort_keys=True)
+        try:
+            signature = sign(self.s, payload)
+        except (OSError, subprocess.SubprocessError):
+            self.note("this machine's record cannot be signed (SSH host key)", once="nosign")
+            return
+        write_file(at(RECORD), json.dumps({"payload": payload, "signature": signature}), mode=0o644)
+
+    def exchange(self, now: float) -> None:
+        addresses, _, refused = peer_addresses(self.s) if self.s["machines"] else ({}, self.me, [])
+        self.refused = refused
+        heard = set()
+        for name, address in addresses.items():
+            if name == self.me:
+                continue
+            try:
+                record, age = checked_record(self.s, name, address, read_peer(self.s, address))
+            except (OSError, subprocess.SubprocessError):
+                continue   # off or unreachable: its last news goes on counting (D6.5)
+            except Exception as exc:  # noqa: BLE001 - whatever one machine sends, nothing else changes
+                self.refused.append(f"{name}: {str(exc)[:200] or type(exc).__name__}")
+                self.note(f"refused the record of {name}: {str(exc)[:200]}", once=f"refused-{name}-{str(exc)[:40]}")
+                continue
+            heard.add(name)
+            self.heard_at = now
+            candidate = float(record["count"]) + age
+            if candidate < self.count:
+                self.count = candidate
+                self.seen_on = str(record.get("seen_on") or name)[:64]
+            self.peers[name] = {"heard_wall": time.time(), "keyed": bool(record.get("keyed")), "count": candidate,
+                                "mode": record.get("mode"), "removal_left": record.get("removal_left")}
+            for event in record.get("events", []):
+                if isinstance(event, dict):
+                    self.apply(event, now)
+        for name, peer in self.peers.items():
+            peer["answering"] = name in heard
+        self.publish(now)
+
+    # -- Windows on the X570 (D9) --
+    def windows_argv(self, name: str, **fmt: str) -> List[str]:
+        line = self.s["windows"].get(name, "")
+        try:
+            return [part.format(**fmt) for part in line.split()] if line else []
+        except (KeyError, IndexError, ValueError):
+            self.note(f"[recipes.{name}].windows does not take {sorted(fmt)}: not used", once=f"recipe-{name}")
+            return []
+
+    def windows_look(self) -> None:
+        """Whether Windows sees a key (USB ID and serial only: shown, never counted) (D9)."""
+        found = []
+        for kind in KINDS:
+            rule = parse_rule(self.s[kind].get("usb_rule", "")) if self.s[kind].get("usb_rule") else None
+            argv = self.windows_argv("run-powershell", cmd="X")
+            if not rule or not argv:
+                continue
+            vendor, product = rule["id"].upper().split(":")
+            try:
+                serial = json.loads(rule.get("serial", '""'))
+            except ValueError:   # USBGuard's \xHH escapes are not JSON: compare the text between the quotes
+                serial = rule.get("serial", '""')[1:-1]
+            query = (f"Get-PnpDevice -PresentOnly | Where-Object InstanceId -like 'USB\\VID_{vendor}&PID_{product}\\*' "
+                     "| ForEach-Object InstanceId")
+            try:
+                out = run(*argv[:-1], query, timeout=30, check=False)
+            except (OSError, subprocess.SubprocessError):
+                continue
+            if any(line.strip().rpartition("\\")[2].upper() == serial.upper() or not serial for line in out.splitlines()
+                   if line.strip()):
+                found.append(kind)
+        self.windows["keys_seen"] = found
+
+    def windows_cancel(self) -> None:
+        argv = self.windows_argv("shutdown", delay_sec="0")
+        if argv:
+            try:
+                run(argv[0], "/a", timeout=20, check=False)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        self.windows["scheduled"] = False
+
+    # -- power off (D5.3, D7.6): poweroff, never suspend --
+    def power_off(self, why: str, now: float) -> None:
+        holds = self.holds(now)
+        if holds:
+            self.note(f"would power off now ({why}); held: {', '.join(holds)}", once=f"would-{why}")
+            if self.s["mode"] == "dry-run" and why.startswith("key removed"):
+                self.removal = None   # dry run: shown once, then the countdown is over
+            return
+        self.powering_off = True
+        self.off_reason = "mesh" if why.startswith("48-hour") else "removal"
+        self.note(f"powering off: {why}")
+        self.wall(f"powering off now: {why}.")
+        self.publish(now)          # the last record first (D6.5)
+        self.save(now)
+        if on_wsl():
+            lock, shutdown = self.windows_argv("lock-screen"), self.windows_argv("shutdown", delay_sec=str(WINDOWS_NOTICE_S))
+            for argv in (lock, shutdown):
+                if argv:
+                    run(*argv, timeout=30, check=False)
+            self.windows["scheduled"] = True
+            return
+        run("systemctl", "poweroff", timeout=60, check=False)
+
+    def final_warning_shown(self, now: float) -> bool:
+        if not self.s["warn_before_min"]:
+            return True
+        last = min(self.s["warn_before_min"])
+        return last in self.warned and now - self.warned[last] >= last * 60
+
+    # -- one step --
+    def tick(self, now: float) -> None:
+        elapsed = now - self.last
+        self.last = now
+        if elapsed < 0:
+            elapsed = 0.0   # a boot clock never goes back; if one seems to, nothing is counted
+        before, was_blind = self.keyed, self.blind
+        self.presence(now)
+        if self.blind:
+            # A failing guard does nothing (D6.7): no countdown runs out, and every warning is given again afterwards.
+            if not was_blind:
+                self.blind_since = now
+                if self.removal is not None:
+                    self.note("the removal countdown stopped")
+            if self.blind_since is not None and now - self.blind_since >= 60:
+                # Said once it lasts a minute: USBGuard starting after this service is not worth a message.
+                self.blind_since = None
+                self.note(f"key watch is not running: {self.blind}")
+                self.wall(f"the key watch is not running ({self.blind}). Nothing is locked or powered off.")
+            self.removal, self.lock_check = None, None
+            self.warned.clear()
+        else:
+            keyed = any(self.keys[kind] for kind in self.s["presence"])
+            if before is True and not keyed:
+                self.removed(now)   # an edge, never a state: a machine that starts without a key does not count down
+            elif keyed and self.removal is not None:
+                self.removal = None
+                self.note("a key came back: the removal countdown stopped")
+                self.wall("a trusted key came back: the removal shutdown is off.")
+            self.keyed = keyed
+        if not self.blind and self.keyed and self.s["witness"]:
+            self.count, self.seen_on, self.seen_at_wall = 0.0, self.me, time.time()
+        else:
+            self.count += elapsed
+        if now >= self.next_exchange:
+            self.next_exchange = now + self.s["exchange_interval_s"]
+            if on_wsl():
+                self.windows_look()
+            self.exchange(now)
+        if not self.blind:
+            self.decide(now)
+        if now >= self.next_save:
+            self.next_save = now + SAVE_S
+            self.save(now)
+
+    def decide(self, now: float) -> None:
+        left = self.limit - self.count
+        for minutes in self.s["warn_before_min"]:
+            if left <= minutes * 60 and minutes not in self.warned:
+                self.warned[minutes] = now
+                where = self.where()
+                held = self.holds(now)
+                text = (f"no trusted key seen for {clock_text(self.count)}{where}. Every machine "
+                        f"{'would power' if held else 'powers'} off in {clock_text(max(left, 0))} unless a key is "
+                        "plugged in or you postpone (mios-keys cancel --postpone).")
+                self.note(text)
+                self.wall(text)
+        if self.s["warn_before_min"] and left > max(self.s["warn_before_min"]) * 60:
+            self.warned.clear()
+            self.said = {k for k in self.said if not k.startswith("would-48")}
+        if self.lock_check is not None and now >= self.lock_check:
+            self.lock_check = None
+            if self.acting:
+                self.end_unlocked_sessions()
+        if self.powering_off:
+            return
+        if self.removal is not None and now >= self.removal:
+            self.power_off("key removed and not back", now)
+        elif left <= 0 and self.final_warning_shown(now):
+            self.power_off("48-hour rule: no trusted key seen on the mesh", now)
+
+    def where(self) -> str:
+        if not self.seen_on:
+            return ""
+        peer = self.peers.get(self.seen_on)
+        if peer and not peer.get("answering"):
+            since = time.strftime("%d %b %H:%M", time.localtime(peer["heard_wall"]))
+            return f" (last on {self.seen_on}, which has not answered since {since})"
+        return f" (last on {self.seen_on})"
+
+    def status(self, now: float) -> Dict[str, Any]:
+        left = self.limit - self.count
+        removal_left = None if self.removal is None else max(0.0, self.removal - now)
+        holds = self.holds(now)
+        message = ""
+        if self.blind:
+            message = f"Key watch is not running: {self.blind}."
+        elif removal_left is not None:
+            message = (f"Key removed. {'Would power' if holds else 'Powers'} off in {clock_text(removal_left)} "
+                       "unless a key comes back.")
+        elif self.s["warn_before_min"] and left <= max(self.s["warn_before_min"]) * 60:
+            message = (f"No trusted key seen for {clock_text(self.count)}{self.where()}. "
+                       f"{'Would power' if holds else 'Powers'} off in {clock_text(max(left, 0))}.")
+        if self.windows.get("keys_seen"):
+            message += " Windows sees a trusted key (not counted)."
+        return {
+            "running": not self.blind, "reason": self.blind or "", "mode": self.s["mode"], "machine": self.me,
+            "kernel_off": kernel_off(), "dry_run": self.s["mode"] == "dry-run", "holds": holds,
+            "keyed": bool(self.keyed), "keys": self.keys, "presence": self.s["presence"], "witness": self.s["witness"],
+            "enrolled": {kind: bool(self.s[kind].get("usb_rule")) for kind in KINDS},
+            "removal_left_s": removal_left, "mesh_count_s": self.count, "mesh_limit_s": self.limit,
+            "mesh_left_s": max(0.0, left), "warn_from_s": max(self.s["warn_before_min"] or [0]) * 60,
+            "seen_on": self.seen_on, "peers": self.peers, "refused": self.refused[-10:], "notes": self.notes,
+            "windows": self.windows, "message": message.strip(), "owner_uid": owner_uid(self.s),
+            "updated_boot": now, "updated_wall": time.time()}
+
+
+def owner_uid(s: Dict[str, Any]) -> Optional[int]:
+    try:
+        return pwd.getpwnam(s.get("username", "")).pw_uid
+    except (KeyError, TypeError):
+        return None
+
+
+def write_status(status: Dict[str, Any]) -> None:
+    write_file(at(STATUS), json.dumps(status, sort_keys=True), mode=0o644)
+    text = status.get("message", "")
+    try:
+        if text and (not status.get("running") or status.get("removal_left_s") is not None
+                     or status.get("mesh_left_s", 1e18) <= status.get("warn_from_s", 0)):
+            write_file(at(MOTD), f"MiOS key watch: {text}\n", mode=0o644)
+        elif os.path.exists(at(MOTD)):
+            os.unlink(at(MOTD))
+    except OSError:
+        pass
+
+
+def not_running(reason: str, s: Optional[Dict[str, Any]] = None) -> None:
+    """D6.7: say it everywhere; lock and power off nothing."""
+    text = f"Key watch is not running: {reason}."
+    try:
+        write_status({"running": False, "reason": reason, "message": text, "mode": (s or {}).get("mode", ""),
+                      "owner_uid": owner_uid(s or {}), "updated_wall": time.time()})
+    except OSError:
+        pass
+    print(f"[mios-keys] {text}", file=sys.stderr, flush=True)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Commands
+
+def serve(sock: socket.socket, watch: Watch, now: float) -> None:
+    """One request from `mios-keys cancel`: the owner's login or root only (SO_PEERCRED)."""
+    try:
+        conn, _ = sock.accept()
+    except OSError:
+        return
+    with conn:
+        conn.settimeout(2)
+        try:
+            pid, uid, gid = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            data = conn.recv(4096)
+            op = json.loads(data.decode("utf-8") or "{}")
+            if uid not in (0, owner_uid(watch.s)):
+                answer = {"ok": False, "text": "only the owner can cancel"}
+            elif watch.s["mode"] == "off":
+                answer = {"ok": False, "text": "the key watch is off on this machine"}
+            else:
+                who = pwd.getpwuid(uid).pw_name if uid else "root"
+                answer = {"ok": True, "text": watch.request(op if isinstance(op, dict) else {}, who, now)}
+            conn.sendall(json.dumps(answer).encode())
+        except (OSError, ValueError, KeyError, struct.error):
+            pass
+
+
+def watch_loop() -> int:
+    stop = {"now": False}
+    signal.signal(signal.SIGTERM, lambda *_: stop.update(now=True))
+    signal.signal(signal.SIGINT, lambda *_: stop.update(now=True))
+    os.makedirs(at(RUN_DIR), exist_ok=True)
+    watch: Optional[Watch] = None
+    listener: Optional[subprocess.Popen] = None
+    sock: Optional[socket.socket] = None
+    retry_at = 0.0
+    try:
+        while not stop["now"]:
+            now = boot_clock()
+            if watch is None or now >= retry_at:
+                try:
+                    s = settings(load_config())
+                    retry_at = now + s["exchange_interval_s"]
+                    if s["mode"] == "off":
+                        watch = None
+                        write_status({"running": True, "mode": "off", "message": "", "owner_uid": owner_uid(s),
+                                      "updated_wall": time.time()})
+                    elif watch is None:
+                        me = peer_addresses(s)[1] if s["machines"] else os.uname().nodename.split(".")[0]
+                        watch = Watch(s, me, now)
+                    else:
+                        watch.s = s
+                except Broken as exc:
+                    not_running(str(exc))
+                    watch, retry_at = None, now + 60
+            if watch is None and sock is not None:
+                # Nobody answers it now: a request left waiting there would wake select() at once, every time.
+                sock.close()
+                sock = None
+                with contextlib.suppress(OSError):
+                    os.unlink(at(SOCKET))
+            if watch is not None:
+                if sock is None:
+                    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    if os.path.exists(at(SOCKET)):
+                        os.unlink(at(SOCKET))
+                    sock.bind(at(SOCKET))
+                    os.chmod(at(SOCKET), 0o666)   # who may cancel is checked per request (SO_PEERCRED)
+                    sock.listen(4)
+                if listener is None or listener.poll() is not None:
+                    if not on_wsl():
+                        try:
+                            argv = (["setpriv", f"--reuid={IPC_USER}", f"--regid={IPC_GROUP}", "--clear-groups", "--"]
+                                    if os.geteuid() == 0 and not BIN else [])
+                            listener = subprocess.Popen([*(program(a) if i == 0 else a for i, a in enumerate(argv)),
+                                                         program("usbguard"), "watch"],
+                                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+                        except OSError:
+                            listener = None
+                watch.tick(now)
+                write_status(watch.status(now))
+            waits = [f for f in (sock, listener.stdout if listener else None) if f is not None]
+            ready, _, _ = select.select(waits, [], [], TICK_S) if waits else ([], [], time.sleep(TICK_S))
+            for f in ready:
+                if f is sock and watch is not None:
+                    serve(sock, watch, boot_clock())
+                elif listener and f is listener.stdout:
+                    if not listener.stdout.readline():
+                        listener.wait(timeout=5)
+        if watch is not None:
+            watch.publish(boot_clock())
+            watch.save(boot_clock())
+        not_running("stopped")
+        return 0
+    except Exception as exc:  # noqa: BLE001 - a crash: nothing is locked or powered off, every screen says so
+        not_running(f"it stopped after an error ({type(exc).__name__})")
+        raise
+    finally:
+        if listener and listener.poll() is None:
+            listener.terminate()
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    try:
+        with open(at(STATUS), encoding="utf-8") as fh:
+            status = json.load(fh)
+    except (OSError, ValueError):
+        print("Key watch is not running (no status).")
+        return 1
+    if on_wsl() and args.bitlocker:
+        status["bitlocker"] = bitlocker()
+    if args.json:
+        print(json.dumps(status, indent=2, sort_keys=True))
+        return 0 if status.get("running") else 1
+    if not status.get("running"):
+        print(status.get("message") or "Key watch is not running.")
+        return 1
+    if status.get("mode") == "off":
+        print("Key watch is off on this machine ([security.keys].mode).")
+        return 0
+    print(f"Mode: {status['mode']}{' (nothing is locked or powered off)' if status.get('dry_run') else ''}")
+    keys = ", ".join(k for k, v in status.get("keys", {}).items() if v) or "none"
+    print(f"Keys plugged in here: {keys} (counted: {', '.join(status.get('presence', []))})")
+    if status.get("removal_left_s") is not None:
+        print(f"Removal countdown: {clock_text(status['removal_left_s'])} left")
+    print(f"No key seen on the mesh for {clock_text(status.get('mesh_count_s', 0))}; 48-hour rule in "
+          f"{clock_text(status.get('mesh_left_s', 0))}{' (last on ' + status['seen_on'] + ')' if status.get('seen_on') else ''}")
+    if status.get("holds"):
+        print("Held: " + ", ".join(status["holds"]))
+    if status.get("message"):
+        print(status["message"])
+    if "bitlocker" in status:
+        print(f"Windows drive C: BitLocker: {status['bitlocker']}")
+    return 0
+
+
+def bitlocker() -> str:
+    """BitLocker of C: as Windows reports it to the signed-in person, read-only (D9)."""
+    try:
+        # Run by the owner's login, which may not read usb_rules_file (root's when the owner has no own group, never
+        # the caller's), and BitLocker does not need the keys' rules.
+        s = settings(load_config(), usb_rules={})
+    except Broken as exc:
+        return str(exc)
+    argv = [p for p in s["windows"].get("run-powershell", "").split()][:-1]
+    if not argv:
+        return "unknown ([recipes.run-powershell].windows is not set)"
+    query = "(New-Object -ComObject Shell.Application).NameSpace('C:').Self.ExtendedProperty('System.Volume.BitLockerProtection')"
+    try:
+        value = run(*argv, query, timeout=30, check=False).strip()
+    except (OSError, subprocess.SubprocessError):
+        return "unknown (Windows did not answer)"
+    meaning = {"0": "not encryptable", "1": "on", "2": "off", "3": "encrypting", "4": "decrypting", "5": "suspended",
+               "6": "on (locked)", "8": "waiting for activation"}
+    return meaning.get(value, f"unknown ({value[:20]!r})")
+
+
+def cmd_cancel(args: argparse.Namespace) -> int:
+    request = {"op": "cancel", "machine": args.machine or "*", "postpone": bool(args.postpone)}
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(10)
+            conn.connect(at(SOCKET))
+            conn.sendall(json.dumps(request).encode())
+            answer = json.loads(conn.recv(4096).decode() or "{}")
+    except (OSError, ValueError):
+        print("Key watch is not running here: nothing to cancel on this machine. Cancel from another machine or "
+              "the Portal.", file=sys.stderr)
+        return 1
+    print(answer.get("text", ""))
+    return 0 if answer.get("ok") else 1
+
+
+def cmd_records(args: argparse.Namespace) -> int:
+    try:
+        with open(at(RECORD), encoding="utf-8") as fh:
+            envelope = json.load(fh)
+        record = json.loads(envelope["payload"])
+    except (OSError, ValueError, KeyError):
+        print("This machine has no record yet.", file=sys.stderr)
+        return 1
+    if args.raw:
+        print(json.dumps(envelope))
+        return 0
+    try:
+        with open(at(STATUS), encoding="utf-8") as fh:
+            status = json.load(fh)
+    except (OSError, ValueError):
+        status = {}
+    out = {"own": {k: v for k, v in record.items() if k != "keys"}, "peers": status.get("peers", {}),
+           "refused": status.get("refused", [])}
+    print(json.dumps(out, indent=2, sort_keys=True))
+    return 0
+
+
+def toml_fragment(tables: Dict[str, Dict[str, str]], prefix: str = "security.keys.",
+                  head: str = "Not secrets: a credential ID and a public key.") -> str:
+    lines = [f"# Written by `mios-keys enrol` (ADR-0033 D4). {head}\n"]
+    for name, table in tables.items():
+        if table:
+            lines.append(f"\n[{prefix}{name}]\n")
+            lines.extend(f"{key} = {json.dumps(value)}\n" for key, value in table.items())
+    return "".join(lines)
+
+
+def host_fragment_path() -> str:
+    sys.path.insert(0, os.path.join(_REPO_ROOT, "usr/lib/mios"))
+    import mios_toml
+    return os.path.join(mios_toml._tier_dirs()[3], "60-mios-keys.toml")
+
+
+def write_identity(s: Dict[str, Any], kind_tables: Dict[str, Dict[str, str]]) -> List[str]:
+    """The presence credential to the host tier (every login reads it), each USB rule to usb_rules_file: root:<the
+    owner's private group> 0640, so the serial and the hash are readable by the owner's login only."""
+    import tomllib
+    path = host_fragment_path()
+    tables: Dict[str, Dict[str, str]] = {}
+    if os.path.exists(path):
+        try:
+            with open(path, "rb") as fh:
+                tables = {k: dict(v) for k, v in ((tomllib.load(fh).get("security") or {}).get("keys") or {}).items()
+                          if k in KINDS and isinstance(v, dict)}
+        except (OSError, ValueError):
+            tables = {}
+    rules = {kind: s[kind].get("usb_rule", "") for kind in KINDS}
+    for kind, table in kind_tables.items():
+        table = dict(table)
+        rules[kind] = table.pop("usb_rule", rules[kind])
+        tables[kind] = table
+    for table in tables.values():
+        table.pop("usb_rule", None)   # never in the settings every login reads
+    written = []
+    if any(tables.values()) or os.path.exists(path):
+        # Also when only an old usb_rule was in it: that serial and hash must leave the file every login reads.
+        write_file(path, toml_fragment(tables), mode=0o644)
+        written.append(path)
+    sys.path.insert(0, os.path.join(_REPO_ROOT, "usr/lib/mios"))
+    import mios_toml
+    gid = owner_group(s)
+    target = at(s["usb_rules_file"])
+    os.makedirs(os.path.dirname(target), mode=0o755, exist_ok=True)
+    mios_toml.write_atomic(target, toml_fragment({k: {"usb_rule": v} for k, v in rules.items() if v}, prefix="",
+                                                 head="The keys' USB rules: serial and hash, for root and the owner's "
+                                                      "login only."),
+                           mode=0o600 if gid is None else 0o640, gid=gid)
+    written.append(target if gid is not None else f"{target} (root only: the owner's login has no group of its own)")
+    return written
+
+
+def cmd_enrol(args: argparse.Namespace) -> int:
+    if os.geteuid() != 0 and not BIN:
+        print("enrol adds a USBGuard rule and writes the host settings: run it with sudo.", file=sys.stderr)
+        return 1
+    try:
+        s = settings(load_config(), legacy=True)   # a USB rule an older enrol left in the host tier moves now
+    except Broken as exc:
+        print(f"Not enrolled: {exc}", file=sys.stderr)
+        return 1
+    if args.copy:
+        return enrol_copy(s, args.copy)
+    kind = args.kind
+    if not kind:
+        print("Say which key: mios-keys enrol fido2, or mios-keys enrol stick.", file=sys.stderr)
+        return 2
+    try:
+        before = {d["number"]: d for d in list_devices(run("usbguard", "list-devices"))}
+    except (OSError, subprocess.SubprocessError):
+        print("USBGuard cannot be read: is it running?", file=sys.stderr)
+        return 1
+    if args.device:
+        device = before.get(args.device)
+    else:
+        print(f"Plug in the {'FIDO2 key' if kind == 'fido2' else 'USB stick'} now (waiting {args.wait} s) ...", flush=True)
+        device, deadline = None, time.monotonic() + args.wait
+        while device is None and time.monotonic() < deadline:
+            time.sleep(1)
+            now = {d["number"]: d for d in list_devices(run("usbguard", "list-devices"))}
+            new = [d for n, d in now.items() if n not in before]
+            device = new[0] if len(new) == 1 else None
+    if not device or "hash" not in device:
+        print("No new USB device seen. Plug it in again, or name it with --device (usbguard list-devices).", file=sys.stderr)
+        return 1
+    if device["id"] == NANOKVM:
+        print("The NanoKVM is never a key.", file=sys.stderr)
+        return 1
+    if kind == "stick" and device.get("serial", '""') == '""':
+        print("This stick has no serial number, so it cannot be told apart from others. Use another stick.", file=sys.stderr)
+        return 1
+    other = "stick" if kind == "fido2" else "fido2"
+    if s[other].get("usb_rule") and same_device(device, parse_rule(s[other]["usb_rule"]) or {}):
+        print(f"This device is already enrolled as the {other}.", file=sys.stderr)
+        return 1
+    rule = exact_rule(device, kind)
+    table: Dict[str, str] = {"usb_rule": rule}
+    if kind == "fido2":
+        try:
+            credential = make_credential(device["id"])
+        except RuntimeError as exc:
+            print(f"Not enrolled: {exc}", file=sys.stderr)
+            return 1
+        table.update(credential)
+    rules = run("usbguard", "list-rules")
+    if rule not in rules:
+        run("usbguard", "append-rule", rule)   # mios-usb-approvals takes it to the other machines (D4.1)
+    paths = write_identity(s, {kind: table})
+    print(f"Enrolled the {kind}: {rule}")
+    print(f"Written to {', '.join(paths)}. On each other machine: sudo mios-keys enrol --copy <this machine>")
+    return 0
+
+
+def make_credential(vendor_product: str) -> Dict[str, str]:
+    """The presence credential (D4.1): fido2-cred -M -c 2 asks for a touch (and the PIN, on the terminal)."""
+    paths = fido2_paths(vendor_product)
+    if len(paths) != 1:
+        raise RuntimeError("plug in exactly one FIDO2 key of this kind")
+    client = base64.b64encode(secrets.token_bytes(32)).decode()
+    user = base64.b64encode(secrets.token_bytes(16)).decode()
+    print("Touch the key now.", flush=True)
+    try:
+        made = run("fido2-cred", "-M", "-c", CRED_PROTECT, paths[0], "es256",
+                   text=f"{client}\n{RP_ID}\nmios-key\n{user}\n", timeout=120)
+        checked = run("fido2-cred", "-V", "-c", CRED_PROTECT, "es256", text=made, timeout=30).splitlines()
+    except subprocess.CalledProcessError:
+        raise RuntimeError("the key did not make the credential") from None
+    if len(checked) < 3 or checked[1] != PEM_HEAD:
+        raise RuntimeError("the key's answer could not be read")
+    credential_id = checked[0].strip()
+    public_key = "".join(line.strip() for line in checked[2:] if line.strip() and line.strip() != PEM_TAIL)
+    if not silent_assertion(paths[0], credential_id, public_key):
+        raise RuntimeError("the new credential does not answer without a touch (the key may not support credProtect)")
+    return {"credential_id": credential_id, "public_key": public_key}
+
+
+def enrol_copy(s: Dict[str, Any], machine: str) -> int:
+    """Take the key identity from another machine's signed record (the owner names the machine)."""
+    addresses, _, _ = peer_addresses(dict(s, machines=s["machines"] or [machine]))
+    if machine not in addresses:
+        print(f"{machine} is not an online machine of [security.keys].machines.", file=sys.stderr)
+        return 1
+    try:
+        record, _ = checked_record(s, machine, addresses[machine], read_peer(s, addresses[machine]))
+    except Exception as exc:  # noqa: BLE001
+        print(f"Refused the record of {machine}: {exc}", file=sys.stderr)
+        return 1
+    # The USB rules are not in the world-readable record: they are read from the peer's usb_rules_file, which the
+    # owner's login may read, over the same mesh SSH with the peer's known host key.
+    try:
+        rules_text = read_peer(s, addresses[machine], f"cat {shlex.quote(s['usb_rules_file'])}")
+        import tomllib
+        data = tomllib.loads(rules_text)
+        rules = {kind: str((data.get(kind) or {}).get("usb_rule", "")) for kind in KINDS}
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+        print(f"The USB rules of {machine} cannot be read ({s['usb_rules_file']}).", file=sys.stderr)
+        return 1
+    credential = (record.get("keys") or {}).get("fido2") or {}
+    tables: Dict[str, Dict[str, str]] = {kind: {"usb_rule": rules[kind]} for kind in KINDS if rules[kind]}
+    if "fido2" in tables:
+        tables["fido2"].update({k: str(credential.get(k, "")) for k in ("credential_id", "public_key")})
+    try:
+        settings({**{"security": {"keys": {**{k: v for k, v in s.items() if k in (
+            "mode", "presence", "machines", "witness", "removal_grace_min", "mesh_absence_h", "warn_before_min",
+            "boot_grace_min", "postpone_h", "exchange_interval_s", "max_record_age_s", "screen_types",
+            "screen_services", "usb_rules_file")},
+            **{k: {f: v for f, v in table.items() if f != "usb_rule"} for k, table in tables.items()}}}}},
+            usb_rules={k: table["usb_rule"] for k, table in tables.items()})
+    except Broken as exc:
+        print(f"Refused the keys of {machine}: {exc}", file=sys.stderr)
+        return 1
+    if not tables:
+        print(f"{machine} has no enrolled key.", file=sys.stderr)
+        return 1
+    paths = write_identity(s, tables)
+    print(f"Copied {', '.join(tables)} from {machine} to {', '.join(paths)}.")
+    return 0
+
+
+def cmd_stopped(_: argparse.Namespace) -> int:
+    """ExecStopPost: a watch that ended on its own (crash, kill) says so."""
+    result = os.environ.get("SERVICE_RESULT", "success")
+    if result != "success":
+        not_running(f"it stopped ({result})")
+    return 0
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="MiOS trusted USB keys and the 48-hour mesh rule (ADR-0033).")
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("enrol", help="enrol the FIDO2 key or the USB stick (with the key in hand)")
+    p.add_argument("kind", nargs="?", choices=KINDS)
+    p.add_argument("--device", help="USBGuard device number instead of plugging it in")
+    p.add_argument("--wait", type=int, default=120)
+    p.add_argument("--copy", metavar="MACHINE", help="copy the enrolled keys from another machine's signed record")
+    p.set_defaults(func=cmd_enrol)
+    p = sub.add_parser("watch", help="the service (mios-keys.service)")
+    p.set_defaults(func=lambda a: watch_loop())
+    p = sub.add_parser("status", help="what the key watch sees and would do")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--bitlocker", action="store_true", help="on the X570: also BitLocker's state of C:")
+    p.set_defaults(func=cmd_status)
+    p = sub.add_parser("cancel", help="cancel a removal shutdown (any machine), or postpone the 48-hour rule")
+    p.add_argument("--machine", help="only this machine (default: every machine)")
+    p.add_argument("--postpone", action="store_true", help="postpone the 48-hour rule on every machine by postpone_h")
+    p.set_defaults(func=cmd_cancel)
+    p = sub.add_parser("records", help="this machine's signed record and what it heard from the others")
+    p.add_argument("--raw", action="store_true")
+    p.set_defaults(func=cmd_records)
+    p = sub.add_parser("stopped", help=argparse.SUPPRESS)
+    p.set_defaults(func=cmd_stopped)
+    args = parser.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -115,6 +115,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-k3s-worker.target` | `usr/lib/systemd/system` | MiOS' K3s worker role (agent) |
 | `mios-k3s.service` | `usr/lib/systemd/system` | MiOS' K3s (native) |
 | `mios-keyring-autounlock.service` | `usr/lib/systemd/user` | MiOS' gnome-keyring auto-unlock with mios.toml password |
+| `mios-keys.service` | `usr/lib/systemd/system` | MiOS' trusted USB key watch |
 | `mios-kvmfr-load.service` | `usr/lib/systemd/system` | Load kvmfr kernel module (Looking Glass shared memory device) |
 | `mios-launcher.service` | `usr/lib/systemd/user` | MiOS' launcher broker (operator-side) |
 | `mios-ledger-sync.service` | `usr/lib/systemd/system` | MiOS CephFS Transactional Ledger Replication Service |
@@ -290,4 +291,5 @@ This document is derived directly from the systemd unit files in the repository.
 <!-- derived from tracked unit files (274 unit(s)) -->
 <!-- derived from tracked unit files (267 unit(s)) -->
 <!-- derived from tracked unit files (273 unit(s)) -->
+<!-- derived from tracked unit files (271 unit(s)) -->
 <!-- /MIOS-GEN:units -->

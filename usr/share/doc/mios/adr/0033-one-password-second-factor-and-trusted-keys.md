@@ -220,7 +220,15 @@ which device (Tailscale's name for it). No phone push: no push service is used.
      `label "mios-key:fido2"`, plus a presence credential made with `fido2-cred` (credential ID
      and public key are not secrets and go to the host tier, `[security.keys.fido2]`);
    - the **ordinary stick**: an exact rule with `id`, `serial` and `hash`, `label "mios-key:stick"`.
-   The rules spread to the other machines through the existing signed USB approval sync.
+   The rules spread to the other machines through the existing signed USB approval sync
+   (`mios-usb-approvals`), which takes a rule with one of these two labels as an exact rule, the FIDO2
+   key's also without a serial (owner, 5 December 04:50).
+   **The serial and the hash are readable by the owner's login only** (owner default, 5 December 04:50).
+   So the rules are not in the settings every login reads: `mios-keys enrol` writes them to
+   `[security.keys].usb_rules_file` (`root:<the owner's own group> 0640`; `0600` when that group has other
+   members), the host tier gets only the presence credential, the world-readable presence record carries
+   no rule, the signed USB approval list is `0640` the same way, and logs name a key by its label.
+   `mios-keys enrol --copy` reads the other machine's `usb_rules_file` over mesh SSH as the owner's login.
 2. **Presence** is read by one system service, `mios-keys`, through USBGuard IPC with
    `Devices=list,listen` only. The FIDO2 key counts as present only after a silent assertion
    (`up=false`) with its presence credential, which a key of the same model cannot answer. The
@@ -231,9 +239,16 @@ which device (Tailscale's name for it). No phone push: no push service is used.
 
 ### D5. Key removed: lock now, shut down after grace
 
-1. Keyed to unkeyed (an edge, never a state): `LockSessions()` at once. Every session type MiOS
-   starts (local, nested, RDP, VNC) must lock on that call; one that cannot is ended instead.
-   SSH sessions are not touched.
+1. Keyed to unkeyed (an edge, never a state): **only screens a person can sit at lock** (owner,
+   5 December 04:50): each session of a type in `screen_types` (a desktop on a seat; RDP and VNC show
+   that same desktop) or a PAM service in `screen_services` (greetd, which starts only desktops, also when
+   logind is not told their type and records "tty"; a remote desktop of its own) that is not
+   locked yet gets `lock-session` at once; one that has not locked after a few seconds is ended.
+   **Console, Cockpit, SSH and a remote desktop that is already locked are spared until the
+   shutdown.** A lock screen belongs to a session of its own login by logind's session scope or `XDG_SESSION_ID`
+   (never another account's: any process may call itself `hyprlock`), so a locked
+   remote desktop never makes the desktop on the seat look locked. When logind cannot list its
+   sessions or describe one of them, `LockSessions()` asks all.
 2. A countdown of `removal_grace_min` starts, shown on every screen with **Cancel**. When a key
    comes back to this machine, or the owner cancels (D6.2), it stops. At zero: `systemctl
    poweroff`. A machine that boots without a key does not start this countdown; only D7 applies.
@@ -251,7 +266,8 @@ which device (Tailscale's name for it). No phone push: no push service is used.
    after a fresh sign-in with a second factor, or `sudo` on the machine.
 2. **Cancel from any signed-in screen.** Every unlocked owner desktop, the Portal (signed in with a
    second factor), and SSH (`mios-keys cancel`) can cancel a pending removal shutdown of any
-   machine and postpone the 48-hour rule for the whole mesh by `postpone_h`. A cancel is a record
+   machine and postpone the 48-hour rule for the whole mesh: **no shutdown for `postpone_h` from now**
+   (owner, 5 December 04:50; never less than was left). A cancel is a record
    signed with that machine's SSH host key and travels with the presence records (D7), so it
    arrives within `exchange_interval_s`; validation keeps `removal_grace_min` well above that.
 3. **No clock can jump the 48 hours.** Countdowns run on `CLOCK_BOOTTIME`, never the wall clock
@@ -297,6 +313,9 @@ which device (Tailscale's name for it). No phone push: no push service is used.
    countdown with **Cancel**, Portal banner, SSH login message and `wall`.
 6. At zero every Blade/Node with `mode = "on"` powers off (D5.3). After that, each machine needs
    the key and the password, or the password alone, at its disk prompt (D8).
+7. **A machine started after that shutdown without a key gets a full `postpone_h`** (owner,
+   5 December 04:50): the saved state says it powered off by this rule, and its next boot starts with
+   `postpone_h` left, as a postpone gives. A removal shutdown or a restart gives nothing.
 
 ### D8. Disk unlock, recovery codes, and in-place encryption
 
@@ -386,14 +405,13 @@ boot_grace_min      = 30
 postpone_h          = 24
 exchange_interval_s = 60
 max_record_age_s    = 600
+screen_types    = ["wayland", "x11", "mir"]      # D5.1: these lock on removal
+screen_services = ["greetd", "mios-remote-login"]
+usb_rules_file  = "/etc/mios/keys/usb-rules.toml"  # D4.1: [fido2] and [stick] usb_rule, owner's login only
 
 [security.keys.fido2]            # host tier, written by `mios-keys enrol`; not secrets
-usb_rule = ""
 credential_id = ""
 public_key = ""
-
-[security.keys.stick]
-usb_rule = ""
 
 [security.disk_encryption]       # existing; task keys adds:
 unlock          = ["fido2", "password", "recovery"]   # under [security.keys].mode = "on"

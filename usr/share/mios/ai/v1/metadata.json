@@ -32508,6 +32508,20 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-disk-encrypt",
+      "hint": "In-place LUKS2 encryption (ADR-0033 D8.6): read-only plan per disk, backup-check, and apply for one disk at a time after the owner's yes and a fresh verified backup.",
+      "related": [
+        "usr/libexec/mios/mios-luks-enroll",
+        "usr/share/mios/mios.toml [security.disk_encryption] [security.keys.stick]",
+        "usr/libexec/mios/test_mios_disk_encrypt.py",
+        "usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-doc-distill",
       "hint": "Day-N+1 runner -- distils source comments into the manual and re-renders every derived section, refusing to touch a read-only tree so a booted immutable host no-ops instead of failing.",
       "related": [
@@ -33425,6 +33439,24 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-keys",
+      "hint": "Trusted USB keys (ADR-0033 D4-D9): enrol, the key watch service (lock on removal, power off after grace, 48-hour mesh rule from signed records), status, cancel, records. Dry run by default; a failing guard does nothing.",
+      "related": [
+        "usr/share/mios/mios.toml [security.keys] [security.keys.fido2]",
+        "/etc/mios/keys/usb-rules.toml",
+        "usr/lib/systemd/system/mios-keys.service",
+        "etc/usbguard/IPCAccessControl.d/:mios-keys",
+        "usr/share/mios/quickshell/KeyWarning.qml",
+        "usr/libexec/mios/mios-usbguard",
+        "usr/libexec/mios/test_mios_keys.py",
+        "usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-kg",
       "hint": "CLI for the PostgreSQL/pgvector Personal Knowledge Graph (PKG) that resolves ambiguous user phrases into concrete app targets via the kg_lookup() helper in the agent-pipe. WS-A3: every read + write is PARAMETERIZED via `mios-db --pg-json` (phrase/target/filter/env/NDJSON values bound out-of-band through mios-pg-query's extended protocol, never f-string-spliced); the hand-rolled _pgq/_pgesc escaping is gone.",
       "related": [
@@ -33607,10 +33639,14 @@
     },
     {
       "path": "usr/libexec/mios/mios-luks-enroll",
-      "hint": "Idempotent layered-SSOT LUKS2 enrollment; secrets stay on the operator terminal.",
+      "hint": "Idempotent layered-SSOT LUKS2 enrollment on the operator terminal; under [security.keys].mode = on: FIDO2, password, recovery shown once, each tested before TPM2 is wiped; --change-password.",
       "related": [
         "usr/lib/mios/mios_toml.py",
-        "usr/lib/systemd/system/mios-luks-enroll.service"
+        "usr/lib/systemd/system/mios-luks-enroll.service",
+        "usr/libexec/mios/mios-disk-encrypt",
+        "usr/libexec/mios/sec/mios-luks-rotate",
+        "usr/libexec/mios/test_mios_disk_encrypt.py",
+        "usr/share/mios/mios.toml [security.disk_encryption] [security.keys]"
       ],
       "functions": [],
       "doc": null,
@@ -36985,6 +37021,19 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/test_mios_disk_encrypt.py",
+      "hint": "Tests of ADR-0033 D8: mios-luks-enroll's keys regime and mios-disk-encrypt plan/apply/backup-check. Unprivileged, fake cryptsetup and a pseudo-terminal, no loop devices.",
+      "related": [
+        "usr/libexec/mios/mios-luks-enroll",
+        "usr/libexec/mios/mios-disk-encrypt",
+        "usr/share/mios/mios.toml [security.disk_encryption] [security.keys]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/test_mios_find_ranker.py",
       "hint": "Unit-proves the mios-find launch-disambiguation ranker reads its",
       "related": [
@@ -37013,6 +37062,21 @@
         "check_ai_firstboot",
         "TestFirstbootSeedersTwoSided"
       ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/test_mios_keys.py",
+      "hint": "Tests of mios-keys (ADR-0033 D4-D9): every D6 case with jumping clocks, cancel, postpone, partition, peer reboot, forged records, crash, broken settings, X570. Unprivileged, fakes only.",
+      "related": [
+        "usr/libexec/mios/mios-keys",
+        "usr/share/mios/mios.toml [security.keys]",
+        "etc/usbguard/rules.conf",
+        "etc/usbguard/IPCAccessControl.d/:mios-keys",
+        "usr/lib/systemd/system/mios-keys.service"
+      ],
+      "functions": [],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -47150,6 +47214,19 @@
         "usr/share/mios/quickshell/Glass.qml",
         "usr/share/mios/quickshell/Theme.qml",
         "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/quickshell/KeyWarning.qml",
+      "hint": "Trusted-key countdown under the top bar (ADR-0033 D5-D7): removal power-off with Cancel, the 48-hour rule with",
+      "related": [
+        "usr/libexec/mios/mios-keys",
+        "usr/lib/systemd/system/mios-keys.service",
+        "usr/share/mios/quickshell/Config.qml"
       ],
       "functions": [],
       "doc": null,

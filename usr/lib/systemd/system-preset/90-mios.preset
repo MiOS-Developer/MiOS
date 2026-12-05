@@ -406,6 +406,8 @@ disable mios-podman-gc.service
 enable mios-tailscale-sync.timer
 enable mios-mesh-lanes.timer
 enable mios-usb-approvals.timer
+# The trusted USB key watch (ADR-0033); [security.keys].mode = "dry-run" by default locks and powers off nothing.
+enable mios-keys.service
 disable mios-usb-approvals.service
 enable mios-vm-rescue.timer
 disable mios-vm-rescue.service

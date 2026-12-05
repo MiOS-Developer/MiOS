@@ -1,0 +1,36 @@
+# AI-hint: The trusted USB key watch (ADR-0033): locks every screen when the last key leaves, powers off after the grace time, runs the 48-hour mesh rule. Dry run by default ([security.keys].mode).
+# AI-related: /usr/libexec/mios/mios-keys, /etc/usbguard/IPCAccessControl.d/:mios-keys, usr/share/mios/quickshell/KeyWarning.qml
+[Unit]
+Description='MiOS' trusted USB key watch
+After=tailscaled.service
+After=systemd-logind.service
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/mios/mios-keys watch
+ExecStopPost=/usr/libexec/mios/mios-keys stopped
+Restart=on-failure
+RestartSec=10
+StateDirectory=mios/key-presence
+StateDirectoryMode=0755
+RuntimeDirectory=mios-keys
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ProtectSystem=full
+ProtectHome=read-only
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

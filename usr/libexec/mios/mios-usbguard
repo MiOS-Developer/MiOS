@@ -196,24 +196,41 @@ def scan_host_devices() -> List[Dict[str, Any]]:
 
 
 _TEXT = r'"(?:[ !#-\[\]-~]|\\[ -~])*"'
-# A rule as `usbguard list-rules` prints it for one device that can move to another machine.
+# A rule as `usbguard list-rules` prints it for one device that can move to another machine. The trusted keys of
+# `mios-keys enrol` (ADR-0033 D4.1) carry their label, and a FIDO2 key without a serial number has no serial.
 _ONE_DEVICE = re.compile(
-    rf'allow (id [0-9a-f]{{4}}:[0-9a-f]{{4}} serial {_TEXT})(?: name {_TEXT})?( hash "[A-Za-z0-9+/]{{43}}=")'
+    rf'allow (id [0-9a-f]{{4}}:[0-9a-f]{{4}})( serial {_TEXT})?(?: name {_TEXT})?( hash "[A-Za-z0-9+/]{{43}}=")'
     rf'(?: parent-hash {_TEXT})?(?: via-port {_TEXT})?(?: with-interface (?:[a-z-]+ )?(?:\{{[^}}]*\}}|\S+))?'
-    r'(?: with-connect-type "(?:hotplug|unknown)")?')
+    r'(?: with-connect-type "(?:hotplug|unknown)")?( label "mios-key:(fido2|stick)")?')
+_KEY_LABEL = re.compile(r' label "(mios-key:[a-z0-9]+)"$')
 
 
 def _exact(rule: str) -> str:
-    """The rule reduced to id, serial and hash, or "" when it is not for exactly one device.
+    """The rule reduced to id, serial, hash and a trusted key's label, or "" when it is not for exactly one device.
 
-    Nothing about the port: the same device is "hotplug" in one machine and "unknown" behind a hub of the next."""
+    Nothing about the port: the same device is "hotplug" in one machine and "unknown" behind a hub of the next.
+    Only the FIDO2 key's rule may lack a serial: its hash still names one device."""
     m = _ONE_DEVICE.fullmatch(rule)
-    return "allow " + "".join(m.groups()) if m else ""
+    if not m or (m.group(2) is None and m.group(5) != "fido2"):
+        return ""
+    return "allow " + "".join(g or "" for g in m.groups()[:4])
+
+
+def _shown(rule: str) -> str:
+    """What a log line may say about a rule: a trusted key's serial and hash are for the owner's login only."""
+    m = _KEY_LABEL.search(rule)
+    return f"the trusted key {m.group(1)} (id {rule.split()[2]})" if m else _device(rule)
 
 
 def _device(rule: str) -> str:
     """The id and serial of an exact rule. A removal counts for every hash of the device."""
     return rule.removeprefix("allow ").rpartition(" hash ")[0]
+
+
+def _owner_group(config: Dict[str, Any]) -> Optional[int]:
+    """The owner's private group: the signed list names devices by serial and hash, for the owner's login only."""
+    import mios_toml
+    return mios_toml.private_group(config["identity"]["username"])
 
 
 def _run(*command: str, text: str = "") -> str:
@@ -322,24 +339,30 @@ def sync_peers() -> int:
         for number in here[rule]:
             _run("usbguard", "remove-rule", number)
         del approved[rule]
-        print(f"[mios-usbguard] removed: {_device(rule)}")
+        print(f"[mios-usbguard] removed: {_shown(rule)}")
     for name, theirs in lists.items():
         for rule, when in theirs["approved"].items():
             if _exact(rule) != rule:
-                _refuse(name, f"not a rule for exactly one device: {rule!r}")
+                _refuse(name, f"not a rule for exactly one device: {_shown(rule)!r}")
             elif rule not in approved and when > removed.get(_device(rule), -1) and rule.split()[2] not in blocked:
                 try:
                     _run("usbguard", "append-rule", rule)
                 except (subprocess.CalledProcessError, OSError):  # OSError: too long for a command
-                    _refuse(name, f"USBGuard does not take the rule: {rule!r}")
+                    _refuse(name, f"USBGuard does not take the rule: {_shown(rule)!r}")
                     continue
                 approved[rule] = [when, name]
-                print(f"[mios-usbguard] approved as on {name}: {_device(rule)}")
+                print(f"[mios-usbguard] approved as on {name}: {_shown(rule)}")
 
     payload = json.dumps({"time": now, "approved": approved, "removed": removed}, sort_keys=True)
     key = config["ssh"]["host_ca"]["host_key_file"].removesuffix(".pub")
     signature = _run("ssh-keygen", "-Y", "sign", "-f", key, "-n", NAMESPACE, text=payload)
-    mios_toml.write_atomic(APPROVALS, json.dumps({"payload": payload, "signature": signature}), mode=0o644)
+    # Read by the other machines over mesh SSH as the owner's login, and by nobody else: it holds serials and hashes.
+    gid = _owner_group(config)
+    mios_toml.write_atomic(APPROVALS, json.dumps({"payload": payload, "signature": signature}),
+                           mode=0o600 if gid is None else 0o640, gid=gid)
+    if gid is None:
+        print("[mios-usbguard] the owner's login has no group of its own: the list stays root's, and the other "
+              "machines cannot read it", file=sys.stderr)
     return 0
 
 

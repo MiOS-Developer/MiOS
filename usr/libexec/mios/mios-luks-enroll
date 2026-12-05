@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Idempotent layered-SSOT LUKS2 enrollment; secrets stay on the operator terminal.
-# AI-related: usr/lib/mios/mios_toml.py, usr/lib/systemd/system/mios-luks-enroll.service
+# AI-hint: Idempotent layered-SSOT LUKS2 enrollment on the operator terminal; under [security.keys].mode = on: FIDO2, password, recovery shown once, each tested before TPM2 is wiped; --change-password.
+# AI-related: usr/lib/mios/mios_toml.py, usr/lib/systemd/system/mios-luks-enroll.service, usr/libexec/mios/mios-disk-encrypt, usr/libexec/mios/sec/mios-luks-rotate, usr/libexec/mios/test_mios_disk_encrypt.py, usr/share/mios/mios.toml [security.disk_encryption] [security.keys]
 import argparse
 import base64
 import contextlib
@@ -8,10 +8,27 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
 import sys
+
+
+# MIOS_KEYS_ROOT and MIOS_KEYS_BIN are for the tests of the keys regime: files under a throwaway folder, programs that
+# are fakes there (called by absolute path, so a fake that cannot run never falls through to the real one).
+ROOT = os.environ.get("MIOS_KEYS_ROOT", "")
+BIN = os.environ.get("MIOS_KEYS_BIN", "")
+TTY = "/dev/tty"
+CMDLINE = "/proc/cmdline"
+# systemd-cryptenroll and the token plugins read these: a password never comes through the environment (Law 11).
+SECRET_ENVIRONMENT = ("PASSWORD", "NEWPASSWORD", "PIN", "NEWPIN")
+KIND_OF_TOKEN = {"systemd-fido2": "fido2", "systemd-recovery": "recovery", "systemd-tpm2": "tpm2"}
+ENROL = {
+    "fido2": ["--fido2-device=auto", "--fido2-with-client-pin=yes", "--fido2-with-user-presence=yes"],
+    "password": ["--password"],
+    "recovery": ["--recovery-key"],
+}
 
 
 class EnrollmentError(Exception):
@@ -70,7 +87,7 @@ def configured_devices(path="/etc/crypttab"):
 
 def metadata(device):
     result = subprocess.run(
-        ["cryptsetup", "luksDump", "--dump-json-metadata", device],
+        [program("cryptsetup") if BIN else "cryptsetup", "luksDump", "--dump-json-metadata", device],
         stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False,
     )
     if result.returncode:
@@ -160,8 +177,8 @@ def enroll(operation, device, backend, pcrs, terminal):
 
 
 @contextlib.contextmanager
-def enrollment_lock():
-    descriptor = os.open("/run/lock/mios-luks-enroll.lock",
+def enrollment_lock(path="/run/lock/mios-luks-enroll.lock"):
+    descriptor = os.open(path,
                          os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
         info = os.fstat(descriptor)
@@ -173,13 +190,291 @@ def enrollment_lock():
         os.close(descriptor)
 
 
+def program(name):
+    if BIN:
+        return os.path.join(BIN, name)
+    for folder in ("/usr/bin", "/usr/sbin", "/bin", "/sbin"):
+        if os.access(os.path.join(folder, name), os.X_OK):
+            return os.path.join(folder, name)
+    raise EnrollmentError(name + " is not installed")
+
+
+def keys_settings(chosen=False):
+    """The keys regime (ADR-0033 D8), or None when [security.keys].mode is not "on" and the owner did not choose it
+    with --keys (the ADR's live order enrols the root disk before the key watch is switched on)."""
+    sys.path.insert(0, "/usr/lib/mios")
+    import mios_toml
+    # Vendor and host tiers only: whether this machine is in the regime is root's setting, never a login's.
+    data = mios_toml.base_view()
+    security = data.get("security", {})
+    if (security.get("keys") or {}).get("mode") != "on" and not chosen:
+        return None
+    disk = security.get("disk_encryption") or {}
+    unlock = disk.get("unlock", ["fido2", "password", "recovery"])
+    if (not isinstance(unlock, list) or not unlock or any(u not in ENROL for u in unlock)
+            or not {"password", "recovery"} & set(unlock)):
+        raise EnrollmentError("security.disk_encryption.unlock must list fido2, password and/or recovery, "
+                              "with the password or a recovery code")
+    timeout = disk.get("token_timeout_s", 30)
+    if type(timeout) is not int or not 1 <= timeout <= 600:
+        raise EnrollmentError("security.disk_encryption.token_timeout_s must be 1 to 600 seconds")
+    rotation = disk.get("rotation") or {}
+    rotate = security.get("luks_rotate") or {}
+    listed = []
+    for entry in list(rotation.get("devices") or []) + list(rotate.get("devices") or []):
+        path = entry.get("device") if isinstance(entry, dict) else entry
+        if isinstance(path, str) and path:
+            listed.append(path)
+    folders = [f for f in (rotation.get("backup_dir"), rotate.get("header_backup_dir"), "/var/lib/mios/luks-headers")
+               if isinstance(f, str) and f]
+    return {"unlock": list(dict.fromkeys(unlock)), "token_timeout_s": timeout, "rotated": listed,
+            "header_dirs": list(dict.fromkeys(folders))}
+
+
+def slots(value):
+    """Keyslot numbers by kind. A keyslot no token names is a password (or key file) slot."""
+    named, out = {}, {"fido2": [], "password": [], "recovery": [], "tpm2": [], "other": []}
+    clevis = set()
+    for token_id, token in value["tokens"].items():
+        for slot in token.get("keyslots", []):
+            named[str(slot)] = (KIND_OF_TOKEN.get(token.get("type")), token_id)
+        if token.get("type") == "clevis":
+            clevis.update(str(s) for s in token.get("keyslots", []))
+    for slot in sorted(value["keyslots"], key=int):
+        kind = named.get(slot, ("password", None))[0] or ("tpm2" if slot in clevis and "clevis-tpm2" in token_kinds(value) else "other")
+        out[kind].append(slot)
+    return out
+
+
+def token_of(value, slot):
+    return next((tid for tid, token in value["tokens"].items() if str(slot) in [str(s) for s in token.get("keyslots", [])]), None)
+
+
+def keys_pending(value, unlock):
+    have = slots(value)
+    pending = [kind for kind in unlock if not have[kind]]
+    if have["tpm2"]:
+        pending.append("wipe-tpm2")
+    return pending
+
+
+def root_devices(path=None):
+    """LUKS devices the initramfs opens (rd.luks.uuid= on the kernel command line)."""
+    try:
+        with open(path or ROOT + CMDLINE, encoding="utf-8", errors="replace") as fh:
+            words = fh.read().split()
+    except OSError:
+        return []
+    return ["/dev/disk/by-uuid/" + w.split("=", 1)[1].removeprefix("luks-") for w in words if w.startswith("rd.luks.uuid=")]
+
+
+def terminal_env():
+    environment = {k: v for k, v in os.environ.items() if k not in SECRET_ENVIRONMENT}
+    environment.update(SYSTEMD_LOG_TARGET="console", SYSTEMD_LOG_COLOR="0")
+    return environment
+
+
+def say(terminal, text):
+    terminal.write((text + "\n").encode())
+    terminal.flush()
+
+
+def on_terminal(command, terminal):
+    """A command whose prompts and output (a recovery key, a QR code) go to the owner's terminal only, never here."""
+    return subprocess.run([program(command[0]), *command[1:]], stdin=terminal, stdout=terminal, stderr=terminal,
+                          env=terminal_env(), check=False).returncode
+
+
+def luks_uuid(device):
+    result = subprocess.run([program("cryptsetup"), "luksUUID", device], stdin=subprocess.DEVNULL, capture_output=True,
+                            text=True, check=False)
+    if result.returncode or not re.fullmatch(r"[0-9a-fA-F-]{36}", result.stdout.strip()):
+        raise EnrollmentError("cannot read the LUKS UUID of " + device)
+    return result.stdout.strip()
+
+
+def refuse_rotation(device, keys, uuid):
+    """D8.5: disks of this regime are never rotated by mios-luks-rotate, and no header backup of them stays here."""
+    resolved = os.path.realpath(device)
+    for listed in keys["rotated"]:
+        if os.path.realpath(listed) == resolved:
+            raise EnrollmentError(device + " is listed for mios-luks-rotate; remove it there first "
+                                  "(an old header and an old password would open it)")
+    for folder in keys["header_dirs"]:
+        try:
+            names = os.listdir(ROOT + folder)
+        except OSError:
+            continue
+        for name in names:
+            if uuid.lower() in name.lower() or os.path.basename(resolved) in name:
+                raise EnrollmentError("a LUKS header backup of " + device + " is on this machine (" + folder + "/" + name
+                                      + "); move it to media you name, then run this again")
+
+
+def test_slot(device, kind, slot, value, terminal):
+    """True when this one slot opens the disk; the owner answers cryptsetup's prompt (or touches the key)."""
+    if kind == "fido2":
+        say(terminal, "Test of the FIDO2 key: type its PIN and touch it.")
+        command = ["cryptsetup", "open", "--test-passphrase", "--token-only", "--token-id", str(token_of(value, slot)),
+                   device]
+    else:
+        say(terminal, {"password": "Test of the password: type it.",
+                       "recovery": "Test of the recovery key: type it back from what you wrote down."}[kind])
+        command = ["cryptsetup", "open", "--test-passphrase", "--key-slot", str(slot), device]
+    return on_terminal(command, terminal) == 0
+
+
+def wipe(device, slot, terminal):
+    if on_terminal(["systemd-cryptenroll", "--wipe-slot=" + str(slot), device], terminal):
+        raise EnrollmentError("could not wipe slot " + str(slot) + " of " + device)
+
+
+def enrol_kind(device, kind, terminal):
+    """Add one slot; returns its number."""
+    before = set(metadata(device)["keyslots"])
+    if kind == "recovery":
+        say(terminal, "The recovery key appears once, here only. Write it down or print it from the screen now; it is "
+                      "not kept anywhere. You will type it back in a moment.")
+    if on_terminal(["systemd-cryptenroll", *ENROL[kind], device], terminal):
+        raise EnrollmentError("enrolling the " + kind + " slot failed; see the terminal")
+    value = metadata(device)
+    new = [s for s in slots(value)[kind] if s not in before]
+    if len(new) != 1:
+        raise EnrollmentError("enrolment returned without exactly one new " + kind + " slot")
+    return new[0]
+
+
+def keys_enroll(device, keys, terminal):
+    """D8.1: FIDO2, password and recovery, each tested; TPM2 wiped only after all of them opened the disk."""
+    uuid = luks_uuid(device)
+    refuse_rotation(device, keys, uuid)
+    tested = set()
+    for kind in keys["unlock"]:
+        value = metadata(device)
+        have = slots(value)[kind]
+        if kind == "recovery" and have:
+            if test_slot(device, kind, have[0], value, terminal):
+                tested.add(kind)
+                continue
+            say(terminal, "That recovery key did not open the disk. A new one is made and the old one removed.")
+            slot = enrol_kind(device, kind, terminal)
+            if not test_slot(device, kind, slot, metadata(device), terminal):
+                wipe(device, slot, terminal)
+                raise EnrollmentError("the new recovery key did not open the disk; it was removed, nothing else changed")
+            for old in have:
+                wipe(device, old, terminal)
+            tested.add(kind)
+            continue
+        slot = have[0] if have else enrol_kind(device, kind, terminal)
+        if not test_slot(device, kind, slot, metadata(device), terminal):
+            raise EnrollmentError("the " + kind + " slot did not open " + device + "; nothing was wiped")
+        tested.add(kind)
+    have = slots(metadata(device))
+    if have["tpm2"]:
+        if tested != set(keys["unlock"]):
+            raise EnrollmentError("not every slot was tested; the TPM2 slot stays")
+        on_terminal(["systemd-cryptenroll", "--wipe-slot=tpm2", device], terminal)
+        if slots(metadata(device))["tpm2"]:
+            raise EnrollmentError("the TPM2 slot of " + device + " is still there")
+        say(terminal, "TPM2 slot wiped: " + device + " no longer opens by itself.")
+    for line in boot_plan(device, keys, uuid):
+        say(terminal, line)
+
+
+def change_password(device, terminal):
+    """D8.4: unlock with the key, type the new password at the prompt, test it, then wipe the old slot by number."""
+    value = metadata(device)
+    have = slots(value)
+    if not have["fido2"]:
+        raise EnrollmentError(device + " has no FIDO2 slot to unlock with")
+    old = have["password"]
+    say(terminal, "Touch the key (and type its PIN), then type the new password twice.")
+    if on_terminal(["systemd-cryptenroll", "--unlock-fido2-device=auto", "--password", device], terminal):
+        raise EnrollmentError("the new password was not added; the old one still opens " + device)
+    new = [s for s in slots(metadata(device))["password"] if s not in old]
+    if len(new) != 1:
+        raise EnrollmentError("expected exactly one new password slot on " + device)
+    if not test_slot(device, "password", new[0], metadata(device), terminal):
+        wipe(device, new[0], terminal)
+        raise EnrollmentError("the new password did not open " + device + "; it was removed and the old one stays")
+    for slot in old:
+        wipe(device, slot, terminal)
+    if any(s in slots(metadata(device))["password"] for s in old):
+        raise EnrollmentError("the old password slot of " + device + " is still there")
+    say(terminal, device + ": the new password opens it, the old one is gone.")
+
+
+def boot_plan(device, keys, uuid):
+    """D8.2 as a plan the owner runs: nothing here changes the boot loader, crypttab or the initramfs."""
+    options = "fido2-device=auto,token-timeout=" + str(keys["token_timeout_s"]) + "s"
+    lines = ["Plan only (nothing below was changed):"]
+    if os.path.realpath(device) in [os.path.realpath(d) for d in root_devices()] or \
+            any(d.endswith(uuid) for d in root_devices()):
+        arg = "rd.luks.options=" + uuid + "=" + options
+        if os.path.exists(ROOT + "/run/ostree-booted"):
+            lines.append("  image install: add \"" + arg + "\" to the image's /usr/lib/bootc/kargs.d/, "
+                         "or: sudo rpm-ostree kargs --append-if-missing=" + arg)
+        else:
+            lines.append("  sudo grubby --update-kernel=ALL --args=" + arg)
+        lines.append("  the initramfs needs the fido2 module: add_dracutmodules+=\" fido2 \" in "
+                     "/etc/dracut.conf.d/50-mios-fido2.conf, then sudo dracut -f")
+    else:
+        lines.append("  /etc/crypttab: luks-" + uuid + " UUID=" + uuid + " none " + options)
+    lines.append("  Without the key the password prompt follows after " + str(keys["token_timeout_s"]) + " s.")
+    return lines
+
+
+def keys_main(args, keys):
+    devices = [args.device] if args.device else [d for _, d in configured_devices(ROOT + "/etc/crypttab")] + \
+        [d for d in root_devices() if d not in [x for _, x in configured_devices(ROOT + "/etc/crypttab")]]
+    if args.change_password:
+        if not args.device:
+            raise EnrollmentError("name the disk: --change-password --device /dev/...")
+    plans = []
+    for device in devices:
+        pending = ["change-password"] if args.change_password else (keys_pending(metadata(device), keys["unlock"])
+                                                                     if keys else [])
+        plans.append((device, pending))
+    for device, pending in plans:
+        print(device + ": " + (("pending " + ", ".join(pending)) if pending else "fido2, password and recovery in place"))
+    if args.check or not args.interactive and not args.change_password:
+        if any(p for _, p in plans):
+            if not args.check:
+                print("Owner enrolment required: sudo /usr/libexec/mios/mios-luks-enroll --interactive", file=sys.stderr)
+            return 2
+        return 0
+    with enrollment_lock(ROOT + "/run/lock/mios-luks-enroll.lock"), open(ROOT + TTY if ROOT else TTY, "r+b", buffering=0) as terminal:
+        if not os.isatty(terminal.fileno()):
+            raise EnrollmentError("no controlling terminal")
+        for device, pending in plans:
+            if args.change_password:
+                change_password(device, terminal)
+            elif pending or keys:
+                keys_enroll(device, keys, terminal)
+    print("Done; see the terminal.")
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="read-only inspection; exit 2 if enrollment is pending")
     mode.add_argument("--interactive", action="store_true", help="enroll missing credentials on the controlling terminal")
+    mode.add_argument("--change-password", action="store_true",
+                      help="keys regime: replace this disk's password slot (unlock with the FIDO2 key)")
+    parser.add_argument("--device", help="only this LUKS device (keys regime)")
+    parser.add_argument("--keys", action="store_true",
+                        help="use the keys regime (FIDO2, password, recovery; TPM2 wiped after the tests) although "
+                             "[security.keys].mode is not on yet")
     args = parser.parse_args(argv)
     try:
+        keys = keys_settings(chosen=args.keys)
+        if keys is None and args.device and not args.change_password:
+            # The TPM2 flow below ignores --device and enrols every disk in crypttab: never let it look like one disk.
+            raise EnrollmentError("--device belongs to the keys regime: add --keys, or set [security.keys].mode = "
+                                  "\"on\" first; nothing changed")
+        if keys is not None or args.change_password:
+            return keys_main(args, keys or {"unlock": [], "token_timeout_s": 30, "rotated": [], "header_dirs": []})
         mode, backend, pcrs, recovery = load_settings()
         if mode in ("none", ""):
             print("LUKS enrollment disabled in merged configuration.")

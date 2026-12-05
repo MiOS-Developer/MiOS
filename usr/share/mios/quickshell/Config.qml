@@ -372,6 +372,7 @@ QS.ShellRoot {
     // A desktop without a screen has no login session of its own: there it would take the questions of the one at the screen.
     QS.LazyLoader { activeAsync: QS.Quickshell.env("MIOS_NESTED_TARGET") !== "headless"; source: Qt.resolvedUrl("PolkitPrompt.qml") }
     QS.LazyLoader { activeAsync: QS.Quickshell.env("MIOS_NESTED_TARGET") !== "headless"; source: Qt.resolvedUrl("ApprovalPrompt.qml") }
+    QS.LazyLoader { activeAsync: QS.Quickshell.env("MIOS_NESTED_TARGET") !== "headless"; source: Qt.resolvedUrl("KeyWarning.qml") }
     // Notification bus: the shell's org.freedesktop.Notifications server and its own toasts (Shot.qml `shot toast`,
     // the "notifications" IPC post) post here; the Notifications surface of the focused output grows them out of its
     // status island (Notifications.qml, [desktop.notifications]).

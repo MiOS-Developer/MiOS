@@ -348,6 +348,7 @@ class UsbApprovals(unittest.TestCase):
         loader.exec_module(self.guard)
         self.run_real = self.guard._run
         self.now, self.off, self.rules, self.refused, self.alone = 1_800_000_000, set(), {}, [], False
+        self.group, self.out = os.getgid(), ""   # the owner's private group: this login's, so it may chown to it
         self.nodes, known_hosts = {}, ""
         for number, name in enumerate(("mios-a", "mios-b", "mios-c"), 1):
             subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", self.tmp / name], check=True)
@@ -388,12 +389,15 @@ class UsbApprovals(unittest.TestCase):
 
             config = dict(self.config, ssh={"host_ca": {"host_key_file": str(self.tmp / f"{name}.pub")}})
             sys.path.insert(0, str(ROOT / "usr/lib/mios"))
+            out = io.StringIO()
             with mock.patch.multiple(self.guard, _run=run, APPROVALS=str(self.tmp / f"{name}.json"),
+                                     _owner_group=lambda _config: self.group,
                                      log_security_event=lambda event, details: self.refused.append((event, details["machine"]))), \
                     mock.patch("time.time", return_value=self.now), mock.patch("mios_toml.base_view", return_value=config), \
                     mock.patch("mios_fleet_peers.load_policy", return_value={"tag:mios-blade"}), \
-                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
                 self.assertEqual(self.guard.sync_peers(), 0)
+            self.out += out.getvalue()
 
     def has(self, name):
         return [rule for number, rule in self.rules[name].items() if number > 1]
@@ -523,6 +527,41 @@ class UsbApprovals(unittest.TestCase):
         self.sign("mios-a", payload())
         self.sync("mios-b")
         self.assertEqual(self.has("mios-b"), [self.DEVICE], "the same approval counts once it is signed and recent")
+
+    # The trusted keys of `mios-keys enrol` (ADR-0033 D4.1), as `usbguard list-rules` prints them.
+    STICK = f'allow id 0781:5581 serial "4C530001" hash "{"S" * 43}=" label "mios-key:stick"'
+    FIDO = f'allow id 1050:0407 hash "{"F" * 43}=" label "mios-key:fido2"'
+
+    def test_the_trusted_keys_spread_with_their_label(self):
+        # Owner decision of 5 December 04:50: trusted-key approvals spread through the USB approvals sharing.
+        self.rules["mios-a"].update({2: self.STICK, 3: self.FIDO})
+        self.sync("mios-a", "mios-b", "mios-c")
+        self.assertEqual((sorted(self.has("mios-b")), sorted(self.has("mios-c"))),
+                         (sorted([self.STICK, self.FIDO]),) * 2)
+        self.assertEqual(self.refused, [])
+        del self.rules["mios-a"][2]               # enrolled again elsewhere, or removed: gone everywhere
+        self.sync("mios-a", "mios-b", "mios-c")
+        self.assertEqual((self.has("mios-b"), self.has("mios-c")), ([self.FIDO], [self.FIDO]))
+
+    def test_other_labels_and_other_devices_without_a_serial_stay_where_they_are(self):
+        self.rules["mios-a"].update({2: self.DEVICE + ' label "mine"', 3: self.FIDO.replace("fido2", "stick"),
+                                     4: self.FIDO.replace(' label "mios-key:fido2"', ""),
+                                     5: self.STICK.replace("mios-key:stick", "mios-key:phone")})
+        self.sync("mios-a", "mios-b")
+        self.assertEqual(self.has("mios-b"), [])
+
+    def test_the_signed_list_is_readable_by_the_owners_login_only_and_logs_name_no_key_serial(self):
+        # Owner default: the key stick's serial and hash are readable by the owner's login only.
+        self.rules["mios-a"][2] = self.STICK
+        self.sync("mios-a", "mios-b")
+        for name in ("mios-a", "mios-b"):
+            info = (self.tmp / f"{name}.json").stat()
+            self.assertEqual((oct(info.st_mode & 0o777), info.st_gid), (oct(0o640), os.getgid()), name)
+        self.assertIn("mios-key:stick", self.out)
+        self.assertNotIn("4C530001", self.out)
+        self.group = None                          # the owner's login shares its group: root's only, not shared
+        self.sync("mios-a")
+        self.assertEqual(oct((self.tmp / "mios-a.json").stat().st_mode & 0o777), oct(0o600))
 
     def test_every_machine_runs_it_and_the_old_timers_are_gone(self):
         service = SSOT["units"]["mios-usb-approvals.service"]["Service"]

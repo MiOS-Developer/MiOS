@@ -815,8 +815,24 @@ def vendor_tree(root):
     frag_dir = os.environ.get("MIOS_VENDOR_TOML_D") or os.path.join(root, "usr", "lib", "mios", "mios.d")
     return load_merged([vendor] + _frags(frag_dir))
 
-def write_atomic(path, text, *, mode=None):
-    """Atomically replace text; preserve the existing mode unless explicitly supplied."""
+def private_group(username, getpw=None, getgr=None, getall=None):
+    """The gid of username's own group when no other account is in it (the private group useradd makes), else None.
+
+    A file root writes as root:<this group> 0640 is readable by that login only; with None the caller keeps it 0600."""
+    import grp
+    import pwd
+    getpw, getgr, getall = getpw or pwd.getpwnam, getgr or grp.getgrgid, getall or pwd.getpwall
+    try:
+        pw = getpw(str(username or ""))
+        group = getgr(pw.pw_gid)
+        others = set(group.gr_mem) - {pw.pw_name}
+        others |= {a.pw_name for a in getall() if a.pw_gid == pw.pw_gid and a.pw_name != pw.pw_name}
+    except (KeyError, OSError, TypeError, ValueError):
+        return None
+    return None if others or pw.pw_uid == 0 else pw.pw_gid
+
+def write_atomic(path, text, *, mode=None, gid=None):
+    """Atomically replace text; preserve the existing mode unless explicitly supplied. `gid`: the file's group."""
     import stat
     import tempfile
     parent = os.path.dirname(path) or "."
@@ -831,6 +847,8 @@ def write_atomic(path, text, *, mode=None):
             # Durable before the rename: a reset after rename must not leave an empty file
             # (a hard reset once left mios.toml at 0 bytes and every login failed).
             os.fsync(fh.fileno())
+        if gid is not None:
+            os.chown(tmp, -1, gid)   # before it is readable by the group, and before it has its name
         os.chmod(tmp, mode)
         os.replace(tmp, path)
         dirfd = os.open(parent, os.O_RDONLY)

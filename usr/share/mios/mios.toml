@@ -365,6 +365,36 @@ AccuracySec = "5s"
 [units."mios-vm-rescue.timer".Install]
 WantedBy = "timers.target"
 
+[units."mios-keys.service".Unit]
+comment = "# AI-hint: The trusted USB key watch (ADR-0033): locks every screen when the last key leaves, powers off after the grace time, runs the 48-hour mesh rule. Dry run by default ([security.keys].mode).\n# AI-related: /usr/libexec/mios/mios-keys, /etc/usbguard/IPCAccessControl.d/:mios-keys, usr/share/mios/quickshell/KeyWarning.qml"
+Description = "'MiOS' trusted USB key watch"
+# USBGuard is not ordered here: until it answers, the watch only says that it cannot see USB devices.
+After = ["tailscaled.service", "systemd-logind.service", "network-online.target"]
+[units."mios-keys.service".Service]
+Type = "simple"
+# Root: logind's LockSessions, poweroff and the SSH host key. USBGuard is asked as the mios-keys group (list, listen).
+ExecStart = "/usr/libexec/mios/mios-keys watch"
+ExecStopPost = "/usr/libexec/mios/mios-keys stopped"
+Restart = "on-failure"
+RestartSec = 10
+StateDirectory = "mios/key-presence"
+StateDirectoryMode = "0755"
+RuntimeDirectory = "mios-keys"
+RuntimeDirectoryMode = "0755"
+RuntimeDirectoryPreserve = "yes"
+ProtectSystem = "full"
+ProtectHome = "read-only"
+ProtectKernelTunables = "yes"
+ProtectKernelModules = "yes"
+ProtectKernelLogs = "yes"
+ProtectControlGroups = "yes"
+ProtectClock = "yes"
+RestrictRealtime = "yes"
+RestrictSUIDSGID = "yes"
+LockPersonality = "yes"
+SystemCallArchitectures = "native"
+MemoryMax = "256M"
+[units."mios-keys.service".Install]
 [units."mios-tailscale-sync.timer".Unit]
 comment = "# AI-hint: Re-runs mios-tailscale-sync so the exit node follows [tailscale].exit_nodes as peers come and go.\n# AI-related: mios-tailscale-sync.service, timers.target"
 Description = "'MiOS' Tailscale SSOT sync schedule"
@@ -4340,6 +4370,37 @@ forwarders = ["tailscaled.service", "mios-ai-legacy-forward.service"]
 machines  = ["mios-b550", "mios-x870e"]
 max_age_s = 3600
 
+[security.keys]
+# Trusted USB keys and the 48-hour mesh rule (ADR-0033 D4 to D7, D9; /usr/libexec/mios/mios-keys, mios-keys.service).
+# Removing the last key locks every screen at once and powers the machine off after removal_grace_min; when no
+# machine has seen a key for mesh_absence_h, every machine powers off. Countdowns run on the boot clock.
+mode     = "dry-run"             # off | dry-run | on, per machine, host tier. Dry run locks and powers off nothing.
+presence = ["fido2", "stick"]    # which enrolled keys count as "a key is here"
+machines = []                    # like [security.usb_approvals].machines: whose signed records count
+witness  = true                  # false on the X570: a key Windows sees does not reset the count
+removal_grace_min   = 15
+mesh_absence_h      = 48
+warn_before_min     = [1440, 720, 360, 60, 10]
+boot_grace_min      = 30
+postpone_h          = 24
+exchange_interval_s = 60
+max_record_age_s    = 600
+# A removed key locks only screens a person can sit at: sessions of these logind types (a desktop on a seat) or PAM
+# services (greetd starts only desktops, also as type "tty" when nothing names the type, as an autologin; a remote
+# desktop of its own). A screen that does not lock is ended. Console, Cockpit, SSH and a remote desktop that is
+# already locked are left as they are until the shutdown.
+screen_types    = ["wayland", "x11", "mir"]
+screen_services = ["greetd", "mios-remote-login"]
+# The keys' exact USBGuard rules (id, serial, hash, label), written by `mios-keys enrol`: root:<the owner's own group>
+# 0640, so the serial and the hash are readable by the owner's login only. The rules reach the other machines through
+# [security.usb_approvals]; `mios-keys enrol --copy` reads this file of another machine as the owner's login.
+usb_rules_file  = "/etc/mios/keys/usb-rules.toml"
+
+[security.keys.fido2]
+# Host tier, written by `mios-keys enrol fido2`; not secrets (the presence credential's ID and public key).
+credential_id = ""
+public_key = ""
+
 [security.mcp_sandbox]
 enable = false
 write_allowed_paths = ["/tmp/mios-mcp", "/var/lib/mios/ai"]
@@ -4353,6 +4414,11 @@ mode     = "tpm2"                          # Encryption mode: "tpm2", "clevis", 
 pcrs     = [7, 14]                         # 7 = Secure Boot state, 14 = MOK enrolment (akmods-signed NVIDIA modules)
 recovery = true                            # Generate and store a LUKS recovery key
 backend  = "systemd-cryptenroll"           # Enrollment backend: "systemd-cryptenroll", "clevis"
+# Under [security.keys].mode = "on" (ADR-0033 D8): the FIDO2 key, the password and one recovery code shown once;
+# the TPM2 slot is wiped after each of them has opened the disk in a test. mios-luks-enroll, mios-disk-encrypt.
+unlock          = ["fido2", "password", "recovery"]
+token_timeout_s = 30                    # crypttab token-timeout=: then the password prompt
+backup_max_age_h = 24                   # mios-disk-encrypt apply needs a verified backup younger than this
 
 # A TPM2 PCR policy binds to ONE host: PCR 7 is that machine's Secure Boot
 # state, PCR 14 that machine's MOK enrolment. Neither travels on a drive.
