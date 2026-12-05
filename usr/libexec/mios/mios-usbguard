@@ -293,8 +293,11 @@ def sync_peers() -> int:
     for rule in here.keys() - approved.keys():
         approved[rule] = [max(since, removed.get(_device(rule), -1) + 1), ""]  # "": approved on this machine
 
-    status = json.loads(_run("tailscale", "status", "--json"))
-    own, tags, lists = status["Self"], load_policy(), {}
+    try:
+        status = json.loads(_run("tailscale", "status", "--json"))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        status = {}  # this machine alone: its own approvals are noted all the same
+    own, tags, lists = status.get("Self"), load_policy(), {}
     for peer in (status.get("Peer") or {}).values():
         name, _, tailnet = peer["DNSName"].partition(".")
         named = name in config["security"]["usb_approvals"]["machines"]

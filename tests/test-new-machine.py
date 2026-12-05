@@ -347,7 +347,7 @@ class UsbApprovals(unittest.TestCase):
         self.guard = importlib.util.module_from_spec(importlib.util.spec_from_loader("mios_usbguard", loader))
         loader.exec_module(self.guard)
         self.run_real = self.guard._run
-        self.now, self.off, self.rules, self.refused = 1_800_000_000, set(), {}, []
+        self.now, self.off, self.rules, self.refused, self.alone = 1_800_000_000, set(), {}, [], False
         self.nodes, known_hosts = {}, ""
         for number, name in enumerate(("mios-a", "mios-b", "mios-c"), 1):
             subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", self.tmp / name], check=True)
@@ -376,6 +376,8 @@ class UsbApprovals(unittest.TestCase):
                 elif command[:2] == ("usbguard", "remove-rule"):
                     del rules[int(command[2])]
                 elif command[0] == "tailscale":
+                    if self.alone:
+                        raise FileNotFoundError("tailscale")
                     peers = {n: dict(node, Online=n not in self.off) for n, node in self.nodes.items() if n != name}
                     return json.dumps({"Self": self.nodes[name], "Peer": peers})
                 else:
@@ -453,6 +455,17 @@ class UsbApprovals(unittest.TestCase):
             self.refused = []
             self.sync("mios-b")
             self.assertEqual((self.has("mios-b"), self.refused), ([self.DEVICE], [("usb_approval_refused", "mios-a")]))
+
+    def test_it_runs_with_any_number_of_machines(self):
+        self.rules["mios-a"][2] = self.NATIVE
+        self.off = {"mios-b", "mios-c"}
+        self.sync("mios-a")
+        self.alone = True
+        self.sync("mios-a")
+        self.assertEqual(self.has("mios-a"), [self.NATIVE])
+        self.alone, self.off = False, set()
+        self.sync("mios-a", "mios-b")
+        self.assertEqual(self.has("mios-b"), [self.DEVICE])
 
     def test_a_machine_that_is_off_catches_up(self):
         self.rules["mios-a"][2] = self.DEVICE
