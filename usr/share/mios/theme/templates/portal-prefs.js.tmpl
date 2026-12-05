@@ -9,6 +9,7 @@
 pref("browser.startup.homepage", "@MIOS:desktop.portal.gecko.home_url@");
 // The browser goes on where it was closed or ended; the home page is for the first start.
 pref("browser.startup.page", 3);
+pref("browser.sessionstore.max_resumed_crashes", -1);    // also after it was killed, without asking first
 pref("browser.aboutwelcome.enabled", false);
 pref("general.config.filename", "mios-autoconfig.cfg");
 pref("general.config.obscure_value", 0);
