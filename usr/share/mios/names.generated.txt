@@ -5744,6 +5744,8 @@ units.mios-agent-pipe.service.Service.Environment  MIOS_UNITS_MIOS_AGENT_PIPE_SE
 units.mios-agent-pipe.service.Service.comment6  MIOS_UNITS_MIOS_AGENT_PIPE_SERVICE_SERVICE_COMMENT6
 units.mios-agent-pipe.service.Service.RuntimeDirectory  MIOS_UNITS_MIOS_AGENT_PIPE_SERVICE_SERVICE_RUNTIMEDIRECTORY
 units.mios-agent-pipe.service.Service.RuntimeDirectoryMode  MIOS_UNITS_MIOS_AGENT_PIPE_SERVICE_SERVICE_RUNTIMEDIRECTORYMODE
+units.mios-agent-pipe.service.Service.comment7  MIOS_UNITS_MIOS_AGENT_PIPE_SERVICE_SERVICE_COMMENT7
+units.mios-agent-pipe.service.Service.ExecStartPre  MIOS_UNITS_MIOS_AGENT_PIPE_SERVICE_SERVICE_EXECSTARTPRE
 units.mios-agent-pipe.service.Service.ExecStart  MIOS_UNITS_MIOS_AGENT_PIPE_SERVICE_SERVICE_EXECSTART
 units.mios-agent-pipe.service.Service.Restart  MIOS_UNITS_MIOS_AGENT_PIPE_SERVICE_SERVICE_RESTART
 units.mios-agent-pipe.service.Service.RestartSec  MIOS_UNITS_MIOS_AGENT_PIPE_SERVICE_SERVICE_RESTARTSEC
@@ -13600,6 +13602,7 @@ ide.enabled  MIOS_IDE_ENABLED
 ide.unit  MIOS_IDE_UNIT
 ide.image  MIOS_IDE_IMAGE
 ide.containerfile  MIOS_IDE_CONTAINERFILE
+ide.flavor  MIOS_IDE_FLAVOR
 ide.workspaces_dir  MIOS_IDE_WORKSPACES_DIR
 ide.open  MIOS_IDE_OPEN
 ide.settings  MIOS_IDE_SETTINGS
@@ -13611,6 +13614,11 @@ ide.memory_high  MIOS_IDE_MEMORY_HIGH
 ide.memory_max  MIOS_IDE_MEMORY_MAX
 ide.cpu_weight  MIOS_IDE_CPU_WEIGHT
 ide.io_weight  MIOS_IDE_IO_WEIGHT
+ide.compact.image  MIOS_IDE_COMPACT_IMAGE
+ide.compact.containerfile  MIOS_IDE_COMPACT_CONTAINERFILE
+ide.compact.base_image  MIOS_IDE_COMPACT_BASE_IMAGE
+ide.compact.packages  MIOS_IDE_COMPACT_PACKAGES
+ide.compact.min_free_gb  MIOS_IDE_COMPACT_MIN_FREE_GB
 dotfiles.devcontainer.forward_port_keys  MIOS_DOTFILES_DEVCONTAINER_FORWARD_PORT_KEYS
 dotfiles.devcontainer.container_env_keys  MIOS_DOTFILES_DEVCONTAINER_CONTAINER_ENV_KEYS
 dotfiles.devcontainer.host_requirements.cpus  MIOS_DOTFILES_DEVCONTAINER_HOST_REQUIREMENTS_CPUS
@@ -15316,6 +15324,19 @@ user_units.mios-portal-sessions.timer.Timer.OnUnitActiveSec  MIOS_USER_UNITS_MIO
 user_units.mios-portal-sessions.timer.Timer.AccuracySec  MIOS_USER_UNITS_MIOS_PORTAL_SESSIONS_TIMER_TIMER_ACCURACYSEC
 user_units.mios-portal-sessions.timer.Timer.Unit  MIOS_USER_UNITS_MIOS_PORTAL_SESSIONS_TIMER_TIMER_UNIT
 user_units.mios-portal-sessions.timer.Install.WantedBy  MIOS_USER_UNITS_MIOS_PORTAL_SESSIONS_TIMER_INSTALL_WANTEDBY
+user_units.mios-settings.socket.Unit.comment  MIOS_USER_UNITS_MIOS_SETTINGS_SOCKET_UNIT_COMMENT
+user_units.mios-settings.socket.Unit.Description  MIOS_USER_UNITS_MIOS_SETTINGS_SOCKET_UNIT_DESCRIPTION
+user_units.mios-settings.socket.Unit.comment2  MIOS_USER_UNITS_MIOS_SETTINGS_SOCKET_UNIT_COMMENT2
+user_units.mios-settings.socket.Unit.ConditionGroup  MIOS_USER_UNITS_MIOS_SETTINGS_SOCKET_UNIT_CONDITIONGROUP
+user_units.mios-settings.socket.Socket.comment  MIOS_USER_UNITS_MIOS_SETTINGS_SOCKET_SOCKET_COMMENT
+user_units.mios-settings.socket.Socket.ListenStream  MIOS_USER_UNITS_MIOS_SETTINGS_SOCKET_SOCKET_LISTENSTREAM
+user_units.mios-settings.socket.Socket.SocketMode  MIOS_USER_UNITS_MIOS_SETTINGS_SOCKET_SOCKET_SOCKETMODE
+user_units.mios-settings.socket.Install.WantedBy  MIOS_USER_UNITS_MIOS_SETTINGS_SOCKET_INSTALL_WANTEDBY
+user_units.mios-settings.service.Unit.comment  MIOS_USER_UNITS_MIOS_SETTINGS_SERVICE_UNIT_COMMENT
+user_units.mios-settings.service.Unit.Description  MIOS_USER_UNITS_MIOS_SETTINGS_SERVICE_UNIT_DESCRIPTION
+user_units.mios-settings.service.Service.Type  MIOS_USER_UNITS_MIOS_SETTINGS_SERVICE_SERVICE_TYPE
+user_units.mios-settings.service.Service.ExecStart  MIOS_USER_UNITS_MIOS_SETTINGS_SERVICE_SERVICE_EXECSTART
+user_units.mios-settings.service.Service.NoNewPrivileges  MIOS_USER_UNITS_MIOS_SETTINGS_SERVICE_SERVICE_NONEWPRIVILEGES
 user_units.mios-shell.service.Unit.Description  MIOS_USER_UNITS_MIOS_SHELL_SERVICE_UNIT_DESCRIPTION
 user_units.mios-shell.service.Unit.PartOf  MIOS_USER_UNITS_MIOS_SHELL_SERVICE_UNIT_PARTOF
 user_units.mios-shell.service.Unit.After  MIOS_USER_UNITS_MIOS_SHELL_SERVICE_UNIT_AFTER
@@ -15357,6 +15378,7 @@ user_units.mios-ibus.service.Unit.After  MIOS_USER_UNITS_MIOS_IBUS_SERVICE_UNIT_
 user_units.mios-ibus.service.Unit.Requisite  MIOS_USER_UNITS_MIOS_IBUS_SERVICE_UNIT_REQUISITE
 user_units.mios-ibus.service.Unit.ConditionFileIsExecutable  MIOS_USER_UNITS_MIOS_IBUS_SERVICE_UNIT_CONDITIONFILEISEXECUTABLE
 user_units.mios-ibus.service.Service.Type  MIOS_USER_UNITS_MIOS_IBUS_SERVICE_SERVICE_TYPE
+user_units.mios-ibus.service.Service.Environment  MIOS_USER_UNITS_MIOS_IBUS_SERVICE_SERVICE_ENVIRONMENT
 user_units.mios-ibus.service.Service.BusName  MIOS_USER_UNITS_MIOS_IBUS_SERVICE_SERVICE_BUSNAME
 user_units.mios-ibus.service.Service.ExecStart  MIOS_USER_UNITS_MIOS_IBUS_SERVICE_SERVICE_EXECSTART
 user_units.mios-ibus.service.Service.Restart  MIOS_USER_UNITS_MIOS_IBUS_SERVICE_SERVICE_RESTART

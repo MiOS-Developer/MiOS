@@ -451,7 +451,7 @@ vllm = "Heavy GPU inference image (~27GB)"
 crawl4ai = "Webtools heavy crawl runtime deferred from Day-0 bake"
 firecrawl = "Webtools heavy crawl runtime deferred from Day-0 bake"
 mios-micro = "Resident miniature model OCI artifact deferred to firstboot"
-mios-ide = "The IDE image is the full MiOS devcontainer (~49 GB unpacked) built on the host by its first start (miosd build-if-missing ide), never bound"
+mios-ide = "The IDE image is the full MiOS devcontainer (~49 GB unpacked) or, on a small disk, the compact one ([ide.compact]), built on the host by its first start (miosd build-if-missing ide), never bound"
 coderun-sandbox = "Built on the host by mios-ai-firstboot, in the store of the account that runs the sandboxes"
 [build.bake.group_members]
 sys = ["sys", "piper", "sunshine", "mios-node", "mios-forge", "mios-llamacpp-native"]
@@ -1787,7 +1787,7 @@ fields = [
 { key = "deployment.target_pxe_tar_xz", label = "PXE network-boot tarball" },
 { key = "keybindings.global.bindings", label = "Shortcuts", keep = ["app-drawer", "terminal", "close-window", "toggle-placement", "fullscreen", "hypr3d-toggle", "keymap", "vm-passthrough-toggle", "vm-fullscreen", "vm-command-modifier"], entry = { id = "", tier = 1, chord = "", action = "", realized_by = "hyprland", passthrough = ["vm-passthrough"] } },
 ]
-fixed = ["portal.status.snapshot_dir", "portal.status.repo_root", "portal.status.probe_timeout_s", "portal.status.request_timeout_s", "settings_page", "security.secret_keys", "security.operator_tier"]
+fixed = ["portal.status.snapshot_dir", "portal.status.repo_root", "portal.status.probe_timeout_s", "portal.status.request_timeout_s", "settings_page", "security.secret_keys", "security.operator_tier", "orchestration.conductor_enable", "orchestration.conductor_allowed_exec_commands", "code_mode.enable", "code_mode.allow_net", "security.mcp_sandbox", "mcp.tmux.allowed_tools", "agents._defaults.allowed_verbs", "agents._defaults.denied_verbs", "agents._defaults.max_permission", "security.arbiter_allow", "security.arbiter_deny", "security.arbiter_block_tier", "security.allowlist_hosts", "security.local_callers", "ai.pdp_audit_allow"]
 rules = [
 { key = "keybindings.global.controller.nav.app_query_timeout_ms", than = "keybindings.global.controller.nav.app_poll_ms", most = true },
 { key = "mons.camera.motion_frame_ms", than = "mons.animation_frame_ms", most = true },
@@ -2906,6 +2906,7 @@ enabled = true
 unit = "mios-ide.service"
 image = "localhost/mios-ide:latest"
 containerfile = "/usr/share/mios/ide/Containerfile"
+flavor = "auto"
 workspaces_dir = "${MIOS_PATHS_VAR_IDE_DIR}/workspaces"
 open = "${MIOS_WORKSPACE_ROOT}/${MIOS_WORKSPACE_PRIMARY}/mios.code-workspace"
 settings = [".dotfiles/code-server/settings.json", "etc/skel/.local/share/code-server/User/settings.json"]
@@ -2967,6 +2968,12 @@ terminal_only = [
 { agent = "jules", reason = "no Open VSX extension" },
 { agent = "gh-agent-task", reason = "a command of the system gh CLI" },
 ]
+[ide.compact]
+image = "localhost/mios-ide-base:latest"
+containerfile = "/usr/share/mios/ide/compact.Containerfile"
+base_image = "registry.fedoraproject.org/fedora:latest"
+packages = "bash-completion curl diffutils findutils gcc gcc-c++ gh git glibc-langpack-en hostname iproute jq just less make nodejs npm openssh-clients patch podman-remote procps-ng python3 python3-pip ripgrep cargo rust sudo tar tmux unzip vim-minimal which xz zip"
+min_free_gb = 8
 [keybindings]
 enabled = true
 tmux_prefix = "C-b"
