@@ -1701,7 +1701,7 @@ compat_dirs = []
 
 [build.native.categories.services]
 # Service-facing programs; systemd Type= independently defines their lifecycle.
-binaries = ["mios-agent-relay", "mios-ssh-ca", "mios-open-terminal-shell"]
+binaries = ["mios-agent-relay", "mios-ssh-ca", "mios-open-terminal-shell", "mios-compositor-exec"]
 install_dir = "/usr/libexec/mios"
 expose_bin = false
 compat_dirs = []
@@ -12387,6 +12387,38 @@ desktop_hz = 60
 glass_divisor = 3
 wallpaper_divisor = 2
 
+# Priority, the fewest cores the measured load needs, and graphics memory for every running compositor
+# (mios-compositor.service; usr/share/doc/mios/compositor-priority.md). What it sets now: `miosd compositor status`.
+[desktop.compositor]
+enabled = true
+priority = 1                       # 1..9: before every ordinary program, behind sound and the kernel; 0 = normal (pinned, it then waits for other programs: set pin = false too)
+pin = true                         # pin to the fewest cores that the measured load needs (false: priority on every core)
+interval_ms = 500                  # measure this often
+min_threads = 2                    # hardware threads a pinned compositor always has: it draws with one thread and hands the work to the card with another; on one thread alone it lost frames. One core where a core has two
+busy_pct = 30                      # another hardware thread as soon as the busiest interval filled the ones it has by more than this: on one core with 33% free at 144 Hz more frames were lost than without pinning
+wait_pct = 2                       # another core when it waited longer than this although it has priority
+shrink_after_s = 60                # fewer again after this long with less load
+max_share_pct = 50                 # needs more than this share of the cores: not pinned; uses more than this share of the processor: normal priority
+runaway_ms = 1500                  # a drawing thread that never sleeps for this long gets normal priority until it does
+wakeups_per_s = 10                 # a thread that wakes up at least this often draws (shader compilers and loaders do not)
+gpu_priority = true                # high-priority graphics context on Intel and NVIDIA too: their drivers want CAP_SYS_NICE for it, AMD's does not
+gpu_priority_exec = "/usr/libexec/mios/mios-compositor-exec"   # passes that one capability to the MiOS session's Hyprland only; "" = never
+gpu_memory_pct = 90                # a full card takes memory from programs outside the sessions (AI models) first, while the sessions use no more than this share of it; 0 = off (kernel dmem control group: AMD, Intel xe, Nouveau)
+# pin: "guard" = only while the compositor frees what it starts (Hyprland with mios-pacing) | "started" = once its one
+# program runs | "never" = priority only, because it starts programs that would inherit the few cores
+[[desktop.compositor.programs]]
+path = "/usr/bin/Hyprland"         # the desktop, and remote, headless, nested and WSL sessions
+pin = "guard"
+[[desktop.compositor.programs]]
+path = "/usr/bin/cage"             # the greeter
+pin = "started"
+[[desktop.compositor.programs]]
+path = "/usr/bin/gnome-shell"      # GNOME sessions and GNOME remote login
+pin = "never"
+[[desktop.compositor.programs]]
+path = "/usr/bin/gamescope"        # a game's own compositor; it starts the game
+pin = "never"
+
 # Frame cap (MiOS-original compositor plugin in the tree, [desktop.framerate]): hooks Hyprland's per-output frame
 # handler and lets an output commit at most max_fps frames per second (phase-locked deadlines; the deferred frame is
 # rescheduled at its deadline, so damage is never lost and clients pace at the cap through their frame callbacks).
@@ -20089,6 +20121,7 @@ seat_side = [
   "mios-ttyd-bash",             # browser pty
   "mios-ttyd-powershell",       # browser pty
   "mios-gdm-remote",            # on-demand remote-login GDM started by mios-rdp gnome
+  "mios-compositor",            # keeps the screen smooth: priority and cores of the running compositors
 ]
 
 # ---- Workload mobility. Rationale: ADR-0017.
@@ -23726,6 +23759,7 @@ unit = [
     "tests/test-mios-xbox-legacy-retired.py",
     "tests/test-power-profiles.py",
     "tests/test-power-sampler.py",
+    "tests/test-compositor-priority.py",
     "tests/test-hypr3d-quality.py",
     "tests/test-shell-reserve.py",
     "tests/test-sysmon-vfio-adversarial.py",
@@ -28548,6 +28582,54 @@ ProtectHome = 'true'
 PrivateTmp = 'true'
 
 [units."mios-policy-arbiter.service".Install]
+WantedBy = 'multi-user.target'
+
+[units."mios-compositor.service".Unit]
+comment = "# AI-hint: Priority, cores and graphics memory for every running compositor ([desktop.compositor]). CAP_SYS_NICE sets the\n# priority and cores of their threads; CAP_SYS_PTRACE is for reading which program a process is and whether its\n# fork guard is loaded (the calls that attach to or read another process are filtered out). Not root: with these rights\n# root could write to every program's memory through /proc. Only the one command for graphics memory runs as root.\n# AI-related: src/mios-rs/miosd/src/compositor.rs, usr/share/doc/mios/compositor-priority.md, usr/lib/systemd/system-preset/90-mios.preset"
+Description = 'MiOS priority, processor cores and graphics memory for compositors'
+Documentation = 'file:///usr/share/doc/mios/compositor-priority.md'
+Before = 'greetd.service display-manager.service'
+After = 'user.slice'
+Wants = 'user.slice'
+ConditionVirtualization = ['|!container', '|wsl']
+ConditionPathExists = '/usr/bin/miosd'
+
+[units."mios-compositor.service".Service]
+Type = 'simple'
+ExecStartPre = '-+/usr/bin/miosd compositor memory'
+ExecStart = '/usr/bin/miosd compositor serve'
+ExecStopPost = '-+/usr/bin/miosd compositor memory --off'
+Restart = 'on-failure'
+RestartSec = '5s'
+DynamicUser = 'yes'
+Nice = '-10'
+RuntimeDirectory = 'mios/compositor'
+RuntimeDirectoryMode = '0755'
+CapabilityBoundingSet = 'CAP_SYS_NICE CAP_SYS_PTRACE'
+AmbientCapabilities = 'CAP_SYS_NICE CAP_SYS_PTRACE'
+NoNewPrivileges = 'yes'
+ProtectSystem = 'strict'
+ProtectHome = 'yes'
+PrivateTmp = 'yes'
+PrivateNetwork = 'yes'
+IPAddressDeny = 'any'
+RestrictAddressFamilies = 'AF_UNIX'
+ProtectControlGroups = 'yes'
+ProtectKernelModules = 'yes'
+ProtectKernelLogs = 'yes'
+ProtectClock = 'yes'
+ProtectHostname = 'yes'
+RestrictNamespaces = 'yes'
+RestrictSUIDSGID = 'yes'
+LockPersonality = 'yes'
+MemoryDenyWriteExecute = 'yes'
+SystemCallArchitectures = 'native'
+SystemCallFilter = ['@system-service', '~@debug process_vm_readv process_vm_writev kcmp']
+UMask = '0022'
+CPUQuota = '10%'
+MemoryMax = '128M'
+
+[units."mios-compositor.service".Install]
 WantedBy = 'multi-user.target'
 
 [units."mios-power-sampler.service".Unit]

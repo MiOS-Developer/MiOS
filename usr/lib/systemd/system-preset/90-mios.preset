@@ -344,6 +344,8 @@ enable mios-passport-provision.service
 enable mios-pgvector-major-upgrade.service
 enable mios-policy-arbiter.service
 enable mios-powerd.service
+# Priority, processor cores and graphics memory for the running compositors ([desktop.compositor]).
+enable mios-compositor.service
 # Coarse CPU-package power for the status island and tmux (RAPL energy_uj stays root-only: PLATYPUS mitigation).
 enable mios-power-sampler.service
 enable mios-pstore.service

@@ -1,0 +1,53 @@
+# AI-hint: Priority, cores and graphics memory for every running compositor ([desktop.compositor]). CAP_SYS_NICE sets the
+# priority and cores of their threads; CAP_SYS_PTRACE is for reading which program a process is and whether its
+# fork guard is loaded (the calls that attach to or read another process are filtered out). Not root: with these rights
+# root could write to every program's memory through /proc. Only the one command for graphics memory runs as root.
+# AI-related: src/mios-rs/miosd/src/compositor.rs, usr/share/doc/mios/compositor-priority.md, usr/lib/systemd/system-preset/90-mios.preset
+[Unit]
+Description=MiOS priority, processor cores and graphics memory for compositors
+Documentation=file:///usr/share/doc/mios/compositor-priority.md
+Before=greetd.service display-manager.service
+After=user.slice
+Wants=user.slice
+ConditionVirtualization=|!container
+ConditionVirtualization=|wsl
+ConditionPathExists=/usr/bin/miosd
+
+[Service]
+Type=simple
+ExecStartPre=-+/usr/bin/miosd compositor memory
+ExecStart=/usr/bin/miosd compositor serve
+ExecStopPost=-+/usr/bin/miosd compositor memory --off
+Restart=on-failure
+RestartSec=5s
+DynamicUser=yes
+Nice=-10
+RuntimeDirectory=mios/compositor
+RuntimeDirectoryMode=0755
+CapabilityBoundingSet=CAP_SYS_NICE CAP_SYS_PTRACE
+AmbientCapabilities=CAP_SYS_NICE CAP_SYS_PTRACE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@debug process_vm_readv process_vm_writev kcmp
+UMask=0022
+CPUQuota=10%
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

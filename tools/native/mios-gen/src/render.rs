@@ -7400,6 +7400,18 @@ report("again")
         result.map(|s| (s, 0)).map_err(|s| (s, 1))
     }
 
+    /// The starter that lets the compositor ask for a high-priority graphics context ([desktop.compositor]): only for
+    /// cards whose kernel driver wants CAP_SYS_NICE for it. amdgpu accepts the program that owns the screen.
+    pub fn priority_exec(data: &Value, driver: &str) -> Option<String> {
+        let c = data.get("desktop")?.get("compositor")?;
+        let on = |k: &str| c.get(k).and_then(Value::as_bool) == Some(true);
+        c.get("gpu_priority_exec")?
+            .as_str()
+            .filter(|p| p.starts_with('/') && on("enabled") && on("gpu_priority"))
+            .filter(|_| matches!(driver, "i915" | "xe" | "nvidia"))
+            .map(str::to_owned)
+    }
+
     /// Start the canonical desktop with only the selected hardware device order changed.
     #[cfg(target_os = "linux")]
     pub fn session(
@@ -7526,10 +7538,15 @@ report("again")
             .map(|p| p.to_string_lossy())
             .collect::<Vec<_>>()
             .join(":");
+        let gpus = crate::gpu_topology::inventory(&crate::gpu_topology::host());
+        let driver = gpus
+            .iter()
+            .find(|g| g.card == selected)
+            .map(|g| g.driver.as_str());
+        let priority_exec = priority_exec(&data, driver.unwrap_or(""));
         if dry_run {
             // Display = the cards the compositor lights; headless = the other cards (outputs left dark, render
             // nodes still available, e.g. to nested sessions: [desktop.nested].render_node).
-            let gpus = crate::gpu_topology::inventory(&crate::gpu_topology::host());
             let headless: Vec<&PathBuf> = cards
                 .iter()
                 .map(|(p, _)| p)
@@ -7543,7 +7560,7 @@ report("again")
                 "hardware_profile": profile, "devices": ordered,
                 "display_devices": ordered, "headless_devices": headless, "render_node": render, "handoff": handoff,
                 "include_other_devices": cfg.and_then(|c| c.get("include_other_devices")).and_then(Value::as_bool).unwrap_or(false),
-                "compositor": "start-hyprland", "config": "/usr/share/mios/hyprland/session.lua",
+                "compositor": "start-hyprland", "gpu_priority_exec": priority_exec, "config": "/usr/share/mios/hyprland/session.lua",
                 "desktop_target": "mios-desktop.target"
             })).map_err(|e| e.to_string());
         }
@@ -7580,12 +7597,15 @@ report("again")
         command
             .args(["--nonblock", "--close"])
             .arg(Path::new(&runtime).join("mios-hyprland.lock"))
-            .args([
-                "start-hyprland",
-                "--",
-                "--config",
-                "/usr/share/mios/hyprland/session.lua",
-            ])
+            .arg("start-hyprland");
+        if let Some(exec) = priority_exec.filter(|exec| {
+            let status = Command::new(exec).arg("--check").status();
+            status.is_ok_and(|s| s.success())
+        }) {
+            command.args(["--path", &exec]);
+        }
+        command
+            .args(["--", "--config", "/usr/share/mios/hyprland/session.lua"])
             .env("MIOS_THEME_BRIDGE", bridge_dir.join("theme.json"))
             .env("AQ_DRM_DEVICES", &devices)
             .env("WLR_DRM_DEVICES", &devices)
@@ -7852,6 +7872,20 @@ report("again")
             .is_err());
             assert!(order_session_cards("dgpu", &cards, Some("../../bad!"), None, true).is_err());
             assert!(order_session_cards("dgpu", &cards, None, None, true).is_err());
+            // Only drivers that want a capability for a high-priority context get the starter that has it.
+            let exec = d["desktop"]["compositor"]["gpu_priority_exec"]
+                .as_str()
+                .map(str::to_owned);
+            assert!(exec.is_some());
+            for driver in ["i915", "xe", "nvidia"] {
+                assert_eq!(priority_exec(&d, driver), exec, "{driver}");
+            }
+            for driver in ["amdgpu", "nouveau", "vkms", ""] {
+                assert_eq!(priority_exec(&d, driver), None, "{driver}");
+            }
+            let mut off = d.clone();
+            off["desktop"]["compositor"]["gpu_priority"] = Value::Boolean(false);
+            assert_eq!(priority_exec(&off, "nvidia"), None);
             let entries = session_entries(&d).unwrap();
             assert_eq!(entries.len(), 2);
             for (_, text) in &entries {

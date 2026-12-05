@@ -143,6 +143,13 @@ if (( _hl_rc == 0 )); then
 fi
 rm -rf -- "$_hl_rpms"
 
+# High graphics priority on Intel and NVIDIA cards (usr/share/doc/mios/compositor-priority.md, Rights).
+_prio="$(/usr/libexec/mios/mios-toml-get desktop.compositor gpu_priority_exec)"
+if [[ -n "$_prio" && -f "$_prio" ]]; then
+    chown root:video "$_prio" && chmod 0754 "$_prio" && setcap cap_sys_nice=p "$_prio" \
+        || mios_warn "$_prio has no capability: normal graphics priority on Intel and NVIDIA cards"
+fi
+
 # The fallback and remote greeters share an owned GNU/NSS RPM. A stock distro
 # upgrade must not quietly replace the login-name/display-name correction.
 _tg_root="$(cd "${SCRIPT_DIR}/.." && pwd)"

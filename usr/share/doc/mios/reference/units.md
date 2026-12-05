@@ -48,6 +48,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-chrony-ptp.service` | `usr/lib/systemd/system` | MiOS Chrony PTP Drop-in Generator |
 | `mios-cockpit-link.service` | `usr/lib/systemd/system` | MiOS' Cockpit Link Proxy Service |
 | `mios-cockpit-link.socket` | `usr/lib/systemd/system` | MiOS' Cockpit Link Proxy Socket |
+| `mios-compositor.service` | `usr/lib/systemd/system` | MiOS priority, processor cores and graphics memory for compositors |
 | `mios-compute.target` | `usr/lib/systemd/system` | MiOS' Compute Role |
 | `mios-computer-use-server.service` | `usr/lib/systemd/user` | MiOS' computer-use server (dual MCP + A2A + executor for this desktop) |
 | `mios-console-theme.service` | `usr/lib/systemd/system` | MiOS SSOT Linux console palette |

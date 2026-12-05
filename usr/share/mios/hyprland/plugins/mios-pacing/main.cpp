@@ -25,6 +25,7 @@
 // watch per surface; the watch of a destroyed surface is dropped (pacing.hpp pruneGone), so subsurface churn never
 // accumulates listeners. `hyprctl mios-pacing status` reports it as "window" ({address, class, output, fps, frames,
 // surfaces, watched, follows}; null with no focused window) and `hyprctl mios-pacing window` prints that object alone.
+// Processor cores (fork_guard.hpp): the compositor may be pinned to a few cores, what it starts gets all of them.
 // AI-related: usr/share/mios/hyprland/plugins/mios-pacing/pacing.hpp, usr/share/mios/hyprland/plugins/mios-pacing/Makefile,
 // AI-related: usr/share/mios/mios.toml [desktop.framerate] [desktop.hyprland.mios-pacing], src/mios-rs/miosd/src/framerate.rs
 // AI-related: usr/share/mios/quickshell/PanelWindow.qml, usr/share/mios/quickshell/Config.qml, usr/share/mios/quickshell/Nested.qml, tests/test-window-fps.py
@@ -64,6 +65,8 @@
 
 #include "pacing.hpp"
 #include "capture_guard.hpp"
+#include "fork_guard.hpp"
+#include "nice_cap.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -685,6 +688,7 @@ namespace {
         out += std::format("],\"capture_guard\":{{\"enabled\":{},\"hooked\":{},\"passed\":{},\"refused\":{{\"no_window\":{},\"unmapped\":{},\"no_output\":{}}},\"pending\":{}}}",
                            g_cfg.captureGuard->value() ? "true" : "false", g_captureHook ? "true" : "false", g_guard.passed, g_guard.noWindow, g_guard.unmapped,
                            g_guard.noOutput, g_refused.size());
+        out += std::format(",\"fork_guard\":{}", MiosForkGuard::g_armed ? "true" : "false");
         return out + std::format(",\"controller_cursor\":{{\"available\":{},\"armed\":{},\"overridden\":{}}}",
             g_cursorMotionHook && g_cursorWarpHook && g_cursorTimer ? "true" : "false",
             g_cursor.armed ? "true" : "false", g_cursor.overridden ? "true" : "false") + ",\"window\":" + windowJson() + "}";
@@ -724,6 +728,7 @@ APICALL EXPORT std::string PLUGIN_API_VERSION() {
 
 APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     PHANDLE = handle;
+    MiosNiceCap::giveUp();
     if (std::string(__hyprland_api_get_hash()) != __hyprland_api_get_client_hash()) {
         HyprlandAPI::addNotification(PHANDLE, "[mios-pacing] headers do not match the running Hyprland; not loading", CHyprColor{1.0, 0.2, 0.2, 1.0}, 8000);
         throw std::runtime_error("[mios-pacing] version mismatch");
@@ -860,6 +865,9 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
             follow(nullptr);
     }));
     followFocused();
+    // Last, when nothing can fail any more: from here on the compositor may be pinned (fork_guard.hpp).
+    if (!MiosForkGuard::arm())
+        LOG(Log::WARN, "[mios-pacing] no fork guard: the compositor keeps every core");
     g_cmd = HyprlandAPI::registerHyprCtlCommand(PHANDLE, IPC::Socket1::SCommand{.name = "mios-pacing", .match = IPC::Socket1::COMMAND_MATCH_PREFIX, .handler = hyprctl});
 
     return {"mios-pacing", "Per-output frame cap for the MiOS frame-rate policy (VRR outputs); focused-window frame meter", "MiOS", "1.2"};
@@ -867,6 +875,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 
 APICALL EXPORT void PLUGIN_EXIT() {
     g_exiting = true;
+    MiosForkGuard::disarm();
     cursorEffect(g_cursor.disable());
     if (g_cursorTimer && g_pEventLoopManager)
         g_pEventLoopManager->removeTimer(g_cursorTimer);

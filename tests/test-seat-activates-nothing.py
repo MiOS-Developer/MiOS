@@ -114,6 +114,7 @@ class TestSeatActivatesNothing(unittest.TestCase):
             "mios-ttyd-bash",         # a pty
             "mios-ttyd-powershell",   # a pty
             "mios-gdm-remote",        # the remote login, on demand
+            "mios-compositor",        # the screen stays smooth
         })
 
     def test_the_ungated_register_is_drained(self):
