@@ -677,6 +677,10 @@ usr/lib/dracut/*
 !/usr/lib/dracut/dracut.conf.d/
 usr/lib/dracut/dracut.conf.d/*
 !/usr/lib/dracut/dracut.conf.d/*-mios-*.conf
+!/usr/lib/dracut/modules.d/
+usr/lib/dracut/modules.d/*
+!/usr/lib/dracut/modules.d/[0-9][0-9]mios-*/
+!/usr/lib/dracut/modules.d/[0-9][0-9]mios-*/**
 !/usr/lib/firewalld/
 usr/lib/firewalld/*
 !/usr/lib/firewalld/services/

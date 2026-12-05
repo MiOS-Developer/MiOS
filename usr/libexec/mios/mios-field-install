@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# AI-hint: The installer of the field drive's live MiOS: lists the disks it may use, lets the person pick one, shows it and installs MiOS there only after its name is typed. Never runs unattended. Installs the image the live system runs from (the ISO's container store) with bootc.
+# AI-related: installation/field-image.sh, usr/lib/dracut/modules.d/90mios-live/mios-live-root.sh, usr/share/mios/mios.toml [field.installer], [bootc_install], tests/test-field-installer.py
+# usage: sudo mios-field-install
+#        mios-field-install --console   (the start entry's service: works on the console that
+#                                        mios.field.install=<tty> names, 1 = tty1)
+# Settings: /etc/mios/field-install.env, which installation/field-image.sh renders from mios.toml
+# when it builds the ISO (MIOS_FIELD_INSTALL_ENV names another file).
+set -euo pipefail
+
+ENV_FILE="${MIOS_FIELD_INSTALL_ENV:-/etc/mios/field-install.env}"
+# shellcheck source=/dev/null
+. "$ENV_FILE"
+: "${MIOS_FIELD_IMAGE:?}" "${MIOS_FIELD_UPDATE_REF:?}" "${MIOS_FIELD_FS:?}" "${MIOS_FIELD_MIN_GIB:?}"
+: "${MIOS_FIELD_BOUND_IMAGES:?}" "${MIOS_FIELD_STORE:?}" "${MIOS_FIELD_MEDIUM:?}"
+RUN_DIR="${MIOS_FIELD_RUN_DIR:-/run/mios-field-install}"
+
+say() { printf '%s\n' "$*"; }
+stop() { say "$*" "Nothing was changed."; exit 1; }
+
+# The disks the live system started from: the medium and every disk below it (a Ventoy drive
+# maps the ISO through device-mapper, so the drive itself is a parent of that device).
+medium_disks() {
+    local src
+    src="$(findmnt -no SOURCE "$MIOS_FIELD_MEDIUM" 2>/dev/null || true)"
+    [[ -n "$src" ]] || return 0
+    lsblk -nrspo NAME,TYPE "$src" | awk '$2 == "disk" { print $1 }'
+}
+
+# NAME SIZE(bytes) TRAN MODEL for every whole disk that is writable and large enough, the
+# start medium excepted. lsblk -r writes spaces in a model as \x20.
+candidates() {
+    local skip name size type ro tran model min
+    skip=" $(medium_disks | tr '\n' ' ') "
+    min=$(( MIOS_FIELD_MIN_GIB * 1024 * 1024 * 1024 ))
+    while read -r name size type ro tran model; do
+        [[ "$type" == disk && "$ro" == 0 ]] || continue
+        [[ "$skip" != *" $name "* ]] || continue
+        case "$name" in /dev/zram*|/dev/loop*|/dev/sr*|/dev/ram*) continue ;; esac
+        (( size >= min )) || continue
+        printf '%s %s %s %s\n' "$name" "$size" "${tran:--}" "${model:--}"
+    done < <(lsblk -dnbrpo NAME,SIZE,TYPE,RO,TRAN,MODEL)
+}
+
+human() { numfmt --to=si --suffix=B "$1" 2>/dev/null || printf '%s bytes' "$1"; }
+
+# The live system's storage settings plus the ISO's store, so bootc finds the image there.
+storage_conf() { # OUT
+    local src="${MIOS_FIELD_STORAGE_CONF:-/etc/containers/storage.conf}" entry
+    [[ -f "$src" ]] || src=/usr/share/containers/storage.conf
+    entry="\"$MIOS_FIELD_STORE\","
+    if grep -q '^[[:space:]]*additionalimagestores[[:space:]]*=[[:space:]]*\[' "$src" 2>/dev/null; then
+        sed "0,/^\([[:space:]]*additionalimagestores[[:space:]]*=[[:space:]]*\[\)/s||\1$entry|" "$src"
+    elif grep -q '^[[:space:]]*\[storage\.options\][[:space:]]*$' "$src" 2>/dev/null; then
+        sed "0,/^[[:space:]]*\[storage\.options\][[:space:]]*$/s||&\nadditionalimagestores = [$entry]|" "$src"
+    else
+        { cat "$src" 2>/dev/null || printf '[storage]\ndriver = "overlay"\n'
+          printf '\n[storage.options]\nadditionalimagestores = [%s]\n' "$entry"; }
+    fi > "$1"
+}
+
+main() {
+    [[ "$(id -u)" == 0 ]] || { say "Run this as root: sudo ${0##*/}"; exit 1; }
+    local disks=() i choice dev name size tran model answer
+    mapfile -t disks < <(candidates)
+    say "" "Install MiOS" "============" ""
+    if (( ${#disks[@]} == 0 )); then
+        stop "No disk can take MiOS: it needs ${MIOS_FIELD_MIN_GIB} GiB, and the drive this started from is never used."
+    fi
+    say "MiOS can go on one of these disks. Everything on the chosen disk is erased."
+    for i in "${!disks[@]}"; do
+        read -r name size tran model <<<"${disks[$i]}"
+        printf '  %d) %-16s %10s  %s (%s)\n' "$((i + 1))" "$name" "$(human "$size")" "$(printf '%b' "$model")" "$tran"
+    done
+    say ""
+    read -r -p "Type the number of the disk, or anything else to stop: " choice || choice=""
+    [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#disks[@]} )) || stop "No disk was chosen."
+    read -r dev size tran model <<<"${disks[$((choice - 1))]}"
+    name="${dev##*/}"
+
+    say "" "This disk and everything on it:" ""
+    lsblk -po NAME,SIZE,FSTYPE,LABEL,MODEL "$dev" || true
+    say "" "ALL DATA on $dev ($(printf '%b' "$model"), $(human "$size")) will be erased."
+    read -r -p "Type the disk's name ($name) to install MiOS on it, or anything else to stop: " answer || answer=""
+    [[ "$answer" == "$name" ]] || stop "The name was not typed."
+
+    mkdir -p "$RUN_DIR"
+    storage_conf "$RUN_DIR/storage.conf"
+    say "" "Installing MiOS on $dev. This takes a while; do not switch the machine off." ""
+    CONTAINERS_STORAGE_CONF="$RUN_DIR/storage.conf" bootc install to-disk \
+        --source-imgref "containers-storage:$MIOS_FIELD_IMAGE" \
+        --target-imgref "$MIOS_FIELD_UPDATE_REF" --skip-fetch-check \
+        --filesystem "$MIOS_FIELD_FS" --bound-images "$MIOS_FIELD_BOUND_IMAGES" \
+        --wipe "$dev" || { say "" "The installation failed; $dev may be partly written. The messages above say why."; exit 1; }
+    say "" "MiOS is installed on $dev. Take the field drive out and start the machine again."
+    read -r -p "Restart now? Type y to restart: " answer || answer=""
+    [[ "$answer" != y ]] || systemctl reboot
+}
+
+# The service of the start entry has no terminal: it takes the console the kernel argument names.
+if [[ "${1:-}" == --console ]]; then
+    tty="$(sed -n 's/.*\bmios\.field\.install=\([A-Za-z0-9]*\).*/\1/p' "${MIOS_FIELD_CMDLINE:-/proc/cmdline}")"
+    [[ "$tty" =~ ^[0-9]+$ ]] && tty="tty$tty"
+    [[ "$tty" =~ ^tty[A-Za-z0-9]+$ ]] || tty=tty1
+    exec <"/dev/$tty" >"/dev/$tty" 2>&1
+fi
+main

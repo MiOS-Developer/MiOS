@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Unit and integration tests for the removable USB partition formatter and for the MiOS-Field image builder (memory test image, the size plan that stops an over-full drive, replacing the MiOS on a drive).
+# AI-hint: Unit and integration tests for the removable USB partition formatter and for the MiOS-Field image builder (memory test image, the size plan that stops an over-full drive, replacing the MiOS sources on a drive).
 # AI-related: usr/libexec/mios/deploy/usb_format.py, installation/field-image.sh, usr/share/mios/mios.toml, https://github.com/mios-dev/mios-bootstrap/blob/main/field/MiOS-Field.sh
 """Unit and integration test suite for UsbFormatEngine and CLI."""
 
@@ -240,14 +240,18 @@ reason = "not here"
         subprocess.run(["sfdisk", "-q", img], input='label: gpt\nstart=2048, size=8192\nstart=10240, size=143360, name="MiOS-Repo"\n',
                        text=True, check=True)
         self.run_cmd("mformat", "-i", img + "@@5M", "-F", "-T", "143360", "-h", "64", "-s", "32", "::")
+        self.write("old Fedora Server step", "install-mios.sh")
+        self.run_cmd("mcopy", "-i", img + "@@5M", self.path("install-mios.sh"), "::/")
         for text in ("one", "two"):
             head = self.repo("mios", {"usr/share/mios/mios.toml": f'mios_repo = "{url}"\n', "a": text})
             self.run_cmd("bash", FIELD_IMAGE, "mios", img, self.path("mios"), self.path("boot"))
         os.makedirs(self.path("stick"))
-        self.run_cmd("mcopy", "-s", "-n", "-i", img + "@@5M", "::/repos", "::/gitconfig", "::/RELEASE.txt", "::/install-mios.sh", self.path("stick"))
+        self.run_cmd("mcopy", "-s", "-n", "-i", img + "@@5M", "::/repos", "::/gitconfig", "::/RELEASE.txt", self.path("stick"))
+        # MiOS installs from its own ISO now: the Fedora Server step is gone, also from older drives.
+        self.assertNotIn("INSTALL-MIOS", self.run_cmd("mdir", "-i", img + "@@5M", "::/").stdout.upper())
         packs = os.listdir(self.path("stick", "repos", "MiOS.git", "objects", "pack"))
         self.assertEqual(len([p for p in packs if p.endswith(".pack")]), 1, "the old release is still on the drive")
-        # What install-mios.sh does: the installer asks for the published address, the drive answers.
+        # What a copy of the volume at the gitconfig's place answers: the published address, from the drive.
         with open(self.path("stick", "gitconfig"), encoding="utf-8") as fh:
             self.write(fh.read().replace("/root/mios-field-drive", self.path("stick")), "gitconfig")
         self.run_cmd("bash", "-c", '. "$1"; mios_root_merge "$2" "$3" main', "_", os.path.join(_ROOT, "installation", "mios-common.sh"),
@@ -256,6 +260,24 @@ reason = "not here"
         self.assertEqual(self.run_cmd("git", "-C", self.path("root"), "remote", "get-url", "origin").stdout.strip(), url)
         with open(self.path("root", "a"), encoding="utf-8") as fh:
             self.assertEqual(fh.read(), "two")
+
+    def plan(self, rescue_mib):
+        self.write('[field.image]\nsize_mb = 64\nrepo_mb = 8\nreserve_mb = 8\n', "home", ".config", "mios", "mios.toml")
+        os.makedirs(self.path("cache", "files"), exist_ok=True)
+        self.run_cmd("truncate", "-s", f"{rescue_mib}M", self.path("cache", "files", "systemrescue"))
+        return self.run_cmd("bash", FIELD_IMAGE, "plan", check=False)
+
+    def test_plan_keeps_room_for_reports(self):
+        # 64 MiB drive: 8 MiB MiOS-Repo, 32 MiB Ventoy, 1 MiB table: the files' volume holds 22 MiB,
+        # 21 of them after NTFS's own share.
+        r = self.plan(10)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Live_Operating_Systems/MiOS.iso", r.stdout)
+        self.assertIn("(not made yet)", r.stdout)
+        self.assertIn("11 MiB stay free (at least 8 MiB)", r.stdout)
+        r = self.plan(16)
+        self.assertNotEqual(r.returncode, 0, "a drive without room for reports was accepted")
+        self.assertIn("5 MiB stay free (at least 8 MiB)", r.stdout)
 
     def test_mios_refuses_a_folder_that_is_not_the_drive(self):
         self.repo("boot", {"a": "x"})

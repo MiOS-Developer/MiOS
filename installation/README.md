@@ -62,10 +62,14 @@ fetch the repo, then hand straight into `mios-install`. See
 - `field-image.sh` — builds field drive images as an ordinary user, from
   `mios.toml` `[field.*]`. `memtest IMAGE` writes a small UEFI memory test,
   `toolkit DIR` lays out the repair tools of `[field.toolkit]` (MediCat's tools
-  that MiOS needs, fetched from their publishers and checked), `build IMAGE`
-  the whole drive after a size plan against `[field.image].size_mb`, and
-  `mios DRIVE-OR-IMAGE` replaces only the MiOS on an existing one. Tests:
-  `tests/test-usb-format.py`, `tests/test-field-toolkit.py`.
+  that MiOS needs, fetched from their publishers and checked), `installer ISO [IMAGE]`
+  builds the MiOS ISO (the image from `just build`, started live, with
+  `mios-field-install`, which installs it with bootc on a disk the person picks
+  and confirms by typing its name), `plan` shows what fits on the drive,
+  `build IMAGE` makes the whole drive after a size plan against
+  `[field.image].size_mb`, and `mios DRIVE-OR-IMAGE` replaces only the MiOS
+  sources on an existing one. Tests: `tests/test-usb-format.py`,
+  `tests/test-field-toolkit.py`, `tests/test-field-installer.py`.
 - `README.md` — this file. Human-readable target table + examples. The
   mapping data itself should not be hand-maintained twice — see
   "SSOT alignment" below.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# AI-hint: Builds MiOS-Field images as an ordinary user: `memtest` (small UEFI memory test), `toolkit` (the MediCat-like repair tools of [field.toolkit], fetched, checked and laid out), `build` (the whole Ventoy drive, after a size plan against [field.image].size_mb) and `mios` (replace only MiOS on a drive or image). Settings: mios.toml [field.*].
-# AI-related: usr/share/mios/mios.toml, installation/mios-common.sh, tests/test-usb-format.py, tests/test-field-toolkit.py, usr/share/mios/ventoy/ventoy.json
+# AI-hint: Builds MiOS-Field images as an ordinary user: `memtest` (small UEFI memory test), `toolkit` (the MediCat-like repair tools of [field.toolkit], fetched, checked and laid out), `installer` (the MiOS ISO: the image live, and its installer), `plan` (what fits on the drive), `build` (the whole Ventoy drive, after a size plan against [field.image].size_mb) and `mios` (replace only the MiOS sources on a drive or image). Settings: mios.toml [field.*], [boot.grub.theme], [bootc_install].
+# AI-related: usr/share/mios/mios.toml, installation/mios-common.sh, tests/test-usb-format.py, tests/test-field-toolkit.py, tests/test-field-installer.py, usr/lib/dracut/modules.d/90mios-live/module-setup.sh, usr/libexec/mios/mios-field-install, usr/share/mios/ventoy/ventoy.json
 set -euo pipefail
 
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -10,11 +10,12 @@ _MIOS_REPO_ROOT="$ROOT/usr/share/mios"
 export PATH="$PATH:/usr/sbin" MTOOLS_SKIP_CHECK=1
 CACHE="${MIOS_FIELD_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/mios/field}"
 START=2048            # first partition, in 512-byte sectors
-VENTOY_SECTORS=65536  # Ventoy's own partition has this fixed size
 CLUSTER=65536         # cluster size of the drive's NTFS volume (mkntfs -c below): every file takes whole clusters
+VENTOY_SECTORS=65536  # Ventoy's own partition has this fixed size
 DATA_GUID=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7
 MEMTEST_PATH="Live_Operating_Systems/Memtest86+.efi"
-TARGET_COPY=/root/mios-field-drive   # where install-mios.sh copies MiOS on the new machine
+TARGET_COPY=/root/mios-field-drive   # the gitconfig maps the published addresses to a copy of the volume here
+LIVE=/run/mios-live                  # where the live MiOS mounts its medium (90mios-live)
 
 usage() {
     cat <<USAGE
@@ -26,13 +27,17 @@ Usage: ${0##*/} COMMAND ...
   toolkit DIR                The tools of mios.toml [field.toolkit.tools.*]: fetched from
                              their publishers, checked, and laid out in DIR as on the drive,
                              with $(mios_ssot_value field.toolkit readme Toolkit.txt). Shows the size plan of the whole drive.
+  installer ISO [IMAGE]      The MiOS ISO: starts the image live and installs it on a disk
+                             the person picks and confirms. IMAGE is in this user's podman
+                             store; the default is [field.installer].image ([image].local_tag,
+                             what 'just build' makes). ISO may be the file on a mounted drive.
+  plan [DIR...]              What the drive holds and the space left; fails when less than
+                             [field.image].reserve_mb would stay free.
   build IMAGE [DIR...]       The field drive: Ventoy, the start entries in mios.toml
-                             [field.image.files.*], the memory test, the toolkit and MiOS.
-                             The content of each DIR is copied to the drive. Stops before
-                             the image is made when it would not fit [field.image].size_mb
-                             with [field.toolkit].reserve_mb left free.
+                             [field.image.files.*], the memory test and the MiOS sources. The
+                             content of each DIR is copied to the drive.
   mios TARGET [MIOS [BOOTSTRAP]]
-                             Replace only MiOS. TARGET is an image, or the mounted
+                             Replace only the MiOS sources. TARGET is an image, or the mounted
                              $(mios_ssot_value field.repo_partition label) volume of a drive. MIOS and BOOTSTRAP are a Git
                              checkout or address; the default is this checkout and the
                              published bootstrap repository.
@@ -50,6 +55,13 @@ setting() { # SECTION KEY
 }
 
 opt() { mios_ssot_value "$1" "$2"; }   # SECTION KEY -- a setting that may be empty
+optional() { mios_ssot_value "$@"; }   # SECTION KEY [DEFAULT] -- may be empty
+
+# Text that goes between single quotes in a GRUB menu or a theme.
+plain() { # WHAT TEXT
+    [[ "$2" != *[\'\"\$\\\`]* ]] || die "$1 may not contain quotes, \$, \\ or backquotes: $2"
+    printf '%s\n' "$2"
+}
 
 fetch() { # URL SHA256 FILE -- download once; a file with a wrong checksum is never kept
     local url="$1" sum="$2" file="$3"
@@ -246,17 +258,11 @@ toolkit() { # STAGE -- every tool laid out in STAGE as on the drive; fails over 
     (( total <= budget )) || die "the toolkit takes $total MB, more than [field.toolkit].budget_mb = $budget"
 }
 
-geometry() { # -> total, p3, p1_end, p1 (sectors) of the drive [field.image] describes
-    total=$(( $(setting field.image size_mb) * 2048 ))
-    p3=$(( total - START - $(setting field.image repo_mb) * 2048 ))
-    p1_end=$(( p3 - VENTOY_SECTORS ))
-    p1=$(( p1_end - START ))
-}
 
 plan() { # MEMTEST_EFI|- DIR... -- what goes on the drive's big volume; fails when it does not fit [field.image].size_mb
     local efi="$1" n f mb sum=0 room reserve total p3 p1_end p1
     shift
-    geometry
+    read -r total p3 p1_end p1 < <(geometry)
     row() { printf '  %-56s %6s MB\n' "$1" "$2" >&2; sum=$(( sum + $2 )); }
     log_info "size plan of the $(setting field.image size_mb) MB drive"
     for n in $(entries); do
@@ -283,6 +289,26 @@ cmd_toolkit() { # DIR
     log_ok "$1: the toolkit, $(mb_used "$1") MB"
 }
 
+
+menu_json() { # DIR -- Ventoy's settings for the files that are in DIR
+    local n titles=() theme=""
+    for n in $(entries); do
+        titles+=("/$(setting "field.image.files.$n" path)" "$(setting "field.image.files.$n" title)")
+    done
+    for n in $(tools); do
+        [[ "$(setting "field.toolkit.tools.$n" platform)" == boot ]] || continue
+        titles+=("/$(setting "field.toolkit.tools.$n" path)" "$(setting "field.toolkit.tools.$n" menu)")
+    done
+    titles+=("/$MEMTEST_PATH" "Memory test (Memtest86+, Secure Boot off)")
+    if [[ -f "$1/ventoy/theme/uefi/theme.txt" ]]; then theme=/ventoy/theme/uefi/theme.txt
+    elif [[ -f "$1/ventoy/theme/mios/theme.txt" ]]; then theme=/ventoy/theme/mios/theme.txt; fi
+    # shellcheck disable=SC2016  # jq variables
+    jq -n --arg theme "$theme" '
+        {control: [{VTOY_DEFAULT_MENU_MODE: "0"}, {VTOY_WIN11_BYPASS_CHECK: "1"}],
+         menu_alias: [$ARGS.positional as $a | range(0; $a | length; 2) | {image: $a[.], alias: $a[. + 1]}]}
+        + if $theme == "" then {} else {theme: {file: $theme}} end' --args "${titles[@]}"
+}
+
 # Runs in a private user and mount namespace, where an ordinary user may mount the NTFS file.
 cmd_fill() { # PARTITION_FILE MEMTEST_EFI [DIR...]
     local part="$1" efi="$2" mnt n d
@@ -300,6 +326,10 @@ cmd_fill() { # PARTITION_FILE MEMTEST_EFI [DIR...]
     done
     mkdir -p "$mnt/$(dirname "$MEMTEST_PATH")" "$mnt/ventoy"
     cp "$efi" "$mnt/$MEMTEST_PATH"
+    if [[ "$(optional boot.grub.theme enabled true)" == true ]]; then
+        mkdir -p "$mnt/ventoy/theme/mios"
+        grub_theme > "$mnt/ventoy/theme/mios/theme.txt"
+    fi
     menu_json "$mnt" > "$mnt/ventoy/ventoy.json"
     df -h --output=used,avail "$mnt" | tail -1
     (( $(df -m --output=avail "$mnt" | tail -1) >= $(setting field.toolkit reserve_mb) )) \
@@ -309,20 +339,17 @@ cmd_fill() { # PARTITION_FILE MEMTEST_EFI [DIR...]
 cmd_build() { # IMAGE [DIR...]
     (( $# >= 1 )) || { usage >&2; exit 2; }
     need sfdisk mkntfs mkfs.vfat mcopy jq curl tar xzcat unshare ntfs-3g
-    local img="$1" efi n v vt p1 p1_end p3 total part kit="$CACHE/toolkit/drive"
+    local img="$1" efi n v vt p1 p1_end p3 total part
     shift
     efi="$(memtest_efi)" || exit 1
-    for n in $(entries); do get_file "$n"; done
-    log_info "the toolkit"
-    rm -rf "$kit"
-    toolkit "$kit"
-    plan "$efi" "$kit" "$@"
+    for n in $(entries); do entry_file "$n" >/dev/null; done
+    budget "$efi" "$@" || die "the files do not fit on the drive (see above)"
     v="$(setting field.image ventoy_version)"
     fetch "$(setting field.image ventoy_url)/v$v/ventoy-$v-linux.tar.gz" "$(setting field.image ventoy_sha256)" "$CACHE/ventoy-$v.tar.gz"
     tar -xzf "$CACHE/ventoy-$v.tar.gz" -C "$CACHE"
     vt="$CACHE/ventoy-$v"
 
-    geometry
+    read -r total p3 p1_end p1 < <(geometry)
     rm -f "$img"; truncate -s $(( total * 512 )) "$img"
     sfdisk -q "$img" <<TABLE
 label: gpt
@@ -357,6 +384,336 @@ TABLE
     log_ok "$img is ready"
 }
 
+# ---------------------------------------------------------------------------------------------
+# The drive's space
+
+geometry() { # -> TOTAL P3 P1_END P1, in 512-byte sectors
+    local total p3 p1_end
+    total=$(( $(setting field.image size_mb) * 2048 ))
+    p3=$(( total - START - $(setting field.image repo_mb) * 2048 ))
+    p1_end=$(( p3 - VENTOY_SECTORS ))
+    printf '%s %s %s %s\n' "$total" "$p3" "$p1_end" $(( p1_end - START ))
+}
+
+# The file of start entry NAME: downloaded and checked, or made by its `build` command.
+entry_file() { # NAME -> path
+    local n="$1" file="$CACHE/files/$1" b
+    b="$(optional "field.image.files.$n" build)"
+    if [[ -n "$b" ]]; then
+        case "$b" in
+            installer) [[ -f "$file" ]] || cmd_installer "$file" >&2 ;;
+            *) die "[field.image.files.$n].build names no command of ${0##*/}: $b" ;;
+        esac
+    else
+        fetch "$(setting "field.image.files.$n" url)" "$(setting "field.image.files.$n" sha256)" "$file" >&2
+    fi
+    printf '%s\n' "$file"
+}
+
+# Prints what goes on the drive's big volume and what stays free. False when less than
+# [field.image].reserve_mb would stay free. NTFS itself takes about 1% (MFT, log, bitmap).
+budget() { # MEMTEST_EFI [DIR...] -- a start entry not made yet counts as missing
+    local efi="$1" n f size used=0 cap reserve free missing=0 total p3 p1_end p1 d
+    shift
+    read -r total p3 p1_end p1 < <(geometry)
+    cap=$(( p1 * 512 * 99 / 100 ))
+    reserve=$(( $(setting field.image reserve_mb) * 1048576 ))
+    for n in $(entries); do
+        f="$CACHE/files/$n"
+        if [[ -f "$f" ]]; then size=$(stat -c %s "$f"); else size=0; missing=1; fi
+        used=$(( used + size ))
+        printf '  %-56s %8s MiB%s\n' "$(setting "field.image.files.$n" path)" $(( size / 1048576 )) "$([[ -f "$f" ]] || echo '  (not made yet)')"
+    done
+    size=$(stat -c %s "$efi" 2>/dev/null || echo 0); used=$(( used + size ))
+    printf '  %-56s %8s MiB\n' "$MEMTEST_PATH" $(( size / 1048576 ))
+    for d in "$@"; do
+        size=$(du -sb "$d" | cut -f1); used=$(( used + size ))
+        printf '  %-56s %8s MiB\n' "$d/" $(( size / 1048576 ))
+    done
+    free=$(( cap - used ))
+    printf '  %-56s %8s MiB of %s MiB; %s MiB stay free (at least %s MiB)\n' "together" \
+        $(( used / 1048576 )) $(( cap / 1048576 )) $(( free / 1048576 )) $(( reserve / 1048576 ))
+    (( missing == 0 )) || log_warn "a start entry is not made yet: the plan is not complete"
+    (( free >= reserve ))
+}
+
+cmd_plan() { # [DIR...]
+    local efi
+    efi="$CACHE/memtest-$(setting field.memtest version)/memtest.efi"
+    budget "$efi" "$@"
+}
+
+# ---------------------------------------------------------------------------------------------
+# The MiOS installer ISO
+
+color() { # VALUE -- a [colors] token or #RRGGBB
+    local v="$1"
+    [[ "$v" == \#* ]] || v="$(setting colors "$v")"
+    [[ "$v" =~ ^#[0-9A-Fa-f]{6}$ ]] || die "not a colour: $1"
+    printf '%s\n' "$v"
+}
+
+# The MiOS boot menu theme of [boot.grub.theme] with the font built into the signed GRUB (and
+# Ventoy's), which also loads under Secure Boot. Same layout as `mios-gen render-grub`.
+grub_theme() {
+    local t=boot.grub.theme font px left top width height bar title hint
+    font="$(plain "[$t].builtin_font" "$(setting $t builtin_font)")"
+    title="$(plain "[$t].title" "$(setting $t title)")"
+    hint="$(plain "[$t].hint" "$(setting $t hint)")"
+    px="${font##* }"; [[ "$px" =~ ^[0-9]+$ ]] || px=16
+    top="$(setting $t menu_top_pct)"; width="$(setting $t menu_width_pct)"; height="$(setting $t menu_height_pct)"
+    left=$(( (100 - width) / 2 )); bar=$(( top + height + 3 )); (( bar <= 88 )) || bar=88
+    cat <<THEME
+# AI-hint: MiOS boot menu theme of the field drive, generated by installation/field-image.sh from mios.toml [boot.grub.theme] and [colors]; edit the SSOT.
+title-text: ""
+desktop-color: "$(color "$(setting $t background)")"
+message-font: "$font"
+message-color: "$(color "$(setting $t foreground)")"
+terminal-font: "$font"
+
++ label {
+	left = 0
+	top = $(( top > 20 ? top - 16 : 4 ))%
+	width = 100%
+	height = $(( px * 2 ))
+	align = "center"
+	text = "$title"
+	font = "$font"
+	color = "$(color "$(setting $t foreground)")"
+}
++ boot_menu {
+	left = $left%
+	top = $top%
+	width = $width%
+	height = $height%
+	item_font = "$font"
+	item_color = "$(color "$(setting $t item)")"
+	selected_item_font = "$font"
+	selected_item_color = "$(color "$(setting $t selected)")"
+	item_height = $(( px * 2 ))
+	item_padding = $(( px / 2 ))
+	item_spacing = $(( px / 3 ))
+	icon_width = 0
+	icon_height = 0
+	item_icon_space = 0
+	scrollbar = false
+}
++ progress_bar {
+	id = "__timeout__"
+	left = $left%
+	top = $bar%
+	width = $width%
+	height = $(( px * 2 ))
+	font = "$font"
+	text = "@TIMEOUT_NOTIFICATION_LONG@"
+	text_color = "$(color "$(setting $t foreground)")"
+	fg_color = "$(color "$(setting $t accent)")"
+	bg_color = "$(color "$(setting $t background)")"
+	border_color = "$(color "$(setting $t muted)")"
+}
++ label {
+	left = 0
+	top = 92%
+	width = 100%
+	height = $(( px * 2 ))
+	align = "center"
+	text = "$hint"
+	font = "$font"
+	color = "$(color "$(setting $t muted)")"
+}
+THEME
+}
+
+installer_image() { optional field.installer image "$(setting image local_tag)"; }
+
+# The image's own kernel arguments (usr/lib/bootc/kargs.d, x86_64), less [field.installer].drop_kargs,
+# plus [field.installer].kargs, each once, in order.
+live_kargs() { # KARGS_DIR
+    python3 -I - "$1" "$(optional field.installer drop_kargs)" "$(optional field.installer kargs)" <<'PY'
+import glob, os, sys, tomllib
+kdir, drop, extra = sys.argv[1], sys.argv[2].split(), sys.argv[3].split()
+out = []
+for f in sorted(glob.glob(os.path.join(kdir, "*.toml"))):
+    with open(f, "rb") as fh:
+        t = tomllib.load(fh)
+    arch = t.get("match-architectures")
+    if arch and "x86_64" not in arch:
+        continue
+    out += [k for k in t.get("kargs", []) if k.split("=", 1)[0] not in drop]
+seen = []
+for k in out + extra:
+    if k not in seen:
+        seen.append(k)
+print(" ".join(seen))
+PY
+}
+
+# Everything of the ISO that is text: the start menu, its theme, and the installer the live
+# system gets (its program, its settings, the service that starts it on install_title).
+cmd_render() { # ISO_TREE KARGS_DIR IMAGE
+    local tree="$1" kdir="$2" image="$3" vol kargs root ram live install
+    vol="$(setting field.installer volume_id)"
+    [[ "$vol" =~ ^[A-Z0-9_-]{1,32}$ ]] || die "[field.installer].volume_id must be 1 to 32 of A-Z 0-9 _ -: $vol"
+    kargs="$(live_kargs "$kdir")" || die "cannot read the image's kernel arguments"
+    ram="$(setting field.installer ram)"
+    live="$(plain "[field.installer].live_title" "$(setting field.installer live_title)")"
+    install="$(plain "[field.installer].install_title" "$(setting field.installer install_title)")"
+    root="$tree/mios-live/root"
+    mkdir -p "$tree/EFI/BOOT" "$tree/boot/grub2/themes/mios" "$root/usr/libexec/mios" "$root/etc/mios" \
+        "$root/etc/systemd/system/multi-user.target.wants"
+    {
+        printf 'set default=0\nset timeout=%s\n' "$(setting boot.grub timeout_s)"
+        printf "search --no-floppy --set=root --label '%s'\n" "$vol"
+        if [[ "$(optional boot.grub.theme enabled true)" == true ]]; then
+            printf 'set gfxmode=%s\nset gfxpayload=keep\nterminal_output gfxterm\n' "$(setting boot.grub.theme builtin_font_gfxmode)"
+            # shellcheck disable=SC2016  # GRUB's variable
+            printf 'set theme=($root)/boot/grub2/themes/mios/theme.txt\n'
+        fi
+        printf "menuentry '%s' --class mios {\n" "$live"
+        printf '\tlinux /images/pxeboot/vmlinuz root=live:CDLABEL=%s rd.mios.live.ram=%s %s\n' "$vol" "$ram" "$kargs"
+        printf '\tinitrd /images/pxeboot/initrd.img\n}\n'
+        printf "menuentry '%s' --class mios {\n" "$install"
+        printf '\tlinux /images/pxeboot/vmlinuz root=live:CDLABEL=%s rd.mios.live.ram=%s %s %s\n' "$vol" "$ram" "$kargs" "$(setting field.installer install_kargs)"
+        printf '\tinitrd /images/pxeboot/initrd.img\n}\n'
+    } > "$tree/EFI/BOOT/grub.cfg"
+    if [[ "$(optional boot.grub.theme enabled true)" == true ]]; then
+        grub_theme > "$tree/boot/grub2/themes/mios/theme.txt"
+    else
+        rmdir "$tree/boot/grub2/themes/mios"
+    fi
+
+    cp "$ROOT/usr/libexec/mios/mios-field-install" "$root/usr/libexec/mios/mios-field-install"
+    {
+        printf '# Rendered by installation/field-image.sh from mios.toml [field.installer] and [bootc_install].\n'
+        printf 'MIOS_FIELD_IMAGE=%q\n' "$image"
+        printf 'MIOS_FIELD_UPDATE_REF=%q\n' "$(optional field.installer update_ref "$(setting image ref)")"
+        printf 'MIOS_FIELD_FS=%q\n' "$(setting bootc_install root_fs_type)"
+        printf 'MIOS_FIELD_MIN_GIB=%q\n' $(( $(setting bootc_install root_min_gb) + $(optional bootc_install root_padding_gb 0) ))
+        printf 'MIOS_FIELD_BOUND_IMAGES=%q\n' "$(setting bootc_install bound_images)"
+        printf 'MIOS_FIELD_STORE=%q\nMIOS_FIELD_MEDIUM=%q\n' "$LIVE/store" "$LIVE/iso"
+    } > "$root/etc/mios/field-install.env"
+    cat > "$root/etc/systemd/system/mios-field-install.service" <<'UNIT'
+# The field drive's "Install MiOS" start entry (mios.field.install=<console>, 1 = tty1).
+[Unit]
+Description=Install MiOS from the field drive
+ConditionKernelCommandLine=mios.field.install
+After=systemd-user-sessions.service network-online.target
+Wants=network-online.target
+Before=getty@tty1.service serial-getty@ttyS0.service
+Conflicts=getty@tty1.service serial-getty@ttyS0.service
+
+[Service]
+Type=idle
+ExecStart=/usr/libexec/mios/mios-field-install --console
+ExecStopPost=-/usr/bin/systemctl --no-block start getty@tty1.service serial-getty@ttyS0.service
+StandardOutput=journal+console
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    ln -sf ../mios-field-install.service "$root/etc/systemd/system/multi-user.target.wants/mios-field-install.service"
+}
+
+# The image's layers, top first, as the short links overlay mounts take (store/overlay/l/...).
+cmd_layers() { # STORE IMAGE_ID
+    local store="$1" top id
+    # shellcheck disable=SC2016  # jq variables
+    top="$(jq -r --arg id "$2" '.[] | select(.id == $id) | .layer' "$store/overlay-images/images.json")"
+    [[ -n "$top" ]] || die "image $2 is not in $store"
+    # shellcheck disable=SC2016  # jq variables
+    jq -r --arg top "$top" 'map({key: .id, value: (.parent // "")}) | from_entries as $p
+        | [$top | recurse(if $p[.] == "" then empty else $p[.] end)] | .[]' "$store/overlay-layers/layers.json" |
+    while read -r id; do
+        [[ -f "$store/overlay/$id/link" ]] || die "layer $id has no link in $store"
+        printf 'l/%s\n' "$(cat "$store/overlay/$id/link")"
+    done
+}
+
+# mksquashfs pseudo definitions: a directory a rootless store marks opaque with
+# user.overlay.opaque gets trusted.overlay.opaque too, which overlayfs and podman read as root.
+cmd_opaque() { # STORE
+    python3 -I - "$1" <<'PY'
+import os, sys
+store = sys.argv[1]
+base = os.path.join(store, "overlay")
+for layer in sorted(os.listdir(base)):
+    diff = os.path.join(base, layer, "diff")
+    if not os.path.isdir(diff):
+        continue
+    for d, _, _ in os.walk(diff):   # every directory once; links to directories are not followed
+        try:
+            if os.getxattr(d, "user.overlay.opaque", follow_symlinks=False) != b"y":
+                continue
+        except OSError:
+            continue
+        rel = os.path.relpath(d, store).replace("\\", "\\\\").replace('"', '\\"')
+        print(f'"{rel}" x trusted.overlay.opaque=y')
+PY
+}
+
+# In `podman unshare`: the image into a store of its own, its layer list, then the squashfs.
+cmd_store() { # IMAGE WORK
+    local image="$1" work="$2" id opts
+    id="$(podman image inspect --format '{{.Id}}' "$image")"
+    skopeo copy -q "containers-storage:$image" "containers-storage:[overlay@$work/store+$work/run]$image"
+    cmd_layers "$work/store" "$id" > "$work/store/mios-layers"
+    opts="lowerdir=$(paste -sd: "$work/store/mios-layers"),upperdir=$LIVE/rw/upper,workdir=$LIVE/rw/work"
+    (( ${#opts} < 4000 )) || die "$image has $(wc -l < "$work/store/mios-layers") layers, too many for one overlay mount: rechunk it (just rechunk)"
+    : > "$work/store/mios-overlay-options"
+    cmd_opaque "$work/store" > "$work/opaque.pseudo"
+    rm -rf "$work/store/overlay-containers" "$work/store/"*.lock
+    mksquashfs "$work/store" "$work/iso/LiveOS/mios.sqfs" -noappend -quiet -no-progress -xattrs \
+        -comp "$(setting field.installer compression)" -Xcompression-level "$(setting field.installer compression_level)" \
+        -pf "$work/opaque.pseudo"
+}
+
+# Runs in the image (podman run): the kernel, start files with 90mios-live, shim and GRUB.
+# shellcheck disable=SC2016  # expands in the image
+BOOT_FILES='set -euo pipefail
+kv="$(ls /usr/lib/modules | sort -V | tail -n1)"
+efi() { find /usr/lib/bootupd /usr/lib/efi /boot/efi -name "$1" 2>/dev/null | sort | tail -n1; }
+shim="$(efi shimx64.efi)"; grub="$(efi grubx64.efi)"; mm="$(efi mmx64.efi)"
+[ -n "$shim" ] && [ -n "$grub" ] || { echo "the image has no shimx64.efi and grubx64.efi" >&2; exit 1; }
+cp "$shim" /out/BOOTX64.EFI; cp "$grub" /out/grubx64.efi; [ -z "$mm" ] || cp "$mm" /out/mmx64.efi
+cp "/usr/lib/modules/$kv/vmlinuz" /out/vmlinuz
+mkdir -p /out/kargs.d; cp /usr/lib/bootc/kargs.d/*.toml /out/kargs.d/ 2>/dev/null || true
+dracut --quiet --force --no-hostonly --reproducible --kver "$kv" --add mios-live --omit "$1" /out/initrd.img'
+
+cmd_installer() { # ISO [IMAGE]
+    (( $# >= 1 )) || { usage >&2; exit 2; }
+    need podman skopeo mksquashfs xorriso mkfs.vfat mmd mcopy jq python3 paste
+    local iso="$1" image="${2:-$(installer_image)}" work vol f
+    podman image exists "$image" || die "$image is not in this user's podman store: build the image first (just build)"
+    work="$CACHE/installer"
+    [[ ! -e "$work" ]] || podman unshare rm -rf "$work"   # the store's files belong to sub-IDs
+    mkdir -p "$work/iso/LiveOS" "$work/iso/images/pxeboot" "$work/boot"
+    log_info "$image: its layers into the ISO's store"
+    # Its own mount namespace: the store's driver mounts end with it.
+    podman unshare unshare --mount --propagation private bash "$SELF/${0##*/}" _store "$image" "$work"
+    log_info "$image: kernel, start files, shim and GRUB"
+    podman run --rm --pull=never --network=none --security-opt label=disable --user 0 --entrypoint /bin/bash \
+        -v "$ROOT/usr/lib/dracut/modules.d/90mios-live:/usr/lib/dracut/modules.d/90mios-live:ro" \
+        -v "$work/boot:/out" "$image" -c "$BOOT_FILES" _ "$(setting field.installer dracut_omit)"
+    mv "$work/boot/vmlinuz" "$work/boot/initrd.img" "$work/iso/images/pxeboot/"
+    cmd_render "$work/iso" "$work/boot/kargs.d" "$image"
+    for f in BOOTX64.EFI grubx64.efi mmx64.efi; do [[ ! -f "$work/boot/$f" ]] || cp "$work/boot/$f" "$work/iso/EFI/BOOT/"; done
+
+    # The EFI system partition the firmware starts from: shim, GRUB and the same menu.
+    truncate -s 16M "$work/efiboot.img"
+    mkfs.vfat -n EFIBOOT "$work/efiboot.img" >/dev/null
+    mmd -i "$work/efiboot.img" ::/EFI ::/EFI/BOOT
+    mcopy -i "$work/efiboot.img" "$work/iso/EFI/BOOT/"* ::/EFI/BOOT/
+    vol="$(setting field.installer volume_id)"
+    mkdir -p "$(dirname "$iso")"; rm -f "$iso.part"
+    xorriso -as mkisofs -quiet -o "$iso.part" -V "$vol" -r -J -joliet-long -iso-level 3 \
+        -partition_offset 16 -appended_part_as_gpt \
+        -append_partition 2 C12A7328-F81F-11D2-BA4B-00A0C93EC93B "$work/efiboot.img" \
+        -e --interval:appended_partition_2:all:: -no-emul-boot "$work/iso"
+    mv "$iso.part" "$iso"
+    podman unshare rm -rf "$work"
+    log_ok "$iso: $image live and its installer, $(( $(stat -c %s "$iso") / 1048576 )) MiB"
+}
+
 bare() { # SOURCE DIRECTORY -- DIRECTORY becomes a bare repository with one commit, on the branch the installer wants
     local source="$1" dir="$2" branch
     branch="$(setting image branch)"
@@ -387,9 +744,9 @@ cmd_mios() { # TARGET [MIOS [BOOTSTRAP]]
     bare "$mios" "$work/repos/MiOS.git" > "$work/RELEASE.txt"
     bare "$boot" "$work/repos/mios-bootstrap.git" >> "$work/RELEASE.txt"
     git -C "$work/repos/MiOS.git" show "$branch:usr/share/mios/mios.toml" > "$work/mios.toml"
-    installer > "$work/install-mios.sh"
-    # While install-mios.sh runs, Git reads the published addresses from the drive instead.
-    # They are the addresses the staged sources name.
+    rm -f "$work/install-mios.sh" "$target/install-mios.sh" 2>/dev/null || true   # the Fedora Server step of older drives
+    # With GIT_CONFIG_SYSTEM naming this file and the volume copied to $TARGET_COPY, Git reads
+    # the published addresses from the copy instead. They are the addresses the staged sources name.
     printf '[safe]\n\tdirectory = *\n' > "$work/gitconfig"
     for r in MiOS mios-bootstrap; do
         urls="$({ cat "$work/mios.toml"
@@ -405,38 +762,25 @@ cmd_mios() { # TARGET [MIOS [BOOTSTRAP]]
         cp -rT "$work" "$target"
         sync -f "$target"
     else
-        mdel -i "$part" '::/repos/MiOS.git/objects/pack/*' '::/repos/mios-bootstrap.git/objects/pack/*' 2>/dev/null || true
+        mdel -i "$part" '::/repos/MiOS.git/objects/pack/*' '::/repos/mios-bootstrap.git/objects/pack/*' ::/install-mios.sh 2>/dev/null || true
         mcopy -s -o -i "$part" "$work"/* ::/
     fi
-    log_ok "$target now installs MiOS $(head -c 12 "$work/RELEASE.txt")"
+    log_ok "$target now carries the MiOS sources $(head -c 12 "$work/RELEASE.txt")"
 }
 
-installer() { # what a person runs on a fresh Fedora Server
-    sed "s|@@COPY@@|$TARGET_COPY|g; s|@@LABEL@@|$(setting field.repo_partition label)|g" <<'INSTALLER'
-#!/bin/bash
-# Installs the MiOS on this drive on top of a fresh Fedora Server:
-#   sudo mount -L @@LABEL@@ /mnt && sudo bash /mnt/install-mios.sh
-# It asks before it changes the system, and it needs the internet for packages.
-set -euo pipefail
-[ "$(id -u)" = 0 ] || { echo "Run this with sudo."; exit 1; }
-drive="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
-command -v git >/dev/null || dnf -y install git
-mkdir -p @@COPY@@
-cp -r "$drive/repos" "$drive/gitconfig" @@COPY@@/
-export GIT_CONFIG_SYSTEM=@@COPY@@/gitconfig
-branch="$(git -C @@COPY@@/repos/mios-bootstrap.git symbolic-ref --short HEAD)"
-mkdir -p @@COPY@@/mios-bootstrap
-git --git-dir=@@COPY@@/repos/mios-bootstrap.git --work-tree=@@COPY@@/mios-bootstrap checkout -f "$branch" -- .
-exec bash @@COPY@@/mios-bootstrap/build-mios.sh
-INSTALLER
-}
 
 case "${1:-}" in
     memtest) shift; cmd_memtest "$@" ;;
     toolkit) shift; cmd_toolkit "$@" ;;
+    installer) shift; cmd_installer "$@" ;;
+    plan)    shift; cmd_plan "$@" ;;
     build)   shift; cmd_build "$@" ;;
     mios)    shift; cmd_mios "$@" ;;
     _fill)   shift; cmd_fill "$@" ;;
+    _store)  shift; cmd_store "$@" ;;
+    _render) shift; cmd_render "$@" ;;
+    _layers) shift; cmd_layers "$@" ;;
+    _opaque) shift; cmd_opaque "$@" ;;
     -h|--help) usage ;;
     *) usage >&2; exit 2 ;;
 esac

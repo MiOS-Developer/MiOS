@@ -21380,17 +21380,24 @@ size_mb            = 128                        # FAT32 needs more than 33; repo
 
 # The field drive, built by `installation/field-image.sh build`: a Ventoy drive with the
 # files below, the memory test, and a FAT32 volume ([field.repo_partition].label) that holds
-# MiOS itself. `installation/field-image.sh mios <drive or image>` replaces only that volume.
-# size_mb is what a drive sold as 16 GB really holds; a larger drive works too.
+# the MiOS sources. `installation/field-image.sh mios <drive or image>` replaces only that
+# volume. size_mb is what a drive sold as 16 GB really holds; a larger drive works too.
+# reserve_mb stays free on the drive for reports and logs: `field-image.sh plan` and `build`
+# refuse a set of files that leaves less.
 [field.image]
 size_mb            = 14800
 repo_mb            = 2048
+reserve_mb         = 512
 label              = "MiOS-Field"
 ventoy_version     = "1.1.19"
 ventoy_url         = "https://github.com/ventoy/Ventoy/releases/download"
 ventoy_sha256      = "7eaa775fc5ecaef75ee81b5f0e98c976560db8e1d4032190ea8d70144da1e4a9"
 
-# One table per start entry: where the file goes, where it comes from, and its menu text.
+# One table per start entry: where the file goes, its menu text, and where it comes from:
+# `url` and the publisher's `sha256` (downloaded once and checked), or `build`, the
+# field-image.sh command that makes it here (`field-image.sh <build> FILE`).
+# SystemRescue 13.03 is the current release (checked 5 December 2026); sha256 from
+# <url>.sha256 on the publisher's site.
 [field.image.files.systemrescue]
 path               = "Live_Operating_Systems/SystemRescue/SystemRescue.iso"
 url                = "https://fastly-cdn.system-rescue.org/releases/13.03/systemrescue-13.03-amd64.iso"
@@ -21399,12 +21406,45 @@ title              = "SystemRescue (repair, disks, file recovery)"
 size_mb            = 1368                       # room on the drive; the plan before the image is made uses it until the file is fetched
 packages           = "sysresccd/pkglist.x86_64.txt"   # its package list, read by the toolkit check
 
-[field.image.files.fedora_server]
-path               = "Live_Operating_Systems/Fedora-Server.iso"
-url                = "https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Server/x86_64/iso/Fedora-Server-dvd-x86_64-45-1.4.iso"
-sha256             = "fcc0f623708ddbd7656df152510ba018bad618bfc99879e73809255fb11a48ff"
-title              = "Install MiOS, step 1: Fedora Server"
-size_mb            = 3911
+[field.image.files.mios]
+path               = "Live_Operating_Systems/MiOS.iso"
+build              = "installer"
+title              = "MiOS: try it live, or install it on a disk you choose"
+size_mb            = 1200
+
+# The MiOS installer, `installation/field-image.sh installer ISO [IMAGE]`: the MiOS image
+# itself, started live from the ISO, which installs that same image with bootc on a disk the
+# person picks and confirms by typing its name. It is never automatic. Built without root
+# from an image in the builder's own podman store, normally the one `just build` made. The
+# ISO carries the image once: the live system runs from its layers, the installer reads them.
+#   image        the image to carry; empty = [image].local_tag
+#   update_ref   where the installed MiOS takes its updates; empty = [image].ref
+#   volume_id    the ISO's label; the live system finds its medium by it (at most 32 characters)
+#   live_title / install_title   the ISO's own start menu
+#   kargs        added to the image's own kernel arguments (usr/lib/bootc/kargs.d) for the live
+#                start. The image's files carry no SELinux labels in the ISO, so SELinux runs
+#                permissive there; the installed system is labelled by bootc.
+#   drop_kargs   kernel arguments of the image the live start leaves out, by name: they
+#                describe the installed root filesystem, which the live start does not have
+#   install_kargs  added for install_title: a text console that starts the installer
+#   dracut_omit  dracut modules the live start files leave out (the installed system's ostree
+#                root and other live-root handlers would take root=live: from 90mios-live)
+#   ram          the share of memory for what changes while MiOS runs live
+#   compression  squashfs compression and level of the image's layers
+# The root filesystem, the smallest disk and bound images come from [bootc_install].
+[field.installer]
+image              = ""
+update_ref         = ""
+volume_id          = "MIOS-LIVE"
+live_title         = "Try MiOS live (nothing on this machine changes)"
+install_title      = "Install MiOS (asks which disk, erases only that one)"
+kargs              = "enforcing=0"
+drop_kargs         = "root rootflags ostree ostree.composefs ostree.composefs.digest"
+install_kargs      = "systemd.unit=multi-user.target mios.field.install=1"
+dracut_omit        = "ostree dmsquash-live dmsquash-live-autooverlay dmsquash-live-ntfs livenet ignition coreos-live"
+ram                = "50%"
+compression        = "zstd"
+compression_level  = 15
 
 [field.live_chat]
 enabled            = true
@@ -24879,6 +24919,7 @@ unit = [
     "tests/test-sec.py",
     "tests/test-usb-format.py",
     "tests/test-field-toolkit.py",
+    "tests/test-field-installer.py",
     "tests/test-oci-extractor.py",
     "tests/test-unattend.py",
     "tests/test-driver-slipstream.py",
