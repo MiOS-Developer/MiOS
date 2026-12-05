@@ -37,7 +37,8 @@ def run(cfg: dict, check: bool, client=None, people=None, backup=None) -> tuple[
     lines = []
     try:
         client.ready()
-        client.sign_in(accounts.email_for(cfg["owner"], cfg), cfg["legacy_owner_email"])
+        client.sign_in(accounts.email_for(cfg["owner"], cfg), cfg["legacy_owner_email"],
+                       admins=accounts.admins_in(cfg["database"]))
         steps, notes = accounts.plan(persons, client.users(), cfg, complete)
     except accounts.Refused as refused:
         return [str(refused)], 4

@@ -186,10 +186,12 @@ class OpenWebUI:
             raise Refused("Open WebUI lets anyone sign up: switch that off in its admin settings first, else a sign-in "
                           "through MiOS could make accounts")
 
-    def sign_in(self, *emails: str) -> str:
-        """Signs in as the first of these that Open WebUI has as an administrator; returns its address."""
+    def sign_in(self, *emails: str, admins: set) -> str:
+        """Signs in as the first of these that Open WebUI already has as an administrator (`admins`, from its database:
+        admins_in); returns its address. Open WebUI makes an account for any name that signs in through the trusted
+        header, with its default role, so a name it does not have yet is never tried: that would make the account."""
         for email in emails:
-            if not email:
+            if not email or email.lower() not in admins:
                 continue
             status, body = self.call("POST", "/api/v1/auths/signin", {"email": "", "password": ""}, {self.header: email})
             if status == 200 and isinstance(body, dict) and body.get("token") and body.get("role") == "admin":
@@ -242,6 +244,19 @@ class OpenWebUI:
         return ["set " + ", ".join(f"{k} = {v}" for k, v in wrong.items())]
 
 
+def admins_in(database: str) -> set:
+    """The addresses of Open WebUI's administrators, read from its database without changing it. Refused when it cannot
+    be read: nobody is signed in by guess."""
+    try:
+        db = sqlite3.connect(f"file:{database}?mode=ro", uri=True, timeout=30)
+        try:
+            return {str(e).strip().lower() for (e,) in db.execute("SELECT email FROM user WHERE role = 'admin'") if e}
+        finally:
+            db.close()
+    except sqlite3.Error as wrong:
+        raise Refused(f"Open WebUI's database {database} cannot be read ({wrong}): nobody is signed in") from wrong
+
+
 def admin_session(password_sign_in):
     """(Open WebUI's address, a session of its administrator) for MiOS's own programs that configure Open WebUI
     (install-tools, apply-system-prompt, ...; they run as root). While Open WebUI takes the MiOS sign-in, a password
@@ -265,7 +280,7 @@ def admin_session(password_sign_in):
     if not isinstance(features, dict) or features.get("auth_trusted_header") is not True:
         return password_sign_in()
     client.ready()
-    client.sign_in(email_for(cfg["owner"], cfg), cfg["legacy_owner_email"])
+    client.sign_in(email_for(cfg["owner"], cfg), cfg["legacy_owner_email"], admins=admins_in(cfg["database"]))
     return cfg["url"], client.session
 
 

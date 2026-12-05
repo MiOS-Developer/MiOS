@@ -53,6 +53,10 @@ class FakeOpenWebUI:
         self.chats = dict(chats or {})          # chat id -> user id
         self.config = {"ENABLE_SIGNUP": signup, "DEFAULT_USER_ROLE": "admin", "SHOW_ADMIN_DETAILS": True}
         self.tokens, self.log, fake = {}, [], self
+        # Its database, as far as MiOS reads it (admins_in): kept in step with every change, like Open WebUI's own.
+        self.folder = tempfile.mkdtemp(prefix="owui-fake-", dir=os.environ.get("TMPDIR"))
+        self.database = os.path.join(self.folder, "webui.db")
+        self.save()
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def send(self, status, body):
@@ -90,8 +94,13 @@ class FakeOpenWebUI:
                     if not email:
                         return self.send(400, {"detail": "invalid trusted header"})
                     user = next((u for u in fake.users.values() if u["email"] == email), None)
-                    if user is None:        # Open WebUI tries a sign-up, which is off
-                        return self.send(403, {"detail": "access prohibited"})
+                    if user is None:
+                        # Like Open WebUI 0.6: a name it does not have that comes through the trusted header becomes a
+                        # new account with its default role (admin when it has none yet), whatever ENABLE_SIGNUP says.
+                        user = {"id": uuid.uuid4().hex, "email": email, "name": email, "profile_image_url": "/user.png",
+                                "role": fake.config["DEFAULT_USER_ROLE"] if fake.users else "admin"}
+                        fake.users[user["id"]] = user
+                        fake.save()
                     token = uuid.uuid4().hex
                     fake.tokens[token] = user["id"]
                     return self.send(200, {"token": token, **user})
@@ -104,12 +113,14 @@ class FakeOpenWebUI:
                     new = {"id": uuid.uuid4().hex, "email": body["email"], "name": body["name"], "role": body["role"],
                            "profile_image_url": body["profile_image_url"]}
                     fake.users[new["id"]] = new
+                    fake.save()
                     return self.send(200, new)
                 if self.path.startswith("/api/v1/users/") and self.path.endswith("/update"):
                     uid = self.path.split("/")[4]
                     if uid == fake.first and (me["id"] != uid or body["role"] != "admin"):
                         return self.send(403, {"detail": "only the primary admin may change it"})
                     fake.users[uid].update({k: body[k] for k in ("role", "name", "email", "profile_image_url")})
+                    fake.save()
                     return self.send(200, fake.users[uid])
                 if self.path == "/api/v1/auths/admin/config":
                     fake.config = body
@@ -123,12 +134,20 @@ class FakeOpenWebUI:
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
+    def save(self):
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS user (id TEXT PRIMARY KEY, email TEXT, role TEXT)")
+            db.execute("DELETE FROM user")
+            db.executemany("INSERT INTO user VALUES (?, ?, ?)",
+                           [(u["id"], u["email"], u["role"]) for u in self.users.values()])
+
     def by_email(self, email):
         return next((u for u in self.users.values() if u["email"] == email), None)
 
     def close(self):
         self.server.shutdown()
         self.server.server_close()
+        shutil.rmtree(self.folder, True)
 
 
 OWNER_BEFORE = {"id": "u-kabu", "email": "mios@localhost", "name": "kabu", "role": "admin", "profile_image_url": "/k.png"}
@@ -189,7 +208,7 @@ class TestPass(unittest.TestCase):
 
     def run_pass(self, fake, check=False, people=PEOPLE, complete=True):
         settings = cfg(url=fake.url, signin_secret=str(self.dir / "signin.env"), people_map=str(self.dir / "run/people.json"),
-                       database=str(self.dir / "webui.db"), backup_dir=str(self.dir / "copies"))
+                       database=getattr(fake, "database", str(self.dir / "webui.db")), backup_dir=str(self.dir / "copies"))
         return self.sync.run(settings, check, people=lambda c: (people, complete),
                              backup=lambda *a: self.copies.append(a) or "copy")
 
@@ -202,6 +221,10 @@ class TestPass(unittest.TestCase):
             self.assertEqual(owner["id"], "u-kabu", "the same account, so the same chats")
             self.assertEqual((owner["role"], owner["name"]), ("admin", "user"))
             self.assertIsNone(fake.by_email("mios@localhost"))
+            self.assertEqual(len(fake.users), 3, "no second account of the owner")
+            first = next(h for p, h, _b in fake.log if p == "/api/v1/auths/signin")
+            self.assertEqual(first[HEADER.lower()], "mios@localhost",
+                             "signs in only as an administrator Open WebUI has: a new name would make an account")
             self.assertEqual([c for c, u in fake.chats.items() if u == owner["id"]], ["c1", "c2"])
             self.assertEqual(fake.by_email("ana@localhost")["role"], "user")
             self.assertEqual(fake.by_email("bo@localhost")["role"], "admin")
@@ -214,6 +237,19 @@ class TestPass(unittest.TestCase):
             again, status = self.run_pass(fake)
             self.assertEqual((again, status), (["Nothing to change"], 0))
             self.assertEqual(len(self.copies), 1, "no copy when nothing changes")
+        finally:
+            fake.close()
+
+    def test_without_its_database_nobody_is_signed_in(self):
+        fake = FakeOpenWebUI([OWNER_BEFORE])
+        try:
+            os.unlink(fake.database)
+            os.mkdir(fake.database)
+            lines, status = self.run_pass(fake)
+            self.assertEqual(status, 4, lines)
+            self.assertIn("cannot be read", lines[0])
+            self.assertFalse([p for p, _h, _b in fake.log if p == "/api/v1/auths/signin"])
+            self.assertEqual(len(fake.users), 1)
         finally:
             fake.close()
 
@@ -280,12 +316,13 @@ class TestAdminSession(unittest.TestCase):
         folder = tempfile.mkdtemp(prefix="owui-admin-", dir=os.environ.get("TMPDIR"))
         self.addCleanup(shutil.rmtree, folder, True)
         Path(folder, "signin.env").write_text(f"WEBUI_AUTH_TRUSTED_EMAIL_HEADER={HEADER}\n")
-        settings = cfg(url=fake.url, signin_secret=str(Path(folder, "signin.env")))
+        settings = cfg(url=fake.url, signin_secret=str(Path(folder, "signin.env")), database=fake.database)
         try:
             with unittest.mock.patch.object(accounts, "settings", return_value=settings):
                 base, session = accounts.admin_session(lambda: self.fail("no password sign-in"))
             self.assertEqual(base, fake.url)
             self.assertEqual((session["id"], session["role"]), ("u-kabu", "admin"))
+            self.assertEqual(len(fake.users), 1, "the configurators make no account of the owner's new address")
         finally:
             fake.close()
 
@@ -308,7 +345,8 @@ class TestAdminSession(unittest.TestCase):
         folder = tempfile.mkdtemp(prefix="owui-admin-", dir=os.environ.get("TMPDIR"))
         self.addCleanup(shutil.rmtree, folder, True)
         Path(folder, "signin.env").write_text(f"WEBUI_AUTH_TRUSTED_EMAIL_HEADER={HEADER}\n")
-        settings = {**cfg(url=fake.url, signin_secret=str(Path(folder, "signin.env"))), "enabled": False}
+        settings = {**cfg(url=fake.url, signin_secret=str(Path(folder, "signin.env")), database=fake.database),
+                    "enabled": False}
         try:
             with unittest.mock.patch.object(accounts, "settings", return_value=settings):
                 _base, session = accounts.admin_session(lambda: self.fail("a password signs nobody in here"))
