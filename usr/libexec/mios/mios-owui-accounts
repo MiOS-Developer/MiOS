@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+# AI-hint: Makes Open WebUI's accounts follow the MiOS accounts on this machine: the people in PostgreSQL and the owner, each <name>@[owui.accounts].email_domain, admin only when MiOS says so; the owner's account from before becomes the owner's with its chats; a copy of webui.db first.
+# AI-related: usr/lib/mios/mios_owui_accounts.py, usr/libexec/mios/mios-owui-signin, mios-owui-accounts.service, mios-owui-accounts.timer, usr/share/mios/mios.toml
+# AI-functions: run, main
+"""Makes Open WebUI's accounts follow the MiOS accounts of this machine.
+
+  mios-owui-accounts            one pass: changes what differs, after a copy of Open WebUI's database
+  mios-owui-accounts --check    prints what a pass would change, and changes nothing
+
+Every enabled person in PostgreSQL ([accounts]) and the owner ([identity].username) has an account
+<name>@[owui.accounts].email_domain in Open WebUI. Only the owner and the people PostgreSQL makes administrators
+(account.is_admin) are administrators there; everybody else gets [owui.accounts].role. An account that is no MiOS
+account gets [owui.accounts].others_role and keeps its chats: nothing is deleted. The owner's account from before
+([identity].email) becomes the owner's account, with its id and so with its chats.
+
+It signs in to Open WebUI through the trusted header like a person, so Open WebUI's own rules apply to every change.
+Run it as root: it reads the header's secret name and copies Open WebUI's database."""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib", "mios"))
+import mios_owui_accounts as accounts  # noqa: E402
+
+
+def run(cfg: dict, check: bool, client=None, people=None, backup=None) -> tuple[list[str], int]:
+    """(lines to print, exit status) of one pass."""
+    if not cfg.get("enabled"):
+        return ["[owui.accounts].enabled is off: Open WebUI keeps its own accounts"], 0
+    header = accounts.read_header_name(cfg["signin_secret"])
+    if not header:
+        return [f"No sign-in header in {cfg['signin_secret']} yet (mios-secret-init makes it): nothing changes"], 3
+    client = client or accounts.OpenWebUI(cfg["url"], header)
+    persons, complete = (people or accounts.people)(cfg)
+    # Whom the kernel's answer signs in follows MiOS at once, also while Open WebUI does not answer: a person who was
+    # disabled is nobody to mios-owui-signin before Open WebUI has heard of it.
+    accounts.write_people_map(cfg["people_map"], persons, cfg)
+    lines = []
+    try:
+        client.ready()
+        client.sign_in(accounts.email_for(cfg["owner"], cfg), cfg["legacy_owner_email"])
+        steps, notes = accounts.plan(persons, client.users(), cfg, complete)
+    except accounts.Refused as refused:
+        return [str(refused)], 4
+    lines += notes
+    if check:
+        return lines + ["would " + accounts.describe(s) for s in steps] or ["Nothing to change"], 0
+    if steps:
+        copy = (backup or accounts.backup)(cfg["database"], cfg["backup_dir"], int(cfg["backups"]))
+        lines.append(f"copied Open WebUI's database to {copy}")
+    status = 0
+    for step in steps:
+        try:
+            client.apply(step)
+            lines.append(accounts.describe(step))
+        except accounts.Refused as refused:
+            lines.append(str(refused))
+            status = 5
+    try:
+        lines += client.keep_defaults(cfg["default_role"])
+    except accounts.Refused as refused:
+        lines.append(str(refused))
+        status = status or 4
+    return lines or ["Nothing to change"], status
+
+
+def main() -> int:
+    if sys.argv[1:] not in ([], ["--check"]):
+        print(__doc__)
+        return 0 if sys.argv[1:] in (["-h"], ["--help"]) else 2
+    if os.geteuid() != 0:
+        sys.exit("mios-owui-accounts reads the secret sign-in header and copies Open WebUI's database: run it with sudo")
+    try:
+        cfg = accounts.settings()
+    except (KeyError, ValueError) as wrong:
+        sys.exit(f"mios-owui-accounts: {wrong}")
+    lines, status = run(cfg, check=sys.argv[1:] == ["--check"])
+    print("\n".join(lines), flush=True)
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main())

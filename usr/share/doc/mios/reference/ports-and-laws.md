@@ -98,6 +98,7 @@ is the obvious case, since it cannot float.
 | webui | open_webui | 8200 |
 | webui | hermes_dashboard | 8210 |
 | webui | guacamole_web | 8220 |
+| webui | open_webui_app | 8230 |
 
 <!-- derived from usr/share/mios/mios.toml [ports.categories] -->
 <!-- /MIOS-GEN:ports -->
