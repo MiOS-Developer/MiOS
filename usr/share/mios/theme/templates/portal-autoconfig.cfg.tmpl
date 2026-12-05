@@ -99,6 +99,8 @@ const miosConfigUrl = miosHomeUrl.replace(/\/?$/, "@MIOS:desktop.launchers.mios-
 const miosChatUrl = "@MIOS:desktop.portal.gecko.chat_url@";
 const miosInferenceEndpoint = "@MIOS:ai.endpoint@";
 const miosChatName = "@MIOS:ai.agent_model@";
+// Open WebUI on this machine: its own page is one of the assistants, beside those on the web.
+const miosLocalName = "@MIOS:portal.home.labels.open_webui@";
 const miosEmbeddingModel = "@MIOS:ai.embed_model@";
 const miosPageTools = @MIOS:desktop.portal.gecko.ai.page_tools@;
 const miosPageChars = @MIOS:desktop.portal.gecko.ai.page_chars@;
@@ -2090,9 +2092,12 @@ function miosWebAssistants() {
   if (!miosWebAllowed || GenAI.isBlocked) return [];
   // Its list also has a server on this computer and a search engine's widget, and those that answer in the chat itself.
   const here = miosBuiltInModels();
-  return [...GenAI.chatProviders].filter(([address, { name }]) =>
+  const web = [...GenAI.chatProviders].filter(([address, { name }]) =>
     address !== miosChatUrl && /^https:/.test(address) && !/\/\/search\.|widget/.test(address) &&
-    !here.some(([choice, { brandName }]) => name.includes(brandName)))
+    !here.some(([choice, { brandName }]) => name.includes(brandName)));
+  // Open WebUI is on this computer, so the pages of this computer may go to it too.
+  const local = GenAI.chatProviders.get(miosChatUrl);
+  return [...(local ? [[miosChatUrl, { ...local, id: "openwebui", name: miosLocalName, iconUrl: miosChatUrl.replace(/\/?$/, "/static/favicon.png"), queryParam: "q", local: true }]] : []), ...web]
     .sort(([, one], [, other]) => one.name.localeCompare(other.name));
 }
 
@@ -2117,9 +2122,12 @@ function offerMiOSAssistants(list, chosen, choose) {
   for (const [choice, { shortName, brandName }] of models) {
     offer(shortName, `chrome://browser/content/aiwindow/assets/model-choice-${brandName.toLowerCase()}.svg`, choice);
   }
-  const web = miosWebAssistants();
-  if (web.length) title("On the web");
-  for (const [address, { name, iconUrl }] of web) offer(name, iconUrl, address);
+  const all_ = miosWebAssistants();
+  for (const [heading, local] of [["On this computer", true], ["On the web", false]]) {
+    const these = all_.filter(([, provider]) => Boolean(provider.local) === local);
+    if (these.length) title(heading);
+    for (const [address, { name, iconUrl }] of these) offer(name, iconUrl, address);
+  }
   return all;
 }
 
@@ -2289,7 +2297,8 @@ async function miosPublicAddress(url) {
 
 // A question with the addresses of the pages that are chosen in the question box.
 async function askMiOSAgent(place, agent, { text, contextMentions = [], contextPageUrl }) {
-  const pages = await Promise.all([contextPageUrl, ...contextMentions.map(({ url }) => url)].map(miosPublicAddress));
+  const chosen = [contextPageUrl, ...contextMentions.map(({ url }) => url)];
+  const pages = agent.local ? chosen : await Promise.all(chosen.map(miosPublicAddress));
   const context = [...new Set(pages.filter(Boolean))].map(address => `<pageUrl>${address}</pageUrl>`);
   const question = [String(text).trim(), ...context].join("\n\n");
   // Its tab may be closed by now.
@@ -2426,7 +2435,7 @@ function miosAgentPane(place, agent) {
   // A question is for the assistant's own pages, not for others of its company. Where its address leads to is one of them.
   const home = Services.io.newURI(address);
   const sites = new Set([home.asciiHostPort]);
-  const atHome = () => /^https:/.test(page.currentURI.spec) && sites.has(page.currentURI.asciiHostPort);
+  const atHome = () => (agent.local || /^https:/.test(page.currentURI.spec)) && sites.has(page.currentURI.asciiHostPort);
   let opening = false;
   // The question that waits for a text box, and the page that it was last looked for in.
   let asked = null;
@@ -2531,7 +2540,7 @@ function miosAgentPane(place, agent) {
   };
   pane.miosAsk = question => {
     const told = Services.prefs.getStringPref("mios.portal.assistants.told", "").split(",");
-    leaves = told.includes(id) ? "" :
+    leaves = agent.local || told.includes(id) ? "" :
       "This leaves your computer for " + name + ": questions, chosen text and page addresses.";
     if (leaves) Services.prefs.setStringPref("mios.portal.assistants.told", [...told, id].filter(Boolean).join(","));
     tellMore("");
@@ -2592,7 +2601,7 @@ function offerMiOSAgents(win) {
     const asking = context.window.browsingContext.topChromeWindow;
     let agent = miosAgent(asking);
     // Nobody outside can open a page of this computer: MiOS AI is asked about it.
-    if (miosAskedName(asking) && context.contentType === "page" && !await miosPublicAddress(context.pageUrl)) agent = chooseMiOSAgent(asking, null);
+    if (miosAskedName(asking) && !(miosAgent(asking) || {}).local && context.contentType === "page" && !await miosPublicAddress(context.pageUrl)) agent = chooseMiOSAgent(asking, null);
     if (!agent) return handleAskChat.call(this, question, context);
     await this.prepareChatPromptPrefix();
     const text = this.buildChatPrompt(question, context, asking.document);

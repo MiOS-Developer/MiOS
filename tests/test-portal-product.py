@@ -1011,7 +1011,7 @@ const ctx={URL,URLSearchParams,Ci:{nsIWebProgressListener:{STATE_STOP:1,STATE_IS
     dns:{asyncResolve(host,_,__,___,{onLookupComplete}){const ips=[names[host]].flat().filter(Boolean);
       setImmediate(()=>onLookupComplete(null,ips.length?{QueryInterface(){},hasMore:()=>ips.length,getNextAddrAsString:()=>ips.shift()}:null));}},prefs:{getStringPref:(key,other)=>prefs[key]||other,setStringPref:(key,value)=>{prefs[key]=value;},clearUserPref:key=>{delete prefs[key];}}}};
 vm.createContext(ctx);
-vm.runInContext(text.match(/^const mios(HomeUrl|ConfigUrl|ChatUrl|ChatName|WebAllowed|BuiltIn) = .*;$/gm).join('\n')+
+vm.runInContext(text.match(/^const mios(HomeUrl|ConfigUrl|ChatUrl|ChatName|LocalName|WebAllowed|BuiltIn) = .*;$/gm).join('\n')+
   text.match(/^function miosPinButton[\s\S]*?^}/m)[0]+
   text.slice(text.indexOf('\nconst miosAdd = '),text.indexOf('\nfunction allowSidebarInSmartWindow(')),ctx);
 GenAI.chatProviders.set(vm.runInContext('miosChatUrl',ctx),entry('MiOS AI'));
@@ -1076,6 +1076,8 @@ else if(rows().length>1)(async()=>{
   result.header_row=pane().children[0].children.map(part=>part.title||part.textContent||part.src);pane().children[0].children[0].heard.click();result.backButton=[pane(),kept['mios-agent'],element.asked];choose('Zeta');
   inside.heard['smartwindow-history-menu:open-chat']();result.old=[pane(),kept['mios-agent']];
   inside.heard['aiwindow-input-model-select:open-settings']({stopPropagation(){}});result.settings=opened;
+  choose('Open WebUI');await settled();result.local=[take(loaded)];sites['localhost']={box:true};
+  await ask('eight',{contextPageUrl:'http://localhost:8700/'});result.local.push(take(told),note());
   process.stdout.write(JSON.stringify(result));
 })().catch(e=>{console.error(e);process.exit(1);});else process.stdout.write(JSON.stringify(result));
 '''
@@ -1119,8 +1121,9 @@ class TestWebAssistants(Case):
     def test_mios_ai_comes_first_and_the_browsers_assistants_have_their_names_and_icons(self):
         out = self.menu()
         self.assertEqual(out["rows"], [["MiOS AI", "chrome://global/skin/icons/highlights.svg", True],
+                                       ["Open WebUI", "http://localhost:8200/static/favicon.png", False],
                                        ["Big Alpha", "chrome://icons/Big Alpha", False], ["Zeta", "chrome://icons/Zeta", False]])
-        self.assertEqual(out["titles"], ["On the web"])
+        self.assertEqual(out["titles"], ["On this computer", "On the web"])
 
     def test_the_whole_menu_is_in_view_in_a_low_panel(self):
         self.assertOk(self.root.render("portal-autoconfig"))
@@ -1153,8 +1156,8 @@ class TestWebAssistants(Case):
 
     def test_the_browsers_own_models_answer_in_the_chat_after_the_sign_in(self):
         out = self.run_node(WEB_NODE, "true")
-        self.assertEqual([row[0] for row in out["rows"]], ["MiOS AI", "Gemini 3", "Qwen 3", "Big Alpha", "Zeta"])
-        self.assertEqual(out["titles"], ["In this chat, through Mozilla", "On the web"])
+        self.assertEqual([row[0] for row in out["rows"]], ["MiOS AI", "Gemini 3", "Qwen 3", "Open WebUI", "Big Alpha", "Zeta"])
+        self.assertEqual(out["titles"], ["In this chat, through Mozilla", "On this computer", "On the web"])
         # Who does not sign in stays with MiOS AI, which keeps its chat to itself.
         self.assertEqual(out["refused"], [None, "", 1])
         self.assertEqual(out["signedIn"], ["1", "1", 2])
@@ -1175,7 +1178,7 @@ class TestWebAssistants(Case):
 
     def test_mios_ai_has_its_own_conversation_and_both_are_kept(self):
         out = self.menu()
-        self.assertEqual(out["back"], [None, [True, False, False]])
+        self.assertEqual(out["back"], [None, [True, False, False, False]])
         self.assertEqual(out["mios"], [["four", "new chat"], []])
         self.assertEqual(out["again"], [True, []])
 
@@ -1186,6 +1189,12 @@ class TestWebAssistants(Case):
         told, note = self.menu()["typed"]
         self.assertEqual(told, [["zeta.example", "send", "six"]])
         self.assertIn("Press Enter", note)
+
+    def test_open_webui_of_this_computer_is_an_assistant_that_may_see_its_pages(self):
+        loaded, told, note = self.menu()["local"]
+        self.assertEqual(loaded, [["http://localhost:8200", None]])
+        self.assertEqual(told, [["localhost", "send", "eight\n\n<pageUrl>http://localhost:8700/</pageUrl>"]])
+        self.assertEqual(note, "")
 
     def test_the_side_panel_goes_on_with_the_page_it_had(self):
         out = self.menu()

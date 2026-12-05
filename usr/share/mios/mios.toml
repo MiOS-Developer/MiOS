@@ -25516,6 +25516,7 @@ expand_ms = 220                   # expand / collapse animation
 label_lines = 2                   # app names wrap to this many lines...
 label_min_font_px = 9             # ...and shrink down to this size before anything is cut; the tooltip shows the full name
 tooltip_delay_ms = 450            # hover or controller/keyboard focus this long shows the full app name
+reorder_idle_ms = 8000            # rearranging the dock ends by itself after this long without a touch, a click or a move
 
 [desktop.dock.capture.border_glow]
 enabled = true
