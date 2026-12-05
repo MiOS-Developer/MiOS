@@ -817,7 +817,7 @@ state_file = "mios-remote-windows.json"
         h.moved(&c, &win("0xa", 0, "foot"), &screens(true), later);
         assert!(h.home.is_empty());
         assert!(h
-            .removed(&c, RDP, &screens(false), &[win("0xa", 0, "foot")], later)
+            .removed(&c, RDP, &screens(false), &[win("0xa", 0, "foot")], later, 0)
             .is_empty());
         // dragged from the screen to the remote display: it belongs there now
         let mut h = Homes::default();
@@ -844,13 +844,15 @@ state_file = "mios-remote-windows.json"
             None
         );
         h.home.insert("0xm".into(), RDP.into());
-        assert!(h.removed(&c, RDP, &screens(false), &[min], t0).is_empty());
+        assert!(h
+            .removed(&c, RDP, &screens(false), &[min], t0, 0)
+            .is_empty());
         // a local screen unplugged is Hyprland's business
         h.home.insert("0xa".into(), RDP.into());
         assert!(h
-            .removed(&c, "DP-1", &screens(false), &[win("0xa", 2, "foot")], t0)
+            .removed(&c, "DP-1", &screens(false), &[win("0xa", 2, "foot")], t0, 0)
             .is_empty());
-        h.added(&c, "DP-1", t0);
+        h.added(&c, "DP-1", t0, 0);
         assert!(!h.has_due());
     }
 
