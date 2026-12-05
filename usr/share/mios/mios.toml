@@ -2305,6 +2305,7 @@ fields = [
   { key = "remote.rdp.max_bpp", text = "Capped at 24 while dynamic_resize is on and gfx is off" },
   { key = "remote.rdp.mode", label = "Remote desktop (RDP)", options = ["own", "mirror"], text = "own = a MiOS desktop of your own, without a screen; mirror = share the screen of this machine" },
   { key = "remote.rdp.live_desktop", label = "Live desktop over RDP", options = ["owner", "nobody"], text = "owner = the owner's RDP connections show the screen of this machine, with a display of their own, and nobody else may connect; nobody = every connection gets the desktop above" },
+  { key = "desktop.remote_windows.return_within_min", label = "Windows go back to a remote display that comes again within (minutes)", min = 1, max = 525600 },
   { key = "remote.vnc.mode", label = "Remote desktop (VNC, Portal)", options = ["own", "mirror"], text = "own = a MiOS desktop of your own, without a screen; mirror = share the screen of this machine" },
   { key = "remote.vnc.share_live", label = "Share this screen on request", text = "A second VNC connection shows the screen of this machine" },
   { key = "desktop.nested.targets.headless.end_unused_min", label = "End an unused remote desktop after (minutes)", text = "0 = never" },
@@ -12207,13 +12208,16 @@ managed_tag = "mios-placed"
 # drags to a local display while the remote one is there does not any more. When the remote display goes (its client
 # disconnected; [remote.rdp].linger_seconds later the server removes it), its windows move to the main display
 # ([desktop.hyprland.monitors.<name>].primary, else the local display at 0,0, else the first local one). When it comes
-# again, they go back to it return_settle_ms later. A desktop of one's own has only its own display, which is switched
-# off but never removed while nobody watches, so its windows wait on it. Where windows belong is kept in state_file
+# again within return_within_min of going (the owner's answer of 5 December 04:40: a phone that reconnects within 24 h),
+# they go back to it return_settle_ms later; a display that comes later gets none back, its windows stay where they
+# are. A desktop of one's own has only its own display, which is switched off but never removed while nobody
+# watches, so its windows wait on it. Where windows belong, and when a remote display went, is kept in state_file
 # ($XDG_RUNTIME_DIR) across restarts of the service, for the same compositor.
 [desktop.remote_windows]
 enabled = true
 launch_match_ms = 30000
 return_settle_ms = 1500
+return_within_min = 1440              # windows return to a remote display only when it comes again within this many minutes (1..525600)
 launch_file = "mios-lamp-launch.json"
 state_file = "mios-remote-windows.json"
 

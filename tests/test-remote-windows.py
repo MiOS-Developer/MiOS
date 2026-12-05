@@ -29,6 +29,8 @@ def contract_table(ref=None):
     assert t.get("enabled") is True
     assert isinstance(t.get("launch_match_ms"), int) and t["launch_match_ms"] >= 10000, "slow apps start in seconds"
     assert isinstance(t.get("return_settle_ms"), int) and 0 < t["return_settle_ms"] <= 10000
+    # The owner, 5 December 04:40: windows return to a phone's RDP display only when it reconnects within 24 h.
+    assert t.get("return_within_min") == 1440, "return_within_min: a day"
     rust = read(RUST, ref)
     for key in t:
         assert f'"{key}"' in rust, f"{key} is not read by {RUST}"
@@ -66,7 +68,8 @@ def contract_both_desktops(ref=None):
         assert f'"{event}"' in placement, event
     for test in ("an_app_started_from_the_remote_dock_opens_on_the_remote_display",
                  "windows_go_to_the_main_display_on_disconnect_and_come_back_on_reconnect",
-                 "a_desktop_of_ones_own_keeps_its_windows_on_its_one_display"):
+                 "a_desktop_of_ones_own_keeps_its_windows_on_its_one_display",
+                 "windows_come_back_only_to_a_display_that_returns_within_the_set_time"):
         assert f"fn {test}" in rust, test
 
 
@@ -74,6 +77,7 @@ def contract_guide(ref=None):
     g = read("usr/share/doc/mios/remote-desktop.md", ref)
     assert "[desktop.remote_windows]" in g
     assert "move to the main" in g and "go back to its display" in g
+    assert "return_within_min" in g
 
 
 CONTRACTS = [contract_table, contract_launch_record, contract_both_desktops, contract_guide]

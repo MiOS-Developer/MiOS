@@ -205,7 +205,9 @@ client is a second display of the live session (`[remote.rdp].virtual_output`,
   `[remote.rdp].linger_seconds` later, and its windows move to the main
   display (`[desktop.hyprland.monitors.<name>].primary`, else the screen at
   0,0);
-- when the client connects again, they go back to its display;
+- when the client connects again within `return_within_min` (1440, a day)
+  of disconnecting, they go back to its display; later, they stay where they
+  are and no longer belong to it;
 - a window you drag to the machine's screen while connected stays there.
 
 A desktop of your own has only its own display. It is switched off, never

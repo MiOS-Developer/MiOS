@@ -15,8 +15,9 @@
 //! - **Away.** When a remote display goes (the client disconnected and the server removed it), its windows move to the
 //!   main display: `[desktop.hyprland.monitors.<name>].primary`, else the local display at 0,0, else the first one.
 //!   They still belong to the remote display.
-//! - **Back.** When a display of that name comes again, its windows return to it after `return_settle_ms` (the server
-//!   sets its size and workspace first).
+//! - **Back.** When a display of that name comes again within `return_within_min` of going (wall clock, kept across
+//!   restarts of this service), its windows return to it after `return_settle_ms` (the server sets its size and
+//!   workspace first). Later than that, they stay where they are and belong to the display they are on.
 //!
 //! A desktop of one's own has one display, which is never removed (it is switched off while nobody watches), so its
 //! windows wait on it. Windows on a special workspace (the minimized ones) are left to the dock lamp.
@@ -34,6 +35,8 @@ pub struct Config {
     pub primary: Option<String>,
     pub launch_match: Duration,
     pub return_settle: Duration,
+    /// A display that comes again later than this after it went gets no windows back.
+    pub return_within: Duration,
     pub launch_file: String,
     pub state_file: String,
 }
@@ -107,6 +110,12 @@ impl Config {
             return_settle: ms("return_settle_ms", 60_000)?,
             launch_file: file_name(t, "launch_file")?,
             state_file: file_name(t, "state_file")?,
+            return_within: t
+                .get("return_within_min")
+                .and_then(Value::as_integer)
+                .filter(|v| (1..=525_600).contains(v))
+                .map(|v| Duration::from_secs(v as u64 * 60))
+                .ok_or(format!("{CTX}.return_within_min must be 1..525600 minutes"))?,
         }))
     }
 
@@ -269,6 +278,8 @@ pub struct Homes {
     returns: Vec<(String, Instant)>,
     /// Until then, a window seen on another display after a display came or went does not change where it belongs.
     quiet_until: Option<Instant>,
+    /// Remote displays that went, and when (wall clock, ms since the epoch): kept across restarts of this service.
+    pub gone: BTreeMap<String, u64>,
     consumed: VecDeque<String>,
 }
 
@@ -358,7 +369,8 @@ impl Homes {
         self.home.remove(address);
     }
 
-    /// A display went (`mons` and `all` as they are after it). Its windows go to the main display.
+    /// A display went (`mons` and `all` as they are after it). Its windows go to the main display. `wall_ms`: the
+    /// wall clock in ms since the epoch.
     pub fn removed(
         &mut self,
         cfg: &Config,
@@ -366,10 +378,12 @@ impl Homes {
         mons: &[Monitor],
         all: &[Client],
         now: Instant,
+        wall_ms: u64,
     ) -> Vec<Move> {
         if !cfg.is_remote(output) {
             return Vec::new();
         }
+        self.gone.insert(output.to_owned(), wall_ms);
         self.quiet_until = Some(now + cfg.return_settle);
         self.returns.retain(|(o, _)| o != output);
         let Some(main) = main_display(cfg, mons) else {
@@ -385,13 +399,19 @@ impl Homes {
             .collect()
     }
 
-    /// A display came. When windows belong to it, they return after `return_settle`.
-    pub fn added(&mut self, cfg: &Config, output: &str, now: Instant) {
+    /// A display came. When windows belong to it, they return after `return_settle`, provided it went no longer
+    /// than `return_within` ago; otherwise they stay where they are and no longer belong to it.
+    pub fn added(&mut self, cfg: &Config, output: &str, now: Instant, wall_ms: u64) {
         if !cfg.is_remote(output) {
             return;
         }
         self.quiet_until = Some(now + cfg.return_settle);
         self.returns.retain(|(o, _)| o != output);
+        if let Some(went) = self.gone.remove(output) {
+            if wall_ms.saturating_sub(went) > cfg.return_within.as_millis() as u64 {
+                self.home.retain(|_, h| h != output);
+            }
+        }
         if self.home.values().any(|h| h == output) {
             self.returns
                 .push((output.to_owned(), now + cfg.return_settle));
@@ -423,7 +443,7 @@ impl Homes {
 
     /// What survives a restart of miosd placement (not of the compositor: addresses belong to one instance).
     pub fn to_json(&self, instance: &str) -> Json {
-        json!({"version": 1, "instance": instance, "home": self.home})
+        json!({"version": 1, "instance": instance, "home": self.home, "gone": self.gone})
     }
 
     pub fn from_json(v: &Json, instance: &str) -> Self {
@@ -439,6 +459,16 @@ impl Homes {
             {
                 if let Some(o) = o.as_str() {
                     h.home.insert(a.clone(), o.to_owned());
+                }
+            }
+            for (o, t) in v
+                .get("gone")
+                .and_then(Json::as_object)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(t) = t.as_u64() {
+                    h.gone.insert(o.clone(), t);
                 }
             }
         }
@@ -464,6 +494,7 @@ primary = true
 enabled = true
 launch_match_ms = 30000
 return_settle_ms = 1500
+return_within_min = 1440
 launch_file = "mios-lamp-launch.json"
 state_file = "mios-remote-windows.json"
 "#,
@@ -639,7 +670,7 @@ state_file = "mios-remote-windows.json"
             win("0xb", 0, "nautilus"),
             win("0xc", 0, "steam"),
         ];
-        let away = h.removed(&c, RDP, &screens(false), &after, t0);
+        let away = h.removed(&c, RDP, &screens(false), &after, t0, 0);
         let to: Vec<_> = away
             .iter()
             .map(|m| (m.address.as_str(), m.output.as_str()))
@@ -660,7 +691,7 @@ state_file = "mios-remote-windows.json"
         assert_eq!(h.home.len(), 2);
         // The client connects again: the server adds the display, sets its size and workspace, then they return.
         let t1 = t0 + Duration::from_secs(60);
-        h.added(&c, RDP, t1);
+        h.added(&c, RDP, t1, 60_000);
         assert!(h.has_due());
         assert!(
             h.due(&screens(true), &moved, t1 + Duration::from_millis(100))
@@ -677,14 +708,68 @@ state_file = "mios-remote-windows.json"
     }
 
     #[test]
+    fn windows_come_back_only_to_a_display_that_returns_within_the_set_time() {
+        let c = cfg();
+        assert_eq!(c.return_within, Duration::from_secs(24 * 3600));
+        let day = 24 * 3600 * 1000;
+        let t0 = Instant::now();
+        let after = [win("0xa", 0, "foot")];
+        // Back within 24 hours: the window returns.
+        let mut h = Homes::default();
+        let _ = h.opened(&c, &win("0xa", 2, "foot"), &screens(true), &[], 0.0);
+        let _ = h.removed(&c, RDP, &screens(false), &after, t0, 1_000);
+        h.added(&c, RDP, t0, 1_000 + day);
+        assert!(h.has_due());
+        assert_eq!(
+            h.due(&screens(true), &after, t0 + Duration::from_secs(2))
+                .len(),
+            1
+        );
+        // Back a minute later than that: it stays on the main display and no longer belongs to the remote one.
+        let mut h = Homes::default();
+        let _ = h.opened(&c, &win("0xa", 2, "foot"), &screens(true), &[], 0.0);
+        let _ = h.removed(&c, RDP, &screens(false), &after, t0, 1_000);
+        h.added(&c, RDP, t0, 1_000 + day + 60_000);
+        assert!(!h.has_due());
+        assert!(h
+            .due(&screens(true), &after, t0 + Duration::from_secs(2))
+            .is_empty());
+        assert!(h.home.is_empty());
+        // When it went survives a restart of the service, so the time counts across it.
+        let mut h = Homes::default();
+        let _ = h.opened(&c, &win("0xa", 2, "foot"), &screens(true), &[], 0.0);
+        let _ = h.removed(&c, RDP, &screens(false), &after, t0, 1_000);
+        let mut h = Homes::from_json(&h.to_json("sig-1"), "sig-1");
+        assert_eq!(h.gone.get(RDP), Some(&1_000));
+        h.added(&c, RDP, t0, 1_000 + 2 * day);
+        assert!(!h.has_due() && h.home.is_empty());
+        // The time is a setting of its own.
+        let mut doc: Value = toml::from_str(
+            &std::fs::read_to_string(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../../usr/share/mios/mios.toml"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        doc["desktop"]["remote_windows"]
+            .as_table_mut()
+            .unwrap()
+            .remove("return_within_min");
+        assert!(Config::from_ssot(&doc)
+            .unwrap_err()
+            .contains("return_within_min"));
+    }
+
+    #[test]
     fn a_move_seen_after_the_quiet_time_but_before_the_return_keeps_the_window_home() {
         let c = cfg();
         let t0 = Instant::now();
         let mut h = Homes::default();
         let _ = h.opened(&c, &win("0xa", 2, "foot"), &screens(true), &[], 0.0);
-        let _ = h.removed(&c, RDP, &screens(false), &[win("0xa", 0, "foot")], t0);
+        let _ = h.removed(&c, RDP, &screens(false), &[win("0xa", 0, "foot")], t0, 0);
         let t1 = t0 + Duration::from_secs(60);
-        h.added(&c, RDP, t1);
+        h.added(&c, RDP, t1, 60_000);
         // quiet is over, the tick that returns it has not run yet
         h.moved(
             &c,
@@ -707,7 +792,7 @@ state_file = "mios-remote-windows.json"
         let t0 = Instant::now();
         let mut h = Homes::default();
         let _ = h.opened(&c, &win("0xa", 2, "foot"), &screens(true), &[], 0.0);
-        h.added(&c, RDP, t0);
+        h.added(&c, RDP, t0, 0);
         assert!(h
             .due(
                 &screens(false),
@@ -800,7 +885,8 @@ state_file = "mios-remote-windows.json"
                 "HEADLESS-MIOS",
                 &mons,
                 &[win("0xa", 1, "foot")],
-                Instant::now()
+                Instant::now(),
+                0
             )
             .is_empty());
     }

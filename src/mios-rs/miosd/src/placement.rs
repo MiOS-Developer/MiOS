@@ -522,6 +522,14 @@ fn monitor_boxes(monitors: &Json) -> HashMap<i64, MonitorBox> {
     out
 }
 
+/// The wall clock in ms since the epoch (when a remote display went counts across restarts of this service).
+fn wall_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 pub(crate) fn addr(a: &str) -> String {
     if a.starts_with("0x") {
         a.to_owned()
@@ -1913,12 +1921,12 @@ impl Server {
             }
             "monitorremoved" => {
                 let (mons, all) = self.remote_state()?;
-                let moves = self
-                    .homes
-                    .removed(&r, data.trim(), &mons, &all, Instant::now());
+                let moves =
+                    self.homes
+                        .removed(&r, data.trim(), &mons, &all, Instant::now(), wall_ms());
                 self.remote_apply(moves)?;
             }
-            "monitoradded" => self.homes.added(&r, data.trim(), Instant::now()),
+            "monitoradded" => self.homes.added(&r, data.trim(), Instant::now(), wall_ms()),
             _ => return Ok(()),
         }
         self.remote_save();
