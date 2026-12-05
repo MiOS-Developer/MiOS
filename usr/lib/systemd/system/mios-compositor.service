@@ -1,7 +1,5 @@
-# AI-hint: Priority, cores and graphics memory for every running compositor ([desktop.compositor]). CAP_SYS_NICE sets the
-# priority and cores of their threads; CAP_SYS_PTRACE is for reading which program a process is and whether its
-# fork guard is loaded (the calls that attach to or read another process are filtered out). Not root: with these rights
-# root could write to every program's memory through /proc. Only the one command for graphics memory runs as root.
+# AI-hint: Priority, cores and graphics memory for every compositor ([desktop.compositor]). Not root: root could write to
+# every program's memory through /proc.
 # AI-related: src/mios-rs/miosd/src/compositor.rs, usr/share/doc/mios/compositor-priority.md, usr/lib/systemd/system-preset/90-mios.preset
 [Unit]
 Description=MiOS priority, processor cores and graphics memory for compositors

@@ -5710,7 +5710,7 @@
     },
     {
       "path": "src/mios-rs/miosd/src/bin/mios-compositor-exec.rs",
-      "hint": "Starts the MiOS desktop's compositor with CAP_SYS_NICE, which the Intel and NVIDIA kernel drivers demand for a",
+      "hint": "Starts Hyprland with CAP_SYS_NICE, which Intel and NVIDIA demand for a high-priority graphics context. Only",
       "related": [
         "tools/native/mios-gen/src/render.rs",
         "automation/65-bake-hyprland.sh",
@@ -5740,7 +5740,7 @@
     },
     {
       "path": "src/mios-rs/miosd/src/compositor.rs",
-      "hint": "miosd compositor -- keeps every compositor MiOS runs smooth on a busy machine ([desktop.compositor]; system",
+      "hint": "miosd compositor -- keeps every compositor smooth on a busy machine: priority, processor cores and graphics memory",
       "related": [
         "src/mios-rs/miosd/src/compositor/plan.rs",
         "usr/share/mios/mios.toml"
@@ -26013,7 +26013,7 @@
     },
     {
       "path": "usr/lib/systemd/system/mios-compositor.service",
-      "hint": "Priority, cores and graphics memory for every running compositor ([desktop.compositor]). CAP_SYS_NICE sets the",
+      "hint": "Priority, cores and graphics memory for every compositor ([desktop.compositor]). Not root: root could write to",
       "related": [
         "src/mios-rs/miosd/src/compositor.rs",
         "usr/share/doc/mios/compositor-priority.md",
