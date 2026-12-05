@@ -128,6 +128,7 @@ border:1px solid var(--mh-line);border-radius:var(--mh-rad);padding:calc(var(--m
 .mh-btn.primary{background:color-mix(in srgb,var(--accent) 84%,var(--fg));border-color:transparent;color:var(--bg);font-weight:600}
 .mh-btn.primary:hover{background:color-mix(in srgb,var(--accent) 70%,var(--fg))}
 .mh-btn.danger{border-color:var(--c-bad)}
+@media (hover:hover) and (pointer:fine){.mh-touch{display:none}}
 .mh-links{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12.5px;margin-top:10px}
 .mh-state{border:1px dashed var(--mh-line);border-radius:var(--mh-rad);padding:18px 20px;font-size:14px;color:var(--mh-dim)}
 .mh-state h3{font-size:15.5px;font-weight:600;color:var(--c-text)}

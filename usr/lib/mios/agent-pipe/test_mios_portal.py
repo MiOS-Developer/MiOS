@@ -113,9 +113,12 @@ def test_authed_flag():
         mios_portal.PORTAL_REQUIRE_LOGIN = saved
 
 def test_manifest_shape():
-    m = json.loads(mios_portal._PORTAL_MANIFEST)
+    from mios_pipe.routing import portal_app
+    import mios_toml
+    import os
+    m = json.loads(portal_app.manifest_json(mios_toml.vendor_tree(os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "..")))))
     check("manifest has name/start_url/display",
-          m.get("name") and m.get("start_url") == "/" and m.get("display") == "standalone")
+          m.get("name") and m.get("start_url") == "/" and m.get("display") in ("fullscreen", "standalone"))
     pngs = [i for i in m.get("icons", []) if i.get("type") == "image/png"]
     check("manifest declares PNG icons (192+512)",
           {i.get("sizes") for i in pngs} >= {"192x192", "512x512"})
@@ -134,7 +137,7 @@ def test_portal_assets_reexport():
     re-export hands over the very same objects."""
     from mios_pipe.routing import portal_assets
     names = ("_PORTAL_ICON", "_read_portal_asset", "_PORTAL_ICON_192", "_PORTAL_ICON_512",
-             "_PORTAL_MANIFEST", "_PORTAL_SW", "_PORTAL_LOGIN_HTML", "_IOSTEST_HTML")
+             "_PORTAL_SW", "_PORTAL_LOGIN_HTML", "_IOSTEST_HTML")
     stale = [n for n in names if getattr(mios_portal, n, None) is not getattr(portal_assets, n)]
     check("assets: mios_portal re-exports portal_assets' own objects", not stale, str(stale))
     check("assets: the PNG icons are bytes (b'' when not baked)",

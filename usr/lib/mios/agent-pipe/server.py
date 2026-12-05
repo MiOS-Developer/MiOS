@@ -3909,7 +3909,7 @@ from mios_portal import (  # noqa: E402
     _discover_portal_services, _PORTAL_SERVICES, _host_stats,
     _PODMAN_PS_SNAPSHOT, _podman_ps, _portal_theme_css,
     _PORTAL_ICON, _read_portal_asset, _PORTAL_ICON_192, _PORTAL_ICON_512,
-    _PORTAL_MANIFEST, _PORTAL_SW, _PORTAL_LOGIN_HTML, _IOSTEST_HTML,
+    _PORTAL_SW, _PORTAL_LOGIN_HTML, _IOSTEST_HTML,
     portal_router,
     portal_stats,
     portal_service_detail,
@@ -3938,6 +3938,8 @@ from mios_pipe.portal_status import status_router  # noqa: E402
 app.include_router(status_router)
 from mios_pipe.routing.portal_home import home_router  # noqa: E402 -- the Portal home's facts, desktops and bundle
 app.include_router(home_router)
+from mios_pipe.routing.portal_app import app_router  # noqa: E402 -- a remote desktop's browser stream over the whole screen
+app.include_router(app_router)
 
 from mios_http_caps import (  # noqa: E402
     _skill_to_mcp_resource, _recipe_to_mcp_resource, _verb_to_mcp_resource,

@@ -12,7 +12,7 @@ import logging
 import os
 import re
 from typing import Any
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import httpx
 from fastapi import Request, WebSocket
@@ -231,8 +231,12 @@ def _rewrite_set_cookie(raw_cookie: str, port: int, req_scheme: str) -> str:
     return "; ".join(out)
 
 
-def _rewrite_html(text: str, port: int) -> str:
+def _rewrite_html(text: str, port: int, path: str = "/") -> str:
+    """Root-relative links into the proxy, and a <base> for a page that has none: the folder the page was asked
+    for (an app under a path, such as Guacamole's /guacamole/, loads its scripts relative to it)."""
     prefix = f"/portal/proxy/{port}"
+    folder = "/" + "/".join(p for p in str(path or "/").split("/")[:-1] if p)
+    folder = quote(folder.rstrip("/") + "/", safe="/")     # the path arrives decoded: a quote in it must not end the attribute
     if re.search(r"<base\b", text, re.IGNORECASE):
         text = re.sub(
             r'(<base\b[^>]*\bhref\s*=\s*["\'])[^"\']*(["\'])',
@@ -242,7 +246,7 @@ def _rewrite_html(text: str, port: int) -> str:
             flags=re.IGNORECASE,
         )
     else:
-        text = re.sub(r"(<head\b[^>]*>)", rf'\1<base href="{prefix}/">', text, count=1, flags=re.IGNORECASE)
+        text = re.sub(r"(<head\b[^>]*>)", lambda m: m.group(1) + f'<base href="{prefix}{folder}">', text, count=1, flags=re.IGNORECASE)
     text = re.sub(
         rf'(\b(?:href|src|action)\s*=\s*["\'])/(?!/)((?!portal/proxy/{port}/)[^"\']*)',
         rf"\1{prefix}/\2",
@@ -316,7 +320,7 @@ async def proxy_http(
     ctype = up.headers.get("content-type", "")
     content = up.content
     if "text/html" in ctype.lower():
-        rewritten = _rewrite_html(content.decode("utf-8", "replace"), int(port))
+        rewritten = _rewrite_html(content.decode("utf-8", "replace"), int(port), norm_path)
         content = rewritten.encode("utf-8")
     resp = Response(content=content, status_code=up.status_code, media_type=ctype.split(";")[0].strip() or None)
     for k, v in out_headers:

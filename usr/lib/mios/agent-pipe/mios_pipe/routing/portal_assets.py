@@ -1,10 +1,9 @@
-# AI-hint: Portal STATIC ASSETS -- dashboard style, SVG/PNG icons, PWA web manifest, service worker, sign-in page, status & goals script and iOS embed test page, split out of portal.py.
+# AI-hint: Portal STATIC ASSETS -- dashboard style, SVG/PNG icons, service worker, sign-in page, status & goals script and iOS embed test page, split out of portal.py.
 # AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, usr/lib/mios/agent-pipe/test_mios_portal.py, usr/share/mios/portal, usr/lib/mios/agent-pipe/mios_pipe/portal_status.py
 # AI-doc: usr/share/doc/mios/manual/routing.md
 
 from __future__ import annotations
 
-import json
 import os
 
 _PORTAL_ICON = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">'
@@ -25,21 +24,6 @@ def _read_portal_asset(name: str) -> bytes:
 
 _PORTAL_ICON_192 = _read_portal_asset("icon-192.png")
 _PORTAL_ICON_512 = _read_portal_asset("icon-512.png")
-_PORTAL_MANIFEST = json.dumps({
-    "id": "/", "name": "MiOS Portal", "short_name": "MiOS",
-    "start_url": "/", "scope": "/", "display": "standalone",
-    "orientation": "any", "background_color": "#282262",
-    "theme_color": "#282262", "description": "MiOS service portal",
-    "icons": [
-        {"src": "/portal/icon-192.png", "sizes": "192x192",
-         "type": "image/png", "purpose": "any"},
-        {"src": "/portal/icon-512.png", "sizes": "512x512",
-         "type": "image/png", "purpose": "any"},
-        {"src": "/portal/icon-512.png", "sizes": "512x512",
-         "type": "image/png", "purpose": "maskable"},
-        {"src": "/portal/icon.svg", "sizes": "any", "type": "image/svg+xml"},
-    ],
-})
 _PORTAL_SW = (
     "var C='mios-portal-v20';\n"
     "var SHELL=['/login','/portal/icon.svg','/portal/icon-192.png',"

@@ -22,7 +22,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 import mios_credentials
 from mios_jsonsalvage import loads_lenient as _loads_lenient
 from mios_pipe.kernel.config import PROBE_VERIFY_TLS as _PROBE_VERIFY_TLS
-from mios_pipe.routing import portal_proxy
+from mios_pipe.routing import portal_app, portal_home, portal_proxy
 
 log = logging.getLogger("mios-agent-pipe")
 
@@ -326,7 +326,7 @@ def _portal_theme_css() -> str:
 # re-exported for the routes below, server.py and the tests (mios_portal.<name>).
 from mios_pipe.routing.portal_assets import (  # noqa: E402,F401 -- re-exported
     _PORTAL_ICON, _read_portal_asset, _PORTAL_ICON_192, _PORTAL_ICON_512,
-    _PORTAL_MANIFEST, _PORTAL_SW, _PORTAL_LOGIN_HTML, _IOSTEST_HTML,
+    _PORTAL_SW, _PORTAL_LOGIN_HTML, _IOSTEST_HTML,
 )
 
 async def _portal_swarm_probe(name: str, cfg: dict, client) -> dict:
@@ -557,8 +557,8 @@ async def portal_icon_512() -> Response:
     return Response(_PORTAL_ICON_512, media_type="image/png")
 
 @portal_router.get("/portal/manifest.webmanifest")
-async def portal_manifest() -> Response:
-    return Response(_PORTAL_MANIFEST, media_type="application/manifest+json")
+async def portal_manifest() -> Response:   # made from [portal.app] and [colors]
+    return Response(portal_app.manifest_json(portal_home._merged()), media_type="application/manifest+json")
 
 @portal_router.get("/portal/xterm.js")
 async def portal_xterm_js() -> Response:

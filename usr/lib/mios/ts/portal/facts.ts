@@ -465,6 +465,8 @@ export interface IdeTile {
 /** One way to open a desktop session: an app URI, a generated .rdp file or a browser stream. */
 export interface DesktopAction {
   kind: "app" | "rdp-file" | "browser";
+  /** Shown only where the main pointer is a finger: a page made for a phone's screen, which a desktop browser never offers. */
+  touch?: boolean;
   label: string;
   href: string;
   file: string;

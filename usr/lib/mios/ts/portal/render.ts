@@ -535,7 +535,8 @@ export function renderDesktopOptions(options: DesktopOption[], state: string, de
     const confirm = o.warning ? ' data-confirm="' + esc(o.warning) + '"' : "";
     const acts = o.actions.map((a) => a.kind === "rdp-file"
       ? '<button class="mh-btn" type="button" data-act="rdp-file" data-file="' + esc(a.file) + '" data-name="' + esc(a.filename) + '"' + confirm + ">" + esc(a.label) + "</button>"
-      : anchor(a.href, a.label, "mh-btn" + (o.isDefault && a.kind === "app" ? " primary" : "") + (o.warning ? " danger" : ""), ' data-act="launch"' + confirm)).join("");
+      : anchor(a.href, a.label, "mh-btn" + (o.isDefault && a.kind === "app" ? " primary" : "") + (o.warning ? " danger" : "") + (a.touch ? " mh-touch" : ""),
+        ' data-act="launch"' + confirm + (a.href.startsWith("/") ? ' target="_top"' : ""))).join("");
     return head + '<div class="mh-option"><div class="mh-option-head">' + dot(o.warning ? "warn" : "ok") + "<b>" + esc(o.label) + "</b>" + (o.isDefault ? badge("default", "ok") : "") + "</div>" +
       (o.note ? '<div class="mh-kv">' + esc(o.note) + "</div>" : "") + (o.warning ? '<div class="mh-warning">' + esc(o.warning) + "</div>" : "") +
       '<div class="mh-actions">' + acts + "</div></div>";

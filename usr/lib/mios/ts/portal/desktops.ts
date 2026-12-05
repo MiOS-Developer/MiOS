@@ -1,6 +1,6 @@
 // AI-hint: MiOS Portal desktop launch options: turns the [remote.sessions] targets `miosd remote-session resolve` returns (or, without the catalogue, `mios-rdp windows-sessions` options) into ordered open actions -- the client's default app (rdp://, moonlight://, steam://), a generated .rdp file, or a Guacamole browser stream -- with the stream first, the console reconnect next and any option that disconnects someone last, behind its warning; and the host's IDE (code-server) tile.
 // AI-related: /usr/lib/mios/ts/portal/facts.ts, /usr/lib/mios/ts/portal/render.ts, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, /usr/libexec/mios/mios-rdp, /usr/share/mios/mios.toml [remote.sessions] [windows.remote]
-// AI-functions: appLabel, rdpFilename, deliveryChoices, desktopOptions, filterDelivery, ideTiles
+// AI-functions: appLabel, rdpFilename, fullScreenHref, deliveryChoices, desktopOptions, filterDelivery, ideTiles
 
 import type { DesktopAction, DesktopFacts, DesktopOption, DesktopView, IdeTile, Target, WindowsOption } from "./facts.ts";
 
@@ -37,8 +37,20 @@ function targetActions(host: string, t: Target): DesktopAction[] {
   if (app) out.push({ kind: "app", label: appLabel(app), href: app, file: "", filename: "" });
   if (t.rdp_file) out.push({ kind: "rdp-file", label: ".rdp file", href: "", file: t.rdp_file, filename: rdpFilename(host, t.entry) });
   const browser = /^https:\/\//i.test(String(t.browser || "")) ? String(t.browser) : "";
+  const full = fullScreenHref(browser);
+  if (full) out.push({ kind: "browser", touch: true, label: "Full screen", href: full, file: "", filename: "" });
   if (browser) out.push({ kind: "browser", label: "Browser stream", href: browser, file: "", filename: "" });
   return out;
+}
+
+/**
+ * A Guacamole client link (<origin><url_path>/#/client/<id>) as the Portal's own full-screen page, /portal/desktop?c=<id>:
+ * the same connection through this Portal's Guacamole, behind its sign-in, drawn over the whole phone screen. "" for
+ * any other link.
+ */
+export function fullScreenHref(browser: string): string {
+  const m = /^https:\/\/[^\s#]+\/#\/client\/([A-Za-z0-9%._~-]{1,512})$/.exec(String(browser || ""));
+  return m ? "/portal/desktop?c=" + m[1] : "";
 }
 
 function windowsActions(host: string, o: WindowsOption): DesktopAction[] {

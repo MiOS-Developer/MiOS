@@ -316,6 +316,14 @@ portal.home.category_labels.devtools  MIOS_PORTAL_HOME_CATEGORY_LABELS_DEVTOOLS
 portal.home.category_labels.sidecar  MIOS_PORTAL_HOME_CATEGORY_LABELS_SIDECAR
 portal.home.category_labels.audio  MIOS_PORTAL_HOME_CATEGORY_LABELS_AUDIO
 portal.home.app_paths.guacamole_web  MIOS_PORTAL_HOME_APP_PATHS_GUACAMOLE_WEB
+portal.app.name  MIOS_PORTAL_APP_NAME
+portal.app.short_name  MIOS_PORTAL_APP_SHORT_NAME
+portal.app.display  MIOS_PORTAL_APP_DISPLAY
+portal.app.orientation  MIOS_PORTAL_APP_ORIENTATION
+portal.app.theme_color  MIOS_PORTAL_APP_THEME_COLOR
+portal.app.background_color  MIOS_PORTAL_APP_BACKGROUND_COLOR
+portal.app.stream_max_width_px  MIOS_PORTAL_APP_STREAM_MAX_WIDTH_PX
+portal.app.stream_max_height_px  MIOS_PORTAL_APP_STREAM_MAX_HEIGHT_PX
 settings_page.essentials  MIOS_SETTINGS_PAGE_ESSENTIALS
 settings_page.groups  MIOS_SETTINGS_PAGE_GROUPS
 settings_page.cards  MIOS_SETTINGS_PAGE_CARDS

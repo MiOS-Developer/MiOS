@@ -2088,6 +2088,22 @@ audio     = "Speech"
 [portal.home.app_paths]
 guacamole_web = "/guacamole/"
 
+# The Portal as an app on a phone: Safari "Add to Home Screen" on an iPhone, Chrome "Install app" on Android.
+# GET /portal/manifest.webmanifest (mios_pipe/routing/portal_app.py) is made from this table, its colours from [colors].
+# A remote desktop's browser stream opens at /portal/desktop: Guacamole through the Portal's own address, behind the Portal
+# sign-in, drawn over the whole screen (Dynamic Island, notch and home bar included). It asks the remote desktop for the
+# screen's size in device pixels (screen size x devicePixelRatio) and again after every rotation; above the limits below
+# it asks for less and stretches that over the screen.
+[portal.app]
+name             = "MiOS Portal"
+short_name       = "MiOS"
+display          = "fullscreen"   # "fullscreen" = no status or navigation bar on Android | "standalone" = they stay. An iPhone app from the Home Screen is drawn edge to edge either way
+orientation      = "any"          # "any" | "portrait" | "landscape"
+theme_color      = "bg"           # the [colors] key of the colour around the app
+background_color = "bg"           # the [colors] key of the screen shown while it starts
+stream_max_width_px  = 4096       # largest remote desktop the full-screen page asks for, in device pixels per side
+stream_max_height_px = 4096
+
 # ----------------------------------------------------------------------------
 # [settings_page] -- The Settings page, in the Portal and as a file (usr/share/mios/configurator/mios.html).
 # Every table and value of this file is on that page by itself, with its comment as the explanation. This table only adds
@@ -2210,6 +2226,7 @@ fields = [
   { key = "security.api_caller_keys_path", text = "Per-caller key → scoped principal map" },
   { key = "portal.home.enabled", label = "The Portal", text = "Off: a plain list of the services instead." },
   { key = "portal.home.title", text = "Brand in the top bar and the tab" },
+  { key = "portal.app.display", text = "fullscreen | standalone" },
   { key = "pods.mios-webtools.network", text = "Host | private" },
   { key = "agents._defaults.fanout", text = "Eligible for council/swarm fan-out" },
   { key = "agents._defaults.research_only", text = "Joins only research/deep turns" },
@@ -14887,7 +14904,7 @@ auth_probe_paths = [
   "/dci/schema", "/dci/deliberate", "/kg/lookup",
   "/mios.html", "/portal/terminal/0", "/portal/search",
   "/portal/proxy/0", "/portal/proxy/0/0", "/portal/session",
-  "/portal/home.json", "/portal/home.js", "/portal/home/desktops", "/portal/classic", "/portal/device", "/portal/devices",
+  "/portal/home.json", "/portal/home.js", "/portal/home/desktops", "/portal/desktop", "/portal/classic", "/portal/device", "/portal/devices",
   "ws:/v1/events/ws", "ws:/portal/term/0", "ws:/portal/proxy/0/0",
 ]
 # Probed pages that answer without a login on purpose (exact paths): the device sign-in page.

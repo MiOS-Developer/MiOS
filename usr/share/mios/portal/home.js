@@ -172,8 +172,15 @@ function targetActions(host        , t        )                  {
   if (app) out.push({ kind: "app", label: appLabel(app), href: app, file: "", filename: "" });
   if (t.rdp_file) out.push({ kind: "rdp-file", label: ".rdp file", href: "", file: t.rdp_file, filename: rdpFilename(host, t.entry) });
   const browser = /^https:\/\//i.test(String(t.browser || "")) ? String(t.browser) : "";
+  const full = fullScreenHref(browser);
+  if (full) out.push({ kind: "browser", touch: true, label: "Full screen", href: full, file: "", filename: "" });
   if (browser) out.push({ kind: "browser", label: "Browser stream", href: browser, file: "", filename: "" });
   return out;
+}
+
+function fullScreenHref(browser        )         {
+  const m = /^https:\/\/[^\s#]+\/#\/client\/([A-Za-z0-9%._~-]{1,512})$/.exec(String(browser || ""));
+  return m ? "/portal/desktop?c=" + m[1] : "";
 }
 
 function windowsActions(host        , o               )                  {
@@ -747,6 +754,7 @@ border:1px solid var(--mh-line);border-radius:var(--mh-rad);padding:calc(var(--m
 .mh-btn.primary{background:color-mix(in srgb,var(--accent) 84%,var(--fg));border-color:transparent;color:var(--bg);font-weight:600}
 .mh-btn.primary:hover{background:color-mix(in srgb,var(--accent) 70%,var(--fg))}
 .mh-btn.danger{border-color:var(--c-bad)}
+@media (hover:hover) and (pointer:fine){.mh-touch{display:none}}
 .mh-links{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12.5px;margin-top:10px}
 .mh-state{border:1px dashed var(--mh-line);border-radius:var(--mh-rad);padding:18px 20px;font-size:14px;color:var(--mh-dim)}
 .mh-state h3{font-size:15.5px;font-weight:600;color:var(--c-text)}
@@ -1419,7 +1427,8 @@ function renderDesktopOptions(options                 , state        , detail   
     const confirm = o.warning ? ' data-confirm="' + esc(o.warning) + '"' : "";
     const acts = o.actions.map((a) => a.kind === "rdp-file"
       ? '<button class="mh-btn" type="button" data-act="rdp-file" data-file="' + esc(a.file) + '" data-name="' + esc(a.filename) + '"' + confirm + ">" + esc(a.label) + "</button>"
-      : anchor(a.href, a.label, "mh-btn" + (o.isDefault && a.kind === "app" ? " primary" : "") + (o.warning ? " danger" : ""), ' data-act="launch"' + confirm)).join("");
+      : anchor(a.href, a.label, "mh-btn" + (o.isDefault && a.kind === "app" ? " primary" : "") + (o.warning ? " danger" : "") + (a.touch ? " mh-touch" : ""),
+        ' data-act="launch"' + confirm + (a.href.startsWith("/") ? ' target="_top"' : ""))).join("");
     return head + '<div class="mh-option"><div class="mh-option-head">' + dot(o.warning ? "warn" : "ok") + "<b>" + esc(o.label) + "</b>" + (o.isDefault ? badge("default", "ok") : "") + "</div>" +
       (o.note ? '<div class="mh-kv">' + esc(o.note) + "</div>" : "") + (o.warning ? '<div class="mh-warning">' + esc(o.warning) + "</div>" : "") +
       '<div class="mh-actions">' + acts + "</div></div>";

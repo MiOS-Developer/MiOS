@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4643,
-  "total_metadata_entries": 3774,
-  "total_hints": 3767,
-  "total_functions_indexed": 2938,
-  "total_related_links": 8087,
+  "total_files_scanned": 4645,
+  "total_metadata_entries": 3776,
+  "total_hints": 3769,
+  "total_functions_indexed": 2941,
+  "total_related_links": 8094,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -4594,27 +4594,6 @@
       "has_shebang": false
     },
     {
-      "path": "src/mios-rdp-server/crates/mios-rdp-server/src/demand.rs",
-      "hint": "On-demand client capture for redirected cameras and microphones: a client device opens only while a local application reads its PipeWire node and closes a configured delay after the last reader. Readers are found in the PipeWire graph; passive links (filters such as echo cancellation that only listen in case someone wants their output) count only when their own output is read.",
-      "related": [
-        "remote_camera.rs",
-        "redirect.rs",
-        "config.rs",
-        "usr/share/mios/mios.toml",
-        "usr/share/doc/mios/remote-camera.md",
-        "usr/share/doc/mios/remote-audio.md"
-      ],
-      "functions": [
-        "Demand",
-        "read_graph",
-        "node_id",
-        "node_has_reader"
-      ],
-      "doc": null,
-      "comment_style": "slash",
-      "has_shebang": false
-    },
-    {
       "path": "src/mios-rdp-server/crates/mios-rdp-server/src/remote_audio.rs",
       "hint": "Session-owned native audio for RDP: per-connection MS-RDPEA speaker sinks (PipeWire-Pulse pipe-sink -> negotiated PCM RDPSND waves, latency-gated by client confirms, silence-idle, cleanup on disconnect) and the shared ownership-checked pipe module, audio control and audio-server restart recovery the microphone also uses.",
       "related": [
@@ -4643,12 +4622,11 @@
     },
     {
       "path": "src/mios-rdp-server/crates/mios-rdp-server/src/remote_camera.rs",
-      "hint": "Connection-local RDPECAM server channels feed native PipeWire Video/Source nodes through bounded decoder pipes. Only client-selected cameras are advertised; a node is published from the client's media type list without capturing, the client stream starts only while an application reads the node and stops camera_idle_stop_ms after the last reader; connection close removes its nodes.",
+      "hint": "Connection-local RDPECAM server channels feed native PipeWire Video/Source nodes through bounded decoder pipes. Only client-selected cameras are advertised; connection close removes its nodes.",
       "related": [
         "config.rs",
         "pipeline.rs",
         "main.rs",
-        "demand.rs",
         "src/mios-rdp-server/prepare.rs",
         "usr/share/mios/mios.toml"
       ],
@@ -21269,8 +21247,31 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py",
+      "hint": "The Portal as a phone app: the web app manifest from [portal.app] and [colors], and GET /portal/desktop, a signed-in page drawing one Guacamole stream (through the Portal proxy) over the whole screen at screen x devicePixelRatio, capped, following rotation.",
+      "related": [
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
+        "/usr/lib/mios/ts/portal/desktops.ts",
+        "/usr/lib/mios/agent-pipe/test_mios_portal_app.py",
+        "/usr/share/mios/mios.toml [portal.app] [guacamole] [ports] [colors]",
+        "/usr/share/doc/mios/guides/phone-full-screen.md"
+      ],
+      "functions": [
+        "app_config",
+        "manifest_json",
+        "stream_src",
+        "desktop_html",
+        "portal_desktop"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_assets.py",
-      "hint": "Portal STATIC ASSETS -- dashboard style, SVG/PNG icons, PWA web manifest, service worker, sign-in page, status & goals script and iOS embed test page, split out of portal.py.",
+      "hint": "Portal STATIC ASSETS -- dashboard style, SVG/PNG icons, service worker, sign-in page, status & goals script and iOS embed test page, split out of portal.py.",
       "related": [
         "usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
         "usr/lib/mios/agent-pipe/test_mios_portal.py",
@@ -23384,6 +23385,21 @@
       "has_shebang": true
     },
     {
+      "path": "usr/lib/mios/agent-pipe/test_mios_portal_app.py",
+      "hint": "Sibling unit test for portal_app: manifest from [portal.app]/[colors], the edge-to-edge page (viewport-fit=cover, apple tags, insets only on its control), the size it asks for under node, the sign-in it needs, its probe path, and the proxy's <base>.",
+      "related": [
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
+        "/usr/share/mios/mios.toml [portal.app] [guacamole] [tailscale.serve.routes.portal]"
+      ],
+      "functions": [
+        "TestPortalApp"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/test_mios_portal_edge.py",
       "hint": "Sibling unit test for portal_edge: term_css, the golden gate both ways, portal.py's --card-pad-* wiring, the patched ttyd page and its golden, and the bash web terminal's remote-logon shell.",
       "related": [
@@ -24812,6 +24828,7 @@
       "functions": [
         "appLabel",
         "rdpFilename",
+        "fullScreenHref",
         "deliveryChoices",
         "desktopOptions",
         "filterDelivery",
@@ -39751,6 +39768,20 @@
         "/usr/share/mios/mios.toml [keybindings]",
         "mios-unit-gen",
         "mios-terminal"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/doc/mios/guides/phone-full-screen.md",
+      "hint": "Owner guide to remote desktops over the whole iPhone or Android screen: the Portal installed as a web app, its Full screen page (Guacamole behind the Portal sign-in, sized to the screen and rotation), the [portal.app] settings, and Moonlight with Sunshine.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py",
+        "usr/lib/mios/ts/portal/desktops.ts",
+        "usr/share/mios/mios.toml [portal.app] [guacamole] [remote.sunshine] [streaming.hosts.mios-sunshine]",
+        "usr/share/doc/mios/guides/guacamole-connections.md"
       ],
       "functions": [],
       "doc": null,

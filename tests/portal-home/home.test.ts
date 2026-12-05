@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 
 import type { DesktopFacts, Facts, SpecNode, View } from "../../usr/lib/mios/ts/portal/facts.ts";
 import { appLinks, frameHref, joinPath, parseRoute, parseUrlTemplate, portalRoot, routeHref, serveHref, sshHref, startPlace, webTerminal } from "../../usr/lib/mios/ts/portal/links.ts";
-import { desktopOptions, filterDelivery, ideTiles, rdpFilename } from "../../usr/lib/mios/ts/portal/desktops.ts";
+import { desktopOptions, filterDelivery, fullScreenHref, ideTiles, rdpFilename } from "../../usr/lib/mios/ts/portal/desktops.ts";
 import { appGroups, buildView, hostRows, laneRows, offReason, stubView } from "../../usr/lib/mios/ts/portal/view.ts";
 import { drawer, esc, MACHINE_PAGES, renderAccounts, renderApps, renderBlockedFrame, renderChart, renderChatOff, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderHosts, renderIdeTiles, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "../../usr/lib/mios/ts/portal/render.ts";
 import { homeCss } from "../../usr/lib/mios/ts/portal/styles.ts";
@@ -483,9 +483,24 @@ test("blade desktops: catalogue order, terminals and unsafe schemes left out, ap
   assert.equal(view.options[3].actions[0].kind, "browser");
   assert.deepEqual(view.delivery, ["both", "app", "browser"]);
   assert.deepEqual(filterDelivery(view, "browser").map((o) => o.id), ["mios:guacamole-browser", "gnome:guacamole-browser"]);
-  // A browser row opens its own Guacamole connection (<session>@<host>), never the bare home page.
-  assert.match(view.options[3].actions[0].href, /\/guacamole\/#\/client\/[A-Za-z0-9%]+$/);
+  // A browser row opens its own Guacamole connection (<session>@<host>), never the bare home page: first over the whole
+  // screen through the Portal, then Guacamole's own page.
+  assert.deepEqual(view.options[3].actions.map((a) => [a.kind, a.label]), [["browser", "Full screen"], ["browser", "Browser stream"]]);
+  assert.equal(view.options[3].actions[0].href, "/portal/desktop?c=bWlvc0BtaW9zLTEAYwBkZWZhdWx0");
+  assert.match(view.options[3].actions[1].href, /\/guacamole\/#\/client\/[A-Za-z0-9%]+$/);
   assert.ok(filterDelivery(view, "app").every((o) => o.actions.every((a) => a.kind !== "browser")));
+});
+
+test("the full-screen page takes only a Guacamole client id, and leaves another machine's frame for the whole window", () => {
+  assert.equal(fullScreenHref("https://mios-1.tail1234.ts.net:8220/guacamole/#/client/Z25vbWVAbWlvcy0xAGMAZGVmYXVsdA%3D%3D"),
+    "/portal/desktop?c=Z25vbWVAbWlvcy0xAGMAZGVmYXVsdA%3D%3D");
+  for (const bad of ["", "https://mios-1.tail1234.ts.net:8220/guacamole/", "https://x/#/client/a&b=c", "javascript:x/#/client/abc",
+    "https://x/#/client/abc\"onload=\"x", "http://x/#/client/abc"]) assert.equal(fullScreenHref(bad), "", bad);
+  const view = desktopOptions(desktops("blade"));
+  const html = renderDesktopOptions(view.options, view.state, view.detail);
+  assert.match(html, /<a class="mh-btn mh-touch" href="\/portal\/desktop\?c=bWlvc0BtaW9zLTEAYwBkZWZhdWx0" data-act="launch" target="_top">Full screen<\/a>/);
+  // A desktop browser (a mouse) never shows it: its Remote desktops page stays as it was.
+  assert.match(homeCss(760), /@media \(hover:hover\) and \(pointer:fine\)\{\.mh-touch\{display:none\}\}/);
 });
 
 test("windows desktops: stream first, console reconnect next, another user last behind its warning", () => {
