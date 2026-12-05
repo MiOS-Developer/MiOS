@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Unit and integration tests for the removable USB partition formatter and for the MiOS-Field image builder (memory test image, replacing the MiOS on a drive).
+# AI-hint: Unit and integration tests for the removable USB partition formatter and for the MiOS-Field image builder (memory test image, the size plan that stops an over-full drive, replacing the MiOS on a drive).
 # AI-related: usr/libexec/mios/deploy/usb_format.py, installation/field-image.sh, usr/share/mios/mios.toml, https://github.com/mios-dev/mios-bootstrap/blob/main/field/MiOS-Field.sh
 """Unit and integration test suite for UsbFormatEngine and CLI."""
 
@@ -185,6 +185,43 @@ ca_sha256 = "{digest[self.path('good.cer')]}"
                 self.assertNotEqual(r.returncode, 0)
                 self.assertIn(words, r.stderr)
                 self.assertFalse(os.path.exists(self.path("m.img")))
+
+    @unittest.skipUnless(os.path.exists(EFI_PROGRAM), "no EFI program to sign")
+    def test_build_stops_before_the_image_when_the_drive_would_be_too_full(self):
+        self.key("good")
+        self.publish("good")
+        with open(self.path("start.iso"), "wb") as fh:
+            fh.write(b"\0" * 3_000_000)
+        with open(self.path("start.iso"), "rb") as fh:
+            sha = hashlib.sha256(fh.read()).hexdigest()
+        # 2048 MB for MiOS, 32 MB Ventoy, 1 MB before the first partition: 4 MB are left, and
+        # the start entry (3 MB), the memory test and the free space for reports need more.
+        self.write(f"""[field.repo_partition]
+label = "MiOS-Repo"
+[field.image]
+size_mb = 2085
+repo_mb = 2048
+label = "MiOS-Field"
+[field.image.files.start]
+path = "Live_Operating_Systems/Start.iso"
+url = "file://{self.path('start.iso')}"
+sha256 = "{sha}"
+size_mb = 3
+title = "Start"
+[field.toolkit]
+budget_mb = 10
+reserve_mb = 1
+readme = "Toolkit.txt"
+title = "Toolkit"
+[field.toolkit.winpe]
+built = false
+reason = "not here"
+""", "mios", "usr", "share", "mios", "mios.toml")
+        r = self.run_cmd("bash", FIELD_IMAGE, "build", self.path("drive.img"), check=False, MIOS_ROOT=self.path("mios"))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("the drive needs", r.stderr)
+        self.assertIn("Live_Operating_Systems/Start.iso", r.stderr, "the plan names what goes on the drive")
+        self.assertFalse(os.path.exists(self.path("drive.img")), "the image was made although it does not fit")
 
     def repo(self, name, files):
         self.run_cmd("git", "init", "-q", "-b", "work", self.path(name))

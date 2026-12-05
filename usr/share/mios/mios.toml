@@ -24878,6 +24878,7 @@ unit = [
     "tests/test-hw.py",
     "tests/test-sec.py",
     "tests/test-usb-format.py",
+    "tests/test-field-toolkit.py",
     "tests/test-oci-extractor.py",
     "tests/test-unattend.py",
     "tests/test-driver-slipstream.py",

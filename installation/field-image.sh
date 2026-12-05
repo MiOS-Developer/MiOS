@@ -134,6 +134,7 @@ mb_used() { # PATH... -- MB the files take on the drive (whole clusters)
 package_version() { # IMAGE PACKAGE -- version of PACKAGE in the package list inside the start entry IMAGE
     local img="$1" list="$CACHE/toolkit/$1.packages"
     if [[ ! -s "$list" ]]; then
+        need 7z
         get_file "$img" >&2
         mkdir -p "$(dirname "$list")"
         7z e -so "$CACHE/files/$img" "$(setting "field.image.files.$img" packages)" > "$list.part" 2>/dev/null \
@@ -179,6 +180,7 @@ stage_tool() { # NAME STAGE -- fetch, check and unpack one tool into STAGE; prin
             [[ -f "$dest/$(setting "$t" check)" ]] || die "$n: $(setting "$t" check) is not in $file" ;;
         nsis)
             # A PortableApps.com installer is an NSIS archive: unpacked, never run.
+            need 7z
             7z x -tNsis -y -bso0 -bsp0 -o"$raw" "$file" >/dev/null || die "$n: cannot unpack $file"
             rm -rf "$raw"/'$'* "$raw/[NSIS].nsi"
             src="$raw/$(mios_ssot_value "$t" appinfo App/AppInfo/appinfo.ini)"
@@ -217,7 +219,7 @@ readme() { # -- the drive's list of tools, by category, and what was left out
 }
 
 toolkit() { # STAGE -- every tool laid out in STAGE as on the drive; fails over [field.toolkit].budget_mb
-    need curl unzip 7z find awk
+    need curl unzip find awk
     local stage="$1" n c mb total=0 budget d hold
     mkdir -p "$stage"
     [[ -z "$(ls -A "$stage")" ]] || die "$stage is not empty"
@@ -231,6 +233,7 @@ toolkit() { # STAGE -- every tool laid out in STAGE as on the drive; fails over 
     # Ventoy lists every ISO, WIM, IMG, VHD and EFI file on the drive: it skips the
     # folders without a start entry.
     for d in "$stage"/*/; do
+        [[ -d "$d" ]] || continue
         hold=""
         for n in $(tools); do
             [[ "$(setting "field.toolkit.tools.$n" platform)" == boot && "$(setting "field.toolkit.tools.$n" path)/" == "$(basename "$d")/"* ]] && hold=1
