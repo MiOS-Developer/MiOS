@@ -735,6 +735,12 @@
         "to_dict"
       ]
     },
+    "usr/lib/mios/agent-pipe/mios_pipe/people.py": {
+      "configure_kwargs": [],
+      "public_symbols": [
+        "in_home"
+      ]
+    },
     "usr/lib/mios/agent-pipe/mios_pipe/portal_spec.py": {
       "configure_kwargs": [],
       "public_symbols": [

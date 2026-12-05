@@ -245,7 +245,7 @@ decision is always a new record, never a rewrite of the old one.
 | `usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md` | ADR-0033 (accepted): one password for every MiOS sign-in on every machine, always with a second factor (FIDO2 key, TOTP code, or an approval prompt on the owner's other screens); two trusted USB keys... |
 | `usr/share/doc/mios/adr/README.md` | Index + process spec for MiOS Architecture Decision Records; read this first to learn the ADR format, status lifecycle, and which ADR governs the workstream you are implementing. |
 
-<!-- derived from the AI-hint headers of 33 file(s) matching usr/share/doc/mios/adr/*.md -->
+<!-- derived from the AI-hint headers of 34 file(s) matching usr/share/doc/mios/adr/*.md -->
 <!-- /MIOS-GEN:index:usr/share/doc/mios/adr/*.md -->
 
 ## manual

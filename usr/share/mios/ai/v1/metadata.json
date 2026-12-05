@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4668,
-  "total_metadata_entries": 3797,
-  "total_hints": 3790,
-  "total_functions_indexed": 2991,
-  "total_related_links": 8217,
+  "total_files_scanned": 4723,
+  "total_metadata_entries": 3849,
+  "total_hints": 3842,
+  "total_functions_indexed": 3091,
+  "total_related_links": 8453,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -11636,6 +11636,19 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-people-postgres.py",
+      "hint": "The questions of the sign-in (mios_pipe/people.py) on a real PostgreSQL, with the tables of the shared login database and of a machine's own one. It starts its own server; without initdb on PATH it is skipped.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/people.py",
+        "usr/share/mios/mios.toml [shared_login]",
+        "usr/share/mios/postgres/schema-init.sql"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-pgvector-major-upgrade.sh",
       "hint": "bash Verifies mios-pgvector-major-upgrade never destroys an agent datastore -- exercises the no-op, unparseable-tag, downgrade-refusal, miss...",
       "related": [],
@@ -21294,6 +21307,24 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/people.py",
+      "hint": "Every sign-in decision that needs the login database, as a few questions with a name. The Portal asks them here, or in the container mios-home, which then is the only place with the database's key and the password hashes.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/auth.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/devices.py",
+        "usr/libexec/mios/mios-home",
+        "usr/share/mios/mios.toml [shared_login].socket",
+        "usr/lib/mios/agent-pipe/test_mios_people.py"
+      ],
+      "functions": [
+        "ask",
+        "serve"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/portal_spec.py",
       "hint": "Root writer of the Portal status view's spec.json (bootc deployments, work-tree dirt; git runs as the throwaway account) and the [portal.status] validation portal_status imports.",
       "related": [
@@ -23697,6 +23728,19 @@
       "has_shebang": true
     },
     {
+      "path": "usr/lib/mios/agent-pipe/test_mios_people.py",
+      "hint": "The sign-in through the container mios-home, as a second process with the database: the Portal never asks the database itself, gets no password hash, and cannot say who someone is.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/people.py",
+        "usr/libexec/mios/mios-home",
+        "usr/lib/mios/agent-pipe/test_mios_devices.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/test_mios_people_rules.py",
       "hint": "Offline assert-script for the owner's answer of 5 December 02:00: per-person rules come from the MiOS accounts. The owner may do everything, a new person chat and search, a person with [users.<name>] those rules.",
       "related": [
@@ -24940,7 +24984,10 @@
       "functions": [
         "login",
         "url",
-        "shared"
+        "shared",
+        "machines",
+        "tailnet_addresses",
+        "tailnet_interface"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -27141,6 +27188,19 @@
       ],
       "functions": [],
       "doc": "usr/share/mios/k3s/README.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-keys.service",
+      "hint": "The trusted USB key watch (ADR-0033): locks every screen when the last key leaves, powers off after the grace time, runs the 48-hour mesh rule. Dry run by default ([security.keys].mode).",
+      "related": [
+        "/usr/libexec/mios/mios-keys",
+        "/etc/usbguard/IPCAccessControl.d/:mios-keys",
+        "usr/share/mios/quickshell/KeyWarning.qml"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -33273,6 +33333,23 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-home",
+      "hint": "The container that keeps the people's secrets away from every other program. So far it holds the sign-in: the key of the login database and the password hashes. Also the command that lets a new device in from this machine.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/people.py",
+        "usr/share/mios/mios.toml [containers.mios-home] [shared_login].socket",
+        "usr/lib/mios/agent-pipe/test_mios_people.py"
+      ],
+      "functions": [
+        "prepare",
+        "serve",
+        "let_in"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-host-launch",
       "hint": "Wraps host GUI binaries (e.g., gnome-software) to inject the operator's session environment (DISPLAY, WAYLAND_DISPLAY, DBUS_SESSION_BUS_ADDRESS) via systemd-run when invoked by service-level agents.",
       "related": [
@@ -33371,6 +33448,8 @@
         "usr/lib/systemd/system/mios-k3s.service",
         "usr/share/mios/k3s/",
         "usr/lib/firewalld/ipsets/mios-cluster.xml",
+        "usr/lib/firewalld/zones/mios-pods.xml",
+        "usr/lib/firewalld/policies/mios-pods-out.xml",
         "usr/share/cockpit/mios-cluster/",
         "tests/test-k3s-cluster.py"
       ],
@@ -33382,9 +33461,12 @@
         "has_data",
         "voters",
         "parse_node_ip",
+        "tailscale_cli",
+        "tailnet_interface",
         "tailnet_identity",
         "render_config",
         "pod_sources",
+        "pod_ports",
         "selinux_ready",
         "lan_label",
         "part_switches",
@@ -38774,6 +38856,15 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/containers/systemd/mios-home.container",
+      "hint": "MiOS mios-home container. (WS-7 pods-as-SSOT).",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/containers/systemd/mios-kube-vip.image",
       "hint": "MiOS mios-kube-vip image. (WS-7 pods-as-SSOT).",
       "related": [],
@@ -39599,6 +39690,37 @@
         "usr/lib/systemd/system/mios-k3s.service",
         "usr/libexec/mios/mios-k3s",
         "usr/share/mios/postgres/login-db.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md",
+      "hint": "ADR-0033 (accepted): one password for every MiOS sign-in on every machine, always with a second factor (FIDO2 key, TOTP code, or an approval prompt on the owner's other screens); two trusted USB keys whose removal locks the screen and shuts the machine down after a grace time; a 48-hour mesh rule that shuts every Blade/Node down with locked disks; FIDO2 disk unlock, recovery codes shown once, and an in-place encryption tool that only plans and asks. Above all: how nobody, the owner included, is locked out by a bug. Read it before touching PAM, the Portal sign-in, USBGuard key rules, LUKS keyslots or anything that shuts a machine down.",
+      "related": [
+        "usr/lib/pam.d/",
+        "etc/pam.d/greetd",
+        "usr/lib/ssh/sshd_config.d/50-mios-hardened.conf",
+        "usr/lib/mios/agent-pipe/mios_pipe/auth.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/devices.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/shared_login.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/gate.py",
+        "usr/libexec/mios/mios-sign-in-helper",
+        "usr/libexec/mios/db/mios-login-db.py",
+        "usr/libexec/mios/mios-credential",
+        "usr/lib/mios/mios_credentials.py",
+        "usr/libexec/mios/mios-usbguard",
+        "etc/usbguard/rules.conf",
+        "usr/lib/usbguard/usbguard-daemon.conf",
+        "usr/libexec/mios/mios-luks-enroll",
+        "usr/libexec/mios/sec/mios-luks-rotate",
+        "usr/libexec/mios/sec/fido2_enroll.py",
+        "usr/libexec/mios/sec/fido2_manager.py",
+        "usr/share/mios/quickshell/PolkitPrompt.qml",
+        "etc/xdg/hypr/hypridle.conf",
+        "usr/share/mios/mios.toml [identity] [auth] [shared_login] [tailscale.serve.routes] [security.credential_apply] [security.operator_tier] [security.usb_approvals] [security.disk_encryption] [security.luks] [security.luks_rotate] [storage.backup]"
       ],
       "functions": [],
       "doc": null,

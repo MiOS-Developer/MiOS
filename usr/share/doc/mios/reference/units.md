@@ -107,6 +107,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-hermes-browser.service` | `usr/lib/systemd/system` | MiOS' Hermes-Browser (ChromeDev w/ CDP for Hermes-Agent) |
 | `mios-hermes-firstboot.service` | `usr/lib/systemd/system` | MiOS' Hermes-Agent first-boot config + key generation |
 | `mios-hermes-tail.service` | `usr/lib/systemd/system` | MiOS' Hermes journal tail (in-flight status -> OWUI emitter) |
+| `mios-home.container` | `usr/share/containers/systemd` | MiOS' people: who may sign in |
 | `mios-hybrid.target` | `usr/lib/systemd/system` | MiOS' Hybrid role (desktop + k3s + ceph-osd) |
 | `mios-hyperv-enhanced.service` | `usr/lib/systemd/system` | MiOS' Hyper-V Enhanced Session Setup (gnome-remote-desktop) |
 | `mios-ibus.service` | `usr/lib/systemd/user` | MiOS input methods (IBus daemon) |
@@ -288,8 +289,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (274 unit(s)) -->
-<!-- derived from tracked unit files (267 unit(s)) -->
-<!-- derived from tracked unit files (273 unit(s)) -->
-<!-- derived from tracked unit files (271 unit(s)) -->
+<!-- derived from tracked unit files (281 unit(s)) -->
 <!-- /MIOS-GEN:units -->

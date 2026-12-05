@@ -100,9 +100,26 @@ min_keys = 9
 keys = ["MIOS_USER_PASSWORD_HASH", "MIOS_FORGE_ADMIN_PASSWORD", "MIOS_GITHUB_TOKEN", "MIOS_IDENTITY_DEFAULT_PASSWORD", "MIOS_IDENTITY_ADMIN_PASSWORD", "MIOS_OPERATOR_PASSWORD", "MIOS_PORTAL_PASSWORD", "MIOS_TTYD_AUTH_PASS", "MIOS_OWUI_ADMIN_PASSWORD", "MIOS_GUACAMOLE_PASSWORD", "MIOS_GUACAMOLE_VNC_PASSWORD", "MIOS_GUACAMOLE_RDP_PASSWORD", "MIOS_RDP_GNOME_PASSWORD", "MIOS_GUACAMOLE_SSH_KEY", "MIOS_GUACAMOLE_SSH_PASSPHRASE", "MIOS_GUACAMOLE_WINDOWS_PASSWORD", "MIOS_GUACAMOLE_WINDOWS_ADMIN_PASSWORD", "MIOS_SUNSHINE_WEB_PASSWORD", "MIOS_SUNSHINE_WINDOWS_WEB_PASSWORD"]
 paths = ["identity.default_password", "identity.admin_password", "portal.password", "portal.secret", "ttyd.auth_pass", "auth.password_hash", "auth.password", "auth.luks_passphrase", "field.sysrescue.password", "autounattend.service.svc_password", "autounattend.accounts.password", "pgvector.pass", "field.sysrescue.wipe_passphrase", "adguard.admin_password_bcrypt"]
 [security.credential_apply]
-surfaces = ["portal", "forge", "code_server", "ttyd", "owui", "shadow", "ssh", "ssh_ca", "ssh_host_trust"]
+surfaces = ["portal", "forge", "code_server", "ttyd", "owui", "shadow", "ssh", "ssh_ca", "ssh_host_trust", "guacamole", "login_db", "second_factor"]
 retry_backoff_s = 300
 retry_backoff_max_s = 86400
+[security.sign_in]
+mode = "dry-run"
+services = ["login", "greetd", "hyprlock", "cockpit", "mios-rdp", "wayvnc", "mios-remote-login", "portal", "guacamole"]
+methods = ["fido2", "totp", "approval"]
+ssh_password = false
+approval_timeout_s = 60
+approval_max_pending = 3
+approval_without_number = true
+notify_connections = true
+[security.sign_in.totp]
+digits = 6
+period_s = 30
+window = 1
+[security.sign_in.fido2]
+origin = "pam://mios"
+user_presence = true
+pin = false
 [security.operator_tier]
 values = ["identity.default_password", "portal.password", "ttyd.auth_pass"]
 lines = ["auth.existing_ssh_key"]
@@ -130,6 +147,24 @@ forwarders = ["tailscaled.service", "mios-ai-legacy-forward.service"]
 [security.usb_approvals]
 machines = ["mios-b550", "mios-x870e"]
 max_age_s = 3600
+[security.keys]
+mode = "dry-run"
+presence = ["fido2", "stick"]
+machines = []
+witness = true
+removal_grace_min = 15
+mesh_absence_h = 48
+warn_before_min = [1440, 720, 360, 60, 10]
+boot_grace_min = 30
+postpone_h = 24
+exchange_interval_s = 60
+max_record_age_s = 600
+screen_types = ["wayland", "x11", "mir"]
+screen_services = ["greetd", "mios-remote-login"]
+usb_rules_file = "/etc/mios/keys/usb-rules.toml"
+[security.keys.fido2]
+credential_id = ""
+public_key = ""
 [security.mcp_sandbox]
 enable = false
 write_allowed_paths = ["/tmp/mios-mcp", "/var/lib/mios/ai"]
@@ -141,6 +176,9 @@ mode = "tpm2"
 pcrs = [7, 14]
 recovery = true
 backend = "systemd-cryptenroll"
+unlock = ["fido2", "password", "recovery"]
+token_timeout_s = 30
+backup_max_age_h = 24
 portable_token = "fido2"
 [security.mtls]
 enable = false
@@ -159,8 +197,8 @@ key_length_bytes = 64
 [firewall]
 open_ports = ["forge_http", "open_webui", "code_server", "searxng", "cockpit", "hermes_dashboard", "llm_light", "pgvector", "cockpit_link", "adguard_ui", "ssh", "forge_ssh", "llm_heavy", "cpu_node", "rpc_igpu", "ssh_ca", "agent_pipe", "cockpit_internal", "whisper", "piper", "otelcol_otlp", "otelcol_ui", "guacamole_web", "ceph_dashboard"]
 open_udp_ports = ["node"]
-tailnet_services = ["ssh", "cockpit", "samba", "nfs", "rpc-bind", "mountd", "libvirt"]
-retired_tailnet_services = ["high-availability", "kubelet"]
+tailnet_services = ["ssh", "cockpit", "samba", "nfs", "rpc-bind", "mountd", "libvirt", "high-availability"]
+retired_tailnet_services = ["kubelet"]
 [firewall.windows]
 expose = ["forge_http", "open_webui", "cockpit", "llm_light", "cpu_node", "llm_heavy", "code_server", "guacamole_web", "rdp", "rdp_gnome", "ssh_wsl", "vnc"]
 profiles = ["Private", "Domain"]
@@ -600,9 +638,11 @@ machine = ""
 certificate_days = 3650
 takeover = "command"
 patroni_version = "4.1.5"
-interface = "tailscale0"
+interface = ""
 connections = ["hostssl  login        +portal   all  cert", "hostssl  replication  +portal   all  cert", "local    all          postgres       trust", "local    replication  +portal        trust"]
-tables = "BEGIN;\n\nCREATE TABLE account (\n    name          text PRIMARY KEY CHECK (name ~ '^[a-z_][a-z0-9_-]{0,30}$'),\n    kind          text NOT NULL DEFAULT 'user' CHECK (kind = 'user'),\n    display       text,\n    uid           integer UNIQUE CHECK (uid >= 1000),       -- the user number on every machine\n    gid           integer,\n    groups        text,\n    is_admin      boolean NOT NULL DEFAULT false,\n    os_targets    text NOT NULL DEFAULT 'none',             -- both | linux | windows | none\n    -- A hash, or nothing. Nothing means a locked login; an empty or plain text can never be one.\n    password_hash text CHECK (password_hash ~ '^\\$[0-9a-z]+\\$[A-Za-z0-9./$=,+-]+$'),\n    enabled       boolean NOT NULL DEFAULT true,\n    home_dir      text,\n    shell         text,\n    meta          jsonb,\n    created_at    timestamptz NOT NULL DEFAULT now(),\n    CONSTRAINT the_owner_can_sign_in CHECK (uid IS DISTINCT FROM 1000 OR (enabled AND is_admin AND password_hash IS NOT NULL))\n);\n\n-- As in schema-init.sql.\nCREATE TABLE portal_client (\n    client_id     text PRIMARY KEY,\n    redirect_uris text NOT NULL,\n    created       double precision NOT NULL,\n    allowed       integer NOT NULL\n);\nCREATE TABLE portal_code (\n    code_hash    text PRIMARY KEY,\n    client_id    text NOT NULL,\n    redirect_uri text NOT NULL,\n    resource     text NOT NULL,\n    challenge    text NOT NULL,\n    login        text NOT NULL,\n    expires      double precision NOT NULL\n);\nCREATE TABLE portal_session (\n    id       text PRIMARY KEY,\n    login    text NOT NULL,\n    host     text NOT NULL,\n    username text NOT NULL,\n    password text NOT NULL,\n    expires  double precision NOT NULL,\n    device   text\n);\n\n-- The last [pgvector].copies nightly dumps of each machine's own database (mios-pgvector-copy). A machine adds and\n-- removes only its own; every machine may read them all, so a lost one is restored on another.\nCREATE TABLE machine_copy (\n    machine text NOT NULL,\n    taken   timestamptz NOT NULL,\n    dump    bytea NOT NULL,\n    PRIMARY KEY (machine, taken)\n);\nALTER TABLE machine_copy ENABLE ROW LEVEL SECURITY;\nCREATE POLICY every_machine_reads ON machine_copy FOR SELECT USING (true);\nCREATE POLICY adds_its_own ON machine_copy FOR INSERT WITH CHECK (machine = current_user);\nCREATE POLICY removes_its_own ON machine_copy FOR DELETE USING (machine = current_user);\n\n-- Each machine signs in as itself, with a role that mios-login-db.py makes.\n-- It reads the people and never changes them. People are switched off, not deleted, so nobody gets an old user number.\nCREATE ROLE portal NOLOGIN;\nGRANT SELECT ON account TO portal;\nGRANT SELECT, INSERT, UPDATE, DELETE ON portal_client, portal_code, portal_session TO portal;\nGRANT SELECT, INSERT, DELETE ON machine_copy TO portal;\n\nCOMMIT;\n"
+socket = ""
+tables = "BEGIN;\n\nCREATE TABLE account (\n    name          text PRIMARY KEY CHECK (name ~ '^[a-z_][a-z0-9_-]{0,30}$'),\n    kind          text NOT NULL DEFAULT 'user' CHECK (kind = 'user'),\n    display       text,\n    uid           integer UNIQUE CHECK (uid >= 1000),       -- the user number on every machine\n    gid           integer,\n    groups        text,\n    is_admin      boolean NOT NULL DEFAULT false,\n    os_targets    text NOT NULL DEFAULT 'none',             -- both | linux | windows | none\n    -- A hash, or nothing. Nothing means a locked login; an empty or plain text can never be one.\n    password_hash text CHECK (password_hash ~ '^\\$[0-9a-z]+\\$[A-Za-z0-9./$=,+-]+$'),\n    enabled       boolean NOT NULL DEFAULT true,\n    home_dir      text,\n    shell         text,\n    meta          jsonb,\n    created_at    timestamptz NOT NULL DEFAULT now(),\n    CONSTRAINT the_owner_can_sign_in CHECK (uid IS DISTINCT FROM 1000 OR (enabled AND is_admin AND password_hash IS NOT NULL))\n);\n\n-- As in schema-init.sql.\nCREATE TABLE portal_client (\n    client_id     text PRIMARY KEY,\n    redirect_uris text NOT NULL,\n    created       double precision NOT NULL,\n    allowed       integer NOT NULL\n);\nCREATE TABLE portal_code (\n    code_hash    text PRIMARY KEY,\n    client_id    text NOT NULL,\n    redirect_uri text NOT NULL,\n    resource     text NOT NULL,\n    challenge    text NOT NULL,\n    login        text NOT NULL,\n    expires      double precision NOT NULL\n);\nCREATE TABLE portal_session (\n    id       text PRIMARY KEY,\n    login    text NOT NULL,\n    host     text NOT NULL,\n    username text NOT NULL,\n    password text NOT NULL,\n    expires  double precision NOT NULL,\n    device   text\n);\n\n-- The last [pgvector].copies nightly dumps of each machine's own database (mios-pgvector-copy). A machine adds and\n-- removes only its own; every machine may read them all, so a lost one is restored on another.\nCREATE TABLE machine_copy (\n    machine text NOT NULL,\n    taken   timestamptz NOT NULL,\n    dump    bytea NOT NULL,\n    PRIMARY KEY (machine, taken)\n);\nALTER TABLE machine_copy ENABLE ROW LEVEL SECURITY;\nCREATE POLICY every_machine_reads ON machine_copy FOR SELECT USING (true);\nCREATE POLICY adds_its_own ON machine_copy FOR INSERT WITH CHECK (machine = current_user);\nCREATE POLICY removes_its_own ON machine_copy FOR DELETE USING (machine = current_user);\n\n-- Each machine signs in as itself, with a role that mios-login-db.py makes.\n-- It reads the people and never changes them, except what `upgrade` below allows. People are switched off, not deleted,\n-- so nobody gets an old user number.\nCREATE ROLE portal NOLOGIN;\nGRANT SELECT ON account TO portal;\nGRANT SELECT, INSERT, UPDATE, DELETE ON portal_client, portal_code, portal_session TO portal;\nGRANT SELECT, INSERT, DELETE ON machine_copy TO portal;\n\nCOMMIT;\n"
+upgrade = "SET LOCAL synchronous_commit = local;\nSET LOCAL lock_timeout = '5s';\nSET LOCAL statement_timeout = '30s';\nGRANT UPDATE (password_hash) ON account TO portal;\nCREATE TABLE IF NOT EXISTS second_factor (\n    name   text PRIMARY KEY REFERENCES account (name),\n    secret text NOT NULL CHECK (secret ~ '^[A-Z2-7]{16,128}$'),\n    since  double precision NOT NULL\n);\nGRANT SELECT, INSERT, UPDATE, DELETE ON second_factor TO portal;\n"
 [shared_login.settings]
 listen_addresses = "127.0.0.1"
 ssl = "on"
@@ -660,7 +700,7 @@ nav = [
 { id = "home", label = "Home", services = ["searxng"] },
 { id = "chat", label = "AI chat", services = ["open_webui"] },
 { id = "overview", label = "Overview", group = "System", cockpit = "/system", services = ["cockpit"] },
-{ id = "services", label = "Containers & services", group = "System", cockpit = "/system/services" },
+{ id = "services", label = "Containers & services", group = "System", cockpit = "/system/services", services = ["headlamp"] },
 { id = "storage", label = "Storage", group = "System", cockpit = "/storage", services = ["ceph_dashboard"] },
 { id = "network", label = "Networking", group = "System", cockpit = "/network", services = ["adguard_ui"] },
 { id = "logs", label = "Logs", group = "System", cockpit = "/system/logs", services = ["otelcol_ui"] },
@@ -678,6 +718,7 @@ lanes = ["llm_light", "cpu_node", "llm_heavy", "agent_pipe"]
 hide_apps = ["portal", "mcp_gateway", "ttyd_bash", "ttyd_powershell", "llm_light", "llm_heavy", "cpu_node", "hermes", "radosgw", "whisper", "piper", "chrome_cdp", "local_forge_repo", "open_webui_tailnet"]
 [portal.home.labels]
 open_webui = "Open WebUI"
+headlamp = "Cluster (Headlamp)"
 cockpit = "Cockpit"
 guacamole_web = "Guacamole"
 code_server = "code-server"
@@ -1965,7 +2006,7 @@ total_timeout_sec = 120
 node_ip = ""
 machines = []
 volume = ""
-flannel_iface = "tailscale0"
+flannel_iface = ""
 fsync_p99_ms = 10
 lost_after_s = 300
 disable = ["traefik", "servicelb"]
@@ -1973,7 +2014,8 @@ namespace = "mios"
 ipset = "mios-cluster"
 cluster_cidr = "10.42.0.0/16"
 service_cidr = "10.43.0.0/16"
-pod_zone = "trusted"
+pod_zone = "mios-pods"
+pod_ports = ["k3s_api/tcp", "k3s_kubelet/tcp", "adguard_dns/udp", "adguard_dns/tcp"]
 retired_node = "mios-system"
 channel_url = "https://update.k3s.io/v1-release/channels"
 download_url = "https://github.com/k3s-io/k3s/releases/download"
@@ -6734,7 +6776,7 @@ level = "v1"
 ld_so_hwcaps_autoselect = true
 native_rebuild = false
 [packages]
-sections = ["base", "mcp", "security", "utils", "build-toolchain", "containers", "cockpit", "storage", "virt", "guests", "gpu-mesa", "gpu-nvidia", "gpu-nvidia-runtime", "gpu-amd-compute", "gpu-intel-compute", "gnome", "gnome-core-apps", "phosh", "ai", "k3s", "k3s-selinux-build", "cockpit-plugins-build", "sbom-tools", "uki", "self-build", "network-discovery", "updater", "wintools", "gaming", "steam", "nut", "ceph", "freeipa", "looking-glass-build", "android", "wayvnc-build"]
+sections = ["base", "mcp", "security", "utils", "build-toolchain", "containers", "cockpit", "storage", "virt", "guests", "gpu-mesa", "gpu-nvidia", "gpu-nvidia-runtime", "gpu-amd-compute", "gpu-intel-compute", "gnome", "gnome-core-apps", "phosh", "ai", "k3s", "k3s-selinux-build", "cockpit-plugins-build", "sbom-tools", "uki", "self-build", "network-discovery", "updater", "wintools", "gaming", "steam", "nut", "ceph", "freeipa", "ha", "looking-glass-build", "android", "wayvnc-build"]
 [packages.windows]
 enable = true
 pkgs = ["Git.Git", "Microsoft.PowerShell", "chrisant996.Clink", "Microsoft.WSL", "Microsoft.WindowsTerminal", "7zip.7zip", "Microsoft.VCRedist.2015+.x64", "Python.Python.3.14", "sharkdp.bat", "sharkdp.fd", "BurntSushi.ripgrep.MSVC", "junegunn.fzf", "jqlang.jq", "GitHub.cli", "aristocratos.btop4win", "arndawg.tmux-windows", "fastfetch-cli.fastfetch", "Anchore.Syft", "Tailscale.Tailscale"]
@@ -6865,6 +6907,9 @@ pkgs = ["ceph-common", "cephadm", "ceph-fuse", "ceph-selinux"]
 [packages.k3s]
 enable = true
 pkgs = ["container-selinux"]
+[packages.ha]
+enable = true
+pkgs = ["pacemaker", "corosync", "pcs", "fence-agents-all", "fence-virt", "resource-agents", "sbd", "booth", "booth-core", "booth-test", "dlm", "corosync-qdevice", "corosync-qnetd", "pcs-web-ui", "cockpit-ha-cluster", "libqb", "libibverbs"]
 [packages.hyprland]
 enable = true
 pkgs = ["hyprland", "hyprland-guiutils", "greetd", "cage", "tuigreet", "hyprlock", "hypridle", "alacritty", "plocate", "rofi", "qt6ct", "layer-shell-qt", "qt5ct", "adw-gtk3-theme", "xorg-x11-server-Xwayland", "wayland-protocols-devel", "grim", "slurp", "wl-clipboard", "swappy", "python3-evdev", "python3-gobject", "playerctl"]
@@ -7214,7 +7259,7 @@ repo = "https://github.com/mios-developer/MiOS.git"
 bootstrap_repo = "https://github.com/mios-developer/mios-bootstrap.git"
 dev_loop_repo = "https://github.com/mios-developer/-dev-loop.git"
 micro_repo = "https://github.com/mios-developer/mios-micro.git"
-non_addressable = ["adguard_dns", "adguard_ui", "agent_pipe", "agent_share", "arbiter", "ceph_dashboard", "mcp_gateway", "cockpit_internal", "crawl4ai", "crawl4ai_internal", "field_live_chat", "firecrawl_internal", "hermes", "llm_heavy", "llm_light", "llm_distributed", "login_db", "node", "pgvector", "pgvector_internal", "chrome_cdp_worker", "cockpit_link", "cpu_node", "daemon_agent", "devpod_agent", "igpu", "win_llm_light", "firecrawl", "forge_ssh", "guacamole_web", "guacd", "open_webui_app", "open_webui_tailnet", "headscale", "hermes_dashboard", "llm_igpu", "rpc_igpu", "k3s_api", "mcp", "model_router", "opencode_gateway", "oscontrol", "otelcol_otlp", "piper", "portal_tailnet", "pxe_hub_api", "radosgw", "rdp", "rdp_gnome", "redis", "registry", "registry_internal", "windows_rdp", "ssh_wsl", "ssh", "ssh_ca", "tailnet_https", "ttyd_bash", "ttyd_powershell", "whisper", "open_terminal", "sunshine_https", "sunshine", "sunshine_web", "sunshine_video", "sunshine_control", "sunshine_audio", "sunshine_rtsp", "steam_stream_udp", "steam_remote_play", "steam_stream_tcp", "vnc", "vnc_live"]
+non_addressable = ["adguard_dns", "adguard_ui", "agent_pipe", "agent_share", "arbiter", "ceph_dashboard", "mcp_gateway", "cockpit_internal", "crawl4ai", "crawl4ai_internal", "field_live_chat", "firecrawl_internal", "hermes", "llm_heavy", "llm_light", "llm_distributed", "login_db", "login_db_api", "login_db_vote", "login_db_vote_peer", "node", "pgvector", "pgvector_internal", "chrome_cdp_worker", "cockpit_link", "cpu_node", "daemon_agent", "devpod_agent", "igpu", "win_llm_light", "firecrawl", "forge_ssh", "guacamole_web", "guacd", "open_webui_app", "open_webui_tailnet", "headscale", "hermes_dashboard", "llm_igpu", "rpc_igpu", "k3s_api", "k3s_etcd", "k3s_etcd_peer", "k3s_vxlan", "k3s_kubelet", "kube_vip_metrics", "mcp", "model_router", "opencode_gateway", "oscontrol", "otelcol_otlp", "piper", "portal_tailnet", "pxe_hub_api", "radosgw", "rdp", "rdp_gnome", "redis", "registry", "registry_internal", "windows_rdp", "ssh_wsl", "ssh", "ssh_ca", "tailnet_https", "ttyd_bash", "ttyd_powershell", "whisper", "open_terminal", "sunshine_https", "sunshine", "sunshine_web", "sunshine_video", "sunshine_control", "sunshine_audio", "sunshine_rtsp", "steam_stream_udp", "steam_remote_play", "steam_stream_tcp", "vnc", "vnc_live"]
 [generator]
 placeholders = ["FEDORA_VERSION", "MIOS_VERSION", "MIOS_VERSIONS_FEDORA", "MIOS_LLAMACPP_CPU_NODE_MODEL_FILE", "MIOS_LLAMACPP_CPU_NODE_CONTEXT", "MIOS_LLAMACPP_CPU_NODE_CACHE_TYPE", "MIOS_LLAMACPP_CPU_NODE_THREADS", "MIOS_LLAMACPP_HEAVY_MODEL_FILE", "MIOS_LLAMACPP_HEAVY_CONTEXT", "MIOS_LLAMACPP_HEAVY_CACHE_TYPE", "MIOS_LLAMACPP_HEAVY_DEVICE", "MIOS_LLAMACPP_HEAVY_DEVICE_GID", "MIOS_LLAMACPP_HEAVY_LLAMA_DEVICE", "MIOS_LLAMACPP_HEAVY_GPU_LAYERS", "MIOS_LLAMACPP_HEAVY_FIT_TARGET_MIB", "MIOS_PORTS_SUNSHINE", "MIOS_PORTS_SUNSHINE_WEB"]
 [versions]
@@ -7678,7 +7723,7 @@ front_door = true
 path = "/"
 upstream = "portal_tailnet"
 require_auth = true
-auth_probe_paths = ["/", "/v1/chat/completions", "/a2a", "/configure", "/v1", "/iostest", "/portal/stats", "/portal/status", "/portal/status.js", "/portal/service/0", "/portal/swarm", "/portal/administrator", "/portal/configurator", "/portal/config", "/portal/config/status", "/portal/app/webresearch", "/portal/app/webresearch/render", "/portal/app/webresearch/stream", "/skills/list", "/skills/show", "/skills/openai-tools", "/skills/run", "/dci/schema", "/dci/deliberate", "/kg/lookup", "/mios.html", "/portal/terminal/0", "/portal/search", "/portal/proxy/0", "/portal/proxy/0/0", "/portal/session", "/portal/home.json", "/portal/home.js", "/portal/home/desktops", "/portal/desktop", "/portal/classic", "/portal/device", "/portal/devices", "ws:/v1/events/ws", "ws:/portal/term/0", "ws:/portal/proxy/0/0"]
+auth_probe_paths = ["/", "/v1/chat/completions", "/a2a", "/configure", "/v1", "/iostest", "/portal/stats", "/portal/status", "/portal/status.js", "/portal/service/0", "/portal/swarm", "/portal/administrator", "/portal/configurator", "/portal/config", "/portal/config/status", "/portal/app/webresearch", "/portal/app/webresearch/render", "/portal/app/webresearch/stream", "/skills/list", "/skills/show", "/skills/openai-tools", "/skills/run", "/dci/schema", "/dci/deliberate", "/kg/lookup", "/mios.html", "/portal/terminal/0", "/portal/search", "/portal/proxy/0", "/portal/proxy/0/0", "/portal/session", "/portal/home.json", "/portal/home.js", "/portal/home/desktops", "/portal/desktop", "/portal/classic", "/portal/device", "/portal/devices", "/portal/second-step", "/portal/second-factor", "/portal/approvals", "/portal/approvals/answer", "/portal/approvals/open", "/portal/approvals/wait", "/portal/approvals/connected", "/portal/sign-in/password", "/portal/sign-in/second-factor", "ws:/v1/events/ws", "ws:/portal/term/0", "ws:/portal/proxy/0/0"]
 public_paths = ["/portal/device"]
 [tailscale.serve.routes.agent_share]
 enabled = false
@@ -7705,6 +7750,7 @@ path = "/"
 upstream = "code_server"
 require_auth = true
 credential = "code_server"
+through_portal = true
 [tailscale.serve.routes.ttyd_bash]
 enabled = false
 proto = "https"
@@ -7763,9 +7809,11 @@ auth_probe_paths = ["/clusters/main/api", "/clusters/main/version"]
 [tailscale.serve.routes.guacamole]
 enabled = true
 proto = "https"
+path = "/"
 upstream = "guacamole_web"
 require_auth = true
 auth_probe_paths = ["/guacamole/api/session/data/postgresql/users"]
+through_portal = true
 [tailscale.serve.routes.adguard]
 enabled = false
 proto = "https"
@@ -9181,6 +9229,7 @@ mios-powerd = ["service-plane"]
 mios-pxe-hub = ["controller", "service-plane"]
 mios-radosgw = ["service-plane"]
 mios-self-heal = ["service-plane"]
+mios-home = ["service-plane"]
 mios-sunshine = ["service-plane", "stream-host"]
 mios-whisper = ["service-plane"]
 mios-webtools-crawl4ai = ["service-plane"]
@@ -9815,7 +9864,7 @@ purged = ["DEDUP-CROSSSURFACE-[0-9]{2}", "DEDUP-STRUCTURAL-[0-9]{2}", "DEDUP-DIS
 [legibility]
 max_tracked_files = 4397
 max_bootstrap_files = 224
-max_tracked_mb = 715
+max_tracked_mb = 654
 tracked_mb_headroom = 1
 max_shell_lines = 62131
 max_ps_lines = 33043
