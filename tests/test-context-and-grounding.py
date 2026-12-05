@@ -86,11 +86,16 @@ class OwuiCompactionTaskDetectionTests(unittest.TestCase):
 
 class FetchPageThreeTierCascadeTests(unittest.TestCase):
     def test_fetch_page_cascades_web_extract_crawl4ai_and_firecrawl(self) -> None:
+        # Open WebUI's tool walks the formats of [verbs.fetch_page], lightest first; agent-pipe runs the verb's command
+        # (mios-wf-owui-launch: the container itself runs nothing).
+        import tomllib
         src = (ROOT / "usr/share/mios/owui/tools/mios_verbs.py").read_text(encoding="utf-8")
         self.assertIn("async def fetch_page(", src)
-        self.assertIn("mios-web-extract", src)
-        self.assertIn("mios-crawl --json", src)
-        self.assertIn("mios-firecrawl --json", src)
+        self.assertIn('("text", "index-md", "article-md", "stealth-md")', src)
+        self.assertNotIn("mios-web-extract", src)
+        cmd = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text(encoding="utf-8"))["verbs"]["fetch_page"]["cmd"]
+        for program in ("mios-web-extract", "mios-crawl --json", "mios-crawl --camoufox --json", "mios-firecrawl"):
+            self.assertIn(program, cmd)
 
 
 class MultiTurnContextBudget24kTests(unittest.TestCase):
