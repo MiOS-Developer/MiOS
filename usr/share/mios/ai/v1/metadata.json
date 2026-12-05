@@ -3,7 +3,7 @@
   "total_files_scanned": 4641,
   "total_metadata_entries": 3772,
   "total_hints": 3765,
-  "total_functions_indexed": 2928,
+  "total_functions_indexed": 2929,
   "total_related_links": 8074,
   "entries": [
     {
@@ -11503,6 +11503,7 @@
         "TestSidePanels",
         "TestChatAnswers",
         "TestBrowserFeatures",
+        "TestBuiltInModels",
         "TestWebAssistants",
         "TestGate",
         "TestStage"

@@ -14414,6 +14414,7 @@ desktop.portal.gecko.ai.page_tools  MIOS_DESKTOP_PORTAL_GECKO_AI_PAGE_TOOLS
 desktop.portal.gecko.ai.memories  MIOS_DESKTOP_PORTAL_GECKO_AI_MEMORIES
 desktop.portal.gecko.ai.chat_enabled  MIOS_DESKTOP_PORTAL_GECKO_AI_CHAT_ENABLED
 desktop.portal.gecko.ai.web_assistants  MIOS_DESKTOP_PORTAL_GECKO_AI_WEB_ASSISTANTS
+desktop.portal.gecko.ai.builtin_models  MIOS_DESKTOP_PORTAL_GECKO_AI_BUILTIN_MODELS
 desktop.portal.gecko.ai.search_suggestions  MIOS_DESKTOP_PORTAL_GECKO_AI_SEARCH_SUGGESTIONS
 desktop.portal.gecko.ai.chat_shortcuts  MIOS_DESKTOP_PORTAL_GECKO_AI_CHAT_SHORTCUTS
 desktop.portal.gecko.ai.page_chars  MIOS_DESKTOP_PORTAL_GECKO_AI_PAGE_CHARS
