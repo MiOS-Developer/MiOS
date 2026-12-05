@@ -327,6 +327,23 @@ class TestPass(unittest.TestCase):
         self.assertIn("gaboo: uid 2000, not an administrator", lines[0])
 
 
+class TestInstallStep(unittest.TestCase):
+    def test_a_refused_entry_does_not_stop_an_overlay_half_way(self):
+        """automation/13-accounts-db.sh: status 5 (an entry refused) is reported and the step goes on; 6 stops it."""
+        import subprocess
+        text = (ROOT / "automation/13-accounts-db.sh").read_text(encoding="utf-8")
+        snippet = text[text.index("_people_status=0"):text.index("esac", text.index("_people_status=0")) + 4]
+        for status, want_rc, want_warned in ((0, 0, False), (5, 0, True), (6, 6, False)):
+            with self.subTest(status=status):
+                # mios-people stands in as a shell function: nothing is installed or run from a temporary folder.
+                script = (f"set -euo pipefail\npython3() {{ return {status}; }}\nmios_warn() {{ echo WARNED; }}\n"
+                          + snippet + "\necho AFTER\n")
+                done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+                self.assertEqual(done.returncode, want_rc, done.stderr)
+                self.assertEqual("WARNED" in done.stdout, want_warned)
+                self.assertEqual("AFTER" in done.stdout, want_rc == 0)
+
+
 def login(name, uid, shell="/bin/bash"):
     return types.SimpleNamespace(pw_name=name, pw_uid=uid, pw_shell=shell)
 

@@ -25,10 +25,17 @@ for _unit in mios-people.service mios-people.timer; do
     _install_from_tree -m 0644 "$(dirname "$0")/../usr/lib/systemd/system/$_unit" "/usr/lib/systemd/system/$_unit"
 done
 
-# The people of mios.toml ([users.<name>], SSOT ADDS USERS): an image, an overlay or a package installation
-# whose mios.toml declares someone it cannot render stops here, not on the first start.
+# The people of mios.toml ([users.<name>], SSOT ADDS USERS). A mios.toml that cannot say who the people are (status 6)
+# stops here. A refused entry (status 5) is reported and the installation goes on: mios-people leaves that person's
+# rows as they are, so stopping here would only leave an overlay half done.
 mios_log "People declared in mios.toml"
-python3 /usr/libexec/mios/mios-people --validate
+_people_status=0
+python3 /usr/libexec/mios/mios-people --validate || _people_status=$?
+case "$_people_status" in
+    0) ;;
+    5) mios_warn "mios.toml refuses a [users.<name>] entry (above): nothing changes for that person until it is fixed" ;;
+    *) exit "$_people_status" ;;
+esac
 
 rm -f /etc/nss-pgsql.conf /etc/nss-pgsql-root.conf /etc/pam_pgsql.conf
 
