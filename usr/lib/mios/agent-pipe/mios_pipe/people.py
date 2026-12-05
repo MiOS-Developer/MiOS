@@ -36,9 +36,13 @@ def _hash(text):
     return hashlib.sha256((text or "").encode()).hexdigest()
 
 
+_SERVING = False        # this process is mios-home (serve)
+
+
 async def _db(sql, params=None):
-    """The shared login database, or this machine's own one through the Portal's code."""
-    if shared_login.enabled():
+    """In mios-home the shared login database itself; in the Portal its one way to the database (auth._db), which asks
+    the shared one too once the machines share it."""
+    if _SERVING:
         return await shared_login.ask(sql, params)
     from mios_pipe import auth
     return await auth._db(sql, params)
@@ -339,8 +343,10 @@ async def _answer(reader, writer, service):
 
 async def serve(path, service):
     """Answer on this socket. `service` is the account of the Portal."""
+    global _SERVING
     if not shared_login.enabled():
         raise SystemExit("mios-home: the machines share no login database yet ([shared_login])")
+    _SERVING = True
     with suppress(FileNotFoundError):
         os.unlink(path)
     server = await asyncio.start_unix_server(functools.partial(_answer, service=service), path, limit=1 << 20)
