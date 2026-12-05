@@ -2153,6 +2153,7 @@ class TestApply(unittest.TestCase):
         os.mkdir(self.agents)
         self.surfaces = '["portal", "forge", "code_server", "ttyd", "shadow"]'
         self.backoff = 300
+        self.idle = ""          # [security.credential_apply] activate_when_idle + tcp_tables lines
 
     def _vendor(self) -> str:
         d = self.d
@@ -2168,10 +2169,17 @@ var_credential_apply_dir = "${{MIOS_VAR_DIR}}/ledger"
 var_ide_dir = "{self.agents}"
 libexec_dir = "{d}/libexec"
 run_credential_inbox_dir = "{d}/inbox"
+run_credential_status = "{d}/status/credential-status.json"
 [network]
 loopback = "127.0.0.1"
 [ports]
 forge_http = {self.srv.server_address[1]}
+code_server = 8900
+guacamole_web = 8220
+[guacamole]
+login_password_keys = ["MIOS_GUACAMOLE_PASSWORD", "MIOS_OPERATOR_PASSWORD"]
+[containers.mios-guacamole.Container]
+ContainerName = "mios-guacamole"
 [units]
 forge = "mios-forge.service"
 agent_pipe = "mios-agent-pipe.service"
@@ -2190,6 +2198,7 @@ app_ini = "/data/gitea/conf/app.ini"
 surfaces = {self.surfaces}
 retry_backoff_s = {self.backoff}
 retry_backoff_max_s = 86400
+{self.idle}
 [tailscale.serve]
 enabled = false
 '''
@@ -2569,6 +2578,109 @@ enabled = false
         result = self._apply("portal", "code_server", "ttyd")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len([c for c in self._recorded()[calls:] if "try-restart" in c["argv"]]), 4)
+
+    # ---- Guacamole takes the one password (owner 15:40: it rejected the SSOT username and password)
+    def _secrets(self):
+        p = os.path.join(self.d, "secrets.env")
+        return (open(p, encoding="utf-8").read(), stat.S_IMODE(os.stat(p).st_mode)) if os.path.exists(p) else (None, None)
+
+    def test_guacamole_login_is_the_operator_credential_in_secrets_env(self):
+        self.surfaces = '["guacamole"]'
+        _envfile(self.d, "secrets.env", "MIOS_GUACAMOLE_VNC_PASSWORD=fixture-vnc\nMIOS_GUACAMOLE_PASSWORD=fixture-old\n")
+        r = self._apply("guacamole")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("guacamole: changed", r.stderr)
+        text, mode = self._secrets()
+        self.assertEqual(mode, 0o600)
+        self.assertEqual(text.splitlines(), ["MIOS_GUACAMOLE_VNC_PASSWORD=fixture-vnc", f"MIOS_GUACAMOLE_PASSWORD={OP_PASS}"],
+                         "the other keys are kept and the login line appears once")
+        self.assertIn(["systemctl", "--no-block", "try-restart", "mios-guacamole.service"], [c["argv"] for c in self._recorded()],
+                      "Guacamole renders its login again at its next start (ExecStartPre)")
+        self._assert_private(r)
+        calls = len(self._recorded())
+        r = self._apply("guacamole")
+        self.assertIn("guacamole: unchanged", r.stderr)
+        self.assertFalse([c for c in self._recorded()[calls:] if "try-restart" in c["argv"]])
+        self.assertEqual(self._apply("--check", "guacamole").returncode, 0)
+
+    def test_guacamole_never_takes_a_vendor_default_or_an_unread_key(self):
+        self.surfaces = '["guacamole"]'
+        r = self._apply("guacamole", password=None)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("guacamole: skipped (no operator-set credential", r.stderr)
+        self.assertEqual(self._secrets(), (None, None))
+        vendor = self._vendor
+        self._vendor = lambda: vendor().replace('login_password_keys = ["MIOS_GUACAMOLE_PASSWORD", "MIOS_OPERATOR_PASSWORD"]',
+                                                'login_password_keys = ["MIOS_OPERATOR_PASSWORD"]')
+        r = self._apply("guacamole")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("must name MIOS_GUACAMOLE_PASSWORD first", r.stderr)
+        self.assertEqual(self._secrets(), (None, None))
+
+    def test_guacamole_is_in_the_vendor_surfaces_and_reads_the_key_it_writes(self):
+        doc = mios_toml.vendor_tree(ROOT)
+        self.assertIn("guacamole", doc["security"]["credential_apply"]["surfaces"])
+        self.assertEqual(doc["guacamole"]["login_password_keys"][0], mc.GUACAMOLE_KEY)
+        self.assertEqual(doc["guacamole"]["login_user_source"], "identity.username", "the SSOT username, as everywhere")
+        self.assertIn("mios-guacamole", doc["containers"])
+
+    # ---- a changed password never waits forever (owner 15:40: code-server kept the old one)
+    def _tcp(self, *rows):
+        p = os.path.join(self.d, "tcp")
+        with open(p, "w", encoding="ascii") as fh:
+            fh.write("  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n")
+            for n, (local, remote, st) in enumerate(rows):
+                fh.write(f"   {n}: {local} {remote} {st} 00000000:00000000 00:00000000 00000000  1000        0 1 1\n")
+        return p
+
+    def _status(self):
+        with open(os.path.join(self.d, "status", "credential-status.json"), encoding="utf-8") as fh:
+            return json.load(fh)["pending"]
+
+    def test_no_restart_activates_the_ide_once_nobody_is_connected(self):
+        tcp = self._tcp(("0100007F:22C4", "0100007F:C350", "01"),     # a browser's connection to code-server (8900)
+                        ("0100007F:C351", "0100007F:22C4", "01"),     # the proxy's own end: not a session of 8900
+                        ("0100007F:22C4", "00000000:0000", "0A"))     # the listener
+        self.idle = f'activate_when_idle = {{ code_server = "code_server" }}\ntcp_tables = ["{tcp}"]'
+        r = self._apply("--no-restart", "code_server")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("it waits until nobody is connected: 1 connection open", r.stderr)
+        self.assertFalse([c for c in self._recorded() if "try-restart" in c["argv"]], "a connected IDE session was cut")
+        st = self._status()
+        self.assertEqual(st["code_server"]["why"], "connected")
+        since = st["code_server"]["since"]
+        r = self._apply("--no-restart", "code_server")
+        self.assertEqual(self._status()["code_server"]["since"], since, "the wait keeps its start")
+        self._tcp(("0100007F:22C4", "00000000:0000", "0A"), ("0100007F:C351", "0100007F:22C4", "06"))
+        r = self._apply("--no-restart", "code_server")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("consumer activation pending", r.stderr)
+        self.assertIn(["systemctl", "--no-block", "try-restart", "mios-agents.service"], [c["argv"] for c in self._recorded()],
+                      "nobody is connected: the IDE restarts and takes the new password")
+        self.assertEqual(self._status(), {}, "the Portal stops saying it waits")
+
+    def test_no_restart_waits_when_the_socket_tables_cannot_be_read(self):
+        self.idle = f'activate_when_idle = {{ code_server = "code_server" }}\ntcp_tables = ["{self.d}/no-such-table"]'
+        r = self._apply("--no-restart", "code_server")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("somebody is connected", r.stderr)
+        self.assertFalse([c for c in self._recorded() if "try-restart" in c["argv"]])
+
+    def test_without_an_idle_listener_the_status_says_running(self):
+        r = self._apply("--no-restart", "portal", "code_server")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual({k: v["why"] for k, v in self._status().items()}, {"portal": "running", "code_server": "running"})
+        r = self._apply("portal")
+        self.assertEqual(set(self._status()), {"code_server"}, "a surface this run did not look at keeps its entry")
+
+    def test_vendor_ssot_names_the_idle_listeners(self):
+        doc = mios_toml.vendor_tree(ROOT)
+        idle = doc["security"]["credential_apply"]["activate_when_idle"]
+        for surface, key in idle.items():
+            self.assertIn(surface, mc.SURFACES)
+            self.assertIsInstance(doc["ports"][key], int, key)
+        self.assertEqual(set(idle), {"code_server", "guacamole"})
+        self.assertTrue(doc["paths"]["run_credential_status"].startswith("/run/"))
 
     def test_no_restart_prepares_inactive_consumers_for_their_next_start(self):
         result = self._apply("--no-restart", "portal", "code_server", "ttyd", extra={"FAKE_ACTIVE_STATE": "inactive"})

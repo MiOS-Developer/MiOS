@@ -421,7 +421,7 @@ After = "local-fs.target"
 Before = "mios-agent-pipe.service mios-agents.service mios-ttyd-bash.service mios-ttyd-powershell.service"
 
 [units."mios-credential-apply.service".Service]
-comment1 = "# No RemainAfterExit: the timer re-runs this unit, and an active unit cannot be re-triggered.\n# --verify re-proves the Forgejo login, so a recreated forge database is repaired too.\n# --no-restart prepares files and reports pending activation without terminating active agents or terminals."
+comment1 = "# No RemainAfterExit: the timer re-runs this unit, and an active unit cannot be re-triggered.\n# --verify re-proves the Forgejo login, so a recreated forge database is repaired too.\n# --no-restart prepares files and reports pending activation without terminating active agents or terminals;\n# a consumer of [security.credential_apply].activate_when_idle is restarted once nobody is connected to it."
 Type = "oneshot"
 ExecStart = "/usr/libexec/mios/mios-credential apply --all --verify --no-restart"
 TimeoutStartSec = "300s"
@@ -4329,6 +4329,12 @@ retry_backoff_max_s = 86400
 # sign-in (the owner, 5 December: "SSOT password now, behind Portal later"). ["code_server"] keeps the IDE, which has a
 # terminal, off the published password.
 own_login_on_default = []
+# A consumer that holds people's sessions (the IDE, Guacamole's browser desktops) takes a changed password at its
+# next restart; the timer's run (--no-restart) restarts it as soon as nobody is connected: no established TCP
+# connection on the listener of this [ports] key, read from tcp_tables (the kernel's socket tables). While somebody
+# is, it waits, and the Portal says so (<[paths].run_credential_status>).
+activate_when_idle = { code_server = "code_server", guacamole = "guacamole_web" }
+tcp_tables         = ["/proc/net/tcp", "/proc/net/tcp6"]
 
 # [security.sign_in] -- ADR-0033 D2/D3: every MiOS sign-in needs the password AND a second factor: the FIDO2 key
 # touched on this machine, a code of the owner's authenticator app, or the owner's yes on another MiOS screen. Host
@@ -14774,6 +14780,7 @@ codemode_workspace_root = "/var/lib/mios/codemode"          # WS-2 Code Mode gen
 # MIOS_OPERATOR_PASSWORD lives in <etc_dir>/secrets.env (Law 11, 0600 root).
 var_credential_apply_dir = "${MIOS_VAR_DIR}/credential-apply"
 run_credential_inbox_dir = "/run/mios/credential-inbox"
+run_credential_status    = "/run/mios/credential-status.json"   # 0644: surfaces still waiting to take a changed password (names and times, no credential); the Portal shows it
 var_agents_dir           = "${MIOS_VAR_DIR}/agents"            # mios-agents war-room home (/home/coder): agent CLI credentials + war-room state
 var_ide_dir              = "${MIOS_VAR_DIR}/ide"               # the IDE home ([ide]): code-server config.yaml (the login), user data, extensions, [workspace] checkouts
 var_tailscale_sync_dir   = "${MIOS_VAR_DIR}/tailscale-sync"    # [tailscale.serve] owned-route ledger (serve-owned.json)

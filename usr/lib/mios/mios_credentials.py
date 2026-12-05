@@ -703,7 +703,18 @@ class Ledger:
 
     def restart_queued(self, surface: str, unit: str) -> None:
         self._load()["_restart_pending"][surface].remove(unit)
+        if not self._load()["_restart_pending"][surface]:
+            (self._load().get("_pending_since") or {}).pop(surface, None)
         self._save()
+
+    def pending_since(self, surface: str, now: float) -> int:
+        """When this surface's activation began to wait (kept across runs; read-only ledgers report now)."""
+        since = self._load().setdefault("_pending_since", {})
+        if surface not in since:
+            since[surface] = int(now)
+            if not self.readonly:
+                self._save()
+        return int(since[surface])
 
     def managed_same(self, surface: str, fp: str, text: str) -> bool:
         return (self._load().get("_managed") or {}).get(surface) == self.fingerprint(surface + ":managed", fp, text)
@@ -841,8 +852,37 @@ def _inactive_consumer(unit: str, ctx=None) -> bool:
     return res.returncode == 0 and res.stdout.strip() in ("inactive", "failed")
 
 
+def _connected(port: int, tables) -> int | None:
+    """How many established TCP connections this machine's listener on `port` has, from the kernel's socket tables
+    (/proc/net/tcp and tcp6: the local address's port and state 01); None when no table can be read, which counts
+    as somebody connected."""
+    seen, read = 0, False
+    for table in tables:
+        try:
+            with open(table, encoding="ascii", errors="replace") as fh:
+                rows = fh.read().splitlines()[1:]
+        except OSError:
+            continue
+        read = True
+        for row in rows:
+            cols = row.split()
+            if len(cols) > 3 and cols[3] == "01" and cols[1].rpartition(":")[2].upper() == f"{port:04X}":
+                seen += 1
+    return seen if read else None
+
+
+def _idle_port(data: dict, surface: str) -> int | None:
+    """[security.credential_apply].activate_when_idle: the [ports] key of the listener whose sessions this surface's
+    consumer holds (the IDE's, Guacamole's); None for a surface that names none."""
+    key = _s((_sect(data, "security.credential_apply").get("activate_when_idle") or {}).get(surface)).strip()
+    port = _s(_sect(data, "ports").get(key)).strip() if key else ""
+    return int(port) if port.isdigit() and 0 < int(port) < 65536 else None
+
+
 def _retry_restarts(ctx) -> None:
-    """Queue asynchronously (dependents are After= this oneshot); clear only accepted jobs."""
+    """Queue asynchronously (dependents are After= this oneshot); clear only accepted jobs. Under --no-restart a
+    consumer that names an idle listener ([security.credential_apply].activate_when_idle) is restarted as soon as
+    nobody is connected to it, so a changed password never waits for the next reboot; while somebody is, it waits."""
     if ctx["check"]:
         return
     for unit in ctx["ledger"].pending_restarts(ctx["surface"]):
@@ -851,7 +891,15 @@ def _retry_restarts(ctx) -> None:
                 # Observe AFTER preparing files: a consumer starting during the write
                 # stays pending rather than being mistaken for an inactive consumer.
                 ctx["ledger"].restart_queued(ctx["surface"], unit)
-            continue
+                continue
+            port = ctx.get("idle_port")
+            if port is None:
+                continue
+            busy = _connected(port, ctx.get("tcp_tables") or ())
+            if busy != 0:
+                ctx["waiting"] = ("somebody is connected" if busy is None
+                                  else f"{busy} connection{'s' if busy != 1 else ''} open")
+                continue
         res = _run(_systemctl(ctx, unit) + ["--no-block", "try-restart", unit])
         ctx["restarted"].append(unit if res.returncode == 0 else f"{unit} (failed {res.returncode}; pending retry)")
         if res.returncode == 0:
@@ -1786,8 +1834,9 @@ GUACAMOLE_KEY = "MIOS_GUACAMOLE_PASSWORD"       # [guacamole].login_password_key
 def _apply_guacamole(data, user, secret, ctx):
     """Guacamole's file login takes the operator credential, as forge does: its renderer (`mios-gen render-guacamole`,
     the unit's ExecStartPre) reads the first of [guacamole].login_password_keys from secrets.env and keeps only its
-    SHA-256. This surface owns that one line of secrets.env (0600 root); a restart renders it again. Only an
-    operator-set credential is written, never a vendor default."""
+    SHA-256, with the connections (mios, gnome, mios-live, ...) under that login. This surface owns that one line of
+    secrets.env (0600 root); a restart renders it again. Only an operator-set credential is written, never a vendor
+    default."""
     import stat as _stat
     if not ctx["operator_set"]:
         ctx["no_record"] = True
@@ -2376,6 +2425,7 @@ def apply(surfaces, data: dict, *, check=False, verify=False, wait=False, bootst
                               "the vendor/host default (the operator tier no longer sets one): set a credential "
                               "in mios.html; nothing was changed")
     rc = 0
+    pending: dict = {}
     for surface in surfaces:
         if surface not in enabled:
             log(f"{surface}: skipped (not in [security.credential_apply].surfaces)")
@@ -2426,6 +2476,8 @@ def apply(surfaces, data: dict, *, check=False, verify=False, wait=False, bootst
                    "operator_set": _operator_set(got["tier"], taken),
                    "ledger": ledger, "surface": surface, "fingerprint": fp,
                    "user_units": _user_units(data),
+                   "idle_port": _idle_port(data, surface),
+                   "tcp_tables": [_s(t) for t in (policy.get("tcp_tables") or [])],
                    "restart_units": [_s(_sect(data, "units").get(key)).strip()
                                      for key in _RESTART_KEYS.get(surface, ())
                                      if _s(_sect(data, "units").get(key)).strip()]
@@ -2454,7 +2506,11 @@ def apply(surfaces, data: dict, *, check=False, verify=False, wait=False, bootst
                     rc = 1
                 else:
                     ctx["notes"].append(f"{surface}: files prepared; consumer activation pending "
-                                        + ("(restart enqueue will be retried)" if restart else "(--no-restart; active sessions kept)"))
+                                        + ("(restart enqueue will be retried)" if restart
+                                           else f"(--no-restart; it waits until nobody is connected: {ctx['waiting']})"
+                                           if ctx.get("waiting") else "(--no-restart; active sessions kept)"))
+                    pending[surface] = {"since": ledger.pending_since(surface, now),
+                                        "why": "connected" if ctx.get("waiting") else "running"}
                 if restart and not check:
                     ctx["no_record"] = True
                     rc = 1
@@ -2473,7 +2529,38 @@ def apply(surfaces, data: dict, *, check=False, verify=False, wait=False, bootst
         log(f"{surface}: {state}{extra}{restarted}")
         for note in ctx["notes"]:
             log(note)
+    if not check:
+        publish_status(data, pending, [s for s in surfaces if s in enabled], log)
     return rc
+
+
+def publish_status(data: dict, pending: dict, ran, log) -> None:
+    """<[paths].run_credential_status> (0644): which surfaces of this run still wait to take the new password, since
+    when and why ("connected": somebody uses it, "running": it keeps its sessions until a restart). Names and times
+    only, never a credential; the Portal reads it to say so. Surfaces this run did not look at keep their entry."""
+    import json as _json
+    try:
+        path = _paths(data, "run_credential_status")
+    except CredentialError:
+        return
+    try:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                old = (_json.load(fh) or {}).get("pending") or {}
+        except (OSError, ValueError, AttributeError):
+            old = {}
+        keep = {k: v for k, v in old.items() if k not in ran} if isinstance(old, dict) else {}
+        text = _json.dumps({"pending": {**keep, **pending}}, sort_keys=True) + "\n"
+        try:
+            with open(path, encoding="utf-8") as fh:
+                if fh.read() == text:
+                    return
+        except OSError:
+            pass
+        os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
+        _atomic(path, text, 0o644)
+    except (CredentialError, OSError) as exc:
+        log(f"status: the Portal's view of pending credentials was not published ({exc.__class__.__name__})")
 
 
 def login_report(surface: str, data: dict, *, reveal: bool = False, env=None) -> list:
