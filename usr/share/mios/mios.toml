@@ -13086,6 +13086,10 @@ on_focus_under_fullscreen = 2
 [desktop.hyprland.config.general]
 layout = "dwindle"
 allow_tearing = false
+# SUPER + J turns a split only when this is on.
+[desktop.hyprland.config.dwindle]
+preserve_split = true
+
 [desktop.hyprland.config.render]
 direct_scanout = 1
 [desktop.hyprland.config.input]
