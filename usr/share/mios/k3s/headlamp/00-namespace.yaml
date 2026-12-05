@@ -1,0 +1,5 @@
+# AI-hint: The Kubernetes namespace of MiOS objects ([k3s].namespace). Rendered by mios-k3s on K3s servers; deleting the Headlamp part never deletes it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ${MIOS_K3S_NAMESPACE}

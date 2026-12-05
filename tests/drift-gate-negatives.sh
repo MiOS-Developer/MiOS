@@ -4076,26 +4076,18 @@ _neg_gate() {
 
 test_fleet_safety() {
     log "Testing check_fleet_safety"
-    local toml="${ROOT}/usr/share/mios/mios.toml"
-    local bak="${toml}.fleetbak"
-    cp "$toml" "$bak"
+    local unit="${ROOT}/usr/lib/systemd/system/mios-k3s.service"
+    local bak="${unit}.fleetbak"
+    cp "$unit" "$bak"
 
-    # Drop an accepted hazard the detector still reproduces. The register is
-    # shrink-only by RETIREMENT -- the detector stops finding it -- not by
-    # editing the list, so removing a live entry must fail.
-    python3 - "$toml" <<'PYEOF'
-import sys
-p = sys.argv[1]
-with open(p, "r", encoding="utf-8", newline="") as fh:
-    t = fh.read()
-t = t.replace('  "pacemaker-unfenced",\n', "", 1)
-with open(p, "w", encoding="utf-8", newline="") as fh:
-    fh.write(t)
-PYEOF
+    # Bring a retired hazard back: the native unit runs `k3s server` itself instead of
+    # mios-k3s, which derives one server or three voters from [k3s].machines. The register
+    # is empty (ADR-0032), so a reproducing hazard must fail the gate.
+    sed -i 's#^ExecStart=.*#ExecStart=/usr/bin/k3s server#' "$unit"
 
-    _neg_gate check_fleet_safety && die "check_fleet_safety passed with a live hazard missing from the register"
+    _neg_gate check_fleet_safety && { cp "$bak" "$unit"; rm -f "$bak"; die "check_fleet_safety passed with a live hazard missing from the register"; }
 
-    cp "$bak" "$toml" && rm -f "$bak"
+    cp "$bak" "$unit" && rm -f "$bak"
     _neg_gate check_fleet_safety || die "check_fleet_safety failed after restoration"
     log "check_fleet_safety negative test passed"
 }

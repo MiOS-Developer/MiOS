@@ -1,0 +1,22 @@
+# AI-hint: Restarts the K3s VMs of kind image elsewhere when their machine has been lost longer than [k3s].lost_after_s, and only logs for kind disk (ADR-0032 D3). K3s servers only.
+# AI-related: /usr/libexec/mios/mios-vm-rescue, mios-vm-rescue.timer, usr/share/mios/k3s/kubevirt/README.md
+[Unit]
+Description='MiOS' rescue of K3s VMs on lost machines
+After=mios-k3s.service
+ConditionPathExists=/etc/rancher/k3s/k3s.yaml
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/libexec/mios/mios-vm-rescue enabled
+ExecStart=/usr/libexec/mios/mios-vm-rescue rescue
+Environment=KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+TimeoutStartSec=50
+MemoryMax=128M
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+StateDirectory=mios/vm-rescue
+
+[Install]
+WantedBy=multi-user.target

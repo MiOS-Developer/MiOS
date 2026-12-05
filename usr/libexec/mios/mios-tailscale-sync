@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Enrolls a logged-out node, syncs Tailscale to SSOT [tailscale]/[headscale], keeps an exit node only while it beats the uplink, applies the [tailscale.serve.routes.*] proxies and the [tailscale.services.*] svc: named services it owns (advertise / drain / clear for failover across every matching host), prints the tailnet policy they need (--policy) and serves the read-only agent share (--share-serve).
 # AI-related: /usr/share/mios/mios.toml, /etc/mios/mios.toml, tailscaled.service, mios-headscale, mios-tailscale-sync.timer, test_mios_tailscale_sync.py, usr/share/mios/windows/mios-tailscale-serve.ps1
-# AI-functions: _load_data, _load_config, _health_config, _ts, find_tailscale, get_status, select_exit_node, _node_flags, build_set_cmd, _mint_token, _api_message, mint_auth_key, _auth_key_source, build_up_cmd, enroll, probe, direct_interface, exit_is_worse, _active_exit_ip, sync_mesh, dns_name, render_routes, live_routes, plan_serve, serve_cmd, legacy_ttyd_handler, dropin_path, forge_dropin, render_services, node_identity, selects, live_services, machine_ahead, windows_host_cli, plan_services, svc_cmd, gate_service, sync_services, render_policy, write_gateway_settings, sync_serve, share_serve
+# AI-functions: _load_data, _load_config, _health_config, wsl_guest_name, cluster_ports, defined_ports, _ts, find_tailscale, get_status, select_exit_node, _node_flags, build_set_cmd, _mint_token, _api_message, mint_auth_key, _auth_key_source, build_up_cmd, enroll, probe, direct_interface, exit_is_worse, _active_exit_ip, sync_mesh, dns_name, render_routes, live_routes, plan_serve, serve_cmd, legacy_ttyd_handler, dropin_path, forge_dropin, render_services, node_identity, selects, live_services, machine_ahead, windows_host_cli, plan_services, svc_cmd, gate_service, sync_services, render_policy, write_gateway_settings, sync_serve, share_serve
 """'MiOS' Tailscale mesh client synchronization daemon/helper.
 
 Derives Tailscale connection settings from layered mios.toml SSOT:
@@ -15,6 +15,7 @@ Derives Tailscale connection settings from layered mios.toml SSOT:
   exit_nodes = []               # ordered peer names/IPs; [] = leave exit node alone
   exit_node_allow_lan_access = true
   hostname = "hardware"         # node name from the mainboard; "" = the OS hostname
+  wsl_guest_suffix = "-wsl"     # a WSL guest with its own tailscaled: <Windows node name>-wsl
   advertise_exit_node = true    # withdrawn only while this node uses an exit node
   shields_up = false            # asserted when true, never cleared
   auth_key_file = ""            # pre-auth key file; else MIOS_TAILSCALE_AUTHKEY/TS_AUTHKEY
@@ -95,7 +96,16 @@ publishes its services there, through that host's tailscale.exe, and nothing els
 node is read or changed. A service or route that a machine cannot offer (its upstream is
 not running, or asks for no login) is logged; only one it already offered fails the run.
 --policy prints the tagOwners, autoApprovers.services, grants and service definitions
-the SSOT needs, for the operator to review -- this sync never edits tailnet policy.
+the SSOT needs, for the operator to review -- this sync never edits tailnet policy. Its
+grants include the [tailscale.cluster] ports (K3s, the shared login database) between the
+MiOS host tags, by their [ports] keys; adminConsoleSteps names each port a service
+definition lacks or has too many, against the definitions this node sees in its CapMap.
+
+A K3s workload behind a name runs with host networking on [network].loopback at its
+[ports] key, so only the machines whose pod runs answer its probes, and the name follows
+the pod with no extra logic (ADR-0032 D7). A WSL guest with its own tailscaled
+([tailscale.status].wsl_source = "guest") enrolls as <Windows node name>[tailscale].
+wsl_guest_suffix, never under the Windows node's own name.
 
 --share-serve --bind ADDR --port N [--root DIR] [--prefix /share/] is the
 read-only agent share mios-agent-share.service runs as a DynamicUser: loopback
@@ -209,7 +219,7 @@ def _load_config(data: dict | None = None) -> dict:
         "advertise_routes": str(ts.get("advertise_routes", "")),
         "exit_nodes": _as_list(ts.get("exit_nodes", [])),
         "exit_node_allow_lan_access": bool(ts.get("exit_node_allow_lan_access", True)),
-        "hostname": hardware_name() if ts.get("hostname") == "hardware" else str(ts.get("hostname", "") or ""),
+        "hostname": _hardware_hostname(data) if ts.get("hostname") == "hardware" else str(ts.get("hostname", "") or ""),
         "advertise_exit_node": bool(ts.get("advertise_exit_node", False)),
         "shields_up": bool(ts.get("shields_up", False)),
         "auth_key_file": str(ts.get("auth_key_file", "") or ""),
@@ -224,21 +234,67 @@ _CLI = ""     # the Windows host's tailscale.exe while a WSL guest publishes its
 OSRELEASE = "/proc/sys/kernel/osrelease"
 
 
-def windows_host_cli(data: dict) -> str | None:
-    """None on a machine with a tailscaled of its own. On a WSL guest whose tailnet node is its Windows
-    host ([tailscale.status].wsl_source = "windows-host"): that host's tailscale.exe, or "" when WSL
-    cannot run it. Windows forwards its own 127.0.0.1:<port> to the guest's listener on that port, so a
-    service proxy to [network].loopback reaches the guest's upstream from either side."""
-    status = (data.get("tailscale") or {}).get("status") or {}
+def _wsl_source(data: dict) -> str:
+    """[tailscale.status].wsl_source on a WSL guest ("windows-host" or "guest"), else "" (no WSL kernel)."""
     try:
         with open(OSRELEASE, encoding="ascii", errors="replace") as f:
             wsl = "microsoft" in f.read().lower()
     except OSError:
         wsl = False
-    if not wsl or status.get("wsl_source") != "windows-host":
-        return None
-    cli = str(status.get("windows_cli") or "")
+    return str(((data.get("tailscale") or {}).get("status") or {}).get("wsl_source") or "") if wsl else ""
+
+
+def _windows_cli(data: dict) -> str:
+    """[tailscale.status].windows_cli when WSL can run it, else ""."""
+    cli = str(((data.get("tailscale") or {}).get("status") or {}).get("windows_cli") or "")
     return cli if os.path.isabs(cli) and os.path.isfile(cli) and os.access(cli, os.X_OK) else ""
+
+
+def windows_host_cli(data: dict) -> str | None:
+    """None on a machine with a tailscaled of its own. On a WSL guest whose tailnet node is its Windows
+    host ([tailscale.status].wsl_source = "windows-host"): that host's tailscale.exe, or "" when WSL
+    cannot run it. Windows forwards its own 127.0.0.1:<port> to the guest's listener on that port, so a
+    service proxy to [network].loopback reaches the guest's upstream from either side."""
+    return _windows_cli(data) if _wsl_source(data) == "windows-host" else None
+
+
+_GUEST_SUFFIX = re.compile(r"^-[a-z0-9](?:[a-z0-9-]{0,20}[a-z0-9])?$")
+
+
+def wsl_guest_name(data: dict) -> str | None:
+    """None unless this is a WSL guest that runs its own tailscaled ([tailscale.status].wsl_source = "guest").
+    Then the name it enrolls with: its Windows host's tailnet name plus [tailscale].wsl_guest_suffix
+    (mios-x570 -> mios-x570-wsl), so the guest never takes the Windows node's name. "" when the Windows
+    node's name cannot be read (no interop, Windows Tailscale logged out) or the suffix is not a DNS-label
+    ending: the guest then keeps its own OS host name, which is not the Windows node's either."""
+    if _wsl_source(data) != "guest":
+        return None
+    ts = data.get("tailscale") or {}
+    suffix = str(ts.get("wsl_guest_suffix") or "")
+    if not _GUEST_SUFFIX.match(suffix):
+        _log(f"[tailscale].wsl_guest_suffix {suffix!r} is not '-' and a DNS label -- the guest keeps its OS host name")
+        return ""
+    cli = _windows_cli(data)
+    try:
+        timeout = max(float((ts.get("status") or {}).get("timeout_ms") or 0) / 1000, 1.0)
+        res = subprocess.run([cli, "status", "--json"], capture_output=True, text=True, timeout=timeout) if cli else None
+        me = (json.loads(res.stdout).get("Self") or {}) if res is not None and res.returncode == 0 else {}
+    except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired):
+        me = {}
+    raw = str(me.get("DNSName") or "").split(".")[0] or str(me.get("HostName") or "")
+    base = re.sub(r"[^a-z0-9-]+", "-", raw.lower()).strip("-")[:63 - len(suffix)].rstrip("-")
+    if not base:
+        _log("WSL guest: the Windows host's tailnet name cannot be read ([tailscale.status].windows_cli) -- "
+             "the guest keeps its OS host name")
+        return ""
+    return base + suffix
+
+
+def _hardware_hostname(data: dict) -> str:
+    """hostname = "hardware": a WSL guest with its own tailscaled is named after its Windows node; anything
+    else after its mainboard."""
+    guest = wsl_guest_name(data)
+    return hardware_name() if guest is None else guest
 
 
 def _ts(ts_bin: str, *args: str) -> list[str]:
@@ -836,14 +892,15 @@ def serve_cmd(ts_bin: str, action: str, r: dict) -> list[str]:
         _ts(ts_bin, "serve", "--bg", *lst, r["target"])
 
 
-def _probe(url: str) -> str:
+def _probe(url: str, seen: dict | None = None) -> str:
     """An anonymous GET of url: 'login' (401, 403, or a redirect to a login page), 'down' (no
     answer, or a 5xx while it starts) or 'open' (anything else served without a login).
     A ws:// url is an anonymous websocket handshake (HTTP middleware never sees one): 'open'
     when the server switches protocols, 'login' when it refuses the upgrade. A post:// url sends
     an empty JSON object, for an endpoint that answers a GET 405 before it asks for a login.
     https, wss and posts are the same over TLS, whose certificate a loopback probe does not check.
-    A malformed probe URL is 'invalid', so its configured route is refused rather than kept as down."""
+    A malformed probe URL is 'invalid', so its configured route is refused rather than kept as down.
+    `seen` receives the HTTP status it got, for the log line that names an open path."""
     import base64
     import http.client
     import ssl
@@ -869,6 +926,8 @@ def _probe(url: str) -> str:
             conn.request("GET", u.path or "/", headers=hdrs)
         resp = conn.getresponse()
         loc = resp.getheader("Location") or ""
+        if seen is not None:
+            seen["status"] = resp.status
     except (ValueError, http.client.InvalidURL):
         return "invalid"
     except (OSError, http.client.HTTPException):
@@ -898,13 +957,14 @@ def _auth_refusal(r: dict) -> str:
     import urllib.parse
     down, public = False, set(r.get("public") or ())
     for url in r.get("probes") or []:
-        state = _probe(url)
+        seen: dict = {}
+        state = _probe(url, seen)
         if state == "invalid":
             return "an auth probe URL is invalid"
         if state == "open" and url not in public:
             u = urllib.parse.urlsplit(url)
             kind = "a websocket on " if u.scheme in _PROBE_SCHEMES["ws"] else ""
-            return f"the upstream answered {kind}{u.path or '/'} without a login"
+            return f"the upstream answered {kind}{u.path or '/'} without a login (HTTP {seen.get('status', '?')})"
         down = down or state == "down"
     r["down"] = down
     return ""
@@ -1559,13 +1619,49 @@ def sync_services(ts_bin: str, data: dict, status: dict, serve_status: dict, own
     return rc, drift, forge_svc
 
 
-def render_policy(data: dict, people=()) -> dict:
+def cluster_ports(data: dict) -> tuple[list[str], list[str]]:
+    """(["tcp:<n>" / "udp:<n>", ...], [missing keys]) of [tailscale.cluster]: the [ports] keys the MiOS
+    machines open to each other (K3s and the shared login database). A key [ports] does not have (yet)
+    is left out and named; the numbers always come from [ports], never from here."""
+    table = (data.get("tailscale") or {}).get("cluster") or {}
+    ports = data.get("ports") or {}
+    out, missing = [], []
+    for proto in ("tcp", "udp"):
+        keys = table.get(proto, [])
+        if not (isinstance(keys, list) and all(isinstance(k, str) and _ROUTE_NAME.match(k) for k in keys)):
+            raise ValueError(f"[tailscale.cluster].{proto} must be a list of [ports] keys")
+        for key in keys:
+            number = _port(ports.get(key))
+            if number:
+                out.append(f"{proto}:{number}")
+            else:
+                missing.append(key)
+    return list(dict.fromkeys(out)), missing
+
+
+def defined_ports(status: dict) -> dict | None:
+    """{svc: [port, ...]} as the tailnet defines its services (Self.CapMap["services/<label>"] carries the
+    definition: name, addresses and ports), or None when this node sees none of them."""
+    caps = ((status or {}).get("Self") or {}).get("CapMap") or {}
+    out = {}
+    for key, values in caps.items():
+        if not str(key).startswith("services/"):
+            continue
+        for v in values if isinstance(values, list) else []:
+            if isinstance(v, dict) and isinstance(v.get("Name"), str) and isinstance(v.get("Ports"), list):
+                out[v["Name"]] = [str(p) for p in v["Ports"]]
+    return out or None
+
+
+def render_policy(data: dict, people=(), defined: dict | None = None) -> dict:
     """The tailnet policy additions [tailscale.services] needs, rendered from the SSOT for
     the operator to review and apply in the admin console (this sync never edits policy):
     tagOwners for every host tag, autoApprovers.services so a tagged host is approved, and
     one grant per service for its clients, its hosts and the `people` PostgreSQL gives it
-    (mios_access.people) to reach its endpoint ports. Service
-    DEFINITIONS (name + ports) are made in the admin console or API, not the policy file."""
+    (mios_access.people) to reach its endpoint ports, plus one grant of the [tailscale.cluster]
+    ports between the host tags. Service DEFINITIONS (name + ports) are made in the admin
+    console or API, not the policy file: adminConsoleSteps names each port a definition lacks
+    or has too many, against `defined` (defined_ports) when the tailnet's are known."""
     ts = data.get("tailscale") or {}
     # Every defined service is covered, switched on or not: the policy lands before the toggle.
     forced = {k: ({**v, "enabled": True} if isinstance(v, dict) else v)
@@ -1590,8 +1686,29 @@ def render_policy(data: dict, people=()) -> dict:
         # Tagging a node makes it no longer a member's own device, so the access a member had to
         # it (SSH, consoles, the services by node name) needs a grant of its own.
         grants.append({"src": sorted(settings["clients"]), "dst": tags, "ip": list(settings["host_access"])})
-    return {"tagOwners": {t: list(settings["tag_owners"]) for t in tags},
-            "autoApprovers": {"services": approvers}, "grants": grants, "serviceDefinitions": defs}
+    cluster, missing = cluster_ports(data)
+    machines = sorted(settings["host_tags"])
+    if cluster and machines:
+        # The MiOS machines reach each other's K3s and login database ports; nobody else is granted them.
+        grants.append({"src": machines, "dst": machines, "ip": cluster})
+    steps = []
+    for d in defs:
+        if defined is None:
+            steps.append(f"define the ports {', '.join(d['ports'])} on {d['name']}")
+            continue
+        have = defined.get(d["name"])
+        if have is None:
+            steps.append(f"define {d['name']} with the ports {', '.join(d['ports'])}")
+            continue
+        steps += [f"define port {p} on {d['name']}" for p in d["ports"] if p not in have]
+        steps += [f"remove port {p} from {d['name']}: nothing serves it, and Tailscale uses only a machine that "
+                  f"has every port of a name" for p in have if p not in d["ports"]]
+    out = {"tagOwners": {t: list(settings["tag_owners"]) for t in tags},
+           "autoApprovers": {"services": approvers}, "grants": grants, "serviceDefinitions": defs,
+           "adminConsoleSteps": steps}
+    if missing:
+        out["clusterPortsNotInSsot"] = missing
+    return out
 
 
 def write_gateway_settings(data: dict, suffix: str, owned: dict) -> None:
@@ -2026,7 +2143,7 @@ def main() -> int:
             _log("policy: no valid signed copy of the people in PostgreSQL -- only the owner gets access")
         try:
             print(json.dumps(render_policy(mios_toml.derive_ports(mios_toml.base_view()),
-                                           mios_access.people(people or [])), indent=2))
+                                           mios_access.people(people or []), defined_ports(get_status())), indent=2))
         except (mios_toml.LayerError, ValueError) as exc:
             _log(f"policy: {exc}")
             return 3

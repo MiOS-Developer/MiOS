@@ -1,0 +1,37 @@
+/* AI-hint: Layout of the Cockpit page "Cluster": Headlamp takes 61.8% and the sign-in panel 38.2% (the golden ratio of MiOS layouts); the panel is 61.8% of the height, centred, never full height. Narrow screens stack, panel below. Follows the light or dark scheme of the browser. */
+:root {
+    --bg: #ffffff;
+    --fg: #1b1b1f;
+    --muted: #5c5c66;
+    --panel: #f4f4f6;
+    --line: #d4d4da;
+    --accent: #4b105c;
+    --accent-fg: #ffffff;
+}
+@media (prefers-color-scheme: dark) {
+    :root {
+        --bg: #151518;
+        --fg: #ececf0;
+        --muted: #a5a5b0;
+        --panel: #1f1f24;
+        --line: #34343c;
+        --accent: #b57ccc;
+        --accent-fg: #151518;
+    }
+}
+html, body { height: 100%; margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 system-ui, sans-serif; }
+.cluster { display: grid; grid-template-columns: 61.8fr 38.2fr; gap: 16px; height: 100%; padding: 16px; box-sizing: border-box; }
+.cluster-frame { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.cluster-frame iframe { flex: 1; width: 100%; min-height: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+.cluster-login { align-self: center; height: 61.8%; overflow: auto; box-sizing: border-box; padding: 16px 20px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+.cluster-login h1 { font-size: 1.3em; margin: 0 0 8px; }
+.note { color: var(--muted); }
+button { font: inherit; padding: 6px 12px; border-radius: 4px; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-fg); cursor: pointer; }
+.token-row { display: flex; gap: 8px; margin-top: 12px; }
+.token-row input { flex: 1; min-width: 0; font: 12px ui-monospace, monospace; padding: 6px; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 4px; }
+.token-row button { background: transparent; color: var(--fg); border-color: var(--line); }
+a { color: var(--accent); }
+@media (max-width: 720px), (orientation: portrait) {
+    .cluster { grid-template-columns: 1fr; grid-template-rows: 61.8fr 38.2fr; }
+    .cluster-login { height: auto; align-self: stretch; }
+}

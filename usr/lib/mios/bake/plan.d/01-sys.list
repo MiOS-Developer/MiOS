@@ -1,5 +1,6 @@
 localhost/mios-forge:latest
 localhost/mios-llamacpp-native:latest
+localhost/mios-login-db:latest
 localhost/mios-node:latest
 localhost/mios-piper:latest
 localhost/mios-sunshine:latest

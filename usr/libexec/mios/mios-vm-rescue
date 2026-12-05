@@ -1,0 +1,408 @@
+#!/usr/bin/env python3
+# AI-hint: The virtual machines of the K3s cluster ([k3s.vms] in mios.toml, ADR-0032 D3): writes one VirtualMachine per enabled entry, names the images K3s needs, prepares the KubeVirt operator file at image build, and every minute on the servers restarts kind "image" VMs of a machine that has been lost longer than [k3s].lost_after_s.
+# AI-related: usr/share/mios/mios.toml [k3s.vms], usr/share/mios/k3s/kubevirt/README.md, usr/share/mios/k3s/kubevirt/20-kubevirt.yaml, mios-vm-rescue.timer, automation/59-tools.sh, tests/test-k3s-vms.py
+# AI-functions: cluster_keys, settings, vm_entries, vm_objects, render, image_refs, operator_manifest, kubectl, node_lost, plan, rescue, main
+"""The virtual machines of the K3s cluster. Everything comes from [k3s.vms] in mios.toml.
+
+    mios-vm-rescue rescue                  what the timer runs: restart lost kind "image" VMs elsewhere
+    mios-vm-rescue render [--out <dir>]    one VirtualMachine per enabled entry, as 30-vm-<name>.yaml
+    mios-vm-rescue images                  the images K3s needs for the VMs, one per line
+    mios-vm-rescue enabled                 exit 0 when [k3s.vms].enabled is true, 1 when not
+    mios-vm-rescue operator <in> <out>     image build only: check the fetched KubeVirt operator and adapt it
+
+Kinds: "image" runs from a container disk and may restart on any KVM machine. "disk" keeps its
+disk on its own machine (StorageClass from [k3s.vms].storage_class) and waits for it. "device"
+passes a GPU or USB device through; it stays a libvirt domain and nothing is written for K3s.
+"""
+import argparse
+import datetime
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "lib/mios"))
+import mios_toml  # noqa: E402
+
+KINDS = ("image", "disk", "device")
+RUN = {"always": "Always", "manual": "Manual"}
+NAME = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
+QUANTITY = re.compile(r"^[1-9][0-9]*(Mi|Gi|Ti)$")
+# The taint that tells Kubernetes a machine is off for good (Kubernetes' own name).
+OUT_OF_SERVICE = "node.kubernetes.io/out-of-service"
+
+
+class Invalid(Exception):
+    """An entry of [k3s.vms.<name>] that cannot be rendered."""
+
+
+def cluster_keys(k3s):
+    """What the VMs share with the rest of the cluster: [k3s].namespace and the labels of [k3s.labels]."""
+    labels = k3s.get("labels") or {}
+    return {"namespace": k3s.get("namespace"), "kvm_label": labels.get("kvm"),
+            "keep_label": labels.get("keep"), "kind_label": labels.get("vm_kind")}
+
+
+def settings(data=None):
+    """[k3s.vms] with the [k3s] keys it uses, from the vendor and host files only (root writes them)."""
+    data = mios_toml.load_host() if data is None else data
+    k3s = mios_toml.section(data, "k3s")
+    vms = {**mios_toml.section(data, "k3s.vms"), **cluster_keys(k3s)}
+    sidecars = mios_toml.section(data, "image.sidecars")
+    return {"k3s": k3s, "vms": vms, "sidecars": sidecars}
+
+
+def vm_entries(cfg):
+    """{name: entry} of every [k3s.vms.<name>] table. Scalars of [k3s.vms] are its own settings."""
+    return {k: v for k, v in sorted(cfg["vms"].items()) if isinstance(v, dict)}
+
+
+def _check(name, e, vms):
+    if not NAME.match(name):
+        raise Invalid(f"{name}: a VM name is lower-case letters, digits and '-', at most 63")
+    kind = e.get("kind")
+    if kind not in KINDS:
+        raise Invalid(f"{name}: kind must be one of {', '.join(KINDS)}, not {kind!r}")
+    if kind == "device":
+        return
+    if str(e.get("run", "always")) not in RUN:
+        raise Invalid(f"{name}: run must be one of {', '.join(RUN)}")
+    cpu = e.get("cpu")
+    if isinstance(cpu, bool) or not isinstance(cpu, int) or cpu < 1:
+        raise Invalid(f"{name}: cpu must be a whole number of at least 1")
+    if not QUANTITY.match(str(e.get("memory", ""))):
+        raise Invalid(f"{name}: memory must look like 2Gi or 512Mi")
+    if kind == "image" and not str(e.get("image", "")).strip():
+        raise Invalid(f"{name}: kind image needs image (a container disk)")
+    if kind == "disk" and not QUANTITY.match(str(e.get("size", ""))):
+        raise Invalid(f"{name}: kind disk needs size, for example 40Gi")
+    if kind == "disk" and not str(vms.get("storage_class", "")).strip():
+        raise Invalid(f"{name}: kind disk needs [k3s.vms].storage_class")
+    if "node" in e and not NAME.match(str(e["node"])):
+        raise Invalid(f"{name}: node must be a machine's tailnet name")
+
+
+def vm_objects(name, e, cfg):
+    """The Kubernetes objects of one VM: [] for kind device, else the VirtualMachine (and its disk)."""
+    vms = cfg["vms"]
+    _check(name, e, vms)
+    kind = e["kind"]
+    if kind == "device":
+        return []
+    ns = vms["namespace"]
+    labels = {vms["kind_label"]: kind}
+    selector = {vms["kvm_label"]: "true"}
+    if e.get("node"):
+        selector["kubernetes.io/hostname"] = str(e["node"])
+    disks, volumes, out = [], [], []
+    if kind == "image":
+        disks.append({"name": "root", "disk": {"bus": "virtio"}})
+        volumes.append({"name": "root", "containerDisk": {
+            "image": str(e["image"]), "imagePullPolicy": "IfNotPresent"}})
+    else:
+        claim = f"{name}-disk"
+        out.append({
+            "apiVersion": "v1", "kind": "PersistentVolumeClaim",
+            "metadata": {"name": claim, "namespace": ns,
+                         "labels": {**labels, vms["keep_label"]: "true"}},
+            "spec": {"accessModes": ["ReadWriteOnce"], "volumeMode": "Filesystem",
+                     "storageClassName": str(vms["storage_class"]),
+                     "resources": {"requests": {"storage": str(e["size"])}}},
+        })
+        disks.append({"name": "root", "bootOrder": 1, "disk": {"bus": "virtio"}})
+        volumes.append({"name": "root", "persistentVolumeClaim": {"claimName": claim}})
+        if str(e.get("image", "")).strip():
+            # An installer: the machine starts from it while its own disk is still empty.
+            disks.append({"name": "install", "bootOrder": 2, "cdrom": {"bus": "sata"}})
+            volumes.append({"name": "install", "containerDisk": {
+                "image": str(e["image"]), "imagePullPolicy": "IfNotPresent"}})
+    out.append({
+        "apiVersion": "kubevirt.io/v1", "kind": "VirtualMachine",
+        "metadata": {"name": name, "namespace": ns, "labels": labels},
+        "spec": {
+            "runStrategy": RUN[str(e.get("run", "always"))],
+            "template": {
+                "metadata": {"labels": labels},
+                "spec": {
+                    "nodeSelector": selector,
+                    "domain": {
+                        "cpu": {"cores": e["cpu"]},
+                        "memory": {"guest": str(e["memory"])},
+                        "devices": {"disks": disks,
+                                    "interfaces": [{"name": "default", "masquerade": {}}]},
+                    },
+                    "networks": [{"name": "default", "pod": {}}],
+                    "volumes": volumes,
+                },
+            },
+        },
+    })
+    return out
+
+
+def _scalar(v):
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, int):
+        return str(v)
+    return json.dumps(str(v))  # a double-quoted YAML string
+
+
+def to_yaml(v, indent=0):
+    """Block YAML for dicts, lists and scalars; every string is quoted."""
+    pad = " " * indent
+    if isinstance(v, dict):
+        if not v:
+            return "{}"
+        lines = []
+        for k, x in v.items():
+            key = k if re.match(r"^[A-Za-z][A-Za-z0-9_./-]*$", k) else json.dumps(k)
+            if isinstance(x, (dict, list)) and x:
+                lines.append(f"{pad}{key}:\n{to_yaml(x, indent + 2)}")
+            else:
+                lines.append(f"{pad}{key}: {to_yaml(x, 0) if isinstance(x, (dict, list)) else _scalar(x)}")
+        return "\n".join(lines)
+    if isinstance(v, list):
+        if not v:
+            return "[]"
+        lines = []
+        for x in v:
+            if isinstance(x, (dict, list)) and x:
+                body = to_yaml(x, indent + 2)
+                lines.append(f"{pad}- {body[indent + 2:]}")
+            else:
+                lines.append(f"{pad}- {to_yaml(x, 0) if isinstance(x, (dict, list)) else _scalar(x)}")
+        return "\n".join(lines)
+    return _scalar(v)
+
+
+def render(cfg):
+    """({file name: YAML text}, [problems]). Nothing at all while [k3s.vms].enabled is false."""
+    files, problems = {}, []
+    if cfg["vms"].get("enabled") is not True:
+        return files, problems
+    for name, e in vm_entries(cfg).items():
+        if e.get("enabled", True) is not True:
+            continue
+        try:
+            objs = vm_objects(name, e, cfg)
+        except (Invalid, KeyError) as exc:
+            problems.append(str(exc) if isinstance(exc, Invalid) else f"{name}: [k3s.vms] lacks {exc}")
+            continue
+        if objs:
+            header = f"# Written by mios-vm-rescue from [k3s.vms.{name}] in mios.toml. Change it there.\n"
+            files[f"30-vm-{name}.yaml"] = header + "\n".join(
+                "---\n" + to_yaml(o) for o in objs) + "\n"
+    return files, problems
+
+
+def write_dir(out, files):
+    """Write the files atomically and remove 30-vm-*.yaml files that are no longer rendered."""
+    out = pathlib.Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    for name, text in files.items():
+        fd, tmp = tempfile.mkstemp(dir=out, prefix=".vm-")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, out / name)
+    for old in out.glob("30-vm-*.yaml"):
+        if old.name not in files:
+            old.unlink()
+
+
+def image_refs(cfg):
+    """The bound KubeVirt images ([k3s.vms].images names [image.sidecars] keys) and each enabled VM's own image."""
+    refs = []
+    if cfg["vms"].get("enabled") is not True:
+        return refs
+    for key in cfg["vms"].get("images", []):
+        ref = cfg["sidecars"].get(key)
+        if not ref:
+            raise Invalid(f"[k3s.vms].images names {key}, which [image.sidecars] does not have")
+        refs.append(str(ref))
+    for _name, e in vm_entries(cfg).items():
+        if e.get("enabled", True) is True and e.get("kind") in ("image", "disk") and e.get("image"):
+            refs.append(str(e["image"]))
+    return list(dict.fromkeys(refs))
+
+
+def operator_manifest(text, operator_image):
+    """The upstream operator file, checked and adapted: one virt-operator instead of two, and its
+    image never pulled. It stays on a server, as upstream requires, also when that server has no
+    KVM: the parts that run VMs follow 20-kubevirt.yaml. Each change must apply exactly once, or
+    the build stops."""
+    found = re.findall(r"^\s+image: (\S+)$", text, flags=re.M)
+    if found != [operator_image]:
+        raise Invalid(f"the operator file names images {found}, mios.toml names {operator_image}")
+    env = re.findall(r"name: VIRT_OPERATOR_IMAGE\n\s+value: (\S+)\n", text)
+    if env != [operator_image]:
+        raise Invalid(f"the operator file's VIRT_OPERATOR_IMAGE is {env}, mios.toml names {operator_image}")
+    changes = [
+        ("  replicas: 2\n  selector:\n    matchLabels:\n      kubevirt.io: virt-operator\n",
+         "  replicas: 1\n  selector:\n    matchLabels:\n      kubevirt.io: virt-operator\n"),
+        (f"        image: {operator_image}\n        imagePullPolicy: IfNotPresent\n",
+         f"        image: {operator_image}\n        imagePullPolicy: Never\n"),
+    ]
+    for old, new in changes:
+        if text.count(old) != 1:
+            raise Invalid("the operator file changed shape; adapt operator_manifest to it: " + old.strip().splitlines()[0])
+        text = text.replace(old, new)
+    return "# The KubeVirt operator, checked by its sha256 at image build and adapted by mios-vm-rescue operator.\n" + text
+
+
+def kubectl(*args, check=True):
+    """Run kubectl (MIOS_KUBECTL replaces the command, for tests). Returns (exit code, stdout)."""
+    cmd = os.environ.get("MIOS_KUBECTL", "").split() or (
+        ["kubectl"] if shutil.which("kubectl") else ["k3s", "kubectl"])
+    p = subprocess.run([*cmd, "--request-timeout=15s", *args], capture_output=True, text=True)
+    if check and p.returncode != 0:
+        raise RuntimeError(f"kubectl {' '.join(args)}: {p.stderr.strip() or p.returncode}")
+    return p.returncode, p.stdout
+
+
+def _when(stamp):
+    return datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+
+
+def node_lost(node, now, lost_after):
+    """Seconds the node has been not Ready, when that is at least lost_after; else None."""
+    for c in node.get("status", {}).get("conditions", []):
+        if c.get("type") == "Ready":
+            if c.get("status") == "True":
+                return None
+            gone = (now - _when(c["lastTransitionTime"])).total_seconds()
+            return gone if gone >= lost_after else None
+    return None
+
+
+def plan(nodes, pods, now, lost_after, kind_label):
+    """What to do about lost machines: {"lost": {node: seconds}, "delete": [...], "confirm": [...],
+    "confirmed": [...]}. Each pod is (namespace, pod, node, vm). Only kind "image" is deleted."""
+    lost, tainted = {}, set()
+    for n in nodes.get("items", []):
+        name = n["metadata"]["name"]
+        gone = node_lost(n, now, lost_after)
+        if gone is not None:
+            lost[name] = gone
+        if any(t.get("key") == OUT_OF_SERVICE for t in n.get("spec", {}).get("taints", []) or []):
+            tainted.add(name)
+    out = {"lost": lost, "delete": [], "confirm": [], "confirmed": []}
+    for p in pods.get("items", []):
+        node = p.get("spec", {}).get("nodeName")
+        if node not in lost:
+            continue
+        meta = p["metadata"]
+        labels = meta.get("labels", {})
+        row = (meta["namespace"], meta["name"], node, labels.get("vm.kubevirt.io/name", meta["name"]))
+        kind = labels.get(kind_label)
+        if kind == "image":
+            out["delete"].append(row)
+        elif kind == "disk":
+            out["confirmed" if node in tainted else "confirm"].append(row)
+    return out
+
+
+def _seen(path, key):
+    """True when key was already reported (kept in the unit's state folder); remembers it."""
+    if not path:
+        return False
+    try:
+        seen = set(json.loads(pathlib.Path(path).read_text()))
+    except (OSError, ValueError):
+        seen = set()
+    if key in seen:
+        return True
+    seen.add(key)
+    pathlib.Path(path).write_text(json.dumps(sorted(seen)))
+    return False
+
+
+def rescue(cfg, now=None, log=print):
+    """One pass of the timer. Does nothing while VMs are off, without [k3s].lost_after_s, or when
+    the API has no quorum (its /readyz fails). Returns the plan it acted on, or None."""
+    vms = cfg["vms"]
+    if vms.get("enabled") is not True:
+        return None
+    lost_after = cfg["k3s"].get("lost_after_s")
+    if isinstance(lost_after, bool) or not isinstance(lost_after, int) or lost_after <= 0:
+        log("mios-vm-rescue: [k3s].lost_after_s is not set; doing nothing")
+        return None
+    rc, out = kubectl("get", "--raw=/readyz", check=False)
+    if rc != 0 or out.strip() != "ok":
+        log("mios-vm-rescue: the Kubernetes API has no quorum; doing nothing")
+        return None
+    nodes = json.loads(kubectl("get", "nodes", "-o", "json")[1])
+    pods = json.loads(kubectl("get", "pods", "-n", vms["namespace"], "-l", "kubevirt.io=virt-launcher",
+                              "-o", "json")[1])
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    p = plan(nodes, pods, now, lost_after, vms["kind_label"])
+    state = os.environ.get("STATE_DIRECTORY", "").split(":")[0]
+    seen = os.path.join(state, "reported.json") if state else ""
+    for ns, pod, node, vm in p["delete"]:
+        log(f"mios-vm-rescue: {node} is lost for {int(p['lost'][node])} s; restarting VM {vm} elsewhere")
+        kubectl("delete", "pod", "-n", ns, pod, "--grace-period=0", "--force", "--wait=false", check=False)
+    for ns, pod, node, vm in p["confirm"]:
+        if not _seen(seen, f"{node}/{pod}"):
+            log(f"mios-vm-rescue: VM {vm} keeps its disk on {node}, which is lost; it waits for that machine. "
+                f"Only when {node} is really off: kubectl taint node {node} {OUT_OF_SERVICE}=nodeshutdown:NoExecute")
+    if not p["lost"] and seen and os.path.exists(seen):
+        os.unlink(seen)  # every machine is back: report again next time
+    return p
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="mios-vm-rescue", description=__doc__.splitlines()[0])
+    sub = ap.add_subparsers(dest="cmd")
+    sub.add_parser("rescue")
+    r = sub.add_parser("render")
+    r.add_argument("--out")
+    sub.add_parser("images")
+    sub.add_parser("enabled")
+    o = sub.add_parser("operator")
+    o.add_argument("src")
+    o.add_argument("dst")
+    a = ap.parse_args(argv)
+    cmd = a.cmd or "rescue"
+    if cmd == "operator":
+        cfg = settings(mios_toml.load_vendor())
+        text = operator_manifest(pathlib.Path(a.src).read_text(encoding="utf-8"),
+                                 str(cfg["sidecars"]["virt_operator"]))
+        dst = pathlib.Path(a.dst)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(text, encoding="utf-8")
+        return 0
+    cfg = settings()
+    if cmd == "enabled":
+        return 0 if cfg["vms"].get("enabled") is True else 1
+    if cmd == "images":
+        try:
+            for ref in image_refs(cfg):
+                print(ref)
+        except Invalid as exc:
+            print(f"mios-vm-rescue: {exc}", file=sys.stderr)
+            return 1
+        return 0
+    if cmd == "render":
+        files, problems = render(cfg)
+        for msg in problems:
+            print(f"mios-vm-rescue: [k3s.vms.{msg}", file=sys.stderr)
+        if a.out:
+            write_dir(a.out, files)
+        else:
+            sys.stdout.write("".join(files.values()))
+        return 1 if problems else 0
+    try:
+        rescue(cfg)
+    except (RuntimeError, ValueError, KeyError) as exc:
+        print(f"mios-vm-rescue: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

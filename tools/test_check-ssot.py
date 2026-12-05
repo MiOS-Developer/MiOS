@@ -1635,14 +1635,25 @@ def tfs_data(accepted=(), max_accepted=None, max_nodes=6, grantors=2,
         d["blades"]["hazards"] = h
     return d
 
-def tfs_tree(k3s_body=tfs_K3S_SERVER, ha_body=""):
+tfs_NATIVE_PROGRAM = "[Service]\nExecStart=/usr/libexec/mios/mios-k3s start\n"
+tfs_NATIVE_DIRECT = "[Service]\nExecStart=/usr/bin/k3s server --disable traefik\n"
+
+def tfs_tree(k3s_body=tfs_K3S_SERVER, ha_body="", unit_body="", program_body=None):
     root = tempfile.mkdtemp()
     qd = os.path.join(root, "usr/share/containers/systemd")
     os.makedirs(qd)
-    with open(os.path.join(qd, "mios-k3s.container"), "w", newline="\n") as fh:
-        fh.write(k3s_body)
+    if k3s_body:
+        with open(os.path.join(qd, "mios-k3s.container"), "w", newline="\n") as fh:
+            fh.write(k3s_body)
     ud = os.path.join(root, "usr/lib/systemd/system")
     os.makedirs(ud)
+    if unit_body:
+        with open(os.path.join(ud, "mios-k3s.service"), "w", newline="\n") as fh:
+            fh.write(unit_body)
+    if program_body is not None:
+        os.makedirs(os.path.join(root, "usr/libexec/mios"))
+        with open(os.path.join(root, "usr/libexec/mios/mios-k3s"), "w", newline="\n") as fh:
+            fh.write(program_body)
     if ha_body:
         with open(os.path.join(ud, "mios-ha-bootstrap.service"), "w", newline="\n") as fh:
             fh.write(ha_body)
@@ -1685,6 +1696,48 @@ class tfs_TestK3sDetector(unittest.TestCase):
         detail = tfs_mod.fs_detect(tfs_data(grantors=3), self.make())["k3s-multi-server"]
         self.assertIn("ctl0", detail)
         self.assertIn("K3S_URL", detail)
+
+class tfs_TestNativeK3sDetector(unittest.TestCase):
+    """ADR-0032: K3s runs natively; mios-k3s derives one server, or three voters, from [k3s].machines."""
+    def setUp(self):
+        self.roots = []
+
+    def tearDown(self):
+        for r in self.roots:
+            shutil.rmtree(r, ignore_errors=True)
+
+    def make(self, **kw):
+        r = tfs_tree(k3s_body="", **kw)
+        self.roots.append(r)
+        return r
+
+    @staticmethod
+    def data(machines=True):
+        d = tfs_data()
+        if machines:
+            d["k3s"] = {"machines": []}
+        return d
+
+    def test_a_unit_that_runs_k3s_server_itself_is_a_hazard(self):
+        found = tfs_mod.fs_detect(self.data(), self.make(unit_body=tfs_NATIVE_DIRECT))
+        self.assertIn("--server", found["k3s-multi-server"])
+
+    def test_the_role_program_with_a_membership_list_clears_it(self):
+        r = self.make(unit_body=tfs_NATIVE_PROGRAM, program_body="def compute_role(machines, me):\n    pass\n")
+        self.assertNotIn("k3s-multi-server", tfs_mod.fs_detect(self.data(), r))
+
+    def test_no_membership_list_is_a_hazard(self):
+        r = self.make(unit_body=tfs_NATIVE_PROGRAM, program_body="def compute_role(machines, me):\n    pass\n")
+        self.assertIn("k3s-multi-server", tfs_mod.fs_detect(self.data(machines=False), r))
+
+    def test_a_program_that_derives_no_role_is_a_hazard(self):
+        r = self.make(unit_body=tfs_NATIVE_PROGRAM, program_body="# def compute_role\nexec k3s server\n")
+        self.assertIn("k3s-multi-server", tfs_mod.fs_detect(self.data(), r))
+
+    def test_the_old_quadlet_still_counts(self):
+        r = tfs_tree(unit_body=tfs_NATIVE_PROGRAM, program_body="def compute_role(m, me):\n    pass\n")
+        self.roots.append(r)
+        self.assertIn("k3s-multi-server", tfs_mod.fs_detect(self.data(), r))
 
 class tfs_TestPacemakerDetector(unittest.TestCase):
     def setUp(self):
@@ -1779,11 +1832,11 @@ class tfs_TestRealTree(unittest.TestCase):
         self.assertEqual(shape["typical_nodes"], 3)
         self.assertEqual(shape["min_nodes"], 1)
 
-    def test_both_hazards_really_reproduce_in_the_tree(self):
-        # If they stopped, the register entries must go -- this is what makes
-        # the register shrink-only rather than decorative.
-        self.assertEqual(set(tfs_mod.fs_detect(self.real, tfs__ROOT)),
-                         {"k3s-multi-server", "pacemaker-unfenced"})
+    def test_no_hazard_reproduces_in_the_tree(self):
+        # ADR-0032 retired both: mios-k3s derives the servers from [k3s].machines,
+        # and Pacemaker left the image. The register is empty and the detectors still run.
+        self.assertEqual(tfs_mod.fs_detect(self.real, tfs__ROOT), {})
+        self.assertEqual(tfs_mod.fs_register(self.real), [])
 
     def test_the_ceiling_equals_the_register(self):
         self.assertEqual(tfs_mod.fs_max_accepted(self.real),

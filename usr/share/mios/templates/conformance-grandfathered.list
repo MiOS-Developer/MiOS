@@ -134,7 +134,6 @@ usr/lib/mios/agent-pipe/test_mios_worker_tools.py
 usr/lib/systemd/system/hermes-dashboard.service
 usr/lib/systemd/system/hermes-worker-firstboot.service
 usr/lib/systemd/system/hermes-worker.service
-usr/lib/systemd/system/k3s.service
 usr/lib/systemd/system/mios-additionalimagestores-perms.service
 usr/lib/systemd/system/mios-adguard-firstboot.service
 usr/lib/systemd/system/mios-agent-pipe.service
@@ -166,7 +165,6 @@ usr/lib/systemd/system/mios-gpu-nvidia.service
 usr/lib/systemd/system/mios-gpu-pv-detect.service
 usr/lib/systemd/system/mios-gpu-status.service
 usr/lib/systemd/system/mios-grd-setup.service
-usr/lib/systemd/system/mios-ha-bootstrap.service
 usr/lib/systemd/system/mios-hermes-browser-worker.service
 usr/lib/systemd/system/mios-hermes-browser.service
 usr/lib/systemd/system/mios-hermes-firstboot.service
@@ -381,7 +379,6 @@ usr/share/containers/systemd/mios-forge.container
 usr/share/containers/systemd/mios-forgejo-runner.container
 usr/share/containers/systemd/mios-guacamole.container
 usr/share/containers/systemd/mios-guacd.container
-usr/share/containers/systemd/mios-k3s.container
 usr/share/containers/systemd/mios-llm-heavy.container
 usr/share/containers/systemd/mios-llm-light.container
 usr/share/containers/systemd/mios-llm-worker@.container

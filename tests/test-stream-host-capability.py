@@ -63,8 +63,8 @@ class StreamHostCapability(unittest.TestCase):
         selectors = (dropins / "k3s-node-selectors.yaml").read_text()
         block = selectors.split("  mios-sunshine:\n", 1)[1].split("\n  mios-", 1)[0]
         self.assertIn(f'mios.capability/{CAP}: "true"', block)
-        pcs = (dropins / "pcs-location-rules.pcs").read_text()
-        self.assertIn(f"mios-sunshine rule score=100 mios-cap-service-plane eq true and mios-cap-{CAP} eq true", pcs)
+        # Pacemaker's location rules left with ADR-0032; K3s selectors and unit conditions remain.
+        self.assertFalse((dropins / "pcs-location-rules.pcs").exists())
 
     def test_role_apply_and_mios_blade_share_the_proof(self):
         lib = (ROOT / "usr/lib/mios/blade.sh").read_text()

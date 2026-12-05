@@ -1,0 +1,37 @@
+# AI-hint: MiOS mios-login-vote container. (WS-7 pods-as-SSOT).
+# DO NOT EDIT -- regenerate via tools/generate-pod-quadlets.py from [containers.mios-login-vote] in mios.toml.
+# /usr/share/containers/systemd/mios-login-vote.container
+
+[Unit]
+After=network-online.target
+Before=mios-login-db.service
+ConditionPathExists=/var/lib/mios/login/crt
+ConditionVirtualization=|!container
+ConditionVirtualization=|wsl
+Description='MiOS' vote of the login database (etcd), on three machines
+Wants=network-online.target
+
+[Container]
+ContainerName=mios-login-vote
+Exec=/usr/local/bin/etcd --config-file /login/vote.yml
+GlobalArgs=--storage-opt=additionalimagestore=/usr/lib/bootc/storage
+Group=826
+Image=gcr.io/etcd-development/etcd:v3.6.17
+Label=org.opencontainers.image.title=mios-login-vote
+Label=org.opencontainers.image.documentation=https://etcd.io/docs/v3.6/op-guide/security/
+Network=host
+PodmanArgs=--security-opt=label=level:s0:c826,c827
+User=826
+Volume=/var/lib/mios/login:/login:ro,Z
+Volume=/var/lib/mios/login/vote:/login/vote:Z
+Volume=/var/lib/mios/login/hosts:/etc/hosts:ro
+
+[Install]
+WantedBy=multi-user.target default.target
+
+[Service]
+Delegate=yes
+ExecCondition=/usr/bin/python3 /usr/libexec/mios/db/mios-login-db.py vote
+Restart=always
+RestartSec=10s
+TimeoutStartSec=180s

@@ -35,7 +35,6 @@ This document is derived directly from `usr/share/mios/mios.toml`.
 | Quadlet | Runs as root because |
 |---|---|
 | `mios-radosgw.container` | see `[security.privileged_quadlets]` |
-| `mios-k3s.container` | see `[security.privileged_quadlets]` |
 | `mios-forge.container` | see `[security.privileged_quadlets]` |
 | `mios-forgejo-runner.container` | see `[security.privileged_quadlets]` |
 | `mios-pxe-hub.container` | see `[security.privileged_quadlets]` |

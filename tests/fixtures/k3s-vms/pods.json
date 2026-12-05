@@ -1,0 +1,206 @@
+{
+ "apiVersion": "v1",
+ "kind": "List",
+ "metadata": {
+  "resourceVersion": ""
+ },
+ "items": [
+  {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "name": "virt-launcher-web-x7k2p",
+    "namespace": "mios",
+    "labels": {
+     "kubevirt.io": "virt-launcher",
+     "kubevirt.io/created-by": "0f1e2d3c-0000-4000-8000-000000000000",
+     "vm.kubevirt.io/name": "web",
+     "mios.dev/vm-kind": "image"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "kubevirt.io/v1",
+      "kind": "VirtualMachineInstance",
+      "name": "web",
+      "controller": true
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "mios-x570-wsl",
+    "containers": [
+     {
+      "name": "compute"
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running"
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "name": "virt-launcher-files-q9d4m",
+    "namespace": "mios",
+    "labels": {
+     "kubevirt.io": "virt-launcher",
+     "kubevirt.io/created-by": "0f1e2d3c-0000-4000-8000-000000000000",
+     "vm.kubevirt.io/name": "files",
+     "mios.dev/vm-kind": "disk"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "kubevirt.io/v1",
+      "kind": "VirtualMachineInstance",
+      "name": "files",
+      "controller": true
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "mios-x570-wsl",
+    "containers": [
+     {
+      "name": "compute"
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running"
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "name": "virt-launcher-legacy-b2n8r",
+    "namespace": "mios",
+    "labels": {
+     "kubevirt.io": "virt-launcher",
+     "kubevirt.io/created-by": "0f1e2d3c-0000-4000-8000-000000000000",
+     "vm.kubevirt.io/name": "legacy"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "kubevirt.io/v1",
+      "kind": "VirtualMachineInstance",
+      "name": "legacy",
+      "controller": true
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "mios-x570-wsl",
+    "containers": [
+     {
+      "name": "compute"
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running"
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "name": "virt-launcher-ci-h5w3t",
+    "namespace": "mios",
+    "labels": {
+     "kubevirt.io": "virt-launcher",
+     "kubevirt.io/created-by": "0f1e2d3c-0000-4000-8000-000000000000",
+     "vm.kubevirt.io/name": "ci",
+     "mios.dev/vm-kind": "image"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "kubevirt.io/v1",
+      "kind": "VirtualMachineInstance",
+      "name": "ci",
+      "controller": true
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "mios-x870e",
+    "containers": [
+     {
+      "name": "compute"
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running"
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "name": "virt-launcher-db-r6v1c",
+    "namespace": "mios",
+    "labels": {
+     "kubevirt.io": "virt-launcher",
+     "kubevirt.io/created-by": "0f1e2d3c-0000-4000-8000-000000000000",
+     "vm.kubevirt.io/name": "db",
+     "mios.dev/vm-kind": "disk"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "kubevirt.io/v1",
+      "kind": "VirtualMachineInstance",
+      "name": "db",
+      "controller": true
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "mios-old",
+    "containers": [
+     {
+      "name": "compute"
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running"
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "name": "virt-launcher-www-m3p7z",
+    "namespace": "mios",
+    "labels": {
+     "kubevirt.io": "virt-launcher",
+     "kubevirt.io/created-by": "0f1e2d3c-0000-4000-8000-000000000000",
+     "vm.kubevirt.io/name": "www",
+     "mios.dev/vm-kind": "image"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "kubevirt.io/v1",
+      "kind": "VirtualMachineInstance",
+      "name": "www",
+      "controller": true
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "mios-b550",
+    "containers": [
+     {
+      "name": "compute"
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running"
+   }
+  }
+ ]
+}

@@ -24,6 +24,9 @@ unconfined = [
   # greeter and each user's session as root, as the stock gdm.service does; NoNewPrivileges,
   # ProtectHome or PrivateTmp would break those sessions.
   "mios-gdm-remote.service",
+  # Native K3s (ADR-0032): it runs containerd, the kubelet, CNI and iptables as root and mounts
+  # into every pod, as upstream k3s.service does; any sandboxing here breaks the pods.
+  "mios-k3s.service",
 ]
 
 # ----------------------------------------------------------------------------
@@ -93,14 +96,15 @@ open_ports = [
   "otelcol_otlp",
   "otelcol_ui",
   "guacamole_web",
-  "k3s_api",
   "ceph_dashboard",
 ]
 open_udp_ports = ["node"]   # UDP [ports] keys opened the same way, tailnet only: the mios-node edge daemon the session selector probes
-# firewalld services opened the same way, tailnet only: admin SSH, the file shares, and the HCI lanes the
-# Blade invariant runs over the mesh (Pacemaker/corosync as high-availability, the k3s kubelet, libvirt
-# migration). mdns, dhcpv6-client and mios-pxe stay on the LAN: discovery, the DHCP client and PXE boot.
-tailnet_services = ["ssh", "cockpit", "samba", "nfs", "rpc-bind", "mountd", "high-availability", "kubelet", "libvirt"]
+# firewalld services opened the same way, tailnet only: admin SSH, the file shares, and libvirt migration.
+# K3s ports are not here: mios-k3s opens them to the cluster's machines alone ([k3s].ipset).
+# mdns, dhcpv6-client and mios-pxe stay on the LAN: discovery, the DHCP client and PXE boot.
+tailnet_services = ["ssh", "cockpit", "samba", "nfs", "rpc-bind", "mountd", "libvirt"]
+# Services an older release opened to the whole tailnet; mios-rdp services-firewall takes them out of every zone.
+retired_tailnet_services = ["high-availability", "kubelet"]
 
 # [firewall.windows] -- the Windows-host exposure of MiOS-DEV (Get-MiOS.ps1:
 # WSL Hyper-V firewall rules; build-mios.ps1: Windows Defender rules + portproxy).
@@ -325,6 +329,40 @@ OnBootSec = "2min"
 OnUnitInactiveSec = "5min"
 
 [units."mios-usb-approvals.timer".Install]
+WantedBy = "timers.target"
+
+[units."mios-vm-rescue.service".Unit]
+comment = "# AI-hint: Restarts the K3s VMs of kind image elsewhere when their machine has been lost longer than [k3s].lost_after_s, and only logs for kind disk (ADR-0032 D3). K3s servers only.\n# AI-related: /usr/libexec/mios/mios-vm-rescue, mios-vm-rescue.timer, usr/share/mios/k3s/kubevirt/README.md"
+Description = "'MiOS' rescue of K3s VMs on lost machines"
+After = "mios-k3s.service"
+# Only a K3s server writes it.
+ConditionPathExists = "/etc/rancher/k3s/k3s.yaml"
+
+[units."mios-vm-rescue.service".Service]
+Type = "oneshot"
+ExecCondition = "/usr/libexec/mios/mios-vm-rescue enabled"
+ExecStart = "/usr/libexec/mios/mios-vm-rescue rescue"
+Environment = "KUBECONFIG=/etc/rancher/k3s/k3s.yaml"
+TimeoutStartSec = 50
+MemoryMax = "128M"
+ProtectSystem = "strict"
+ProtectHome = "yes"
+PrivateTmp = "yes"
+NoNewPrivileges = "yes"
+StateDirectory = "mios/vm-rescue"
+
+[units."mios-vm-rescue.service".Install]
+WantedBy = "multi-user.target"
+
+[units."mios-vm-rescue.timer".Unit]
+comment = "# AI-hint: Runs mios-vm-rescue.service every minute.\n# AI-related: mios-vm-rescue.service, timers.target"
+Description = "Every minute: 'MiOS' rescue of K3s VMs"
+
+[units."mios-vm-rescue.timer".Timer]
+OnCalendar = "minutely"
+AccuracySec = "5s"
+
+[units."mios-vm-rescue.timer".Install]
 WantedBy = "timers.target"
 
 [units."mios-tailscale-sync.timer".Unit]
@@ -630,7 +668,7 @@ comment = "# AI-hint: Defines the compute systemd target for MiOS, representing 
 Description = "'MiOS' Compute Role"
 Requires = "multi-user.target"
 After = "multi-user.target"
-Conflicts = "mios-controller.target mios-desktop.target mios-endpoint.target mios-ha-node.target mios-headless.target mios-hybrid.target mios-k3s-master.target"
+Conflicts = "mios-controller.target mios-desktop.target mios-endpoint.target mios-headless.target mios-hybrid.target mios-k3s-master.target"
 AllowIsolate = "yes"
 [units."mios-compute.target".Install]
 WantedBy = "multi-user.target"
@@ -640,7 +678,7 @@ comment = "# AI-hint: Defines the controller systemd target for MiOS, representi
 Description = "'MiOS' Controller Role"
 Requires = "multi-user.target"
 After = "multi-user.target"
-Conflicts = "mios-compute.target mios-desktop.target mios-endpoint.target mios-ha-node.target mios-headless.target mios-hybrid.target mios-k3s-master.target"
+Conflicts = "mios-compute.target mios-desktop.target mios-endpoint.target mios-headless.target mios-hybrid.target mios-k3s-master.target"
 AllowIsolate = "yes"
 [units."mios-controller.target".Install]
 WantedBy = "multi-user.target"
@@ -650,7 +688,7 @@ comment = "# AI-hint: Defines the endpoint systemd target for MiOS, representing
 Description = "'MiOS' Endpoint Role"
 Requires = "multi-user.target"
 After = "multi-user.target"
-Conflicts = "mios-compute.target mios-controller.target mios-desktop.target mios-ha-node.target mios-headless.target mios-hybrid.target mios-k3s-master.target"
+Conflicts = "mios-compute.target mios-controller.target mios-desktop.target mios-headless.target mios-hybrid.target mios-k3s-master.target"
 AllowIsolate = "yes"
 [units."mios-endpoint.target".Install]
 WantedBy = "multi-user.target"
@@ -1428,9 +1466,8 @@ provenance_taint = true
 # MIOS_PGVECTOR_PASS in the build environment bakes that value into a 0644 file under
 # /usr and the key-only gate stayed green. Every value below is a placeholder
 # and none is a secret; changing any of them is a NEW finding by design.
-max_literals = 2
+max_literals = 1
 grandfathered = [
-  "usr/lib/systemd/system/mios-ha-bootstrap.service:HA_PASSWORD=mios",
   "usr/share/containers/systemd/mios-open-webui.container:RAG_OPENAI_API_KEY=sk-noop",
 ]
 
@@ -1868,6 +1905,16 @@ max_proposals_per_pass = 3   # cap proposals drafted per loop pass (bounded chan
 machine          = ""     # host only: which of the machines below this one is
 machines         = {}     # host only: the machines that hold the login database, each with its address on the tailnet. Empty: none
 certificate_days = 3650   # each machine's own certificate. The others know it by heart, so a new one has to reach them all
+# Below three voting machines login-db.sh runs PostgreSQL itself, and a copy takes over only by command. The voters are
+# the first three of [k3s].machines once it has three (ADR-0032); when all three are also above, the same container
+# starts Patroni on the same data instead, and mios-login-vote is the vote it asks.
+# "command": another machine takes over only when you type `login-db.sh takeover` there. "automatic": Patroni does it by
+# itself when the machine in charge is gone. It sets Patroni's nofailover mark on the copies; only with Patroni.
+takeover         = "command"
+patroni_version  = "4.1.5"          # built into [image.sidecars].login_db from the PGDG repository of the pgvector image
+interface        = "tailscale0"     # where the other machines reach the database, its Patroni API and the vote
+# The ports open to [k3s].ipset (the tailnet addresses of [k3s].machines, kept by mios-k3s) when every machine above
+# is in [k3s].machines; otherwise, or without that ipset, to the addresses in `machines` above.
 
 # Who may connect: a machine with its own certificate, always encrypted. The certificate's name is the role. No
 # passwords exist. The socket is inside the container and shared with nobody, so only the machine's root reaches it.
@@ -1875,6 +1922,7 @@ connections = [
   "hostssl  login        +portal   all  cert",
   "hostssl  replication  +portal   all  cert",      # the copies
   "local    all          postgres       trust",
+  "local    replication  +portal        trust",     # Patroni asks its own server as the machine, through that socket
 ]
 
 tables = '''
@@ -1925,11 +1973,25 @@ CREATE TABLE portal_session (
     device   text
 );
 
+-- The last [pgvector].copies nightly dumps of each machine's own database (mios-pgvector-copy). A machine adds and
+-- removes only its own; every machine may read them all, so a lost one is restored on another.
+CREATE TABLE machine_copy (
+    machine text NOT NULL,
+    taken   timestamptz NOT NULL,
+    dump    bytea NOT NULL,
+    PRIMARY KEY (machine, taken)
+);
+ALTER TABLE machine_copy ENABLE ROW LEVEL SECURITY;
+CREATE POLICY every_machine_reads ON machine_copy FOR SELECT USING (true);
+CREATE POLICY adds_its_own ON machine_copy FOR INSERT WITH CHECK (machine = current_user);
+CREATE POLICY removes_its_own ON machine_copy FOR DELETE USING (machine = current_user);
+
 -- Each machine signs in as itself, with a role that mios-login-db.py makes.
 -- It reads the people and never changes them. People are switched off, not deleted, so nobody gets an old user number.
 CREATE ROLE portal NOLOGIN;
 GRANT SELECT ON account TO portal;
 GRANT SELECT, INSERT, UPDATE, DELETE ON portal_client, portal_code, portal_session TO portal;
+GRANT SELECT, INSERT, DELETE ON machine_copy TO portal;
 
 COMMIT;
 '''
@@ -1939,6 +2001,27 @@ listen_addresses         = "127.0.0.1"     # [tailscale.serve.routes.login_db] t
 ssl                      = "on"
 ssl_min_protocol_version = "TLSv1.3"
 synchronous_commit       = "on"     # a login counts only once it is saved
+
+# patroni.yml, written by mios-login-db.py on each machine with three voters. mios-login-db.py refuses to write one
+# where the four rules below are changed: without them a server that is cut off could still confirm a save.
+[shared_login.patroni]
+scope                   = "login"     # the name of the cluster in the vote
+namespace               = "/mios/"
+ttl                     = 30          # seconds until the permission of the machine in charge runs out
+loop_wait               = 10
+retry_timeout           = 10
+synchronous_mode        = true        # must stay: a save counts only when a copy has it too
+synchronous_mode_strict = true        # must stay: without it a machine that is alone goes on saving
+synchronous_node_count  = 1           # must stay: one named copy confirms each save, never a quorum
+failsafe_mode           = false       # must stay: a server keeps its permission only through the vote
+use_pg_rewind           = false       # an old server that went ahead comes back only by command (patronictl reinit)
+
+# mios-login-vote: the etcd of the three voting machines, static from the start and never grown. Data in vote/ of the
+# login folder, as [services.pgvector].uid. The times suit a tailnet ([k3s] uses the same).
+[shared_login.vote]
+token        = "mios-login-vote"
+heartbeat_ms = 500
+election_ms  = 5000
 
 [portal]
 # Externally-reachable name for the portal's service tiles (e.g. a Tailscale
@@ -3210,7 +3293,6 @@ fields = [
   { key = "packages.docgen", text = "Pandoc + LibreOffice headless (offline office-doc generation for mios-docgen)" },
   { key = "packages.k3s", text = "k3s lightweight Kubernetes" },
   { key = "packages.ceph", text = "Ceph storage cluster client + cephadm" },
-  { key = "packages.ha", text = "pacemaker + corosync (HA clustering)" },
   { key = "packages.freeipa", text = "FreeIPA identity domain client" },
   { key = "packages.wintools", text = "Windows interop (clipboard, RDP, smbclient)" },
   { key = "packages.android", text = "android-tools, scrcpy, waydroid" },
@@ -3371,12 +3453,73 @@ allow_ssh              = true
 allow_cockpit          = true   # opens 9090/tcp
 allow_libvirt_bridge   = true   # for VM networking
 
-# K3s advertises this host's address via its explicit --node-ip CLI flag.
-# Empty retains upstream detection. Set a node's mesh address in its host
-# overlay; never derive it from the machine building the image. A dual-stack
-# value is one IPv4 and one IPv6 address, separated by a comma.
+# [k3s] -- native K3s, mios-k3s.service, run by /usr/libexec/mios/mios-k3s (ADR-0032 D1).
+# node_ip: empty uses this machine's tailnet IPv4 (`tailscale ip -4`). A host may set one
+# address, or one IPv4 and one IPv6 separated by a comma. The node name is always the tailnet name.
+# machines: the tailnet names of the cluster in the order they joined, the same list in every
+# machine's host file. Empty = this machine alone. Below three machines the first is the only
+# server (SQLite) and the rest are agents; from three on the first three vote (etcd) and the rest
+# are agents. There are never two voters. A voter must pass `mios-k3s check`.
+# volume: an LVM volume ("vg/lv" or "/dev/vg/lv") mounted at /var/lib/rancher, with
+# /var/lib/kubelet bound from it (mios-k3s-volume generator). Empty = nothing is mounted.
 [k3s]
-node_ip = ""
+node_ip       = ""
+machines      = []
+volume        = ""
+flannel_iface = "tailscale0"   # VXLAN between nodes runs over the tailnet
+fsync_p99_ms  = 10             # a voter's p99 synchronous write must stay under this (etcd hardware guide)
+lost_after_s  = 300            # a node unreachable this long counts as lost (VM rescue, [k3s.vms])
+disable       = ["traefik", "servicelb"]   # K3s add-ons left off; kube-vip serves LoadBalancer addresses
+namespace     = "mios"         # Kubernetes namespace of MiOS objects
+ipset         = "mios-cluster" # firewalld ipset of the machines' tailnet IPv4s; declared in usr/lib/firewalld/ipsets/
+# The pods' and Services' address ranges (K3s's own defaults; the same on every server, and never changed
+# on a running cluster). Natively, pod traffic meets the host's firewalld: mios-k3s puts both ranges in
+# pod_zone, or CoreDNS, KubeVirt and every other pod could not reach the API, the kubelet or each other.
+cluster_cidr  = "10.42.0.0/16"
+service_cidr  = "10.43.0.0/16"
+pod_zone      = "trusted"
+retired_node  = "mios-system"  # the node of the old K3s container; deleted once, only while NotReady
+# Build time only (automation/36-ceph-k3s.sh): the channel server names the newest patch of
+# [versions].k3s; the release folder holds the binary and its sha256 file.
+channel_url   = "https://update.k3s.io/v1-release/channels"
+download_url  = "https://github.com/k3s-io/k3s/releases/download"
+
+# Node labels mios-k3s sets: kvm=true where /dev/kvm exists, voter, and lan=<network>-<prefix>.
+# keep: an object carrying keep=true is never deleted by mios-k3s (a disk VM's disk). vm_kind: the
+# kind of a VM ([k3s.vms]) on its objects and pods, which mios-vm-rescue reads.
+[k3s.labels]
+kvm     = "mios.dev/kvm"
+voter   = "mios.dev/voter"
+lan     = "mios.dev/lan"
+keep    = "mios.dev/keep"
+vm_kind = "mios.dev/vm-kind"
+
+# Which SSOT value switches a part of usr/share/mios/k3s/<part>/ on (true or a non-empty
+# string). A part not listed here is switched by [k3s.<part>].enabled.
+[k3s.parts]
+headlamp = "k3s.headlamp.enabled"
+kube-vip = "k3s.vip.address"
+kubevirt = "k3s.vms.enabled"
+
+# A program that adds to an enabled part on the servers: `<program> render --out <folder>` writes
+# more manifests (the VMs of [k3s.vms]), and `<program> images` names more images to hand to K3s,
+# one per line, on every machine.
+[k3s.programs]
+kubevirt = "/usr/libexec/mios/mios-vm-rescue"
+
+# Headlamp in Cockpit (page "Cluster"): a DaemonSet on the servers, host network, at
+# [network].loopback:[ports].headlamp. It has no rights of its own; Cockpit makes a token
+# for owner_account (bound to cluster-admin) that lasts token_duration.
+[k3s.headlamp]
+enabled        = true
+owner_account  = "mios-owner"
+token_duration = "12h"
+
+# kube-vip (ARP mode): one address in the home network for the API and LoadBalancer
+# Services. Off while address is empty. interface: the servers' interface in that network.
+[k3s.vip]
+address   = ""
+interface = ""
 
 # [network.vpn] -- mios-vpn-killswitch.service, the nftables VPN kill switch.
 # killswitch is an opt-in. When it is true, from the next boot every egress that is
@@ -3905,7 +4048,6 @@ signed_identity = "matchRepository"
 max_privileged_root = 12
 root = [
   "mios-radosgw.container",                 # Ceph RADOS Gateway -- uid 0 for ceph admin/storage access
-  "mios-k3s.container",                     # k3s server -- uid 0 (CNI, kubelet mounts)
   "mios-forge.container",                   # Forgejo data bootstrap as 0
   "mios-forgejo-runner.container",          # CI runner (DinD / --privileged)
   "mios-pxe-hub.container",                 # PXE/TFTP/DHCP -- privileged net
@@ -4389,12 +4531,9 @@ max_nodes     = 6
 # [blades.hazards] -- SHRINK-ONLY: configs safe on one node, unsafe above it.
 # Detected from the tree, never hand-listed. Gate: check_fleet_safety.
 [blades.hazards]
-doc = "A MiOS-Metal fleet is 2-6 boxes (task_275), so a configuration that only works standalone is a defect waiting for the operator to add a peer. Each entry here is a hazard the tree currently carries, accepted deliberately while the fleet design lands (task_277). k3s-multi-server: four archetypes grant what mios-k3s requires and the unit runs `k3s server` with no K3S_URL, so every controller stands up its OWN control plane instead of joining one -- three default `hybrid` Minis would be three clusters sharing one token. pacemaker-unfenced: mios-ha-bootstrap sets stonith-enabled=false, which is correct for the one-node cluster it creates and is how split-brain corrupts data once a peer exists. Retiring an entry means the detector stops reproducing it, not editing this list."
-max_accepted = 2
-accepted = [
-  "k3s-multi-server",
-  "pacemaker-unfenced",
-]
+doc = "A MiOS-Metal fleet is 2-6 boxes (task_275), so a configuration that only works standalone is a defect waiting for the operator to add a peer. Each entry here is a hazard the tree currently carries, accepted deliberately while the fleet design lands (task_277). The register is empty: ADR-0032 retired both entries. k3s-multi-server ended because mios-k3s derives one server, or three voters, from the one list [k3s].machines; pacemaker-unfenced ended because Pacemaker left the image. Their detectors still run, so either hazard coming back fails the gate. Retiring an entry means the detector stops reproducing it, not editing this list."
+max_accepted = 0
+accepted = []
 
 
 [nodes.local-cpu]
@@ -9015,6 +9154,9 @@ backup_dir     = "/var/lib/mios/backups"
 # daily snapshots. Read by shell/timer via MIOS_PGVECTOR_BACKUP_KEEP (userenv slot +
 # render allowlist below).
 backup_keep    = 7
+# How many of the newest dumps mios-pgvector-copy keeps per machine in the shared login database ([shared_login]),
+# where every machine holds them, so a lost machine's database is restored on another one.
+copies         = 2
 # Bind the Postgres listener to loopback only. true (default) = 127.0.0.1 (the
 # confined non-root agent-pipe + mios-pg-query reach it over loopback; nothing
 # off-box can). userenv maps this to a concrete bind address (MIOS_PG_BIND_ADDR)
@@ -11341,7 +11483,7 @@ sections = [
     "gnome", "gnome-core-apps", "phosh",
     "ai", "k3s", "k3s-selinux-build", "cockpit-plugins-build",
     "sbom-tools", "uki", "self-build", "network-discovery", "updater",
-    "wintools", "gaming", "steam", "nut", "ceph", "freeipa", "ha",
+    "wintools", "gaming", "steam", "nut", "ceph", "freeipa",
     "looking-glass-build", "android", "wayvnc-build",
 ]
 
@@ -11773,6 +11915,31 @@ output_network = "default"
 output_format = "qcow2"
 default_input = "disk"
 
+# [k3s.vms] -- virtual machines in K3s with KubeVirt (ADR-0032 D3; usr/share/mios/k3s/kubevirt/README.md).
+# Off until enabled = true and a machine has /dev/kvm. A lost machine is one not Ready for
+# [k3s].lost_after_s; that key is not repeated here, nor are [k3s].namespace (where the VMs live)
+# and the labels of [k3s.labels] (kvm, keep, vm_kind). Read by usr/libexec/mios/mios-vm-rescue,
+# which mios-k3s runs through [k3s.programs].kubevirt.
+# Each [k3s.vms.<name>] is one VM:
+#   kind   = "image"  container disk (image); restarts on any KVM machine by itself
+#            "disk"   its own disk of size on its machine (storage_class); waits for that machine
+#            "device" GPU or USB passed through: stays a libvirt domain ([vm.*]); nothing in K3s
+#   image, size, cpu (cores), memory ("2Gi"), run = "always" | "manual", node (optional pin),
+#   enabled (default true; false keeps the entry without starting it).
+[k3s.vms]
+enabled       = false
+storage_class = "local-path"      # kind disk; mios-shared (Ceph) later
+manifests     = "/usr/share/mios/k3s/kubevirt"
+images        = ["virt_operator", "virt_api", "virt_controller", "virt_handler", "virt_launcher"]   # [image.sidecars] keys
+
+[k3s.vms.example]
+enabled = false
+kind    = "image"
+image   = ""        # a container disk: <registry>/<name>:<tag>, set in /etc/mios/mios.toml
+cpu     = 1
+memory  = "1Gi"
+run     = "manual"
+
 
 [packages.containers]
 enable = true   # default ON; toggle via /configurator.html (configurator.packages.<section>.enable)
@@ -12021,29 +12188,6 @@ enable = true   # default ON; toggle via /configurator.html (configurator.packag
 pkgs = [
     "container-selinux",
 ]
-
-[packages.ha]
-enable = true   # default ON; toggle via /configurator.html (configurator.packages.<section>.enable)
-pkgs = [
-    "pacemaker",
-    "corosync",
-    "pcs",
-    "fence-agents-all",
-    "fence-virt",
-    "resource-agents",
-    "sbd",
-    "booth",
-    "booth-core",
-    "booth-test",
-    "dlm",
-    "corosync-qdevice",
-    "corosync-qnetd",
-    "pcs-web-ui",
-    "cockpit-ha-cluster",
-    "libqb",
-    "libibverbs",
-]
-
 
 # Every shell app entry uses the same bounded preflight. Only a missing native
 # document-portal mount triggers recovery; running applications are not stopped.
@@ -13703,7 +13847,13 @@ open_webui_tailnet = 8240     # Open WebUI's shared name on the tailnet: mios-ow
 # hermes-agent dashboard at port 9119 instead.
 code_server        = 8900     # code-server (VS Code in a browser; matches image default)
 devpod_agent       = 8910     # DevPod client agent transport port
-k3s_api            = 8450     # K3s Kubernetes API
+k3s_api            = 8450     # K3s Kubernetes API; mios-k3s opens it to the cluster's machines alone ([k3s].ipset)
+k3s_etcd           = 2379     # K3s embedded etcd clients (servers of a three-voter cluster). Upstream-pinned
+k3s_etcd_peer      = 2380     # K3s embedded etcd peers. Upstream-pinned
+k3s_vxlan          = 8472     # Flannel VXLAN between nodes, UDP, over tailscale0. Upstream-pinned
+k3s_kubelet        = 10250    # kubelet API on every node. Upstream-pinned
+headlamp           = 8480     # Headlamp, the cluster page in Cockpit: host network on [network].loopback of each K3s server; tailnet via [tailscale.serve.routes.headlamp], the second port of svc:cockpit
+kube_vip_metrics   = 8490     # kube-vip's Prometheus listener, kept on [network].loopback of the servers
 guacamole_web      = 8220     # mios-guacamole browser desktop
 ceph_dashboard     = 8460     # Ceph dashboard
 radosgw            = 8470     # Ceph RADOS Gateway (S3 object storage)
@@ -13714,6 +13864,9 @@ vnc_live           = 8360     # mios-vnc-live: the same, sharing the live screen
 windows_rdp        = 3389     # a Windows host's own RDP listener (Remote Desktop Services), protocol-pinned; [windows.remote]
 pgvector           = 8600     # PostgreSQL + pgvector unified agent DB (WS-9, FOSS; sole agent DB since the WS-A3 cutover)
 login_db           = 8610     # the login database that machines share ([shared_login]), always encrypted
+login_db_api       = 8660     # Patroni's API of the login database, with three voters: the machine's tailnet address, machines' certificates only
+login_db_vote      = 8670     # mios-login-vote, the etcd that Patroni asks: tailnet address and loopback, machines' certificates only
+login_db_vote_peer = 8680     # mios-login-vote between the three voting machines
 pgvector_internal  = 5432     # PostgreSQL internal container listening port (upstream standard 5432; host maps 8600->5432)
 llm_light          = 8500    # mios-llm-light: the primary llama.cpp multi-model + KV-paging lane (WS-10, FOSS; served via the upstream llama-swap proxy image)
 win_llm_light      = 11450   # Windows host llama-swap light lane proxy port
@@ -13811,8 +13964,9 @@ doc     = "Source forge and CI (Forgejo web + git-over-ssh)."
 [ports.categories.cluster]
 base    = 8450
 stride  = 10
-members = ["k3s_api", "ceph_dashboard", "radosgw"]
-doc     = "Cluster orchestration and storage control planes."
+members = ["k3s_api", "ceph_dashboard", "radosgw", "headlamp", "kube_vip_metrics"]
+pinned  = { k3s_etcd = 2379, k3s_etcd_peer = 2380, k3s_vxlan = 8472, k3s_kubelet = 10250 }
+doc     = "Cluster orchestration and storage control planes, then Headlamp and kube-vip's metrics. K3s's own etcd, VXLAN and kubelet ports are fixed upstream and pinned; mios-k3s opens them to [k3s].ipset alone."
 
 [ports.categories.inference]
 base    = 8500
@@ -13827,6 +13981,13 @@ stride  = 10
 members = ["pgvector", "login_db"]
 pinned  = { pgvector_internal = 5432 }
 doc     = "Datastores (the unified agent DB, and the login database that machines share)."
+
+# Its own band: the data category's next slot, 8640, is a retired number ([docs].retired_ports), and 8650 is the node's.
+[ports.categories.login]
+base    = 8660
+stride  = 10
+members = ["login_db_api", "login_db_vote", "login_db_vote_peer"]
+doc     = "Failover of the login database that machines share ([shared_login]): Patroni's API, then the etcd vote for clients and between the three voters. Each opens only on the tailnet interface, from the firewalld ipset of the cluster's machines."
 
 [ports.categories.agent]
 base    = 8700
@@ -13925,6 +14086,7 @@ searxng            = "http://localhost:${MIOS_PORTS_SEARXNG}"
 open_webui         = "http://localhost:${MIOS_PORTS_OPEN_WEBUI}/"
 code_server        = "http://localhost:${MIOS_PORTS_CODE_SERVER}/"
 otelcol_ui         = "http://localhost:${MIOS_PORTS_OTELCOL_UI}/"
+headlamp           = "http://localhost:${MIOS_PORTS_HEADLAMP}/"   # on a K3s server; Cockpit's page "Cluster" frames it
 chrome_cdp         = "http://localhost:${MIOS_PORTS_CHROME_CDP}/"
 local_forge_repo   = "http://localhost:${MIOS_PORTS_FORGE_HTTP}/mios/mios.git"
 repo               = "https://github.com/mios-developer/MiOS.git"
@@ -13953,12 +14115,13 @@ micro_repo         = "https://github.com/mios-developer/mios-micro.git"       # 
 non_addressable = [
   "adguard_dns", "adguard_ui", "agent_pipe", "agent_share", "arbiter", "ceph_dashboard", "mcp_gateway",
   "cockpit_internal", "crawl4ai", "crawl4ai_internal", "field_live_chat", "firecrawl_internal",
-  "hermes", "llm_heavy", "llm_light", "llm_distributed", "login_db", "node", "pgvector", "pgvector_internal",
+  "hermes", "llm_heavy", "llm_light", "llm_distributed", "login_db", "login_db_api", "login_db_vote", "login_db_vote_peer",
+  "node", "pgvector", "pgvector_internal",
   "chrome_cdp_worker", "cockpit_link", "cpu_node", "daemon_agent",
   "devpod_agent", "igpu", "win_llm_light",
   "firecrawl",
   "forge_ssh", "guacamole_web", "guacd", "open_webui_app", "open_webui_tailnet", "headscale", "hermes_dashboard", "llm_igpu", "rpc_igpu",
-  "k3s_api", "mcp", "model_router", "opencode_gateway", "oscontrol",
+  "k3s_api", "k3s_etcd", "k3s_etcd_peer", "k3s_vxlan", "k3s_kubelet", "kube_vip_metrics", "mcp", "model_router", "opencode_gateway", "oscontrol",
   "otelcol_otlp", "piper", "portal_tailnet", "pxe_hub_api", "radosgw", "rdp", "rdp_gnome", "redis", "registry", "registry_internal",
   "windows_rdp", "ssh_wsl",
   "ssh", "ssh_ca", "tailnet_https", "ttyd_bash", "ttyd_powershell", "whisper", "open_terminal",
@@ -13984,8 +14147,12 @@ placeholders             = ["FEDORA_VERSION", "MIOS_VERSION", "MIOS_VERSIONS_FED
 
 [versions]
 fedora                   = "45"   # the base image's Fedora release; 05-repos.sh refuses a build where they differ
-k3s                      = "latest"
+# K3s floats within one minor channel (https://update.k3s.io/v1-release/channels/<this>); the
+# build installs its newest patch. A move to the next minor is one step at a time (version-skew
+# policy, ADR-0032 D1.6, the ADR-0012 exception).
+k3s                      = "v1.36"
 forgejo                  = "latest"
+kubevirt                 = "v1.9"    # KubeVirt line ([k3s.vms]): v1.9 supports Kubernetes 1.34-1.36. The build bakes [build.pins.kubevirt] and warns when a newer v1.9 release exists
 ceph                     = "v21"     # quay.io has no "latest"; must be the release of the cephadm package
 
 # ----------------------------------------------------------------------------
@@ -13996,7 +14163,10 @@ ceph                     = "v21"     # quay.io has no "latest"; must be the rele
 [image.sidecars]
 sys                = "localhost/mios-sys:latest"
 cuda               = "ghcr.io/mostlygeek/llama-swap:cuda"
-k3s                = "docker.io/rancher/k3s:${MIOS_VERSIONS_K3S}"
+# K3s itself runs natively (/usr/bin/k3s, [versions].k3s); these run inside it, imported from
+# the bound store by mios-k3s and never pulled at boot.
+headlamp           = "ghcr.io/headlamp-k8s/headlamp:v0.46.0"   # the Cluster page in Cockpit (Apache-2.0)
+kube_vip           = "ghcr.io/kube-vip/kube-vip:v1.3.2"        # the home-network address of the API ([k3s.vip], Apache-2.0)
 ceph               = "quay.io/ceph/ceph:${MIOS_VERSIONS_CEPH}"
 forge              = "${MIOS_SERVICES_FORGE_IMAGE}"
 searxng            = "docker.io/searxng/searxng:latest"
@@ -14006,6 +14176,14 @@ open_webui         = "ghcr.io/open-webui/open-webui:main"
 # hermes-agent's built-in dashboard at port 9119.
 code_server        = "ghcr.io/coder/code-server:4.139.1"   # pinned (-> MIOS_CODE_SERVER_VERSION): the workbench bake patches are release-bound; a bump that moves an anchor FAILS the build
 devpod             = "ghcr.io/loft-sh/devpod:v0.6.15"      # DevPod workspace container image (MPL-2.0)
+# KubeVirt (Apache-2.0), the VMs in K3s ([k3s.vms], ADR-0032 D3): one release, every image with the same
+# tag inside [versions].kubevirt. [build.pins.kubevirt] follows virt_operator. mios-k3s imports the ones
+# [k3s.vms].images names into K3s; nothing is pulled at boot.
+virt_operator      = "quay.io/kubevirt/virt-operator:v1.9.1"
+virt_api           = "quay.io/kubevirt/virt-api:v1.9.1"
+virt_controller    = "quay.io/kubevirt/virt-controller:v1.9.1"
+virt_handler       = "quay.io/kubevirt/virt-handler:v1.9.1"
+virt_launcher      = "quay.io/kubevirt/virt-launcher:v1.9.1"
 guacamole          = "docker.io/guacamole/guacamole:latest"
 forge_runner       = "code.forgejo.org/forgejo/runner:latest"
 crowdsec           = "docker.io/crowdsecurity/crowdsec:latest"
@@ -14014,6 +14192,11 @@ guacd              = "docker.io/guacamole/guacd:latest"
 pxe_hub            = "quay.io/poseidon/matchbox:latest"
 bib_alpine         = "docker.io/library/alpine:latest"
 pgvector           = "docker.io/pgvector/pgvector:pg18"   # pgvector floats per PostgreSQL MAJOR (pgNN); no :latest tag exists. mios-pgvector-major-upgrade migrates PGDATA across majors
+# The shared login database: the pgvector image above with Patroni ([shared_login].patroni_version), built by
+# 57-mios-sys-build.sh from usr/share/mios/login-db/Containerfile.
+login_db           = "localhost/mios-login-db:latest"
+# mios-login-vote. The etcd 3.6 line (Apache-2.0): Patroni 4.1 names no 3.7. Raise the patch, not the minor.
+etcd               = "gcr.io/etcd-development/etcd:v3.6.17"
 # mios-llm-light lane image. The upstream llama-swap proxy (FOSS, MIT) bundles
 # llama-server + on-demand model swap. Tag carries the CUDA build; verify version.
 llm_light          = "ghcr.io/mostlygeek/llama-swap:cuda"
@@ -14138,7 +14321,7 @@ firecrawl_bull_key = "mios"                   # BULL_AUTH_KEY shared between the
 firecrawl_log_level = "INFO"                  # LOGGING_LEVEL for the firecrawl stack
 
 [pods.mios-system]
-description = "'MiOS' System pod (dns, storage, admin, sec, pxe, k3s, remote-desktop)"
+description = "'MiOS' System pod (dns, storage, admin, sec, pxe, remote-desktop)"
 network     = "host"
 after       = ["network-online.target"]
 wants       = ["network-online.target"]
@@ -14146,7 +14329,6 @@ wanted_by   = ["multi-user.target", "default.target"]
 members     = [
   "mios-adguard",
   "mios-pxe-hub",
-  "mios-k3s",
   "mios-guacamole",
   "mios-guacd",
   "mios-radosgw",
@@ -14632,6 +14814,18 @@ sha256 = "e0153c46676e0fc8d789a362b7e64508f99001f63c35521789d0d063ef5d933d"
 name   = "code-server-{version}-arm64.rpm"
 sha256 = "34e38458bfad5dd68dce20aa3b5d7b89dd9632ac516e109c21fa0ebbb5fca95e"
 
+# The KubeVirt operator file, read by automation/59-tools.sh and adapted by mios-vm-rescue operator.
+# version follows [image.sidecars].virt_operator, so refresh-pins never leaves [versions].kubevirt.
+[build.pins.kubevirt]
+repository   = "kubevirt/kubevirt"
+version_from = "image.sidecars.virt_operator"
+tag_prefix   = ""
+version      = "v1.9.1"
+
+[build.pins.kubevirt.assets.noarch]
+name   = "kubevirt-operator.yaml"
+sha256 = "9ac45a436c49d32e6fc21d542bcb7600b970705297b9e6752f3ef9b0a1d292da"
+
 [build.pins.satty]
 repository_from = "desktop.screenshot.satty_repository"   # mios-shot's editor, read by automation/59-tools.sh
 tag_prefix = "v"
@@ -14666,8 +14860,11 @@ core = [
   "docker.io/guacamole/guacd:latest",
   "docker.io/jaegertracing/all-in-one:latest",
   "localhost/mios-sunshine:latest",
+  "localhost/mios-login-db:latest",
   "docker.io/pgvector/pgvector:pg18",
-  "docker.io/rancher/k3s:latest",
+  "ghcr.io/headlamp-k8s/headlamp:v0.46.0",
+  "ghcr.io/kube-vip/kube-vip:v1.3.2",
+  "gcr.io/etcd-development/etcd:v3.6.17",
   "docker.io/searxng/searxng:latest",
   "docker.io/valkey/valkey:latest",
   "ghcr.io/ggml-org/whisper.cpp:main",
@@ -14702,7 +14899,7 @@ firstboot_tokens = ["crawl4ai", "firecrawl", "mios-micro", "mios-ide", "coderun-
 # localhost/mios-piper is built by 57-mios-sys-build.sh with mios-sys, so it
 # belongs to the builder-owned sys group: in extra, mios-bake-group would try to
 # PULL a localhost/* ref and exit 1.
-sys = ["sys", "piper", "sunshine", "mios-node", "mios-forge", "mios-llamacpp-native"]
+sys = ["sys", "piper", "sunshine", "mios-node", "mios-forge", "mios-llamacpp-native", "mios-login-db"]
 cuda = ["cuda"]
 heavy = ["open-webui", "ceph"]
 extra = []
@@ -14853,6 +15050,13 @@ exit_node_allow_lan_access = true
 # cleared: false leaves a hand-set value alone. socks5_server is the loopback
 # listener tailscaled opens in userspace mode ("" = none).
 hostname = "hardware"
+# A WSL guest that runs its own tailscaled ([tailscale.status].wsl_source = "guest") is a node of its own: with
+# hostname = "hardware" it takes its Windows host's tailnet name plus this suffix (mios-x570 -> mios-x570-wsl), so it
+# never collides with the Windows node. Tailscale advises running it on the Windows side only: traffic that the guest
+# encrypts and sends on through the Windows host's Tailscale does not arrive. WSL 2 starts its interface at MTU 1280,
+# too small for Tailscale, and tailscaled raises it to 1340 when it sees that default
+# (https://tailscale.com/kb/1295/install-windows-wsl2). Off by default; switching a guest on is the owner's decision.
+wsl_guest_suffix = "-wsl"
 advertise_exit_node = true
 shields_up = false
 auth_key_file = ""
@@ -14866,7 +15070,8 @@ socks5_server = ""
 # peers, and the Windows host itself (that status's Self) is the mesh host whose port forward
 # ([firewall.windows].expose) reaches the guest: its rows dial that host's tailnet address on
 # the forwarded ports. wsl_source = "guest" is a guest that runs its own tailscaled (the
-# `tailscale` CLI, a tailnet node of its own, as a Blade). timeout_ms bounds one status call.
+# `tailscale` CLI, a tailnet node of its own, as a Blade, named <Windows node name>[tailscale].wsl_guest_suffix).
+# timeout_ms bounds one status call.
 [tailscale.status]
 timeout_ms  = 2000
 wsl_source  = "windows-host"     # "windows-host" | "guest"
@@ -15079,6 +15284,17 @@ tls = true
 require_auth = true
 auth_probe_paths = ["/cockpit/login"]
 
+# Headlamp, the K3s console (ADR-0032 D6/D7): the second route of svc:cockpit, on its own port. Like every K3s workload
+# behind a name it runs with host networking on [network].loopback at its [ports] key, so a machine answers for it only
+# while the Headlamp pod runs there, and the name follows the pod. It has no rights of its own: the K8s API behind it
+# asks for a token, so both cluster paths answer 401 without one. Its node-name route stays off: Cockpit opens it.
+[tailscale.serve.routes.headlamp]
+enabled = false
+proto = "https"
+upstream = "headlamp"
+require_auth = true
+auth_probe_paths = ["/clusters/main/api", "/clusters/main/version"]
+
 [tailscale.serve.routes.guacamole]
 enabled = true
 proto = "https"
@@ -15252,9 +15468,13 @@ enabled = false
 routes  = ["guacamole"]
 data    = "per-host"
 
+# Cockpit, with Headlamp as its second port (tcp:<[ports].headlamp>, which the tailnet has to define for the name too).
+# Both ask for their own login. A machine offers the name only while both answer, so it follows the Headlamp pod: a
+# machine where the pod does not run (any more) drains it. Until Headlamp runs on a machine, the name is not offered
+# there, and Cockpit is reached as before, without the shared name.
 [tailscale.services.cockpit]
 enabled = true
-routes  = ["cockpit"]
+routes  = ["cockpit", "headlamp"]
 data    = "per-host"
 
 [tailscale.services.ttyd]
@@ -15286,6 +15506,14 @@ data    = "per-host"
 enabled = true
 routes  = ["rdp_gnome"]
 data    = "per-host"
+
+# What the MiOS machines open to each other on the tailnet: K3s (API, etcd, its peers, the kubelet, flannel's VXLAN) and
+# the shared login database with its vote. `mios-tailscale-sync --policy` grants these [ports] keys between the
+# [tailscale.services].host_tags; a key that [ports] does not have (yet) is left out and named. The firewall still opens
+# them only to the ipset mios-cluster (ADR-0032), so this grant alone opens nothing.
+[tailscale.cluster]
+tcp = ["k3s_api", "k3s_etcd", "k3s_etcd_peer", "k3s_kubelet", "login_db", "login_db_api", "login_db_vote", "login_db_vote_peer"]
+udp = ["k3s_vxlan"]
 
 # Per-vendor enable gate for the [gpu.cdi.<vendor>] wiring above. false here
 # keeps a vendor's CDI spec on disk but stops mios-gpu-passthrough from wiring
@@ -17978,7 +18206,6 @@ total_timeout_sec   = 120
 user = ["mios-sunshine", "mios-ide"]
 
 [quadlets.enable]
-mios-k3s              = true
 mios-forge            = true
 mios-open-webui       = true
 mios-code-server      = false
@@ -18796,6 +19023,20 @@ Image = "quay.io/centos-bootc/bootc-image-builder:latest"
 [images.bootc-image-builder.Service]
 TimeoutStartSec = 3600
 
+# Images that run inside native K3s (ADR-0032): bound here so the build bakes them into the
+# read-only store; mios-k3s hands them to K3s at start and nothing is pulled at boot.
+[images.mios-headlamp.Image]
+Image = "${MIOS_HEADLAMP_IMAGE}"
+
+[images.mios-headlamp.Service]
+TimeoutStartSec = 3600
+
+[images.mios-kube-vip.Image]
+Image = "${MIOS_KUBE_VIP_IMAGE}"
+
+[images.mios-kube-vip.Service]
+TimeoutStartSec = 3600
+
 # The heavy lane's image pull follows the same engine choice as its .container.
 [images.mios-llm-heavy.Service]
 TimeoutStartSec = 3600
@@ -19333,32 +19574,6 @@ ConditionVirtualization = ["|!container", "|wsl"]
 Description = "'MiOS' Apache Guacamole Daemon"
 Wants = "network-online.target"
 
-[containers.mios-k3s.Container]
-ContainerName = "mios-k3s"
-EnvironmentFile = "/etc/mios/secrets/k3s.env"     # only the K3s token, made by mios-secret-init
-Exec = "server --disable=traefik --kubelet-arg=cgroup-driver=cgroupfs --https-listen-port=${MIOS_PORTS_K3S_API:-8450}"
-Group = "root"
-Image = "${MIOS_K3S_IMAGE:-docker.io/rancher/k3s:latest}"
-Pod = "mios-system.pod"
-PodmanArgs = "--privileged"
-User = "root"
-# K3s starts whatever is in server/manifests. MiOS puts nothing there: Podman runs its services.
-Volume = "/var/lib/rancher/k3s:/var/lib/rancher/k3s:Z"
-
-[containers.mios-k3s.Install]
-WantedBy = "multi-user.target"
-
-[containers.mios-k3s.Service]
-Delegate = "yes"
-Restart = "always"
-RestartSec = "10s"
-
-[containers.mios-k3s.Unit]
-After = "network-online.target mios-webtools-firstboot.service"
-ConditionVirtualization = ["|!container", "|wsl"]
-Description = "'MiOS' K3s Service (Podman-native)"
-Wants = "network-online.target"
-
 # THE heavy dGPU lane. ONE spec, three declared engines: the base below is engine-neutral, and
 # mios-gen merges [containers.mios-llm-heavy.engine.<[ai].heavy_engine>] onto it
 # (a list adds, a scalar sets) to render the vLLM or the SGLang Quadlet. Either
@@ -19823,22 +20038,28 @@ Description = "'MiOS' Open WebUI"
 Wants = "network-online.target mios-agent-pipe.service mios-cdi-detect.service"
 
 # The login database that all MiOS machines share [shared_login]. mios-login-db.py makes its folder at every start, and
-# login-db.sh decides whether this machine is in charge or holds a copy.
+# login-db.sh decides whether this machine is in charge or holds a copy; with three voters Patroni decides, and is then
+# the main process, so a crashed Patroni ends PostgreSQL with the container. The names of the machines come from
+# login/hosts, which mios-login-db.py writes from [shared_login].machines (a shipped AddHost cannot know them).
+# mios-login-vote shares the folder, so both carry the same SELinux level.
 [containers.mios-login-db.Container]
+AddDevice = "-/dev/watchdog"      # only where the machine has one; Patroni uses it when it can open it
 ContainerName = "mios-login-db"
 Entrypoint = "/usr/bin/bash"
 Exec = "/login-db.sh start"
 Group = "${MIOS_SERVICES_PGVECTOR_GID:-826}"
-Image = "${MIOS_PGVECTOR_IMAGE:-docker.io/pgvector/pgvector:pg18}"
+Image = "${MIOS_LOGIN_DB_IMAGE:-localhost/mios-login-db:latest}"
 Label = [
   "org.opencontainers.image.title=mios-login-db",
-  "org.opencontainers.image.documentation=https://www.postgresql.org/docs/18/"
+  "org.opencontainers.image.documentation=https://patroni.readthedocs.io/en/latest/existing_data.html"
 ]
 Network = "host"
 RunInit = "true"
+PodmanArgs = "--security-opt=label=level:s0:c826,c827"   # the same as the other container of the login folder
 User = "${MIOS_SERVICES_PGVECTOR_UID:-826}"
 Volume = [
   "/var/lib/mios/login:/login:Z",
+  "/var/lib/mios/login/hosts:/etc/hosts:ro",
   "/usr/share/mios/postgres/login-db.sh:/login-db.sh:ro"
 ]
 
@@ -19853,13 +20074,54 @@ RestartSec = "10s"
 TimeoutStartSec = "180s"
 
 [containers.mios-login-db.Unit]
-After = "network-online.target"
+After = "network-online.target mios-webtools-firstboot.service"
 ConditionPathExists = "/var/lib/mios/login/crt"
 ConditionVirtualization = [
   "|!container",
   "|wsl"
 ]
 Description = "'MiOS' login database, shared by all machines"
+Wants = "network-online.target"
+
+# The vote of the login database: etcd on the first three machines of [k3s].machines, when all three hold the login
+# database. `mios-login-db.py vote` writes login/vote.yml and skips the service everywhere else.
+[containers.mios-login-vote.Container]
+ContainerName = "mios-login-vote"
+Exec = "/usr/local/bin/etcd --config-file /login/vote.yml"
+Group = "${MIOS_SERVICES_PGVECTOR_GID:-826}"
+Image = "${MIOS_ETCD_IMAGE:-gcr.io/etcd-development/etcd:v3.6.17}"
+Label = [
+  "org.opencontainers.image.title=mios-login-vote",
+  "org.opencontainers.image.documentation=https://etcd.io/docs/v3.6/op-guide/security/"
+]
+Network = "host"
+PodmanArgs = "--security-opt=label=level:s0:c826,c827"   # the same as the other container of the login folder
+User = "${MIOS_SERVICES_PGVECTOR_UID:-826}"
+Volume = [
+  "/var/lib/mios/login:/login:ro,Z",
+  "/var/lib/mios/login/vote:/login/vote:Z",
+  "/var/lib/mios/login/hosts:/etc/hosts:ro"
+]
+
+[containers.mios-login-vote.Install]
+WantedBy = "multi-user.target default.target"
+
+[containers.mios-login-vote.Service]
+Delegate = "yes"
+ExecCondition = "/usr/bin/python3 /usr/libexec/mios/db/mios-login-db.py vote"
+Restart = "always"
+RestartSec = "10s"
+TimeoutStartSec = "180s"
+
+[containers.mios-login-vote.Unit]
+After = "network-online.target"
+Before = "mios-login-db.service"
+ConditionPathExists = "/var/lib/mios/login/crt"
+ConditionVirtualization = [
+  "|!container",
+  "|wsl"
+]
+Description = "'MiOS' vote of the login database (etcd), on three machines"
 Wants = "network-online.target"
 
 [containers.mios-pgvector.Container]
@@ -20413,9 +20675,10 @@ seat_side = [
 # ---- Workload mobility. Rationale: ADR-0017.
 
 [blade.placement]
-# Image -> k3s. libvirt domain -> Pacemaker. Never the other kind.
+# Image -> K3s. A VM -> KubeVirt inside K3s; a VM with a GPU or USB device passed through
+# stays a libvirt domain on its machine (ADR-0032 D3).
 containers = "k3s"
-vms        = "pacemaker"
+vms        = "kubevirt"
 # Retry in place first: most failures are a crash on a healthy machine.
 failover_order = ["local", "localhost", "cluster"]
 
@@ -20448,30 +20711,14 @@ config_kv    = "conflict-is-error"   # config is intent; never auto-pick a winne
 # The ORDER is [blade.discovery].order; never restate it here (Law 9).
 
 # blocks_boot = false is Law 12: enrolment never gates a boot.
-# federate = "native": peers join via each system's OWN mechanism -- k3s
-# server/agent join, corosync membership -- automatically, never by hand.
+# federate = "native": peers join via each system's OWN mechanism -- the K3s
+# server or agent join that mios-k3s derives from [k3s].machines.
 [blade.mesh]
 blocks_boot = false
 federate    = "native"
 
-# [blade.cluster] -- k3s-NATIVE HA: 3 servers on embedded etcd. ADR-0016 D15.
-# The 3 localhost_hosts ARE the 3 etcd members, so quorum works on ONE box.
-
-# server: empty = the first Mini installed. Set it to pin a specific box.
-[blade.cluster]
-k3s_servers      = 3
-server           = ""
-control_plane_ha = true
-localhost_hosts  = 3
-
-# [blade.fencing] -- self-fence on quorum loss. ADR-0016 D12.1.
-# No member must be reached to be fenced; that is what makes a guest vote safe.
-
-# diskless = quorum-driven watchdog only, no shared block device.
-# Packages `sbd` and `fence-agents-all` already ship.
-[blade.fencing]
-method   = "sbd"
-diskless = true
+# [blade.cluster] and [blade.fencing] are retired (ADR-0032): K3s membership is [k3s].machines,
+# with one voter or three; no machine fences itself, and a lost node is handled by command.
 
 # [blade.storage] -- CephFS shadow-copy policy. ADR-0016 D12.3.
 # Every class replicates; encryption, not withholding, is the confidentiality.
@@ -20541,16 +20788,10 @@ markers  = ["ceph-common", "cephadm"]
 wired_by = "usr/lib/systemd/system/mios-ceph-bootstrap.service"
 
 [blade.planes.orchestrator]
-role     = "k3s: places containers. One server per box serving [blade.cluster].localhost_hosts logical hosts; boxes federate over the mesh and sync by hand (ADR-0016 D14)"
-owner    = "either"
-markers  = ["k3s"]
-wired_by = "usr/share/containers/systemd/mios-k3s.container"
-
-[blade.planes.ha]
-role     = "Pacemaker/Corosync: places and live-migrates VMs (ADR-0017 D1). A NATIVE platform service on bare metal; every member self-fences via SBD"
+role     = "K3s on the bare machine: places containers and KubeVirt VMs. One server below three machines, three voters from three on, the rest agents ([k3s].machines, ADR-0032)"
 owner    = "mini"
-markers  = ["pacemaker", "corosync"]
-wired_by = "usr/lib/greenboot/check/wanted.d/50-mios-ha-cluster.sh"
+markers  = ["k3s"]
+wired_by = "usr/lib/systemd/system/mios-k3s.service"
 
 [blade.planes.ai]
 role     = "the OpenAI-compatible front door and the lanes behind it"
@@ -20578,20 +20819,18 @@ headless   = ["service-plane"]
 # command line).
 desktop    = ["service-plane", "agent-browser", "stream-host"]
 endpoint   = []
-# Cluster roles. They already shipped mios-k3s-master.target / mios-ha-node.target
-# and role-apply already selected them from a `k3s*`/`ha*` glob -- but they were
-# absent HERE, so such a blade resolved to zero capabilities and started nothing
-# while its target came up.
+# The cluster role. It ships mios-k3s-master.target; the former HA role (mios-ha-node.target,
+# Pacemaker) is retired by ADR-0032 and its spellings map to this one below.
 k3s-master = ["controller", "service-plane"]
-ha-node    = ["controller", "service-plane"]
 
 # Legacy role spellings, mapped onto an archetype. This table replaces the
 # `k3s*)` / `ha*)` globs in role-apply: a glob accepted `k3sx` too, selecting a
 # target for a role that grants nothing. Every value must be an archetype key
 # (gate: check_role_ssot).
 [blade.role_aliases]
-k3s = "k3s-master"
-ha  = "ha-node"
+k3s     = "k3s-master"
+ha      = "k3s-master"
+ha-node = "k3s-master"
 
 # Capabilities an archetype grants only where the box proves the hardware behind
 # them: capability = proof. role-apply withholds the marker, from the archetype and
@@ -20640,6 +20879,7 @@ mios-owui-signin               = ["service-plane"]   # Open WebUI's address for 
 mios-owui-accounts             = ["service-plane"]   # Open WebUI's accounts from the MiOS accounts: beside it
 mios-otelcol                   = ["service-plane"]
 mios-login-db                  = ["service-plane"]   # only once the machine has its certificate
+mios-login-vote                = ["service-plane"]   # the login database's vote; its ExecCondition runs it on the three voters only
 mios-pgvector                  = ["service-plane"]
 mios-piper                     = ["service-plane"]
 mios-powerd                    = ["service-plane"]   # pauses the LLM lane on battery
@@ -20658,7 +20898,6 @@ mios-enforcer                  = ["service-plane"]   # Tetragon egress quarantin
 hermes-worker                  = ["service-plane"]
 mios-searxng                   = ["service-plane"]
 mios-hermes-browser-worker     = ["service-plane", "agent-browser"]
-k3s                            = ["service-plane"]
 mios-account-sync              = ["service-plane"]
 mios-agent-share               = ["service-plane"]   # the inter-agent share: work-side, a seat offloads it
 mios-ssh-ca                    = ["service-plane"]   # the user SSH CA signer: the CA key lives on a blade, never a seat
@@ -20685,6 +20924,7 @@ mios-forge-firstboot           = ["service-plane"]
 mios-forgejo-runner-firstboot  = ["service-plane"]
 mios-git-root-init             = ["service-plane"]
 mios-k3s-master    = ["controller", "service-plane"]
+mios-k3s-worker    = ["controller", "service-plane"]
 mios-passport-provision        = ["service-plane"]
 mios-pgvector-backup           = ["service-plane"]
 mios-skills-miner              = ["service-plane"]
@@ -23735,6 +23975,7 @@ unit = [
     "tests/test-postcheck-unit-execs.sh",
     "tests/test-chrony-ptp-dropin.sh",
     "tests/test-blade-port-wiring.py",
+    "tests/test-k3s-cluster.py",
     "tests/test-agents-entrypoint.py",
     "tests/test-ide-container.py",
     "tests/test-cpu-node-memory.py",
@@ -23995,6 +24236,8 @@ unit = [
     "tests/test-database-signin.py",
     "tests/test-shared-login.py",
     "tests/test-login-db.py",
+    "tests/test-login-db-patroni.py",
+    "tests/test-login-db-copy.py",
     "tests/test-upstream-latest.sh",
     "tests/test-cosign-trust-anchor.sh",
     "tests/test-models-firstboot-latest.py",
@@ -24178,6 +24421,7 @@ unit = [
     "tests/test-owui-canonical-skills.py",
     "tests/test-owui-tool-visibility.py",
     "tests/test-new-machine.py",
+    "tests/test-k3s-vms.py",
     "tests/test-self-heal.py",
     "tests/test-sysview-process.py",
     "tests/test-owui-preload-context.py",
@@ -26963,36 +27207,6 @@ PrivateTmp = 'yes'
 [units."hermes-worker.service".Install]
 WantedBy = 'multi-user.target'
 
-[units."k3s.service".Unit]
-comment = "# AI-hint: Systemd unit file defining the K3s Kubernetes server service, managing the lifecycle, resource limits, and startup sequence for the MiOS cluster orchestration layer.\n# AI-doc: usr/share/doc/mios/manual/system.md"
-Description = 'Lightweight Kubernetes (K3s)'
-Documentation = 'https://k3s.io'
-Wants = 'network-online.target'
-comment_1 = "# The container uses the same data folder and port. Without After=, systemd starts this\n# while the container is still stopping."
-After = 'network-online.target mios-k3s.service'
-Conflicts = 'mios-k3s.service'
-
-[units."k3s.service".Service]
-Type = 'notify'
-comment_1 = '# MIOS_PORTS_K3S_API ([ports].k3s_api) for the API listener below.'
-EnvironmentFile = ['-/etc/mios/install.env', '-/etc/default/%N', '-/etc/sysconfig/%N', '-/etc/systemd/system/k3s.service.env']
-KillMode = 'process'
-Delegate = 'yes'
-comment_2 = "# Having non-zero Limit*s causes performance problems due to accounting overhead\n# in the kernel. We recommend using cgroups to do container-local accounting."
-LimitNOFILE = '1048576'
-LimitNPROC = 'infinity'
-LimitCORE = 'infinity'
-TasksMax = 'infinity'
-TimeoutStartSec = '0'
-Restart = 'always'
-RestartSec = '5s'
-ExecStartPre = ['-/sbin/modprobe br_netfilter', '-/sbin/modprobe overlay']
-comment_3 = "# Binary lives at /usr/bin/k3s (immutable image surface, installed by\n# automation/36-ceph-k3s.sh). /usr/local/bin -> /var/usrlocal/bin on\n# bootc/FCOS layouts and is mutable per-host; /usr/bin keeps the unit\n# pinned to the image's authoritative copy."
-ExecStart = '/usr/bin/k3s server --disable traefik --write-kubeconfig-mode 644 --https-listen-port=${MIOS_PORTS_K3S_API}'
-
-[units."k3s.service".Install]
-WantedBy = 'multi-user.target'
-
 [units."keydb-sentinel.service.d/limit.conf".Service]
 comment = "# AI-hint: Configuration profile for limit.conf in the MiOS operating system.\n# AI-related: systemd.service\n\n# If you need to change max open file limit\n# for example, when you change maxclient in configuration\n# you can change the LimitNOFILE value below.\n# See \"man systemd.exec\" for more information.\n\n# Slave nodes on large system may take lot of time to start.\n# You may need to uncomment TimeoutStartSec and TimeoutStopSec\n# directives below and raise their value.\n# See \"man systemd.service\" for more information.\n\n"
 LimitNOFILE = '10240'
@@ -27742,7 +27956,7 @@ comment = "# AI-hint: Defines the mios-desktop.target systemd unit to initialize
 Description = "'MiOS' Desktop Role"
 Requires = 'multi-user.target gdm.service libvirtd.service libvirtd.socket virtnetworkd.service virtqemud.service virtstoraged.service virtnodedevd.service'
 After = 'multi-user.target'
-Conflicts = 'mios-compute.target mios-controller.target mios-endpoint.target mios-ha-node.target mios-headless.target mios-hybrid.target mios-k3s-master.target'
+Conflicts = 'mios-compute.target mios-controller.target mios-endpoint.target mios-headless.target mios-hybrid.target mios-k3s-master.target'
 AllowIsolate = 'yes'
 
 [units."mios-desktop.target".Install]
@@ -28231,44 +28445,12 @@ RemainAfterExit = 'yes'
 [units."mios-grd-setup.service".Install]
 WantedBy = 'multi-user.target'
 
-[units."mios-ha-bootstrap.service".Unit]
-comment = "# AI-hint: Initializes the Pacemaker/Corosync high-availability cluster by configuring the 'mios-ha' cluster, authenticating the 'hacluster' user, and starting the cluster service if corosync.conf is missing.\n# AI-doc: usr/share/doc/mios/manual/system.md"
-Description = "'MiOS' HA Cluster Bootstrap (Pacemaker/Corosync)"
-ConditionVirtualization = 'no'
-comment_1 = "# Only run if the cluster hasn't been bootstrapped yet"
-ConditionPathExists = '!/etc/corosync/corosync.conf'
-After = 'network-online.target pcsd.service'
-Wants = 'network-online.target pcsd.service'
-
-[units."mios-ha-bootstrap.service".Service]
-Type = 'oneshot'
-RemainAfterExit = 'yes'
-comment_1 = "# Default hacluster password is \"mios\" -- 'MiOS' default, override via bootstrap drop-in:\n#   /etc/systemd/system/mios-ha-bootstrap.service.d/hacluster.conf\n#   [Service]\n#   Environment=HA_PASSWORD=your-real-password\n#   ExecStart=\n#   ExecStart=/bin/bash -c \"echo 'hacluster:${HA_PASSWORD}' | chpasswd && pcs host auth $(hostname -s) -u hacluster -p '${HA_PASSWORD}' && pcs cluster setup --name mios-ha $(hostname -s) --force && pcs cluster start --all && pcs property set stonith-enabled=false\""
-Environment = 'HA_PASSWORD=mios'
-ExecStart = "/bin/bash -c \"echo 'hacluster:${HA_PASSWORD}' | chpasswd && pcs host auth $(hostname -s) -u hacluster -p '${HA_PASSWORD}' && pcs cluster setup --name mios-ha $(hostname -s) --force && pcs cluster start --all && pcs property set stonith-enabled=false\""
-comment_2 = "\n"
-ExecStartPost = '/bin/chmod 0600 /etc/corosync/corosync.conf'
-
-[units."mios-ha-bootstrap.service".Install]
-WantedBy = 'multi-user.target'
-
-[units."mios-ha-node.target".Unit]
-comment = "# AI-hint: Defines the mios-ha-node.target unit to identify and configure a node as a High Availability cluster member, ensuring it conflicts with desktop/headless modes and requires corosync/pacemaker services.\n# AI-doc: usr/share/doc/mios/manual/system.md"
-Description = "'MiOS' HA Cluster Node Role"
-Requires = 'multi-user.target corosync.service pacemaker.service'
-After = 'multi-user.target'
-Conflicts = 'mios-compute.target mios-controller.target mios-desktop.target mios-endpoint.target mios-headless.target mios-hybrid.target mios-k3s-master.target'
-AllowIsolate = 'yes'
-
-[units."mios-ha-node.target".Install]
-WantedBy = 'multi-user.target'
-
 [units."mios-headless.target".Unit]
-comment = "# AI-hint: Defines the headless systemd target for MiOS, enforcing a non-GUI environment by conflicting with desktop, k3s-master, and ha-node targets to ensure a dedicated server-mode state.\n# AI-doc: usr/share/doc/mios/manual/system.md"
+comment = "# AI-hint: Defines the headless systemd target for MiOS, enforcing a non-GUI environment by conflicting with the desktop, k3s-master and other role targets to ensure a dedicated server-mode state.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' Headless Role"
 Requires = 'multi-user.target'
 After = 'multi-user.target'
-Conflicts = 'mios-compute.target mios-controller.target mios-desktop.target mios-endpoint.target mios-ha-node.target mios-hybrid.target mios-k3s-master.target'
+Conflicts = 'mios-compute.target mios-controller.target mios-desktop.target mios-endpoint.target mios-hybrid.target mios-k3s-master.target'
 AllowIsolate = 'yes'
 
 [units."mios-headless.target".Install]
@@ -28411,13 +28593,12 @@ NoNewPrivileges = 'yes'
 WantedBy = 'multi-user.target'
 
 [units."mios-hybrid.target".Unit]
-comment = "# AI-hint: Defines the mios-hybrid.target unit to orchestrate the concurrent execution of desktop environments, k3s worker nodes, and Ceph OSD services as the primary system state for hybrid-role nodes.\n# AI-doc: usr/share/doc/mios/manual/system.md"
-Description = "'MiOS' Hybrid role (desktop + k3s-worker + ceph-osd)"
+comment = "# AI-hint: Defines the mios-hybrid.target unit to orchestrate the concurrent execution of desktop environments, native K3s (server or agent, from [k3s].machines), and Ceph OSD services as the primary system state for hybrid-role nodes.\n# AI-doc: usr/share/doc/mios/manual/system.md"
+Description = "'MiOS' Hybrid role (desktop + k3s + ceph-osd)"
 Requires = 'graphical.target'
 After = 'graphical.target'
-Conflicts = 'mios-compute.target mios-controller.target mios-desktop.target mios-endpoint.target mios-ha-node.target mios-headless.target mios-k3s-master.target'
+Conflicts = 'mios-compute.target mios-controller.target mios-desktop.target mios-endpoint.target mios-headless.target mios-k3s-master.target'
 AllowIsolate = 'yes'
-Wants = 'k3s-agent.service'
 
 [units."mios-hybrid.target".Install]
 WantedBy = 'multi-user.target'
@@ -28442,21 +28623,58 @@ Description = "'MiOS' K3s Master Role"
 Requires = 'multi-user.target'
 Wants = 'mios-k3s.service'
 After = 'multi-user.target'
-Conflicts = 'mios-compute.target mios-controller.target mios-desktop.target mios-endpoint.target mios-ha-node.target mios-headless.target mios-hybrid.target'
+Conflicts = 'mios-compute.target mios-controller.target mios-desktop.target mios-endpoint.target mios-headless.target mios-hybrid.target'
 AllowIsolate = 'yes'
 
 [units."mios-k3s-master.target".Install]
 WantedBy = 'multi-user.target'
 
 [units."mios-k3s-worker.target".Unit]
-comment = "# AI-hint: Defines the systemd target for the MiOS K3s worker node role, ensuring the k3s-agent.service is active and providing a specific target for orchestrating worker-node lifecycle and dependencies.\n# AI-doc: usr/share/doc/mios/manual/system.md"
+comment = "# AI-hint: Defines the systemd target for the MiOS K3s worker node role, ensuring the native mios-k3s.service is active; mios-k3s runs it as an agent where [k3s].machines says so.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' K3s worker role (agent)"
 Requires = 'multi-user.target'
 After = 'multi-user.target'
 AllowIsolate = 'yes'
-Wants = 'k3s-agent.service'
+Wants = 'mios-k3s.service'
 
 [units."mios-k3s-worker.target".Install]
+WantedBy = 'multi-user.target'
+
+[units."mios-k3s.service".Unit]
+comment = "# AI-hint: Native K3s (ADR-0032 D1): mios-k3s works out this machine's role from mios.toml [k3s].machines (one server, or three voters and agents), writes /etc/rancher/k3s/config.yaml, opens the cluster ports to the cluster's machines, hands the enabled parts' images and manifests to K3s and execs k3s server or k3s agent. KillMode=process keeps pods and VMs running when K3s itself stops or loses its data store.\n# AI-related: /usr/libexec/mios/mios-k3s, automation/36-ceph-k3s.sh, /etc/rancher/k3s/config.yaml, /etc/mios/secrets/k3s.env, usr/share/mios/k3s/README.md\n# AI-doc: usr/share/mios/k3s/README.md"
+Description = "'MiOS' K3s (native)"
+Documentation = 'https://docs.k3s.io'
+comment_1 = "# Node name and address are this machine's tailnet name and IPv4."
+Wants = 'network-online.target tailscaled.service'
+After = 'network-online.target tailscaled.service'
+ConditionFileIsExecutable = '/usr/bin/k3s'
+ConditionVirtualization = ['|!container', '|wsl']
+
+[units."mios-k3s.service".Service]
+comment = "# Upstream K3s unit settings (install.sh), run through mios-k3s, which execs k3s and so stays the main process."
+Type = 'notify'
+comment_1 = "# K3S_TOKEN, the cluster's join secret, made by mios-secret-init; the same value on every machine of [k3s].machines."
+EnvironmentFile = '-/etc/mios/secrets/k3s.env'
+KillMode = 'process'
+Delegate = 'yes'
+User = 'root'
+comment_2 = "# Having non-zero Limit*s causes performance problems due to accounting overhead\n# in the kernel. We recommend using cgroups to do container-local accounting."
+LimitNOFILE = '1048576'
+LimitNPROC = 'infinity'
+LimitCORE = 'infinity'
+TasksMax = 'infinity'
+TimeoutStartSec = '0'
+Restart = 'always'
+RestartSec = '5s'
+comment_3 = "# A machine whose tailnet is not up yet retries less and less often, up to every five minutes."
+RestartSteps = '10'
+RestartMaxDelaySec = '5min'
+ExecStartPre = ['-/sbin/modprobe br_netfilter', '-/sbin/modprobe overlay']
+ExecStart = '/usr/libexec/mios/mios-k3s start'
+comment_4 = "# Once K3s reports ready: delete what switched-off parts left behind, and the old container's node."
+ExecStartPost = '-/usr/libexec/mios/mios-k3s start --ready'
+
+[units."mios-k3s.service".Install]
 WantedBy = 'multi-user.target'
 
 [units."mios-kvmfr-load.service".Unit]
@@ -28905,6 +29123,37 @@ RandomizedDelaySec = '15m'
 AccuracySec = '5m'
 
 [units."mios-pgvector-backup.timer".Install]
+WantedBy = 'timers.target'
+
+[units."mios-pgvector-copy.service".Unit]
+comment = "# AI-hint: Daily oneshot after the pgvector dump: stores this machine's newest dump in the shared login database (table machine_copy), keeps the last [pgvector].copies, and never touches the running mios-pgvector.\n# AI-related: usr/libexec/mios/db/mios-pgvector-copy.py, usr/lib/systemd/system/mios-pgvector-copy.timer, usr/lib/systemd/system/mios-pgvector-backup.service, usr/share/mios/mios.toml [pgvector], [shared_login]"
+Description = "'MiOS' copy of this machine's database dump in the shared login database"
+Documentation = 'file:///usr/libexec/mios/db/mios-pgvector-copy.py'
+After = 'mios-pgvector-backup.service mios-login-db.service'
+ConditionVirtualization = ['|!container', '|wsl']
+ConditionPathExists = '/var/lib/mios/login/key'
+
+[units."mios-pgvector-copy.service".Service]
+Type = 'oneshot'
+comment_1 = "# Root reads the dump folder and the machine's key; it connects as the machine, so it changes only its own copies."
+ExecStart = '/usr/bin/python3 /usr/libexec/mios/db/mios-pgvector-copy.py store'
+User = 'root'
+ProtectHome = 'true'
+PrivateTmp = 'true'
+NoNewPrivileges = 'yes'
+
+[units."mios-pgvector-copy.timer".Unit]
+comment = "# AI-hint: Daily timer of mios-pgvector-copy.service, an hour after the pgvector dump (mios-pgvector-backup.timer).\n# AI-related: usr/lib/systemd/system/mios-pgvector-copy.service, usr/lib/systemd/system/mios-pgvector-backup.timer"
+Description = "'MiOS' daily copy of this machine's database dump in the shared login database"
+Documentation = 'file:///usr/libexec/mios/db/mios-pgvector-copy.py'
+
+[units."mios-pgvector-copy.timer".Timer]
+OnCalendar = '*-*-* 01:30:00'
+Persistent = 'true'
+RandomizedDelaySec = '15m'
+AccuracySec = '5m'
+
+[units."mios-pgvector-copy.timer".Install]
 WantedBy = 'timers.target'
 
 [units."mios-pgvector-major-upgrade.service".Unit]

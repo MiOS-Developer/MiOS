@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AI-hint: The firewalld ipset of the K3s cluster's machines ([k3s].ipset in mios.toml): mios-k3s fills it with the tailnet IPv4s of [k3s].machines at every start and opens the K3s ports to it alone. Shipped empty so it exists before the first start without a firewalld reload. -->
+<ipset type="hash:ip">
+  <short>MiOS K3s cluster</short>
+  <description>Tailnet IPv4 addresses of the machines in mios.toml [k3s].machines. Filled by mios-k3s.</description>
+</ipset>

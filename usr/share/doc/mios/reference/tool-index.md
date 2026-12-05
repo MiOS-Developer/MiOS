@@ -156,6 +156,7 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-ingest` | Python script for offline ingestion of local files (md, txt, rst, org) into the Postgres+pgvector knowledge table via parameterized mios-pg-query (extended-protocol bound params), utilizing... |
 | `usr/libexec/mios/mios-installer` | Unified cross-platform package manager entry point that abstracts winget, dnf, and flatpak into a single interface for installing, searching, and listing software across Windows and Linux... |
 | `usr/libexec/mios/mios-ipkvm-manager` | Dedicated Out-of-Band IP-KVM management mesh and Redfish/PiKVM virtual media provisioner (task_468, task_2701). |
+| `usr/libexec/mios/mios-k3s` | Runs native K3s on a MiOS machine (ADR-0032 D1/D6/D8): from mios.toml [k3s] it works out this machine's tailnet name and address and its role (one server, or three voters and agents, never two... |
 | `usr/libexec/mios/mios-kdump` | Kdump status manager and automated zstd crash dump extractor (task_459). |
 | `usr/libexec/mios/mios-keyring-autounlock` | A dual-mode helper that unlocks the gnome-keyring-daemon using credentials from mios.toml, supporting both proactive systemd startup and D-Bus activation to provide libsecret and xdg-desktop-portal... |
 | `usr/libexec/mios/mios-kg` | CLI for the PostgreSQL/pgvector Personal Knowledge Graph (PKG) that resolves ambiguous user phrases into concrete app targets via the kg_lookup() helper in the agent-pipe. WS-A3: every read + write... |
@@ -285,11 +286,12 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-usbguard` | Declarative USBGuard device authorization daemon and read-only storage mounter (task_742). |
 | `usr/libexec/mios/mios-user-cephfs` | Global per-user encrypted CephFS subvolume manager with remote snapshot replication (task_472, task_2705). |
 | `usr/libexec/mios/mios-v2v-import` | Virt-V2V guest import wrapper resolving storage pool, network, and output format from mios.toml [virt.v2v] SSOT. |
-| `usr/libexec/mios/mios-vendor-refresh` | One-command offline asset vendor refresh tool. Re-pulls vendored k3s, cursors, fonts, and wheels at LATEST tag resolution. |
+| `usr/libexec/mios/mios-vendor-refresh` | One-command offline asset vendor refresh tool. Re-pulls vendored k3s-selinux, cursors, fonts, and wheels at LATEST tag resolution; the K3s binary itself is resolved at build time from its... |
 | `usr/libexec/mios/mios-verify-launch` | Synchronously queries the mios-daemon-agent to verify if an app actually launched via a live window/process probe and historical failure logs, preventing agents from reporting false successes. |
 | `usr/libexec/mios/mios-version-lint` | NO-HARDCODE-VERSION law enforcement (Law 7 / ADR-0003). Scans the source tree for hand-pinned version literals in URLs, pip/npm pins, and @sha256 image digests. |
 | `usr/libexec/mios/mios-video-encoder-probe` | Multi-vendor hardware video encoder discovery and DMA-BUF capture bridge (task_479, task_2712). |
 | `usr/libexec/mios/mios-viking` | Provides a tiered, read-only virtual filesystem (viking://) for agents to navigate local skills, knowledge, and memory via L0 (abstract), L1 (overview), and L2 (raw) levels to manage context window... |
+| `usr/libexec/mios/mios-vm-rescue` | The virtual machines of the K3s cluster ([k3s.vms] in mios.toml, ADR-0032 D3): writes one VirtualMachine per enabled entry, names the images K3s needs, prepares the KubeVirt operator file at image... |
 | `usr/libexec/mios/mios-vscode-custom-css` | MiOS VS Code and code-server Custom CSS extension installer and workbench patcher. |
 | `usr/libexec/mios/mios-wallpaper` | Unified CLI entry point and execution wrapper for the MiOS Living Wallpaper daemon (WBRAND-05 / task_722). |
 | `usr/libexec/mios/mios-web-extract` | Fetch readable source text while retaining explicit article/publication metadata for dated evidence; publication, modification, retrieval and event dates remain distinct. |
@@ -308,6 +310,7 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-xdp` | Native eBPF XDP network fastpath and WireGuard packet router manager (task_746). |
 
 <!-- derived from the AI-hint headers of 277 file(s) matching usr/libexec/mios/mios-* -->
+<!-- derived from the AI-hint headers of 276 file(s) matching usr/libexec/mios/mios-* -->
 <!-- /MIOS-GEN:index:usr/libexec/mios/mios-* -->
 
 ## Generators and repo tooling (`tools/`)

@@ -1,0 +1,41 @@
+# AI-hint: The KubeVirt settings of a MiOS cluster ([k3s.vms], ADR-0032 D3): its parts run once and only on machines with KVM, never emulated, and images are never pulled.
+# AI-related: usr/share/mios/mios.toml [k3s.vms], usr/share/mios/k3s/kubevirt/README.md, usr/libexec/mios/mios-vm-rescue
+# mios-k3s fills in the ${MIOS_*} values from /etc/mios/install.env on the servers.
+apiVersion: kubevirt.io/v1
+kind: KubeVirt
+metadata:
+  name: kubevirt
+  namespace: kubevirt
+spec:
+  # The images are imported from the image's own store by mios-k3s before K3s starts.
+  imagePullPolicy: Never
+  # virt-api and virt-controller: one copy each, on a machine with KVM.
+  infra:
+    replicas: 1
+    nodePlacement:
+      nodeSelector:
+        ${MIOS_K3S_LABELS_KVM}: "true"
+  # virt-handler and the VMs: only machines with KVM.
+  workloads:
+    nodePlacement:
+      nodeSelector:
+        ${MIOS_K3S_LABELS_KVM}: "true"
+  configuration:
+    developerConfiguration:
+      # A machine without KVM runs no VM at all; emulating the processor is too slow to be useful.
+      useEmulation: false
+      featureGates: []
+    # For later, when shared storage (StorageClass mios-shared) lets a VM move while it runs.
+    # The machines talk over Tailscale, partly on Wi-Fi: one move at a time, limited, and slow
+    # moves are allowed to finish.
+    migrations:
+      parallelMigrationsPerCluster: 1
+      parallelOutboundMigrationsPerNode: 1
+      bandwidthPerMigration: 64Mi
+      completionTimeoutPerGiB: 800
+      progressTimeout: 300
+      allowAutoConverge: true
+      allowPostCopy: false
+  workloadUpdateStrategy:
+    workloadUpdateMethods:
+      - LiveMigrate

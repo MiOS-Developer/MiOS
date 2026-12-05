@@ -8,9 +8,8 @@
 
 use mios_unit_gen::{
     drift_register, project, project_deployment, render_blade_dropins, render_blade_karg,
-    render_cockpit, render_ha_backend_preset, render_ipa_enroll, render_uki_cmdline,
-    DeploymentKind, OperatorProjection, BLADE_KARG, COCKPIT_CONF, HA_BACKEND_PRESET,
-    IPA_ENROLL_ENV, OPERATOR_DROPIN, OPERATOR_IDENTITY_HEADER, OPERATOR_UNIT, UKI_CMDLINE,
+    render_cockpit, render_ipa_enroll, render_uki_cmdline, DeploymentKind,
+    OperatorProjection, BLADE_KARG, COCKPIT_CONF, IPA_ENROLL_ENV, OPERATOR_DROPIN, OPERATOR_IDENTITY_HEADER, OPERATOR_UNIT, UKI_CMDLINE,
 };
 use std::collections::BTreeSet;
 use std::fs;
@@ -192,18 +191,15 @@ fn committed_blade_karg_matches_ssot_and_reader_contract() {
 fn capability_projection_preserves_selectors_tolerations_and_and_rules() {
     let input = "[blade.requires]\nzed = [\" gpu-serving \", \"service-plane\", \"\"]\nalpha = \"controller\"\nempty = []\n";
     let out = render_blade_dropins(input).unwrap();
-    assert_eq!(out.len(), 5);
+    // One drop-in per capability plus the K3s selectors; Pacemaker rules left with ADR-0032.
+    assert_eq!(out.len(), 4);
     assert!(out["usr/share/mios/dropins/blade-gpu-serving.conf"]
         .contains("ConditionPathExists=/etc/mios/blade.d/gpu-serving"));
     let yaml = &out["usr/share/mios/dropins/k3s-node-selectors.yaml"];
     assert!(yaml.find("  alpha:").unwrap() < yaml.find("  zed:").unwrap());
     assert!(yaml.contains("mios.capability/gpu-serving: \"true\""));
     assert!(yaml.contains("key: \"mios.capability/service-plane\"\n        operator: \"Exists\"\n        effect: \"NoSchedule\""));
-    let rules = &out["usr/share/mios/dropins/pcs-location-rules.pcs"];
-    assert!(rules.contains(
-        "zed rule score=100 mios-cap-gpu-serving eq true and mios-cap-service-plane eq true"
-    ));
-    assert!(!rules.contains("location empty"));
+    assert!(!out.keys().any(|name| name.ends_with(".pcs")));
 }
 
 #[test]
@@ -272,7 +268,8 @@ fn deployment_output_root_and_ssot_input_are_independent() {
             Some(&path)
         )
         .unwrap(),
-        3
+        // One capability drop-in and the K3s selectors (the Pacemaker rules left with ADR-0032).
+        2
     );
     project_deployment(
         output.path(),
@@ -667,7 +664,7 @@ fn deployment_cli_advertises_modes_and_rejects_incomplete_options() {
     assert!(advertised.status.success());
     assert_eq!(
         String::from_utf8(advertised.stdout).unwrap(),
-        "blade-dropins\nblade-karg\nuki-cmdline\ncockpit\nha-backend-preset\nipa-enroll\nbootc-install\nkeybindings\n"
+        "blade-dropins\nblade-karg\nuki-cmdline\ncockpit\nipa-enroll\nbootc-install\nkeybindings\n"
     );
     let temp = tempfile::tempdir().unwrap();
     for options in [vec!["--root"], vec!["--toml", "--check"], vec!["--unknown"]] {
@@ -681,97 +678,6 @@ fn deployment_cli_advertises_modes_and_rejects_incomplete_options() {
         assert!(String::from_utf8_lossy(&result.stderr).contains(options[0]));
         assert!(!temp.path().join(BLADE_KARG).exists());
     }
-}
-
-#[test]
-fn ha_backend_preset_follows_ssot_without_enabling_cluster_membership() {
-    let roster = "# AI-hint: fixture\n\n# Role and operator policy\ndisable corosync.service\ndisable pacemaker.service\ndisable mios-ha-bootstrap.service\nenable operator-owned.service\n";
-    let enabled = "[packages.ha]\nenable = true\n";
-    let rendered = render_ha_backend_preset(enabled, roster).unwrap();
-    assert!(rendered.starts_with("# AI-hint: fixture\n\n"));
-    assert!(rendered.lines().any(|line| line == "enable pcsd.service"));
-    assert!(!rendered
-        .lines()
-        .any(|line| line == "enable pcsd-ruby.service"));
-    assert!(rendered.ends_with(&roster[roster.find("# Role").unwrap()..]));
-    assert_eq!(
-        render_ha_backend_preset(enabled, &rendered).unwrap(),
-        rendered
-    );
-    let disabled = render_ha_backend_preset("[packages.ha]\nenable = false\n", &rendered).unwrap();
-    assert!(disabled.lines().any(|line| line == "disable pcsd.service"));
-    assert!(!disabled.lines().any(|line| line == "enable pcsd.service"));
-    for member in [
-        "corosync.service",
-        "pacemaker.service",
-        "mios-ha-bootstrap.service",
-    ] {
-        assert!(disabled
-            .lines()
-            .any(|line| line == format!("disable {member}")));
-    }
-}
-
-#[test]
-fn ha_backend_preset_rejects_ambiguous_policy_before_writing() {
-    let enabled = "[packages.ha]\nenable = true\n";
-    for roster in [
-        "disable pcsd.service\n",
-        "# MIOS-GEN: HA-BACKEND-PRESET BEGIN\n",
-        "# MIOS-GEN: HA-BACKEND-PRESET END\n# MIOS-GEN: HA-BACKEND-PRESET BEGIN\n",
-        "prefix # MIOS-GEN: HA-BACKEND-PRESET BEGIN\n# MIOS-GEN: HA-BACKEND-PRESET END\n",
-    ] {
-        let temp = tempfile::tempdir().unwrap();
-        write_fixture(temp.path(), "usr/share/mios/mios.toml", enabled);
-        write_fixture(temp.path(), HA_BACKEND_PRESET, roster);
-        assert!(
-            project_deployment(temp.path(), DeploymentKind::HaBackendPreset, false, None).is_err()
-        );
-        assert_eq!(
-            fs::read_to_string(temp.path().join(HA_BACKEND_PRESET)).unwrap(),
-            roster
-        );
-    }
-    for ssot in ["[packages.ha]\nenable = 'yes'\n", "[packages]\n"] {
-        assert!(render_ha_backend_preset(ssot, "").is_err());
-    }
-}
-
-#[test]
-fn ha_backend_preset_cli_projects_checks_and_detects_profile_drift() {
-    let temp = tempfile::tempdir().unwrap();
-    write_fixture(
-        temp.path(),
-        "usr/share/mios/mios.toml",
-        "[packages.ha]\nenable = true\n",
-    );
-    write_fixture(
-        temp.path(),
-        HA_BACKEND_PRESET,
-        "# AI-hint: fixture\n\ndisable pacemaker.service\n",
-    );
-    let invoke = |check: bool| {
-        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_mios-unit-gen"));
-        command
-            .args(["ha-backend-preset", "--root"])
-            .arg(temp.path());
-        if check {
-            command.arg("--check");
-        }
-        command.output().unwrap()
-    };
-    assert!(invoke(false).status.success());
-    assert!(invoke(true).status.success());
-    write_fixture(
-        temp.path(),
-        "usr/share/mios/mios.toml",
-        "[packages.ha]\nenable = false\n",
-    );
-    let drift = invoke(true);
-    assert!(!drift.status.success());
-    assert!(String::from_utf8_lossy(&drift.stderr).contains(HA_BACKEND_PRESET));
-    assert!(invoke(false).status.success());
-    assert!(invoke(true).status.success());
 }
 
 fn service_ssot() -> &'static str {

@@ -11,7 +11,6 @@ This document is derived directly from the systemd unit files in the repository.
 | `hermes-worker-firstboot.service` | `usr/lib/systemd/system` | MiOS' Hermes-Worker first-boot config seed (:8643 non-thin worker) |
 | `hermes-worker.path` | `usr/lib/systemd/system` | MiOS' watch for the Hermes venv -> (re)start hermes-worker |
 | `hermes-worker.service` | `usr/lib/systemd/system` | MiOS' Hermes gateway (native tool loop, port key `hermes`) |
-| `k3s.service` | `usr/lib/systemd/system` | Lightweight Kubernetes (K3s) |
 | `llama-rpc-server.service` | `usr/lib/systemd/system` | MiOS' llama.cpp RPC Server (Headless Blade Compute Node) |
 | `mios-account-sync.service` | `usr/lib/systemd/system` | MiOS' live PostgreSQL-to-OS user account sync daemon |
 | `mios-additionalimagestores-perms.path` | `usr/lib/systemd/system` | MiOS': watch additionalimagestores for perm changes; retrigger chmod |
@@ -99,8 +98,6 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-grd-setup.service` | `usr/lib/systemd/system` | MiOS' GNOME Remote Desktop Setup |
 | `mios-guacamole.container` | `usr/share/containers/systemd` | MiOS' Apache Guacamole Web |
 | `mios-guacd.container` | `usr/share/containers/systemd` | MiOS' Apache Guacamole Daemon |
-| `mios-ha-bootstrap.service` | `usr/lib/systemd/system` | MiOS' HA Cluster Bootstrap (Pacemaker/Corosync) |
-| `mios-ha-node.target` | `usr/lib/systemd/system` | MiOS' HA Cluster Node Role |
 | `mios-hardware-fallback.service` | `usr/lib/systemd/user` | MiOS' Automated Network and Audio Fallback Manager |
 | `mios-headless.target` | `usr/lib/systemd/system` | MiOS' Headless Role |
 | `mios-headscale-firstboot.service` | `usr/lib/systemd/system` | MiOS' Headscale mesh VPN coordinator first-boot config generator |
@@ -110,13 +107,13 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-hermes-browser.service` | `usr/lib/systemd/system` | MiOS' Hermes-Browser (ChromeDev w/ CDP for Hermes-Agent) |
 | `mios-hermes-firstboot.service` | `usr/lib/systemd/system` | MiOS' Hermes-Agent first-boot config + key generation |
 | `mios-hermes-tail.service` | `usr/lib/systemd/system` | MiOS' Hermes journal tail (in-flight status -> OWUI emitter) |
-| `mios-hybrid.target` | `usr/lib/systemd/system` | MiOS' Hybrid role (desktop + k3s-worker + ceph-osd) |
+| `mios-hybrid.target` | `usr/lib/systemd/system` | MiOS' Hybrid role (desktop + k3s + ceph-osd) |
 | `mios-hyperv-enhanced.service` | `usr/lib/systemd/system` | MiOS' Hyper-V Enhanced Session Setup (gnome-remote-desktop) |
 | `mios-ibus.service` | `usr/lib/systemd/user` | MiOS input methods (IBus daemon) |
 | `mios-inputd.service` | `usr/lib/systemd/user` | MiOS native global input controller bridge |
 | `mios-k3s-master.target` | `usr/lib/systemd/system` | MiOS' K3s Master Role |
 | `mios-k3s-worker.target` | `usr/lib/systemd/system` | MiOS' K3s worker role (agent) |
-| `mios-k3s.container` | `usr/share/containers/systemd` | MiOS' K3s Service (Podman-native) |
+| `mios-k3s.service` | `usr/lib/systemd/system` | MiOS' K3s (native) |
 | `mios-keyring-autounlock.service` | `usr/lib/systemd/user` | MiOS' gnome-keyring auto-unlock with mios.toml password |
 | `mios-kvmfr-load.service` | `usr/lib/systemd/system` | Load kvmfr kernel module (Looking Glass shared memory device) |
 | `mios-launcher.service` | `usr/lib/systemd/user` | MiOS' launcher broker (operator-side) |
@@ -133,6 +130,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-log-archiver.timer` | `usr/lib/systemd/system` | Hourly MiOS Journal Log Parquet Compaction Timer |
 | `mios-log-streamer.service` | `usr/lib/systemd/system` | MiOS Unified Journald Log Aggregation & pgvector Vector Streamer |
 | `mios-login-db.container` | `usr/share/containers/systemd` | MiOS' login database, shared by all machines |
+| `mios-login-vote.container` | `usr/share/containers/systemd` | MiOS' vote of the login database (etcd), on three machines |
 | `mios-luks-enroll.service` | `usr/lib/systemd/system` | Enroll LUKS keys automatically using TPM2 |
 | `mios-luks-rotate.service` | `usr/lib/systemd/system` | MiOS LUKS2 Drive Encryption Key Rotation Service |
 | `mios-luks-rotate.timer` | `usr/lib/systemd/system` | Monthly Automated LUKS2 Disk Encryption Key Rotation Timer |
@@ -160,6 +158,8 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-passport-provision.service` | `usr/lib/systemd/system` | MiOS' Phase C.3 agent passport provisioning (Ed25519 keypairs) |
 | `mios-pgvector-backup.service` | `usr/lib/systemd/system` | MiOS' daily pg_dump backup of the unified agent-plane datastore (pgvector) |
 | `mios-pgvector-backup.timer` | `usr/lib/systemd/system` | MiOS' daily pgvector datastore backup schedule |
+| `mios-pgvector-copy.service` | `usr/lib/systemd/system` | MiOS' copy of this machine's database dump in the shared login database |
+| `mios-pgvector-copy.timer` | `usr/lib/systemd/system` | MiOS' daily copy of this machine's database dump in the shared login database |
 | `mios-pgvector-major-upgrade.service` | `usr/lib/systemd/system` | MiOS' pgvector PostgreSQL-major migration guard |
 | `mios-pgvector-optimize.service` | `usr/lib/systemd/system` | MiOS pgvector Database Optimization Service |
 | `mios-pgvector-optimize.timer` | `usr/lib/systemd/system` | Weekly Automated pgvector Index & Table Maintenance Timer |
@@ -242,6 +242,8 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-verify-root.service` | `usr/lib/systemd/system` | MiOS' Root Filesystem Verification |
 | `mios-verify.service` | `usr/lib/systemd/system` | MiOS' Cryptographic Integrity Audit (fs-verity) |
 | `mios-vfio-setup.service` | `usr/lib/systemd/system` | MiOS VFIO & Looking Glass B6 IVSHMEM Setup |
+| `mios-vm-rescue.service` | `usr/lib/systemd/system` | MiOS' rescue of K3s VMs on lost machines |
+| `mios-vm-rescue.timer` | `usr/lib/systemd/system` | Every minute: 'MiOS' rescue of K3s VMs |
 | `mios-vnc-firewall.service` | `usr/lib/systemd/system` | MiOS VNC firewall: open [ports].vnc on the tailnet zone only ([remote.vnc]) |
 | `mios-vnc-live.service` | `usr/lib/systemd/user` | MiOS VNC into the live screen (wayvnc, PAM over TLS, [remote.vnc].share_live) |
 | `mios-vnc.service` | `usr/lib/systemd/user` | MiOS VNC into a MiOS desktop without a screen (wayvnc, PAM over TLS, [remote.vnc]) |
@@ -283,4 +285,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
 <!-- derived from tracked unit files (274 unit(s)) -->
+<!-- derived from tracked unit files (267 unit(s)) -->
 <!-- /MIOS-GEN:units -->

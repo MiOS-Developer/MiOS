@@ -35,6 +35,9 @@ allow perm=execute uid=1000 : dir=@MIOS:ide.agents.prefix@/
 # Packages keep programs here (VS Code, the desktop shell, Cockpit, RAID checks), but fapolicyd leaves this folder out of
 # its package list. Only root can write to it.
 allow perm=execute all : dir=/usr/share/
+# K3s unpacks its own containerd, runc and CNI programs here and runs them as root. Only root
+# can write to this folder (K3s creates it 0700 under /var/lib/rancher/k3s).
+allow perm=execute uid=0 : dir=/var/lib/rancher/k3s/data/
 # Games and apps in the owner's home: [security.fapolicyd_apps]. Flatpaks, containers and most MiOS services need no rule:
 # fapolicyd does not see what runs in their own view of the disk.
 @MIOS:fapolicyd.home_apps@

@@ -4,12 +4,6 @@
 # "enable" = on boot; "disable" = off. Role-specific services are NOT here;
 # mios-role.service enables/disables them at runtime based on role.conf.
 
-# MIOS-GEN: HA-BACKEND-PRESET BEGIN
-# Projected from [packages.ha].enable; regenerate with mios-unit-gen ha-backend-preset.
-# Management only: Ruby follows pcsd's package dependency; cluster member daemons stay role-gated.
-enable pcsd.service
-# MIOS-GEN: HA-BACKEND-PRESET END
-
 # --- Always-on core ---
 # WSLg-only: chmod /mnt/wslg/runtime-dir to 0700 BEFORE weston starts,
 # unblocking VAIL (shared-memory) mode. No-ops on non-WSLg
@@ -163,6 +157,7 @@ enable mios-agents.service
 # --- Quadlet Container Services ---
 enable mios-llm-light.service
 enable mios-login-db.service
+enable mios-login-vote.service
 enable mios-pgvector.service
 enable mios-cpu-node.service
 enable mios-guacamole.service
@@ -174,6 +169,7 @@ enable mios-webtools-firecrawl-api.service
 enable mios-webtools-firecrawl-worker.service
 enable mios-webtools-redis.service
 disable mios-headscale.service
+# Native K3s; mios-k3s decides server or agent from [k3s].machines, and [blade.requires] gates it.
 enable mios-k3s.service
 enable mios-llm-heavy.service
 # Oneshot the heavy unit Requires before each start (its image drop-in); its [Install] only names that unit, never boot on its own.
@@ -277,10 +273,6 @@ disable virtnodedevd.service
 disable virtqemud.service
 disable virtstoraged.service
 disable gdm.service
-disable k3s.service
-disable k3s-agent.service
-disable corosync.service
-disable pacemaker.service
 disable ceph-mon@.service
 disable ceph-osd@.service
 
@@ -300,7 +292,6 @@ disable nmb.service
 disable nfs-server.service
 disable rpcbind.service
 disable libvirt-guests.service
-disable mios-ha-bootstrap.service
 disable osbuild-composer.service
 disable osbuild-worker@1.service
 disable multipathd.service
@@ -398,6 +389,8 @@ enable mios-pgvector-backup.timer
 disable mios-pgvector-backup.service
 enable mios-pgvector-optimize.timer
 disable mios-pgvector-optimize.service
+enable mios-pgvector-copy.timer
+disable mios-pgvector-copy.service
 enable mios-podman-gc.timer
 # Hardware health on bare metal (both skip in containers and WSL):
 # mios-storage-link flags a USB disk whose USB 3 link fell back to USB 2.0
@@ -412,6 +405,8 @@ enable mios-tailscale-sync.timer
 enable mios-mesh-lanes.timer
 enable mios-usb-approvals.timer
 disable mios-usb-approvals.service
+enable mios-vm-rescue.timer
+disable mios-vm-rescue.service
 disable mios-tailscale-sync.service
 # Static oneshots their consumers Require before each start; never on their own.
 disable mios-agent-share-config.service
@@ -438,7 +433,6 @@ disable mios-controller.target
 disable mios-desktop.target
 disable mios-endpoint.target
 disable mios-freeipa-enroll.service
-disable mios-ha-node.target
 disable mios-headless.target
 disable mios-headscale-firstboot.service
 disable mios-hybrid.target

@@ -35,9 +35,11 @@ const SKIP_SEGMENT: &str = "/tests/golden/";
 /// from the python scanner so this port changes no verdict; note in passing that
 /// exempting a VALUE exempts it in every file, which is a wider allowlist than
 /// any single pin needs (see the ledger entry that ports this check).
-const EXEMPT_VALUE: [&str; 11] = [
+const EXEMPT_VALUE: [&str; 12] = [
     "0.0.0", "0.0.1", "0.8.3", "0.2.4", "0.5.0", "0.6.0", "0.6.15", "0.80.0", "0.9.6", "0.0.76",
     "0.1.0",
+    // Headlamp, [image.sidecars].headlamp (ADR-0032): its image tag and the bake list repeat it.
+    "0.46.0",
 ];
 /// Lines whose version is documented as an upstream fallback, not ours. A CMake
 /// `CMAKE_SYSTEM_VERSION` names the Windows SDK platform a vendored build

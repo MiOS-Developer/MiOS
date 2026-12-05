@@ -1,0 +1,41 @@
+# AI-hint: Native K3s (ADR-0032 D1): mios-k3s works out this machine's role from mios.toml [k3s].machines (one server, or three voters and agents), writes /etc/rancher/k3s/config.yaml, opens the cluster ports to the cluster's machines, hands the enabled parts' images and manifests to K3s and execs k3s server or k3s agent. KillMode=process keeps pods and VMs running when K3s itself stops or loses its data store.
+# AI-related: /usr/libexec/mios/mios-k3s, automation/36-ceph-k3s.sh, /etc/rancher/k3s/config.yaml, /etc/mios/secrets/k3s.env, usr/share/mios/k3s/README.md
+# AI-doc: usr/share/mios/k3s/README.md
+[Unit]
+Description='MiOS' K3s (native)
+Documentation=https://docs.k3s.io
+# Node name and address are this machine's tailnet name and IPv4.
+Wants=network-online.target tailscaled.service
+After=network-online.target tailscaled.service
+ConditionFileIsExecutable=/usr/bin/k3s
+ConditionVirtualization=|!container
+ConditionVirtualization=|wsl
+
+# Upstream K3s unit settings (install.sh), run through mios-k3s, which execs k3s and so stays the main process.
+[Service]
+Type=notify
+# K3S_TOKEN, the cluster's join secret, made by mios-secret-init; the same value on every machine of [k3s].machines.
+EnvironmentFile=-/etc/mios/secrets/k3s.env
+KillMode=process
+Delegate=yes
+User=root
+# Having non-zero Limit*s causes performance problems due to accounting overhead
+# in the kernel. We recommend using cgroups to do container-local accounting.
+LimitNOFILE=1048576
+LimitNPROC=infinity
+LimitCORE=infinity
+TasksMax=infinity
+TimeoutStartSec=0
+Restart=always
+RestartSec=5s
+# A machine whose tailnet is not up yet retries less and less often, up to every five minutes.
+RestartSteps=10
+RestartMaxDelaySec=5min
+ExecStartPre=-/sbin/modprobe br_netfilter
+ExecStartPre=-/sbin/modprobe overlay
+ExecStart=/usr/libexec/mios/mios-k3s start
+# Once K3s reports ready: delete what switched-off parts left behind, and the old container's node.
+ExecStartPost=-/usr/libexec/mios/mios-k3s start --ready
+
+[Install]
+WantedBy=multi-user.target

@@ -1672,6 +1672,110 @@ mcp = "http://127.0.0.1:1/mcp"
         self.assertTrue([c for c in self.calls if c.startswith("set ")])
         self.assertIn(f"serve --bg --https={self.up} --set-path=/ {self.web}", self.calls)
 
+    def _cockpit_toml(self, cockpit: int, headlamp: int) -> str:
+        """svc:cockpit as the vendor file has it: Cockpit, and Headlamp on its own port (ADR-0032 D7)."""
+        toml = _svc_toml(self.d, self.up, """
+[tailscale.serve.routes.cockpit]
+enabled = false
+proto = "https"
+upstream = "cockpit"
+require_auth = true
+auth_probe_paths = ["/cockpit/login"]
+[tailscale.serve.routes.headlamp]
+enabled = false
+proto = "https"
+upstream = "headlamp"
+require_auth = true
+auth_probe_paths = ["/clusters/main/api", "/clusters/main/version"]
+[tailscale.services.cockpit]
+enabled = true
+routes = ["cockpit", "headlamp"]
+data = "per-host"
+""")
+        return toml.replace("tailnet_https = 443\n", f"tailnet_https = 443\ncockpit = {cockpit}\nheadlamp = {headlamp}\n", 1)
+
+    def test_a_k3s_workload_name_follows_the_pod(self):
+        """The K3s contract: a workload behind a name runs with host networking on [network].loopback at its [ports]
+        key. Headlamp's pod answers on one machine only, so only that machine offers svc:cockpit; when the pod moves,
+        the old machine drains and the new one offers it. Nothing in the sync knows about K3s."""
+        headlamp = _free_port()
+        toml = self._cockpit_toml(self.up, headlamp)
+        web = lambda port: f"http://127.0.0.1:{port}"     # noqa: E731
+        both = [f"serve --bg --service=svc:cockpit --https=443 --set-path=/ {web(self.up)}",
+                f"serve --bg --service=svc:cockpit --https={headlamp} --set-path=/ {web(headlamp)}"]
+
+        def machine(name):
+            return {"Self": {"Tags": ["tag:mios-blade"], "HostName": name}, "MagicDNSSuffix": _SUFFIX}
+
+        def pod():
+            srv = http.server.ThreadingHTTPServer(("127.0.0.1", headlamp), _Upstream)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            return srv
+
+        def stop(srv):
+            srv.shutdown()
+            srv.server_close()
+
+        running = pod()                                            # the pod runs on blade-a
+        try:
+            self.assertEqual(self._run("", toml=toml, status=machine("blade-a")), both,
+                             "the machine that runs the pod did not offer the name with Headlamp's port")
+            owned_a = self._svc_state()
+        finally:
+            stop(running)
+        os.unlink(os.path.join(self.d, "serve-owned.json"))
+        self.assertEqual(self._run("", toml=toml, status=machine("blade-b")), [],
+                         "a machine without the pod offered the name")
+        self.assertIn("svc:cockpit: an upstream is not answering", self.out["log"])
+        # The pod moves to blade-b: blade-a stops taking new connections, blade-b offers the name.
+        live = {"Services": {"svc:cockpit": {
+            "TCP": {"443": {"HTTPS": True}, str(headlamp): {"HTTPS": True}},
+            "Web": {f"cockpit.{_SUFFIX}:443": {"Handlers": {"/": {"Proxy": web(self.up)}}},
+                    f"cockpit.{_SUFFIX}:{headlamp}": {"Handlers": {"/": {"Proxy": web(headlamp)}}}}}}}
+        self.assertEqual(self._run("", toml=toml, status=machine("blade-a"), live=live, owned=owned_a,
+                                   prefs=["svc:cockpit"]), ["serve drain svc:cockpit"])
+        os.unlink(os.path.join(self.d, "serve-owned.json"))
+        running = pod()
+        try:
+            self.assertEqual(self._run("", toml=toml, status=machine("blade-b")), both)
+        finally:
+            stop(running)
+
+    def test_a_wsl_guest_with_its_own_tailscaled_takes_its_windows_name_and_the_suffix(self):
+        release = os.path.join(self.d, "osrelease")
+        with open(release, "w") as f:
+            f.write("6.18.58.1-microsoft-standard-WSL2\n")
+
+        def guest(source="guest", cli="os.environ['PATH'].split(':')[0] + '/tailscale'", wsl=True, suffix='"-wsl"'):
+            code = ("import os\n"
+                    + (f"m.OSRELEASE = {release!r}\n" if wsl else "m.OSRELEASE = '/nonexistent/osrelease'\n")
+                    + "view = m.mios_toml.operator_view\n"
+                    "def patched(*a, **k):\n"
+                    "    got = view(*a, **k)\n"
+                    f"    got[0]['tailscale']['status'] = {{'wsl_source': {source!r}, 'windows_cli': {cli}, 'timeout_ms': 2000}}\n"
+                    "    return got\n"
+                    "m.mios_toml.operator_view = patched\n")
+            toml = _BASE + f'hostname = "hardware"\nwsl_guest_suffix = {suffix}\n'
+            # The Windows host's tailscale.exe reports its own node: mios-x570 on the tailnet.
+            win = {"Self": {"DNSName": f"mios-x570.{_SUFFIX}.", "HostName": "MIOS-X570"}}
+            calls = run_sync(_SCRIPT, toml, {}, module_code=code, status_patch=win, out=self.out)
+            return [c for c in calls if c.startswith("set ")]
+
+        got = guest()
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("--hostname=mios-x570-wsl", got[0].split(), "the guest did not enroll as <Windows name>-wsl")
+        self.assertEqual(guest(source="windows-host"), [],
+                         "a guest whose node is its Windows host changed that host's Tailscale settings")
+        # Without the Windows node's name, or with a suffix that is no DNS label ending, the guest keeps its OS host
+        # name, which never is the Windows node's: it sets no --hostname at all.
+        for kwargs in ({"cli": "'/nonexistent/tailscale.exe'"}, {"suffix": '"wsl"'}, {"suffix": '"-WSL!"'}):
+            got = guest(**kwargs)
+            self.assertEqual(len(got), 1, (kwargs, got))
+            self.assertFalse([a for a in got[0].split() if a.startswith("--hostname=")], (kwargs, got))
+        # Control: the same SSOT on a machine that is no WSL guest is named after its mainboard, never "-wsl".
+        got = guest(wsl=False)
+        self.assertFalse([a for a in got[0].split() if a.startswith("--hostname=") and a.endswith("-wsl")], got)
+
     def test_post_and_tls_upstreams_are_probed_as_such(self):
         from unittest import mock
         mod = load_sync(_SCRIPT)
@@ -1797,6 +1901,71 @@ mcp = "http://127.0.0.1:1/mcp"
         more = {g["dst"][0]: g for g in mod.render_policy(data, people)["grants"]}
         self.assertEqual(more.pop("svc:llm-light")["src"], ["anna@example.com", *by.pop("svc:llm-light")["src"]])
         self.assertEqual(more, by)
+
+    def test_policy_grants_the_cluster_ports_between_the_machine_tags_from_the_ports_table(self):
+        mod = load_sync(_SCRIPT)
+        import tomllib
+        cluster = ('[tailscale.cluster]\ntcp = ["k3s_api", "k3s_etcd", "login_db", "login_db_vote"]\n'
+                   'udp = ["k3s_vxlan"]\n')
+        base = _svc_toml(self.d, 8400, _S_FORGE + cluster).replace(
+            "tailnet_https = 443\n", "tailnet_https = 443\nk3s_api = 8450\nlogin_db = 8610\nk3s_vxlan = 8472\n", 1)
+        base = base.replace('host_tags = ["tag:mios-blade"]', 'host_tags = ["tag:mios-blade", "tag:mios-dev", "tag:mios-full"]')
+        pol = mod.render_policy(tomllib.loads(base))
+        machines = ["tag:mios-blade", "tag:mios-dev", "tag:mios-full"]
+        grant = [g for g in pol["grants"] if g["src"] == machines and g["dst"] == machines]
+        self.assertEqual(grant, [{"src": machines, "dst": machines, "ip": ["tcp:8450", "tcp:8610", "udp:8472"]}])
+        # A key that [ports] does not have yet is left out and named, never guessed.
+        self.assertEqual(pol["clusterPortsNotInSsot"], ["k3s_etcd", "login_db_vote"])
+        # The numbers are [ports]'s: change one there and the grant follows.
+        moved = mod.render_policy(tomllib.loads(base.replace("k3s_api = 8450", "k3s_api = 6443")))
+        self.assertIn("tcp:6443", next(g for g in moved["grants"] if g["src"] == machines)["ip"])
+        with self.assertRaises(ValueError):
+            mod.render_policy(tomllib.loads(base.replace('udp = ["k3s_vxlan"]', 'udp = ["8472/udp"]')))
+        # The admin console's step: the port a service definition lacks, from what the tailnet defines (CapMap).
+        caps = {"services/forge": [{"Name": "svc:forge", "Addrs": ["100.64.0.9"], "Ports": ["tcp:443", "tcp:9999"]}]}
+        defined = mod.defined_ports({"Self": {"CapMap": caps}})
+        self.assertEqual(defined, {"svc:forge": ["tcp:443", "tcp:9999"]})
+        steps = mod.render_policy(tomllib.loads(base), defined=defined)["adminConsoleSteps"]
+        self.assertEqual(steps[0], "define port tcp:8400 on svc:forge")
+        self.assertTrue(steps[1].startswith("remove port tcp:9999 from svc:forge"), steps)
+        self.assertEqual(pol["adminConsoleSteps"], ["define the ports tcp:443, tcp:8400 on svc:forge"])
+        self.assertIsNone(mod.defined_ports({}))
+
+    def test_vendor_cockpit_carries_headlamp_behind_its_own_login(self):
+        """ADR-0032 D7: Headlamp is the second route of the name cockpit, on [ports].headlamp, and asks for a token on
+        both cluster paths. The catalogue stays within the tailnet's 10 names and every name keeps its login."""
+        mod = load_sync(_SCRIPT)
+        import tomllib
+        with open(os.path.join(_ROOT, "usr", "share", "mios", "mios.toml"), "rb") as f:
+            data = tomllib.load(f)
+        ts, ports = data["tailscale"], data["ports"]
+        route = ts["serve"]["routes"]["headlamp"]
+        self.assertEqual((route["proto"], route["upstream"], route["require_auth"], route["auth_probe_paths"]),
+                         ("https", "headlamp", True, ["/clusters/main/api", "/clusters/main/version"]))
+        self.assertFalse(route["enabled"], "Headlamp got a node-name route of its own")
+        self.assertEqual(ports["headlamp"], 8480)
+        self.assertEqual(data["ports"]["categories"]["cluster"]["members"].index("headlamp"), 3)
+        self.assertEqual(ts["services"]["cockpit"]["routes"], ["cockpit", "headlamp"])
+        self.assertLessEqual(len([k for k, v in ts["services"].items() if isinstance(v, dict)]), 10)
+        policy = mod.render_policy(data)
+        self.assertEqual(next(g["ip"] for g in policy["grants"] if g["dst"] == ["svc:cockpit"]), ["443", "8480"])
+        self.assertEqual(next(d["ports"] for d in policy["serviceDefinitions"] if d["name"] == "svc:cockpit"),
+                         ["tcp:443", "tcp:8480"])
+        self.assertIn("define the ports tcp:443, tcp:8480 on svc:cockpit", policy["adminConsoleSteps"])
+        # Every port of every name asks for a login, except what open_routes names on purpose.
+        forced = {k: ({**v, "enabled": True} if isinstance(v, dict) else v) for k, v in ts["services"].items()}
+        services, errors, _settings = mod.render_services({**data, "tailscale": {**ts, "services": {**forced, "enabled": True}}})
+        self.assertEqual(errors, [])
+        cockpit = next(s for s in services if s["key"] == "cockpit")
+        self.assertTrue(all(ep["require_auth"] for ep in cockpit["endpoints"]))
+        self.assertEqual([ep["port"] for ep in cockpit["endpoints"]], [443, 8480])
+        self.assertEqual(ts["wsl_guest_suffix"], "-wsl")
+        self.assertEqual(ts["status"]["wsl_source"], "windows-host", "a WSL guest runs its own tailscaled only by the owner's choice")
+        cluster = ts["cluster"]
+        self.assertEqual(sorted(cluster["tcp"] + cluster["udp"]),
+                         sorted(["k3s_api", "k3s_etcd", "k3s_etcd_peer", "k3s_vxlan", "k3s_kubelet", "login_db",
+                                 "login_db_api", "login_db_vote", "login_db_vote_peer"]))
+        self.assertEqual(cluster["udp"], ["k3s_vxlan"])
 
     def test_vendor_catalogue_covers_the_user_facing_ports_and_never_loopback_plumbing(self):
         """The shipped catalogue renders whole: every [tailscale.services.*] entry, switched on,
@@ -2073,7 +2242,11 @@ _PUBLIC_ROUTES = {
     "/portal/addon-fit.js": "vendored terminal asset",
     "/.well-known/agntcy-manifest.json": "discovery manifest, the class of the agent cards",
     "/passport/public-key": "a public key", "/passport/verify": "stateless passport check for any agent",
+    "/portal/device": "a device without a login asks for its number here (devices.py); the number opens nothing",
 }
+# Sign-in paths (auth.SIGN_IN_PATHS) whose handler asks for the login itself: still probed, because they answer a
+# person's own data once signed in.
+_SELF_GATED = {"/portal/devices": "the person's signed-in devices; anonymous on the tailnet it redirects to /login"}
 
 
 def agent_pipe_routes(root: str = _AGENT_PIPE) -> set:
@@ -2174,6 +2347,19 @@ class TestPortalProbeCoverage(unittest.TestCase):
     def test_public_exemptions_still_name_real_routes(self):
         paths = {p for _m, p in self.routes}
         self.assertEqual(set(_PUBLIC_ROUTES) - paths, set(), "an exemption names a route that no longer exists")
+
+    def test_a_sign_in_path_is_public_or_gates_itself_and_never_both(self):
+        """The Portal's gate lets SIGN_IN_PATHS through before a sign-in. Each is published on purpose (_PUBLIC_ROUTES,
+        never probed: a probe there refuses the whole name when the page legitimately answers) or asks for the login in
+        its own handler (_SELF_GATED, probed)."""
+        with open(os.path.join(_AGENT_PIPE, "mios_pipe", "auth.py"), encoding="utf-8") as fh:
+            tree = ast.parse(fh.read())
+        node = next(n for n in tree.body if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "SIGN_IN_PATHS")
+        sign_in = set(ast.literal_eval(node.value.args[0]))
+        self.assertIn("/portal/device", sign_in)
+        self.assertEqual(sign_in - set(_PUBLIC_ROUTES) - set(_SELF_GATED), set(), "a sign-in path nobody decided on")
+        self.assertEqual(set(_PUBLIC_ROUTES) & set(self.probes), set(), "a public path is probed for a login")
+        self.assertEqual(set(_SELF_GATED) - set(self.probes), set(), "a self-gated sign-in path is not probed")
 
     def test_a_websocket_is_never_covered_by_the_http_gate(self):
         # HTTP middleware never sees a websocket: only a ws: probe covers /v1/events/ws.

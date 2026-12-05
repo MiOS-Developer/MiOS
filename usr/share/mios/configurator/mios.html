@@ -34,7 +34,7 @@ allowlist_hosts = ["localhost", "127.0.0.1", "::1", "host.containers.internal", 
 provenance_taint = true
 [security.privileged_units]
 max_exposure_score = 9.2
-unconfined = ["mios-hermes-worker.service", "mios-ceph-bootstrap.service", "mios-gdm-remote.service"]
+unconfined = ["mios-hermes-worker.service", "mios-ceph-bootstrap.service", "mios-gdm-remote.service", "mios-k3s.service"]
 [security.licensing]
 zero_copyleft_taint = true
 policy = "permissive_only"
@@ -66,8 +66,8 @@ upstream_license = "AGPL-3.0-only"
 replacement = "devpod"
 replacement_license = "MPL-2.0"
 [security.credential_literals]
-max_literals = 2
-grandfathered = ["usr/lib/systemd/system/mios-ha-bootstrap.service:HA_PASSWORD=mios", "usr/share/containers/systemd/mios-open-webui.container:RAG_OPENAI_API_KEY=sk-noop"]
+max_literals = 1
+grandfathered = ["usr/share/containers/systemd/mios-open-webui.container:RAG_OPENAI_API_KEY=sk-noop"]
 [security.redact]
 enable = true
 fail_closed = true
@@ -90,7 +90,7 @@ scopes = [
 ]
 [security.privileged_quadlets]
 max_privileged_root = 12
-root = ["mios-radosgw.container", "mios-k3s.container", "mios-forge.container", "mios-forgejo-runner.container", "mios-pxe-hub.container", "mios-webtools-crawl4ai.container", "mios-webtools-firecrawl-api.container", "mios-webtools-firecrawl-worker.container", "mios-webtools-redis.container", "mios-llm-heavy.container", "mios-coderun-sandbox@.container", "mios-microvm-krun@.container"]
+root = ["mios-radosgw.container", "mios-forge.container", "mios-forgejo-runner.container", "mios-pxe-hub.container", "mios-webtools-crawl4ai.container", "mios-webtools-firecrawl-api.container", "mios-webtools-firecrawl-worker.container", "mios-webtools-redis.container", "mios-llm-heavy.container", "mios-coderun-sandbox@.container", "mios-microvm-krun@.container"]
 no_group_delegate = ["mios-coderun-sandbox@.container", "mios-microvm-krun@.container"]
 [security.non_bare_env]
 max_declared = 5
@@ -157,9 +157,10 @@ rotation_interval_days = 90
 header_backup_dir = "/var/lib/mios/luks-headers"
 key_length_bytes = 64
 [firewall]
-open_ports = ["forge_http", "open_webui", "code_server", "searxng", "cockpit", "hermes_dashboard", "llm_light", "pgvector", "cockpit_link", "adguard_ui", "ssh", "forge_ssh", "llm_heavy", "cpu_node", "rpc_igpu", "ssh_ca", "agent_pipe", "cockpit_internal", "whisper", "piper", "otelcol_otlp", "otelcol_ui", "guacamole_web", "k3s_api", "ceph_dashboard"]
+open_ports = ["forge_http", "open_webui", "code_server", "searxng", "cockpit", "hermes_dashboard", "llm_light", "pgvector", "cockpit_link", "adguard_ui", "ssh", "forge_ssh", "llm_heavy", "cpu_node", "rpc_igpu", "ssh_ca", "agent_pipe", "cockpit_internal", "whisper", "piper", "otelcol_otlp", "otelcol_ui", "guacamole_web", "ceph_dashboard"]
 open_udp_ports = ["node"]
-tailnet_services = ["ssh", "cockpit", "samba", "nfs", "rpc-bind", "mountd", "high-availability", "kubelet", "libvirt"]
+tailnet_services = ["ssh", "cockpit", "samba", "nfs", "rpc-bind", "mountd", "libvirt"]
+retired_tailnet_services = ["high-availability", "kubelet"]
 [firewall.windows]
 expose = ["forge_http", "open_webui", "cockpit", "llm_light", "cpu_node", "llm_heavy", "code_server", "guacamole_web", "rdp", "rdp_gnome", "ssh_wsl", "vnc"]
 profiles = ["Private", "Domain"]
@@ -434,6 +435,14 @@ sha256 = "e0153c46676e0fc8d789a362b7e64508f99001f63c35521789d0d063ef5d933d"
 [build.pins.code_server.assets.aarch64]
 name = "code-server-{version}-arm64.rpm"
 sha256 = "34e38458bfad5dd68dce20aa3b5d7b89dd9632ac516e109c21fa0ebbb5fca95e"
+[build.pins.kubevirt]
+repository = "kubevirt/kubevirt"
+version_from = "image.sidecars.virt_operator"
+tag_prefix = ""
+version = "v1.9.1"
+[build.pins.kubevirt.assets.noarch]
+name = "kubevirt-operator.yaml"
+sha256 = "9ac45a436c49d32e6fc21d542bcb7600b970705297b9e6752f3ef9b0a1d292da"
 [build.pins.satty]
 repository_from = "desktop.screenshot.satty_repository"
 tag_prefix = "v"
@@ -447,7 +456,7 @@ sha256 = "b810ec7513f330be1062c39fbe612da767d90afa202396b193d8860ace51c7e7"
 [build.bake]
 runner_disk_budget_gb = 40
 additional_image_store = "/usr/lib/bootc/storage"
-core = ["docker.io/library/registry:3.1.2", "localhost/mios-sys", "localhost/mios-cuda", "localhost/mios-piper:latest", "localhost/mios-crawl4ai-slim:latest", "localhost/mios-firecrawl:v1.0.0", "localhost/mios-ide:latest", "localhost/mios-coderun-sandbox:latest", "code.forgejo.org/forgejo/runner:latest", "localhost/mios-forge:latest", "docker.io/adguard/adguardhome:latest", "docker.io/headscale/headscale:latest", "docker.io/guacamole/guacamole:latest", "docker.io/guacamole/guacd:latest", "docker.io/jaegertracing/all-in-one:latest", "localhost/mios-sunshine:latest", "docker.io/pgvector/pgvector:pg18", "docker.io/rancher/k3s:latest", "docker.io/searxng/searxng:latest", "docker.io/valkey/valkey:latest", "ghcr.io/ggml-org/whisper.cpp:main", "ghcr.io/mostlygeek/llama-swap:cpu", "ghcr.io/mostlygeek/llama-swap:cuda", "ghcr.io/mostlygeek/llama-swap:vulkan", "localhost/mios-node:latest", "localhost/mios-llamacpp-native:latest", "ghcr.io/mios-dev/mios-micro:latest", "ghcr.io/open-webui/open-webui:main", "quay.io/centos-bootc/bootc-image-builder:latest", "quay.io/ceph/ceph:v21", "quay.io/cilium/tetragon:v1.8.0", "quay.io/poseidon/matchbox:latest"]
+core = ["docker.io/library/registry:3.1.2", "localhost/mios-sys", "localhost/mios-cuda", "localhost/mios-piper:latest", "localhost/mios-crawl4ai-slim:latest", "localhost/mios-firecrawl:v1.0.0", "localhost/mios-ide:latest", "localhost/mios-coderun-sandbox:latest", "code.forgejo.org/forgejo/runner:latest", "localhost/mios-forge:latest", "docker.io/adguard/adguardhome:latest", "docker.io/headscale/headscale:latest", "docker.io/guacamole/guacamole:latest", "docker.io/guacamole/guacd:latest", "docker.io/jaegertracing/all-in-one:latest", "localhost/mios-sunshine:latest", "localhost/mios-login-db:latest", "docker.io/pgvector/pgvector:pg18", "ghcr.io/headlamp-k8s/headlamp:v0.46.0", "ghcr.io/kube-vip/kube-vip:v1.3.2", "gcr.io/etcd-development/etcd:v3.6.17", "docker.io/searxng/searxng:latest", "docker.io/valkey/valkey:latest", "ghcr.io/ggml-org/whisper.cpp:main", "ghcr.io/mostlygeek/llama-swap:cpu", "ghcr.io/mostlygeek/llama-swap:cuda", "ghcr.io/mostlygeek/llama-swap:vulkan", "localhost/mios-node:latest", "localhost/mios-llamacpp-native:latest", "ghcr.io/mios-dev/mios-micro:latest", "ghcr.io/open-webui/open-webui:main", "quay.io/centos-bootc/bootc-image-builder:latest", "quay.io/ceph/ceph:v21", "quay.io/cilium/tetragon:v1.8.0", "quay.io/poseidon/matchbox:latest"]
 groups = ["sys", "cuda", "heavy", "extra"]
 firstboot_tokens = ["crawl4ai", "firecrawl", "mios-micro", "mios-ide", "coderun-sandbox"]
 [build.bake.firstboot_justifications]
@@ -459,7 +468,7 @@ mios-micro = "Resident miniature model OCI artifact deferred to firstboot"
 mios-ide = "The IDE image is the full MiOS devcontainer (~49 GB unpacked) or, on a small disk, the compact one ([ide.compact]), built on the host by its first start (miosd build-if-missing ide), never bound"
 coderun-sandbox = "Built on the host by mios-ai-firstboot, in the store of the account that runs the sandboxes"
 [build.bake.group_members]
-sys = ["sys", "piper", "sunshine", "mios-node", "mios-forge", "mios-llamacpp-native"]
+sys = ["sys", "piper", "sunshine", "mios-node", "mios-forge", "mios-llamacpp-native", "mios-login-db"]
 cuda = ["cuda"]
 heavy = ["open-webui", "ceph"]
 extra = []
@@ -589,13 +598,31 @@ max_proposals_per_pass = 3
 [shared_login]
 machine = ""
 certificate_days = 3650
-connections = ["hostssl  login        +portal   all  cert", "hostssl  replication  +portal   all  cert", "local    all          postgres       trust"]
-tables = "BEGIN;\n\nCREATE TABLE account (\n    name          text PRIMARY KEY CHECK (name ~ '^[a-z_][a-z0-9_-]{0,30}$'),\n    kind          text NOT NULL DEFAULT 'user' CHECK (kind = 'user'),\n    display       text,\n    uid           integer UNIQUE CHECK (uid >= 1000),       -- the user number on every machine\n    gid           integer,\n    groups        text,\n    is_admin      boolean NOT NULL DEFAULT false,\n    os_targets    text NOT NULL DEFAULT 'none',             -- both | linux | windows | none\n    -- A hash, or nothing. Nothing means a locked login; an empty or plain text can never be one.\n    password_hash text CHECK (password_hash ~ '^\\$[0-9a-z]+\\$[A-Za-z0-9./$=,+-]+$'),\n    enabled       boolean NOT NULL DEFAULT true,\n    home_dir      text,\n    shell         text,\n    meta          jsonb,\n    created_at    timestamptz NOT NULL DEFAULT now(),\n    CONSTRAINT the_owner_can_sign_in CHECK (uid IS DISTINCT FROM 1000 OR (enabled AND is_admin AND password_hash IS NOT NULL))\n);\n\n-- As in schema-init.sql.\nCREATE TABLE portal_client (\n    client_id     text PRIMARY KEY,\n    redirect_uris text NOT NULL,\n    created       double precision NOT NULL,\n    allowed       integer NOT NULL\n);\nCREATE TABLE portal_code (\n    code_hash    text PRIMARY KEY,\n    client_id    text NOT NULL,\n    redirect_uri text NOT NULL,\n    resource     text NOT NULL,\n    challenge    text NOT NULL,\n    login        text NOT NULL,\n    expires      double precision NOT NULL\n);\nCREATE TABLE portal_session (\n    id       text PRIMARY KEY,\n    login    text NOT NULL,\n    host     text NOT NULL,\n    username text NOT NULL,\n    password text NOT NULL,\n    expires  double precision NOT NULL,\n    device   text\n);\n\n-- Each machine signs in as itself, with a role that mios-login-db.py makes.\n-- It reads the people and never changes them. People are switched off, not deleted, so nobody gets an old user number.\nCREATE ROLE portal NOLOGIN;\nGRANT SELECT ON account TO portal;\nGRANT SELECT, INSERT, UPDATE, DELETE ON portal_client, portal_code, portal_session TO portal;\n\nCOMMIT;\n"
+takeover = "command"
+patroni_version = "4.1.5"
+interface = "tailscale0"
+connections = ["hostssl  login        +portal   all  cert", "hostssl  replication  +portal   all  cert", "local    all          postgres       trust", "local    replication  +portal        trust"]
+tables = "BEGIN;\n\nCREATE TABLE account (\n    name          text PRIMARY KEY CHECK (name ~ '^[a-z_][a-z0-9_-]{0,30}$'),\n    kind          text NOT NULL DEFAULT 'user' CHECK (kind = 'user'),\n    display       text,\n    uid           integer UNIQUE CHECK (uid >= 1000),       -- the user number on every machine\n    gid           integer,\n    groups        text,\n    is_admin      boolean NOT NULL DEFAULT false,\n    os_targets    text NOT NULL DEFAULT 'none',             -- both | linux | windows | none\n    -- A hash, or nothing. Nothing means a locked login; an empty or plain text can never be one.\n    password_hash text CHECK (password_hash ~ '^\\$[0-9a-z]+\\$[A-Za-z0-9./$=,+-]+$'),\n    enabled       boolean NOT NULL DEFAULT true,\n    home_dir      text,\n    shell         text,\n    meta          jsonb,\n    created_at    timestamptz NOT NULL DEFAULT now(),\n    CONSTRAINT the_owner_can_sign_in CHECK (uid IS DISTINCT FROM 1000 OR (enabled AND is_admin AND password_hash IS NOT NULL))\n);\n\n-- As in schema-init.sql.\nCREATE TABLE portal_client (\n    client_id     text PRIMARY KEY,\n    redirect_uris text NOT NULL,\n    created       double precision NOT NULL,\n    allowed       integer NOT NULL\n);\nCREATE TABLE portal_code (\n    code_hash    text PRIMARY KEY,\n    client_id    text NOT NULL,\n    redirect_uri text NOT NULL,\n    resource     text NOT NULL,\n    challenge    text NOT NULL,\n    login        text NOT NULL,\n    expires      double precision NOT NULL\n);\nCREATE TABLE portal_session (\n    id       text PRIMARY KEY,\n    login    text NOT NULL,\n    host     text NOT NULL,\n    username text NOT NULL,\n    password text NOT NULL,\n    expires  double precision NOT NULL,\n    device   text\n);\n\n-- The last [pgvector].copies nightly dumps of each machine's own database (mios-pgvector-copy). A machine adds and\n-- removes only its own; every machine may read them all, so a lost one is restored on another.\nCREATE TABLE machine_copy (\n    machine text NOT NULL,\n    taken   timestamptz NOT NULL,\n    dump    bytea NOT NULL,\n    PRIMARY KEY (machine, taken)\n);\nALTER TABLE machine_copy ENABLE ROW LEVEL SECURITY;\nCREATE POLICY every_machine_reads ON machine_copy FOR SELECT USING (true);\nCREATE POLICY adds_its_own ON machine_copy FOR INSERT WITH CHECK (machine = current_user);\nCREATE POLICY removes_its_own ON machine_copy FOR DELETE USING (machine = current_user);\n\n-- Each machine signs in as itself, with a role that mios-login-db.py makes.\n-- It reads the people and never changes them. People are switched off, not deleted, so nobody gets an old user number.\nCREATE ROLE portal NOLOGIN;\nGRANT SELECT ON account TO portal;\nGRANT SELECT, INSERT, UPDATE, DELETE ON portal_client, portal_code, portal_session TO portal;\nGRANT SELECT, INSERT, DELETE ON machine_copy TO portal;\n\nCOMMIT;\n"
 [shared_login.settings]
 listen_addresses = "127.0.0.1"
 ssl = "on"
 ssl_min_protocol_version = "TLSv1.3"
 synchronous_commit = "on"
+[shared_login.patroni]
+scope = "login"
+namespace = "/mios/"
+ttl = 30
+loop_wait = 10
+retry_timeout = 10
+synchronous_mode = true
+synchronous_mode_strict = true
+synchronous_node_count = 1
+failsafe_mode = false
+use_pg_rewind = false
+[shared_login.vote]
+token = "mios-login-vote"
+heartbeat_ms = 500
+election_ms = 5000
 [portal]
 public_host = ""
 require_login = true
@@ -1787,7 +1814,6 @@ fields = [
 { key = "packages.docgen", text = "Pandoc + LibreOffice headless (offline office-doc generation for mios-docgen)" },
 { key = "packages.k3s", text = "k3s lightweight Kubernetes" },
 { key = "packages.ceph", text = "Ceph storage cluster client + cephadm" },
-{ key = "packages.ha", text = "pacemaker + corosync (HA clustering)" },
 { key = "packages.freeipa", text = "FreeIPA identity domain client" },
 { key = "packages.wintools", text = "Windows interop (clipboard, RDP, smbclient)" },
 { key = "packages.android", text = "android-tools, scrcpy, waydroid" },
@@ -1937,6 +1963,51 @@ http_status_retry = [502, 503, 504]
 total_timeout_sec = 120
 [k3s]
 node_ip = ""
+machines = []
+volume = ""
+flannel_iface = "tailscale0"
+fsync_p99_ms = 10
+lost_after_s = 300
+disable = ["traefik", "servicelb"]
+namespace = "mios"
+ipset = "mios-cluster"
+cluster_cidr = "10.42.0.0/16"
+service_cidr = "10.43.0.0/16"
+pod_zone = "trusted"
+retired_node = "mios-system"
+channel_url = "https://update.k3s.io/v1-release/channels"
+download_url = "https://github.com/k3s-io/k3s/releases/download"
+[k3s.labels]
+kvm = "mios.dev/kvm"
+voter = "mios.dev/voter"
+lan = "mios.dev/lan"
+keep = "mios.dev/keep"
+vm_kind = "mios.dev/vm-kind"
+[k3s.parts]
+headlamp = "k3s.headlamp.enabled"
+kube-vip = "k3s.vip.address"
+kubevirt = "k3s.vms.enabled"
+[k3s.programs]
+kubevirt = "/usr/libexec/mios/mios-vm-rescue"
+[k3s.headlamp]
+enabled = true
+owner_account = "mios-owner"
+token_duration = "12h"
+[k3s.vip]
+address = ""
+interface = ""
+[k3s.vms]
+enabled = false
+storage_class = "local-path"
+manifests = "/usr/share/mios/k3s/kubevirt"
+images = ["virt_operator", "virt_api", "virt_controller", "virt_handler", "virt_launcher"]
+[k3s.vms.example]
+enabled = false
+kind = "image"
+image = ""
+cpu = 1
+memory = "1Gi"
+run = "manual"
 [management_mesh]
 subnet = "10.200.0.0/16"
 interface = "wg-ipkvm"
@@ -2216,9 +2287,9 @@ min_nodes = 1
 typical_nodes = 3
 max_nodes = 6
 [blades.hazards]
-doc = "A MiOS-Metal fleet is 2-6 boxes (task_275), so a configuration that only works standalone is a defect waiting for the operator to add a peer. Each entry here is a hazard the tree currently carries, accepted deliberately while the fleet design lands (task_277). k3s-multi-server: four archetypes grant what mios-k3s requires and the unit runs `k3s server` with no K3S_URL, so every controller stands up its OWN control plane instead of joining one -- three default `hybrid` Minis would be three clusters sharing one token. pacemaker-unfenced: mios-ha-bootstrap sets stonith-enabled=false, which is correct for the one-node cluster it creates and is how split-brain corrupts data once a peer exists. Retiring an entry means the detector stops reproducing it, not editing this list."
-max_accepted = 2
-accepted = ["k3s-multi-server", "pacemaker-unfenced"]
+doc = "A MiOS-Metal fleet is 2-6 boxes (task_275), so a configuration that only works standalone is a defect waiting for the operator to add a peer. Each entry here is a hazard the tree currently carries, accepted deliberately while the fleet design lands (task_277). The register is empty: ADR-0032 retired both entries. k3s-multi-server ended because mios-k3s derives one server, or three voters, from the one list [k3s].machines; pacemaker-unfenced ended because Pacemaker left the image. Their detectors still run, so either hazard coming back fails the gate. Retiring an entry means the detector stops reproducing it, not editing this list."
+max_accepted = 0
+accepted = []
 [nodes.local-cpu]
 endpoint = "http://localhost:${MIOS_PORTS_CPU_NODE}/v1"
 model = "mios-agent-cpu"
@@ -4047,6 +4118,7 @@ backfill_batch = 50
 backup_enable = true
 backup_dir = "/var/lib/mios/backups"
 backup_keep = 7
+copies = 2
 listen_loopback = true
 [pgvector.signin]
 moved = []
@@ -6541,7 +6613,8 @@ machine_os_mirror = "ghcr.io/mios-developer/machine-os"
 [image.sidecars]
 sys = "localhost/mios-sys:latest"
 cuda = "ghcr.io/mostlygeek/llama-swap:cuda"
-k3s = "docker.io/rancher/k3s:${MIOS_VERSIONS_K3S}"
+headlamp = "ghcr.io/headlamp-k8s/headlamp:v0.46.0"
+kube_vip = "ghcr.io/kube-vip/kube-vip:v1.3.2"
 ceph = "quay.io/ceph/ceph:${MIOS_VERSIONS_CEPH}"
 forge = "${MIOS_SERVICES_FORGE_IMAGE}"
 searxng = "docker.io/searxng/searxng:latest"
@@ -6549,6 +6622,11 @@ hermes = "docker.io/nousresearch/hermes-agent:latest"
 open_webui = "ghcr.io/open-webui/open-webui:main"
 code_server = "ghcr.io/coder/code-server:4.139.1"
 devpod = "ghcr.io/loft-sh/devpod:v0.6.15"
+virt_operator = "quay.io/kubevirt/virt-operator:v1.9.1"
+virt_api = "quay.io/kubevirt/virt-api:v1.9.1"
+virt_controller = "quay.io/kubevirt/virt-controller:v1.9.1"
+virt_handler = "quay.io/kubevirt/virt-handler:v1.9.1"
+virt_launcher = "quay.io/kubevirt/virt-launcher:v1.9.1"
 guacamole = "docker.io/guacamole/guacamole:latest"
 forge_runner = "code.forgejo.org/forgejo/runner:latest"
 crowdsec = "docker.io/crowdsecurity/crowdsec:latest"
@@ -6557,6 +6635,8 @@ guacd = "docker.io/guacamole/guacd:latest"
 pxe_hub = "quay.io/poseidon/matchbox:latest"
 bib_alpine = "docker.io/library/alpine:latest"
 pgvector = "docker.io/pgvector/pgvector:pg18"
+login_db = "localhost/mios-login-db:latest"
+etcd = "gcr.io/etcd-development/etcd:v3.6.17"
 llm_light = "ghcr.io/mostlygeek/llama-swap:cuda"
 llm_light_cpu = "ghcr.io/mostlygeek/llama-swap:cpu"
 llm_heavy_llamacpp = "ghcr.io/mostlygeek/llama-swap:cuda"
@@ -6654,7 +6734,7 @@ level = "v1"
 ld_so_hwcaps_autoselect = true
 native_rebuild = false
 [packages]
-sections = ["base", "mcp", "security", "utils", "build-toolchain", "containers", "cockpit", "storage", "virt", "guests", "gpu-mesa", "gpu-nvidia", "gpu-nvidia-runtime", "gpu-amd-compute", "gpu-intel-compute", "gnome", "gnome-core-apps", "phosh", "ai", "k3s", "k3s-selinux-build", "cockpit-plugins-build", "sbom-tools", "uki", "self-build", "network-discovery", "updater", "wintools", "gaming", "steam", "nut", "ceph", "freeipa", "ha", "looking-glass-build", "android", "wayvnc-build"]
+sections = ["base", "mcp", "security", "utils", "build-toolchain", "containers", "cockpit", "storage", "virt", "guests", "gpu-mesa", "gpu-nvidia", "gpu-nvidia-runtime", "gpu-amd-compute", "gpu-intel-compute", "gnome", "gnome-core-apps", "phosh", "ai", "k3s", "k3s-selinux-build", "cockpit-plugins-build", "sbom-tools", "uki", "self-build", "network-discovery", "updater", "wintools", "gaming", "steam", "nut", "ceph", "freeipa", "looking-glass-build", "android", "wayvnc-build"]
 [packages.windows]
 enable = true
 pkgs = ["Git.Git", "Microsoft.PowerShell", "chrisant996.Clink", "Microsoft.WSL", "Microsoft.WindowsTerminal", "7zip.7zip", "Microsoft.VCRedist.2015+.x64", "Python.Python.3.14", "sharkdp.bat", "sharkdp.fd", "BurntSushi.ripgrep.MSVC", "junegunn.fzf", "jqlang.jq", "GitHub.cli", "aristocratos.btop4win", "arndawg.tmux-windows", "fastfetch-cli.fastfetch", "Anchore.Syft", "Tailscale.Tailscale"]
@@ -6785,9 +6865,6 @@ pkgs = ["ceph-common", "cephadm", "ceph-fuse", "ceph-selinux"]
 [packages.k3s]
 enable = true
 pkgs = ["container-selinux"]
-[packages.ha]
-enable = true
-pkgs = ["pacemaker", "corosync", "pcs", "fence-agents-all", "fence-virt", "resource-agents", "sbd", "booth", "booth-core", "booth-test", "dlm", "corosync-qdevice", "corosync-qnetd", "pcs-web-ui", "cockpit-ha-cluster", "libqb", "libibverbs"]
 [packages.hyprland]
 enable = true
 pkgs = ["hyprland", "hyprland-guiutils", "greetd", "cage", "tuigreet", "hyprlock", "hypridle", "alacritty", "plocate", "rofi", "qt6ct", "layer-shell-qt", "qt5ct", "adw-gtk3-theme", "xorg-x11-server-Xwayland", "wayland-protocols-devel", "grim", "slurp", "wl-clipboard", "swappy", "python3-evdev", "python3-gobject", "playerctl"]
@@ -6939,6 +7016,12 @@ open_webui_tailnet = 8240
 code_server = 8900
 devpod_agent = 8910
 k3s_api = 8450
+k3s_etcd = 2379
+k3s_etcd_peer = 2380
+k3s_vxlan = 8472
+k3s_kubelet = 10250
+headlamp = 8480
+kube_vip_metrics = 8490
 guacamole_web = 8220
 ceph_dashboard = 8460
 radosgw = 8470
@@ -6949,6 +7032,9 @@ vnc_live = 8360
 windows_rdp = 3389
 pgvector = 8600
 login_db = 8610
+login_db_api = 8660
+login_db_vote = 8670
+login_db_vote_peer = 8680
 pgvector_internal = 5432
 llm_light = 8500
 win_llm_light = 11450
@@ -7037,8 +7123,13 @@ registry_internal = 5000
 [ports.categories.cluster]
 base = 8450
 stride = 10
-members = ["k3s_api", "ceph_dashboard", "radosgw"]
-doc = "Cluster orchestration and storage control planes."
+members = ["k3s_api", "ceph_dashboard", "radosgw", "headlamp", "kube_vip_metrics"]
+doc = "Cluster orchestration and storage control planes, then Headlamp and kube-vip's metrics. K3s's own etcd, VXLAN and kubelet ports are fixed upstream and pinned; mios-k3s opens them to [k3s].ipset alone."
+[ports.categories.cluster.pinned]
+k3s_etcd = 2379
+k3s_etcd_peer = 2380
+k3s_vxlan = 8472
+k3s_kubelet = 10250
 [ports.categories.inference]
 base = 8500
 stride = 10
@@ -7054,6 +7145,11 @@ members = ["pgvector", "login_db"]
 doc = "Datastores (the unified agent DB, and the login database that machines share)."
 [ports.categories.data.pinned]
 pgvector_internal = 5432
+[ports.categories.login]
+base = 8660
+stride = 10
+members = ["login_db_api", "login_db_vote", "login_db_vote_peer"]
+doc = "Failover of the login database that machines share ([shared_login]): Patroni's API, then the etcd vote for clients and between the three voters. Each opens only on the tailnet interface, from the firewalld ipset of the cluster's machines."
 [ports.categories.agent]
 base = 8700
 stride = 10
@@ -7111,6 +7207,7 @@ searxng = "http://localhost:${MIOS_PORTS_SEARXNG}"
 open_webui = "http://localhost:${MIOS_PORTS_OPEN_WEBUI}/"
 code_server = "http://localhost:${MIOS_PORTS_CODE_SERVER}/"
 otelcol_ui = "http://localhost:${MIOS_PORTS_OTELCOL_UI}/"
+headlamp = "http://localhost:${MIOS_PORTS_HEADLAMP}/"
 chrome_cdp = "http://localhost:${MIOS_PORTS_CHROME_CDP}/"
 local_forge_repo = "http://localhost:${MIOS_PORTS_FORGE_HTTP}/mios/mios.git"
 repo = "https://github.com/mios-developer/MiOS.git"
@@ -7122,8 +7219,9 @@ non_addressable = ["adguard_dns", "adguard_ui", "agent_pipe", "agent_share", "ar
 placeholders = ["FEDORA_VERSION", "MIOS_VERSION", "MIOS_VERSIONS_FEDORA", "MIOS_LLAMACPP_CPU_NODE_MODEL_FILE", "MIOS_LLAMACPP_CPU_NODE_CONTEXT", "MIOS_LLAMACPP_CPU_NODE_CACHE_TYPE", "MIOS_LLAMACPP_CPU_NODE_THREADS", "MIOS_LLAMACPP_HEAVY_MODEL_FILE", "MIOS_LLAMACPP_HEAVY_CONTEXT", "MIOS_LLAMACPP_HEAVY_CACHE_TYPE", "MIOS_LLAMACPP_HEAVY_DEVICE", "MIOS_LLAMACPP_HEAVY_DEVICE_GID", "MIOS_LLAMACPP_HEAVY_LLAMA_DEVICE", "MIOS_LLAMACPP_HEAVY_GPU_LAYERS", "MIOS_LLAMACPP_HEAVY_FIT_TARGET_MIB", "MIOS_PORTS_SUNSHINE", "MIOS_PORTS_SUNSHINE_WEB"]
 [versions]
 fedora = "45"
-k3s = "latest"
+k3s = "v1.36"
 forgejo = "latest"
+kubevirt = "v1.9"
 ceph = "v21"
 [services.forge]
 user = "mios-forge"
@@ -7214,12 +7312,12 @@ runtime_packages = "pipewire curl libpipewire-0.3-common libpipewire-0.3-modules
 [services.node]
 image = "localhost/mios-node:latest"
 [pods.mios-system]
-description = "'MiOS' System pod (dns, storage, admin, sec, pxe, k3s, remote-desktop)"
+description = "'MiOS' System pod (dns, storage, admin, sec, pxe, remote-desktop)"
 network = "host"
 after = ["network-online.target"]
 wants = ["network-online.target"]
 wanted_by = ["multi-user.target", "default.target"]
-members = ["mios-adguard", "mios-pxe-hub", "mios-k3s", "mios-guacamole", "mios-guacd", "mios-radosgw", "mios-headscale"]
+members = ["mios-adguard", "mios-pxe-hub", "mios-guacamole", "mios-guacd", "mios-radosgw", "mios-headscale"]
 doc = "Consolidated system services pod."
 [pods.mios-webtools]
 description = "'MiOS' Webtools pod (webtools, search, devforge)"
@@ -7536,6 +7634,7 @@ advertise_routes = ""
 exit_nodes = []
 exit_node_allow_lan_access = true
 hostname = "hardware"
+wsl_guest_suffix = "-wsl"
 advertise_exit_node = true
 shields_up = false
 auth_key_file = ""
@@ -7655,6 +7754,12 @@ upstream = "cockpit"
 tls = true
 require_auth = true
 auth_probe_paths = ["/cockpit/login"]
+[tailscale.serve.routes.headlamp]
+enabled = false
+proto = "https"
+upstream = "headlamp"
+require_auth = true
+auth_probe_paths = ["/clusters/main/api", "/clusters/main/version"]
 [tailscale.serve.routes.guacamole]
 enabled = true
 proto = "https"
@@ -7756,7 +7861,7 @@ routes = ["guacamole"]
 data = "per-host"
 [tailscale.services.cockpit]
 enabled = true
-routes = ["cockpit"]
+routes = ["cockpit", "headlamp"]
 data = "per-host"
 [tailscale.services.ttyd]
 enabled = true
@@ -7777,6 +7882,9 @@ data = "per-host"
 enabled = true
 routes = ["rdp_gnome"]
 data = "per-host"
+[tailscale.cluster]
+tcp = ["k3s_api", "k3s_etcd", "k3s_etcd_peer", "k3s_kubelet", "login_db", "login_db_api", "login_db_vote", "login_db_vote_peer"]
+udp = ["k3s_vxlan"]
 [greenboot]
 critical_services = ["agent-pipe", "llm-light", "pgvector", "hermes"]
 blade_reachability_critical = false
@@ -8615,7 +8723,6 @@ min_disk_free_gb = 20
 [quadlets.scope]
 user = ["mios-sunshine", "mios-ide"]
 [quadlets.enable]
-mios-k3s = true
 mios-forge = true
 mios-open-webui = true
 mios-code-server = false
@@ -8874,6 +8981,14 @@ WantedBy = "multi-user.target default.target"
 Image = "quay.io/centos-bootc/bootc-image-builder:latest"
 [images.bootc-image-builder.Service]
 TimeoutStartSec = 3600
+[images.mios-headlamp.Image]
+Image = "${MIOS_HEADLAMP_IMAGE}"
+[images.mios-headlamp.Service]
+TimeoutStartSec = 3600
+[images.mios-kube-vip.Image]
+Image = "${MIOS_KUBE_VIP_IMAGE}"
+[images.mios-kube-vip.Service]
+TimeoutStartSec = 3600
 [images.mios-llm-heavy.Service]
 TimeoutStartSec = 3600
 [images.mios-llm-heavy.engine]
@@ -8949,7 +9064,7 @@ soft_ok = ["hermes-worker", "mios-hermes-browser", "mios-ai-firstboot"]
 seat_side = ["mios-agent-pipe", "hermes-dashboard", "mios-hermes-browser", "mios-hermes-tail", "mios-ttyd-bash", "mios-ttyd-powershell", "mios-gdm-remote", "mios-compositor"]
 [blade.placement]
 containers = "k3s"
-vms = "pacemaker"
+vms = "kubevirt"
 failover_order = ["local", "localhost", "cluster"]
 [blade.collapse]
 fail_checks = 3
@@ -8972,14 +9087,6 @@ config_kv = "conflict-is-error"
 [blade.mesh]
 blocks_boot = false
 federate = "native"
-[blade.cluster]
-k3s_servers = 3
-server = ""
-control_plane_ha = true
-localhost_hosts = 3
-[blade.fencing]
-method = "sbd"
-diskless = true
 [blade.storage]
 replication = "all"
 at_rest = "dmcrypt"
@@ -9015,15 +9122,10 @@ owner = "mini"
 markers = ["ceph-common", "cephadm"]
 wired_by = "usr/lib/systemd/system/mios-ceph-bootstrap.service"
 [blade.planes.orchestrator]
-role = "k3s: places containers. One server per box serving [blade.cluster].localhost_hosts logical hosts; boxes federate over the mesh and sync by hand (ADR-0016 D14)"
-owner = "either"
-markers = ["k3s"]
-wired_by = "usr/share/containers/systemd/mios-k3s.container"
-[blade.planes.ha]
-role = "Pacemaker/Corosync: places and live-migrates VMs (ADR-0017 D1). A NATIVE platform service on bare metal; every member self-fences via SBD"
+role = "K3s on the bare machine: places containers and KubeVirt VMs. One server below three machines, three voters from three on, the rest agents ([k3s].machines, ADR-0032)"
 owner = "mini"
-markers = ["pacemaker", "corosync"]
-wired_by = "usr/lib/greenboot/check/wanted.d/50-mios-ha-cluster.sh"
+markers = ["k3s"]
+wired_by = "usr/lib/systemd/system/mios-k3s.service"
 [blade.planes.ai]
 role = "the OpenAI-compatible front door and the lanes behind it"
 owner = "either"
@@ -9037,10 +9139,10 @@ headless = ["service-plane"]
 desktop = ["service-plane", "agent-browser", "stream-host"]
 endpoint = []
 k3s-master = ["controller", "service-plane"]
-ha-node = ["controller", "service-plane"]
 [blade.role_aliases]
 k3s = "k3s-master"
-ha = "ha-node"
+ha = "k3s-master"
+ha-node = "k3s-master"
 [blade.hardware_caps]
 gpu-serving = "gpu-vram"
 stream-host = "gpu-encoder"
@@ -9072,6 +9174,7 @@ mios-owui-signin = ["service-plane"]
 mios-owui-accounts = ["service-plane"]
 mios-otelcol = ["service-plane"]
 mios-login-db = ["service-plane"]
+mios-login-vote = ["service-plane"]
 mios-pgvector = ["service-plane"]
 mios-piper = ["service-plane"]
 mios-powerd = ["service-plane"]
@@ -9089,7 +9192,6 @@ mios-enforcer = ["service-plane"]
 hermes-worker = ["service-plane"]
 mios-searxng = ["service-plane"]
 mios-hermes-browser-worker = ["service-plane", "agent-browser"]
-k3s = ["service-plane"]
 mios-account-sync = ["service-plane"]
 mios-agent-share = ["service-plane"]
 mios-ssh-ca = ["service-plane"]
@@ -9115,6 +9217,7 @@ mios-forge-firstboot = ["service-plane"]
 mios-forgejo-runner-firstboot = ["service-plane"]
 mios-git-root-init = ["service-plane"]
 mios-k3s-master = ["controller", "service-plane"]
+mios-k3s-worker = ["controller", "service-plane"]
 mios-passport-provision = ["service-plane"]
 mios-pgvector-backup = ["service-plane"]
 mios-skills-miner = ["service-plane"]

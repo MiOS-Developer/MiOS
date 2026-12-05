@@ -3,7 +3,7 @@
 # /usr/share/containers/systemd/mios-login-db.container
 
 [Unit]
-After=network-online.target
+After=network-online.target mios-webtools-firstboot.service
 ConditionPathExists=/var/lib/mios/login/crt
 ConditionVirtualization=|!container
 ConditionVirtualization=|wsl
@@ -11,18 +11,21 @@ Description='MiOS' login database, shared by all machines
 Wants=network-online.target
 
 [Container]
+AddDevice=-/dev/watchdog
 ContainerName=mios-login-db
 Entrypoint=/usr/bin/bash
 Exec=/login-db.sh start
 GlobalArgs=--storage-opt=additionalimagestore=/usr/lib/bootc/storage
 Group=826
-Image=docker.io/pgvector/pgvector:pg18
+Image=localhost/mios-login-db:latest
 Label=org.opencontainers.image.title=mios-login-db
-Label=org.opencontainers.image.documentation=https://www.postgresql.org/docs/18/
+Label=org.opencontainers.image.documentation=https://patroni.readthedocs.io/en/latest/existing_data.html
 Network=host
+PodmanArgs=--security-opt=label=level:s0:c826,c827
 RunInit=true
 User=826
 Volume=/var/lib/mios/login:/login:Z
+Volume=/var/lib/mios/login/hosts:/etc/hosts:ro
 Volume=/usr/share/mios/postgres/login-db.sh:/login-db.sh:ro
 
 [Install]

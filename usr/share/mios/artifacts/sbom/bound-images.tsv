@@ -8,13 +8,15 @@ quay.io/cilium/tetragon:v1.8.0	local	extra	1.0
 code.forgejo.org/forgejo/runner:latest	local	extra	1.0
 docker.io/guacamole/guacamole:latest	local	extra	1.0
 docker.io/guacamole/guacd:latest	local	extra	1.0
+ghcr.io/headlamp-k8s/headlamp:v0.46.0	local	extra	0.4
 docker.io/headscale/headscale:latest	local	extra	1.0
-docker.io/rancher/k3s:latest	local	extra	1.0
+ghcr.io/kube-vip/kube-vip:v1.3.2	local	extra	0.1
 ghcr.io/mostlygeek/llama-swap:cuda	local	cuda	1.0
-docker.io/pgvector/pgvector:pg18	local	extra	1.0
+gcr.io/etcd-development/etcd:v3.6.17	local	extra	0.1
 ghcr.io/mios-dev/mios-micro:latest	local	extra	1.5
 ghcr.io/open-webui/open-webui:main	local	heavy	1.0
 docker.io/jaegertracing/all-in-one:latest	local	extra	1.0
+docker.io/pgvector/pgvector:pg18	local	extra	1.0
 quay.io/poseidon/matchbox:latest	local	extra	1.0
 quay.io/ceph/ceph:v21	local	heavy	1.0
 docker.io/searxng/searxng:latest	local	extra	1.0
@@ -28,6 +30,7 @@ localhost/mios-firecrawl:v1.0.0	local	extra	1.0
 localhost/mios-forge:latest	local	sys	1.0
 localhost/mios-ide:latest	local	extra	1.0
 localhost/mios-llamacpp-native:latest	local	sys	1.0
+localhost/mios-login-db:latest	local	sys	1.0
 localhost/mios-node:latest	local	sys	1.0
 localhost/mios-piper:latest	local	sys	1.0
 localhost/mios-sunshine:latest	local	sys	1.0

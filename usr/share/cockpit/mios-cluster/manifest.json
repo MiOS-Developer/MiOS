@@ -1,0 +1,11 @@
+{
+    "version": 0,
+    "name": "mios-cluster",
+    "menu": {
+        "index": {
+            "label": "Cluster",
+            "order": 60
+        }
+    },
+    "content-security-policy": "frame-src 'self' http: https:"
+}

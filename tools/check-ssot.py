@@ -1789,9 +1789,26 @@ def fs_archetypes_granting(data: dict, needed) -> list:
             out.append(name)
     return sorted(out)
 
+def fs__code(root: str, rel: str):
+    """A file's lines without comments, or None when it is absent."""
+    try:
+        with open(os.path.join(root, rel), encoding="utf-8", errors="replace") as fh:
+            body = fh.read()
+    except OSError:
+        return None
+    return "\n".join(l for l in body.splitlines() if not l.lstrip().startswith("#"))
+
+fs_K3S_QUADLET = "usr/share/containers/systemd/mios-k3s.container"
+fs_K3S_UNIT = "usr/lib/systemd/system/mios-k3s.service"
+fs_K3S_PROGRAM = "usr/libexec/mios/mios-k3s"
+
 def fs_k3s_multi_server(data: dict, root: str):
-    """More than one archetype can stand up a k3s control plane, and the unit
-    has no join path. Detail string, or None."""
+    """More than one archetype can stand up a k3s control plane, and nothing makes
+    the second one join the first. Detail string, or None.
+
+    It reproduces when the image starts `k3s server` with no join path (the old
+    Quadlet, or a unit that runs k3s itself), or when the native unit's program
+    has no membership list to derive one server -- or three voters -- from."""
     req = ((data.get("blade") or {}).get("requires") or {}).get("mios-k3s")
     if not req:
         return None
@@ -1800,20 +1817,25 @@ def fs_k3s_multi_server(data: dict, root: str):
     grantors = fs_archetypes_granting(data, [str(c).strip() for c in req])
     if len(grantors) < 2:
         return None
-    path = os.path.join(root, "usr/share/containers/systemd/mios-k3s.container")
-    try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            body = fh.read()
-    except OSError:
+    lead = "%d archetypes grant what mios-k3s requires (%s)" % (len(grantors), ", ".join(grantors))
+    quadlet = fs__code(root, fs_K3S_QUADLET)
+    if quadlet is not None and re.search(r"(?m)^Exec=server\b", quadlet) and "K3S_URL" not in quadlet:
+        return lead + (" and the Quadlet runs `k3s server` with no K3S_URL -- each would "
+                       "stand up its OWN control plane")
+    unit = fs__code(root, fs_K3S_UNIT)
+    if unit is None:
         return None
-    code = "\n".join(l for l in body.splitlines() if not l.lstrip().startswith("#"))
-    if not re.search(r"(?m)^Exec=server\b", code):   # the image starts k3s itself
-        return None
-    if "K3S_URL" in code:
-        return None          # a join path exists; the peers are not independent
-    return ("%d archetypes grant what mios-k3s requires (%s) and the unit runs "
-            "`k3s server` with no K3S_URL -- each would stand up its OWN control "
-            "plane" % (len(grantors), ", ".join(grantors)))
+    starts = " ".join(re.findall(r"(?m)^ExecStart=(.*)$", unit))
+    if re.search(r"(?:^|[\s/])k3s\s+server\b", starts) and "--server" not in starts and "K3S_URL" not in unit:
+        return lead + (" and mios-k3s.service runs `k3s server` with no --server or K3S_URL -- "
+                       "each would stand up its OWN control plane")
+    if fs_K3S_PROGRAM in starts.replace("/usr/", "usr/"):
+        machines = (data.get("k3s") or {}).get("machines")
+        program = fs__code(root, fs_K3S_PROGRAM) or ""
+        if not isinstance(machines, list) or "def compute_role" not in program:
+            return lead + (" and mios-k3s has no [k3s].machines list to derive one server, or "
+                           "three voters, from -- each machine would serve alone")
+    return None
 
 fs__UNFENCED = re.compile(r"stonith-enabled\s*=\s*false")
 

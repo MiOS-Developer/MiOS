@@ -1007,7 +1007,7 @@ cmd_services_firewall() {
     load_cfg
     command -v firewall-cmd >/dev/null || { log "firewalld not installed"; exit 0; }
     firewall-cmd --state >/dev/null 2>&1 || { log "firewalld not running"; exit 0; }
-    local json key var port specs=() z r p opened=() dns svcs=() s pats=() svc_opened=0
+    local json key var port specs=() z r p opened=() dns svcs=() s pats=() svc_opened=0 retired=()
     json="$("$TOML_GET" --section firewall 2>/dev/null || echo '{}')"
     for key in $(printf '%s' "$json" | python3 -I -c 'import json,sys
 d = json.loads(sys.stdin.read() or "{}")
@@ -1033,8 +1033,16 @@ d = json.loads(sys.stdin.read() or "{}")
 for s in d.get("tailnet_services", []):
     if isinstance(s, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]*", s) and not s.startswith("mios-"):
         print(s)')
+    # [firewall].retired_tailnet_services: what an older release opened this way (the K3s and Pacemaker
+    # ports, now opened by mios-k3s to the cluster's machines alone). Taken out of every zone, never opened.
+    mapfile -t retired < <(printf '%s' "$json" | python3 -I -c 'import json, re, sys
+d = json.loads(sys.stdin.read() or "{}")
+keep = set(d.get("tailnet_services", []))
+for s in d.get("retired_tailnet_services", []):
+    if isinstance(s, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]*", s) and not s.startswith("mios-") and s not in keep:
+        print(s)')
     pats=(-e "service name=\"${SERVICES_SVC}\"")
-    for s in "${svcs[@]}"; do pats+=(-e "service name=\"${s}\""); done
+    for s in "${svcs[@]}" "${retired[@]}"; do pats+=(-e "service name=\"${s}\""); done
     # A WSL NAT guest's sshd is forwarded by its Windows host on [ports].ssh_wsl ([firewall.windows]): the portproxy
     # address and the tailnet reach it, nothing else.
     if _wsl_host_source >/dev/null; then
@@ -1049,7 +1057,7 @@ for s in d.get("tailnet_services", []):
                 _fw --permanent --zone="$z" --remove-port="$p" && log "removed plain ${p} from zone ${z} (tailnet only)"
             fi
         done
-        for s in "${svcs[@]}"; do
+        for s in "${svcs[@]}" "${retired[@]}"; do
             _fw --permanent --zone="$z" --remove-service="$s" || true
         done
         while IFS= read -r r; do

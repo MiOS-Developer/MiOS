@@ -12,12 +12,14 @@ laws: [3, 5, 7, 8, 12]
 ssot_keys: [blade, blade.archetypes, blade.requires, blade.discovery, blade.collapse, blade.placement, blade.reconcile, blades, nodes]
 related_ws: [WS-BLADE, WS-MIOSSYS, WS-GUARD]
 supersedes: []
-superseded_by: []
+superseded_by: [0032]
 ---
 
 # ADR-0017: Blade workload mobility
 
 ## Status
+
+> **Superseded in part by [ADR-0032](0032-high-availability-on-k3s.md) (4 December 2026):** §1. VMs are placed by KubeVirt inside K3s, not by Pacemaker and Corosync; a VM with a GPU or USB device stays a libvirt domain on its machine. §2 to §5 stand.
 
 **Accepted.** ADR-0016 settled what a blade, a node and a seat *are*, and that
 `MiOS-Metal` is the seat archetype of one image. It did not settle what happens
@@ -49,6 +51,8 @@ badly.
 ## Decision
 
 ### 1. Two schedulers, one boundary, by workload kind
+
+> **Superseded by ADR-0032.** Images go to K3s and VMs to KubeVirt in the same K3s (ADR-0032 D3).
 
 | Kind | Owner | Mechanism |
 |---|---|---|

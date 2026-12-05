@@ -393,9 +393,6 @@ pub fn load_cpu_mitigations_policy(
 }
 
 pub const COCKPIT_CONF: &str = "etc/cockpit/cockpit.conf";
-pub const HA_BACKEND_PRESET: &str = "usr/lib/systemd/system-preset/90-mios.preset";
-const HA_PRESET_BEGIN: &str = "# MIOS-GEN: HA-BACKEND-PRESET BEGIN";
-const HA_PRESET_END: &str = "# MIOS-GEN: HA-BACKEND-PRESET END";
 pub const IPA_ENROLL_ENV: &str = "etc/mios/ipa-enroll.env";
 pub const BOOTC_INSTALL_CONF: &str = "usr/lib/bootc/install/00-mios.toml";
 pub const REPART_ROOT_CONF: &str = "usr/lib/repart.d/50-root.conf";
@@ -408,82 +405,9 @@ pub enum DeploymentKind {
     BladeKarg,
     UkiCmdline,
     Cockpit,
-    HaBackendPreset,
     IpaEnroll,
     BootcInstall,
     Keybindings,
-}
-
-/// Project only the management daemon policy. Cluster membership daemons keep
-/// their existing role-gated rules, and other roster owners retain their bytes.
-pub fn render_ha_backend_preset(ssot: &str, roster: &str) -> Result<String, UnitGenError> {
-    let doc: toml::Value = toml::from_str(ssot)?;
-    let enabled = doc
-        .get("packages")
-        .and_then(|v| v.get("ha"))
-        .and_then(|v| v.get("enable"))
-        .and_then(toml::Value::as_bool)
-        .ok_or_else(|| UnitGenError::GoldenMaster("packages.ha.enable must be a boolean".into()))?;
-    if roster
-        .lines()
-        .filter(|line| *line == HA_PRESET_BEGIN)
-        .count()
-        != roster.matches(HA_PRESET_BEGIN).count()
-        || roster.lines().filter(|line| *line == HA_PRESET_END).count()
-            != roster.matches(HA_PRESET_END).count()
-    {
-        return Err(UnitGenError::GoldenMaster(
-            "HA backend preset markers must occupy complete lines".into(),
-        ));
-    }
-    let unmanaged = match (
-        roster.matches(HA_PRESET_BEGIN).count(),
-        roster.matches(HA_PRESET_END).count(),
-    ) {
-        (0, 0) => roster.to_owned(),
-        (1, 1) => {
-            let begin = roster.find(HA_PRESET_BEGIN).unwrap();
-            let end = roster.find(HA_PRESET_END).unwrap();
-            if end < begin {
-                return Err(UnitGenError::GoldenMaster(
-                    "HA backend preset markers are out of order".into(),
-                ));
-            }
-            let mut after = end + HA_PRESET_END.len();
-            while roster[after..].starts_with('\n') {
-                after += 1;
-            }
-            format!("{}{}", &roster[..begin], &roster[after..])
-        }
-        _ => {
-            return Err(UnitGenError::GoldenMaster(
-                "HA backend preset requires exactly one complete managed block".into(),
-            ))
-        }
-    };
-    for line in unmanaged.lines() {
-        let fields: Vec<_> = line.split_whitespace().collect();
-        if fields.len() >= 2
-            && matches!(fields[0], "enable" | "disable" | "ignore")
-            && fields[1] == "pcsd.service"
-        {
-            return Err(UnitGenError::GoldenMaster(
-                "pcsd.service policy belongs in the SSOT-managed HA backend block".into(),
-            ));
-        }
-    }
-    let action = if enabled { "enable" } else { "disable" };
-    let block = format!(
-        "{HA_PRESET_BEGIN}\n# Projected from [packages.ha].enable; regenerate with mios-unit-gen ha-backend-preset.\n# Management only: Ruby follows pcsd's package dependency; cluster member daemons stay role-gated.\n{action} pcsd.service\n{HA_PRESET_END}\n\n"
-    );
-    // Keep the roster's AI header first, before the generated management block.
-    let insert = unmanaged.find("\n\n").map_or(0, |i| i + 2);
-    Ok(format!(
-        "{}{}{}",
-        &unmanaged[..insert],
-        block,
-        &unmanaged[insert..]
-    ))
 }
 
 /// Shared mobile keyboard contract. Reject collisions before writing any file;
@@ -841,9 +765,6 @@ pub fn render_blade_dropins(ssot: &str) -> Result<BTreeMap<String, String>, Unit
     let mut selectors = String::from(
         "# AI-hint: GENERATED k3s nodeSelectors/tolerations from mios.toml [blade.requires] SSOT (task_2236). DO NOT EDIT.\n# Rendered by mios-unit-gen blade-dropins.\nservices:\n"
     );
-    let mut pcs = String::from(
-        "# AI-hint: GENERATED Pacemaker location constraint rules from mios.toml [blade.requires] SSOT (task_2236). DO NOT EDIT.\n# Rendered by mios-unit-gen blade-dropins.\n"
-    );
     for (service, caps) in &requires {
         selectors.push_str(&format!("  {service}:\n    nodeSelector:\n"));
         for cap in caps {
@@ -853,19 +774,8 @@ pub fn render_blade_dropins(ssot: &str) -> Result<BTreeMap<String, String>, Unit
         for cap in caps {
             selectors.push_str(&format!("      - key: \"mios.capability/{cap}\"\n        operator: \"Exists\"\n        effect: \"NoSchedule\"\n"));
         }
-        if !caps.is_empty() {
-            let conditions = caps
-                .iter()
-                .map(|c| format!("mios-cap-{c} eq true"))
-                .collect::<Vec<_>>()
-                .join(" and ");
-            pcs.push_str(&format!(
-                "pcs constraint location {service} rule score=100 {conditions}\n"
-            ));
-        }
     }
     out.insert(format!("{DROPINS}/k3s-node-selectors.yaml"), selectors);
-    out.insert(format!("{DROPINS}/pcs-location-rules.pcs"), pcs);
     Ok(out)
 }
 
@@ -1056,13 +966,6 @@ pub fn project_deployment(
             render_cockpit(&fs::read_to_string(
                 toml_override.unwrap_or(&root.join(SSOT)),
             )?)?,
-        )]),
-        DeploymentKind::HaBackendPreset => BTreeMap::from([(
-            HA_BACKEND_PRESET.to_owned(),
-            render_ha_backend_preset(
-                &fs::read_to_string(toml_override.unwrap_or(&root.join(SSOT)))?,
-                &fs::read_to_string(root.join(HA_BACKEND_PRESET))?,
-            )?,
         )]),
         DeploymentKind::IpaEnroll => BTreeMap::from([(
             IPA_ENROLL_ENV.to_owned(),

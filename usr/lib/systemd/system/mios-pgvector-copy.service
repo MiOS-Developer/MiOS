@@ -1,0 +1,18 @@
+# AI-hint: Daily oneshot after the pgvector dump: stores this machine's newest dump in the shared login database (table machine_copy), keeps the last [pgvector].copies, and never touches the running mios-pgvector.
+# AI-related: usr/libexec/mios/db/mios-pgvector-copy.py, usr/lib/systemd/system/mios-pgvector-copy.timer, usr/lib/systemd/system/mios-pgvector-backup.service, usr/share/mios/mios.toml [pgvector], [shared_login]
+[Unit]
+Description='MiOS' copy of this machine's database dump in the shared login database
+Documentation=file:///usr/libexec/mios/db/mios-pgvector-copy.py
+After=mios-pgvector-backup.service mios-login-db.service
+ConditionVirtualization=|!container
+ConditionVirtualization=|wsl
+ConditionPathExists=/var/lib/mios/login/key
+
+[Service]
+Type=oneshot
+# Root reads the dump folder and the machine's key; it connects as the machine, so it changes only its own copies.
+ExecStart=/usr/bin/python3 /usr/libexec/mios/db/mios-pgvector-copy.py store
+User=root
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=yes

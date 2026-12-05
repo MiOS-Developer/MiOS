@@ -14,7 +14,7 @@ from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 HOST_UNITS = pathlib.Path("/usr/lib/systemd/system")
-ROLES = ("compute", "controller", "endpoint", "ha-node", "headless", "hybrid", "k3s-master")
+ROLES = ("compute", "controller", "endpoint", "headless", "hybrid", "k3s-master")
 PULLS = ("Wants", "Requires", "BindsTo", "Upholds")
 # Enabled units that no role target pulls in, and what starts them instead.
 STARTED_ELSEWHERE = {
@@ -82,9 +82,6 @@ class BootGraph(unittest.TestCase):
                 elif not dest.exists():
                     subprocess.run(["cp", "-a", path, str(dest)], check=True)
         subprocess.run(["cp", "-a", "--remove-destination", f"{ROOT}/usr/lib/systemd/system/.", str(cls.vendor)], check=True)
-        # The HA role cannot start without these services of other packages.
-        for name in ("corosync.service", "pacemaker.service"):
-            (cls.vendor / name).write_text("[Service]\nExecStart=/usr/bin/true\n")
         cls.enabled = roster(ROOT / "usr/lib/systemd/system")
         done = subprocess.run(["systemctl", f"--root={cls.root}", "enable", "--", *cls.enabled],
                               capture_output=True, text=True)

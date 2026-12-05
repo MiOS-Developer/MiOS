@@ -1,6 +1,6 @@
 #!/bin/bash
 # MIOS_APPLY_CLASS=universal
-# AI-hint: Installs Ceph client tools and the K3s Kubernetes orchestrator, handling version resolution and offline vendoring to provision ...
+# AI-hint: Installs the Ceph client tools and native K3s: the newest patch of the [versions].k3s channel, resolved at build time from the K3s channel server and installed only after its sha256 matches the release checksum file.
 # AI-doc: usr/share/doc/mios/manual/automation.md
 set -euo pipefail
 # shellcheck source=/dev/null
@@ -15,83 +15,55 @@ install_packages "ceph"
 mios_log "K3s prerequisites"
 install_packages "k3s"
 
-# MIOS_K3S_VERSION by tools/lib/userenv.sh (sourced via lib/common.sh above). The
-mios_log "Resolve K3s release tag from mios.toml SSOT"
-USE_OFFLINE=false
-if [ -f "/usr/share/mios/vendored/k3s/k3s" ]; then
-    mios_log "Offline vendored K3s files found"
-    USE_OFFLINE=true
-    K3S_TAG="vendored"
+# K3s runs natively (mios-k3s.service, ADR-0032 D1). [versions].k3s is a minor channel such as
+# v1.36: the newest patch of that channel is resolved here, at build time, from the K3s channel
+# server ([k3s].channel_url), downloaded from the release ([k3s].download_url) and installed only
+# when its sha256 matches the release's checksum file. kubectl, crictl and ctr point at it.
+mios_log "Resolve the newest K3s patch of channel ${MIOS_VERSIONS_K3S:-<unset>}"
+K3S_TAG=""
+case "$(uname -m)" in
+    x86_64)  K3S_ASSET="k3s";       K3S_SUMS="sha256sum-amd64.txt" ;;
+    aarch64) K3S_ASSET="k3s-arm64"; K3S_SUMS="sha256sum-arm64.txt" ;;
+    *)       K3S_ASSET="";          K3S_SUMS="" ;;
+esac
+if [[ -z "${MIOS_VERSIONS_K3S:-}" || -z "${MIOS_K3S_CHANNEL_URL:-}" || -z "${MIOS_K3S_DOWNLOAD_URL:-}" || -z "$K3S_ASSET" ]]; then
+    mios_warn "K3s channel, release address or architecture unknown; K3s is not installed"
 else
-    K3S_TAG="${MIOS_K3S_VERSION:-}"
-    K3S_TAG="${K3S_TAG/-k3s/+k3s}"
-fi
-
-if [[ -z "$K3S_TAG" ]]; then
-    mios_warn "K3s version SSOT empty; skipping binary install"
-    K3S_TAG=""
+    # The channel answers with a redirect to the release page of its newest patch.
+    _k3s_release="$(scurl -sS -o /dev/null -w '%{redirect_url}' "${MIOS_K3S_CHANNEL_URL}/${MIOS_VERSIONS_K3S}" || true)"
+    K3S_TAG="${_k3s_release##*/}"
+    if [[ ! "$K3S_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+\+k3s[0-9]+$ || "$K3S_TAG" != "${MIOS_VERSIONS_K3S}".* ]]; then
+        mios_warn "K3s channel ${MIOS_VERSIONS_K3S} answered '${_k3s_release}'; K3s is not installed"
+        K3S_TAG=""
+    fi
 fi
 
 if [[ -n "$K3S_TAG" ]]; then
-    mios_log "K3s tag: $K3S_TAG"
-    record_version k3s "$K3S_TAG" "https://github.com/k3s-io/k3s/releases/tag/${K3S_TAG}"
-
-    mkdir -p /tmp/k3s-dl
-    if [ "$USE_OFFLINE" = true ]; then
-        cp /usr/share/mios/vendored/k3s/k3s /tmp/k3s-dl/k3s
-        if [ -f "/usr/share/mios/vendored/k3s/k3s-install.sh" ]; then
-            cp /usr/share/mios/vendored/k3s/k3s-install.sh /tmp/k3s-dl/k3s-install.sh
-        else
-            echo '#!/bin/sh' > /tmp/k3s-dl/k3s-install.sh
-        fi
-        if [ -f "/usr/share/mios/vendored/k3s/sha256sum-amd64.txt" ]; then
-            cp /usr/share/mios/vendored/k3s/sha256sum-amd64.txt /tmp/k3s-dl/sha256sum.txt
-        else
-            local_sum=$(sha256sum /usr/share/mios/vendored/k3s/k3s | awk '{print $1}')
-            echo "${local_sum}  k3s" > /tmp/k3s-dl/sha256sum.txt
-        fi
-        download_ok=true
-    else
-        mios_log "Download K3s binary, checksum, install script"
-        K3S_URL="https://github.com/k3s-io/k3s/releases/download/${K3S_TAG}/k3s"
-        K3S_SUM_URL="https://github.com/k3s-io/k3s/releases/download/${K3S_TAG}/sha256sum-amd64.txt"
-        K3S_INSTALL_URL="https://raw.githubusercontent.com/k3s-io/k3s/${K3S_TAG}/install.sh"
-        download_ok=false
-        if scurl -sfL "$K3S_URL" -o /tmp/k3s-dl/k3s && \
-           scurl -sfL "$K3S_SUM_URL" -o /tmp/k3s-dl/sha256sum.txt && \
-           scurl -sfL "$K3S_INSTALL_URL" -o /tmp/k3s-dl/k3s-install.sh; then
-            download_ok=true
-        fi
-    fi
-
-    if [ "$download_ok" = true ]; then
-        cd /tmp/k3s-dl
-        if grep -E "  k3s$" sha256sum.txt | sha256sum -c - >/dev/null 2>&1; then
-            mios_ok "K3s SHA256 checksum verified"
-            install -m 0755 -t /usr/bin/ k3s
-            install -m 0755 -t /usr/bin/ k3s-install.sh
-
+    mios_log "K3s ${K3S_TAG}"
+    record_version k3s "$K3S_TAG" "$_k3s_release"
+    _k3s_dl="$(mktemp -d)"
+    _k3s_url="${MIOS_K3S_DOWNLOAD_URL}/${K3S_TAG//+/%2B}"
+    if scurl -sfL "${_k3s_url}/${K3S_ASSET}" -o "${_k3s_dl}/k3s" && \
+       scurl -sfL "${_k3s_url}/${K3S_SUMS}" -o "${_k3s_dl}/sha256sum.txt"; then
+        _k3s_want="$(awk -v a="$K3S_ASSET" '$2 == a {print $1}' "${_k3s_dl}/sha256sum.txt")"
+        _k3s_have="$(sha256sum "${_k3s_dl}/k3s" | awk '{print $1}')"
+        if [[ -n "$_k3s_want" && "$_k3s_want" == "$_k3s_have" ]]; then
+            mios_ok "K3s ${K3S_TAG} sha256 verified"
+            install -m 0755 "${_k3s_dl}/k3s" /usr/bin/k3s
             sbom_dir="/usr/share/mios/artifacts/sbom"
             mkdir -p "$sbom_dir"
-            sha=""
-            if command -v sha256sum >/dev/null 2>&1; then
-                sha="$(sha256sum /usr/bin/k3s | awk '{print $1}')"
-            fi
-            printf '%s\t%s\t%s\n' "k3s" "${K3S_TAG}" "${sha:-unknown}" >> "${sbom_dir}/binaries.tsv"
-
+            printf '%s\t%s\t%s\n' "k3s" "${K3S_TAG}" "${_k3s_have}" >> "${sbom_dir}/binaries.tsv"
             [ ! -e /usr/bin/kubectl ] && ln -sf k3s /usr/bin/kubectl || true
             [ ! -e /usr/bin/crictl ]  && ln -sf k3s /usr/bin/crictl  || true
             [ ! -e /usr/bin/ctr ]     && ln -sf k3s /usr/bin/ctr     || true
-
-            mios_ok "K3s binary + install script installed"
+            mios_ok "K3s binary installed"
         else
-            mios_err "K3s binary SHA256 checksum mismatch; skipping"
+            mios_err "K3s ${K3S_TAG} sha256 does not match its release checksum; not installed"
         fi
-        cd - >/dev/null
     else
-        mios_warn "K3s download failed; skipping install"
+        mios_warn "K3s ${K3S_TAG} download failed; not installed"
     fi
-    rm -rf /tmp/k3s-dl
+    rm -rf "$_k3s_dl"
 fi
 
 chmod 755 /usr/libexec/mios/ceph-bootstrap.sh 2>/dev/null || true

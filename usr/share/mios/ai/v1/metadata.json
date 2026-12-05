@@ -1502,7 +1502,7 @@
     },
     {
       "path": "automation/36-ceph-k3s.sh",
-      "hint": "Installs Ceph client tools and the K3s Kubernetes orchestrator, handling version resolution and offline vendoring to provision ...",
+      "hint": "Installs the Ceph client tools and native K3s: the newest patch of the [versions].k3s channel, resolved at build time from the K3s channel server and installed only after its sha256 matches the release checksum file.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/automation.md",
@@ -6873,6 +6873,15 @@
       "has_shebang": false
     },
     {
+      "path": "tests/fixtures/k3s-vms/operator-deployment.yaml",
+      "hint": "Test input for tests/test-k3s-vms.py, the virt-operator Deployment of the KubeVirt operator file (v1.9 line). @OPERATOR@ and @VERSION@ stand for what mios.toml names.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "tests/fixtures/mios-controls/fixture_pad.py",
       "hint": "Private uinput gamepad for the mios-controls live tests: named mios-input-fixture-* (mios-inputd's live bridge refuses it, so only its owner and the editor read it), with an Xbox or generic vendor id for the family glyphs; press/hold/stick/trigger/hat helpers; destroyed on close.",
       "related": [
@@ -7105,7 +7114,8 @@
       "hint": "Runs a test against real PostgreSQL servers in a throwaway container: no network, no volumes, no rights, only images that are already here.",
       "related": [
         "tests/test-shared-login.py",
-        "tests/test-login-db.py"
+        "tests/test-login-db.py",
+        "tests/test-login-db-patroni.py"
       ],
       "functions": [],
       "doc": null,
@@ -8098,11 +8108,12 @@
     },
     {
       "path": "tests/test-blade-port-wiring.py",
-      "hint": "Asserts the cluster/remote daemons bind the SSOT [ports] value instead of their upstream defaults: k3s API (Quadlet and native unit) on [ports].k3s_api, guacd on [ports].guacd with mios-guacamole pointed at it, matchbox on [ports].pxe_hub_api, guacamole Tomcat on [ports].guacamole_web, mios-guacamole reading the GUACAMOLE_HOME template render-guacamole writes ([guacamole]); image-entrypoint Exec= lines start with a flag so the port options are parsed. Each case is checked against the rendered unit the image ships. Also: every container uses only keys Quadlet knows, K3s starts no second copy of a service, and a WSL guest runs every container it can.",
+      "hint": "Asserts the cluster/remote daemons bind the SSOT [ports] value instead of their upstream defaults: the native K3s unit (mios-k3s.service, ADR-0032) writes its API port [ports].k3s_api into config.yaml and runs as upstream K3s does (notify, KillMode=process), guacd on [ports].guacd with mios-guacamole pointed at it, matchbox on [ports].pxe_hub_api, guacamole Tomcat on [ports].guacamole_web, mios-guacamole reading the GUACAMOLE_HOME template render-guacamole writes ([guacamole]); image-entrypoint Exec= lines start with a flag so the port options are parsed. Each case is checked against the rendered unit the image ships. Also: every container uses only keys Quadlet knows, K3s starts no second copy of a Podman service, no unit names the retired HA role, and a WSL guest runs every container it can.",
       "related": [
         "usr/share/mios/mios.toml",
-        "usr/share/containers/systemd/mios-k3s.container",
-        "usr/lib/systemd/system/k3s.service",
+        "usr/lib/systemd/system/mios-k3s.service",
+        "usr/libexec/mios/mios-k3s",
+        "usr/share/mios/k3s/",
         "usr/share/containers/systemd/mios-guacd.container",
         "usr/share/containers/systemd/mios-guacamole.container",
         "usr/share/containers/systemd/mios-pxe-hub.container"
@@ -9939,6 +9950,36 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-k3s-cluster.py",
+      "hint": "Unprivileged tests of native K3s (ADR-0032 D1/D6/D8): the role rule of mios-k3s for 0 to 5 machines (never two voters), config.yaml for a lone server, agents, the first etcd voter and joiners, node_ip parsing, the tailnet identity, manifest rendering and removal of switched-off parts, image lists, the firewall plan, the synchronous-write check, the volume generator, and the SSOT, Cockpit page and fapolicyd rule they rely on. Nothing here runs as root or touches the live machine.",
+      "related": [
+        "usr/libexec/mios/mios-k3s",
+        "usr/lib/systemd/system-generators/mios-k3s-volume",
+        "usr/share/mios/k3s/",
+        "usr/share/cockpit/mios-cluster/",
+        "usr/lib/firewalld/ipsets/mios-cluster.xml",
+        "usr/share/mios/mios.toml [k3s]"
+      ],
+      "functions": [],
+      "doc": "usr/share/mios/k3s/README.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-k3s-vms.py",
+      "hint": "Virtual machines in K3s ([k3s.vms], ADR-0032 D3) without a cluster: each kind renders the right objects or none, nothing renders while switched off, VMs and KubeVirt stay on KVM machines, the rescue timer acts only on lost machines and only with quorum (recorded kubectl JSON and a fake kubectl), the operator file is checked, and no image tag is written outside mios.toml.",
+      "related": [
+        "usr/libexec/mios/mios-vm-rescue",
+        "usr/share/mios/k3s/kubevirt/20-kubevirt.yaml",
+        "usr/share/mios/mios.toml",
+        "tests/fixtures/k3s-vms"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-kdump-crash.py",
       "hint": "Automated unit test suite for reserved memory kdump and zstd crash dump extraction (task_459).",
       "related": [],
@@ -10164,6 +10205,37 @@
       "related": [
         "usr/libexec/mios/log/mios-log-streamer",
         "usr/lib/systemd/system/mios-log-streamer.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-login-db-copy.py",
+      "hint": "mios-pgvector-copy against a real login database: a machine's nightly dumps go in and come back byte for byte, only the last [pgvector].copies stay, a machine can change only its own copies but read every one, and nothing happens without shared machines.",
+      "related": [
+        "usr/libexec/mios/db/mios-pgvector-copy.py",
+        "usr/share/mios/mios.toml [pgvector]",
+        "[shared_login]",
+        "usr/share/mios/postgres/login-db.sh",
+        "tests/fixtures/with-postgres.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-login-db-patroni.py",
+      "hint": "The login database on three machines with Patroni and the etcd vote, against real servers: what mios-login-db.py writes at two and at three voters, the switch from script mode to Patroni on the same data, confirmed saves, the takeover by command and an old server that comes back.",
+      "related": [
+        "usr/share/mios/postgres/login-db.sh",
+        "usr/libexec/mios/db/mios-login-db.py",
+        "usr/share/mios/mios.toml [shared_login]",
+        "[ports.categories.login]",
+        "usr/share/mios/login-db/Containerfile",
+        "tests/fixtures/with-postgres.sh"
       ],
       "functions": [],
       "doc": null,
@@ -19385,6 +19457,15 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/firewalld/ipsets/mios-cluster.xml",
+      "hint": "The firewalld ipset of the K3s cluster's machines ([k3s].ipset in mios.toml): mios-k3s fills it with the tailnet IPv4s of [k3s].machines at every start and opens the K3s ports to it alone. Shipped empty so it exists before the first start without a firewalld reload.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/greenboot/check/required.d/10-mios-composefs.sh",
       "hint": "Verifies the composefs root: verify-root.sh integrity when ostree-booted, then, when prepare-root.conf requests verity, the composefs mount and fsverity on a core binary. Non-zero makes greenboot roll back or retry.",
       "related": [
@@ -19514,21 +19595,12 @@
       "has_shebang": true
     },
     {
-      "path": "usr/lib/greenboot/check/wanted.d/50-mios-ha-cluster.sh",
-      "hint": "Validates Pacemaker/Corosync cluster health via `pcs cluster status`; used by greenboot to monitor HA cluster stability without triggering rollbacks if the service is inactive or unbootstrapped.",
-      "related": [
-        "pacemaker.service"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "usr/lib/greenboot/check/wanted.d/60-k3s.sh",
-      "hint": "Advisory greenboot check that verifies K3s service activity and kubeconfig accessibility; used by agents to detect K3s health issues without triggering rollbacks on non-k3s roles.",
+      "hint": "Advisory greenboot check of native K3s (mios-k3s.service, ADR-0032): the unit is active and, on a server, this machine's node is Ready. An agent has no admin kubeconfig and passes once its unit is active. Never triggers a rollback on a machine where K3s is off.",
       "related": [
-        "mios-greenboot"
+        "mios-greenboot",
+        "mios-k3s.service",
+        "/usr/libexec/mios/mios-k3s"
       ],
       "functions": [],
       "doc": null,
@@ -25451,15 +25523,6 @@
       "has_shebang": true
     },
     {
-      "path": "usr/lib/rancher/k3s/config.yaml",
-      "hint": "Defines the K3s cluster configuration for MiOS, specifying the SQLite storage engine, SELinux status, and disabling default Traefik/ServiceLB components to allow custom ingress/load balancing.",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/lib/repart.d/50-root.conf",
       "hint": "Root partition for systemd-repart projected from mios.toml [bootc_install]; regenerate with mios-unit-gen bootc-install, never edit.",
       "related": [],
@@ -25555,6 +25618,24 @@
       "doc": "usr/share/doc/mios/manual/ch28-dynamic-network-and-firewall-management.md",
       "comment_style": "hash",
       "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system-generators/mios-k3s-volume",
+      "hint": "systemd generator for K3s's own volume (ADR-0032 D1.5): when mios.toml [k3s].volume names an LVM volume, writes var-lib-rancher.mount for it, a bind var-lib-kubelet.mount from /var/lib/rancher/kubelet, and a mios-k3s.service drop-in that needs both. While the key is empty it writes nothing.",
+      "related": [
+        "usr/share/mios/mios.toml [k3s].volume",
+        "usr/lib/systemd/system/mios-k3s.service",
+        "usr/share/mios/k3s/README.md",
+        "tests/test-k3s-cluster.py"
+      ],
+      "functions": [
+        "volume_device",
+        "render",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
     },
     {
       "path": "usr/lib/systemd/system-generators/mios-wsl-journald",
@@ -25860,15 +25941,6 @@
       ],
       "functions": [],
       "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/lib/systemd/system/k3s.service",
-      "hint": "Systemd unit file defining the K3s Kubernetes server service, managing the lifecycle, resource limits, and startup sequence for the MiOS cluster orchestration layer.",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/system.md",
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -26764,26 +26836,8 @@
       "has_shebang": false
     },
     {
-      "path": "usr/lib/systemd/system/mios-ha-bootstrap.service",
-      "hint": "Initializes the Pacemaker/Corosync high-availability cluster by configuring the 'mios-ha' cluster, authenticating the 'hacluster' user, and starting the cluster service if corosync.conf is missing.",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/system.md",
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/lib/systemd/system/mios-ha-node.target",
-      "hint": "Defines the mios-ha-node.target unit to identify and configure a node as a High Availability cluster member, ensuring it conflicts with desktop/headless modes and requires corosync/pacemaker services.",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/system.md",
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/lib/systemd/system/mios-headless.target",
-      "hint": "Defines the headless systemd target for MiOS, enforcing a non-GUI environment by conflicting with desktop, k3s-master, and ha-node targets to ensure a dedicated server-mode state.",
+      "hint": "Defines the headless systemd target for MiOS, enforcing a non-GUI environment by conflicting with the desktop, k3s-master and other role targets to ensure a dedicated server-mode state.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/system.md",
@@ -26849,7 +26903,7 @@
     },
     {
       "path": "usr/lib/systemd/system/mios-hybrid.target",
-      "hint": "Defines the mios-hybrid.target unit to orchestrate the concurrent execution of desktop environments, k3s worker nodes, and Ceph OSD services as the primary system state for hybrid-role nodes.",
+      "hint": "Defines the mios-hybrid.target unit to orchestrate the concurrent execution of desktop environments, native K3s (server or agent, from [k3s].machines), and Ceph OSD services as the primary system state for hybrid-role nodes.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/system.md",
@@ -26876,10 +26930,25 @@
     },
     {
       "path": "usr/lib/systemd/system/mios-k3s-worker.target",
-      "hint": "Defines the systemd target for the MiOS K3s worker node role, ensuring the k3s-agent.service is active and providing a specific target for orchestrating worker-node lifecycle and dependencies.",
+      "hint": "Defines the systemd target for the MiOS K3s worker node role, ensuring the native mios-k3s.service is active; mios-k3s runs it as an agent where [k3s].machines says so.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/system.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-k3s.service",
+      "hint": "Native K3s (ADR-0032 D1): mios-k3s works out this machine's role from mios.toml [k3s].machines (one server, or three voters and agents), writes /etc/rancher/k3s/config.yaml, opens the cluster ports to the cluster's machines, hands the enabled parts' images and manifests to K3s and execs k3s server or k3s agent. KillMode=process keeps pods and VMs running when K3s itself stops or loses its data store.",
+      "related": [
+        "/usr/libexec/mios/mios-k3s",
+        "automation/36-ceph-k3s.sh",
+        "/etc/rancher/k3s/config.yaml",
+        "/etc/mios/secrets/k3s.env",
+        "usr/share/mios/k3s/README.md"
+      ],
+      "functions": [],
+      "doc": "usr/share/mios/k3s/README.md",
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -27271,6 +27340,33 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/system.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-pgvector-copy.service",
+      "hint": "Daily oneshot after the pgvector dump: stores this machine's newest dump in the shared login database (table machine_copy), keeps the last [pgvector].copies, and never touches the running mios-pgvector.",
+      "related": [
+        "usr/libexec/mios/db/mios-pgvector-copy.py",
+        "usr/lib/systemd/system/mios-pgvector-copy.timer",
+        "usr/lib/systemd/system/mios-pgvector-backup.service",
+        "usr/share/mios/mios.toml [pgvector]",
+        "[shared_login]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-pgvector-copy.timer",
+      "hint": "Daily timer of mios-pgvector-copy.service, an hour after the pgvector dump (mios-pgvector-backup.timer).",
+      "related": [
+        "usr/lib/systemd/system/mios-pgvector-copy.service",
+        "usr/lib/systemd/system/mios-pgvector-backup.timer"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -27880,6 +27976,31 @@
         "/usr/libexec/mios/vfio/setup-looking-glass.py",
         "libvirtd.service",
         "mios-kvmfr-load.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-vm-rescue.service",
+      "hint": "Restarts the K3s VMs of kind image elsewhere when their machine has been lost longer than [k3s].lost_after_s, and only logs for kind disk (ADR-0032 D3). K3s servers only.",
+      "related": [
+        "/usr/libexec/mios/mios-vm-rescue",
+        "mios-vm-rescue.timer",
+        "usr/share/mios/k3s/kubevirt/README.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-vm-rescue.timer",
+      "hint": "Runs mios-vm-rescue.service every minute.",
+      "related": [
+        "mios-vm-rescue.service",
+        "timers.target"
       ],
       "functions": [],
       "doc": null,
@@ -29930,18 +30051,27 @@
     },
     {
       "path": "usr/libexec/mios/db/mios-login-db.py",
-      "hint": "Makes the files of the shared login database from [shared_login] in mios.toml, and this machine's own certificate. Every kind of installation uses it, so they all end up the same.",
+      "hint": "Makes the files of the shared login database from [shared_login] in mios.toml, and this machine's own certificate. Every kind of installation uses it, so they all end up the same. With three voting machines it also writes patroni.yml and the vote's etcd settings, and opens their ports to the cluster's machines only.",
       "related": [
         "usr/share/mios/mios.toml [shared_login]",
+        "[k3s]",
+        "[ports.categories.login]",
         "usr/share/mios/postgres/login-db.sh",
         "usr/lib/mios/mios_db_login.py",
-        "usr/lib/mios/agent-pipe/mios_pipe/shared_login.py"
+        "usr/lib/mios/agent-pipe/mios_pipe/shared_login.py",
+        "tests/test-login-db-patroni.py"
       ],
       "functions": [
         "files",
         "certificate",
         "first_account",
+        "voters",
+        "patroni",
+        "vote_settings",
+        "hosts",
+        "firewall",
         "server",
+        "vote",
         "main"
       ],
       "doc": null,
@@ -29959,6 +30089,29 @@
         "people",
         "compare",
         "sql",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/db/mios-pgvector-copy.py",
+      "hint": "Keeps the newest nightly dump of this machine's own database (mios-pgvector) in the shared login database, table machine_copy, as the last [pgvector].copies per machine, and writes one back to a file to restore a lost machine on another. Only reads the dump file; never touches the running mios-pgvector.",
+      "related": [
+        "usr/share/mios/mios.toml [pgvector]",
+        "[shared_login]",
+        "usr/lib/systemd/system/mios-pgvector-copy.service",
+        "usr/lib/systemd/system/mios-pgvector-backup.service",
+        "usr/lib/mios/mios_db_login.py",
+        "tests/test-login-db-copy.py"
+      ],
+      "functions": [
+        "newest_dump",
+        "connect",
+        "store",
+        "restore",
+        "listing",
         "main"
       ],
       "doc": null,
@@ -32965,6 +33118,57 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-k3s",
+      "hint": "Runs native K3s on a MiOS machine (ADR-0032 D1/D6/D8): from mios.toml [k3s] it works out this machine's tailnet name and address and its role (one server, or three voters and agents, never two voters), writes /etc/rancher/k3s/config.yaml, keeps the firewalld ipset of cluster machines and its port rules, hands the images of the enabled parts from the bound Podman store to K3s, renders their manifests on servers, and execs `k3s server` or `k3s agent`. Also: check (synchronous-write test a voter must pass), alone (cluster reset by command), rejoin, token (a short-lived Headlamp login).",
+      "related": [
+        "usr/share/mios/mios.toml [k3s] [k3s.headlamp] [k3s.vip] [k3s.parts] [k3s.labels]",
+        "usr/lib/systemd/system/mios-k3s.service",
+        "usr/share/mios/k3s/",
+        "usr/lib/firewalld/ipsets/mios-cluster.xml",
+        "usr/share/cockpit/mios-cluster/",
+        "tests/test-k3s-cluster.py"
+      ],
+      "functions": [
+        "Paths",
+        "Identity",
+        "Role",
+        "compute_role",
+        "has_data",
+        "voters",
+        "parse_node_ip",
+        "tailnet_identity",
+        "render_config",
+        "pod_sources",
+        "selinux_ready",
+        "lan_label",
+        "part_switches",
+        "part_enabled",
+        "part_program",
+        "program_files",
+        "program_images",
+        "render_text",
+        "render_parts",
+        "without_namespaces",
+        "kept_objects",
+        "firewall_rules",
+        "sync_firewall",
+        "sync_images",
+        "measure",
+        "percentile",
+        "verdict",
+        "start",
+        "ready",
+        "check",
+        "alone",
+        "rejoin",
+        "token",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-kdump",
       "hint": "Kdump status manager and automated zstd crash dump extractor (task_459).",
       "related": [],
@@ -34718,6 +34922,9 @@
         "_load_data",
         "_load_config",
         "_health_config",
+        "wsl_guest_name",
+        "cluster_ports",
+        "defined_ports",
         "_ts",
         "find_tailscale",
         "get_status",
@@ -34968,14 +35175,13 @@
     },
     {
       "path": "usr/libexec/mios/mios-vendor-refresh",
-      "hint": "One-command offline asset vendor refresh tool. Re-pulls vendored k3s, cursors, fonts, and wheels at LATEST tag resolution.",
+      "hint": "One-command offline asset vendor refresh tool. Re-pulls vendored k3s-selinux, cursors, fonts, and wheels at LATEST tag resolution; the K3s binary itself is resolved at build time from its [versions].k3s channel.",
       "related": [
         "/usr/share/mios/vendored/",
         "/usr/share/mios/vendored/VERSIONS.txt",
         "/usr/share/mios/mios.toml"
       ],
       "functions": [
-        "vendor_refresh_k3s",
         "vendor_refresh_cursors",
         "vendor_refresh_fonts",
         "vendor_refresh_wheels"
@@ -35033,6 +35239,35 @@
         "mios-summarize"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-vm-rescue",
+      "hint": "The virtual machines of the K3s cluster ([k3s.vms] in mios.toml, ADR-0032 D3): writes one VirtualMachine per enabled entry, names the images K3s needs, prepares the KubeVirt operator file at image build, and every minute on the servers restarts kind \"image\" VMs of a machine that has been lost longer than [k3s].lost_after_s.",
+      "related": [
+        "usr/share/mios/mios.toml [k3s.vms]",
+        "usr/share/mios/k3s/kubevirt/README.md",
+        "usr/share/mios/k3s/kubevirt/20-kubevirt.yaml",
+        "mios-vm-rescue.timer",
+        "automation/59-tools.sh",
+        "tests/test-k3s-vms.py"
+      ],
+      "functions": [
+        "cluster_keys",
+        "settings",
+        "vm_entries",
+        "vm_objects",
+        "render",
+        "image_refs",
+        "operator_manifest",
+        "kubectl",
+        "node_lost",
+        "plan",
+        "rescue",
+        "main"
+      ],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -35575,7 +35810,7 @@
         "gdm.service",
         "pipewire.service",
         "guacamole.service",
-        "k3s.service",
+        "mios-k3s.service",
         "ceph-mds.service",
         "llama-rpc-server.service",
         "cilium-bgp.service"
@@ -38043,6 +38278,37 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/cockpit/mios-cluster/cluster.css",
+      "hint": "Layout of the Cockpit page \"Cluster\": Headlamp takes 61.8% and the sign-in panel 38.2% (the golden ratio of MiOS layouts); the panel is 61.8% of the height, centred, never full height. Narrow screens stack, panel below. Follows the light or dark scheme of the browser. */",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/cockpit/mios-cluster/cluster.js",
+      "hint": "The Cockpit page \"Cluster\": asks mios-k3s (as superuser) for a short-lived Headlamp token and the Headlamp port, shows the token with a copy button, and frames Headlamp on this machine at that port. The token never leaves this page except through the copy button.",
+      "related": [
+        "/usr/libexec/mios/mios-k3s",
+        "usr/share/mios/k3s/headlamp/",
+        "usr/share/mios/mios.toml [k3s.headlamp] [ports].headlamp"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/cockpit/mios-cluster/index.html",
+      "hint": "The Cockpit page \"Cluster\" (ADR-0032 D6): frames Headlamp, which runs on this K3s server at [ports].headlamp, and gives the person logged in to Cockpit a short-lived Headlamp token (mios-k3s token, as superuser) with a copy button. A link opens Headlamp in its own tab when the browser refuses the frame.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/containers/containers.conf.d/10-mios-pasta.conf",
       "hint": "Configures the default rootless Podman network engine to use pasta instead of slirp4netns to ensure network compatibility in environments without /dev/net/tun access, such as WSL2 or nested containers.",
       "related": [],
@@ -38171,6 +38437,15 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/containers/systemd/mios-headlamp.image",
+      "hint": "MiOS mios-headlamp image. (WS-7 pods-as-SSOT).",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/containers/systemd/mios-headscale.container",
       "hint": "MiOS mios-headscale container. (WS-7 pods-as-SSOT).",
       "related": [],
@@ -38180,8 +38455,8 @@
       "has_shebang": false
     },
     {
-      "path": "usr/share/containers/systemd/mios-k3s.container",
-      "hint": "MiOS mios-k3s container. (WS-7 pods-as-SSOT).",
+      "path": "usr/share/containers/systemd/mios-kube-vip.image",
+      "hint": "MiOS mios-kube-vip image. (WS-7 pods-as-SSOT).",
       "related": [],
       "functions": [],
       "doc": null,
@@ -38227,6 +38502,15 @@
     {
       "path": "usr/share/containers/systemd/mios-login-db.container",
       "hint": "MiOS mios-login-db container. (WS-7 pods-as-SSOT).",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/containers/systemd/mios-login-vote.container",
+      "hint": "MiOS mios-login-vote container. (WS-7 pods-as-SSOT).",
       "related": [],
       "functions": [],
       "doc": null,
@@ -38316,13 +38600,12 @@
     },
     {
       "path": "usr/share/containers/systemd/mios-system.pod",
-      "hint": "GENERATED Quadlet pod for the co-resident group 'mios-system' (WS-7 pods-as-SSOT). DO NOT EDIT -- regenerate via tools/generate-pod-quadlets.py from [pods.mios-system] in mios.toml. Members (7): mios-adguard, mios-pxe-hub, mios-k3s, mios-guacamole, mios-guacd, mios-radosgw, mios-headscale.",
+      "hint": "GENERATED Quadlet pod for the co-resident group 'mios-system' (WS-7 pods-as-SSOT). DO NOT EDIT -- regenerate via tools/generate-pod-quadlets.py from [pods.mios-system] in mios.toml. Members (6): mios-adguard, mios-pxe-hub, mios-guacamole, mios-guacd, mios-radosgw, mios-headscale.",
       "related": [
         "usr/share/mios/mios.toml",
         "tools/generate-pod-quadlets.py",
         "mios-adguard.container",
         "mios-pxe-hub.container",
-        "mios-k3s.container",
         "mios-guacamole.container",
         "mios-guacd.container",
         "mios-radosgw.container",
@@ -38959,12 +39242,44 @@
     },
     {
       "path": "usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md",
-      "hint": "ADR-0031 (proposed) decides how non-hardware MiOS services move to k3s across 2-6 Blades with failover, and how each gets a tailnet MagicDNS name; the reasoning, inventory and open questions are in docs/design/doc-k3s-fleet-conversion.md.",
+      "hint": "ADR-0031 (superseded by ADR-0032) decided how non-hardware MiOS services move to k3s across 2-6 Blades with failover, and how each gets a tailnet MagicDNS name; the reasoning, inventory and open questions are in docs/design/doc-k3s-fleet-conversion.md.",
       "related": [
         "docs/design/doc-k3s-fleet-conversion.md",
         "usr/share/doc/mios/adr/0016-blade-node-topology.md",
         "usr/share/doc/mios/adr/0017-blade-workload-mobility.md",
         "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/doc/mios/adr/0032-high-availability-on-k3s.md",
+      "hint": "ADR-0032 (accepted): how MiOS becomes highly available -- one native K3s cluster that grows from one machine to three voters, Headlamp in Cockpit instead of Pacemaker, kube-vip, KubeVirt for VMs, Patroni with etcd for the shared PostgreSQL -- which services stay on their machine and why, and the contract of the four builders (cluster, vms, db, names).",
+      "related": [
+        "usr/share/mios/mios.toml [k3s]",
+        "[k3s.headlamp]",
+        "[k3s.vip]",
+        "[k3s.vms]",
+        "[shared_login]",
+        "[pgvector]",
+        "[tailscale.services]",
+        "[blade.placement]",
+        "[blade.cluster]",
+        "[blade.fencing]",
+        "[blade.planes.ha]",
+        "[packages.ha]",
+        "[packages.k3s]",
+        "[ports]",
+        "[versions]",
+        "[image.sidecars]",
+        "usr/share/doc/mios/adr/0016-blade-node-topology.md",
+        "usr/share/doc/mios/adr/0017-blade-workload-mobility.md",
+        "usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md",
+        "usr/lib/systemd/system/mios-k3s.service",
+        "usr/libexec/mios/mios-k3s",
+        "usr/share/mios/postgres/login-db.sh"
       ],
       "functions": [],
       "doc": null,
@@ -44757,15 +45072,6 @@
       "has_shebang": false
     },
     {
-      "path": "usr/share/mios/dropins/pcs-location-rules.pcs",
-      "hint": "GENERATED Pacemaker location constraint rules from mios.toml [blade.requires] SSOT (task_2236). DO NOT EDIT.",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/share/mios/fan-control/daemon.toml",
       "hint": "MiOS vendor daemon.toml for ventulusd (VENTULUS_CONFIG, set by ventulusd.service.d/10-mios.conf). Strict upstream schema: an unknown key inside a section makes the daemon exit, so only documented keys appear here.",
       "related": [
@@ -45566,7 +45872,74 @@
     },
     {
       "path": "usr/share/mios/k3s/README.md",
-      "hint": "What K3s runs on a MiOS machine and what Podman keeps, and how to clean a machine whose K3s was handed second copies of the services.",
+      "hint": "How K3s runs on a MiOS machine (ADR-0032): the native unit mios-k3s.service and its program, the roles from [k3s].machines (one server, or three voters and agents, never two voters), the parts K3s runs (Headlamp, kube-vip, KubeVirt), the commands check, alone, rejoin and token, the volume of its own, and the steps that move the B550 from the old K3s container to native K3s, each with its undo.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/k3s/headlamp/00-namespace.yaml",
+      "hint": "The Kubernetes namespace of MiOS objects ([k3s].namespace). Rendered by mios-k3s on K3s servers; deleting the Headlamp part never deletes it.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/k3s/headlamp/10-accounts.yaml",
+      "hint": "Headlamp's own ServiceAccount, with no rights bound to it: Headlamp acts only with the token a person signs in with. And the owner's account (bound to cluster-admin), for which the Cockpit page \"Cluster\" makes short-lived tokens with `mios-k3s token`.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/k3s/headlamp/20-daemonset.yaml",
+      "hint": "Headlamp on every K3s server, with host networking on [network].loopback:[ports].headlamp, so the Cockpit page \"Cluster\" frames it on the same machine and a tailnet name can serve it where it runs. The image comes from the bound store (imagePullPolicy Never).",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/k3s/kube-vip/10-rbac.yaml",
+      "hint": "kube-vip's account and rights (from the kube-vip RBAC manifest): it watches Services and nodes and holds the leader leases that decide which server answers on [k3s.vip].address.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/k3s/kube-vip/20-daemonset.yaml",
+      "hint": "kube-vip in ARP mode on the K3s servers (ADR-0032 D8): the elected leader answers for [k3s.vip].address on [k3s.vip].interface, for the API on [ports].k3s_api and for LoadBalancer Services. Rendered only while that address is set; its metrics stay on [network].loopback.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/k3s/kubevirt/20-kubevirt.yaml",
+      "hint": "The KubeVirt settings of a MiOS cluster ([k3s.vms], ADR-0032 D3): its parts run once and only on machines with KVM, never emulated, and images are never pulled.",
+      "related": [
+        "usr/share/mios/mios.toml [k3s.vms]",
+        "usr/share/mios/k3s/kubevirt/README.md",
+        "usr/libexec/mios/mios-vm-rescue"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/k3s/kubevirt/README.md",
+      "hint": "Virtual machines in the MiOS K3s cluster (KubeVirt, ADR-0032 D3): the three kinds, what each does when a machine dies, how to switch them on, and that the B550 needs SVM switched on in its BIOS.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -45617,6 +45990,20 @@
       "functions": [],
       "doc": null,
       "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/login-db/Containerfile",
+      "hint": "The shared login database's image: the pgvector image plus Patroni 4.1 and its PostgreSQL driver, from the PGDG apt repository that image already uses. Below three voting machines login-db.sh runs PostgreSQL itself; with three it starts Patroni on the same data.",
+      "related": [
+        "usr/share/mios/mios.toml [shared_login] [image.sidecars]",
+        "usr/libexec/mios/57-mios-sys-build.sh",
+        "usr/share/mios/postgres/login-db.sh",
+        "usr/libexec/mios/db/mios-login-db.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
       "has_shebang": false
     },
     {
@@ -46002,12 +46389,13 @@
     },
     {
       "path": "usr/share/mios/postgres/login-db.sh",
-      "hint": "Runs the login database in its container: one machine is in charge, the others hold a copy. Decides at every start which one this is, and steps back when another machine took over.",
+      "hint": "Runs the login database in its container: one machine is in charge, the others hold a copy. Below three voting machines it decides at every start which one this is, and steps back when another machine took over; with three it hands the same data to Patroni, which then decides through the vote (mios-login-vote).",
       "related": [
         "usr/libexec/mios/db/mios-login-db.py",
         "usr/share/mios/mios.toml [shared_login]",
         "usr/share/containers/systemd/mios-login-db.container",
-        "tests/test-login-db.py"
+        "tests/test-login-db.py",
+        "tests/test-login-db-patroni.py"
       ],
       "functions": [],
       "doc": null,

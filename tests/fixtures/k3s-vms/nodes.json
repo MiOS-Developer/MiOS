@@ -1,0 +1,170 @@
+{
+ "apiVersion": "v1",
+ "kind": "List",
+ "metadata": {
+  "resourceVersion": ""
+ },
+ "items": [
+  {
+   "apiVersion": "v1",
+   "kind": "Node",
+   "metadata": {
+    "name": "mios-b550",
+    "labels": {
+     "kubernetes.io/hostname": "mios-b550",
+     "mios.dev/kvm": "true"
+    }
+   },
+   "spec": {},
+   "status": {
+    "conditions": [
+     {
+      "type": "MemoryPressure",
+      "status": "False",
+      "lastTransitionTime": "2026-12-01T08:00:00Z",
+      "reason": "KubeletHasSufficientMemory"
+     },
+     {
+      "type": "Ready",
+      "status": "True",
+      "lastTransitionTime": "2026-12-04T08:00:00Z",
+      "reason": "KubeletReady",
+      "message": "kubelet is posting ready status"
+     }
+    ]
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "Node",
+   "metadata": {
+    "name": "mios-x570-wsl",
+    "labels": {
+     "kubernetes.io/hostname": "mios-x570-wsl",
+     "mios.dev/kvm": "true"
+    }
+   },
+   "spec": {
+    "taints": [
+     {
+      "key": "node.kubernetes.io/unreachable",
+      "effect": "NoSchedule",
+      "timeAdded": "2026-12-04T22:50:00Z"
+     },
+     {
+      "key": "node.kubernetes.io/unreachable",
+      "effect": "NoExecute",
+      "timeAdded": "2026-12-04T22:50:05Z"
+     }
+    ]
+   },
+   "status": {
+    "conditions": [
+     {
+      "type": "MemoryPressure",
+      "status": "False",
+      "lastTransitionTime": "2026-12-01T08:00:00Z",
+      "reason": "KubeletHasSufficientMemory"
+     },
+     {
+      "type": "Ready",
+      "status": "Unknown",
+      "lastTransitionTime": "2026-12-04T22:50:00Z",
+      "reason": "NodeStatusUnknown",
+      "message": "Kubelet stopped posting node status."
+     }
+    ]
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "Node",
+   "metadata": {
+    "name": "mios-x870e",
+    "labels": {
+     "kubernetes.io/hostname": "mios-x870e",
+     "mios.dev/kvm": "true"
+    }
+   },
+   "spec": {
+    "taints": [
+     {
+      "key": "node.kubernetes.io/unreachable",
+      "effect": "NoSchedule",
+      "timeAdded": "2026-12-04T22:50:00Z"
+     },
+     {
+      "key": "node.kubernetes.io/unreachable",
+      "effect": "NoExecute",
+      "timeAdded": "2026-12-04T22:50:05Z"
+     }
+    ]
+   },
+   "status": {
+    "conditions": [
+     {
+      "type": "MemoryPressure",
+      "status": "False",
+      "lastTransitionTime": "2026-12-01T08:00:00Z",
+      "reason": "KubeletHasSufficientMemory"
+     },
+     {
+      "type": "Ready",
+      "status": "Unknown",
+      "lastTransitionTime": "2026-12-04T22:59:00Z",
+      "reason": "NodeStatusUnknown",
+      "message": "Kubelet stopped posting node status."
+     }
+    ]
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "Node",
+   "metadata": {
+    "name": "mios-old",
+    "labels": {
+     "kubernetes.io/hostname": "mios-old",
+     "mios.dev/kvm": "true"
+    }
+   },
+   "spec": {
+    "taints": [
+     {
+      "key": "node.kubernetes.io/unreachable",
+      "effect": "NoSchedule",
+      "timeAdded": "2026-12-04T22:50:00Z"
+     },
+     {
+      "key": "node.kubernetes.io/unreachable",
+      "effect": "NoExecute",
+      "timeAdded": "2026-12-04T22:50:05Z"
+     },
+     {
+      "key": "node.kubernetes.io/out-of-service",
+      "value": "nodeshutdown",
+      "effect": "NoExecute",
+      "timeAdded": "2026-12-04T22:45:00Z"
+     }
+    ]
+   },
+   "status": {
+    "conditions": [
+     {
+      "type": "MemoryPressure",
+      "status": "False",
+      "lastTransitionTime": "2026-12-01T08:00:00Z",
+      "reason": "KubeletHasSufficientMemory"
+     },
+     {
+      "type": "Ready",
+      "status": "False",
+      "lastTransitionTime": "2026-12-04T22:30:00Z",
+      "reason": "NodeStatusUnknown",
+      "message": "Kubelet stopped posting node status."
+     }
+    ]
+   }
+  }
+ ]
+}

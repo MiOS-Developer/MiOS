@@ -11,12 +11,14 @@ laws: [1, 3, 5, 7, 8, 9, 12]
 ssot_keys: [urls, ports, blade, blade.archetypes, blade.requires, blade.planes, blade.hardware, blade.cluster, blade.fencing, blade.storage, blade.uplink, blade.mesh, blades, nodes, profile, mini, quadlets.enable, greenboot.critical_services, security.disk_encryption, packages.blade-planes]
 related_ws: [WS-BLADE, WS-MIOSSYS, WS-GUARD]
 supersedes: []
-superseded_by: []
+superseded_by: [0032]
 ---
 
 # ADR-0016: Blade-Node topology — orthogonal lineage/role axes, and service offload as a URL overlay
 
 ## Status
+
+> **Superseded in part by [ADR-0032](0032-high-availability-on-k3s.md) (4 December 2026):** §12.1, §12.2, §14.4 (the three logical hosts and the cluster on one box), §14.5 (the HA packages), §15.1 and §15.2. Pacemaker, Corosync, pcs and SBD leave MiOS; K3s with one or three voters on different machines, KubeVirt and Patroni take their place. Everything else here stands.
 
 **Accepted — all four decisions settled.** A seat is an **archetype**, not an image; the two
 Hermes port keys **collapse into one**; blade-reachability as a boot-critical condition is
@@ -755,6 +757,8 @@ here rather than resolved silently.
 
 #### 12.1 Every member self-fences; no member has to be reached
 
+> **Superseded by ADR-0032.** No machine fences itself; see ADR-0032 D3 and D6.
+
 `[blade.fencing].method = "sbd"`, `diskless = true`.
 
 D11.2 let a guest hold a vote, which made fencing the open question: fencing a guest via its host
@@ -772,6 +776,8 @@ watchdog device in each guest (libvirt must expose one, or `softdog` must be per
 `stonith-enabled=true` that `pacemaker-unfenced` currently holds off.
 
 #### 12.2 One control plane, always — containers outlive it
+
+> **Superseded by ADR-0032.** One server only while fewer than three machines; then three voters (ADR-0032 D1).
 
 `[blade.cluster].k3s_servers = 1`, `control_plane_ha = false`.
 
@@ -946,6 +952,8 @@ boot.
 
 #### 14.4 A Mini is its own cluster by serving itself as three logical hosts
 
+> **Superseded by ADR-0032.** Voters sit on different machines; one machine alone is one server (ADR-0032 D1).
+
 > *"Its own cluster, meaning it can host all its services as if it was three separate individual
 > hosts, all on localhost."*
 
@@ -963,6 +971,8 @@ can both hold if they describe different layers — k3s joining *within* a box's
 either answer, and is recorded as open rather than guessed (task_282 axis 11).
 
 #### 14.5 Management packages: already baked, bar one
+
+> **Superseded by ADR-0032.** The HA packages and pcs-web-ui are removed; Headlamp replaces the page (ADR-0032 D6).
 
 > *"Cockpit high availability should have Cockpit machines, pacemaker, everything … as a package or
 > dependency in the MiOS SSOT packages section."*
@@ -988,6 +998,8 @@ does is the defect, not the feature.
 
 #### 15.1 `ha` is a native platform service, like CephFS
 
+> **Superseded by ADR-0032.** The ha plane is removed; K3s on the bare machine is the orchestrator plane (ADR-0032 D1, D6).
+
 `[blade.planes.ha].owner` moves `either` → `mini`. D11.2 had allowed a guest to hold a vote; the
 operator's later answer — that CephFS and the management services are *native to the platform* —
 pulls Pacemaker/Corosync back to bare metal with it.
@@ -1002,6 +1014,8 @@ it was picked to make a *guest* vote safe, and it survives because self-fencing 
 Corosync answer regardless of what a member runs on.
 
 #### 15.2 k3s-native HA is three servers — and a Mini already has three hosts
+
+> **Superseded by ADR-0032.** Three servers, but on three machines, grown from one (ADR-0032 D1).
 
 `[blade.cluster]`: `k3s_servers = 3`, `control_plane_ha = true`.
 

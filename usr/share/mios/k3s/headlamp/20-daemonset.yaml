@@ -1,0 +1,66 @@
+# AI-hint: Headlamp on every K3s server, with host networking on [network].loopback:[ports].headlamp, so the Cockpit page "Cluster" frames it on the same machine and a tailnet name can serve it where it runs. The image comes from the bound store (imagePullPolicy Never).
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: headlamp
+  namespace: ${MIOS_K3S_NAMESPACE}
+  labels:
+    app.kubernetes.io/name: headlamp
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: headlamp
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: headlamp
+    spec:
+      serviceAccountName: headlamp
+      automountServiceAccountToken: true
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: "true"
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+        - key: CriticalAddonsOnly
+          operator: Exists
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: headlamp
+          image: ${MIOS_HEADLAMP_IMAGE}
+          imagePullPolicy: Never
+          args:
+            - -in-cluster
+            - -listen-addr=${MIOS_NETWORK_LOOPBACK}
+            - -port=${MIOS_PORTS_HEADLAMP}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          readinessProbe:
+            httpGet:
+              host: ${MIOS_NETWORK_LOOPBACK}
+              port: ${MIOS_PORTS_HEADLAMP}
+              path: /
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              host: ${MIOS_NETWORK_LOOPBACK}
+              port: ${MIOS_PORTS_HEADLAMP}
+              path: /
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              memory: 256Mi

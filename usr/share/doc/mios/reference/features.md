@@ -8,9 +8,9 @@ This document is derived directly from the [blade.archetypes] SSOT in mios.toml.
 | Capability / Feature | Granted by Archetypes |
 |---|---|
 | `agent-browser` | `desktop`, `hybrid` |
-| `controller` | `controller`, `ha-node`, `hybrid`, `k3s-master` |
+| `controller` | `controller`, `hybrid`, `k3s-master` |
 | `gpu-serving` | `compute`, `hybrid` |
-| `service-plane` | `compute`, `controller`, `desktop`, `ha-node`, `headless`, `hybrid`, `k3s-master` |
+| `service-plane` | `compute`, `controller`, `desktop`, `headless`, `hybrid`, `k3s-master` |
 | `stream-host` | `compute`, `desktop`, `hybrid` |
 
 <!-- derived from [blade.archetypes] SSOT (5 feature(s)) -->

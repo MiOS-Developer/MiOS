@@ -119,6 +119,9 @@ def main():
     for one, other in ((a, b), (b, a)):
         shutil.copy(one.dir / "crt", other.dir / "known" / f"{one.name}.crt")
     check("nobody else reads the key", (a.dir / "key").stat().st_mode & 0o777 == 0o600)
+    vote = subprocess.run([sys.executable, PROGRAM, "vote", a.dir, a.dir], env=a.env, capture_output=True, text=True)
+    check("two machines stay in script mode: no Patroni, no vote", not (a.dir / "patroni.yml").exists()
+          and vote.returncode == 1 and not (a.dir / "vote.yml").exists(), vote.stderr)
 
     print("-- the first start")
     b.start()

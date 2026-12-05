@@ -174,6 +174,39 @@ if [[ -n "$_satty_repo" ]]; then
     mios_ok "satty ${mios_pin_version} installed (mios-shot annotation editor)"
 fi
 
+# BEGIN MIOS KUBEVIRT OPERATOR
+# KubeVirt ([k3s.vms]): the pinned operator file. A failed download only warns: VMs are off by default.
+mios_bake_kubevirt() {
+    local line want repo newest dir rc=0
+    line="$(_toml_get versions kubevirt)"
+    want="$(_toml_get build.pins.kubevirt version)"
+    [[ -n "$line" && "$want" == "$line".* ]] \
+        || { mios_err "[build.pins.kubevirt] version '${want}' is not in [versions].kubevirt '${line}'"; return 1; }
+    repo="$(_toml_get build.pins.kubevirt repository)"
+    newest="$(scurl -fsSL -H 'Accept: application/vnd.github+json' "${MIOS_GITHUB_API}/repos/${repo}/releases?per_page=100" 2>/dev/null \
+        | jq -r '.[] | select((.draft | not) and (.prerelease | not)) | .tag_name' 2>/dev/null \
+        | grep -E "^${line//./\\.}\.[0-9]+$" | sort -V | tail -n 1)" || newest=""
+    if [[ -z "$newest" ]]; then
+        mios_warn "MIOS-PIN-FALLBACK: kubevirt: the GitHub releases API named no ${line} release; baking pinned ${want}"
+    elif [[ "$newest" != "$want" ]]; then
+        mios_warn "MIOS-PIN-STALE: kubevirt ${newest} is the newest ${line} release; baking pinned ${want} (move [image.sidecars].virt_* to ${newest}, then: just refresh-pins)"
+    fi
+    dir="$(mktemp -d)"
+    mios_pinned_asset kubevirt "$want" "$dir" kubevirt || rc=$?
+    if (( rc != 0 )); then
+        rm -rf -- "$dir"
+        mios_warn "KubeVirt ${want}: operator file not baked; [k3s.vms] cannot be switched on with this image"
+        return 0
+    fi
+    MIOS_TOML_ROOT="$_src" python3 "$_src/usr/libexec/mios/mios-vm-rescue" operator "$mios_pin_file" \
+        "$(_toml_get k3s.vms manifests)/10-operator.yaml" || { rm -rf -- "$dir"; return 1; }
+    rm -rf -- "$dir"
+    mios_record_resolved kubevirt "$mios_pin_version" "$mios_pin_url" "$mios_pin_sha"
+    mios_ok "KubeVirt ${mios_pin_version} operator file baked (newest ${line} release: ${newest:-unknown})"
+}
+mios_bake_kubevirt
+# END MIOS KUBEVIRT OPERATOR
+
 if [ -f "/usr/libexec/mios/mios-vscode-custom-css" ]; then
     chmod +x "/usr/libexec/mios/mios-vscode-custom-css"
     ln -sf "/usr/libexec/mios/mios-vscode-custom-css" "/usr/bin/mios-vscode-custom-css" 2>/dev/null || true

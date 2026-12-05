@@ -1,9 +1,9 @@
-<!-- AI-hint: ADR-0031 (proposed) decides how non-hardware MiOS services move to k3s across 2-6 Blades with failover, and how each gets a tailnet MagicDNS name; the reasoning, inventory and open questions are in docs/design/doc-k3s-fleet-conversion.md. -->
+<!-- AI-hint: ADR-0031 (superseded by ADR-0032) decided how non-hardware MiOS services move to k3s across 2-6 Blades with failover, and how each gets a tailnet MagicDNS name; the reasoning, inventory and open questions are in docs/design/doc-k3s-fleet-conversion.md. -->
 <!-- AI-related: docs/design/doc-k3s-fleet-conversion.md, usr/share/doc/mios/adr/0016-blade-node-topology.md, usr/share/doc/mios/adr/0017-blade-workload-mobility.md, usr/share/mios/mios.toml -->
 ---
 adr: 0031
 title: Non-hardware services run on k3s across the Blades, named by Tailscale Services
-status: proposed
+status: superseded
 date: 2026-11-20
 deciders: [operator, ai-pair]
 tags: [k3s, failover, tailscale, magicdns, ssot-projection]
@@ -11,14 +11,14 @@ laws: [3, 6, 7, 8, 11, 12, 14, 16]
 ssot_keys: [blade.cluster, blade.placement, blade.planes, tailscale, ports.k3s_api]
 related_ws: [WS-BLADE]
 supersedes: []
-superseded_by: []
+superseded_by: [0032]
 ---
 
 # ADR-0031: Non-hardware services run on k3s across the Blades, named by Tailscale Services
 
 ## Status
 
-proposed — 2026-11-20. An agent never marks this accepted; the operator does. Nothing is built until it is.
+superseded by [ADR-0032](0032-high-availability-on-k3s.md) on 2026-12-04, before it was built. Its service classes and waves are carried over there where they still hold. Was: proposed — 2026-11-20. An agent never marks this accepted; the operator does. Nothing is built until it is.
 
 ## Context
 

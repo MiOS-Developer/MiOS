@@ -36,6 +36,7 @@ OPEN = [k for k in SSOT["firewall"]["open_ports"]]
 PORTS = {k: SSOT["ports"][k] for k in OPEN}
 DNS = SSOT["ports"]["adguard_dns"]
 TAILNET_SERVICES = SSOT["firewall"]["tailnet_services"]
+RETIRED_SERVICES = SSOT["firewall"]["retired_tailnet_services"]
 
 FAKE_TOML = r"""#!/usr/bin/env python3
 import json, os, sys
@@ -75,7 +76,8 @@ class _FwEnv(unittest.TestCase):
         keys = {f"ports.{k}": str(v) for k, v in PORTS.items()}
         keys["ports.adguard_dns"] = str(DNS)
         keys["ports.ssh_wsl"] = str(SSOT["ports"]["ssh_wsl"])
-        sections = {"firewall": {"open_ports": OPEN, "tailnet_services": TAILNET_SERVICES},
+        sections = {"firewall": {"open_ports": OPEN, "tailnet_services": TAILNET_SERVICES,
+                                 "retired_tailnet_services": RETIRED_SERVICES},
                     "remote.rdp": dict({"enabled": True}, **(rdp or {}))}
         env = {"PATH": self.bin + ":/usr/bin:/bin", "MIOS_TOML_GET": os.path.join(self.bin, "mios-toml-get"),
                "FAKE_KEYS": json.dumps(keys), "FAKE_SECTIONS": json.dumps(sections), "FAKE_FW_STATE": sp,
@@ -156,14 +158,19 @@ class TestTailnetServices(_FwEnv):
             self.assertIn(s, st["zones"]["FedoraServer"]["services"], s)
             self.assertNotIn(s, st["zones"]["public"]["services"], s)
         self.assertNotIn("cockpit", st["zones"]["libvirt"]["services"])
-        self.assertEqual(sorted(st["zones"]["public"]["services"]), ["dhcpv6-client", "mdns"])  # LAN-only by design
+        # LAN-only by design; the K3s and Pacemaker services an older release opened leave every zone.
+        self.assertEqual(sorted(st["zones"]["public"]["services"]), ["dhcpv6-client", "mdns"])
+        for s in RETIRED_SERVICES:
+            self.assertNotIn(s, st["zones"]["FedoraServer"]["services"], s)
         self.assertIn("%d firewalld services" % len(TAILNET_SERVICES), err)
 
     def test_unzoned_tailnet_gets_rich_rules_per_service(self):
         st, _ = self.run_fw({"public": self._z(services=["ssh", "samba"])}, iface={})
         rich = st["zones"]["public"]["rich"]
-        for s in ("ssh", "samba", "high-availability", "kubelet"):
+        for s in ("ssh", "samba", "nfs", "libvirt"):
             self.assertIn('rule family="ipv4" source address="100.64.0.0/10" service name="%s" accept' % s, rich)
+        for s in RETIRED_SERVICES:
+            self.assertFalse([r for r in rich if 'service name="%s"' % s in r], s)
         self.assertNotIn("ssh", st["zones"]["public"]["services"])
         self.assertNotIn("samba", st["zones"]["public"]["services"])
 
@@ -177,12 +184,15 @@ class TestTailnetServices(_FwEnv):
     def test_a_service_firewalld_lacks_is_skipped(self):
         st, err = self.run_fw({"public": self._z(), "FedoraServer": self._z()}, known=["ssh"])
         self.assertEqual(st["zones"]["FedoraServer"]["services"].count("ssh"), 1)
-        self.assertNotIn("kubelet", st["zones"]["FedoraServer"]["services"])
-        self.assertIn("firewalld has no service 'kubelet'", err)
+        self.assertNotIn("libvirt", st["zones"]["FedoraServer"]["services"])
+        self.assertIn("firewalld has no service 'libvirt'", err)
 
     def test_ssot_lists_the_hci_lanes(self):
-        for s in ("ssh", "samba", "nfs", "high-availability", "kubelet"):
+        for s in ("ssh", "samba", "nfs", "libvirt"):
             self.assertIn(s, TAILNET_SERVICES)
+        # K3s's ports open to the cluster's machines alone (mios-k3s, [k3s].ipset), never to the tailnet.
+        self.assertEqual(sorted(RETIRED_SERVICES), ["high-availability", "kubelet"])
+        self.assertFalse(set(RETIRED_SERVICES) & set(TAILNET_SERVICES))
         for lan in ("mdns", "dhcpv6-client", "mios-pxe"):
             self.assertNotIn(lan, TAILNET_SERVICES)
 

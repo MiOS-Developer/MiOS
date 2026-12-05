@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# AI-hint: One-command offline asset vendor refresh tool. Re-pulls vendored k3s, cursors, fonts, and wheels at LATEST tag resolution.
+# AI-hint: One-command offline asset vendor refresh tool. Re-pulls vendored k3s-selinux, cursors, fonts, and wheels at LATEST tag resolution; the K3s binary itself is resolved at build time from its [versions].k3s channel.
 # AI-related: /usr/share/mios/vendored/, /usr/share/mios/vendored/VERSIONS.txt, /usr/share/mios/mios.toml
-# AI-functions: vendor_refresh_k3s, vendor_refresh_cursors, vendor_refresh_fonts, vendor_refresh_wheels
+# AI-functions: vendor_refresh_cursors, vendor_refresh_fonts, vendor_refresh_wheels
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -17,18 +17,6 @@ log() {
 
 warn() {
     echo "[mios-vendor-refresh] WARN: $*" >&2
-}
-
-resolve_k3s() {
-    log "Resolving latest k3s release tag via git ls-remote"
-    local k3s_tag
-    k3s_tag=$(git ls-remote --tags --refs https://github.com/k3s-io/k3s.git | grep -Po 'refs/tags/\Kv[0-9]+\.[0-9]+\.[0-9]+\+k3s[0-9]+' | sort -V | tail -n1 || true)
-    if [[ -z "${k3s_tag}" ]]; then
-        k3s_tag="v1.30.2+k3s1"
-        warn "K3s ls-remote empty; using fallback tag ${k3s_tag}"
-    fi
-    log "Resolved k3s tag: ${k3s_tag}"
-    echo "K3s=${k3s_tag}" >> "${VERSIONS_FILE}.tmp"
 }
 
 resolve_k3s_selinux() {
@@ -85,7 +73,6 @@ main() {
     echo "# MiOS Vendored Asset Manifest" > "${VERSIONS_FILE}.tmp"
     echo "Updated_at=$" >> "${VERSIONS_FILE}.tmp"
 
-    resolve_k3s
     resolve_k3s_selinux
     resolve_bibata
     resolve_fonts

@@ -81,6 +81,18 @@ _forge_inputs() {
 }
 _forge_inputs
 
+# The shared login database: the pgvector image with Patroni from its own PGDG repository ([shared_login]).
+_login_db_inputs() {
+    local getter="${MIOS_TOML_GET:-/usr/bin/mios-toml-get}"
+    _login_db_image="$("$getter" image.sidecars login_db)"
+    _login_db_base="$("$getter" image.sidecars pgvector)"
+    _login_db_patroni="$("$getter" shared_login patroni_version)"
+    [[ "$_login_db_image" =~ ^localhost/[a-z0-9][a-z0-9._/-]*(:[a-zA-Z0-9._-]+)?$ && -n "$_login_db_base" && "$_login_db_patroni" =~ ^[0-9]+(\.[0-9]+)+$ ]] || {
+        log "ERROR: login database build inputs are incomplete or invalid"; return 1;
+    }
+}
+_login_db_inputs
+
 install -d -m 0700 "$SCRATCH"
 install -d -m 0700 "$SCRATCH/tmp" "$SCRATCH/run"
 CONF="$SCRATCH/storage.conf"
@@ -218,6 +230,10 @@ build_image_with_retry "$_sunshine_image" "/usr/share/mios/sunshine" \
   --build-arg "BASE_IMAGE=$_sunshine_base" \
   --build-arg "MIOS_SERVICES_SUNSHINE_PACKAGES=$_sunshine_packages"
 
+build_image_with_retry "$_login_db_image" "/usr/share/mios/login-db" \
+  --build-arg "BASE_IMAGE=$_login_db_base" \
+  --build-arg "PATRONI_VERSION=$_login_db_patroni"
+
 # Ship the same source-built edge runtime instead of depending on an unpublished registry tag.
 build_image_with_retry "$_node_image" "/usr/share/mios/node" \
   --build-arg "BASE_IMAGE=$SERVICE_BASE" --build-context mios=/
@@ -255,6 +271,7 @@ _sunshine_digest="$(CONTAINERS_STORAGE_CONF="$CONF" _podman_local image inspect 
 _node_digest="$(CONTAINERS_STORAGE_CONF="$CONF" _podman_local image inspect "$_node_image" --format '{{.Digest}}')"
 _native_digest="$(CONTAINERS_STORAGE_CONF="$CONF" _podman_local image inspect "$_native_image" --format '{{.Digest}}')"
 _forge_digest="$(CONTAINERS_STORAGE_CONF="$CONF" _podman_local image inspect "$_forge_image" --format '{{.Digest}}')"
+_login_db_digest="$(CONTAINERS_STORAGE_CONF="$CONF" _podman_local image inspect "$_login_db_image" --format '{{.Digest}}')"
 install -d -m 0755 "$SBOM_DIR"
 printf '%s\t%s\t%s\n' "$_forge_image" "${_forge_digest:-local}" "sys" >> "$SBOM_DIR/bound-images.tsv"
 python3 - "$SBOM_DIR/forge-build.json" "$_forge_ref" "$_forge_commit" "$_forge_base" "$_forge_base_digest" "$_forge_builder" "$_forge_builder_digest" "$_forge_patch_sha" "$_forge_digest" <<'PYFORGE'
@@ -266,6 +283,7 @@ printf '%s\t%s\t%s\n' "$_node_image" "${_node_digest:-local}" "sys" >> "$SBOM_DI
 printf '%s\t%s\t%s\n' "$_native_image" "${_native_digest:-local}" "sys" >> "$SBOM_DIR/bound-images.tsv"
 install -m 0644 "$_native_dir/manifest.json" "$SBOM_DIR/llamacpp-native-build.json"
 printf '%s\t%s\t%s\n' "$_sunshine_image" "${_sunshine_digest:-local}" "sys" >> "$SBOM_DIR/bound-images.tsv"
+printf '%s\t%s\t%s\n' "$_login_db_image" "${_login_db_digest:-local}" "sys" >> "$SBOM_DIR/bound-images.tsv"
 printf '%s\t%s\t%s\n' "localhost/mios-base:latest" "${_base_digest:-local}" "base" >> "$SBOM_DIR/bound-images.tsv"
 printf '%s\t%s\t%s\n' "localhost/mios-sys:latest" "${_sys_digest:-local}" "sys" >> "$SBOM_DIR/bound-images.tsv"
 printf '%s\t%s\t%s\n' "localhost/mios-cuda:latest" "${_cuda_digest:-local}" "cuda" >> "$SBOM_DIR/bound-images.tsv"
@@ -273,7 +291,7 @@ printf '%s\t%s\t%s\n' "localhost/mios-piper:latest" "${_piper_digest:-local}" "s
 
 log "Pruning build-stage images from ${STORE}"
 while read -r _img; do
-    [[ "$_img" == "$_sunshine_image" || "$_img" == "$_node_image" || "$_img" == "$_forge_image" || "$_img" == "$_native_image" ]] && continue
+    [[ "$_img" == "$_sunshine_image" || "$_img" == "$_login_db_image" || "$_img" == "$_node_image" || "$_img" == "$_forge_image" || "$_img" == "$_native_image" ]] && continue
     case "$_img" in
         localhost/mios-base:latest|localhost/mios-base|localhost/mios-sys:latest|localhost/mios-sys|localhost/mios-cuda:latest|localhost/mios-cuda|localhost/mios-piper:latest|localhost/mios-piper|"<none>:<none>") continue ;;
     esac

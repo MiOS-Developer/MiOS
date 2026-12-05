@@ -1,5 +1,5 @@
 # AI-hint: MiOS system and orchestration module providing topology switch capabilities.
-# AI-related: mios-node, usr/libexec/mios/ai/mios_asr.py, gdm.service, pipewire.service, guacamole.service, k3s.service, ceph-mds.service, llama-rpc-server.service, cilium-bgp.service
+# AI-related: mios-node, usr/libexec/mios/ai/mios_asr.py, gdm.service, pipewire.service, guacamole.service, mios-k3s.service, ceph-mds.service, llama-rpc-server.service, cilium-bgp.service
 # AI-functions: __init__, transition_to, NodeProfile, DynamicTopologySwitcher
 
 """
@@ -30,7 +30,7 @@ class DynamicTopologySwitcher:
     Manages zero-leak transitions between interactive Seat and headless Blade operational profiles.
     """
     SEAT_SERVICES = {"gdm.service", "gnome-shell", "pipewire.service", "mios-asr.service", "guacamole.service"}
-    BLADE_SERVICES = {"k3s.service", "ceph-mds.service", "llama-rpc-server.service", "cilium-bgp.service"}
+    BLADE_SERVICES = {"mios-k3s.service", "ceph-mds.service", "llama-rpc-server.service", "cilium-bgp.service"}
 
     def __init__(self, initial_mode: str = "seat") -> None:
         self.current_profile = NodeProfile(mode=initial_mode)

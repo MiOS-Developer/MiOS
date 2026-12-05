@@ -16,15 +16,14 @@ A **MiOS-Metal** is a box. A **hosted MiOS OCI image** is the same image in a di
 - **`mini`** — the plane is bound to metal this box has and a guest does not: radios, the uplink NIC, the hypervisor itself, the bare-metal filesystem. It **cannot be shed**, because a hosted image has nothing to shed it onto.
 - **`either`** — the plane is a workload. A Mini runs it by default and may hand it to any peer; a hosted image can accept it.
 
-So "offload all services to hosted MiOS OCI image(s)" means exactly **2 of 8 planes**: `ai`, `orchestrator`. The other 6 (`ha`, `hypervisor`, `mesh`, `radio`, `router`, `storage`) are what make the box a Mini, and a Mini that shed them would stop being one.
+So "offload all services to hosted MiOS OCI image(s)" means exactly **1 of 7 planes**: `ai`. The other 6 (`hypervisor`, `mesh`, `orchestrator`, `radio`, `router`, `storage`) are what make the box a Mini, and a Mini that shed them would stop being one.
 
 | Plane | Owner | Can be shed | A Mini runs it | Baked | Wired |
 |---|---|---|---|---|---|
 | `ai` | `either` | yes | by default | n/a — payload, not RPM | `usr/share/containers/systemd/mios-llm-light.container` |
-| `ha` | `mini` | **no** | **always** | yes — `pacemaker`, `corosync` | `usr/lib/greenboot/check/wanted.d/50-mios-ha-cluster.sh` |
 | `hypervisor` | `mini` | **no** | **always** | yes — `libvirt`, `qemu-kvm` | `usr/lib/sysctl.d/99-mios.conf` |
 | `mesh` | `mini` | **no** | **always** | yes — `avahi`, `nss-mdns` | **nothing declared** |
-| `orchestrator` | `either` | yes | by default | yes — `k3s` | `usr/share/containers/systemd/mios-k3s.container` |
+| `orchestrator` | `mini` | **no** | **always** | yes — `k3s` | `usr/lib/systemd/system/mios-k3s.service` |
 | `radio` | `mini` | **no** | optional | yes — `hostapd`, `iw`, `wireless-regdb` | **nothing declared** |
 | `router` | `mini` | **no** | **always** | yes — `firewalld`, `dnsmasq` | `usr/lib/sysctl.d/99-mios.conf` |
 | `storage` | `mini` | **no** | **always** | yes — `ceph-common`, `cephadm` | `usr/lib/systemd/system/mios-ceph-bootstrap.service` |
@@ -32,10 +31,9 @@ So "offload all services to hosted MiOS OCI image(s)" means exactly **2 of 8 pla
 | Plane | What it does |
 |---|---|
 | `ai` | the OpenAI-compatible front door and the lanes behind it |
-| `ha` | Pacemaker/Corosync: places and live-migrates VMs (ADR-0017 D1). A NATIVE platform service on bare metal; every member self-fences via SBD |
 | `hypervisor` | runs the VMs and containers every other plane lands in |
 | `mesh` | joins every node and service into one addressable overlay |
-| `orchestrator` | k3s: places containers. One server per box serving [blade.cluster].localhost_hosts logical hosts; boxes federate over the mesh and sync by hand (ADR-0016 D14) |
+| `orchestrator` | K3s on the bare machine: places containers and KubeVirt VMs. One server below three machines, three voters from three on, the rest agents ([k3s].machines, ADR-0032) |
 | `radio` | serves WiFi clients as an access point. OPTIONAL: MiOS boots on hardware with no radio at all |
 | `router` | the uplink: forwards, NATs and filters. The LAN is both uplink and downlink, so one interface suffices |
 | `storage` | CephFS -- a NATIVE service of the Mini platform, on bare metal. Never travels to a transient OCI image |
@@ -50,14 +48,9 @@ The axes the operator settled, as the SSOT now carries them (ADR-0016 D11 and D1
 |---|---|---|
 | `[blade.hardware].min_interfaces` | `1` | the whole floor -- the LAN is uplink AND downlink |
 | `[blade.hardware].min_ap_capable` | `0` | AP-capable interfaces required; 0 means an AP is optional |
-| `[blade.cluster].k3s_servers` | `3` | k3s-native HA: 3 servers on embedded etcd, one per localhost host |
-| `[blade.cluster].control_plane_ha` | `true` | quorum tolerates one member loss -- and works on a single box |
-| `[blade.fencing].method` | `sbd` | how a member is fenced -- self-fence, so none must be reached |
-| `[blade.fencing].diskless` | `true` | watchdog driven by quorum, no shared block device |
 | `[blade.storage].replication` | `all` | data classes that shadow-copy Mini-to-Mini |
 | `[blade.storage].at_rest` | `dmcrypt` | Ceph-native: dm-crypt OSDs, key in the MON config-key store |
 | `[blade.uplink].failover` | `['local', 'peer']` | where the DEFAULT ROUTE goes when the WAN dies (the plane stays) |
-| `[blade.cluster].localhost_hosts` | `3` | logical hosts one Mini serves itself as -- "its own cluster" |
 | `[blade.mesh].blocks_boot` | `false` | Law 12 -- enrolment never gates a boot |
 | `[blade.mesh].federate` | `native` | peers join by each system's OWN mechanism, never by hand |
 | `[blade.hardware].max_radios` | `1` | radios a Mini uses; 0 is a supported build |
@@ -109,7 +102,7 @@ Part 1 asked what a machine *owns*. This asks what a machine *starts*. The two a
 | Withheld capability | Units it gates off |
 |---|---|
 | `agent-browser, service-plane` | 1 |
-| `controller, service-plane` | 4 |
+| `controller, service-plane` | 5 |
 | `gpu-serving, service-plane` | 2 |
 | `service-plane` | 66 |
 | `service-plane, stream-host` | 1 |

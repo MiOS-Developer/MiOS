@@ -531,6 +531,8 @@ etc/sysctl.d/*
 !/usr/share/cockpit/branding/mios/**
 !/usr/share/wireplumber/
 !/usr/share/wireplumber/**
+!/usr/share/cockpit/mios-cluster/
+!/usr/share/cockpit/mios-cluster/**
 !/usr/share/wayland-sessions/
 !/usr/share/wayland-sessions/hyprland.desktop
 !/usr/share/wayland-sessions/mios-desktop-dgpu.desktop
@@ -683,6 +685,9 @@ usr/lib/firewalld/services/*
 !/usr/lib/firewalld/zones/
 usr/lib/firewalld/zones/*
 !/usr/lib/firewalld/zones/nm-shared.xml
+!/usr/lib/firewalld/ipsets/
+usr/lib/firewalld/ipsets/*
+!/usr/lib/firewalld/ipsets/mios-*.xml
 !/usr/lib/greenboot/
 usr/lib/greenboot/*
 !/usr/lib/greenboot/greenboot.conf
@@ -704,7 +709,6 @@ usr/lib/greenboot/check/wanted.d/*
 !/usr/lib/greenboot/check/wanted.d/30-nvidia-cdi.sh
 !/usr/lib/greenboot/check/wanted.d/31-kernel-lockdown.sh
 !/usr/lib/greenboot/check/wanted.d/40-role-target.sh
-!/usr/lib/greenboot/check/wanted.d/50-mios-ha-cluster.sh
 !/usr/lib/greenboot/check/wanted.d/60-k3s.sh
 !/usr/lib/greenboot/check/wanted.d/70-blade-reachability.sh
 !/usr/lib/greenboot/fail.d/

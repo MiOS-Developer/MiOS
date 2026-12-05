@@ -1163,7 +1163,7 @@ theme: Fleet & Federation
 status: planned
 priority: P0
 laws: [1, 6, 7, 8, 11, 12, 14, 16]
-ssot_keys: ["blades", "blades.hazards", "metal", "metal.gpu", "metal.mesh", "blade.archetypes", "containers.mios-k3s", "storage.cephfs", "services.ceph", "packages.ha"]
+ssot_keys: ["blades", "blades.hazards", "metal", "metal.gpu", "metal.mesh", "blade.archetypes", "k3s", "storage.cephfs", "services.ceph", "k3s.vms"]
 adr: [16]
 deps: [WS-BLADE, WS-NODE]
 acceptance: |
@@ -1239,8 +1239,8 @@ data once a peer exists). Both are accepted, not fixed. This workstream fixes th
   are worse than invisible: they fail silently into data corruption or into N clusters that
   each believe they are the cluster.
 - **Files:** `usr/share/mios/mios.toml` (`[blades]`, `[metal.*]`, `[blade.archetypes]`,
-  `[containers.mios-k3s]`, `[storage.ceph]`, `[ha]`), `usr/lib/systemd/system/mios-ha-bootstrap.service`,
-  `usr/libexec/mios/ceph-bootstrap.sh`, `usr/share/containers/systemd/mios-k3s.container` (generated),
+  `[k3s]`, `[k3s.vms]`, `[storage.ceph]`), `usr/lib/systemd/system/mios-k3s.service` (generated),
+  `usr/libexec/mios/mios-k3s`, `usr/libexec/mios/ceph-bootstrap.sh`,
   `tools/native/mios-unit-gen/src/lib.rs`, `tools/generate-pod-quadlets.py`, `tools/check-fleet-safety.py`,
   `tools/native/`.
 - **Accept:** each lane states its target shape for 2-6 nodes; `k3s-multi-server` and

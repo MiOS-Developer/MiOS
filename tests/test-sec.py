@@ -2825,7 +2825,9 @@ class qsr_TestQuadletSecretsRotation(unittest.TestCase):
             # Assert pre-existing password is NOT disrupted
             self.assertEqual(secrets_map["POSTGRES_PASSWORD"], "my_existing_db_password_123")
             # Assert missing default keys were generated
-            self.assertIn("HA_PASSWORD", secrets_map)
+            self.assertIn("POSTGRESQL_PASSWORD", secrets_map)
+            # Pacemaker left the image (ADR-0032): no hacluster password is made any more
+            self.assertNotIn("HA_PASSWORD", secrets_map)
             # ...but never the operator credential: a random one is a lockout
             self.assertNotIn("MIOS_IDENTITY_DEFAULT_PASSWORD", secrets_map,
                              "init_secrets_env generated a random operator password")
@@ -2850,7 +2852,8 @@ class qsr_TestQuadletSecretsRotation(unittest.TestCase):
                  for part in (unit.values() if isinstance(unit, dict) else ()) if isinstance(part, dict)
                  for key, value in part.items() if re.match("Exec|PodmanArgs|HealthCmd", key)
                  for line in (value if isinstance(value, list) else [value]) if secret.search(str(line))}
-        self.assertEqual(found, {"mios-ha-bootstrap.service"}, "a unit puts a secret on its command line")   # never runs: disabled
+        # The last one, mios-ha-bootstrap.service (hacluster password), left with Pacemaker (ADR-0032).
+        self.assertEqual(found, set(), "a unit puts a secret on its command line")
 
     def test_each_service_gets_its_own_key_and_no_other(self):
         with tempfile.TemporaryDirectory(prefix="mios-sec-svc-") as tmpdir:

@@ -1,0 +1,943 @@
+#!/usr/bin/python3
+# AI-hint: Runs native K3s on a MiOS machine (ADR-0032 D1/D6/D8): from mios.toml [k3s] it works out this machine's tailnet name and address and its role (one server, or three voters and agents, never two voters), writes /etc/rancher/k3s/config.yaml, keeps the firewalld ipset of cluster machines and its port rules, hands the images of the enabled parts from the bound Podman store to K3s, renders their manifests on servers, and execs `k3s server` or `k3s agent`. Also: check (synchronous-write test a voter must pass), alone (cluster reset by command), rejoin, token (a short-lived Headlamp login).
+# AI-related: usr/share/mios/mios.toml [k3s] [k3s.headlamp] [k3s.vip] [k3s.parts] [k3s.labels], usr/lib/systemd/system/mios-k3s.service, usr/share/mios/k3s/, usr/lib/firewalld/ipsets/mios-cluster.xml, usr/share/cockpit/mios-cluster/, tests/test-k3s-cluster.py
+# AI-functions: Paths, Identity, Role, compute_role, has_data, voters, parse_node_ip, tailnet_identity, render_config, pod_sources, selinux_ready, lan_label, part_switches, part_enabled, part_program, program_files, program_images, render_text, render_parts, without_namespaces, kept_objects, firewall_rules, sync_firewall, sync_images, measure, percentile, verdict, start, ready, check, alone, rejoin, token, main
+"""Native K3s for MiOS.
+
+    mios-k3s start            prepare this machine, then exec `k3s server` or `k3s agent`
+    mios-k3s start --ready    after K3s reports ready: delete what disabled parts left, retire the old node
+    mios-k3s check            measure synchronous writes in the K3s data folder; exit 1 over [k3s].fsync_p99_ms
+    mios-k3s alone            make this voter a cluster of one (`k3s server --cluster-reset`), by command only
+    mios-k3s rejoin [--via N] move this server's database aside and join the cluster again
+    mios-k3s token [--json]   a short-lived token for the Headlamp login
+
+Every setting comes from the vendor and host tiers of mios.toml ([k3s] and the tables
+under it, [ports], [network], [build.bake]); a user's tier never reaches this root program.
+"""
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import datetime
+import ipaddress
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib", "mios"))
+import mios_toml  # noqa: E402
+
+PROG = "mios-k3s"
+PLACEHOLDER = re.compile(r"\$\{(MIOS_[A-Z0-9_]+)\}")
+
+
+def log(msg: str) -> None:
+    print(f"[{PROG}] {msg}", file=sys.stderr, flush=True)
+
+
+class Refused(Exception):
+    """A command that must not go ahead; the message says why and what to do."""
+
+
+@dataclasses.dataclass(frozen=True)
+class Paths:
+    """Every file this program reads or writes, below one root (tests use a scratch folder)."""
+
+    root: str = "/"
+
+    def _p(self, rel: str) -> str:
+        return os.path.join(self.root, rel)
+
+    @property
+    def k3s(self) -> str:
+        return self._p("usr/bin/k3s")
+
+    @property
+    def data(self) -> str:
+        return self._p("var/lib/rancher/k3s")
+
+    @property
+    def config(self) -> str:
+        return self._p("etc/rancher/k3s/config.yaml")
+
+    @property
+    def kubeconfig(self) -> str:
+        return self._p("etc/rancher/k3s/k3s.yaml")
+
+    @property
+    def manifests(self) -> str:
+        return os.path.join(self.data, "server/manifests")
+
+    @property
+    def images(self) -> str:
+        return os.path.join(self.data, "agent/images")
+
+    @property
+    def db(self) -> str:
+        return os.path.join(self.data, "server/db")
+
+    @property
+    def templates(self) -> str:
+        return self._p("usr/share/mios/k3s")
+
+    @property
+    def install_env(self) -> str:
+        return self._p("etc/mios/install.env")
+
+    @property
+    def state(self) -> str:
+        return self._p("var/lib/mios/k3s")
+
+    @property
+    def kvm(self) -> str:
+        return self._p("dev/kvm")
+
+
+@dataclasses.dataclass(frozen=True)
+class Identity:
+    name: str                    # the tailnet (MagicDNS) name, the node name
+    fqdn: str                    # name.<tailnet>.ts.net, or "" when unknown
+    node_ip: str                 # one address, or one per family separated by a comma
+    peers: dict                  # tailnet name -> tailnet IPv4 of every other machine
+
+
+@dataclasses.dataclass(frozen=True)
+class Role:
+    kind: str                    # "server" or "agent"
+    voter: bool                  # holds a vote in the cluster's data store
+    etcd: bool                   # the cluster runs embedded etcd (three voters)
+    cluster_init: bool           # this server turns its data into the first etcd member
+    server: str                  # the machine a joining server or agent dials; "" for the first
+
+
+# --------------------------------------------------------------------------- settings
+
+def load() -> dict:
+    return mios_toml.load_host()
+
+
+def k3s_table(data: dict) -> dict:
+    return mios_toml.section(data, "k3s")
+
+
+def machines_of(data: dict) -> list:
+    raw = k3s_table(data).get("machines") or []
+    if not isinstance(raw, list) or not all(isinstance(m, str) for m in raw):
+        raise Refused("[k3s].machines must be a list of tailnet names")
+    names = [m.strip() for m in raw if m.strip()]
+    if len(set(names)) != len(names):
+        raise Refused("[k3s].machines names a machine twice")
+    return names
+
+
+def port(data: dict, key: str) -> int:
+    value = (data.get("ports") or {}).get(key)
+    if not isinstance(value, int):
+        raise Refused(f"[ports].{key} is not set")
+    return value
+
+
+# --------------------------------------------------------------------------- roles
+
+def voters(machines: list) -> list:
+    """The machines that vote: the first alone below three machines, the first three from three on."""
+    if not machines:
+        return []
+    return list(machines[:3]) if len(machines) >= 3 else [machines[0]]
+
+
+def compute_role(machines: list, me: str, join_via: str = "", has_data: bool = True) -> Role:
+    """This machine's role from the one membership list. Never two voters: a second voter
+    makes the cluster fail more often than one (ADR-0032, test 2). has_data: this machine
+    holds K3s data (SQLite or an etcd member); the first voter without any joins the others
+    instead of making a second, empty cluster beside theirs."""
+    if not machines:
+        return Role("server", voter=True, etcd=False, cluster_init=False, server="")
+    if me not in machines:
+        raise Refused(f"this machine ({me}) is not in [k3s].machines {machines}; add it there on every "
+                      "machine, or empty the list on this one to run K3s alone")
+    etcd = len(machines) >= 3
+    if me not in voters(machines):
+        return Role("agent", voter=False, etcd=etcd, cluster_init=False, server=machines[0])
+    if me == machines[0]:
+        if join_via:
+            return Role("server", voter=True, etcd=etcd, cluster_init=False, server=join_via)
+        if etcd and not has_data:
+            return Role("server", voter=True, etcd=True, cluster_init=False, server=machines[1])
+        return Role("server", voter=True, etcd=etcd, cluster_init=etcd, server="")
+    return Role("server", voter=True, etcd=True, cluster_init=False, server=join_via or machines[0])
+
+
+# --------------------------------------------------------------------------- identity
+
+def run(argv: list, *, timeout: float = 30, check: bool = True, input_text: str | None = None) -> str:
+    done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, input=input_text)
+    if check and done.returncode != 0:
+        raise RuntimeError(f"{' '.join(argv[:3])} failed: {(done.stderr or done.stdout).strip()[:300]}")
+    return done.stdout
+
+
+def parse_node_ip(value: str) -> str:
+    """[k3s].node_ip: one unicast address, or one per IP family separated by a comma."""
+    try:
+        addresses = [ipaddress.ip_address(v.strip()) for v in value.split(",")]
+    except ValueError as exc:
+        raise Refused("[k3s].node_ip must hold IP addresses") from exc
+    bad = any(a.is_unspecified or a.is_loopback or a.is_multicast for a in addresses)
+    if bad or len(addresses) > 2 or (len(addresses) == 2 and addresses[0].version == addresses[1].version):
+        raise Refused("[k3s].node_ip must be one unicast address, or one per IP family")
+    return ",".join(str(a) for a in addresses)
+
+
+def _label(dns_name: str) -> str:
+    return dns_name.rstrip(".").split(".", 1)[0].lower() if dns_name else ""
+
+
+def tailnet_identity(data: dict, runner=run) -> Identity:
+    """Name and address from Tailscale; [k3s].node_ip overrides the address."""
+    status = json.loads(runner(["tailscale", "status", "--json"]))
+    me = status.get("Self") or {}
+    name = _label(me.get("DNSName", "")) or (me.get("HostName") or "").lower()
+    if not name:
+        raise Refused("Tailscale reports no name for this machine; log it in to the tailnet first")
+    peers = {}
+    for peer in (status.get("Peer") or {}).values():
+        ipv4 = [a for a in peer.get("TailscaleIPs") or [] if ":" not in a]
+        if _label(peer.get("DNSName", "")) and ipv4:
+            peers[_label(peer["DNSName"])] = ipv4[0]
+    override = str(k3s_table(data).get("node_ip") or "").strip()
+    if override:
+        node_ip = parse_node_ip(override)
+    else:
+        found = runner(["tailscale", "ip", "-4"]).split()
+        if not found:
+            raise Refused("Tailscale has no IPv4 address for this machine")
+        node_ip = found[0]
+    return Identity(name=name, fqdn=(me.get("DNSName") or "").rstrip("."), node_ip=node_ip, peers=peers)
+
+
+def selinux_ready(paths: Paths, runner=run) -> bool:
+    """K3s's SELinux mode needs the policy enforcing and the k3s module loaded."""
+    try:
+        with open(os.path.join(paths.root, "sys/fs/selinux/enforce"), encoding="ascii") as fh:
+            if fh.read().strip() != "1":
+                return False
+        modules = runner(["semodule", "-l"], check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return any(line.split()[:1] == ["k3s"] for line in modules.splitlines())
+
+
+def lan_label(runner=run) -> str:
+    """The home network this machine sits in, as a label value (192.168.1.0-24): kube-vip
+    can only move an address between machines of one such network."""
+    try:
+        routes = json.loads(runner(["ip", "-j", "-4", "route", "show", "default"], check=False) or "[]")
+        dev = next((r["dev"] for r in routes if r.get("dev")), "")
+        if not dev:
+            return ""
+        addrs = json.loads(runner(["ip", "-j", "-4", "addr", "show", "dev", dev], check=False) or "[]")
+        for link in addrs:
+            for info in link.get("addr_info") or []:
+                if info.get("family") == "inet":
+                    net = ipaddress.ip_network(f"{info['local']}/{info['prefixlen']}", strict=False)
+                    return f"{net.network_address}-{net.prefixlen}"
+    except (ValueError, KeyError, StopIteration, subprocess.SubprocessError, OSError):
+        return ""
+    return ""
+
+
+# --------------------------------------------------------------------------- config.yaml
+
+def node_labels(data: dict, role: Role, paths: Paths, lan: str) -> list:
+    names = mios_toml.section(data, "k3s.labels")
+    labels = []
+    if names.get("voter"):
+        labels.append(f"{names['voter']}={'true' if role.voter else 'false'}")
+    if names.get("kvm") and os.path.exists(paths.kvm):
+        labels.append(f"{names['kvm']}=true")
+    if names.get("lan") and lan:
+        labels.append(f"{names['lan']}={lan}")
+    return labels
+
+
+def render_config(data: dict, ident: Identity, role: Role, *, selinux: bool, labels: list) -> str:
+    """config.yaml for `k3s server` or `k3s agent`. Each value is written as JSON, which is YAML."""
+    k3s = k3s_table(data)
+    api = port(data, "k3s_api")
+    out = ["# Written by /usr/libexec/mios/mios-k3s start from mios.toml [k3s] at every start.",
+           "# Change mios.toml, not this file. The join token comes from K3S_TOKEN (/etc/mios/secrets/k3s.env)."]
+
+    def put(key, value):
+        out.append(f"{key}: {json.dumps(value)}")
+
+    put("node-name", ident.name)
+    put("node-ip", ident.node_ip)
+    if k3s.get("flannel_iface"):
+        put("flannel-iface", k3s["flannel_iface"])
+    put("selinux", bool(selinux))
+    if labels:
+        put("node-label", labels)
+    if role.server:
+        put("server", f"https://{role.server}:{api}")
+    if role.kind == "server":
+        put("https-listen-port", api)
+        put("write-kubeconfig-mode", "0600")
+        for key in ("cluster_cidr", "service_cidr"):
+            if k3s.get(key):
+                put(key.replace("_", "-"), str(k3s[key]))
+        put("disable", [str(d) for d in k3s.get("disable") or []])
+        sans = [ident.name] + ([ident.fqdn] if ident.fqdn and ident.fqdn != ident.name else [])
+        vip = str(mios_toml.section(data, "k3s.vip").get("address") or "").strip()
+        if vip:
+            sans.append(vip)
+        put("tls-san", sans)
+        if role.cluster_init:
+            put("cluster-init", True)
+    return "\n".join(out) + "\n"
+
+
+# --------------------------------------------------------------------------- manifests
+
+def part_switches(data: dict) -> dict:
+    """{part folder: SSOT key that switches it on}; a folder not listed uses [k3s.<folder>].enabled."""
+    return {str(k): str(v) for k, v in mios_toml.section(data, "k3s.parts").items()}
+
+
+def part_enabled(data: dict, part: str) -> bool:
+    key = part_switches(data).get(part, f"k3s.{part}.enabled")
+    cur = data
+    for piece in key.split("."):
+        cur = cur.get(piece) if isinstance(cur, dict) else None
+    if isinstance(cur, str):
+        return bool(cur.strip())
+    return cur is True
+
+
+def part_program(data: dict, part: str) -> str:
+    """[k3s.programs].<part>: a program that adds manifests (`render --out <folder>`) and images
+    (`images`) to an enabled part, or ""."""
+    return str(mios_toml.section(data, "k3s.programs").get(part) or "")
+
+
+def program_files(program: str) -> dict:
+    """{file: text} that `<program> render --out <scratch folder>` writes. A program that reports a
+    problem (exit 1) still wrote the files it could; one that cannot run raises RuntimeError."""
+    with tempfile.TemporaryDirectory(prefix="mios-k3s-part-") as folder:
+        try:
+            done = subprocess.run([program, "render", "--out", folder], capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise RuntimeError(f"{program}: {exc}") from exc
+        for line in (done.stderr or "").splitlines():
+            log(line)
+        if done.returncode not in (0, 1):
+            raise RuntimeError(f"{program} render: exit {done.returncode}")
+        return {f: read_text(os.path.join(folder, f)) for f in sorted(os.listdir(folder)) if f.endswith(".yaml")}
+
+
+def program_images(program: str) -> list:
+    """The images `<program> images` names, one per line."""
+    return [ln.strip() for ln in run([program, "images"], timeout=60).splitlines() if ln.strip()]
+
+
+def parts(paths: Paths) -> list:
+    try:
+        return sorted(d for d in os.listdir(paths.templates)
+                      if os.path.isdir(os.path.join(paths.templates, d)) and not d.startswith("."))
+    except FileNotFoundError:
+        return []
+
+
+def read_text(path: str) -> str:
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def read_env(path: str) -> dict:
+    """KEY=VALUE lines of a systemd environment file; quotes around a value are removed."""
+    env = {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                value = value.strip()
+                if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+                    value = value[1:-1]
+                env[key.strip()] = value
+    except FileNotFoundError:
+        pass
+    return env
+
+
+def _flatten(prefix: str, table: dict, out: dict) -> None:
+    for key, value in table.items():
+        name = f"{prefix}_{re.sub(r'[^A-Za-z0-9]', '_', str(key)).upper()}"
+        if isinstance(value, dict):
+            _flatten(name, value, out)
+        elif isinstance(value, bool):
+            out[name] = "true" if value else "false"
+        elif isinstance(value, (str, int, float)):
+            out[name] = str(value)
+
+
+def variables(data: dict, paths: Paths) -> dict:
+    """The rendered environment, plus every [k3s] value read here (an empty one included,
+    which the environment file leaves out)."""
+    env = read_env(paths.install_env)
+    _flatten("MIOS_K3S", k3s_table(data), env)
+    return env
+
+
+def render_text(text: str, env: dict) -> str:
+    missing = sorted({m for m in PLACEHOLDER.findall(text) if m not in env})
+    if missing:
+        raise KeyError(", ".join(missing))
+    return PLACEHOLDER.sub(lambda m: env[m.group(1)], text)
+
+
+def _write(path: str, text: str, mode: int = 0o600) -> bool:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            if fh.read() == text and (os.stat(path).st_mode & 0o777) == mode:
+                return False
+    except FileNotFoundError:
+        pass
+    mios_toml.write_atomic(path, text, mode=mode)
+    return True
+
+
+def render_parts(data: dict, paths: Paths) -> dict:
+    """Write the manifests of enabled parts as server/manifests/mios-<part>-<file>.yaml and take
+    away those of disabled parts. K3s deletes nothing itself, so a removed file is kept under
+    the state folder until `start --ready` has deleted its objects. Returns {part: verdict}."""
+    env = variables(data, paths)
+    os.makedirs(paths.manifests, exist_ok=True)
+    wanted, result = set(), {}
+    for part in parts(paths):
+        folder = os.path.join(paths.templates, part)
+        files = sorted(f for f in os.listdir(folder) if f.endswith(".yaml"))
+        if not part_enabled(data, part):
+            result[part] = "off"
+            continue
+        program = part_program(data, part)
+        try:
+            rendered = {f"mios-{part}-{f}": render_text(read_text(os.path.join(folder, f)), env) for f in files}
+            if program:
+                rendered.update({f"mios-{part}-{f}": text for f, text in program_files(program).items()})
+        except (KeyError, RuntimeError) as exc:
+            why = f"no value for {exc}" if isinstance(exc, KeyError) else str(exc)
+            log(f"{part}: not rendered, {why}; its running objects are left alone")
+            wanted |= {n for n in os.listdir(paths.manifests) if n.startswith(f"mios-{part}-")}
+            result[part] = "unresolved"
+            continue
+        for name, text in rendered.items():
+            _write(os.path.join(paths.manifests, name), text)
+        wanted |= set(rendered)
+        result[part] = "on"
+    removed = os.path.join(paths.state, "removed")
+    for name in sorted(os.listdir(paths.manifests)):
+        if name.startswith("mios-") and name.endswith(".yaml") and name not in wanted:
+            os.makedirs(removed, mode=0o700, exist_ok=True)
+            os.replace(os.path.join(paths.manifests, name), os.path.join(removed, name))
+            log(f"took away {name}; its objects are deleted once K3s is ready")
+    return result
+
+
+def drop_manifests(paths: Paths) -> None:
+    """An agent runs no manifests: move any a former server role left behind."""
+    if not os.path.isdir(paths.manifests):
+        return
+    for name in sorted(os.listdir(paths.manifests)):
+        if name.startswith("mios-") and name.endswith(".yaml"):
+            os.makedirs(os.path.join(paths.state, "removed"), mode=0o700, exist_ok=True)
+            os.replace(os.path.join(paths.manifests, name), os.path.join(paths.state, "removed", name))
+
+
+def _kept(doc: str, keep_label: str) -> bool:
+    """The document carries the label [k3s.labels].keep = "true" (a disk VM's disk)."""
+    return bool(keep_label) and bool(re.search(
+        rf"""(?m)^\s*["']?{re.escape(keep_label)}["']?:\s*["']?true["']?\s*$""", doc))
+
+
+def without_namespaces(text: str, keep_label: str = "") -> str:
+    """The documents of a manifest except Namespace objects, which other parts keep, and objects
+    labelled keep_label=true, which only the owner deletes."""
+    docs = re.split(r"(?m)^---\s*$", text)
+    return "\n---\n".join(d for d in docs if d.strip() and not re.search(r"(?m)^kind:\s*Namespace\s*$", d)
+                          and not _kept(d, keep_label))
+
+
+def kept_objects(text: str, keep_label: str) -> list:
+    """kind/name of each object in a manifest labelled keep_label=true."""
+    out = []
+    for doc in re.split(r"(?m)^---\s*$", text):
+        if _kept(doc, keep_label):
+            kind = re.search(r"(?m)^kind:\s*[\"']?([A-Za-z]+)", doc)
+            name = re.search(r"(?m)^\s{2}name:\s*[\"']?([^\"'\s]+)", doc)
+            out.append(f"{kind.group(1) if kind else '?'}/{name.group(1) if name else '?'}")
+    return out
+
+
+# --------------------------------------------------------------------------- images
+
+def images_of(paths: Paths, data: dict) -> dict:
+    """{part: [image]} of the enabled parts: the image: lines of their rendered manifests,
+    plus the lines of an optional images.list (images an operator starts itself)."""
+    env = variables(data, paths)
+    out = {}
+    for part in parts(paths):
+        if not part_enabled(data, part):
+            continue
+        folder = os.path.join(paths.templates, part)
+        found = []
+        for name in sorted(os.listdir(folder)):
+            if not (name.endswith(".yaml") or name == "images.list"):
+                continue
+            try:
+                text = render_text(read_text(os.path.join(folder, name)), env)
+            except KeyError:
+                continue
+            if name == "images.list":
+                found += [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
+            else:
+                found += [m.strip().strip("\"'") for m in re.findall(r"(?m)^\s*-?\s*image:\s*(\S+)\s*$", text)]
+        program = part_program(data, part)
+        if program:
+            try:
+                found += program_images(program)
+            except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                log(f"{part}: {program} named no images: {exc}")
+        out[part] = sorted(set(found))
+    return out
+
+
+def sync_images(data: dict, paths: Paths, runner=run) -> None:
+    """Hand the images of enabled parts from the bound Podman store to K3s. K3s imports every
+    archive in agent/images at start; nothing is pulled (Laws 3 and 12)."""
+    store = str(mios_toml.section(data, "build.bake").get("additional_image_store") or "")
+    podman = ["podman"] + ([f"--storage-opt=additionalimagestore={store}"] if store else [])
+    os.makedirs(paths.images, exist_ok=True)
+    record_path = os.path.join(paths.state, "images.json")
+    try:
+        record = json.loads(read_text(record_path))
+    except (OSError, ValueError):
+        record = {}
+    keep = {}
+    for part, images in images_of(paths, data).items():
+        for image in images:
+            archive = f"mios-{part}-{re.sub(r'[^A-Za-z0-9._-]', '_', image)}.tar"
+            target = os.path.join(paths.images, archive)
+            try:
+                image_id = runner(podman + ["image", "inspect", "--format", "{{.Id}}", image]).strip()
+            except (RuntimeError, subprocess.SubprocessError) as exc:
+                log(f"{image} is not in the bound image store, so {part} cannot start until it is: {exc}")
+                continue
+            keep[archive] = image_id
+            if record.get(archive) == image_id and os.path.exists(target):
+                continue
+            partial = target + ".part"
+            try:
+                runner(podman + ["image", "save", "--format", "docker-archive", "-o", partial, image], timeout=600)
+                os.replace(partial, target)
+                log(f"handed {image} to K3s")
+            except (RuntimeError, subprocess.SubprocessError) as exc:
+                log(f"could not hand {image} to K3s: {exc}")
+                keep.pop(archive, None)
+            finally:
+                if os.path.exists(partial):
+                    os.unlink(partial)
+    for name in os.listdir(paths.images):
+        if name.startswith("mios-") and name.endswith(".tar") and name not in keep:
+            os.unlink(os.path.join(paths.images, name))
+    os.makedirs(paths.state, mode=0o700, exist_ok=True)
+    _write(record_path, json.dumps(keep, indent=1, sort_keys=True) + "\n")
+
+
+# --------------------------------------------------------------------------- firewall
+
+def firewall_rules(data: dict, role: Role) -> list:
+    """(protocol, port or range) this machine opens to the cluster's machines."""
+    api = (data.get("ports") or {}).get("k3s_api")
+    etcd = (data.get("ports") or {}).get("k3s_etcd")
+    peer = (data.get("ports") or {}).get("k3s_etcd_peer")
+    vxlan = (data.get("ports") or {}).get("k3s_vxlan")
+    kubelet = (data.get("ports") or {}).get("k3s_kubelet")
+    if not all(isinstance(p, int) for p in (api, etcd, peer, vxlan, kubelet)):
+        raise Refused("[ports] lacks a K3s port (k3s_api, k3s_etcd, k3s_etcd_peer, k3s_vxlan, k3s_kubelet)")
+    rules = [("udp", str(vxlan)), ("tcp", str(kubelet))]
+    if role.kind == "server":
+        rules[:0] = [("tcp", str(api)), ("tcp", f"{etcd}-{peer}")]
+    return rules
+
+
+def pod_sources(data: dict) -> list:
+    """[k3s].cluster_cidr and service_cidr: where pod traffic comes from when it reaches the host."""
+    out = []
+    for key in ("cluster_cidr", "service_cidr"):
+        value = str(k3s_table(data).get(key) or "").strip()
+        if value:
+            try:
+                out.append(str(ipaddress.ip_network(value)))
+            except ValueError as exc:
+                raise Refused(f"[k3s].{key} is not a network: {value!r}") from exc
+    return out
+
+
+def cluster_addresses(data: dict, ident: Identity) -> list:
+    out = []
+    for name in machines_of(data):
+        if name == ident.name:
+            out.append(ident.node_ip.split(",")[0])
+        elif name in ident.peers:
+            out.append(ident.peers[name])
+        else:
+            log(f"{name} is not on the tailnet now; it is let in once it is")
+    return sorted(set(a for a in out if ":" not in a))
+
+
+def sync_firewall(data: dict, role: Role, ident: Identity, runner=run) -> None:
+    """Fill the ipset with the cluster machines' tailnet addresses and open the cluster ports to
+    that ipset alone, now and across firewalld reloads. Tailscale accepts tailnet sources only on
+    tailscale0, so these rules match nothing that arrives on another interface."""
+    name = str(k3s_table(data).get("ipset") or "")
+    if not name or not shutil.which("firewall-cmd"):
+        log("firewalld or [k3s].ipset is missing: no cluster ports opened")
+        return
+    if runner(["firewall-cmd", "--state"], check=False).strip() != "running":
+        log("firewalld is not running: no cluster ports opened")
+        return
+    pod_zone = str(k3s_table(data).get("pod_zone") or "")
+    if pod_sources(data) and not pod_zone:
+        raise Refused("[k3s].pod_zone is empty: pod traffic would be dropped by firewalld")
+    iface = str(k3s_table(data).get("flannel_iface") or "")
+    zone = (runner(["firewall-cmd", f"--get-zone-of-interface={iface}"], check=False).strip() if iface else "")
+    zone = zone or runner(["firewall-cmd", "--get-default-zone"]).strip()
+    want = set(cluster_addresses(data, ident))
+    for scope in (["--permanent"], []):
+        have = set(runner(["firewall-cmd", *scope, f"--ipset={name}", "--get-entries"], check=False).split())
+        for addr in sorted(want - have):
+            runner(["firewall-cmd", *scope, f"--ipset={name}", f"--add-entry={addr}"])
+        for addr in sorted(have - want):
+            runner(["firewall-cmd", *scope, f"--ipset={name}", f"--remove-entry={addr}"])
+        for proto, ports in firewall_rules(data, role):
+            rule = f'rule family="ipv4" source ipset="{name}" port port="{ports}" protocol="{proto}" accept'
+            if runner(["firewall-cmd", *scope, f"--zone={zone}", f"--query-rich-rule={rule}"],
+                      check=False).strip() != "yes":
+                runner(["firewall-cmd", *scope, f"--zone={zone}", f"--add-rich-rule={rule}"])
+        for source in pod_sources(data):
+            if runner(["firewall-cmd", *scope, f"--zone={pod_zone}", f"--query-source={source}"],
+                      check=False).strip() != "yes":
+                runner(["firewall-cmd", *scope, f"--zone={pod_zone}", f"--add-source={source}"])
+
+
+# --------------------------------------------------------------------------- check
+
+def measure(directory: str, count: int, size: int) -> list:
+    """Milliseconds of `count` writes of `size` bytes, each made durable with fdatasync, like the
+    fio test the etcd hardware guide points to."""
+    path = os.path.join(directory, f".mios-k3s-check-{os.getpid()}")
+    block = os.urandom(size)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    samples = []
+    try:
+        for _ in range(count):
+            t0 = time.perf_counter()
+            os.write(fd, block)
+            os.fdatasync(fd)
+            samples.append((time.perf_counter() - t0) * 1000.0)
+    finally:
+        os.close(fd)
+        os.unlink(path)
+    return samples
+
+
+def percentile(samples: list, pct: float) -> float:
+    """Nearest-rank percentile."""
+    if not samples:
+        raise ValueError("no samples")
+    ordered = sorted(samples)
+    rank = max(1, -(-len(ordered) * pct // 100))
+    return ordered[int(rank) - 1]
+
+
+def verdict(samples: list, limit_ms: float) -> dict:
+    p99 = percentile(samples, 99)
+    return {"count": len(samples), "avg_ms": round(sum(samples) / len(samples), 3),
+            "p99_ms": round(p99, 3), "max_ms": round(max(samples), 3),
+            "limit_ms": limit_ms, "pass": p99 < limit_ms}
+
+
+def fsync_limit(data: dict) -> float:
+    value = k3s_table(data).get("fsync_p99_ms")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        raise Refused("[k3s].fsync_p99_ms must be a positive number of milliseconds")
+    return float(value)
+
+
+def check(args, data: dict, paths: Paths) -> int:
+    limit = float(args.limit_ms) if args.limit_ms is not None else fsync_limit(data)
+    directory = args.dir or paths.data
+    result = verdict(measure(directory, args.count, args.size), limit)
+    result["dir"] = directory
+    if args.json:
+        print(json.dumps(result, sort_keys=True))
+    else:
+        print(f"{result['count']} synchronous writes in {directory}: average {result['avg_ms']} ms, "
+              f"p99 {result['p99_ms']} ms, slowest {result['max_ms']} ms. Limit for a voter: p99 under "
+              f"{limit:g} ms ([k3s].fsync_p99_ms). {'PASS' if result['pass'] else 'FAIL'}")
+    return 0 if result["pass"] else 1
+
+
+# --------------------------------------------------------------------------- start
+
+def etcd_member(paths: Paths) -> bool:
+    return os.path.isdir(os.path.join(paths.db, "etcd", "member"))
+
+
+def has_data(paths: Paths) -> bool:
+    """K3s data to keep here: the SQLite store of a lone server, or an etcd member."""
+    return etcd_member(paths) or os.path.exists(os.path.join(paths.db, "state.db"))
+
+
+def join_via(paths: Paths) -> str:
+    try:
+        return read_text(os.path.join(paths.state, "join-via")).strip()
+    except FileNotFoundError:
+        return ""
+
+
+def prepare(data: dict, paths: Paths, ident: Identity, runner=run) -> Role:
+    """Everything before K3s starts. Returns the role to exec."""
+    via = join_via(paths)
+    if via and etcd_member(paths):
+        os.unlink(os.path.join(paths.state, "join-via"))
+        via = ""
+    role = compute_role(machines_of(data), ident.name, via, has_data(paths))
+    if role.voter and role.etcd and role.server and not via and ident.name == machines_of(data)[0]:
+        log(f"no K3s data here, so this first voter joins {role.server} instead of starting a second cluster")
+    if role.etcd and role.voter and not etcd_member(paths):
+        limit = fsync_limit(data)
+        os.makedirs(paths.data, exist_ok=True)
+        result = verdict(measure(paths.data, 300, 2300), limit)
+        if not result["pass"]:
+            raise Refused(f"this disk is too slow to vote: p99 {result['p99_ms']} ms, limit {limit:g} ms "
+                          "([k3s].fsync_p99_ms). Give K3s a disk of its own ([k3s].volume) or list this "
+                          "machine after the third in [k3s].machines")
+        stale = os.path.join(paths.db, "etcd", "name")
+        if os.path.exists(stale):
+            os.unlink(stale)
+            log("removed the stale etcd member name before the first etcd start")
+    selinux = selinux_ready(paths, runner)
+    labels = node_labels(data, role, paths, lan_label(runner))
+    os.makedirs(os.path.dirname(paths.config), exist_ok=True)
+    _write(paths.config, render_config(data, ident, role, selinux=selinux, labels=labels))
+    for step, call in (("firewall", lambda: sync_firewall(data, role, ident, runner)),
+                       ("images", lambda: sync_images(data, paths, runner))):
+        try:
+            call()
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            log(f"{step}: {exc}")
+    if role.kind == "server":
+        for part, state in render_parts(data, paths).items():
+            log(f"part {part}: {state}")
+    else:
+        drop_manifests(paths)
+    return role
+
+
+def start(args, data: dict, paths: Paths) -> int:
+    if args.ready:
+        return ready(data, paths)
+    ident = tailnet_identity(data)
+    role = prepare(data, paths, ident)
+    log(f"{ident.name} ({ident.node_ip}) starts as {role.kind}"
+        + (", voter" if role.voter else "") + (f", joining {role.server}" if role.server else ""))
+    os.execv(paths.k3s, [paths.k3s, role.kind])
+    return 1  # not reached
+
+
+def kubectl(paths: Paths, *argv: str, timeout: float = 30, check: bool = True, input_text=None) -> str:
+    return run([paths.k3s, "kubectl", "--kubeconfig", paths.kubeconfig, *argv],
+               timeout=timeout, check=check, input_text=input_text)
+
+
+def ready(data: dict, paths: Paths) -> int:
+    """After K3s says it is ready, on a server: delete the objects of parts that were switched off,
+    and once, the node of the old container and its dead pods."""
+    if not os.path.exists(paths.kubeconfig):
+        return 0  # an agent
+    removed = os.path.join(paths.state, "removed")
+    keep_label = str(mios_toml.section(data, "k3s.labels").get("keep") or "")
+    for name in sorted(os.listdir(removed)) if os.path.isdir(removed) else []:
+        path = os.path.join(removed, name)
+        try:
+            text = read_text(path)
+            body = without_namespaces(text, keep_label)
+            if body.strip():
+                kubectl(paths, "delete", "--ignore-not-found", "--wait=false", "-f", "-", input_text=body)
+            kept = kept_objects(text, keep_label)
+            if kept:
+                # K3s may own what an add-on applied; deleting the add-on could take the kept objects along.
+                log(f"kept {', '.join(kept)} ({keep_label}=true) and the add-on record {name[:-len('.yaml')]}; "
+                    "delete them yourself when they are no longer needed")
+            else:
+                kubectl(paths, "delete", "addons.k3s.cattle.io", "-n", "kube-system", "--ignore-not-found",
+                        name[:-len(".yaml")])
+            os.unlink(path)
+            log(f"deleted what {name} had started")
+        except (RuntimeError, subprocess.SubprocessError) as exc:
+            log(f"{name}: delete again at the next start: {exc}")
+    retire_old_node(data, paths)
+    return 0
+
+
+def retire_old_node(data: dict, paths: Paths) -> None:
+    """The container's node kept the Podman pod's name. Once, and only while it is NotReady,
+    delete its dead pods in default/ and the node itself."""
+    old = str(k3s_table(data).get("retired_node") or "")
+    done = os.path.join(paths.state, "retired-node-done")
+    if not old or os.path.exists(done):
+        return
+    try:
+        out = kubectl(paths, "get", "node", old, "-o", "json", "--ignore-not-found")
+        if out.strip():
+            conditions = json.loads(out).get("status", {}).get("conditions") or []
+            ready_now = any(c.get("type") == "Ready" and c.get("status") == "True" for c in conditions)
+            if ready_now:
+                log(f"node {old} is Ready, so it is left alone")
+                return
+            kubectl(paths, "delete", "pod", "-n", "default", f"--field-selector=spec.nodeName={old}",
+                    "--force", "--grace-period=0", "--ignore-not-found")
+            kubectl(paths, "delete", "node", old, "--ignore-not-found")
+            log(f"deleted the old node {old} and its dead pods")
+    except (RuntimeError, subprocess.SubprocessError, ValueError) as exc:
+        log(f"old node {old}: try again at the next start: {exc}")
+        return
+    os.makedirs(paths.state, mode=0o700, exist_ok=True)
+    _write(done, datetime.datetime.now(datetime.timezone.utc).isoformat() + "\n")
+
+
+# --------------------------------------------------------------------------- alone / rejoin
+
+def answers(host: str, ports: list, timeout: float = 3.0) -> int:
+    """The first port on host that accepts a connection, or 0."""
+    for p in ports:
+        try:
+            with socket.create_connection((host, p), timeout=timeout):
+                return p
+        except OSError:
+            continue
+    return 0
+
+
+def alone(data: dict, paths: Paths, probe=answers, runner=run) -> int:
+    ident = tailnet_identity(data, runner)
+    role = compute_role(machines_of(data), ident.name)
+    if not (role.voter and role.etcd):
+        raise Refused("only one of three voters can be made a cluster of one; this machine is not one")
+    for other in voters(machines_of(data)):
+        if other == ident.name:
+            continue
+        host = ident.peers.get(other, other)
+        hit = probe(host, [port(data, "k3s_etcd"), port(data, "k3s_api")])
+        if hit:
+            raise Refused(f"{other} answers on port {hit}, so it still votes. Nothing was changed")
+    runner(["systemctl", "stop", "mios-k3s.service"], timeout=300)
+    try:
+        runner([paths.k3s, "server", "--cluster-reset"], timeout=900)
+    finally:
+        runner(["systemctl", "start", "--no-block", "mios-k3s.service"])
+    print(f"{ident.name} is now a cluster of one. On each other voter run: mios-k3s rejoin --via {ident.name}")
+    return 0
+
+
+def rejoin(args, data: dict, paths: Paths, runner=run) -> int:
+    ident = tailnet_identity(data, runner)
+    machines = machines_of(data)
+    role = compute_role(machines, ident.name)
+    if not (role.voter and role.etcd):
+        raise Refused("only a voter of a three-voter cluster rejoins; an agent reconnects by itself")
+    via = (args.via or "").strip()
+    if ident.name == machines[0] and not via:
+        raise Refused(f"{ident.name} is the first machine; name the voter it joins: mios-k3s rejoin --via NAME")
+    if via and via not in voters(machines):
+        raise Refused(f"{via} is not a voter in [k3s].machines")
+    if via == ident.name:
+        raise Refused("a machine cannot join itself")
+    runner(["systemctl", "stop", "mios-k3s.service"], timeout=300)
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    if os.path.isdir(paths.db):
+        os.replace(paths.db, f"{paths.db}-old-{stamp}")
+    if via:
+        os.makedirs(paths.state, mode=0o700, exist_ok=True)
+        _write(os.path.join(paths.state, "join-via"), via + "\n")
+    runner(["systemctl", "start", "--no-block", "mios-k3s.service"])
+    print(f"{ident.name} joins again; the old database is {paths.db}-old-{stamp}")
+    return 0
+
+
+# --------------------------------------------------------------------------- token
+
+def token(args, data: dict, paths: Paths) -> int:
+    headlamp = mios_toml.section(data, "k3s.headlamp")
+    value = kubectl(paths, "create", "token", str(headlamp.get("owner_account")),
+                    "-n", str(k3s_table(data).get("namespace")),
+                    f"--duration={headlamp.get('token_duration')}").strip()
+    if args.json:
+        print(json.dumps({"token": value, "port": port(data, "headlamp"),
+                          "loopback": str((data.get("network") or {}).get("loopback") or ""),
+                          "duration": headlamp.get("token_duration")}))
+    else:
+        print(value)
+    return 0
+
+
+# --------------------------------------------------------------------------- main
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog=PROG, description=__doc__.split("\n", 1)[0])
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("start")
+    p.add_argument("--ready", action="store_true")
+    p = sub.add_parser("check")
+    p.add_argument("--dir", default="")
+    p.add_argument("--count", type=int, default=300)
+    p.add_argument("--size", type=int, default=2300)
+    p.add_argument("--limit-ms", type=float, default=None)
+    p.add_argument("--json", action="store_true")
+    sub.add_parser("alone")
+    p = sub.add_parser("rejoin")
+    p.add_argument("--via", default="")
+    p = sub.add_parser("token")
+    p.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    paths, data = Paths(), load()
+    try:
+        if args.cmd == "start":
+            return start(args, data, paths)
+        if args.cmd == "check":
+            return check(args, data, paths)
+        if args.cmd == "alone":
+            return alone(data, paths)
+        if args.cmd == "rejoin":
+            return rejoin(args, data, paths)
+        return token(args, data, paths)
+    except Refused as exc:
+        log(f"refused: {exc}")
+        return 2
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as exc:
+        log(f"failed: {exc}")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

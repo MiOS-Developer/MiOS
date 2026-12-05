@@ -80,7 +80,6 @@ class QuadletSecretsHardener:
         # saves it, applied by mios-credential apply; a generated one locks every surface.
         default_keys = [
             "POSTGRES_PASSWORD",
-            "HA_PASSWORD",
             "POSTGRESQL_PASSWORD",
             "K3S_TOKEN",
             "RAG_OPENAI_API_KEY",

@@ -34,9 +34,9 @@ source "$LIB"
 # `mios.blade=hybrid` on the cmdline is the GENERATED karg, not a choice.
 export SSOT_TYPE="hybrid"
 export SSOT_FALLBACK="headless"
-export SSOT_ARCHETYPES="compute controller desktop endpoint ha-node headless hybrid k3s-master"
+export SSOT_ARCHETYPES="compute controller desktop endpoint headless hybrid k3s-master"
 export SSOT_CAPS_LEGAL="controller gpu-serving service-plane"
-export SSOT_ALIASES="ha=ha-node k3s=k3s-master"
+export SSOT_ALIASES="ha=k3s-master ha-node=k3s-master k3s=k3s-master"
 
 # Normal hardware for the ladder tests; the real _hw_demotion is exercised on
 # its own below, and re-stubbed to fire for the tier-precedence cases.
@@ -247,7 +247,8 @@ ok "role.conf is parsed, not executed"
 
 # --- aliases are data, not a case-statement glob ----------------------------
 [[ "$(_canon_role k3s)" == "k3s-master" ]] || die "alias k3s -> k3s-master failed"
-[[ "$(_canon_role ha)"  == "ha-node"    ]] || die "alias ha -> ha-node failed"
+[[ "$(_canon_role ha)"  == "k3s-master" ]] || die "alias ha -> k3s-master failed (the HA role is retired, ADR-0032)"
+[[ "$(_canon_role ha-node)" == "k3s-master" ]] || die "alias ha-node -> k3s-master failed"
 [[ "$(_canon_role k3sx)" == "k3sx"      ]] || die "k3sx must NOT glob onto k3s-master"
 ok "role aliases resolve exactly, no globbing"
 

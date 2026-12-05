@@ -1,0 +1,11 @@
+# AI-hint: Runs mios-vm-rescue.service every minute.
+# AI-related: mios-vm-rescue.service, timers.target
+[Unit]
+Description=Every minute: 'MiOS' rescue of K3s VMs
+
+[Timer]
+OnCalendar=minutely
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

@@ -3109,7 +3109,6 @@ check_composefs_projection() {
 
 check_cockpit_projection() {
     _run_deployment_projection cockpit
-    _run_deployment_projection ha-backend-preset
 }
 
 check_chrony_ptp_dropin() {

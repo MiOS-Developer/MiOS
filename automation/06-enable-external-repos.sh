@@ -72,12 +72,13 @@ fi
 # MIOS_DESKTOP_FLATPAKS / the Flatpak install path, never from an RPM repo. The
 
 if [[ ! -f "${REPO_DIR}/kubernetes.repo" ]]; then
-    # Kubernetes repo minor FLOATS from the k3s image-tag SSOT ([image.sidecars].k3s ->
-    # MIOS_K3S_VERSION / MIOS_K3S_IMAGE): rancher/k3s v1.36.2-k3s1 -> k8s stable v1.36, kept
-    # coordinated so a k3s bump cascades here automatically (no stale hardcoded minor).
-    _k8s_src="${MIOS_K3S_VERSION:-${MIOS_K3S_IMAGE:-v1.36.2}}"
-    _k8s_minor="$(printf '%s' "$_k8s_src" | grep -oE 'v?[0-9]+\.[0-9]+' | head -1 | tr -d 'v' || true)"
-    _k8s_minor="${_k8s_minor:-1.36}"
+    # Kubernetes repo minor FOLLOWS the K3s channel ([versions].k3s -> MIOS_VERSIONS_K3S, for
+    # example v1.36), so a K3s minor step moves this repo with it (no stale hardcoded minor).
+    _k8s_minor="$(printf '%s' "${MIOS_VERSIONS_K3S:-}" | grep -oE 'v?[0-9]+\.[0-9]+' | head -1 | tr -d 'v' || true)"
+    if [[ -z "$_k8s_minor" ]]; then
+        mios_err "[versions].k3s (MIOS_VERSIONS_K3S) names no minor channel; cannot pick the Kubernetes repo"
+        exit 1
+    fi
     mios_log "Enabling Kubernetes stable v${_k8s_minor} repo (floated from k3s SSOT)"
     cat > "${REPO_DIR}/kubernetes.repo" <<EOF
 [kubernetes]
