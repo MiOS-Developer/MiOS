@@ -79,7 +79,8 @@ pub struct Row {
 #[derive(Debug, Clone)]
 pub struct Extension {
     pub id: String,
-    pub agent: String,
+    /// The catalog row it fronts; None for a tool of the IDE itself ([ide.extensions].tools), which every IDE gets.
+    pub agent: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -360,7 +361,27 @@ fn parse_extensions(doc: &Value, known: &dyn Fn(&str) -> bool) -> Result<Extensi
                 "{at}.install {id}: agent {agent:?} is not an [agent_cli].tools row"
             ));
         }
-        install.push(Extension { id, agent });
+        install.push(Extension {
+            id,
+            agent: Some(agent),
+        });
+    }
+    let tools = match t.get("tools") {
+        Some(_) => tables(t, "tools", at)?,
+        None => Vec::new(),
+    };
+    for e in tools {
+        let id = text(e, "id", &format!("{at}.tools"))?;
+        let purpose = text(e, "purpose", &format!("{at}.tools"))?;
+        if !matches(EXTENSION, &id) || !ids.insert(id.to_ascii_lowercase()) {
+            return Err(format!(
+                "{at}.tools: {id:?} is not a unique publisher.name extension id"
+            ));
+        }
+        if purpose.trim().is_empty() {
+            return Err(format!("{at}.tools {id}: the purpose is empty"));
+        }
+        install.push(Extension { id, agent: None });
     }
     let mut terminal_only = Vec::new();
     for e in tables(t, "terminal_only", at)? {
@@ -745,15 +766,18 @@ pub fn plan(cfg: &Config, update: bool) -> Vec<Step> {
     steps
 }
 
-/// The extensions the IDE installs: those whose catalog row is selected.
+/// The extensions the IDE installs: its own tools, and those whose catalog row is selected.
 pub fn extensions(cfg: &Config) -> Vec<&Extension> {
-    if !cfg.enabled || !cfg.extensions.enabled {
+    if !cfg.extensions.enabled {
         return Vec::new();
     }
     cfg.extensions
         .install
         .iter()
-        .filter(|e| cfg.rows.iter().any(|r| r.name == e.agent))
+        .filter(|e| match &e.agent {
+            Some(agent) => cfg.enabled && cfg.rows.iter().any(|r| &r.name == agent),
+            None => true,
+        })
         .collect()
 }
 
@@ -776,7 +800,7 @@ pub fn plan_json(cfg: &Config, update: bool) -> Json {
                 "env": r.env,
                 "state": cfg.state.get(&r.name).cloned().unwrap_or_default(),
                 "local": cfg.local.contains_key(&r.name),
-                "extensions": extensions(cfg).iter().filter(|e| e.agent == r.name).map(|e| e.id.as_str()).collect::<Vec<_>>(),
+                "extensions": extensions(cfg).iter().filter(|e| e.agent.as_deref() == Some(r.name.as_str())).map(|e| e.id.as_str()).collect::<Vec<_>>(),
             })
         })
         .collect();
@@ -854,7 +878,7 @@ pub fn check(cfg: &Config) -> Result<String, String> {
             .extensions
             .install
             .iter()
-            .filter(|e| &e.agent == name)
+            .filter(|e| e.agent.as_ref() == Some(name))
             .count();
         let term = cfg
             .extensions
@@ -1696,6 +1720,51 @@ endpoint = "http://localhost:9/v1"
         );
         assert_eq!(cfg.prefix, PathBuf::from("/srv/agent-cli"));
         assert!(check(&cfg).is_ok());
+    }
+
+    #[test]
+    fn a_tool_of_the_ide_is_installed_whatever_agents_it_carries() {
+        let tool = "[ide.extensions]\ntools = [{ id = \"pub.containers\", purpose = \"the person's own containers\" }]\n";
+        let ids = |cfg: &Config| {
+            extensions(cfg)
+                .iter()
+                .map(|e| e.id.clone())
+                .collect::<Vec<_>>()
+        };
+        let cfg = config(&with(tool)).unwrap();
+        assert_eq!(
+            ids(&cfg),
+            ["pub.alpha-ext", "pub.beta-ext", "pub.containers"]
+        );
+        assert!(check(&cfg).is_ok(), "a tool fronts no catalog row");
+        let off = config(&with(&format!("{tool}[ide.agents]\nenabled = false\n"))).unwrap();
+        assert_eq!(ids(&off), ["pub.containers"]);
+        let none = config(&with(&format!("{tool}enabled = false\n"))).unwrap();
+        assert!(
+            extensions(&none).is_empty(),
+            "[ide.extensions].enabled = false installs nothing"
+        );
+        for bad in [
+            "[ide.extensions]\ntools = [{ id = \"pub.alpha-ext\", purpose = \"twice\" }]\n",
+            "[ide.extensions]\ntools = [{ id = \"pub.x\", purpose = \" \" }]\n",
+            "[ide.extensions]\ntools = [{ id = \"no-dot\", purpose = \"x\" }]\n",
+        ] {
+            assert!(config(&with(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_shipped_ide_works_with_the_persons_own_containers() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        ))
+        .unwrap();
+        let doc: Value = text.parse().unwrap();
+        let tools = doc["ide"]["extensions"]["tools"].as_array().unwrap();
+        assert!(tools
+            .iter()
+            .any(|t| t["id"].as_str() == Some("ms-azuretools.vscode-containers")));
     }
 
     #[test]

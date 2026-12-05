@@ -3,15 +3,17 @@
 # /usr/share/containers/systemd/mios-ide.container
 
 [Unit]
-After=network-online.target
+After=network-online.target podman.socket
 ConditionUser=!@system
 Description='MiOS' IDE: code-server in the full MiOS devcontainer image (rootless, the operator)
 Documentation=file:///usr/share/doc/mios/guides/ide.md
-Wants=network-online.target
+Wants=network-online.target podman.socket
 
 [Container]
 ContainerName=mios-ide
 Environment=MIOS_IDE=1
+Environment=MIOS_IDE_ROOT=/workspaces/MiOS
+Environment=CONTAINER_HOST=unix://%t/podman/podman.sock
 Exec=--bind-addr 127.0.0.1:${MIOS_PORTS_CODE_SERVER:-8900} --config /var/lib/mios/ide/.config/code-server/config.yaml --user-data-dir /var/lib/mios/ide/.local/share/code-server --extensions-dir /var/lib/mios/ide/.local/share/code-server/extensions --disable-telemetry --disable-update-check /workspaces/MiOS/mios.code-workspace
 Group=%G
 HealthCmd=curl -fsS --max-time 5 http://127.0.0.1:${MIOS_PORTS_CODE_SERVER:-8900}/healthz >/dev/null
@@ -29,6 +31,7 @@ UserNS=keep-id
 Volume=/var/lib/mios/ide:/var/lib/mios/ide
 Volume=/var/lib/mios/ide/workspaces:/workspaces
 Volume=/:/workspaces/MiOS:rslave
+Volume=%t/podman:%t/podman
 
 [Install]
 WantedBy=default.target

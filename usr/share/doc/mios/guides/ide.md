@@ -29,7 +29,7 @@ image the IDE runs; `miosd build-if-missing ide` reads it at every start:
 
 The compact IDE is `[ide.compact]`: Fedora (`base_image`) with `packages` (git, gh, Python, Node,
 ripgrep, the C, C++ and Rust compilers, a podman client that talks to the operator's own podman
-through the mounted tree), built from `/usr/share/mios/ide/compact.Containerfile`, with the same
+through its socket), built from `/usr/share/mios/ide/compact.Containerfile`, with the same
 IDE layer, login, settings, data and mounts on top: about 2.7 GB. The MiOS tree is the host's,
 mounted as for the full image. Each compact image carries the digest of what it is built from
 (label `os.mios.ide.compact`); a start after an update that changed it rebuilds the compact
@@ -39,6 +39,22 @@ No build begins that the disk cannot hold, measured right before each build (the
 and the IDE layer each check again): the log says how much is free and which key asks for more (`[ide.compact].min_free_gb`, or `[deployment.cloud].min_free_gb` for a full image whose
 `[image].ref` is not in the store yet). When a newer image cannot be built, for lack of disk or
 network, the IDE starts with the image it has.
+
+## Containers
+
+The IDE works with the person's own rootless podman on the host, in both images. The unit mounts the
+podman socket of the user manager (`podman.socket`, started with the IDE) and sets `CONTAINER_HOST` to it,
+so `podman` in the IDE terminal and the Container Tools extension (`ms-azuretools.vscode-containers`,
+`[ide.extensions].tools`, from Open VSX) see the same containers, images and volumes as a terminal at the
+screen. The settings choose podman as its client (`containers.containerClient`).
+
+The image starts code-server through the agent hook (`mios-ide-agents start`), which installs the
+`[ide.extensions]` into the IDE's extensions folder and refreshes them at each start. The hook reads the
+SSOT and `mios-gen` of the host's deployed root, mounted at `MIOS_IDE_ROOT`, so the compact image needs
+no copy of them.
+
+A remote desktop has a runtime directory of its own; its programs reach the same podman through
+`CONTAINER_HOST` too (`[desktop.nested.targets.headless.env]`).
 
 ## Persistence and the workspace
 

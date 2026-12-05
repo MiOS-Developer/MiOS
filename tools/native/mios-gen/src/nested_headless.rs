@@ -111,11 +111,12 @@ impl Desk {
         ]
         .map(|(k, v)| (k.to_owned(), v))
         .to_vec();
-        e.extend(
-            self.env
-                .iter()
-                .map(|(k, v)| (k.clone(), v.replace("{seat}", seat).replace("{home}", &home))),
-        );
+        // The runtime directory of the user manager, whose services (the person's own podman) this desktop reaches.
+        let runtime = own.parent().unwrap_or(own).display().to_string();
+        e.extend(self.env.iter().map(|(k, v)| {
+            let v = v.replace("{seat}", seat).replace("{home}", &home);
+            (k.clone(), v.replace("{runtime}", &runtime))
+        }));
         e
     }
 }
@@ -523,6 +524,9 @@ mod tests {
         assert_eq!(env["HYPRLAND_NO_SD_VARS"], "1");
         assert!(!["", "seatd", "logind", "builtin", "noop"].contains(&env["LIBSEAT_BACKEND"].as_str()));
         assert!(env["MIOS_PORTAL_PROFILE"].ends_with("-remote"), "{env:?}");
+        assert_eq!(env["MIOS_REMOTE_DESKTOP"], "remote", "a browser started here uses its person's profile choice");
+        // Its own runtime directory holds no podman: the person's own one answers on the user manager's socket.
+        assert_eq!(env["CONTAINER_HOST"], "unix:///run/user/1000/podman/podman.sock");
         assert!(!desk.services.is_empty());
         let lua = crate::nested_session::project_headless(&data).unwrap();
         for word in ["systemctl", "dbus-update-activation-environment", "HDMI-A-1"] {

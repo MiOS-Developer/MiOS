@@ -1,6 +1,6 @@
 // AI-hint: Remote-session catalogue ([remote.sessions]): validates the SSOT roles, transports and entries, gates them by a host's roles, and resolves a selector choice to a credential-free launch target (rdp:// URI plus a generated .rdp, moonlight://, steam://, ssh://, a Guacamole/ttyd browser URL on the host's tailscale serve route, or the IDE's code-server URL plus its ssh port forward and the phone client's command).
 // AI-related: usr/share/mios/mios.toml [remote.sessions], src/mios-rs/miosd/src/sessions.rs, src/mios-rs/miosd/src/remote_login.rs, tools/native/mios-service-core/src/remote_avail.rs
-// AI-functions: Catalogue::from_doc, Catalogue::roles_for, Catalogue::offers, Catalogue::resolve, Catalogue::ssh_reach, run
+// AI-functions: Catalogue::from_doc, Catalogue::roles_for, Catalogue::offers, Catalogue::resolve, Catalogue::ssh_reach, ThisNode::is, ThisNode::roles, run
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -1634,7 +1634,9 @@ pub struct ResolveArgs {
     dns_name: String,
     #[arg(long, default_value = "")]
     address: String,
-    /// Host roles; none given = derive them from --tag, --os and --backend.
+    /// Host roles; none given = derive them from --tag, --os and --backend, or, with none of those either, for this
+    /// node (named by its tailnet name, its MagicDNS name or its OS hostname) from its own tags, virtualization and
+    /// Blade markers.
     #[arg(long = "role")]
     roles: Vec<String>,
     #[arg(long = "tag")]
@@ -1661,6 +1663,75 @@ pub struct ResolveArgs {
     via_roles: Vec<String>,
     #[arg(long, value_enum, default_value = "json")]
     format: Format,
+}
+
+/// What this node knows of itself: its tailnet names and tags (its own tailscaled), its virtualization and its Blade
+/// markers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ThisNode {
+    pub host_name: String,
+    pub dns_name: String,
+    pub tags: Vec<String>,
+    pub virtualization: String,
+    pub blade_markers: bool,
+}
+
+impl ThisNode {
+    /// Whether `host` names this node: its tailnet HostName, the first label of its MagicDNS name, or its OS hostname.
+    pub fn is(&self, host: &str, os_hostname: &str) -> bool {
+        let host = host.trim().trim_end_matches('.');
+        !host.is_empty()
+            && [
+                self.host_name.as_str(),
+                self.dns_name.trim_end_matches('.'),
+                self.dns_name.split('.').next().unwrap_or_default(),
+                os_hostname.trim(),
+            ]
+            .iter()
+            .any(|name| !name.is_empty() && name.eq_ignore_ascii_case(host))
+    }
+
+    pub fn roles(&self, catalogue: &Catalogue) -> Vec<String> {
+        catalogue.roles_for(&Facts {
+            tags: &self.tags,
+            virtualization: Some(self.virtualization.as_str()).filter(|v| !v.is_empty()),
+            blade_markers: Some(self.blade_markers),
+            ..Facts::default()
+        })
+    }
+}
+
+fn this_node(root: &std::path::Path) -> ThisNode {
+    let virtualization = crate::sessions::detect_virtualization();
+    let view = mios_resolver::resolve_merged(Some(root), false)
+        .map_err(|e| e.to_string())
+        .and_then(|doc| {
+            mios_service_core::tailnet::Settings::from_doc(&doc, virtualization == "wsl")
+        })
+        .map(|settings| mios_service_core::tailnet::View::discover(&settings))
+        .ok();
+    let me = view.as_ref().and_then(|v| v.own());
+    let text = |key: &str| {
+        me.and_then(|node| node.get(key))
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    ThisNode {
+        host_name: text("HostName"),
+        dns_name: text("DNSName").trim_end_matches('.').to_owned(),
+        tags: me
+            .and_then(|node| node.get("Tags"))
+            .and_then(|tags| tags.as_array())
+            .map(|tags| {
+                tags.iter()
+                    .filter_map(|t| t.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        virtualization,
+        blade_markers: crate::sessions::blade_markers(root),
+    }
 }
 
 fn load(root: &std::path::Path) -> Result<Catalogue, String> {
@@ -1708,7 +1779,26 @@ pub fn run(action: Action) -> Result<(), String> {
                 format,
             } = *args;
             let catalogue = load(&root)?;
-            let roles = if roles.is_empty() {
+            let (mut host_name, mut dns_name) = (host_name, dns_name);
+            // A host named with no facts at all may be this node: it then holds the roles it gives itself.
+            let me = (roles.is_empty() && tags.is_empty() && os.is_empty() && backend.is_empty())
+                .then(|| this_node(&root))
+                .filter(|me| {
+                    let os_hostname =
+                        std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+                    me.is(&host, &os_hostname)
+                });
+            let roles = if !roles.is_empty() {
+                roles
+            } else if let Some(me) = &me {
+                if host_name.is_empty() {
+                    host_name.clone_from(&me.host_name);
+                }
+                if dns_name.is_empty() {
+                    dns_name.clone_from(&me.dns_name);
+                }
+                me.roles(&catalogue)
+            } else {
                 catalogue.roles_for(&Facts {
                     tags: &tags,
                     os: &os,
@@ -1716,8 +1806,6 @@ pub fn run(action: Action) -> Result<(), String> {
                     virtualization: None,
                     blade_markers: None,
                 })
-            } else {
-                roles
             };
             // Nobody probed this host here: it is judged on its roles' assumed hardware, as the
             // selector judges a peer that reports no availability of its own.
@@ -2097,6 +2185,55 @@ delivery = ["both", "app", "browser"]
             "account_format = \"{account}@example.com\""
         )
         .contains("account_format"));
+    }
+
+    #[test]
+    fn a_host_named_without_facts_is_this_node_with_the_roles_it_gives_itself() {
+        let c = catalogue();
+        // The B550: its tailnet name, its MagicDNS name and its OS hostname differ.
+        let me = ThisNode {
+            host_name: "mios-b550".into(),
+            dns_name: "mios-b550.tailnet.ts.net".into(),
+            tags: vec!["tag:mios-blade".into()],
+            virtualization: "none".into(),
+            blade_markers: true,
+        };
+        for name in [
+            "mios-b550",
+            "MIOS-B550",
+            "mios-b550.tailnet.ts.net",
+            "mios-b550.tailnet.ts.net.",
+            "mios-4ae60",
+        ] {
+            assert!(me.is(name, "mios-4ae60\n"), "{name}");
+        }
+        assert!(!me.is("mios-x570", "mios-4ae60"));
+        assert!(!me.is("", ""));
+        assert_eq!(me.roles(&c), ["blade"]);
+        let host = Host {
+            name: "mios-b550".into(),
+            roles: me.roles(&c),
+            ..host("mios-b550", &[])
+        };
+        let offered = |h: &Host| {
+            c.resolve("mios", Some(Kind::Rdp), h, &Mesh::default())
+                .err()
+                .is_none_or(|e| !e.contains("is not offered"))
+        };
+        assert!(offered(&host));
+        // Without its own facts the host would be judged on the default role and offer no desktop.
+        let unknown = Host {
+            roles: c.roles_for(&Facts::default()),
+            ..host.clone()
+        };
+        assert_eq!(unknown.roles, ["node"]);
+        assert!(!offered(&unknown));
+        // Untagged bare metal with Blade markers is a Blade too.
+        let untagged = ThisNode {
+            tags: Vec::new(),
+            ..me
+        };
+        assert_eq!(untagged.roles(&c), ["blade"]);
     }
 
     #[test]

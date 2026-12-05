@@ -21,8 +21,7 @@ RUN set -eu; \
     chmod 0440 /etc/sudoers.d/90-mios-devcontainer; \
     visudo -cf /etc/sudoers.d/90-mios-devcontainer
 
-# podman here talks to the operator's own podman on the host, through the mounted tree.
-ENV LANG=C.UTF-8 \
-    CONTAINER_HOST=unix://${MIOS_IDE_TREE}/run/user/1000/podman/podman.sock
+# podman here talks to the person's own podman on the host: the unit sets CONTAINER_HOST to its socket.
+ENV LANG=C.UTF-8
 USER ${MIOS_IDENTITY_USERNAME}
 WORKDIR /workspaces

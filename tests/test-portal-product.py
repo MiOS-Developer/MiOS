@@ -630,7 +630,7 @@ const utils={GENERIC_MODEL_NAME:'generic',FEATURE_MAJOR_VERSIONS:{chat:12},FALLB
   checkMajorVersion:(version,major)=>version.split('.')[0]===String(major),
   _setRemoteClientForTesting(client){utils.client=client;},async refreshModelsDataCache(){}};
 class Tabs {getTabsToSuggest(tabs,grouped){return tabs.map((t,i)=>i).filter(i=>!grouped.includes(i));}}
-const AIWindow={isAvailable:true},AIWindowUI={BROWSER_ID:'chat',async getAiWindowElement(win){return win.element;}};
+const AIWindow={isAvailable:true,chatStore:{async findConversationById(id){return id==='kept'?{id,messageCount:2}:null;}}},AIWindowUI={BROWSER_ID:'chat',async getAiWindowElement(win){return win.element;}};
 // The browser's own service for its models, which nothing may reach unasked.
 const service='https://service.example/v1',native=[];
 class openAIEngine {static endpoint=service;constructor(feature,url){Object.assign(this,{feature,url});}get isCustomEndpoint(){return this.url!==service;}
@@ -750,19 +750,29 @@ else (async()=>{
   result.texts=texts.join('');result.locked=ctx.locked;
   // The browser's own ways into its chat sidebar.
   const opened=[],chat={shown:false,pinned:false,hold(){},show(){chat.shown=true;},hide(){chat.shown=chat.pinned=false;},pin(on){chat.pinned=on;},box:{getBoundingClientRect(){}},focus(){}};
-  const win={addEventListener:(name,run)=>{win[name]=run;},_miosPanels:{tabs:{inUse:()=>false,hold(){},show(){},hide(){}},chat},document:{getElementById:()=>null},
-    element:{openConversation:c=>opened.push(c)},SidebarController:{async show(){return true;},hide(){},isOpen:false,_state:{}}};
+  const on={},fire=async name=>{for(const run of on[name]||[])await run();};
+  const win={addEventListener:(name,run)=>{(on[name]||=[]).push(run);},_miosPanels:{tabs:{inUse:()=>false,hold(){},show(){},hide(){}},chat},document:{getElementById:()=>null},
+    element:{conversation:null,get conversationId(){return this.conversation&&this.conversation.id;},openConversation:c=>opened.push(c)},SidebarController:{async show(){return true;},hide(){},isOpen:false,_state:{}}};
   ctx.win=win;vm.runInContext('routeSidebarToPanels(win)',ctx);
   const before=AIWindowUI.isSidebarOpen(win);
   await AIWindowUI.openSidebar(win,'talk');
   AIWindowUI.closeSidebar(win);
-  result.sidebar={before,after:AIWindowUI.isSidebarOpen(win),opened,ownTabs:AIWindow._aiWindowTabStateManagers.has(win)};
+  result.sidebar={before,after:AIWindowUI.isSidebarOpen(win),opened:[...opened],ownTabs:AIWindow._aiWindowTabStateManagers.has(win)};
   // The panel is pinned, the browser closes its own sidebar, the window comes back, and the person closes the panel.
   chat.pin(true);win.SidebarController.hide({dismissPanel:false});
   result.pin=[chat.pinned,keptHere['mios-pinned']];
-  Object.assign(chat,{shown:false,pinned:false});win.SSWindowStateReady();
+  Object.assign(chat,{shown:false,pinned:false});await fire('SSWindowStateReady');
   result.pin.push(chat.shown&&chat.pinned);
   win.SidebarController.hide();result.pin.push(chat.pinned,keptHere['mios-pinned']);
+  // A conversation is shown, the window comes back with a new empty chat, and later the person starts a new chat.
+  win.element.conversation={id:'kept',messageCount:2};await fire('ai-window:opened-conversation');
+  result.conversation=[keptHere['mios-conversation']];
+  win.element.conversation={id:'fresh',messageCount:0};opened.length=0;await fire('SSWindowStateReady');
+  result.conversation.push(opened.map(c=>c.id));
+  win.element.conversation={id:'kept',messageCount:2};opened.length=0;await fire('SSWindowStateReady');
+  result.conversation.push(opened.length);
+  win.element.conversation={id:'empty',messageCount:0};await fire('ai-window:conversation-changed');
+  result.conversation.push(keptHere['mios-conversation']);
   AIWindow.isAvailable=false;
   result.off=[AIWindow.isAIWindowActive(win),vm.runInContext('miosChatOff()',ctx)];
   process.stdout.write(JSON.stringify(result));
@@ -888,6 +898,10 @@ class TestBrowserFeatures(Startup):
 
     def test_a_pinned_panel_is_pinned_again_after_a_restart_until_the_person_closes_it(self):
         self.assertEqual(self.result["pin"], [True, "chat", True, False, ""])
+
+    def test_the_conversation_of_the_chat_comes_back_after_a_restart_and_a_new_empty_chat_stays_empty(self):
+        """Kept when shown; opened again in the window that comes back unless it is shown already; a new chat forgets it."""
+        self.assertEqual(self.result["conversation"], ["kept", ["kept"], 0, ""])
 
     def test_smart_window_turned_off_in_the_settings_turns_the_chat_off(self):
         self.assertEqual(self.result["off"], [False, True])

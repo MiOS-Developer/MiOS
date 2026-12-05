@@ -8,7 +8,7 @@ use std::{
     env, fs,
     io::{Read, Seek, SeekFrom},
     os::unix::{
-        fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
         process::CommandExt,
     },
     path::{Path, PathBuf},
@@ -35,6 +35,7 @@ struct Policy {
     activation_fallback_program: String,
     terminal_command: Vec<String>,
     application_dirs: Vec<String>,
+    browser_profiles: BrowserProfiles,
     #[serde(skip)]
     flatpak_launchers: std::collections::BTreeMap<String, FlatpakLauncher>,
     #[serde(skip)]
@@ -110,6 +111,197 @@ impl Policy {
             .push("MIOS_DESKTOP_DISPATCH_TARGET".into());
         Ok(p)
     }
+}
+
+/// [desktop.launch.browser_profiles]: a browser opened in a remote desktop (one whose environment names `variable`) gets
+/// the profile its person chose (`own_profile` and `profile`, from the person's own tier of the SSOT, else the host's
+/// or the vendor's); `own_profile = false` keeps the browser's usual profile.
+#[derive(Clone, Deserialize, Default)]
+struct BrowserProfiles {
+    variable: String,
+    #[serde(default)]
+    own_profile: bool,
+    #[serde(default)]
+    profile: String,
+    category: String,
+    native_dir: String,
+    flatpak_dir: String,
+    program_dirs: Vec<String>,
+    engines: Vec<BrowserEngine>,
+}
+
+#[derive(Clone, Deserialize)]
+struct BrowserEngine {
+    marker: String,
+    args: Vec<String>,
+}
+
+fn profile_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+/// Whether `marker` is a file in `dir` or up to `depth` folders below it.
+fn holds(dir: &Path, marker: &str, depth: usize) -> bool {
+    if dir.join(marker).is_file() {
+        return true;
+    }
+    depth > 0
+        && fs::read_dir(dir).is_ok_and(|entries| {
+            entries.flatten().any(|e| {
+                e.file_type().is_ok_and(|t| t.is_dir()) && holds(&e.path(), marker, depth - 1)
+            })
+        })
+}
+
+fn program_path(program: &str) -> Option<PathBuf> {
+    if program.contains('/') {
+        return Some(PathBuf::from(program));
+    }
+    env::split_paths(&env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join(program))
+        .find(|p| p.is_file())
+}
+
+/// The command line of a browser in a desktop with a profile of its own, and that profile's folder: the engine's
+/// profile arguments after the program (after the app id for a Flatpak). None for an app that is no browser, a browser
+/// whose engine is unknown, or one whose command line already names a profile.
+fn browser_profile(
+    p: &BrowserProfiles,
+    fields: &std::collections::BTreeMap<String, String>,
+    id: &str,
+    argv: &[String],
+    name: &str,
+    home: &Path,
+    data: &Path,
+    flatpak_location: &dyn Fn(&str) -> Option<PathBuf>,
+) -> Option<(Vec<String>, PathBuf)> {
+    if !profile_name(name) || argv.is_empty() {
+        return None;
+    }
+    let categories = fields.get("Categories")?;
+    if !categories.split(';').any(|c| c == p.category) {
+        return None;
+    }
+    let fill = |template: &str, app: &str| {
+        PathBuf::from(
+            template
+                .replace("{home}", &home.to_string_lossy())
+                .replace("{data}", &data.to_string_lossy())
+                .replace("{app}", app)
+                .replace("{name}", name),
+        )
+    };
+    let (at, dir, places): (usize, PathBuf, Vec<(PathBuf, usize)>) =
+        match fields.get("X-Flatpak").filter(|a| profile_name(a)) {
+            Some(app) => {
+                let at = argv.iter().skip(1).position(|w| w == app)? + 1;
+                let files = flatpak_location(app)?.join("files");
+                (at, fill(&p.flatpak_dir, app), vec![(files, 3)])
+            }
+            None => {
+                let base = Path::new(&argv[0])
+                    .file_name()?
+                    .to_string_lossy()
+                    .into_owned();
+                let mut places: Vec<(PathBuf, usize)> = program_path(&argv[0])
+                    .and_then(|p| fs::canonicalize(p).ok())
+                    .and_then(|p| p.parent().map(|d| (d.to_path_buf(), 0)))
+                    .into_iter()
+                    .collect();
+                places.extend(
+                    p.program_dirs
+                        .iter()
+                        .map(|d| (PathBuf::from(d.replace("{program}", &base)), 0)),
+                );
+                (0, fill(&p.native_dir, id), places)
+            }
+        };
+    let engine = p
+        .engines
+        .iter()
+        .find(|e| places.iter().any(|(d, depth)| holds(d, &e.marker, *depth)))?;
+    let shown = dir.to_string_lossy().into_owned();
+    let words: Vec<String> = engine
+        .args
+        .iter()
+        .map(|a| a.replace("{dir}", &shown))
+        .collect();
+    let key = |w: &str| w.split('=').next().unwrap_or("").to_owned();
+    if words
+        .iter()
+        .filter(|w| w.starts_with('-'))
+        .any(|w| argv.iter().any(|a| key(a) == key(w)))
+    {
+        return None;
+    }
+    let mut out = argv[..=at].to_vec();
+    out.extend(words);
+    out.extend_from_slice(&argv[at + 1..]);
+    Some((out, dir))
+}
+
+fn flatpak_location(policy: &Policy, app: &str) -> Option<PathBuf> {
+    let deadline = Instant::now() + Duration::from_millis(policy.probe_timeout_ms);
+    let (code, out) = bounded(
+        policy,
+        &policy.flatpak_program,
+        &["info".into(), "--show-location".into(), app.into()],
+        deadline,
+    )
+    .ok()?;
+    let path = PathBuf::from(out.trim());
+    (code == 0 && path.is_absolute()).then_some(path)
+}
+
+/// The profile a browser opened here gets: in a remote desktop (`remote`, the value of `variable`), the one its person
+/// chose; None at the screen, when the person keeps the usual profile, or for a name that is no folder name.
+fn chosen_profile<'a>(p: &'a BrowserProfiles, remote: Option<&str>) -> Option<&'a str> {
+    let name = p.profile.trim();
+    if remote.is_none_or(str::is_empty) || !p.own_profile {
+        return None;
+    }
+    if !profile_name(name) {
+        eprintln!(
+            "[desktop-dispatch] [desktop.launch.browser_profiles].profile {name:?} is no folder name; the browser keeps its usual profile"
+        );
+        return None;
+    }
+    Some(name)
+}
+
+/// The command line of a desktop entry in this desktop: a browser in a remote desktop gets the profile its person chose.
+fn own_profile_argv(
+    policy: &Policy,
+    entry: &DesktopEntry,
+    argv: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let p = &policy.browser_profiles;
+    let Some(name) = chosen_profile(p, env::var(&p.variable).ok().as_deref()) else {
+        return Ok(argv);
+    };
+    let home = PathBuf::from(env::var_os("HOME").ok_or("HOME is not set")?);
+    let data = env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|d| d.is_absolute())
+        .unwrap_or_else(|| home.join(".local/share"));
+    let Some((own, dir)) =
+        browser_profile(p, &entry.2, &entry.0, &argv, name, &home, &data, &|app| {
+            flatpak_location(policy, app)
+        })
+    else {
+        return Ok(argv);
+    };
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|e| format!("Cannot create the browser profile of this desktop: {e}"))?;
+    Ok(own)
 }
 
 #[derive(Clone)]
@@ -1494,7 +1686,7 @@ fn dispatch_exec(
     {
         return dispatch_activation(policy, entry, args, target);
     }
-    let argv = desktop_argv(policy, path, fields, args)?;
+    let argv = own_profile_argv(policy, entry, desktop_argv(policy, path, fields, args)?)?;
     let mut command = Command::new(&argv[0]);
     command
         .args(&argv[1..])
@@ -1725,9 +1917,230 @@ mod tests {
             activation_fallback_program: "gtk-launch".into(),
             terminal_command: vec!["true".into()],
             application_dirs: vec!["/usr/share/applications".into()],
+            browser_profiles: BrowserProfiles {
+                variable: "MIOS_TEST_BROWSER_PROFILE".into(),
+                own_profile: true,
+                profile: "remote".into(),
+                category: "WebBrowser".into(),
+                native_dir: "{data}/profiles/{name}/{app}".into(),
+                flatpak_dir: "{home}/.var/app/{app}/profiles/{name}".into(),
+                program_dirs: vec![],
+                engines: vec![
+                    BrowserEngine {
+                        marker: "omni.ja".into(),
+                        args: vec!["--profile".into(), "{dir}".into()],
+                    },
+                    BrowserEngine {
+                        marker: "resources.pak".into(),
+                        args: vec!["--user-data-dir={dir}".into()],
+                    },
+                ],
+            },
             flatpak_launchers: Default::default(),
             environment_unset: Default::default(),
         }
+    }
+
+    fn browser_fields(
+        categories: &str,
+        flatpak: Option<&str>,
+    ) -> std::collections::BTreeMap<String, String> {
+        let mut f = std::collections::BTreeMap::new();
+        f.insert("Categories".to_string(), categories.to_string());
+        if let Some(app) = flatpak {
+            f.insert("X-Flatpak".to_string(), app.to_string());
+        }
+        f
+    }
+
+    #[test]
+    fn a_browser_in_a_remote_desktop_opens_with_a_profile_of_its_own() {
+        let p = policy().browser_profiles;
+        let tmp = tempfile::tempdir().unwrap();
+        let (home, data) = (tmp.path().join("home"), tmp.path().join("data"));
+        let gecko = tmp.path().join("gecko");
+        let chromium = tmp.path().join("chromium");
+        for (dir, marker) in [(&gecko, "omni.ja"), (&chromium, "resources.pak")] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join(marker), "").unwrap();
+            fs::write(dir.join("browser"), "").unwrap();
+        }
+        let none = |_: &str| None;
+        let web = browser_fields("Network;WebBrowser;", None);
+        let argv = |dir: &Path| {
+            vec![
+                dir.join("browser").to_string_lossy().into_owned(),
+                "https://a.example/".into(),
+            ]
+        };
+        let (own, dir) = browser_profile(
+            &p,
+            &web,
+            "fox",
+            &argv(&gecko),
+            "remote",
+            &home,
+            &data,
+            &none,
+        )
+        .unwrap();
+        assert_eq!(dir, data.join("profiles/remote/fox"));
+        assert_eq!(
+            own[1..],
+            [
+                "--profile".to_string(),
+                dir.to_string_lossy().into_owned(),
+                "https://a.example/".into()
+            ]
+        );
+        let (own, dir) = browser_profile(
+            &p,
+            &web,
+            "chrome",
+            &argv(&chromium),
+            "remote",
+            &home,
+            &data,
+            &none,
+        )
+        .unwrap();
+        assert_eq!(own[1], format!("--user-data-dir={}", dir.display()));
+        // No browser, an unknown engine, a profile already named, or a name that is no folder name: as it was.
+        assert!(browser_profile(
+            &p,
+            &browser_fields("Utility;", None),
+            "x",
+            &argv(&gecko),
+            "remote",
+            &home,
+            &data,
+            &none
+        )
+        .is_none());
+        assert!(browser_profile(
+            &p,
+            &web,
+            "x",
+            &argv(tmp.path()),
+            "remote",
+            &home,
+            &data,
+            &none
+        )
+        .is_none());
+        let mut named = argv(&chromium);
+        named.push("--user-data-dir=/elsewhere".into());
+        assert!(browser_profile(&p, &web, "x", &named, "remote", &home, &data, &none).is_none());
+        assert!(
+            browser_profile(&p, &web, "x", &argv(&gecko), "../up", &home, &data, &none).is_none()
+        );
+    }
+
+    #[test]
+    fn a_browser_in_a_remote_desktop_uses_the_profile_its_person_chose_and_its_usual_one_without_a_choice() {
+        let chosen = |own: bool, profile: &str, remote: Option<&str>| {
+            let mut p = policy().browser_profiles;
+            p.own_profile = own;
+            p.profile = profile.into();
+            chosen_profile(&p, remote).map(str::to_owned)
+        };
+        assert_eq!(chosen(true, "work", Some("remote")).as_deref(), Some("work"));
+        assert_eq!(chosen(false, "work", Some("remote")), None, "the browser's usual profile");
+        assert_eq!(chosen(true, "work", None), None, "at the screen nothing changes");
+        assert_eq!(chosen(true, "work", Some("")), None);
+        assert_eq!(chosen(true, "", Some("remote")), None);
+        assert_eq!(chosen(true, "../up", Some("remote")), None, "a name that is no folder name changes nothing");
+
+        // The choice is the person's: their own tier of the SSOT overrides the vendor's default.
+        let tmp = tempfile::tempdir().unwrap();
+        let vendor = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../usr/share/mios/mios.toml");
+        let user = tmp.path().join("user.toml");
+        fs::write(&user, "[desktop.launch.browser_profiles]\nown_profile = true\nprofile = \"work\"\n").unwrap();
+        let read = |layers: &[PathBuf]| -> BrowserProfiles {
+            let doc = mios_resolver::layers::merge_layer_files(layers).unwrap();
+            serde_json::from_value(
+                serde_json::to_value(&doc["desktop"]["launch"]["browser_profiles"]).unwrap(),
+            )
+            .unwrap()
+        };
+        let shipped = read(&[PathBuf::from(vendor)]);
+        assert!(!shipped.own_profile, "the shipped default is the browser's usual profile");
+        assert_eq!(chosen_profile(&shipped, Some("remote")), None);
+        let mine = read(&[PathBuf::from(vendor), user]);
+        assert_eq!(chosen_profile(&mine, Some("remote")), Some("work"));
+        assert_eq!(mine.engines.len(), shipped.engines.len(), "the person's tier changes only the choice");
+        // A host that gives everyone a profile of their own: a person can still keep the usual one.
+        let host = tmp.path().join("host.toml");
+        fs::write(&host, "[desktop.launch.browser_profiles]\nown_profile = true\n").unwrap();
+        let keep = tmp.path().join("keep.toml");
+        fs::write(&keep, "[desktop.launch.browser_profiles]\nown_profile = false\n").unwrap();
+        let hosts = read(&[PathBuf::from(vendor), host.clone()]);
+        assert_eq!(chosen_profile(&hosts, Some("remote")), Some("remote"));
+        let kept = read(&[PathBuf::from(vendor), host, keep]);
+        assert_eq!(chosen_profile(&kept, Some("remote")), None);
+
+        // A remote desktop marks itself with `variable` and names no profile of its own.
+        let doc: toml::Value = fs::read_to_string(vendor).unwrap().parse().unwrap();
+        let env = &doc["desktop"]["nested"]["targets"]["headless"]["env"];
+        assert!(env.get(shipped.variable.as_str()).is_some());
+        assert!(env.get("MIOS_BROWSER_PROFILE").is_none());
+    }
+
+    #[test]
+    fn a_flatpak_browser_gets_its_profile_inside_its_own_folder_after_its_app_id() {
+        let p = policy().browser_profiles;
+        let tmp = tempfile::tempdir().unwrap();
+        let location = tmp.path().join("app/org.example.Fox/current/active");
+        fs::create_dir_all(location.join("files/lib/fox")).unwrap();
+        fs::write(location.join("files/lib/fox/omni.ja"), "").unwrap();
+        let found = |app: &str| (app == "org.example.Fox").then(|| location.clone());
+        let argv: Vec<String> = [
+            "/usr/bin/flatpak",
+            "run",
+            "--branch=stable",
+            "--command=fox",
+            "--file-forwarding",
+            "org.example.Fox",
+            "@@u",
+            "https://a.example/",
+            "@@",
+        ]
+        .map(String::from)
+        .to_vec();
+        let fields = browser_fields("WebBrowser;", Some("org.example.Fox"));
+        let home = tmp.path().join("home");
+        let (own, dir) = browser_profile(
+            &p,
+            &fields,
+            "org.example.Fox",
+            &argv,
+            "remote",
+            &home,
+            tmp.path(),
+            &found,
+        )
+        .unwrap();
+        assert_eq!(dir, home.join(".var/app/org.example.Fox/profiles/remote"));
+        assert_eq!(
+            own[5..8],
+            [
+                "org.example.Fox".to_string(),
+                "--profile".into(),
+                dir.to_string_lossy().into_owned()
+            ]
+        );
+        assert_eq!(own[8..], argv[6..]);
+        assert!(browser_profile(
+            &p,
+            &fields,
+            "org.example.Fox",
+            &argv,
+            "remote",
+            &home,
+            tmp.path(),
+            &|_: &str| None
+        )
+        .is_none());
     }
 
     #[test]

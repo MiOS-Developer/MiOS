@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4645,
-  "total_metadata_entries": 3776,
-  "total_hints": 3769,
-  "total_functions_indexed": 2941,
-  "total_related_links": 8094,
+  "total_files_scanned": 4653,
+  "total_metadata_entries": 3783,
+  "total_hints": 3776,
+  "total_functions_indexed": 2954,
+  "total_related_links": 8112,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -1308,7 +1308,7 @@
     },
     {
       "path": "automation/10-locale-theme.sh",
-      "hint": "Configures a unified dark theme across all UI toolkits (GTK3/4, Qt5/6, Electron, Flatpak) by applying dconf settings, environment variables, and global Flatpak overrides.",
+      "hint": "Lets every Flatpak app see the shared look and compiles the dconf and GSettings defaults of the desktop.",
       "related": [
         "mios-flatpak-init"
       ],
@@ -3803,28 +3803,6 @@
       "has_shebang": false
     },
     {
-      "path": "etc/gtk-3.0/gtk.css",
-      "hint": "System-wide GTK3 CSS override providing mandatory rounded corners and shadows for all GTK3 applications, including Flatpaks, to ensure consistent UI styling across legacy and modern desktop components. */ */ */ */ */",
-      "related": [
-        "mios-flatpak-overrides-apply */"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "etc/gtk-4.0/gtk.css",
-      "hint": "System-wide GTK4/libadwaita CSS override that enforces 15px rounded corners and drop shadows on window.csd elements to ensure consistent UI styling across native and Flatpak applications. */ */ */ */ */",
-      "related": [
-        "mios-flatpak-overrides-apply */"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "etc/kdump.conf",
       "hint": "Kdump configuration for automated zstd crash dump extraction (task_459).",
       "related": [],
@@ -5731,12 +5709,53 @@
       "has_shebang": false
     },
     {
+      "path": "src/mios-rs/miosd/src/bin/mios-compositor-exec.rs",
+      "hint": "Starts Hyprland with CAP_SYS_NICE, which Intel and NVIDIA demand for a high-priority graphics context. Only",
+      "related": [
+        "tools/native/mios-gen/src/render.rs",
+        "automation/65-bake-hyprland.sh",
+        "usr/share/doc/mios/compositor-priority.md"
+      ],
+      "functions": [
+        "main",
+        "trusted",
+        "pass_on"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "src/mios-rs/miosd/src/cli.rs",
       "hint": "Entry dispatcher for mios CLI: the binary verb dispatcher, shell completions and the OpenAI-compatible /v1 chat fallback.",
       "related": [
         "usr/bin/mios",
         "MIOS_AI_ENDPOINT",
         "usr/libexec/mios/"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/compositor.rs",
+      "hint": "miosd compositor -- keeps every compositor smooth on a busy machine: priority, processor cores and graphics memory",
+      "related": [
+        "src/mios-rs/miosd/src/compositor/plan.rs",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/compositor/plan.rs",
+      "hint": "miosd compositor, pure part: the [desktop.compositor] settings, how many hardware threads a compositor needs",
+      "related": [
+        "src/mios-rs/miosd/src/compositor.rs",
+        "usr/share/mios/mios.toml"
       ],
       "functions": [],
       "doc": null,
@@ -6308,6 +6327,37 @@
         "Catalogue::offers",
         "Catalogue::resolve",
         "Catalogue::ssh_reach",
+        "ThisNode::is",
+        "ThisNode::roles",
+        "run"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/resume.rs",
+      "hint": "miosd resume: after a logout or a restart the live desktop opens again what was open, on its workspace, floating or tiled, at its size, without asking ([desktop.resume], mios-session-resume.service). `serve` keeps the list in $XDG_STATE_HOME as the desktop changes and, at the first start of a new compositor, opens every app once (its desktop entry, its Flatpak or its command line) and puts each window it shows where its record was. Apps that keep their own windows and tabs (the Portal) open once and restore the rest themselves.",
+      "related": [
+        "usr/share/mios/mios.toml [desktop.resume]",
+        "usr/lib/systemd/user/mios-session-resume.service",
+        "src/mios-rs/miosd/src/placement.rs",
+        "usr/libexec/mios/mios-desktop-launch",
+        "usr/share/doc/mios/desktop-resume.md"
+      ],
+      "functions": [
+        "Config",
+        "Facts",
+        "Launch",
+        "Window",
+        "State",
+        "launch_of",
+        "record",
+        "plan",
+        "place_lua",
+        "workspace_selector",
+        "fresh_desktop",
+        "serve",
         "run"
       ],
       "doc": null,
@@ -8242,6 +8292,19 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-compositor-priority.py",
+      "hint": "Compositors before everything else ([desktop.compositor]): every compositor MiOS starts is covered, the service",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "src/mios-rs/miosd/src/compositor.rs",
+        "usr/lib/systemd/system/mios-compositor.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-compute-devices.py",
       "hint": "Tests compute_devices.py with made-up hardware: what a machine really has, and which saved entries are refused.",
       "related": [
@@ -8524,6 +8587,7 @@
         "Sandbox",
         "SystemThemeDefaults",
         "SessionEnvironment",
+        "FlatpakEnvironment",
         "SteamNotifications",
         "SessionServices",
         "OnScreenKeyboard",
@@ -11482,6 +11546,7 @@
         "TestSidePanels",
         "TestChatAnswers",
         "TestBrowserFeatures",
+        "TestBuiltInModels",
         "TestWebAssistants",
         "TestGate",
         "TestStage"
@@ -21247,31 +21312,8 @@
       "has_shebang": false
     },
     {
-      "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py",
-      "hint": "The Portal as a phone app: the web app manifest from [portal.app] and [colors], and GET /portal/desktop, a signed-in page drawing one Guacamole stream (through the Portal proxy) over the whole screen at screen x devicePixelRatio, capped, following rotation.",
-      "related": [
-        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
-        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
-        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
-        "/usr/lib/mios/ts/portal/desktops.ts",
-        "/usr/lib/mios/agent-pipe/test_mios_portal_app.py",
-        "/usr/share/mios/mios.toml [portal.app] [guacamole] [ports] [colors]",
-        "/usr/share/doc/mios/guides/phone-full-screen.md"
-      ],
-      "functions": [
-        "app_config",
-        "manifest_json",
-        "stream_src",
-        "desktop_html",
-        "portal_desktop"
-      ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_assets.py",
-      "hint": "Portal STATIC ASSETS -- dashboard style, SVG/PNG icons, service worker, sign-in page, status & goals script and iOS embed test page, split out of portal.py.",
+      "hint": "Portal STATIC ASSETS -- dashboard style, SVG/PNG icons, PWA web manifest, service worker, sign-in page, status & goals script and iOS embed test page, split out of portal.py.",
       "related": [
         "usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
         "usr/lib/mios/agent-pipe/test_mios_portal.py",
@@ -21343,6 +21385,7 @@
         "collect_facts",
         "host_index",
         "catalogue_roles",
+        "blade_markers",
         "desktop_facts",
         "home_enabled",
         "plain_list",
@@ -23385,21 +23428,6 @@
       "has_shebang": true
     },
     {
-      "path": "usr/lib/mios/agent-pipe/test_mios_portal_app.py",
-      "hint": "Sibling unit test for portal_app: manifest from [portal.app]/[colors], the edge-to-edge page (viewport-fit=cover, apple tags, insets only on its control), the size it asks for under node, the sign-in it needs, its probe path, and the proxy's <base>.",
-      "related": [
-        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py",
-        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
-        "/usr/share/mios/mios.toml [portal.app] [guacamole] [tailscale.serve.routes.portal]"
-      ],
-      "functions": [
-        "TestPortalApp"
-      ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/lib/mios/agent-pipe/test_mios_portal_edge.py",
       "hint": "Sibling unit test for portal_edge: term_css, the golden gate both ways, portal.py's --card-pad-* wiring, the patched ttyd page and its golden, and the bash web terminal's remote-logon shell.",
       "related": [
@@ -24828,7 +24856,6 @@
       "functions": [
         "appLabel",
         "rdpFilename",
-        "fullScreenHref",
         "deliveryChoices",
         "desktopOptions",
         "filterDelivery",
@@ -26074,6 +26101,19 @@
       "hint": "Native Cockpit public and discovery listeners projected from the canonical ports.",
       "related": [
         "usr/lib/systemd/system/mios-cockpit-link.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-compositor.service",
+      "hint": "Priority, cores and graphics memory for every compositor ([desktop.compositor]). Not root: root could write to",
+      "related": [
+        "src/mios-rs/miosd/src/compositor.rs",
+        "usr/share/doc/mios/compositor-priority.md",
+        "usr/lib/systemd/system-preset/90-mios.preset"
       ],
       "functions": [],
       "doc": null,
@@ -28458,9 +28498,10 @@
     },
     {
       "path": "usr/lib/systemd/user/mios-shell-settings.service",
-      "hint": "Rewrites the desktop shell's theme.json (colours, panel and menu settings) from mios.toml.",
+      "hint": "Rewrites the desktop shell's theme.json (colours, panel and menu settings) and the look of all other programs from mios.toml.",
       "related": [
         "usr/libexec/mios/mios-sync-theme",
+        "usr/libexec/mios/mios-theme-render",
         "usr/share/mios/quickshell/Theme.qml"
       ],
       "functions": [],
@@ -32154,8 +32195,7 @@
         "mios-flatpak-init.service"
       ],
       "functions": [
-        "_log",
-        "_toml_get"
+        "_log"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -32189,17 +32229,15 @@
     },
     {
       "path": "usr/libexec/mios/mios-flatpak-overrides-apply",
-      "hint": "Executes `flatpak override` to apply global theme, portal, and cursor settings from `mios.toml` to all flatpak applications, ensuring consistent UI styling across the system.",
+      "hint": "Gives every Flatpak app the MiOS permissions and environment from mios.toml: folders of the shared look, cursor, and how apps draw (Wayland and the newest renderer, software rendering on WSLg). With --environment only the environment.",
       "related": [
         "/usr/libexec/mios/mios-flatpak-overrides-apply",
-        "/etc/mios/mios.toml",
+        "/usr/libexec/mios/mios-flatpak-init",
         "/usr/share/mios/mios.toml",
-        "mios-hermes-firstboot",
-        "mios-flatpak-init",
-        "mios-cursor-ensure"
+        "mios-hermes-firstboot"
       ],
       "functions": [
-        "_toml_get"
+        "main"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -33537,7 +33575,7 @@
     },
     {
       "path": "usr/libexec/mios/mios-portal-probe",
-      "hint": "MiOS-Portal live probe: launches an isolated headless MiOS-Portal (temporary profile, its own memory-capped user scope, Marionette) and checks (layout) the sketch layout against [desktop.portal.gecko.layout] with per-state screenshots and DOM geometry, (beyond) that what comes next in a page lies under its pinned panels, or (egress) that no DNS lookup or socket leaves loopback, tracking every process of the scope's cgroup (the real firefox-bin and its children, never a wrapper PID).",
+      "hint": "MiOS-Portal live probe: launches an isolated headless MiOS-Portal (temporary profile, its own memory-capped user scope, Marionette) and checks (layout) the sketch layout against [desktop.portal.gecko.layout] with per-state screenshots and DOM geometry, (beyond) that what comes next in a page lies under its pinned panels, (assistants) that the browser still puts a question into an assistant's text box, or (egress) that no DNS lookup or socket leaves loopback, tracking every process of the scope's cgroup (the real firefox-bin and its children, never a wrapper PID).",
       "related": [
         "usr/share/mios/mios.toml",
         "src/mios-portal/install/",
@@ -38757,6 +38795,21 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/doc/mios/compositor-priority.md",
+      "hint": "Why and how MiOS gives every compositor priority, the fewest processor cores and its graphics memory; what the rights allow, what each make of graphics card supports, the measurements, how to check and switch off.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "src/mios-rs/miosd/src/compositor.rs",
+        "src/mios-rs/miosd/src/bin/mios-compositor-exec.rs",
+        "usr/share/mios/hyprland/plugins/mios-pacing/fork_guard.hpp",
+        "usr/lib/systemd/system/mios-compositor.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/doc/mios/concepts/OFFLINE-FIRST.md",
       "hint": "Defines MiOS's offline-first capability matrix \u2014 maps each lifecycle phase (overlay, pull, build, deploy, run, host, re-build, use-AI) to its network requirement, proving the whole bootc/OCI workstation + local agentic AI OS can be deployed, run, and self-rebuilt fully offline / air-gapped. Lists the remaining build-time fetch gaps to vendor.",
       "related": [
@@ -39428,6 +39481,20 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/doc/mios/desktop-resume.md",
+      "hint": "Operator guide for the desktop resume: after a logout or a restart, what was open opens again on its workspace, floating or tiled, at its size, without asking -- the Portal with its tabs, pinned panel and conversation, Flatpak and native apps ([desktop.resume], mios-session-resume.service, `miosd resume`).",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "src/mios-rs/miosd/src/resume.rs",
+        "usr/lib/systemd/user/mios-session-resume.service",
+        "usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/doc/mios/examples/open-terminal/58-open-terminal.host.toml",
       "hint": "Example host-tier overlay for the optional Open Terminal backend (port, native shell selection and operator unit), reviewed before it is merged into the native SSOT.",
       "related": [
@@ -39768,20 +39835,6 @@
         "/usr/share/mios/mios.toml [keybindings]",
         "mios-unit-gen",
         "mios-terminal"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/share/doc/mios/guides/phone-full-screen.md",
-      "hint": "Owner guide to remote desktops over the whole iPhone or Android screen: the Portal installed as a web app, its Full screen page (Guacamole behind the Portal sign-in, sized to the screen and rotation), the [portal.app] settings, and Moonlight with Sunshine.",
-      "related": [
-        "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py",
-        "usr/lib/mios/ts/portal/desktops.ts",
-        "usr/share/mios/mios.toml [portal.app] [guacamole] [remote.sunshine] [streaming.hosts.mios-sunshine]",
-        "usr/share/doc/mios/guides/guacamole-connections.md"
       ],
       "functions": [],
       "doc": null,
@@ -44950,11 +45003,35 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/mios/hyprland/plugins/mios-pacing/fork_guard.hpp",
+      "hint": "mios-pacing fork guard: lets the compositor be pinned to a few cores without pinning what it starts.",
+      "related": [
+        "src/mios-rs/miosd/src/compositor.rs",
+        "usr/share/mios/hyprland/plugins/mios-pacing/main.cpp"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/mios/hyprland/plugins/mios-pacing/main.cpp",
       "hint": "mios-pacing -- a per-output compositor frame cap for Hyprland 0.57 (MiOS original source; [desktop.framerate]).",
       "related": [
         "usr/share/mios/hyprland/plugins/mios-pacing/pacing.hpp",
         "usr/share/mios/hyprland/plugins/mios-pacing/Makefile"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/hyprland/plugins/mios-pacing/nice_cap.hpp",
+      "hint": "mios-pacing: gives up CAP_SYS_NICE. On Intel and NVIDIA cards the desktop session starts Hyprland through",
+      "related": [
+        "src/mios-rs/miosd/src/bin/mios-compositor-exec.rs",
+        "usr/share/mios/hyprland/plugins/mios-pacing/main.cpp"
       ],
       "functions": [],
       "doc": null,
@@ -44980,6 +45057,15 @@
         "usr/share/mios/hyprland/plugins/mios-pacing/capture_guard.hpp",
         "usr/share/mios/hyprland/plugins/mios-pacing/Makefile"
       ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/hyprland/plugins/mios-pacing/tests/fork_guard_test.cpp",
+      "hint": "Host test of the fork guard: what a pinned process starts gets every core, the process itself stays pinned.",
+      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -45142,6 +45228,20 @@
         "/usr/share/containers/systemd/users/mios-ide.container",
         "/src/mios-rs/miosd/src/main.rs",
         "/src/mios-rs/miosd/src/ide.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/ide/compact.Containerfile",
+      "hint": "The compact base of the ONE IDE ([ide.compact]): Fedora with git, the GitHub CLI, the language toolchains and a podman client, for a machine whose disk cannot hold the full MiOS image. The IDE layer (usr/share/mios/ide/Containerfile) goes on top of it unchanged, so the editor, theme, login and mounts are the same; the MiOS tree comes from the host mount. Built by `miosd build-if-missing ide`.",
+      "related": [
+        "/usr/share/mios/mios.toml",
+        "/usr/share/mios/ide/Containerfile",
+        "/src/mios-rs/miosd/src/main.rs",
+        "/usr/share/doc/mios/guides/ide.md"
       ],
       "functions": [],
       "doc": null,

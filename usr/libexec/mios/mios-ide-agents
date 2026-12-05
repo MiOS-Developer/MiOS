@@ -9,8 +9,13 @@
 set -euo pipefail
 
 main() {
-    local gen verb
-    for gen in /usr/libexec/mios/mios-gen /usr/bin/mios-gen; do
+    local gen verb root=/
+    # In the IDE container the deployed root of the host is mounted at MIOS_IDE_ROOT: its SSOT and its mios-gen (a
+    # static program) serve the compact image, which carries neither, and keep the full one in step with the host.
+    if [[ -n "${MIOS_IDE_ROOT:-}" && -f "$MIOS_IDE_ROOT/usr/share/mios/mios.toml" ]]; then
+        root="$MIOS_IDE_ROOT"
+    fi
+    for gen in "${root%/}/usr/libexec/mios/mios-gen" "${root%/}/usr/bin/mios-gen" /usr/libexec/mios/mios-gen /usr/bin/mios-gen; do
         [[ -x "$gen" ]] && break
     done
     if [[ ! -x "$gen" ]]; then
@@ -24,7 +29,17 @@ main() {
     fi
     verb="${1:-start}"
     (($#)) && shift
-    exec "$gen" ide-agents "$verb" --root / --runtime "$@"
+    # mios-gen of the host's root may be refused here (an execution policy, another architecture): the IDE then
+    # starts without the agent payload instead of not at all.
+    if [[ "$verb" == start ]] && ! "$gen" --version >/dev/null 2>&1; then
+        printf '[mios-ide-agents] %s cannot run here; the IDE starts without the agent payload\n' "$gen" >&2
+        if [[ "${1:-}" == -- ]]; then
+            shift
+            exec "$@"
+        fi
+        exit 126
+    fi
+    exec "$gen" ide-agents "$verb" --root "$root" --runtime "$@"
 }
 
 main "$@"

@@ -163,9 +163,17 @@ Your files, settings and installed programs are the same. So:
 - Files, terminals, MiOS Settings and the MiOS Portal open in the desktop you
   start them in. The Portal keeps a second profile there (`~/.mios-portal-remote`)
   and asks you to sign in once.
-- A browser opens each of its profiles once. While it runs at the screen, start
-  it in the remote desktop with another profile (`about:profiles`); Chromium and its
-  relatives open their window at the screen otherwise.
+- Every other browser started here from the dock, the app menu or the search uses
+  the profile you chose for remote desktops (`[desktop.launch.browser_profiles]`
+  in your own `~/.config/mios/mios.toml`; the machine's choice when you chose
+  none). The shipped choice is `own_profile = false`: the browser's usual profile,
+  the same one as at the screen. While that browser runs at the screen, Firefox
+  and its relatives say it is already running, and Chromium and its relatives
+  open their window at the screen. With `own_profile = true`, every browser
+  started here opens with the profile named `profile` (`remote` unless you name
+  another), with its own sign-ins and tabs: Firefox and its relatives and
+  Chromium and its relatives, native or Flatpak. A browser started another way
+  (from a terminal, or a link another program opens) uses its usual profile.
 - Steam, and other programs that run once per person, stay where they run.
 - Passwords are the same keyring; it asks for its password in each desktop.
   `ssh` asks for a key's password in the terminal, not through the agent of the screen.

@@ -1,5 +1,6 @@
 {
   "containers.containerCommand": "podman",
+  "containers.containerClient": "com.microsoft.visualstudio.containers.podman",
   "dev.containers.dockerPath": "podman",
   "dev.containers.dockerComposePath": "podman-compose",
   "workbench.colorTheme": "MiOS-Dev",

@@ -1,0 +1,15 @@
+[Unit]
+Description=MiOS desktop resume: what was open opens again where it was ([desktop.resume])
+Documentation=file:///usr/share/doc/mios/desktop-resume.md
+PartOf=mios-desktop.target
+After=graphical-session.target mios-shell.service mios-placement.service
+Requisite=graphical-session.target
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/miosd resume serve
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=mios-desktop.target

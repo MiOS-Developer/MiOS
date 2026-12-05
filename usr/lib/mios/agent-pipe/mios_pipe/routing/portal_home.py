@@ -1,6 +1,6 @@
 # AI-hint: The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session`, its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and a plain list of the services for a browser without JavaScript. Never sends a credential, identity file or probe list to the browser.
 # AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, /usr/lib/mios/ts/portal/facts.ts, /usr/share/mios/portal/home.js, src/mios-rs/miosd/src/sessions.rs (miosd sessions --publish), /usr/lib/mios/agent-pipe/test_mios_portal_home.py, /usr/share/mios/mios.toml, mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions]
-# AI-functions: home_config, ssot_facts, glass_tokens, boot_payload, shell_html, parse_tailnet, parse_units, parse_sessions, app_probe_targets, system_facts, parse_volumes, volumes, parse_interfaces, containers, accounts, portal_probe_targets, read_sessions, collect_probes, collect_facts, host_index, catalogue_roles, desktop_facts, home_enabled, plain_list, shell_response, home_page
+# AI-functions: home_config, ssot_facts, glass_tokens, boot_payload, shell_html, parse_tailnet, parse_units, parse_sessions, app_probe_targets, system_facts, parse_volumes, volumes, parse_interfaces, containers, accounts, portal_probe_targets, read_sessions, collect_probes, collect_facts, host_index, catalogue_roles, blade_markers, desktop_facts, home_enabled, plain_list, shell_response, home_page
 
 from __future__ import annotations
 
@@ -529,16 +529,27 @@ def host_index(facts: Json) -> list[Json]:
     return out
 
 
-def catalogue_roles(catalogue: Json, host: Json, virt: str) -> list[str]:
-    """[remote.sessions].roles a host holds -- tag, peer backend, tailnet OS, or (this node) virtualization;
-    none = the default role. Mirrors the catalogue's own rule so the gateway can be named to the resolver."""
+def catalogue_roles(catalogue: Json, host: Json, virt: str, markers: Optional[bool] = None) -> list[str]:
+    """[remote.sessions].roles a host holds -- tag, peer backend, tailnet OS, or (this node) virtualization with its
+    Blade markers (`markers`: whether etc/mios/blade.d names a capability; a role that asks for them matches only when
+    they are known and agree); none = the default role. Mirrors the catalogue's own rule (Catalogue::roles_for) so the
+    gateway can be named to the resolver."""
     roles = [r for r in catalogue.get("roles") or [] if isinstance(r, dict) and isinstance(r.get("id"), str)]
     held = [r["id"] for r in roles if (r.get("tailscale_tag") and r["tailscale_tag"] in host.get("tags", []))
             or any(t in host.get("tags", []) for t in (r.get("tailscale_tags") or []))
             or (host.get("backend") and host["backend"] in (r.get("peer_backends") or []))
             or (host.get("os") and host["os"] in (r.get("tailscale_os") or []))
-            or (host.get("self") and virt and virt in (r.get("virtualization") or []))]
+            or (host.get("self") and virt and virt in (r.get("virtualization") or [])
+                and (r.get("blade_markers") is None or r.get("blade_markers") == markers))]
     return held or [r["id"] for r in roles if r.get("default") is True]
+
+
+def blade_markers(root: str = _TREE) -> bool:
+    """Whether this node names a Blade capability in etc/mios/blade.d (as `miosd sessions` reads it)."""
+    try:
+        return any(True for _ in os.scandir(os.path.join(root, "etc", "mios", "blade.d")))
+    except OSError:
+        return False
 
 
 def _catalogue_view(catalogue: Json) -> Json:
@@ -579,9 +590,10 @@ async def desktop_facts(facts: Json, host_name: str, merged: Json, timeout: floa
         virt = virt_raw.decode("utf-8", "replace").strip()
         base = [miosd, "remote-session", "resolve", "--root", _TREE, "--host", host["name"], "--host-name", host["name"],
                 "--dns-name", host["dns_name"], "--address", host["address"] or (facts["request"]["host"] if host["self"] else "")]
-        base += [a for r in catalogue_roles(catalogue, host, virt) for a in ("--role", r)]
+        markers = blade_markers()
+        base += [a for r in catalogue_roles(catalogue, host, virt, markers) for a in ("--role", r)]
         base += ["--gateway-name", me["name"], "--gateway-dns-name", me["dns_name"]]
-        base += [a for r in catalogue_roles(catalogue, me, virt) for a in ("--gateway-role", r)]
+        base += [a for r in catalogue_roles(catalogue, me, virt, markers) for a in ("--gateway-role", r)]
         jobs = [base + ["--entry", e["id"], "--transport", t] for e in out["catalogue"]["entries"]
                 if e["type"] in ("graphical", "ide") for t in e["transports"]]
         sem = asyncio.Semaphore(6)

@@ -130,9 +130,48 @@ class Contract(Harness):
         self.assertEqual(subprocess.run(["bash", "-n", HOOK]).returncode, 0)
         self.assertTrue(os.access(HOOK, os.X_OK))
         with open(HOOK, encoding="utf-8") as f:
-            self.assertIn('ide-agents "$verb" --root / --runtime "$@"', f.read())
+            self.assertIn('ide-agents "$verb" --root "$root" --runtime "$@"', f.read())
         with open(MCP, encoding="utf-8") as f:
             self.assertRegex(f.read(), r'"/usr/libexec/mios/mios-gen",\s*"ide-agents",\s*"update"')
+
+
+class HookRoot(unittest.TestCase):
+    """In the IDE container the hook runs the host's mios-gen on the host's deployed root (MIOS_IDE_ROOT)."""
+
+    def tree(self, with_ssot=True):
+        tree = tempfile.mkdtemp(prefix="mios-ide-root-")
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", tree]))
+        os.makedirs(os.path.join(tree, "usr/bin"))
+        os.makedirs(os.path.join(tree, "usr/share/mios"))
+        if with_ssot:
+            open(os.path.join(tree, "usr/share/mios/mios.toml"), "w").close()
+        gen = os.path.join(tree, "usr/bin/mios-gen")
+        with open(gen, "w", encoding="utf-8") as f:
+            f.write('#!/bin/sh\nprintf "%s\\n" "$0" "$@"\n')
+        os.chmod(gen, 0o755)
+        return tree
+
+    def test_the_mounted_root_serves_the_hook(self):
+        tree = self.tree()
+        out = subprocess.run([HOOK, "check"], capture_output=True, text=True, env={**os.environ, "MIOS_IDE_ROOT": tree})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.split("\n")[:5], [os.path.join(tree, "usr/bin/mios-gen"), "ide-agents", "check", "--root", tree])
+
+    def test_a_mount_without_an_ssot_is_not_taken_for_a_root(self):
+        tree = self.tree(with_ssot=False)
+        out = subprocess.run([HOOK, "check"], capture_output=True, text=True, env={**os.environ, "MIOS_IDE_ROOT": tree})
+        self.assertNotIn(os.path.join(tree, "usr/bin/mios-gen"), out.stdout)
+
+    def test_the_ide_still_starts_when_the_hosts_mios_gen_cannot_run(self):
+        tree = self.tree()
+        # A program the kernel refuses to run (as an execution policy or another architecture would).
+        with open(os.path.join(tree, "usr/bin/mios-gen"), "wb") as f:
+            f.write(b"\x7fELF not a program")
+        out = subprocess.run([HOOK, "start", "--", "/bin/echo", "the IDE"], capture_output=True, text=True,
+                             env={**os.environ, "MIOS_IDE_ROOT": tree})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout, "the IDE\n")
+        self.assertIn("cannot run here", out.stderr)
 
 
 @unittest.skipUnless(os.access(GEN, os.X_OK), f"{GEN} not available")
@@ -258,10 +297,13 @@ class Extensions(Harness):
 
     def test_the_list_follows_the_selection(self):
         declared = self.data["ide"]["extensions"]["install"]
-        self.assertEqual(self.ids(), [e["id"] for e in declared])
+        # The IDE's own tools come after the agents' extensions, whatever agents it carries.
+        tools = [t["id"] for t in self.data["ide"]["extensions"].get("tools", [])]
+        self.assertEqual(self.ids(), [e["id"] for e in declared] + tools)
         dropped = declared[0]["agent"]
         user = self.tier(ide__agents={"exclude": [dropped]})
-        self.assertEqual(self.ids(user), [e["id"] for e in declared if e["agent"] != dropped])
+        self.assertEqual(self.ids(user), [e["id"] for e in declared if e["agent"] != dropped] + tools)
+        self.assertEqual(self.ids(self.tier(ide__agents={"enabled": False})), tools)
         self.assertEqual(self.ids(self.tier(ide__extensions={"enabled": False})), [])
 
     def test_every_catalog_row_is_served_or_explains_why_not(self):
@@ -276,7 +318,8 @@ class Extensions(Harness):
             self.assertRegex(e["id"], r"^[A-Za-z0-9][A-Za-z0-9-]*\.[A-Za-z0-9][A-Za-z0-9._-]*$")
 
     def test_the_install_goes_through_the_ide_cli(self):
-        declared = [e["id"] for e in self.data["ide"]["extensions"]["install"]]
+        table = self.data["ide"]["extensions"]
+        declared = [e["id"] for e in table["install"]] + [t["id"] for t in table.get("tools", [])]
         log = os.path.join(self.tmp.name, "cli.log")
         self.stand_in(self.data["ide"]["extensions"]["cli"], f"""import json, sys
 if sys.argv[1:] == ["--list-extensions"]:

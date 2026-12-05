@@ -823,7 +823,7 @@ _mios_input MIOS_PORTS_OPEN_WEBUI MIOS_PORT_OPEN_WEBUI MIOS_OPEN_WEBUI_PORT || {
 : "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_CODERUN_SANDBOX:=Built on the host by mios-ai-firstboot, in the store of the account that runs the sandboxes}"
 : "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_CRAWL4AI:=Webtools heavy crawl runtime deferred from Day-0 bake}"
 : "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_FIRECRAWL:=Webtools heavy crawl runtime deferred from Day-0 bake}"
-: "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_MIOS_IDE:=The IDE image is the full MiOS devcontainer (~49 GB unpacked) built on the host by its first start (miosd build-if-missing ide), never bound}"
+: "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_MIOS_IDE:=The IDE image is the full MiOS devcontainer (~49 GB unpacked) or, on a small disk, the compact one ([ide.compact]), built on the host by its first start (miosd build-if-missing ide), never bound}"
 : "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_MIOS_MICRO:=Resident miniature model OCI artifact deferred to firstboot}"
 : "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_SGLANG:=Heavy GPU inference image (~20GB)}"
 : "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_VLLM:=Heavy GPU inference image (~27GB)}"
@@ -2181,6 +2181,14 @@ _mios_input MIOS_DESKTOP_FLATPAKS MIOS_FLATPAKS || { return 1 2>/dev/null || exi
 : "${MIOS_DESKTOP_LAUNCH_ACTIVATION_FALLBACK_PROGRAM:=gtk-launch}"
 : "${MIOS_DESKTOP_LAUNCH_ACTIVATION_PROGRAM:=gio}"
 [ -n "${MIOS_DESKTOP_LAUNCH_APPLICATION_DIRS+x}" ] || MIOS_DESKTOP_LAUNCH_APPLICATION_DIRS='$XDG_DATA_HOME/applications,~/.local/share/flatpak/exports/share/applications,/var/lib/flatpak/exports/share/applications,/usr/local/share/applications,/usr/share/applications'
+: "${MIOS_DESKTOP_LAUNCH_BROWSER_PROFILES_CATEGORY:=WebBrowser}"
+[ -n "${MIOS_DESKTOP_LAUNCH_BROWSER_PROFILES_ENGINES+x}" ] || MIOS_DESKTOP_LAUNCH_BROWSER_PROFILES_ENGINES='{ args = ["--profile", "{dir}"], marker = "omni.ja" },{ args = ["--user-data-dir={dir}"], marker = "resources.pak" }'
+[ -n "${MIOS_DESKTOP_LAUNCH_BROWSER_PROFILES_FLATPAK_DIR+x}" ] || MIOS_DESKTOP_LAUNCH_BROWSER_PROFILES_FLATPAK_DIR='{home}/.var/app/{app}/mios-profiles/{name}'
+[ -n "${MIOS_DESKTOP_LAUNCH_BROWSER_PROFILES_NATIVE_DIR+x}" ] || MIOS_DESKTOP_LAUNCH_BROWSER_PROFILES_NATIVE_DIR='{data}/mios/browser-profiles/{name}/{app}'
+: "${MIOS_DESKTOP_LAUNCH_BROWSER_PROFILES_OWN_PROFILE:=false}"
+: "${MIOS_DESKTOP_LAUNCH_BROWSER_PROFILES_PROFILE:=remote}"
+[ -n "${MIOS_DESKTOP_LAUNCH_BROWSER_PROFILES_PROGRAM_DIRS+x}" ] || MIOS_DESKTOP_LAUNCH_BROWSER_PROFILES_PROGRAM_DIRS='/usr/lib64/{program},/usr/lib/{program}'
+: "${MIOS_DESKTOP_LAUNCH_BROWSER_PROFILES_VARIABLE:=MIOS_REMOTE_DESKTOP}"
 : "${MIOS_DESKTOP_LAUNCH_DESKTOP_LAUNCHER_PROGRAM:=/usr/libexec/mios/mios-desktop-launch}"
 : "${MIOS_DESKTOP_LAUNCH_DOCUMENT_PORTAL_SUBDIR:=doc}"
 : "${MIOS_DESKTOP_LAUNCH_DOCUMENT_PORTAL_UNIT:=xdg-document-portal.service}"
@@ -2244,7 +2252,9 @@ _mios_input MIOS_DESKTOP_FLATPAKS MIOS_FLATPAKS || { return 1 2>/dev/null || exi
 : "${MIOS_DESKTOP_NESTED_SHELL_ENTRY:=/usr/share/mios/quickshell/Nested.qml}"
 : "${MIOS_DESKTOP_NESTED_TARGETS_HEADLESS_END_EMPTY_MIN:=15}"
 : "${MIOS_DESKTOP_NESTED_TARGETS_HEADLESS_END_UNUSED_MIN:=1440}"
+[ -n "${MIOS_DESKTOP_NESTED_TARGETS_HEADLESS_ENV_CONTAINER_HOST+x}" ] || MIOS_DESKTOP_NESTED_TARGETS_HEADLESS_ENV_CONTAINER_HOST='unix://{runtime}/podman/podman.sock'
 [ -n "${MIOS_DESKTOP_NESTED_TARGETS_HEADLESS_ENV_MIOS_PORTAL_PROFILE+x}" ] || MIOS_DESKTOP_NESTED_TARGETS_HEADLESS_ENV_MIOS_PORTAL_PROFILE='{home}/.mios-portal-{seat}'
+[ -n "${MIOS_DESKTOP_NESTED_TARGETS_HEADLESS_ENV_MIOS_REMOTE_DESKTOP+x}" ] || MIOS_DESKTOP_NESTED_TARGETS_HEADLESS_ENV_MIOS_REMOTE_DESKTOP='{seat}'
 : "${MIOS_DESKTOP_NESTED_TARGETS_HEADLESS_ENV_SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT:=0x0000/0x0000}"
 : "${MIOS_DESKTOP_NESTED_TARGETS_HEADLESS_MIN_AVAILABLE_MB:=2048}"
 : "${MIOS_DESKTOP_NESTED_TARGETS_HEADLESS_OUTPUT:=HEADLESS-MIOS}"
@@ -2403,6 +2413,16 @@ _mios_input MIOS_DESKTOP_FLATPAKS MIOS_FLATPAKS || { return 1 2>/dev/null || exi
 : "${MIOS_DESKTOP_PORTAL_RUNNER:=/usr/lib64/qt6/bin/qml}"
 : "${MIOS_DESKTOP_PORTAL_SURFACE_OPACITY_PCT:=55}"
 : "${MIOS_DESKTOP_PORTAL_WIDTH:=1280}"
+: "${MIOS_DESKTOP_RESUME_COMMAND:=systemd-run,--user,--scope,--slice=app.slice,--collect,--quiet,--}"
+: "${MIOS_DESKTOP_RESUME_DESKTOP_LAUNCHER:=/usr/libexec/mios/mios-desktop-launch}"
+: "${MIOS_DESKTOP_RESUME_ENABLED:=true}"
+[ -n "${MIOS_DESKTOP_RESUME_FLATPAK+x}" ] || MIOS_DESKTOP_RESUME_FLATPAK='flatpak,run,{app}'
+: "${MIOS_DESKTOP_RESUME_LAUNCH_GAP_MS:=300}"
+: "${MIOS_DESKTOP_RESUME_OPEN_TIMEOUT_S:=60}"
+: "${MIOS_DESKTOP_RESUME_REFRESH_S:=60}"
+: "${MIOS_DESKTOP_RESUME_SETTLE_MS:=3000}"
+: "${MIOS_DESKTOP_RESUME_START_DELAY_MS:=1500}"
+: "${MIOS_DESKTOP_RESUME_STATE:=mios/session.json}"
 : "${MIOS_DESKTOP_RUNTIME_INSTALLS:=true}"
 : "${MIOS_DESKTOP_SCALING_APPLY_TO:=local}"
 : "${MIOS_DESKTOP_SCALING_DESKTOP_MIN_DIAGONAL_IN:=15.0}"
@@ -3467,6 +3487,11 @@ _mios_input MIOS_SERVICES_HERMES_USER MIOS_HERMES_USER || { return 1 2>/dev/null
 : "${MIOS_IDE_AGENTS_TOOLS:=*}"
 : "${MIOS_IDE_BUILD_TIMEOUT:=7200s}"
 : "${MIOS_IDE_CLONE_TIMEOUT_S:=600}"
+: "${MIOS_IDE_COMPACT_BASE_IMAGE:=registry.fedoraproject.org/fedora:latest}"
+: "${MIOS_IDE_COMPACT_CONTAINERFILE:=/usr/share/mios/ide/compact.Containerfile}"
+: "${MIOS_IDE_COMPACT_IMAGE:=localhost/mios-ide-base:latest}"
+: "${MIOS_IDE_COMPACT_MIN_FREE_GB:=8}"
+: "${MIOS_IDE_COMPACT_PACKAGES:=bash-completion curl diffutils findutils gcc gcc-c++ gh git glibc-langpack-en hostname iproute jq just less make nodejs npm openssh-clients patch podman-remote procps-ng python3 python3-pip ripgrep cargo rust sudo tar tmux unzip vim-minimal which xz zip}"
 : "${MIOS_IDE_CONTAINERFILE:=/usr/share/mios/ide/Containerfile}"
 : "${MIOS_IDE_CPU_WEIGHT:=50}"
 : "${MIOS_IDE_ENABLED:=true}"
@@ -3475,6 +3500,8 @@ _mios_input MIOS_SERVICES_HERMES_USER MIOS_HERMES_USER || { return 1 2>/dev/null
 [ -n "${MIOS_IDE_EXTENSIONS_INSTALL+x}" ] || MIOS_IDE_EXTENSIONS_INSTALL='{ agent = "claude", id = "anthropic.claude-code" },{ agent = "codex", id = "openai.chatgpt" },{ agent = "gemini", id = "google.geminicodeassist" },{ agent = "opencode", id = "sst-dev.opencode" }'
 : "${MIOS_IDE_EXTENSIONS_REFRESH_ON_START:=true}"
 [ -n "${MIOS_IDE_EXTENSIONS_TERMINAL_ONLY+x}" ] || MIOS_IDE_EXTENSIONS_TERMINAL_ONLY='{ agent = "claude-cloud", reason = "the claude row'"'"'s extension and CLI serve it" },{ agent = "codex-cloud", reason = "the codex row'"'"'s extension and CLI serve it" },{ agent = "copilot", reason = "not on Open VSX; the marketplace that carries its extension licenses it to the vendor'"'"'s own editors only" },{ agent = "zcode", reason = "no Open VSX extension" },{ agent = "agy", reason = "no Open VSX extension; the vendor ships it as its own editor" },{ agent = "aider", reason = "no Open VSX extension" },{ agent = "jules", reason = "no Open VSX extension" },{ agent = "gh-agent-task", reason = "a command of the system gh CLI" }'
+[ -n "${MIOS_IDE_EXTENSIONS_TOOLS+x}" ] || MIOS_IDE_EXTENSIONS_TOOLS='{ id = "ms-azuretools.vscode-containers", purpose = "containers, images, volumes and networks of the person'"'"'s own rootless podman" }'
+: "${MIOS_IDE_FLAVOR:=auto}"
 : "${MIOS_IDE_IMAGE:=localhost/mios-ide:latest}"
 : "${MIOS_IDE_IO_WEIGHT:=50}"
 : "${MIOS_IDE_KEYBINDINGS:=etc/skel/.local/share/code-server/User/keybindings.json}"
@@ -7178,7 +7205,7 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 : "${MIOS_USER_UNITS_MIOS_DESKTOP_TARGET_UNIT_BINDSTO:=graphical-session.target}"
 : "${MIOS_USER_UNITS_MIOS_DESKTOP_TARGET_UNIT_DESCRIPTION:=MiOS graphical user session}"
 : "${MIOS_USER_UNITS_MIOS_DESKTOP_TARGET_UNIT_REQUIRES:=graphical-session.target}"
-: "${MIOS_USER_UNITS_MIOS_DESKTOP_TARGET_UNIT_WANTS:=mios-launcher.service mios-inputd.service mios-shell.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-framerate.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service hypridle.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-vnc-live.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service mios-shell-settings.path}"
+: "${MIOS_USER_UNITS_MIOS_DESKTOP_TARGET_UNIT_WANTS:=mios-launcher.service mios-inputd.service mios-shell.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-session-resume.service mios-framerate.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service hypridle.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-vnc-live.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service mios-shell-settings.path}"
 : "${MIOS_USER_UNITS_MIOS_DISPLAYS_SETUP_SERVICE_INSTALL_WANTEDBY:=mios-desktop.target}"
 : "${MIOS_USER_UNITS_MIOS_DISPLAYS_SETUP_SERVICE_SERVICE_EXECSTART:=/usr/bin/mios-displays firstrun}"
 : "${MIOS_USER_UNITS_MIOS_DISPLAYS_SETUP_SERVICE_SERVICE_RESTART:=no}"
@@ -7381,6 +7408,16 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 : "${MIOS_USER_UNITS_MIOS_RDP_VNC_SERVICE_UNIT_DOCUMENTATION:=man:wayvnc(1) man:xrdp.ini(5)}"
 : "${MIOS_USER_UNITS_MIOS_RDP_VNC_SERVICE_UNIT_STARTLIMITBURST:=30}"
 : "${MIOS_USER_UNITS_MIOS_RDP_VNC_SERVICE_UNIT_STARTLIMITINTERVALSEC:=120}"
+: "${MIOS_USER_UNITS_MIOS_SESSION_RESUME_SERVICE_INSTALL_WANTEDBY:=mios-desktop.target}"
+: "${MIOS_USER_UNITS_MIOS_SESSION_RESUME_SERVICE_SERVICE_EXECSTART:=/usr/bin/miosd resume serve}"
+: "${MIOS_USER_UNITS_MIOS_SESSION_RESUME_SERVICE_SERVICE_RESTART:=on-failure}"
+: "${MIOS_USER_UNITS_MIOS_SESSION_RESUME_SERVICE_SERVICE_RESTARTSEC:=2}"
+: "${MIOS_USER_UNITS_MIOS_SESSION_RESUME_SERVICE_SERVICE_TYPE:=exec}"
+: "${MIOS_USER_UNITS_MIOS_SESSION_RESUME_SERVICE_UNIT_AFTER:=graphical-session.target mios-shell.service mios-placement.service}"
+: "${MIOS_USER_UNITS_MIOS_SESSION_RESUME_SERVICE_UNIT_DESCRIPTION:=MiOS desktop resume: what was open opens again where it was ([desktop.resume])}"
+: "${MIOS_USER_UNITS_MIOS_SESSION_RESUME_SERVICE_UNIT_DOCUMENTATION:=file:///usr/share/doc/mios/desktop-resume.md}"
+: "${MIOS_USER_UNITS_MIOS_SESSION_RESUME_SERVICE_UNIT_PARTOF:=mios-desktop.target}"
+: "${MIOS_USER_UNITS_MIOS_SESSION_RESUME_SERVICE_UNIT_REQUISITE:=graphical-session.target}"
 : "${MIOS_USER_UNITS_MIOS_SHELL_SERVICE_D_10_MIOS_MEMORY_CONF_SERVICE_MEMORYLOW:=2G}"
 : "${MIOS_USER_UNITS_MIOS_SHELL_SERVICE_INSTALL_WANTEDBY:=mios-desktop.target}"
 : "${MIOS_USER_UNITS_MIOS_SHELL_SERVICE_SERVICE_EXECCONDITION:=/usr/bin/hyprctl -q version}"

@@ -256,6 +256,22 @@ globalThis.fetch = async (url, o) => { sent.push(JSON.parse(o.body).messages.map
         self.assertEqual(portal_home.catalogue_roles(cat, {"tags": [], "os": "linux", "self": True}, "wsl"), ["dev"])
         self.assertEqual(portal_home.catalogue_roles(cat, {"tags": [], "os": "linux"}, "wsl"), ["node"], "virtualization is this node's only")
 
+    def test_this_bare_metal_node_is_a_blade_or_a_node_by_its_blade_markers_never_both(self):
+        cat = {"roles": [{"id": "blade", "tailscale_tag": "tag:mios-blade", "virtualization": ["none"], "blade_markers": True},
+                         {"id": "device", "virtualization": ["none"], "blade_markers": False},
+                         {"id": "node", "default": True}]}
+        me = {"tags": ["tag:mios-blade"], "os": "linux", "self": True}
+        self.assertEqual(portal_home.catalogue_roles(cat, me, "none", True), ["blade"], "the B550: tagged, with markers")
+        self.assertEqual(portal_home.catalogue_roles(cat, {**me, "tags": []}, "none", True), ["blade"])
+        self.assertEqual(portal_home.catalogue_roles(cat, {**me, "tags": []}, "none", False), ["device"])
+        self.assertEqual(portal_home.catalogue_roles(cat, {**me, "tags": []}, "none"), ["node"], "unknown markers match neither")
+        with tempfile.TemporaryDirectory() as root:
+            self.assertFalse(portal_home.blade_markers(root))
+            os.makedirs(os.path.join(root, "etc", "mios", "blade.d"))
+            self.assertFalse(portal_home.blade_markers(root))
+            open(os.path.join(root, "etc", "mios", "blade.d", "controller"), "w").close()
+            self.assertTrue(portal_home.blade_markers(root))
+
     def test_desktop_targets_for_a_windows_host_with_stubbed_tools(self):
         with open(os.path.join(_TREE, "tests", "fixtures", "portal-home", "desktops.json"), encoding="utf-8") as fh:
             fix = json.load(fh)

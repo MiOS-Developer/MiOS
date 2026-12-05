@@ -1159,6 +1159,20 @@ class TestCompactIde(unittest.TestCase):
         self.assertIn("FROM ${MIOS_IDE_BASE}", layer)
         self.assertNotIn("MIOS_IDE_COMPACT", layer)
 
+    def test_code_server_starts_through_the_agent_hook_so_the_extensions_are_installed(self):
+        layer = _read(CF)
+        self.assertIn('ENTRYPOINT ["/usr/libexec/mios/mios-ide-agents", "start", "--", "/usr/bin/code-server"]', layer)
+        self.assertIn("COPY --from=mios /usr/libexec/mios/mios-ide-agents /usr/libexec/mios/mios-ide-agents", layer)
+
+    def test_podman_in_the_ide_is_the_persons_own(self):
+        # Not a socket path of one fixed account baked into the image: the unit names the user manager's socket.
+        self.assertNotIn("CONTAINER_HOST=", self.text)
+        ide = self.toml["containers"]["mios-ide"]
+        self.assertIn("CONTAINER_HOST=unix://%t/podman/podman.sock", ide["Container"]["Environment"])
+        self.assertIn("%t/podman:%t/podman", ide["Container"]["Volume"])
+        self.assertIn("podman.socket", ide["Unit"]["Wants"].split())
+        self.assertIn("podman.socket", ide["Unit"]["After"].split())
+
 
 class TestBuilders(unittest.TestCase):
 

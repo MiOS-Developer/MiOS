@@ -596,7 +596,7 @@ fn mesh_identity(v: &Value, home: Option<&std::ffi::OsStr>) -> Option<String> {
 }
 
 /// systemd-detect-virt prints "none" on bare metal (exiting 1); an absent tool is unknown.
-fn detect_virtualization() -> String {
+pub(crate) fn detect_virtualization() -> String {
     run_bounded(
         &mut Command::new("systemd-detect-virt"),
         Instant::now() + LOCAL_DEADLINE,
@@ -620,7 +620,7 @@ fn local_roles(c: &Config, tags: &[String]) -> Vec<String> {
 }
 
 /// Whether this node names a Blade capability in etc/mios/blade.d under the selector's root.
-fn blade_markers(root: &Path) -> bool {
+pub(crate) fn blade_markers(root: &Path) -> bool {
     std::fs::read_dir(root.join("etc/mios/blade.d"))
         .is_ok_and(|mut entries| entries.next().is_some())
 }
@@ -1236,9 +1236,12 @@ fn reach_note(reach: &remote_avail::TailnetReach) -> Option<String> {
 }
 
 /// The local node learns its MagicDNS name, tag roles and reach when the tailnet view arrives;
-/// its availability report (in the `--list` inventory) carries the reach too.
+/// its availability report (in the `--list` inventory) carries the reach too. It is then named
+/// like a peer, by its tailnet machine name: the OS hostname (host_name) is not the name the
+/// tailnet, its certificates and its serve routes know it by.
 fn apply_self(c: &Config, local: &mut Node, view: &SelfView) {
     local.dns_name = view.dns_name.clone();
+    local.name = peer_name(&view.dns_name, &local.host_name);
     local.roles = local_roles(c, &view.tags);
     local.tailnet = view.reach.as_ref().and_then(reach_note);
     if let (Some(report), Some(reach)) = (local.availability.as_mut(), &view.reach) {
@@ -5982,13 +5985,20 @@ mod tests {
         let view = self_view(status.to_string().as_bytes());
         assert_eq!(view.address, "100.64.0.102");
         assert_eq!(view.dns_name, "mios-b550.tailnet.ts.net");
-        let mut node = local(&[]);
+        let mut node = Node {
+            host_name: "mios-4ae60".into(),
+            name: "mios-4ae60".into(),
+            ..local(&[])
+        };
         apply_self(&c, &mut node, &view);
         assert_eq!(node.roles, ["blade"]);
         assert_eq!(node.dns_name, "mios-b550.tailnet.ts.net");
+        assert_eq!(node.name, "mios-b550", "named by its tailnet name, never its OS hostname");
+        assert_eq!(node.host_name, "mios-4ae60");
         // Untagged with no known virtualization: the default role, never a hardware role.
         apply_self(&c, &mut node, &SelfView::default());
         assert_eq!(node.roles, ["node"]);
+        assert_eq!(node.name, "mios-4ae60", "without a tailnet view only the OS hostname is known");
         let mut wsl = remote_cfg();
         wsl.virtualization = "wsl".into();
         apply_self(&wsl, &mut node, &SelfView::default());

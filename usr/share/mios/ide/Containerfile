@@ -16,6 +16,7 @@ ARG MIOS_IDENTITY_USERNAME
 USER 0
 COPY --from=mios /usr/libexec/mios/mios-vscode-custom-css /usr/libexec/mios/mios-vscode-custom-css
 COPY --from=mios /usr/share/mios/themes/code-server-terminal.css /usr/share/mios/themes/code-server-terminal.css
+COPY --from=mios /usr/libexec/mios/mios-ide-agents /usr/libexec/mios/mios-ide-agents
 # The editor stage is bind-mounted, never copied: a base that already carries the
 # pinned, verified release adds no second copy of it to the image.
 RUN --mount=type=bind,from=editor,source=/usr/lib/code-server,target=/run/mios-ide-editor \
@@ -45,6 +46,8 @@ RUN --mount=type=bind,from=editor,source=/usr/lib/code-server,target=/run/mios-i
 # The account the devcontainer stage made (UID 1000); the Quadlet runs it as the
 # operator through keep-id either way.
 USER ${MIOS_IDENTITY_USERNAME:-1000}
-# mios-ide.container passes only code-server flags and the workspace to open.
-ENTRYPOINT ["/usr/bin/code-server"]
+# mios-ide.container passes only code-server flags and the workspace to open. The agent hook runs first: it
+# installs the [ide.extensions] (Container Tools among them) into the extensions folder those flags name, prepares
+# the agents, and then runs code-server; it never keeps the IDE from starting.
+ENTRYPOINT ["/usr/libexec/mios/mios-ide-agents", "start", "--", "/usr/bin/code-server"]
 CMD []

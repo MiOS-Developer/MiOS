@@ -28,6 +28,8 @@ mod remote_login;
 #[cfg(target_os = "linux")]
 mod remote_sessions;
 #[cfg(target_os = "linux")]
+mod resume;
+#[cfg(target_os = "linux")]
 mod sessions;
 #[cfg(target_os = "linux")]
 mod shaderglass;
@@ -517,6 +519,12 @@ enum Commands {
     Placement {
         #[command(subcommand)]
         action: placement::PlacementCommand,
+    },
+    /// After a logout or a restart, open again what was open ([desktop.resume])
+    #[cfg(target_os = "linux")]
+    Resume {
+        #[command(subcommand)]
+        action: resume::ResumeCommand,
     },
     /// Read or update global topbar visibility in the user TOML.
     #[cfg(target_os = "linux")]
@@ -2031,6 +2039,13 @@ async fn main() {
             }
         }
         #[cfg(target_os = "linux")]
+        Commands::Resume { action } => {
+            if let Err(error) = resume::run(action) {
+                eprintln!("[miosd] resume: {error}");
+                std::process::exit(1);
+            }
+        }
+        #[cfg(target_os = "linux")]
         Commands::Topbar { item, visible } => {
             if let Err(error) = topbar_runtime::run(item.as_deref(), *visible) {
                 eprintln!("[miosd] topbar: {error}");
@@ -3109,10 +3124,9 @@ mod harden_dispatch_tests {
 
     #[test]
     fn plain_and_legacy_refresh_preserve_hardening_order() {
-        for (refresh_trust, expected) in [
-            (false, vec!["harden"]),
-            (true, vec!["harden", "refresh"]),
-        ] {
+        for (refresh_trust, expected) in
+            [(false, vec!["harden"]), (true, vec!["harden", "refresh"])]
+        {
             let calls = RefCell::new(Vec::new());
             dispatch_harden(
                 "/fixture-root",
@@ -3204,7 +3218,8 @@ mod harden_dispatch_tests {
                 root,
                 refresh_trust,
                 refresh_trust_only,
-            } = cli.command else {
+            } = cli.command
+            else {
                 panic!("wrong parsed command");
             };
             assert_eq!(root, "/fixture-root");
