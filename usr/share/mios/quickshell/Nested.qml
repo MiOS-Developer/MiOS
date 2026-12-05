@@ -22,13 +22,20 @@ QS.ShellRoot {
         property var topbarConfig: ({})
         property var topbarOptions: []
         property string topbarError: ""
-        // MIOS_NESTED_TOPBAR_ITEMS (comma list) lets a development session show more island items (live tests).
-        readonly property var topbarItems: (QS.Quickshell.env("MIOS_NESTED_TOPBAR_ITEMS") || "clock,fps,workspaces").split(",").map(s => s.trim())
+        // The same bar as the desktop: [desktop.topbar.visibility] from the theme bridge. MIOS_NESTED_TOPBAR_ITEMS (comma
+        // list) replaces it in a development session (live tests pin the items they measure).
+        readonly property string topbarEnv: QS.Quickshell.env("MIOS_NESTED_TOPBAR_ITEMS") || ""
+        readonly property var topbarItems: topbarEnv ? topbarEnv.split(",").map(s => s.trim()) : null
+        property QtObject theme: MiOS.Theme {}
         property var frameOutputs: []
         property var frameWindow: null
         property bool windowFpsShown: true   // [desktop.topbar] window_fps
         property int sampleMs: 1000          // [desktop.topbar] sample_interval_ms
-        function topbarShown(key) { return topbarItems.indexOf(key) >= 0 }
+        function topbarShown(key) {
+            if (topbarItems) return topbarItems.indexOf(key) >= 0
+            const v = (theme.topbar || {}).visibility
+            return !v || v[key] !== false
+        }
         // This session's own compositor (mios-pacing in the nested Hyprland): its output rate and its focused window's.
         function fpsFor(name) {
             for (const output of frameOutputs) if (output.name === name && isFinite(output.rendered_fps)) return Math.round(output.rendered_fps)

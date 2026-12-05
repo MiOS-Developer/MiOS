@@ -275,7 +275,9 @@ class TestQml(unittest.TestCase):
     def test_nested_items_override(self):
         t = read(os.path.join(QS, "Nested.qml"))
         self.assertIn('MIOS_NESTED_TOPBAR_ITEMS', t)
-        self.assertIn('"clock,fps,workspaces"', t)  # default unchanged
+        # without the override the nested bar shows the SSOT's modules ([desktop.topbar.visibility]), like the desktop
+        self.assertNotIn('"clock,fps,workspaces"', t)
+        self.assertIn('(theme.topbar || {}).visibility', t)
 
     def test_nested_app_menu(self):
         """The nested shell carries the desktop's app-menu pills (Config.qml parity), gated by topbarShown."""

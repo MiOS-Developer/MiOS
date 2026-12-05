@@ -1,4 +1,12 @@
-// AI-hint: MiOS status island. Width follows its live contents: drawer mark, workspace, network/sound/battery, system
+// AI-hint: MiOS top bar, the ONE bar of every output ([desktop.topbar.layout]): the monitor, a remote or phone display,
+// a desktop of one's own and a nested session run this same bar with the same modules and glass; only its size follows
+// the output. With layout.window_controls the bar carries the focused window's controls at its start (the hyprbars
+// buttons -- close, minimize, maximize -- and the window menu; collapsed to close + menu on mobile or narrow outputs,
+// controls_collapse) and the surface spans the output's top row: the bar collapses to its content when a window is on
+// the output and grows (grown_width_ratio / _portrait, grown_height_ratio, grown_items) when none is, on the layout's
+// motion leaf; modules that do not fit drop out in drop_order; on a mobile output the row is the hyprbars touch_target
+// tall and every item that wide a target. Remote connection facts are the "remote" module.
+// The status island. Width follows its live contents: drawer mark, workspace, network/sound/battery, system
 // monitor (Sysmon.qml: CPU, RAM, GPU, hottest temperature, network rate, [desktop.topbar.sysmon]; hover or tap opens
 // its details), frames per second ("<output> FPS/<focused window> FPS", the window part from mios-pacing's
 // focused-window meter, hidden when unknown), brief date (opens a native calendar),
@@ -82,28 +90,50 @@ QS.PanelWindow {
     readonly property var mobileCfg: Mobile.config || ({})
     readonly property var hyprMonitor: screen ? Hyprland.monitorFor(screen) : null
     readonly property var screenWindows: hyprMonitor && hyprMonitor.activeWorkspace ? hyprMonitor.activeWorkspace.toplevels.values : []
-    // The window the shoulders belong to: the focused one when it is on this output, else the
-    // workspace's last (the one-window layout shows one at a time).
+    // A special workspace shown on this output: Hyprland draws its windows over the active workspace's, so they count
+    // as shown here too (the monitor's specialWorkspace, as EdgeReveal.qml reads it).
+    readonly property int specialId: {
+        const mo = hyprMonitor && hyprMonitor.lastIpcObject ? hyprMonitor.lastIpcObject : null
+        const id = mo && mo.specialWorkspace ? Number(mo.specialWorkspace.id) : 0
+        return isFinite(id) ? id : 0
+    }
+    readonly property var specialWindows: specialId === 0 ? [] : Hyprland.toplevels.values.filter(t => {
+        const o = t.lastIpcObject
+        const ws = t.workspace ? t.workspace.id : (o && o.workspace ? o.workspace.id : null)
+        return ws === specialId
+    })
+    // The window the controls (bar or shoulders) belong to: the focused one when it is on this output, else the one
+    // last focused on this output, else the last one shown there (the one-window layout shows one at a time). Never a
+    // window of another output: each output's bar acts on its own window.
+    property string lastFocused: ""
     readonly property var target: {
-        const list = screenWindows
-        if (!list || !list.length) return null
-        for (let i = 0; i < list.length; i++) if (list[i].activated) return list[i]
+        const list = shownWindows
+        if (!list.length) return null
+        for (const t of list) if (t.activated) return t
+        for (const t of list) if (String(t.address) === lastFocused) return t
         return list[list.length - 1]
     }
+    function rememberFocus() {
+        const a = Hyprland.activeToplevel
+        if (a && shownWindows.indexOf(a) >= 0) lastFocused = String(a.address)
+    }
+    Connections { target: Hyprland; function onActiveToplevelChanged() { pill.rememberFocus() } }
+    onShownWindowsChanged: rememberFocus()
     readonly property string targetAddress: {
         if (!target || !target.address) return ""
         const a = String(target.address)
         const full = a.startsWith("0x") ? a : "0x" + a
         return /^0x[0-9a-fA-F]+$/.test(full) ? full : ""
     }
-    readonly property bool shoulders: mobile && target !== null && !(reveal && reveal.fullscreen)
+    // The window menu has a window: the bar's controls (layout.window_controls), else the mobile tabs.
+    readonly property bool shoulders: controlsInBar ? controlsShown : (mobile && target !== null && !(reveal && reveal.fullscreen))
     // The compositor draws the tabs (hyprbars mobile mode) when the projection says it applied them.
     readonly property bool barsTabs: mobile && Mobile.hyprbarsTabs
     // The window's own top-corner rounding on this output: the global rounding unless [desktop.mobile]
     // window_rounding = false keeps mobile windows square. The tabs' corner/fillet rules follow it.
     readonly property real windowRadius: mobile && mobileCfg.window_rounding !== false ? Glass.rounding : 0
     // Mobile: the row is one touch target tall (the tabs' height); desktop: the bar height.
-    readonly property real rowHeight: Glass.bar
+    readonly property real rowHeight: controlsInBar && mobile ? Math.max(Glass.bar, Glass.touchTarget) : Glass.bar
     // Remote effects profile for this output (Glass.profileFor): "lite" where [desktop.mobile.remote_effects]
     // applies (the layer namespace below then selects the cheaper hyprglass preset), else "full". Published in
     // the "mobile" IPC state.
@@ -113,6 +143,119 @@ QS.PanelWindow {
     // The window's left/right inset on a mobile output (workspace gaps_out); the tabs line up with it.
     readonly property int windowInset: mobileCfg.gaps_out_px !== undefined ? mobileCfg.gaps_out_px : Glass.gap
     readonly property var controls: Array.isArray(mobileCfg.window_controls) ? mobileCfg.window_controls : []
+
+    // ---- the one bar ([desktop.topbar.layout]) -------------------------------------------------------------------
+    readonly property var layout: bar.layout || ({})
+    // The focused window's controls ride in the bar (and the windows' own tabs are off: mios-gen render-hyprland).
+    readonly property bool controlsInBar: layout.window_controls === true
+    // The surface spans the output's top row and the bar moves and resizes inside it (mobile, or controls in the bar).
+    readonly property bool spanRow: mobile || controlsInBar
+    readonly property bool portrait: !!screen && screen.height > screen.width
+    // Windows shown on this output now (its active workspace and a special workspace shown over it; hidden / unmapped
+    // ones do not count).
+    readonly property var shownWindows: Array.from(screenWindows || []).concat(specialWindows).filter(t => {
+        const o = t ? t.lastIpcObject : null
+        return !!t && !(o && (o.hidden === true || o.mapped === false))
+    })
+    readonly property bool hasWindow: shownWindows.length > 0
+    readonly property bool grown: controlsInBar && layout.grow_when_empty !== false && !hasWindow && !overFullscreen
+    function ratio(v, d) { const n = Number(v); return isFinite(n) && n > 0 ? n : d }
+    // grown_width_ratio(_portrait) / grown_height_ratio from the SSOT; unset = no growth (the content's width, the row's
+    // height): the shell types no ratio of its own.
+    readonly property real grownWidthRatio: Math.min(1, ratio(mobile || portrait ? layout.grown_width_ratio_portrait : layout.grown_width_ratio, 0))
+    readonly property real grownHeightRatio: Math.max(1, ratio(layout.grown_height_ratio, 1))
+    readonly property var grownItems: Array.isArray(layout.grown_items) ? layout.grown_items : []
+    // The window controls in the bar: they belong to the target window (the focused one on this output, else the one
+    // last focused there) and collapse out of the bar when the output has none.
+    readonly property bool controlsShown: controlsInBar && target !== null
+    readonly property bool controlsCollapsed: {
+        const c = String(layout.controls_collapse || "narrow")
+        return c === "always" || (c === "narrow" && (mobile || controlsOverflow))
+    }
+    // One hit target per item: the row height (the hyprbars touch_target on a mobile output).
+    readonly property real hitSize: rowHeight
+    readonly property var controlButtons: {
+        if (!controlsShown) return []
+        const close = Glass.closeButton
+        const out = []
+        for (const b of Glass.buttons) if (!controlsCollapsed || b === close) out.push({ kind: "button", button: b })
+        out.push({ kind: "menu", button: Glass.menuButton })
+        return out
+    }
+    function runButton(b) {
+        const address = pill.targetAddress
+        pill.popup = ""
+        if (!b || !b.action || !address) return
+        // hyprbars actions act on the active window: focus the target first unless it is the focused window
+        const focus = target && target.activated ? "" : "hyprctl dispatch 'hl.dsp.focus({window = \"address:" + address + "\"})' >/dev/null; "
+        QS.Quickshell.execDetached(["sh", "-c", focus + String(b.action).split("{address}").join(address)])
+    }
+    // Fitting: the modules wanted on this output (visibility, plus grown_items while grown) in row order, and the ones
+    // that drop out in drop_order until the rest fits the row. Widths are the items' own (independent of visibility).
+    readonly property var dropOrder: Array.isArray(layout.drop_order) ? layout.drop_order : []
+    function wanted(key) { return shown(key) || (grown && grownItems.indexOf(key) >= 0) }
+    readonly property real rowMaxWidth: Math.max(0, outputWidth / ui - 2 * Glass.gap - Glass.bar)
+    readonly property var dropped: {
+        if (!spanRow) return []
+        const items = moduleWidths()
+        let total = 0, n = 0
+        for (const k in items) { total += items[k]; n++ }
+        const room = rowMaxWidth
+        const out = []
+        for (const k of dropOrder) {
+            if (total + Math.max(0, n - 1) * Glass.gap <= room) break
+            if (items[k] === undefined) continue
+            total -= items[k]; n--; out.push(k)
+        }
+        return out
+    }
+    // "No room for every button": the full set (every hyprbars button and the window menu at their own sizes and
+    // spacing, and the separator after them) beside what always stays (the settings item, the clock) is wider than the
+    // row. Measured from the items themselves, no hand-typed share of the row.
+    readonly property bool controlsOverflow: controlsInBar && Glass.buttons.length > 1 && fullControlsWidth + keptWidth > rowMaxWidth
+    readonly property real fullControlsWidth: {
+        let w = Glass.menuButton.size + Glass.buttons.length * Glass.inset + Glass.hairline + 2 * Glass.gap
+        for (const b of Glass.buttons) w += b.size
+        return w
+    }
+    readonly property real keptWidth: settingsGlyph.width + 2 * (Glass.hairline + Glass.gap) + (shown("clock") ? timeGlyph.width + Glass.gap : 0)
+    function fits(key) { return wanted(key) && dropped.indexOf(key) < 0 }
+    // A module is there at all (its source exists): only those take room.
+    function avail(key) {
+        if (key === "remote") return shellState.remoteAttached === true
+        if (key === "sound") return !!sink && !!sink.audio
+        if (key === "sysmon") return sysmonItems.available.length > 0
+        if (key === "workspaces") return !!Hyprland.focusedWorkspace
+        return true
+    }
+    // the system monitor fits itself into what is left (SysmonItems maxWidth): it needs room for its first item only
+    readonly property real sysmonMinWidth: sysmonItems.available.length ? Math.ceil(sysmonItems.cellsFor(sysmonItems.available[0], false) * sysmonItems.cellWidth) : 0
+    function moduleWidths() {
+        const m = { workspaces: wsGlyph.width, network: netGlyph.width, remote: remoteGlyph.width, sound: soundGlyph.width,
+                    batteries: batteryItems.implicitWidth, sysmon: pill.sysmonMinWidth, fps: fpsGlyph.width,
+                    date: dateGlyph.width, clock: timeGlyph.width, notifications: notificationsGlyph.width, power: powerGlyph.width }
+        // the settings item, the separators and the window controls always take their room
+        const out = { settings: settingsGlyph.width + 2 * (Glass.hairline + Glass.gap) }
+        if (controlsShown) out.controls = controlsGroup.implicitWidth
+        for (const k in m) if (wanted(k) && avail(k)) out[k] = m[k]
+        return out
+    }
+    // The remote module: who is watching (the RDP client's address, without IPv4-mapped prefix and port) and the frames
+    // per second it gets. A collapsed bar on a mobile output shows the frames only (the address is its accessible name
+    // and returns when the bar grows).
+    readonly property var rdp: shellState.rdpStats || ({})
+    readonly property string remoteHost: {
+        let p = String(((rdp.client || {}).peer) || "")
+        const v6 = /^\[(.*)\]:\d+$/.exec(p)
+        if (v6) p = v6[1]
+        else if (/^[^:]+:\d+$/.test(p)) p = p.replace(/:\d+$/, "")
+        return p.replace(/^::ffff:/i, "")
+    }
+    readonly property real rdpFps: shellState.remoteAttached === true && isFinite(Number(rdp.fps)) && rdp.fps !== null && rdp.fps !== undefined ? Number(rdp.fps) : -1
+    readonly property bool remoteCompact: mobile && !grown
+    readonly property string remoteText: "\u{f011c} " + (remoteCompact && rdpFps >= 0 ? "" : remoteHost)
+                                         + (rdpFps >= 0 ? (remoteCompact ? "" : "  ") + Math.round(rdpFps) + " RDP FPS" : "")
+    readonly property bool controlIcons: mobile || !Glass.iconOnHover || controlsHover.hovered
 
     // ---- mobile island geometry (output-local compositor px) -------------------------------------------------------
     readonly property real islandMargin: Glass.gap * ui         // the global edge margin, as everywhere
@@ -141,14 +284,23 @@ QS.PanelWindow {
     }
     // every tab on this output's shown workspace (each window carries its own pair)
     readonly property var tabRects: {
-        if (!mobile || overFullscreen) return []
+        if (!mobile || overFullscreen || controlsInBar) return []
         let out = []
         for (const t of (screenWindows || [])) out = out.concat(tabsOf(t))
         return out
     }
     // The island's goal: the largest contiguous free horizontal segment between [islandMargin, W - islandMargin]
     // that maintains at least islandMargin clearance from every tab on its row (1D free-span interval algorithm).
-    readonly property var islandGoal: {
+    readonly property var islandGoal: controlsInBar ? barGoal : tabsGoal
+    // The one bar: collapsed to its content (centred) with a window on the output, grown with none.
+    readonly property real contentWidth: (row.implicitWidth + Glass.bar) * ui
+    readonly property var barGoal: {
+        const W = outputWidth
+        const span = Math.max(0, W - 2 * islandMargin)
+        const w = Math.round(Math.min(span, Math.max(contentWidth, grown ? span * grownWidthRatio : 0)))
+        return ({ x: Math.round((W - w) / 2), w: w, h: Math.round(rowHeight * (grown ? grownHeightRatio : 1) * ui) })
+    }
+    readonly property var tabsGoal: {
         const W = screen ? screen.width : 0
         if (W <= 2 * islandMargin) return ({ x: 0, w: 0 })
 
@@ -227,11 +379,14 @@ QS.PanelWindow {
     // The drawn island (animated toward islandGoal).
     property real islandX: 0
     property real islandW: 0
+    property real islandH: islandHeight
     property bool islandPlaced: false
     property var islandTarget: ({ x: 0, w: 0 })
-    readonly property var islandMotion: Mobile.motion(typeof mobileCfg.island_motion === "string" ? mobileCfg.island_motion : "fadeIn")
+    readonly property var islandMotion: controlsInBar ? Mobile.motion(typeof layout.motion === "string" ? layout.motion : "fadeIn")
+                                                      : Mobile.motion(typeof mobileCfg.island_motion === "string" ? mobileCfg.island_motion : "fadeIn")
     readonly property int islandHoldMs: {
-        const leaves = Array.isArray(mobileCfg.island_hold) ? mobileCfg.island_hold : ["windowsOut", "fadeOut"]
+        const leaves = controlsInBar && Array.isArray(layout.motion_hold) ? layout.motion_hold
+                     : Array.isArray(mobileCfg.island_hold) ? mobileCfg.island_hold : ["windowsOut", "fadeOut"]
         let ms = 0
         for (const l of leaves) { const m = Mobile.motion(String(l)); if (m) ms = Math.max(ms, m.duration) }
         return ms
@@ -240,16 +395,18 @@ QS.PanelWindow {
     function placeIsland() {
         const g = islandGoal
         if (!g) return
-        if (!mobile || !islandPlaced || !visible || !islandMotion || islandMotion.duration <= 0) {
+        const gh = g.h !== undefined ? g.h : islandHeight
+        if (!spanRow || !islandPlaced || !visible || !islandMotion || islandMotion.duration <= 0) {
             islandAnim.stop(); islandHold.stop()
-            islandX = g.x; islandW = g.w; islandTarget = g
-            islandPlaced = mobile
+            islandX = g.x; islandW = g.w; islandH = gh; islandTarget = g
+            islandPlaced = spanRow
             return
         }
-        if (Math.abs(g.x - islandTarget.x) < 0.5 && Math.abs(g.w - islandTarget.w) < 0.5) return
-        // an edge moving inward = a tab arrived: out of its way now; only outward = tabs left: after they melted
-        const inward = g.x > islandX + 0.5 || g.x + g.w < islandX + islandW - 0.5
-        if (inward) { islandHold.stop(); animateIsland() }
+        if (Math.abs(g.x - islandTarget.x) < 0.5 && Math.abs(g.w - islandTarget.w) < 0.5 && Math.abs(gh - (islandTarget.h !== undefined ? islandTarget.h : islandHeight)) < 0.5) return
+        // an edge moving inward = a tab (or a window) arrived: out of its way now; only outward = it left: after it melted
+        const inward = g.x > islandX + 0.5 || g.x + g.w < islandX + islandW - 0.5 || gh < islandH - 0.5
+        // the one bar waits only to grow (the last window closing); content changes follow at once
+        if (controlsInBar ? !(gh > islandH + 0.5) : inward) { islandHold.stop(); animateIsland() }
         else islandHold.restart()
     }
     function animateIsland() {
@@ -258,19 +415,21 @@ QS.PanelWindow {
         islandAnim.stop()
         islandTarget = g
         const curve = [m.bezier[0], m.bezier[1], m.bezier[2], m.bezier[3], 1, 1]
-        for (const a of [islandAnimX, islandAnimW]) {
+        for (const a of [islandAnimX, islandAnimW, islandAnimH]) {
             a.duration = Math.round(m.duration)
             a.easing.type = Easing.BezierSpline
             a.easing.bezierCurve = curve
         }
         islandAnimX.from = islandX; islandAnimX.to = g.x
         islandAnimW.from = islandW; islandAnimW.to = g.w
+        islandAnimH.from = islandH; islandAnimH.to = g.h !== undefined ? g.h : islandHeight
         islandAnim.start()
     }
     ParallelAnimation {
         id: islandAnim
         NumberAnimation { id: islandAnimX; target: pill; property: "islandX" }
         NumberAnimation { id: islandAnimW; target: pill; property: "islandW" }
+        NumberAnimation { id: islandAnimH; target: pill; property: "islandH" }
     }
     Timer { id: islandHold; interval: Math.max(1, pill.islandHoldMs); onTriggered: pill.animateIsland() }
     // The focused window's tabs anchor the window-menu popups (and are drawn here in the fallback).
@@ -296,6 +455,7 @@ QS.PanelWindow {
     Timer { id: sysmonLeave; interval: Math.max(1, pill.popupMs); onTriggered: pill.sysmonHoverOpen = false }
     onShouldersChanged: if (!shoulders && (popup === "controls" || popup === "appmenu")) popup = ""
     onMobileChanged: { popup = ""; islandPlaced = false; placeIsland(); publishIsland() }
+    onSpanRowChanged: { islandPlaced = false; placeIsland(); publishIsland() }
     onUiChanged: publishIsland()
     // `{address}` in a [desktop.mobile].window_controls action is the target window; only a 0x-hex
     // address is ever substituted, so the shell command cannot be widened by a window.
@@ -358,7 +518,7 @@ QS.PanelWindow {
     property QtObject reveal: null
     readonly property bool overFullscreen: !!reveal && reveal.topActive
     readonly property string hudAlignment: "center"
-    readonly property real hudScreenX: mobile ? 0 : (outputWidth - width) / 2
+    readonly property real hudScreenX: spanRow ? 0 : (outputWidth - width) / 2
     // "mios-topbar-remote" where [desktop.mobile.remote_effects] applies (Mobile.layerNamespace): the
     // compositor draws this layer's glass with the remote preset.
     WlrLayershell.namespace: Mobile.layerNamespace("mios-topbar", screen ? screen.name : "")
@@ -366,12 +526,13 @@ QS.PanelWindow {
     anchors.top: true
     // Desktop: a centred island as wide as its contents. Mobile: the surface spans the row and the island inside it
     // fills the room between the window tabs (islandGoal); the rest of the surface is transparent and takes no input.
-    anchors.left: mobile
-    anchors.right: mobile
+    anchors.left: spanRow
+    anchors.right: spanRow
     margins.top: islandTop
-    implicitWidth: mobile ? outputWidth
-                          : Math.min(Math.ceil((row.implicitWidth + Glass.bar) * ui), outputWidth - Math.round(2 * Glass.gap * ui))
-    implicitHeight: Math.round(rowHeight * ui)
+    implicitWidth: spanRow ? outputWidth
+                           : Math.min(Math.ceil((row.implicitWidth + Glass.bar) * ui), outputWidth - Math.round(2 * Glass.gap * ui))
+    // the surface is as tall as the grown bar (the reserved zone stays the collapsed row's: windows never move)
+    implicitHeight: Math.round(rowHeight * (controlsInBar && layout.grow_when_empty !== false ? grownHeightRatio : 1) * ui)
     // Design language ([theme.shell]): the zone is the bar row itself and the compositor adds margins.top, so a window
     // under the row starts at edge margin + bar -- its controls tab (bar tall, hyprbars) rises exactly into the row and
     // shares the island's and the app-menu pills' vertical centre (Glass.barCentre); desktop and mobile alike. Under a fullscreen window the zone is 0 (nothing
@@ -403,9 +564,9 @@ QS.PanelWindow {
     // Input: desktop, the row; mobile, the pill and the shell-drawn tabs only -- the compositor's tabs under this
     // transparent surface must receive their own taps (hyprbars ignores input under a layer surface).
     mask: QS.Region {
-        item: pill.mobile ? island : rowMask
-        QS.Region { item: pill.mobile && pill.shoulders && !pill.barsTabs ? leftTab.box : null }
-        QS.Region { item: pill.mobile && pill.shoulders && !pill.barsTabs ? rightTab.box : null }
+        item: pill.spanRow ? island : rowMask
+        QS.Region { item: pill.mobile && pill.shoulders && !pill.barsTabs && !pill.controlsInBar ? leftTab.box : null }
+        QS.Region { item: pill.mobile && pill.shoulders && !pill.barsTabs && !pill.controlsInBar ? rightTab.box : null }
     }
     Item { id: rowMask; width: pill.width; height: Math.round(pill.rowHeight * pill.ui) }
     onPopupChanged: if (reveal) reveal.islandPopup = popup !== "" || sysmonHoverOpen || batteryHoverOpen
@@ -418,7 +579,7 @@ QS.PanelWindow {
         if (!screen) return
         const h = Math.round(rowHeight * ui)
         const g = islandGoal
-        if (mobile && g) ShellGeometry.setIsland(screen.name, Math.round(g.x), islandTop, Math.round(g.w), h)
+        if (spanRow && g) ShellGeometry.setIsland(screen.name, Math.round(g.x), islandTop, Math.round(g.w), g.h !== undefined ? g.h : h)
         else ShellGeometry.setIsland(screen.name, Math.round(hudScreenX), islandTop, width, h)
     }
     onIslandTargetChanged: publishIsland()
@@ -429,8 +590,8 @@ QS.PanelWindow {
     // The island as drawn now (mobile: animated between the tabs), its radius and whether it is mapped: the
     // notification blob (Notifications.qml) starts as this rectangle and melts back into it.
     readonly property var drawnIsland: !screen ? null : ({
-        x: mobile ? islandX : hudScreenX, y: islandTop,
-        width: mobile ? Math.max(0, islandW) : width, height: Math.round(rowHeight * ui),
+        x: spanRow ? islandX : hudScreenX, y: islandTop,
+        width: spanRow ? Math.max(0, islandW) : width, height: spanRow ? Math.round(islandH) : Math.round(rowHeight * ui),
         radius: island.radius * ui, shown: visible && backingWindowVisible })
     onDrawnIslandChanged: if (drawnIsland) ShellGeometry.setDrawnIsland(screen.name, drawnIsland)
 
@@ -563,7 +724,7 @@ QS.PanelWindow {
         font.family: pill.theme.fontFamily
         font.pixelSize: pill.theme.fontSize
         verticalAlignment: Text.AlignVCenter
-        height: Glass.bar
+        height: pill.rowHeight
     }
     component Hit: MouseArea {
         anchors.fill: parent
@@ -575,7 +736,7 @@ QS.PanelWindow {
     // ControlsTab: the hyprbars tab's silhouette rules, material and one hyprbars button, all bound to Glass.qml
     // (SSOT). Drawn by the compositor when barsTabs (then only the popup anchor), by the shell otherwise.
     component Tab: ControlsTab {
-        visible: pill.shoulders
+        visible: pill.shoulders && !pill.controlsInBar
         drawn: !pill.barsTabs
         rowHeight: pill.rowHeight
         tabWidth: Glass.mobileTabWidth
@@ -600,10 +761,10 @@ QS.PanelWindow {
             id: island
             // Desktop: the whole surface. Mobile: the room between the window tabs (islandX/islandW, animated).
             anchors.top: parent.top
-            height: pill.rowHeight
-            x: pill.mobile ? pill.islandX / pill.ui : 0
-            width: pill.mobile ? Math.max(0, pill.islandW / pill.ui) : parent.width
-            clip: pill.mobile
+            height: pill.spanRow ? pill.islandH / pill.ui : pill.rowHeight
+            x: pill.spanRow ? pill.islandX / pill.ui : 0
+            width: pill.spanRow ? Math.max(0, pill.islandW / pill.ui) : parent.width
+            clip: pill.spanRow
             // The window-control tab's material and corner rule (Glass.qml); no outline: the tab has none,
             // its rim is the compositor's hyprglass fresnel.
             HoverHandler { onHoveredChanged: if (pill.reveal) pill.reveal.islandHovered = hovered }
@@ -619,14 +780,59 @@ QS.PanelWindow {
                 anchors.centerIn: parent
                 spacing: Glass.gap
 
+                // The focused window's controls (layout.window_controls): the hyprbars buttons and the window menu.
+                Row {
+                    id: controlsGroup
+                    visible: pill.controlsShown
+                    spacing: pill.mobile ? 0 : Glass.inset
+                    height: pill.rowHeight
+                    HoverHandler { id: controlsHover }
+                    Repeater {
+                        model: pill.controlButtons.filter(c => c.kind === "button")
+                        delegate: Item {
+                            required property var modelData
+                            width: pill.mobile ? Math.max(pill.hitSize, modelData.button.size) : modelData.button.size
+                            height: pill.rowHeight
+                            ControlDot {
+                                anchors.centerIn: parent
+                                button: parent.modelData.button
+                                showIcon: pill.controlIcons
+                                hitWidth: parent.width + (pill.mobile ? 0 : Glass.inset)
+                                hitHeight: parent.height
+                                Accessible.name: parent.modelData.button.closes ? "Close window" : "Window button"
+                                onTapped: pill.runButton(parent.modelData.button)
+                            }
+                        }
+                    }
+                    Item {
+                        width: pill.mobile ? Math.max(pill.hitSize, Glass.menuButton.size) : Glass.menuButton.size
+                        height: pill.rowHeight
+                        ControlDot {
+                            id: menuDot
+                            anchors.centerIn: parent
+                            button: Glass.menuButton
+                            showIcon: pill.controlIcons
+                            hitWidth: parent.width + (pill.mobile ? 0 : Glass.inset)
+                            hitHeight: parent.height
+                            Accessible.name: "Window menu"
+                            onTapped: pill.toggleControls()
+                        }
+                    }
+                }
+                Rectangle {
+                    visible: controlsGroup.visible
+                    width: Glass.hairline; height: Glass.control; y: (pill.rowHeight - height) / 2
+                    color: pill.theme.outlineColor
+                }
                 Glyph {
-                    visible: !pill.mobile && pill.shown("workspaces")
+                    id: wsGlyph
+                    visible: (pill.controlsInBar || !pill.mobile) && pill.fits("workspaces")
                     text: Hyprland.focusedWorkspace ? "\u{f0570} " + Hyprland.focusedWorkspace.id : ""
                     color: pill.theme.subtle
                 }
                 Glyph {
                     id: netGlyph
-                    visible: pill.shown("network")
+                    visible: pill.fits("network")
                     text: pill.online ? "\u{f06f3}" : "\u{f06f4}"
                     color: pill.online ? pill.theme.fg : pill.theme.muted
                     Hit { onClicked: pill.togglePopup("network", "network") }
@@ -635,16 +841,16 @@ QS.PanelWindow {
                 // localhost/sessions, the topbar inbound/external/systems); the click opens the device's controls.
                 Glyph {
                     id: remoteGlyph
-                    visible: pill.shown("remote") && pill.shellState.remoteAttached === true
-                    text: "\u{f011c} " + String(((pill.shellState.rdpStats || {}).client || {}).peer || "")
+                    visible: pill.fits("remote") && pill.shellState.remoteAttached === true
+                    text: pill.remoteText
                     textFormat: Text.PlainText
                     color: pill.theme.success
-                    Accessible.name: "Remote device connected"
+                    Accessible.name: "Remote device connected: " + pill.remoteHost
                     Hit { onClicked: if (typeof pill.shellState.phoneRequested === "function") pill.shellState.phoneRequested() }
                 }
                 Glyph {
                     id: soundGlyph
-                    visible: !pill.mobile && pill.shown("sound") && !!pill.sink && !!pill.sink.audio
+                    visible: (pill.controlsInBar || !pill.mobile) && pill.fits("sound") && !!pill.sink && !!pill.sink.audio
                     text: pill.volumeText
                     font.bold: pill.volumeOsd
                     Accessible.name: !pill.sink || !pill.sink.audio ? "Sound" : "Volume " + Math.round(pill.sink.audio.volume * 100) + "%"
@@ -661,7 +867,7 @@ QS.PanelWindow {
                     spacing: Glass.gap
                     HoverHandler { id: batteryItemsHover }
                     Repeater {
-                        model: pill.shown("batteries") ? pill.batteryDevices : []
+                        model: pill.wanted("batteries") ? pill.batteryDevices : []
                         delegate: Glyph {
                             required property var modelData
                             text: pill.batteryGlyphs(modelData) + " " + Math.round(modelData.percentage * 100) + "%"
@@ -674,29 +880,31 @@ QS.PanelWindow {
                 }
                 SysmonItems {
                     id: sysmonItems
-                    visible: pill.shown("sysmon") && fitted.length > 0
+                    visible: pill.fits("sysmon") && fitted.length > 0
                     theme: pill.theme
                     keys: pill.mobile ? Sysmon.mobileItems : Sysmon.items
                     compact: pill.mobile
                     // mobile: what is left of the island between the tabs after the other items
-                    maxWidth: pill.mobile ? Math.max(0, island.width - 2 * Glass.gap - pill.rowFixedWidth) : 1e6
+                    maxWidth: pill.controlsInBar ? Math.max(0, pill.rowMaxWidth - pill.rowFixedWidth)
+                            : pill.mobile ? Math.max(0, island.width - 2 * Glass.gap - pill.rowFixedWidth) : 1e6
                     onTapped: pill.popup = pill.popup === "sysmon" ? "" : "sysmon"
                 }
                 Glyph {
                     id: fpsGlyph
-                    visible: pill.shown("fps")
+                    // on a remote output the remote module carries the frames the client gets
+                    visible: pill.fits("fps") && !(pill.remoteFrames && remoteGlyph.visible)
                     text: pill.fpsText
                     Hit { onClicked: pill.popup = pill.popup === "sysmon" ? "" : "sysmon" }
                 }
 
                 Rectangle {
                     visible: (dateGlyph.visible || timeGlyph.visible) && (netGlyph.visible || remoteGlyph.visible || soundGlyph.visible || batteryItems.width > 0 || sysmonItems.visible || fpsGlyph.visible)
-                    width: Glass.hairline; height: Glass.control; y: (Glass.bar - height) / 2
+                    width: Glass.hairline; height: Glass.control; y: (pill.rowHeight - height) / 2
                     color: pill.theme.outlineColor
                 }
                 Glyph {
                     id: dateGlyph
-                    visible: !pill.mobile && pill.shown("date")
+                    visible: (pill.controlsInBar || !pill.mobile) && pill.fits("date")
                     text: Qt.formatDateTime(pill.now, pill.bar.date_format || "ddd d MMM")
                     color: pill.theme.subtle
                     Hit { onClicked: pill.popup = pill.popup === "calendar" ? "" : "calendar" }
@@ -710,12 +918,12 @@ QS.PanelWindow {
                 }
                 Rectangle {
                     visible: dateGlyph.visible || timeGlyph.visible || batteryItems.width > 0 || netGlyph.visible || soundGlyph.visible || sysmonItems.visible || fpsGlyph.visible
-                    width: Glass.hairline; height: Glass.control; y: (Glass.bar - height) / 2
+                    width: Glass.hairline; height: Glass.control; y: (pill.rowHeight - height) / 2
                     color: pill.theme.outlineColor
                 }
                 Glyph {
                     id: notificationsGlyph
-                    visible: !pill.mobile && pill.shown("notifications")
+                    visible: (pill.controlsInBar || !pill.mobile) && pill.fits("notifications")
                     width: height
                     horizontalAlignment: Text.AlignHCenter
                     text: NotifModel.dnd ? "\u{f009b}" : NotifModel.historyList.length > 0 ? "\u{f009a}" : "\u{f009c}"
@@ -732,7 +940,7 @@ QS.PanelWindow {
                 }
                 Glyph {
                     id: powerGlyph
-                    visible: pill.shown("power")
+                    visible: pill.fits("power")
                     width: height
                     horizontalAlignment: Text.AlignHCenter
                     text: "\u{f0425}"
@@ -785,7 +993,7 @@ QS.PanelWindow {
         id: controlsPanel
         anchor.window: pill
         theme: pill.theme
-        trigger: leftTab.box
+        trigger: pill.controlsInBar ? menuDot : leftTab.box
         align: "left"
         open: pill.popup === "controls" && pill.shoulders
         duration: pill.popupMs
@@ -852,7 +1060,7 @@ QS.PanelWindow {
         id: appMenuPanel
         anchor.window: pill
         theme: pill.theme
-        trigger: leftTab.box
+        trigger: pill.controlsInBar ? menuDot : leftTab.box
         align: "left"
         open: pill.popup === "appmenu" && pill.shoulders
         duration: pill.popupMs
@@ -950,6 +1158,36 @@ QS.PanelWindow {
                                              menu_dot: { color: String(leftTab.dot.button.color), size: leftTab.dot.width },
                                              close_dot: { color: String(rightTab.dot.button.color), size: rightTab.dot.width } } })
         }
+    }
+
+    // The one bar of this output, scripted (tests, mios-shot): its state, and its window controls and menu by name.
+    IpcHandler {
+        target: "bar-" + (pill.screen ? pill.screen.name : "")
+        function state(): string {
+            const rowItems = []
+            for (const c of row.children) if (c.visible && c.width > 0) rowItems.push({ x: Math.round(c.x), w: Math.round(c.width) })
+            return JSON.stringify({ output: pill.screen ? pill.screen.name : "", mobile: pill.mobile, portrait: pill.portrait,
+                                    span: pill.spanRow, controls_in_bar: pill.controlsInBar, grown: pill.grown,
+                                    has_window: pill.hasWindow, windows: pill.shownWindows.length,
+                                    target: pill.targetAddress, focused: !!(pill.target && pill.target.activated),
+                                    controls: pill.controlButtons.map(c => c.kind === "menu" ? "menu" : (c.button.closes ? "close" : c.button.icon)),
+                                    controls_collapsed: pill.controlsCollapsed, controls_width: controlsGroup.visible ? controlsGroup.width : 0,
+                                    goal: pill.islandGoal, drawn: { x: pill.islandX, width: pill.islandW, height: pill.islandH, top: pill.islandTop },
+                                    surface: { width: pill.width, height: pill.height }, zone: pill.exclusiveZone,
+                                    row_height: pill.rowHeight, hit: pill.hitSize, touch_target: Glass.touchTarget, ui: pill.ui,
+                                    content_width: pill.contentWidth, row_max: pill.rowMaxWidth,
+                                    modules: { workspaces: wsGlyph.visible, network: netGlyph.visible, remote: remoteGlyph.visible,
+                                               sound: soundGlyph.visible, batteries: batteryItems.width > 0, sysmon: sysmonItems.visible,
+                                               fps: fpsGlyph.visible, date: dateGlyph.visible, clock: timeGlyph.visible,
+                                               notifications: notificationsGlyph.visible, settings: settingsGlyph.visible,
+                                               power: powerGlyph.visible },
+                                    dropped: pill.dropped, remote_text: remoteGlyph.visible ? remoteGlyph.text : "",
+                                    glass: { fill: String(Glass.fill), radius: island.radius, namespace: pill.WlrLayershell.namespace,
+                                             loaded: Glass.loaded },
+                                    items: rowItems, popup: pill.popup })
+        }
+        function openMenu(): void { if (pill.shoulders) pill.popup = "controls" }
+        function close(): void { pill.popup = "" }
     }
 
     // Scripted access to the island's popups (one live handler: the focused monitor's island).
@@ -1171,7 +1409,7 @@ QS.PanelWindow {
         id: calendarPanel
         anchor.window: pill
         theme: pill.theme
-        trigger: pill.mobile ? timeGlyph : dateGlyph
+        trigger: dateGlyph.visible ? dateGlyph : timeGlyph
         open: pill.popup === "calendar"
         duration: pill.popupMs
         panelWidth: calendar.implicitWidth + 2 * Glass.panelPad

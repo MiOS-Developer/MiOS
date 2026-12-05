@@ -193,7 +193,7 @@ QS.ShellRoot {
             {key: "app_menu", label: "Application menus"}, {key: "workspaces", label: "Workspace"},
             {key: "network", label: "Network"}, {key: "sound", label: "Sound"},
             {key: "batteries", label: "Device batteries"}, {key: "sysmon", label: "System monitor"},
-            {key: "fps", label: "Frames per second"},
+            {key: "fps", label: "Frames per second"}, {key: "remote", label: "Remote device"},
             {key: "date", label: "Date"}, {key: "clock", label: "Clock"},
             {key: "notifications", label: "Notifications"}, {key: "power", label: "Power"}
         ]

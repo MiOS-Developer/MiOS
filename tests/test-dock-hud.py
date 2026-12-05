@@ -142,7 +142,7 @@ def remote_item_in_topbar_not_dock(ref=None):
     p = []
     if "id: phoneTile" in sb:
         p.append("the remote-device tile is still in the dock")
-    if 'shown("remote")' not in pw:
+    if 'shown("remote")' not in pw and 'fits("remote")' not in pw:
         p.append("no inbound remote item in the topbar")
     return p
 

@@ -113,6 +113,10 @@ Singleton {
     readonly property real pillPadding: inset
     readonly property real buttonPadding: inset
     readonly property bool iconOnHover: barsCfg.icon_on_hover !== false
+    // [desktop.hyprland.hyprbars.config] button_glass: hyprbars draws each button as a glass orb tinted with its colour at
+    // this strength (0 = flat dots). The shell's glass is the compositor's, behind its pixels: a button's colour layer at
+    // this alpha over it is that tint (ControlDot.qml).
+    readonly property real buttonGlass: typeof barsCfg.button_glass === "number" ? Math.max(0, Math.min(1, barsCfg.button_glass)) : 0
 
     // ---- material -----------------------------------------------------------------------------------
     readonly property string fillHex: colour(barsCfg.pill_palette) || theme.bg

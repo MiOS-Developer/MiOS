@@ -516,7 +516,7 @@ class ShellParts(unittest.TestCase):
         self.assertEqual(set(parts) - seen, set())
 
     def test_the_bar_items_agree(self):
-        shown = {key for path in self.QML.glob("*.qml") for key in re.findall(r'shown\("(\w+)"\)', path.read_text(encoding="utf-8"))}
+        shown = {key for path in self.QML.glob("*.qml") for key in re.findall(r'(?:shown|fits)\("(\w+)"\)', path.read_text(encoding="utf-8"))}
         menu = set(re.findall(r'\{key: "(\w+)", label:', (self.QML / "Config.qml").read_text(encoding="utf-8")))
         items = (ROOT / "src/mios-rs/miosd/src/main.rs").read_text(encoding="utf-8")
         accepted = set(re.findall(r'"(\w+)"', re.search(r"pub const ITEMS: &\[&str\] = &\[(.*?)\];", items, re.S).group(1)))

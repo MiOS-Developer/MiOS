@@ -293,6 +293,36 @@ Behavior on shownLeft {
 ```
 When the pointer departs the window tab area, `RAISED` flips to `0`, and the menu pills glide back to their home position.
 
+#### One Bar on Every Output (`[desktop.topbar.layout]`)
+Every output runs the same top bar ([`PanelWindow.qml`](file:///usr/share/mios/quickshell/PanelWindow.qml)): the
+monitor at the desk, a remote or phone display, a desktop of one's own (`mios-gen nested-session --target headless`)
+and a nested session. Only its size follows the output; its modules, glass and window controls are the same.
+
+- **Window controls in the bar.** With `window_controls = true` the focused window's controls ride at the start of the
+  bar: the `[[desktop.hyprland.hyprbars.buttons]]` (close, minimize, maximize, with their colours, icons, size and
+  actions) and the window menu (`[desktop.hyprland.hyprbars.mobile]` `menu_*`), which holds `[desktop.mobile]`
+  `window_controls` and the app's exported menu. They belong to the focused window on the bar's output (else the
+  one last focused there; a window of a special workspace shown there counts). `window_tabs = false` turns the windows' own controls tabs off: `mios-gen render-hyprland`
+  adds one `hyprbars:no_bar` rule (`mios-topbar-controls`) and refuses `[desktop.mobile] hyprbars_tab` other than
+  `false`, so no window has two sets of controls.
+- **Collapse.** `controls_collapse = "narrow"` folds the controls to close + window menu on a mobile output or when
+  the bar has no room for every button (`"always"`, `"never"`).
+- **Reactive size.** With a window on the output the bar collapses to what its modules need. With none it grows to
+  `grown_width_ratio` (0.618) of the top row (`grown_width_ratio_portrait` on portrait and mobile outputs) and
+  `grown_height_ratio` (1.618) times its height, and shows `grown_items` too. It collapses at once and grows only after
+  the `motion_hold` leaves (the window closing) have run, on the `motion` leaf of `[desktop.hyprland] animations`. The
+  reserved zone stays the collapsed bar's, so windows never move.
+- **Fit.** A module that does not fit drops out in `drop_order`; the controls, clock and settings always stay.
+- **Touch.** On a mobile output the row is `touch_target` (44) logical pixels tall and every item that wide a target.
+- **Remote connection.** The `remote` module (`[desktop.topbar.visibility].remote`) shows the RDP client's address and
+  the frames per second it gets (`[::ffff:a.b.c.d]:port` reads `a.b.c.d`); a collapsed bar on a phone shows the frames
+  only. On the remote display it carries the frame rate, so the `fps` item steps aside there.
+
+The bar's state is scriptable per output: `quickshell ipc --path <Config.qml> call bar-<output> state` (also
+`openMenu`, `close`). `tests/test-topbar-ssot.py` checks the SSOT and the QML; `tests/test-topbar-ssot-live.py`
+(`MIOS_LIVE_NESTED=1`) takes the pictures in a desktop of its own, on a landscape monitor and on a phone-sized
+remote display.
+
 #### Flatpak Sandboxed Browser Integration (`Zen Browser`)
 Modern browsers distributed as Flatpaks (such as Zen Browser, `app.zen_browser.zen`) execute in isolated mount namespaces lacking native D-Bus menu modules. MiOS bridges this in `[browser.zen]` (`usr/share/mios/mios.toml:4530-4537`):
 - Sets `widget.gtk.global-menu.enabled = true` and `widget.gtk.global-menu.wayland.enabled = true` inside the browser's `user.js` profile.

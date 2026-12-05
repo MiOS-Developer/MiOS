@@ -4,7 +4,7 @@
   "total_metadata_entries": 3775,
   "total_hints": 3768,
   "total_functions_indexed": 2934,
-  "total_related_links": 8092,
+  "total_related_links": 8084,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -6315,21 +6315,6 @@
       "has_shebang": false
     },
     {
-      "path": "src/mios-rs/miosd/src/remote_windows.rs",
-      "hint": "miosd placement for remote displays ([desktop.remote_windows]): an app started from a dock or the app menu opens on that dock's display, and the windows of a remote display go to the main display when its client disconnects and back to it when the client reconnects.",
-      "related": [
-        "usr/share/mios/mios.toml",
-        "src/mios-rs/miosd/src/placement.rs",
-        "usr/share/mios/quickshell/DockLamp.qml",
-        "usr/share/mios/quickshell/AppLaunch.qml",
-        "usr/share/doc/mios/remote-desktop.md"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "slash",
-      "has_shebang": false
-    },
-    {
       "path": "src/mios-rs/miosd/src/sessions.rs",
       "hint": "miosd sessions: global tmux session selector, the default entry of every interactive MiOS login (local and tailnet nodes), with the shared Apps and TUIs launcher section and the per-host remote-session catalogue ([remote.sessions]: each MiOS host's IDE (code-server) row included; Windows hosts judged on their local-account facts and a TCP probe; Options pairs a Moonlight client by its PIN); keyboard, controller vocabulary and mouse driven, Linux-console safe. Also the web terminal's logon hop (web_entry).",
       "related": [
@@ -11862,23 +11847,6 @@
       "has_shebang": true
     },
     {
-      "path": "tests/test-remote-windows.py",
-      "hint": "Contract tests for windows of remote displays ([desktop.remote_windows], miosd placement): SSOT keys, the dock's launch record, both kinds of desktop and the guide hold here and fail before the change; MIOS_CARGO_TESTS=1 also runs the Rust decisions (a remote dock's app opens on the remote display, its windows go to the main display on disconnect and back on reconnect).",
-      "related": [
-        "src/mios-rs/miosd/src/remote_windows.rs",
-        "src/mios-rs/miosd/src/placement.rs",
-        "usr/share/mios/mios.toml",
-        "usr/share/mios/quickshell/DockLamp.qml",
-        "usr/share/mios/quickshell/AppLaunch.qml",
-        "usr/share/mios/quickshell/Search.qml",
-        "usr/share/doc/mios/remote-desktop.md"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "tests/test-reputation.py",
       "hint": "Tests for task_288: mios_reputation \u2014 IntrospecLOO marginal contribution.",
       "related": [
@@ -12799,6 +12767,30 @@
       "related": [
         "usr/lib/mios/agent-pipe/mios_tool_timeout.py",
         "tests/test-tool-timeout.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-topbar-ssot-live.py",
+      "hint": "LIVE opt-in (MIOS_LIVE_NESTED=1) pictures and checks of the ONE top bar ([desktop.topbar.layout]) in an OWNED",
+      "related": [
+        "tests/test-topbar-ssot.py",
+        "usr/share/mios/quickshell/PanelWindow.qml",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-topbar-ssot.py",
+      "hint": "The ONE top bar of every output ([desktop.topbar.layout], PanelWindow.qml): the focused window's controls ride in",
+      "related": [
+        "usr/share/mios/mios.toml [desktop.topbar.layout] [desktop.topbar.visibility] [desktop.mobile]"
       ],
       "functions": [],
       "doc": null,
@@ -46168,7 +46160,7 @@
     },
     {
       "path": "usr/share/mios/quickshell/PanelWindow.qml",
-      "hint": "MiOS status island. Width follows its live contents: drawer mark, workspace, network/sound/battery, system",
+      "hint": "MiOS top bar, the ONE bar of every output ([desktop.topbar.layout]): the monitor, a remote or phone display,",
       "related": [
         "usr/share/mios/quickshell/Theme.qml",
         "usr/share/mios/quickshell/MeltPopup.qml"

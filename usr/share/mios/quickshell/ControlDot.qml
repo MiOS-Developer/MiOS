@@ -4,6 +4,8 @@
 // hovered when icon_on_hover (else always). hyprbars has no pressed look and no hover colour change, so neither
 // does this. `button` is a Glass.qml button ({color, iconColor, size, icon}); the hit area is hitWidth x hitHeight
 // (default `hitSize` square; a mobile tab passes its whole box, the touch target) so the small circle stays easy to touch.
+// With [desktop.hyprland.hyprbars.config] button_glass the colour lies over the compositor glass at that strength, as
+// the hyprbars glass orbs (Glass.buttonGlass); the icon stays opaque.
 // AI-related: usr/share/mios/quickshell/Glass.qml, usr/share/mios/quickshell/PanelWindow.qml,
 // usr/share/mios/hyprland/patches/hyprbars-overlay.patch, usr/share/mios/mios.toml [[desktop.hyprland.hyprbars.buttons]]
 import QtQuick
@@ -25,6 +27,8 @@ Item {
         objectName: "dotFill"
         anchors.fill: parent        // a control-sized button: Glass.corner(size) = a circle, as the hyprbars buttons
         color: dot.button.color || "transparent"
+        // button_glass (Glass.buttonGlass): the glass behind shows through the colour as on the hyprbars orbs; 0 = flat
+        opacity: Glass.buttonGlass > 0 ? Glass.buttonGlass : 1
     }
     Text {
         anchors.centerIn: parent

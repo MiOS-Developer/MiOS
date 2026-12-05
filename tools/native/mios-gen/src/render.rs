@@ -3667,6 +3667,33 @@ pub mod render_hyprland {
 
     /// [desktop.hyprland.hyprglass.config] keys only the MiOS hyprglass patch registers (hyprglass-mios-glass.patch).
     pub const HYPRGLASS_MIOS_KEYS: &[&str] = &["edge_pass", "edge_pass_width"];
+    /// true when [desktop.topbar.layout] puts the focused window's controls in the top bar (window_controls) and
+    /// switches the windows' own controls tabs off (window_tabs = false): the hyprbars section then hides every
+    /// window's tab. [desktop.mobile] hyprbars_tab must be false then (one set of controls on phones too).
+    pub fn topbar_owns_window_controls(data: &Value) -> Result<bool, String> {
+        let Some(layout) = data
+            .get("desktop")
+            .and_then(|d| d.get("topbar"))
+            .and_then(|t| t.get("layout"))
+        else {
+            return Ok(false);
+        };
+        let flag = |k: &str, default: bool| match layout.get(k) {
+            None => Ok(default),
+            Some(Value::Boolean(b)) => Ok(*b),
+            Some(_) => Err(format!("desktop.topbar.layout.{k} must be true or false")),
+        };
+        let owns = flag("window_controls", false)? && !flag("window_tabs", true)?;
+        let mobile_tab = data
+            .get("desktop")
+            .and_then(|d| d.get("mobile"))
+            .and_then(|m| m.get("hyprbars_tab"));
+        if owns && !matches!(mobile_tab, None | Some(Value::Boolean(false))) {
+            return Err("desktop.mobile.hyprbars_tab must be false while [desktop.topbar.layout] puts the window controls in the top bar (window_tabs = false)".into());
+        }
+        Ok(owns)
+    }
+
     /// hyprbars config keys only the MiOS hyprbars patch registers beyond its long-standing overlay keys: the
     /// hyprglass-drawn tab (glass_plugin, button_glass) and the mobile tabs (mobile_*).
     pub const HYPRBARS_MIOS_KEYS: &[&str] = &["glass_plugin", "button_glass"];
@@ -4535,6 +4562,11 @@ end
                     string(w, "class")?,
                     string(w, "title")?
                 );
+            }
+            // [desktop.topbar.layout] window_controls with window_tabs = false: the top bar carries the focused
+            // window's controls on every output (PanelWindow.qml), so no window keeps a controls tab of its own.
+            if topbar_owns_window_controls(data)? {
+                out += " hl.window_rule({[\"name\"] = \"mios-topbar-controls\", [\"match\"] = {[\"class\"] = \".*\"}, [\"hyprbars:no_bar\"] = true})\n";
             }
             let rgb = |key: &str| -> Result<Value, String> {
                 let color = at(data, &format!("colors.{key}"))?
@@ -8588,6 +8620,31 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
         fn shaderglass_enabled(mut d: Value) -> Value {
             d["desktop"]["shaderglass"]["enabled"] = Value::Boolean(true);
             d
+        }
+
+        /// The top bar carries the focused window's controls ([desktop.topbar.layout] window_controls, window_tabs =
+        /// false): every window's own hyprbars tab is hidden by one rule, and a phone profile that would still put
+        /// the plugin's touch tabs on its windows is refused. Negative: window_tabs = true keeps the tabs.
+        #[test]
+        fn topbar_window_controls_hide_every_window_tab() {
+            let vendor = real_ssot();
+            let out = record_rules(&vendor);
+            let rule = rule_line(&out, "mios-topbar-controls")
+                .unwrap_or_else(|| panic!("no window-tab rule while the bar carries the controls: {out}"));
+            assert!(rule.contains("hyprbars:no_bar=true"), "{rule}");
+            assert!(rule.contains("match={class=.*}"), "{rule}");
+            let mut tabs = vendor.clone();
+            tabs["desktop"]["topbar"]["layout"]["window_tabs"] = Value::Boolean(true);
+            assert!(rule_line(&record_rules(&tabs), "mios-topbar-controls").is_none());
+            let mut off = vendor.clone();
+            off["desktop"]["topbar"]["layout"]["window_controls"] = Value::Boolean(false);
+            assert!(rule_line(&record_rules(&off), "mios-topbar-controls").is_none());
+            let mut both = vendor.clone();
+            both["desktop"]["mobile"]["hyprbars_tab"] = Value::String("mobile".into());
+            assert!(project(&both).is_err(), "bar controls and the phone touch tabs together accepted");
+            let mut bad = vendor;
+            bad["desktop"]["topbar"]["layout"]["window_tabs"] = Value::String("no".into());
+            assert!(project(&bad).is_err());
         }
 
         #[test]
