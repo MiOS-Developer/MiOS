@@ -1523,18 +1523,18 @@ const note=()=>{const n=pane().children[0];return n.hidden?'':n.textContent;};
 const take=list=>list.splice(0);
 const result={rows:rows().map(row=>[row.textContent,row.querySelector('img').src,row.querySelectorAll('img').length>1]),titles:list.querySelectorAll('h2').map(h=>h.textContent)};
 if(rows().length>1)(async()=>{
-  choose('Zeta');await settled();result.chosen=[take(loaded),pane(),Object.values(element.availableModels)[0].brandName,kept['mios-agent']];
+  choose('Zeta');await settled();result.chosen=[take(loaded),Boolean(pane()),Object.values(element.availableModels)[0].brandName,kept['mios-agent']];
   await ask('one');result.first=[take(loaded),take(told),note()];
   await ask('two',{contextPageUrl:'https://page.example/a',contextMentions:[{url:'http://localhost:8700/'},{url:'http://127.0.0.1/'},{url:'http://192.168.1.2/'},{url:'http://nas.example/'},{url:'https://pc.tailnet.example/'},{url:'https://gone.example/'},{url:'about:config'},{url:'https://page.example/b'}]});
   result.second=[take(loaded),take(told),note()];
   const zeta=page();result.asks=[win.PopupNotifications._isActiveBrowser(zeta)];
-  choose('Big Alpha');await ask('three');result.header=[take(loaded),take(told),Object.values(element.availableModels)[0].brandName,zeta.parentNode.hidden];
+  choose('Big Alpha');await settled();page().arrive('https://elsewhere.example/');take(loaded);await settled();await ask('three');result.header=[take(loaded),take(told),Object.values(element.availableModels)[0].brandName,zeta.parentNode.hidden];
   result.asks.push(win.PopupNotifications._isActiveBrowser(zeta));
   choose('MiOS AI');result.back=[pane(),rows().map(row=>row.querySelectorAll('img').length>1)];await ask('four');element.onCreateNewChatClick();result.mios=[take(mios),take(loaded)];
   choose('Zeta');result.again=[page()===zeta,take(loaded)];
   result.elsewhere=[];for(const other of ['https://elsewhere.example/','https://mail.zeta.example/']){zeta.arrive(other);await settled();await ask('five');result.elsewhere.push([take(loaded),take(told)]);}
   sites['zeta.example'].typed=true;await ask('six');result.typed=[take(told),note()];
-  element.onCreateNewChatClick();result.renewed=[pane(),take(mios)];sites['zeta.example']={box:false};await ask('seven');result.signIn=[take(loaded),take(told),note()];
+  element.onCreateNewChatClick();await settled();result.renewed=[Boolean(pane()),take(loaded),take(mios)];sites['zeta.example']={box:false};await ask('seven');result.signIn=[take(loaded),take(told),note()];
   sites['zeta.example']={box:true};page().arrive('https://zeta.example/new');await settled();result.signedIn=[take(loaded),take(told)];
   chat.shown=false;await GenAI.handleAskChat({value:'What is '},{selection:'this',window:win});await settled();result.selected=[chat.shown,take(told),take(mios)];
   for(const pageUrl of ['https://page.example/a','http://localhost:8700/?key=1']){await GenAI.handleAskChat({value:'Summarize '},{contentType:'page',pageUrl,selection:pageUrl,window:win});await settled();}
@@ -1597,13 +1597,13 @@ class TestWebAssistants(Case):
         for room in (354, 395):
             self.assertLessEqual(7 * max(least, (room - rest) / 7) + 87 + 88, room)
 
-    def test_choosing_one_asks_nobody_and_shows_its_name_in_the_bar(self):
-        self.assertEqual(self.menu()["chosen"], [[], None, "Zeta", "https://zeta.example/new"])
+    def test_choosing_one_shows_its_page_at_once_and_its_name_in_the_bar(self):
+        self.assertEqual(self.menu()["chosen"], [[["https://zeta.example/new", None]], True, "Zeta", "https://zeta.example/new"])
 
     def test_a_question_goes_into_the_text_box_and_the_window_says_once_that_it_leaves(self):
         out = self.menu()
         loaded, told, note = out["first"]
-        self.assertEqual((loaded, told), ([["https://zeta.example/new", None]], [["zeta.example", "send", "one"]]))
+        self.assertEqual((loaded, told), ([], [["zeta.example", "send", "one"]]))
         self.assertIn("This leaves your computer for Zeta: questions, chosen text and page addresses.", note)
         self.assertEqual(out["second"][2], "")
 
@@ -1631,9 +1631,9 @@ class TestWebAssistants(Case):
 
     def test_a_question_waits_for_the_sign_in(self):
         out = self.menu()
-        self.assertEqual(out["renewed"], [None, []])
+        self.assertEqual(out["renewed"], [True, [["https://zeta.example/new", None]], []])
         loaded, told, note = out["signIn"]
-        self.assertEqual((loaded, told), ([["https://zeta.example/new", None]], []))
+        self.assertEqual((loaded, told), ([], []))
         self.assertIn("Sign in here", note)
         self.assertEqual(out["signedIn"], [[], [["zeta.example", "send", "seven"]]])
 
