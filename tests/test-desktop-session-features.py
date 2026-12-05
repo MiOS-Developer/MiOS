@@ -188,6 +188,46 @@ class FlatpakEnvironment(Sandbox):
         self.assertEqual(env["org.gnome.Epiphany"]["WEBKIT_DISABLE_DMABUF_RENDERER"], "1")
 
 
+@unittest.skipUnless(shutil.which("bwrap"), "bubblewrap is not installed")
+class FlatpakInit(Sandbox):
+    """mios-flatpak-init applies the environment last: `flatpak override` writes the whole file again."""
+
+    # What `flatpak override` writes: the whole file again, with variables the environment removes.
+    FLATPAK = ("#!/bin/sh\n[ \"$1\" = override ] || exit 0\nprintf '[Context]\\nfilesystems=xdg-documents;\\n\\n"
+               "[Environment]\\nGTK_THEME=Adwaita:dark\\nGDK_VULKAN_DISABLE=1\\n' > /var/lib/flatpak/overrides/global\n")
+
+    def start(self, global_file: str | None) -> str:
+        flatpak = self.base / "flatpak"
+        (flatpak / "overrides").mkdir(parents=True)
+        if global_file is not None:
+            (flatpak / "overrides/global").write_text(global_file)
+        (self.bin / "flatpak").write_text(self.FLATPAK)
+        (self.bin / "flatpak").chmod(0o755)
+        self.stub("logger")
+        version = self.base / "version"
+        version.write_text("Linux version 7.0 (gcc)\n")
+        result = self.run_in(["bash", "/tmp/tree/usr/libexec/mios/mios-flatpak-init"],
+                             {"/var/lib/flatpak": flatpak, "/proc/version": version,
+                              "/usr/share/mios/mios.toml": ROOT / "usr/share/mios/mios.toml"},
+                             {"MIOS_HOST_TOML": "/nonexistent", "MIOS_USER_TOML": "/nonexistent"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return (flatpak / "overrides/global").read_text()
+
+    def assert_environment(self, text: str) -> None:
+        self.assertIn("# MiOS-managed: applied by /usr/libexec/mios/mios-flatpak-init\n", text)
+        environment = dict(re.findall(r"^(\w+)=(.*)$", text.partition("[Environment]")[2], re.M))
+        self.assertEqual(environment.get("PLASMA_INTEGRATION_USE_PORTAL"), "1", text)
+        for name in ("GTK_THEME", "GDK_VULKAN_DISABLE"):
+            self.assertNotIn(name, environment, text)
+
+    def test_a_new_machine_gets_the_environment_after_flatpak_override(self):
+        self.assert_environment(self.start(None))
+
+    def test_a_machine_set_up_before_gets_the_environment_at_every_start(self):
+        self.assert_environment(self.start("# MiOS-managed: applied by /usr/libexec/mios/mios-flatpak-init\n"
+                                           "[Context]\nfilesystems=xdg-documents;\n\n[Environment]\nGTK_THEME=Adwaita:dark\n"))
+
+
 class SteamNotifications(unittest.TestCase):
     """The Steam bridge replaces Steam's own pop-up window with a MiOS notification, then closes that window."""
 

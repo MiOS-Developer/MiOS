@@ -566,7 +566,8 @@ fn free_tree(pid: i32, pinned: &[usize], home: &[usize], depth: u32) {
 
 /// Sessions keep their graphics memory, AI models lose theirs first (dmem.low; a preference, no limit).
 fn memory(off: bool) -> Result<(), String> {
-    let pct = match settings() {
+    // Runs as root (ExecStartPre=+): it reads every layer.
+    let pct = match settings(true) {
         Ok(Some(c)) if !off => c.gpu_memory_pct,
         _ => 0,
     };
@@ -625,15 +626,28 @@ fn report(list: &BTreeMap<i32, Compositor>) {
     }
 }
 
-fn settings() -> Result<Option<Config>, String> {
+/// `every_layer` false: the service's throwaway account needs no secrets, so a
+/// layer it may not read (secrets, root:mios-ai 0640) is left out and named.
+fn settings(every_layer: bool) -> Result<Option<Config>, String> {
     let root = std::env::var_os("MIOS_ROOT").map_or_else(|| PathBuf::from("/"), PathBuf::from);
-    Config::from_ssot(
-        &mios_resolver::resolve_merged(Some(&root), false).map_err(|e| e.to_string())?,
-    )
+    let doc = if every_layer {
+        mios_resolver::resolve_merged(Some(&root), false).map_err(|e| e.to_string())?
+    } else {
+        let (doc, refused) = mios_resolver::resolve_merged_readable(Some(&root), false)
+            .map_err(|e| e.to_string())?;
+        for path in refused {
+            log(&format!(
+                "left out {}: this service may not read it and needs nothing in it",
+                path.display()
+            ));
+        }
+        doc
+    };
+    Config::from_ssot(&doc)
 }
 
 async fn serve() -> Result<(), String> {
-    let Some(c) = settings()? else {
+    let Some(c) = settings(false)? else {
         log("[desktop.compositor] is off");
         return Ok(());
     };

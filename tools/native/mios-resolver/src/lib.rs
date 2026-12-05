@@ -166,6 +166,22 @@ pub fn resolve_merged(root_dir: Option<&Path>, db_overlay: bool) -> Result<Value
     Ok(merged)
 }
 
+/// `resolve_merged` for a service that needs no secrets and runs as an
+/// account that may not read every layer (a DynamicUser= unit): the layers it
+/// is refused are left out and returned, and the caller names them in its log.
+/// Programs that run as root or must see every layer use `resolve_merged`,
+/// which fails on such a layer.
+pub fn resolve_merged_readable(
+    root_dir: Option<&Path>,
+    db_overlay: bool,
+) -> Result<(Value, Vec<std::path::PathBuf>), ResolverError> {
+    let (mut merged, refused) =
+        layers::merge_readable_layer_files(&layers::resolve_layer_paths(root_dir))?;
+    db_overlay::maybe_apply_db_overlay(&mut merged, db_overlay);
+    ports::derive_ports(&mut merged);
+    Ok((merged, refused))
+}
+
 /// The merge a user-tier write sits on: vendor through host.d, with [ports]
 /// derived the same way resolve_merged derives them, so a derived value the
 /// configurator echoes back is not frozen into the user tier.

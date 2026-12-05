@@ -1186,6 +1186,30 @@ class TestTailscaleServe(unittest.TestCase):
         self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Upstream)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
 
+    def test_a_public_page_may_answer_without_a_login_and_nothing_else_may(self):
+        # The Portal's device sign-in page answers without a login on purpose: the route was
+        # taken away and published again on every run while the check refused it.
+        probes = 'auth_probe_paths = ["/", "/portal/device", "/portal/devices"]\n'
+        public = 'public_paths = ["/portal/device"]\n'
+        target = f"http://127.0.0.1:{self.up}"
+        published = [f"serve --bg --https=443 --set-path=/ {target}"]
+        _Upstream.paths = {"/": 302, "/portal/device": 200, "/portal/devices": 302}
+        try:
+            self.assertEqual(self._run(_R_PORTAL + probes), [], "negative control: an open page refuses the route")
+            self.assertEqual(self._run(_R_PORTAL + probes + public), published)
+            live = {"TCP": {"443": {"HTTPS": True}}, "Web": {f"{_SELF}:443": {"Handlers": {"/": {"Proxy": target}}}}}
+            self.assertEqual(self._run(_R_PORTAL + probes + public, live=live, owned={"https:443:/": target}), [],
+                             "the published Portal was taken away")
+            # Only that exact page: a neighbour that answers without a login still refuses the route.
+            _Upstream.paths = {"/": 302, "/portal/device": 200, "/portal/devices": 200}
+            self.assertEqual(self._run(_R_PORTAL + probes + public), [])
+            _Upstream.paths = {"/": 200, "/portal/device": 200, "/portal/devices": 302}
+            self.assertEqual(self._run(_R_PORTAL + probes + public), [])
+            # A public page that is not probed is a mistake in the route, never a page let through.
+            self.assertEqual(self._run(_R_PORTAL + probes + 'public_paths = ["/portal/other"]\n'), [])
+        finally:
+            _Upstream.paths = {}
+
     def test_route_guarded_by_the_vendor_default_login_is_refused(self):
         target = f"http://127.0.0.1:{self.up}"
         ident = '[identity]\nusername = "fixop"\ndefault_password = "fixture-vendor-pw"\n'
@@ -2108,6 +2132,7 @@ class TestPortalProbeCoverage(unittest.TestCase):
         with open(os.path.join(_ROOT, "usr", "share", "mios", "mios.toml"), "rb") as fh:
             route = tomllib.load(fh)["tailscale"]["serve"]["routes"]["portal"]
         self.probes = route["auth_probe_paths"]
+        self.public = route.get("public_paths", [])
         self.routes = agent_pipe_routes()
         self.gated, self.open = server_auth_scope()
 
@@ -2132,6 +2157,16 @@ class TestPortalProbeCoverage(unittest.TestCase):
         extra = self.routes | {("get", "/newcap/run"), ("websocket", "/newws")}
         self.assertEqual(uncovered_routes(extra, self.probes, self.gated, self.open),
                          ["/newcap/run", "websocket /newws"])
+
+    def test_public_pages_are_ones_agent_pipe_serves_without_a_login(self):
+        # A page the check lets answer without a login must be one agent-pipe lets everyone see.
+        with open(os.path.join(_AGENT_PIPE, "mios_pipe", "auth.py"), encoding="utf-8") as fh:
+            tree = ast.parse(fh.read())
+        sign_in = next(set(ast.literal_eval(n.value.args[0])) for n in tree.body if isinstance(n, ast.Assign)
+                       and getattr(n.targets[0], "id", "") == "SIGN_IN_PATHS")
+        self.assertIn("/portal/device", self.public)
+        self.assertEqual(set(self.public) - sign_in, set())
+        self.assertEqual(set(self.public) - set(self.probes), set())
 
     def test_public_exemptions_still_name_real_routes(self):
         paths = {p for _m, p in self.routes}

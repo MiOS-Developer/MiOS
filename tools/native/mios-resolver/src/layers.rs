@@ -198,12 +198,34 @@ pub fn resolve_layer_paths_below_user(root_dir: Option<&Path>) -> Vec<PathBuf> {
 /// A layer that vanished between discovery and reading is skipped, as an
 /// absent tier is; one that cannot be read or parsed is an error naming it.
 pub fn merge_layer_files<P: AsRef<Path>>(paths: &[P]) -> Result<toml::Value, ResolverError> {
+    merge_layers(paths, false).map(|(merged, _)| merged)
+}
+
+/// `merge_layer_files` for a program that needs no secrets and runs as an
+/// account that may not read every layer (a DynamicUser= service): a layer it
+/// is refused (a host-tier file of secrets, root:mios-ai 0640) is left out and
+/// returned, so the caller names it in its log. Every other failure is still an error.
+pub fn merge_readable_layer_files<P: AsRef<Path>>(
+    paths: &[P],
+) -> Result<(toml::Value, Vec<PathBuf>), ResolverError> {
+    merge_layers(paths, true)
+}
+
+fn merge_layers<P: AsRef<Path>>(
+    paths: &[P],
+    skip_refused: bool,
+) -> Result<(toml::Value, Vec<PathBuf>), ResolverError> {
     let mut merged = toml::Value::Table(toml::Table::new());
+    let mut refused = Vec::new();
     for path in paths {
         let path = path.as_ref();
         let body = match fs::read_to_string(path) {
             Ok(body) => body,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) if skip_refused && e.kind() == std::io::ErrorKind::PermissionDenied => {
+                refused.push(path.to_path_buf());
+                continue;
+            }
             Err(e) => {
                 return Err(ResolverError::TypeShape {
                     msg: format!("{}: {e}", path.display()),
@@ -220,7 +242,7 @@ pub fn merge_layer_files<P: AsRef<Path>>(paths: &[P]) -> Result<toml::Value, Res
         normalize_mons_layer(&mut layer);
         deep_merge(&mut merged, layer);
     }
-    Ok(merged)
+    Ok((merged, refused))
 }
 
 /// The merged layers as one figment provider, so callers that extract a typed
@@ -490,6 +512,36 @@ mod tests {
         paths[1] = dir.path().join("absent.toml");
         let merged = merge_layer_files(&paths).unwrap();
         assert_eq!(merged["ai"]["endpoint"].as_str(), Some("x"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_reader_without_secrets_leaves_out_a_layer_it_may_not_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, paths) = layer_files(&[
+            "[ai]\nendpoint = \"x\"\n",
+            "[ai]\nkey = \"secret\"\n",
+            "[ai]\nmodel = \"m\"\n",
+        ]);
+        fs::set_permissions(&paths[1], fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read_to_string(&paths[1]).is_ok() {
+            // An account that reads every file (root) cannot be refused.
+            return;
+        }
+        // Programs that must see every layer still fail and name it.
+        let err = merge_layer_files(&paths).unwrap_err().to_string();
+        assert!(
+            err.contains("1.toml") && err.contains("ermission denied"),
+            "{err}"
+        );
+        let (merged, refused) = merge_readable_layer_files(&paths).unwrap();
+        assert_eq!(refused, [paths[1].clone()]);
+        assert_eq!(merged["ai"]["endpoint"].as_str(), Some("x"));
+        assert_eq!(merged["ai"]["model"].as_str(), Some("m"));
+        assert!(merged["ai"].get("key").is_none());
+        // A layer that does not parse is never left out, readable or not.
+        fs::write(&paths[2], "[ai\n").unwrap();
+        assert!(merge_readable_layer_files(&paths).is_err());
     }
 
     #[test]

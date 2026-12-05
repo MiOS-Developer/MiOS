@@ -14711,7 +14711,8 @@ state              = "/run/mios-tailscale-sync/exit-health.json"
 enabled    = true
 
 # A route publishes its WHOLE upstream: each auth_probe_paths entry (ws: = a websocket
-# handshake, post: = an empty POST) must answer 401 or a login redirect anonymously, and a `credential` still on
+# handshake, post: = an empty POST) must answer 401 or a login redirect anonymously, except the
+# ones also in public_paths, which only have to answer; and a `credential` still on
 # the vendor default refuses it. test_mios_tailscale_sync checks the portal list against
 # agent-pipe's route table. The Portal is published from [ports].portal_tailnet, where agent-pipe
 # asks every request for the Portal login; never from agent_pipe, which is for this machine's own programs.
@@ -14735,6 +14736,8 @@ auth_probe_paths = [
   "/portal/home.json", "/portal/home.js", "/portal/home/desktops", "/portal/classic", "/portal/device", "/portal/devices",
   "ws:/v1/events/ws", "ws:/portal/term/0", "ws:/portal/proxy/0/0",
 ]
+# Probed pages that answer without a login on purpose (exact paths): the device sign-in page.
+public_paths = ["/portal/device"]
 
 # The read-only inter-agent share: mios-agent-share.service (a DynamicUser that serves
 # only world-readable regular files and refuses every symlink) behind this proxy.

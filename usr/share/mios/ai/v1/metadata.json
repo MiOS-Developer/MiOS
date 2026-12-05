@@ -4,7 +4,7 @@
   "total_metadata_entries": 3772,
   "total_hints": 3765,
   "total_functions_indexed": 2929,
-  "total_related_links": 8074,
+  "total_related_links": 8076,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -6540,7 +6540,7 @@
     },
     {
       "path": "src/mios-rs/miosd/tests/integration.rs",
-      "hint": "Integration tests for miosd: build progress CLI and adapter, drift-check registry, render-kargs unmanaged-karg preservation, and the resolver inline-table twin (Law 13).",
+      "hint": "Integration tests for miosd: build progress CLI and adapter, drift-check registry, render-kargs unmanaged-karg preservation, the resolver inline-table twin (Law 13), and the compositor service leaving out a layer of secrets it may not read.",
       "related": [
         "/usr/share/mios/templates/rust",
         "automation/build.sh",
@@ -6552,7 +6552,9 @@
         "usr/share/mios/mios.toml",
         "tools/native/mios-resolver/src/walk.rs",
         "usr/lib/mios/mios_toml.py",
-        "tools/check-runtime.py"
+        "tools/check-runtime.py",
+        "src/mios-rs/miosd/src/compositor.rs",
+        "tools/native/mios-resolver/src/layers.rs"
       ],
       "functions": [],
       "doc": null,

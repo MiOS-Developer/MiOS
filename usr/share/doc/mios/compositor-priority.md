@@ -53,6 +53,8 @@ It counts for a session only from its start. After the first installation it is 
 - **The service** runs as a user of its own, not as root. It has `CAP_SYS_NICE` (set priority and cores of other programs) and
   `CAP_SYS_PTRACE` (see which program a process is). The system calls that attach to or read another process are blocked.
   One command runs as root when it starts and stops: it sets the protected graphics memory.
+  The service needs no secrets: a settings file it may not read (one with passwords, readable only by root and `mios-ai`) is
+  left out, and its log names the file.
 - **`mios-compositor-exec`** is the only program with a file capability, `cap_sys_nice=p`. It is used only on Intel and NVIDIA
   cards and only by members of the group `video`. It passes the capability to `/usr/bin/Hyprland` with the MiOS session
   configuration and nothing else. Hyprland does not pass it on to what it starts, and the `mios-pacing` plugin gives it up when
