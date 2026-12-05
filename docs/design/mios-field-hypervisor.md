@@ -147,6 +147,11 @@ The spec's earlier names map as follows: Tier 1 is L1. Tier 2 is the L2 seat VM 
 - **Settings and debloat:** from mios-bootstrap's `[autounattend]`, `[autounattend.uup_convert]` and
   `[autounattend.xbox]`, plus the edition's `autounattend.debloat_profile`.
 - **WSL2 MiOS:** a full MiOS image inside the guest, which hosts L3 Quadlets like any other L2 MiOS.
+- **On bare metal, from the field drive:** `installation/field-image.sh xbox` makes the MiOS-Xbox
+  start entry from Microsoft's own Windows 11 ESD (checked against Microsoft's catalog,
+  `[field.xbox]`) and the same `[windows.xbox]` settings. It lists the disks and erases only the one a
+  person picks and confirms by typing; cancel turns the machine off with every disk unchanged. It
+  carries no VM pieces (virtio, Looking Glass, guest tools, MiOS services).
 
 **L3 Quadlets**
 - **Placement:** every L2 MiOS carries every Quadlet. Placement decides which copy is live, and the rest
