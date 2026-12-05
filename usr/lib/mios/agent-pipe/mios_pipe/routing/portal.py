@@ -489,7 +489,7 @@ async def portal_term_ws_logic(ws: WebSocket, port: int):
 async def portal_login_page_logic(request: Request, e: int = 0):
     if _portal_authed(request):
         return RedirectResponse("/", status_code=303)
-    err = '<div class="err">Incorrect password &mdash; try again.</div>' if e else ""
+    err = {0: "", 2: '<div class="err">The standard password only works on the machine itself, at localhost. Here, sign in without a password or set your own.</div>'}.get(e, '<div class="err">Incorrect password &mdash; try again.</div>')
     if (getattr(request, "scope", None) or {}).get("mios_people"):
         err += '<input name="username" placeholder="Name" autocomplete="username">'
     html = _PORTAL_LOGIN_HTML.replace("{ERR}", err).replace("{OTHER}", (getattr(request, "scope", None) or {}).get("mios_offer", ""))

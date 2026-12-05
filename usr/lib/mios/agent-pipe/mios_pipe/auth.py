@@ -472,7 +472,9 @@ async def tailnet_login(request):
         return _refuse("temporarily_unavailable", 503) if wants_json else _page(NO_ANSWER, 503)
     if not (rows and _may_use(rows[0], "portal")
             and await asyncio.to_thread(_password_ok, user, password, rows[0]["password_hash"])):
-        return _refuse("incorrect password", 401) if wants_json else RedirectResponse("/login?e=1", status_code=303)
+        # Says why a published password is refused, whatever the person's own one is.
+        why = 2 if password in _published_passwords() else 1
+        return _refuse("incorrect password", 401) if wants_json else RedirectResponse(f"/login?e={why}", status_code=303)
     token = await _log_in(user, rows[0]["password_hash"], *await device(address), portal.PORTAL_SESSION_TTL)
     if token is None:
         return _refuse("temporarily_unavailable", 503) if wants_json else _page(NO_ANSWER, 503)
