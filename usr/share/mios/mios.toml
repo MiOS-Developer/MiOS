@@ -13760,7 +13760,8 @@ micro_repo         = "https://github.com/mios-developer/mios-micro.git"       # 
 # The stream band ([ports.categories.stream]) is Moonlight's and Steam Remote
 # Play's own protocols, addressed by the [streaming.hosts.*] launch hints; the one
 # page in it, sunshine_web (Sunshine's pairing UI), stays local_only on the Blade.
-# vnc is wayvnc's RFB listener ([remote.vnc]), opened by VNC clients and guacd, not a page.
+# vnc is wayvnc's RFB listener ([remote.vnc]), opened by VNC clients and guacd, not a page; vnc_live is the same for
+# the live screen ([remote.vnc].share_live).
 non_addressable = [
   "adguard_dns", "adguard_ui", "agent_pipe", "agent_share", "arbiter", "ceph_dashboard", "mcp_gateway",
   "cockpit_internal", "crawl4ai", "crawl4ai_internal", "field_live_chat", "firecrawl_internal",
@@ -13775,7 +13776,7 @@ non_addressable = [
   "ssh", "ssh_ca", "tailnet_https", "ttyd_bash", "ttyd_powershell", "whisper", "open_terminal",
   "sunshine_https", "sunshine", "sunshine_web", "sunshine_video", "sunshine_control", "sunshine_audio",
   "sunshine_rtsp", "steam_stream_udp", "steam_remote_play", "steam_stream_tcp",
-  "vnc",
+  "vnc", "vnc_live",
 ]
 
 # ----------------------------------------------------------------------------

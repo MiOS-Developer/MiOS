@@ -640,6 +640,9 @@ pb__RS_TABLE = re.compile(
 pb__RS_CHAIN = re.compile(
     r"\.get\(\s*\"ports\"\s*\)\s*\.and_then\(\s*\|(\w+)\|\s*\1\s*"
     r"\.get\(\s*\"([a-z0-9_]+)\"\s*\)")
+# The shared reader mios-service-core's remote_avail::port_of(data, "key") reads [ports].key (after the stack offset);
+# a call of it with a key literal binds that port, as mios-gen's remote desktops do for vnc and vnc_live.
+pb__RS_PORT_OF = re.compile(r"\bport_of\(\s*[^,()\"]+,\s*\"([a-z0-9_]+)\"\s*\)")
 
 # One Rust token the comment blanker must step over whole: a line comment, the
 # start of a (nestable) block comment, a raw string, a string, or a char
@@ -686,7 +689,7 @@ def pb_rust_port_lookups(body: str) -> set:
     """[ports] keys a Rust source reads by name outside its test module and
     outside comments."""
     body = pb_rust_code(body).split("#[cfg(test)]", 1)[0]
-    found = {m.group(2) for m in pb__RS_CHAIN.finditer(body)}
+    found = {m.group(2) for m in pb__RS_CHAIN.finditer(body)} | {m.group(1) for m in pb__RS_PORT_OF.finditer(body)}
     for m in pb__RS_TABLE.finditer(body):
         lookup = re.compile(r"\b%s\s*\.get\(\s*\"([a-z0-9_]+)\"\s*\)" % re.escape(m.group(1)))
         found |= {k.group(1) for k in lookup.finditer(body, m.end())}

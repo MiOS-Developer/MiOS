@@ -580,6 +580,16 @@ class tpb_TestRustLookups(unittest.TestCase):
         src = 'merged.get("ports").and_then(|p| p.get("redis"))'
         self.assertEqual(tpb_mod.pb_rust_port_lookups(src), {"redis"})
 
+    def test_a_call_of_the_shared_port_reader_counts(self):
+        src = 'let live_port = port_of(data, "vnc_live")?;\nlet port = remote_avail::port_of(&doc, "vnc")?;\n'
+        self.assertEqual(tpb_mod.pb_rust_port_lookups(src), {"vnc_live", "vnc"})
+
+    def test_another_reader_or_a_key_from_a_variable_binds_nothing(self):
+        # NEGATIVE: only port_of with a literal key names a [ports] read.
+        for src in ('table_of(data, "vnc_live")', 'port_of(data, key)', 'pub fn port_of(data: &Value, key: &str) -> u16 {}',
+                    '// port_of(data, "vnc_live")\n'):
+            self.assertEqual(tpb_mod.pb_rust_port_lookups(src), set(), src)
+
     def test_the_same_key_on_another_table_binds_nothing(self):
         # NEGATIVE: the key name alone is not a [ports] read.
         src = self.BOUND.replace('doc.get("ports")', 'doc.get("rde")')
