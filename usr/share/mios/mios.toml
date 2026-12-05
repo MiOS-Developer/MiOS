@@ -1935,7 +1935,7 @@ max_proposals_per_pass = 3   # cap proposals drafted per loop pass (bounded chan
 # ----------------------------------------------------------------------------
 [shared_login]
 machine          = ""     # host only: which of the machines below this one is
-machines         = {}     # host only: the machines that hold the login database, each with its address on the tailnet. Empty: none
+machines         = {}     # host only: the machines that hold the login database, each with its address on the tailnet, or "" to take it from Tailscale at every start (no address in the settings). Empty: none
 certificate_days = 3650   # each machine's own certificate. The others know it by heart, so a new one has to reach them all
 # Below three voting machines login-db.sh runs PostgreSQL itself, and a copy takes over only by command. The voters are
 # the first three of [k3s].machines once it has three (ADR-0032); when all three are also above, the same container
@@ -1944,7 +1944,7 @@ certificate_days = 3650   # each machine's own certificate. The others know it b
 # itself when the machine in charge is gone. It sets Patroni's nofailover mark on the copies; only with Patroni.
 takeover         = "command"
 patroni_version  = "4.1.5"          # built into [image.sidecars].login_db from the PGDG repository of the pgvector image
-interface        = "tailscale0"     # where the other machines reach the database, its Patroni API and the vote
+interface        = ""               # where the other machines reach the database, its Patroni API and the vote; "": the interface that holds this machine's tailnet address (tailscale0, or on a WSL guest the mirrored adapter of its Windows host's Tailscale)
 # The ports open to [k3s].ipset (the tailnet addresses of [k3s].machines, kept by mios-k3s) when every machine above
 # is in [k3s].machines; otherwise, or without that ipset, to the addresses in `machines` above.
 

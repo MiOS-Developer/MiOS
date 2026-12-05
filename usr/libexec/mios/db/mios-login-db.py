@@ -189,9 +189,12 @@ def firewall(view, run=subprocess.run):
     if not tool or ask("--state").returncode:
         print("firewalld does not run here: the ports of the login database were not opened.")
         return
-    zone = ask(f"--get-zone-of-interface={login['interface']}")
-    if zone.returncode or not zone.stdout.strip():
-        print(f"{login['interface']} is in no firewalld zone: the ports of the login database were not opened.")
+    interface = login.get("interface") or mios_db_login.tailnet_interface(machines.get(me, ""), run)
+    zone = ask(f"--get-zone-of-interface={interface}") if interface else None
+    if not interface or zone.returncode or not zone.stdout.strip():     # an interface in no zone takes the default one
+        zone = ask("--get-default-zone") if interface else None
+    if zone is None or zone.returncode or not zone.stdout.strip():
+        print(f"{interface or 'the tailnet address'} has no firewalld zone: the ports of the login database were not opened.")
         return
     zone = zone.stdout.strip()
     # mios-k3s keeps the ipset filled with the tailnet addresses of [k3s].machines. It stands for the login
@@ -217,7 +220,12 @@ def firewall(view, run=subprocess.run):
 
 
 def _view():
-    return mios_toml.derive_ports(mios_toml.base_view())
+    """The settings, with the tailnet address of every machine of [shared_login].machines that names none."""
+    view = mios_toml.derive_ports(mios_toml.base_view())
+    login = view.get("shared_login") or {}
+    if login.get("machines"):
+        login["machines"] = mios_db_login.machines(view)
+    return view
 
 
 def server(folder=mios_db_login.SHARED, inside=INSIDE):

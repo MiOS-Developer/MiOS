@@ -31,6 +31,13 @@ TMP = pathlib.Path(tempfile.mkdtemp(prefix="login-db-patroni-"))
 atexit.register(shutil.rmtree, TMP, ignore_errors=True)
 PROGRAM, SERVER = ROOT / "usr/libexec/mios/db/mios-login-db.py", ROOT / "usr/share/mios/postgres/login-db.sh"
 ADDRESS = {"a": "127.0.0.2", "b": "127.0.0.3", "c": "127.0.0.4"}
+# `ip -j -4 addr show` of a test machine: its tailnet address on tailscale0
+TAILNET_LINKS = json.dumps([{"ifname": "tailscale0", "addr_info": [{"local": a} for a in ADDRESS.values()]}])
+
+
+def vendor_interface():
+    import tomllib
+    return tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())["shared_login"]["interface"]
 os.environ["MIOS_TOML"] = str(ROOT / "usr/share/mios/mios.toml")
 sys.path.insert(0, str(ROOT / "usr/lib/mios"))
 failed = []
@@ -154,11 +161,14 @@ def files():
           and sidecars["login_db"].startswith("localhost/mios-login-db"), db_unit)
 
     print("-- the firewall")
+    check("the login database finds its tailnet interface by itself", vendor_interface() == "")
     for ipset in (True, False):
         calls, rules = [], {"": ['rule family="ipv4" source address="100.64.0.9" port port="8610" protocol="tcp" accept',
                                  'rule family="ipv4" source address="10.0.0.1" port port="22" protocol="tcp" accept']}
 
         def run(cmd, **_kw):
+            if cmd[0] == "ip":      # [shared_login].interface "": the interface that holds the machine's tailnet address
+                return subprocess.CompletedProcess(cmd, 0, TAILNET_LINKS, "")
             calls.append(cmd[1:])
             out = ""
             if cmd[1:] == ["--get-zone-of-interface=tailscale0"]:
@@ -196,6 +206,8 @@ def files():
         calls.clear()
 
         def with_ipset(cmd, **_kw):
+            if cmd[0] == "ip":
+                return subprocess.CompletedProcess(cmd, 0, TAILNET_LINKS, "")
             calls.append(cmd[1:])
             out = "tailnet\n" if cmd[1:] == ["--get-zone-of-interface=tailscale0"] else ""
             return subprocess.CompletedProcess(cmd, 0, out, "")
