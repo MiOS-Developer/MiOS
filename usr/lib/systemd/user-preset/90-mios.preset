@@ -36,6 +36,11 @@ enable mios-wsl-env-import.service
 # missing step) until mios-wsl-kms.service loaded the device. Its session brings the VNC transport.
 enable mios-wsl-desktop.service
 
+# Remote desktops: they listen without anybody at the screen ([remote.vnc], [remote.rdp]).
+enable mios-vnc.service
+enable mios-rdp-native.service
+enable mios-rdp-vnc.service
+
 # Computer-use node server (dual MCP + A2A + executor for this desktop). Gated
 # on the unit by graphical-session.target membership, so it activates only with
 # a real Wayland desktop (bare-metal GNOME or WSLg) and stays inert on headless

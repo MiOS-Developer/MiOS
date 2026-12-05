@@ -867,7 +867,10 @@ fields = [
 { key = "remote.rdp.tailscale_cidrs", text = "Used only when the interface has no zone" },
 { key = "remote.gnome.enabled", label = "GNOME remote login over RDP", text = "[remote.gnome]; credentials only in /etc/mios/secrets.env" },
 { key = "remote.rdp.max_bpp", text = "Capped at 24 while dynamic_resize is on and gfx is off" },
-{ key = "remote.rdp.mode", options = ["virtual", "mirror"] },
+{ key = "remote.rdp.mode", label = "Remote desktop (RDP)", options = ["own", "mirror"], text = "own = a MiOS desktop of your own, without a screen; mirror = share the screen of this machine" },
+{ key = "remote.vnc.mode", label = "Remote desktop (VNC, Portal)", options = ["own", "mirror"], text = "own = a MiOS desktop of your own, without a screen; mirror = share the screen of this machine" },
+{ key = "remote.vnc.share_live", label = "Share this screen on request", text = "A second VNC connection shows the screen of this machine" },
+{ key = "desktop.nested.targets.headless.end_unused_min", label = "End an unused remote desktop after (minutes)", text = "0 = never" },
 { key = "remote.rdp.native.tcp_send_buffer_kib", min = 0, max = 4096 },
 { key = "remote.rdp.native.tcp_notsent_lowat_kib", min = 0, max = 4096 },
 { key = "remote.rdp.native.bitmap_damage_threshold", min = 0, max = 16 },
@@ -4384,7 +4387,7 @@ tls_protocols = "TLSv1.2, TLSv1.3"
 cert_dir = "/var/lib/mios-rdp"
 cert_days = 397
 keyboard_layout = "us"
-mode = "virtual"
+mode = "own"
 output = ""
 gfx = false
 dynamic_resize = true
@@ -4545,13 +4548,9 @@ host_probe = "/mnt/c/Windows/System32/hostname.exe"
 [remote.vnc]
 enabled = true
 operator_uid = 1000
-mode = "virtual"
-virtual_output = "HEADLESS-MIOS-VNC"
-virtual_mode = "1920x1080@60"
-virtual_position = "auto"
-virtual_workspace = "vnc"
+mode = "own"
 output = ""
-keep_virtual_output = false
+share_live = true
 listen_address = "::"
 max_fps = 60
 keyboard_layout = "us"
@@ -4566,7 +4565,7 @@ allow_hosting_gateway = true
 [remote.sessions]
 enabled = true
 title = "Remote sessions"
-order = ["mios", "gnome", "tmux-os"]
+order = ["mios", "gnome", "tmux-os", "mios-live"]
 web_apps = ["code-server"]
 roles = [
 { id = "blade", label = "MiOS Blade", tailscale_tag = "tag:mios-blade", tailscale_tags = ["tag:mios-full"], virtualization = ["none"], owns_display = true, blade_markers = true },
@@ -4586,6 +4585,7 @@ transports = [
 ]
 entries = [
 { id = "mios", label = "MiOS desktop (Hyprland + extensions + Quickshell, GTK/Qt)", type = "graphical", session_key = "desktop.greeter.default_session", roles = ["blade", "dev"], transports = ["rdp", "sunshine", "steam", "guacamole-browser", "vnc"] },
+{ id = "mios-live", label = "MiOS, the screen of the machine (shared)", type = "graphical", port = "vnc_live", roles = ["blade"], transports = ["guacamole-browser", "vnc"], note = "Shows {host}'s own screen, with the pointer and keyboard of whoever is there. The MiOS desktop above is a desktop of your own." },
 { id = "gnome", label = "GNOME", type = "graphical", session = "gnome", port = "rdp_gnome", roles = ["blade", "dev"], transports = ["rdp", "guacamole-browser"] },
 { id = "tmux-os", label = "MiOS-Tmux / tmux-os sessions, apps and TUIs", type = "terminal", roles = ["blade", "dev", "node", "windows"], transports = ["terminal"] },
 { id = "ide", label = "IDE (code-server)", type = "ide", roles = ["blade", "dev", "node"], transports = ["code-server"], account_key = "identity.username", account_format = "{account}", note = "code-server asks for its own login on {host}: usr/share/doc/mios/guides/blink-shell.md names the root-only command that reads it there." },
@@ -4600,6 +4600,12 @@ session_files = ["hyprland.desktop", "mios-desktop-dgpu.desktop"]
 compositor = "hyprland"
 transports = ["rdp-live", "vnc"]
 wsl_hint = "Until then the MiOS terminal desktop (miosd desktop, opened through the root -> runuser -l logind hand-off that gives it a Class=user session) serves the MiOS session over the tmux-os row, and the graphical MiOS desktop streams from a Blade"
+[remote.sessions.mios-live]
+label = "MiOS, the screen of the machine (shared)"
+desktop_names = []
+session_files = []
+compositor = "hyprland"
+transports = ["vnc-live"]
 [remote.sessions.gnome]
 label = "GNOME"
 desktop_names = ["GNOME"]
@@ -4628,12 +4634,20 @@ port = "rdp"
 unit = "xrdp.service"
 scope = "system"
 provided_by = "remote.rdp"
-live_session = true
+wsl_live_session = true
 binaries = ["/usr/sbin/xrdp"]
 [remote.transports.vnc]
 protocol = "vnc"
 port = "vnc"
 unit = "mios-vnc.service"
+scope = "user"
+provided_by = "remote.vnc"
+wsl_live_session = true
+binaries = ["/usr/libexec/mios/wayvnc/wayvnc", "/usr/bin/wayvnc"]
+[remote.transports.vnc-live]
+protocol = "vnc"
+port = "vnc_live"
+unit = "mios-vnc-live.service"
 scope = "user"
 provided_by = "remote.vnc"
 live_session = true
@@ -4695,7 +4709,7 @@ discover = true
 guest_suffix = "-dev"
 hosts = []
 [guacamole.offer]
-blade = ["mios", "gnome", "tmux-os"]
+blade = ["mios", "mios-live", "gnome", "tmux-os"]
 windows = ["windows", "windows-admin"]
 guest = ["mios", "gnome", "tmux-os"]
 [guacamole.defaults]
@@ -4708,6 +4722,11 @@ resize-method = "display-update"
 label = "MiOS (Hyprland)"
 protocol = "vnc"
 port_key = "vnc"
+password_key = "MIOS_GUACAMOLE_VNC_PASSWORD"
+[guacamole.sessions.mios-live]
+label = "MiOS, the shared screen"
+protocol = "vnc"
+port_key = "vnc_live"
 password_key = "MIOS_GUACAMOLE_VNC_PASSWORD"
 [guacamole.sessions.gnome]
 label = "GNOME"
@@ -6382,6 +6401,18 @@ outputs = []
 output_prefixes = ["HEADLESS-"]
 wait_ms = 0
 scale_mode = "native"
+[desktop.nested.targets.headless]
+seat = "remote"
+output = "HEADLESS-MIOS"
+scale_mode = "native"
+shell_entry = "/usr/share/mios/quickshell/Config.qml"
+services = ["mios-wallpaper.service", "mios-appmenu.service", "mios-placement.service"]
+min_available_mb = 2048
+end_unused_min = 1440
+end_empty_min = 15
+[desktop.nested.targets.headless.env]
+MIOS_PORTAL_PROFILE = "{home}/.mios-portal-{seat}"
+SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT = "0x0000/0x0000"
 [desktop.nested.targets.hypr3d]
 open_room = true
 scale_mode = "fit"
@@ -6813,6 +6844,7 @@ radosgw = 8470
 rdp = 8300
 rdp_gnome = 8340
 vnc = 8350
+vnc_live = 8360
 windows_rdp = 3389
 pgvector = 8600
 login_db = 8610
@@ -6890,8 +6922,8 @@ doc = "Browser-facing application UIs a human opens directly."
 [ports.categories.desktop]
 base = 8300
 stride = 10
-members = ["rdp", "ttyd_bash", "ttyd_powershell", "open_terminal", "rdp_gnome", "vnc"]
-doc = "Remote desktop and browser-pty session surfaces: the MiOS desktop (rdp), the browser ptys, GNOME remote login (rdp_gnome), then wayvnc into the live MiOS session (vnc). A Windows host's own RDP listener is protocol-pinned at 3389."
+members = ["rdp", "ttyd_bash", "ttyd_powershell", "open_terminal", "rdp_gnome", "vnc", "vnc_live"]
+doc = "Remote desktop and browser-pty session surfaces: the MiOS desktop (rdp), the browser ptys, GNOME remote login (rdp_gnome), then wayvnc into a person's own MiOS desktop (vnc) and into the live one (vnc_live). A Windows host's own RDP listener is protocol-pinned at 3389."
 [ports.categories.desktop.pinned]
 windows_rdp = 3389
 [ports.categories.forge]

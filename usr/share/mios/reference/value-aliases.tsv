@@ -277,7 +277,6 @@ MIOS_REMOTE_RDP_MODE	MIOS_REMOTE_VNC_MODE	keep-distinct	# each server's own outp
 MIOS_REMOTE_TRANSPORTS_VNC_PORT	MIOS_REMOTE_TRANSPORTS_VNC_PROTOCOL	keep-distinct	# a [ports] key name vs the protocol name, which happen to read the same
 MIOS_REMOTE_TRANSPORTS_VNC_PORT	MIOS_GUACAMOLE_SESSIONS_MIOS_PORT_KEY	keep-distinct	# Guacamole's own reference to the [ports].vnc key
 MIOS_REMOTE_TRANSPORTS_VNC_PROTOCOL	MIOS_GUACAMOLE_SESSIONS_MIOS_PROTOCOL	keep-distinct	# Guacamole's connection protocol vs the transport map's, per consumer
-MIOS_REMOTE_TRANSPORTS_VNC_PORT	MIOS_REMOTE_VNC_VIRTUAL_WORKSPACE	keep-distinct	# a [ports] key name vs the Hyprland workspace name of the VNC output
 MIOS_REMOTE_RDP_CERT_DAYS	MIOS_REMOTE_VNC_CERT_DAYS	keep-distinct	# each server's own TLS certificate lifetime, set independently
 MIOS_DESKTOP_HYPRLAND_ENVIRONMENT_XDG_CURRENT_DESKTOP	MIOS_REMOTE_SESSIONS_MIOS_DESKTOP_NAMES	keep-distinct	# the desktop names the selector matches sessions by vs the value the compositor exports
 MIOS_DESKTOP_GREETER_DEFAULT_SESSION	MIOS_REMOTE_SESSIONS_MIOS_COMPOSITOR	keep-distinct	# the MiOS session's compositor name vs the greeter's default session id

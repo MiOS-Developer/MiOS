@@ -529,6 +529,8 @@ etc/sysctl.d/*
 /usr/share/cockpit/branding/*
 !/usr/share/cockpit/branding/mios/
 !/usr/share/cockpit/branding/mios/**
+!/usr/share/wireplumber/
+!/usr/share/wireplumber/**
 !/usr/share/wayland-sessions/
 !/usr/share/wayland-sessions/hyprland.desktop
 !/usr/share/wayland-sessions/mios-desktop-dgpu.desktop

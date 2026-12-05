@@ -7093,6 +7093,10 @@ report("again")
 
     pub fn toggle_3d(root: &Path) -> Result<String, String> {
         use std::process::Command;
+        // The room's plugin keeps its state in files of the machine, which the live session's room reads.
+        if std::env::var("MIOS_NESTED_TARGET").as_deref() == Ok("headless") {
+            return Err("the 3D room opens on the desktop at the screen, not in a remote one".into());
+        }
         let data = hardware_profile_data(root)?;
         if hypr3d_profile(&data)?.is_empty() {
             return Err("Hypr3DGlass is disabled".into());
