@@ -1,8 +1,8 @@
-// AI-hint: MiOS Portal desktop launch options: turns the [remote.sessions] targets `miosd remote-session resolve` returns (or, without the catalogue, `mios-rdp windows-sessions` options) into ordered open actions -- the client's default app (rdp://, moonlight://, steam://), a generated .rdp file, or a Guacamole browser stream -- with the stream first, the console reconnect next and any option that disconnects someone last, behind its warning; and the host's IDE (code-server) tile.
+// AI-hint: MiOS Portal desktop launch options: turns the [remote.sessions] targets `miosd remote-session resolve` returns (or, without the catalogue, `mios-rdp windows-sessions` options) into ordered open actions -- the client's default app (rdp://, moonlight://, steam://), a generated .rdp file, or a Guacamole browser stream -- with the stream first, the console reconnect next and any option that disconnects someone last, behind its warning; and the host's IDE (code-server) tile with the native links [portal.home.ide_open] offers the browser's platform (an editor's ssh-remote link to the host, the phone client's run link), the browser beside them.
 // AI-related: /usr/lib/mios/ts/portal/facts.ts, /usr/lib/mios/ts/portal/render.ts, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, /usr/libexec/mios/mios-rdp, /usr/share/mios/mios.toml [remote.sessions] [windows.remote]
-// AI-functions: appLabel, rdpFilename, fullScreenHref, deliveryChoices, desktopOptions, filterDelivery, ideTiles
+// AI-functions: appLabel, rdpFilename, fullScreenHref, deliveryChoices, desktopOptions, filterDelivery, clientPlatform, sshReach, remoteAuthority, nativeLinks, ideTiles
 
-import type { DesktopAction, DesktopFacts, DesktopOption, DesktopView, IdeTile, Target, WindowsOption } from "./facts.ts";
+import type { DesktopAction, DesktopFacts, DesktopOption, DesktopView, IdeOpen, IdeTile, NativeLink, Target, WindowsOption } from "./facts.ts";
 
 const APP_LABELS: ReadonlyArray<[string, string]> = [
   ["rdp:", "Remote Desktop app"],
@@ -143,12 +143,90 @@ export function desktopOptions(facts: DesktopFacts): DesktopView {
 }
 
 /**
+ * The device's platform, a key of [portal.home.ide_open].platforms: from the browser's client hint (platform) when it
+ * gives one, else its user agent. An iPad asks for the desktop site and calls itself a Mac, but has a touch screen.
+ */
+export function clientPlatform(userAgent: string, hint = "", touchPoints = 0): string {
+  const ua = String(userAgent || "");
+  const h = String(hint || "").toLowerCase();
+  if (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && touchPoints > 1)) return "ios";
+  if (h === "android" || /Android/.test(ua)) return "android";
+  if (h === "chrome os" || h === "chromium os" || /CrOS/.test(ua)) return "other";
+  if (h === "windows" || /Windows/.test(ua)) return "windows";
+  if (h === "macos" || /Macintosh|Mac OS X/.test(ua)) return "macos";
+  if (h === "linux" || /Linux|X11/.test(ua)) return "linux";
+  return "other";
+}
+
+/** The user, host and ssh port of an IDE target's port forward (`ssh -L a:b:c -p <port> [user@]<host>`), or null. */
+export function sshReach(tunnel: string): { user: string; host: string; port: number } | null {
+  const m = /^ssh -L [0-9]{1,5}:[^\s]+:[0-9]{1,5} -p ([0-9]{1,5}) (?:([A-Za-z0-9._-]+)@)?([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])$/.exec(String(tunnel || ""));
+  if (!m) return null;
+  const port = Number(m[1]);
+  return port > 0 && port < 65536 ? { user: m[2] || "", host: m[3].replace(/^\[|\]$/g, ""), port } : null;
+}
+
+/**
+ * The ssh-remote host part of an editor's remote link: the JSON {"hostName","user","port"} as lower-case hex of its UTF-8,
+ * the form the editor writes itself, so the user and the port survive the link and nothing in it needs escaping.
+ */
+export function remoteAuthority(reach: { user: string; host: string; port: number }): string {
+  const json = JSON.stringify(reach.user ? { hostName: reach.host, user: reach.user, port: reach.port } : { hostName: reach.host, port: reach.port });
+  return Array.from(new TextEncoder().encode(json), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** An app link from a template that is no web or script scheme; "" otherwise. */
+function appLink(href: string): string {
+  const m = /^([a-z][a-z0-9+.-]*):\/\/[^\s<>"'`]+$/.exec(href);
+  return m && !["javascript", "data", "file", "vbscript", "blob", "http", "https"].includes(m[1]) ? href : "";
+}
+
+/**
+ * The native links [portal.home.ide_open] offers this platform for one IDE target, in its order: each template filled
+ * with {authority} (from the target's ssh tunnel), {path} (the workspace on the host), {command} (the phone client's
+ * command, URL-encoded) and {key} (keys[id], kept by the browser). A link whose values are missing is left out; one
+ * that lacks only its key copies the command and opens the app.
+ */
+export function nativeLinks(open: IdeOpen | undefined, platform: string, tunnel: string, client: string, keys: Record<string, string> = {}): NativeLink[] {
+  if (!open || !Array.isArray(open.links)) return [];
+  const reach = sshReach(tunnel);
+  const path = /^\/[^?#\u0000-\u001f]*$/.test(String(open.path || "")) ? encodeURI(open.path) : "";
+  const out: NativeLink[] = [];
+  for (const id of (open.platforms && open.platforms[platform]) || []) {
+    const link = open.links.find((l) => l.id === id);
+    if (!link || !appLink(link.template.replace(/\{[a-z]+\}/g, "x"))) continue;
+    const t = link.template;
+    if (t.includes("{authority}") && !reach) continue;
+    if (t.includes("{command}") && !client) continue;
+    const key = String(keys[id] || "");
+    const needsKey = t.includes("{key}");
+    const href = needsKey && !key ? "" : appLink(t
+      .replace(/\{authority\}/g, () => (reach ? remoteAuthority(reach) : ""))
+      .replace(/\{path\}/g, () => path)
+      .replace(/\{command\}/g, () => encodeURIComponent(client))
+      .replace(/\{key\}/g, () => encodeURIComponent(key)));
+    if (!href && !(needsKey && !key && client)) continue;
+    out.push({
+      id,
+      label: link.label,
+      href,
+      keyLabel: needsKey ? link.key_label || link.label : "",
+      hasKey: needsKey && !!key,
+      copy: href ? "" : client,
+      open: href ? "" : appLink(t.split("?")[0].replace(/\{[a-z]+\}/g, "")) || t.split(":")[0] + "://",
+    });
+  }
+  return out;
+}
+
+/**
  * The host's IDE rows ([remote.sessions] entries of type ide), in catalogue order: the https tailnet URL while its
  * serve route is on, the ssh port forward with the localhost URL it opens, and the phone client's command. Anything
  * else in those fields (another scheme, a command that is no port forward) is dropped, and a row left with no way
- * in is not shown. The delivery choice is for graphical sessions: it never hides the IDE.
+ * in is not shown. The delivery choice is for graphical sessions: it never hides the IDE. open, platform and keys
+ * add the native links (nativeLinks).
  */
-export function ideTiles(facts: DesktopFacts): IdeTile[] {
+export function ideTiles(facts: DesktopFacts, open?: IdeOpen, platform = "other", keys: Record<string, string> = {}): IdeTile[] {
   const entries = facts.catalogue ? facts.catalogue.entries : [];
   const out: IdeTile[] = [];
   for (const t of facts.targets) {
@@ -159,15 +237,19 @@ export function ideTiles(facts: DesktopFacts): IdeTile[] {
     const tunnel = /^ssh -L [0-9]{1,5}:[^\s]+:[0-9]{1,5} [^;&|`$<>]+$/.test(String(t.tunnel || "")) ? String(t.tunnel) : "";
     const client = /^[^;&|`$<>]+$/.test(String(t.client || "")) ? String(t.client) : "";
     if (!href && !(tunnel && local)) continue;
+    const reach = sshReach(tunnel);
+    const shown = href || (tunnel && local) ? client : "";
     out.push({
       id: t.entry + ":" + t.transport,
       label: e.label || t.label || t.entry,
       href,
       tunnel: tunnel && local ? tunnel : "",
       local: tunnel && local ? local : "",
-      client: href || (tunnel && local) ? client : "",
+      client: shown,
       clientLabel: String(t.client_label || ""),
       note: String(t.note || ""),
+      ssh: reach ? (reach.user ? reach.user + "@" : "") + (reach.host.includes(":") ? "[" + reach.host + "]" : reach.host) + ":" + reach.port : "",
+      native: nativeLinks(open, platform, tunnel, shown, keys),
     });
   }
   return out;

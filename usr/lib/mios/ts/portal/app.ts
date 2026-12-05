@@ -4,7 +4,7 @@
 
 import type { DesktopFacts, Facts, HostRow, HostStats, SpecNode, View } from "./facts.ts";
 import { DESKTOPS_OBJECT, FACTS_OBJECT } from "./facts.ts";
-import { desktopOptions, filterDelivery, ideTiles } from "./desktops.ts";
+import { clientPlatform, desktopOptions, filterDelivery, ideTiles } from "./desktops.ts";
 import { frameHref, parseRoute, routeHref, startPlace } from "./links.ts";
 import type { Place } from "./links.ts";
 import { homeCss } from "./styles.ts";
@@ -550,12 +550,40 @@ function desktopSlot(host: string): HTMLElement | undefined {
   return Array.from(document.querySelectorAll<HTMLElement>(".mh-page:not([hidden]) [data-desktop-slot]")).find((el) => el.getAttribute("data-desktop-slot") === host);
 }
 
+/** This device's platform for the IDE's native links: the browser's client hint, else its user agent. */
+function devicePlatform(): string {
+  const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+  return clientPlatform(nav.userAgent, (nav.userAgentData && nav.userAgentData.platform) || "", nav.maxTouchPoints || 0);
+}
+
 function paintDesktops(s: HomeState, host: string): void {
   const slot = desktopSlot(host);
   const facts = s.desktops[host];
   if (!slot || !facts) return;
   const dv = desktopOptions(facts);
-  slot.innerHTML = renderIdeTiles(ideTiles(facts)) + renderDesktopOptions(filterDelivery(dv, s.delivery), dv.state, dv.detail);
+  const open = s.facts ? s.facts.ssot.ide_open : undefined;
+  const keys: Record<string, string> = {};
+  for (const l of (open && open.links) || []) if (l.key_label) keys[l.id] = store("ide-key." + l.id);
+  slot.innerHTML = renderIdeTiles(ideTiles(facts, open, devicePlatform(), keys)) + renderDesktopOptions(filterDelivery(dv, s.delivery), dv.state, dv.detail);
+}
+
+/** Puts text on the clipboard; false where the browser refuses. */
+function copyText(text: string): boolean {
+  try {
+    if (navigator.clipboard && window.isSecureContext) { void navigator.clipboard.writeText(text).catch(() => toast("Copy refused: select the text instead")); return true; }
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    const done = document.execCommand("copy");
+    area.remove();
+    return done;
+  } catch (_e) {
+    return false;
+  }
 }
 
 async function loadDesktops(s: HomeState, host: string): Promise<void> {
@@ -628,6 +656,14 @@ function wire(s: HomeState): void {
     if (name === "term-close" && act) { act.closest(".mh-frame")?.remove(); return; }
     if (name === "rdp-file" && act) { if (confirmed(act)) downloadRdp(act.getAttribute("data-file") || "", act.getAttribute("data-name") || ""); return; }
     if (name === "launch" && act) { if (!confirmed(act)) e.preventDefault(); return; }
+    if (name === "copy") { toast(copyText(value) ? "Copied" : "Copy refused: select the text instead", true); return; }
+    if (name === "ide-app" && act) {
+      toast(copyText(value) ? "Command copied: paste it in the app" : "Copy the command below, then paste it in the app");
+      const open = act.getAttribute("data-open") || "";
+      if (open) window.location.href = open;
+      return;
+    }
+    if (name === "ide-key-forget" && act) { store("ide-key." + (act.getAttribute("data-link") || ""), ""); Object.keys(s.desktops).forEach((h) => paintDesktops(s, h)); return; }
     if (name === "delivery") {
       s.delivery = store("delivery", value || "both");
       renderDelivery(s);
@@ -648,6 +684,13 @@ function wire(s: HomeState): void {
     const form = e.target as HTMLFormElement;
     const act = form.getAttribute("data-act");
     const input = form.querySelector("input[name=q]") as HTMLInputElement | null;
+    if (act === "ide-key") {
+      e.preventDefault();
+      const key = (form.querySelector("input[name=key]") as HTMLInputElement | null)?.value.trim() || "";
+      if (key) store("ide-key." + (form.getAttribute("data-link") || ""), key);
+      Object.keys(s.desktops).forEach((h) => paintDesktops(s, h));
+      return;
+    }
     if (act !== "ask" && act !== "appsearch") return;
     e.preventDefault();
     if (act === "ask") submitAsk(s);

@@ -68,6 +68,23 @@ export interface Ssot {
   host_tags: string[];
   node_os: string[];
   remote_sessions: boolean;
+  /** [portal.home.ide_open]; absent from a Portal server older than it. */
+  ide_open?: IdeOpen;
+}
+
+/** One native "Open in IDE" link: a template over {authority}, {path}, {command} and {key}. */
+export interface IdeLink {
+  id: string;
+  label: string;
+  template: string;
+  key_label: string;
+}
+
+/** [portal.home.ide_open]: the native links, which ones each platform offers, and the workspace path on the host. */
+export interface IdeOpen {
+  links: IdeLink[];
+  platforms: Record<string, string[]>;
+  path: string;
 }
 
 export interface HostStats {
@@ -450,7 +467,21 @@ export interface View {
   chat: string;
 }
 
-/** One host's IDE (code-server): its tailnet URL, the ssh tunnel and the URL that opens, the phone client's command. */
+/**
+ * A native "Open in IDE" link: href opens the app with the IDE; without the key the app requires, href is "" and the
+ * button copies copy (the phone client's command) and opens the app at open.
+ */
+export interface NativeLink {
+  id: string;
+  label: string;
+  href: string;
+  keyLabel: string;
+  hasKey: boolean;
+  copy: string;
+  open: string;
+}
+
+/** One host's IDE (code-server): its tailnet URL, the ssh tunnel and the URL that opens, the phone client's command, the native links. */
 export interface IdeTile {
   id: string;
   label: string;
@@ -460,6 +491,9 @@ export interface IdeTile {
   client: string;
   clientLabel: string;
   note: string;
+  /** user@host:port the editor's ssh signs in to, from the tunnel; "" without one. */
+  ssh: string;
+  native: NativeLink[];
 }
 
 /** One way to open a desktop session: an app URI, a generated .rdp file or a browser stream. */

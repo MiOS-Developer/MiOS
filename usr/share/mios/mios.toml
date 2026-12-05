@@ -2243,6 +2243,24 @@ audio     = "Speech"
 [portal.home.app_paths]
 guacamole_web = "/guacamole/"
 
+# "Open in IDE" on each host's IDE row (Remote desktops): a link the device hands to the editor app installed there,
+# instead of the IDE in a browser tab. The Portal picks the links by the browser's platform; the first is the main
+# button, "Open in browser instead" stays beside it. A platform with no link opens the IDE in the browser.
+# A link template is filled from the IDE target `miosd remote-session resolve` returns and from [ide]:
+#   {authority} = the editor's ssh-remote host: the user, MagicDNS name and ssh port of the target's ssh tunnel, hex-encoded JSON
+#   {path}      = the workspace [ide].open names, as a path on the host (the IDE's Quadlet mounts the host's / there)
+#   {command}   = the phone client's command (the code-server transport's client_command over the IDE's URL), URL-encoded
+#   {key}       = a key the app requires in its links (key_label names it); the person enters it once, and only that
+#                 browser keeps it. A link that needs a key and has none copies {command} and opens the app instead.
+[portal.home.ide_open]
+platforms = { windows = ["vscode", "vscodium"], macos = ["vscode", "vscodium"], linux = ["vscode", "vscodium"], ios = ["blink"], android = [], other = [] }
+links = [
+  { id = "vscode",   label = "VS Code",     template = "vscode://vscode-remote/ssh-remote+{authority}{path}" },
+  { id = "vscodium", label = "VSCodium",    template = "vscodium://vscode-remote/ssh-remote+{authority}{path}" },
+  # Blink Shell > Settings > X Callback URL: turn it on; its key is the one asked for here.
+  { id = "blink",    label = "Blink Shell", template = "blinkshell://run?key={key}&cmd={command}", key_label = "Blink Shell X Callback URL key" },
+]
+
 # The Portal as an app on a phone: Safari "Add to Home Screen" on an iPhone, Chrome "Install app" on Android.
 # GET /portal/manifest.webmanifest (mios_pipe/routing/portal_app.py) is made from this table, its colours from [colors].
 # A remote desktop's browser stream opens at /portal/desktop: Guacamole through the Portal's own address, behind the Portal

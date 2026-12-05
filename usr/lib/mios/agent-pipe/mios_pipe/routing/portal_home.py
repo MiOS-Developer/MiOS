@@ -1,6 +1,6 @@
 # AI-hint: The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session`, its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and a plain list of the services for a browser without JavaScript. Never sends a credential, identity file or probe list to the browser.
 # AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, /usr/lib/mios/ts/portal/facts.ts, /usr/share/mios/portal/home.js, src/mios-rs/miosd/src/sessions.rs (miosd sessions --publish), /usr/lib/mios/agent-pipe/test_mios_portal_home.py, /usr/share/mios/mios.toml, mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions]
-# AI-functions: home_config, ssot_facts, glass_tokens, boot_payload, shell_html, parse_tailnet, parse_units, parse_sessions, app_probe_targets, system_facts, parse_volumes, volumes, parse_interfaces, containers, accounts, portal_probe_targets, read_sessions, collect_probes, collect_facts, host_index, catalogue_roles, blade_markers, desktop_facts, home_enabled, plain_list, shell_response, home_page
+# AI-functions: home_config, ide_workspace_path, ide_open, ssot_facts, glass_tokens, boot_payload, shell_html, parse_tailnet, parse_units, parse_sessions, app_probe_targets, system_facts, parse_volumes, volumes, parse_interfaces, containers, accounts, portal_probe_targets, read_sessions, collect_probes, collect_facts, host_index, catalogue_roles, blade_markers, desktop_facts, home_enabled, plain_list, shell_response, home_page
 
 from __future__ import annotations
 
@@ -84,6 +84,43 @@ def home_config(merged: Json) -> Optional[Json]:
             "hosts_show_offline": h["hosts_show_offline"], "pins": _strs(h.get("pins"))}
 
 
+_LINK_SCHEME = re.compile(r"[a-z][a-z0-9+.-]{0,31}://[^\s<>\"'`]+")
+_UNSAFE_SCHEMES = ("javascript", "data", "file", "vbscript", "blob", "http", "https")
+_PLATFORMS = ("windows", "macos", "linux", "ios", "android", "other")
+
+
+def ide_workspace_path(merged: Json) -> str:
+    """[ide].open as a path on the host: the IDE's Quadlet mounts the host's / at a directory, and the workspace lies
+    under it. "" when no such mount holds it."""
+    opened = _text(_table(merged, "ide").get("open"), 1024)
+    volumes = _table(merged, "containers", "mios-ide", "Container").get("Volume")
+    for v in volumes if isinstance(volumes, list) else []:
+        parts = v.split(":") if isinstance(v, str) else []
+        if len(parts) >= 2 and parts[0] == "/" and parts[1]:
+            inside = parts[1].rstrip("/")
+            if opened.startswith(inside + "/") and ".." not in opened.split("/"):
+                return opened[len(inside):]
+    return ""
+
+
+def ide_open(merged: Json) -> Json:
+    """[portal.home.ide_open] for the browser: the native "Open in IDE" links per platform (app link schemes only,
+    never a web or script scheme) and the workspace path on the host."""
+    t = _table(merged, "portal", "home", "ide_open")
+    links = []
+    for link in (t.get("links") or [])[:_MAX_LIST] if isinstance(t.get("links"), list) else []:
+        if not isinstance(link, dict) or not isinstance(link.get("id"), str) or not _ID.fullmatch(link["id"]):
+            continue
+        template, label = _text(link.get("template"), 400), _text(link.get("label"))
+        if not label or not _LINK_SCHEME.fullmatch(template) or template.split(":", 1)[0] in _UNSAFE_SCHEMES:
+            continue
+        links.append({"id": link["id"], "label": label, "template": template, "key_label": _text(link.get("key_label"))})
+    known = {link["id"] for link in links}
+    platforms = _table(t, "platforms")
+    return {"links": links, "path": ide_workspace_path(merged),
+            "platforms": {p: [i for i in _strs(platforms.get(p)) if i in known] for p in _PLATFORMS}}
+
+
 def ssot_facts(merged: Json, home: Json) -> Json:
     """The browser's view of the SSOT: ports, categories, serve routes (no credential names, no probe
     lists), named services, [urls], [units], configured peers (no identity files) and [portal.home]."""
@@ -113,7 +150,7 @@ def ssot_facts(merged: Json, home: Json) -> Json:
             "services": {"enabled": svc.get("enabled") is True, "items": items},
             "urls": _str_map(_table(merged, "urls")), "units": _str_map(_table(merged, "units")),
             "peers": peers, "host_tags": _strs(svc.get("host_tags")), "node_os": _strs(sessions.get("node_os")),
-            "remote_sessions": remote.get("enabled") is True}
+            "remote_sessions": remote.get("enabled") is True, "ide_open": ide_open(merged)}
 
 
 def glass_tokens(merged: Json) -> Json:

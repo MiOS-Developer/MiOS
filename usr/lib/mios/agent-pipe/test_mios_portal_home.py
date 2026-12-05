@@ -90,6 +90,26 @@ class TestPortalHome(unittest.TestCase):
         self.assertIn("members", ssot["port_categories"]["webui"])
         self.assertNotIn("user_session", [k for k, v in ssot["units"].items() if "${" not in v])
 
+    def test_open_in_ide_links_come_from_the_ssot_with_app_schemes_only(self):
+        merged = _vendor()
+        ide = portal_home.ssot_facts(merged, portal_home.home_config(merged))["ide_open"]
+        self.assertEqual(ide["path"], "/mios.code-workspace", "[ide].open on the host: the IDE mounts the host's / at its workspace")
+        self.assertTrue(ide["platforms"]["windows"] and ide["platforms"]["ios"])
+        with open(os.path.join(_TREE, "tests", "fixtures", "portal-home", "facts.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["ssot"]["ide_open"], ide, "the Portal suite's fixture is the vendor projection")
+        table = merged["portal"]["home"]["ide_open"]
+        table["links"] = table["links"] + [{"id": "bad", "label": "Bad", "template": "javascript://x/{authority}"},
+                                           {"id": "web", "label": "Web", "template": "https://example.invalid/{authority}"}]
+        table["platforms"]["linux"] = ["bad", "web", "nope", "vscode"]
+        ide = portal_home.ide_open(merged)
+        self.assertNotIn("bad", [link["id"] for link in ide["links"]])
+        self.assertNotIn("web", [link["id"] for link in ide["links"]])
+        self.assertEqual(ide["platforms"]["linux"], ["vscode"], "a platform names only links that are left")
+        merged["ide"]["open"] = "/elsewhere/x.code-workspace"
+        self.assertEqual(portal_home.ide_open(merged)["path"], "", "no path outside the host's mount")
+        del merged["portal"]["home"]["ide_open"]
+        self.assertEqual(portal_home.ide_open(merged), {"links": [], "path": "", "platforms": {p: [] for p in ("windows", "macos", "linux", "ios", "android", "other")}})
+
     def test_shell_page_carries_the_phone_viewport_theme_and_safe_boot_data(self):
         home = portal_home.home_config(_vendor())
         boot = portal_home.boot_payload(home, "mios", "mios-1")

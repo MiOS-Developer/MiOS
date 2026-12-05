@@ -265,7 +265,68 @@ function desktopOptions(facts              )              {
   };
 }
 
-function ideTiles(facts              )            {
+function clientPlatform(userAgent        , hint = "", touchPoints = 0)         {
+  const ua = String(userAgent || "");
+  const h = String(hint || "").toLowerCase();
+  if (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && touchPoints > 1)) return "ios";
+  if (h === "android" || /Android/.test(ua)) return "android";
+  if (h === "chrome os" || h === "chromium os" || /CrOS/.test(ua)) return "other";
+  if (h === "windows" || /Windows/.test(ua)) return "windows";
+  if (h === "macos" || /Macintosh|Mac OS X/.test(ua)) return "macos";
+  if (h === "linux" || /Linux|X11/.test(ua)) return "linux";
+  return "other";
+}
+
+function sshReach(tunnel        )                                                      {
+  const m = /^ssh -L [0-9]{1,5}:[^\s]+:[0-9]{1,5} -p ([0-9]{1,5}) (?:([A-Za-z0-9._-]+)@)?([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])$/.exec(String(tunnel || ""));
+  if (!m) return null;
+  const port = Number(m[1]);
+  return port > 0 && port < 65536 ? { user: m[2] || "", host: m[3].replace(/^\[|\]$/g, ""), port } : null;
+}
+
+function remoteAuthority(reach                                              )         {
+  const json = JSON.stringify(reach.user ? { hostName: reach.host, user: reach.user, port: reach.port } : { hostName: reach.host, port: reach.port });
+  return Array.from(new TextEncoder().encode(json), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function appLink(href        )         {
+  const m = /^([a-z][a-z0-9+.-]*):\/\/[^\s<>"'`]+$/.exec(href);
+  return m && !["javascript", "data", "file", "vbscript", "blob", "http", "https"].includes(m[1]) ? href : "";
+}
+
+function nativeLinks(open                     , platform        , tunnel        , client        , keys                         = {})               {
+  if (!open || !Array.isArray(open.links)) return [];
+  const reach = sshReach(tunnel);
+  const path = /^\/[^?#\u0000-\u001f]*$/.test(String(open.path || "")) ? encodeURI(open.path) : "";
+  const out               = [];
+  for (const id of (open.platforms && open.platforms[platform]) || []) {
+    const link = open.links.find((l) => l.id === id);
+    if (!link || !appLink(link.template.replace(/\{[a-z]+\}/g, "x"))) continue;
+    const t = link.template;
+    if (t.includes("{authority}") && !reach) continue;
+    if (t.includes("{command}") && !client) continue;
+    const key = String(keys[id] || "");
+    const needsKey = t.includes("{key}");
+    const href = needsKey && !key ? "" : appLink(t
+      .replace(/\{authority\}/g, () => (reach ? remoteAuthority(reach) : ""))
+      .replace(/\{path\}/g, () => path)
+      .replace(/\{command\}/g, () => encodeURIComponent(client))
+      .replace(/\{key\}/g, () => encodeURIComponent(key)));
+    if (!href && !(needsKey && !key && client)) continue;
+    out.push({
+      id,
+      label: link.label,
+      href,
+      keyLabel: needsKey ? link.key_label || link.label : "",
+      hasKey: needsKey && !!key,
+      copy: href ? "" : client,
+      open: href ? "" : appLink(t.split("?")[0].replace(/\{[a-z]+\}/g, "")) || t.split(":")[0] + "://",
+    });
+  }
+  return out;
+}
+
+function ideTiles(facts              , open          , platform = "other", keys                         = {})            {
   const entries = facts.catalogue ? facts.catalogue.entries : [];
   const out            = [];
   for (const t of facts.targets) {
@@ -276,15 +337,19 @@ function ideTiles(facts              )            {
     const tunnel = /^ssh -L [0-9]{1,5}:[^\s]+:[0-9]{1,5} [^;&|`$<>]+$/.test(String(t.tunnel || "")) ? String(t.tunnel) : "";
     const client = /^[^;&|`$<>]+$/.test(String(t.client || "")) ? String(t.client) : "";
     if (!href && !(tunnel && local)) continue;
+    const reach = sshReach(tunnel);
+    const shown = href || (tunnel && local) ? client : "";
     out.push({
       id: t.entry + ":" + t.transport,
       label: e.label || t.label || t.entry,
       href,
       tunnel: tunnel && local ? tunnel : "",
       local: tunnel && local ? local : "",
-      client: href || (tunnel && local) ? client : "",
+      client: shown,
       clientLabel: String(t.client_label || ""),
       note: String(t.note || ""),
+      ssh: reach ? (reach.user ? reach.user + "@" : "") + (reach.host.includes(":") ? "[" + reach.host + "]" : reach.host) + ":" + reach.port : "",
+      native: nativeLinks(open, platform, tunnel, shown, keys),
     });
   }
   return out;
@@ -738,6 +803,8 @@ border:1px solid var(--mh-line);border-radius:var(--mh-rad);padding:calc(var(--m
 .mh-kv{display:flex;gap:10px;font-size:14px;margin:5px 0;min-width:0}
 .mh-kv b{font-weight:400;color:var(--mh-dim);min-width:7rem;flex:none}
 .mh-kv code{font-family:inherit;font-size:inherit}
+.mh-kv .mh-copy{flex:none;min-height:28px;padding:0 12px;font-size:12.5px;margin-left:auto;align-self:start}
+.mh-option .mh-kv code{min-width:0;overflow-wrap:anywhere}
 .mh-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;font-size:12.5px;color:var(--mh-dim);margin-top:6px}
 .mh-badge{display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;vertical-align:middle;font-size:12px;font-weight:400;padding:1px 9px;border-radius:999px;border:1px solid var(--mh-line);color:var(--mh-dim);white-space:nowrap}
 .mh-badge.ok{color:var(--c-ok)}
@@ -1435,14 +1502,40 @@ function renderDesktopOptions(options                 , state        , detail   
   }).join("");
 }
 
+function copyKv(k        , v        )         {
+  return '<div class="mh-kv"><b>' + esc(k) + "</b><code>" + esc(v) + '</code><button class="mh-btn mh-copy" type="button" data-act="copy" data-value="' +
+    esc(v) + '" aria-label="Copy ' + esc(k) + '">Copy</button></div>';
+}
+
+function nativeButton(n            , primary         )         {
+  const cls = "mh-btn" + (primary ? " primary" : "");
+  if (n.href) return '<a class="' + cls + '" href="' + esc(n.href) + '" data-act="launch">Open in ' + esc(n.label) + "</a>";
+  return '<button class="' + cls + '" type="button" data-act="ide-app" data-value="' + esc(n.copy) + '" data-open="' + esc(n.open) + '">Open in ' + esc(n.label) + "</button>";
+}
+
+function nativeKey(n            )         {
+  if (!n.keyLabel) return "";
+  if (n.hasKey) return '<div class="mh-actions"><button class="mh-btn" type="button" data-act="ide-key-forget" data-link="' + esc(n.id) + '">Forget the ' + esc(n.keyLabel) + "</button></div>";
+  return '<p class="mh-kv">Without the ' + esc(n.keyLabel) + ", " + esc(n.label) + " opens and the command is copied: paste it there. With it, the link runs the command.</p>" +
+    '<form class="mh-form" data-act="ide-key" data-link="' + esc(n.id) + '"><input name="key" type="password" autocomplete="off" spellcheck="false" placeholder="' +
+    esc(n.keyLabel) + '" aria-label="' + esc(n.keyLabel) + '"><button class="mh-btn" type="submit">Keep in this browser</button></form>';
+}
+
 function renderIdeTiles(tiles           )         {
-  return tiles.map((t) => '<div class="mh-option-group">' + esc(t.label) + "</div>" +
-    '<div class="mh-option" data-ide="' + esc(t.id) + '"><div class="mh-option-head">' + dot(t.href ? "ok" : "warn") + "<b>" +
-    esc(t.href ? "On the tailnet" : "Through an ssh tunnel") + "</b></div>" +
-    (t.client ? kv(t.clientLabel || "Phone", t.client) : "") + (t.tunnel ? kv("ssh tunnel", t.tunnel) : "") +
-    (t.note ? '<div class="mh-kv">' + esc(t.note) + "</div>" : "") +
-    '<div class="mh-actions">' + anchor(t.href, "Open IDE", "mh-btn primary") + anchor(t.local, "Open the tunnel end", "mh-btn" + (t.href ? "" : " primary")) +
-    "</div></div>").join("");
+  return tiles.map((t) => {
+    const web = t.href || t.local;
+    const native = t.native || [];
+    const browser = native.length ? anchor(web, "Open in browser instead", "mh-btn")
+      : anchor(t.href, "Open IDE", "mh-btn primary") + anchor(t.local, "Open the tunnel end", "mh-btn" + (t.href ? "" : " primary"));
+    return '<div class="mh-option-group">' + esc(t.label) + "</div>" +
+      '<div class="mh-option" data-ide="' + esc(t.id) + '"><div class="mh-option-head">' + dot(t.href ? "ok" : "warn") + "<b>" +
+      esc(t.href ? "On the tailnet" : "Through an ssh tunnel") + "</b></div>" +
+      '<div class="mh-actions">' + native.map((n, i) => nativeButton(n, i === 0)).join("") + browser + "</div>" +
+      native.map(nativeKey).join("") +
+      (native.length && t.ssh ? kv("Signs in as", t.ssh) : "") +
+      (t.client ? copyKv(t.clientLabel || "Phone", t.client) : "") + (t.tunnel ? copyKv("ssh tunnel", t.tunnel) : "") +
+      (t.note ? '<div class="mh-kv">' + esc(t.note) + "</div>" : "") + "</div>";
+  }).join("");
 }
 
 function hostCard(h         )         {
@@ -3101,12 +3194,38 @@ function desktopSlot(host        )                          {
   return Array.from(document.querySelectorAll             (".mh-page:not([hidden]) [data-desktop-slot]")).find((el) => el.getAttribute("data-desktop-slot") === host);
 }
 
+function devicePlatform()         {
+  const nav = navigator                                                         ;
+  return clientPlatform(nav.userAgent, (nav.userAgentData && nav.userAgentData.platform) || "", nav.maxTouchPoints || 0);
+}
+
 function paintDesktops(s           , host        )       {
   const slot = desktopSlot(host);
   const facts = s.desktops[host];
   if (!slot || !facts) return;
   const dv = desktopOptions(facts);
-  slot.innerHTML = renderIdeTiles(ideTiles(facts)) + renderDesktopOptions(filterDelivery(dv, s.delivery), dv.state, dv.detail);
+  const open = s.facts ? s.facts.ssot.ide_open : undefined;
+  const keys                         = {};
+  for (const l of (open && open.links) || []) if (l.key_label) keys[l.id] = store("ide-key." + l.id);
+  slot.innerHTML = renderIdeTiles(ideTiles(facts, open, devicePlatform(), keys)) + renderDesktopOptions(filterDelivery(dv, s.delivery), dv.state, dv.detail);
+}
+
+function copyText(text        )          {
+  try {
+    if (navigator.clipboard && window.isSecureContext) { void navigator.clipboard.writeText(text).catch(() => toast("Copy refused: select the text instead")); return true; }
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    const done = document.execCommand("copy");
+    area.remove();
+    return done;
+  } catch (_e) {
+    return false;
+  }
 }
 
 async function loadDesktops(s           , host        )                {
@@ -3179,6 +3298,14 @@ function wire(s           )       {
     if (name === "term-close" && act) { act.closest(".mh-frame")?.remove(); return; }
     if (name === "rdp-file" && act) { if (confirmed(act)) downloadRdp(act.getAttribute("data-file") || "", act.getAttribute("data-name") || ""); return; }
     if (name === "launch" && act) { if (!confirmed(act)) e.preventDefault(); return; }
+    if (name === "copy") { toast(copyText(value) ? "Copied" : "Copy refused: select the text instead", true); return; }
+    if (name === "ide-app" && act) {
+      toast(copyText(value) ? "Command copied: paste it in the app" : "Copy the command below, then paste it in the app");
+      const open = act.getAttribute("data-open") || "";
+      if (open) window.location.href = open;
+      return;
+    }
+    if (name === "ide-key-forget" && act) { store("ide-key." + (act.getAttribute("data-link") || ""), ""); Object.keys(s.desktops).forEach((h) => paintDesktops(s, h)); return; }
     if (name === "delivery") {
       s.delivery = store("delivery", value || "both");
       renderDelivery(s);
@@ -3198,6 +3325,13 @@ function wire(s           )       {
     const form = e.target                   ;
     const act = form.getAttribute("data-act");
     const input = form.querySelector("input[name=q]")                           ;
+    if (act === "ide-key") {
+      e.preventDefault();
+      const key = (form.querySelector("input[name=key]")                           )?.value.trim() || "";
+      if (key) store("ide-key." + (form.getAttribute("data-link") || ""), key);
+      Object.keys(s.desktops).forEach((h) => paintDesktops(s, h));
+      return;
+    }
     if (act !== "ask" && act !== "appsearch") return;
     e.preventDefault();
     if (act === "ask") submitAsk(s);

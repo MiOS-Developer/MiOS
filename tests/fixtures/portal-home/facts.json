@@ -99,7 +99,16 @@
     "peers": [{"node": "x570", "label": "X570 (Windows)", "backend": "windows-interop", "address": ""}],
     "host_tags": ["tag:mios-blade", "tag:mios-dev"],
     "node_os": ["linux"],
-    "remote_sessions": true
+    "remote_sessions": true,
+    "ide_open": {
+      "links": [
+        {"id": "vscode", "label": "VS Code", "template": "vscode://vscode-remote/ssh-remote+{authority}{path}", "key_label": ""},
+        {"id": "vscodium", "label": "VSCodium", "template": "vscodium://vscode-remote/ssh-remote+{authority}{path}", "key_label": ""},
+        {"id": "blink", "label": "Blink Shell", "template": "blinkshell://run?key={key}&cmd={command}", "key_label": "Blink Shell X Callback URL key"}
+      ],
+      "platforms": {"windows": ["vscode", "vscodium"], "macos": ["vscode", "vscodium"], "linux": ["vscode", "vscodium"], "ios": ["blink"], "android": [], "other": []},
+      "path": "/mios.code-workspace"
+    }
   },
   "probes": {
     "host": {"host": "mios-1", "load": ["0.42", "0.51", "0.60"], "cpu": 16, "mem_used_pct": 41, "mem_total_gb": 62.7, "uptime_s": 93784,

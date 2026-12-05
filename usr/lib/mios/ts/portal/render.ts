@@ -2,7 +2,7 @@
 // AI-related: /usr/lib/mios/ts/portal/view.ts, /usr/lib/mios/ts/portal/links.ts, /usr/lib/mios/ts/portal/desktops.ts, /usr/lib/mios/ts/portal/styles.ts, /usr/lib/mios/ts/portal/app.ts
 // AI-functions: esc, dot, fmtUptime, fmtBytes, renderState, MACHINE_PAGES, findHost, renderChatOff, tilesOf, renderHostList, drawer, renderNav, renderNavSearch, renderHead, renderShell, renderHomeNote, renderHomeMore, hitsOf, renderResults, renderChart, renderOverview, renderServices, renderStorage, renderNetwork, renderLogPicker, renderLog, renderTracing, renderAccounts, renderUpdates, renderModels, renderFiles, renderApps, renderTerminals, renderDesktops, renderDesktopOptions, renderIdeTiles, renderHosts, renderMachines, renderPeer, renderSection, renderBlockedFrame
 
-import type { AppTile, DesktopOption, HostRow, HostStats, IdeTile, Link, NavItem, Tone, UnitRow, View } from "./facts.ts";
+import type { AppTile, DesktopOption, HostRow, HostStats, IdeTile, Link, NativeLink, NavItem, Tone, UnitRow, View } from "./facts.ts";
 import type { Place } from "./links.ts";
 import { routeHref } from "./links.ts";
 
@@ -543,15 +543,47 @@ export function renderDesktopOptions(options: DesktopOption[], state: string, de
   }).join("");
 }
 
-/** One host's IDE tiles: open it on the tailnet, the phone client's command, the ssh tunnel and the URL it opens. */
+/** A value to read off and its copy button. */
+function copyKv(k: string, v: string): string {
+  return '<div class="mh-kv"><b>' + esc(k) + "</b><code>" + esc(v) + '</code><button class="mh-btn mh-copy" type="button" data-act="copy" data-value="' +
+    esc(v) + '" aria-label="Copy ' + esc(k) + '">Copy</button></div>';
+}
+
+/** A native link: the app opens with the IDE; without the key the app wants, the button copies the command and opens the app. */
+function nativeButton(n: NativeLink, primary: boolean): string {
+  const cls = "mh-btn" + (primary ? " primary" : "");
+  if (n.href) return '<a class="' + cls + '" href="' + esc(n.href) + '" data-act="launch">Open in ' + esc(n.label) + "</a>";
+  return '<button class="' + cls + '" type="button" data-act="ide-app" data-value="' + esc(n.copy) + '" data-open="' + esc(n.open) + '">Open in ' + esc(n.label) + "</button>";
+}
+
+/** Where a link's key is entered once, kept by this browser alone, or forgotten again. */
+function nativeKey(n: NativeLink): string {
+  if (!n.keyLabel) return "";
+  if (n.hasKey) return '<div class="mh-actions"><button class="mh-btn" type="button" data-act="ide-key-forget" data-link="' + esc(n.id) + '">Forget the ' + esc(n.keyLabel) + "</button></div>";
+  return '<p class="mh-kv">Without the ' + esc(n.keyLabel) + ", " + esc(n.label) + " opens and the command is copied: paste it there. With it, the link runs the command.</p>" +
+    '<form class="mh-form" data-act="ide-key" data-link="' + esc(n.id) + '"><input name="key" type="password" autocomplete="off" spellcheck="false" placeholder="' +
+    esc(n.keyLabel) + '" aria-label="' + esc(n.keyLabel) + '"><button class="mh-btn" type="submit">Keep in this browser</button></form>';
+}
+
+/**
+ * One host's IDE tiles: the native links of this platform first (the editor's ssh-remote link, the phone client's), the IDE in
+ * the browser beside them ("Open in browser instead"), and the phone client's command and the ssh tunnel to copy.
+ */
 export function renderIdeTiles(tiles: IdeTile[]): string {
-  return tiles.map((t) => '<div class="mh-option-group">' + esc(t.label) + "</div>" +
-    '<div class="mh-option" data-ide="' + esc(t.id) + '"><div class="mh-option-head">' + dot(t.href ? "ok" : "warn") + "<b>" +
-    esc(t.href ? "On the tailnet" : "Through an ssh tunnel") + "</b></div>" +
-    (t.client ? kv(t.clientLabel || "Phone", t.client) : "") + (t.tunnel ? kv("ssh tunnel", t.tunnel) : "") +
-    (t.note ? '<div class="mh-kv">' + esc(t.note) + "</div>" : "") +
-    '<div class="mh-actions">' + anchor(t.href, "Open IDE", "mh-btn primary") + anchor(t.local, "Open the tunnel end", "mh-btn" + (t.href ? "" : " primary")) +
-    "</div></div>").join("");
+  return tiles.map((t) => {
+    const web = t.href || t.local;
+    const native = t.native || [];
+    const browser = native.length ? anchor(web, "Open in browser instead", "mh-btn")
+      : anchor(t.href, "Open IDE", "mh-btn primary") + anchor(t.local, "Open the tunnel end", "mh-btn" + (t.href ? "" : " primary"));
+    return '<div class="mh-option-group">' + esc(t.label) + "</div>" +
+      '<div class="mh-option" data-ide="' + esc(t.id) + '"><div class="mh-option-head">' + dot(t.href ? "ok" : "warn") + "<b>" +
+      esc(t.href ? "On the tailnet" : "Through an ssh tunnel") + "</b></div>" +
+      '<div class="mh-actions">' + native.map((n, i) => nativeButton(n, i === 0)).join("") + browser + "</div>" +
+      native.map(nativeKey).join("") +
+      (native.length && t.ssh ? kv("Signs in as", t.ssh) : "") +
+      (t.client ? copyKv(t.clientLabel || "Phone", t.client) : "") + (t.tunnel ? copyKv("ssh tunnel", t.tunnel) : "") +
+      (t.note ? '<div class="mh-kv">' + esc(t.note) + "</div>" : "") + "</div>";
+  }).join("");
 }
 
 function hostCard(h: HostRow): string {

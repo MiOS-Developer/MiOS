@@ -112,6 +112,8 @@ border:1px solid var(--mh-line);border-radius:var(--mh-rad);padding:calc(var(--m
 .mh-kv{display:flex;gap:10px;font-size:14px;margin:5px 0;min-width:0}
 .mh-kv b{font-weight:400;color:var(--mh-dim);min-width:7rem;flex:none}
 .mh-kv code{font-family:inherit;font-size:inherit}
+.mh-kv .mh-copy{flex:none;min-height:28px;padding:0 12px;font-size:12.5px;margin-left:auto;align-self:start}
+.mh-option .mh-kv code{min-width:0;overflow-wrap:anywhere}
 .mh-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;font-size:12.5px;color:var(--mh-dim);margin-top:6px}
 .mh-badge{display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;vertical-align:middle;font-size:12px;font-weight:400;padding:1px 9px;border-radius:999px;border:1px solid var(--mh-line);color:var(--mh-dim);white-space:nowrap}
 .mh-badge.ok{color:var(--c-ok)}

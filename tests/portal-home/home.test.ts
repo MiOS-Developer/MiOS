@@ -1,6 +1,6 @@
 // AI-hint: Unit suite for the MiOS Portal (usr/lib/mios/ts/portal): renders every page from fixture SSOT/catalogue facts with its loading, off, empty and error state, the sidebar, its search and pins, the machine switcher, page addresses and another machine's frame, resolves app links (serve route, public host, host:port, localhost, named service, Portal proxy) and desktop launch targets (stream first, warned options last, .rdp files, browser streams, unsafe schemes dropped), checks the phone-width layout contract and that the stylesheet carries no colour literals, and that the committed bundle matches its sources.
 // AI-related: /usr/lib/mios/ts/portal/view.ts, /usr/lib/mios/ts/portal/links.ts, /usr/lib/mios/ts/portal/desktops.ts, /usr/lib/mios/ts/portal/render.ts, /usr/lib/mios/ts/portal/styles.ts, /usr/lib/mios/ts/portal/bundle.ts, /tests/fixtures/portal-home/facts.json, /tests/fixtures/portal-home/desktops.json, /tests/test-portal-home.sh
-// AI-functions: facts, desktops, at
+// AI-functions: facts, desktops, at, hexJson
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 
 import type { DesktopFacts, Facts, SpecNode, View } from "../../usr/lib/mios/ts/portal/facts.ts";
 import { appLinks, frameHref, joinPath, parseRoute, parseUrlTemplate, portalRoot, routeHref, serveHref, sshHref, startPlace, webTerminal } from "../../usr/lib/mios/ts/portal/links.ts";
-import { desktopOptions, filterDelivery, fullScreenHref, ideTiles, rdpFilename } from "../../usr/lib/mios/ts/portal/desktops.ts";
+import { clientPlatform, desktopOptions, filterDelivery, fullScreenHref, ideTiles, nativeLinks, rdpFilename, remoteAuthority, sshReach } from "../../usr/lib/mios/ts/portal/desktops.ts";
 import { appGroups, buildView, hostRows, laneRows, offReason, stubView } from "../../usr/lib/mios/ts/portal/view.ts";
 import { drawer, esc, MACHINE_PAGES, renderAccounts, renderApps, renderBlockedFrame, renderChart, renderChatOff, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderHosts, renderIdeTiles, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "../../usr/lib/mios/ts/portal/render.ts";
 import { homeCss } from "../../usr/lib/mios/ts/portal/styles.ts";
@@ -548,6 +548,108 @@ test("each host's IDE tile: the ssh tunnel while the route is off, the tailnet U
   const bad = { ...d, targets: d.targets.map((t) => t.entry === "ide"
     ? { ...t, browser: "javascript:alert(1)", tunnel: "ssh -L 1:x:1 h; rm -rf /", local: "file:///etc/passwd" } : t) };
   assert.equal(ideTiles(bad).length, 0, "an unsafe link or a command that is no port forward is dropped");
+});
+
+const UA = {
+  windows: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  mac: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15",
+  linux: "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0",
+  iphone: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1",
+  android: "Mozilla/5.0 (Linux; Android 14; Pixel 7 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+  cros: "Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+};
+
+function hexJson(hex: string): unknown {
+  return JSON.parse(Buffer.from(hex, "hex").toString("utf8"));
+}
+
+test("the device's platform: the client hint first, else the user agent; an iPad that calls itself a Mac is iOS", () => {
+  assert.equal(clientPlatform(UA.windows), "windows");
+  assert.equal(clientPlatform(UA.mac), "macos");
+  assert.equal(clientPlatform(UA.mac, "", 5), "ios", "iPadOS asks for the desktop site but has a touch screen");
+  assert.equal(clientPlatform(UA.linux), "linux");
+  assert.equal(clientPlatform(UA.iphone), "ios");
+  assert.equal(clientPlatform(UA.android), "android", "Android's agent also says Linux");
+  assert.equal(clientPlatform(UA.cros), "other");
+  assert.equal(clientPlatform("", "Windows"), "windows");
+  assert.equal(clientPlatform("", "macOS"), "macos");
+  assert.equal(clientPlatform("", "Android"), "android");
+  assert.equal(clientPlatform("", ""), "other");
+});
+
+test("the editor's ssh-remote host comes from the IDE target's ssh tunnel: user, MagicDNS name and port, hex-encoded JSON", () => {
+  const reach = sshReach("ssh -L 8900:127.0.0.1:8900 -p 8100 user@mios-1.tail1234.ts.net");
+  assert.deepEqual(reach, { user: "user", host: "mios-1.tail1234.ts.net", port: 8100 });
+  assert.deepEqual(hexJson(remoteAuthority(reach!)), { hostName: "mios-1.tail1234.ts.net", user: "user", port: 8100 });
+  assert.match(remoteAuthority(reach!), /^[0-9a-f]+$/, "lower-case hex: nothing in the link needs escaping");
+  assert.deepEqual(sshReach("ssh -L 8900:127.0.0.1:8900 -p 22 mios-dev.tail1234.ts.net"), { user: "", host: "mios-dev.tail1234.ts.net", port: 22 });
+  assert.equal(sshReach("ssh -L 8900:127.0.0.1:8900 -p 8100 user@h; rm -rf /"), null);
+  assert.equal(sshReach("ssh -L 8900:127.0.0.1:8900 user@h"), null, "no port, no link");
+});
+
+test("Open in IDE on a desktop: the editor's native ssh-remote link to the host's workspace, the browser beside it", () => {
+  const d = desktops("blade");
+  const f = facts();
+  const [tile] = ideTiles(d, f.ssot.ide_open, clientPlatform(UA.windows));
+  assert.deepEqual(tile.native.map((n) => n.id), ["vscode", "vscodium"], "[portal.home.ide_open].platforms.windows, in its order");
+  const want = { hostName: "mios-1.tail1234.ts.net", user: "user", port: 8100 };
+  const m = /^vscode:\/\/vscode-remote\/ssh-remote\+([0-9a-f]+)\/mios\.code-workspace$/.exec(tile.native[0].href);
+  assert.ok(m, tile.native[0].href);
+  assert.deepEqual(hexJson(m![1]), want);
+  assert.match(tile.native[1].href, /^vscodium:\/\/vscode-remote\/ssh-remote\+[0-9a-f]+\/mios\.code-workspace$/);
+  assert.equal(tile.ssh, "user@mios-1.tail1234.ts.net:8100");
+  const html = renderIdeTiles([tile]);
+  assert.match(html, /<a class="mh-btn primary" href="vscode:\/\/vscode-remote\/ssh-remote\+[0-9a-f]+\/mios\.code-workspace" data-act="launch">Open in VS Code<\/a>/,
+    "the main button is the native link, opened in place (no empty tab)");
+  assert.match(html, /<a class="mh-btn" href="vscodium:[^"]+" data-act="launch">Open in VSCodium<\/a>/);
+  assert.match(html, /href="http:\/\/localhost:8900\/" target="_blank" rel="noopener">Open in browser instead</);
+  assert.match(html, /<b>ssh tunnel<\/b><code>ssh -L 8900:127\.0\.0\.1:8900 -p 8100 user@mios-1\.tail1234\.ts\.net<\/code><button class="mh-btn mh-copy" type="button" data-act="copy" data-value="ssh -L 8900:127\.0\.0\.1:8900 -p 8100 user@mios-1\.tail1234\.ts\.net"/);
+  assert.match(html, /<b>Blink Shell<\/b><code>code http:\/\/localhost:8900\/<\/code><button [^>]*data-act="copy" data-value="code http:\/\/localhost:8900\/"/);
+  assert.ok(!html.includes(">Open IDE<"), "Open IDE in a browser tab is no longer the main button");
+  for (const p of ["macos", "linux"]) assert.equal(ideTiles(d, f.ssot.ide_open, p)[0].native[0].href, tile.native[0].href, p);
+  const on = { ...d, targets: d.targets.map((t) => t.entry === "ide" ? { ...t, browser: "https://mios-1.tail1234.ts.net:8900/" } : t) };
+  assert.match(renderIdeTiles(ideTiles(on, f.ssot.ide_open, "windows")), /href="https:\/\/mios-1\.tail1234\.ts\.net:8900\/" target="_blank" rel="noopener">Open in browser instead</,
+    "the tailnet URL is the browser fallback while its route is on");
+});
+
+test("Open in IDE on an iPhone or iPad: the phone client's run link with its key, else copy the command and open the app", () => {
+  const d = desktops("blade");
+  const open = facts().ssot.ide_open;
+  const [bare] = ideTiles(d, open, clientPlatform(UA.iphone));
+  assert.deepEqual(bare.native.map((n) => [n.id, n.href, n.copy, n.open]), [["blink", "", "code http://localhost:8900/", "blinkshell://run"]]);
+  const html = renderIdeTiles([bare]);
+  assert.match(html, /<button class="mh-btn primary" type="button" data-act="ide-app" data-value="code http:\/\/localhost:8900\/" data-open="blinkshell:\/\/run">Open in Blink Shell<\/button>/);
+  assert.match(html, /<form class="mh-form" data-act="ide-key" data-link="blink"><input name="key" type="password"[^>]*aria-label="Blink Shell X Callback URL key">/);
+  const [keyed] = ideTiles(d, open, "ios", { blink: "k&y 1" });
+  assert.equal(keyed.native[0].href, "blinkshell://run?key=k%26y%201&cmd=code%20http%3A%2F%2Flocalhost%3A8900%2F");
+  assert.match(renderIdeTiles([keyed]), /data-act="ide-key-forget" data-link="blink"/);
+  assert.ok(!renderIdeTiles([keyed]).includes('data-act="ide-key"'), "the key is asked for once");
+});
+
+test("Open in IDE where no editor takes the link (Android, ChromeOS, an older Portal server): the IDE in the browser", () => {
+  const d = desktops("blade");
+  const open = facts().ssot.ide_open;
+  for (const [p, o] of [["android", open], ["other", open], ["windows", undefined]] as const) {
+    const [tile] = ideTiles(d, o, p);
+    assert.deepEqual(tile.native, [], p);
+    assert.match(renderIdeTiles([tile]), /href="http:\/\/localhost:8900\/" target="_blank" rel="noopener">Open the tunnel end</, p);
+  }
+});
+
+test("every scheme, label and path of a native link is the SSOT's; a web or script scheme and a link without its values are dropped", () => {
+  const d = desktops("blade");
+  const open = structuredClone(facts().ssot.ide_open!);
+  open.links[0] = { id: "vscode", label: "Editor", template: "editor-x://open/{authority}{path}", key_label: "" };
+  open.path = "/srv/work space/a.code-workspace";
+  const [tile] = ideTiles(d, open, "linux");
+  assert.match(tile.native[0].href, /^editor-x:\/\/open\/[0-9a-f]+\/srv\/work%20space\/a\.code-workspace$/);
+  assert.equal(tile.native[0].label, "Editor");
+  open.links[0].template = "javascript://x/{authority}";
+  open.links[1].template = "https://evil.example/{authority}";
+  assert.deepEqual(ideTiles(d, open, "linux")[0].native, []);
+  const noTunnel = { ...d, targets: d.targets.map((t) => t.entry === "ide" ? { ...t, tunnel: null, local: null, browser: "https://mios-1.tail1234.ts.net:8900/" } : t) };
+  assert.deepEqual(ideTiles(noTunnel, facts().ssot.ide_open, "windows")[0].native, [], "no ssh reach, no ssh-remote link");
+  assert.deepEqual(nativeLinks(undefined, "windows", "", ""), []);
 });
 
 // ---------------------------------------------------------------- layout
