@@ -48,6 +48,7 @@ CAT_META = {
     "critical":                ("rpm-critical",   "Post-install rpm -q validation list"),
     "bloat":                   ("rpm-removed",    "Packages explicitly REMOVED post-install"),
     "nut":                     ("rpm-power",      "Network UPS Tools client"),
+    "ha":                      ("rpm-ha",         "Pacemaker/Corosync HA stack (marked for removal, ADR-0032 D8)"),
 }
 
 FROMSOURCE = [

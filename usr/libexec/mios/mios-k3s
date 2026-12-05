@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 # AI-hint: Runs native K3s on a MiOS machine (ADR-0032 D1/D6/D8): from mios.toml [k3s] it works out this machine's tailnet name and address and its role (one server, or three voters and agents, never two voters), writes /etc/rancher/k3s/config.yaml, keeps the firewalld ipset of cluster machines and its port rules, hands the images of the enabled parts from the bound Podman store to K3s, renders their manifests on servers, and execs `k3s server` or `k3s agent`. Also: check (synchronous-write test a voter must pass), alone (cluster reset by command), rejoin, token (a short-lived Headlamp login).
-# AI-related: usr/share/mios/mios.toml [k3s] [k3s.headlamp] [k3s.vip] [k3s.parts] [k3s.labels], usr/lib/systemd/system/mios-k3s.service, usr/share/mios/k3s/, usr/lib/firewalld/ipsets/mios-cluster.xml, usr/share/cockpit/mios-cluster/, tests/test-k3s-cluster.py
-# AI-functions: Paths, Identity, Role, compute_role, has_data, voters, parse_node_ip, tailnet_identity, render_config, pod_sources, selinux_ready, lan_label, part_switches, part_enabled, part_program, program_files, program_images, render_text, render_parts, without_namespaces, kept_objects, firewall_rules, sync_firewall, sync_images, measure, percentile, verdict, start, ready, check, alone, rejoin, token, main
+# AI-related: usr/share/mios/mios.toml [k3s] [k3s.headlamp] [k3s.vip] [k3s.parts] [k3s.labels], usr/lib/systemd/system/mios-k3s.service, usr/share/mios/k3s/, usr/lib/firewalld/ipsets/mios-cluster.xml, usr/lib/firewalld/zones/mios-pods.xml, usr/lib/firewalld/policies/mios-pods-out.xml, usr/share/cockpit/mios-cluster/, tests/test-k3s-cluster.py
+# AI-functions: Paths, Identity, Role, compute_role, has_data, voters, parse_node_ip, tailscale_cli, tailnet_interface, tailnet_identity, render_config, pod_sources, pod_ports, selinux_ready, lan_label, part_switches, part_enabled, part_program, program_files, program_images, render_text, render_parts, without_namespaces, kept_objects, firewall_rules, sync_firewall, sync_images, measure, percentile, verdict, start, ready, check, alone, rejoin, token, main
 """Native K3s for MiOS.
 
     mios-k3s start            prepare this machine, then exec `k3s server` or `k3s agent`
@@ -105,6 +105,7 @@ class Identity:
     fqdn: str                    # name.<tailnet>.ts.net, or "" when unknown
     node_ip: str                 # one address, or one per family separated by a comma
     peers: dict                  # tailnet name -> tailnet IPv4 of every other machine
+    iface: str = ""              # the interface that holds the tailnet IPv4: tailscale0, or a WSL guest's mirrored one
 
 
 @dataclasses.dataclass(frozen=True)
@@ -199,9 +200,45 @@ def _label(dns_name: str) -> str:
     return dns_name.rstrip(".").split(".", 1)[0].lower() if dns_name else ""
 
 
+OSRELEASE = "/proc/sys/kernel/osrelease"
+
+
+def tailscale_cli(data: dict) -> str:
+    """The tailscale command of this machine's tailnet node: its own, or, on a WSL guest whose node is its Windows host
+    ([tailscale.status].wsl_source = "windows-host"), the host's tailscale.exe ([tailscale.status].windows_cli). With
+    mirrored networking that guest has the host's tailnet address itself, so K3s uses it without a tailscaled of its own."""
+    try:
+        with open(OSRELEASE, encoding="ascii", errors="replace") as fh:
+            wsl = "microsoft" in fh.read().lower()
+    except OSError:
+        wsl = False
+    status = mios_toml.section(data, "tailscale.status")
+    if not (wsl and str(status.get("wsl_source") or "") == "windows-host"):
+        return "tailscale"
+    cli = str(status.get("windows_cli") or "")
+    if not (os.path.isabs(cli) and os.path.isfile(cli) and os.access(cli, os.X_OK)):
+        raise Refused("this WSL guest's tailnet node is its Windows host, and [tailscale.status].windows_cli cannot run here")
+    return cli
+
+
+def tailnet_interface(address: str, runner=run) -> str:
+    """The interface that holds this IPv4: tailscale0 with a tailscaled of its own, the mirrored adapter of the Windows
+    host's Tailscale on a WSL guest with networkingMode=mirrored. "" when none does."""
+    try:
+        for link in json.loads(runner(["ip", "-j", "-4", "addr", "show"], check=False) or "[]"):
+            if any(info.get("local") == address for info in link.get("addr_info") or []):
+                return str(link.get("ifname") or "")
+    except (ValueError, TypeError, AttributeError, subprocess.SubprocessError, OSError):
+        return ""
+    return ""
+
+
 def tailnet_identity(data: dict, runner=run) -> Identity:
-    """Name and address from Tailscale; [k3s].node_ip overrides the address."""
-    status = json.loads(runner(["tailscale", "status", "--json"]))
+    """Name and address from Tailscale; [k3s].node_ip overrides the address. Every link of the cluster uses these
+    tailnet addresses: the node, the API, etcd, the kubelet and the pods' VXLAN (owner, 5 December: "uses tailscale
+    for mesh"). Machines on one LAN still get LAN speed: Tailscale connects them directly over it."""
+    cli = tailscale_cli(data)
+    status = json.loads(runner([cli, "status", "--json"]))
     me = status.get("Self") or {}
     name = _label(me.get("DNSName", "")) or (me.get("HostName") or "").lower()
     if not name:
@@ -215,11 +252,15 @@ def tailnet_identity(data: dict, runner=run) -> Identity:
     if override:
         node_ip = parse_node_ip(override)
     else:
-        found = runner(["tailscale", "ip", "-4"]).split()
+        found = [a for a in me.get("TailscaleIPs") or [] if ":" not in a] or runner([cli, "ip", "-4"]).split()
         if not found:
             raise Refused("Tailscale has no IPv4 address for this machine")
         node_ip = found[0]
-    return Identity(name=name, fqdn=(me.get("DNSName") or "").rstrip("."), node_ip=node_ip, peers=peers)
+    iface = tailnet_interface(node_ip.split(",")[0], runner)
+    if not iface and cli != "tailscale":
+        raise Refused(f"the Windows host's tailnet address {node_ip} is on no interface of this WSL guest: K3s needs"
+                      " WSL's mirrored networking ([wsl2].networking_mode)")
+    return Identity(name=name, fqdn=(me.get("DNSName") or "").rstrip("."), node_ip=node_ip, peers=peers, iface=iface)
 
 
 def selinux_ready(paths: Paths, runner=run) -> bool:
@@ -279,13 +320,14 @@ def render_config(data: dict, ident: Identity, role: Role, *, selinux: bool, lab
 
     put("node-name", ident.name)
     put("node-ip", ident.node_ip)
-    if k3s.get("flannel_iface"):
-        put("flannel-iface", k3s["flannel_iface"])
+    flannel = str(k3s.get("flannel_iface") or "") or ident.iface
+    if flannel:
+        put("flannel-iface", flannel)
     put("selinux", bool(selinux))
     if labels:
         put("node-label", labels)
-    if role.server:
-        put("server", f"https://{role.server}:{api}")
+    if role.server:     # its tailnet address, so no name lookup stands between the machines
+        put("server", f"https://{ident.peers.get(role.server, role.server)}:{api}")
     if role.kind == "server":
         put("https-listen-port", api)
         put("write-kubeconfig-mode", "0600")
@@ -592,6 +634,19 @@ def pod_sources(data: dict) -> list:
     return out
 
 
+def pod_ports(data: dict) -> list:
+    """[k3s].pod_ports: (protocol, port) of this host that pods may reach, "<[ports] key>/<tcp|udp>" each: the API, the
+    kubelet and DNS (owner, 5 December 03:40). Nothing else of the host: the pods' zone is not the trusted one."""
+    out = []
+    for item in k3s_table(data).get("pod_ports") or []:
+        key, _, proto = str(item).partition("/")
+        value = (data.get("ports") or {}).get(key)
+        if proto not in ("tcp", "udp") or not isinstance(value, int):
+            raise Refused(f"[k3s].pod_ports: {item!r} is not '<[ports] key>/tcp' or '/udp'")
+        out.append((proto, str(value)))
+    return out
+
+
 def cluster_addresses(data: dict, ident: Identity) -> list:
     out = []
     for name in machines_of(data):
@@ -618,7 +673,12 @@ def sync_firewall(data: dict, role: Role, ident: Identity, runner=run) -> None:
     pod_zone = str(k3s_table(data).get("pod_zone") or "")
     if pod_sources(data) and not pod_zone:
         raise Refused("[k3s].pod_zone is empty: pod traffic would be dropped by firewalld")
-    iface = str(k3s_table(data).get("flannel_iface") or "")
+    if pod_zone == "trusted":
+        raise Refused("[k3s].pod_zone must not be trusted: pods reach only [k3s].pod_ports of the host")
+    opened_to_pods = pod_ports(data) if pod_sources(data) else []      # checked before anything changes
+    if pod_zone and pod_zone not in runner(["firewall-cmd", "--get-zones"], check=False).split():
+        raise Refused(f"firewalld does not know the zone {pod_zone} yet (usr/lib/firewalld/zones/): firewall-cmd --reload")
+    iface = ident.iface or str(k3s_table(data).get("flannel_iface") or "")
     zone = (runner(["firewall-cmd", f"--get-zone-of-interface={iface}"], check=False).strip() if iface else "")
     zone = zone or runner(["firewall-cmd", "--get-default-zone"]).strip()
     want = set(cluster_addresses(data, ident))
@@ -634,9 +694,18 @@ def sync_firewall(data: dict, role: Role, ident: Identity, runner=run) -> None:
                       check=False).strip() != "yes":
                 runner(["firewall-cmd", *scope, f"--zone={zone}", f"--add-rich-rule={rule}"])
         for source in pod_sources(data):
+            # A source belongs to one zone: an earlier release put the ranges in trusted, which let pods reach every port.
+            was = runner(["firewall-cmd", *scope, f"--get-zone-of-source={source}"], check=False).strip()
+            if was and was != pod_zone and " " not in was:
+                runner(["firewall-cmd", *scope, f"--zone={was}", f"--remove-source={source}"])
+                log(f"pod range {source} left the zone {was}")
             if runner(["firewall-cmd", *scope, f"--zone={pod_zone}", f"--query-source={source}"],
                       check=False).strip() != "yes":
                 runner(["firewall-cmd", *scope, f"--zone={pod_zone}", f"--add-source={source}"])
+        for proto, number in opened_to_pods:
+            if runner(["firewall-cmd", *scope, f"--zone={pod_zone}", f"--query-port={number}/{proto}"],
+                      check=False).strip() != "yes":
+                runner(["firewall-cmd", *scope, f"--zone={pod_zone}", f"--add-port={number}/{proto}"])
 
 
 # --------------------------------------------------------------------------- check

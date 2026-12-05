@@ -190,8 +190,10 @@ class TestTailnetServices(_FwEnv):
     def test_ssot_lists_the_hci_lanes(self):
         for s in ("ssh", "samba", "nfs", "libvirt"):
             self.assertIn(s, TAILNET_SERVICES)
-        # K3s's ports open to the cluster's machines alone (mios-k3s, [k3s].ipset), never to the tailnet.
-        self.assertEqual(sorted(RETIRED_SERVICES), ["high-availability", "kubelet"])
+        # K3s's ports open to the cluster's machines alone (mios-k3s, [k3s].ipset), never to the tailnet. Pacemaker's
+        # high-availability stays until it is removed after K3s HA is tested live (ADR-0032 D8, owner, 5 December).
+        self.assertEqual(sorted(RETIRED_SERVICES), ["kubelet"])
+        self.assertIn("high-availability", TAILNET_SERVICES)
         self.assertFalse(set(RETIRED_SERVICES) & set(TAILNET_SERVICES))
         for lan in ("mdns", "dhcpv6-client", "mios-pxe"):
             self.assertNotIn(lan, TAILNET_SERVICES)

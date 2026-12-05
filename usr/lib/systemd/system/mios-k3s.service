@@ -4,8 +4,9 @@
 [Unit]
 Description='MiOS' K3s (native)
 Documentation=https://docs.k3s.io
-# Node name and address are this machine's tailnet name and IPv4.
-Wants=network-online.target tailscaled.service
+# Node name and address are this machine's tailnet name and IPv4. Only ordered after tailscaled: a WSL guest uses its
+# Windows host's Tailscale (mirrored networking) and never starts a tailscaled of its own.
+Wants=network-online.target
 After=network-online.target tailscaled.service
 ConditionFileIsExecutable=/usr/bin/k3s
 ConditionVirtualization=|!container

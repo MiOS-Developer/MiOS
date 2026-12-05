@@ -99,12 +99,13 @@ open_ports = [
   "ceph_dashboard",
 ]
 open_udp_ports = ["node"]   # UDP [ports] keys opened the same way, tailnet only: the mios-node edge daemon the session selector probes
-# firewalld services opened the same way, tailnet only: admin SSH, the file shares, and libvirt migration.
+# firewalld services opened the same way, tailnet only: admin SSH, the file shares, libvirt migration and, until it is
+# removed with [packages.ha] (MARKED FOR REMOVAL, ADR-0032 D8), Pacemaker's high-availability.
 # K3s ports are not here: mios-k3s opens them to the cluster's machines alone ([k3s].ipset).
 # mdns, dhcpv6-client and mios-pxe stay on the LAN: discovery, the DHCP client and PXE boot.
-tailnet_services = ["ssh", "cockpit", "samba", "nfs", "rpc-bind", "mountd", "libvirt"]
+tailnet_services = ["ssh", "cockpit", "samba", "nfs", "rpc-bind", "mountd", "libvirt", "high-availability"]
 # Services an older release opened to the whole tailnet; mios-rdp services-firewall takes them out of every zone.
-retired_tailnet_services = ["high-availability", "kubelet"]
+retired_tailnet_services = ["kubelet"]
 
 # [firewall.windows] -- the Windows-host exposure of MiOS-DEV (Get-MiOS.ps1:
 # WSL Hyper-V firewall rules; build-mios.ps1: Windows Defender rules + portproxy).
@@ -2172,7 +2173,7 @@ nav = [
   { id = "home",      label = "Home",                  services = ["searxng"] },
   { id = "chat",      label = "AI chat",               services = ["open_webui"] },
   { id = "overview",  label = "Overview",              group = "System", cockpit = "/system", services = ["cockpit"] },
-  { id = "services",  label = "Containers & services", group = "System", cockpit = "/system/services" },
+  { id = "services",  label = "Containers & services", group = "System", cockpit = "/system/services", services = ["headlamp"] },
   { id = "storage",   label = "Storage",               group = "System", cockpit = "/storage", services = ["ceph_dashboard"] },
   { id = "network",   label = "Networking",            group = "System", cockpit = "/network", services = ["adguard_ui"] },
   { id = "logs",      label = "Logs",                  group = "System", cockpit = "/system/logs", services = ["otelcol_ui"] },
@@ -2197,6 +2198,7 @@ hide_apps = ["portal", "mcp_gateway", "ttyd_bash", "ttyd_powershell", "llm_light
 # Tile labels by [ports] key (a key without one is title-cased).
 [portal.home.labels]
 open_webui       = "Open WebUI"
+headlamp         = "Cluster (Headlamp)"
 cockpit          = "Cockpit"
 guacamole_web    = "Guacamole"
 code_server      = "code-server"
@@ -3529,7 +3531,7 @@ allow_libvirt_bridge   = true   # for VM networking
 node_ip       = ""
 machines      = []
 volume        = ""
-flannel_iface = "tailscale0"   # VXLAN between nodes runs over the tailnet
+flannel_iface = ""             # "": the interface that holds this machine's tailnet IPv4 (tailscale0, or on a WSL guest the mirrored adapter of the Windows host's Tailscale): VXLAN between nodes runs over the tailnet
 fsync_p99_ms  = 10             # a voter's p99 synchronous write must stay under this (etcd hardware guide)
 lost_after_s  = 300            # a node unreachable this long counts as lost (VM rescue, [k3s.vms])
 disable       = ["traefik", "servicelb"]   # K3s add-ons left off; kube-vip serves LoadBalancer addresses
@@ -3537,10 +3539,13 @@ namespace     = "mios"         # Kubernetes namespace of MiOS objects
 ipset         = "mios-cluster" # firewalld ipset of the machines' tailnet IPv4s; declared in usr/lib/firewalld/ipsets/
 # The pods' and Services' address ranges (K3s's own defaults; the same on every server, and never changed
 # on a running cluster). Natively, pod traffic meets the host's firewalld: mios-k3s puts both ranges in
-# pod_zone, or CoreDNS, KubeVirt and every other pod could not reach the API, the kubelet or each other.
+# pod_zone (usr/lib/firewalld/zones/, never "trusted") and opens pod_ports there, so CoreDNS, KubeVirt and every
+# other pod reach the API, the kubelet and DNS of their host and nothing else of it (owner, 5 December 03:40). The
+# policy mios-pods-out lets pods reach each other and the other networks.
 cluster_cidr  = "10.42.0.0/16"
 service_cidr  = "10.43.0.0/16"
-pod_zone      = "trusted"
+pod_zone      = "mios-pods"
+pod_ports     = ["k3s_api/tcp", "k3s_kubelet/tcp", "adguard_dns/udp", "adguard_dns/tcp"]   # "<[ports] key>/<tcp|udp>"
 retired_node  = "mios-system"  # the node of the old K3s container; deleted once, only while NotReady
 # Build time only (automation/36-ceph-k3s.sh): the channel server names the newest patch of
 # [versions].k3s; the release folder holds the binary and its sha256 file.
@@ -11601,7 +11606,7 @@ sections = [
     "gnome", "gnome-core-apps", "phosh",
     "ai", "k3s", "k3s-selinux-build", "cockpit-plugins-build",
     "sbom-tools", "uki", "self-build", "network-discovery", "updater",
-    "wintools", "gaming", "steam", "nut", "ceph", "freeipa",
+    "wintools", "gaming", "steam", "nut", "ceph", "freeipa", "ha",
     "looking-glass-build", "android", "wayvnc-build",
 ]
 
@@ -12305,6 +12310,32 @@ pkgs = [
 enable = true   # default ON; toggle via /configurator.html (configurator.packages.<section>.enable)
 pkgs = [
     "container-selinux",
+]
+
+# MARKED FOR REMOVAL (ADR-0032 D8). Pacemaker, Corosync, pcs and Cockpit's HA page stay installed until K3s HA and
+# Headlamp are tested live (owner, 5 December, answer 13); they place nothing (no mios-ha-bootstrap any more). Then this
+# table, "ha" in the list above and "high-availability" in [firewall].tailnet_services go, and that service joins
+# [firewall].retired_tailnet_services.
+[packages.ha]
+enable = true   # default ON; toggle via /configurator.html (configurator.packages.<section>.enable)
+pkgs = [
+    "pacemaker",
+    "corosync",
+    "pcs",
+    "fence-agents-all",
+    "fence-virt",
+    "resource-agents",
+    "sbd",
+    "booth",
+    "booth-core",
+    "booth-test",
+    "dlm",
+    "corosync-qdevice",
+    "corosync-qnetd",
+    "pcs-web-ui",
+    "cockpit-ha-cluster",
+    "libqb",
+    "libibverbs",
 ]
 
 # Every shell app entry uses the same bounded preflight. Only a missing native
@@ -28887,8 +28918,8 @@ WantedBy = 'multi-user.target'
 comment = "# AI-hint: Native K3s (ADR-0032 D1): mios-k3s works out this machine's role from mios.toml [k3s].machines (one server, or three voters and agents), writes /etc/rancher/k3s/config.yaml, opens the cluster ports to the cluster's machines, hands the enabled parts' images and manifests to K3s and execs k3s server or k3s agent. KillMode=process keeps pods and VMs running when K3s itself stops or loses its data store.\n# AI-related: /usr/libexec/mios/mios-k3s, automation/36-ceph-k3s.sh, /etc/rancher/k3s/config.yaml, /etc/mios/secrets/k3s.env, usr/share/mios/k3s/README.md\n# AI-doc: usr/share/mios/k3s/README.md"
 Description = "'MiOS' K3s (native)"
 Documentation = 'https://docs.k3s.io'
-comment_1 = "# Node name and address are this machine's tailnet name and IPv4."
-Wants = 'network-online.target tailscaled.service'
+comment_1 = "# Node name and address are this machine's tailnet name and IPv4. Only ordered after tailscaled: a WSL guest uses its\n# Windows host's Tailscale (mirrored networking) and never starts a tailscaled of its own."
+Wants = 'network-online.target'
 After = 'network-online.target tailscaled.service'
 ConditionFileIsExecutable = '/usr/bin/k3s'
 ConditionVirtualization = ['|!container', '|wsl']

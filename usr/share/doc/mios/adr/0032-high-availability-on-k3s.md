@@ -212,7 +212,7 @@ restart without a vote). **What exists once for all machines goes into K3s.** A 
 | SBD self-fencing | No machine reboots itself. Lost nodes: D3 timer, `node.kubernetes.io/out-of-service` by command, and Patroni's own leader lease for the database |
 | `pcs`, `pcsd`, `cockpit-ha-cluster`, `pcs-web-ui` | **Headlamp v0.46.0** as a page in Cockpit (`mios-cluster`), plus `kubectl` |
 | `mios-ha-bootstrap`, `mios-ha-node.target`, greenboot `50-mios-ha-cluster.sh` | `mios-k3s`, `mios-k3s-master.target`, greenboot `60-k3s.sh` |
-| `[packages.ha]` | Removed. `[packages.k3s]` keeps `container-selinux`; the K3s SELinux module stays built in the image |
+| `[packages.ha]` | **Marked for removal** (owner, 5 December): Pacemaker, Corosync, pcs and Cockpit's HA page stay installed, and `high-availability` stays open on the tailnet, until K3s HA and Headlamp are tested live; nothing bootstraps or places anything with them. Then they go. `[packages.k3s]` keeps `container-selinux`; the K3s SELinux module stays built in the image |
 
 **Headlamp** runs as a DaemonSet on the K3s servers, with host networking, at
 `[network].loopback:[ports].headlamp`. It has no rights of its own: a person signs in with a token. The
@@ -316,16 +316,37 @@ Four builders, branched from `mios-wf-chatpin`. Each touches only what it owns.
 | db | `[shared_login]`, `[containers.mios-login-db]`, `[containers.mios-login-vote]`, `[pgvector].copies`, `[ports]` login_db_* keys and their category, `[image.sidecars]` login_db and etcd; `usr/share/mios/postgres/login-db.sh`, `usr/libexec/mios/db/mios-login-db.py`, the login-db image build file, `mios-pgvector-copy` and its units, its tests |
 | names | `[tailscale]`, `[tailscale.*]` (the route `headlamp`, the service `cockpit`, the policy grants for cluster ports, the WSL guest name), `usr/libexec/mios/mios-tailscale-sync`, `usr/libexec/mios/test_mios_tailscale_sync.py` |
 
+### The owner's answers of 4 and 5 December
+
+- **The mesh is Tailscale** (5 December, 16:05: "uses tailscale for mesh"). Every link of the cluster uses the
+  machines' tailnet addresses: the node address, the API a joiner dials (the server's tailnet IPv4, not its name),
+  etcd's peers and clients, the kubelet and the pods' VXLAN (`[k3s].flannel_iface` empty = the interface that holds
+  the tailnet address). Machines on one LAN still get LAN speed: Tailscale connects them directly over it (the B550
+  and the X570 do, under 1 ms). No LAN port is opened on any firewall; the cluster's ports open on the tailnet to the
+  other cluster machines alone ([k3s].ipset).
+- **The X570 is the third voter**, in MiOS-Dev, without a tailscaled of its own: WSL's mirrored networking gives the
+  guest its Windows host's tailnet address (`[tailscale.status].wsl_source = "windows-host"`), and mios-k3s reads the
+  name and address from the host's `tailscale.exe`. Windows lets the tailnet into the guest (Tailscale's own
+  `Tailscale-In`, merged into the Hyper-V firewall) and keeps the LAN out, so it needs no rule of MiOS. With two
+  machines the X570 is an agent; it votes once the X870E makes three.
+- **Pods** reach of their host only the API, the kubelet and DNS (`[k3s].pod_zone` = `mios-pods`, `[k3s].pod_ports`),
+  not the trusted zone. `mios-pods-out` lets them reach each other and the other networks.
+- **etcd on the B550** gets a volume of its own on the SSD (`[k3s].volume`, measured again before it votes).
+- **VMs on the B550** need SVM. Until the owner switches it on, the B550 has no `/dev/kvm`, gets no KVM label, and
+  KubeVirt places nothing there by itself.
+- **Pacemaker** is removed only after K3s HA is tested live (D6).
+- Shared names on the tailnet stay off until the tailnet policy has been read.
+
 ## Live order
 
 Each step needs the owner's yes before it runs. Undo is given with each step at the time.
 
-1. Install the release with these branches on the B550. `pcsd` goes off. K3s is not started yet.
+1. Install the release with these branches on the B550. `pcsd` keeps running (marked for removal). K3s is not started yet.
 2. B550: stop the container, back up `server/` (stopped), and move the `/etc` Quadlet aside. If
    approved, create a K3s volume first. Then start native K3s v1.34.13, then v1.35.11, then v1.36.7,
    on SQLite. Delete the node `mios-system` and its dead pods. Headlamp appears in Cockpit.
-3. X570: approve the guest's own tailnet device, then join it as an agent. KubeVirt on the X570 if its
-   memory allows it.
+3. X570: join MiOS-Dev as an agent over the Windows host's tailnet address (no tailscaled of its own). KubeVirt on
+   the X570 if its memory allows it.
 4. The shared login database on the B550 and X570, in script mode (decided on 4 December).
 5. X870E after its memory test: join it. Once the B550 passes `mios-k3s check`, restart it with
    `--cluster-init`, and join the X570 and X870E as servers in the same session. Then the login

@@ -144,6 +144,39 @@ class NodeAddress(unittest.TestCase):
         override = K3S.tailnet_identity({"k3s": {"node_ip": "192.0.2.5"}}, runner)
         self.assertEqual(override.node_ip, "192.0.2.5")
 
+    def test_wsl_guest_uses_its_windows_hosts_tailscale(self):
+        """MiOS-Dev on the X570: no tailscaled of its own; mirrored networking gives it the Windows host's tailnet
+        address (on eth2 there), and the host's tailscale.exe names it (owner, 5 December)."""
+        status = {"Self": {"DNSName": "mios-x570.tail1.ts.net.", "TailscaleIPs": ["100.64.0.20", "fd7a::2"]},
+                  "Peer": {"k1": {"DNSName": "mios-b550.tail1.ts.net.", "TailscaleIPs": ["100.64.0.10"]}}}
+        links = [{"ifname": "eth1", "addr_info": [{"local": "192.168.1.201"}]}, {"ifname": "eth2", "addr_info": [{"local": "100.64.0.20"}]}]
+        calls = []
+
+        def runner(argv, **_):
+            calls.append(argv)
+            return json.dumps(status) if argv[1] == "status" else json.dumps(links)
+
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            osrelease, cli = os.path.join(tmp, "osrelease"), os.path.join(tmp, "tailscale.exe")
+            Path(osrelease).write_text("6.6.87.2-microsoft-standard-WSL2\n")
+            Path(cli).write_text("#!/bin/sh\n")
+            os.chmod(cli, 0o755)
+            data = {"k3s": {"node_ip": ""}, "tailscale": {"status": {"wsl_source": "windows-host", "windows_cli": cli}}}
+            old, K3S.OSRELEASE = K3S.OSRELEASE, osrelease
+            try:
+                ident = K3S.tailnet_identity(data, runner)
+                self.assertEqual(calls[0], [cli, "status", "--json"])
+                self.assertEqual((ident.name, ident.node_ip, ident.iface, ident.peers), ("mios-x570", "100.64.0.20", "eth2", {"mios-b550": "100.64.0.10"}))
+                links[1]["addr_info"] = []       # NAT networking: the guest does not have the host's address
+                with self.assertRaises(K3S.Refused):
+                    K3S.tailnet_identity(data, runner)
+                os.chmod(cli, 0o644)
+                with self.assertRaises(K3S.Refused):
+                    K3S.tailscale_cli(data)
+                self.assertEqual(K3S.tailscale_cli({"tailscale": {"status": {"wsl_source": "guest"}}}), "tailscale")
+            finally:
+                K3S.OSRELEASE = old
+
 
 def parse_config(text):
     """config.yaml is one `key: <JSON>` per line; JSON is YAML."""
@@ -173,7 +206,7 @@ class Config(unittest.TestCase):
         c = self.render([])
         self.assertEqual(c["node-name"], "mios-b550")
         self.assertEqual(c["node-ip"], "100.64.0.10")
-        self.assertEqual(c["flannel-iface"], self.data["k3s"]["flannel_iface"])
+        self.assertNotIn("flannel-iface", c)        # [k3s].flannel_iface "" and no tailnet interface known: K3s's own choice
         self.assertEqual(c["https-listen-port"], self.api)
         self.assertEqual(c["write-kubeconfig-mode"], "0600")
         self.assertEqual(c["disable"], ["traefik", "servicelb"])
@@ -184,9 +217,22 @@ class Config(unittest.TestCase):
         self.assertNotIn("cluster-init", c)
         self.assertNotIn("token-file", c)  # the token arrives as K3S_TOKEN from the unit's EnvironmentFile
 
+    def test_flannel_runs_over_the_tailnet_interface(self):
+        role = K3S.compute_role([], "mios-x570")
+        ident = K3S.Identity(name="mios-x570", fqdn="", node_ip="100.64.0.20", peers={}, iface="eth2")
+        self.assertEqual(parse_config(K3S.render_config(self.data, ident, role, selinux=False, labels=[]))["flannel-iface"], "eth2")
+        data = with_k3s(self.data, k3s__flannel_iface="tailscale0")       # a host may name it
+        self.assertEqual(parse_config(K3S.render_config(data, ident, role, selinux=False, labels=[]))["flannel-iface"], "tailscale0")
+
+    def test_a_joiner_dials_the_servers_tailnet_address(self):
+        role = K3S.compute_role(["mios-b550", "mios-x570"], "mios-x570")
+        ident = K3S.Identity(name="mios-x570", fqdn="", node_ip="100.64.0.20", peers={"mios-b550": "100.64.0.10"}, iface="eth2")
+        self.assertEqual(parse_config(K3S.render_config(self.data, ident, role, selinux=False, labels=[]))["server"],
+                         f"https://100.64.0.10:{self.api}")
+
     def test_agent_has_no_server_keys(self):
         c = self.render(["mios-b550", "mios-x570-wsl"], me="mios-x570-wsl", selinux=True)
-        self.assertEqual(c["server"], f"https://mios-b550:{self.api}")
+        self.assertEqual(c["server"], f"https://mios-b550:{self.api}")     # a server the tailnet does not list now: its name
         for key in ("https-listen-port", "disable", "tls-san", "write-kubeconfig-mode", "cluster-init"):
             self.assertNotIn(key, c)
         self.assertIs(c["selinux"], True)
@@ -413,14 +459,19 @@ class Firewall(unittest.TestCase):
                 return "running\n"
             if "--get-zone-of-interface=tailscale0" in argv:
                 return "trusted-tailnet\n"
+            if argv[1] == "--get-zones":
+                return "public trusted trusted-tailnet mios-pods\n"
+            if any(a.startswith("--get-zone-of-source=") for a in argv):
+                return "trusted\n" if "10.42" in argv[-1] else "no zone\n"
             if argv[-1] == "--get-entries":
                 return "100.64.9.9\n"
-            return "no\n" if any(a.startswith(("--query-rich-rule", "--query-source")) for a in argv) else ""
+            return "no\n" if any(a.startswith(("--query-rich-rule", "--query-source", "--query-port")) for a in argv) else ""
 
         old = K3S.shutil.which
         K3S.shutil.which = lambda _: "/usr/bin/firewall-cmd"
+        ident = K3S.Identity(name=IDENT.name, fqdn=IDENT.fqdn, node_ip=IDENT.node_ip, peers=IDENT.peers, iface="tailscale0")
         try:
-            K3S.sync_firewall(data, K3S.compute_role([], "mios-b550"), IDENT, runner)
+            K3S.sync_firewall(data, K3S.compute_role([], "mios-b550"), ident, runner)
         finally:
             K3S.shutil.which = old
         # Natively, pod traffic meets the host's firewalld: the pod and Service ranges go to [k3s].pod_zone.
@@ -430,6 +481,14 @@ class Firewall(unittest.TestCase):
                          sorted([f"--add-source={k3s['cluster_cidr']}", f"--add-source={k3s['service_cidr']}"] * 2))
         for argv in sources:
             self.assertIn(f"--zone={k3s['pod_zone']}", argv)
+        # The pod range an earlier release put in trusted leaves it; pods reach only [k3s].pod_ports of the host.
+        self.assertEqual(sorted(a[-1] for a in calls if a[-1].startswith("--remove-source=")), [f"--remove-source={k3s['cluster_cidr']}"] * 2)
+        self.assertTrue(all("--zone=trusted" in a for a in calls if a[-1].startswith("--remove-source=")))
+        p = vendor()["ports"]
+        opened = sorted(a[-1] for a in calls if a[-1].startswith("--add-port="))
+        want = [f"--add-port={p['k3s_api']}/tcp", f"--add-port={p['k3s_kubelet']}/tcp", f"--add-port={p['adguard_dns']}/udp", f"--add-port={p['adguard_dns']}/tcp"]
+        self.assertEqual(opened, sorted(want * 2))
+        self.assertTrue(all(f"--zone={k3s['pod_zone']}" in a for a in calls if a[-1].startswith("--add-port=")))
         with self.assertRaises(K3S.Refused):
             K3S.pod_sources(with_k3s(vendor(), k3s__cluster_cidr="not-a-network"))
         added = [a for a in calls if any(x.startswith("--add-entry=") for x in a)]
@@ -443,6 +502,15 @@ class Firewall(unittest.TestCase):
             self.assertIn("--zone=trusted-tailnet", argv)
             self.assertIn('source ipset="mios-cluster"', argv[-1])
             self.assertTrue(argv[-1].endswith(" accept"))
+        calls.clear()
+        for bad in ({"pod_zone": "trusted"}, {"pod_zone": "unknown-zone"}, {"pod_ports": ["k3s_api"]}, {"pod_ports": ["nope/tcp"]}):
+            with self.assertRaises(K3S.Refused, msg=bad):
+                K3S.shutil.which = lambda _: "/usr/bin/firewall-cmd"
+                try:
+                    K3S.sync_firewall(with_k3s(data, **{f"k3s__{k}": v for k, v in bad.items()}), K3S.compute_role([], "mios-b550"), ident, runner)
+                finally:
+                    K3S.shutil.which = old
+        self.assertFalse([a for a in calls if any(x.startswith("--add") or x.startswith("--remove") for x in a)])
 
 
 class Check(unittest.TestCase):
@@ -526,7 +594,8 @@ class Tree(unittest.TestCase):
         k3s = self.ssot["k3s"]
         self.assertEqual(k3s["machines"], [])
         self.assertEqual((k3s["volume"], k3s["flannel_iface"], k3s["fsync_p99_ms"], k3s["lost_after_s"]),
-                         ("", "tailscale0", 10, 300))
+                         ("", "", 10, 300))
+        self.assertNotEqual(k3s["pod_zone"], "trusted")
         self.assertEqual(k3s["disable"], ["traefik", "servicelb"])
         self.assertIs(k3s["headlamp"]["enabled"], True)
         self.assertEqual(k3s["vip"], {"address": "", "interface": ""})
@@ -538,7 +607,9 @@ class Tree(unittest.TestCase):
         self.assertEqual(cluster["pinned"], {"k3s_etcd": 2379, "k3s_etcd_peer": 2380, "k3s_vxlan": 8472, "k3s_kubelet": 10250})
         self.assertEqual(self.ssot["ports"]["headlamp"], 8480)
         self.assertNotIn("mios-k3s", self.ssot["containers"])
-        self.assertNotIn("ha", self.ssot["packages"])
+        # Pacemaker stays, marked for removal, until K3s HA is tested live (ADR-0032 D8); nothing bootstraps it.
+        self.assertIn("pacemaker", self.ssot["packages"]["ha"]["pkgs"])
+        self.assertNotIn("mios-ha-bootstrap.service", self.ssot.get("units", {}))
         self.assertEqual(self.ssot["blade"]["placement"]["vms"], "kubevirt")
         for gone in ("cluster", "fencing"):
             self.assertNotIn(gone, self.ssot["blade"])
@@ -551,6 +622,15 @@ class Tree(unittest.TestCase):
         for key in ("headlamp", "kube_vip"):
             self.assertIn(self.ssot["image"]["sidecars"][key], core)
         self.assertNotIn("k3s", self.ssot["image"]["sidecars"])
+
+    def test_pod_zone_and_its_way_out_are_shipped(self):
+        zone = ET.parse(ROOT / "usr/lib/firewalld/zones" / f"{self.ssot['k3s']['pod_zone']}.xml").getroot()
+        self.assertIsNone(zone.get("target"))           # default: what is not opened is refused
+        self.assertIsNotNone(zone.find("forward"))      # pods talk to each other
+        self.assertEqual([e.tag for e in zone if e.tag in ("port", "service", "source")], [])   # mios-k3s fills it
+        policy = ET.parse(ROOT / "usr/lib/firewalld/policies/mios-pods-out.xml").getroot()
+        self.assertEqual((policy.get("target"), policy.find("ingress-zone").get("name"), policy.find("egress-zone").get("name")),
+                         ("ACCEPT", self.ssot["k3s"]["pod_zone"], "ANY"))
 
     def test_ipset_file_carries_the_ssot_name(self):
         path = ROOT / "usr/lib/firewalld/ipsets" / f"{self.ssot['k3s']['ipset']}.xml"
