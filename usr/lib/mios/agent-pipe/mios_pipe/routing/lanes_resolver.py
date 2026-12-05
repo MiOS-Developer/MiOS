@@ -275,9 +275,14 @@ def _signed_by(host: str, envelope) -> dict:
     return json.loads(payload)
 
 
+_PEER_AWAY: dict = {}    # lane id -> until when a machine that doesn't answer is left alone
+
+
 async def _peer_ready(lane) -> bool:
     """A peer's lane counts only with its own signed receipt of the engine that runs there.
     The lane itself delivers it, so this needs no port that the lane does not already use."""
+    if _PEER_AWAY.get(lane.id, 0) > time.monotonic():
+        return False
     try:
         policy, _selector, _reason = _primary_engine_policy()
         client, address = await _get_client(), urlsplit(lane.url)
@@ -291,6 +296,8 @@ async def _peer_ready(lane) -> bool:
         return _serves(lane.url, await client.get(f"{lane.url}/models", timeout=2.0, headers=headers), lane.model)
     except Exception as exc:  # noqa: BLE001 -- without proof the lane only advises
         log.info("%s cannot lead: %s", lane.id, exc if isinstance(exc, ValueError) else type(exc).__name__)
+        if not isinstance(exc, ValueError):    # off or unreachable: not asked again for a minute, every question would wait for it
+            _PEER_AWAY[lane.id] = time.monotonic() + 60
         return False
 
 
