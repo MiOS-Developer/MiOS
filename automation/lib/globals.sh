@@ -5696,7 +5696,7 @@ _mios_input MIOS_WSL2_DEV_VM_QUADLET_NETWORK_MODE MIOS_QUADLET_DEV_NETWORK_MODE 
 [ -n "${MIOS_RECHUNK_MAX_LAYERS+x}" ] || MIOS_RECHUNK_MAX_LAYERS="${MIOS_BUILD_RECHUNK_MAX_LAYERS:-}"
 [ -n "${MIOS_REDIS_PORT+x}" ] || MIOS_REDIS_PORT="${MIOS_PORTS_REDIS:-}"
 : "${MIOS_REFACTOR_MAX_LINES:=800}"
-[ -n "${MIOS_REFACTOR_OVERSIZE+x}" ] || MIOS_REFACTOR_OVERSIZE='{ lines = 1375, path = "mios_pipe/federation/a2a.py" },{ lines = 686, path = "mios_pipe/federation/http_caps.py" },{ lines = 835, path = "mios_pipe/memory/knowledge.py" },{ lines = 1093, path = "mios_pipe/routing/agent_call.py" },{ lines = 1611, path = "mios_pipe/routing/chat.py" },{ lines = 1127, path = "mios_pipe/routing/dag_exec.py" },{ lines = 1143, path = "mios_pipe/routing/native_loop.py" },{ lines = 811, path = "mios_pipe/routing/portal.py" },{ lines = 992, path = "mios_pipe/routing/swarm.py" },{ lines = 908, path = "mios_pipe/routing/web_research.py" }'
+[ -n "${MIOS_REFACTOR_OVERSIZE+x}" ] || MIOS_REFACTOR_OVERSIZE='{ lines = 1375, path = "mios_pipe/federation/a2a.py" },{ lines = 686, path = "mios_pipe/federation/http_caps.py" },{ lines = 829, path = "mios_pipe/memory/knowledge.py" },{ lines = 1093, path = "mios_pipe/routing/agent_call.py" },{ lines = 1611, path = "mios_pipe/routing/chat.py" },{ lines = 1127, path = "mios_pipe/routing/dag_exec.py" },{ lines = 1143, path = "mios_pipe/routing/native_loop.py" },{ lines = 811, path = "mios_pipe/routing/portal.py" },{ lines = 992, path = "mios_pipe/routing/swarm.py" },{ lines = 908, path = "mios_pipe/routing/web_research.py" }'
 : "${MIOS_REFACTOR_SUBMODULE_ROOTS:=mios_pipe/}"
 : "${MIOS_REFINE_ENABLE:=true}"
 [ -n "${MIOS_REFINE_ENDPOINT+x}" ] || MIOS_REFINE_ENDPOINT='http://localhost:'"${MIOS_PORTS_LLM_LIGHT:-}"
@@ -6619,7 +6619,7 @@ _mios_input MIOS_STORAGE_CEPHFS_XDG_CACHE_HOME_OVERRIDE MIOS_XDG_CACHE_LOCAL_PAT
 : "${MIOS_TAILSCALE_SERVE_ROUTES_MCP_GATEWAY_REQUIRE_AUTH:=true}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_MCP_GATEWAY_TARGET_PATH:=/mcp}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_MCP_GATEWAY_UPSTREAM:=mcp_gateway}"
-: "${MIOS_TAILSCALE_SERVE_ROUTES_OPEN_WEBUI_AUTH_PROBE_PATHS:=/,/api/v1/chats/,/api/v1/users/,/ollama/api/tags,/openai/models,/api/v1/auths/signin,ws:/ws/socket.io/}"
+: "${MIOS_TAILSCALE_SERVE_ROUTES_OPEN_WEBUI_AUTH_PROBE_PATHS:=/,/api/v1/chats/,/api/v1/users/,/ollama/api/tags,/openai/models,/api/v1/auths/signin,ws:/ws/socket.io/,/login}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_OPEN_WEBUI_ENABLED:=false}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_OPEN_WEBUI_PROTO:=https}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_OPEN_WEBUI_PUBLIC_PATHS:=/login}"

@@ -2350,7 +2350,7 @@ submodule_roots = ["mios_pipe/"]
 oversize = [
 { path = "mios_pipe/federation/a2a.py", lines = 1375 },
 { path = "mios_pipe/federation/http_caps.py", lines = 686 },
-{ path = "mios_pipe/memory/knowledge.py", lines = 835 },
+{ path = "mios_pipe/memory/knowledge.py", lines = 829 },
 { path = "mios_pipe/routing/agent_call.py", lines = 1093 },
 { path = "mios_pipe/routing/chat.py", lines = 1611 },
 { path = "mios_pipe/routing/dag_exec.py", lines = 1127 },
@@ -7622,7 +7622,7 @@ enabled = false
 proto = "https"
 upstream = "open_webui_tailnet"
 require_auth = true
-auth_probe_paths = ["/", "/api/v1/chats/", "/api/v1/users/", "/ollama/api/tags", "/openai/models", "/api/v1/auths/signin", "ws:/ws/socket.io/"]
+auth_probe_paths = ["/", "/api/v1/chats/", "/api/v1/users/", "/ollama/api/tags", "/openai/models", "/api/v1/auths/signin", "ws:/ws/socket.io/", "/login"]
 public_paths = ["/login"]
 [tailscale.serve.routes.llm_light]
 enabled = false
