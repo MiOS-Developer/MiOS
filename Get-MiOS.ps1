@@ -6715,6 +6715,226 @@ function Set-MiosWindowsRemoteAccess {
     if ($plan.Rules.Count) { Write-Host "  [+] Sunshine reachable from the tailnet only ($($plan.Rules.Count) rules on $($plan.Rules[0].InterfaceAlias))" -ForegroundColor Green }
 }
 
+# --- The people of mios.toml on Windows (the owner, 5 December 13:05: "SSOT ADDS USERS") ---------------------------
+# A [users.<name>] entry of the machine's host tier ($env:SystemDrive\etc\mios\mios.toml and mios.d\*.toml, which only
+# an administrator writes) whose os names "windows" gets a LOCAL standard account here, never a Microsoft account and
+# never an administrator. It is made switched off and without a password; the person sets their own at the first
+# sign-in (Open-MiosPersonFirstSignIn). A person who is removed or switched off is switched off; nothing is deleted.
+# Only accounts carrying [accounts.people].windows_description are ever changed.
+
+function Get-MiosHostTomlTexts {
+    $root = $(if ($env:SystemDrive) { [string]$env:SystemDrive } else { 'C:' })
+    $dir = Join-Path $root 'etc\mios'
+    $paths = @(Join-Path $dir 'mios.toml')
+    $paths += @(Get-ChildItem -LiteralPath (Join-Path $dir 'mios.d') -Filter '*.toml' -File -ErrorAction SilentlyContinue |
+        Sort-Object Name | ForEach-Object { $_.FullName })
+    $texts = @()
+    foreach ($p in $paths) {
+        if ([IO.File]::Exists($p)) { $texts += [IO.File]::ReadAllText($p, (New-Object System.Text.UTF8Encoding($false))) }
+    }
+    return , $texts
+}
+
+function ConvertFrom-MiosPeopleValue {
+    # One single-line TOML value of a [users.<name>] key: a string, an integer, a boolean or an array of strings.
+    param([string]$Raw)
+    $raw = $Raw.Trim()
+    $m = [regex]::Match($raw, '^"(?<v>[^"\\]*)"\s*(?:#.*)?$')
+    if ($m.Success) { return , $m.Groups['v'].Value }
+    $m = [regex]::Match($raw, '^(?<v>-?[0-9]+)\s*(?:#.*)?$')
+    if ($m.Success) { return , [int]$m.Groups['v'].Value }
+    $m = [regex]::Match($raw, '^(?<v>true|false)\s*(?:#.*)?$')
+    if ($m.Success) { return , ($m.Groups['v'].Value -eq 'true') }
+    $m = [regex]::Match($raw, '^\[(?<v>[^\]]*)\]\s*(?:#.*)?$')
+    if ($m.Success) {
+        $inner = $m.Groups['v'].Value
+        if (($inner -replace '"[^"\\]*"', '' -replace '[\s,]', '').Length) { throw 'not an array of strings' }
+        return , [string[]]@([regex]::Matches($inner, '"(?<s>[^"\\]*)"') | ForEach-Object { $_.Groups['s'].Value })
+    }
+    throw 'not a single-line string, number, true/false or array of strings'
+}
+
+function Get-MiosTomlPeople {
+    # {name: @{key: value}} of the [users.<name>] tables in these texts, a later text over an earlier one; an entry
+    # whose values of who the person is cannot be read (one line each) carries _error.
+    param([string[]]$Texts)
+    $people = [ordered]@{}
+    foreach ($txt in @($Texts)) {
+        if (-not $txt) { continue }
+        foreach ($m in [regex]::Matches($txt, '(?ms)^\[users\.(?<name>[^\]\s]+)\][ \t]*(?:#[^\r\n]*)?\r?\n(?<body>.*?)(?=^\[|\z)')) {
+            $name = $m.Groups['name'].Value
+            if (-not $people.Contains($name)) { $people[$name] = @{} }
+            foreach ($line in ($m.Groups['body'].Value -split "`r?`n")) {
+                if ($line -match '^\s*(#|$)') { continue }
+                $kv = [regex]::Match($line, '^\s*(?<k>[A-Za-z_]+)\s*=\s*(?<v>.*)$')
+                # Only who the person is matters here; their MiOS AI rules (possibly over several lines) do not.
+                if (-not $kv.Success -or $kv.Groups['k'].Value -notin @('display', 'uid', 'admin', 'enabled', 'machines', 'os', 'groups')) { continue }
+                try { $people[$name][$kv.Groups['k'].Value] = ConvertFrom-MiosPeopleValue $kv.Groups['v'].Value }
+                catch { $people[$name]['_error'] = "$($kv.Groups['k'].Value): $($_.Exception.Message)" }
+            }
+        }
+    }
+    return $people
+}
+
+function Get-MiosHostOrVendorValue {
+    # [Section].Key from the host tier (the last text that sets it), else the system SSOT.
+    param([string]$Section, [string]$Key, $Default, [string[]]$HostTexts)
+    $found = $null
+    foreach ($txt in @($HostTexts)) {
+        if (-not $txt) { continue }
+        $sec = [regex]::Match($txt, '(?ms)^\[' + [regex]::Escape($Section) + '\][ \t]*\r?\n(?<body>.*?)(?=^\[|\z)')
+        if (-not $sec.Success) { continue }
+        $kv = [regex]::Match($sec.Groups['body'].Value, '(?m)^[ \t]*' + [regex]::Escape($Key) + '[ \t]*=[ \t]*(?<v>.+)$')
+        if ($kv.Success) { try { $found = , (ConvertFrom-MiosPeopleValue $kv.Groups['v'].Value) } catch { } }
+    }
+    if ($null -ne $found) { return $found[0] }
+    return (Get-MiosTomlValue -Section $Section -Key $Key -Default $Default -VendorOnly)
+}
+
+function Get-MiosTailnetSelfName {
+    # This machine's name on the tailnet (the first label of its DNSName), '' when Tailscale does not say.
+    try {
+        $status = (& tailscale status --json --self=true --peers=false 2>$null | Out-String) | ConvertFrom-Json -ErrorAction Stop
+        return ([string]$status.Self.DNSName).Split('.')[0].ToLowerInvariant()
+    } catch { return '' }
+}
+
+function Get-MiosWindowsPeoplePlan {
+    # Read-only, no elevation needed: what Set-MiosWindowsPeople makes true.
+    $hostTexts = Get-MiosHostTomlTexts       # one array (returned whole): never through @(...)
+    if ($null -eq $hostTexts) { $hostTexts = [string[]]@() }
+    $plan = [pscustomobject]@{ People = @(); Create = @(); FullName = @(); Enable = @(); Disable = @(); AddToGroup = @(); Refused = @(); Notes = @() }
+    $marker = [string](Get-MiosTomlValue -Section 'accounts.people' -Key 'windows_description' -Default '' -VendorOnly)
+    $uids = @(Get-MiosTomlValue -Section 'accounts.people' -Key 'uids' -Default @(0) -VendorOnly)
+    # Get-MiosTomlStringArray returns the array as ONE object: take it through a variable, never through @(...).
+    $adminGroups = Get-MiosTomlStringArray -Section 'accounts.people' -Key 'admin_groups' -VendorOnly
+    $groups = Get-MiosTomlStringArray -Section 'accounts.people' -Key 'windows_groups' -VendorOnly
+    $prefixes = Get-MiosTomlStringArray -Section 'accounts.people' -Key 'reserved_prefixes' -VendorOnly
+    if ($null -eq $adminGroups) { $adminGroups = [string[]]@() }
+    if ($null -eq $prefixes) { $prefixes = [string[]]@() }
+    if (-not $marker -or $uids.Count -ne 2 -or $null -eq $groups -or -not $groups.Count) {
+        $plan.Refused += 'the system mios.toml has no [accounts.people]: no Windows account is changed'
+        return $plan
+    }
+    if (@($groups | Where-Object { $adminGroups -contains $_ }).Count) {
+        $plan.Refused += '[accounts.people].windows_groups names an administrators group: no Windows account is changed'
+        return $plan
+    }
+    $owner = ([string](Get-MiosHostOrVendorValue -Section 'identity' -Key 'username' -Default '' -HostTexts $hostTexts)).ToLowerInvariant()
+    $closed = (Get-MiosHostOrVendorValue -Section 'pgvector.signin' -Key 'closed' -Default $false -HostTexts $hostTexts) -eq $true
+    $allowOpen = (Get-MiosHostOrVendorValue -Section 'accounts.people' -Key 'logins_before_database_closed' -Default $false -HostTexts $hostTexts) -eq $true
+    $machine = ''
+    $local = @{}
+    foreach ($u in @(Get-LocalUser -ErrorAction Stop)) { $local[([string]$u.Name).ToLowerInvariant()] = $u }
+    $wanted = @{}
+    $people = Get-MiosTomlPeople -Texts $hostTexts
+    foreach ($name in @($people.Keys)) {
+        $p = $people[$name]
+        if ($name -ieq $owner) { continue }       # the owner is [identity], never a person of [users]
+        $why = ''
+        if ($p.ContainsKey('_error')) { $why = $p['_error'] }
+        elseif ($name -cnotmatch '^[a-z_][a-z0-9_-]{0,19}$') { $why = 'no Windows account name (a-z, 0-9, _ and -, at most 20 characters)' }
+        elseif (@($prefixes | Where-Object { $_ -and $name.StartsWith($_) }).Count) { $why = 'the name belongs to a program' }
+        elseif ($p['uid'] -isnot [int] -or $p['uid'] -eq 1000 -or $p['uid'] -lt $uids[0] -or $p['uid'] -gt $uids[1]) { $why = "no uid from [accounts.people].uids $($uids[0])..$($uids[1])" }
+        elseif ($p.ContainsKey('admin') -and $p['admin'] -isnot [bool]) { $why = 'admin must be true or false' }
+        elseif (-not $p['admin'] -and @(@($p['groups']) | Where-Object { $_ -and $adminGroups -contains $_ }).Count) { $why = 'its groups make an administrator: that needs admin = true' }
+        if ($why) { $plan.Refused += "[users.$name]: $why"; $wanted[$name] = 'keep'; continue }
+        $machines = $(if ($p.ContainsKey('machines')) { @($p['machines']) } else { @('*') })
+        if ($machines -notcontains '*') {
+            if (-not $machine) { $machine = Get-MiosTailnetSelfName }
+            if (-not $machine) { $plan.Notes += "[users.$name]: this machine's name on the tailnet is not known now; nothing changes for $name"; $wanted[$name] = 'keep'; continue }
+            if ($machines -notcontains $machine) { continue }
+        }
+        if ($p.ContainsKey('enabled') -and $p['enabled'] -eq $false) { continue }
+        if (@($p['os']) -notcontains 'windows') { continue }
+        $wanted[$name] = 'person'
+        $plan.People += $name
+        $display = $(if ($p['display']) { [string]$p['display'] } else { $name })
+        $have = $local[$name]
+        if ($p['admin'] -eq $true) { $plan.Notes += "${name}: an administrator of MiOS gets a standard Windows account all the same" }
+        if (-not $have) {
+            if (-not $closed -and -not $allowOpen -and $p['admin'] -ne $true) {
+                $plan.Refused += "not create ${name}: the login database lets every program of this machine in without proof ([pgvector.signin].closed is false)"
+                continue
+            }
+            $plan.Create += [pscustomobject]@{ Name = $name; FullName = $display }
+            foreach ($sid in $groups) { $plan.AddToGroup += [pscustomobject]@{ Sid = $sid; Name = $name } }
+            continue
+        }
+        if ([string]$have.Description -ne $marker) { $plan.Refused += "a local account '$name' exists that MiOS did not make; it is never taken over"; continue }
+        if ([string]$have.PrincipalSource -eq 'MicrosoftAccount') { $plan.Refused += "'$name' is a Microsoft account; MiOS keeps local accounts only"; continue }
+        if ([string]$have.FullName -cne $display) { $plan.FullName += [pscustomobject]@{ Name = $name; FullName = $display } }
+        # Switched off before and back now: on again only with the password the person set; never with none.
+        if (-not $have.Enabled -and $null -ne $have.PasswordLastSet) { $plan.Enable += $name }
+        foreach ($sid in $groups) {
+            $members = @()
+            try { $members = @(Get-LocalGroupMember -SID $sid -ErrorAction Stop | ForEach-Object { [string]$_.SID }) } catch { }
+            if ($members -notcontains [string]$have.SID) { $plan.AddToGroup += [pscustomobject]@{ Sid = $sid; Name = $name } }
+        }
+    }
+    foreach ($key in @($local.Keys)) {
+        $u = $local[$key]
+        if ([string]$u.Description -ne $marker -or $wanted.ContainsKey($key) -or -not $u.Enabled) { continue }
+        if ([string]$u.SID -match '-(500|501|503|504)$' -or $key -ieq $owner) { continue }
+        $plan.Disable += [string]$u.Name
+    }
+    return $plan
+}
+
+function Set-MiosWindowsPeople {
+    # Elevated step: applies Get-MiosWindowsPeoplePlan. -Check only prints. It makes local standard accounts switched off
+    # and without a password, switches off removed ones, never deletes one and never sets a password.
+    param([switch]$Check)
+    $plan = Get-MiosWindowsPeoplePlan
+    $verb = $(if ($Check) { 'would ' } else { '' })
+    foreach ($r in $plan.Refused) { Write-Host "  [!] Windows people: $r" -ForegroundColor Yellow }
+    foreach ($n in $plan.Notes) { Write-Host "  [i] Windows people: $n" -ForegroundColor DarkGray }
+    $marker = [string](Get-MiosTomlValue -Section 'accounts.people' -Key 'windows_description' -Default '' -VendorOnly)
+    foreach ($c in $plan.Create) {
+        if (-not $Check) {
+            New-LocalUser -Name $c.Name -FullName $c.FullName -Description $marker -NoPassword -AccountNeverExpires -Disabled -ErrorAction Stop | Out-Null
+        }
+        Write-Host "  [+] ${verb}make the local account '$($c.Name)' (switched off until $($c.Name) sets a password)" -ForegroundColor Green
+    }
+    foreach ($c in $plan.FullName) {
+        if (-not $Check) { Set-LocalUser -Name $c.Name -FullName $c.FullName -ErrorAction Stop }
+        Write-Host "  [+] ${verb}name '$($c.Name)' $($c.FullName)" -ForegroundColor Green
+    }
+    foreach ($g in $plan.AddToGroup) {
+        if (-not $Check) { Add-LocalGroupMember -SID $g.Sid -Member $g.Name -ErrorAction Stop }
+        Write-Host "  [+] ${verb}add '$($g.Name)' to $($g.Sid)" -ForegroundColor Green
+    }
+    foreach ($n in $plan.Enable) {
+        if (-not $Check) { Enable-LocalUser -Name $n -ErrorAction Stop }
+        Write-Host "  [+] ${verb}switch '$n' on again" -ForegroundColor Green
+    }
+    foreach ($n in $plan.Disable) {
+        if (-not $Check) { Disable-LocalUser -Name $n -ErrorAction Stop }
+        Write-Host "  [+] ${verb}switch '$n' off (no person of this machine in mios.toml; the account stays)" -ForegroundColor Green
+    }
+}
+
+function Open-MiosPersonFirstSignIn {
+    # Elevated, from the owner's own session at this machine's screen (not RDP, not SSH): switches a person's new account
+    # on with "change the password at the next sign-in". The person signs in at this screen and Windows asks them for
+    # their own password; Windows never shows it, and neither the owner nor MiOS ever sees it. Undo: Disable-LocalUser.
+    param([Parameter(Mandatory)][string]$Name)
+    if ($env:SESSIONNAME -ne 'Console') { throw 'Only from your own session at this machine''s screen (not over RDP or SSH).' }
+    $plan = Get-MiosWindowsPeoplePlan
+    $marker = [string](Get-MiosTomlValue -Section 'accounts.people' -Key 'windows_description' -Default '' -VendorOnly)
+    $u = $null
+    try { $u = Get-LocalUser -Name $Name -ErrorAction Stop } catch { $u = $null }
+    if (-not $u -or [string]$u.Description -ne $marker -or -not $marker) { throw "'$Name' is no Windows account MiOS made for a person of mios.toml." }
+    if ($plan.People -notcontains $Name) { throw "'$Name' is no person of this machine with a Windows account in mios.toml." }
+    if ($null -ne $u.PasswordLastSet) { throw "'$Name' has a password already: only they can change it." }
+    & net.exe user $Name /passwordreq:yes /logonpasswordchg:yes | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Windows did not take 'change the password at the next sign-in' for '$Name'." }
+    Enable-LocalUser -Name $Name -ErrorAction Stop
+    Write-Host "  [+] '$Name' may sign in at this screen now; Windows asks them for their own password first." -ForegroundColor Green
+    Write-Host "      Until they do, close it again with: Disable-LocalUser -Name $Name" -ForegroundColor DarkGray
+}
+
 function Invoke-MiosMachinePreparationCore {
     param([Parameter(Mandatory)]$Context)
     if (-not (Test-MiosElevated)) { throw 'Machine preparation requires an elevated token.' }
@@ -6742,6 +6962,8 @@ function Invoke-MiosMachinePreparationCore {
     # Remote access ([windows.remote], [remote.sunshine]): RDP as the local MiOS accounts with NLA, Sunshine for the live
     # console. Never fatal: a remote-access gap is reported, the install goes on.
     try { Set-MiosWindowsRemoteAccess } catch { Write-Host "  [!] Windows remote access: $($_.Exception.Message)" -ForegroundColor Yellow }
+    # The people of mios.toml ([users.<name>] with os "windows"): local standard accounts. Never fatal either.
+    try { Set-MiosWindowsPeople } catch { Write-Host "  [!] Windows people: $($_.Exception.Message)" -ForegroundColor Yellow }
     Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 1 -Type DWord -Force -ErrorAction Stop
     return $_platform
 }

@@ -119,6 +119,7 @@ def rights():
         "mios_agents": [tool + n for n in ("remember", "kg", "knowledge-search", "viking", "directory-lookup", "ingest", "skills")],
         "mios_daemon": [tool + "daemon"], "mios_skills": [tool + "skills"], "mios_passport": [tool + "passport"],
         "mios_suggestions": [tool + "suggestion-refresh"], "mios_sys_env": [tool + "sys-env"], "mios_operator": [tool + "login-account"],
+        "mios_people": ["usr/lib/mios/mios_people.py"],
     }
 
     def has(role):
@@ -137,7 +138,11 @@ def rights():
     check("no service hides its account or cannot use the socket", not hidden, hidden)
     protected = {"account", "config_kv", "system_config", "agent_keypair"}
     writers = {role for role in roles for verb, table in has(role) if verb != "SELECT" and table in protected}
-    check("only the program that makes the agents' keys can change the protected tables", writers == {"mios_passport"}, writers)
+    check("only the program that makes the agents' keys, and mios-people the people, can change the protected tables",
+          writers == {"mios_passport", "mios_people"}, writers)
+    people = [text for text in roles.get("mios_people", {}).get("may", []) if not text.startswith("SELECT")]
+    check("mios-people changes named columns of the account table, never a password",
+          people and all(re.fullmatch(r"(INSERT|UPDATE) \([a-z_, ]+\) ON account", t) and "password" not in t for t in people), people)
 
 
 def main():

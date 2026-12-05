@@ -14,8 +14,21 @@ _install_from_tree() { [[ "${*: -2:1}" -ef "${*: -1}" ]] || install "$@"; }
 install -d -m 0755 /usr/libexec/mios/
 _install_from_tree -m 0755 "$(dirname "$0")/../usr/libexec/mios/mios-account-sync" /usr/libexec/mios/mios-account-sync
 
+_install_from_tree -m 0755 "$(dirname "$0")/../usr/libexec/mios/mios-people" /usr/libexec/mios/mios-people
+_install_from_tree -m 0755 "$(dirname "$0")/../usr/libexec/mios/mios-first-password" /usr/libexec/mios/mios-first-password
+install -d -m 0755 /usr/lib/mios/
+_install_from_tree -m 0644 "$(dirname "$0")/../usr/lib/mios/mios_people.py" /usr/lib/mios/mios_people.py
+
 install -d -m 0755 /usr/lib/systemd/system/
 _install_from_tree -m 0644 "$(dirname "$0")/../usr/lib/systemd/system/mios-account-sync.service" /usr/lib/systemd/system/mios-account-sync.service
+for _unit in mios-people.service mios-people.timer; do
+    _install_from_tree -m 0644 "$(dirname "$0")/../usr/lib/systemd/system/$_unit" "/usr/lib/systemd/system/$_unit"
+done
+
+# The people of mios.toml ([users.<name>], SSOT ADDS USERS): an image, an overlay or a package installation
+# whose mios.toml declares someone it cannot render stops here, not on the first start.
+mios_log "People declared in mios.toml"
+python3 /usr/libexec/mios/mios-people --validate
 
 rm -f /etc/nss-pgsql.conf /etc/nss-pgsql-root.conf /etc/pam_pgsql.conf
 
@@ -32,7 +45,9 @@ done
 if [[ "${MIOS_ACCOUNTS_DB_BACKED:-false}" =~ ^(true|1|yes)$ ]]; then
     mios_log "Enable account-sync daemon"
     systemctl enable mios-account-sync.service || true
+    systemctl enable mios-people.timer || true
 else
     mios_skip "account sync flag-gated off (db_backed=false)"
     systemctl disable mios-account-sync.service || true
+    systemctl disable mios-people.timer || true
 fi

@@ -3,7 +3,8 @@
 # AI-functions: _meta, from_database, save, load, people, image_list
 """The people in PostgreSQL and what each of them may reach. Nobody else has access.
 
-A person is an enabled row of the `account` table with a password, a service or a Tailscale login:
+A person is an enabled row of the `account` table with a password, a service or a Tailscale login, or one that
+mios-people made from a [users.<name>] entry of mios.toml (meta.source "mios.toml"; a person without a password yet):
   os_targets  'both' or 'linux' gives a Linux login, 'none' gives none
   groups      extra Linux groups, only the ones [accounts].groups allows
   meta        {"services": ["open-webui"], "tailscale": "anna@example.com"}: the names under
@@ -22,6 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mios_toml  # noqa: E402
 
 OWNER_UID = 1000  # the owner's login on every machine; smaller numbers are system accounts
+DECLARED = "mios.toml"  # meta.source of a row mios-people made (mios_people.SOURCE)
 FOLDER = "/var/lib/mios/access"
 IMAGE_LIST = "/usr/share/mios/access/people.json"
 PG_QUERY = os.environ.get("MIOS_PG_QUERY_BIN", "/usr/libexec/mios/mios-pg-query")
@@ -47,7 +49,8 @@ def from_database() -> list[dict] | None:
         return None
     if not any(row.get("uid") == OWNER_UID for row in rows):
         return None
-    return [row for row in rows if row.get("password_hash") or _meta(row).get("services") or _meta(row).get("tailscale")]
+    return [row for row in rows if row.get("password_hash") or _meta(row).get("services") or _meta(row).get("tailscale")
+            or _meta(row).get("source") == DECLARED]
 
 
 def _ssh_keygen(*args: str, text: str) -> str:
@@ -97,6 +100,7 @@ def people(rows: list[dict]) -> list[dict]:
             "uid": uid if isinstance(uid, int) else 0,
             "display": re.sub(r"[^\w .'-]", "", row.get("display") or ""),
             "linux": row.get("os_targets") in ("both", "linux"),
+            "admin": row.get("is_admin") is True,
             "groups": {g for g in groups if _NAME.fullmatch(g)},
             "services": {str(s) for s in services} if isinstance(services, list) else set(),
             "tailscale": meta["tailscale"] if _TAILSCALE.fullmatch(str(meta.get("tailscale"))) else "",

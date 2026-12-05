@@ -513,6 +513,37 @@ OnUnitActiveSec = "60s"
 [units."mios-owui-accounts.timer".Install]
 WantedBy = "timers.target"
 
+[units."mios-people.service".Unit]
+comment = "# AI-hint: Oneshot that makes the login database (the account table) follow the people mios.toml declares ([users.<name>], [accounts.people]): adds, updates and switches off rows, never a password, the owner or a service.\n# AI-related: /usr/libexec/mios/mios-people, /usr/lib/mios/mios_people.py, mios-people.timer, mios-pgvector.service, mios-account-sync.service, mios-owui-accounts.service"
+Description = "'MiOS' people from mios.toml into the login database"
+Documentation = "file:///usr/libexec/mios/mios-people"
+After = "mios-pgvector.service tailscaled.service"
+
+[units."mios-people.service".Service]
+comment1 = "# Root reads the host tier; the database role mios_people may write every column of a person but the password."
+Type = "oneshot"
+ExecStart = "/usr/libexec/mios/mios-people"
+TimeoutStartSec = "60s"
+SuccessExitStatus = "4"
+NoNewPrivileges = "yes"
+PrivateTmp = "yes"
+ProtectSystem = "strict"
+ProtectHome = "yes"
+
+[units."mios-people.service".Install]
+WantedBy = "multi-user.target"
+
+[units."mios-people.timer".Unit]
+comment = "# AI-hint: systemd timer that re-runs mios-people.service, so a person added to, changed in or removed from mios.toml is so in the login database within one interval.\n# AI-related: /usr/lib/systemd/system/mios-people.service, /usr/share/mios/mios.toml [accounts.people] [users]"
+Description = "'MiOS' people from mios.toml schedule"
+
+[units."mios-people.timer".Timer]
+OnBootSec = "2min"
+OnUnitActiveSec = "60s"
+
+[units."mios-people.timer".Install]
+WantedBy = "timers.target"
+
 [units."mios-ssh-ca.service".Unit]
 comment = "# AI-hint: Serves the MiOS user SSH CA ([ssh.ca]) on this node's tailnet IPv4 at [ports].ssh_ca: POST /v1/ssh/certificates signs a short-lived [ssh].user certificate for a node the tailnet names hostname_glob and that is the signer's own or carries a trusted tag. Exits 0 unless [ssh.ca].enabled and this node is [ssh.ca].signer.\n# AI-related: /usr/libexec/mios/mios-ssh-ca, /usr/share/mios/mios.toml, /usr/lib/mios/mios_credentials.py, mios-credential-apply.service, tailscaled.service"
 Description = "'MiOS' user SSH CA signer (tailnet-only [ssh].user certificates for verified cloud nodes)"
@@ -1284,7 +1315,7 @@ After = 'mios-pgvector.service'
 Wants = 'mios-pgvector.service'
 
 [units."mios-account-sync.service".Service]
-comment = "# Without PostgreSQL it follows its signed copy. /etc stays read-only until the owner lets it change logins."
+comment = "# Without PostgreSQL it follows its signed copy. It changes logins only while [accounts].apply names logins."
 Type = 'simple'
 EnvironmentFile = '-/etc/mios/install.env'
 ExecStart = '/usr/libexec/mios/mios-account-sync --daemon'
@@ -1294,6 +1325,8 @@ NoNewPrivileges = 'yes'
 ProtectSystem = 'full'
 ProtectHome = 'read-only'
 PrivateTmp = 'yes'
+comment2 = "# useradd and gpasswd write /etc (passwd, shadow, group, gshadow) and a new person's home."
+ReadWritePaths = '/etc -/home -/var/home'
 
 [units."mios-account-sync.service".Install]
 WantedBy = 'multi-user.target'
@@ -1382,6 +1415,49 @@ keep = ["mios-editor"]
 allowed_verbs  = ["web_search", "fetch_page"]
 max_permission = "read"
 catalog_only   = true          # no tool outside the verb catalogue either (an MCP server's)
+# The names under [tailscale.services] a person reaches unless their [users.<name>].services says otherwise: the Portal's
+# sign-in (its pages stay the administrators') and Open WebUI.
+services       = ["portal", "open-webui"]
+
+# [accounts.people] -- the people of MiOS are declared in mios.toml, never added by a command or by hand in PostgreSQL
+# (the owner, 5 December 13:05: "SSOT ADDS USERS"). Each [users.<name>] is one person; the owner is [identity] and never
+# such an entry. mios-people (service and timer) makes the login database of every machine follow them; Linux logins
+# (mios-account-sync), Open WebUI (mios-owui-accounts), the Portal's sign-in, the MiOS AI rules and local Windows
+# accounts (Get-MiOS.ps1) follow that. A person who is removed or switched off is switched off everywhere; nothing is
+# deleted and a user number is never given twice. No password is ever written from here: the person sets their own
+# at the first sign-in (mios-first-password). People live in the host tier (/etc/mios/mios.d/), which only root writes:
+# a person's name is not shipped in the published vendor file, and an image carries none ([accounts].apply "image").
+#
+#   [users.anna]
+#   display  = "Anna"                  # the name others see
+#   uid      = 2001                    # from uids below: given once, kept for good, never 1000 (the owner's)
+#   admin    = false                   # only true makes an administrator (default false)
+#   machines = ["*"]                   # the MiOS machines (their names on the tailnet) Anna has an account on; "*" = all
+#   os       = ["linux", "windows"]    # what she gets there, from targets below; [] = the apps and services only
+#   groups   = []                      # Linux groups, only from [accounts].groups
+#   services = ["portal", "open-webui"]    # [tailscale.services] she reaches; default [accounts.new_person].services
+#   enabled  = true                    # false switches her off everywhere
+#   # Her MiOS AI rules, as before: allowed_verbs, denied_verbs, max_permission, catalog_only (else [accounts.new_person]).
+[accounts.people]
+uids              = [2000, 29999]          # [first, last]; above the logins packages and the cloud machines use (1001-1999)
+targets           = ["linux", "windows"]   # what a person may get on a machine ([users.<name>].os)
+# Groups and services that make whoever has them an administrator: only an entry with admin = true may name them.
+# wheel, docker and libvirt control the machine; S-1-5-32-544 is Windows' Administrators. The services run with the
+# owner's rights behind the Portal.
+admin_groups      = ["wheel", "sudo", "adm", "docker", "libvirt", "S-1-5-32-544"]
+admin_services    = ["code-server", "cockpit", "ttyd", "guacamole", "ai", "llm-heavy"]
+# Rows of programs in the account table, never a person: usr/bin/mios keeps each chat as mios-cli-<id>.
+reserved_prefixes = ["mios-cli-"]
+# A person's local Windows account (Get-MiOS.ps1): a standard one in these groups (S-1-5-32-545 is Users), marked with
+# this description. MiOS only ever switches off accounts that carry it; it never makes a Microsoft account.
+windows_groups      = ["S-1-5-32-545"]
+windows_description = "MiOS person (mios.toml)"
+# While this machine's PostgreSQL lets every program on it in without proof ([pgvector.signin].closed = false), a login of
+# someone who is not an administrator could make itself one in the login database. Such a person then gets no Linux or
+# Windows login, only the apps and services, unless the owner sets this to true.
+logins_before_database_closed = false
+# mios-first-password: the person's own first password, typed by them at the owner's unlocked desktop.
+first_password_min_length = 12
 
 # ----------------------------------------------------------------------------
 # [mios] -- AI Agent Persona. Replaces hardcoded identity strings in the
@@ -3413,7 +3489,8 @@ fields = [
 fixed = ["portal.status.snapshot_dir", "portal.status.repo_root", "portal.status.probe_timeout_s", "portal.status.request_timeout_s", "settings_page", "security.secret_keys", "security.operator_tier",
          "orchestration.conductor_enable", "orchestration.conductor_allowed_exec_commands", "code_mode.enable", "code_mode.allow_net", "security.mcp_sandbox", "mcp.tmux.allowed_tools",
          "agents._defaults.allowed_verbs", "agents._defaults.denied_verbs", "agents._defaults.max_permission", "security.arbiter_allow", "security.arbiter_deny", "security.arbiter_block_tier",
-         "security.allowlist_hosts", "security.local_callers", "ai.pdp_audit_allow"]
+         "security.allowlist_hosts", "security.local_callers", "ai.pdp_audit_allow",
+         "users", "accounts"]
 # What has to fit together: key (times that many) stays below than; most = it may be equal; zero = 0 is always allowed.
 rules = [
   { key = "keybindings.global.controller.nav.app_query_timeout_ms", than = "keybindings.global.controller.nav.app_poll_ms", most = true },
@@ -9368,6 +9445,12 @@ mios_agents         = { account = "mios-ai", in = ["mios_memory"] }     # Hermes
 mios_operator       = { account = "operator", in = ["mios_memory"] }
 
 mios_account_sync   = { account = "root", services = ["mios-account-sync.service"], may = ["SELECT ON account"] }
+# mios-people writes who the people are and never a password: its rights name every other column.
+mios_people         = { account = "root", services = ["mios-people.service"], may = [
+  "SELECT (id, name, kind, uid, display, groups, is_admin, os_targets, enabled, meta) ON account",
+  "INSERT (name, kind, display, uid, groups, is_admin, os_targets, enabled, meta) ON account",
+  "UPDATE (display, uid, groups, is_admin, os_targets, enabled, meta) ON account",
+] }
 mios_owui_accounts  = { account = "root", services = ["mios-owui-accounts.service"], may = ["SELECT (name, kind, uid, enabled, is_admin) ON account"] }
 mios_tailscale_sync = { account = "root", services = ["mios-tailscale-sync.service"], may = ["SELECT ON account"] }
 mios_backup         = { account = "root", services = ["mios-pgvector-backup.service", "mios-backup-pgvector.service"], in = ["pg_read_all_data"], with = "BYPASSRLS" }
@@ -25172,6 +25255,7 @@ unit = [
     "tests/test-login-db.py",
     "tests/test-login-db-patroni.py",
     "tests/test-login-db-copy.py",
+    "tests/test-people-db.py",
     "tests/test-upstream-latest.sh",
     "tests/test-cosign-trust-anchor.sh",
     "tests/test-models-firstboot-latest.py",

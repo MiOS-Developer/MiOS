@@ -380,6 +380,8 @@ enable mios-credential-apply.timer
 enable mios-owui-signin.service
 enable mios-owui-accounts.service
 enable mios-owui-accounts.timer
+enable mios-people.service
+enable mios-people.timer
 enable mios-ssh-host-cert.timer
 enable mios-doc-distill.timer
 disable mios-doc-distill.service

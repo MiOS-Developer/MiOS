@@ -6,7 +6,7 @@ Documentation=file:///usr/libexec/mios/mios-account-sync
 After=mios-pgvector.service
 Wants=mios-pgvector.service
 
-# Without PostgreSQL it follows its signed copy. /etc stays read-only until the owner lets it change logins.
+# Without PostgreSQL it follows its signed copy. It changes logins only while [accounts].apply names logins.
 [Service]
 Type=simple
 EnvironmentFile=-/etc/mios/install.env
@@ -17,6 +17,8 @@ NoNewPrivileges=yes
 ProtectSystem=full
 ProtectHome=read-only
 PrivateTmp=yes
+# useradd and gpasswd write /etc (passwd, shadow, group, gshadow) and a new person's home.
+ReadWritePaths=/etc -/home -/var/home
 
 [Install]
 WantedBy=multi-user.target
