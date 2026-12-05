@@ -305,8 +305,8 @@ class TestRender(Case):
         self.assertOk(self.root.render("portal-autoconfig"))
         auto = self.root.read(f"{TREE}/install/mios-autoconfig.cfg")
         startup = auto[auto.rindex("\ntry {"):]
-        self.assertIn("offerMiOSAssistantsInTabs(win);", startup)
-        self.assertEqual(auto.count("offerMiOSAssistants("), 3)
+        self.assertIn("offerMiOSAgents(win);", startup)
+        self.assertIn('"#ai-window-browser, .browserStack > browser"', auto)
 
     def test_the_side_panels_are_styled_in_one_place(self):
         baked = self.root.read(f"{TREE}/src/browser/themes/custom/shared/shared.inc.css")
@@ -722,10 +722,6 @@ vm.createContext(ctx);vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),ct
   await AIWindowUI.openSidebar(win,'talk');
   AIWindowUI.closeSidebar(win);
   result.sidebar={before,after:AIWindowUI.isSidebarOpen(win),opened,ownTabs:AIWindow._aiWindowTabStateManagers.has(win)};
-  // The panel shows an assistant on the web when a question comes from the page.
-  Object.assign(chat,{shown:true,web:{}});chat.box.toggleAttribute=()=>{};chat.box.querySelectorAll=()=>[];
-  await AIWindowUI.openSidebar(win,'second talk');
-  result.fromWeb={web:chat.web,opened};
   AIWindow.isAvailable=false;
   result.off=[AIWindow.isAIWindowActive(win),vm.runInContext('miosChatOff()',ctx)];
   process.stdout.write(JSON.stringify(result));
@@ -847,10 +843,7 @@ class TestBrowserFeatures(Startup):
 
     def test_a_question_from_the_page_shows_the_chat_panel(self):
         """The browser opens a sidebar of its own, which the panels hide, and takes the chat into it."""
-        self.assertEqual(self.result["sidebar"], {"before": False, "after": True, "opened": ["talk", "second talk"], "ownTabs": True})
-
-    def test_a_question_from_the_page_is_never_for_an_assistant_on_the_web(self):
-        self.assertEqual(self.result["fromWeb"], {"web": None, "opened": ["talk", "second talk"]})
+        self.assertEqual(self.result["sidebar"], {"before": False, "after": True, "opened": ["talk"], "ownTabs": True})
 
     def test_smart_window_turned_off_in_the_settings_turns_the_chat_off(self):
         self.assertEqual(self.result["off"], [False, True])
@@ -861,78 +854,149 @@ const fs=require('fs'),vm=require('vm');
 const text=fs.readFileSync(process.argv[1],'utf8');
 // As much of a document as the menu and the panel need.
 class Node {
-  constructor(name){Object.assign(this,{localName:name,children:[],heard:{},set:{},className:'',hidden:false,own:''});}
+  constructor(name){Object.assign(this,{localName:name,children:[],heard:{},set:{},className:'',hidden:false,own:'',style:{}});
+    this.classList={add:c=>{this.className+=' '+c;},toggle:(c,on)=>{this.className=this.className.split(' ').filter(x=>x!==c).concat(on?c:[]).join(' ');},contains:c=>this.className.split(' ').includes(c)};}
   get ownerDocument(){return doc;}
   get textContent(){return this.own+this.children.map(c=>c.textContent).join('');}
-  set textContent(value){this.own=value;}
+  set textContent(value){this.own=value;this.children=[];}
   appendChild(node){node.parentNode=this;this.children.push(node);return node;}
   append(...nodes){for(const node of nodes)if(node instanceof Node)this.appendChild(node);else this.own+=node;}
   insertBefore(){}
   remove(){this.parentNode.children=this.parentNode.children.filter(c=>c!==this);}
   setAttribute(key,value){this.set[key]=value;}
   toggleAttribute(key,on){this.set[key]=on;}
+  hasAttribute(key){return Boolean(this.set[key]);}
   addEventListener(type,fn){this.heard[type]=fn;}
-  getBoundingClientRect(){}
+  getBoundingClientRect(){return {left:0,right:0,top:0,bottom:0,width:0,height:1};}
+  getRootNode(){return this.root||this.parentNode.getRootNode();}
+  contains(node){for(let at=node;at;at=at.parentNode)if(at===this)return true;return false;}
+  closest(selector){for(let at=this;at;at=at.parentNode)if(at.fits(selector))return at;return null;}
   focus(){doc.activeElement=this;}
+  fits(part){return part.split(',').some(one=>{const [,name,id,cls,not]=one.trim().match(/^([\w-]*)(?:#([\w-]+))?(?:\.([\w-]+))?(:not\(\[hidden\]\))?$/);
+    return (!name||this.localName===name)&&(!id||this.id===id)&&(!cls||this.className.split(' ').includes(cls))&&(!not||!this.hidden);});}
   all(){return this.children.flatMap(c=>[c,...c.all()]);}
-  querySelectorAll(selector){
-    const is=(node,part)=>part[0]==='.'?node.className.split(' ').includes(part.slice(1)):node.localName===part;
-    const parts=selector.split(' > ').reverse();
-    return this.all().filter(node=>{let at=node;return parts.every(part=>{const fits=is(at,part);at=at.parentNode;return fits;});});
-  }
+  querySelectorAll(selector){return selector.startsWith(':scope > ')?this.children.filter(c=>c.fits(selector.slice(9))):this.all().filter(c=>c.fits(selector));}
   querySelector(selector){return this.querySelectorAll(selector)[0]||null;}
+  getElementById(id){return this.querySelector('#'+id);}
 }
-const loaded=[],opened=[];
-const doc={createElementNS:(_,name)=>new Node(name),createXULElement:name=>Object.assign(new Node(name),
-  {fixupAndLoadURIString(url,{headers}){loaded.push([url,(headers&&headers.text)||null]);}})};
-const entry=(name,more)=>({name,iconUrl:'chrome://icons/'+name,...more});
-const GenAI={isBlocked:false,buildChatPrompt:(question,context)=>question.value+context.selection,setupAutoSubmit(){},
-  async summarizeCurrentPage(){await this.handleAskChat({value:'Summarize: '},{selection:'text of the page'});},
-  chatProviders:new Map([['https://zeta.example/new',entry('Zeta')],['https://alpha.example',entry('Alpha',{header:'X-Ask'})],
+const uri=spec=>{const u=new URL(spec);return {spec,host:u.hostname,asciiHostPort:u.host,filePath:u.pathname};};
+// The assistants' pages: what they load, and what their text box gets.
+const loaded=[],told=[],opened=[],mios=[],prefs={};
+const sites={'zeta.example':{box:true},'alpha.example':{box:true,own:'/talk/abcd1234'},'sign-in.example':{box:false}};
+class Page extends Node {
+  constructor(){super('browser');this.currentURI=uri('https://none.example/');this.currentURI.spec='about:blank';const heard={};
+    this.messageManager={addMessageListener:(key,fn)=>{heard[key]=fn;},removeMessageListener:key=>{delete heard[key];},loadFrameScript(){},
+      sendAsyncMessage:(_,{key,way,question})=>{const site=sites[this.currentURI.host];if(way!=='look')told.push([this.currentURI.host,way,question]);
+        setImmediate(()=>heard[key]({data:way==='look'?Boolean(site&&site.box):site.typed?'typed':'sent'}));}};}
+  addProgressListener(watch){this.watch=watch;}
+  fixupAndLoadURIString(url,{headers}){loaded.push([url,(headers&&headers.text)||null]);this.arrive(url);}
+  arrive(url,from=url){this.currentURI=uri(url);setImmediate(()=>{
+    this.watch.onStateChange({isTopLevel:true},{originalURI:uri(from),URI:uri(url)},3);
+    const site=sites[this.currentURI.host];if(from===url&&site&&site.own)this.currentURI=uri(new URL(site.own,url).href);});}
+}
+const doc={createElementNS:(_,name)=>new Node(name),createXULElement:()=>new Page()};
+const entry=(name,more)=>({name,id:name.toLowerCase().split(' ').pop(),iconUrl:'chrome://icons/'+name,maxLength:500,...more});
+const GenAI={isBlocked:false,getPageUrl:({currentURI})=>/^http/.test(currentURI.spec)?currentURI.spec:undefined,
+  async prepareChatPromptPrefix(){},buildChatPrompt:(question,context)=>question.value+context.selection,
+  async handleAskChat(question){mios.push(question.value);},buildAskChatMenu(){},
+  chatProviders:new Map([['https://zeta.example/new',entry('Zeta',{supportAutoSubmit:true})],['https://alpha.example',entry('Big Alpha',{header:'X-Ask'})],
     ['http://localhost:8080',entry('localhost')],['https://search.beta.example/ff?fr=some_widget',entry('Beta Search')]])};
-const ctx={URL,Ci:{},Cc:new Proxy({},{get:()=>({createInstance:()=>({setByteStringData(value){this.text=value;}})})}),
-  ChromeUtils:{importESModule:()=>({GenAI})},Services:{scriptSecurityManager:{createNullPrincipal(){}}},miosPanelHeaderCss:''};
+const kept={};
+const modules={GenAI,SessionStore:{setCustomWindowValue:(_,key,value)=>{kept[key]=value;},getCustomWindowValue:(_,key)=>kept[key]||''},
+  AIWindowUI:{BROWSER_ID:'ai-window-browser',openSidebar:async()=>{chat.shown=true;}}};
+const ctx={URL,URLSearchParams,Ci:{nsIWebProgressListener:{STATE_STOP:1,STATE_IS_DOCUMENT:2,LOCATION_CHANGE_SAME_DOCUMENT:1},nsIWebProgress:{},nsIChannel:{[Symbol.hasInstance]:()=>true}},
+  Cc:new Proxy({},{get:()=>({createInstance:()=>({setByteStringData(value){this.text=value;}})})}),ChromeUtils:{importESModule:()=>modules,generateQI(){}},miosPanelHeaderCss:'',
+  Services:{scriptSecurityManager:{createNullPrincipal(){}},uuid:{generateUUID:()=>Math.random()},eTLD:{getBaseDomain:({host})=>host},
+    io:{newURI:uri,hostnameIsLocalIPAddress:({host})=>host.startsWith('192.168.')},prefs:{getStringPref:(key,other)=>prefs[key]||other,setStringPref:(key,value)=>{prefs[key]=value;}}}};
 vm.createContext(ctx);
-vm.runInContext(text.match(/^const mios(HomeUrl|ConfigUrl|ChatUrl|ChatName|WebAllowed) = .*;$/gm).join('\n')+'\n'+text.match(/^function miosPinButton[\s\S]*?^}/m)[0]+
+vm.runInContext(text.match(/^const mios(HomeUrl|ConfigUrl|ChatUrl|ChatName|WebAllowed) = .*;$/gm).join('\n')+
   text.slice(text.indexOf('\nconst miosAdd = '),text.indexOf('\nfunction allowSidebarInSmartWindow(')),ctx);
 GenAI.chatProviders.set(vm.runInContext('miosChatUrl',ctx),entry('MiOS AI'));
 
-const box=new Node('box');Object.assign(box.appendChild(new Node('stack')),{className:'sidebar-browser-stack'});
-const chat={box,pins:[],shown:true,pinned:false,web:null,focus(){}};
-const win={document:doc,_miosPanels:{chat},PopupNotifications:{_isActiveBrowser:()=>false},openTrustedLinkIn:(...a)=>opened.push(a)};
-const menu=new Node('input-model-select');menu.shadowRoot=new Node('root');
-const list=menu.shadowRoot.appendChild(new Node('panel-list'));list.appendChild(new Node('hr'));
-Object.assign(ctx,{menu,win});vm.runInContext('fillMiOSAssistantMenu(menu,win)',ctx);
-const rows=()=>{menu.heard.showing();return list.querySelectorAll('.model-item');};
+const box=new Node('box'),stack=box.appendChild(new Node('stack'));
+const place=Object.assign(stack.appendChild(new Node('browser')),{id:'ai-window-browser'});
+const element=Object.assign(new Node('ai-window'),{mode:'sidebar',availableModels:{1:{model:'m',brandName:'MiOS AI'}},shadowRoot:new Node('root'),isConnected:true,
+  submitChatMessage:({text})=>mios.push(text),onCreateNewChatClick:()=>mios.push('new chat'),focusSmartbar(){this.asked=true;},loadStarterPrompts(){},requestUpdate(){}});
+const root=element.shadowRoot;root.adoptedStyleSheets=[];
+for(const id of ['aichat-browser','ai-window-smartbar'])root.appendChild(Object.assign(new Node('part'),{id}));
+const inside=place.contentDocument=Object.assign(new Node('document'),{documentURI:'chrome://browser/content/aiwindow/aiWindow.html',querySelector:()=>element,
+  defaultView:{innerWidth:300,innerHeight:500,browsingContext:{embedderElement:place},CSSStyleSheet:class{replaceSync(){}},ResizeObserver:class{observe(){}},MutationObserver:class{observe(){}}}});
+Object.defineProperty(element,'ownerDocument',{value:inside});
+const chat={box,shown:true,hold(){}};
+const win={document:Object.assign(doc,{querySelectorAll:()=>[place],getElementById:()=>place,l10n:{}}),_miosPanels:{chat},PopupNotifications:{_isActiveBrowser:()=>false},setTimeout:(fn)=>setImmediate(fn),
+  openTrustedLinkIn:(...a)=>opened.push(a),addEventListener(){},gBrowser:{addTabsProgressListener(){},selectedBrowser:new Node('browser')}};
+win.browsingContext={topChromeWindow:win};doc.defaultView=win;
+Object.assign(ctx,{win});vm.runInContext('offerMiOSAgents(win)',ctx);
+
+const list=new Node('panel-list');list.appendChild(new Node('hr'));list.root={host:new Node('input-model-select')};
+const rows=()=>{inside.heard.showing({composedTarget:list});return list.querySelectorAll('.model-item');};
 const choose=name=>rows().find(row=>row.textContent===name).heard.click();
-const result={rows:rows().map(row=>[row.textContent,row.querySelector('img').src]),titles:list.querySelectorAll('h2').map(h=>h.textContent),before:[...loaded]};
+const settled=async()=>{for(let i=0;i<60;i++)await new Promise(setImmediate);};
+const ask=async(text,more)=>{element.submitChatMessage({text,...more});await settled();};
+const pane=()=>stack.querySelector(':scope > .mios-web:not([hidden])'),page=()=>pane()&&pane().children[1];
+const note=()=>{const n=pane().children[0];return n.hidden?'':n.textContent;};
+const take=list=>list.splice(0);
+const result={rows:rows().map(row=>[row.textContent,row.querySelector('img').src,row.querySelectorAll('img').length>1]),titles:list.querySelectorAll('h2').map(h=>h.textContent)};
 if(rows().length>1)(async()=>{
-  choose('Zeta');const first=chat.web;result.zeta=[...loaded];result.inPanel=[box.set['mios-web'],first.parentNode.hidden];
-  choose('Alpha');result.alpha=[...loaded];result.kept=[first.parentNode.hidden,chat.web.parentNode.hidden,first.parentNode.parentNode===chat.web.parentNode.parentNode];
-  const page=chat.web;result.asks=[win.PopupNotifications._isActiveBrowser(page),win.PopupNotifications._isActiveBrowser(first)];
-  chat.web.parentNode.querySelector('button').heard.click();result.back=[chat.web,box.set['mios-web'],page.parentNode.hidden];
-  choose('Zeta');result.again=[chat.web===first,loaded.length];
-  choose('Alpha');await page.parentNode.querySelectorAll('button')[1].heard.click();result.summary=loaded.slice(2);
-  menu.heard['aiwindow-input-model-select:open-settings']({stopPropagation(){}});result.settings=opened;
+  choose('Zeta');await settled();result.chosen=[take(loaded),pane(),Object.values(element.availableModels)[0].brandName,kept['mios-agent']];
+  await ask('one');result.first=[take(loaded),take(told),note()];
+  await ask('two',{contextPageUrl:'https://page.example/a',contextMentions:[{url:'http://localhost:8700/'},{url:'http://192.168.1.2/'},{url:'about:config'},{url:'https://page.example/b'}]});
+  result.second=[take(loaded),take(told),note()];
+  const zeta=page();result.asks=[win.PopupNotifications._isActiveBrowser(zeta)];
+  choose('Big Alpha');await ask('three');result.header=[take(loaded),take(told),Object.values(element.availableModels)[0].brandName,zeta.parentNode.hidden];
+  result.asks.push(win.PopupNotifications._isActiveBrowser(zeta));
+  choose('MiOS AI');result.back=[pane(),rows().map(row=>row.querySelectorAll('img').length>1)];await ask('four');element.onCreateNewChatClick();result.mios=[take(mios),take(loaded)];
+  choose('Zeta');result.again=[page()===zeta,take(loaded)];
+  zeta.arrive('https://elsewhere.example/');await settled();await ask('five');result.elsewhere=[take(loaded),take(told)];
+  sites['zeta.example'].typed=true;await ask('six');result.typed=[take(told),note()];
+  element.onCreateNewChatClick();result.renewed=[pane(),take(mios)];sites['zeta.example']={box:false};await ask('seven');result.signIn=[take(loaded),take(told),note()];
+  sites['zeta.example']={box:true};page().arrive('https://zeta.example/new');await settled();result.signedIn=[take(loaded),take(told)];
+  chat.shown=false;await GenAI.handleAskChat({value:'What is '},{selection:'this',window:win});await settled();result.selected=[chat.shown,take(told),take(mios)];
+  inside.heard['smartwindow-history-menu:open-chat']();result.old=[pane(),kept['mios-agent']];
+  inside.heard['aiwindow-input-model-select:open-settings']({stopPropagation(){}});result.settings=opened;
   process.stdout.write(JSON.stringify(result));
-})();else process.stdout.write(JSON.stringify(result));
+})().catch(e=>{console.error(e);process.exit(1);});else process.stdout.write(JSON.stringify(result));
+'''
+
+# The part that runs in an assistant's page. Its text box takes what the browser's auto-submit or the keyboard would write.
+QUESTION_NODE = r'''
+const fs=require('fs'),vm=require('vm');
+const source=fs.readFileSync(process.argv[1],'utf8').match(/^function miosPutQuestion\(\) \{[\s\S]*?^}/m)[0];
+const put=async(box,way,auto)=>{
+  let heard;const out=[],calls=[];
+  Object.assign(box,{checkVisibility:()=>true,clientWidth:9,childNodes:[],focus(){calls.push('focus');}});
+  const page={setTimeout:fn=>setImmediate(fn),windowGlobalChild:{getActor:()=>({async autoSubmitClick({promptText}){calls.push('auto');auto(page,promptText);}})},
+    document:{querySelectorAll:()=>box.none?[]:[box],getSelection:()=>({collapse(){}}),execCommand:(_,__,text)=>{if('value' in box)box.value+=text;else box.textContent+=text;}}};
+  const ctx={content:page,addMessageListener:(_,fn)=>{heard=fn;},removeMessageListener(){},sendAsyncMessage:(_,data)=>out.push(data)};
+  vm.createContext(ctx);vm.runInContext(`(${source})()`,ctx);await heard({data:{key:'k',way,question:'what is it?'}});
+  return [out[0],box.value??box.textContent,calls];
+};
+const sends=page=>{page._autosent=true;},finds=()=>{},throws=()=>{throw new Error('gone');};
+(async()=>process.stdout.write(JSON.stringify({
+  look:await put({textContent:''},'look',sends),none:await put({none:true,textContent:''},'look',sends),
+  sent:await put({textContent:''},'send',sends),notFound:await put({value:''},'send',finds),broken:await put({textContent:''},'send',throws),
+  left:await put({textContent:''},'type',sends),draft:await put({value:'my own words'},'send',sends)
+})))();
 '''
 
 
 class TestWebAssistants(Case):
-    """The chat bar's menu: MiOS AI, then the assistants on the web that the browser knows."""
+    """The Smart Window's agent: MiOS AI, or an assistant on the web that the browser knows, with the person's login there."""
 
-    def menu(self):
+    def run_node(self, source):
         self.assertOk(self.root.render("portal-autoconfig"))
-        proc = subprocess.run(["node", "-e", WEB_NODE, self.root.p(f"{TREE}/install/mios-autoconfig.cfg")],
+        proc = subprocess.run(["node", "-e", source, self.root.p(f"{TREE}/install/mios-autoconfig.cfg")],
                               capture_output=True, text=True, timeout=15)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return json.loads(proc.stdout)
 
+    def menu(self):
+        return self.run_node(WEB_NODE)
+
     def test_mios_ai_comes_first_and_the_browsers_assistants_have_their_names_and_icons(self):
         out = self.menu()
-        self.assertEqual(out["rows"], [["MiOS AI", "chrome://global/skin/icons/highlights.svg"],
-                                       ["Alpha", "chrome://icons/Alpha"], ["Zeta", "chrome://icons/Zeta"]])
+        self.assertEqual(out["rows"], [["MiOS AI", "chrome://global/skin/icons/highlights.svg", True],
+                                       ["Big Alpha", "chrome://icons/Big Alpha", False], ["Zeta", "chrome://icons/Zeta", False]])
         self.assertEqual(out["titles"], ["On the web"])
 
     def test_the_whole_menu_is_in_view_in_a_low_panel(self):
@@ -945,21 +1009,51 @@ class TestWebAssistants(Case):
         for room in (354, 395):
             self.assertLessEqual(7 * max(least, (room - rest) / 7) + 87 + 88, room)
 
-    def test_an_address_is_asked_for_only_when_the_person_chooses_it(self):
-        out = self.menu()
-        self.assertEqual(out["before"], [])
-        self.assertEqual(out["zeta"], [["https://zeta.example/new", None]])
-        self.assertEqual(out["alpha"], [["https://zeta.example/new", None], ["https://alpha.example", None]])
+    def test_choosing_one_asks_nobody_and_shows_its_name_in_the_bar(self):
+        self.assertEqual(self.menu()["chosen"], [[], None, "Zeta", "https://zeta.example/new"])
 
-    def test_each_keeps_its_place_and_one_click_leads_back_to_mios_ai(self):
+    def test_a_question_goes_into_the_text_box_and_the_window_says_once_that_it_leaves(self):
         out = self.menu()
-        self.assertEqual((out["inPanel"], out["kept"]), ([True, False], [True, False, True]))
-        self.assertEqual(out["back"], [None, False, True])
-        self.assertEqual(out["again"], [True, 2])
+        loaded, told, note = out["first"]
+        self.assertEqual((loaded, told), ([["https://zeta.example/new", None]], [["zeta.example", "send", "one"]]))
+        self.assertIn("This leaves your computer: your questions and the addresses of the chosen pages go to Zeta.", note)
+        self.assertEqual(out["second"][2], "")
 
-    def test_a_page_goes_to_an_assistant_only_with_the_browsers_own_action(self):
-        self.assertEqual(self.menu()["summary"],
-                         [["https://alpha.example/", "X-Ask: Summarize%3A%20text%20of%20the%20page\r\n"]])
+    def test_a_second_question_goes_on_in_the_same_page_with_the_chosen_public_pages(self):
+        loaded, told, _ = self.menu()["second"]
+        self.assertEqual((loaded, told), ([], [["zeta.example", "send",
+            "two\n\n<pageUrl>https://page.example/a</pageUrl>\n\n<pageUrl>https://page.example/b</pageUrl>"]]))
+
+    def test_an_assistant_without_auto_submit_gets_it_in_its_address_once(self):
+        self.assertEqual(self.menu()["header"], [[["https://alpha.example/", "X-Ask: three\r\n"]], [], "Alpha", True])
+
+    def test_mios_ai_has_its_own_conversation_and_both_are_kept(self):
+        out = self.menu()
+        self.assertEqual(out["back"], [None, [True, False, False]])
+        self.assertEqual(out["mios"], [["four", "new chat"], []])
+        self.assertEqual(out["again"], [True, []])
+
+    def test_a_question_is_never_put_into_another_site(self):
+        self.assertEqual(self.menu()["elsewhere"], [[["https://zeta.example/new", None]], [["zeta.example", "send", "five"]]])
+
+    def test_the_person_learns_when_a_question_waits_in_the_text_box(self):
+        told, note = self.menu()["typed"]
+        self.assertEqual(told, [["zeta.example", "send", "six"]])
+        self.assertIn("Press Enter", note)
+
+    def test_a_question_waits_for_the_sign_in(self):
+        out = self.menu()
+        self.assertEqual(out["renewed"], [None, []])
+        loaded, told, note = out["signIn"]
+        self.assertEqual((loaded, told), ([["https://zeta.example/new", None]], []))
+        self.assertIn("Sign in here", note)
+        self.assertEqual(out["signedIn"], [[], [["zeta.example", "send", "seven"]]])
+
+    def test_ask_for_selected_text_follows_the_chosen_assistant(self):
+        self.assertEqual(self.menu()["selected"], [True, [["zeta.example", "send", "What is this"]], []])
+
+    def test_an_old_chat_with_mios_ai_is_shown_by_mios_ai(self):
+        self.assertEqual(self.menu()["old"], [None, ""])
 
     def test_only_the_assistant_in_view_may_ask_for_the_microphone(self):
         self.assertEqual(self.menu()["asks"], [True, False])
@@ -971,6 +1065,17 @@ class TestWebAssistants(Case):
         self.root.edit("usr/share/mios/mios.toml", "web_assistants     = true", "web_assistants     = false")
         out = self.menu()
         self.assertEqual(([row[0] for row in out["rows"]], out["titles"]), (["MiOS AI"], []))
+
+    def test_in_the_page_the_question_is_sent_or_left_in_the_text_box(self):
+        out = self.run_node(QUESTION_NODE)
+        self.assertEqual((out["look"][0], out["none"][0]), (True, False))
+        self.assertEqual(out["sent"], ["sent", "", ["auto"]])
+        for case in ("notFound", "broken"):
+            self.assertEqual(out[case], ["typed", "what is it?", ["auto", "focus"]])
+        self.assertEqual(out["left"], ["typed", "what is it?", ["focus"]])
+
+    def test_in_the_page_the_persons_own_words_are_never_sent_or_lost(self):
+        self.assertEqual(self.run_node(QUESTION_NODE)["draft"], ["typed", "my own words\nwhat is it?", ["focus"]])
 
 
 class TestGate(Case):
