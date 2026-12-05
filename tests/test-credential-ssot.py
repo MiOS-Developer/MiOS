@@ -2960,6 +2960,23 @@ enabled = false
             self.assertEqual(fh.read(), "fixture-portal-saved")
         self.assertNotIn("fixture-portal-saved", r.stdout + r.stderr)
 
+    def test_a_portal_save_of_ssh_keys_changes_nothing_even_with_the_proof(self):
+        # The owner's answer: the Portal's field for the keys that may sign in has no effect, as before. Root takes them
+        # only from the owner's own file as the owner wrote it.
+        import tomllib
+        self._apply("portal")
+        vendor, inbox, user = self._vendor(), os.path.join(self.d, "inbox"), os.path.join(self.d, "u.toml")
+        self._vendor = lambda: vendor.replace("toggles = [", SSH_LINES + "toggles = [", 1)
+        for proof, keys in ((None, "key one"), (OP_PASS, "key one\nkey two"), (OP_PASS, "")):
+            _envfile(inbox, "0001-1.toml", _request({"auth.existing_ssh_key": keys}, proof))
+            with open(user, encoding="utf-8") as fh:
+                r = self._apply("portal", password=None, operator=fh.read())
+            self.assertEqual((r.returncode, os.listdir(inbox)), (0, []), r.stderr)
+            if proof:
+                self.assertIn("inbox: 0001-1.toml: nothing an operator-tier save may carry", r.stderr)
+            with open(user, "rb") as fh:
+                self.assertNotIn("existing_ssh_key", tomllib.load(fh).get("auth", {}))
+
     def test_portal_save_shadowed_by_user_fragment_stays_queued_without_writes(self):
         self.assertEqual(self._apply("portal").returncode, 0)
         user = os.path.join(self.d, "u.toml")
@@ -2993,18 +3010,20 @@ enabled = false
     def test_unmerged_save_stays_queued_with_every_later_one(self):
         inbox = os.path.join(self.d, "inbox")
         self._apply("portal")                                   # the Portal accepts OP_PASS
-        # An operator tier whose layout an edit cannot keep (an inline table) refuses the
-        # first save; the second alone would merge -- but never ahead of the first.
-        stuck = f'tailscale = {{ serve = {{ enabled = false }} }}\n[identity]\ndefault_password = "{OP_PASS}"\n'
+        # A user fragment that would win refuses the first save; the second alone would
+        # merge -- but never ahead of the first.
+        os.mkdir(os.path.join(self.d, "u.d"))
+        pin = _envfile(os.path.join(self.d, "u.d"), "90-pin.toml", "[tailscale.serve]\nenabled = false\n")
         _envfile(inbox, "0001-1.toml", _request({"tailscale.serve.enabled": True}, OP_PASS))
         _envfile(inbox, "0002-1.toml", _request({"identity.default_password": "fixture-newer-save"}, OP_PASS))
-        r = self._apply("portal", password=None, operator=stuck)
+        fixed = f'[identity]\ndefault_password = "{OP_PASS}"\n[tailscale.serve]\nenabled = false\n'
+        r = self._apply("portal", password=None, operator=fixed)
         self.assertIn("inbox: 0001-1.toml: not merged", r.stderr)
         self.assertNotIn("fixture-newer-save", open(os.path.join(self.d, "u.toml")).read(),
                          "a later save overtook an earlier one that is still queued")
         self.assertEqual(sorted(os.listdir(inbox)), ["0001-1.toml", "0002-1.toml"],
                          "an unmerged save, or a later one, was dropped")
-        fixed = f'[identity]\ndefault_password = "{OP_PASS}"\n[tailscale.serve]\nenabled = false\n'
+        os.unlink(pin)
         r = self._apply("portal", password=None, operator=fixed)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertLess(r.stderr.index("inbox: 0001-1.toml: merged"), r.stderr.index("inbox: 0002-1.toml: merged"))

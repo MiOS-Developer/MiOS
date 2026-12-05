@@ -324,7 +324,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from mios_pipe.kernel.config import validate_config
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from mios_settings import validate_config  # noqa: E402
 
 VALID = """
 [identity]
@@ -459,13 +460,42 @@ except ImportError as e:
     HAS_DEPS = False
     DEP_ERROR = e
 
-from unittest.mock import patch, MagicMock
+from unittest.mock import AsyncMock, patch, MagicMock
+
+
+def settings_service(case, folder):
+    """The person's own settings service, in a thread and at a socket of its own; the Portal's requests are theirs."""
+    import contextlib
+    import socket
+    import threading
+    import mios_settings
+    where = os.path.join(folder, "settings-%U")
+    listening = socket.socket(socket.AF_UNIX)
+    listening.bind(where.replace("%U", str(os.getuid())))
+    listening.listen()
+
+    def run():
+        with contextlib.suppress(OSError):      # the end of the test
+            with open("/proc/self/cgroup", encoding="utf-8") as fh:
+                group = next(line[3:] for line in fh.read().splitlines() if line.startswith("0::"))
+            mios_settings.serve(listening, os.getuid(), group)
+    thread = threading.Thread(target=run)
+    thread.start()
+    case.addCleanup(listening.close)
+    case.addCleanup(thread.join)
+    case.addCleanup(listening.shutdown, socket.SHUT_RDWR)
+    for p in (patch("mios_settings.address", return_value=where),
+              patch("mios_pipe.routing.portal_settings.whose", AsyncMock(return_value=os.getuid())),
+              patch("mios_pipe.routing.portal_settings.OWNER_UID", -1), patch("mios_pipe.routing.portal_settings._for_root", {})):
+        p.start()
+        case.addCleanup(p.stop)
+
 
 class TestDeltaConfigWrite(unittest.TestCase):
     def test_delta_write(self):
         import tempfile
         import shutil
-        from mios_pipe.kernel.config import write_user_config
+        import mios_settings
 
         tmp_dir = tempfile.mkdtemp()
         vendor_file = os.path.join(tmp_dir, "vendor.toml")
@@ -473,7 +503,7 @@ class TestDeltaConfigWrite(unittest.TestCase):
         user_file = os.path.join(tmp_dir, "user.toml")
 
         with open(vendor_file, "w", encoding="utf-8") as f:
-            f.write("[section]\nkey1 = 'vendor_val'\nkey2 = 'vendor_val2'\n")
+            f.write("[section]\nkey1 = 'vendor_val'\nkey2 = 'vendor_val2'\n[portal]\nconfig_max_body_bytes = 4096\n")
 
         with open(host_file, "w", encoding="utf-8") as f:
             f.write("[section]\nkey2 = 'host_val2'\nkey3 = 'host_val3'\n")
@@ -501,7 +531,8 @@ class TestDeltaConfigWrite(unittest.TestCase):
                 }
             }
 
-            write_user_config(full_config, dest_path=user_file)
+            with patch.dict(os.environ, {"MIOS_RESOLVER_NATIVE": "0", "MIOS_DB_AUTHORITATIVE": "0"}):
+                mios_settings.save({"toml": mios_settings.to_toml(full_config)}, lambda _what: True)
 
             try:
                 import tomllib as tl
@@ -525,7 +556,7 @@ class TestDeltaConfigWrite(unittest.TestCase):
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
     def test_to_toml_round_trips_nested_arrays_and_the_shipped_ssot(self):
-        from mios_pipe.kernel.config import to_toml
+        from mios_settings import to_toml
         nested = {"a": {"rows": [[1, 2], ["x", {"k": "v", "n": [1]}]], "q": 'a"b\\c\nd'}}
         self.assertEqual(tl.loads(to_toml(nested)), nested)
         vendor = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..",
@@ -536,7 +567,7 @@ class TestDeltaConfigWrite(unittest.TestCase):
 
     def test_to_toml_datetime_and_unsupported(self):
         import datetime
-        from mios_pipe.kernel.config import to_toml
+        from mios_settings import to_toml
         try:
             import tomllib as tl
         except ImportError:
@@ -558,52 +589,17 @@ class TestConfigWrite(unittest.TestCase):
         self.client = TestClient(server.app)
 
     @patch("mios_pipe.routing.portal._portal_authed", return_value=True)
-    @patch("mios_toml.load_merged")
-    def test_get_config_success(self, mock_load_merged, mock_authed):
-        mock_load_merged.return_value = {
-            "meta": {"mios_version": "0.3.0"},
-            "test_section": {"key": "val", "arr": [{"a": 1}, {"b": 2}]}
-        }
-        response = self.client.get("/portal/config")
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("[meta]", response.text)
-        self.assertIn('mios_version = "0.3.0"', response.text)
-        self.assertIn("[test_section]", response.text)
-        self.assertIn("[[test_section.arr]]", response.text)
+    def test_a_request_of_nobody_shows_and_saves_nothing(self, mock_authed):
+        with patch("mios_pipe.routing.portal_settings.whose", AsyncMock(return_value=0)):
+            for response in (self.client.get("/portal/config"), self.client.get("/portal/config?about=1"),
+                             self.client.post("/portal/config", content="[a]\nb = 1\n")):
+                self.assertEqual(response.status_code, 403)
+                self.assertIn("Only a person", response.json()["error"])
 
     def test_get_config_unauth(self):
         with patch("mios_pipe.routing.portal._portal_authed", return_value=False):
             response = self.client.get("/portal/config")
             self.assertEqual(response.status_code, 401)
-
-    @patch("mios_toml.load_merged", return_value={})
-    @patch("mios_pipe.routing.portal._portal_authed", return_value=True)
-    @patch("mios_pipe.kernel.config.write_user_config")
-    @patch("fastapi.BackgroundTasks.add_task")
-    def test_post_config_success(self, mock_add_task, mock_write_user, mock_authed, mock_load_merged):
-        mock_load_merged.return_value = {"portal": {"config_max_body_bytes": 4096}}
-        payload = """
-[meta]
-mios_version = "0.3.0"
-
-[[test_section.arr]]
-a = 1
-"""
-        response = self.client.post("/portal/config", content=payload)
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"status": "ok"})
-        mock_write_user.assert_called_once()
-        parsed = mock_write_user.call_args[0][0]
-        self.assertEqual(parsed["meta"]["mios_version"], "0.3.0")
-        self.assertEqual(parsed["test_section"]["arr"][0]["a"], 1)
-        mock_add_task.assert_called_once()
-
-    @patch("mios_pipe.routing.portal._portal_authed", return_value=True)
-    def test_post_config_invalid_toml(self, mock_authed):
-        payload = "invalid = [toml"
-        response = self.client.post("/portal/config", content=payload)
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("Invalid TOML", response.json()["error"])
 
     def test_post_config_unauth(self):
         with patch("mios_pipe.routing.portal._portal_authed", return_value=False):
@@ -617,42 +613,11 @@ except ImportError:
     import tomli as tl  # type: ignore
 
 
-class TestRestoreRedacted(unittest.TestCase):
-    """restore_redacted: the redaction marker means "unchanged" (C3)."""
-
-    def test_marker_takes_the_live_value_or_is_dropped(self):
-        from mios_pipe.kernel.config import REDACTED, restore_redacted
-        self.assertEqual(REDACTED, "<redacted>")
-        live = {"portal": {"password": "live-pw", "user": "op"},
-                "remotes": [{"name": "a", "github_token": "ghp_a"},
-                            {"name": "b", "github_token": "ghp_b"}],
-                "env": {"list": ["x"]}}
-        posted = {"portal": {"password": REDACTED, "secret": REDACTED, "user": "edited"},
-                  "remotes": [{"name": "a", "github_token": REDACTED},
-                              {"name": "b", "github_token": REDACTED},
-                              {"name": "c", "github_token": REDACTED}],
-                  "env": {"list": [REDACTED, REDACTED, "kept"]},
-                  "ai": {"api_key": REDACTED}}
-        self.assertEqual(restore_redacted(posted, live), {
-            "portal": {"password": "live-pw", "user": "edited"},
-            "remotes": [{"name": "a", "github_token": "ghp_a"},
-                        {"name": "b", "github_token": "ghp_b"},
-                        {"name": "c"}],
-            "env": {"list": ["x", "kept"]},
-            "ai": {}})
-        self.assertEqual(restore_redacted({"ai": {"api_key": REDACTED, "endpoint": "e"}}, None),
-                         {"ai": {"endpoint": "e"}})
-        from mios_pipe.kernel.config import has_redacted
-        self.assertTrue(has_redacted(posted))
-        self.assertFalse(has_redacted(restore_redacted(posted, live)))
-        self.assertEqual(posted["portal"]["password"], REDACTED, "the input is not mutated")
-
-
 class TestRedactSecrets(unittest.TestCase):
     """redact_secrets mirrors miosd's redact_secrets (ruling 3)."""
 
     def test_fixed_and_secret_keys_paths_at_any_depth(self):
-        from mios_pipe.kernel.config import REDACTED, redact_secrets
+        from mios_settings import REDACTED, redact_secrets
         merged = {"portal": {"password": "", "secret": "s", "user": "op"},
                   "ai": {"api_key": "k", "endpoint": "e"},
                   "security": {"secret_keys": {"keys": ["MIOS_GITHUB_TOKEN", "Webhook_Secret", 7]}},
@@ -676,7 +641,7 @@ class TestRedactSecrets(unittest.TestCase):
                          "without [security.secret_keys] only the fixed paths are secrets")
 
     def test_secret_paths_cover_auth_sysrescue_and_every_account_row(self):
-        from mios_pipe.kernel.config import REDACTED, redact_secrets
+        from mios_settings import REDACTED, redact_secrets
         paths = ["auth.password", "auth.luks_passphrase", "field.sysrescue.password",
                  "autounattend.accounts.password", "autounattend.service.svc_password"]
         merged = {"auth": {"password": "fixture-a", "luks_passphrase": "fixture-l", "policy": "plain"},
@@ -692,7 +657,7 @@ class TestRedactSecrets(unittest.TestCase):
                          [{"name": "one", "password": REDACTED}, {"name": "two", "password": REDACTED}, "scalar-row"])
         self.assertNotIn("fixture-", json.dumps(out), "a credential was served")
         # Negative control: the round-3 walk (tables only) serves every account row.
-        import mios_pipe.kernel.config as cfgmod
+        import mios_settings as cfgmod
 
         def tables_only(node, parts):  # PLANT
             for part in parts[:-1]:
@@ -708,7 +673,7 @@ class TestRedactSecrets(unittest.TestCase):
         """The real vendor paths redact the older credential keys a host tier fills."""
         import copy
         import tomllib
-        from mios_pipe.kernel.config import REDACTED, redact_secrets
+        from mios_settings import REDACTED, redact_secrets
         here = os.path.dirname(os.path.abspath(__file__))
         with open(os.path.join(here, "..", "..", "..", "share", "mios", "mios.toml"), "rb") as fh:
             vendor = tomllib.load(fh)
@@ -787,6 +752,7 @@ class TestPortalConfigEnvelopeAndRedaction(unittest.TestCase):
             self.addCleanup(p.stop)
         mios_toml.clear_cache()
         self.addCleanup(mios_toml.clear_cache)
+        settings_service(self, self.tmp)
         self.client = TestClient(server.app)
 
     def tier(self):
@@ -891,7 +857,7 @@ class TestPortalConfigEnvelopeAndRedaction(unittest.TestCase):
         self.assertEqual(response.status_code, 500, response.text)
         self.assertIn("nothing was written", response.json()["error"])
         self.assertEqual(self.tier(), self.USER)
-        self.assertFalse(os.path.exists(self.user + ".tmp"))
+        self.assertEqual(os.listdir(os.path.dirname(self.user)), ["mios.toml"])
 
     def assert_saved_and_kept(self, response):
         self.assertEqual(response.status_code, 200, response.text)
@@ -928,29 +894,21 @@ class TestPortalConfigEnvelopeAndRedaction(unittest.TestCase):
         # Only the handler's live_config load fails; the size-cap lookup after it resolves.
         with patch("mios_toml.load_merged", side_effect=first_load_fails):
             self.assert_refused_and_kept(self.post(body, "application/json"))
-        self.assertGreaterEqual(len(calls), 2, "the refusal came before the live load failed")
+        self.assertTrue(calls, "the refusal came before the live load failed")
         # Planted-error control: the same echo saves once the live config loads.
         self.assert_saved_and_kept(self.post(body, "application/json"))
 
     def test_unresolved_lower_tiers_refuse_the_write(self):
-        from mios_pipe.kernel.config import REDACTED, TiersUnresolved, write_user_config
         self.plant_user_tier()
-        live = mios_toml.load_merged()
-        cfg = {"identity": {"username": "echo-op"}, "portal": {"password": REDACTED, "secret": REDACTED},
-               "ai": {"api_key": REDACTED}}
+        edited = self.redacted_echo().replace('username = "user"', 'username = "echo-op"')
         with patch("mios_toml.derive_ports", side_effect=RuntimeError("ports did not derive")):
-            with self.assertRaises(TiersUnresolved):
-                write_user_config(cfg, dest_path=self.user, live_config=live)
-        self.assertEqual(self.tier(), self.USER, "an empty base copied the host-tier secret up")
+            self.assert_refused_and_kept(self.post(edited, "text/plain"))
         # Planted-error control: the same write lands once the lower tiers resolve.
-        write_user_config(cfg, dest_path=self.user, live_config=live)
-        self.assertEqual(tl.loads(self.tier()), {"identity": {"username": "echo-op"},
-                                                 "portal": {"password": "user-tier-portal-pw"},
-                                                 "ai": {"api_key": "user-tier-api-key"}})
+        self.assert_saved_and_kept(self.post(edited, "text/plain"))
 
     def marker_paths(self, value, at=()):
         """Each path whose value is the redaction marker, and every other leaf."""
-        from mios_pipe.kernel.config import REDACTED
+        from mios_settings import REDACTED
         if value == REDACTED:
             return {at}, {}
         items = value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, list) else None
@@ -1019,7 +977,7 @@ class TestPortalConfigEnvelopeAndRedaction(unittest.TestCase):
 
 
     def _post_config_value(self, value):
-        from mios_pipe.kernel.config import to_toml
+        from mios_settings import to_toml
         return self.post(json.dumps({"toml": to_toml(value)}), "application/json")
 
     def _assert_opaque_refusal(self, value):
@@ -1143,7 +1101,11 @@ class TestPortalConfigEnvelopeAndRedaction(unittest.TestCase):
         with open(frag, "w", encoding="utf-8") as fh:
             fh.write(high)
         mios_toml.clear_cache()
-        self._assert_opaque_refusal(tl.loads(self.redacted_echo()))
+        value = tl.loads(self.redacted_echo())
+        self.assertEqual(self._post_config_value(value).status_code, 200)
+        self.assertEqual(self.tier(), self.USER, "an unchanged list was copied into the person's file")
+        value["remotes"][0]["name"] = "renamed"
+        self._assert_opaque_refusal(value)
         with open(frag, encoding="utf-8") as fh:
             self.assertEqual(fh.read(), high)
 
@@ -1163,20 +1125,6 @@ class TestPortalConfigEnvelopeAndRedaction(unittest.TestCase):
         self.assertEqual(mios_toml.load_merged()["remotes"][0]["GITHUB_TOKEN"],
                          "user-d-array-token")
 
-    def test_redacted_arrays_direct_writer_guards_opaque_changes_without_mutation(self):
-        import copy
-        from mios_pipe.kernel.config import AmbiguousRedactedArray, write_user_config
-        value = self._array_echo()
-        live = mios_toml.load_merged()
-        value["remotes"][0]["name"] = "direct-edit"
-        original = copy.deepcopy(value)
-        before = self.tier()
-        with self.assertRaises(AmbiguousRedactedArray):
-            write_user_config(value, dest_path=self.user, live_config=live)
-        self.assertEqual(value, original)
-        self.assertEqual(self.tier(), before)
-        self.assertFalse(os.path.exists(self.user + ".tmp"))
-
     def test_private_errors_do_not_echo_resolver_parser_or_writer_values(self):
         sentinel = "fixture-private-diagnostic-value"
         self.plant_user_tier()
@@ -1186,9 +1134,9 @@ class TestPortalConfigEnvelopeAndRedaction(unittest.TestCase):
              lambda: self.client.get("/portal/config")),
             ("posted-parser", "tomllib.loads",
              lambda: self.post('[identity]\nusername = "new"', "application/toml")),
-            ("validation-cap", "mios_pipe.kernel.config._validate_max_bytes",
+            ("validation-cap", "mios_toml.get",
              lambda: self.post('[identity]\nusername = "new"', "application/toml")),
-            ("writer", "mios_pipe.kernel.config.write_user_config",
+            ("writer", "mios_settings.staged",
              lambda: self.post('[identity]\nusername = "new"\n[ports]\nagent_pipe = 8640',
                                "application/toml")),
         ]
@@ -1246,22 +1194,22 @@ class TestPortalConfigEnvelopeAndRedaction(unittest.TestCase):
         self.assertNotIn("fixture-lower-unclosed", response.text + "\n".join(captured.output))
         self.assertFalse(os.path.exists(self.user + ".tmp"))
 
-    def test_the_default_destination_is_the_resolved_user_tier(self):
-        from mios_pipe.kernel.config import write_user_config
+    def test_the_destination_is_the_resolved_user_tier(self):
+        edited = self.served().replace('username = "user"', 'username = "moved-op"')
         elsewhere = os.path.join(self.tmp, "elsewhere", "mios.toml")
         with patch.dict(os.environ, {"MIOS_USER_TOML": elsewhere}):
-            write_user_config({"identity": {"username": "moved-op"}}, live_config={})
+            self.assertEqual(self.post(edited, "text/plain").status_code, 200)
         self.assertIsNone(self.tier(), "the write went to ~/.config, not the resolved user tier")
         with open(elsewhere, encoding="utf-8") as fh:
             self.assertEqual(tl.loads(fh.read()), {"identity": {"username": "moved-op"}})
 
-    def test_a_no_edit_echo_writes_nothing_beyond_what_changed(self):
+    def test_a_no_edit_echo_writes_nothing(self):
         for content_type in ("application/json", "application/toml"):
             echo = self.redacted_echo()
             body = json.dumps({"toml": echo}) if content_type == "application/json" else echo
             response = self.post(body, content_type)
             self.assertEqual(response.status_code, 200, response.text)
-            self.assertEqual(self.tier(), "", content_type)
+            self.assertIsNone(self.tier(), content_type)
 
 
 class TestOperatorTierSave(unittest.TestCase):
@@ -1320,7 +1268,7 @@ class TestOperatorTierSave(unittest.TestCase):
         return out
 
     def test_get_redacts_the_secret_paths(self):
-        from mios_pipe.kernel.config import redact_secrets
+        from mios_settings import redact_secrets
         served = self.served()
         doc = tl.loads(served)
         self.assertEqual((doc["identity"]["default_password"], doc["ttyd"]["auth_pass"]),
@@ -1346,8 +1294,7 @@ class TestOperatorTierSave(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(self.queued(), [{"identity": {"default_password": self.TYPED},
                                           "request": {"proof": self.proof({"identity.default_password": self.TYPED})}}])
-        self.assertNotIn(self.TYPED, self.tier(), "the typed credential was kept in the Portal's own tier")
-        self.assertNotIn(self.LOGIN, self.tier())
+        self.assertIsNone(self.tier(), "the typed credential was written without the root helper")
 
     def test_negative_without_a_portal_login_nothing_is_queued_or_written(self):
         edited = self.served().replace('default_password = "<redacted>"', f'default_password = "{self.TYPED}"')
@@ -1357,7 +1304,6 @@ class TestOperatorTierSave(unittest.TestCase):
             self.assertEqual(response.status_code, 500, f"{name}: {response.text}")
             self.assertEqual(os.listdir(self.inbox), [], f"{name}: a credential was queued without a login")
             self.assertIsNone(self.tier(), f"{name}: the refused save still wrote the tier")
-            self.assertFalse(os.path.exists(self.user + ".tmp"))
         os.rmdir(self.inbox)                      # the root helper's inbox is absent
         response = self.post(json.dumps({"toml": edited}), "application/json")
         self.assertEqual(response.status_code, 500, response.text)
@@ -1372,51 +1318,59 @@ class TestOperatorTierSave(unittest.TestCase):
             fh.write(f'run_operator_toggles = "{path}"\n')        # [paths] is the last table
         mios_toml.clear_cache()
 
-    def test_a_toggle_root_acts_on_is_queued_when_the_portal_view_disagrees(self):
-        from mios_pipe.kernel.config import write_user_config
-        # mios.html switched the route on in the OPERATOR tier; this uid's own view says off.
+    def test_a_switch_is_compared_with_what_root_acts_on(self):
+        # mios.html switched the route on in the OPERATOR tier; this person's own files say off.
         self._publish({"tailscale.serve.routes.portal.enabled": True, "tailscale.serve.enabled": True})
         served = tl.loads(self.served())
-        self.assertIs(served["tailscale"]["serve"]["routes"]["portal"]["enabled"], True,
-                      "GET does not show the toggle root acts on")
-        live = mios_toml.load_merged()
-        self.assertIs(live["tailscale"]["serve"]["routes"]["portal"]["enabled"], False)
-        cfg = tl.loads(self.served())
-        write_user_config(cfg, dest_path=self.user, live_config=live, proof=self.LOGIN)
-        self.assertEqual(self.queued(), [], "an unchanged toggle (as root acts on it) was queued")
-        cfg["tailscale"]["serve"]["routes"]["portal"]["enabled"] = False   # the operator switches it off
-        write_user_config(cfg, dest_path=self.user, live_config=live, proof=self.LOGIN)
+        self.assertIs(served["tailscale"]["serve"]["routes"]["portal"]["enabled"], True, "GET does not show the toggle root acts on")
+        self.assertIs(mios_toml.load_merged()["tailscale"]["serve"]["routes"]["portal"]["enabled"], False)
+        self.assertEqual(self._save(served), [], "an unchanged toggle (as root acts on it) was queued")
+        served["tailscale"]["serve"]["routes"]["portal"]["enabled"] = False   # the operator switches it off
         rows = {"tailscale.serve.routes.portal.enabled": False}
-        self.assertEqual(self.queued(), [{"tailscale": {"serve": {"routes": {"portal": {"enabled": False}}}},
-                                          "request": {"proof": self.proof(rows)}}],
-                         "switching off a route the operator tier enabled queued nothing")
+        queued = [{"tailscale": {"serve": {"routes": {"portal": {"enabled": False}}}}, "request": {"proof": self.proof(rows)}}]
+        self.assertEqual(self._save(served), queued, "switching off a route the operator tier enabled queued nothing")
+        # Until root has taken it over, the page shows what was saved, and the same save queues nothing more.
+        self.assertIs(tl.loads(self.served())["tailscale"]["serve"]["routes"]["portal"]["enabled"], False)
+        self.assertEqual(self._save(served), queued)
+        for name in os.listdir(self.inbox):
+            os.unlink(os.path.join(self.inbox, name))
+        self.assertIs(tl.loads(self.served())["tailscale"]["serve"]["routes"]["portal"]["enabled"], True)
 
-    def test_negative_without_root_s_view_the_portal_cannot_switch_it_off(self):
-        from mios_pipe.kernel.config import _take_operator_tier
-        cfg = tl.loads(self.served())                       # no published view: the round-3 diff
-        base = mios_toml.load_merged()
-        cfg["tailscale"]["serve"]["routes"]["portal"]["enabled"] = False
-        self.assertEqual(_take_operator_tier(cfg, base, base, mios_toml), {},
-                         "the round-3 diff queued it: this control no longer shows the defect")
+    def _save(self, cfg):
+        from mios_settings import to_toml
+        response = self.post(to_toml(cfg), "text/plain")
+        self.assertEqual(response.status_code, 200, response.text)
+        return self.queued()
 
-    def test_a_changed_toggle_is_queued_and_shown_and_a_stale_copy_is_dropped(self):
-        from mios_pipe.kernel.config import write_user_config
+    def test_what_root_reads_from_the_persons_file_is_never_changed_without_it(self):
+        own = '[identity]\ndefault_password = "their-own-password"  # mine\n[tailscale.serve]\nenabled = false\n'
         os.makedirs(os.path.dirname(self.user), exist_ok=True)
-        with open(self.user, "w", encoding="utf-8") as fh:      # what a pre-fix Portal save left
-            fh.write('[identity]\ndefault_password = "stale-copy-in-the-portal-tier"\n')
-        mios_toml.clear_cache()
+        with open(self.user, "w", encoding="utf-8") as fh:
+            fh.write(own)
         cfg = tl.loads(self.served())
         cfg["tailscale"]["serve"]["enabled"] = True
-        write_user_config(cfg, dest_path=self.user, live_config=mios_toml.load_merged(), proof=self.LOGIN)
-        self.assertEqual(self.queued(), [{"tailscale": {"serve": {"enabled": True}},
-                                          "request": {"proof": self.proof({"tailscale.serve.enabled": True})}}],
-                         "an unchanged toggle or the untouched credential was queued")
-        self.assertEqual(tl.loads(self.tier()), {"tailscale": {"serve": {"enabled": True}}},
-                         "the toggle is not shown by the Portal's own view, or the stale credential stayed")
+        del cfg["identity"]["default_password"]
+        self.assertEqual(self._save(cfg), [{"tailscale": {"serve": {"enabled": True}}, "request": {"proof": self.proof({"tailscale.serve.enabled": True})}}])
+        self.assertEqual(self.tier(), own)
+
+    def test_a_later_save_does_not_cancel_a_password_root_has_not_taken_over(self):
+        """Root drops a request that is older than the file: an edit by hand wins, a save in the Portal is none."""
+        os.makedirs(os.path.dirname(self.user), exist_ok=True)
+        with open(self.user, "w", encoding="utf-8") as fh:
+            fh.write("# mine\n")
+        os.utime(self.user, (1, 1))
+        self._save(tl.loads(self.served().replace('default_password = "<redacted>"', f'default_password = "{self.TYPED}"')))
+        path = os.path.join(self.inbox, os.listdir(self.inbox)[0])
+        os.utime(path, (1000, 1000))
+        self._save(tl.loads(self.served().replace('endpoint = "vendor"', 'endpoint = "later"')))
+        self.assertGreaterEqual(os.stat(path).st_mtime_ns, os.stat(self.user).st_mtime_ns)
+        os.utime(path, (1, 1))          # older than the last edit by hand: it stays cancelled
+        self._save(tl.loads(self.served().replace('endpoint = "later"', 'endpoint = "again"')))
+        self.assertEqual(os.stat(path).st_mtime, 1)
 
 
 def _run_extra_config_write():
-    return _run_cases(TestDeltaConfigWrite, TestConfigWrite, TestRestoreRedacted,
+    return _run_cases(TestDeltaConfigWrite, TestConfigWrite,
                       TestRedactSecrets, TestPortalConfigEnvelopeAndRedaction,
                       TestOperatorTierSave)
 

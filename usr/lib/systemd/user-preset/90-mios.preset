@@ -63,3 +63,6 @@ enable mios-status-agents.service
 # sessions --list) to /run/mios/status for the Terminals and Desktops sections.
 # ConditionGroup=mios-ai on both units keeps it inert for every other login.
 enable mios-portal-sessions.timer
+
+# The Portal's Settings page: each administrator's own settings file, opened with their own rights.
+enable mios-settings.socket

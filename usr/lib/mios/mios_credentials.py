@@ -1870,41 +1870,15 @@ def _toml_render(v) -> str:
 
 
 def _upsert_toml(text: str, updates: dict) -> str:
-    """text with each dotted key set (its [table] edited in place or appended); the result
-    must re-parse to exactly text's tree plus the updates, else CredentialError."""
-    import re as _re
+    """text with each dotted key set; everything else stays as the operator wrote it."""
     import tomllib
-    import mios_toml  # noqa: PLC0415
+    import mios_settings  # noqa: PLC0415
     try:
-        before = tomllib.loads(text)
+        return mios_settings.edited(text, [(tuple(dotted.split(".")), v) for dotted, v in updates.items()])
     except tomllib.TOMLDecodeError:
         raise CredentialError("the operator tier does not parse; the Portal save was not merged") from None
-    lines = text.splitlines(keepends=True)
-    if lines and not lines[-1].endswith("\n"):
-        lines[-1] += "\n"
-    for dotted, v in updates.items():
-        table, key = dotted.rsplit(".", 1)
-        row = f"{key} = {_toml_render(v)}\n"
-        head = _re.compile(r"^\s*\[\s*" + _re.escape(table) + r"\s*\]\s*(#.*)?$")
-        at = next((i for i, ln in enumerate(lines) if head.match(ln)), None)
-        if at is None:
-            lines += ["\n", f"[{table}]\n", row]
-            continue
-        end = next((i for i in range(at + 1, len(lines)) if _re.match(r"^\s*\[", lines[i])), len(lines))
-        hit = next((i for i in range(at + 1, end) if _re.match(r"^\s*" + _re.escape(key) + r"\s*=", lines[i])), None)
-        if hit is None:
-            lines.insert(at + 1, row)
-        else:
-            lines[hit] = row
-    out = "".join(lines)
-    after = tomllib.loads(out)
-    want = before
-    for dotted, v in updates.items():
-        mios_toml._dotted_set(want, dotted, v)
-    if after != want:
-        raise CredentialError("the operator tier's layout (dotted keys or inline tables) cannot be edited "
-                              "safely; the Portal save was not merged")
-    return out
+    except mios_settings.Refused:
+        raise CredentialError("the operator tier's layout cannot be edited safely; the Portal save was not merged") from None
 
 
 INBOX_PROOF = "request.proof"

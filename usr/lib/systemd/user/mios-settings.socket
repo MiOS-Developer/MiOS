@@ -1,0 +1,14 @@
+# AI-hint: Where the MiOS Portal reaches the settings service of each administrator (mios-settings.service). The Portal may not open anybody's home.
+# AI-related: /usr/lib/mios/mios_settings.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_settings.py, /usr/lib/tmpfiles.d/50-mios.conf
+[Unit]
+Description=MiOS settings of this person
+# Only administrators may use the Portal ([security.local_callers].group).
+ConditionGroup=wheel
+
+# A person cannot give the file to the Portal's account, so the service asks the kernel who connects.
+[Socket]
+ListenStream=/run/mios/settings/%U
+SocketMode=0666
+
+[Install]
+WantedBy=sockets.target

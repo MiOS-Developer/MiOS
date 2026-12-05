@@ -1,6 +1,7 @@
 # AI-hint: Peer of mios_toml.py resolving configuration settings from PostgreSQL config tables (WS-VECTOR V1 / task_222).
 from __future__ import annotations
 
+import copy
 import os
 import re
 import json
@@ -252,7 +253,9 @@ def section(data, name) -> dict:
 
     if is_db_authoritative():
         db_cfg = load_db_config()
-        merged = db_cfg if db_cfg else mios_toml.load_merged()
+        files = mios_toml.load_merged()
+        # What only root decides ([settings_page].fixed) stays as the machine's own files have it.
+        merged = mios_toml.keep_fixed(copy.deepcopy(db_cfg), [db_cfg], files) if db_cfg else files
         return mios_toml.section(merged, name)
     else:
         toml_val = mios_toml.section(mios_toml.load_merged(), name)
@@ -272,7 +275,7 @@ def get(sect, key, default=None, data=None) -> Any:
 
     if is_db_authoritative():
         db_cfg = load_db_config()
-        if db_cfg:
+        if db_cfg and not mios_toml.is_fixed(f"{sect}.{key}", mios_toml.fixed_paths(mios_toml.load_merged())):
             sect_dict = mios_toml.section(db_cfg, sect)
             if key in sect_dict:
                 return sect_dict[key]

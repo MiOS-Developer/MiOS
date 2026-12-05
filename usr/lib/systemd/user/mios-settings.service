@@ -1,0 +1,9 @@
+# AI-hint: Shows and changes the settings of one person, with that person's own rights and for the MiOS Portal alone.
+# AI-related: /usr/lib/mios/mios_settings.py, /usr/lib/systemd/user/mios-settings.socket
+[Unit]
+Description=MiOS settings of this person
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 /usr/lib/mios/mios_settings.py
+NoNewPrivileges=yes

@@ -155,8 +155,7 @@ pub fn deep_merge(dst: &mut Value, src: Value) {
 
 /// The part of `new` a higher tier must carry to turn `base` into `new`:
 /// keys absent from `base` or holding a different value, recursing into
-/// tables and dropping empty ones. None when nothing differs. Mirrors
-/// mios_pipe.kernel.config.write_user_config's _dict_diff.
+/// tables and dropping empty ones. None when nothing differs.
 pub fn diff_against(new: &Value, base: &Value) -> Option<Value> {
     match (new, base) {
         (Value::Table(n), Value::Table(b)) => {

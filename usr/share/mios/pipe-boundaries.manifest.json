@@ -410,22 +410,8 @@
     "usr/lib/mios/agent-pipe/mios_pipe/kernel/config.py": {
       "configure_kwargs": [],
       "public_symbols": [
-        "AmbiguousRedactedArray",
-        "LowerTiers",
-        "TiersUnresolved",
-        "has_redacted",
         "is_agent_alias",
-        "lower_tiers",
-        "operator_toggles_view",
-        "overlay_operator_toggles",
-        "portal_post_toml",
-        "quote_key",
-        "redact_secrets",
-        "restore_redacted",
-        "to_toml",
-        "validate_config",
-        "validate_redacted_arrays",
-        "write_user_config"
+        "portal_post_toml"
       ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/kernel/gossip.py": {
@@ -1244,13 +1230,10 @@
     "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_settings.py": {
       "configure_kwargs": [],
       "public_symbols": [
-        "about",
-        "about_response",
-        "fresh",
-        "in_use",
-        "masked",
-        "own_values",
-        "state"
+        "ask",
+        "ask",
+        "packed",
+        "save"
       ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/provider_translate.py": {

@@ -597,12 +597,14 @@ def load_merged(layers=None):
         for p in (layers if layers is not None else layer_paths()):
             deep_merge(merged, _load_one(p))
 
+    db_cfg, db_used = None, False
     if layers is None:
         try:
             import mios_db_config
             if mios_db_config.is_db_authoritative():
                 db_cfg = mios_db_config.load_db_config()
                 if db_cfg:
+                    db_used = True
                     orig_packages = merged.get("packages")
                     deep_merge(merged, normalize_mons_layer(db_cfg))
                     if orig_packages:
@@ -614,6 +616,10 @@ def load_merged(layers=None):
                                     merged["packages"][pkg_name] = pkg_data
         except Exception:
             pass
+
+    if layers is None:      # what a person's or a service's own file, or the database, may not change
+        _, _, _, _, user, user_d = _tier_dirs()
+        keep_fixed(merged, [_load_one(p) for p in [user, *_frags(user_d)]] + ([db_cfg] if db_used else []))
 
     # Allocate ports from [ports.categories] AFTER every layer (and the DB
     # overlay) has merged, so operator/user overrides of a category base or
@@ -643,6 +649,51 @@ def load_host():
     vendor, vendor_d, host, host_d, *_ = _tier_dirs()
     return load_merged([vendor, *_frags(vendor_d), host, *_frags(host_d)])
 
+def fixed_paths(data):
+    """[settings_page].fixed of data: the dotted settings that only the shipped file and the machine's own files set."""
+    names = section(data, "settings_page").get("fixed")
+    return [n for n in names if isinstance(n, str) and n] if isinstance(names, list) else []
+
+def is_fixed(dotted, names):
+    """True when the setting dotted is one of names, lies in one, or holds one."""
+    return any(dotted == n or dotted.startswith(n + ".") or n.startswith(dotted + ".") for n in names)
+
+def _touches(layer, dotted):
+    """True when layer sets dotted, or puts a value in place of a table on the way to it."""
+    for part in dotted.split("."):
+        if not isinstance(layer, dict) or part not in layer:
+            return False
+        layer = layer[part]
+        if not isinstance(layer, dict):
+            return True
+    return True
+
+def keep_fixed(data, above, trusted=None):
+    """data with each fixed setting ([settings_page].fixed) as the vendor and host tiers have it, whenever one of the
+    layers above them sets it: a person's or a service's own file, or the database. These settings widen what a service
+    may run or who may reach it, so only root decides them. trusted: a configuration that already holds them so (else
+    load_host() is read, and only when needed). Changes data in place and returns it."""
+    import copy
+    names = ["settings_page", *fixed_paths(data if trusted is None else trusted)]
+    if not any(_touches(layer, n) for layer in above if isinstance(layer, dict) for n in names):
+        return data
+    trusted = load_host() if trusted is None else trusted
+    for dotted in ["settings_page", *fixed_paths(trusted)]:
+        *parents, leaf = dotted.split(".")
+        want, node = _dotted_get(trusted, dotted), data
+        for part in parents:
+            if not isinstance(node.get(part), dict):
+                if want is None:
+                    break
+                node[part] = {}
+            node = node[part]
+        else:
+            if want is None:
+                node.pop(leaf, None)
+            else:
+                node[leaf] = copy.deepcopy(want)
+    return data
+
 def section(data, name):
     """A [table] (or dotted [a.b]) sub-dict, or {} if absent."""
     cur = data
@@ -657,7 +708,7 @@ def get(sect, key, default=None, data=None):
     if data is None:
         try:
             import mios_db_config
-            if mios_db_config.is_db_authoritative():
+            if mios_db_config.is_db_authoritative() and not is_fixed(f"{sect}.{key}", fixed_paths(load_merged())):
                 db_cfg = mios_db_config.load_db_config()
                 if db_cfg:
                     sect_dict = section(normalize_mons_layer(db_cfg), sect)

@@ -1,97 +1,171 @@
-# AI-hint: What the Portal's Settings page reads: the settings in use without their secrets, with a mark by which a save notices that somebody else saved in between (ETag and If-Match of /portal/config); GET /portal/config?about=1 returns the shipped mios.toml with its comments (the page's explanations; secrets masked) and every value the person's own layer changed, with the value below it. Gated and saved by the routes in portal.py.
-# AI-related: /usr/lib/mios/ts/portal/setpage.ts, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/lib/mios/agent-pipe/mios_pipe/kernel/config.py, /usr/lib/mios/agent-pipe/test_mios_portal_home.py
-# AI-functions: fresh, in_use, own_values, masked, about, about_response
+# AI-hint: The Portal's side of the Settings page: finds out whose settings a request is about, and asks that person's own service (mios_settings.py, mios-settings.socket) to show or save them, because the Portal may not open anybody's home. It adds what only the Portal can: the proof of its login for [security.operator_tier], and the owner's changes for the AI services that run in its own account.
+# AI-related: /usr/lib/mios/mios_settings.py, /usr/lib/mios/ts/portal/setpage.ts, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /tests/test-settings-save.py
+# AI-functions: whose, ask, packed, body, save
 
 from __future__ import annotations
 
-import functools
+import asyncio
+import contextlib
 import gzip
-import hashlib
 import json
 import logging
 import os
-import re
+import pwd
+import socket
+import threading
+import time
+import tomllib
 from typing import Any
 
-from fastapi import Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import Response
 
-from mios_pipe.kernel import config
+import mios_credentials
+import mios_settings
+import mios_toml
+from mios_callers import OWNER_UID, LocalCallers
+from mios_settings import Refused
 
 log = logging.getLogger("mios-agent-pipe")
 
-CHANGED_MEANWHILE = "The settings changed while this was being saved; nothing was written."
-_files: list = []       # the settings files as the settings in use were read from them
+NOBODY = "Only a person can open settings. Sign in to the Portal with your own account."
+AWAY = "Your account is not running on this machine, so your settings cannot be opened. Sign in to this machine, then try again."
+TAKEN = "Another account on this machine answers in place of yours, so nothing was sent to it. Restart this machine, then try again."
+NO_ANSWER = "Your settings did not answer. Open the page again to see what is saved."
+TOO_BIG = "This is more than settings can be; nothing was written."
+NO_PROOF = "This change needs a Portal that asks for a password, and it could not be handed over; nothing was written."
+
+_for_root: dict[str, dict] = {}     # what the root helper has not taken over yet: the name of each request, and its settings
+_saving = threading.RLock()         # one save at a time: _for_root and the file of the AI services are shared by all of them
 
 
-def fresh() -> None:
-    """Read the settings again when one of their files changed: what another program wrote is not overwritten."""
-    import mios_toml
+async def whose(request: Any) -> int:
+    """The user number of the person whose settings a request is about, or 0. Through the tailnet it is the one who signed
+    in, on this machine the one whose account owns the browser's connection (the kernel says so)."""
+    from mios_pipe import auth
+    from mios_pipe.routing import portal
+    if "mios_tailnet" in request.scope:
+        person = await auth._signed_in(request) or {}
+        uid = int(person.get("uid") or 0)
+        with contextlib.suppress(KeyError):     # the owner's name can differ on each machine, nobody else's may
+            if uid == OWNER_UID or uid > OWNER_UID and pwd.getpwuid(uid).pw_name == person["username"]:
+                return uid
+        return 0
+    found, allowed = await asyncio.to_thread(LocalCallers.caller, request.scope)
+    if not allowed:
+        return 0
+    if found[0] == 0 and portal._cookie_ok(request):        # a browser on Windows arrives as root (WSL)
+        return OWNER_UID
+    return found[0] if found[0] >= OWNER_UID else 0
 
-    def state(path: str) -> tuple:
+
+@contextlib.contextmanager
+def _service(uid: int):
+    """Asks this person's own service: with a line it gives the answer."""
+    if not uid:
+        raise Refused(403, NOBODY)
+    with socket.socket(socket.AF_UNIX) as conn:
+        conn.settimeout(mios_settings.WAIT_S)
         try:
-            st = os.stat(path)
-            return path, st.st_ino, st.st_mtime_ns, st.st_size
+            conn.connect(mios_settings.address().replace("%U", str(uid)))
         except OSError:
-            return (path,)
-    now = [state(p) for p in mios_toml.layer_paths()]
-    if now != _files:
-        _files[:] = now
-        mios_toml.clear_cache()
+            raise Refused(503, AWAY) from None
+        if mios_settings.peer(conn) != uid:     # any account may put a socket there first
+            raise Refused(503, TAKEN)
+        with conn.makefile("rb") as line:
+            def ask(what: str) -> dict:
+                try:
+                    conn.sendall(what.encode() + b"\n")
+                    answer = json.loads(line.readline(mios_settings.MAX_LINE))
+                except (OSError, ValueError):
+                    raise Refused(503, NO_ANSWER) from None
+                if "status" in answer:
+                    raise Refused(answer["status"], answer["error"], answer.get("errors"))
+                return answer
+            yield ask
 
 
-def in_use() -> tuple[str, str]:
-    """The settings in use as TOML without their secrets, and their mark."""
-    import mios_toml
-    fresh()
-    text = config.to_toml(config.redact_secrets(config.overlay_operator_toggles(mios_toml.load_merged())))
-    return text, '"' + hashlib.sha256(text.encode("utf-8")).hexdigest() + '"'
+def _inbox(host: dict, name: str) -> str:
+    return os.path.join(mios_credentials._paths(host, "run_credential_inbox_dir"), name)
 
 
-def own_values(own: dict, merged: Any, base: Any, below: Any, path: tuple = ()) -> list[dict]:
-    """[{path, below}] of each value in the person's own layer that changes something; below is the value without that
-    layer as TOML, None where there is none. merged and below hide their secrets, base and own compare the real ones."""
-    out: list[dict] = []
-    for key, value in own.items():
-        at, has = path + (str(key),), isinstance(base, dict) and key in base
-        if not isinstance(merged, dict) or key not in merged:
-            continue
-        if isinstance(value, dict) and (value or not has):
-            out += own_values(value, merged[key], base[key] if has else None, below[key] if has else None, at)
-        elif not has or not config._same_config_value(value, base[key]):
-            out.append({"path": list(at), "below": config._toml_inline(below[key]) if has else None})
-    return out
+def _waiting() -> dict:
+    """The switches that were saved and that root has not taken over yet."""
+    with _saving:
+        if not _for_root:
+            return {}
+        host = mios_toml.load_host()
+        for name in [n for n in _for_root if not os.path.exists(_inbox(host, n))]:
+            del _for_root[name]
+        return {k: v for updates in _for_root.values() for k, v in updates.items() if isinstance(v, bool)}
 
 
-def masked(text: str, merged: dict) -> str:
-    """The shipped file without the values of its secrets: only its comments and defaults are read from it."""
-    secret = (merged.get("security") or {}).get("secret_keys") or {}
-    names = {str(k).lower().removeprefix("mios_") for k in secret.get("keys") or []} | {str(p).rsplit(".", 1)[-1] for p in secret.get("paths") or []} | {"api_key"}
-    return re.sub(r'(?m)^(\s*(?:' + "|".join(map(re.escape, sorted(names))) + r')\s*=\s*)"[^"\n]+"', r'\1"' + config.REDACTED + '"', text)
+def _newer(host: dict, was: int, ahead: int) -> None:
+    """Root drops what was queued before the owner's file was last changed, as an edit by hand that wins (ingest_inbox).
+    A save of this page is none: what it queued, or another one did since the file changed before, is made newer than it,
+    `ahead` seconds even before the file is written, so that root never sees it older."""
+    for name in list(_for_root):
+        with contextlib.suppress(OSError):
+            if os.stat(_inbox(host, name)).st_mtime_ns >= was:
+                at = time.time_ns() + ahead * 10**9
+                os.utime(_inbox(host, name), ns=(at, at))
 
 
-def about() -> dict:
-    import mios_toml
-    merged = config.overlay_operator_toggles(mios_toml.load_merged())
-    tiers = config.lower_tiers()
-    own: dict = {}
-    for path in [tiers.user] + mios_toml._frags(tiers.user_d):
-        mios_toml.deep_merge(own, mios_toml._load_one(path))
-    for dotted, value in config.operator_toggles_view(merged).items():  # kept for the person by the root helper
-        mios_toml.deep_merge(own, functools.reduce(lambda inner, key: {key: inner}, reversed(dotted.split(".")), value))
-    base = config.redact_secrets(tiers.base)
-    with open(mios_toml._tier_dirs()[0], encoding="utf-8") as fh:
-        shipped = masked(fh.read(), merged)
-    return {"shipped": shipped, "own": own_values(own, config.redact_secrets(merged), tiers.base, base)}
+def ask(uid: int, do: str) -> dict:
+    with _service(uid) as service:
+        return service(json.dumps({"do": do, "waiting": _waiting()}))
 
 
-def about_response(request: Request) -> Response:
-    try:
-        body = json.dumps(about(), separators=(",", ":")).encode("utf-8")
-    except Exception:  # noqa: BLE001 -- the page works without it, only defaults and explanations are missing
-        log.error("The settings' defaults could not be read")
-        return JSONResponse({"error": "unavailable"}, status_code=500)
-    headers = {"Cache-Control": "no-store", "Vary": "Accept-Encoding"}
+def packed(request: Any, answer: dict) -> Response:
+    """The explanations of all settings, small enough for a phone."""
+    body, headers = json.dumps(answer, separators=(",", ":")).encode(), {"Cache-Control": "no-store", "Vary": "Accept-Encoding"}
     if "gzip" in request.headers.get("accept-encoding", ""):
         body, headers["Content-Encoding"] = gzip.compress(body, 5), "gzip"
     return Response(body, media_type="application/json", headers=headers)
+
+
+async def body(request: Any) -> bytes:
+    """What the page sends, read only as far as a save may be long: written as JSON, a value can take six times as much."""
+    most, out = 6 * int(mios_toml.get("portal", "config_max_body_bytes")) + 1024, bytearray()
+    async for part in request.stream():
+        out += part
+        if len(out) > most:
+            raise Refused(413, TOO_BIG)
+    try:
+        out.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Refused(400, "Invalid TOML syntax") from None
+    return bytes(out)
+
+
+def save(uid: int, toml: str, mark: str | None, proof: str) -> None:
+    """Save the settings on the page as this person's own. All of it is saved, or Refused says why nothing was."""
+    with _saving, _service(uid) as service:
+        ready = service(json.dumps({"do": "save", "toml": toml, "mark": mark, "waiting": _waiting()}))
+        posted, host = tomllib.loads(toml), mios_toml.load_host()
+        updates = {}
+        # The keys that may sign in are never handed over: the person's service refuses them (mios_settings.SIGN_IN_KEYS).
+        for dotted in (mios_settings.machine_keys(host) - mios_settings.sign_in_keys(host)) & set(ready["for_root"]):
+            value = mios_toml._dotted_get(posted, dotted)
+            if isinstance(value, bool) or value:
+                updates[dotted] = value
+        # The AI services run in the Portal's account and read its file, not the owner's.
+        edits = [(tuple(path), mios_settings._at(posted, path) if kept else None) for path, kept in ready["edits"]]
+        with mios_settings.staged(mios_toml._tier_dirs()[4], edits if uid == OWNER_UID else []) as commit:
+            name = ""
+            if updates:
+                try:
+                    name = mios_credentials.inbox_submit(host, updates, proof)
+                except mios_credentials.CredentialError:
+                    raise Refused(500, NO_PROOF) from None
+                _for_root[name] = updates
+            _newer(host, ready["was"], 1)
+            try:
+                service("go")
+            except Refused:
+                if name and _for_root.pop(name):
+                    with contextlib.suppress(OSError):
+                        os.unlink(_inbox(host, name))
+                raise
+            commit()
+            _newer(host, ready["was"], 0)
+    mios_toml.clear_cache()

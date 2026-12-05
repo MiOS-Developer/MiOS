@@ -21,12 +21,19 @@ export interface SettingsStore {
 
 const SIGNED_OUT = "You are signed out. Sign in to the Portal in another tab, then press Save again: your changes stay here.";
 
+/** Why the machine did not do it, in its own words. */
+async function reason(r: Response): Promise<string[]> {
+  const j = (await r.json().catch(() => ({}))) as { error?: unknown; errors?: string[] };
+  if (Array.isArray(j.errors) && j.errors.length) return j.errors;
+  return [typeof j.error === "string" ? j.error : r.status === 429 ? "This machine is very busy. Try again in a moment." : "This machine refused it (" + r.status + ")."];
+}
+
 /** The settings of a running MiOS machine. */
 export function serverStore(base: string): SettingsStore {
   const get = async (url: string): Promise<Response> => {
     const r = await fetch(url, { credentials: "same-origin", cache: "no-store" });
     if (r.status === 401) window.location.href = "/login";
-    if (!r.ok) throw new Error("HTTP " + r.status);
+    if (!r.ok) throw { words: await reason(r) };
     return r;
   };
   return {
@@ -44,7 +51,7 @@ export function serverStore(base: string): SettingsStore {
         do {
           const now = await fetch("/portal/config", { credentials: "same-origin", cache: "no-store" });
           if (now.status === 401) return [SIGNED_OUT];
-          if (!now.ok) throw new Error("HTTP " + now.status);
+          if (!now.ok) return reason(now);
           const text = await now.text();
           const wrong = check ? check(text) : [];
           if (wrong.length) return wrong;
@@ -56,8 +63,7 @@ export function serverStore(base: string): SettingsStore {
       }
       if (r.ok) return [];
       if (r.status === 401) return [SIGNED_OUT];
-      const j = (await r.json().catch(() => ({}))) as { error?: string; errors?: string[] };
-      return Array.isArray(j.errors) && j.errors.length ? j.errors : [j.error || "This machine refused the change (" + r.status + ")."];
+      return reason(r);
     },
   };
 }
@@ -163,8 +169,9 @@ export function mountSettings(box: HTMLElement, store: SettingsStore, say: (text
       m = makeModel(text, shipped, m ? m.own : null);
       m.edits = edits;
       paintAll();
-    } catch (_e) {
-      part("mh-set-body").innerHTML = renderState("error", "The settings could not be read.", "Open the page again in a moment.", '<button class="mh-btn" type="button" data-act="set-again">Try again</button>');
+    } catch (e) {
+      const why = (e as { words?: string[] }).words || ["Open the page again in a moment."];
+      part("mh-set-body").innerHTML = renderState("error", "The settings could not be read.", why.join(" "), '<button class="mh-btn" type="button" data-act="set-again">Try again</button>');
       return;
     }
     const about = await store.about().catch(() => null);

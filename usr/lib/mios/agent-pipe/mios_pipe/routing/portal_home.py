@@ -491,7 +491,7 @@ _CACHE: dict[str, Any] = {}
 
 def _merged() -> Json:
     import mios_toml
-    from mios_pipe.kernel.config import overlay_operator_toggles  # what root acts on: mios.html may set the serve toggles
+    from mios_settings import overlay_operator_toggles  # what root acts on: mios.html may set the serve toggles
     return overlay_operator_toggles(mios_toml.load_merged())
 
 

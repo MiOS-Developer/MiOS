@@ -52,6 +52,8 @@ Environment=MIOS_AGENT_PIPE_SOCKET=/run/mios-agent-pipe/agent-pipe.sock
 # preserve its pathname while the service restarts (systemd retains the listener).
 RuntimeDirectory=mios-agent-pipe
 RuntimeDirectoryMode=0750
+# The two folders the Portal hands settings over in, also right after an update. Missing ones would stay read-only.
+ExecStartPre=-+/usr/bin/systemd-tmpfiles --create --prefix=/run/mios/credential-inbox --prefix=/var/lib/mios/hermes
 ExecStart=/usr/lib/mios/agents/.venv/bin/python3 -u /usr/lib/mios/agent-pipe/server.py
 Restart=on-failure
 RestartSec=5s
@@ -60,7 +62,7 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
-ReadWritePaths=/var/lib/mios/agent-pipe /var/lib/mios/skills /var/log /var/lib/mios/agent-env /var/lib/mios/ai -/run/mios/credential-inbox
+ReadWritePaths=/var/lib/mios/agent-pipe /var/lib/mios/skills /var/log /var/lib/mios/agent-env /var/lib/mios/ai -/run/mios/credential-inbox -/var/lib/mios/hermes/.config/mios
 ReadOnlyPaths=/var/lib/mios/agent-passports
 
 [Install]

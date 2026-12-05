@@ -18,13 +18,14 @@ from unittest.mock import AsyncMock, Mock, patch
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "usr/lib/mios"))
+import mios_settings  # noqa: E402
 MARKER = "internal-private-path-and-credential-marker"
 PIPE = "usr/lib/mios/agent-pipe/server.py"
 PORTAL = "usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py"
 GATEWAY = "usr/lib/mios/gateway-agent/server.py"
 CRAWL = "usr/lib/mios/crawl4ai/mios-crawl4ai-service.py"
 CONFIG = "usr/lib/mios/agent-pipe/mios_pipe/kernel/config.py"
-SETTINGS = "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_settings.py"
 STATUS = "usr/lib/mios/agent-pipe/mios_pipe/portal_status.py"
 
 
@@ -101,67 +102,47 @@ class HttpErrorSafety(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await scope["ast_review_endpoint"](request)).content["review_id"], "existing")
 
     async def test_portal_configuration_failures_and_success(self):
-        config = SimpleNamespace(to_toml=Mock(side_effect=RuntimeError(MARKER)), write_user_config=Mock(), validate_config=Mock(return_value=(True, [])),
-                                 TiersUnresolved=type("TiersUnresolved", (RuntimeError,), {}),
-                                 AmbiguousRedactedArray=type("AmbiguousRedactedArray", (ValueError,), {}),
-                                 REDACTED_ARRAY_REFUSAL=constant(CONFIG, "REDACTED_ARRAY_REFUSAL"),
-                                 redact_secrets=Mock(side_effect=lambda merged: {"redacted": merged}),
-                                 overlay_operator_toggles=Mock(side_effect=lambda merged: merged),
-                                 UNRESOLVED_REFUSAL=constant(CONFIG, "UNRESOLVED_REFUSAL"),
-                                 portal_post_toml=handlers(CONFIG, ["portal_post_toml"])["portal_post_toml"])
-        toml = SimpleNamespace(load_merged=Mock(return_value={}))
-        read = handlers(SETTINGS, ["in_use"], config=config, hashlib=hashlib, fresh=lambda: None)["in_use"]
-        settings = SimpleNamespace(in_use=read, CHANGED_MEANWHILE=constant(SETTINGS, "CHANGED_MEANWHILE"))
-        scope = handlers(PORTAL, ["get_portal_config", "post_portal_config"], asyncio=asyncio, _portal_authed=lambda request: True, run_db_reseed_bg=lambda: None,
-                         PORTAL_REQUIRE_LOGIN=True, PORTAL_PASSWORD="fixture-portal-login")
-        request = SimpleNamespace(body=AsyncMock(return_value=b"[identity]\nusername='mios'\n"), headers={})
+        settings = SimpleNamespace(whose=AsyncMock(return_value=1000), ask=Mock(side_effect=RuntimeError(MARKER)), save=Mock(side_effect=RuntimeError(MARKER)),
+                                   body=lambda request: request.body())
+        config = SimpleNamespace(portal_post_toml=handlers(CONFIG, ["portal_post_toml"])["portal_post_toml"])
+        scope = handlers(PORTAL, ["get_portal_config", "post_portal_config", "_settings_refused"], asyncio=asyncio, _portal_authed=lambda request: True,
+                         run_db_reseed_bg=lambda: None, PORTAL_REQUIRE_LOGIN=True, PORTAL_PASSWORD="fixture-portal-login")
+        request = SimpleNamespace(body=AsyncMock(return_value=("{" + MARKER).encode()), headers={"content-type": "application/json"})
         background = SimpleNamespace(add_task=Mock())
-        with patch.dict(sys.modules, {"mios_toml": toml, "mios_pipe.kernel.config": config, "mios_pipe.routing": SimpleNamespace(portal_settings=settings)}):
+        with patch.dict(sys.modules, {"mios_pipe.kernel.config": config, "mios_pipe.routing": SimpleNamespace(portal_settings=settings)}):
             self.assert_redacted(await scope["get_portal_config"](request), 500)
-            config.to_toml.side_effect = None
-            config.to_toml.return_value = "resolved TOML"
+            settings.ask.side_effect = None
+            settings.ask.return_value = {"toml": "resolved TOML", "mark": "x"}
             self.assertEqual((await scope["get_portal_config"](request)).content, "resolved TOML")
-            config.to_toml.assert_called_with({"redacted": {}})  # serialized only after redaction
-            request.body.return_value = ("invalid = " + MARKER).encode()
             self.assert_redacted(await scope["post_portal_config"](request, background), 400)
-            request.headers = {"content-type": "application/json"}
-            request.body.return_value = ("{" + MARKER).encode()
-            self.assert_redacted(await scope["post_portal_config"](request, background), 400)
+            settings.save.assert_not_called()
             request.headers = {}
-            config.write_user_config.assert_not_called()
             request.body.return_value = b"[identity]\nusername='mios'\n"
-            config.write_user_config.side_effect = RuntimeError(MARKER)
             self.assert_redacted(await scope["post_portal_config"](request, background), 500)
-            config.write_user_config.side_effect = config.TiersUnresolved(MARKER)
+            settings.save.side_effect = mios_settings.Refused(409, "nothing was written")
             refused = await scope["post_portal_config"](request, background)
-            self.assert_redacted(refused, 500)
-            self.assertIn("nothing was written", refused.content["error"])
-            background.add_task.assert_not_called()
-            config.write_user_config.side_effect = config.AmbiguousRedactedArray(MARKER)
-            refused = await scope["post_portal_config"](request, background)
-            self.assert_redacted(refused, 409)
-            self.assertIn("nothing was written", refused.content["error"])
+            self.assertEqual((refused.status_code, refused.content), (409, {"error": "nothing was written"}))
             background.add_task.assert_not_called()
             self.assertNotIn(MARKER, str(scope["log"].mock_calls))
-            config.write_user_config.side_effect = None
+            settings.save.side_effect = None
             self.assertEqual((await scope["post_portal_config"](request, background)).content, {"status": "ok"})
             background.add_task.assert_called_once()
             # The save proves the Portal's login to the root helper (an operator-tier key is
             # queued only with it); a Portal without a login hands over no proof at all.
-            self.assertEqual(config.write_user_config.call_args.kwargs["proof"], "fixture-portal-login")
+            self.assertEqual(settings.save.call_args.args[-1], "fixture-portal-login")
             scope["PORTAL_REQUIRE_LOGIN"] = False
             self.assertEqual((await scope["post_portal_config"](request, background)).content, {"status": "ok"})
-            self.assertFalse(config.write_user_config.call_args.kwargs["proof"])
+            self.assertFalse(settings.save.call_args.args[-1])
 
     async def test_validator_errors_are_safe(self):
-        scope = handlers(CONFIG, ["validate_config"], _validate_max_bytes=Mock(side_effect=RuntimeError(MARKER)), _VALIDATE_CRITICAL_SECTIONS=("identity", "ports"))
-        for payload in ("x = 1", "invalid = " + MARKER):
-            ok, errors = scope["validate_config"](payload)
-            self.assertFalse(ok)
-            self.assertNotIn(MARKER, json.dumps(errors))
-            scope["_validate_max_bytes"].side_effect = None
-            scope["_validate_max_bytes"].return_value = 10000
-        self.assertEqual(scope["validate_config"]("[ports]\ntest = 8700\n"), (True, []))
+        with patch.object(mios_settings.mios_toml, "get", side_effect=RuntimeError(MARKER)) as limit:
+            for payload in ("x = 1", "invalid = " + MARKER):
+                ok, errors = mios_settings.validate_config(payload)
+                self.assertFalse(ok)
+                self.assertNotIn(MARKER, json.dumps(errors))
+                limit.side_effect = None
+                limit.return_value = 10000
+            self.assertEqual(mios_settings.validate_config("[ports]\ntest = 8700\n"), (True, []))
 
     async def test_crawl_failure_fallback_and_success(self):
         good = dict(ok=True, markdown="page", url="https://example.invalid", title="Title", internal_links=1, external_links=2)

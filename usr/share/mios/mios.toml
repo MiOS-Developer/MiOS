@@ -1078,6 +1078,8 @@ Environment = [
 comment6 = "# Socket activation owns the peer-credential UDS in this runtime directory;\n# preserve its pathname while the service restarts (systemd retains the listener)."
 RuntimeDirectory = "mios-agent-pipe"
 RuntimeDirectoryMode = "0750"
+comment7 = "# The two folders the Portal hands settings over in, also right after an update. Missing ones would stay read-only."
+ExecStartPre = "-+/usr/bin/systemd-tmpfiles --create --prefix=/run/mios/credential-inbox --prefix=/var/lib/mios/hermes"
 ExecStart = "/usr/lib/mios/agents/.venv/bin/python3 -u /usr/lib/mios/agent-pipe/server.py"
 Restart = "on-failure"
 RestartSec = "5s"
@@ -1086,7 +1088,7 @@ NoNewPrivileges = "yes"
 PrivateTmp = "yes"
 ProtectSystem = "strict"
 ProtectHome = "yes"
-ReadWritePaths = "/var/lib/mios/agent-pipe /var/lib/mios/skills /var/log /var/lib/mios/agent-env /var/lib/mios/ai -/run/mios/credential-inbox"
+ReadWritePaths = "/var/lib/mios/agent-pipe /var/lib/mios/skills /var/log /var/lib/mios/agent-env /var/lib/mios/ai -/run/mios/credential-inbox -/var/lib/mios/hermes/.config/mios"
 ReadOnlyPaths = "/var/lib/mios/agent-passports"
 
 [units."mios-agent-pipe.service".Install]
@@ -3126,8 +3128,13 @@ fields = [
   { key = "deployment.target_pxe_tar_xz", label = "PXE network-boot tarball" },
   { key = "keybindings.global.bindings", label = "Shortcuts", keep = ["app-drawer", "terminal", "close-window", "toggle-placement", "fullscreen", "hypr3d-toggle", "keymap", "vm-passthrough-toggle", "vm-fullscreen", "vm-command-modifier"], entry = { id = "", tier = 1, chord = "", action = "", realized_by = "hyprland", passthrough = ["vm-passthrough"] } },
 ]
-# Not for the person's own layer: only the shipped file and the machine's own files may set these.
-fixed = ["portal.status.snapshot_dir", "portal.status.repo_root", "portal.status.probe_timeout_s", "portal.status.request_timeout_s", "settings_page", "security.secret_keys", "security.operator_tier"]
+# Not for the person's own layer: only the shipped file and the machine's own files may set these. A person's or a
+# service's own file, and the database, cannot change them either: mios_toml reads them from the vendor and host files
+# alone, and the page refuses to save them. Most of them widen what a service may run or who may reach it.
+fixed = ["portal.status.snapshot_dir", "portal.status.repo_root", "portal.status.probe_timeout_s", "portal.status.request_timeout_s", "settings_page", "security.secret_keys", "security.operator_tier",
+         "orchestration.conductor_enable", "orchestration.conductor_allowed_exec_commands", "code_mode.enable", "code_mode.allow_net", "security.mcp_sandbox", "mcp.tmux.allowed_tools",
+         "agents._defaults.allowed_verbs", "agents._defaults.denied_verbs", "agents._defaults.max_permission", "security.arbiter_allow", "security.arbiter_deny", "security.arbiter_block_tier",
+         "security.allowlist_hosts", "security.local_callers", "ai.pdp_audit_allow"]
 # What has to fit together: key (times that many) stays below than; most = it may be equal; zero = 0 is always allowed.
 rules = [
   { key = "keybindings.global.controller.nav.app_query_timeout_ms", than = "keybindings.global.controller.nav.app_poll_ms", most = true },
@@ -4512,7 +4519,7 @@ oversize = [
     { path = "mios_pipe/routing/chat.py",         lines =  1611 },
     { path = "mios_pipe/routing/dag_exec.py",     lines =  1127 },
     { path = "mios_pipe/routing/native_loop.py",  lines =  1143 },
-    { path = "mios_pipe/routing/portal.py",       lines =   840 },
+    { path = "mios_pipe/routing/portal.py",       lines =   811 },
     { path = "mios_pipe/routing/refine.py",       lines =  1071 },
     { path = "mios_pipe/routing/swarm.py",        lines =   992 },
     { path = "mios_pipe/routing/web_research.py", lines =   908 },
@@ -23735,6 +23742,7 @@ unit = [
     "tests/test-portal-probe.py",
     "tests/test-portal-home.sh",
     "tests/test-portal-settings.py",
+    "tests/test-settings-save.py",
     "tools/test_configurator_security.py",
     "tests/test-credential-ssot.py",
     "tests/test-build-github-secret.py",
@@ -24997,6 +25005,26 @@ AccuracySec = "5s"
 Unit = "mios-portal-sessions.service"
 [user_units."mios-portal-sessions.timer".Install]
 WantedBy = "timers.target"
+
+[user_units."mios-settings.socket".Unit]
+comment = "# AI-hint: Where the MiOS Portal reaches the settings service of each administrator (mios-settings.service). The Portal may not open anybody's home.\n# AI-related: /usr/lib/mios/mios_settings.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_settings.py, /usr/lib/tmpfiles.d/50-mios.conf"
+Description = "MiOS settings of this person"
+comment2 = "# Only administrators may use the Portal ([security.local_callers].group)."
+ConditionGroup = "wheel"
+[user_units."mios-settings.socket".Socket]
+comment = "# A person cannot give the file to the Portal's account, so the service asks the kernel who connects."
+ListenStream = "/run/mios/settings/%U"
+SocketMode = "0666"
+[user_units."mios-settings.socket".Install]
+WantedBy = "sockets.target"
+
+[user_units."mios-settings.service".Unit]
+comment = "# AI-hint: Shows and changes the settings of one person, with that person's own rights and for the MiOS Portal alone.\n# AI-related: /usr/lib/mios/mios_settings.py, /usr/lib/systemd/user/mios-settings.socket"
+Description = "MiOS settings of this person"
+[user_units."mios-settings.service".Service]
+Type = "exec"
+ExecStart = "/usr/bin/python3 /usr/lib/mios/mios_settings.py"
+NoNewPrivileges = "yes"
 
 [user_units."mios-shell.service".Unit]
 Description = "MiOS Quickshell desktop surfaces"

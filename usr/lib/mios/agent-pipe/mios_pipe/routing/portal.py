@@ -656,7 +656,7 @@ def run_db_reseed_bg():
     import subprocess
 
     import mios_toml
-    from mios_pipe.kernel.config import to_toml
+    from mios_settings import to_toml
 
     tmp_path = None
     try:
@@ -681,75 +681,46 @@ def run_db_reseed_bg():
             except Exception:
                 pass
 
+def _settings_refused(exc: Exception) -> JSONResponse:
+    """Why the settings cannot be shown or saved. Neither the answer nor the log names a value."""
+    from mios_settings import NOT_SAVED, Refused
+    answer = exc.answer if isinstance(exc, Refused) else {"status": 500, "error": NOT_SAVED}
+    log.warning("Settings refused (%s, %s)", answer["status"], type(exc).__name__)
+    return JSONResponse({k: v for k, v in answer.items() if k != "status"}, status_code=answer["status"])
+
 @portal_router.get("/portal/config")
 async def get_portal_config(request: Request):
-    """GET /portal/config -> the layered mios.toml, redacted like miosd's GET."""
+    """GET /portal/config -> the settings in use for the person who asks, without their secrets."""
     if not _portal_authed(request):
         return JSONResponse({"error": "auth required"}, status_code=401)
-
     from mios_pipe.routing import portal_settings
-    if getattr(request, "query_params", {}).get("about"):  # defaults and explanations for the Settings page
-        return await asyncio.to_thread(portal_settings.about_response, request)
     try:
-        text, mark = await asyncio.to_thread(portal_settings.in_use)
-        return Response(content=text, media_type="text/plain", headers={"ETag": mark, "Cache-Control": "no-store"})
-    except Exception:
-        log.error("Failed to load/serialize layered config")
-        return Response(content="Unable to load configuration", status_code=500, media_type="text/plain")
+        about = getattr(request, "query_params", {}).get("about")   # defaults and explanations for the Settings page
+        answer = await asyncio.to_thread(portal_settings.ask, await portal_settings.whose(request), "about" if about else "read")
+    except Exception as exc:  # noqa: BLE001
+        return _settings_refused(exc)
+    if about:
+        return portal_settings.packed(request, answer)
+    return Response(content=answer["toml"], media_type="text/plain", headers={"ETag": answer["mark"], "Cache-Control": "no-store"})
 
 @portal_router.post("/portal/config")
 async def post_portal_config(request: Request, background_tasks: BackgroundTasks):
-    """POST /portal/config -> Receive replacement TOML, write to USER TOML layer,
-    and trigger db-config re-seeding in background."""
+    """POST /portal/config -> save what changed in the person's own settings file, and
+    trigger db-config re-seeding in background."""
     if not _portal_authed(request):
         return JSONResponse({"error": "auth required"}, status_code=401)
-
-    from mios_pipe.kernel.config import (REDACTED_ARRAY_REFUSAL, UNRESOLVED_REFUSAL,
-                                         AmbiguousRedactedArray, TiersUnresolved,
-                                         portal_post_toml, validate_config, write_user_config)
-    toml_text = portal_post_toml(request.headers.get("content-type", ""), await request.body())
-    if toml_text is None:
-        return JSONResponse({"error": 'Invalid JSON envelope: expected {"toml": "<text>"}'}, status_code=400)
-
+    from mios_pipe.kernel.config import portal_post_toml
+    from mios_pipe.routing import portal_settings
     try:
-        import tomllib as _toml
-    except ImportError:
-        import tomli as _toml  # type: ignore
-
-    try:
-        parsed_config = _toml.loads(toml_text)
-    except Exception:
-        log.warning("Invalid TOML posted to /portal/config")
-        return JSONResponse({"error": "Invalid TOML syntax"}, status_code=400)
-
-    live_config = None
-    try:
-        import mios_toml
-        from mios_pipe.routing import portal_settings
-        if request.headers.get("if-match") not in (None, portal_settings.in_use()[1]):  # nothing awaits from here to the write
-            return JSONResponse({"error": portal_settings.CHANGED_MEANWHILE}, status_code=412)
-        live_config = mios_toml.load_merged()
-    except Exception:
-        log.warning("validate_config: could not load live config for drop-check")
-
-    ok, errors = validate_config(toml_text, live_config)
-    if not ok:
-        log.warning("Rejected unsafe config POST (422): %d checks failed", len(errors))
-        return JSONResponse({"error": "validation failed", "errors": errors},
-                            status_code=422)
-
-    try:
-        write_user_config(parsed_config, live_config=live_config, proof=PORTAL_REQUIRE_LOGIN and PORTAL_PASSWORD)
-
-        background_tasks.add_task(run_db_reseed_bg)
-
-        return JSONResponse({"status": "ok"})
-    except AmbiguousRedactedArray:
-        log.warning("Refused ambiguous redacted array edit")
-        return JSONResponse({"error": REDACTED_ARRAY_REFUSAL}, status_code=409)
-    except Exception as e:  # TiersUnresolved: refused, nothing was written
-        log.error("Failed to save configuration")
-        return JSONResponse({"error": UNRESOLVED_REFUSAL if isinstance(e, TiersUnresolved) else "Unable to save configuration"}, status_code=500)
+        toml_text = portal_post_toml(request.headers.get("content-type", ""), await portal_settings.body(request))
+        if toml_text is None:
+            return JSONResponse({"error": 'Invalid JSON envelope: expected {"toml": "<text>"}'}, status_code=400)
+        await asyncio.to_thread(portal_settings.save, await portal_settings.whose(request), toml_text, request.headers.get("if-match"),
+                                PORTAL_REQUIRE_LOGIN and PORTAL_PASSWORD)
+    except Exception as exc:  # noqa: BLE001
+        return _settings_refused(exc)
+    background_tasks.add_task(run_db_reseed_bg)
+    return JSONResponse({"status": "ok"})
 
 _THEME_RENDER_BIN = os.environ.get(
     "MIOS_THEME_RENDER", "/usr/libexec/mios/mios-dotfiles-render")

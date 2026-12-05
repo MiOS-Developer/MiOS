@@ -380,24 +380,21 @@ globalThis.fetch = async (url, o) => { sent.push(JSON.parse(o.body).messages.map
 
     def test_the_settings_page_learns_what_the_person_changed_and_no_secret(self):
         import mios_toml
-        from mios_pipe.kernel import config
-        from mios_pipe.routing import portal_settings
+        import mios_settings
         with tempfile.TemporaryDirectory() as tmp:
             user, vendor = os.path.join(tmp, "user.toml"), os.path.join(_TREE, "usr/share/mios/mios.toml")
             with open(user, "w", encoding="utf-8") as fh:
                 fh.write('[identity]\nhostname = "neu"\nfullname = "MiOS Operator"\ndefault_password = "fixture-secret"\n[brand_new]\nx = 1\n')
             env = {"MIOS_VENDOR_TOML": vendor, "MIOS_VENDOR_TOML_D": tmp + "/none", "MIOS_HOST_TOML": tmp + "/none.toml", "MIOS_HOST_TOML_D": tmp + "/none",
                    "MIOS_USER_TOML": user, "MIOS_USER_TOML_D": tmp + "/none"}
-            with mock.patch.dict(os.environ, env), mock.patch.object(config, "operator_toggles_view", return_value={}):
+            with mock.patch.dict(os.environ, env), mock.patch.object(mios_settings, "operator_toggles_view", return_value={}):
                 mios_toml.clear_cache()
-                got = portal_settings.about()
+                got = mios_settings.about()
                 # A save of the whole configuration writes the change, and not what came from elsewhere.
-                live = mios_toml.load_merged()
-                live["locale"]["timezone"] = "From/Elsewhere"
-                cfg = json.loads(json.dumps(live))
-                cfg["identity"]["hostname"] = "later"
-                cfg["identity"].pop("default_password")
-                config.write_user_config(cfg, live_config=live)
+                mios_toml.load_merged()["locale"]["timezone"] = "From/Elsewhere"
+                with mock.patch.object(mios_settings, "fresh"):
+                    text = mios_settings.in_use()[0].replace('hostname = "neu"', 'hostname = "later"')
+                    mios_settings.save({"toml": text}, lambda _what: True)
                 with open(user, "rb") as fh:
                     saved = tomllib.load(fh)
             mios_toml.clear_cache()
@@ -406,7 +403,7 @@ globalThis.fetch = async (url, o) => { sent.push(JSON.parse(o.body).messages.map
         self.assertNotIn("fixture-secret", json.dumps(got))
         self.assertRegex(got["shipped"], r'(?m)^default_password\s*= "<redacted>"')
         self.assertIn("\n# ", got["shipped"], "the explanations are the file's comments")
-        self.assertEqual(saved, {"identity": {"hostname": "later"}, "brand_new": {"x": 1}})
+        self.assertEqual(saved, {"identity": {"hostname": "later", "fullname": "MiOS Operator", "default_password": "fixture-secret"}, "brand_new": {"x": 1}})
 
 
 if __name__ == "__main__":
