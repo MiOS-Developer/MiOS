@@ -150,8 +150,7 @@ cmd_xbox() { # ISO
     ln -f "$install" "$stage/sources/install.esd" 2>/dev/null || cp "$install" "$stage/sources/install.esd"
     build="$(wimlib-imagex info "$esd" "$inst" | sed -n 's/^Build: *//p;s/^Service Pack Build: *//p' | paste -sd. -)"
     python3 "$XBOX_MEDIA" render --out "$stage" --cursor-zip "$zip" --windows-build "$build" || die "the MiOS part of MiOS-Xbox could not be made"
-    # an ISO 9660 file holds at most 4 GiB in one piece, and Windows reads no larger one
-    (( $(stat -c %s "$stage/sources/install.esd") < 4294967296 )) || die "install.esd is 4 GiB or more; raise [field.xbox].compress"
+    # install.esd is larger than 4 GiB: ISO level 3 stores it in several extents, which Windows' CD file system reads
     rm -f "$iso.part"
     xorriso -as mkisofs -quiet -iso-level 3 -J -joliet-long -V "$(setting windows.xbox.build iso_label)" \
         -b boot/etfsboot.com -no-emul-boot -boot-load-size 8 -hide boot.catalog \
