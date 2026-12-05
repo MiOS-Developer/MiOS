@@ -332,8 +332,8 @@ class OnTheTailnetOnlyThroughThePortal(unittest.TestCase):
         self.assertIn("open_webui_tailnet", data["ports"]["categories"]["webui"]["members"])
         self.assertIn("open_webui_tailnet", data["urls"]["non_addressable"])
         source = (ROOT / "usr/libexec/mios/mios-owui-signin").read_text(encoding="utf-8")
-        self.assertIn('ports["open_webui_tailnet"]', source)
-        self.assertIn("ports['portal_tailnet']", source)
+        self.assertIn('data["ports"]["open_webui_tailnet"]', source)
+        self.assertIn("data['ports']['portal_tailnet']", source)
         # None of the Portal's pages is a path of Open WebUI's own.
         for path in self.paths:
             self.assertFalse(path.startswith(("/api/", "/ws/", "/ollama/", "/openai/", "/static/")), path)
