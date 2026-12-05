@@ -382,6 +382,14 @@ def _resolve_owui_token(base: str) -> str:
     except sqlite3.Error:
         pass
     try:
+        import mios_owui_accounts
+        # With the MiOS sign-in, a password signs nobody in: the owner signs in through the trusted header.
+        _base, session = mios_owui_accounts.admin_session(lambda: ("", {}))
+        if session.get("token"):
+            return session["token"]
+    except Exception:
+        pass
+    try:
         import urllib.request as _ur
         import mios_credentials
         data = mios_credentials.operator_load()[0]

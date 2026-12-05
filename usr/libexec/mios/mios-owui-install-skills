@@ -302,11 +302,15 @@ def operator_session() -> tuple:
     if (address.scheme != 'http' or address.hostname not in ('localhost','127.0.0.1','::1')
             or address.username or address.password or address.query or address.fragment):
         raise ValueError('skills import requires the configured local Open WebUI endpoint')
-    password = mios_credentials.surface_password('owui',data)['value']
-    if not password or password == mios_credentials.RANDOM_OPT_IN:
-        raise ValueError('existing Open WebUI credential unavailable')
-    session = request(base,'/api/v1/auths/signin',payload={
-        'email':data['identity']['email'],'password':password})
+    import mios_owui_accounts
+
+    def with_password():
+        password = mios_credentials.surface_password('owui',data)['value']
+        if not password or password == mios_credentials.RANDOM_OPT_IN:
+            raise ValueError('existing Open WebUI credential unavailable')
+        return base, request(base,'/api/v1/auths/signin',payload={
+            'email':data['identity']['email'],'password':password})
+    base, session = mios_owui_accounts.admin_session(with_password)
     if session.get('role') != 'admin' or not session.get('token') or not session.get('id'):
         raise ValueError('skills import requires the existing administrator')
     return base,session

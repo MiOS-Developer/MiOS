@@ -16,6 +16,7 @@ import httpx
 
 from mios_jsonsalvage import loads_lenient as _loads_lenient
 from mios_config import _STACK_MODEL, _LIGHT_BASE, _toml_section
+from mios_pipe.dbwrite import tool_call_sql
 
 log = logging.getLogger("mios-agent-pipe")
 
@@ -421,10 +422,7 @@ async def critic_then_maybe_flow(
                     f"unresolved_after_r{result.get('rounds_used',0)}"
                 ),
             }
-            await _db_post(
-                _db_create("tool_call", taint_row, now_fields=("ts",)).rstrip(";")
-                + f", session = {session_id};"
-            )
+            await _db_post(tool_call_sql(_db_create, taint_row, session_id))
 
 async def dci_critic_pass(
     user_text: str,

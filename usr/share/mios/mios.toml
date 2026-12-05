@@ -169,6 +169,7 @@ strict_no_write = [
   "mios-firewall-ports.service", # firewall-cmd asks the separate daemon to persist changes
   "mios-verify-root.service", # measures/verifies existing root files
   "mios-wol-proxy.service", # reads configuration and sends authenticated network packets
+  "mios-owui-signin.service", # passes requests on to Open WebUI and asks the Portal; writes nothing
 ]
 strict_no_write_user = []
 drift = []
@@ -368,6 +369,73 @@ OnBootSec = "2min"
 OnUnitActiveSec = "60s"
 
 [units."mios-credential-apply.timer".Install]
+WantedBy = "timers.target"
+
+[units."mios-owui-signin.service".Unit]
+comment = "# AI-hint: Open WebUI's address for people and programs ([ports].open_webui): passes every request on to Open WebUI on loopback and signs a person in through its trusted header, the person the Portal's session or the kernel names.\n# AI-related: /usr/libexec/mios/mios-owui-signin, /usr/lib/mios/mios_owui_accounts.py, mios-open-webui.service, mios-owui-accounts.service, mios-agent-pipe.service"
+Description = "'MiOS' sign-in to Open WebUI"
+Documentation = "file:///usr/libexec/mios/mios-owui-signin"
+After = "network.target mios-secret-init.service"
+
+[units."mios-owui-signin.service".Service]
+comment1 = "# People's requests and sign-ins pass through this process, so no other service's uid may read its memory.\n# The header's secret name arrives as a credential; nothing else here can read /etc/mios/secrets."
+DynamicUser = "yes"
+LoadCredential = "open-webui-signin:/etc/mios/secrets/open-webui-signin.env"
+EnvironmentFile = "/etc/mios/install.env"
+ExecStart = "/usr/lib/mios/agents/.venv/bin/python3 /usr/libexec/mios/mios-owui-signin"
+Restart = "always"
+RestartSec = "5s"
+MemoryMax = "512M"
+NoNewPrivileges = "yes"
+ProtectSystem = "strict"
+ProtectHome = "yes"
+PrivateTmp = "yes"
+PrivateDevices = "yes"
+ProtectKernelTunables = "yes"
+ProtectKernelModules = "yes"
+ProtectControlGroups = "yes"
+comment2 = "# AF_NETLINK: the kernel's answer which account owns a caller's socket (sock_diag)."
+RestrictAddressFamilies = "AF_INET AF_INET6 AF_NETLINK AF_UNIX"
+
+[units."mios-owui-signin.service".Install]
+WantedBy = "multi-user.target"
+
+[units."mios-owui-accounts.service".Unit]
+comment = "# AI-hint: Oneshot that makes Open WebUI's accounts follow the MiOS accounts ([owui.accounts]): the people in PostgreSQL and the owner, admin only when MiOS says so, after a copy of webui.db.\n# AI-related: /usr/libexec/mios/mios-owui-accounts, /usr/lib/mios/mios_owui_accounts.py, mios-owui-accounts.timer, mios-open-webui.service, mios-pgvector.service"
+Description = "'MiOS' Open WebUI accounts from the MiOS accounts"
+Documentation = "file:///usr/libexec/mios/mios-owui-accounts"
+After = "mios-open-webui.service mios-pgvector.service mios-secret-init.service"
+
+[units."mios-owui-accounts.service".Service]
+comment1 = "# Root: it reads the sign-in header's secret name and copies Open WebUI's database (backup_dir, people_map)."
+Type = "oneshot"
+ExecStart = "/usr/libexec/mios/mios-owui-accounts"
+TimeoutStartSec = "120s"
+SuccessExitStatus = "3"
+NoNewPrivileges = "yes"
+PrivateTmp = "yes"
+ProtectSystem = "strict"
+ProtectHome = "yes"
+comment2 = "# SQLite's backup reads webui.db while Open WebUI writes it, and may need its lock files there."
+ReadWritePaths = "-/var/lib/mios/open-webui"
+RuntimeDirectory = "mios-owui-accounts"
+RuntimeDirectoryMode = "0755"
+RuntimeDirectoryPreserve = "yes"
+StateDirectory = "mios/owui-accounts"
+StateDirectoryMode = "0700"
+
+[units."mios-owui-accounts.service".Install]
+WantedBy = "multi-user.target"
+
+[units."mios-owui-accounts.timer".Unit]
+comment = "# AI-hint: systemd timer that re-runs mios-owui-accounts.service, so a person added, removed or made an administrator in MiOS is so in Open WebUI within one interval.\n# AI-related: /usr/lib/systemd/system/mios-owui-accounts.service, /usr/share/mios/mios.toml [owui.accounts]"
+Description = "'MiOS' Open WebUI accounts schedule"
+
+[units."mios-owui-accounts.timer".Timer]
+OnBootSec = "3min"
+OnUnitActiveSec = "60s"
+
+[units."mios-owui-accounts.timer".Install]
 WantedBy = "timers.target"
 
 [units."mios-ssh-ca.service".Unit]
@@ -1230,6 +1298,14 @@ groups = []
 # Linux logins that PostgreSQL does not decide about: never changed, never blocked. mios-editor is the login of the cloud
 # machines. Someone who signs in with an SSH key only, without a password in PostgreSQL, belongs here too.
 keep = ["mios-editor"]
+
+# The rules of a person of MiOS whom the owner has given no [users.<name>] yet (the owner's answer of 5 December
+# 02:00): chat, and search on the web. The owner ([identity].username) may do everything, whatever [users] says.
+# Open WebUI's accounts are these people (mios-owui-accounts), so a chat there names its person.
+[accounts.new_person]
+allowed_verbs  = ["web_search", "fetch_page"]
+max_permission = "read"
+catalog_only   = true          # no tool outside the verb catalogue either (an MCP server's)
 
 # ----------------------------------------------------------------------------
 # [mios] -- AI Agent Persona. Replaces hardcoded identity strings in the
@@ -4042,6 +4118,10 @@ accounts   = [
   "830",                       # mios-node-container, an account only the container has
 ]
 group      = "wheel"
+# Services people sign in to. The kernel names only the service, so a tool call from one of these must name the person
+# signed in to it (Open WebUI forwards its X-OpenWebUI-User-* headers); agent-pipe /v1/dispatch refuses one that names
+# nobody, and checks the named person like the chat of that service.
+front_ends = ["mios-open-webui"]
 # Units that connect as root for whoever connects to them: a connection from one of these counts for nobody.
 # On Windows (WSL), every Windows program arrives as root too, whichever Windows account runs it. Add "/" there (the control
 # group of that relay) to refuse them all: they then use http://localhost:<[ports].portal_tailnet> and sign in.
@@ -6817,7 +6897,7 @@ cmd        = "MIOS_EXECUTION_SESSION={session=} MIOS_LAUNCH_POSITION={position=d
 cmd_args   = "MIOS_EXECUTION_SESSION={session=} MIOS_LAUNCH_POSITION={position=default} mios-launch {name!}{args*}"
   [verbs.open_app.params.name]
   type    = "string"
-  desc    = "App display name, full path (paths get basename-extracted), or protocol URI (scheme://... passed verbatim)."
+  desc    = "Only the app's own name (as installed, or as mios_find reports it), a full path (paths get basename-extracted), or a protocol URI (scheme://... passed verbatim). Words of the request that say where or how to open the app are not part of its name: they go into position, monitor and session."
   aliases = ["query", "title", "app", "target", "program", "path", "file", "binary", "exe"]
   [verbs.open_app.params.position]
   type    = "string"
@@ -6834,7 +6914,7 @@ cmd_args   = "MIOS_EXECUTION_SESSION={session=} MIOS_LAUNCH_POSITION={position=d
 
   [verbs.open_app.params.session]
   type    = "string"
-  desc    = "Requested ready desktop execution target ID, live session ID, or exact registered endpoint ID from the current window/session inventory. Empty selects the operator desktop; stopped guests are never started."
+  desc    = "Which desktop: a ready execution target ID, live session ID, or exact registered endpoint ID from the current window/session inventory. Empty selects the operator's own desktop on this machine, whoever asks; stopped guests are never started."
   aliases = ["target_session", "execution_target_id"]
   default = ""
 
@@ -6983,12 +7063,13 @@ cmd        = "mios-window restore {title}"
 [verbs.close_window]
 section    = "Window / app launch"
 sig        = 'title, mode="graceful"?'
-desc       = "Gracefully CLOSE an OPEN Windows window by title (sends WM_CLOSE so the app saves state). Force-kill is intentionally unsupported. Use to close / quit / dismiss a window -- not to hide it (use minimize_window to send it to the taskbar)."
-examples   = ["close the Firefox window", "quit Notepad", "close the Spotify window", "dismiss the dialog window"]
+desc       = "CLOSE an OPEN window by title. mode='graceful' (default) asks the app to close (WM_CLOSE on Windows), so it can save. mode='force' KILLS the window's process at once and unsaved work is lost -- use it only when graceful did not close the window. Force ends a process only when the title fits that one process and every window it shows (else it refuses and names them). Use to close / quit / dismiss a window -- not to hide it (use minimize_window to send it to the taskbar)."
+examples   = ["close the Firefox window", "quit Notepad", "close the Spotify window", "dismiss the dialog window", "the window does not close, force it"]
 tier = "rare"
 permission = "write"
-hidden     = true   # consolidated into [verbs.window_state]; kept parsed + dispatchable (mode was never in cmd)
-cmd        = "mios-window close {title}"
+hidden     = true   # consolidated into [verbs.window_state]; kept parsed + dispatchable for mode
+# The owner's answer of 5 December 02:00: force kills the window's process.
+cmd        = "mios-window close {title}{mode?--mode}"
   [verbs.close_window.params.title]
   type = "string"
   aliases = ["name", "window", "app"]
@@ -8559,6 +8640,32 @@ display_name = "${MIOS_AI_AGENT_MODEL}"
 # mios-owui-install-tools reconciles only this provider's API type after probing it.
 api_type = "responses"
 
+[owui.accounts]
+# Open WebUI's accounts are the MiOS accounts, on every machine (the owner, 5 December 02:05): every enabled person
+# in PostgreSQL ([accounts]) and the owner ([identity].username), each <name>@<email_domain>. mios-owui-accounts keeps
+# them so (usr/lib/mios/mios_owui_accounts.py); the owner's account from before ([identity].email) becomes the owner's
+# with all its chats. People sign in through MiOS: mios-owui-signin on [ports].open_webui sends Open WebUI the person
+# the Portal's session or the kernel names, in a header whose name is this machine's secret. Nobody has a password
+# of Open WebUI. Off: Open WebUI keeps its own accounts (its sign-in still needs MiOS while the header is set).
+enabled        = true
+email_domain   = "localhost"        # Open WebUI takes <name>@localhost as an address
+# Only MiOS makes an administrator: the owner, and whom PostgreSQL makes one (account.is_admin). Everybody else:
+role           = "user"
+# An account of Open WebUI that is no MiOS account (any more): it keeps its chats, but cannot open them.
+others_role    = "pending"
+# Open WebUI's own role for an account it would make itself (DEFAULT_USER_ROLE), and its sign-up stays off.
+default_role   = "pending"
+# Where Open WebUI reads the trusted header. A request there gets it only from MiOS.
+signin_paths   = ["/api/v1/auths/signin"]
+signin_secret  = "/etc/mios/secrets/open-webui-signin.env"   # its name, made by mios-secret-init
+listen         = "${MIOS_NETWORK_BIND_ALL}"                  # where people reach Open WebUI, as before
+portal_cookies = ["mios_portal", "mios_device"]              # the Portal's own: never passed on to Open WebUI
+people_map     = "/run/mios-owui-accounts/people.json"       # {uid: address}, for a person's own programs here
+database       = "/var/lib/mios/open-webui/webui.db"
+# A copy of Open WebUI's database before every pass that changes an account; the newest `backups` stay.
+backup_dir     = "/var/lib/mios/owui-accounts"
+backups        = 20
+
 [owui.skills]
 # Canonical procedural packages, separate from the mined [skills] DAG catalog
 # and the RAG knowledge collection. Open WebUI's native skills tools advertise
@@ -8975,6 +9082,7 @@ mios_agents         = { account = "mios-ai", in = ["mios_memory"] }     # Hermes
 mios_operator       = { account = "operator", in = ["mios_memory"] }
 
 mios_account_sync   = { account = "root", services = ["mios-account-sync.service"], may = ["SELECT ON account"] }
+mios_owui_accounts  = { account = "root", services = ["mios-owui-accounts.service"], may = ["SELECT (name, kind, uid, enabled, is_admin) ON account"] }
 mios_tailscale_sync = { account = "root", services = ["mios-tailscale-sync.service"], may = ["SELECT ON account"] }
 mios_backup         = { account = "root", services = ["mios-pgvector-backup.service", "mios-backup-pgvector.service"], in = ["pg_read_all_data"], with = "BYPASSRLS" }
 mios_optimize       = { account = "root", services = ["mios-pgvector-optimize.service"], in = ["pg_maintain", "pg_read_all_data"] }
@@ -13510,7 +13618,8 @@ firecrawl          = 8820     # self-hosted firecrawl api -- the firecrawl-api m
 firecrawl_internal = 3002     # firecrawl container internal listening port (upstream default 3002)
 hermes             = 8720     # Hermes gateway (canonical /v1). ONE key: hermes-worker.service is the only unit running `hermes gateway run` and binds this.
 hermes_dashboard   = 8210     # Hermes Dashboard web UI (sessions, skills, stats)
-open_webui         = 8200     # Open WebUI (rich LLM interface at http://localhost:3033)
+open_webui         = 8200     # Open WebUI's address for people and programs: mios-owui-signin, which signs people in through MiOS
+open_webui_app     = 8230     # Open WebUI itself, on loopback only: everybody else goes through open_webui
 # hermes_workspace REMOVED (port 3033 freed) -- use the
 # hermes-agent dashboard at port 9119 instead.
 code_server        = 8900     # code-server (VS Code in a browser; matches image default)
@@ -13603,7 +13712,7 @@ doc     = "Host administration surfaces (operator SSH, Cockpit console + discove
 [ports.categories.webui]
 base    = 8200
 stride  = 10
-members = ["open_webui", "hermes_dashboard", "guacamole_web"]
+members = ["open_webui", "hermes_dashboard", "guacamole_web", "open_webui_app"]
 doc     = "Browser-facing application UIs a human opens directly."
 
 [ports.categories.desktop]
@@ -13769,7 +13878,7 @@ non_addressable = [
   "chrome_cdp_worker", "cockpit_link", "cpu_node", "daemon_agent",
   "devpod_agent", "igpu", "win_llm_light",
   "firecrawl",
-  "forge_ssh", "guacamole_web", "guacd", "headscale", "hermes_dashboard", "llm_igpu", "rpc_igpu",
+  "forge_ssh", "guacamole_web", "guacd", "open_webui_app", "headscale", "hermes_dashboard", "llm_igpu", "rpc_igpu",
   "k3s_api", "mcp", "model_router", "opencode_gateway", "oscontrol",
   "otelcol_otlp", "piper", "portal_tailnet", "pxe_hub_api", "radosgw", "rdp", "rdp_gnome", "redis", "registry", "registry_internal",
   "windows_rdp", "ssh_wsl",
@@ -14824,7 +14933,8 @@ require_auth = true
 credential = "ttyd"
 
 # Open WebUI's SPA shell is public by design, so the gate probes its API instead: every
-# path must ask for the OWUI login (ENABLE_SIGNUP=False -- accounts are the operator's).
+# path must ask for the OWUI login. Its upstream is mios-owui-signin ([owui.accounts]): accounts are the MiOS
+# accounts, and a person signs in through the Portal's session on the same name, never with a password of Open WebUI.
 [tailscale.serve.routes.open_webui]
 enabled = false
 proto = "https"
@@ -18016,14 +18126,16 @@ cmd = "if [ {mode} = list ]; then mios-apps --json || true; elif [ {mode} = sema
 [verbs.fetch_page]
 section = "Discovery / resolution"
 sig = "url, format"
-desc = "Fetch ONE real target web page content (NEVER pass a search-engine SERP URL like google.com/search or bing.com/search). format='text' (lightweight ~4000 char plain text with automatic deep-extraction escalation on thin/JS pages), 'article-md' (clean markdown of a long article via crawl4ai), or 'index-md' (markdown of a news/listing/index page via firecrawl)."
+desc = "Fetch ONE real target web page content (NEVER pass a search-engine SERP URL like google.com/search or bing.com/search). format='text' (lightweight ~4000 char plain text with automatic deep-extraction escalation on thin/JS pages), 'article-md' (clean markdown of a long article via crawl4ai), 'index-md' (markdown of a news/listing/index page via firecrawl), or 'stealth-md' (the article through Camoufox, a stealth Firefox: slower, only for a page that answered the others with a bot check or nothing)."
 tier = "core"
-cmd = "if [ {format} = 'text' ]; then mios-web-extract -n 4000 {url}; elif [ {format} = 'article-md' ]; then mios-crawl --json --max-chars 20000 {url}; else mios-firecrawl --max-chars 20000 {url}; fi"
+# stealth-md: the Camoufox fetch, kept as an option (the owner's answer of 5 December 02:00). The crawl service
+# refuses it while [services.webtools].camoufox is off.
+cmd = "if [ {format} = 'text' ]; then mios-web-extract -n 4000 {url}; elif [ {format} = 'article-md' ]; then mios-crawl --json --max-chars 20000 {url}; elif [ {format} = 'stealth-md' ]; then mios-crawl --camoufox --json --max-chars 20000 {url}; else mios-firecrawl --max-chars 20000 {url}; fi"
   [verbs.fetch_page.params.url]
   type = "string"
   [verbs.fetch_page.params.format]
   type = "string"
-  enum = ["text", "article-md", "index-md"]
+  enum = ["text", "article-md", "index-md", "stealth-md"]
 
 [verbs.search_store]
 section = "Discovery / resolution"
@@ -19486,9 +19598,12 @@ Environment = [
   "OLLAMA_BASE_URL=http://host.containers.internal:${MIOS_PORTS_LLM_LIGHT:-8500}",
   "WEBUI_NAME=\"MiOS AI\"",
   "ENABLE_SIGNUP=False",
-  "DEFAULT_USER_ROLE=admin",
+  # Accounts come from MiOS ([owui.accounts]): an account Open WebUI would make itself is never an administrator.
+  "DEFAULT_USER_ROLE=${MIOS_OWUI_ACCOUNTS_DEFAULT_ROLE}",
   "DEFAULT_MODELS=${MIOS_OWUI_MODEL_ID}",
-  "PORT=${MIOS_PORTS_OPEN_WEBUI:-8200}",
+  # Loopback only: people and programs reach it through mios-owui-signin on [ports].open_webui.
+  "HOST=${MIOS_NETWORK_LOOPBACK}",
+  "PORT=${MIOS_PORTS_OPEN_WEBUI_APP:-8230}",
   "ENABLE_WEB_SEARCH=True",
   "ENABLE_IMAGE_GENERATION=False",
   "ENABLE_CODE_INTERPRETER=True",
@@ -19520,10 +19635,13 @@ EnvironmentFile = [
   "/etc/mios/hermes/api.env",
   "/etc/mios/install.env",
   "/etc/mios/secrets/open-webui.env",     # this machine's own key for sign-ins, made by mios-secret-init
+  # WEBUI_AUTH_TRUSTED_EMAIL_HEADER: the secret name of the header that signs a person in ([owui.accounts]).
+  "/etc/mios/secrets/open-webui-signin.env",
 ]
 Image = "${MIOS_OPEN_WEBUI_IMAGE:-ghcr.io/open-webui/open-webui:main}"
 Group = "${MIOS_SERVICES_OPEN_WEBUI_GID:-817}"
-# Resolve the host broker group from canonical sysusers identities at projection.
+# The host mios-ai group (the agent folders mounted below, such as cron-director), resolved from the
+# canonical sysusers identities at projection.
 GroupAdd = ["host:mios-ai"]
 Label = [
   "org.opencontainers.image.title=mios-open-webui",
@@ -19543,9 +19661,10 @@ Volume = [
   "/var/lib/mios/cron-director:/var/lib/mios/cron-director:ro",
   "/usr/local/sbin:/usr/local/sbin:ro",
   "/usr/libexec/mios:/usr/libexec/mios:ro",
-  "/var/lib/mios/agent-env:/var/lib/mios/agent-env:ro",
-  "/run/mios-launcher:/run/mios-launcher"
+  "/var/lib/mios/agent-env:/var/lib/mios/agent-env:ro"
 ]
+# No /run/mios-launcher: the MiOS tools reach the desktop through agent-pipe /v1/dispatch on the host
+# (OPENAI_API_BASE_URL), which checks approval, taint, the caller and the signed-in person.
 # Windows drives are not vendor volumes: podman refuses a missing bind source and
 # a Blade has no /mnt/c. On WSL, wsl-init binds the [wsl2.open_webui].drive_mounts
 # that exist through a /run/containers/systemd drop-in.
@@ -20391,6 +20510,8 @@ mios-log-archiver              = ["service-plane"]
 mios-log-streamer              = ["service-plane"]
 mios-mdns-mesh                 = ["service-plane"]
 mios-open-webui                = ["service-plane"]
+mios-owui-signin               = ["service-plane"]   # Open WebUI's address for people: beside it
+mios-owui-accounts             = ["service-plane"]   # Open WebUI's accounts from the MiOS accounts: beside it
 mios-otelcol                   = ["service-plane"]
 mios-login-db                  = ["service-plane"]   # only once the machine has its certificate
 mios-pgvector                  = ["service-plane"]
@@ -23919,6 +24040,10 @@ unit = [
     "tests/test-ui-margin-unify-live.py",
     "tests/test-notifications-glass-unify.py",
     "tests/test-owui-live-tools.py",
+    "tests/test-owui-tools-via-agent-pipe.py",
+    "tests/test-owui-signin.py",
+    "tests/test-close-window-force.py",
+    "tests/test-fetch-page-camoufox.py",
     "tests/test-heavy-resource-guard.py",
     "tests/test-model-router-disconnect.py",
     "tests/test-owui-native-mcp.py",
@@ -24486,7 +24611,7 @@ scope = [
   "usr/libexec/mios/ux/diff_auditor.py", "usr/libexec/mios/ux/focus_audio.py",
   "usr/libexec/mios/ux/gnome_extension.py", "usr/libexec/mios/ux/font_scaler.py",
   "usr/lib/mios/mios_mcp_federation.py", "usr/libexec/mios/mcp/sandbox.py",
-  "usr/lib/mios/mios_oscontrol_client.py",
+  "usr/lib/mios/mios_oscontrol_client.py", "usr/lib/mios/mios_owui_accounts.py",
   "usr/lib/mios/ipc/varlink_activator.py", "usr/libexec/mios/ipc/shm_ring.py",
   "usr/libexec/mios/telemetry/log_archiver.py", "usr/libexec/mios/gpu_arbiter.py",
   "usr/libexec/mios/app/snapshot.py", "usr/libexec/mios/containers/native_storage.py",

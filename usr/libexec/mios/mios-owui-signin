@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+# AI-hint: Open WebUI's front door on [ports].open_webui: passes everything on to Open WebUI on [ports].open_webui_app, and signs a person in through Open WebUI's trusted header only when MiOS knows who it is (the Portal's session, or the kernel naming a person's own program). The header's name is this machine's secret; a client's copy is removed.
+# AI-related: usr/lib/mios/mios_owui_accounts.py, usr/libexec/mios/mios-owui-accounts, usr/lib/mios/mios_callers.py, usr/lib/mios/agent-pipe/mios_pipe/auth.py (/portal/session), mios-owui-signin.service, usr/share/mios/mios.toml
+# AI-functions: local_name, in_own_login, own_page, raw_target, strip, SignIn, main
+"""mios-owui-signin: people sign in to Open WebUI through MiOS.
+
+Open WebUI listens on loopback ([ports].open_webui_app) and reads the address of the person to sign in from a header
+whose name is a secret of this machine (/etc/mios/secrets/open-webui-signin.env, given to this service as a systemd
+credential). This service is Open WebUI's address for everybody ([ports].open_webui). It passes every request on,
+websockets and streamed answers included, and removes any header a client sent under that name. On Open WebUI's
+sign-in ([owui.accounts].signin_paths) it adds the header with the person MiOS knows:
+
+  1. the Portal's session: the caller's Portal cookie, which GET /portal/session checks against PostgreSQL;
+  2. else the kernel: the account that owns the caller's socket on this machine, when mios-owui-accounts lists it as
+     a person ([owui.accounts].people_map) and the socket belongs to that person's own login (systemd's
+     user-<uid>.slice), not to a service that runs under the person's account for others (Forgejo, say). The owner's
+     own browser on the desktop signs in so, but only under a name of this machine ([security].allowlist_hosts, its
+     hostname, an IP address): a website that points its own name at this machine (DNS rebinding) is no Open WebUI.
+
+Only Open WebUI's own page may sign in (its Origin), so another site open in the same browser cannot. A page that
+loads for a different person than before has its stored Open WebUI login cleared, so it signs in again as the one
+who is there now."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import ipaddress
+import os
+import socket
+import sys
+from http.cookies import SimpleCookie
+from urllib.parse import quote, urlsplit
+
+import httpx
+import uvicorn
+from starlette.requests import ClientDisconnect, Request
+from starlette.responses import JSONResponse, StreamingResponse
+from starlette.websockets import WebSocket, WebSocketDisconnect
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib", "mios"))
+import mios_callers  # noqa: E402
+import mios_owui_accounts as accounts  # noqa: E402
+import mios_toml  # noqa: E402
+
+HOP = frozenset({"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers",
+                 "transfer-encoding", "upgrade", "host"})
+PREFIX = "x-mios-signin-"          # every header a client sends under this beginning is removed
+MARK = "mios_owui_person"          # which person this browser's Open WebUI login belongs to
+ANSWER_S = 5
+URL_SAFE = "/%:@!$&'()*+,;=-._~"     # what stays as the client wrote it; only bytes a URL may not hold are quoted
+CGROUPS = "/sys/fs/cgroup/user.slice"   # systemd puts every login of uid N under user-N.slice/
+
+
+def local_name(host: str, names) -> bool:
+    """Whether a browser that sent this Host asked this machine by one of its own names. Any website can point its own
+    name at 127.0.0.1, and its page is then same-origin with what answers there; it can never choose an IP address or
+    one of these names as its Host."""
+    try:
+        name = (urlsplit(f"//{host}").hostname or "").rstrip(".")
+    except ValueError:
+        return False
+    if not name:
+        return False
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        return name in {socket.gethostname().lower(), *(str(n).lower() for n in names or ())}
+
+
+def in_own_login(uid: int, group: int) -> bool:
+    """Whether the control group the kernel named for a socket lies in uid's own logins (user-<uid>.slice): the
+    person's desktop, terminals and own services. A system service that runs as that account (User=) serves others."""
+    if not group:
+        return False
+    pending = [os.path.join(CGROUPS, f"user-{int(uid)}.slice")]
+    try:
+        if os.stat(pending[0]).st_ino == group:
+            return True
+    except OSError:
+        return False
+    while pending:
+        try:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    if entry.is_dir(follow_symlinks=False):
+                        if entry.inode() == group:
+                            return True
+                        pending.append(entry.path)
+        except OSError:
+            continue
+    return False
+
+
+def own_page(headers, scheme: str) -> bool:
+    """Whether Open WebUI's own page sent this, not another site in the same browser. A page cannot choose its Origin.
+    Without one: a browser says where it comes from in Sec-Fetch-Site; a program that is no browser is no other site."""
+    origin = headers.get("origin")
+    if origin is None:
+        return headers.get("sec-fetch-site", "none") in ("none", "same-origin")
+    try:
+        o = urlsplit(origin)
+        here = urlsplit(f"{o.scheme}://{headers.get('host', '')}")
+        default = {"http": 80, "https": 443}.get(o.scheme)
+        return bool(o.hostname) and (o.hostname, o.port or default) == (here.hostname, here.port or default)
+    except ValueError:
+        return False
+
+
+def raw_target(scope) -> str:
+    """The path and query exactly as the client sent them: the decoded path would turn %2F into / and %23 into #."""
+    path = quote(scope.get("raw_path") or scope["path"].encode(), safe=URL_SAFE)
+    query = quote(scope.get("query_string") or b"", safe=URL_SAFE + "?")
+    return path + (f"?{query}" if query else "")
+
+
+def strip(pairs, header: str, cookies: tuple) -> list[tuple[str, str]]:
+    """The client's headers without the secret one (whatever it calls it), hop-by-hop ones and the Portal's cookies."""
+    out, secret = [], header.lower()
+    for key, value in pairs:
+        k = key.lower()
+        if k in HOP or k == secret or k.startswith(PREFIX):
+            continue
+        if k == "cookie":
+            kept = [p.strip() for p in value.split(";")
+                    if p.strip() and p.split("=", 1)[0].strip().removeprefix("__Host-") not in cookies]
+            if not kept:
+                continue
+            value = "; ".join(kept)
+        out.append((key, value))
+    return out
+
+
+class SignIn:
+    """The ASGI app."""
+
+    def __init__(self, cfg: dict, header: str, upstream: str, portal: str):
+        self.cfg, self.header, self.upstream, self.portal = cfg, header, upstream.rstrip("/"), portal.rstrip("/")
+        self.cookies = tuple(cfg.get("portal_cookies") or ())
+        self.key = hashlib.sha256(("mios-owui-signin|" + header).encode()).digest()
+        # A transport, not a client: a client keeps cookies and would give one person's to the next.
+        self.http = httpx.AsyncHTTPTransport(limits=httpx.Limits(max_connections=None, max_keepalive_connections=20))
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            await self.http_request(Request(scope, receive), send)
+        elif scope["type"] == "websocket":
+            await self.websocket(WebSocket(scope, receive, send))
+
+    async def person(self, request) -> str:
+        """The address of the person MiOS knows behind this request, or ""."""
+        # Only the Portal's own cookies go to the Portal: Open WebUI's login stays here.
+        cookie = "; ".join(p.strip() for p in request.headers.get("cookie", "").split(";")
+                           if p.split("=", 1)[0].strip().removeprefix("__Host-") in self.cookies)
+        if cookie:
+            try:
+                answer = await self.http.handle_async_request(httpx.Request(
+                    "GET", f"{self.portal}/portal/session", headers={"cookie": cookie},
+                    extensions={"timeout": {"connect": ANSWER_S, "read": ANSWER_S, "write": ANSWER_S, "pool": ANSWER_S}}))
+                try:
+                    body = json.loads(await answer.aread())
+                finally:
+                    await answer.aclose()
+                if answer.status_code == 200 and body.get("signed_in") is True and body.get("user"):
+                    return accounts.email_for(str(body["user"]), self.cfg)
+            except (httpx.HTTPError, ValueError, AttributeError):
+                pass
+        peer, here = request.scope.get("client"), request.scope.get("server")
+        if peer and here and local_name(request.headers.get("host", ""), self.cfg.get("local_hosts")):
+            found = await asyncio.to_thread(mios_callers.owner, tuple(peer), tuple(here))
+            email = accounts.read_people_map(self.cfg["people_map"]).get(found[0], "") if found else ""
+            if email and await asyncio.to_thread(in_own_login, found[0], found[1]):
+                return email
+        return ""
+
+    def mark(self, email: str) -> str:
+        return hmac.new(self.key, email.encode(), hashlib.sha256).hexdigest()[:32]
+
+    async def http_request(self, request: Request, send):
+        headers = strip(request.headers.items(), self.header, self.cookies)
+        extra, path, method = [], request.url.path, request.method
+        navigation = method == "GET" and "text/html" in request.headers.get("accept", "")
+        # Without the secret header Open WebUI does not take the MiOS sign-in: everything passes on as it is.
+        signin = bool(self.header) and path in self.cfg["signin_paths"] and method == "POST"
+        email = await self.person(request) if (signin or navigation) and self.header else ""
+        if signin:
+            if not email:
+                return await JSONResponse({"detail": "Sign in to the MiOS Portal first, then open Open WebUI again."},
+                                          401, {"Cache-Control": "no-store"})(request.scope, request.receive, send)
+            if not own_page(request.headers, request.url.scheme):
+                return await JSONResponse({"detail": "Only Open WebUI's own page may sign in."}, 403)(
+                    request.scope, request.receive, send)
+            headers.append((self.header, email))
+        if navigation and email:
+            had = SimpleCookie(request.headers.get("cookie", "")).get(MARK)
+            if had is None or not hmac.compare_digest(had.value, self.mark(email)):
+                # Another person used this browser's Open WebUI: its login is theirs. Open WebUI signs in again.
+                extra = [("clear-site-data", '"storage"'), ("set-cookie", "token=; Max-Age=0; Path=/; SameSite=Lax"),
+                         ("set-cookie", f"{MARK}={self.mark(email)}; Path=/; HttpOnly; SameSite=Lax")]
+        headers.append(("host", request.headers.get("host", "")))
+        url = self.upstream + raw_target(request.scope)
+
+        async def body():
+            try:
+                async for piece in request.stream():
+                    yield piece
+            except ClientDisconnect:
+                return
+        has_body = method not in ("GET", "HEAD", "OPTIONS") or "content-length" in request.headers
+        try:
+            upstream = await self.http.handle_async_request(httpx.Request(
+                method, url, headers=headers, content=body() if has_body else None,
+                extensions={"timeout": {"connect": 10, "read": None, "write": None, "pool": None}}))
+        except httpx.HTTPError:
+            return await JSONResponse({"detail": "Open WebUI is not running on this machine."}, 502)(
+                request.scope, request.receive, send)
+        answer = [(k, v) for k, v in upstream.headers.multi_items() if k.lower() not in HOP] + extra
+
+        async def relay():
+            try:
+                async for chunk in upstream.aiter_raw():
+                    yield chunk
+            except httpx.HTTPError:
+                return
+            finally:
+                await upstream.aclose()
+        response = StreamingResponse(relay(), upstream.status_code)
+        response.raw_headers = [(k.encode("latin-1"), v.encode("latin-1")) for k, v in answer]
+        await response(request.scope, request.receive, send)
+
+    async def websocket(self, ws: WebSocket):
+        from websockets.asyncio.client import connect
+        from websockets.exceptions import WebSocketException
+        target = self.upstream.replace("http", "ws", 1) + raw_target(ws.scope)
+        headers = [(k, v) for k, v in strip(ws.headers.items(), self.header, self.cookies)
+                   if not k.lower().startswith("sec-websocket-")]
+        protocols = [p.strip() for p in ws.headers.get("sec-websocket-protocol", "").split(",") if p.strip()]
+        try:
+            upstream = await connect(target, additional_headers=headers, subprotocols=protocols or None,
+                                     max_size=None, open_timeout=10, user_agent_header=None)
+        except (OSError, WebSocketException, asyncio.TimeoutError):
+            return await ws.close(1011)
+        await ws.accept(subprotocol=upstream.subprotocol)
+
+        async def to_upstream():
+            try:
+                while True:
+                    message = await ws.receive()
+                    if message["type"] == "websocket.disconnect":
+                        break
+                    data = message.get("bytes") if message.get("bytes") is not None else message.get("text")
+                    if data is not None:
+                        await upstream.send(data)
+            except (WebSocketDisconnect, WebSocketException, RuntimeError):
+                pass
+            finally:
+                await upstream.close()
+
+        async def to_client():
+            try:
+                async for message in upstream:
+                    await (ws.send_bytes(message) if isinstance(message, bytes) else ws.send_text(message))
+            except (WebSocketException, RuntimeError):
+                pass
+            finally:
+                try:
+                    await ws.close()
+                except RuntimeError:
+                    pass
+        await asyncio.gather(to_upstream(), to_client())
+
+
+def main():
+    data = mios_toml.load_host()
+    cfg = accounts.settings(data)
+    credentials = os.environ.get("CREDENTIALS_DIRECTORY", "")
+    header = accounts.read_header_name(os.path.join(credentials, "open-webui-signin")) if credentials else ""
+    if not header:
+        print("mios-owui-signin: no sign-in header (credential open-webui-signin): nobody is signed in through MiOS",
+              file=sys.stderr, flush=True)
+    loopback, ports = data["network"]["loopback"], data["ports"]
+    app = SignIn(cfg, header, f"http://{loopback}:{ports['open_webui_app']}", f"http://{loopback}:{ports['agent_pipe']}")
+    uvicorn.run(app, host=cfg["listen"], port=int(ports["open_webui"]), ws="websockets", lifespan="off",
+                proxy_headers=False, server_header=False, date_header=False, access_log=False, log_level="warning",
+                timeout_graceful_shutdown=5)
+
+
+if __name__ == "__main__":
+    main()

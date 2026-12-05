@@ -1,38 +1,30 @@
-# AI-hint: Provides typed Python tools for the LLM to directly invoke MiOS shell verbs (launch_app, everything_search, mios_apps, mios_find) via a local Unix sock...
+# AI-hint: Typed Open WebUI tools for the MiOS verbs (open_app, searches, windows, services); every call runs on the host through agent-pipe /v1/dispatch for the signed-in person, never through a socket in the container.
 # AI-doc: usr/share/doc/mios/manual/tools.md
 """
 title: MiOS Verbs
 author: MiOS
-version: 1.1.0
+version: 2.0.0
 description: |
-  Native typed tools exposing the MiOS shell verbs (launch_app,
-  everything_search, mios_apps, mios_find) to the chat model. The
-  model sees them in its tool_calls schema and invokes them
-  directly -- no more `terminal: mios-launch beamng` indirection
-  through the generic shell tool.
+  Native typed tools exposing the MiOS verbs (open_app, launch_app,
+  everything_search, mios_apps, mios_find, windows, services ...) to the
+  chat model, which invokes them directly as tool_calls.
 
-  Dispatch goes through the OPERATOR-side launcher broker (unix
-  socket at /run/mios-launcher/launcher.sock, mode 0666, mounted
-  into the OWUI container by the Quadlet). The broker runs in
-  user@<uid>.service so it inherits full WSLg env (WAYLAND_DISPLAY,
-  WSL2_GUI_APPS_ENABLED=1, WSL_INTEROP=/run/WSL/<pid>_interop, the
-  whole DBUS session). Without that, in-container subprocess of
-  /mnt/m/Programs/Everything/es.exe just returns "no match" -- WSL
-  interop only works in the operator's exec context, not inside
-  podman's isolated namespace.
+  Every call goes to MiOS AI (agent-pipe) on the host, POST /v1/dispatch,
+  at the same address Open WebUI already uses for chat
+  (OPENAI_API_BASE_URL, [ports].agent_pipe). agent-pipe runs the verb
+  from [verbs.*] in mios.toml with the dispatcher every MiOS AI entry
+  point shares: the approval gate (an action that needs the person's OK
+  waits for their "yes" in this chat), taint and permission checks, and
+  the caller check of the kernel. Nothing here talks to the desktop
+  itself: the container has no launcher socket and needs none.
 
-  Broker protocol (per mios-launcher-daemon docstring):
-    "<one line of shell>\\n"           -> fire-and-forget, "OK\\n" reply
-    "CAPTURE: <one line of shell>\\n"  -> sync run, raw stdout+stderr reply
-
-  Operator directive "AI-stack native (Hermes
-  tools???!!)". This is the OWUI-native answer; a parallel follow-up
-  could expose the same verbs as a stdio MCP server.
+  Each call names Open WebUI's signed-in person the way Open WebUI names
+  them on its chat requests (X-OpenWebUI-User-* headers) and this chat
+  (X-OpenWebUI-Chat-Id). A call without a signed-in person is not sent.
 
   Each tool returns structured JSON the model can reason over
-  ({success, target, paths, output, stderr}) so a failure is
-  unambiguous -- prior chats had the model claiming "I tried to
-  launch X" while the shell call had silently failed.
+  ({success, target, paths, output, stderr}); stderr says plainly what
+  failed.
 
 requirements:
   pydantic
@@ -45,9 +37,9 @@ import datetime
 import json
 import os
 import re
-import shlex
 import socket
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Literal, Optional
 
@@ -64,98 +56,15 @@ CloseModeLiteral = Literal["graceful", "force"]
 ScreenshotTargetLiteral = Literal["primary", "active-window", "all-monitors"]
 ScreenshotActionLiteral = Literal["save", "clipboard", "open"]
 
-LAUNCHER_SOCKET = os.environ.get(
-    "MIOS_LAUNCHER_SOCK", "/run/mios-launcher/launcher.sock"
-)
-
-def _broker_send(line: str, timeout: float, capture: bool, max_stdout: int = 12000) -> dict:
-    """Talk to the operator-side launcher broker. Returns a dict the
-    model can reason over deterministically. Never raises."""
-    if not line.strip():
-        return {"success": False, "exit_code": -1,
-                "stdout": "", "stderr": "empty command"}
-    if not os.path.exists(LAUNCHER_SOCKET):
-        return {"success": False, "exit_code": -1, "stdout": "",
-                "stderr": f"launcher broker socket not present at {LAUNCHER_SOCKET} "
-                          "(mios-launcher.service down? container missing the mount?)"}
-    if capture:
-        payload = (f"CAPTURE_JSON: {line}").encode("utf-8") + b"\n"
-    else:
-        payload = line.encode("utf-8") + b"\n"
-    timed_out = False
-    try:
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.settimeout(timeout)
-        s.connect(LAUNCHER_SOCKET)
-        s.sendall(payload)
-        chunks: list[bytes] = []
-        try:
-            while True:
-                buf = s.recv(65536)
-                if not buf:
-                    break
-                chunks.append(buf)
-        except socket.timeout:
-            timed_out = True
-        finally:
-            s.close()
-    except OSError as e:
-        return {"success": False, "exit_code": -1,
-                "stdout": "", "stderr": f"broker connect: {e}"}
-    raw = b"".join(chunks).decode("utf-8", errors="replace").strip()
-    if capture:
-        if timed_out and not raw:
-            return {"success": False, "exit_code": -1,
-                    "stdout": "", "stderr": f"broker timed out after {timeout}s"}
-        if not raw:
-            return {"success": False, "exit_code": -1,
-                    "stdout": "", "stderr": "broker returned empty reply"}
-        try:
-            j = json.loads(raw)
-        except (json.JSONDecodeError, ValueError):
-            j = None
-        if not isinstance(j, dict) or not j:
-            if timed_out:
-                return {"success": False, "exit_code": -1,
-                        "stdout": raw[:max_stdout] if max_stdout > 0 else raw,
-                        "stderr": f"broker timed out after {timeout}s with incomplete reply"}
-            if raw.startswith("ERROR:"):
-                return {"success": False, "exit_code": -1,
-                        "stdout": "", "stderr": raw}
-            return {"success": True, "exit_code": 0,
-                    "stdout": raw[:max_stdout] if max_stdout > 0 else raw, "stderr": ""}
-        exit_code = int(j.get("exit_code", -1))
-        stdout_val = j.get("stdout") or ""
-        return {
-            "success": exit_code == 0,
-            "exit_code": exit_code,
-            "stdout": stdout_val[:max_stdout] if max_stdout > 0 else stdout_val,
-            "stderr": (j.get("stderr") or "")[:4000],
-        }
-    if raw.startswith("OK"):
-        return {"success": True, "exit_code": 0,
-                "stdout": "", "stderr": ""}
-    if timed_out and not raw:
-        return {"success": False, "exit_code": -1,
-                "stdout": "", "stderr": f"broker timed out after {timeout}s"}
-    return {"success": False, "exit_code": -1,
-            "stdout": "", "stderr": raw or "broker returned no reply"}
-
-
-async def _broker_send_async(line: str, timeout: float, capture: bool, max_stdout: int = 12000) -> dict:
-    """Run blocking broker socket I/O off the Open WebUI asyncio event loop.
-
-    Prevents starving UI SSE heartbeats and avoids self-call deadlocks when a
-    brokered CLI (such as mios-knowledge-search) queries Open WebUI's HTTP API.
-    """
-    return await asyncio.to_thread(_broker_send, line, timeout, capture, max_stdout)
+# What a refused or held call reports besides its text; copied into every tool answer.
+_GATE_KEYS = ("hitl_blocked", "hitl_pending", "action_ref", "quarantine_blocked", "pdp_blocked",
+              "quota_blocked", "firewall_blocked", "tainted", "taint_reason", "mios_unavailable")
 
 
 # Open WebUI holds a spec list for this tool that mios-owui-install-tools DERIVES from
 # mios.toml [ai.tool_catalogue] and [owui.verbs_tool]; it appends the name -> verb map
 # below to the installed copy. A listed name without its own method in Tools runs
-# through agent-pipe /v1/dispatch: the dispatcher, approval gate and unavailable
-# reasons every MiOS AI entry point shares.
+# through agent-pipe /v1/dispatch like every method here.
 _CATALOGUE_DISPATCH: dict = {}
 
 
@@ -168,15 +77,47 @@ def _agent_pipe_base() -> str:
     return base[:-3] if base.endswith("/v1") else base
 
 
-def _dispatch_verb(verb: str, args: dict, conversation: str, timeout: float) -> dict:
-    """One verb through agent-pipe /v1/dispatch. Never raises."""
+def _chat_of(metadata: Optional[dict], chat_id: Optional[str] = None) -> str:
+    return str((metadata or {}).get("chat_id") or chat_id or "").strip()[:128]
+
+
+def _person_headers(user: Optional[dict]) -> dict:
+    """Open WebUI's signed-in person, named as Open WebUI names them on its chat requests
+    to MiOS AI ([containers.mios-open-webui] ENABLE_FORWARD_USER_INFO_HEADERS). {} when
+    nobody is signed in."""
+    if not isinstance(user, dict) or not str(user.get("id") or "").strip():
+        return {}
+    headers = {"X-OpenWebUI-User-Id": str(user["id"]).strip()}
+    name = str(user.get("name") or "").strip()
+    if name:
+        headers["X-OpenWebUI-User-Name"] = urllib.parse.quote(name, safe=" ")
+    for key, header in (("email", "X-OpenWebUI-User-Email"), ("role", "X-OpenWebUI-User-Role")):
+        value = str(user.get(key) or "").strip()
+        if value and value.isascii():
+            headers[header] = value
+    return headers
+
+
+def _failed(verb: str, why: str) -> dict:
+    return {"success": False, "tool": verb, "output": "", "exit_code": -1, "stderr": why}
+
+
+def _dispatch_verb(verb: str, args: dict, *, user: Optional[dict], chat: str, timeout: float) -> dict:
+    """One verb through agent-pipe /v1/dispatch, for Open WebUI's signed-in person.
+    Returns agent-pipe's envelope {success, output, stderr, exit_code, ...}. Never raises."""
+    person = _person_headers(user)
+    if not person:
+        return _failed(verb, f"{verb} did not run: Open WebUI did not say who is signed in, and MiOS runs "
+                             "no tool for nobody in particular. Sign in to Open WebUI and ask again.")
     base = _agent_pipe_base()
     if not base:
-        return {"success": False, "stderr": "agent-pipe endpoint unknown (OPENAI_API_BASE_URL unset)"}
-    body = {"tool": verb, "args": args}
-    if conversation:
-        body["conversation"] = conversation
-    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        return _failed(verb, f"{verb} did not run: MiOS AI's address is unknown in this container "
+                             "(OPENAI_API_BASE_URL is not set).")
+    body = {"tool": verb, "args": {k: v for k, v in (args or {}).items() if v is not None}}
+    headers = {"Content-Type": "application/json", "Accept": "application/json", **person}
+    if chat:
+        body["conversation"] = f"openwebui:{chat}"
+        headers["X-OpenWebUI-Chat-Id"] = chat
     key = os.environ.get("OPENAI_API_KEY", "").strip()
     if key:
         headers["Authorization"] = "Bearer " + key
@@ -184,16 +125,48 @@ def _dispatch_verb(verb: str, args: dict, conversation: str, timeout: float) -> 
                                      headers=headers, method="POST")
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            reply = json.loads(response.read().decode("utf-8", errors="replace") or "{}")
+            text = response.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as error:
-        error.close()
-        return {"success": False, "stderr": f"agent-pipe dispatch: HTTP {error.code}"}
-    except (OSError, ValueError) as error:
-        return {"success": False, "stderr": f"agent-pipe dispatch: {type(error).__name__}"}
-    return reply if isinstance(reply, dict) else {"success": False, "stderr": "agent-pipe dispatch: bad reply"}
+        try:
+            raw = error.read().decode("utf-8", errors="replace")
+        finally:
+            error.close()
+        try:
+            said = json.loads(raw)
+        except ValueError:
+            said = None
+        if isinstance(said, dict) and ("success" in said or "stderr" in said):
+            return {**_failed(verb, ""), **said}
+        why = (said.get("error") or said.get("detail")) if isinstance(said, dict) else raw.strip()
+        return _failed(verb, f"MiOS AI refused {verb} (HTTP {error.code}): {str(why or error.reason)[:400]}")
+    except (socket.timeout, TimeoutError):
+        return _failed(verb, f"MiOS AI did not answer within {timeout:.0f} s for {verb}; it may still be "
+                             "running, so check before asking for it again.")
+    except urllib.error.URLError as error:
+        return _failed(verb, f"{verb} did not run: MiOS AI at {base} could not be reached ({error.reason}).")
+    except OSError as error:
+        return _failed(verb, f"{verb} did not run: MiOS AI at {base} could not be reached ({error}).")
+    try:
+        reply = json.loads(text or "{}")
+    except ValueError:
+        return _failed(verb, f"MiOS AI's answer for {verb} was not JSON: {text[:200]}")
+    if not isinstance(reply, dict):
+        return _failed(verb, f"MiOS AI's answer for {verb} was not a JSON object.")
+    reply.setdefault("success", False)
+    reply["output"] = str(reply.get("output") or "")
+    reply["stderr"] = str(reply.get("stderr") or reply.get("error") or "")
+    if not reply["success"] and not reply["stderr"]:
+        reply["stderr"] = f"{verb} failed (exit code {reply.get('exit_code', 'unknown')}) without saying why."
+    return reply
+
+
+def _gate(result: dict) -> dict:
+    """The gate fields of a dispatch answer, for a tool's own JSON."""
+    return {key: result[key] for key in _GATE_KEYS if key in result}
+
 
 def _parse_launch_receipt(out: str) -> Optional[dict]:
-    """Extract the structured JSON launch receipt from broker stdout, if present."""
+    """Extract the structured JSON launch receipt from a verb's output, if present."""
     for line in reversed((out or "").splitlines()):
         s = line.strip()
         if s.startswith("{") and s.endswith("}"):
@@ -208,7 +181,7 @@ def _parse_launch_receipt(out: str) -> Optional[dict]:
 
 def _format_launch_result(result: dict) -> dict:
     """Build an accurate, non-retry-inducing launch result from mios-launch/mios-windows."""
-    out = (result.get("stdout") or "").strip()
+    out = (result.get("output") or "").strip()
     stderr = result.get("stderr", "")
     receipt = _parse_launch_receipt(out)
     target = ""
@@ -248,8 +221,9 @@ def _format_launch_result(result: dict) -> dict:
     payload: dict = {
         "success": success,
         "target": target,
-        "broker_output": out[:600],
+        "output": out[:600],
         "stderr": stderr,
+        **_gate(result),
     }
     if status:
         payload["status"] = status
@@ -294,7 +268,7 @@ _INTERSTITIAL_MARKERS = (
 
 
 def _parse_json_stdout(raw: str) -> Optional[dict]:
-    """Parse structured JSON object from broker stdout, tolerating stray log
+    """Parse a structured JSON object from a verb's output, tolerating stray log
     lines before or after the JSON payload."""
     text = (raw or "").strip()
     if not text:
@@ -373,86 +347,75 @@ def _clean_page_text(text: str) -> str:
     return cleaned or s.strip()
 
 
+def _paths(output: str) -> list:
+    """File paths from a search verb's JSON envelope ({results:[{path}]}), else one per line."""
+    parsed = _parse_json_stdout(output)
+    if isinstance(parsed, dict) and isinstance(parsed.get("results"), list):
+        return [str(r.get("path")) for r in parsed["results"] if isinstance(r, dict) and r.get("path")]
+    return [line for line in (output or "").splitlines() if line.strip()]
+
+
 class Tools:
     class Valves(BaseModel):
         ENABLED: bool = Field(
             default=True,
             description="Master on/off for all MiOS verbs.",
         )
-        LAUNCH_TIMEOUT_S: float = Field(
-            default=45.0,
-            description="Timeout for launch_app/open_app dispatch and executor window verification (matches mios-windows executor 45s verify budget for Steam/UWP/GUI apps).",
-        )
-        SEARCH_TIMEOUT_S: float = Field(
-            default=20.0,
-            description="Timeout for everything_search (Voidtools es.exe; sub-100ms typical).",
-        )
-        INVENTORY_TIMEOUT_S: float = Field(
-            default=60.0,
-            description="Timeout for mios_apps inventory (rebuilds Windows app cache on first call after wipe; can take ~30s).",
-        )
         DISPATCH_TIMEOUT_S: float = Field(
             default=120.0,
-            description="Timeout for a catalogue verb run through agent-pipe /v1/dispatch.",
+            description="How long a call waits for MiOS AI (agent-pipe /v1/dispatch). agent-pipe "
+                        "bounds each verb itself ([ai.tool_catalogue] time limits).",
         )
 
     def __init__(self) -> None:
         self.valves = self.Valves()
 
+    def _off(self) -> str:
+        return json.dumps({"success": False, "stderr": "MiOS verbs are turned off in this tool's valves"})
+
+    async def _run(self, verb: str, args: dict, user: Optional[dict], metadata: Optional[dict],
+                   chat_id: Optional[str] = None) -> dict:
+        """Run one verb on the host through agent-pipe, off Open WebUI's event loop."""
+        return await asyncio.to_thread(_dispatch_verb, verb, args, user=user,
+                                       chat=_chat_of(metadata, chat_id),
+                                       timeout=self.valves.DISPATCH_TIMEOUT_S)
+
     def __getattr__(self, name: str):
         """A derived catalogue name without its own method: dispatch it through
         agent-pipe under this chat's conversation key, so an approval-gated call
-        is released by the operator's "yes" in the same chat."""
+        is released by the person's "yes" in the same chat."""
         entry = _CATALOGUE_DISPATCH.get(name) if not name.startswith("_") else None
         if not isinstance(entry, dict) or not entry.get("verb"):
             raise AttributeError(name)
         verb = str(entry["verb"])
 
-        async def _call(__metadata__: Optional[dict] = None, __chat_id__: Optional[str] = None,
-                        **kwargs) -> str:
+        async def _call(__user__: Optional[dict] = None, __metadata__: Optional[dict] = None,
+                        __chat_id__: Optional[str] = None, **kwargs) -> str:
             if not self.valves.ENABLED:
-                return json.dumps({"success": False, "stderr": "MiOS verbs disabled by valve"})
-            chat = str((__metadata__ or {}).get("chat_id") or __chat_id__ or "").strip()
-            conversation = f"openwebui:{chat[:128]}" if chat else ""
+                return self._off()
             args = {k: v for k, v in kwargs.items() if not k.startswith("__") and v is not None}
-            result = await asyncio.to_thread(_dispatch_verb, verb, args, conversation,
-                                             self.valves.DISPATCH_TIMEOUT_S)
-            return json.dumps(result)
+            return json.dumps(await self._run(verb, args, __user__, __metadata__, __chat_id__))
 
         _call.__name__ = name
         _call.__doc__ = str(entry.get("doc") or name)
         return _call
 
-    async def launch_app(self, name: str, __user__: Optional[dict] = None) -> str:
-        """Launch a MiOS-registered app by short name (SIDE-EFFECT WRITE
-        action -- actually starts the application). NEVER call this just
-        to check whether an app is installed; use read-only `mios_apps`
-        or `mios_find` for installation checks.
+    async def launch_app(self, name: str, __user__: Optional[dict] = None,
+                         __metadata__: Optional[dict] = None) -> str:
+        """Launch an installed app (SIDE-EFFECT WRITE action -- actually starts
+        the application). NEVER call this just to check whether an app is
+        installed; use read-only `mios_apps` or `mios_find` for that.
 
-        Resolves through the canonical mios-launch chain (internal-service
-        alias -> URL/URI literal -> Windows GUI shortname -> Windows games
-        inventory -> MiOS shim -> Linux GUI -> plain CLI). Steam, Epic,
-        GOG, Xbox, Battle.net games all dispatch via the Windows
-        protocol handler.
-
-        Uses the launcher broker's CAPTURE mode so the resolved target
-        line ("mios-launch: <DisplayName> -> <cmd>") comes back and the
-        tool can surface it. Launch is still detached on the broker
-        side -- mios-launch exec's into mios-windows which Start-Process
-        the URI; the protocol handler takes over and returns instantly.
-
-        :param name: App short name. Case-insensitive substring matches
-            against the Windows games inventory; exact for shortnames.
-            Examples: "beamng", "notepad", "chromedev", "marvel rivals".
-        :return: JSON string with {success, target, stderr}.
-            success=true means the launch was DISPATCHED (the protocol
-            handler took over); the app may take seconds to render its
-            window.
+        :param name: Only the app's own name (or a full path, or a scheme://
+            URI), exactly as the person said it or as `mios_find` reports it.
+            Words of the request that say where, when or how to open it are
+            not part of the name.
+        :return: JSON {success, target, output, stderr}. success=true means the
+            launch was dispatched; the app may take seconds to show its window.
         """
         if not self.valves.ENABLED:
-            return json.dumps({"success": False, "stderr": "MiOS verbs disabled by valve"})
-        cmd = f"mios-launch {shlex.quote(name)}"
-        result = await _broker_send_async(cmd, timeout=self.valves.LAUNCH_TIMEOUT_S, capture=True)
+            return self._off()
+        result = await self._run("open_app", {"name": name}, __user__, __metadata__)
         return json.dumps(_format_launch_result(result))
 
     async def everything_search(
@@ -461,12 +424,12 @@ class Tools:
         limit: int = 10,
         ext: str = "",
         __user__: Optional[dict] = None,
+        __metadata__: Optional[dict] = None,
     ) -> str:
         """Search the Windows NTFS index via Voidtools Everything CLI.
-        Returns one Windows path per stdout line. Sub-100ms typical;
-        covers EVERY mounted NTFS drive. ALWAYS prefer this over
-        recursive `find` / `dir /s` / `Get-ChildItem -Recurse` when
-        looking for any file or installation on the host.
+        Sub-100ms typical; covers EVERY mounted NTFS drive. ALWAYS prefer
+        this over recursive `find` / `dir /s` / `Get-ChildItem -Recurse`
+        when looking for any file or installation on the host.
 
         :param query: Everything query string. Supports substring,
             wildcards ("BeamNG*.exe"), path filters ("path:steamapps"),
@@ -477,18 +440,14 @@ class Tools:
         :return: JSON string with {success, paths[], count, stderr}.
         """
         if not self.valves.ENABLED:
-            return json.dumps({"success": False, "stderr": "MiOS verbs disabled by valve"})
-        cmd = f"mios-everything {shlex.quote(query)} -n {int(limit)}"
+            return self._off()
+        args = {"query": query, "limit": int(limit)}
         if ext.strip():
-            cmd += f" -ext {shlex.quote(ext.strip())}"
-        result = await _broker_send_async(cmd, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
-        paths = [p for p in (result.get("stdout") or "").splitlines() if p.strip()]
-        return json.dumps({
-            "success": result["success"] and bool(paths),
-            "paths": paths,
-            "count": len(paths),
-            "stderr": result.get("stderr", ""),
-        })
+            args["ext"] = ext.strip()
+        result = await self._run("everything_search", args, __user__, __metadata__)
+        paths = _paths(result["output"])
+        return json.dumps({"success": bool(result["success"]) and bool(paths), "paths": paths,
+                           "count": len(paths), "stderr": result["stderr"], **_gate(result)})
 
     async def fs_search(
         self,
@@ -498,12 +457,10 @@ class Tools:
         path: str = "",
         type: str = "",
         __user__: Optional[dict] = None,
+        __metadata__: Optional[dict] = None,
     ) -> str:
-        """Search the Linux filesystem inside the MiOS-DEV / host environment.
-        Returns one absolute Linux path per stdout line. Backend prefers
-        plocate (sub-100ms) -> locate -> find (POSIX fallback). Default
-        scope: /usr /etc /var/lib /opt /home /root /var/log /usr/share/mios
-        /var/lib/mios. Skips /proc /sys /run /dev /tmp /mnt /var/cache.
+        """Search the Linux filesystem of this MiOS host. Backend prefers
+        plocate (sub-100ms) -> locate -> find (POSIX fallback).
 
         :param query: substring (case-insensitive) on basename or full path.
         :param limit: max results (default 20).
@@ -513,28 +470,22 @@ class Tools:
         :return: JSON string with {success, paths[], count, stderr}.
         """
         if not self.valves.ENABLED:
-            return json.dumps({"success": False, "stderr": "MiOS verbs disabled by valve"})
-        cmd = f"mios-locate {shlex.quote(query)} -n {int(limit)}"
-        if ext.strip():
-            cmd += f" -ext {shlex.quote(ext.strip())}"
-        if path.strip():
-            cmd += f" -path {shlex.quote(path.strip())}"
-        if type.strip() in ("f", "d"):
-            cmd += f" -type {type.strip()}"
-        result = await _broker_send_async(cmd, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
-        paths = [p for p in (result.get("stdout") or "").splitlines() if p.strip()]
-        return json.dumps({
-            "success": result["success"] and bool(paths),
-            "paths": paths,
-            "count": len(paths),
-            "stderr": result.get("stderr", ""),
-        })
+            return self._off()
+        args = {"query": query, "limit": int(limit)}
+        for key, value in (("ext", ext), ("path", path), ("type", type)):
+            if value.strip():
+                args[key] = value.strip()
+        result = await self._run("fs_search", args, __user__, __metadata__)
+        paths = _paths(result["output"])
+        return json.dumps({"success": bool(result["success"]) and bool(paths), "paths": paths,
+                           "count": len(paths), "stderr": result["stderr"], **_gate(result)})
 
     async def web_search(
         self,
         query: str,
         limit: int = 5,
         __user__: Optional[dict] = None,
+        __metadata__: Optional[dict] = None,
     ) -> str:
         """Search the WEB via the local, self-hosted SearXNG metasearch.
 
@@ -544,32 +495,23 @@ class Tools:
         knowledge -- any question whose answer is not a file on this
         machine. Returns real fetched results so the model can cite the
         source. NEVER invent a live fact (weather, an event schedule, a
-        price) when this tool can fetch it; a current/world question
-        answered from memory is the stale-data / fabrication defect.
+        price) when this tool can fetch it.
 
         This is NOT file search -- everything_search / fs_search /
-        directory_lookup find FILES on disk and return nothing useful
-        for a knowledge or current-events query.
+        directory_lookup find FILES on disk.
 
         :param query: the natural-language search query. For "latest",
-            "newest", or "recent" topics, always use the live current year
-            (never an outdated past year).
+            "newest", or "recent" topics, always use the live current year.
         :param limit: max results to return (default 5).
         :return: JSON {success, query, count, answers[], infoboxes[],
-            results:[{title,url,content}]}. success=false with an
-            `error` field when the web / SearXNG is unreachable -- in
-            that case say you could not reach the web; do NOT fabricate.
+            results:[{title,url,content}]}. success=false with `stderr`
+            when the web / SearXNG is unreachable -- then say you could not
+            reach the web; do NOT fabricate.
         """
         if not self.valves.ENABLED:
-            return json.dumps({"success": False, "stderr": "MiOS verbs disabled by valve"})
-        cmd = f"mios-web-search -n {int(limit)} {shlex.quote(query)}"
-        result = await _broker_send_async(
-            cmd,
-            timeout=max(self.valves.SEARCH_TIMEOUT_S, 20),
-            capture=True,
-            max_stdout=65536,
-        )
-        out = (result.get("stdout") or "").strip()
+            return self._off()
+        result = await self._run("web_search", {"query": query, "limit": int(limit)}, __user__, __metadata__)
+        out = result["output"].strip()
         parsed = _parse_json_stdout(out)
         if isinstance(parsed, dict):
             today = datetime.date.today()
@@ -585,22 +527,22 @@ class Tools:
                     f"try another URL from results[] or refine web_search with {today.year}). "
                     "NEVER invent, pad, or fabricate items from pre-2025 training memory."
                 )
-            return json.dumps(parsed)
-        return json.dumps({
-            "success": False,
-            "raw": out[:2000],
-            "stderr": result.get("stderr", ""),
-        })
+            return json.dumps({**parsed, **_gate(result)})
+        return json.dumps({"success": False, "raw": out[:2000],
+                           "stderr": result["stderr"] or "web search returned no readable results",
+                           **_gate(result)})
 
     async def fetch_page(
         self,
         url: str,
         max_chars: int = 4000,
+        stealth: bool = False,
         __user__: Optional[dict] = None,
+        __metadata__: Optional[dict] = None,
     ) -> str:
-        """Fetch and extract the actual readable content of ONE web page URL
-        (fast HTML extraction with automatic Crawl4AI Chrome-CDP / Camoufox
-        and self-hosted Firecrawl fallback for JS-rendered pages).
+        """Fetch and extract the readable content of ONE web page URL (fast
+        text extraction, escalating to markdown renderers for JS-rendered
+        or listing pages, and last to Camoufox, a stealth Firefox).
 
         USE THIS right after `web_search` whenever a search snippet is
         truncated, refers to a list/article/release notes without showing the
@@ -610,11 +552,13 @@ class Tools:
         :param url: Concrete http:// or https:// URL to fetch and read.
         :param max_chars: Maximum characters of extracted text/markdown to
             return (default 4000, capped at 12000).
+        :param stealth: True fetches through Camoufox at once (slow). Use it
+            when the page answered before with a bot check or nothing.
         :return: JSON {success, url, title, published_date, engine, content,
             current_date, grounding_rule, stderr}.
         """
         if not self.valves.ENABLED:
-            return json.dumps({"success": False, "stderr": "MiOS verbs disabled by valve"})
+            return self._off()
         clean_url = (url or "").strip()
         if not clean_url.lower().startswith(("http://", "https://")):
             return json.dumps({
@@ -623,136 +567,55 @@ class Tools:
                 "stderr": "fetch_page requires an absolute http:// or https:// URL (call web_search first to find URLs).",
             })
         cap = max(500, min(12000, int(max_chars or 4000)))
-        raw_cap = max(cap * 4, 16000)
-        crawl_cap = max(cap * 6, 64000)
-        broker_cap = 262144
-
         title = ""
         published_date = ""
         content = ""
-        engine = "web_extract"
+        engine = ""
         tried: list[str] = []
         tier_errors: list[str] = []
-
-        # Tier 1: fast HTML extractor
-        tried.append("web_extract")
-        ext_cmd = f"mios-web-extract -n {raw_cap} {shlex.quote(clean_url)}"
-        ext_res = await _broker_send_async(
-            ext_cmd,
-            timeout=max(self.valves.SEARCH_TIMEOUT_S, 20),
-            capture=True,
-            max_stdout=broker_cap,
-        )
-        ext_json = _parse_json_stdout(ext_res.get("stdout") or "")
-        if isinstance(ext_json, dict):
-            title = str(ext_json.get("title") or "").strip()
-            published_date = str(
-                ext_json.get("published_date") or ext_json.get("modified_date") or ""
-            ).strip()
-            if ext_json.get("success"):
-                cand = _clean_page_text(
-                    str(ext_json.get("article_text") or ext_json.get("content") or "").strip()
-                )
-                if cand and not _is_bot_interstitial(cand):
-                    content = cand
-                elif cand:
-                    tier_errors.append("web_extract: blocked by site verification interstitial")
-            elif ext_json.get("error"):
-                tier_errors.append(f"web_extract: {str(ext_json.get('error'))[:160]}")
-        elif ext_res.get("stderr"):
-            tier_errors.append(f"web_extract: {str(ext_res.get('stderr'))[:160]}")
-
-        # Tier 2a: Crawl4AI (Chrome CDP -> automatic Camoufox inside service)
-        crawl_engine = ""
-        if len(content) < 250:
-            tried.append("crawl4ai")
-            crawl_cmd = (
-                f"mios-crawl --json --max-chars {crawl_cap} --timeout 25 {shlex.quote(clean_url)}"
-            )
-            crawl_res = await _broker_send_async(
-                crawl_cmd,
-                timeout=max(self.valves.LAUNCH_TIMEOUT_S, 35),
-                capture=True,
-                max_stdout=broker_cap,
-            )
-            crawl_json = _parse_json_stdout(crawl_res.get("stdout") or "")
-            if isinstance(crawl_json, dict):
-                crawl_engine = str(crawl_json.get("engine") or "")
-                if crawl_json.get("success"):
-                    c_md = _clean_page_text(str(crawl_json.get("markdown") or "").strip())
-                    if c_md and not _is_bot_interstitial(c_md) and len(c_md) > len(content):
-                        content = c_md
-                        title = str(crawl_json.get("title") or title).strip()
-                        engine = crawl_engine or "crawl4ai"
-                    elif c_md and _is_bot_interstitial(c_md):
-                        tier_errors.append(f"{crawl_engine or 'crawl4ai'}: site verification interstitial")
-                elif crawl_json.get("error"):
-                    tier_errors.append(f"crawl4ai: {str(crawl_json.get('error'))[:160]}")
-            elif crawl_res.get("stderr"):
-                tier_errors.append(f"crawl4ai: {str(crawl_res.get('stderr'))[:160]}")
-
-        # Tier 2b: explicit Camoufox retry if Chrome CDP returned thin/empty content
-        if len(content) < 250 and "camoufox" not in crawl_engine.lower():
-            tried.append("camoufox")
-            cam_cmd = (
-                f"mios-crawl --camoufox --json --max-chars {crawl_cap} --timeout 35 {shlex.quote(clean_url)}"
-            )
-            cam_res = await _broker_send_async(
-                cam_cmd,
-                timeout=max(self.valves.LAUNCH_TIMEOUT_S, 45),
-                capture=True,
-                max_stdout=broker_cap,
-            )
-            cam_json = _parse_json_stdout(cam_res.get("stdout") or "")
-            if isinstance(cam_json, dict) and cam_json.get("success"):
-                cam_md = _clean_page_text(str(cam_json.get("markdown") or "").strip())
-                if cam_md and not _is_bot_interstitial(cam_md) and len(cam_md) > len(content):
-                    content = cam_md
-                    title = str(cam_json.get("title") or title).strip()
-                    engine = str(cam_json.get("engine") or "camoufox")
-                elif cam_md and _is_bot_interstitial(cam_md):
-                    tier_errors.append("camoufox: site verification interstitial")
-            elif isinstance(cam_json, dict) and cam_json.get("error"):
-                tier_errors.append(f"camoufox: {str(cam_json.get('error'))[:160]}")
-            elif cam_res.get("stderr"):
-                tier_errors.append(f"camoufox: {str(cam_res.get('stderr'))[:160]}")
-
-        # Tier 3: self-hosted Firecrawl fallback
-        if len(content) < 250:
-            tried.append("firecrawl")
-            fc_cmd = (
-                f"mios-firecrawl --json --max-chars {crawl_cap} --timeout 25 {shlex.quote(clean_url)}"
-            )
-            fc_res = await _broker_send_async(
-                fc_cmd,
-                timeout=max(self.valves.LAUNCH_TIMEOUT_S, 35),
-                capture=True,
-                max_stdout=broker_cap,
-            )
-            fc_json = _parse_json_stdout(fc_res.get("stdout") or "")
-            if isinstance(fc_json, dict) and fc_json.get("success"):
-                f_md = _clean_page_text(str(fc_json.get("markdown") or "").strip())
-                if f_md and not _is_bot_interstitial(f_md) and len(f_md) > len(content):
-                    content = f_md
-                    title = str(fc_json.get("title") or title).strip()
-                    engine = str(fc_json.get("engine") or "firecrawl")
-                elif f_md and _is_bot_interstitial(f_md):
-                    tier_errors.append("firecrawl: site verification interstitial")
-            elif isinstance(fc_json, dict) and fc_json.get("error"):
-                tier_errors.append(f"firecrawl: {str(fc_json.get('error'))[:160]}")
-            elif fc_res.get("stderr"):
-                tier_errors.append(f"firecrawl: {str(fc_res.get('stderr'))[:160]}")
-
+        gate: dict = {}
+        # The [verbs.fetch_page] formats, lightest first: plain text, then the markdown of a
+        # listing page, then a rendered article (the order the MiOS AI chat escalates in), and
+        # last the same article through Camoufox, for a page that refuses the others.
+        for fmt in (("stealth-md",) if stealth else ("text", "index-md", "article-md", "stealth-md")):
+            if len(content) >= 250:
+                break
+            tried.append(fmt)
+            result = await self._run("fetch_page", {"url": clean_url, "format": fmt}, __user__, __metadata__)
+            gate = _gate(result) or gate
+            out = result["output"].strip()
+            parsed = _parse_json_stdout(out)
+            if isinstance(parsed, dict):
+                title = str(parsed.get("title") or title).strip()
+                published_date = published_date or str(
+                    parsed.get("published_date") or parsed.get("modified_date") or "").strip()
+                if parsed.get("success") is False or parsed.get("ok") is False:
+                    tier_errors.append(f"{fmt}: {str(parsed.get('error') or result['stderr'] or 'failed')[:160]}")
+                    continue
+                text = str(parsed.get("article_text") or parsed.get("content")
+                           or parsed.get("markdown") or "").strip()
+                found_engine = str(parsed.get("engine") or "")
+            elif result["success"] and out and not out.startswith("{"):
+                text, found_engine = out, ""
+            else:
+                tier_errors.append(f"{fmt}: {(result['stderr'] or 'no readable content')[:160]}")
+                continue
+            cand = _clean_page_text(text)
+            if cand and _is_bot_interstitial(cand):
+                tier_errors.append(f"{fmt}: blocked by a site verification page")
+            elif len(cand) > len(content):
+                content, engine = cand, found_engine or fmt
         if not content:
             err_msg = "; ".join(tier_errors) or "Page returned no extractable content."
             return json.dumps({
                 "success": False,
                 "url": clean_url,
-                "engine": tried[-1] if tried else engine,
+                "engine": tried[-1] if tried else "",
                 "tried_engines": tried,
                 "stderr": (
                     f"{err_msg[:360]} Try a different URL from web_search results instead of retrying this URL."
                 )[:460],
+                **gate,
             })
         today = datetime.date.today()
         return json.dumps({
@@ -761,6 +624,7 @@ class Tools:
             "title": title,
             "published_date": published_date,
             "engine": engine,
+            "tried_engines": tried,
             "chars": len(content[:cap]),
             "content": content[:cap],
             "current_date": today.isoformat(),
@@ -770,35 +634,33 @@ class Tools:
                 f"and cite [{title or clean_url}]({clean_url}). "
                 "Do NOT invent or pad details from pre-2025 training memory."
             ),
+            **gate,
         })
 
     async def mios_apps(
         self,
         filter: str = "",
         __user__: Optional[dict] = None,
+        __metadata__: Optional[dict] = None,
     ) -> str:
         """Inventory installed apps across all sources (Steam, Epic,
         Xbox/Microsoft Store, flatpak, RPM with .desktop, Windows
         shortcuts, MiOS shims, CLIs). Cached 5 minutes.
 
         :param filter: Case-insensitive substring filter on app names.
-            Supports comma-separated keywords (e.g. "app1,app2") to check
-            multiple specific apps in ONE small response. Pass ONLY the
-            exact app name(s) you are checking for installation -- never
-            filter on an unrelated app from another part of the prompt.
+            Supports comma-separated names (e.g. "app1,app2") to check
+            several specific apps in ONE small response. Pass ONLY the
+            app name(s) you are checking for.
         :return: JSON string with {success, output, stderr} where
-            output is the formatted matching inventory lines.
+            output is the matching inventory.
         """
         if not self.valves.ENABLED:
-            return json.dumps({"success": False, "stderr": "MiOS verbs disabled by valve"})
+            return self._off()
         raw_filter = (filter or "").strip()
         terms = [t.strip().lower() for t in raw_filter.replace("|", ",").split(",") if t.strip()]
-        if len(terms) == 1:
-            cmd = f"mios-apps --filter {shlex.quote(terms[0])}"
-        else:
-            cmd = "mios-apps"
-        result = await _broker_send_async(cmd, timeout=self.valves.INVENTORY_TIMEOUT_S, capture=True)
-        out = result.get("stdout") or ""
+        args = {"filter": terms[0]} if len(terms) == 1 else {}
+        result = await self._run("mios_apps", args, __user__, __metadata__)
+        out = result["output"]
         if len(terms) > 1:
             matched: list[str] = []
             current_hdr = ""
@@ -820,7 +682,8 @@ class Tools:
         payload: dict = {
             "success": result["success"],
             "output": out[:max_chars],
-            "stderr": result.get("stderr", ""),
+            "stderr": result["stderr"],
+            **_gate(result),
         }
         if truncated:
             payload["truncated"] = True
@@ -828,26 +691,19 @@ class Tools:
             payload["hint"] = "Output truncated. Pass filter='term1,term2' to check specific apps."
         return json.dumps(payload)
 
-    async def mios_find(self, name: str, __user__: Optional[dict] = None) -> str:
-        """Look up an app's launch info across all MiOS-known sources.
-        Faster than mios_apps when you just need ONE app's metadata
-        (~60ms vs ~2s). Returns the launch command + source category
-        if found.
+    async def mios_find(self, name: str, __user__: Optional[dict] = None,
+                        __metadata__: Optional[dict] = None) -> str:
+        """Look up ONE app's launch info across all MiOS-known sources
+        (~60ms). Returns the launch command + source category if found.
 
-        :param name: App short name or display-name substring.
+        :param name: The app's name or a part of it.
         :return: JSON string with {success, output, stderr}.
-            If found, output is the launch hint; if not, suggested
-            next steps (try everything_search with broader query, etc.).
         """
         if not self.valves.ENABLED:
-            return json.dumps({"success": False, "stderr": "MiOS verbs disabled by valve"})
-        cmd = f"mios-find {shlex.quote(name)}"
-        result = await _broker_send_async(cmd, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
-        return json.dumps({
-            "success": result["success"],
-            "output": (result.get("stdout") or "")[:4000],
-            "stderr": result.get("stderr", ""),
-        })
+            return self._off()
+        result = await self._run("mios_find", {"name": name}, __user__, __metadata__)
+        return json.dumps({"success": result["success"], "output": result["output"][:4000],
+                           "stderr": result["stderr"], **_gate(result)})
 
     async def knowledge_search(
         self,
@@ -855,45 +711,31 @@ class Tools:
         collection: str = "",
         top_k: int = 5,
         __user__: Optional[dict] = None,
+        __metadata__: Optional[dict] = None,
     ) -> str:
-        """Search OWUI's RAG knowledge collections for chunks
-        relevant to `query`. Use this when the operator references
-        prior conversations, the MiOS documentation, project notes,
-        or any context that lives in a knowledge collection. Hits
-        come back with {score, source, snippet} so the model can
-        cite the source in its reply.
+        """Search OWUI's RAG knowledge collections for chunks relevant to
+        `query`. Use this when the person refers to prior conversations, the
+        MiOS documentation, project notes, or any context that lives in a
+        knowledge collection. Hits come back with {score, source, snippet}
+        so the reply can cite the source.
 
-        Unlike OWUI's automatic pre-LLM RAG (which fires once per
-        turn against the user prompt verbatim), this verb lets the
-        agent issue ADDITIONAL queries with refined wording mid-
-        tool-loop -- so a multi-step reasoning chain can pull
-        targeted context after running other tools first (e.g.
-        list installed games via mios_apps, then knowledge_search
-        for the operator's prior notes about those games).
-
-        :param query: The natural-language query string. Embedded
-            via OWUI's configured embedding model.
-        :param collection: Collection name OR id to scope the
-            search. Empty = search all known collections.
+        :param query: The natural-language query string.
+        :param collection: Collection name OR id to scope the search.
+            Empty = search all known collections.
         :param top_k: Number of chunks to return (1-20, default 5).
-        :return: JSON string with {ok, query, collection,
-            collection_id, hits:[{score, source, snippet}, ...]}.
+        :return: JSON string with {ok, query, collection, collection_id,
+            hits:[{score, source, snippet}, ...]}.
         """
         if not self.valves.ENABLED:
-            return json.dumps({"success": False, "stderr": "MiOS verbs disabled by valve"})
+            return self._off()
         if not query.strip():
             return json.dumps({"success": False, "stderr": "query is required"})
-        top_k = max(1, min(20, int(top_k)))
-        cmd = (f"mios-knowledge-search --json "
-               f"--top-k {top_k} "
-               f"{shlex.quote(query)}")
+        args = {"query": query, "top_k": max(1, min(20, int(top_k)))}
         if collection.strip():
-            cmd += f" --collection {shlex.quote(collection.strip())}"
-        result = await _broker_send_async(cmd, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
-        return (result.get("stdout") or "").strip() or json.dumps({
-            "success": False,
-            "stderr": (result.get("stderr") or "")[:400],
-        })
+            args["collection"] = collection.strip()
+        result = await self._run("knowledge_search", args, __user__, __metadata__)
+        return result["output"].strip() or json.dumps({"success": False, "stderr": result["stderr"][:400],
+                                                       **_gate(result)})
 
     async def directory_lookup(
         self,
@@ -903,18 +745,14 @@ class Tools:
         kind: str = "",
         limit: int = 20,
         __user__: Optional[dict] = None,
+        __metadata__: Optional[dict] = None,
     ) -> str:
         """Query the cached filesystem map mios-daemon maintains in
-        Postgres + pgvector. Sub-100ms typical (DB query) vs the 60ms+ live
-        mios-find / fs_search. The map is rebuilt every 15 min from
-        operator-configured roots (vendor MiOS dirs + operator
-        home + Windows mounts) and carries one-line summaries for
-        text-shaped files so the model can rank relevance before
-        opening each hit.
-
-        Use this FIRST when the operator asks about a file or
-        directory anywhere in the system. Fall back to mios-find
-        or everything_search only when this returns no hits.
+        Postgres + pgvector (sub-100ms). The map carries one-line summaries
+        for text-shaped files so you can rank relevance before opening each
+        hit. Use this FIRST when asked about a file or directory anywhere in
+        the system; fall back to mios_find or everything_search only when
+        this returns no hits.
 
         :param query: Case-insensitive substring match against
             basename + path + summary.
@@ -927,21 +765,16 @@ class Tools:
             size, mtime, ext, summary, root_label}, ...]}.
         """
         if not self.valves.ENABLED:
-            return json.dumps({"success": False, "stderr": "MiOS verbs disabled by valve"})
+            return self._off()
         if not query.strip():
             return json.dumps({"success": False, "stderr": "query is required"})
-        cmd = f"mios-directory-lookup --json --limit {int(limit)} {shlex.quote(query)}"
-        if root.strip():
-            cmd += f" --root {shlex.quote(root.strip())}"
-        if ext.strip():
-            cmd += f" --ext {shlex.quote(ext.strip())}"
-        if kind.strip():
-            cmd += f" --kind {shlex.quote(kind.strip())}"
-        result = await _broker_send_async(cmd, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
-        return (result.get("stdout") or "").strip() or json.dumps({
-            "success": False,
-            "stderr": (result.get("stderr") or "")[:400],
-        })
+        args = {"query": query, "limit": int(limit)}
+        for key, value in (("root", root), ("ext", ext), ("kind", kind)):
+            if value.strip():
+                args[key] = value.strip()
+        result = await self._run("directory_lookup", args, __user__, __metadata__)
+        return result["output"].strip() or json.dumps({"success": False, "stderr": result["stderr"][:400],
+                                                       **_gate(result)})
 
     async def os_recipe(
         self,
@@ -949,88 +782,61 @@ class Tools:
         params: Optional[dict] = None,
         os: str = "",
         __user__: Optional[dict] = None,
+        __metadata__: Optional[dict] = None,
     ) -> str:
-        """Run a NAMED, allow-listed OS shell recipe declared in
-        mios.toml [recipes.*]. Picks the OS-appropriate template
-        (linux / windows), shell-escapes every param, optionally
-        converts Linux paths to Windows paths via wslpath, and
-        dispatches via the operator-side broker.
-
-        SSOT: every runnable recipe lives in mios.toml -- adding a
-        new shell verb is a TOML edit, no code change. Hardening:
-            * Only declared recipes execute (no arbitrary shell).
-            * Only declared `args` survive (unknown kwargs dropped).
-            * permission="write" recipes require MIOS_OS_RECIPE_WRITE=1.
+        """Run a NAMED, allow-listed OS recipe declared in mios.toml
+        [recipes.*]. Picks the OS-appropriate template (linux / windows) and
+        shell-escapes every param. Only declared recipes and declared args
+        run.
 
         :param name: Recipe key (e.g. "disk-usage", "list-drives",
             "show-network", "show-process", "service-status", "open-folder",
             "open-shell-folder", "reveal-in-folder", "copy-to-clipboard",
             "lock-screen", "toast", "reboot").
-            Use `mios-os-recipe list` from a shell to enumerate.
         :param params: Dict of {arg: value} matching the recipe's
             declared `args` list. Unknown keys are dropped.
         :param os: Override OS template: "linux" | "windows". Empty
-            = WSL-aware detection (Linux by default; explicit
-            "windows" forces explorer.exe / powershell.exe path).
+            = detected.
         :return: JSON {success, recipe, target_os, template,
             exit_code, stdout, stderr}.
         """
         if not self.valves.ENABLED:
-            return json.dumps({"success": False, "stderr": "MiOS verbs disabled by valve"})
+            return self._off()
         if not name.strip():
             return json.dumps({"success": False, "stderr": "recipe name is required"})
-        params = params or {}
-        kv = " ".join(
-            f"{shlex.quote(str(k))}={shlex.quote(str(v))}"
-            for k, v in params.items()
-        )
-        os_flag = ""
+        args: dict = {"name": name.strip(), "params": dict(params or {})}
         if os and os.strip().lower() in ("linux", "windows"):
-            os_flag = f"--os {shlex.quote(os.strip().lower())} "
-        cmd = f"mios-os-recipe --json {os_flag}{shlex.quote(name)} {kv}".strip()
-        result = await _broker_send_async(cmd, timeout=self.valves.LAUNCH_TIMEOUT_S, capture=True)
-        raw = (result.get("stdout") or "").strip()
-        try:
-            return json.dumps(json.loads(raw))
-        except (json.JSONDecodeError, ValueError):
-            return json.dumps({
-                "success": result.get("success", False),
-                "recipe": name,
-                "stderr": result.get("stderr", "")[:600] or f"non-JSON: {raw[:300]}",
-            })
+            args["os"] = os.strip().lower()
+        result = await self._run("os_recipe", args, __user__, __metadata__)
+        parsed = _parse_json_stdout(result["output"])
+        if isinstance(parsed, dict):
+            return json.dumps({**parsed, **_gate(result)})
+        return json.dumps({"success": result["success"], "recipe": name, "output": result["output"][:2000],
+                           "stderr": result["stderr"][:600], **_gate(result)})
 
-    async def system_status(self, __user__: Optional[dict] = None) -> str:
+    async def system_status(self, __user__: Optional[dict] = None,
+                            __metadata__: Optional[dict] = None) -> str:
         """Return a structured snapshot of the live MiOS host: OS (Linux distro,
         WSL2 kernel, and Windows host OS version/build), CPU, GPU(s) + VRAM +
         driver, RAM, disk, failed/active service count, MiOS service health
-        roll-up, and the full model list. ONE tool call, deterministic JSON,
-        no fabrication.
+        roll-up, and the full model list. ONE tool call, deterministic JSON.
 
-        Use this when the operator asks "system status", "dashboard",
-        "what's running", "what GPU do I have", "what Windows version am I
-        running", "OS version", "how much disk left", "list models", or any
-        hardware/OS/system-overview question. NEVER guess GPU or OS versions
-        from memory -- always call this tool.
+        Use this for any hardware/OS/system-overview question. NEVER guess
+        GPU or OS versions from memory -- always call this tool.
 
         :return: JSON string with {ts, uptime_s, os{distro, kernel, arch,
             is_wsl, windows_host}, cpu{}, gpu[], memory{}, disk[],
             services{failed[], active_count, mios{}}, models[]}.
         """
         if not self.valves.ENABLED:
-            return json.dumps({"success": False, "stderr": "MiOS verbs disabled by valve"})
-        result = await _broker_send_async("mios-system-status",
-                              timeout=self.valves.INVENTORY_TIMEOUT_S,
-                              capture=True)
-        raw = result.get("stdout") or ""
-        try:
-            parsed = json.loads(raw)
-            parsed["success"] = True
-            return json.dumps(parsed)
-        except (json.JSONDecodeError, ValueError):
-            return json.dumps({
-                "success": False,
-                "stderr": result.get("stderr", "") or f"non-JSON from mios-system-status: {raw[:300]}",
-            })
+            return self._off()
+        result = await self._run("system_status", {}, __user__, __metadata__)
+        parsed = _parse_json_stdout(result["output"])
+        if isinstance(parsed, dict) and result["success"]:
+            return json.dumps({**parsed, "success": True})
+        return json.dumps({"success": False, "output": result["output"][:3000],
+                           "stderr": result["stderr"] or "mios-system-status did not return JSON",
+                           **_gate(result)})
 
     async def open_app(
         self,
@@ -1038,60 +844,53 @@ class Tools:
         position: PositionLiteral = "default",
         args: Optional[list[str]] = None,
         monitor: int = 0,
+        session: str = "",
         __user__: Optional[dict] = None,
+        __metadata__: Optional[dict] = None,
     ) -> str:
-        """Open a desktop app on the operator's screen, optionally
-        placing the window. Works for Windows apps (Steam/Epic/Xbox/
-        protocol-handlers/.exe) and Linux GUI apps (any /usr/bin/<bin>
-        via WSLg). Use this instead of `launch_app` when you ALSO
-        want to control the window position; use `launch_app` when
-        the operator only asked to launch (no placement).
+        """Open an installed app on a desktop, optionally placing its window.
 
-        :param name: App name or substring (case-insensitive). Resolved
-            through the canonical launch chain (Windows games inventory
-            / start menu / MiOS shim / Linux PATH).
-        :param position: Where to place the new window on the chosen
-            monitor. 'as-is' = leave wherever the OS spawned it
-            (no MoveWindow call). 'maximize' = full WorkingArea.
-        :param args: Extra positional arguments (e.g. file path for
-            `notepad`). Empty list / None = no extra args.
+        :param name: Only the app's own name (or a full path, or a scheme://
+            URI), exactly as the person said it or as `mios_find` reports it.
+            Words of the request that say where, when or how to open it are
+            not part of the name: they go into position, monitor and session.
+        :param position: Where to place the new window. 'as-is' = leave it
+            where it opened. 'maximize' = full working area.
+        :param args: Extra arguments for the app (e.g. a file path). Empty =
+            none.
         :param monitor: 0-indexed monitor to target (0 = primary).
-            Out-of-range values fall back to primary.
-        :return: JSON {success, target, broker_output, stderr}.
+        :param session: Which desktop: a ready execution target ID or live
+            session ID from the window/session inventory. Empty = the
+            operator's own desktop on this machine, whoever asks.
+        :return: JSON {success, target, output, stderr}.
         """
         if not self.valves.ENABLED:
-            return json.dumps({"success": False, "stderr": "MiOS verbs disabled by valve"})
-        env_prefix = ""
-        if position and position != "as-is":
-            env_prefix = f"MIOS_LAUNCH_POSITION={shlex.quote(position)} "
+            return self._off()
+        verb_args: dict = {"name": name, "position": position or "default", "monitor": int(monitor or 0)}
         if args:
-            extra = " ".join(shlex.quote(a) for a in args)
-            cmd = f"{env_prefix}mios-windows launch {shlex.quote(name)} {extra}"
-        else:
-            cmd = f"{env_prefix}mios-launch {shlex.quote(name)}"
-        result = await _broker_send_async(cmd, timeout=self.valves.LAUNCH_TIMEOUT_S, capture=True)
+            verb_args["args"] = [str(a) for a in args]
+        if (session or "").strip():
+            verb_args["session"] = session.strip()
+        result = await self._run("open_app", verb_args, __user__, __metadata__)
         return json.dumps(_format_launch_result(result))
 
     async def focus_window(
         self,
         title: str,
         __user__: Optional[dict] = None,
+        __metadata__: Optional[dict] = None,
     ) -> str:
         """Bring an existing window to the foreground by title pattern.
         Substring + case-insensitive match.
 
         :param title: Title pattern. First match wins.
-        :return: JSON {success, hwnd, title, stderr}.
+        :return: JSON {success, output, stderr}.
         """
         if not self.valves.ENABLED:
-            return json.dumps({"success": False, "stderr": "disabled"})
-        cmd = f"mios-window focus {shlex.quote(title)}"
-        result = await _broker_send_async(cmd, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
-        return json.dumps({
-            "success": result["success"],
-            "output": (result.get("stdout") or "")[:500],
-            "stderr": result.get("stderr", ""),
-        })
+            return self._off()
+        result = await self._run("focus_window", {"title": title}, __user__, __metadata__)
+        return json.dumps({"success": result["success"], "output": result["output"][:500],
+                           "stderr": result["stderr"], **_gate(result)})
 
     async def move_window(
         self,
@@ -1099,141 +898,121 @@ class Tools:
         position: PositionLiteral,
         monitor: int = 0,
         __user__: Optional[dict] = None,
+        __metadata__: Optional[dict] = None,
     ) -> str:
-        """Move an existing window to a canonical position on the
-        chosen monitor. Substring + case-insensitive title match.
+        """Move an existing window to a canonical position on the chosen
+        monitor. Substring + case-insensitive title match.
 
         :param title: Title pattern of the window to move.
-        :param position: Canonical position enum (center/left/right/
-            top/bottom/top-left/top-right/bottom-left/bottom-right/
-            maximize). 'as-is' is a noop for this verb.
+        :param position: center/left/right/top/bottom/top-left/top-right/
+            bottom-left/bottom-right/maximize. 'as-is' leaves it.
         :param monitor: 0-indexed monitor (0 = primary).
-        :return: JSON {success, hwnd, applied_position, stderr}.
+        :return: JSON {success, applied_position, output, stderr}.
         """
         if not self.valves.ENABLED:
-            return json.dumps({"success": False, "stderr": "disabled"})
+            return self._off()
         if position == "as-is":
-            return json.dumps({"success": True, "applied_position": "as-is",
-                               "stderr": "noop"})
-        cmd = f"mios-window {shlex.quote(position)} {shlex.quote(title)}"
-        result = await _broker_send_async(cmd, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
-        return json.dumps({
-            "success": result["success"],
-            "applied_position": position,
-            "output": (result.get("stdout") or "")[:500],
-            "stderr": result.get("stderr", ""),
-        })
+            return json.dumps({"success": True, "applied_position": "as-is", "stderr": "noop"})
+        result = await self._run("move_window", {"title": title, "position": position, "monitor": int(monitor or 0)},
+                                 __user__, __metadata__)
+        return json.dumps({"success": result["success"], "applied_position": position,
+                           "output": result["output"][:500], "stderr": result["stderr"], **_gate(result)})
 
     async def close_window(
         self,
         title: str,
         mode: CloseModeLiteral = "graceful",
         __user__: Optional[dict] = None,
+        __metadata__: Optional[dict] = None,
     ) -> str:
-        """Close a window by title pattern. Graceful (WM_CLOSE) lets
-        the app save state; force (TerminateProcess) drops unsaved
-        work and bypasses any save-prompt. NEVER use this on MiOS
+        """Close a window by title pattern. NEVER use this on MiOS
         infrastructure (hermes-agent / mios-open-webui / mios-llm-light /
         mios-daemon / mios-launcher) -- those drop the conversation.
-        Use `mios-restart <svc>` for graceful service restarts.
 
         :param title: Window title pattern. First match wins.
-        :param mode: 'graceful' (WM_CLOSE; default) or 'force'
-            (TerminateProcess; only when graceful failed).
+        :param mode: 'graceful' (default) asks the app to close, so it can
+            save. 'force' kills the window's process at once: unsaved work is
+            lost. Use it only when graceful did not close the window. Force
+            ends a process only when the title fits that one process and every
+            window it shows; else it refuses and names them.
         :return: JSON {success, mode, output, stderr}.
         """
         if not self.valves.ENABLED:
-            return json.dumps({"success": False, "stderr": "disabled"})
-        subcmd = "close" if mode == "graceful" else "kill"
-        cmd = f"mios-window {subcmd} {shlex.quote(title)}"
-        result = await _broker_send_async(cmd, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
-        return json.dumps({
-            "success": result["success"],
-            "mode": mode,
-            "output": (result.get("stdout") or "")[:500],
-            "stderr": result.get("stderr", ""),
-        })
+            return self._off()
+        result = await self._run("close_window", {"title": title, "mode": mode}, __user__, __metadata__)
+        return json.dumps({"success": result["success"], "mode": mode, "output": result["output"][:500],
+                           "stderr": result["stderr"], **_gate(result)})
 
     async def list_windows(
         self,
         __user__: Optional[dict] = None,
+        __metadata__: Optional[dict] = None,
     ) -> str:
-        """Enumerate visible top-level windows on the operator's desktop,
-        including each window's exact title, process ID (pid), process name,
-        HWND handle, monitor, and bounds. Use this whenever asked which
-        windows are open, their PIDs, or to verify/disambiguate windows.
+        """Enumerate visible top-level windows on the desktop, including each
+        window's exact title, process ID (pid), process name, HWND handle,
+        monitor, and bounds. Use this whenever asked which windows are open,
+        their PIDs, or to verify/disambiguate windows.
 
         :return: JSON {success, count, windows: [{hwnd, title, pid,
             process, monitor, bounds, visible}], stderr}.
         """
         if not self.valves.ENABLED:
-            return json.dumps({"success": False, "stderr": "disabled"})
-        result = await _broker_send_async("mios-pc-control window-list --json",
-                              timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
-        raw = (result.get("stdout") or "").strip()
-        try:
-            parsed = json.loads(raw)
-            if isinstance(parsed, dict) and isinstance(parsed.get("windows"), list):
-                return json.dumps({
-                    "success": bool(parsed.get("ok", result["success"])),
-                    "count": parsed.get("count", len(parsed["windows"])),
-                    "windows": parsed["windows"],
-                    "stderr": result.get("stderr", ""),
-                })
-            return json.dumps({"success": True, "windows": parsed})
-        except (json.JSONDecodeError, ValueError):
+            return self._off()
+        result = await self._run("list_windows", {}, __user__, __metadata__)
+        raw = result["output"].strip()
+        parsed = _parse_json_stdout(raw)
+        if isinstance(parsed, dict) and isinstance(parsed.get("windows"), list):
             return json.dumps({
-                "success": result["success"],
-                "output": raw[:2000],
-                "stderr": result.get("stderr", ""),
+                "success": bool(parsed.get("ok", result["success"])),
+                "count": parsed.get("count", len(parsed["windows"])),
+                "windows": parsed["windows"],
+                "stderr": result["stderr"],
+                **_gate(result),
             })
+        return json.dumps({"success": result["success"], "output": raw[:2000],
+                           "stderr": result["stderr"], **_gate(result)})
 
     async def screen_layout(
         self,
         __user__: Optional[dict] = None,
+        __metadata__: Optional[dict] = None,
     ) -> str:
-        """Report the operator's display / monitor layout including exact
-        monitor resolution (width x height), working area, primary monitor,
-        and DPI scale. Always call this when asked about monitor resolution
-        or screen layout -- never guess.
+        """Report the display / monitor layout including exact monitor
+        resolution (width x height), working area, primary monitor, and DPI
+        scale. Always call this when asked about monitor resolution or screen
+        layout -- never guess.
 
         :return: JSON {success, monitors: [{index, width, height,
             primary, scale}], primary_index, stderr}.
         """
         if not self.valves.ENABLED:
-            return json.dumps({"success": False, "stderr": "disabled"})
-        result = await _broker_send_async("mios-pc-control screen-layout --json",
-                              timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
-        raw = (result.get("stdout") or "").strip()
-        try:
-            parsed = json.loads(raw)
+            return self._off()
+        result = await self._run("screen_layout", {}, __user__, __metadata__)
+        raw = result["output"].strip()
+        parsed = _parse_json_stdout(raw)
+        if isinstance(parsed, dict) and result["success"]:
             return json.dumps({"success": True, **parsed})
-        except (json.JSONDecodeError, ValueError):
-            return json.dumps({
-                "success": result["success"],
-                "output": raw[:1000],
-                "stderr": result.get("stderr", ""),
-            })
+        return json.dumps({"success": False, "output": raw[:1000],
+                           "stderr": result["stderr"] or "screen layout did not return JSON", **_gate(result)})
 
     async def open_url(
         self,
         url: str,
         browser: Optional[str] = None,
         __user__: Optional[dict] = None,
+        __metadata__: Optional[dict] = None,
     ) -> str:
-        """Open a URL in the operator's MiOS-defined default browser
-        (visible). NEVER use `browser_navigate` for operator-visible
-        browsing -- that drives a headless CDP session the operator
-        can't see.
+        """Open a URL in the MiOS default browser, visibly on the desktop.
+        NEVER use `browser_navigate` for browsing the person should see --
+        that drives a headless session nobody sees.
 
         :param url: Absolute URL to open (http/https/file/etc).
-        :param browser: Override the default browser name (e.g.
-            'chromedev'). None = the SSOT default browser,
-            mios.toml [aliases].browser (MiOS-Portal).
+        :param browser: Override the default browser name. None = the SSOT
+            default browser, mios.toml [aliases].browser.
         :return: JSON {success, url, browser, stderr}.
         """
         if not self.valves.ENABLED:
-            return json.dumps({"success": False, "stderr": "disabled"})
+            return self._off()
         clean_url = (url or "").strip()
         scheme_norm = re.sub(r"[\x00-\x20]+", "", clean_url).lower()
         if not clean_url or scheme_norm.startswith(("javascript:", "vbscript:", "data:")):
@@ -1242,12 +1021,11 @@ class Tools:
                 "url": clean_url,
                 "stderr": "open_url refused empty or unsafe URL scheme (javascript:, vbscript:, data: are disallowed).",
             })
-        cmd = f"mios-open-url {shlex.quote(clean_url)}"
+        args = {"url": clean_url}
         if browser:
-            cmd += f" {shlex.quote(browser)}"
-        result = await _broker_send_async(cmd, timeout=self.valves.LAUNCH_TIMEOUT_S, capture=True)
-        out = (result.get("stdout") or "").strip()
-        receipt = _parse_launch_receipt(out)
+            args["browser"] = browser
+        result = await self._run("open_url", args, __user__, __metadata__)
+        receipt = _parse_launch_receipt(result["output"].strip())
         dispatched_unverified = (
             isinstance(receipt, dict)
             and receipt.get("summary") == "navigation-unverified"
@@ -1257,54 +1035,41 @@ class Tools:
             "success": bool(result["success"]) or dispatched_unverified,
             "url": url,
             "browser": browser or (receipt.get("target") if isinstance(receipt, dict) and receipt.get("target") else "(default)"),
-            "stderr": result.get("stderr", ""),
+            "stderr": result["stderr"],
+            **_gate(result),
         }
         if isinstance(receipt, dict):
             payload["summary"] = receipt.get("summary")
             payload["navigation_verified"] = bool(receipt.get("navigation_verified"))
             if dispatched_unverified:
                 payload["dispatched"] = True
-                payload["note"] = "URL was dispatched to the browser; tab navigation was not independently verified via CDP."
+                payload["note"] = "URL was dispatched to the browser; tab navigation was not independently verified."
         return json.dumps(payload)
 
-    async def service_status(self, name: str, __user__: Optional[dict] = None) -> str:
-        """systemctl status snapshot for a Linux service. Read-only.
-        Returns is-active + first 20 lines of status output.
-        """
-        if not self.valves.ENABLED:
-            return json.dumps({"success": False, "stderr": "disabled"})
-        q = shlex.quote(name)
-        cmd = (
-            f"echo '=== is-active ==='; systemctl is-active {q}; "
-            f"echo; echo '=== status ==='; "
-            f"systemctl --no-pager status {q} | head -20"
-        )
-        result = await _broker_send_async(cmd, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
-        return json.dumps({
-            "success": result["success"],
-            "name": name,
-            "output": (result.get("stdout") or "")[:4000],
-            "stderr": result.get("stderr", ""),
-        })
+    async def service_status(self, name: str, __user__: Optional[dict] = None,
+                             __metadata__: Optional[dict] = None) -> str:
+        """Status of a Linux service (read-only): whether it is active and its
+        recent state.
 
-    async def service_restart(self, name: str, __user__: Optional[dict] = None) -> str:
-        """systemctl restart <name>. WRITE verb -- visible side effect.
-        Confirms via post-restart is-active line.
+        :param name: The unit name, e.g. "mios-agent-pipe.service".
         """
         if not self.valves.ENABLED:
-            return json.dumps({"success": False, "stderr": "disabled"})
-        q = shlex.quote(name)
-        cmd = (
-            f"systemctl restart {q} && "
-            f"echo \"restarted; is-active=$(systemctl is-active {q})\""
-        )
-        result = await _broker_send_async(cmd, timeout=self.valves.LAUNCH_TIMEOUT_S, capture=True)
-        return json.dumps({
-            "success": result["success"],
-            "name": name,
-            "output": (result.get("stdout") or "")[:1000],
-            "stderr": result.get("stderr", ""),
-        })
+            return self._off()
+        result = await self._run("service_status", {"name": name}, __user__, __metadata__)
+        return json.dumps({"success": result["success"], "name": name, "output": result["output"][:4000],
+                           "stderr": result["stderr"], **_gate(result)})
+
+    async def service_restart(self, name: str, __user__: Optional[dict] = None,
+                              __metadata__: Optional[dict] = None) -> str:
+        """Restart a service. WRITE verb -- visible side effect.
+
+        :param name: The unit name, e.g. "mios-agent-pipe.service".
+        """
+        if not self.valves.ENABLED:
+            return self._off()
+        result = await self._run("service_restart", {"name": name}, __user__, __metadata__)
+        return json.dumps({"success": result["success"], "name": name, "output": result["output"][:1000],
+                           "stderr": result["stderr"], **_gate(result)})
 
     async def process_list(
         self,
@@ -1312,62 +1077,45 @@ class Tools:
         sort: str = "rss",
         limit: int = 20,
         __user__: Optional[dict] = None,
+        __metadata__: Optional[dict] = None,
     ) -> str:
-        """ps snapshot, sorted by rss (default) or cpu. Read-only.
+        """Process snapshot, sorted by memory (default) or cpu. Read-only.
 
         :param filter: case-insensitive substring on command name.
-        :param sort: "rss" (memory, default) or "cpu".
+        :param sort: "rss" (memory, default), "cpu" or "pid".
         :param limit: max lines (default 20).
         """
         if not self.valves.ENABLED:
-            return json.dumps({"success": False, "stderr": "disabled"})
-        sort_arg = "--sort=-pcpu" if sort.lower() == "cpu" else "--sort=-rss"
-        base = f"ps -eo pid,user,rss,pcpu,comm,args {sort_arg} --no-headers"
+            return self._off()
+        args = {"sort": sort or "rss", "limit": int(limit)}
         if filter.strip():
-            base += f" | grep -i -- {shlex.quote(filter.strip())}"
-        cmd = f"{base} | head -{int(limit)}"
-        result = await _broker_send_async(cmd, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
-        lines = [ln for ln in (result.get("stdout") or "").splitlines() if ln.strip()]
-        return json.dumps({
-            "success": result["success"],
-            "lines": lines,
-            "count": len(lines),
-            "stderr": result.get("stderr", ""),
-        })
+            args["filter"] = filter.strip()
+        result = await self._run("process_list", args, __user__, __metadata__)
+        lines = [ln for ln in result["output"].splitlines() if ln.strip()]
+        return json.dumps({"success": result["success"], "lines": lines, "count": len(lines),
+                           "stderr": result["stderr"], **_gate(result)})
 
-    async def container_status(self, name: str = "", __user__: Optional[dict] = None) -> str:
-        """podman ps -a snapshot. Read-only.
+    async def container_status(self, name: str = "", __user__: Optional[dict] = None,
+                               __metadata__: Optional[dict] = None) -> str:
+        """Container snapshot (podman ps -a). Read-only.
 
         :param name: optional case-insensitive substring filter on container name.
         """
         if not self.valves.ENABLED:
-            return json.dumps({"success": False, "stderr": "disabled"})
-        base = "podman ps -a --format '{{.Names}}\\t{{.Status}}\\t{{.Image}}'"
-        if name.strip():
-            base += f" | grep -i -- {shlex.quote(name.strip())}"
-        result = await _broker_send_async(base, timeout=self.valves.SEARCH_TIMEOUT_S, capture=True)
-        return json.dumps({
-            "success": result["success"],
-            "output": (result.get("stdout") or "")[:4000],
-            "stderr": result.get("stderr", ""),
-        })
+            return self._off()
+        args = {"name": name.strip()} if name.strip() else {}
+        result = await self._run("container_status", args, __user__, __metadata__)
+        return json.dumps({"success": result["success"], "output": result["output"][:4000],
+                           "stderr": result["stderr"], **_gate(result)})
 
-    async def container_restart(self, name: str, __user__: Optional[dict] = None) -> str:
-        """podman restart <name>. WRITE verb.
+    async def container_restart(self, name: str, __user__: Optional[dict] = None,
+                                __metadata__: Optional[dict] = None) -> str:
+        """Restart a container. WRITE verb.
 
-        :param name: container name (exact or substring -- podman resolves).
+        :param name: container name.
         """
         if not self.valves.ENABLED:
-            return json.dumps({"success": False, "stderr": "disabled"})
-        q = shlex.quote(name)
-        cmd = (
-            f"podman restart {q} && "
-            f"podman ps --filter name={q} --format '{{{{.Names}}}}\\t{{{{.Status}}}}'"
-        )
-        result = await _broker_send_async(cmd, timeout=self.valves.LAUNCH_TIMEOUT_S, capture=True)
-        return json.dumps({
-            "success": result["success"],
-            "name": name,
-            "output": (result.get("stdout") or "")[:1000],
-            "stderr": result.get("stderr", ""),
-        })
+            return self._off()
+        result = await self._run("container_restart", {"name": name}, __user__, __metadata__)
+        return json.dumps({"success": result["success"], "name": name, "output": result["output"][:1000],
+                           "stderr": result["stderr"], **_gate(result)})

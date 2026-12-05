@@ -17,9 +17,10 @@ Environment=ENABLE_OLLAMA_API=false
 Environment=OLLAMA_BASE_URL=http://host.containers.internal:${MIOS_PORTS_LLM_LIGHT:-8500}
 Environment=WEBUI_NAME="MiOS AI"
 Environment=ENABLE_SIGNUP=False
-Environment=DEFAULT_USER_ROLE=admin
+Environment=DEFAULT_USER_ROLE=pending
 Environment=DEFAULT_MODELS=mios-ai
-Environment=PORT=${MIOS_PORTS_OPEN_WEBUI:-8200}
+Environment=HOST=127.0.0.1
+Environment=PORT=${MIOS_PORTS_OPEN_WEBUI_APP:-8230}
 Environment=ENABLE_WEB_SEARCH=True
 Environment=ENABLE_IMAGE_GENERATION=False
 Environment=ENABLE_CODE_INTERPRETER=True
@@ -48,6 +49,7 @@ Environment="AUTOCOMPLETE_GENERATION_PROMPT_TEMPLATE=Continue the user partial i
 EnvironmentFile=/etc/mios/hermes/api.env
 EnvironmentFile=/etc/mios/install.env
 EnvironmentFile=/etc/mios/secrets/open-webui.env
+EnvironmentFile=/etc/mios/secrets/open-webui-signin.env
 GlobalArgs=--storage-opt=additionalimagestore=/usr/lib/bootc/storage
 Group=817
 GroupAdd=850
@@ -68,7 +70,6 @@ Volume=/var/lib/mios/cron-director:/var/lib/mios/cron-director:ro
 Volume=/usr/local/sbin:/usr/local/sbin:ro
 Volume=/usr/libexec/mios:/usr/libexec/mios:ro
 Volume=/var/lib/mios/agent-env:/var/lib/mios/agent-env:ro
-Volume=/run/mios-launcher:/run/mios-launcher
 
 [Install]
 WantedBy=multi-user.target

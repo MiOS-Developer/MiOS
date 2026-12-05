@@ -52,7 +52,7 @@
       "tier": "common"
     },
     {
-      "description": "Gracefully CLOSE an OPEN Windows window by title (sends WM_CLOSE so the app saves state). Force-kill is intentionally unsupported. Use to close / quit / dismiss a window -- not to hide it (use minimize_window to send it to the taskbar).",
+      "description": "CLOSE an OPEN window by title. mode='graceful' (default) asks the app to close (WM_CLOSE on Windows), so it can save. mode='force' KILLS the window's process at once and unsaved work is lost -- use it only when graceful did not close the window. Force ends a process only when the title fits that one process and every window it shows (else it refuses and names them). Use to close / quit / dismiss a window -- not to hide it (use minimize_window to send it to the taskbar).",
       "hidden": true,
       "model_name": "",
       "name": "close_window",
@@ -272,7 +272,7 @@
       "tier": "rare"
     },
     {
-      "description": "Fetch ONE real target web page content (NEVER pass a search-engine SERP URL like google.com/search or bing.com/search). format='text' (lightweight ~4000 char plain text with automatic deep-extraction escalation on thin/JS pages), 'article-md' (clean markdown of a long article via crawl4ai), or 'index-md' (markdown of a news/listing/index page via firecrawl).",
+      "description": "Fetch ONE real target web page content (NEVER pass a search-engine SERP URL like google.com/search or bing.com/search). format='text' (lightweight ~4000 char plain text with automatic deep-extraction escalation on thin/JS pages), 'article-md' (clean markdown of a long article via crawl4ai), 'index-md' (markdown of a news/listing/index page via firecrawl), or 'stealth-md' (the article through Camoufox, a stealth Firefox: slower, only for a page that answered the others with a bot check or nothing).",
       "hidden": false,
       "model_name": "",
       "name": "fetch_page",

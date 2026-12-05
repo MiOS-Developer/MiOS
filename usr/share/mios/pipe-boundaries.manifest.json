@@ -276,7 +276,9 @@
         "pg_primary",
         "span_id_var"
       ],
-      "public_symbols": []
+      "public_symbols": [
+        "tool_call_sql"
+      ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/federation/a2a.py": {
       "configure_kwargs": [

@@ -16,6 +16,7 @@ import httpx
 
 import mios_tokenize
 from mios_config import _toml_section
+from mios_pipe.dbwrite import tool_call_sql
 from mios_agent_call import _call_agent_complete
 from mios_web_research import _web_research_enrich
 from mios_planner import _dag_levels
@@ -633,10 +634,7 @@ def _record_dag_node_row(res: dict, session_id: Optional[str]) -> None:
         "tainted": bool(res.get("tainted")),
         "taint_reason": (res.get("taint_reason") or "") or None,
     }
-    sql = _db_create("tool_call", _row, now_fields=("ts",))
-    if session_id:
-        sql = sql.rstrip().rstrip(";") + f", session = {session_id};"
-    _db_fire(_db_post(sql))
+    _db_fire(_db_post(tool_call_sql(_db_create, _row, session_id)))
 
 async def _execute_dag_saturated(dag: dict, *, session_id: Optional[str],
                                  event_q: "Optional[asyncio.Queue]" = None,

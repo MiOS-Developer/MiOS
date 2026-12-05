@@ -1,0 +1,27 @@
+# AI-hint: Oneshot that makes Open WebUI's accounts follow the MiOS accounts ([owui.accounts]): the people in PostgreSQL and the owner, admin only when MiOS says so, after a copy of webui.db.
+# AI-related: /usr/libexec/mios/mios-owui-accounts, /usr/lib/mios/mios_owui_accounts.py, mios-owui-accounts.timer, mios-open-webui.service, mios-pgvector.service
+[Unit]
+Description='MiOS' Open WebUI accounts from the MiOS accounts
+Documentation=file:///usr/libexec/mios/mios-owui-accounts
+After=mios-open-webui.service mios-pgvector.service mios-secret-init.service
+
+[Service]
+# Root: it reads the sign-in header's secret name and copies Open WebUI's database (backup_dir, people_map).
+Type=oneshot
+ExecStart=/usr/libexec/mios/mios-owui-accounts
+TimeoutStartSec=120s
+SuccessExitStatus=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+# SQLite's backup reads webui.db while Open WebUI writes it, and may need its lock files there.
+ReadWritePaths=-/var/lib/mios/open-webui
+RuntimeDirectory=mios-owui-accounts
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+StateDirectory=mios/owui-accounts
+StateDirectoryMode=0700
+
+[Install]
+WantedBy=multi-user.target

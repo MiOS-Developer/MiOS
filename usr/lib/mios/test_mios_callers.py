@@ -171,6 +171,8 @@ class TestWhoIsAllowed(unittest.TestCase):
         for unit in ("mios-mcp.service", "mios-agent-pipe.service"):
             self.assertIn(data["units"][unit]["Service"]["User"], policy["accounts"])
         self.assertIn("mios-ai-legacy-forward.service", policy["forwarders"], "socat runs as root for every caller")
+        self.assertIn("mios-open-webui", policy["front_ends"], "Open WebUI acts for the people signed in to it")
+        self.assertLessEqual(set(policy["front_ends"]), set(policy["accounts"]))
 
     def test_only_files_of_root_say_who_is_allowed(self):
         import mios_db_config
@@ -274,6 +276,27 @@ class TestServers(unittest.TestCase):
                              "services still ask who is signed in")
             cookie = pipe.sign_in()
             self.assertEqual(pipe.ask(pipe.tailnet, "/v1", Cookie=cookie)[0], 200, "the signed-in way stays open to everyone")
+
+    def test_a_front_end_names_the_person_it_serves(self):
+        """Open WebUI is one allowed account for everyone signed in to it: its tool call that names nobody is refused,
+        one that names its person runs, and every other allowed account is served as before."""
+        import test_mios_portal as live
+        call = json.dumps({"tool": "no_such_tool", "args": {}})
+        person = {"X_OpenWebUI_User_Id": "u1", "X_OpenWebUI_User_Name": "Pat", "X_OpenWebUI_User_Email": "pat@example.test"}
+        with live._LiveAgentPipe() as pipe:
+            with mock.patch.object(callers, "acts_for_people", lambda uid: uid == ME):
+                status, _, body = ask(pipe.local, "POST", "/v1/dispatch", call, Content_Type="application/json")
+                self.assertEqual(status, 403)
+                self.assertIn("did not say who is signed in", json.loads(body)["stderr"])
+                status, _, body = ask(pipe.local, "POST", "/v1/dispatch", call, Content_Type="application/json", **person)
+                self.assertEqual(status, 200, body)
+                self.assertIn("unknown verb", json.loads(body)["stderr"], "it reached the dispatcher")
+            self.assertEqual(ask(pipe.local, "POST", "/v1/dispatch", call, Content_Type="application/json")[0], 200)
+        stranger(self, {**POLICY, "front_ends": ["somebody"]})
+        with mock.patch.object(callers.pwd, "getpwuid", lambda uid: mock.Mock(pw_name="somebody")):
+            self.assertTrue(callers.acts_for_people(817))
+        with mock.patch.object(callers.pwd, "getpwuid", side_effect=KeyError):
+            self.assertFalse(callers.acts_for_people(817))
 
     def test_a_program_that_may_use_the_tools_cannot_operate_the_desktop(self):
         """The gateway says so to MiOS-MCP, and agent-pipe, which knows every name of a tool, refuses the call."""

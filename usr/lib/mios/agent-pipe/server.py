@@ -2814,6 +2814,8 @@ sys.modules["mios_dispatch"].configure(
     db_create=_db_create,
     letta_dispatch_handler=mios_memory.letta_dispatch_handler,
     agent_registry=_AGENT_REGISTRY,
+    client_env=_client_env,
+    client_env_var=_client_env_var,
 )
 
 sys.modules["mios_skills"].configure(
