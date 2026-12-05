@@ -1,13 +1,14 @@
 # AI-hint: The people of MiOS as mios.toml declares them ([users.<name>], checked against [accounts.people]) and the plan that makes the login database (the account table) follow them on this machine. No password is ever part of it.
 # AI-related: usr/libexec/mios/mios-people, usr/share/mios/mios.toml [accounts.people] [users], usr/lib/mios/mios_access.py, usr/libexec/mios/mios-account-sync, usr/lib/mios/mios_owui_accounts.py, usr/lib/mios/test_mios_people.py
-# AI-functions: settings, this_machine, declared, for_machine, row_for, plan, describe, statements
+# AI-functions: settings, this_machine, declared, for_machine, row_for, plan, made, others, describe, statements
 """The people of MiOS come from mios.toml (the owner, 5 December 13:05: "SSOT ADDS USERS").
 
 A person is a [users.<name>] entry in the vendor or host tier ([accounts.people] says what it may hold). The owner is
 [identity], never such an entry. mios-people makes the account table of this machine's login database follow them:
 a declared person gets a row, a change updates it, a person who is removed, switched off or not meant for this machine
-is switched off. A row is never deleted, a user number never changes once given, and the owner's row (UID 1000), the
-rows of services and the rows of programs ([accounts.people].reserved_prefixes) are never touched. Nothing here reads
+is switched off. Only rows it made (meta.source "mios.toml") are ever switched off: a row mios.toml never declared is
+reported, never changed, and an administrator it did not make is never taken down by a declaration. A row is never
+deleted, a user number never changes once given, and the owner's row (UID 1000), the rows of services and the rows of programs ([accounts.people].reserved_prefixes) are never touched. Nothing here reads
 or writes a password: a person sets their own (mios-first-password).
 
 Everything else follows the account table: Linux logins (mios-account-sync), Open WebUI (mios-owui-accounts), the
@@ -248,6 +249,12 @@ def plan(people: list[dict], rows: list[dict], cfg: dict, keep: set = frozenset(
         if row is not None and isinstance(row.get("uid"), int) and row["uid"] != p["uid"]:
             refused[name] = f"{name} has uid {row['uid']} in the login database and keeps it: write uid = {row['uid']}"
             continue
+        if row is not None and not made(row) and row.get("is_admin") is True and not p["admin"]:
+            # An administrator mios.toml did not make (perhaps the owner's own other account) is never taken down by
+            # a declaration: that needs admin = true, or another name.
+            refused[name] = (f"the login database has {name} as an administrator that mios.toml did not make: "
+                             "write admin = true, or choose another name")
+            continue
         wanted.add(name)
         want = row_for(p, (row or {}).get("meta"))
         if row is None:
@@ -259,8 +266,30 @@ def plan(people: list[dict], rows: list[dict], cfg: dict, keep: set = frozenset(
     for name, row in sorted(by_name.items()):
         if name in wanted or name in keep or name in refused or _untouchable(row, cfg) or row.get("enabled") is False:
             continue
+        if not made(row):
+            continue        # a row mios.toml never declared is not mios-people's to switch off (others(): reported)
         steps.append(("disable", name))
     return steps, refused
+
+
+def made(row: dict) -> bool:
+    """True when mios-people made this row, or took it over for a [users.<name>] entry (meta.source)."""
+    return isinstance(row.get("meta"), dict) and row["meta"].get("source") == SOURCE
+
+
+def others(rows: list[dict], cfg: dict, people: list[dict] | None = None) -> list[str]:
+    """The switched-on rows of the kind "user" that mios.toml does not declare and mios-people did not make (the owner,
+    services and programs aside). mios-people never switches them off: they may be the owner's other account or hold a
+    program's data. It reports them, so the owner declares each in [users.<name>] or switches it off."""
+    declared_names = {p["name"] for p in people or ()}
+    out = []
+    for row in rows:
+        if not isinstance(row, dict) or _untouchable(row, cfg) or made(row) or row.get("enabled") is False:
+            continue
+        name = str(row.get("name") or "")
+        if name and name not in declared_names:
+            out.append(name)
+    return sorted(out)
 
 
 def describe(step: tuple) -> str:

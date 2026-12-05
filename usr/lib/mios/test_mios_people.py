@@ -205,6 +205,35 @@ class TestPlan(unittest.TestCase):
         self.assertEqual(steps, [])
         self.assertIn("service", refused["hermes"])
 
+    def test_a_row_mios_toml_never_made_is_never_switched_off(self):
+        """Removing or mistyping an entry can only switch off what mios.toml made: an older person's row, the owner's
+        other account or a program's data stay as they are, and --check names them."""
+        legacy = rows() + [{"name": "kabu", "kind": "user", "uid": None, "is_admin": True, "enabled": True, "meta": None},
+                           {"name": "anna", "kind": "user", "uid": 2001, "enabled": True, "meta": {"services": ["portal"]}}]
+        steps, refused = mios_people.plan([], legacy, self.cfg)
+        self.assertEqual((steps, refused), ([], {}))
+        self.assertEqual(mios_people.others(legacy, self.cfg), ["anna", "kabu"])
+        self.assertEqual(mios_people.others(legacy, self.cfg, self.people), ["anna", "kabu"])
+        lines, _status = people_cli.run(with_people(), True, read=lambda: legacy, machine="m", write=None)
+        self.assertEqual([l for l in lines if l.startswith("left as it is")],
+                         ["left as it is: anna (in the login database, not declared in mios.toml and not made from it)",
+                          "left as it is: kabu (in the login database, not declared in mios.toml and not made from it)"])
+        self.assertFalse([l for l in lines if "switch" in l], lines)
+
+    def test_a_declaration_never_takes_down_an_administrator_it_did_not_make(self):
+        legacy = rows() + [{"name": "gaboo", "kind": "user", "uid": None, "is_admin": True, "enabled": True, "meta": None}]
+        steps, refused = mios_people.plan(self.people, legacy, self.cfg)
+        self.assertEqual(steps, [])
+        self.assertIn("administrator that mios.toml did not make", refused["gaboo"])
+        people, _ = mios_people.declared(with_people(gaboo={**GABOO, "admin": True}), self.cfg)
+        steps, refused = mios_people.plan(people, legacy, self.cfg)
+        self.assertEqual((refused, [s[:2] for s in steps]), ({}, [("update", "gaboo")]))
+        self.assertEqual(steps[0][2]["meta"]["source"], "mios.toml", "declared: from now on mios.toml's")
+        made_by_toml = rows() + [{"name": "gaboo", "kind": "user", "uid": 2000, "is_admin": True, "enabled": True,
+                                  "meta": {"source": "mios.toml"}}]
+        steps, refused = mios_people.plan(self.people, made_by_toml, self.cfg)
+        self.assertEqual((refused, steps[0][2]["is_admin"]), ({}, False), "what mios.toml made, it may change")
+
     def test_a_refused_entry_keeps_its_row(self):
         on = rows() + [{"name": "gaboo", "kind": "user", "uid": 2000, "enabled": True, "meta": {"source": "mios.toml"}}]
         steps, _ = mios_people.plan([], on, self.cfg, keep={"gaboo"})
