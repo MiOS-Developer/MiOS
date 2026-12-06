@@ -392,10 +392,14 @@ cmd_fill() { # PARTITION_FILE MEMTEST_EFI [DIR...]
 cmd_build() { # IMAGE [DIR...]
     (( $# >= 1 )) || { usage >&2; exit 2; }
     need sfdisk mkntfs mkfs.vfat mcopy jq curl tar xzcat unshare ntfs-3g
-    local img="$1" efi n b v vt p1 p1_end p3 total part
+    local img="$1" efi n b v vt p1 p1_end p3 total part kit="$CACHE/toolkit/drive"
     shift
     efi="$(memtest_efi)" || exit 1
     for n in $(entries); do entry_file "$n" >/dev/null; done
+    log_info "the toolkit"
+    rm -rf "$kit"
+    toolkit "$kit"
+    plan "$efi" "$kit" "$@"
     v="$(setting field.image ventoy_version)"
     fetch "$(setting field.image ventoy_url)/v$v/ventoy-$v-linux.tar.gz" "$(setting field.image ventoy_sha256)" "$CACHE/ventoy-$v.tar.gz"
     tar -xzf "$CACHE/ventoy-$v.tar.gz" -C "$CACHE"
