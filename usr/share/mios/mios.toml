@@ -21466,6 +21466,7 @@ compression_level  = 15
 path               = "Live_Operating_Systems/MiOS-Xbox.iso"
 build              = "xbox"
 title              = "MiOS-Xbox: Windows 11 gaming (asks which disk before it erases anything)"
+size_mb            = 6500
 
 # MiOS-Xbox on the field drive, made by `installation/field-image.sh xbox ISO`. Windows comes only from
 # Microsoft: the Windows 11 Product XML Microsoft publishes on its download center (id 108396) names the
