@@ -313,7 +313,7 @@ td.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
   <div class="island status-island">
     <span style="width:8px;height:8px;border-radius:50%;background:var(--cursor);box-shadow:0 0 8px var(--cursor);flex:none"></span>
     <b style="font-size:12px;letter-spacing:.06em;text-transform:uppercase;flex:none">MiOS</b>
-    <span class="chip info">SSOT 0.3.0 · r11</span>
+    <span class="chip info">SSOT 0.3.0 · r12</span>
     <span class="chip ok" id="meshcount">6 blades · 22 workloads</span>
     <span id="clock">--:--</span>
     <button class="iconbtn" id="palettebtn" title="Search (Ctrl+K)" aria-label="Search">
@@ -1277,9 +1277,10 @@ function initTree(){
 
 // ================= plates =================
 function box(x,y,w,hh,title,lines,stroke){
+  const ls=Array.isArray(lines)?lines:[lines];
   return '<g><rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+hh+'" rx="10" fill="rgba(0,0,0,.35)" stroke="'+stroke+'" stroke-width="1.2"/>'+
   '<text x="'+(x+10)+'" y="'+(y+17)+'" fill="#E7DFD3" font-size="11" font-weight="700" font-family="monospace">'+esc(title)+'</text>'+
-  lines.map((l,i)=>'<text x="'+(x+10)+'" y="'+(y+31+i*12)+'" fill="#948E8E" font-size="9" font-family="monospace">'+esc(l)+'</text>').join("")+'</g>';
+  ls.map((l,i)=>'<text x="'+(x+10)+'" y="'+(y+31+i*12)+'" fill="#948E8E" font-size="9" font-family="monospace">'+esc(l)+'</text>').join("")+'</g>';
 }
 function arrow(x1,y1,x2,y2,col){
   const mx=(x1+x2)/2;
