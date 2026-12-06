@@ -292,6 +292,7 @@ td.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .nempty{font-size:9px;color:var(--muted);padding:4px 2px}
 .ndac{font-size:8.5px;color:var(--b-brown);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .node.flying{z-index:60;box-shadow:0 0 0 2px var(--cursor),0 6px 24px rgba(0,0,0,.5)}
+.own{position:absolute;top:-10px;left:-10px;font-size:8.5px;font-weight:800;padding:1px 7px;border-radius:9px;color:#0d1f16;letter-spacing:.04em;box-shadow:0 0 0 1px rgba(0,0,0,.4);z-index:2}
 .simblade b{font-size:10.5px}
 .meter{height:5px;border-radius:3px;background:var(--line);margin:3px 0 6px;overflow:hidden}
 .meter i{display:block;height:100%;border-radius:3px;transition:width var(--t-out)}
@@ -312,7 +313,7 @@ td.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
   <div class="island status-island">
     <span style="width:8px;height:8px;border-radius:50%;background:var(--cursor);box-shadow:0 0 8px var(--cursor);flex:none"></span>
     <b style="font-size:12px;letter-spacing:.06em;text-transform:uppercase;flex:none">MiOS</b>
-    <span class="chip info">SSOT 0.3.0 · r10</span>
+    <span class="chip info">SSOT 0.3.0 · r11</span>
     <span class="chip ok" id="meshcount">6 blades · 22 workloads</span>
     <span id="clock">--:--</span>
     <button class="iconbtn" id="palettebtn" title="Search (Ctrl+K)" aria-label="Search">
@@ -875,6 +876,8 @@ const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const CX=1500,CY=1500;
 const polar=(r,deg)=>{const a=(deg-90)*Math.PI/180;return[CX+r*Math.cos(a),CY+r*Math.sin(a)]};
+const BLADE_COLORS={B0:"#3D6BA8",B1:"#5FAA8E",B2:"#B7C9D7",B3:"#9D7660",B4:"#F35C15",B5:"#FF8540"};
+const BLADE_LINE={B0:"rgba(61,107,168,.7)",B1:"rgba(95,170,142,.7)",B2:"rgba(183,201,215,.7)",B3:"rgba(157,118,96,.8)",B4:"rgba(243,92,21,.75)",B5:"rgba(255,133,64,.75)"};
 
 let toastT;
 function toast(msg){const t=$("#toast");t.innerHTML=msg;t.classList.add("show");clearTimeout(toastT);toastT=setTimeout(()=>t.classList.remove("show"),2800)}
@@ -963,6 +966,7 @@ function svgLine(g,x1,y1,x2,y2,stroke,dash){
   if(dash)l.setAttribute("stroke-dasharray",dash);
   l.setAttribute("class","spoke");
   $(g).appendChild(l);
+  return l;
 }
 function buildMesh(){
   Object.entries(BLADES).forEach(([bid,b])=>{
@@ -978,8 +982,11 @@ function buildMesh(){
       const[wx,wy]=polar(1140+(i%2?stagger:0),ang);
       const cls=w.type==="vm"?"n-vm":"n-workload";
       const mk=w.type==="vm"?"mk-vm":"mk-workload";
-      mkNode($("#host-workloads"),cls,mk,w.id,w.name,w.desc+" · "+w.port+" · "+w.quadlet,wx,wy,12);
-      svgLine("#g-meshlines",x,y,wx,wy,"rgba(95,170,142,.4)","4 6");
+      const el=mkNode($("#host-workloads"),cls,mk,w.id,w.name,w.desc+" · "+w.port+" · "+w.quadlet,wx,wy,12);
+      el.insertAdjacentHTML("beforeend",'<span class="own" style="background:'+BLADE_COLORS[bid]+'">'+bid+'</span>');
+      el.style.borderLeftColor=BLADE_COLORS[bid];
+      const ln=svgLine("#g-meshlines",x,y,wx,wy,BLADE_LINE[bid],"5 5");
+      if(ln)ln.setAttribute("stroke-width","2");
     });
     const dv=DAC_DAT_DEVICES.find(d=>d.blade===bid);
     if(dv){const[dx,dy]=polar(430,b.angle);
@@ -1483,7 +1490,8 @@ function startMove(id,kind){
     if(el){el.style.transition="left .28s ease,top .28s ease,transform var(--t-out),box-shadow var(--t-out)";el.classList.remove("flying");el.style.left=gx+"px";el.style.top=gy+"px"}
     const p=WPHYS.find(q=>q.w.id===id);
     if(p){p.x=gx;p.y=gy;p.hx=gx;p.hy=gy;const[bx,by]=polar(680,to.angle);
-      if(p.line){p.line.setAttribute("x1",bx);p.line.setAttribute("y1",by)}}
+      if(p.line){p.line.setAttribute("x1",bx);p.line.setAttribute("y1",by);p.line.setAttribute("stroke",BLADE_LINE[target])}
+      if(p.el){p.el.style.borderLeftColor=BLADE_COLORS[target];const ch=p.el.querySelector(".own");if(ch){ch.textContent=target;ch.style.background=BLADE_COLORS[target]}}}
     slog("ok","PLACED "+s.w.name+" on "+target+(kind2==="teleport"?" · session stream re-attached":" · pod running"));
   },true,kind2==="teleport"?11:9);
 }
@@ -1684,6 +1692,8 @@ function initPhysics(){
     const el=NODE_INDEX[w.id];if(!el)return null;
     const x=+el.style.left.replace("px",""),y=+el.style.top.replace("px",""),line=$$("#g-meshlines line").find(l=>Math.abs(+l.getAttribute("x2")-x)<.5&&Math.abs(+l.getAttribute("y2")-y)<.5);
     el.style.transition="left .28s ease,top .28s ease,transform var(--t-out),box-shadow var(--t-out)";
+    el.style.borderLeftColor=BLADE_COLORS[w.blade];
+    if(line)line.setAttribute("stroke",BLADE_LINE[w.blade]);
     return{w,el,line,x,y,hx:x,hy:y,hw:109,hh:44,meas:false};
   }).filter(Boolean);
   window.__WPHYS=WPHYS;
@@ -1706,8 +1716,27 @@ function slotFor(bid){
   }
   return best;
 }
+function ownerOf(p){const s=window.__SIM&&window.__SIM.wl[p.w.id];return s?s.blade:p.w.blade}
+let relaxN=0;
+function clusterHomes(){
+  if(!WPHYS.length)return;
+  const byBlade={};
+  WPHYS.forEach(p=>{(byBlade[ownerOf(p)]=byBlade[ownerOf(p)]||[]).push(p)});
+  Object.entries(byBlade).forEach(([bid,ps])=>{
+    const b=BLADES[bid];if(!b)return;
+    ps.sort((a,c)=>a.w.id.localeCompare(c.w.id));
+    const n=ps.length,per=Math.ceil(n/2);
+    ps.forEach((p,i)=>{
+      const col=Math.floor(i/2);
+      const ang=b.angle+(col-(per-1)/2)*12;
+      const[hx,hy]=polar(i%2?1265:1105,ang);
+      p.hx=hx;p.hy=hy;
+    });
+  });
+}
 function relaxWorkloads(){
   if(!WPHYS.length)return;
+  if(++relaxN%10===1)clusterHomes();
   const P=WPHYS.filter(p=>p.el&&!p.el.classList.contains("flying"));
   P.forEach(p=>{if(!p.meas&&p.el.offsetWidth>0){p.hw=p.el.offsetWidth/2+9;p.hh=p.el.offsetHeight/2+8;p.meas=true}});
   for(let it=0;it<3;it++){
@@ -1721,7 +1750,7 @@ function relaxWorkloads(){
     }
   }
   P.forEach(p=>{
-    p.x+=(p.hx-p.x)*.09;p.y+=(p.hy-p.y)*.09;
+    p.x+=(p.hx-p.x)*.12;p.y+=(p.hy-p.y)*.12;
     const dx=p.x-CX,dy=p.y-CY,r=Math.hypot(dx,dy)||1;
     if(r>1460){p.x=CX+dx/r*1460;p.y=CY+dy/r*1460}
     else if(r<960){p.x=CX+dx/r*960;p.y=CY+dy/r*960}
