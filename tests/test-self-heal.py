@@ -197,6 +197,23 @@ class TestMiosSelfHealGuard(unittest.TestCase):
             self.assertTrue(self.apply()["quarantined"])
         self.assertEqual(100, self.breaker.quarantined["mios-test.service"])
 
+    def test_socket_activated_template_instance_is_skipped(self):
+        for unit, extra in (
+            ("mios-rdp-priv@0-127.0.0.1:3389-127.0.0.1:50000.service", {"TriggeredBy": "mios-rdp-priv.socket"}),
+            ("mios-sign-in-helper@1-0.service", {}),
+        ):
+            with self.subTest(unit=unit):
+                self.commands.clear()
+                self.breaker.attempts.clear()
+                self.breaker.quarantined.clear()
+                snap = state()
+                snap.update(extra)
+                self.states = [snap]
+                diag = dict(unit_name=unit, recommended_action="restart", target_files=[])
+                result = self.healer.apply_remediation(diag)
+                self.assertTrue(result.get("skipped"))
+                self.assertEqual([], self.commands)
+
 
 class TestCircuitBreaker(unittest.TestCase):
     def test_successes_count_until_window_expiry(self):

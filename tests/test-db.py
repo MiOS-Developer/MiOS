@@ -922,6 +922,17 @@ class TestPgVectorOptimizerTransport(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,"host listener"):
                 pgvector_optimize.PgVectorOptimizer(db="fixture",host="127.0.0.1",user="fixture")
 
+class TestDbConfigDivergenceLogging(unittest.TestCase):
+    def test_identical_divergence_logs_once_per_reset(self):
+        mios_db_config.reset_divergences()
+        mios_db_config.clear_cache()
+        with patch.object(mios_db_config, "is_db_authoritative", return_value=False),              patch.object(mios_db_config, "load_db_config", return_value={"ui": {"theme": "db-dark"}}),              patch.object(mios_db_config.mios_toml, "load_merged", return_value={"ui": {"theme": "toml-dark"}}),              patch.object(mios_db_config.mios_toml, "get", return_value="toml-dark"),              self.assertLogs(mios_db_config.log, level="WARNING") as cm:
+            self.assertEqual(mios_db_config.get("ui", "theme"), "toml-dark")
+            self.assertEqual(mios_db_config.get("ui", "theme"), "toml-dark")
+        self.assertEqual(len(cm.output), 1)
+        mios_db_config.reset_divergences()
+
+
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
     result = unittest.TextTestRunner(verbosity=2).run(suite)

@@ -525,11 +525,21 @@ class SelfHealer:
     def _failed_unit_state(self, unit_name: str, expected: Optional[Dict[str, str]] = None) -> Dict[str, str]:
         res = subprocess.run(
             ["systemctl", "show", "--no-pager",
-             "--property=LoadState,ActiveState,SubState,InvocationID,StateChangeTimestampMonotonic,Job,Transient",
+             "--property=LoadState,ActiveState,SubState,InvocationID,StateChangeTimestampMonotonic,Job,Transient,TriggeredBy",
              "--", unit_name],
             check=True, capture_output=True, text=True, timeout=10,
         )
         state = dict(line.split("=", 1) for line in res.stdout.splitlines() if "=" in line)
+        # Socket-activated template instances (Accept=yes, e.g. mios-rdp-priv@0-...)
+        # require an accepted connection fd from systemd; starting one manually always fails.
+        triggered_by = state.get("TriggeredBy", "").split()
+        if "@" in unit_name and (
+            any(t.endswith(".socket") for t in triggered_by)
+            or bool(re.match(r"^[^@]+@\d+-", unit_name))
+        ):
+            raise RecoverySkipped(
+                f"Skipping '{unit_name}': socket-activated template instance cannot be restarted manually."
+            )
         # Transient jobs belong to the operator that launched them. Replaying a
         # failed diagnostic/build bypasses its explicit resource/time budget.
         if state.get("Transient") != "no":

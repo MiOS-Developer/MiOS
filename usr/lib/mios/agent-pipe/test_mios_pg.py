@@ -413,13 +413,25 @@ def t_pool_warm_and_exhaustion() -> None:
            len(opened2) == 2, f"opened={len(opened2)}")
 
 def main() -> int:
-    for t in (t_config_dsn, t_vector_literal, t_build_insert, t_build_insert_jsonb,
-              t_build_recall, t_build_recall_emb_version, t_build_fts_query, t_recall_tuning,
-              t_rid_to_pg_id, t_rls_owner_scope,
-              t_pool_default_off_per_call_connect, t_pool_on_reuses_connection,
-              t_pool_degrade_open_poisoned, t_pool_no_owner_guc_leak,
-              t_pool_checkin_cleans_connection, t_pool_warm_and_exhaustion):
-        t()
+    _saved_psycopg = sys.modules.get("psycopg")
+    _saved_psycopg_rows = sys.modules.get("psycopg.rows")
+    try:
+        for t in (t_config_dsn, t_vector_literal, t_build_insert, t_build_insert_jsonb,
+                  t_build_recall, t_build_recall_emb_version, t_build_fts_query, t_recall_tuning,
+                  t_rid_to_pg_id, t_rls_owner_scope,
+                  t_pool_default_off_per_call_connect, t_pool_on_reuses_connection,
+                  t_pool_degrade_open_poisoned, t_pool_no_owner_guc_leak,
+                  t_pool_checkin_cleans_connection, t_pool_warm_and_exhaustion):
+            t()
+    finally:
+        if _saved_psycopg is None:
+            sys.modules.pop("psycopg", None)
+        else:
+            sys.modules["psycopg"] = _saved_psycopg
+        if _saved_psycopg_rows is None:
+            sys.modules.pop("psycopg.rows", None)
+        else:
+            sys.modules["psycopg.rows"] = _saved_psycopg_rows
     passed = sum(1 for _, ok in _RESULTS if ok)
     total = len(_RESULTS)
     print(f"\n{passed}/{total} checks passed")
@@ -603,7 +615,8 @@ class TestMiosDbConfig(unittest.TestCase):
         _require_seeded_pgvector()
 
     def setUp(self):
-        self.conn_str = "postgresql://mios:mios@localhost:8432/mios"
+        port = os.environ.get("MIOS_PORTS_PGVECTOR", str(_ssot_pgvector_port()))
+        self.conn_str = f"postgresql://mios:mios@127.0.0.1:{port}/mios?connect_timeout=2"
         mios_db_config.clear_cache()
         mios_db_config.reset_divergences()
 
@@ -629,6 +642,7 @@ class TestMiosDbConfig(unittest.TestCase):
             del os.environ["MIOS_PORTS_PGVECTOR"]
             if "MIOS_DB_AUTHORITATIVE" in os.environ:
                 del os.environ["MIOS_DB_AUTHORITATIVE"]
+            mios_db_config.clear_cache()
 
     def test_shadow_compare_divergence(self):
         with psycopg.connect(self.conn_str) as conn:
@@ -651,6 +665,7 @@ class TestMiosDbConfig(unittest.TestCase):
 
         try:
             os.environ["MIOS_DB_AUTHORITATIVE"] = "False"
+            mios_db_config.clear_cache()
             mios_db_config.reset_divergences()
 
             val = mios_db_config.get("mcp", "port")
@@ -670,6 +685,7 @@ class TestMiosDbConfig(unittest.TestCase):
                 conn.commit()
             if "MIOS_DB_AUTHORITATIVE" in os.environ:
                 del os.environ["MIOS_DB_AUTHORITATIVE"]
+            mios_db_config.clear_cache()
 
     def test_health_logic_divergences(self):
         class MockApp:
@@ -720,6 +736,7 @@ class TestMiosDbConfig(unittest.TestCase):
 
         try:
             os.environ["MIOS_DB_AUTHORITATIVE"] = "False"
+            mios_db_config.clear_cache()
             _ = mios_db_config.get("mcp", "port")
 
             import asyncio
@@ -735,6 +752,7 @@ class TestMiosDbConfig(unittest.TestCase):
                 conn.commit()
             if "MIOS_DB_AUTHORITATIVE" in os.environ:
                 del os.environ["MIOS_DB_AUTHORITATIVE"]
+            mios_db_config.clear_cache()
 
     def test_verb_catalog_sentinel_and_shadow(self):
         import mios_pipe.routing.verbcatalog as vc
@@ -752,6 +770,7 @@ class TestMiosDbConfig(unittest.TestCase):
 
         try:
             os.environ["MIOS_DB_AUTHORITATIVE"] = "False"
+            mios_db_config.clear_cache()
             mios_db_config.reset_divergences()
 
             cat = vc._load_verb_catalog()
@@ -780,6 +799,7 @@ class TestMiosDbConfig(unittest.TestCase):
                 conn.commit()
             if "MIOS_DB_AUTHORITATIVE" in os.environ:
                 del os.environ["MIOS_DB_AUTHORITATIVE"]
+            mios_db_config.clear_cache()
 
     @patch("mios_toml.load_merged")
     @patch("mios_db_config.load_db_config")
@@ -832,6 +852,8 @@ def _run_extra_db_config():
 
 import unittest
 
+import mios_pipe.dbwrite as dbwrite
+import mios_pipe.memory.pg as mios_pg
 from mios_pipe.dbwrite import (
     _db_create,
     _db_fire,
@@ -864,6 +886,29 @@ class TestDbWrite(unittest.TestCase):
 
     def test_pg_mirror_degrade_open(self):
         _pg_mirror("event", {"action": "logout"})
+
+    def test_session_pg_mirror_assigns_id_when_missing(self):
+        captured = []
+        with patch.object(mios_pg, "insert", new=lambda t, r, **kw: captured.append((t, dict(r))) or None):
+            _pg_mirror("session", {"kind": "mcp", "meta": {"tool": "echo"}})
+        self.assertEqual(len(captured), 1)
+        table, row = captured[0]
+        self.assertEqual(table, "session")
+        self.assertTrue(isinstance(row.get("id"), str) and len(row["id"]) >= 16)
+
+    def test_pg_insert_session_assigns_id_when_missing(self):
+        import asyncio
+        seen = []
+        async def fake_cols(table, cfg=None):
+            return {"id", "kind", "owui_chat_id", "meta", "ts"}
+        async def fake_exec(sql, params, **kw):
+            seen.append((sql, dict(params)))
+            return True
+        with patch.object(mios_pg, "_table_columns", side_effect=fake_cols),              patch.object(mios_pg, "execute", side_effect=fake_exec):
+            res = asyncio.run(mios_pg.insert("session", {"kind": "cli", "meta": {"ok": True}}))
+        self.assertTrue(res)
+        self.assertEqual(len(seen), 1)
+        self.assertTrue(isinstance(seen[0][1].get("id"), str) and len(seen[0][1]["id"]) >= 16)
 
 def _run_extra_dbwrite():
     return _run_case(TestDbWrite)

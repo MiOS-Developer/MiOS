@@ -140,11 +140,10 @@ def detect_chassis_and_battery() -> dict:
     ]
     disk_count = len(block_devs)
 
-    # Check mobile indicators
+    # Check mobile indicators (/dev/binder is present on Waydroid desktops and must not trigger smartphone tier)
     is_mobile_os = (
         os.path.exists("/system/build.prop")
         or "android" in product_name
-        or os.path.exists("/dev/binder")
     )
 
     return {

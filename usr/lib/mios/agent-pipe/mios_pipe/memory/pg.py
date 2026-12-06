@@ -10,6 +10,7 @@ import os
 import re
 import sys
 import time
+import uuid
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Mapping, Optional
 
@@ -540,6 +541,8 @@ async def insert(table: str, fields: dict[str, Any], *, cfg: Optional[dict[str, 
         fields = {k: v for k, v in fields.items() if k in cols}
     if not fields:
         return None
+    if table == "session" and not fields.get("id"):
+        fields["id"] = uuid.uuid4().hex
     sql, params = build_insert(table, fields)
     return await execute(sql, params, fetch=False, cfg=cfg, rls_owner=rls_owner, fail_closed=fail_closed)
 

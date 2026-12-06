@@ -167,6 +167,41 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+# Verify /dev/binder alone (e.g. Waydroid on desktop x86_64) does not misclassify chassis as handset
+BINDER_OUT=$(python3 - "$BIN" <<'PY'
+import importlib.machinery
+import importlib.util
+import os
+import sys
+from unittest.mock import patch
+
+loader = importlib.machinery.SourceFileLoader("mios_hw_profile", sys.argv[1])
+spec = importlib.util.spec_from_loader(loader.name, loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+
+orig_exists = os.path.exists
+def fake_exists(path):
+    if path == "/dev/binder":
+        return True
+    if path == "/system/build.prop":
+        return False
+    return orig_exists(path)
+
+with patch("os.path.exists", side_effect=fake_exists),      patch.object(mod, "read_file", return_value="3"):
+    chassis = mod.detect_chassis_and_battery()
+    tier = mod.classify_tier({"arch": "x86_64", "cores": 16}, {"mem_total_mb": 32768}, {"numa_nodes": 1, "present": True}, chassis)
+    print(f"TIER={tier} MOBILE={chassis['is_mobile_os']}")
+PY
+)
+if [[ "$BINDER_OUT" == *"MOBILE=False"* && "$BINDER_OUT" != *"TIER=smartphone"* ]]; then
+    echo "PASS: /dev/binder alone does not misclassify desktop/workstation as handset ($BINDER_OUT)"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL: /dev/binder misclassified chassis ($BINDER_OUT)"
+    FAIL=$((FAIL + 1))
+fi
+
 echo "========================================="
 echo "Hardware Profiling Test Results: PASS=$PASS FAIL=$FAIL"
 echo "========================================="

@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import uuid
 from typing import Optional
 
 import mios_audit
@@ -54,6 +55,8 @@ def _pg_mirror(table: str, fields: dict, *, rls_owner: Optional[str] = None) -> 
         return
     try:
         row = {k: v for k, v in fields.items() if v is not None}
+        if table == "session" and not row.get("id") and row:
+            row["id"] = uuid.uuid4().hex
         if row:
             _db_fire(mios_pg.insert(table, row, rls_owner=rls_owner))
     except Exception:

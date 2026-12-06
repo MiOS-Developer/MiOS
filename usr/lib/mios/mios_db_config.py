@@ -32,12 +32,24 @@ def safe_ident(ident: str, allowlist: set[str] | list[str] | tuple[str, ...] | f
     return ident
 
 _DIVERGENT_KEYS = set()
+_LOGGED_DIVERGENCES: set[tuple[str, str, str, str]] = set()
+_MAX_LOGGED_DIVERGENCES = 1024
 
 def get_divergences() -> int:
     return len(_DIVERGENT_KEYS)
 
 def reset_divergences() -> None:
     _DIVERGENT_KEYS.clear()
+    _LOGGED_DIVERGENCES.clear()
+
+def _warn_divergence_once(scope: str, key: Any, toml_val: Any, db_val: Any, msg: str, *args: Any) -> None:
+    sig = (scope, repr(key), repr(toml_val), repr(db_val))
+    if sig in _LOGGED_DIVERGENCES:
+        return
+    if len(_LOGGED_DIVERGENCES) >= _MAX_LOGGED_DIVERGENCES:
+        _LOGGED_DIVERGENCES.clear()
+    _LOGGED_DIVERGENCES.add(sig)
+    log.warning(msg, *args)
 
 def record_divergence(key: str | set[str] | list[str]) -> None:
     if isinstance(key, (set, list)):
@@ -52,17 +64,17 @@ def clear_cache():
     global _IS_DB_AUTHORITATIVE_CACHE, _LOAD_DB_CONFIG_CACHE
     _IS_DB_AUTHORITATIVE_CACHE = None
     _LOAD_DB_CONFIG_CACHE = None
+    _LOGGED_DIVERGENCES.clear()
 
 def is_db_authoritative() -> bool:
     global _IS_DB_AUTHORITATIVE_CACHE
-    if _IS_DB_AUTHORITATIVE_CACHE is not None:
-        return _IS_DB_AUTHORITATIVE_CACHE
     val = os.environ.get("MIOS_DB_AUTHORITATIVE")
     if val is not None:
-        res = val.lower() in ("true", "1", "yes")
-    else:
-        file_data = mios_toml.load_merged(layers=mios_toml.layer_paths())
-        res = bool(mios_toml.get("ai", "db_authoritative", default=False, data=file_data))
+        return val.lower() in ("true", "1", "yes")
+    if _IS_DB_AUTHORITATIVE_CACHE is not None:
+        return _IS_DB_AUTHORITATIVE_CACHE
+    file_data = mios_toml.load_merged(layers=mios_toml.layer_paths())
+    res = bool(mios_toml.get("ai", "db_authoritative", default=False, data=file_data))
     _IS_DB_AUTHORITATIVE_CACHE = res
     return res
 
@@ -241,7 +253,7 @@ def load_merged(layers=None) -> dict:
                 _DIVERGENT_KEYS.update(divs)
                 filtered_toml = {k: toml_val[k] for k in db_val if k in toml_val and k != "verbs"}
                 filtered_db = {k: db_val[k] for k in db_val if k != "verbs"}
-                log.warning("Config divergence in load_merged on keys %s: TOML=%s, DB=%s", divs, filtered_toml, filtered_db)
+                _warn_divergence_once("load_merged", sorted(divs), filtered_toml, filtered_db, "Config divergence in load_merged on keys %s: TOML=%s, DB=%s", divs, filtered_toml, filtered_db)
         return toml_val
 
 def load_vendor() -> dict:
@@ -266,7 +278,7 @@ def section(data, name) -> dict:
                 record_divergence(divs)
             else:
                 record_divergence(name)
-            log.warning("Config divergence in section '%s': TOML=%s, DB=%s", name, toml_val, db_val)
+            _warn_divergence_once("section", name, toml_val, db_val, "Config divergence in section '%s': TOML=%s, DB=%s", name, toml_val, db_val)
         return toml_val
 
 def get(sect, key, default=None, data=None) -> Any:
@@ -289,7 +301,7 @@ def get(sect, key, default=None, data=None) -> Any:
                 db_val = sect_dict[key]
                 if not _is_equal(toml_val, db_val):
                     record_divergence(f"{sect}.{key}")
-                    log.warning("Config divergence in key '%s.%s': TOML=%s, DB=%s", sect, key, toml_val, db_val)
+                    _warn_divergence_once("get", f"{sect}.{key}", toml_val, db_val, "Config divergence in key '%s.%s': TOML=%s, DB=%s", sect, key, toml_val, db_val)
         return toml_val
 
 def colors(data=None) -> dict:
@@ -311,5 +323,5 @@ def colors(data=None) -> dict:
                     record_divergence(divs)
                 else:
                     record_divergence("colors")
-                log.warning("Config divergence in colors: TOML=%s, DB=%s", toml_val, db_val)
+                _warn_divergence_once("colors", "colors", toml_val, db_val, "Config divergence in colors: TOML=%s, DB=%s", toml_val, db_val)
         return toml_val
