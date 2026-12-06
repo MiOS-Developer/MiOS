@@ -65,31 +65,37 @@ input,select{border-radius:999px}
 pre,code,.n{font-family:var(--font);font-variant-numeric:tabular-nums}
 h1,h2,h3{margin:0;font-weight:600}
 a{color:var(--b-blue)}
-#topbar{position:fixed;inset:0 0 auto 0;height:calc(var(--bar) + var(--gap));display:flex;align-items:center;
-  padding:var(--inset) var(--gap);gap:var(--gap);z-index:200;pointer-events:none}
-#topbar > *{pointer-events:auto}
-.island{display:flex;align-items:center;gap:var(--inset);height:var(--bar);padding:0 12px;
+#topbar{position:fixed;top:var(--gap);left:0;right:0;height:var(--bar);display:flex;justify-content:center;align-items:center;gap:var(--inset);z-index:200;pointer-events:none}
+#topbar .island{pointer-events:auto}
+.island{display:flex;align-items:center;gap:var(--inset);height:var(--bar);padding:0 10px;flex:none;
   background:var(--glass-fill);backdrop-filter:blur(18px) saturate(1.05);
   border-radius:calc(var(--bar)/2);box-shadow:inset 0 1px 0 var(--glass-lip),inset 0 0 0 1px var(--glass-inner),inset 0 0 0 3px var(--glass-outline)}
-.brand{display:flex;align-items:center;gap:8px;font-weight:700;font-size:12px;letter-spacing:.06em;text-transform:uppercase}
-.brand .dot{width:8px;height:8px;border-radius:50%;background:var(--cursor);box-shadow:0 0 8px var(--cursor)}
+.status-island{flex:0 1 640px;min-width:0;max-width:640px;overflow:hidden}
+.wtab{padding:0 calc(var(--inset) + 2px);gap:var(--inset)}
+.wdot{width:14px;height:14px;border-radius:50%;display:grid;place-items:center;font-size:8px;line-height:1;color:var(--soft);
+  background:color-mix(in srgb,var(--fg) 12%,transparent);cursor:pointer;flex:none;transition:all var(--t-out);border:0;padding:0;font-family:var(--font)}
+.wdot:hover{background:color-mix(in srgb,var(--accent) 65%,transparent);color:var(--fg)}
 .chip{display:inline-flex;align-items:center;gap:5px;height:var(--control);padding:0 9px;border-radius:calc(var(--control)/2);
   border:1px solid var(--line);font-size:10px;color:var(--soft);white-space:nowrap}
 .chip.ok{color:var(--b-green);border-color:color-mix(in srgb,var(--success) 55%,transparent)}
 .chip.info{color:var(--b-blue);border-color:color-mix(in srgb,var(--b-blue) 55%,transparent)}
-#viewtabs{display:flex;gap:var(--inset);margin:0 auto;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
-#viewtabs::-webkit-scrollbar{display:none}
-.tab{display:flex;align-items:center;gap:7px;height:var(--bar);padding:0 13px;border-radius:calc(var(--bar)/2);white-space:nowrap;flex:none;
-  background:var(--glass-fill);backdrop-filter:blur(18px);border:1px solid transparent;color:var(--soft);
-  font-size:11px;letter-spacing:.03em;white-space:nowrap;cursor:pointer;transition:all var(--t-out)}
-.tab:hover{background:color-mix(in srgb,var(--accent) 50%,transparent);color:var(--fg)}
-.tab.active{background:color-mix(in srgb,var(--fg) 88%,var(--bg));color:var(--bg);font-weight:700}
-.tab svg{width:13px;height:13px;flex:none}
-#topright{display:flex;align-items:center;gap:var(--gap)}
-.iconbtn{width:var(--bar);height:var(--bar);min-height:var(--bar);padding:0;display:grid;place-items:center;border-radius:calc(var(--bar)/2);
+#drawer{position:fixed;inset:48px;z-index:305;display:none;flex-direction:column;border-radius:var(--R);padding:20px;
+  background:color-mix(in srgb,var(--bg) 55%,transparent);backdrop-filter:blur(28px) saturate(1.05);
+  box-shadow:inset 0 1px 0 var(--glass-lip),inset 0 0 0 1px var(--glass-inner),0 30px 80px rgba(0,0,0,.6)}
+#drawer.open{display:flex;animation:popin var(--t-in) var(--ease-glass)}
+#drawer-grid{flex:1;overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(88px,1fr));gap:10px;align-content:start}
+.drawer-sec{grid-column:1/-1;font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:8px 2px 2px}
+.app-tile{position:relative;width:88px;height:88px;border-radius:14px;border:1px solid transparent;background:transparent;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;cursor:pointer;color:var(--soft);transition:all var(--t-out);padding:6px}
+.app-tile:hover{background:color-mix(in srgb,var(--accent) 50%,transparent);color:var(--fg)}
+.app-tile svg{width:32px;height:32px;flex:none}
+.app-tile .lbl{font-size:9px;line-height:1.25;text-align:center;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-all}
+body.minimized #stage{display:none}
+body.zen #topbar,body.zen #dock{display:none}
+.iconbtn{width:var(--control);height:var(--control);min-height:var(--control);padding:0;display:grid;place-items:center;border-radius:calc(var(--control)/2);flex:none;
   background:var(--glass-fill);backdrop-filter:blur(18px);box-shadow:inset 0 1px 0 var(--glass-lip),inset 0 0 0 1px var(--glass-inner)}
-.iconbtn svg{width:14px;height:14px}
-#clock{min-width:52px;text-align:center;font-weight:700}
+.iconbtn svg{width:10px;height:10px}
+#clock{font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
 #stage{position:fixed;inset:calc(var(--bar) + var(--gap) + var(--gap)) var(--gap) calc(var(--dock) + var(--gap) + var(--gap)) var(--gap)}
 .pane{position:absolute;inset:0;border-radius:var(--panel);overflow:hidden;display:none;
   background:var(--drawer-fill);backdrop-filter:blur(22px) saturate(1.05);
@@ -109,7 +115,7 @@ a{color:var(--b-blue)}
   box-shadow:inset 0 1px 0 var(--glass-lip),inset 0 0 0 1px var(--glass-inner),inset 0 0 0 3px var(--glass-outline),0 18px 48px rgba(0,0,0,.5)}
 .docktile{position:relative;width:44px;height:44px;border-radius:14px;border:1px solid transparent;background:transparent;
   display:grid;place-items:center;color:var(--soft);transition:all var(--t-out)}
-.docktile svg{width:20px;height:20px}
+.docktile svg{width:24px;height:24px}
 .docktile:hover{background:color-mix(in srgb,var(--accent) 50%,transparent);color:var(--fg);transform:translateY(-3px)}
 .docktile.active{background:var(--fg);color:var(--bg)}
 .docktile.active::after{content:"";position:absolute;bottom:-5px;left:50%;transform:translateX(-50%);width:4px;height:4px;border-radius:50%;background:var(--cursor)}
@@ -117,8 +123,7 @@ a{color:var(--b-blue)}
   background:var(--card);border:1px solid var(--line);border-radius:var(--control);padding:3px 9px;font-size:10px;color:var(--fg);
   opacity:0;pointer-events:none;transition:opacity var(--t-out)}
 .docktile:hover .tip{opacity:1}
-@media(max-width:1180px){#topbar .brand .chip:last-child{display:none}}
-@media(max-width:980px){#topright .island.chip.ok{display:none}}
+@media(max-width:1000px){#meshcount{display:none}}
 #mesh-viewport{position:absolute;inset:0;overflow:hidden;cursor:grab;user-select:none;touch-action:none;border-radius:inherit}
 #mesh-viewport:active{cursor:grabbing}
 #mesh-pan{position:absolute;top:0;left:0;transform-origin:0 0;width:3000px;height:3000px}
@@ -273,14 +278,21 @@ td.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 </head>
 <body>
 <header id="topbar">
-  <div class="island brand"><span class="dot"></span>MiOS<span class="chip info">SSOT 0.3.0</span><span class="chip">mios.toml</span></div>
-  <nav id="viewtabs" aria-label="Atlas views"></nav>
-  <div id="topright">
-    <span class="island chip ok" id="meshcount">6 blades · 22 workloads</span>
+  <div class="island wtab" title="Window controls">
+    <button class="wdot" id="wc-close" title="Close">✕</button><button class="wdot" id="wc-min" title="Minimize">–</button><button class="wdot" id="wc-float" title="Float">□</button>
+  </div>
+  <div class="island status-island">
+    <span style="width:8px;height:8px;border-radius:50%;background:var(--cursor);box-shadow:0 0 8px var(--cursor);flex:none"></span>
+    <b style="font-size:12px;letter-spacing:.06em;text-transform:uppercase;flex:none">MiOS</b>
+    <span class="chip info">SSOT 0.3.0</span>
+    <span class="chip ok" id="meshcount">6 blades · 22 workloads</span>
+    <span id="clock">--:--</span>
     <button class="iconbtn" id="palettebtn" title="Search (Ctrl+K)" aria-label="Search">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
     </button>
-    <span class="island" id="clock" aria-label="Clock">--:--</span>
+  </div>
+  <div class="island wtab" title="App menu">
+    <button class="wdot" id="appmenubtn" title="Show Applications">⋯</button>
   </div>
 </header>
 <main id="stage">
@@ -458,6 +470,7 @@ td.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
   </section>
 </main>
 <nav id="dock" aria-label="Dock"></nav>
+<div id="drawer" role="dialog" aria-label="App drawer"><div id="drawer-grid"></div></div>
 <div id="scrim"></div>
 <div id="palette" role="dialog" aria-label="Command palette">
   <input type="text" id="pal-input" placeholder="Jump to view, blade, model…" autocomplete="off">
@@ -840,12 +853,45 @@ const VIEWS=[
 {id:"mesh",label:"Mesh"},{id:"sim",label:"Ops Sim"},{id:"models",label:"Models Lab"},{id:"quorum",label:"Quorum"},
 {id:"tree",label:"Stack Tree"},{id:"plates",label:"Plates"},{id:"workspace",label:"Workspace"},{id:"research",label:"Research"}];
 
+const PINNED={workspace:"mios-terminal",sim:"mios-portal",models:"mios-ai",mesh:"mios-zen",tree:"Files",research:"Software",quorum:"Quorum",plates:"Plates"};
+let drawerOpen=false;
 function buildNav(){
-  $("#viewtabs").innerHTML=VIEWS.map(v=>'<button class="tab" data-view="'+v.id+'">'+ICONS[v.id]+esc(v.label)+'</button>').join("");
-  $("#dock").innerHTML=VIEWS.map(v=>'<button class="docktile" data-view="'+v.id+'" aria-label="'+esc(v.label)+'">'+ICONS[v.id]+'<span class="tip">'+esc(v.label)+'</span></button>').join("");
+  $("#dock").innerHTML=VIEWS.map(v=>'<button class="docktile" data-view="'+v.id+'" aria-label="'+esc(v.label)+'">'+ICONS[v.id]+'<span class="tip">'+esc(PINNED[v.id]||v.label)+' · '+esc(v.label)+'</span></button>').join("")
+  +'<button class="docktile" id="drawerbtn" aria-label="Show Applications"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="5" height="5" rx="1"/><rect x="10" y="3" width="5" height="5" rx="1"/><rect x="17" y="3" width="5" height="5" rx="1"/><rect x="3" y="10" width="5" height="5" rx="1"/><rect x="10" y="10" width="5" height="5" rx="1"/><rect x="17" y="10" width="5" height="5" rx="1"/><rect x="3" y="17" width="5" height="5" rx="1"/><rect x="10" y="17" width="5" height="5" rx="1"/><rect x="17" y="17" width="5" height="5" rx="1"/></svg><span class="tip">Show Applications</span></button>';
   $$("[data-view]").forEach(b=>b.addEventListener("click",()=>showView(b.dataset.view)));
+  $("#drawerbtn").addEventListener("click",openDrawer);
+}
+function tile(icon,label,act,state){
+  return '<button class="app-tile" data-act="'+act+'">'+(state?'<span class="blkdot" style="position:absolute;top:10px;right:12px;background:'+(state==="running"?"var(--success)":state==="down"?"var(--error)":"var(--warning)")+'"></span>':"")+icon+'<span class="lbl">'+esc(label)+'</span></button>';
+}
+function buildDrawer(){
+  $("#drawer-grid").innerHTML='<div class="drawer-sec">Views</div>'
+   +VIEWS.map(v=>tile(ICONS[v.id],PINNED[v.id]||v.label,"view:"+v.id)).join("")
+   +'<div class="drawer-sec">Fleet apps · mios-quadlets</div>'
+   +WORKLOADS_DATA.map(w=>{
+      const s=window.__SIM&&window.__SIM.wl[w.id];
+      const icon=w.type==="vm"?ICONS.workspace:ICONS.sim;
+      return tile(icon,w.name,"app:"+w.id,s?s.state:null)}).join("");
+  $$("#drawer-grid .app-tile").forEach(t=>t.addEventListener("click",()=>{
+    const act=t.dataset.act;closeDrawer();
+    if(act.startsWith("view:"))showView(act.slice(5));
+    else if(act.startsWith("app:")){const id=act.slice(4);showView("mesh");const w=WORKLOADS_DATA.find(x=>x.id===id);
+      if(w){const b=BLADES[w.blade];centerOn(...polar(1140,b.angle),.55);focusEntity(id)}}
+  }));
+}
+function openDrawer(){drawerOpen=true;buildDrawer();$("#drawer").classList.add("open");$("#scrim").classList.add("open")}
+function closeDrawer(){drawerOpen=false;$("#drawer").classList.remove("open");if(!palOpen)$("#scrim").classList.remove("open")}
+function initShell(){
+  $("#wc-close").addEventListener("click",()=>toast("<b>MiOS</b> — window close is a mock in the atlas"));
+  $("#wc-min").addEventListener("click",()=>{document.body.classList.toggle("minimized");
+    toast(document.body.classList.contains("minimized")?"<b>Minimized</b> — click any dock app to restore":"<b>Restored</b>")});
+  $("#wc-float").addEventListener("click",()=>{document.body.classList.toggle("zen");
+    toast(document.body.classList.contains("zen")?"<b>Float</b> — HUD hidden; □ again to restore":"<b>Floated</b>")});
+  $("#appmenubtn").addEventListener("click",()=>drawerOpen?closeDrawer():openDrawer());
+  $("#drawer-grid").addEventListener("click",e=>{const t=e.target.closest(".app-tile");if(t)t.click()});
 }
 function showView(id){
+  document.body.classList.remove("minimized");
   $$(".pane").forEach(p=>p.classList.toggle("active",p.id==="pane-"+id));
   $$("[data-view]").forEach(b=>b.classList.toggle("active",b.dataset.view===id));
   if(id==="tree")initTree();
@@ -1275,13 +1321,13 @@ function openPal(){palOpen=true;palSel=0;buildPalItems();$("#palette").classList
 function closePal(){palOpen=false;$("#palette").classList.remove("open");$("#scrim").classList.remove("open")}
 function initPalette(){
   $("#palettebtn").addEventListener("click",openPal);
-  $("#scrim").addEventListener("click",()=>{closePal()});
+  $("#scrim").addEventListener("click",()=>{closePal();closeDrawer()});
   $("#pal-input").addEventListener("input",()=>{palSel=0;renderPal()});
   window.addEventListener("keydown",e=>{
     if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"){e.preventDefault();palOpen?closePal():openPal();return}
     if(!palOpen)return;
     const list=palItems.filter(i=>!$("#pal-input").value.trim()||i.label.toLowerCase().includes($("#pal-input").value.trim().toLowerCase())).slice(0,40);
-    if(e.key==="Escape")closePal();
+    if(e.key==="Escape"){closePal();closeDrawer();}
     else if(e.key==="ArrowDown"){e.preventDefault();palSel=Math.min(list.length-1,palSel+1);renderPal()}
     else if(e.key==="ArrowUp"){e.preventDefault();palSel=Math.max(0,palSel-1);renderPal()}
     else if(e.key==="Enter"){e.preventDefault();runPal(+($$("#pal-list .pal-row")[palSel]||{dataset:{i:palSel}}).dataset.i)}
@@ -1340,7 +1386,7 @@ function startMove(id,kind){
   const from=BLADES[s.blade],to=BLADES[target];
   const[fx,fy]=polar(1140,from.angle),[tx,ty]=polar(1140,to.angle);
   slog(kind2==="teleport"?"ai":"warn",(kind2==="teleport"?"TELEPORT ":"MIGRATE ")+s.w.name+" · "+s.blade+" → "+target+(kind2==="teleport"?" (live storage + RAM dirt-track)":" (pod evicted)"));
-  const dur=kind2==="teleport"?5200:3000;
+  const dur=kind2==="teleport"?1800:900;
   flyPath(fx,fy,tx,ty,kind2==="teleport"?"#B7C9D7":"#F35C15",dur,()=>{
     s.blade=target;s.state="running";s.up=0;s.note="";setNodeClass(id,"migrating",false);
     const el=nodeEl(id);
@@ -1353,7 +1399,7 @@ function downWorkload(id,cause){
   s.state="down";s.note=cause||"fault injected";setNodeClass(id,"down",true);
   slog("err","FAIL "+s.w.name+" on "+s.blade+" — "+(cause||"workload fault"));
   const movable=!["mios-ceph-osd"].includes(s.w.name);
-  if(movable)setTimeout(()=>{if(SIM.wl[id]&&SIM.wl[id].state==="down"&&SIM.running){setNodeClass(id,"down",false);startMove(id)}},900);
+  if(movable)setTimeout(()=>{if(SIM.wl[id]&&SIM.wl[id].state==="down"&&SIM.running){setNodeClass(id,"down",false);startMove(id)}},350);
 }
 function downBlade(bid,cause){
   const b=SIM.blades[bid];if(!b||!b.online)return;
@@ -1361,7 +1407,7 @@ function downBlade(bid,cause){
   slog("err","BLADE DOWN "+bid+" — "+(cause||"host failure")+" · k3s drain begins");
   WORKLOADS_DATA.filter(w=>w.blade===bid).forEach(w=>downWorkload(w.id,"host "+bid+" down"));
   const wlEl=nodeEl(bid);if(wlEl)wlEl.classList.add("down");
-  if(SIM.chaos)setTimeout(()=>{if(!SIM.blades[bid].online)healBlade(bid)},14000+Math.random()*8000);
+  if(SIM.chaos)setTimeout(()=>{if(!SIM.blades[bid].online)healBlade(bid)},6000+Math.random()*3000);
 }
 function healBlade(bid){
   const b=SIM.blades[bid];if(b.online)return;
@@ -1387,44 +1433,68 @@ function egressOutage(){
       if(alt){b.egress=alt.id;slog("warn","EGRESS FAILOVER "+bid+" → "+alt.p+" "+alt.r);
         const el=nodeEl(bid);if(el)el.classList.add("degraded");
         setTimeout(()=>{const e2=nodeEl(bid);if(e2)e2.classList.remove("degraded")},3000);}}});
-  if(SIM.chaos)setTimeout(()=>{SIM.eg[v.id].up=true;slog("ok","EGRESS RECOVERED "+v.p+" "+v.r)},10000);
+  if(SIM.chaos)setTimeout(()=>{SIM.eg[v.id].up=true;slog("ok","EGRESS RECOVERED "+v.p+" "+v.r)},4000);
 }
-function spawnAiRequest(force){
-  const lanes=AI_LANES.filter(l=>SIM.blades[Object.values(SIM.wl).find(s=>s.w.name===({llm_light:"mios-llm-light",llm_heavy:"mios-llm-heavy",llm_alt:"mios-llm-heavy-alt",cpu_node:"mios-micro-1.5b"})[l.id])?.blade]?.online);
-  const lane=lanes[Math.floor(Math.random()*lanes.length)];
-  if(!lane)return;
-  const st=SIM.lanes[lane.id];st.phase=lane.think?"think":"route";
-  st.tps=0;st.model=lane.model;
-  const ticks=lane.think?2:1;
+function spawnAiRequest(){
+  const lane=AI_LANES[Math.floor(Math.random()*AI_LANES.length)];
+  const st=SIM.lanes[lane.id];
+  st.active=(st.active||0)+1;st.model=lane.model;
   const wlId=({llm_light:"W2",llm_heavy:"W5",llm_alt:"W6",cpu_node:"W3"})[lane.id];
   const s=SIM.wl[wlId];const bladeNow=s?s.blade:lane.home;
-  setTimeout(()=>{if(st.phase==="idle")return;st.phase="stream";
+  const stream=()=>{
+    st.phase="stream";
     let bursts=2+Math.floor(Math.random()*3);
     const iv=setInterval(()=>{
-      if(st.phase!=="stream"){clearInterval(iv);return}
-      st.tps=Math.round(lane.base*(.6+Math.random()*.8));
+      if(st.active<=0){clearInterval(iv);return}
+      st.tps=Math.round(lane.base*2.2*(.7+Math.random()*.6));
       st.total+=st.tps;
       const[fx,fy]=polar(1140,BLADES[bladeNow].angle);
-      flyPath(fx,fy,CX+0.01,CY+0.01,lane.color,700,null,true);
-      if(--bursts<=0){st.phase="idle";st.reqs++;clearInterval(iv)}
-    },520/SIM.speed);
-  },ticks*520/SIM.speed);
+      flyPath(fx,fy,CX+.01,CY+.01,lane.color,340,null,true);
+      if(--bursts<=0){clearInterval(iv);st.active--;st.reqs++;if(st.active<=0){st.active=0;st.phase="idle";st.tps=0}}
+    },190/SIM.speed);
+  };
+  if(lane.think&&Math.random()<.55){st.phase="think";setTimeout(()=>{if(st.active>0)stream()},380/SIM.speed)}
+  else stream();
+}
+function spawnTraffic(){
+  const lines=$$("#g-meshlines line,#g-spokes line");
+  if(!lines.length)return;
+  const n=2+Math.round(Math.random()*2)+SIM.speed;
+  for(let i=0;i<n;i++){
+    const l=lines[Math.floor(Math.random()*lines.length)];
+    const pk=document.createElementNS(SVGNS,"circle");
+    pk.setAttribute("r","2.4");
+    pk.setAttribute("fill",["#B7C9D7","#5FAA8E","#3D6BA8"][Math.floor(Math.random()*3)]);
+    pk.setAttribute("opacity",".8");
+    $("#g-packets").appendChild(pk);
+    const x1=+l.getAttribute("x1"),y1=+l.getAttribute("y1"),x2=+l.getAttribute("x2"),y2=+l.getAttribute("y2");
+    const rev=Math.random()<.5;
+    const A=rev?[x2,y2]:[x1,y1],B=rev?[x1,y1]:[x2,y2];
+    const t0=performance.now(),ms=200+Math.random()*240;
+    (function step(now){
+      let f=(now-t0)/ms;
+      if(f>=1){pk.remove();return}
+      pk.setAttribute("cx",A[0]+(B[0]-A[0])*f);pk.setAttribute("cy",A[1]+(B[1]-A[1])*f);
+      requestAnimationFrame(step);
+    })(t0);
+  }
 }
 function tick(){
   if(!SIM.running)return;
-  SIM.t+=SIM.speed;
+  SIM.t+=SIM.speed*.25;
   Object.values(SIM.blades).forEach(b=>{
     if(!b.online){b.cpu=0;return}
     b.cpu=Math.max(3,Math.min(98,b.cpu+(Math.random()*14-7)));
     b.ram=Math.max(5,Math.min(96,b.ram+(Math.random()*6-3)));
     if(b.vram>0)b.vram=Math.max(4,Math.min(97,b.vram+(Math.random()*8-4)));});
-  Object.values(SIM.wl).forEach(s=>{if(s.state==="running")s.up+=SIM.speed});
-  if(SIM.chaos&&Math.random()<0.008*SIM.speed){
+  Object.values(SIM.wl).forEach(s=>{if(s.state==="running")s.up+=SIM.speed*.25});
+  spawnTraffic();
+  if(SIM.chaos&&Math.random()<0.035*SIM.speed){
     const r=Math.random();
     if(r<.45){const cands=Object.values(SIM.wl).filter(s=>s.state==="running");if(cands.length)downWorkload(cands[Math.floor(Math.random()*cands.length)].w.id,"chaos monkey")}
     else if(r<.7){const up=Object.keys(SIM.blades).filter(b=>SIM.blades[b].online);if(up.length)downBlade(up[Math.floor(Math.random()*up.length)],"chaos monkey")}
     else egressOutage();}
-  if(Math.random()<0.22*SIM.speed)spawnAiRequest();
+  if(Math.random()<0.6*SIM.speed)spawnAiRequest();
   const upV=VOTERS.filter(b=>SIM.blades[b].online).length;
   const prev=SIM.quorum;
   SIM.quorum=upV>=2?"HEALTHY":(upV===1?"DEGRADED":"OFFLINE");
@@ -1452,7 +1522,7 @@ function renderSim(){
   $("#sim-egress-state").innerHTML=VPN_REGIONS.map(v=>'<span class="tag '+(SIM.eg[v.id].up?"lane":"restrict")+'" style="margin:0 4px 4px 0">'+esc(v.p+" "+v.r)+(SIM.eg[v.id].up?"":" · OUT")+'</span>').join("");
   $("#sim-ai-body").innerHTML=AI_LANES.map(l=>{
     const st=SIM.lanes[l.id];
-    return '<tr><td><b>'+esc(l.id)+'</b></td><td class="num">'+l.port+'</td><td>'+esc(st.model||l.model)+'</td><td><span class="st '+(st.phase==="stream"?"updated":st.phase==="think"?"superseded":"retained")+'">'+esc(st.phase)+'</span></td><td class="num">'+(st.phase==="stream"?st.tps:0)+'</td><td class="num">'+Math.round(st.total).toLocaleString()+'</td><td class="num">'+st.reqs+'</td></tr>'}).join("");
+    return '<tr><td><b>'+esc(l.id)+'</b></td><td class="num">'+l.port+'</td><td>'+esc(st.model||l.model)+'</td><td><span class="st '+(st.phase==="stream"?"updated":st.phase==="think"?"superseded":"retained")+'">'+esc(st.active>1?st.phase+" ×"+st.active:st.phase)+'</span></td><td class="num">'+(st.phase==="stream"?st.tps:0)+'</td><td class="num">'+Math.round(st.total).toLocaleString()+'</td><td class="num">'+st.reqs+'</td></tr>'}).join("");
   $("#sim-wl-body").innerHTML=Object.values(SIM.wl).map(s=>{
     const st=s.state;
     const stCls={running:"retained",down:"retired",migrating:"superseded",teleport:"superseded",degraded:"updated"}[st]||"";
@@ -1468,13 +1538,13 @@ function initSim(){
   $("#sim-egress").addEventListener("click",egressOutage);
   $("#sim-ai").addEventListener("click",()=>{for(let i=0;i<4;i++)spawnAiRequest(true);slog("ai","AI burst — 4 concurrent requests dispatched across lanes")});
   $("#sim-heal").addEventListener("click",healAll);
-  setInterval(tick,1000);
+  setInterval(tick,250);
   window.__SIM=SIM;
 }
 
 // ================= boot =================
 buildNav();buildMesh();initLayers();spawnPackets();requestAnimationFrame(packetLoop);
-initModelsLab();initQuorum();initPlates();initWorkspace();initResearch();initPalette();initSim();
+initModelsLab();initQuorum();initPlates();initWorkspace();initResearch();initPalette();initShell();initSim();
 showView("mesh");resetView();
 setTimeout(()=>toast("<b>MiOS SSOT 0.3.0</b> — unified atlas loaded · Ctrl+K to navigate · 6 blades · 22 workloads"),600);
 $("#insp-close").addEventListener("click",closeInspector);
