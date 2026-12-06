@@ -284,7 +284,7 @@ td.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
   <div class="island status-island">
     <span style="width:8px;height:8px;border-radius:50%;background:var(--cursor);box-shadow:0 0 8px var(--cursor);flex:none"></span>
     <b style="font-size:12px;letter-spacing:.06em;text-transform:uppercase;flex:none">MiOS</b>
-    <span class="chip info">SSOT 0.3.0</span>
+    <span class="chip info">SSOT 0.3.0 · r7</span>
     <span class="chip ok" id="meshcount">6 blades · 22 workloads</span>
     <span id="clock">--:--</span>
     <button class="iconbtn" id="palettebtn" title="Search (Ctrl+K)" aria-label="Search">
@@ -896,6 +896,7 @@ function showView(id){
   $$("[data-view]").forEach(b=>b.classList.toggle("active",b.dataset.view===id));
   if(id==="tree")initTree();
   if(id==="models")evaluateModels();
+  if(id==="sim")renderSim();
 }
 
 // ================= mesh topology =================
@@ -947,14 +948,16 @@ function buildMesh(){
   });
   $$(".node").forEach(n=>n.addEventListener("click",e=>{e.stopPropagation();focusEntity(n.dataset.entity)}));
 }
-// packets along blade->workload spokes
+// packets along blade->workload spokes — radii counter-scaled by zoom so they stay visible on screen
 let packets=[];
+function pr(px){return +(px/((typeof vz!=="undefined"&&vz&&vz.s)?vz.s:.34)).toFixed(2)}
 function spawnPackets(){
   const g=$("#g-packets");
   $$("#g-meshlines line").forEach((l,i)=>{
     if(i%2)return;
     const p=document.createElementNS("http://www.w3.org/2000/svg","circle");
-    p.setAttribute("r","3.2");p.setAttribute("fill","#FF8540");p.setAttribute("opacity",".85");
+    p.setAttribute("r",pr(4.5));p.setAttribute("fill","#FF8540");p.setAttribute("opacity",".9");
+    p.setAttribute("stroke","rgba(255,133,64,.35)");p.setAttribute("stroke-width",pr(2));
     g.appendChild(p);
     packets.push({el:p,l,ph:Math.random()});
   });
@@ -964,7 +967,8 @@ function packetLoop(t){
     const f=(t/4200+p.ph)%1;
     const x1=+p.l.getAttribute("x1"),y1=+p.l.getAttribute("y1"),x2=+p.l.getAttribute("x2"),y2=+p.l.getAttribute("y2");
     p.el.setAttribute("cx",x1+(x2-x1)*f);p.el.setAttribute("cy",y1+(y2-y1)*f);
-    p.el.setAttribute("opacity",f<.06||f>.94?"0":".85");
+    p.el.setAttribute("r",pr(4.5));p.el.setAttribute("stroke-width",pr(2));
+    p.el.setAttribute("opacity",f<.06||f>.94?"0":".9");
   });
   requestAnimationFrame(packetLoop);
 }
@@ -1092,7 +1096,9 @@ function simOf(h,m){
 function setupCanvas(c){
   const dpr=window.devicePixelRatio||1,w=c.clientWidth||440,hh=c.clientHeight||235;
   c.width=w*dpr;c.height=hh*dpr;
-  const ctx=c.getContext("2d");ctx.setTransform(dpr,0,0,dpr,0,0);
+  const ctx=c.getContext&&c.getContext("2d");
+  if(!ctx){const noop=()=>{};return{ctx:new Proxy({},{get:(t,k)=>k==="createLinearGradient"?()=>({addColorStop:noop}):noop,set:()=>true}),w,h:hh}}
+  ctx.setTransform(dpr,0,0,dpr,0,0);
   return{ctx,w,h:hh};
 }
 function drawMemoryChart(h,sims){
@@ -1212,7 +1218,7 @@ function initPlates(){
     box(590,190,190,70,"dropins","native drop-in dirs (L13)","rgba(255,133,64,.85)")+
     arrow(680,110,680,190,"#B7C9D7")+
     arrow(780,225,850,225,"#B7C9D7")+
-    box(770,190,120,70,"MiOS","sovereign host","rgba(243,92,21,.9)")+'</svg>';
+    box(770,190,120,70,"MiOS",["sovereign host"],"rgba(243,92,21,.9)")+'</svg>';
   const flow='<svg viewBox="0 0 900 330" style="width:100%;height:auto">'+defs+
     box(15,30,180,64,"Client","OpenWebUI :"+PORTS.open_webui+" · IDE","rgba(61,107,168,.8)")+
     box(15,140,180,64,"agent-pipe",":"+PORTS.agent_pipe+" router","rgba(61,107,168,.8)")+
@@ -1355,9 +1361,10 @@ function simInitState(){
   AI_LANES.forEach(l=>SIM.lanes[l.id]={tok:0,total:0,reqs:0,phase:"idle",tps:0});
   slog("ok","sim engine attached to SSOT fleet snapshot (6 blades · 22 workloads · 4 AI lanes)");
 }
-function flyPath(x1,y1,x2,y2,col,ms,cb,viaHub){
+function flyPath(x1,y1,x2,y2,col,ms,cb,viaHub,sz){
   const c=document.createElementNS(SVGNS,"circle");
-  c.setAttribute("r","4");c.setAttribute("fill",col);c.setAttribute("opacity",".95");
+  c.setAttribute("r",pr(sz||7));c.setAttribute("fill",col);c.setAttribute("opacity",".95");
+  c.setAttribute("stroke","rgba(231,223,211,.4)");
   $("#g-packets").appendChild(c);
   const mid=viaHub?[CX,CY]:[(x1+x2)/2,(y1+y2)/2];
   const t0=performance.now();
@@ -1367,6 +1374,7 @@ function flyPath(x1,y1,x2,y2,col,ms,cb,viaHub){
     if(f<.5){sx=x1;sy=y1;ex=mid[0];ey=mid[1];f=f*2}
     else{sx=mid[0];sy=mid[1];ex=x2;ey=y2;f=(f-.5)*2}
     c.setAttribute("cx",sx+(ex-sx)*f);c.setAttribute("cy",sy+(ey-sy)*f);
+    c.setAttribute("r",pr(sz||7));
     if(f<1)requestAnimationFrame(step);else{c.remove();if(cb)cb()}
   })(t0);
 }
@@ -1392,7 +1400,7 @@ function startMove(id,kind){
     const el=nodeEl(id);
     if(el){const[x,y]=polar(1140,to.angle+(Math.random()*10-5));el.style.left=x+"px";el.style.top=y+"px"}
     slog("ok","PLACED "+s.w.name+" on "+target+(kind2==="teleport"?" · session stream re-attached":" · pod running"));
-  },true);
+  },true,kind2==="teleport"?11:9);
 }
 function downWorkload(id,cause){
   const s=SIM.wl[id];if(!s||!SIM.blades[s.blade].online&&s.w.type!=="vm")return;
@@ -1459,13 +1467,13 @@ function spawnAiRequest(){
 function spawnTraffic(){
   const lines=$$("#g-meshlines line,#g-spokes line");
   if(!lines.length)return;
-  const n=2+Math.round(Math.random()*2)+SIM.speed;
+  const n=5+Math.round(Math.random()*4)+SIM.speed*2;
   for(let i=0;i<n;i++){
     const l=lines[Math.floor(Math.random()*lines.length)];
     const pk=document.createElementNS(SVGNS,"circle");
-    pk.setAttribute("r","2.4");
-    pk.setAttribute("fill",["#B7C9D7","#5FAA8E","#3D6BA8"][Math.floor(Math.random()*3)]);
-    pk.setAttribute("opacity",".8");
+    pk.setAttribute("r",pr(3.4));
+    pk.setAttribute("fill",["#B7C9D7","#5FAA8E","#3D6BA8","#FF8540"][Math.floor(Math.random()*4)]);
+    pk.setAttribute("opacity",".85");
     $("#g-packets").appendChild(pk);
     const x1=+l.getAttribute("x1"),y1=+l.getAttribute("y1"),x2=+l.getAttribute("x2"),y2=+l.getAttribute("y2");
     const rev=Math.random()<.5;
@@ -1475,6 +1483,7 @@ function spawnTraffic(){
       let f=(now-t0)/ms;
       if(f>=1){pk.remove();return}
       pk.setAttribute("cx",A[0]+(B[0]-A[0])*f);pk.setAttribute("cy",A[1]+(B[1]-A[1])*f);
+      pk.setAttribute("r",pr(3.4));
       requestAnimationFrame(step);
     })(t0);
   }
@@ -1489,12 +1498,12 @@ function tick(){
     if(b.vram>0)b.vram=Math.max(4,Math.min(97,b.vram+(Math.random()*8-4)));});
   Object.values(SIM.wl).forEach(s=>{if(s.state==="running")s.up+=SIM.speed*.25});
   spawnTraffic();
-  if(SIM.chaos&&Math.random()<0.035*SIM.speed){
+  if(SIM.chaos&&Math.random()<0.055*SIM.speed){
     const r=Math.random();
     if(r<.45){const cands=Object.values(SIM.wl).filter(s=>s.state==="running");if(cands.length)downWorkload(cands[Math.floor(Math.random()*cands.length)].w.id,"chaos monkey")}
     else if(r<.7){const up=Object.keys(SIM.blades).filter(b=>SIM.blades[b].online);if(up.length)downBlade(up[Math.floor(Math.random()*up.length)],"chaos monkey")}
     else egressOutage();}
-  if(Math.random()<0.6*SIM.speed)spawnAiRequest();
+  if(Math.random()<0.85*SIM.speed)spawnAiRequest();
   const upV=VOTERS.filter(b=>SIM.blades[b].online).length;
   const prev=SIM.quorum;
   SIM.quorum=upV>=2?"HEALTHY":(upV===1?"DEGRADED":"OFFLINE");
@@ -1541,11 +1550,21 @@ function initSim(){
   setInterval(tick,250);
   window.__SIM=SIM;
 }
+function simWarmup(){
+  if(!window.__SIM)return;
+  for(let i=0;i<3;i++)spawnAiRequest();
+  for(let i=0;i<3;i++)spawnTraffic();
+  slog("ai","warmup — 3 concurrent AI requests dispatched · traffic engine primed");
+  setTimeout(()=>{const c=Object.values(SIM.wl).filter(s=>s.state==="running");if(c.length)downWorkload(c[Math.floor(Math.random()*c.length)].w.id,"warmup fault")},1400);
+  setTimeout(egressOutage,3600);
+  setTimeout(()=>{const up=Object.keys(SIM.blades).filter(b=>SIM.blades[b].online);if(up.length)downBlade(up[Math.floor(Math.random()*up.length)],"warmup fault")},5800);
+}
 
 // ================= boot =================
-buildNav();buildMesh();initLayers();spawnPackets();requestAnimationFrame(packetLoop);
-initModelsLab();initQuorum();initPlates();initWorkspace();initResearch();initPalette();initShell();initSim();
-showView("mesh");resetView();
+function safeInit(fn,name){try{fn()}catch(e){console.error("boot:"+name,e);toast("<b>Boot warning</b> "+name+" — "+e.message)}}
+safeInit(buildNav,"nav");safeInit(buildMesh,"mesh");safeInit(initLayers,"layers");safeInit(spawnPackets,"packets");requestAnimationFrame(packetLoop);
+safeInit(initModelsLab,"models");safeInit(initQuorum,"quorum");safeInit(initPlates,"plates");safeInit(initWorkspace,"workspace");safeInit(initResearch,"research");safeInit(initPalette,"palette");safeInit(initShell,"shell");safeInit(initSim,"sim");
+safeInit(()=>showView("mesh"),"view");safeInit(resetView,"view");safeInit(simWarmup,"warmup");
 setTimeout(()=>toast("<b>MiOS SSOT 0.3.0</b> — unified atlas loaded · Ctrl+K to navigate · 6 blades · 22 workloads"),600);
 $("#insp-close").addEventListener("click",closeInspector);
 </script>
