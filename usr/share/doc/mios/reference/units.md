@@ -111,6 +111,8 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-hybrid.target` | `usr/lib/systemd/system` | MiOS' Hybrid role (desktop + k3s + ceph-osd) |
 | `mios-hyperv-enhanced.service` | `usr/lib/systemd/system` | MiOS' Hyper-V Enhanced Session Setup (gnome-remote-desktop) |
 | `mios-ibus.service` | `usr/lib/systemd/user` | MiOS input methods (IBus daemon) |
+| `mios-ide-ssh.socket` | `usr/lib/systemd/user` | MiOS IDE container over ssh (keys only) |
+| `mios-ide-ssh@.service` | `usr/lib/systemd/user` | MiOS IDE container over ssh: one connection |
 | `mios-inputd.service` | `usr/lib/systemd/user` | MiOS native global input controller bridge |
 | `mios-k3s-master.target` | `usr/lib/systemd/system` | MiOS' K3s Master Role |
 | `mios-k3s-worker.target` | `usr/lib/systemd/system` | MiOS' K3s worker role (agent) |
@@ -158,6 +160,8 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-owui-accounts.timer` | `usr/lib/systemd/system` | MiOS' Open WebUI accounts schedule |
 | `mios-owui-signin.service` | `usr/lib/systemd/system` | MiOS' sign-in to Open WebUI |
 | `mios-passport-provision.service` | `usr/lib/systemd/system` | MiOS' Phase C.3 agent passport provisioning (Ed25519 keypairs) |
+| `mios-people.service` | `usr/lib/systemd/system` | MiOS' people from mios.toml into the login database |
+| `mios-people.timer` | `usr/lib/systemd/system` | MiOS' people from mios.toml schedule |
 | `mios-pgvector-backup.service` | `usr/lib/systemd/system` | MiOS' daily pg_dump backup of the unified agent-plane datastore (pgvector) |
 | `mios-pgvector-backup.timer` | `usr/lib/systemd/system` | MiOS' daily pgvector datastore backup schedule |
 | `mios-pgvector-copy.service` | `usr/lib/systemd/system` | MiOS' copy of this machine's database dump in the shared login database |
@@ -289,5 +293,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (281 unit(s)) -->
+<!-- derived from tracked unit files (285 unit(s)) -->
 <!-- /MIOS-GEN:units -->

@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4723,
-  "total_metadata_entries": 3849,
-  "total_hints": 3842,
-  "total_functions_indexed": 3091,
-  "total_related_links": 8453,
+  "total_files_scanned": 4750,
+  "total_metadata_entries": 3876,
+  "total_hints": 3869,
+  "total_functions_indexed": 3176,
+  "total_related_links": 8574,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -4269,11 +4269,17 @@
     },
     {
       "path": "installation/field-image.sh",
-      "hint": "Builds MiOS-Field images as an ordinary user: `memtest` (small UEFI memory test), `build` (the whole Ventoy drive) and `mios` (replace only MiOS on a drive or image). Settings: mios.toml [field.*].",
+      "hint": "Builds MiOS-Field images as an ordinary user: `memtest` (small UEFI memory test), `toolkit` (the MediCat-like repair tools of [field.toolkit], fetched, checked and laid out), `installer` (the MiOS ISO: the image live, and its installer), `xbox` (MiOS-Xbox: Windows 11 from Microsoft's own ESD, set up from [windows.xbox], asks which disk before it erases anything), `plan` (what fits on the drive), `build` (the whole Ventoy drive, after a size plan against [field.image].size_mb) and `mios` (replace only the MiOS sources on a drive or image). Settings: mios.toml [field.*], [boot.grub.theme], [bootc_install].",
       "related": [
         "usr/share/mios/mios.toml",
         "installation/mios-common.sh",
         "tests/test-usb-format.py",
+        "tests/test-field-toolkit.py",
+        "tests/test-field-installer.py",
+        "tests/test-mios-xbox-field-media.py",
+        "usr/lib/dracut/modules.d/90mios-live/module-setup.sh",
+        "usr/libexec/mios/mios-field-install",
+        "usr/libexec/mios/win/xbox/field_media.py",
         "usr/share/mios/ventoy/ventoy.json"
       ],
       "functions": [],
@@ -7220,7 +7226,8 @@
       "functions": [
         "facts",
         "desktops",
-        "at"
+        "at",
+        "hexJson"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -7236,6 +7243,39 @@
       "functions": [
         "El",
         "openPage"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tests/portal-home/pwa.test.ts",
+      "hint": "Unit test for the Portal's remote-desktop additions of 5 December (owner 15:40, 16:15, 16:25): an RDP row's Tailscale Service name among its addresses, the served web apps with their addresses (service, route, else the Portal's proxy), the Portal's install link with per-platform steps and QR codes, and the notice while a changed password still waits for the IDE or Guacamole.",
+      "related": [
+        "/usr/lib/mios/ts/portal/desktops.ts",
+        "/usr/lib/mios/ts/portal/view.ts",
+        "/usr/lib/mios/ts/portal/render.ts",
+        "/usr/lib/mios/ts/portal/qr.ts",
+        "/tests/fixtures/portal-home/facts.json",
+        "/tests/fixtures/portal-home/desktops.json"
+      ],
+      "functions": [
+        "facts",
+        "blade"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tests/portal-home/qr.test.ts",
+      "hint": "Unit test for the Portal's QR encoder (usr/lib/mios/ts/portal/qr.ts): every version 1-10 and every mask gives module for module what the reference encoder (python3-qrcode, byte mode, error correction M) gives; too long a text gives none; the SVG carries a quiet zone and escapes its label.",
+      "related": [
+        "/usr/lib/mios/ts/portal/qr.ts",
+        "/tests/portal-home/home.test.ts"
+      ],
+      "functions": [
+        "reference"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -7434,6 +7474,15 @@
       "related": [],
       "functions": [],
       "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "tests/powershell/WindowsPeople.Tests.ps1",
+      "hint": "Pester tests for Get-MiOS.ps1's people of mios.toml on Windows (SSOT ADDS USERS): a [users.<name>] entry of the host tier with os \"windows\" becomes a LOCAL standard account, made switched off and without a password, never a Microsoft account or an administrator; removed people are switched off, never deleted; what mios-people refuses on Linux is refused here too; accounts MiOS did not make are never taken over; no login while the login database lets every local program in; the first sign-in is opened only from the owner's own console session. Every Windows cmdlet is a recording stub.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -9073,6 +9122,33 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-field-installer.py",
+      "hint": "Tests of the field drive's MiOS installer: the [field.image.files.mios] / [field.installer] settings, the ISO's start menu, theme and installer settings rendered from the SSOT, the layer list and opaque markers of the ISO's store, and the installer's disk choice and typed confirmation (unprivileged, in a user namespace, with stub disks). MIOS_FIELD_TEST_IMAGE=<podman image> also builds a real ISO.",
+      "related": [
+        "installation/field-image.sh",
+        "usr/libexec/mios/mios-field-install",
+        "usr/lib/dracut/modules.d/90mios-live/mios-live-root.sh",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-field-toolkit.py",
+      "hint": "Tests for the MiOS-Field toolkit (mios.toml [field.toolkit]): every tool names its publisher, pinned version, checksum, licence, place and menu text; the drive plan fits the owner's stick; `field-image.sh toolkit` fetches, checks and lays out the tools, and refuses wrong checksums, tools larger than declared, a toolkit over budget and a drive that is too small.",
+      "related": [
+        "installation/field-image.sh",
+        "usr/share/mios/mios.toml",
+        "tests/test-usb-format.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-firewall-nftables.py",
       "hint": "Automated unit test suite for declarative nftables inter-container firewall rule generator (task_423).",
       "related": [],
@@ -9702,6 +9778,22 @@
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/guides/ide.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-ide-ssh.py",
+      "hint": "ssh into the IDE container ([ide.ssh]): the SSOT keys, the loopback user socket and its per-connection service, the sshd command line (keys only, no password, no PAM, nothing from /etc/ssh), a real key login through that command line run unprivileged over a pipe (the way the socket hands a connection to sshd -i), and the podman exec into the running IDE container. Runs as an ordinary user; starts no listener.",
+      "related": [
+        "/usr/libexec/mios/mios-ide-ssh",
+        "/usr/lib/systemd/user/mios-ide-ssh.socket",
+        "/usr/lib/systemd/user/mios-ide-ssh@.service",
+        "/usr/share/mios/mios.toml"
+      ],
+      "functions": [
+        "IdeSsh"
+      ],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -10942,6 +11034,21 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-mios-xbox-field-media.py",
+      "hint": "Tests for MiOS-Xbox on the field drive: Microsoft's catalog check of the Windows download, the ESD image layout, install.cmd (nothing erased before the typed confirmation, cancel turns the machine off, the install media cannot be chosen), the two answer files (no disk configuration in the media's, local accounts only in the system's), the published-default credential rule, and `installation/field-image.sh xbox` end to end against a made-up Microsoft catalog and ESD (no network, no VM, fixture credentials only).",
+      "related": [
+        "usr/libexec/mios/win/xbox/field_media.py",
+        "installation/field-image.sh",
+        "usr/libexec/mios/win/xbox/render_spec.py",
+        "usr/share/mios/mios.toml",
+        "tests/_mios_xbox_fixtures.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-mios-xbox-identity.py",
       "hint": "Two-sided tests for xbox-bm-39, the MiOS identity of every MiOS-Xbox image: accent, cursor scheme, font, persistent theme and OEM branding from the SSOT; render, payload, image gate and probe each refuse or name a planted drift.",
       "related": [
@@ -11632,6 +11739,23 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-people-db.py",
+      "hint": "The people of mios.toml in a real PostgreSQL login database: mios-people adds, updates and switches off rows through mios-pg-query with its own column rights, never deletes one, never reaches the owner, a service, a program's row or a password column; mios-first-password writes a first password hash once.",
+      "related": [
+        "usr/lib/mios/mios_people.py",
+        "usr/libexec/mios/mios-people",
+        "usr/libexec/mios/mios-first-password",
+        "usr/libexec/mios/mios-pg-query",
+        "usr/share/mios/postgres/schema-init.sql",
+        "usr/share/mios/mios.toml [pgvector.signin.roles]",
+        "tests/fixtures/with-postgres.sh"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -13196,7 +13320,7 @@
     },
     {
       "path": "tests/test-topbar-ssot.py",
-      "hint": "The ONE top bar of every output ([desktop.topbar.layout], PanelWindow.qml): the focused window's controls ride in",
+      "hint": "The ONE top bar of every output ([desktop.topbar.layout], PanelWindow.qml), after the owner's decisions of",
       "related": [
         "usr/share/mios/mios.toml [desktop.topbar.layout] [desktop.topbar.visibility] [desktop.mobile]"
       ],
@@ -13309,10 +13433,11 @@
     },
     {
       "path": "tests/test-usb-format.py",
-      "hint": "Unit and integration tests for the removable USB partition formatter and for the MiOS-Field image builder (memory test image, replacing the MiOS on a drive).",
+      "hint": "Unit and integration tests for the removable USB partition formatter and for the MiOS-Field image builder (memory test image, the size plan that stops an over-full drive, replacing the MiOS sources on a drive).",
       "related": [
         "usr/libexec/mios/deploy/usb_format.py",
         "installation/field-image.sh",
+        "tests/test-mios-xbox-field-media.py",
         "usr/share/mios/mios.toml",
         "https://github.com/mios-dev/mios-bootstrap/blob/main/field/MiOS-Field.sh"
       ],
@@ -13550,7 +13675,7 @@
     },
     {
       "path": "tests/test-window-fps.py",
-      "hint": "Focused-window frame rate beside the host rate on the status island (\"144 FPS/92 FPS\"): the SSOT switch and",
+      "hint": "Focused-window frame rate beside the host rate on the status island (\"<monitor> 144 FPS  <window> 92 FPS\"): the SSOT switch and",
       "related": [
         "usr/share/mios/hyprland/plugins/mios-pacing/main.cpp",
         "usr/share/mios/hyprland/plugins/mios-pacing/pacing.hpp"
@@ -19528,6 +19653,57 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/dracut/modules.d/90mios-live/mios-live-generator.sh",
+      "hint": "systemd generator in the live MiOS's start files: for root=live:CDLABEL=<label> it adds mios-live-root.service, which waits for the medium with that label and mounts the live root at /sysroot before initrd-root-fs.target.",
+      "related": [
+        "usr/lib/dracut/modules.d/90mios-live/mios-live-root.sh",
+        "usr/lib/dracut/modules.d/90mios-live/module-setup.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/lib/dracut/modules.d/90mios-live/mios-live-root.sh",
+      "hint": "Mounts the field drive's live MiOS at /sysroot: the ISO by its label, the container store in LiveOS/mios.sqfs, and the image's layers (listed top first in mios-layers) as overlay lower layers under a RAM upper layer. Then copies the ISO's mios-live/root files (installer, its settings) into the live root.",
+      "related": [
+        "usr/lib/dracut/modules.d/90mios-live/mios-live-generator.sh",
+        "installation/field-image.sh",
+        "usr/libexec/mios/mios-field-install"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/lib/dracut/modules.d/90mios-live/module-setup.sh",
+      "hint": "dracut module for the live MiOS of the field drive's installer ISO: root=live:CDLABEL=<label> mounts the image's own layers from the ISO, read-only, under a RAM overlay. Only added on request (installation/field-image.sh installer).",
+      "related": [
+        "installation/field-image.sh",
+        "usr/libexec/mios/mios-field-install",
+        "usr/share/mios/mios.toml [field.installer]",
+        "tests/test-field-installer.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/lib/dracut/modules.d/90mios-live/parse-mios-live.sh",
+      "hint": "dracut cmdline hook of the field drive's live MiOS: accepts root=live:CDLABEL=<label>, so dracut does not stop on a root it has no handler for. The mount itself is mios-live-root.service.",
+      "related": [
+        "usr/lib/dracut/modules.d/90mios-live/mios-live-generator.sh",
+        "usr/lib/dracut/modules.d/90mios-live/mios-live-root.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/lib/environment.d/50-mios.conf",
       "hint": "Defines global environment variables for MiOS to unify UI consistency across GTK, Qt, Electron, and Flatpak apps, enforcing dark mode, Wayland protocols, and synchronized cursor/theme rendering.",
       "related": [],
@@ -21701,7 +21877,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py",
-      "hint": "The Portal as a phone app: the web app manifest from [portal.app] and [colors], and GET /portal/desktop, a signed-in page drawing one Guacamole stream (through the Portal proxy) over the whole screen at screen x devicePixelRatio, capped, following rotation.",
+      "hint": "The Portal as a phone app: the web app manifest from [portal.app] and [colors], and GET /portal/desktop, a signed-in page drawing one Guacamole stream (through the Portal proxy) over the whole screen at screen x devicePixelRatio, capped, following rotation; the Portal signs the owner in to Guacamole (no second login), and the page adds a small hidden toolbar: keyboard, touchpad or direct touch, files, reconnect, full screen, and a microphone light while the remote app records.",
       "related": [
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
@@ -21715,6 +21891,8 @@
         "app_config",
         "manifest_json",
         "stream_src",
+        "session_of",
+        "guacamole_token",
         "desktop_html",
         "portal_desktop"
       ],
@@ -21776,6 +21954,9 @@
       ],
       "functions": [
         "home_config",
+        "ide_workspace_path",
+        "ide_open",
+        "ide_targets",
         "ssot_facts",
         "glass_tokens",
         "boot_payload",
@@ -23742,7 +23923,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_people_rules.py",
-      "hint": "Offline assert-script for the owner's answer of 5 December 02:00: per-person rules come from the MiOS accounts. The owner may do everything, a new person chat and search, a person with [users.<name>] those rules.",
+      "hint": "Offline assert-script for the owner's answer of 5 December 02:00: per-person rules come from the MiOS accounts. The owner may do everything, a new person chat and search, a person with [users.<name>] rules those rules, one declared there without rules chat and search.",
       "related": [
         "usr/lib/mios/agent-pipe/mios_pipe/access/policy.py",
         "usr/lib/mios/agent-pipe/mios_pipe/access/pdp.py",
@@ -25082,6 +25263,33 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/mios_people.py",
+      "hint": "The people of MiOS as mios.toml declares them ([users.<name>], checked against [accounts.people]) and the plan that makes the login database (the account table) follow them on this machine. No password is ever part of it.",
+      "related": [
+        "usr/libexec/mios/mios-people",
+        "usr/share/mios/mios.toml [accounts.people] [users]",
+        "usr/lib/mios/mios_access.py",
+        "usr/libexec/mios/mios-account-sync",
+        "usr/lib/mios/mios_owui_accounts.py",
+        "usr/lib/mios/test_mios_people.py"
+      ],
+      "functions": [
+        "settings",
+        "this_machine",
+        "declared",
+        "for_machine",
+        "row_for",
+        "plan",
+        "made",
+        "others",
+        "describe",
+        "statements"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/mios_settings.py",
       "hint": "The settings of one person, their own ~/.config/mios/mios.toml: what is in use for them without its secrets, and changes that keep everything else in the file, comments included. mios-settings.service runs this in each administrator's own session, so that the Portal, which may not open anybody's home, can show and save them (usr/lib/mios/agent-pipe/mios_pipe/routing/portal_settings.py).",
       "related": [
@@ -25152,6 +25360,65 @@
         "usr/lib/mios/mios_translate.py"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/mios_waydroid.py",
+      "hint": "Android on the MiOS desktop ([android.waydroid] in mios.toml): the pinned LineageOS system and vendor images fetched and checked against the sha256 Waydroid's OTA list publishes, validated (zip holds one ext4 image whose build.prop names the pinned build), handed to `waydroid init -i`, the updater that moves a pin to the channel's newest build only after fetch and validate passed, and a person's folders shared into Android's storage.",
+      "related": [
+        "usr/libexec/mios/mios-waydroid",
+        "usr/share/mios/mios.toml [android]",
+        "usr/lib/mios/mios_wincompat.py (fetch",
+        "write_pins)",
+        "mios-waydroid-init.service",
+        "mios-waydroid-update.timer",
+        "tests/test-waydroid.py"
+      ],
+      "functions": [
+        "images",
+        "image_dir",
+        "fetch_images",
+        "validate",
+        "ext4_files",
+        "init_argv",
+        "latest",
+        "update",
+        "share_plan"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/mios_wincompat.py",
+      "hint": "Windows programs on MiOS Linux ([wincompat] in mios.toml): pinned Proton runtimes (umu-proton, GE-Proton) and Steam Linux Runtimes, each checked against its publisher's sha256; Fedora's Wine; the toolkit of [field.toolkit] (MediCat's tools and PortableApps.com, platform = \"windows\") in a per-person prefix with launcher entries; the updater that moves a pin only after its check passed. Used by /usr/libexec/mios/mios-wincompat and the MiOS-Xbox payload (stage_toolkit).",
+      "related": [
+        "usr/libexec/mios/mios-wincompat",
+        "usr/share/mios/mios.toml [wincompat] [field.toolkit]",
+        "usr/libexec/mios/win/xbox/answer.py",
+        "tests/test-wincompat.py",
+        "installation/field-image.sh"
+      ],
+      "functions": [
+        "settings",
+        "runtimes",
+        "toolkit_tools",
+        "fetch",
+        "install_proton",
+        "install_runtimes",
+        "ensure_umu_runtime",
+        "stage_tool",
+        "stage_toolkit",
+        "install_toolkit",
+        "launch",
+        "desktop_entry",
+        "write_entries",
+        "candidate",
+        "update",
+        "write_pins"
+      ],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": false
@@ -25297,6 +25564,32 @@
       "has_shebang": true
     },
     {
+      "path": "usr/lib/mios/test_mios_people.py",
+      "hint": "Tests that the people of MiOS come from mios.toml (SSOT ADDS USERS): [users.<name>] is checked against [accounts.people], the login database follows it (added, updated, switched off, never deleted, no number given twice, never the owner, a service or a program's row, never a password), Linux logins, Open WebUI and the MiOS AI rules follow the login database, and a person's own tier cannot add anyone.",
+      "related": [
+        "/usr/lib/mios/mios_people.py",
+        "/usr/libexec/mios/mios-people",
+        "/usr/libexec/mios/mios-account-sync",
+        "/usr/lib/mios/mios_access.py",
+        "/usr/lib/mios/mios_owui_accounts.py",
+        "/usr/share/mios/mios.toml"
+      ],
+      "functions": [
+        "vendor",
+        "with_people",
+        "TestDeclared",
+        "TestPlan",
+        "TestStatements",
+        "TestPass",
+        "TestLogins",
+        "TestOpenWebUI",
+        "TestTiers"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/lib/mios/ts/index.ts",
       "hint": "Entry point for MiOS TypeScript global schemas and core types.",
       "related": [
@@ -25354,7 +25647,7 @@
     },
     {
       "path": "usr/lib/mios/ts/portal/desktops.ts",
-      "hint": "MiOS Portal desktop launch options: turns the [remote.sessions] targets `miosd remote-session resolve` returns (or, without the catalogue, `mios-rdp windows-sessions` options) into ordered open actions -- the client's default app (rdp://, moonlight://, steam://), a generated .rdp file, or a Guacamole browser stream -- with the stream first, the console reconnect next and any option that disconnects someone last, behind its warning; and the host's IDE (code-server) tile.",
+      "hint": "MiOS Portal desktop launch options: turns the [remote.sessions] targets `miosd remote-session resolve` returns (or, without the catalogue, `mios-rdp windows-sessions` options) into ordered open actions -- the client's default app (rdp://, moonlight://, steam://), a generated .rdp file, or a Guacamole browser stream -- with the stream first, the console reconnect next and any option that disconnects someone last, behind its warning; and the host's IDE (code-server) tile with the native links [portal.home.ide_open] offers the browser's platform (an editor's ssh-remote link to the host; the phone client opened with its command copied, so no link carries a secret), the browser beside them.",
       "related": [
         "/usr/lib/mios/ts/portal/facts.ts",
         "/usr/lib/mios/ts/portal/render.ts",
@@ -25366,10 +25659,19 @@
         "appLabel",
         "rdpFilename",
         "fullScreenHref",
+        "tailnetOnly",
+        "actionAddress",
+        "optionAddresses",
+        "serviceAddress",
         "deliveryChoices",
         "desktopOptions",
         "filterDelivery",
-        "ideTiles"
+        "clientPlatform",
+        "sshReach",
+        "remoteAuthority",
+        "nativeLinks",
+        "ideTiles",
+        "servedAddresses"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -25440,6 +25742,22 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/ts/portal/qr.ts",
+      "hint": "MiOS Portal QR codes: a byte-mode QR encoder (ISO/IEC 18004, error correction M, versions 1-10, the mask with the lowest penalty unless one is asked for) and its SVG, so a phone can scan the Portal's install link and every connection address the Portal lists. No library: the image ships none the Portal can use.",
+      "related": [
+        "/usr/lib/mios/ts/portal/render.ts",
+        "/usr/lib/mios/ts/portal/desktops.ts",
+        "/tests/portal-home/qr.test.ts"
+      ],
+      "functions": [
+        "qrMatrix",
+        "qrSvg"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/ts/portal/render.ts",
       "hint": "MiOS Portal HTML renderers (pure strings, every value escaped), laid out like Cockpit: top bar with the machine switcher, sidebar with search and pinned services, cards and tables, and one clear state (loading, off, empty, error) for every page. Home is web search and AI chat; every other page is a topic ([portal.home].nav) and lists the services that belong to it.",
       "related": [
@@ -25485,6 +25803,7 @@
         "renderTerminals",
         "renderDesktops",
         "renderDesktopOptions",
+        "renderAddresses",
         "renderIdeTiles",
         "renderHosts",
         "renderMachines",
@@ -27578,6 +27897,34 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-people.service",
+      "hint": "Oneshot that makes the login database (the account table) follow the people mios.toml declares ([users.<name>], [accounts.people]): adds, updates and switches off rows, never a password, the owner or a service.",
+      "related": [
+        "/usr/libexec/mios/mios-people",
+        "/usr/lib/mios/mios_people.py",
+        "mios-people.timer",
+        "mios-pgvector.service",
+        "mios-account-sync.service",
+        "mios-owui-accounts.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-people.timer",
+      "hint": "systemd timer that re-runs mios-people.service, so a person added to, changed in or removed from mios.toml is so in the login database within one interval.",
+      "related": [
+        "/usr/lib/systemd/system/mios-people.service",
+        "/usr/share/mios/mios.toml [accounts.people] [users]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-pgvector-backup.service",
       "hint": "Unprivileged daily oneshot that pg_dumps the unified agent-plane Postgres+pgvector database to /var/lib/mios/backups over loopback-trust and prunes to the newest MIOS_PGVECTOR_BACKUP_KEEP snapshots; degrade-open so a backup failure...",
       "related": [],
@@ -29092,6 +29439,32 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/ch77-hardware-fallback.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/user/mios-ide-ssh.socket",
+      "hint": "Where an editor app reaches the IDE container over ssh ([ide.ssh]): loopback at [ports].ide_ssh, published on the tailnet by [tailscale.serve.routes.ide_ssh]. Every connection starts mios-ide-ssh@.service, which runs sshd in inetd mode inside the IDE container as the operator.",
+      "related": [
+        "/usr/libexec/mios/mios-ide-ssh",
+        "/usr/lib/systemd/user/mios-ide-ssh@.service",
+        "/usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/user/mios-ide-ssh@.service",
+      "hint": "One ssh connection to the IDE container ([ide.ssh]): mios-ide-ssh serve runs sshd in inetd mode inside the running mios-ide container on this connection, as the operator, keys only.",
+      "related": [
+        "/usr/libexec/mios/mios-ide-ssh",
+        "/usr/lib/systemd/user/mios-ide-ssh.socket",
+        "/usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -31488,7 +31861,7 @@
     },
     {
       "path": "usr/libexec/mios/mios-account-sync",
-      "hint": "Makes the Linux logins of this machine follow the people in PostgreSQL (mios_access). It only reports until [accounts].apply names \"logins\", and never changes the owner's login (UID 1000) or a system account.",
+      "hint": "Makes the Linux logins of this machine follow the people in PostgreSQL (mios_access), whom mios-people renders from mios.toml. It only reports until [accounts].apply names \"logins\" (and always with --check), never changes the owner's login (UID 1000) or a system account, and never gives anyone an administrator's group.",
       "related": [
         "usr/lib/mios/mios_access.py",
         "mios-account-sync.service",
@@ -31498,6 +31871,7 @@
       "functions": [
         "shadow",
         "packaged_logins",
+        "rules",
         "plan",
         "change_login",
         "sync",
@@ -32773,6 +33147,21 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-field-install",
+      "hint": "The installer of the field drive's live MiOS: lists the disks it may use, lets the person pick one, shows it and installs MiOS there only after its name is typed. Never runs unattended. Installs the image the live system runs from (the ISO's container store) with bootc.",
+      "related": [
+        "installation/field-image.sh",
+        "usr/lib/dracut/modules.d/90mios-live/mios-live-root.sh",
+        "usr/share/mios/mios.toml [field.installer]",
+        "[bootc_install]",
+        "tests/test-field-installer.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-find",
       "hint": "Provides high-speed fuzzy lookup against the cached environment inventory to resolve \"launch <app>\" requests into executable commands in <100ms, bypassing slow filesystem crawls.",
       "related": [
@@ -32857,6 +33246,28 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/ch20-firewall-nftables-microsegmentation.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-first-password",
+      "hint": "A person's first password, typed by the person themselves at the owner's unlocked desktop: once per person, only for someone mios.toml declares, never shown, logged or passed in an argument; only its hash reaches the login database, and Linux and the Portal follow from there.",
+      "related": [
+        "usr/lib/mios/mios_people.py",
+        "usr/libexec/mios/mios-people",
+        "usr/libexec/mios/mios-account-sync",
+        "usr/lib/mios/mios_credentials.py",
+        "usr/share/mios/mios.toml [accounts.people]"
+      ],
+      "functions": [
+        "owner_session",
+        "at_a_terminal",
+        "may_set",
+        "acceptable",
+        "save",
+        "main"
+      ],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -33389,6 +33800,27 @@
         "/usr/share/doc/mios/guides/ide-agents.md"
       ],
       "functions": [
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-ide-ssh",
+      "hint": "ssh into the IDE container ([ide.ssh]): one connection of the operator's mios-ide-ssh.socket (stdin and stdout are the socket) becomes sshd in inetd mode inside the running mios-ide container, as the operator through `podman exec -i`, keys only (the keys of the operator's ~/.ssh/authorized_keys on the host, copied at each connection), no password, no PAM, no root. The container's own host key is made once in [ide.ssh].state_dir. `args` prints the sshd command line without starting anything.",
+      "related": [
+        "/usr/share/mios/mios.toml",
+        "/usr/lib/systemd/user/mios-ide-ssh.socket",
+        "/usr/lib/systemd/user/mios-ide-ssh@.service",
+        "/usr/share/containers/systemd/users/mios-ide.container",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py"
+      ],
+      "functions": [
+        "settings",
+        "sshd_argv",
+        "prepare",
+        "serve",
         "main"
       ],
       "doc": null,
@@ -34342,6 +34774,26 @@
         "localhost:8450"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-people",
+      "hint": "Makes the login database (the account table) of this machine follow the people mios.toml declares ([users.<name>], [accounts.people]): adds, updates and switches off rows, never deletes one, never writes a password, never touches the owner, a service or a program's row. --check only prints; --validate only checks mios.toml (build, overlay).",
+      "related": [
+        "usr/lib/mios/mios_people.py",
+        "mios-people.service",
+        "mios-people.timer",
+        "usr/libexec/mios/mios-account-sync",
+        "usr/libexec/mios/mios-owui-accounts",
+        "usr/share/mios/mios.toml [accounts.people] [users]"
+      ],
+      "functions": [
+        "run",
+        "validate",
+        "main"
+      ],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -35718,6 +36170,21 @@
         "_scan_startmenu",
         "main"
       ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-wincompat",
+      "hint": "Windows programs on MiOS Linux ([wincompat]): `runtimes install` (root: pinned Protons and Steam Linux Runtimes, sha256-checked), `update` (root, timer: moves a pin only after the new release passed its check in a throwaway prefix), `toolkit` (a person: [field.toolkit] programs in their own prefix, launcher entries with icons), `run TOOL [FILE...]` (one toolkit program in its runtime, files as Windows paths), `status`.",
+      "related": [
+        "usr/lib/mios/mios_wincompat.py",
+        "usr/share/mios/mios.toml [wincompat] [field.toolkit]",
+        "mios-wincompat-update.timer",
+        "mios-wincompat-runtimes.service",
+        "tests/test-wincompat.py"
+      ],
+      "functions": [],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -38229,6 +38696,26 @@
         "fetch_converter",
         "render_converter_config",
         "fetch_all",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/win/xbox/field_media.py",
+      "hint": "MiOS-Xbox on the field drive: checks that the Windows ESD named in mios.toml [field.xbox] is the one Microsoft's own catalog lists (address, sha256, SSOT language, [windows.xbox.source] edition), finds the media/WinPE/edition images inside it, and renders the MiOS part of the install media from [windows.xbox] -- an autounattend.xml whose only job is to start <media_dir>/install.cmd, that script (lists the disks with model, size and volumes; erases only the disk a person picks and confirms by typing \"<confirm_word> <number>\"; anything else turns the machine off with every disk unchanged), the installed system's unattend.xml (local accounts, region, OOBE, gaming home, theme), the registry settings and the identity files (cursors, fonts, background, OEM logo). Credentials come from the layered SSOT and are never printed.",
+      "related": [
+        "installation/field-image.sh",
+        "usr/libexec/mios/win/xbox/render_spec.py",
+        "usr/libexec/mios/win/xbox/answer.py",
+        "usr/share/mios/mios.toml",
+        "tests/test-mios-xbox-field-media.py"
+      ],
+      "functions": [
+        "check_catalog",
+        "image_layout",
+        "render_media",
         "main"
       ],
       "doc": null,
@@ -45025,7 +45512,7 @@
     },
     {
       "path": "usr/share/mios/configurator/mios.html",
-      "hint": "The Portal's Settings page as a file, for a machine without a Portal (before an install, mios build, miosd config-server). GENERATED IN FULL from usr/share/mios/mios.toml and usr/lib/mios/ts/portal/{facts.ts,links.ts,styles.ts,render.ts,toml.ts,settings.ts,setpage.ts,editor.ts} by usr/lib/mios/ts/portal/bundle.ts. Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it.",
+      "hint": "The Portal's Settings page as a file, for a machine without a Portal (before an install, mios build, miosd config-server). GENERATED IN FULL from usr/share/mios/mios.toml and usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,styles.ts,render.ts,toml.ts,settings.ts,setpage.ts,editor.ts} by usr/lib/mios/ts/portal/bundle.ts. Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -46800,7 +47287,7 @@
     },
     {
       "path": "usr/share/mios/portal/home.js",
-      "hint": "GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,links.ts,desktops.ts,view.ts,styles.ts,render.ts,toml.ts,settings.ts,setpage.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */",
+      "hint": "GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,desktops.ts,view.ts,styles.ts,render.ts,toml.ts,settings.ts,setpage.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */",
       "related": [],
       "functions": [],
       "doc": null,
