@@ -26500,6 +26500,30 @@ Type = "exec"
 ExecStart = "/usr/bin/python3 /usr/lib/mios/mios_settings.py"
 NoNewPrivileges = "yes"
 
+[user_units."mios-ide-ssh.socket".Unit]
+comment = "# AI-hint: Where an editor app reaches the IDE container over ssh ([ide.ssh]): loopback at [ports].ide_ssh, published on the tailnet by [tailscale.serve.routes.ide_ssh]. Every connection starts mios-ide-ssh@.service, which runs sshd in inetd mode inside the IDE container as the operator.\n# AI-related: /usr/libexec/mios/mios-ide-ssh, /usr/lib/systemd/user/mios-ide-ssh@.service, /usr/share/mios/mios.toml"
+Description = "MiOS IDE container over ssh (keys only)"
+comment2 = "# The owner's login (UID 1000) runs the IDE; one listener per machine."
+ConditionUser = "1000"
+[user_units."mios-ide-ssh.socket".Socket]
+ListenStream = "${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_IDE_SSH:-8920}"
+Accept = "yes"
+MaxConnections = "16"
+[user_units."mios-ide-ssh.socket".Install]
+WantedBy = "sockets.target"
+
+[user_units."mios-ide-ssh@.service".Unit]
+comment = "# AI-hint: One ssh connection to the IDE container ([ide.ssh]): mios-ide-ssh serve runs sshd in inetd mode inside the running mios-ide container on this connection, as the operator, keys only.\n# AI-related: /usr/libexec/mios/mios-ide-ssh, /usr/lib/systemd/user/mios-ide-ssh.socket, /usr/share/mios/mios.toml"
+Description = "MiOS IDE container over ssh: one connection"
+CollectMode = "inactive-or-failed"
+[user_units."mios-ide-ssh@.service".Service]
+Type = "exec"
+ExecStart = "/usr/bin/python3 /usr/libexec/mios/mios-ide-ssh serve"
+StandardInput = "socket"
+StandardOutput = "socket"
+StandardError = "journal"
+NoNewPrivileges = "yes"
+
 [user_units."mios-shell.service".Unit]
 Description = "MiOS Quickshell desktop surfaces"
 PartOf = "mios-desktop.target"
