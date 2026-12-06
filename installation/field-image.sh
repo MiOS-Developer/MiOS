@@ -661,7 +661,7 @@ cmd_store() { # IMAGE WORK
     (( ${#opts} < 4000 )) || die "$image has $(wc -l < "$work/store/mios-layers") layers, too many for one overlay mount: rechunk it (just rechunk)"
     : > "$work/store/mios-overlay-options"
     cmd_opaque "$work/store" > "$work/opaque.pseudo"
-    rm -rf "$work/store/overlay-containers" "$work/store/"*.lock
+    rm -rf "$work/store/overlay-containers"
     mksquashfs "$work/store" "$work/iso/LiveOS/mios.sqfs" -noappend -quiet -no-progress -xattrs \
         -comp "$(setting field.installer compression)" -Xcompression-level "$(setting field.installer compression_level)" \
         -pf "$work/opaque.pseudo"
@@ -671,7 +671,7 @@ cmd_store() { # IMAGE WORK
 # shellcheck disable=SC2016  # expands in the image
 BOOT_FILES='set -euo pipefail
 kv="$(ls /usr/lib/modules | sort -V | tail -n1)"
-efi() { find /usr/lib/bootupd /usr/lib/efi /boot/efi -name "$1" 2>/dev/null | sort | tail -n1; }
+efi() { { find /usr/lib/bootupd /usr/lib/efi /boot/efi -name "$1" 2>/dev/null || true; } | sort | tail -n1; }
 shim="$(efi shimx64.efi)"; grub="$(efi grubx64.efi)"; mm="$(efi mmx64.efi)"
 [ -n "$shim" ] && [ -n "$grub" ] || { echo "the image has no shimx64.efi and grubx64.efi" >&2; exit 1; }
 cp "$shim" /out/BOOTX64.EFI; cp "$grub" /out/grubx64.efi; [ -z "$mm" ] || cp "$mm" /out/mmx64.efi
