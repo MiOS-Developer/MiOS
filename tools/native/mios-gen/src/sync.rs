@@ -132,7 +132,7 @@ fn native(root: &Path, name: &str) -> Result<PathBuf, String> {
 /// Caller `MIOS_*` variables a stage may still inherit. They locate tools; none is a
 /// rendered value. Every other `MIOS_*` in the caller's environment is dropped so a
 /// host's exported tuning can never reach a committed vendor projection.
-const INHERITED_MIOS_VARS: &[&str] = &["MIOS_NATIVE_BIN_DIR"];
+const INHERITED_MIOS_VARS: &[&str] = &["MIOS_NATIVE_BIN_DIR", "MIOS_BOOTSTRAP_ROOT"];
 
 /// The caller's `MIOS_*` variables a stage must not inherit.
 fn leaked_mios_vars() -> Vec<std::ffi::OsString> {
