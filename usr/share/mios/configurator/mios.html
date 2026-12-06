@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- AI-hint: The Portal's Settings page as a file, for a machine without a Portal (before an install, mios build, miosd config-server). GENERATED IN FULL from usr/share/mios/mios.toml and usr/lib/mios/ts/portal/{facts.ts,links.ts,styles.ts,render.ts,toml.ts,settings.ts,setpage.ts,editor.ts} by usr/lib/mios/ts/portal/bundle.ts. Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. -->
+<!-- AI-hint: The Portal's Settings page as a file, for a machine without a Portal (before an install, mios build, miosd config-server). GENERATED IN FULL from usr/share/mios/mios.toml and usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,styles.ts,render.ts,toml.ts,settings.ts,setpage.ts,editor.ts} by usr/lib/mios/ts/portal/bundle.ts. Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. -->
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>MiOS Settings</title>
 </head><body><div id="ms-root"></div>
@@ -103,6 +103,11 @@ paths = ["identity.default_password", "identity.admin_password", "portal.passwor
 surfaces = ["portal", "forge", "code_server", "ttyd", "owui", "shadow", "ssh", "ssh_ca", "ssh_host_trust", "guacamole", "login_db", "second_factor"]
 retry_backoff_s = 300
 retry_backoff_max_s = 86400
+own_login_on_default = []
+tcp_tables = ["/proc/net/tcp", "/proc/net/tcp6"]
+[security.credential_apply.activate_when_idle]
+code_server = "code_server"
+guacamole = "guacamole_web"
 [security.sign_in]
 mode = "dry-run"
 services = ["login", "greetd", "hyprlock", "cockpit", "mios-rdp", "wayvnc", "mios-remote-login", "portal", "guacamole"]
@@ -128,13 +133,14 @@ toggles = ["tailscale.serve.enabled", "tailscale.serve.routes.*.enabled", "tails
 exempt_files = ["usr/lib/mios/agent-pipe/server\\.py$", "usr/lib/mios/gateway-agent/.*\\.py$", "test_.*\\.py$", "Heal-MiOSLocalhostForwarding\\.ps1$", "Setup-MiOSLanPortProxy\\.ps1$", "Update-MiOSStartMenuShortcuts\\.ps1$", "user-setup\\.sh$", "system-sync-env\\.sh$", "mios-dashboard\\.sh$", ".*firstboot\\.sh$", ".*firstboot$", ".*/automation/.*", ".*/windows/.*", ".*/usr/libexec/.*", ".*/profile\\.d/.*", ".*/xrdp/.*", ".*/startwm\\.sh$", ".*/evals/.*", ".*/embeddings/.*", ".*/tools/.*", ".*/tests/.*", ".*/usr/share/mios/.*", ".*build-mios\\.ps1$", ".*Get-MiOS\\.ps1$", ".*patch_pods\\.py$", ".*mios-fix-wslg\\.ps1$", ".*MiOS-Field-FileChecker\\.ps1$"]
 exempt_patterns = ["0\\.0\\.0\\.0", "localhost:80(?![0-9])", "localhost:443(?![0-9])", "127\\.0\\.0\\.1:80(?![0-9])", "127\\.0\\.0\\.1:443(?![0-9])", "localhost/mios", "wsl\\.localhost", "localhost:8700", "localhost:8720", "localhost:8575", ":8700", ":8720", ":8575", ":11436", ":8740", ":11435", ":9222", ":8283"]
 [security.fapolicyd_trust]
-roots = ["/usr/bin", "/usr/sbin", "/usr/libexec", "/usr/lib/mios", "/usr/lib64/mios", "/usr/local/bin", "/usr/local/libexec", "/usr/lib/tuned/profiles", "/usr/local/lib/steam", "/etc/greenboot", "/usr/lib/greenboot", "/etc/grub.d", "/etc/kernel/install.d", "/etc/smartmontools", "/etc/tuned", "/usr/lib/systemd/system-sleep"]
+roots = ["/usr/bin", "/usr/sbin", "/usr/libexec", "/usr/lib/mios", "/usr/lib64/mios", "/usr/local/bin", "/usr/local/libexec", "/usr/lib/tuned/profiles", "/usr/local/lib/steam", "/usr/lib/mios/wincompat", "/usr/local/lib/mios/wincompat", "/etc/greenboot", "/usr/lib/greenboot", "/etc/grub.d", "/etc/kernel/install.d", "/etc/smartmontools", "/etc/tuned", "/usr/lib/systemd/system-sleep"]
 manifest_path = "/etc/fapolicyd/trust.d/mios-native"
 max_path_bytes = 400
 [security.fapolicyd_apps]
 folders = [".local/share/Steam", ".local/share/lutris", "Games", ".local/share/umu", ".cache/protontricks", "AppImages", ".local/share/mios"]
 homes = ["/home", "/var/home"]
 depth = 12
+editor_servers = [".vscode-server", ".vscodium-server"]
 [security.fapolicyd_observe]
 enable = false
 [security.preset_hold]
@@ -266,6 +272,17 @@ keep = ["mios-editor"]
 allowed_verbs = ["web_search", "fetch_page"]
 max_permission = "read"
 catalog_only = true
+services = ["portal", "open-webui"]
+[accounts.people]
+uids = [2000, 29999]
+targets = ["linux", "windows"]
+admin_groups = ["wheel", "sudo", "adm", "docker", "libvirt", "S-1-5-32-544"]
+admin_services = ["code-server", "cockpit", "ttyd", "guacamole", "ai", "llm-heavy"]
+reserved_prefixes = ["mios-cli-"]
+windows_groups = ["S-1-5-32-545"]
+windows_description = "MiOS person (mios.toml)"
+logins_before_database_closed = false
+first_password_min_length = 12
 [mios]
 name = "MiOS AI"
 role = "the ONE name you go by on EVERY surface (the `@`/`mios` CLI, OWUI, Discord, the desktop app, the API)"
@@ -462,6 +479,9 @@ version = "2.0.7"
 name = "Bibata-Modern-Classic.tar.xz"
 sha256 = "7d3495864e5bbef02f5e77de760b2905903b63c71495a78ef6306d19a3b556d8"
 vendored = "/usr/share/mios/vendored/cursors/bibata.tar.xz"
+[build.pins.bibata.assets.windows]
+name = "Bibata-Modern-Classic-Windows.zip"
+sha256 = "b98eca4077d6e7796ff7e710e4d220ca13439f1118160d1e7b3db9e91fdec2be"
 [build.pins.code_server]
 repository = "coder/code-server"
 version_from = "image.sidecars.code_server"
@@ -716,6 +736,12 @@ nav = [
 pins = ["open_webui", "forge_http", "code_server"]
 lanes = ["llm_light", "cpu_node", "llm_heavy", "agent_pipe"]
 hide_apps = ["portal", "mcp_gateway", "ttyd_bash", "ttyd_powershell", "llm_light", "llm_heavy", "cpu_node", "hermes", "radosgw", "whisper", "piper", "chrome_cdp", "local_forge_repo", "open_webui_tailnet"]
+served = [
+{ label = "Open WebUI", service = "open-webui" },
+{ label = "IDE (code-server)", service = "code-server" },
+{ label = "Guacamole (browser desktops)", service = "guacamole" },
+{ label = "Cockpit", service = "cockpit" },
+]
 [portal.home.labels]
 open_webui = "Open WebUI"
 headlamp = "Cluster (Headlamp)"
@@ -752,6 +778,23 @@ sidecar = "Supporting daemons"
 audio = "Speech"
 [portal.home.app_paths]
 guacamole_web = "/guacamole/"
+[portal.home.ide_open]
+targets = [
+{ id = "host", label = "This machine", ssh_port = "", workspace = "host" },
+{ id = "container", label = "IDE container", ssh_port = "ide_ssh", workspace = "container" },
+]
+links = [
+{ id = "vscode", label = "VS Code", template = "vscode://vscode-remote/ssh-remote+{authority}{path}" },
+{ id = "vscodium", label = "VSCodium", template = "vscodium://vscode-remote/ssh-remote+{authority}{path}" },
+{ id = "blink", label = "Blink Shell", template = "blinkshell://run", copy = true },
+]
+[portal.home.ide_open.platforms]
+windows = ["vscode", "vscodium"]
+macos = ["vscode", "vscodium"]
+linux = ["vscode", "vscodium"]
+ios = ["blink"]
+android = []
+other = []
 [portal.app]
 name = "MiOS Portal"
 short_name = "MiOS"
@@ -761,6 +804,18 @@ theme_color = "bg"
 background_color = "bg"
 stream_max_width_px = 4096
 stream_max_height_px = 4096
+toolbar_hide_ms = 3000
+touch_mode = "touchpad"
+reconnect_s = 15
+guacamole_sign_in_timeout_s = 5
+owner_only_sessions = ["mios-live"]
+install_steps = [
+{ platform = "iPhone and iPad", steps = "Open the Portal's address in Safari, tap Share, then Add to Home Screen. Open MiOS from the Home Screen: it fills the screen." },
+{ platform = "Android", steps = "Open the address in Chrome, tap the menu (three dots), then Install app (or Add to Home screen)." },
+{ platform = "Windows", steps = "Open the address in Edge or Chrome, then App available (the install icon) in the address bar." },
+{ platform = "macOS", steps = "Safari: File, then Add to Dock. Chrome or Edge: the install icon in the address bar." },
+{ platform = "Linux", steps = "Chrome, Chromium or Edge: the install icon in the address bar. Firefox keeps it as a pinned tab." },
+]
 [settings_page]
 essentials = ["identity.username", "identity.hostname", "identity.fullname", "user.name", "mios.name"]
 groups = [
@@ -1858,9 +1913,10 @@ fields = [
 { key = "packages.freeipa", text = "FreeIPA identity domain client" },
 { key = "packages.wintools", text = "Windows interop (clipboard, RDP, smbclient)" },
 { key = "packages.android", text = "android-tools, scrcpy, waydroid" },
+{ key = "packages.toolkit", text = "MiOS-Field's Linux tools and 7-Zip for the Windows toolkit ([wincompat.toolkit])" },
 { key = "packages.remote-desktop", text = "xrdp + wayvnc: RDP (Windows App on iOS/Android) into the live Hyprland session ([remote.rdp])" },
 { key = "packages.gaming", text = "gamemode, vulkan-tools (base gaming utilities)" },
-{ key = "packages.steam", text = "Steam + Proton + Wine + Lutris + gamescope (SteamOS surface)" },
+{ key = "packages.steam", text = "Steam + Proton + Wine + umu + Lutris + gamescope (SteamOS surface)" },
 { key = "packages.bloat", text = "gnome-tour, malcontent, PackageKit (intentionally bloat; opt-in only)" },
 { key = "deployment.target_anaconda_iso", label = "Anaconda-based installer ISO (Fedora-style)" },
 { key = "deployment.target_vmdk", label = "VirtualBox / VMware" },
@@ -1870,7 +1926,7 @@ fields = [
 { key = "deployment.target_pxe_tar_xz", label = "PXE network-boot tarball" },
 { key = "keybindings.global.bindings", label = "Shortcuts", keep = ["app-drawer", "terminal", "close-window", "toggle-placement", "fullscreen", "hypr3d-toggle", "keymap", "vm-passthrough-toggle", "vm-fullscreen", "vm-command-modifier"], entry = { id = "", tier = 1, chord = "", action = "", realized_by = "hyprland", passthrough = ["vm-passthrough"] } },
 ]
-fixed = ["portal.status.snapshot_dir", "portal.status.repo_root", "portal.status.probe_timeout_s", "portal.status.request_timeout_s", "settings_page", "security.secret_keys", "security.operator_tier", "orchestration.conductor_enable", "orchestration.conductor_allowed_exec_commands", "code_mode.enable", "code_mode.allow_net", "security.mcp_sandbox", "mcp.tmux.allowed_tools", "agents._defaults.allowed_verbs", "agents._defaults.denied_verbs", "agents._defaults.max_permission", "security.arbiter_allow", "security.arbiter_deny", "security.arbiter_block_tier", "security.allowlist_hosts", "security.local_callers", "ai.pdp_audit_allow"]
+fixed = ["portal.status.snapshot_dir", "portal.status.repo_root", "portal.status.probe_timeout_s", "portal.status.request_timeout_s", "settings_page", "security.secret_keys", "security.operator_tier", "orchestration.conductor_enable", "orchestration.conductor_allowed_exec_commands", "code_mode.enable", "code_mode.allow_net", "security.mcp_sandbox", "mcp.tmux.allowed_tools", "agents._defaults.allowed_verbs", "agents._defaults.denied_verbs", "agents._defaults.max_permission", "security.arbiter_allow", "security.arbiter_deny", "security.arbiter_block_tier", "security.allowlist_hosts", "security.local_callers", "ai.pdp_audit_allow", "users", "accounts"]
 rules = [
 { key = "keybindings.global.controller.nav.app_query_timeout_ms", than = "keybindings.global.controller.nav.app_poll_ms", most = true },
 { key = "mons.camera.motion_frame_ms", than = "mons.animation_frame_ms", most = true },
@@ -3104,11 +3160,15 @@ terminal_only = [
 tools = [
 { id = "ms-azuretools.vscode-containers", purpose = "containers, images, volumes and networks of the person's own rootless podman" },
 ]
+[ide.ssh]
+enabled = true
+state_dir = "${MIOS_PATHS_VAR_IDE_DIR}/ssh"
+sshd = "/usr/sbin/sshd"
 [ide.compact]
 image = "localhost/mios-ide-base:latest"
 containerfile = "/usr/share/mios/ide/compact.Containerfile"
 base_image = "registry.fedoraproject.org/fedora:latest"
-packages = "bash-completion curl diffutils findutils gcc gcc-c++ gh git glibc-langpack-en hostname iproute jq just less make nodejs npm openssh-clients patch podman-remote procps-ng python3 python3-pip ripgrep cargo rust sudo tar tmux unzip vim-minimal which xz zip"
+packages = "bash-completion curl diffutils findutils gcc gcc-c++ gh git glibc-langpack-en hostname iproute jq just less make nodejs npm openssh-clients openssh-server patch podman-remote procps-ng python3 python3-pip ripgrep cargo rust sudo tar tmux unzip vim-minimal which xz zip"
 min_free_gb = 8
 [keybindings]
 enabled = true
@@ -4198,6 +4258,10 @@ in = ["mios_memory"]
 account = "root"
 services = ["mios-account-sync.service"]
 may = ["SELECT ON account"]
+[pgvector.signin.roles.mios_people]
+account = "root"
+services = ["mios-people.service"]
+may = ["SELECT (id, name, kind, uid, display, groups, is_admin, os_targets, enabled, meta) ON account", "INSERT (name, kind, display, uid, groups, is_admin, os_targets, enabled, meta) ON account", "UPDATE (display, uid, groups, is_admin, os_targets, enabled, meta) ON account"]
 [pgvector.signin.roles.mios_owui_accounts]
 account = "root"
 services = ["mios-owui-accounts.service"]
@@ -4854,6 +4918,8 @@ file_group = "mios-guacamole"
 data_source = "default"
 url_path = "/guacamole"
 serve_route = "guacamole"
+portal_route = "portal"
+portal_proxy = "/portal/proxy"
 login_user_source = "identity.username"
 login_password_keys = ["MIOS_GUACAMOLE_PASSWORD", "MIOS_OPERATOR_PASSWORD"]
 skip_if_unavailable = "postgresql"
@@ -4872,6 +4938,14 @@ username_source = "identity.username"
 security = "nla"
 ignore-cert = "true"
 resize-method = "display-update"
+enable-audio-input = "true"
+[guacamole.files]
+sessions = ["mios", "mios-live", "gnome"]
+port_key = "ssh"
+private_key_key = "MIOS_GUACAMOLE_SSH_KEY"
+passphrase_key = "MIOS_GUACAMOLE_SSH_PASSPHRASE"
+root = "/home/{user}"
+upload_dir = "/home/{user}/Downloads"
 [guacamole.sessions.mios]
 label = "MiOS (Hyprland)"
 protocol = "vnc"
@@ -5981,17 +6055,17 @@ power_profiles = [
 { profile = "gaming", label = "MiOS Gaming", icon = "󰊗" },
 ]
 [desktop.topbar.layout]
-window_controls = true
-window_tabs = false
+window_controls = false
+window_tabs = true
 controls_collapse = "narrow"
-grow_when_empty = true
+grow_when_empty = "narrow"
 grown_width_ratio = 0.618
 grown_width_ratio_portrait = 1.0
 grown_height_ratio = 1.618
 grown_items = ["date"]
 motion = "fadeIn"
 motion_hold = ["windowsOut", "fadeOut"]
-drop_order = ["date", "workspaces", "network", "sound", "notifications", "fps", "batteries", "sysmon", "remote", "power"]
+drop_order = ["date", "workspaces", "network", "sound", "notifications", "batteries", "sysmon", "window_fps", "remote", "power"]
 [desktop.topbar.visibility]
 app_menu = true
 workspaces = false
@@ -6003,7 +6077,7 @@ date = false
 clock = true
 notifications = true
 power = true
-fps = false
+fps = true
 remote = true
 [desktop.topbar.popups.sound.modules.output]
 enabled = true
@@ -6103,7 +6177,7 @@ remote_name_prefixes = ["HEADLESS-"]
 layout = "monocle"
 gaps_in_px = 0
 gaps_out_px = 6
-hyprbars_tab = false
+hyprbars_tab = "mobile"
 notch_gap_px = 6
 shoulder_dot_px = 14
 app_menu = true
@@ -6891,7 +6965,7 @@ enable = true
 pkgs = ["gamemode", "gnome-shell-extension-gamemode", "vulkan-tools", "steam-devices"]
 [packages.steam]
 enable = true
-pkgs = ["steam", "wine", "winetricks", "lutris", "gamescope", "mangohud", "vkBasalt", "goverlay", "protontricks"]
+pkgs = ["steam", "wine", "winetricks", "lutris", "gamescope", "mangohud", "vkBasalt", "goverlay", "umu-launcher", "python3-vdf"]
 [packages.shaderglass]
 enable = true
 pkgs = ["wine-core", "wine-common", "wine-dxvk"]
@@ -6924,7 +6998,10 @@ enable = true
 pkgs = ["git", "tmux", "vim-enhanced", "wget2-wget", "curl", "btop", "nvtop", "fastfetch", "lm_sensors", "smartmontools", "rasdaemon", "tuned", "tuned-ppd", "fuse", "fuse3", "fuse-overlayfs", "7zip-standalone", "unzip", "zstd", "rsync", "tree", "plocate", "jq", "yq", "bc", "patch", "openssl", "distrobox", "just", "driverctl", "tmt", "ansible-core", "python3-pip", "python3-requests", "ruby", "ruby-devel", "cloud-init", "libei", "strace", "lsof", "iotop", "socat"]
 [packages.android]
 enable = true
-pkgs = ["waydroid"]
+pkgs = ["waydroid", "python3-pyclip", "android-tools", "scrcpy"]
+[packages.toolkit]
+enable = true
+pkgs = ["7zip", "chntpw", "gparted", "testdisk", "ddrescue", "stress-ng", "rkhunter"]
 [packages.looking-glass-build]
 enable = true
 pkgs = ["cmake", "gcc", "gcc-c++", "make", "binutils", "pkgconf-pkg-config", "libglvnd-devel", "fontconfig", "fontconfig-devel", "spice-protocol", "nettle-devel", "gnutls-devel", "libXi-devel", "libXinerama-devel", "libXcursor-devel", "libXpresent-devel", "libXScrnSaver-devel", "libxkbcommon-x11-devel", "wayland-devel", "wayland-protocols-devel", "libdecor-devel", "pipewire-devel", "libsamplerate-devel", "fuse3-devel", "libXrandr-devel", "binutils-devel", "dejavu-sans-mono-fonts"]
@@ -7060,6 +7137,7 @@ open_webui_app = 8230
 open_webui_tailnet = 8240
 code_server = 8900
 devpod_agent = 8910
+ide_ssh = 8920
 k3s_api = 8450
 k3s_etcd = 2379
 k3s_etcd_peer = 2380
@@ -7211,8 +7289,8 @@ firecrawl_internal = 3002
 [ports.categories.devtools]
 base = 8900
 stride = 10
-members = ["code_server", "devpod_agent"]
-doc = "Developer surfaces served to a browser."
+members = ["code_server", "devpod_agent", "ide_ssh"]
+doc = "Developer surfaces: the IDE in a browser, the DevPod agent, and ssh into the IDE container for an editor app."
 [ports.categories.sidecar]
 base = 8560
 stride = 5
@@ -7438,6 +7516,7 @@ coderun_snapshots_root = "~/.coderun-snapshots"
 codemode_workspace_root = "/var/lib/mios/codemode"
 var_credential_apply_dir = "${MIOS_VAR_DIR}/credential-apply"
 run_credential_inbox_dir = "/run/mios/credential-inbox"
+run_credential_status = "/run/mios/credential-status.json"
 var_agents_dir = "${MIOS_VAR_DIR}/agents"
 var_ide_dir = "${MIOS_VAR_DIR}/ide"
 var_tailscale_sync_dir = "${MIOS_VAR_DIR}/tailscale-sync"
@@ -7743,6 +7822,10 @@ credential = "forge"
 enabled = false
 proto = "tcp"
 upstream = "forge_ssh"
+[tailscale.serve.routes.ide_ssh]
+enabled = true
+proto = "tcp"
+upstream = "ide_ssh"
 [tailscale.serve.routes.code_server]
 enabled = true
 proto = "https"
@@ -9109,7 +9192,7 @@ wsl_gpu_fallback = "compute"
 ungated = []
 optional_planes = ["radio"]
 soft_ok = ["hermes-worker", "mios-hermes-browser", "mios-ai-firstboot"]
-seat_side = ["mios-agent-pipe", "hermes-dashboard", "mios-hermes-browser", "mios-hermes-tail", "mios-ttyd-bash", "mios-ttyd-powershell", "mios-gdm-remote", "mios-compositor"]
+seat_side = ["mios-agent-pipe", "hermes-dashboard", "mios-hermes-browser", "mios-hermes-tail", "mios-ttyd-bash", "mios-ttyd-powershell", "mios-gdm-remote", "mios-compositor", "mios-keys"]
 [blade.placement]
 containers = "k3s"
 vms = "kubevirt"
@@ -9381,20 +9464,76 @@ size_mb = 128
 [field.image]
 size_mb = 14800
 repo_mb = 2048
+reserve_mb = 512
 label = "MiOS-Field"
 ventoy_version = "1.1.19"
 ventoy_url = "https://github.com/ventoy/Ventoy/releases/download"
 ventoy_sha256 = "7eaa775fc5ecaef75ee81b5f0e98c976560db8e1d4032190ea8d70144da1e4a9"
+ventoy_efi_label = "VTOYEFI"
 [field.image.files.systemrescue]
 path = "Live_Operating_Systems/SystemRescue/SystemRescue.iso"
 url = "https://fastly-cdn.system-rescue.org/releases/13.03/systemrescue-13.03-amd64.iso"
 sha256 = "b71b98ba6b92145524cb1a72206b9888a59861ad6fb05d127faf618ca0136891"
 title = "SystemRescue (repair, disks, file recovery)"
-[field.image.files.fedora_server]
-path = "Live_Operating_Systems/Fedora-Server.iso"
-url = "https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Server/x86_64/iso/Fedora-Server-dvd-x86_64-45-1.4.iso"
-sha256 = "fcc0f623708ddbd7656df152510ba018bad618bfc99879e73809255fb11a48ff"
-title = "Install MiOS, step 1: Fedora Server"
+size_mb = 1368
+packages = "sysresccd/pkglist.x86_64.txt"
+[field.image.files.mios]
+path = "Live_Operating_Systems/MiOS.iso"
+build = "installer"
+title = "MiOS: try it live, or install it on a disk you choose"
+size_mb = 1200
+[field.image.files.mios_xbox]
+path = "Live_Operating_Systems/MiOS-Xbox.iso"
+build = "xbox"
+title = "MiOS-Xbox: Windows 11 gaming (asks which disk before it erases anything)"
+size_mb = 6500
+[field.installer]
+image = ""
+update_ref = ""
+volume_id = "MIOS-LIVE"
+live_title = "Try MiOS live (nothing on this machine changes)"
+install_title = "Install MiOS (asks which disk, erases only that one)"
+kargs = "enforcing=0"
+drop_kargs = "root rootflags ostree ostree.composefs ostree.composefs.digest"
+install_kargs = "systemd.unit=multi-user.target mios.field.install=1"
+dracut_omit = "ostree dmsquash-live dmsquash-live-autooverlay dmsquash-live-ntfs livenet ignition coreos-live"
+ram = "50%"
+compression = "zstd"
+compression_level = 15
+[field.xbox]
+catalog_url = "https://download.microsoft.com/download/eb1cc454-1c9a-4c94-adf8-b30c7f3d03d1/products.xml"
+catalog_sha256 = "9a4da97c5b856fbf84850e8a347c16ef22184dfa58aa54e965b2db4143754da3"
+esd_url = "http://dl.delivery.mp.microsoft.com/filestreamingservice/files/21e11ad2-318a-44c8-ba9d-a732655fcc35/26200.6584.250915-1905.25h2_ge_release_svc_refresh_CLIENTCONSUMER_RET_x64FRE_en-us.esd"
+esd_sha256 = "12fd7f1dd9a93244dd0f0aa55b9cea1f71697f183b6e20aa3fcf798383f28039"
+compress = "LZMS:20"
+threads = 4
+media_dir = "MiOS-Xbox"
+confirm_word = "ERASE"
+system_letter = "S"
+windows_letter = "W"
+compact = false
+reboot_wait_s = 15
+allow_published_password = true
+registry_skip = ["settings.ssh"]
+cursor_pin = "build.pins.bibata"
+[field.xbox.text]
+title = "MiOS-Xbox: Windows 11 gaming"
+intro = "This puts Windows 11 on ONE disk of this machine. Nothing has been changed yet."
+reading = "Reading the disks. This can take a minute..."
+disks = "The disks of this machine:"
+stick = "this MiOS stick: cannot be chosen"
+empty = "no volumes"
+choose = "Type the number of the disk for Windows, or press Enter to cancel: "
+not_a_disk = "There is no disk with that number."
+is_stick = "That is the MiOS stick. Choose another disk."
+letters_busy = "A drive letter needed for the installation is in use. Nothing was changed."
+warn = "EVERYTHING on this disk will be erased:"
+confirm = "To erase it and install Windows, type exactly:"
+other_cancels = "Anything else cancels and turns the machine off."
+cancelled = "Cancelled. No disk was changed. The machine turns off."
+working = "Installing Windows. This takes 10 to 30 minutes. Do not turn the machine off."
+done = "Windows is installed. Take the stick out: the machine starts Windows."
+failed = "The installation stopped (see above). The machine stays on so you can read this."
 [field.live_chat]
 enabled = true
 model = "lfm2-700m"
@@ -9415,6 +9554,746 @@ nofirewall = true
 ar_source_label = "MiOS-Field"
 connection_header = true
 wipe_passphrase = ""
+[field.toolkit]
+budget_mb = 1100
+reserve_mb = 1024
+programs_dir = "Programs"
+readme = "Toolkit.txt"
+title = "MiOS-Field toolkit"
+[field.toolkit.categories]
+repair = "Repair"
+disks = "Disks and partitions"
+backup = "Backup and disk images"
+passwords = "Passwords of your own machines"
+malware = "Malware scan"
+hardware = "Hardware tests"
+drivers = "Drivers"
+files = "Files and text"
+[field.toolkit.tools.portableapps_platform]
+name = "PortableApps.com Platform"
+category = "files"
+platform = "windows"
+publisher = "PortableApps.com"
+source = "https://portableapps.com/download"
+version = "30.6.2"
+url = "https://download2.portableapps.com/portableapps/PortableApps.comPlatform/PortableApps.com_Platform_Setup_30.6.2.paf.exe"
+sha256 = "a4bd88670066393a97ab93f06fcecd194b188d909b57eb2c8617ba4a4f404fd5"
+sha256_from = "publisher: portableapps.com/download, SHA256 Hash"
+licence = "GPL (some MIT, some CC images; trademarks not included)"
+appinfo = "PortableApps/PortableApps.com/App/AppInfo/appinfo.ini"
+path = "."
+menu = "Start.exe: the menu of the Windows tools"
+size_mb = 84
+unpack = "nsis"
+exe = "Start.exe"
+linux = "works"
+linux_runtime = "umu_proton"
+linux_note = "the PortableApps.com Start Menu; the programs it starts run in its prefix and runtime"
+[field.toolkit.tools.sevenzip]
+name = "7-Zip"
+category = "files"
+platform = "windows"
+publisher = "Igor Pavlov; package by PortableApps.com"
+source = "https://portableapps.com/apps/utilities/7-zip_portable"
+version = "26.06"
+url = "https://download2.portableapps.com/portableapps/7-ZipPortable/7-ZipPortable_26.06.paf.exe"
+sha256 = "633cd61492f3b22d298c2f6bdd24c9e2ac120a0a71bce689b6008f29b7c858f3"
+sha256_from = "publisher: portableapps.com app page, SHA256 Hash"
+licence = "LGPL (unRAR restriction)"
+path = "PortableApps/7-ZipPortable"
+menu = "7-Zip: open and make archives, also .tar.zst"
+size_mb = 22
+unpack = "nsis"
+exe = "PortableApps/7-ZipPortable/7-ZipPortable.exe"
+linux = "works"
+linux_runtime = "wine"
+linux_note = "archives anywhere on the machine (drive Z: is /)"
+mime_types = "application/zip;application/x-7z-compressed;application/x-rar;application/x-tar;application/x-xz;application/zstd;application/gzip;"
+[field.toolkit.tools.notepadpp]
+name = "Notepad++"
+category = "files"
+platform = "windows"
+publisher = "Don Ho; package by PortableApps.com"
+source = "https://portableapps.com/apps/development/notepadpp_portable"
+version = "8.9.9.1"
+url = "https://download2.portableapps.com/portableapps/Notepad++Portable/NotepadPlusPlusPortable_8.9.9.1.paf.exe"
+sha256 = "b6c4383c728b49fefc9c480cc08d94744bb347367cd4f9194e84be6c07be45ca"
+sha256_from = "publisher: portableapps.com app page, SHA256 Hash"
+licence = "GPL"
+path = "PortableApps/Notepad++Portable"
+menu = "Notepad++: read and edit text, logs and settings"
+size_mb = 55
+unpack = "nsis"
+exe = "PortableApps/Notepad++Portable/Notepad++Portable.exe"
+linux = "works"
+linux_runtime = "umu_proton"
+linux_note = "text in the home folder and on mounted disks"
+mime_types = "text/plain;text/x-log;application/x-wine-extension-ini;"
+[field.toolkit.tools.everything]
+name = "Everything"
+category = "files"
+platform = "windows"
+publisher = "voidtools; package by PortableApps.com"
+source = "https://portableapps.com/apps/utilities/everything-portable"
+version = "1.4.1.1032"
+url = "https://download2.portableapps.com/portableapps/EverythingPortable/EverythingPortable_1.4.1.1032.paf.exe"
+sha256 = "2735db26706609113ff57de020937d2cf7d2060b88ce61ae500565f990103a89"
+sha256_from = "publisher: portableapps.com app page, SHA256 Hash"
+licence = "Freeware (MIT)"
+path = "PortableApps/EverythingPortable"
+menu = "Everything: find a file by name on NTFS disks"
+size_mb = 7
+unpack = "nsis"
+exe = "PortableApps/EverythingPortable/EverythingPortable.exe"
+linux = "limited"
+linux_runtime = "wine"
+linux_note = "Wine has no NTFS volumes to read the master file table of: Everything indexes the folders it is given (Tools, Options, Folders), more slowly"
+linux_instead = "MiOS's own file search (mios-find), or Everything on MiOS-Xbox for NTFS disks"
+[field.toolkit.tools.windirstat]
+name = "WinDirStat"
+category = "disks"
+platform = "windows"
+publisher = "WinDirStat team; package by PortableApps.com"
+source = "https://portableapps.com/apps/utilities/windirstat_portable"
+version = "2.7.0"
+url = "https://download2.portableapps.com/portableapps/WinDirStatPortable/WinDirStatPortable_2.7.0.paf.exe"
+sha256 = "e0e44318c27db321b7fe971c09d9fc207096d98e72f2eb8d23b2f258e97b9885"
+sha256_from = "publisher: portableapps.com app page, SHA256 Hash"
+licence = "GPL"
+path = "PortableApps/WinDirStatPortable"
+menu = "WinDirStat: what fills a disk"
+size_mb = 15
+unpack = "nsis"
+exe = "PortableApps/WinDirStatPortable/WinDirStatPortable.exe"
+linux = "works"
+linux_runtime = "wine"
+linux_note = "any folder or mounted disk (drive Z: is /)"
+[field.toolkit.tools.rufus]
+name = "Rufus"
+category = "disks"
+platform = "windows"
+publisher = "Pete Batard; package by PortableApps.com"
+source = "https://portableapps.com/apps/utilities/rufus-portable"
+version = "4.15"
+url = "https://download2.portableapps.com/portableapps/RufusPortable/RufusPortable_4.15.paf.exe"
+sha256 = "3d8de9ede8ef160ab21525d6e9938412c5d85327968ebd974e3e6fc4666ad6ac"
+sha256_from = "publisher: portableapps.com app page, SHA256 Hash"
+licence = "GPL"
+path = "PortableApps/RufusPortable"
+menu = "Rufus: write an image to another USB drive"
+size_mb = 4
+unpack = "nsis"
+exe = "PortableApps/RufusPortable/RufusPortable.exe"
+linux = "no"
+linux_runtime = "wine"
+linux_note = "starts, but Wine gives programs no physical drives (\\\\.\\PhysicalDriveN), so Rufus lists no USB drive to write"
+linux_instead = "MiOS's own drive writer (GNOME Disks: Restore Disk Image), or Rufus on MiOS-Xbox"
+[field.toolkit.tools.crystaldiskinfo]
+name = "CrystalDiskInfo"
+category = "hardware"
+platform = "windows"
+publisher = "Crystal Dew World; package by PortableApps.com"
+source = "https://portableapps.com/apps/utilities/crystaldiskinfo_portable"
+version = "9.9.1"
+url = "https://download2.portableapps.com/portableapps/CrystalDiskInfoPortable/CrystalDiskInfoPortable_9.9.1.paf.exe"
+sha256 = "ad4b10313d07942cb9277463b4ecc9129c0637ecc06e27e32b6c34e9e3d28454"
+sha256_from = "publisher: portableapps.com app page, SHA256 Hash"
+licence = "MIT"
+path = "PortableApps/CrystalDiskInfoPortable"
+menu = "CrystalDiskInfo: disk health (SMART)"
+size_mb = 58
+unpack = "nsis"
+exe = "PortableApps/CrystalDiskInfoPortable/CrystalDiskInfoPortable.exe"
+linux = "no"
+linux_runtime = "wine"
+linux_note = "starts, but SMART needs physical drives, which Wine does not give, so it lists no disk"
+linux_instead = "smartctl or GNOME Disks (SMART Data), or CrystalDiskInfo on MiOS-Xbox"
+[field.toolkit.tools.crystaldiskmark]
+name = "CrystalDiskMark"
+category = "hardware"
+platform = "windows"
+publisher = "Crystal Dew World; package by PortableApps.com"
+source = "https://portableapps.com/apps/utilities/crystaldiskmark_portable"
+version = "9.0.3"
+url = "https://download2.portableapps.com/portableapps/CrystalDiskMarkPortable/CrystalDiskMarkPortable_9.0.3.paf.exe"
+sha256 = "5f7145516e968a9fbc6f18c1a713c816b74f8bbf998b07cf570aa0930f940ca7"
+sha256_from = "publisher: portableapps.com app page, SHA256 Hash"
+licence = "MIT"
+path = "PortableApps/CrystalDiskMarkPortable"
+menu = "CrystalDiskMark: disk speed"
+size_mb = 23
+unpack = "nsis"
+exe = "PortableApps/CrystalDiskMarkPortable/CrystalDiskMarkPortable.exe"
+linux = "limited"
+linux_runtime = "wine"
+linux_note = "measures a test file on a Wine drive letter: the file system through Wine, not the raw disk"
+linux_instead = "GNOME Disks (Benchmark Disk) or fio for raw numbers, CrystalDiskMark on MiOS-Xbox"
+[field.toolkit.tools.hwinfo]
+name = "HWiNFO"
+category = "hardware"
+platform = "windows"
+publisher = "Martin Malik (REALiX); package by PortableApps.com"
+source = "https://portableapps.com/apps/utilities/hwinfo-portable"
+version = "8.60.6120"
+url = "https://download2.portableapps.com/portableapps/HWiNFOPortable/HWiNFOPortable_8.60.6120.paf.exe"
+sha256 = "7da2d54953d89fd844919db04bc564fa3a9a14907c9402e550676e5dc05d7fe4"
+sha256_from = "publisher: portableapps.com app page, SHA256 Hash"
+licence = "Freeware: personal use (64-bit business use needs a licence)"
+path = "PortableApps/HWiNFOPortable"
+menu = "HWiNFO: every sensor and part of the machine"
+size_mb = 23
+unpack = "nsis"
+exe = "PortableApps/HWiNFOPortable/HWiNFOPortable.exe"
+linux = "limited"
+linux_runtime = "wine"
+linux_note = "its kernel driver cannot load under Wine: processor and system summary only, no sensors or SPD"
+linux_instead = "sensors, inxi and MiOS's hardware page, or HWiNFO on MiOS-Xbox"
+[field.toolkit.tools.cpuz]
+name = "CPU-Z"
+category = "hardware"
+platform = "windows"
+publisher = "CPUID; package by PortableApps.com"
+source = "https://portableapps.com/apps/utilities/cpu-z-portable"
+version = "2.20.2"
+url = "https://download2.portableapps.com/portableapps/CPU-ZPortable/CPU-ZPortable_2.20.2_English.paf.exe"
+sha256 = "bd48589a3872feb57a3156b81f5cabecf3e4f97887834d593e8fc7e1d94feeec"
+sha256_from = "publisher: portableapps.com app page, SHA256 Hash"
+licence = "Freeware (personal and business use)"
+path = "PortableApps/CPU-ZPortable"
+menu = "CPU-Z: processor, memory timings, board"
+size_mb = 15
+unpack = "nsis"
+exe = "PortableApps/CPU-ZPortable/CPU-ZPortable.exe"
+linux = "limited"
+linux_runtime = "wine"
+linux_note = "the processor tab works (CPUID needs no driver); memory timings and SPD need its kernel driver, which Wine cannot load"
+linux_instead = "inxi -m and decode-dimms, or CPU-Z on MiOS-Xbox"
+[field.toolkit.tools.autoruns]
+name = "Autoruns"
+category = "malware"
+platform = "windows"
+publisher = "Microsoft Sysinternals"
+source = "https://learn.microsoft.com/sysinternals/downloads/autoruns"
+version = "2026-06-17"
+url = "https://download.sysinternals.com/files/Autoruns.zip"
+sha256 = "7b3a8eed819f732a3e4c134aecaeaebb8d643a46490ccddb82cc8a1a745c4cf7"
+sha256_from = "none published: taken from Microsoft's file of 2026-06-17 (binaries are Authenticode-signed)"
+licence = "Sysinternals Software License Terms (use; no redistribution)"
+path = "Programs/Sysinternals"
+check = "Autoruns64.exe"
+menu = "Autoruns: everything that starts with Windows"
+size_mb = 10
+unpack = "zip"
+exe = "Programs/Sysinternals/Autoruns64.exe"
+linux = "works"
+linux_runtime = "wine"
+linux_note = "File, Analyze Offline System: the start entries of a Windows disk mounted on MiOS (its Windows and user folders on drive Z:)"
+[field.toolkit.tools.process_explorer]
+name = "Process Explorer"
+category = "malware"
+platform = "windows"
+publisher = "Microsoft Sysinternals"
+source = "https://learn.microsoft.com/sysinternals/downloads/process-explorer"
+version = "2026-11-05"
+url = "https://download.sysinternals.com/files/ProcessExplorer.zip"
+sha256 = "22551d0181dde6cb6af1bc134a190d867d883673f9c35c33039e4e8f9ac75df1"
+sha256_from = "none published: taken from Microsoft's file of 2026-11-05 (binaries are Authenticode-signed)"
+licence = "Sysinternals Software License Terms (use; no redistribution)"
+path = "Programs/Sysinternals"
+check = "procexp64.exe"
+menu = "Process Explorer: what runs, and its signature"
+size_mb = 10
+unpack = "zip"
+exe = "Programs/Sysinternals/procexp64.exe"
+linux = "no"
+linux_runtime = "wine"
+linux_note = "its kernel driver cannot load under Wine and it would see only Wine's own processes"
+linux_instead = "MiOS's system monitor (htop, ps), or Process Explorer on MiOS-Xbox"
+[field.toolkit.tools.process_monitor]
+name = "Process Monitor"
+category = "repair"
+platform = "windows"
+publisher = "Microsoft Sysinternals"
+source = "https://learn.microsoft.com/sysinternals/downloads/procmon"
+version = "2026-11-05"
+url = "https://download.sysinternals.com/files/ProcessMonitor.zip"
+sha256 = "97330813853e0e514a11ee16a47d4c6fe90148fae834649839afb30487cc8b0b"
+sha256_from = "none published: taken from Microsoft's file of 2026-11-05 (binaries are Authenticode-signed)"
+licence = "Sysinternals Software License Terms (use; no redistribution)"
+path = "Programs/Sysinternals"
+check = "Procmon64.exe"
+menu = "Process Monitor: which file or setting a program fails on"
+size_mb = 9
+unpack = "zip"
+exe = "Programs/Sysinternals/Procmon64.exe"
+linux = "no"
+linux_runtime = "wine"
+linux_note = "it needs its kernel driver (a file system filter), which Wine cannot load"
+linux_instead = "strace and fatrace, or Process Monitor on MiOS-Xbox"
+[field.toolkit.tools.tcpview]
+name = "TCPView"
+category = "malware"
+platform = "windows"
+publisher = "Microsoft Sysinternals"
+source = "https://learn.microsoft.com/sysinternals/downloads/tcpview"
+version = "2023-04-11"
+url = "https://download.sysinternals.com/files/TCPView.zip"
+sha256 = "4fc5ceba3e1b27ad95a24df35d094b454ec5f9478e12a8ca2b1b222705b9683b"
+sha256_from = "none published: taken from Microsoft's file of 2023-04-11 (binaries are Authenticode-signed)"
+licence = "Sysinternals Software License Terms (use; no redistribution)"
+path = "Programs/Sysinternals"
+check = "tcpview64.exe"
+menu = "TCPView: which program talks to which address"
+size_mb = 4
+unpack = "zip"
+exe = "Programs/Sysinternals/tcpview64.exe"
+linux = "limited"
+linux_runtime = "wine"
+linux_note = "Wine reads the machine's connections from /proc: addresses and ports, without the names of Linux programs"
+linux_instead = "ss -tup, or TCPView on MiOS-Xbox"
+[field.toolkit.tools.sigcheck]
+name = "Sigcheck"
+category = "malware"
+platform = "windows"
+publisher = "Microsoft Sysinternals"
+source = "https://learn.microsoft.com/sysinternals/downloads/sigcheck"
+version = "2026-10-15"
+url = "https://download.sysinternals.com/files/Sigcheck.zip"
+sha256 = "8756099c1ce3d3f450245c0d4b39aeb5b29309f56bf77f8c18f1469c418abf12"
+sha256_from = "none published: taken from Microsoft's file of 2026-10-15 (binaries are Authenticode-signed)"
+licence = "Sysinternals Software License Terms (use; no redistribution)"
+path = "Programs/Sysinternals"
+check = "sigcheck64.exe"
+menu = "Sigcheck: unsigned programs in a folder"
+size_mb = 2
+unpack = "zip"
+exe = "Programs/Sysinternals/sigcheck64.exe"
+linux = "limited"
+linux_runtime = "wine"
+linux_note = "hashes, versions and embedded signatures of files; Wine has no Windows catalog store, so catalog-signed system files read as unsigned"
+linux_instead = "osslsigncode verify for one file, or Sigcheck on MiOS-Xbox for a running Windows"
+terminal = true
+[field.toolkit.tools.disk2vhd]
+name = "Disk2vhd"
+category = "backup"
+platform = "windows"
+publisher = "Microsoft Sysinternals"
+source = "https://learn.microsoft.com/sysinternals/downloads/disk2vhd"
+version = "2021-10-12"
+url = "https://download.sysinternals.com/files/Disk2vhd.zip"
+sha256 = "c294d279bf98645f84452989f320b561bf58609e35d85de47ea19ef583880821"
+sha256_from = "none published: taken from Microsoft's file of 2021-10-12 (binaries are Authenticode-signed)"
+licence = "Sysinternals Software License Terms (use; no redistribution)"
+path = "Programs/Sysinternals"
+check = "disk2vhd64.exe"
+menu = "Disk2vhd: a running Windows as a disk image"
+size_mb = 5
+unpack = "zip"
+exe = "Programs/Sysinternals/disk2vhd64.exe"
+linux = "no"
+linux_runtime = "wine"
+linux_note = "it copies a running Windows through Volume Shadow Copy and raw volumes, which Wine has neither of"
+linux_instead = "Clonezilla (field drive) or qemu-img convert for a disk, or Disk2vhd on MiOS-Xbox"
+[field.toolkit.tools.sdio]
+name = "Snappy Driver Installer Origin"
+category = "drivers"
+platform = "windows"
+publisher = "Glenn Delahoy"
+source = "https://www.glenn.delahoy.com/snappy-driver-installer-origin/"
+version = "2.0.8.891"
+url = "https://www.glenn.delahoy.com/downloads/sdio/SDIO_2.0.8.891.zip"
+sha256 = "96f48d84d97ebda6e60fd67c45eaf388ae7d3b3db8e171d3c5d7e5381065ba89"
+sha256_from = "none published: taken from the publisher's file of 2026-11-15"
+licence = "GPL-3.0"
+path = "Programs/SnappyDriverInstallerOrigin"
+check = "SDIO_x64_R891.exe"
+menu = "Snappy Driver Installer Origin: drivers for a machine (downloads only what it needs)"
+size_mb = 40
+unpack = "zip"
+exe = "Programs/SnappyDriverInstallerOrigin/SDIO_x64_R891.exe"
+linux = "limited"
+linux_runtime = "wine"
+linux_note = "downloads driver packs for a Windows machine; installing drivers needs that running Windows"
+linux_instead = "SDIO on MiOS-Xbox or on the machine from the field drive"
+[field.toolkit.tools.clamav]
+name = "ClamAV"
+category = "malware"
+platform = "windows"
+publisher = "Cisco Talos"
+source = "https://github.com/Cisco-Talos/clamav/releases/tag/clamav-1.5.5"
+version = "1.5.5"
+url = "https://github.com/Cisco-Talos/clamav/releases/download/clamav-1.5.5/clamav-1.5.5.win.x64.zip"
+sha256 = "90169f5e551010bfbd0208b50d9b2fa8988ef396cccbd46b0cc8cae03e22a4a4"
+sha256_from = "publisher: GitHub release asset digest (Cisco-Talos/clamav, also signed: .zip.sig)"
+licence = "GPL-2.0"
+path = "Programs/ClamAV"
+zip_root = "clamav-1.5.5.win.x64"
+exclude = "*.pdb *.lib include/* UserManual/*"
+check = "clamscan.exe"
+menu = "ClamAV: virus scan (freshclam fetches the signatures first)"
+size_mb = 131
+unpack = "zip"
+exe = "Programs/ClamAV/clamscan.exe"
+linux = "works"
+linux_runtime = "wine"
+linux_note = "scans any folder or mounted disk; freshclam.exe in the same folder fetches the signatures first"
+terminal = true
+[field.toolkit.tools.clonezilla]
+name = "Clonezilla live"
+category = "backup"
+platform = "boot"
+publisher = "Clonezilla project (NCHC)"
+source = "https://free.nchc.org.tw/clonezilla-live/stable/CHECKSUMS.TXT"
+version = "3.3.5-3"
+url = "https://downloads.sourceforge.net/project/clonezilla/clonezilla_live_stable/3.3.5-3/clonezilla-live-3.3.5-3-amd64.iso"
+sha256 = "92724d46b5b53b921665fdccaa2fdf5275c7b4f98cb4543331c3c851cbbb1885"
+sha256_from = "publisher: CHECKSUMS.TXT (signed: CHECKSUMS.TXT.gpg)"
+licence = "GPL-2.0"
+path = "Live_Operating_Systems/Clonezilla/Clonezilla.iso"
+menu = "Clonezilla (back up or restore a whole disk)"
+size_mb = 499
+unpack = "copy"
+[field.toolkit.tools.chntpw]
+name = "chntpw"
+category = "passwords"
+platform = "linux"
+publisher = "Petter Nordahl-Hagen (in SystemRescue)"
+source = "https://www.system-rescue.org/"
+version = "140201"
+licence = "GPL-2.0"
+in_image = "systemrescue"
+package = "chntpw"
+path = "Live_Operating_Systems/SystemRescue/SystemRescue.iso"
+menu = "chntpw in SystemRescue: clear or reset a Windows password of your own machine"
+unpack = "in_image"
+[field.toolkit.tools.gparted]
+name = "GParted"
+category = "disks"
+platform = "linux"
+publisher = "GParted project (in SystemRescue)"
+source = "https://www.system-rescue.org/"
+version = "1.8.1"
+licence = "GPL-2.0"
+in_image = "systemrescue"
+package = "gparted"
+path = "Live_Operating_Systems/SystemRescue/SystemRescue.iso"
+menu = "GParted in SystemRescue: partitions"
+unpack = "in_image"
+[field.toolkit.tools.testdisk]
+name = "TestDisk and PhotoRec"
+category = "repair"
+platform = "linux"
+publisher = "CGSecurity (in SystemRescue)"
+source = "https://www.system-rescue.org/"
+version = "7.2"
+licence = "GPL-2.0"
+in_image = "systemrescue"
+package = "testdisk"
+path = "Live_Operating_Systems/SystemRescue/SystemRescue.iso"
+menu = "TestDisk and PhotoRec in SystemRescue: lost partitions and deleted files"
+unpack = "in_image"
+[field.toolkit.tools.ddrescue]
+name = "GNU ddrescue"
+category = "backup"
+platform = "linux"
+publisher = "GNU project (in SystemRescue)"
+source = "https://www.system-rescue.org/"
+version = "1.30"
+licence = "GPL-2.0"
+in_image = "systemrescue"
+package = "ddrescue"
+path = "Live_Operating_Systems/SystemRescue/SystemRescue.iso"
+menu = "ddrescue in SystemRescue: copy a failing disk"
+unpack = "in_image"
+[field.toolkit.tools.smartmontools]
+name = "smartmontools"
+category = "hardware"
+platform = "linux"
+publisher = "smartmontools project (in SystemRescue)"
+source = "https://www.system-rescue.org/"
+version = "7.5"
+licence = "GPL-2.0"
+in_image = "systemrescue"
+package = "smartmontools"
+path = "Live_Operating_Systems/SystemRescue/SystemRescue.iso"
+menu = "smartctl in SystemRescue: disk health"
+unpack = "in_image"
+[field.toolkit.tools.stress_ng]
+name = "stress-ng"
+category = "hardware"
+platform = "linux"
+publisher = "Colin Ian King (in SystemRescue)"
+source = "https://www.system-rescue.org/"
+version = "0.22.02"
+licence = "GPL-2.0"
+in_image = "systemrescue"
+package = "stress-ng"
+path = "Live_Operating_Systems/SystemRescue/SystemRescue.iso"
+menu = "stress-ng in SystemRescue: load the processor and memory"
+unpack = "in_image"
+[field.toolkit.tools.rkhunter]
+name = "Rootkit Hunter"
+category = "malware"
+platform = "linux"
+publisher = "rkhunter project (in SystemRescue)"
+source = "https://www.system-rescue.org/"
+version = "1.4.6"
+licence = "GPL-2.0"
+in_image = "systemrescue"
+package = "rkhunter"
+path = "Live_Operating_Systems/SystemRescue/SystemRescue.iso"
+menu = "rkhunter in SystemRescue: rootkits on a Linux disk"
+unpack = "in_image"
+[field.toolkit.winpe]
+built = false
+adk_version = "10.1.26100.9457"
+adk_source = "https://learn.microsoft.com/windows-hardware/get-started/adk-install"
+winpe_addon_url = "https://go.microsoft.com/fwlink/?linkid=2289981"
+reason = "Windows PE comes only from Microsoft's ADK setup program, which needs Windows and publishes no checksums; building it on the X570's Windows waits for the owner"
+[field.toolkit.left_out.medicat_archive]
+name = "MediCat.USB archive (23 GB)"
+reason = "a repackaged archive of other publishers' programs; this toolkit takes them from their publishers"
+[field.toolkit.left_out.mini_windows]
+name = "Mini Windows (Windows 10 PE desktop)"
+reason = "made from a full Windows image, which no licence allows on this drive; see [field.toolkit.winpe]"
+[field.toolkit.left_out.aomei_partition_assistant]
+name = "AOMEI Partition Assistant"
+reason = "the publisher offers no portable edition and licenses the free edition for home installs only; GParted does it"
+[field.toolkit.left_out.macrium_reflect]
+name = "Macrium Reflect Free"
+reason = "the publisher ended the free edition in 2024; Clonezilla and Disk2vhd do it"
+[field.toolkit.left_out.kaspersky_rescue_disk]
+name = "Kaspersky Rescue Disk and Virus Removal Tool"
+reason = "not offered in the United States since 2024; ClamAV and Rootkit Hunter scan instead"
+[field.toolkit.left_out.eset_sysrescue]
+name = "ESET SysRescue Live"
+reason = "discontinued by the publisher"
+[field.toolkit.left_out.malwarebytes]
+name = "Malwarebytes"
+reason = "installs into Windows; the publisher offers no portable edition"
+[field.toolkit.left_out.ms_safety_scanner]
+name = "Microsoft Safety Scanner"
+reason = "stops working 10 days after it is downloaded"
+[field.toolkit.left_out.clamwin]
+name = "ClamWin Portable"
+reason = "its ClamAV 0.103 engine is past end of life and gets no signatures; ClamAV 1.5 is on the drive"
+[field.toolkit.left_out.password_resetters]
+name = "Lazesoft Recover My Password, PassFab and similar"
+reason = "commercial licences; chntpw in SystemRescue does it"
+[field.toolkit.left_out.wiztree]
+name = "WizTree"
+reason = "free for personal use only; WinDirStat (GPL) does the same"
+[field.toolkit.left_out.diskgenius]
+name = "DiskGenius"
+reason = "the free edition keeps recovery and imaging for a paid licence; TestDisk, PhotoRec and Clonezilla do it"
+[field.toolkit.left_out.sysinternals_suite]
+name = "the whole Sysinternals Suite"
+reason = "375 MB; only the tools listed above"
+[field.toolkit.left_out.sdi_driverpacks]
+name = "Snappy Driver Installer driver packs"
+reason = "about 40 GB, published only by torrent; SDIO downloads the drivers a machine needs"
+[field.toolkit.left_out.bootice]
+name = "Bootice"
+reason = "abandoned, no publisher download left; Ventoy and efibootmgr (SystemRescue) cover it"
+[field.toolkit.left_out.hirens]
+name = "Hiren's BootCD PE"
+reason = "a repackaged archive of other publishers' programs"
+[wincompat]
+enable = true
+runtimes_dir = "/usr/local/lib/mios/wincompat"
+image_runtimes_dir = "/usr/lib/mios/wincompat"
+cache_dir = "/var/cache/mios/wincompat"
+pins_file = "/etc/mios/mios.d/60-wincompat-pins.toml"
+home_dir = ".local/share/mios/wincompat"
+umu_dir = ".local/share/umu"
+umu_run = "/usr/bin/umu-run"
+umu_game_id = "umu-default"
+default_runtime = "umu_proton"
+download_timeout_s = 600
+user_agent = "MiOS-wincompat"
+[wincompat.wine]
+source = "fedora"
+package = "wine"
+min_version = "11.22"
+staging = true
+binary = "/usr/bin/wine"
+wineboot = "/usr/bin/wineboot"
+debug = "-all"
+dll_overrides = "winemenubuilder.exe=d"
+dxvk = "wine-dxvk"
+[wincompat.runtimes.umu_proton]
+name = "Proton (Valve), the umu build"
+kind = "proton"
+publisher = "Valve; built for umu by Open Wine Components"
+source = "https://github.com/Open-Wine-Components/umu-proton/releases"
+version = "UMU-Proton-11.0-2e"
+url = "https://github.com/Open-Wine-Components/umu-proton/releases/download/UMU-Proton-11.0-2e/UMU-Proton-11.0-2e-x86_64.tar.gz"
+sha256 = "6c5c2fdcef91c5c2a604625ce75008e5a3bada1a5a3317db6dbff2f33211aa9a"
+sha256_from = "publisher: GitHub release asset digest; the release's .sha512sum is checked too"
+sums_url = "https://github.com/Open-Wine-Components/umu-proton/releases/download/UMU-Proton-11.0-2e/UMU-Proton-11.0-2e-x86_64.sha512sum"
+licence = "BSD-3-Clause (Proton), LGPL-2.1 (Wine), several more inside"
+bake = false
+[wincompat.runtimes.umu_proton.latest]
+github = "Open-Wine-Components/umu-proton"
+asset = "^UMU-Proton-[0-9.]+-[0-9a-z]+-x86_64\\.tar\\.gz$"
+sums = "^UMU-Proton-[0-9.]+-[0-9a-z]+-x86_64\\.sha512sum$"
+[wincompat.runtimes.ge_proton]
+name = "GE-Proton"
+kind = "proton"
+publisher = "GloriousEggroll"
+source = "https://github.com/GloriousEggroll/proton-ge-custom/releases"
+version = "GE-Proton11-16"
+url = "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-16/GE-Proton11-16-x86_64.tar.gz"
+sha256 = "dc417e33fe61216e69bae03bea13cc0dba6296909c4ebfd8b165ce62f01cdf6d"
+sha256_from = "publisher: GitHub release asset digest; the release's .sha512sum is checked too"
+sums_url = "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-16/GE-Proton11-16-x86_64.sha512sum"
+licence = "BSD-3-Clause (Proton), LGPL-2.1 (Wine), several more inside"
+bake = false
+[wincompat.runtimes.ge_proton.latest]
+github = "GloriousEggroll/proton-ge-custom"
+asset = "^GE-Proton[0-9]+-[0-9]+-x86_64\\.tar\\.gz$"
+sums = "^GE-Proton[0-9]+-[0-9]+-x86_64\\.sha512sum$"
+[wincompat.runtimes.steamrt4]
+name = "Steam Linux Runtime 4.0"
+kind = "steamrt"
+publisher = "Valve"
+source = "https://repo.steampowered.com/steamrt4/images/"
+appid = "4183110"
+variant = "steamrt4"
+version = "4.0.20261021.265997"
+url = "https://repo.steampowered.com/steamrt4/images/4.0.20261021.265997/SteamLinuxRuntime_4.tar.xz"
+sha256 = "aa9dd1aab2173e65b631faae34b85e2c17fe323d941013154ddd2e1dce8a0910"
+sha256_from = "publisher: SHA256SUMS beside the image"
+licence = "Steam Runtime: many free licences (each package's own)"
+bake = false
+[wincompat.runtimes.steamrt4.latest]
+steamrt = "https://repo.steampowered.com/steamrt4/images"
+track = "latest-public-stable"
+file = "SteamLinuxRuntime_4.tar.xz"
+[wincompat.runtimes.sniper]
+name = "Steam Linux Runtime 3.0 (sniper)"
+kind = "steamrt"
+publisher = "Valve"
+source = "https://repo.steampowered.com/steamrt3/images/"
+appid = "1628350"
+variant = "steamrt3"
+version = "3.0.20261021.266025"
+url = "https://repo.steampowered.com/steamrt3/images/3.0.20261021.266025/SteamLinuxRuntime_sniper.tar.xz"
+sha256 = "86956ad0ee62e89134f5e30359cd1019d1ecb614c7b677dad82d4d00f51a2696"
+sha256_from = "publisher: SHA256SUMS beside the image"
+licence = "Steam Runtime: many free licences (each package's own)"
+bake = false
+[wincompat.runtimes.sniper.latest]
+steamrt = "https://repo.steampowered.com/steamrt3/images"
+track = "latest-public-stable"
+file = "SteamLinuxRuntime_sniper.tar.xz"
+[wincompat.runtimes.soldier]
+name = "Steam Linux Runtime 2.0 (soldier)"
+kind = "steamrt"
+publisher = "Valve"
+source = "https://repo.steampowered.com/steamrt2/images/"
+appid = "1391110"
+variant = "steamrt2"
+version = "2.0.20261021.266042"
+url = "https://repo.steampowered.com/steamrt2/images/2.0.20261021.266042/SteamLinuxRuntime_soldier.tar.xz"
+sha256 = "996cba505a481b3192cf107562f021fe4650d796ee58acc95256c4feb2dcf62e"
+sha256_from = "publisher: SHA256SUMS beside the image"
+licence = "Steam Runtime: many free licences (each package's own)"
+bake = false
+[wincompat.runtimes.soldier.latest]
+steamrt = "https://repo.steampowered.com/steamrt2/images"
+track = "latest-public-stable"
+file = "SteamLinuxRuntime_soldier.tar.xz"
+[wincompat.tools.protontricks]
+version = "1.15.2"
+url = "https://files.pythonhosted.org/packages/a6/e3/b524d83777e2ebc0ec267077ab175a2853e8c240738d9dbb136a9c4aff76/protontricks-1.15.2-py3-none-any.whl"
+sha256 = "7951835aa6ca61184915b535aefb59665f56da4a5f4d649057cb2951533288e0"
+sha256_from = "publisher: PyPI file digest"
+dest = "/usr/lib/mios/protontricks"
+[wincompat.tools.protontricks.latest]
+pypi = "protontricks"
+[wincompat.tools.winetricks]
+package = "winetricks"
+min_version = "20260125"
+[wincompat.tools.umu_launcher]
+package = "umu-launcher"
+min_version = "1.4.4"
+[wincompat.updater]
+enable = true
+on_calendar = "daily"
+randomized_delay = "2h"
+check_user = "mios"
+check_timeout_s = 600
+keep_versions = 2
+github_api = "https://api.github.com"
+pypi_api = "https://pypi.org/pypi"
+[wincompat.toolkit]
+enable = true
+source = "field.toolkit"
+platform = "windows"
+dir = "toolkit"
+drive_letter = "p"
+entries_dir = ".local/share/applications"
+icons_dir = ".local/share/icons/hicolor/128x128/apps"
+entry_prefix = "mios-toolkit-"
+icon_sizes = ["128", "75", "32"]
+fallback_icon = "wine"
+[wincompat.toolkit.categories]
+repair = "System;"
+disks = "System;Filesystem;"
+backup = "System;Archiving;"
+passwords = "System;Security;"
+malware = "System;Security;"
+hardware = "System;Monitor;"
+drivers = "System;"
+files = "Utility;"
+[android]
+enable = true
+[android.waydroid]
+images_dir = "/var/lib/mios/waydroid/images"
+gapps = false
+ota = "https://ota.waydro.id"
+pins_file = "/etc/mios/mios.d/61-waydroid-pins.toml"
+min_free_mb = 4096
+share_clipboard = true
+share_folders = ["DOCUMENTS", "DOWNLOAD", "PICTURES", "MUSIC", "VIDEOS"]
+data_dir = ".local/share/waydroid/data/media/0"
+[android.waydroid.android_folders]
+DOCUMENTS = "Documents"
+DOWNLOAD = "Download"
+PICTURES = "Pictures"
+MUSIC = "Music"
+VIDEOS = "Movies"
+[android.waydroid.system]
+channel = "system/lineage/waydroid_x86_64"
+romtype = "VANILLA"
+version = "lineage-20.0-20260927"
+file = "lineage-20.0-20260927-VANILLA-waydroid_x86_64-system.zip"
+url = "https://sourceforge.net/projects/waydroid/files/images/system/lineage/waydroid_x86_64/lineage-20.0-20260927-VANILLA-waydroid_x86_64-system.zip/download"
+sha256 = "053552725bf4ae25e2d3f7e6f1947203294aa9d73dc17fe1f3abe646e5d3bd8a"
+sha256_from = "publisher: Waydroid's OTA list (id)"
+size = 847449341
+image = "system.img"
+android = "13"
+[android.waydroid.vendor]
+channel = "vendor/waydroid_x86_64"
+romtype = "MAINLINE"
+version = "lineage-20.0-20261022"
+file = "lineage-20.0-20261022-MAINLINE-waydroid_x86_64-vendor.zip"
+url = "https://sourceforge.net/projects/waydroid/files/images/vendor/waydroid_x86_64/lineage-20.0-20261022-MAINLINE-waydroid_x86_64-vendor.zip/download"
+sha256 = "91663c337013145208b6c533d7e1fa2a915a9864ddc8fc56966f40cd759648ac"
+sha256_from = "publisher: Waydroid's OTA list (id)"
+size = 189818691
+image = "vendor.img"
+[android.waydroid.updater]
+enable = true
+on_calendar = "weekly"
+randomized_delay = "6h"
+[android.tools]
+packages = ["android-tools", "scrcpy"]
+[android.tools.min_versions]
+android-tools = "37.0.0"
+scrcpy = "5.0.1"
 [dotfiles.vscode]
 desktop_only_keys = ["window.titleBarStyle", "window.customTitleBarVisibility", "window.dialogStyle", "window.zoomLevel", "vscode_custom_css.imports"]
 user_only_keys = ["window.menuBarVisibility"]
@@ -10222,6 +11101,203 @@ environment = ["TMUXOS_SESSION_BARE=1", "TMUXOS_HELPER=1"]
 const FACTS_OBJECT = "mios.portal.home.facts";
 const DESKTOPS_OBJECT = "mios.portal.home.desktops";
 
+// ---- qr.ts
+const QR_MAX_VERSION = 10;
+const QR_ECC_PER_BLOCK = [0, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26];
+const QR_BLOCKS = [0, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5];
+const QR_FORMAT_ECC_M = 0;
+
+function qrRawModules(ver        )         {
+  let n = (16 * ver + 128) * ver + 64;
+  if (ver >= 2) {
+    const align = Math.floor(ver / 7) + 2;
+    n -= (25 * align - 10) * align - 55;
+    if (ver >= 7) n -= 36;
+  }
+  return n;
+}
+
+function qrDataCodewords(ver        )         {
+  return Math.floor(qrRawModules(ver) / 8) - QR_ECC_PER_BLOCK[ver] * QR_BLOCKS[ver];
+}
+
+function gfMul(x        , y        )         {
+  let z = 0;
+  for (let i = 7; i >= 0; i--) {
+    z = (z << 1) ^ ((z >>> 7) * 0x11d);
+    z ^= ((y >>> i) & 1) * x;
+  }
+  return z & 0xff;
+}
+
+function rsDivisor(degree        )           {
+  const out = new Array        (degree).fill(0);
+  out[degree - 1] = 1;
+  let root = 1;
+  for (let i = 0; i < degree; i++) {
+    for (let j = 0; j < out.length; j++) {
+      out[j] = gfMul(out[j], root);
+      if (j + 1 < out.length) out[j] ^= out[j + 1];
+    }
+    root = gfMul(root, 0x02);
+  }
+  return out;
+}
+
+function rsRemainder(data          , divisor          )           {
+  const out = new Array        (divisor.length).fill(0);
+  for (const b of data) {
+    const factor = b ^ (out.shift()          );
+    out.push(0);
+    divisor.forEach((d, i) => { out[i] ^= gfMul(d, factor); });
+  }
+  return out;
+}
+
+function qrAlignment(ver        , size        )           {
+  if (ver === 1) return [];
+  const n = Math.floor(ver / 7) + 2;
+  const step = Math.ceil((ver * 4 + 4) / (n * 2 - 2)) * 2;
+  const out = [6];
+  for (let pos = size - 7; out.length < n; pos -= step) out.splice(1, 0, pos);
+  return out;
+}
+
+function qrPenalty(m             )         {
+  const size = m.length;
+  let score = 0;
+  const line = (get                                   ) => {
+    for (let i = 0; i < size; i++) {
+      let run = 1;
+      for (let j = 1; j <= size; j++) {
+        if (j < size && get(i, j) === get(i, j - 1)) run++;
+        else { if (run >= 5) score += 3 + run - 5; run = 1; }
+      }
+      for (let j = 0; j + 10 < size + 4; j++) {
+        const at = (k        ) => k >= 0 && k < size && get(i, k);
+        const core = at(j) && !at(j + 1) && at(j + 2) && at(j + 3) && at(j + 4) && !at(j + 5) && at(j + 6);
+        if (core && ((!at(j - 1) && !at(j - 2) && !at(j - 3) && !at(j - 4)) || (!at(j + 7) && !at(j + 8) && !at(j + 9) && !at(j + 10)))) score += 40;
+      }
+    }
+  };
+  line((i, j) => m[i][j]);
+  line((i, j) => m[j][i]);
+  for (let y = 0; y + 1 < size; y++)
+    for (let x = 0; x + 1 < size; x++)
+      if (m[y][x] === m[y][x + 1] && m[y][x] === m[y + 1][x] && m[y][x] === m[y + 1][x + 1]) score += 3;
+  const dark = m.reduce((n, row) => n + row.filter(Boolean).length, 0);
+  score += Math.floor(Math.abs(dark * 20 - size * size * 10) / (size * size)) * 10;
+  return score;
+}
+
+function qrMatrix(text        , mask = -1)                     {
+  const bytes = Array.from(new TextEncoder().encode(String(text)));
+  let ver = 1;
+  for (; ver <= QR_MAX_VERSION; ver++) if (4 + (ver < 10 ? 8 : 16) + bytes.length * 8 <= qrDataCodewords(ver) * 8) break;
+  if (ver > QR_MAX_VERSION) return null;
+  const cap = qrDataCodewords(ver) * 8;
+  const bits           = [];
+  const put = (v        , n        ) => { for (let i = n - 1; i >= 0; i--) bits.push((v >>> i) & 1); };
+  put(4, 4);
+  put(bytes.length, ver < 10 ? 8 : 16);
+  bytes.forEach((b) => put(b, 8));
+  put(0, Math.min(4, cap - bits.length));
+  put(0, (8 - (bits.length % 8)) % 8);
+  const data           = [];
+  for (let i = 0; i < bits.length; i += 8) data.push(bits.slice(i, i + 8).reduce((a, b) => (a << 1) | b, 0));
+  for (let pad = 0xec; data.length < cap / 8; pad ^= 0xec ^ 0x11) data.push(pad);
+
+  const blocks = QR_BLOCKS[ver], eccLen = QR_ECC_PER_BLOCK[ver], raw = Math.floor(qrRawModules(ver) / 8);
+  const shortBlocks = blocks - (raw % blocks), shortLen = Math.floor(raw / blocks), divisor = rsDivisor(eccLen);
+  const parts             = [];
+  for (let i = 0, k = 0; i < blocks; i++) {
+    const dat = data.slice(k, k + shortLen - eccLen + (i < shortBlocks ? 0 : 1));
+    k += dat.length;
+    const ecc = rsRemainder(dat, divisor);
+    if (i < shortBlocks) dat.push(0);
+    parts.push(dat.concat(ecc));
+  }
+  const words           = [];
+  for (let i = 0; i < parts[0].length; i++)
+    parts.forEach((p, j) => { if (i !== shortLen - eccLen || j >= shortBlocks) words.push(p[i]); });
+
+  const size = ver * 4 + 17;
+  const mod = Array.from({ length: size }, () => new Array         (size).fill(false));
+  const fn = Array.from({ length: size }, () => new Array         (size).fill(false));
+  const set = (x        , y        , dark         ) => { mod[y][x] = dark; fn[y][x] = true; };
+  for (let i = 0; i < size; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }
+  for (const [cx, cy] of [[3, 3], [size - 4, 3], [3, size - 4]])
+    for (let dy = -4; dy <= 4; dy++)
+      for (let dx = -4; dx <= 4; dx++) {
+        const x = cx + dx, y = cy + dy, d = Math.max(Math.abs(dx), Math.abs(dy));
+        if (x >= 0 && x < size && y >= 0 && y < size) set(x, y, d !== 2 && d !== 4);
+      }
+  const align = qrAlignment(ver, size), last = align.length - 1;
+  align.forEach((ax, i) => align.forEach((ay, j) => {
+    if ((i === 0 && j === 0) || (i === 0 && j === last) || (i === last && j === 0)) return;
+    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) set(ax + dx, ay + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+  }));
+  const format = (m        ) => {
+    const d = (QR_FORMAT_ECC_M << 3) | m;
+    let rem = d;
+    for (let i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >>> 9) * 0x537);
+    const b = ((d << 10) | rem) ^ 0x5412, bit = (i        ) => ((b >>> i) & 1) !== 0;
+    for (let i = 0; i <= 5; i++) set(8, i, bit(i));
+    set(8, 7, bit(6)); set(8, 8, bit(7)); set(7, 8, bit(8));
+    for (let i = 9; i < 15; i++) set(14 - i, 8, bit(i));
+    for (let i = 0; i < 8; i++) set(size - 1 - i, 8, bit(i));
+    for (let i = 8; i < 15; i++) set(8, size - 15 + i, bit(i));
+    set(8, size - 8, true);
+  };
+  format(0);
+  if (ver >= 7) {
+    let rem = ver;
+    for (let i = 0; i < 12; i++) rem = (rem << 1) ^ ((rem >>> 11) * 0x1f25);
+    const b = (ver << 12) | rem;
+    for (let i = 0; i < 18; i++) {
+      const dark = ((b >>> i) & 1) !== 0, a = size - 11 + (i % 3), c = Math.floor(i / 3);
+      set(a, c, dark); set(c, a, dark);
+    }
+  }
+  let i = 0;
+  for (let right = size - 1; right >= 1; right -= 2) {
+    if (right === 6) right = 5;
+    for (let v = 0; v < size; v++)
+      for (let j = 0; j < 2; j++) {
+        const x = right - j, y = ((right + 1) & 2) === 0 ? size - 1 - v : v;
+        if (!fn[y][x] && i < words.length * 8) { mod[y][x] = ((words[i >>> 3] >>> (7 - (i & 7))) & 1) !== 0; i++; }
+      }
+  }
+  const masked = (m        ) => {
+    const test = [
+      (x        , y        ) => (x + y) % 2 === 0, (_x        , y        ) => y % 2 === 0, (x        ) => x % 3 === 0,
+      (x        , y        ) => (x + y) % 3 === 0, (x        , y        ) => (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0,
+      (x        , y        ) => ((x * y) % 2) + ((x * y) % 3) === 0, (x        , y        ) => (((x * y) % 2) + ((x * y) % 3)) % 2 === 0,
+      (x        , y        ) => (((x + y) % 2) + ((x * y) % 3)) % 2 === 0,
+    ][m];
+    format(m);
+    return mod.map((row, y) => row.map((dark, x) => (fn[y][x] ? dark : dark !== test(x, y))));
+  };
+  if (mask >= 0 && mask <= 7) return masked(mask);
+  let best                     = null, bestScore = Infinity;
+  for (let m = 0; m < 8; m++) {
+    const got = masked(m), score = qrPenalty(got);
+    if (score < bestScore) { best = got; bestScore = score; }
+  }
+  return best;
+}
+
+function qrSvg(text        , label        )         {
+  const m = qrMatrix(text);
+  if (!m) return "";
+  const n = m.length + 8;
+  let d = "";
+  m.forEach((row, y) => row.forEach((dark, x) => { if (dark) d += "M" + (x + 4) + " " + (y + 4) + "h1v1h-1z"; }));
+  const t = String(label).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] || c);
+  return '<svg class="mh-qr" viewBox="0 0 ' + n + " " + n + '" role="img" aria-label="' + t + '" shape-rendering="crispEdges">' +
+    '<rect width="' + n + '" height="' + n + '" fill="#fff"/><path fill="#000" d="' + d + '"/></svg>';
+}
+
 // ---- links.ts
 function bareDns(name        )         {
   const s = String(name || "").trim().replace(/\.$/, "");
@@ -10466,6 +11542,8 @@ border:1px solid var(--mh-line);border-radius:var(--mh-rad);padding:calc(var(--m
 .mh-kv{display:flex;gap:10px;font-size:14px;margin:5px 0;min-width:0}
 .mh-kv b{font-weight:400;color:var(--mh-dim);min-width:7rem;flex:none}
 .mh-kv code{font-family:inherit;font-size:inherit}
+.mh-kv .mh-copy{flex:none;min-height:28px;padding:0 12px;font-size:12.5px;margin-left:auto;align-self:start}
+.mh-option .mh-kv code{min-width:0;overflow-wrap:anywhere}
 .mh-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;font-size:12.5px;color:var(--mh-dim);margin-top:6px}
 .mh-badge{display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;vertical-align:middle;font-size:12px;font-weight:400;padding:1px 9px;border-radius:999px;border:1px solid var(--mh-line);color:var(--mh-dim);white-space:nowrap}
 .mh-badge.ok{color:var(--c-ok)}
@@ -10523,6 +11601,10 @@ border:1px solid var(--mh-line);border-radius:var(--mh-rad);padding:calc(var(--m
 .mh-addrs b{font-weight:400;color:var(--mh-dim);min-width:7rem;flex:none}
 .mh-addrs code{overflow-wrap:anywhere;min-width:0;flex:1 1 12rem;user-select:all;-webkit-user-select:all}
 .mh-addrs .mh-copy{min-height:30px;padding:0 12px;font-size:13px}
+.mh-qrbox{flex-basis:100%}.mh-qrbox summary{cursor:pointer;color:var(--mh-dim)}
+.mh-qr{display:block;width:min(240px,70vw);height:auto;margin:6px 0;border-radius:6px}
+.mh-steps{display:grid;grid-template-columns:minmax(6rem,max-content) 1fr;gap:6px 12px;margin:12px 0 0;font-size:13px}
+.mh-steps dt{color:var(--mh-dim)}.mh-steps dd{margin:0;min-width:0}
 .mh-seg{display:inline-flex;border:1px solid var(--mh-line);border-radius:999px;padding:3px;background:var(--mh-glass)}
 .mh-seg :is(button,span){display:flex;align-items:center;min-height:34px;padding:0 16px;border:0;border-radius:999px;background:transparent;color:var(--c-text);font:inherit;font-size:14px;cursor:pointer}
 .mh-seg :is([aria-pressed=true],input:checked+span){background:var(--c-text);color:var(--c-page)}
@@ -11148,7 +12230,12 @@ function renderDesktops(view      )         {
   const note = d.remote_sessions ? "" : '<div class="mh-banner info">The [remote.sessions] catalogue is not on this host: Windows hosts still offer their live console stream and RDP options.</div>';
   return note + renderSection("Open a desktop", '<div class="mh-actions" data-delivery></div><div class="mh-grid wide">' + d.hosts.map((h) => desktopHost(h, h.self)).join("") + "</div>",
     "Each opens in its default app (Remote Desktop, Moonlight, Steam) or in the browser. The other machine asks for the password.") +
-    renderSection("Sessions on this machine", sys) + placed(view, "desktops", "Desktop gateway");
+    renderSection("Sessions on this machine", sys) +
+    (d.served.length ? renderSection("Served on this machine", renderAddresses(d.served),
+      "Each opens in a browser behind the Portal's sign-in, with the same username and password.") : "") +
+    (d.portal ? renderSection("The Portal as an app", renderInstall(d.portal, d.install),
+      "Install it once on each phone, tablet or computer: it opens full screen, and Remote desktops > Full screen opens a desktop in it.") : "") +
+    placed(view, "desktops", "Desktop gateway");
 }
 
 function renderDesktopOptions(options                 , state        , detail        )         {
@@ -11169,19 +12256,56 @@ function renderDesktopOptions(options                 , state        , detail   
 
 function renderAddresses(addresses                  )         {
   if (!addresses.length) return "";
-  return '<ul class="mh-addrs" aria-label="Addresses">' + addresses.map((x) => "<li><b>" + esc(x.label) + "</b><code>" + esc(x.value) + "</code>" +
-    (x.tailnet ? badge("tailnet only") : "") +
-    '<button class="mh-btn mh-copy" type="button" data-act="copy" data-value="' + esc(x.value) + '" aria-label="Copy ' + esc(x.label) + '">Copy</button></li>').join("") + "</ul>";
+  return '<ul class="mh-addrs" aria-label="Addresses">' + addresses.map((x) => {
+    const qr = qrSvg(x.value, "QR code of " + x.label);
+    return "<li><b>" + esc(x.label) + "</b><code>" + esc(x.value) + "</code>" + (x.tailnet ? badge("tailnet only") : "") +
+      '<button class="mh-btn mh-copy" type="button" data-act="copy" data-value="' + esc(x.value) + '" aria-label="Copy ' + esc(x.label) + '">Copy</button>' +
+      (qr ? '<details class="mh-qrbox"><summary>QR code</summary>' + qr + "</details>" : "") + "</li>";
+  }).join("") + "</ul>";
+}
+
+function renderInstall(portal        , steps                                       )         {
+  if (!portal) return "";
+  return renderAddresses([{ kind: "browser", label: "Portal", value: portal, tailnet: true }]) +
+    (steps.length ? '<dl class="mh-steps">' + steps.map((s) => "<dt>" + esc(s.platform) + "</dt><dd>" + esc(s.steps) + "</dd>").join("") + "</dl>" : "");
+}
+
+function copyKv(k        , v        )         {
+  return '<div class="mh-kv"><b>' + esc(k) + "</b><code>" + esc(v) + '</code><button class="mh-btn mh-copy" type="button" data-act="copy" data-value="' +
+    esc(v) + '" aria-label="Copy ' + esc(k) + '">Copy</button></div>';
+}
+
+function nativeButton(n            , primary         )         {
+  const cls = "mh-btn" + (primary ? " primary" : "");
+  if (n.href) return '<a class="' + cls + '" href="' + esc(n.href) + '" data-act="launch">Open in ' + esc(n.label) + (n.target ? " (" + esc(n.target) + ")" : "") + "</a>";
+  return '<button class="' + cls + '" type="button" data-act="ide-app" data-value="' + esc(n.copy) + '" data-open="' + esc(n.open) + '">Open in ' + esc(n.label) + "</button>";
+}
+
+function nativeNote(n            )         {
+  return n.copy ? '<p class="mh-kv">' + esc(n.label) + " opens with the command copied: paste it there.</p>" : "";
+}
+
+function signsIn(native              , fallback        )         {
+  const seen = new Map                ();
+  for (const n of native) if ((n.ssh || fallback) && !n.copy && !seen.has(n.target)) seen.set(n.target, n.ssh || fallback);
+  return Array.from(seen, ([target, ssh]) => kv(target ? "Signs in as (" + target + ")" : "Signs in as", ssh)).join("");
 }
 
 function renderIdeTiles(tiles           )         {
-  return tiles.map((t) => '<div class="mh-option-group">' + esc(t.label) + "</div>" +
-    '<div class="mh-option" data-ide="' + esc(t.id) + '"><div class="mh-option-head">' + dot(t.href ? "ok" : "warn") + "<b>" +
-    esc(t.href ? "On the tailnet" : "Through an ssh tunnel") + "</b></div>" +
-    (t.client ? kv(t.clientLabel || "Phone", t.client) : "") + (t.tunnel ? kv("ssh tunnel", t.tunnel) : "") +
-    (t.note ? '<div class="mh-kv">' + esc(t.note) + "</div>" : "") +
-    '<div class="mh-actions">' + anchor(t.href, "Open IDE", "mh-btn primary") + anchor(t.local, "Open the tunnel end", "mh-btn" + (t.href ? "" : " primary")) +
-    "</div></div>").join("");
+  return tiles.map((t) => {
+    const web = t.href || t.local;
+    const native = t.native || [];
+    const browser = native.length ? anchor(web, "Open in browser instead", "mh-btn")
+      : anchor(t.href, "Open IDE", "mh-btn primary") + anchor(t.local, "Open the tunnel end", "mh-btn" + (t.href ? "" : " primary"));
+    return '<div class="mh-option-group">' + esc(t.label) + "</div>" +
+      '<div class="mh-option" data-ide="' + esc(t.id) + '"><div class="mh-option-head">' + dot(t.href ? "ok" : "warn") + "<b>" +
+      esc(t.href ? "On the tailnet" : "Through an ssh tunnel") + "</b></div>" +
+      '<div class="mh-actions">' + native.map((n, i) => nativeButton(n, i === 0)).join("") + browser + "</div>" +
+      native.map(nativeNote).join("") +
+      signsIn(native, t.ssh) +
+      (t.client ? copyKv(t.clientLabel || "Phone", t.client) : "") + (t.tunnel ? copyKv("ssh tunnel", t.tunnel) : "") +
+      (t.note ? '<div class="mh-kv">' + esc(t.note) + "</div>" : "") + "</div>";
+  }).join("");
 }
 
 function hostCard(h         )         {

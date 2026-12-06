@@ -605,13 +605,6 @@ async function loadDesktops(s: HomeState, host: string): Promise<void> {
   if (slot) slot.innerHTML = renderState("error", "The desktop sessions could not be listed.", "Close this card and open it again to try once more.");
 }
 
-/** Copy an address: the Clipboard API where the page may use it, else a prompt with the text selected for a manual copy. */
-function copyText(text: string): void {
-  const manual = () => { window.prompt("Copy this address:", text); };
-  if (!text) return;
-  if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(() => toast("Copied: " + text), manual);
-  else manual();
-}
 
 function confirmed(el: Element): boolean {
   const warning = el.getAttribute("data-confirm");

@@ -1,9 +1,206 @@
-/* AI-hint: GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,links.ts,desktops.ts,view.ts,styles.ts,render.ts,toml.ts,settings.ts,setpage.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */
+/* AI-hint: GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,desktops.ts,view.ts,styles.ts,render.ts,toml.ts,settings.ts,setpage.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */
 (function () {
 "use strict";
 // ---- facts.ts
 const FACTS_OBJECT = "mios.portal.home.facts";
 const DESKTOPS_OBJECT = "mios.portal.home.desktops";
+
+// ---- qr.ts
+const QR_MAX_VERSION = 10;
+const QR_ECC_PER_BLOCK = [0, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26];
+const QR_BLOCKS = [0, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5];
+const QR_FORMAT_ECC_M = 0;
+
+function qrRawModules(ver        )         {
+  let n = (16 * ver + 128) * ver + 64;
+  if (ver >= 2) {
+    const align = Math.floor(ver / 7) + 2;
+    n -= (25 * align - 10) * align - 55;
+    if (ver >= 7) n -= 36;
+  }
+  return n;
+}
+
+function qrDataCodewords(ver        )         {
+  return Math.floor(qrRawModules(ver) / 8) - QR_ECC_PER_BLOCK[ver] * QR_BLOCKS[ver];
+}
+
+function gfMul(x        , y        )         {
+  let z = 0;
+  for (let i = 7; i >= 0; i--) {
+    z = (z << 1) ^ ((z >>> 7) * 0x11d);
+    z ^= ((y >>> i) & 1) * x;
+  }
+  return z & 0xff;
+}
+
+function rsDivisor(degree        )           {
+  const out = new Array        (degree).fill(0);
+  out[degree - 1] = 1;
+  let root = 1;
+  for (let i = 0; i < degree; i++) {
+    for (let j = 0; j < out.length; j++) {
+      out[j] = gfMul(out[j], root);
+      if (j + 1 < out.length) out[j] ^= out[j + 1];
+    }
+    root = gfMul(root, 0x02);
+  }
+  return out;
+}
+
+function rsRemainder(data          , divisor          )           {
+  const out = new Array        (divisor.length).fill(0);
+  for (const b of data) {
+    const factor = b ^ (out.shift()          );
+    out.push(0);
+    divisor.forEach((d, i) => { out[i] ^= gfMul(d, factor); });
+  }
+  return out;
+}
+
+function qrAlignment(ver        , size        )           {
+  if (ver === 1) return [];
+  const n = Math.floor(ver / 7) + 2;
+  const step = Math.ceil((ver * 4 + 4) / (n * 2 - 2)) * 2;
+  const out = [6];
+  for (let pos = size - 7; out.length < n; pos -= step) out.splice(1, 0, pos);
+  return out;
+}
+
+function qrPenalty(m             )         {
+  const size = m.length;
+  let score = 0;
+  const line = (get                                   ) => {
+    for (let i = 0; i < size; i++) {
+      let run = 1;
+      for (let j = 1; j <= size; j++) {
+        if (j < size && get(i, j) === get(i, j - 1)) run++;
+        else { if (run >= 5) score += 3 + run - 5; run = 1; }
+      }
+      for (let j = 0; j + 10 < size + 4; j++) {
+        const at = (k        ) => k >= 0 && k < size && get(i, k);
+        const core = at(j) && !at(j + 1) && at(j + 2) && at(j + 3) && at(j + 4) && !at(j + 5) && at(j + 6);
+        if (core && ((!at(j - 1) && !at(j - 2) && !at(j - 3) && !at(j - 4)) || (!at(j + 7) && !at(j + 8) && !at(j + 9) && !at(j + 10)))) score += 40;
+      }
+    }
+  };
+  line((i, j) => m[i][j]);
+  line((i, j) => m[j][i]);
+  for (let y = 0; y + 1 < size; y++)
+    for (let x = 0; x + 1 < size; x++)
+      if (m[y][x] === m[y][x + 1] && m[y][x] === m[y + 1][x] && m[y][x] === m[y + 1][x + 1]) score += 3;
+  const dark = m.reduce((n, row) => n + row.filter(Boolean).length, 0);
+  score += Math.floor(Math.abs(dark * 20 - size * size * 10) / (size * size)) * 10;
+  return score;
+}
+
+function qrMatrix(text        , mask = -1)                     {
+  const bytes = Array.from(new TextEncoder().encode(String(text)));
+  let ver = 1;
+  for (; ver <= QR_MAX_VERSION; ver++) if (4 + (ver < 10 ? 8 : 16) + bytes.length * 8 <= qrDataCodewords(ver) * 8) break;
+  if (ver > QR_MAX_VERSION) return null;
+  const cap = qrDataCodewords(ver) * 8;
+  const bits           = [];
+  const put = (v        , n        ) => { for (let i = n - 1; i >= 0; i--) bits.push((v >>> i) & 1); };
+  put(4, 4);
+  put(bytes.length, ver < 10 ? 8 : 16);
+  bytes.forEach((b) => put(b, 8));
+  put(0, Math.min(4, cap - bits.length));
+  put(0, (8 - (bits.length % 8)) % 8);
+  const data           = [];
+  for (let i = 0; i < bits.length; i += 8) data.push(bits.slice(i, i + 8).reduce((a, b) => (a << 1) | b, 0));
+  for (let pad = 0xec; data.length < cap / 8; pad ^= 0xec ^ 0x11) data.push(pad);
+
+  const blocks = QR_BLOCKS[ver], eccLen = QR_ECC_PER_BLOCK[ver], raw = Math.floor(qrRawModules(ver) / 8);
+  const shortBlocks = blocks - (raw % blocks), shortLen = Math.floor(raw / blocks), divisor = rsDivisor(eccLen);
+  const parts             = [];
+  for (let i = 0, k = 0; i < blocks; i++) {
+    const dat = data.slice(k, k + shortLen - eccLen + (i < shortBlocks ? 0 : 1));
+    k += dat.length;
+    const ecc = rsRemainder(dat, divisor);
+    if (i < shortBlocks) dat.push(0);
+    parts.push(dat.concat(ecc));
+  }
+  const words           = [];
+  for (let i = 0; i < parts[0].length; i++)
+    parts.forEach((p, j) => { if (i !== shortLen - eccLen || j >= shortBlocks) words.push(p[i]); });
+
+  const size = ver * 4 + 17;
+  const mod = Array.from({ length: size }, () => new Array         (size).fill(false));
+  const fn = Array.from({ length: size }, () => new Array         (size).fill(false));
+  const set = (x        , y        , dark         ) => { mod[y][x] = dark; fn[y][x] = true; };
+  for (let i = 0; i < size; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }
+  for (const [cx, cy] of [[3, 3], [size - 4, 3], [3, size - 4]])
+    for (let dy = -4; dy <= 4; dy++)
+      for (let dx = -4; dx <= 4; dx++) {
+        const x = cx + dx, y = cy + dy, d = Math.max(Math.abs(dx), Math.abs(dy));
+        if (x >= 0 && x < size && y >= 0 && y < size) set(x, y, d !== 2 && d !== 4);
+      }
+  const align = qrAlignment(ver, size), last = align.length - 1;
+  align.forEach((ax, i) => align.forEach((ay, j) => {
+    if ((i === 0 && j === 0) || (i === 0 && j === last) || (i === last && j === 0)) return;
+    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) set(ax + dx, ay + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+  }));
+  const format = (m        ) => {
+    const d = (QR_FORMAT_ECC_M << 3) | m;
+    let rem = d;
+    for (let i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >>> 9) * 0x537);
+    const b = ((d << 10) | rem) ^ 0x5412, bit = (i        ) => ((b >>> i) & 1) !== 0;
+    for (let i = 0; i <= 5; i++) set(8, i, bit(i));
+    set(8, 7, bit(6)); set(8, 8, bit(7)); set(7, 8, bit(8));
+    for (let i = 9; i < 15; i++) set(14 - i, 8, bit(i));
+    for (let i = 0; i < 8; i++) set(size - 1 - i, 8, bit(i));
+    for (let i = 8; i < 15; i++) set(8, size - 15 + i, bit(i));
+    set(8, size - 8, true);
+  };
+  format(0);
+  if (ver >= 7) {
+    let rem = ver;
+    for (let i = 0; i < 12; i++) rem = (rem << 1) ^ ((rem >>> 11) * 0x1f25);
+    const b = (ver << 12) | rem;
+    for (let i = 0; i < 18; i++) {
+      const dark = ((b >>> i) & 1) !== 0, a = size - 11 + (i % 3), c = Math.floor(i / 3);
+      set(a, c, dark); set(c, a, dark);
+    }
+  }
+  let i = 0;
+  for (let right = size - 1; right >= 1; right -= 2) {
+    if (right === 6) right = 5;
+    for (let v = 0; v < size; v++)
+      for (let j = 0; j < 2; j++) {
+        const x = right - j, y = ((right + 1) & 2) === 0 ? size - 1 - v : v;
+        if (!fn[y][x] && i < words.length * 8) { mod[y][x] = ((words[i >>> 3] >>> (7 - (i & 7))) & 1) !== 0; i++; }
+      }
+  }
+  const masked = (m        ) => {
+    const test = [
+      (x        , y        ) => (x + y) % 2 === 0, (_x        , y        ) => y % 2 === 0, (x        ) => x % 3 === 0,
+      (x        , y        ) => (x + y) % 3 === 0, (x        , y        ) => (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0,
+      (x        , y        ) => ((x * y) % 2) + ((x * y) % 3) === 0, (x        , y        ) => (((x * y) % 2) + ((x * y) % 3)) % 2 === 0,
+      (x        , y        ) => (((x + y) % 2) + ((x * y) % 3)) % 2 === 0,
+    ][m];
+    format(m);
+    return mod.map((row, y) => row.map((dark, x) => (fn[y][x] ? dark : dark !== test(x, y))));
+  };
+  if (mask >= 0 && mask <= 7) return masked(mask);
+  let best                     = null, bestScore = Infinity;
+  for (let m = 0; m < 8; m++) {
+    const got = masked(m), score = qrPenalty(got);
+    if (score < bestScore) { best = got; bestScore = score; }
+  }
+  return best;
+}
+
+function qrSvg(text        , label        )         {
+  const m = qrMatrix(text);
+  if (!m) return "";
+  const n = m.length + 8;
+  let d = "";
+  m.forEach((row, y) => row.forEach((dark, x) => { if (dark) d += "M" + (x + 4) + " " + (y + 4) + "h1v1h-1z"; }));
+  const t = String(label).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] || c);
+  return '<svg class="mh-qr" viewBox="0 0 ' + n + " " + n + '" role="img" aria-label="' + t + '" shape-rendering="crispEdges">' +
+    '<rect width="' + n + '" height="' + n + '" fill="#fff"/><path fill="#000" d="' + d + '"/></svg>';
+}
 
 // ---- links.ts
 function bareDns(name        )         {
@@ -173,7 +370,7 @@ function targetActions(host        , t        )                  {
   if (t.rdp_file) out.push({ kind: "rdp-file", label: ".rdp file", href: "", file: t.rdp_file, filename: rdpFilename(host, t.entry) });
   const browser = /^https:\/\//i.test(String(t.browser || "")) ? String(t.browser) : "";
   const full = fullScreenHref(browser);
-  if (full) out.push({ kind: "browser", touch: true, label: "Full screen", href: full, file: "", filename: "" });
+  if (full) out.push({ kind: "browser", label: "Full screen", href: full, file: "", filename: "" });
   if (browser) out.push({ kind: "browser", label: "Browser stream", href: browser, file: "", filename: "" });
   return out;
 }
@@ -181,6 +378,80 @@ function targetActions(host        , t        )                  {
 function fullScreenHref(browser        )         {
   const m = /^https:\/\/[^\s#]+\/#\/client\/([A-Za-z0-9%._~-]{1,512})$/.exec(String(browser || ""));
   return m ? "/portal/desktop?c=" + m[1] : "";
+}
+
+function tailnetOnly(host        )          {
+  const h = String(host || "").toLowerCase().replace(/\.$/, "");
+  const ip = /^100\.([0-9]{1,3})\.[0-9]{1,3}\.[0-9]{1,3}$/.exec(h);
+  return /\.ts\.net$/.test(h) || (!!ip && Number(ip[1]) >= 64 && Number(ip[1]) <= 127);
+}
+
+const HOST_PORT = /^(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+)(?::([0-9]{1,5}))?$/;
+
+function hostPort(kind                       , label        , raw        )                        {
+  const m = HOST_PORT.exec(raw);
+  return m ? { kind, label, value: raw, tailnet: tailnetOnly(m[1]) } : null;
+}
+
+function actionAddress(a               , origin        )                        {
+  if (a.kind === "browser") {
+    const abs = a.href.startsWith("/") ? (/^https:\/\/[^\s/]+$/i.test(origin) ? origin + a.href : "") : a.href;
+    if (!/^https:\/\/[^\s]+$/i.test(abs)) return null;
+    let hostname = "";
+    try { hostname = new URL(abs).hostname; } catch (_e) { return null; }
+    return { kind: a.kind, label: a.href.startsWith("/") ? "Full-screen link" : "Browser stream link", value: abs, tailnet: tailnetOnly(hostname) };
+  }
+  if (a.kind === "rdp-file") {
+    const m = /(?:^|\n)full address:s:([^\r\n]+)/.exec(a.file);
+    return m ? hostPort(a.kind, "RDP address", m[1].trim()) : null;
+  }
+  const href = String(a.href || "");
+  const rdp = /^rdp:\/\/(?:[^&]*&)*full%20address=s:([^&]+)/i.exec(href);
+  if (rdp) {
+    let raw = "";
+    try { raw = decodeURIComponent(rdp[1]); } catch (_e) { return null; }
+    return hostPort(a.kind, "RDP address", raw);
+  }
+  const plain = /^(vnc|moonlight):\/\/([^/?#]+)/i.exec(href);
+  if (plain) return hostPort(a.kind, plain[1].toLowerCase() === "vnc" ? "VNC address" : "Moonlight host", plain[2]);
+  return null;
+}
+
+function optionAddresses(actions                 , origin        )                   {
+  const out                   = [];
+  for (const a of actions) {
+    const got = actionAddress(a, origin);
+    if (got && !out.some((x) => x.value === got.value)) out.push(got);
+  }
+  return out;
+}
+
+function serviceAddress(t        )                        {
+  const raw = String(t.service || "");
+  const got = t.transport === "rdp" ? hostPort("app", "RDP service name", raw) : null;
+  return got && /\.[A-Za-z0-9-]+\.ts\.net:[0-9]{1,5}$/.test(raw) ? got : null;
+}
+
+function servedAddresses(ssot      , selfDns        , suffix        , portal        )                   {
+  const out                   = [];
+  const tail = bareDns(suffix);
+  for (const item of ssot.home.served || []) {
+    const svc = ssot.services.items[item.service];
+    const routeId = svc && svc.routes.length ? svc.routes[0] : "";
+    const route = ssot.serve.routes[routeId];
+    if (!route) continue;
+    const path = ssot.home.app_paths[route.upstream] || "/";
+    let value = "";
+    if (ssot.services.enabled && svc.enabled && tail && route.proto === "https") {
+      const port = route.front_door ? ssot.ports["tailnet_https"] : ssot.ports[route.upstream];
+      if (typeof port === "number") value = "https://" + item.service + "." + tail + (port === 443 ? "" : ":" + port) + joinPath(route.path || "/", path);
+    }
+    if (!value) value = serveHref(ssot, routeId, selfDns, path);
+    const port = ssot.ports[route.upstream];
+    if (!value && portal && typeof port === "number") value = portal.replace(/\/+$/, "") + "/portal/proxy/" + port + path;
+    if (value && !out.some((x) => x.value === value)) out.push({ kind: "browser", label: item.label, value, tailnet: true });
+  }
+  return out;
 }
 
 function windowsActions(host        , o               )                  {
@@ -206,7 +477,7 @@ function deliveryChoices(facts              )           {
   return got.length ? got : allowed;
 }
 
-function desktopOptions(facts              )              {
+function desktopOptions(facts              , origin = "")              {
   const host = facts.host;
   const entries = facts.catalogue ? facts.catalogue.entries : [];
   const transports = facts.catalogue ? facts.catalogue.transports : [];
@@ -216,6 +487,7 @@ function desktopOptions(facts              )              {
     return t ? t.label : String(id || "");
   };
   const options                  = [];
+  const services                                 = {};
   const graphical = facts.targets.filter((t) => {
     const e = entryOf(t.entry);
     return t.transport && (!e || e.type === "graphical");
@@ -229,6 +501,8 @@ function desktopOptions(facts              )              {
     };
     graphical.slice().sort((a, b) => order(a) - order(b)).forEach((t, n) => {
       const e = entryOf(t.entry);
+      const svc = serviceAddress(t);
+      if (svc) services[t.entry + ":" + t.transport] = svc;
       options.push({
         id: t.entry + ":" + t.transport,
         label: transportLabel(t.transport),
@@ -238,6 +512,7 @@ function desktopOptions(facts              )              {
         warning: String(t.warning || ""),
         isDefault: n === 0,
         actions: targetActions(host, t),
+        addresses: [],
       });
     });
   } else if (facts.windows) {
@@ -251,6 +526,7 @@ function desktopOptions(facts              )              {
         warning: String(o.warning || ""),
         isDefault: Boolean(o.default),
         actions: windowsActions(host, o),
+        addresses: [],
       });
     }
   }
@@ -261,7 +537,8 @@ function desktopOptions(facts              )              {
     state: facts.state,
     detail: facts.detail,
     delivery: deliveryChoices(facts),
-    options: calm.concat(warned).filter((o) => o.actions.length > 0),
+    options: calm.concat(warned).filter((o) => o.actions.length > 0)
+      .map((o) => ({ ...o, addresses: optionAddresses(o.actions, origin).concat(services[o.id] ? [services[o.id]] : []) })),
   };
 }
 
@@ -359,9 +636,9 @@ function ideTiles(facts              , open          , platform = "other")      
 }
 
 function filterDelivery(view             , delivery        )                  {
-  const keep = (a               ) => delivery === "both" || (delivery === "browser" ? a.kind === "browser" : a.kind !== "browser");
+  const keep = (a                                 ) => delivery === "both" || (delivery === "browser" ? a.kind === "browser" : a.kind !== "browser");
   return view.options
-    .map((o) => ({ ...o, actions: o.actions.filter(keep) }))
+    .map((o) => ({ ...o, actions: o.actions.filter(keep), addresses: o.addresses.filter(keep) }))
     .filter((o) => o.actions.length > 0);
 }
 
@@ -621,6 +898,11 @@ function chatHref(groups            )         {
   return owui ? owui.primary.href : "/v1";
 }
 
+const CREDENTIAL_SURFACES                         = {
+  code_server: "The IDE (code-server)", guacamole: "Guacamole (browser desktops)", portal: "The Portal", owui: "Open WebUI",
+  forge: "Forge", shadow: "The Linux login", ttyd: "The web terminal",
+};
+
 function noticesFor(f       , lanes           , spec                             )           {
   const out           = [];
   const p = f.probes;
@@ -637,6 +919,13 @@ function noticesFor(f       , lanes           , spec                            
   if (!p.tailnet) out.push({ tone: "warn", page: "network", text: "Tailscale does not answer, so other machines are not listed." });
   if (lanes.length && lanes.every((l) => l.tone !== "ok")) out.push({ tone: "warn", page: "models", text: "No AI model answers on this machine." });
   if (spec && spec.staged_image) out.push({ tone: "warn", page: "updates", text: "An update is ready. It starts with the next restart." });
+  for (const [surface, w] of Object.entries(f.credentials_pending || {})) {
+    const name = CREDENTIAL_SURFACES[surface];
+    if (!name) continue;
+    const since = w.since ? new Date(w.since * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+    out.push({ tone: "warn", page: "desktops", text: name + " still takes the old password" + (since ? " (changed at " + since + ")" : "") + ": " +
+      (w.why === "connected" ? "it takes the new one as soon as nobody is connected to it. Close its open tabs to finish." : "it takes the new one at its next restart.") });
+  }
   return out.sort((a, b) => Number(b.tone === "bad") - Number(a.tone === "bad"));
 }
 
@@ -651,7 +940,7 @@ function stubView(boot      )       {
     pins: boot.pins || [], volumes: null, network: null, containers: null, accounts: null, failed: null, notices: [], published: [],
     spec: undefined, ready: false, suffix: "",
     terminals: { state: "loading", detail: "", age_s: null, nodes: [], local: [] },
-    desktops: { remote_sessions: true, systems: [], nested: [], hosts: [] }, chat: "",
+    desktops: { remote_sessions: true, systems: [], nested: [], hosts: [], portal: "", install: [], served: [] }, chat: "",
   };
 }
 
@@ -693,6 +982,9 @@ function buildView(f       , spec                  )       {
       systems: f.probes.sessions.systems || [],
       nested: f.probes.sessions.nested || [],
       hosts,
+      portal: serveHref(f.ssot, "portal", self.dns, "/"),
+      install: (f.app && f.app.steps) || [],
+      served: servedAddresses(f.ssot, self.dns, f.probes.tailnet ? f.probes.tailnet.suffix : "", serveHref(f.ssot, "portal", self.dns, "/")),
     },
     chat: chatHref(groups),
   };
@@ -824,7 +1116,6 @@ border:1px solid var(--mh-line);border-radius:var(--mh-rad);padding:calc(var(--m
 .mh-btn.primary{background:color-mix(in srgb,var(--accent) 84%,var(--fg));border-color:transparent;color:var(--bg);font-weight:600}
 .mh-btn.primary:hover{background:color-mix(in srgb,var(--accent) 70%,var(--fg))}
 .mh-btn.danger{border-color:var(--c-bad)}
-@media (hover:hover) and (pointer:fine){.mh-touch{display:none}}
 .mh-links{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12.5px;margin-top:10px}
 .mh-state{border:1px dashed var(--mh-line);border-radius:var(--mh-rad);padding:18px 20px;font-size:14px;color:var(--mh-dim)}
 .mh-state h3{font-size:15.5px;font-weight:600;color:var(--c-text)}
@@ -861,6 +1152,15 @@ border:1px solid var(--mh-line);border-radius:var(--mh-rad);padding:calc(var(--m
 .mh-option{border-top:1px solid var(--mh-line);padding:10px 0}
 .mh-option-head{display:flex;align-items:center;gap:8px}
 .mh-option-group{font-size:13px;font-weight:600;color:var(--mh-dim);margin:12px 0 4px}
+.mh-addrs{list-style:none;margin:10px 0 0;padding:0;display:grid;gap:6px;font-size:13px}
+.mh-addrs li{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;min-width:0}
+.mh-addrs b{font-weight:400;color:var(--mh-dim);min-width:7rem;flex:none}
+.mh-addrs code{overflow-wrap:anywhere;min-width:0;flex:1 1 12rem;user-select:all;-webkit-user-select:all}
+.mh-addrs .mh-copy{min-height:30px;padding:0 12px;font-size:13px}
+.mh-qrbox{flex-basis:100%}.mh-qrbox summary{cursor:pointer;color:var(--mh-dim)}
+.mh-qr{display:block;width:min(240px,70vw);height:auto;margin:6px 0;border-radius:6px}
+.mh-steps{display:grid;grid-template-columns:minmax(6rem,max-content) 1fr;gap:6px 12px;margin:12px 0 0;font-size:13px}
+.mh-steps dt{color:var(--mh-dim)}.mh-steps dd{margin:0;min-width:0}
 .mh-seg{display:inline-flex;border:1px solid var(--mh-line);border-radius:999px;padding:3px;background:var(--mh-glass)}
 .mh-seg :is(button,span){display:flex;align-items:center;min-height:34px;padding:0 16px;border:0;border-radius:999px;background:transparent;color:var(--c-text);font:inherit;font-size:14px;cursor:pointer}
 .mh-seg :is([aria-pressed=true],input:checked+span){background:var(--c-text);color:var(--c-page)}
@@ -1486,7 +1786,12 @@ function renderDesktops(view      )         {
   const note = d.remote_sessions ? "" : '<div class="mh-banner info">The [remote.sessions] catalogue is not on this host: Windows hosts still offer their live console stream and RDP options.</div>';
   return note + renderSection("Open a desktop", '<div class="mh-actions" data-delivery></div><div class="mh-grid wide">' + d.hosts.map((h) => desktopHost(h, h.self)).join("") + "</div>",
     "Each opens in its default app (Remote Desktop, Moonlight, Steam) or in the browser. The other machine asks for the password.") +
-    renderSection("Sessions on this machine", sys) + placed(view, "desktops", "Desktop gateway");
+    renderSection("Sessions on this machine", sys) +
+    (d.served.length ? renderSection("Served on this machine", renderAddresses(d.served),
+      "Each opens in a browser behind the Portal's sign-in, with the same username and password.") : "") +
+    (d.portal ? renderSection("The Portal as an app", renderInstall(d.portal, d.install),
+      "Install it once on each phone, tablet or computer: it opens full screen, and Remote desktops > Full screen opens a desktop in it.") : "") +
+    placed(view, "desktops", "Desktop gateway");
 }
 
 function renderDesktopOptions(options                 , state        , detail        )         {
@@ -1497,12 +1802,28 @@ function renderDesktopOptions(options                 , state        , detail   
     const confirm = o.warning ? ' data-confirm="' + esc(o.warning) + '"' : "";
     const acts = o.actions.map((a) => a.kind === "rdp-file"
       ? '<button class="mh-btn" type="button" data-act="rdp-file" data-file="' + esc(a.file) + '" data-name="' + esc(a.filename) + '"' + confirm + ">" + esc(a.label) + "</button>"
-      : anchor(a.href, a.label, "mh-btn" + (o.isDefault && a.kind === "app" ? " primary" : "") + (o.warning ? " danger" : "") + (a.touch ? " mh-touch" : ""),
+      : anchor(a.href, a.label, "mh-btn" + (o.isDefault && a.kind === "app" ? " primary" : "") + (o.warning ? " danger" : ""),
         ' data-act="launch"' + confirm + (a.href.startsWith("/") ? ' target="_top"' : ""))).join("");
     return head + '<div class="mh-option"><div class="mh-option-head">' + dot(o.warning ? "warn" : "ok") + "<b>" + esc(o.label) + "</b>" + (o.isDefault ? badge("default", "ok") : "") + "</div>" +
       (o.note ? '<div class="mh-kv">' + esc(o.note) + "</div>" : "") + (o.warning ? '<div class="mh-warning">' + esc(o.warning) + "</div>" : "") +
-      '<div class="mh-actions">' + acts + "</div></div>";
+      '<div class="mh-actions">' + acts + "</div>" + renderAddresses(o.addresses) + "</div>";
   }).join("");
+}
+
+function renderAddresses(addresses                  )         {
+  if (!addresses.length) return "";
+  return '<ul class="mh-addrs" aria-label="Addresses">' + addresses.map((x) => {
+    const qr = qrSvg(x.value, "QR code of " + x.label);
+    return "<li><b>" + esc(x.label) + "</b><code>" + esc(x.value) + "</code>" + (x.tailnet ? badge("tailnet only") : "") +
+      '<button class="mh-btn mh-copy" type="button" data-act="copy" data-value="' + esc(x.value) + '" aria-label="Copy ' + esc(x.label) + '">Copy</button>' +
+      (qr ? '<details class="mh-qrbox"><summary>QR code</summary>' + qr + "</details>" : "") + "</li>";
+  }).join("") + "</ul>";
+}
+
+function renderInstall(portal        , steps                                       )         {
+  if (!portal) return "";
+  return renderAddresses([{ kind: "browser", label: "Portal", value: portal, tailnet: true }]) +
+    (steps.length ? '<dl class="mh-steps">' + steps.map((s) => "<dt>" + esc(s.platform) + "</dt><dd>" + esc(s.steps) + "</dd>").join("") + "</dl>" : "");
 }
 
 function copyKv(k        , v        )         {
@@ -3208,7 +3529,7 @@ function paintDesktops(s           , host        )       {
   const slot = desktopSlot(host);
   const facts = s.desktops[host];
   if (!slot || !facts) return;
-  const dv = desktopOptions(facts);
+  const dv = desktopOptions(facts, window.location.origin);
   const open = s.facts ? s.facts.ssot.ide_open : undefined;
   slot.innerHTML = renderIdeTiles(ideTiles(facts, open, devicePlatform())) + renderDesktopOptions(filterDelivery(dv, s.delivery), dv.state, dv.detail);
 }
