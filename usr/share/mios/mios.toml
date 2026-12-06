@@ -175,6 +175,7 @@ strict_no_write = [
   "mios-verify-root.service", # measures/verifies existing root files
   "mios-wol-proxy.service", # reads configuration and sends authenticated network packets
   "mios-owui-signin.service", # passes requests on to Open WebUI and asks the Portal; writes nothing
+  "mios-people.service", # writes only to the login database role mios_people
 ]
 strict_no_write_user = []
 drift = []

@@ -2782,12 +2782,39 @@ tcp = ["steam_remote_play..steam_stream_tcp"]
         let timeout = std::time::Duration::from_millis(500);
         let got = probe_tcp("127.0.0.1", &ports, timeout);
         assert_eq!(got.get("open"), Some(&Reach::Answered));
-        assert_eq!(got.get("closed"), Some(&Reach::Refused));
+        // WSL2 mirrored networking forwards unbound 127.0.0.1 ports over loopback0 to the
+        // Windows host, which stealth-drops SYNs (Silent) rather than sending RST (Refused).
+        if std::path::Path::new("/sys/class/net/loopback0").exists() {
+            assert!(matches!(
+                got.get("closed"),
+                Some(Reach::Refused | Reach::Silent)
+            ));
+        } else {
+            assert_eq!(got.get("closed"), Some(&Reach::Refused));
+        }
         assert!(probe_tcp("mios-1.tailnet.ts.net", &ports, timeout).is_empty());
-        assert_eq!(
-            probe_tcp("[::1]", &[("v6".to_owned(), closed_port)], timeout).len(),
-            1
-        );
+        if let Ok(open6) = std::net::TcpListener::bind("[::1]:0") {
+            let open6_port = open6.local_addr().unwrap().port();
+            let closed6_port = {
+                let gone6 = std::net::TcpListener::bind("[::1]:0").unwrap();
+                gone6.local_addr().unwrap().port()
+            };
+            let v6 = probe_tcp(
+                "[::1]",
+                &[
+                    ("open".to_owned(), open6_port),
+                    ("closed".to_owned(), closed6_port),
+                ],
+                timeout,
+            );
+            assert_eq!(v6.get("open"), Some(&Reach::Answered));
+            assert_eq!(v6.get("closed"), Some(&Reach::Refused));
+        } else {
+            assert_eq!(
+                probe_tcp("[::1]", &[("v6".to_owned(), closed_port)], timeout).len(),
+                1
+            );
+        }
     }
 
 

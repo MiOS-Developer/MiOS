@@ -7927,7 +7927,7 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 : "${MIOS_UNIT_PROJECTION_MAX_DRIFT:=0}"
 : "${MIOS_UNIT_PROJECTION_MAX_UNDECLARED:=0}"
 : "${MIOS_UNIT_PROJECTION_MAX_UNDECLARED_USER:=0}"
-: "${MIOS_UNIT_PROJECTION_STRICT_NO_WRITE:=mios-agent-share.service,mios-mcp-gateway.service,mios-boot-display-report.service,mios-cockpit-link.service,mios-embed-backfill.service,mios-node.service,mios-policy-arbiter.service,mios-ras-check.service,mios-rdp-usb@.service,mios-storage-link.service,mios-firewall-ports.service,mios-verify-root.service,mios-wol-proxy.service,mios-owui-signin.service}"
+: "${MIOS_UNIT_PROJECTION_STRICT_NO_WRITE:=mios-agent-share.service,mios-mcp-gateway.service,mios-boot-display-report.service,mios-cockpit-link.service,mios-embed-backfill.service,mios-node.service,mios-policy-arbiter.service,mios-ras-check.service,mios-rdp-usb@.service,mios-storage-link.service,mios-firewall-ports.service,mios-verify-root.service,mios-wol-proxy.service,mios-owui-signin.service,mios-people.service}"
 : "${MIOS_UPDATES_UUPD_CHECKS_HARDWARE_BAT_MIN_PERCENT:=20}"
 : "${MIOS_UPDATES_UUPD_CHECKS_HARDWARE_CPU_MAX_PERCENT:=50}"
 : "${MIOS_UPDATES_UUPD_CHECKS_HARDWARE_ENABLE:=true}"
