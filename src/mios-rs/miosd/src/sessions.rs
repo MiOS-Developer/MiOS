@@ -5674,10 +5674,21 @@ mod tests {
                 remote_avail::client_path("/guacamole", "gnome@mios-dev", "default")
             )
         );
-        // Forced off, a browser stream is a notice naming the route to enable.
+        // With only guacamole's own route off, the browser stream routes through the Portal proxy;
+        // with the Portal's route off too, it becomes a notice naming the routes to enable.
         let mut off = cfg(3);
         let mut doc = vendor_doc().clone();
         doc["tailscale"]["serve"]["routes"]["guacamole"]["enabled"] = Value::Boolean(false);
+        off.remote = Catalogue::from_doc(&doc).unwrap();
+        let rows_proxy = remote_rows(&off, &nodes, Delivery::Both, &ASCII);
+        assert!(rows_proxy.iter().any(|row| matches!(
+            &row.0,
+            Some(Choice::Remote {
+                transport: Some(Kind::GuacamoleBrowser),
+                ..
+            })
+        )));
+        doc["tailscale"]["serve"]["routes"]["portal"]["enabled"] = Value::Boolean(false);
         off.remote = Catalogue::from_doc(&doc).unwrap();
         let rows_off = remote_rows(&off, &nodes, Delivery::Both, &ASCII);
         assert!(
