@@ -72,7 +72,7 @@ a{color:var(--b-blue)}
   border-radius:calc(var(--bar)/2);box-shadow:inset 0 1px 0 var(--glass-lip),inset 0 0 0 1px var(--glass-inner),inset 0 0 0 3px var(--glass-outline)}
 .status-island{flex:0 1 640px;min-width:0;max-width:640px;overflow:hidden}
 .wtab{padding:0 calc(var(--inset) + 2px);gap:var(--inset)}
-.wdot{width:14px;height:14px;border-radius:50%;display:grid;place-items:center;font-size:8px;line-height:1;color:var(--soft);
+.wdot{width:var(--control);height:var(--control);border-radius:50%;display:grid;place-items:center;font-size:9px;line-height:1;color:var(--soft);
   background:color-mix(in srgb,var(--fg) 12%,transparent);cursor:pointer;flex:none;transition:all var(--t-out);border:0;padding:0;font-family:var(--font)}
 .wdot:hover{background:color-mix(in srgb,var(--accent) 65%,transparent);color:var(--fg)}
 .chip{display:inline-flex;align-items:center;gap:5px;height:var(--control);padding:0 9px;border-radius:calc(var(--control)/2);
@@ -151,14 +151,18 @@ body.zen #topbar,body.zen #dock{display:none}
 .n-vm{width:200px;border-left:4px solid var(--cursor)}
 .n-hw{width:190px;border-left:4px solid var(--b-magenta)}
 .n-vpn{width:180px;border-left:4px solid var(--b-blue)}
-#hud-left,#hud-right{position:absolute;bottom:10px;z-index:80;display:flex;gap:var(--inset);align-items:center}
+#hud-left,#hud-right{position:absolute;bottom:10px;z-index:80;display:flex;gap:var(--inset);align-items:center;max-width:calc(50% - 20px);min-width:0}
 #hud-left{left:10px}#hud-right{right:10px}
+body:has(#inspector.open) #hud-right{right:calc(min(var(--invphi),520px) + 12px)}
 .hud-pill{display:flex;align-items:center;gap:6px;height:var(--bar);padding:0 11px;border-radius:calc(var(--bar)/2);
   background:var(--glass-fill);backdrop-filter:blur(18px);box-shadow:inset 0 1px 0 var(--glass-lip),inset 0 0 0 1px var(--glass-inner);
   font-size:10px;color:var(--soft)}
-.layerbtn{height:var(--control);min-height:var(--control);padding:0 9px;border-radius:calc(var(--control)/2);font-size:9.5px;border:1px solid var(--line);background:transparent;color:var(--muted)}
+.layerbtn{height:var(--control);min-height:var(--control);padding:0 9px;border-radius:calc(var(--control)/2);font-size:9.5px;border:1px solid var(--line);background:transparent;color:var(--muted);white-space:nowrap}
 .layerbtn[aria-pressed=true]{background:color-mix(in srgb,var(--fg) 88%,var(--bg));color:var(--bg);border-color:transparent}
-#zoombadge{font-weight:700;color:var(--fg)}
+.hudbtn{width:var(--control);height:var(--control);min-height:var(--control);padding:0;display:grid;place-items:center;border-radius:calc(var(--control)/2);
+  font-size:11px;line-height:1;background:transparent;color:var(--soft);border:1px solid var(--line);flex:none}
+.hudbtn:hover{background:color-mix(in srgb,var(--accent) 55%,transparent);color:var(--fg)}
+#zoombadge{font-weight:700;color:var(--fg);min-width:38px;text-align:center;font-variant-numeric:tabular-nums;flex:none}
 #inspector{position:absolute;top:0;right:0;bottom:0;width:min(var(--invphi),520px);z-index:90;display:flex;flex-direction:column;
   background:var(--drawer-fill);backdrop-filter:blur(24px);border-left:1px solid var(--line);
   transform:translateX(102%);transition:transform 300ms var(--ease-glass)}
@@ -308,7 +312,7 @@ td.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
   <div class="island status-island">
     <span style="width:8px;height:8px;border-radius:50%;background:var(--cursor);box-shadow:0 0 8px var(--cursor);flex:none"></span>
     <b style="font-size:12px;letter-spacing:.06em;text-transform:uppercase;flex:none">MiOS</b>
-    <span class="chip info">SSOT 0.3.0 · r8</span>
+    <span class="chip info">SSOT 0.3.0 · r10</span>
     <span class="chip ok" id="meshcount">6 blades · 22 workloads</span>
     <span id="clock">--:--</span>
     <button class="iconbtn" id="palettebtn" title="Search (Ctrl+K)" aria-label="Search">
@@ -337,7 +341,6 @@ td.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
         <div id="host-blades"></div><div id="host-workloads"></div><div id="host-hw"></div><div id="host-vpn"></div>
       </div>
       <div id="hud-left" class="hud-pill">
-        <span>Layers</span>
         <button class="layerbtn" data-layer="blade" aria-pressed="true">Blades</button>
         <button class="layerbtn" data-layer="workload" aria-pressed="true">Workloads</button>
         <button class="layerbtn" data-layer="vm" aria-pressed="true">VMs</button>
@@ -345,8 +348,10 @@ td.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
         <button class="layerbtn" data-layer="vpn" aria-pressed="true">Egress</button>
       </div>
       <div id="hud-right" class="hud-pill">
-        <button class="layerbtn" id="btn-resetview">Reset view</button>
+        <button class="hudbtn" id="zoom-out" aria-label="Zoom out" title="Zoom out">−</button>
         <span id="zoombadge">34%</span>
+        <button class="hudbtn" id="zoom-in" aria-label="Zoom in" title="Zoom in">+</button>
+        <button class="hudbtn" id="btn-resetview" aria-label="Reset view" title="Reset view">⤢</button>
       </div>
       <aside id="inspector" aria-label="Inspector">
         <div class="insp-head">
@@ -1027,19 +1032,43 @@ function centerOn(wx,wy,scale){
   applyView();
 }
 function resetView(){centerOn(CX,CY,.34)}
+function zoomAt(mx,my,ns){
+  ns=Math.min(1.6,Math.max(.12,ns));
+  if(ns===vz.s)return;
+  vz.x=mx-(mx-vz.x)*(ns/vz.s);vz.y=my-(my-vz.y)*(ns/vz.s);vz.s=ns;applyView();
+}
+function zoomBy(f){const vp=$("#mesh-viewport");zoomAt(vp.clientWidth/2,vp.clientHeight/2,vz.s*f)}
 function wheelZoom(e){
   e.preventDefault();
   const r=$("#mesh-viewport").getBoundingClientRect();
-  const mx=e.clientX-r.left,my=e.clientY-r.top;
-  const ns=Math.min(1.6,Math.max(.12,vz.s*(e.deltaY<0?1.12:.89)));
-  vz.x=mx-(mx-vz.x)*(ns/vz.s);vz.y=my-(my-vz.y)*(ns/vz.s);vz.s=ns;applyView();
+  zoomAt(e.clientX-r.left,e.clientY-r.top,vz.s*(e.deltaY<0?1.12:.89));
 }
-function dragPan(e){
-  if(e.button!==0)return;
-  const sx=e.clientX-vz.x,sy=e.clientY-vz.y;
-  const mv=ev=>{vz.x=ev.clientX-sx;vz.y=ev.clientY-sy;applyView()};
-  const up=()=>{window.removeEventListener("pointermove",mv);window.removeEventListener("pointerup",up)};
-  window.addEventListener("pointermove",mv);window.addEventListener("pointerup",up);
+const ptrs=new Map();let pinch0=null,panRef=null;
+function pDown(e){
+  if(e.button!==0&&e.pointerType==="mouse")return;
+  try{$("#mesh-viewport").setPointerCapture(e.pointerId)}catch(_){}
+  ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if(ptrs.size===1){panRef={x:e.clientX,y:e.clientY,vx:vz.x,vy:vz.y};pinch0=null}
+  else if(ptrs.size===2){const[a,b]=[...ptrs.values()];
+    pinch0={d:Math.hypot(a.x-b.x,a.y-b.y)||1,s:vz.s};panRef=null}
+}
+function pMove(e){
+  if(!ptrs.has(e.pointerId))return;
+  ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  const vp=$("#mesh-viewport");
+  if(ptrs.size>=2&&pinch0){
+    const[a,b]=[...ptrs.values()];
+    const d=Math.hypot(a.x-b.x,a.y-b.y)||1;
+    const r=vp.getBoundingClientRect();
+    zoomAt((a.x+b.x)/2-r.left,(a.y+b.y)/2-r.top,pinch0.s*d/pinch0.d);
+  }else if(panRef){
+    vz.x=panRef.vx+(e.clientX-panRef.x);vz.y=panRef.vy+(e.clientY-panRef.y);applyView();
+  }
+}
+function pUp(e){
+  ptrs.delete(e.pointerId);
+  if(ptrs.size===1){const[p]=[...ptrs.values()];panRef={x:p.x,y:p.y,vx:vz.x,vy:vz.y};pinch0=null}
+  else if(ptrs.size===0){panRef=null;pinch0=null}
 }
 // layers
 function initLayers(){
@@ -1052,8 +1081,13 @@ function initLayers(){
     if(gmap[b.dataset.layer])$(gmap[b.dataset.layer]).style.display=on?"":"none";
   }));
   $("#btn-resetview").addEventListener("click",resetView);
+  $("#zoom-in").addEventListener("click",()=>zoomBy(1.25));
+  $("#zoom-out").addEventListener("click",()=>zoomBy(.8));
   $("#mesh-viewport").addEventListener("wheel",wheelZoom,{passive:false});
-  $("#mesh-viewport").addEventListener("pointerdown",dragPan);
+  $("#mesh-viewport").addEventListener("pointerdown",pDown);
+  $("#mesh-viewport").addEventListener("pointermove",pMove);
+  $("#mesh-viewport").addEventListener("pointerup",pUp);
+  $("#mesh-viewport").addEventListener("pointercancel",pUp);
   $("#mesh-viewport").addEventListener("click",e=>{if(e.target.id==="mesh-viewport"||e.target.id==="mesh-pan")closeInspector()});
 }
 
@@ -1441,12 +1475,15 @@ function startMove(id,kind){
   const[fx,fy]=polar(1140,from.angle),[tx,ty]=polar(1140,to.angle);
   slog(kind2==="teleport"?"ai":"warn",(kind2==="teleport"?"TELEPORT ":"MIGRATE ")+s.w.name+" · "+s.blade+" → "+target+(kind2==="teleport"?" (live storage + RAM dirt-track)":" (pod evicted)"));
   const dur=kind2==="teleport"?1800:900;
-  const jang=to.angle+(Math.random()*10-5),[gx,gy]=polar(1140,jang);
+  const[gx,gy]=slotFor(target);
   flyNode(nodeEl(id),gx,gy,dur);
   flyPath(fx,fy,tx,ty,kind2==="teleport"?"#B7C9D7":"#F35C15",dur,()=>{
     s.blade=target;s.state="running";s.up=0;s.note="";setNodeClass(id,"migrating",false);
     const el=nodeEl(id);
-    if(el){el.style.transition="";el.classList.remove("flying");el.style.left=gx+"px";el.style.top=gy+"px"}
+    if(el){el.style.transition="left .28s ease,top .28s ease,transform var(--t-out),box-shadow var(--t-out)";el.classList.remove("flying");el.style.left=gx+"px";el.style.top=gy+"px"}
+    const p=WPHYS.find(q=>q.w.id===id);
+    if(p){p.x=gx;p.y=gy;p.hx=gx;p.hy=gy;const[bx,by]=polar(680,to.angle);
+      if(p.line){p.line.setAttribute("x1",bx);p.line.setAttribute("y1",by)}}
     slog("ok","PLACED "+s.w.name+" on "+target+(kind2==="teleport"?" · session stream re-attached":" · pod running"));
   },true,kind2==="teleport"?11:9);
 }
@@ -1640,9 +1677,62 @@ function renderNest(){
     }});
 }
 
+// ================= gravity + magnetic boundaries =================
+let WPHYS=[];
+function initPhysics(){
+  WPHYS=WORKLOADS_DATA.map(w=>{
+    const el=NODE_INDEX[w.id];if(!el)return null;
+    const x=+el.style.left.replace("px",""),y=+el.style.top.replace("px",""),line=$$("#g-meshlines line").find(l=>Math.abs(+l.getAttribute("x2")-x)<.5&&Math.abs(+l.getAttribute("y2")-y)<.5);
+    el.style.transition="left .28s ease,top .28s ease,transform var(--t-out),box-shadow var(--t-out)";
+    return{w,el,line,x,y,hx:x,hy:y,hw:109,hh:44,meas:false};
+  }).filter(Boolean);
+  window.__WPHYS=WPHYS;
+  setInterval(relaxWorkloads,120);
+}
+function slotFor(bid){
+  const b=BLADES[bid];
+  if(!WPHYS.length)return polar(1140,b.angle);
+  const[bx,by]=polar(680,b.angle);
+  let best=polar(1140,b.angle),bestScore=-1e9;
+  for(const r of[1140,1270,1010,1400,1140,1270]){
+    for(let k=-4;k<=4;k++){
+      const[cx,cy]=polar(r,b.angle+k*11.5);
+      let mind=1e9;
+      WPHYS.forEach(p=>{const d=Math.hypot(p.x-cx,p.y-cy);if(d<mind)mind=d});
+      const dBlade=Math.hypot(bx-cx,by-cy);
+      const score=Math.min(mind,420)+(dBlade>430?60:0)-Math.abs(r-1140)*.06;
+      if(score>bestScore){bestScore=score;best=[cx,cy]}
+    }
+  }
+  return best;
+}
+function relaxWorkloads(){
+  if(!WPHYS.length)return;
+  const P=WPHYS.filter(p=>p.el&&!p.el.classList.contains("flying"));
+  P.forEach(p=>{if(!p.meas&&p.el.offsetWidth>0){p.hw=p.el.offsetWidth/2+9;p.hh=p.el.offsetHeight/2+8;p.meas=true}});
+  for(let it=0;it<3;it++){
+    for(let i=0;i<P.length;i++)for(let j=i+1;j<P.length;j++){
+      const a=P[i],b=P[j],dx=b.x-a.x,dy=b.y-a.y;
+      const ox=a.hw+b.hw-Math.abs(dx),oy=a.hh+b.hh-Math.abs(dy);
+      if(ox>0&&oy>0){
+        if(ox<oy*1.6){const s=(dx>=0?1:-1)*ox/2;a.x-=s;b.x+=s}
+        else{const s=(dy>=0?1:-1)*oy/2;a.y-=s;b.y+=s}
+      }
+    }
+  }
+  P.forEach(p=>{
+    p.x+=(p.hx-p.x)*.09;p.y+=(p.hy-p.y)*.09;
+    const dx=p.x-CX,dy=p.y-CY,r=Math.hypot(dx,dy)||1;
+    if(r>1460){p.x=CX+dx/r*1460;p.y=CY+dy/r*1460}
+    else if(r<960){p.x=CX+dx/r*960;p.y=CY+dy/r*960}
+    p.el.style.left=Math.round(p.x)+"px";p.el.style.top=Math.round(p.y)+"px";
+    if(p.line){p.line.setAttribute("x2",Math.round(p.x));p.line.setAttribute("y2",Math.round(p.y))}
+  });
+}
+
 // ================= boot =================
 function safeInit(fn,name){try{fn()}catch(e){console.error("boot:"+name,e);toast("<b>Boot warning</b> "+name+" — "+e.message)}}
-safeInit(buildNav,"nav");safeInit(buildMesh,"mesh");safeInit(initLayers,"layers");safeInit(spawnPackets,"packets");requestAnimationFrame(packetLoop);
+safeInit(buildNav,"nav");safeInit(buildMesh,"mesh");safeInit(initPhysics,"physics");safeInit(initLayers,"layers");safeInit(spawnPackets,"packets");requestAnimationFrame(packetLoop);
 safeInit(initModelsLab,"models");safeInit(initQuorum,"quorum");safeInit(initPlates,"plates");safeInit(initWorkspace,"workspace");safeInit(initResearch,"research");safeInit(initPalette,"palette");safeInit(initShell,"shell");safeInit(initSim,"sim");safeInit(renderNest,"nest");
 safeInit(()=>showView("mesh"),"view");safeInit(resetView,"view");safeInit(simWarmup,"warmup");
 setTimeout(()=>toast("<b>MiOS SSOT 0.3.0</b> — unified atlas loaded · Ctrl+K to navigate · 6 blades · 22 workloads"),600);
