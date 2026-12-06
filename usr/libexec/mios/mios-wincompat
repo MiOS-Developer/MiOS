@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+# AI-hint: Windows programs on MiOS Linux ([wincompat]): `runtimes install` (root: pinned Protons and Steam Linux Runtimes, sha256-checked), `update` (root, timer: moves a pin only after the new release passed its check in a throwaway prefix), `toolkit` (a person: [field.toolkit] programs in their own prefix, launcher entries with icons), `run TOOL [FILE...]` (one toolkit program in its runtime, files as Windows paths), `status`.
+# AI-related: usr/lib/mios/mios_wincompat.py, usr/share/mios/mios.toml [wincompat] [field.toolkit], mios-wincompat-update.timer, mios-wincompat-runtimes.service, tests/test-wincompat.py
+"""mios-wincompat: Windows programs on MiOS Linux.
+
+  mios-wincompat status                      what is pinned, installed and in the person's toolkit
+  mios-wincompat runtimes install [NAME...]  root: pinned runtimes into [wincompat].runtimes_dir
+          [--image]                          into image_runtimes_dir, only those with bake = true
+  mios-wincompat update [--dry-run]          root: move pins to upstream's newest release after its check
+  mios-wincompat check NAME PATH             the updater's check of one runtime (unprivileged)
+  mios-wincompat toolkit                     the person's toolkit, its prefixes and launcher entries
+  mios-wincompat run TOOL [FILE...]          start one toolkit program (FILE... become Windows paths)
+  mios-wincompat menu                        the PortableApps.com Start Menu"""
+
+import argparse
+import json
+import os
+import pwd
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib", "mios"))
+import mios_toml  # noqa: E402
+import mios_wincompat as W  # noqa: E402
+
+
+def home() -> Path:
+    return Path(os.environ.get("HOME") or pwd.getpwuid(os.getuid()).pw_dir)
+
+
+def person_caches(merged) -> list:
+    """The shared cache first (root filled it), the person's own last (downloads land there)."""
+    xdg = os.environ.get("XDG_CACHE_HOME") or str(home() / ".cache")
+    return [W.req(merged, "wincompat.cache_dir"), os.path.join(xdg, "mios", "wincompat")]
+
+
+def as_check_user(merged, argv, env, cwd):
+    """The check never runs as root: as [wincompat.updater].check_user when root starts it."""
+    if os.geteuid() != 0:
+        return argv
+    user = W.req(merged, "wincompat.updater.check_user")
+    pw = pwd.getpwnam(user)
+    for d, _, files in os.walk(cwd):
+        os.chown(d, pw.pw_uid, pw.pw_gid)
+        for f in files:
+            os.lchown(os.path.join(d, f), pw.pw_uid, pw.pw_gid)
+    return ["runuser", "-u", user, "--", *argv]
+
+
+def check(merged, name, spec, path):
+    """A Proton starts Windows' first boot in a throwaway prefix; a Steam Linux Runtime passes its own
+    pv-verify (umu's check). Returns (passed, detail)."""
+    timeout = int(W.get(merged, "wincompat.updater.check_timeout_s") or 600)
+    with tempfile.TemporaryDirectory(prefix="mios-wincompat-check-") as tmp:
+        tmp = Path(tmp)
+        os.chmod(tmp, 0o755)
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp), "XDG_DATA_HOME": str(tmp / "data"), "LANG": "C.UTF-8"}
+        if spec["kind"] == "proton":
+            env.update({"WINEPREFIX": str(tmp / "pfx"), "PROTONPATH": str(path), "GAMEID": str(W.req(merged, "wincompat.umu_game_id")), "STORE": "none",
+                        "UMU_NO_RUNTIME": "1", "UMU_RUNTIME_UPDATE": "0", "WINEDEBUG": "-all"})
+            argv = [W.req(merged, "wincompat.umu_run"), "wineboot", "-u"]
+            r = subprocess.run(as_check_user(merged, argv, env, tmp), env=env, cwd=tmp, capture_output=True,
+                               text=True, timeout=timeout)
+            made = list(tmp.glob("pfx/**/system.reg"))
+            return (r.returncode == 0 and bool(made),
+                    f"wineboot exit {r.returncode}, prefix {'made' if made else 'not made'}")
+        W._extract(Path(path), tmp / "rt")
+        tops = [p for p in (tmp / "rt").iterdir() if p.is_dir()]
+        if len(tops) != 1:
+            return False, "the archive has no single runtime folder"
+        plat = sorted(tops[0].glob("*_platform_*"))
+        pv = tops[0] / "pressure-vessel" / "bin" / "pv-verify"
+        if not plat or not pv.is_file():
+            return False, "no *_platform_* folder or pv-verify"
+        argv = [str(pv), "--quiet", "--minimized-runtime", str(plat[-1] / "files")]
+        r = subprocess.run(as_check_user(merged, argv, env, tmp), env=env, cwd=tmp, capture_output=True,
+                           text=True, timeout=timeout)
+        return r.returncode == 0, f"pv-verify exit {r.returncode}"
+
+
+def ensure_prefix(merged, runtime) -> Path:
+    """The runtime's prefix exists (Windows' first boot ran in it) and holds the toolkit drive."""
+    prefix = W.prefix_dir(merged, home(), runtime)
+    if not W.map_drive(merged, home(), prefix):
+        prefix.mkdir(parents=True, exist_ok=True)
+        if runtime != "wine":
+            spec = W.runtimes(merged)[runtime]
+            for appid in W.required_appids(W.runtime_path(merged, runtime) or _missing(runtime, spec)):
+                W.ensure_umu_runtime(merged, W.steamrt_for(merged, appid), home(), person_caches(merged))
+        argv, env = W.launch(merged, home(), runtime, ["wineboot", "-u"])
+        subprocess.run(argv, env=env, check=False)
+        if not W.map_drive(merged, home(), prefix):
+            raise W.WincompatError(f"the {runtime} prefix {prefix} was not made")
+    return prefix
+
+
+def _missing(runtime, spec):
+    raise W.WincompatError(f"{runtime} {spec['version']} is not installed (mios-wincompat runtimes install, as root)")
+
+
+def cmd_status(merged, a):
+    rows = []
+    for name, spec in W.runtimes(merged).items():
+        p = W.runtime_path(merged, name) if spec["kind"] == "proton" else None
+        rows.append({"runtime": name, "version": spec["version"], "installed": str(p or "")})
+    kit = W.kit_paths(merged, home())["drive"] / W.KIT_MARK
+    tools = json.loads(kit.read_text()) if kit.is_file() else {}
+    for name, spec in W.toolkit_tools(merged):
+        rows.append({"tool": name, "version": spec["version"], "have": tools.get(name, ""), "linux": spec.get("linux", ""),
+                     "runtime": W.runtime_of(merged, spec)})
+    print(json.dumps(rows, indent=1))
+    return 0
+
+
+def cmd_runtimes(merged, a):
+    if a.image:
+        dest = W.req(merged, "wincompat.image_runtimes_dir")
+    else:
+        dest = W.req(merged, "wincompat.runtimes_dir")
+    for r in W.install_runtimes(merged, dest, W.req(merged, "wincompat.cache_dir"), a.names or None, bake_only=a.image):
+        print(f"{r['name']} {r['version']}: {r['path']}")
+    return 0
+
+
+def cmd_update(merged, a):
+    host = mios_toml.load_host()    # pins and URLs only from the files root writes
+    if not W.get(host, "wincompat.updater.enable", True):
+        print("[wincompat.updater].enable = false")
+        return 0
+    rep = W.update(host, lambda n, s, p: check(host, n, s, p), W.req(host, "wincompat.runtimes_dir"),
+                   W.req(host, "wincompat.cache_dir"), W.req(host, "wincompat.pins_file"), dry_run=a.dry_run,
+                   names=a.names or None)
+    for r in rep:
+        print(json.dumps(r))
+    if not a.dry_run:
+        W.prune(mios_toml.load_host() if any(r["state"] == "moved" for r in rep) else host,
+                W.req(host, "wincompat.runtimes_dir"), int(W.get(host, "wincompat.updater.keep_versions") or 2))
+        if any(r["state"] == "moved" for r in rep) and os.geteuid() == 0 and shutil.which("fapolicyd-cli"):
+            subprocess.run(["/usr/libexec/mios/miosd", "harden", "--refresh-trust-only"], check=False)
+            subprocess.run(["fapolicyd-cli", "--update"], check=False, capture_output=True)
+    return 1 if any(r["state"] == "error" for r in rep) else 0
+
+
+def cmd_check(merged, a):
+    spec = W.runtimes(merged)[a.name]
+    ok, detail = check(merged, a.name, spec, Path(a.path))
+    print(detail)
+    return 0 if ok else 1
+
+
+def cmd_toolkit(merged, a):
+    if os.geteuid() == 0:
+        raise W.WincompatError("the toolkit belongs to a person: run it as that person, never as root")
+    r = W.install_toolkit(merged, home(), person_caches(merged))
+    for p in W.write_entries(merged, home()):
+        print(p)
+    print(f"toolkit: {r['drive']} ({len(r['tools'])} programs, {len(r['updated'])} unpacked now)")
+    return 0
+
+
+def cmd_run(merged, a):
+    if os.geteuid() == 0:
+        raise W.WincompatError("Windows programs never run as root")
+    tools = dict(W.toolkit_tools(merged))
+    if a.tool not in tools:
+        raise W.WincompatError(f"{a.tool}: not a toolkit program ({', '.join(tools)})")
+    spec = tools[a.tool]
+    drive = W.kit_paths(merged, home())["drive"]
+    kit = drive / W.KIT_MARK
+    if not kit.is_file() or json.loads(kit.read_text()).get(a.tool) != spec["version"]:
+        W.install_toolkit(merged, home(), person_caches(merged))
+    runtime = W.runtime_of(merged, spec)
+    ensure_prefix(merged, runtime)
+    letter = W.req(merged, "wincompat.toolkit.drive_letter")
+    exe = drive / spec["exe"]
+    program = [str(exe)] + [W.win_path(f, letter, drive) for f in a.files]
+    argv, env = W.launch(merged, home(), runtime, program)
+    os.chdir(exe.parent)
+    os.execvpe(argv[0], argv, env)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="mios-wincompat", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("status")
+    p = sub.add_parser("runtimes")
+    p.add_argument("action", choices=["install"])
+    p.add_argument("names", nargs="*")
+    p.add_argument("--image", action="store_true")
+    p = sub.add_parser("update")
+    p.add_argument("names", nargs="*")
+    p.add_argument("--dry-run", action="store_true")
+    p = sub.add_parser("check")
+    p.add_argument("name")
+    p.add_argument("path")
+    sub.add_parser("toolkit")
+    p = sub.add_parser("run")
+    p.add_argument("tool")
+    p.add_argument("files", nargs="*")
+    sub.add_parser("menu")
+    a = ap.parse_args(argv)
+    merged = mios_toml.load_merged()
+    try:
+        if not W.get(merged, "wincompat.enable", True):
+            print("[wincompat].enable = false", file=sys.stderr)
+            return 0
+        if a.cmd == "menu":
+            a.cmd, a.tool, a.files = "run", next(n for n, s in W.toolkit_tools(merged) if s.get("path") == "."), []
+        return {"status": cmd_status, "runtimes": cmd_runtimes, "update": cmd_update, "check": cmd_check,
+                "toolkit": cmd_toolkit, "run": cmd_run}[a.cmd](merged, a)
+    except (W.WincompatError, OSError) as e:
+        print(f"mios-wincompat: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

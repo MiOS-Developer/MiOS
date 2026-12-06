@@ -3507,9 +3507,10 @@ fields = [
   { key = "packages.freeipa", text = "FreeIPA identity domain client" },
   { key = "packages.wintools", text = "Windows interop (clipboard, RDP, smbclient)" },
   { key = "packages.android", text = "android-tools, scrcpy, waydroid" },
+  { key = "packages.toolkit", text = "MiOS-Field's Linux tools and 7-Zip for the Windows toolkit ([wincompat.toolkit])" },
   { key = "packages.remote-desktop", text = "xrdp + wayvnc: RDP (Windows App on iOS/Android) into the live Hyprland session ([remote.rdp])" },
   { key = "packages.gaming", text = "gamemode, vulkan-tools (base gaming utilities)" },
-  { key = "packages.steam", text = "Steam + Proton + Wine + Lutris + gamescope (SteamOS surface)" },
+  { key = "packages.steam", text = "Steam + Proton + Wine + umu + Lutris + gamescope (SteamOS surface)" },
   { key = "packages.bloat", text = "gnome-tour, malcontent, PackageKit (intentionally bloat; opt-in only)" },
   { key = "deployment.target_anaconda_iso", label = "Anaconda-based installer ISO (Fedora-style)" },
   { key = "deployment.target_vmdk", label = "VirtualBox / VMware" },
@@ -4465,6 +4466,7 @@ exempt_patterns = [
 roots = [
   "/usr/bin", "/usr/sbin", "/usr/libexec", "/usr/lib/mios", "/usr/lib64/mios", "/usr/local/bin", "/usr/local/libexec", "/usr/lib/tuned/profiles",
   "/usr/local/lib/steam",   # Steam installed from Valve's archive instead of the package
+  "/usr/lib/mios/wincompat", "/usr/local/lib/mios/wincompat",   # Proton runtimes ([wincompat]): root installs them after their sha256 check
   # Scripts that services start: checks after boot, boot menu, new kernels, failing disks, power profiles, after sleep.
   "/etc/greenboot", "/usr/lib/greenboot", "/etc/grub.d", "/etc/kernel/install.d", "/etc/smartmontools", "/etc/tuned", "/usr/lib/systemd/system-sleep",
 ]
@@ -12439,7 +12441,8 @@ pkgs = [
     "mangohud",               # in-game perf HUD
     "vkBasalt",               # post-processing (sharpening, AO); dnf matches the name's case
     "goverlay",               # GUI for mangohud / vkBasalt config
-    "protontricks",           # winetricks for Steam-installed games
+    "umu-launcher",           # umu-run: Proton outside Steam (Terra; [wincompat.tools.umu_launcher])
+    "python3-vdf",            # protontricks' dependency: protontricks itself is the pinned wheel of [wincompat.tools.protontricks]
 ]
 
 # ShaderGlass overlay ([desktop.shaderglass]): Wine (Fedora's WoW64 build) and DXVK for its Direct3D 11 renderer,
@@ -13989,6 +13992,23 @@ pkgs = [
 enable = true   # default ON; toggle via /configurator.html (configurator.packages.<section>.enable)
 pkgs = [
     "waydroid",
+    "python3-pyclip",         # Waydroid's clipboard service shares the desktop's clipboard ([android.waydroid].share_clipboard)
+    "android-tools",          # adb, fastboot ([android.tools])
+    "scrcpy",                 # an Android device's screen in a window (Terra; [android.tools])
+]
+
+# The Linux tools of MiOS-Field's toolkit ([field.toolkit.tools.*], platform = "linux"), on MiOS itself,
+# and 7-Zip, which unpacks the PortableApps.com packages of the toolkit ([wincompat.toolkit]).
+[packages.toolkit]
+enable = true   # default ON; toggle via /configurator.html (configurator.packages.<section>.enable)
+pkgs = [
+    "7zip",
+    "chntpw",
+    "gparted",
+    "testdisk",
+    "ddrescue",
+    "stress-ng",
+    "rkhunter",
 ]
 
 [packages.looking-glass-build]
@@ -21795,6 +21815,10 @@ path               = "."
 menu               = "Start.exe: the menu of the Windows tools"
 size_mb            = 84
 unpack             = "nsis"
+exe                = "Start.exe"   # what starts it, relative to the top of the toolkit
+linux              = "works"   # works | limited | no: under Wine or Proton on MiOS Linux
+linux_runtime      = "umu_proton"   # wine (Fedora's, [wincompat.wine]) or a [wincompat.runtimes.*] Proton
+linux_note         = "the PortableApps.com Start Menu; the programs it starts run in its prefix and runtime"
 
 [field.toolkit.tools.sevenzip]
 name               = "7-Zip"
@@ -21811,6 +21835,11 @@ path               = "PortableApps/7-ZipPortable"
 menu               = "7-Zip: open and make archives, also .tar.zst"
 size_mb            = 22
 unpack             = "nsis"
+exe                = "PortableApps/7-ZipPortable/7-ZipPortable.exe"   # what starts it, relative to the top of the toolkit
+linux              = "works"
+linux_runtime      = "wine"
+linux_note         = "archives anywhere on the machine (drive Z: is /)"
+mime_types         = "application/zip;application/x-7z-compressed;application/x-rar;application/x-tar;application/x-xz;application/zstd;application/gzip;"   # what the file manager may open with it
 
 [field.toolkit.tools.notepadpp]
 name               = "Notepad++"
@@ -21827,6 +21856,11 @@ path               = "PortableApps/Notepad++Portable"
 menu               = "Notepad++: read and edit text, logs and settings"
 size_mb            = 55
 unpack             = "nsis"
+exe                = "PortableApps/Notepad++Portable/Notepad++Portable.exe"   # what starts it, relative to the top of the toolkit
+linux              = "works"
+linux_runtime      = "umu_proton"
+linux_note         = "text in the home folder and on mounted disks"
+mime_types         = "text/plain;text/x-log;application/x-wine-extension-ini;"   # what the file manager may open with it
 
 [field.toolkit.tools.everything]
 name               = "Everything"
@@ -21843,6 +21877,11 @@ path               = "PortableApps/EverythingPortable"
 menu               = "Everything: find a file by name on NTFS disks"
 size_mb            = 7
 unpack             = "nsis"
+exe                = "PortableApps/EverythingPortable/EverythingPortable.exe"   # what starts it, relative to the top of the toolkit
+linux              = "limited"
+linux_runtime      = "wine"
+linux_note         = "Wine has no NTFS volumes to read the master file table of: Everything indexes the folders it is given (Tools, Options, Folders), more slowly"
+linux_instead      = "MiOS's own file search (mios-find), or Everything on MiOS-Xbox for NTFS disks"
 
 [field.toolkit.tools.windirstat]
 name               = "WinDirStat"
@@ -21859,6 +21898,10 @@ path               = "PortableApps/WinDirStatPortable"
 menu               = "WinDirStat: what fills a disk"
 size_mb            = 15
 unpack             = "nsis"
+exe                = "PortableApps/WinDirStatPortable/WinDirStatPortable.exe"   # what starts it, relative to the top of the toolkit
+linux              = "works"
+linux_runtime      = "wine"
+linux_note         = "any folder or mounted disk (drive Z: is /)"
 
 [field.toolkit.tools.rufus]
 name               = "Rufus"
@@ -21875,6 +21918,11 @@ path               = "PortableApps/RufusPortable"
 menu               = "Rufus: write an image to another USB drive"
 size_mb            = 4
 unpack             = "nsis"
+exe                = "PortableApps/RufusPortable/RufusPortable.exe"   # what starts it, relative to the top of the toolkit
+linux              = "no"
+linux_runtime      = "wine"
+linux_note         = "starts, but Wine gives programs no physical drives (\\\\.\\PhysicalDriveN), so Rufus lists no USB drive to write"
+linux_instead      = "MiOS's own drive writer (GNOME Disks: Restore Disk Image), or Rufus on MiOS-Xbox"
 
 [field.toolkit.tools.crystaldiskinfo]
 name               = "CrystalDiskInfo"
@@ -21891,6 +21939,11 @@ path               = "PortableApps/CrystalDiskInfoPortable"
 menu               = "CrystalDiskInfo: disk health (SMART)"
 size_mb            = 58
 unpack             = "nsis"
+exe                = "PortableApps/CrystalDiskInfoPortable/CrystalDiskInfoPortable.exe"   # what starts it, relative to the top of the toolkit
+linux              = "no"
+linux_runtime      = "wine"
+linux_note         = "starts, but SMART needs physical drives, which Wine does not give, so it lists no disk"
+linux_instead      = "smartctl or GNOME Disks (SMART Data), or CrystalDiskInfo on MiOS-Xbox"
 
 [field.toolkit.tools.crystaldiskmark]
 name               = "CrystalDiskMark"
@@ -21907,6 +21960,11 @@ path               = "PortableApps/CrystalDiskMarkPortable"
 menu               = "CrystalDiskMark: disk speed"
 size_mb            = 23
 unpack             = "nsis"
+exe                = "PortableApps/CrystalDiskMarkPortable/CrystalDiskMarkPortable.exe"   # what starts it, relative to the top of the toolkit
+linux              = "limited"
+linux_runtime      = "wine"
+linux_note         = "measures a test file on a Wine drive letter: the file system through Wine, not the raw disk"
+linux_instead      = "GNOME Disks (Benchmark Disk) or fio for raw numbers, CrystalDiskMark on MiOS-Xbox"
 
 [field.toolkit.tools.hwinfo]
 name               = "HWiNFO"
@@ -21923,6 +21981,11 @@ path               = "PortableApps/HWiNFOPortable"
 menu               = "HWiNFO: every sensor and part of the machine"
 size_mb            = 23
 unpack             = "nsis"
+exe                = "PortableApps/HWiNFOPortable/HWiNFOPortable.exe"   # what starts it, relative to the top of the toolkit
+linux              = "limited"
+linux_runtime      = "wine"
+linux_note         = "its kernel driver cannot load under Wine: processor and system summary only, no sensors or SPD"
+linux_instead      = "sensors, inxi and MiOS's hardware page, or HWiNFO on MiOS-Xbox"
 
 [field.toolkit.tools.cpuz]
 name               = "CPU-Z"
@@ -21939,6 +22002,11 @@ path               = "PortableApps/CPU-ZPortable"
 menu               = "CPU-Z: processor, memory timings, board"
 size_mb            = 15
 unpack             = "nsis"
+exe                = "PortableApps/CPU-ZPortable/CPU-ZPortable.exe"   # what starts it, relative to the top of the toolkit
+linux              = "limited"
+linux_runtime      = "wine"
+linux_note         = "the processor tab works (CPUID needs no driver); memory timings and SPD need its kernel driver, which Wine cannot load"
+linux_instead      = "inxi -m and decode-dimms, or CPU-Z on MiOS-Xbox"
 
 # Windows, straight from the publisher (Programs folder).
 [field.toolkit.tools.autoruns]
@@ -21957,6 +22025,10 @@ check              = "Autoruns64.exe"
 menu               = "Autoruns: everything that starts with Windows"
 size_mb            = 10
 unpack             = "zip"
+exe                = "Programs/Sysinternals/Autoruns64.exe"   # what starts it, relative to the top of the toolkit
+linux              = "works"
+linux_runtime      = "wine"
+linux_note         = "File, Analyze Offline System: the start entries of a Windows disk mounted on MiOS (its Windows and user folders on drive Z:)"
 
 [field.toolkit.tools.process_explorer]
 name               = "Process Explorer"
@@ -21974,6 +22046,11 @@ check              = "procexp64.exe"
 menu               = "Process Explorer: what runs, and its signature"
 size_mb            = 10
 unpack             = "zip"
+exe                = "Programs/Sysinternals/procexp64.exe"   # what starts it, relative to the top of the toolkit
+linux              = "no"
+linux_runtime      = "wine"
+linux_note         = "its kernel driver cannot load under Wine and it would see only Wine's own processes"
+linux_instead      = "MiOS's system monitor (htop, ps), or Process Explorer on MiOS-Xbox"
 
 [field.toolkit.tools.process_monitor]
 name               = "Process Monitor"
@@ -21991,6 +22068,11 @@ check              = "Procmon64.exe"
 menu               = "Process Monitor: which file or setting a program fails on"
 size_mb            = 9
 unpack             = "zip"
+exe                = "Programs/Sysinternals/Procmon64.exe"   # what starts it, relative to the top of the toolkit
+linux              = "no"
+linux_runtime      = "wine"
+linux_note         = "it needs its kernel driver (a file system filter), which Wine cannot load"
+linux_instead      = "strace and fatrace, or Process Monitor on MiOS-Xbox"
 
 [field.toolkit.tools.tcpview]
 name               = "TCPView"
@@ -22008,6 +22090,11 @@ check              = "tcpview64.exe"
 menu               = "TCPView: which program talks to which address"
 size_mb            = 4
 unpack             = "zip"
+exe                = "Programs/Sysinternals/tcpview64.exe"   # what starts it, relative to the top of the toolkit
+linux              = "limited"
+linux_runtime      = "wine"
+linux_note         = "Wine reads the machine's connections from /proc: addresses and ports, without the names of Linux programs"
+linux_instead      = "ss -tup, or TCPView on MiOS-Xbox"
 
 [field.toolkit.tools.sigcheck]
 name               = "Sigcheck"
@@ -22025,6 +22112,12 @@ check              = "sigcheck64.exe"
 menu               = "Sigcheck: unsigned programs in a folder"
 size_mb            = 2
 unpack             = "zip"
+exe                = "Programs/Sysinternals/sigcheck64.exe"   # what starts it, relative to the top of the toolkit
+linux              = "limited"
+linux_runtime      = "wine"
+linux_note         = "hashes, versions and embedded signatures of files; Wine has no Windows catalog store, so catalog-signed system files read as unsigned"
+linux_instead      = "osslsigncode verify for one file, or Sigcheck on MiOS-Xbox for a running Windows"
+terminal           = true                       # a console program: its entry opens a terminal
 
 [field.toolkit.tools.disk2vhd]
 name               = "Disk2vhd"
@@ -22042,6 +22135,11 @@ check              = "disk2vhd64.exe"
 menu               = "Disk2vhd: a running Windows as a disk image"
 size_mb            = 5
 unpack             = "zip"
+exe                = "Programs/Sysinternals/disk2vhd64.exe"   # what starts it, relative to the top of the toolkit
+linux              = "no"
+linux_runtime      = "wine"
+linux_note         = "it copies a running Windows through Volume Shadow Copy and raw volumes, which Wine has neither of"
+linux_instead      = "Clonezilla (field drive) or qemu-img convert for a disk, or Disk2vhd on MiOS-Xbox"
 
 [field.toolkit.tools.sdio]
 name               = "Snappy Driver Installer Origin"
@@ -22059,6 +22157,11 @@ check              = "SDIO_x64_R891.exe"
 menu               = "Snappy Driver Installer Origin: drivers for a machine (downloads only what it needs)"
 size_mb            = 40
 unpack             = "zip"
+exe                = "Programs/SnappyDriverInstallerOrigin/SDIO_x64_R891.exe"   # what starts it, relative to the top of the toolkit
+linux              = "limited"
+linux_runtime      = "wine"
+linux_note         = "downloads driver packs for a Windows machine; installing drivers needs that running Windows"
+linux_instead      = "SDIO on MiOS-Xbox or on the machine from the field drive"
 
 [field.toolkit.tools.clamav]
 name               = "ClamAV"
@@ -22078,6 +22181,11 @@ check              = "clamscan.exe"
 menu               = "ClamAV: virus scan (freshclam fetches the signatures first)"
 size_mb            = 131
 unpack             = "zip"
+exe                = "Programs/ClamAV/clamscan.exe"   # what starts it, relative to the top of the toolkit
+linux              = "works"
+linux_runtime      = "wine"
+linux_note         = "scans any folder or mounted disk; freshclam.exe in the same folder fetches the signatures first"
+terminal           = true                       # a console program: its entry opens a terminal
 
 # Started from the drive's start menu.
 [field.toolkit.tools.clonezilla]
@@ -22272,6 +22380,251 @@ reason             = "abandoned, no publisher download left; Ventoy and efibootm
 [field.toolkit.left_out.hirens]
 name               = "Hiren's BootCD PE"
 reason             = "a repackaged archive of other publishers' programs"
+
+# ----------------------------------------------------------------------------
+# [wincompat]: Windows programs on MiOS Linux. The owner, 5 December 2026: "Medicat should run in
+# MiOS-Xbox on the desktop and in MiOS itself (Linux) fully with all portable apps and the
+# PortableApps start menu ... with latest wine+proton and latest Valve/Steam compatibility layers
+# too, all latest -- MiOS is both Linux native and Windows native -- and Android too".
+# /usr/libexec/mios/mios-wincompat (library usr/lib/mios/mios_wincompat.py) reads this tree:
+#   runtimes install   root: the pinned runtimes, each checked against its sha256, into runtimes_dir
+#   update             root (mios-wincompat-update.timer): moves a pin only after its check passed
+#   toolkit            a person: [field.toolkit] in their own prefix, with launcher entries
+#   run TOOL [FILE...] a person: one toolkit program, in the runtime its entry names
+# "Latest" here is always a pinned release; the updater moves a pin to upstream's newest one after
+# downloading it, checking the publisher's checksum and running it in a throwaway prefix, and writes
+# the moved pin to pins_file (host tier). Nothing is ever downloaded unpinned.
+[wincompat]
+enable             = true
+runtimes_dir       = "/usr/local/lib/mios/wincompat"    # what the updater and an installed machine install (root; fapolicyd trusts it, [security.fapolicyd_trust].roots)
+image_runtimes_dir = "/usr/lib/mios/wincompat"          # what an image carries ([wincompat.runtimes.*].bake = true)
+cache_dir          = "/var/cache/mios/wincompat"        # checked downloads, shared by everybody (root writes, people read)
+pins_file          = "/etc/mios/mios.d/60-wincompat-pins.toml"   # the pins the updater moved (host tier, above the vendor file)
+home_dir           = ".local/share/mios/wincompat"      # per person: prefixes and the toolkit (fapolicyd: [security.fapolicyd_apps] .local/share/mios)
+umu_dir            = ".local/share/umu"                 # per person: the Steam Linux Runtime umu runs Proton in (umu's own place)
+umu_run            = "/usr/bin/umu-run"                 # umu-launcher (package umu-launcher, [packages.steam])
+umu_game_id        = "umu-default"                      # GAMEID: no protonfixes entry for these programs (umu's name for "none")
+default_runtime    = "umu_proton"                       # a toolkit program without linux_runtime
+download_timeout_s = 600
+user_agent         = "MiOS-wincompat"
+
+# Wine. Choice: Fedora's own wine. Fedora builds every WineHQ development release (11.x, two weeks
+# apart) with the Wine Staging patch set applied, so `wine --version` reads "wine-11.22 (Staging)":
+# that is what WineHQ's winehq-staging package would give, from the same repository as the rest of
+# MiOS, signed by Fedora, without a second source of Wine. WineHQ's own Fedora repository is only
+# worth taking when Fedora falls behind WineHQ's newest development release; the image build fails
+# then (min_version) instead of quietly shipping an older Wine.
+[wincompat.wine]
+source             = "fedora"                # fedora (Fedora's wine, Staging patches included)
+package            = "wine"
+min_version        = "11.22"                 # the newest WineHQ development release on 5 December 2026
+staging            = true                    # `wine --version` must say (Staging)
+binary             = "/usr/bin/wine"
+wineboot           = "/usr/bin/wineboot"
+debug              = "-all"                  # WINEDEBUG
+dll_overrides      = "winemenubuilder.exe=d" # Wine makes no menu entries of its own: MiOS writes them ([wincompat.toolkit])
+dxvk               = "wine-dxvk"             # Fedora's DXVK for Wine's prefixes; Wine's own vkd3d does Direct3D 12
+
+# The runtimes: one table each. kind = proton (unpacked once, shared read-only: runtimes_dir/<name>/<version>)
+# or steamrt (a Steam Linux Runtime; each person's umu_dir/<variant> gets its own copy, because
+# pressure-vessel writes into it). appid is what a Proton's toolmanifest.vdf asks for
+# (require_tool_appid): `runtimes install` takes the Steam Linux Runtimes the pinned Protons need.
+# latest = where the updater reads upstream's newest release:
+#   github = OWNER/REPO, asset = a regular expression for the archive, sums = one for the publisher's sum file
+#   steamrt = the image folder, track = the file naming upstream's newest stable build, file = the archive
+# sha256_from says who published the checksum. DXVK and VKD3D-Proton come inside each Proton as its
+# publisher ships them.
+[wincompat.runtimes.umu_proton]
+name               = "Proton (Valve), the umu build"
+kind               = "proton"
+publisher          = "Valve; built for umu by Open Wine Components"
+source             = "https://github.com/Open-Wine-Components/umu-proton/releases"
+version            = "UMU-Proton-11.0-2e"
+url                = "https://github.com/Open-Wine-Components/umu-proton/releases/download/UMU-Proton-11.0-2e/UMU-Proton-11.0-2e-x86_64.tar.gz"
+sha256             = "6c5c2fdcef91c5c2a604625ce75008e5a3bada1a5a3317db6dbff2f33211aa9a"
+sha256_from        = "publisher: GitHub release asset digest; the release's .sha512sum is checked too"
+sums_url           = "https://github.com/Open-Wine-Components/umu-proton/releases/download/UMU-Proton-11.0-2e/UMU-Proton-11.0-2e-x86_64.sha512sum"
+licence            = "BSD-3-Clause (Proton), LGPL-2.1 (Wine), several more inside"
+bake               = false                   # 1.4 GB unpacked and new every few weeks: installed on the machine, not in the image
+latest             = { github = "Open-Wine-Components/umu-proton", asset = '^UMU-Proton-[0-9.]+-[0-9a-z]+-x86_64\.tar\.gz$', sums = '^UMU-Proton-[0-9.]+-[0-9a-z]+-x86_64\.sha512sum$' }
+# Valve's Proton Experimental and Valve's numbered Protons for Steam games stay Steam's own (Steam
+# installs and updates them; MiOS does not change Steam). This build is the same Proton for
+# everything started outside Steam.
+
+[wincompat.runtimes.ge_proton]
+name               = "GE-Proton"
+kind               = "proton"
+publisher          = "GloriousEggroll"
+source             = "https://github.com/GloriousEggroll/proton-ge-custom/releases"
+version            = "GE-Proton11-16"
+url                = "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-16/GE-Proton11-16-x86_64.tar.gz"
+sha256             = "dc417e33fe61216e69bae03bea13cc0dba6296909c4ebfd8b165ce62f01cdf6d"
+sha256_from        = "publisher: GitHub release asset digest; the release's .sha512sum is checked too"
+sums_url           = "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-16/GE-Proton11-16-x86_64.sha512sum"
+licence            = "BSD-3-Clause (Proton), LGPL-2.1 (Wine), several more inside"
+bake               = false
+latest             = { github = "GloriousEggroll/proton-ge-custom", asset = '^GE-Proton[0-9]+-[0-9]+-x86_64\.tar\.gz$', sums = '^GE-Proton[0-9]+-[0-9]+-x86_64\.sha512sum$' }
+
+[wincompat.runtimes.steamrt4]
+name               = "Steam Linux Runtime 4.0"
+kind               = "steamrt"
+publisher          = "Valve"
+source             = "https://repo.steampowered.com/steamrt4/images/"
+appid              = "4183110"               # Proton 11 asks for it
+variant            = "steamrt4"              # its folder in umu_dir (umu's name)
+version            = "4.0.20261021.265997"
+url                = "https://repo.steampowered.com/steamrt4/images/4.0.20261021.265997/SteamLinuxRuntime_4.tar.xz"
+sha256             = "aa9dd1aab2173e65b631faae34b85e2c17fe323d941013154ddd2e1dce8a0910"
+sha256_from        = "publisher: SHA256SUMS beside the image"
+licence            = "Steam Runtime: many free licences (each package's own)"
+bake               = false
+latest             = { steamrt = "https://repo.steampowered.com/steamrt4/images", track = "latest-public-stable", file = "SteamLinuxRuntime_4.tar.xz" }
+
+[wincompat.runtimes.sniper]
+name               = "Steam Linux Runtime 3.0 (sniper)"
+kind               = "steamrt"
+publisher          = "Valve"
+source             = "https://repo.steampowered.com/steamrt3/images/"
+appid              = "1628350"               # Proton 8 to 10 ask for it
+variant            = "steamrt3"
+version            = "3.0.20261021.266025"
+url                = "https://repo.steampowered.com/steamrt3/images/3.0.20261021.266025/SteamLinuxRuntime_sniper.tar.xz"
+sha256             = "86956ad0ee62e89134f5e30359cd1019d1ecb614c7b677dad82d4d00f51a2696"
+sha256_from        = "publisher: SHA256SUMS beside the image"
+licence            = "Steam Runtime: many free licences (each package's own)"
+bake               = false
+latest             = { steamrt = "https://repo.steampowered.com/steamrt3/images", track = "latest-public-stable", file = "SteamLinuxRuntime_sniper.tar.xz" }
+
+[wincompat.runtimes.soldier]
+name               = "Steam Linux Runtime 2.0 (soldier)"
+kind               = "steamrt"
+publisher          = "Valve"
+source             = "https://repo.steampowered.com/steamrt2/images/"
+appid              = "1391110"               # Proton 5.13 to 7 ask for it
+variant            = "steamrt2"
+version            = "2.0.20261021.266042"
+url                = "https://repo.steampowered.com/steamrt2/images/2.0.20261021.266042/SteamLinuxRuntime_soldier.tar.xz"
+sha256             = "996cba505a481b3192cf107562f021fe4650d796ee58acc95256c4feb2dcf62e"
+sha256_from        = "publisher: SHA256SUMS beside the image"
+licence            = "Steam Runtime: many free licences (each package's own)"
+bake               = false
+latest             = { steamrt = "https://repo.steampowered.com/steamrt2/images", track = "latest-public-stable", file = "SteamLinuxRuntime_soldier.tar.xz" }
+
+# protontricks: Fedora's package is 1.14.1, upstream's newest is 1.15.2. The pinned wheel from PyPI
+# goes into the image instead (its dependencies vdf and Pillow are Fedora packages, [packages.steam]).
+# winetricks is Fedora's package: 20260125 is upstream's newest release.
+[wincompat.tools.protontricks]
+version            = "1.15.2"
+url                = "https://files.pythonhosted.org/packages/a6/e3/b524d83777e2ebc0ec267077ab175a2853e8c240738d9dbb136a9c4aff76/protontricks-1.15.2-py3-none-any.whl"
+sha256             = "7951835aa6ca61184915b535aefb59665f56da4a5f4d649057cb2951533288e0"
+sha256_from        = "publisher: PyPI file digest"
+dest               = "/usr/lib/mios/protontricks"           # pip --target; /usr/bin/protontricks and protontricks-launch run it
+latest             = { pypi = "protontricks" }
+
+[wincompat.tools.winetricks]
+package            = "winetricks"
+min_version        = "20260125"
+
+[wincompat.tools.umu_launcher]
+package            = "umu-launcher"          # Terra; upstream's newest release on 5 December 2026
+min_version        = "1.4.4"
+
+# The updater: mios-wincompat-update.timer runs `mios-wincompat update` as root.
+[wincompat.updater]
+enable             = true
+on_calendar        = "daily"
+randomized_delay   = "2h"
+check_user         = "mios"                  # the throwaway prefix of the check runs as this system account, never as root
+check_timeout_s    = 600
+keep_versions      = 2                       # older runtime versions kept for the people still running them
+github_api         = "https://api.github.com"
+pypi_api           = "https://pypi.org/pypi"
+
+# The toolkit on MiOS Linux: the programs of [field.toolkit.tools.*] with platform = "windows", the
+# same list the field drive and MiOS-Xbox take. Each person gets a copy of their own, because
+# PortableApps.com programs keep their settings in their own folders (that is what makes them
+# portable); the checked downloads (cache_dir) and the runtimes are shared and read-only.
+# <home_dir>/toolkit/drive   the toolkit as on the drive: Start.exe, PortableApps/, Programs/
+# <home_dir>/toolkit/<runtime>  one Wine prefix per runtime (a prefix belongs to one Wine build);
+#                           the drive is drive_letter in each of them
+# Launcher entries: <entries_dir>/<entry_prefix><tool>.desktop with the program's own icon; the
+# launcher, the dock and its search read them (XDG data dirs).
+[wincompat.toolkit]
+enable             = true
+source             = "field.toolkit"         # the list: [<source>.tools.*], platform = "windows"
+platform           = "windows"
+dir                = "toolkit"               # under home_dir
+drive_letter       = "p"                     # the toolkit's drive in every prefix
+entries_dir        = ".local/share/applications"
+icons_dir          = ".local/share/icons/hicolor/128x128/apps"
+entry_prefix       = "mios-toolkit-"
+icon_sizes         = ["128", "75", "32"]     # PortableApps.com icons, App/AppInfo/appicon_<size>.png, largest first
+fallback_icon      = "wine"
+# The PortableApps.com Platform may update a program itself, into the person's own copy; the next pin that
+# moves unpacks the pinned version over it again.
+# What each [field.toolkit.categories] name is in the desktop's menu categories (freedesktop.org).
+categories         = { repair = "System;", disks = "System;Filesystem;", backup = "System;Archiving;", passwords = "System;Security;", malware = "System;Security;", hardware = "System;Monitor;", drivers = "System;", files = "Utility;" }
+
+# ----------------------------------------------------------------------------
+# [android]: Android apps on the MiOS desktop (Waydroid) and the tools for Android devices.
+# /usr/libexec/mios/mios-waydroid (library usr/lib/mios/mios_waydroid.py):
+#   fetch      root: the pinned system and vendor images, checked against the sha256 Waydroid's own
+#              OTA list publishes (its "id"), unpacked into images_dir/<version>
+#   validate   the unpacked images are what the pins say (ext4 system and vendor, build fingerprint)
+#   init       root: `waydroid init -f -i <that folder>`: Waydroid never downloads by itself
+#   update     root (mios-waydroid-update.timer): moves the pins to the channel's newest build after
+#              fetch and validate pass; the next init takes it
+#   share USER root: the person's folders inside Android's storage (bind mounts), clipboard by wl-clipboard
+# Android apps appear in the launcher by themselves: Waydroid writes an entry for each one into the
+# person's .local/share/applications while their session runs.
+[android]
+enable             = true
+
+[android.waydroid]
+images_dir         = "/var/lib/mios/waydroid/images"
+gapps              = false                   # no Google apps: the VANILLA system image ("true" takes GAPPS)
+ota                = "https://ota.waydro.id"
+pins_file          = "/etc/mios/mios.d/61-waydroid-pins.toml"
+min_free_mb        = 4096                    # fetch stops below this much free space in images_dir
+share_clipboard    = true                    # Waydroid's clipboard service (python3-pyclip, wl-clipboard)
+share_folders      = ["DOCUMENTS", "DOWNLOAD", "PICTURES", "MUSIC", "VIDEOS"]   # XDG user folders, bind-mounted into Android's storage
+data_dir           = ".local/share/waydroid/data/media/0"   # Android's storage in a person's home
+android_folders    = { DOCUMENTS = "Documents", DOWNLOAD = "Download", PICTURES = "Pictures", MUSIC = "Music", VIDEOS = "Movies" }
+
+[android.waydroid.system]
+channel            = "system/lineage/waydroid_x86_64"
+romtype            = "VANILLA"               # GAPPS when [android.waydroid].gapps
+version            = "lineage-20.0-20260927"
+file               = "lineage-20.0-20260927-VANILLA-waydroid_x86_64-system.zip"
+url                = "https://sourceforge.net/projects/waydroid/files/images/system/lineage/waydroid_x86_64/lineage-20.0-20260927-VANILLA-waydroid_x86_64-system.zip/download"
+sha256             = "053552725bf4ae25e2d3f7e6f1947203294aa9d73dc17fe1f3abe646e5d3bd8a"
+sha256_from        = "publisher: Waydroid's OTA list (id)"
+size               = 847449341
+image              = "system.img"
+android            = "13"                    # LineageOS 20 is Android 13
+
+[android.waydroid.vendor]
+channel            = "vendor/waydroid_x86_64"
+romtype            = "MAINLINE"
+version            = "lineage-20.0-20261022"
+file               = "lineage-20.0-20261022-MAINLINE-waydroid_x86_64-vendor.zip"
+url                = "https://sourceforge.net/projects/waydroid/files/images/vendor/waydroid_x86_64/lineage-20.0-20261022-MAINLINE-waydroid_x86_64-vendor.zip/download"
+sha256             = "91663c337013145208b6c533d7e1fa2a915a9864ddc8fc56966f40cd759648ac"
+sha256_from        = "publisher: Waydroid's OTA list (id)"
+size               = 189818691
+image              = "vendor.img"
+
+[android.waydroid.updater]
+enable             = true
+on_calendar        = "weekly"
+randomized_delay   = "6h"
+
+# adb and fastboot (android-tools, Fedora) and scrcpy (Terra; upstream's newest release on
+# 5 December 2026) for Android devices on USB or the network. MiOS-Field's toolkit holds no Android
+# program, so nothing more is needed on the Android side for it.
+[android.tools]
+packages           = ["android-tools", "scrcpy"]
+min_versions       = { android-tools = "37.0.0", scrcpy = "5.0.1" }
 
 [dotfiles]
 
