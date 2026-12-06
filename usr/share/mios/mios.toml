@@ -20882,6 +20882,7 @@ seat_side = [
   "mios-ttyd-powershell",       # browser pty
   "mios-gdm-remote",            # on-demand remote-login GDM started by mios-rdp gnome
   "mios-compositor",            # keeps the screen smooth: priority and cores of the running compositors
+  "mios-keys",                  # the person's trusted keys: their screens lock, and every machine keeps the 48-hour rule (ADR-0033)
 ]
 
 # ---- Workload mobility. Rationale: ADR-0017.
