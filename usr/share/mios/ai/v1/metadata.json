@@ -1,8 +1,8 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4750,
-  "total_metadata_entries": 3879,
-  "total_hints": 3872,
+  "total_files_scanned": 4752,
+  "total_metadata_entries": 3881,
+  "total_hints": 3874,
   "total_functions_indexed": 3176,
   "total_related_links": 8579,
   "entries": [
@@ -19754,6 +19754,24 @@
     {
       "path": "usr/lib/firewalld/ipsets/mios-cluster.xml",
       "hint": "The firewalld ipset of the K3s cluster's machines ([k3s].ipset in mios.toml): mios-k3s fills it with the tailnet IPv4s of [k3s].machines at every start and opens the K3s ports to it alone. Shipped empty so it exists before the first start without a firewalld reload.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/firewalld/policies/mios-pods-out.xml",
+      "hint": "Lets what the K3s pods send leave their zone mios-pods for the other networks (the internet, the tailnet, other machines' pods). It never reaches the host itself: the host is not ANY, and mios-pods opens only [k3s].pod_ports.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/firewalld/zones/mios-pods.xml",
+      "hint": "The firewalld zone of the K3s pods' and Services' ranges ([k3s].pod_zone in mios.toml): mios-k3s adds [k3s].cluster_cidr and service_cidr as its sources and opens [k3s].pod_ports in it (the API, the kubelet, DNS), so pods reach nothing else of their host. Pods talk to each other inside the zone; mios-pods-out lets them out. Shipped empty so the zone exists after a firewalld reload.",
       "related": [],
       "functions": [],
       "doc": null,

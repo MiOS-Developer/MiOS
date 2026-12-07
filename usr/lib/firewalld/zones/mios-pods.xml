@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AI-hint: The firewalld zone of the K3s pods' and Services' ranges ([k3s].pod_zone in mios.toml): mios-k3s adds [k3s].cluster_cidr and service_cidr as its sources and opens [k3s].pod_ports in it (the API, the kubelet, DNS), so pods reach nothing else of their host. Pods talk to each other inside the zone; mios-pods-out lets them out. Shipped empty so the zone exists after a firewalld reload. -->
+<zone>
+  <short>MiOS K3s pods</short>
+  <description>The pod and Service ranges of mios.toml [k3s]. Of the host only [k3s].pod_ports, opened by mios-k3s.</description>
+  <forward/>
+</zone>

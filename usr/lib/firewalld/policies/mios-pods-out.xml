@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AI-hint: Lets what the K3s pods send leave their zone mios-pods for the other networks (the internet, the tailnet, other machines' pods). It never reaches the host itself: the host is not ANY, and mios-pods opens only [k3s].pod_ports. -->
+<policy target="ACCEPT">
+  <short>MiOS K3s pods out</short>
+  <description>Traffic of the pods of mios.toml [k3s].pod_zone to the other zones, not to this host.</description>
+  <ingress-zone name="mios-pods"/>
+  <egress-zone name="ANY"/>
+</policy>

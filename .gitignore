@@ -689,6 +689,10 @@ usr/lib/firewalld/services/*
 !/usr/lib/firewalld/zones/
 usr/lib/firewalld/zones/*
 !/usr/lib/firewalld/zones/nm-shared.xml
+!/usr/lib/firewalld/zones/mios-pods.xml
+!/usr/lib/firewalld/policies/
+usr/lib/firewalld/policies/*
+!/usr/lib/firewalld/policies/mios-pods-out.xml
 !/usr/lib/firewalld/ipsets/
 usr/lib/firewalld/ipsets/*
 !/usr/lib/firewalld/ipsets/mios-*.xml
