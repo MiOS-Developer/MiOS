@@ -3,6 +3,7 @@
 # AI-hint: Lets every Flatpak app see the shared look and compiles the dconf and GSettings defaults of the desktop.
 # AI-related: mios-flatpak-init
 set -euo pipefail
+# shellcheck source=usr/lib/mios/log.sh
 for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mios/log.sh; do [ -r "$_mlog" ] && . "$_mlog" && break; done
 
 mios_log "'MiOS' ${MIOS_VERSION:-} locale + dark theme"

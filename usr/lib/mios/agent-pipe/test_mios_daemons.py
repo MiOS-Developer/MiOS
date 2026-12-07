@@ -496,7 +496,7 @@ class TestMiosAccountSync(unittest.TestCase):
                 patch.object(sync_mod.os, "access", return_value=etc_writable), \
                 patch.object(access, "save"), patch.object(sync_mod, "subprocess") as programs:
             programs.run.return_value = MagicMock(returncode=0)
-            report, _people = sync_mod.sync({"apply": list(apply), "groups": list(groups), "keep": list(keep)})
+            report, _people = sync_mod.sync({"apply": list(apply), "groups": list(groups), "keep": list(keep), "open_database": ()})
         calls = programs.run.call_args_list
         self.stdin = [c.kwargs["input"] for c in calls if c.kwargs["input"]]
         return report, [c.args[0] for c in calls]

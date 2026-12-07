@@ -324,7 +324,7 @@ def setUpModule():
 class TestMiosVectorDb(unittest.TestCase):
 
     def setUp(self):
-        self.conn_str = "postgresql://mios:mios@localhost:8432/mios"
+        self.conn_str = f"postgresql://mios:mios@localhost:{os.environ.get('MIOS_PORTS_PGVECTOR', '8600')}/mios"
         with psycopg.connect(self.conn_str) as conn:
             with conn.cursor() as cur:
                 cur.execute("DELETE FROM verb WHERE name LIKE 'test_verb_%%'")

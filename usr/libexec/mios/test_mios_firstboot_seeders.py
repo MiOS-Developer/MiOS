@@ -296,7 +296,8 @@ class TestPeopleSeed(unittest.TestCase):
 
     def test_after_the_first_start_the_database_decides(self) -> None:
         new, known = self.seed("0"), self.seed("1")
-        self.assertEqual(set(new) - set(known), {"guest", "[]"})  # mios.toml's people and the image's
+        self.assertEqual(set(new) - set(known), {"[]"})  # image list only on first start; [[autounattend.accounts]] never seeds login DB
+        self.assertNotIn("guest", new)
         for name, sql in known.items():
             for column in ("groups", "is_admin", "enabled"):
                 self.assertEqual(f"{column} = COALESCE(account.{column}," in sql, not name.startswith("agent-"), (name, column))

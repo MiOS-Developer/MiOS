@@ -8,6 +8,7 @@ import os
 import sys
 
 import mios_grounding as g
+from mios_pipe.context import time_window as _time_window
 
 _fails = 0
 
@@ -202,6 +203,31 @@ def t_principal_bind_mode():
     finally:
         os.environ.pop("MIOS_PRINCIPAL_BIND_MODE", None)
 
+def t_time_window():
+    ref = {"date": "2026-06-15", "timezone": "America/New_York"}
+    win, err = _time_window._validate_requested_time_window(
+        {"start_date": "2026-06-01", "end_date": "2026-06-15", "timezone": None},
+        ref,
+    )
+    check("time_window valid interval",
+          err == "" and win == {"start_date": "2026-06-01", "end_date": "2026-06-15", "timezone": "America/New_York"},
+          repr((win, err)))
+    win_bad, err_bad = _time_window._validate_requested_time_window(
+        {"start_date": "2026-06-16", "end_date": "2026-06-15", "timezone": "UTC"},
+        ref,
+    )
+    check("time_window rejects inverted interval", win_bad is None and "before it starts" in err_bad, repr((win_bad, err_bad)))
+    win_fut, err_fut = _time_window._validate_requested_time_window(
+        {"start_date": "2026-06-10", "end_date": "2026-06-20", "timezone": "UTC"},
+        ref,
+    )
+    check("time_window rejects future end date", win_fut is None and "Future" in err_fut, repr((win_fut, err_fut)))
+    win_tz, err_tz = _time_window._validate_requested_time_window(
+        {"start_date": "2026-06-01", "end_date": "2026-06-10", "timezone": "Mars/Olympus"},
+        ref,
+    )
+    check("time_window rejects invalid timezone", win_tz is None and bool(err_tz), repr((win_tz, err_tz)))
+
 def main():
     t_capability()
     t_host_os()
@@ -209,6 +235,7 @@ def main():
     t_env_block()
     t_env_grounding()
     t_principal_bind_mode()
+    t_time_window()
     print(f"\n{'ALL PASS' if _fails == 0 else str(_fails) + ' FAIL(S)'}")
     sys.exit(1 if _fails else 0)
 

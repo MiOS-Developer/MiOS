@@ -133,7 +133,7 @@ class Machine:
             env={"MIOS_PORTS_MCP_GATEWAY": str(self.port), "PATH": os.environ.get("PATH", "")},
             stdout=self.log, stderr=subprocess.STDOUT)
         for _ in range(300):
-            with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", self.port)):
+            with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", self.port), timeout=0.5):
                 return
             time.sleep(0.05)
         raise AssertionError("the gateway did not start: " + Path(self.log.name).read_text())

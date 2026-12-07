@@ -52,9 +52,15 @@ def main():
     os.environ.update(MIOS_VENDOR_TOML=path, MIOS_VENDOR_TOML_D=path + ".vendor.d",
         MIOS_HOST_TOML=path + ".host", MIOS_HOST_TOML_D=path + ".host.d",
         MIOS_USER_TOML=path + ".user", MIOS_USER_TOML_D=path + ".user.d")
+    saved_psycopg = sys.modules.get("psycopg", ...)
+    sys.modules["psycopg"] = None
     try:
         t_load_domains()
     finally:
+        if saved_psycopg is ...:
+            sys.modules.pop("psycopg", None)
+        else:
+            sys.modules["psycopg"] = saved_psycopg
         os.unlink(path)
         os.environ.clear()
         os.environ.update(saved_environment)

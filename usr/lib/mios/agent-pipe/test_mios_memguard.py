@@ -221,7 +221,7 @@ class TestMiosRedactDatabase(unittest.TestCase):
 
     def setUp(self):
         _check_pgvector_live()
-        self.conn_str = "postgresql://mios:mios@localhost:8432/mios"
+        self.conn_str = f"postgresql://mios:mios@localhost:{os.environ.get('MIOS_PORTS_PGVECTOR', '8600')}/mios"
         with psycopg.connect(self.conn_str) as conn:
             with conn.cursor() as cur:
                 cur.execute("DELETE FROM knowledge WHERE q = 'test_redact_q'")

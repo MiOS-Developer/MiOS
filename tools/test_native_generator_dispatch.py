@@ -7,8 +7,9 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-MIOSD = os.environ.get('MIOS_TEST_MIOSD', '/usr/bin/miosd')
-GEN = os.environ.get('MIOS_TEST_GEN', '/usr/bin/mios-gen')
+_NATIVE_DIR = os.environ.get('MIOS_NATIVE_BIN_DIR', '').split(',')[0].strip()
+MIOSD = os.environ.get('MIOS_TEST_MIOSD') or (str(Path(_NATIVE_DIR) / 'miosd') if _NATIVE_DIR and (Path(_NATIVE_DIR) / 'miosd').is_file() else '/usr/bin/miosd')
+GEN = os.environ.get('MIOS_TEST_GEN') or (str(Path(_NATIVE_DIR) / 'mios-gen') if _NATIVE_DIR and (Path(_NATIVE_DIR) / 'mios-gen').is_file() else '/usr/bin/mios-gen')
 
 class NativeGeneratorDispatch(unittest.TestCase):
     def setUp(self):
@@ -19,6 +20,7 @@ class NativeGeneratorDispatch(unittest.TestCase):
         vendor.mkdir(parents=True)
         shutil.copy2(ROOT / 'usr/share/mios/mios.toml', vendor / 'mios.toml')
         shutil.copytree(ROOT / 'usr/share/containers/systemd', self.root / 'usr/share/containers/systemd')
+        shutil.copytree(ROOT / 'usr/lib/sysusers.d', self.root / 'usr/lib/sysusers.d')
         self.env = {k: v for k, v in os.environ.items() if not k.startswith('MIOS_')}
         self.env.update(MIOS_ROOT=str(self.root), MIOS_GEN_BIN=GEN, MIOS_USER_TOML=str(self.root/'no-user.toml'))
 

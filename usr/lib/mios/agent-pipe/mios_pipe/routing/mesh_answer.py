@@ -45,7 +45,11 @@ PROCESSOR_VOICE = _cfg_num(_DISPATCH_TOML, "MIOS_DISPATCH_OWN_WORDS_ON_PROCESSOR
 CHECKED = _cfg_num(_DISPATCH_TOML, "MIOS_DISPATCH_PARTS_CHECKED", "parts_checked", True,
                    cast=lambda value: str(value).lower() in ("1", "true"))
 # What the person sees while the sections are written and checked ([dispatch].parts_progress and the two after it).
-PROGRESS = {key: str(_DISPATCH_TOML.get(f"parts_{key}") or "") for key in ("progress", "checking", "again")}
+PROGRESS = {
+    "progress": str(_DISPATCH_TOML.get("parts_progress") or ""),
+    "checking": str(_DISPATCH_TOML.get("parts_checking") or ""),
+    "again": str(_DISPATCH_TOML.get("parts_again") or ""),
+}
 CONNECT_S = 2.0
 _DONE = _sse_done()
 _VOICE = (

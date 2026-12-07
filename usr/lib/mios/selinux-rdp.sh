@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # AI-hint: Register the layered SSOT GNOME RDP port with its existing SELinux type, without retagging another service or range.
 # AI-related: automation/38-selinux.sh, usr/libexec/mios/mios-rdp, usr/share/mios/mios.toml [remote.gnome] [ports]
 # AI-functions: _mios_selinux_tcp_matches, mios_selinux_rdp_port
@@ -17,7 +18,7 @@ _mios_selinux_tcp_matches() {
 }
 
 mios_selinux_rdp_port() {
-    local getter="$1" key port all local_table matches local_matches type range owned=0
+    local getter="$1" key port all local_table matches local_matches type _range owned=0
     # WSL/PRoot and other SELinux-free guests have no port policy to register.
     command -v getenforce >/dev/null 2>&1 || return 0
     [[ "$(getenforce)" != Disabled ]] || return 0
@@ -39,7 +40,7 @@ mios_selinux_rdp_port() {
     local_table="$(semanage port -C -l)" || return 1
     matches="$(_mios_selinux_tcp_matches "$port" <<<"$all")"
     local_matches="$(_mios_selinux_tcp_matches "$port" <<<"$local_table")"
-    while read -r type range; do
+    while read -r type _range; do
         [[ -n "$type" ]] || continue
         if [[ "$type" != gnome_remote_desktop_port_t ]]; then
             echo "GNOME RDP: TCP $port has an existing local SELinux owner; preserving it" >&2
@@ -47,7 +48,7 @@ mios_selinux_rdp_port() {
         fi
     done <<<"$local_matches"
     [[ -n "$matches" ]] || { echo 'GNOME RDP: port policy lookup returned no range' >&2; return 1; }
-    while read -r type range; do
+    while read -r type _range; do
         case "$type" in
             gnome_remote_desktop_port_t) owned=1 ;;
             unreserved_port_t|ephemeral_port_t) ;;

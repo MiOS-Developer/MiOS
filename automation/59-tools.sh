@@ -121,8 +121,9 @@ PY
 mios_install_open_terminal
 # END MIOS OPEN TERMINAL INSTALL
 
-# shellcheck source=automation/lib/upstream-latest.sh
 source "${SCRIPT_DIR}/lib/upstream-latest.sh"
+# Populated by mios_pinned_asset (external source not followed without -x).
+mios_pin_version="" mios_pin_file="" mios_pin_sha="" mios_pin_url=""
 # _cs_fetch_rpm IMAGE DIR: fetch the RPM of the release IMAGE names (":latest" ->
 # upstream's newest) into DIR. Sets _cs_version, _cs_rpm, _cs_sha and _cs_url.
 _cs_fetch_rpm() {

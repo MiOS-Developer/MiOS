@@ -801,15 +801,25 @@ class TestMiosDbConfig(unittest.TestCase):
                 del os.environ["MIOS_DB_AUTHORITATIVE"]
             mios_db_config.clear_cache()
 
+    @patch("mios_pipe.routing.verbcatalog._load_verb_catalog_from_db")
     @patch("mios_toml.load_merged")
     @patch("mios_db_config.load_db_config")
-    def test_zero_divergence_on_seeded_tree(self, mock_db_config, mock_load):
+    def test_zero_divergence_on_seeded_tree(self, mock_db_config, mock_load, mock_db_verbs):
         import mios_toml
         import mios_pipe.routing.verbcatalog as vc
 
         vendor_data = mios_toml.load_vendor()
         mock_load.return_value = vendor_data
         mock_db_config.return_value = vendor_data
+        with patch("threading.Thread"):
+            prev_unreachable = vc._DB_UNREACHABLE
+            vc._DB_UNREACHABLE = True
+            try:
+                seed_cat = vc._load_verb_catalog()
+            finally:
+                vc._DB_UNREACHABLE = prev_unreachable
+        mock_db_verbs.return_value = seed_cat
+        mios_db_config.reset_divergences()
 
         mios_db_config.reset_divergences()
 

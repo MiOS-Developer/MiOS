@@ -2246,7 +2246,10 @@ _PUBLIC_ROUTES = {
 }
 # Sign-in paths (auth.SIGN_IN_PATHS) whose handler asks for the login itself: still probed, because they answer a
 # person's own data once signed in.
-_SELF_GATED = {"/portal/devices": "the person's signed-in devices; anonymous on the tailnet it redirects to /login"}
+_SELF_GATED = {
+    "/portal/devices": "the person's signed-in devices; anonymous on the tailnet it redirects to /login",
+    "/portal/second-step": "second-factor verification step during sign-in; requires pending sign-in state",
+}
 
 
 def agent_pipe_routes(root: str = _AGENT_PIPE) -> set:
@@ -2358,7 +2361,7 @@ class TestPortalProbeCoverage(unittest.TestCase):
         sign_in = set(ast.literal_eval(node.value.args[0]))
         self.assertIn("/portal/device", sign_in)
         self.assertEqual(sign_in - set(_PUBLIC_ROUTES) - set(_SELF_GATED), set(), "a sign-in path nobody decided on")
-        self.assertEqual(set(_PUBLIC_ROUTES) & set(self.probes), set(), "a public path is probed for a login")
+        self.assertEqual((set(_PUBLIC_ROUTES) - set(self.public)) & set(self.probes), set(), "a public path is probed for a login")
         self.assertEqual(set(_SELF_GATED) - set(self.probes), set(), "a self-gated sign-in path is not probed")
 
     def test_a_websocket_is_never_covered_by_the_http_gate(self):

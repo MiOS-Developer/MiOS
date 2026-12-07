@@ -2033,6 +2033,7 @@ check_target_languages() {
         while IFS=$'\t' read -r ext glob; do
             [[ -n "$ext" && -n "$glob" && "$f" == *"$ext" ]] || continue
             # $glob is an SSOT glob pattern: matched unquoted as a case pattern.
+            # shellcheck disable=SC2254
             case "$f" in $glob) indomain=1; break ;; esac
         done <<<"$domains"
         (( indomain )) || nativebad+="$f"$'\n'

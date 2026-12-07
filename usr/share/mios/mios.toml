@@ -5014,7 +5014,6 @@ unconsumed = [
     # WS-SEC (task_152 / ACCT-02): the PostgresOS security schema was declared
     # ahead of its readers. Nothing in the tree mentions these six at all.
     { table = "mios_security.fido2_keys",            reason = "task_152 WS-SEC: declared ahead of the FIDO2 enrolment path" },
-    { table = "mios_security.usb_rules",             reason = "task_152 WS-SEC: declared ahead of the USBGuard rule sync" },
     { table = "mios_security.headscale_users",       reason = "task_152 WS-SEC: declared ahead of the headscale control-plane sync" },
     { table = "mios_security.headscale_preauth_keys", reason = "task_152 WS-SEC: declared ahead of the headscale control-plane sync" },
     { table = "mios_security.headscale_acl_rules",   reason = "task_152 WS-SEC: declared ahead of the headscale control-plane sync" },
@@ -14482,7 +14481,7 @@ non_addressable = [
   "k3s_api", "k3s_etcd", "k3s_etcd_peer", "k3s_vxlan", "k3s_kubelet", "kube_vip_metrics", "mcp", "model_router", "opencode_gateway", "oscontrol",
   "otelcol_otlp", "piper", "portal_tailnet", "pxe_hub_api", "radosgw", "rdp", "rdp_gnome", "redis", "registry", "registry_internal",
   "windows_rdp", "ssh_wsl",
-  "ssh", "ssh_ca", "tailnet_https", "ttyd_bash", "ttyd_powershell", "whisper", "open_terminal",
+  "ssh", "ssh_ca", "ide_ssh", "tailnet_https", "ttyd_bash", "ttyd_powershell", "whisper", "open_terminal",
   "sunshine_https", "sunshine", "sunshine_web", "sunshine_video", "sunshine_control", "sunshine_audio",
   "sunshine_rtsp", "steam_stream_udp", "steam_remote_play", "steam_stream_tcp",
   "vnc", "vnc_live",
@@ -15085,7 +15084,7 @@ poll_interval_ms = 1000
 # letter series (alpha tags) never match git_shapes.
 image_shapes = ['^\d+$', '^v\d+$', '^pg\d+$', '^\d+\.\d+$', '^v?\d+\.\d+\.\d+$']
 git_shapes   = ['^v?\d+(\.\d+)*$', '^[A-Z]\d+(\.\d+)*$']
-pinned_refs  = []   # lowercase download-URL substrings deliberately pinned to a release (read by
+pinned_refs  = ["podman-container-tools/podman/releases/download/v6.2.0"]   # lowercase download-URL substrings deliberately pinned to a release (read by
                     # usr/libexec/mios/mios-version-lint); none: the Windows OpenSSH download now floats
 # Path globs mios-version-lint never reads. .devloop/handoff holds frozen trial records (the exact
 # image a host trial ran); they ship nowhere and are evidence, like the *.md/*.json records beside them.
@@ -25867,6 +25866,8 @@ unit = [
     "tests/test-ai-tool-catalogue.py",
     "tests/test-arm-blade-ssh-proot.py",
     "tests/test-desktop-session-features.py",
+    "tests/test-ide-ssh.py",
+    "tests/test-mios-xbox-field-media.py",
 ]
 # Fitness functions over the whole tree. Slowest, so they run last.
 gate = [
@@ -26932,6 +26933,7 @@ Restart = "on-failure"
 RestartSec = 3
 
 [user_units."mios-wallpaper.service".Unit]
+comment = "# AI-hint: Systemd user service running the shared Windows and Linux living wallpaper daemon.\n# AI-related: tools/native/mios-wallpaperd, usr/share/mios/mios.toml [user_units.\"mios-wallpaper.service\"]"
 Description = "MiOS shared Windows and Linux living wallpaper"
 PartOf = "mios-desktop.target"
 After = "graphical-session.target"
@@ -32008,6 +32010,7 @@ UMask = '0077'
 WantedBy = 'mios-desktop.target'
 
 [user_units."mios-steam-bridge.service".Unit]
+comment = "# AI-hint: Systemd user service forwarding Steam desktop notifications to the MiOS notification bridge.\n# AI-related: usr/libexec/mios/mios-steam-notify-bridge, usr/share/mios/mios.toml [user_units.\"mios-steam-bridge.service\"]"
 Description = 'MiOS Steam Notification Bridge'
 PartOf = 'mios-desktop.target'
 After = 'graphical-session.target'
@@ -32155,6 +32158,7 @@ ExecStart = '/usr/libexec/mios/mios-wslg-env-import'
 WantedBy = 'default.target'
 
 [user_units."xdg-desktop-portal-hyprland.service.d/10-mios-restart.conf".Service]
+comment = "# AI-hint: Always restart xdg-desktop-portal-hyprland after a short delay so ScreenCast survives transient portal exits.\n# AI-related: usr/share/mios/mios.toml [user_units.\"xdg-desktop-portal-hyprland.service.d/10-mios-restart.conf\"]"
 Restart = 'always'
 RestartSec = '1'
 

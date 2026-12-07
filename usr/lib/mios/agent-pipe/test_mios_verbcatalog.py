@@ -53,7 +53,10 @@ class VerbCatalogTest(unittest.TestCase):
             "w", suffix=".toml", delete=False, encoding="utf-8")
         cls._tmp.write(SYNTH_TOML)
         cls._tmp.close()
+        cls._prev_env = {k: os.environ.get(k) for k in ("MIOS_TOML", "MIOS_VENDOR_TOML", "MIOS_VENDOR_TOML_D")}
         os.environ["MIOS_TOML"] = cls._tmp.name
+        os.environ["MIOS_VENDOR_TOML"] = cls._tmp.name
+        os.environ["MIOS_VENDOR_TOML_D"] = ""
         VC.configure(CATALOG_FAIL_MODE="warn")
         VC._DB_UNREACHABLE = True
         cls.cat = VC._load_verb_catalog()
@@ -62,6 +65,11 @@ class VerbCatalogTest(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        for k, v in cls._prev_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
         try:
             os.unlink(cls._tmp.name)
         except OSError:
@@ -198,6 +206,10 @@ class TestMiosBuildCatalog(unittest.TestCase):
         self._modules = patch.dict(sys.modules)
         self._modules.start()
         self.addCleanup(self._modules.stop)
+        libexec = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "libexec", "mios"))
+        self._path = patch.object(sys, "path", [libexec] + list(sys.path))
+        self._path.start()
+        self.addCleanup(self._path.stop)
 
     def test_seeding_and_materializing(self):
         mock_conn = MagicMock()

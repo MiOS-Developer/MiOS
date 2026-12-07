@@ -181,9 +181,10 @@ class TestFedoraProvisioning(unittest.TestCase):
                          self._args("--dnf-packages"))
 
     def test_all_exporter_entrypoints_work_with_the_shipped_ssot(self):
-        for option in ("--dnf-repos", "--dnf-options", "--dnf-packages", "--fedora-image"):
-            with contextlib.redirect_stdout(io.StringIO()) as out:
-                self.assertEqual(0, MOD.main([option]), option)
+        with mock.patch.dict(os.environ, {"MIOS_DRIFT_ROOT": str(_ROOT)}):
+            for option in ("--dnf-repos", "--dnf-options", "--dnf-packages", "--fedora-image"):
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(0, MOD.main([option]), option)
             self.assertTrue(out.getvalue().strip(), option)
         pkgs = MOD.fedora_arguments(_ROOT, MOD._load(_ROOT), "--dnf-packages")
         self.assertEqual(len(pkgs), len(set(pkgs)))
@@ -864,6 +865,7 @@ sys.exit(int(status))
                 self.assertTrue(ran, result.stdout + result.stderr)
                 self.assertIn(f"Portal smoke backend ready at http://localhost:{port}/", result.stdout)
                 with socket.socket() as probe:
+                    probe.settimeout(0.5)
                     self.assertNotEqual(0, probe.connect_ex(("127.0.0.1", port)))
 
     def test_an_occupied_endpoint_never_runs_the_builder_or_reuses_its_owner(self):

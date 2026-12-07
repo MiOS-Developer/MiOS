@@ -50,10 +50,14 @@ def allow(ask, phone, **headers):
     return ask("/portal/devices", urlencode({"number": phone.number, "allow": button[1].decode()}), **headers)[2] if button else page[2]
 
 
+async def _offline_device(address):
+    return (f"A program on this machine ({address})", []) if address.startswith("uid ") else (address, [])
+
+
 def run(shared):
     label = f"(shared login: {shared})"
     ttl = portal_tests._VENDOR["portal"]["device_ttl"]
-    with portal_tests._LiveAgentPipe(shared) as pipe, mock.patch.dict(portal._PORTAL_TOML, {"portal": {"device_ttl": ttl}}):
+    with portal_tests._LiveAgentPipe(shared) as pipe, mock.patch.dict(portal._PORTAL_TOML, {"portal": {"device_ttl": ttl}}), mock.patch.object(auth, "device", _offline_device):
         def opened(session):
             return pipe.ask(pipe.tailnet, "/v1", Cookie=session)[0] == 200
 
@@ -459,7 +463,7 @@ if __name__ == "__main__":
     home_network()
     key_file()
     stolen_phone()
-    with portal_tests._LiveAgentPipe() as live:
+    with mock.patch.object(auth, "device", _offline_device), portal_tests._LiveAgentPipe() as live:
         website(live)
         database(live)
         number_is_no_code(live)
@@ -468,7 +472,7 @@ if __name__ == "__main__":
         copied_cookie(live, False)
         another_machine(live, False)
         locked_out(live)
-    with portal_tests._LiveAgentPipe(True) as live:
+    with mock.patch.object(auth, "device", _offline_device), portal_tests._LiveAgentPipe(True) as live:
         another_machine(live, True)
         copied_cookie(live, True)
     sys.exit(bool(portal_tests._fails))

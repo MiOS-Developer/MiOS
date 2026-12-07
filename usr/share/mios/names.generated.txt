@@ -16468,6 +16468,7 @@ user_units.mios-gamepad-hypr3d.service.Service.Type  MIOS_USER_UNITS_MIOS_GAMEPA
 user_units.mios-gamepad-hypr3d.service.Service.ExecStart  MIOS_USER_UNITS_MIOS_GAMEPAD_HYPR3D_SERVICE_SERVICE_EXECSTART
 user_units.mios-gamepad-hypr3d.service.Service.Restart  MIOS_USER_UNITS_MIOS_GAMEPAD_HYPR3D_SERVICE_SERVICE_RESTART
 user_units.mios-gamepad-hypr3d.service.Service.RestartSec  MIOS_USER_UNITS_MIOS_GAMEPAD_HYPR3D_SERVICE_SERVICE_RESTARTSEC
+user_units.mios-wallpaper.service.Unit.comment  MIOS_USER_UNITS_MIOS_WALLPAPER_SERVICE_UNIT_COMMENT
 user_units.mios-wallpaper.service.Unit.Description  MIOS_USER_UNITS_MIOS_WALLPAPER_SERVICE_UNIT_DESCRIPTION
 user_units.mios-wallpaper.service.Unit.PartOf  MIOS_USER_UNITS_MIOS_WALLPAPER_SERVICE_UNIT_PARTOF
 user_units.mios-wallpaper.service.Unit.After  MIOS_USER_UNITS_MIOS_WALLPAPER_SERVICE_UNIT_AFTER
@@ -16802,6 +16803,7 @@ user_units.mios-pip-gravity.service.Service.RestrictSUIDSGID  MIOS_USER_UNITS_MI
 user_units.mios-pip-gravity.service.Service.LockPersonality  MIOS_USER_UNITS_MIOS_PIP_GRAVITY_SERVICE_SERVICE_LOCKPERSONALITY
 user_units.mios-pip-gravity.service.Service.UMask  MIOS_USER_UNITS_MIOS_PIP_GRAVITY_SERVICE_SERVICE_UMASK
 user_units.mios-pip-gravity.service.Install.WantedBy  MIOS_USER_UNITS_MIOS_PIP_GRAVITY_SERVICE_INSTALL_WANTEDBY
+user_units.mios-steam-bridge.service.Unit.comment  MIOS_USER_UNITS_MIOS_STEAM_BRIDGE_SERVICE_UNIT_COMMENT
 user_units.mios-steam-bridge.service.Unit.Description  MIOS_USER_UNITS_MIOS_STEAM_BRIDGE_SERVICE_UNIT_DESCRIPTION
 user_units.mios-steam-bridge.service.Unit.PartOf  MIOS_USER_UNITS_MIOS_STEAM_BRIDGE_SERVICE_UNIT_PARTOF
 user_units.mios-steam-bridge.service.Unit.After  MIOS_USER_UNITS_MIOS_STEAM_BRIDGE_SERVICE_UNIT_AFTER
@@ -16901,6 +16903,7 @@ user_units.mios-wslg-env.service.Service.comment_1  MIOS_USER_UNITS_MIOS_WSLG_EN
 user_units.mios-wslg-env.service.Service.Environment  MIOS_USER_UNITS_MIOS_WSLG_ENV_SERVICE_SERVICE_ENVIRONMENT
 user_units.mios-wslg-env.service.Service.ExecStart  MIOS_USER_UNITS_MIOS_WSLG_ENV_SERVICE_SERVICE_EXECSTART
 user_units.mios-wslg-env.service.Install.WantedBy  MIOS_USER_UNITS_MIOS_WSLG_ENV_SERVICE_INSTALL_WANTEDBY
+user_units.xdg-desktop-portal-hyprland.service.d/10-mios-restart.conf.Service.comment  MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_RESTART_CONF_SERVICE_COMMENT
 user_units.xdg-desktop-portal-hyprland.service.d/10-mios-restart.conf.Service.Restart  MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_RESTART_CONF_SERVICE_RESTART
 user_units.xdg-desktop-portal-hyprland.service.d/10-mios-restart.conf.Service.RestartSec  MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_RESTART_CONF_SERVICE_RESTARTSEC
 user_units.xdg-desktop-portal-hyprland.service.d/10-mios.conf.Unit.comment  MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_CONF_UNIT_COMMENT

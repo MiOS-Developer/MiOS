@@ -35,9 +35,10 @@ class TestSunshineCdi(unittest.TestCase):
         self.tool("toml", '#!/usr/bin/env python3\nimport json, os, sys\nprint(json.load(open(os.environ["CONFIG"]))[sys.argv[2]])\n'.replace(
             'print(json.load(open(os.environ["CONFIG"]))[sys.argv[2]])',
             'print(json.dumps(json.load(open(os.environ["CONFIG"]))[sys.argv[2]]))'))
-        self.tool("systemctl", '#!/bin/sh\nprintf "%s\\n" "$*" >> "$COMMANDS"\nif [ "$1" = list-units ]; then echo "user@1000.service loaded active running User Manager"; fi\n')
+        self.tool("systemctl", '#!/bin/sh\nprintf "systemctl %s\\n" "$*" >> "$COMMANDS"\nif [ "$1" = list-units ]; then echo "user@1000.service loaded active running User Manager"; exit 0; fi\nif [ "$1" = --user ]; then exit "${RELOAD_RC:-0}"; fi\n')
         self.tool("getent", '#!/bin/sh\necho "operator:x:1000:1000::/home/operator:/bin/bash"\n')
         self.tool("runuser", '#!/bin/sh\nprintf "%s\\n" "$*" >> "$COMMANDS"\nexit "$' + '{RELOAD_RC:-0}"\n')
+        self.tool("setpriv", '#!/bin/sh\nwhile [ "$#" -gt 0 ]; do case "$1" in --) shift; break ;; *) shift ;; esac; done\nexec "$@"\n')
         self.env = dict(os.environ, PATH=str(self.bin)+":"+os.environ["PATH"],
                         _MIOS_TOML_GET=str(self.bin/"toml"), CONFIG=str(self.config_file),
                         COMMANDS=str(self.log), MIOS_CDI_DIR=str(self.cdi),

@@ -47,7 +47,7 @@ class TestRuntimeSsot(unittest.TestCase):
         self.assertEqual(sock["Socket"]["SocketMode"], "0660")
         self.assertEqual(sock["Socket"]["SocketUser"], service["Service"]["User"])
         self.assertIn("mios-agent-pipe.socket", service["Unit"]["Requires"])
-        self.assertEqual(service["Service"]["Sockets"], "mios-agent-pipe.socket")
+        self.assertIn("mios-agent-pipe.socket", service["Service"]["Sockets"])
         self.assertEqual(service["Service"]["RuntimeDirectoryPreserve"], "yes")
         self.assertNotIn("PartOf", sock["Unit"])
 

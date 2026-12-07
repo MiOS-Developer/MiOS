@@ -663,19 +663,19 @@ impl Policy {
             .filter(|v| *v > 0 && *v <= 1_048_576)
             .ok_or("invalid SSOT native VRAM reserve")?;
         p.validate()?;
-        let stack = data
+        let ports = data
             .get("ports")
-            .and_then(|x| x.get("stack_id"))
+            .ok_or("ports.stack_id must be a nonnegative integer")?;
+        let stack = ports
+            .get("stack_id")
             .and_then(toml::Value::as_integer)
             .filter(|x| *x >= 0)
             .ok_or("ports.stack_id must be a nonnegative integer")?;
         let offset = stack
             .checked_mul(10000)
             .ok_or("port stack offset overflow")?;
-        let port = |key: &str| {
-            data.get("ports")
-                .and_then(|x| x.get(key))
-                .and_then(toml::Value::as_integer)
+        let port = |key: &str, val: Option<&toml::Value>| {
+            val.and_then(toml::Value::as_integer)
                 .and_then(|x| x.checked_add(offset))
                 .and_then(|x| u16::try_from(x).ok())
                 .filter(|x| *x != 0)
@@ -691,8 +691,8 @@ impl Policy {
         }
         Ok((
             p,
-            port("rpc_igpu")?,
-            port("llm_distributed")?,
+            port("rpc_igpu", ports.get("rpc_igpu"))?,
+            port("llm_distributed", ports.get("llm_distributed"))?,
             models.into(),
         ))
     }

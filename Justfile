@@ -151,19 +151,25 @@ drift-gate:
     @echo "[drift-gate] lint-shell"
     bash ./automation/lint-shell.sh
     @echo "[drift-gate] agent-pipe unit tests"
-    @cd ./usr/lib/mios/agent-pipe && fails=0; \
+    @root="$(pwd)"; export MIOS_VENDOR_TOML="$root/usr/share/mios/mios.toml" MIOS_VENDOR_TOML_D="$root/usr/lib/mios/mios.d" MIOS_TOML_ROOT="$root" MIOS_DRIFT_ROOT="$root" MIOS_DB_AUTHORITATIVE="0"; \
+        cd ./usr/lib/mios/agent-pipe && fails=0; \
         py_exec="python3"; [ -x /usr/lib/mios/agents/.venv/bin/python3 ] && py_exec="/usr/lib/mios/agents/.venv/bin/python3"; \
+        alt_py=""; if [ "$py_exec" != "python3" ] && ! "$py_exec" -c 'import textual' >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 && python3 -c 'import textual' >/dev/null 2>&1; then alt_py="python3"; fi; \
         for t in test_mios_*.py; do \
-            if "$py_exec" "$t" >/dev/null 2>&1; then echo "  [ OK ] $t"; \
+            run_py="$py_exec"; [ -n "$alt_py" ] && grep -qE '(^|[^A-Za-z0-9_])textual([^A-Za-z0-9_]|$)' "$t" 2>/dev/null && run_py="$alt_py"; \
+            if "$run_py" "$t" >/dev/null 2>&1; then echo "  [ OK ] $t"; \
             else echo "  [FAIL] $t"; fails=$((fails + 1)); fi; \
         done; \
         if [ "$fails" -gt 0 ]; then echo "[drift-gate] $fails test script failed" >&2; exit 1; fi; \
         echo "[drift-gate] all agent-pipe unit tests passed"
     @echo "[drift-gate] libexec unit tests"
-    @cd ./usr/libexec/mios && fails=0; \
+    @root="$(pwd)"; export MIOS_VENDOR_TOML="$root/usr/share/mios/mios.toml" MIOS_VENDOR_TOML_D="$root/usr/lib/mios/mios.d" MIOS_TOML_ROOT="$root" MIOS_DRIFT_ROOT="$root" MIOS_DB_AUTHORITATIVE="0"; \
+        cd ./usr/libexec/mios && fails=0; \
         py_exec="python3"; [ -x /usr/lib/mios/agents/.venv/bin/python3 ] && py_exec="/usr/lib/mios/agents/.venv/bin/python3"; \
+        alt_py=""; if [ "$py_exec" != "python3" ] && ! "$py_exec" -c 'import textual' >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 && python3 -c 'import textual' >/dev/null 2>&1; then alt_py="python3"; fi; \
         for t in test_mios_*.py; do \
-            if "$py_exec" "$t" >/dev/null 2>&1; then echo "  [ OK ] $t"; \
+            run_py="$py_exec"; [ -n "$alt_py" ] && grep -qE '(^|[^A-Za-z0-9_])textual([^A-Za-z0-9_]|$)' "$t" 2>/dev/null && run_py="$alt_py"; \
+            if "$run_py" "$t" >/dev/null 2>&1; then echo "  [ OK ] $t"; \
             else echo "  [FAIL] $t"; fails=$((fails + 1)); fi; \
         done; \
         if [ "$fails" -gt 0 ]; then echo "[drift-gate] $fails libexec test(s) failed" >&2; exit 1; fi
@@ -177,10 +183,13 @@ drift-gate:
         echo "  SKIP: cargo absent -- a unit without a golden snapshot will only fail in CI"; \
     fi
     @echo "[drift-gate] tools/ sibling unit tests"
-    @cd ./tools && fails=0; \
+    @root="$(pwd)"; export MIOS_VENDOR_TOML="$root/usr/share/mios/mios.toml" MIOS_VENDOR_TOML_D="$root/usr/lib/mios/mios.d" MIOS_TOML_ROOT="$root" MIOS_DRIFT_ROOT="$root" MIOS_DB_AUTHORITATIVE="0"; \
+        cd ./tools && fails=0; \
         py_exec="python3"; [ -x /usr/lib/mios/agents/.venv/bin/python3 ] && py_exec="/usr/lib/mios/agents/.venv/bin/python3"; \
+        alt_py=""; if [ "$py_exec" != "python3" ] && ! "$py_exec" -c 'import textual' >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 && python3 -c 'import textual' >/dev/null 2>&1; then alt_py="python3"; fi; \
         for t in test_*.py; do \
-            if "$py_exec" "$t" >/dev/null 2>&1; then echo "  [ OK ] $t"; \
+            run_py="$py_exec"; [ -n "$alt_py" ] && grep -qE '(^|[^A-Za-z0-9_])textual([^A-Za-z0-9_]|$)' "$t" 2>/dev/null && run_py="$alt_py"; \
+            if "$run_py" "$t" >/dev/null 2>&1; then echo "  [ OK ] $t"; \
             else echo "  [FAIL] $t"; fails=$((fails + 1)); fi; \
         done; \
         if [ "$fails" -gt 0 ]; then echo "[drift-gate] $fails tools test(s) failed" >&2; exit 1; fi

@@ -7,6 +7,7 @@ import asyncio
 import json
 import sys
 import types
+import unittest.mock as mock
 from urllib.parse import urlencode
 
 import mios_portal
@@ -792,7 +793,9 @@ def test_a_session_lasts_only_while_postgresql_says_so():
               and pipe.ask(pipe.local, "/portal/stats", Cookie=cookie.partition(";")[0])[0] == 200, got)
         pipe.store.down = False
         check("that cookie opens nothing through the tailnet", opened(cookie.partition(";")[0]) == (401, 403))
-    asked = asyncio.run(auth._db("SELECT 1"))
+    import psycopg
+    with mock.patch.object(psycopg.AsyncConnection, "connect", side_effect=OSError("db unreachable")):
+        asked = asyncio.run(auth._db("SELECT 1"))
     check("a question PostgreSQL cannot answer does not pause it for others", asked is None and not pg._pg_skip(), asked)
 
 def test_who_may_sign_in_through_the_tailnet():
@@ -1640,7 +1643,10 @@ def _git_fixture_readable(repo):
     for path in (repo, *repo.rglob("*")):
         if path.is_symlink():
             raise AssertionError("synthetic Git fixture contains a symlink")
-        _os.chmod(path, 0o755 if path.is_dir() or path.stat().st_mode & 0o111 else 0o644)
+        try:
+            _os.chmod(path, 0o755 if path.is_dir() or path.stat().st_mode & 0o111 else 0o644)
+        except FileNotFoundError:
+            pass
 
 def test_portal_status_write_spec():
     git = _shutil.which("git")

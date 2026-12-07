@@ -777,7 +777,8 @@ cmd_gnome() {
     [[ "$(id -u)" == 0 ]] || { log "gnome: needs root"; exit 1; }
     gnome_ready || { _gnome_unstamp; exit 0; }
     getent passwd "$GNOME_GRD_USER" >/dev/null || { log "gnome: no ${GNOME_GRD_USER} account (GNOME Remote Desktop sysusers)"; exit 1; }
-    local selinux_lib="$(dirname "${BASH_SOURCE[0]}")/../../lib/mios/selinux-rdp.sh"
+    local selinux_lib
+    selinux_lib="$(dirname "${BASH_SOURCE[0]}")/../../lib/mios/selinux-rdp.sh"
     [[ -r "$selinux_lib" ]] || { log "gnome: SELinux port helper missing"; exit 1; }
     # shellcheck disable=SC1090
     source "$selinux_lib"

@@ -772,7 +772,14 @@ fn scan(roots: &[String]) -> Result<ScanOutput, String> {
         let root = Path::new(root);
         for path in source_files(root, source_scope(root)?)? {
             let p = path.as_path();
-            let rel = p.to_string_lossy().replace('\\', "/");
+            let rel_path = p.strip_prefix(root).unwrap_or(p);
+            let rel = format!(
+                "/{}",
+                rel_path
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .trim_start_matches('/')
+            );
             if EXEMPT.iter().any(|x| rel.contains(x)) {
                 continue;
             }
