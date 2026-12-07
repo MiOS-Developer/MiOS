@@ -637,6 +637,14 @@ class TestBoundImageStore(unittest.TestCase):
         self.assertIn("planted unreadable Quadlet", output.getvalue())
 
 
+    def test_rootfs_container_without_image_or_store_passes_and_rejects_store(self):
+        rootfs = self.write("usr/share/containers/systemd/mios-home.container", "[Container]\nRootfs=/run/mios-home/root\n")
+        self.check(0)
+        self.write("usr/share/containers/systemd/mios-home.container", f"[Container]\nRootfs=/run/mios-home/root\nGlobalArgs=--storage-opt=additionalimagestore={self.STORE}\n")
+        self.check(1, "rootfs container must not use bootc")
+        os.unlink(rootfs)
+
+
 class TestNativeBackendContracts(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="mios-backend-contract-")

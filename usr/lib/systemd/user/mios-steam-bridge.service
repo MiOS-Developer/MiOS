@@ -1,3 +1,5 @@
+# AI-hint: Systemd user service forwarding Steam desktop notifications to the MiOS notification bridge.
+# AI-related: usr/libexec/mios/mios-steam-notify-bridge, usr/share/mios/mios.toml [user_units."mios-steam-bridge.service"]
 [Unit]
 Description=MiOS Steam Notification Bridge
 PartOf=mios-desktop.target

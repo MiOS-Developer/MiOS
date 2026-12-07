@@ -72,7 +72,7 @@ grandfathered = ["usr/share/containers/systemd/mios-open-webui.container:RAG_OPE
 enable = true
 fail_closed = true
 tables = ["agent_inbox", "agent_memory", "config_event", "directory_entry", "event", "fact_ledger", "gateway_sessions", "kanban", "knowledge", "log_digest", "mios_rag", "peer_reputation", "pending_action", "progress_ledger", "scratch", "session", "skill_invocation", "system_logs", "tasks", "threat_events", "tool_call"]
-exempt = ["account", "account_preference", "agent_keypair", "alias", "app_install", "appx_removal", "build_phase", "build_recipe", "capability_removal", "component_removal", "config_kv", "config_layer", "debloat_policy", "debloat_profile", "domain_verb", "drift_snapshot", "embeddings", "feature_removal", "feature_set", "mios_identity", "mios_security", "package_set", "person", "person_app_install", "person_device", "person_pref", "preset", "quota_ledger", "resolves_to", "run_template", "skill", "skill_tool_call", "sys_env", "system_config", "verb", "xbox_feature"]
+exempt = ["account", "account_preference", "agent_keypair", "alias", "app_install", "appx_removal", "build_phase", "build_recipe", "capability_removal", "component_removal", "config_kv", "config_layer", "debloat_policy", "debloat_profile", "domain_verb", "drift_snapshot", "embeddings", "feature_removal", "feature_set", "mios_identity", "mios_security", "package_set", "person", "portal_client", "portal_code", "portal_session", "person_app_install", "person_device", "person_pref", "preset", "quota_ledger", "resolves_to", "run_template", "skill", "skill_tool_call", "sys_env", "system_config", "verb", "xbox_feature"]
 [security.cosign]
 policy_mode = "matchRepository"
 [security.windows_binaries]
@@ -443,7 +443,7 @@ poll_interval_ms = 1000
 [build.float]
 image_shapes = ["^\\d+$", "^v\\d+$", "^pg\\d+$", "^\\d+\\.\\d+$", "^v?\\d+\\.\\d+\\.\\d+$"]
 git_shapes = ["^v?\\d+(\\.\\d+)*$", "^[A-Z]\\d+(\\.\\d+)*$"]
-pinned_refs = []
+pinned_refs = ["podman-container-tools/podman/releases/download/v6.2.0"]
 exempt_globs = [".devloop/handoff/*"]
 [build.bake_refs]
 quickshell = "latest"
@@ -2500,7 +2500,6 @@ axes = ["verdict", "intent"]
 [schema]
 unconsumed = [
 { table = "mios_security.fido2_keys", reason = "task_152 WS-SEC: declared ahead of the FIDO2 enrolment path" },
-{ table = "mios_security.usb_rules", reason = "task_152 WS-SEC: declared ahead of the USBGuard rule sync" },
 { table = "mios_security.headscale_users", reason = "task_152 WS-SEC: declared ahead of the headscale control-plane sync" },
 { table = "mios_security.headscale_preauth_keys", reason = "task_152 WS-SEC: declared ahead of the headscale control-plane sync" },
 { table = "mios_security.headscale_acl_rules", reason = "task_152 WS-SEC: declared ahead of the headscale control-plane sync" },
@@ -7337,7 +7336,7 @@ repo = "https://github.com/mios-developer/MiOS.git"
 bootstrap_repo = "https://github.com/mios-developer/mios-bootstrap.git"
 dev_loop_repo = "https://github.com/mios-developer/-dev-loop.git"
 micro_repo = "https://github.com/mios-developer/mios-micro.git"
-non_addressable = ["adguard_dns", "adguard_ui", "agent_pipe", "agent_share", "arbiter", "ceph_dashboard", "mcp_gateway", "cockpit_internal", "crawl4ai", "crawl4ai_internal", "field_live_chat", "firecrawl_internal", "hermes", "llm_heavy", "llm_light", "llm_distributed", "login_db", "login_db_api", "login_db_vote", "login_db_vote_peer", "node", "pgvector", "pgvector_internal", "chrome_cdp_worker", "cockpit_link", "cpu_node", "daemon_agent", "devpod_agent", "igpu", "win_llm_light", "firecrawl", "forge_ssh", "guacamole_web", "guacd", "open_webui_app", "open_webui_tailnet", "headscale", "hermes_dashboard", "llm_igpu", "rpc_igpu", "k3s_api", "k3s_etcd", "k3s_etcd_peer", "k3s_vxlan", "k3s_kubelet", "kube_vip_metrics", "mcp", "model_router", "opencode_gateway", "oscontrol", "otelcol_otlp", "piper", "portal_tailnet", "pxe_hub_api", "radosgw", "rdp", "rdp_gnome", "redis", "registry", "registry_internal", "windows_rdp", "ssh_wsl", "ssh", "ssh_ca", "tailnet_https", "ttyd_bash", "ttyd_powershell", "whisper", "open_terminal", "sunshine_https", "sunshine", "sunshine_web", "sunshine_video", "sunshine_control", "sunshine_audio", "sunshine_rtsp", "steam_stream_udp", "steam_remote_play", "steam_stream_tcp", "vnc", "vnc_live"]
+non_addressable = ["adguard_dns", "adguard_ui", "agent_pipe", "agent_share", "arbiter", "ceph_dashboard", "mcp_gateway", "cockpit_internal", "crawl4ai", "crawl4ai_internal", "field_live_chat", "firecrawl_internal", "hermes", "llm_heavy", "llm_light", "llm_distributed", "login_db", "login_db_api", "login_db_vote", "login_db_vote_peer", "node", "pgvector", "pgvector_internal", "chrome_cdp_worker", "cockpit_link", "cpu_node", "daemon_agent", "devpod_agent", "igpu", "win_llm_light", "firecrawl", "forge_ssh", "guacamole_web", "guacd", "open_webui_app", "open_webui_tailnet", "headscale", "hermes_dashboard", "llm_igpu", "rpc_igpu", "k3s_api", "k3s_etcd", "k3s_etcd_peer", "k3s_vxlan", "k3s_kubelet", "kube_vip_metrics", "mcp", "model_router", "opencode_gateway", "oscontrol", "otelcol_otlp", "piper", "portal_tailnet", "pxe_hub_api", "radosgw", "rdp", "rdp_gnome", "redis", "registry", "registry_internal", "windows_rdp", "ssh_wsl", "ssh", "ssh_ca", "ide_ssh", "tailnet_https", "ttyd_bash", "ttyd_powershell", "whisper", "open_terminal", "sunshine_https", "sunshine", "sunshine_web", "sunshine_video", "sunshine_control", "sunshine_audio", "sunshine_rtsp", "steam_stream_udp", "steam_remote_play", "steam_stream_tcp", "vnc", "vnc_live"]
 [generator]
 placeholders = ["FEDORA_VERSION", "MIOS_VERSION", "MIOS_VERSIONS_FEDORA", "MIOS_LLAMACPP_CPU_NODE_MODEL_FILE", "MIOS_LLAMACPP_CPU_NODE_CONTEXT", "MIOS_LLAMACPP_CPU_NODE_CACHE_TYPE", "MIOS_LLAMACPP_CPU_NODE_THREADS", "MIOS_LLAMACPP_HEAVY_MODEL_FILE", "MIOS_LLAMACPP_HEAVY_CONTEXT", "MIOS_LLAMACPP_HEAVY_CACHE_TYPE", "MIOS_LLAMACPP_HEAVY_DEVICE", "MIOS_LLAMACPP_HEAVY_DEVICE_GID", "MIOS_LLAMACPP_HEAVY_LLAMA_DEVICE", "MIOS_LLAMACPP_HEAVY_GPU_LAYERS", "MIOS_LLAMACPP_HEAVY_FIT_TARGET_MIB", "MIOS_PORTS_SUNSHINE", "MIOS_PORTS_SUNSHINE_WEB"]
 [versions]

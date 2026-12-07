@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
   "total_files_scanned": 4752,
-  "total_metadata_entries": 3876,
-  "total_hints": 3869,
+  "total_metadata_entries": 3879,
+  "total_hints": 3872,
   "total_functions_indexed": 3176,
-  "total_related_links": 8574,
+  "total_related_links": 8579,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -29588,6 +29588,18 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/user/mios-steam-bridge.service",
+      "hint": "Systemd user service forwarding Steam desktop notifications to the MiOS notification bridge.",
+      "related": [
+        "usr/libexec/mios/mios-steam-notify-bridge",
+        "usr/share/mios/mios.toml [user_units.\"mios-steam-bridge.service\"]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/user/mios-vnc-live.service",
       "hint": "wayvnc into the live MiOS session's own screen, for a connection that asks for it ([ports].vnc_live, [remote.vnc].share_live); same sign-in as mios-vnc.service, no output is added.",
       "related": [
@@ -29621,6 +29633,18 @@
       "path": "usr/lib/systemd/user/mios-wakeword.service",
       "hint": "Systemd user service running the Three-Stage Acoustic Wake-Word filter chain (RNNoise, Silero VAD, OpenWakeWord) for hands-free system activation.",
       "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/user/mios-wallpaper.service",
+      "hint": "Systemd user service running the shared Windows and Linux living wallpaper daemon.",
+      "related": [
+        "tools/native/mios-wallpaperd",
+        "usr/share/mios/mios.toml [user_units.\"mios-wallpaper.service\"]"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -29716,6 +29740,17 @@
       "hint": "Keeps a tmux pane (and the tmux session around it) alive when one process inside it is OOM-killed: only that process dies, not the whole pane scope.",
       "related": [
         "usr/share/mios/mios.toml [terminal]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/user/xdg-desktop-portal-hyprland.service.d/10-mios-restart.conf",
+      "hint": "Always restart xdg-desktop-portal-hyprland after a short delay so ScreenCast survives transient portal exits.",
+      "related": [
+        "usr/share/mios/mios.toml [user_units.\"xdg-desktop-portal-hyprland.service.d/10-mios-restart.conf\"]"
       ],
       "functions": [],
       "doc": null,

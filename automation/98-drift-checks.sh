@@ -534,6 +534,9 @@ check_no_hardcode() {
     local bin=""
     local _c
     for _c in "${MIOS_HARDCODE_LINT_BIN:-}" \
+              "${MIOS_NATIVE_BIN_DIR:+${MIOS_NATIVE_BIN_DIR}/mios-hardcode-lint}" \
+              "$ROOT/tools/native/target/x86_64-unknown-linux-musl/release/mios-hardcode-lint" \
+              "$ROOT/tools/native/target/x86_64-unknown-linux-musl/debug/mios-hardcode-lint" \
               "$ROOT/tools/native/target/release/mios-hardcode-lint" \
               "$ROOT/tools/native/target/debug/mios-hardcode-lint" \
               "$ROOT/tools/native/target/release/mios-hardcode-lint.exe" \

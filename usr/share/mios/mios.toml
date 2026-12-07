@@ -1629,6 +1629,9 @@ exempt = [
     "mios_security",
     "package_set",
     "person",
+    "portal_client",
+    "portal_code",
+    "portal_session",
     "person_app_install",
     "person_device",
     "person_pref",
@@ -5102,7 +5105,6 @@ denylist = [
     "mios_ctxpack",
     "mios_deliberate",
     "mios_embed_backfill",
-    "mios_persona",
     "mios_provider_translate",
     "mios_smartroute",
     "mios_worker_tools"
@@ -24440,7 +24442,7 @@ port_clean = [
 # Itemised shrink-only register of code files retaining retired ports (task_946 / LAW5-01).
 # Strictly limited to intentional cleanup routines (e.g. Setup-MiOSLanPortProxy.ps1) and regression test fixtures.
 # Any unlisted code file under usr/libexec/mios or usr/lib/mios containing a retired port FAILS the gate.
-max_retired_code_exemptions = 20
+max_retired_code_exemptions = 18
 retired_code_exemptions = [
   "usr/libexec/mios/Setup-MiOSLanPortProxy.ps1",
   "usr/lib/mios/agent-pipe/test_mios_a2a_client.py",
@@ -24454,9 +24456,7 @@ retired_code_exemptions = [
   "usr/lib/mios/agent-pipe/test_mios_endpoints.py",
   "usr/lib/mios/agent-pipe/test_mios_firewall.py",
   "usr/lib/mios/agent-pipe/test_mios_http_caps.py",
-  "usr/lib/mios/agent-pipe/test_mios_knowledge.py",
   "usr/lib/mios/agent-pipe/test_mios_kvgc.py",
-  "usr/lib/mios/agent-pipe/test_mios_memguard.py",
   "usr/lib/mios/agent-pipe/test_mios_pg.py",
   "usr/lib/mios/agent-pipe/test_mios_portal.py",
   "usr/lib/mios/agent-pipe/test_mios_route_reload.py",
@@ -26424,6 +26424,11 @@ scope = [
   "usr/libexec/mios/ux/gnome_extension.py", "usr/libexec/mios/ux/font_scaler.py",
   "usr/lib/mios/mios_mcp_federation.py", "usr/libexec/mios/mcp/sandbox.py",
   "usr/lib/mios/mios_oscontrol_client.py", "usr/lib/mios/mios_owui_accounts.py",
+  "usr/lib/mios/mios_access.py", "usr/lib/mios/mios_callers.py",
+  "usr/lib/mios/mios_fleet_peers.py", "usr/lib/mios/mios_people.py",
+  "usr/lib/mios/mios_settings.py", "usr/lib/mios/mios_sign_in.py",
+  "usr/lib/mios/mios_waydroid.py", "usr/lib/mios/mios_wincompat.py",
+  "usr/lib/mios/selinux-rdp.sh",
   "usr/lib/mios/ipc/varlink_activator.py", "usr/libexec/mios/ipc/shm_ring.py",
   "usr/libexec/mios/telemetry/log_archiver.py", "usr/libexec/mios/gpu_arbiter.py",
   "usr/libexec/mios/app/snapshot.py", "usr/libexec/mios/containers/native_storage.py",
@@ -26497,6 +26502,7 @@ scope = [
   "usr/libexec/mios/materialize-build-ctx.py",
   "usr/libexec/mios/build/liveiso.py", "usr/libexec/mios/boot/fastboot_mgr.py",
   "usr/libexec/mios/win/xbox/build.py", "usr/libexec/mios/win/xbox/fetch.py",
+  "usr/libexec/mios/win/xbox/field_media.py",
   "usr/libexec/mios/win/xbox/resolve_latest.py", "usr/libexec/mios/win/xbox/worker.py",
   "usr/share/mios/windows/build/MiOS-Xbox-Capture.ps1",
   "usr/share/mios/windows/build/MiOS-Xbox-Worker.ps1",

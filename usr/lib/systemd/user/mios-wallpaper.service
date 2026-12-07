@@ -1,3 +1,5 @@
+# AI-hint: Systemd user service running the shared Windows and Linux living wallpaper daemon.
+# AI-related: tools/native/mios-wallpaperd, usr/share/mios/mios.toml [user_units."mios-wallpaper.service"]
 [Unit]
 Description=MiOS shared Windows and Linux living wallpaper
 PartOf=mios-desktop.target

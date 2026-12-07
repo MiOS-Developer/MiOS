@@ -2328,7 +2328,7 @@ def check_bound_image_store() -> int:
             paths.extend(glob.glob(os.path.join(qdir, "*." + extension)))
             paths.extend(glob.glob(os.path.join(qdir, "*", "*." + extension)))
         for path in sorted(paths):
-            section, images, args = "", [], []
+            section, images, rootfs, args = "", [], [], []
             main_section = "Container" if path.endswith(".container") else "Image"
             with open(path, encoding="utf-8", errors="replace") as fh:
                 for line in fh:
@@ -2339,16 +2339,19 @@ def check_bound_image_store() -> int:
                         key, value = (part.strip() for part in line.split("=", 1))
                         if key == "Image":
                             images.append(value)
+                        elif key == "Rootfs":
+                            rootfs.append(value)
                         elif key == "GlobalArgs":
                             args.append(value)
-            definitions[os.path.basename(path)] = (path, images, args)
+            definitions[os.path.basename(path)] = (path, images, rootfs, args)
     if not definitions:
         bad.append("no system or user Quadlet image definitions found")
 
     expected_bound = {}
     firstboot = set()
-    for name, (path, images, args) in definitions.items():
-        if len(images) != 1 or not images[0]:
+    for name, (path, images, rootfs, args) in definitions.items():
+        has_rootfs = name.endswith(".container") and not images and len(rootfs) == 1 and bool(rootfs[0])
+        if not has_rootfs and (len(images) != 1 or not images[0]):
             bad.append(f"{name}: expected one nonempty Image= value")
             continue
         try:
@@ -2364,6 +2367,10 @@ def check_bound_image_store() -> int:
                 option = words[index + 1]
                 if option.startswith("additionalimagestore="):
                     stores.append(option.removeprefix("additionalimagestore="))
+        if has_rootfs:
+            if stores:
+                bad.append(f"{name}: rootfs container must not use bootc's image store")
+            continue
         is_firstboot = any(token and token in images[0] for token in tokens)
         is_user = os.path.basename(os.path.dirname(path)) == "users"
         if is_firstboot:

@@ -348,6 +348,7 @@ enable mios-self-heal.service
 # User SSH CA signer: exits 0 (inactive) unless [ssh.ca].enabled and this node is [ssh.ca].signer.
 enable mios-sign-in.socket
 enable mios-sign-in-helper.socket
+disable mios-sign-in-helper@.service
 enable mios-ssh-ca.service
 enable mios-ssh-host-cert.service
 # Mesh SSH trust on every node ([ssh.mesh]): the login's mesh identity, the Guacamole SSH key, a WSL guest's own host key.
