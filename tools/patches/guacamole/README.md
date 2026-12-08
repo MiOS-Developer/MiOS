@@ -156,3 +156,21 @@ after initializing graphics. The repaired image produced a real
 1280-by-720 desktop-layer PNG and exposed the SFTP filesystem. Also
 confirm changing either trust pin prevents video and the synthetic
 TLS reset case still yields an upstream error.
+
+### B550: first frame appears but the installed phone app freezes
+
+Measure several seconds of browser WebSocket traffic and check continuing
+Guacamole sync acknowledgements before calling the stream interactive. In
+a 390×844 comparison, the animated desktop at 1320×2392 and 30 Hz reached
+about 44 Mb/s of payload. The same private output at 840×1818 and 15 Hz
+filled the portrait viewport and sampled about 5 Mb/s with continued
+sync acknowledgements. Those are browser observations, not a measurement
+or sign-off on physical iPhone Safari.
+
+This is a reversible mitigation for the private, single-output desktop;
+it is not automatic guest resolution. Do not change the shared physical
+screen, restart the gateway, or remove TLS or PAM to apply it. Keep the
+original mode available for rollback, and do not change an occupied
+private session. Before making the mitigation persistent, verify touch
+and sustained rendering on the phone. A future adaptive path must not
+resize the shared screen or override another viewer's session.
