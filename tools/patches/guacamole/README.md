@@ -127,3 +127,6 @@ The --diagnose-tls-reset fixture causes a synthetic TCP reset within an
 authenticated loopback RFB read; confirm the numeric SSL_ERROR_SYSCALL
 class (5) is recorded and the browser still sees a generic upstream
 error.
+By comparison, --diagnose-tls-close sends ordinary TLS close_notify
+during a loopback frame read; it should log "backend closed the stream"
+rather than a syscall or protocol error.

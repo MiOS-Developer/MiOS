@@ -1,14 +1,15 @@
-"""Loopback Guacamole login and resize test: GUACD_PORT VNC_PORT [decoder.so] [--reject-resize|--browser-fit] [--raw] [--diagnose-encoding|--diagnose-tls-reset]."""
-import base64, ctypes, os, socket, ssl, struct, threading, sys, time
+"""Loopback Guacamole login and resize test: GUACD_PORT VNC_PORT [decoder.so] [--reject-resize|--browser-fit] [--raw] [--diagnose-encoding|--diagnose-tls-reset|--diagnose-tls-close]."""
+import base64, contextlib, ctypes, os, socket, ssl, struct, threading, sys, time
 guacd_port, vnc_port = map(int, sys.argv[1:3])
 reject_resize = "--reject-resize" in sys.argv[3:]
 browser_fit = "--browser-fit" in sys.argv[3:]
 raw_only = "--raw" in sys.argv[3:]
 diagnose_encoding = "--diagnose-encoding" in sys.argv[3:]
 diagnose_tls_reset = "--diagnose-tls-reset" in sys.argv[3:]
-diagnose_failure = diagnose_encoding or diagnose_tls_reset
+diagnose_tls_close = "--diagnose-tls-close" in sys.argv[3:]
+diagnose_failure = diagnose_encoding or diagnose_tls_reset or diagnose_tls_close
 assert not (diagnose_failure and (reject_resize or browser_fit))
-assert not (diagnose_encoding and diagnose_tls_reset)
+assert sum((diagnose_encoding, diagnose_tls_reset, diagnose_tls_close)) <= 1
 assert not (reject_resize and browser_fit)
 args = [arg for arg in sys.argv[3:] if not arg.startswith("--")]
 class NeatVncLayout(ctypes.Structure):
@@ -101,6 +102,14 @@ with socket.socket() as rfb:
                             post_frame_request.set()
                         if not advertised:
                             advertised=True
+                            if diagnose_tls_close:
+                                # Send the normal TLS close_notify while the
+                                # receiver is waiting for the rest of a frame.
+                                sec.sendall(struct.pack(">BBH",0,0,1)[:1])
+                                sec.settimeout(0.5)
+                                with contextlib.suppress(OSError):
+                                    sec.unwrap().close()
+                                break
                             if diagnose_tls_reset:
                                 # Exercise a real SSL_ERROR_SYSCALL with fake
                                 # credentials, using only this loopback socket.
@@ -214,7 +223,8 @@ with socket.socket() as rfb:
             raise service_errors[0]
         assert sizes==([] if browser_fit or diagnose_failure else [(800,600)]),sizes
         assert credential==[(b"dummy-user",b"dummy-password")],credential
-    if diagnose_tls_reset: print("PASS browser receives a generic upstream error for synthetic TLS reset")
+    if diagnose_tls_close: print("PASS ordinary TLS peer close is handled without leaking diagnostic detail to the browser")
+    elif diagnose_tls_reset: print("PASS browser receives a generic upstream error for synthetic TLS reset")
     elif diagnose_encoding: print("PASS browser receives an ordinary upstream error for unsupported video")
     elif browser_fit: print("PASS browser fit: streamed at the server size without issuing a resize")
     elif reject_resize: print("PASS rejected resize: Guacamole received the original framebuffer")
