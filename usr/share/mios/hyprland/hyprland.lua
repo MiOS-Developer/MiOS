@@ -528,7 +528,8 @@ end
    end
   end
   local bars = hl.plugin ~= nil and hl.plugin.hyprbars ~= nil
-  local MS = rawget(_G, "MIOS_SESSION") or {}
+  -- The private standalone config has no global MIOS_SESSION; use the state plugin setup populated.
+  local MS = mios_state or {}
   -- the plugin's split touch tabs need the MiOS patch's mobile keys to have been accepted
   local mobiletabs = M.hyprbars_tab == "mobile" and bars and MS.hyprbars_mobile == true
   local nobar = M.hyprbars_tab ~= true and bars

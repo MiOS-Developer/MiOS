@@ -4849,7 +4849,8 @@ do
    end
   end
   local bars = hl.plugin ~= nil and hl.plugin.hyprbars ~= nil
-  local MS = rawget(_G, "MIOS_SESSION") or {}
+  -- The private standalone config has no global MIOS_SESSION; use the state plugin setup populated.
+  local MS = mios_state or {}
   -- the plugin's split touch tabs need the MiOS patch's mobile keys to have been accepted
   local mobiletabs = M.hyprbars_tab == "mobile" and bars and MS.hyprbars_mobile == true
   local nobar = M.hyprbars_tab ~= true and bars
@@ -5890,9 +5891,14 @@ report("again")
             let mut d = vendor();
             d["desktop"]["mobile"]["hyprbars_tab"] = Value::String("mobile".into());
             let chunk = mobile_profile(&d).unwrap();
+            // The standalone private config keeps plugin capability in the same lexical table.
             let with = simulate(&format!(
-                "MIOS_SESSION = {{hyprbars_mobile = true}}\n{chunk}"
+                "assert(MIOS_SESSION == nil)\nlocal mios_state = {{hyprbars_mobile = true}}\n{chunk}"
             ));
+            let wrapped = simulate(&format!(
+                "MIOS_SESSION = {{hyprbars_mobile = true}}\nlocal mios_state = MIOS_SESSION\n{chunk}"
+            ));
+            assert_eq!(line(&with, "phone"), line(&wrapped, "phone"));
             let phone = line(&with, "phone");
             assert!(
                 phone.contains("win mios-mobile-tabs-HEADLESS-MIOS-RDP=true:m[HEADLESS-MIOS-RDP]"),
