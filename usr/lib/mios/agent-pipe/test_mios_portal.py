@@ -2636,7 +2636,11 @@ def test_portal_proxy_and_new_routes():
             args = trace.call_args.args if trace.call_args else ()
             check("Guacamole traces desktop close and counts successful forwarded frames",
                   trace.call_count == 1 and args[1:3] == ("desktop", 1011)
-                  and args[4:6] == (0, 1) and "fake-desktop-frame" not in str(args))
+                  and args[4:6] == (0, 1)
+                  and args[8:10] == (0, len("fake-desktop-frame-must-not-appear-in-logs"))
+                  and args[10] == 0 and args[11] >= 0
+                  and args[12:14] == (0, 0)
+                  and "fake-desktop-frame" not in str(args))
 
         pws_calls.clear()
         ws_unk = _ProbeWS()
