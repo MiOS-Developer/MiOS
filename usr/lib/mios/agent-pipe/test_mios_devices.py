@@ -82,6 +82,18 @@ def run(shared):
 
         phone, other = Phone(pipe), Phone(pipe, "100.64.3.2")
         check(f"a number lets nobody in by itself {label}", phone.look() == (200, "") and len(phone.number) == 6, phone.look())
+        dropped = pipe.ask(pipe.tailnet, "/login", **phone.via)
+        reopened = pipe.ask(pipe.tailnet, "/login", Cookie=phone.cookie, **phone.via)
+        repeated = pipe.ask(pipe.tailnet, "/portal/device", "POST", "", Cookie=phone.cookie,
+                            Origin=pipe.PORTAL, **phone.via)
+        shown_again = pipe.ask(pipe.tailnet, "/portal/device", Cookie=phone.cookie, **phone.via)
+        number_label = f"{phone.number[:3]} {phone.number[3:]}".encode()
+        check(f"reopening sign-in with the original cookie offers resume without exposing the number {label}",
+              b"Resume device sign-in" in reopened[2] and b"Resume device sign-in" not in dropped[2]
+              and number_label not in reopened[2])
+        check(f"repeated passwordless sign-in resumes the same device number without changing its cookie {label}",
+              repeated[0] == 303 and repeated[1].get("location") == "/portal/device"
+              and not repeated[1].get("set-cookie") and number_label in shown_again[2])
         with local(1000):
             got = allow(here, phone)
         check(f"the machine itself lets its person allow a device without any password {label}", b"is signed in" in got, got)

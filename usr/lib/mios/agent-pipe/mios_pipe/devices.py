@@ -37,6 +37,19 @@ def _asked_by(number, device, waiting):
     return "" if shared_login.enabled() else auth._signature(f"{number}|{device}", waiting)
 
 
+def _request_cookie(request):
+    number, _, secret = request.cookies.get(auth.own_cookie(request, COOKIE), "").partition(".")
+    return number, secret
+
+
+async def _pending(request, number, secret):
+    """Only this browser may resume an unexpired request; never refresh its lifetime."""
+    if re.fullmatch(r"[0-9]{6}", number) and secret and await auth.for_this_device(request, secret):
+        return await auth._db("SELECT 1 FROM portal_code" + _WAITS + " AND challenge = %(waiting)s",
+                              {"number": auth._hash(number), "waiting": auth._hash(secret), "now": time.time()})
+    return []
+
+
 @device_router.post("/portal/device")
 async def ask(request: Request) -> Response:
     """A device that is not signed in asks for a number. The machine itself knows who is in front of it, so there its
@@ -46,6 +59,12 @@ async def ask(request: Request) -> Response:
     if "mios_tailnet" not in request.scope:
         return auth._welcome(request, portal._portal_make_token(portal.PORTAL_USER), portal.PORTAL_SESSION_TTL) if (
             await _in_front(request)) else auth._page(NOBODY, 403)
+    number, secret = _request_cookie(request)
+    pending = await _pending(request, number, secret)
+    if pending is None:
+        return auth._page(auth.NO_ANSWER, 503)
+    if pending:
+        return RedirectResponse("/portal/device", status_code=303, headers={"Cache-Control": "no-store"})
     address = await asyncio.to_thread(counted_as, request.scope, request.client.host if request.client else "")
     if auth._too_many_attempts(address):
         return auth._page(f"<p>Too many attempts. Try again in {auth.ATTEMPTS_S // 60} minutes.</p>", 429)
@@ -69,7 +88,7 @@ async def wait(request: Request) -> Response:
     """The page with the number. It looks again by itself and is signed in once the person allowed it."""
     import mios_toml
     from mios_pipe.routing import portal
-    number, _, secret = request.cookies.get(auth.own_cookie(request, COOKIE), "").partition(".")
+    number, secret = _request_cookie(request)
     values = {"number": auth._hash(number), "waiting": auth._hash(secret), "now": time.time()}
     rows = await auth._db("SELECT login FROM portal_code" + _WAITS + " AND challenge = %(waiting)s", values
                           ) if await auth.for_this_device(request, secret) else []
@@ -97,6 +116,9 @@ async def wait(request: Request) -> Response:
             f'<h1 style="font-size:4em">{number[:3]} {number[3:]}</h1><p>Enter this number:</p><ul><li>where you are already signed'
             " in: open the menu with your name and choose <b>Devices</b>, or</li>"
             f"<li>on the machine {html.escape(socket.gethostname())} itself: open <b>{here}</b></li></ul>"
+            "<p>On iPhone, use two Safari tabs if you need to approve on this phone. Leave this page in the first tab "
+            "and open the signed-in Portal in the other. If you return to the same sign-in page in this browser, "
+            "choose <b>Resume device sign-in</b> instead of starting again.</p>"
             "<p>This page then continues by itself.</p>")
     response.headers["Refresh"] = str(AGAIN_S)
     return response
