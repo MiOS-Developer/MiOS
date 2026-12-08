@@ -105,6 +105,10 @@ class IdeQuadlet(unittest.TestCase):
 
     def test_cgroup_bounds_and_gates_come_from_the_ssot(self):
         s, ide = self.q["Service"], self.d["ide"]
+        cpu_quota = self.d["containers"]["mios-ide"]["Service"]["CPUQuota"]
+        self.assertRegex(cpu_quota, r"^[1-9][0-9]*%$")
+        self.assertEqual(s.get("CPUQuota"), [cpu_quota],
+                         "the generated rootless IDE must have a hard CPU ceiling")
         for key, field in (("MemoryHigh", "memory_high"), ("MemoryMax", "memory_max"),
                            ("CPUWeight", "cpu_weight"), ("IOWeight", "io_weight"),
                            ("TimeoutStartSec", "build_timeout")):
