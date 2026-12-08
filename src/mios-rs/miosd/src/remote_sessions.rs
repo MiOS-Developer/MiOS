@@ -1276,8 +1276,22 @@ impl Catalogue {
         match kind {
             Kind::Rdp => {
                 let full = with_port(&dial()?);
-                target.rdp_file = Some(rdp_file(&full, account.as_deref(), &transport.settings));
-                target.app = Some(rdp_uri(&full, account.as_deref(), &transport.settings));
+                let settings = if entry.id == "mios" {
+                    // Match the native server's TLS-only profile. It requires the
+                    // client to supply the saved credentials; it does not offer NLA.
+                    native_rdp_settings(&transport.settings)
+                } else {
+                    transport.settings.clone()
+                };
+                target.rdp_file = Some(rdp_file(&full, account.as_deref(), &settings));
+                // Keep the mobile handoff free of desktop-only options. The
+                // client looks up the saved account for this address.
+                let uri_settings = if entry.id == "mios" {
+                    &[]
+                } else {
+                    transport.settings.as_slice()
+                };
+                target.app = Some(rdp_uri(&full, account.as_deref(), uri_settings));
             }
             Kind::Vnc => {
                 let user = account
@@ -1577,6 +1591,24 @@ fn rdp_file(full: &str, account: Option<&str>, settings: &[String]) -> String {
     let mut text = rdp_lines(full, account, settings).join("\r\n");
     text.push_str("\r\n");
     text
+}
+
+fn native_rdp_settings(settings: &[String]) -> Vec<String> {
+    let mut out: Vec<_> = settings
+        .iter()
+        .filter(|line| {
+            !line.starts_with("prompt for credentials:")
+                && !line.starts_with("enablecredsspsupport:")
+                && !line.starts_with("negotiate security layer:")
+        })
+        .cloned()
+        .collect();
+    out.extend([
+        "prompt for credentials:i:0".into(),
+        "enablecredsspsupport:i:0".into(),
+        "negotiate security layer:i:1".into(),
+    ]);
+    out
 }
 
 /// The Remote Desktop URI scheme: rdp://name=type:value&... with each name and value encoded.
@@ -2285,10 +2317,13 @@ delivery = ["both", "app", "browser"]
             file.starts_with("full address:s:mios-b550.tailnet.ts.net:8300\r\n"),
             "{file}"
         );
-        assert!(file.contains("prompt for credentials:i:1\r\n"));
+        assert!(file.contains("prompt for credentials:i:0\r\n"));
+        assert!(file.contains("enablecredsspsupport:i:0\r\n"));
+        assert!(file.contains("negotiate security layer:i:1\r\n"));
+        assert!(!file.contains("prompt for credentials:i:1"));
         assert_eq!(
             t.app.as_deref(),
-            Some("rdp://full%20address=s:mios-b550.tailnet.ts.net:8300&screen%20mode%20id=i:2&prompt%20for%20credentials=i:1")
+            Some("rdp://full%20address=s:mios-b550.tailnet.ts.net:8300")
         );
         let json = serde_json::to_string(&t).unwrap();
         assert!(
