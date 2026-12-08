@@ -413,7 +413,20 @@ async def bridge_ws(ws: WebSocket, upstream: Any, *, encode_text: bool = False,
             except Exception:
                 pass
 
-    await asyncio.gather(client_to_up(), up_to_client())
+    if not encode_text:
+        await asyncio.gather(client_to_up(), up_to_client())
+        return
+
+    # ASGI can leave receive() waiting after we send the close frame. An
+    # already-finished half of the bridge must not keep a ttyd session alive.
+    pumps = (asyncio.create_task(client_to_up()), asyncio.create_task(up_to_client()))
+    try:
+        await asyncio.wait(pumps, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for pump in pumps:
+            if not pump.done():
+                pump.cancel()
+        await asyncio.gather(*pumps, return_exceptions=True)
 
 async def proxy_ws(
     ws: WebSocket,

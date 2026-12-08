@@ -2638,6 +2638,35 @@ def test_portal_proxy_and_new_routes():
                   trace.call_count == 1 and args[1:3] == ("desktop", 1011)
                   and args[4:6] == (0, 1) and "fake-desktop-frame" not in str(args))
 
+        async def _terminal_end_without_browser_disconnect():
+            waiting = asyncio.Event()
+            cancelled = False
+
+            class _UnresponsivePhone(_ProbeWS):
+                async def receive(self):
+                    nonlocal cancelled
+                    waiting.set()
+                    try:
+                        await asyncio.Event().wait()
+                    finally:
+                        cancelled = True
+
+            class _EndedTtyd(_ClosingDesktop):
+                async def __anext__(self):
+                    await waiting.wait()
+                    raise StopAsyncIteration()
+
+            browser = _UnresponsivePhone()
+            try:
+                await asyncio.wait_for(portal_proxy.bridge_ws(browser, _EndedTtyd(),
+                                                               encode_text=True), timeout=0.5)
+            except TimeoutError:
+                return False
+            return cancelled and browser.closed == 1000
+
+        check("terminal bridge ends when ttyd closes even without an ASGI disconnect",
+              asyncio.run(_terminal_end_without_browser_disconnect()))
+
         pws_calls.clear()
         ws_unk = _ProbeWS()
         asyncio.run(portal_proxy.proxy_ws(ws_unk, 9999, "ws", ws_svc_map, ws_connect=_fake_proxy_ws_connect))
