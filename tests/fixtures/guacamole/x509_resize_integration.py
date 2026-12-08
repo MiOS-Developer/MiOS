@@ -1,9 +1,11 @@
-"""Loopback Guacamole login and resize test: GUACD_PORT VNC_PORT [decoder.so] [--reject-resize|--browser-fit] [--raw]."""
+"""Loopback Guacamole login and resize test: GUACD_PORT VNC_PORT [decoder.so] [--reject-resize|--browser-fit] [--raw] [--diagnose-encoding]."""
 import base64, ctypes, socket, ssl, struct, threading, sys
 guacd_port, vnc_port = map(int, sys.argv[1:3])
 reject_resize = "--reject-resize" in sys.argv[3:]
 browser_fit = "--browser-fit" in sys.argv[3:]
 raw_only = "--raw" in sys.argv[3:]
+diagnose_encoding = "--diagnose-encoding" in sys.argv[3:]
+assert not (diagnose_encoding and (reject_resize or browser_fit))
 assert not (reject_resize and browser_fit)
 args = [arg for arg in sys.argv[3:] if not arg.startswith("--")]
 class NeatVncLayout(ctypes.Structure):
@@ -96,6 +98,11 @@ with socket.socket() as rfb:
                             post_frame_request.set()
                         if not advertised:
                             advertised=True
+                            if diagnose_encoding:
+                                # Synthetic unsupported framebuffer codec, no
+                                # untrusted text or real credentials in the test.
+                                sec.sendall(struct.pack(">BBHHHHHi",0,0,1,0,0,1,1,12345))
+                                break
                             if browser_fit:
                                 # Mobile viewport differs from the active desktop.
                                 # The browser scales it without an RFB resize.
@@ -163,6 +170,12 @@ with socket.socket() as rfb:
         send(g,"argv","0","text/plain","password")
         send(g,"blob","0",base64.b64encode(b"dummy-password").decode())
         send(g,"end","0")
+        if diagnose_encoding:
+            while True:
+                msg = instruction(f)
+                if msg[0] == "error":
+                    assert msg[1:] == ["Aborted. See logs.", "515"], msg
+                    break
         if reject_resize or browser_fit:
             # An incremental RFB request alone only proves that guacd advanced
             # the backend. Assert it also emitted a complete image stream for
@@ -188,8 +201,9 @@ with socket.socket() as rfb:
         assert not t.is_alive()
         if service_errors:
             raise service_errors[0]
-        assert sizes==([] if browser_fit else [(800,600)]),sizes
+        assert sizes==([] if browser_fit or diagnose_encoding else [(800,600)]),sizes
         assert credential==[(b"dummy-user",b"dummy-password")],credential
-    if browser_fit: print("PASS browser fit: streamed at the server size without issuing a resize")
+    if diagnose_encoding: print("PASS browser receives an ordinary upstream error for unsupported video")
+    elif browser_fit: print("PASS browser fit: streamed at the server size without issuing a resize")
     elif reject_resize: print("PASS rejected resize: Guacamole received the original framebuffer")
     else: print("PASS full guacd: verified TLS and emitted valid browser size with the advertised display ID")

@@ -107,3 +107,13 @@ encoding is negotiated, that the browser receives a complete desktop
 layer PNG, and that the next framebuffer request retains its original
 dimensions. This uses a synthetic local WayVNC peer rather than testing
 the actual B550 compositor or browser.
+
+When guacd reports a generic failure after the VNC connection opens, its
+operator log can additionally report an allowlisted RFB receive reason
+such as unsupported framebuffer encoding, TLS read failure or backend
+closure. The browser still gets its original generic upstream error. The
+operator log never copies peer strings, credentials or input from this
+diagnostic. Run the fixture's --diagnose-encoding case with the patched
+guacd and verify its log contains "unknown framebuffer encoding
+(detail=12345)" for the synthetic codec. This is a diagnosis step, not a
+workaround for a live decode or transport failure.
