@@ -19281,6 +19281,8 @@ Pod = "mios-ai.pod"
 User = "${MIOS_SERVICES_LLAMACPP_UID:-827}"
 Volume = [
   "/usr/share/mios/llamacpp/models:/models:ro",
+  # Firstboot-only weights are not written into the immutable seed.
+  "/var/lib/mios/llamacpp/models:/models-firstboot:ro",
   # /app/config.yaml comes from the light-backend drop-in: the backend's
   # [llamacpp.light_backends.<b>].config (a second Volume= here would clash).
   "${MIOS_LLAMACPP_SLOT_DIR:-/var/lib/mios/llamacpp/slots}:${MIOS_LLAMACPP_SLOT_DIR:-/var/lib/mios/llamacpp/slots}:Z"
@@ -23229,7 +23231,8 @@ source = "https://huggingface.co/LiquidAI/LFM2-700M-GGUF/resolve/main/LFM2-700M-
 
 [[ai.firstboot_models]]
 name   = "qwen2.5-coder-1.5b-instruct-q8_0.gguf"
-source = "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-1.5b-instruct-q8_0.gguf"
+source = "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/f86cb2c1fa58255f8052cc32aeede1b7482d4361/qwen2.5-coder-1.5b-instruct-q8_0.gguf"
+sha256 = "507de59046601282ba768a9789900e6ccf60ed93ddf346730b7c68eb0715bc47"
 
 [[ai.firstboot_models]]
 name   = "Qwen3.5-4B-Q4_K_M.gguf"
