@@ -141,7 +141,7 @@ export function webTerminal(ssot: Ssot, dns: string, portal: string, self: boole
 export function sshHref(ssot: Ssot, dns: string, address: string): string {
   const host = hostPart(bareDns(dns) || address);
   const port = ssot.ports["ssh"];
-  if (!host || isLoopback(host) || typeof port !== "number") return "";
+  if (!host || isLoopback(host) || typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) return "";
   return "ssh://" + host + ":" + port;
 }
 

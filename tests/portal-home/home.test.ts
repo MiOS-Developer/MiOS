@@ -99,6 +99,12 @@ test("host links: each peer's Portal root, web terminal and ssh", () => {
   assert.equal(webTerminal(f.ssot, "b550.tail1234.ts.net", "https://b550.tail1234.ts.net/", false), "https://b550.tail1234.ts.net:8310/");
   assert.equal(sshHref(f.ssot, "b550.tail1234.ts.net", ""), "ssh://b550.tail1234.ts.net:8100");
   assert.equal(sshHref(f.ssot, "", "127.0.0.1"), "");
+  const ports = { ...f.ssot.ports, ssh: 8100, ssh_wsl: 22 };
+  assert.equal(sshHref({ ...f.ssot, ports }, "b550.tail1234.ts.net", ""), "ssh://b550.tail1234.ts.net:8100");
+  for (const invalid of [0, -1, 65536, 8100.5, NaN]) {
+    assert.equal(sshHref({ ...f.ssot, ports: { ...ports, ssh: invalid } }, "b550.tail1234.ts.net", ""), "",
+      "an invalid native port must not fall back to the mesh SSH port");
+  }
   f.ssot.serve.routes.portal.enabled = false;
   f.ssot.serve.routes.ttyd_bash.enabled = false;
   const root = portalRoot(f.ssot, "b550.tail1234.ts.net", "", false);

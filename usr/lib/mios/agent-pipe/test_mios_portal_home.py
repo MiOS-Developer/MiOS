@@ -92,6 +92,19 @@ class TestPortalHome(unittest.TestCase):
         self.assertIn("members", ssot["port_categories"]["webui"])
         self.assertNotIn("user_session", [k for k, v in ssot["units"].items() if "${" not in v])
 
+    def test_browser_ssh_uses_the_native_port_not_the_mesh_session_policy(self):
+        merged = _vendor()
+        merged["ports"]["ssh"] = 8100
+        merged["ports"]["ssh_wsl"] = 22
+        merged["terminal"]["sessions"].update(ssh_port=2222, ssh_user="fixture-mesh-user",
+                                               mesh_identity_file="fixture-mesh-key")
+        public = portal_home.ssot_facts(merged, portal_home.home_config(merged))
+        self.assertEqual(public["ports"]["ssh"], 8100)
+        self.assertNotIn(2222, public["ports"].values())
+        blob = json.dumps(public)
+        self.assertNotIn("fixture-mesh-user", blob)
+        self.assertNotIn("fixture-mesh-key", blob)
+
     def test_shell_page_carries_the_phone_viewport_theme_and_safe_boot_data(self):
         home = portal_home.home_config(_vendor())
         boot = portal_home.boot_payload(home, "mios", "mios-1")
