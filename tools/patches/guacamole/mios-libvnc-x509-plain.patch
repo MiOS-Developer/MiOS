@@ -1,5 +1,5 @@
 diff --git a/src/libvncclient/rfbclient.c b/src/libvncclient/rfbclient.c
-index 9c2f349..f6e5c1e 100644
+index 9c2f349..9e902fd 100644
 --- a/src/libvncclient/rfbclient.c
 +++ b/src/libvncclient/rfbclient.c
 @@ -1044,6 +1044,13 @@ InitialiseRFBConnection(rfbClient* client)
@@ -16,7 +16,10 @@ index 9c2f349..f6e5c1e 100644
    rfbClientLog("Selected Security Scheme %d\n", authScheme);
    client->authScheme = authScheme;
    
-@@ -1711,6 +1718,8 @@ SendExtDesktopSize(rfbClient* client, uint16_t width, uint16_t height)
+@@ -1701,8 +1708,10 @@ ResizeClientBuffer(rfbClient* client, int width, int height)
+ rfbBool
+ SendExtDesktopSize(rfbClient* client, uint16_t width, uint16_t height)
+ {
 -  rfbSetDesktopSizeMsg sdm;
 -  rfbExtDesktopScreen screen;
 +  rfbSetDesktopSizeMsg sdm = {0};
@@ -26,7 +29,29 @@ index 9c2f349..f6e5c1e 100644
  
    if (client->screen.width == 0 && client->screen.height == 0 ) {
      rfbClientLog("Screen not yet received from server - not sending dimensions %dx%d\n", width, height);
-     return TRUE;
+@@ -2162,6 +2171,10 @@ HandleRFBServerMessage(rfbClient* client)
+           if (!ReadFromRFBServer(client, ((char *)&screen), sz_rfbExtDesktopScreen)) {
+             return FALSE;
+           }
++          /* A rejected resize contains the proposed layout, not the active
++           * dimensions. Read every screen entry without changing the layout. */
++          if (rect.r.y != 0)
++            continue;
+           if (screen.id != 0 && screen.width && screen.height) {
+             client->screen = screen;
+           } else {
+@@ -2169,6 +2182,11 @@ HandleRFBServerMessage(rfbClient* client)
+           }
+         }
+ 
++        if (rect.r.y != 0) {
++          client->requestedResize = FALSE;
++          continue;
++        }
++
+         if (!invalidScreen && (client->width != rect.r.w || client->height != rect.r.h)) {
+           if(!ResizeClientBuffer(client, rect.r.w, rect.r.h)) {
+             return FALSE;
 diff --git a/src/libvncclient/tls_gnutls.c b/src/libvncclient/tls_gnutls.c
 index 734976d..4237539 100644
 --- a/src/libvncclient/tls_gnutls.c

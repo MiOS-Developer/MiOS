@@ -75,3 +75,10 @@ secure sign-in and normal framebuffer negotiation through guacd, then
 asserts that its browser-size request carries the full display ID.
 It can additionally validate the emitted bytes with the deployed
 NeatVNC revision's `nvnc_display_layout_init` decoder.
+
+A resize can also be refused after the display ID has been accepted.
+NeatVNC echoes the proposed dimensions in the refusal, not the dimensions
+of the active display. LibVNCClient must drain that layout without adopting
+it. The fixture's `--reject-resize` run sends a refusal followed by pixels at
+the original dimensions and requires the next incremental framebuffer
+request to use those original dimensions.

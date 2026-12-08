@@ -1,6 +1,8 @@
-"""Loopback Guacamole login and resize test: GUACD_PORT VNC_PORT [decoder.so]."""
+"""Loopback Guacamole login and resize test: GUACD_PORT VNC_PORT [decoder.so] [--reject-resize]."""
 import base64, ctypes, socket, ssl, struct, threading, sys
 guacd_port, vnc_port = map(int, sys.argv[1:3])
+reject_resize = "--reject-resize" in sys.argv[3:]
+args = [arg for arg in sys.argv[3:] if arg != "--reject-resize"]
 class NeatVncLayout(ctypes.Structure):
     _fields_ = [
         ("display", ctypes.c_void_p), ("id", ctypes.c_uint32),
@@ -8,8 +10,8 @@ class NeatVncLayout(ctypes.Structure):
         ("width", ctypes.c_uint16), ("height", ctypes.c_uint16)
     ]
 read_layout = None
-if len(sys.argv) > 3:
-    read_layout = ctypes.CDLL(sys.argv[3]).nvnc_display_layout_init
+if args:
+    read_layout = ctypes.CDLL(args[0]).nvnc_display_layout_init
     read_layout.argtypes = [ctypes.POINTER(NeatVncLayout), ctypes.c_void_p]
     read_layout.restype = None
 I=lambda x:struct.pack(">I",x)
@@ -34,9 +36,11 @@ def instruction(f):
 def send(s,*args):
     s.sendall((",".join(f"{len(a)}.{a}" for a in args)+";").encode())
 with socket.socket() as rfb:
+    rfb.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     rfb.bind(("127.0.0.1",vnc_port)); rfb.listen(); rfb.settimeout(10)
     credential=[]
     sizes=[]
+    post_frame_request = threading.Event()
     def service():
         with rfb.accept()[0] as peer:
             peer.settimeout(8); peer.sendall(b"RFB 003.008\n")
@@ -56,19 +60,26 @@ with socket.socket() as rfb:
                 pixel=struct.pack(">BBBBHHHBBB3x",32,24,0,1,255,255,255,16,8,0)
                 sec.sendall(struct.pack(">HH",440,832)+pixel+I(len(name))+name)
                 screen_id=37
-                def desktop_size(w,h,reason=0):
-                    return (struct.pack(">BBH",0,0,1)+struct.pack(">HHHHi",reason,0,w,h,-308)
+                def desktop_size(w,h,reason=0,status=0):
+                    return (struct.pack(">BBH",0,0,1)+struct.pack(">HHHHi",reason,status,w,h,-308)
                         +struct.pack(">B3xIHHHHI",1,screen_id,0,0,w,h,0))
                 advertised=False
+                bpp=4
+                sent_rejected_frame=False
                 while True:
                     opcode=get(sec,1)
                     if opcode==bytes([0]):
-                        assert len(get(sec,19))==19
+                        fmt=get(sec,19)
+                        assert len(fmt)==19
+                        bpp=fmt[3]//8
                     elif opcode==bytes([2]):
                         _, n=struct.unpack(">BH",get(sec,3))
                         assert len(get(sec,4*n))==4*n
                     elif opcode==bytes([3]):
-                        assert len(get(sec,9))==9
+                        req=get(sec,9)
+                        assert len(req)==9
+                        if sent_rejected_frame and struct.unpack(">BHHHH",req)==(1,0,0,440,832):
+                            post_frame_request.set()
                         if not advertised:
                             sec.sendall(desktop_size(440,832)); advertised=True
                     elif opcode==bytes([251]):
@@ -82,11 +93,24 @@ with socket.socket() as rfb:
                         assert (n,display,x,y,sw,sh,flags)==(1,screen_id,0,0,w,h,0), (display,screen_id)
                         assert (w,h)==(800,600), (w,h)
                         sizes.append((w,h))
-                        sec.sendall(desktop_size(w,h,1))
+                        if reject_resize:
+                            # The server rejects 800x600 but continues sending
+                            # the original 440x832 framebuffer.
+                            # Both rectangles belong to one update, so the
+                            # next incremental request proves it was decoded.
+                            refused=desktop_size(w,h,1,3)
+                            sec.sendall(struct.pack(">BBH",0,0,2) + refused[4:]
+                                        + struct.pack(">HHHHi",0,0,440,832,0)
+                                        + bytes([0x2a]) * (440*832*bpp))
+                            sent_rejected_frame=True
+                        else:
+                            sec.sendall(desktop_size(w,h,1))
+                            break
+                    elif not opcode and reject_resize:
                         break
                     else:
                         raise AssertionError(f"Unexpected fixture opcode: {opcode!r}")
-    t=threading.Thread(target=service,daemon=True); t.start()
+    t=threading.Thread(target=service); t.start()
     with socket.create_connection(("127.0.0.1",guacd_port),timeout=10) as g:
         f=g.makefile("rb"); send(g,"select","vnc")
         arg=instruction(f); assert arg[0]=="args",arg
@@ -105,8 +129,12 @@ with socket.socket() as rfb:
         send(g,"argv","0","text/plain","password")
         send(g,"blob","0",base64.b64encode(b"dummy-password").decode())
         send(g,"end","0")
+        if reject_resize:
+            assert post_frame_request.wait(7), "no request for the unchanged framebuffer after rejected resize"
+            send(g,"disconnect")
         t.join(10)
         assert not t.is_alive()
         assert sizes==[(800,600)],sizes
         assert credential==[(b"dummy-user",b"dummy-password")],credential
-    print("PASS full guacd: verified TLS and emitted valid browser size with the advertised display ID")
+    if reject_resize: print("PASS rejected resize: Guacamole received the original framebuffer")
+    else: print("PASS full guacd: verified TLS and emitted valid browser size with the advertised display ID")
