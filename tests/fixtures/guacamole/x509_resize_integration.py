@@ -1,9 +1,11 @@
-"""Loopback Guacamole login and resize test: GUACD_PORT VNC_PORT [decoder.so] [--reject-resize|--browser-fit] [--raw] [--diagnose-encoding|--diagnose-tls-reset|--diagnose-tls-close]."""
+"""Loopback Guacamole login and resize test: GUACD_PORT VNC_PORT [decoder.so] [--reject-resize|--browser-fit] [--raw] [--duplex] [--diagnose-encoding|--diagnose-tls-reset|--diagnose-tls-close]."""
 import base64, contextlib, ctypes, os, socket, ssl, struct, threading, sys, time
 guacd_port, vnc_port = map(int, sys.argv[1:3])
 reject_resize = "--reject-resize" in sys.argv[3:]
 browser_fit = "--browser-fit" in sys.argv[3:]
 raw_only = "--raw" in sys.argv[3:]
+duplex = "--duplex" in sys.argv[3:]
+assert not duplex or browser_fit, "--duplex requires --browser-fit"
 diagnose_encoding = "--diagnose-encoding" in sys.argv[3:]
 diagnose_tls_reset = "--diagnose-tls-reset" in sys.argv[3:]
 diagnose_tls_close = "--diagnose-tls-close" in sys.argv[3:]
@@ -50,13 +52,14 @@ with socket.socket() as rfb:
     credential=[]
     sizes=[]
     post_frame_request = threading.Event()
+    pointer_seen = threading.Event()
     service_errors = []
-    def raw_pixels(bpp):
+    def raw_pixels(bpp, second=False):
         # Non-uniform pixels prevent guacd from optimizing this update into a
         # solid fill. The fixture checks the browser receives actual image data.
         row = (bytes([0x2a, 0x60, 0x9c, 0])[:bpp]
                + bytes([0x3c, 0x89, 0x2e, 0])[:bpp]) * 220
-        return (row + row[::-1]) * 416
+        return (bytes(c ^ 0x7f for c in row) if second else row) * 832
     def service():
         with rfb.accept()[0] as peer:
             peer.settimeout(8); peer.sendall(b"RFB 003.008\n")
@@ -133,6 +136,12 @@ with socket.socket() as rfb:
                                 sent_rejected_frame=True
                             else:
                                 sec.sendall(desktop_size(440,832))
+                    elif opcode==bytes([5]) and duplex:
+                        mask,x,y=struct.unpack(">BHH",get(sec,5))
+                        if (mask,x,y)==(1,73,137):
+                            pointer_seen.set()
+                            sec.sendall(struct.pack(">BBHHHHHi",0,0,1,0,0,440,832,0)
+                                        + raw_pixels(bpp, second=True))
                     elif opcode==bytes([251]):
                         assert not browser_fit, "Browser fit sent an RFB resize"
                         _,w,h,n,_=struct.unpack(">BHHBB",get(sec,7))
@@ -201,19 +210,33 @@ with socket.socket() as rfb:
             # the backend. Assert it also emitted a complete image stream for
             # the actual desktop layer, not merely a pointer/cursor image.
             images = {}
+            first_png = None
+            mouse_sent = False
             while True:
                 msg = instruction(f)
                 if msg[0] in {"error", "disconnect"}:
                     raise RuntimeError(msg)
                 if msg[0] == "sync":
                     send(g, "sync", msg[1])
-                elif msg[0] == "img" and msg[3] == "0" and msg[4] == "image/png":
-                    images[msg[1]] = bytearray()
+                    if duplex and first_png is not None and not mouse_sent:
+                        send(g, "mouse", "73", "137", "1")
+                        mouse_sent = True
+                elif msg[0] == "img" and msg[3] == "0" and (msg[4] == "image/png"
+                        or (duplex and mouse_sent and msg[4] == "image/jpeg")):
+                    images[msg[1]] = (msg[4], bytearray())
                 elif msg[0] == "blob" and msg[1] in images:
-                    images[msg[1]].extend(base64.b64decode(msg[2], validate=True))
+                    images[msg[1]][1].extend(base64.b64decode(msg[2], validate=True))
                 elif msg[0] == "end" and msg[1] in images:
-                    png = images.pop(msg[1])
-                    assert png.startswith(b"\x89PNG\r\n\x1a\n") and b"IEND" in png
+                    mime, image = images.pop(msg[1])
+                    if mime == "image/png":
+                        assert image.startswith(b"\x89PNG\r\n\x1a\n") and b"IEND" in image
+                    else:
+                        assert image.startswith(b"\xff\xd8") and image.endswith(b"\xff\xd9")
+                    if duplex and first_png is None:
+                        first_png = image
+                        continue
+                    if duplex and (not mouse_sent or not pointer_seen.is_set() or image == first_png):
+                        continue
                     break
             assert post_frame_request.wait(7), "no incremental request for the original framebuffer"
             send(g,"disconnect")
@@ -226,6 +249,7 @@ with socket.socket() as rfb:
     if diagnose_tls_close: print("PASS ordinary TLS peer close is handled without leaking diagnostic detail to the browser")
     elif diagnose_tls_reset: print("PASS browser receives a generic upstream error for synthetic TLS reset")
     elif diagnose_encoding: print("PASS browser receives an ordinary upstream error for unsupported video")
+    elif duplex: print("PASS browser fit: desktop frames continue after guest pointer input")
     elif browser_fit: print("PASS browser fit: streamed at the server size without issuing a resize")
     elif reject_resize: print("PASS rejected resize: Guacamole received the original framebuffer")
     else: print("PASS full guacd: verified TLS and emitted valid browser size with the advertised display ID")

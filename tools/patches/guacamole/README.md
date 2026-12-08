@@ -107,6 +107,9 @@ encoding is negotiated, that the browser receives a complete desktop
 layer PNG, and that the next framebuffer request retains its original
 dimensions. This uses a synthetic local WayVNC peer rather than testing
 the actual B550 compositor or browser.
+Add `--duplex` to require a browser pointer event to reach the VNC peer
+and a changed desktop image to come back before disconnecting. The first
+image alone is not evidence that a mobile session stays interactive.
 
 When guacd reports a generic failure after the VNC connection opens, its
 operator log can additionally report an allowlisted RFB receive reason
