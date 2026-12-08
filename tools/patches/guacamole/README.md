@@ -4,7 +4,7 @@ The stock guacd 1.6.0 VNC client cannot supply a CA to X509Plain.
 These patches add an operator-configured trust anchor and require X509Plain
 only for the configured VNC endpoint. WayVNC still uses PAM. Passwords
 omitted from the connection are prompted interactively after TLS.
-The generated Guacamole catalog and other transports stay unchanged.
+The browser-facing catalog and other transports stay unchanged.
 
 ## Reproduce and validate
 
@@ -63,9 +63,8 @@ the private WayVNC journal before considering any account changes:
 The LibVNCClient patch preserves the display ID advertised by WayVNC on
 resize. `tests/fixtures/guacamole/resize-wire.c` checks that a normal
 size request carries that ID and zeroed header padding. After the
-correction passes both resize and TLS tests, remove the fixed-size
-workaround to use the detected browser dimensions. Keep the
-software-capture workaround separate if needed.
+correction passes both resize and TLS tests, systems without the private
+software-capture fallback can use the detected browser dimensions.
 
 Guacamole 1.6.0 has its own size-request implementation, separate from
 LibVNCClient; it must also send the existing display ID. The Guacamole
@@ -92,9 +91,19 @@ resize. The fixture's `--browser-fit` mode verifies that a viewport with
 different dimensions receives frames at the existing server resolution
 without sending RFB SetDesktopSize.
 
-If the private stream still drops on its first ZRLE frame with resize
-disabled, the B550 site override can also set `encodings = "raw"` in
-`[guacamole.sessions.mios.parameters]`. This changes only the local
-WayVNC-to-guacd encoding; it does not change TLS, PAM, or browser
-compression. Run the fixture with `--browser-fit --raw` to assert that
-only raw framebuffer encoding is negotiated and that frames continue.
+For a private software-capture site, the generator now automatically sets
+`encodings = "raw"` and `"disable-display-resize" = true` only when
+`[remote.vnc]` explicitly has `mode = "own"` and `capture_dmabuf = false`.
+Only the local loopback `mios` VNC mapping receives the fallback. Other
+MiOS nodes, shared screens, GNOME, and SSH keep their settings. Nothing
+changes TLS, PAM, or browser compression. On upgrade, remove any earlier
+site-wide `[guacamole.sessions.mios.parameters]` overrides for these two
+keys once the new generator is in use, so peers do not inherit the old
+override. Verify the generated mapping contains both keys on the local
+private connection and no password when configured to prompt.
+
+Run the fixture with `--browser-fit --raw` to assert only raw framebuffer
+encoding is negotiated, that the browser receives a complete desktop
+layer PNG, and that the next framebuffer request retains its original
+dimensions. This uses a synthetic local WayVNC peer rather than testing
+the actual B550 compositor or browser.

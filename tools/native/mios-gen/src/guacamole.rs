@@ -194,6 +194,8 @@ pub struct Settings {
     pub hosts: Vec<Host>,
     pub ports: BTreeMap<String, u16>,
     pub loopback: String,
+    /// The private local WayVNC capture uses the software fallback.
+    pub local_private_vnc_software: bool,
     pub host_glob: String,
     pub etc_dir: String,
     /// svc:<label> of the enabled Tailscale Service that carries serve_route.
@@ -489,6 +491,9 @@ pub fn settings(data: &Value) -> Result<Settings, String> {
         hosts,
         ports,
         loopback: required(data, "network.loopback")?,
+        local_private_vnc_software: get(data, "remote.vnc.mode").and_then(Value::as_str)
+            == Some("own")
+            && get(data, "remote.vnc.capture_dmabuf").and_then(Value::as_bool) == Some(false),
         host_glob,
         etc_dir: required(data, "paths.etc_dir")?,
         service,
@@ -864,6 +869,18 @@ pub fn render(
     for p in planned {
         let s = &p.session;
         let mut params: BTreeMap<String, String> = s.parameters.clone();
+        // Software capture in the separate local seat uses the tested
+        // fixed framebuffer. Do not alter a peer's encoding, the shared
+        // screen, or any connection/authentication parameters here.
+        if st.local_private_vnc_software
+            && p.host.address == st.loopback
+            && s.key == "mios"
+            && s.protocol == "vnc"
+            && s.port_key == "vnc"
+        {
+            params.insert("encodings".into(), "raw".into());
+            params.insert("disable-display-resize".into(), "true".into());
+        }
         params.insert("hostname".into(), p.host.address.clone());
         params.insert("port".into(), p.port.to_string());
         let mut prompts = Vec::new();
@@ -1667,6 +1684,63 @@ warning = "disconnects the console session"
             .unwrap();
         assert_eq!(admin["warning"], "disconnects the console session");
         assert_eq!(admin["credentials"], "prompt", "its password key is unset");
+    }
+
+    #[test]
+    fn software_capture_fallback_applies_only_to_the_local_private_vnc_connection() {
+        let ssot =
+            SSOT.replace(
+                "guacamole_web = 8220",
+                "guacamole_web = 8220\nvnc = 8350\nvnc_shared = 8360",
+            )
+            .replace(
+                r#"blade = ["mios", "gnome", "tmux-os"]"#,
+                r#"blade = ["mios", "gnome", "tmux-os", "shared"]"#,
+            ) + r#"
+[guacamole.sessions.shared]
+protocol = "vnc"
+port_key = "vnc_shared"
+
+[remote.vnc]
+mode = "own"
+capture_dmabuf = false
+"#;
+        let peers = status(&[("PS5", "linux", "100.64.0.102")]);
+        let mut secrets = secrets_all();
+        secrets.remove("MIOS_GUACAMOLE_VNC_PASSWORD");
+        for (source, expected) in [
+            (ssot.clone(), true),
+            (
+                ssot.replace("capture_dmabuf = false", "capture_dmabuf = true"),
+                false,
+            ),
+            (ssot.replace(r#"mode = "own""#, r#"mode = "mirror""#), false),
+        ] {
+            let st = settings(&toml::from_str::<Value>(&source).unwrap()).unwrap();
+            let (xml, cat, _) = rendered(&st, &peers, &secrets);
+            let own = connection(&xml, "mios@b550");
+            assert!(own.contains("<param name=\"hostname\">127.0.0.1</param>"));
+            assert!(own.contains("<param name=\"port\">8350</param>"));
+            assert!(!own.contains("<param name=\"password\">"));
+            assert!(!own.contains("<param name=\"ignore-cert\">"));
+            for (parameter, value) in [("encodings", "raw"), ("disable-display-resize", "true")] {
+                let tag = format!("<param name=\"{parameter}\">{value}</param>");
+                assert_eq!(own.contains(&tag), expected, "{own}");
+                for id in ["mios@ps5", "gnome@b550", "tmux-os@b550", "shared@b550"] {
+                    assert!(
+                        !connection(&xml, id).contains(&tag),
+                        "{id} inherited {parameter}"
+                    );
+                }
+            }
+            let public = cat["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["id"] == "mios@b550")
+                .unwrap();
+            assert_eq!(public["credentials"], "prompt");
+        }
     }
 
     #[test]

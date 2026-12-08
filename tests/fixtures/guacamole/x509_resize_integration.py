@@ -44,6 +44,13 @@ with socket.socket() as rfb:
     credential=[]
     sizes=[]
     post_frame_request = threading.Event()
+    service_errors = []
+    def raw_pixels(bpp):
+        # Non-uniform pixels prevent guacd from optimizing this update into a
+        # solid fill. The fixture checks the browser receives actual image data.
+        row = (bytes([0x2a, 0x60, 0x9c, 0])[:bpp]
+               + bytes([0x3c, 0x89, 0x2e, 0])[:bpp]) * 220
+        return (row + row[::-1]) * 416
     def service():
         with rfb.accept()[0] as peer:
             peer.settimeout(8); peer.sendall(b"RFB 003.008\n")
@@ -95,7 +102,7 @@ with socket.socket() as rfb:
                                 sec.sendall(struct.pack(">BBH",0,0,2)
                                             + desktop_size(440,832)[4:]
                                             + struct.pack(">HHHHi",0,0,440,832,0)
-                                            + bytes([0x2a]) * (440*832*bpp))
+                                            + raw_pixels(bpp))
                                 sent_rejected_frame=True
                             else:
                                 sec.sendall(desktop_size(440,832))
@@ -119,7 +126,7 @@ with socket.socket() as rfb:
                             refused=desktop_size(w,h,1,3)
                             sec.sendall(struct.pack(">BBH",0,0,2) + refused[4:]
                                         + struct.pack(">HHHHi",0,0,440,832,0)
-                                        + bytes([0x2a]) * (440*832*bpp))
+                                        + raw_pixels(bpp))
                             sent_rejected_frame=True
                         else:
                             sec.sendall(desktop_size(w,h,1))
@@ -128,7 +135,12 @@ with socket.socket() as rfb:
                         break
                     else:
                         raise AssertionError(f"Unexpected fixture opcode: {opcode!r}")
-    t=threading.Thread(target=service); t.start()
+    def monitored_service():
+        try:
+            service()
+        except Exception as exc:
+            service_errors.append(exc)
+    t=threading.Thread(target=monitored_service, daemon=True); t.start()
     with socket.create_connection(("127.0.0.1",guacd_port),timeout=10) as g:
         f=g.makefile("rb"); send(g,"select","vnc")
         arg=instruction(f); assert arg[0]=="args",arg
@@ -152,10 +164,30 @@ with socket.socket() as rfb:
         send(g,"blob","0",base64.b64encode(b"dummy-password").decode())
         send(g,"end","0")
         if reject_resize or browser_fit:
+            # An incremental RFB request alone only proves that guacd advanced
+            # the backend. Assert it also emitted a complete image stream for
+            # the actual desktop layer, not merely a pointer/cursor image.
+            images = {}
+            while True:
+                msg = instruction(f)
+                if msg[0] in {"error", "disconnect"}:
+                    raise RuntimeError(msg)
+                if msg[0] == "sync":
+                    send(g, "sync", msg[1])
+                elif msg[0] == "img" and msg[3] == "0" and msg[4] == "image/png":
+                    images[msg[1]] = bytearray()
+                elif msg[0] == "blob" and msg[1] in images:
+                    images[msg[1]].extend(base64.b64decode(msg[2], validate=True))
+                elif msg[0] == "end" and msg[1] in images:
+                    png = images.pop(msg[1])
+                    assert png.startswith(b"\x89PNG\r\n\x1a\n") and b"IEND" in png
+                    break
             assert post_frame_request.wait(7), "no incremental request for the original framebuffer"
             send(g,"disconnect")
         t.join(10)
         assert not t.is_alive()
+        if service_errors:
+            raise service_errors[0]
         assert sizes==([] if browser_fit else [(800,600)]),sizes
         assert credential==[(b"dummy-user",b"dummy-password")],credential
     if browser_fit: print("PASS browser fit: streamed at the server size without issuing a resize")
