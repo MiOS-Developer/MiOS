@@ -66,3 +66,12 @@ size request carries that ID and zeroed header padding. After the
 correction passes both resize and TLS tests, remove the fixed-size
 workaround to use the detected browser dimensions. Keep the
 software-capture workaround separate if needed.
+
+Guacamole 1.6.0 has its own size-request implementation, separate from
+LibVNCClient; it must also send the existing display ID. The Guacamole
+patch corrects this path. The
+`tests/fixtures/guacamole/x509_resize_integration.py` fixture runs the
+secure sign-in and normal framebuffer negotiation through guacd, then
+asserts that its browser-size request carries the full display ID.
+It can additionally validate the emitted bytes with the deployed
+NeatVNC revision's `nvnc_display_layout_init` decoder.

@@ -60,6 +60,19 @@ index 45dacb6..31054cb 100644
      /* Handle request for Username/Password credentials */
      if (credentialType == rfbCredentialTypeUser) {
          rfbCredential *creds = malloc(sizeof(rfbCredential));
+diff --git a/src/protocols/vnc/display.c b/src/protocols/vnc/display.c
+index ecb0a77..02fc128 100644
+--- a/src/protocols/vnc/display.c
++++ b/src/protocols/vnc/display.c
+@@ -211,7 +211,7 @@ static rfbBool guac_vnc_send_desktop_size(rfbClient* client, int width, int heig
+     size_msg.numberOfScreens = 1;
+ 
+     /* Configure the screen update message. */
+-    new_screen.id = GUAC_VNC_SCREEN_ID;
++    new_screen.id = client->screen.id;
+     new_screen.x = client->screen.x;
+     new_screen.y = client->screen.y;
+     new_screen.flags = client->screen.flags;
 diff --git a/src/protocols/vnc/vnc.c b/src/protocols/vnc/vnc.c
 index 8f5fa91..923283b 100644
 --- a/src/protocols/vnc/vnc.c

@@ -1,0 +1,112 @@
+"""Loopback Guacamole login and resize test: GUACD_PORT VNC_PORT [decoder.so]."""
+import base64, ctypes, socket, ssl, struct, threading, sys
+guacd_port, vnc_port = map(int, sys.argv[1:3])
+class NeatVncLayout(ctypes.Structure):
+    _fields_ = [
+        ("display", ctypes.c_void_p), ("id", ctypes.c_uint32),
+        ("x", ctypes.c_uint16), ("y", ctypes.c_uint16),
+        ("width", ctypes.c_uint16), ("height", ctypes.c_uint16)
+    ]
+read_layout = None
+if len(sys.argv) > 3:
+    read_layout = ctypes.CDLL(sys.argv[3]).nvnc_display_layout_init
+    read_layout.argtypes = [ctypes.POINTER(NeatVncLayout), ctypes.c_void_p]
+    read_layout.restype = None
+I=lambda x:struct.pack(">I",x)
+def get(s,n):
+    v=b""
+    while len(v)<n:
+        p=s.recv(n-len(v))
+        if not p: break
+        v+=p
+    return v
+def instruction(f):
+    items=[]
+    while True:
+        n=b""
+        while True:
+            c=f.read(1)
+            if not c: raise EOFError()
+            if c==b".": break
+            n+=c
+        items.append(f.read(int(n)).decode())
+        if f.read(1)==b";": return items
+def send(s,*args):
+    s.sendall((",".join(f"{len(a)}.{a}" for a in args)+";").encode())
+with socket.socket() as rfb:
+    rfb.bind(("127.0.0.1",vnc_port)); rfb.listen(); rfb.settimeout(10)
+    credential=[]
+    sizes=[]
+    def service():
+        with rfb.accept()[0] as peer:
+            peer.settimeout(8); peer.sendall(b"RFB 003.008\n")
+            assert get(peer,12)==b"RFB 003.008\n"
+            peer.sendall(bytes([1,19])); assert get(peer,1)==bytes([19])
+            peer.sendall(bytes([0,2])); assert get(peer,2)==bytes([0,2])
+            peer.sendall(bytes([0,2])+I(259)+I(262)); assert get(peer,4)==I(262)
+            peer.sendall(bytes([1]))
+            tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls.load_cert_chain("cert.pem","key.pem")
+            with tls.wrap_socket(peer,server_side=True) as sec:
+                u,p=struct.unpack(">II",get(sec,8))
+                credential.append((get(sec,u),get(sec,p)))
+                # Complete a normal authenticated session and advertise its actual display ID.
+                sec.sendall(I(0)); assert get(sec,1)
+                name=b"Private MiOS integration fixture"
+                pixel=struct.pack(">BBBBHHHBBB3x",32,24,0,1,255,255,255,16,8,0)
+                sec.sendall(struct.pack(">HH",440,832)+pixel+I(len(name))+name)
+                screen_id=37
+                def desktop_size(w,h,reason=0):
+                    return (struct.pack(">BBH",0,0,1)+struct.pack(">HHHHi",reason,0,w,h,-308)
+                        +struct.pack(">B3xIHHHHI",1,screen_id,0,0,w,h,0))
+                advertised=False
+                while True:
+                    opcode=get(sec,1)
+                    if opcode==bytes([0]):
+                        assert len(get(sec,19))==19
+                    elif opcode==bytes([2]):
+                        _, n=struct.unpack(">BH",get(sec,3))
+                        assert len(get(sec,4*n))==4*n
+                    elif opcode==bytes([3]):
+                        assert len(get(sec,9))==9
+                        if not advertised:
+                            sec.sendall(desktop_size(440,832)); advertised=True
+                    elif opcode==bytes([251]):
+                        _,w,h,n,_=struct.unpack(">BHHBB",get(sec,7))
+                        wire=get(sec,16)
+                        display,x,y,sw,sh,flags=struct.unpack(">IHHHHI",wire)
+                        if read_layout:
+                            decoded=NeatVncLayout()
+                            read_layout(ctypes.byref(decoded),ctypes.create_string_buffer(wire))
+                            assert (decoded.id,decoded.x,decoded.y,decoded.width,decoded.height)==(screen_id,0,0,w,h)
+                        assert (n,display,x,y,sw,sh,flags)==(1,screen_id,0,0,w,h,0), (display,screen_id)
+                        assert (w,h)==(800,600), (w,h)
+                        sizes.append((w,h))
+                        sec.sendall(desktop_size(w,h,1))
+                        break
+                    else:
+                        raise AssertionError(f"Unexpected fixture opcode: {opcode!r}")
+    t=threading.Thread(target=service,daemon=True); t.start()
+    with socket.create_connection(("127.0.0.1",guacd_port),timeout=10) as g:
+        f=g.makefile("rb"); send(g,"select","vnc")
+        arg=instruction(f); assert arg[0]=="args",arg
+        values={"hostname":"127.0.0.1","port":str(rfb.getsockname()[1]),"username":"dummy-user"}
+        send(g,"size","800","600","96")
+        send(g,"audio")
+        send(g,"video")
+        send(g,"image","image/png")
+        send(g,"connect",arg[1],*(values.get(a,"") for a in arg[2:]))
+        while True:
+            msg=instruction(f)
+            if msg[0]=="error": raise RuntimeError(msg)
+            if msg[0]=="required":
+                assert msg[1:]==["password"],msg
+                break
+        send(g,"argv","0","text/plain","password")
+        send(g,"blob","0",base64.b64encode(b"dummy-password").decode())
+        send(g,"end","0")
+        t.join(10)
+        assert not t.is_alive()
+        assert sizes==[(800,600)],sizes
+        assert credential==[(b"dummy-user",b"dummy-password")],credential
+    print("PASS full guacd: verified TLS and emitted valid browser size with the advertised display ID")
