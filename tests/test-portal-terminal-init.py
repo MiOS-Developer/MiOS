@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """Prove the embedded browser sends ttyd initialization before resize."""
 import ast
+import asyncio
 import html
+import json
 import shutil
 import subprocess
+import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 
 class PortalTerminalInit(unittest.TestCase):
@@ -45,6 +50,73 @@ assert.equal(frames[1][0],"1");
 assert.equal(frames[2],"0x");
 """
         subprocess.run(["node", "-"], input=node + script + check, text=True, check=True)
+
+
+class PortalTerminalBridge(unittest.IsolatedAsyncioTestCase):
+    async def test_initialized_terminal_echoes_input_through_the_portal_bridge(self):
+        root = Path(__file__).resolve().parents[1]
+        lib = root / "usr/lib/mios"
+        sys.path[:0] = [str(lib / "agent-pipe"), str(lib)]
+        self.addCleanup(lambda: sys.path.__delitem__(slice(0, 2)))
+        from mios_pipe.routing import portal
+
+        to_portal = asyncio.Queue()
+        to_browser = asyncio.Queue()
+        to_terminal = asyncio.Queue()
+        accepted = asyncio.Event()
+        seen = []
+        port = 8310
+
+        class BrowserSocket:
+            cookies = {}
+            scope = {"mios_signed_in": True}
+
+            async def accept(self, subprotocol):
+                self.subprotocol = subprotocol
+                accepted.set()
+
+            async def receive(self):
+                return await to_portal.get()
+
+            async def send_bytes(self, value):
+                await to_browser.put(value)
+
+            async def close(self, code=1000):
+                pass
+
+        class TerminalSocket:
+            async def send(self, frame):
+                await to_terminal.put(frame)
+
+            async def close(self):
+                pass
+
+            async def __aiter__(self):
+                seen.append(json.loads(await to_terminal.get()))
+                yield b"0$ "
+                seen.append(await to_terminal.get())
+                yield b"0MIOSTERM_OK\r\n"
+
+        async def browser():
+            await accepted.wait()
+            await to_portal.put({"type": "websocket.receive", "bytes": b'{"AuthToken":"","columns":92,"rows":31}'})
+            self.assertEqual(await to_browser.get(), b"0$ ")
+            await to_portal.put({"type": "websocket.receive", "bytes": b"0printf MIOSTERM_OK\r"})
+            self.assertEqual(await to_browser.get(), b"0MIOSTERM_OK\r\n")
+            await to_portal.put({"type": "websocket.disconnect"})
+
+        socket_path = "/run/test-portal/ttyd.sock"
+        ws = BrowserSocket()
+        connect = AsyncMock(return_value=TerminalSocket())
+        with patch.object(portal, "PORTAL_REQUIRE_LOGIN", True), \
+             patch.object(portal, "_PORTAL_SERVICES", [{"port": port, "kind": "terminal"}]), \
+             patch.object(portal, "_terminal_socket", return_value=socket_path), \
+             patch.object(portal, "websockets", SimpleNamespace(unix_connect=connect)):
+            await asyncio.wait_for(asyncio.gather(portal.portal_term_ws_logic(ws, port), browser()), 5)
+        connect.assert_awaited_once_with(socket_path, "ws://localhost/ws", subprotocols=["tty"],
+                                         max_size=None, open_timeout=10)
+        self.assertEqual(ws.subprotocol, "tty")
+        self.assertEqual(seen, [{"AuthToken": "", "columns": 92, "rows": 31}, b"0printf MIOSTERM_OK\r"])
 
 
 if __name__ == "__main__":
