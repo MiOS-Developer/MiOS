@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import html
 import inspect
 import json
@@ -338,21 +339,49 @@ async def proxy_search(request: Request, *, verify: Any = _PROBE_VERIFY_TLS) -> 
     return await proxy_http(request, sp, "search", {sp: {"port": sp, "local": f"http://127.0.0.1:{sp}/"}}, verify=verify)
 
 
-async def bridge_ws(ws: WebSocket, upstream: Any, *, encode_text: bool = False) -> None:
-    """Bidirectional frame bridge between a Starlette WebSocket and a connected upstream."""
+async def bridge_ws(ws: WebSocket, upstream: Any, *, encode_text: bool = False,
+                    trace_desktop: bool = False) -> None:
+    """Bridge frames and optionally log the close direction, without payloads."""
+
+    started = time.monotonic()
+    frames = [0, 0]
+    last = [started, started]
+    first_close: tuple[str, int | str | None, float] | None = None
+
+    def note_close(side: str, reason: int | str | None) -> None:
+        nonlocal first_close
+        if not trace_desktop or first_close is not None:
+            return
+        now = time.monotonic()
+        first_close = (side, reason, now)
+        log.info(
+            "Guacamole tunnel ended: first=%s status=%s elapsed=%.1fs "
+            "browser_frames=%d desktop_frames=%d browser_idle=%.1fs desktop_idle=%.1fs",
+            side, reason, now - started, *frames, now - last[0], now - last[1],
+        )
+
     async def client_to_up():
         try:
             while True:
                 m = await ws.receive()
                 if m.get("type") == "websocket.disconnect":
+                    code = m.get("code")
+                    note_close("browser", code if isinstance(code, int) else None)
                     break
                 d = m.get("bytes")
                 if d is None and m.get("text") is not None:
                     d = m["text"].encode("utf-8") if encode_text else m["text"]
                 if d is not None:
-                    await upstream.send(d)
-        except Exception:
-            pass
+                    try:
+                        await upstream.send(d)
+                    except Exception as exc:
+                        note_close("desktop-write", type(exc).__name__)
+                        break
+                    if trace_desktop:
+                        frames[0] += 1
+                        last[0] = time.monotonic()
+        except Exception as exc:
+            note_close("browser-read", type(exc).__name__)
         finally:
             try:
                 await upstream.close()
@@ -362,12 +391,22 @@ async def bridge_ws(ws: WebSocket, upstream: Any, *, encode_text: bool = False) 
     async def up_to_client():
         try:
             async for msg in upstream:
-                if isinstance(msg, (bytes, bytearray)):
-                    await ws.send_bytes(bytes(msg))
-                else:
-                    await ws.send_text(msg)
-        except Exception:
-            pass
+                try:
+                    if isinstance(msg, (bytes, bytearray)):
+                        await ws.send_bytes(bytes(msg))
+                    else:
+                        await ws.send_text(msg)
+                except Exception as exc:
+                    note_close("browser-write", type(exc).__name__)
+                    break
+                if trace_desktop:
+                    frames[1] += 1
+                    last[1] = time.monotonic()
+            code = getattr(upstream, "close_code", None)
+            note_close("desktop", code if isinstance(code, int) else None)
+        except Exception as exc:
+            code = getattr(upstream, "close_code", None)
+            note_close("desktop-read", code if isinstance(code, int) else type(exc).__name__)
         finally:
             try:
                 await ws.close()
@@ -375,7 +414,6 @@ async def bridge_ws(ws: WebSocket, upstream: Any, *, encode_text: bool = False) 
                 pass
 
     await asyncio.gather(client_to_up(), up_to_client())
-
 
 async def proxy_ws(
     ws: WebSocket,
@@ -419,7 +457,7 @@ async def proxy_ws(
         except Exception:
             pass
         return
-    await bridge_ws(ws, upstream)
+    await bridge_ws(ws, upstream, trace_desktop=norm_path == "/guacamole/websocket-tunnel")
 
 
 def render_v1_chat_html(fg: str, bg: str, cursor: str, model: str) -> str:
