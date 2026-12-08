@@ -231,7 +231,12 @@ function desktopOptions(facts              )              {
         label: transportLabel(t.transport),
         group: (e && e.label) || t.label || t.entry,
         transport: String(t.transport),
-        note: String(t.note || ""),
+        note: [
+          String(t.note || ""),
+          t.entry === "mios" && t.transport === "rdp"
+            ? "In Windows App, save and select your MiOS user account for this PC before connecting. Do not use Ask when required."
+            : "",
+        ].filter(Boolean).join(" "),
         warning: String(t.warning || ""),
         isDefault: n === 0,
         actions: targetActions(host, t),
