@@ -34,3 +34,21 @@ The generated Guacamole catalog and other transports stay unchanged.
 
 For a rollback, remove only the host-specific Quadlet override and restart
 guacd with the stock image. Do not disable certificate validation or PAM.
+
+## B550: authentication succeeds but the browser says unreachable
+
+Two failures can happen after a correct password; distinguish them in
+the private WayVNC journal before considering any account changes:
+
+- If the launcher says there is no live Hyprland session and then
+  disconnects the client, check for a site-level `[remote.vnc]` override
+  that forces `mode = "mirror"`. Use `mode = "own"` and `output = ""`
+  for the private listener, which should attach to `HEADLESS-MIOS`.
+  The explicitly shared live-screen service is a separate listener.
+- If the private output attaches but WayVNC crashes in a Mesa GBM buffer
+  map on the first frame, set `capture_dmabuf = false` in the B550
+  `[remote.vnc]` host config. It uses CPU capture instead. Verify the
+  private service starts without `-g`, TLS still verifies, and a browser
+  sign-in receives the desktop. This setting is a host workaround, not
+  a fleet-wide default. Restart only the private WayVNC service during
+  verification, not the compositor or the shared live-screen service.
