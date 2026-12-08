@@ -498,6 +498,17 @@ test("blade desktops: catalogue order, terminals and unsafe schemes left out, ap
   assert.ok(filterDelivery(view, "app").every((o) => o.actions.every((a) => a.kind !== "browser")));
 });
 
+test("the portrait profile is an optional separate download for native MiOS RDP only", () => {
+  const f = desktops("blade");
+  const profile = "full address:s:mios-1.tail1234.ts.net:8300\r\ndesktopwidth:i:720\r\ndesktopheight:i:1280\r\n";
+  for (const target of f.targets) target.rdp_file_mobile = profile;
+  const view = desktopOptions(f);
+  const phone = view.options.flatMap((o) => o.actions.filter((a) => a.label === "Phone portrait .rdp").map((a) => [o.id, a.filename, a.file]));
+  assert.deepEqual(phone, [["mios:rdp", "mios-1-mios-phone.rdp", profile]]);
+  const native = view.options.find((o) => o.id === "mios:rdp")!;
+  assert.ok(native.actions.some((a) => a.filename === "mios-1-mios.rdp"));
+});
+
 test("windows desktops: stream first, console reconnect next, another user last behind its warning", () => {
   const view = desktopOptions(desktops("windows"));
   assert.deepEqual(view.options.map((o) => o.id),

@@ -608,7 +608,7 @@ def _catalogue_view(catalogue: Json) -> Json:
     return {"entries": entries, "transports": transports}
 
 
-_TARGET_KEYS = ("entry", "label", "transport", "host", "session", "account", "app", "rdp_file", "browser", "note", "warning",
+_TARGET_KEYS = ("entry", "label", "transport", "host", "session", "account", "app", "rdp_file", "rdp_file_mobile", "browser", "note", "warning",
                 "tunnel", "local", "client_label", "client")
 
 
