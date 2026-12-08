@@ -99,7 +99,15 @@ export function appLinks(ctx: LinkContext, app: { portKey: string; routeId: stri
   // a browser session for another origin. Use the configured HTTPS gateway.
   if (app.portKey === "open_webui" && ctx.requestScheme === "https" && !isLoopback(ctx.requestHost)
       && ssot.serve.routes[app.routeId]?.upstream === "open_webui_tailnet") {
-    const gateway = serviceHref(ssot, app.routeId, ctx.suffix, app.path);
+    // A locally unmanaged service can still be advertised by the operator.
+    // Honor the explicit Portal listing, not a raw host/port fallback.
+    const named = ssot.services.items["open-webui"];
+    const suffix = bareDns(ctx.suffix).toLowerCase();
+    const listed = ssot.services.enabled && named?.routes.includes(app.routeId)
+      && (ssot.home.served || []).some((entry) => entry.service === "open-webui")
+      && /^(?:[a-z0-9-]+\.)+ts\.net$/.test(suffix)
+      ? "https://open-webui." + suffix + joinPath("/", app.path) : "";
+    const gateway = serviceHref(ssot, app.routeId, ctx.suffix, app.path) || listed;
     return gateway ? [{ href: gateway, via: "service" }] : serve ? [{ href: serve, via: "serve" }] : [];
   }
   if (serve) out.push({ href: serve, via: "serve" });

@@ -72,7 +72,13 @@ function appLinks(ctx             , app                                         
   const serve = app.routeId ? serveHref(ssot, app.routeId, ctx.selfDns, app.path) : "";
   if (app.portKey === "open_webui" && ctx.requestScheme === "https" && !isLoopback(ctx.requestHost)
       && ssot.serve.routes[app.routeId]?.upstream === "open_webui_tailnet") {
-    const gateway = serviceHref(ssot, app.routeId, ctx.suffix, app.path);
+    const named = ssot.services.items["open-webui"];
+    const suffix = bareDns(ctx.suffix).toLowerCase();
+    const listed = ssot.services.enabled && named?.routes.includes(app.routeId)
+      && (ssot.home.served || []).some((entry) => entry.service === "open-webui")
+      && /^(?:[a-z0-9-]+\.)+ts\.net$/.test(suffix)
+      ? "https://open-webui." + suffix + joinPath("/", app.path) : "";
+    const gateway = serviceHref(ssot, app.routeId, ctx.suffix, app.path) || listed;
     return gateway ? [{ href: gateway, via: "service" }] : serve ? [{ href: serve, via: "serve" }] : [];
   }
   if (serve) out.push({ href: serve, via: "serve" });

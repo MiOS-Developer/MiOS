@@ -83,6 +83,9 @@ test("a remote Open WebUI pin uses the configured SSO gateway, not its hidden ra
   assert.deepEqual(appLinks(ctx(f), { portKey: "open_webui", routeId: "open_webui", scheme: "http", path: "/" }),
     [{ href: expected, via: "service" }]);
   f.ssot.services.items["open-webui"].enabled = false;
+  f.ssot.home.served = [{ label: "Open WebUI", service: "open-webui" }];
+  assert.equal(buildView(f).chat, expected, "honor an explicitly listed operator-managed service");
+  f.ssot.home.served = [];
   assert.equal(buildView(f).chat, "/v1", "do not fall back to raw HTTP when SSO is required");
   f.request = { ...f.request, host: "localhost", scheme: "http" };
   assert.equal(buildView(f).chat, "http://localhost:8200/", "retain local desktop entry");
