@@ -40,7 +40,10 @@ function targetActions(host: string, t: Target): DesktopAction[] {
     out.push({ kind: "rdp-file", label: "Phone portrait .rdp", href: "", file: t.rdp_file_mobile, filename: rdpFilename(host, t.entry + "-phone") });
   }
   const browser = /^https:\/\//i.test(String(t.browser || "")) ? String(t.browser) : "";
-  if (browser) out.push({ kind: "browser", label: "Browser stream", href: browser, file: "", filename: "" });
+  if (browser) {
+    const peerDesktop = /^https:\/\/[^\s/#]+\/#\/@[A-Za-z0-9-]+\/desktops$/.test(browser);
+    out.push({ kind: "browser", label: peerDesktop ? "Open on host Portal" : "Browser stream", href: browser, file: "", filename: "" });
+  }
   return out;
 }
 

@@ -584,6 +584,25 @@ def guacamole_bindings(merged: Json, runtime_root: str = "/run") -> set[tuple[st
             if isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"]}
 
 
+def private_browser_host_portal(target: Json, host: Json, facts: Json) -> str:
+    """Keep private MiOS VNC on the target's authenticated Portal and local gateway."""
+    if (target.get("entry") != "mios" or target.get("transport") != "guacamole-browser"
+            or host.get("self") or host.get("online") is False
+            or str(host.get("os") or "").lower() != "linux"):
+        return ""
+    tailnet = (facts.get("probes") or {}).get("tailnet") or {}
+    suffix = str(tailnet.get("suffix") or "").lower().rstrip(".")
+    dns = str(host.get("dns_name") or "").lower().rstrip(".")
+    name = str(host.get("name") or "").lower()
+    # Accept only a current tailnet peer's exact DNS name, not an arbitrary URL.
+    if not re.fullmatch(r"[a-z0-9-]{1,100}\.ts\.net", suffix) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", name):
+        return ""
+    if dns != f"{name}.{suffix}":
+        return ""
+    # A second, same-origin click keeps the destination's cross-site guard intact.
+    return f"https://{dns}/#/@{name}/desktops"
+
+
 def guacamole_target_available(target: Json, bindings: set[tuple[str, str]]) -> bool:
     """Stale browser rows must not suppress the target's other ways of connecting."""
     if target.get("transport") != "guacamole-browser":
@@ -657,8 +676,11 @@ async def desktop_facts(facts: Json, host_name: str, merged: Json, timeout: floa
                 t = json.loads(body) if code == 0 else None
             except ValueError:
                 t = None
-            if isinstance(t, dict) and guacamole_target_available(t, bindings):
+            host_portal = private_browser_host_portal(t, host, facts) if isinstance(t, dict) else ""
+            if isinstance(t, dict) and (host_portal or guacamole_target_available(t, bindings)):
                 row = {k: (_text(t[k], 4000) if isinstance(t.get(k), str) else None) for k in _TARGET_KEYS}
+                if host_portal:
+                    row["browser"] = host_portal
                 # A stream's launch_help (how to open a client the page cannot launch) rides in the note.
                 help_text = _text(t["help"], 4000) if isinstance(t.get("help"), str) else None
                 if help_text:

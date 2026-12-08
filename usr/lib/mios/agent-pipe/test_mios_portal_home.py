@@ -335,6 +335,18 @@ globalThis.fetch = async (url, o) => { sent.push(JSON.parse(o.body).messages.map
         self.assertTrue(all(o.get("rdp_file") for o in out["windows"]["options"] if o["transport"] == "rdp"))
         self.assertIsNone(_run(portal_home.desktop_facts(facts, "nope", merged, 3.0, run=run)))
 
+    def test_private_remote_desktop_uses_only_its_own_tailnet_portal(self):
+        facts = {"probes": {"tailnet": {"suffix": "tail1234.ts.net"}}}
+        host = {"name": "mios-b550", "dns_name": "mios-b550.tail1234.ts.net.", "os": "linux", "online": True}
+        t = {"entry": "mios", "transport": "guacamole-browser"}
+        handoff = portal_home.private_browser_host_portal
+        self.assertEqual(handoff(t, host, facts), "https://mios-b550.tail1234.ts.net/#/@mios-b550/desktops")
+        for altered in ({"dns_name": "mios-b550.example.net"}, {"dns_name": "different.tail1234.ts.net"},
+                        {"self": True}, {"online": False}, {"os": "windows"}):
+            self.assertEqual(handoff(t, {**host, **altered}, facts), "")
+        self.assertEqual(handoff({**t, "entry": "mios-live"}, host, facts), "")
+        self.assertEqual(handoff({**t, "transport": "rdp"}, host, facts), "")
+
     def test_guacamole_binding_checks_connection_kind_and_exact_datasource(self):
         from urllib.parse import quote
         allowed = {("gnome@x570-dev", "default")}

@@ -500,6 +500,14 @@ test("blade desktops: catalogue order, terminals and unsafe schemes left out, ap
   assert.ok(filterDelivery(view, "app").every((o) => o.actions.every((a) => a.kind !== "browser")));
 });
 
+test("a private remote desktop handoff opens the destination's Portal", () => {
+  const f = desktops("blade");
+  const target = f.targets.find(t => t.entry === "mios" && t.transport === "guacamole-browser")!;
+  target.browser = "https://mios-b550.tail1234.ts.net/#/@mios-b550/desktops";
+  const option = desktopOptions(f).options.find(o => o.id === "mios:guacamole-browser")!;
+  assert.deepEqual(option.actions.map(a => [a.label, a.href]), [["Open on host Portal", target.browser]]);
+});
+
 test("the portrait profile is an optional separate download for native MiOS RDP only", () => {
   const f = desktops("blade");
   const profile = "full address:s:mios-1.tail1234.ts.net:8300\r\ndesktopwidth:i:720\r\ndesktopheight:i:1280\r\n";
