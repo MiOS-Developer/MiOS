@@ -52,3 +52,10 @@ the private WayVNC journal before considering any account changes:
   sign-in receives the desktop. This setting is a host workaround, not
   a fleet-wide default. Restart only the private WayVNC service during
   verification, not the compositor or the shared live-screen service.
+- If software capture stays up but NeatVNC reports an unknown display
+  ID after Guacamole connects, disable client-driven desktop resize for
+  the private MiOS Guacamole connection. On the B550 Portal use
+  `[guacamole.sessions.mios.parameters]` with
+  `"disable-display-resize" = true`, and confirm the generated VNC
+  mapping contains it. The browser can scale the existing framebuffer
+  without changing the compositor's display mode.
