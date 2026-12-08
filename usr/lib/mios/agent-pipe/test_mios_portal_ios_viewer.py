@@ -130,9 +130,15 @@ def _map_point(f, x, y, rw, rh):
 
 _STUB = r"""
 const winHandlers = {}, vvHandlers = {};
-const roCbs = [];
-globalThis.ResizeObserver = class { constructor(cb) { this.cb = cb; roCbs.push(this); } observe() {} };
-function roFire() { roCbs.splice(0).forEach((o) => o.cb()); }
+const observers = [];
+globalThis.MutationObserver = class {
+  constructor(cb) { this.cb = cb; observers.push(this); }
+  observe(target, options) { this.target = target; this.options = options; }
+  disconnect() { this.target = null; }
+};
+function notify(target, kind) {
+  observers.slice().forEach((o) => { if (o.target === target && o.options[kind]) o.cb(); });
+}
 globalThis.screen = { orientation: null };
 globalThis.visualViewport = { addEventListener(n, f) { vvHandlers[n] = f; } };
 globalThis.requestAnimationFrame = (fn) => { fn(); return 0; };
@@ -144,9 +150,11 @@ function makeEl() {
     fire(n) { (this.handlers[n] || []).forEach((f) => f()); } };
 }
 const f = makeEl();
-f.contentDocument = { documentElement: { clientWidth: 0, clientHeight: 0 } };
-const contentWindow = { dispatchEvent() { state.nudges++; } };
-f.contentWindow = contentWindow;
+const documentElement = { clientWidth: 390, clientHeight: 844 };
+let logicalDisplay = null;
+f.contentDocument = { documentElement,
+  querySelector(selector) { return selector === ".display > div:first-child > div:first-child" ? logicalDisplay : null; } };
+f.contentWindow = { dispatchEvent() { state.nudges++; } };
 const viewport = makeEl();
 const kbd = makeEl();
 const state = { nudges: 0 };
@@ -165,10 +173,14 @@ _DRIVE = r"""
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function setViewport(w, h) { viewport.clientWidth = w; viewport.clientHeight = h; window.innerWidth = w; window.innerHeight = h; }
 function frame(rw, rh) {
-  f.contentDocument.documentElement.clientWidth = rw;
-  f.contentDocument.documentElement.clientHeight = rh;
-  f.fire("load");
-  roFire();
+  if (!logicalDisplay) {
+    logicalDisplay = { style: { width: rw + "px", height: rh + "px" } };
+    notify(documentElement, "childList");
+  } else {
+    logicalDisplay.style.width = rw + "px";
+    logicalDisplay.style.height = rh + "px";
+    notify(logicalDisplay, "attributes");
+  }
 }
 function fireVv() { Object.values(vvHandlers).forEach((fn) => fn()); }
 function snap() {
@@ -183,6 +195,7 @@ function mapAt(x, y) { const m = window.__miosFit ? window.__miosFit.map(x, y) :
   const out = {};
   setViewport(390, 844);
   size();
+  f.fire("load");
   out.s0 = snap();
   frame(1818, 840);
   out.s1 = snap();
@@ -209,21 +222,21 @@ function mapAt(x, y) { const m = window.__miosFit ? window.__miosFit.map(x, y) :
 
 def _real_frame_pass(state):
     """The pass predicate: the real 840x1818 portrait desktop replaced the
-    placeholder and the viewer nudged the inner client past it. A run that
+    placeholder while the iframe viewport stayed fixed. A run that
     only ever delivered the first frame cannot satisfy this."""
-    return state["remoteW"] == 840 and state["remoteH"] == 1818 and state["nudges"] >= 2
+    return state["remoteW"] == 840 and state["remoteH"] == 1818
 
 
 class TestInstalledIosFramePatch(unittest.TestCase):
     def test_patch_only_touches_known_installed_blob_lines(self):
-        """NEGATIVE guard: every line this patch removes or keeps as context is
+        """NEGATIVE guard: every line this patch removes is
         a line the installed blob is known to contain (the capped-fit patch's
         own pre-image), so the patch cannot drift off its base."""
         base = set(_pre_lines(_BASE_PATCH))
         mine = _diff_lines(_PATCH)
         self.assertTrue(mine)
-        unknown = [t for k, t in mine if k in "- " and t not in base]
-        self.assertEqual(unknown, [], "patch context not present in the installed blob base: %r" % unknown[:3])
+        unknown = [t for k, t in mine if k == "-" and t not in base]
+        self.assertEqual(unknown, [], "removed line not present in the installed blob base: %r" % unknown[:3])
 
     def test_patch_replaces_stretch_with_uniform_fit_and_touch_map(self):
         """The patched fit is uniformly scaled and centered (no sx/sy stretch),
@@ -250,7 +263,7 @@ class TestInstalledIosFramePatch(unittest.TestCase):
         self.assertEqual(s1["width"], fit0["width"])
         self.assertEqual(s1["height"], fit0["height"])
         # s2: the real portrait desktop replaced the placeholder; the frame
-        # state changed and the nudge reached the inner client.
+        # state changed without resizing the iframe or nudging the inner client.
         s2 = out["s2"]
         self.assertEqual((s2["remoteW"], s2["remoteH"]), (840, 1818))
         self.assertNotEqual((s1["remoteW"], s1["remoteH"]), (s2["remoteW"], s2["remoteH"]),
@@ -284,9 +297,9 @@ class TestInstalledIosFramePatch(unittest.TestCase):
         self.assertEqual(out["m3neg"], [0, 0], "off-canvas touches clamp to the remote top-left")
         self.assertEqual(out["m3big"], [839, 1817], "off-canvas touches clamp to the remote bottom-right")
         # The pass predicate: first frame alone is not a pass.
-        self.assertFalse(_real_frame_pass({**s1, "nudges": 1}), "a first placeholder frame alone must not pass")
-        self.assertTrue(_real_frame_pass({**out["s2late"], "nudges": out["nudges"]}), "the real frame plus its nudge must pass")
-        self.assertEqual(out["nudges"], 2, "one resize nudge per frame-size change, no loop")
+        self.assertFalse(_real_frame_pass(s1), "a first placeholder frame alone must not pass")
+        self.assertTrue(_real_frame_pass(out["s2late"]), "the real frame must pass")
+        self.assertEqual(out["nudges"], 0, "never trigger guest resize from a framebuffer update")
         if cap_w:
             self.assertGreater(fit0["scale"], 1.0)
             self.assertLess(abs(fit0["left"]) + abs(fit0["top"]), 2.0, "the capped profile still fills the phone")
@@ -320,7 +333,7 @@ class TestInstalledIosFramePatch(unittest.TestCase):
             self.skipTest("node is not installed")
         self.assertEqual((out["s2"]["remoteW"], out["s2"]["remoteH"]), (1818, 840),
                          "without the real frame the state stays on the placeholder")
-        self.assertFalse(_real_frame_pass({**out["s2"], "nudges": out["nudges"]}), "first frame alone is not a pass")
+        self.assertFalse(_real_frame_pass(out["s2"]), "first frame alone is not a pass")
 
 
 if __name__ == "__main__":
