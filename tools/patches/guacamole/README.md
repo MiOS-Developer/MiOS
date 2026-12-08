@@ -110,6 +110,11 @@ the actual B550 compositor or browser.
 Add `--duplex` to require a browser pointer event to reach the VNC peer
 and a changed desktop image to come back before disconnecting. The first
 image alone is not evidence that a mobile session stays interactive.
+Use `--browser-fit --raw --sustained` for 20 distinct pointer coordinates
+and 20 changed complete images across at least 40 seconds, with no backend
+resize. Run on an isolated loopback guacd with a disposable test CA. A pass
+covers the guacd-to-RFB protocol and image output, not the Portal WebSocket
+or drawing and touch in an installed iPhone app.
 
 When guacd reports a generic failure after the VNC connection opens, its
 operator log can additionally report an allowlisted RFB receive reason
