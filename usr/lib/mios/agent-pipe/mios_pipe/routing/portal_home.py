@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import grp
 import hashlib
 import html
@@ -15,6 +17,7 @@ import pwd
 import re
 import time
 from typing import Any, Awaitable, Callable, Optional
+from urllib.parse import unquote, urlsplit
 
 import httpx
 from fastapi import APIRouter, Request
@@ -541,6 +544,61 @@ def catalogue_roles(catalogue: Json, host: Json, virt: str) -> list[str]:
     return held or [r["id"] for r in roles if r.get("default") is True]
 
 
+def guacamole_target_roles(catalogue: Json, host: Json, held: list[str]) -> list[str]:
+    """A Windows peer's tag can describe its WSL guest, but cannot make Windows serve Linux desktops."""
+    if not host.get("self") and str(host.get("os") or "").lower() == "windows":
+        native = {r.get("id") for r in catalogue.get("roles") or []
+                  if isinstance(r, dict) and "windows" in (r.get("tailscale_os") or [])}
+        return [role for role in held if role in native]
+    return held
+
+
+def guacamole_client_binding(cid: str) -> Optional[tuple[str, str]]:
+    """Read the exact Guacamole connection id and datasource embedded in the client link."""
+    if not isinstance(cid, str) or not re.fullmatch(r"[A-Za-z0-9+/]{1,510}={0,2}", cid):
+        return None
+    try:
+        ident, kind, source = base64.b64decode(cid + "=" * (-len(cid) % 4), validate=True).decode().split("\0")
+    except (binascii.Error, UnicodeError, ValueError):
+        return None
+    return (ident, source) if ident and kind == "c" and source else None
+
+
+def guacamole_bindings(merged: Json, runtime_root: str = "/run") -> set[tuple[str, str]]:
+    """Read only the secret-free catalog rendered by the same local Guacamole as this Portal."""
+    guac = _table(merged, "guacamole")
+    runtime_dir = guac.get("runtime_dir")
+    configured_source = guac.get("data_source")
+    if not isinstance(runtime_dir, str) or not _ID.fullmatch(runtime_dir) \
+            or not isinstance(configured_source, str) or not configured_source:
+        return set()
+    try:
+        with open(os.path.join(runtime_root, runtime_dir, "connections.json"), "rb") as fh:
+            raw = fh.read(_MAX_SNAPSHOT + 1)
+        doc = json.loads(raw) if len(raw) <= _MAX_SNAPSHOT else None
+    except (OSError, ValueError, UnicodeError):
+        return set()
+    if not isinstance(doc, dict) or doc.get("data_source") != configured_source or not isinstance(doc.get("data"), list):
+        return set()
+    return {(row["id"], configured_source) for row in doc["data"]
+            if isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"]}
+
+
+def guacamole_target_available(target: Json, bindings: set[tuple[str, str]]) -> bool:
+    """Stale browser rows must not suppress the target's other ways of connecting."""
+    if target.get("transport") != "guacamole-browser":
+        return True
+    browser = target.get("browser")
+    if not isinstance(browser, str):
+        return False
+    try:
+        fragment = urlsplit(browser).fragment
+        match = re.fullmatch(r"/client/([^?/]+)", fragment)
+        return bool(match and guacamole_client_binding(unquote(match[1])) in bindings)
+    except ValueError:
+        return False
+
+
 def _catalogue_view(catalogue: Json) -> Json:
     entries = [{"id": _text(e.get("id"), 64), "label": _text(e.get("label")), "type": _text(e.get("type"), 16),
                 "transports": _strs(e.get("transports"), 16), **({"delivery": _strs(e.get("delivery"), 4)} if e.get("delivery") else {})}
@@ -579,11 +637,15 @@ async def desktop_facts(facts: Json, host_name: str, merged: Json, timeout: floa
         virt = virt_raw.decode("utf-8", "replace").strip()
         base = [miosd, "remote-session", "resolve", "--root", _TREE, "--host", host["name"], "--host-name", host["name"],
                 "--dns-name", host["dns_name"], "--address", host["address"] or (facts["request"]["host"] if host["self"] else "")]
-        base += [a for r in catalogue_roles(catalogue, host, virt) for a in ("--role", r)]
+        roles = catalogue_roles(catalogue, host, virt)
+        browser_roles = guacamole_target_roles(catalogue, host, roles)
         base += ["--gateway-name", me["name"], "--gateway-dns-name", me["dns_name"]]
         base += [a for r in catalogue_roles(catalogue, me, virt) for a in ("--gateway-role", r)]
-        jobs = [base + ["--entry", e["id"], "--transport", t] for e in out["catalogue"]["entries"]
-                if e["type"] in ("graphical", "ide") for t in e["transports"]]
+        jobs = [base + [a for role in (browser_roles if t == "guacamole-browser" else roles)
+                        for a in ("--role", role)] + ["--entry", e["id"], "--transport", t]
+                for e in out["catalogue"]["entries"] if e["type"] in ("graphical", "ide") for t in e["transports"]
+                if t != "guacamole-browser" or browser_roles]
+        bindings = guacamole_bindings(merged) if any(j[-1] == "guacamole-browser" for j in jobs) else set()
         sem = asyncio.Semaphore(6)
 
         async def one(argv: list[str]) -> tuple[int, bytes]:
@@ -595,7 +657,7 @@ async def desktop_facts(facts: Json, host_name: str, merged: Json, timeout: floa
                 t = json.loads(body) if code == 0 else None
             except ValueError:
                 t = None
-            if isinstance(t, dict):
+            if isinstance(t, dict) and guacamole_target_available(t, bindings):
                 row = {k: (_text(t[k], 4000) if isinstance(t.get(k), str) else None) for k in _TARGET_KEYS}
                 # A stream's launch_help (how to open a client the page cannot launch) rides in the note.
                 help_text = _text(t["help"], 4000) if isinstance(t.get("help"), str) else None

@@ -3,9 +3,11 @@
 # AI-functions: TestPortalHome
 
 import asyncio
+import base64
 import json
 import os
 import pwd
+from pathlib import Path
 import sys
 import tempfile
 import tomllib
@@ -259,9 +261,14 @@ globalThis.fetch = async (url, o) => { sent.push(JSON.parse(o.body).messages.map
     def test_desktop_targets_for_a_windows_host_with_stubbed_tools(self):
         with open(os.path.join(_TREE, "tests", "fixtures", "portal-home", "desktops.json"), encoding="utf-8") as fh:
             fix = json.load(fh)
-        catalogue = {"title": "Remote sessions", "roles": [{"id": "windows", "tailscale_os": ["windows"]}, {"id": "node", "default": True}],
+        catalogue = {"title": "Remote sessions", "roles": [{"id": "windows", "tailscale_os": ["windows"]},
+                         {"id": "dev", "tailscale_tag": "tag:mios-dev"}, {"id": "node", "default": True}],
                      "transports": fix["catalogue"]["transports"], "entries": fix["catalogue"]["entries"]}
         by = {(t["entry"], t["transport"]): t for t in fix["windows"]["targets"]}
+        stale = ("mios", "guacamole-browser")
+        cid = base64.b64encode(b"mios@x570\0c\0default").decode()
+        by[stale] = {"entry": stale[0], "transport": stale[1],
+                     "browser": f"https://mios-1/guacamole/#/client/{cid}"}
         probe = fix["probe"]["windows"]
         calls = []
 
@@ -283,20 +290,50 @@ globalThis.fetch = async (url, o) => { sent.push(JSON.parse(o.body).messages.map
         facts = {"request": {"host": "mios-1.tail1234.ts.net"}, "ssot": {"peers": []},
                  "probes": {"host": {"host": "mios-1"}, "tailnet": {"suffix": "tail1234.ts.net",
                             "self": {"name": "mios-1", "dns_name": "mios-1.tail1234.ts.net", "os": "linux", "tags": [], "address": ""},
-                            "peers": [{"name": "x570", "dns_name": "x570.tail1234.ts.net", "os": "windows", "tags": [], "online": True,
+                            "peers": [{"name": "x570", "dns_name": "x570.tail1234.ts.net", "os": "windows", "tags": ["tag:mios-dev"], "online": True,
                                        "address": "100.64.0.102"}]}}}
-        merged = {"terminal": {"sessions": {"program": "/usr/bin/miosd"}}}
-        out = _run(portal_home.desktop_facts(facts, "X570", merged, 3.0, run=run))
+        merged = {"terminal": {"sessions": {"program": "/usr/bin/miosd"}},
+                  "guacamole": {"runtime_dir": "mios-guacamole", "data_source": "default"}}
+        with tempfile.TemporaryDirectory() as runtime:
+            path = Path(runtime) / "mios-guacamole"
+            path.mkdir()
+            catalog_path = path / "connections.json"
+            catalog_path.write_text(json.dumps({"data_source": "default", "data": [{"id": "windows@x570"}],
+                                                "unavailable": [{"id": "mios@x570"}]}), encoding="utf-8")
+            self.assertEqual(portal_home.guacamole_bindings(merged, runtime), {("windows@x570", "default")})
+            load_bindings = portal_home.guacamole_bindings
+            with mock.patch.object(portal_home, "guacamole_bindings", side_effect=lambda cfg: load_bindings(cfg, runtime)):
+                out = _run(portal_home.desktop_facts(facts, "X570", merged, 3.0, run=run))
+                first_calls = calls[:]
+                catalog_path.unlink()
+                without_catalogue = _run(portal_home.desktop_facts(facts, "X570", merged, 3.0, run=run))
         self.assertEqual(out["object"], portal_home.DESKTOPS_OBJECT)
-        self.assertEqual(sorted((t["entry"], t["transport"]) for t in out["targets"]), sorted(by))
+        self.assertEqual(sorted((t["entry"], t["transport"]) for t in out["targets"]), sorted(by.keys() - {stale}))
+        self.assertEqual(sorted((t["entry"], t["transport"]) for t in without_catalogue["targets"]),
+                         sorted(k for k in by if k[1] != "guacamole-browser"))
         # A stream's launch_help reaches the page in its note, after the entry's own note.
         sun = next(t for t in out["targets"] if (t["entry"], t["transport"]) == ("windows", "sunshine"))
         self.assertEqual(sun["note"], by[("windows", "sunshine")]["note"] + " " + by[("windows", "sunshine")]["help"])
-        resolve = [c for c in calls if c[1:3] == ["remote-session", "resolve"]]
-        self.assertTrue(all(c[c.index("--role") + 1] == "windows" for c in resolve), "the host's roles are named to the resolver")
+        resolve = [c for c in first_calls if c[1:3] == ["remote-session", "resolve"]]
+        for c in resolve:
+            roles = [c[i + 1] for i, arg in enumerate(c) if arg == "--role"]
+            self.assertEqual(roles, ["windows"] if c[-1] == "guacamole-browser" else ["windows", "dev"])
         self.assertEqual(out["windows"]["console_user"], "user")
         self.assertTrue(all(o.get("rdp_file") for o in out["windows"]["options"] if o["transport"] == "rdp"))
         self.assertIsNone(_run(portal_home.desktop_facts(facts, "nope", merged, 3.0, run=run)))
+
+    def test_guacamole_binding_checks_connection_kind_and_exact_datasource(self):
+        from urllib.parse import quote
+        allowed = {("gnome@x570-dev", "default")}
+        for raw, want in ((b"gnome@x570-dev\0c\0default", True),
+                          (b"gnome@x570-dev\0c\0postgresql", False),
+                          (b"gnome@x570-dev\0g\0default", False),
+                          (b"gnome@x570\0c\0default", False),
+                          (b"gnome@x570-dev\0c\0default\0extra", False)):
+            cid = quote(base64.b64encode(raw).decode(), safe="")
+            target = {"transport": "guacamole-browser", "browser": f"https://b550/guacamole/#/client/{cid}"}
+            self.assertEqual(portal_home.guacamole_target_available(target, allowed), want)
+        self.assertTrue(portal_home.guacamole_target_available({"transport": "rdp"}, set()))
 
     def test_each_hosts_ide_target_reaches_the_page_with_its_tunnel_and_phone_command(self):
         with open(os.path.join(_TREE, "tests", "fixtures", "portal-home", "desktops.json"), encoding="utf-8") as fh:
