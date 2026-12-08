@@ -30,7 +30,7 @@
         "saoudrizwan.claude-dev"
       ],
       "settings": {
-        "python.defaultInterpreterPath": "/usr/bin/python3",
+        "python.defaultInterpreterPath": "/usr/bin/python3.13",
         "terminal.integrated.defaultProfile.linux": "MiOS TmuxOS",
         "workbench.colorTheme": "MiOS-Dev",
         "workbench.colorCustomizations": {
@@ -193,7 +193,9 @@
               "terminal"
             ],
             "env": {
-              "MIOS_TERMINAL_DIRECTORY": "/workspaces/MiOS"
+              "MIOS_TERMINAL_DIRECTORY": "/workspaces/MiOS",
+              "TMUX": null,
+              "TMUX_PANE": null
             }
           },
           "bash": {
@@ -203,7 +205,9 @@
             ]
           }
         },
-        "mistral-vibe-code.openOnStartup": false
+        "mistral-vibe-code.openOnStartup": false,
+        "terminal.integrated.cwd": "/workspaces/MiOS",
+        "terminal.integrated.enablePersistentSessions": false
       }
     },
     "devloop": {

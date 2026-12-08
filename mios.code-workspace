@@ -9,10 +9,6 @@
       "path": "../mios-bootstrap"
     },
     {
-      "name": "-dev-loop (engineering loop)",
-      "path": "../-dev-loop"
-    },
-    {
       "name": "mios-micro",
       "path": "../mios-micro"
     }
@@ -168,6 +164,9 @@
     },
     "dev.containers.dockerPath": "podman",
     "dev.containers.dockerComposePath": "podman-compose",
-    "mistral-vibe-code.openOnStartup": false
+    "mistral-vibe-code.openOnStartup": false,
+    "terminal.integrated.cwd": "/workspaces/MiOS",
+    "terminal.integrated.enablePersistentSessions": false,
+    "python.defaultInterpreterPath": "/usr/bin/python3.13"
   }
 }
