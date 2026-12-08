@@ -72,6 +72,22 @@ test("alternates: the tailnet-wide named service, then the Portal's same-origin 
   assert.equal(owui[3].href, "/portal/proxy/8200/");
 });
 
+test("a remote Open WebUI pin uses the configured SSO gateway, not its hidden raw listener", () => {
+  const f = facts();
+  f.ssot.ports.open_webui_tailnet = 8240;
+  f.ssot.serve.routes.open_webui.upstream = "open_webui_tailnet";
+  f.ssot.serve.routes.open_webui.enabled = false;
+  f.ssot.home.hide_apps.push("open_webui_tailnet");
+  const expected = "https://open-webui.tail1234.ts.net/";
+  assert.equal(buildView(f).chat, expected);
+  assert.deepEqual(appLinks(ctx(f), { portKey: "open_webui", routeId: "open_webui", scheme: "http", path: "/" }),
+    [{ href: expected, via: "service" }]);
+  f.ssot.services.items["open-webui"].enabled = false;
+  assert.equal(buildView(f).chat, "/v1", "do not fall back to raw HTTP when SSO is required");
+  f.request = { ...f.request, host: "localhost", scheme: "http" };
+  assert.equal(buildView(f).chat, "http://localhost:8200/", "retain local desktop entry");
+});
+
 test("the second web app of a named service opens on its own port", () => {
   const f = facts();
   f.ssot.services.items["open-webui"] = { enabled: true, routes: ["open_webui", "guacamole"] };

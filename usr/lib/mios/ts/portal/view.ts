@@ -186,7 +186,10 @@ export function appGroups(f: Facts): AppGroup[] {
       prev.scheme = t.scheme;
       prev.path = t.path;
     } else {
-      seeds.set(t.portKey, { portKey: t.portKey, routeId: "", urlKey, scheme: t.scheme, path: t.path });
+      // The SSO gateway is hidden as a separate tile, not as a launch route.
+      const routeId = t.portKey === "open_webui" && !hide.includes("open_webui")
+        && ssot.serve.routes.open_webui?.upstream === "open_webui_tailnet" ? "open_webui" : "";
+      seeds.set(t.portKey, { portKey: t.portKey, routeId, urlKey, scheme: t.scheme, path: t.path });
     }
   }
   const ctx = linkContext(f);

@@ -70,6 +70,11 @@ function appLinks(ctx             , app                                         
   const port = ssot.ports[app.portKey];
   const out         = [];
   const serve = app.routeId ? serveHref(ssot, app.routeId, ctx.selfDns, app.path) : "";
+  if (app.portKey === "open_webui" && ctx.requestScheme === "https" && !isLoopback(ctx.requestHost)
+      && ssot.serve.routes[app.routeId]?.upstream === "open_webui_tailnet") {
+    const gateway = serviceHref(ssot, app.routeId, ctx.suffix, app.path);
+    return gateway ? [{ href: gateway, via: "service" }] : serve ? [{ href: serve, via: "serve" }] : [];
+  }
   if (serve) out.push({ href: serve, via: "serve" });
   if (typeof port === "number") {
     const pub = hostPart(ssot.public_host);
@@ -449,7 +454,9 @@ function appGroups(f       )             {
       prev.scheme = t.scheme;
       prev.path = t.path;
     } else {
-      seeds.set(t.portKey, { portKey: t.portKey, routeId: "", urlKey, scheme: t.scheme, path: t.path });
+      const routeId = t.portKey === "open_webui" && !hide.includes("open_webui")
+        && ssot.serve.routes.open_webui?.upstream === "open_webui_tailnet" ? "open_webui" : "";
+      seeds.set(t.portKey, { portKey: t.portKey, routeId, urlKey, scheme: t.scheme, path: t.path });
     }
   }
   const ctx = linkContext(f);

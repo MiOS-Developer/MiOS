@@ -95,6 +95,13 @@ export function appLinks(ctx: LinkContext, app: { portKey: string; routeId: stri
   const port = ssot.ports[app.portKey];
   const out: Link[] = [];
   const serve = app.routeId ? serveHref(ssot, app.routeId, ctx.selfDns, app.path) : "";
+  // In Portal-SSO deployments, the raw Open WebUI listener cannot consume
+  // a browser session for another origin. Use the configured HTTPS gateway.
+  if (app.portKey === "open_webui" && ctx.requestScheme === "https" && !isLoopback(ctx.requestHost)
+      && ssot.serve.routes[app.routeId]?.upstream === "open_webui_tailnet") {
+    const gateway = serviceHref(ssot, app.routeId, ctx.suffix, app.path);
+    return gateway ? [{ href: gateway, via: "service" }] : serve ? [{ href: serve, via: "serve" }] : [];
+  }
   if (serve) out.push({ href: serve, via: "serve" });
   if (typeof port === "number") {
     const pub = hostPart(ssot.public_host);
