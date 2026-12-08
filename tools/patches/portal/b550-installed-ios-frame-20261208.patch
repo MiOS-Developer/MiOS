@@ -1,0 +1,54 @@
+diff --git a/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py b/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py
+index 48c88a8..e105e12 100644
+--- a/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py
++++ b/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py
+@@ -136,11 +136,18 @@ async def guacamole_token(merged: Json, user: str, password: str, timeout: float
+ 
+ 
+ # The size the frame asks for (kept free of the DOM so a test runs it): w, h in CSS px, dpr = devicePixelRatio,
+-# maxW/maxH in device px (0 = no limit). The frame is drawn at width x height CSS px and stretched by sx, sy to the screen.
++# maxW/maxH in device px (0 = no limit). A capped frame is uniformly fitted and centered; the inner client preserves the remote desktop aspect ratio.
++# mapPoint maps a point from viewport CSS px to remote-desktop px under that fit, so a touch lands where it looks.
+ _FIT_JS = """function fit(w,h,dpr,maxW,maxH){
+   var s=1;
+   if(maxW>0&&w*dpr>maxW)s=Math.min(s,maxW/(w*dpr));
+   if(maxH>0&&h*dpr>maxH)s=Math.min(s,maxH/(h*dpr));
+   var width=Math.max(1,Math.floor(w*s)),height=Math.max(1,Math.floor(h*s));
+-  return {width:width,height:height,sx:w/width,sy:h/height,pixels:[Math.round(width*dpr),Math.round(height*dpr)]};
++  var scale=Math.min(w/width,h/height);
++  return {width:width,height:height,scale:scale,left:(w-width*scale)/2,top:(h-height*scale)/2,pixels:[Math.round(width*dpr),Math.round(height*dpr)]};
++}
++function mapPoint(r,x,y,rw,rh){
++  var lx=(x-r.left)/r.scale,ly=(y-r.top)/r.scale;
++  var mx=Math.round(lx*rw/r.width),my=Math.round(ly*rh/r.height);
++  return {x:Math.max(0,Math.min(rw-1,mx)),y:Math.max(0,Math.min(rh-1,my))};
+ }"""
+@@ -232,7 +239,24 @@ function size(){raf=0;var w=viewport.clientWidth||window.innerWidth,h=viewport.c
+-  var r=fit(w,h,window.devicePixelRatio||1,cfg.maxW,cfg.maxH),key=w+"x"+h+"@"+r.width+"x"+r.height;
++  var r=fit(w,h,window.devicePixelRatio||1,cfg.maxW,cfg.maxH),key=w+"x"+h+"@"+r.width+"x"+r.height+"@"+remoteW+"x"+remoteH;
+   if(key===last)return;last=key;
+   f.style.width=r.width+"px";f.style.height=r.height+"px";
+-  f.style.transform=(r.sx===1&&r.sy===1)?"":"scale("+r.sx+","+r.sy+")";
+-  f.setAttribute("data-pixels",r.pixels.join("x"));}
++  f.style.left=r.left+"px";f.style.top=r.top+"px";
++  f.style.transform=r.scale===1?"":"scale("+r.scale+")";
++  f.setAttribute("data-pixels",r.pixels.join("x"));
++  // The touch mapper reads this: the viewport point a gesture reports, in remote-desktop pixels.
++  window.__miosFit={width:r.width,height:r.height,scale:r.scale,left:r.left,top:r.top,remoteW:remoteW,remoteH:remoteH,
++    map:function(x,y){return this.remoteW>0?mapPoint(this,x,y,this.remoteW,this.remoteH):null;}};}
+ function later(){if(!raf)raf=requestAnimationFrame(size);}
++// The first negotiated frame can be a placeholder with stale dimensions; the real desktop size arrives
++// later, without any parent-side resize event. Watch the stream's own same-origin document and refit,
++// nudging the inner client with a resize so its real canvas replaces the placeholder one.
++var remoteW=0,remoteH=0;
++function remoteSize(){var doc=null;try{doc=f.contentDocument;}catch(e){return;}
++  if(!doc||!doc.documentElement)return;
++  var cw=doc.documentElement.clientWidth,ch=doc.documentElement.clientHeight;
++  if(cw>0&&ch>0&&(cw!==remoteW||ch!==remoteH)){remoteW=cw;remoteH=ch;last="";later();
++    try{f.contentWindow.dispatchEvent(new window.Event("resize"));}catch(e){}}}
++function watchRemote(){remoteSize();
++  if(typeof ResizeObserver==="function"){try{new ResizeObserver(remoteSize).observe(f.contentDocument.documentElement);}catch(e){}}
++  setTimeout(remoteSize,250);setTimeout(remoteSize,1000);}
++f.addEventListener("load",watchRemote);
+ window.addEventListener("resize",later);window.addEventListener("orientationchange",function(){setTimeout(later,250);});
++if(window.visualViewport&&visualViewport.addEventListener)visualViewport.addEventListener("resize",later);

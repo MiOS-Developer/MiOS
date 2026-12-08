@@ -15,6 +15,23 @@ for `usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py`:
   `0931ed9207c66c9fa8ca7aed2ef223b3d23bd23ba734d506b328f142074919a7`.
   The installed viewer already has edge-to-edge sizing. This changes only
   its capped fit, preserving its additional private-route validation.
+- `b550-installed-ios-frame-20261208.patch`: installed B550 blob (same
+  base as above, git blob `48c88a8`); applies instead of
+  `b550-installed-pwa-viewer.patch`, not on top of it. It keeps the same
+  uniform capped fit and centering and adds what the December 8 field
+  report needs on the phone: the first negotiated frame can be a
+  placeholder with stale dimensions, so the viewer now watches the
+  stream's own same-origin document (load, ResizeObserver, settle
+  timers), refits when the real desktop size arrives, and nudges the
+  inner client with a resize so its real canvas replaces the placeholder;
+  it refits on `visualViewport` changes for iOS standalone rotation and
+  keyboard, and it publishes `window.__miosFit` with a `map(x, y)` that
+  converts a viewport point to remote-desktop pixels under the active
+  fit (uniform scale plus letterbox offsets). Regression:
+  `usr/lib/mios/agent-pipe/test_mios_portal_ios_viewer.py` drives the
+  patched viewer JS in node with synthetic frames (placeholder, real
+  desktop, rotation, capped profile) and fails unless the state after
+  the real frame matches; a first frame alone is not a pass.
 
 Check the target hash and run `git apply --check` before applying. Neither
 variant changes sign-in, session routing, or stream encryption. The entire
