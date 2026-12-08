@@ -1,14 +1,11 @@
-diff --git a/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py b/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py
-index 48c88a8..3e27225 100644
 --- a/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py
 +++ b/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py
-@@ -136,11 +136,18 @@ async def guacamole_token(merged: Json, user: str, password: str, timeout: float
+@@ -136,13 +136,19 @@
  
  
  # The size the frame asks for (kept free of the DOM so a test runs it): w, h in CSS px, dpr = devicePixelRatio,
 -# maxW/maxH in device px (0 = no limit). The frame is drawn at width x height CSS px and stretched by sx, sy to the screen.
-+# maxW/maxH in device px (0 = no limit). A capped frame is uniformly fitted and centered; the inner client preserves the remote desktop aspect ratio.
-+# mapPoint maps a point from viewport CSS px to remote-desktop px under that fit, so a touch lands where it looks.
++# maxW/maxH in device px (0 = no limit). The capped frame is uniformly fitted and centered.
  _FIT_JS = """function fit(w,h,dpr,maxW,maxH){
    var s=1;
    if(maxW>0&&w*dpr>maxW)s=Math.min(s,maxW/(w*dpr));
@@ -23,7 +20,12 @@ index 48c88a8..3e27225 100644
 +  var mx=Math.round(lx*rw/r.width),my=Math.round(ly*rh/r.height);
 +  return {x:Math.max(0,Math.min(rw-1,mx)),y:Math.max(0,Math.min(rh-1,my))};
  }"""
-@@ -232,8 +239,37 @@ function size(){raf=0;var w=viewport.clientWidth||window.innerWidth,h=viewport.c
+ 
+ 
+@@ -229,13 +235,42 @@
+ function size(){raf=0;var w=viewport.clientWidth||window.innerWidth,h=viewport.clientHeight||window.innerHeight;
+   if(document.activeElement===$("kbd")&&w===lastW&&h<lastH)return;
+   lastW=w;lastH=h;
 -  var r=fit(w,h,window.devicePixelRatio||1,cfg.maxW,cfg.maxH),key=w+"x"+h+"@"+r.width+"x"+r.height;
 +  var r=fit(w,h,window.devicePixelRatio||1,cfg.maxW,cfg.maxH),key=w+"x"+h+"@"+r.width+"x"+r.height+"@"+remoteW+"x"+remoteH;
    if(key===last)return;last=key;
@@ -64,3 +66,5 @@ index 48c88a8..3e27225 100644
  window.addEventListener("resize",later);window.addEventListener("orientationchange",function(){setTimeout(later,250);});
 +if(window.visualViewport&&visualViewport.addEventListener)visualViewport.addEventListener("resize",later);
  if(screen.orientation&&screen.orientation.addEventListener)screen.orientation.addEventListener("change",later);
+ if(typeof ResizeObserver==="function")new ResizeObserver(later).observe(viewport);
+ window.addEventListener("pageshow",later);$("kbd").addEventListener("blur",later);
