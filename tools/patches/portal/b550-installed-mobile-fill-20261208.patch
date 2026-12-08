@@ -1,0 +1,53 @@
+--- a/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py
++++ b/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py
+@@ -144,6 +144,13 @@
+   var width=Math.max(1,Math.floor(w*s)),height=Math.max(1,Math.floor(h*s));
+   var scale=Math.min(w/width,h/height);
+   return {width:width,height:height,scale:scale,left:(w-width*scale)/2,top:(h-height*scale)/2,pixels:[Math.round(width*dpr),Math.round(height*dpr)]};
++}
++function coverFit(w,h,dpr,maxW,maxH,rw,rh){
++  var factor=Math.min(1,maxW>0?maxW/(rw*dpr):1,maxH>0?maxH/(rh*dpr):1);
++  var width=Math.max(1,Math.floor(rw*factor)),height=Math.max(1,Math.floor(rh*factor));
++  var scale=Math.max(w/width,h/height);
++  return {width:width,height:height,scale:scale,left:(w-width*scale)/2,top:(h-height*scale)/2,
++    pixels:[Math.round(width*dpr),Math.round(height*dpr)]};
+ }
+ function mapPoint(r,x,y,rw,rh){
+   var lx=(x-r.left)/r.scale,ly=(y-r.top)/r.scale;
+@@ -221,6 +228,7 @@
+             '<button type="button" id="filesbtn" aria-label="Upload files">Files</button>'
+             '<button type="button" id="menu" aria-label="Guacamole menu: clipboard, files to download, input">Menu</button>'
+             '<button type="button" id="again" aria-label="Reconnect">Reconnect</button>'
++            '<button type="button" id="fitmode" aria-pressed="false" disabled title="Fill can crop desktop edges">Fill screen</button>'
+             '<button type="button" id="full" hidden>Full screen</button>'
+             '<span id="mic" hidden role="status">&#9679; Microphone</span></div>'
+             '<textarea id="kbd" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Type into the desktop"></textarea>'
+@@ -232,10 +240,16 @@
+ function store(k,v){try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v);}catch(e){return null;}}
+ // Measure the fullscreen canvas, not documentElement.clientHeight (which can omit iOS safe areas).
+ // The iframe is out of flow, so its negotiated size cannot resize the viewport we measure.
++var fitMode="fit";
+ function size(){raf=0;var w=viewport.clientWidth||window.innerWidth,h=viewport.clientHeight||window.innerHeight;
+   if(document.activeElement===$("kbd")&&w===lastW&&h<lastH)return;
+   lastW=w;lastH=h;
+-  var r=fit(w,h,window.devicePixelRatio||1,cfg.maxW,cfg.maxH),key=w+"x"+h+"@"+r.width+"x"+r.height+"@"+remoteW+"x"+remoteH;
++  var dpr=window.devicePixelRatio||1,canFill=remoteW>0&&remoteH>0,
++    fill=fitMode==="fill"&&canFill,r=fill?coverFit(w,h,dpr,cfg.maxW,cfg.maxH,remoteW,remoteH):fit(w,h,dpr,cfg.maxW,cfg.maxH),
++    key=w+"x"+h+"@"+r.width+"x"+r.height+"@"+remoteW+"x"+remoteH+"@"+fill;
++  var fitButton=$("fitmode");fitButton.disabled=!canFill;
++  fitButton.setAttribute("aria-pressed",String(fitMode==="fill"));
++  fitButton.textContent=fitMode==="fill"?"Show whole desktop":"Fill screen";
+   if(key===last)return;last=key;
+   f.style.width=r.width+"px";f.style.height=r.height+"px";
+   f.style.left=r.left+"px";f.style.top=r.top+"px";
+@@ -269,6 +283,10 @@
+     treeObserver.observe(doc.documentElement,{childList:true,subtree:true});}
+   findRemote(doc);}
+ f.addEventListener("load",watchRemote);
++$("fitmode").addEventListener("click",function(){
++  if(remoteW<1||remoteH<1)return;
++  fitMode=fitMode==="fit"?"fill":"fit";later();
++});
+ window.addEventListener("resize",later);window.addEventListener("orientationchange",function(){setTimeout(later,250);});
+ if(window.visualViewport&&visualViewport.addEventListener)visualViewport.addEventListener("resize",later);
+ if(screen.orientation&&screen.orientation.addEventListener)screen.orientation.addEventListener("change",later);
