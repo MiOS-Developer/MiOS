@@ -22,3 +22,16 @@ desktop remains visible without stretching; a different framebuffer aspect
 ratio may still leave black space. iOS owns its status and home indicators.
 Portrait, rotation, and keyboard sizing passed isolated regression checks.
 A live authenticated desktop in the installed iPhone app remains the final test.
+
+## B550 installed rotation fit follow-up
+
+Apply b550-installed-rotation-fit.patch only to the later installed viewer
+with SHA-256 4460d14ccbade626211fa38a11bf2148e0dbce8ecb5f99eebcb5b36073b4e010.
+It is not cumulative with the patches above. Run git apply --check first.
+The output is d56345e73b38e5370f43dd5566a42295f6b227222cb4f6d31a26c159bea33b37.
+The patch resets Fill to Fit on orientation flips, accounts for new pixel
+ratios, and measures the fixed standalone viewport instead of 100lvh.
+It does not resize the guest framebuffer or change access policy.
+Portrait/landscape/portrait, software keyboard, device pixel ratio changes,
+and pointer mapping passed against the exact JavaScript in a Node fixture.
+An authenticated installed PWA still needs a device test.
