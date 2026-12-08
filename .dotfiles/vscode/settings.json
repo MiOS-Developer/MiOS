@@ -13,7 +13,7 @@
   "window.customTitleBarVisibility": "never",
   "window.density.layout": "compact",
   "window.dialogStyle": "custom",
-  "workbench.layoutControl.enabled": false,
+  "workbench.layoutControl.enabled": true,
   "workbench.activityBar.location": "top",
   "workbench.sideBar.location": "left",
   "workbench.secondarySideBar.defaultVisibility": "hidden",
@@ -78,7 +78,7 @@
     "activityBar.inactiveForeground": "#5c6470",
     "activityBar.activeBorder": "#00000000",
     "activityBar.border": "#00000000",
-    "statusBar.background": "#0c0e14",
+    "statusBar.background": "#282262E0",
     "statusBar.foreground": "#b9c0c8",
     "statusBar.border": "#00000000",
     "statusBar.debuggingBorder": "#00000000",
@@ -112,7 +112,8 @@
     "scrollbarSlider.background": "#00000000",
     "scrollbarSlider.hoverBackground": "#00000000",
     "scrollbarSlider.activeBackground": "#00000000",
-    "scrollbar.shadow": "#00000000"
+    "scrollbar.shadow": "#00000000",
+    "statusBarItem.remoteBackground": "#282262E0"
   },
   "terminal.integrated.allowChords": false,
   "terminal.integrated.allowMnemonics": false,
@@ -153,5 +154,6 @@
     "**/var/log/journal/**": true,
     "**/tmp/**": true,
     "**/.git/objects/**": true
-  }
+  },
+  "mistral-vibe-code.openOnStartup": false
 }

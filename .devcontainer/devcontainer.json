@@ -66,7 +66,7 @@
           "activityBar.inactiveForeground": "#5c6470",
           "activityBar.activeBorder": "#00000000",
           "activityBar.border": "#00000000",
-          "statusBar.background": "#0c0e14",
+          "statusBar.background": "#282262E0",
           "statusBar.foreground": "#b9c0c8",
           "statusBar.border": "#00000000",
           "statusBar.debuggingBorder": "#00000000",
@@ -100,7 +100,8 @@
           "scrollbarSlider.background": "#00000000",
           "scrollbarSlider.hoverBackground": "#00000000",
           "scrollbarSlider.activeBackground": "#00000000",
-          "scrollbar.shadow": "#00000000"
+          "scrollbar.shadow": "#00000000",
+          "statusBarItem.remoteBackground": "#282262E0"
         },
         "workbench.experimental.modernUI": true,
         "window.density.layout": "compact",
@@ -110,7 +111,7 @@
         "workbench.panel.defaultLocation": "bottom",
         "workbench.panel.opensMaximized": "always",
         "terminal.integrated.defaultLocation": "view",
-        "workbench.layoutControl.enabled": false,
+        "workbench.layoutControl.enabled": true,
         "workbench.editor.openSideBySideDirection": "down",
         "workbench.editor.splitInGroupLayout": "horizontal",
         "editor.minimap.enabled": false,
@@ -201,7 +202,8 @@
               "-l"
             ]
           }
-        }
+        },
+        "mistral-vibe-code.openOnStartup": false
       }
     },
     "devloop": {
