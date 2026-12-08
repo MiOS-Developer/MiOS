@@ -463,7 +463,30 @@ def stolen_phone():
     check("a lost phone keeps no copy of what the Portal showed", kept == ["/portal/icon.svg"], (kept, ran.stderr[-300:]))
 
 
+def same_tab_links():
+    from types import SimpleNamespace
+    def request(host, scheme="https", tailnet=True, query=None):
+        return SimpleNamespace(scope={"scheme": scheme, "mios_tailnet": tailnet},
+                               headers={"host": host}, query_params=query or {})
+    host = "tail0000.ts.net"
+    with mock.patch.dict(os.environ, {"MIOS_DEVICE_APPROVAL_TAILNET": host}):
+        out = devices._same_tab_url(request(f"open-webui.{host}"))
+        back = devices._same_tab_url(request(f"portal.{host}", query={"from": "open-webui", "next": "https://outside.invalid"}),
+                                     back=True)
+        check("same-tab approval uses only explicitly configured HTTPS destinations",
+              (out, back) == (f"https://portal.{host}/portal/devices?from=open-webui",
+                              f"https://open-webui.{host}/portal/device"))
+        for req in (request("example.invalid"), request(f"open-webui.{host}", scheme="http"),
+                    request(f"open-webui.{host}", tailnet=False)):
+            check("same-tab link rejects unconfigured hosts and non-tailnet requests", devices._same_tab_url(req) == "")
+        check("return link is not shown without the fixed service marker",
+              not devices._same_tab_url(request(f"portal.{host}"), back=True))
+    with mock.patch.dict(os.environ, {"MIOS_DEVICE_APPROVAL_TAILNET": "outside.invalid/?token=bad"}):
+        check("malformed deployment config fails closed", not devices._same_tab_url(request("open-webui.outside.invalid")))
+
+
 if __name__ == "__main__":
+    same_tab_links()
     device_names()
     published_key()
     run(False)

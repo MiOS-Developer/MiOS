@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import os
 import re
 import secrets
 import socket
@@ -35,6 +36,22 @@ def _allowed_by(user, waiting):
 def _asked_by(number, device, waiting):
     """What says that this device got this number: without it, a program could put its own device behind the number."""
     return "" if shared_login.enabled() else auth._signature(f"{number}|{device}", waiting)
+
+
+def _same_tab_url(request, *, back=False):
+    """Fixed, opt-in HTTPS destinations. Query data never supplies an origin or a credential."""
+    suffix = os.environ.get("MIOS_DEVICE_APPROVAL_TAILNET", "").strip().lower()
+    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ts\.net", suffix):
+        return ""
+    if request.scope["scheme"] != "https" or not request.scope.get("mios_tailnet"):
+        return ""
+    host = request.headers.get("host", "").lower()
+    if back:
+        if host == f"portal.{suffix}" and request.query_params.get("from") == "open-webui":
+            return f"https://open-webui.{suffix}/portal/device"
+    elif host == f"open-webui.{suffix}":
+        return f"https://portal.{suffix}/portal/devices?from=open-webui"
+    return ""
 
 
 def _request_cookie(request):
@@ -112,6 +129,9 @@ async def wait(request: Request) -> Response:
         return auth._page('<p>This number does not work any more.</p><p><a href="/login">Try again</a></p>', 403)
     else:
         here = f"http://localhost:{mios_toml.resolved_export('MIOS_PORTS_AGENT_PIPE')}/portal/devices"
+        jump = _same_tab_url(request)
+        handoff = (f'<p>Note the number, then <a rel="noreferrer" href="{html.escape(jump, quote=True)}">'
+                   'open Portal Devices in this tab</a>. The Portal will offer a link back after approval.</p>') if jump else ""
         response = auth._page(
             f'<h1 style="font-size:4em">{number[:3]} {number[3:]}</h1><p>Enter this number:</p><ul><li>where you are already signed'
             " in: open the menu with your name and choose <b>Devices</b>, or</li>"
@@ -119,7 +139,7 @@ async def wait(request: Request) -> Response:
             "<p>On iPhone, use two Safari tabs if you need to approve on this phone. Leave this page in the first tab "
             "and open the signed-in Portal in the other. If you return to the same sign-in page in this browser, "
             "choose <b>Resume device sign-in</b> instead of starting again.</p>"
-            "<p>This page then continues by itself.</p>")
+            f"{handoff}<p>This page then continues by itself.</p>")
     response.headers["Refresh"] = str(AGAIN_S)
     return response
 
@@ -154,7 +174,7 @@ async def devices(request: Request) -> Response:
     if not person:
         return RedirectResponse("/login", status_code=303) if "mios_tailnet" in request.scope else auth._page(NOBODY, 403)
     form = dict(parse_qsl((await request.body()).decode("utf-8", "replace"))) if request.method == "POST" else {}
-    user, now, told = person["username"], time.time(), ""
+    user, now, told, return_link = person["username"], time.time(), "", ""
     if "end" in form:
         if await auth._db("DELETE FROM portal_session WHERE id = %(id)s AND username = %(user)s",
                           {"id": form["end"], "user": user}) is None:
@@ -179,6 +199,8 @@ async def devices(request: Request) -> Response:
                 f'<button name="allow" value="{html.escape(rows[0]["challenge"])}">Sign in</button></form>'
                 "<p>If this is not your device, or someone asked you to enter the number, close this page.</p>")
         told = f"{rows[0]['redirect_uri']} is signed in." if rows else "No device shows this number. It works for 10 minutes."
+        if rows and "allow" in form and (jump := _same_tab_url(request, back=True)):
+            return_link = f'<p><a rel="noreferrer" href="{html.escape(jump, quote=True)}">Return to Open WebUI</a></p>'
     rows = await auth._db("SELECT id, device, expires FROM portal_session WHERE username = %(user)s AND id = login"
                           " AND expires > %(now)s ORDER BY expires DESC", {"user": user, "now": now})
     if rows is None:
@@ -189,7 +211,7 @@ async def devices(request: Request) -> Response:
         f'{" (this device)" if row["id"] in mine else ""}, until {time.strftime("%d %B %Y", time.localtime(row["expires"]))}'
         f' <button name="end" value="{html.escape(row["id"])}">Sign out</button></form></li>' for row in rows)
     return auth._page(
-        f"<h1>Devices of {html.escape(user)}</h1><p>{html.escape(told)}</p>"
+        f"<h1>Devices of {html.escape(user)}</h1><p>{html.escape(told)}</p>{return_link}"
         '<form method="post"><label>Number on the new device: <input name="number" inputmode="numeric" autocomplete="off" required>'
         f"</label> <button>Continue</button></form><h2>Signed in</h2><ul>{listed or '<li>None</li>'}</ul>"
         '<p><a href="/">Back to the Portal</a></p>')
