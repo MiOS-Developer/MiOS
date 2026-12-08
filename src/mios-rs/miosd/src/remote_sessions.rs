@@ -306,6 +306,8 @@ pub struct Target {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rdp_file: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub rdp_file_mobile: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub browser: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -1284,6 +1286,12 @@ impl Catalogue {
                     transport.settings.clone()
                 };
                 target.rdp_file = Some(rdp_file(&full, account.as_deref(), &settings));
+                // Only the native MiOS target on the MiOS RDP port, never
+                // GNOME/Windows. xrdp can still be a fallback on this same port.
+                if entry.id == "mios" && entry.port.as_deref().unwrap_or(&transport.port) == "rdp" {
+                    let mobile = mobile_rdp_settings(&settings);
+                    target.rdp_file_mobile = Some(rdp_file(&full, account.as_deref(), &mobile));
+                }
                 // Keep the mobile handoff free of desktop-only options. The
                 // client looks up the saved account for this address.
                 let uri_settings = if entry.id == "mios" {
@@ -1607,6 +1615,33 @@ fn native_rdp_settings(settings: &[String]) -> Vec<String> {
         "prompt for credentials:i:0".into(),
         "enablecredsspsupport:i:0".into(),
         "negotiate security layer:i:1".into(),
+    ]);
+    out
+}
+
+/// Request a fixed portrait desktop without changing the default connection.
+fn mobile_rdp_settings(settings: &[String]) -> Vec<String> {
+    let mut out: Vec<_> = settings
+        .iter()
+        .filter(|line| {
+            let name = line.split_once(':').map(|(name, _)| name).unwrap_or("");
+            ![
+                "dynamic resolution",
+                "screen mode id",
+                "desktopwidth",
+                "desktopheight",
+            ]
+            .iter()
+            .any(|key| name.trim().eq_ignore_ascii_case(key))
+        })
+        .cloned()
+        .collect();
+    // Keep in step with mios-rdp rdp-file --mobile.
+    out.extend([
+        "dynamic resolution:i:0".into(),
+        "screen mode id:i:1".into(),
+        "desktopwidth:i:720".into(),
+        "desktopheight:i:1280".into(),
     ]);
     out
 }
@@ -2321,6 +2356,26 @@ delivery = ["both", "app", "browser"]
         assert!(file.contains("enablecredsspsupport:i:0\r\n"));
         assert!(file.contains("negotiate security layer:i:1\r\n"));
         assert!(!file.contains("prompt for credentials:i:1"));
+        assert!(!file.contains("desktopheight:i:1280"));
+        let mobile = t.rdp_file_mobile.as_deref().unwrap();
+        assert!(mobile.starts_with("full address:s:mios-b550.tailnet.ts.net:8300\r\n"));
+        assert!(mobile.contains("enablecredsspsupport:i:0\r\n"));
+        assert!(mobile.ends_with(
+            "dynamic resolution:i:0\r\nscreen mode id:i:1\r\ndesktopwidth:i:720\r\ndesktopheight:i:1280\r\n"
+        ));
+        let gnome = c
+            .resolve(
+                "gnome",
+                Some(Kind::Rdp),
+                &host("mios-b550", &["blade"]),
+                &Mesh::default(),
+            )
+            .unwrap();
+        assert!(gnome.rdp_file.is_some());
+        assert!(gnome.rdp_file_mobile.is_none());
+        assert!(!serde_json::to_string(&gnome)
+            .unwrap()
+            .contains("rdp_file_mobile"));
         assert_eq!(
             t.app.as_deref(),
             Some("rdp://full%20address=s:mios-b550.tailnet.ts.net:8300")
@@ -2329,6 +2384,27 @@ delivery = ["both", "app", "browser"]
         assert!(
             !json.contains(SECRET) && !json.to_lowercase().contains("password"),
             "{json}"
+        );
+    }
+
+    #[test]
+    fn mobile_rdp_settings_replace_conflicting_display_entries_only() {
+        let mobile = mobile_rdp_settings(&[
+            "Dynamic Resolution:i:1".into(),
+            "screen mode id:i:2".into(),
+            "desktopwidth:i:1920".into(),
+            "desktopheight:i:1080".into(),
+            "authentication level:i:2".into(),
+        ]);
+        assert_eq!(
+            mobile,
+            [
+                "authentication level:i:2",
+                "dynamic resolution:i:0",
+                "screen mode id:i:1",
+                "desktopwidth:i:720",
+                "desktopheight:i:1280",
+            ]
         );
     }
 
@@ -2354,6 +2430,7 @@ delivery = ["both", "app", "browser"]
         );
         // Windows' own listener: the client's protocol default, never MiOS-DEV's [ports].rdp.
         let file = console.rdp_file.as_deref().unwrap();
+        assert!(console.rdp_file_mobile.is_none());
         assert!(
             file.starts_with("full address:s:mios-1.tailnet.ts.net\r\nusername:s:MIOS-1\\user\r\n"),
             "{file}"
