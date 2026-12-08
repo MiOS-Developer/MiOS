@@ -51,3 +51,25 @@ screen and desktop ratios differ, it crops the edges. Show whole desktop
 returns to the default fit. It does not resize the remote desktop or hide
 iOS system UI. Geometry and complete rendered-script parsing passed in
 isolation. Physical iPhone touch and sustained video still need verification.
+
+## Private output apply guard (source-only)
+
+PrivateOutput uses the existing owner's /run/user/<uid>/md-remote
+Hyprland sockets, the separate mios-vnc/control.sock and the exact
+HEADLESS-MIOS output. It rejects missing/changed sockets, another UID,
+non-private monitor layouts, ambiguous status or any current WayVNC
+client. Failed updates attempt rollback only when the exact same idle
+target is verified at the requested mode. An unverified result must
+not be advertised as a ready desktop.
+
+No route, executable, privileged helper, or runtime configuration is
+installed. Callers would first need to authenticate the owner, confirm
+the private binding and supply a trusted admission fence covering all
+direct and browser desktop connections. WayVNC's current lock-free
+client-list/control API cannot provide that fence; a Portal-local mutex
+is not enough. This guard intentionally refuses a detached listener
+because no private capture target is confirmed. Existing live RDP,
+SSH, shared-screen and WayVNC services remain untouched.
+
+Run python3 -m unittest discover -s tools/patches/portal -p 'test_*.py'
+to exercise viewport validation and the fake private-output controls.
