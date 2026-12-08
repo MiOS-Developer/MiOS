@@ -215,6 +215,32 @@ function mapAt(x, y) { const m = window.__miosFit ? window.__miosFit.map(x, y) :
   out.m3c = mapAt(422, 195);
   out.m3neg = mapAt(-50, -50);
   out.m3big = mapAt(5000, 5000);
+  // A new iframe document starts blank; the prior desktop must not leak.
+  const oldNode = logicalDisplay;
+  const oldRoot = f.contentDocument.documentElement;
+  logicalDisplay = null;
+  const secondRoot = { clientWidth: 390, clientHeight: 844 };
+  f.contentDocument = { documentElement: secondRoot,
+    querySelector: () => logicalDisplay };
+  f.fire("load");
+  out.reconnectBlank = snap();
+  oldNode.style.width = "1920px";
+  notify(oldNode, "attributes");
+  notify(oldRoot, "childList");
+  out.oldNotificationsIgnored = snap();
+  // The display can also be replaced inside the same iframe document.
+  logicalDisplay = { style: { width: "800px", height: "1200px" } };
+  notify(secondRoot, "childList");
+  out.reconnected = snap();
+  const replaced = logicalDisplay;
+  logicalDisplay = { style: { width: "900px", height: "1600px" } };
+  notify(secondRoot, "childList");
+  out.replaced = snap();
+  replaced.style.height = "1000px";
+  notify(replaced, "attributes");
+  out.replacedStillCurrent = snap();
+  out.staleObservers = observers.filter((o) =>
+    o.target === oldRoot || o.target === oldNode || o.target === replaced).length;
   console.log(JSON.stringify(out));
 })().catch((e) => { console.error(e && e.stack || String(e)); process.exit(1); });
 """
@@ -255,6 +281,12 @@ class TestInstalledIosFramePatch(unittest.TestCase):
     def _assert_states(self, out, cap_w, cap_h):
         fit0 = _fit(390, 844, 3, cap_w, cap_h)
         fit3 = _fit(844, 390, 3, cap_w, cap_h)
+        self.assertEqual((out["reconnectBlank"]["remoteW"], out["reconnectBlank"]["remoteH"]), (0, 0))
+        self.assertEqual(out["oldNotificationsIgnored"], out["reconnectBlank"])
+        self.assertEqual((out["reconnected"]["remoteW"], out["reconnected"]["remoteH"]), (800, 1200))
+        self.assertEqual((out["replaced"]["remoteW"], out["replaced"]["remoteH"]), (900, 1600))
+        self.assertEqual(out["replacedStillCurrent"], out["replaced"])
+        self.assertEqual(out["staleObservers"], 0)
         # s0: no frame negotiated yet.
         self.assertEqual((out["s0"]["remoteW"], out["s0"]["remoteH"]), (0, 0))
         # s1: the first (placeholder) frame, landscape 1818x840.
