@@ -82,3 +82,12 @@ of the active display. LibVNCClient must drain that layout without adopting
 it. The fixture's `--reject-resize` run sends a refusal followed by pixels at
 the original dimensions and requires the next incremental framebuffer
 request to use those original dimensions.
+
+If live video drops immediately after an accepted high-DPI resize, the
+private connection can temporarily use browser fitting instead. Validate
+the generated private mapping and reload the gateway only after checking
+that no sessions are active. Check the active connection, not just the
+file: a portal session using an older configuration can still issue a
+resize. The fixture's `--browser-fit` mode verifies that a viewport with
+different dimensions receives frames at the existing server resolution
+without sending RFB SetDesktopSize.

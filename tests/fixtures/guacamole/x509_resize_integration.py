@@ -1,8 +1,10 @@
-"""Loopback Guacamole login and resize test: GUACD_PORT VNC_PORT [decoder.so] [--reject-resize]."""
+"""Loopback Guacamole login and resize test: GUACD_PORT VNC_PORT [decoder.so] [--reject-resize|--browser-fit]."""
 import base64, ctypes, socket, ssl, struct, threading, sys
 guacd_port, vnc_port = map(int, sys.argv[1:3])
 reject_resize = "--reject-resize" in sys.argv[3:]
-args = [arg for arg in sys.argv[3:] if arg != "--reject-resize"]
+browser_fit = "--browser-fit" in sys.argv[3:]
+assert not (reject_resize and browser_fit)
+args = [arg for arg in sys.argv[3:] if not arg.startswith("--")]
 class NeatVncLayout(ctypes.Structure):
     _fields_ = [
         ("display", ctypes.c_void_p), ("id", ctypes.c_uint32),
@@ -81,8 +83,19 @@ with socket.socket() as rfb:
                         if sent_rejected_frame and struct.unpack(">BHHHH",req)==(1,0,0,440,832):
                             post_frame_request.set()
                         if not advertised:
-                            sec.sendall(desktop_size(440,832)); advertised=True
+                            advertised=True
+                            if browser_fit:
+                                # Mobile viewport differs from the active desktop.
+                                # The browser scales it without an RFB resize.
+                                sec.sendall(struct.pack(">BBH",0,0,2)
+                                            + desktop_size(440,832)[4:]
+                                            + struct.pack(">HHHHi",0,0,440,832,0)
+                                            + bytes([0x2a]) * (440*832*bpp))
+                                sent_rejected_frame=True
+                            else:
+                                sec.sendall(desktop_size(440,832))
                     elif opcode==bytes([251]):
+                        assert not browser_fit, "Browser fit sent an RFB resize"
                         _,w,h,n,_=struct.unpack(">BHHBB",get(sec,7))
                         wire=get(sec,16)
                         display,x,y,sw,sh,flags=struct.unpack(">IHHHHI",wire)
@@ -106,7 +119,7 @@ with socket.socket() as rfb:
                         else:
                             sec.sendall(desktop_size(w,h,1))
                             break
-                    elif not opcode and reject_resize:
+                    elif not opcode and (reject_resize or browser_fit):
                         break
                     else:
                         raise AssertionError(f"Unexpected fixture opcode: {opcode!r}")
@@ -115,6 +128,8 @@ with socket.socket() as rfb:
         f=g.makefile("rb"); send(g,"select","vnc")
         arg=instruction(f); assert arg[0]=="args",arg
         values={"hostname":"127.0.0.1","port":str(rfb.getsockname()[1]),"username":"dummy-user"}
+        if browser_fit:
+            values["disable-display-resize"] = "true"
         send(g,"size","800","600","96")
         send(g,"audio")
         send(g,"video")
@@ -129,12 +144,13 @@ with socket.socket() as rfb:
         send(g,"argv","0","text/plain","password")
         send(g,"blob","0",base64.b64encode(b"dummy-password").decode())
         send(g,"end","0")
-        if reject_resize:
-            assert post_frame_request.wait(7), "no request for the unchanged framebuffer after rejected resize"
+        if reject_resize or browser_fit:
+            assert post_frame_request.wait(7), "no incremental request for the original framebuffer"
             send(g,"disconnect")
         t.join(10)
         assert not t.is_alive()
-        assert sizes==[(800,600)],sizes
+        assert sizes==([] if browser_fit else [(800,600)]),sizes
         assert credential==[(b"dummy-user",b"dummy-password")],credential
-    if reject_resize: print("PASS rejected resize: Guacamole received the original framebuffer")
+    if browser_fit: print("PASS browser fit: streamed at the server size without issuing a resize")
+    elif reject_resize: print("PASS rejected resize: Guacamole received the original framebuffer")
     else: print("PASS full guacd: verified TLS and emitted valid browser size with the advertised display ID")
