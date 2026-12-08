@@ -38,3 +38,16 @@ shutdown before starting the patched unit, then verify the changed blob
 and new process. Local health and login should return 200 and anonymous
 desktop should redirect with 303. Restore the previous blob if checks fail.
 No sign-in, session routing or stream encryption changes are included.
+
+## B550 Fill screen option
+
+The optional `b550-installed-mobile-fill-20261208.patch` applies after the
+B550 frame-tracking patch, to blob `4cb5e5cdbf15ca18fba628bef624ac513f949f3e`.
+The resulting blob is `3e3a3556b3c84244b3b2a66170b443b29f7aeca4`.
+
+Use Fill screen from the viewer toolbar after Guacamole reports the desktop
+dimensions. It covers the Portal content area without stretching; if the
+screen and desktop ratios differ, it crops the edges. Show whole desktop
+returns to the default fit. It does not resize the remote desktop or hide
+iOS system UI. Geometry and complete rendered-script parsing passed in
+isolation. Physical iPhone touch and sustained video still need verification.
