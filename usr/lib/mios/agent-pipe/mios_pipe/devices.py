@@ -45,12 +45,22 @@ def _same_tab_url(request, *, back=False):
         return ""
     if request.scope["scheme"] != "https" or not request.scope.get("mios_tailnet"):
         return ""
+    # A node-local request cannot be approved on a load-balanced Portal name.
+    # Pin the approval page to the backend that issued the request, or enable
+    # the shared name only where the login database is actually shared.
+    node = os.environ.get("MIOS_DEVICE_APPROVAL_NODE", "").strip().lower()
+    if node:
+        if node == "portal" or node == "open-webui" or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", node):
+            return ""
+    elif not shared_login.enabled():
+        return ""
+    approval = f"{node or 'portal'}.{suffix}"
     host = request.headers.get("host", "").lower()
     if back:
-        if host == f"portal.{suffix}" and request.query_params.get("from") == "open-webui":
+        if host == approval and request.query_params.get("from") == "open-webui":
             return f"https://open-webui.{suffix}/portal/device"
     elif host == f"open-webui.{suffix}":
-        return f"https://portal.{suffix}/portal/devices?from=open-webui"
+        return f"https://{approval}/portal/devices?from=open-webui"
     return ""
 
 
