@@ -130,3 +130,26 @@ error.
 By comparison, --diagnose-tls-close sends ordinary TLS close_notify
 during a loopback frame read; it should log "backend closed the stream"
 rather than a syscall or protocol error.
+
+### Video failure after successful Ed25519 SFTP
+
+On OpenSSL 1.1.1u, successful libssh2 parsing of an OpenSSH Ed25519 private
+key can leave a thread-local PEM error (library 9, function 144, reason
+108: PEM_GET_NAME / PEM_R_NO_START_LINE). On the same guacd worker an
+ordinary VNC read can then be misclassified by SSL_get_error as a fatal
+TLS protocol error. The OpenSSL backend now clears the thread error
+queue immediately before SSL_read/SSL_write, as the OpenSSL API
+requires, not afterward. Errors from the current call still reach the
+existing error handler. Certificate, hostname, PAM and SSH key
+validation are unchanged; no TLS settings or SFTP permissions change.
+
+Reproduction: run the matching WayVNC build detached on a spare loopback
+port, attach it to a dedicated headless compositor on its authenticated
+client event, and use an ephemeral CA and account. Enable SFTP to a
+separate loopback fixture with a pinned SSH host key and an ephemeral
+OpenSSH Ed25519 **private-key** login (a password-only SFTP check does not
+reproduce this). The previous image logged SSL_ERROR_SSL/reason 108
+after initializing graphics. The repaired image produced a real
+1280-by-720 desktop-layer PNG and exposed the SFTP filesystem. Also
+confirm changing either trust pin prevents video and the synthetic
+TLS reset case still yields an upstream error.

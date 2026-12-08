@@ -70,7 +70,7 @@ index 734976d..4237539 100644
              t==rfbVncAuth ||
              t==rfbVeNCryptPlain ||
 diff --git a/src/libvncclient/tls_openssl.c b/src/libvncclient/tls_openssl.c
-index 664aafd..267c705 100644
+index 664aafd..6ae627b 100644
 --- a/src/libvncclient/tls_openssl.c
 +++ b/src/libvncclient/tls_openssl.c
 @@ -464,6 +464,12 @@ ReadVeNCryptSecurityType(rfbClient* client, uint32_t *result)
@@ -86,7 +86,7 @@ index 664aafd..267c705 100644
          if (t==rfbNoAuth ||
              t==rfbVncAuth ||
              t==rfbVeNCryptPlain ||
-@@ -640,12 +646,20 @@ ReadFromTLS(rfbClient* client, char *out, unsigned int n)
+@@ -640,12 +646,24 @@ ReadFromTLS(rfbClient* client, char *out, unsigned int n)
  {
    int ret = 0;
    int ssl_error = SSL_ERROR_NONE;
@@ -94,6 +94,10 @@ index 664aafd..267c705 100644
 +  unsigned long reason = 0;
  
    LOCK(client->tlsRwMutex);
++  /* SSL_get_error() requires a clean thread error queue before this call.
++   * Another OpenSSL consumer (e.g. successful OpenSSH key parsing for SFTP)
++   * may have left a non-fatal error unrelated to this TLS connection. */
++  ERR_clear_error();
    ret = SSL_read (client->tlsSession, out, n);
  
 -  if (ret < 0)
@@ -109,7 +113,7 @@ index 664aafd..267c705 100644
    UNLOCK(client->tlsRwMutex);
  
    if (ret >= 0)
-@@ -653,7 +667,10 @@ ReadFromTLS(rfbClient* client, char *out, unsigned int n)
+@@ -653,7 +671,10 @@ ReadFromTLS(rfbClient* client, char *out, unsigned int n)
    else {
      errno = ssl_error_to_errno(ssl_error);
      if (errno != EAGAIN) {
@@ -121,3 +125,12 @@ index 664aafd..267c705 100644
      }
    }
  
+@@ -670,6 +691,8 @@ WriteToTLS(rfbClient* client, const char *buf, unsigned int n)
+   while (offset < n)
+   {
+     LOCK(client->tlsRwMutex);
++    /* Do not let errors from another OpenSSL consumer taint SSL_write(). */
++    ERR_clear_error();
+     ret = SSL_write (client->tlsSession, buf + offset, (size_t)(n-offset));
+ 
+     if (ret < 0)
