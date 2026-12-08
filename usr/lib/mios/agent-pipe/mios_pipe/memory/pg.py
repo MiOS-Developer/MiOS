@@ -356,9 +356,11 @@ class AsyncConnPool:
                 self._size += 1
             try:
                 conn = await _open_conn(cfg if cfg is not None else self._cfg)
-            except BaseException:  # noqa: BLE001 -- degrade-open: stop warming
+            except BaseException as exc:  # undo the reservation even on cancellation
                 async with self._lock:
                     self._size -= 1
+                if not isinstance(exc, Exception):
+                    raise
                 return
             async with self._lock:
                 self._free.append(conn)
@@ -443,7 +445,7 @@ async def _conn(cfg: Optional[dict[str, Any]] = None) -> AsyncIterator[Any]:
         return
     try:
         conn, pooled = await pool.acquire(cfg)
-    except BaseException:          # noqa: BLE001 -- exhausted/broken -> direct connect
+    except Exception:              # exhausted/broken -> direct connect, not cancellation
         async with await psycopg.AsyncConnection.connect(
                 dsn(cfg), autocommit=True, connect_timeout=5) as conn:
             yield conn

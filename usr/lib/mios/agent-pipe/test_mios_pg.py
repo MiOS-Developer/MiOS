@@ -328,6 +328,30 @@ def t_pool_degrade_open_poisoned() -> None:
         P._POOL = None
         restore()
 
+def t_pool_cancellation_does_not_reconnect() -> None:
+    from unittest import mock
+    from mios_pipe.memory import pg
+    _install_fake_psycopg()
+
+    async def run(min_size):
+        pool = P.AsyncConnPool(min_size=min_size, max_size=2)
+        _FakeAsyncConnection.opened = []
+
+        async def blocked(_cfg=None):
+            await asyncio.Event().wait()
+
+        with mock.patch.object(pg, "_get_pool", return_value=pool), mock.patch.object(pg, "_open_conn", blocked):
+            try:
+                async with asyncio.timeout(0.01):
+                    async with P._conn():
+                        return False
+            except TimeoutError:
+                return pool._size == 0 and not _FakeAsyncConnection.opened
+
+    for size in (0, 1):
+        _check(f"pool cancellation: no reconnect or reserved slot (warm={size})", asyncio.run(run(size)))
+
+
 def t_pool_no_owner_guc_leak() -> None:
     _install_fake_psycopg()
     restore = _set_env(MIOS_PGVECTOR_POOL_ENABLE="1", MIOS_PGVECTOR_RLS_ENABLE="1",
@@ -417,7 +441,7 @@ def main() -> int:
               t_build_recall, t_build_recall_emb_version, t_build_fts_query, t_recall_tuning,
               t_rid_to_pg_id, t_rls_owner_scope,
               t_pool_default_off_per_call_connect, t_pool_on_reuses_connection,
-              t_pool_degrade_open_poisoned, t_pool_no_owner_guc_leak,
+              t_pool_degrade_open_poisoned, t_pool_cancellation_does_not_reconnect, t_pool_no_owner_guc_leak,
               t_pool_checkin_cleans_connection, t_pool_warm_and_exhaustion):
         t()
     passed = sum(1 for _, ok in _RESULTS if ok)

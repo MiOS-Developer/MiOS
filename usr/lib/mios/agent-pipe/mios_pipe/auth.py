@@ -159,9 +159,10 @@ async def _db(sql, params=None):
     from mios_pipe.memory import pg
     try:
         from psycopg.rows import dict_row
-        async with pg._conn() as conn, conn.cursor(row_factory=dict_row) as cur:
-            await cur.execute(sql, params or {})
-            return await cur.fetchall() if cur.description else []
+        async with asyncio.timeout(ANSWER_S):
+            async with pg._conn() as conn, conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(sql, params or {})
+                return await cur.fetchall() if cur.description else []
     except Exception as exc:  # noqa: BLE001 -- whatever went wrong, nobody can be checked
         pg.log.warning("sign-in: PostgreSQL gave no answer (%s)", type(exc).__name__)
         return None
@@ -291,6 +292,10 @@ class TailnetSignIn:
         browser = scope["method"] == "GET" and "text/html" in conn.headers.get("accept", "")
         if session is None:
             response = _page(NO_ANSWER, 503) if browser else _refuse("temporarily_unavailable", 503)
+        elif session and browser and own and path == "/" and _may_use(session, "portal"):
+            # This standalone page does not dispatch to the owner-operated app.
+            response = _page("<h1>MiOS Portal</h1><p>You are signed in. This account does not have "
+                             "access to administrator tools.</p>")
         elif session:
             response = _page("<p>Only an administrator may use the Portal. Its pages run with the owner's rights.</p>", 403
                              ) if browser else _refuse("administrators only", 403)

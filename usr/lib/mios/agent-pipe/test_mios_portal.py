@@ -1073,8 +1073,10 @@ def test_the_shared_login_database_decides_everything():
         session, anna = own_login(pipe), own_login(pipe, "anna")
         check("everyone signs in with their own", bool(session and anna), (session, anna))
         check("nobody signs in with another person's", pipe.sign_in("owner's own", "anna") == "")
-        got = opened(anna), b"Only an administrator" in pipe.ask(pipe.tailnet, "/", Cookie=anna, Accept="text/html")[2]
-        check("someone who is no administrator cannot use the Portal's pages, terminals and tools", got == ((403, 403, 403), True), got)
+        landing = pipe.ask(pipe.tailnet, "/", Cookie=anna, Accept="text/html")
+        got = opened(anna), landing[0], b"You are signed in" in landing[2]
+        check("a regular Portal user gets only a signed-in landing; tools stay forbidden",
+              got == ((403, 403, 403), 200, True), got)
         pipe.store.run("UPDATE account SET is_admin = 1 WHERE name = 'anna'")
         check("an administrator can", opened(anna) == everything)
         got = ([pipe.ask(pipe.local, f"/portal/administrator?uid={uid}")[2] for uid in (1006, 1005)],
