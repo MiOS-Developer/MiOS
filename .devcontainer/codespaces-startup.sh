@@ -44,6 +44,14 @@ sudo -n "$mcp_python" -m pip install --quiet --disable-pip-version-check \
 
 # The MiOS prompt renderer and TmuxOS config come from the same SSOT.
 if ! command -v oh-my-posh >/dev/null; then
+    # The installer appends a runtime SBOM row. Never follow the source
+    # overlay's symlink and dirty the Git workspace while installing it.
+    sbom=/usr/share/mios/artifacts/sbom/binaries.tsv
+    if [[ -L "$sbom" ]]; then
+        staged=$(sudo -n mktemp "$sbom.codespaces.XXXXXX")
+        sudo -n install -m 0644 -- "$sbom" "$staged"
+        sudo -n mv -fT -- "$staged" "$sbom"
+    fi
     sudo -n bash "$root/automation/62-oh-my-posh.sh"
 fi
 command -v oh-my-posh >/dev/null
