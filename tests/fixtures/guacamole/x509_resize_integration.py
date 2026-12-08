@@ -1,8 +1,9 @@
-"""Loopback Guacamole login and resize test: GUACD_PORT VNC_PORT [decoder.so] [--reject-resize|--browser-fit]."""
+"""Loopback Guacamole login and resize test: GUACD_PORT VNC_PORT [decoder.so] [--reject-resize|--browser-fit] [--raw]."""
 import base64, ctypes, socket, ssl, struct, threading, sys
 guacd_port, vnc_port = map(int, sys.argv[1:3])
 reject_resize = "--reject-resize" in sys.argv[3:]
 browser_fit = "--browser-fit" in sys.argv[3:]
+raw_only = "--raw" in sys.argv[3:]
 assert not (reject_resize and browser_fit)
 args = [arg for arg in sys.argv[3:] if not arg.startswith("--")]
 class NeatVncLayout(ctypes.Structure):
@@ -76,7 +77,11 @@ with socket.socket() as rfb:
                         bpp=fmt[3]//8
                     elif opcode==bytes([2]):
                         _, n=struct.unpack(">BH",get(sec,3))
-                        assert len(get(sec,4*n))==4*n
+                        advertised_encodings = struct.unpack(">"+str(n)+"i",get(sec,4*n))
+                        if raw_only:
+                            # Non-negative IDs are framebuffer encodings, not
+                            # resize/cursor pseudo-encodings.
+                            assert {e for e in advertised_encodings if e>=0} == {0}, advertised_encodings
                     elif opcode==bytes([3]):
                         req=get(sec,9)
                         assert len(req)==9
@@ -128,6 +133,8 @@ with socket.socket() as rfb:
         f=g.makefile("rb"); send(g,"select","vnc")
         arg=instruction(f); assert arg[0]=="args",arg
         values={"hostname":"127.0.0.1","port":str(rfb.getsockname()[1]),"username":"dummy-user"}
+        if raw_only:
+            values["encodings"] = "raw"
         if browser_fit:
             values["disable-display-resize"] = "true"
         send(g,"size","800","600","96")

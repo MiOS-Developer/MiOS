@@ -91,3 +91,10 @@ file: a portal session using an older configuration can still issue a
 resize. The fixture's `--browser-fit` mode verifies that a viewport with
 different dimensions receives frames at the existing server resolution
 without sending RFB SetDesktopSize.
+
+If the private stream still drops on its first ZRLE frame with resize
+disabled, the B550 site override can also set `encodings = "raw"` in
+`[guacamole.sessions.mios.parameters]`. This changes only the local
+WayVNC-to-guacd encoding; it does not change TLS, PAM, or browser
+compression. Run the fixture with `--browser-fit --raw` to assert that
+only raw framebuffer encoding is negotiated and that frames continue.
