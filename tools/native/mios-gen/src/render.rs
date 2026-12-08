@@ -4326,11 +4326,27 @@ end
                 // The glass rate G of the running tier (framerate_lua's mios_rate; miosd re-applies it live).
                 out += " hg.config({[\"layers\"] = {[\"live_resample_fps\"] = mios_rate.glass_fps}, [\"windows\"] = {[\"live_resample_fps\"] = mios_rate.glass_fps}})\n";
             }
-            for namespace in at(glass, "layers")?
+            let layers = at(glass, "layers")?
                 .as_array()
-                .ok_or("hyprglass.layers must be an array")?
-            {
-                out += &format!(" hg.layer({})\n", lua(namespace)?);
+                .ok_or("hyprglass.layers must be an array")?;
+            let mut topbar_contour = layers.is_empty();
+            if layers.is_empty() {
+                // Registering a per-layer override creates an allowlist; preserve the default allow-all.
+                out += " hg.layer(\"*\")\n";
+            }
+            for namespace in layers {
+                match namespace.as_str() {
+                    Some("mios-topbar") => topbar_contour = true,
+                    other => {
+                        topbar_contour |= other == Some("*");
+                        out += &format!(" hg.layer({})\n", lua(namespace)?);
+                    }
+                }
+            }
+            if topbar_contour {
+                // The panel layer is wider than its visible pill. Shade the alpha contour, not the
+                // layer rectangle. The threshold is below the canonical pill's 0x38/255 alpha.
+                out += " hg.layer(\"mios-topbar\", {mask_mode = \"contour\", mask_threshold = 0.15})\n";
             }
             if !mios_keys.is_empty() {
                 out += &format!(
@@ -5797,6 +5813,26 @@ report("again")
             // Positive control for the explicit list: without the saved scale HDMI-A-1 IS rescaled.
             let out = simulate_with(&mobile_profile(&vendor()).unwrap(), script);
             assert!(line(&out, "applied").contains("mon HDMI-A-1@"), "{out}");
+        }
+
+        #[test]
+        fn hyprglass_topbar_contour_preserves_layer_allowlist() {
+            let mut d = vendor();
+            let wildcard = " hg.layer(\"*\")";
+            let contour = " hg.layer(\"mios-topbar\", {mask_mode = \"contour\", mask_threshold = 0.15})";
+            let default = project(&d).unwrap();
+            assert!(default.find(wildcard).unwrap() < default.find(contour).unwrap());
+            for (names, has_contour) in [
+                (&["mios-dock"][..], false),
+                (&["mios-dock", "mios-topbar"][..], true),
+            ] {
+                d["desktop"]["hyprland"]["hyprglass"]["layers"] =
+                    Value::Array(names.iter().map(|name| Value::String((*name).into())).collect());
+                let output = project(&d).unwrap();
+                assert!(!output.contains(wildcard));
+                assert!(output.contains(" hg.layer(\"mios-dock\")"));
+                assert_eq!(output.matches(contour).count(), usize::from(has_contour));
+            }
         }
 
         /// The MiOS-only plugin keys (hyprglass edge pass; hyprbars glass tab + mobile tabs) are projected in their

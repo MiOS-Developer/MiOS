@@ -198,6 +198,8 @@ if hl.plugin.hyprglass then
  hg.preset("mios", {["inherits"] = "glass", ["blur_strength"] = 0.25, ["blur_iterations"] = 2, ["refraction_strength"] = 1, ["refraction_flow"] = 0.6, ["refraction_spread"] = 0.85, ["lens_distortion"] = 0.8, ["chromatic_aberration"] = 0.35, ["fresnel_strength"] = 0.18, ["specular_strength"] = 0.25, ["bevel_strength"] = 0.12, ["bevel_shadow"] = 0.12, ["bevel_size"] = 10, ["edge_thickness"] = 0.12, ["glass_opacity"] = 1, ["specular_angle"] = 0, ["bevel_angle"] = 0, ["dark"] = {["brightness"] = 1, ["contrast"] = 1, ["saturation"] = 1, ["adaptive_dim"] = 0.1, ["tint_color"] = 673341972, ["fresnel_color"] = 3083458559, ["bevel_color"] = 3890205695}})
  hg.config({["fade_gamma"] = 6, ["default_theme"] = "dark", ["default_preset"] = "mios", ["skip_opaque_windows"] = false, ["subsurfaces"] = {["enabled"] = true}, ["layers"] = {["enabled"] = true, ["exclude_namespaces"] = "mios-wallpaper,mios-wallpaper-native-probe,mios-dock-hotzone,mios-shot-freeze,mios-shot,mios-shot-flash,selection", ["live_resample"] = true, ["popups"] = {["enabled"] = true}}})
  hg.config({["layers"] = {["live_resample_fps"] = mios_rate.glass_fps}, ["windows"] = {["live_resample_fps"] = mios_rate.glass_fps}})
+ hg.layer("*")
+ hg.layer("mios-topbar", {mask_mode = "contour", mask_threshold = 0.15})
  local mios_ok, mios_err = pcall(hg.config, {["edge_pass"] = 1, ["edge_pass_width"] = 8})
  mios_state.hyprglass_mios = mios_ok
  if not mios_ok then error("MiOS hyprglass keys (edge pass): " .. tostring(mios_err)) end
