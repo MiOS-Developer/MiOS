@@ -28,10 +28,21 @@ load web theme.web page_opacity_pct
 
 port=$(mios-toml-get ports "$entry_port_key")
 default_url="$entry_scheme://localhost:$port$entry_path"
+tailnet_default=
+case "${1-}" in
+    ""|--url)
+        helper="$(dirname "$0")/../lib/mios/mios_portal_entry.py"
+        if [ -r "$helper" ]; then
+            tailnet_default=$(python3 "$helper" --discover 2>/dev/null || :)
+            [ -z "$tailnet_default" ] || default_url="$tailnet_default"
+        fi
+        ;;
+esac
 app_id="$gecko_binary"
 [ -n "$app_id" ] || app_id="$entry_startup_wm_class"
 
 case "${1-}" in
+    --local) target_url="$default_url"; shift ;;
     --url) printf '%s\n' "$default_url"; exit 0 ;;
     "") target_url="$default_url" ;;
     http://*|https://*|file://*|about:*) target_url="$1"; shift ;;
@@ -88,7 +99,7 @@ fi
 
 # WSL host browser fallback when Gecko (libxul.so) and Qt QML runtime are absent
 if [ -z "${MIOS_PORTAL_PREFIX:-}" ] && { [ ! -x "$portal_runner" ] || [ ! -f "$portal_host_qml" ]; } && [ -e /mnt/c/Windows/System32/cmd.exe ]; then
-    if [ -n "$target_url" ] && [ "$target_url" != "$default_url" ] && command -v mios-open-url >/dev/null 2>&1; then
+    if [ -n "$target_url" ] && { [ "$target_url" != "$default_url" ] || [ -n "$tailnet_default" ]; } && command -v mios-open-url >/dev/null 2>&1; then
         exec mios-open-url "$target_url"
     fi
     if command -v mios-windows >/dev/null 2>&1; then

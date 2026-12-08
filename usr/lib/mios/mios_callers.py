@@ -12,6 +12,7 @@ import contextvars
 import functools
 import grp
 import hashlib
+import html
 import hmac
 import importlib.machinery
 import importlib.util
@@ -233,6 +234,22 @@ class LocalCallers:
     async def refuse(scope, send, status):
         if scope["type"] == "websocket":
             return await send({"type": "websocket.close", "code": 1008})
+        # The desktop/home page is not an operator tool. Explain the boundary
+        # to a browser without letting it reach a protected handler or proxy.
+        if (status == 401 and scope.get("method") == "GET" and scope.get("path") in ("/", "/login")
+                and not scope.get("mios_tailnet")
+                and any(k.lower() == b"accept" and b"text/html" in v.lower() for k, v in scope.get("headers", []))):
+            from mios_portal_entry import portal_entry
+            url = portal_entry()
+            link = (f'<p><a href="{html.escape(url, quote=True)}">Open the MiOS Portal</a></p>' if url else
+                    "<p>Open your shared MiOS Portal address while connected to Tailscale.</p>")
+            body = ('<!doctype html><html lang="en"><meta charset="utf-8"><title>MiOS Portal</title>'
+                    '<h1>Open the shared MiOS Portal</h1><p>This local address is for the machine operator.</p>'
+                    + link + '</html>').encode()
+            await send({"type": "http.response.start", "status": 401,
+                        "headers": [(b"content-type", b"text/html; charset=utf-8"), (b"cache-control", b"no-store"),
+                                    (b"content-security-policy", b"default-src 'none'; frame-ancestors 'none'")]})
+            return await send({"type": "http.response.body", "body": body})
         text = {401: b"this account may not use the MiOS tools here: sign in to the MiOS Portal and use its address",
                 404: b"Session not found: start a new one", 503: b"PostgreSQL does not answer, so nobody can be checked"}
         await send({"type": "http.response.start", "status": status, "headers": [
