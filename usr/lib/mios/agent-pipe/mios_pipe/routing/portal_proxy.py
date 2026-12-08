@@ -161,7 +161,12 @@ def render_terminal_html(port: int, title: str) -> str:
       ws.send(enc.encode("1" + JSON.stringify({{ columns: term.cols, rows: term.rows }})));
     }}
   }}
-  ws.onopen = function() {{ sendResize(); term.focus(); }};
+  ws.onopen = function() {{
+    // ttyd starts the process on unprefixed JSON. A "1" frame only resizes
+    // an already-running process; the connection itself starts nothing.
+    ws.send(enc.encode(JSON.stringify({{ AuthToken: "", columns: term.cols, rows: term.rows }})));
+    term.focus();
+  }};
   ws.onmessage = function(ev) {{
     var data = ev.data instanceof ArrayBuffer ? new Uint8Array(ev.data) : enc.encode(String(ev.data || ""));
     if (!data.length) return;
