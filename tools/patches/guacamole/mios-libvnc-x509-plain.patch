@@ -1,0 +1,52 @@
+diff --git a/src/libvncclient/rfbclient.c b/src/libvncclient/rfbclient.c
+index 9c2f349..f6e5c1e 100644
+--- a/src/libvncclient/rfbclient.c
++++ b/src/libvncclient/rfbclient.c
+@@ -1044,6 +1044,13 @@ InitialiseRFBConnection(rfbClient* client)
+     authScheme = rfbClientSwap32IfLE(authScheme);
+   }
+   
++  /* RFB 3.3 advertises just one scheme; enforce the same strict policy. */
++  if (client->clientAuthSchemes
++      && client->clientAuthSchemes[0] == rfbVeNCrypt
++      && client->clientAuthSchemes[1] == rfbVeNCryptX509Plain
++      && authScheme != rfbVeNCrypt)
++    return FALSE;
++
+   rfbClientLog("Selected Security Scheme %d\n", authScheme);
+   client->authScheme = authScheme;
+   
+diff --git a/src/libvncclient/tls_gnutls.c b/src/libvncclient/tls_gnutls.c
+index 734976d..4237539 100644
+--- a/src/libvncclient/tls_gnutls.c
++++ b/src/libvncclient/tls_gnutls.c
+@@ -343,6 +343,12 @@ ReadVeNCryptSecurityType(rfbClient* client, uint32_t *result)
+         if (!ReadFromRFBServer(client, (char *)&tAuth[loop], 4)) return FALSE;
+         t=rfbClientSwap32IfLE(tAuth[loop]);
+         rfbClientLog("%d) Received security type %d\n", loop, t);
++        /* An explicitly configured VeNCrypt subtype is mandatory. */
++        if (client->clientAuthSchemes
++            && client->clientAuthSchemes[0] == rfbVeNCrypt
++            && client->clientAuthSchemes[1] == rfbVeNCryptX509Plain
++            && t != rfbVeNCryptX509Plain)
++            continue;
+         if (t==rfbNoAuth ||
+             t==rfbVncAuth ||
+             t==rfbVeNCryptPlain ||
+diff --git a/src/libvncclient/tls_openssl.c b/src/libvncclient/tls_openssl.c
+index 664aafd..169137c 100644
+--- a/src/libvncclient/tls_openssl.c
++++ b/src/libvncclient/tls_openssl.c
+@@ -464,6 +464,12 @@ ReadVeNCryptSecurityType(rfbClient* client, uint32_t *result)
+         if (!ReadFromRFBServer(client, (char *)&tAuth[loop], 4)) return FALSE;
+         t=rfbClientSwap32IfLE(tAuth[loop]);
+         rfbClientLog("%d) Received security type %d\n", loop, t);
++        /* An explicitly configured VeNCrypt subtype is mandatory. */
++        if (client->clientAuthSchemes
++            && client->clientAuthSchemes[0] == rfbVeNCrypt
++            && client->clientAuthSchemes[1] == rfbVeNCryptX509Plain
++            && t != rfbVeNCryptX509Plain)
++            continue;
+         if (t==rfbNoAuth ||
+             t==rfbVncAuth ||
+             t==rfbVeNCryptPlain ||

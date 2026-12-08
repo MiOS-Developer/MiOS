@@ -1,0 +1,131 @@
+diff --git a/Dockerfile b/Dockerfile
+index 8ec9f4b..76aa4a5 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -230,8 +230,13 @@ ARG LIBVNCCLIENT_X86_OPTS
+ ARG PREFIX_DIR
+ ARG WITH_LIBVNCCLIENT
+ 
+-RUN ${BUILD_DIR}/src/guacd-docker/bin/autobuild.sh "LIBVNCCLIENT" \
+-    "https://github.com/LibVNC/libvncserver"
++COPY mios-libvnc-x509-plain.patch /tmp/
++RUN git clone https://github.com/LibVNC/libvncserver /tmp/libvncserver \
++    && cd /tmp/libvncserver \
++    && git checkout --detach 9b54b1ec32731bd23158ca014dc18014db4194c3 \
++    && git apply /tmp/mios-libvnc-x509-plain.patch \
++    && mv .git /tmp/libvncserver-source.git \
++    && ${BUILD_DIR}/src/guacd-docker/bin/autobuild.sh "LIBVNCCLIENT" /tmp/libvncserver
+ 
+ #
+ # Build dependency: libwebsockets
+diff --git a/src/protocols/vnc/auth.c b/src/protocols/vnc/auth.c
+index 45dacb6..31054cb 100644
+--- a/src/protocols/vnc/auth.c
++++ b/src/protocols/vnc/auth.c
+@@ -32,6 +32,7 @@
+ #include <rfb/rfbproto.h>
+ 
+ #include <pthread.h>
++#include <stdlib.h>
+ #include <string.h>
+ 
+ char* guac_vnc_get_password(rfbClient* client) {
+@@ -70,6 +71,29 @@ rfbCredential* guac_vnc_get_credentials(rfbClient* client, int credentialType) {
+     guac_vnc_client* vnc_client = ((guac_vnc_client*) gc->data);
+     guac_vnc_settings* settings = vnc_client->settings;
+     
++    /* Server-side trust only; never accept a path from a browser client. */
++    if (credentialType == rfbCredentialTypeX509) {
++        const char* ca_file = getenv("MIOS_GUAC_VNC_X509_CA_FILE");
++        const char* allowed_host = getenv("MIOS_GUAC_VNC_X509_HOST");
++        if (!ca_file || ca_file[0] != '/' || !allowed_host
++                || !client->serverHost || strcmp(allowed_host, client->serverHost)
++                || !client->clientAuthSchemes
++                || client->clientAuthSchemes[0] != rfbVeNCrypt
++                || client->clientAuthSchemes[1] != rfbVeNCryptX509Plain)
++            return NULL;
++
++        rfbCredential* creds = calloc(1, sizeof(rfbCredential));
++        if (!creds)
++            return NULL;
++
++        creds->x509Credential.x509CACertFile = strdup(ca_file);
++        if (!creds->x509Credential.x509CACertFile) {
++            free(creds);
++            return NULL;
++        }
++        return creds;
++    }
++
+     /* Handle request for Username/Password credentials */
+     if (credentialType == rfbCredentialTypeUser) {
+         rfbCredential *creds = malloc(sizeof(rfbCredential));
+diff --git a/src/protocols/vnc/vnc.c b/src/protocols/vnc/vnc.c
+index 8f5fa91..923283b 100644
+--- a/src/protocols/vnc/vnc.c
++++ b/src/protocols/vnc/vnc.c
+@@ -58,6 +58,7 @@
+ #include <gcrypt.h>
+ #endif
+ 
++#include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <time.h>
+@@ -134,6 +135,43 @@ rfbClient* guac_vnc_get_client(guac_client* client) {
+     guac_vnc_client* vnc_client = (guac_vnc_client*) client->data;
+     guac_vnc_settings* vnc_settings = vnc_client->settings;
+ 
++    if (!rfb_client)
++        return NULL;
++
++    /* Only the configured host is opted into the strict X509Plain policy. */
++    const char* ca_file = getenv("MIOS_GUAC_VNC_X509_CA_FILE");
++    const char* allowed_host = getenv("MIOS_GUAC_VNC_X509_HOST");
++    const char* connect_host = getenv("MIOS_GUAC_VNC_X509_CONNECT_HOST");
++    const char* connect_port = getenv("MIOS_GUAC_VNC_X509_CONNECT_PORT");
++    char port[16];
++    snprintf(port, sizeof(port), "%d", vnc_settings->port);
++
++    if ((ca_file && (!allowed_host || !allowed_host[0]))
++            || (!!connect_host != !!connect_port)
++            || (connect_host && (!allowed_host || !allowed_host[0]
++                    || !connect_host[0] || !connect_port[0]))) {
++        guac_client_log(client, GUAC_LOG_ERROR, "VNC X509: incomplete server-side endpoint configuration");
++        rfbClientCleanup(rfb_client);
++        return NULL;
++    }
++    int require_x509 = allowed_host && (connect_host
++            ? (!strcmp(connect_host, vnc_settings->hostname)
++                && !strcmp(connect_port, port))
++            : !strcmp(allowed_host, vnc_settings->hostname));
++    if (require_x509) {
++#ifdef ENABLE_VNC_GENERIC_CREDENTIALS
++        const uint32_t schemes[] = {rfbVeNCrypt, rfbVeNCryptX509Plain};
++        SetClientAuthSchemes(rfb_client, schemes, 2);
++        if (!rfb_client->clientAuthSchemes || !ca_file || ca_file[0] != '/') {
++            rfbClientCleanup(rfb_client);
++            return NULL;
++        }
++#else
++        rfbClientCleanup(rfb_client);
++        return NULL;
++#endif
++    }
++
+     /* Store Guac client in rfb client */
+     rfbClientSetClientData(rfb_client, GUAC_VNC_CLIENT_KEY, client);
+ 
+@@ -205,7 +243,11 @@ rfbClient* guac_vnc_get_client(guac_client* client) {
+     rfb_client->canHandleNewFBSize = 1;
+ 
+     /* Set hostname and port */
+-    rfb_client->serverHost = strdup(vnc_settings->hostname);
++    rfb_client->serverHost = strdup(require_x509 ? allowed_host : vnc_settings->hostname);
++    if (!rfb_client->serverHost) {
++        rfbClientCleanup(rfb_client);
++        return NULL;
++    }
+     rfb_client->serverPort = vnc_settings->port;
+ 
+ #ifdef ENABLE_VNC_REPEATER

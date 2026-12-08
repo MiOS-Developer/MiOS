@@ -1,0 +1,36 @@
+# Guacamole private MiOS desktop over WayVNC
+
+The stock guacd 1.6.0 VNC client cannot supply a CA to X509Plain.
+These patches add an operator-configured trust anchor and require X509Plain
+only for the configured VNC endpoint. WayVNC still uses PAM. Passwords
+omitted from the connection are prompted interactively after TLS.
+The generated Guacamole catalog and other transports stay unchanged.
+
+## Reproduce and validate
+
+1. Check out Apache guacamole-server at
+   `1f664e08feae6e7d15d8146b78acab2e6fb470ae`. Apply
+   `guacamole-vnc-x509.patch` and copy `mios-libvnc-x509-plain.patch`
+   into its root. The patched Dockerfile checks out LibVNCServer 0.9.15
+   at `9b54b1ec32731bd23158ca014dc18014db4194c3`.
+2. Build the upstream Dockerfile with Podman. Set build arguments
+   `LIBVNCCLIENT_OPTS=-DWITH_GNUTLS=OFF -DWITH_OPENSSL=ON -DWITH_EXAMPLES=OFF -DWITH_TESTS=OFF`,
+   `WITH_FREERDP=2.11.7`, and `WITH_LIBWEBSOCKETS=v4.3.5`.
+3. To preserve the stock MiOS guacd dependencies, overlay only
+   `/opt/guacamole/lib/libvncclient.so.0.9.15` and
+   `/opt/guacamole/lib/libguac-client-vnc.so.0.0.0` from that build onto
+   the exact stock image. Check the overlay links correctly against that
+   image and run `tests/fixtures/guacamole/x509_smoke.py` against an
+   isolated guacd bound to loopback port 34822. Generate a disposable
+   certificate/key (`cert.pem` / `key.pem`, SAN `localhost`) for the
+   fixture's fake WayVNC backend at port 34823. Never use real credentials.
+4. For a local production target, set `MIOS_GUAC_VNC_X509_CONNECT_HOST` and
+   `MIOS_GUAC_VNC_X509_CONNECT_PORT` to the exact generated target and
+   `MIOS_GUAC_VNC_X509_HOST` to the trusted WayVNC certificate's DNS SAN.
+   Resolve that name to the same endpoint in the guacd container only.
+   Mount only the verified public CA certificate read-only and configure
+   its absolute in-container path through `MIOS_GUAC_VNC_X509_CA_FILE`.
+   Keep raw guacd traffic private to the web application.
+
+For a rollback, remove only the host-specific Quadlet override and restart
+guacd with the stock image. Do not disable certificate validation or PAM.
