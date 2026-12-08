@@ -395,6 +395,17 @@ globalThis.fetch = async (url, o) => { sent.push(JSON.parse(o.body).messages.map
         self.assertEqual(b["request"], {"host": "100.64.0.1", "scheme": "http"})
         portal_home._CACHE.clear()
 
+    def test_home_ssh_launch_identity_is_per_signed_in_request(self):
+        from mios_pipe.routing import portal
+        with mock.patch.object(portal, "PORTAL_USER", "machine-default"), \
+             mock.patch.object(portal_home, "collect_facts", new_callable=mock.AsyncMock) as facts:
+            for username in ("kabu", "gaboo"):
+                req = _Req("/portal/home.json")
+                req.scope = {"mios_signed_in": True, "mios_portal_username": username}
+                facts.return_value = {"user": username}
+                self.assertEqual(json.loads(_run(portal_home.portal_home_facts(req)).body)["user"], username)
+                self.assertEqual(facts.await_args.args[2], username)
+
     def test_every_new_route_asks_an_anonymous_client_to_log_in(self):
         import mios_portal
         mios_portal.PORTAL_REQUIRE_LOGIN = True

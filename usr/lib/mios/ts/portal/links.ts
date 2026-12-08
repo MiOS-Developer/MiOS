@@ -137,12 +137,13 @@ export function webTerminal(ssot: Ssot, dns: string, portal: string, self: boole
   return portal ? portal.replace(/\/$/, "") + "/portal/terminal/" + port : "";
 }
 
-/** ssh://host:[ports].ssh -- the client's SSH app signs in; the remote logon opens the session selector. */
-export function sshHref(ssot: Ssot, dns: string, address: string): string {
+/** ssh://user@host:[ports].ssh -- preserve the signed-in MiOS account in the SSH app. */
+export function sshHref(ssot: Ssot, dns: string, address: string, user: string): string {
   const host = hostPart(bareDns(dns) || address);
   const port = ssot.ports["ssh"];
   if (!host || isLoopback(host) || typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) return "";
-  return "ssh://" + host + ":" + port;
+  if (!/^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/.test(user)) return "";
+  return "ssh://" + encodeURIComponent(user) + "@" + host + ":" + port;
 }
 
 /** Where the Portal stands: a machine ("" = all machines), a page, and one service on it. */

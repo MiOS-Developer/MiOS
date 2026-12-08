@@ -97,12 +97,16 @@ test("host links: each peer's Portal root, web terminal and ssh", () => {
   assert.equal(portalRoot(f.ssot, "", "100.64.0.3", true), "/");
   assert.equal(webTerminal(f.ssot, "", "/", true), "/portal/terminal/8310");
   assert.equal(webTerminal(f.ssot, "b550.tail1234.ts.net", "https://b550.tail1234.ts.net/", false), "https://b550.tail1234.ts.net:8310/");
-  assert.equal(sshHref(f.ssot, "b550.tail1234.ts.net", ""), "ssh://b550.tail1234.ts.net:8100");
-  assert.equal(sshHref(f.ssot, "", "127.0.0.1"), "");
+  assert.equal(sshHref(f.ssot, "b550.tail1234.ts.net", "", "kabu"), "ssh://kabu@b550.tail1234.ts.net:8100");
+  assert.equal(sshHref(f.ssot, "", "127.0.0.1", "kabu"), "");
+  assert.equal(sshHref(f.ssot, "b550.tail1234.ts.net", "", "gaboo"), "ssh://gaboo@b550.tail1234.ts.net:8100");
+  for (const user of ["", "root@other.example", "a:b", "a b", "-oProxyCommand", "a%40b"]) {
+    assert.equal(sshHref(f.ssot, "b550.tail1234.ts.net", "", user), "");
+  }
   const ports = { ...f.ssot.ports, ssh: 8100, ssh_wsl: 22 };
-  assert.equal(sshHref({ ...f.ssot, ports }, "b550.tail1234.ts.net", ""), "ssh://b550.tail1234.ts.net:8100");
+  assert.equal(sshHref({ ...f.ssot, ports }, "b550.tail1234.ts.net", "", "kabu"), "ssh://kabu@b550.tail1234.ts.net:8100");
   for (const invalid of [0, -1, 65536, 8100.5, NaN]) {
-    assert.equal(sshHref({ ...f.ssot, ports: { ...ports, ssh: invalid } }, "b550.tail1234.ts.net", ""), "",
+    assert.equal(sshHref({ ...f.ssot, ports: { ...ports, ssh: invalid } }, "b550.tail1234.ts.net", "", "kabu"), "",
       "an invalid native port must not fall back to the mesh SSH port");
   }
   f.ssot.serve.routes.portal.enabled = false;
@@ -367,7 +371,7 @@ test("every page renders from the fixture", () => {
   assert.match(term, /<code>tmux-os-2<\/code>/);
   assert.match(term, /data-act="term-embed" data-src="\/portal\/terminal\/8310"/);
   assert.match(term, /href="https:\/\/b550\.tail1234\.ts\.net:8310\/"/);
-  assert.match(term, /href="ssh:\/\/b550\.tail1234\.ts\.net:8100"/);
+  assert.match(term, /href="ssh:\/\/mios@b550\.tail1234\.ts\.net:8100"/);
   assert.match(term, /ssh: connect timed out/);
   assert.match(term, /PowerShell<\/span><\/h3><p class="mh-off"><b>Off\.<\/b> Not installed/);
   const desk = renderDesktops(view);

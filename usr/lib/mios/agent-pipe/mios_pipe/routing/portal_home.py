@@ -735,7 +735,7 @@ async def home_page(request: Request) -> Response:
     plain = plain_list([{"name": s["name"], "url": portal_proxy.resolve_public_url(request, s, _portal.PORTAL_PUBLIC_HOST, public)}
                         for s in _portal._PORTAL_SERVICES])
     if home_enabled(merged):
-        return shell_response(merged, _portal._portal_theme_css(), _portal.PORTAL_USER, plain)
+        return shell_response(merged, _portal._portal_theme_css(), _portal._portal_request_user(request), plain)
     return HTMLResponse('<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
                         f"<title>MiOS</title></head><body>{plain}</body></html>", headers={"Cache-Control": "no-store, must-revalidate"})
 
@@ -757,7 +757,8 @@ async def portal_home_facts(request: Request) -> JSONResponse:
     if not _portal._portal_authed(request):
         return JSONResponse({"error": "auth required"}, status_code=401)
     host, scheme = _request_origin(request)
-    facts = await collect_facts(host, scheme, _portal.PORTAL_USER, [int(s["port"]) for s in _portal._PORTAL_SERVICES])
+    facts = await collect_facts(host, scheme, _portal._portal_request_user(request),
+                                [int(s["port"]) for s in _portal._PORTAL_SERVICES])
     if facts is None:
         return JSONResponse({"error": "[portal.home] is disabled or invalid"}, status_code=404)
     return JSONResponse(facts, headers={"Cache-Control": "no-store"})
