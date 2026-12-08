@@ -74,10 +74,10 @@ index ecb0a77..02fc128 100644
      new_screen.y = client->screen.y;
      new_screen.flags = client->screen.flags;
 diff --git a/src/protocols/vnc/log.c b/src/protocols/vnc/log.c
-index afb93d0..fa616d9 100644
+index afb93d0..c5e31b2 100644
 --- a/src/protocols/vnc/log.c
 +++ b/src/protocols/vnc/log.c
-@@ -34,6 +34,54 @@
+@@ -34,6 +34,74 @@
  #include <stdio.h>
  #include <stdlib.h>
  #include <syslog.h>
@@ -89,17 +89,29 @@ index afb93d0..fa616d9 100644
 +static _Thread_local guac_client* rfb_reader;
 +static _Thread_local const char* rfb_reason;
 +static _Thread_local int rfb_detail;
++static _Thread_local int rfb_tls_failure;
++static _Thread_local int rfb_tls_errno;
++static _Thread_local unsigned long rfb_tls_reason;
 +
 +void guac_vnc_log_read_begin(guac_client* client) {
 +    rfb_reader = client;
 +    rfb_reason = NULL;
 +    rfb_detail = 0;
++    rfb_tls_failure = 0;
++    rfb_tls_errno = 0;
++    rfb_tls_reason = 0;
 +}
 +
 +void guac_vnc_log_read_end(int ok) {
-+    if (!ok && rfb_reader && rfb_reason)
-+        guac_client_log(rfb_reader, GUAC_LOG_WARNING,
-+                "VNC receive failure: %s (detail=%d).", rfb_reason, rfb_detail);
++    if (!ok && rfb_reader && rfb_reason) {
++        if (rfb_tls_failure)
++            guac_client_log(rfb_reader, GUAC_LOG_WARNING,
++                    "VNC receive failure: TLS read failed (ssl=%d reason=%lu errno=%d).",
++                    rfb_detail, rfb_tls_reason, rfb_tls_errno);
++        else
++            guac_client_log(rfb_reader, GUAC_LOG_WARNING,
++                    "VNC receive failure: %s (detail=%d).", rfb_reason, rfb_detail);
++    }
 +    rfb_reader = NULL;
 +}
 +
@@ -124,7 +136,15 @@ index afb93d0..fa616d9 100644
 +        rfb_reason = "backend closed the stream";
 +    else if (strcmp(format, "Connection timed out\n") == 0)
 +        rfb_reason = "backend read timed out";
-+    else if (strcmp(format, "Error reading from TLS: -.\n") == 0)
++    else if (strcmp(format, "TLS read failed: ssl=%d reason=%lu errno=%d\n") == 0) {
++        rfb_reason = "TLS read failed";
++        rfb_tls_failure = 1;
++        rfb_detail = va_arg(args, int);
++        rfb_tls_reason = va_arg(args, unsigned long);
++        rfb_tls_errno = va_arg(args, int);
++    }
++    else if (strcmp(format, "Error reading from TLS: -.\n") == 0
++            || strcmp(format, "Error reading from TLS: %s.\n") == 0)
 +        rfb_reason = "TLS read failed";
 +    else if (strcmp(format, "Rect too large: %dx%d at (%d, %d)\n") == 0)
 +        rfb_reason = "framebuffer rectangle out of bounds";
@@ -132,7 +152,7 @@ index afb93d0..fa616d9 100644
  
  void guac_vnc_client_log_info(const char* format, ...) {
  
-@@ -42,6 +90,10 @@ void guac_vnc_client_log_info(const char* format, ...) {
+@@ -42,6 +110,10 @@ void guac_vnc_client_log_info(const char* format, ...) {
      /* Copy log message into buffer */
      va_list args;
      va_start(args, format);
@@ -143,7 +163,7 @@ index afb93d0..fa616d9 100644
      vsnprintf(message, sizeof(message), format, args);
      va_end(args);
  
-@@ -57,6 +109,10 @@ void guac_vnc_client_log_error(const char* format, ...) {
+@@ -57,6 +129,10 @@ void guac_vnc_client_log_error(const char* format, ...) {
      /* Copy log message into buffer */
      va_list args;
      va_start(args, format);

@@ -117,3 +117,13 @@ diagnostic. Run the fixture's --diagnose-encoding case with the patched
 guacd and verify its log contains "unknown framebuffer encoding
 (detail=12345)" for the synthetic codec. This is a diagnosis step, not a
 workaround for a live decode or transport failure.
+
+For an OpenSSL TLS read failure, the operator log can include the numeric
+SSL error class, OpenSSL reason code and actual socket errno (when the
+class is SSL_ERROR_SYSCALL). The legacy mapped errno and return behavior
+remain unchanged. These numeric fields distinguish a transport error
+from a TLS protocol error; no record or OpenSSL error text is copied.
+The --diagnose-tls-reset fixture causes a synthetic TCP reset within an
+authenticated loopback RFB read; confirm the numeric SSL_ERROR_SYSCALL
+class (5) is recorded and the browser still sees a generic upstream
+error.

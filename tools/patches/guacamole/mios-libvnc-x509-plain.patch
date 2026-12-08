@@ -70,7 +70,7 @@ index 734976d..4237539 100644
              t==rfbVncAuth ||
              t==rfbVeNCryptPlain ||
 diff --git a/src/libvncclient/tls_openssl.c b/src/libvncclient/tls_openssl.c
-index 664aafd..169137c 100644
+index 664aafd..267c705 100644
 --- a/src/libvncclient/tls_openssl.c
 +++ b/src/libvncclient/tls_openssl.c
 @@ -464,6 +464,12 @@ ReadVeNCryptSecurityType(rfbClient* client, uint32_t *result)
@@ -86,3 +86,38 @@ index 664aafd..169137c 100644
          if (t==rfbNoAuth ||
              t==rfbVncAuth ||
              t==rfbVeNCryptPlain ||
+@@ -640,12 +646,20 @@ ReadFromTLS(rfbClient* client, char *out, unsigned int n)
+ {
+   int ret = 0;
+   int ssl_error = SSL_ERROR_NONE;
++  int socket_errno = 0;
++  unsigned long reason = 0;
+ 
+   LOCK(client->tlsRwMutex);
+   ret = SSL_read (client->tlsSession, out, n);
+ 
+-  if (ret < 0)
+-      ssl_error = SSL_get_error(client->tlsSession, ret);
++  if (ret < 0) {
++    int read_errno = errno;
++    ssl_error = SSL_get_error(client->tlsSession, ret);
++    if (ssl_error == SSL_ERROR_SSL)
++      reason = ERR_GET_REASON(ERR_peek_last_error());
++    if (ssl_error == SSL_ERROR_SYSCALL)
++      socket_errno = read_errno;
++  }
+   UNLOCK(client->tlsRwMutex);
+ 
+   if (ret >= 0)
+@@ -653,7 +667,10 @@ ReadFromTLS(rfbClient* client, char *out, unsigned int n)
+   else {
+     errno = ssl_error_to_errno(ssl_error);
+     if (errno != EAGAIN) {
+-      rfbClientLog("Error reading from TLS: -.\n");
++      int mapped_errno = errno;
++      rfbClientLog("TLS read failed: ssl=%d reason=%lu errno=%d\n",
++                   ssl_error, reason, socket_errno);
++      errno = mapped_errno;
+     }
+   }
+ 
