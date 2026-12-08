@@ -1,26 +1,16 @@
 {
   "$schema": "https://raw.githubusercontent.com/devcontainers/spec/main/schemas/devContainer.schema.json",
-  "name": "MiOS Agentic AIOS & CI/CD Builder Harness",
+  "name": "MiOS Fedora Codespace (source overlay)",
   "build": {
-    "dockerfile": "Containerfile",
-    "context": ".",
-    "args": {
-      "MIOS_IDENTITY_USERNAME": "user"
-    }
+    "dockerfile": "Containerfile.codespaces",
+    "context": "."
   },
   "init": true,
-  "capAdd": [
-    "SYS_ADMIN"
-  ],
   "containerEnv": {
     "MIOS_AI_ENDPOINT": "http://localhost:8700/v1",
     "MIOS_AI_ROLE": "builder",
     "DEVLOOP_HARNESS": "embedded",
     "PYTHONUNBUFFERED": "1"
-  },
-  "remoteEnv": {
-    "PATH": "/opt/mios/bin:${containerEnv:PATH}",
-    "MIOS_NATIVE_BIN_DIR": "/opt/mios/bin"
   },
   "customizations": {
     "vscode": {
@@ -241,13 +231,13 @@
     8500,
     8600
   ],
-  "postCreateCommand": "bash MiOS/.devcontainer/boot-mios-systems.sh create",
-  "postStartCommand": "bash MiOS/.devcontainer/boot-mios-systems.sh start",
-  "workspaceFolder": "/workspaces",
+  "postStartCommand": "bash /workspaces/MiOS/.devcontainer/codespaces-startup.sh",
+  "workspaceFolder": "/workspaces/MiOS",
   "hostRequirements": {
     "cpus": 16,
     "memory": "64gb",
     "storage": "128gb"
   },
-  "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/MiOS,type=bind"
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/MiOS,type=bind",
+  "remoteUser": "user"
 }
