@@ -16,6 +16,17 @@ index 9c2f349..f6e5c1e 100644
    rfbClientLog("Selected Security Scheme %d\n", authScheme);
    client->authScheme = authScheme;
    
+@@ -1711,6 +1718,8 @@ SendExtDesktopSize(rfbClient* client, uint16_t width, uint16_t height)
+-  rfbSetDesktopSizeMsg sdm;
+-  rfbExtDesktopScreen screen;
++  rfbSetDesktopSizeMsg sdm = {0};
++  /* The server identifies existing screens by the last ID it advertised.
++   * Its layout is already in wire byte order; only replace its dimensions. */
++  rfbExtDesktopScreen screen = client->screen;
+ 
+   if (client->screen.width == 0 && client->screen.height == 0 ) {
+     rfbClientLog("Screen not yet received from server - not sending dimensions %dx%d\n", width, height);
+     return TRUE;
 diff --git a/src/libvncclient/tls_gnutls.c b/src/libvncclient/tls_gnutls.c
 index 734976d..4237539 100644
 --- a/src/libvncclient/tls_gnutls.c

@@ -59,3 +59,10 @@ the private WayVNC journal before considering any account changes:
   `"disable-display-resize" = true`, and confirm the generated VNC
   mapping contains it. The browser can scale the existing framebuffer
   without changing the compositor's display mode.
+
+The LibVNCClient patch preserves the display ID advertised by WayVNC on
+resize. `tests/fixtures/guacamole/resize-wire.c` checks that a normal
+size request carries that ID and zeroed header padding. After the
+correction passes both resize and TLS tests, remove the fixed-size
+workaround to use the detected browser dimensions. Keep the
+software-capture workaround separate if needed.
