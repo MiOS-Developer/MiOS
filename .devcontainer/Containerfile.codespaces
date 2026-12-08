@@ -1,5 +1,5 @@
 FROM registry.fedoraproject.org/fedora:45
-RUN dnf -y install bash ca-certificates curl findutils git glibc-langpack-en gzip iproute nodejs npm openssh-clients procps-ng python3 shadow-utils sudo tar unzip util-linux xz \
+RUN dnf -y install bash ca-certificates cargo curl findutils gcc git glibc-langpack-en gzip iproute nodejs npm openssh-clients procps-ng python3 python3.13 rust shadow-utils sudo tar tmux unzip util-linux xz \
     && dnf clean all \
     && useradd --uid 1000 --create-home --shell /bin/bash user \
     && install -d -m 0755 /etc/sudoers.d /workspaces \

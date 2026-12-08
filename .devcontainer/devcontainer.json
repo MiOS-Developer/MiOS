@@ -31,7 +31,7 @@
       ],
       "settings": {
         "python.defaultInterpreterPath": "/usr/bin/python3",
-        "terminal.integrated.defaultProfile.linux": "bash",
+        "terminal.integrated.defaultProfile.linux": "MiOS TmuxOS",
         "workbench.colorTheme": "MiOS-Dev",
         "workbench.colorCustomizations": {
           "window.border": "#00000000",
@@ -183,7 +183,25 @@
           "**/.git/objects/**": true
         },
         "dev.containers.dockerPath": "podman",
-        "dev.containers.dockerComposePath": "podman-compose"
+        "dev.containers.dockerComposePath": "podman-compose",
+        "terminal.integrated.profiles.linux": {
+          "MiOS TmuxOS": {
+            "path": "/usr/libexec/mios/mios-terminal",
+            "args": [
+              "--action",
+              "terminal"
+            ],
+            "env": {
+              "MIOS_TERMINAL_DIRECTORY": "/workspaces/MiOS"
+            }
+          },
+          "bash": {
+            "path": "/bin/bash",
+            "args": [
+              "-l"
+            ]
+          }
+        }
       }
     },
     "devloop": {
@@ -194,32 +212,9 @@
     },
     "codespaces": {
       "repositories": {
-        "mios-dev/MiOS": {
+        "MiOS-Developer/-dev-loop": {
           "permissions": {
-            "contents": "write",
-            "pull_requests": "write",
-            "workflows": "write"
-          }
-        },
-        "mios-dev/mios-bootstrap": {
-          "permissions": {
-            "contents": "write",
-            "pull_requests": "write",
-            "workflows": "write"
-          }
-        },
-        "mios-dev/-dev-loop": {
-          "permissions": {
-            "contents": "write",
-            "pull_requests": "write",
-            "workflows": "write"
-          }
-        },
-        "mios-dev/mios-micro": {
-          "permissions": {
-            "contents": "write",
-            "pull_requests": "write",
-            "workflows": "write"
+            "contents": "read"
           }
         }
       }
@@ -239,5 +234,6 @@
     "storage": "128gb"
   },
   "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/MiOS,type=bind",
-  "remoteUser": "user"
+  "remoteUser": "user",
+  "waitFor": "postStartCommand"
 }
