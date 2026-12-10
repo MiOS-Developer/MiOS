@@ -283,6 +283,7 @@ class TailnetSignIn:
         session = await _signed_in(conn) if own else {}
         if _operates(session):
             scope["mios_signed_in"] = True
+            scope["mios_portal_username"] = session.get("username")
             if conn.headers.get("authorization") and session["id"] == _hash(_tokens(conn)[-1]):     # the Portal passes headers on
                 scope = {**scope, "headers": [(k, v) for k, v in scope["headers"] if k != b"authorization"]}
             return await self._while_signed_in(conn, scope, receive, send)

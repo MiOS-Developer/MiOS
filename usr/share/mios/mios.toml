@@ -10189,7 +10189,7 @@ client_command = "code {url}"
 
 [[remote.sessions.entries]]
 id          = "mios"
-label       = "MiOS desktop (Hyprland + extensions + Quickshell, GTK/Qt)"
+label       = "Native MiOS desktop"
 type        = "graphical"
 session_key = "desktop.greeter.default_session"
 roles       = ["blade", "dev"]
@@ -10197,7 +10197,7 @@ transports  = ["rdp", "sunshine", "steam", "guacamole-browser", "vnc"]
 
 [[remote.sessions.entries]]
 id         = "gnome"
-label      = "GNOME"
+label      = "GNOME remote login (separate RDP credentials)"
 type       = "graphical"
 session    = "gnome"                # wayland-sessions id of gnome-session-wayland-session
 port       = "rdp_gnome"            # GNOME remote login ([remote.gnome]), not the MiOS desktop's [ports].rdp

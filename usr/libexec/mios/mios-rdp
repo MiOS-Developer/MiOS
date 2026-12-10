@@ -1155,6 +1155,12 @@ print("true" if (d.get("redirect") or {}).get("usb") is True else "false")' 2>/d
 
 # .rdp file for mstsc / Windows App on Windows (no redirection UI there).
 cmd_rdp_file() {
+    local dynamic_resolution=1 portrait=false
+    case "$#:${1:-}" in
+        0:) ;;
+        1:--mobile) dynamic_resolution=0; portrait=true ;;
+        *) echo "usage: mios-rdp rdp-file [--mobile]" >&2; return 2 ;;
+    esac
     load_cfg
     local host; host="$(tailscale status --json 2>/dev/null | python3 -I -c 'import json,sys
 try:
@@ -1169,7 +1175,7 @@ authentication level:i:2
 prompt for credentials:i:0
 enablecredsspsupport:i:0
 negotiate security layer:i:1
-dynamic resolution:i:1
+dynamic resolution:i:${dynamic_resolution}
 audiomode:i:0
 audiocapturemode:i:1
 camerastoredirect:s:*
@@ -1183,6 +1189,11 @@ redirectsmartcards:i:1
 redirectprinters:i:0
 redirectcomports:i:0
 EOF
+    if [[ "$portrait" == true ]]; then
+        # Request a fixed portrait desktop, not the client's (possibly landscape)
+        # viewport. MiOS chooses the mobile layout from the negotiated dimensions.
+        printf '%s\n' 'screen mode id:i:1' 'desktopwidth:i:720' 'desktopheight:i:1280'
+    fi
 }
 
 case "${1:-}" in
@@ -1204,6 +1215,6 @@ case "${1:-}" in
     switch)   cmd_switch "${2:-}" "${3:-}" ;;
     status)   cmd_status ;;
     backend)  load_cfg; backend ;;
-    rdp-file) cmd_rdp_file ;;
-    *) echo "usage: mios-rdp {render|cert|firewall|services-firewall|vnc|native|gnome|gnome credentials [--pipe]|windows-sessions [--host H] [--quser F] [--rdp-file ID]|enabled [xrdp|native|gnome]|switch native|xrdp|status|backend|rdp-file|bridge-config DIR|native-config DIR}" >&2; exit 2 ;;
+    rdp-file) shift; cmd_rdp_file "$@" ;;
+    *) echo "usage: mios-rdp {render|cert|firewall|services-firewall|vnc|native|gnome|gnome credentials [--pipe]|windows-sessions [--host H] [--quser F] [--rdp-file ID]|enabled [xrdp|native|gnome]|switch native|xrdp|status|backend|rdp-file [--mobile]|bridge-config DIR|native-config DIR}" >&2; exit 2 ;;
 esac

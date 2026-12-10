@@ -97,8 +97,18 @@ test("host links: each peer's Portal root, web terminal and ssh", () => {
   assert.equal(portalRoot(f.ssot, "", "100.64.0.3", true), "/");
   assert.equal(webTerminal(f.ssot, "", "/", true), "/portal/terminal/8310");
   assert.equal(webTerminal(f.ssot, "b550.tail1234.ts.net", "https://b550.tail1234.ts.net/", false), "https://b550.tail1234.ts.net:8310/");
-  assert.equal(sshHref(f.ssot, "b550.tail1234.ts.net", ""), "ssh://b550.tail1234.ts.net:8100");
-  assert.equal(sshHref(f.ssot, "", "127.0.0.1"), "");
+  assert.equal(sshHref(f.ssot, "b550.tail1234.ts.net", "", "kabu"), "ssh://kabu@b550.tail1234.ts.net:8100");
+  assert.equal(sshHref(f.ssot, "", "127.0.0.1", "kabu"), "");
+  assert.equal(sshHref(f.ssot, "b550.tail1234.ts.net", "", "gaboo"), "ssh://gaboo@b550.tail1234.ts.net:8100");
+  for (const user of ["", "root@other.example", "a:b", "a b", "-oProxyCommand", "a%40b"]) {
+    assert.equal(sshHref(f.ssot, "b550.tail1234.ts.net", "", user), "");
+  }
+  const ports = { ...f.ssot.ports, ssh: 8100, ssh_wsl: 22 };
+  assert.equal(sshHref({ ...f.ssot, ports }, "b550.tail1234.ts.net", "", "kabu"), "ssh://kabu@b550.tail1234.ts.net:8100");
+  for (const invalid of [0, -1, 65536, 8100.5, NaN]) {
+    assert.equal(sshHref({ ...f.ssot, ports: { ...ports, ssh: invalid } }, "b550.tail1234.ts.net", "", "kabu"), "",
+      "an invalid native port must not fall back to the mesh SSH port");
+  }
   f.ssot.serve.routes.portal.enabled = false;
   f.ssot.serve.routes.ttyd_bash.enabled = false;
   const root = portalRoot(f.ssot, "b550.tail1234.ts.net", "", false);
@@ -361,7 +371,7 @@ test("every page renders from the fixture", () => {
   assert.match(term, /<code>tmux-os-2<\/code>/);
   assert.match(term, /data-act="term-embed" data-src="\/portal\/terminal\/8310"/);
   assert.match(term, /href="https:\/\/b550\.tail1234\.ts\.net:8310\/"/);
-  assert.match(term, /href="ssh:\/\/b550\.tail1234\.ts\.net:8100"/);
+  assert.match(term, /href="ssh:\/\/mios@b550\.tail1234\.ts\.net:8100"/);
   assert.match(term, /ssh: connect timed out/);
   assert.match(term, /PowerShell<\/span><\/h3><p class="mh-off"><b>Off\.<\/b> Not installed/);
   const desk = renderDesktops(view);
@@ -476,6 +486,8 @@ test("blade desktops: catalogue order, terminals and unsafe schemes left out, ap
   assert.deepEqual(rdp.actions.map((a) => a.kind), ["app", "rdp-file"]);
   assert.match(rdp.actions[0].href, /^rdp:\/\/full%20address=s:mios-1\.tail1234\.ts\.net:8300/);
   assert.equal(rdp.actions[1].filename, "mios-1-mios.rdp");
+  assert.match(rdp.note, /save and select your MiOS user account/);
+  assert.doesNotMatch(view.options.find(o => o.id === "gnome:rdp")!.note, /Ask when required/);
   assert.equal(view.options[1].actions[0].href, "moonlight://mios-1.tail1234.ts.net:47989/Desktop");
   assert.match(view.options[1].note, /start pairing it, then enter the PIN Moonlight shows/);
   assert.equal(view.options[2].actions[0].label, "Steam");
@@ -486,6 +498,25 @@ test("blade desktops: catalogue order, terminals and unsafe schemes left out, ap
   // A browser row opens its own Guacamole connection (<session>@<host>), never the bare home page.
   assert.match(view.options[3].actions[0].href, /\/guacamole\/#\/client\/[A-Za-z0-9%]+$/);
   assert.ok(filterDelivery(view, "app").every((o) => o.actions.every((a) => a.kind !== "browser")));
+});
+
+test("a private remote desktop handoff opens the destination's Portal", () => {
+  const f = desktops("blade");
+  const target = f.targets.find(t => t.entry === "mios" && t.transport === "guacamole-browser")!;
+  target.browser = "https://mios-b550.tail1234.ts.net/#/@mios-b550/desktops";
+  const option = desktopOptions(f).options.find(o => o.id === "mios:guacamole-browser")!;
+  assert.deepEqual(option.actions.map(a => [a.label, a.href]), [["Open on host Portal", target.browser]]);
+});
+
+test("the portrait profile is an optional separate download for native MiOS RDP only", () => {
+  const f = desktops("blade");
+  const profile = "full address:s:mios-1.tail1234.ts.net:8300\r\ndesktopwidth:i:720\r\ndesktopheight:i:1280\r\n";
+  for (const target of f.targets) target.rdp_file_mobile = profile;
+  const view = desktopOptions(f);
+  const phone = view.options.flatMap((o) => o.actions.filter((a) => a.label === "Phone portrait .rdp").map((a) => [o.id, a.filename, a.file]));
+  assert.deepEqual(phone, [["mios:rdp", "mios-1-mios-phone.rdp", profile]]);
+  const native = view.options.find((o) => o.id === "mios:rdp")!;
+  assert.ok(native.actions.some((a) => a.filename === "mios-1-mios.rdp"));
 });
 
 test("windows desktops: stream first, console reconnect next, another user last behind its warning", () => {
