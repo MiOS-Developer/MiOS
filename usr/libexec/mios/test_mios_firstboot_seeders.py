@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Two-sided verification test suite for firstboot seeder ordering and degradation reporting (task_3434).
 # AI-related: usr/lib/systemd/system/mios-ai-firstboot.service, usr/lib/systemd/system/mios-forgejo-runner-firstboot.service, usr/libexec/mios/seed-db-config.py, usr/libexec/mios/mios-ai-firstboot, usr/libexec/mios/mios-forgejo-runner-firstboot.sh
-# AI-functions: check_ordering, check_seed_db_config, check_runner, check_ai_firstboot, TestFirstbootSeedersTwoSided
+# AI-functions: check_ordering, check_seed_db_config, check_runner, check_ai_firstboot, check_no_dev_fallbacks, check_missing_venv, TestFirstbootSeedersTwoSided, TestAiFirstbootBakeNotFetch
 """Two-sided verification controls for Task task_3434.
 
 WHEN forgejo/pgvector/psycopg are unavailable THE SYSTEM SHALL order firstboot
@@ -198,6 +198,60 @@ def check_ai_firstboot(script: str, scratch: str) -> list[str]:
     return errors
 
 
+# Law 12: what a booted bootc host must never do at first boot, by name.
+_DEV_FALLBACKS = (
+    (re.compile(r"\b(?:dnf5?|yum|microdnf|rpm-ostree)\b[^\n]*\binstall\b"), "package install"),
+    (re.compile(r"/mnt/"), "developer /mnt/ path"),
+    (re.compile(r"\bpip3?\b[^\n]*\binstall\b(?![^\n]*--no-index)"), "network pip install"),
+    (re.compile(r"72-hermes-agent\.sh"), "build stage run at first boot"),
+    (re.compile(r"\bpodman\s+run\b[^\n]*\btar\b"), "venv copied out of an image"),
+)
+
+
+def check_no_dev_fallbacks(script: str) -> list[str]:
+    """Static: no line of the script outside a comment carries a developer fallback."""
+    errors = []
+    for n, line in enumerate(_read(script).splitlines(), 1):
+        if line.lstrip().startswith("#"):
+            continue
+        for rx, what in _DEV_FALLBACKS:
+            if rx.search(line):
+                errors.append(f"line {n}: {what}: {line.strip()}")
+    return errors
+
+
+def check_missing_venv(script: str, scratch: str) -> list[str]:
+    """Missing venv -> logged as missing, no installer or image tool runs, exit 0, no sentinel."""
+    text = _read(script)
+    venv_block = text[text.index("_models_new=0\n"):text.index('if [ "$PULLS" != false ] && [ ! -f "${MODELS}/.ready" ]')]
+    decide = text[text.index("_db_ok=1\n"):]
+    sentinel = os.path.join(scratch, ".ai-firstboot-done")
+    calls = os.path.join(scratch, "installer-calls")
+    stubs = os.path.join(scratch, "stub-bin")
+    os.makedirs(stubs, exist_ok=True)
+    for tool in ("dnf", "dnf5", "yum", "microdnf", "rpm-ostree", "pip", "pip3", "podman", "python3.13"):
+        os.chmod(_write(os.path.join(stubs, tool), f'#!/bin/sh\necho "{tool} $*" >> "{calls}"\n'), 0o755)
+    body = ('log(){ echo "[mios-ai-firstboot] $*"; }\n'
+            f'VENV="{os.path.join(scratch, "absent-venv")}"\n' + venv_block
+            + "_db_seed_ok=1\n_db_config_ok=1\n_ggufs_ok=1\n_vllm_ok=1\nVLLM_MODEL=\n"
+            + decide.replace("/var/lib/mios/.ai-firstboot-done", sentinel))
+    env = _clean_env(PATH=stubs + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"))
+    r = subprocess.run(["bash", "-c", body], capture_output=True, text=True, timeout=60, env=env)
+    out = r.stdout + r.stderr
+    errors = []
+    if r.returncode != 0:
+        errors.append(f"ai-firstboot exited {r.returncode} with the venv missing; it must degrade open")
+    if "agent venv missing" not in out:
+        errors.append("ai-firstboot did not log the missing agent venv")
+    if "venv=missing" not in out:
+        errors.append("ai-firstboot's summary did not name the missing venv")
+    if os.path.exists(calls):
+        errors.extend(f"ai-firstboot ran {c}" for c in _read(calls).splitlines())
+    if os.path.exists(sentinel):
+        errors.append("ai-firstboot wrote its done-sentinel without a venv")
+    return errors
+
+
 def _digest(paths: list[str]) -> str:
     h = hashlib.sha256()
     for p in paths:
@@ -274,6 +328,48 @@ class TestFirstbootSeedersTwoSided(unittest.TestCase):
         errs = check_ai_firstboot(planted, self.scratch)
         self.assertIn("ai-firstboot wrote its done-sentinel although database seeding was skipped", errs)
 
+
+
+class TestAiFirstbootBakeNotFetch(unittest.TestCase):
+    """mios-ai-firstboot carried developer fallbacks a booted image cannot run (Day-0 audit 3.1)."""
+
+    def setUp(self) -> None:
+        self.before = _digest([_AI_FIRSTBOOT])
+        self.scratch = tempfile.mkdtemp(prefix="aifb_")
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.scratch, ignore_errors=True)
+        self.assertEqual(_digest([_AI_FIRSTBOOT]), self.before, "real tree mutated during test")
+
+    def _plant(self, old: str, new: str) -> str:
+        text = _read(_AI_FIRSTBOOT)
+        self.assertIn(old, text, "plant anchor missing from mios-ai-firstboot")
+        return _write(os.path.join(self.scratch, "planted-mios-ai-firstboot"), text.replace(old, new, 1))
+
+    def test_positive_no_dev_fallbacks(self) -> None:
+        self.assertEqual(check_no_dev_fallbacks(_AI_FIRSTBOOT), [])
+
+    def test_positive_missing_venv_degrades_open(self) -> None:
+        self.assertEqual(check_missing_venv(_AI_FIRSTBOOT, self.scratch), [])
+
+    def test_negative_each_fallback_is_named(self) -> None:
+        anchor = 'if [ ! -x "${VENV}/bin/hermes" ]; then\n'
+        for line, what in (
+                ("dnf install -y python3.13 python3.13-devel", "package install"),
+                ("bash /mnt/c/MiOS/automation/72-hermes-agent.sh", "developer /mnt/ path"),
+                ("pip install hermes-agent", "network pip install"),
+                ('podman run --rm "$_img" tar -C /usr/lib/mios/agents -cf - .venv', "venv copied out of an image")):
+            with self.subTest(what=what):
+                planted = self._plant(anchor, anchor + "    " + line + "\n")
+                errs = check_no_dev_fallbacks(planted)
+                self.assertTrue(any(what in e and line in e for e in errs), errs)
+
+    def test_negative_dnf_install_runs_and_is_named(self) -> None:
+        planted = self._plant('if [ ! -x "${VENV}/bin/hermes" ]; then\n',
+                              'if [ ! -x "${VENV}/bin/hermes" ]; then\n'
+                              '    dnf install -y python3.13 python3.13-devel >/dev/null 2>&1\n')
+        self.assertIn("ai-firstboot ran dnf install -y python3.13 python3.13-devel",
+                      check_missing_venv(planted, self.scratch))
 
 
 class TestPeopleSeed(unittest.TestCase):

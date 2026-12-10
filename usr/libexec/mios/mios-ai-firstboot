@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# AI-hint: Provisioning script that installs the hermes-agent Python venv and fetches llama.cpp GGUF models, vLLM weights and firstboot-tier images (unless [ai].firstboot_pulls is false), creating a sentinel file to gate retries.
-# AI-related: /usr/share/mios/llamacpp/mios-llm-light.yaml, /usr/lib/mios/agents/.venv, /usr/share/mios/llamacpp/models, /usr/libexec/mios/72-hermes-agent.sh, /etc/mios/containers/coderun-sandbox, mios-coderun-sandbox, mios-coderun-session, mios-ai, mios-agent-pipe, mios-llm-light
+# AI-hint: Provisioning script that checks the baked hermes-agent Python venv and fetches llama.cpp GGUF models, vLLM weights and firstboot-tier images (unless [ai].firstboot_pulls is false), creating a sentinel file to gate retries.
+# AI-related: /usr/share/mios/llamacpp/mios-llm-light.yaml, /usr/lib/mios/agents/.venv, /usr/share/mios/llamacpp/models, /etc/mios/containers/coderun-sandbox, mios-coderun-sandbox, mios-coderun-session, mios-ai, mios-agent-pipe, mios-llm-light
 # AI-functions: log, sandbox_image
 set +eu
 log(){ logger -t mios-ai-firstboot "$*" 2>/dev/null; echo "[mios-ai-firstboot] $*"; }
@@ -74,37 +74,10 @@ if [ ! -e "$_vdir" ] && [ ! -L "$_vdir" ] && [ -w "$(dirname "$_vdir")" ]; then
     ln -s /var/lib/mios/vllm/model "$_vdir" 2>/dev/null || true
 fi
 
-_venv_new=0; _models_new=0
+_models_new=0
+# Baked by stage 72: a booted host never installs one (Law 12), so missing degrades open.
 if [ ! -x "${VENV}/bin/hermes" ]; then
-    if ! command -v python3.13 >/dev/null 2>&1; then
-        log "Installing python3.13"
-        dnf install -y python3.13 python3.13-devel >/dev/null 2>&1 || log "WARN: python3.13 install failed"
-    fi
-    HSCRIPT=""
-    for p in /mnt/m/automation/72-hermes-agent.sh /mnt/c/MiOS/automation/72-hermes-agent.sh /usr/libexec/mios/72-hermes-agent.sh /automation/72-hermes-agent.sh; do
-        [ -f "$p" ] && [ -f "$(dirname "$p")/lib/common.sh" ] && HSCRIPT="$p" && break
-    done
-    if [ -n "$HSCRIPT" ]; then
-        log "Building shared agent venv via $HSCRIPT"
-        bash "$HSCRIPT" 2>&1 | tail -12
-    else
-        log "WARN: 72-hermes-agent.sh not found"
-    fi
-    # Preserve an incomplete environment for repair/retry. First boot must not
-    # erase deployed files or restore the root checkout over operator edits.
-    if [ ! -x "${VENV}/bin/hermes" ] && command -v podman >/dev/null 2>&1; then
-        for _img in localhost/mios:latest localhost/mios:day0 "${MIOS_IMAGE_REF:-ghcr.io/mios-developer/mios:latest}"; do
-            podman image exists "$_img" 2>/dev/null || continue
-            log "Agent venv build unavailable"
-            install -d -m 0755 /usr/lib/mios/agents
-            if podman run --rm --entrypoint="" "$_img" tar -C /usr/lib/mios/agents -cf - .venv 2>/dev/null \
-                 | tar -C /usr/lib/mios/agents -xf - 2>/dev/null && [ -x "${VENV}/bin/hermes" ]; then
-                log "Agent venv seeded from ${_img}"
-                break
-            fi
-        done
-    fi
-    if [ -x "${VENV}/bin/hermes" ]; then log "agent venv ready: ${VENV}"; _venv_new=1; else log "WARN: agent venv still missing"; fi
+    log "WARN: agent venv missing at ${VENV} (not baked into this image); degrading open"
 fi
 
 if [ "$PULLS" != false ] && [ ! -f "${MODELS}/.ready" ]; then
@@ -233,10 +206,9 @@ accounts = []
 
 # PostgreSQL decides about people. mios.toml and the image only fill a database that has none yet.
 pgq_path = "/usr/libexec/mios/mios-pg-query"
-if not os.path.isfile(pgq_path):
-    pgq_path = "/mnt/c/MiOS/usr/libexec/mios/mios-pg-query"
-new_database = subprocess.run(["python3", pgq_path, "SELECT count(*) FROM account WHERE uid = 1000"],
-                              capture_output=True, text=True).stdout.strip() == "0"
+new_database = os.path.isfile(pgq_path) and subprocess.run(
+    ["python3", pgq_path, "SELECT count(*) FROM account WHERE uid = 1000"],
+    capture_output=True, text=True).stdout.strip() == "0"
 
 def pg_array(lst):
     if not lst:
@@ -571,16 +543,8 @@ fi
 
 # Restart only what this run provisioned. The timer re-runs this script until the
 # sentinel lands, and a run that changed nothing must leave the serving lanes up.
-if [ "$_venv_new" -eq 1 ] || [ "$_models_new" -eq 1 ]; then
-    systemctl daemon-reload 2>/dev/null
-fi
-if [ "$_venv_new" -eq 1 ]; then
-    for s in mios-gateway-agent mios-agent-pipe; do
-        systemctl reset-failed "${s}" 2>/dev/null
-        systemctl restart --no-block "${s}" 2>/dev/null || true
-    done
-fi
 if [ "$_models_new" -eq 1 ]; then
+    systemctl daemon-reload 2>/dev/null
     systemctl reset-failed mios-llm-light 2>/dev/null
     systemctl restart mios-llm-light 2>/dev/null || true
 fi

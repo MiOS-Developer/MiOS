@@ -34755,18 +34755,18 @@ usr/libexec/mios/mios-ai-capabilities-gen	24	24	1	2	f56ee1e18c22	STAY	inline-sco
 usr/libexec/mios/mios-ai-clear	1	4	4	49	aea0f7a7aa48	STAY	ai-header		0	usr/share/doc/mios/manual/_harvest/mios.md	mios-src:aea0f7a7aa48	49	0
 usr/libexec/mios/mios-ai-clear	10	10	1	3	1326f0ba9467	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-ai-clear	14	14	1	2	997af383b813	DROP	commented-out-code		0				0
-usr/libexec/mios/mios-ai-firstboot	1	4	4	47	077e5d198e05	STAY	ai-header		0				0
+usr/libexec/mios/mios-ai-firstboot	1	4	4	47	b1599a7a4b5d	STAY	ai-header		0				0
 usr/libexec/mios/mios-ai-firstboot	14	15	2	39	927c2f876776	STAY	midsize-why		0				0
 usr/libexec/mios/mios-ai-firstboot	34	34	1	17	c9ca06c13568	STAY	local-scoped		0				0
 usr/libexec/mios/mios-ai-firstboot	51	54	4	49	b0f6fe8730a9	STAY	midsize-why		0				0
 usr/libexec/mios/mios-ai-firstboot	66	67	2	22	ba33cd61d36b	STAY	local-scoped		0				0
-usr/libexec/mios/mios-ai-firstboot	93	94	2	21	6bde9a8fee82	STAY	local-scoped		0				0
-usr/libexec/mios/mios-ai-firstboot	111	112	2	20	e00a7fa89205	STAY	local-scoped		0				0
-usr/libexec/mios/mios-ai-firstboot	126	128	3	38	926b1a962ace	STAY	midsize-why		0				0
-usr/libexec/mios/mios-ai-firstboot	134	135	2	25	45d720e99a56	STAY	local-scoped		0				0
-usr/libexec/mios/mios-ai-firstboot	540	540	1	4	fc454d839de9	STAY	inline-scoped		0				0
-usr/libexec/mios/mios-ai-firstboot	542	544	3	27	af77ab8319f3	STAY	midsize-why		0				0
-usr/libexec/mios/mios-ai-firstboot	572	573	2	27	fee0c3a26530	STAY	midsize-why		0				0
+usr/libexec/mios/mios-ai-firstboot	78	78	1	16	fc74887f0142	STAY	local-scoped		0				0
+usr/libexec/mios/mios-ai-firstboot	84	85	2	20	e00a7fa89205	STAY	local-scoped		0				0
+usr/libexec/mios/mios-ai-firstboot	99	101	3	38	926b1a962ace	STAY	midsize-why		0				0
+usr/libexec/mios/mios-ai-firstboot	107	108	2	25	45d720e99a56	STAY	local-scoped		0				0
+usr/libexec/mios/mios-ai-firstboot	512	512	1	4	fc454d839de9	STAY	inline-scoped		0				0
+usr/libexec/mios/mios-ai-firstboot	514	516	3	27	af77ab8319f3	STAY	midsize-why		0				0
+usr/libexec/mios/mios-ai-firstboot	544	545	2	27	fee0c3a26530	STAY	midsize-why		0				0
 usr/libexec/mios/mios-ai-hint-coverage	1	4	4	20	f986ed5a10ee	STAY	ai-header		0				0
 usr/libexec/mios/mios-ai-hint-coverage	5	27	22	157	70cff22ab361	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/mios.md	mios-src:70cff22ab361	157	0
 usr/libexec/mios/mios-ai-hint-coverage	37	37	1	6	02ccdef962cd	STAY	inline-scoped		0				0
@@ -39064,7 +39064,7 @@ usr/libexec/mios/test_mios_find_ranker.py	1	3	3	13	e57e1879a5f9	STAY	ai-header		
 usr/libexec/mios/test_mios_find_ranker.py	4	13	9	69	9a3a61c4416a	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/mios.md	mios-src:9a3a61c4416a	69	0
 usr/libexec/mios/test_mios_find_ranker.py	29	29	1	10	59f76bcaff11	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_find_ranker.py	52	56	5	23	181b47106292	STAY	midsize-why		0				0
-usr/libexec/mios/test_mios_firstboot_seeders.py	1	4	4	27	f3898a6dbf49	STAY	ai-header		0				0
+usr/libexec/mios/test_mios_firstboot_seeders.py	1	4	4	30	f3db9cda1dec	STAY	ai-header		0				0
 usr/libexec/mios/test_mios_firstboot_seeders.py	5	18	13	120	476233784f4e	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/tests.md	mios-src:d087fbdd6bad	120	0
 usr/libexec/mios/test_mios_firstboot_seeders.py	78	78	1	13	89ef9610130b	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_firstboot_seeders.py	90	90	1	14	0332f51557f3	STAY	local-scoped		0				0
@@ -39074,14 +39074,18 @@ usr/libexec/mios/test_mios_firstboot_seeders.py	129	129	1	11	3a159d4b47e6	STAY	l
 usr/libexec/mios/test_mios_firstboot_seeders.py	152	152	1	9	530cba5540c9	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_firstboot_seeders.py	171	171	1	10	012b1c572c87	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_firstboot_seeders.py	177	177	1	13	db7a8d3524c8	STAY	local-scoped		0				0
-usr/libexec/mios/test_mios_firstboot_seeders.py	230	230	1	5	03b383dd42c4	STAY	local-scoped		0				0
-usr/libexec/mios/test_mios_firstboot_seeders.py	243	243	1	10	0d037b6eac88	STAY	local-scoped		0				0
-usr/libexec/mios/test_mios_firstboot_seeders.py	271	271	1	10	5f2c44e4b6b5	STAY	local-scoped		0				0
-usr/libexec/mios/test_mios_firstboot_seeders.py	280	280	1	12	a2ad0357ff1d	STAY	local-scoped		0				0
-usr/libexec/mios/test_mios_firstboot_seeders.py	283	283	1	15	c139047c973b	STAY	local-scoped		0				0
-usr/libexec/mios/test_mios_firstboot_seeders.py	299	299	1	7	34ed77f952b7	STAY	inline-scoped		0				0
-usr/libexec/mios/test_mios_firstboot_seeders.py	316	317	2	19	b5f1afb44e7b	STAY	local-scoped		0				0
-usr/libexec/mios/test_mios_firstboot_seeders.py	472	472	1	13	859b6a79fc84	STAY	local-scoped		0				0
+usr/libexec/mios/test_mios_firstboot_seeders.py	201	201	1	15	f7ecf453372e	STAY	local-scoped		0				0
+usr/libexec/mios/test_mios_firstboot_seeders.py	212	212	1	13	c3cd0d1d44bb	STAY	local-scoped		0				0
+usr/libexec/mios/test_mios_firstboot_seeders.py	224	224	1	15	6f7046866cba	STAY	local-scoped		0				0
+usr/libexec/mios/test_mios_firstboot_seeders.py	284	284	1	5	03b383dd42c4	STAY	local-scoped		0				0
+usr/libexec/mios/test_mios_firstboot_seeders.py	297	297	1	10	0d037b6eac88	STAY	local-scoped		0				0
+usr/libexec/mios/test_mios_firstboot_seeders.py	325	325	1	10	5f2c44e4b6b5	STAY	local-scoped		0				0
+usr/libexec/mios/test_mios_firstboot_seeders.py	334	334	1	12	800cfb94f781	STAY	local-scoped		0				0
+usr/libexec/mios/test_mios_firstboot_seeders.py	376	376	1	12	a2ad0357ff1d	STAY	local-scoped		0				0
+usr/libexec/mios/test_mios_firstboot_seeders.py	379	379	1	15	c139047c973b	STAY	local-scoped		0				0
+usr/libexec/mios/test_mios_firstboot_seeders.py	395	395	1	7	34ed77f952b7	STAY	inline-scoped		0				0
+usr/libexec/mios/test_mios_firstboot_seeders.py	412	413	2	19	b5f1afb44e7b	STAY	local-scoped		0				0
+usr/libexec/mios/test_mios_firstboot_seeders.py	568	568	1	13	859b6a79fc84	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_manual.py	1	3	3	17	75a1f3e13843	STAY	ai-header		0				0
 usr/libexec/mios/test_mios_manual.py	20	20	1	5	5a01fcb83ba4	STAY	inline-scoped		0				0
 usr/libexec/mios/test_mios_manual.py	42	42	1	4	358179795a2e	STAY	local-scoped		0				0

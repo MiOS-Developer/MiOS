@@ -3,8 +3,8 @@
   "total_files_scanned": 4634,
   "total_metadata_entries": 3765,
   "total_hints": 3758,
-  "total_functions_indexed": 2925,
-  "total_related_links": 8055,
+  "total_functions_indexed": 2928,
+  "total_related_links": 8054,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -30698,12 +30698,11 @@
     },
     {
       "path": "usr/libexec/mios/mios-ai-firstboot",
-      "hint": "Provisioning script that installs the hermes-agent Python venv and fetches llama.cpp GGUF models, vLLM weights and firstboot-tier images (unless [ai].firstboot_pulls is false), creating a sentinel file to gate retries.",
+      "hint": "Provisioning script that checks the baked hermes-agent Python venv and fetches llama.cpp GGUF models, vLLM weights and firstboot-tier images (unless [ai].firstboot_pulls is false), creating a sentinel file to gate retries.",
       "related": [
         "/usr/share/mios/llamacpp/mios-llm-light.yaml",
         "/usr/lib/mios/agents/.venv",
         "/usr/share/mios/llamacpp/models",
-        "/usr/libexec/mios/72-hermes-agent.sh",
         "/etc/mios/containers/coderun-sandbox",
         "mios-coderun-sandbox",
         "mios-coderun-session",
@@ -36028,7 +36027,10 @@
         "check_seed_db_config",
         "check_runner",
         "check_ai_firstboot",
-        "TestFirstbootSeedersTwoSided"
+        "check_no_dev_fallbacks",
+        "check_missing_venv",
+        "TestFirstbootSeedersTwoSided",
+        "TestAiFirstbootBakeNotFetch"
       ],
       "doc": null,
       "comment_style": "hash",
