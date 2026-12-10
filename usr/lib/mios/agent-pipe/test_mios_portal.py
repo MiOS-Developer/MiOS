@@ -2586,6 +2586,87 @@ def test_portal_proxy_and_new_routes():
         asyncio.run(portal_proxy.proxy_ws(ws_ok, 9302, "ws/events", ws_svc_map, ws_connect=_fake_proxy_ws_connect))
         check("proxy_ws connects valid path", ws_ok.accepted and pws_calls == ["ws://127.0.0.1:9302/ws/events"], str(pws_calls))
 
+        class _ClosedPhone(_ProbeWS):
+            async def receive(self):
+                return {"type": "websocket.disconnect", "code": 1006, "reason": "never-log-this"}
+
+        with _mock.patch.object(portal_proxy.log, "info") as trace:
+            asyncio.run(portal_proxy.proxy_ws(_ClosedPhone(), 9302, "guacamole/websocket-tunnel",
+                                               ws_svc_map, ws_connect=_fake_proxy_ws_connect))
+            args = trace.call_args.args if trace.call_args else ()
+            check("Guacamole traces browser-side close once without reasons or payloads",
+                  trace.call_count == 1 and args[1:3] == ("browser", 1006)
+                  and "never-log-this" not in str(args))
+
+        with _mock.patch.object(portal_proxy.log, "info") as trace:
+            asyncio.run(portal_proxy.proxy_ws(_ClosedPhone(), 9302, "another/websocket-tunnel",
+                                               ws_svc_map, ws_connect=_fake_proxy_ws_connect))
+            check("other WebSocket routes do not log Guacamole statistics", trace.call_count == 0)
+
+        class _ClosingDesktop:
+            close_code = 1011
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                if getattr(self, "sent", False):
+                    raise StopAsyncIteration()
+                self.sent = True
+                return "fake-desktop-frame-must-not-appear-in-logs"
+
+            async def close(self):
+                pass
+
+        async def _desktop_first():
+            ended = asyncio.Event()
+
+            class _WaitingPhone(_ProbeWS):
+                async def receive(self):
+                    await ended.wait()
+                    return {"type": "websocket.disconnect", "code": 1000}
+
+                async def close(self, code=1000):
+                    ended.set()
+
+            await portal_proxy.bridge_ws(_WaitingPhone(), _ClosingDesktop(), trace_desktop=True)
+
+        with _mock.patch.object(portal_proxy.log, "info") as trace:
+            asyncio.run(_desktop_first())
+            args = trace.call_args.args if trace.call_args else ()
+            check("Guacamole traces desktop close and counts successful forwarded frames",
+                  trace.call_count == 1 and args[1:3] == ("desktop", 1011)
+                  and args[4:6] == (0, 1) and "fake-desktop-frame" not in str(args))
+
+        async def _terminal_end_without_browser_disconnect():
+            waiting = asyncio.Event()
+            cancelled = False
+
+            class _UnresponsivePhone(_ProbeWS):
+                async def receive(self):
+                    nonlocal cancelled
+                    waiting.set()
+                    try:
+                        await asyncio.Event().wait()
+                    finally:
+                        cancelled = True
+
+            class _EndedTtyd(_ClosingDesktop):
+                async def __anext__(self):
+                    await waiting.wait()
+                    raise StopAsyncIteration()
+
+            browser = _UnresponsivePhone()
+            try:
+                await asyncio.wait_for(portal_proxy.bridge_ws(browser, _EndedTtyd(),
+                                                               encode_text=True), timeout=0.5)
+            except TimeoutError:
+                return False
+            return cancelled and browser.closed == 1000
+
+        check("terminal bridge ends when ttyd closes even without an ASGI disconnect",
+              asyncio.run(_terminal_end_without_browser_disconnect()))
+
         pws_calls.clear()
         ws_unk = _ProbeWS()
         asyncio.run(portal_proxy.proxy_ws(ws_unk, 9999, "ws", ws_svc_map, ws_connect=_fake_proxy_ws_connect))

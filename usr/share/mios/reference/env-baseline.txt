@@ -3084,7 +3084,25 @@ MIOS_IMAGE_TAG=latest
 MIOS_INSTALL_ENV=/etc/mios/install.env
 MIOS_INTEGER_PARAM_KEYWORDS=limit,count,timeout,port,every,concurrency,maxsize
 MIOS_K3S_API_PORT=8450
+MIOS_K3S_CLUSTER_ETCD_SNAPSHOT_RETENTION=14
+MIOS_K3S_CLUSTER_FLANNEL_IFACE=tailscale0
+MIOS_K3S_CLUSTER_TOKEN_FILE=/etc/rancher/k3s/cluster-token
 MIOS_K3S_IMAGE=docker.io/rancher/k3s:latest
+MIOS_K3S_TAILSCALE_OPERATOR_CHART=tailscale-operator
+MIOS_K3S_TAILSCALE_OPERATOR_ENABLED=false
+MIOS_K3S_TAILSCALE_OPERATOR_NAMESPACE=tailscale
+MIOS_K3S_TAILSCALE_OPERATOR_OAUTH_SECRET_DIR=/etc/rancher/k3s/tailscale-operator-oauth
+MIOS_K3S_TAILSCALE_OPERATOR_OPERATOR_TAGS=tag:k8s-operator
+MIOS_K3S_TAILSCALE_OPERATOR_PROXYGROUP=mios-frontdoor
+MIOS_K3S_TAILSCALE_OPERATOR_REPLICAS=2
+MIOS_K3S_TAILSCALE_OPERATOR_REPO=https://pkgs.tailscale.com/helmcharts
+MIOS_K3S_TAILSCALE_OPERATOR_SERVICES_OPEN_WEBUI_ENABLED=false
+MIOS_K3S_TAILSCALE_OPERATOR_SERVICES_OPEN_WEBUI_KIND=ingress
+MIOS_K3S_TAILSCALE_OPERATOR_SERVICES_OPEN_WEBUI_NAMESPACE=default
+MIOS_K3S_TAILSCALE_OPERATOR_SERVICES_OPEN_WEBUI_PORT_KEY=open_webui
+MIOS_K3S_TAILSCALE_OPERATOR_SERVICES_OPEN_WEBUI_WORKLOAD=open-webui
+MIOS_K3S_TAILSCALE_OPERATOR_TAGS=tag:mios-blade
+MIOS_K3S_TAILSCALE_OPERATOR_VERSION=1.106.4
 MIOS_K3S_VERSION=latest
 MIOS_KARGS_CPU_MITIGATIONS_FORBIDDEN=pti=off,nopti,spectre_v2=off,nospectre_v2,spectre_bhi=off,spec_store_bypass_disable=off,nospec_store_bypass_disable,l1tf=off,gather_data_sampling=off,tsx=on,kvm.nx_huge_pages=off,kvm.nx_huge_pages=never,randomize_kstack_offset=off,norandomize_kstack_offset,nospectre_v1,mitigations=off
 MIOS_KARGS_CPU_MITIGATIONS_REQUIRED=randomize_kstack_offset=on,pti=on,vsyscall=none,spectre_v2=on,spectre_bhi=on,spec_store_bypass_disable=on,l1tf=full,force,gather_data_sampling=force,tsx=off,kvm.nx_huge_pages=force
@@ -5168,7 +5186,7 @@ MIOS_REMOTE_RDP_VIRTUAL_WORKSPACE=remote
 MIOS_REMOTE_RDP_WAYVNC_BINARY=auto
 MIOS_REMOTE_RDP_WAYVNC_RESTARTS=5
 MIOS_REMOTE_SESSIONS_ENABLED=true
-MIOS_REMOTE_SESSIONS_ENTRIES={ id = "mios", label = "MiOS desktop (Hyprland + extensions + Quickshell, GTK/Qt)", roles = ["blade", "dev"], session_key = "desktop.greeter.default_session", transports = ["rdp", "sunshine", "steam", "guacamole-browser", "vnc"], type = "graphical" },{ id = "gnome", label = "GNOME", port = "rdp_gnome", roles = ["blade", "dev"], session = "gnome", transports = ["rdp", "guacamole-browser"], type = "graphical" },{ id = "tmux-os", label = "MiOS-Tmux / tmux-os sessions, apps and TUIs", roles = ["blade", "dev", "node", "windows"], transports = ["terminal"], type = "terminal" },{ account_format = "{account}", account_key = "identity.username", id = "ide", label = "IDE (code-server)", note = "code-server asks for its own login on {host}: usr/share/doc/mios/guides/blink-shell.md names the root-only command that reads it there.", roles = ["blade", "dev", "node"], transports = ["code-server"], type = "ide" },{ account_format = '{host}\\{account}', account_key = "identity.username", id = "windows", label = "Windows desktop (console user)", note = "The live console session of {account} on {host}: a stream shows it as it is and RDP reconnects to it; nothing is signed out.", port = "windows_rdp", roles = ["windows"], transports = ["sunshine", "steam", "guacamole-browser", "rdp"], type = "graphical" },{ account_format = '.\\{account}', account_key = "identity.admin_username", console_key = "identity.username", id = "windows-admin", label = "Windows RDP as another user", port = "windows_rdp", roles = ["windows"], transports = ["rdp", "guacamole-browser"], type = "graphical", warning = "Signing in as {account} disconnects the console session of {console} on {host}; it stays signed in and resumes when {console} signs in again." },{ delivery = ["both", "app", "browser"], id = "options", label = "Options", roles = ["blade", "dev", "node", "windows"], type = "options" }
+MIOS_REMOTE_SESSIONS_ENTRIES={ id = "mios", label = "Native MiOS desktop", roles = ["blade", "dev"], session_key = "desktop.greeter.default_session", transports = ["rdp", "sunshine", "steam", "guacamole-browser", "vnc"], type = "graphical" },{ id = "gnome", label = "GNOME remote login (separate RDP credentials)", port = "rdp_gnome", roles = ["blade", "dev"], session = "gnome", transports = ["rdp", "guacamole-browser"], type = "graphical" },{ id = "tmux-os", label = "MiOS-Tmux / tmux-os sessions, apps and TUIs", roles = ["blade", "dev", "node", "windows"], transports = ["terminal"], type = "terminal" },{ account_format = "{account}", account_key = "identity.username", id = "ide", label = "IDE (code-server)", note = "code-server asks for its own login on {host}: usr/share/doc/mios/guides/blink-shell.md names the root-only command that reads it there.", roles = ["blade", "dev", "node"], transports = ["code-server"], type = "ide" },{ account_format = '{host}\\{account}', account_key = "identity.username", id = "windows", label = "Windows desktop (console user)", note = "The live console session of {account} on {host}: a stream shows it as it is and RDP reconnects to it; nothing is signed out.", port = "windows_rdp", roles = ["windows"], transports = ["sunshine", "steam", "guacamole-browser", "rdp"], type = "graphical" },{ account_format = '.\\{account}', account_key = "identity.admin_username", console_key = "identity.username", id = "windows-admin", label = "Windows RDP as another user", port = "windows_rdp", roles = ["windows"], transports = ["rdp", "guacamole-browser"], type = "graphical", warning = "Signing in as {account} disconnects the console session of {console} on {host}; it stays signed in and resumes when {console} signs in again." },{ delivery = ["both", "app", "browser"], id = "options", label = "Options", roles = ["blade", "dev", "node", "windows"], type = "options" }
 MIOS_REMOTE_SESSIONS_GNOME_COMPOSITOR=mutter
 MIOS_REMOTE_SESSIONS_GNOME_DESKTOP_NAMES=GNOME
 MIOS_REMOTE_SESSIONS_GNOME_LABEL=GNOME

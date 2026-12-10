@@ -20,6 +20,10 @@ import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
+from mios_pipe.routing.portal_guacamole import (guacamole_bindings, guacamole_client_binding,  # noqa: F401  (re-exported)
+                                                guacamole_target_available, guacamole_target_roles,
+                                                private_browser_host_portal)
+
 log = logging.getLogger("mios-agent-pipe")
 
 FACTS_OBJECT = "mios.portal.home.facts"
@@ -550,7 +554,7 @@ def _catalogue_view(catalogue: Json) -> Json:
     return {"entries": entries, "transports": transports}
 
 
-_TARGET_KEYS = ("entry", "label", "transport", "host", "session", "account", "app", "rdp_file", "browser", "note", "warning",
+_TARGET_KEYS = ("entry", "label", "transport", "host", "session", "account", "app", "rdp_file", "rdp_file_mobile", "browser", "note", "warning",
                 "tunnel", "local", "client_label", "client")
 
 
@@ -579,11 +583,15 @@ async def desktop_facts(facts: Json, host_name: str, merged: Json, timeout: floa
         virt = virt_raw.decode("utf-8", "replace").strip()
         base = [miosd, "remote-session", "resolve", "--root", _TREE, "--host", host["name"], "--host-name", host["name"],
                 "--dns-name", host["dns_name"], "--address", host["address"] or (facts["request"]["host"] if host["self"] else "")]
-        base += [a for r in catalogue_roles(catalogue, host, virt) for a in ("--role", r)]
+        roles = catalogue_roles(catalogue, host, virt)
+        browser_roles = guacamole_target_roles(catalogue, host, roles)
         base += ["--gateway-name", me["name"], "--gateway-dns-name", me["dns_name"]]
         base += [a for r in catalogue_roles(catalogue, me, virt) for a in ("--gateway-role", r)]
-        jobs = [base + ["--entry", e["id"], "--transport", t] for e in out["catalogue"]["entries"]
-                if e["type"] in ("graphical", "ide") for t in e["transports"]]
+        jobs = [base + [a for role in (browser_roles if t == "guacamole-browser" else roles)
+                        for a in ("--role", role)] + ["--entry", e["id"], "--transport", t]
+                for e in out["catalogue"]["entries"] if e["type"] in ("graphical", "ide") for t in e["transports"]
+                if t != "guacamole-browser" or browser_roles]
+        bindings = guacamole_bindings(merged) if any(j[-1] == "guacamole-browser" for j in jobs) else set()
         sem = asyncio.Semaphore(6)
 
         async def one(argv: list[str]) -> tuple[int, bytes]:
@@ -595,8 +603,11 @@ async def desktop_facts(facts: Json, host_name: str, merged: Json, timeout: floa
                 t = json.loads(body) if code == 0 else None
             except ValueError:
                 t = None
-            if isinstance(t, dict):
+            host_portal = private_browser_host_portal(t, host, facts) if isinstance(t, dict) else ""
+            if isinstance(t, dict) and (host_portal or guacamole_target_available(t, bindings)):
                 row = {k: (_text(t[k], 4000) if isinstance(t.get(k), str) else None) for k in _TARGET_KEYS}
+                if host_portal:
+                    row["browser"] = host_portal
                 # A stream's launch_help (how to open a client the page cannot launch) rides in the note.
                 help_text = _text(t["help"], 4000) if isinstance(t.get("help"), str) else None
                 if help_text:
@@ -663,6 +674,16 @@ def shell_response(merged: Json, theme_css: str, user: str, plain: str = "") -> 
                         headers={"Cache-Control": "no-store, must-revalidate"})
 
 
+def _request_user(request: Any) -> str:
+    """Use the signed-in account for display and client launch links, not for authorization."""
+    from mios_pipe.routing import portal as _portal
+    scope = getattr(request, "scope", None) or {}
+    if scope.get("mios_signed_in"):
+        user = scope.get("mios_portal_username")
+        return user if isinstance(user, str) else ""
+    return _portal.PORTAL_USER
+
+
 async def home_page(request: Request) -> Response:
     """GET / and /configure: the Portal while [portal.home] validates and its bundle exists, else a plain list of the services."""
     from mios_pipe.routing import portal as _portal, portal_proxy
@@ -673,7 +694,7 @@ async def home_page(request: Request) -> Response:
     plain = plain_list([{"name": s["name"], "url": portal_proxy.resolve_public_url(request, s, _portal.PORTAL_PUBLIC_HOST, public)}
                         for s in _portal._PORTAL_SERVICES])
     if home_enabled(merged):
-        return shell_response(merged, _portal._portal_theme_css(), _portal.PORTAL_USER, plain)
+        return shell_response(merged, _portal._portal_theme_css(), _request_user(request), plain)
     return HTMLResponse('<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
                         f"<title>MiOS</title></head><body>{plain}</body></html>", headers={"Cache-Control": "no-store, must-revalidate"})
 
@@ -695,7 +716,8 @@ async def portal_home_facts(request: Request) -> JSONResponse:
     if not _portal._portal_authed(request):
         return JSONResponse({"error": "auth required"}, status_code=401)
     host, scheme = _request_origin(request)
-    facts = await collect_facts(host, scheme, _portal.PORTAL_USER, [int(s["port"]) for s in _portal._PORTAL_SERVICES])
+    facts = await collect_facts(host, scheme, _request_user(request),
+                                [int(s["port"]) for s in _portal._PORTAL_SERVICES])
     if facts is None:
         return JSONResponse({"error": "[portal.home] is disabled or invalid"}, status_code=404)
     return JSONResponse(facts, headers={"Cache-Control": "no-store"})

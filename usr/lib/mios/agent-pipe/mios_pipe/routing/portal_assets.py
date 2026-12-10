@@ -85,9 +85,11 @@ _PORTAL_LOGIN_HTML = r"""<!DOCTYPE html>
 --line:color-mix(in srgb,var(--mut) 24%,transparent);
 --sans:-apple-system,"Segoe UI",system-ui,Roboto,sans-serif}
 *{box-sizing:border-box}
-body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;color:var(--fg);font:15px/1.5 var(--sans);
+html{background:var(--bg)}
+body{margin:0;min-height:100vh;min-height:100dvh;display:flex;align-items:center;justify-content:center;color:var(--fg);font:15px/1.5 var(--sans);
 padding:calc(20px + env(safe-area-inset-top)) calc(20px + env(safe-area-inset-right)) calc(20px + env(safe-area-inset-bottom)) calc(20px + env(safe-area-inset-left));
 background:radial-gradient(1000px 500px at 15% -10%, color-mix(in srgb,var(--accent) 14%,transparent),transparent 60%), radial-gradient(900px 520px at 100% 0%, color-mix(in srgb,var(--panel) 32%,transparent),transparent 55%), radial-gradient(820px 520px at 50% 118%, color-mix(in srgb,var(--info) 18%,transparent),transparent 60%),var(--bg)}
+@media(display-mode:standalone),(display-mode:fullscreen){body{min-height:100lvh}}
 form{background:var(--card);border:1px solid var(--line);border-radius:16px;
 padding:30px 28px;width:min(360px,100%);box-shadow:0 18px 50px rgba(0,0,0,.5)}
 .brand{font-size:34px;font-weight:700;letter-spacing:.5px;text-align:center}

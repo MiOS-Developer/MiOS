@@ -3271,6 +3271,61 @@ allow_libvirt_bridge   = true   # for VM networking
 [k3s]
 node_ip = ""
 
+# [k3s.cluster] -- one embedded-etcd cluster across the Blades (ADR-0031 decision 2).
+# mios-k3s-cluster-config renders it into /etc/rancher/k3s/config.yaml.d/50-mios-cluster.yaml
+# before k3s starts (k3s.service and mios-k3s.container). Set per host in /etc/mios/mios.toml:
+#   role = ""            standalone (vendor default; today's single-node behaviour)
+#   role = "server-init" the first server only: cluster-init, creates token_file if missing
+#   role = "server"      every further server: joins server_url with the same token_file
+#   role = "agent"       any other node (MiOS-DEV, a Desktop Session, a VM): joins server_url as
+#                        `k3s agent` with the same token_file. The projector writes the marker
+#                        /etc/rancher/k3s/mios-agent-role: k3s-agent.service runs only with it,
+#                        k3s.service and mios-k3s.container only without it. Its drop-in carries
+#                        server, token-file, flannel_iface and [k3s].node_ip; tls_san and
+#                        etcd_snapshot_retention are server keys and an agent ignores them.
+# Grow to three servers on three physical Blades; two servers is never a resting state.
+# token_file is a PATH: the token itself never enters any mios.toml tier. It lives under
+# /etc/rancher/k3s so the Podman unit sees it through its /etc/rancher/k3s mount.
+[k3s.cluster]
+role                    = ""
+server_url              = ""
+token_file              = "/etc/rancher/k3s/cluster-token"
+flannel_iface           = "tailscale0"
+tls_san                 = []
+etcd_snapshot_retention = 14
+
+# [k3s.tailscale_operator] -- svc: front doors for K-class services (ADR-0031 decision 4).
+# mios-k3s-tailscale-frontdoors renders the Tailscale Kubernetes operator (a k3s HelmChart),
+# one HA ingress ProxyGroup and one Ingress (kind = "ingress", HTTPS) or LoadBalancer Service
+# (kind = "service", L3) per name into usr/share/mios/k3s-manifests/generated/tailscale/.
+# enabled = false renders nothing: k3s auto-applies every .yaml under its manifests folder.
+# oauth_secret_dir is a PATH to a directory holding `client_id` and `client_secret` (the
+# OAuth client with General/Services, Devices/Core and Keys/Auth Keys write scopes); the
+# credential itself never enters any mios.toml tier. It is under /etc/rancher/k3s so
+# mios-k3s.container sees it. operator_tags must own `tags` in the tailnet policy.
+# One publisher per name: [k3s.tailscale_operator.services.<name>] maps a [tailscale.services]
+# name to its k3s workload, and is refused while [tailscale.services.<name>].enabled (per-node
+# serve by mios-tailscale-sync) is true. Turn the per-node name off when the operator takes it.
+[k3s.tailscale_operator]
+enabled          = false
+repo             = "https://pkgs.tailscale.com/helmcharts"
+chart            = "tailscale-operator"
+version          = "1.106.4"
+namespace        = "tailscale"
+operator_tags    = ["tag:k8s-operator"]
+proxygroup       = "mios-frontdoor"
+replicas         = 2
+tags             = ["tag:mios-blade"]
+oauth_secret_dir = "/etc/rancher/k3s/tailscale-operator-oauth"
+
+# Off until Open WebUI runs as a k3s workload and [tailscale.services.open-webui] stops per-node serve.
+[k3s.tailscale_operator.services.open-webui]
+enabled   = false
+kind      = "ingress"
+workload  = "open-webui"
+namespace = "default"
+port_key  = "open_webui"
+
 # [network.vpn] -- mios-vpn-killswitch.service, the nftables VPN kill switch.
 # killswitch is an opt-in. When it is true, from the next boot every egress that is
 # neither local nor leaving through `interface` is dropped, even while that tunnel is
@@ -10172,7 +10227,7 @@ client_command = "code {url}"
 
 [[remote.sessions.entries]]
 id          = "mios"
-label       = "MiOS desktop (Hyprland + extensions + Quickshell, GTK/Qt)"
+label       = "Native MiOS desktop"
 type        = "graphical"
 session_key = "desktop.greeter.default_session"
 roles       = ["blade", "dev"]
@@ -10180,7 +10235,7 @@ transports  = ["rdp", "sunshine", "steam", "guacamole-browser", "vnc"]
 
 [[remote.sessions.entries]]
 id         = "gnome"
-label      = "GNOME"
+label      = "GNOME remote login (separate RDP credentials)"
 type       = "graphical"
 session    = "gnome"                # wayland-sessions id of gnome-session-wayland-session
 port       = "rdp_gnome"            # GNOME remote login ([remote.gnome]), not the MiOS desktop's [ports].rdp
@@ -18720,6 +18775,9 @@ Restart = "on-failure"
 RestartSec = "30s"
 MemoryHigh = "${MIOS_IDE_MEMORY_HIGH}"
 MemoryMax = "${MIOS_IDE_MEMORY_MAX}"
+# An extension's recursive workspace search must not exhaust the host.
+# This quota is shared by the IDE, its child processes and the initial build.
+CPUQuota = "400%"
 CPUWeight = "${MIOS_IDE_CPU_WEIGHT}"
 IOWeight = "${MIOS_IDE_IO_WEIGHT}"
 
@@ -19029,21 +19087,29 @@ Pod = "mios-system.pod"
 PodmanArgs = "--privileged"
 User = "root"
 # K3s starts whatever is in server/manifests. MiOS puts nothing there: Podman runs its services.
-Volume = "/var/lib/rancher/k3s:/var/lib/rancher/k3s:Z"
+Volume = [
+  "/var/lib/rancher/k3s:/var/lib/rancher/k3s:Z",
+  "/etc/rancher/k3s:/etc/rancher/k3s:z",
+]
 
 [containers.mios-k3s.Install]
 WantedBy = "multi-user.target"
 
 [containers.mios-k3s.Service]
 Delegate = "yes"
+# [k3s.cluster] -> config.yaml.d drop-in (init or join the one cluster), before k3s reads it.
+ExecStartPre = "/usr/libexec/mios/mios-k3s-cluster-config"
 Restart = "always"
 RestartSec = "10s"
 
 [containers.mios-k3s.Unit]
-After = "network-online.target mios-webtools-firstboot.service"
+After = "network-online.target mios-webtools-firstboot.service mios-k3s-cluster-config.service"
+# [k3s.cluster].role = "agent" runs k3s-agent.service instead; the marker is written by
+# mios-k3s-cluster-config.service, ordered before this so the condition sees this boot's role.
+ConditionPathExists = "!/etc/rancher/k3s/mios-agent-role"
 ConditionVirtualization = ["|!container", "|wsl"]
 Description = "'MiOS' K3s Service (Podman-native)"
-Wants = "network-online.target"
+Wants = "network-online.target mios-k3s-cluster-config.service"
 
 # THE heavy dGPU lane. ONE spec, three declared engines: the base below is engine-neutral, and
 # mios-gen merges [containers.mios-llm-heavy.engine.<[ai].heavy_engine>] onto it
@@ -19281,6 +19347,8 @@ Pod = "mios-ai.pod"
 User = "${MIOS_SERVICES_LLAMACPP_UID:-827}"
 Volume = [
   "/usr/share/mios/llamacpp/models:/models:ro",
+  # Firstboot-only weights are not written into the immutable seed.
+  "/var/lib/mios/llamacpp/models:/models-firstboot:ro",
   # /app/config.yaml comes from the light-backend drop-in: the backend's
   # [llamacpp.light_backends.<b>].config (a second Volume= here would clash).
   "${MIOS_LLAMACPP_SLOT_DIR:-/var/lib/mios/llamacpp/slots}:${MIOS_LLAMACPP_SLOT_DIR:-/var/lib/mios/llamacpp/slots}:Z"
@@ -23229,7 +23297,8 @@ source = "https://huggingface.co/LiquidAI/LFM2-700M-GGUF/resolve/main/LFM2-700M-
 
 [[ai.firstboot_models]]
 name   = "qwen2.5-coder-1.5b-instruct-q8_0.gguf"
-source = "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-1.5b-instruct-q8_0.gguf"
+source = "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/f86cb2c1fa58255f8052cc32aeede1b7482d4361/qwen2.5-coder-1.5b-instruct-q8_0.gguf"
+sha256 = "507de59046601282ba768a9789900e6ccf60ed93ddf346730b7c68eb0715bc47"
 
 [[ai.firstboot_models]]
 name   = "Qwen3.5-4B-Q4_K_M.gguf"
@@ -26522,14 +26591,45 @@ PrivateTmp = 'yes'
 [units."hermes-worker.service".Install]
 WantedBy = 'multi-user.target'
 
+[units."k3s-agent.service".Unit]
+comment = "# AI-hint: Runs `k3s agent` on a node whose [k3s.cluster].role is \"agent\", joining the one embedded-etcd cluster over the tailnet as a worker (ADR-0031); the marker mios-k3s-cluster-config writes for that role is its only switch, and the same marker keeps the k3s server units off.\n# AI-related: usr/libexec/mios/mios-k3s-cluster-config, usr/lib/systemd/system/mios-k3s-cluster-config.service, usr/lib/systemd/system/k3s.service, usr/share/containers/systemd/mios-k3s.container\n# AI-doc: usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md"
+Description = 'Lightweight Kubernetes agent (K3s)'
+Documentation = 'https://k3s.io'
+Wants = 'network-online.target mios-k3s-cluster-config.service'
+comment_1 = "# The server units share /var/lib/rancher/k3s; the same marker conditions them off."
+After = 'network-online.target mios-k3s-cluster-config.service mios-k3s.service k3s.service'
+comment_2 = '# Written by mios-k3s-cluster-config only for [k3s.cluster].role = "agent".'
+ConditionPathExists = '/etc/rancher/k3s/mios-agent-role'
+
+[units."k3s-agent.service".Service]
+Type = 'notify'
+EnvironmentFile = ['-/etc/default/%N', '-/etc/sysconfig/%N', '-/etc/systemd/system/k3s-agent.service.env']
+KillMode = 'process'
+Delegate = 'yes'
+LimitNOFILE = '1048576'
+LimitNPROC = 'infinity'
+LimitCORE = 'infinity'
+TasksMax = 'infinity'
+TimeoutStartSec = '0'
+Restart = 'always'
+RestartSec = '5s'
+ExecStartPre = ['-/sbin/modprobe br_netfilter', '-/sbin/modprobe overlay', '/usr/libexec/mios/mios-k3s-cluster-config']
+comment_1 = "# server, token-file, flannel-iface and node-ip come from the config.yaml.d drop-in\n# ([k3s.cluster] + [k3s].node_ip). /usr/bin/k3s: see k3s.service."
+ExecStart = '/usr/bin/k3s agent'
+
+[units."k3s-agent.service".Install]
+WantedBy = 'multi-user.target'
+
 [units."k3s.service".Unit]
 comment = "# AI-hint: Systemd unit file defining the K3s Kubernetes server service, managing the lifecycle, resource limits, and startup sequence for the MiOS cluster orchestration layer.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = 'Lightweight Kubernetes (K3s)'
 Documentation = 'https://k3s.io'
-Wants = 'network-online.target'
+Wants = 'network-online.target mios-k3s-cluster-config.service'
 comment_1 = "# The container uses the same data folder and port. Without After=, systemd starts this\n# while the container is still stopping."
-After = 'network-online.target mios-k3s.service'
+After = 'network-online.target mios-k3s.service mios-k3s-cluster-config.service'
 Conflicts = 'mios-k3s.service'
+comment_2 = '# [k3s.cluster].role = "agent" runs k3s-agent.service instead.'
+ConditionPathExists = '!/etc/rancher/k3s/mios-agent-role'
 
 [units."k3s.service".Service]
 Type = 'notify'
@@ -26545,7 +26645,7 @@ TasksMax = 'infinity'
 TimeoutStartSec = '0'
 Restart = 'always'
 RestartSec = '5s'
-ExecStartPre = ['-/sbin/modprobe br_netfilter', '-/sbin/modprobe overlay']
+ExecStartPre = ['-/sbin/modprobe br_netfilter', '-/sbin/modprobe overlay', '/usr/libexec/mios/mios-k3s-cluster-config']
 comment_3 = "# Binary lives at /usr/bin/k3s (immutable image surface, installed by\n# automation/36-ceph-k3s.sh). /usr/local/bin -> /var/usrlocal/bin on\n# bootc/FCOS layouts and is mutable per-host; /usr/bin keeps the unit\n# pinned to the image's authoritative copy."
 ExecStart = '/usr/bin/k3s server --disable traefik --write-kubeconfig-mode 644 --https-listen-port=${MIOS_PORTS_K3S_API}'
 
@@ -27984,6 +28084,18 @@ RemainAfterExit = 'yes'
 
 [units."mios-hyperv-enhanced.service".Install]
 WantedBy = 'graphical.target'
+
+[units."mios-k3s-cluster-config.service".Unit]
+comment = "# AI-hint: Oneshot that projects [k3s.cluster] into the k3s config drop-in and the agent marker before any k3s unit starts, so k3s-agent.service, k3s.service and mios-k3s.container evaluate their ConditionPathExists= against this boot's role.\n# AI-related: usr/libexec/mios/mios-k3s-cluster-config, usr/lib/systemd/system/k3s-agent.service, usr/lib/systemd/system/k3s.service, usr/share/containers/systemd/mios-k3s.container\n# AI-doc: usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md"
+Description = "'MiOS' K3s cluster role projection ([k3s.cluster])"
+Documentation = 'https://github.com/mios-dev/MiOS'
+After = 'local-fs.target'
+Before = 'k3s-agent.service k3s.service mios-k3s.service'
+
+[units."mios-k3s-cluster-config.service".Service]
+comment = '# No RemainAfterExit: every k3s unit start that wants this re-runs the projection.'
+Type = 'oneshot'
+ExecStart = '/usr/libexec/mios/mios-k3s-cluster-config'
 
 [units."mios-k3s-master.target".Unit]
 comment = "# AI-hint: Defines the systemd target for a K3s master node role, ensuring the K3s service is active and mutually exclusive with other MiOS node profiles like desktop or headless.\n# AI-doc: usr/share/doc/mios/manual/system.md"
