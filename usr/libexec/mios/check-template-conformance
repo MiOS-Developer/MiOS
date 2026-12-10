@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Conformance check verifying that source files match template specifications.
 # AI-related: usr/share/mios/templates/, automation/98-drift-checks.sh
-# AI-functions: main, walk, check_file, load_grandfathered
+# AI-functions: main, walk, check_file, load_grandfathered, _strict
 
 import os
 import sys
@@ -19,8 +19,8 @@ os.environ["MIOS_THEME_ROOT"] = ROOT
 sys.path.insert(0, os.path.join(ROOT, "usr/lib/mios"))
 import mios_toml
 
-def _load_tagger():
-    tagger_path = os.path.join(ROOT, "usr/libexec/mios/mios-ai-tag")
+def _load_tagger(root=ROOT):
+    tagger_path = os.path.join(root, "usr/libexec/mios/mios-ai-tag")
     if os.path.isfile(tagger_path):
         loader = importlib.machinery.SourceFileLoader("mios_ai_tag", tagger_path)
         spec = importlib.util.spec_from_loader("mios_ai_tag", loader)
@@ -93,6 +93,12 @@ def _try_native_bin(args_list):
         res = subprocess.run([bin_path] + args_list, stdout=sys.stdout, stderr=sys.stderr)
         sys.exit(res.returncode)
 
+def _strict():
+    off = ("", "0", "false", "no", "off")
+    return (os.environ.get("CI", "").strip().lower() not in off
+            or os.environ.get("MIOS_DRIFT_REQUIRE_TOOLS", "") == "1"
+            or os.environ.get("MIOS_STRICT", "").strip().lower() not in off)
+
 def main():
     _try_native_bin(sys.argv[1:])
     ap = argparse.ArgumentParser()
@@ -101,9 +107,14 @@ def main():
     args = ap.parse_args()
 
     root = args.root
-    tagger = _load_tagger()
+    tagger = _load_tagger(root)
     if not tagger:
-        sys.stderr.write("Warning: mios-ai-tag not found, skipping conformance check.\n")
+        # Law 16: CI/strict runs fail closed; only an interactive run degrades open.
+        # Strictness rides env, not argv: the native twin rejects unknown flags.
+        if _strict():
+            sys.stderr.write("FAIL: mios-ai-tag not found under --root; conformance cannot be enforced (strict run).\n")
+            return 1
+        sys.stderr.write("Warning: mios-ai-tag not found, skipping conformance check (interactive run).\n")
         return 0
 
     grandfathered = load_grandfathered()

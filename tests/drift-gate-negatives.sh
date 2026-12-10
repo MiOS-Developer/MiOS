@@ -6293,6 +6293,20 @@ test_portal_product() {
         's/^\[desktop\.portal\.gecko\]$/[desktop.portal.gecko_probe]/'
 }
 
+test_template_conformance_fail_closed() {
+    log "Testing check-template-conformance fails closed without mios-ai-tag"
+    local tool="${ROOT}/usr/libexec/mios/check-template-conformance" scratch
+    scratch="$(mktemp -d)"; mkdir -p "${scratch}/usr/libexec/mios"
+    local v; for v in MIOS_STRICT=1 CI=true MIOS_DRIFT_REQUIRE_TOOLS=1; do
+        env -u CI -u MIOS_STRICT -u MIOS_DRIFT_REQUIRE_TOOLS "$v" python3 "$tool" --root "$scratch" >/dev/null 2>&1 \
+            && { rm -rf "$scratch"; die "check-template-conformance passed with no tagger under $v"; }
+    done
+    env -u CI -u MIOS_STRICT -u MIOS_DRIFT_REQUIRE_TOOLS python3 "$tool" --root "$scratch" >/dev/null 2>&1 \
+        || { rm -rf "$scratch"; die "check-template-conformance did not degrade open on an interactive run"; }
+    rm -rf "$scratch"
+    log "check-template-conformance fail-closed negative test passed"
+}
+
 main() {
     if [[ $# -eq 1 && -n "$1" ]]; then
         if declare -f "$1" >/dev/null; then
@@ -6316,6 +6330,7 @@ _run_test test_leaked_fixtures
     _run_test test_ai_manifests_fresh
     _run_test test_version_ssot
     _run_test test_platform_id_ssot
+    _run_test test_template_conformance_fail_closed
     _run_test test_check_no_silent_tool_skips
     _run_test test_check_negatives_are_effective
     _run_test test_pipefail_grep_lint

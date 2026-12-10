@@ -728,6 +728,16 @@ fn projection(ctx: &DriftCtx) -> audit::Audit {
     for key in ["HOME", "TMPDIR", "TMP", "TEMP"] {
         command.env(key, &scratch.0);
     }
+    // The seeder's build-phase catalog needs a native miosd, and env_clear()
+    // drops any MIOS_MIOSD_BIN. An explicit one is kept; otherwise the running
+    // miosd serves, so a fresh checkout with no target/ build and no installed
+    // binary still seeds.
+    if let Some(bin) = std::env::var_os("MIOS_MIOSD_BIN")
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_exe().ok())
+    {
+        command.env("MIOS_MIOSD_BIN", bin);
+    }
     let output = command
         .env("MIOS_TOML", ctx.root.join(SSOT))
         .output()
