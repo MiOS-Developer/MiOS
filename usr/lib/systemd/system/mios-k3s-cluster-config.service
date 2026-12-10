@@ -11,3 +11,7 @@ Before=k3s-agent.service k3s.service mios-k3s.service
 [Service]
 Type=oneshot
 ExecStart=/usr/libexec/mios/mios-k3s-cluster-config
+
+# Only the k3s units pull this in (they also Wants= it); it never starts on its own at boot.
+[Install]
+WantedBy=k3s.service k3s-agent.service mios-k3s.service

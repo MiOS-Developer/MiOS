@@ -3326,6 +3326,84 @@ workload  = "open-webui"
 namespace = "default"
 port_key  = "open_webui"
 
+# [k3s.manifests] -- how `mios-gen k3s` renders [k3s.workloads.*] (ADR-0031 decisions 3 and 5).
+# One file per workload lands in output_dir: a Deployment, a ClusterIP Service and a
+# PodDisruptionBudget. The [generation.sync] step k3s.workloads regenerates it and CI fails on a
+# diff. Nothing here is applied yet: migration (decision 7) turns a workload on only after its
+# Quadlet is off on that node. output_dir stays outside usr/share/mios/k3s (and its k3s-manifests
+# alias): an older /etc mios-k3s.container hands that tree to K3s, which would apply these files
+# beside the running Quadlets.
+#   not_ready_toleration_s / unreachable_toleration_s -- how long a Pod stays bound to a node
+#     Kubernetes marks not-ready or unreachable before it is evicted (upstream default 300).
+#   spread_when_unsatisfiable -- DoNotSchedule keeps replicas on different nodes; a one-node
+#     cluster leaves the extra replica Pending. ScheduleAnyway lets them share a node.
+#   pdb_min_available -- replicas a voluntary drain must leave running; replicas must exceed it.
+[k3s.manifests]
+output_dir                = "usr/share/mios/k3s-workloads"
+namespace                 = "mios"
+not_ready_toleration_s    = 30
+unreachable_toleration_s  = 30
+spread_when_unsatisfiable = "DoNotSchedule"
+pdb_min_available         = 1
+
+# [k3s.workloads.<name>] -- one k3s workload, rendered by `mios-gen k3s` (ADR-0031 decision 5).
+#   class             K (k3s, guest-plane), B (per-Blade, hardware-bound) or S (singleton with
+#                     election). Only K with data = "replicate" is rendered today; B is never a
+#                     k3s workload and S / data = "pin" (stateful) are refused until rendered.
+#   replicas          Deployment replicas; spread across kubernetes.io/hostname.
+#   data              replicate (stateless or application-replicated) | pin (one node + backups).
+#   memory_mib        memory request and limit per replica, MiB. Initial budgets, not measured.
+#   image_key         dotted SSOT key holding the image reference (e.g. image.sidecars.open_webui).
+#                     "" = no OCI image exists yet: the workload is declared but not rendered.
+#   port_key          the [ports] key the ClusterIP Service publishes (stack_id offset applied).
+#   container         the [containers.<c>] Quadlet the workload replaces; read only when rendered.
+#   listen_env        the Environment entry of that Quadlet that sets its listen port (Open WebUI:
+#                     PORT). It is copied into the Pod with MIOS_PORTS_* expanded, its port is the
+#                     containerPort, and the Quadlet's Exec, if any, becomes the container args.
+#   tailscale_service the [tailscale.services] name that fronts it (recorded as an annotation;
+#                     publishing is the Tailscale operator's job, decision 4).
+# portal and ttyd are served today by host units (agent-pipe's venv, the host ttyd binary) and
+# have no OCI image, so their image_key stays empty until one exists (ADR-0031 consequences).
+[k3s.workloads.portal]
+class             = "K"
+replicas          = 2
+data              = "replicate"
+memory_mib        = 512
+image_key         = ""
+port_key          = "portal_tailnet"
+tailscale_service = "portal"
+
+[k3s.workloads.open-webui]
+class             = "K"
+replicas          = 2
+data              = "replicate"
+memory_mib        = 2048
+image_key         = "image.sidecars.open_webui"
+port_key          = "open_webui"
+container         = "mios-open-webui"
+listen_env        = "PORT"
+tailscale_service = "open-webui"
+
+[k3s.workloads.code-server]
+class             = "K"
+replicas          = 2
+data              = "replicate"
+memory_mib        = 2048
+image_key         = "image.sidecars.code_server"
+port_key          = "code_server"
+container         = "mios-code-server"
+listen_env        = "BIND_ADDR"
+tailscale_service = "code-server"
+
+[k3s.workloads.ttyd]
+class             = "K"
+replicas          = 2
+data              = "replicate"
+memory_mib        = 128
+image_key         = ""
+port_key          = "ttyd_bash"
+tailscale_service = "ttyd"
+
 # [network.vpn] -- mios-vpn-killswitch.service, the nftables VPN kill switch.
 # killswitch is an opt-in. When it is true, from the next boot every egress that is
 # neither local nor leaving through `interface` is dropped, even while that tunnel is
@@ -24732,6 +24810,9 @@ copy = ["etc/wsl.conf", "usr/lib/wsl.conf"]
 id = "llamacpp.light-tiers"
 calls = [{ tool = "mios-gen", args = ["light-tiers", "--root", "{root}"] }]
 [[generation.sync.steps]]
+id = "k3s.workloads"
+calls = [{ tool = "mios-gen", args = ["k3s", "--root", "{root}"] }]
+[[generation.sync.steps]]
 id = "udev.usb-storage"
 calls = [{ tool = "mios-gen", args = ["render-usb-storage", "--root", "{root}"] }]
 [[generation.sync.steps]]
@@ -28097,6 +28178,10 @@ Before = 'k3s-agent.service k3s.service mios-k3s.service'
 comment = '# No RemainAfterExit: every k3s unit start that wants this re-runs the projection.'
 Type = 'oneshot'
 ExecStart = '/usr/libexec/mios/mios-k3s-cluster-config'
+
+[units."mios-k3s-cluster-config.service".Install]
+comment = '# Only the k3s units pull this in (they also Wants= it); it never starts on its own at boot.'
+WantedBy = 'k3s.service k3s-agent.service mios-k3s.service'
 
 [units."mios-k3s-master.target".Unit]
 comment = "# AI-hint: Defines the systemd target for a K3s master node role, ensuring the K3s service is active and mutually exclusive with other MiOS node profiles like desktop or headless.\n# AI-doc: usr/share/doc/mios/manual/system.md"
