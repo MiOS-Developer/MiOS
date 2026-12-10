@@ -10557,6 +10557,15 @@ primary_probe_interval_s = 30
 # the image is unchanged. false skips without writing a done-sentinel, so
 # removing the drop-in resumes them at the next run.
 firstboot_pulls = true
+# The OCI images mios-bound-images-firstboot pre-stages into local podman
+# storage at first boot, each an inline table {image = "<registry/name:tag>"}.
+# An image already present is not pulled again; the done-sentinel is written
+# only once every listed image is available. The vendor default stages none:
+# the heavy lanes these would serve (vLLM/SGLang) are gated off by default on
+# VRAM grounds and the puller has no host-capacity gate, so a vendor list would
+# pull multi-GB images onto every host. A host that runs a heavy lane lists its
+# images in an /etc/mios/mios.d drop-in, which replaces this array.
+firstboot_bound_images = []
 vision_grounding_enable = true
 vision_grounding_model = "qwen3-vl:4b"
 kernel_dispatch = true
