@@ -827,6 +827,7 @@ usr/lib/systemd/system/*
 !/usr/lib/systemd/system/var-*.mount
 !/usr/lib/systemd/system/hermes-agent.service
 !/usr/lib/systemd/system/ventulusd.service
+!/usr/lib/systemd/system/k3s-agent.service
 !/usr/lib/systemd/system/*.service.d/
 !/usr/lib/systemd/system/*.service.d/**
 !/usr/lib/systemd/system/subagent.slice

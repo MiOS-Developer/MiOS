@@ -3,11 +3,13 @@
 [Unit]
 Description=Lightweight Kubernetes (K3s)
 Documentation=https://k3s.io
-Wants=network-online.target
+Wants=network-online.target mios-k3s-cluster-config.service
 # The container uses the same data folder and port. Without After=, systemd starts this
 # while the container is still stopping.
-After=network-online.target mios-k3s.service
+After=network-online.target mios-k3s.service mios-k3s-cluster-config.service
 Conflicts=mios-k3s.service
+# [k3s.cluster].role = "agent" runs k3s-agent.service instead.
+ConditionPathExists=!/etc/rancher/k3s/mios-agent-role
 
 [Service]
 Type=notify

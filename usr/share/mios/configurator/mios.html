@@ -1923,6 +1923,23 @@ token_file = "/etc/rancher/k3s/cluster-token"
 flannel_iface = "tailscale0"
 tls_san = []
 etcd_snapshot_retention = 14
+[k3s.tailscale_operator]
+enabled = false
+repo = "https://pkgs.tailscale.com/helmcharts"
+chart = "tailscale-operator"
+version = "1.106.4"
+namespace = "tailscale"
+operator_tags = ["tag:k8s-operator"]
+proxygroup = "mios-frontdoor"
+replicas = 2
+tags = ["tag:mios-blade"]
+oauth_secret_dir = "/etc/rancher/k3s/tailscale-operator-oauth"
+[k3s.tailscale_operator.services.open-webui]
+enabled = false
+kind = "ingress"
+workload = "open-webui"
+namespace = "default"
+port_key = "open_webui"
 [management_mesh]
 subnet = "10.200.0.0/16"
 interface = "wg-ipkvm"

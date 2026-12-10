@@ -1,18 +1,26 @@
 #!/usr/bin/env python3
-# AI-hint: Projects SSOT [k3s.cluster] into a k3s config drop-in (/etc/rancher/k3s/config.yaml.d/50-mios-cluster.yaml) so every Blade either inits the one embedded-etcd cluster or joins it over the tailnet, instead of standing up its own control plane (ADR-0031 decision 2, hazard k3s-multi-server).
-# AI-related: usr/share/mios/mios.toml, usr/lib/systemd/system/k3s.service, usr/share/containers/systemd/mios-k3s.container, usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md, usr/libexec/mios/test_mios_k3s_cluster_config.py
-# AI-functions: cluster_section, render, ensure_token, write_atomic, main
+# AI-hint: Projects SSOT [k3s.cluster] into a k3s config drop-in (/etc/rancher/k3s/config.yaml.d/50-mios-cluster.yaml) so every node either inits the one embedded-etcd cluster, joins it as a server, or joins it as an agent over the tailnet, instead of standing up its own control plane (ADR-0031 decision 2, hazard k3s-multi-server). For role agent it also writes the marker that switches k3s-agent.service on and the server units off.
+# AI-related: usr/share/mios/mios.toml, usr/lib/systemd/system/k3s.service, usr/lib/systemd/system/k3s-agent.service, usr/lib/systemd/system/mios-k3s-cluster-config.service, usr/share/containers/systemd/mios-k3s.container, usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md, usr/libexec/mios/test_mios_k3s_cluster_config.py
+# AI-functions: cluster_section, node_ip_value, render, ensure_token, write_atomic, sync_marker, main
 """Render [k3s.cluster] as a k3s config.yaml.d drop-in.
 
 role = ""            standalone: the drop-in is removed and k3s keeps its upstream defaults.
 role = "server-init" the first server of the fleet: `cluster-init: true` (embedded etcd).
 role = "server"      a further server: joins `server_url` with the shared token file.
+role = "agent"       a worker: joins `server_url` as `k3s agent` (no etcd, no API server).
 
-k3s reads every file in config.yaml.d at start, for the host unit (k3s.service)
-and the Podman unit (mios-k3s.container, which mounts /etc/rancher/k3s). The
-cluster token is never in the SSOT: only its path is, and server-init creates it
-(0600) when it does not exist yet. Agents are not handled here: `k3s agent` is a
-different subcommand, so role = "agent" is refused instead of half-applied.
+k3s reads every file in config.yaml.d at start, for the host units (k3s.service,
+k3s-agent.service) and the Podman unit (mios-k3s.container, which mounts
+/etc/rancher/k3s). The cluster token is never in the SSOT: only its path is, and
+server-init creates it (0600) when it does not exist yet.
+
+`k3s agent` is a different subcommand, so the agent role is a different unit:
+for role = "agent" this also writes AGENT_MARKER in the config dir, which
+k3s-agent.service requires (ConditionPathExists=) and the server units refuse
+(ConditionPathExists=!). Every other role removes it. mios-k3s-cluster-config.service
+runs this before any of them, so the conditions see this boot's role.
+An agent's drop-in carries only agent keys: server, token-file, flannel-iface and
+node-ip ([k3s].node_ip; servers get that one as --node-ip on their Exec instead).
 """
 from __future__ import annotations
 
@@ -27,7 +35,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 sys.path.insert(0, "/usr/lib/mios")
 
 DROPIN_NAME = "50-mios-cluster.yaml"
-ROLES = ("", "server-init", "server")
+# Units name it as /etc/rancher/k3s/<AGENT_MARKER> (test_mios_k3s_cluster_config.py holds them to it).
+AGENT_MARKER = "mios-agent-role"
+ROLES = ("", "server-init", "server", "agent")
 
 
 class ConfigError(Exception):
@@ -54,11 +64,32 @@ def _q(value):
     return json.dumps(value)
 
 
-def render(section):
+def node_ip_value(value):
+    """[k3s].node_ip normalised: one unicast address, or one per IP family; "" when unset."""
+    import ipaddress
+
+    if not isinstance(value, str):
+        raise ConfigError("[k3s].node_ip must be a string")
+    value = value.strip()
+    if not value:
+        return ""
+    try:
+        addresses = [ipaddress.ip_address(part.strip()) for part in value.split(",")]
+    except ValueError:
+        raise ConfigError("[k3s].node_ip must contain IP address literals") from None
+    if (
+        len(addresses) > 2
+        or any(a.is_unspecified or a.is_loopback or a.is_multicast for a in addresses)
+        or any(a.version == 4 and a == ipaddress.IPv4Address("255.255.255.255") for a in addresses)
+        or (len(addresses) == 2 and addresses[0].version == addresses[1].version)
+    ):
+        raise ConfigError("[k3s].node_ip requires one unicast address, or one per IP family")
+    return ",".join(str(a) for a in addresses)
+
+
+def render(section, node_ip=""):
     """The drop-in text for this section, or None for a standalone node."""
     role = _str(section, "role")
-    if role == "agent":
-        raise ConfigError("[k3s.cluster].role = \"agent\" needs `k3s agent`, which this unit does not run yet")
     if role not in ROLES:
         raise ConfigError(f"[k3s.cluster].role must be one of {', '.join(repr(r) for r in ROLES)}")
     if role == "":
@@ -75,7 +106,7 @@ def render(section):
         url = _str(section, "server_url")
         parsed = urlparse(url)
         if parsed.scheme != "https" or not parsed.hostname or not parsed.port:
-            raise ConfigError("[k3s.cluster].server_url must be https://<host>:<port> for role = \"server\"")
+            raise ConfigError(f"[k3s.cluster].server_url must be https://<host>:<port> for role = \"{role}\"")
         lines.append(f"server: {_q(url)}")
     lines.append(f"token-file: {_q(token_file)}")
 
@@ -84,6 +115,13 @@ def render(section):
         if "/" in iface or " " in iface:
             raise ConfigError("[k3s.cluster].flannel_iface must be an interface name")
         lines.append(f"flannel-iface: {_q(iface)}")
+
+    if role == "agent":
+        # tls-san and etcd-* are server flags: `k3s agent` refuses them in its config.
+        ip = node_ip_value(node_ip)
+        if ip:
+            lines.append(f"node-ip: {_q(ip)}")
+        return "\n".join(lines) + "\n"
 
     sans = section.get("tls_san", [])
     if not isinstance(sans, list) or not all(isinstance(s, str) and s.strip() for s in sans):
@@ -128,6 +166,20 @@ def write_atomic(path, text):
         raise
 
 
+def sync_marker(config_dir, role):
+    """AGENT_MARKER exists exactly when role = "agent"; returns True when it changed."""
+    marker = os.path.join(config_dir, AGENT_MARKER)
+    if role == "agent":
+        if os.path.exists(marker):
+            return False
+        write_atomic(marker, "# Written by mios-k3s-cluster-config: [k3s.cluster].role = \"agent\". Do not edit.\n")
+        return True
+    if os.path.exists(marker):
+        os.unlink(marker)
+        return True
+    return False
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     check = "--check" in argv
@@ -135,8 +187,9 @@ def main(argv=None):
     dropin = os.path.join(config_dir, "config.yaml.d", DROPIN_NAME)
     try:
         import mios_toml
-        section = cluster_section(mios_toml.base_view())
-        text = render(section)
+        doc = mios_toml.base_view()
+        section = cluster_section(doc)
+        text = render(section, (doc.get("k3s") or {}).get("node_ip", ""))
     except ConfigError as exc:
         print(f"mios-k3s-cluster-config: {exc}", file=sys.stderr)
         return 2
@@ -146,6 +199,8 @@ def main(argv=None):
     # mios-k3s.container bind-mounts config_dir: it must exist even for a standalone node.
     os.makedirs(config_dir, mode=0o755, exist_ok=True)
     if text is None:
+        if sync_marker(config_dir, ""):
+            print(f"mios-k3s-cluster-config: standalone, removed {os.path.join(config_dir, AGENT_MARKER)}")
         if os.path.exists(dropin):
             os.unlink(dropin)
             print(f"mios-k3s-cluster-config: standalone, removed {dropin}")
@@ -156,6 +211,7 @@ def main(argv=None):
         print(f"mios-k3s-cluster-config: {exc}", file=sys.stderr)
         return 3
     write_atomic(dropin, text)
+    sync_marker(config_dir, _str(section, "role"))
     print(f"mios-k3s-cluster-config: wrote {dropin} (role {_str(section, 'role')}{', new token' if created else ''})")
     return 0
 

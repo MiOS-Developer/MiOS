@@ -3,11 +3,12 @@
 # /usr/share/containers/systemd/mios-k3s.container
 
 [Unit]
-After=network-online.target mios-webtools-firstboot.service
+After=network-online.target mios-webtools-firstboot.service mios-k3s-cluster-config.service
+ConditionPathExists=!/etc/rancher/k3s/mios-agent-role
 ConditionVirtualization=|!container
 ConditionVirtualization=|wsl
 Description='MiOS' K3s Service (Podman-native)
-Wants=network-online.target
+Wants=network-online.target mios-k3s-cluster-config.service
 
 [Container]
 ContainerName=mios-k3s

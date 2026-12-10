@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4636,
-  "total_metadata_entries": 3767,
-  "total_hints": 3760,
-  "total_functions_indexed": 2935,
-  "total_related_links": 8064,
+  "total_files_scanned": 4641,
+  "total_metadata_entries": 3772,
+  "total_hints": 3765,
+  "total_functions_indexed": 2952,
+  "total_related_links": 8085,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -25536,6 +25536,20 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/k3s-agent.service",
+      "hint": "Runs `k3s agent` on a node whose [k3s.cluster].role is \"agent\", joining the one embedded-etcd cluster over the tailnet as a worker (ADR-0031); the marker mios-k3s-cluster-config writes for that role is its only switch, and the same marker keeps the k3s server units off.",
+      "related": [
+        "usr/libexec/mios/mios-k3s-cluster-config",
+        "usr/lib/systemd/system/mios-k3s-cluster-config.service",
+        "usr/lib/systemd/system/k3s.service",
+        "usr/share/containers/systemd/mios-k3s.container"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/k3s.service",
       "hint": "Systemd unit file defining the K3s Kubernetes server service, managing the lifecycle, resource limits, and startup sequence for the MiOS cluster orchestration layer.",
       "related": [],
@@ -26521,6 +26535,20 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/system.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-k3s-cluster-config.service",
+      "hint": "Oneshot that projects [k3s.cluster] into the k3s config drop-in and the agent marker before any k3s unit starts, so k3s-agent.service, k3s.service and mios-k3s.container evaluate their ConditionPathExists= against this boot's role.",
+      "related": [
+        "usr/libexec/mios/mios-k3s-cluster-config",
+        "usr/lib/systemd/system/k3s-agent.service",
+        "usr/lib/systemd/system/k3s.service",
+        "usr/share/containers/systemd/mios-k3s.container"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md",
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -32530,19 +32558,46 @@
     },
     {
       "path": "usr/libexec/mios/mios-k3s-cluster-config",
-      "hint": "Projects SSOT [k3s.cluster] into a k3s config drop-in (/etc/rancher/k3s/config.yaml.d/50-mios-cluster.yaml) so every Blade either inits the one embedded-etcd cluster or joins it over the tailnet, instead of standing up its own control plane (ADR-0031 decision 2, hazard k3s-multi-server).",
+      "hint": "Projects SSOT [k3s.cluster] into a k3s config drop-in (/etc/rancher/k3s/config.yaml.d/50-mios-cluster.yaml) so every node either inits the one embedded-etcd cluster, joins it as a server, or joins it as an agent over the tailnet, instead of standing up its own control plane (ADR-0031 decision 2, hazard k3s-multi-server). For role agent it also writes the marker that switches k3s-agent.service on and the server units off.",
       "related": [
         "usr/share/mios/mios.toml",
         "usr/lib/systemd/system/k3s.service",
+        "usr/lib/systemd/system/k3s-agent.service",
+        "usr/lib/systemd/system/mios-k3s-cluster-config.service",
         "usr/share/containers/systemd/mios-k3s.container",
         "usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md",
         "usr/libexec/mios/test_mios_k3s_cluster_config.py"
       ],
       "functions": [
         "cluster_section",
+        "node_ip_value",
         "render",
         "ensure_token",
         "write_atomic",
+        "sync_marker",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-k3s-tailscale-frontdoors",
+      "hint": "Projects SSOT [k3s.tailscale_operator] into k3s auto-deploy manifests (the Tailscale Kubernetes operator HelmChart, one HA ingress ProxyGroup, one Ingress or LoadBalancer Service per svc: name) under usr/share/mios/k3s-manifests/generated/tailscale/, and refuses a name that per-node `tailscale serve` also publishes (ADR-0031 decision 4: one publisher per name).",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/libexec/mios/mios-tailscale-sync",
+        "usr/libexec/mios/test_mios_k3s_tailscale_frontdoors.py",
+        "usr/share/mios/k3s-manifests/generated/tailscale/README.md",
+        "usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md"
+      ],
+      "functions": [
+        "operator_section",
+        "frontdoor_names",
+        "check_one_publisher",
+        "render",
+        "write_tree",
+        "drift",
         "main"
       ],
       "doc": null,
@@ -36057,12 +36112,14 @@
     },
     {
       "path": "usr/libexec/mios/test_mios_k3s_cluster_config.py",
-      "hint": "Two-sided controls for mios-k3s-cluster-config -- [k3s.cluster] role server-init/server renders a cluster-init or join drop-in with a token file path, standalone removes it, and bad roles, URLs or a missing join token are refused.",
+      "hint": "Two-sided controls for mios-k3s-cluster-config -- [k3s.cluster] role server-init/server renders a cluster-init or join drop-in with a token file path, role agent renders an agent-only join drop-in plus the marker that switches k3s-agent.service on and the server units off, standalone removes both, and bad roles, URLs, node IPs or a missing join token are refused.",
       "related": [
         "usr/libexec/mios/mios-k3s-cluster-config",
         "usr/share/mios/mios.toml",
         "usr/share/containers/systemd/mios-k3s.container",
-        "usr/lib/systemd/system/k3s.service"
+        "usr/lib/systemd/system/k3s.service",
+        "usr/lib/systemd/system/k3s-agent.service",
+        "usr/lib/systemd/system/mios-k3s-cluster-config.service"
       ],
       "functions": [
         "load_projector",
@@ -36070,6 +36127,29 @@
         "TestRender",
         "TestCli",
         "TestUnitsWired"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/test_mios_k3s_tailscale_frontdoors.py",
+      "hint": "Two-sided controls for mios-k3s-tailscale-frontdoors -- the vendor SSOT keeps one publisher per svc: name and a disabled operator, an enabled operator renders the HelmChart, HA ProxyGroup and per-name Ingress/Service with no secret, and a name both operator-published and per-node served is refused.",
+      "related": [
+        "usr/libexec/mios/mios-k3s-tailscale-frontdoors",
+        "usr/share/mios/mios.toml",
+        "usr/libexec/mios/mios-tailscale-sync",
+        "usr/share/mios/k3s-manifests/generated/tailscale/README.md"
+      ],
+      "functions": [
+        "load_projector",
+        "vendor_doc",
+        "enabled_doc",
+        "run_cli",
+        "TestVendorSsot",
+        "TestRender",
+        "TestOnePublisher",
+        "TestCli"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -45046,6 +45126,15 @@
     {
       "path": "usr/share/mios/k3s/README.md",
       "hint": "What K3s runs on a MiOS machine and what Podman keeps, and how to clean a machine whose K3s was handed second copies of the services.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/k3s/generated/tailscale/README.md",
+      "hint": "Where the Tailscale Kubernetes operator front-door manifests (HelmChart, HA ProxyGroup, per-name Ingress/Service) rendered from [k3s.tailscale_operator] land, and why the folder holds no .yaml while the operator is off.",
       "related": [],
       "functions": [],
       "doc": null,
