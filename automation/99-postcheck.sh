@@ -8,20 +8,38 @@ for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mi
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
 # Gate: kargs.d under root $1 holds at least one *.toml, and each parses with
-# a kargs array of strings. tests/test-postcheck-kargs.sh sources this.
+# a kargs array of strings. A rootflags= karg carrying the btrfs-only
+# discard=async is rejected unless the SSOT [bootc_install].root_fs_type
+# (root $1's usr/share/mios/mios.toml) is btrfs: xfs and ext4 refuse that
+# mount option and the root never mounts. tests/test-postcheck-kargs.sh
+# sources this.
 mios_postcheck_kargs() {
     local dir="${1:-}/usr/lib/bootc/kargs.d" err
+    local ssot="${1:-}/usr/share/mios/mios.toml"
     [[ -d "$dir" ]] || die "Kargs.d missing: $dir"
     compgen -G "$dir/*.toml" >/dev/null || die "Kargs.d has no *.toml: $dir"
-    err="$(python3 - "$dir" <<'PY'
+    err="$(python3 - "$dir" "$ssot" <<'PY'
 import pathlib, sys, tomllib
+ssot = pathlib.Path(sys.argv[2])
+root_fs = ""
+if ssot.is_file():
+    try:
+        root_fs = str(tomllib.loads(ssot.read_text(encoding="utf-8"))
+                      .get("bootc_install", {}).get("root_fs_type", ""))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        print(f"{ssot}: {exc}")
 for f in sorted(pathlib.Path(sys.argv[1]).glob("*.toml")):
     try:
         k = tomllib.loads(f.read_text(encoding="utf-8")).get("kargs")
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         print(f"{f.name}: {exc}"); continue
     if not isinstance(k, list) or not all(isinstance(v, str) for v in k):
-        print(f"{f.name}: kargs must be an array of strings")
+        print(f"{f.name}: kargs must be an array of strings"); continue
+    for v in k:
+        opts = v[len("rootflags="):].split(",") if v.startswith("rootflags=") else []
+        if "discard=async" in opts and root_fs != "btrfs":
+            print(f"{f.name}: {v} carries btrfs-only discard=async but "
+                  f"[bootc_install].root_fs_type is {root_fs or 'unset'!r}")
 PY
 )" || die "Kargs.d validator failed to run"
     [[ -z "$err" ]] || die "Kargs.d invalid: $err"
