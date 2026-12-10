@@ -1244,5 +1244,99 @@ if args[:2] == ["podman", "exec"]:
         self.assertEqual(calls, [])
 
 
+class TestJobTimeouts(unittest.TestCase):
+    """[ci.job_timeout_minutes]: every workflow job is bounded from the SSOT."""
+
+    WORKFLOW = (
+        "name: fixture\n"
+        "on:\n"
+        "  push:\n"
+        "jobs:\n"
+        "  caller:\n"
+        "    uses: ./.github/workflows/other.yml\n"
+        "  fast:\n"
+        "    runs-on: ubuntu-24.04\n"
+        "    timeout-minutes: 15\n"
+        "    steps:\n"
+        "      - run: true\n"
+        "  slow:\n"
+        "    runs-on: ubuntu-24.04\n"
+        "    timeout-minutes: 355\n"
+        "    steps:\n"
+        "      - name: bounded step\n"
+        "        timeout-minutes: 300\n"
+        "        run: true\n")
+
+    def _check(self, workflow, table=None, smoke=330):
+        ci = {"job_timeout_minutes": {"fast": 15, "slow": 355} if table is None else table,
+              "smoke": {"build_timeout_minutes": smoke}}
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, ".github", "workflows"))
+            Path(d, ".github", "workflows", "ci.yml").write_text(workflow)
+            return MOD.job_timeout_violations(d, ci)
+
+    def test_the_shipped_workflows_match_the_ssot(self):
+        with open(os.path.join(_ROOT, "usr/share/mios/mios.toml"), "rb") as fh:
+            ci = MOD.tomllib.load(fh)["ci"]
+        self.assertEqual([], MOD.job_timeout_violations(_ROOT, ci))
+        for fn in sorted(os.listdir(os.path.join(_ROOT, ".github", "workflows"))):
+            jobs = MOD.workflow_jobs(Path(_ROOT, ".github", "workflows", fn).read_text())
+            self.assertTrue(jobs, fn)
+            for job, keys in jobs.items():
+                if "uses" not in keys:
+                    self.assertIn("timeout-minutes", keys, f"{fn}:{job}")
+
+    def test_the_fixture_passes(self):
+        self.assertEqual([], self._check(self.WORKFLOW))
+
+    def test_negative_a_missing_job_timeout_fails_naming_the_job(self):
+        planted = self.WORKFLOW.replace("    timeout-minutes: 15\n", "")
+        self.assertNotEqual(planted, self.WORKFLOW, "plant did not apply")
+        viol = self._check(planted)
+        self.assertIn(".github/workflows/ci.yml job 'fast' has no timeout-minutes"
+                      " -- a hung job burns GitHub's 360-minute default", viol)
+
+    def test_a_step_level_timeout_does_not_bound_the_job(self):
+        planted = self.WORKFLOW.replace("    timeout-minutes: 355\n", "")
+        viol = self._check(planted)
+        self.assertTrue(any("job 'slow' has no timeout-minutes" in v for v in viol), viol)
+
+    def test_negative_a_value_other_than_the_ssot_fails(self):
+        viol = self._check(self.WORKFLOW.replace("timeout-minutes: 15", "timeout-minutes: 20"))
+        self.assertIn(".github/workflows/ci.yml job 'fast' timeout-minutes 20 differs"
+                      " from [ci.job_timeout_minutes].fast = 15", viol)
+
+    def test_an_unlisted_job_and_a_stale_entry_fail(self):
+        viol = self._check(self.WORKFLOW, table={"slow": 355, "gone": 10})
+        self.assertIn(".github/workflows/ci.yml job 'fast' is not in"
+                      " [ci.job_timeout_minutes]", viol)
+        self.assertIn("[ci.job_timeout_minutes].gone names no workflow job", viol)
+
+    def test_a_reusable_workflow_caller_cannot_take_the_key(self):
+        planted = self.WORKFLOW.replace(
+            "    uses: ./.github/workflows/other.yml\n",
+            "    uses: ./.github/workflows/other.yml\n    timeout-minutes: 30\n")
+        viol = self._check(planted)
+        self.assertIn(".github/workflows/ci.yml job 'caller' calls a reusable"
+                      " workflow and cannot take timeout-minutes", viol)
+
+    def test_table_must_exist_hold_positive_ints_and_outlast_the_smoke_build(self):
+        self.assertTrue(self._check(self.WORKFLOW, table={})[0].startswith(
+            "[ci.job_timeout_minutes] is missing"))
+        for bad in (0, -1, "15", True):
+            viol = self._check(self.WORKFLOW, table={"fast": bad, "slow": 355})
+            self.assertIn("[ci.job_timeout_minutes].fast must be a positive integer", viol, repr(bad))
+        viol = self._check(self.WORKFLOW, table={"fast": 15, "slow": 355, "smoke-test": 330})
+        self.assertTrue(any("smoke-test must exceed [ci.smoke].build_timeout_minutes (330)"
+                            in v for v in viol), viol)
+
+    def test_cmd_check_runs_the_timeout_gate(self):
+        ci = TestRegistryReader()._ci()
+        ci["job_timeout_minutes"] = {}
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            MOD.cmd_check(_ROOT, ci)
+        self.assertIn("[ci.job_timeout_minutes] is missing", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

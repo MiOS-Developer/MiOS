@@ -14508,6 +14508,15 @@ ci.suite_timeout_s  MIOS_CI_SUITE_TIMEOUT_S
 tests.max_leaked_fixtures  MIOS_TESTS_MAX_LEAKED_FIXTURES
 tests.max_checks_without_negative  MIOS_TESTS_MAX_CHECKS_WITHOUT_NEGATIVE
 ci.smoke.build_timeout_minutes  MIOS_CI_SMOKE_BUILD_TIMEOUT_MINUTES
+ci.job_timeout_minutes.mirror  MIOS_CI_JOB_TIMEOUT_MINUTES_MIRROR
+ci.job_timeout_minutes.drift-gate  MIOS_CI_JOB_TIMEOUT_MINUTES_DRIFT_GATE
+ci.job_timeout_minutes.portal-artifact  MIOS_CI_JOB_TIMEOUT_MINUTES_PORTAL_ARTIFACT
+ci.job_timeout_minutes.build  MIOS_CI_JOB_TIMEOUT_MINUTES_BUILD
+ci.job_timeout_minutes.build-core  MIOS_CI_JOB_TIMEOUT_MINUTES_BUILD_CORE
+ci.job_timeout_minutes.smoke-test  MIOS_CI_JOB_TIMEOUT_MINUTES_SMOKE_TEST
+ci.job_timeout_minutes.artifact-plan  MIOS_CI_JOB_TIMEOUT_MINUTES_ARTIFACT_PLAN
+ci.job_timeout_minutes.artifact-boot  MIOS_CI_JOB_TIMEOUT_MINUTES_ARTIFACT_BOOT
+ci.job_timeout_minutes.check-urls  MIOS_CI_JOB_TIMEOUT_MINUTES_CHECK_URLS
 ci.artifacts.vhdx  MIOS_CI_ARTIFACTS_VHDX
 ci.python.requirements  MIOS_CI_PYTHON_REQUIREMENTS
 ci.python.packages  MIOS_CI_PYTHON_PACKAGES

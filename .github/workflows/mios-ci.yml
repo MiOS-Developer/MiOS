@@ -38,6 +38,7 @@ jobs:
     needs: machine-os-mirror
     if: ${{ !cancelled() && (needs.machine-os-mirror.result == 'success' || (github.event_name == 'pull_request' && needs.machine-os-mirror.result == 'skipped')) }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 180
     # The gate runs on the podman machine OS (Fedora CoreOS) that MiOS-DEV boots,
     # the lean CI harness, not on the runner's Ubuntu. (The dev container is the
     # full MiOS image, FROM [image].ref.) A literal because container: is
@@ -294,6 +295,7 @@ jobs:
     needs: [drift-gate, portal-artifact]
     if: ${{ !cancelled() && needs.drift-gate.result == 'success' && needs.portal-artifact.result == 'success' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 355
     env:
       MIOS_VENDOR_TOML: ${{ github.workspace }}/usr/share/mios/mios.toml
     permissions:
@@ -546,6 +548,7 @@ jobs:
     needs: [drift-gate, portal-artifact]
     if: ${{ !cancelled() && needs.drift-gate.result == 'success' && needs.portal-artifact.result == 'success' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 355
     env:
       MIOS_VENDOR_TOML: ${{ github.workspace }}/usr/share/mios/mios.toml
     permissions:
@@ -711,6 +714,7 @@ jobs:
     needs: portal-artifact
     if: ${{ !cancelled() && needs.portal-artifact.result == 'success' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 355
     permissions:
       contents: read
       # The Portal verifier uses the private canonical development image.
@@ -870,6 +874,7 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     outputs:
       formats: ${{ steps.plan.outputs.formats }}
     steps:
