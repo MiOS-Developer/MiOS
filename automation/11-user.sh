@@ -41,6 +41,36 @@ _mios_cred() { # resolve against THIS tree's vendor SSOT (+ its etc/mios host ti
         MIOS_TOML_ROOT="$_ssot_root" python3 "$_cred_bin" "$@"
     fi
 }
+# D0: an image bakes the operator's own credential or none. `bake-hash` takes only
+# MIOS_USER_PASSWORD_HASH (alias MIOS_PASSWORD_HASH; the Containerfile secret
+# mios_user_password_hash) or the operator tier's [identity].default_password, and refuses
+# (exit 3) a vendor/host default, the retired literal, or a hash of either. With no operator
+# credential the login is LOCKED ('!' in /etc/shadow), never given a default: the first boot /
+# install sets it (mios-credential-apply.service -> `mios-credential apply` shadow surface).
+# A supplied hash that is refused, or any other resolver failure, fails the build.
+_mios_set_login_password() {
+    local user="$1" pw_hash="" rc=0 field=""
+    pw_hash="$(_mios_cred bake-hash)" || rc=$?
+    if (( rc != 0 )); then
+        if (( rc != 3 )) || [[ -n "${MIOS_USER_PASSWORD_HASH:-}${MIOS_PASSWORD_HASH:-}" ]]; then
+            mios_err "The image password could not be baked (mios-credential bake-hash exit ${rc}) -- refusing a default"
+            return 1
+        fi
+        usermod -p '!' "${user}" || { mios_err "Could not lock the password of ${user}"; return 1; }
+        field="$(getent shadow "${user}" | cut -d: -f2)"
+        [[ "$field" == '!'* ]] || { mios_err "The password of ${user} is not locked in /etc/shadow"; return 1; }
+        mios_warn "No operator credential: ${user} is LOCKED (no password baked); it is set at first boot / install by mios-credential apply (shadow)"
+        return 0
+    fi
+    [[ "$pw_hash" =~ ^\$6\$ ]] || { mios_err "Pw_hash is not sha512crypt"; return 1; }
+    echo "${user}:${pw_hash}" | chpasswd -e || { mios_err "chpasswd failed for ${user}"; return 1; }
+    if command -v chage >/dev/null 2>&1; then
+        chage -d 0 "${user}" 2>/dev/null || true
+    elif [[ -f /etc/shadow ]]; then
+        sed -i -E "s/^(${user}:[^:]*):[0-9]*:(.*)/\1:0:\2/" /etc/shadow 2>/dev/null || true
+    fi
+    mios_ok "Operator password hash baked into /etc/shadow for ${user} (expired via chage -d 0 per ruling Q5)"
+}
 C_USER="${_live_operator:-${MIOS_IDENTITY_USERNAME:-}}"
 if [[ -z "$C_USER" ]]; then
     C_USER="$(_mios_cred username)" || { mios_err "SSOT [identity].username unresolved -- refusing to create an account with a literal name"; exit 1; }
@@ -147,21 +177,7 @@ if getent passwd "${C_USER}" >/dev/null; then
     if [[ -n "$_live_operator" ]]; then
         mios_log "Live install: the password of ${C_USER} is left unchanged"
     else
-        # MIOS_USER_PASSWORD_HASH (alias MIOS_PASSWORD_HASH, the name build-mios.sh used to pass)
-        # > [auth].password_hash > sha512-crypt of [identity].default_password. Fail closed.
-        pw_hash="$(_mios_cred hash)" || { mios_err "SSOT password unresolved ([auth].password_hash / [identity].default_password) -- refusing a literal default"; exit 1; }
-        if [[ "$pw_hash" =~ ^\$6\$ ]]; then
-            echo "${C_USER}:${pw_hash}" | chpasswd -e
-            if command -v chage >/dev/null 2>&1; then
-                chage -d 0 "${C_USER}" 2>/dev/null || true
-            elif [[ -f /etc/shadow ]]; then
-                sed -i -E "s/^(${C_USER}:[^:]*):[0-9]*:(.*)/\1:0:\2/" /etc/shadow 2>/dev/null || true
-            fi
-            mios_ok "Password hash baked into /etc/shadow for ${C_USER} (expired via chage -d 0 per ruling Q5)"
-        else
-            mios_err "Pw_hash is not sha512crypt"
-            exit 1
-        fi
+        _mios_set_login_password "${C_USER}" || exit 1
     fi
 else
     mios_err "failed to create user ${C_USER}"

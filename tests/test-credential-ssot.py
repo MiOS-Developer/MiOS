@@ -615,6 +615,84 @@ class TestSysrescueAutorun(unittest.TestCase):
                     shutil.rmtree(d, ignore_errors=True)
 
 
+# ============================================================================ image login (D0)
+class TestImageLoginLock(unittest.TestCase):
+    """automation/11-user.sh bakes the operator's own password or LOCKS the login: with no
+    operator credential (bake-hash exit 3) the account gets '!' in /etc/shadow, never a hash
+    of a default. The function is run with the system tools stubbed and every call logged."""
+
+    FUNC = "_mios_set_login_password"
+
+    def _func(self):
+        path = os.path.join(ROOT, "automation", "11-user.sh")
+        with open(path, encoding="utf-8") as fh:
+            src = fh.read()
+        m = re.search(r"^%s\(\) \{\n.*?^\}\n" % self.FUNC, src, re.S | re.M)
+        self.assertIsNotNone(m, f"11-user.sh defines no {self.FUNC}()")
+        call = re.search(r"^\s*%s \"\$\{C_USER\}\"" % self.FUNC, src, re.M)
+        self.assertIsNotNone(call, f"11-user.sh never calls {self.FUNC} for the login")
+        return m.group(0)
+
+    def _run(self, cred_rc, cred_out="", env_hash=""):
+        d = tempfile.mkdtemp(prefix="mios-login-")
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        log = os.path.join(d, "calls")
+        shadow = os.path.join(d, "shadow")
+        with open(shadow, "w", encoding="utf-8") as fh:
+            fh.write("op:!*:20000:0:99999:7:::\n")
+        script = r"""
+set -euo pipefail
+LOG=%(log)s; SHADOW=%(shadow)s
+mios_log() { :; }; mios_ok() { echo "ok: $*" >>"$LOG"; }
+mios_warn() { echo "warn: $*" >>"$LOG"; }; mios_err() { echo "err: $*" >>"$LOG"; }
+_mios_cred() { echo "cred $*" >>"$LOG"; [[ -z '%(out)s' ]] || echo '%(out)s'; return %(rc)d; }
+usermod() { echo "usermod $*" >>"$LOG"; [[ "$1" == -p ]] && sed -i "s/^$3:[^:]*:/$3:$2:/" "$SHADOW"; }
+getent() { grep "^$2:" "$SHADOW"; }
+chpasswd() { echo "chpasswd $* $(cat)" >>"$LOG"; }
+chage() { echo "chage $*" >>"$LOG"; }
+%(func)s
+%(name)s op
+""" % {"log": log, "shadow": shadow, "out": cred_out, "rc": cred_rc,
+       "func": self._func(), "name": self.FUNC}
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("MIOS_USER_PASSWORD_HASH", "MIOS_PASSWORD_HASH")}
+        if env_hash:
+            env["MIOS_USER_PASSWORD_HASH"] = env_hash
+        res = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60)
+        calls = open(log, encoding="utf-8").read() if os.path.exists(log) else ""
+        with open(shadow, encoding="utf-8") as fh:
+            field = fh.read().split(":")[1]
+        return res.returncode, calls + res.stderr, field
+
+    def test_no_operator_credential_locks_the_login(self):
+        rc, calls, field = self._run(3)
+        self.assertEqual(rc, 0, calls)
+        self.assertIn("cred bake-hash", calls, "the login must be resolved through bake-hash")
+        self.assertNotIn("cred hash", calls, "11-user.sh resolved the image password with `_mios_cred hash` "
+                         "(vendor-default fallback) instead of bake-hash")
+        self.assertIn("usermod -p ! op", calls, "no operator credential: the login must be LOCKED")
+        self.assertNotIn("chpasswd", calls, "no operator credential: a password was baked into the image")
+        self.assertEqual(field, "!", "the shadow field of the login is not the locked '!'")
+        self.assertIn("LOCKED", calls)
+
+    def test_operator_credential_is_baked_and_expired(self):
+        h = "$6$salt$" + "a" * 86
+        rc, calls, field = self._run(0, cred_out=h)
+        self.assertEqual(rc, 0, calls)
+        self.assertIn("cred bake-hash", calls)
+        self.assertIn(f"chpasswd -e op:{h}", calls)
+        self.assertIn("chage -d 0 op", calls)
+        self.assertNotIn("usermod -p", calls)
+
+    def test_refused_supplied_hash_or_resolver_failure_fails_the_build(self):
+        for rc_in, env_hash in ((3, "$6$salt$" + "b" * 86), (1, "")):
+            rc, calls, field = self._run(rc_in, env_hash=env_hash)
+            self.assertNotEqual(rc, 0, f"bake-hash exit {rc_in} (env hash {bool(env_hash)}) did not fail the build")
+            self.assertNotIn("chpasswd", calls)
+            self.assertNotIn("usermod", calls)
+            self.assertEqual(field, "!*")
+
+
 # ============================================================================ static negative controls
 class TestNoLiteralCredentialDefaults(unittest.TestCase):
     def _read(self, *parts):
@@ -628,7 +706,12 @@ class TestNoLiteralCredentialDefaults(unittest.TestCase):
         s = self._read(ROOT, "automation/11-user.sh")
         self.assertNotRegex(s, r"openssl passwd -6 '")
         self.assertNotIn('MIOS_IDENTITY_USERNAME:-mios', s)
-        self.assertIn("_mios_cred hash", s)
+        # D0: the image login is baked only through bake-hash, never `hash` (which falls back to
+        # the sha512 of the vendor [identity].default_password).
+        self.assertTrue("_mios_cred bake-hash" in s, "11-user.sh does not resolve the image password "
+                        "through `_mios_cred bake-hash`")
+        self.assertNotRegex(s, r"_mios_cred hash\b", "11-user.sh resolves the image password with "
+                            "`_mios_cred hash` (vendor-default fallback) instead of bake-hash")
         b = self._read(ROOT, "automation/build-mios.sh")
         self.assertNotIn('--build-arg MIOS_PASSWORD_HASH=', b)
         cf = self._read(ROOT, "Containerfile")
