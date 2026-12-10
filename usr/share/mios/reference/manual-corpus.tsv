@@ -9568,10 +9568,11 @@ tests/test-agent-pipe-scheduling.py	157	157	1	8	bb55fdf659b6	STAY	local-scoped		
 tests/test-agent-pipe-scheduling.py	164	164	1	5	89bc9342a1bb	STAY	local-scoped		0				0
 tests/test-agent-pipe-scheduling.py	175	178	4	18	08b462dcf0aa	STAY	midsize-why		0				0
 tests/test-agent-pipe-scheduling.py	181	181	1	10	de8b3ecadd12	STAY	local-scoped		0				0
-tests/test-agent-pipe-scheduling.py	184	184	1	9	d526bc5d442d	STAY	local-scoped		0				0
-tests/test-agent-pipe-scheduling.py	195	195	1	11	88eba72e94f4	STAY	local-scoped		0				0
-tests/test-agent-pipe-scheduling.py	212	212	1	10	476f2a874855	STAY	local-scoped		0				0
-tests/test-agent-pipe-scheduling.py	220	220	1	7	d6899256e0b1	STAY	local-scoped		0				0
+tests/test-agent-pipe-scheduling.py	184	185	2	25	114f24ee14de	STAY	local-scoped		0				0
+tests/test-agent-pipe-scheduling.py	192	194	3	41	72c724b1eac9	STAY	midsize-why		0				0
+tests/test-agent-pipe-scheduling.py	210	210	1	11	88eba72e94f4	STAY	local-scoped		0				0
+tests/test-agent-pipe-scheduling.py	227	227	1	10	476f2a874855	STAY	local-scoped		0				0
+tests/test-agent-pipe-scheduling.py	235	235	1	7	d6899256e0b1	STAY	local-scoped		0				0
 tests/test-agent-worktree.py	1	3	3	14	24662073047d	STAY	ai-header		0				0
 tests/test-agents-entrypoint.py	1	4	4	81	49a779ef179a	MIGRATE_HEADER	overlong-hint		0				0
 tests/test-agy-agent-pipeline.py	1	3	3	17	00bff743da48	STAY	ai-header		0				0
