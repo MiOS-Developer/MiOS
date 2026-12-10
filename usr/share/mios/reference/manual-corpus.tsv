@@ -1440,7 +1440,7 @@ automation/73-model-prep.sh	51	51	1	0	75a3dedb3323	DROP	banner		0				0
 automation/73-model-prep.sh	53	53	1	0	725a0d75c35a	DROP	banner		0				0
 automation/73-model-prep.sh	72	72	1	13	a76ef461b868	STAY	local-scoped		0				0
 automation/73-model-prep.sh	95	95	1	7	b1ac47b0cd1b	STAY	inline-scoped		0				0
-automation/73-model-prep.sh	103	104	2	35	94a8bb805502	STAY	midsize-why		0				0
+automation/73-model-prep.sh	103	104	2	35	f26f11079167	STAY	midsize-why		0				0
 automation/73-model-prep.sh	107	108	2	24	4fd50bbc9ca1	STAY	local-scoped		0				0
 automation/73-model-prep.sh	164	164	1	1	9a93e4a8f60c	DROP	banner		0				0
 automation/74-bake-remote-login.sh	1	5	5	72	721a6a145e1e	MIGRATE_HEADER	overlong-hint		0				0
@@ -10226,7 +10226,7 @@ tests/test-cloud-overlay.py	7	11	5	63	3bcdcac19bdb	MIGRATE	narrative-rationale		
 tests/test-cloud-overlay.py	118	118	1	10	fe01adc722ae	STAY	local-scoped		0				0
 tests/test-cloud-overlay.py	125	125	1	16	3141b9f6fbd6	STAY	local-scoped		0				0
 tests/test-cloud-overlay.py	227	228	2	25	e7e71e48a3c9	STAY	local-scoped		0				0
-tests/test-cloud-overlay.py	266	267	2	24	4df4d49680ac	STAY	local-scoped		0				0
+tests/test-cloud-overlay.py	266	267	2	24	d373c8ada60a	STAY	local-scoped		0				0
 tests/test-cloud-overlay.py	302	304	3	38	f5652b685aac	STAY	midsize-why		0				0
 tests/test-cloud-overlay.py	373	373	1	6	22434a280c50	STAY	inline-scoped		0				0
 tests/test-cloud-overlay.py	562	563	2	25	6d99cd9b3b45	STAY	local-scoped		0				0

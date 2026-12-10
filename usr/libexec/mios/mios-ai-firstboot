@@ -122,7 +122,7 @@ _heavy_engine="${MIOS_AI_HEAVY_ENGINE:-}"
 if [ -x "$MIOS_TOML_GET" ]; then
     _heavy_engine="$("$MIOS_TOML_GET" ai heavy_engine "$_heavy_engine" 2>/dev/null)"
 fi
-VLLM_MODEL="${MIOS_VLLM_BAKE_MODEL:-}"
+VLLM_MODEL="${MIOS_SGLANG_BAKE_MODEL:-}"
 # Only the vLLM and SGLang engines serve a safetensors snapshot. Every other
 # engine (the llama.cpp ones, "auto" among them) uses the already verified local
 # GGUF fleet and must never pull an unrelated repository, even from a stale env.

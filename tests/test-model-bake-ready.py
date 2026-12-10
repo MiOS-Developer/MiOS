@@ -39,7 +39,7 @@ class TestModelBakeReady(unittest.TestCase):
             result = subprocess.run(["bash", str(script)], capture_output=True, text=True,
                                     env={**os.environ, "PATH": str(binary) + os.pathsep + os.environ["PATH"],
                                          "MIOS_LLAMACPP_MODELS_DIR": str(models),
-                                         "MIOS_LLAMACPP_BAKE_MODELS": spec, "MIOS_VLLM_BAKE_MODEL": ""})
+                                         "MIOS_LLAMACPP_BAKE_MODELS": spec, "MIOS_SGLANG_BAKE_MODEL": ""})
             return result, (models / ".ready").exists()
 
     def test_complete_required_set_is_ready(self):

@@ -100,10 +100,10 @@ else
     exit 1
 fi
 
-# AI-hint: Bakes vLLM model weights into the image at /usr/share/mios/vllm/model if MIOS_VLLM_BAKE_MODEL is set, enabling offline serving via the mios-llm-heavy Quadlet (vLLM or SGLang per [ai].heavy_engine) for air-gapped environments.
+# AI-hint: Bakes vLLM model weights into the image at /usr/share/mios/vllm/model if MIOS_SGLANG_BAKE_MODEL is set, enabling offline serving via the mios-llm-heavy Quadlet (vLLM or SGLang per [ai].heavy_engine) for air-gapped environments.
 # AI-related: /usr/share/mios/vllm/model, mios-llm-heavy, mios-grounding, mios-llm-heavy.container
 
-MODEL="${MIOS_VLLM_BAKE_MODEL:-}"
+MODEL="${MIOS_SGLANG_BAKE_MODEL:-}"
 # The GGUF fleet above also owns the llama.cpp heavy engines ("auto" among them).
 # Only the vLLM and SGLang engines bake the alternative HF snapshot.
 case "${MIOS_AI_HEAVY_ENGINE:-}" in
@@ -114,7 +114,7 @@ SEED_DIR="/usr/share/mios/vllm/model"
 install -d -m 0755 "$(dirname "$SEED_DIR")"
 
 if [[ -z "$MODEL" ]]; then
-    mios_log "MIOS_VLLM_BAKE_MODEL empty"
+    mios_log "MIOS_SGLANG_BAKE_MODEL empty"
     if ! _keep_live_seed; then
         rm -rf "$SEED_DIR" 2>/dev/null || true
         ln -sf /var/lib/mios/vllm/model "$SEED_DIR"
