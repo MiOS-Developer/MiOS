@@ -23736,6 +23736,15 @@ lint = [
 ]
 # Behavioural suites. Each asserts something about the tree it ships from.
 unit = [
+    "tests/test-field-medium-safety.py",
+    "tests/test-local-producer-sbom.py",
+    "tests/test-mios-xbox-release-publisher.py",
+    "tests/test_exact_dispatch.py",
+    "tests/test_exact_x570_routes.py",
+    "tests/test_portal_desktop_lifecycle.py",
+    "tests/test_portal_installed_recovery.py",
+    "tests/test-portal-local-status-ci.py",
+    "tests/test_portal_local_status_ci_binding.py",
     "tests/test-keybind-collisions.py",
     "tests/test-mios-inputd.py",
     "tests/test-mios-mon-shared-probe.py",
@@ -24234,6 +24243,7 @@ tier = "unit"
 
 # Argument-driven fixtures belong to a registered suite; they are not standalone suites.
 [ci.fixture_helpers]
+"tests/fixtures/portal-local-status/command.py" = "tests/test-portal-local-status-ci.py"
 "tests/fixtures/mios-rdp/cap-meter.sh" = "tests/test-mios-rdp-native.py"
 "tests/fixtures/mios-rdp/e2e.sh" = "tests/test-mios-rdp-native.py"
 "tests/fixtures/mios-rdp/meter.sh" = "tests/test-mios-rdp-native.py"
