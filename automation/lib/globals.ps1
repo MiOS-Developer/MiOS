@@ -5659,6 +5659,7 @@ $script:MIOS_SERVICES_SEARXNG_USER = if ($env:MIOS_SERVICES_SEARXNG_USER) { $env
 $script:MIOS_SEARXNG_USER = if ($env:MIOS_SEARXNG_USER) { $env:MIOS_SEARXNG_USER } else { "$($script:MIOS_SERVICES_SEARXNG_USER)" }
 $script:MIOS_SEARXNG_VERSION = if ($env:MIOS_SEARXNG_VERSION) { $env:MIOS_SEARXNG_VERSION } else { 'latest' }
 $script:MIOS_SECURITY_ALLOWLIST_HOSTS = if ($env:MIOS_SECURITY_ALLOWLIST_HOSTS) { $env:MIOS_SECURITY_ALLOWLIST_HOSTS } else { 'localhost,127.0.0.1,::1,host.containers.internal,mios-llm-light,mios-open-webui,mios-hermes,mios-pgvector,mios-forge,mios-searxng,mios-crawl4ai,mios-code-server' }
+$script:MIOS_SECURITY_COMPOSEFS_MODE = if ($env:MIOS_SECURITY_COMPOSEFS_MODE) { $env:MIOS_SECURITY_COMPOSEFS_MODE } else { 'verity' }
 $script:MIOS_SECURITY_PROBE_VERIFY_TLS = if ($env:MIOS_SECURITY_PROBE_VERIFY_TLS) { $env:MIOS_SECURITY_PROBE_VERIFY_TLS } else { 'true' }
 $script:MIOS_SECURITY_PROVENANCE_TAINT = if ($env:MIOS_SECURITY_PROVENANCE_TAINT) { $env:MIOS_SECURITY_PROVENANCE_TAINT } else { 'true' }
 $script:MIOS_SECURITY_SIGSTORE_COSIGN_RELEASE_URL = if ($env:MIOS_SECURITY_SIGSTORE_COSIGN_RELEASE_URL) { $env:MIOS_SECURITY_SIGSTORE_COSIGN_RELEASE_URL } else { 'https://github.com/sigstore/cosign/releases/download' }
