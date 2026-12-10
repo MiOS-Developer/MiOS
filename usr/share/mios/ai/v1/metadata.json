@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4634,
-  "total_metadata_entries": 3765,
-  "total_hints": 3758,
+  "total_files_scanned": 4635,
+  "total_metadata_entries": 3766,
+  "total_hints": 3759,
   "total_functions_indexed": 2925,
-  "total_related_links": 8055,
+  "total_related_links": 8057,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -9686,6 +9686,18 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-install-prereqs.py",
+      "hint": "Checks that the installer's target prerequisites never ask for a Rust toolchain on 'bootc' and never run dnf on an image-mode host.",
+      "related": [
+        "installation/mios-install.sh",
+        "tests/test-install-fhs.py"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },

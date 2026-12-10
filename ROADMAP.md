@@ -43,7 +43,7 @@ are all in scope. Design ahead of hardware is legitimate here; presenting a
 | | Measured | Note |
 |---|---:|---|
 | Runs on | MiOS-DEV VM / WSL | Bare metal is **untried**; blade/mesh/vfio behaviour is design, not observation. |
-| Tracked files | 4,634 | The reading surface. |
+| Tracked files | 4,635 | The reading surface. |
 | Tracked size | 715 MB | Two vendored assets are most of it. |
 | Shell / Python / PowerShell / Rust | 75k / 401k / 44k / 392k lines | Law 14 makes Rust the native tier; PowerShell currently outweighs it 0.1x. |
 | Drift checks | 250 | Falsifiability audited per check, not assumed. |

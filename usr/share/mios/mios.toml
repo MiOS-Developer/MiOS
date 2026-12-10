@@ -23499,6 +23499,7 @@ unit = [
     "tests/test-path-normalization.py",
     "tests/test-bootstrap-sync-parity.py",
     "tests/test-install-fhs.py",
+    "tests/test-install-prereqs.py",
     "tests/test-mios-update-verb.py",
     "tests/test-iso-credential-guard.py",
     "tests/test-greenboot-rollback.py",
