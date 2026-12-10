@@ -1940,6 +1940,49 @@ kind = "ingress"
 workload = "open-webui"
 namespace = "default"
 port_key = "open_webui"
+[k3s.manifests]
+output_dir = "usr/share/mios/k3s-workloads"
+namespace = "mios"
+not_ready_toleration_s = 30
+unreachable_toleration_s = 30
+spread_when_unsatisfiable = "DoNotSchedule"
+pdb_min_available = 1
+[k3s.workloads.portal]
+class = "K"
+replicas = 2
+data = "replicate"
+memory_mib = 512
+image_key = ""
+port_key = "portal_tailnet"
+tailscale_service = "portal"
+[k3s.workloads.open-webui]
+class = "K"
+replicas = 2
+data = "replicate"
+memory_mib = 2048
+image_key = "image.sidecars.open_webui"
+port_key = "open_webui"
+container = "mios-open-webui"
+listen_env = "PORT"
+tailscale_service = "open-webui"
+[k3s.workloads.code-server]
+class = "K"
+replicas = 2
+data = "replicate"
+memory_mib = 2048
+image_key = "image.sidecars.code_server"
+port_key = "code_server"
+container = "mios-code-server"
+listen_env = "BIND_ADDR"
+tailscale_service = "code-server"
+[k3s.workloads.ttyd]
+class = "K"
+replicas = 2
+data = "replicate"
+memory_mib = 128
+image_key = ""
+port_key = "ttyd_bash"
+tailscale_service = "ttyd"
 [management_mesh]
 subnet = "10.200.0.0/16"
 interface = "wg-ipkvm"
