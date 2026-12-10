@@ -1,0 +1,1772 @@
+<!doctype html>
+<!-- AI-hint: MiOS Unified Mesh & Models Architecture Atlas — fullscreen app.
+     Rendered against the MiOS SSOT design language: usr/share/mios/mios.toml [colors],
+     [theme], [theme.shell] (one design language: bar/control/gap/inset/panel/R tokens,
+     glass fill 22%, outline 14%), [theme.font] (GeistMono Nerd Font Mono 12px),
+     [theme.search] (640px palette, 22% top, 7 rows), golden-ratio layout shares
+     (0.6180339887498949 / 0.3819660112501051 / 0.2360679774997897) and
+     [desktop.hyprland.hyprglass.presets.mios]. Self-contained: no CDN, no fetch
+     (Law 12 BAKE-NOT-FETCH), no secrets (Law 11). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>MiOS Unified Mesh &amp; Models Atlas — SSOT 0.3.0</title>
+<style>
+:root{
+  color-scheme:dark;
+  --bg:#282262; --fg:#E7DFD3; --accent:#1A407F; --cursor:#F35C15;
+  --success:#3E7765; --warning:#F35C15; --error:#DC271B; --info:#1A407F;
+  --muted:#948E8E; --subtle:#B7C9D7; --earth:#734F39; --silver:#E0E0E0;
+  --b-blue:#3D6BA8; --b-green:#5FAA8E; --b-yellow:#FF8540; --b-red:#FF6B5C;
+  --b-magenta:#9D7660; --b-cyan:#E0E0E0; --b-white:#FFFFFF;
+  --page:color-mix(in srgb,var(--bg) 45%,black);
+  --card:color-mix(in srgb,var(--bg) 78%,black);
+  --raised:color-mix(in srgb,var(--bg) 62%,black);
+  --line:color-mix(in srgb,var(--subtle) 22%,transparent);
+  --line-strong:color-mix(in srgb,var(--subtle) 40%,transparent);
+  --soft:color-mix(in srgb,var(--fg) 74%,var(--bg));
+  --R:28px; --bar:28px; --control:16px; --gap:8px; --inset:6px;
+  --panel:20px; --dock:56px; --tile:88px; --corner-power:2.0;
+  --glass-fill:color-mix(in srgb,var(--bg) 22%,transparent);
+  --glass-outline:color-mix(in srgb,var(--subtle) 14%,transparent);
+  --glass-inner:color-mix(in srgb,var(--subtle) 34%,transparent);
+  --glass-lip:color-mix(in srgb,var(--fg) 45%,transparent);
+  --drawer-fill:color-mix(in srgb,var(--bg) 55%,transparent);
+  --ease-glass:cubic-bezier(0.75,0,0.9,0.2);
+  --t-in:260ms; --t-out:170ms;
+  --phi:61.8034%; --invphi:38.1966%; --monitor:23.6068%;
+  --font:"GeistMono Nerd Font Mono","GeistMono NF","Geist Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{
+  margin:0;background:var(--page);color:var(--fg);
+  font:12px/1.5 var(--font);font-variant-numeric:tabular-nums;
+  overflow:hidden;overflow-wrap:break-word;
+  background-image:
+    radial-gradient(90% 120% at 12% 8%,color-mix(in srgb,var(--subtle) 14%,transparent),transparent 60%),
+    radial-gradient(80% 100% at 92% 96%,color-mix(in srgb,var(--cursor) 16%,transparent),transparent 62%);
+  background-attachment:fixed;
+}
+::-webkit-scrollbar{width:6px;height:6px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--fg) 40%,transparent);border-radius:3px}
+::selection{background:color-mix(in srgb,var(--accent) 65%,transparent)}
+:focus-visible{outline:2px solid var(--cursor);outline-offset:2px}
+button,input,select{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:999px;min-height:40px;padding:0 14px}
+button{cursor:pointer;transition:background var(--t-out),border-color var(--t-out),color var(--t-out)}
+button:hover{background:var(--raised);border-color:var(--line-strong)}
+button[aria-pressed=true]{background:var(--fg);color:var(--bg);border-color:var(--fg)}
+button.small{min-height:var(--control);height:var(--control);padding:0 10px;font-size:10px}
+button.primary{background:var(--cursor);color:var(--page);border-color:var(--cursor);font-weight:700}
+button.primary:hover{background:color-mix(in srgb,var(--cursor) 85%,var(--fg))}
+input,select{border-radius:999px}
+pre,code,.n{font-family:var(--font);font-variant-numeric:tabular-nums}
+h1,h2,h3{margin:0;font-weight:600}
+a{color:var(--b-blue)}
+#topbar{position:fixed;top:var(--gap);left:0;right:0;height:var(--bar);display:flex;justify-content:center;align-items:center;gap:var(--inset);z-index:200;pointer-events:none}
+#topbar .island{pointer-events:auto}
+.island{display:flex;align-items:center;gap:var(--inset);height:var(--bar);padding:0 10px;flex:none;
+  background:var(--glass-fill);backdrop-filter:blur(18px) saturate(1.05);
+  border-radius:calc(var(--bar)/2);box-shadow:inset 0 1px 0 var(--glass-lip),inset 0 0 0 1px var(--glass-inner),inset 0 0 0 3px var(--glass-outline)}
+.status-island{flex:0 1 640px;min-width:0;max-width:640px;overflow:hidden}
+.wtab{padding:0 calc(var(--inset) + 2px);gap:var(--inset)}
+.wdot{width:var(--control);height:var(--control);border-radius:50%;display:grid;place-items:center;font-size:9px;line-height:1;color:var(--soft);
+  background:color-mix(in srgb,var(--fg) 12%,transparent);cursor:pointer;flex:none;transition:all var(--t-out);border:0;padding:0;font-family:var(--font)}
+.wdot:hover{background:color-mix(in srgb,var(--accent) 65%,transparent);color:var(--fg)}
+.chip{display:inline-flex;align-items:center;gap:5px;height:var(--control);padding:0 9px;border-radius:calc(var(--control)/2);
+  border:1px solid var(--line);font-size:10px;color:var(--soft);white-space:nowrap}
+.chip.ok{color:var(--b-green);border-color:color-mix(in srgb,var(--success) 55%,transparent)}
+.chip.info{color:var(--b-blue);border-color:color-mix(in srgb,var(--b-blue) 55%,transparent)}
+#drawer{position:fixed;inset:48px;z-index:305;display:none;flex-direction:column;border-radius:var(--R);padding:20px;
+  background:color-mix(in srgb,var(--bg) 55%,transparent);backdrop-filter:blur(28px) saturate(1.05);
+  box-shadow:inset 0 1px 0 var(--glass-lip),inset 0 0 0 1px var(--glass-inner),0 30px 80px rgba(0,0,0,.6)}
+#drawer.open{display:flex;animation:popin var(--t-in) var(--ease-glass)}
+#drawer-grid{flex:1;overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(88px,1fr));gap:10px;align-content:start}
+.drawer-sec{grid-column:1/-1;font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:8px 2px 2px}
+.app-tile{position:relative;width:88px;height:88px;border-radius:14px;border:1px solid transparent;background:transparent;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;cursor:pointer;color:var(--soft);transition:all var(--t-out);padding:6px}
+.app-tile:hover{background:color-mix(in srgb,var(--accent) 50%,transparent);color:var(--fg)}
+.app-tile svg{width:32px;height:32px;flex:none}
+.app-tile .lbl{font-size:9px;line-height:1.25;text-align:center;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-all}
+body.minimized #stage{display:none}
+body.zen #topbar,body.zen #dock{display:none}
+.iconbtn{width:var(--control);height:var(--control);min-height:var(--control);padding:0;display:grid;place-items:center;border-radius:calc(var(--control)/2);flex:none;
+  background:var(--glass-fill);backdrop-filter:blur(18px);box-shadow:inset 0 1px 0 var(--glass-lip),inset 0 0 0 1px var(--glass-inner)}
+.iconbtn svg{width:10px;height:10px}
+#clock{font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+#stage{position:fixed;inset:calc(var(--bar) + var(--gap) + var(--gap)) var(--gap) calc(var(--dock) + var(--gap) + var(--gap)) var(--gap)}
+.pane{position:absolute;inset:0;border-radius:var(--panel);overflow:hidden;display:none;
+  background:var(--drawer-fill);backdrop-filter:blur(22px) saturate(1.05);
+  box-shadow:inset 0 1px 0 var(--glass-lip),inset 0 0 0 1px var(--glass-inner),0 18px 48px rgba(0,0,0,.45)}
+.pane.active{display:flex;flex-direction:column;animation:popin var(--t-in) var(--ease-glass)}
+@keyframes popin{from{transform:scale(.965);opacity:0}to{transform:scale(1);opacity:1}}
+.pane-head{display:flex;align-items:center;gap:var(--gap);padding:var(--inset) 12px;flex:none;
+  border-bottom:1px solid var(--line);min-height:calc(var(--bar) + var(--inset)*2)}
+.pane-head h2{font-size:16px;letter-spacing:-.01em}
+.pane-head .sub{color:var(--muted);font-size:10.5px}
+.pane-body{flex:1;overflow:auto;padding:12px}
+.pane-body.scroll{display:block}
+#dock{position:fixed;left:50%;bottom:var(--gap);transform:translateX(-50%);height:var(--dock);z-index:200;
+  display:flex;align-items:center;gap:var(--inset);padding:0 10px;
+  background:var(--glass-fill);backdrop-filter:blur(22px) saturate(1.05);
+  border-radius:calc(var(--dock)/2);
+  box-shadow:inset 0 1px 0 var(--glass-lip),inset 0 0 0 1px var(--glass-inner),inset 0 0 0 3px var(--glass-outline),0 18px 48px rgba(0,0,0,.5)}
+.docktile{position:relative;width:44px;height:44px;border-radius:14px;border:1px solid transparent;background:transparent;
+  display:grid;place-items:center;color:var(--soft);transition:all var(--t-out)}
+.docktile svg{width:24px;height:24px}
+.docktile:hover{background:color-mix(in srgb,var(--accent) 50%,transparent);color:var(--fg);transform:translateY(-3px)}
+.docktile.active{background:var(--fg);color:var(--bg)}
+.docktile.active::after{content:"";position:absolute;bottom:-5px;left:50%;transform:translateX(-50%);width:4px;height:4px;border-radius:50%;background:var(--cursor)}
+.docktile .tip{position:absolute;bottom:calc(100% + 10px);left:50%;transform:translateX(-50%);white-space:nowrap;
+  background:var(--card);border:1px solid var(--line);border-radius:var(--control);padding:3px 9px;font-size:10px;color:var(--fg);
+  opacity:0;pointer-events:none;transition:opacity var(--t-out)}
+.docktile:hover .tip{opacity:1}
+@media(max-width:1000px){#meshcount{display:none}}
+#mesh-viewport{position:absolute;inset:0;overflow:hidden;cursor:grab;user-select:none;touch-action:none;border-radius:inherit}
+#mesh-viewport:active{cursor:grabbing}
+#mesh-pan{position:absolute;top:0;left:0;transform-origin:0 0;width:3000px;height:3000px}
+#mesh-pan svg{position:absolute;inset:0;pointer-events:none}
+.ring{fill:none;stroke-width:2;stroke-dasharray:14 14}
+.meshline{stroke-width:1.4;fill:none;opacity:.55}
+.spoke{stroke-width:1;fill:none;opacity:.4;stroke-dasharray:4 7}
+.node{position:absolute;transform:translate(-50%,-50%);cursor:pointer;border-radius:var(--panel);
+  background:var(--glass-fill);backdrop-filter:blur(14px);
+  box-shadow:inset 0 1px 0 var(--glass-lip),inset 0 0 0 1px var(--glass-inner),0 10px 28px rgba(0,0,0,.5);
+  padding:10px 12px;transition:transform var(--t-out),box-shadow var(--t-out)}
+.node:hover{z-index:60;transform:translate(-50%,-50%) scale(1.05);box-shadow:inset 0 1px 0 var(--glass-lip),inset 0 0 0 1px var(--glass-inner),0 0 22px color-mix(in srgb,var(--cursor) 55%,transparent)}
+.node.focused{box-shadow:inset 0 1px 0 var(--glass-lip),inset 0 0 0 1px color-mix(in srgb,var(--cursor) 70%,transparent),0 0 26px color-mix(in srgb,var(--cursor) 45%,transparent)}
+.node .nm{font-weight:700;font-size:11.5px;letter-spacing:.02em;display:flex;align-items:center;gap:6px}
+.node .ds{font-size:9.5px;color:var(--muted);line-height:1.45;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.node .specs{font-size:9px;color:var(--soft);margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.marker{position:absolute;top:-11px;right:-11px;min-width:30px;height:22px;padding:0 5px;border-radius:7px;
+  display:grid;place-items:center;font-size:10px;font-weight:800;border:1px solid color-mix(in srgb,var(--fg) 50%,transparent)}
+.mk-blade{background:var(--b-blue);color:#fff}.mk-workload{background:var(--b-green);color:#0d1f16}
+.mk-vm{background:var(--cursor);color:#1a0a02}.mk-hw{background:var(--b-magenta);color:#fff}
+.mk-vpn{background:var(--accent);color:#fff;border-color:var(--line-strong)}
+.mk-dac{background:var(--earth);color:#fff}
+.n-blade{width:250px;border-left:4px solid var(--b-blue)}
+.n-workload{width:200px;border-left:4px solid var(--b-green)}
+.n-vm{width:200px;border-left:4px solid var(--cursor)}
+.n-hw{width:190px;border-left:4px solid var(--b-magenta)}
+.n-vpn{width:180px;border-left:4px solid var(--b-blue)}
+#hud-left,#hud-right{position:absolute;bottom:10px;z-index:80;display:flex;gap:var(--inset);align-items:center;max-width:calc(50% - 20px);min-width:0}
+#hud-left{left:10px}#hud-right{right:10px}
+body:has(#inspector.open) #hud-right{right:calc(min(var(--invphi),520px) + 12px)}
+.hud-pill{display:flex;align-items:center;gap:6px;height:var(--bar);padding:0 11px;border-radius:calc(var(--bar)/2);
+  background:var(--glass-fill);backdrop-filter:blur(18px);box-shadow:inset 0 1px 0 var(--glass-lip),inset 0 0 0 1px var(--glass-inner);
+  font-size:10px;color:var(--soft)}
+.layerbtn{height:var(--control);min-height:var(--control);padding:0 9px;border-radius:calc(var(--control)/2);font-size:9.5px;border:1px solid var(--line);background:transparent;color:var(--muted);white-space:nowrap}
+.layerbtn[aria-pressed=true]{background:color-mix(in srgb,var(--fg) 88%,var(--bg));color:var(--bg);border-color:transparent}
+.hudbtn{width:var(--control);height:var(--control);min-height:var(--control);padding:0;display:grid;place-items:center;border-radius:calc(var(--control)/2);
+  font-size:11px;line-height:1;background:transparent;color:var(--soft);border:1px solid var(--line);flex:none}
+.hudbtn:hover{background:color-mix(in srgb,var(--accent) 55%,transparent);color:var(--fg)}
+#zoombadge{font-weight:700;color:var(--fg);min-width:38px;text-align:center;font-variant-numeric:tabular-nums;flex:none}
+#inspector{position:absolute;top:0;right:0;bottom:0;width:min(var(--invphi),520px);z-index:90;display:flex;flex-direction:column;
+  background:var(--drawer-fill);backdrop-filter:blur(24px);border-left:1px solid var(--line);
+  transform:translateX(102%);transition:transform 300ms var(--ease-glass)}
+#inspector.open{transform:translateX(0)}
+#inspector .insp-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line)}
+#inspector .insp-body{flex:1;overflow:auto;padding:12px;display:flex;flex-direction:column;gap:10px}
+.card{background:var(--glass-fill);border-radius:var(--panel);padding:12px;
+  box-shadow:inset 0 1px 0 var(--glass-lip),inset 0 0 0 1px var(--glass-inner)}
+.card h3{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--soft);margin-bottom:6px}
+.kv{display:flex;justify-content:space-between;gap:10px;padding:3px 0;font-size:10.5px;border-bottom:1px solid var(--line)}
+.kv:last-child{border-bottom:0}
+.kv .k{color:var(--muted)}.kv .v{text-align:right;color:var(--fg)}
+.pre{background:color-mix(in srgb,var(--bg) 78%,black);border:1px solid var(--line);border-radius:12px;padding:9px 11px;
+  font-size:10px;line-height:1.5;overflow:auto;white-space:pre;color:var(--b-blue)}
+.tag{display:inline-flex;align-items:center;height:var(--control);padding:0 8px;border-radius:calc(var(--control)/2);
+  border:1px solid var(--line);font-size:9.5px;color:var(--soft);margin:2px 2px 0 0}
+.tag.permissive{color:var(--b-green);border-color:color-mix(in srgb,var(--success) 55%,transparent)}
+.tag.restrict{color:var(--b-yellow);border-color:color-mix(in srgb,var(--warning) 55%,transparent)}
+.tag.lane{color:var(--b-blue);border-color:color-mix(in srgb,var(--b-blue) 55%,transparent)}
+.grid{display:grid;gap:10px}
+.g2{grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr))}
+.g3{grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr))}
+.g4{grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr))}
+.sectiontitle{display:flex;align-items:baseline;gap:10px;margin:4px 0 2px}
+.sectiontitle h2{font-size:16px}
+.sectiontitle .sub{color:var(--muted);font-size:10.5px}
+canvas.chart{width:100%;height:235px;display:block;background:color-mix(in srgb,var(--bg) 78%,black);border:1px solid var(--line);border-radius:12px}
+table{width:100%;border-collapse:collapse;font-size:10.5px}
+th,td{text-align:left;vertical-align:top;padding:6px 10px 6px 0;border-bottom:1px solid var(--line)}
+th{color:var(--muted);font-weight:500;font-size:9.5px;text-transform:uppercase;letter-spacing:.06em}
+tr:hover td{background:color-mix(in srgb,var(--accent) 25%,transparent)}
+td.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.st{display:inline-block;padding:1px 7px;border-radius:999px;font-size:9px;border:1px solid var(--line)}
+.st.superseded{color:var(--b-yellow);border-color:color-mix(in srgb,var(--warning) 50%,transparent)}
+.st.retired{color:var(--b-red);border-color:color-mix(in srgb,var(--error) 50%,transparent)}
+.st.updated{color:var(--b-blue);border-color:color-mix(in srgb,var(--b-blue) 50%,transparent)}
+.st.retained{color:var(--b-green);border-color:color-mix(in srgb,var(--success) 50%,transparent)}
+.slider{appearance:none;-webkit-appearance:none;width:100%;height:4px;border-radius:2px;background:var(--line-strong);outline:none;margin:8px 0}
+.slider::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:16px;height:16px;border-radius:50%;background:var(--cursor);cursor:pointer;box-shadow:0 0 10px color-mix(in srgb,var(--cursor) 60%,transparent)}
+.kpi{display:flex;flex-direction:column;gap:2px}
+.kpi .big{font-size:16px;font-weight:700}
+.kpi .lbl{color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:.06em}
+.milestone{display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--line);font-size:10.5px}
+.milestone:last-child{border-bottom:0}
+.milestone .st{margin-left:auto}
+.stagebtn{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;text-align:left;min-height:0;
+  border-radius:var(--panel);padding:10px 12px;background:var(--glass-fill);border:1px solid var(--line)}
+.stagebtn:hover{border-color:var(--line-strong)}
+.stagebtn b{font-size:11px}.stagebtn span{font-size:9.5px;color:var(--muted)}
+#treebar{display:flex;flex-wrap:wrap;gap:var(--inset);align-items:center;padding:var(--inset) 12px;border-bottom:1px solid var(--line)}
+#treepre{flex:1;overflow:auto;margin:0;padding:12px;font-size:10px;line-height:1.4;color:var(--b-blue);white-space:pre}
+#treepre mark{background:color-mix(in srgb,var(--cursor) 55%,transparent);color:var(--fg);border-radius:3px}
+.plate{background:var(--glass-fill);border-radius:var(--panel);padding:14px;box-shadow:inset 0 1px 0 var(--glass-lip),inset 0 0 0 1px var(--glass-inner)}
+.plate svg{display:block;width:100%;height:auto}
+.pbox{fill:var(--card);stroke:var(--line-strong)}
+.ptxt{fill:var(--fg);font-family:var(--font);font-size:11px}
+.psub{fill:var(--muted);font-family:var(--font);font-size:9px}
+.pline{stroke:var(--b-blue);stroke-width:1.6;fill:none;stroke-dasharray:6 6;animation:dash 1.5s linear infinite}
+@keyframes dash{to{stroke-dashoffset:-24}}
+#ws{display:flex;flex-direction:column;height:100%}
+#wsbar{width:61.8%;max-width:1400px;height:38px;margin:10px auto 0;flex:none;display:flex;align-items:center;justify-content:space-between;
+  padding:0 16px;border-radius:19px;background:var(--glass-fill);backdrop-filter:blur(24px);
+  box-shadow:inset 0 1px 0 var(--glass-lip),inset 0 0 0 1px var(--glass-inner)}
+.dots{display:flex;gap:8px}
+.dots .dot{width:10px;height:10px;border-radius:50%}
+.dot.close{background:var(--error)}.dot.min{background:var(--warning)}.dot.max{background:var(--success)}
+#wsbar .title{font-size:11px;font-weight:700;letter-spacing:.04em;background:color-mix(in srgb,black 30%,transparent);
+  padding:4px 16px;border-radius:12px;border:1px solid var(--line)}
+#wsbody{flex:1;display:flex;gap:10px;padding:10px 12px 12px;min-height:0}
+.wspanel{background:var(--glass-fill);border-radius:var(--panel);display:flex;flex-direction:column;overflow:hidden;
+  box-shadow:inset 0 1px 0 var(--glass-lip),inset 0 0 0 1px var(--glass-inner)}
+#ws-chat{flex:0 0 var(--invphi)}
+#ws-canvas{flex:1}
+#ws-monitor{flex:0 0 var(--monitor);display:none}
+@media(min-width:1200px){#ws-monitor{display:flex}}
+.ws-head{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line);font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.07em}
+.ws-body{flex:1;overflow:auto;padding:12px;font-size:10.5px}
+.msg{padding:7px 10px;border-radius:12px;margin-bottom:6px;max-width:92%}
+.msg.me{background:color-mix(in srgb,var(--accent) 55%,transparent);margin-left:auto}
+.msg.ai{background:var(--glass-fill);box-shadow:inset 0 0 0 1px var(--glass-inner)}
+#ws-term{height:38%;flex:none;border-top:1px solid var(--line-strong);display:none;flex-direction:column;background:color-mix(in srgb,var(--bg) 78%,black)}
+#ws-term.open{display:flex}
+#ws-term .thead{display:flex;justify-content:space-between;padding:6px 12px;font-size:10px;color:var(--b-green);border-bottom:1px solid var(--line)}
+#ws-term pre{flex:1;overflow:auto;margin:0;padding:10px 12px;font-size:10px;color:var(--b-green)}
+.metricrow{display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--line);font-size:10px}
+.metricrow .bar{height:4px;border-radius:2px;background:var(--b-green)}
+#scrim{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:300;display:none}
+#scrim.open{display:block}
+#palette{position:fixed;left:50%;top:22%;transform:translate(-50%,-8px);width:min(640px,92vw);z-index:310;display:none;flex-direction:column;
+  border-radius:var(--panel);background:var(--drawer-fill);backdrop-filter:blur(28px);
+  box-shadow:inset 0 1px 0 var(--glass-lip),inset 0 0 0 1px var(--glass-inner),0 30px 80px rgba(0,0,0,.6);overflow:hidden}
+#palette.open{display:flex;animation:popin var(--t-in) var(--ease-glass)}
+#pal-input{border:0;border-bottom:1px solid var(--line);border-radius:0;min-height:48px;background:transparent;padding:0 16px;font-size:16px;outline:none}
+#pal-list{max-height:280px;overflow:auto;padding:6px}
+.pal-row{display:flex;align-items:center;gap:10px;height:40px;padding:0 12px;border-radius:12px;cursor:pointer;font-size:11.5px;color:var(--soft)}
+.pal-row:hover,.pal-row.sel{background:color-mix(in srgb,var(--accent) 65%,transparent);color:var(--fg)}
+.pal-row .kind{margin-left:auto;font-size:9px;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:1px 7px}
+#toast{position:fixed;right:calc(var(--gap) + 4px);bottom:calc(var(--dock) + var(--gap) + 10px);width:min(310px,86vw);z-index:320;
+  border-radius:var(--panel);padding:11px 13px;font-size:10.5px;display:none;
+  background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(24px);
+  box-shadow:inset 0 1px 0 var(--glass-lip),inset 0 0 0 1px var(--glass-inner),0 16px 44px rgba(0,0,0,.55)}
+#toast.show{display:block;animation:popin var(--t-in) var(--ease-glass)}
+#toast b{color:var(--cursor)}
+.simgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px}
+.simblade{border:1px solid var(--line);border-radius:12px;padding:8px;font-size:9.5px}
+/* nesting topology */
+.nestgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:var(--gap)}
+.ncard{border:1px solid var(--line-strong);border-radius:var(--R);background:rgba(0,0,0,.30);padding:10px;display:flex;flex-direction:column;gap:8px;position:relative;overflow:hidden}
+.ncard.off{border-color:var(--b-red)}
+.ncard::before{content:"BLADE";position:absolute;top:8px;right:10px;font-size:8px;letter-spacing:.14em;color:var(--muted);text-transform:uppercase}
+.nhead{display:flex;align-items:center;gap:6px;font-size:11px;flex-wrap:nowrap;white-space:nowrap;overflow:hidden}
+.nhead .nname{color:var(--soft);overflow:hidden;text-overflow:ellipsis}
+.nrole{margin-left:auto;font-size:8.5px;padding:1px 6px;border-radius:8px;border:1px solid var(--line-strong);color:var(--subtle);text-transform:uppercase;letter-spacing:.08em;flex:none}
+.nk3s{display:flex;align-items:center;gap:8px;font-size:9px;color:var(--muted);border:1px dashed var(--line);border-radius:10px;padding:4px 8px;flex-wrap:nowrap;overflow:hidden;white-space:nowrap}
+.nk3s .nklbl{color:var(--b-blue);font-weight:700;letter-spacing:.08em;text-transform:uppercase;font-size:8px;flex:none}
+.ntiles{display:flex;flex-direction:column;gap:4px;position:relative;padding-left:10px;border-left:2px solid var(--line-strong);margin-left:6px}
+.wtile{display:flex;align-items:center;gap:7px;border:1px solid var(--line);border-radius:10px;padding:4px 8px;font-size:9.5px;background:rgba(40,34,98,.55);position:relative}
+.wtile b{font-size:9.5px}
+.wtile .wmeta{display:flex;flex-direction:column;line-height:1.25;min-width:0;flex:1}
+.wtile .wmeta span{color:var(--muted);font-size:8.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wtile .wstate{font-size:8.5px;flex:none;color:var(--success);text-transform:uppercase;letter-spacing:.06em}
+.wtile.down{border-color:var(--b-red)}.wtile.down .wstate{color:var(--b-red)}
+.wtile.migrating,.wtile.teleport{border-color:var(--cursor);animation:nestpulse .8s var(--ease-glass) infinite}.wtile.migrating .wstate,.wtile.teleport .wstate{color:var(--cursor)}
+.wtile.degraded{border-color:var(--b-yellow)}.wtile.degraded .wstate{color:var(--b-yellow)}
+@keyframes nestpulse{0%,100%{box-shadow:0 0 0 0 rgba(243,92,21,0)}50%{box-shadow:0 0 0 3px rgba(243,92,21,.35)}}
+.wico{flex:none;width:16px;height:16px;display:grid;place-items:center;border-radius:5px;background:color-mix(in srgb,var(--accent) 60%,transparent);font-size:9px;color:var(--subtle)}
+.nempty{font-size:9px;color:var(--muted);padding:4px 2px}
+.ndac{font-size:8.5px;color:var(--b-brown);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.node.flying{z-index:60;box-shadow:0 0 0 2px var(--cursor),0 6px 24px rgba(0,0,0,.5)}
+.own{position:absolute;top:-10px;left:-10px;font-size:8.5px;font-weight:800;padding:1px 7px;border-radius:9px;color:#0d1f16;letter-spacing:.04em;box-shadow:0 0 0 1px rgba(0,0,0,.4);z-index:2}
+.simblade b{font-size:10.5px}
+.meter{height:5px;border-radius:3px;background:var(--line);margin:3px 0 6px;overflow:hidden}
+.meter i{display:block;height:100%;border-radius:3px;transition:width var(--t-out)}
+.simlog-line{padding:2px 0;border-bottom:1px solid var(--line);font-size:9.5px}
+.simlog-line:last-child{border-bottom:0}
+.node.migrating{box-shadow:inset 0 1px 0 var(--glass-lip),inset 0 0 0 1px color-mix(in srgb,var(--warning) 70%,transparent),0 0 22px color-mix(in srgb,var(--warning) 50%,transparent)}
+.node.down{opacity:.35;filter:grayscale(1)}
+.node.degraded{box-shadow:inset 0 1px 0 var(--glass-lip),inset 0 0 0 1px color-mix(in srgb,var(--warning) 55%,transparent)}
+.blkdot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;vertical-align:middle}
+
+</style>
+</head>
+<body>
+<header id="topbar">
+  <div class="island wtab" title="Window controls">
+    <button class="wdot" id="wc-close" title="Close">✕</button><button class="wdot" id="wc-min" title="Minimize">–</button><button class="wdot" id="wc-float" title="Float">□</button>
+  </div>
+  <div class="island status-island">
+    <span style="width:8px;height:8px;border-radius:50%;background:var(--cursor);box-shadow:0 0 8px var(--cursor);flex:none"></span>
+    <b style="font-size:12px;letter-spacing:.06em;text-transform:uppercase;flex:none">MiOS</b>
+    <span class="chip info">SSOT 0.3.0 · r12</span>
+    <span class="chip ok" id="meshcount">6 blades · 22 workloads</span>
+    <span id="clock">--:--</span>
+    <button class="iconbtn" id="palettebtn" title="Search (Ctrl+K)" aria-label="Search">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+    </button>
+  </div>
+  <div class="island wtab" title="App menu">
+    <button class="wdot" id="appmenubtn" title="Show Applications">⋯</button>
+  </div>
+</header>
+<main id="stage">
+  <section class="pane" id="pane-mesh" aria-label="Mesh topology">
+    <div id="mesh-viewport">
+      <div id="mesh-pan">
+        <svg viewBox="0 0 3000 3000" id="mesh-svg">
+          <circle cx="1500" cy="1500" r="680"  class="ring" stroke="rgba(61,107,168,0.45)"/>
+          <circle cx="1500" cy="1500" r="1140" class="ring" stroke="rgba(95,170,142,0.35)"/>
+          <circle cx="1500" cy="1500" r="1620" class="ring" stroke="rgba(157,118,96,0.35)" stroke-dasharray="3 16"/>
+          <g id="g-meshlines"></g><g id="g-spokes"></g><g id="g-hwlines"></g><g id="g-egress"></g><g id="g-packets"></g>
+        </svg>
+        <div class="node n-blade" id="p4-HUB" style="top:1500px;left:1500px;z-index:20;width:280px;text-align:center" data-entity="HUB">
+          <span class="marker mk-blade">HUB</span>
+          <div class="nm" style="justify-content:center">Headscale / WireGuard<br>Mesh VPN Backbone</div>
+          <div class="ds" style="text-align:center">100.64.0.0/10 · k3s etcd quorum<br>Tailscale svc:* invariant router</div>
+        </div>
+        <div id="host-blades"></div><div id="host-workloads"></div><div id="host-hw"></div><div id="host-vpn"></div>
+      </div>
+      <div id="hud-left" class="hud-pill">
+        <button class="layerbtn" data-layer="blade" aria-pressed="true">Blades</button>
+        <button class="layerbtn" data-layer="workload" aria-pressed="true">Workloads</button>
+        <button class="layerbtn" data-layer="vm" aria-pressed="true">VMs</button>
+        <button class="layerbtn" data-layer="hw" aria-pressed="true">DAC/DAT</button>
+        <button class="layerbtn" data-layer="vpn" aria-pressed="true">Egress</button>
+      </div>
+      <div id="hud-right" class="hud-pill">
+        <button class="hudbtn" id="zoom-out" aria-label="Zoom out" title="Zoom out">−</button>
+        <span id="zoombadge">34%</span>
+        <button class="hudbtn" id="zoom-in" aria-label="Zoom in" title="Zoom in">+</button>
+        <button class="hudbtn" id="btn-resetview" aria-label="Reset view" title="Reset view">⤢</button>
+      </div>
+      <aside id="inspector" aria-label="Inspector">
+        <div class="insp-head">
+          <div><div id="insp-title" style="font-size:14px;font-weight:700">Nothing focused</div>
+          <div id="insp-sub" style="font-size:10px;color:var(--muted)">Select a node on the mesh</div></div>
+          <button class="small" id="insp-close">Close</button>
+        </div>
+        <div class="insp-body" id="insp-body"></div>
+      </aside>
+    </div>
+  </section>
+  <section class="pane" id="pane-sim" aria-label="Ops simulation">
+    <div class="pane-head"><h2>Live Ops Simulation</h2><span class="sub">fleet state · migrations · failover · teleport & portal streams · AI token traffic</span></div>
+    <div class="pane-body scroll">
+      <div class="card" style="margin-bottom:10px;display:flex;flex-wrap:wrap;gap:var(--inset);align-items:center">
+        <button class="small primary" id="sim-toggle">Pause</button>
+        <button class="small" id="sim-speed">Speed ×1</button>
+        <span style="width:1px;height:20px;background:var(--line-strong)"></span>
+        <button class="small" id="sim-kill-wl">Fault workload</button>
+        <button class="small" id="sim-kill-blade">Down blade</button>
+        <button class="small" id="sim-egress">Egress outage</button>
+        <button class="small" id="sim-ai">AI burst</button>
+        <button class="small" id="sim-heal">Heal all</button>
+        <span class="chip" id="sim-clock">t+0s · ×1</span>
+        <span class="chip ok" id="sim-quorum-chip">quorum HEALTHY</span>
+      </div>
+      <div class="grid g2" style="margin-bottom:10px">
+        <div class="card"><h3>Blade telemetry (simulated)</h3><div id="sim-blades" class="simgrid"></div></div>
+        <div class="card"><h3>Quorum & egress</h3><div id="sim-quorum"></div><div id="sim-egress-state" style="margin-top:8px"></div></div>
+      </div>
+      <div class="card" style="margin-bottom:10px"><h3>MiOS AI lanes — streaming usage</h3><div style="overflow-x:auto"><table><thead><tr><th>Lane</th><th class="num">Port</th><th>Model</th><th>Phase</th><th class="num">tok/s</th><th class="num">tokens</th><th class="num">reqs</th></tr></thead><tbody id="sim-ai-body"></tbody></table></div></div>
+      <div class="card" style="margin-bottom:10px"><h3>Fleet workloads — runtime placement</h3><div style="overflow-x:auto"><table><thead><tr><th>Workload</th><th>Kind</th><th>Blade</th><th>State</th><th class="num">Uptime</th><th>Note</th></tr></thead><tbody id="sim-wl-body"></tbody></table></div></div>
+      <div class="card"><h3>Ops event log</h3><div id="sim-log" class="pre" style="max-height:220px;overflow:auto"></div></div>
+    </div>
+  </section>
+
+  <section class="pane" id="pane-nest" aria-label="Nesting topology">
+    <div class="pane-head"><h2>Blades ⊃ Nodes ⊃ Workloads</h2><span class="sub">live containment topology · tiles fly to their new blade on every migration / teleport / failover</span></div>
+    <div class="pane-body scroll">
+      <div class="card" style="margin-bottom:10px;display:flex;align-items:center;gap:var(--inset);flex-wrap:wrap">
+        <span class="tag lane">MiOS stack</span><span style="color:var(--muted)">⊃</span>
+        <span class="tag">Blade (physical host)</span><span style="color:var(--muted)">⊃</span>
+        <span class="tag">k3s node (voter / witness / worker)</span><span style="color:var(--muted)">⊃</span>
+        <span class="tag">⬢ container</span><span class="tag">⧉ pod</span><span class="tag">⚙ service</span><span class="tag">▣ VM</span>
+        <span style="color:var(--muted);font-size:9.5px;margin-left:auto">updates live with the simulation</span>
+      </div>
+      <div class="nestgrid" id="nest-grid"></div>
+    </div>
+  </section>
+
+  <section class="pane" id="pane-models" aria-label="Models lab">
+    <div class="pane-head">
+      <h2>Silicon Memory &amp; Decode Physics</h2>
+      <span class="sub">weights + KV + overhead vs blade caps · [llamacpp] lane physics</span>
+    </div>
+    <div class="pane-body scroll">
+      <div class="card" style="margin-bottom:10px">
+        <div class="grid g2" style="align-items:end">
+          <label style="display:flex;flex-direction:column;gap:6px">
+            <span class="kpi lbl">Blade / host profile</span>
+            <select id="host-select"></select>
+          </label>
+          <div>
+            <div style="display:flex;justify-content:space-between"><span class="kpi lbl">Context window</span><b id="ctx-label">32K tokens</b></div>
+            <input type="range" class="slider" id="ctx-slider" min="0" max="4" step="1" value="2">
+          </div>
+          <div>
+            <span class="kpi lbl">KV cache precision</span>
+            <div style="display:flex;gap:6px;margin-top:6px">
+              <button class="small kv-btn" data-kv="fp16" aria-pressed="false">FP16</button>
+              <button class="small kv-btn" data-kv="q8_0" aria-pressed="true">Q8_0</button>
+              <button class="small kv-btn" data-kv="q4_0" aria-pressed="false">Q4_0</button>
+            </div>
+          </div>
+        </div>
+        <div id="host-spec-banner" class="pre" style="margin-top:10px;color:var(--soft)"></div>
+      </div>
+      <div class="grid g2" style="margin-bottom:10px">
+        <div class="card"><h3>Memory footprint (GiB vs host cap)</h3><canvas class="chart" id="memChart" width="440" height="235"></canvas></div>
+        <div class="card"><h3>Autoregressive decode throughput (tok/s)</h3><canvas class="chart" id="tpsChart" width="440" height="235"></canvas></div>
+      </div>
+      <div class="card" style="margin-bottom:14px"><h3>Fit &amp; placement</h3>
+        <div style="overflow-x:auto"><table><thead><tr><th>Model</th><th class="num">Weights</th><th class="num">KV</th><th class="num">Total</th><th class="num">tok/s</th><th>Placement</th></tr></thead><tbody id="sim-table-body"></tbody></table></div>
+      </div>
+      <div class="sectiontitle"><h2>Assigned weights</h2><span class="sub">13 canonical open-weight selections · permissive-first</span></div>
+      <div class="grid g3" id="weights-grid" style="margin-bottom:14px"></div>
+      <div class="sectiontitle"><h2>mios.toml SSOT audit</h2><span class="sub">13 legacy model families → resolution</span></div>
+      <div class="card"><div style="overflow-x:auto"><table><thead><tr><th>#</th><th>Legacy family</th><th>SSOT keys</th><th>Verdict</th><th>Resolution</th><th>License</th><th>Note</th></tr></thead><tbody id="audit-table-body"></tbody></table></div></div>
+    </div>
+  </section>
+  <section class="pane" id="pane-quorum" aria-label="Quorum routing">
+    <div class="pane-head"><h2>Quorum &amp; Invariant Routing</h2><span class="sub">ADR-0031 · embedded-etcd k3s · svc:* naming</span></div>
+    <div class="pane-body scroll">
+      <div class="card" style="margin-bottom:10px"><h3>Invariant tailnet services</h3>
+        <div id="svc-chips"></div>
+        <p style="margin:8px 0 0;color:var(--muted);font-size:10.5px">One invariant address per shared service — browsers and IDE clients never hardcode machine hostnames. Apply Tailscale ACL <code>host_access=["*"]</code> before tagging any blade.</p>
+      </div>
+      <div class="grid g2" id="quorum-grid"></div>
+    </div>
+  </section>
+  <section class="pane" id="pane-tree" aria-label="ASCII stack">
+    <div class="pane-head"><h2>Contiguous System Stack &amp; Directory Topology</h2><span class="sub">repo-is-root ( / ≡ C:\ ) · 224-col</span></div>
+    <div id="treebar">
+      <input type="search" id="tree-find" placeholder="Find in ASCII (/var, kvmfr0, .archive)…" style="min-width:240px">
+      <button class="small" id="tree-zin">＋</button><button class="small" id="tree-zout">－</button>
+      <button class="small" id="tree-copy">Copy</button><button class="small" id="tree-dl">.TXT</button>
+      <span class="chip" id="tree-stats"></span>
+    </div>
+    <pre id="treepre"></pre>
+  </section>
+  <section class="pane" id="pane-plates" aria-label="Vector plates">
+    <div class="pane-head"><h2>Vector Plates</h2><span class="sub">lifecycle · AI request flow (SSOT ports) · architectural laws</span></div>
+    <div class="pane-body scroll" id="plates-body"></div>
+  </section>
+  <section class="pane" id="pane-workspace" aria-label="Sovereign workspace">
+    <div class="pane-head"><h2>3-Pane Sovereign Workspace</h2><span class="sub">golden shares 0.618 / 0.382 · monitor 0.236 · tmux workspace layout</span></div>
+    <div id="ws">
+      <div id="wsbar">
+        <div class="dots"><span class="dot close"></span><span class="dot min"></span><span class="dot max"></span></div>
+        <span class="title">MiOS — agent workspace</span>
+        <button class="small" id="ws-term-btn">Terminal</button>
+      </div>
+      <div id="wsbody">
+        <div class="wspanel" id="ws-chat">
+          <div class="ws-head">Scoped node chat · MIOS_AI_ENDPOINT</div>
+          <div class="ws-body" id="ws-chatlog"><div class="msg ai">OpenAI-compatible /v1 at <code>MIOS_AI_ENDPOINT</code> — any editor or CLI talks to the same local brain. No vendor account in the loop (Law 5).</div></div>
+          <div style="display:flex;gap:6px;padding:8px">
+            <input type="text" id="ws-chat-in" placeholder="Ask the focused blade…" style="flex:1;min-height:32px">
+            <button class="small primary" id="ws-chat-send">Run</button>
+          </div>
+        </div>
+        <div class="wspanel" id="ws-canvas">
+          <div class="ws-head">Canvas · repo-is-root</div>
+          <div class="ws-body" id="ws-canvas-body"></div>
+        </div>
+        <div class="wspanel" id="ws-monitor">
+          <div class="ws-head">Monitor</div>
+          <div class="ws-body" id="ws-monitor-body"></div>
+        </div>
+      </div>
+      <div id="ws-term"><div class="thead"><span>mios-dev · MiOS-DEV</span><span>ctrl+alt+shift+space summons</span></div><pre id="ws-term-out"></pre></div>
+    </div>
+  </section>
+  <section class="pane" id="pane-research" aria-label="Model research">
+    <div class="pane-head"><h2>mios_model_research — Verification Pipeline</h2><span class="sub">5-agent gate · primary-source SHA-256 enforcement</span></div>
+    <div class="pane-body scroll">
+      <div class="grid g4" style="margin-bottom:12px" id="kpi-grid"></div>
+      <div class="grid g2" style="margin-bottom:12px">
+        <div class="card"><h3>Project milestones (PROJECT.md)</h3><div id="milestones"></div></div>
+        <div class="card"><h3>5-stage verification &amp; SHA-256 pipeline</h3>
+          <div style="display:flex;flex-direction:column;gap:6px" id="stages"></div>
+          <div class="pre" id="stage-detail" style="margin-top:8px;color:var(--soft)">Select a stage…</div>
+        </div>
+      </div>
+      <div class="card"><h3>Isolation posture</h3>
+        <p style="margin:0;font-size:10.5px;color:var(--soft)">Strictly read-only on MiOS worktrees and live compute lanes. The SSOT auditor emits <code>mios.toml.dropin.toml</code> without touching locked worktrees; artifacts fetch atomically (<code>.part</code> → SHA-256 → rename) into <code>models.tsv</code>.</p>
+      </div>
+    </div>
+  </section>
+</main>
+<nav id="dock" aria-label="Dock"></nav>
+<div id="drawer" role="dialog" aria-label="App drawer"><div id="drawer-grid"></div></div>
+<div id="scrim"></div>
+<div id="palette" role="dialog" aria-label="Command palette">
+  <input type="text" id="pal-input" placeholder="Jump to view, blade, model…" autocomplete="off">
+  <div id="pal-list"></div>
+</div>
+<div id="toast" role="status"></div>
+<script type="text/plain" id="ascii-data">
+════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+                                                     ███╗   ███╗██╗ ██████╗ ███████╗   ███╗   ███╗ █████╗ ███████╗████████╗███████╗██████╗     ███╗   ███╗ █████╗ ██████╗                                                       
+                                                     ████╗ ████║██║██╔═══██╗██╔════╝   ████╗ ████║██╔══██╗██╔════╝╚══██╔══╝██╔════╝██╔══██╗    ████╗ ████║██╔══██╗██╔══██╗                                                      
+                                                     ██╔████╔██║██║██║   ██║███████╗   ██╔████╔██║███████║███████╗   ██║   █████╗  ██████╔╝    ██╔████╔██║███████║██████╔╝                                                      
+                                                     ██║╚██╔╝██║██║██║   ██║╚════██║   ██║╚██╔╝██║██╔══██║╚════██║   ██║   ██╔══╝  ██╔══██╗    ██║╚██╔╝██║██╔══██║██╔═══╝                                                       
+                                                     ██║ ╚═╝ ██║██║╚██████╔╝███████║   ██║ ╚═╝ ██║██║  ██║███████║   ██║   ███████╗██║  ██║    ██║ ╚═╝ ██║██║  ██║██║                                                           
+                                                     ╚═╝     ╚═╝╚═╝ ╚═════╝ ╚══════╝   ╚═╝     ╚═╝╚═╝  ╚═╝╚══════╝   ╚═╝   ╚══════╝╚═╝  ╚═╝    ╚═╝     ╚═╝╚═╝  ╚═╝╚═╝                                                           
+════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+                                                            MODULAR INFRASTRUCTURE OPERATING SYSTEM (MiOS) — MASTER CONTIGUOUS SYSTEM STACK & DIRECTORY TOPOLOGY MAP                                                            
+                                                 Canonical SSOT: ADR-0027 | ADR-0029 | ADR-0030 | Architectural Laws 1–20 | Git Overlay Invariant | 100% Volatile RAM Execution                                                 
+                                                           Baseline Git SHA: 392b8882 | Antigravity Master Hyper-Orchestrator | 426 CI Suites Passing @ HEAD 59a0fbdd                                                           
+════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+┌───────────────────────────────────────────────────────────────────────────────────────────────── THE SINGULAR SYSTEM AXIOM ──────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                                                                                                              │
+│                                                                             MiOS Root ≡ Root of C:\ (Windows) ≡ Root of / (Linux) ≡ Root of .git                                                                             │
+│                                                                                                                                                                                                                              │
+│  • The deployed host OS filesystem IS the Git repository: .git metadata resides directly at C:\.git and /.git.                                                                                                               │
+│  • Working tree overlays directly to ./ROOT with zero translation layers; full POSIX FHS tree projection.                                                                                                                    │
+│  • Strict Disjoint Namespaces: Windows host namespaces (C:\Windows, C:\Program Files, C:\Users) barred via '/*' in .gitignore.                                                                                               │
+│  • Bare store at .archive/ holds historical and retired surfaces on branch 'legacy' (sha256 packs; 0 tracked .tar archives per ADR-0030).                                                                                    │
+│  • Unified Kernel Images (UKI), declarative Quadlets, and neural SLMs derive deterministically from ONE singular root repository.                                                                                            │
+│                                                                                                                                                                                                                              │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+                                                                                                               │                                                                                                                
+                                                                                                               ▼                                                                                                                
+┌─────────────────────────────────────────────────────────────────────────────────────── THE FIVE LOAD-BEARING ARCHITECTURAL INVARIANTS ───────────────────────────────────────────────────────────────────────────────────────┐
+│  [01] /var PERSISTS BY DEFAULT      | On bootc/ostree systems, /var is persistent non-volatile LUKS2 storage, NOT a volatile tmpfs.                                                                                          │
+│                                     | Retains PostgreSQL + pgvector, VM disks, container graphs, and LoRA checkpoints across transactional updates.                                                                          │
+├──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│  [02] SIGNED UKI (NOT MOK DRIVER)   | Bootloader signing chain is strictly: shim -> systemd-boot -> signed UKI (Unified Kernel Image).                                                                                       │
+│                                     | Kernel command-line parameters (kargs) are cryptographically baked and sealed into the UKI itself.                                                                                     │
+├──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│  [03] VENUS vs CUDA VFIO LIMIT      | VirtIO 'venus' is strictly a Vulkan graphics protocol transport. It CANNOT execute guest CUDA calls.                                                                                   │
+│                                     | MicroVM CUDA compute requires whole-device VFIO hardware PCIe passthrough (vfio-pci driver binding).                                                                                   │
+├──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│  [04] DRIVER-FREE HOST GPU LIMIT    | Mediated GPU fractioning (mdevctl/SR-IOV) requires a physical host-side PF driver.                                                                                                     │
+│                                     | On driver-free host, whole-device passthrough via vfio-pci is the only supported option.                                                                                               │
+├──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│  [05] BLADE OWNS SILICON & HARDWARE | Bare-metal Blade owns NICs, radios, TPM 2.0, boot chain, and dGPUs. Hosted MiOS guest image runs as an                                                                                 │
+│                                     | obfuscated NIC-less guest. Fleet is 2–6 Blades forming one mesh Wi-Fi and HCI mesh VPN cluster.                                                                                        │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+═══════════════════════════════════════════════════════════════════════════════════ TIER 0 : BARE-METAL HARDWARE & BOOT MEDIA INITIALIZATION ═══════════════════════════════════════════════════════════════════════════════════
+                                                                                                               │                                                                                                                
+                                                       ┌───────────────────────────────────────────────────────┴────────────────────────────────────────────────────────┐                                                       
+                                                       ▼                                                                                                                ▼                                                       
+┌───────────────────────────────────── PHYSICAL BARE-METAL BLADE SILICON ─────────────────────────────────────┐  ┌────────────────────────────────────── DAY-0 BOOT MEDIA INITIALIZATION ──────────────────────────────────────┐
+│• Fleet Architecture: 2–6 Bare-Metal Blades linked via encrypted WireGuard mesh (Law 5 Invariant)            │  │• Boot Tether: USB Ventoy (EFI) / iPXE Network Boot Hook with zero persistent disk reliance                  │
+│• CPU Subsystem: x86_64 / AMD64 (EPYC / Ryzen 9 / Xeon) with AMD-V / VT-x + Nested KVM acceleration          │  │• Storage Identification: Matched via kernel command line label archisolabel=RESCUE1100                      │
+│• Memory Topology: 32 GiB / 64 GiB / 128 GiB ECC DDR5 Multi-Channel Banks with numa node interleaving        │  │• Early Loop-Mount: Media loop-mounted at /run/archiso/bootmnt in early userspace initramfs                  │
+│• PCIe Gen5 Subsystem: Discrete NVIDIA GeForce RTX 40-Series (Ada Lovelace) dGPU on isolated bus             │  │• Compressed Image: Contains full production airootfs.sfs read-only SquashFS compressed archive              │
+│• Network Silicon: Intel/Broadcom 10/25 GbE Dual NICs + Wi-Fi 7 / 6E AP-mode radio on each Blade             │  │• Integrity Check: Cryptographically verified against embedded UKI sha256 checksum at boot                   │
+│• Hardware TPM 2.0: Discrete SPI/LPC crypto module enforcing PCR measurement policy and key sealing          │  │• Ingestion Directive: Evaluates copytoram=y boot command line directive from UKI baked kargs                │
+│• Driver-Free Host Invariant: Host firmware boots with zero proprietary graphics drivers (nouveau/drm off)   │  │• Ejection Signal: Host unmounts physical storage media immediately upon tmpfs copy completion               │
+│• Mesh Connectivity: Each Blade functions as its own physical AP and WireGuard peer in cluster               │  │• Air-Gap Integrity: Detached hardware ensures zero host compromise from physical boot ports                 │
+└─────────────────────────────────────────────────────────────────────────────────────────────────────────────┘  └─────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+                                                       │                                                                                                                │                                                       
+                                                       └───────────────────────────────────────────────────────┬────────────────────────────────────────────────────────┘                                                       
+                                                                                                               ▼                                                                                                                
+┌────────────────────────────────────────────────────────────────────────────────────────── STAGE 2 : RAM INGESTION & MEDIA EJECTION ──────────────────────────────────────────────────────────────────────────────────────────┐
+│  • Allocate in-memory volatile tmpfs at /run/archiso/copytoram with dynamic sizing headroom                                                                                                                                  │
+│  • Ingest entire compressed SquashFS archive (airootfs.sfs) directly into host physical RAM                                                                                                                                  │
+│  • Issue SCSI eject to boot USB / detach physical iPXE network cable immediately after copy                                                                                                                                  │
+│  • 100% Volatile Execution: Host retains ZERO persistent disk reliance; running entirely out of RAM                                                                                                                          │
+│  • Immutable Runtime: Any tamper, mutation, or malware injection vanishes completely upon reboot                                                                                                                             │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+════════════════════════════════════════════════════════════════════════════════════ TIER 1 : BARE-METAL HOST & RAM HYPERVISOR (copytoram) ═════════════════════════════════════════════════════════════════════════════════════
+                                                                                                               │                                                                                                                
+                                   ┌───────────────────────────────────────────────────────────────────────────┼───────────────────────────────────────────────────────────────────────────┐                                    
+                                   ▼                                                                           ▼                                                                           ▼                                    
+┌───────────────────── RAM OVERLAYFS MOUNT STACK ──────────────────────┐    ┌────────────────── DETERMINISTIC MEMORY FORMULATION ──────────────────┐    ┌────────────────── VFIO PASSTHROUGH & KVMFR IVSHMEM ──────────────────┐
+│• lowerdir: /run/archiso/airootfs (SquashFS loop)                     │    │• Formula: M_total = M_tmpfs_root + M_kernel_slab                     │    │• Early isolation: vfio-pci.ids=10de:2782,10de:22bc                   │
+│• upperdir: /run/archiso/cowspace/upperdir(tmpfs)                     │    │           + M_host_reserve + M_zram + M_guest                        │    │• Host driver-free: nouveau/nvidia-drm blacklisted                    │
+│• workdir : /run/archiso/cowspace/workdir (tmpfs)                     │    │• 32 GiB Host:  1.2G tmpfs | 2.0G res | 24G guests                    │    │• Looking Glass DKMS: kvmfr.ko compiled into RAM                      │
+│• Runtime rootfs: Ephemeral OverlayFS in RAM                          │    │• 64 GiB Host:  1.5G tmpfs | 3.5G res | 50G guests                    │    │• Shared memory device: /dev/kvmfr0 (128 MB DMA)                      │
+│• Compressed swap: /dev/zram0 (zstd compression)                      │    │• 128 GiB Host: 2.0G tmpfs | 6.0G res |104G guests                    │    │• Zero-copy display pipeline: Direct3D to Looking                     │
+│• Clean reset: Zero state leakage across reboots                      │    │• Dynamic zram swap ensures burst headroom                            │    │  Glass frame client (<1 ms frame latency @ 4K)                       │
+│• Read-only substrate guarantees zero persistence                     │    │• Guarantees absolute host immunity from VM OOM                       │    │• Whole-device passthrough retains bare-metal FPS                     │
+└──────────────────────────────────────────────────────────────────────┘    └──────────────────────────────────────────────────────────────────────┘    └──────────────────────────────────────────────────────────────────────┘
+════════════════════════════════════════════════════════════════════════════════ TIER 2 : INTERMEDIATE MEDIATOR VM ([blade], [blade.reconcile]) ════════════════════════════════════════════════════════════════════════════════
+                                   │                                                                           │                                                                           │                                    
+                                   └───────────────────┬───────────────────────────────────────────────────────┴────────────────────────────────────────────────────────┬──────────────────┘                                    
+                                                       ▼                                                                                                                ▼                                                       
+┌──────────────────────────────────── HCI MESH VPN & CLUSTER COORDINATOR ─────────────────────────────────────┐  ┌─────────────────────────────────── LOOKING GLASS RELAY & GPU ARBITRATION ───────────────────────────────────┐
+│• Headscale Coordinator (:8085): Central coordination service for peer VPN mesh                              │  │• Looking Glass B7 Relay Daemon: Ingests raw video frames from /dev/kvmfr0 DMA                               │
+│• WireGuard Point-to-Point Mesh: Cryptographic peer tunnels spanning all Blades                              │  │• Ultra-low latency display delivery: 4K 120 FPS WebRTC / desktop stream                                     │
+│• Ceph Distributed Pool: Replicated NVMe storage across Blades for VM image state                            │  │• Dynamic GPU Reconciler Loop: miosd blade.reconcile arbitration engine                                      │
+│• Pacemaker & Corosync: High-availability cluster quorum & split-brain fencing                               │  │• Arbitrates physical RTX dGPU between heavy vLLM / SGLang AI batch training                                 │
+│• Guest k3s Control Plane (:8450): Distributed container runtime across cluster                              │  │  workloads and Tier 3 Windows Gaming VM on demand with zero bus collisions                                  │
+│• Dual 10/25 GbE Inter-Blade Routing: Line-rate cluster synchronization datapath                             │  │• Audio Stream: Zero-latency PipeWire inter-VM audio bridge and virtual sinks                                │
+│• Ephemeral Gateway: Bridges isolated guest VMs to physical cluster networking                               │  │• Hardware Obfuscation: Guest plane never accesses raw Blade hardware directly                               │
+└─────────────────────────────────────────────────────────────────────────────────────────────────────────────┘  └─────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+═════════════════════════════════════════════════════════════════════════════ THE SINGULAR ROOT REPOSITORY & LIVE RUNNING SYSTEM TREES (/ ≡ C:\) ════════════════════════════════════════════════════════════════════════════
+                                                       │                                                                                                                │                                                       
+                                                       ▼                                                                                                                ▼                                                       
+┌────────────────────────────── LINUX SYSTEM ROOT & LIVE RUNTIME TREE (/) ─────────────────────────────────┐  ┌───────────────────────────────── WINDOWS HOST DEVELOPMENT PROJECTION (C:\) ─────────────────────────────────┐
+│/                                            [System Root & Working Tree ./ROOT]                             │  │C:\                                          [System Root & Working Tree ./ROOT]                             │
+│├── /.git/                                   [Root Git Engine directly at /]                                 │  │├── C:\.git\                                 [Root Git Engine directly at C:\]                               │
+││   ├── config                               [core.autocrlf=false, safe.directory=*]                         │  ││   ├── config                               [core.symlinks=false, filemode=false]                           │
+││   ├── HEAD                                 [refs/heads/mios-integration @ 392b8882]                        │  ││   ├── HEAD                                 [refs/heads/mios-integration @ 392b8882]                        │
+││   ├── index                                [Sparse index tracking system platform]                         │  ││   └── index                                [Synchronized 1:1 with Linux root index]                        │
+││   └── worktrees/                           [Parallel Sub-Swarm Worktree Lanes]                             │  │├── C:\.archive\                             [Git-Native Bare Store Mirror beside .git]                      │
+││       ├── feat/assign_018-hardcode/        [Regex lookarounds & systemd bare ports]                        │  ││   ├── HEAD                                 [refs/heads/legacy]                                             │
+││       ├── feat/assign_019-netkeys/         [[network] & [ports.*_internal] SSOT keys]                      │  ││   └── objects\pack\*.pack                  [Sha256 packfiles storing 603+ dotfiles]                        │
+││       ├── feat/assign_021-mypy/            [Hermetic pyproject.toml & mypy gate]                           │  │├── [PROTECTED HOST NAMESPACES]               [STRICT /* BLOCK-ALL RULE IN .gitignore]                       │
+││       ├── feat/assign_023-pipetests/       [AST use-before-def & CRDT convergence]                         │  ││   │   (Root C:\.gitignore enforces '/*' block-all; host Windows OS namespaces barred)                      │
+││       └── feat/assign_025-arbiter/         [[ports].arbiter default fail-closed]                           │  │├── C:\Windows\                          [Protected Host Operating System Binaries]                      │
+│├── /.archive/                               [Git-Native Bare Store beside .git]                             │  │├── C:\Program Files\                    [Protected 64-bit Application Store]                            │
+││   ├── HEAD                                 [refs/heads/legacy]                                             │  │├── C:\Program Files (x86)\              [Protected 32-bit Application Store]                            │
+││   ├── objects/pack/*.pack                  [Sha256 packs of 603+ folded root dotfiles]                     │  │├── C:\ProgramData\                      [Protected Shared Application State]                            │
+││   └── ADR-0030 Conformance                 [ZERO tracked .tar or .zip archives in tree]                    │  │└── C:\Users\                            [Protected Host User Profiles & AppData]                        │
+│├── /proc/ & /sys/                           [LIVE KERNEL 7.2, CGROUPV2 & IOMMU TOPOLOGY]                    │  │├── C:\proc\ (WSL2 / Hyper-V Enlightenments) [LIVE GUEST KERNEL & VMBUS PROJECTION]                         │
+││   ├── /proc/1/ (systemd PID 1)             [bootc-staged composefs root + kargs sealed]                    │  ││   ├── vmbus / hvsocket (:8700/:8720)       [Zero-copy host-to-guest agent-pipe bridge]                     │
+││   ├── /sys/kernel/iommu_groups/{12..18}/   [vfio-pci isolated RTX 4090 / 3060 Ti groups]                   │  ││   ├── dxcore / d3d12                       [Hardware GPU-PV / Looking Glass B7 capture]                    │
+││   ├── /sys/fs/cgroup/machine.slice/        [QEMU/KVM VMs + rootless Podman Quadlet slices]                 │  ││   └── wslg / wayland-0                     [Seamless Surfer & Quickshell window surface]                  │
+││   └── /sys/fs/bpf/tetragon/                [eBPF out-of-process syscall & file-open hooks]                 │  │├── C:\run\                                  [WSL2 / Hyper-V Runtime Socket & CDI Mirror]                    │
+│├── /run/                                    [LIVE VOLATILE RUNTIME & KERNEL IPC STATE]                      │  ││   ├── mios-agent-pipe.socket               [Named pipe / UNIX relay to WSL2 mios-rig]                      │
+││   ├── archiso/copytoram/airootfs.sfs       [100% RAM-resident SquashFS rootfs image]                       │  ││   └── cdi\nvidia.yaml                      [Container Device Interface GPU spec]                          │
+││   ├── archiso/cowspace/{upperdir,workdir}  [Ephemeral tmpfs CoW overlay layer]                           │  │├── C:\usr\                                  [Mirrored FHS Projections directly on C:\]                      │
+││   ├── user/1000/podman/podman.sock         [Rootless Quadlet engine (W0–W16, W19, W21)]                      │  ││   ├── share\mios\mios.toml                 [Authoritative SSOT 0.3.0 Mirror]                               │
+││   ├── mios-agent-pipe.socket               [UNIX SO_PEERCRED socket (:8700)]                                │  ││   ├── share\mios\templates\                [Canonical Scaffolding Templates (Law 16)]                      │
+││   ├── cdi/{nvidia.yaml,amd-rocm.yaml}      [Generated Container Device Interface specs]                     │  ││   ├── share\mios\ai\system.md              [Canonical Shared Agent Prompt for all]                         │
+││   └── wireguard/wg0.sock                   [Headscale / WireGuard 100.64.0.0/10 control]                    │  ││   ├── libexec\mios\mios-mcp-server.exe     [Win32 Built MCP Server Gateway Binary]                         │
+│├── /dev/                                    [LIVE SILICON, VFIO, IVSHMEM & DAC/DAT NODES]                   │  ││   └── share\containers\systemd\*.container [Quadlet Declarative Service Manifests]                         │
+││   ├── /dev/vfio/{12,13} & /dev/vfio/vfio   [Isolated RTX 4090 / 3060 Ti PCIe IOMMU groups]                 │  │├── C:\etc\                                  [Machine Configuration Mirror on C:\]                           │
+││   ├── /dev/kvmfr0                          [128 MB Looking Glass B7 IVSHMEM DMA framebuffer]               │  ││   ├── mios\install.env                     [Host-local install flags & machine UUID]                       │
+││   ├── /dev/dri/renderD128 & /dev/kfd       [RDNA2 / Vega8 Vulkan & ROCm compute nodes]                     │  ││   ├── mios\secrets.env                     [Host machine secrets (Mode 0600)]                              │
+││   ├── /dev/tpmrm0 & /dev/zram0             [Hardware TPM 2.0 + zstd-compressed RAM swap]                   │  ││   └── pki\                                 [WireGuard public keys, host certificates]                      │
+││   └── /dev/bus/usb/ & /dev/snd/            [USBGuard DAC/DAT & PipeWire low-latency audio]                 │  ││       (Shadow credential file strictly excluded on Windows development host)                               │
+│├── /usr/                                    [Immutable Composefs FHS Base — Read-Only]                      │  │├── C:\var\                                  [Mirrored Persistent Subsystems on C:\]                         │
+││   ├── share/mios/                          [Single Source of Truth (SSOT) Manifests]                       │  ││   ├── lib\mios\finetune\                   [LoRA datasets, tokenizers, checkpoints]                        │
+││   │   ├── mios-hardcode-lint               [Static binary scanning dates & bare ports]                     │  ││       ├── qwen3-30b-a3b-q4_k_m.gguf        [Flagship 3.3B-active MoE weights]                              │
+││   │   └── mios-mcp-server                  [Unified MCP gateway to system verbs]                           │  ││       └── qwen3-embedding-0.6b.gguf        [768d MRL pgvector lockstep weights]                          │
+││   ├── lib/systemd/system/                  [Immutable Platform Systemd Units]                              │  │└── [NESTED SUB-REPOSITORIES AT LINUX-EQUIVALENT ROOT PATHS]                                                 │
+││   │   ├── mios-node.service                [Mesh state synchronizer & cluster daemon]                      │  │    ├── C:\-dev-loop\                         [Multi-Harness Dev-Loop Orchestrator]                          │
+││   │   ├── mios-agent-pipe.socket           [UNIX peercred domain socket on :8700]                          │  │    │   ├── AGENTS.md                        [Universal Harness Neutrality Contract]                         │
+││   │   └── hermes-worker.service            [Cognitive loop autonomous agent worker]                        │  │    │   ├── skills/dev-loop/                 [Multi-harness engineering loop engine]                         │
+││   ├── share/containers/systemd/            [All 22 Declarative Quadlets & VM Units]                        │  │    │   └── tests/                           [Two-sided verification test suites]                            │
+││   │   ├── mios-agent-pipe.container        [W0 Master Cognitive Router (:8700)]                            │  │    ├── C:\MiOS\                             [Primary Operating System Root Overlay]                         │
+││   │   ├── mios-hermes.container            [W1 OpenAI Tool-Loop Gateway (:8720)]                           │  │    │   ├── mios.toml                        [Authoritative System SSOT Manifest]                            │
+││   │   ├── mios-llm-light.container         [W2 llama-swap Dynamic Proxy (:8500)]                           │  │    │   ├── src/mios-rs/                     [Static Compiled Rust Tooling]                                  │
+││   │   ├── mios-llm-heavy.container         [W5/W6 SGLang llm_heavy (:8520)]                                │  │    │   └── tools/sync-generated.sh          [Projection Synchronizer Engine]                                │
+││   │   ├── mios-pgvector.container          [W10 PostgreSQL 17 + pgvector (:5432)]                          │  │    ├── C:\mios-bootstrap\                   [Nested Bootstrap Repository (Installer)]                       │
+││   │   ├── mios-whisper-tts.pod             [W11 Whisper v3-Turbo + W12 Kokoro-82M]                         │  │    │   ├── bootstrap.ps1 & bootstrap.sh     [Day-1 Automated Provisioner Engine]                            │
+││   │   └── mios-webtools.pod                [W13 SearXNG (:8800), crawl4ai, firecrawl]                      │  │    │   ├── profiles/                        [Phase 0..4 Layering Configs]                                   │
+││   ├── lib/bootc/bound-images.d/            [Baked OCI Container Images (Law 3)]                            │  │    │   └── disk/                            [Partitioning, LUKS & Btrfs engine]                             │
+││   │   ├── mios-micro-1.5b.json             [Bound resident SLM layer (Qwen3 / LFM2)]                       │  │    ├── C:\mios-micro\                       [Nested Resident Neural Model Repository]                       │
+││   │   └── llama-swap.json                  [Bound dynamic local model swapper layer]                       │  │    │   ├── dataset/                         [Four-pillar SFT training corpus]                               │
+││   └── lib/mios/agent-pipe/                 [Cognitive Gateway & PDP Safety Policy]                         │  │    │   └── weights/                         [1.5B–1.7B GGUF quantized model weights]                        │
+││       ├── server.py                        [FastAPI gateway connecting agent loops]                        │  │    └── C:\MiOS-RnD\                         [Nested Hypervisor R&D Repository]                              │
+││       └── mios_pipe/access/policy.py       [PDP fail-closed safety gate on port :8760]                     │  │        ├── ventoy/ & pxe/                   [Ventoy & iPXE Network Boot Blueprints]                         │
+│├── /etc/                                    [Machine-Local Configuration & PKI]                             │  │        └── vfio/                            [PCIe Passthrough XML Profiles]                                 │
+││   ├── mios/install.env & secrets.env       [Mode 0600 machine secrets & UUID token]                        │  │                                                                                                             │
+││   ├── systemd/system/                      [Host-local drop-ins & kargs.d overrides]                       │  │                                                                                                             │
+││   └── shadow                               [Default 'mios' account EXPIRED (lastchg=0)]                    │  │                                                                                                             │
+│├── /var/                                    [Persistent Stateful Data — INVARIANT 1]                        │  │                                                                                                             │
+││   ├── lib/mios/finetune/                   [LoRA checkpoints, SFT datasets, tokenizers]                    │  │                                                                                                             │
+││   ├── lib/containers/storage/              [Podman container layer graph & volumes]                        │  │                                                                                                             │
+││   ├── lib/postgresql/17/data/pg_vector/    [Persistent 768d MRL vector embeddings]                         │  │                                                                                                             │
+││   ├── roothome/                            [Persistent administrator home directory]                       │  │                                                                                                             │
+││   └── log/journal/                         [Binary systemd system & audit journals]                        │  │                                                                                                             │
+│├── /home/kabu/                              [Operator Mutable State & User Override Layer]                  │  │                                                                                                             │
+││   ├── .config/mios/mios.toml               [Priority-1 User SSOT Override (Law 01)]                         │  │                                                                                                             │
+││   └── .local/share/containers/storage/     [Rootless Quadlet image & volume overlay]                       │  │                                                                                                             │
+│└── /srv/                                    [Served System Data & Heavy Weights]                            │  │                                                                                                             │
+│    ├── models/llamacpp/                     [qwen3-30b-a3b.gguf, qwen3-embed-0.6b.gguf]                   │  │                                                                                                             │
+│    └── storage/ceph/                        [Ceph distributed object chunks & journals]                     │  │                                                                                                             │
+└─────────────────────────────────────────────────────────────────────────────────────────────────────────────┘  └─────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+═════════════════════════════════════════════════════════════════════════════ ATTACHMENT & INFRASTRUCTURE BAYS (Storage, Network, PCIe, Security) ═════════════════════════════════════════════════════════════════════════════
+                                                       │                                                                                                                │                                                       
+                          ┌────────────────────────────┴───────────────────────────┐                                                        ┌───────────────────────────┴────────────────────────────┐                          
+                          ▼                                                        ▼                                                        ▼                                                        ▼                          
+┌───────────── BAY A: STORAGE VOLUMES ──────────────┐    ┌───────────── BAY B: VIRTUAL NETWORKS ─────────────┐    ┌────────────── BAY C: PCIE HARDWARE ───────────────┐    ┌──────────── BAY D: SECURITY & CRYPTO ─────────────┐
+│• /dev/nvme0n1p1 : EFI FAT32 Boot                  │    │• br0 : 100 Gbps VirtIO cluster bridge             │    │• Group 01: [10de:2782] RTX dGPU                   │    │• Hardware TPM 2.0: PCR policy sealing             │
+│• /dev/nvme0n1p2 : LUKS2 Encrypted /var            │    │• wg0 : WireGuard inter-Blade cluster mesh         │    │  (bound to vfio-pci for guest plane)              │    │• Secure Boot: Custom signed UKI certs             │
+│• tmpfs : In-memory copytoram rootfs               │    │• virbr0 : Outbound NAT hypervisor bridge          │    │• Group 02: [10de:22bc] HDMI/DP Audio              │    │• PDP Arbiter: Port :8760 fail-closed              │
+│• /dev/kvmfr0 : 128 MB IVSHMEM DMA buffer          │    │• /run/mios-agent-pipe.socket : UNIX               │    │• Group 03: [144d:a80a] NVMe PCIe Storage          │    │• Expired Shadow: Default lastchg=0                │
+│• Ceph Pool : Distributed block storage            │    │  peercred domain socket (:8700)                   │    │• Group 04: [8086:15f2] 2.5GbE Dual NICs           │    │• Bare Store: 0 tracked tarball bloat              │
+│  for shared, resilient VM images                  │    │• OVS / Linux bridge datapaths                     │    │• Group 05: [14e4:43a0] Wi-Fi 7 Radio              │    │• Disjoint .gitignore: /* blocks host              │
+│• Persistent state strictly on /var                │    │• Mesh Wi-Fi 7 / 6E AP hardware links              │    │• Isolated IOMMU groups; clean pass                │    │• Zero plain credentials in logs or git            │
+└───────────────────────────────────────────────────┘    └───────────────────────────────────────────────────┘    └───────────────────────────────────────────────────┘    └───────────────────────────────────────────────────┘
+═════════════════════════════════════════════════════════════════════════════ DERIVATION ENGINE : SINGULAR ROOT REPOSITORY TO PRODUCTION ARTIFACTS ═════════════════════════════════════════════════════════════════════════════
+                          │                                                        │                                                        │                                                        │                          
+                          ▼                                                        ▼                                                        ▼                                                        ▼                          
+┌────────── 1. BOOTABLE IMMUTABLE UKI OS ───────────┐    ┌───────────── 2. OCI RUNTIME QUADLETS ─────────────┐    ┌───────── 3. RESIDENT AI SLM (mios-micro) ─────────┐    ┌─────────── 4. .archive/ BARE GIT STORE ───────────┐
+│• shim -> systemd-boot -> Signed UKI               │    │• Declarative Quadlets auto-gen units              │    │• mios-micro:1.5b local neural engine              │    │• Bare git store beside .git metadata              │
+│• Unified Kernel Image (Law 2 Invariant)           │    │• mios-searxng (:8800) privacy proxy               │    │• SFT-tuned directly from system SSOT              │    │• Branch 'legacy' with sha256 packs                │
+│• Cryptographically sealed userspace               │    │• mios-webtools.pod (Firecrawl/Crawl4AI)           │    │• Sub-250ms triage for journald events             │    │• Houses 603+ folded root dotfiles                 │
+│• Kernel arguments (kargs) baked-in                │    │• mios-pgvector (:8600) DB container               │    │• OpenAI-compatible JSON API surface               │    │• Zero tracked .tar or .zip archive bloat          │
+│• Atomic bootc ostree updates                      │    │• Bound images pre-baked into host image           │    │• llama-swap dynamic memory swapper                │    │• Restored instantly via git checkout              │
+│• greenboot watchdog health rollback               │    │  storage graph (Law 3 Invariant)                  │    │• Hardware accelerated via RTX dGPU                │    │• ADR-0030 non-expanding file budget               │
+│• Zero runtime tampering possible                  │    │• Isolated network namespaces                      │    │• High-throughput local reasoning                  │    │• Complete immutable version history               │
+└───────────────────────────────────────────────────┘    └───────────────────────────────────────────────────┘    └───────────────────────────────────────────────────┘    └───────────────────────────────────────────────────┘
+═════════════════════════════════════════════════════════════════════════════ LOCAL INFERENCE & COGNITIVE REASONING SUBSYSTEM (Local Neural Stack) ═════════════════════════════════════════════════════════════════════════════
+                          │                                                        │                                                        │                                                        │                          
+                          └────────┬───────────────────────────────────────────────┬───────────────────────────┴────────────────────────────┬───────────────────────────────────────────────┬────────┘                          
+                                   ▼                                                                           ▼                                                                           ▼                                    
+┌──────────────────── LOCAL INFERENCE ENGINE LANES ────────────────────┐    ┌─────────────── COGNITIVE BROKER & PDP SAFETY ARBITER ────────────────┐    ┌────────────── UNIFIED VECTOR MEMORY & AGENT DISCOVERY ───────────────┐
+│• Primary Engine: mios-llm-light (:8500) via llama-swap proxy         │    │• Cognitive Gateway: agent-pipe (:8700) over UNIX peercred socket     │    │• Vector Datastore: mios-pgvector (:5432) containerized Quadlet       │
+│• Dynamic GGUF auto-swapper behind unified /v1/chat/completions       │    │• Hermes Gateway: MiOS-Hermes (:8720) OpenAI-compatible agent loop    │    │• Schema Storage: sessions, agent events, tool calls, scratch         │
+│• Dynamic KV-paging per session; local Qwen3-Embedding-0.6B (768d)    │    │• Policy Arbiter: [ports].arbiter (:8760), fail-closed PDP gate       │    │• Vector Recall: finished Q+A knowledge base via 768d MRL embeddings  │
+│• Resident Coder: mios-opencode (Qwen3-Coder-30B-A3B / Devstral)      │    │• Peer Credentials: SO_PEERCRED validates host UID/GID across hops    │    │• Persistent Substrate: /var/lib/containers/storage/ on LUKS2         │
+│• GPU Lanes: mios-llm-heavy (SGLang/vLLM :8520)                       │    │• Host/Origin Validation: blocks DNS rebinding & CSRF attacks         │    │• Privacy Search Proxy: SearXNG (:8800) in mios-webtools.pod          │
+│• VRAM-gated execution: dynamically loaded on batch demand            │    │• Prompt Defenses: audit mode with provenance_taint = true            │    │• Real-Time Triage: mios-micro:1.5b sub-250ms triage for journal      │
+│• Local AI Invariant: zero cloud egress; resolves locally (Law 5)     │    │• Strict SSOT Mapping: routes 100+ system verbs in mios.toml          │    │• Native Keyrings: secrets queried via kernel keyring (no leaks)      │
+└──────────────────────────────────────────────────────────────────────┘    └──────────────────────────────────────────────────────────────────────┘    └──────────────────────────────────────────────────────────────────────┘
+══════════════════════════════════════════════════════════════════════════════ TIER 3 : DEDICATED WORKLOAD GUEST DOMAINS & COGNITIVE SWARM FLEET ═══════════════════════════════════════════════════════════════════════════════
+                                   │                                                                           │                                                                           │                                    
+                                   └───────────────────┬───────────────────────────────────────────────────────┴────────────────────────────────────────────────────────┬──────────────────┘                                    
+                                                       ▼                                                                                                                ▼                                                       
+┌───────────────────────────────── TIER 3A: IMMUTABLE AI WORKSTATION DOMAIN ──────────────────────────────────┐  ┌────────────────────────────────── TIER 3B: TUNED WINDOWS 11 GAMING GUEST ───────────────────────────────────┐
+│• Filesystem Root: / (Workstation Rootfs) via bootc composefs & ostree immutability                          │  │• OS Flavor: CompactOS debloated Windows 11 with signed Red Hat VirtIO WHQL drivers                          │
+│• Local LLM Orchestrator: llama-swap proxy engine on port :8500 (GGUF model paging)                          │  │• Dedicated GPU: Whole-device NVIDIA RTX 40-Series passthrough via vfio-pci                                  │
+│• Resident Neural Model: mios-micro:1.5b (<250ms triage & system command synthesis)                          │  │  (zero virtualization overhead; raw bare-metal graphics & DirectX compute performance)                      │
+│• Relational Vector Memory: PostgreSQL 17 + pgvector on port :5432 (768d MRL recall)                         │  │• Virtual TPM: swtpm emulated discrete TPM 2.0 (satisfies strict Windows 11 checks)                          │
+│• Cognitive Loop Broker: agent-pipe (:8700) & Hermes OpenAI-compatible gateway (:8720)                       │  │• Display Streaming: Looking Glass Host Service captures DirectX/Vulkan framebuffers                         │
+│• Persistent Data Storage: /var/lib/containers/storage/ (maintains Invariant 1)                              │  │  and pushes zero-copy DMA to /dev/kvmfr0 IVSHMEM buffer (<1ms latency @ 4K 120Hz)                           │
+│• Policy Safety Arbiter: PDP fail-closed safety gate on port :8760 (sensitive verbs)                         │  │• Network Interconnect: VirtIO-Net 100 Gbps virtual bridge directly to Mediator VM                           │
+│• Transactional Lifecycle: bootc upgrade with greenboot automatic rollback watchdog                          │  │• Hardware Obfuscation: Guest plane runs completely isolated from Blade hardware                             │
+└─────────────────────────────────────────────────────────────────────────────────────────────────────────────┘  └─────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+                                                       │                                                                                                                │                                                       
+                                                       └───────────────────────────────────────────────────────┬────────────────────────────────────────────────────────┘                                                       
+                                                                                                               ▼                                                                                                                
+┌───────────────────────────────────────────────────────────────────────────────────────── TIER 3C: MULTI-AGENT COGNITIVE SWARM FLEET ─────────────────────────────────────────────────────────────────────────────────────────┐
+│  • Swarm Worktrees: M:\MiOS\worktrees\* (Parallel Ephemeral Git Worktree Isolation across active engineering lanes)                                                                                                          │
+│  • Hyper-Orchestrator: Google Antigravity holds lease_mios_coordinator (succession-ready coordinator lease under ADR-0029)                                                                                                   │
+│  • Terminal Sub-Swarms: local agent CLIs over MIOS_AI_ENDPOINT visible sub-agent work units running in parallel tmux slots                                                                                                   │
+│  • Universal Harness Neutrality: Zero hardcoded master/worker/monitor roles; dynamic promotion based on invoked harness CLI                                                                                                  │
+│  • Two-Sided Verification Gates: Planted defect RED -> patch GREEN verification passes (zero unverified changes allowed)                                                                                                     │
+│  • File Budget Governance: Strict ADR-0030 non-expanding file budget limits (tracked_files <= 3244, files.misc <= 20)                                                                                                        │
+│  • Independent Sentinel: Independent victory auditors sign off on all completed wave milestones prior to formal integration                                                                                                  │
+│  • Verification State: 426 CI test suites passing @ HEAD 59a0fbdd across all active system tiers and projections                                                                                                             │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+══════════════════════════════════════════════════════════════════════════════ OPERATIONAL LIFETIME PHASES & CONSTITUTIONAL SPECIFICATION SUMMARY ══════════════════════════════════════════════════════════════════════════════
+                                                                                                               │                                                                                                                
+                                                                                                               ▼                                                                                                                
+┌──────────────────────────────────────────────────────────────────────────────────────────────── OPERATIONAL LIFETIME PHASES ─────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  [PHASE 1: BARE-METAL BOOT] Ventoy/PXE -> archisolabel=RESCUE1100 -> copytoram=y allocates tmpfs -> SquashFS copied 100% to RAM -> Media Ejected -> Zero Persistent Disk Reliance.                                           │
+│  [PHASE 2: RAM HYPERVISOR ] shim -> systemd-boot -> Signed UKI -> OverlayFS lowerdir=/run/archiso/airootfs + upperdir=/run/archiso/cowspace -> zram swap -> vfio-pci binds dGPU -> /dev/kvmfr0.                              │
+│  [PHASE 3: MEDIATOR & MESH] Headscale :8085 links 2–6 Blades in encrypted WireGuard mesh -> Ceph distributed block pool -> Looking Glass B7 streams 4K 120Hz -> blade.reconcile arbitration.                                 │
+│  [PHASE 4: WORKLOADS & SWARM] AI Workstation (llama-swap :8500, pgvector :8600)  + Win11 Gaming Guest (vfio pass, Looking Glass host) + Swarm Worktrees (Antigrav coordinator, two-sided gates).                            │
+│  [PHASE 5: MAINTENANCE & A/B] Transactional upgrades via bootc upgrade -> greenboot health check watchdog -> Instant Ctrl-Z rollback on failure -> 100% ephemeral cleanliness on reboot.                                     │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+                                   Specification Conformance: ADR-0027 (ModelPack/Kitfile) • ADR-0029 (Coordinator Lease/A2A) • ADR-0030 (File Budget & Bare Store) • Architectural Laws 1–20                                   
+                                          Primary System Axiom: MiOS Root ≡ Root of C:\ ≡ Root of / ≡ Root of .git • 100% Ephemeral Host RAM Execution • Pure Open-Source Architecture                                          
+════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+                        </script>
+<script>
+const PORTS={open_webui:8200,agent_pipe:8700,hermes:8720,llm_light:8500,llm_heavy:8520,llm_distributed:8530,cpu_node:8510,pgvector:8600,searxng:8800,model_router:8750,mcp:8770,k3s_api:8450,forge_http:8400,ssh:8100};
+const HOSTS={
+x570:{bladeId:"B0",name:"B0 · mios-x570",vram:8.0,usableRam:24.0,vramBw:448,ramBw:45,mode:"dgpu_hybrid",note:"Ryzen 7 5800X (16T AVX2) + RTX 3060 Ti 8 GiB (448 GB/s) + 32 GiB DDR4. 100% VRAM fit for Qwen3-8B (~78 tok/s) or hybrid KV+CPU-expert MoE for 20B–30B."},
+b550:{bladeId:"B1",name:"B1 · mios-b550 (mios-4ae60)",vram:4.0,usableRam:24.0,vramBw:46,ramBw:46,mode:"uma",note:"Ryzen 7 5700G (16T) + Vega 8 UMA sharing 30 GiB DDR4 (~46 GB/s). Sparse MoE (Qwen3-30B-A3B, 3.3B active) delivers ~21 tok/s vs ~2.3 tok/s for 32B dense."},
+ps5:{bladeId:"B2",name:"B2 · mios-ps5",vram:11.5,usableRam:11.5,vramBw:448,ramBw:448,mode:"unified_gddr6",note:"AMD Oberon Zen 2 + 36 CU RDNA 2 with 16 GiB Unified GDDR6 (448 GB/s, ~11.5 GiB safe cap). Excels at dense 8B–14B Vulkan inference (Qwen3-14B IQ4_XS ~48 tok/s)."},
+pixel:{bladeId:"B3",name:"B3 · mios-pixel-7-pro",vram:0.0,usableRam:3.0,vramBw:51,ramBw:51,mode:"mobile_strict",note:"ARM64 Tensor G2 + EdgeTPU with strict ≤ 3.0 GiB model RAM ceiling ([agents.ai-local]). Target Qwen3-1.7B, LFM2-1.2B, or opt-in Gemma-3n E2B INT4."},
+x870e:{bladeId:"B4",name:"B4 · mios-x870e (Gaming Rig)",vram:24.0,usableRam:48.0,vramBw:1008,ramBw:82,mode:"dgpu_hybrid",note:"Ryzen 9 9950X3D Zen 5 AVX-512 + RTX 4090 24 GiB VFIO (1008 GB/s) + 64 GiB DDR5. Fits Qwen3-30B-A3B, gpt-oss-20b, Qwen3-32B, and Granite-4.0-H-Small 100% in VRAM."},
+handheld:{bladeId:"B5",name:"B5 · mios-xbox (Handheld)",vram:8.0,usableRam:16.0,vramBw:100,ramBw:100,mode:"uma",note:"Ryzen Z1 Extreme APU (15–30W TDP) with 20 GiB LPDDR5X UMA (~100 GB/s) & Ryzen AI NPU. Sweet spot: Qwen3-4B/8B + Granite-4.0-H-Tiny (7B/1B)."},
+quorum:{bladeId:"HUB",name:"HUB · Quorum Cluster (Pooled RPC)",vram:43.5,usableRam:80.0,vramBw:310,ramBw:55,mode:"cluster_rpc",note:"Pooled X570 + B550 + X870E (llamacpp-rpc / k3s). Runs federated 32B–120B (gpt-oss-120b, DeepSeek-R1) behind invariant Tailscale svc:ai routing."}};
+const CTX_OPTIONS=[8,16,32,64,128];
+const KV_MULT={fp16:1.0,q8_0:0.52,q4_0:0.28};
+const SIM_MODELS=[
+{id:"Qwen3-1.7B (Q8_0)",arch:"Dense",totalB:1.7,activeB:1.7,weightsGb:1.85,kv32kFp16:1.4,overheadGb:0.45},
+{id:"Granite-4.0-H-Tiny (Q4_K_M)",arch:"Hybrid MoE",totalB:7.0,activeB:1.0,weightsGb:4.3,kv32kFp16:0.55,overheadGb:0.65},
+{id:"Qwen3-8B (Q4_K_M)",arch:"Dense",totalB:8.2,activeB:8.2,weightsGb:5.05,kv32kFp16:2.2,overheadGb:0.70},
+{id:"Qwen3-14B (IQ4_XS)",arch:"Dense",totalB:14.8,activeB:14.8,weightsGb:8.2,kv32kFp16:2.9,overheadGb:0.85},
+{id:"gpt-oss-20b (MXFP4)",arch:"MoE",totalB:21.0,activeB:3.6,weightsGb:13.4,kv32kFp16:2.1,overheadGb:0.90},
+{id:"Qwen3-30B-A3B (Q4_K_M)",arch:"MoE",totalB:30.5,activeB:3.3,weightsGb:17.8,kv32kFp16:2.4,overheadGb:1.00},
+{id:"Qwen3-32B (Q4_K_M)",arch:"Dense",totalB:32.8,activeB:32.8,weightsGb:19.3,kv32kFp16:4.1,overheadGb:1.10}];
+const WEIGHT_CARDS=[
+{name:"Qwen/Qwen3-30B-A3B",tags:["agentic","permissive"],arch:"MoE (30.5B total / 3.3B active)",license:"Apache-2.0",permissive:true,hostKey:"b550",tier:"B1 (30GB UMA) · B0 hybrid · B4 dGPU",quants:"GGUF Q4_K_M (~17.8 GiB), AWQ-INT4 (~17 GiB), FP8 (~33 GiB)",commentary:"Best overall local agentic LLM for B1 (30 GiB RAM) and B0 (8 GiB VRAM + 32 GiB DDR4 offload). Dual /think & /no_think modes, ~21 tok/s decode (3.3B active)."},
+{name:"openai/gpt-oss-20b",tags:["agentic","permissive"],arch:"MoE (21B total / 3.6B active)",license:"Apache-2.0",permissive:true,hostKey:"x870e",tier:"B4 (24GB dGPU) · B0 hybrid · Quorum",quants:"Native MXFP4 (~13.8 GiB) · GGUF Q4_K_M",commentary:"Open-weight MoE trained for strict JSON schemas and agentic tool calling. Fits 16–24 GiB cards natively; split-offloads on B0/B1."},
+{name:"Qwen/Qwen3-8B & Qwen3-4B",tags:["agentic","coding","permissive"],arch:"Dense (8.2B / 4.0B)",license:"Apache-2.0",permissive:true,hostKey:"x570",tier:"B0 (8GB RTX 3060 Ti) · B5 Handheld",quants:"GGUF Q4_K_M (~5.0 GiB) / Q5_K_M / AWQ",commentary:"Primary fast chat/tool model inside RTX 3060 Ti 8 GiB VRAM with Q8_0 KV cache (~78 tok/s). Qwen3-4B serves B5 handhelds without swap."},
+{name:"ibm-granite/granite-4.0-h-tiny",tags:["agentic","coding","permissive"],arch:"Hybrid Mamba-2 MoE (7B / 1B active)",license:"Apache-2.0",permissive:true,hostKey:"handheld",tier:"B5 Handheld · B1 · Long-Context Loops",quants:"GGUF Q4_K_M (4.3 GiB / 19.2 GiB h-small) · FP8",commentary:"Canonical replacement for phantom 'granite4.1' tags. Mamba-2 SSM layers cut KV growth >70% at 64K–128K context."},
+{name:"Qwen/Qwen3-Coder-30B-A3B",tags:["coding","permissive"],arch:"MoE (30B / 3.3B active)",license:"Apache-2.0",permissive:true,hostKey:"x870e",tier:"B4 (RTX 4090) · B1 (30GB UMA)",quants:"GGUF Q4_K_M / AWQ / FP8",commentary:"Dedicated local repository coding upgrade for [ai].code_model and OpenCode/Hermes agents. Matches B1 DDR4 bandwidth, leads SWE repair on B4."},
+{name:"LiquidAI/LFM2-1.2B & Qwen3-1.7B",tags:["coding","agentic","permissive"],arch:"Hybrid LFM2 (1.2B) · Dense (1.7B)",license:"Apache-2.0",permissive:true,hostKey:"pixel",tier:"B3 Pixel 7 Pro · cpu_node Micro Router",quants:"GGUF Q8_0 (1.3–1.8 GiB) · Q4_K_M",commentary:"Always-resident micro/router brains for taggers ([ai_tag], [refine], [polish]) and sub-250ms journald triage inside B3's 3.0 GiB cap."},
+{name:"Qwen/Qwen3-14B",tags:["agentic","coding","permissive"],arch:"Dense (14.8B)",license:"Apache-2.0",permissive:true,hostKey:"ps5",tier:"B2 mios-ps5 (448 GB/s GDDR6)",quants:"GGUF IQ4_XS (~8.2 GiB) / Q4_K_M (~9.0 GiB)",commentary:"Tailored for mios-ps5's 448 GB/s unified GDDR6 (~11.5 GiB safe cap): ~48 tok/s Vulkan decode with strong reasoning."},
+{name:"Qwen/Qwen2.5-VL-7B & Holo1.5-3B",tags:["vision","permissive"],arch:"VLM Dense (7B / 3B)",license:"Apache-2.0",permissive:true,hostKey:"x870e",tier:"B4 · B0 · [computer_use] Grounding",quants:"GGUF Q4_K_M + mmproj (~5.2 GiB / 2.4 GiB)",commentary:"Holo1.5-3B handles pixel coordinate screen grounding; Qwen2.5-VL-7B handles screenshot OCR, charts, and visual verification."},
+{name:"google/gemma-3n-E2B",tags:["agentic","vision"],arch:"MatFormer Edge Multimodal",license:"Gemma-ToU (Opt-In)",permissive:false,hostKey:"pixel",tier:"B3 Smartphone (Opt-in --allow-non-permissive)",quants:"LiteRT INT4 (~1.5–2.8 GiB) · GGUF Q4_K_M",commentary:"On-device text+vision+audio inside 3.0 GiB cap using Per-Layer Embeddings. Non-permissive (Gemma ToU); opt-in only."},
+{name:"Qwen/Qwen3-Embedding-0.6B & Reranker",tags:["rag","permissive"],arch:"Dense Bi-Encoder & Cross-Encoder",license:"Apache-2.0",permissive:true,hostKey:"ps5",tier:"All Blades (pgvector 768d MRL)",quants:"GGUF Q8_0 / FP16 (~0.65–1.2 GiB)",commentary:"MRL 768-dim output preserves MiOS pgvector & lsfs schema width without rebuild while unlocking [ai].rag_rerank."},
+{name:"openai/whisper-large-v3-turbo",tags:["speech","permissive"],arch:"Encoder-Decoder (809M)",license:"MIT",permissive:true,hostKey:"b550",tier:"All Blades (mios-whisper service)",quants:"ggml-large-v3-turbo-q5_0.bin (~574 MB) · ONNX",commentary:"Replaces legacy ggml-base.en with multilingual v3-Turbo Q5_0 (~574 MB), 6–8x faster decode in whisper.cpp."},
+{name:"hexgrad/Kokoro-82M",tags:["speech","permissive"],arch:"StyleTTS2 Dense (82M ONNX)",license:"Apache-2.0",permissive:true,hostKey:"b550",tier:"All Blades (Replaces GPL piper1-gpl)",quants:"ONNX FP16/Q8 (~85–320 MB)",commentary:"Removes GPL-3.0 copyleft taint from MiOS voice synthesis; <300 MB RAM on CPU via ONNX."},
+{name:"openai/gpt-oss-120b",tags:["agentic","coding","permissive"],arch:"MoE (117B / 5.1B active)",license:"Apache-2.0",permissive:true,hostKey:"quorum",tier:"HUB · Quorum Cluster (llamacpp-rpc)",quants:"Native MXFP4 (~65 GiB) · Dynamic 2–4bit GGUF",commentary:"Cluster-grade flagship open weights for pooled Quorum blades with zero cloud API egress."}];
+const LEGACY_AUDIT=[
+["1","granite4.1:{3b,8b,30b}","[ai], [llamacpp]","superseded","ibm-granite/granite-4.0-h-tiny + Qwen3-8B","Apache-2.0","Normalize phantom 'granite4.1' tags to published Granite 4.0 Hybrid Mamba-2 MoE and Qwen3-8B."],
+["2","lfm2:700m","[ai].micro_model","updated","LiquidAI/LFM2-1.2B + Qwen3-1.7B","Apache-2.0","Upgrade cpu_node micro router to 1.2B–1.7B Q8_0 for reliable JSON tool routing."],
+["3","embeddinggemma-300m-qat","firstboot, mobile embed","superseded","Qwen/Qwen3-Embedding-0.6B (768d MRL)","Apache-2.0","Restores Apache-2.0 permissive hygiene while boosting MTEB & code retrieval at 768 dims."],
+["4","nomic-embed-text","[ai].embed_model, [pgvector]","retired","Qwen/Qwen3-Embedding-0.6B + Reranker-0.6B","Apache-2.0","MRL 768d preserves pgvector column width cleanly and enables [ai].rag_rerank."],
+["5","holo1.5 (3B / 7B)","[computer_use] grounding","retained","Hcompany/Holo1.5-3B (paired w/ Qwen2.5-VL)","Apache-2.0","Retain for specialized pixel coordinate GUI grounding."],
+["6","qwen3-vl:4b","[ai].vision_grounding_model","retained","Qwen/Qwen3-VL-4B & Qwen2.5-VL-7B","Apache-2.0","Keep 4B for 8 GiB hosts/handhelds; deduplicate vision_grounding_model key."],
+["7","mistral-magistral-small-2509","[[ai.catalog]], big_ram_model","superseded","Qwen/Qwen3-30B-A3B / Qwen3-Coder-30B-A3B","Apache-2.0","MoE 3.3B active beats 24B dense speed by 6–8x on CPU/UMA (B1) while leading coding benchmarks."],
+["8","Qwen3-30B-A3B (AWQ 2507)","[ai.vllm] / catalog","retained","Qwen/Qwen3-30B-A3B (GGUF + AWQ-INT4)","Apache-2.0","Retain flagship MoE role across vLLM AWQ and B0/B1 GGUF lanes."],
+["9","gpt-oss:20b","[ai].available_models","updated","openai/gpt-oss-20b (native MXFP4)","Apache-2.0","Promote to primary 16–24 GiB reasoning & strict JSON tool-use option."],
+["10","qwen2.5-3b-instruct-4bit","[agents.ai-local] mobile","retired","Qwen/Qwen3-4B / Qwen3-1.7B","Apache-2.0","Eliminates non-commercial Qwen-Research terms on the mobile tier."],
+["11","qwen2.5-coder:1.5b","[finetune.micro], mios-igpu","superseded","Qwen/Qwen3-1.7B / Granite-4.0-H-Tiny","Apache-2.0","Upgrade fine-tune micro target and iGPU default to Qwen3 / Granite 4.0."],
+["12","whisper ggml-base.en","[services.whisper]","superseded","openai/whisper-large-v3-turbo (q5_0.bin)","MIT","Multilingual v3-Turbo Q5_0 (~574 MB) replaces English-only 2022 base model."],
+["13","piper en_US-lessac-medium","[services.piper]","retired","hexgrad/Kokoro-82M (ONNX)","Apache-2.0","Mandatory retirement: removes GPL-3.0-or-later copyleft taint from MiOS TTS."]];
+const STAGE_DETAILS={
+schemas:{title:"1. Schemas & Taxonomy (schemas/taxonomy.toml, schemas/licenses.toml)",cli:"Pydantic v2 validation (src/mios_model_research/models.py)",notes:"6 hardware tiers, 10 backends, 9 quantization formats, 15 runtimes, 11 modalities, dense vs MoE active/total split, strict permissive_only default."},
+research:{title:"2. 7-Batch Deep Research Runner (research/runner.py & parser.py)",cli:"mios-model-research research run --date 2026-11-22 --dry-run",notes:"Executes all 7 taxonomy & SSOT audit batches with crash-safe resume and citation extraction."},
+verify:{title:"3. Primary-Source Verifier & KV Sizing (verify/hf_api.py, sizing.py)",cli:"mios-model-research verify catalog --output catalog/verified_catalog.toml",notes:"Verifies Hugging Face /blobs SHA-256 digests; computes weights + KV-cache + runtime buffers against each Blade's memory cap."},
+select:{title:"4. Hardware Tier Selector & Atomic Fetch (selector.py, downloader.py)",cli:"mios-model-research select --tier everyday_pc --modality coding --permissive-only",notes:"Ranks verified open-weight models; atomic .part → SHA-256 → rename into models.tsv provenance."},
+ssot:{title:"5. Read-Only MiOS SSOT Auditor & Drop-In Patcher (ssot/auditor.py)",cli:"mios-model-research render-ssot --mios-root <readonly_worktree>",notes:"Audits [ai], [llamacpp], [pgvector], [services.whisper], [services.piper]; emits mios.toml.dropin.toml without touching locked worktrees."}};
+const QUORUM_DETAILS={
+tailscale:{title:"Single-Invariant Tailscale Mesh Naming (ADR-0031)",text:"All 9+ shared MiOS services expose one invariant tailnet address (svc:ai, svc:openwebui, svc:whisper, svc:tts) so browsers and IDE clients never hardcode machine hostnames. Operational rule: apply Tailscale ACL policy with host_access=[\"*\"] BEFORE tagging any blade to prevent owner SSH lockouts."},
+quorum:{title:"Embedded-Etcd k3s Quorum + Hardware-Pressure Scheduling",text:"Zero node pinning: OpenWebUI and stateless inference proxies float across healthy blades (active on 1, warm standby on peers). Pre-checks: native k3s replaces the crash-looping mios-k3s container; keep etcd OFF mios-ps5 (Realtek 0bda:9210 USB write-burst sensitivity); account for B550's 209.7ms p99 fsync latency (NVMe WAL or witness scheduling)."},
+x570:{title:"dGPU Blades (B0 mios-x570 8 GiB / B4 mios-x870e 24 GiB)",text:"On X570 (448 GB/s GDDR6, 8 GiB VRAM), Qwen3-8B (Q4_K_M ~5.05 GiB) stays 100% resident (~75–85 tok/s). For 20B–30B MoE, pin attention + KV in VRAM while offloading cold FFN experts to DDR4 (-ot \".ffn_.*_exps.=CPU\") retains ~20–26 tok/s."},
+b550:{title:"CPU/UMA Blade (B1 mios-b550 — 5700G + 30 GiB DDR4)",text:"B550 lacks a discrete GPU (~46 GB/s dual-channel DDR4 + Vega 8 UMA). Fix /etc/mios/hardware-profile.env ('smartphone' → 'everyday_pc'), run LFM2-1.2B or Qwen3-1.7B as the always-warm cpu_node micro router, host Qwen3-30B-A3B or Granite-4.0-H-Tiny via llama-swap (~21 tok/s), offload Whisper/Kokoro on 16 threads."},
+edge:{title:"Appliance & Edge (B2 mios-ps5 / B5 Handheld / B3 Pixel 7 Pro)",text:"PS5's 448 GB/s unified GDDR6 (~11.5 GiB safe Linux budget) suits dense 12B–14B Vulkan inference (Qwen3-14B IQ4_XS at ~48 tok/s) with bounded disk writes (no etcd). Handhelds favor Qwen3-4B/8B or Granite-4.0-H-Tiny. Pixel 7 Pro stays strictly ≤ 3.0 GiB (Qwen3-1.7B or opt-in Gemma-3n E2B INT4)."}};
+const SVC_LIST=["svc:ai","svc:openwebui","svc:whisper","svc:tts","svc:search","svc:forge","svc:registry","svc:pgvector","svc:desk"];
+const VPN_REGIONS=[{id:"proton-zrh",p:"Proton",r:"Zürich CH"},{id:"mullvad-sto",p:"Mullvad",r:"Stockholm SE"},{id:"pia-ams",p:"PIA",r:"Amsterdam NL"},{id:"ivpn-yyz",p:"IVPN",r:"Toronto CA"}];
+const BLADES={
+B0:{online:true,angle:270,arch:"amd",hostKey:"x570",name:"MiOS-Mini B0 (mios-x570)",role:"Media / Gaming · RTX 3060 Ti",specs:"Ryzen 7 5800X (16T AVX2) · RTX 3060 Ti 8 GiB · 32 GiB DDR4",desc:"Living room media & gaming Blade with 8 GiB GDDR6 VRAM (448 GB/s) and 32 GiB DDR4. Hosts Qwen3-8B in 100% VRAM (~78 tok/s), SteamOS Xbox VM, and an ephemeral MiOS-Cat rescue guest.",exit:true,egress:"proton-zrh",models:["Qwen/Qwen3-8B","Qwen/Qwen3-30B-A3B (hybrid)"],ssot:'[blades.B0]\nhostname = "mios-x570"\narch = "amd"\nvram_gb = 8.0\nram_gb = 32.0\negressexit = "proton-zrh"\nmodels = ["Qwen/Qwen3-8B", "Qwen/Qwen3-30B-A3B"]'},
+B1:{online:true,angle:330,arch:"x86",hostKey:"b550",name:"MiOS-Mini B1 (mios-b550)",role:"Office Workstation · 30G UMA",specs:"Ryzen 7 5700G (16T) · Vega 8 UMA · 30 GiB DDR4 (~46 GB/s)",desc:"Office workstation & audio/search hub. Sparse MoE (Qwen3-30B-A3B, 3.3B active) achieves ~21 tok/s on DDR4 alongside Whisper Large-v3-Turbo, Kokoro-82M TTS, SearXNG, and OpenWebUI.",exit:false,egress:"mullvad-sto",models:["Qwen/Qwen3-30B-A3B","openai/whisper-large-v3-turbo","hexgrad/Kokoro-82M"],ssot:'[blades.B1]\nhostname = "mios-b550"\ntier = "everyday_pc" # fixed from smartphone\nram_gb = 30.0\nservices = ["whisper", "kokoro-tts", "searxng", "openwebui"]'},
+B2:{online:true,angle:30,arch:"intel",hostKey:"ps5",name:"MiOS-Mini B2 (mios-ps5)",role:"Encrypted Vault & GDDR6 Node",specs:"Oberon Zen 2 + 36 CU RDNA 2 · 16 GiB GDDR6 (448 GB/s)",desc:"High-bandwidth GDDR6 appliance & encrypted pgvector/Ceph storage node. Runs Qwen3-14B IQ4_XS (~48 tok/s Vulkan) and 768d MRL embeddings; etcd voters excluded per USB burst guardrail.",exit:true,egress:"pia-ams",models:["Qwen/Qwen3-14B","Qwen/Qwen3-Embedding-0.6B","Qwen/Qwen3-Reranker-0.6B"],ssot:'[blades.B2]\nhostname = "mios-ps5"\ngddr6_cap_gb = 11.5\netcd_voter = false # guardrail: etcd off RTL9210 USB\nservices = ["pgvector", "embed-rerank", "ceph-osd"]'},
+B3:{online:true,angle:90,arch:"arm",hostKey:"pixel",name:"MiOS-Mini B3 (mios-pixel-7-pro)",role:"Mobile Edge & Quorum Witness",specs:"ARM64 Tensor G2 + EdgeTPU · 3.0 GiB strict model cap",desc:"Pocket ARM64 MiOS-Mini Blade tethered over WireGuard. Runs sub-250ms Qwen3-1.7B / LFM2-1.2B triage SLM, k3s control witness, and Tetragon eBPF policy telemetry within a strict 3.0 GiB ceiling.",exit:true,egress:"proton-zrh",models:["Qwen/Qwen3-1.7B","LiquidAI/LFM2-1.2B","google/gemma-3n-E2B"],ssot:'[blades.B3]\nhostname = "mios-pixel-7-pro"\narch = "arm"\nmax_model_ram_gb = 3.0\nmodels = ["Qwen/Qwen3-1.7B", "LiquidAI/LFM2-1.2B"]'},
+B4:{online:true,angle:150,arch:"amd",hostKey:"x870e",name:"MiOS-Mini B4 (mios-x870e)",role:"Primary Compute Rig · VFIO 4090",specs:"Ryzen 9 9950X3D (32T AVX-512) · RTX 4090 24 GiB · 64 GiB DDR5",desc:"Flagship heavy compute & VFIO workstation Blade. Arbitrates RTX 4090 between SGLang/vLLM/OpenCode/VLM inference lanes and the CompactOS Windows 11 Looking Glass B7 guest.",exit:true,egress:"ivpn-yyz",models:["openai/gpt-oss-20b","Qwen/Qwen3-32B","Qwen/Qwen3-Coder-30B-A3B","Hcompany/Holo1.5-3B"],ssot:'[blades.B4]\nhostname = "mios-x870e"\narch = "amd"\nvram_gb = 24.0\nvfio_ids = ["10de:2684", "10de:22ba"]\nkvmfr_mb = 128'},
+B5:{online:true,angle:210,arch:"amd",hostKey:"handheld",name:"MiOS-Mini B5 (mios-xbox)",role:"Handheld APU & Surfer Shell",specs:"Ryzen Z1 Extreme APU · 20 GiB LPDDR5X UMA (~100 GB/s)",desc:"Portable handheld Blade running the 3-Pane Surfer/Quickshell Wayland compositor, Granite-4.0-H-Tiny (7B/1B active Mamba-2 MoE), and Qwen3-4B for untethered field operations.",exit:false,egress:"mullvad-sto",models:["ibm-granite/granite-4.0-h-tiny","Qwen/Qwen3-4B"],ssot:'[blades.B5]\nhostname = "mios-xbox"\narch = "amd"\numa_gb = 20.0\nmodels = ["ibm-granite/granite-4.0-h-tiny", "Qwen/Qwen3-4B"]'}};
+const WORKLOADS_DATA=[
+{id:"W0",name:"mios-agent-pipe",desc:"Master Cognitive Router (:8700)",type:"workload",port:":8700",quadlet:"mios-agent-pipe.container",model:"LiquidAI/LFM2-1.2B",blade:"B4"},
+{id:"W1",name:"mios-hermes",desc:"OpenAI Tool-Loop Gateway (:8720)",type:"workload",port:":8720",quadlet:"mios-hermes.container",model:"Qwen/Qwen3-30B-A3B",blade:"B4"},
+{id:"W2",name:"mios-llm-light",desc:"llama-swap Dynamic Proxy (:8500)",type:"workload",port:":8500",quadlet:"mios-llm-light.container",model:"Qwen/Qwen3-8B",blade:"B0"},
+{id:"W3",name:"mios-micro-1.5b",desc:"Sub-250ms Journald Triage SLM",type:"workload",port:":11451",quadlet:"mios-micro.container",model:"Qwen/Qwen3-1.7B",blade:"B3"},
+{id:"W4",name:"mios-opencode",desc:"AST & LSP Repo Repair Agent (:8780)",type:"workload",port:":8780",quadlet:"mios-opencode.container",model:"Qwen/Qwen3-Coder-30B-A3B",blade:"B4"},
+{id:"W5",name:"mios-llm-heavy",desc:"SGLang HiCache Lane (:8520)",type:"workload",port:":8520",quadlet:"mios-llm-heavy.container",model:"openai/gpt-oss-20b",blade:"B4"},
+{id:"W6",name:"mios-llm-heavy-alt",desc:"vLLM AWQ/FP8 Lane",type:"workload",port:":8530",quadlet:"mios-llm-heavy-alt.container",model:"Qwen/Qwen3-32B",blade:"B4"},
+{id:"W7",name:"mios-vision-vlm",desc:"Multimodal OCR & Screenshot VLM",type:"workload",port:":11445",quadlet:"mios-vision.container",model:"Qwen/Qwen2.5-VL-7B",blade:"B4"},
+{id:"W8",name:"mios-holo-ground",desc:"OSWorld Pixel Coordinate Grounder",type:"workload",port:":11446",quadlet:"mios-holo.container",model:"Hcompany/Holo1.5-3B",blade:"B4"},
+{id:"W9",name:"mios-embed-rerank",desc:"768d MRL Bi-Encoder & Reranker",type:"workload",port:":11448",quadlet:"mios-embed.container",model:"Qwen/Qwen3-Embedding-0.6B",blade:"B2"},
+{id:"W10",name:"mios-pgvector",desc:"PostgreSQL + pgvector (:8600)",type:"workload",port:":8600",quadlet:"mios-pgvector.container",model:"768-dim MRL Vector Store",blade:"B2"},
+{id:"W11",name:"mios-whisper",desc:"Whisper Large-v3-Turbo STT",type:"workload",port:":8810",quadlet:"mios-whisper.container",model:"openai/whisper-large-v3-turbo",blade:"B1"},
+{id:"W12",name:"mios-kokoro-tts",desc:"Apache-2.0 StyleTTS2 Voice",type:"workload",port:":8811",quadlet:"mios-tts.container",model:"hexgrad/Kokoro-82M",blade:"B1"},
+{id:"W13",name:"mios-searxng",desc:"Offline-First Search Pod (:8800)",type:"workload",port:":8800",quadlet:"mios-webtools.pod",model:"Privacy Meta-Search",blade:"B1"},
+{id:"W14",name:"mios-k3s-quorum",desc:"Native k3s Control Plane (:8450)",type:"workload",port:":8450",quadlet:"k3s.service",model:"Embedded-Etcd Quorum",blade:"B3"},
+{id:"W15",name:"mios-ceph-osd",desc:"CephFS Distributed Block OSD",type:"workload",port:":6800",quadlet:"mios-ceph.container",model:"Replicated NVMe Pool",blade:"B2"},
+{id:"W16",name:"mios-tetragon-ebpf",desc:"Out-of-Process Kernel Guard",type:"workload",port:":54321",quadlet:"tetragon.service",model:"eBPF Syscall Policy",blade:"B3"},
+{id:"W17",name:"mios-xbox-vm-0",desc:"SteamOS / Gaming KVM·VFIO Guest",type:"vm",port:"VFIO",quadlet:"mios-xbox-vm.xml",model:"DirectX / Vulkan Bare-Metal",blade:"B0"},
+{id:"W18",name:"mios-win11-vfio",desc:"CompactOS Win11 RTX 4090 Guest",type:"vm",port:"KVMFR",quadlet:"mios-win11-vfio.xml",model:"Looking Glass B7 4K 240Hz",blade:"B4"},
+{id:"W19",name:"mios-openwebui",desc:"HA Sovereign WebUI (svc:openwebui)",type:"workload",port:":8200",quadlet:"mios-openwebui.container",model:"Multi-Lane Frontend",blade:"B1"},
+{id:"W20",name:"mios-cat-live",desc:"Ephemeral Rescue & Audit VM",type:"vm",port:"RAM",quadlet:"mios-cat-live.xml",model:"copytoram=y SquashFS",blade:"B0"},
+{id:"W21",name:"mios-surfer-shell",desc:"3-Pane Gecko/Quickshell Compositor",type:"workload",port:"Wayland",quadlet:"mios-shell.service",model:"HTML5-Native Streaming UI",blade:"B5"}];
+const DAC_DAT_DEVICES=[
+{id:"D0",blade:"B0",angleOffset:-20,name:"HDMI 2.1 eARC + DualSense DAC",kind:"DAC / USB-C",desc:"Direct-attach 4K120 HDMI 2.1 AVR & low-latency DualSense haptic controller cabled to B0."},
+{id:"D1",blade:"B1",angleOffset:-22,name:"USB-C Studio DAC + XLR Mic",kind:"USB Audio DAC",desc:"32-bit/384kHz PCM studio audio interface feeding Whisper v3-Turbo & Kokoro-82M on B1."},
+{id:"D2",blade:"B2",angleOffset:22,name:"LUKS2 Cold NVMe Vault Array",kind:"Direct NVMe / USB4",desc:"Hardware-encrypted cold snapshot disk array directly attached to B2 for pgvector & Ceph backups."},
+{id:"D3",blade:"B3",angleOffset:22,name:"5G mmWave + UWB Local DAT",kind:"RF Transceiver DAT",desc:"Direct cellular uplink & Ultra-Wideband proximity sensor attached to mobile Blade B3."},
+{id:"D4",blade:"B4",angleOffset:-22,name:"RTX 4090 VFIO + /dev/kvmfr0",kind:"PCIe Gen5 + IVSHMEM",desc:"Whole-device vfio-pci GPU passthrough + 128 MB DMA shared framebuffer cabled to B4."},
+{id:"D5",blade:"B5",angleOffset:22,name:"MiOS-Cat Live Boot USB-C",kind:"Day-0 Boot Media",desc:"Ventoy / copytoram=y signed UKI boot stick ejected immediately after RAM ingestion on B5."}];
+const LAWS=[["1","USR-OVER-ETC"],["2","NO-MKDIR-IN-VAR"],["3","BOUND-IMAGES"],["4","BOOTC-CONTAINER-LINT"],["5","UNIFIED-AI-REDIRECTS"],["6","UNPRIVILEGED-QUADLETS"],["7","NO-HARDCODE"],["8","SSOT-PROJECTION"],["9","ONE-CANONICAL-NAME"],["10","BARE-SAFE-ENV"],["11","SECRETS-NEVER-IN-ENV"],["12","BAKE-NOT-FETCH"],["13","NATIVE-DROPINS"],["14","TARGET-LANGUAGES"],["15","DOUBLE-REPO-TRIPLE-CHECK"],["16","ONE-TEMPLATE-PER-TYPE"]];
+const MILESTONES=[["E2E Track","DONE","154 Tiers 1–4 + 6 selfcheck PASS (TEST_READY.md)"],["M1 Foundation","30 / 32","Schemas, runner, 7 dry-run payloads, hygiene.py post-edit pytest"],["M2 Research","NEXT","Live execution for all 7 taxonomy & SSOT batches"],["M3 Verifier","PLANNED","HF Hub /blobs SHA-256, license gate, KV sizing & verified_catalog.toml"],["M4 Selector","PLANNED","CLI selector, atomic .part downloader, mios.toml auditor & patcher"],["M5 Final Gate","PLANNED","Full E2E pass, Tier 5 adversarial hardening, docs & isolation audit"]];
+const KPIS=[["Taxonomy coverage (v1.0.0)","6 Tiers / 10 Backends","x86_64, ARM64, Apple Silicon; CUDA, ROCm, Vulkan, XPU, NPUs, EdgeTPU, Cloud TPU"],["Formats · Runtimes · Modalities","9 / 15 / 11","GGUF, AWQ, FP8/MXFP4, EXL2, ONNX, ExecuTorch, MLX, LiteRT, NPU-compiled"],["License & cloud gate","3 Tiers (Strict)","permissive_only default, zero copyleft taint, 7 banned cloud API domains"],["M1 verification & hygiene","103 + 70 Pytest","27,792-line hygiene.py redaction/isolation engine; 154 E2E + 6 selfcheck PASS"]];
+// ================= helpers =================
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const CX=1500,CY=1500;
+const polar=(r,deg)=>{const a=(deg-90)*Math.PI/180;return[CX+r*Math.cos(a),CY+r*Math.sin(a)]};
+const BLADE_COLORS={B0:"#3D6BA8",B1:"#5FAA8E",B2:"#B7C9D7",B3:"#9D7660",B4:"#F35C15",B5:"#FF8540"};
+const BLADE_LINE={B0:"rgba(61,107,168,.7)",B1:"rgba(95,170,142,.7)",B2:"rgba(183,201,215,.7)",B3:"rgba(157,118,96,.8)",B4:"rgba(243,92,21,.75)",B5:"rgba(255,133,64,.75)"};
+
+let toastT;
+function toast(msg){const t=$("#toast");t.innerHTML=msg;t.classList.add("show");clearTimeout(toastT);toastT=setTimeout(()=>t.classList.remove("show"),2800)}
+
+function tickClock(){const d=new Date();$("#clock").textContent=d.toLocaleTimeString([],{hour:"2-digit",minute:"2-digit",second:"2-digit"})}
+setInterval(tickClock,1000);tickClock();
+
+// ================= views / tabs / dock =================
+const ICONS={
+mesh:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="2.5"/><circle cx="4" cy="6" r="1.8"/><circle cx="20" cy="6" r="1.8"/><circle cx="4" cy="18" r="1.8"/><circle cx="20" cy="18" r="1.8"/><path d="M5.5 7 10 10.6M18.5 7 14 10.6M5.5 17 10 13.4M18.5 17 14 13.4"/></svg>',
+sim:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h4l2-7 4 14 2-7h6"/></svg>',
+models:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="5" rx="1.5"/><rect x="3" y="11" width="13" height="5" rx="1.5"/><rect x="3" y="18" width="8" height="3" rx="1.5"/></svg>',
+quorum:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="3.5" r="1.4"/><circle cx="20.5" cy="12" r="1.4"/><circle cx="12" cy="20.5" r="1.4"/></svg>',
+tree:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 5h16M8 10h12M8 15h12M4 20h16M4 5v15"/></svg>',
+plates:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="8" height="7" rx="1.5"/><rect x="13" y="14" width="8" height="7" rx="1.5"/><path d="M11 6.5h5.5V14M13 17.5H7.5V10"/></svg>',
+workspace:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M10 4v16M3 9.5h7"/></svg>',
+research:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5M8 11h6M11 8v6"/></svg>',
+nest:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"/><rect x="7.5" y="7.5" width="9" height="9" rx="2"/><rect x="10.5" y="10.5" width="3" height="3" rx=".8"/></svg>'};
+const VIEWS=[
+{id:"mesh",label:"Mesh"},{id:"nest",label:"Nesting"},{id:"sim",label:"Ops Sim"},{id:"models",label:"Models Lab"},{id:"quorum",label:"Quorum"},
+{id:"tree",label:"Stack Tree"},{id:"plates",label:"Plates"},{id:"workspace",label:"Workspace"},{id:"research",label:"Research"}];
+
+const PINNED={workspace:"mios-terminal",sim:"mios-portal",models:"mios-ai",mesh:"mios-zen",tree:"Files",research:"Software",quorum:"Quorum",plates:"Plates",nest:"Nodes"};
+let drawerOpen=false;
+function buildNav(){
+  $("#dock").innerHTML=VIEWS.map(v=>'<button class="docktile" data-view="'+v.id+'" aria-label="'+esc(v.label)+'">'+ICONS[v.id]+'<span class="tip">'+esc(PINNED[v.id]||v.label)+' · '+esc(v.label)+'</span></button>').join("")
+  +'<button class="docktile" id="drawerbtn" aria-label="Show Applications"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="5" height="5" rx="1"/><rect x="10" y="3" width="5" height="5" rx="1"/><rect x="17" y="3" width="5" height="5" rx="1"/><rect x="3" y="10" width="5" height="5" rx="1"/><rect x="10" y="10" width="5" height="5" rx="1"/><rect x="17" y="10" width="5" height="5" rx="1"/><rect x="3" y="17" width="5" height="5" rx="1"/><rect x="10" y="17" width="5" height="5" rx="1"/><rect x="17" y="17" width="5" height="5" rx="1"/></svg><span class="tip">Show Applications</span></button>';
+  $$("[data-view]").forEach(b=>b.addEventListener("click",()=>showView(b.dataset.view)));
+  $("#drawerbtn").addEventListener("click",openDrawer);
+}
+function tile(icon,label,act,state){
+  return '<button class="app-tile" data-act="'+act+'">'+(state?'<span class="blkdot" style="position:absolute;top:10px;right:12px;background:'+(state==="running"?"var(--success)":state==="down"?"var(--error)":"var(--warning)")+'"></span>':"")+icon+'<span class="lbl">'+esc(label)+'</span></button>';
+}
+function buildDrawer(){
+  $("#drawer-grid").innerHTML='<div class="drawer-sec">Views</div>'
+   +VIEWS.map(v=>tile(ICONS[v.id],PINNED[v.id]||v.label,"view:"+v.id)).join("")
+   +'<div class="drawer-sec">Fleet apps · mios-quadlets</div>'
+   +WORKLOADS_DATA.map(w=>{
+      const s=window.__SIM&&window.__SIM.wl[w.id];
+      const icon=w.type==="vm"?ICONS.workspace:ICONS.sim;
+      return tile(icon,w.name,"app:"+w.id,s?s.state:null)}).join("");
+  $$("#drawer-grid .app-tile").forEach(t=>t.addEventListener("click",()=>{
+    const act=t.dataset.act;closeDrawer();
+    if(act.startsWith("view:"))showView(act.slice(5));
+    else if(act.startsWith("app:")){const id=act.slice(4);showView("mesh");const w=WORKLOADS_DATA.find(x=>x.id===id);
+      if(w){const b=BLADES[w.blade];centerOn(...polar(1140,b.angle),.55);focusEntity(id)}}
+  }));
+}
+function openDrawer(){drawerOpen=true;buildDrawer();$("#drawer").classList.add("open");$("#scrim").classList.add("open")}
+function closeDrawer(){drawerOpen=false;$("#drawer").classList.remove("open");if(!palOpen)$("#scrim").classList.remove("open")}
+function initShell(){
+  $("#wc-close").addEventListener("click",()=>toast("<b>MiOS</b> — window close is a mock in the atlas"));
+  $("#wc-min").addEventListener("click",()=>{document.body.classList.toggle("minimized");
+    toast(document.body.classList.contains("minimized")?"<b>Minimized</b> — click any dock app to restore":"<b>Restored</b>")});
+  $("#wc-float").addEventListener("click",()=>{document.body.classList.toggle("zen");
+    toast(document.body.classList.contains("zen")?"<b>Float</b> — HUD hidden; □ again to restore":"<b>Floated</b>")});
+  $("#appmenubtn").addEventListener("click",()=>drawerOpen?closeDrawer():openDrawer());
+  $("#drawer-grid").addEventListener("click",e=>{const t=e.target.closest(".app-tile");if(t)t.click()});
+}
+function showView(id){
+  document.body.classList.remove("minimized");
+  $$(".pane").forEach(p=>p.classList.toggle("active",p.id==="pane-"+id));
+  $$("[data-view]").forEach(b=>b.classList.toggle("active",b.dataset.view===id));
+  if(id==="tree")initTree();
+  if(id==="models")evaluateModels();
+  if(id==="sim")renderSim();
+  if(id==="nest")renderNest();
+}
+
+// ================= mesh topology =================
+const NODE_INDEX={};
+function mkNode(host,cls,marker,mtitle,name,desc,x,y,z){
+  const el=document.createElement("div");
+  el.className="node "+cls;
+  el.style.top=y+"px";el.style.left=x+"px";el.style.zIndex=z||10;
+  el.setAttribute("data-entity",mtitle);
+  el.innerHTML='<span class="marker '+marker+'">'+esc(mtitle)+'</span><div class="nm">'+esc(name)+'</div>'+(desc?'<div class="ds">'+esc(desc)+'</div>':"");
+  host.appendChild(el);
+  NODE_INDEX[mtitle]=el;
+  return el;
+}
+function svgLine(g,x1,y1,x2,y2,stroke,dash){
+  const l=document.createElementNS("http://www.w3.org/2000/svg","line");
+  l.setAttribute("x1",x1);l.setAttribute("y1",y1);l.setAttribute("x2",x2);l.setAttribute("y2",y2);
+  l.setAttribute("stroke",stroke);l.setAttribute("stroke-width","1.2");
+  if(dash)l.setAttribute("stroke-dasharray",dash);
+  l.setAttribute("class","spoke");
+  $(g).appendChild(l);
+  return l;
+}
+function buildMesh(){
+  Object.entries(BLADES).forEach(([bid,b])=>{
+    const[x,y]=polar(680,b.angle);
+    mkNode($("#host-blades"),"n-blade","mk-blade",bid,b.name,b.role+"\n"+b.specs,x,y,15);
+    svgLine("#g-spokes",CX,CY,x,y,"rgba(231,223,211,.28)");
+    const wl=WORKLOADS_DATA.filter(w=>w.blade===bid);
+    const n=wl.length;
+    const spread=n>1?Math.min(46,48/(n-1)):0;
+    const stagger=spread<11?130:0;
+    wl.forEach((w,i)=>{
+      const ang=b.angle+(i-(n-1)/2)*spread;
+      const[wx,wy]=polar(1140+(i%2?stagger:0),ang);
+      const cls=w.type==="vm"?"n-vm":"n-workload";
+      const mk=w.type==="vm"?"mk-vm":"mk-workload";
+      const el=mkNode($("#host-workloads"),cls,mk,w.id,w.name,w.desc+" · "+w.port+" · "+w.quadlet,wx,wy,12);
+      el.insertAdjacentHTML("beforeend",'<span class="own" style="background:'+BLADE_COLORS[bid]+'">'+bid+'</span>');
+      el.style.borderLeftColor=BLADE_COLORS[bid];
+      const ln=svgLine("#g-meshlines",x,y,wx,wy,BLADE_LINE[bid],"5 5");
+      if(ln)ln.setAttribute("stroke-width","2");
+    });
+    const dv=DAC_DAT_DEVICES.find(d=>d.blade===bid);
+    if(dv){const[dx,dy]=polar(430,b.angle);
+      mkNode($("#host-hw"),"n-hw","mk-hw",dv.id,dv.name,dv.kind+" · "+dv.desc,dx,dy,11);
+      svgLine("#g-hwlines",x,y,dx,dy,"rgba(157,118,96,.55)","2 5");}
+    if(b.exit){const vr=VPN_REGIONS.find(v=>v.id===b.egress);
+      if(vr&&!NODE_INDEX[vr.id]){const[vx,vy]=polar(1620,VPN_REGIONS.indexOf(vr)*90+45);
+        mkNode($("#host-vpn"),"n-vpn","mk-vpn",vr.id,vr.p+" Egress",vr.r,vx,vy,8);}
+      const ve=NODE_INDEX[b.egress];
+      if(ve)svgLine("#g-egress",x,y,ve.style.left.replace("px",""),ve.style.top.replace("px",""),"rgba(26,64,127,.85)","6 8");}
+  });
+  $$(".node").forEach(n=>n.addEventListener("click",e=>{e.stopPropagation();focusEntity(n.dataset.entity)}));
+}
+// packets along blade->workload spokes — radii counter-scaled by zoom so they stay visible on screen
+let packets=[];
+function pr(px){return +(px/((typeof vz!=="undefined"&&vz&&vz.s)?vz.s:.34)).toFixed(2)}
+function spawnPackets(){
+  const g=$("#g-packets");
+  $$("#g-meshlines line").forEach((l,i)=>{
+    if(i%2)return;
+    const p=document.createElementNS("http://www.w3.org/2000/svg","circle");
+    p.setAttribute("r",pr(4.5));p.setAttribute("fill","#FF8540");p.setAttribute("opacity",".9");
+    p.setAttribute("stroke","rgba(255,133,64,.35)");p.setAttribute("stroke-width",pr(2));
+    g.appendChild(p);
+    packets.push({el:p,l,ph:Math.random()});
+  });
+}
+function packetLoop(t){
+  packets.forEach(p=>{
+    const f=(t/4200+p.ph)%1;
+    const x1=+p.l.getAttribute("x1"),y1=+p.l.getAttribute("y1"),x2=+p.l.getAttribute("x2"),y2=+p.l.getAttribute("y2");
+    p.el.setAttribute("cx",x1+(x2-x1)*f);p.el.setAttribute("cy",y1+(y2-y1)*f);
+    p.el.setAttribute("r",pr(4.5));p.el.setAttribute("stroke-width",pr(2));
+    p.el.setAttribute("opacity",f<.06||f>.94?"0":".9");
+  });
+  requestAnimationFrame(packetLoop);
+}
+
+// pan / zoom
+let vz={x:0,y:0,s:.34};
+function applyView(){
+  $("#mesh-pan").style.transform="translate("+vz.x+"px,"+vz.y+"px) scale("+vz.s+")";
+  $("#zoombadge").textContent=Math.round(vz.s*100)+"%";
+}
+function centerOn(wx,wy,scale){
+  const vp=$("#mesh-viewport");
+  vz.s=scale||vz.s;
+  vz.x=vp.clientWidth/2-wx*vz.s;
+  vz.y=vp.clientHeight/2-wy*vz.s;
+  applyView();
+}
+function resetView(){centerOn(CX,CY,.34)}
+function zoomAt(mx,my,ns){
+  ns=Math.min(1.6,Math.max(.12,ns));
+  if(ns===vz.s)return;
+  vz.x=mx-(mx-vz.x)*(ns/vz.s);vz.y=my-(my-vz.y)*(ns/vz.s);vz.s=ns;applyView();
+}
+function zoomBy(f){const vp=$("#mesh-viewport");zoomAt(vp.clientWidth/2,vp.clientHeight/2,vz.s*f)}
+function wheelZoom(e){
+  e.preventDefault();
+  const r=$("#mesh-viewport").getBoundingClientRect();
+  zoomAt(e.clientX-r.left,e.clientY-r.top,vz.s*(e.deltaY<0?1.12:.89));
+}
+const ptrs=new Map();let pinch0=null,panRef=null;
+function pDown(e){
+  if(e.button!==0&&e.pointerType==="mouse")return;
+  try{$("#mesh-viewport").setPointerCapture(e.pointerId)}catch(_){}
+  ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if(ptrs.size===1){panRef={x:e.clientX,y:e.clientY,vx:vz.x,vy:vz.y};pinch0=null}
+  else if(ptrs.size===2){const[a,b]=[...ptrs.values()];
+    pinch0={d:Math.hypot(a.x-b.x,a.y-b.y)||1,s:vz.s};panRef=null}
+}
+function pMove(e){
+  if(!ptrs.has(e.pointerId))return;
+  ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  const vp=$("#mesh-viewport");
+  if(ptrs.size>=2&&pinch0){
+    const[a,b]=[...ptrs.values()];
+    const d=Math.hypot(a.x-b.x,a.y-b.y)||1;
+    const r=vp.getBoundingClientRect();
+    zoomAt((a.x+b.x)/2-r.left,(a.y+b.y)/2-r.top,pinch0.s*d/pinch0.d);
+  }else if(panRef){
+    vz.x=panRef.vx+(e.clientX-panRef.x);vz.y=panRef.vy+(e.clientY-panRef.y);applyView();
+  }
+}
+function pUp(e){
+  ptrs.delete(e.pointerId);
+  if(ptrs.size===1){const[p]=[...ptrs.values()];panRef={x:p.x,y:p.y,vx:vz.x,vy:vz.y};pinch0=null}
+  else if(ptrs.size===0){panRef=null;pinch0=null}
+}
+// layers
+function initLayers(){
+  $$(".layerbtn[data-layer]").forEach(b=>b.addEventListener("click",()=>{
+    const on=b.getAttribute("aria-pressed")!=="true";
+    b.setAttribute("aria-pressed",on);
+    const map={blade:".n-blade",workload:".n-workload",vm:".n-vm",hw:".n-hw",vpn:".n-vpn"};
+    const gmap={blade:"#g-spokes",workload:"#g-meshlines",hw:"#g-hwlines",vpn:"#g-egress"};
+    $$(map[b.dataset.layer]).forEach(n=>n.style.display=on?"":"none");
+    if(gmap[b.dataset.layer])$(gmap[b.dataset.layer]).style.display=on?"":"none";
+  }));
+  $("#btn-resetview").addEventListener("click",resetView);
+  $("#zoom-in").addEventListener("click",()=>zoomBy(1.25));
+  $("#zoom-out").addEventListener("click",()=>zoomBy(.8));
+  $("#mesh-viewport").addEventListener("wheel",wheelZoom,{passive:false});
+  $("#mesh-viewport").addEventListener("pointerdown",pDown);
+  $("#mesh-viewport").addEventListener("pointermove",pMove);
+  $("#mesh-viewport").addEventListener("pointerup",pUp);
+  $("#mesh-viewport").addEventListener("pointercancel",pUp);
+  $("#mesh-viewport").addEventListener("click",e=>{if(e.target.id==="mesh-viewport"||e.target.id==="mesh-pan")closeInspector()});
+}
+
+// inspector
+function row(k,v){return '<div class="kpi"><span class="lbl">'+esc(k)+'</span><span>'+esc(v)+'</span></div>'}
+function snippet(code,label){
+  return '<div><div class="lbl" style="color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:.06em;margin-bottom:4px">'+esc(label)+'</div><div class="pre">'+esc(code)+'</div></div>';
+}
+function focusEntity(id){
+  $$(".node").forEach(n=>n.classList.toggle("focused",n.dataset.entity===id));
+  const body=$("#insp-body");let rows="",tags="",snip="";
+  if(id==="HUB"){
+    $("#insp-title").textContent="HUB · Headscale / WireGuard";
+    $("#insp-sub").textContent="Mesh VPN backbone · 100.64.0.0/10";
+    rows=row("Control plane","k3s + embedded etcd quorum")+row("Addressing","100.64.0.0/10 tailnet")+row("Routing","Tailscale svc:* invariant router")+row("Egress regions",VPN_REGIONS.map(v=>v.p+" "+v.r).join(" · "));
+    snip=snippet("tailscale up --login-server=https://mios-hub \\\n  --advertise-routes=100.64.0.0/10","headscale");
+  }else if(BLADES[id]){
+    const b=BLADES[id],h=HOSTS[b.hostKey],vr=VPN_REGIONS.find(v=>v.id===b.egress);
+    $("#insp-title").textContent=b.name;
+    $("#insp-sub").textContent=b.role;
+    tags=(b.exit?'<span class="tag lane">exit · '+esc(vr.p)+'</span>':"")+'<span class="tag">'+esc(b.arch)+'</span>'+b.models.map(m=>'<span class="tag'+(m.includes("gemma")?" restrict":" permissive")+'">'+esc(m)+'</span>').join("");
+    rows=row("Hardware",b.specs)+row("Inference profile",h.name+" · "+h.mode)+row("Bandwidth",h.vramBw+" GB/s VRAM · "+h.ramBw+" GB/s RAM")+row("Workloads",WORKLOADS_DATA.filter(w=>w.blade===id).map(w=>w.name).join(", "))+row("DAC/DAT",(DAC_DAT_DEVICES.find(d=>d.blade===id)||{}).name||"—");
+    snip=snippet(b.ssot,"mios.toml · [blades."+id+"]");
+  }else if(id.startsWith("W")){
+    const w=WORKLOADS_DATA.find(x=>x.id===id),b=BLADES[w.blade];
+    $("#insp-title").textContent=w.name;
+    $("#insp-sub").textContent=w.blade+" · "+b.role;
+    tags='<span class="tag lane">'+esc(w.port)+'</span><span class="tag">'+esc(w.type.toUpperCase())+'</span><span class="tag permissive">'+esc(w.model)+'</span>';
+    rows=row("Description",w.desc)+row("Quadlet",w.quadlet)+row("Blade",b.name)+row("Invariant service",w.port.replace(":","")&&PORTS[Object.keys(PORTS).find(k=>PORTS[k]===+w.port.replace(":",""))]?"svc mapped":"local lane");
+    snip=snippet("# "+w.quadlet+"\n[Container]\nImage=localhost/"+w.name+":latest\nPodmanArgs=--network=mios-net\n"+(w.port.startsWith(":")?"PublishPort=127.0.0.1"+w.port+":"+w.port.replace(":","")+"\n":"")+"AutoUpdate=registry","quadlet");
+  }else if(id.startsWith("D")){
+    const d=DAC_DAT_DEVICES.find(x=>x.id===id),b=BLADES[d.blade];
+    $("#insp-title").textContent=d.name;
+    $("#insp-sub").textContent=d.blade+" · "+d.kind;
+    rows=row("Class",d.kind)+row("Attached to",b.name)+row("Detail",d.desc);
+  }else{
+    const v=VPN_REGIONS.find(x=>x.id===id);
+    if(v){const ex=Object.entries(BLADES).filter(([,b])=>b.egress===id).map(([k])=>k);
+      $("#insp-title").textContent=v.p+" Egress · "+v.r;
+      $("#insp-sub").textContent="VPN egress region";
+      rows=row("Provider",v.p)+row("Region",v.r)+row("Exit blades",ex.join(", "));}
+  }
+  body.innerHTML=(tags?'<div style="display:flex;flex-wrap:wrap;gap:5px">'+tags+"</div>":"")+rows+snip;
+  $("#inspector").classList.add("open");
+  if(window.__wsCanvasRefresh)window.__wsCanvasRefresh();
+}
+function closeInspector(){$("#inspector").classList.remove("open");$$(".node").forEach(n=>n.classList.remove("focused"))}
+
+// ================= models lab =================
+let curHost="x570",curCtx=2,curKv="q8_0";
+function initModelsLab(){
+  $("#host-select").innerHTML=Object.entries(HOSTS).map(([k,h])=>'<option value="'+k+'"'+(k==="x570"?" selected":"")+'>'+esc(h.name)+'</option>').join("");
+  $("#host-select").addEventListener("change",e=>{curHost=e.target.value;evaluateModels()});
+  $("#ctx-slider").addEventListener("input",e=>{curCtx=+e.target.value;$("#ctx-label").textContent=CTX_OPTIONS[curCtx]+"K tokens";evaluateModels()});
+  $$(".kv-btn").forEach(b=>b.addEventListener("click",()=>{
+    curKv=b.dataset.kv;$$(".kv-btn").forEach(x=>x.setAttribute("aria-pressed",x===b));evaluateModels();
+  }));
+  evaluateModels();
+  const wg=$("#weights-grid");
+  wg.innerHTML=WEIGHT_CARDS.map(c=>'<div class="card"><div style="display:flex;justify-content:space-between;gap:6px;align-items:flex-start"><b style="font-size:11px">'+esc(c.name)+'</b><span class="tag '+(c.permissive?"permissive":"restrict")+'">'+esc(c.license)+'</span></div><div style="color:var(--muted);font-size:9.5px;margin:4px 0">'+esc(c.arch)+'</div><div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:6px">'+c.tags.map(t=>'<span class="tag lane">'+esc(t)+'</span>').join("")+'</div><div class="ds">'+esc(c.quants)+'</div><div class="ds" style="color:var(--soft)">'+esc(c.tier)+'</div><div class="ds" style="margin-top:6px;color:var(--fg)">'+esc(c.commentary)+'</div></div>').join("");
+  const ab=$("#audit-table-body");
+  ab.innerHTML=LEGACY_AUDIT.map(r=>'<tr><td class="num">'+esc(r[0])+'</td><td><b>'+esc(r[1])+'</b></td><td>'+esc(r[2])+'</td><td><span class="st '+esc(r[3])+'">'+esc(r[3])+'</span></td><td>'+esc(r[4])+'</td><td>'+esc(r[5])+'</td><td class="ds" style="color:var(--muted)">'+esc(r[6])+'</td></tr>').join("");
+}
+function simOf(h,m){
+  const kvGb=m.kv32kFp16*KV_MULT[curKv]*CTX_OPTIONS[curCtx]/32;
+  const total=m.weightsGb+kvGb+m.overheadGb;
+  const activeGb=m.weightsGb*(m.activeB/m.totalB);
+  const fitsVram=total<=h.vram, fitsRam=total<=h.vram+h.usableRam;
+  let bw,tps,place;
+  if(fitsVram){bw=h.vramBw;place="100% VRAM"}
+  else if(fitsRam){
+    const f=h.vram/Math.max(total,.001);
+    bw=h.vramBw*f+h.ramBw*(1-f);
+    place=h.mode==="uma"?"100% UMA":"Hybrid VRAM+RAM offload";
+  }else{bw=h.ramBw*.6;place="NO FIT — swap bound"}
+  tps=Math.min(155,bw/(activeGb+kvGb*.25+m.overheadGb*.5));
+  if(!fitsRam)tps=tps*.15;
+  return{kvGb,total,tps,place,fitsRam};
+}
+function setupCanvas(c){
+  const dpr=window.devicePixelRatio||1,w=c.clientWidth||440,hh=c.clientHeight||235;
+  c.width=w*dpr;c.height=hh*dpr;
+  const ctx=c.getContext&&c.getContext("2d");
+  if(!ctx){const noop=()=>{};return{ctx:new Proxy({},{get:(t,k)=>k==="createLinearGradient"?()=>({addColorStop:noop}):noop,set:()=>true}),w,h:hh}}
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  return{ctx,w,h:hh};
+}
+function drawMemoryChart(h,sims){
+  const{ctx,w,h:HH}=setupCanvas($("#memChart"));
+  ctx.clearRect(0,0,w,HH);
+  const cap=h.vram+h.usableRam, maxV=Math.max(cap*1.15,...sims.map(s=>s.total),1);
+  const pad=34,bw=(w-pad-8)/sims.length,base=HH-20,chartH=base-16;
+  const yOf=v=>base-(v/maxV)*chartH;
+  [[h.vram,"#F35C15","VRAM"],[h.vram+h.usableRam,"#B7C9D7","RAM+VRAM"]].forEach(([v,col,lb])=>{
+    ctx.strokeStyle=col;ctx.setLineDash([5,4]);ctx.lineWidth=1;
+    ctx.beginPath();ctx.moveTo(pad,yOf(v));ctx.lineTo(w-4,yOf(v));ctx.stroke();ctx.setLineDash([]);
+    ctx.fillStyle=col;ctx.font="8.5px monospace";ctx.fillText(lb+" "+v.toFixed(1),pad+2,yOf(v)-3);
+  });
+  sims.forEach((s,i)=>{
+    const x=pad+i*bw+bw*.18,barW=bw*.64;
+    let y=base;
+    const m=s.m;const segs=[[m.weightsGb,"#3D6BA8"],[s.kvGb,"#5FAA8E"],[m.overheadGb,"#FF8540"]];
+    segs.forEach(([v,col])=>{
+      const bh=(v/maxV)*chartH;y-=bh;
+      ctx.fillStyle=col;ctx.fillRect(x,y,barW,bh);
+    });
+    if(!s.fitsRam){ctx.strokeStyle="#FF6B5C";ctx.strokeRect(x,y,barW,base-y)}
+    ctx.fillStyle="#948E8E";ctx.font="8px monospace";
+    ctx.save();ctx.translate(x+barW/2,base+10);ctx.rotate(-.52);ctx.textAlign="right";
+    ctx.fillText(m.id.split(" ")[0].slice(0,16),0,0);ctx.restore();
+  });
+}
+function drawTpsChart(h,sims){
+  const{ctx,w,h:hh}=setupCanvas($("#tpsChart"));
+  ctx.clearRect(0,0,w,hh);
+  const pad=30,bw=(w-pad-8)/sims.length,base=hh-20,chartH=base-16;
+  const maxT=Math.max(40,...sims.map(s=>s.tps));
+  const yOf=v=>base-(v/maxT)*chartH;
+  ctx.strokeStyle="#3D6BA8";ctx.setLineDash([4,4]);ctx.beginPath();
+  ctx.moveTo(pad,yOf(155));ctx.lineTo(w-4,yOf(155));ctx.stroke();ctx.setLineDash([]);
+  ctx.fillStyle="#948E8E";ctx.font="8.5px monospace";ctx.fillText("cap 155",pad+2,yOf(155)-3);
+  sims.forEach((s,i)=>{
+    const x=pad+i*bw+bw*.18,barW=bw*.64;
+    const g=ctx.createLinearGradient(0,base,0,yOf(s.tps));
+    g.addColorStop(0,"#1A407F");g.addColorStop(1,"#F35C15");
+    ctx.fillStyle=g;ctx.fillRect(x,yOf(s.tps),barW,base-yOf(s.tps));
+    ctx.fillStyle="#E7DFD3";ctx.font="8.5px monospace";ctx.textAlign="center";
+    ctx.fillText(s.tps.toFixed(0),x+barW/2,yOf(s.tps)-4);ctx.textAlign="left";
+    ctx.fillStyle="#948E8E";ctx.font="8px monospace";
+    ctx.save();ctx.translate(x+barW/2,base+10);ctx.rotate(-.52);ctx.textAlign="right";
+    ctx.fillText(s.m.id.split(" ")[0].slice(0,16),0,0);ctx.restore();
+  });
+}
+function evaluateModels(){
+  const h=HOSTS[curHost];
+  $("#host-spec-banner").textContent=h.note;
+  const sims=SIM_MODELS.map(m=>{const s=simOf(h,m);return{...s,m}});
+  drawMemoryChart(h,sims);drawTpsChart(h,sims);
+  $("#sim-table-body").innerHTML=sims.map(s=>'<tr><td><b>'+esc(s.m.id)+'</b><div class="ds" style="color:var(--muted)">'+esc(s.m.arch)+'</div></td><td class="num">'+s.m.weightsGb.toFixed(1)+'</td><td class="num">'+s.kvGb.toFixed(2)+'</td><td class="num"><b>'+s.total.toFixed(1)+'</b></td><td class="num">'+(s.tps>=1?s.tps.toFixed(1):s.tps.toFixed(2))+'</td><td><span class="st '+(s.place.startsWith("NO FIT")?"retired":s.place.includes("100%")?"retained":"updated")+'">'+esc(s.place)+'</span></td></tr>').join("");
+}
+
+// ================= quorum =================
+function initQuorum(){
+  $("#svc-chips").innerHTML=SVC_LIST.map(s=>'<span class="tag lane">'+esc(s)+'</span>').join("");
+  $("#quorum-grid").innerHTML=Object.values(QUORUM_DETAILS).map(q=>'<div class="card"><h3>'+esc(q.title)+'</h3><p style="margin:0;font-size:10.5px;line-height:1.6;color:var(--soft)">'+esc(q.text)+'</p></div>').join("");
+}
+
+// ================= tree =================
+let treeInit=false,treeTimer;
+function treeText(){return document.getElementById("ascii-data").textContent}
+function initTree(){
+  if(treeInit)return;treeInit=true;
+  const pre=$("#treepre");pre.textContent=treeText();
+  $("#tree-stats").textContent=treeText().split("\n").length+" lines · "+(treeText().length/1024).toFixed(1)+" KiB";
+  $("#tree-find").addEventListener("input",e=>{
+    clearTimeout(treeTimer);
+    treeTimer=setTimeout(()=>{
+      const q=e.target.value.trim();
+      if(!q){pre.textContent=treeText();return}
+      const escQ=q.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
+      let n=0;
+      pre.innerHTML=esc(treeText()).replace(new RegExp(escQ.replace(/&|&amp;/g,"&amp;"),"gi"),m=>{n++;return"<mark>"+m+"</mark>"});
+      $("#tree-stats").textContent=n+" matches";
+    },120);
+  });
+  const zoom=d=>{const s=parseFloat(getComputedStyle(pre).fontSize);pre.style.fontSize=Math.min(20,Math.max(7,s+d))+"px"};
+  $("#tree-zin").addEventListener("click",()=>zoom(1));
+  $("#tree-zout").addEventListener("click",()=>zoom(-1));
+  $("#tree-copy").addEventListener("click",async()=>{
+    try{await navigator.clipboard.writeText(treeText());toast("<b>Copied</b> ASCII stack to clipboard")}
+    catch{toast("<b>Clipboard blocked</b> — use .TXT download")}
+  });
+  $("#tree-dl").addEventListener("click",()=>{
+    const a=document.createElement("a");
+    a.href=URL.createObjectURL(new Blob([treeText()],{type:"text/plain"}));
+    a.download="mios_stack_tree.txt";a.click();URL.revokeObjectURL(a.href);
+    toast("<b>Downloaded</b> mios_stack_tree.txt");
+  });
+}
+
+// ================= plates =================
+function box(x,y,w,hh,title,lines,stroke){
+  const ls=Array.isArray(lines)?lines:[lines];
+  return '<g><rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+hh+'" rx="10" fill="rgba(0,0,0,.35)" stroke="'+stroke+'" stroke-width="1.2"/>'+
+  '<text x="'+(x+10)+'" y="'+(y+17)+'" fill="#E7DFD3" font-size="11" font-weight="700" font-family="monospace">'+esc(title)+'</text>'+
+  ls.map((l,i)=>'<text x="'+(x+10)+'" y="'+(y+31+i*12)+'" fill="#948E8E" font-size="9" font-family="monospace">'+esc(l)+'</text>').join("")+'</g>';
+}
+function arrow(x1,y1,x2,y2,col){
+  const mx=(x1+x2)/2;
+  return '<path d="M'+x1+' '+y1+' C'+mx+' '+y1+','+mx+' '+y2+','+x2+' '+y2+'" fill="none" stroke="'+col+'" stroke-width="1.3" marker-end="url(#arr)"/>';
+}
+function initPlates(){
+  const defs='<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#B7C9D7"/></marker></defs>';
+  const lifecycle='<svg viewBox="0 0 900 300" style="width:100%;height:auto">'+defs+
+    box(20,40,190,70,"bootc build",".containerbuild → OCI","rgba(61,107,168,.8)")+
+    box(20,190,190,70,"bootc lint","Law 4 · container lint","rgba(61,107,168,.8)")+
+    arrow(210,75,290,75,"#B7C9D7")+
+    box(300,40,190,70,"quadlet gen","unprivileged units (Law 6)","rgba(95,170,142,.8)")+
+    box(300,190,190,70,"SSOT projection","one canonical name (Law 9)","rgba(95,170,142,.8)")+
+    arrow(390,110,390,190,"#B7C9D7")+
+    arrow(490,75,580,75,"#B7C9D7")+
+    box(590,40,190,70,"k3s quorum","embedded etcd · svc:*","rgba(255,133,64,.85)")+
+    box(590,190,190,70,"dropins","native drop-in dirs (L13)","rgba(255,133,64,.85)")+
+    arrow(680,110,680,190,"#B7C9D7")+
+    arrow(780,225,850,225,"#B7C9D7")+
+    box(770,190,120,70,"MiOS",["sovereign host"],"rgba(243,92,21,.9)")+'</svg>';
+  const flow='<svg viewBox="0 0 900 330" style="width:100%;height:auto">'+defs+
+    box(15,30,180,64,"Client","OpenWebUI :"+PORTS.open_webui+" · IDE","rgba(61,107,168,.8)")+
+    box(15,140,180,64,"agent-pipe",":"+PORTS.agent_pipe+" router","rgba(61,107,168,.8)")+
+    box(15,250,180,64,"hermes",":"+PORTS.hermes+" tool loop","rgba(61,107,168,.8)")+
+    box(255,140,190,64,"model router",":"+PORTS.model_router+" lane pick","rgba(95,170,142,.8)")+
+    box(505,30,190,64,"llm_light",":"+PORTS.llm_light+" llama-swap","rgba(255,133,64,.85)")+
+    box(505,140,190,64,"llm_heavy",":"+PORTS.llm_heavy+" SGLang","rgba(255,133,64,.85)")+
+    box(505,250,190,64,"cpu_node",":"+PORTS.cpu_node+" micro SLM","rgba(255,133,64,.85)")+
+    box(745,140,140,64,"pgvector",":"+PORTS.pgvector+" RAG","rgba(157,118,96,.9)")+
+    arrow(105,94,105,140,"#B7C9D7")+arrow(105,204,105,250,"#B7C9D7")+
+    arrow(195,172,255,172,"#B7C9D7")+
+    arrow(445,160,505,62,"#B7C9D7")+arrow(445,172,505,172,"#B7C9D7")+arrow(445,184,505,282,"#B7C9D7")+
+    arrow(695,172,745,172,"#B7C9D7")+
+    box(255,30,190,64,"search","searxng :"+PORTS.searxng,"rgba(95,170,142,.8)")+
+    arrow(350,94,350,140,"#B7C9D7")+'</svg>';
+  const laws=LAWS.map(l=>'<div class="card" style="padding:8px 10px"><b style="color:var(--cursor);font-size:11px">Law '+l[0]+'</b><div class="ds" style="margin-top:2px">'+esc(l[1])+'</div></div>').join("");
+  $("#plates-body").innerHTML=
+    '<div class="sectiontitle"><h2>Boot lifecycle plate</h2><span class="sub">bootc → quadlet → k3s → dropins</span></div><div class="card" style="margin-bottom:12px">'+lifecycle+'</div>'+
+    '<div class="sectiontitle"><h2>AI request flow plate</h2><span class="sub">SSOT [ports] · OpenAI-compatible lanes</span></div><div class="card" style="margin-bottom:12px">'+flow+'</div>'+
+    '<div class="sectiontitle"><h2>Architectural laws</h2><span class="sub">16 invariants · AGENTS.md</span></div><div class="grid g4">'+laws+'</div>';
+}
+
+// ================= workspace =================
+let wsTermInit=false,wsMonTimer;
+function initWorkspace(){
+  const canvasBody=$("#ws-canvas-body");
+  const drawCanvasPane=()=>{
+    const focused=$$(".node.focused")[0];
+    const id=focused?focused.dataset.entity:null;
+    const b=id&&BLADES[id];
+    canvasBody.innerHTML=b?
+      '<div class="kpi" style="gap:8px"><span class="lbl">Focused blade</span><span class="big" style="font-size:16px;font-weight:700">'+esc(b.name)+'</span><span class="ds">'+esc(b.desc)+'</span><div class="pre" style="margin-top:6px">'+esc(b.ssot)+'</div></div>':
+      '<div class="kpi" style="gap:8px"><span class="lbl">repo-is-root</span><span class="ds">Click any mesh node to project its SSOT slice here. The canvas mirrors the inspector drawer at 38.2% golden width; the monitor strip holds 23.6%.</span><div class="pre" style="margin-top:6px">/ \u2261 C:\\ \u2014 one contiguous stack\nusr/share/mios/mios.toml</div></div>';
+  };
+  const mon=()=>{ $("#ws-monitor-body").innerHTML=
+    '<div class="kpi"><span class="lbl">Mesh</span><span class="big">6 / 6 blades online</span></div>'+
+    '<div class="kpi"><span class="lbl">Quorum</span><span class="big" style="color:var(--success)">k3s · 3 voters · HEALTHY</span></div>'+
+    '<div class="kpi"><span class="lbl">Inference lanes</span><span class="big">8500 · 8520 · 8530 · 8510</span></div>'+
+    '<div class="kpi"><span class="lbl">Egress</span><span class="big" style="color:var(--b-blue)">4 regions · WireGuard OK</span></div>'+(window.__SIM?'<div class="kpi"><span class="lbl">Simulation</span><span class="big">'+esc(window.__SIM.summary)+'</span></div>':'');};
+  mon();drawCanvasPane();
+  wsMonTimer=setInterval(mon,5000);
+  window.__wsCanvasRefresh=drawCanvasPane;
+  const send=()=>{
+    const inp=$("#ws-chat-in"),v=inp.value.trim();if(!v)return;
+    $("#ws-chatlog").insertAdjacentHTML("beforeend",'<div class="msg me">'+esc(v)+'</div>');
+    inp.value="";
+    const b=Object.values(BLADES).find(x=>v.includes(x.hostname||x.name))||null;
+    const reply=b?"Scoped to "+b.name+". The lane router would pick "+(b.models[0]||"cpu_node")+" on :"+(b.models[0]?"8500/8520":"8510")+" per [ai].code_model — no vendor cloud in the loop (Law 5).":"Local MIOS_AI_ENDPOINT answers any OpenAI-compatible client. 13 legacy families audited; 9 permissive canonical weights serve all 6 blades (Law 5 · Law 12).";
+    setTimeout(()=>{$("#ws-chatlog").insertAdjacentHTML("beforeend",'<div class="msg ai">'+esc(reply)+'</div>');$("#ws-chatlog").scrollTop=1e6},300);
+    $("#ws-chatlog").scrollTop=1e6;
+  };
+  $("#ws-chat-send").addEventListener("click",send);
+  $("#ws-chat-in").addEventListener("keydown",e=>{if(e.key==="Enter")send()});
+  $("#ws-term-btn").addEventListener("click",()=>{
+    $("#ws-term").classList.toggle("open");
+    if(!wsTermInit){wsTermInit=true;
+      $("#ws-term-out").textContent=[
+        "mios@hub ~ $ miosctl mesh status",
+        "blades: B0 B1 B2 B3 B4 B5 · all UP (wg · 100.64.0.0/10)",
+        "quorum: k3s embedded-etcd · 3 voters · lease ok",
+        "lanes:  llm_light:8500 llm_heavy:8520 alt:8530 cpu:8510",
+        "egress: proton-zrh mullvad-sto pia-ams ivpn-yyz",
+        "models: 13 canonical families · 9 permissive tiers",
+        "laws:   16/16 invariants enforced (AGENTS.md)",
+        "mios@hub ~ $ _"].join("\n");}
+  });
+}
+
+// ================= research =================
+function initResearch(){
+  $("#kpi-grid").innerHTML=KPIS.map(k=>'<div class="card"><div class="kpi"><span class="lbl">'+esc(k[0])+'</span><span class="big">'+esc(k[1])+'</span><span class="ds" style="color:var(--muted)">'+esc(k[2])+'</span></div></div>').join("");
+  $("#milestones").innerHTML=MILESTONES.map(m=>'<div class="milestone"><b style="font-size:10.5px">'+esc(m[0])+'</b><span class="st '+({"DONE":"retained","NEXT":"updated","PLANNED":"superseded"}[m[1]]||"")+'">'+esc(m[1])+'</span><span style="color:var(--muted);font-size:9.5px">'+esc(m[2])+'</span></div>').join("");
+  const st=$("#stages");
+  Object.entries(STAGE_DETAILS).forEach(([k,s])=>{
+    const b=document.createElement("button");
+    b.className="stagebtn";b.innerHTML='<b>'+esc(s.title)+'</b><span>'+esc(s.cli)+'</span>';
+    b.addEventListener("click",()=>{$("#stage-detail").textContent=s.title+"\n"+s.cli+"\n\n"+s.notes});
+    st.appendChild(b);
+  });
+}
+
+// ================= command palette =================
+let palOpen=false,palSel=0,palItems=[];
+function buildPalItems(){
+  palItems=[
+    ...VIEWS.map(v=>({label:v.label,kind:"view",act:()=>showView(v.id)})),
+    ...Object.entries(BLADES).map(([k,b])=>({label:k+" · "+b.name,kind:"blade",act:()=>{showView("mesh");centerOn(...polar(680,b.angle),.6);focusEntity(k)}})),
+    ...WORKLOADS_DATA.map(w=>({label:w.id+" "+w.name,kind:"workload",act:()=>{showView("mesh");const b=BLADES[w.blade];centerOn(...polar(1140,b.angle),.55);focusEntity(w.id)}})),
+    ...Object.values(HOSTS).map(h=>({label:h.name,kind:"host",act:()=>{showView("models");$("#host-select").value=Object.keys(HOSTS).find(k=>HOSTS[k]===h);$("#host-select").dispatchEvent(new Event("change"))}})),
+    {label:"Reset mesh view",kind:"action",act:()=>{showView("mesh");resetView()}},
+    {label:"Download ASCII stack (.txt)",kind:"action",act:()=>{showView("tree");setTimeout(()=>$("#tree-dl").click(),80)}},
+    {label:"Toggle workspace terminal",kind:"action",act:()=>{showView("workspace");$("#ws-term-btn").click()}},
+    {label:"Copy svc:* chip list",kind:"action",act:()=>toast("<b>svc:*</b> — one invariant address per shared service")}
+  ];
+}
+function renderPal(){
+  const q=$("#pal-input").value.trim().toLowerCase();
+  const list=palItems.filter(i=>!q||i.label.toLowerCase().includes(q)).slice(0,40);
+  palSel=Math.min(palSel,Math.max(list.length-1,0));
+  $("#pal-list").innerHTML=list.map((i,idx)=>'<div class="pal-row'+(idx===palSel?" sel":"")+'" data-i="'+palItems.indexOf(i)+'"><span>'+esc(i.label)+'</span><span class="kind">'+esc(i.kind)+'</span></div>').join("");
+  $$("#pal-list .pal-row").forEach(r=>r.addEventListener("click",()=>{runPal(+r.dataset.i)}));
+  return list;
+}
+function runPal(i){const it=palItems[i];if(!it)return;closePal();it.act()}
+function openPal(){palOpen=true;palSel=0;buildPalItems();$("#palette").classList.add("open");$("#scrim").classList.add("open");$("#pal-input").value="";renderPal();$("#pal-input").focus()}
+function closePal(){palOpen=false;$("#palette").classList.remove("open");$("#scrim").classList.remove("open")}
+function initPalette(){
+  $("#palettebtn").addEventListener("click",openPal);
+  $("#scrim").addEventListener("click",()=>{closePal();closeDrawer()});
+  $("#pal-input").addEventListener("input",()=>{palSel=0;renderPal()});
+  window.addEventListener("keydown",e=>{
+    if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"){e.preventDefault();palOpen?closePal():openPal();return}
+    if(!palOpen)return;
+    const list=palItems.filter(i=>!$("#pal-input").value.trim()||i.label.toLowerCase().includes($("#pal-input").value.trim().toLowerCase())).slice(0,40);
+    if(e.key==="Escape"){closePal();closeDrawer();}
+    else if(e.key==="ArrowDown"){e.preventDefault();palSel=Math.min(list.length-1,palSel+1);renderPal()}
+    else if(e.key==="ArrowUp"){e.preventDefault();palSel=Math.max(0,palSel-1);renderPal()}
+    else if(e.key==="Enter"){e.preventDefault();runPal(+($$("#pal-list .pal-row")[palSel]||{dataset:{i:palSel}}).dataset.i)}
+  });
+}
+
+// ================= ops simulation =================
+const SVGNS="http://www.w3.org/2000/svg";
+const VOTERS=["B0","B1","B4"], WITNESS="B3";
+const ETCD_BAN=["B2"];
+const AI_LANES=[
+ {id:"llm_light",port:8500,home:"B0",model:"Qwen/Qwen3-8B",color:"#5FAA8E",think:false,base:55},
+ {id:"llm_heavy",port:8520,home:"B4",model:"openai/gpt-oss-20b",color:"#FF8540",think:true,base:40},
+ {id:"llm_alt",port:8530,home:"B4",model:"Qwen/Qwen3-32B",color:"#9D7660",think:true,base:18},
+ {id:"cpu_node",port:8510,home:"B3",model:"Qwen/Qwen3-1.7B",color:"#3D6BA8",think:false,base:95}];
+const SIM={t:0,speed:1,running:true,chaos:true,wl:{},blades:{},eg:{},quorum:"HEALTHY",lanes:{},events:[],aiReqs:[],summary:"booting"};
+function slog(sev,msg){SIM.events.unshift({t:SIM.t,sev,msg});if(SIM.events.length>90)SIM.events.length=90}
+function simInitState(){
+  WORKLOADS_DATA.forEach(w=>{SIM.wl[w.id]={w,home:w.blade,blade:w.blade,state:"running",up:0,note:""};});
+  Object.keys(BLADES).forEach(b=>{SIM.blades[b]={online:true,cpu:12+Math.random()*20,ram:0,vram:0};
+    const h=HOSTS[BLADES[b].hostKey];
+    SIM.blades[b].ram=Math.min(95,(h.usableRam?18:8)+Math.random()*25);
+    if(h.vram>0)SIM.blades[b].vram=20+Math.random()*40;});
+  VPN_REGIONS.forEach(v=>SIM.eg[v.id]={up:true});
+  AI_LANES.forEach(l=>SIM.lanes[l.id]={tok:0,total:0,reqs:0,phase:"idle",tps:0});
+  slog("ok","sim engine attached to SSOT fleet snapshot (6 blades · 22 workloads · 4 AI lanes)");
+}
+function flyPath(x1,y1,x2,y2,col,ms,cb,viaHub,sz){
+  const c=document.createElementNS(SVGNS,"circle");
+  c.setAttribute("r",pr(sz||7));c.setAttribute("fill",col);c.setAttribute("opacity",".95");
+  c.setAttribute("stroke","rgba(231,223,211,.4)");
+  $("#g-packets").appendChild(c);
+  const mid=viaHub?[CX,CY]:[(x1+x2)/2,(y1+y2)/2];
+  const t0=performance.now();
+  (function step(now){
+    let f=Math.min(1,(now-t0)/ms);
+    let sx,sy,ex,ey;
+    if(f<.5){sx=x1;sy=y1;ex=mid[0];ey=mid[1];f=f*2}
+    else{sx=mid[0];sy=mid[1];ex=x2;ey=y2;f=(f-.5)*2}
+    c.setAttribute("cx",sx+(ex-sx)*f);c.setAttribute("cy",sy+(ey-sy)*f);
+    c.setAttribute("r",pr(sz||7));
+    if(f<1)requestAnimationFrame(step);else{c.remove();if(cb)cb()}
+  })(t0);
+}
+function flyNode(el,tx,ty,ms){
+  if(!el)return;
+  el.classList.add("flying");
+  el.style.transition="left "+ms+"ms cubic-bezier(.45,0,.2,1),top "+ms+"ms cubic-bezier(.45,0,.2,1)";
+  requestAnimationFrame(()=>{el.style.left=tx+"px";el.style.top=ty+"px"});
+}
+function nodeEl(id){return NODE_INDEX[id]}
+function setNodeClass(id,cls,on){const el=nodeEl(id);if(el)el.classList.toggle(cls,on)}
+function pickHealthyBlade(exclude){
+  const cands=Object.keys(BLADES).filter(b=>b!==exclude&&SIM.blades[b].online&&!ETCD_BAN.includes(b));
+  return cands[Math.floor(Math.random()*cands.length)]||null;
+}
+function startMove(id,kind){
+  const s=SIM.wl[id];if(!s||s.state==="migrating"||s.state==="teleport")return;
+  const target=pickHealthyBlade(s.blade);
+  if(!target){s.state="degraded";s.note="no healthy target";return}
+  const kind2=(s.w.type==="vm")?"teleport":"migrating";
+  s.state=kind2;s.target=target;s.note=kind2==="teleport"?"storage live-teleport":"k3s reschedule";
+  setNodeClass(id,"migrating",true);
+  const from=BLADES[s.blade],to=BLADES[target];
+  const[fx,fy]=polar(1140,from.angle),[tx,ty]=polar(1140,to.angle);
+  slog(kind2==="teleport"?"ai":"warn",(kind2==="teleport"?"TELEPORT ":"MIGRATE ")+s.w.name+" · "+s.blade+" → "+target+(kind2==="teleport"?" (live storage + RAM dirt-track)":" (pod evicted)"));
+  const dur=kind2==="teleport"?1800:900;
+  const[gx,gy]=slotFor(target);
+  flyNode(nodeEl(id),gx,gy,dur);
+  flyPath(fx,fy,tx,ty,kind2==="teleport"?"#B7C9D7":"#F35C15",dur,()=>{
+    s.blade=target;s.state="running";s.up=0;s.note="";setNodeClass(id,"migrating",false);
+    const el=nodeEl(id);
+    if(el){el.style.transition="left .28s ease,top .28s ease,transform var(--t-out),box-shadow var(--t-out)";el.classList.remove("flying");el.style.left=gx+"px";el.style.top=gy+"px"}
+    const p=WPHYS.find(q=>q.w.id===id);
+    if(p){p.x=gx;p.y=gy;p.hx=gx;p.hy=gy;const[bx,by]=polar(680,to.angle);
+      if(p.line){p.line.setAttribute("x1",bx);p.line.setAttribute("y1",by);p.line.setAttribute("stroke",BLADE_LINE[target])}
+      if(p.el){p.el.style.borderLeftColor=BLADE_COLORS[target];const ch=p.el.querySelector(".own");if(ch){ch.textContent=target;ch.style.background=BLADE_COLORS[target]}}}
+    slog("ok","PLACED "+s.w.name+" on "+target+(kind2==="teleport"?" · session stream re-attached":" · pod running"));
+  },true,kind2==="teleport"?11:9);
+}
+function downWorkload(id,cause){
+  const s=SIM.wl[id];if(!s||!SIM.blades[s.blade].online&&s.w.type!=="vm")return;
+  s.state="down";s.note=cause||"fault injected";setNodeClass(id,"down",true);
+  slog("err","FAIL "+s.w.name+" on "+s.blade+" — "+(cause||"workload fault"));
+  const movable=!["mios-ceph-osd"].includes(s.w.name);
+  if(movable)setTimeout(()=>{if(SIM.wl[id]&&SIM.wl[id].state==="down"&&SIM.running){setNodeClass(id,"down",false);startMove(id)}},350);
+}
+function downBlade(bid,cause){
+  const b=SIM.blades[bid];if(!b||!b.online)return;
+  b.online=false;b.cpu=0;
+  slog("err","BLADE DOWN "+bid+" — "+(cause||"host failure")+" · k3s drain begins");
+  WORKLOADS_DATA.filter(w=>w.blade===bid).forEach(w=>downWorkload(w.id,"host "+bid+" down"));
+  const wlEl=nodeEl(bid);if(wlEl)wlEl.classList.add("down");
+  if(SIM.chaos)setTimeout(()=>{if(!SIM.blades[bid].online)healBlade(bid)},6000+Math.random()*3000);
+}
+function healBlade(bid){
+  const b=SIM.blades[bid];if(b.online)return;
+  b.online=true;b.cpu=10+Math.random()*15;
+  const wlEl=nodeEl(bid);if(wlEl)wlEl.classList.remove("down");
+  slog("ok","BLADE BACK "+bid+" · node rejoining k3s");
+  Object.values(SIM.wl).forEach(s=>{
+    if(s.blade===bid&&s.state==="down"){setNodeClass(s.w.id,"down",false);s.state="running";s.up=0;s.note=""}});
+}
+function healAll(){
+  Object.keys(SIM.blades).forEach(healBlade);
+  Object.values(SIM.wl).forEach(s=>{if(s.state!=="running"){setNodeClass(s.w.id,"down",false);setNodeClass(s.w.id,"migrating",false);s.state="running";s.up=0;s.note=""}});
+  Object.values(SIM.eg).forEach(e=>e.up=true);
+  slog("ok","operator heal-all · fleet converged to SSOT placement");
+}
+function egressOutage(){
+  const v=VPN_REGIONS[Math.floor(Math.random()*VPN_REGIONS.length)];
+  SIM.eg[v.id].up=false;
+  slog("err","EGRESS OUTAGE "+v.p+" "+v.r+" — backing off WireGuard");
+  Object.entries(BLADES).forEach(([bid,b])=>{
+    if(b.egress===v.id&&SIM.blades[bid].online){
+      const alt=VPN_REGIONS.find(x=>x.id!==v.id&&SIM.eg[x.id].up);
+      if(alt){b.egress=alt.id;slog("warn","EGRESS FAILOVER "+bid+" → "+alt.p+" "+alt.r);
+        const el=nodeEl(bid);if(el)el.classList.add("degraded");
+        setTimeout(()=>{const e2=nodeEl(bid);if(e2)e2.classList.remove("degraded")},3000);}}});
+  if(SIM.chaos)setTimeout(()=>{SIM.eg[v.id].up=true;slog("ok","EGRESS RECOVERED "+v.p+" "+v.r)},4000);
+}
+function spawnAiRequest(){
+  const lane=AI_LANES[Math.floor(Math.random()*AI_LANES.length)];
+  const st=SIM.lanes[lane.id];
+  st.active=(st.active||0)+1;st.model=lane.model;
+  const wlId=({llm_light:"W2",llm_heavy:"W5",llm_alt:"W6",cpu_node:"W3"})[lane.id];
+  const s=SIM.wl[wlId];const bladeNow=s?s.blade:lane.home;
+  const stream=()=>{
+    st.phase="stream";
+    let bursts=2+Math.floor(Math.random()*3);
+    const iv=setInterval(()=>{
+      if(st.active<=0){clearInterval(iv);return}
+      st.tps=Math.round(lane.base*2.2*(.7+Math.random()*.6));
+      st.total+=st.tps;
+      const[fx,fy]=polar(1140,BLADES[bladeNow].angle);
+      flyPath(fx,fy,CX+.01,CY+.01,lane.color,340,null,true);
+      if(--bursts<=0){clearInterval(iv);st.active--;st.reqs++;if(st.active<=0){st.active=0;st.phase="idle";st.tps=0}}
+    },190/SIM.speed);
+  };
+  if(lane.think&&Math.random()<.55){st.phase="think";setTimeout(()=>{if(st.active>0)stream()},380/SIM.speed)}
+  else stream();
+}
+function spawnTraffic(){
+  const lines=$$("#g-meshlines line,#g-spokes line");
+  if(!lines.length)return;
+  const n=5+Math.round(Math.random()*4)+SIM.speed*2;
+  for(let i=0;i<n;i++){
+    const l=lines[Math.floor(Math.random()*lines.length)];
+    const pk=document.createElementNS(SVGNS,"circle");
+    pk.setAttribute("r",pr(3.4));
+    pk.setAttribute("fill",["#B7C9D7","#5FAA8E","#3D6BA8","#FF8540"][Math.floor(Math.random()*4)]);
+    pk.setAttribute("opacity",".85");
+    $("#g-packets").appendChild(pk);
+    const x1=+l.getAttribute("x1"),y1=+l.getAttribute("y1"),x2=+l.getAttribute("x2"),y2=+l.getAttribute("y2");
+    const rev=Math.random()<.5;
+    const A=rev?[x2,y2]:[x1,y1],B=rev?[x1,y1]:[x2,y2];
+    const t0=performance.now(),ms=200+Math.random()*240;
+    (function step(now){
+      let f=(now-t0)/ms;
+      if(f>=1){pk.remove();return}
+      pk.setAttribute("cx",A[0]+(B[0]-A[0])*f);pk.setAttribute("cy",A[1]+(B[1]-A[1])*f);
+      pk.setAttribute("r",pr(3.4));
+      requestAnimationFrame(step);
+    })(t0);
+  }
+}
+function tick(){
+  if(!SIM.running)return;
+  SIM.t+=SIM.speed*.25;
+  Object.values(SIM.blades).forEach(b=>{
+    if(!b.online){b.cpu=0;return}
+    b.cpu=Math.max(3,Math.min(98,b.cpu+(Math.random()*14-7)));
+    b.ram=Math.max(5,Math.min(96,b.ram+(Math.random()*6-3)));
+    if(b.vram>0)b.vram=Math.max(4,Math.min(97,b.vram+(Math.random()*8-4)));});
+  Object.values(SIM.wl).forEach(s=>{if(s.state==="running")s.up+=SIM.speed*.25});
+  spawnTraffic();
+  if(SIM.chaos&&Math.random()<0.055*SIM.speed){
+    const r=Math.random();
+    if(r<.45){const cands=Object.values(SIM.wl).filter(s=>s.state==="running");if(cands.length)downWorkload(cands[Math.floor(Math.random()*cands.length)].w.id,"chaos monkey")}
+    else if(r<.7){const up=Object.keys(SIM.blades).filter(b=>SIM.blades[b].online);if(up.length)downBlade(up[Math.floor(Math.random()*up.length)],"chaos monkey")}
+    else egressOutage();}
+  if(Math.random()<0.85*SIM.speed)spawnAiRequest();
+  const upV=VOTERS.filter(b=>SIM.blades[b].online).length;
+  const prev=SIM.quorum;
+  SIM.quorum=upV>=2?"HEALTHY":(upV===1?"DEGRADED":"OFFLINE");
+  if(SIM.quorum!==prev)slog(SIM.quorum==="HEALTHY"?"ok":"err","QUORUM "+SIM.quorum+" — embedded-etcd voters up: "+upV+"/3"+(SIM.quorum!=="HEALTHY"?" (witness "+WITNESS+" · etcd barred from "+ETCD_BAN[0]+")":""));
+  const moving=Object.values(SIM.wl).filter(s=>s.state==="migrating"||s.state==="teleport").length;
+  SIM.summary=SIM.quorum+" · "+moving+" moving · "+Object.values(SIM.blades).filter(b=>b.online).length+"/6 up";
+  $("#meshcount").textContent="6 blades · 22 workloads"+(moving?" · "+moving+" moving":"");
+  renderSim();
+  if($("#pane-nest").classList.contains("active"))renderNest();
+}
+function meter(v,col){return '<div class="meter"><i style="width:'+Math.round(v)+'%;background:'+col+'"></i></div>'}
+function renderSim(){
+  if(!$("#pane-sim").classList.contains("active"))return;
+  $("#sim-clock").textContent="t+"+Math.floor(SIM.t)+"s · ×"+SIM.speed+(SIM.running?"":" · paused");
+  const qc=$("#sim-quorum-chip");qc.textContent="quorum "+SIM.quorum;
+  qc.className="chip "+(SIM.quorum==="HEALTHY"?"ok":SIM.quorum==="DEGRADED"?"":"err");
+  $("#sim-blades").innerHTML=Object.entries(BLADES).map(([bid,b])=>{
+    const s=SIM.blades[bid],h=HOSTS[b.hostKey];
+    return '<div class="simblade"><b><span class="blkdot" style="background:'+(s.online?"var(--success)":"var(--error)")+'"></span>'+esc(bid)+'</b> <span style="color:var(--muted)">'+esc(h.mode)+'</span>'
+      +'<div style="margin-top:4px;color:var(--muted)">CPU '+Math.round(s.cpu)+'%</div>'+meter(s.cpu,"#3D6BA8")
+      +'<div style="color:var(--muted)">RAM '+Math.round(s.ram)+'%</div>'+meter(s.ram,"#5FAA8E")
+      +'<div style="color:var(--muted)">VRAM '+(h.vram>0?Math.round(s.vram)+"%":"n/a")+'</div>'+meter(h.vram>0?s.vram:0,"#FF8540")+'</div>'}).join("");
+  $("#sim-quorum").innerHTML=VOTERS.map(v=>'<div style="font-size:10px;padding:2px 0"><span class="blkdot" style="background:'+(SIM.blades[v].online?"var(--success)":"var(--error)")+'"></span>voter '+v+' — '+BLADES[v].name+'</div>').join("")
+    +'<div style="font-size:10px;padding:2px 0"><span class="blkdot" style="background:var(--b-blue)"></span>witness '+WITNESS+' (control-plane only)</div>'
+    +'<div style="font-size:9.5px;color:var(--muted);margin-top:4px">etcd barred from '+ETCD_BAN[0]+' (USB write-burst guardrail)</div>';
+  $("#sim-egress-state").innerHTML=VPN_REGIONS.map(v=>'<span class="tag '+(SIM.eg[v.id].up?"lane":"restrict")+'" style="margin:0 4px 4px 0">'+esc(v.p+" "+v.r)+(SIM.eg[v.id].up?"":" · OUT")+'</span>').join("");
+  $("#sim-ai-body").innerHTML=AI_LANES.map(l=>{
+    const st=SIM.lanes[l.id];
+    return '<tr><td><b>'+esc(l.id)+'</b></td><td class="num">'+l.port+'</td><td>'+esc(st.model||l.model)+'</td><td><span class="st '+(st.phase==="stream"?"updated":st.phase==="think"?"superseded":"retained")+'">'+esc(st.active>1?st.phase+" ×"+st.active:st.phase)+'</span></td><td class="num">'+(st.phase==="stream"?st.tps:0)+'</td><td class="num">'+Math.round(st.total).toLocaleString()+'</td><td class="num">'+st.reqs+'</td></tr>'}).join("");
+  $("#sim-wl-body").innerHTML=Object.values(SIM.wl).map(s=>{
+    const st=s.state;
+    const stCls={running:"retained",down:"retired",migrating:"superseded",teleport:"superseded",degraded:"updated"}[st]||"";
+    return '<tr><td><b>'+esc(s.w.name)+'</b></td><td>'+esc(s.w.type)+'</td><td><b>'+esc(s.blade)+'</b></td><td><span class="st '+stCls+'">'+esc(st)+'</span></td><td class="num">'+Math.floor(s.up/60)+":"+String(s.up%60).padStart(2,"0")+'</td><td style="color:var(--muted);font-size:9.5px">'+esc(s.note||s.w.quadlet)+'</td></tr>'}).join("");
+  $("#sim-log").innerHTML=SIM.events.map(e=>'<div class="simlog-line"><span style="color:var(--muted)">t+'+Math.floor(e.t)+'s</span> <span style="color:'+(e.sev==="err"?"var(--b-red)":e.sev==="warn"?"var(--b-yellow)":e.sev==="ai"?"var(--b-blue)":"var(--b-green)")+'">'+esc(e.msg)+'</span></div>').join("");
+}
+function initSim(){
+  simInitState();renderSim();
+  $("#sim-toggle").addEventListener("click",e=>{SIM.running=!SIM.running;e.target.textContent=SIM.running?"Pause":"Resume"});
+  $("#sim-speed").addEventListener("click",e=>{SIM.speed=SIM.speed===1?2:SIM.speed===2?4:1;e.target.textContent="Speed ×"+SIM.speed});
+  $("#sim-kill-wl").addEventListener("click",()=>{const c=Object.values(SIM.wl).filter(s=>s.state==="running");if(c.length)downWorkload(c[Math.floor(Math.random()*c.length)].w.id,"operator fault")});
+  $("#sim-kill-blade").addEventListener("click",()=>{const up=Object.keys(SIM.blades).filter(b=>SIM.blades[b].online);if(up.length)downBlade(up[Math.floor(Math.random()*up.length)],"operator action")});
+  $("#sim-egress").addEventListener("click",egressOutage);
+  $("#sim-ai").addEventListener("click",()=>{for(let i=0;i<4;i++)spawnAiRequest(true);slog("ai","AI burst — 4 concurrent requests dispatched across lanes")});
+  $("#sim-heal").addEventListener("click",healAll);
+  setInterval(tick,250);
+  window.__SIM=SIM;
+}
+function simWarmup(){
+  if(!window.__SIM)return;
+  for(let i=0;i<3;i++)spawnAiRequest();
+  for(let i=0;i<3;i++)spawnTraffic();
+  slog("ai","warmup — 3 concurrent AI requests dispatched · traffic engine primed");
+  setTimeout(()=>{const c=Object.values(SIM.wl).filter(s=>s.state==="running");if(c.length)downWorkload(c[Math.floor(Math.random()*c.length)].w.id,"warmup fault")},1400);
+  setTimeout(egressOutage,3600);
+  setTimeout(()=>{const up=Object.keys(SIM.blades).filter(b=>SIM.blades[b].online);if(up.length)downBlade(up[Math.floor(Math.random()*up.length)],"warmup fault")},5800);
+}
+
+// ================= nesting topology =================
+let nestRects={};
+function wKind(w){if(w.type==="vm")return["▣","vm"];const q=w.quadlet;if(q.endsWith(".pod"))return["⧉","pod"];if(q.endsWith(".service"))return["⚙","service"];return["⬢","container"]}
+function renderNest(){
+  const grid=$("#nest-grid");if(!grid)return;
+  $$("#nest-grid [data-wlid]").forEach(t=>{const r=t.getBoundingClientRect();if(r.width)nestRects[t.dataset.wlid]={x:r.left,y:r.top}});
+  grid.innerHTML=Object.entries(BLADES).map(([bid,b])=>{
+    const s=SIM.blades[bid],h=HOSTS[b.hostKey];
+    const wls=WORKLOADS_DATA.filter(w=>(SIM.wl[w.id]?SIM.wl[w.id].blade:w.blade)===bid);
+    const role=VOTERS.includes(bid)?"etcd voter":bid===WITNESS?"witness":ETCD_BAN.includes(bid)?"etcd-barred":"worker";
+    const wtile=w=>{
+      const st=SIM.wl[w.id],kind=wKind(w),cls=st?st.state:"running";
+      return '<div class="wtile '+cls+'" data-wlid="'+w.id+'"><span class="wico">'+kind[0]+'</span><div class="wmeta"><b>'+esc(w.name)+'</b><span>'+esc(w.quadlet)+' · '+esc(kind[1])+'</span></div><span class="wstate">'+esc(st?st.state:kind[1])+'</span></div>'};
+    const dac=DAC_DAT_DEVICES.find(d=>d.blade===bid);
+    return '<div class="ncard'+(s.online?"":" off")+'">'
+      +'<div class="nhead"><span class="blkdot" style="background:'+(s.online?"var(--success)":"var(--error)")+'"></span><b>'+esc(bid)+'</b><span class="nname">'+esc(b.name.replace("MiOS-Mini "+bid+" ",""))+'</span><span class="nrole">'+role+'</span></div>'
+      +'<div class="nk3s"><span class="nklbl">k3s node</span><span>'+esc(h.mode)+'</span><span>CPU '+Math.round(s.cpu)+'%</span><span>RAM '+Math.round(s.ram)+'%</span>'+(h.vram>0?'<span>VRAM '+Math.round(s.vram)+'%</span>':'')+'</div>'
+      +'<div class="ntiles">'+(wls.length?wls.map(wtile).join(""):'<div class="nempty">no workloads scheduled</div>')+'</div>'
+      +(dac?'<div class="ndac">DAC/DAT · '+esc(dac.name)+'</div>':'')
+    +'</div>'}).join("");
+  $$("#nest-grid [data-wlid]").forEach(t=>{
+    const o=nestRects[t.dataset.wlid];if(!o)return;
+    const r=t.getBoundingClientRect();if(!r.width)return;
+    const dx=o.x-r.left,dy=o.y-r.top;
+    if(Math.abs(dx)>4||Math.abs(dy)>4){
+      t.style.transition="none";t.style.transform="translate("+dx+"px,"+dy+"px)";
+      requestAnimationFrame(()=>{t.style.transition="transform .5s cubic-bezier(.45,0,.2,1)";t.style.transform="translate(0,0)";
+        setTimeout(()=>{t.style.transition="";t.style.transform=""},520)});
+    }});
+}
+
+// ================= gravity + magnetic boundaries =================
+let WPHYS=[];
+function initPhysics(){
+  WPHYS=WORKLOADS_DATA.map(w=>{
+    const el=NODE_INDEX[w.id];if(!el)return null;
+    const x=+el.style.left.replace("px",""),y=+el.style.top.replace("px",""),line=$$("#g-meshlines line").find(l=>Math.abs(+l.getAttribute("x2")-x)<.5&&Math.abs(+l.getAttribute("y2")-y)<.5);
+    el.style.transition="left .28s ease,top .28s ease,transform var(--t-out),box-shadow var(--t-out)";
+    el.style.borderLeftColor=BLADE_COLORS[w.blade];
+    if(line)line.setAttribute("stroke",BLADE_LINE[w.blade]);
+    return{w,el,line,x,y,hx:x,hy:y,hw:109,hh:44,meas:false};
+  }).filter(Boolean);
+  window.__WPHYS=WPHYS;
+  setInterval(relaxWorkloads,120);
+}
+function slotFor(bid){
+  const b=BLADES[bid];
+  if(!WPHYS.length)return polar(1140,b.angle);
+  const[bx,by]=polar(680,b.angle);
+  let best=polar(1140,b.angle),bestScore=-1e9;
+  for(const r of[1140,1270,1010,1400,1140,1270]){
+    for(let k=-4;k<=4;k++){
+      const[cx,cy]=polar(r,b.angle+k*11.5);
+      let mind=1e9;
+      WPHYS.forEach(p=>{const d=Math.hypot(p.x-cx,p.y-cy);if(d<mind)mind=d});
+      const dBlade=Math.hypot(bx-cx,by-cy);
+      const score=Math.min(mind,420)+(dBlade>430?60:0)-Math.abs(r-1140)*.06;
+      if(score>bestScore){bestScore=score;best=[cx,cy]}
+    }
+  }
+  return best;
+}
+function ownerOf(p){const s=window.__SIM&&window.__SIM.wl[p.w.id];return s?s.blade:p.w.blade}
+let relaxN=0;
+function clusterHomes(){
+  if(!WPHYS.length)return;
+  const byBlade={};
+  WPHYS.forEach(p=>{(byBlade[ownerOf(p)]=byBlade[ownerOf(p)]||[]).push(p)});
+  Object.entries(byBlade).forEach(([bid,ps])=>{
+    const b=BLADES[bid];if(!b)return;
+    ps.sort((a,c)=>a.w.id.localeCompare(c.w.id));
+    const n=ps.length,per=Math.ceil(n/2);
+    ps.forEach((p,i)=>{
+      const col=Math.floor(i/2);
+      const ang=b.angle+(col-(per-1)/2)*12;
+      const[hx,hy]=polar(i%2?1265:1105,ang);
+      p.hx=hx;p.hy=hy;
+    });
+  });
+}
+function relaxWorkloads(){
+  if(!WPHYS.length)return;
+  if(++relaxN%10===1)clusterHomes();
+  const P=WPHYS.filter(p=>p.el&&!p.el.classList.contains("flying"));
+  P.forEach(p=>{if(!p.meas&&p.el.offsetWidth>0){p.hw=p.el.offsetWidth/2+9;p.hh=p.el.offsetHeight/2+8;p.meas=true}});
+  for(let it=0;it<3;it++){
+    for(let i=0;i<P.length;i++)for(let j=i+1;j<P.length;j++){
+      const a=P[i],b=P[j],dx=b.x-a.x,dy=b.y-a.y;
+      const ox=a.hw+b.hw-Math.abs(dx),oy=a.hh+b.hh-Math.abs(dy);
+      if(ox>0&&oy>0){
+        if(ox<oy*1.6){const s=(dx>=0?1:-1)*ox/2;a.x-=s;b.x+=s}
+        else{const s=(dy>=0?1:-1)*oy/2;a.y-=s;b.y+=s}
+      }
+    }
+  }
+  P.forEach(p=>{
+    p.x+=(p.hx-p.x)*.12;p.y+=(p.hy-p.y)*.12;
+    const dx=p.x-CX,dy=p.y-CY,r=Math.hypot(dx,dy)||1;
+    if(r>1460){p.x=CX+dx/r*1460;p.y=CY+dy/r*1460}
+    else if(r<960){p.x=CX+dx/r*960;p.y=CY+dy/r*960}
+    p.el.style.left=Math.round(p.x)+"px";p.el.style.top=Math.round(p.y)+"px";
+    if(p.line){p.line.setAttribute("x2",Math.round(p.x));p.line.setAttribute("y2",Math.round(p.y))}
+  });
+}
+
+// ================= boot =================
+function safeInit(fn,name){try{fn()}catch(e){console.error("boot:"+name,e);toast("<b>Boot warning</b> "+name+" — "+e.message)}}
+safeInit(buildNav,"nav");safeInit(buildMesh,"mesh");safeInit(initPhysics,"physics");safeInit(initLayers,"layers");safeInit(spawnPackets,"packets");requestAnimationFrame(packetLoop);
+safeInit(initModelsLab,"models");safeInit(initQuorum,"quorum");safeInit(initPlates,"plates");safeInit(initWorkspace,"workspace");safeInit(initResearch,"research");safeInit(initPalette,"palette");safeInit(initShell,"shell");safeInit(initSim,"sim");safeInit(renderNest,"nest");
+safeInit(()=>showView("mesh"),"view");safeInit(resetView,"view");safeInit(simWarmup,"warmup");
+setTimeout(()=>toast("<b>MiOS SSOT 0.3.0</b> — unified atlas loaded · Ctrl+K to navigate · 6 blades · 22 workloads"),600);
+$("#insp-close").addEventListener("click",closeInspector);
+</script>
+</body>
+</html>
