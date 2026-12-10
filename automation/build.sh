@@ -254,7 +254,7 @@ fi
 }
 
 _post_image_digests() {
-    local q img digest
+    local q img resolved digest
     local inspected=0 failed=0
     if ! command -v skopeo >/dev/null 2>&1; then
         _finding missing "Required image digest inspector skopeo unavailable"
@@ -273,13 +273,20 @@ _post_image_digests() {
                 ;;
         esac
         inspected=$((inspected + 1))
-        if ! digest=$(skopeo inspect --format '{{.Digest}}' "docker://${img}" 2>/dev/null) \
+        # The SSOT may request :latest from a registry that publishes only
+        # release tags. Use the same policy resolver as the bound-image bake.
+        if ! resolved=$(/usr/libexec/mios/mios-bake-plan latest-image "$img") || [[ -z "$resolved" ]]; then
+            printf '[FAIL] Registry image %s could not resolve its floating release\n' "$img" >&2
+            failed=$((failed + 1))
+            continue
+        fi
+        if ! digest=$(skopeo inspect --format '{{.Digest}}' "docker://${resolved}" 2>/dev/null) \
             || [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
             printf '[FAIL] Registry image %s has no verified SHA-256 digest\n' "$img" >&2
             failed=$((failed + 1))
             continue
         fi
-        record_version "quadlet:$(basename "$q" .container)" "$img" "$digest"
+        record_version "quadlet:$(basename "$q" .container)" "$resolved" "$digest"
     done
     shopt -u nullglob
     [[ "$inspected" -gt 0 ]] || { _finding missing "No registry image digest subjects discovered"; return 125; }

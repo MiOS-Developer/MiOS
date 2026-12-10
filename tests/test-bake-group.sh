@@ -163,6 +163,7 @@ text=Path(sys.argv[1]).read_text()
 body=text.split('_post_image_digests() {',1)[1].split('_post_log_chain() {',1)[0]
 body='_post_image_digests() {'+body
 body=body.replace('/usr/share/containers/systemd/',sys.argv[3]+'/vendor/').replace('/etc/containers/systemd/',sys.argv[3]+'/host/')
+body=body.replace('/usr/libexec/mios/mios-bake-plan',sys.argv[3]+'/resolver')
 Path(sys.argv[2]).write_text('set -euo pipefail\nrecord_version() { printf "%s\t%s\t%s\n" "$@" >> "$MIOS_TEST_VERSION_LOG"; }\n_finding() { printf "%s\n" "$*" >&2; }\n'+body+'\n_post_image_digests\n')
 PY
 cat > "$stub_bin/skopeo" <<'EOF'
@@ -174,6 +175,16 @@ case "${MIOS_TEST_DIGEST_MODE:-valid}" in
     *) printf 'sha256:%064d\n' 1 ;;
 esac
 EOF
+cat > "$quadlets/resolver" <<'EOF'
+#!/usr/bin/env bash
+case "${MIOS_TEST_RESOLVER_MODE:-passthrough}" in
+    failed) exit 1 ;;
+    empty) exit 0 ;;
+    float) echo 'code.forgejo.org/forgejo/runner:13' ;;
+    *) printf '%s\n' "$2" ;;
+esac
+EOF
+chmod +x "$quadlets/resolver"
 chmod +x "$stub_bin/skopeo"
 export MIOS_TEST_VERSION_LOG="$tmp_dir/versions.tsv"
 bash "$post_script"
@@ -200,4 +211,21 @@ mkdir -p "$tmp_dir/empty-bin"
 if out="$(PATH="$tmp_dir/empty-bin" /bin/bash "$post_script" 2>&1)"; then die 'Case 7: missing inspector accepted'; fi
 [[ "$out" == *"Required image digest inspector skopeo unavailable"* ]] || die 'Case 7: missing tool not diagnosed'
 log "Case 7 passed"
+log "Case 8: canonical floating resolver selects concrete registry ref and fails closed"
+printf '[Container]\nImage=code.forgejo.org/forgejo/runner:latest\n' > "$quadlets/vendor/test.container"
+cat > "$stub_bin/skopeo" <<'EOF'
+#!/usr/bin/env bash
+[[ "$*" == *'docker://code.forgejo.org/forgejo/runner:13'* ]] || exit 1
+printf 'sha256:%064d\n' 1
+EOF
+: > "$MIOS_TEST_VERSION_LOG"
+MIOS_TEST_RESOLVER_MODE=float bash "$post_script"
+grep -q $'\tcode.forgejo.org/forgejo/runner:13\t' "$MIOS_TEST_VERSION_LOG" || die 'Case 8: concrete resolved version not recorded'
+for mode in failed empty; do
+    before="$(sha256sum "$MIOS_TEST_VERSION_LOG")"
+    if out="$(MIOS_TEST_RESOLVER_MODE="$mode" bash "$post_script" 2>&1)"; then die "Case 8: $mode resolver accepted"; fi
+    [[ "$out" == *"could not resolve its floating release"* ]] || die "Case 8: $mode resolver not diagnosed"
+    [[ "$(sha256sum "$MIOS_TEST_VERSION_LOG")" == "$before" ]] || die "Case 8: $mode resolver falsely recorded"
+done
+log "Case 8 passed"
 log "All mios-bake-group unit tests passed"
