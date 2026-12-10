@@ -155,6 +155,12 @@ def ui_tokens(merged):
         "motion": motion_tokens(merged),
         "placement": {k: placement[k] for k in ("width_ratio", "aspect", "min_width_px", "min_height_px",
                                                   "max_width_px", "max_width_ratio") if k in placement},
+        # The MiOS Portal browser's panel layout (tab panel + chat panel, reveal at the edge, pinnable), so the
+        # viewer behaves like the Portal app: the same keys the Gecko build reads.
+        "portal_layout": {k: v for k, v in mios_toml.section(merged, "desktop.portal.gecko.layout").items()
+                          if k in ("tabs_at_start", "chat_at_end", "tabs_min_width_px", "chat_min_width_px",
+                                   "panel_min_height_px", "chat_below_aspect", "panel_reveal_px", "panel_reveal_delay_ms",
+                                   "panel_transition_ms", "panel_pinned_gap_px", "panel_page_min_px", "panel_page_light_pct")},
         "layout": {
             "background": layout.get("background", "desktop"),
             "panes": list(layout.get("panes", ["chat", "controls"])),
