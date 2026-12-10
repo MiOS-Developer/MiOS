@@ -19,6 +19,9 @@ pub(super) struct Contract {
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+// One parsed config value per run: boxing the CUDA fields would change the
+// serde shape and every match site for no measurable saving.
+#[allow(clippy::large_enum_variant)]
 pub(super) enum Backend {
     Cpu {},
     Cuda {
@@ -239,7 +242,7 @@ pub(super) fn reservations(
         || g.input_weights == 0
         || g.output_weights == 0
         || g.unplaced_weights != 0
-        || p.context % 256 != 0
+        || !p.context.is_multiple_of(256)
     {
         return Err("schema2 placement currently requires verified untied Granite input/output tensor geometry".into());
     }
@@ -274,7 +277,9 @@ pub(super) fn reservations(
         largest[slot] = largest[slot].max(g.layer_largest_tensor[index]);
         // kv_widths is K+V width. q8_0 has 34 bytes per32 values.
         let width = g.kv_widths[index];
-        if g.kv_key_widths[index] % 32 != 0 || g.kv_value_widths[index] % 32 != 0 {
+        if !g.kv_key_widths[index].is_multiple_of(32)
+            || !g.kv_value_widths[index].is_multiple_of(32)
+        {
             return Err("schema2 q8 K/V cache rows are not independently block aligned".into());
         }
         let elements = mul(mul(width, p.context)?, p.parallel)?;
@@ -1055,6 +1060,11 @@ pub(super) fn worker(root: &Path, p: &Policy, d: &Device, exec: bool) -> Result<
 }
 
 #[cfg(test)]
+pub(super) fn fixture_devices() -> Vec<Device> {
+    tests::fixture().2
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     pub(super) fn fixture() -> (Policy, Geometry, Vec<Device>) {
@@ -1066,7 +1076,7 @@ mod tests {
         p.parallel = 1;
         let layers: Vec<u64> = (0..40)
             .map(|n| {
-                if n < 5 || n >= 35 || n >= 7 && (n - 7) % 3 == 0 {
+                if !(5..35).contains(&n) || n >= 7 && (n - 7) % 3 == 0 {
                     126697472
                 } else {
                     112099328
@@ -1329,9 +1339,4 @@ mod tests {
             serde_json::from_value::<Backend>(json!({"kind":"cpu","plugin":"foreign.so"})).is_err()
         );
     }
-}
-
-#[cfg(test)]
-pub(super) fn fixture_devices() -> Vec<Device> {
-    tests::fixture().2
 }
