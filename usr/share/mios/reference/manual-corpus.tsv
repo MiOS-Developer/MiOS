@@ -32513,7 +32513,8 @@ usr/lib/systemd/system/mios-gpu-status.service	37	39	3	27	58db549bb57a	STAY	mids
 usr/lib/systemd/system/mios-grd-setup.service	1	2	2	31	b13961a93547	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-ha-bootstrap.service	1	2	2	26	3729d645aa9e	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-ha-bootstrap.service	6	6	1	10	c2bebc79ccb7	STAY	local-scoped		0				0
-usr/lib/systemd/system/mios-ha-bootstrap.service	14	19	6	50	ef3c6fb82a88	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/system.md	mios-src:ef3c6fb82a88	50	0
+usr/lib/systemd/system/mios-ha-bootstrap.service	8	8	1	8	a1ec96a7d367	STAY	local-scoped		0				0
+usr/lib/systemd/system/mios-ha-bootstrap.service	16	18	3	33	b362e152d549	STAY	midsize-why		0				0
 usr/lib/systemd/system/mios-ha-node.target	1	2	2	29	df57d1fe6fb3	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-headless.target	1	2	2	28	b76174c6e8f5	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-headscale-firstboot.service	1	2	2	20	983caa3e1881	STAY	ai-header		0				0
