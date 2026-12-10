@@ -544,6 +544,42 @@ class TestHermesInstallSafety(unittest.TestCase):
         self.assertEqual(args[index + 1], str(target))
         self.assertNotIn("--ignore-requires-python", args)
 
+    def _run_pip_retry_loop(self, online):
+        """Run stage 72's pip retry loop with a stub pip that fails attempt 1; return each attempt's argv."""
+        venv = self.root / ("venv-online" if online else "venv-offline")
+        (venv / "bin").mkdir(parents=True)
+        calls = self.root / ("calls-online.jsonl" if online else "calls-offline.jsonl")
+        pip = venv / "bin/pip"
+        pip.write_text("#!" + sys.executable + "\nimport json,os,sys\n"
+                       "p=os.environ['CALLS']\n"
+                       "n=sum(1 for _ in open(p)) if os.path.exists(p) else 0\n"
+                       "open(p,'a').write(json.dumps(sys.argv[1:])+'\\n')\n"
+                       "sys.exit(1 if n == 0 else 0)\n")
+        pip.chmod(0o755)
+        loop = re.search(r'(?ms)^_venv_pip_ok=""\n.*?^done\n', self.stage).group(0)
+        code = ('set -o pipefail; sleep() { :; };\n'
+                'INSTALL_TARGET=(-e "$TARGET"); _REQ_ARGS=(); PIP_CONSTRAINTS_ARG="";\n'
+                'PIP_OFFLINE_ARGS="--no-index --find-links=/usr/share/mios/vendored/wheels/";\n'
+                + loop + '[ -n "$_venv_pip_ok" ]\n')
+        r = self.run_shell(code, VENV_DIR=str(venv), TARGET=str(self.root / "src"), CALLS=str(calls),
+                           MIOS_ONLINE_BUILD="1" if online else "0")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return [json.loads(line) for line in calls.read_text().splitlines()]
+
+    def test_offline_build_keeps_no_index_on_every_pip_retry(self):
+        attempts = self._run_pip_retry_loop(online=False)
+        self.assertEqual(len(attempts), 2, attempts)
+        for i, argv in enumerate(attempts, 1):
+            self.assertIn("--no-index", argv,
+                          f"offline build pip attempt {i} dropped --no-index (would reach the package index): {argv}")
+
+    def test_online_build_retry_may_drop_no_index(self):
+        attempts = self._run_pip_retry_loop(online=True)
+        self.assertEqual(len(attempts), 2, attempts)
+        self.assertIn("--no-index", attempts[0])
+        self.assertNotIn("--no-index", attempts[1])
+        self.assertIn("--find-links=/usr/share/mios/vendored/wheels/", attempts[1])
+
     def test_import_proof_accepts_persistent_layout_and_refuses_missing_foreign_modules(self):
         source = self.root / "persistent source"
         foreign = self.root / "persistent source-foreign"
