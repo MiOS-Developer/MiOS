@@ -622,6 +622,33 @@ fn merged<'a>(
     out
 }
 
+/// Remove every leaf whose dotted path (spelled as mios_resolver's walk spells
+/// it, routing.domains skipped) is in `secret`; parent tables stay, as the
+/// seeder's without_secrets leaves them.
+fn withhold(table: &mut toml::map::Map<String, Value>, prefix: &str, secret: &BTreeSet<String>) {
+    let path = |k: &str| {
+        if prefix.is_empty() {
+            k.to_owned()
+        } else {
+            format!("{prefix}.{k}")
+        }
+    };
+    let drop: Vec<String> = table
+        .iter()
+        .filter(|(k, v)| !v.is_table() && secret.contains(&path(k)))
+        .map(|(k, _)| k.clone())
+        .collect();
+    for k in drop {
+        table.remove(&k);
+    }
+    for (k, v) in table.iter_mut() {
+        let child = path(k);
+        if let (Value::Table(t), false) = (v, child == "routing.domains") {
+            withhold(t, &child, secret);
+        }
+    }
+}
+
 type Domains = BTreeMap<String, (Value, Vec<String>)>;
 
 /// routing.domains normalized as the legacy gate did: desc defaults to "", and
@@ -744,9 +771,21 @@ fn projection(ctx: &DriftCtx) -> audit::Audit {
     if scopes.is_empty() {
         return Err(format!("{SEED}: no config_kv scope is allowlisted for or written by the seeder, so nothing round-tripped through the database"));
     }
+    // A [security.secret_keys] credential is kept out of config_kv by the seeder,
+    // so exactly those leaves are exempt from the comparison, on both sides. The
+    // set comes from the SSOT's own list through the resolver's projection (no
+    // second copy); every other lost or gained key still fails. Whether the seeder
+    // withholds them is test_mios_firstboot_seeders' TestSeedNoSecret, not this gate.
+    let secret = mios_resolver::names::secret_projection(&doc).0;
+    let (mut want_doc, mut got_doc) = (doc.clone(), mat.clone());
+    for tree in [&mut want_doc, &mut got_doc] {
+        if let Value::Table(table) = tree {
+            withhold(table, "", &secret);
+        }
+    }
     let mut errors = Vec::new();
     for scope in &scopes {
-        let (mut want, mut got) = (entries(doc.get(scope)), entries(mat.get(scope)));
+        let (mut want, mut got) = (entries(want_doc.get(scope)), entries(got_doc.get(scope)));
         if *scope == "routing" {
             want.remove("domains");
             got.remove("domains");
@@ -1094,6 +1133,15 @@ for s, t in out.items():
             ),
         )?;
         assert!(projection(&ctx).is_err_and(|e| e.contains("mios.toml:3: [ports].ratio is not lossless through config_kv: SSOT float (value withheld) -> materialized absent")));
+        // Listed in the SSOT's own [security.secret_keys], the same leaf is exempt
+        // (a credential is never a config_kv row), and only that leaf.
+        let listed =
+            |keys: &str| format!("{PROJECTION_SSOT}[security.secret_keys]\nkeys=[{keys}]\n");
+        std::fs::write(temp.path().join(SSOT), listed("'MIOS_PORTS_RATIO'"))?;
+        projection(&ctx)?;
+        std::fs::write(temp.path().join(SSOT), listed("'MIOS_PORTS_WEB'"))?;
+        assert!(projection(&ctx).is_err_and(|e| e.contains("[ports].ratio is not lossless")));
+        std::fs::write(temp.path().join(SSOT), PROJECTION_SSOT)?;
         // A seeder that skips a whole allowlisted section at runtime is caught too.
         std::fs::write(
             &seed,
