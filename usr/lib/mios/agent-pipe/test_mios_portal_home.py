@@ -360,6 +360,13 @@ globalThis.fetch = async (url, o) => { sent.push(JSON.parse(o.body).messages.map
             self.assertEqual(portal_home.guacamole_target_available(target, allowed), want)
         self.assertTrue(portal_home.guacamole_target_available({"transport": "rdp"}, set()))
 
+    def test_guacamole_helpers_live_in_their_own_pure_module(self):
+        from mios_pipe.routing import portal_guacamole
+        for name in ("guacamole_target_roles", "guacamole_client_binding", "guacamole_bindings",
+                     "private_browser_host_portal", "guacamole_target_available"):
+            self.assertIs(getattr(portal_home, name), getattr(portal_guacamole, name))
+        self.assertEqual(portal_guacamole.guacamole_bindings({"guacamole": "not a table"}), set())
+
     def test_each_hosts_ide_target_reaches_the_page_with_its_tunnel_and_phone_command(self):
         with open(os.path.join(_TREE, "tests", "fixtures", "portal-home", "desktops.json"), encoding="utf-8") as fh:
             fix = json.load(fh)
