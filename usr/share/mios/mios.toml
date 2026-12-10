@@ -10456,12 +10456,13 @@ vision_fallback_allowed = true
 # shadow, font) is NOT set here: mios-nanokvm-render takes it from the design language ([theme.shell],
 # [desktop.hyprland.config.decoration], [desktop.hyprland.placement]) so the panel matches every MiOS window.
 [nanokvm.ai_mode.layout]
-panes = ["viewer", "chat", "controls"]   # tiled order; each pane can be dragged, resized, snapped or popped out
-arrangement = "tile"                     # "tile" (viewer left, chat/controls stacked right) | "float" (glass windows)
-preview_interval_ms = 2000               # viewer pane refresh; frames come from the KVM's MCP screenshot tool (~1 s each, measured
-                                         # 2026-12-10), never the video stream. The live view stays in the NanoKVM viewer.
+background = "desktop"                  # the KVM desktop fills the page behind the panel (screenshot tool frames)
+panes = ["chat", "controls"]             # inside the ONE floating glass panel; drag, resize, snap (edges, halves, corners)
+arrangement = "float"                    # "float" (one floating glass panel over the desktop) | "tile" (panel docked to a side)
+preview_interval_ms = 1000               # desktop background refresh; frames come from the KVM's MCP screenshot tool (~1-1.7 s each,
+                                         # measured 2026-12-10, calls serialized), never the video stream, so the viewer never stutters.
 screenshot_quality = 60                  # JPEG quality asked of the screenshot tool (1..100); 60 = ~49 KB at 1920x1080
-# split_ratio: viewer share of the width; unset = 1 / [desktop.hyprland.placement].aspect (the MiOS window ratio)
+# split_ratio: chat share of the panel; unset = 1 / [desktop.hyprland.placement].aspect (the MiOS window ratio)
 # min_pane_px: unset = 10 x [theme.shell].top_height_px;  snap_px: unset = 2 x [theme.shell].edge_margin_px
 
 [guacamole]
