@@ -306,6 +306,17 @@ class TestPortalEdge(unittest.TestCase):
                 text = fh.read()
             for residual in ("ttyd's -c", "login only on argv", "argv-only", "argv is readable in /proc"):
                 self.assertNotIn(residual, text, rel)
+        # Negative: the settings hints (and the page built from them) no longer send a person to ttyd's own
+        # password or say it sits on a command line -- the web terminals take none; the Portal login is theirs.
+        for rel in ("usr/share/mios/mios.toml", "usr/share/mios/configurator/mios.html"):
+            with open(os.path.join(ROOT, rel), encoding="utf-8") as fh:
+                text = fh.read()
+            for residual in ("login = ttyd's own auth_pass", "refused until auth_pass is set",
+                             "sits on ttyd's command line"):
+                self.assertFalse(residual in text, f"{rel} still says {residual!r}")
+        hints = {h["key"]: h.get("text", "") for h in data["settings_page"]["fields"]}
+        self.assertIn("Portal login", hints["tailscale.serve.routes.ttyd_bash.enabled"])
+        self.assertIn("by hand", hints["ttyd.auth_pass"])
 
 if __name__ == "__main__":
     unittest.main()
