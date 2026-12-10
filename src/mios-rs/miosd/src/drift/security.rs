@@ -175,6 +175,11 @@ fn eval_safety(ctx: &DriftCtx) -> audit::Audit {
             continue;
         }
         let bytes = std::fs::read(ctx.root.join(&path)).map_err(|e| format!("{path}: {e}"))?;
+        // A zero-byte file holds nothing to scan: it is neither a shell backend
+        // nor a TD-2 subject, so an emptied tree cannot satisfy the floor.
+        if bytes.is_empty() {
+            continue;
+        }
         let text = String::from_utf8_lossy(&bytes);
         let lines: Vec<&str> = text.lines().collect();
         // Comment-only lines are skipped; a trailing comment is cut at the first '#'.
@@ -376,5 +381,41 @@ mod eval_tests {
         assert!(shell_backend("x", "#!/usr/bin/env -S bash -euo pipefail"));
         assert!(!shell_backend("x", "#!/usr/bin/env python3"));
         assert!(!shell_backend("x.ps1", "# netsh portproxy helper"));
+    }
+}
+
+#[cfg(test)]
+mod empty_subject_tests {
+    use super::*;
+    use std::path::Path;
+
+    fn put(root: &Path, rel: &str, body: &str) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+
+    fn passes(check: &dyn Check, root: &Path) -> bool {
+        matches!(
+            check.run(&DriftCtx::new(root.into(), false)),
+            Verdict::Pass(_)
+        )
+    }
+
+    #[test]
+    fn zero_byte_shell_backends_do_not_meet_the_floor() {
+        let temp = tempfile::tempdir().unwrap();
+        for i in 0..MIN_SHELL_BACKENDS {
+            put(temp.path(), &format!("usr/libexec/mios/v{i}.sh"), "");
+        }
+        assert!(!passes(&CLIEvalSafetyCheck, temp.path()));
+        for i in 0..MIN_SHELL_BACKENDS {
+            put(
+                temp.path(),
+                &format!("usr/libexec/mios/v{i}.sh"),
+                "#!/bin/sh\necho ok\n",
+            );
+        }
+        assert!(passes(&CLIEvalSafetyCheck, temp.path()));
     }
 }

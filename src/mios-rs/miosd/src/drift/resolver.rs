@@ -37,6 +37,13 @@ fn userenv_parity(ctx: &DriftCtx) -> super::audit::Audit {
             ));
         }
     };
+    // Two empty files are byte-identical, but nothing was compared: an
+    // emptied authoritative twin is a defect, never parity.
+    if authoritative.is_empty() {
+        return Err(format!(
+            "{USERENV_AUTHORITATIVE} is empty (0 bytes), so parity is unverifiable"
+        ));
+    }
     if authoritative == shipped {
         return Ok(format!(
             "{USERENV_SHIPPED} matches authoritative {USERENV_AUTHORITATIVE} ({} bytes)",
@@ -125,6 +132,22 @@ mod tests {
         assert!(userenv_parity(&ctx).is_err_and(|e| e.contains("userenv.sh:1: drifted")));
         fs::write(root.join(USERENV_SHIPPED), format!("{body}echo extra\n"))?;
         assert!(userenv_parity(&ctx).is_err_and(|e| e.contains("userenv.sh:4: drifted")));
+        Ok(())
+    }
+
+    #[test]
+    fn two_empty_twins_are_not_parity() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let ctx = DriftCtx::new(root.into(), false);
+        fs::create_dir_all(root.join("tools/lib"))?;
+        fs::create_dir_all(root.join("usr/lib/mios"))?;
+        fs::write(root.join(USERENV_AUTHORITATIVE), "")?;
+        fs::write(root.join(USERENV_SHIPPED), "")?;
+        assert!(userenv_parity(&ctx).is_err_and(|e| e.contains("is empty (0 bytes)")));
+        fs::write(root.join(USERENV_AUTHORITATIVE), "#!/bin/bash\n")?;
+        fs::write(root.join(USERENV_SHIPPED), "#!/bin/bash\n")?;
+        assert!(userenv_parity(&ctx)?.contains("(12 bytes)"));
         Ok(())
     }
 }

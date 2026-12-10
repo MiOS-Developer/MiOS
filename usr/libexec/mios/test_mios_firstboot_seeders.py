@@ -328,6 +328,35 @@ class TestSeedNoSecret(unittest.TestCase):
                           check_seed_rows_secret_free(planted))
 
 
+def check_seed_section_coverage(script: str, toml: str = _TOML) -> list[str]:
+    """Every top-level SSOT section must reach the database: seeded into config_kv by
+    get_seeded_sections, or seeded by name by a dedicated path (verbs, packages)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("seed_db_config_coverage", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    with open(toml, "rb") as fh:
+        data = tomllib.load(fh)
+    seeded = set(module.get_seeded_sections(data)) | {"verbs", "packages"}
+    return [f"Section '{s}' is not handled by seed-db-config.py" for s in data if s not in seeded]
+
+
+class TestSeedSectionCoverage(unittest.TestCase):
+    """[shared_login], [k3s] and [ide] were SSOT sections the seeder never reached."""
+
+    def test_positive_repo_ssot(self) -> None:
+        self.assertEqual(check_seed_section_coverage(_SEED_DB), [])
+
+    def test_negative_ide_dropped(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            planted = os.path.join(d, "seed-db-config.py")
+            src = _read(_SEED_DB)
+            self.assertIn(", 'ide'\n", src)
+            _write(planted, src.replace(", 'ide'\n", "\n"))
+            self.assertIn("Section 'ide' is not handled by seed-db-config.py",
+                          check_seed_section_coverage(planted))
+
+
 class TestPeopleSeed(unittest.TestCase):
     """At every start mios.toml wrote its people over the ones in PostgreSQL."""
 

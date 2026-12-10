@@ -349,8 +349,12 @@ fn sql_safety(ctx: &DriftCtx) -> audit::Audit {
         if name.starts_with("test_") || name.ends_with(".pyc") {
             continue;
         }
-        subjects += 1;
         let bytes = std::fs::read(entry.path()).map_err(|e| format!("{LIBEXEC}/{name}: {e}"))?;
+        // A zero-byte CLI holds nothing to scan: not a subject.
+        if bytes.is_empty() {
+            continue;
+        }
+        subjects += 1;
         for (index, line) in String::from_utf8_lossy(&bytes).lines().enumerate() {
             // sed's [[:space:]] also covers the vertical tab.
             if line
@@ -1206,5 +1210,37 @@ for s, t in out.items():
             |e| e.contains("no config_kv scope is allowlisted for or written by the seeder")
         ));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod empty_subject_tests {
+    use super::*;
+    use std::path::Path;
+
+    fn put(root: &Path, rel: &str, body: &str) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+
+    fn passes(check: &dyn Check, root: &Path) -> bool {
+        matches!(
+            check.run(&DriftCtx::new(root.into(), false)),
+            Verdict::Pass(_)
+        )
+    }
+
+    #[test]
+    fn zero_byte_clis_are_not_scanned_subjects() {
+        let temp = tempfile::tempdir().unwrap();
+        put(temp.path(), "usr/libexec/mios/mios-x", "");
+        assert!(!passes(&CLISQLSafetyCheck, temp.path()));
+        put(
+            temp.path(),
+            "usr/libexec/mios/mios-x",
+            "#!/bin/sh\necho ok\n",
+        );
+        assert!(passes(&CLISQLSafetyCheck, temp.path()));
     }
 }
