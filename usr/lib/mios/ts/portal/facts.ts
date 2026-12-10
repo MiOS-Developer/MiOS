@@ -249,6 +249,8 @@ export interface Target {
   account?: string | null;
   app?: string | null;
   rdp_file?: string | null;
+  /** Optional portrait preset for the private native MiOS desktop only. */
+  rdp_file_mobile?: string | null;
   browser?: string | null;
   note?: string | null;
   warning?: string | null;

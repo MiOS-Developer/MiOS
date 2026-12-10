@@ -175,6 +175,9 @@ enable mios-webtools-firecrawl-worker.service
 enable mios-webtools-redis.service
 disable mios-headscale.service
 enable mios-k3s.service
+# Not role-gated: ConditionPathExists= on the marker mios-k3s-cluster-config writes for
+# [k3s.cluster].role = "agent" is its only switch, so it starts nowhere else.
+enable k3s-agent.service
 enable mios-llm-heavy.service
 # Oneshot the heavy unit Requires before each start (its image drop-in); its [Install] only names that unit, never boot on its own.
 disable mios-heavy-engine.service
@@ -278,7 +281,6 @@ disable virtqemud.service
 disable virtstoraged.service
 disable gdm.service
 disable k3s.service
-disable k3s-agent.service
 disable corosync.service
 disable pacemaker.service
 disable ceph-mon@.service

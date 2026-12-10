@@ -57,7 +57,7 @@ models:
   # Q8_0, the [llamacpp.tool_safe] small floor for a sub-4B non-reasoning model; it emits
   # native OpenAI JSON tool calls (llama.cpp's Hermes-style <tool_call> handler), which
   # LFM2's Pythonic format does not. The GGUF is the Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF
-  # upstream file under /models, fetched on every host by [[ai.firstboot_models]]; the
+  # upstream file under /models-firstboot, fetched on every host by [[ai.firstboot_models]]; the
   # mios-micro OCI image's /models-micro Q4_K_M file is below the floor and is not served.
   # 8k context keeps its KV at ~0.1 GiB (q8_0), so it stays resident (ttl -1).
   "mios-micro:1.5b":
@@ -65,7 +65,7 @@ models:
       - mios-micro
       - micro
     cmd: >
-      /app/llama-server --model /models/qwen2.5-coder-1.5b-instruct-q8_0.gguf
+      /app/llama-server --model /models-firstboot/qwen2.5-coder-1.5b-instruct-q8_0.gguf
       --port ${PORT} --host 127.0.0.1
       --ctx-size 8192 --parallel 1 --cache-reuse 256
       --n-gpu-layers 999 --flash-attn on

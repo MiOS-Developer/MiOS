@@ -133,7 +133,7 @@ export function hostRows(f: Facts): HostRow[] {
     if (r.kind === "windows") continue;
     r.portal = portalRoot(ssot, r.dns, r.address, r.self);
     r.terminal = webTerminal(ssot, r.dns, r.portal, r.self);
-    r.ssh = sshHref(ssot, r.dns, r.address || (r.self ? f.request.host : ""));
+    r.ssh = sshHref(ssot, r.dns, r.address || (r.self ? f.request.host : ""), f.user);
     const probe = (f.probes.portals || {})[r.dns || r.address];
     r.portalUp = !r.self && probe ? probe.ok : null;
   }
