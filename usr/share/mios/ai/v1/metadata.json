@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4635,
-  "total_metadata_entries": 3766,
-  "total_hints": 3759,
-  "total_functions_indexed": 2925,
-  "total_related_links": 8057,
+  "total_files_scanned": 4665,
+  "total_metadata_entries": 3777,
+  "total_hints": 3770,
+  "total_functions_indexed": 2958,
+  "total_related_links": 8095,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -7095,6 +7095,15 @@
         "settings",
         "open"
       ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tests/portal-home/viewport.test.ts",
+      "hint": "Regression checks for the shared Portal's edge-to-edge iPhone PWA canvas.",
+      "related": [],
+      "functions": [],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -21235,6 +21244,25 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_guacamole.py",
+      "hint": "Guacamole browser-desktop gating for the Portal home's desktop rows: which held roles a Windows peer may serve in the browser, the connection id/datasource bound in a client link, the secret-free connection catalog rendered by this host's Guacamole, and the private same-origin handoff to a Linux peer's own Portal. Pure helpers; imports nothing from the Portal.",
+      "related": [
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
+        "/usr/lib/mios/agent-pipe/test_mios_portal_home.py",
+        "/usr/share/mios/mios.toml [guacamole] [remote.sessions]"
+      ],
+      "functions": [
+        "guacamole_target_roles",
+        "guacamole_client_binding",
+        "guacamole_bindings",
+        "private_browser_host_portal",
+        "guacamole_target_available"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
       "hint": "The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session`, its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and a plain list of the services for a browser without JavaScript. Never sends a credential, identity file or probe list to the browser.",
       "related": [
@@ -25548,6 +25576,20 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/k3s-agent.service",
+      "hint": "Runs `k3s agent` on a node whose [k3s.cluster].role is \"agent\", joining the one embedded-etcd cluster over the tailnet as a worker (ADR-0031); the marker mios-k3s-cluster-config writes for that role is its only switch, and the same marker keeps the k3s server units off.",
+      "related": [
+        "usr/libexec/mios/mios-k3s-cluster-config",
+        "usr/lib/systemd/system/mios-k3s-cluster-config.service",
+        "usr/lib/systemd/system/k3s.service",
+        "usr/share/containers/systemd/mios-k3s.container"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/k3s.service",
       "hint": "Systemd unit file defining the K3s Kubernetes server service, managing the lifecycle, resource limits, and startup sequence for the MiOS cluster orchestration layer.",
       "related": [],
@@ -26533,6 +26575,20 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/system.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-k3s-cluster-config.service",
+      "hint": "Oneshot that projects [k3s.cluster] into the k3s config drop-in and the agent marker before any k3s unit starts, so k3s-agent.service, k3s.service and mios-k3s.container evaluate their ConditionPathExists= against this boot's role.",
+      "related": [
+        "usr/libexec/mios/mios-k3s-cluster-config",
+        "usr/lib/systemd/system/k3s-agent.service",
+        "usr/lib/systemd/system/k3s.service",
+        "usr/share/containers/systemd/mios-k3s.container"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md",
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -31317,6 +31373,7 @@
         "mios-daemon"
       ],
       "functions": [
+        "_normalized_messages",
         "section_launch_failures",
         "section_daemon_state"
       ],
@@ -32537,6 +32594,54 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/ch12-networking-and-mesh.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-k3s-cluster-config",
+      "hint": "Projects SSOT [k3s.cluster] into a k3s config drop-in (/etc/rancher/k3s/config.yaml.d/50-mios-cluster.yaml) so every node either inits the one embedded-etcd cluster, joins it as a server, or joins it as an agent over the tailnet, instead of standing up its own control plane (ADR-0031 decision 2, hazard k3s-multi-server). For role agent it also writes the marker that switches k3s-agent.service on and the server units off.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/lib/systemd/system/k3s.service",
+        "usr/lib/systemd/system/k3s-agent.service",
+        "usr/lib/systemd/system/mios-k3s-cluster-config.service",
+        "usr/share/containers/systemd/mios-k3s.container",
+        "usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md",
+        "usr/libexec/mios/test_mios_k3s_cluster_config.py"
+      ],
+      "functions": [
+        "cluster_section",
+        "node_ip_value",
+        "render",
+        "ensure_token",
+        "write_atomic",
+        "sync_marker",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-k3s-tailscale-frontdoors",
+      "hint": "Projects SSOT [k3s.tailscale_operator] into k3s auto-deploy manifests (the Tailscale Kubernetes operator HelmChart, one HA ingress ProxyGroup, one Ingress or LoadBalancer Service per svc: name) under usr/share/mios/k3s-manifests/generated/tailscale/, and refuses a name that per-node `tailscale serve` also publishes (ADR-0031 decision 4: one publisher per name).",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/libexec/mios/mios-tailscale-sync",
+        "usr/libexec/mios/test_mios_k3s_tailscale_frontdoors.py",
+        "usr/share/mios/k3s-manifests/generated/tailscale/README.md",
+        "usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md"
+      ],
+      "functions": [
+        "operator_section",
+        "frontdoor_names",
+        "check_one_publisher",
+        "render",
+        "write_tree",
+        "drift",
+        "main"
+      ],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -36047,6 +36152,51 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/test_mios_k3s_cluster_config.py",
+      "hint": "Two-sided controls for mios-k3s-cluster-config -- [k3s.cluster] role server-init/server renders a cluster-init or join drop-in with a token file path, role agent renders an agent-only join drop-in plus the marker that switches k3s-agent.service on and the server units off, standalone removes both, and bad roles, URLs, node IPs or a missing join token are refused.",
+      "related": [
+        "usr/libexec/mios/mios-k3s-cluster-config",
+        "usr/share/mios/mios.toml",
+        "usr/share/containers/systemd/mios-k3s.container",
+        "usr/lib/systemd/system/k3s.service",
+        "usr/lib/systemd/system/k3s-agent.service",
+        "usr/lib/systemd/system/mios-k3s-cluster-config.service"
+      ],
+      "functions": [
+        "load_projector",
+        "run_cli",
+        "TestRender",
+        "TestCli",
+        "TestUnitsWired"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/test_mios_k3s_tailscale_frontdoors.py",
+      "hint": "Two-sided controls for mios-k3s-tailscale-frontdoors -- the vendor SSOT keeps one publisher per svc: name and a disabled operator, an enabled operator renders the HelmChart, HA ProxyGroup and per-name Ingress/Service with no secret, and a name both operator-published and per-node served is refused.",
+      "related": [
+        "usr/libexec/mios/mios-k3s-tailscale-frontdoors",
+        "usr/share/mios/mios.toml",
+        "usr/libexec/mios/mios-tailscale-sync",
+        "usr/share/mios/k3s-manifests/generated/tailscale/README.md"
+      ],
+      "functions": [
+        "load_projector",
+        "vendor_doc",
+        "enabled_doc",
+        "run_cli",
+        "TestVendorSsot",
+        "TestRender",
+        "TestOnePublisher",
+        "TestCli"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/test_mios_manual.py",
       "hint": "30-fixture unit test suite for the mios_comments comment classifier (task_2224).",
       "related": [
@@ -38478,7 +38628,7 @@
     },
     {
       "path": "usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md",
-      "hint": "ADR-0031 (proposed) decides how non-hardware MiOS services move to k3s across 2-6 Blades with failover, and how each gets a tailnet MagicDNS name; the reasoning, inventory and open questions are in docs/design/doc-k3s-fleet-conversion.md.",
+      "hint": "ADR-0031 (accepted 2026-12-10) decides how non-hardware MiOS services move to k3s across 2-6 Blades with failover, and how each gets a tailnet MagicDNS name; the reasoning, inventory and open questions are in docs/design/doc-k3s-fleet-conversion.md.",
       "related": [
         "docs/design/doc-k3s-fleet-conversion.md",
         "usr/share/doc/mios/adr/0016-blade-node-topology.md",
@@ -39683,6 +39833,21 @@
         "mios-builder",
         "mios-build-driver",
         "mios-installer"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/doc/mios/guides/skills-package.md",
+      "hint": "How to derive a re-rooted, upload-ready skills package (skills/, tools/catalog, context/) from the tracked SKILLS/ export instead of committing a binary archive to the repository.",
+      "related": [
+        "SKILLS/README.md",
+        "SKILLS/MANIFEST.json",
+        "SKILLS/SHA256SUMS",
+        "SKILLS/mios-global-skills.tar.gz",
+        "tools/manifest.json"
       ],
       "functions": [],
       "doc": null,
@@ -42129,6 +42294,15 @@
         "automation/98-drift-checks.sh",
         "tasks.jsonl"
       ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html",
+      "hint": "MiOS Unified Mesh & Models Architecture Atlas \u2014 fullscreen app.",
+      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "xml",
@@ -45017,6 +45191,15 @@
     {
       "path": "usr/share/mios/k3s/README.md",
       "hint": "What K3s runs on a MiOS machine and what Podman keeps, and how to clean a machine whose K3s was handed second copies of the services.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/k3s/generated/tailscale/README.md",
+      "hint": "Where the Tailscale Kubernetes operator front-door manifests (HelmChart, HA ProxyGroup, per-name Ingress/Service) rendered from [k3s.tailscale_operator] land, and why the folder holds no .yaml while the operator is off.",
       "related": [],
       "functions": [],
       "doc": null,

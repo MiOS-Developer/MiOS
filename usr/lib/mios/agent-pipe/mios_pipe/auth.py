@@ -270,6 +270,10 @@ class TailnetSignIn:
         scope["mios_tailnet"] = True        # [portal].require_login = false never applies here (portal.py)
         scope["mios_people"] = shared_login.enabled()       # the login page asks for a name
         scope["mios_offer"] += '<div class="hint">You then allow this device where you are already signed in.</div>'
+        if scope["path"] == "/login" and scope.get("method") == "GET":
+            from mios_pipe.devices import COOKIE
+            if conn.cookies.get(own_cookie(conn, COOKIE)):
+                scope["mios_offer"] += '<p><a href="/portal/device">Resume device sign-in</a></p>'
         if "tailscale-funnel-request" in conn.headers:      # published to the internet: not even the login page
             return await refuse("tailnet only")
         own, path = _own_page(conn), scope["path"]
@@ -283,6 +287,7 @@ class TailnetSignIn:
         session = await _signed_in(conn) if own else {}
         if _operates(session):
             scope["mios_signed_in"] = True
+            scope["mios_portal_username"] = session.get("username")
             if conn.headers.get("authorization") and session["id"] == _hash(_tokens(conn)[-1]):     # the Portal passes headers on
                 scope = {**scope, "headers": [(k, v) for k, v in scope["headers"] if k != b"authorization"]}
             return await self._while_signed_in(conn, scope, receive, send)

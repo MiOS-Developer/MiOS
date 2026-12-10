@@ -1,0 +1,13 @@
+# AI-hint: Oneshot that projects [k3s.cluster] into the k3s config drop-in and the agent marker before any k3s unit starts, so k3s-agent.service, k3s.service and mios-k3s.container evaluate their ConditionPathExists= against this boot's role.
+# AI-related: usr/libexec/mios/mios-k3s-cluster-config, usr/lib/systemd/system/k3s-agent.service, usr/lib/systemd/system/k3s.service, usr/share/containers/systemd/mios-k3s.container
+# AI-doc: usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md
+[Unit]
+Description='MiOS' K3s cluster role projection ([k3s.cluster])
+Documentation=https://github.com/mios-dev/MiOS
+After=local-fs.target
+Before=k3s-agent.service k3s.service mios-k3s.service
+
+# No RemainAfterExit: every k3s unit start that wants this re-runs the projection.
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/mios/mios-k3s-cluster-config

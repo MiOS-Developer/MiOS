@@ -1,9 +1,9 @@
-<!-- AI-hint: ADR-0031 (proposed) decides how non-hardware MiOS services move to k3s across 2-6 Blades with failover, and how each gets a tailnet MagicDNS name; the reasoning, inventory and open questions are in docs/design/doc-k3s-fleet-conversion.md. -->
+<!-- AI-hint: ADR-0031 (accepted 2026-12-10) decides how non-hardware MiOS services move to k3s across 2-6 Blades with failover, and how each gets a tailnet MagicDNS name; the reasoning, inventory and open questions are in docs/design/doc-k3s-fleet-conversion.md. -->
 <!-- AI-related: docs/design/doc-k3s-fleet-conversion.md, usr/share/doc/mios/adr/0016-blade-node-topology.md, usr/share/doc/mios/adr/0017-blade-workload-mobility.md, usr/share/mios/mios.toml -->
 ---
 adr: 0031
 title: Non-hardware services run on k3s across the Blades, named by Tailscale Services
-status: proposed
+status: accepted
 date: 2026-11-20
 deciders: [operator, ai-pair]
 tags: [k3s, failover, tailscale, magicdns, ssot-projection]
@@ -18,7 +18,7 @@ superseded_by: []
 
 ## Status
 
-proposed — 2026-11-20. An agent never marks this accepted; the operator does. Nothing is built until it is.
+accepted — 2026-12-10, by the operator (proposed 2026-11-20). The operator decisions of 2026-11-26 recorded under Consequences are part of the accepted decision. Phase 1 (one embedded-etcd cluster) is carried by `[k3s.cluster]` and `mios-k3s-cluster-config`.
 
 ## Context
 

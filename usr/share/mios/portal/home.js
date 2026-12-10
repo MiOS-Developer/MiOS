@@ -104,11 +104,12 @@ function webTerminal(ssot      , dns        , portal        , self         )    
   return portal ? portal.replace(/\/$/, "") + "/portal/terminal/" + port : "";
 }
 
-function sshHref(ssot      , dns        , address        )         {
+function sshHref(ssot      , dns        , address        , user        )         {
   const host = hostPart(bareDns(dns) || address);
   const port = ssot.ports["ssh"];
-  if (!host || isLoopback(host) || typeof port !== "number") return "";
-  return "ssh://" + host + ":" + port;
+  if (!host || isLoopback(host) || typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) return "";
+  if (!/^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/.test(user)) return "";
+  return "ssh://" + encodeURIComponent(user) + "@" + host + ":" + port;
 }
 
 function routeHref(host        , page        , item = "")         {
@@ -171,8 +172,14 @@ function targetActions(host        , t        )                  {
   const app = safeUri(t.app);
   if (app) out.push({ kind: "app", label: appLabel(app), href: app, file: "", filename: "" });
   if (t.rdp_file) out.push({ kind: "rdp-file", label: ".rdp file", href: "", file: t.rdp_file, filename: rdpFilename(host, t.entry) });
+  if (t.entry === "mios" && t.transport === "rdp" && t.rdp_file_mobile) {
+    out.push({ kind: "rdp-file", label: "Phone portrait .rdp", href: "", file: t.rdp_file_mobile, filename: rdpFilename(host, t.entry + "-phone") });
+  }
   const browser = /^https:\/\//i.test(String(t.browser || "")) ? String(t.browser) : "";
-  if (browser) out.push({ kind: "browser", label: "Browser stream", href: browser, file: "", filename: "" });
+  if (browser) {
+    const peerDesktop = /^https:\/\/[^\s/#]+\/#\/@[A-Za-z0-9-]+\/desktops$/.test(browser);
+    out.push({ kind: "browser", label: peerDesktop ? "Open on host Portal" : "Browser stream", href: browser, file: "", filename: "" });
+  }
   return out;
 }
 
@@ -227,7 +234,12 @@ function desktopOptions(facts              )              {
         label: transportLabel(t.transport),
         group: (e && e.label) || t.label || t.entry,
         transport: String(t.transport),
-        note: String(t.note || ""),
+        note: [
+          String(t.note || ""),
+          t.entry === "mios" && t.transport === "rdp"
+            ? "In Windows App, save and select your MiOS user account for this PC before connecting. Do not use Ask when required."
+            : "",
+        ].filter(Boolean).join(" "),
         warning: String(t.warning || ""),
         isDefault: n === 0,
         actions: targetActions(host, t),
@@ -411,7 +423,7 @@ function hostRows(f       )            {
     if (r.kind === "windows") continue;
     r.portal = portalRoot(ssot, r.dns, r.address, r.self);
     r.terminal = webTerminal(ssot, r.dns, r.portal, r.self);
-    r.ssh = sshHref(ssot, r.dns, r.address || (r.self ? f.request.host : ""));
+    r.ssh = sshHref(ssot, r.dns, r.address || (r.self ? f.request.host : ""), f.user);
     const probe = (f.probes.portals || {})[r.dns || r.address];
     r.portalUp = !r.self && probe ? probe.ok : null;
   }
@@ -647,6 +659,15 @@ function homeCss(phoneMaxPx        , glass        )         {
 --mh-sans:-apple-system,"Segoe UI",system-ui,Roboto,sans-serif;--mh-mono:ui-monospace,"Cascadia Code",Consolas,monospace}
 *{box-sizing:border-box}
 html,body{height:100%}
+/* Paint the home-indicator region with the same canvas as the app. The grid
+   fills the viewport; only scrollable content and controls get safe padding. */
+html{background:var(--c-page);overscroll-behavior:none}
+:root[data-embed]{background:transparent;overscroll-behavior:auto}
+:root{--mh-viewport:100vh;--mh-safe-bottom:env(safe-area-inset-bottom,0px);--mh-safe-left:env(safe-area-inset-left,0px);--mh-safe-right:env(safe-area-inset-right,0px)}
+@supports(height:100dvh){:root{--mh-viewport:100dvh}}
+@media(display-mode:standalone),(display-mode:fullscreen){
+@supports(height:100lvh){:root:not([data-embed]){--mh-viewport:100lvh}}
+}
 *{scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--c-text) 30%,transparent) transparent}
 ::placeholder{color:var(--mh-dim);opacity:1}
 body{margin:0;background:radial-gradient(60rem 30rem at 12% -8%,var(--c-glow),transparent 65%),radial-gradient(54rem 34rem at 100% 0%,color-mix(in srgb,var(--panel) 30%,transparent),transparent 62%),var(--c-page);
@@ -660,13 +681,13 @@ h1:focus,main:focus{outline:none}
 [hidden]{display:none!important}
 code,pre{font-family:var(--mh-mono);font-size:12.5px;overflow-wrap:anywhere}
 .mh-shell{display:grid;grid-template-columns:var(--mh-side-w) minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);
-grid-template-areas:"top top" "side main";height:100vh;height:100dvh}
+grid-template-areas:"top top" "side main";height:var(--mh-viewport)}
 .mh-shell[data-nav-hidden="true"],.mh-shell[data-embed="true"]{grid-template-columns:minmax(0,1fr);grid-template-areas:"top" "main"}
 .mh-shell[data-nav-hidden="true"] .mh-side,.mh-shell[data-embed="true"] :is(.mh-top,.mh-side,.mh-scrim,.mh-page-head){display:none}
 .mh-shell[data-embed="true"]{grid-template-rows:0 minmax(0,1fr)}
 .mh-skip{position:fixed;left:12px;top:-60px;z-index:99;padding:10px 14px;background:var(--c-page);border-radius:8px}
 .mh-skip:focus{top:8px}
-.mh-top{grid-area:top;display:flex;align-items:center;gap:8px;min-height:var(--mh-top-h);padding:env(safe-area-inset-top) 12px 0 8px;
+.mh-top{grid-area:top;display:flex;align-items:center;gap:8px;min-height:var(--mh-top-h);padding:env(safe-area-inset-top) calc(12px + var(--mh-safe-right)) 0 calc(8px + var(--mh-safe-left));
 border-bottom:1px solid var(--mh-line);background:var(--mh-glass);min-width:0;position:relative;z-index:60}
 .mh-brand{font-weight:700;font-size:18px;color:var(--c-text);white-space:nowrap;padding-right:8px}
 .mh-brand b{color:var(--accent)}
@@ -702,7 +723,7 @@ border:1px solid var(--mh-line);border-radius:var(--mh-rad);padding:calc(var(--m
 .mh-nav-link.active{background:color-mix(in srgb,var(--accent) 26%,transparent);font-weight:600}
 .mh-nav-link small{margin-left:auto}
 .mh-scrim{display:none}
-.mh-main{grid-area:main;min-width:0;min-height:0;overflow:auto;-webkit-overflow-scrolling:touch;padding:24px 28px 36px}
+.mh-main{grid-area:main;min-width:0;min-height:0;overflow:auto;-webkit-overflow-scrolling:touch;padding:24px calc(28px + var(--mh-safe-right)) calc(36px + var(--mh-safe-bottom)) calc(28px + var(--mh-safe-left))}
 .mh-page[data-all] [data-self]{display:none}
 .mh-page-head{display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap;margin:0 0 18px}
 .mh-page-head h1{font-size:26px;font-weight:600;line-height:1.2}
@@ -793,9 +814,9 @@ border:1px solid var(--mh-line);border-radius:var(--mh-rad);padding:calc(var(--m
 .mh-hostcard[open]>summary h3::after{content:"\\25B4"}
 .mh-frame{border:1px solid var(--mh-line);border-radius:var(--mh-rad);overflow:hidden;background:var(--mh-glass)}
 .mh-frame iframe{display:block;width:100%;height:min(52dvh,520px);border:0}
-.mh-frame.tall iframe{height:calc(100dvh - var(--mh-top-h) - 130px);min-height:420px}
+.mh-frame.tall iframe{height:calc(var(--mh-viewport) - var(--mh-top-h) - 130px);min-height:420px}
 .mh-page[data-framed] [data-peer-frame]{border:0;border-radius:0;background:none;margin:0 -28px -36px}
-.mh-page[data-framed] iframe{height:calc(100dvh - var(--mh-top-h) - 78px)}
+.mh-page[data-framed] iframe{height:calc(var(--mh-viewport) - var(--mh-top-h) - 78px)}
 .mh-dock{display:grid;gap:var(--mh-gap)}
 .mh-dock-bar{display:flex;align-items:center;gap:10px;padding:8px 14px;font-size:13.5px;border-bottom:1px solid var(--mh-line)}
 .mh-card pre{white-space:pre-wrap;max-height:55dvh;overflow:auto;background:var(--c-page);padding:12px 14px;border-radius:calc(var(--mh-rad) - var(--mh-inset));margin:12px 0 0}
@@ -904,7 +925,7 @@ background:var(--mh-solid);border:1px solid var(--mh-line);border-radius:999px;p
 :is(.mh-essentials,.mh-guide) progress::-webkit-progress-bar{background:var(--mh-hover)}
 :is(.mh-essentials,.mh-guide) progress::-webkit-progress-value{background:var(--c-ok)}
 :is(.mh-essentials,.mh-guide) progress::-moz-progress-bar{background:var(--c-ok)}
-.mh-set-foot{position:sticky;bottom:-36px;z-index:20;margin-top:16px;min-width:0}
+.mh-set-foot{position:sticky;bottom:calc(-36px - var(--mh-safe-bottom));z-index:20;margin-top:16px;min-width:0}
 .mh-savebar,.mh-problems{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;padding:10px 12px 10px 18px;background:var(--mh-solid);border:1px solid var(--mh-line);border-radius:var(--mh-rad);box-shadow:0 8px 30px var(--mh-shadow);font-size:14px}
 .mh-savebar{flex-wrap:nowrap;padding-bottom:calc(10px + env(safe-area-inset-bottom))}
 .mh-savebar a{flex:1;min-width:0}
@@ -921,17 +942,17 @@ background:var(--mh-solid);border:1px solid var(--mh-line);border-radius:999px;p
 @media (prefers-reduced-motion:no-preference){.mh-toast{transition:opacity .2s}.mh-side{transition:transform .2s ease}}
 @media (max-width:${phone}px){
 .mh-shell{grid-template-columns:minmax(0,1fr);grid-template-areas:"top" "main"}
-.mh-top{padding-left:4px;padding-right:6px;gap:2px}
+.mh-top{padding-left:calc(4px + var(--mh-safe-left));padding-right:calc(6px + var(--mh-safe-right));gap:2px}
 .mh-burger{display:inline-flex}
 .mh-brand{display:none}
 .mh-hostswitch{flex:1}
 .mh-top>.mh-spacer{display:none}
 .mh-user>summary{max-width:8rem}
-.mh-side{position:fixed;top:0;bottom:0;left:0;z-index:80;width:min(86vw,20rem);padding-top:env(safe-area-inset-top);
+.mh-side{position:fixed;top:0;bottom:0;left:0;z-index:80;width:min(86vw,20rem);padding-top:env(safe-area-inset-top);padding-left:var(--mh-safe-left);
 transform:translateX(-100%);visibility:hidden;background:var(--mh-solid);box-shadow:0 0 40px var(--mh-shadow)}
 .mh-shell[data-nav-open="true"] .mh-side{transform:none;visibility:visible}
 .mh-shell[data-nav-open="true"] .mh-scrim{display:block;position:fixed;inset:0;z-index:75;background:color-mix(in srgb,var(--bg) 62%,transparent)}
-.mh-main{padding:16px 14px calc(24px + env(safe-area-inset-bottom))}
+.mh-main{padding:16px calc(14px + var(--mh-safe-right)) calc(24px + var(--mh-safe-bottom)) calc(14px + var(--mh-safe-left))}
 .mh-grid{grid-template-columns:minmax(0,1fr)}
 .mh-nav-link,.mh-btn,.mh-drop>a,.mh-drop>button,.mh-pin,.mh-seg :is(button,span){min-height:44px}
 .mh-page-head h1{font-size:23px}

@@ -308,6 +308,24 @@ class TestBackendSelection(unittest.TestCase):
         self.assertIn("full address:s:mios-test.tail.test:8300", r.stdout)
         self.assertNotIn("usbdevicestoredirect", r.stdout)
 
+    def test_rdp_file_mobile_preset_is_opt_in_and_keeps_connection_settings(self):
+        default = self.run_rdp("native", "rdp-file")
+        mobile = self.run_rdp("native", "rdp-file", "--mobile")
+        self.assertEqual(default.returncode, 0, default.stderr)
+        self.assertEqual(mobile.returncode, 0, mobile.stderr)
+        expected = default.stdout.replace("dynamic resolution:i:1", "dynamic resolution:i:0")
+        self.assertNotIn("desktopwidth:", default.stdout)
+        self.assertIn("dynamic resolution:i:1", default.stdout)
+        self.assertEqual(mobile.stdout, expected +
+                         "screen mode id:i:1\ndesktopwidth:i:720\ndesktopheight:i:1280\n")
+
+    def test_rdp_file_invalid_preset_does_not_emit_a_profile(self):
+        for args in (("--unknown",), ("--mobile", "extra")):
+            r = self.run_rdp("native", "rdp-file", *args)
+            self.assertEqual(r.returncode, 2, r.stderr)
+            self.assertIn("rdp-file [--mobile]", r.stderr)
+            self.assertEqual(r.stdout, "")
+
     def test_configuration_is_data_not_shell_source(self):
         marker = os.path.join(self.tmp, "must-not-exist")
         value = f'$(touch {marker}); \"quoted\"\nsecond line'

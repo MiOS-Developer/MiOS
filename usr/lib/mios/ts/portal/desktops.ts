@@ -36,8 +36,14 @@ function targetActions(host: string, t: Target): DesktopAction[] {
   const app = safeUri(t.app);
   if (app) out.push({ kind: "app", label: appLabel(app), href: app, file: "", filename: "" });
   if (t.rdp_file) out.push({ kind: "rdp-file", label: ".rdp file", href: "", file: t.rdp_file, filename: rdpFilename(host, t.entry) });
+  if (t.entry === "mios" && t.transport === "rdp" && t.rdp_file_mobile) {
+    out.push({ kind: "rdp-file", label: "Phone portrait .rdp", href: "", file: t.rdp_file_mobile, filename: rdpFilename(host, t.entry + "-phone") });
+  }
   const browser = /^https:\/\//i.test(String(t.browser || "")) ? String(t.browser) : "";
-  if (browser) out.push({ kind: "browser", label: "Browser stream", href: browser, file: "", filename: "" });
+  if (browser) {
+    const peerDesktop = /^https:\/\/[^\s/#]+\/#\/@[A-Za-z0-9-]+\/desktops$/.test(browser);
+    out.push({ kind: "browser", label: peerDesktop ? "Open on host Portal" : "Browser stream", href: browser, file: "", filename: "" });
+  }
   return out;
 }
 
@@ -99,7 +105,12 @@ export function desktopOptions(facts: DesktopFacts): DesktopView {
         label: transportLabel(t.transport),
         group: (e && e.label) || t.label || t.entry,
         transport: String(t.transport),
-        note: String(t.note || ""),
+        note: [
+          String(t.note || ""),
+          t.entry === "mios" && t.transport === "rdp"
+            ? "In Windows App, save and select your MiOS user account for this PC before connecting. Do not use Ask when required."
+            : "",
+        ].filter(Boolean).join(" "),
         warning: String(t.warning || ""),
         isDefault: n === 0,
         actions: targetActions(host, t),
