@@ -196,7 +196,10 @@ impl Context {
 }
 
 fn load(root: &Path) -> Result<Plan, String> {
-    let data = mios_resolver::resolve_projection(root).map_err(|e| e.to_string())?;
+    // The plan decides which committed projections are rendered, so it is a vendor
+    // projection too: the root's etc/ (the live admin tier when the root is `/`)
+    // must never add, drop or reshape a stage.
+    let data = mios_resolver::resolve_vendor_projection(root).map_err(|e| e.to_string())?;
     let value = data
         .get("generation")
         .and_then(|v| v.get("sync"))
