@@ -32175,11 +32175,11 @@ usr/lib/mios/mios_translate.py	976	976	1	7	08119ec53d5e	STAY	local-scoped		0				
 usr/lib/mios/mios_translate.py	984	984	1	3	11baf31dbbad	STAY	local-scoped		0				0
 usr/lib/mios/mios_translate.py	988	988	1	3	0e63ee4f16fa	STAY	local-scoped		0				0
 usr/lib/mios/paths.sh	1	3	3	29	3743f404b585	STAY	ai-header		0				0
-usr/lib/mios/selinux-rdp.sh	1	3	3	28	89f743c47668	STAY	ai-header		0				0
-usr/lib/mios/selinux-rdp.sh	21	21	1	11	b0cca38e3be0	STAY	local-scoped		0				0
-usr/lib/mios/selinux-rdp.sh	30	30	1	1	c0047ecaa2f5	DROP	banner		0				0
-usr/lib/mios/selinux-rdp.sh	32	33	2	23	5c3bfad29761	STAY	local-scoped		0				0
-usr/lib/mios/selinux-rdp.sh	58	58	1	12	0ece7464526d	STAY	local-scoped		0				0
+usr/lib/mios/selinux-rdp.sh	1	4	4	29	63f5c3cef9bf	STAY	ai-header		0				0
+usr/lib/mios/selinux-rdp.sh	22	22	1	11	b0cca38e3be0	STAY	local-scoped		0				0
+usr/lib/mios/selinux-rdp.sh	31	31	1	1	c0047ecaa2f5	DROP	banner		0				0
+usr/lib/mios/selinux-rdp.sh	33	34	2	23	5c3bfad29761	STAY	local-scoped		0				0
+usr/lib/mios/selinux-rdp.sh	59	59	1	12	0ece7464526d	STAY	local-scoped		0				0
 usr/lib/mios/test_mios_callers.py	1	4	4	57	9a57197e6759	MIGRATE_HEADER	overlong-hint		0				0
 usr/lib/mios/test_mios_callers.py	5	5	1	23	a2ff39f6a3ad	STAY	local-scoped		0				0
 usr/lib/mios/test_mios_callers.py	29	29	1	2	8fd01c634ab8	STAY	inline-scoped		0				0

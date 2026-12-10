@@ -24627,7 +24627,7 @@
       ],
       "doc": null,
       "comment_style": "hash",
-      "has_shebang": false
+      "has_shebang": true
     },
     {
       "path": "usr/lib/mios/test_mios_callers.py",
