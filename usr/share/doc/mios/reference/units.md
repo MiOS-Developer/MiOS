@@ -11,6 +11,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `hermes-worker-firstboot.service` | `usr/lib/systemd/system` | MiOS' Hermes-Worker first-boot config seed (:8643 non-thin worker) |
 | `hermes-worker.path` | `usr/lib/systemd/system` | MiOS' watch for the Hermes venv -> (re)start hermes-worker |
 | `hermes-worker.service` | `usr/lib/systemd/system` | MiOS' Hermes gateway (native tool loop, port key `hermes`) |
+| `k3s-agent.service` | `usr/lib/systemd/system` | Lightweight Kubernetes agent (K3s) |
 | `k3s.service` | `usr/lib/systemd/system` | Lightweight Kubernetes (K3s) |
 | `llama-rpc-server.service` | `usr/lib/systemd/system` | MiOS' llama.cpp RPC Server (Headless Blade Compute Node) |
 | `mios-account-sync.service` | `usr/lib/systemd/system` | MiOS' live PostgreSQL-to-OS user account sync daemon |
@@ -112,6 +113,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-hyperv-enhanced.service` | `usr/lib/systemd/system` | MiOS' Hyper-V Enhanced Session Setup (gnome-remote-desktop) |
 | `mios-ibus.service` | `usr/lib/systemd/user` | MiOS input methods (IBus daemon) |
 | `mios-inputd.service` | `usr/lib/systemd/user` | MiOS native global input controller bridge |
+| `mios-k3s-cluster-config.service` | `usr/lib/systemd/system` | MiOS' K3s cluster role projection ([k3s.cluster]) |
 | `mios-k3s-master.target` | `usr/lib/systemd/system` | MiOS' K3s Master Role |
 | `mios-k3s-worker.target` | `usr/lib/systemd/system` | MiOS' K3s worker role (agent) |
 | `mios-k3s.container` | `usr/share/containers/systemd` | MiOS' K3s Service (Podman-native) |
@@ -273,5 +275,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (265 unit(s)) -->
+<!-- derived from tracked unit files (267 unit(s)) -->
 <!-- /MIOS-GEN:units -->

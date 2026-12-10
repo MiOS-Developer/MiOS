@@ -82,6 +82,18 @@ def run(shared):
 
         phone, other = Phone(pipe), Phone(pipe, "100.64.3.2")
         check(f"a number lets nobody in by itself {label}", phone.look() == (200, "") and len(phone.number) == 6, phone.look())
+        dropped = pipe.ask(pipe.tailnet, "/login", **phone.via)
+        reopened = pipe.ask(pipe.tailnet, "/login", Cookie=phone.cookie, **phone.via)
+        repeated = pipe.ask(pipe.tailnet, "/portal/device", "POST", "", Cookie=phone.cookie,
+                            Origin=pipe.PORTAL, **phone.via)
+        shown_again = pipe.ask(pipe.tailnet, "/portal/device", Cookie=phone.cookie, **phone.via)
+        number_label = f"{phone.number[:3]} {phone.number[3:]}".encode()
+        check(f"reopening sign-in with the original cookie offers resume without exposing the number {label}",
+              b"Resume device sign-in" in reopened[2] and b"Resume device sign-in" not in dropped[2]
+              and number_label not in reopened[2])
+        check(f"repeated passwordless sign-in resumes the same device number without changing its cookie {label}",
+              repeated[0] == 303 and repeated[1].get("location") == "/portal/device"
+              and not repeated[1].get("set-cookie") and number_label in shown_again[2])
         with local(1000):
             got = allow(here, phone)
         check(f"the machine itself lets its person allow a device without any password {label}", b"is signed in" in got, got)
@@ -451,7 +463,46 @@ def stolen_phone():
     check("a lost phone keeps no copy of what the Portal showed", kept == ["/portal/icon.svg"], (kept, ran.stderr[-300:]))
 
 
+def same_tab_links():
+    from types import SimpleNamespace
+    def request(host, scheme="https", tailnet=True, query=None):
+        return SimpleNamespace(scope={"scheme": scheme, "mios_tailnet": tailnet},
+                               headers={"host": host}, query_params=query or {})
+    host = "tail0000.ts.net"
+    with mock.patch.dict(os.environ, {"MIOS_DEVICE_APPROVAL_TAILNET": host, "MIOS_DEVICE_APPROVAL_NODE": ""}), mock.patch.object(devices.shared_login, "enabled", return_value=True):
+        out = devices._same_tab_url(request(f"open-webui.{host}"))
+        back = devices._same_tab_url(request(f"portal.{host}", query={"from": "open-webui", "next": "https://outside.invalid"}),
+                                     back=True)
+        check("same-tab approval uses only explicitly configured HTTPS destinations",
+              (out, back) == (f"https://portal.{host}/portal/devices?from=open-webui",
+                              f"https://open-webui.{host}/portal/device"))
+        for req in (request("example.invalid"), request(f"open-webui.{host}", scheme="http"),
+                    request(f"open-webui.{host}", tailnet=False)):
+            check("same-tab link rejects unconfigured hosts and non-tailnet requests", devices._same_tab_url(req) == "")
+        check("return link is not shown without the fixed service marker",
+              not devices._same_tab_url(request(f"portal.{host}"), back=True))
+    with mock.patch.object(devices.shared_login, "enabled", return_value=False):
+        with mock.patch.dict(os.environ, {"MIOS_DEVICE_APPROVAL_TAILNET": host, "MIOS_DEVICE_APPROVAL_NODE": ""}):
+            check("local approval store does not link to a load-balanced Portal",
+                  not devices._same_tab_url(request(f"open-webui.{host}")))
+        with mock.patch.dict(os.environ, {"MIOS_DEVICE_APPROVAL_TAILNET": host, "MIOS_DEVICE_APPROVAL_NODE": "mios-b550"}):
+            check("local approval links to the explicitly configured issuing node",
+                  devices._same_tab_url(request(f"open-webui.{host}")) ==
+                  f"https://mios-b550.{host}/portal/devices?from=open-webui")
+            check("the pinned node can return to Open WebUI; the shared Portal cannot",
+                  devices._same_tab_url(request(f"mios-b550.{host}", query={"from": "open-webui"}), back=True) ==
+                  f"https://open-webui.{host}/portal/device" and not
+                  devices._same_tab_url(request(f"portal.{host}", query={"from": "open-webui"}), back=True))
+        for bad in ("portal", "open-webui", "mios-b550.attacker.invalid", "node:123"):
+            with mock.patch.dict(os.environ, {"MIOS_DEVICE_APPROVAL_TAILNET": host, "MIOS_DEVICE_APPROVAL_NODE": bad}):
+                check("invalid node configuration fails closed",
+                      not devices._same_tab_url(request(f"open-webui.{host}")))
+    with mock.patch.dict(os.environ, {"MIOS_DEVICE_APPROVAL_TAILNET": "outside.invalid/?token=bad"}):
+        check("malformed deployment config fails closed", not devices._same_tab_url(request("open-webui.outside.invalid")))
+
+
 if __name__ == "__main__":
+    same_tab_links()
     device_names()
     published_key()
     run(False)
