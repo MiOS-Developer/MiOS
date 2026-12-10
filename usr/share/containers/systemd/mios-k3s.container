@@ -20,11 +20,13 @@ Pod=mios-system.pod
 PodmanArgs=--privileged
 User=root
 Volume=/var/lib/rancher/k3s:/var/lib/rancher/k3s:Z
+Volume=/etc/rancher/k3s:/etc/rancher/k3s:z
 
 [Install]
 WantedBy=multi-user.target
 
 [Service]
 Delegate=yes
+ExecStartPre=/usr/libexec/mios/mios-k3s-cluster-config
 Restart=always
 RestartSec=10s

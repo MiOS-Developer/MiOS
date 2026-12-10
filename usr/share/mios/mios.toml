@@ -3271,6 +3271,23 @@ allow_libvirt_bridge   = true   # for VM networking
 [k3s]
 node_ip = ""
 
+# [k3s.cluster] -- one embedded-etcd cluster across the Blades (ADR-0031 decision 2).
+# mios-k3s-cluster-config renders it into /etc/rancher/k3s/config.yaml.d/50-mios-cluster.yaml
+# before k3s starts (k3s.service and mios-k3s.container). Set per host in /etc/mios/mios.toml:
+#   role = ""            standalone (vendor default; today's single-node behaviour)
+#   role = "server-init" the first server only: cluster-init, creates token_file if missing
+#   role = "server"      every further server: joins server_url with the same token_file
+# Grow to three servers on three physical Blades; two servers is never a resting state.
+# token_file is a PATH: the token itself never enters any mios.toml tier. It lives under
+# /etc/rancher/k3s so the Podman unit sees it through its /etc/rancher/k3s mount.
+[k3s.cluster]
+role                    = ""
+server_url              = ""
+token_file              = "/etc/rancher/k3s/cluster-token"
+flannel_iface           = "tailscale0"
+tls_san                 = []
+etcd_snapshot_retention = 14
+
 # [network.vpn] -- mios-vpn-killswitch.service, the nftables VPN kill switch.
 # killswitch is an opt-in. When it is true, from the next boot every egress that is
 # neither local nor leaving through `interface` is dropped, even while that tunnel is
@@ -19029,13 +19046,18 @@ Pod = "mios-system.pod"
 PodmanArgs = "--privileged"
 User = "root"
 # K3s starts whatever is in server/manifests. MiOS puts nothing there: Podman runs its services.
-Volume = "/var/lib/rancher/k3s:/var/lib/rancher/k3s:Z"
+Volume = [
+  "/var/lib/rancher/k3s:/var/lib/rancher/k3s:Z",
+  "/etc/rancher/k3s:/etc/rancher/k3s:z",
+]
 
 [containers.mios-k3s.Install]
 WantedBy = "multi-user.target"
 
 [containers.mios-k3s.Service]
 Delegate = "yes"
+# [k3s.cluster] -> config.yaml.d drop-in (init or join the one cluster), before k3s reads it.
+ExecStartPre = "/usr/libexec/mios/mios-k3s-cluster-config"
 Restart = "always"
 RestartSec = "10s"
 
@@ -26545,7 +26567,7 @@ TasksMax = 'infinity'
 TimeoutStartSec = '0'
 Restart = 'always'
 RestartSec = '5s'
-ExecStartPre = ['-/sbin/modprobe br_netfilter', '-/sbin/modprobe overlay']
+ExecStartPre = ['-/sbin/modprobe br_netfilter', '-/sbin/modprobe overlay', '/usr/libexec/mios/mios-k3s-cluster-config']
 comment_3 = "# Binary lives at /usr/bin/k3s (immutable image surface, installed by\n# automation/36-ceph-k3s.sh). /usr/local/bin -> /var/usrlocal/bin on\n# bootc/FCOS layouts and is mutable per-host; /usr/bin keeps the unit\n# pinned to the image's authoritative copy."
 ExecStart = '/usr/bin/k3s server --disable traefik --write-kubeconfig-mode 644 --https-listen-port=${MIOS_PORTS_K3S_API}'
 

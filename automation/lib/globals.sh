@@ -3509,6 +3509,9 @@ _mios_input MIOS_ROUTING_INTEGER_PARAM_KEYWORDS MIOS_INTEGER_PARAM_KEYWORDS || {
 _mios_input MIOS_PORTS_K3S_API MIOS_PORT_K3S_API MIOS_K3S_API_PORT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PORTS_K3S_API:=8450}"
 [ -n "${MIOS_K3S_API_PORT+x}" ] || MIOS_K3S_API_PORT="${MIOS_PORTS_K3S_API:-}"
+: "${MIOS_K3S_CLUSTER_ETCD_SNAPSHOT_RETENTION:=14}"
+: "${MIOS_K3S_CLUSTER_FLANNEL_IFACE:=tailscale0}"
+: "${MIOS_K3S_CLUSTER_TOKEN_FILE:=/etc/rancher/k3s/cluster-token}"
 _mios_input MIOS_VERSIONS_K3S MIOS_VERSION_K3S || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_VERSIONS_K3S:=latest}"
 [ -n "${MIOS_K3S_IMAGE+x}" ] || MIOS_K3S_IMAGE='docker.io/rancher/k3s:'"${MIOS_VERSIONS_K3S:-}"

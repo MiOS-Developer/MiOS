@@ -3084,6 +3084,9 @@ MIOS_IMAGE_TAG=latest
 MIOS_INSTALL_ENV=/etc/mios/install.env
 MIOS_INTEGER_PARAM_KEYWORDS=limit,count,timeout,port,every,concurrency,maxsize
 MIOS_K3S_API_PORT=8450
+MIOS_K3S_CLUSTER_ETCD_SNAPSHOT_RETENTION=14
+MIOS_K3S_CLUSTER_FLANNEL_IFACE=tailscale0
+MIOS_K3S_CLUSTER_TOKEN_FILE=/etc/rancher/k3s/cluster-token
 MIOS_K3S_IMAGE=docker.io/rancher/k3s:latest
 MIOS_K3S_VERSION=latest
 MIOS_KARGS_CPU_MITIGATIONS_FORBIDDEN=pti=off,nopti,spectre_v2=off,nospectre_v2,spectre_bhi=off,spec_store_bypass_disable=off,nospec_store_bypass_disable,l1tf=off,gather_data_sampling=off,tsx=on,kvm.nx_huge_pages=off,kvm.nx_huge_pages=never,randomize_kstack_offset=off,norandomize_kstack_offset,nospectre_v1,mitigations=off

@@ -1916,6 +1916,13 @@ http_status_retry = [502, 503, 504]
 total_timeout_sec = 120
 [k3s]
 node_ip = ""
+[k3s.cluster]
+role = ""
+server_url = ""
+token_file = "/etc/rancher/k3s/cluster-token"
+flannel_iface = "tailscale0"
+tls_san = []
+etcd_snapshot_retention = 14
 [management_mesh]
 subnet = "10.200.0.0/16"
 interface = "wg-ipkvm"
