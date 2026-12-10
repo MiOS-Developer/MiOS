@@ -18737,6 +18737,9 @@ Restart = "on-failure"
 RestartSec = "30s"
 MemoryHigh = "${MIOS_IDE_MEMORY_HIGH}"
 MemoryMax = "${MIOS_IDE_MEMORY_MAX}"
+# An extension's recursive workspace search must not exhaust the host.
+# This quota is shared by the IDE, its child processes and the initial build.
+CPUQuota = "400%"
 CPUWeight = "${MIOS_IDE_CPU_WEIGHT}"
 IOWeight = "${MIOS_IDE_IO_WEIGHT}"
 
