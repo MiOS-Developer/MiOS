@@ -228,4 +228,5 @@ for mode in failed empty; do
     [[ "$(sha256sum "$MIOS_TEST_VERSION_LOG")" == "$before" ]] || die "Case 8: $mode resolver falsely recorded"
 done
 log "Case 8 passed"
+python3 -B "$ROOT/tests/test-local-producer-sbom.py"
 log "All mios-bake-group unit tests passed"
