@@ -106,9 +106,13 @@ padding = "0"
         with (ROOT / "usr/share/mios/mios.toml").open("rb") as stream:
             manifest = tomllib.load(stream)["bootstrap"]["sync"]
         self.assertTrue(manifest["mirror_files"])
+        # The installer names the login and the machine before MiOS is on it, so the
+        # [identity] defaults it offers are mirrored too (d359d31e3).
         self.assertEqual(sorted(manifest["mirror_toml_keys"]),
-                         ["bootstrap.dev_vm.minimum_cpus", "bootstrap.windows_install_mode", "network.bind_all", "network.loopback",
-                          "network.win_tailscale_ip", "theme.padding", "theme.scrollbar_state"])
+                         ["bootstrap.dev_vm.minimum_cpus", "bootstrap.windows_install_mode",
+                          "identity.default_password", "identity.fullname", "identity.hostname", "identity.username",
+                          "network.bind_all", "network.loopback", "network.win_tailscale_ip",
+                          "theme.padding", "theme.scrollbar_state"])
         self.assertNotIn("installation/mios-mon.py", manifest["mirror_files"])
         self.assertTrue((ROOT / "usr/libexec/mios/mios-mon.py").is_file())
 
