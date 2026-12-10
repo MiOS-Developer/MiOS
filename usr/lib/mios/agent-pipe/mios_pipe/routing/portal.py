@@ -152,15 +152,6 @@ def _login_required(request: Any) -> bool:
 def _cookie_ok(conn: Any) -> bool:      # mios_signed_in: auth.TailnetSignIn has signed this request in
     return bool((getattr(conn, "scope", None) or {}).get("mios_signed_in")) or _portal_token_ok(conn.cookies.get(PORTAL_COOKIE))
 
-def _portal_request_user(request: Any) -> str:
-    """Use the signed-in account for display and client launch links, not for authorization."""
-    scope = getattr(request, "scope", None) or {}
-    if scope.get("mios_signed_in"):
-        user = scope.get("mios_portal_username")
-        return user if isinstance(user, str) else ""
-    return PORTAL_USER
-
-
 def _portal_authed(request: Request) -> bool:
     if not _login_required(request) or _cookie_ok(request):
         return True

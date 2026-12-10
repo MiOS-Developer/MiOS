@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4634,
-  "total_metadata_entries": 3765,
-  "total_hints": 3758,
-  "total_functions_indexed": 2925,
-  "total_related_links": 8055,
+  "total_files_scanned": 4636,
+  "total_metadata_entries": 3767,
+  "total_hints": 3760,
+  "total_functions_indexed": 2935,
+  "total_related_links": 8064,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -32529,6 +32529,27 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-k3s-cluster-config",
+      "hint": "Projects SSOT [k3s.cluster] into a k3s config drop-in (/etc/rancher/k3s/config.yaml.d/50-mios-cluster.yaml) so every Blade either inits the one embedded-etcd cluster or joins it over the tailnet, instead of standing up its own control plane (ADR-0031 decision 2, hazard k3s-multi-server).",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/lib/systemd/system/k3s.service",
+        "usr/share/containers/systemd/mios-k3s.container",
+        "usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md",
+        "usr/libexec/mios/test_mios_k3s_cluster_config.py"
+      ],
+      "functions": [
+        "cluster_section",
+        "render",
+        "ensure_token",
+        "write_atomic",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-kdump",
       "hint": "Kdump status manager and automated zstd crash dump extractor (task_459).",
       "related": [],
@@ -36035,6 +36056,26 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/test_mios_k3s_cluster_config.py",
+      "hint": "Two-sided controls for mios-k3s-cluster-config -- [k3s.cluster] role server-init/server renders a cluster-init or join drop-in with a token file path, standalone removes it, and bad roles, URLs or a missing join token are refused.",
+      "related": [
+        "usr/libexec/mios/mios-k3s-cluster-config",
+        "usr/share/mios/mios.toml",
+        "usr/share/containers/systemd/mios-k3s.container",
+        "usr/lib/systemd/system/k3s.service"
+      ],
+      "functions": [
+        "load_projector",
+        "run_cli",
+        "TestRender",
+        "TestCli",
+        "TestUnitsWired"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/test_mios_manual.py",
       "hint": "30-fixture unit test suite for the mios_comments comment classifier (task_2224).",
       "related": [
@@ -38466,7 +38507,7 @@
     },
     {
       "path": "usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md",
-      "hint": "ADR-0031 (proposed) decides how non-hardware MiOS services move to k3s across 2-6 Blades with failover, and how each gets a tailnet MagicDNS name; the reasoning, inventory and open questions are in docs/design/doc-k3s-fleet-conversion.md.",
+      "hint": "ADR-0031 (accepted 2026-12-10) decides how non-hardware MiOS services move to k3s across 2-6 Blades with failover, and how each gets a tailnet MagicDNS name; the reasoning, inventory and open questions are in docs/design/doc-k3s-fleet-conversion.md.",
       "related": [
         "docs/design/doc-k3s-fleet-conversion.md",
         "usr/share/doc/mios/adr/0016-blade-node-topology.md",

@@ -355,6 +355,12 @@ network.allow_ssh  MIOS_NETWORK_ALLOW_SSH
 network.allow_cockpit  MIOS_NETWORK_ALLOW_COCKPIT
 network.allow_libvirt_bridge  MIOS_NETWORK_ALLOW_LIBVIRT_BRIDGE
 k3s.node_ip  MIOS_K3S_NODE_IP
+k3s.cluster.role  MIOS_K3S_CLUSTER_ROLE
+k3s.cluster.server_url  MIOS_K3S_CLUSTER_SERVER_URL
+k3s.cluster.token_file  MIOS_K3S_CLUSTER_TOKEN_FILE
+k3s.cluster.flannel_iface  MIOS_K3S_CLUSTER_FLANNEL_IFACE
+k3s.cluster.tls_san  MIOS_K3S_CLUSTER_TLS_SAN
+k3s.cluster.etcd_snapshot_retention  MIOS_K3S_CLUSTER_ETCD_SNAPSHOT_RETENTION
 network.vpn.killswitch  MIOS_NETWORK_VPN_KILLSWITCH
 network.vpn.interface  MIOS_NETWORK_VPN_INTERFACE
 network.firewall.container_matrix.default_policy  MIOS_NETWORK_FIREWALL_CONTAINER_MATRIX_DEFAULT_POLICY
@@ -12763,6 +12769,7 @@ containers.mios-k3s.Container.User  MIOS_CONTAINERS_MIOS_K3S_CONTAINER_USER
 containers.mios-k3s.Container.Volume  MIOS_CONTAINERS_MIOS_K3S_CONTAINER_VOLUME
 containers.mios-k3s.Install.WantedBy  MIOS_CONTAINERS_MIOS_K3S_INSTALL_WANTEDBY
 containers.mios-k3s.Service.Delegate  MIOS_CONTAINERS_MIOS_K3S_SERVICE_DELEGATE
+containers.mios-k3s.Service.ExecStartPre  MIOS_CONTAINERS_MIOS_K3S_SERVICE_EXECSTARTPRE
 containers.mios-k3s.Service.Restart  MIOS_CONTAINERS_MIOS_K3S_SERVICE_RESTART
 containers.mios-k3s.Service.RestartSec  MIOS_CONTAINERS_MIOS_K3S_SERVICE_RESTARTSEC
 containers.mios-k3s.Unit.After  MIOS_CONTAINERS_MIOS_K3S_UNIT_AFTER
