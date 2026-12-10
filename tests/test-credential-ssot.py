@@ -3376,5 +3376,79 @@ class TestInstallEnvCarriesNoCredential(unittest.TestCase):
                 self.assertNotIn(bad, s, f"{tree}: installation/mios-install.sh still carries {bad!r}")
 
 
+class TestLoginShellCarriesNoCredential(unittest.TestCase):
+    """The login-shell export and --show-source carry no [security.secret_keys] name or value."""
+
+    def _emit(self, module):
+        env = {"PATH": "/usr/bin:/bin", "HOME": tempfile.gettempdir(), "MIOS_TOML_ROOT": ROOT,
+               "MIOS_HOST_TOML": os.devnull, "MIOS_USER_TOML": os.devnull}
+        r = subprocess.run([sys.executable, module, "--emit=shell"], env=env, capture_output=True,
+                           text=True, timeout=300)
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        return set(re.findall(r"(?m)^export ([A-Za-z_][A-Za-z0-9_]*)=", r.stdout))
+
+    def _leaks(self, module):
+        with open(os.path.join(ROOT, "usr", "share", "mios", "mios.toml"), "rb") as fh:
+            import tomllib
+            names = mios_toml.secret_projection(tomllib.load(fh))[1]
+        self.assertTrue({"MIOS_IDENTITY_DEFAULT_PASSWORD", "MIOS_DEFAULT_PASSWORD",
+                         "MIOS_TTYD_AUTH_PASS"} <= names, "the check would be vacuous")
+        return sorted(self._emit(module) & names)
+
+    def test_python_emit_exports_no_secret_name(self):
+        self.assertEqual(self._leaks(os.path.join(LIB, "mios_toml.py")), [])
+
+    def test_python_emit_without_the_filter_leaks(self):
+        with open(os.path.join(LIB, "mios_toml.py"), encoding="utf-8") as fh:
+            src = fh.read()
+        self.assertEqual(src.count("            if k not in secret_names:\n"), 1)
+        with tempfile.TemporaryDirectory(prefix="mios-emit-plant-") as d:
+            planted = os.path.join(d, "mios_toml.py")
+            with open(planted, "w", encoding="utf-8") as fh:   # PLANT: the filter is gone
+                fh.write(src.replace("            if k not in secret_names:\n", "            if True:\n"))
+            self.assertIn("MIOS_DEFAULT_PASSWORD", self._leaks(planted))
+
+    def test_the_filter_list_is_the_ssot_list(self):
+        def tree(keys):
+            return {"identity": {"default_password": "x", "username": "u"}, "ttyd": {"auth_pass": ""},
+                    "security": {"secret_keys": {"keys": keys}}}
+        paths, names = mios_toml.secret_projection(tree(["MIOS_IDENTITY_DEFAULT_PASSWORD", "MIOS_TTYD_AUTH_PASS"]))
+        self.assertEqual(paths, {"identity.default_password", "ttyd.auth_pass"})
+        self.assertIn("MIOS_DEFAULT_PASSWORD", names)
+        # Off the SSOT list, ttyd's login is no longer filtered: nothing is hardcoded.
+        paths, names = mios_toml.secret_projection(tree(["MIOS_IDENTITY_DEFAULT_PASSWORD"]))
+        self.assertNotIn("ttyd.auth_pass", paths)
+        self.assertNotIn("MIOS_TTYD_AUTH_PASS", names)
+
+    def test_show_source_prints_the_marker_not_the_value(self):
+        script = os.path.join(ROOT, "usr", "libexec", "mios", "system-sync-env.sh")
+        with tempfile.TemporaryDirectory(prefix="mios-show-source-") as home:
+            os.makedirs(os.path.join(home, ".config", "mios"))
+            _envfile(os.path.join(home, ".config", "mios"), "mios.toml",
+                     '[identity]\ndefault_password = "fixture-leak-pw"  # c\nusername = "fixop"\n'
+                     '[ttyd]\nauth_pass = """\nfixture-leak-tty\n"""\n', 0o600)
+            env = {"PATH": "/usr/bin:/bin", "HOME": home, "MIOS_ROOT": ROOT}
+            r = subprocess.run(["bash", script, "--show-source", "--dry-run"], env=env,
+                               capture_output=True, text=True, timeout=300)
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        source = r.stdout.split("# ===== generated install.env =====")[0]
+        self.assertNotIn("fixture-leak", r.stdout + r.stderr)
+        self.assertIn('default_password = "<redacted>"', source)
+        self.assertIn('auth_pass = "<redacted>"', source)
+        self.assertIn('username = "fixop"', source)
+
+    def test_redaction_fails_closed(self):
+        with self.assertRaises(ValueError):
+            mios_toml.redact_toml_text('[identity]\ndefault_password = "x"\nbroken = \n', {"identity.default_password"})
+        with tempfile.TemporaryDirectory(prefix="mios-no-vendor-") as d:   # no list: withheld
+            layer = _envfile(d, "user.toml", '[identity]\ndefault_password = "fixture-leak-pw"\n')
+            env = {"PATH": "/usr/bin:/bin", "HOME": d, "MIOS_VENDOR_TOML": os.path.join(d, "absent.toml"),
+                   "MIOS_HOST_TOML": os.devnull, "MIOS_USER_TOML": layer}
+            r = subprocess.run([sys.executable, os.path.join(LIB, "mios_toml.py"), f"--redact-toml={layer}"],
+                               env=env, capture_output=True, text=True, timeout=120)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("fixture-leak", r.stdout + r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
