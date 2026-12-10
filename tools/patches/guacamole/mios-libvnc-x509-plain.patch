@@ -1,0 +1,136 @@
+diff --git a/src/libvncclient/rfbclient.c b/src/libvncclient/rfbclient.c
+index 9c2f349..9e902fd 100644
+--- a/src/libvncclient/rfbclient.c
++++ b/src/libvncclient/rfbclient.c
+@@ -1044,6 +1044,13 @@ InitialiseRFBConnection(rfbClient* client)
+     authScheme = rfbClientSwap32IfLE(authScheme);
+   }
+   
++  /* RFB 3.3 advertises just one scheme; enforce the same strict policy. */
++  if (client->clientAuthSchemes
++      && client->clientAuthSchemes[0] == rfbVeNCrypt
++      && client->clientAuthSchemes[1] == rfbVeNCryptX509Plain
++      && authScheme != rfbVeNCrypt)
++    return FALSE;
++
+   rfbClientLog("Selected Security Scheme %d\n", authScheme);
+   client->authScheme = authScheme;
+   
+@@ -1701,8 +1708,10 @@ ResizeClientBuffer(rfbClient* client, int width, int height)
+ rfbBool
+ SendExtDesktopSize(rfbClient* client, uint16_t width, uint16_t height)
+ {
+-  rfbSetDesktopSizeMsg sdm;
+-  rfbExtDesktopScreen screen;
++  rfbSetDesktopSizeMsg sdm = {0};
++  /* The server identifies existing screens by the last ID it advertised.
++   * Its layout is already in wire byte order; only replace its dimensions. */
++  rfbExtDesktopScreen screen = client->screen;
+ 
+   if (client->screen.width == 0 && client->screen.height == 0 ) {
+     rfbClientLog("Screen not yet received from server - not sending dimensions %dx%d\n", width, height);
+@@ -2162,6 +2171,10 @@ HandleRFBServerMessage(rfbClient* client)
+           if (!ReadFromRFBServer(client, ((char *)&screen), sz_rfbExtDesktopScreen)) {
+             return FALSE;
+           }
++          /* A rejected resize contains the proposed layout, not the active
++           * dimensions. Read every screen entry without changing the layout. */
++          if (rect.r.y != 0)
++            continue;
+           if (screen.id != 0 && screen.width && screen.height) {
+             client->screen = screen;
+           } else {
+@@ -2169,6 +2182,11 @@ HandleRFBServerMessage(rfbClient* client)
+           }
+         }
+ 
++        if (rect.r.y != 0) {
++          client->requestedResize = FALSE;
++          continue;
++        }
++
+         if (!invalidScreen && (client->width != rect.r.w || client->height != rect.r.h)) {
+           if(!ResizeClientBuffer(client, rect.r.w, rect.r.h)) {
+             return FALSE;
+diff --git a/src/libvncclient/tls_gnutls.c b/src/libvncclient/tls_gnutls.c
+index 734976d..4237539 100644
+--- a/src/libvncclient/tls_gnutls.c
++++ b/src/libvncclient/tls_gnutls.c
+@@ -343,6 +343,12 @@ ReadVeNCryptSecurityType(rfbClient* client, uint32_t *result)
+         if (!ReadFromRFBServer(client, (char *)&tAuth[loop], 4)) return FALSE;
+         t=rfbClientSwap32IfLE(tAuth[loop]);
+         rfbClientLog("%d) Received security type %d\n", loop, t);
++        /* An explicitly configured VeNCrypt subtype is mandatory. */
++        if (client->clientAuthSchemes
++            && client->clientAuthSchemes[0] == rfbVeNCrypt
++            && client->clientAuthSchemes[1] == rfbVeNCryptX509Plain
++            && t != rfbVeNCryptX509Plain)
++            continue;
+         if (t==rfbNoAuth ||
+             t==rfbVncAuth ||
+             t==rfbVeNCryptPlain ||
+diff --git a/src/libvncclient/tls_openssl.c b/src/libvncclient/tls_openssl.c
+index 664aafd..6ae627b 100644
+--- a/src/libvncclient/tls_openssl.c
++++ b/src/libvncclient/tls_openssl.c
+@@ -464,6 +464,12 @@ ReadVeNCryptSecurityType(rfbClient* client, uint32_t *result)
+         if (!ReadFromRFBServer(client, (char *)&tAuth[loop], 4)) return FALSE;
+         t=rfbClientSwap32IfLE(tAuth[loop]);
+         rfbClientLog("%d) Received security type %d\n", loop, t);
++        /* An explicitly configured VeNCrypt subtype is mandatory. */
++        if (client->clientAuthSchemes
++            && client->clientAuthSchemes[0] == rfbVeNCrypt
++            && client->clientAuthSchemes[1] == rfbVeNCryptX509Plain
++            && t != rfbVeNCryptX509Plain)
++            continue;
+         if (t==rfbNoAuth ||
+             t==rfbVncAuth ||
+             t==rfbVeNCryptPlain ||
+@@ -640,12 +646,24 @@ ReadFromTLS(rfbClient* client, char *out, unsigned int n)
+ {
+   int ret = 0;
+   int ssl_error = SSL_ERROR_NONE;
++  int socket_errno = 0;
++  unsigned long reason = 0;
+ 
+   LOCK(client->tlsRwMutex);
++  /* SSL_get_error() requires a clean thread error queue before this call.
++   * Another OpenSSL consumer (e.g. successful OpenSSH key parsing for SFTP)
++   * may have left a non-fatal error unrelated to this TLS connection. */
++  ERR_clear_error();
+   ret = SSL_read (client->tlsSession, out, n);
+ 
+-  if (ret < 0)
+-      ssl_error = SSL_get_error(client->tlsSession, ret);
++  if (ret < 0) {
++    int read_errno = errno;
++    ssl_error = SSL_get_error(client->tlsSession, ret);
++    if (ssl_error == SSL_ERROR_SSL)
++      reason = ERR_GET_REASON(ERR_peek_last_error());
++    if (ssl_error == SSL_ERROR_SYSCALL)
++      socket_errno = read_errno;
++  }
+   UNLOCK(client->tlsRwMutex);
+ 
+   if (ret >= 0)
+@@ -653,7 +671,10 @@ ReadFromTLS(rfbClient* client, char *out, unsigned int n)
+   else {
+     errno = ssl_error_to_errno(ssl_error);
+     if (errno != EAGAIN) {
+-      rfbClientLog("Error reading from TLS: -.\n");
++      int mapped_errno = errno;
++      rfbClientLog("TLS read failed: ssl=%d reason=%lu errno=%d\n",
++                   ssl_error, reason, socket_errno);
++      errno = mapped_errno;
+     }
+   }
+ 
+@@ -670,6 +691,8 @@ WriteToTLS(rfbClient* client, const char *buf, unsigned int n)
+   while (offset < n)
+   {
+     LOCK(client->tlsRwMutex);
++    /* Do not let errors from another OpenSSL consumer taint SSL_write(). */
++    ERR_clear_error();
+     ret = SSL_write (client->tlsSession, buf + offset, (size_t)(n-offset));
+ 
+     if (ret < 0)
