@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Compacts recent agent interactions, launch failures, and system logs into a timestamped markdown digest in /var/lib/mios/compacted/ to be ingested as an OWUI knowledge artifact for RAG.
 # AI-related: mios-knowledge-add, mios-daemon
-# AI-functions: section_launch_failures, section_daemon_state
+# AI-functions: _normalized_messages, section_launch_failures, section_daemon_state
 """mios-compact -- compact recent agent + system state into a single
 markdown digest that can be ingested as an OWUI knowledge artifact.
 
@@ -81,29 +81,100 @@ def _since_to_epoch(since: str) -> int:
 
 
 
+def _normalized_messages(db: sqlite3.Connection, chat_id: str,
+                         current_id: str | None) -> list[dict] | None:
+    """Read the active v0.14+ branch; None means the chat has no normalized rows."""
+    prefix = f"{chat_id}-"
+    rows = db.execute(
+        "SELECT id, parent_id, role FROM chat_message WHERE chat_id = ?", (chat_id,),
+    ).fetchall()
+    if not rows:
+        return None
+    by_id = {
+        row_id.removeprefix(prefix): (row_id, parent, role)
+        for row_id, parent, role in rows
+    }
+    if current_id is None:
+        parents = {parent for _, parent, _ in by_id.values() if parent}
+        leaves = by_id.keys() - parents
+        if len(leaves) != 1:
+            return []
+        current_id = leaves.pop()
+
+    # Validate the complete ancestry before reading content. A stale pointer,
+    # broken link or cycle must not substitute messages from a different branch.
+    seen = set()
+    selected = []
+    remaining = {"user": 3, "assistant": 3}
+    while current_id is not None:
+        if current_id not in by_id or current_id in seen:
+            return []
+        seen.add(current_id)
+        row_id, current_id, role = by_id[current_id]
+        if remaining.get(role, 0):
+            selected.append((row_id, role))
+            remaining[role] -= 1
+    if not selected:
+        return []
+
+    placeholders = ", ".join("?" for _ in selected)
+    contents = dict(db.execute(
+        f"SELECT id, content FROM chat_message WHERE chat_id = ? AND id IN ({placeholders})",
+        (chat_id, *(row_id for row_id, _ in selected)),
+    ))
+    messages = []
+    for row_id, role in reversed(selected):
+        raw = contents.get(row_id)
+        try:
+            content = json.loads(raw) if raw is not None else None
+        except (TypeError, ValueError):
+            content = raw
+        messages.append({"role": role, "content": content})
+    return messages
+
+
 def section_recent_chats(since_epoch: int, max_chats: int) -> str:
     if not OWUI_DB.is_file():
         return "_OWUI db not present at " + str(OWUI_DB) + "_"
-    rows = []
     try:
-        c = sqlite3.connect(str(OWUI_DB))
-        rows = c.execute(
-            "SELECT id, chat, updated_at FROM chat "
-            "WHERE updated_at > ? ORDER BY updated_at DESC LIMIT ?",
-            (since_epoch, max_chats),
-        ).fetchall()
-    except Exception as e:
+        db = sqlite3.connect(OWUI_DB.resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            db.execute("BEGIN")
+            chat_columns = {row[1] for row in db.execute("PRAGMA table_info(chat)")}
+            normalized = "current_message_id" in chat_columns and {
+                "id", "chat_id", "role", "parent_id", "content",
+            }.issubset(row[1] for row in db.execute("PRAGMA table_info(chat_message)"))
+            title_col = "title" if "title" in chat_columns else "NULL"
+            leaf_col = "current_message_id" if normalized else "NULL"
+            rows = db.execute(
+                f"SELECT id, chat, updated_at, {title_col}, {leaf_col} FROM chat "
+                "WHERE updated_at > ? ORDER BY updated_at DESC LIMIT ?",
+                (since_epoch, max_chats),
+            ).fetchall()
+            chats = [
+                (cid, raw, updated_at, db_title,
+                 _normalized_messages(db, cid, leaf) if normalized else None)
+                for cid, raw, updated_at, db_title, leaf in rows
+            ]
+        finally:
+            db.close()
+    except sqlite3.Error as e:
         return f"_chat scan failed: {type(e).__name__}: {e}_"
-    if not rows:
+    if not chats:
         return "_no chats in window_"
     out = []
-    for cid, raw, updated_at in rows:
+    for cid, raw, updated_at, db_title, normalized_messages in chats:
         try:
             d = json.loads(raw or "{}")
-        except Exception:
-            continue
-        title = (d.get("title") or "(untitled)")[:80]
-        messages = d.get("messages") or []
+        except (ValueError, TypeError):
+            d = {}
+        if not isinstance(d, dict):
+            d = {}
+        title = str(d.get("title") or db_title or "(untitled)")[:80]
+        messages = normalized_messages
+        if messages is None:
+            legacy = d.get("messages")
+            messages = legacy if isinstance(legacy, list) else []
         user_msgs = [m for m in messages if isinstance(m, dict)
                      and m.get("role") == "user"][-3:]
         asst_msgs = [m for m in messages if isinstance(m, dict)

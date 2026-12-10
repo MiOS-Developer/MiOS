@@ -3271,6 +3271,23 @@ allow_libvirt_bridge   = true   # for VM networking
 [k3s]
 node_ip = ""
 
+# [k3s.cluster] -- one embedded-etcd cluster across the Blades (ADR-0031 decision 2).
+# mios-k3s-cluster-config renders it into /etc/rancher/k3s/config.yaml.d/50-mios-cluster.yaml
+# before k3s starts (k3s.service and mios-k3s.container). Set per host in /etc/mios/mios.toml:
+#   role = ""            standalone (vendor default; today's single-node behaviour)
+#   role = "server-init" the first server only: cluster-init, creates token_file if missing
+#   role = "server"      every further server: joins server_url with the same token_file
+# Grow to three servers on three physical Blades; two servers is never a resting state.
+# token_file is a PATH: the token itself never enters any mios.toml tier. It lives under
+# /etc/rancher/k3s so the Podman unit sees it through its /etc/rancher/k3s mount.
+[k3s.cluster]
+role                    = ""
+server_url              = ""
+token_file              = "/etc/rancher/k3s/cluster-token"
+flannel_iface           = "tailscale0"
+tls_san                 = []
+etcd_snapshot_retention = 14
+
 # [network.vpn] -- mios-vpn-killswitch.service, the nftables VPN kill switch.
 # killswitch is an opt-in. When it is true, from the next boot every egress that is
 # neither local nor leaving through `interface` is dropped, even while that tunnel is
@@ -18720,6 +18737,9 @@ Restart = "on-failure"
 RestartSec = "30s"
 MemoryHigh = "${MIOS_IDE_MEMORY_HIGH}"
 MemoryMax = "${MIOS_IDE_MEMORY_MAX}"
+# An extension's recursive workspace search must not exhaust the host.
+# This quota is shared by the IDE, its child processes and the initial build.
+CPUQuota = "400%"
 CPUWeight = "${MIOS_IDE_CPU_WEIGHT}"
 IOWeight = "${MIOS_IDE_IO_WEIGHT}"
 
@@ -19029,13 +19049,18 @@ Pod = "mios-system.pod"
 PodmanArgs = "--privileged"
 User = "root"
 # K3s starts whatever is in server/manifests. MiOS puts nothing there: Podman runs its services.
-Volume = "/var/lib/rancher/k3s:/var/lib/rancher/k3s:Z"
+Volume = [
+  "/var/lib/rancher/k3s:/var/lib/rancher/k3s:Z",
+  "/etc/rancher/k3s:/etc/rancher/k3s:z",
+]
 
 [containers.mios-k3s.Install]
 WantedBy = "multi-user.target"
 
 [containers.mios-k3s.Service]
 Delegate = "yes"
+# [k3s.cluster] -> config.yaml.d drop-in (init or join the one cluster), before k3s reads it.
+ExecStartPre = "/usr/libexec/mios/mios-k3s-cluster-config"
 Restart = "always"
 RestartSec = "10s"
 
@@ -19281,6 +19306,8 @@ Pod = "mios-ai.pod"
 User = "${MIOS_SERVICES_LLAMACPP_UID:-827}"
 Volume = [
   "/usr/share/mios/llamacpp/models:/models:ro",
+  # Firstboot-only weights are not written into the immutable seed.
+  "/var/lib/mios/llamacpp/models:/models-firstboot:ro",
   # /app/config.yaml comes from the light-backend drop-in: the backend's
   # [llamacpp.light_backends.<b>].config (a second Volume= here would clash).
   "${MIOS_LLAMACPP_SLOT_DIR:-/var/lib/mios/llamacpp/slots}:${MIOS_LLAMACPP_SLOT_DIR:-/var/lib/mios/llamacpp/slots}:Z"
@@ -23229,7 +23256,8 @@ source = "https://huggingface.co/LiquidAI/LFM2-700M-GGUF/resolve/main/LFM2-700M-
 
 [[ai.firstboot_models]]
 name   = "qwen2.5-coder-1.5b-instruct-q8_0.gguf"
-source = "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-1.5b-instruct-q8_0.gguf"
+source = "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/f86cb2c1fa58255f8052cc32aeede1b7482d4361/qwen2.5-coder-1.5b-instruct-q8_0.gguf"
+sha256 = "507de59046601282ba768a9789900e6ccf60ed93ddf346730b7c68eb0715bc47"
 
 [[ai.firstboot_models]]
 name   = "Qwen3.5-4B-Q4_K_M.gguf"
@@ -26545,7 +26573,7 @@ TasksMax = 'infinity'
 TimeoutStartSec = '0'
 Restart = 'always'
 RestartSec = '5s'
-ExecStartPre = ['-/sbin/modprobe br_netfilter', '-/sbin/modprobe overlay']
+ExecStartPre = ['-/sbin/modprobe br_netfilter', '-/sbin/modprobe overlay', '/usr/libexec/mios/mios-k3s-cluster-config']
 comment_3 = "# Binary lives at /usr/bin/k3s (immutable image surface, installed by\n# automation/36-ceph-k3s.sh). /usr/local/bin -> /var/usrlocal/bin on\n# bootc/FCOS layouts and is mutable per-host; /usr/bin keeps the unit\n# pinned to the image's authoritative copy."
 ExecStart = '/usr/bin/k3s server --disable traefik --write-kubeconfig-mode 644 --https-listen-port=${MIOS_PORTS_K3S_API}'
 

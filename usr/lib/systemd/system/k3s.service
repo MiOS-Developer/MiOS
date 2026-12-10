@@ -29,6 +29,7 @@ Restart=always
 RestartSec=5s
 ExecStartPre=-/sbin/modprobe br_netfilter
 ExecStartPre=-/sbin/modprobe overlay
+ExecStartPre=/usr/libexec/mios/mios-k3s-cluster-config
 # Binary lives at /usr/bin/k3s (immutable image surface, installed by
 # automation/36-ceph-k3s.sh). /usr/local/bin -> /var/usrlocal/bin on
 # bootc/FCOS layouts and is mutable per-host; /usr/bin keeps the unit
