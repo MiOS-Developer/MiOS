@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4641,
-  "total_metadata_entries": 3772,
-  "total_hints": 3765,
-  "total_functions_indexed": 2952,
-  "total_related_links": 8085,
+  "total_files_scanned": 4664,
+  "total_metadata_entries": 3776,
+  "total_hints": 3769,
+  "total_functions_indexed": 2958,
+  "total_related_links": 8093,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -7095,6 +7095,15 @@
         "settings",
         "open"
       ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tests/portal-home/viewport.test.ts",
+      "hint": "Regression checks for the shared Portal's edge-to-edge iPhone PWA canvas.",
+      "related": [],
+      "functions": [],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -21223,6 +21232,25 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_guacamole.py",
+      "hint": "Guacamole browser-desktop gating for the Portal home's desktop rows: which held roles a Windows peer may serve in the browser, the connection id/datasource bound in a client link, the secret-free connection catalog rendered by this host's Guacamole, and the private same-origin handoff to a Linux peer's own Portal. Pure helpers; imports nothing from the Portal.",
+      "related": [
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
+        "/usr/lib/mios/agent-pipe/test_mios_portal_home.py",
+        "/usr/share/mios/mios.toml [guacamole] [remote.sessions]"
+      ],
+      "functions": [
+        "guacamole_target_roles",
+        "guacamole_client_binding",
+        "guacamole_bindings",
+        "private_browser_host_portal",
+        "guacamole_target_available"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
       "hint": "The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session`, its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and a plain list of the services for a browser without JavaScript. Never sends a credential, identity file or probe list to the browser.",
       "related": [
@@ -31333,6 +31361,7 @@
         "mios-daemon"
       ],
       "functions": [
+        "_normalized_messages",
         "section_launch_failures",
         "section_daemon_state"
       ],
@@ -39799,6 +39828,21 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/doc/mios/guides/skills-package.md",
+      "hint": "How to derive a re-rooted, upload-ready skills package (skills/, tools/catalog, context/) from the tracked SKILLS/ export instead of committing a binary archive to the repository.",
+      "related": [
+        "SKILLS/README.md",
+        "SKILLS/MANIFEST.json",
+        "SKILLS/SHA256SUMS",
+        "SKILLS/mios-global-skills.tar.gz",
+        "tools/manifest.json"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/doc/mios/keybinds.md",
       "hint": "Global input SSOT, ownership contract, final controller and keyboard map, native Rust port and verification.",
       "related": [
@@ -42238,6 +42282,15 @@
         "automation/98-drift-checks.sh",
         "tasks.jsonl"
       ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html",
+      "hint": "MiOS Unified Mesh & Models Architecture Atlas \u2014 fullscreen app.",
+      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "xml",

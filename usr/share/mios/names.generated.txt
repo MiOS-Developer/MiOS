@@ -12664,6 +12664,7 @@ containers.mios-ide.Service.Restart  MIOS_CONTAINERS_MIOS_IDE_SERVICE_RESTART
 containers.mios-ide.Service.RestartSec  MIOS_CONTAINERS_MIOS_IDE_SERVICE_RESTARTSEC
 containers.mios-ide.Service.MemoryHigh  MIOS_CONTAINERS_MIOS_IDE_SERVICE_MEMORYHIGH
 containers.mios-ide.Service.MemoryMax  MIOS_CONTAINERS_MIOS_IDE_SERVICE_MEMORYMAX
+containers.mios-ide.Service.CPUQuota  MIOS_CONTAINERS_MIOS_IDE_SERVICE_CPUQUOTA
 containers.mios-ide.Service.CPUWeight  MIOS_CONTAINERS_MIOS_IDE_SERVICE_CPUWEIGHT
 containers.mios-ide.Service.IOWeight  MIOS_CONTAINERS_MIOS_IDE_SERVICE_IOWEIGHT
 containers.mios-ide.Unit.After  MIOS_CONTAINERS_MIOS_IDE_UNIT_AFTER
