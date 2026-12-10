@@ -10417,6 +10417,53 @@ max_devices = 4                     # redirected devices per session, 1..16
 #                                        '+' '/' '=' percent-encoded
 # `mios-gen guacamole-url --host <host> --session <session>` prints it from the SSOT alone.
 # ----------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
+# NanoKVM console devices and their AI Mode panel (Sipeed's Computer Use Agent,
+# /kvmapp/cua on the device). A NanoKVM is a MiOS Node of role "device"
+# ([[remote.sessions.roles]]), not a MiOS image, so it cannot read this overlay
+# itself: /usr/libexec/mios/mios-nanokvm-render resolves this table against the
+# layered SSOT and the tailnet view (tailscale status --json) into the device's
+# /etc/mios/nanokvm-ai.json, which the panel reads for every value it uses.
+# Endpoint entries, tried in order (first that answers GET /models wins):
+#   "svc:<name>"   the Tailscale Service, https://<name>.<tailnet>/v1
+#   "<port key>"   http://<tailnet address>:[ports].<key>/v1 on every online peer
+#                  matching [tailscale.ai_lanes].hosts (Blades first)
+# Empty vision_model / chat_model mean [ai].vision_grounding_model / [ai].agent_model.
+# vision_fallback_allowed: Operate may use the non-MiOS provider kept on the
+# device only (never in this file) while no endpoint serves the vision model;
+# operator decision 2026-12-10, temporary. false removes it at the next render.
+# ----------------------------------------------------------------------------
+[nanokvm]
+enabled = true
+devices = ["mios-nanokvm-pro"]            # tailnet host names of the NanoKVMs to render for
+ssh_user = "root"                         # the device's own account (no MiOS users exist there)
+config_path = "/etc/mios/nanokvm-ai.json" # where the rendered file lands on the device
+
+[nanokvm.ai_mode]
+title = "MiOS AI Mode"
+port = 5000
+auth = true                               # single-user token, as the device app ships
+service = "cua.service"
+endpoints = ["svc:ai", "agent_pipe", "llm_light"]
+lane_tags = ["tag:mios-blade", "tag:mios-dev"]   # peers whose lanes are tried (cloud/agent nodes are not lanes)
+vision_model = ""
+chat_model = ""
+img_keep_n = 3
+max_rounds = 20
+theme = "colors"                          # the SSOT table its colours come from
+vision_fallback_allowed = true
+# The panel's tiled panes. Geometry (radii, gaps, margins, bar and control heights, corner curve, glass, blur,
+# shadow, font) is NOT set here: mios-nanokvm-render takes it from the design language ([theme.shell],
+# [desktop.hyprland.config.decoration], [desktop.hyprland.placement]) so the panel matches every MiOS window.
+[nanokvm.ai_mode.layout]
+panes = ["viewer", "chat", "controls"]   # tiled order; each pane can be dragged, resized, snapped or popped out
+arrangement = "tile"                     # "tile" (viewer left, chat/controls stacked right) | "float" (glass windows)
+preview_interval_ms = 2000               # viewer pane refresh; frames come from the KVM's MCP screenshot tool (~1 s each, measured
+                                         # 2026-12-10), never the video stream. The live view stays in the NanoKVM viewer.
+screenshot_quality = 60                  # JPEG quality asked of the screenshot tool (1..100); 60 = ~49 KB at 1920x1080
+# split_ratio: viewer share of the width; unset = 1 / [desktop.hyprland.placement].aspect (the MiOS window ratio)
+# min_pane_px: unset = 10 x [theme.shell].top_height_px;  snap_px: unset = 2 x [theme.shell].edge_margin_px
+
 [guacamole]
 connections         = true               # false = render no connections (the login still renders)
 runtime_dir         = "mios-guacamole"   # /run/<runtime_dir>: the Quadlet's RuntimeDirectory= and the rendered template
