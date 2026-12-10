@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Two-sided verification test suite for firstboot seeder ordering and degradation reporting (task_3434).
 # AI-related: usr/lib/systemd/system/mios-ai-firstboot.service, usr/lib/systemd/system/mios-forgejo-runner-firstboot.service, usr/libexec/mios/seed-db-config.py, usr/libexec/mios/mios-ai-firstboot, usr/libexec/mios/mios-forgejo-runner-firstboot.sh
-# AI-functions: check_ordering, check_seed_db_config, check_runner, check_ai_firstboot, check_no_dev_fallbacks, check_missing_venv, TestFirstbootSeedersTwoSided, TestAiFirstbootBakeNotFetch
+# AI-functions: check_ordering, check_seed_db_config, check_seed_rows_secret_free, check_runner, check_ai_firstboot, check_no_dev_fallbacks, check_missing_venv, TestFirstbootSeedersTwoSided, TestAiFirstbootBakeNotFetch
 """Two-sided verification controls for Task task_3434.
 
 WHEN forgejo/pgvector/psycopg are unavailable THE SYSTEM SHALL order firstboot
@@ -370,6 +370,58 @@ class TestAiFirstbootBakeNotFetch(unittest.TestCase):
                               '    dnf install -y python3.13 python3.13-devel >/dev/null 2>&1\n')
         self.assertIn("ai-firstboot ran dnf install -y python3.13 python3.13-devel",
                       check_missing_venv(planted, self.scratch))
+
+
+def check_seed_rows_secret_free(script: str, toml: str = _TOML) -> list[str]:
+    """Load `script` and compute the config_kv rows it seeds from `toml`: every SSOT path that
+    projects to a [security.secret_keys] name (read from that same SSOT) must be absent."""
+    import importlib.util
+    sys.path.insert(0, _LIB)
+    import mios_toml
+    spec = importlib.util.spec_from_file_location("seed_db_config_under_test", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    with open(toml, "rb") as fh:
+        data = tomllib.load(fh)
+    rows = {(scope, key): json.loads(value) for scope, key, value in module.config_kv_rows(data)}
+    errors = []
+    for dotted in sorted(mios_toml.secret_projection(data)[0]):
+        scope, key, *rest = dotted.split(".")
+        value = rows.get((scope, key))
+        for part in rest:
+            value = value.get(part) if isinstance(value, dict) else None
+        if (scope, key) in rows and (not rest or value is not None):
+            errors.append(f"config_kv seeds the secret {dotted}")
+    return errors
+
+
+class TestSeedNoSecret(unittest.TestCase):
+    """[security.secret_keys] credentials never become config_kv rows."""
+
+    def test_positive_repo_ssot(self) -> None:
+        self.assertEqual(check_seed_rows_secret_free(_SEED_DB), [])
+        sys.path.insert(0, _LIB)
+        import importlib.util
+        import mios_toml
+        with open(_TOML, "rb") as fh:
+            data = tomllib.load(fh)
+        paths = mios_toml.secret_projection(data)[0]
+        self.assertIn("identity.default_password", paths, "the check would be vacuous")
+        spec = importlib.util.spec_from_file_location("seed_db_config_paths", _SEED_DB)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        # The seeder cannot import mios_toml (the DB round-trip gate withholds it): its lexical
+        # projection must still name exactly the resolver's paths.
+        self.assertEqual(module.secret_paths(data), set(paths))
+
+    def test_negative_filter_dropped(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            planted = os.path.join(d, "seed-db-config.py")
+            src = _read(_SEED_DB)
+            self.assertIn("    data = without_secrets(data)\n", src)
+            _write(planted, src.replace("    data = without_secrets(data)\n", ""))
+            self.assertIn("config_kv seeds the secret identity.default_password",
+                          check_seed_rows_secret_free(planted))
 
 
 class TestPeopleSeed(unittest.TestCase):

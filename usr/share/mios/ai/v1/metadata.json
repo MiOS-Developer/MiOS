@@ -1,9 +1,9 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4664,
+  "total_files_scanned": 4669,
   "total_metadata_entries": 3776,
   "total_hints": 3769,
-  "total_functions_indexed": 2961,
+  "total_functions_indexed": 2966,
   "total_related_links": 8092,
   "entries": [
     {
@@ -29426,7 +29426,8 @@
         "main",
         "walk",
         "check_file",
-        "load_grandfathered"
+        "load_grandfathered",
+        "_strict"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -35743,6 +35744,9 @@
       ],
       "functions": [
         "get_seeded_sections",
+        "secret_paths",
+        "without_secrets",
+        "config_kv_rows",
         "main"
       ],
       "doc": null,
@@ -36130,6 +36134,7 @@
       "functions": [
         "check_ordering",
         "check_seed_db_config",
+        "check_seed_rows_secret_free",
         "check_runner",
         "check_ai_firstboot",
         "check_no_dev_fallbacks",
