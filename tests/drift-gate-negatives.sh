@@ -35,7 +35,11 @@ _neg_snapshot_restore() {
     while IFS= read -r rel; do
         src="${ROOT}/${rel}"
         [[ -f "${_NEG_SNAP}/${rel}" ]] || continue
-        cmp -s "${_NEG_SNAP}/${rel}" "$src" 2>/dev/null && continue
+        # Content AND mode: a case that recreates a file drops its exec bit
+        # without changing a byte, and cmp alone would call that clean.
+        cmp -s "${_NEG_SNAP}/${rel}" "$src" 2>/dev/null \
+            && [[ "$(stat -c %a "${_NEG_SNAP}/${rel}")" == "$(stat -c %a "$src" 2>/dev/null)" ]] \
+            && continue
         cp -p "${_NEG_SNAP}/${rel}" "$src"
         echo "[drift-gate-negatives] RESTORED a mutation left behind: ${rel}" >&2
         leaked=$((leaked + 1))
@@ -1422,20 +1426,18 @@ test_soft_mode_not_committed() {
 test_oci_archive_path() {
     log "Testing check_oci_archive_path"
     local stage_script="${ROOT}/usr/libexec/mios/mios-stage-oci-archive"
-    local orig_val
-    orig_val="$(cat "$stage_script")"
-    rm -f "$stage_script"
-    echo "$orig_val" > "$stage_script"
+    # cp -p keeps the script's mode and every byte; a $(cat) round trip lost
+    # the exec bit. The EXIT trap restores it on every exit path.
+    local bak; bak="$(mktemp)"; cp -p "$stage_script" "$bak"
+    # shellcheck disable=SC2064  # bound now: the locals are gone when the subshell exits
+    trap "cp -p $(printf %q "$bak") $(printf %q "$stage_script"); rm -f $(printf %q "$bak")" EXIT
     sed -i 's/mios-latest\.tar/mios-mismatched-name\.tar/g' "$stage_script"
 
     if MIOS_DRIFT_ROOT="$ROOT" MIOS_DRIFT_CHECK_ROOT="$ROOT" bash "${ROOT}/automation/98-drift-checks.sh" check_oci_archive_path >/dev/null 2>&1; then
-        rm -f "$stage_script"
-        echo "$orig_val" > "$stage_script"
         die "Check_oci_archive_path passed despite producer/consumer path mismatch"
     fi
 
-    rm -f "$stage_script"
-    echo "$orig_val" > "$stage_script"
+    cp -p "$bak" "$stage_script"
     _neg_gate check_oci_archive_path || die "Check_oci_archive_path failed after restoration"
     log "Test_oci_archive_path negative test passed"
 }
@@ -1443,10 +1445,11 @@ test_oci_archive_path() {
 test_replaceme_mount_substitution() {
     log "Testing check_replaceme_mount_substitution"
     local justfile="${ROOT}/Justfile"
-    local orig_val
-    orig_val="$(cat "$justfile")"
-    rm -f "$justfile"
-    echo "$orig_val" > "$justfile"
+    # cp -p keeps every byte; a $(cat) round trip dropped the Justfile's
+    # trailing blank line. The EXIT trap restores it on every exit path.
+    local bak; bak="$(mktemp)"; cp -p "$justfile" "$bak"
+    # shellcheck disable=SC2064  # bound now: the locals are gone when the subshell exits
+    trap "cp -p $(printf %q "$bak") $(printf %q "$justfile"); rm -f $(printf %q "$bak")" EXIT
 
     cat << 'EOF' >> "$justfile"
 
@@ -1455,13 +1458,10 @@ fake-raw-bib:
 EOF
 
     if MIOS_DRIFT_ROOT="$ROOT" MIOS_DRIFT_CHECK_ROOT="$ROOT" bash "${ROOT}/automation/98-drift-checks.sh" check_replaceme_mount_substitution >/dev/null 2>&1; then
-        rm -f "$justfile"
-        echo "$orig_val" > "$justfile"
         die "Check_replaceme_mount_substitution passed despite raw-mounted REPLACEME template"
     fi
 
-    rm -f "$justfile"
-    echo "$orig_val" > "$justfile"
+    cp -p "$bak" "$justfile"
     _neg_gate check_replaceme_mount_substitution || die "Check_replaceme_mount_substitution failed after restoration"
     log "Test_replaceme_mount_substitution negative test passed"
 }
