@@ -56,7 +56,9 @@ impl Check for HardcodedSSOTLiteralCheck {
                     }
                     let bytes =
                         std::fs::read(ctx.root.join(&path)).map_err(|e| format!("{path}: {e}"))?;
-                    if bytes.contains(&0) {
+                    // A zero-byte file holds nothing to scan: it is not a
+                    // subject, so an all-empty tree reaches finish() with 0.
+                    if bytes.is_empty() || bytes.contains(&0) {
                         continue;
                     }
                     let Ok(body) = std::str::from_utf8(&bytes) else {
@@ -83,5 +85,35 @@ impl Check for HardcodedSSOTLiteralCheck {
                 "Fedora/Kubernetes source version literal scan",
             )
         })())
+    }
+}
+
+#[cfg(test)]
+mod empty_subject_tests {
+    use super::*;
+    use std::path::Path;
+
+    fn put(root: &Path, rel: &str, body: &str) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+
+    fn passes(check: &dyn Check, root: &Path) -> bool {
+        matches!(
+            check.run(&DriftCtx::new(root.into(), false)),
+            Verdict::Pass(_)
+        )
+    }
+
+    #[test]
+    fn zero_byte_files_are_not_scanned_subjects() {
+        let temp = tempfile::tempdir().unwrap();
+        for dir in ["automation", "usr/share/mios", "usr/share/containers"] {
+            put(temp.path(), &format!("{dir}/x.sh"), "");
+        }
+        assert!(!passes(&HardcodedSSOTLiteralCheck, temp.path()));
+        put(temp.path(), "automation/x.sh", "echo ok\n");
+        assert!(passes(&HardcodedSSOTLiteralCheck, temp.path()));
     }
 }

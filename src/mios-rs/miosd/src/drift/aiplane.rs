@@ -45,7 +45,9 @@ impl Check for VLLMNameCanonicalCheck {
                     }
                     let bytes =
                         std::fs::read(ctx.root.join(&path)).map_err(|e| format!("{path}: {e}"))?;
-                    if bytes.contains(&0) {
+                    // A zero-byte file holds nothing to scan: it is not a
+                    // subject, so an all-empty tree reaches finish() with 0.
+                    if bytes.is_empty() || bytes.contains(&0) {
                         continue;
                     }
                     let Ok(text) = std::str::from_utf8(&bytes) else {
@@ -1317,5 +1319,34 @@ AI_HINT_TXT_RE = re.compile(r"AI-hint:\s*(.+?)\s*(?:-->)?\s*$", re.I)
         write(root, CAPS, r#"{"data":[]}"#)?;
         assert!(capabilities(&ctx).is_err_and(|e| e.contains("no subjects examined")));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod empty_subject_tests {
+    use super::*;
+    use std::path::Path;
+
+    fn put(root: &Path, rel: &str, body: &str) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+
+    fn passes(check: &dyn Check, root: &Path) -> bool {
+        matches!(
+            check.run(&DriftCtx::new(root.into(), false)),
+            Verdict::Pass(_)
+        )
+    }
+
+    #[test]
+    fn zero_byte_files_are_not_scanned_subjects() {
+        let temp = tempfile::tempdir().unwrap();
+        put(temp.path(), "automation/10-a.sh", "");
+        put(temp.path(), "usr/lib/mios/b.sh", "");
+        assert!(!passes(&VLLMNameCanonicalCheck, temp.path()));
+        put(temp.path(), "usr/lib/mios/b.sh", "echo ok\n");
+        assert!(passes(&VLLMNameCanonicalCheck, temp.path()));
     }
 }
