@@ -16,6 +16,7 @@ Exit 0 rendered; 2 spec/input error (named); 1 usage. Credentials are never prin
 from __future__ import annotations
 
 import argparse
+import base64
 import copy
 import hashlib
 import json
@@ -637,6 +638,53 @@ def service_binpath(doc: Dict[str, Any], name: str, tree_root: str = _TREE) -> T
     raise PayloadError(f"windows.xbox.services.{name}.host: {sv.get('host')!r} unsupported")
 
 
+RELEASE_CERT = "usr/share/mios/windows/build/MiOS-Xbox-Release-Signing.cer"
+RELEASE_CERT_SHA256 = "5cda2fa60260fec3d10c4c6871bfb83b089c14dcf3cf2067cdc00e9db99208af"
+RELEASE_CERT_THUMBPRINT = "5C9B587A51195A7F69571E28ADECE704B29FCB25"
+
+
+def release_publisher_trust(tree_root: str) -> List[str]:
+    """Embed only the pinned public code-signing leaf in the common SYSTEM stage."""
+    try:
+        with open(os.path.join(tree_root, RELEASE_CERT), "rb") as fh:
+            der = fh.read(8192)
+    except OSError as exc:
+        raise PayloadError("MiOS-Xbox release publisher certificate missing") from exc
+    if hashlib.sha256(der).hexdigest() != RELEASE_CERT_SHA256:
+        raise PayloadError("MiOS-Xbox release publisher certificate digest mismatch")
+    encoded = base64.b64encode(der).decode("ascii")
+    return [
+        "$ReleasePublisherReady = $false",
+        "Invoke-MiOSStep 'release_publisher_trust' {",
+        f"    $releaseDer = [Convert]::FromBase64String('{encoded}')",
+        "    $releaseHasher = [Security.Cryptography.SHA256]::Create()",
+        "    try { $releaseHash = [BitConverter]::ToString($releaseHasher.ComputeHash($releaseDer)).Replace('-', '') }",
+        "    finally { $releaseHasher.Dispose() }",
+        f"    if ($releaseHash -ne '{RELEASE_CERT_SHA256.upper()}') {{ throw 'MiOS-Xbox release certificate digest mismatch' }}",
+        "    $publisher = [Security.Cryptography.X509Certificates.X509Certificate2]::new($releaseDer)",
+        "    try {",
+        f"        if ($publisher.Thumbprint -ne '{RELEASE_CERT_THUMBPRINT}' -or $publisher.HasPrivateKey -or",
+        "            $publisher.Subject -ne 'CN=MiOS-Xbox Release Signing' -or $publisher.Issuer -ne $publisher.Subject -or",
+        "            (Get-Date) -lt $publisher.NotBefore -or (Get-Date) -ge $publisher.NotAfter) { throw 'Unexpected MiOS-Xbox publisher certificate' }",
+        "        $eku = @($publisher.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' } | ForEach-Object { $_.EnhancedKeyUsages } | ForEach-Object { $_.Value })",
+        "        $ca = @($publisher.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.19' -and $_.CertificateAuthority })",
+        "        $usage = @($publisher.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.15' })",
+        "        if ($eku.Count -ne 1 -or $eku[0] -ne '1.3.6.1.5.5.7.3.3' -or $ca.Count -or",
+        "            $usage.Count -ne 1 -or [int]$usage[0].KeyUsages -ne 128) { throw 'Expected a code-signing-only leaf' }",
+        "        $releaseStore = [Security.Cryptography.X509Certificates.X509Store]::new('Root', 'LocalMachine')",
+        "        try {",
+        "            $releaseStore.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)",
+        "            if ($releaseStore.Certificates.Find('FindByThumbprint', $publisher.Thumbprint, $false).Count -eq 0) { $releaseStore.Add($publisher) }",
+        "            if ($releaseStore.Certificates.Find('FindByThumbprint', $publisher.Thumbprint, $false).Count -eq 0) { throw 'MiOS-Xbox publisher trust was not installed' }",
+        "            $script:ReleasePublisherReady = $true",
+        "        } finally { $releaseStore.Close() }",
+        "    } finally { $publisher.Dispose() }",
+        "}",
+        "if (-not $ReleasePublisherReady) { throw 'MiOS-Xbox release publisher setup failed' }",
+        "",
+    ]
+
+
 def render_setup_script(doc: Dict[str, Any], inputs: Dict[str, Any], tree_root: str = _TREE) -> str:
     """The SYSTEM stage run by SetupComplete.cmd (Microsoft: SetupComplete.cmd runs with local system permissions,
     after Windows is installed and before the logon screen). EVERY privileged step lives here -- guest tools,
@@ -698,6 +746,7 @@ def render_setup_script(doc: Dict[str, Any], inputs: Dict[str, Any], tree_root: 
         f"    [IO.File]::WriteAllText({_ps(x['devices']['record'])}, ($rec | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))",
         "    Write-MiOSLog ('devices: ' + (@($MiOSDevices.Keys | ForEach-Object { '{0}={1}' -f $_, $(if ($MiOSDevices[$_].present) { 'present' } else { 'absent' }) }) -join ', ') + \"; HypervisorPresent=$hv (fact only)\")",
         "}",
+        *release_publisher_trust(tree_root),
         # -- guest tools: one verified MSI each (fix-a 9), each gated on its device (xbox-bm-01) --------------------
         f"Invoke-MiOSGuestStep 'virtio_win_guest_tools' {_ps(need['virtio_win_guest_tools'])} {{",
         f"    $f = Join-Path $Inst {_ps(names['virtio_guest_tools'])}",
