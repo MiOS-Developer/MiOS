@@ -300,6 +300,12 @@ class TestPortalEdge(unittest.TestCase):
         self.assertIn('--ttyd-page "$_ttyd_src" --installed-version "$(rpm -q --qf \'%{VERSION}\' ttyd)"', step)
         phases = [p["script"] for p in data["build"]["phases"]["list"] if p.get("fatal")]
         self.assertIn("41-services.sh", phases)
+        # Negative: the credential plane no longer describes a ttyd password left on argv.
+        for rel in ("usr/lib/mios/mios_credentials.py", "usr/libexec/mios/mios-credential"):
+            with open(os.path.join(ROOT, rel), encoding="utf-8") as fh:
+                text = fh.read()
+            for residual in ("ttyd's -c", "login only on argv", "argv-only", "argv is readable in /proc"):
+                self.assertNotIn(residual, text, rel)
 
 if __name__ == "__main__":
     unittest.main()
