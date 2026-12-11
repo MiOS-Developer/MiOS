@@ -59,8 +59,9 @@ const WINDOWS_BACKENDS = ["windows-interop", "native-windows"];
 
 /**
  * The mesh: this node, every tailnet peer that is a MiOS node ([terminal.sessions].node_os, a
- * [tailscale.services].host_tags tag) or a Windows host, every configured [[terminal.sessions.peers]] row
- * and every node the global selector found. This node first, then online hosts, then by name.
+ * [tailscale.services].host_tags tag) or a Windows host, every configured [[terminal.sessions.peers]] row,
+ * every [nanokvm].devices KVM (kind device: no Portal, terminal or ssh, only its web pages on the Remote desktops
+ * page) and every node the global selector found. This node first, then online hosts, then by name.
  */
 export function hostRows(f: Facts): HostRow[] {
   const { ssot } = f;
@@ -80,7 +81,7 @@ export function hostRows(f: Facts): HostRow[] {
       if (!prev.dns && r.dns) prev.dns = r.dns;
       if (!prev.address && r.address) prev.address = r.address;
       if (r.configured && r.label) prev.label = r.label;
-      if (r.kind === "windows") prev.kind = "windows";
+      if (r.kind === "windows" || r.kind === "device") prev.kind = r.kind;
       return;
     }
     rows.set(keyOf(r.name, r.dns) || String(rows.size), r);
@@ -100,7 +101,20 @@ export function hostRows(f: Facts): HostRow[] {
     me.tags = tn.self.tags || [];
   }
   add(me);
+  const devices = ((ssot.nanokvm && ssot.nanokvm.devices) || []).map(lc);
+  const isDevice = (name: string, dns: string) => devices.includes(lc(name)) || devices.includes(lc(bareDns(dns).split(".")[0]));
   for (const p of tn ? tn.peers : []) {
+    if (isDevice(p.name, p.dns_name)) {
+      const r = blank(p.name);
+      r.dns = bareDns(p.dns_name);
+      r.address = p.address;
+      r.os = p.os;
+      r.kind = "device";
+      r.tags = p.tags || [];
+      r.online = p.online;
+      add(r);
+      continue;
+    }
     const windows = lc(p.os) === "windows";
     const mios = ssot.node_os.map(lc).includes(lc(p.os)) || (p.tags || []).some((t) => ssot.host_tags.includes(t));
     if (!windows && !mios) continue;
@@ -121,6 +135,12 @@ export function hostRows(f: Facts): HostRow[] {
     r.configured = true;
     add(r);
   }
+  for (const d of (ssot.nanokvm && ssot.nanokvm.devices) || []) {
+    const r = blank(d);
+    r.kind = "device";
+    r.configured = true;
+    add(r);
+  }
   for (const n of f.probes.sessions.nodes || []) {
     if (n.local) continue;
     const r = blank(n.name);
@@ -130,7 +150,7 @@ export function hostRows(f: Facts): HostRow[] {
   }
   const out = Array.from(rows.values()).filter((r) => r.self || r.online || ssot.home.hosts_show_offline);
   for (const r of out) {
-    if (r.kind === "windows") continue;
+    if (r.kind !== "mios") continue;
     r.portal = portalRoot(ssot, r.dns, r.address, r.self);
     r.terminal = webTerminal(ssot, r.dns, r.portal, r.self);
     r.ssh = sshHref(ssot, r.dns, r.address || (r.self ? f.request.host : ""), f.user);

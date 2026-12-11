@@ -8,7 +8,7 @@ date: 2026-07-12
 deciders: [operator, ai-pair]
 tags: [governance, laws, adr, spec, openai, policy-as-code]
 laws: [7, 8]
-ssot_keys: [laws, conventions]
+ssot_keys: [laws]
 related_ws: [WS-DOCS]
 supersedes: []
 superseded_by: []
