@@ -1131,6 +1131,39 @@ class TestWindowsFrame(Case):
         self.root.edit("usr/share/mios/mios.toml", "\n[theme.windows]\nopacity_pct = 85", "\n[theme.windows]\nopacity_pct = 61")
         self.assertIn("miosWindowsPortalGlassCss(miosHomeUrl, 61);", self.auto())
 
+    def test_positive_windows_pages_and_terminal_go_to_the_tailnet_portal(self):
+        auto = self.auto()
+        d = self.root.ssot()
+        gecko = d["desktop"]["portal"]["gecko"]
+        local = "http://localhost:%s/" % d["ports"]["agent_pipe"]
+        self.assertEqual(gecko["home_url_windows"], "")
+        line = auto[auto.index("const miosHomeUrl = "):]
+        line = line[:line.index("\n")]
+        node = ("const vm=require('vm');const [line,os,built]=JSON.parse(process.argv[1]);"
+                "const c={Services:{appinfo:os===null?undefined:{OS:os},prefs:{getDefaultBranch:()=>({getStringPref:(k,o)=>built||o})}}};"
+                "vm.createContext(c);vm.runInContext(line.replace('const ','var '),c);process.stdout.write(c.miosHomeUrl);")
+        def home(os_name, built=""):
+            proc = subprocess.run(["node", "-e", node, json.dumps([line, os_name, built])], capture_output=True, text=True, timeout=15)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return proc.stdout
+        self.assertEqual(home("Linux", "https://portal.example.ts.net/"), local)
+        self.assertEqual(home(None), local)
+        # Windows: the build's own https homepage (the tailnet Portal, with its login), never a plain http one
+        self.assertEqual(home("WINNT", "https://portal.example.ts.net/"), "https://portal.example.ts.net/")
+        self.assertEqual(home("WINNT", "http://localhost:8700/"), local)
+        self.assertEqual(home("WINNT"), local)
+        self.assertIn("AboutNewTab.newTabURL = miosHomeUrl;", auto)
+        self.assertIn('defaultPref("browser.startup.homepage", miosHomeUrl);', auto)
+        # the terminal panel is built on miosHomeUrl and, on Windows, shows MiOS-DEV's shell
+        self.assertIn("const miosTermUrl = miosHomeUrl.replace(", auto)
+        self.assertEqual(gecko["layout"]["term_port_key_windows"], "ttyd_bash")
+        self.assertLess(auto.index("const miosHomeUrl"), auto.index("const miosTermUrl"))
+
+    def test_negative_a_host_windows_home_wins(self):
+        self.root.edit("usr/share/mios/mios.toml", 'home_url_windows   = ""',
+                       'home_url_windows   = "https://portal.example.ts.net/"')
+        self.assertIn('const own = "https://portal.example.ts.net/";', self.auto())
+
     def test_negative_the_page_glass_refuses_a_page_that_is_not_the_portal(self):
         auto = self.auto()
         fn = re.search(r"^function miosWindowsPortalGlassCss[\s\S]*?^}", auto, re.M).group(0)
@@ -2002,8 +2035,8 @@ process.stdout.write(JSON.stringify({errors,calls,aiWindow:attrs.has('ai-window'
 
 class TestZenPortal(Case):
     """The Windows Portal App (Zen, [browser.zen]) gets the Portal's chrome from the same template: Zen's sidebar is the
-    tab panel, the browser's sidebar box the chat, Zen's compact mode is fill mode, the terminal on Windows is the
-    PowerShell one, and none of it reaches the Portal build (no zen.* defaults, no Zen window)."""
+    tab panel, the browser's sidebar box the chat, Zen's compact mode is fill mode, the terminal on Windows is
+    MiOS-DEV's shell, and none of it reaches the Portal build (no zen.* defaults, no Zen window)."""
 
     ZEN = f"{TREE}/install/mios-autoconfig.cfg"
     TMPL = "usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl"
@@ -2028,7 +2061,7 @@ class TestZenPortal(Case):
         self.assertEqual(r["topPins"], 1, "the tab panel's pin is at the top of Zen's sidebar")
         self.assertEqual(r["footApps"], ["mios-app-portal", "mios-app-settings", "mios-app-ai-chat", "mios-app-terminal",
                                          "mios-app-fill"], "the MiOS apps are in Zen's footer")
-        self.assertEqual(r["termKey"], "ttyd_powershell", "the Windows terminal is the PowerShell one ([desktop.portal.gecko.layout])")
+        self.assertEqual(r["termKey"], "ttyd_bash", "the Windows terminal is MiOS-DEV's shell: nothing serves ttyd_powershell behind the tailnet Portal ([desktop.portal.gecko.layout])")
         steps = {s["what"]: s for s in r["out"]}
         self.assertTrue(steps["fill"]["fill"] and steps["fill"]["compact"], "fill mode turns Zen's compact mode on")
         self.assertFalse(steps["zen"]["fill"], "Zen's compact mode off ends fill mode")
@@ -2093,8 +2126,8 @@ class TestZenPortal(Case):
             "zen compact mode does not end fill": ('win.addEventListener("ZenCompactMode:Toggled", ({ detail }) => layout.fill(Boolean(detail)));',
                                                    ''),
             "fill does not turn compact": ('if (manager && manager.preference !== on) manager.preference = on;', ''),
-            "windows terminal is bash": ('"@MIOS:desktop.portal.gecko.layout.term_port_key_windows@" :',
-                                         '"@MIOS:desktop.portal.gecko.layout.term_port_key@" :'),
+            "windows terminal is not the windows key": ('"@MIOS:desktop.portal.gecko.layout.term_port_key_windows@" :',
+                                                        '"ttyd_powershell" :'),
             "zen window never recognised": ('miosOnZen && Boolean(win.document.getElementById("zen-main-app-wrapper"))', 'false'),
             "no pin in zen's sidebar": ('(doc.getElementById("zen-sidebar-top-buttons") || tabs.box).append(miosPinButton(doc, tabs));', ''),
             "zen hover reveal left on": ('["zen.view.compact.show-sidebar-and-toolbar-on-hover", false],', ''),

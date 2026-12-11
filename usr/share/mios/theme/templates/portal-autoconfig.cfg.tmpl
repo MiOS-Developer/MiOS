@@ -94,7 +94,19 @@ for (const [k, v] of prefsToLock) {
   }
 }
 
-const miosHomeUrl = "@MIOS:desktop.portal.gecko.home_url@";
+// On Windows the local listener is behind the WSL relay and cannot see who is asking, so the pages are the tailnet
+// Portal (svc:portal, with its login): [desktop.portal.gecko].home_url_windows, or when that is empty the Windows
+// build's own https homepage, else home_url. One self-contained line: the tests run it alone.
+const miosHomeUrl = (() => { try { if (Services.appinfo.OS !== "WINNT") return "@MIOS:desktop.portal.gecko.home_url@"; } catch (e) { return "@MIOS:desktop.portal.gecko.home_url@"; } const own = "@MIOS:desktop.portal.gecko.home_url_windows@"; if (own) return own; try { const built = Services.prefs.getDefaultBranch("").getStringPref("browser.startup.homepage", ""); if (/^https:\/\//.test(built)) return built; } catch (e) {} return "@MIOS:desktop.portal.gecko.home_url@"; })();
+if (miosHomeUrl !== "@MIOS:desktop.portal.gecko.home_url@") {
+  try {
+    const { AboutNewTab } = ChromeUtils.importESModule("resource:///modules/AboutNewTab.sys.mjs");
+    AboutNewTab.newTabURL = miosHomeUrl;
+  } catch (e) {
+    Cu.reportError("mios-autoconfig: the Windows new-tab page: " + e);
+  }
+  try { defaultPref("browser.startup.homepage", miosHomeUrl); } catch (e) { Cu.reportError("mios-autoconfig: Windows homepage: " + e); }
+}
 const miosConfigUrl = miosHomeUrl.replace(/\/?$/, "@MIOS:desktop.launchers.mios-configurator.path@");
 const miosChatUrl = "@MIOS:desktop.portal.gecko.chat_url@";
 const miosInferenceEndpoint = "@MIOS:ai.endpoint@";

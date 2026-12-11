@@ -23041,6 +23041,11 @@ phase_script = "67-bake-portal.sh"     # the image phase that installs the artif
 # cloud AI endpoint is reachable from the defaults below.
 home_url     = "http://localhost:${MIOS_PORTS_AGENT_PIPE}/"
 newtab_url   = "http://localhost:${MIOS_PORTS_AGENT_PIPE}/"
+# The Portal app on Windows reaches MiOS-DEV's agent-pipe through the WSL relay, so agent-pipe cannot tell who is
+# asking: its local listener refuses ("this account may not use the MiOS tools here") or the relay hangs. On Windows
+# the pages are the tailnet Portal, which asks for the Portal login (https://portal.<tailnet>.ts.net/, a host value:
+# set it in /etc/mios/mios.toml). Empty = the Windows build's own default homepage when that is https, else home_url.
+home_url_windows   = ""
 # The sidebar embeds the web UI; native inference uses [ai].endpoint separately.
 chat_url     = "${MIOS_BROWSER_AI_PROVIDER_URL}"
 # WebRTC camera pickers enumerate PipeWire cameras (camera portal), which includes MiOS RDP remote
@@ -23079,7 +23084,7 @@ term_enabled         = true             # a terminal panel along the bottom edge
 term_share           = 0.382            # its height, as a share of the window's (the golden split, as the chat below the page)
 term_min_height_px   = 160              # it keeps a few rows of text in a low window
 term_port_key        = "ttyd_bash"      # the [ports] key of the web terminal it shows, through the Portal's own terminal page (the Portal login is its login)
-term_port_key_windows = "ttyd_powershell" # the same on Windows (the Windows Portal App, [browser.zen].autoconfig_file): the PowerShell terminal
+term_port_key_windows = "ttyd_bash"  # the same on Windows (the Windows Portal App): MiOS-DEV's shell; nothing serves ttyd_powershell behind the tailnet Portal yet
 fill_mode_default    = false            # true: a new window starts in fill mode -- the page fills the window and every panel floats over it, shown at its edge; the person's choice is kept after that
 fill_key             = "Ctrl+Alt+F"     # turns fill mode on and off; also in the tab panel's footer
 panel_resizable      = true             # a panel is resized by dragging its inner edge (a strip [theme.shell].inset_px wide), pinned or floating: never under its *_min_* size, the page keeps panel_page_min_px (panel_min_height_px upright); it snaps to the golden split and the window halves within 2 x edge_margin_px, a double click gives the golden split back, and the size is kept (mios.portal.size.*)
