@@ -70,6 +70,8 @@ const prefsToLock = [
   // The AI features: no lookup of where the person is, no copy of the whole history for a search by meaning
   ["browser.smartwindow.location.enabled", false],
   ["places.semanticHistory.smartwindow.featureGate", false],
+  // MiOS AI answers until the person chooses another one in the chat
+  ["browser.smartwindow.firstrun.modelChoice", "0"],
 
   // Region URL
   ["browser.region.network.url", ""],
@@ -92,18 +94,50 @@ for (const [k, v] of prefsToLock) {
   }
 }
 
-const miosHomeUrl = "@MIOS:desktop.portal.gecko.home_url@";
+// On Windows the local listener is behind the WSL relay and cannot see who is asking, so the pages are the tailnet
+// Portal (svc:portal, with its login): [desktop.portal.gecko].home_url_windows, or when that is empty the Windows
+// build's own https homepage, else home_url. One self-contained line: the tests run it alone.
+const miosHomeUrl = (() => { try { if (Services.appinfo.OS !== "WINNT") return "@MIOS:desktop.portal.gecko.home_url@"; } catch (e) { return "@MIOS:desktop.portal.gecko.home_url@"; } const own = "@MIOS:desktop.portal.gecko.home_url_windows@"; if (own) return own; try { const built = Services.prefs.getDefaultBranch("").getStringPref("browser.startup.homepage", ""); if (/^https:\/\//.test(built)) return built; } catch (e) {} return "@MIOS:desktop.portal.gecko.home_url@"; })();
+if (miosHomeUrl !== "@MIOS:desktop.portal.gecko.home_url@") {
+  try {
+    const { AboutNewTab } = ChromeUtils.importESModule("resource:///modules/AboutNewTab.sys.mjs");
+    AboutNewTab.newTabURL = miosHomeUrl;
+  } catch (e) {
+    Cu.reportError("mios-autoconfig: the Windows new-tab page: " + e);
+  }
+  try { defaultPref("browser.startup.homepage", miosHomeUrl); } catch (e) { Cu.reportError("mios-autoconfig: Windows homepage: " + e); }
+}
 const miosConfigUrl = miosHomeUrl.replace(/\/?$/, "@MIOS:desktop.launchers.mios-configurator.path@");
 const miosChatUrl = "@MIOS:desktop.portal.gecko.chat_url@";
 const miosInferenceEndpoint = "@MIOS:ai.endpoint@";
 const miosChatName = "@MIOS:ai.agent_model@";
+// Open WebUI on this machine: its own page is one of the assistants, beside those on the web.
+const miosLocalName = "@MIOS:portal.home.labels.open_webui@";
 const miosEmbeddingModel = "@MIOS:ai.embed_model@";
 const miosPageTools = @MIOS:desktop.portal.gecko.ai.page_tools@;
 const miosPageChars = @MIOS:desktop.portal.gecko.ai.page_chars@;
 const miosTranslateChars = @MIOS:desktop.portal.gecko.ai.translate_chars@;
 const miosWebAllowed = @MIOS:desktop.portal.gecko.ai.web_assistants@;
-// MiOS AI is one AI and finds the model for a question itself, so it is behind every choice that the browser has.
-const miosModels = Object.fromEntries(["0", "1", "2", "3"].map(
+// The Windows Portal App is Zen ([browser_ai].package, [browser.zen]) and this file is its chrome too: Zen loads it from its
+// install folder ([browser.zen].autoconfig_file, named in defaults/pref/autoconfig.js; [bootstrap.sync] mirrors this file). Only Zen has zen.* defaults and a
+// #zen-main-app-wrapper; the MiOS Portal build has neither, and every line that asks miosOnZen leaves that build as it is.
+const miosTry = (question, otherwise) => { try { return question(); } catch (e) { return otherwise; } };
+const miosOnZen = miosTry(() =>
+  Services.prefs.getDefaultBranch("").getPrefType("zen.tabs.vertical") !== Services.prefs.PREF_INVALID, false);
+const miosZenWindow = win => miosOnZen && Boolean(win.document.getElementById("zen-main-app-wrapper"));
+// The terminal panel shows the Portal's own page of one web terminal; the Portal login is its login. On Windows it is
+// the PowerShell one.
+const miosTermKey = miosTry(() => Services.appinfo.OS, "") === "WINNT" ? "@MIOS:desktop.portal.gecko.layout.term_port_key_windows@" : "@MIOS:desktop.portal.gecko.layout.term_port_key@";
+const miosTermPort = (@MIOS:json.ports@)[miosTermKey];
+const miosTermEnabled = @MIOS:desktop.portal.gecko.layout.term_enabled@ && Number.isInteger(miosTermPort);
+const miosTermUrl = miosHomeUrl.replace(/\/?$/, "/portal/terminal/" + miosTermPort);
+const miosFillDefault = @MIOS:desktop.portal.gecko.layout.fill_mode_default@;
+const miosFillKey = "@MIOS:desktop.portal.gecko.layout.fill_key@";
+// [desktop.portal.gecko.ai].builtin_models of the person who started the browser (/usr/bin/mios-portal tells it).
+const miosBuiltIn = Services.env.get("MIOS_DESKTOP_PORTAL_GECKO_AI_BUILTIN_MODELS") === "true";
+// MiOS AI is one AI and finds the model for a question itself. It is the browser's choice "0", a model of the person's own,
+// and also behind the others as long as the person has not switched those on.
+const miosModels = Object.fromEntries((miosBuiltIn ? ["0"] : ["0", "1", "2", "3"]).map(
   choice => [choice, { model: miosChatName, ownerName: miosChatName, shortName: miosChatName, brandName: miosChatName }]));
 
 const miosApps = [
@@ -127,6 +161,20 @@ const miosApps = [
     label: "@MIOS:desktop.portal.gecko.short_name@ AI Chat",
     iconUrl: "chrome://global/skin/icons/highlights.svg",
     miosSidebar: "viewGenaiChatSidebar"
+  },
+  {
+    view: "mios-app-terminal",
+    tooltiptext: "Terminal",
+    label: "Terminal",
+    iconUrl: "chrome://devtools/skin/images/tool-webconsole.svg",
+    miosPanel: "term"
+  },
+  {
+    view: "mios-app-fill",
+    tooltiptext: "Fill the window with the page, the panels over it (" + miosFillKey + ")",
+    label: "Fill window",
+    iconUrl: "chrome://browser/skin/fullscreen.svg",
+    miosLayout: "fill"
   }
 ];
 
@@ -149,11 +197,18 @@ const miosPanelOptions = {
   minHeightPx: @MIOS:desktop.portal.gecko.layout.panel_min_height_px@,
   maxHeightShare: @MIOS:desktop.hyprland.placement.max_height_ratio@,
   pageMinPx: @MIOS:desktop.portal.gecko.layout.panel_page_min_px@,
+  termShare: @MIOS:desktop.portal.gecko.layout.term_share@,
+  termMinPx: @MIOS:desktop.portal.gecko.layout.term_min_height_px@,
   pinnedGap: @MIOS:desktop.portal.gecko.layout.panel_pinned_gap_px@,
   pageRenew: @MIOS:desktop.portal.gecko.layout.panel_page_renew_ms@,
   pageBlur: @MIOS:desktop.hyprland.config.decoration.blur.size@ * @MIOS:desktop.hyprland.hyprglass.presets.mios.blur_iterations@,
   pageLight: @MIOS:desktop.portal.gecko.layout.panel_page_light_pct@ / 100,
-  radius: @MIOS:desktop.hyprland.config.decoration.rounding@
+  radius: @MIOS:desktop.hyprland.config.decoration.rounding@,
+  // A panel's inner edge can be dragged; what the person made of each is in sizes ({ tabs, chat, below, term }: the
+  // widths of the tab and chat panels, the height of the chat as the lower pane and of the terminal; null or missing:
+  // the golden split).
+  resizable: @MIOS:desktop.portal.gecko.layout.panel_resizable@,
+  sizes: null
 };
 
 // The browser's own pixels grow with the text size.
@@ -228,47 +283,138 @@ function miosPanelState(options, timers, draw) {
   return panel;
 }
 
-// The golden split of a window, for what is shown and pinned of the tabs and the chat. Both panels float over the page at
-// the height share. Their width is their share of the window, but never more than an upright sheet of paper of that height
-// has (for the tabs the same share of it). A pinned panel fills its whole side of the window and the page has the rest.
-// The chat is the lower pane where the page has no room beside it.
-function miosPanelPlaces(options, width, height, tabs, chat) {
+// The golden split of a window, for what is shown and pinned of the tabs, the chat and the terminal. Every panel floats over
+// the page while it is only shown. The side panels are as high as the height share. Their width is their share of the
+// window, but never more than an upright sheet of paper of that height has (for the tabs the same share of it). A pinned
+// side panel fills its whole side of the window and the page has the rest. The chat is the lower pane where the page has
+// no room beside it.
+// The terminal lies along the bottom edge, under the page: between the tab and chat panels where they stand beside it, and
+// under the chat where that is the lower pane (the chat above it). A panel pinned at that edge is nearer to it than one
+// that only floats by, so that a panel that comes and goes never moves a pinned one.
+// In fill mode the page has the whole window and every panel floats over it, pinned or not.
+function miosPanelPlaces(options, width, height, tabs, chat, term = { shown: false, pinned: false }, fill = false) {
   const { gap, heightShare, chatShare } = options;
+  // A size of the person's own is kept within what the panel and the page need (see miosPanelSize()).
+  const sizes = options.resizable === false ? {} : options.sizes || {};
+  const given = (size, least, keep, whole) => Math.max(Math.min(size, whole - keep), least);
+  const pinned = panel => panel.shown && panel.pinned && !fill;
   const tall = Math.min(Math.max(heightShare * height, options.minHeightPx), options.maxHeightShare * height);
   const paper = tall / options.paperAspect;
-  const wide = (share, most, least) =>
-    Math.min(Math.max(Math.min(share * width, most), least), width - 2 * gap - options.revealPx);
-  const tabsWidth = wide(options.tabsShare, heightShare * paper, options.tabsMinPx);
-  const chatWidth = wide(chatShare, paper, options.chatMinPx);
+  const wide = (share, most, least, size, whole) =>
+    Math.min(size == null ? Math.max(Math.min(share * width, most), least) : given(size, least, options.pageMinPx, whole),
+      width - 2 * gap - options.revealPx);
+  // A size of the person's own never changes where a panel is: pinned tabs leave a pinned chat beside them its least
+  // width, a pinned chat keeps to what the tabs leave, and the chat's own height never makes it the lower pane.
+  const portrait = width < options.belowAspect * height;
+  const tabsWidth = wide(options.tabsShare, heightShare * paper, options.tabsMinPx, sizes.tabs,
+    width - (pinned(chat) && !portrait ? options.chatMinPx : 0));
   // The page never gets narrower than a panel may be.
-  const beside = (panel, room, panelWidth) => panel.shown && panel.pinned && room - panelWidth >= options.tabsMinPx;
+  const beside = (panel, room, panelWidth) => pinned(panel) && room - panelWidth >= options.tabsMinPx;
   const tabsBeside = beside(tabs, width, tabsWidth);
   const room = tabsBeside ? width - tabsWidth : width;
-  const low = chatShare * height;
-  const below = (width < options.belowAspect * height || (chat.pinned ? room : width) - chatWidth < options.pageMinPx) &&
-    low >= options.minHeightPx;
+  const chatWidth = wide(chatShare, paper, options.chatMinPx, sizes.chat, chat.pinned && !fill ? room : width);
+  const below = (portrait || (chat.pinned && !fill ? room : width) - chatWidth < options.pageMinPx) &&
+    chatShare * height >= options.minHeightPx;
+  const low = sizes.below == null ? chatShare * height : given(sizes.below, options.minHeightPx, options.minHeightPx, height);
   const chatBeside = beside(chat, room, below ? 0 : chatWidth);
-  const lowTop = height - low - (chatBeside ? 0 : gap);
-  const upper = below && chat.shown ? lowTop : height;
+  // The terminal, as high as its share; the page above it keeps the height of a low panel (and a size of the person's
+  // own keeps to what a lower pane beside the page leaves).
+  const termTall = Math.min(sizes.term == null ? Math.max(options.termShare * height, options.termMinPx) :
+    given(sizes.term, options.termMinPx, options.minHeightPx, height - (below && chatBeside ? low : 0)),
+    height - 2 * gap - options.revealPx);
+  const termBeside = pinned(term) && height - termTall - (below && chatBeside ? low : 0) >= options.minHeightPx;
+  // The page's column: what the side panels beside it leave. A pinned terminal under a lower pane that is beside has the
+  // whole width, as that pane has; one that floats keeps beside pinned tabs.
+  const termLeft = tabsBeside && !(below && chatBeside && termBeside) ? tabsWidth : 0;
+  const termWidth = width - termLeft - (!below && chatBeside ? chatWidth : 0);
+  // The bottom edge, upwards: what is beside it (the terminal, then the chat), then what floats (the same order).
+  let edge = height;
+  let termTop = height - termTall;
+  if (termBeside) edge = termTop;
+  let lowTop = edge - low;
+  if (below && chatBeside) edge = lowTop;
+  let floats = edge - gap;
+  if (!termBeside) {
+    termTop = floats - termTall;
+    if (term.shown) floats = termTop - gap;
+  }
+  if (below && !chatBeside) lowTop = floats - low;
+  // A side panel that floats keeps above what is shown along the bottom, where that leaves it the height of a low panel;
+  // in a lower window it lies over the terminal instead of shrinking to a sliver.
+  const termAt = term.shown && termTop - 2 * gap >= options.minHeightPx ? termTop : height;
+  const upper = Math.min(below && chat.shown ? lowTop : height, termAt);
   const tabsHeight = Math.min(tall, upper - 2 * gap);
+  const chatHeight = Math.min(tall, termAt - 2 * gap);
   return {
     below,
+    fill,
     apart: below || tabsWidth + chatWidth + 3 * gap <= width,
-    tabs: tabsBeside ? { beside: true, out: 0, width: tabsWidth, top: 0, height: chatBeside ? upper : height } :
+    tabs: tabsBeside ? { beside: true, out: 0, width: tabsWidth, top: 0, height: below && chatBeside ? lowTop : height } :
       { beside: false, out: gap, width: tabsWidth, top: (upper - tabsHeight) / 2, height: tabsHeight },
     chat: below ? { beside: chatBeside, out: chatBeside ? 0 : gap, width: chatBeside ? width : room - 2 * gap, top: lowTop, height: low } :
       chatBeside ? { beside: true, out: 0, width: chatWidth, top: 0, height } :
-      { beside: false, out: gap, width: chatWidth, top: (height - tall) / 2, height: tall }
+      { beside: false, out: gap, width: chatWidth, top: (termAt - chatHeight) / 2, height: chatHeight },
+    term: termBeside ? { beside: true, out: 0, left: termLeft, width: termWidth, top: termTop, height: termTall } :
+      { beside: false, out: gap, left: termLeft + gap, width: termWidth - 2 * gap, top: termTop, height: termTall }
   };
 }
 
+// The size a panel gets when its inner edge is dragged to make it size long. key is tabs or chat (a width), below (the
+// chat as the lower pane) or term (a height); golden is the panel's size in the golden split; whole is the window's width
+// or height; room is what the panels pinned beside it leave of that. A panel is never smaller than its least size and the
+// page keeps panel_page_min_px of a width, the height of a low panel of a height. Near the golden split it snaps back to
+// it (null: it follows the window again), near half of the window to that half. Sizes are whole pixels of the desktop.
+function miosPanelSize(options, key, size, golden, whole, room = whole) {
+  const least = { tabs: options.tabsMinPx, chat: options.chatMinPx, below: options.minHeightPx, term: options.termMinPx }[key];
+  const keep = key === "tabs" || key === "chat" ? options.pageMinPx : options.minHeightPx;
+  const fit = length => Math.max(Math.min(length, room - keep), least);
+  const near = 2 * options.gap;
+  if (Math.abs(fit(size) - golden) <= near) return null;
+  if (Math.abs(fit(size) - whole / 2) <= near) return Math.round(fit(whole / 2));
+  return Math.round(fit(size));
+}
+
+// Fill mode puts the pins aside: the page is seen whole. They come back when it ends, and a panel pinned in it stays pinned.
+function miosFillPins(panels, on) {
+  for (const panel of panels) {
+    if (on) {
+      panel.kept = panel.pinned;
+      if (panel.pinned) panel.hide();
+    } else {
+      if (panel.kept && !panel.pinned) {
+        panel.show();
+        if (panel.shown) panel.pin(true);
+      }
+      panel.kept = false;
+    }
+  }
+}
+
+// A key named like "Ctrl+Alt+F" ([desktop.portal.gecko.layout].fill_key). Accel is Ctrl.
+function miosKeyMatches(name, ev) {
+  const parts = name.split("+").map(part => part.trim().toLowerCase());
+  const key = parts.pop();
+  const has = (...names) => names.some(one => parts.includes(one));
+  return Boolean(key) && (ev.key.toLowerCase() === key || ev.code.toLowerCase() === "key" + key) &&
+    ev.ctrlKey === has("ctrl", "control", "accel") && ev.altKey === has("alt") &&
+    ev.shiftKey === has("shift") && ev.metaKey === has("meta", "super");
+}
+
+// The colours of the hyprglass "mios" preset in the desktop's glass theme ([desktop.hyprland.hyprglass.config]
+// default_theme): its tint and the colour of its bevel's light are names of [colors].
+const miosGlassTheme = @MIOS:json.desktop.hyprland.hyprglass.presets.mios@["@MIOS:desktop.hyprland.hyprglass.config.default_theme@"] || {};
+const miosGlassColour = (name, fallback) => (@MIOS:json.colors@)[name] || fallback;
+
 // The shell's design language and glass recipe ([theme.shell], the hyprglass "mios" preset), for every document a panel
-// is made of.
+// is made of. The colour layer is the shell's ([theme.shell.glass_states]): [colors].bg at the level of the window's
+// state, over the preset's tint, as the desktop draws its glass.
 const miosPanelTokens = `
   --mios-px: 1px;
   --mios-fg: @MIOS:fg@;
   --mios-bg: @MIOS:bg@;
-  --mios-fill: color-mix(in srgb, @MIOS:bg@ @MIOS:theme.shell.fill_opacity_pct@%, transparent);
+  --mios-fill: color-mix(in srgb, @MIOS:bg@ @MIOS:theme.shell.glass_states.focused_pct@%, transparent);
+  --mios-tint: color-mix(in srgb, ${miosGlassColour(miosGlassTheme.palette_tint, "@MIOS:bg@")}
+    ${100 * (miosGlassTheme.tint_alpha ?? 0)}%, transparent);
   --mios-line: color-mix(in srgb, @MIOS:subtle@ @MIOS:theme.shell.outline_opacity_pct@%, transparent);
   --mios-selected: color-mix(in srgb, @MIOS:accent@ @MIOS:theme.shell.selection_opacity_pct@%, transparent);
   --mios-popup: color-mix(in srgb, @MIOS:bg@ @MIOS:theme.shell.notification_opacity_pct@%, transparent);
@@ -330,14 +476,17 @@ function miosEdgeLight() {
   const ease = part => part >= 1 ? 1 : part * part * (3 - 2 * part);
   const ring = Array.from({ length: size + 1 }, (_, at) =>
     `<stop offset="${1 - (size - at) / (side / 2)}" stop-opacity="${ease(4 * (size - at) / size) * ease(at / (0.75 * size))}"/>`);
-  const layer = (name, strength, colour, ends) => `<linearGradient id="${name}" x2="0" y2="1">${ends.map((end, at) =>
+  // One light (bevel_angle: clockwise degrees, 0 = from the top), lit on that side and dark across from it.
+  const layer = (name, strength, colour, ends) => `<linearGradient id="${name}" x2="0" y2="1"
+    gradientTransform="rotate(@MIOS:desktop.hyprland.hyprglass.presets.mios.bevel_angle@ 0.5 0.5)">${ends.map((end, at) =>
     `<stop offset="${at}" ${colour} stop-opacity="${end * passes * strength}"/>`).join("")}</linearGradient>
     <rect width="${side}" height="${side}" fill="url(#${name})"/>`;
   return "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${side}" height="${side}">
     <radialGradient id="ring">${ring.join("")}</radialGradient>
     <mask id="edge" mask-type="alpha"><rect width="${side}" height="${side}" fill="url(#ring)"/></mask><g mask="url(#edge)">
     ${layer("shade", @MIOS:desktop.hyprland.hyprglass.presets.mios.bevel_shadow@, "", [0, 1])}
-    ${layer("light", @MIOS:desktop.hyprland.hyprglass.presets.mios.bevel_strength@, 'stop-color="@MIOS:fg@"', [1, 0])}</g></svg>`);
+    ${layer("light", @MIOS:desktop.hyprland.hyprglass.presets.mios.bevel_strength@ * (miosGlassTheme.bevel_alpha ?? 1),
+      `stop-color="${miosGlassColour(miosGlassTheme.palette_bevel, "@MIOS:fg@")}"`, [1, 0])}</g></svg>`);
 }
 
 // A panel is a window of the desktop inside this one: the page lies under it and is seen frosted through its glass. Under
@@ -346,8 +495,11 @@ function miosEdgeLight() {
 function miosPanelSheet() {
   const time = `${miosPanelOptions.transition}ms ease`;
   const shadow = "@MIOS:desktop.hyprland.config.decoration.shadow.color_inactive@".replace(/^rgba\((\w+)\)$/, "#$1");
-  const blur = `calc(@MIOS:desktop.hyprland.config.decoration.blur.size@ * @MIOS:desktop.hyprland.hyprglass.presets.mios.blur_strength@
-    * @MIOS:desktop.hyprland.hyprglass.presets.mios.blur_iterations@ * var(--mios-px))`;
+  // Hyprglass' frost: blur_iterations passes of a kernel blur_strength x 12 device px wide (sigma a third of it), one
+  // gaussian of sigma 4 x blur_strength x sqrt(blur_iterations) device px -- what mios-gen gives the window controls tab
+  // (pill_blur_sigma) and the Hypr3D room (blur_sigma).
+  const blur = `calc(${4 * @MIOS:desktop.hyprland.hyprglass.presets.mios.blur_strength@ *
+    Math.sqrt(@MIOS:desktop.hyprland.hyprglass.presets.mios.blur_iterations@)} * var(--mios-device-px, 1px))`;
   const spread = `calc(0.28 * @MIOS:desktop.hyprland.config.decoration.shadow.range@ * var(--mios-px))`;
   return `
     :root {
@@ -377,6 +529,13 @@ function miosPanelSheet() {
       view-transition-name: none !important;
     }
     :root[inDOMFullscreen] #tabbrowser-tabbox { inset: 0 !important; }
+    /* The shell's colour layer takes the level of the window's state ([theme.shell.glass_states]). */
+    :root[sizemode="maximized"] {
+      --mios-fill: color-mix(in srgb, @MIOS:bg@ @MIOS:theme.shell.glass_states.maximized_pct@%, transparent);
+    }
+    :root[sizemode="fullscreen"] {
+      --mios-fill: color-mix(in srgb, @MIOS:bg@ @MIOS:theme.shell.glass_states.fullscreen_pct@%, transparent);
+    }
 
     :is(#sidebar-container, #sidebar-box):not([mios-side]),
     #sidebar-launcher-splitter, #sidebar-splitter, #sidebar-header, #ai-window-splitter, #ai-window-box,
@@ -388,22 +547,28 @@ function miosPanelSheet() {
       border-radius: var(--mios-radius) !important;
       transition: translate ${time}, inset ${time}, border-radius ${time}, visibility ${time} !important;
     }
+    /* Each panel has its side of the window: the tabs and the chat left and right, the terminal at the bottom. */
     [mios-side="left"] { inset: var(--mios-left-inset) !important; translate: var(--mios-left-away) !important; }
     [mios-side="right"] { inset: var(--mios-right-inset) !important; translate: var(--mios-right-away) !important; }
+    [mios-side="bottom"] { inset: var(--mios-bottom-inset) !important; translate: var(--mios-bottom-away) !important; }
     .mios-ground.left { inset: var(--mios-left-ground) !important; translate: var(--mios-left-away) !important; }
     .mios-ground.right { inset: var(--mios-right-ground) !important; translate: var(--mios-right-away) !important; }
+    .mios-ground.bottom { inset: var(--mios-bottom-ground) !important; translate: var(--mios-bottom-away) !important; }
     /* A pinned panel stays round, its corners inside those of the window. The page goes on under it and around them. */
-    :root[mios-left="beside"] [mios-side="left"], :root[mios-right="beside"] [mios-side="right"] {
+    :root[mios-left="beside"] [mios-side="left"], :root[mios-right="beside"] [mios-side="right"],
+    :root[mios-bottom="beside"] [mios-side="bottom"] {
       --mios-radius: calc(${miosPanelOptions.radius - miosPanelOptions.pinnedGap} * var(--mios-px));
     }
-    :root[mios-left="beside"] .mios-ground.left, :root[mios-right="beside"] .mios-ground.right { border-radius: 0 !important; }
-    :root[mios-left="beside"] .mios-ground.left:not(.around), :root[mios-right="beside"] .mios-ground.right:not(.around) {
+    :root[mios-left="beside"] .mios-ground.left, :root[mios-right="beside"] .mios-ground.right,
+    :root[mios-bottom="beside"] .mios-ground.bottom { border-radius: 0 !important; }
+    :root[mios-left="beside"] .mios-ground.left:not(.around), :root[mios-right="beside"] .mios-ground.right:not(.around),
+    :root[mios-bottom="beside"] .mios-ground.bottom:not(.around) {
       clip-path: inset(calc(${miosPanelOptions.pinnedGap} * var(--mios-px)) round
         calc(${miosPanelOptions.radius - miosPanelOptions.pinnedGap} * var(--mios-px))) !important;
     }
     [mios-side] { visibility: hidden !important; }
     /* Visible at once, so that it can take the focus. */
-    :root[mios-left] [mios-side="left"], :root[mios-right] [mios-side="right"] {
+    :root[mios-left] [mios-side="left"], :root[mios-right] [mios-side="right"], :root[mios-bottom] [mios-side="bottom"] {
       visibility: visible !important;
       transition-property: translate, inset, border-radius !important;
     }
@@ -429,7 +594,7 @@ function miosPanelSheet() {
       padding: var(--mios-pad) !important;
       overflow: hidden !important;
       border: none !important;
-      background: var(--mios-fill) !important;
+      background: linear-gradient(var(--mios-fill), var(--mios-fill)), var(--mios-tint) !important;
       /* The page's light is limited first: the panel's text is as readable over a white page as over a dark one. */
       backdrop-filter: brightness(${1 / miosPanelOptions.pageLight}) brightness(${miosPanelOptions.pageLight}) blur(${blur}) !important;
       box-shadow: 0 0 calc(2 * ${spread}) ${spread} ${shadow} !important;
@@ -439,6 +604,24 @@ function miosPanelSheet() {
       /* With a name of its own a panel is a picture apart, and its glass sees nothing of the page. */
       view-transition-name: none !important;
     }
+    /* The terminal: a title and the pin above the Portal's page of it. */
+    #mios-term-box .mios-panel-title { flex: 1; padding-inline-start: calc((var(--mios-row) - 16px) / 2); }
+    #mios-term-box > browser {
+      flex: 1 1 auto !important;
+      min-height: 0 !important;
+      border-radius: var(--mios-inner-radius) !important;
+      overflow: clip !important;
+    }
+    /* The inner edge of a panel: dragged, it resizes the panel; a double click gives the golden split back. */
+    .mios-grip { position: absolute; z-index: 2; }
+    .mios-grip:is([edge="left"], [edge="right"]) { top: 0; bottom: 0; width: var(--mios-inset); cursor: col-resize; }
+    .mios-grip[edge="left"] { left: 0; }
+    .mios-grip[edge="right"] { right: 0; }
+    .mios-grip[edge="top"] { top: 0; left: 0; right: 0; height: var(--mios-inset); cursor: row-resize; }
+    /* While an edge is dragged the pointer stays with it, over the page and every panel too. */
+    :root[mios-dragging] :is(#tabbrowser-tabbox, [mios-side] browser) { pointer-events: none !important; }
+    :root[mios-dragging="col"], :root[mios-dragging="col"] * { cursor: col-resize !important; }
+    :root[mios-dragging="row"], :root[mios-dragging="row"] * { cursor: row-resize !important; }
     [mios-side]::before { display: none !important; }
     [mios-side]::after {
       content: "" !important;
@@ -539,9 +722,9 @@ function ensureMiOSSmartWindowPrefs() {
     };
     setPref(P.setBoolPref, "layout.css.backdrop-filter.enabled", true);
     setPref(P.setStringPref, "browser.smartwindow.model", miosChatName);
-    setPref(P.setStringPref, "browser.smartwindow.firstrun.modelChoice", "1");
     setPref(P.setBoolPref, "browser.smartwindow.firstrun.hasCompleted", true);
-    setPref(P.setIntPref, "browser.smartwindow.tos.consentTime", 1792260000);
+    // Earlier versions noted down here that the person had accepted the terms of the browser's maker.
+    if (P.getIntPref("browser.smartwindow.tos.consentTime", 0) === 1792260000) P.clearUserPref("browser.smartwindow.tos.consentTime");
     setPref(P.setBoolPref, "browser.smartwindow.mistralRelease", true);
     setPref(P.setBoolPref, "browser.smartwindow.memories", true);
     setPref(P.setBoolPref, "browser.smartwindow.conversationSuggestions", true);
@@ -550,7 +733,26 @@ function ensureMiOSSmartWindowPrefs() {
   }
 }
 
-// Whatever server or model the browser names, the request stays with MiOS AI.
+// The policies lock these so that nothing reaches the browser's maker. Who has switched its models on gets the browser's own
+// values back, and can sign in.
+function allowMiOSBuiltIn() {
+  const own = Services.prefs.getDefaultBranch("");
+  for (const key of ["browser.smartwindow.endpoint", "browser.smartwindow.searchQuery.endpointURL"]) {
+    Services.prefs.unlockPref(key);
+    own.deleteBranch(key);
+  }
+  Services.prefs.unlockPref("identity.fxaccounts.enabled");
+  own.setBoolPref("identity.fxaccounts.enabled", true);
+}
+
+// The only requests that go to the browser's maker: a chat with one of its models, which the person has chosen.
+function miosLeaves({ featureId, baseURL }) {
+  if (!miosBuiltIn || featureId !== "chat") return false;
+  const { openAIEngine } = ChromeUtils.importESModule("moz-src:///browser/components/aiwindow/models/openAIEngine.sys.mjs");
+  return baseURL === openAIEngine.endpoint;
+}
+
+// Whatever else the browser names as server or model, the request stays with MiOS AI.
 async function miosAsk(path, body) {
   const res = await fetch(miosInferenceEndpoint.replace(/\/?$/, "/" + path), {
     method: "POST",
@@ -901,6 +1103,46 @@ function ensureMiOSSpeech() {
     "(" + miosSpeechInPages + ")(" + JSON.stringify(recognition) + ");"), true);
 }
 
+// A model of the browser's maker uses the browser's own tools. They tell it nothing about pages of this computer and its
+// networks, nor what MiOS AI has learned about the person, and nobody grades the chat.
+function keepMiOSPrivate() {
+  const models = "moz-src:///browser/components/aiwindow/models/";
+  const { GetPageContent, toolFns } = ChromeUtils.importESModule(models + "Tools.sys.mjs");
+  const { TelemetryEngine } = ChromeUtils.importESModule(models + "TelemetryUtils.sys.mjs");
+  const { ChatConversation } = ChromeUtils.importESModule("moz-src:///browser/components/aiwindow/ui/modules/ChatConversation.sys.mjs");
+  const leaves = conversation => Boolean(conversation.engine) && !conversation.engine.isCustomEndpoint;
+  const visible = async pages => {
+    const addresses = await Promise.all(pages.map(({ url }) => !url || miosPublicAddress(url)));
+    return pages.filter((page, i) => addresses[i]);
+  };
+  TelemetryEngine.prototype.getTriggers = async () => [];
+
+  const { generatePrompt } = ChatConversation.prototype;
+  ChatConversation.prototype.generatePrompt = async function(prompt, pageUrl, options, ...more) {
+    if (leaves(this)) {
+      pageUrl = pageUrl && await miosPublicAddress(pageUrl) ? pageUrl : null;
+      options = { ...options, memoriesEnabled: false, contextMentions: await visible((options && options.contextMentions) || []) };
+    }
+    return generatePrompt.call(this, prompt, pageUrl, options, ...more);
+  };
+  const { getOpenTabs, searchBrowsingHistory } = toolFns;
+  toolFns.getOpenTabs = async (request, conversation) => {
+    const tabs = await getOpenTabs(request, conversation);
+    return leaves(conversation) ? visible(tabs) : tabs;
+  };
+  toolFns.searchBrowsingHistory = async (request, conversation) => {
+    const found = await searchBrowsingHistory(request, conversation);
+    return leaves(conversation) ? { ...found, results: await visible(found.results) } : found;
+  };
+  const { getPageContent } = GetPageContent;
+  GetPageContent.getPageContent = async function(request, conversation) {
+    if (!leaves(conversation) || !Array.isArray(request.url_list)) return getPageContent.call(this, request, conversation);
+    return Promise.all(request.url_list.map(async url => await miosPublicAddress(url) ?
+      (await getPageContent.call(this, { ...request, url_list: [url] }, conversation))[0] :
+      { url, ok: false, content: "This page is on the person's own computer or network. Only " + miosChatName + " may read it." }));
+  };
+}
+
 // What the settings say about who looks after this browser and who answers.
 function nameMiOSInSettings() {
   const texts = {
@@ -929,8 +1171,11 @@ function nameMiOSInSettings() {
 // The other AI features of the browser.
 function ensureMiOSFeatures() {
   const { EngineProcess } = ChromeUtils.importESModule("chrome://global/content/ml/EngineProcess.sys.mjs");
+  const { getMLEngineParent } = EngineProcess;
   EngineProcess.getMLEngineParent = async () => ({
-    getEngine: async ({ pipelineOptions, notificationsCallback }) => miosEngine(pipelineOptions, notificationsCallback)
+    getEngine: async request => miosLeaves(request.pipelineOptions) ?
+      (await getMLEngineParent.call(EngineProcess)).getEngine(request) :
+      miosEngine(request.pipelineOptions, request.notificationsCallback)
   });
   EngineProcess.getTranslationsEngineParent = async () => miosTranslator;
   // The languages the browser knows, from its own list of the model files that it would load from outside.
@@ -995,6 +1240,9 @@ function ensureMiOSSmartWindowSubsystem() {
     AIWindow.isAIWindowActive = () => AIWindow.isAvailable;
     AIWindow.isAIWindowContentActive = () => true;
     AIWindow.isSmartWindowFirstRun = () => false;
+    Object.defineProperty(AIWindow, "isEnabled", { get: () => AIWindow.isAvailable, configurable: true });
+    // Restoring a session switches a window to the kind it was saved as, by turning the mark over. Here every window is one.
+    AIWindow.toggleAIWindow = win => win.document.documentElement.setAttribute("ai-window", "true");
     // The browser moves its own chat sidebar from tab to tab. The panel belongs to the window and has one chat.
     AIWindow._aiWindowTabStateManagers = { has: () => true, get() {}, set() {}, delete() {} };
     // Its background jobs also look up where the person is and have a model grade the chats.
@@ -1007,14 +1255,37 @@ function ensureMiOSSmartWindowSubsystem() {
   }
 
   try {
-    // MiOS AI needs no account of the browser's maker.
+    // MiOS AI needs no account of the browser's maker, and its Smart Window neither. The maker's models do: only while one
+    // of them answers does the browser look up the person's account.
     const { AuthProvider } = ChromeUtils.importESModule(
       "moz-src:///browser/components/aiwindow/models/AuthProvider.sys.mjs"
     );
-    AuthProvider.getToken = async () => "mios-local";
-    AuthProvider.isSignedIn = async () => true;
-    AuthProvider.canAccessAIWindow = async () => true;
-    AuthProvider.ensureAIWindowAccess = async () => true;
+    const { Chat } = ChromeUtils.importESModule("moz-src:///browser/components/aiwindow/models/Chat.sys.mjs");
+    const { getToken, hasAccess } = AuthProvider;
+    const { fetchWithHistory } = Chat;
+    let theirs = 0;
+    AuthProvider.hasAccess = AuthProvider.maybeSignIn = async () => true;
+    AuthProvider.getToken = async () => theirs ? getToken.call(AuthProvider) : "mios-local";
+    Chat.fetchWithHistory = async function(request) {
+      if (request.conversation.engine.isCustomEndpoint) {
+        return fetchWithHistory.call(this, { ...request, tokenPromise: Promise.resolve("mios-local") });
+      }
+      // Without the person's sign-in and consent there is no token. Then the browser asks nothing and offers to sign in.
+      const allowed = await hasAccess.call(AuthProvider);
+      theirs++;
+      try {
+        return await fetchWithHistory.call(this, { ...request, tokenPromise: allowed ? AuthProvider.getToken() : Promise.resolve(null) });
+      } finally {
+        theirs--;
+      }
+    };
+    // What MiOS AI may learn is the person's choice in the settings, and not for the maker's terms to decide.
+    const { MemoriesManager } = ChromeUtils.importESModule(
+      "moz-src:///browser/components/aiwindow/models/memories/MemoriesManager.sys.mjs"
+    );
+    const { AIWindow } = ChromeUtils.importESModule("moz-src:///browser/components/aiwindow/ui/modules/AIWindow.sys.mjs");
+    MemoriesManager.shouldEnableMemoriesFromSchedulers = source => AIWindow.isAvailable && Services.prefs.getBoolPref(
+      "browser.smartwindow.memories.generateFrom" + (source === "history" ? "History" : "Conversation"), false);
   } catch (e) {
     Cu.reportError("mios-autoconfig: account hook: " + e);
   }
@@ -1052,7 +1323,7 @@ function ensureMiOSSmartWindowSubsystem() {
               model_choice_id: choiceId,
               model: m.model,
               model_details: m,
-              is_default: choiceId === "1",
+              is_default: choiceId === "0",
               temperature: 0.3
             });
           }
@@ -1071,10 +1342,13 @@ function ensureMiOSSmartWindowSubsystem() {
     const { openAIEngine } = ChromeUtils.importESModule(
       "moz-src:///browser/components/aiwindow/models/openAIEngine.sys.mjs"
     );
-    openAIEngine.getFxAccountToken = async () => "mios-local";
-    openAIEngine._createEngine = async cfg => miosEngine(cfg);
-    // Answers of the maker's own models are graded by asking a model once more. These are not.
-    Object.defineProperty(openAIEngine.prototype, "isCustomEndpoint", { get: () => true, configurable: true });
+    const { _createEngine } = openAIEngine;
+    openAIEngine._createEngine = async (cfg, ...more) => miosLeaves(cfg) ? _createEngine(cfg, ...more) : miosEngine(cfg);
+    const { get: isCustomEndpoint } = Object.getOwnPropertyDescriptor(openAIEngine.prototype, "isCustomEndpoint");
+    Object.defineProperty(openAIEngine.prototype, "isCustomEndpoint", {
+      get() { return !miosBuiltIn || this.feature !== "chat" || isCustomEndpoint.call(this); },
+      configurable: true
+    });
 
     // The browser puts a short name in place of every web address, which only its own tools can look up.
     const { ChatConversation } = ChromeUtils.importESModule(
@@ -1085,12 +1359,20 @@ function ensureMiOSSmartWindowSubsystem() {
     );
     const send = ChatConversation.prototype.runWithGenerator;
     ChatConversation.prototype.runWithGenerator = function(request) {
-      if (miosPageTools || !request.args) return send.call(this, request);
+      if (miosPageTools || !request.args || !this.engine.isCustomEndpoint) return send.call(this, request);
       return send.call(this, { ...request, args: request.args.map(message => typeof message.content !== "string" ? message :
         { ...message, content: expandUrlTokens(message.content, this.tokenToUrl) }) });
     };
   } catch (e) {
     Cu.reportError("mios-autoconfig: openAIEngine hook: " + e);
+  }
+
+  if (miosBuiltIn) {
+    try {
+      keepMiOSPrivate();
+    } catch (e) {
+      Cu.reportError("mios-autoconfig: privacy of the built-in models: " + e);
+    }
   }
 
   try {
@@ -1126,7 +1408,9 @@ function hydrateSidebarFooter(win) {
     if (!sm) return;
     if (!sm._miosFooterWired) {
       sm._miosFooterWired = true;
-      sm.getLauncherActions = () => miosApps.filter(a => !a.miosSidebar || !miosChatOff()).map(a => Object.assign({}, a));
+      // The terminal is offered where the window has its panel.
+      sm.getLauncherActions = () => miosApps.filter(a => (!a.miosSidebar || !miosChatOff()) &&
+        (!a.miosPanel || Boolean(win._miosPanels && win._miosPanels[a.miosPanel]))).map(a => Object.assign({}, a));
       sm.bottomActions = [];
       sm.isToolsOverflowing = () => false;
       Object.defineProperty(sm, "shouldShowOverflowButton", {
@@ -1134,15 +1418,7 @@ function hydrateSidebarFooter(win) {
         set: () => {},
         configurable: true
       });
-      sm.showView = async function(view) {
-        const app = miosApps.find(a => a.view === view);
-        if (!app) return;
-        if (app.miosSidebar && win.SidebarController) {
-          await win.SidebarController.toggle(app.miosSidebar);
-        } else if (app.miosUrl && typeof win.openTrustedLinkIn === "function") {
-          win.openTrustedLinkIn(app.miosUrl, "tab");
-        }
-      };
+      sm.showView = view => miosOpenLauncherApp(win, miosApps.find(a => a.view === view));
       const origUpdated = typeof sm.updated === "function" ? sm.updated.bind(sm) : null;
       sm.updated = function(...args) {
         if (origUpdated) {
@@ -1158,6 +1434,20 @@ function hydrateSidebarFooter(win) {
   }
 }
 
+// What one of the MiOS apps of the tab panel's footer does.
+function miosOpenLauncherApp(win, app) {
+  if (!app) return;
+  if (app.miosSidebar && win.SidebarController) {
+    return win.SidebarController.toggle(app.miosSidebar);
+  } else if (app.miosPanel && win._miosLayout) {
+    win._miosLayout.toggle(app.miosPanel);
+  } else if (app.miosLayout && win._miosLayout) {
+    win._miosLayout[app.miosLayout]();
+  } else if (app.miosUrl && typeof win.openTrustedLinkIn === "function") {
+    win.openTrustedLinkIn(app.miosUrl, "tab");
+  }
+}
+
 function miosPinButton(doc, panel) {
   const pin = doc.createElementNS("http://www.w3.org/1999/xhtml", "button");
   pin.className = "mios-pin";
@@ -1170,7 +1460,178 @@ function miosPinButton(doc, panel) {
   return pin;
 }
 
-// Runs before the window is first painted, so neither panel is ever seen at startup.
+// Zen's window as the MiOS Portal's. Its frame around the page, the splitter and backdrop of its sidebar give way to the
+// panels, and its sidebar takes the tab panel's rows. Loaded only in a Zen window, over miosPanelSheet().
+function miosZenSheet() {
+  return `
+    #zen-sidebar-splitter, #zen-appcontent-wrapper > #zen-appcontent-navbar-wrapper:empty { display: none !important; }
+    #zen-browser-background { background: var(--mios-bg) !important; opacity: 1 !important; }
+    #zen-browser-background::before, #zen-browser-background::after { display: none !important; }
+    #tabbrowser-tabpanels { margin: 0 !important; padding: 0 !important; background: none !important; }
+    :root:not([zen-split-view]) #tabbrowser-tabpanels .browserSidebarContainer {
+      margin: 0 !important;
+      border-radius: 0 !important;
+      box-shadow: none !important;
+      outline: none !important;
+    }
+    #navigator-toolbox[mios-side] {
+      --zen-sidebar-width: auto !important;
+      --zen-toolbox-padding: 0px !important;
+      --tab-min-height: var(--mios-row) !important;
+      --tab-border-radius: var(--mios-inner-radius) !important;
+      --toolbarbutton-border-radius: var(--mios-inner-radius) !important;
+      --toolbar-bgcolor: transparent !important;
+    }
+    #navigator-toolbox[mios-side] :is(#titlebar, #TabsToolbar, #nav-bar, #zen-sidebar-top-buttons, #zen-sidebar-foot-buttons,
+      #TabsToolbar-customization-target, #zen-essentials, .zen-workspace-tabs-section) {
+      background: none !important;
+      box-shadow: none !important;
+      border-color: var(--mios-line) !important;
+    }
+    /* Zen's address bar takes its position from the sidebar, which is a fixed panel here. */
+    #navigator-toolbox[mios-side] > #nav-bar { position: relative !important; }
+    #navigator-toolbox[mios-side] #titlebar { flex: 1 1 auto !important; min-height: 0 !important; }
+    #navigator-toolbox[mios-side] :is(.toolbarbutton-1, .zen-workspace-tabs-section, .tab-label, #urlbar) { color: var(--mios-fg) !important; }
+    #navigator-toolbox[mios-side] #urlbar-background { background: var(--mios-line) !important; border: none !important; box-shadow: none !important; }
+    #zen-sidebar-top-buttons > .mios-pin { margin-inline-start: auto; }
+    .mios-app[mios-on] { background: var(--mios-selected) !important; border-radius: var(--mios-inner-radius) !important; }
+  `;
+}
+
+// Before Zen's window is first painted: its sheet, and the browser's sidebar box (the chat) beside the page, as in the
+// Portal build. Zen keeps that box inside the page's box.
+function miosZenWindowBefore(win) {
+  const doc = win.document;
+  win.windowUtils.loadSheetUsingURIString(
+    "data:text/css;charset=utf-8," + encodeURIComponent(miosZenSheet()), win.windowUtils.USER_SHEET);
+  const box = doc.getElementById("sidebar-box");
+  if (box && box.parentNode.id !== "browser") doc.getElementById("browser").append(box);
+}
+
+// The rest of Zen's window: the tab panel's pin at the top of Zen's sidebar, the MiOS apps in its footer, and Zen's compact
+// mode as fill mode (its key, button and menu turn fill mode, and fill mode turns it).
+function hydrateZenChrome(win) {
+  try {
+    const doc = win.document;
+    const root = doc.documentElement;
+    const { tabs } = win._miosPanels;
+    (doc.getElementById("zen-sidebar-top-buttons") || tabs.box).append(miosPinButton(doc, tabs));
+    const foot = doc.getElementById("zen-sidebar-foot-buttons");
+    const buttons = [];
+    for (const app of foot ? miosApps : []) {
+      if (app.miosPanel && !win._miosPanels[app.miosPanel]) continue;
+      const button = doc.createXULElement("toolbarbutton");
+      button.className = "toolbarbutton-1 chromeclass-toolbar-additional mios-app";
+      button.id = app.view;
+      button.setAttribute("image", app.iconUrl);
+      button.setAttribute("tooltiptext", app.tooltiptext);
+      button.setAttribute("label", app.label);
+      button.addEventListener("command", () => miosOpenLauncherApp(win, app));
+      buttons.push([button, app]);
+      foot.append(button);
+    }
+    const layout = win._miosLayout;
+    const fill = layout.fill;
+    const compact = () => win.gZenCompactModeManager;
+    const mark = () => {
+      for (const [button, app] of buttons) {
+        const on = app.miosLayout === "fill" ? root.hasAttribute("mios-fill") :
+          Boolean(app.miosPanel && win._miosPanels[app.miosPanel].shown);
+        button.toggleAttribute("mios-on", on);
+      }
+    };
+    layout.fill = (on = !root.hasAttribute("mios-fill")) => {
+      fill(on);
+      mark();
+      try {
+        const manager = compact();
+        if (manager && manager.preference !== on) manager.preference = on;
+      } catch (e) {}
+    };
+    win.addEventListener("ZenCompactMode:Toggled", ({ detail }) => layout.fill(Boolean(detail)));
+    new win.MutationObserver(mark).observe(root, { attributes: true, attributeFilter: ["mios-bottom", "mios-fill"] });
+    mark();
+  } catch (e) {
+    Cu.reportError("mios-autoconfig: Zen window: " + e);
+  }
+}
+
+// The MiOS Portal build on Windows is a frameless window over Mica: a grip at the top moves it, its own background is
+// transparent where the browser lets pages composite over the glass ([desktop.portal.gecko.layout].transparent_content),
+// and the Portal's page is tinted [colors].bg at the opacity of every Windows window ([theme.windows].opacity_pct), the
+// same theme opacity as the Linux compositor, on one page layer. Zen draws its own frame and is left as it is.
+function miosWindowsPortalGlassCss(home, alpha) {
+  let page;
+  try { page = new URL(home); } catch { return ""; }
+  const loopback = page.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(page.hostname);
+  if ((page.protocol !== "https:" && !loopback) || page.username || page.password ||
+      !Number.isInteger(alpha) || alpha < 1 || alpha > 100) return "";
+  const target = JSON.stringify(page.origin + "/");
+  return `
+    @-moz-document url-prefix(${target}) {
+      @media (forced-colors: none) and (prefers-reduced-transparency: no-preference) {
+        html:root { background: color-mix(in srgb, @MIOS:bg@ ${alpha}%, transparent) !important; }
+        html:root > body { background-color: transparent !important; }
+      }
+    }`;
+}
+const miosAcrylicWindows = new Set();
+let miosAcrylicSheet;
+function miosWindowsWindowChrome(win) {
+  if (miosTry(() => Services.appinfo.OS, "") !== "WINNT" || miosZenWindow(win)) return;
+  const doc = win.document;
+  const root = doc.documentElement;
+  const grip = doc.createElementNS("http://www.w3.org/1999/xhtml", "div");
+  grip.id = "mios-window-grip";
+  grip.title = "Drag to move the MiOS Portal window";
+  grip.setAttribute("aria-hidden", "true");
+  root.appendChild(grip);
+  win.windowUtils.loadSheetUsingURIString("data:text/css;charset=utf-8," + encodeURIComponent(`
+    @media (-moz-windows-mica) and (forced-colors: none) and (prefers-reduced-transparency: no-preference) {
+      @media -moz-pref("browser.tabs.allow_transparent_browser") {
+        :root#main-window { background-color: transparent !important; }
+      }
+    }
+    #mios-window-grip {
+      position: fixed; inset: @MIOS:desktop.portal.gecko.layout.window_grip_top_px@px auto auto 50%; translate: -50% 0;
+      z-index: 1000; width: @MIOS:desktop.portal.gecko.layout.window_grip_width_px@px;
+      height: @MIOS:desktop.portal.gecko.layout.window_grip_height_px@px; border-radius: 999px;
+      -moz-window-dragging: drag;
+      cursor: grab; display: grid; place-items: center;
+    }
+    #mios-window-grip::before {
+      content: ""; border-radius: 999px; width: @MIOS:desktop.portal.gecko.layout.window_grip_bar_width_px@px;
+      height: @MIOS:desktop.portal.gecko.layout.window_grip_bar_height_px@px;
+      background: var(--mios-fg); opacity: calc(@MIOS:desktop.portal.gecko.layout.window_grip_bar_opacity_pct@ / 100); pointer-events: none;
+    }
+    :root:is([inFullscreen], [inDOMFullscreen], [sizemode="fullscreen"]) #mios-window-grip { display: none; }
+  `), win.windowUtils.USER_SHEET);
+  if (!Services.prefs.getBoolPref("browser.tabs.allow_transparent_browser", false)) return;
+  const css = miosWindowsPortalGlassCss(miosHomeUrl, @MIOS:theme.windows.opacity_pct@);
+  if (!css) return;
+  const sss = Cc["@mozilla.org/content/style-sheet-service;1"].getService(Ci.nsIStyleSheetService);
+  const native = win.matchMedia("(-moz-windows-mica)");
+  const update = (enabled) => {
+    if (enabled) miosAcrylicWindows.add(win); else miosAcrylicWindows.delete(win);
+    if (miosAcrylicWindows.size && !miosAcrylicSheet) {
+      const uri = Services.io.newURI("data:text/css;charset=utf-8," + encodeURIComponent(css));
+      sss.loadAndRegisterSheet(uri, sss.USER_SHEET);
+      miosAcrylicSheet = uri;
+    } else if (!miosAcrylicWindows.size && miosAcrylicSheet) {
+      sss.unregisterSheet(miosAcrylicSheet, sss.USER_SHEET);
+      miosAcrylicSheet = null;
+    }
+  };
+  const changed = () => update(native.matches);
+  native.addEventListener("change", changed);
+  win.addEventListener("unload", () => {
+    native.removeEventListener("change", changed);
+    update(false);
+  }, { once: true });
+  changed();
+}
+
+// Runs before the window is first painted, so no panel is ever seen at startup.
 function hydrateMainWindowChrome(win) {
   try {
     const sc = win && win.SidebarController;
@@ -1179,18 +1640,34 @@ function hydrateMainWindowChrome(win) {
     const root = doc.documentElement;
     win.windowUtils.loadSheetUsingURIString(
       "data:text/css;charset=utf-8," + encodeURIComponent(miosPanelSheet()), win.windowUtils.USER_SHEET);
+    const zen = miosZenWindow(win);
+    if (zen) miosZenWindowBefore(win);
     // A window that a page opened for itself has neither tabs nor a chat.
     if (sc.inSingleTabWindow) return;
+    try { miosWindowsWindowChrome(win); } catch (e) { Cu.reportError("mios-autoconfig: Windows window: " + e); }
 
     const chatRight = Services.prefs.getBoolPref("mios.portal.chat.end", true);
     const panels = win._miosPanels = {};
-    const beyond = miosPageBeyond(win);
+    const beyond = miosPageBeyond(win, miosTermEnabled ? ["left", "right", "bottom"] : ["left", "right"]);
     let last = {};
     let turned = 0;
-    const places = () => {
+    // The sizes the person gave the panels, kept for every window (mios.portal.size.<tabs|chat|below|term>).
+    const sizes = {};
+    const options = { ...miosPanelOptions, sizes };
+    const kept = () => {
+      for (const key of ["tabs", "chat", "below", "term"]) {
+        const size = Services.prefs.getIntPref("mios.portal.size." + key, 0);
+        sizes[key] = size > 0 ? size : null;
+      }
+    };
+    kept();
+    let dragging = null;
+    root.toggleAttribute("mios-fill", Services.prefs.getBoolPref("mios.portal.fill", miosFillDefault));
+    const places = (more = {}) => {
       const px = miosPixel(win);
       const [width, height] = [win.innerWidth / px, win.innerHeight / px];
-      return { px, width, height, ...miosPanelPlaces(miosPanelOptions, width, height, panels.tabs, panels.chat) };
+      return { px, width, height, ...miosPanelPlaces({ ...options, sizes: { ...sizes, ...more } }, width, height,
+        panels.tabs, panels.chat, panels.term, root.hasAttribute("mios-fill")) };
     };
     const draw = () => {
       const now = places();
@@ -1198,12 +1675,20 @@ function hydrateMainWindowChrome(win) {
       const page = { top: 0, right: 0, bottom: 0, left: 0 };
       const under = {};
       root.style.setProperty("--mios-px", now.px + "px");
+      // The frost is in pixels of the screen, as the compositor's is.
+      root.style.setProperty("--mios-device-px", 1 / win.devicePixelRatio + "px");
       for (const [name, panel] of Object.entries(panels)) {
         const { side } = panel;
         const { beside, out, width, top, height } = now[name];
         const far = now.width - out - width;
-        const [left, right, bottom] = side === "left" ? [out, far, now.height - top - height] : [far, out, now.height - top - height];
-        panel.edge = name === "chat" && now.below ? "bottom" : side;
+        const [left, right] = side === "bottom" ? [now[name].left, now.width - now[name].left - width] :
+          side === "left" ? [out, far] : [far, out];
+        const bottom = now.height - top - height;
+        panel.edge = side === "bottom" || (name === "chat" && now.below) ? "bottom" : side;
+        // The bottom edge shows the terminal; a lower pane of chat then answers to its side alone.
+        panel.reach = panel.edge === "bottom" && side !== "bottom" && panels.term ? side : panel.edge;
+        // The terminal answers to the bottom edge of the page's column, not to that of a panel pinned beside it.
+        panel.span = side === "bottom" ? [(left - out) * now.px, (left + width + out) * now.px] : null;
         const away = { left: [-out - width, 0], right: [out + width, 0], bottom: [0, height + out] }[panel.edge]
           .map(length => length + Math.sign(length) * miosPanelOptions.gap);
         const free = beside ? miosPanelOptions.pinnedGap : 0;
@@ -1211,16 +1696,20 @@ function hydrateMainWindowChrome(win) {
         root.style.setProperty(`--mios-${side}-ground`, css(top, right, bottom, left));
         root.style.setProperty(`--mios-${side}-away`, panel.shown ? "none" : css(...away));
         if (beside) {
-          page[panel.edge] = (panel.edge === "bottom" ? height : width) - miosPanelOptions.pinnedGap;
+          // The chat as the lower pane lies above the terminal: the page ends above both.
+          const reach = (panel.edge === "bottom" ? now.height - top : width) - miosPanelOptions.pinnedGap;
+          page[panel.edge] = Math.max(page[panel.edge], reach);
           under[side] = { left: left * now.px, top: top * now.px, width: width * now.px, height: height * now.px };
         }
         if (panel.shown) root.setAttribute("mios-" + side, beside ? "beside" : "over");
         else root.removeAttribute("mios-" + side);
+        // The inner edge: toward the page, the top one for what lies along the bottom.
+        if (panel.grip) panel.grip.setAttribute("edge", panel.edge === "bottom" ? "top" : side === "left" ? "right" : "left");
         for (const pin of panel.pins) pin.setAttribute("aria-pressed", String(panel.pinned));
       }
       // A panel keeps to the window while that is resized, and slides to a new place in it.
-      if (last.below !== now.below) turned = win.performance.now();
-      const resizing = last.width !== now.width || last.height !== now.height;
+      if (last.below !== now.below || last.fill !== now.fill) turned = win.performance.now();
+      const resizing = Boolean(dragging) || last.width !== now.width || last.height !== now.height;
       root.toggleAttribute("mios-resizing", resizing && win.performance.now() - turned > miosPanelOptions.transition);
       const shrinks = last.page && ["right", "bottom", "left"].some(edge => page[edge] > last.page[edge]);
       root.style.setProperty("--mios-page-wait", (shrinks && !resizing ? miosPanelOptions.transition : 0) + "ms");
@@ -1233,8 +1722,11 @@ function hydrateMainWindowChrome(win) {
       const panel = miosPanelState(miosPanelOptions, win, changed => {
         if (changed.shown) {
           changed.opening();
-          const other = panels[name === "tabs" ? "chat" : "tabs"];
-          if (other.shown && !other.pinned && !places().apart) other.hide();
+          // The tabs and the chat may lie over each other; the terminal is below both.
+          for (const other of Object.values(panels)) {
+            if (other !== changed && other.shown && !other.pinned && other.side !== "bottom" && changed.side !== "bottom" &&
+                !places().apart) other.hide();
+          }
         } else {
           changed.wanted = false;
           if (box.contains(doc.activeElement)) win.gBrowser.selectedBrowser.focus();
@@ -1242,22 +1734,173 @@ function hydrateMainWindowChrome(win) {
         draw();
       });
       panels[name] = Object.assign(panel,
-        { box, side, edge: side, pins: [], wanted: false, opening() {}, focus() {}, listed: () => false });
+        { box, side, edge: side, reach: side, pins: [], wanted: false, kept: false, opening() {}, focus() {}, listed: () => false });
       box.setAttribute("mios-side", side);
+      if (miosPanelOptions.resizable) grip(name, panel);
     };
-    add("tabs", "sidebar-container", chatRight ? "left" : "right");
+    // Each panel's inner edge resizes it: its far edge stays where it is while the pointer moves the inner one.
+    const grip = (name, panel) => {
+      const strip = panel.grip = miosAdd(panel.box, "div", { className: "mios-grip" });
+      const key = () => name === "chat" && last.below ? "below" : name;
+      const save = () => {
+        const pref = "mios.portal.size." + dragging.key;
+        if (sizes[dragging.key] == null) Services.prefs.clearUserPref(pref);
+        else Services.prefs.setIntPref(pref, sizes[dragging.key]);
+      };
+      const move = ev => {
+        if (!dragging) return;
+        ev.preventDefault();
+        const { from, golden, whole, room, upright, sign } = dragging;
+        const at = (upright ? ev.clientY : ev.clientX) / miosPixel(win);
+        sizes[dragging.key] = miosPanelSize(options, dragging.key, sign * (from - at), golden, whole, room);
+        draw();
+      };
+      const end = () => {
+        if (!dragging) return;
+        save();
+        win.removeEventListener("pointermove", move, true);
+        win.removeEventListener("pointerup", end, true);
+        strip.removeEventListener("lostpointercapture", end);
+        root.removeAttribute("mios-dragging");
+        panel.hold("resize", false);
+        dragging = null;
+        draw();
+      };
+      strip.addEventListener("pointerdown", ev => {
+        if (ev.button !== 0 || dragging) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        const now = places();
+        const which = key();
+        const place = now[name];
+        const upright = strip.getAttribute("edge") === "top";
+        const left = name === "term" ? place.left : panel.side === "left" ? place.out : now.width - place.out - place.width;
+        // The far edge, from which the size is measured toward the pointer.
+        const from = upright ? place.top + place.height : strip.getAttribute("edge") === "right" ? left : left + place.width;
+        const whole = upright ? now.height : now.width;
+        // What the panels beside the page across from it, or above and below it, leave of the window.
+        const across = which === "tabs" ? now.chat : which === "chat" ? now.tabs : which === "below" ? now.term : now.chat;
+        const crowds = which === "term" ? now.below && across.beside : which === "below" ? across.beside : !now.below && across.beside;
+        const room = whole - (crowds ? (upright ? across.height : across.width) : 0);
+        const golden = places({ [which]: null })[name][upright ? "height" : "width"];
+        dragging = { key: which, from, golden, whole, room, upright, sign: upright || strip.getAttribute("edge") === "left" ? 1 : -1 };
+        panel.hold("resize", true);
+        root.setAttribute("mios-dragging", upright ? "row" : "col");
+        try { strip.setPointerCapture(ev.pointerId); } catch (e) {}
+        win.addEventListener("pointermove", move, true);
+        win.addEventListener("pointerup", end, true);
+        strip.addEventListener("lostpointercapture", end);
+        // From now on the panel and the page follow the pointer without sliding.
+        draw();
+      });
+      strip.addEventListener("dblclick", ev => {
+        ev.preventDefault();
+        dragging = { key: key() };
+        sizes[dragging.key] = null;
+        save();
+        dragging = null;
+        draw();
+      });
+    };
+    // Zen's sidebar (its tabs, essentials and address bar) is the tab panel there.
+    add("tabs", zen ? "navigator-toolbox" : "sidebar-container", chatRight ? "left" : "right");
     add("chat", "sidebar-box", chatRight ? "right" : "left");
     panels.chat.opening = () => hydrateChatSidebar(win);
+    if (miosTermEnabled) miosTermPanel(win, add);
+    const open = panel => {
+      panel.wanted = true;
+      panel.show();
+      panel.hold("typing", true);
+      // A page takes the focus only once its frame is laid out as visible.
+      panel.box.getBoundingClientRect();
+      panel.focus();
+    };
+    // The tab panel's footer and the fill key.
+    win._miosLayout = {
+      toggle(name) {
+        const panel = panels[name];
+        if (panel) panel.shown ? panel.hide() : open(panel);
+      },
+      fill(on = !root.hasAttribute("mios-fill")) {
+        if (on === root.hasAttribute("mios-fill")) return;
+        miosFillPins(Object.values(panels), on);
+        root.toggleAttribute("mios-fill", on);
+        Services.prefs.setBoolPref("mios.portal.fill", on);
+        draw();
+      }
+    };
+    if (zen) hydrateZenChrome(win);
+    win.addEventListener("keydown", ev => {
+      if (!miosKeyMatches(miosFillKey, ev)) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      // The key is the window's: a remote page (the KVM stream, the terminal) never sees it.
+      try { ev.stopCrossProcessForwarding(); } catch (e) {}
+      // A held key turns fill mode once, not on every repeat.
+      if (!ev.repeat) win._miosLayout.fill();
+    }, true);
     draw();
     watchMiOSPanels(win, Object.values(panels));
     win.addEventListener("resize", draw);
+    // A size given in another window is this one's too.
+    const resized = () => {
+      if (dragging) return;
+      kept();
+      draw();
+    };
+    Services.prefs.addObserver("mios.portal.size.", resized);
+    win.addEventListener("unload", () => Services.prefs.removeObserver("mios.portal.size.", resized), { once: true });
   } catch (e) {
     Cu.reportError("mios-autoconfig: side panels: " + e);
   }
 }
 
+// The terminal panel along the bottom edge: a slim row with its title and pin, over the Portal's page of the terminal.
+// The page is loaded when the panel is first shown, and stays while the panel is away.
+function miosTermPanel(win, add) {
+  const doc = win.document;
+  const box = miosAdd(doc.getElementById("browser"), "div", { id: "mios-term-box" });
+  const row = miosAdd(box, "div", { className: "mios-panel-header" });
+  miosAdd(row, "span", { className: "mios-panel-title", textContent: "Terminal" });
+  add("term", "mios-term-box", "bottom");
+  const panel = win._miosPanels.term;
+  row.append(miosPinButton(doc, panel));
+  let page = null;
+  panel.opening = () => {
+    if (page) return;
+    page = doc.createXULElement("browser");
+    for (const [key, value] of Object.entries({ type: "content", remote: "true", maychangeremoteness: "true",
+      messagemanagergroup: "mios-terminal", disableglobalhistory: "true", nodefaultsrc: "true",
+      tooltip: "aHTMLTooltip", autocompletepopup: "PopupAutoComplete" })) {
+      page.setAttribute(key, value);
+    }
+    box.append(page);
+    page.addEventListener("oop-browser-crashed", () => {
+      page.remove();
+      page = null;
+    });
+    page.fixupAndLoadURIString(miosTermUrl, { triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}) });
+  };
+  panel.focus = () => { if (page) page.focus(); };
+  // Escape belongs to what runs in the terminal, never to the panel.
+  panel.listed = () => true;
+}
+
 // Runs beside every page. It tells where in the page the person is and how far it can still be moved each way.
-function miosPageView(glide) {
+// A page that asks with <meta name="mios-portal"> learns that it is shown in the MiOS Portal and which panels the Portal
+// has: its documentElement gets data-mios-portal="<panels>" and its document a "mios-portal" event, so that a page with
+// panels of its own (the NanoKVM AI Mode page) can leave them to the Portal's. No other page is told.
+function miosPageView(glide, portalPanels = []) {
+  const portal = () => {
+    const doc = content.document;
+    const root = doc && doc.documentElement;
+    if (!root || root.hasAttribute("data-mios-portal") || !doc.querySelector('meta[name="mios-portal"]')) return;
+    root.setAttribute("data-mios-portal", portalPanels.join(" "));
+    doc.dispatchEvent(new content.Event("mios-portal"));
+  };
+  // As soon as the head has it, before the page's own scripts run; and once the page is there.
+  addEventListener("DOMMetaAdded", portal, { mozSystemGroup: true });
+  addEventListener("DOMContentLoaded", portal, { capture: true, mozSystemGroup: true });
   // The list that scrolls in a page of one screen, and copies of what it has below its end.
   let list = null;
   let copies = null;
@@ -1361,11 +2004,11 @@ function miosPageView(glide) {
 // The page goes on under the panels that stand beside it. The ground of each shows what the page has there, at its place
 // and size: a picture of what is next to the visible part, with room to move, that follows when the page is moved.
 // It never outlives the page or the tab it is of.
-function miosPageBeyond(win) {
+function miosPageBeyond(win, sides = ["left", "right"]) {
   const html = "http://www.w3.org/1999/xhtml";
   const doc = win.document;
   const views = new WeakMap();
-  const grounds = ["left", "right"].map(side => {
+  const grounds = sides.map(side => {
     // Dimmed under the glass, and behind that as bright as the page, for what is seen around the panel.
     const layers = ["", " around"].map(kind => {
       const box = doc.createElementNS(html, "div");
@@ -1550,7 +2193,7 @@ function miosPageBeyond(win) {
     else renew();
   });
   pages.loadFrameScript("data:application/javascript;charset=utf-8," + encodeURIComponent(
-    `(${miosPageView})(${miosPanelOptions.transition});`), true);
+    `(${miosPageView})(${miosPanelOptions.transition}, ${JSON.stringify(["tabs", "chat", ...(sides.includes("bottom") ? ["term"] : [])])});`), true);
   win.addEventListener("TabSelect", ({ detail }) => {
     grounds.forEach(drop);
     if (!grounds.some(ground => ground.place)) return;
@@ -1576,10 +2219,12 @@ function miosPageBeyond(win) {
   };
 }
 
-// How far a point of the window is from the edges a panel answers to: its side's and, for the lower pane, the bottom.
+// How far a point of the window is from the edges a panel answers to: its side's and, for the lower pane, the bottom
+// (unless the terminal has the bottom edge). The terminal answers only along its own span of the bottom edge.
 function miosEdgeDistance(panel, x, y, width, height) {
+  if (panel.span && (x < panel.span[0] || x > panel.span[1])) return Infinity;
   const far = { left: x, right: width - x, bottom: height - y };
-  return Math.min(far[panel.side], far[panel.edge]);
+  return Math.min(far[panel.side], far[panel.reach || panel.edge]);
 }
 
 // What the person does with the pointer, the keyboard, menus and tabs, reported to the two panels.
@@ -1833,6 +2478,7 @@ function syncSmartWindowElements(aiDoc, win) {
           grid-template: "sidebar-header" auto "browser" minmax(0, 1fr) "prompts" auto "smartbar" auto "disclaimer" auto / 1fr !important;
         }
         .chat-header.sidebar-header { position: static !important; width: 100% !important; }
+        .mios-panel-header.away { display: none !important; }
         .mios-panel-title { flex: 1; order: -1; padding-inline-start: calc((var(--mios-row) - 16px) / 2); }
         .close-sidebar-button, .smartbar-glow, .button-background[part="chevron-button"]::before { display: none !important; }
         .new-chat-icon-button, .history-menu-button {
@@ -1862,6 +2508,8 @@ function syncSmartWindowElements(aiDoc, win) {
         }
         .smartbar-button-container { container-name: none !important; }
         .disclaimer { margin: 0 !important; color: var(--mios-fg) !important; opacity: 0.8; }
+        /* The whole question box is in view in the lowest window too. */
+        @media (max-height: 220px) { .multiline-editor { padding-block: 0 !important; } }
       `;
       const wu = aiDoc.defaultView && aiDoc.defaultView.windowUtils;
       if (wu && wu.loadSheetUsingURIString) {
@@ -1887,14 +2535,13 @@ function syncSmartWindowElements(aiDoc, win) {
       title.className = "mios-panel-title";
       title.textContent = miosChatName;
       header.append(title, miosPinButton(aiDoc, panel));
+      showMiOSAgent(win.document.getElementById("ai-window-browser"));
     }
 
     const sb = sr.getElementById("ai-window-smartbar");
     if (sb) {
-      panel.focus = () => panel.web ? panel.web.focus() : aiWin.focusSmartbar();
-      panel.listed = () => sb.hasAttribute("open") || win.document.activeElement === panel.web;
-      const menu = sb.querySelector("input-model-select");
-      if (menu) fillMiOSAssistantMenu(menu, win);
+      panel.focus = () => aiWin.focusSmartbar();
+      panel.listed = () => sb.hasAttribute("open") || Boolean(win.document.activeElement.closest(".mios-web"));
     }
   } catch (e) {
     Cu.reportError("mios-autoconfig: syncSmartWindowElements: " + e);
@@ -1904,13 +2551,14 @@ function syncSmartWindowElements(aiDoc, win) {
 const miosAdd = (parent, name, more) =>
   Object.assign(parent.appendChild(parent.ownerDocument.createElementNS("http://www.w3.org/1999/xhtml", name)), more);
 
-// The chat bar's menu, and the assistants on the web.
+// The chat bar's menu, and the page of an assistant on the web.
 const miosAssistantSheet = `
   @-moz-document url("chrome://browser/content/aiwindow/aiWindow.html") {
     panel-list:has(> .mios-assistants) { margin-inline: 0 !important; overflow-y: auto !important; }
     panel-list > .model-item { display: none !important; }
     /* In a low panel the rows move together, so that the whole menu is in view. */
     .mios-assistants .model-item { height: clamp(24px, (100vh - 180px) / 7, var(--mios-row)); min-height: 0; padding-block: 0; }
+    .mios-assistants:has(h2 ~ h2) .model-item { height: clamp(21px, (100vh - 210px) / 8, var(--mios-row)); }
     /* In a tab the menu has the room above or below the question box. */
     .mios-assistants.in-tab .model-item { height: clamp(21px, (50vh - 100px) / 7, 34px); }
     @media (max-height: 480px) { .mios-assistants.in-tab h2 { display: none; } }
@@ -1920,19 +2568,14 @@ const miosAssistantSheet = `
   }
   @-moz-document url("chrome://browser/content/browser.xhtml") {
     ${miosPanelHeaderCss}
-    .mios-web { display: none; }
-    #sidebar-box[mios-web]:is([hidden], [sidebarcommand="viewGenaiChatSidebar"]) {
-      #ai-window-browser { display: none !important; }
-      .mios-web:not([hidden]) {
-        display: flex;
-        flex: 1 1 auto;
-        flex-direction: column;
-        gap: var(--mios-inset);
-        width: 100%;
-        min-height: 0;
-      }
-    }
+    /* An assistant's page has the whole panel, with a question box of its own. */
+    .mios-agents { position: relative; }
+    .mios-agents:has(> .mios-web:not([hidden])) > browser { visibility: hidden; }
+    .mios-web { position: absolute; inset: 0; display: flex; flex-direction: column; gap: var(--mios-inset); }
+    .mios-web[hidden], .mios-web > [hidden] { display: none; }
     .mios-web > browser { flex: 1 1 auto; min-height: 0; border-radius: var(--mios-inner-radius); overflow: clip; }
+    /* In a tab the header would be in the round corners of the window. */
+    .browserStack > .mios-web > :is(.mios-panel-header, .mios-note) { margin-inline: var(--mios-radius) !important; }
     .mios-web img { width: 16px; height: 16px; -moz-context-properties: fill; fill: currentColor; }
     .mios-web span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .mios-web button:not(.mios-pin) {
@@ -1941,7 +2584,7 @@ const miosAssistantSheet = `
       display: flex;
       align-items: center;
       gap: var(--mios-inset);
-      height: var(--mios-row);
+      min-height: var(--mios-row);
       margin: 0;
       padding: 0 calc((var(--mios-row) - 16px) / 2);
       border: none;
@@ -1949,108 +2592,371 @@ const miosAssistantSheet = `
       background: none;
       color: inherit;
       font: inherit;
+      text-align: start;
     }
     .mios-web button:not(.mios-pin):hover { background: var(--mios-line); }
-    .mios-web button:focus-visible { outline: 1px solid var(--mios-focus); }
+    .mios-web button:focus-visible { outline: 1px solid var(--mios-focus); outline-offset: -1px; }
+    .mios-note {
+      display: flex;
+      flex: none;
+      align-items: center;
+      padding-inline-start: var(--mios-gap);
+      border-radius: var(--mios-inner-radius);
+      background: var(--mios-popup);
+      color: var(--mios-fg);
+      font-size: 0.85em !important;
+    }
+    .mios-web > .mios-note > span { padding-block: var(--mios-inset); white-space: normal; }
+    @media (max-height: 480px) { .mios-note { font-size: 0.7em !important; line-height: 1.15 !important; } }
   }
 `;
+
+// The models that the maker of the browser offers in the chat itself: [choice, names].
+function miosBuiltInModels() {
+  if (!miosBuiltIn) return [];
+  const { getCachedModelsData } = ChromeUtils.importESModule("moz-src:///browser/components/aiwindow/models/Utils.sys.mjs");
+  return Object.entries(getCachedModelsData()).filter(([choice]) => ["1", "2", "3"].includes(choice));
+}
+
+// Whether the person may ask them. Who has not signed in and accepted the terms is asked to, by the browser itself.
+async function miosSignedIn(win) {
+  const { AuthProvider } = ChromeUtils.importESModule("moz-src:///browser/components/aiwindow/models/AuthProvider.sys.mjs");
+  const { AIWindow } = ChromeUtils.importESModule("moz-src:///browser/components/aiwindow/ui/modules/AIWindow.sys.mjs");
+  return AuthProvider.hasToUConsent && await AuthProvider.isSignedIn() || AIWindow.launchSignInFlow(win.gBrowser.selectedBrowser);
+}
 
 // The assistants on the web that this browser knows: [address, provider].
 function miosWebAssistants() {
   const { GenAI } = ChromeUtils.importESModule("moz-src:///browser/components/genai/GenAI.sys.mjs");
   if (!miosWebAllowed || GenAI.isBlocked) return [];
-  // Its list also has a server on this computer and a search engine's widget.
-  return [...GenAI.chatProviders].filter(([address]) =>
-    address !== miosChatUrl && /^https:/.test(address) && !/\/\/search\.|widget/.test(address))
+  // Its list also has a server on this computer and a search engine's widget, and those that answer in the chat itself.
+  const here = miosBuiltInModels();
+  const web = [...GenAI.chatProviders].filter(([address, { name }]) =>
+    address !== miosChatUrl && /^https:/.test(address) && !/\/\/search\.|widget/.test(address) &&
+    !here.some(([choice, { brandName }]) => name.includes(brandName)));
+  // Open WebUI is on this computer, so the pages of this computer may go to it too.
+  const local = GenAI.chatProviders.get(miosChatUrl);
+  return [...(local ? [[miosChatUrl, { ...local, id: "openwebui", name: miosLocalName, iconUrl: miosChatUrl.replace(/\/?$/, "/static/favicon.png"), queryParam: "q", local: true }]] : []), ...web]
     .sort(([, one], [, other]) => one.name.localeCompare(other.name));
 }
 
-function offerMiOSAssistants(list, choose) {
+function offerMiOSAssistants(list, chosen, choose) {
   const old = list.querySelector(".mios-assistants");
   if (old) old.remove();
   const all = miosAdd(list, "div", { className: "mios-assistants" });
   list.insertBefore(all, list.querySelector("hr"));
+  const title = textContent => miosAdd(all, "h2", { textContent });
   const offer = (name, iconUrl, address) => {
     const row = miosAdd(all, "button", { className: "model-item", role: "menuitem" });
     miosAdd(row, "img", { src: iconUrl, alt: "" });
     miosAdd(row, "span", { textContent: name });
+    if (address === chosen) {
+      miosAdd(row, "img", { className: "model-item-check", src: "chrome://global/skin/icons/check.svg", alt: "" });
+    }
     row.addEventListener("click", () => choose(address));
-    return row;
   };
-  miosAdd(offer(miosChatName, "chrome://global/skin/icons/highlights.svg", null), "img",
-    { className: "model-item-check", src: "chrome://global/skin/icons/check.svg", alt: "" });
-  const web = miosWebAssistants();
-  if (web.length) miosAdd(all, "h2", { textContent: "On the web" });
-  for (const [address, { name, iconUrl }] of web) offer(name, iconUrl, address);
+  offer(miosChatName, "chrome://global/skin/icons/highlights.svg", null);
+  const models = miosBuiltInModels();
+  if (models.length) title("In this chat, through Mozilla");
+  for (const [choice, { shortName, brandName }] of models) {
+    offer(shortName, `chrome://browser/content/aiwindow/assets/model-choice-${brandName.toLowerCase()}.svg`, choice);
+  }
+  const all_ = miosWebAssistants();
+  for (const [heading, local] of [["On this computer", true], ["On the web", false]]) {
+    const these = all_.filter(([, provider]) => Boolean(provider.local) === local);
+    if (these.length) title(heading);
+    for (const [address, { name, iconUrl }] of these) offer(name, iconUrl, address);
+  }
   return all;
 }
 
-// A Smart Window that fills a tab has the same menu. There an assistant on the web opens in that tab.
-function offerMiOSAssistantsInTabs(win) {
-  const tabs = win.gBrowser.tabpanels;
-  const menuOf = ({ composedTarget: at }) => at.localName === "input-model-select" ? at :
-    at.getRootNode().host && at.getRootNode().host.localName === "input-model-select" ? at.getRootNode().host : null;
-  tabs.addEventListener("showing", event => {
-    const menu = menuOf(event);
-    if (!menu) return;
-    offerMiOSAssistants(menu.shadowRoot.querySelector("panel-list"), address => {
-      if (address) win.openTrustedLinkIn(address, "current");
-    }).classList.add("in-tab");
+// The agent of a window's Smart Windows, the one in the side panel and those in tabs: an assistant on the web, which
+// answers in its own page with the person's login there, or (null) one that answers in the chat itself: MiOS AI, or a model
+// of the browser's maker.
+function miosAgent(win) {
+  const known = win._miosAgent && miosWebAssistants().find(([address]) => address === win._miosAgent);
+  if (!known) return null;
+  const [address, provider] = known;
+  return { address, short: provider.name.split(" ").find(word => word.toLowerCase() === provider.id) || provider.name, ...provider };
+}
+
+const miosModel = win => miosBuiltInModels().find(([choice]) => choice === win._miosAgent);
+
+// Whom the browser's own menus ask, unless it is MiOS AI.
+function miosAskedName(win) {
+  const [agent, model] = [miosAgent(win), miosModel(win)];
+  return agent ? agent.name : model && model[1].brandName;
+}
+
+function chooseMiOSAgent(win, address) {
+  win._miosAgent = address;
+  const { SessionStore } = ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/SessionStore.sys.mjs");
+  SessionStore.setCustomWindowValue(win, "mios-agent", address || "");
+  miosSmartWindowPlaces(win).forEach(offerMiOSAgent);
+}
+
+const miosSmartWindowPlaces = win => win.document.querySelectorAll("#ai-window-browser, .browserStack > browser");
+
+function miosSmartWindow(place) {
+  const doc = place.contentDocument;
+  return doc && doc.documentURI.startsWith("chrome://browser/content/aiwindow/aiWindow.html") ? doc.querySelector("ai-window") : null;
+}
+
+// The side panel stays while the person is in it. On its way from one part to another the focus leaves it.
+function miosGoTo(part) {
+  part.focus();
+  const { chat } = part.ownerDocument.defaultView._miosPanels;
+  if (chat.box.contains(part)) chat.hold("typing", true);
+}
+
+// The side panel always has the page of the agent. A tab has it once the agent is chosen or asked there.
+function offerMiOSAgent(place) {
+  if (place.id !== "ai-window-browser" || !openMiOSAgent(place, false)) showMiOSAgent(place);
+}
+
+// What a place shows: the page of the window's agent once it has been asked something there, or the Smart Window itself.
+function showMiOSAgent(place) {
+  const win = place.ownerDocument.defaultView;
+  const element = miosSmartWindow(place);
+  const agent = element && miosAgent(win);
+  for (const pane of place.parentNode.querySelectorAll(":scope > .mios-web")) {
+    pane.hidden = !agent || pane.miosAddress !== agent.address;
+  }
+  if (!element || !element.miosHasAgent) return;
+  // A chat with MiOS AI stays with it.
+  const model = !miosAsked(element) && miosModel(win);
+  const choice = model ? model[0] : null;
+  if (element.miosModel !== choice) element.restoreModelChoiceOverride(choice);
+  element.miosModel = choice;
+  const title = element.shadowRoot.querySelector(".mios-panel-title");
+  if (title) title.textContent = agent ? agent.name : model ? model[1].brandName : miosChatName;
+  // The bar's menu has the name of the chosen one.
+  const name = () => {
+    const brandName = agent ? agent.short : miosChatName;
+    const models = element.availableModels;
+    if (!models) return element.isConnected && win.setTimeout(name, 100);
+    if (models.mios && models.mios.brandName === brandName) return;
+    element.availableModels = { ...Object.fromEntries(Object.entries(models).filter(([, { model }]) => model !== miosChatName)),
+      mios: { model: miosChatName, brandName } };
+  };
+  name();
+}
+
+// Whether MiOS AI has answered in the chat that is open there.
+const miosAsked = element => element.conversation.messages.some(({ modelId }) => modelId === miosChatName);
+
+// The Smart Window stays the browser's own. Only what the person asks in it goes to the window's agent.
+function giveMiOSAgent(place) {
+  const element = miosSmartWindow(place);
+  if (!element || element.miosHasAgent) return;
+  element.miosHasAgent = true;
+  const doc = element.ownerDocument;
+  const root = element.shadowRoot;
+  // A tab can move to another window.
+  const here = () => doc.defaultView.browsingContext.embedderElement;
+  const win = () => here().ownerDocument.defaultView;
+  const shown = () => here().parentNode.querySelector(":scope > .mios-web:not([hidden])");
+  const { focusSmartbar } = element;
+  // An assistant's page has the question box.
+  element.focusSmartbar = () => shown() ? miosGoTo(shown().querySelector("browser")) : focusSmartbar.call(element);
+
+  const { submitChatMessage, onCreateNewChatClick } = element;
+  element.submitChatMessage = question => {
+    const agent = miosAgent(win());
+    const browsersOwn = question.skipPromptGeneration || question.aitabSource;
+    if (agent && !browsersOwn) return askMiOSAgent(here(), agent, question);
+    // What the browser itself asks for, like a page that it makes of tabs or to go on with something it remembers, is done
+    // by MiOS AI.
+    if (browsersOwn) chooseMiOSAgent(win(), null);
+    // The tab may be new in this window.
+    showMiOSAgent(here());
+    if (!element.miosModel) return submitChatMessage.call(element, question);
+    return miosSignedIn(win()).then(signedIn => {
+      if (!signedIn) chooseMiOSAgent(win(), null);
+      return submitChatMessage.call(element, question);
+    });
+  };
+  // A new chat with the agent. The old one is in its own history, and the one with MiOS AI stays.
+  element.onCreateNewChatClick = () => {
+    if (!miosAgent(win())) {
+      onCreateNewChatClick.call(element);
+      return showMiOSAgent(here());
+    }
+    if (shown()) {
+      shown().miosForget();
+      shown().remove();
+    }
+    openMiOSAgent(here());
+  };
+  element.requestUpdate();
+
+  doc.addEventListener("showing", ({ composedTarget: list }) => {
+    const { host } = list.getRootNode();
+    if (!host || host.localName !== "input-model-select") return;
+    const agent = miosAgent(win());
+    offerMiOSAssistants(list, agent ? agent.address : element.miosModel, async address => {
+      const model = miosBuiltInModels().some(([choice]) => choice === address);
+      // MiOS AI answers until the person has signed in.
+      if (model) chooseMiOSAgent(win(), null);
+      if (model && !await miosSignedIn(win())) return;
+      if (model && miosAsked(element)) onCreateNewChatClick.call(element);
+      chooseMiOSAgent(win(), address);
+      if (!openMiOSAgent(here())) element.focusSmartbar();
+    }).classList.toggle("in-tab", here().id !== "ai-window-browser");
   }, true);
-  tabs.addEventListener("aiwindow-input-model-select:open-settings", event => {
+  doc.addEventListener("aiwindow-input-model-select:open-settings", event => {
     event.stopPropagation();
-    win.openTrustedLinkIn(miosConfigUrl, "tab");
+    win().openTrustedLinkIn(miosConfigUrl, "tab");
   }, true);
+  // The chats in this menu are those with MiOS AI.
+  doc.addEventListener("smartwindow-history-menu:open-chat", () => chooseMiOSAgent(win(), null), true);
 }
 
-function fillMiOSAssistantMenu(menu, win) {
-  if (menu._miosFilled) return;
-  menu._miosFilled = true;
-  menu.addEventListener("showing", () => offerMiOSAssistants(menu.shadowRoot.querySelector("panel-list"),
-    address => showMiOSAssistant(win, address)));
-  menu.addEventListener("aiwindow-input-model-select:open-settings", event => {
-    event.stopPropagation();
-    win.openTrustedLinkIn(miosConfigUrl, "tab");
-  });
-  // An assistant's page may ask for the microphone or a passkey, like the page of the selected tab.
-  const { chat } = win._miosPanels;
-  const { PopupNotifications } = win;
-  const { _isActiveBrowser } = PopupNotifications;
-  PopupNotifications._isActiveBrowser = page =>
-    (chat.shown && page === chat.web) || _isActiveBrowser.call(PopupNotifications, page);
-}
-
-// What the chat panel shows: the page of an assistant on the web, or MiOS AI without an address.
-function showMiOSAssistant(win, address) {
-  const panel = win._miosPanels.chat;
-  panel.web = address && miosWebPage(win, address);
-  panel.box.toggleAttribute("mios-web", Boolean(panel.web));
-  for (const page of panel.box.querySelectorAll(".mios-web > browser")) page.parentNode.hidden = page !== panel.web;
-  // It takes the focus only once it is laid out as visible.
-  panel.box.getBoundingClientRect();
-  panel.focus();
-}
-
-// The page is loaded when the person chooses it. Then it stays as it is while something else is shown.
-function miosWebPage(win, address) {
-  const panel = win._miosPanels.chat;
-  const known = [...panel.box.querySelectorAll(".mios-web > browser")].find(page => page.miosAddress === address);
-  if (known) return known;
+// The address of a page that people elsewhere can open too, or null: pages of this computer and its networks stay private,
+// whatever their names.
+async function miosPublicAddress(url) {
   const { GenAI } = ChromeUtils.importESModule("moz-src:///browser/components/genai/GenAI.sys.mjs");
-  const { name, iconUrl, header, queryParam = "q", supportAutoSubmit } = GenAI.chatProviders.get(address);
-  const pane = miosAdd(panel.box.querySelector(".sidebar-browser-stack"), "div", { className: "mios-web" });
+  const address = URL.canParse(url) && GenAI.getPageUrl({ currentURI: Services.io.newURI(String(url)) });
+  if (!address) return null;
+  const found = await new Promise(done => {
+    try {
+      Services.dns.asyncResolve(Services.io.newURI(address).asciiHost, Ci.nsIDNSService.RESOLVE_TYPE_DEFAULT, 0, null,
+        { onLookupComplete: (request, record) => done(record) }, Services.tm.mainThread, {});
+    } catch (e) { done(null); }
+  });
+  if (!found) return null;
+  found.QueryInterface(Ci.nsIDNSAddrRecord);
+  while (found.hasMore()) {
+    const ip = found.getNextAddrAsString();
+    const uri = Services.io.newURI(`http://${ip.includes(":") ? `[${ip}]` : ip}/`);
+    if (/^(127\.|0\.|::1?$)/.test(ip) || Services.io.hostnameIsLocalIPAddress(uri) || Services.io.hostnameIsSharedIPAddress(uri)) return null;
+  }
+  return address;
+}
+
+// A question with the addresses of the pages that are chosen in the question box.
+async function askMiOSAgent(place, agent, { text, contextMentions = [], contextPageUrl }) {
+  const chosen = [contextPageUrl, ...contextMentions.map(({ url }) => url)];
+  const pages = agent.local ? chosen : await Promise.all(chosen.map(miosPublicAddress));
+  const context = [...new Set(pages.filter(Boolean))].map(address => `<pageUrl>${address}</pageUrl>`);
+  const question = [String(text).trim(), ...context].join("\n\n");
+  // Its tab may be closed by now.
+  if (!place.isConnected) return;
+  const known = [...place.parentNode.querySelectorAll(":scope > .mios-web")].find(pane => pane.miosAddress === agent.address);
+  const pane = known || miosAgentPane(place, agent);
+  showMiOSAgent(place);
+  pane.miosAsk(question);
+}
+
+// Shows the page of the window's agent, with the person's login there, before anything is asked.
+function openMiOSAgent(place, focus = true) {
+  const agent = miosSmartWindow(place) && miosAgent(place.ownerDocument.defaultView);
+  if (!agent) return false;
+  let pane = [...place.parentNode.querySelectorAll(":scope > .mios-web")].find(known => known.miosAddress === agent.address);
+  if (!pane) {
+    pane = miosAgentPane(place, agent);
+    pane.miosOpen();
+  }
+  showMiOSAgent(place);
+  if (focus) miosGoTo(pane.querySelector("browser"));
+  return true;
+}
+
+// Runs in the page of an assistant. It looks for the text box and at nothing else, and tells when the page has become still.
+function miosPutQuestion() {
+  addMessageListener("mios-question", async function heard({ data: { key, way, question } }) {
+    removeMessageListener("mios-question", heard);
+    const page = content;
+    const { document } = page;
+    const wait = () => new Promise(next => page.setTimeout(next, 250));
+    if (way === "rest") {
+      let left = 20;
+      const changes = new page.MutationObserver(() => { left = 20; });
+      changes.observe(document.documentElement, { subtree: true, childList: true, characterData: true });
+      while (left--) await wait();
+      changes.disconnect();
+      sendAsyncMessage(key, "still");
+      return;
+    }
+    const find = () => [...document.querySelectorAll('#prompt-textarea, [contenteditable="true"], [role="textbox"], textarea')]
+      .find(box => box.checkVisibility({ visibilityProperty: true }) && box.clientWidth);
+    for (let i = 0; i < 40 && !find(); i++) await wait();
+    if (way === "look" || !find()) {
+      sendAsyncMessage(key, Boolean(find()));
+      return;
+    }
+    const plain = text => text.replace(/\s+/g, "");
+    const text = () => plain(find() ? find().value ?? find().textContent : "");
+    const draft = text();
+    page._autosent = false;
+    if (way === "send" && !draft && !("value" in find())) {
+      // The browser's auto-submit knows only boxes of rich text, and does this once in a page. Here the conversation goes on.
+      try { await page.windowGlobalChild.getActor("GenAI").autoSubmitClick({ promptText: question }); } catch (e) {}
+      for (let i = 0; i < 8 && page._autosent && text(); i++) await wait();
+      if (page._autosent && !text()) {
+        sendAsyncMessage(key, "sent");
+        return;
+      }
+    }
+    const box = find();
+    if (box) {
+      box.focus();
+      if (!text().includes(plain(question))) {
+        if (draft && "value" in box) box.selectionStart = box.value.length;
+        else if (draft) document.getSelection().collapse(box, box.childNodes.length);
+        document.execCommand("insertText", false, (draft ? "\n" : "") + question);
+      }
+      if (way === "send" && !draft && !page._autosent) {
+        await wait();
+        box.dispatchEvent(new page.KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true }));
+        for (let i = 0; i < 8 && text(); i++) await wait();
+        if (!text()) {
+          sendAsyncMessage(key, "sent");
+          return;
+        }
+      }
+    }
+    sendAsyncMessage(key, "typed");
+  });
+}
+
+// The page of an assistant on the web, with the person's login there. It gets a question as the browser's own chat does it:
+// in its address, or through the browser's "auto-submit" into its text box.
+function miosAgentPane(place, agent) {
+  const doc = place.ownerDocument;
+  const win = doc.defaultView;
+  const { address, name, iconUrl, id, header, queryParam = "q", supportAutoSubmit, maxLength } = agent;
+  place.parentNode.classList.add("mios-agents");
+  const pane = Object.assign(miosAdd(place.parentNode, "div", { className: "mios-web" }), { miosAddress: address });
   const row = miosAdd(pane, "div", { className: "mios-panel-header" });
   const back = miosAdd(row, "button", { type: "button", title: "Back to " + miosChatName });
   miosAdd(back, "img", { src: "chrome://browser/skin/back.svg", alt: "" });
   back.append(miosChatName);
-  back.addEventListener("click", () => showMiOSAssistant(win, null));
+  back.addEventListener("click", () => {
+    chooseMiOSAgent(win, null);
+    miosSmartWindow(place).focusSmartbar();
+  });
   miosAdd(row, "img", { src: iconUrl, alt: "" });
-  miosAdd(row, "span", { textContent: name, title: name });
-  const ask = miosAdd(row, "button", { type: "button", title: "Summarize the open page with " + name });
-  miosAdd(ask, "img", { src: "chrome://browser/content/aiwindow/assets/smart-page-16.svg", alt: ask.title });
-  row.append(miosPinButton(win.document, panel));
-
-  const page = Object.assign(win.document.createXULElement("browser"), { miosAddress: address });
+  miosAdd(row, "span", { textContent: agent.short, title: name });
+  if (place.id === "ai-window-browser") {
+    const { GenAI } = ChromeUtils.importESModule("moz-src:///browser/components/genai/GenAI.sys.mjs");
+    const include = miosAdd(row, "button", { type: "button", title: "Summarize the open page with " + name });
+    miosAdd(include, "img", { src: "chrome://browser/content/aiwindow/assets/smart-page-16.svg", alt: include.title });
+    include.addEventListener("click", () => GenAI.summarizeCurrentPage(win, "footer"));
+    row.append(miosPinButton(doc, win._miosPanels.chat));
+  }
+  const note = miosAdd(pane, "div", { className: "mios-note", hidden: true });
+  const words = miosAdd(note, "span");
+  const close = miosAdd(note, "button", { type: "button", title: "Close" });
+  miosAdd(close, "img", { src: "chrome://global/skin/icons/close.svg", alt: close.title });
+  close.addEventListener("click", () => say(""));
+  let leaves = "";
+  const say = text => {
+    words.textContent = text;
+    note.hidden = !text;
+  };
+  const tellMore = text => say([leaves, text].filter(Boolean).join(" "));
+  const page = doc.createXULElement("browser");
   for (const [key, value] of Object.entries({ type: "content", remote: "true", maychangeremoteness: "true",
     messagemanagergroup: "chatbot-browser", disableglobalhistory: "true",
     nodefaultsrc: "true", context: "contentAreaContextMenu", tooltip: "aHTMLTooltip", autocompletepopup: "PopupAutoComplete" })) {
@@ -2058,25 +2964,197 @@ function miosWebPage(win, address) {
   }
   pane.append(page);
   page.addEventListener("oop-browser-crashed", () => {
+    const inView = !pane.hidden;
     pane.remove();
-    if (panel.web === page) showMiOSAssistant(win, null);
+    if (inView) chooseMiOSAgent(win, null);
   });
-  const load = (url, headers) => page.fixupAndLoadURIString(url,
-    { headers, triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}) });
-  load(address);
+  // Such a page is made for a phone at least.
+  new win.ResizeObserver(() => { page.fullZoom = Math.min(Math.max(pane.clientWidth / 360, 0.67), 1); }).observe(pane);
 
-  // The browser's own "Summarize page", for this assistant. Nothing else tells it about a page.
-  const summarize = { __proto__: GenAI, handleAskChat(question, context) {
-    const text = this.buildChatPrompt(question, context, win.document);
+  // A question is for the assistant's own pages, not for others of its company. Where its address leads to is one of them.
+  const home = Services.io.newURI(address);
+  const sites = new Set([home.asciiHostPort]);
+  const atHome = () => (agent.local || /^https:/.test(page.currentURI.spec)) && sites.has(page.currentURI.asciiHostPort);
+  let opening = false;
+  // The question that waits for a text box, and the page that it was last looked for in.
+  let asked = null;
+  let turn = 0;
+  const tell = (way, question) => new Promise(done => {
+    const { messageManager } = page;
+    const key = "mios-question-" + Services.uuid.generateUUID();
+    messageManager.addMessageListener(key, function heard({ data }) {
+      messageManager.removeMessageListener(key, heard);
+      done(data);
+    });
+    messageManager.loadFrameScript("data:application/javascript," + encodeURIComponent(`(${miosPutQuestion})()`), false);
+    messageManager.sendAsyncMessage("mios-question", { key, way, question });
+  });
+  const open = question => {
     const url = new URL(address);
-    const headers = header && Cc["@mozilla.org/io/string-input-stream;1"].createInstance(Ci.nsIStringInputStream);
-    if (header) headers.setByteStringData(header + ": " + encodeURIComponent(text) + "\r\n");
-    else if (!supportAutoSubmit) url.searchParams.set(queryParam, text);
-    load(url.href, headers);
-    if (supportAutoSubmit) this.setupAutoSubmit(page, text, context);
-  } };
-  ask.addEventListener("click", () => summarize.summarizeCurrentPage(win, "footer"));
-  return page;
+    const inAddress = !supportAutoSubmit && encodeURIComponent(question).length <= maxLength;
+    let headers;
+    if (inAddress && header) {
+      headers = Cc["@mozilla.org/io/string-input-stream;1"].createInstance(Ci.nsIStringInputStream);
+      headers.setByteStringData(header + ": " + encodeURIComponent(question) + "\r\n");
+    } else if (inAddress) {
+      url.searchParams.set(queryParam, question);
+    }
+    asked = { question, inAddress };
+    opening = true;
+    page.fixupAndLoadURIString(url.href,
+      { headers, triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}) });
+  };
+  // The note is there until the first answer is.
+  const answered = async () => {
+    const here = turn;
+    if (await tell("rest") && here === turn) say("");
+  };
+  const send = async () => {
+    if (!atHome()) return;
+    if (!asked) {
+      if (!note.hidden) answered();
+      return;
+    }
+    const here = ++turn;
+    const { question, inAddress } = asked;
+    const found = await tell("look");
+    if (here !== turn) return;
+    if (!found) {
+      asked.inAddress = false;
+      tellMore("Sign in here if " + name + " asks for it. Then your question is sent.");
+      return;
+    }
+    // From here on the question is in the page, once.
+    asked = null;
+    tellMore("");
+    let way = "send";
+    // A conversation has an address of its own. Without one the page did not take the question.
+    const before = page.currentURI.filePath;
+    const taken = () => /\/(?=[^/]*\d)[^/]{8,}$/.test(page.currentURI.filePath);
+    const wait = async done => {
+      for (let i = 0; i < 12 && !done(); i++) await new Promise(next => doc.defaultView.setTimeout(next, 500));
+      return done();
+    };
+    if (inAddress) {
+      if (await wait(taken)) return answered();
+      way = "type";
+    }
+    // A slow page sends it a moment later by itself.
+    if (await tell(way, question) === "typed" && !await wait(() => taken() && page.currentURI.filePath !== before)) {
+      tellMore("Your question is in the text box of " + name + ". Press Enter to send it.");
+    } else {
+      answered();
+    }
+  };
+  pane.miosWatch = {
+    QueryInterface: ChromeUtils.generateQI(["nsIWebProgressListener", "nsISupportsWeakReference"]),
+    onStateChange(progress, request, flags) {
+      const { STATE_STOP, STATE_IS_DOCUMENT } = Ci.nsIWebProgressListener;
+      if (!progress.isTopLevel || !(flags & STATE_STOP) || !(flags & STATE_IS_DOCUMENT)) return;
+      if (opening && request instanceof Ci.nsIChannel && request.originalURI.asciiHostPort === home.asciiHostPort) {
+        opening = false;
+        sites.add(request.URI.asciiHostPort);
+      } else if (asked) {
+        // After a sign-in the address may have lost the question.
+        asked.inAddress = asked.inAddress && new URL(page.currentURI.spec).searchParams.has(queryParam);
+      }
+      send();
+    },
+    // A sign-in can end without a new document.
+    onLocationChange(progress, request, uri, flags) {
+      if (last && progress.isTopLevel && atHome()) Services.prefs.setStringPref(last, page.currentURI.spec);
+      if (progress.isTopLevel && flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT) send();
+    }
+  };
+  page.addProgressListener(pane.miosWatch, Ci.nsIWebProgress.NOTIFY_STATE_DOCUMENT | Ci.nsIWebProgress.NOTIFY_LOCATION);
+
+  // The side panel goes on with the page it had, also after a restart.
+  const last = place.id === "ai-window-browser" && "mios.portal.assistants.page." + id;
+  pane.miosForget = () => last && Services.prefs.clearUserPref(last);
+  pane.miosOpen = () => {
+    opening = true;
+    const known = last && Services.prefs.getStringPref(last, "");
+    const same = URL.canParse(known) && new URL(known).origin === new URL(address).origin;
+    page.fixupAndLoadURIString(same ? known : address, { triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}) });
+  };
+  pane.miosAsk = question => {
+    const told = Services.prefs.getStringPref("mios.portal.assistants.told", "").split(",");
+    leaves = agent.local || told.includes(id) ? "" :
+      "This leaves your computer for " + name + ": questions, chosen text and page addresses.";
+    if (leaves) Services.prefs.setStringPref("mios.portal.assistants.told", [...told, id].filter(Boolean).join(","));
+    tellMore("");
+    if (asked) question = asked.question + "\n\n" + question;
+    if (atHome()) {
+      asked = { question };
+      send();
+    } else {
+      open(question);
+    }
+    // The answer comes there.
+    miosGoTo(page);
+  };
+  return pane;
+}
+
+// In a window, and for what is asked with the browser's own menus ("Ask ..." for selected text).
+function offerMiOSAgents(win) {
+  const { GenAI } = ChromeUtils.importESModule("moz-src:///browser/components/genai/GenAI.sys.mjs");
+  const { AIWindowUI } = ChromeUtils.importESModule("moz-src:///browser/components/aiwindow/ui/modules/AIWindowUI.sys.mjs");
+  const { SessionStore } = ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/SessionStore.sys.mjs");
+  const offer = () => miosSmartWindowPlaces(win).forEach(place => {
+    giveMiOSAgent(place);
+    offerMiOSAgent(place);
+  });
+  win.addEventListener("ai-window:connected", offer);
+  win.addEventListener("ai-window:opened-conversation", offer);
+  offer();
+  // A tab that goes on to another page leaves the assistant behind, and finds it again when it comes back.
+  win.gBrowser.addTabsProgressListener({ onLocationChange(place, progress) { if (progress.isTopLevel) showMiOSAgent(place); } });
+  // A window that comes back has its agent again.
+  const again = () => {
+    chooseMiOSAgent(win, SessionStore.getCustomWindowValue(win, "mios-agent") || null);
+    offer();
+  };
+  win.addEventListener("SSWindowStateReady", again);
+  again();
+  // An assistant's page may ask for the microphone or a passkey, like the page of the selected tab.
+  const { PopupNotifications } = win;
+  const { _isActiveBrowser } = PopupNotifications;
+  PopupNotifications._isActiveBrowser = page => {
+    const pane = page.closest(".mios-web:not([hidden])");
+    if (!pane) return _isActiveBrowser.call(PopupNotifications, page);
+    return pane.parentNode.contains(win.gBrowser.selectedBrowser) || (win._miosPanels.chat.shown && win._miosPanels.chat.box.contains(pane));
+  };
+
+  // The same question box over selected text.
+  win.addEventListener("popupshowing", ({ target }) => {
+    const provider = target.id === "chat-shortcuts-options-panel" && miosAskedName(win);
+    const box = provider && target.querySelector("textarea");
+    if (box) win.document.l10n.setAttributes(box, "genai-input-ask-provider", { provider });
+  }, true);
+
+  if (GenAI.miosAgents) return;
+  GenAI.miosAgents = true;
+  const { handleAskChat, buildAskChatMenu } = GenAI;
+  GenAI.handleAskChat = async function(question, context) {
+    const asking = context.window.browsingContext.topChromeWindow;
+    let agent = miosAgent(asking);
+    // Nobody outside can open a page of this computer: MiOS AI is asked about it.
+    if (miosAskedName(asking) && !(miosAgent(asking) || {}).local && context.contentType === "page" && !await miosPublicAddress(context.pageUrl)) agent = chooseMiOSAgent(asking, null);
+    if (!agent) return handleAskChat.call(this, question, context);
+    await this.prepareChatPromptPrefix();
+    const text = this.buildChatPrompt(question, context, asking.document);
+    await AIWindowUI.openSidebar(asking);
+    askMiOSAgent(asking.document.getElementById(AIWindowUI.BROWSER_ID), agent, { text });
+  };
+  GenAI.buildAskChatMenu = function(menu, from) {
+    const built = buildAskChatMenu.call(this, menu, from);
+    const provider = miosAskedName(menu.ownerDocument.defaultView);
+    if (provider && from.source !== "tool") {
+      menu.ownerDocument.l10n.setAttributes(menu, "genai-menu-ask-provider-2", { provider });
+    }
+    return built;
+  };
 }
 
 function allowSidebarInSmartWindow(win) {
@@ -2135,6 +3213,58 @@ function hydrateChatSidebar(win) {
   }
 }
 
+// A window that comes back has the panels pinned that were pinned when it was closed.
+function keepPinnedPanels(win) {
+  const { SessionStore } = ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/SessionStore.sys.mjs");
+  const panels = Object.entries(win._miosPanels).filter(([, panel]) => panel && panel.pin);
+  const save = () => SessionStore.setCustomWindowValue(win, "mios-pinned",
+    panels.filter(([, panel]) => panel.pinned).map(([name]) => name).join(","));
+  for (const [, panel] of panels) {
+    const { pin, hide } = panel;
+    panel.pin = value => { pin(value); save(); };
+    panel.hide = () => {
+      const { pinned } = panel;
+      hide();
+      if (pinned) save();
+    };
+  }
+  const again = () => {
+    const pinned = SessionStore.getCustomWindowValue(win, "mios-pinned").split(",");
+    for (const [name, panel] of panels) {
+      if (!pinned.includes(name) || panel.pinned) continue;
+      panel.wanted = true;
+      panel.pin(true);
+      panel.show();
+    }
+  };
+  win.addEventListener("SSWindowStateReady", again);
+  again();
+}
+
+// A window that comes back has the conversation again that its chat showed when it was closed. A new chat that is still
+// empty is kept as such: the window then comes back with an empty chat, and the conversation stays in the history.
+function keepMiOSConversation(win) {
+  const { SessionStore } = ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/SessionStore.sys.mjs");
+  const { AIWindow } = ChromeUtils.importESModule("moz-src:///browser/components/aiwindow/ui/modules/AIWindow.sys.mjs");
+  const { AIWindowUI } = ChromeUtils.importESModule("moz-src:///browser/components/aiwindow/ui/modules/AIWindowUI.sys.mjs");
+  const chat = () => AIWindowUI.getAiWindowElement(win, win.document.getElementById(AIWindowUI.BROWSER_ID));
+  const save = async () => {
+    const shown = (await chat())?.conversation;
+    SessionStore.setCustomWindowValue(win, "mios-conversation", shown?.messageCount ? shown.id : "");
+  };
+  for (const name of ["ai-window:opened-conversation", "ai-window:conversation-changed"]) win.addEventListener(name, save);
+  const again = async () => {
+    const id = SessionStore.getCustomWindowValue(win, "mios-conversation");
+    if (!id) return;
+    const element = await chat();
+    if (!element || element.conversationId === id) return;
+    const conversation = await AIWindow.chatStore.findConversationById(id);
+    if (conversation?.messageCount) element.openConversation(conversation);
+  };
+  win.addEventListener("SSWindowStateReady", () => again().catch(e => Cu.reportError("mios-autoconfig: conversation: " + e)));
+  again().catch(e => Cu.reportError("mios-autoconfig: conversation: " + e));
+}
+
 // The browser's own ways to its sidebars (keys, menus, the tab panel's buttons) show and hide the two panels.
 function routeSidebarToPanels(win) {
   const sc = win.SidebarController;
@@ -2160,7 +3290,8 @@ function routeSidebarToPanels(win) {
   };
   sc.hide = options => {
     hide.call(sc, options);
-    chat.hide();
+    // The browser closes its sidebar by itself too, like after a restart. A pinned panel stays.
+    if (!chat.pinned || !options || options.dismissPanel !== false) chat.hide();
   };
   sc.toggle = async (view = current(), trigger) => {
     // The tab panel asks for a view; a key also closes the one that is shown.
@@ -2170,24 +3301,62 @@ function routeSidebarToPanels(win) {
     return open(chat);
   };
   sc.handleToolbarButtonClick = async () => tabs.shown ? tabs.hide() : open(tabs);
-  tabs.opening = () => { sc._state.launcherExpanded = true; };
+  // Zen's tab panel is its own sidebar, which has no launcher to expand.
+  tabs.opening = () => { if (sc._state) sc._state.launcherExpanded = true; };
   tabs.opening();
+  keepPinnedPanels(win);
+  // The chat's key and button below are set up even when the conversation cannot be brought back.
+  try { keepMiOSConversation(win); } catch (e) { Cu.reportError("mios-autoconfig: conversation: " + e); }
   // The chat's key and button.
   const { AIWindowUI } = ChromeUtils.importESModule(
     "moz-src:///browser/components/aiwindow/ui/modules/AIWindowUI.sys.mjs"
   );
   AIWindowUI.toggleSidebar = other => other.SidebarController.toggle(chatView);
-  // A question that comes from the page (a selection, "Summarize page") is for MiOS AI and shows the panel too.
-  AIWindowUI.isSidebarOpen = other =>
-    Boolean(other && other._miosPanels && other._miosPanels.chat.shown && !other._miosPanels.chat.web);
+  // A question that comes from the page (a selection, "Summarize page") shows the panel too.
+  AIWindowUI.isSidebarOpen = other => Boolean(other && other._miosPanels && other._miosPanels.chat.shown);
   AIWindowUI.openSidebar = async (other, conversation) => {
     if (!other._miosPanels) return;
-    if (other._miosPanels.chat.web) showMiOSAssistant(other, null);
     if (!AIWindowUI.isSidebarOpen(other)) await other.SidebarController.toggle(chatView);
     const element = await AIWindowUI.getAiWindowElement(other, other.document.getElementById(AIWindowUI.BROWSER_ID));
     if (element && conversation) element.openConversation(conversation);
   };
   AIWindowUI.closeSidebar = () => {};
+}
+
+// Zen's own ways of laying out a window give way to the MiOS panels ([desktop.portal.gecko.layout]): its sidebar is the
+// tab panel, the page has the whole window under the panels, and the Portal is home. The person may change them.
+if (miosOnZen) {
+  for (const [name, value] of [
+    ["browser.startup.homepage", miosHomeUrl],
+    ["browser.startup.page", 1],
+    ["mios.portal.chat.end", @MIOS:desktop.portal.gecko.layout.chat_at_end@],
+    ["browser.ml.chat.sidebar", true],
+    ["browser.tabs.allow_transparent_browser", @MIOS:desktop.portal.gecko.layout.transparent_content@],
+    ["zen.tabs.vertical", @MIOS:desktop.portal.gecko.layout.vertical_tabs@],
+    ["zen.tabs.vertical.right-side", !@MIOS:desktop.portal.gecko.layout.chat_at_end@],
+    ["zen.view.use-single-toolbar", true],
+    ["zen.view.sidebar-expanded", true],
+    ["zen.view.compact.animate-sidebar", false],
+    ["zen.view.compact.show-sidebar-and-toolbar-on-hover", false],
+    ["zen.view.hide-window-controls", @MIOS:desktop.portal.gecko.layout.hide_window_controls@],
+    ["zen.theme.content-element-separation", 0],
+    // Dark, as the glass is (the Portal build's prefs file has the same).
+    ["ui.systemUsesDarkTheme", 1],
+    ["layout.css.prefers-color-scheme.content-override", 0],
+    // The chat panel is Smart Window on MiOS AI, as the Portal build's policies.json has it.
+    ["browser.ml.enable", true],
+    ["browser.smartwindow.enabled", @MIOS:desktop.portal.gecko.ai.smart_window@],
+    ["browser.smartwindow.memories.generateFromConversation", @MIOS:desktop.portal.gecko.ai.memories@],
+    ["browser.smartwindow.memories.generateFromHistory", @MIOS:desktop.portal.gecko.ai.memories@],
+    ["browser.ml.chat.enabled", @MIOS:desktop.portal.gecko.ai.chat_enabled@],
+    ["browser.ml.chat.provider", miosChatUrl],
+    ["browser.ml.chat.shortcuts", @MIOS:desktop.portal.gecko.ai.chat_shortcuts@]
+  ]) {
+    try { defaultPref(name, value); } catch (e) { Cu.reportError("mios-autoconfig: Zen default " + name + ": " + e); }
+  }
+  for (const name of ["browser.smartwindow.endpoint", "browser.smartwindow.customEndpoint"]) {
+    try { lockPref(name, miosInferenceEndpoint); } catch (e) { Cu.reportError("mios-autoconfig: Zen lock " + name + ": " + e); }
+  }
 }
 
 try {
@@ -2207,15 +3376,18 @@ try {
       }
     }`)), sheets.USER_SHEET);
   sheets.loadAndRegisterSheet(Services.io.newURI("data:text/css," + encodeURIComponent(miosAssistantSheet)), sheets.USER_SHEET);
+  if (miosBuiltIn) Services.obs.addObserver(allowMiOSBuiltIn, "profile-after-change");
   Services.obs.addObserver(hydrateMainWindowChrome, "browser-window-before-show");
   Services.obs.addObserver(win => {
     try {
       ensureMiOSSmartWindowSubsystem();
       allowSidebarInSmartWindow(win);
-      win.document.documentElement.setAttribute("ai-window", "true");
+      // In Zen the address bar is Zen's own, and a Smart Window would make it the chat's question box.
+      if (!miosZenWindow(win)) win.document.documentElement.setAttribute("ai-window", "true");
       routeSidebarToPanels(win);
-      hydrateSidebarFooter(win);
-      offerMiOSAssistantsInTabs(win);
+      // Zen's footer is hydrated with its window (hydrateZenChrome).
+      if (!miosZenWindow(win)) hydrateSidebarFooter(win);
+      offerMiOSAgents(win);
       ChromeUtils.importESModule("moz-src:///browser/components/aiwindow/ui/modules/AIWindow.sys.mjs").AIWindow._startSchedulers();
     } catch (e) {
       Cu.reportError("mios-autoconfig: window startup hook: " + e);

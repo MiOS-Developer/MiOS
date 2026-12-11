@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4673,
+  "total_files_scanned": 4635,
   "total_metadata_entries": 3781,
-  "total_hints": 3774,
-  "total_functions_indexed": 2963,
-  "total_related_links": 8110,
+  "total_hints": 3773,
+  "total_functions_indexed": 2986,
+  "total_related_links": 8131,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -4237,7 +4237,7 @@
     },
     {
       "path": "field/loopback.cfg",
-      "hint": "Ventoy/GRUB loopback multiboot menu TEMPLATE; @@DATA_LABEL@@/@@REPO_LABEL@@ substituted from mios.toml [cat.data_partition].label / [cat.repo_partition].label by installation/stage-mios-repo.sh. Boots the staged self-contained Anaconda-bootc MiOS.iso (IMMUTABLE bootc image), NOT plain mutable Fedora.",
+      "hint": "Ventoy/GRUB loopback multiboot menu TEMPLATE; @@DATA_LABEL@@/@@REPO_LABEL@@ substituted from mios.toml [field.data_partition].label / [field.repo_partition].label by installation/stage-mios-repo.sh. Boots the staged self-contained Anaconda-bootc MiOS.iso (IMMUTABLE bootc image), NOT plain mutable Fedora.",
       "related": [
         "usr/share/mios/mios.toml",
         "installation/stage-mios-repo.sh",
@@ -7853,26 +7853,8 @@
       "has_shebang": true
     },
     {
-      "path": "tests/test-audio-stream-whisper.sh",
-      "hint": "Verification wrapper for WebRTC streaming audio ingress and streaming Whisper STT bridge (task_477, task_2710).",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/ch78-streaming-audio-whisper.md",
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "tests/test-audio-tts-piper.py",
       "hint": "Verification suite for concurrent streaming Piper/Kokoro TTS audio synthesis and PipeWire buffer feeder (task_478, task_2711).",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/ch79-streaming-tts-piper.md",
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tests/test-audio-tts-piper.sh",
-      "hint": "Verification wrapper for concurrent streaming Piper/Kokoro TTS audio synthesis and PipeWire buffer feeder (task_478, task_2711).",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/ch79-streaming-tts-piper.md",
@@ -8097,18 +8079,6 @@
       "functions": [
         "LauncherTest"
       ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tests/test-cat-launcher.py",
-      "hint": "Automated unit test suite for WS-CAT tri-launcher hardening and staging separation.",
-      "related": [
-        "usr/libexec/mios/cat/launcher.py",
-        "usr/share/doc/mios/manual/ch02-installation-and-deployment.md"
-      ],
-      "functions": [],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -10942,6 +10912,24 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-nanokvm-render.py",
+      "hint": "Gate for usr/libexec/mios/mios-nanokvm-render: the NanoKVM AI Mode config it renders from mios.toml",
+      "related": [
+        "usr/libexec/mios/mios-nanokvm-render",
+        "usr/share/mios/mios.toml",
+        "usr/libexec/mios/mios-sync-theme"
+      ],
+      "functions": [
+        "load_renderer",
+        "design_expected",
+        "panel_glass_expected",
+        "RenderTests"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-nat-traversal.py",
       "hint": "Unit tests for MiOS Tiered NAT Traversal Engine (UPnP, STUN, DERP relay).",
       "related": [],
@@ -11477,9 +11465,17 @@
         "Root",
         "TestRender",
         "TestSidePanels",
+        "TestPanelPlaces",
+        "TestTerminalStrip",
+        "TestFillMode",
+        "TestPanelResize",
+        "TestPortalGlass",
+        "TestPortalPage",
         "TestChatAnswers",
         "TestBrowserFeatures",
+        "TestBuiltInModels",
         "TestWebAssistants",
+        "TestZenPortal",
         "TestGate",
         "TestStage"
       ],
@@ -13654,17 +13650,6 @@
       "has_shebang": true
     },
     {
-      "path": "tools/fix-token-input.ps1",
-      "hint": "A migration script that replaces a broken manual ReadKey loop with Read-Host -MaskInput in mios-build-local.ps1 to ensure pasted tokens are correctly captured in PowerShell 7.x.",
-      "related": [
-        "mios-build-local"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "tools/get-secureboot-ovmf.sh",
       "hint": "Locates enrolled OVMF Secure Boot varstores by CONTENT (bounded EDK2 variable-store parser) across all known layouts, checks each CODE/VARS pair against qemu firmware descriptors and offers a verification-gated repair menu.",
       "related": [
@@ -13724,24 +13709,6 @@
     {
       "path": "tools/lib/generate-sbom.py",
       "hint": "Parses mios.toml to generate MiOS-SBOM.csv, aggregating package metadata, Quadlet image references, and environment defaults to provide a comp...",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/lib.md",
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tools/lib/path-refactor.py",
-      "hint": "Refactors hardcoded MiOS system paths into environment variable constants (e.g., ${MIOS_LOG_DIR}) in configuration files while preserving comm...",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/lib.md",
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tools/lib/quote-mios.py",
-      "hint": "A utility script that uses regex to wrap the \"MiOS\" proper noun in single quotes in documentation and config files to ensure legal-attribution co...",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/lib.md",
@@ -21280,7 +21247,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
-      "hint": "The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session`, its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and a plain list of the services for a browser without JavaScript. Never sends a credential, identity file or probe list to the browser.",
+      "hint": "The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session` (a [nanokvm].devices host: its AI Mode and NanoKVM viewer https pages instead), its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and a plain list of the services for a browser without JavaScript. Never sends a credential, identity file or probe list to the browser.",
       "related": [
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
         "/usr/lib/mios/agent-pipe/mios_pipe/portal_status.py",
@@ -21289,11 +21256,13 @@
         "src/mios-rs/miosd/src/sessions.rs (miosd sessions --publish)",
         "/usr/lib/mios/agent-pipe/test_mios_portal_home.py",
         "/usr/share/mios/mios.toml",
-        "mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions]"
+        "mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions] [nanokvm]"
       ],
       "functions": [
         "home_config",
         "ssot_facts",
+        "nanokvm_devices",
+        "nanokvm_desktops",
         "glass_tokens",
         "boot_payload",
         "shell_html",
@@ -22533,6 +22502,18 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/test_mios_agent_relay_dir.py",
+      "hint": null,
+      "related": [
+        "/usr/libexec/mios/mios-mcp-server",
+        "/usr/share/mios/mios.toml [mcp.agents]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_agent_tui.py",
@@ -24772,7 +24753,7 @@
     },
     {
       "path": "usr/lib/mios/ts/portal/desktops.ts",
-      "hint": "MiOS Portal desktop launch options: turns the [remote.sessions] targets `miosd remote-session resolve` returns (or, without the catalogue, `mios-rdp windows-sessions` options) into ordered open actions -- the client's default app (rdp://, moonlight://, steam://), a generated .rdp file, or a Guacamole browser stream -- with the stream first, the console reconnect next and any option that disconnects someone last, behind its warning; and the host's IDE (code-server) tile.",
+      "hint": "MiOS Portal desktop launch options: turns the [remote.sessions] targets `miosd remote-session resolve` returns (or, without the catalogue, `mios-rdp windows-sessions` options) into ordered open actions -- the client's default app (rdp://, moonlight://, steam://), a generated .rdp file, or a Guacamole browser stream, or a [nanokvm] device's own https pages (its AI Mode and the NanoKVM viewer) -- with the stream first, the console reconnect next and any option that disconnects someone last, behind its warning; and the host's IDE (code-server) tile.",
       "related": [
         "/usr/lib/mios/ts/portal/facts.ts",
         "/usr/lib/mios/ts/portal/render.ts",
@@ -26696,6 +26677,20 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-llm-distributed.service",
+      "hint": "Proof-gated native distributed llama.cpp server: shared-prepare admits this host's pool (root, ExecStartPre), then mios-gen distributed-inference serve runs the OpenAI-compatible endpoint as the operator account over llama-rpc-server workers.",
+      "related": [
+        "usr/share/mios/llamacpp/native/README.md",
+        "llama-rpc-server.service",
+        "mios-operator-identity.service",
+        "mios-shared-inference-proof.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-llm-heavy.service.d/50-blade-gpu-serving.conf",
       "hint": "GENERATED systemd capability drop-in for MiOS (WS-BLADE). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins.",
       "related": [],
@@ -27091,6 +27086,30 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-primary-inference-proof.service",
+      "hint": "Oneshot that proves the native primary llama.cpp process is actually serving (mios-gen distributed-inference primary-proof --apply) and records the proof under /run/mios/inference.",
+      "related": [
+        "mios-primary-inference-proof.timer",
+        "mios-llm-heavy.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-primary-inference-proof.timer",
+      "hint": "Re-runs mios-primary-inference-proof every [ai.engine_policy] primary probe interval so the primary process proof stays current.",
+      "related": [
+        "mios-primary-inference-proof.service",
+        "timers.target"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-pstore.service",
       "hint": "Systemd oneshot that extracts and purges persistent pstore/ramoops kernel crash buffers at boot for post-mortem forensics.",
       "related": [
@@ -27227,6 +27246,30 @@
       "related": [
         "/usr/libexec/mios/mios-shared-data",
         "usr/share/mios/mios.toml [storage.shared]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-shared-inference-proof.service",
+      "hint": "Oneshot that refreshes the root-signed lease for the one admitted shared native inference pool (mios-gen distributed-inference shared-proof --apply), only on a host with a shared binding.",
+      "related": [
+        "mios-shared-inference-proof.timer",
+        "mios-llm-distributed.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-shared-inference-proof.timer",
+      "hint": "Re-runs mios-shared-inference-proof every [llamacpp.sharing] probe interval so the shared pool lease stays current.",
+      "related": [
+        "mios-shared-inference-proof.service",
+        "timers.target"
       ],
       "functions": [],
       "doc": null,
@@ -27740,7 +27783,7 @@
     },
     {
       "path": "usr/lib/systemd/system/mios-wsl-kms.service",
-      "hint": "Loads the MiOS-built vkms modules for the running WSL kernel ([wsl2.kernel]) and writes the udev rule that names the virtual KMS card with [wsl2.kernel].device_alias, so the operator's headless MiOS desktop (mios-wsl-desktop.service) has its DRM device on MiOS-DEV. WSL guests only.",
+      "hint": "Loads the MiOS-built vkms modules for the running WSL kernel ([wsl2.kernel]) and writes the udev rule that names the virtual KMS card with [desktop.hyprland.hardware_profiles.igpu].device, so the operator's headless MiOS desktop (mios-wsl-desktop.service) has its DRM device on MiOS-DEV. WSL guests only.",
       "related": [
         "usr/share/mios/mios.toml",
         "tools/native/mios-gen/src/wsl_kernel.rs",
@@ -29414,18 +29457,6 @@
       "has_shebang": true
     },
     {
-      "path": "usr/libexec/mios/cat/launcher.py",
-      "hint": "MiOS-Cat tri-launcher hardening and repo vs mutable data path staging.",
-      "related": [
-        "tests/test-cat-launcher.py",
-        "usr/share/doc/mios/manual/ch02-installation-and-deployment.md"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "usr/libexec/mios/ceph-bootstrap.sh",
       "hint": "Starts CephFS on this machine from [storage.cephfs]: one small monitor, manager, storage daemon and metadata server. `check` changes nothing; a second run continues where the first stopped.",
       "related": [],
@@ -29813,7 +29844,7 @@
     },
     {
       "path": "usr/libexec/mios/deploy/usb_format.py",
-      "hint": "MiOS-Cat USB hybrid GPT/MBR partition formatter with FAT32 EFI + exFAT Data",
+      "hint": "MiOS-Field USB hybrid GPT/MBR partition formatter with FAT32 EFI + exFAT Data",
       "related": [
         "tests/test-usb-format.py",
         "usr/share/mios/mios.toml",
@@ -31437,17 +31468,6 @@
         "mios-computer-use",
         "mios-oscontrol-server",
         "mios-token"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "usr/libexec/mios/mios-conductor",
-      "hint": "stub",
-      "related": [
-        "stub"
       ],
       "functions": [],
       "doc": null,
@@ -33119,6 +33139,30 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-nanokvm-render",
+      "hint": "Renders the NanoKVM AI Mode panel's config (/etc/mios/nanokvm-ai.json on the device) from the layered mios.toml [nanokvm] / [nanokvm.ai_mode] SSOT plus the tailnet view (tailscale status --json): endpoint failover list, vision/chat models ([ai]), theme ([colors]), title, port, limits. --push installs it on each [nanokvm].devices host over ssh, keeping the device-only vision_fallback (its key never leaves the device) unless vision_fallback_allowed is false.",
+      "related": [
+        "/usr/share/mios/mios.toml",
+        "/usr/lib/mios/mios_toml.py",
+        "/usr/share/doc/mios/guides/nanokvm-ai-mode.md"
+      ],
+      "functions": [
+        "render",
+        "ui_tokens",
+        "panel_glass",
+        "motion_tokens",
+        "portal_links",
+        "terminal",
+        "endpoints",
+        "peers_from_status",
+        "push",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-netflowd",
       "hint": "In-kernel eBPF network flow collector daemon and summary stream processor (task_455).",
       "related": [],
@@ -33539,7 +33583,7 @@
     },
     {
       "path": "usr/libexec/mios/mios-portal-probe",
-      "hint": "MiOS-Portal live probe: launches an isolated headless MiOS-Portal (temporary profile, its own memory-capped user scope, Marionette) and checks (layout) the sketch layout against [desktop.portal.gecko.layout] with per-state screenshots and DOM geometry, (beyond) that what comes next in a page lies under its pinned panels, or (egress) that no DNS lookup or socket leaves loopback, tracking every process of the scope's cgroup (the real firefox-bin and its children, never a wrapper PID).",
+      "hint": "MiOS-Portal live probe: launches an isolated headless MiOS-Portal (temporary profile, its own memory-capped user scope, Marionette) and checks (layout) the sketch layout against [desktop.portal.gecko.layout] with per-state screenshots and DOM geometry, (beyond) that what comes next in a page lies under its pinned panels, (assistants) that the browser still puts a question into an assistant's text box, or (egress) that no DNS lookup or socket leaves loopback, tracking every process of the scope's cgroup (the real firefox-bin and its children, never a wrapper PID).",
       "related": [
         "usr/share/mios/mios.toml",
         "src/mios-portal/install/",
@@ -34119,8 +34163,14 @@
     },
     {
       "path": "usr/libexec/mios/mios-stage-oci-archive",
-      "hint": "Stages built mios oci-archive tarball to /mnt/mios-repo/mios-latest.tar for tools/install.sh (task_1203)",
-      "related": [],
+      "hint": "Stages the built mios oci-archive tarball into the MiOS-Data volume at [field.data_partition].image_archive, where tools/install.sh reads it first (task_1203)",
+      "related": [
+        "tools/install.sh",
+        "installation/mios-common.sh",
+        "usr/lib/mios/mios_toml.py",
+        "usr/share/mios/mios.toml [field.data_partition]",
+        "automation/98-drift-checks.sh (check_oci_archive_path)"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -34413,20 +34463,6 @@
         "write_gateway_settings",
         "sync_serve",
         "share_serve"
-      ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "usr/libexec/mios/mios-template-engine",
-      "hint": "Thin shim delegating template rendering to the mios-new canonical generator, preserving the legacy <kind> <target_filepath> [description] contract.",
-      "related": [
-        "/usr/libexec/mios/mios-new",
-        "/usr/share/mios/templates/"
-      ],
-      "functions": [
-        "main"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -38260,14 +38296,14 @@
     },
     {
       "path": "usr/share/doc/mios/adr/0008-mios-cat-unified-entry-and-minification.md",
-      "hint": "MiOS-Cat is the ONE unified front door (stage/install/build/update/provision/manual) that deploys the whole system on every platform off a SMALL always-present MiOS-Repo shadow-config USB partition (the brain: mios.toml + configurator + Portal + MiOS-Cat + a small repos-clone) plus a SEPARATE MiOS-Data bulk store created only on 512 GB+ disks (the OCI tar, disk artifacts, model weights, package mirrors); owned by mios-bootstrap at cat/, with the deep medicat_installer nest flattened and de-duped. Read before touching any install/deploy entry point.",
+      "hint": "MiOS-Field is the ONE unified front door (stage/install/build/update/provision/manual) that deploys the whole system on every platform off a SMALL always-present MiOS-Repo shadow-config USB partition (the brain: mios.toml + configurator + Portal + MiOS-Field + a small repos-clone) plus a SEPARATE MiOS-Data bulk store created only on 512 GB+ disks (the OCI tar, disk artifacts, model weights, package mirrors); owned by mios-bootstrap at field/, with the deep medicat_installer nest flattened and de-duped. Read before touching any install/deploy entry point.",
       "related": [
-        "C:\\mios-bootstrap\\cat\\MiOS-Cat.{ps1",
+        "C:\\mios-bootstrap\\field\\MiOS-Field.{ps1",
         "sh",
         "bat}",
         "C:\\mios-bootstrap\\Get-MiOS.ps1",
         "C:\\mios-bootstrap\\bootstrap.ps1",
-        "usr/share/mios/mios.toml ([cat] [ai] [editions] [colors] [portal])",
+        "usr/share/mios/mios.toml ([field] [ai] [editions] [colors] [portal])",
         "Justfile (all",
         "vhdx-m)",
         "usr/share/doc/mios/adr/0005-sovereign-run-off-m-drive.md",
@@ -38971,7 +39007,7 @@
     },
     {
       "path": "usr/share/doc/mios/concepts/deploy-model.md",
-      "hint": "Defines the MiOS deployment model and execution modes -- the mutable Fedora server leg with FHS overlay via build-mios.sh, the MiOS-Sudo identity configuration, the immutable bootc-install mode, and the virtualized VM/Windows/Xbox modes using MiOS-Cat as the u",
+      "hint": "Defines the MiOS deployment model and execution modes -- the mutable Fedora server leg with FHS overlay via build-mios.sh, the MiOS-Sudo identity configuration, the immutable bootc-install mode, and the virtualized VM/Windows/Xbox modes using MiOS-Field as the u",
       "related": [
         "mios-install mutable",
         "mios-admin",
@@ -39819,6 +39855,20 @@
         "/usr/share/mios/mios.toml [keybindings]",
         "mios-unit-gen",
         "mios-terminal"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/doc/mios/guides/nanokvm-ai-mode.md",
+      "hint": "How a NanoKVM's AI Mode panel is driven from the MiOS SSOT: the [nanokvm] tables, what mios-nanokvm-render renders into /etc/mios/nanokvm-ai.json on the device (endpoints, models, design-language geometry, glass, motion, Portal links), the hard rule that AI Mode never opens or switches the KVM video stream (frames come from the device's built-in MCP screenshot tool), and how the Portal shows NanoKVM devices.",
+      "related": [
+        "usr/libexec/mios/mios-nanokvm-render",
+        "usr/share/mios/mios.toml [nanokvm] [nanokvm.ai_mode] [nanokvm.ai_mode.layout]",
+        "tests/test-nanokvm-render.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py"
       ],
       "functions": [],
       "doc": null,
@@ -42402,7 +42452,7 @@
     },
     {
       "path": "usr/share/doc/mios/reference/audit-deploy-plane.md",
-      "hint": "Audit of the MiOS DEPLOY plane (the least-done area, ~15-25%): traces the OFFLINE immutable-bootc install chain (Justfile oci-archive/BIB -> mios-stage-oci-archive -> tools/install.sh -> field/loopback.cfg + ventoy.json) end-to-end, proves the immutable leg is ORPHANED (MiOS-Cat.bat stages only mutable Fedora), and gives a sequenced plan + drop-in staging bridge / loopback-from-SSOT template / first-boot MOK-UKI enrollment to make one USB offline-install REAL MiOS (bootc/ostree) in every format.",
+      "hint": "Audit of the MiOS DEPLOY plane (the least-done area, ~15-25%): traces the OFFLINE immutable-bootc install chain (Justfile oci-archive/BIB -> mios-stage-oci-archive -> tools/install.sh -> field/loopback.cfg + ventoy.json) end-to-end, proves the immutable leg is ORPHANED (MiOS-Field.bat stages only mutable Fedora), and gives a sequenced plan + drop-in staging bridge / loopback-from-SSOT template / first-boot MOK-UKI enrollment to make one USB offline-install REAL MiOS (bootc/ostree) in every format.",
       "related": [
         "field/loopback.cfg",
         "tools/install.sh",
@@ -47388,11 +47438,11 @@
     },
     {
       "path": "usr/share/mios/ventoy/autorun/mios-stage-icons.ps1",
-      "hint": "Generates canonical SSOT isometric 3D cube drive icons and autorun.inf metadata across MiOS-Cat target USB partitions at runtime.",
+      "hint": "Generates canonical SSOT isometric 3D cube drive icons and autorun.inf metadata across MiOS-Field target USB partitions at runtime.",
       "related": [
         "/usr/share/mios/ventoy/autorun/mios-stage-icons.ps1",
         "/usr/share/mios/mios.toml",
-        "MiOS-Cat.bat",
+        "MiOS-Field.bat",
         "build-mios.ps1"
       ],
       "functions": [],
@@ -47402,7 +47452,7 @@
     },
     {
       "path": "usr/share/mios/ventoy/mios-kickstart.cfg",
-      "hint": "Kickstart for MiOS-Cat bare-metal deploys: installs a minimal mutable Fedora server base from the DVD, then the MiOS overlay goes on top.",
+      "hint": "Kickstart for MiOS-Field bare-metal deploys: installs a minimal mutable Fedora server base from the DVD, then the MiOS overlay goes on top.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -47411,14 +47461,14 @@
     },
     {
       "path": "usr/share/mios/ventoy/mios-oci-install.ks",
-      "hint": "Path-B OFFLINE immutable-bootc Anaconda kickstart -- its %post mounts the MiOS-Repo brain partition and finally calls the real tools/install.sh (role bootc-baremetal-disk-installer), which runs `bootc install to-disk --transport oci-archive` from the staged /mnt/mios-repo/mios-latest.tar (zero-network). This deploys the REAL immutable ghcr.io/mios-dev/mios image, unlike the sibling mutable-Fedora mios-kickstart.cfg (that stays a separate deploy MODE). No clearpart/%packages here on purpose: the OS is laid down by bootc, not by an Anaconda package transaction.",
+      "hint": "Path-B OFFLINE immutable-bootc Anaconda kickstart -- its %post mounts the MiOS-Repo brain partition and finally calls the real tools/install.sh (role bootc-baremetal-disk-installer), which runs `bootc install to-disk --transport oci-archive` from the archive staged on MiOS-Data at [field.data_partition].image_archive, falling back to the legacy /mnt/mios-repo/mios-latest.tar (zero-network). This deploys the REAL immutable ghcr.io/mios-dev/mios image, unlike the sibling mutable-Fedora mios-kickstart.cfg (that stays a separate deploy MODE). No clearpart/%packages here on purpose: the OS is laid down by bootc, not by an Anaconda package transaction.",
       "related": [
         "tools/install.sh",
         "usr/libexec/mios/mios-stage-oci-archive",
         "cat/loopback.cfg",
         "usr/share/mios/ventoy/mios-kickstart.cfg",
         "usr/share/mios/ventoy/ventoy.json",
-        "usr/share/mios/mios.toml [cat.repo_partition]",
+        "usr/share/mios/mios.toml [field.repo_partition] [field.data_partition]",
         "automation/98-drift-checks.sh (checks 81/85/88)"
       ],
       "functions": [],
