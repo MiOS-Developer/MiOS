@@ -672,6 +672,19 @@ class TestNoLiteralCredentialDefaults(unittest.TestCase):
         self.assertNotRegex(s, r"return @\{ Hash = ''; Plain = '[^']+' \}")  # no literal last resort
         self.assertIn("no login credential in any mios.toml layer", s)
 
+    def test_windows_identity_write_keeps_the_hash_off_argv(self):
+        """Phase 7 carries the password hash into MiOS-DEV: the encoded script is piped to each
+        runner on stdin, never placed in a wsl.exe / podman command line a process listing shows."""
+        s = self._read(ROOT, "build-mios.ps1")
+        start = s.index("# -- Phase 7 -- Write identity")
+        block = s[start:s.index("End-Phase 7", start)]
+        for var in ("$identB64", "$hostB64"):
+            uses = [ln.strip() for ln in block.splitlines() if var in ln and not ln.strip().startswith(var + " =")]
+            self.assertTrue(uses, f"{var} is never sent")
+            for ln in uses:
+                self.assertTrue(ln.startswith(var + " | &"), f"{var} reaches a command line: {ln}")
+        self.assertNotIn("Invoke-DistroSh", block)  # it places its script on argv by design
+
     def test_runtime_driver_hands_over_persistent_autologon(self):
         s = self._read(AU, "MiOS-Provision.ps1")
         self.assertIn("HKLM:\\SOFTWARE\\MiOS\\AutoLogon", s)
