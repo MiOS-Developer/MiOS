@@ -102,6 +102,20 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(float(lay["snap_px"]), 2 * float(shell["edge_margin_px"]))
         self.assertEqual(float(lay["min_pane_px"]), 10 * float(shell["top_height_px"]))
 
+    def test_portal_terminal_and_fill_keys_carried(self):
+        """The viewer lays out its terminal and fill mode from the same keys as the Portal browser."""
+        want = self.merged["desktop"]["portal"]["gecko"]["layout"]
+        got = self.cfg["ui"]["portal_layout"]
+        for k in ("term_enabled", "term_share", "term_min_height_px", "fill_mode_default"):
+            self.assertIn(k, want, k)
+            self.assertEqual(got.get(k), want[k], k)
+        self.assertEqual(self.cfg["ui"]["placement"].get("max_height_ratio"),
+                         self.merged["desktop"]["hyprland"]["placement"]["max_height_ratio"])
+
+    def test_negative_unknown_portal_keys_not_carried(self):
+        self.assertNotIn("fill_key", self.cfg["ui"]["portal_layout"])
+        self.assertNotIn("term_port_key", self.cfg["ui"]["portal_layout"])
+
 
 if __name__ == "__main__":
     unittest.main()

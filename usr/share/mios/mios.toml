@@ -23097,6 +23097,12 @@ panel_pinned_gap_px  = 2                # what is left free around a pinned pane
 panel_page_min_px    = 400              # the chat is below a page that would be narrower than this beside it
 panel_page_renew_ms  = 1000             # after a change in the page, what a pinned panel shows of it is this old at most; a page at rest is looked at less often
 panel_page_light_pct = 45               # the lightest a page is seen through a panel: its text stays readable over a white page
+term_enabled         = true             # a terminal panel along the bottom edge, under the page and between the tab and chat panels; shown like them at the bottom edge (panel_reveal_px)
+term_share           = 0.382            # its height, as a share of the window's (the golden split, as the chat below the page)
+term_min_height_px   = 160              # it keeps a few rows of text in a low window
+term_port_key        = "ttyd_bash"      # the [ports] key of the web terminal it shows, through the Portal's own terminal page (the Portal login is its login)
+fill_mode_default    = false            # true: a new window starts in fill mode -- the page fills the window and every panel floats over it, shown at its edge; the person's choice is kept after that
+fill_key             = "Ctrl+Alt+F"     # turns fill mode on and off; also in the tab panel's footer
 uidensity            = 1                # browser.uidensity: 1 = compact
 hide_window_controls = true             # mios.portal.hide-window-controls: window controls are the shell's
 transparent_content  = true             # browser.tabs.allow_transparent_browser: pages composite over the glass
