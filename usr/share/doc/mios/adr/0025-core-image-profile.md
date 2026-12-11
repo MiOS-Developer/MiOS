@@ -3,7 +3,7 @@
 ---
 adr: 0025
 title: One pipeline, one core profile - every MiOS image is the same system
-status: proposed
+status: accepted
 date: 2026-09-26
 deciders: [operator, ai-pair]
 tags: [profiles, devcontainer, cloud, pipeline, ssot, projection, drift-gate, pgvector]

@@ -360,9 +360,15 @@ invoke_mios_stage() {
     local optExtract=0
     local optForce=0
     local optArchive=""
+    # Root of the MiOS overlay the stager copies from (models, configurator, Portal);
+    # "/" on a MiOS host, a fixture tree in tests, a mounted target root offline.
+    local srcRoot="${MIOS_FIELD_SOURCE_ROOT:-/}"
 
     while [[ $# -gt 0 ]]; do
         case "$1" in
+            --source-root)
+                [[ $# -ge 2 ]] || { log_err '--source-root requires a path'; return 1; }
+                srcRoot="$2"; shift 2 ;;
             --min-disk-gb)
                 optMinDiskGB="$2"; shift 2 ;;
             --simulated-disk-gb)
@@ -512,6 +518,59 @@ sys.exit(1)
         [[ ! -d "$reposDir/mios-bootstrap" ]] && git clone https://github.com/mios-dev/mios-bootstrap.git "$reposDir/mios-bootstrap" 2>/dev/null || true
     fi
 
+    # ADR-0008 D4: MiOS-Repo also carries the configurator (mios.html), the Portal assets
+    # and a copy of the launcher (field/). The configurator directory is read from the staged
+    # SSOT ([paths].share_dir / share_configurator_dir); the Portal has no key of its own and
+    # sits at <share_dir>/portal. Overlay sources, first hit wins: the source root, the MiOS
+    # clone just staged under repos/, then C:/MiOS.
+    local shareDir="/usr/share/mios" configuratorDir=""
+    if command -v python3 >/dev/null 2>&1; then
+        local tomlDirs
+        tomlDirs="$(python3 - "$repoDir/mios.toml" <<'PY' 2>/dev/null || true
+import sys, tomllib
+try:
+    with open(sys.argv[1], 'rb') as stream:
+        paths = tomllib.load(stream).get('paths') or {}
+except Exception:
+    paths = {}
+share = str(paths.get('share_dir') or '/usr/share/mios').rstrip('/')
+conf = str(paths.get('share_configurator_dir') or '${MIOS_SHARE_DIR}/configurator')
+print(share)
+print(conf.replace('${MIOS_SHARE_DIR}', share).rstrip('/'))
+PY
+)"
+        if [[ -n "$tomlDirs" ]]; then
+            shareDir="$(sed -n 1p <<<"$tomlDirs")"
+            configuratorDir="$(sed -n 2p <<<"$tomlDirs")"
+        fi
+    fi
+    [[ -n "$configuratorDir" ]] || configuratorDir="$shareDir/configurator"
+    local overlayRoot htmlSrc="" portalSrc=""
+    for overlayRoot in "${srcRoot%/}" "$reposDir/MiOS" "C:/MiOS"; do
+        [[ -z "$htmlSrc" && -f "$overlayRoot$configuratorDir/mios.html" ]] && htmlSrc="$overlayRoot$configuratorDir/mios.html"
+        [[ -z "$portalSrc" && -d "$overlayRoot$shareDir/portal" ]] && portalSrc="$overlayRoot$shareDir/portal"
+    done
+    if [[ -n "$htmlSrc" ]]; then
+        cp -f "$htmlSrc" "$repoDir/mios.html" || return 1
+    else
+        log_warn "No configurator (mios.html) found under $configuratorDir; MiOS-Repo carries none."
+    fi
+    if [[ -n "$portalSrc" ]]; then
+        mkdir -p "$repoDir/portal" && cp -Rf "$portalSrc/." "$repoDir/portal/" || return 1
+    else
+        log_warn "No Portal assets found under $shareDir/portal; MiOS-Repo carries none."
+    fi
+    local launcherSrc=""
+    for launcherSrc in "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/field" "$reposDir/mios-bootstrap/field"; do
+        [[ -f "$launcherSrc/MiOS-Field.sh" ]] && break
+        launcherSrc=""
+    done
+    if [[ -n "$launcherSrc" ]]; then
+        mkdir -p "$repoDir/field" && cp -Rf "$launcherSrc/." "$repoDir/field/" || return 1
+    else
+        log_warn "No launcher (field/) found beside this script or under repos/mios-bootstrap; MiOS-Repo carries none."
+    fi
+
     # task_239: Stage separate MiOS-Data bulk store ONLY on disks meeting min_disk_gb gate
     if (( diskSizeGB >= minDiskGB )); then
         log_info "Disk >= ${minDiskGB}GB gate met ($diskSizeGB GB). Staging separate MiOS-Data bulk store..."
@@ -549,11 +608,21 @@ sys.exit(1)
         # Stage model artifacts into MiOS-Data/models/
         log_info "Staging model artifacts to $modelsDir..."
         local stagedModels=0
-        for msrc in "/var/lib/mios/finetune" "/usr/share/mios/vllm/model" "/usr/share/mios/models" "models" "build/models" "C:/MiOS/models"; do
+        # The heavy lane serves /var/lib/mios/vllm/model (wave 8 provision target); hosts
+        # provisioned before that still carry /usr/share/mios/vllm/model. Only the first of
+        # the two that exists is staged, and it goes first: a file name staged once in this
+        # run is never overwritten by a later source.
+        local vllmSrc="" rootPrefix="${srcRoot%/}"
+        for msrc in "$rootPrefix/var/lib/mios/vllm/model" "$rootPrefix/usr/share/mios/vllm/model"; do
+            [[ -d "$msrc" ]] && { vllmSrc="$msrc"; break; }
+        done
+        local -A stagedNames=()
+        for msrc in ${vllmSrc:+"$vllmSrc"} "$rootPrefix/var/lib/mios/finetune" "$rootPrefix/usr/share/mios/models" "models" "build/models" "C:/MiOS/models"; do
             if [[ -d "$msrc" ]]; then
                 for mf in "$msrc"/*.gguf "$msrc"/*.bin "$msrc"/*.safetensors "$msrc"/*.pt "$msrc"/*.json; do
-                    if [[ -f "$mf" ]]; then
-                        cp "$mf" "$modelsDir/" 2>/dev/null || true
+                    if [[ -f "$mf" && -z "${stagedNames[${mf##*/}]:-}" ]]; then
+                        cp "$mf" "$modelsDir/" 2>/dev/null || continue
+                        stagedNames[${mf##*/}]=1
                         stagedModels=$(( stagedModels + 1 ))
                     fi
                 done

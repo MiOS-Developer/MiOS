@@ -314,7 +314,7 @@ Costs:
 
 - ADR-0005 (Sovereign run-off-M:) — the operator overlay carries onto the M: VHDX
   and survives root rebuild: `0005-sovereign-run-off-m-drive.md`.
-- ADR-0008 (MiOS-Cat unified entry point) — the USB `MiOS-Repo` shadow-config
+- ADR-0008 (MiOS-Field unified entry point) — the USB `MiOS-Repo` shadow-config
   partition is the offline carrier of the dotfiles overlay:
   `0008-mios-cat-unified-entry-and-minification.md`.
 - ADR-0009 (Unified config surface) — the Portal is the surface that edits

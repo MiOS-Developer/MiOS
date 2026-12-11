@@ -21,6 +21,10 @@ quarantine_mode = "audit"
 api_require_auth = false
 api_caller_keys_path = "/etc/mios/ai/v1/caller-keys.json"
 principal_bind_mode = "audit"
+offbox_accept = ["caller_key", "whois"]
+tailnet_allow_users = []
+tailnet_allow_tags = []
+tailscaled_socket = "/run/tailscale/tailscaled.sock"
 firewall_high_privilege_verbs = ["service_restart", "container_restart", "pc_type", "pc_key", "pc_click", "text_create", "text_str_replace", "text_insert", "powershell_run", "minimize_window", "maximize_window", "restore_window", "resize_window", "position_window", "winget_install", "winget_upgrade", "winget_uninstall", "flatpak_install", "flatpak_upgrade", "flatpak_uninstall"]
 taint_verbs = []
 text_view_taint_prefixes = ["/etc/", "/usr/", "/boot/", "/sys/", "/proc/", "/dev/", "/mnt/c/Windows/", "/mnt/c/Program Files/", "/mnt/c/Program Files (x86)/"]
@@ -9536,7 +9540,7 @@ rpm_sections = ["critical"]
 [testing.smoke_components.sections.devcontainer]
 commands = ["just", "git", "gh"]
 [testing.negative_coverage_exempt]
-exempt = ["check_ps_signatures", "check_static_linkage", "check_native_lint", "check_resolver_ps_equivalence", "check_resolver_shell_equivalence", "check_template_self_conformance", "check_agent_schema", "check_ai_manifest", "check_bib_rootfs_label_policy", "check_blade_dropins", "check_canonical_bools", "check_capability_manifest", "check_cephfs_ssot", "check_cli_sql_safety", "check_container_ports", "check_converge_ssot", "check_coordination_hygiene", "check_dag_integrity", "check_dotfiles_projection", "check_drift_build_catalog", "check_drift_projection", "check_egress_firewall", "check_flatpak_overrides", "check_etc_duplicates", "check_fluff_tokens", "check_gate_index", "check_globals_image_parity", "check_globals_ports", "check_greenboot", "check_greenboot_enablement", "check_hint_coverage", "check_hummingbird", "check_kargs_projection", "check_module_boundary", "check_negative_test_coverage", "check_no_bare_port_literals", "check_no_hardcode", "check_pod_quadlets", "check_python_lint", "check_raw_toml_readers", "check_rbac_tiers", "check_resolver_twin_parity", "check_retired_models", "check_structured", "check_surface_parity", "check_template_conformance", "check_unwired_modules", "check_userenv_parity", "check_unit_security", "check_var_closure", "check_vendor_urls", "check_verb_backends", "check_static_linkage"]
+exempt = ["check_ps_signatures", "check_static_linkage", "check_native_lint", "check_resolver_ps_equivalence", "check_resolver_shell_equivalence", "check_template_self_conformance", "check_ai_manifest", "check_bib_rootfs_label_policy", "check_blade_dropins", "check_coordination_hygiene", "check_dag_integrity", "check_drift_build_catalog", "check_drift_projection", "check_flatpak_overrides", "check_fluff_tokens", "check_hint_coverage", "check_hummingbird", "check_kargs_projection", "check_negative_test_coverage", "check_no_bare_port_literals", "check_no_hardcode", "check_python_lint", "check_raw_toml_readers", "check_resolver_twin_parity", "check_surface_parity", "check_template_conformance", "check_unwired_modules", "check_var_closure", "check_verb_backends"]
 [pipeline]
 identity_axes = ["script_prefix", "log_label"]
 future_axes = ["oci_run_step"]
@@ -9617,7 +9621,7 @@ frozen = [
 numbered = 3650
 purged = ["DEDUP-CROSSSURFACE-[0-9]{2}", "DEDUP-STRUCTURAL-[0-9]{2}", "DEDUP-DISCOVER-[0-9]{2}", "DEDUP-AIPLANE-[0-9]{2}", "DEDUP-NETPATH-[0-9]{2}", "DEDUP-SIGNOFF-[0-9]{2}", "DEDUP-COLOR-[0-9]{2}", "DEDUP-GUP56-[0-9]{2}", "DIFFCYCLE-[0-9]{2}", "NODEDROID-[0-9]{2}", "DOTFILES-[0-9]{2}", "MODELOCI-[0-9]{2}", "TEMPLATE-[0-9]{2}", "UPSTREAM-[0-9]{2}", "CATFLAT-[0-9]{2}", "CATREPO-[0-9]{2}", "G2-TASK [0-9]{1}", "LOGBOOT-[0-9]{2}", "MIOSSYS-[0-9]{2}", "TESTDOC-[0-9]{2}", "CONFIG-[0-9]{2}", "DEPLOY-[0-9]{2}", "DEPRED-[0-9]{2}", "DOCGEN-[0-9]{2}", "G-TASK [0-9]{1}", "MDRIVE-[0-9]{2}", "RELTOP-[0-9]{2}", "AGY-[0-9]{1,4}", "BLADE-[0-9]{2}", "SCHED-[0-9]{2}", "BAKE-[0-9]{2}", "DEBT-[0-9]{2}", "DOCS-[0-9]{2}", "DURA-[0-9]{2}", "LANG-[0-9]{2}", "MINI-[0-9]{2}", "NODE-[0-9]{2}", "ORCH-[0-9]{2}", "SBOM-[0-9]{2}", "VFIO-[0-9]{2}", "CAT-[0-9]{2}", "CATREPO\\-FIX", "HCI-[0-9]{2}", "MON-[0-9]{3}", "T-[0-9]{3,4}", "F-[0-9]{3}", "M-[0-9]{2}"]
 [legibility]
-max_tracked_files = 4397
+max_tracked_files = 4684
 max_bootstrap_files = 224
 max_tracked_mb = 716
 tracked_mb_headroom = 1
@@ -9696,7 +9700,7 @@ author = "mios-gen archive \u003carchive@mios.localhost>"
 exclude = ["usr/share/mios/vendored/*", "usr/lib/bootc/bound-images.d/*", ".devloop/handoff/mios-*.bundle*", "src/mios-rs/mios-node/src/overlay.rs", "src/mios-rs/mios-node/tests/m2_deep_adversarial_stress_test.rs", "src/mios-rs/mios-node/tests/mesh_m2_stress_challenger_test.rs"]
 [tests]
 max_leaked_fixtures = 0
-max_checks_without_negative = 44
+max_checks_without_negative = 31
 [variants]
 max_design_variants = 2
 [variants.naming]

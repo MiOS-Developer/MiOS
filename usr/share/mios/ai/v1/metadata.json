@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4681,
-  "total_metadata_entries": 3786,
-  "total_hints": 3779,
+  "total_files_scanned": 4682,
+  "total_metadata_entries": 3785,
+  "total_hints": 3777,
   "total_functions_indexed": 2963,
-  "total_related_links": 8122,
+  "total_related_links": 8120,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -4237,7 +4237,7 @@
     },
     {
       "path": "field/loopback.cfg",
-      "hint": "Ventoy/GRUB loopback multiboot menu TEMPLATE; @@DATA_LABEL@@/@@REPO_LABEL@@ substituted from mios.toml [cat.data_partition].label / [cat.repo_partition].label by installation/stage-mios-repo.sh. Boots the staged self-contained Anaconda-bootc MiOS.iso (IMMUTABLE bootc image), NOT plain mutable Fedora.",
+      "hint": "Ventoy/GRUB loopback multiboot menu TEMPLATE; @@DATA_LABEL@@/@@REPO_LABEL@@ substituted from mios.toml [field.data_partition].label / [field.repo_partition].label by installation/stage-mios-repo.sh. Boots the staged self-contained Anaconda-bootc MiOS.iso (IMMUTABLE bootc image), NOT plain mutable Fedora.",
       "related": [
         "usr/share/mios/mios.toml",
         "installation/stage-mios-repo.sh",
@@ -8097,18 +8097,6 @@
       "functions": [
         "LauncherTest"
       ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tests/test-cat-launcher.py",
-      "hint": "Automated unit test suite for WS-CAT tri-launcher hardening and staging separation.",
-      "related": [
-        "usr/libexec/mios/cat/launcher.py",
-        "usr/share/doc/mios/manual/ch02-installation-and-deployment.md"
-      ],
-      "functions": [],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -22535,6 +22523,18 @@
       "has_shebang": true
     },
     {
+      "path": "usr/lib/mios/agent-pipe/test_mios_agent_relay_dir.py",
+      "hint": null,
+      "related": [
+        "/usr/libexec/mios/mios-mcp-server",
+        "/usr/share/mios/mios.toml [mcp.agents]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/test_mios_agent_tui.py",
       "hint": "Exercise the actual unified MiOS Monitor at compact, portrait and desktop sizes, including selection, resize and refresh failures.",
       "related": [
@@ -29476,18 +29476,6 @@
       "has_shebang": true
     },
     {
-      "path": "usr/libexec/mios/cat/launcher.py",
-      "hint": "MiOS-Cat tri-launcher hardening and repo vs mutable data path staging.",
-      "related": [
-        "tests/test-cat-launcher.py",
-        "usr/share/doc/mios/manual/ch02-installation-and-deployment.md"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "usr/libexec/mios/ceph-bootstrap.sh",
       "hint": "Starts CephFS on this machine from [storage.cephfs]: one small monitor, manager, storage daemon and metadata server. `check` changes nothing; a second run continues where the first stopped.",
       "related": [],
@@ -29875,7 +29863,7 @@
     },
     {
       "path": "usr/libexec/mios/deploy/usb_format.py",
-      "hint": "MiOS-Cat USB hybrid GPT/MBR partition formatter with FAT32 EFI + exFAT Data",
+      "hint": "MiOS-Field USB hybrid GPT/MBR partition formatter with FAT32 EFI + exFAT Data",
       "related": [
         "tests/test-usb-format.py",
         "usr/share/mios/mios.toml",
@@ -38322,14 +38310,14 @@
     },
     {
       "path": "usr/share/doc/mios/adr/0008-mios-cat-unified-entry-and-minification.md",
-      "hint": "MiOS-Cat is the ONE unified front door (stage/install/build/update/provision/manual) that deploys the whole system on every platform off a SMALL always-present MiOS-Repo shadow-config USB partition (the brain: mios.toml + configurator + Portal + MiOS-Cat + a small repos-clone) plus a SEPARATE MiOS-Data bulk store created only on 512 GB+ disks (the OCI tar, disk artifacts, model weights, package mirrors); owned by mios-bootstrap at cat/, with the deep medicat_installer nest flattened and de-duped. Read before touching any install/deploy entry point.",
+      "hint": "MiOS-Field is the ONE unified front door (stage/install/build/update/provision/manual) that deploys the whole system on every platform off a SMALL always-present MiOS-Repo shadow-config USB partition (the brain: mios.toml + configurator + Portal + MiOS-Field + a small repos-clone) plus a SEPARATE MiOS-Data bulk store created only on 512 GB+ disks (the OCI tar, disk artifacts, model weights, package mirrors); owned by mios-bootstrap at field/, with the deep medicat_installer nest flattened and de-duped. Read before touching any install/deploy entry point.",
       "related": [
-        "C:\\mios-bootstrap\\cat\\MiOS-Cat.{ps1",
+        "C:\\mios-bootstrap\\field\\MiOS-Field.{ps1",
         "sh",
         "bat}",
         "C:\\mios-bootstrap\\Get-MiOS.ps1",
         "C:\\mios-bootstrap\\bootstrap.ps1",
-        "usr/share/mios/mios.toml ([cat] [ai] [editions] [colors] [portal])",
+        "usr/share/mios/mios.toml ([field] [ai] [editions] [colors] [portal])",
         "Justfile (all",
         "vhdx-m)",
         "usr/share/doc/mios/adr/0005-sovereign-run-off-m-drive.md",
@@ -39033,7 +39021,7 @@
     },
     {
       "path": "usr/share/doc/mios/concepts/deploy-model.md",
-      "hint": "Defines the MiOS deployment model and execution modes -- the mutable Fedora server leg with FHS overlay via build-mios.sh, the MiOS-Sudo identity configuration, the immutable bootc-install mode, and the virtualized VM/Windows/Xbox modes using MiOS-Cat as the u",
+      "hint": "Defines the MiOS deployment model and execution modes -- the mutable Fedora server leg with FHS overlay via build-mios.sh, the MiOS-Sudo identity configuration, the immutable bootc-install mode, and the virtualized VM/Windows/Xbox modes using MiOS-Field as the u",
       "related": [
         "mios-install mutable",
         "mios-admin",
@@ -42464,7 +42452,7 @@
     },
     {
       "path": "usr/share/doc/mios/reference/audit-deploy-plane.md",
-      "hint": "Audit of the MiOS DEPLOY plane (the least-done area, ~15-25%): traces the OFFLINE immutable-bootc install chain (Justfile oci-archive/BIB -> mios-stage-oci-archive -> tools/install.sh -> field/loopback.cfg + ventoy.json) end-to-end, proves the immutable leg is ORPHANED (MiOS-Cat.bat stages only mutable Fedora), and gives a sequenced plan + drop-in staging bridge / loopback-from-SSOT template / first-boot MOK-UKI enrollment to make one USB offline-install REAL MiOS (bootc/ostree) in every format.",
+      "hint": "Audit of the MiOS DEPLOY plane (the least-done area, ~15-25%): traces the OFFLINE immutable-bootc install chain (Justfile oci-archive/BIB -> mios-stage-oci-archive -> tools/install.sh -> field/loopback.cfg + ventoy.json) end-to-end, proves the immutable leg is ORPHANED (MiOS-Field.bat stages only mutable Fedora), and gives a sequenced plan + drop-in staging bridge / loopback-from-SSOT template / first-boot MOK-UKI enrollment to make one USB offline-install REAL MiOS (bootc/ostree) in every format.",
       "related": [
         "field/loopback.cfg",
         "tools/install.sh",
@@ -47450,11 +47438,11 @@
     },
     {
       "path": "usr/share/mios/ventoy/autorun/mios-stage-icons.ps1",
-      "hint": "Generates canonical SSOT isometric 3D cube drive icons and autorun.inf metadata across MiOS-Cat target USB partitions at runtime.",
+      "hint": "Generates canonical SSOT isometric 3D cube drive icons and autorun.inf metadata across MiOS-Field target USB partitions at runtime.",
       "related": [
         "/usr/share/mios/ventoy/autorun/mios-stage-icons.ps1",
         "/usr/share/mios/mios.toml",
-        "MiOS-Cat.bat",
+        "MiOS-Field.bat",
         "build-mios.ps1"
       ],
       "functions": [],
@@ -47464,7 +47452,7 @@
     },
     {
       "path": "usr/share/mios/ventoy/mios-kickstart.cfg",
-      "hint": "Kickstart for MiOS-Cat bare-metal deploys: installs a minimal mutable Fedora server base from the DVD, then the MiOS overlay goes on top.",
+      "hint": "Kickstart for MiOS-Field bare-metal deploys: installs a minimal mutable Fedora server base from the DVD, then the MiOS overlay goes on top.",
       "related": [],
       "functions": [],
       "doc": null,

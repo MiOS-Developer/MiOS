@@ -3,7 +3,7 @@
 
 # MiOS Architecture Decision Records
 
-**31 ADRs** (21 accepted). The records live at [`usr/share/doc/mios/adr/`](usr/share/doc/mios/adr/) and are **baked into the image** -- a running MiOS carries its own *why*. This file is the root breadcrumb so an agent starting at either repo root reaches any decision in two hops; the format and status lifecycle are described in [the ADR README](usr/share/doc/mios/adr/README.md).
+**31 ADRs** (27 accepted). The records live at [`usr/share/doc/mios/adr/`](usr/share/doc/mios/adr/) and are **baked into the image** -- a running MiOS carries its own *why*. This file is the root breadcrumb so an agent starting at either repo root reaches any decision in two hops; the format and status lifecycle are described in [the ADR README](usr/share/doc/mios/adr/README.md).
 
 | # | Decision | Status | Date | Laws | SSOT keys |
 |---|---|---|---|---|---|
@@ -14,10 +14,10 @@
 | 0005 | ["Sovereign run-off-M: Hyper-V VHDX deployment"](usr/share/doc/mios/adr/0005-sovereign-run-off-m-drive.md) | accepted | 2026-07-12 | 2, 12 | `storage.cephfs`, `storage.cephfs.enable` |
 | 0006 | [OpenAI-API-only AI contract (the governing AI standard)](usr/share/doc/mios/adr/0006-openai-api-only-ai-contract.md) | accepted | 2026-07-12 | 5 | `ai.endpoint`, `hermes.endpoint`, `ports.hermes`, `ports.agent_pipe`, +1 |
 | 0007 | [Governance model — laws as fitness functions, ADRs as decisions, a generated MiOS Spec (OpenAI Model-Spec pattern)](usr/share/doc/mios/adr/0007-governance-model-laws-adrs-spec.md) | accepted | 2026-07-12 | 7, 8 | `laws`, `conventions` |
-| 0008 | [MiOS-Cat unified entry point + repo minification](usr/share/doc/mios/adr/0008-mios-cat-unified-entry-and-minification.md) | proposed | 2026-07-16 | 1, 7, 8, 9, 12 | `cat`, `cat.repo_partition`, `cat.data_partition`, `cat.models`, +4 |
+| 0008 | [MiOS-Field unified entry point + repo minification](usr/share/doc/mios/adr/0008-mios-cat-unified-entry-and-minification.md) | accepted | 2026-07-16 | 1, 7, 8, 9, 12 | `field`, `field.repo_partition`, `field.data_partition`, `field.models`, +4 |
 | 0009 | [Unified config surface — mios.toml ⇄ Portal + configurator + OpenAI /v1, all on the agent_pipe port](usr/share/doc/mios/adr/0009-unified-config-surface.md) | accepted | 2026-07-16 | 5, 7, 8 | `portal`, `ports.agent_pipe` |
 | 0010 | [SSOT-as-system-dotfiles — one mios.toml projects every dotfile on every platform](usr/share/doc/mios/adr/0010-ssot-as-system-dotfiles.md) | accepted | 2026-07-16 | 1, 7, 8, 9, 13 | `dotfiles.registry`, `colors`, `theme`, `appearance`, +3 |
-| 0011 | [Unified languages & compiled file-patterns — language-per-domain + one-template-per-type](usr/share/doc/mios/adr/0011-unified-languages-and-file-patterns.md) | proposed | 2026-07-16 | 7, 8, 9 | -- |
+| 0011 | [Unified languages & compiled file-patterns — language-per-domain + one-template-per-type](usr/share/doc/mios/adr/0011-unified-languages-and-file-patterns.md) | accepted | 2026-07-16 | 7, 8, 9 | -- |
 | 0012 | ["Float-latest: no hand-pinned versions across any artifact class"](usr/share/doc/mios/adr/0012-float-latest-no-hand-pinned-versions.md) | accepted | 2026-07-28 | 7, 8, 12 | `image.sidecars`, `build.bake`, `build.bake_groups`, `ai.bake_models` |
 | 0013 | ["Deploy-surface consolidation behind installation/mios-install"](usr/share/doc/mios/adr/0013-deploy-surface-consolidation.md) | accepted | 2026-07-28 | 1, 7, 8, 9 | `install.target`, `cat.mode` |
 | 0014 | ["The bootc-install bare-metal leg: the image's own bootc, run by mios-install"](usr/share/doc/mios/adr/0014-bootc-install-bare-metal-leg.md) | accepted | 2026-07-28 | 3, 4, 12, 14 | `image.ref`, `bootc_install` |
@@ -30,12 +30,12 @@
 | 0021 | [Rust static binary consolidation — a handful of function-named binaries over one SSOT crate](usr/share/doc/mios/adr/0021-rust-static-binary-consolidation.md) | accepted | 2026-09-16 | 5, 7, 8, 9, 12, 13, 14, 16 | `"legibility.max_tooling_python_lines"`, `"legibility.python_ai_plane_prefixes"` |
 | 0022 | ["Version floating, image sidecars, and offline vendoring policy"](usr/share/doc/mios/adr/0022-version-floating-and-sidecars.md) | superseded | 2026-08-02 | 7, 8, 12 | `image.sidecars`, `versions` |
 | 0023 | ["Unified native resolver architecture"](usr/share/doc/mios/adr/0023-unified-native-resolver.md) | superseded | 2026-08-05 | 7, 8, 9, 13, 14 | `migration.use_rust_resolver_shell`, `migration.use_rust_resolver_powershell`, `migration.use_rust_resolver_python`, `migration.use_rust_resolver_install_env` |
-| 0024 | [VS Code settings are partitioned by the client that applies them](usr/share/doc/mios/adr/0024-vscode-client-scoped-settings.md) | proposed | 2026-09-25 | 7, 8, 9, 15 | `dotfiles.vscode` |
-| 0025 | [One pipeline, one core profile - every MiOS image is the same system](usr/share/doc/mios/adr/0025-core-image-profile.md) | proposed | 2026-09-26 | 1, 2, 7, 8, 9, 12, 14, 15, 16 | `profiles`, `packages.devcontainer`, `build.phases`, `variants.entries`, +1 |
-| 0026 | [One canonical task store, merged losslessly from every task list](usr/share/doc/mios/adr/0026-global-task-store.md) | proposed | 2026-09-26 | 1, 2, 8, 14, 16 | `tasks`, `legibility` |
+| 0024 | [VS Code settings are partitioned by the client that applies them](usr/share/doc/mios/adr/0024-vscode-client-scoped-settings.md) | accepted | 2026-09-25 | 7, 8, 9, 15 | `dotfiles.vscode` |
+| 0025 | [One pipeline, one core profile - every MiOS image is the same system](usr/share/doc/mios/adr/0025-core-image-profile.md) | accepted | 2026-09-26 | 1, 2, 7, 8, 9, 12, 14, 15, 16 | `profiles`, `packages.devcontainer`, `build.phases`, `variants.entries`, +1 |
+| 0026 | [One canonical task store, merged losslessly from every task list](usr/share/doc/mios/adr/0026-global-task-store.md) | superseded | 2026-09-26 | 1, 2, 8, 14, 16 | `tasks`, `legibility` |
 | 0027 | [Dual-tier OCI AI artifact architecture for resident inference and daily training corpora](usr/share/doc/mios/adr/0027-dual-tier-oci-ai-artifacts.md) | accepted | 2026-09-26 | 1, 3, 5, 12, 14, 16 | `finetune.micro`, `llamacpp`, `artifacts.daily`, `image.sidecars` |
-| 0028 | [One canonical task list, tasks.jsonl, with TASKS.md as its rendered view and operator overrides](usr/share/doc/mios/adr/0028-one-canonical-task-list.md) | proposed | 2026-10-03 | 1, 7, 8, 14, 16 | `tasks.store` |
-| 0029 | [Agent succession and interop -- a coordinator lease over the MiOS-MCP relay, mapped to A2A, MCP tasks, OpenAI handoffs and OpenTelemetry GenAI](usr/share/doc/mios/adr/0029-agent-succession-and-interop.md) | proposed | 2026-10-09 | 7, 8, 9, 11, 14, 15 | `mcp.agents`, `agent_cli` |
+| 0028 | [One canonical task list, tasks.jsonl, with TASKS.md as its rendered view and operator overrides](usr/share/doc/mios/adr/0028-one-canonical-task-list.md) | accepted | 2026-10-03 | 1, 7, 8, 14, 16 | `tasks.store` |
+| 0029 | [Agent succession and interop -- a coordinator lease over the MiOS-MCP relay, mapped to A2A, MCP tasks, OpenAI handoffs and OpenTelemetry GenAI](usr/share/doc/mios/adr/0029-agent-succession-and-interop.md) | accepted | 2026-10-09 | 7, 8, 9, 11, 14, 15 | `mcp.agents`, `agent_cli` |
 | 0030 | [500 tracked files per MiOS repo -- shrink-only domain budgets, projections as build outputs, folds into MiOS-MODULES](usr/share/doc/mios/adr/0030-source-file-budget.md) | proposed | 2026-10-09 | 8, 9, 12, 14, 16 | `legibility`, `legibility.file_budget`, `drift.generated_ceilings` |
 | 0031 | [Non-hardware services run on k3s across the Blades, named by Tailscale Services](usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md) | accepted | 2026-11-20 | 3, 6, 7, 8, 11, 12, 14, 16 | `blade.cluster`, `blade.placement`, `blade.planes`, `tailscale`, +1 |
 

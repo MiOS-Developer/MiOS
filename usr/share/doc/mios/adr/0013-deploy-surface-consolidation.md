@@ -22,7 +22,7 @@ Accepted — 2026-07-28. Scoped to the AGY repository tree (`installation/mios-i
 
 ## Context
 
-Prior deployment options in the repository relied on multiple un-coordinated entry points (`build-mios.sh`, `mios-update`, `MiOS-Cat.sh`, standalone bootstrap scripts). This created fragmented CLI flags, duplicated target resolution logic, and increased user confusion regarding how to invoke live, container, or bare-metal installations.
+Prior deployment options in the repository relied on multiple un-coordinated entry points (`build-mios.sh`, `mios-update`, `MiOS-Field.sh`, standalone bootstrap scripts). This created fragmented CLI flags, duplicated target resolution logic, and increased user confusion regarding how to invoke live, container, or bare-metal installations.
 
 The AGY tree consolidated these surfaces into `installation/mios-install.{sh,ps1,bat}` as a unified front-door dispatcher, but the decision needed formal architectural documentation.
 
@@ -39,7 +39,7 @@ Consolidate all AGY deployment targets behind `installation/mios-install`:
    - Parity between PowerShell and Bash wrappers is enforced via drift checks.
 
 3. **Scope Boundaries**:
-   - This decision applies strictly to the AGY `installation/` directory. Bootstrap and Portal surfaces (`MiOS-Cat`, `Get-MiOS.ps1`) remain governed by ADR-0008.
+   - This decision applies strictly to the AGY `installation/` directory. Bootstrap and Portal surfaces (`MiOS-Field`, `Get-MiOS.ps1`) remain governed by ADR-0008.
 
 ## Rationale
 
@@ -69,6 +69,6 @@ Consolidate all AGY deployment targets behind `installation/mios-install`:
 
 ## References
 
-- [ADR-0008: MiOS-Cat unified entry point](file:///C:/MiOS/usr/share/doc/mios/adr/0008-mios-cat-unified-entry-and-minification.md)
+- [ADR-0008: MiOS-Field unified entry point](file:///C:/MiOS/usr/share/doc/mios/adr/0008-mios-cat-unified-entry-and-minification.md)
 - [ADR-0009: Unified config surface](file:///C:/MiOS/usr/share/doc/mios/adr/0009-unified-config-surface.md)
 - [Architectural Laws 1, 7, 8, 9](file:///C:/MiOS/usr/share/mios/mios.toml)
