@@ -313,11 +313,12 @@ class TestFieldDataImage(unittest.TestCase):
              "--simulated-disk-gb", "600", "--simulated-free-gb", "100", *extra],
             capture_output=True, text=True, env=self.env, cwd=self.tmp, check=False)
 
-    def install_source(self):
-        """What tools/install.sh hands mios-install, from a MiOS-Data mounted at MIOS_DATA_MP."""
+    def install_source(self, **env):
+        """What tools/install.sh hands mios-install, by default from a MiOS-Data mounted at MIOS_DATA_MP."""
         self.tool("mios-install", 'printf "%s\\n" "$@"\n')
+        env = env or {"MIOS_DATA_MP": os.path.join(self.stick, "MiOS-Data")}
         r = subprocess.run(["bash", INSTALL_SH, "--target-disk", "/dev/null", "--dry-run"], capture_output=True,
-                           text=True, env=dict(self.env, MIOS_DATA_MP=os.path.join(self.stick, "MiOS-Data")), check=False)
+                           text=True, env=dict(self.env, **env), check=False)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         return r.stdout.splitlines()[r.stdout.splitlines().index("--source") + 1]
 
@@ -349,6 +350,23 @@ exit 1
         self.assertIn("save --format oci-archive -o", calls)
         self.assertNotIn("build", calls)
         self.assertNotIn("pull", calls)
+
+    # One-drive media: invoke_mios_stage writes MiOS-Repo/ and MiOS-Data/ as directories on one
+    # volume, with no labelled partition (blkid finds none).
+    def test_one_drive_archive_is_found_in_the_data_directory_of_the_volume(self):
+        self.tool("podman", "exit 1\n")
+        self.tool("blkid", "exit 2\n")
+        r = self.stage("--archive", self.archive)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        staged = os.path.join(self.stick, "MiOS-Data", self.rel)
+        self.assertTrue(os.path.isfile(staged))
+        self.assertEqual(self.install_source(MIOS_USB_MP=self.stick), "oci-archive:" + staged)
+
+    def test_one_drive_small_stick_uses_the_legacy_archive_in_the_repo_directory(self):
+        self.tool("blkid", "exit 2\n")
+        legacy = os.path.join(self.stick, "MiOS-Repo", "mios-latest.tar")
+        shutil.copy(self.archive, legacy)
+        self.assertEqual(self.install_source(MIOS_USB_MP=self.stick), "oci-archive:" + legacy)
 
     def test_no_archive_and_no_local_image_is_refused(self):
         self.tool("podman", "exit 1\n")
@@ -437,8 +455,10 @@ class TestFieldOfflineMirrors(unittest.TestCase):
                           "pip": ("skipped", "pip3/pip not found on PATH", 0)})
 
     # The consumer: mios-kickstart.cfg's %pre turns an ok dnf mirror into an Anaconda repo line.
-    def kickstart_pre(self, data_mp=None):
-        """Run the kickstart's %pre with bash against this stick; returns (include text, blkid args)."""
+    def kickstart_pre(self, data_mp=None, usb_mp=None, repo_mp=True):
+        """Run the kickstart's %pre with bash against this stick; returns (include text, blkid args).
+        usb_mp is the one-drive volume (MIOS_KS_USB_MP); without it an empty one keeps the %pre off
+        this machine's real mounts and block devices. repo_mp=False leaves MiOS-Repo to be found."""
         with open(KICKSTART, encoding="utf-8") as fh:
             text = fh.read()
         self.assertIn("%include /tmp/mios-field-repo.ks\n", text)
@@ -450,7 +470,13 @@ class TestFieldOfflineMirrors(unittest.TestCase):
         blkid_log = os.path.join(self.tmp, "blkid.log")
         self.tool("blkid", f'echo "$*" >> "{blkid_log}"; exit 2\n')
         include = os.path.join(self.tmp, "mios-field-repo.ks")
-        env = dict(self.env, MIOS_KS_INCLUDE=include, MIOS_KS_REPO_MP=os.path.join(self.stick, "MiOS-Repo"))
+        empty = os.path.join(self.tmp, "no-volume")
+        os.makedirs(empty, exist_ok=True)
+        env = dict(self.env, MIOS_KS_INCLUDE=include, MIOS_KS_USB_MP=usb_mp or empty)
+        if repo_mp:
+            env["MIOS_KS_REPO_MP"] = os.path.join(self.stick, "MiOS-Repo")
+        if os.path.exists(blkid_log):
+            os.remove(blkid_log)
         env.pop("MIOS_KS_DATA_MP", None)
         if data_mp:
             env["MIOS_KS_DATA_MP"] = data_mp
@@ -480,6 +506,36 @@ class TestFieldOfflineMirrors(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.manifest()["mirrors"]["dnf"]["status"], "skipped")
         out, _ = self.kickstart_pre(os.path.join(self.stick, "MiOS-Data"))
+        self.assertTrue(out.startswith("# ") and "repo " not in out, out)
+
+    def test_kickstart_ignores_repodata_when_the_manifest_marks_the_dnf_mirror_skipped(self):
+        cfg = self.ssot()[0]
+        data = os.path.join(self.tmp, "fixture-data")
+        os.makedirs(os.path.join(data, cfg["dnf_dir"], "repodata"))
+        open(os.path.join(data, cfg["dnf_dir"], "repodata", "repomd.xml"), "w").close()
+        manifest = os.path.join(data, "manifest.json")
+        with open(manifest, "w", encoding="utf-8") as fh:
+            json.dump({"mirrors": {"dnf": {"status": "skipped", "path": "MiOS-Data/" + cfg["dnf_dir"]}}}, fh)
+        out, _ = self.kickstart_pre(data)
+        self.assertTrue(out.startswith("# ") and "repo " not in out, out)
+        # The same tree marked ok gives the repo line, so only the status made the difference.
+        with open(manifest, "w", encoding="utf-8") as fh:
+            json.dump({"mirrors": {"dnf": {"status": "ok", "path": "MiOS-Data/" + cfg["dnf_dir"]}}}, fh)
+        out, _ = self.kickstart_pre(data)
+        self.assertIn("repo --name=mios-field", out)
+
+    def test_kickstart_finds_one_drive_directories_without_labelled_partitions(self):
+        self.recording_stubs()
+        r = self.stage("--archive", self.archive)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        cfg = self.ssot()[0]
+        out, blkid = self.kickstart_pre(usb_mp=self.stick, repo_mp=False)
+        self.assertIn("-L MiOS-Repo", blkid)
+        self.assertIn("-L MiOS-Data", blkid)
+        self.assertEqual(out, "repo --name=mios-field --baseurl=file://"
+                         + os.path.join(self.stick, "MiOS-Data", cfg["dnf_dir"]) + " --cost=10\n")
+        # A volume without the directories leaves the comment.
+        out, _ = self.kickstart_pre(repo_mp=False)
         self.assertTrue(out.startswith("# ") and "repo " not in out, out)
 
     def test_kickstart_reads_label_and_dir_from_the_ssot_and_falls_back_without_the_volume(self):

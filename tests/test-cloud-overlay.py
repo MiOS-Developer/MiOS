@@ -512,13 +512,14 @@ class TestBoundImageCompletion(Harness):
 class TestFlatpakInstall(Harness):
     NETWORK = "flatpak install --system --noninteractive --or-update -y flathub org.example.App"
 
-    def run_installer(self, **extra):
+    def run_installer(self, volume=None, **extra):
         userenv = os.path.join(self.tmp, "userenv.sh")
         _write(userenv, 'MIOS_DESKTOP_FLATPAKS="org.example.App"\n')
         self.stub("flatpak", 'case "$1" in remote-list) echo flathub ;; esac\n')
-        # No MiOS-Data volume on this machine unless a test mounts one at MIOS_DATA_MP.
+        # No MiOS-Data volume on this machine unless a test mounts one at MIOS_DATA_MP, or
+        # `volume` is a mounted one-drive volume: findmnt lists it, and no partition has the label.
         self.stub("blkid")
-        self.stub("findmnt")
+        self.stub("findmnt", 'case "$*" in *-S*) ;; *) echo / ;' + (f" echo {shlex.quote(volume)} ;" if volume else "") + ' esac\n')
         script = self.copy("usr/libexec/mios-flatpak-install", [
             ("/usr/lib/mios/userenv.sh", userenv),
             ("/usr/share/mios/flatpak-list", os.path.join(self.tmp, "none.list")),
@@ -526,11 +527,12 @@ class TestFlatpakInstall(Harness):
         ])
         return subprocess.run(["bash", script], capture_output=True, text=True, env=self.env(**extra), timeout=60)
 
-    def mios_data(self, status, flatpak_dir=None):
-        """A MiOS-Data tree as `stage` leaves it: <flatpak_dir>/.ostree/repo plus manifest.json."""
+    def mios_data(self, status, flatpak_dir=None, volume=None):
+        """A MiOS-Data tree as `stage` leaves it: <flatpak_dir>/.ostree/repo plus manifest.json,
+        by default on its own; `volume` puts it as a directory at that volume's root (one drive)."""
         with open(SSOT, "rb") as fh:
             flatpak_dir = flatpak_dir or tomllib.load(fh)["field"]["mirrors"]["flatpak_dir"]
-        data = os.path.join(self.tmp, "MiOS-Data")
+        data = os.path.join(volume or self.tmp, "MiOS-Data")
         os.makedirs(os.path.join(data, flatpak_dir, ".ostree", "repo"), exist_ok=True)
         _write(os.path.join(data, "manifest.json"), json.dumps(
             {"mirrors": {"flatpak": {"status": status, "path": "MiOS-Data/" + flatpak_dir}}}))
@@ -553,6 +555,20 @@ class TestFlatpakInstall(Harness):
         r = self.run_installer(MIOS_DATA_MP=data)
         self.assertTrue(repo.endswith("/apps/.ostree/repo"))
         self.assertIn("--sideload-repo=" + repo + " flathub", self.calls(), r.stdout + r.stderr)
+
+    def test_one_drive_mirror_directory_on_a_mounted_volume_is_sideloaded(self):
+        volume = os.path.join(self.tmp, "ventoy")
+        _, repo = self.mios_data("ok", volume=volume)
+        r = self.run_installer(volume=volume)
+        self.assertIn("flatpak install --system --noninteractive --or-update -y --sideload-repo=" + repo
+                      + " flathub org.example.App", self.calls(), r.stdout + r.stderr)
+
+    def test_one_drive_volume_without_the_directory_installs_from_the_remote(self):
+        volume = os.path.join(self.tmp, "ventoy")
+        os.makedirs(os.path.join(volume, "other"))
+        r = self.run_installer(volume=volume)
+        self.assertIn(self.NETWORK, self.calls(), r.stdout + r.stderr)
+        self.assertNotIn("--sideload-repo", self.calls())
 
     def test_skipped_mirror_falls_back_to_the_remote(self):
         data, _ = self.mios_data("skipped")
