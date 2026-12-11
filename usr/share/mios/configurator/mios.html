@@ -4767,7 +4767,7 @@ lane_tags = ["tag:mios-blade", "tag:mios-dev"]
 vision_model = ""
 chat_model = ""
 img_keep_n = 3
-max_rounds = 20
+max_rounds = 60
 theme = "colors"
 vision_fallback_allowed = true
 [nanokvm.ai_mode.layout]
@@ -4786,6 +4786,16 @@ identity = "/etc/mios/nanokvm-term/id_ed25519"
 known_hosts = "/etc/mios/nanokvm-term/known_hosts"
 host_key_policy = "accept-new"
 connect_timeout_s = 5
+[nanokvm.ai_mode.mcp]
+servers = ["mios", "computer"]
+[nanokvm.ai_mode.mcp.mios]
+address = "svc:ai"
+auth = "portal"
+note = "MiOS-MCP on the MiOS node: shell, files, services, terminal_* tmux, tasks, goals, loops, skills, agents"
+[nanokvm.ai_mode.mcp.computer]
+address = "svc:ai/mcp/computer"
+auth = "portal"
+note = "Computer and browser use on the MiOS node's desktop (screens, apps, browser)"
 [guacamole]
 connections = true
 runtime_dir = "mios-guacamole"
@@ -6354,6 +6364,11 @@ disable_pocket = true
 disable_feedback = true
 disable_default_check = true
 disable_firefox_accounts = true
+check_install_time = false
+check_install_time_days = 63
+update_interval_s = 21600
+update_prompt_wait_s = 691200
+update_badge_wait_s = 345600
 [desktop.portal.gecko.ai]
 smart_window = true
 page_tools = false
@@ -6383,6 +6398,7 @@ home_service = "portal"
 home_url_form = "https://{label}.{suffix}/"
 tailscale_cli = ["tailscale", "%ProgramFiles%\\Tailscale\\tailscale.exe"]
 window_icon = "main-window"
+omit = ["updater.exe", "updater.ini", "update-settings.ini", "maintenanceservice.exe", "maintenanceservice_installer.exe", "crashreporter.exe", "crashhelper.exe", "mozwer.dll", "default-browser-agent.exe"]
 [desktop.pip_gravity]
 enabled = true
 rails = ["left", "right"]

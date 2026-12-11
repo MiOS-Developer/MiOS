@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# AI-hint: Hermetic positive and negative controls for mios-portal-winpack (the Windows repack lane of the MiOS Portal): a SYNTHETIC Mozilla release (MAR of xz entries, browser/omni.ja in both the optimized and the plain zip layout) served from file:// product-details and archive URLs and a fake tailscale CLI on PATH; build+verify pass, brand strings/icons/chrome CSS rebranded, every untouched omni.ja entry byte-identical, the rendered install overlay (with the tree's Mica/Acrylic prefs) present, the Windows home URL derived from the MagicDNS suffix and written over every home_url pref and policy, manifest complete; negatives: tampered or extra app file, tampered manifest, recorded home or kept package, SHA256SUMS mismatch, product-details failure, missing Pillow, no tailscale CLI, an http --home-url, and mutants that leave the upstream brand strings or the local home in policies.json.
+# AI-hint: Hermetic positive and negative controls for mios-portal-winpack (the Windows repack lane of the MiOS Portal): a SYNTHETIC Mozilla release (MAR of xz entries, browser/omni.ja in both the optimized and the plain zip layout) served from file:// product-details and archive URLs and a fake tailscale CLI on PATH; build+verify pass, brand strings/icons/chrome CSS rebranded, every untouched omni.ja entry byte-identical, the rendered install overlay (with the tree's Mica/Acrylic prefs) present, the identity files (browser/application.ini from [desktop.portal.gecko] with crash reporting off and no update URL, distribution.ini, channel-prefs.js = brand) and the manifest's -app-first arguments, the omit list absent, the Windows home URL derived from the MagicDNS suffix and written over every home_url pref and policy, manifest complete; negatives: tampered or extra app file, a planted [desktop.portal.gecko.windows].omit file (updater.exe), tampered identity files (browser/application.ini, distribution.ini, channel-prefs.js) or manifest arguments without -app, a release branding pref the MiOS branding file lacks (and a mutant that drops one), tampered manifest, recorded home or kept package, SHA256SUMS mismatch, product-details failure, missing Pillow, no tailscale CLI, an http --home-url, and mutants that leave the upstream brand strings or the local home in policies.json.
 # AI-related: usr/libexec/mios/mios-portal-winpack, usr/libexec/mios/mios-portal-tree, usr/share/mios/mios.toml
-# AI-functions: Release, Root, TestBuild, TestOptimizedLayout, TestNegatives, TestHome, TestBrandMutant, TestPolicyMutant
+# AI-functions: Release, Root, TestBuild, TestOptimizedLayout, TestNegatives, TestHome, TestBrandMutant, TestPolicyMutant, TestBrandingPrefsMutant
 """Builds go to throwaway directories; the repository is only read (the SSOT host layer is a temp file)."""
 
 import hashlib
@@ -39,6 +39,11 @@ HOME = WIN["home_url_form"].format(label=WIN["home_service"], suffix=SUFFIX)
 LOCAL_HOME = "http://localhost:%d/" % SSOT["ports"]["agent_pipe"]
 POLICIES = "distribution/policies.json"
 PREFS_JS = "browser/defaults/preferences/mios-portal.js"
+APP_INI = "browser/application.ini"
+DIST_INI = "distribution/distribution.ini"
+CHANNEL_PREFS = "defaults/pref/channel-prefs.js"
+MIOS_BRANDING = os.path.join(TREE, "src/browser/branding", GECKO["brand"], "pref/firefox-branding.js")
+PREF_NAME = re.compile(r'^\s*pref\(\s*"([^"]+)"', re.M)
 
 
 def sha(b):
@@ -75,6 +80,24 @@ FTL = (b"# upstream brand\n\n-brand-shorter-name = Firefox\n-brand-short-name = 
        b"-brand-shortcut-name = Firefox\n-brand-full-name = Mozilla Firefox\n-brand-product-name = Firefox\n"
        b"-vendor-short-name = Mozilla\ntrademarkInfo = Firefox and the Firefox logos are trademarks.\n")
 PROPS = b"\nbrandShorterName=Firefox\nbrandShortName=Firefox\nbrandFullName=Mozilla Firefox\n"
+# The release's firefox-branding.js as the package carries it (preprocessed): the pref names Firefox's official branding
+# file defines; the values and URLs are placeholders.
+UPSTREAM_BRANDING = "".join(f'pref("{n}", {v});\n' for n, v in (
+    ("startup.homepage_override_url", '""'), ("startup.homepage_welcome_url", '"about:welcome"'),
+    ("startup.homepage_welcome_url.additional", '""'), ("app.update.interval", "1"), ("app.update.promptWaitTime", "1"),
+    ("app.update.url.manual", '"https://upstream.example/manual"'), ("app.update.url.details", '"https://upstream.example/notes"'),
+    ("app.releaseNotesURL", '"https://upstream.example/rn"'), ("app.releaseNotesURL.aboutDialog", '"https://upstream.example/rn"'),
+    ("app.releaseNotesURL.prompt", '"https://upstream.example/rn"'), ("app.update.checkInstallTime.days", "1"),
+    ("app.update.badgeWaitTime", "1"), ("devtools.selfxss.count", "0"))).encode()
+UPSTREAM_INI = (b"; This file is not used. If you modify it and want the application to use\n"
+                b"; your modifications, move it under the browser/ subdirectory and start with\n"
+                b"; the \"-app /path/to/browser/application.ini\" argument.\n"
+                b"[App]\nVendor=Mozilla\nName=Firefox\nRemotingName=firefox\nVersion=1.0\nBuildID=20200101000000\n"
+                b"SourceRepository=https://upstream.example/src\nID={00000000-0000-0000-0000-000000000000}\n\n"
+                b"[Gecko]\nMinVersion=1.0\nMaxVersion=1.0\n\n[XRE]\nEnableProfileMigrator=1\n\n"
+                b"[Crash Reporter]\nEnabled=1\nServerURL=https://upstream.example/submit\n\n"
+                b"[AppUpdate]\nURL=https://upstream.example/update.xml\n")
+UPSTREAM_CHANNEL = b'/* upstream */\n\npref("app.update.channel", "release");\n'
 CSS = (b"/* upstream */\n\n@import url(\"chrome://browser/skin/a.css\");\n@import url(\"chrome://browser/skin/b.css\");\n\n"
        b":root,\nbody {\n  height: 100%;\n}\n")
 
@@ -86,8 +109,7 @@ def omni_entries():
         ("localization/en-US/branding/brand.ftl", FTL, zipfile.ZIP_STORED),
         ("localization/de/branding/brand.ftl", FTL, zipfile.ZIP_DEFLATED),
         ("chrome/en-US/locale/branding/brand.properties", PROPS, zipfile.ZIP_STORED),
-        ("defaults/preferences/firefox-branding.js", b'pref("startup.homepage_welcome_url", "about:welcome");\n',
-         zipfile.ZIP_STORED),
+        ("defaults/preferences/firefox-branding.js", UPSTREAM_BRANDING, zipfile.ZIP_STORED),
         ("chrome/browser/skin/classic/browser/browser-shared.css", CSS, zipfile.ZIP_DEFLATED),
         ("chrome/browser/content/branding/icon16.png", png(16, 16, (255, 113, 57, 255)), zipfile.ZIP_STORED),
         ("chrome/browser/content/branding/icon32.png", png(32, 32, (255, 113, 57, 255)), zipfile.ZIP_STORED),
@@ -103,10 +125,12 @@ def omni_entries():
     ]
 
 
-def plain_zip():
+def plain_zip(branding=None):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
         for name, data, comp in omni_entries():
+            if branding is not None and name == "defaults/preferences/firefox-branding.js":
+                data = branding
             info = zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0))
             info.compress_type = comp
             z.writestr(info, data)
@@ -179,11 +203,12 @@ class Release:
         self.files = [
             ("updatev3.manifest", b'type "complete"\nadd "firefox.exe"\n'),
             (APP_NAME + ".exe", b"MZ synthetic executable"),
-            ("application.ini", b"[App]\nVendor=Mozilla\nName=Firefox\nVersion=1.0\n"),
+            ("application.ini", UPSTREAM_INI),
+            (CHANNEL_PREFS, UPSTREAM_CHANNEL),
             ("omni.ja", plain_zip()),
             ("browser/omni.ja", omni),
             ("xul.dll", os.urandom(4096)),
-        ]
+        ] + [(o, b"upstream " + o.encode()) for o in WIN["omit"]]
         self.package = mar(self.files)
         pd = os.path.join(base, "pd")
         os.makedirs(pd)
@@ -262,6 +287,48 @@ def assert_backdrop(tc, prefs):
     tc.assertIn(f'pref("widget.windows.mica.toplevel-backdrop", {WIN["backdrop"]});', prefs)
 
 
+def parse_ini(data):
+    """{section: {key: value}} of an INI file, independently of the tool (configparser, case kept, no interpolation)."""
+    import configparser
+    cp = configparser.ConfigParser(interpolation=None, strict=True, comment_prefixes=(";", "#"))
+    cp.optionxform = str
+    cp.read_string(data.decode("utf-8") if isinstance(data, bytes) else data)
+    return {sec: dict(cp[sec]) for sec in cp.sections()}
+
+
+def assert_identity_ini(tc, data):
+    """browser/application.ini: the SSOT identity, crash reporting off, no update URL, the release's ID/versions kept."""
+    ini, up = parse_ini(data), parse_ini(UPSTREAM_INI)
+    tc.assertEqual(ini["App"]["Vendor"], GECKO["vendor"])
+    tc.assertEqual(ini["App"]["Name"], GECKO["name"])
+    tc.assertEqual(ini["App"]["RemotingName"], GECKO["binary"])
+    for k in ("ID", "Version", "BuildID", "SourceRepository"):
+        tc.assertEqual(ini["App"][k], up["App"][k], k)
+    tc.assertEqual(ini["Gecko"], up["Gecko"])
+    tc.assertEqual(ini["XRE"], up["XRE"])
+    tc.assertEqual(ini["Crash Reporter"], {"Enabled": "0"})
+    tc.assertNotIn("AppUpdate", ini)
+
+
+def assert_arguments(tc, args):
+    """-app <install_dir>\\browser\\application.ini FIRST (nsBrowserApp.cpp reads -app only as argv[1]), then the profile."""
+    tc.assertEqual(args, ["-app", WIN["install_dir"] + "\\browser\\application.ini", "-profile", WIN["profile_dir"]])
+
+
+def assert_distribution(tc, data, version):
+    tc.assertEqual(parse_ini(data), {"Global": {"id": GECKO["app_id"], "version": version, "about": GECKO["name"]}})
+
+
+def assert_channel(tc, data):
+    text = data.decode("utf-8")
+    tc.assertEqual(re.findall(r'^pref\("([^"]+)",\s*"([^"]*)"\);$', text, re.M), [("app.update.channel", GECKO["brand"])])
+
+
+def assert_omitted(tc, app):
+    for o in WIN["omit"]:
+        tc.assertFalse(os.path.lexists(os.path.join(app, *o.split("/"))), f"{o} is in the app folder")
+
+
 def read_omni(path):
     with open(path, "rb") as fh:
         data = fh.read()
@@ -312,9 +379,9 @@ class TestBuild(Base):
         app = os.path.join(self.out, "app")
         for name, data in self.rel.files:
             p = os.path.join(app, *name.split("/"))
-            if name == "updatev3.manifest":
-                self.assertFalse(os.path.exists(p), "the updater's manifest is not an install file")
-            elif name != "browser/omni.ja":
+            if name == "updatev3.manifest" or name in WIN["omit"]:
+                self.assertFalse(os.path.exists(p), f"{name} is not an install file of the Portal")
+            elif name not in ("browser/omni.ja", CHANNEL_PREFS):
                 with open(p, "rb") as fh:
                     self.assertEqual(fh.read(), data, name)
         self.assertTrue(os.path.isfile(os.path.join(self.out, "package", PKG_REL.rsplit("/", 1)[-1])))
@@ -422,9 +489,58 @@ class TestBuild(Base):
         for k in ("install_dir", "profile_dir", "app_user_model_id"):
             self.assertEqual(w[k], WIN[k])
         self.assertEqual(w["shortcut_name"], GECKO["name"])
-        self.assertEqual(w["taskbar_ids"], {"key": "Software\\Mozilla\\Firefox\\TaskBarIDs",
+        # WinTaskbar reads Software\\Mozilla\\<appinfo name>\\TaskBarIDs: the name browser/application.ini gives.
+        self.assertEqual(w["taskbar_ids"], {"key": "Software\\Mozilla\\" + GECKO["name"] + "\\TaskBarIDs",
                                             "value_name": WIN["install_dir"], "data": WIN["app_user_model_id"]})
+        assert_arguments(self, w["arguments"])
+        self.assertEqual(man["omitted"], sorted(WIN["omit"]))
+        self.assertEqual(man["identity"], {
+            "application_ini": APP_INI, "vendor": GECKO["vendor"], "name": GECKO["name"], "remoting_name": GECKO["binary"],
+            "app_id": parse_ini(UPSTREAM_INI)["App"]["ID"], "distribution_id": GECKO["app_id"],
+            "update_channel": GECKO["brand"], "crash_reporter": False, "update_url": None})
+        self.assertEqual(set(man["replaced"]), {CHANNEL_PREFS})
+        self.assertEqual(man["replaced"][CHANNEL_PREFS]["from"], sha(UPSTREAM_CHANNEL))
         self.assertIn("source_commit", man)
+
+    def test_identity_files(self):
+        app = os.path.join(self.out, "app")
+        assert_identity_ini(self, readb(os.path.join(app, APP_INI)))
+        self.assertEqual(readb(os.path.join(app, "application.ini")), UPSTREAM_INI, "the release's own copy stays")
+        assert_distribution(self, readb(os.path.join(app, DIST_INI)), VERSION)
+        assert_channel(self, readb(os.path.join(app, CHANNEL_PREFS)))
+        assert_omitted(self, app)
+        # distribution.ini sits beside the rendered policies.json without changing it beyond its home values.
+        self.assertTrue(os.path.isfile(os.path.join(app, POLICIES)))
+
+    def test_controls_reject_the_upstream_identity(self):
+        # The controls above are falsifiable: each fails on what the release ships.
+        with self.assertRaises(AssertionError):
+            assert_identity_ini(self, UPSTREAM_INI)
+        with self.assertRaises(AssertionError):
+            assert_arguments(self, ["-profile", WIN["profile_dir"]])
+        with self.assertRaises(AssertionError):
+            assert_arguments(self, ["-profile", WIN["profile_dir"], "-app", WIN["install_dir"] + "\\browser\\application.ini"])
+        with self.assertRaises(AssertionError):
+            assert_distribution(self, b"[Global]\nid=other\nversion=1.0\nabout=x\n", VERSION)
+        with self.assertRaises(AssertionError):
+            assert_channel(self, UPSTREAM_CHANNEL)
+        planted = os.path.join(self.tmp, "omit-control")
+        os.makedirs(planted)
+        with open(os.path.join(planted, WIN["omit"][0]), "wb") as fh:
+            fh.write(b"x")
+        with self.assertRaises(AssertionError):
+            assert_omitted(self, planted)
+
+    def test_mios_branding_defines_every_upstream_pref(self):
+        text = readb(MIOS_BRANDING).decode("utf-8")
+        missing = set(PREF_NAME.findall(UPSTREAM_BRANDING.decode())) - set(PREF_NAME.findall(text))
+        self.assertEqual(missing, set())
+        pol = GECKO["policies"]
+        self.assertIn(f'pref("app.update.checkInstallTime", {str(pol["check_install_time"]).lower()});', text)
+        self.assertFalse(pol["check_install_time"], "the image/installer is the updater: no build-age update check")
+        self.assertIn(f'pref("app.update.checkInstallTime.days", {pol["check_install_time_days"]});', text)
+        self.assertEqual(manifest(self.out)["omni"]["browser/omni.ja"]["branding_prefs"],
+                         sorted(PREF_NAME.findall(UPSTREAM_BRANDING.decode())))
 
 
 class TestOptimizedLayout(TestBuild):
@@ -470,6 +586,47 @@ class TestNegatives(Base):
         v = self.rel.run("verify", "--dir", work)
         self.assertNotEqual(v.returncode, 0)
         self.assertIn("manifest.json: windows", v.stderr)
+
+    def test_planted_omitted_file_fails_verify(self):
+        work = os.path.join(self.tmp, "omitted")
+        shutil.copytree(self.out, work)
+        with open(os.path.join(work, "app", "updater.exe"), "wb") as fh:
+            fh.write(b"upstream updater.exe")
+        v = self.rel.run("verify", "--dir", work)
+        self.assertNotEqual(v.returncode, 0)
+        self.assertIn("updater.exe: [desktop.portal.gecko.windows].omit leaves it out", v.stderr)
+
+    def test_tampered_identity_files_fail_verify(self):
+        for rel, data in ((APP_INI, UPSTREAM_INI), (DIST_INI, b"[Global]\nid=other\n"), (CHANNEL_PREFS, UPSTREAM_CHANNEL)):
+            with self.subTest(rel=rel):
+                work = os.path.join(self.tmp, "identity-" + rel.replace("/", "-"))
+                shutil.copytree(self.out, work)
+                with open(os.path.join(work, "app", *rel.split("/")), "wb") as fh:
+                    fh.write(data)
+                v = self.rel.run("verify", "--dir", work)
+                self.assertNotEqual(v.returncode, 0)
+                self.assertIn(rel, v.stderr)
+
+    def test_manifest_arguments_without_app_fail_verify(self):
+        work = os.path.join(self.tmp, "args")
+        shutil.copytree(self.out, work)
+        man = manifest(work)
+        man["windows"]["arguments"] = ["-profile", WIN["profile_dir"]]
+        with open(os.path.join(work, "manifest.json"), "w", encoding="utf-8") as fh:
+            json.dump(man, fh)
+        v = self.rel.run("verify", "--dir", work)
+        self.assertNotEqual(v.returncode, 0)
+        self.assertIn("manifest.json: windows", v.stderr)
+
+    def test_upstream_pref_the_mios_branding_lacks_fails_build(self):
+        extra = "app.update.mios-test-only"
+        rel = Release(os.path.join(self.tmp, "newpref"), plain_zip(UPSTREAM_BRANDING + f'pref("{extra}", 1);\n'.encode()))
+        out = os.path.join(self.tmp, "newpref-out")
+        r = rel.run("build", "--out", out)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(f"omits pref(s) that browser/omni.ja!defaults/preferences/firefox-branding.js defines: {extra}",
+                      r.stderr)
+        self.assertFalse(os.path.exists(out))
 
     def test_tampered_recorded_home_fails_verify(self):
         for url, needle in (("https://portal.tail9999.ts.net/", "mios-portal-windows.js"),
@@ -634,6 +791,31 @@ class TestPolicyMutant(unittest.TestCase):
                 prefs = fh.read()
             with self.assertRaises(AssertionError):
                 assert_backdrop(self, re.sub(r'pref\("widget\.windows\.mica", [a-z]+\);\n', "", prefs))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class TestBrandingPrefsMutant(unittest.TestCase):
+    """A MiOS branding file that drops a pref the release's defines fails the build, naming the pref."""
+
+    def test_dropped_pref_fails_build(self):
+        tmp = tempfile.mkdtemp(prefix="winpack-prefmutant-")
+        try:
+            with open(TOOL, encoding="utf-8") as fh:
+                src = fh.read()
+            target = "check_branding_prefs(ctx, jar.read(BRANDING_PREFS), replace[BRANDING_PREFS],"
+            self.assertEqual(src.count(target), 1, "mutation site moved; update the mutant")
+            mutant = os.path.join(tmp, "mios-portal-winpack")
+            with open(mutant, "w", encoding="utf-8") as fh:
+                fh.write(src.replace(target, "check_branding_prefs(ctx, jar.read(BRANDING_PREFS), re.sub("
+                                             "rb'pref\\(\"app\\.update\\.badgeWaitTime\".*\\n', b'', replace[BRANDING_PREFS]),"))
+            rel = Release(os.path.join(tmp, "rel"), plain_zip())
+            out = os.path.join(tmp, "out")
+            r = rel.run("build", "--out", out, tool=mutant)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("omits pref(s)", r.stderr)
+            self.assertIn("app.update.badgeWaitTime", r.stderr)
+            self.assertFalse(os.path.exists(out))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

@@ -3,7 +3,7 @@
   "total_files_scanned": 4438,
   "total_metadata_entries": 3771,
   "total_hints": 3763,
-  "total_functions_indexed": 2998,
+  "total_functions_indexed": 2999,
   "total_related_links": 8060,
   "entries": [
     {
@@ -4297,7 +4297,7 @@
     },
     {
       "path": "src/mios-portal/src/browser/branding/mios/pref/firefox-branding.js",
-      "hint": "MiOS-Portal branding prefs, a Surfer copy-patch over the pref/firefox-branding.js that Surfer's branding step generates (it hardcodes zen-browser.app URLs). Rendered by mios-dotfiles-render from mios.toml [desktop.portal.gecko].",
+      "hint": "MiOS-Portal branding prefs, a Surfer copy-patch over the pref/firefox-branding.js that Surfer's branding step generates (it hardcodes zen-browser.app URLs). Rendered by mios-dotfiles-render from mios.toml [desktop.portal.gecko] and [desktop.portal.gecko.policies]; defines every pref the upstream branding file does (mios-portal-winpack checks it against the release's own).",
       "related": [
         "usr/share/mios/mios.toml */"
       ],
@@ -11280,7 +11280,7 @@
     },
     {
       "path": "tests/test-portal-winpack.py",
-      "hint": "Hermetic positive and negative controls for mios-portal-winpack (the Windows repack lane of the MiOS Portal): a SYNTHETIC Mozilla release (MAR of xz entries, browser/omni.ja in both the optimized and the plain zip layout) served from file:// product-details and archive URLs and a fake tailscale CLI on PATH; build+verify pass, brand strings/icons/chrome CSS rebranded, every untouched omni.ja entry byte-identical, the rendered install overlay (with the tree's Mica/Acrylic prefs) present, the Windows home URL derived from the MagicDNS suffix and written over every home_url pref and policy, manifest complete; negatives: tampered or extra app file, tampered manifest, recorded home or kept package, SHA256SUMS mismatch, product-details failure, missing Pillow, no tailscale CLI, an http --home-url, and mutants that leave the upstream brand strings or the local home in policies.json.",
+      "hint": "Hermetic positive and negative controls for mios-portal-winpack (the Windows repack lane of the MiOS Portal): a SYNTHETIC Mozilla release (MAR of xz entries, browser/omni.ja in both the optimized and the plain zip layout) served from file:// product-details and archive URLs and a fake tailscale CLI on PATH; build+verify pass, brand strings/icons/chrome CSS rebranded, every untouched omni.ja entry byte-identical, the rendered install overlay (with the tree's Mica/Acrylic prefs) present, the identity files (browser/application.ini from [desktop.portal.gecko] with crash reporting off and no update URL, distribution.ini, channel-prefs.js = brand) and the manifest's -app-first arguments, the omit list absent, the Windows home URL derived from the MagicDNS suffix and written over every home_url pref and policy, manifest complete; negatives: tampered or extra app file, a planted [desktop.portal.gecko.windows].omit file (updater.exe), tampered identity files (browser/application.ini, distribution.ini, channel-prefs.js) or manifest arguments without -app, a release branding pref the MiOS branding file lacks (and a mutant that drops one), tampered manifest, recorded home or kept package, SHA256SUMS mismatch, product-details failure, missing Pillow, no tailscale CLI, an http --home-url, and mutants that leave the upstream brand strings or the local home in policies.json.",
       "related": [
         "usr/libexec/mios/mios-portal-winpack",
         "usr/libexec/mios/mios-portal-tree",
@@ -11294,7 +11294,8 @@
         "TestNegatives",
         "TestHome",
         "TestBrandMutant",
-        "TestPolicyMutant"
+        "TestPolicyMutant",
+        "TestBrandingPrefsMutant"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -33422,7 +33423,7 @@
     },
     {
       "path": "usr/libexec/mios/mios-portal-winpack",
-      "hint": "MiOS-Portal Windows repack lane: Mozilla's compiled Windows release of the latest Firefox (complete MAR, checked against the release SHA256SUMS) laid out as an app folder, the SAME rendered src/mios-portal install tree the Linux lane ships overlaid (its mios-portal.js carries the Mica/Acrylic backdrop prefs for every Windows build), browser/omni.ja rebranded in place (brand strings, icon_source icons, the MiOS chrome CSS), Windows paths from [desktop.portal.gecko.windows] and the Windows home URL (--home-url, home_url_windows, else https://<home_service>.<MagicDNS suffix>/ from the tailscale CLI; fails closed) written over every home_url pref and policy; verify re-derives the whole app folder from the kept package, the recorded home URL and the current tree and fails on any drift.",
+      "hint": "MiOS-Portal Windows repack lane: Mozilla's compiled Windows release of the latest Firefox (complete MAR, checked against the release SHA256SUMS) laid out as an app folder, the SAME rendered src/mios-portal install tree the Linux lane ships overlaid (its mios-portal.js carries the Mica/Acrylic backdrop prefs for every Windows build), browser/omni.ja rebranded in place (brand strings, icon_source icons, the MiOS chrome CSS), Windows paths from [desktop.portal.gecko.windows] and the Windows home URL (--home-url, home_url_windows, else https://<home_service>.<MagicDNS suffix>/ from the tailscale CLI; fails closed) written over every home_url pref and policy; the native build's identity where a repack can carry it (browser/application.ini with [desktop.portal.gecko] vendor/name/binary, crash reporting off, no update URL, started by -app as the shortcut's first argument; distribution.ini id = app_id; channel-prefs.js channel = brand; the updater, maintenance service, crash reporter and default-browser agent left out per [desktop.portal.gecko.windows].omit); the build fails when the MiOS branding prefs omit a pref the release's firefox-branding.js defines; verify re-derives the whole app folder from the kept package, the recorded home URL and the current tree and fails on any drift.",
       "related": [
         "usr/share/mios/mios.toml",
         "usr/libexec/mios/mios-portal-tree",
@@ -47094,7 +47095,7 @@
     },
     {
       "path": "usr/share/mios/theme/templates/portal-firefox-branding.js.tmpl",
-      "hint": "MiOS-Portal branding prefs, a Surfer copy-patch over the pref/firefox-branding.js that Surfer's branding step generates (it hardcodes zen-browser.app URLs). Rendered by mios-dotfiles-render from mios.toml [desktop.portal.gecko].",
+      "hint": "MiOS-Portal branding prefs, a Surfer copy-patch over the pref/firefox-branding.js that Surfer's branding step generates (it hardcodes zen-browser.app URLs). Rendered by mios-dotfiles-render from mios.toml [desktop.portal.gecko] and [desktop.portal.gecko.policies]; defines every pref the upstream branding file does (mios-portal-winpack checks it against the release's own).",
       "related": [
         "usr/share/mios/mios.toml */"
       ],

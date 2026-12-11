@@ -23058,7 +23058,7 @@ short_name   = "Portal"                # brandShorterName
 vendor       = "MiOS"                  # surfer.json vendor (brand.ftl vendorShortName)
 app_id       = "os.mios.portal"        # surfer.json appId -> MOZ_DISTRIBUTION_ID
 binary       = "mios-portal"           # surfer.json binaryName -> --with-app-name, MOZ_APP_REMOTINGNAME (Wayland app_id / WM class)
-brand        = "mios"                  # configs/branding/<brand> -> --with-branding=browser/branding/<brand>
+brand        = "mios"                  # configs/branding/<brand> -> --with-branding=browser/branding/<brand>; also the update channel (Surfer: --enable-update-channel=<brand>, MAR_CHANNEL_ID), which mios-portal-winpack writes to defaults/pref/channel-prefs.js
 # One profile for the Portal and everyday browsing. Runtime --profile ~/.<profile_name> with
 # --with-user-appdir=.<profile_name> puts it at ~/.<profile_name>; profile_root must equal that
 # (check_portal_product), and is the path every other consumer (theme projection, backups) reads.
@@ -23141,6 +23141,14 @@ disable_pocket            = true
 disable_feedback          = true
 disable_default_check     = true        # DontCheckDefaultBrowser
 disable_firefox_accounts  = true        # no Mozilla account / sync cloud, except for a person who has builtin_models on
+# The app.update.* prefs Firefox's own branding file defines (portal-branding-prefs defines every pref that file does;
+# mios-portal-winpack fails a build where it does not). Code reads them unguarded (BrowserGlue getIntPref
+# app.update.checkInstallTime.days); the image or the installer is the updater, so none of them schedules a check.
+check_install_time        = false       # app.update.checkInstallTime: no "build too old" background update check
+check_install_time_days   = 63          # app.update.checkInstallTime.days
+update_interval_s         = 21600       # app.update.interval
+update_prompt_wait_s      = 691200      # app.update.promptWaitTime
+update_badge_wait_s       = 345600      # app.update.badgeWaitTime
 
 # The browser's AI features. MiOS AI ([ai].endpoint) does all of them and nothing is downloaded or asked outside (Law 5).
 # true = on until the person turns it off in the browser's settings.
@@ -23168,6 +23176,11 @@ speech_pause_ms    = 1200               # dictation in web pages: a pause this l
 # folder and browser/omni.ja rebranded from [desktop.portal.gecko] (brand strings, icon_source icons, the chrome CSS).
 # The executable keeps [desktop.portal.builder].artifact_app_name, as in the Linux artifact lane. Windows paths are
 # written as the installer expands them (%VAR% environment references).
+# Identity, as near the native full lane's as a repack gets: browser/application.ini carries Vendor/Name = [desktop.portal.gecko]
+# vendor/name and RemotingName = binary, crash reporting off and no update URL (ID, Version, BuildID and the Gecko range stay
+# the release's, so add-ons still match); firefox.exe reads it when started with "-app <that file>" as its FIRST argument
+# (nsBrowserApp.cpp), which the manifest's windows.arguments put first. distribution/distribution.ini names app_id (the
+# distribution id), the release and name; defaults/pref/channel-prefs.js names the brand as the update channel.
 [desktop.portal.gecko.windows]
 # The package under <archive_url>/releases/<version>/: the complete update archive (MAR) is the Windows release that
 # SHA256SUMS lists (the multi-locale .msix is not in it), and it is en-US like the Linux artifact lane.
@@ -23175,7 +23188,7 @@ speech_pause_ms    = 1200               # dictation in web pages: a pause this l
 # SHA256SUMS, the package) is bounded by [network.retry].total_timeout_sec. The shortcut is named [desktop.portal.gecko].name.
 package          = "update/win64/en-US/{app}-{version}.complete.mar"
 install_dir      = "%LOCALAPPDATA%\\Programs\\MiOS Portal"   # the installer copies <out>/app here
-profile_dir      = "%APPDATA%\\MiOS Portal\\Profile"          # the shortcut starts firefox.exe -profile <profile_dir>
+profile_dir      = "%APPDATA%\\MiOS Portal\\Profile"          # the shortcut starts firefox.exe -app <install_dir>\browser\application.ini -profile <profile_dir>
 app_user_model_id = "MiOS.Portal"                    # set on the shortcut AND under HKCU TaskBarIDs for install_dir, so taskbar grouping and pins are the Portal's
 # DWM system backdrop behind the window (Gecko widget.windows.mica*); the chrome is transparent over it
 # (miosWindowsWindowChrome in the autoconfig) and the Portal page is tinted at [theme.windows].opacity_pct. Rendered into
@@ -23197,6 +23210,16 @@ home_service     = "portal"
 home_url_form    = "https://{label}.{suffix}/"
 tailscale_cli    = ["tailscale", "%ProgramFiles%\\Tailscale\\tailscale.exe"]
 window_icon      = "main-window"                     # root icon attribute -> browser/chrome/icons/default/<window_icon>.ico (Gecko on Windows reads .ico by that name)
+# Package files left out of the app folder: what the native Windows build does not ship (--disable-updater: the updater,
+# its settings and the maintenance service; --disable-crashreporter: the crash reporter, crash helper and WER module)
+# plus the default-browser agent (a scheduled Mozilla telemetry task the Mozilla installer registers). Firefox starts
+# without each: it runs the updater only to apply a staged update (DisableAppUpdate stages none), the launcher process
+# needs no maintenance service, and the crash helper and reporter start only when application.ini enables crash
+# reporting (the repack's browser/application.ini does not). verify fails while any of them is in the app folder.
+omit = [
+  "updater.exe", "updater.ini", "update-settings.ini", "maintenanceservice.exe", "maintenanceservice_installer.exe",
+  "crashreporter.exe", "crashhelper.exe", "mozwer.dll", "default-browser-agent.exe",
+]
 
 [desktop.launchers.mios-svc-ceph]
 port_key = "ceph_dashboard"

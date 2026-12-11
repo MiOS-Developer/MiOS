@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: MiOS-Portal Windows repack lane: Mozilla's compiled Windows release of the latest Firefox (complete MAR, checked against the release SHA256SUMS) laid out as an app folder, the SAME rendered src/mios-portal install tree the Linux lane ships overlaid (its mios-portal.js carries the Mica/Acrylic backdrop prefs for every Windows build), browser/omni.ja rebranded in place (brand strings, icon_source icons, the MiOS chrome CSS), Windows paths from [desktop.portal.gecko.windows] and the Windows home URL (--home-url, home_url_windows, else https://<home_service>.<MagicDNS suffix>/ from the tailscale CLI; fails closed) written over every home_url pref and policy; verify re-derives the whole app folder from the kept package, the recorded home URL and the current tree and fails on any drift.
+# AI-hint: MiOS-Portal Windows repack lane: Mozilla's compiled Windows release of the latest Firefox (complete MAR, checked against the release SHA256SUMS) laid out as an app folder, the SAME rendered src/mios-portal install tree the Linux lane ships overlaid (its mios-portal.js carries the Mica/Acrylic backdrop prefs for every Windows build), browser/omni.ja rebranded in place (brand strings, icon_source icons, the MiOS chrome CSS), Windows paths from [desktop.portal.gecko.windows] and the Windows home URL (--home-url, home_url_windows, else https://<home_service>.<MagicDNS suffix>/ from the tailscale CLI; fails closed) written over every home_url pref and policy; the native build's identity where a repack can carry it (browser/application.ini with [desktop.portal.gecko] vendor/name/binary, crash reporting off, no update URL, started by -app as the shortcut's first argument; distribution.ini id = app_id; channel-prefs.js channel = brand; the updater, maintenance service, crash reporter and default-browser agent left out per [desktop.portal.gecko.windows].omit); the build fails when the MiOS branding prefs omit a pref the release's firefox-branding.js defines; verify re-derives the whole app folder from the kept package, the recorded home URL and the current tree and fails on any drift.
 # AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-portal-tree, usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl, tests/test-portal-winpack.py
 """Build and verify the Windows MiOS Portal app folder (stdlib only; Pillow because mios-portal-tree needs it).
 
@@ -10,9 +10,13 @@ build resolves LATEST_FIREFOX_VERSION from [desktop.portal.builder].product_deta
 <archive_url>/releases/<v>/<[desktop.portal.gecko.windows].package> (or takes --package), checks its sha256 against
 that release's SHA256SUMS, and writes:
 
-  DIR/app/                  the install folder: every package file, plus the src/mios-portal/install overlay, the
-                            Windows prefs file (the home URL) and window icons; distribution/policies.json with
-                            its home_url values pointed at the Windows home URL; browser/omni.ja rebranded
+  DIR/app/                  the install folder: every package file except [desktop.portal.gecko.windows].omit, plus
+                            the src/mios-portal/install overlay, the Windows prefs file (the home URL) and window
+                            icons; distribution/policies.json with its home_url values pointed at the Windows home
+                            URL; browser/omni.ja rebranded (and the build fails if the MiOS firefox-branding.js omits
+                            a pref the release's defines); the identity files: browser/application.ini (read with
+                            -app, the shortcut's first argument), distribution/distribution.ini, and
+                            defaults/pref/channel-prefs.js naming [desktop.portal.gecko].brand as the channel
   DIR/package/<file>        the verified package, kept so `verify` re-derives offline
   DIR/manifest.json         resolved version, package sha256, every written/rebranded file with sha256, Windows
                             install metadata (install_dir, profile_dir, shortcut, AppUserModelID, TaskBarIDs key,
@@ -82,6 +86,16 @@ PROP_KEYS = {"brandShorterName": "short_name", "brandShortName": "name", "brandF
 # Window icons Gecko on Windows reads (.ico by icon name) plus the PNG set Linux builds ship there.
 WINDOW_PNGS = (16, 32, 48)
 POLICIES = "distribution/policies.json"                         # the rendered install file whose home_url values move
+# nsBrowserApp.cpp: firefox.exe -app <ini> (FIRST argument) reads its app data (Vendor, Name, RemotingName, crash
+# reporting, update URL) from <ini> instead of the compiled-in data; the release's root application.ini says to put the
+# edited copy under browser/ (kDesktopFolder), which keeps the app directory where the compiled data has it.
+APP_INI = "browser/application.ini"
+UPSTREAM_INI = "application.ini"
+DIST_INI = "distribution/distribution.ini"                      # XREAppDist = <GRE>/distribution (nsXREDirProvider)
+CHANNEL_PREFS = "defaults/pref/channel-prefs.js"                # the release's app.update.channel, outside omni.ja
+PREF_NAME = re.compile(r'^\s*(?:pref|sticky_pref|lockPref)\(\s*"([^"\\]+)"', re.M)
+_INI_SAFE = re.compile(r"^[^\r\n;#\[\]=]+$")
+_WIN_NAME = re.compile(r'^[^\\/:*?"<>|\r\n]+(?<![ .])$')
 PREF_LINE = re.compile(r'^\s*pref\(\s*"([^"\\]+)"\s*,\s*("(?:[^"\\]|\\.)*")\s*\);\s*$', re.M)
 _DNS = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 _HOME_BY = ("--home-url", "[desktop.portal.gecko].home_url_windows", "tailscale", "--allow-local-home")
@@ -137,9 +151,17 @@ class Ctx:
         for k in ("product_details_url", "archive_url", "artifact_app_name"):
             if not isinstance(self.builder.get(k), str) or not self.builder[k]:
                 _die(f"[desktop.portal.builder].{k} is missing")
-        for k in ("name", "short_name", "vendor", "brand", "icon_source"):
+        for k in ("name", "short_name", "vendor", "brand", "icon_source", "app_id", "binary"):
             if not isinstance(self.gecko.get(k), str) or not self.gecko[k]:
                 _die(f"[desktop.portal.gecko].{k} is missing")
+        # application.ini / distribution.ini values; Name and Vendor also name %APPDATA%\<Vendor>\<Name> folders.
+        for k in ("name", "vendor"):
+            v = self.gecko[k]
+            if not _INI_SAFE.match(v) or not _WIN_NAME.match(v) or v != v.strip():
+                _die(f"[desktop.portal.gecko].{k} = {v!r} cannot be an application.ini value and a Windows folder name")
+        for k in ("binary", "brand", "app_id"):
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", self.gecko[k]):
+                _die(f"[desktop.portal.gecko].{k} = {self.gecko[k]!r} must be a plain name")
         for k in ("package", "install_dir", "profile_dir", "app_user_model_id", "prefs_file", "window_icon",
                   "home_service", "home_url_form"):
             if not isinstance(self.win.get(k), str) or not self.win[k]:
@@ -165,10 +187,20 @@ class Ctx:
         for k in ("prefs_file", "window_icon"):
             if not re.fullmatch(r"[A-Za-z0-9._-]+", self.win[k]) or self.win[k] in (".", ".."):
                 _die(f"[desktop.portal.gecko.windows].{k} must be a plain file name")
+        omit = self.win.get("omit")
+        if not isinstance(omit, list) or not all(isinstance(o, str) and o for o in omit) or len(set(omit)) != len(omit):
+            _die("[desktop.portal.gecko.windows].omit must be a list of distinct package paths")
+        for o in omit:
+            if (o.startswith("/") or "\\" in o or ":" in o or any(x in ("", ".", "..") for x in o.split("/"))):
+                _die(f"[desktop.portal.gecko.windows].omit entry {o!r} is not a relative package path")
+        self.exe = self.builder["artifact_app_name"] + ".exe"
+        vital = sorted(set(omit) & {self.exe, OMNI, UPSTREAM_INI, CHANNEL_PREFS, "xul.dll", "mozglue.dll"})
+        if vital:
+            _die(f"[desktop.portal.gecko.windows].omit names files Firefox cannot start without: {vital}")
+        self.omit = list(omit)
         self.src = os.path.join(self.root, TREE)
         if not os.path.isdir(os.path.join(self.src, "install")):
             _die(f"{self.src}/install is absent -- render it with mios-dotfiles-render render")
-        self.exe = self.builder["artifact_app_name"] + ".exe"
         # home_url as the committed tree carries it: the tree is the vendor layer's render (check_render), so a
         # host layer that moves a port does not change which values in it are "home_url".
         vendor = self.tree.mios_toml.load_merged([os.path.join(self.root, "usr/share/mios/mios.toml")])
@@ -778,6 +810,108 @@ def windows_policies(ctx, raw, url):
     return (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
+# ------------------------------------------------------------------------------------------------ identity
+def parse_ini(raw, label):
+    """[(section, [(key, value)])] of an INI file as nsINIParser reads it (';'/'#' comments, blank lines); a line
+    that is neither, a key outside a section, or a repeated section or key fails."""
+    out, keys = [], None
+    for n, line in enumerate(raw.decode("utf-8").splitlines(), 1):
+        s = line.strip()
+        if not s or s[0] in ";#":
+            continue
+        m = re.fullmatch(r"\[([^\]]+)\]", s)
+        if m:
+            if any(sec == m.group(1) for sec, _ in out):
+                _die(f"{label}:{n}: section [{m.group(1)}] repeats")
+            keys = []
+            out.append((m.group(1), keys))
+            continue
+        if "=" not in s or keys is None:
+            _die(f"{label}:{n}: {s!r} is not a key=value line of a section")
+        k, v = s.split("=", 1)
+        k = k.strip()
+        if any(k == x for x, _ in keys):
+            _die(f"{label}:{n}: key {k} repeats")
+        keys.append((k, v.strip()))
+    return out
+
+
+def _ini_text(header, sections):
+    body = "\n".join(f"[{sec}]\n" + "".join(f"{k}={v}\n" for k, v in keys) for sec, keys in sections)
+    return ("".join(f"; {h}\n" for h in header) + body).encode("utf-8")
+
+
+def identity_ini(ctx, raw):
+    """browser/application.ini: the release's application.ini with the MiOS identity -- Vendor, Name, RemotingName
+    from [desktop.portal.gecko], crash reporting off with no ServerURL, no [AppUpdate] -- and every other value
+    (ID, Version, BuildID, the [Gecko] range, [XRE]) unchanged, so add-on and Gecko version checks still match."""
+    label = f"{ctx.exe}'s {UPSTREAM_INI}"
+    secs = parse_ini(raw, label)
+    get = {sec: dict(keys) for sec, keys in secs}
+    for sec, need in (("App", ("Vendor", "Name", "Version", "BuildID", "ID")), ("Gecko", ("MinVersion", "MaxVersion"))):
+        for k in need:
+            if not get.get(sec, {}).get(k):
+                _die(f"{label} has no [{sec}] {k}")
+    want = {"Vendor": ctx.gecko["vendor"], "Name": ctx.gecko["name"], "RemotingName": ctx.gecko["binary"]}
+    out = []
+    for sec, keys in secs:
+        if sec == "AppUpdate":
+            continue
+        if sec == "App":
+            keys = [(k, want.get(k, v)) for k, v in keys]
+            if "RemotingName" not in dict(keys):
+                i = [k for k, _ in keys].index("Name") + 1
+                keys = keys[:i] + [("RemotingName", want["RemotingName"])] + keys[i:]
+        elif sec == "Crash Reporter":
+            keys = [("Enabled", "0")]
+        out.append((sec, keys))
+    if "Crash Reporter" not in get:
+        out.append(("Crash Reporter", [("Enabled", "0")]))
+    header = ["Written by mios-portal-winpack from the release's application.ini ([desktop.portal.gecko] vendor, name,",
+              "binary). firefox.exe reads this file instead of its compiled-in app data when it is started with",
+              "-app <this file> as its FIRST argument (the Start Menu shortcut does): crash reporting off, no update URL."]
+    return _ini_text(header, out)
+
+
+def distribution_ini(ctx, version):
+    """distribution/distribution.ini: [Global] id/version/about, which Firefox's DistributionCustomizer makes the
+    distribution.id / distribution.version / distribution.about default prefs (about:support Distribution ID)."""
+    if not _INI_SAFE.match(version):
+        _die(f"release {version!r} cannot be a distribution.ini value")
+    header = ["Written by mios-portal-winpack: [desktop.portal.gecko] app_id is the distribution id, as the native",
+              "build's --with-distribution-id makes it; version is the release this app folder was built from."]
+    return _ini_text(header, [("Global", [("id", ctx.gecko["app_id"]), ("version", version),
+                                          ("about", ctx.gecko["name"])])])
+
+
+def channel_prefs(ctx, raw):
+    """defaults/pref/channel-prefs.js naming [desktop.portal.gecko].brand as the update channel, as Surfer's
+    --enable-update-channel=<brand> makes it in the native build."""
+    if not re.search(r'^\s*pref\(\s*"app\.update\.channel"\s*,', raw.decode("utf-8", "replace"), re.M):
+        _die(f"the release's {CHANNEL_PREFS} sets no app.update.channel")
+    return ("/* This Source Code Form is subject to the terms of the Mozilla Public\n"
+            " * License, v. 2.0. If a copy of the MPL was not distributed with this\n"
+            " * file, You can obtain one at http://mozilla.org/MPL/2.0/. */\n\n"
+            "// Written by mios-portal-winpack: the update channel is [desktop.portal.gecko].brand, as Surfer's\n"
+            "// --enable-update-channel=<brand> makes it in the native build. Do not add other prefs to this file.\n\n"
+            f"pref(\"app.update.channel\", {json.dumps(ctx.gecko['brand'])});\n").encode("utf-8")
+
+
+def pref_names(raw):
+    return set(PREF_NAME.findall(raw.decode("utf-8", "replace")))
+
+
+def check_branding_prefs(ctx, upstream, ours, label):
+    """The MiOS branding file replaces the release's whole: it must define every pref the release's defines, or a
+    caller that reads one unguarded (getIntPref without a default) throws."""
+    missing = sorted(pref_names(upstream) - pref_names(ours))
+    if missing:
+        _die(f"{TREE}/src/browser/branding/{ctx.gecko['brand']}/pref/firefox-branding.js omits pref(s) that {label} "
+             f"defines: {', '.join(missing)} -- define each in "
+             "usr/share/mios/theme/templates/portal-firefox-branding.js.tmpl (from [desktop.portal.gecko.policies])")
+    return sorted(pref_names(upstream))
+
+
 # ---------------------------------------------------------------------------------------------- derivation
 def derive(ctx, package, version, sink, home):
     """THE derivation, shared by build and verify: calls sink(rel, data) for every file of the app folder
@@ -785,11 +919,13 @@ def derive(ctx, package, version, sink, home):
     entries = mar_entries(package)
     if ctx.exe not in entries:
         _die(f"{package} carries no {ctx.exe} ([desktop.portal.builder].artifact_app_name)")
-    for need in (OMNI, "application.ini"):
+    for need in (OMNI, UPSTREAM_INI, CHANNEL_PREFS):
         if need not in entries:
             _die(f"{package} carries no {need}")
     brand = Brand(ctx)
-    overlay, written, omni_report, app_ini = {}, {}, {}, None
+    overlay, written, omni_report, replaced = {}, {}, {}, {}
+    with open(package, "rb") as fh:
+        app_ini = identity_ini(ctx, mar_read(fh, entries[UPSTREAM_INI]))
     # The Linux lane's install overlay, byte-for-byte the rendered files (cp -a install-overlay/. <app dir>/).
     inst = os.path.join(ctx.src, "install")
     for d, _ds, fs in os.walk(inst):
@@ -801,6 +937,11 @@ def derive(ctx, package, version, sink, home):
         _die(f"{prefs_rel} would overwrite a rendered install file")
     if POLICIES not in overlay:
         _die(f"{TREE}/install/{POLICIES} is absent")
+    for own in (APP_INI, DIST_INI):
+        if own in overlay:
+            _die(f"{TREE}/install/{own} would collide with the file mios-portal-winpack writes there")
+    overlay[APP_INI] = app_ini
+    overlay[DIST_INI] = distribution_ini(ctx, version)
     branding = ctx.product(f"src/browser/branding/{ctx.gecko['brand']}/pref/firefox-branding.js", version)
     sources = [(r, overlay[r]) for r in sorted(overlay) if r.startswith(APP_PREFS_DIR) and r.endswith(".js")]
     overlay[prefs_rel] = windows_prefs(ctx, home_prefs(ctx, sources + [(BRANDING_PREFS, branding)], home["url"]))
@@ -813,23 +954,32 @@ def derive(ctx, package, version, sink, home):
     if clash:
         _die(f"the overlay would replace package files {clash[:5]}")
 
+    omitted = sorted(set(ctx.omit) & set(entries))
+    for rel in sorted(set(ctx.omit) - set(entries)):
+        _log(f"[desktop.portal.gecko.windows].omit: {rel} is not in this release (nothing to leave out)")
     with open(package, "rb") as fh:
         for rel in sorted(entries):
-            if MAR_META.match(rel):
+            if MAR_META.match(rel) or rel in omitted:
                 continue
             data = mar_read(fh, entries[rel])
-            if rel == "application.ini":
-                app_ini = data
             if rel == OMNI:
                 data, omni_report = rebrand_omni(ctx, brand, data, version)
+            elif rel == CHANNEL_PREFS:
+                new = channel_prefs(ctx, data)
+                replaced[rel] = {"from": _sha256_bytes(data), "to": _sha256_bytes(new)}
+                data = new
             sink(rel, data)
     for rel in sorted(overlay):
         sink(rel, overlay[rel])
         written[rel] = _sha256_bytes(overlay[rel])
-    m = re.search(rb"^\s*Name\s*=\s*([^\r\n]+?)\s*$", app_ini, re.M)
-    if not m:
-        _die("application.ini has no [App] Name")
-    return {"overlay": written, "omni": omni_report, "app_name": m.group(1).decode("utf-8")}
+    ini = {sec: dict(keys) for sec, keys in parse_ini(app_ini, APP_INI)}
+    return {"overlay": written, "omni": omni_report, "app_name": ini["App"]["Name"], "omitted": omitted,
+            "replaced": replaced,
+            "identity": {"application_ini": APP_INI, "vendor": ini["App"]["Vendor"], "name": ini["App"]["Name"],
+                         "remoting_name": ini["App"]["RemotingName"], "app_id": ini["App"]["ID"],
+                         "distribution_id": ctx.gecko["app_id"], "update_channel": ctx.gecko["brand"],
+                         "crash_reporter": ini["Crash Reporter"]["Enabled"] != "0",
+                         "update_url": ini.get("AppUpdate", {}).get("URL")}}
 
 
 def rebrand_omni(ctx, brand, data, version):
@@ -854,6 +1004,8 @@ def rebrand_omni(ctx, brand, data, version):
         _die(f"{label} carries no {BRANDING_PREFS}")
     replace[BRANDING_PREFS] = ctx.product(
         f"src/browser/branding/{ctx.gecko['brand']}/pref/firefox-branding.js", version)
+    upstream_prefs = check_branding_prefs(ctx, jar.read(BRANDING_PREFS), replace[BRANDING_PREFS],
+                                          f"{label}!{BRANDING_PREFS}")
     if SHARED_CSS not in names:
         _die(f"{label} carries no {SHARED_CSS}")
     replace[SHARED_CSS] = shared_css(jar.read(SHARED_CSS), ctx.product(SHARED_INC, version), label)
@@ -871,6 +1023,7 @@ def rebrand_omni(ctx, brand, data, version):
         "replaced": {n: {"from": _sha256_bytes(jar.read(n)), "to": _sha256_bytes(replace[n])}
                      for n in sorted(replace)},
         "branding_kept": sorted(kept),
+        "branding_prefs": upstream_prefs,
     }
     return new, report
 
@@ -886,13 +1039,18 @@ def manifest_for(ctx, version, pkg_name, pkg_sha, sums_url, pkg_url, files, body
                     "path": f"{PACKAGE}/{pkg_name}"},
         "overlay": body["overlay"],
         "omni": {OMNI: body["omni"]},
+        "replaced": body["replaced"],
+        "omitted": body["omitted"],
+        "identity": body["identity"],
         "files": files,
         "windows": {
             "install_dir": w["install_dir"],
             "profile_dir": w["profile_dir"],
             "shortcut_name": ctx.gecko["name"],
             "app_user_model_id": w["app_user_model_id"],
-            "arguments": ["-profile", w["profile_dir"]],
+            # -app must be the FIRST argument (nsBrowserApp.cpp do_main), and the shortcut passes these verbatim.
+            "arguments": ["-app", w["install_dir"].rstrip("\\") + "\\" + APP_INI.replace("/", "\\"),
+                          "-profile", w["profile_dir"]],
             "icon": f"{ICON_DIR}{w['window_icon']}.ico",
             "taskbar_ids": {"key": TASKBAR_KEY.format(name=body["app_name"]), "value_name": w["install_dir"],
                             "data": w["app_user_model_id"]},
@@ -1001,7 +1159,11 @@ def cmd_verify(args):
     for r in sorted(set(expect) - set(found)):
         problems.append(f"{r}: derived from the package and current tree, missing from {APP}/")
     for r in sorted(set(found) - set(expect)):
-        problems.append(f"{r}: in {APP}/, not derived from the package and current tree")
+        if r in ctx.omit:
+            problems.append(f"{r}: [desktop.portal.gecko.windows].omit leaves it out (the native build does not ship "
+                            f"it), but it is in {APP}/")
+        else:
+            problems.append(f"{r}: in {APP}/, not derived from the package and current tree")
     for r in sorted(set(found) & set(expect)):
         if found[r] != expect[r]:
             problems.append(f"{r}: {APP}/ {str(found[r])[:12]}, derived {expect[r][:12]}")
