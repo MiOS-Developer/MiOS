@@ -7,10 +7,10 @@
 
 ## Operator decisions (12-11, in session)
 
-1. **Legibility ratchet:** re-baseline the ceilings to today's counts.
-2. **Hermes and Python 3.15:** exempt `test-code-server-bake` in `[ci]` with a dated reason until Hermes supports 3.15.
-3. **miosd tool resolution:** inject a test-only tool override through `DriftCtx`. Host resolution is unchanged.
-4. **Bootstrap repo address:** both repos use `MIOS_URLS_BOOTSTRAP_REPO`, and `install.sh` still accepts `MIOS_BOOTSTRAP_REPO_URL` as a deprecated input (paired PRs).
+1. **Legibility ratchet:** re-baseline the ceilings to today's counts. A follow-up ruling reclassifies the 11 bounded domain budgets as itemised ceilings. **#199**
+2. **Hermes and Python 3.15:** exempt `test-code-server-bake` in `[ci]` with a dated reason until Hermes supports 3.15. **#198**
+3. **miosd tool resolution:** inject a test-only tool override through `DriftCtx`. Host resolution is unchanged. **#200**
+4. **Bootstrap repo address:** both repos use `MIOS_URLS_BOOTSTRAP_REPO`, and `install.sh` still accepts `MIOS_BOOTSTRAP_REPO_URL` as a deprecated input (paired PRs). `[urls].repo` gets the same treatment. **#201 + bootstrap#41**
 5. **CI billing:** unchanged ("I'll fix billing").
 
 ## Operator questions (as asked)
