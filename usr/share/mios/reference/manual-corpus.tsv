@@ -39611,9 +39611,9 @@ usr/libexec/mios/test_mios_firstboot_seeders.py	397	398	2	19	b5f1afb44e7b	STAY	l
 usr/libexec/mios/test_mios_firstboot_seeders.py	553	553	1	13	859b6a79fc84	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_k3s_cluster_config.py	1	4	4	69	95b107b084d6	MIGRATE_HEADER	overlong-hint		0				0
 usr/libexec/mios/test_mios_k3s_cluster_config.py	5	17	12	100	e1a441977f76	MIGRATE	narrative-history		0				0
-usr/libexec/mios/test_mios_k3s_cluster_config.py	118	118	1	13	620e46852917	STAY	local-scoped		0				0
-usr/libexec/mios/test_mios_k3s_cluster_config.py	263	263	1	14	803f028ef4c4	STAY	local-scoped		0				0
-usr/libexec/mios/test_mios_k3s_cluster_config.py	283	284	2	26	345dcf566255	STAY	midsize-why		0				0
+usr/libexec/mios/test_mios_k3s_cluster_config.py	124	124	1	13	620e46852917	STAY	local-scoped		0				0
+usr/libexec/mios/test_mios_k3s_cluster_config.py	269	269	1	14	803f028ef4c4	STAY	local-scoped		0				0
+usr/libexec/mios/test_mios_k3s_cluster_config.py	289	290	2	26	345dcf566255	STAY	midsize-why		0				0
 usr/libexec/mios/test_mios_k3s_tailscale_frontdoors.py	1	4	4	58	44d196f9a9e1	MIGRATE_HEADER	overlong-hint		0				0
 usr/libexec/mios/test_mios_k3s_tailscale_frontdoors.py	5	14	9	78	64c38fe00b7f	MIGRATE	narrative-history		0				0
 usr/libexec/mios/test_mios_k3s_tailscale_frontdoors.py	52	52	1	15	37cff4344878	STAY	local-scoped		0				0
