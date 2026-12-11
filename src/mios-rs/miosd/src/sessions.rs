@@ -323,6 +323,20 @@ fn string(v: &Value, path: &str) -> Result<String, String> {
         .ok_or_else(|| format!("{path} must be a string"))
 }
 
+/// The miosd a peer runs `sessions --list` with: `[terminal.remote_login].worker`, which names
+/// `${MIOS_TERMINAL_SESSIONS_PROGRAM}`. Resolved first, then held to the rule a peer's own
+/// `inventory_program` meets (absolute, no control characters), so a reference to nothing or to
+/// a relative name is refused rather than sent to a peer's shell as text.
+fn inventory_program(v: &Value) -> Result<String, String> {
+    let key = "terminal.remote_login.worker";
+    let program = mios_resolver::emit::resolve_sole_reference(v, &string(v, key)?)
+        .map_err(|e| format!("{key}: {e}"))?;
+    if !Path::new(&program).is_absolute() || program.chars().any(char::is_control) {
+        return Err(format!("{key} must be an absolute program"));
+    }
+    Ok(program)
+}
+
 fn integer(v: &Value, path: &str) -> Result<i64, String> {
     text(v, path)?
         .as_integer()
@@ -499,7 +513,7 @@ fn config(root: &Path) -> Result<Config, String> {
         ssh_port: integer(&v, "terminal.sessions.ssh_port")?,
         ssh_timeout: integer(&v, "terminal.sessions.ssh_timeout_s")?,
         peers,
-        inventory_program: string(&v, "terminal.remote_login.worker")?,
+        inventory_program: inventory_program(&v)?,
         tmux_binary: PathBuf::from(string(&v, "keybindings.tmux.desktop.binary")?),
         powershell: string(&v, "paths.powershell_exe")?,
         windows_tmux: string(&v, "terminal.windows.executable")?,
@@ -4221,6 +4235,32 @@ pub fn run(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn inventory_program_resolves_the_worker_reference_before_validating_it() {
+        let doc = |worker: &str, program: &str| -> toml::Value {
+            toml::from_str(&format!(
+                "[terminal.sessions]\nprogram = {program:?}\n[terminal.remote_login]\nworker = {worker:?}\n"
+            ))
+            .unwrap()
+        };
+        let named = "${MIOS_TERMINAL_SESSIONS_PROGRAM}";
+        assert_eq!(
+            super::inventory_program(&doc(named, "/usr/bin/miosd")).unwrap(),
+            "/usr/bin/miosd"
+        );
+        for (w, program) in [
+            ("${MIOS_TERMINAL_SESSIONS_NOPE}", "/usr/bin/miosd"),
+            (named, "miosd"),
+            (named, "/usr/bin/miosd\n/bin/sh"),
+            ("${MIOS_TERMINAL_SESSIONS_PROGRAM} --x", "/usr/bin/miosd"),
+        ] {
+            assert!(
+                super::inventory_program(&doc(w, program)).is_err(),
+                "{w} -> {program:?}"
+            );
+        }
+    }
 
     #[test]
     fn publish_writes_the_inventory_atomically_as_0644_and_replaces_it() {

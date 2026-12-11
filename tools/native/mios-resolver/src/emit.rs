@@ -224,9 +224,43 @@ pub fn resolve_cross_references(exports: &mut BTreeMap<String, String>) {
     }
 }
 
+/// `raw` itself, or -- when the WHOLE value is one `${MIOS_*}` reference (a key that names the
+/// key declaring the same fact) -- the value the resolver emits for that name over `doc`, with
+/// cross-references resolved. A reference to an unset, empty or still-unresolved name is an Err,
+/// never passed on raw: a reader validates the returned value exactly as it would a literal.
+pub fn resolve_sole_reference(doc: &Value, raw: &str) -> Result<String, String> {
+    let Some(name) = crate::expand::sole_reference(raw) else {
+        return Ok(raw.to_string());
+    };
+    let mut exports = build_exports_map(doc, crate::stack_offset_of(doc));
+    resolve_cross_references(&mut exports);
+    exports
+        .remove(name)
+        .filter(|v| !v.trim().is_empty() && !v.contains("${"))
+        .ok_or_else(|| format!("{raw:?} names no setting that resolves"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sole_reference_resolves_and_anything_else_passes_through() {
+        let doc: Value = toml::from_str(
+            "[a]\nprog = \"/usr/bin/x\"\nref = \"${MIOS_A_PROG}\"\nloop = \"${MIOS_A_LOOP}\"\n",
+        )
+        .unwrap();
+        assert_eq!(resolve_sole_reference(&doc, "${MIOS_A_PROG}").unwrap(), "/usr/bin/x");
+        assert_eq!(resolve_sole_reference(&doc, "${MIOS_A_REF}").unwrap(), "/usr/bin/x");
+        assert_eq!(resolve_sole_reference(&doc, "/usr/bin/y").unwrap(), "/usr/bin/y");
+        // A composition is not a reference: returned as written, for the reader's own checks to refuse.
+        assert_eq!(
+            resolve_sole_reference(&doc, "${MIOS_A_PROG} -x").unwrap(),
+            "${MIOS_A_PROG} -x"
+        );
+        assert!(resolve_sole_reference(&doc, "${MIOS_A_NOPE}").is_err());
+        assert!(resolve_sole_reference(&doc, "${MIOS_A_LOOP}").is_err());
+    }
 
     #[test]
     fn nested_backend_leaves_have_valid_export_and_input_names() {
@@ -410,11 +444,19 @@ overridden = "y"
         assert_eq!(s["MIOS_OVERRIDDEN"], "env.MIOS_OVERRIDDEN");
         // Two declarations writing one alias: no single source, in any build.
         let two: Value =
-            toml::from_str("[urls]\nbootstrap_repo = \"u\"\n[bootstrap]\nbootstrap_repo = \"u\"\n")
-                .unwrap();
+            toml::from_str("[urls]\nrepo = \"u\"\n[bootstrap]\nmios_repo = \"u\"\n").unwrap();
         let s = export_sources(&two, 0);
-        assert!(!s.contains_key("MIOS_BOOTSTRAP_REPO_URL"), "{s:?}");
-        assert_eq!(s["MIOS_URLS_BOOTSTRAP_REPO"], "urls.bootstrap_repo");
+        assert!(!s.contains_key("MIOS_REPO_URL"), "{s:?}");
+        assert_eq!(s["MIOS_URLS_REPO"], "urls.repo");
+        // [bootstrap].bootstrap_repo is MIOS_BOOTSTRAP_REPO_URL's one writer, and the [urls] key
+        // that names it is the same declaration.
+        let one: Value = toml::from_str(
+            "[urls]\nbootstrap_repo = \"${MIOS_BOOTSTRAP_REPO_URL}\"\n[bootstrap]\nbootstrap_repo = \"u\"\n",
+        )
+        .unwrap();
+        let s = export_sources(&one, 0);
+        assert_eq!(s["MIOS_BOOTSTRAP_REPO_URL"], "bootstrap.bootstrap_repo");
+        assert_eq!(s["MIOS_URLS_BOOTSTRAP_REPO"], "bootstrap.bootstrap_repo");
     }
 
     #[test]
