@@ -169,7 +169,6 @@
       "public_symbols": [
         "TailnetSignIn",
         "address",
-        "full",
         "own_cookie",
         "random_text"
       ]
@@ -1227,8 +1226,6 @@
         "home_config",
         "home_enabled",
         "host_index",
-        "nanokvm_desktops",
-        "nanokvm_devices",
         "node",
         "parse_interfaces",
         "parse_sessions",
