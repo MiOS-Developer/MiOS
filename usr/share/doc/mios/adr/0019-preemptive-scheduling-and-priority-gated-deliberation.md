@@ -8,7 +8,7 @@ date: 2026-08-25
 deciders: [operator, ai-pair]
 tags: [scheduling, preemption, kv-cache, deliberation, dci, looeval, inference]
 laws: [2, 5, 8, 12]
-ssot_keys: [dispatch.tenants, tools.execution, ai.models, ai.lanes]
+ssot_keys: [dispatch, ai.available_models, lanes]
 related_ws: [WS-SCHED, WS-ORCH, WS-AI]
 supersedes: []
 superseded_by: []

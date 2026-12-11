@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-# AI-hint: MiOS-Cat USB hybrid GPT/MBR partition formatter with FAT32 EFI + exFAT Data
+# AI-hint: MiOS-Field USB hybrid GPT/MBR partition formatter with FAT32 EFI + exFAT Data
 # AI-related: tests/test-usb-format.py, usr/share/mios/mios.toml, https://github.com/mios-dev/mios-bootstrap/blob/main/field/MiOS-Field.sh
 # AI-functions: UsbFormatEngine, PartitionInfo, DeviceSafetyCheck, format_usb_media
 """
-MiOS-Cat Removable USB Media Partition Formatter.
+MiOS-Field Removable USB Media Partition Formatter.
 
 Provisions removable USB media with a hybrid GPT/MBR partition layout:
 - Partition 1 (MiOS-Repo): FAT32 filesystem, ESP GUID (c12a7328-f81f-11d2-ba4b-00a0c93ec93b),
@@ -303,7 +303,7 @@ class UsbFormatEngine:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="MiOS-Cat Removable USB Hybrid GPT/MBR Partition Formatter"
+        description="MiOS-Field Removable USB Hybrid GPT/MBR Partition Formatter"
     )
     parser.add_argument("--target-dev", required=False, default="/dev/sdb", help="Target device path (e.g. /dev/sdb)")
     parser.add_argument("--repo-size-mb", type=int, default=2048, help="FAT32 EFI repo partition size in MB (default: 2048)")

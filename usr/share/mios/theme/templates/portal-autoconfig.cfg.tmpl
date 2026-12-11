@@ -102,6 +102,12 @@ const miosPageTools = @MIOS:desktop.portal.gecko.ai.page_tools@;
 const miosPageChars = @MIOS:desktop.portal.gecko.ai.page_chars@;
 const miosTranslateChars = @MIOS:desktop.portal.gecko.ai.translate_chars@;
 const miosWebAllowed = @MIOS:desktop.portal.gecko.ai.web_assistants@;
+// The terminal panel shows the Portal's own page of one web terminal; the Portal login is its login.
+const miosTermPort = (@MIOS:json.ports@)["@MIOS:desktop.portal.gecko.layout.term_port_key@"];
+const miosTermEnabled = @MIOS:desktop.portal.gecko.layout.term_enabled@ && Number.isInteger(miosTermPort);
+const miosTermUrl = miosHomeUrl.replace(/\/?$/, "/portal/terminal/" + miosTermPort);
+const miosFillDefault = @MIOS:desktop.portal.gecko.layout.fill_mode_default@;
+const miosFillKey = "@MIOS:desktop.portal.gecko.layout.fill_key@";
 // MiOS AI is one AI and finds the model for a question itself, so it is behind every choice that the browser has.
 const miosModels = Object.fromEntries(["0", "1", "2", "3"].map(
   choice => [choice, { model: miosChatName, ownerName: miosChatName, shortName: miosChatName, brandName: miosChatName }]));
@@ -127,6 +133,20 @@ const miosApps = [
     label: "@MIOS:desktop.portal.gecko.short_name@ AI Chat",
     iconUrl: "chrome://global/skin/icons/highlights.svg",
     miosSidebar: "viewGenaiChatSidebar"
+  },
+  {
+    view: "mios-app-terminal",
+    tooltiptext: "Terminal",
+    label: "Terminal",
+    iconUrl: "chrome://devtools/skin/images/tool-webconsole.svg",
+    miosPanel: "term"
+  },
+  {
+    view: "mios-app-fill",
+    tooltiptext: "Fill the window with the page, the panels over it (" + miosFillKey + ")",
+    label: "Fill window",
+    iconUrl: "chrome://browser/skin/fullscreen.svg",
+    miosLayout: "fill"
   }
 ];
 
@@ -149,11 +169,18 @@ const miosPanelOptions = {
   minHeightPx: @MIOS:desktop.portal.gecko.layout.panel_min_height_px@,
   maxHeightShare: @MIOS:desktop.hyprland.placement.max_height_ratio@,
   pageMinPx: @MIOS:desktop.portal.gecko.layout.panel_page_min_px@,
+  termShare: @MIOS:desktop.portal.gecko.layout.term_share@,
+  termMinPx: @MIOS:desktop.portal.gecko.layout.term_min_height_px@,
   pinnedGap: @MIOS:desktop.portal.gecko.layout.panel_pinned_gap_px@,
   pageRenew: @MIOS:desktop.portal.gecko.layout.panel_page_renew_ms@,
   pageBlur: @MIOS:desktop.hyprland.config.decoration.blur.size@ * @MIOS:desktop.hyprland.hyprglass.presets.mios.blur_iterations@,
   pageLight: @MIOS:desktop.portal.gecko.layout.panel_page_light_pct@ / 100,
-  radius: @MIOS:desktop.hyprland.config.decoration.rounding@
+  radius: @MIOS:desktop.hyprland.config.decoration.rounding@,
+  // A panel's inner edge can be dragged; what the person made of each is in sizes ({ tabs, chat, below, term }: the
+  // widths of the tab and chat panels, the height of the chat as the lower pane and of the terminal; null or missing:
+  // the golden split).
+  resizable: @MIOS:desktop.portal.gecko.layout.panel_resizable@,
+  sizes: null
 };
 
 // The browser's own pixels grow with the text size.
@@ -228,47 +255,138 @@ function miosPanelState(options, timers, draw) {
   return panel;
 }
 
-// The golden split of a window, for what is shown and pinned of the tabs and the chat. Both panels float over the page at
-// the height share. Their width is their share of the window, but never more than an upright sheet of paper of that height
-// has (for the tabs the same share of it). A pinned panel fills its whole side of the window and the page has the rest.
-// The chat is the lower pane where the page has no room beside it.
-function miosPanelPlaces(options, width, height, tabs, chat) {
+// The golden split of a window, for what is shown and pinned of the tabs, the chat and the terminal. Every panel floats over
+// the page while it is only shown. The side panels are as high as the height share. Their width is their share of the
+// window, but never more than an upright sheet of paper of that height has (for the tabs the same share of it). A pinned
+// side panel fills its whole side of the window and the page has the rest. The chat is the lower pane where the page has
+// no room beside it.
+// The terminal lies along the bottom edge, under the page: between the tab and chat panels where they stand beside it, and
+// under the chat where that is the lower pane (the chat above it). A panel pinned at that edge is nearer to it than one
+// that only floats by, so that a panel that comes and goes never moves a pinned one.
+// In fill mode the page has the whole window and every panel floats over it, pinned or not.
+function miosPanelPlaces(options, width, height, tabs, chat, term = { shown: false, pinned: false }, fill = false) {
   const { gap, heightShare, chatShare } = options;
+  // A size of the person's own is kept within what the panel and the page need (see miosPanelSize()).
+  const sizes = options.resizable === false ? {} : options.sizes || {};
+  const given = (size, least, keep, whole) => Math.max(Math.min(size, whole - keep), least);
+  const pinned = panel => panel.shown && panel.pinned && !fill;
   const tall = Math.min(Math.max(heightShare * height, options.minHeightPx), options.maxHeightShare * height);
   const paper = tall / options.paperAspect;
-  const wide = (share, most, least) =>
-    Math.min(Math.max(Math.min(share * width, most), least), width - 2 * gap - options.revealPx);
-  const tabsWidth = wide(options.tabsShare, heightShare * paper, options.tabsMinPx);
-  const chatWidth = wide(chatShare, paper, options.chatMinPx);
+  const wide = (share, most, least, size, whole) =>
+    Math.min(size == null ? Math.max(Math.min(share * width, most), least) : given(size, least, options.pageMinPx, whole),
+      width - 2 * gap - options.revealPx);
+  // A size of the person's own never changes where a panel is: pinned tabs leave a pinned chat beside them its least
+  // width, a pinned chat keeps to what the tabs leave, and the chat's own height never makes it the lower pane.
+  const portrait = width < options.belowAspect * height;
+  const tabsWidth = wide(options.tabsShare, heightShare * paper, options.tabsMinPx, sizes.tabs,
+    width - (pinned(chat) && !portrait ? options.chatMinPx : 0));
   // The page never gets narrower than a panel may be.
-  const beside = (panel, room, panelWidth) => panel.shown && panel.pinned && room - panelWidth >= options.tabsMinPx;
+  const beside = (panel, room, panelWidth) => pinned(panel) && room - panelWidth >= options.tabsMinPx;
   const tabsBeside = beside(tabs, width, tabsWidth);
   const room = tabsBeside ? width - tabsWidth : width;
-  const low = chatShare * height;
-  const below = (width < options.belowAspect * height || (chat.pinned ? room : width) - chatWidth < options.pageMinPx) &&
-    low >= options.minHeightPx;
+  const chatWidth = wide(chatShare, paper, options.chatMinPx, sizes.chat, chat.pinned && !fill ? room : width);
+  const below = (portrait || (chat.pinned && !fill ? room : width) - chatWidth < options.pageMinPx) &&
+    chatShare * height >= options.minHeightPx;
+  const low = sizes.below == null ? chatShare * height : given(sizes.below, options.minHeightPx, options.minHeightPx, height);
   const chatBeside = beside(chat, room, below ? 0 : chatWidth);
-  const lowTop = height - low - (chatBeside ? 0 : gap);
-  const upper = below && chat.shown ? lowTop : height;
+  // The terminal, as high as its share; the page above it keeps the height of a low panel (and a size of the person's
+  // own keeps to what a lower pane beside the page leaves).
+  const termTall = Math.min(sizes.term == null ? Math.max(options.termShare * height, options.termMinPx) :
+    given(sizes.term, options.termMinPx, options.minHeightPx, height - (below && chatBeside ? low : 0)),
+    height - 2 * gap - options.revealPx);
+  const termBeside = pinned(term) && height - termTall - (below && chatBeside ? low : 0) >= options.minHeightPx;
+  // The page's column: what the side panels beside it leave. A pinned terminal under a lower pane that is beside has the
+  // whole width, as that pane has; one that floats keeps beside pinned tabs.
+  const termLeft = tabsBeside && !(below && chatBeside && termBeside) ? tabsWidth : 0;
+  const termWidth = width - termLeft - (!below && chatBeside ? chatWidth : 0);
+  // The bottom edge, upwards: what is beside it (the terminal, then the chat), then what floats (the same order).
+  let edge = height;
+  let termTop = height - termTall;
+  if (termBeside) edge = termTop;
+  let lowTop = edge - low;
+  if (below && chatBeside) edge = lowTop;
+  let floats = edge - gap;
+  if (!termBeside) {
+    termTop = floats - termTall;
+    if (term.shown) floats = termTop - gap;
+  }
+  if (below && !chatBeside) lowTop = floats - low;
+  // A side panel that floats keeps above what is shown along the bottom, where that leaves it the height of a low panel;
+  // in a lower window it lies over the terminal instead of shrinking to a sliver.
+  const termAt = term.shown && termTop - 2 * gap >= options.minHeightPx ? termTop : height;
+  const upper = Math.min(below && chat.shown ? lowTop : height, termAt);
   const tabsHeight = Math.min(tall, upper - 2 * gap);
+  const chatHeight = Math.min(tall, termAt - 2 * gap);
   return {
     below,
+    fill,
     apart: below || tabsWidth + chatWidth + 3 * gap <= width,
-    tabs: tabsBeside ? { beside: true, out: 0, width: tabsWidth, top: 0, height: chatBeside ? upper : height } :
+    tabs: tabsBeside ? { beside: true, out: 0, width: tabsWidth, top: 0, height: below && chatBeside ? lowTop : height } :
       { beside: false, out: gap, width: tabsWidth, top: (upper - tabsHeight) / 2, height: tabsHeight },
     chat: below ? { beside: chatBeside, out: chatBeside ? 0 : gap, width: chatBeside ? width : room - 2 * gap, top: lowTop, height: low } :
       chatBeside ? { beside: true, out: 0, width: chatWidth, top: 0, height } :
-      { beside: false, out: gap, width: chatWidth, top: (height - tall) / 2, height: tall }
+      { beside: false, out: gap, width: chatWidth, top: (termAt - chatHeight) / 2, height: chatHeight },
+    term: termBeside ? { beside: true, out: 0, left: termLeft, width: termWidth, top: termTop, height: termTall } :
+      { beside: false, out: gap, left: termLeft + gap, width: termWidth - 2 * gap, top: termTop, height: termTall }
   };
 }
 
+// The size a panel gets when its inner edge is dragged to make it size long. key is tabs or chat (a width), below (the
+// chat as the lower pane) or term (a height); golden is the panel's size in the golden split; whole is the window's width
+// or height; room is what the panels pinned beside it leave of that. A panel is never smaller than its least size and the
+// page keeps panel_page_min_px of a width, the height of a low panel of a height. Near the golden split it snaps back to
+// it (null: it follows the window again), near half of the window to that half. Sizes are whole pixels of the desktop.
+function miosPanelSize(options, key, size, golden, whole, room = whole) {
+  const least = { tabs: options.tabsMinPx, chat: options.chatMinPx, below: options.minHeightPx, term: options.termMinPx }[key];
+  const keep = key === "tabs" || key === "chat" ? options.pageMinPx : options.minHeightPx;
+  const fit = length => Math.max(Math.min(length, room - keep), least);
+  const near = 2 * options.gap;
+  if (Math.abs(fit(size) - golden) <= near) return null;
+  if (Math.abs(fit(size) - whole / 2) <= near) return Math.round(fit(whole / 2));
+  return Math.round(fit(size));
+}
+
+// Fill mode puts the pins aside: the page is seen whole. They come back when it ends, and a panel pinned in it stays pinned.
+function miosFillPins(panels, on) {
+  for (const panel of panels) {
+    if (on) {
+      panel.kept = panel.pinned;
+      if (panel.pinned) panel.hide();
+    } else {
+      if (panel.kept && !panel.pinned) {
+        panel.show();
+        if (panel.shown) panel.pin(true);
+      }
+      panel.kept = false;
+    }
+  }
+}
+
+// A key named like "Ctrl+Alt+F" ([desktop.portal.gecko.layout].fill_key). Accel is Ctrl.
+function miosKeyMatches(name, ev) {
+  const parts = name.split("+").map(part => part.trim().toLowerCase());
+  const key = parts.pop();
+  const has = (...names) => names.some(one => parts.includes(one));
+  return Boolean(key) && (ev.key.toLowerCase() === key || ev.code.toLowerCase() === "key" + key) &&
+    ev.ctrlKey === has("ctrl", "control", "accel") && ev.altKey === has("alt") &&
+    ev.shiftKey === has("shift") && ev.metaKey === has("meta", "super");
+}
+
+// The colours of the hyprglass "mios" preset in the desktop's glass theme ([desktop.hyprland.hyprglass.config]
+// default_theme): its tint and the colour of its bevel's light are names of [colors].
+const miosGlassTheme = @MIOS:json.desktop.hyprland.hyprglass.presets.mios@["@MIOS:desktop.hyprland.hyprglass.config.default_theme@"] || {};
+const miosGlassColour = (name, fallback) => (@MIOS:json.colors@)[name] || fallback;
+
 // The shell's design language and glass recipe ([theme.shell], the hyprglass "mios" preset), for every document a panel
-// is made of.
+// is made of. The colour layer is the shell's ([theme.shell.glass_states]): [colors].bg at the level of the window's
+// state, over the preset's tint, as the desktop draws its glass.
 const miosPanelTokens = `
   --mios-px: 1px;
   --mios-fg: @MIOS:fg@;
   --mios-bg: @MIOS:bg@;
-  --mios-fill: color-mix(in srgb, @MIOS:bg@ @MIOS:theme.shell.fill_opacity_pct@%, transparent);
+  --mios-fill: color-mix(in srgb, @MIOS:bg@ @MIOS:theme.shell.glass_states.focused_pct@%, transparent);
+  --mios-tint: color-mix(in srgb, ${miosGlassColour(miosGlassTheme.palette_tint, "@MIOS:bg@")}
+    ${100 * (miosGlassTheme.tint_alpha ?? 0)}%, transparent);
   --mios-line: color-mix(in srgb, @MIOS:subtle@ @MIOS:theme.shell.outline_opacity_pct@%, transparent);
   --mios-selected: color-mix(in srgb, @MIOS:accent@ @MIOS:theme.shell.selection_opacity_pct@%, transparent);
   --mios-popup: color-mix(in srgb, @MIOS:bg@ @MIOS:theme.shell.notification_opacity_pct@%, transparent);
@@ -330,14 +448,17 @@ function miosEdgeLight() {
   const ease = part => part >= 1 ? 1 : part * part * (3 - 2 * part);
   const ring = Array.from({ length: size + 1 }, (_, at) =>
     `<stop offset="${1 - (size - at) / (side / 2)}" stop-opacity="${ease(4 * (size - at) / size) * ease(at / (0.75 * size))}"/>`);
-  const layer = (name, strength, colour, ends) => `<linearGradient id="${name}" x2="0" y2="1">${ends.map((end, at) =>
+  // One light (bevel_angle: clockwise degrees, 0 = from the top), lit on that side and dark across from it.
+  const layer = (name, strength, colour, ends) => `<linearGradient id="${name}" x2="0" y2="1"
+    gradientTransform="rotate(@MIOS:desktop.hyprland.hyprglass.presets.mios.bevel_angle@ 0.5 0.5)">${ends.map((end, at) =>
     `<stop offset="${at}" ${colour} stop-opacity="${end * passes * strength}"/>`).join("")}</linearGradient>
     <rect width="${side}" height="${side}" fill="url(#${name})"/>`;
   return "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${side}" height="${side}">
     <radialGradient id="ring">${ring.join("")}</radialGradient>
     <mask id="edge" mask-type="alpha"><rect width="${side}" height="${side}" fill="url(#ring)"/></mask><g mask="url(#edge)">
     ${layer("shade", @MIOS:desktop.hyprland.hyprglass.presets.mios.bevel_shadow@, "", [0, 1])}
-    ${layer("light", @MIOS:desktop.hyprland.hyprglass.presets.mios.bevel_strength@, 'stop-color="@MIOS:fg@"', [1, 0])}</g></svg>`);
+    ${layer("light", @MIOS:desktop.hyprland.hyprglass.presets.mios.bevel_strength@ * (miosGlassTheme.bevel_alpha ?? 1),
+      `stop-color="${miosGlassColour(miosGlassTheme.palette_bevel, "@MIOS:fg@")}"`, [1, 0])}</g></svg>`);
 }
 
 // A panel is a window of the desktop inside this one: the page lies under it and is seen frosted through its glass. Under
@@ -346,8 +467,11 @@ function miosEdgeLight() {
 function miosPanelSheet() {
   const time = `${miosPanelOptions.transition}ms ease`;
   const shadow = "@MIOS:desktop.hyprland.config.decoration.shadow.color_inactive@".replace(/^rgba\((\w+)\)$/, "#$1");
-  const blur = `calc(@MIOS:desktop.hyprland.config.decoration.blur.size@ * @MIOS:desktop.hyprland.hyprglass.presets.mios.blur_strength@
-    * @MIOS:desktop.hyprland.hyprglass.presets.mios.blur_iterations@ * var(--mios-px))`;
+  // Hyprglass' frost: blur_iterations passes of a kernel blur_strength x 12 device px wide (sigma a third of it), one
+  // gaussian of sigma 4 x blur_strength x sqrt(blur_iterations) device px -- what mios-gen gives the window controls tab
+  // (pill_blur_sigma) and the Hypr3D room (blur_sigma).
+  const blur = `calc(${4 * @MIOS:desktop.hyprland.hyprglass.presets.mios.blur_strength@ *
+    Math.sqrt(@MIOS:desktop.hyprland.hyprglass.presets.mios.blur_iterations@)} * var(--mios-device-px, 1px))`;
   const spread = `calc(0.28 * @MIOS:desktop.hyprland.config.decoration.shadow.range@ * var(--mios-px))`;
   return `
     :root {
@@ -377,6 +501,13 @@ function miosPanelSheet() {
       view-transition-name: none !important;
     }
     :root[inDOMFullscreen] #tabbrowser-tabbox { inset: 0 !important; }
+    /* The shell's colour layer takes the level of the window's state ([theme.shell.glass_states]). */
+    :root[sizemode="maximized"] {
+      --mios-fill: color-mix(in srgb, @MIOS:bg@ @MIOS:theme.shell.glass_states.maximized_pct@%, transparent);
+    }
+    :root[sizemode="fullscreen"] {
+      --mios-fill: color-mix(in srgb, @MIOS:bg@ @MIOS:theme.shell.glass_states.fullscreen_pct@%, transparent);
+    }
 
     :is(#sidebar-container, #sidebar-box):not([mios-side]),
     #sidebar-launcher-splitter, #sidebar-splitter, #sidebar-header, #ai-window-splitter, #ai-window-box,
@@ -388,22 +519,28 @@ function miosPanelSheet() {
       border-radius: var(--mios-radius) !important;
       transition: translate ${time}, inset ${time}, border-radius ${time}, visibility ${time} !important;
     }
+    /* Each panel has its side of the window: the tabs and the chat left and right, the terminal at the bottom. */
     [mios-side="left"] { inset: var(--mios-left-inset) !important; translate: var(--mios-left-away) !important; }
     [mios-side="right"] { inset: var(--mios-right-inset) !important; translate: var(--mios-right-away) !important; }
+    [mios-side="bottom"] { inset: var(--mios-bottom-inset) !important; translate: var(--mios-bottom-away) !important; }
     .mios-ground.left { inset: var(--mios-left-ground) !important; translate: var(--mios-left-away) !important; }
     .mios-ground.right { inset: var(--mios-right-ground) !important; translate: var(--mios-right-away) !important; }
+    .mios-ground.bottom { inset: var(--mios-bottom-ground) !important; translate: var(--mios-bottom-away) !important; }
     /* A pinned panel stays round, its corners inside those of the window. The page goes on under it and around them. */
-    :root[mios-left="beside"] [mios-side="left"], :root[mios-right="beside"] [mios-side="right"] {
+    :root[mios-left="beside"] [mios-side="left"], :root[mios-right="beside"] [mios-side="right"],
+    :root[mios-bottom="beside"] [mios-side="bottom"] {
       --mios-radius: calc(${miosPanelOptions.radius - miosPanelOptions.pinnedGap} * var(--mios-px));
     }
-    :root[mios-left="beside"] .mios-ground.left, :root[mios-right="beside"] .mios-ground.right { border-radius: 0 !important; }
-    :root[mios-left="beside"] .mios-ground.left:not(.around), :root[mios-right="beside"] .mios-ground.right:not(.around) {
+    :root[mios-left="beside"] .mios-ground.left, :root[mios-right="beside"] .mios-ground.right,
+    :root[mios-bottom="beside"] .mios-ground.bottom { border-radius: 0 !important; }
+    :root[mios-left="beside"] .mios-ground.left:not(.around), :root[mios-right="beside"] .mios-ground.right:not(.around),
+    :root[mios-bottom="beside"] .mios-ground.bottom:not(.around) {
       clip-path: inset(calc(${miosPanelOptions.pinnedGap} * var(--mios-px)) round
         calc(${miosPanelOptions.radius - miosPanelOptions.pinnedGap} * var(--mios-px))) !important;
     }
     [mios-side] { visibility: hidden !important; }
     /* Visible at once, so that it can take the focus. */
-    :root[mios-left] [mios-side="left"], :root[mios-right] [mios-side="right"] {
+    :root[mios-left] [mios-side="left"], :root[mios-right] [mios-side="right"], :root[mios-bottom] [mios-side="bottom"] {
       visibility: visible !important;
       transition-property: translate, inset, border-radius !important;
     }
@@ -429,7 +566,7 @@ function miosPanelSheet() {
       padding: var(--mios-pad) !important;
       overflow: hidden !important;
       border: none !important;
-      background: var(--mios-fill) !important;
+      background: linear-gradient(var(--mios-fill), var(--mios-fill)), var(--mios-tint) !important;
       /* The page's light is limited first: the panel's text is as readable over a white page as over a dark one. */
       backdrop-filter: brightness(${1 / miosPanelOptions.pageLight}) brightness(${miosPanelOptions.pageLight}) blur(${blur}) !important;
       box-shadow: 0 0 calc(2 * ${spread}) ${spread} ${shadow} !important;
@@ -439,6 +576,24 @@ function miosPanelSheet() {
       /* With a name of its own a panel is a picture apart, and its glass sees nothing of the page. */
       view-transition-name: none !important;
     }
+    /* The terminal: a title and the pin above the Portal's page of it. */
+    #mios-term-box .mios-panel-title { flex: 1; padding-inline-start: calc((var(--mios-row) - 16px) / 2); }
+    #mios-term-box > browser {
+      flex: 1 1 auto !important;
+      min-height: 0 !important;
+      border-radius: var(--mios-inner-radius) !important;
+      overflow: clip !important;
+    }
+    /* The inner edge of a panel: dragged, it resizes the panel; a double click gives the golden split back. */
+    .mios-grip { position: absolute; z-index: 2; }
+    .mios-grip:is([edge="left"], [edge="right"]) { top: 0; bottom: 0; width: var(--mios-inset); cursor: col-resize; }
+    .mios-grip[edge="left"] { left: 0; }
+    .mios-grip[edge="right"] { right: 0; }
+    .mios-grip[edge="top"] { top: 0; left: 0; right: 0; height: var(--mios-inset); cursor: row-resize; }
+    /* While an edge is dragged the pointer stays with it, over the page and every panel too. */
+    :root[mios-dragging] :is(#tabbrowser-tabbox, [mios-side] browser) { pointer-events: none !important; }
+    :root[mios-dragging="col"], :root[mios-dragging="col"] * { cursor: col-resize !important; }
+    :root[mios-dragging="row"], :root[mios-dragging="row"] * { cursor: row-resize !important; }
     [mios-side]::before { display: none !important; }
     [mios-side]::after {
       content: "" !important;
@@ -1126,7 +1281,9 @@ function hydrateSidebarFooter(win) {
     if (!sm) return;
     if (!sm._miosFooterWired) {
       sm._miosFooterWired = true;
-      sm.getLauncherActions = () => miosApps.filter(a => !a.miosSidebar || !miosChatOff()).map(a => Object.assign({}, a));
+      // The terminal is offered where the window has its panel.
+      sm.getLauncherActions = () => miosApps.filter(a => (!a.miosSidebar || !miosChatOff()) &&
+        (!a.miosPanel || Boolean(win._miosPanels && win._miosPanels[a.miosPanel]))).map(a => Object.assign({}, a));
       sm.bottomActions = [];
       sm.isToolsOverflowing = () => false;
       Object.defineProperty(sm, "shouldShowOverflowButton", {
@@ -1139,6 +1296,10 @@ function hydrateSidebarFooter(win) {
         if (!app) return;
         if (app.miosSidebar && win.SidebarController) {
           await win.SidebarController.toggle(app.miosSidebar);
+        } else if (app.miosPanel && win._miosLayout) {
+          win._miosLayout.toggle(app.miosPanel);
+        } else if (app.miosLayout && win._miosLayout) {
+          win._miosLayout[app.miosLayout]();
         } else if (app.miosUrl && typeof win.openTrustedLinkIn === "function") {
           win.openTrustedLinkIn(app.miosUrl, "tab");
         }
@@ -1170,7 +1331,7 @@ function miosPinButton(doc, panel) {
   return pin;
 }
 
-// Runs before the window is first painted, so neither panel is ever seen at startup.
+// Runs before the window is first painted, so no panel is ever seen at startup.
 function hydrateMainWindowChrome(win) {
   try {
     const sc = win && win.SidebarController;
@@ -1184,13 +1345,26 @@ function hydrateMainWindowChrome(win) {
 
     const chatRight = Services.prefs.getBoolPref("mios.portal.chat.end", true);
     const panels = win._miosPanels = {};
-    const beyond = miosPageBeyond(win);
+    const beyond = miosPageBeyond(win, miosTermEnabled ? ["left", "right", "bottom"] : ["left", "right"]);
     let last = {};
     let turned = 0;
-    const places = () => {
+    // The sizes the person gave the panels, kept for every window (mios.portal.size.<tabs|chat|below|term>).
+    const sizes = {};
+    const options = { ...miosPanelOptions, sizes };
+    const kept = () => {
+      for (const key of ["tabs", "chat", "below", "term"]) {
+        const size = Services.prefs.getIntPref("mios.portal.size." + key, 0);
+        sizes[key] = size > 0 ? size : null;
+      }
+    };
+    kept();
+    let dragging = null;
+    root.toggleAttribute("mios-fill", Services.prefs.getBoolPref("mios.portal.fill", miosFillDefault));
+    const places = (more = {}) => {
       const px = miosPixel(win);
       const [width, height] = [win.innerWidth / px, win.innerHeight / px];
-      return { px, width, height, ...miosPanelPlaces(miosPanelOptions, width, height, panels.tabs, panels.chat) };
+      return { px, width, height, ...miosPanelPlaces({ ...options, sizes: { ...sizes, ...more } }, width, height,
+        panels.tabs, panels.chat, panels.term, root.hasAttribute("mios-fill")) };
     };
     const draw = () => {
       const now = places();
@@ -1198,12 +1372,20 @@ function hydrateMainWindowChrome(win) {
       const page = { top: 0, right: 0, bottom: 0, left: 0 };
       const under = {};
       root.style.setProperty("--mios-px", now.px + "px");
+      // The frost is in pixels of the screen, as the compositor's is.
+      root.style.setProperty("--mios-device-px", 1 / win.devicePixelRatio + "px");
       for (const [name, panel] of Object.entries(panels)) {
         const { side } = panel;
         const { beside, out, width, top, height } = now[name];
         const far = now.width - out - width;
-        const [left, right, bottom] = side === "left" ? [out, far, now.height - top - height] : [far, out, now.height - top - height];
-        panel.edge = name === "chat" && now.below ? "bottom" : side;
+        const [left, right] = side === "bottom" ? [now[name].left, now.width - now[name].left - width] :
+          side === "left" ? [out, far] : [far, out];
+        const bottom = now.height - top - height;
+        panel.edge = side === "bottom" || (name === "chat" && now.below) ? "bottom" : side;
+        // The bottom edge shows the terminal; a lower pane of chat then answers to its side alone.
+        panel.reach = panel.edge === "bottom" && side !== "bottom" && panels.term ? side : panel.edge;
+        // The terminal answers to the bottom edge of the page's column, not to that of a panel pinned beside it.
+        panel.span = side === "bottom" ? [(left - out) * now.px, (left + width + out) * now.px] : null;
         const away = { left: [-out - width, 0], right: [out + width, 0], bottom: [0, height + out] }[panel.edge]
           .map(length => length + Math.sign(length) * miosPanelOptions.gap);
         const free = beside ? miosPanelOptions.pinnedGap : 0;
@@ -1211,16 +1393,20 @@ function hydrateMainWindowChrome(win) {
         root.style.setProperty(`--mios-${side}-ground`, css(top, right, bottom, left));
         root.style.setProperty(`--mios-${side}-away`, panel.shown ? "none" : css(...away));
         if (beside) {
-          page[panel.edge] = (panel.edge === "bottom" ? height : width) - miosPanelOptions.pinnedGap;
+          // The chat as the lower pane lies above the terminal: the page ends above both.
+          const reach = (panel.edge === "bottom" ? now.height - top : width) - miosPanelOptions.pinnedGap;
+          page[panel.edge] = Math.max(page[panel.edge], reach);
           under[side] = { left: left * now.px, top: top * now.px, width: width * now.px, height: height * now.px };
         }
         if (panel.shown) root.setAttribute("mios-" + side, beside ? "beside" : "over");
         else root.removeAttribute("mios-" + side);
+        // The inner edge: toward the page, the top one for what lies along the bottom.
+        if (panel.grip) panel.grip.setAttribute("edge", panel.edge === "bottom" ? "top" : side === "left" ? "right" : "left");
         for (const pin of panel.pins) pin.setAttribute("aria-pressed", String(panel.pinned));
       }
       // A panel keeps to the window while that is resized, and slides to a new place in it.
-      if (last.below !== now.below) turned = win.performance.now();
-      const resizing = last.width !== now.width || last.height !== now.height;
+      if (last.below !== now.below || last.fill !== now.fill) turned = win.performance.now();
+      const resizing = Boolean(dragging) || last.width !== now.width || last.height !== now.height;
       root.toggleAttribute("mios-resizing", resizing && win.performance.now() - turned > miosPanelOptions.transition);
       const shrinks = last.page && ["right", "bottom", "left"].some(edge => page[edge] > last.page[edge]);
       root.style.setProperty("--mios-page-wait", (shrinks && !resizing ? miosPanelOptions.transition : 0) + "ms");
@@ -1233,8 +1419,11 @@ function hydrateMainWindowChrome(win) {
       const panel = miosPanelState(miosPanelOptions, win, changed => {
         if (changed.shown) {
           changed.opening();
-          const other = panels[name === "tabs" ? "chat" : "tabs"];
-          if (other.shown && !other.pinned && !places().apart) other.hide();
+          // The tabs and the chat may lie over each other; the terminal is below both.
+          for (const other of Object.values(panels)) {
+            if (other !== changed && other.shown && !other.pinned && other.side !== "bottom" && changed.side !== "bottom" &&
+                !places().apart) other.hide();
+          }
         } else {
           changed.wanted = false;
           if (box.contains(doc.activeElement)) win.gBrowser.selectedBrowser.focus();
@@ -1242,22 +1431,171 @@ function hydrateMainWindowChrome(win) {
         draw();
       });
       panels[name] = Object.assign(panel,
-        { box, side, edge: side, pins: [], wanted: false, opening() {}, focus() {}, listed: () => false });
+        { box, side, edge: side, reach: side, pins: [], wanted: false, kept: false, opening() {}, focus() {}, listed: () => false });
       box.setAttribute("mios-side", side);
+      if (miosPanelOptions.resizable) grip(name, panel);
+    };
+    // Each panel's inner edge resizes it: its far edge stays where it is while the pointer moves the inner one.
+    const grip = (name, panel) => {
+      const strip = panel.grip = miosAdd(panel.box, "div", { className: "mios-grip" });
+      const key = () => name === "chat" && last.below ? "below" : name;
+      const save = () => {
+        const pref = "mios.portal.size." + dragging.key;
+        if (sizes[dragging.key] == null) Services.prefs.clearUserPref(pref);
+        else Services.prefs.setIntPref(pref, sizes[dragging.key]);
+      };
+      const move = ev => {
+        if (!dragging) return;
+        ev.preventDefault();
+        const { from, golden, whole, room, upright, sign } = dragging;
+        const at = (upright ? ev.clientY : ev.clientX) / miosPixel(win);
+        sizes[dragging.key] = miosPanelSize(options, dragging.key, sign * (from - at), golden, whole, room);
+        draw();
+      };
+      const end = () => {
+        if (!dragging) return;
+        save();
+        win.removeEventListener("pointermove", move, true);
+        win.removeEventListener("pointerup", end, true);
+        strip.removeEventListener("lostpointercapture", end);
+        root.removeAttribute("mios-dragging");
+        panel.hold("resize", false);
+        dragging = null;
+        draw();
+      };
+      strip.addEventListener("pointerdown", ev => {
+        if (ev.button !== 0 || dragging) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        const now = places();
+        const which = key();
+        const place = now[name];
+        const upright = strip.getAttribute("edge") === "top";
+        const left = name === "term" ? place.left : panel.side === "left" ? place.out : now.width - place.out - place.width;
+        // The far edge, from which the size is measured toward the pointer.
+        const from = upright ? place.top + place.height : strip.getAttribute("edge") === "right" ? left : left + place.width;
+        const whole = upright ? now.height : now.width;
+        // What the panels beside the page across from it, or above and below it, leave of the window.
+        const across = which === "tabs" ? now.chat : which === "chat" ? now.tabs : which === "below" ? now.term : now.chat;
+        const crowds = which === "term" ? now.below && across.beside : which === "below" ? across.beside : !now.below && across.beside;
+        const room = whole - (crowds ? (upright ? across.height : across.width) : 0);
+        const golden = places({ [which]: null })[name][upright ? "height" : "width"];
+        dragging = { key: which, from, golden, whole, room, upright, sign: upright || strip.getAttribute("edge") === "left" ? 1 : -1 };
+        panel.hold("resize", true);
+        root.setAttribute("mios-dragging", upright ? "row" : "col");
+        try { strip.setPointerCapture(ev.pointerId); } catch (e) {}
+        win.addEventListener("pointermove", move, true);
+        win.addEventListener("pointerup", end, true);
+        strip.addEventListener("lostpointercapture", end);
+        // From now on the panel and the page follow the pointer without sliding.
+        draw();
+      });
+      strip.addEventListener("dblclick", ev => {
+        ev.preventDefault();
+        dragging = { key: key() };
+        sizes[dragging.key] = null;
+        save();
+        dragging = null;
+        draw();
+      });
     };
     add("tabs", "sidebar-container", chatRight ? "left" : "right");
     add("chat", "sidebar-box", chatRight ? "right" : "left");
     panels.chat.opening = () => hydrateChatSidebar(win);
+    if (miosTermEnabled) miosTermPanel(win, add);
+    const open = panel => {
+      panel.wanted = true;
+      panel.show();
+      panel.hold("typing", true);
+      // A page takes the focus only once its frame is laid out as visible.
+      panel.box.getBoundingClientRect();
+      panel.focus();
+    };
+    // The tab panel's footer and the fill key.
+    win._miosLayout = {
+      toggle(name) {
+        const panel = panels[name];
+        if (panel) panel.shown ? panel.hide() : open(panel);
+      },
+      fill(on = !root.hasAttribute("mios-fill")) {
+        if (on === root.hasAttribute("mios-fill")) return;
+        miosFillPins(Object.values(panels), on);
+        root.toggleAttribute("mios-fill", on);
+        Services.prefs.setBoolPref("mios.portal.fill", on);
+        draw();
+      }
+    };
+    win.addEventListener("keydown", ev => {
+      if (!miosKeyMatches(miosFillKey, ev)) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      // The key is the window's: a remote page (the KVM stream, the terminal) never sees it.
+      try { ev.stopCrossProcessForwarding(); } catch (e) {}
+      // A held key turns fill mode once, not on every repeat.
+      if (!ev.repeat) win._miosLayout.fill();
+    }, true);
     draw();
     watchMiOSPanels(win, Object.values(panels));
     win.addEventListener("resize", draw);
+    // A size given in another window is this one's too.
+    const resized = () => {
+      if (dragging) return;
+      kept();
+      draw();
+    };
+    Services.prefs.addObserver("mios.portal.size.", resized);
+    win.addEventListener("unload", () => Services.prefs.removeObserver("mios.portal.size.", resized), { once: true });
   } catch (e) {
     Cu.reportError("mios-autoconfig: side panels: " + e);
   }
 }
 
+// The terminal panel along the bottom edge: a slim row with its title and pin, over the Portal's page of the terminal.
+// The page is loaded when the panel is first shown, and stays while the panel is away.
+function miosTermPanel(win, add) {
+  const doc = win.document;
+  const box = miosAdd(doc.getElementById("browser"), "div", { id: "mios-term-box" });
+  const row = miosAdd(box, "div", { className: "mios-panel-header" });
+  miosAdd(row, "span", { className: "mios-panel-title", textContent: "Terminal" });
+  add("term", "mios-term-box", "bottom");
+  const panel = win._miosPanels.term;
+  row.append(miosPinButton(doc, panel));
+  let page = null;
+  panel.opening = () => {
+    if (page) return;
+    page = doc.createXULElement("browser");
+    for (const [key, value] of Object.entries({ type: "content", remote: "true", maychangeremoteness: "true",
+      messagemanagergroup: "mios-terminal", disableglobalhistory: "true", nodefaultsrc: "true",
+      tooltip: "aHTMLTooltip", autocompletepopup: "PopupAutoComplete" })) {
+      page.setAttribute(key, value);
+    }
+    box.append(page);
+    page.addEventListener("oop-browser-crashed", () => {
+      page.remove();
+      page = null;
+    });
+    page.fixupAndLoadURIString(miosTermUrl, { triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}) });
+  };
+  panel.focus = () => { if (page) page.focus(); };
+  // Escape belongs to what runs in the terminal, never to the panel.
+  panel.listed = () => true;
+}
+
 // Runs beside every page. It tells where in the page the person is and how far it can still be moved each way.
-function miosPageView(glide) {
+// A page that asks with <meta name="mios-portal"> learns that it is shown in the MiOS Portal and which panels the Portal
+// has: its documentElement gets data-mios-portal="<panels>" and its document a "mios-portal" event, so that a page with
+// panels of its own (the NanoKVM AI Mode page) can leave them to the Portal's. No other page is told.
+function miosPageView(glide, portalPanels = []) {
+  const portal = () => {
+    const doc = content.document;
+    const root = doc && doc.documentElement;
+    if (!root || root.hasAttribute("data-mios-portal") || !doc.querySelector('meta[name="mios-portal"]')) return;
+    root.setAttribute("data-mios-portal", portalPanels.join(" "));
+    doc.dispatchEvent(new content.Event("mios-portal"));
+  };
+  // As soon as the head has it, before the page's own scripts run; and once the page is there.
+  addEventListener("DOMMetaAdded", portal, { mozSystemGroup: true });
+  addEventListener("DOMContentLoaded", portal, { capture: true, mozSystemGroup: true });
   // The list that scrolls in a page of one screen, and copies of what it has below its end.
   let list = null;
   let copies = null;
@@ -1361,11 +1699,11 @@ function miosPageView(glide) {
 // The page goes on under the panels that stand beside it. The ground of each shows what the page has there, at its place
 // and size: a picture of what is next to the visible part, with room to move, that follows when the page is moved.
 // It never outlives the page or the tab it is of.
-function miosPageBeyond(win) {
+function miosPageBeyond(win, sides = ["left", "right"]) {
   const html = "http://www.w3.org/1999/xhtml";
   const doc = win.document;
   const views = new WeakMap();
-  const grounds = ["left", "right"].map(side => {
+  const grounds = sides.map(side => {
     // Dimmed under the glass, and behind that as bright as the page, for what is seen around the panel.
     const layers = ["", " around"].map(kind => {
       const box = doc.createElementNS(html, "div");
@@ -1550,7 +1888,7 @@ function miosPageBeyond(win) {
     else renew();
   });
   pages.loadFrameScript("data:application/javascript;charset=utf-8," + encodeURIComponent(
-    `(${miosPageView})(${miosPanelOptions.transition});`), true);
+    `(${miosPageView})(${miosPanelOptions.transition}, ${JSON.stringify(["tabs", "chat", ...(sides.includes("bottom") ? ["term"] : [])])});`), true);
   win.addEventListener("TabSelect", ({ detail }) => {
     grounds.forEach(drop);
     if (!grounds.some(ground => ground.place)) return;
@@ -1576,10 +1914,12 @@ function miosPageBeyond(win) {
   };
 }
 
-// How far a point of the window is from the edges a panel answers to: its side's and, for the lower pane, the bottom.
+// How far a point of the window is from the edges a panel answers to: its side's and, for the lower pane, the bottom
+// (unless the terminal has the bottom edge). The terminal answers only along its own span of the bottom edge.
 function miosEdgeDistance(panel, x, y, width, height) {
+  if (panel.span && (x < panel.span[0] || x > panel.span[1])) return Infinity;
   const far = { left: x, right: width - x, bottom: height - y };
-  return Math.min(far[panel.side], far[panel.edge]);
+  return Math.min(far[panel.side], far[panel.reach || panel.edge]);
 }
 
 // What the person does with the pointer, the keyboard, menus and tabs, reported to the two panels.

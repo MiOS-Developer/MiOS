@@ -217,9 +217,17 @@ impl Check for DeployPlaneCheck {
         // carrying on, because these are tracked deliverables.
         let mut bad: Vec<String> = Vec::new();
 
+        let fedora = fedora_release_ssot(ctx);
+        if fedora.is_none() {
+            bad.push(
+                "mios.toml [versions].fedora is missing or not a Fedora release number".to_string(),
+            );
+        }
+
         let ks_path = ctx.root.join("usr/share/mios/ventoy/mios-kickstart.cfg");
         match fs::read_to_string(&ks_path) {
             Ok(text) => {
+                fedora_server_refs_match(&mut bad, "mios-kickstart.cfg", &text, fedora.as_deref());
                 // The Total Root Merge is what makes `.git` IS `/` true at
                 // install time; without the export the installer lays down a
                 // conventional Fedora instead.
@@ -246,19 +254,15 @@ impl Check for DeployPlaneCheck {
         let vj_path = ctx.root.join("usr/share/mios/ventoy/ventoy.json");
         match fs::read_to_string(&vj_path) {
             Ok(text) => {
-                if !text.contains("Fedora-Server.iso") || !text.contains("mios-kickstart.cfg") {
-                    bad.push(
-                        "ventoy.json: does not point the Fedora-Server.iso entry at mios-kickstart.cfg"
-                            .to_string(),
-                    );
-                }
+                fedora_server_refs_match(&mut bad, "ventoy.json", &text, fedora.as_deref());
+                ventoy_auto_install_bound(&mut bad, &text);
             }
             Err(e) => bad.push(format!("ventoy.json unreadable: {e}")),
         }
 
         if bad.is_empty() {
             Verdict::Pass(
-                "Deploy plane: kickstart exports, OCI install script and ventoy.json all present and wired"
+                "Deploy plane: kickstart exports, OCI install script, ventoy.json auto_install bindings and Fedora release all wired"
                     .to_string(),
             )
         } else {
@@ -267,30 +271,191 @@ impl Check for DeployPlaneCheck {
     }
 }
 
+/// The base image's Fedora release, `[versions].fedora` in the vendor SSOT: the
+/// value `{fedora_release}` placeholders in `base_image` templates resolve to.
+fn fedora_release_ssot(ctx: &DriftCtx) -> Option<String> {
+    let text = fs::read_to_string(ctx.root.join("usr/share/mios/mios.toml")).ok()?;
+    let value = text.parse::<toml::Value>().ok()?;
+    let release = value
+        .get("versions")?
+        .get("fedora")?
+        .as_str()?
+        .trim()
+        .to_string();
+    (!release.is_empty() && release.bytes().all(|b| b.is_ascii_digit())).then_some(release)
+}
+
+/// Every versioned `Fedora-Server-<N>` reference must name the SSOT release.
+fn fedora_server_refs_match(bad: &mut Vec<String>, name: &str, text: &str, fedora: Option<&str>) {
+    let Some(fedora) = fedora else { return };
+    let mut seen: Vec<&str> = Vec::new();
+    for (i, _) in text.match_indices("Fedora-Server-") {
+        let rest = &text[i + "Fedora-Server-".len()..];
+        let n = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if n == 0 {
+            continue;
+        }
+        let num = &rest[..n];
+        if num != fedora && !seen.contains(&num) {
+            seen.push(num);
+            bad.push(format!(
+                "{name}: Fedora-Server-{num} does not match [versions].fedora = {fedora}"
+            ));
+        }
+    }
+}
+
+/// Ventoy's Auto Installation plugin key is `auto_install` ({image, template});
+/// any other key is ignored at boot, so a binding is only real under it.
+fn ventoy_auto_install_bound(bad: &mut Vec<String>, text: &str) {
+    let json: serde_json::Value = match serde_json::from_str(text) {
+        Ok(v) => v,
+        Err(e) => {
+            bad.push(format!("ventoy.json: unparseable: {e}"));
+            return;
+        }
+    };
+    let Some(entries) = json.get("auto_install").and_then(|v| v.as_array()) else {
+        bad.push(
+            "ventoy.json: no \"auto_install\" plugin list (Ventoy ignores any other key)"
+                .to_string(),
+        );
+        return;
+    };
+    let base = |v: Option<&serde_json::Value>| {
+        v.and_then(|s| s.as_str())
+            .unwrap_or("")
+            .rsplit('/')
+            .next()
+            .unwrap_or("")
+            .to_string()
+    };
+    let pairs: Vec<(String, String)> = entries
+        .iter()
+        .map(|e| (base(e.get("image")), base(e.get("template"))))
+        .collect();
+    for (iso, tpl) in [
+        ("Fedora-Server.iso", "mios-kickstart.cfg"),
+        ("MiOS.iso", "mios-oci-install.ks"),
+    ] {
+        if !pairs.iter().any(|(i, t)| i == iso && t == tpl) {
+            bad.push(format!(
+                "ventoy.json: auto_install does not bind {iso} to {tpl}"
+            ));
+        }
+    }
+}
+
 pub struct OCIArchivePathCheck;
+
+/// The consumer of the offline OCI archive; it reads MiOS-Data first, then the legacy tar.
+const OCI_ARCHIVE_CONSUMER: &str = "tools/install.sh";
+/// Everything that writes the offline OCI archive.
+const OCI_ARCHIVE_PRODUCERS: [&str; 3] = [
+    "usr/libexec/mios/mios-stage-oci-archive",
+    "installation/mios-common.sh",
+    "installation/mios-common.ps1",
+];
+
+/// Executable code only: drops whole-line and trailing `#` comments, and the
+/// `[field.data_partition].image_archive` message notation, which is not a key read.
+fn oci_code(text: &str) -> String {
+    let mut out = String::new();
+    for line in text.lines() {
+        if line.trim_start().starts_with('#') {
+            continue;
+        }
+        let mut code = line;
+        let bytes = line.as_bytes();
+        for (i, c) in line.char_indices() {
+            if c == '#' && i > 0 && bytes[i - 1].is_ascii_whitespace() {
+                code = &line[..i];
+                break;
+            }
+        }
+        out.push_str(&code.replace("[field.data_partition].image_archive", ""));
+        out.push('\n');
+    }
+    out
+}
+
+fn reads_image_archive(code: &str) -> bool {
+    regex::Regex::new(r"(^|[^A-Za-z0-9_])image_archive([^A-Za-z0-9_]|$)")
+        .map(|re| code.lines().any(|l| re.is_match(l)))
+        .unwrap_or(false)
+}
+
+fn legacy_tar_literal(code: &str) -> Option<String> {
+    regex::Regex::new(r"/mnt/mios-repo(/[A-Za-z0-9_.-]+)*/[A-Za-z0-9_.-]+\.tar")
+        .ok()?
+        .find(code)
+        .map(|m| m.as_str().to_string())
+}
+
 impl Check for OCIArchivePathCheck {
     fn id(&self) -> &'static str {
         "check_oci_archive_path"
     }
     fn describe(&self) -> &'static str {
-        "Assert OCI archive producer and consumer paths match"
+        "Assert OCI archive producers and consumer resolve [field.data_partition].image_archive"
     }
     fn run(&self, ctx: &DriftCtx) -> Verdict {
-        let install_sh = ctx.root.join("tools/install.sh");
-        if !install_sh.exists() {
-            return Verdict::Fail("tools/install.sh absent for OCI archive path check".to_string());
+        let mut bad = Vec::new();
+        let toml_path = ctx.root.join("usr/share/mios/mios.toml");
+        match fs::read_to_string(&toml_path) {
+            Err(e) => return Verdict::Fail(format!("usr/share/mios/mios.toml unreadable: {e}")),
+            Ok(text) => match text.parse::<toml::Value>() {
+                Err(e) => {
+                    return Verdict::Fail(format!("usr/share/mios/mios.toml does not parse: {e}"))
+                }
+                Ok(v) => {
+                    let ok = v
+                        .get("field")
+                        .and_then(|f| f.get("data_partition"))
+                        .and_then(|d| d.get("image_archive"))
+                        .and_then(|a| a.as_str())
+                        .is_some_and(|a| !a.trim().is_empty());
+                    if !ok {
+                        bad.push(
+                            "[field.data_partition].image_archive is missing from usr/share/mios/mios.toml"
+                                .to_string(),
+                        );
+                    }
+                }
+            },
         }
-        match std::fs::read_to_string(&install_sh) {
-            Ok(content) => {
-                if content.contains("/mnt/mios-repo/mios-latest.tar")
-                    || content.contains("OCI_ARCHIVE")
-                {
-                    Verdict::Pass("OCI archive path verified".to_string())
-                } else {
-                    Verdict::Fail("tools/install.sh missing standard OCI archive path".to_string())
+        let subjects = std::iter::once((OCI_ARCHIVE_CONSUMER, false))
+            .chain(OCI_ARCHIVE_PRODUCERS.iter().map(|p| (*p, true)));
+        for (rel, producer) in subjects {
+            let text = match fs::read_to_string(ctx.root.join(rel)) {
+                Ok(t) => t,
+                Err(e) => {
+                    return Verdict::Fail(format!(
+                        "oci-archive subject {rel} unreadable ({e}) -- a tracked deliverable is missing, so this check cannot run"
+                    ))
+                }
+            };
+            let code = oci_code(&text);
+            if !reads_image_archive(&code) {
+                bad.push(format!(
+                    "{rel} does not read [field.data_partition].image_archive in executable code"
+                ));
+            }
+            if producer {
+                if let Some(lit) = legacy_tar_literal(&code) {
+                    bad.push(format!(
+                        "producer {rel} writes the literal archive path {lit} instead of MiOS-Data/<[field.data_partition].image_archive>"
+                    ));
                 }
             }
-            Err(e) => Verdict::Fail(format!("Failed to read tools/install.sh: {}", e)),
+        }
+        if bad.is_empty() {
+            Verdict::Pass(
+                "oci-archive producers and consumer resolve [field.data_partition].image_archive"
+                    .to_string(),
+            )
+        } else {
+            Verdict::Fail(bad.join("; "))
         }
     }
 }
@@ -316,5 +481,175 @@ impl Check for Win11VMTemplateCheck {
             }
         }
         Verdict::Fail("[vm.win11] section missing from SSOT".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn write(root: &Path, path: &str, text: &str) -> Result<(), Box<dyn std::error::Error>> {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().ok_or("no parent")?)?;
+        fs::write(path, text)?;
+        Ok(())
+    }
+
+    const TOML: &str = "[field.data_partition]\nlabel = \"MiOS-Data\"\nimage_archive = \"images/mios-latest.tar\"\n";
+    const CONSUMER: &str = "LEGACY_ARCHIVE=\"/mnt/mios-repo/mios-latest.tar\"\nrel=\"$(ssot_field_data image_archive)\"\n";
+    const STAGER: &str = "# writes MiOS-Data/<image_archive>\nARCHIVE_REL=\"$(ssot_field_data image_archive)\"\nDEST_TAR=\"$DATA_MP/$ARCHIVE_REL\"\n";
+    const COMMON_SH: &str =
+        "rel=\"$(mios_field_toml_value field.data_partition.image_archive \"$@\")\"\n";
+    const COMMON_PS1: &str =
+        "$rel = Get-MiosFieldTomlValue -Section 'field.data_partition' -Key 'image_archive'\n";
+
+    fn fixture(root: &Path, stager: &str) -> Result<(), Box<dyn std::error::Error>> {
+        write(root, "usr/share/mios/mios.toml", TOML)?;
+        write(root, OCI_ARCHIVE_CONSUMER, CONSUMER)?;
+        write(root, OCI_ARCHIVE_PRODUCERS[0], stager)?;
+        write(root, OCI_ARCHIVE_PRODUCERS[1], COMMON_SH)?;
+        write(root, OCI_ARCHIVE_PRODUCERS[2], COMMON_PS1)?;
+        Ok(())
+    }
+
+    fn verdict(root: &Path) -> Verdict {
+        OCIArchivePathCheck.run(&DriftCtx::new(root.into(), false))
+    }
+
+    #[test]
+    fn oci_archive_ssot_resolution_passes() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        fixture(temp.path(), STAGER)?;
+        assert!(matches!(verdict(temp.path()), Verdict::Pass(_)));
+        Ok(())
+    }
+
+    #[test]
+    fn oci_archive_literal_producer_fails_naming_it() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        // The key survives only in a comment and an error message; the write is literal.
+        let stager = "# reads [field.data_partition].image_archive\necho \"[field.data_partition].image_archive unset\"\nDEST_TAR=\"/mnt/mios-repo/mios-latest.tar\"\n";
+        fixture(temp.path(), stager)?;
+        match verdict(temp.path()) {
+            Verdict::Fail(msg) => {
+                assert!(
+                    msg.contains("mios-stage-oci-archive does not read"),
+                    "{msg}"
+                );
+                assert!(msg.contains("/mnt/mios-repo/mios-latest.tar"), "{msg}");
+                assert!(
+                    !msg.contains("tools/install.sh"),
+                    "consumer legacy fallback is allowed: {msg}"
+                );
+            }
+            other => panic!("expected Fail, got {other:?}"),
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn oci_archive_missing_key_or_subject_fails() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        fixture(temp.path(), STAGER)?;
+        write(
+            temp.path(),
+            "usr/share/mios/mios.toml",
+            "[field.data_partition]\nlabel = \"MiOS-Data\"\n",
+        )?;
+        assert!(
+            matches!(verdict(temp.path()), Verdict::Fail(m) if m.contains("missing from usr/share/mios/mios.toml"))
+        );
+        fixture(temp.path(), STAGER)?;
+        fs::remove_file(temp.path().join(OCI_ARCHIVE_PRODUCERS[1]))?;
+        assert!(
+            matches!(verdict(temp.path()), Verdict::Fail(m) if m.contains("installation/mios-common.sh"))
+        );
+        Ok(())
+    }
+
+    const DP_TOML: &str = "[versions]\nfedora = \"45\"\n[desktop.x.builder]\nbase_image = \"registry.fedoraproject.org/fedora:{fedora_release}\"\n";
+    const DP_KS: &str = "export MIOS_FHS_TOTAL_ROOT_MERGE=1\nBOOTSTRAP_REPO=x\nMIOS_REPO=y\n# Fedora-Server-45 DVD\n";
+    const DP_VJ: &str = r#"{"auto_install":[{"image":"/Live_Operating_Systems/MiOS.iso","template":"/ventoy/mios-oci-install.ks"},{"image":"/Fedora-Server.iso","template":"/ventoy/mios-kickstart.cfg"}]}"#;
+
+    fn deploy_fixture(
+        root: &Path,
+        toml: &str,
+        ks: &str,
+        vj: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        write(root, "usr/share/mios/mios.toml", toml)?;
+        write(root, "usr/share/mios/ventoy/mios-kickstart.cfg", ks)?;
+        write(root, "usr/share/mios/ventoy/mios-oci-install.ks", "# oci\n")?;
+        write(root, "usr/share/mios/ventoy/ventoy.json", vj)?;
+        Ok(())
+    }
+
+    fn deploy_verdict(root: &Path) -> Verdict {
+        DeployPlaneCheck.run(&DriftCtx::new(root.into(), false))
+    }
+
+    #[test]
+    fn deploy_plane_templated_base_image_passes() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        deploy_fixture(temp.path(), DP_TOML, DP_KS, DP_VJ)?;
+        match deploy_verdict(temp.path()) {
+            Verdict::Pass(_) => Ok(()),
+            other => panic!("expected Pass, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn deploy_plane_release_mismatch_fails_naming_it() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        deploy_fixture(
+            temp.path(),
+            &DP_TOML.replace("\"45\"", "\"46\""),
+            DP_KS,
+            DP_VJ,
+        )?;
+        match deploy_verdict(temp.path()) {
+            Verdict::Fail(m) => assert!(
+                m.contains(
+                    "mios-kickstart.cfg: Fedora-Server-45 does not match [versions].fedora = 46"
+                ),
+                "{m}"
+            ),
+            other => panic!("expected Fail, got {other:?}"),
+        }
+        deploy_fixture(
+            temp.path(),
+            &DP_TOML.replace("\"45\"", "\"{fedora_release}\""),
+            DP_KS,
+            DP_VJ,
+        )?;
+        assert!(
+            matches!(deploy_verdict(temp.path()), Verdict::Fail(m) if m.contains("[versions].fedora is missing"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn deploy_plane_inert_ventoy_key_fails() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        deploy_fixture(
+            temp.path(),
+            DP_TOML,
+            DP_KS,
+            &DP_VJ.replace("auto_install", "kickstart"),
+        )?;
+        assert!(
+            matches!(deploy_verdict(temp.path()), Verdict::Fail(m) if m.contains("no \"auto_install\" plugin list"))
+        );
+        deploy_fixture(
+            temp.path(),
+            DP_TOML,
+            DP_KS,
+            &DP_VJ.replace("mios-oci-install.ks", "x.ks"),
+        )?;
+        assert!(
+            matches!(deploy_verdict(temp.path()), Verdict::Fail(m) if m.contains("does not bind MiOS.iso to mios-oci-install.ks"))
+        );
+        Ok(())
     }
 }

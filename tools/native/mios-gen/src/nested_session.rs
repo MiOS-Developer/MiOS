@@ -795,6 +795,38 @@ pub fn user_patch(
     Ok(patch)
 }
 
+/// Keep the private headless seat in the standard desktop layout even for a
+/// portrait client. Touch-only clients cannot hover to reveal window controls.
+fn apply_headless_window_controls(patch: &mut Value, target: &str, seat: &str) {
+    if target == "headless" && seat == "remote" {
+        let desktop = toml::toml! {
+            [mobile]
+            enabled = false
+            [hyprland.hyprbars.config]
+            reveal_on = "always"
+        };
+        patch
+            .as_table_mut()
+            .expect("session patch is a table")
+            .insert("desktop".into(), Value::Table(desktop));
+    }
+}
+
+#[test]
+fn window_controls_reveal_on_headless_desktop_only() {
+    let mut p = Value::Table(toml::Table::new());
+    let baseline = p.clone();
+    apply_headless_window_controls(&mut p, "output", "remote");
+    apply_headless_window_controls(&mut p, "headless", "other");
+    assert_eq!(p, baseline);
+    apply_headless_window_controls(&mut p, "headless", "remote");
+    assert_eq!(p["desktop"]["mobile"]["enabled"].as_bool(), Some(false));
+    assert_eq!(
+        p["desktop"]["hyprland"]["hyprbars"]["config"]["reveal_on"].as_str(),
+        Some("always")
+    );
+}
+
 fn list_devices(data: &Value, rt: &Path) -> Result<Json, String> {
     list_devices_with_host(data, rt, &devices::host())
 }
@@ -1107,7 +1139,8 @@ pub fn run(root: &Path, dry_run: bool, o: &Options) -> Result<(), String> {
     let tmux_root = owned.0.join("tmux");
     fs::create_dir(&tmux_root).map_err(|e| e.to_string())?;
     let socket_root_text = tmux_root.to_string_lossy();
-    let patch = user_patch(n, socket_name, terminal_session, &socket_root_text)?;
+    let mut patch = user_patch(n, socket_name, terminal_session, &socket_root_text)?;
+    apply_headless_window_controls(&mut patch, &plan.target, &plan.seat);
     fs::write(
         fragments.join(format!("{last}-mios-nested.toml")),
         toml::to_string(&patch).map_err(|e| e.to_string())?,

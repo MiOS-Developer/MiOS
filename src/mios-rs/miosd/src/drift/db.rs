@@ -349,8 +349,12 @@ fn sql_safety(ctx: &DriftCtx) -> audit::Audit {
         if name.starts_with("test_") || name.ends_with(".pyc") {
             continue;
         }
-        subjects += 1;
         let bytes = std::fs::read(entry.path()).map_err(|e| format!("{LIBEXEC}/{name}: {e}"))?;
+        // A zero-byte CLI holds nothing to scan: not a subject.
+        if bytes.is_empty() {
+            continue;
+        }
+        subjects += 1;
         for (index, line) in String::from_utf8_lossy(&bytes).lines().enumerate() {
             // sed's [[:space:]] also covers the vertical tab.
             if line
@@ -622,6 +626,33 @@ fn merged<'a>(
     out
 }
 
+/// Remove every leaf whose dotted path (spelled as mios_resolver's walk spells
+/// it, routing.domains skipped) is in `secret`; parent tables stay, as the
+/// seeder's without_secrets leaves them.
+fn withhold(table: &mut toml::map::Map<String, Value>, prefix: &str, secret: &BTreeSet<String>) {
+    let path = |k: &str| {
+        if prefix.is_empty() {
+            k.to_owned()
+        } else {
+            format!("{prefix}.{k}")
+        }
+    };
+    let drop: Vec<String> = table
+        .iter()
+        .filter(|(k, v)| !v.is_table() && secret.contains(&path(k)))
+        .map(|(k, _)| k.clone())
+        .collect();
+    for k in drop {
+        table.remove(&k);
+    }
+    for (k, v) in table.iter_mut() {
+        let child = path(k);
+        if let (Value::Table(t), false) = (v, child == "routing.domains") {
+            withhold(t, &child, secret);
+        }
+    }
+}
+
 type Domains = BTreeMap<String, (Value, Vec<String>)>;
 
 /// routing.domains normalized as the legacy gate did: desc defaults to "", and
@@ -701,6 +732,16 @@ fn projection(ctx: &DriftCtx) -> audit::Audit {
     for key in ["HOME", "TMPDIR", "TMP", "TEMP"] {
         command.env(key, &scratch.0);
     }
+    // The seeder's build-phase catalog needs a native miosd, and env_clear()
+    // drops any MIOS_MIOSD_BIN. An explicit one is kept; otherwise the running
+    // miosd serves, so a fresh checkout with no target/ build and no installed
+    // binary still seeds.
+    if let Some(bin) = std::env::var_os("MIOS_MIOSD_BIN")
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_exe().ok())
+    {
+        command.env("MIOS_MIOSD_BIN", bin);
+    }
     let output = command
         .env("MIOS_TOML", ctx.root.join(SSOT))
         .output()
@@ -744,9 +785,21 @@ fn projection(ctx: &DriftCtx) -> audit::Audit {
     if scopes.is_empty() {
         return Err(format!("{SEED}: no config_kv scope is allowlisted for or written by the seeder, so nothing round-tripped through the database"));
     }
+    // A [security.secret_keys] credential is kept out of config_kv by the seeder,
+    // so exactly those leaves are exempt from the comparison, on both sides. The
+    // set comes from the SSOT's own list through the resolver's projection (no
+    // second copy); every other lost or gained key still fails. Whether the seeder
+    // withholds them is test_mios_firstboot_seeders' TestSeedNoSecret, not this gate.
+    let secret = mios_resolver::names::secret_projection(&doc).0;
+    let (mut want_doc, mut got_doc) = (doc.clone(), mat.clone());
+    for tree in [&mut want_doc, &mut got_doc] {
+        if let Value::Table(table) = tree {
+            withhold(table, "", &secret);
+        }
+    }
     let mut errors = Vec::new();
     for scope in &scopes {
-        let (mut want, mut got) = (entries(doc.get(scope)), entries(mat.get(scope)));
+        let (mut want, mut got) = (entries(want_doc.get(scope)), entries(got_doc.get(scope)));
         if *scope == "routing" {
             want.remove("domains");
             got.remove("domains");
@@ -1094,6 +1147,15 @@ for s, t in out.items():
             ),
         )?;
         assert!(projection(&ctx).is_err_and(|e| e.contains("mios.toml:3: [ports].ratio is not lossless through config_kv: SSOT float (value withheld) -> materialized absent")));
+        // Listed in the SSOT's own [security.secret_keys], the same leaf is exempt
+        // (a credential is never a config_kv row), and only that leaf.
+        let listed =
+            |keys: &str| format!("{PROJECTION_SSOT}[security.secret_keys]\nkeys=[{keys}]\n");
+        std::fs::write(temp.path().join(SSOT), listed("'MIOS_PORTS_RATIO'"))?;
+        projection(&ctx)?;
+        std::fs::write(temp.path().join(SSOT), listed("'MIOS_PORTS_WEB'"))?;
+        assert!(projection(&ctx).is_err_and(|e| e.contains("[ports].ratio is not lossless")));
+        std::fs::write(temp.path().join(SSOT), PROJECTION_SSOT)?;
         // A seeder that skips a whole allowlisted section at runtime is caught too.
         std::fs::write(
             &seed,
@@ -1148,5 +1210,94 @@ for s, t in out.items():
             |e| e.contains("no config_kv scope is allowlisted for or written by the seeder")
         ));
         Ok(())
+    }
+
+    // The registered checks, not only their helpers: a fixture is a Pass and
+    // a planted defect a Fail through `Check::run`.
+
+    #[test]
+    fn rbac_tiers_check_passes_catalog_ceilings_and_fails_a_planted_unknown_tier(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        std::fs::create_dir_all(temp.path().join("usr/share/mios"))?;
+        let path = temp.path().join(SSOT);
+        let good = "[ai]\npermission_tiers=['read','write']\n[agents.example]\nmax_permission='write'\n[users.op]\nmax_permission=''\n";
+        std::fs::write(&path, good)?;
+        let ctx = DriftCtx::new(temp.path().into(), false);
+        let verdict = RBACTiersCheck.run(&ctx);
+        assert!(
+            matches!(verdict, Verdict::Pass(ref t) if t.contains("2 subject")),
+            "{verdict:?}"
+        );
+        std::fs::write(
+            &path,
+            good.replace("max_permission='write'", "max_permission='root'"),
+        )?;
+        let verdict = RBACTiersCheck.run(&ctx);
+        assert!(
+            matches!(verdict, Verdict::Fail(ref t) if t.contains("agents.example.max_permission \"root\" not in SSOT permission tiers")),
+            "{verdict:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cli_sql_safety_check_passes_clean_clis_and_fails_a_planted_legacy_transport(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join(LIBEXEC);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(
+            dir.join("mios-query"),
+            "#!/bin/sh\n# post_sql( is only named in a comment\nmios-pg-query --exec-json \"$1\"\n",
+        )?;
+        let ctx = DriftCtx::new(temp.path().into(), false);
+        let verdict = CLISQLSafetyCheck.run(&ctx);
+        assert!(
+            matches!(verdict, Verdict::Pass(ref t) if t.contains("1 subject")),
+            "{verdict:?}"
+        );
+        std::fs::write(
+            dir.join("mios-legacy"),
+            "#!/usr/bin/env python3\nimport x\nx.post_sql(\"SELECT 1\")\n",
+        )?;
+        let verdict = CLISQLSafetyCheck.run(&ctx);
+        assert!(
+            matches!(verdict, Verdict::Fail(ref t) if t.contains("usr/libexec/mios/mios-legacy:3: `post_sql(`")),
+            "{verdict:?}"
+        );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod empty_subject_tests {
+    use super::*;
+    use std::path::Path;
+
+    fn put(root: &Path, rel: &str, body: &str) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+
+    fn passes(check: &dyn Check, root: &Path) -> bool {
+        matches!(
+            check.run(&DriftCtx::new(root.into(), false)),
+            Verdict::Pass(_)
+        )
+    }
+
+    #[test]
+    fn zero_byte_clis_are_not_scanned_subjects() {
+        let temp = tempfile::tempdir().unwrap();
+        put(temp.path(), "usr/libexec/mios/mios-x", "");
+        assert!(!passes(&CLISQLSafetyCheck, temp.path()));
+        put(
+            temp.path(),
+            "usr/libexec/mios/mios-x",
+            "#!/bin/sh\necho ok\n",
+        );
+        assert!(passes(&CLISQLSafetyCheck, temp.path()));
     }
 }
