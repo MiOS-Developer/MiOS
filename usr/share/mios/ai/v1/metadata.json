@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4673,
-  "total_metadata_entries": 3781,
-  "total_hints": 3774,
+  "total_files_scanned": 4681,
+  "total_metadata_entries": 3786,
+  "total_hints": 3779,
   "total_functions_indexed": 2963,
-  "total_related_links": 8110,
+  "total_related_links": 8122,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -26696,6 +26696,20 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-llm-distributed.service",
+      "hint": "Proof-gated native distributed llama.cpp server: shared-prepare admits this host's pool (root, ExecStartPre), then mios-gen distributed-inference serve runs the OpenAI-compatible endpoint as the operator account over llama-rpc-server workers.",
+      "related": [
+        "usr/share/mios/llamacpp/native/README.md",
+        "llama-rpc-server.service",
+        "mios-operator-identity.service",
+        "mios-shared-inference-proof.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-llm-heavy.service.d/50-blade-gpu-serving.conf",
       "hint": "GENERATED systemd capability drop-in for MiOS (WS-BLADE). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins.",
       "related": [],
@@ -27091,6 +27105,30 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-primary-inference-proof.service",
+      "hint": "Oneshot that proves the native primary llama.cpp process is actually serving (mios-gen distributed-inference primary-proof --apply) and records the proof under /run/mios/inference.",
+      "related": [
+        "mios-primary-inference-proof.timer",
+        "mios-llm-heavy.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-primary-inference-proof.timer",
+      "hint": "Re-runs mios-primary-inference-proof every [ai.engine_policy] primary probe interval so the primary process proof stays current.",
+      "related": [
+        "mios-primary-inference-proof.service",
+        "timers.target"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-pstore.service",
       "hint": "Systemd oneshot that extracts and purges persistent pstore/ramoops kernel crash buffers at boot for post-mortem forensics.",
       "related": [
@@ -27227,6 +27265,30 @@
       "related": [
         "/usr/libexec/mios/mios-shared-data",
         "usr/share/mios/mios.toml [storage.shared]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-shared-inference-proof.service",
+      "hint": "Oneshot that refreshes the root-signed lease for the one admitted shared native inference pool (mios-gen distributed-inference shared-proof --apply), only on a host with a shared binding.",
+      "related": [
+        "mios-shared-inference-proof.timer",
+        "mios-llm-distributed.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-shared-inference-proof.timer",
+      "hint": "Re-runs mios-shared-inference-proof every [llamacpp.sharing] probe interval so the shared pool lease stays current.",
+      "related": [
+        "mios-shared-inference-proof.service",
+        "timers.target"
       ],
       "functions": [],
       "doc": null,
@@ -38260,14 +38322,14 @@
     },
     {
       "path": "usr/share/doc/mios/adr/0008-mios-cat-unified-entry-and-minification.md",
-      "hint": "MiOS-Cat is the ONE unified front door (stage/install/build/update/provision/manual) that deploys the whole system on every platform off a SMALL always-present MiOS-Repo shadow-config USB partition (the brain: mios.toml + configurator + Portal + MiOS-Cat + a small repos-clone) plus a SEPARATE MiOS-Data bulk store created only on 512 GB+ disks (the OCI tar, disk artifacts, model weights, package mirrors); owned by mios-bootstrap at cat/, with the deep medicat_installer nest flattened and de-duped. Read before touching any install/deploy entry point.",
+      "hint": "MiOS-Field is the ONE unified front door (stage/install/build/update/provision/manual) that deploys the whole system on every platform off a SMALL always-present MiOS-Repo shadow-config USB partition (the brain: mios.toml + configurator + Portal + MiOS-Field + a small repos-clone) plus a SEPARATE MiOS-Data bulk store created only on 512 GB+ disks (the OCI tar, disk artifacts, model weights, package mirrors); owned by mios-bootstrap at field/, with the deep medicat_installer nest flattened and de-duped. Read before touching any install/deploy entry point.",
       "related": [
-        "C:\\mios-bootstrap\\cat\\MiOS-Cat.{ps1",
+        "C:\\mios-bootstrap\\field\\MiOS-Field.{ps1",
         "sh",
         "bat}",
         "C:\\mios-bootstrap\\Get-MiOS.ps1",
         "C:\\mios-bootstrap\\bootstrap.ps1",
-        "usr/share/mios/mios.toml ([cat] [ai] [editions] [colors] [portal])",
+        "usr/share/mios/mios.toml ([field] [ai] [editions] [colors] [portal])",
         "Justfile (all",
         "vhdx-m)",
         "usr/share/doc/mios/adr/0005-sovereign-run-off-m-drive.md",
@@ -38971,7 +39033,7 @@
     },
     {
       "path": "usr/share/doc/mios/concepts/deploy-model.md",
-      "hint": "Defines the MiOS deployment model and execution modes -- the mutable Fedora server leg with FHS overlay via build-mios.sh, the MiOS-Sudo identity configuration, the immutable bootc-install mode, and the virtualized VM/Windows/Xbox modes using MiOS-Cat as the u",
+      "hint": "Defines the MiOS deployment model and execution modes -- the mutable Fedora server leg with FHS overlay via build-mios.sh, the MiOS-Sudo identity configuration, the immutable bootc-install mode, and the virtualized VM/Windows/Xbox modes using MiOS-Field as the u",
       "related": [
         "mios-install mutable",
         "mios-admin",
@@ -42402,7 +42464,7 @@
     },
     {
       "path": "usr/share/doc/mios/reference/audit-deploy-plane.md",
-      "hint": "Audit of the MiOS DEPLOY plane (the least-done area, ~15-25%): traces the OFFLINE immutable-bootc install chain (Justfile oci-archive/BIB -> mios-stage-oci-archive -> tools/install.sh -> field/loopback.cfg + ventoy.json) end-to-end, proves the immutable leg is ORPHANED (MiOS-Cat.bat stages only mutable Fedora), and gives a sequenced plan + drop-in staging bridge / loopback-from-SSOT template / first-boot MOK-UKI enrollment to make one USB offline-install REAL MiOS (bootc/ostree) in every format.",
+      "hint": "Audit of the MiOS DEPLOY plane (the least-done area, ~15-25%): traces the OFFLINE immutable-bootc install chain (Justfile oci-archive/BIB -> mios-stage-oci-archive -> tools/install.sh -> field/loopback.cfg + ventoy.json) end-to-end, proves the immutable leg is ORPHANED (MiOS-Field.bat stages only mutable Fedora), and gives a sequenced plan + drop-in staging bridge / loopback-from-SSOT template / first-boot MOK-UKI enrollment to make one USB offline-install REAL MiOS (bootc/ostree) in every format.",
       "related": [
         "field/loopback.cfg",
         "tools/install.sh",

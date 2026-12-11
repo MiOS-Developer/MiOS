@@ -228,7 +228,7 @@ Costs / honest status:
 
 - ADR-0007 (Governance model) — laws as fitness functions; adding Law 14 is a `[laws]`
   row + a drift-check: `0007-governance-model-laws-adrs-spec.md`.
-- ADR-0008 (MiOS-Cat unified entry point) — the installer-core unification the Rust
+- ADR-0008 (MiOS-Field unified entry point) — the installer-core unification the Rust
   `miosd cat` completes (retiring `.bat` + `mios-launch.cs`):
   `0008-mios-cat-unified-entry-and-minification.md`.
 - Re-measured ground truth: `usr/lib/mios/agent-pipe/server.py` (8,961 ln),

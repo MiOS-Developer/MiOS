@@ -838,7 +838,7 @@ D12 left two axes to research rather than choose. Both had answers upstream cons
 
 #### 13.1 A TPM2 PCR policy cannot travel, so a portable drive enrolls a second token
 
-The operator's constraint: whatever is chosen must run off a **MiOS-Cat** USB/NVMe drive natively,
+The operator's constraint: whatever is chosen must run off a **MiOS-Field** USB/NVMe drive natively,
 under Microsoft Secure Boot, with MOK for NVIDIA and other proprietary drivers.
 
 That constraint *decides* the question rather than narrowing it:
@@ -850,7 +850,7 @@ That constraint *decides* the question rather than narrowing it:
   Secure Boot. MOK lives in *that machine's* UEFI variables, so PCR 14 is per-machine by
   construction.
 
-**Both PCRs a MiOS-Cat drive would need are host-bound. A TPM2-sealed key cannot travel — that is a
+**Both PCRs a MiOS-Field drive would need are host-bound. A TPM2-sealed key cannot travel — that is a
 property of the measurement, not a misconfiguration.**
 
 `[security.disk_encryption].pcrs` moves to `[7, 14]`, which is what a MOK-signing host actually
@@ -922,7 +922,7 @@ correctly instead of describing it as a movable plane that never moves.
 It also **dissolves the open key question of D12.3**. That tension existed only because a shadow copy
 might land on a transient, possibly off-site OCI image whose operator is not the owner. Replication
 is now Mini-to-Mini, between machines the operator owns, so encryption at rest protects a drive
-rather than arbitrating a trust boundary — and the MiOS-Cat answer in D13.1 covers exactly that.
+rather than arbitrating a trust boundary — and the MiOS-Field answer in D13.1 covers exactly that.
 
 The shed set is therefore **3 of 8**: `ai`, `ha`, `orchestrator`.
 
@@ -1033,7 +1033,7 @@ selects.
 Two consequences worth stating before anyone builds on it:
 
 * **Ceph uses LUKS1, not LUKS2**, for breadth of distro support. `systemd-cryptenroll` — the whole
-  FIDO2/TPM2 mechanism of D13.1 — requires **LUKS2**. So the OSD-encryption path and the MiOS-Cat
+  FIDO2/TPM2 mechanism of D13.1 — requires **LUKS2**. So the OSD-encryption path and the MiOS-Field
   portable-drive path are *different mechanisms that cannot share a token or a key*. Treating
   `[blade.storage].at_rest` and `[security.disk_encryption]` as one surface would be a category
   error.
