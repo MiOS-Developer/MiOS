@@ -13434,6 +13434,7 @@ blade.requires.hermes-worker  MIOS_BLADE_REQUIRES_HERMES_WORKER
 blade.requires.mios-searxng  MIOS_BLADE_REQUIRES_MIOS_SEARXNG
 blade.requires.mios-hermes-browser-worker  MIOS_BLADE_REQUIRES_MIOS_HERMES_BROWSER_WORKER
 blade.requires.k3s  MIOS_BLADE_REQUIRES_K3S
+blade.requires.k3s-agent  MIOS_BLADE_REQUIRES_K3S_AGENT
 blade.requires.mios-account-sync  MIOS_BLADE_REQUIRES_MIOS_ACCOUNT_SYNC
 blade.requires.mios-agent-share  MIOS_BLADE_REQUIRES_MIOS_AGENT_SHARE
 blade.requires.mios-ssh-ca  MIOS_BLADE_REQUIRES_MIOS_SSH_CA
