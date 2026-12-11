@@ -7146,7 +7146,7 @@
     },
     {
       "path": "tests/powershell/InstallationMode.Tests.ps1",
-      "hint": "Pester tests: Get-MiOS.ps1 resolves the installation mode from the SSOT.",
+      "hint": "Pester tests: Get-MiOS.ps1 resolves the installation mode and the WSL update channel from the SSOT.",
       "related": [],
       "functions": [],
       "doc": null,

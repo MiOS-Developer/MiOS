@@ -9355,6 +9355,7 @@ bootstrap.dev_vm.host_reserve.memory_gb  MIOS_BOOTSTRAP_DEV_VM_HOST_RESERVE_MEMO
 bootstrap.dev_vm.host_reserve.disk_gb  MIOS_BOOTSTRAP_DEV_VM_HOST_RESERVE_DISK_GB
 bootstrap.prereqs.git_pkg  MIOS_BOOTSTRAP_PREREQS_GIT_PKG
 bootstrap.prereqs.wsl_pkg  MIOS_BOOTSTRAP_PREREQS_WSL_PKG
+bootstrap.prereqs.wsl_pre_release  MIOS_BOOTSTRAP_PREREQS_WSL_PRE_RELEASE
 bootstrap.prereqs.podman_pkg  MIOS_BOOTSTRAP_PREREQS_PODMAN_PKG
 bootstrap.prereqs.podman_cli_pkg  MIOS_BOOTSTRAP_PREREQS_PODMAN_CLI_PKG
 bootstrap.prereqs.podman_cli_msi_url  MIOS_BOOTSTRAP_PREREQS_PODMAN_CLI_MSI_URL

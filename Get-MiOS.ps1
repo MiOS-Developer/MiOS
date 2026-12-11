@@ -2496,7 +2496,7 @@ function Get-MiosMachineWorkerScript {
         'Update-MiosBoundaryInheritance', 'Get-MiosNamedStreams', 'Get-MiosNewReaders', 'Initialize-MiosBoundaryBackupDirectory',
         'Assert-MiosPrivateBackupLeaf', 'Save-MiosTomlBackup', 'Save-MiosBoundaryBackup', 'Invoke-MiosMachineBoundaryRecovery',
         'Write-Info', 'Write-Good', 'Write-Err', 'Initialize-DataDisk',
-        'Test-MiosElevated', 'Get-MiosFeatureState', 'Get-MiosDismEnableOutcome', 'Enable-MiOSWindowsFeatures',
+        'Test-MiosElevated', 'Get-MiosFeatureState', 'Get-MiosDismEnableOutcome', 'Update-MiosWslPackage', 'Enable-MiOSWindowsFeatures',
         'Get-MiosTomlTableArray', 'ConvertTo-MiosWindowsPath', 'Test-MiosDefenderExclusionRefused', 'Get-MiosDefenderExclusionPlan',
         'Add-MiosDefenderExclusions', 'Test-MiosWslVmCreator', 'Register-MiosWslVmCreator', 'Set-MiosWslFirewallPolicy',
         'Get-MiosTomlStringArray', 'Get-MiosWslServicePortPlan', 'ConvertTo-MiosNetworkPrefix', 'Resolve-MiosWslRemoteScope',
@@ -5164,6 +5164,29 @@ function Get-MiosDismEnableOutcome([int]$ExitCode) {
     switch ($ExitCode) { 0 { return 'enabled' } 3010 { return 'restart' } default { return 'unavailable' } }
 }
 
+function Update-MiosWslPackage {
+    # Stable channel unless [bootstrap.prereqs].wsl_pre_release opts into the preview channel.
+    $preRelease = [bool](Get-MiosTomlValue -Section 'bootstrap.prereqs' -Key 'wsl_pre_release' -Default $false)
+    $updateArgs = @('--update')
+    if ($preRelease) { $updateArgs += '--pre-release' }
+    $channel = if ($preRelease) { 'preview' } else { 'stable' }
+    try {
+        Write-Host "  [*] Running 'wsl $($updateArgs -join ' ')' ($channel channel)..." -ForegroundColor Cyan
+        & wsl.exe @updateArgs 2>&1 | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
+        Write-Host "  [+] WSL: $channel channel updated" -ForegroundColor Green
+        # Surface what we actually got
+        try {
+            $verOut = (& wsl.exe --version 2>&1) -join "`n"
+            Write-Host "  [.] wsl --version:" -ForegroundColor DarkGray
+            $verOut -split "`n" | ForEach-Object { Write-Host "      $_" -ForegroundColor DarkGray }
+        } catch {}
+    } catch {
+        Write-Host "  [!] wsl $($updateArgs -join ' '): $($_.Exception.Message)" -ForegroundColor Yellow
+        # An older wsl.exe may not know --pre-release; fall back to the stable channel.
+        if ($preRelease) { try { & wsl.exe --update 2>&1 | Out-Null } catch {} }
+    }
+}
+
 function Enable-MiOSWindowsFeatures {
     # Status: ready | pending (restart first) | error | deferred. Only 'ready' may reach the WSL firewall policy and MiOS-DEV.
     if (-not (Test-MiosElevated)) {
@@ -5250,22 +5273,7 @@ function Enable-MiOSWindowsFeatures {
     }
 
     if (Get-Command wsl.exe -ErrorAction SilentlyContinue) {
-        try {
-            Write-Host "  [*] Running 'wsl --update --pre-release' (preview channel)..." -ForegroundColor Cyan
-            & wsl.exe --update --pre-release 2>&1 | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
-            Write-Host "  [+] WSL: preview channel updated" -ForegroundColor Green
-            # Surface what we actually got
-            try {
-                $verOut = (& wsl.exe --version 2>&1) -join "`n"
-                Write-Host "  [.] wsl --version:" -ForegroundColor DarkGray
-                $verOut -split "`n" | ForEach-Object { Write-Host "      $_" -ForegroundColor DarkGray }
-            } catch {}
-        } catch {
-            Write-Host "  [!] wsl --update --pre-release: $($_.Exception.Message)" -ForegroundColor Yellow
-            # Fallback: try without --pre-release in case the flag isn't
-            # supported by the very-old WSL kernel installed.
-            try { & wsl.exe --update 2>&1 | Out-Null } catch {}
-        }
+        Update-MiosWslPackage
     } else {
         Write-Host "  [-] wsl.exe still not on PATH after install attempts -- next-session reboot may surface it." -ForegroundColor DarkGray
         $rebootPending = $true
