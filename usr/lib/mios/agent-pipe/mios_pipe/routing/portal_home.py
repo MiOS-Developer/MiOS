@@ -1,6 +1,6 @@
 # AI-hint: The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session` (a [nanokvm].devices host: its AI Mode and NanoKVM viewer https pages instead), its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and a plain list of the services for a browser without JavaScript. Never sends a credential, identity file or probe list to the browser.
 # AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, /usr/lib/mios/ts/portal/facts.ts, /usr/share/mios/portal/home.js, src/mios-rs/miosd/src/sessions.rs (miosd sessions --publish), /usr/lib/mios/agent-pipe/test_mios_portal_home.py, /usr/share/mios/mios.toml, mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions] [nanokvm]
-# AI-functions: home_config, ssot_facts, nanokvm_devices, nanokvm_desktops, glass_tokens, boot_payload, shell_html, parse_tailnet, parse_units, parse_sessions, app_probe_targets, system_facts, parse_volumes, volumes, parse_interfaces, containers, accounts, portal_probe_targets, read_sessions, collect_probes, collect_facts, host_index, catalogue_roles, desktop_facts, home_enabled, plain_list, shell_response, home_page
+# AI-functions: home_config, ssot_facts, nanokvm_devices, nanokvm_desktops, glass_frost, glass_tokens, boot_payload, shell_html, parse_tailnet, parse_units, parse_sessions, app_probe_targets, system_facts, parse_volumes, volumes, parse_interfaces, containers, accounts, portal_probe_targets, read_sessions, collect_probes, collect_facts, host_index, catalogue_roles, desktop_facts, home_enabled, plain_list, shell_response, home_page
 
 from __future__ import annotations
 
@@ -149,15 +149,104 @@ def ssot_facts(merged: Json, home: Json) -> Json:
                         "devices": [d for d in map(_name, _strs(kvm.get("devices"))) if d] if kvm.get("enabled") is True else []}}
 
 
+# Hyprglass' own fallbacks (hyprglass src/BuiltInPresets.hpp), the subset the page draws, copied from mios-gen's
+# HYPRGLASS_{DARK,LIGHT,GLOBAL}_DEFAULTS and HYPRGLASS_BUILTIN_GLASS (tools/native/mios-gen/src/render.rs, hypr3d_glass);
+# test_mios_portal_home.py reads those tables and fails when these drift from them.
+_HYPRGLASS_TONED = {"dark": {"brightness": 0.82, "contrast": 0.90, "saturation": 0.80},
+                    "light": {"brightness": 1.12, "contrast": 0.92, "saturation": 0.85}}
+_HYPRGLASS_GLOBAL = {"blur_strength": 2.0, "blur_iterations": 3.0, "fresnel_strength": 0.6, "specular_strength": 0.8,
+                     "bevel_strength": 0.0, "bevel_size": 6.0, "bevel_angle": 315.0, "bevel_shadow": 0.0, "specular_angle": 0.0}
+_HYPRGLASS_GLASS = {"blur_strength": 1.0, "blur_iterations": 2.0, "fresnel_strength": 0.4, "specular_strength": 0.8}
+# The page's glass terms; the toned ones (brightness, contrast, saturation) usually live in a theme table.
+_GLASS_KEYS = ("blur_strength", "blur_iterations", "specular_strength", "specular_angle", "bevel_strength", "bevel_shadow",
+               "bevel_size", "bevel_angle", "fresnel_strength", "brightness", "contrast", "saturation")
+# A palette role of a theme table (palette_<role>, <role>_alpha) and what it falls back to, as the Portal chrome
+# (portal-autoconfig.cfg.tmpl miosGlassColour) and the shell (Glass.qml rimHex) read it: tint bg, bevel fg, rim subtle.
+_GLASS_ROLES = {"tint": ("bg", 0.0), "bevel": ("fg", 1.0), "fresnel": ("subtle", 1.0)}
+
+
+def _number(value: Any) -> Optional[float]:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _hyprglass_preset(merged: Json) -> tuple[list[Json], bool, Json]:
+    """The default preset's `inherits` chain of SSOT presets, whether it ends in hyprglass' built-in `glass`, and the
+    plugin config: resolved the way hyprglass (and mios-gen's hypr3d_glass) resolves a preset."""
+    glass = _table(merged, "desktop", "hyprland", "hyprglass")
+    config, presets = _table(glass, "config"), _table(glass, "presets")
+    chain: list[Json] = []
+    builtin = False
+    name = config.get("default_preset") if isinstance(config.get("default_preset"), str) else "mios"
+    while isinstance(name, str) and len(chain) < 8:
+        preset = presets.get(name)
+        if not isinstance(preset, dict):
+            builtin = name == "glass"
+            break
+        chain.append(preset)
+        name = preset.get("inherits")
+    return chain, builtin, config
+
+
+def _glass_theme(chain: list[Json], builtin: bool, config: Json, colors: Json, theme: str) -> Json:
+    """One glass theme (dark or light): every term the page draws, and the palette roles as [colors] names."""
+    def resolve(key: str) -> float:
+        for preset in chain:
+            for table in (_table(preset, theme), preset):
+                if _number(table.get(key)) is not None:
+                    return _number(table[key])
+        if builtin and key in _HYPRGLASS_GLASS:
+            return _HYPRGLASS_GLASS[key]
+        for table in (_table(config, theme), config):
+            if _number(table.get(key)) is not None:
+                return _number(table[key])
+        return _HYPRGLASS_TONED[theme].get(key, _HYPRGLASS_GLOBAL.get(key, 0.0))
+
+    out: Json = {key: round(resolve(key), 4) for key in _GLASS_KEYS}
+    for role, (fallback, alpha) in _GLASS_ROLES.items():
+        name, level = fallback, alpha
+        for preset in chain:
+            look = _table(preset, theme)
+            if isinstance(look.get("palette_" + role), str):
+                name = look["palette_" + role]
+                level = _number(look.get(role + "_alpha"))
+                level = alpha if level is None else level
+                break
+        out[role] = {"name": name if isinstance(colors.get(name), str) and re.fullmatch(r"[a-z][a-z0-9_]{0,40}", name) else fallback,
+                     "alpha": round(min(max(level, 0.0), 1.0), 4)}
+    return out
+
+
+def glass_frost(strength: float, iterations: float) -> float:
+    """Hyprglass' frost as one gaussian: blur_iterations passes of a kernel blur_strength x 12 device px wide (sigma a
+    third of it) are sigma 4 x blur_strength x sqrt(blur_iterations) device px -- the one formula mios-gen gives the
+    window controls tab (pill_blur_sigma) and the Hypr3D room (blur_sigma), and the Portal chrome its panels."""
+    return round(4.0 * max(strength, 0.0) * min(max(iterations, 1.0), 5.0) ** 0.5, 4)
+
+
 def glass_tokens(merged: Json) -> Json:
-    """The [theme.shell] design language for the page: a panel's corner, its padding, the glass fill and outline."""
+    """The page's glass: the [theme.shell] design language (a panel's corner, its padding, the fill and outline) and the
+    desktop's own glass, the hyprglass default preset ([desktop.hyprland.hyprglass.presets.mios], its `inherits` chain
+    resolved down to hyprglass' built-in `glass`) for the dark and the light glass theme: frost sigma (device px),
+    specular streak, bevel ring, fresnel rim and tint, the edge pass gain and width, and the theme [theme].mode starts in."""
     shell = _table(merged, "theme", "shell")
     n = {k: v for k, v in {"bar": shell.get("top_height_px"), "inset": shell.get("inset_px"), "fill": shell.get("fill_opacity_pct"),
                            "outline": shell.get("outline_opacity_pct"),
                            "round": _table(merged, "desktop", "hyprland", "config", "decoration").get("rounding")}.items() if type(v) is int}
-    out = {k: n[k] for k in ("inset", "fill", "outline") if k in n}
+    out: Json = {k: n[k] for k in ("inset", "fill", "outline") if k in n}
     if {"bar", "inset", "round"} <= set(n):
         out["radius"] = min(n["round"], n["bar"] // 2 + n["inset"])
+    chain, builtin, config = _hyprglass_preset(merged)
+    if not chain:
+        return out
+    colors = _table(merged, "colors")
+    themes = {theme: _glass_theme(chain, builtin, config, colors, theme) for theme in ("dark", "light")}
+    for look in themes.values():
+        look["frost"] = glass_frost(look["blur_strength"], look["blur_iterations"])
+    mode = _table(merged, "theme").get("mode")
+    default = config.get("default_theme") if config.get("default_theme") in themes else "dark"
+    out.update(themes, theme=mode if mode in themes else default,
+               edge_pass=round(min(max(_number(config.get("edge_pass")) or 0.0, 0.0), 4.0), 4),
+               edge_width=round(min(max(_number(config.get("edge_pass_width")) or 0.0, 0.0), 256.0), 4))
     return out
 
 

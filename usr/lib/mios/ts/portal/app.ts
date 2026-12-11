@@ -102,6 +102,8 @@ function setStyle(boot: Boot, px: number): void {
     el.id = "mh-style";
     document.head.appendChild(el);
   }
+  // The glass' frost is in device pixels, as the desktop draws it (and the Portal chrome: --mios-device-px).
+  document.documentElement.style.setProperty("--mh-device-px", 1 / (window.devicePixelRatio || 1) + "px");
   const css = homeCss(px, boot.glass);
   if (el.textContent !== css) el.textContent = css;
 }
