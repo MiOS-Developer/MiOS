@@ -10490,7 +10490,7 @@ screenshot_quality = 60                  # JPEG quality asked of the screenshot 
 # key for `user` with a forced command (command=..., restrict, pty), so the key alone opens only the sign-in.
 [nanokvm.ai_mode.terminal]
 enabled = true
-nodes = []                               # host names; empty = the online AI lane hosts (as for the Portal links), Blades first
+nodes = ["mios-b550"]                    # host names; empty = the online AI lane hosts (as for the Portal links), Blades first. X570 MiOS-DEV has no mesh sshd for mios-editor yet
 user = "mios-editor"                     # unprivileged account on the node that owns the KVM key's forced command
 port = 0                                 # 0 = [terminal.sessions].ssh_port (the MiOS mesh sshd)
 command = ["/usr/libexec/mios/mios-terminal"]  # the node's terminal entry (it runs the remote login first)
@@ -23057,6 +23057,7 @@ term_min_height_px   = 160              # it keeps a few rows of text in a low w
 term_port_key        = "ttyd_bash"      # the [ports] key of the web terminal it shows, through the Portal's own terminal page (the Portal login is its login)
 fill_mode_default    = false            # true: a new window starts in fill mode -- the page fills the window and every panel floats over it, shown at its edge; the person's choice is kept after that
 fill_key             = "Ctrl+Alt+F"     # turns fill mode on and off; also in the tab panel's footer
+panel_resizable      = true             # a panel is resized by dragging its inner edge (a strip [theme.shell].inset_px wide), pinned or floating: never under its *_min_* size, the page keeps panel_page_min_px (panel_min_height_px upright); it snaps to the golden split and the window halves within 2 x edge_margin_px, a double click gives the golden split back, and the size is kept (mios.portal.size.*)
 uidensity            = 1                # browser.uidensity: 1 = compact
 hide_window_controls = true             # mios.portal.hide-window-controls: window controls are the shell's
 transparent_content  = true             # browser.tabs.allow_transparent_browser: pages composite over the glass
