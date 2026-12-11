@@ -21908,59 +21908,24 @@ exempt = [
   "check_resolver_shell_equivalence",
   # Template validator: meta-conformance engine requires full template hierarchy.
   "check_template_self_conformance",
-  # Agent schema: requires external jsonschema validator toolchain.
-  "check_agent_schema",
   # AI manifest: requires live AI plane model specification.
   "check_ai_manifest",
   # BIB rootfs policy: requires container disk-image build context.
   "check_bib_rootfs_label_policy",
   # Blade dropins: requires blade hardware profile dropin generator.
   "check_blade_dropins",
-  # Canonical bools: requires strict TOML boolean parser state.
-  "check_canonical_bools",
-  # Capability manifest: no shell negative yet; covered both ways (fixture Pass, planted
-  # defect Fail through Check::run) by unit tests in miosd/src/drift/aiplane.rs.
-  "check_capability_manifest",
-  # CephFS SSOT: requires Ceph cluster storage configuration context.
-  "check_cephfs_ssot",
-  # CLI SQL safety: no shell negative yet; covered both ways (fixture Pass, planted
-  # defect Fail through Check::run) by unit tests in miosd/src/drift/db.rs.
-  "check_cli_sql_safety",
-  # Container ports: requires container network port mapping definitions.
-  "check_container_ports",
-  # Converge SSOT: no shell negative yet; covered both ways (fixture Pass, planted
-  # defect Fail through Check::run) by unit tests in miosd/src/drift/converge.rs.
-  "check_converge_ssot",
   # Coordination hygiene: requires multi-node cluster coordination config.
   "check_coordination_hygiene",
   # DAG integrity: requires full component dependency graph context.
   "check_dag_integrity",
-  # Dotfiles projection: requires user home dotfiles projection tree.
-  "check_dotfiles_projection",
   # Drift build catalog: requires build catalog generator context.
   "check_drift_build_catalog",
   # Drift projection: requires SSOT projection matrix context.
   "check_drift_projection",
-  # Egress firewall: requires nftables egress rule generator context.
-  "check_egress_firewall",
   # Flatpak overrides: requires the native mios-gen render-flatpak-overrides projection.
   "check_flatpak_overrides",
-  # ETC duplicates: requires system configuration file deduplication scanner.
-  "check_etc_duplicates",
   # Fluff tokens: requires token hygiene scanner.
   "check_fluff_tokens",
-  # Gate index: requires full fitness function gate registry index.
-  "check_gate_index",
-  # Globals image parity: no shell negative yet; covered both ways (fixture Pass, planted
-  # defect Fail through Check::run) by unit tests in miosd/src/drift/resolver.rs.
-  "check_globals_image_parity",
-  # Globals ports: no shell negative yet; covered both ways (fixture Pass, planted
-  # defect Fail through Check::run) by unit tests in miosd/src/drift/resolver.rs.
-  "check_globals_ports",
-  # Greenboot healthcheck: requires ostree/bootc deployment environment.
-  "check_greenboot",
-  # Greenboot enablement: requires systemd service enablement state.
-  "check_greenboot_enablement",
   # Hint coverage: no shell negative yet; covered both ways (fixture Pass, planted
   # defect Fail through Check::run) by unit tests in miosd/src/drift/aiplane.rs.
   "check_hint_coverage",
@@ -21968,9 +21933,6 @@ exempt = [
   "check_hummingbird",
   # Kargs projection: requires kernel argument rendering context.
   "check_kargs_projection",
-  # Module boundary: no shell negative yet; covered both ways (fixture Pass, planted
-  # defect Fail through Check::run) by unit tests in miosd/src/drift/modules.rs.
-  "check_module_boundary",
   # Negative test coverage: meta-ratchet verifying negative test coverage.
   "check_negative_test_coverage",
   # No bare port literals: no shell negative yet; covered both ways (fixture Pass, planted
@@ -21978,23 +21940,13 @@ exempt = [
   "check_no_bare_port_literals",
   # No hardcode: requires hardcoded version/URL static scanner.
   "check_no_hardcode",
-  # Pod quadlets: requires quadlet systemd container generator context.
-  "check_pod_quadlets",
   # Python lint: no shell negative yet; covered both ways (fixture Pass, planted
   # defect Fail through Check::run) by unit tests in miosd/src/drift/security.rs.
   "check_python_lint",
   # Raw TOML readers: requires raw TOML reader prohibition scanner.
   "check_raw_toml_readers",
-  # RBAC tiers: no shell negative yet; covered both ways (fixture Pass, planted
-  # defect Fail through Check::run) by unit tests in miosd/src/drift/db.rs.
-  "check_rbac_tiers",
   # Resolver twin parity: requires dual-resolver parity validator.
   "check_resolver_twin_parity",
-  # Retired models: requires model deprecation catalog.
-  "check_retired_models",
-  # Structured AI plane: no shell negative yet; covered both ways (fixture Pass, planted
-  # defect Fail through Check::run) by unit tests in miosd/src/drift/aiplane.rs.
-  "check_structured",
   # Surface parity: requires multi-surface configuration projection.
   "check_surface_parity",
   # Template conformance: requires template conformance validator.
@@ -22002,20 +21954,11 @@ exempt = [
   # Unwired modules: no shell negative yet; covered both ways (fixture Pass, planted
   # defect Fail through Check::run) by unit tests in miosd/src/drift/modules.rs.
   "check_unwired_modules",
-  # Userenv parity: no shell negative yet; covered both ways (fixture Pass, planted
-  # defect Fail through Check::run) by unit tests in miosd/src/drift/resolver.rs.
-  "check_userenv_parity",
-  # Unit security: requires systemd unit security analyzer.
-  "check_unit_security",
   # Var closure: requires variable closure scope analyzer.
   "check_var_closure",
-  # Vendor URLs: requires vendor URL fetch integrity scanner.
-  "check_vendor_urls",
   # Verb backends: no shell negative yet; covered both ways (fixture Pass, planted
   # defect Fail through Check::run) by unit tests in miosd/src/drift/templates.rs.
-  "check_verb_backends",
-  # Static linkage: requires built Linux musl ELF binaries.
-  "check_static_linkage"
+  "check_verb_backends"
 ]
 
 # ----------------------------------------------------------------------------
@@ -23469,7 +23412,8 @@ max_leaked_fixtures = 0
 # measured gap it never enforced: write a test, lower the number.
 # 48 -> 47: four new two-sided tests, less five the tightened
 # argument-position coverage predicate correctly re-counted.
-max_checks_without_negative = 44
+# 44 -> 31: nine new shell negatives (wave 9), four stale counts dropped.
+max_checks_without_negative = 31
 
 [ci.smoke]
 # Minutes the smoke-test image build may run. GitHub stops a hosted-runner job at six
@@ -23687,7 +23631,6 @@ unit = [
     "tests/test-db.py",
     "tests/test-storage-ceph.py",
     "tests/test-looking-glass.py",
-    "tests/test-cat-launcher.py",
     "tests/test-windows-driver-pack.py",
     "tests/test-wallpaper-service.py",
     "tests/test-agent-pipe-scheduling.py",
@@ -24673,7 +24616,7 @@ replaces = []
 scope = [
   "usr/share/mios/windows/mios-ai.ps1", "usr/share/mios/windows/mios-native-shell.ps1",
   "usr/share/mios/windows/mios-window-foreground.ps1",
-  "usr/libexec/mios/cat/launcher.py", "usr/libexec/mios/desktop/gpu_terminal.py",
+  "usr/libexec/mios/desktop/gpu_terminal.py",
   "usr/libexec/mios/display/looking_glass.py",
 ]
 crates = ["mios-browser"]

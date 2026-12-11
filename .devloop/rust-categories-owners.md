@@ -94,7 +94,6 @@ Unowned went from 151 to 5, and `max_unowned` went from 128 to 5. Each mapping i
 | usr/share/mios/windows/mios-ai.ps1 | apps | Windows terminal entry |
 | usr/share/mios/windows/mios-native-shell.ps1 | apps | Windows terminal shell |
 | usr/share/mios/windows/mios-window-foreground.ps1 | apps | launcher window foregrounding |
-| usr/libexec/mios/cat/launcher.py | apps | launcher |
 | usr/libexec/mios/desktop/gpu_terminal.py | apps | terminal client configuration |
 | usr/libexec/mios/display/looking_glass.py | apps | display client configuration |
 | usr/libexec/mios/display/multimonitor_sync.py | displays | monitor geometry |

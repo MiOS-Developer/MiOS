@@ -8,7 +8,7 @@ date: 2026-07-16
 deciders: [operator, ai-pair]
 tags: [entry-point, installer, ventoy, usb, offline, provisioning, minification, all-platform]
 laws: [1, 7, 8, 9, 12]
-ssot_keys: [cat, cat.repo_partition, cat.data_partition, cat.models, editions, ai.bake_models, ai.vllm.bake_model, colors]
+ssot_keys: [field, field.repo_partition, field.data_partition, field.models, editions, ai.bake_models, ai.sglang.bake_model, colors]
 related_ws: [WS-CAT, WS-CATREPO, WS-CATFLAT]
 supersedes: []
 superseded_by: []

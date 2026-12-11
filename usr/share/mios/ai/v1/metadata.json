@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4684,
-  "total_metadata_entries": 3787,
-  "total_hints": 3779,
+  "total_files_scanned": 4682,
+  "total_metadata_entries": 3785,
+  "total_hints": 3777,
   "total_functions_indexed": 2963,
-  "total_related_links": 8124,
+  "total_related_links": 8120,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -4237,7 +4237,7 @@
     },
     {
       "path": "field/loopback.cfg",
-      "hint": "Ventoy/GRUB loopback multiboot menu TEMPLATE; @@DATA_LABEL@@/@@REPO_LABEL@@ substituted from mios.toml [cat.data_partition].label / [cat.repo_partition].label by installation/stage-mios-repo.sh. Boots the staged self-contained Anaconda-bootc MiOS.iso (IMMUTABLE bootc image), NOT plain mutable Fedora.",
+      "hint": "Ventoy/GRUB loopback multiboot menu TEMPLATE; @@DATA_LABEL@@/@@REPO_LABEL@@ substituted from mios.toml [field.data_partition].label / [field.repo_partition].label by installation/stage-mios-repo.sh. Boots the staged self-contained Anaconda-bootc MiOS.iso (IMMUTABLE bootc image), NOT plain mutable Fedora.",
       "related": [
         "usr/share/mios/mios.toml",
         "installation/stage-mios-repo.sh",
@@ -8097,18 +8097,6 @@
       "functions": [
         "LauncherTest"
       ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tests/test-cat-launcher.py",
-      "hint": "Automated unit test suite for WS-CAT tri-launcher hardening and staging separation.",
-      "related": [
-        "usr/libexec/mios/cat/launcher.py",
-        "usr/share/doc/mios/manual/ch02-installation-and-deployment.md"
-      ],
-      "functions": [],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -29484,18 +29472,6 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/mios.md",
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "usr/libexec/mios/cat/launcher.py",
-      "hint": "MiOS-Cat tri-launcher hardening and repo vs mutable data path staging.",
-      "related": [
-        "tests/test-cat-launcher.py",
-        "usr/share/doc/mios/manual/ch02-installation-and-deployment.md"
-      ],
-      "functions": [],
-      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
