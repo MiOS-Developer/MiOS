@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4682,
-  "total_metadata_entries": 3785,
-  "total_hints": 3777,
-  "total_functions_indexed": 2963,
-  "total_related_links": 8120,
+  "total_files_scanned": 4670,
+  "total_metadata_entries": 3788,
+  "total_hints": 3780,
+  "total_functions_indexed": 2985,
+  "total_related_links": 8135,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -10930,6 +10930,24 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-nanokvm-render.py",
+      "hint": "Gate for usr/libexec/mios/mios-nanokvm-render: the NanoKVM AI Mode config it renders from mios.toml",
+      "related": [
+        "usr/libexec/mios/mios-nanokvm-render",
+        "usr/share/mios/mios.toml",
+        "usr/libexec/mios/mios-sync-theme"
+      ],
+      "functions": [
+        "load_renderer",
+        "design_expected",
+        "panel_glass_expected",
+        "RenderTests"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-nat-traversal.py",
       "hint": "Unit tests for MiOS Tiered NAT Traversal Engine (UPnP, STUN, DERP relay).",
       "related": [],
@@ -11465,6 +11483,12 @@
         "Root",
         "TestRender",
         "TestSidePanels",
+        "TestPanelPlaces",
+        "TestTerminalStrip",
+        "TestFillMode",
+        "TestPanelResize",
+        "TestPortalGlass",
+        "TestPortalPage",
         "TestChatAnswers",
         "TestBrowserFeatures",
         "TestWebAssistants",
@@ -21268,7 +21292,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
-      "hint": "The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session`, its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and a plain list of the services for a browser without JavaScript. Never sends a credential, identity file or probe list to the browser.",
+      "hint": "The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session` (a [nanokvm].devices host: its AI Mode and NanoKVM viewer https pages instead), its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and a plain list of the services for a browser without JavaScript. Never sends a credential, identity file or probe list to the browser.",
       "related": [
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
         "/usr/lib/mios/agent-pipe/mios_pipe/portal_status.py",
@@ -21277,11 +21301,13 @@
         "src/mios-rs/miosd/src/sessions.rs (miosd sessions --publish)",
         "/usr/lib/mios/agent-pipe/test_mios_portal_home.py",
         "/usr/share/mios/mios.toml",
-        "mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions]"
+        "mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions] [nanokvm]"
       ],
       "functions": [
         "home_config",
         "ssot_facts",
+        "nanokvm_devices",
+        "nanokvm_desktops",
         "glass_tokens",
         "boot_payload",
         "shell_html",
@@ -24772,7 +24798,7 @@
     },
     {
       "path": "usr/lib/mios/ts/portal/desktops.ts",
-      "hint": "MiOS Portal desktop launch options: turns the [remote.sessions] targets `miosd remote-session resolve` returns (or, without the catalogue, `mios-rdp windows-sessions` options) into ordered open actions -- the client's default app (rdp://, moonlight://, steam://), a generated .rdp file, or a Guacamole browser stream -- with the stream first, the console reconnect next and any option that disconnects someone last, behind its warning; and the host's IDE (code-server) tile.",
+      "hint": "MiOS Portal desktop launch options: turns the [remote.sessions] targets `miosd remote-session resolve` returns (or, without the catalogue, `mios-rdp windows-sessions` options) into ordered open actions -- the client's default app (rdp://, moonlight://, steam://), a generated .rdp file, or a Guacamole browser stream, or a [nanokvm] device's own https pages (its AI Mode and the NanoKVM viewer) -- with the stream first, the console reconnect next and any option that disconnects someone last, behind its warning; and the host's IDE (code-server) tile.",
       "related": [
         "/usr/lib/mios/ts/portal/facts.ts",
         "/usr/lib/mios/ts/portal/render.ts",
@@ -33169,6 +33195,30 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-nanokvm-render",
+      "hint": "Renders the NanoKVM AI Mode panel's config (/etc/mios/nanokvm-ai.json on the device) from the layered mios.toml [nanokvm] / [nanokvm.ai_mode] SSOT plus the tailnet view (tailscale status --json): endpoint failover list, vision/chat models ([ai]), theme ([colors]), title, port, limits. --push installs it on each [nanokvm].devices host over ssh, keeping the device-only vision_fallback (its key never leaves the device) unless vision_fallback_allowed is false.",
+      "related": [
+        "/usr/share/mios/mios.toml",
+        "/usr/lib/mios/mios_toml.py",
+        "/usr/share/doc/mios/guides/nanokvm-ai-mode.md"
+      ],
+      "functions": [
+        "render",
+        "ui_tokens",
+        "panel_glass",
+        "motion_tokens",
+        "portal_links",
+        "terminal",
+        "endpoints",
+        "peers_from_status",
+        "push",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-netflowd",
       "hint": "In-kernel eBPF network flow collector daemon and summary stream processor (task_455).",
       "related": [],
@@ -34169,8 +34219,14 @@
     },
     {
       "path": "usr/libexec/mios/mios-stage-oci-archive",
-      "hint": "Stages built mios oci-archive tarball to /mnt/mios-repo/mios-latest.tar for tools/install.sh (task_1203)",
-      "related": [],
+      "hint": "Stages the built mios oci-archive tarball into the MiOS-Data volume at [field.data_partition].image_archive, where tools/install.sh reads it first (task_1203)",
+      "related": [
+        "tools/install.sh",
+        "installation/mios-common.sh",
+        "usr/lib/mios/mios_toml.py",
+        "usr/share/mios/mios.toml [field.data_partition]",
+        "automation/98-drift-checks.sh (check_oci_archive_path)"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -39869,6 +39925,20 @@
         "/usr/share/mios/mios.toml [keybindings]",
         "mios-unit-gen",
         "mios-terminal"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/doc/mios/guides/nanokvm-ai-mode.md",
+      "hint": "How a NanoKVM's AI Mode panel is driven from the MiOS SSOT: the [nanokvm] tables, what mios-nanokvm-render renders into /etc/mios/nanokvm-ai.json on the device (endpoints, models, design-language geometry, glass, motion, Portal links), the hard rule that AI Mode never opens or switches the KVM video stream (frames come from the device's built-in MCP screenshot tool), and how the Portal shows NanoKVM devices.",
+      "related": [
+        "usr/libexec/mios/mios-nanokvm-render",
+        "usr/share/mios/mios.toml [nanokvm] [nanokvm.ai_mode] [nanokvm.ai_mode.layout]",
+        "tests/test-nanokvm-render.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py"
       ],
       "functions": [],
       "doc": null,
@@ -47461,14 +47531,14 @@
     },
     {
       "path": "usr/share/mios/ventoy/mios-oci-install.ks",
-      "hint": "Path-B OFFLINE immutable-bootc Anaconda kickstart -- its %post mounts the MiOS-Repo brain partition and finally calls the real tools/install.sh (role bootc-baremetal-disk-installer), which runs `bootc install to-disk --transport oci-archive` from the staged /mnt/mios-repo/mios-latest.tar (zero-network). This deploys the REAL immutable ghcr.io/mios-dev/mios image, unlike the sibling mutable-Fedora mios-kickstart.cfg (that stays a separate deploy MODE). No clearpart/%packages here on purpose: the OS is laid down by bootc, not by an Anaconda package transaction.",
+      "hint": "Path-B OFFLINE immutable-bootc Anaconda kickstart -- its %post mounts the MiOS-Repo brain partition and finally calls the real tools/install.sh (role bootc-baremetal-disk-installer), which runs `bootc install to-disk --transport oci-archive` from the archive staged on MiOS-Data at [field.data_partition].image_archive, falling back to the legacy /mnt/mios-repo/mios-latest.tar (zero-network). This deploys the REAL immutable ghcr.io/mios-dev/mios image, unlike the sibling mutable-Fedora mios-kickstart.cfg (that stays a separate deploy MODE). No clearpart/%packages here on purpose: the OS is laid down by bootc, not by an Anaconda package transaction.",
       "related": [
         "tools/install.sh",
         "usr/libexec/mios/mios-stage-oci-archive",
         "cat/loopback.cfg",
         "usr/share/mios/ventoy/mios-kickstart.cfg",
         "usr/share/mios/ventoy/ventoy.json",
-        "usr/share/mios/mios.toml [cat.repo_partition]",
+        "usr/share/mios/mios.toml [field.repo_partition] [field.data_partition]",
         "automation/98-drift-checks.sh (checks 81/85/88)"
       ],
       "functions": [],

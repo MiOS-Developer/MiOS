@@ -1141,9 +1141,34 @@ class fe_TestFido2Enroll(unittest.TestCase):
         res = engine.inspect_device("/dev/sdb2")
         self.assertEqual(res.status, "ok")
         self.assertTrue(res.is_luks2)
-        self.assertEqual(res.label, "MiOS-Cat-Storage")
+        self.assertEqual(res.label, "MiOS-Field-Storage")
         self.assertIn("uuid", res.to_dict())
         self.assertFalse(res.fido2_enrolled)
+
+    def test_legacy_cat_storage_label_still_enrolls(self):
+        # A drive formatted before the MiOS-Cat -> MiOS-Field rename keeps the
+        # LUKS2 label MiOS-Cat-Storage; it must inspect and enroll unchanged.
+        engine = fido2_enroll.Fido2EnrollEngine(mock=True)
+        res = engine.inspect_device("/dev/sde2")
+        self.assertEqual(res.status, "ok")
+        self.assertEqual(res.label, "MiOS-Cat-Storage")
+        enrolled = engine.enroll_fido2(device_path="/dev/sde2", fido2_device="/dev/hidraw0")
+        self.assertEqual(enrolled.status, "success")
+        self.assertTrue(engine.inspect_device("/dev/sde2").fido2_enrolled)
+
+        # The real (cryptsetup) path reports either label and gates on neither.
+        dump = "LUKS header information\nVersion:       2\nUUID:          {u}\nLabel:         {l}\n"
+        for label in ("MiOS-Cat-Storage", "MiOS-Field-Storage"):
+            def fake_run(cmd, _label=label, **_kw):
+                out = dump.format(u="0c1d2e3f-4a5b-6c7d-8e9f-a0b1c2d3e4f5", l=_label) if "luksDump" in cmd else ""
+                return fido2_enroll.subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+            real = fido2_enroll.Fido2EnrollEngine(mock=False)
+            with patch.object(fido2_enroll.shutil, "which", return_value="/usr/sbin/cryptsetup"), \
+                 patch.object(fido2_enroll.os.path, "exists", return_value=True), \
+                 patch.object(fido2_enroll.subprocess, "run", side_effect=fake_run), \
+                 patch.object(real, "discover_tokens", return_value=[]):
+                got = real.inspect_device("/dev/sdz9")
+            self.assertEqual((got.status, got.is_luks2, got.label), ("ok", True, label))
 
     def test_inspect_device_already_enrolled(self):
         engine = fido2_enroll.Fido2EnrollEngine(mock=True)

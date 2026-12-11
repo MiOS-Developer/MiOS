@@ -1422,21 +1422,30 @@ test_soft_mode_not_committed() {
 test_oci_archive_path() {
     log "Testing check_oci_archive_path"
     local stage_script="${ROOT}/usr/libexec/mios/mios-stage-oci-archive"
-    local orig_val
-    orig_val="$(cat "$stage_script")"
-    rm -f "$stage_script"
-    echo "$orig_val" > "$stage_script"
-    sed -i 's/mios-latest\.tar/mios-mismatched-name\.tar/g' "$stage_script"
+    local bak; bak="$(mktemp)"
+    cp -p "$stage_script" "$bak"
 
-    if MIOS_DRIFT_ROOT="$ROOT" MIOS_DRIFT_CHECK_ROOT="$ROOT" bash "${ROOT}/automation/98-drift-checks.sh" check_oci_archive_path >/dev/null 2>&1; then
-        rm -f "$stage_script"
-        echo "$orig_val" > "$stage_script"
-        die "Check_oci_archive_path passed despite producer/consumer path mismatch"
+    # Realistic regression: the producer drops the SSOT key read and writes the legacy
+    # MiOS-Repo tar literally. The key name survives only in a comment and a message.
+    sed -i -e 's|^ARCHIVE_REL="$(ssot_field_data image_archive)"$|ARCHIVE_REL="mios-latest.tar"  # was [field.data_partition].image_archive|' \
+        -e 's|^DEST_TAR="$DATA_MP/$ARCHIVE_REL"$|DEST_TAR="/mnt/mios-repo/mios-latest.tar"|' "$stage_script"
+    if cmp -s "$stage_script" "$bak"; then
+        mv -f "$bak" "$stage_script"
+        die "test_oci_archive_path: the planted defect did not apply -- the stager's key read or write line moved"
     fi
 
-    rm -f "$stage_script"
-    echo "$orig_val" > "$stage_script"
-    _neg_gate check_oci_archive_path || die "Check_oci_archive_path failed after restoration"
+    _neg_gate check_oci_archive_path && {
+        mv -f "$bak" "$stage_script"
+        die "check_oci_archive_path passed though the producer writes a literal /mnt/mios-repo tar without reading the key"
+    }
+    if [[ "$_NEG_GATE_OUT" != *"mios-stage-oci-archive does not read [field.data_partition].image_archive"* \
+       || "$_NEG_GATE_OUT" != *"literal archive path /mnt/mios-repo/mios-latest.tar"* ]]; then
+        mv -f "$bak" "$stage_script"
+        die "check_oci_archive_path failed without naming the dropped key read and the literal path: $_NEG_GATE_OUT"
+    fi
+
+    mv -f "$bak" "$stage_script"
+    _neg_gate check_oci_archive_path || die "check_oci_archive_path failed after restoration: $_NEG_GATE_OUT"
     log "Test_oci_archive_path negative test passed"
 }
 
@@ -6647,6 +6656,545 @@ test_structured() (
     log "check_structured negative test passed"
 )
 
+# HOLLOW-01 batch 3: the same scratch-copy shape -- green copy, named plants, green again.
+test_fluff_tokens() (
+    log "Testing check_fluff_tokens"
+    local s; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    local probe="automation/negprobe-fluff.sh"
+    _neg_scratch_copy "$s" automation || die "check_fluff_tokens: automation/ is missing from the tree"
+    _neg_scratch_gate "$s" check_fluff_tokens \
+        || die "check_fluff_tokens is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
+    # A commented-out log line is not output: the gate must stay green on it.
+    printf '#!/bin/bash\n# echo "build %s"\n' "$(printf 'success%s' fully)" > "${s}/${probe}"
+    _neg_scratch_gate "$s" check_fluff_tokens || die "check_fluff_tokens went red on a commented-out line: ${_NEG_GATE_OUT}"
+    # (1) A self-congratulating log line.
+    printf '#!/bin/bash\necho "build finished %s"\n' "$(printf 'success%s' fully)" > "${s}/${probe}"
+    _neg_scratch_gate "$s" check_fluff_tokens && die "check_fluff_tokens passed with 'successfully' logged in ${probe}"
+    grep -qF "${s}/${probe}:2: contains 'successfully'" <<<"$_NEG_GATE_OUT" \
+        || die "check_fluff_tokens went red without naming ${probe}:2: ${_NEG_GATE_OUT}"
+    # (2) A bare Done.
+    printf '#!/bin/bash\n\nlog "%s"\n' "$(printf 'Do%s' ne)" > "${s}/${probe}"
+    _neg_scratch_gate "$s" check_fluff_tokens && die "check_fluff_tokens passed with a bare Done in ${probe}"
+    grep -qF "${s}/${probe}:3: contains bare 'Done'" <<<"$_NEG_GATE_OUT" \
+        || die "check_fluff_tokens went red without naming the bare Done: ${_NEG_GATE_OUT}"
+    # (3) A trailing exclamation mark.
+    printf '#!/bin/bash\nwarn "it worked%s"\n' '!' > "${s}/${probe}"
+    _neg_scratch_gate "$s" check_fluff_tokens && die "check_fluff_tokens passed with a trailing '!' in ${probe}"
+    grep -qF "${s}/${probe}:2: contains trailing '!'" <<<"$_NEG_GATE_OUT" \
+        || die "check_fluff_tokens went red without naming the trailing '!': ${_NEG_GATE_OUT}"
+    rm -f "${s}/${probe}"
+    _neg_scratch_gate "$s" check_fluff_tokens || die "check_fluff_tokens failed after removing the probe: ${_NEG_GATE_OUT}"
+    log "check_fluff_tokens negative test passed"
+)
+
+test_raw_toml_readers() (
+    log "Testing check_raw_toml_readers"
+    local s; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    local pipe="usr/lib/mios/agent-pipe" probe="mios_negprobe_toml.py"
+    _neg_scratch_copy "$s" "$pipe" || die "check_raw_toml_readers: ${pipe} is missing from the tree"
+    _neg_scratch_gate "$s" check_raw_toml_readers \
+        || die "check_raw_toml_readers is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
+    # (1) A raw MIOS_TOML environment lookup.
+    printf 'import os\np = os.environ.get("%s")\n' "$(printf 'MIOS_%s' TOML)" > "${s}/${pipe}/${probe}"
+    _neg_scratch_gate "$s" check_raw_toml_readers && die "check_raw_toml_readers passed with a raw MIOS_TOML lookup in ${probe}"
+    grep -qF "${probe} (reads MIOS_TOML env var directly)" <<<"$_NEG_GATE_OUT" \
+        || die "check_raw_toml_readers went red without naming the env lookup in ${probe}: ${_NEG_GATE_OUT}"
+    # (2) A hardcoded open of the vendor mios.toml.
+    printf 'fh = open("/usr/share/mios/%s", "rb")\n' "$(printf 'mios.%s' toml)" > "${s}/${pipe}/${probe}"
+    _neg_scratch_gate "$s" check_raw_toml_readers && die "check_raw_toml_readers passed with a hardcoded open in ${probe}"
+    grep -qF "${probe} (hardcoded open of mios.toml)" <<<"$_NEG_GATE_OUT" \
+        || die "check_raw_toml_readers went red without naming the open in ${probe}: ${_NEG_GATE_OUT}"
+    # A test_ module is exempt by design: the same line there stays green.
+    mv "${s}/${pipe}/${probe}" "${s}/${pipe}/test_${probe}"
+    _neg_scratch_gate "$s" check_raw_toml_readers || die "check_raw_toml_readers went red on a test_ module: ${_NEG_GATE_OUT}"
+    rm -f "${s}/${pipe}/test_${probe}"
+    _neg_scratch_gate "$s" check_raw_toml_readers || die "check_raw_toml_readers failed after removing the probe: ${_NEG_GATE_OUT}"
+    log "check_raw_toml_readers negative test passed"
+)
+
+test_dag_integrity() (
+    log "Testing check_dag_integrity"
+    local s; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    local probe="usr/share/containers/systemd/mios-negprobe-dag.container" fb="mios-webtools-firstboot.service"
+    _neg_scratch_copy "$s" usr/lib/systemd/system usr/share/containers/systemd tools/drift-checks.py tools/mios_tracked.py \
+        || die "check_dag_integrity: a source it reads is missing from the tree"
+    _neg_scratch_gate "$s" check_dag_integrity \
+        || die "check_dag_integrity is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
+    # (1) A locally built image started with no ordering after its producer.
+    printf '[Unit]\nDescription=probe\n\n[Container]\nImage=localhost/negprobe:latest\n' > "${s}/${probe}"
+    _neg_scratch_gate "$s" check_dag_integrity && die "check_dag_integrity passed with ${probe} unordered against ${fb}"
+    grep -qF "mios-negprobe-dag.container uses local image/pod but lacks 'After=... ${fb}'" <<<"$_NEG_GATE_OUT" \
+        || die "check_dag_integrity went red without naming the probe: ${_NEG_GATE_OUT}"
+    # (2) Ordering that is only commented out does not order anything.
+    printf '[Unit]\n# After=%s\n\n[Container]\nImage=localhost/negprobe:latest\n' "$fb" > "${s}/${probe}"
+    _neg_scratch_gate "$s" check_dag_integrity && die "check_dag_integrity accepted a commented-out After= in ${probe}"
+    grep -qF "mios-negprobe-dag.container uses local image/pod" <<<"$_NEG_GATE_OUT" \
+        || die "check_dag_integrity went red without naming the probe: ${_NEG_GATE_OUT}"
+    # The real fix is accepted.
+    printf '[Unit]\nAfter=network-online.target %s\n\n[Container]\nImage=localhost/negprobe:latest\n' "$fb" > "${s}/${probe}"
+    _neg_scratch_gate "$s" check_dag_integrity || die "check_dag_integrity rejected a correctly ordered probe: ${_NEG_GATE_OUT}"
+    rm -f "${s}/${probe}"
+    _neg_scratch_gate "$s" check_dag_integrity || die "check_dag_integrity failed after removing the probe: ${_NEG_GATE_OUT}"
+    log "check_dag_integrity negative test passed"
+)
+
+test_bib_rootfs_label_policy() (
+    log "Testing check_bib_rootfs_label_policy"
+    local s; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    local j="Justfile" bib; bib="$(printf 'bootc-image-%s' builder)"
+    _neg_scratch_copy "$s" "$j" tools/drift-checks.py tools/mios_tracked.py \
+        || die "check_bib_rootfs_label_policy: a source it reads is missing from the tree"
+    _neg_scratch_gate "$s" check_bib_rootfs_label_policy \
+        || die "check_bib_rootfs_label_policy is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
+    # (1) A BIB recipe with no --rootfs at all.
+    printf '\nnegprobe-bib:\n    podman run %s build --type raw localhost/x\n' "$bib" >> "${s}/${j}"
+    _neg_scratch_gate "$s" check_bib_rootfs_label_policy && die "check_bib_rootfs_label_policy passed with a BIB recipe lacking --rootfs"
+    grep -qF "Recipe 'negprobe-bib' calls BIB without mandatory --rootfs flag" <<<"$_NEG_GATE_OUT" \
+        || die "check_bib_rootfs_label_policy went red without naming negprobe-bib: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/Justfile" "${s}/${j}"
+    # (2) A BIB recipe with an unapproved filesystem.
+    printf '\nnegprobe-bib:\n    {{BIB}} build --type raw --rootfs %s localhost/x\n' "$(printf 'vf%s' at)" >> "${s}/${j}"
+    _neg_scratch_gate "$s" check_bib_rootfs_label_policy && die "check_bib_rootfs_label_policy passed with --rootfs vfat"
+    grep -qF "Recipe 'negprobe-bib' uses unapproved or missing rootfs type 'vfat'" <<<"$_NEG_GATE_OUT" \
+        || die "check_bib_rootfs_label_policy went red without naming the vfat rootfs: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/Justfile" "${s}/${j}"
+    _neg_scratch_gate "$s" check_bib_rootfs_label_policy || die "check_bib_rootfs_label_policy failed after restoring the copy: ${_NEG_GATE_OUT}"
+    log "check_bib_rootfs_label_policy negative test passed"
+)
+
+test_ai_manifest() (
+    log "Testing check_ai_manifest"
+    local s; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    local man="usr/share/mios/ai/v1/tools.generated.json" verb
+    _neg_scratch_copy "$s" usr/share/mios/mios.toml usr/lib/mios/agent-pipe "$man" tools/drift-checks.py tools/mios_tracked.py \
+        || die "check_ai_manifest: a source it reads is missing from the tree"
+    _neg_scratch_gate "$s" check_ai_manifest \
+        || die "check_ai_manifest is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
+    _ai_man_plant() {  # <mode> ; edits the scratch manifest, prints the verb it touched
+        python3 - "${s}/${man}" "$1" <<'PY'
+import json, sys
+p, mode = sys.argv[1:]
+d = json.load(open(p, encoding="utf-8"))
+if mode == "drop":
+    print(d["data"].pop(0)["name"])
+elif mode == "ghost":
+    d["data"].append({"name": "negprobe_ghost"})
+    print("negprobe_ghost")
+else:
+    e = d["data"][0]
+    e["description"] = str(e.get("description", "")) + " (hand edit)"
+    print(e["name"])
+json.dump(d, open(p, "w", encoding="utf-8"), indent=2)
+PY
+    }
+    # (1) A verb the SSOT still declares, dropped from the committed catalogue.
+    verb="$(_ai_man_plant drop)" || die "check_ai_manifest: could not plant into ${man}"
+    _neg_scratch_gate "$s" check_ai_manifest && die "check_ai_manifest passed with verb ${verb} missing from ${man}"
+    grep -qF "+ verb '${verb}' in SSOT but not in committed manifest" <<<"$_NEG_GATE_OUT" \
+        || die "check_ai_manifest went red without naming ${verb}: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${man}" "${s}/${man}"
+    # (2) A ghost verb the SSOT never declared.
+    verb="$(_ai_man_plant ghost)" || die "check_ai_manifest: could not plant into ${man}"
+    _neg_scratch_gate "$s" check_ai_manifest && die "check_ai_manifest passed with ghost verb ${verb} in ${man}"
+    grep -qF -- "- verb '${verb}' in committed manifest but not in SSOT" <<<"$_NEG_GATE_OUT" \
+        || die "check_ai_manifest went red without naming ${verb}: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${man}" "${s}/${man}"
+    # (3) A hand-edited entry.
+    verb="$(_ai_man_plant edit)" || die "check_ai_manifest: could not plant into ${man}"
+    _neg_scratch_gate "$s" check_ai_manifest && die "check_ai_manifest passed with verb ${verb} hand-edited in ${man}"
+    grep -qF "~ verb '${verb}' changed (regenerate the manifest)" <<<"$_NEG_GATE_OUT" \
+        || die "check_ai_manifest went red without naming ${verb}: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${man}" "${s}/${man}"
+    _neg_scratch_gate "$s" check_ai_manifest || die "check_ai_manifest failed after restoring the copy: ${_NEG_GATE_OUT}"
+    log "check_ai_manifest negative test passed"
+)
+
+test_surface_parity() (
+    log "Testing check_surface_parity"
+    local s; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    local srv="usr/lib/mios/agent-pipe/server.py" gold="usr/share/mios/ai/v1/surface.generated.json"
+    _neg_scratch_copy "$s" usr/lib/mios/agent-pipe "$gold" tools/drift-checks.py tools/mios_tracked.py \
+        || die "check_surface_parity: a source it reads is missing from the tree"
+    _neg_scratch_gate "$s" check_surface_parity \
+        || die "check_surface_parity is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
+    # (1) A route added to server.py without regenerating the golden.
+    printf '\n\n@app.get("/negprobe")\ndef negprobe_route():\n    return {}\n' >> "${s}/${srv}"
+    _neg_scratch_gate "$s" check_surface_parity && die "check_surface_parity passed with an unrecorded route in ${srv}"
+    grep -qF "routes: ADDED 'GET /negprobe -> negprobe_route'" <<<"$_NEG_GATE_OUT" \
+        || die "check_surface_parity went red without naming the added route: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${srv}" "${s}/${srv}"
+    # (2) A route the golden records that server.py no longer serves.
+    python3 - "${s}/${gold}" <<'PY' || die "check_surface_parity: could not plant into ${gold}"
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+d["routes"].append("GET /negprobe-gone -> negprobe_gone")
+json.dump(d, open(sys.argv[1], "w", encoding="utf-8"), indent=2)
+PY
+    _neg_scratch_gate "$s" check_surface_parity && die "check_surface_parity passed with a route gone from ${srv}"
+    grep -qF "routes: REMOVED 'GET /negprobe-gone -> negprobe_gone' (in golden, gone from server.py)" <<<"$_NEG_GATE_OUT" \
+        || die "check_surface_parity went red without naming the removed route: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${gold}" "${s}/${gold}"
+    _neg_scratch_gate "$s" check_surface_parity || die "check_surface_parity failed after restoring the copy: ${_NEG_GATE_OUT}"
+    log "check_surface_parity negative test passed"
+)
+
+test_hint_coverage() (
+    log "Testing check_hint_coverage"
+    local s; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    unset MIOS_AITAG_MAX_UNTAGGED  # an override would replace the SSOT ceiling under test
+    local t="usr/share/mios/mios.toml" a="automation/negprobe-hint-a.sh" b="automation/negprobe-hint-b.sh"
+    _neg_scratch_copy "$s" usr/libexec/mios/mios-ai-hint-coverage usr/libexec/mios/mios-ai-tag usr/lib/mios/mios_toml.py "$t" \
+        || die "check_hint_coverage: a source it reads is missing from the tree"
+    grep -qE '^max_untagged *= *1$' "${s}/${t}" || die "check_hint_coverage: [ai_tag].max_untagged is no longer 1; re-derive the plants"
+    _neg_scratch_gate "$s" check_hint_coverage \
+        || die "check_hint_coverage is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
+    mkdir -p "${s}/automation"
+    # One untagged file sits AT the ceiling of 1: green.
+    printf '#!/bin/bash\ntrue\n' > "${s}/${a}"
+    _neg_scratch_gate "$s" check_hint_coverage || die "check_hint_coverage went red at the ceiling: ${_NEG_GATE_OUT}"
+    # (1) A second untagged file crosses it, and both are named.
+    printf '#!/bin/bash\ntrue\n' > "${s}/${b}"
+    _neg_scratch_gate "$s" check_hint_coverage && die "check_hint_coverage passed with 2 untagged files over a ceiling of 1"
+    grep -qF "untagged=2 ceiling=1" <<<"$_NEG_GATE_OUT" || die "check_hint_coverage went red without the count: ${_NEG_GATE_OUT}"
+    grep -qF "    ${s}/${a}" <<<"$_NEG_GATE_OUT" && grep -qF "    ${s}/${b}" <<<"$_NEG_GATE_OUT" \
+        || die "check_hint_coverage went red without naming both untagged files: ${_NEG_GATE_OUT}"
+    rm -f "${s}/${b}"
+    # (2) The ceiling is read from the SSOT: lowering it to 0 reds the single file.
+    _neg_scratch_sed "$s" "$t" "s/^(max_untagged *= *)1$/\\10/"
+    _neg_scratch_gate "$s" check_hint_coverage && die "check_hint_coverage passed with [ai_tag].max_untagged=0 and one untagged file"
+    grep -qF "untagged=1 ceiling=0 [[ai_tag].max_untagged]" <<<"$_NEG_GATE_OUT" \
+        || die "check_hint_coverage went red without naming the SSOT ceiling: ${_NEG_GATE_OUT}"
+    grep -qF "    ${s}/${a}" <<<"$_NEG_GATE_OUT" || die "check_hint_coverage went red without naming ${a}: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${t}" "${s}/${t}"; rm -f "${s}/${a}"
+    _neg_scratch_gate "$s" check_hint_coverage || die "check_hint_coverage failed after restoring the copy: ${_NEG_GATE_OUT}"
+    log "check_hint_coverage negative test passed"
+)
+
+test_python_lint() (
+    log "Testing check_python_lint"
+    local s; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    local probe="tools/negprobe_lint.py"
+    # No .git in the copy, so lint-python.sh walks its payload dirs; the probe must be in that set.
+    _neg_scratch_copy "$s" automation/lint-python.sh tools/drift-checks.py tools/mios_tracked.py \
+        || die "check_python_lint: a source it reads is missing from the tree"
+    _neg_scratch_gate "$s" check_python_lint \
+        || die "check_python_lint is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
+    # (1) A file that does not parse.
+    printf 'def broken(:\n    pass\n' > "${s}/${probe}"
+    local walked; walked="$(MIOS_LINT_PYTHON_LIST=1 bash "${s}/automation/lint-python.sh")" || die "lint-python.sh could not list its file set"
+    grep -qxF "${s}/${probe}" <<<"$walked" \
+        || die "check_python_lint: ${probe} is not in the set lint-python.sh walks, so the plant cannot reach the gate"
+    _neg_scratch_gate "$s" check_python_lint && die "check_python_lint passed with a syntax error in ${probe}"
+    grep -qF "python linting reported compilation/syntax error(s)" <<<"$_NEG_GATE_OUT" \
+        || die "check_python_lint went red for another reason: ${_NEG_GATE_OUT}"
+    # (2) A file declaring a codec that does not exist cannot be decoded, so it never parses.
+    printf '# -*- coding: %s -*-\nx = 1\n' "$(printf 'negprobe-%s' codec)" > "${s}/${probe}"
+    _neg_scratch_gate "$s" check_python_lint && die "check_python_lint passed with an undecodable ${probe}"
+    grep -qF "python linting reported compilation/syntax error(s)" <<<"$_NEG_GATE_OUT" \
+        || die "check_python_lint went red for another reason: ${_NEG_GATE_OUT}"
+    printf 'x = 1\n' > "${s}/${probe}"
+    _neg_scratch_gate "$s" check_python_lint || die "check_python_lint went red on a valid probe: ${_NEG_GATE_OUT}"
+    rm -f "${s}/${probe}"
+    _neg_scratch_gate "$s" check_python_lint || die "check_python_lint failed after removing the probe: ${_NEG_GATE_OUT}"
+    log "check_python_lint negative test passed"
+)
+
+test_unwired_modules() (
+    log "Testing check_unwired_modules"
+    local s; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    local pipe="usr/lib/mios/agent-pipe" t="usr/share/mios/mios.toml"
+    _neg_scratch_copy "$s" "$pipe" usr/libexec/mios tools "$t" \
+        || die "check_unwired_modules: a source it reads is missing from the tree"
+    _neg_scratch_gate "$s" check_unwired_modules \
+        || die "check_unwired_modules is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
+    # (1) A module the core imports but nothing ever calls.
+    printf 'def probe():\n    return 1\n' > "${s}/${pipe}/mios_negprobe_dead.py"
+    printf 'import mios_negprobe_dead  # noqa: F401\n' > "${s}/${pipe}/mios_negprobe_importer.py"
+    _neg_scratch_gate "$s" check_unwired_modules && die "check_unwired_modules passed with mios_negprobe_dead imported but never called"
+    grep -qF "mios_negprobe_dead: imported by agent-pipe but no real (non-test) call site" <<<"$_NEG_GATE_OUT" \
+        || die "check_unwired_modules went red without naming mios_negprobe_dead: ${_NEG_GATE_OUT}"
+    # Giving it a real call site wires it.
+    printf 'import mios_negprobe_dead\nVALUE = mios_negprobe_dead.probe()\n' > "${s}/${pipe}/mios_negprobe_importer.py"
+    _neg_scratch_gate "$s" check_unwired_modules || die "check_unwired_modules went red on a wired module: ${_NEG_GATE_OUT}"
+    rm -f "${s}/${pipe}/mios_negprobe_dead.py" "${s}/${pipe}/mios_negprobe_importer.py"
+    # (2) An allowlist entry that names nothing dead is stale.
+    python3 - "${s}/${t}" <<'PY' || die "check_unwired_modules: could not plant into [drift].denylist"
+import re, sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+s2, n = re.subn(r"(?ms)(^\[drift\]\n(?:(?!^\[).)*?^denylist *= *\[)", r'\1"mios_negprobe_stale", ', s, count=1)
+if n != 1:
+    sys.exit(1)
+open(p, "w", encoding="utf-8").write(s2)
+PY
+    _neg_scratch_gate "$s" check_unwired_modules && die "check_unwired_modules passed with a stale allowlist entry"
+    grep -qF "mios_negprobe_stale: listed in _UNWIRED_ALLOW but now WIRED or removed" <<<"$_NEG_GATE_OUT" \
+        || die "check_unwired_modules went red without naming the stale entry: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${t}" "${s}/${t}"
+    _neg_scratch_gate "$s" check_unwired_modules || die "check_unwired_modules failed after restoring the copy: ${_NEG_GATE_OUT}"
+    log "check_unwired_modules negative test passed"
+)
+
+test_no_bare_port_literals() (
+    log "Testing check_no_bare_port_literals"
+    local s; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    local port; port="$(printf '114%s' 34)"
+    local py="usr/lib/mios/agent-pipe/mios_negprobe_port.py" sh="usr/libexec/mios/negprobe-port.sh" \
+        unit="usr/lib/systemd/system/mios-negprobe-port.service"
+    _neg_scratch_copy "$s" usr/lib/mios/agent-pipe usr/libexec/mios usr/bin usr/lib/systemd/system \
+        tools/drift-checks.py tools/mios_tracked.py || die "check_no_bare_port_literals: a source it reads is missing from the tree"
+    _neg_scratch_gate "$s" check_no_bare_port_literals \
+        || die "check_no_bare_port_literals is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
+    # (1) A retired port in a Python string constant.
+    printf 'URL = "http://127.0.0.1:%s/v1"\n' "$port" > "${s}/${py}"
+    _neg_scratch_gate "$s" check_no_bare_port_literals && die "check_no_bare_port_literals passed with a retired port in ${py}"
+    grep -qF "mios_negprobe_port.py:1 contains banned port '${port}'" <<<"$_NEG_GATE_OUT" \
+        || die "check_no_bare_port_literals went red without naming ${py}: ${_NEG_GATE_OUT}"
+    # A docstring is prose, not an execution path: green.
+    printf '"""Retired: %s."""\n' "$port" > "${s}/${py}"
+    _neg_scratch_gate "$s" check_no_bare_port_literals || die "check_no_bare_port_literals went red on a docstring: ${_NEG_GATE_OUT}"
+    rm -f "${s}/${py}"
+    # (2) The same port inside a URL in a shell script.
+    printf '#!/bin/sh\ncurl -fsS http://127.0.0.1:%s/v1/models\n' "$port" > "${s}/${sh}"
+    _neg_scratch_gate "$s" check_no_bare_port_literals && die "check_no_bare_port_literals passed with a retired port URL in ${sh}"
+    grep -qF "negprobe-port.sh:2 contains banned port '${port}'" <<<"$_NEG_GATE_OUT" \
+        || die "check_no_bare_port_literals went red without naming ${sh}: ${_NEG_GATE_OUT}"
+    rm -f "${s}/${sh}"
+    # (3) A unit directive listening on it.
+    printf '[Socket]\nListenStream=127.0.0.1:%s\n' "$port" > "${s}/${unit}"
+    _neg_scratch_gate "$s" check_no_bare_port_literals && die "check_no_bare_port_literals passed with a retired port in ${unit}"
+    grep -qF "mios-negprobe-port.service:2 contains banned port '${port}'" <<<"$_NEG_GATE_OUT" \
+        || die "check_no_bare_port_literals went red without naming ${unit}: ${_NEG_GATE_OUT}"
+    rm -f "${s}/${unit}"
+    _neg_scratch_gate "$s" check_no_bare_port_literals || die "check_no_bare_port_literals failed after removing the probes: ${_NEG_GATE_OUT}"
+    log "check_no_bare_port_literals negative test passed"
+)
+
+test_flatpak_overrides() (
+    log "Testing check_flatpak_overrides"
+    local s gen; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    gen="$(native_bin mios-gen)" || die "check_flatpak_overrides needs native mios-gen to be tested (cd tools/native && cargo build -p mios-gen)"
+    export MIOS_NATIVE_BIN_DIR="${gen%/*}"
+    local t="usr/share/mios/mios.toml" out="var/lib/flatpak/overrides/global"
+    _neg_scratch_copy "$s" "$t" "$out" || die "check_flatpak_overrides: a source it reads is missing from the tree"
+    _neg_scratch_gate "$s" check_flatpak_overrides \
+        || die "check_flatpak_overrides is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
+    # (1) A hand edit to the projected override.
+    printf '%s\n' "$(printf '# hand-%s' edit)" >> "${s}/${out}"
+    _neg_scratch_gate "$s" check_flatpak_overrides && die "check_flatpak_overrides passed with a hand edit in ${out}"
+    grep -qF "[render-flatpak-overrides] DRIFT: ${out}" <<<"$_NEG_GATE_OUT" \
+        || die "check_flatpak_overrides went red without naming ${out}: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${out}" "${s}/${out}"
+    # (2) The SSOT moved and the projection was not re-rendered.
+    _neg_scratch_sed "$s" "$t" "0,/^(cursor_size *= *)[0-9]+/s//\\1$(printf '9%s' 7)/"
+    _neg_scratch_gate "$s" check_flatpak_overrides && die "check_flatpak_overrides passed with [appearance].cursor_size changed and ${out} stale"
+    grep -qF "DRIFT: ${out}" <<<"$_NEG_GATE_OUT" || die "check_flatpak_overrides went red without naming the stale ${out}: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${t}" "${s}/${t}"
+    # (3) An environment_from entry pointing at a key the SSOT does not set.
+    _neg_scratch_sed "$s" "$t" 's/^(XCURSOR_SIZE *= *)"appearance\.cursor_size"/\1"appearance.negprobe_unset"/'
+    _neg_scratch_gate "$s" check_flatpak_overrides && die "check_flatpak_overrides passed with a dangling environment_from key"
+    grep -qF "environment_from.XCURSOR_SIZE: SSOT key appearance.negprobe_unset is not set" <<<"$_NEG_GATE_OUT" \
+        || die "check_flatpak_overrides went red without naming the dangling key: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${t}" "${s}/${t}"
+    _neg_scratch_gate "$s" check_flatpak_overrides || die "check_flatpak_overrides failed after restoring the copy: ${_NEG_GATE_OUT}"
+    log "check_flatpak_overrides negative test passed"
+)
+
+test_verb_backends() (
+    log "Testing check_verb_backends"
+    local s gen; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    gen="$(native_bin miosd)" || die "check_verb_backends needs native miosd to be tested (cd src/mios-rs && cargo build -p miosd)"
+    export MIOS_NATIVE_BIN_DIR="${gen%/*}"
+    local t="usr/share/mios/mios.toml" be="usr/libexec/mios/mios-sync-to-root"
+    _neg_scratch_copy "$s" "$t" usr/libexec/mios usr/bin tools/drift-checks.py tools/mios_tracked.py tools/native src/mios-rs \
+        || die "check_verb_backends: a source it reads is missing from the tree"
+    grep -qE '^cmd *= *"mios-sync-to-root ' "${s}/${t}" || die "check_verb_backends: [verbs.sync_to_root] no longer dispatches to ${be##*/}; re-derive plant (2)"
+    _neg_scratch_gate "$s" check_verb_backends \
+        || die "check_verb_backends is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
+    # (1) A verb dispatching to a backend nothing ships.
+    printf '\n[verbs.negprobe]\ncmd = "%s --x"\n' "$(printf 'mios-negprobe-%s' absent)" >> "${s}/${t}"
+    _neg_scratch_gate "$s" check_verb_backends && die "check_verb_backends passed with [verbs.negprobe] dispatching to nothing"
+    grep -qF "mios-negprobe-absent <- [verbs.*] ['negprobe'] (backend not on disk)" <<<"$_NEG_GATE_OUT" \
+        || die "check_verb_backends went red without naming [verbs.negprobe]: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${t}" "${s}/${t}"
+    # (2) A shipped script backend deleted while its verb still dispatches to it.
+    rm -f "${s}/${be}"
+    _neg_scratch_gate "$s" check_verb_backends && die "check_verb_backends passed with ${be} deleted"
+    grep -qF "mios-sync-to-root <- [verbs.*] ['sync_to_root'] (backend not on disk)" <<<"$_NEG_GATE_OUT" \
+        || die "check_verb_backends went red without naming the deleted backend: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${be}" "${s}/${be}"
+    _neg_scratch_gate "$s" check_verb_backends || die "check_verb_backends failed after restoring the copy: ${_NEG_GATE_OUT}"
+    log "check_verb_backends negative test passed"
+)
+
+test_kargs_projection() (
+    log "Testing check_kargs_projection"
+    local s miosd; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    miosd="$(native_bin miosd)" || die "check_kargs_projection needs native miosd to be tested (cd src/mios-rs && cargo build -p miosd)"
+    export MIOS_MIOSD_BIN="$miosd"
+    local t="usr/share/mios/mios.toml" kd="usr/lib/bootc/kargs.d"
+    _neg_scratch_copy "$s" "$t" "$kd" automation/75-kargs-render.sh automation/validate-kargs.py usr/lib/mios/log.sh \
+        || die "check_kargs_projection: a source it reads is missing from the tree"
+    [[ -e "${s}/${kd}/99-mios-kargs.toml" ]] && die "check_kargs_projection: 99-mios-kargs.toml is committed now; re-derive plants (2) and (3)"
+    _neg_scratch_gate "$s" check_kargs_projection \
+        || die "check_kargs_projection is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
+    # (1) A hand edit to a projected kargs.d file.
+    printf '%s\n' "$(printf '# hand-%s' edit)" >> "${s}/${kd}/01-mios-vfio.toml"
+    _neg_scratch_gate "$s" check_kargs_projection && die "check_kargs_projection passed with a hand edit in 01-mios-vfio.toml"
+    grep -qF "01-mios-vfio.toml: content drift -- run automation/75-kargs-render.sh" <<<"$_NEG_GATE_OUT" \
+        || die "check_kargs_projection went red without naming 01-mios-vfio.toml: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${kd}/01-mios-vfio.toml" "${s}/${kd}/01-mios-vfio.toml"
+    # (2) An SSOT karg set but the projection it produces never committed.
+    _neg_scratch_sed "$s" "$t" 's/^(hugepages *= *)""/\1"16"/'
+    _neg_scratch_gate "$s" check_kargs_projection && die "check_kargs_projection passed with [kargs].hugepages set and no projection committed"
+    grep -qF "99-mios-kargs.toml: the renderer produces it, but it is not committed" <<<"$_NEG_GATE_OUT" \
+        || die "check_kargs_projection went red without naming the uncommitted projection: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${t}" "${s}/${t}"
+    # (3) A stale projection committed that the SSOT no longer produces.
+    printf 'kargs = ["hugepages=16"]\n' > "${s}/${kd}/99-mios-kargs.toml"
+    _neg_scratch_gate "$s" check_kargs_projection && die "check_kargs_projection passed with a stale 99-mios-kargs.toml committed"
+    grep -qF "99-mios-kargs.toml: committed, but the renderer removes it" <<<"$_NEG_GATE_OUT" \
+        || die "check_kargs_projection went red without naming the stale projection: ${_NEG_GATE_OUT}"
+    rm -f "${s}/${kd}/99-mios-kargs.toml"
+    _neg_scratch_gate "$s" check_kargs_projection || die "check_kargs_projection failed after restoring the copy: ${_NEG_GATE_OUT}"
+    log "check_kargs_projection negative test passed"
+)
+
+test_blade_dropins() (
+    log "Testing check_blade_dropins"
+    local s gen; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    gen="$(native_bin mios-unit-gen)" || die "check_blade_dropins needs native mios-unit-gen to be tested (cd tools/native && cargo build -p mios-unit-gen)"
+    export MIOS_NATIVE_BIN_DIR="${gen%/*}"
+    local t="usr/share/mios/mios.toml" d="usr/share/mios/dropins"
+    _neg_scratch_copy "$s" "$t" "$d" || die "check_blade_dropins: a source it reads is missing from the tree"
+    _neg_scratch_gate "$s" check_blade_dropins \
+        || die "check_blade_dropins is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
+    # (1) A hand edit to a projected capability drop-in.
+    printf '%s\n' "$(printf '# hand-%s' edit)" >> "${s}/${d}/blade-gpu-serving.conf"
+    _neg_scratch_gate "$s" check_blade_dropins && die "check_blade_dropins passed with a hand edit in blade-gpu-serving.conf"
+    grep -qF "${d}/blade-gpu-serving.conf: drifted from SSOT" <<<"$_NEG_GATE_OUT" \
+        || die "check_blade_dropins went red without naming blade-gpu-serving.conf: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${d}/blade-gpu-serving.conf" "${s}/${d}/blade-gpu-serving.conf"
+    # (2) A new capability in [blade.requires] whose drop-in was never rendered.
+    _neg_scratch_sed "$s" "$t" '/^\[blade\.requires\]$/a mios-negprobe = ["negprobe-cap"]'
+    _neg_scratch_gate "$s" check_blade_dropins && die "check_blade_dropins passed with capability negprobe-cap never projected"
+    grep -qF "${d}/blade-negprobe-cap.conf: cannot read projection" <<<"$_NEG_GATE_OUT" \
+        || die "check_blade_dropins went red without naming blade-negprobe-cap.conf: ${_NEG_GATE_OUT}"
+    grep -qF "${d}/k3s-node-selectors.yaml: drifted from SSOT" <<<"$_NEG_GATE_OUT" \
+        || die "check_blade_dropins went red without naming the stale node selectors: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${t}" "${s}/${t}"
+    # (3) A capability name that would escape the drop-in directory.
+    _neg_scratch_sed "$s" "$t" '/^\[blade\.requires\]$/a mios-negprobe = ["../negprobe"]'
+    _neg_scratch_gate "$s" check_blade_dropins && die "check_blade_dropins passed with an unsafe capability name"
+    grep -qF 'blade.requires.mios-negprobe: unsafe capability \"../negprobe\"' <<<"$_NEG_GATE_OUT" \
+        || die "check_blade_dropins went red without naming the unsafe capability: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${t}" "${s}/${t}"
+    _neg_scratch_gate "$s" check_blade_dropins || die "check_blade_dropins failed after restoring the copy: ${_NEG_GATE_OUT}"
+    log "check_blade_dropins negative test passed"
+)
+
+test_hummingbird() (
+    log "Testing check_hummingbird"
+    local s; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    # The feature toggles come from the environment; none may mask (or add) a plant.
+    unset MIOS_CONVERGE_IMAGE_DISTROLESS_ENABLE MIOS_CONVERGE_IMAGE_RECHUNK_ENABLE
+    local cf="Containerfile.hummingbird"
+    _neg_scratch_copy "$s" "$cf" usr/share/mios/mios.toml || die "check_hummingbird: a source it reads is missing from the tree"
+    _neg_scratch_gate "$s" check_hummingbird \
+        || die "check_hummingbird is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
+    grep -qF "Containerfile and Quadlet conform" <<<"$_NEG_GATE_OUT" \
+        || die "check_hummingbird examined nothing on the copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
+    # (1) Every stage rebased off [image].distroless_base.
+    _neg_scratch_sed "$s" "$cf" 's|^FROM [^ ]+|FROM localhost/negprobe-base:latest|'
+    _neg_scratch_gate "$s" check_hummingbird && die "check_hummingbird passed with ${cf} off distroless_base"
+    grep -qF "Containerfile.hummingbird base image does not match distroless_base" <<<"$_NEG_GATE_OUT" \
+        || die "check_hummingbird went red without naming the base image: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${cf}" "${s}/${cf}"
+    # (2) A shell in the final stage.
+    printf 'RUN ["%s", "-c", "true"]\n' "$(printf '/bin/ba%s' sh)" >> "${s}/${cf}"
+    _neg_scratch_gate "$s" check_hummingbird && die "check_hummingbird passed with a shell in the final stage of ${cf}"
+    grep -qF "Containerfile.hummingbird final stage contains /bin/bash" <<<"$_NEG_GATE_OUT" \
+        || die "check_hummingbird went red without naming the shell: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${cf}" "${s}/${cf}"
+    # (3) The final stage running as root.
+    _neg_scratch_sed "$s" "$cf" 's/^USER 65534(:65534)?$/USER 0/'
+    _neg_scratch_gate "$s" check_hummingbird && die "check_hummingbird passed with the final stage of ${cf} running as root"
+    grep -qF "Containerfile.hummingbird final stage USER is not 65534 or 65534:65534" <<<"$_NEG_GATE_OUT" \
+        || die "check_hummingbird went red without naming USER: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${cf}" "${s}/${cf}"
+    _neg_scratch_gate "$s" check_hummingbird || die "check_hummingbird failed after restoring the copy: ${_NEG_GATE_OUT}"
+    log "check_hummingbird negative test passed"
+)
+
+test_drift_projection() (
+    log "Testing check_drift_projection"
+    local s miosd; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    miosd="$(native_bin miosd)" || die "check_drift_projection needs native miosd to be tested (cd src/mios-rs && cargo build -p miosd)"
+    export MIOS_MIOSD_BIN="$miosd"
+    local mat="usr/libexec/mios/materialize-config-toml.py"
+    _neg_scratch_copy "$s" usr/share/mios/mios.toml usr/libexec/mios usr/lib/mios tools/drift-checks.py tools/mios_tracked.py \
+        || die "check_drift_projection: a source it reads is missing from the tree"
+    _neg_scratch_gate "$s" check_drift_projection \
+        || die "check_drift_projection is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
+    # (1) The materializer drops every verb's cmd on the way back out of the DB.
+    _neg_scratch_sed "$s" "$mat" 's/^( *)vcfg\["cmd"\] = cmd$/\1pass/'
+    _neg_scratch_gate "$s" check_drift_projection && die "check_drift_projection passed with ${mat} dropping verb cmd"
+    grep -qE "^Drift in verb '[^']+' field 'cmd':" <<<"$_NEG_GATE_OUT" \
+        || die "check_drift_projection went red without naming the lost cmd field: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${mat}" "${s}/${mat}"
+    # (2) The materializer drops routing-domain descriptions.
+    _neg_scratch_sed "$s" "$mat" 's/^( *)dom_dict\["desc"\] = desc$/\1pass/'
+    _neg_scratch_gate "$s" check_drift_projection && die "check_drift_projection passed with ${mat} dropping domain descriptions"
+    grep -qF "Drift in routing.domains:" <<<"$_NEG_GATE_OUT" \
+        || die "check_drift_projection went red without naming routing.domains: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${mat}" "${s}/${mat}"
+    _neg_scratch_gate "$s" check_drift_projection || die "check_drift_projection failed after restoring the copy: ${_NEG_GATE_OUT}"
+    log "check_drift_projection negative test passed"
+)
+
+test_drift_build_catalog() (
+    log "Testing check_drift_build_catalog"
+    local s miosd; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    miosd="$(native_bin miosd)" || die "check_drift_build_catalog needs native miosd to be tested (cd src/mios-rs && cargo build -p miosd)"
+    export MIOS_MIOSD_BIN="$miosd"
+    local mat="usr/libexec/mios/materialize-build-ctx.py"
+    _neg_scratch_copy "$s" usr/share/mios/mios.toml usr/libexec/mios usr/lib/mios automation tools/drift-checks.py tools/mios_tracked.py \
+        || die "check_drift_build_catalog: a source it reads is missing from the tree"
+    _neg_scratch_gate "$s" check_drift_build_catalog \
+        || die "check_drift_build_catalog is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
+    # (1) The materializer loses the last package of every set.
+    _neg_scratch_sed "$s" "$mat" 's/^( *)package_sets_out\.append\(p_dict\)$/\1p_dict["pkgs"] = p_dict["pkgs"][:-1]; package_sets_out.append(p_dict)/'
+    _neg_scratch_gate "$s" check_drift_build_catalog && die "check_drift_build_catalog passed with ${mat} truncating package sets"
+    grep -qE "^Drift in package set '[^']+':" <<<"$_NEG_GATE_OUT" \
+        || die "check_drift_build_catalog went red without naming a package set: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${mat}" "${s}/${mat}"
+    # (2) The materializer loses the build-phase ordering edges.
+    _neg_scratch_sed "$s" "$mat" 's/^( *)phases_out\.append\(p_dict\)$/\1p_dict["deps"] = []; phases_out.append(p_dict)/'
+    _neg_scratch_gate "$s" check_drift_build_catalog && die "check_drift_build_catalog passed with ${mat} dropping phase deps"
+    grep -qE "^Drift in build phase script '[^']+':" <<<"$_NEG_GATE_OUT" \
+        || die "check_drift_build_catalog went red without naming a build phase: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${mat}" "${s}/${mat}"
+    _neg_scratch_gate "$s" check_drift_build_catalog || die "check_drift_build_catalog failed after restoring the copy: ${_NEG_GATE_OUT}"
+    log "check_drift_build_catalog negative test passed"
+)
+
 main() {
     if [[ $# -eq 1 && -n "$1" ]]; then
         if declare -f "$1" >/dev/null; then
@@ -6902,6 +7450,23 @@ _run_test test_leaked_fixtures
     _run_test test_globals_ports
     _run_test test_capability_manifest
     _run_test test_structured
+    _run_test test_fluff_tokens
+    _run_test test_raw_toml_readers
+    _run_test test_dag_integrity
+    _run_test test_bib_rootfs_label_policy
+    _run_test test_ai_manifest
+    _run_test test_surface_parity
+    _run_test test_hint_coverage
+    _run_test test_python_lint
+    _run_test test_unwired_modules
+    _run_test test_no_bare_port_literals
+    _run_test test_flatpak_overrides
+    _run_test test_verb_backends
+    _run_test test_kargs_projection
+    _run_test test_blade_dropins
+    _run_test test_hummingbird
+    _run_test test_drift_projection
+    _run_test test_drift_build_catalog
     if (( ${#_FAILED[@]} )); then
         echo -e "[1;31m[drift-gate-negatives][0m ${#_FAILED[@]} test(s) failed:" >&2
         printf '  %s

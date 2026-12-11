@@ -22,6 +22,61 @@ if ! command -v flatpak >/dev/null 2>&1; then
     exit 0
 fi
 
+# Offline first (ADR-0008 D4, task_241): a field drive's MiOS-Data volume
+# ([field.data_partition].label) carries a `flatpak create-usb` mirror at
+# [field.mirrors].flatpak_dir. When its manifest.json marks mirrors.flatpak ok, every
+# install below sideloads from it; the remotes stay the fallback for anything it lacks.
+# MIOS_DATA_MP names an already-mounted MiOS-Data (as in tools/install.sh).
+SIDELOAD=()
+DATA_MOUNTED=""
+field_flatpak_mirror() {
+    local label dir dev repo mp="${MIOS_DATA_MP:-}"
+    [[ -x "$MIOS_TOML_GET" ]] || return 0
+    [[ "$("$MIOS_TOML_GET" field.mirrors flatpak_enable false 2>/dev/null)" == true ]] || return 0
+    dir="$("$MIOS_TOML_GET" field.mirrors flatpak_dir "" 2>/dev/null)"
+    dir="${dir#/}"; dir="${dir%/}"
+    [[ -n "$dir" && "/$dir/" != */../* ]] || return 0
+    if [[ -z "$mp" ]]; then
+        label="$("$MIOS_TOML_GET" field.data_partition label "" 2>/dev/null)"
+        [[ -n "$label" ]] || return 0
+        mp="$(findmnt -rn -o TARGET -S "LABEL=$label" 2>/dev/null | head -n1)"
+        if [[ -z "$mp" ]]; then
+            dev="$(blkid -L "$label" 2>/dev/null || true)"
+            if [[ -n "$dev" ]]; then
+                mp=/run/mios-data
+                mkdir -p "$mp"
+                mount -o ro "$dev" "$mp" 2>/dev/null || return 0
+                DATA_MOUNTED="$mp"
+            fi
+        fi
+        # One-drive media (installation/mios-common.sh invoke_mios_stage): no labelled
+        # partition, but a <label>/ DIRECTORY with manifest.json at the root of a mounted
+        # volume (the Ventoy data partition).
+        if [[ -z "$mp" && "$label" != */* && "$label" != . && "$label" != .. ]]; then
+            local root
+            while IFS= read -r root; do
+                root="$(printf '%b' "$root")"
+                if [[ -f "${root%/}/$label/manifest.json" ]]; then
+                    mp="${root%/}/$label"
+                    break
+                fi
+            done < <(findmnt -rn -o TARGET 2>/dev/null)
+        fi
+        [[ -n "$mp" ]] || return 0
+    fi
+    python3 - "$mp/manifest.json" <<'PY' 2>/dev/null || { log "MiOS-Data flatpak mirror not marked ok: installing from the remotes"; return 0; }
+import json, sys
+sys.exit(0 if json.load(open(sys.argv[1], encoding='utf-8'))['mirrors']['flatpak']['status'] == 'ok' else 1)
+PY
+    repo="$mp/$dir/.ostree/repo"
+    [[ -d "$repo" ]] || repo="$mp/$dir"
+    [[ -d "$repo" ]] || return 0
+    SIDELOAD=(--sideload-repo="$repo")
+    log "Offline flatpak mirror: $repo"
+}
+field_flatpak_mirror
+trap '[[ -n "$DATA_MOUNTED" ]] && umount "$DATA_MOUNTED" 2>/dev/null' EXIT
+
 if ! flatpak remote-list --system 2>/dev/null | grep -qw flathub; then
     log "Adding flathub remote"
     flatpak remote-add --if-not-exists --system flathub \
@@ -109,13 +164,13 @@ for raw in "${TODO[@]}"; do
 
     flatpak update --system --appstream "$remote" 2>&1 | while read -r ln; do log "$ln"; done || true
 
-    out=$(flatpak install --system --noninteractive --or-update -y "$remote" "$app" 2>&1)
+    out=$(flatpak install --system --noninteractive --or-update -y "${SIDELOAD[@]}" "$remote" "$app" 2>&1)
     irc=$?
     printf '%s\n' "$out" | while read -r ln; do log "$ln"; done
     if [[ $irc -ne 0 && "$app" != *//* ]] && printf '%s' "$out" | grep -qiE 'multiple refs|must specify.*branch|multiple branches'; then
         branch="${MIOS_FLATPAK_DEFAULT_BRANCH:-24.08}"
         log "Ambiguous branch for $app"
-        out=$(flatpak install --system --noninteractive --or-update -y "$remote" "${app}//${branch}" 2>&1)
+        out=$(flatpak install --system --noninteractive --or-update -y "${SIDELOAD[@]}" "$remote" "${app}//${branch}" 2>&1)
         irc=$?
         printf '%s\n' "$out" | while read -r ln; do log "$ln"; done
     fi

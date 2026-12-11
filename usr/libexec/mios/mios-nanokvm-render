@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+# AI-hint: Renders the NanoKVM AI Mode panel's config (/etc/mios/nanokvm-ai.json on the device) from the layered mios.toml [nanokvm] / [nanokvm.ai_mode] SSOT plus the tailnet view (tailscale status --json): endpoint failover list, vision/chat models ([ai]), theme ([colors]), title, port, limits. --push installs it on each [nanokvm].devices host over ssh, keeping the device-only vision_fallback (its key never leaves the device) unless vision_fallback_allowed is false.
+# AI-related: /usr/share/mios/mios.toml, /usr/lib/mios/mios_toml.py, /usr/share/doc/mios/guides/nanokvm-ai-mode.md
+# AI-functions: render, ui_tokens, panel_glass, motion_tokens, portal_links, terminal, endpoints, peers_from_status, push, main
+"""mios-nanokvm-render -- [nanokvm.ai_mode] SSOT -> the NanoKVM AI Mode config.
+
+Usage:
+  mios-nanokvm-render [--status FILE] [--out FILE]   # print (or write) the rendered JSON
+  mios-nanokvm-render --push [--status FILE]         # install on every [nanokvm].devices host
+
+--status reads a saved `tailscale status --json`; without it the local tailscale CLI is asked.
+"""
+
+import json
+import math
+import os
+import shlex
+import subprocess
+import sys
+
+sys.path.insert(0, os.environ.get("MIOS_LIB", "/usr/lib/mios"))
+_HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.normpath(os.path.join(_HERE, "..", "..", "lib", "mios")))
+import mios_toml  # noqa: E402
+
+THEME_KEYS = ("bg", "fg", "accent", "cursor", "success", "warning", "error", "info", "muted", "subtle")
+
+
+def peers_from_status(status):
+    """[(hostname, first tailnet IPv4, online, tags)] for every peer and self."""
+    out = []
+    for node in [status.get("Self") or {}] + list((status.get("Peer") or {}).values()):
+        ips = [ip for ip in node.get("TailscaleIPs") or [] if ":" not in ip]
+        if node.get("HostName") and ips:
+            out.append((node["HostName"], ips[0], bool(node.get("Online", True)), node.get("Tags") or []))
+    return out
+
+
+def _host_match(pattern, name):
+    import fnmatch
+    return fnmatch.fnmatch(name, pattern)
+
+
+def endpoints(merged, status):
+    """The ordered failover list for [nanokvm.ai_mode].endpoints."""
+    mode = mios_toml.section(merged, "nanokvm.ai_mode")
+    ports = mios_toml.section(merged, "ports")
+    lanes = mios_toml.section(merged, "tailscale.ai_lanes")
+    pattern = lanes.get("hosts", "mios-*")
+    suffix = (status.get("MagicDNSSuffix") or "").strip(".")
+    tags = set(mode.get("lane_tags") or [])
+    hosts = [p for p in peers_from_status(status)
+             if p[2] and _host_match(pattern, p[0]) and (not tags or tags & set(p[3]))]
+    # Blades first (they own the lanes), then any other MiOS host.
+    hosts.sort(key=lambda p: (0 if "tag:mios-blade" in p[3] else 1, p[0]))
+    out = []
+    for entry in mode.get("endpoints", []):
+        if entry.startswith("svc:"):
+            if suffix:
+                out.append(f"https://{entry[4:]}.{suffix}/v1")
+            continue
+        port = ports.get(entry)
+        if not port:
+            raise SystemExit(f"[nanokvm.ai_mode].endpoints names {entry!r}, which is not a [ports] key")
+        out.extend(f"http://{ip}:{port}/v1" for _name, ip, _on, _tags in hosts)
+    return out
+
+
+def _num(v):
+    v = float(v)
+    return int(v) if v.is_integer() else v
+
+
+# Hyprland's built-in "default" bezier (src/managers/AnimationManager.cpp: addBezierWithName("default", (0, 0.75), (0.15, 1)));
+# "linear" is the straight line. Named curves from [desktop.hyprland].curves override these.
+_HYPR_CURVES = {"default": [0.0, 0.75, 0.15, 1.0], "linear": [0.0, 0.0, 1.0, 1.0]}
+
+
+def motion_tokens(merged):
+    """Pane open/close motion = the compositor's window animations, so a pane opens like a MiOS window (the Portal)."""
+    hypr = mios_toml.section(merged, "desktop.hyprland")
+    curves = dict(_HYPR_CURVES)
+    for c in hypr.get("curves") or []:
+        (x1, y1), (x2, y2) = c["points"]
+        curves[c["name"]] = [x1, y1, x2, y2]
+    leaves = {a["leaf"]: a for a in hypr.get("animations") or []}
+    out = {"popup_ms": int(mios_toml.section(merged, "desktop.topbar").get("popup_ms", 200))}
+    for leaf, key in (("windowsIn", "open"), ("windowsOut", "close"), ("fadeIn", "fade_in"), ("fadeOut", "fade_out")):
+        a = leaves.get(leaf)
+        if not a:
+            continue
+        style = str(a.get("style", ""))
+        popin = style.split()[1].rstrip("%") if style.startswith("popin") and len(style.split()) > 1 else ""
+        out[key] = {"ms": int(round(float(a.get("speed", 1)) * 100)),   # Hyprland speed unit = 100 ms
+                    "bezier": curves.get(a.get("bezier", "default"), _HYPR_CURVES["default"]),
+                    "style": style.split()[0] if style else "fade",
+                    "scale_from": _num(float(popin) / 100) if popin else 1}
+    return out
+
+
+def portal_links(merged, status):
+    """The MiOS Portal on every online lane host (agent-pipe serves it at /), Blades first."""
+    port = mios_toml.section(merged, "ports").get("agent_pipe")
+    mode = mios_toml.section(merged, "nanokvm.ai_mode")
+    pattern = mios_toml.section(merged, "tailscale.ai_lanes").get("hosts", "mios-*")
+    tags = set(mode.get("lane_tags") or [])
+    hosts = [p for p in peers_from_status(status)
+             if p[2] and _host_match(pattern, p[0]) and (not tags or tags & set(p[3]))]
+    hosts.sort(key=lambda p: (0 if "tag:mios-blade" in p[3] else 1, p[0]))
+    return [{"host": name, "url": f"http://{ip}:{port}/"} for name, ip, _on, _tags in hosts] if port else []
+
+
+def terminal(merged, status):
+    """The terminal panel's thin-client target ([nanokvm.ai_mode.terminal]): MiOS nodes by tailnet address, the
+    login, the node's terminal entry and the KVM-side key paths. No secret: the key is made and kept on the KVM."""
+    t = mios_toml.section(merged, "nanokvm.ai_mode.terminal")
+    if not t or not t.get("enabled", False):
+        return {"enabled": False}
+    sessions = mios_toml.section(merged, "terminal.sessions")
+    mode = mios_toml.section(merged, "nanokvm.ai_mode")
+    pattern = mios_toml.section(merged, "tailscale.ai_lanes").get("hosts", "mios-*")
+    tags = set(mode.get("lane_tags") or [])
+    peers = [p for p in peers_from_status(status) if p[2]]
+    wanted = list(t.get("nodes") or [])
+    if wanted:
+        by_name = {p[0]: p for p in peers}
+        hosts = [by_name[n] for n in wanted if n in by_name]
+    else:
+        hosts = [p for p in peers if _host_match(pattern, p[0]) and (not tags or tags & set(p[3]))]
+        hosts.sort(key=lambda p: (0 if "tag:mios-blade" in p[3] else 1, p[0]))
+    port = int(t.get("port") or sessions.get("ssh_port") or 0)
+    policy = t.get("host_key_policy", "yes")
+    if policy not in ("yes", "accept-new"):
+        raise SystemExit("[nanokvm.ai_mode.terminal].host_key_policy must be \"yes\" or \"accept-new\"")
+    if not 0 < port < 65536:
+        raise SystemExit("[nanokvm.ai_mode.terminal].port is 0 and [terminal.sessions].ssh_port is unset")
+    return {"enabled": True, "nodes": [{"host": n, "address": ip} for n, ip, _on, _tags in hosts],
+            "user": t.get("user", ""), "port": port, "command": list(t.get("command") or []),
+            "identity": t.get("identity", ""), "known_hosts": t.get("known_hosts", ""),
+            "host_key_policy": policy, "connect_timeout_s": int(t.get("connect_timeout_s", 5))}
+
+
+# The Portal draws its panels' shadow with a spread of this share of [desktop.hyprland.config.decoration.shadow].range and
+# a blur of twice that (miosPanelSheet in usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl).
+_SHADOW_SPREAD = 0.28
+
+
+def _hypr_colour(value):
+    """Hyprland's rgba(RRGGBBAA) as CSS #RRGGBBAA, as the Portal's sheet turns it; anything else passes as it is."""
+    text = str(value).strip()
+    if text.startswith("rgba(") and text.endswith(")") and text[5:-1].isalnum():
+        return "#" + text[5:-1]
+    return text
+
+
+def panel_glass(merged):
+    """The glass of a desktop window as the MiOS Portal draws its panels (miosPanelSheet / miosEdgeLight): hyprglass'
+    frost, the page light limit, the preset's tint under the shell's fill, the bevel ring (shade below, light above in
+    the glass theme's bevel colour, one light direction), the inactive window shadow and the window rounding. The
+    viewer's panels use exactly these, so a panel looks like a window of the desktop it shows.
+
+    The frost is hyprglass' own: blur_iterations passes of a kernel blur_strength x 12 device px wide (sigma a third of
+    it) are one gaussian of sigma 4 x blur_strength x sqrt(blur_iterations) device px -- what mios-gen gives the window
+    controls tab (pill_blur_sigma), the Hypr3D room (blur_sigma) and the Portal's panels. blur_px is that sigma in
+    DEVICE px; the page divides it by its devicePixelRatio, as the Portal does (--mios-device-px)."""
+    hypr = mios_toml.section(merged, "desktop.hyprland")
+    deco = hypr.get("config", {}).get("decoration", {})
+    blur, shadow = deco.get("blur", {}), deco.get("shadow", {})
+    glass = hypr.get("hyprglass", {})
+    gcfg = glass.get("config", {})
+    preset = glass.get("presets", {}).get(gcfg.get("default_preset", "mios"), {})
+    # The colours of the preset in the desktop's glass theme (default_theme): names of [colors], as the Portal reads them.
+    look = preset.get(gcfg.get("default_theme", "dark"), {})
+    colours = mios_toml.section(merged, "colors")
+    size, strength, passes = float(blur["size"]), float(preset["blur_strength"]), float(preset["blur_iterations"])
+    spread = _SHADOW_SPREAD * float(shadow["range"])
+    return {
+        "rounding_px": _num(deco["rounding"]),
+        "blur_size_px": _num(size), "blur_strength": _num(strength), "blur_iterations": _num(passes),
+        "blur_px": _num(round(4 * strength * math.sqrt(passes), 6)),   # hyprglass' frost sigma, device px
+        "page_blur_px": _num(size * passes),                   # the Portal's pageBlur: the strip the page's light runs on from
+        "tint_color": colours.get(look.get("palette_tint"), colours.get("bg")),
+        "tint_pct": _num(round(100 * float(look.get("tint_alpha", 0)), 6)),
+        "bevel_color": colours.get(look.get("palette_bevel"), colours.get("fg")),
+        "bevel_alpha": _num(look.get("bevel_alpha", 1)),
+        "shadow_color": _hypr_colour(shadow["color_inactive"]),
+        "shadow_spread_px": _num(round(spread, 6)), "shadow_blur_px": _num(round(2 * spread, 6)),
+        "bevel_size_px": _num(preset["bevel_size"]), "bevel_strength": _num(preset["bevel_strength"]),
+        "bevel_shadow": _num(preset["bevel_shadow"]), "bevel_angle": _num(preset.get("bevel_angle", 0)),
+        "specular_angle": _num(preset.get("specular_angle", 0)),
+        "edge_pass": _num(gcfg.get("edge_pass", 0)),
+    }
+
+
+def ui_tokens(merged):
+    """The panel's window geometry, glass and motion, all from the MiOS design language.
+
+    Twin of mios-sync-theme's "design" table ([theme.shell] comment block in mios.toml): the same bar, inset, gap,
+    radius and corner curve that Hyprland windows, hyprbars and the Quickshell glass use. Nothing here is a literal
+    except the 1 px hairline, which the design language fixes too.
+    """
+    theme = mios_toml.section(merged, "theme")
+    shell = theme.get("shell", {})
+    hypr = mios_toml.section(merged, "desktop.hyprland")
+    deco = hypr.get("config", {}).get("decoration", {})
+    radius, bar = float(deco.get("rounding", 28)), float(shell["top_height_px"])
+    inset, gap = float(shell["inset_px"]), float(shell["edge_margin_px"])
+    power = float(shell["corner_power"])
+    if bar < 2 * inset + 2 or not 2.0 <= power <= 10.0:
+        raise SystemExit("[theme.shell] inset_px / corner_power out of range (design language)")
+    blur, shadow = deco.get("blur", {}), deco.get("shadow", {})
+    placement = hypr.get("placement", {})
+    layout = mios_toml.section(merged, "nanokvm.ai_mode.layout")
+    font = theme.get("font", {})
+    return {
+        "design": {
+            "bar_px": _num(bar), "inset_px": _num(inset), "gap_px": _num(gap), "control_px": _num(bar - 2 * inset),
+            "radius_px": _num(radius), "panel_radius_px": _num(min(radius, bar / 2 + inset)),
+            "panel_pad_px": _num(max(inset, radius - bar / 2)), "hairline_px": 1, "corner_power": power,
+        },
+        "glass": {
+            "fill_opacity_pct": int(shell.get("fill_opacity_pct", 22)),
+            "outline_opacity_pct": int(shell.get("outline_opacity_pct", 14)),
+            "states": dict(shell.get("glass_states", {})),
+            "blur_px": _num(float(blur.get("size", 10)) * float(blur.get("passes", 1)) / 2) if blur.get("enabled", True) else 0,
+            "saturate": _num(1 + float(blur.get("vibrancy", 0))),
+            "brightness": _num(blur.get("brightness", 1.0)),
+            "contrast": _num(blur.get("contrast", 1.0)),
+            "shadow_px": _num(shadow.get("range", 0)) if shadow.get("enabled", True) else 0,
+            "inactive_opacity": _num(deco.get("inactive_opacity", 1.0)),
+            "hover_opacity_pct": int(shell.get("hover_opacity_pct", 50)),
+            "selection_opacity_pct": int(shell.get("selection_opacity_pct", 65)),
+            # cards, buttons and headers over the glass, exactly as the Portal draws them
+            "surface_opacity_pct": int(mios_toml.section(merged, "desktop.portal").get("surface_opacity_pct", 55)),
+        },
+        "panel_glass": panel_glass(merged),
+        "font": {"family": font.get("family", "monospace"), "size_px": _num(font.get("size", 12)),
+                 "title_step_px": _num(shell.get("title_font_step_px", 4))},
+        "motion": motion_tokens(merged),
+        "placement": {k: placement[k] for k in ("width_ratio", "aspect", "min_width_px", "min_height_px",
+                                                  "max_width_px", "max_width_ratio", "max_height_ratio") if k in placement},
+        # The MiOS Portal browser's panel layout (tab panel + chat panel, reveal at the edge, pinnable), so the
+        # viewer behaves like the Portal app: the same keys the Gecko build reads.
+        "portal_layout": {k: v for k, v in mios_toml.section(merged, "desktop.portal.gecko.layout").items()
+                          if k in ("tabs_at_start", "chat_at_end", "tabs_min_width_px", "chat_min_width_px",
+                                   "panel_min_height_px", "chat_below_aspect", "panel_reveal_px", "panel_reveal_delay_ms",
+                                   "panel_transition_ms", "panel_pinned_gap_px", "panel_page_min_px", "panel_page_light_pct",
+                                   "term_enabled", "term_share", "term_min_height_px", "fill_mode_default",
+                                   "panel_resizable")},
+        "layout": {
+            "background": layout.get("background", "desktop"),
+            "panes": list(layout.get("panes", ["chat", "controls"])),
+            "arrangement": layout.get("arrangement", "float"),
+            "split_ratio": _num(layout.get("split_ratio", 1 / float(placement.get("aspect", 1.414)))),
+            "min_pane_px": _num(layout.get("min_pane_px", 10 * bar)),
+            "snap_px": _num(layout.get("snap_px", 2 * gap)),
+            "preview_interval_ms": int(layout.get("preview_interval_ms", 1000)),
+            "screenshot_quality": int(layout.get("screenshot_quality", 60)),
+            "snap_halves": bool(mios_toml.section(merged, "os_control").get("region_snap_halves", True)),
+        },
+    }
+
+
+def render(merged, status):
+    mode = mios_toml.section(merged, "nanokvm.ai_mode")
+    ai = mios_toml.section(merged, "ai")
+    colors = mios_toml.section(merged, mode.get("theme", "colors"))
+    return {
+        "_generated_by": "mios-nanokvm-render from mios.toml [nanokvm.ai_mode]; do not edit on the device",
+        "title": mode.get("title", "MiOS AI Mode"),
+        "port": int(mode.get("port", 5000)),
+        "auth": bool(mode.get("auth", True)),
+        "endpoints": endpoints(merged, status),
+        "vision_model": mode.get("vision_model") or ai.get("vision_grounding_model", ""),
+        "chat_model": mode.get("chat_model") or ai.get("agent_model", ""),
+        "img_keep_n": int(mode.get("img_keep_n", 3)),
+        "max_rounds": int(mode.get("max_rounds", 20)),
+        "vision_fallback_allowed": bool(mode.get("vision_fallback_allowed", False)),
+        "theme": {k: colors[k] for k in THEME_KEYS if k in colors},
+        "ui": ui_tokens(merged),
+        "portal": portal_links(merged, status),
+        "terminal": terminal(merged, status),
+        "api_key": ai.get("api_key", ""),
+    }
+
+
+def _status(path):
+    if path:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    return json.loads(subprocess.run(["tailscale", "status", "--json"], check=True,
+                                     capture_output=True, text=True).stdout)
+
+
+# Runs ON the device: keep its own vision_fallback unless the SSOT withdrew it.
+_INSTALL = r'''
+import json, os, sys
+new = json.load(sys.stdin); path = sys.argv[1]
+try:
+    old = json.load(open(path))
+except Exception:
+    old = {}
+if new.get("vision_fallback_allowed") and old.get("vision_fallback"):
+    new["vision_fallback"] = old["vision_fallback"]
+os.makedirs(os.path.dirname(path), exist_ok=True)
+tmp = path + ".new"
+with open(tmp, "w") as f:
+    json.dump(new, f, indent=2)
+os.chmod(tmp, 0o600); os.replace(tmp, path)
+print("installed", path, "endpoints:", len(new["endpoints"]))
+'''
+
+
+def push(merged, cfg, status):
+    kvm = mios_toml.section(merged, "nanokvm")
+    addr = {name: ip for name, ip, _on, _tags in peers_from_status(status)}
+    path = kvm.get("config_path", "/etc/mios/nanokvm-ai.json")
+    service = mios_toml.section(merged, "nanokvm.ai_mode").get("service", "cua.service")
+    rc = 0
+    for host in kvm.get("devices", []):
+        remote = (f"python3 -c {shlex.quote(_INSTALL)} {shlex.quote(path)} && "
+                  f"systemctl restart {shlex.quote(service)}")
+        r = subprocess.run(["ssh", "-o", "BatchMode=yes", f"{kvm.get('ssh_user', 'root')}@{addr.get(host, host)}", remote],
+                           input=json.dumps(cfg), text=True)
+        rc = rc or r.returncode
+    return rc
+
+
+def main(argv):
+    def opt(name):
+        return argv[argv.index(name) + 1] if name in argv else None
+    merged = mios_toml.load_merged()
+    if not mios_toml.section(merged, "nanokvm").get("enabled", False):
+        print("[nanokvm].enabled is false; nothing to render")
+        return 0
+    status = _status(opt("--status"))
+    cfg = render(merged, status)
+    if "--push" in argv:
+        return push(merged, cfg, status)
+    text = json.dumps(cfg, indent=2) + "\n"
+    if opt("--out"):
+        with open(opt("--out"), "w", encoding="utf-8") as f:
+            f.write(text)
+    else:
+        sys.stdout.write(text)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
