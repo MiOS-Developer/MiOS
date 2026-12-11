@@ -1304,6 +1304,11 @@ def stage_identity(doc: Dict[str, Any], inputs: Dict[str, Any], out_dir: str, tr
             rows.append({"name": f"cursor:{f}", "path": rel, "sha256": hashlib.sha256(data).hexdigest()})
     font = idn["font"]
     arch = render_spec.checked_path(tree_root, font["archive"], "identity.font archive")
+    if not os.path.isfile(arch):   # tracked only inside a vendored bundle: read it from there
+        try:
+            arch = render_spec.mios_toml.vendored_member(tree_root, font["archive"])
+        except FileNotFoundError:
+            pass
     if not os.path.isfile(arch) or _sha256(arch) != str(font["archive_sha256"]).lower():
         raise PayloadError(f"{font['archive']} is absent or changed since the spec was rendered")
     with zipfile.ZipFile(arch) as z:

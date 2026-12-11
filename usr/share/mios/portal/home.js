@@ -135,6 +135,13 @@ function startPlace(hash        , pathname        , saved        , signedIn     
   return signedIn ? { host: last.host, page: pages[0] || "", item: "" } : last;
 }
 
+function deviceFrameHref(viewer        , here                                        , suffix        )         {
+  const tail = "." + bareDns(suffix).toLowerCase();
+  const m = /^https:\/\/([A-Za-z0-9.-]+)(?::[0-9]+)?\/$/.exec(viewer);
+  if (!m || tail === "." || here.protocol !== "https:" || !here.hostname.toLowerCase().endsWith(tail) || !m[1].toLowerCase().endsWith(tail)) return "";
+  return viewer;
+}
+
 function frameHref(portal        , page        , here                                        , suffix        )         {
   const tail = "." + bareDns(suffix).toLowerCase();
   const m = /^https:\/\/([A-Za-z0-9.-]+)(?::[0-9]+)?\/$/.exec(portal);
@@ -403,6 +410,8 @@ function hostRows(f       )            {
       r.kind = "device";
       r.tags = p.tags || [];
       r.online = p.online;
+      const vp = ssot.nanokvm && ssot.nanokvm.viewer_port;
+      if (vp && r.dns) r.portal = "https://" + r.dns + ":" + vp + "/";
       add(r);
       continue;
     }
@@ -1512,6 +1521,7 @@ function renderPeer(view      , place       , frame        )         {
   const back = anchor(routeHref("", "overview"), "All machines", "mh-btn");
   if (!h) return renderState("error", "No machine is called “" + place.host + "”.", "It may have been renamed or taken out of the network.", back);
   if (!h.online) return renderState("off", h.label + " is off.", "It is switched off or out of reach. Its pages come back when it does.", back);
+  if (h.kind === "device" && frame) return "";
   if (h.kind === "windows" || h.kind === "device") {
     return place.page === "desktops" ? '<div class="mh-actions" data-delivery></div>' + desktopHost(h, true)
       : renderState("off", label + " is not available on " + h.label + ".", h.kind === "device" ? "It is a NanoKVM, without a MiOS Portal of its own."
@@ -2801,7 +2811,9 @@ function showPeer(s           )       {
   if (!peer || !box) return;
   const host = peer.host;
   const label = (s.view.nav.find((n) => n.id === s.place.page) || { label: "" }).label;
-  const src = host && host.online && host.portalUp !== false && host.kind === "mios" ? frameHref(host.portal, s.place.page, window.location, s.view.suffix) : "";
+  const src = !host || !host.online ? ""
+    : host.kind === "device" ? deviceFrameHref(host.portal, window.location, s.view.suffix)
+    : host.portalUp !== false && host.kind === "mios" ? frameHref(host.portal, s.place.page, window.location, s.view.suffix) : "";
   const title = q("[data-peer-title]");
   if (title) title.textContent = label;
   paint(q("[data-peer-head]"), '<span class="mh-note">' + esc(host ? host.label : s.place.host) + "</span>");
