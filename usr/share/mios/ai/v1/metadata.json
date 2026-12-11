@@ -29887,7 +29887,7 @@
     },
     {
       "path": "usr/libexec/mios/deploy/usb_format.py",
-      "hint": "MiOS-Cat USB hybrid GPT/MBR partition formatter with FAT32 EFI + exFAT Data",
+      "hint": "MiOS-Field USB hybrid GPT/MBR partition formatter with FAT32 EFI + exFAT Data",
       "related": [
         "tests/test-usb-format.py",
         "usr/share/mios/mios.toml",
@@ -47462,11 +47462,11 @@
     },
     {
       "path": "usr/share/mios/ventoy/autorun/mios-stage-icons.ps1",
-      "hint": "Generates canonical SSOT isometric 3D cube drive icons and autorun.inf metadata across MiOS-Cat target USB partitions at runtime.",
+      "hint": "Generates canonical SSOT isometric 3D cube drive icons and autorun.inf metadata across MiOS-Field target USB partitions at runtime.",
       "related": [
         "/usr/share/mios/ventoy/autorun/mios-stage-icons.ps1",
         "/usr/share/mios/mios.toml",
-        "MiOS-Cat.bat",
+        "MiOS-Field.bat",
         "build-mios.ps1"
       ],
       "functions": [],
@@ -47476,7 +47476,7 @@
     },
     {
       "path": "usr/share/mios/ventoy/mios-kickstart.cfg",
-      "hint": "Kickstart for MiOS-Cat bare-metal deploys: installs a minimal mutable Fedora server base from the DVD, then the MiOS overlay goes on top.",
+      "hint": "Kickstart for MiOS-Field bare-metal deploys: installs a minimal mutable Fedora server base from the DVD, then the MiOS overlay goes on top.",
       "related": [],
       "functions": [],
       "doc": null,
