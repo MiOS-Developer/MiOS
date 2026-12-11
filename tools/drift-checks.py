@@ -5297,7 +5297,8 @@ def check_portal_product() -> int:
             if not n.startswith("portal-"):
                 viol.append(f"[dotfiles.registry.{n}] renders into {tree_rel}/ but is not named portal-*")
     for need_n in ("portal-surfer", "portal-chrome", "portal-policies", "portal-prefs",
-                   "portal-mozconfig-common", "portal-mozconfig-linux", "portal-branding-prefs"):
+                   "portal-mozconfig-common", "portal-mozconfig-linux", "portal-mozconfig-windows",
+                   "portal-branding-prefs"):
         if need_n not in reg:
             viol.append(f"[dotfiles.registry.{need_n}] is missing")
     for t in templates:
@@ -5339,6 +5340,27 @@ def check_portal_product() -> int:
                 for field in ('"version": "@BUILD:firefox_version@"', '"displayVersion": "@BUILD:firefox_version@"'):
                     if field not in text:
                         viol.append(f"{t}: {field} is gone -- surfer.json versions are filled at build time only")
+
+    # Compile-only options per OS: the full lane applies the OS mozconfig's mios_portal_compile_options, and only the
+    # Linux one may name a linker (configure on WINNT, and every artifact build, has no --enable-linker).
+    tdir = "usr/share/mios/theme/templates"
+    for name, may_link in (("portal-lane-full.mozconfig.tmpl", False), ("portal-lane-artifact.mozconfig.tmpl", False),
+                           ("portal-mozconfig-common.tmpl", False), ("portal-mozconfig-windows.tmpl", False),
+                           ("portal-mozconfig-linux.tmpl", True)):
+        p = os.path.join(root, tdir, name)
+        if not os.path.isfile(p):
+            continue
+        body = [ln for ln in open(p, encoding="utf-8").read().splitlines() if not ln.lstrip().startswith("#")]
+        if not may_link and any("--enable-linker" in ln for ln in body):
+            viol.append(f"{tdir}/{name}: --enable-linker belongs to the Linux mozconfig's mios_portal_compile_options only")
+        if name.startswith("portal-mozconfig-") and name != "portal-mozconfig-common.tmpl" \
+                and not any(ln.startswith("mios_portal_compile_options=") for ln in body):
+            viol.append(f"{tdir}/{name}: sets no mios_portal_compile_options (the full lane applies it)")
+    win = gecko.get("windows") if isinstance(gecko.get("windows"), dict) else {}
+    if not isinstance(win.get("mica"), bool):
+        viol.append("[desktop.portal.gecko.windows].mica must be true or false (widget.windows.mica)")
+    if type(win.get("backdrop")) is not int or not 0 <= win.get("backdrop") <= 3:
+        viol.append("[desktop.portal.gecko.windows].backdrop must be 0..3 (widget.windows.mica.toplevel-backdrop)")
 
     # The tree: rendered targets, plus Surfer's own theme include patches and MiOS's empty Linux
     # include, verbatim. Anything else is an unrendered (ungated) product file.
