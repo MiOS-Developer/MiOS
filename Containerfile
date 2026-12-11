@@ -95,6 +95,7 @@ ARG MIOS_BAKE_BOUND_IMAGES=1
 # 55-native-build.sh in toolchain mode builds with it.
 # source-stage restores every tracked file this build removed; bootc refuses any
 # bound-images.d entry that is not a symlink, so its .gitkeep goes again.
+# /.claude/commands is untracked; the devcontainer render (--render-shims) copies it from /.agents/workflows.
 # The SSOT Rust toolchain (channel, components, musl target, rust-lld) follows it
 # into [build.toolchain].rustup_home, so every image can rebuild its own catalog.
 RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
@@ -161,6 +162,7 @@ RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
     CTX=/tmp/build /tmp/build/automation/build.sh; \
     /usr/bin/mios-gen source-stage --source /ctx --root / --projection /tmp/build; \
     rm -f /usr/lib/bootc/bound-images.d/.gitkeep; \
+    bash /.devcontainer/setup-devcontainer.sh --render-shims; \
     /usr/bin/miosd harden --refresh-trust; \
     git -c safe.directory=/ctx -C /ctx rev-parse --verify 'HEAD^{commit}' > /usr/share/mios/source-revision; \
     if git -c safe.directory=/ctx -C /ctx diff --quiet --no-ext-diff HEAD -- \

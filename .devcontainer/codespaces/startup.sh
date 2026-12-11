@@ -39,8 +39,14 @@ wheelhouse=$(/usr/bin/mios-toml-get mcp wheelhouse)
 if [[ ! -x "$mcp_python" ]]; then
     sudo -n python3.13 -m venv "${mcp_python%/bin/python3}"
 fi
+# The wheelhouse is tracked only as its bundles (<wheelhouse>-N.tar): unpack them outside the checkout.
+wheel_dir=$(mktemp -d)
+trap 'rm -rf "$wheel_dir"' EXIT
+for bundle in "$root/$wheelhouse"-*.tar; do
+    tar -xf "$bundle" -C "$wheel_dir"
+done
 sudo -n "$mcp_python" -m pip install --quiet --disable-pip-version-check \
-    --no-index --find-links "$root/$wheelhouse" mcp uvicorn openai
+    --no-index --find-links "$wheel_dir/${wheelhouse##*/}" mcp uvicorn openai
 "$mcp_python" -c 'import mcp, uvicorn, openai'
 
 
