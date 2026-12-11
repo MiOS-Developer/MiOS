@@ -1640,28 +1640,51 @@ check_deploy_plane() {
     done
 
     if [[ -n "$ventoy_json" ]]; then
-        if ! grep -q "Fedora-Server.iso" "$ventoy_json" || ! grep -q "mios-kickstart.cfg" "$ventoy_json"; then
-            bad+="    ventoy.json: missing Fedora-Server.iso/mios-kickstart.cfg binding in kickstart section"$'\n'
+        # Ventoy's Auto Installation plugin key is "auto_install" (entries
+        # {image, template}); any other key is ignored at boot, so a binding is
+        # only real under it. Each ISO must be bound to its own template.
+        local vj_err _l
+        vj_err="$(python3 - "$ventoy_json" <<'PY' 2>&1 || true
+import json, sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception as e:
+    print(f"unparseable: {e}"); sys.exit(0)
+entries = data.get("auto_install") if isinstance(data, dict) else None
+if not isinstance(entries, list):
+    print('no "auto_install" plugin list (Ventoy ignores any other key)'); sys.exit(0)
+pairs = {(str(e.get("image", "")).rsplit("/", 1)[-1], str(e.get("template", "")).rsplit("/", 1)[-1])
+         for e in entries if isinstance(e, dict)}
+for iso, tpl in (("Fedora-Server.iso", "mios-kickstart.cfg"), ("MiOS.iso", "mios-oci-install.ks")):
+    if (iso, tpl) not in pairs:
+        print(f"auto_install does not bind {iso} to {tpl}")
+PY
+)"
+        if [[ -n "$vj_err" ]]; then
+            while IFS= read -r _l; do
+                bad+="    ventoy.json: ${_l}"$'\n'
+            done <<< "$vj_err"
         fi
     else
         echo "[98-drift-checks]   WARNING: ventoy.json not found, skipping ISO-kickstart binding check"
     fi
 
+    # Fedora major of every versioned Fedora Server ISO reference must equal the
+    # SSOT Fedora release, [versions].fedora (the base image's Fedora release;
+    # the {fedora_release} placeholder in base_image templates resolves to it).
     local toml="$ROOT/usr/share/mios/mios.toml"
-    local base_image_version
-    local base_image
-    base_image=$(grep -E '^[[:space:]]*base_image[[:space:]]*=' "$toml" | head -n1 | cut -d'"' -f2)
-    if [[ -n "$base_image" ]]; then
-        base_image_version=$(echo "$base_image" | grep -oE '[0-9]+$')
-        if [[ -n "$base_image_version" ]]; then
-            if [[ -f "$ks_file" ]]; then
-                if grep -oE 'Fedora-Server-[0-9]+' "$ks_file" | grep -qv "Fedora-Server-${base_image_version}" &>/dev/null; then
-                    local mismatched_version
-                    mismatched_version=$(grep -oE 'Fedora-Server-[0-9]+' "$ks_file" | head -n1)
-                    bad+="    kickstart/base_image: version mismatch (${mismatched_version} vs Fedora ${base_image_version})"$'\n'
-                fi
-            fi
-        fi
+    local fedora_ssot _ref _f
+    fedora_ssot="$(awk '/^\[/{s=($0=="[versions]")} s && /^[[:space:]]*fedora[[:space:]]*=/{sub(/[^"]*"/,""); sub(/".*/,""); print; exit}' "$toml" 2>/dev/null || true)"
+    if [[ ! "$fedora_ssot" =~ ^[0-9]+$ ]]; then
+        bad+="    mios.toml [versions].fedora = [${fedora_ssot}] is not a Fedora release number"$'\n'
+    else
+        for _f in "$ks_file" "$ventoy_json"; do
+            [[ -n "$_f" && -f "$_f" ]] || continue
+            while IFS= read -r _ref; do
+                [[ -z "$_ref" || "$_ref" == "Fedora-Server-${fedora_ssot}" ]] && continue
+                bad+="    ${_f##*/}: ${_ref} does not match [versions].fedora = ${fedora_ssot}"$'\n'
+            done < <(grep -oE 'Fedora-Server-[0-9]+' "$_f" 2>/dev/null | sort -u || true)
+        done
     fi
 
     if [[ -n "$bad" ]]; then

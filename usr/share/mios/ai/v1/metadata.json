@@ -1,9 +1,9 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4685,
+  "total_files_scanned": 4670,
   "total_metadata_entries": 3788,
   "total_hints": 3780,
-  "total_functions_indexed": 2980,
+  "total_functions_indexed": 2986,
   "total_related_links": 8135,
   "entries": [
     {
@@ -10940,6 +10940,7 @@
       "functions": [
         "load_renderer",
         "design_expected",
+        "panel_glass_expected",
         "RenderTests"
       ],
       "doc": null,
@@ -11485,9 +11486,13 @@
         "TestPanelPlaces",
         "TestTerminalStrip",
         "TestFillMode",
+        "TestPanelResize",
+        "TestPortalGlass",
+        "TestPortalPage",
         "TestChatAnswers",
         "TestBrowserFeatures",
         "TestWebAssistants",
+        "TestZenPortal",
         "TestGate",
         "TestStage"
       ],
@@ -33201,6 +33206,7 @@
       "functions": [
         "render",
         "ui_tokens",
+        "panel_glass",
         "motion_tokens",
         "portal_links",
         "terminal",
@@ -47526,7 +47532,7 @@
     },
     {
       "path": "usr/share/mios/ventoy/mios-oci-install.ks",
-      "hint": "Path-B OFFLINE immutable-bootc Anaconda kickstart -- its %post mounts the MiOS-Repo brain partition and finally calls the real tools/install.sh (role bootc-baremetal-disk-installer), which runs `bootc install to-disk --transport oci-archive` from the staged /mnt/mios-repo/mios-latest.tar (zero-network). This deploys the REAL immutable ghcr.io/mios-dev/mios image, unlike the sibling mutable-Fedora mios-kickstart.cfg (that stays a separate deploy MODE). No clearpart/%packages here on purpose: the OS is laid down by bootc, not by an Anaconda package transaction.",
+      "hint": "Path-B OFFLINE immutable-bootc Anaconda kickstart -- its %post mounts the MiOS-Repo brain partition and finally calls the real tools/install.sh (role bootc-baremetal-disk-installer), which runs `bootc install to-disk --transport oci-archive` from the archive staged on MiOS-Data at [field.data_partition].image_archive, falling back to the legacy /mnt/mios-repo/mios-latest.tar (zero-network). This deploys the REAL immutable ghcr.io/mios-dev/mios image, unlike the sibling mutable-Fedora mios-kickstart.cfg (that stays a separate deploy MODE). No clearpart/%packages here on purpose: the OS is laid down by bootc, not by an Anaconda package transaction.",
       "related": [
         "tools/install.sh",
         "usr/libexec/mios/mios-stage-oci-archive",
