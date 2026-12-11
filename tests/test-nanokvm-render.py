@@ -206,6 +206,8 @@ class RenderTests(unittest.TestCase):
         suffix = STATUS["MagicDNSSuffix"].strip(".")
         self.assertEqual(servers[0]["url"], f"https://ai.{suffix}/mcp")
         self.assertEqual(servers[0]["auth"], "portal")
+        self.assertEqual(servers[1]["name"], "computer")
+        self.assertEqual(servers[1]["url"], f"https://ai.{suffix}/mcp/computer")
 
     def test_negative_mcp_server_without_table_or_bad_address_refused(self):
         import copy

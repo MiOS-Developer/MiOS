@@ -123,11 +123,12 @@ def mcp_servers(merged, status):
         if address.startswith("svc:"):
             if not suffix:
                 continue                  # no tailnet view: the server is left out, not guessed
-            url = f"https://{address[4:]}.{suffix}/mcp"
+            label, _, path = address[4:].partition("/")
+            url = f"https://{label}.{suffix}/{path or 'mcp'}"
         elif address.startswith("https://"):
             url = address
         else:
-            raise SystemExit(f"[nanokvm.ai_mode.mcp.{name}].address must be svc:<label> or https://...")
+            raise SystemExit(f"[nanokvm.ai_mode.mcp.{name}].address must be svc:<label>[/path] or https://...")
         out.append({"name": name, "url": url, "auth": spec.get("auth", "portal"), "note": spec.get("note", "")})
     return out
 

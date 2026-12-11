@@ -4051,6 +4051,9 @@ nanokvm.ai_mode.mcp.servers  MIOS_NANOKVM_AI_MODE_MCP_SERVERS
 nanokvm.ai_mode.mcp.mios.address  MIOS_NANOKVM_AI_MODE_MCP_MIOS_ADDRESS
 nanokvm.ai_mode.mcp.mios.auth  MIOS_NANOKVM_AI_MODE_MCP_MIOS_AUTH
 nanokvm.ai_mode.mcp.mios.note  MIOS_NANOKVM_AI_MODE_MCP_MIOS_NOTE
+nanokvm.ai_mode.mcp.computer.address  MIOS_NANOKVM_AI_MODE_MCP_COMPUTER_ADDRESS
+nanokvm.ai_mode.mcp.computer.auth  MIOS_NANOKVM_AI_MODE_MCP_COMPUTER_AUTH
+nanokvm.ai_mode.mcp.computer.note  MIOS_NANOKVM_AI_MODE_MCP_COMPUTER_NOTE
 guacamole.connections  MIOS_GUACAMOLE_CONNECTIONS
 guacamole.runtime_dir  MIOS_GUACAMOLE_RUNTIME_DIR
 guacamole.template_mount  MIOS_GUACAMOLE_TEMPLATE_MOUNT

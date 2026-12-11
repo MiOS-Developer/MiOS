@@ -10519,11 +10519,17 @@ connect_timeout_s = 5
 # tmux-MCP tools, tasks, goals, loops, skills and commands. A tool that changes anything needs the operator's yes
 # each time (the shell policy's confirm), and tools about passwords, secrets, tokens or keys are refused.
 [nanokvm.ai_mode.mcp]
-servers = ["mios"]
+servers = ["mios", "computer"]
 [nanokvm.ai_mode.mcp.mios]
-address = "svc:ai"                       # svc:<label> -> https://<label>.<tailnet>/mcp, or a full https:// URL
+address = "svc:ai"                       # svc:<label>[/path] -> https://<label>.<tailnet>/<path, default mcp>, or a full https:// URL
 auth = "portal"                          # "portal" (MiOS Portal sign-in) | "none"
 note = "MiOS-MCP on the MiOS node: shell, files, services, terminal_* tmux, tasks, goals, loops, skills, agents"
+# The node's desktop and browser control ([mcp.gateway.backends].computer): its own Portal token, so allowing the tools
+# above never also allows clicking and typing on the node's desktop.
+[nanokvm.ai_mode.mcp.computer]
+address = "svc:ai/mcp/computer"
+auth = "portal"
+note = "Computer and browser use on the MiOS node's desktop (screens, apps, browser)"
 
 [guacamole]
 connections         = true               # false = render no connections (the login still renders)
