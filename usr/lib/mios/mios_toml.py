@@ -741,6 +741,90 @@ def vendor_tree(root):
     frag_dir = os.environ.get("MIOS_VENDOR_TOML_D") or os.path.join(root, "usr", "lib", "mios", "mios.d")
     return load_merged([vendor] + _frags(frag_dir))
 
+VENDORED_DIR = "usr/share/mios/vendored"   # tracked only as its bundles (*.tar); the image overlay unpacks them
+_BUNDLE_SHA = {}
+
+def _vendored_cache(root):
+    """$XDG_CACHE_HOME (else ~/.cache)/mios/vendored, or a per-uid temp dir when that is unwritable or inside the
+    tree: unpacked members never land in a checkout below "/"."""
+    import tempfile
+    tree = os.path.realpath(root)
+    for cand in (os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "mios", "vendored"),
+                 os.path.join(tempfile.gettempdir(), f"mios-vendored-{os.getuid()}")):
+        if tree != os.path.sep and os.path.commonpath([os.path.realpath(cand), tree]) == tree:
+            continue
+        try:
+            os.makedirs(cand, mode=0o700, exist_ok=True)
+        except OSError:
+            continue
+        if os.access(cand, os.W_OK):
+            return cand
+    raise OSError(f"no writable cache dir outside {root} for vendored members")
+
+def _sha256_of(fh):
+    import hashlib
+    h = hashlib.sha256()
+    for chunk in iter(lambda: fh.read(1 << 20), b""):
+        h.update(chunk)
+    return h.hexdigest()
+
+def _sha256_path(path):
+    with open(path, "rb") as fh:
+        return _sha256_of(fh)
+
+def vendored_member(root, rel):
+    """The path of vendored file rel (tree-relative, e.g. usr/share/mios/vendored/fonts/geist-nerd.zip) under root.
+
+    A loose file (an image, where 01-system-files-overlay.sh unpacked the bundles, or a checkout after
+    mios-mcp-server --install-native) is returned as is. Otherwise the member is read from the
+    usr/share/mios/vendored/*.tar bundle that holds it into a cache keyed by that bundle's sha256
+    (_vendored_cache), so a rebuilt bundle never serves a stale member; a cached copy is served only
+    when its sha256 matches the member's. Raises FileNotFoundError naming
+    the member when rel leaves the tree, is not under the vendored dir, or no bundle holds it as a file."""
+    import hashlib
+    import shutil
+    import tarfile
+    import tempfile
+    rel = os.path.normpath(str(rel).replace("\\", "/").lstrip("/")).replace(os.sep, "/")
+    if rel == ".." or rel.startswith("../"):
+        raise FileNotFoundError(f"{rel}: leaves the tree")
+    loose = os.path.join(root, *rel.split("/"))
+    if os.path.isfile(loose):
+        return loose
+    member = rel[len(VENDORED_DIR) + 1:] if rel.startswith(VENDORED_DIR + "/") else ""
+    if not member:
+        raise FileNotFoundError(f"{rel}: not a file in the tree and not a member under {VENDORED_DIR}/")
+    vdir = os.path.join(root, *VENDORED_DIR.split("/"))
+    for bundle in sorted(glob.glob(os.path.join(glob.escape(vdir), "*.tar"))):
+        with tarfile.open(bundle) as tf:
+            info = next((i for i in tf.getmembers() if i.name == member and i.isreg()), None)
+            if info is None:
+                continue
+            st = os.stat(bundle)
+            key = (os.path.realpath(bundle), st.st_size, st.st_mtime_ns, st.st_ino)
+            if key not in _BUNDLE_SHA:   # memoised per process: hashing a bundle reads all of it
+                with open(bundle, "rb") as fh:
+                    _BUNDLE_SHA[key] = hashlib.sha256(fh.read()).hexdigest()
+            dest = os.path.join(_vendored_cache(root), _BUNDLE_SHA[key][:32], *member.split("/"))
+            # A cached copy is trusted only when its sha256 equals the member's: the cache sits in a
+            # user-writable dir, and a same-size truncation or edit must not be served.
+            want = _sha256_of(tf.extractfile(info))
+            if not (os.path.isfile(dest) and _sha256_path(dest) == want):
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dest), prefix=".member.")
+                try:
+                    with os.fdopen(fd, "wb") as out:
+                        shutil.copyfileobj(tf.extractfile(info), out, 1 << 20)
+                    if _sha256_path(tmp) != want:
+                        raise OSError(f"vendored member {member}: extracted copy does not match {bundle}")
+                    os.chmod(tmp, 0o644)
+                    os.replace(tmp, dest)
+                finally:
+                    if os.path.exists(tmp):
+                        os.unlink(tmp)
+            return dest
+    raise FileNotFoundError(f"vendored member {member} is in no bundle under {vdir}")
+
 def write_atomic(path, text, *, mode=None):
     """Atomically replace text; preserve the existing mode unless explicitly supplied."""
     import stat

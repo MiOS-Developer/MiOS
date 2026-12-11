@@ -1027,9 +1027,15 @@ def checked_path(root: str, path: str, what: str, *, fhs: bool = False) -> str:
 
 def checked_tree_file(root: str, path: str, what: str, *, fhs: bool = False) -> str:
     target = checked_path(root, path, what, fhs=fhs)
-    if not os.path.isfile(target):
-        raise SpecError(what, "source is not a file in the tree")
-    return target
+    if os.path.isfile(target):
+        return target
+    rel = os.path.relpath(target, root).replace(os.sep, "/")
+    if rel.startswith(mios_toml.VENDORED_DIR + "/"):   # tracked only inside a vendored bundle: read it from there
+        try:
+            return mios_toml.vendored_member(root, rel)
+        except FileNotFoundError as exc:
+            raise SpecError(what, f"source is not a file in the tree ({exc})") from None
+    raise SpecError(what, "source is not a file in the tree")
 
 
 def _rel(path: str, what: str, *, system_drive: bool = False) -> str:
