@@ -1422,21 +1422,30 @@ test_soft_mode_not_committed() {
 test_oci_archive_path() {
     log "Testing check_oci_archive_path"
     local stage_script="${ROOT}/usr/libexec/mios/mios-stage-oci-archive"
-    local orig_val
-    orig_val="$(cat "$stage_script")"
-    rm -f "$stage_script"
-    echo "$orig_val" > "$stage_script"
-    sed -i 's/mios-latest\.tar/mios-mismatched-name\.tar/g' "$stage_script"
+    local bak; bak="$(mktemp)"
+    cp -p "$stage_script" "$bak"
 
-    if MIOS_DRIFT_ROOT="$ROOT" MIOS_DRIFT_CHECK_ROOT="$ROOT" bash "${ROOT}/automation/98-drift-checks.sh" check_oci_archive_path >/dev/null 2>&1; then
-        rm -f "$stage_script"
-        echo "$orig_val" > "$stage_script"
-        die "Check_oci_archive_path passed despite producer/consumer path mismatch"
+    # Realistic regression: the producer drops the SSOT key read and writes the legacy
+    # MiOS-Repo tar literally. The key name survives only in a comment and a message.
+    sed -i -e 's|^ARCHIVE_REL="$(ssot_field_data image_archive)"$|ARCHIVE_REL="mios-latest.tar"  # was [field.data_partition].image_archive|' \
+        -e 's|^DEST_TAR="$DATA_MP/$ARCHIVE_REL"$|DEST_TAR="/mnt/mios-repo/mios-latest.tar"|' "$stage_script"
+    if cmp -s "$stage_script" "$bak"; then
+        mv -f "$bak" "$stage_script"
+        die "test_oci_archive_path: the planted defect did not apply -- the stager's key read or write line moved"
     fi
 
-    rm -f "$stage_script"
-    echo "$orig_val" > "$stage_script"
-    _neg_gate check_oci_archive_path || die "Check_oci_archive_path failed after restoration"
+    _neg_gate check_oci_archive_path && {
+        mv -f "$bak" "$stage_script"
+        die "check_oci_archive_path passed though the producer writes a literal /mnt/mios-repo tar without reading the key"
+    }
+    if [[ "$_NEG_GATE_OUT" != *"mios-stage-oci-archive does not read [field.data_partition].image_archive"* \
+       || "$_NEG_GATE_OUT" != *"literal archive path /mnt/mios-repo/mios-latest.tar"* ]]; then
+        mv -f "$bak" "$stage_script"
+        die "check_oci_archive_path failed without naming the dropped key read and the literal path: $_NEG_GATE_OUT"
+    fi
+
+    mv -f "$bak" "$stage_script"
+    _neg_gate check_oci_archive_path || die "check_oci_archive_path failed after restoration: $_NEG_GATE_OUT"
     log "Test_oci_archive_path negative test passed"
 }
 

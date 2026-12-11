@@ -4771,6 +4771,16 @@ panes = ["chat", "controls"]
 arrangement = "float"
 preview_interval_ms = 1000
 screenshot_quality = 60
+[nanokvm.ai_mode.terminal]
+enabled = true
+nodes = []
+user = "mios-editor"
+port = 0
+command = ["/usr/libexec/mios/mios-terminal"]
+identity = "/etc/mios/nanokvm-term/id_ed25519"
+known_hosts = "/etc/mios/nanokvm-term/known_hosts"
+host_key_policy = "accept-new"
+connect_timeout_s = 5
 [guacamole]
 connections = true
 runtime_dir = "mios-guacamole"
@@ -9160,6 +9170,13 @@ label = "MiOS-Repo"
 label = "MiOS-Data"
 min_disk_gb = 512
 image_archive = "images/mios-latest.tar"
+[field.mirrors]
+dnf_enable = true
+dnf_dir = "dnf"
+flatpak_enable = true
+flatpak_dir = "flatpak"
+pip_enable = true
+pip_dir = "pip"
 [field.memtest]
 version = "9.10"
 url = "https://memtest.org/download"

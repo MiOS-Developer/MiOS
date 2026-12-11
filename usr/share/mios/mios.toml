@@ -20815,6 +20815,23 @@ min_disk_gb        = 512
 # first; media staged before this key existed still carry <MiOS-Repo>/mios-latest.tar.
 image_archive      = "images/mios-latest.tar"
 
+# Offline package mirrors inside the MiOS-Data volume (ADR-0008 D4, task_241). `stage` and
+# `update` (installation/mios-common.{sh,ps1}) fill each enabled mirror into its <name>_dir,
+# relative to the MiOS-Data root, from this file's own lists, and stamp its status and count
+# into MiOS-Data/manifest.json:
+#   dnf     -- the enabled [packages].sections (with requires_sections): dnf download
+#              --resolve --alldeps, then createrepo_c
+#   flatpak -- [desktop].flatpaks (a "remote:" prefix is dropped): flatpak create-usb
+#   pip     -- the files [packages.ai].python_requirements names: pip download -d
+# A missing tool, list or key is a named skip in the manifest, never a failed stage.
+[field.mirrors]
+dnf_enable         = true
+dnf_dir            = "dnf"
+flatpak_enable     = true
+flatpak_dir        = "flatpak"
+pip_enable         = true
+pip_dir            = "pip"
+
 # The memory test: `installation/field-image.sh memtest` writes it as a small image of its
 # own, `field-image.sh build` adds it to the field drive. The EFI program is taken from
 # <url>/v<version>/mt86plus_<version>.binaries.zip; its checksum is compared with sha256 and
