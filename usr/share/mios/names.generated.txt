@@ -14199,6 +14199,7 @@ drift.generated_ceilings.legibility.max_libexec_verbs  MIOS_DRIFT_GENERATED_CEIL
 drift.generated_ceilings.legibility.max_shell_lines  MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_SHELL_LINES
 drift.generated_ceilings.legibility.max_ps_lines  MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_PS_LINES
 drift.generated_ceilings.legibility.max_tooling_python_lines  MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_TOOLING_PYTHON_LINES
+drift.generated_ceilings.ci.max_exempt_suites  MIOS_DRIFT_GENERATED_CEILINGS_CI_MAX_EXEMPT_SUITES
 drift.generated_ceilings.laws.projection_registry.max_exempt  MIOS_DRIFT_GENERATED_CEILINGS_LAWS_PROJECTION_REGISTRY_MAX_EXEMPT
 drift.budget_keys.required  MIOS_DRIFT_BUDGET_KEYS_REQUIRED
 drift.budget_keys.unconsumed  MIOS_DRIFT_BUDGET_KEYS_UNCONSUMED
@@ -14633,6 +14634,7 @@ ci.exempt.tests/drift-parity.sh  MIOS_CI_EXEMPT_TESTS_DRIFT_PARITY_SH
 ci.exempt.tests/test-directory-dispatch.sh  MIOS_CI_EXEMPT_TESTS_TEST_DIRECTORY_DISPATCH_SH
 ci.exempt.tests/test-expand-from.py  MIOS_CI_EXEMPT_TESTS_TEST_EXPAND_FROM_PY
 ci.exempt.tests/test-reflection.py  MIOS_CI_EXEMPT_TESTS_TEST_REFLECTION_PY
+ci.exempt.tests/test-code-server-bake.py  MIOS_CI_EXEMPT_TESTS_TEST_CODE_SERVER_BAKE_PY
 ci.fixture_helpers.tests/fixtures/mios-rdp/cap-meter.sh  MIOS_CI_FIXTURE_HELPERS_TESTS_FIXTURES_MIOS_RDP_CAP_METER_SH
 ci.fixture_helpers.tests/fixtures/mios-rdp/e2e.sh  MIOS_CI_FIXTURE_HELPERS_TESTS_FIXTURES_MIOS_RDP_E2E_SH
 ci.fixture_helpers.tests/fixtures/mios-rdp/meter.sh  MIOS_CI_FIXTURE_HELPERS_TESTS_FIXTURES_MIOS_RDP_METER_SH
