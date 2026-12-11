@@ -487,7 +487,28 @@ pub fn config(ssot: &Ssot) -> Result<Config, String> {
             if !known(name) {
                 return Err(format!("{at} is not an [agent_cli].tools row"));
             }
-            let paths = texts(t, name, "[ide.agents.state]")?;
+            // A row that keeps its sign-in in another row's files (claude-cloud is the claude
+            // CLI) names that row's list -- `"${MIOS_IDE_AGENTS_STATE_CLAUDE}"` -- so the paths
+            // are declared once. Only a list row can be named, so a reference never chains.
+            let listed = match t.get(name) {
+                Some(Value::String(raw)) => {
+                    mios_resolver::expand::sole_reference(raw)
+                        .and_then(|target| {
+                            t.iter().find(|(other, v)| {
+                                v.is_array()
+                                    && mios_resolver::names::canonical_name(&format!(
+                                        "ide.agents.state.{other}"
+                                    )) == target
+                            })
+                        })
+                        .map(|(other, _)| other.clone())
+                        .ok_or_else(|| {
+                            format!("{at} = {raw:?} must be a list of paths or name another row's list (\"${{MIOS_IDE_AGENTS_STATE_<ROW>}}\")")
+                        })?
+                }
+                _ => name.clone(),
+            };
+            let paths = texts(t, &listed, "[ide.agents.state]")?;
             for p in &paths {
                 home_relative(p, &at)?;
             }
@@ -1716,6 +1737,16 @@ endpoint = "http://localhost:9/v1"
     }
 
     #[test]
+    fn a_row_that_names_another_rows_state_shares_its_paths() {
+        let cfg = config(&with(
+            "[ide.agents.state]\nalpha-cloud = \"${MIOS_IDE_AGENTS_STATE_ALPHA}\"\n",
+        ))
+        .unwrap();
+        assert_eq!(cfg.state["alpha-cloud"], cfg.state["alpha"]);
+        assert_eq!(cfg.state["alpha"], [".alpha/", ".alpha.json"]);
+    }
+
+    #[test]
     fn unknown_names_are_refused() {
         for edit in [
             "[ide.agents]\ntools = [\"nope\"]\n",
@@ -1724,6 +1755,8 @@ endpoint = "http://localhost:9/v1"
             "[ide.agents.recipes]\nnope = { method = \"image\" }\n",
             "[ide.agents.state]\nnope = [\".x/\"]\n",
             "[ide.agents.state]\nalpha = [\"../escape/\"]\n",
+            "[ide.agents.state]\nalpha-cloud = \"${MIOS_IDE_AGENTS_STATE_NOPE}\"\n",
+            "[ide.agents.state]\nalpha-cloud = \"${MIOS_IDE_AGENTS_STATE_ALPHA}/x\"\n",
             "[ide.agents]\nlocal = { nope = \"--x\" }\n",
             "[ide.agents]\nexport = [\"VENDOR_API_KEY\"]\n",
         ] {
