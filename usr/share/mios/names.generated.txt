@@ -2181,6 +2181,7 @@ browser.zen.global_menu  MIOS_BROWSER_ZEN_GLOBAL_MENU
 browser.zen.compact_height_ratio  MIOS_BROWSER_ZEN_COMPACT_HEIGHT_RATIO
 browser.zen.ai_sidebar_width_px  MIOS_BROWSER_ZEN_AI_SIDEBAR_WIDTH_PX
 browser.zen.ai_sidebar_peek_px  MIOS_BROWSER_ZEN_AI_SIDEBAR_PEEK_PX
+browser.zen.autoconfig_file  MIOS_BROWSER_ZEN_AUTOCONFIG_FILE
 browser.flags.firefox.tab  MIOS_BROWSER_FLAGS_FIREFOX_TAB
 browser.flags.firefox.window  MIOS_BROWSER_FLAGS_FIREFOX_WINDOW
 browser.flags.firefox.new-window  MIOS_BROWSER_FLAGS_FIREFOX_NEW_WINDOW
@@ -9350,7 +9351,6 @@ wsl2.kernel.store_dir  MIOS_WSL2_KERNEL_STORE_DIR
 wsl2.kernel.build_lock  MIOS_WSL2_KERNEL_BUILD_LOCK
 wsl2.kernel.lock_retry_seconds  MIOS_WSL2_KERNEL_LOCK_RETRY_SECONDS
 wsl2.kernel.jobs  MIOS_WSL2_KERNEL_JOBS
-wsl2.kernel.device_alias  MIOS_WSL2_KERNEL_DEVICE_ALIAS
 wsl2.kernel.udev_rule  MIOS_WSL2_KERNEL_UDEV_RULE
 wsl2.kernel.load_unit  MIOS_WSL2_KERNEL_LOAD_UNIT
 wsl2.kernel.desktop_unit  MIOS_WSL2_KERNEL_DESKTOP_UNIT
@@ -13603,7 +13603,6 @@ field.memtest.label  MIOS_FIELD_MEMTEST_LABEL
 field.memtest.size_mb  MIOS_FIELD_MEMTEST_SIZE_MB
 field.image.size_mb  MIOS_FIELD_IMAGE_SIZE_MB
 field.image.repo_mb  MIOS_FIELD_IMAGE_REPO_MB
-field.image.label  MIOS_FIELD_IMAGE_LABEL
 field.image.ventoy_version  MIOS_FIELD_IMAGE_VENTOY_VERSION
 field.image.ventoy_url  MIOS_FIELD_IMAGE_VENTOY_URL
 field.image.ventoy_sha256  MIOS_FIELD_IMAGE_VENTOY_SHA256
@@ -13868,8 +13867,6 @@ ssh.host_ca.key_file  MIOS_SSH_HOST_CA_KEY_FILE
 ssh.host_ca.host_key_file  MIOS_SSH_HOST_CA_HOST_KEY_FILE
 ssh.host_ca.host_cert_file  MIOS_SSH_HOST_CA_HOST_CERT_FILE
 ssh.host_ca.sshd_dropin  MIOS_SSH_HOST_CA_SSHD_DROPIN
-ssh.host_ca.known_hosts_file  MIOS_SSH_HOST_CA_KNOWN_HOSTS_FILE
-ssh.host_ca.ssh_config_dropin  MIOS_SSH_HOST_CA_SSH_CONFIG_DROPIN
 ssh.host_ca.hostname_glob  MIOS_SSH_HOST_CA_HOSTNAME_GLOB
 ssh.host_ca.trusted_tags  MIOS_SSH_HOST_CA_TRUSTED_TAGS
 ssh.host_ca.validity_s  MIOS_SSH_HOST_CA_VALIDITY_S
@@ -13877,7 +13874,6 @@ ssh.host_ca.renew_before_s  MIOS_SSH_HOST_CA_RENEW_BEFORE_S
 ssh.host_ca.max_header_bytes  MIOS_SSH_HOST_CA_MAX_HEADER_BYTES
 ssh.host_ca.max_body_bytes  MIOS_SSH_HOST_CA_MAX_BODY_BYTES
 ssh.host_ca.read_timeout_s  MIOS_SSH_HOST_CA_READ_TIMEOUT_S
-ssh.mesh.known_hosts_file  MIOS_SSH_MESH_KNOWN_HOSTS_FILE
 ssh.mesh.ssh_config_dropin  MIOS_SSH_MESH_SSH_CONFIG_DROPIN
 ssh.mesh.hosts  MIOS_SSH_MESH_HOSTS
 ssh.mesh.key_type  MIOS_SSH_MESH_KEY_TYPE
@@ -14474,6 +14470,7 @@ desktop.portal.gecko.source_repo  MIOS_DESKTOP_PORTAL_GECKO_SOURCE_REPO
 desktop.portal.gecko.phase_script  MIOS_DESKTOP_PORTAL_GECKO_PHASE_SCRIPT
 desktop.portal.gecko.home_url  MIOS_DESKTOP_PORTAL_GECKO_HOME_URL
 desktop.portal.gecko.newtab_url  MIOS_DESKTOP_PORTAL_GECKO_NEWTAB_URL
+desktop.portal.gecko.home_url_windows  MIOS_DESKTOP_PORTAL_GECKO_HOME_URL_WINDOWS
 desktop.portal.gecko.chat_url  MIOS_DESKTOP_PORTAL_GECKO_CHAT_URL
 desktop.portal.gecko.pipewire_camera  MIOS_DESKTOP_PORTAL_GECKO_PIPEWIRE_CAMERA
 desktop.portal.gecko.layout.vertical_tabs  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_VERTICAL_TABS
@@ -14496,12 +14493,19 @@ desktop.portal.gecko.layout.term_enabled  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_TERM_
 desktop.portal.gecko.layout.term_share  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_TERM_SHARE
 desktop.portal.gecko.layout.term_min_height_px  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_TERM_MIN_HEIGHT_PX
 desktop.portal.gecko.layout.term_port_key  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_TERM_PORT_KEY
+desktop.portal.gecko.layout.term_port_key_windows  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_TERM_PORT_KEY_WINDOWS
 desktop.portal.gecko.layout.fill_mode_default  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_FILL_MODE_DEFAULT
 desktop.portal.gecko.layout.fill_key  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_FILL_KEY
 desktop.portal.gecko.layout.panel_resizable  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_PANEL_RESIZABLE
 desktop.portal.gecko.layout.uidensity  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_UIDENSITY
 desktop.portal.gecko.layout.hide_window_controls  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_HIDE_WINDOW_CONTROLS
 desktop.portal.gecko.layout.transparent_content  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_TRANSPARENT_CONTENT
+desktop.portal.gecko.layout.window_grip_top_px  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_WINDOW_GRIP_TOP_PX
+desktop.portal.gecko.layout.window_grip_width_px  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_WINDOW_GRIP_WIDTH_PX
+desktop.portal.gecko.layout.window_grip_height_px  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_WINDOW_GRIP_HEIGHT_PX
+desktop.portal.gecko.layout.window_grip_bar_width_px  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_WINDOW_GRIP_BAR_WIDTH_PX
+desktop.portal.gecko.layout.window_grip_bar_height_px  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_WINDOW_GRIP_BAR_HEIGHT_PX
+desktop.portal.gecko.layout.window_grip_bar_opacity_pct  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_WINDOW_GRIP_BAR_OPACITY_PCT
 desktop.portal.gecko.policies.disable_app_update  MIOS_DESKTOP_PORTAL_GECKO_POLICIES_DISABLE_APP_UPDATE
 desktop.portal.gecko.policies.disable_telemetry  MIOS_DESKTOP_PORTAL_GECKO_POLICIES_DISABLE_TELEMETRY
 desktop.portal.gecko.policies.disable_studies  MIOS_DESKTOP_PORTAL_GECKO_POLICIES_DISABLE_STUDIES
@@ -14514,6 +14518,7 @@ desktop.portal.gecko.ai.page_tools  MIOS_DESKTOP_PORTAL_GECKO_AI_PAGE_TOOLS
 desktop.portal.gecko.ai.memories  MIOS_DESKTOP_PORTAL_GECKO_AI_MEMORIES
 desktop.portal.gecko.ai.chat_enabled  MIOS_DESKTOP_PORTAL_GECKO_AI_CHAT_ENABLED
 desktop.portal.gecko.ai.web_assistants  MIOS_DESKTOP_PORTAL_GECKO_AI_WEB_ASSISTANTS
+desktop.portal.gecko.ai.builtin_models  MIOS_DESKTOP_PORTAL_GECKO_AI_BUILTIN_MODELS
 desktop.portal.gecko.ai.search_suggestions  MIOS_DESKTOP_PORTAL_GECKO_AI_SEARCH_SUGGESTIONS
 desktop.portal.gecko.ai.chat_shortcuts  MIOS_DESKTOP_PORTAL_GECKO_AI_CHAT_SHORTCUTS
 desktop.portal.gecko.ai.page_chars  MIOS_DESKTOP_PORTAL_GECKO_AI_PAGE_CHARS
@@ -14560,7 +14565,6 @@ desktop.launchers.mios-svc-forge.categories  MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_FOR
 desktop.launchers.mios-svc-forge.keywords  MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_FORGE_KEYWORDS
 desktop.launchers.mios-svc-forge.ai_hint  MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_FORGE_AI_HINT
 desktop.launchers.mios-svc-guacamole.port_key  MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_GUACAMOLE_PORT_KEY
-desktop.launchers.mios-svc-guacamole.path  MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_GUACAMOLE_PATH
 desktop.launchers.mios-svc-guacamole.title  MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_GUACAMOLE_TITLE
 desktop.launchers.mios-svc-guacamole.generic_name  MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_GUACAMOLE_GENERIC_NAME
 desktop.launchers.mios-svc-guacamole.comment  MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_GUACAMOLE_COMMENT
@@ -15134,6 +15138,7 @@ desktop.dock.expand_ms  MIOS_DESKTOP_DOCK_EXPAND_MS
 desktop.dock.label_lines  MIOS_DESKTOP_DOCK_LABEL_LINES
 desktop.dock.label_min_font_px  MIOS_DESKTOP_DOCK_LABEL_MIN_FONT_PX
 desktop.dock.tooltip_delay_ms  MIOS_DESKTOP_DOCK_TOOLTIP_DELAY_MS
+desktop.dock.reorder_idle_ms  MIOS_DESKTOP_DOCK_REORDER_IDLE_MS
 desktop.dock.capture.border_glow.enabled  MIOS_DESKTOP_DOCK_CAPTURE_BORDER_GLOW_ENABLED
 desktop.dock.capture.border_glow.color  MIOS_DESKTOP_DOCK_CAPTURE_BORDER_GLOW_COLOR
 desktop.dock.capture.border_glow.width_px  MIOS_DESKTOP_DOCK_CAPTURE_BORDER_GLOW_WIDTH_PX
