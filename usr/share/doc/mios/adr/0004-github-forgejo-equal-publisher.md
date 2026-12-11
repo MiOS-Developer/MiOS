@@ -8,7 +8,7 @@ date: 2026-07-12
 deciders: [operator, ai-pair]
 tags: [ci, release, topology, publishing, capacity, registry]
 laws: [3, 4, 12]
-ssot_keys: [build.rechunk_max_layers, build.bake_groups, build.curl_trigger_fallback]
+ssot_keys: [build.rechunk_max_layers, build.bake.groups, build.curl_trigger_fallback]
 related_ws: [WS-RELTOP]
 supersedes: []
 superseded_by: []

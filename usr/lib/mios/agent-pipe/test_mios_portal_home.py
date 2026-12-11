@@ -399,6 +399,76 @@ globalThis.fetch = async (url, o) => { sent.push(JSON.parse(o.body).messages.map
         self.assertIsNone(ide["browser"], "the route is off in the fixture: the tunnel is the way in")
         self.assertNotIn("password", json.dumps(ide).lower())
 
+    def test_nanokvm_ssot_reaches_the_browser_without_its_account_or_config_path(self):
+        merged = _vendor()
+        ssot = portal_home.ssot_facts(merged, portal_home.home_config(merged))
+        kvm, ai = merged["nanokvm"], merged["nanokvm"]["ai_mode"]
+        self.assertEqual(ssot["nanokvm"], {"title": ai["title"], "port": ai["port"], "devices": kvm["devices"]})
+        blob = json.dumps(ssot["nanokvm"])
+        for needle in (kvm["ssh_user"], kvm["config_path"], "ssh_user", "config_path", "auth"):
+            self.assertNotIn(needle, blob, needle)
+        off = {**merged, "nanokvm": {**kvm, "enabled": False}}
+        self.assertEqual(portal_home.ssot_facts(off, portal_home.home_config(off))["nanokvm"]["devices"], [])
+
+    @staticmethod
+    def _kvm_facts():
+        return {"request": {"host": "mios-1.tail1234.ts.net"},
+                "ssot": {"peers": [], "nanokvm": {"title": "MiOS AI Mode", "port": 5000, "devices": ["mios-nanokvm-pro", "kvm-away"]}},
+                "probes": {"host": {"host": "mios-1"}, "tailnet": {"suffix": "tail1234.ts.net",
+                           "self": {"name": "mios-1", "dns_name": "mios-1.tail1234.ts.net", "os": "linux", "tags": [], "address": ""},
+                           "peers": [{"name": "mios-nanokvm-pro", "dns_name": "", "os": "linux", "tags": [], "online": True,
+                                      "address": "100.64.0.77"},
+                                     {"name": "mios-2", "dns_name": "mios-2.tail1234.ts.net", "os": "linux", "tags": [],
+                                      "online": True, "address": "100.64.0.2"}]}}}
+
+    def test_a_nanokvm_device_gets_its_ai_mode_and_viewer_pages_and_no_miosd_call(self):
+        calls = []
+
+        async def run(argv, timeout):
+            calls.append(argv)
+            return -1, b""
+
+        facts = self._kvm_facts()
+        merged = {"terminal": {"sessions": {"program": "/usr/bin/miosd"}}}
+        roles = {h["name"]: h["role"] for h in portal_home.host_index(facts)}
+        self.assertEqual(roles, {"mios-1": "node", "mios-nanokvm-pro": "device", "mios-2": "node", "kvm-away": "device"},
+                         "a device off the tailnet is still listed, by name")
+        out = _run(portal_home.desktop_facts(facts, "mios-nanokvm-pro", merged, 3.0, run=run))
+        self.assertEqual(calls, [], "a NanoKVM is no MiOS node: miosd is never asked")
+        self.assertEqual(out["state"], "ok")
+        self.assertIsNone(out["windows"])
+        self.assertEqual([(t["label"], t["web"]) for t in out["targets"]],
+                         [("MiOS AI Mode", "https://100.64.0.77:5000/"), ("NanoKVM viewer", "https://100.64.0.77/")])
+        self.assertTrue(all("self-signed certificate" in t["note"] for t in out["targets"]))
+        self.assertTrue(all(t["browser"] is None and t["app"] is None for t in out["targets"]))
+        self.assertEqual([t["id"] for t in out["catalogue"]["transports"]], ["ai-mode", "viewer"])
+        away = _run(portal_home.desktop_facts(facts, "kvm-away", merged, 3.0, run=run))
+        self.assertEqual([t["web"] for t in away["targets"]], ["https://kvm-away:5000/", "https://kvm-away/"])
+        self.assertEqual(calls, [])
+        # Its Portal is never probed: it has none.
+        ssot = {"serve": {"enabled": False, "routes": {}}, "ports": {"agent_pipe": 8640}, "node_os": ["linux"], "host_tags": [],
+                "nanokvm": facts["ssot"]["nanokvm"]}
+        self.assertEqual(list(portal_home.portal_probe_targets(ssot, facts["probes"]["tailnet"])), ["mios-2.tail1234.ts.net"])
+
+    def test_a_host_that_is_no_nanokvm_device_still_asks_miosd(self):
+        calls = []
+
+        async def run(argv, timeout):
+            calls.append(argv)
+            return -1, b""
+
+        facts = self._kvm_facts()
+        merged = {"terminal": {"sessions": {"program": "/usr/bin/miosd"}}}
+        out = _run(portal_home.desktop_facts(facts, "mios-2", merged, 3.0, run=run))
+        self.assertEqual(calls[0][1:3], ["remote-session", "catalogue"])
+        self.assertEqual((out["state"], out["targets"], out["catalogue"]), ("unavailable", [], None))
+        self.assertFalse(any("web" in t for t in out["targets"]))
+        facts["ssot"]["nanokvm"]["devices"] = []
+        calls.clear()
+        out = _run(portal_home.desktop_facts(facts, "mios-nanokvm-pro", merged, 3.0, run=run))
+        self.assertEqual(calls[0][1:3], ["remote-session", "catalogue"], "unlisted, the same peer is an ordinary host")
+        self.assertEqual(out["targets"], [])
+
     def test_collect_facts_caches_probes_and_stamps_the_request(self):
         portal_home._CACHE.clear()
         seen = []
