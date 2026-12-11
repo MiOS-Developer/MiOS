@@ -6377,8 +6377,11 @@ install_dir = "%LOCALAPPDATA%\\Programs\\MiOS Portal"
 profile_dir = "%APPDATA%\\MiOS Portal\\Profile"
 app_user_model_id = "MiOS.Portal"
 mica = true
-backdrop = "acrylic"
+backdrop = 2
 prefs_file = "mios-portal-windows.js"
+home_service = "portal"
+home_url_form = "https://{label}.{suffix}/"
+tailscale_cli = ["tailscale", "%ProgramFiles%\\Tailscale\\tailscale.exe"]
 window_icon = "main-window"
 [desktop.pip_gravity]
 enabled = true
@@ -9318,6 +9321,9 @@ target = "src/mios-portal/configs/common/mozconfig"
 [dotfiles.registry.portal-mozconfig-linux]
 template = "usr/share/mios/theme/templates/portal-mozconfig-linux.tmpl"
 target = "src/mios-portal/configs/linux/mozconfig"
+[dotfiles.registry.portal-mozconfig-windows]
+template = "usr/share/mios/theme/templates/portal-mozconfig-windows.tmpl"
+target = "src/mios-portal/configs/windows/mozconfig"
 [dotfiles.registry.portal-lane-artifact]
 template = "usr/share/mios/theme/templates/portal-lane-artifact.mozconfig.tmpl"
 target = "src/mios-portal/configs/lanes/artifact.mozconfig"

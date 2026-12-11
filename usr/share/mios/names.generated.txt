@@ -13735,6 +13735,8 @@ dotfiles.registry.portal-mozconfig-common.template  MIOS_DOTFILES_REGISTRY_PORTA
 dotfiles.registry.portal-mozconfig-common.target  MIOS_DOTFILES_REGISTRY_PORTAL_MOZCONFIG_COMMON_TARGET
 dotfiles.registry.portal-mozconfig-linux.template  MIOS_DOTFILES_REGISTRY_PORTAL_MOZCONFIG_LINUX_TEMPLATE
 dotfiles.registry.portal-mozconfig-linux.target  MIOS_DOTFILES_REGISTRY_PORTAL_MOZCONFIG_LINUX_TARGET
+dotfiles.registry.portal-mozconfig-windows.template  MIOS_DOTFILES_REGISTRY_PORTAL_MOZCONFIG_WINDOWS_TEMPLATE
+dotfiles.registry.portal-mozconfig-windows.target  MIOS_DOTFILES_REGISTRY_PORTAL_MOZCONFIG_WINDOWS_TARGET
 dotfiles.registry.portal-lane-artifact.template  MIOS_DOTFILES_REGISTRY_PORTAL_LANE_ARTIFACT_TEMPLATE
 dotfiles.registry.portal-lane-artifact.target  MIOS_DOTFILES_REGISTRY_PORTAL_LANE_ARTIFACT_TARGET
 dotfiles.registry.portal-lane-full.template  MIOS_DOTFILES_REGISTRY_PORTAL_LANE_FULL_TEMPLATE
@@ -14538,6 +14540,9 @@ desktop.portal.gecko.windows.app_user_model_id  MIOS_DESKTOP_PORTAL_GECKO_WINDOW
 desktop.portal.gecko.windows.mica  MIOS_DESKTOP_PORTAL_GECKO_WINDOWS_MICA
 desktop.portal.gecko.windows.backdrop  MIOS_DESKTOP_PORTAL_GECKO_WINDOWS_BACKDROP
 desktop.portal.gecko.windows.prefs_file  MIOS_DESKTOP_PORTAL_GECKO_WINDOWS_PREFS_FILE
+desktop.portal.gecko.windows.home_service  MIOS_DESKTOP_PORTAL_GECKO_WINDOWS_HOME_SERVICE
+desktop.portal.gecko.windows.home_url_form  MIOS_DESKTOP_PORTAL_GECKO_WINDOWS_HOME_URL_FORM
+desktop.portal.gecko.windows.tailscale_cli  MIOS_DESKTOP_PORTAL_GECKO_WINDOWS_TAILSCALE_CLI
 desktop.portal.gecko.windows.window_icon  MIOS_DESKTOP_PORTAL_GECKO_WINDOWS_WINDOW_ICON
 desktop.launchers.mios-svc-ceph.port_key  MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_CEPH_PORT_KEY
 desktop.launchers.mios-svc-ceph.scheme  MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_CEPH_SCHEME

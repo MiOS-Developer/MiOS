@@ -21185,7 +21185,7 @@ target   = "usr/share/mios/theme/gecko-userChrome.css"
 # MiOS-Portal product tree (src/mios-portal/, from [desktop.portal.gecko] and [desktop.portal.builder]).
 # Rendered here and committed; the off-image build copy (usr/libexec/mios/mios-portal-tree stage) only
 # fills the @BUILD:<key>@ sentinels with the versions resolved that day. Layout follows Surfer's own
-# project template: surfer.json, configs/{common,linux}/mozconfig, src/** copy-patches.
+# project template: surfer.json, configs/{common,linux,windows}/mozconfig, src/** copy-patches.
 [dotfiles.registry.portal-surfer]
 template = "usr/share/mios/theme/templates/portal-surfer.json.tmpl"
 target   = "src/mios-portal/surfer.json"
@@ -21198,6 +21198,11 @@ target   = "src/mios-portal/configs/common/mozconfig"
 [dotfiles.registry.portal-mozconfig-linux]
 template = "usr/share/mios/theme/templates/portal-mozconfig-linux.tmpl"
 target   = "src/mios-portal/configs/linux/mozconfig"
+
+# Surfer on win32 reads configs/windows/mozconfig in place of the Linux one (the native Windows full lane).
+[dotfiles.registry.portal-mozconfig-windows]
+template = "usr/share/mios/theme/templates/portal-mozconfig-windows.tmpl"
+target   = "src/mios-portal/configs/windows/mozconfig"
 
 # Project-root mozconfig per [desktop.portal.builder].lane; stage copies the chosen one to mozconfig.
 [dotfiles.registry.portal-lane-artifact]
@@ -23052,7 +23057,8 @@ newtab_url   = "http://localhost:${MIOS_PORTS_AGENT_PIPE}/"
 # The Portal app on Windows reaches MiOS-DEV's agent-pipe through the WSL relay, so agent-pipe cannot tell who is
 # asking: its local listener refuses ("this account may not use the MiOS tools here") or the relay hangs. On Windows
 # the pages are the tailnet Portal, which asks for the Portal login (https://portal.<tailnet>.ts.net/, a host value:
-# set it in /etc/mios/mios.toml). Empty = the Windows build's own default homepage when that is https, else home_url.
+# set it in /etc/mios/mios.toml). Empty = the Windows build's own default homepage when that is https, else home_url;
+# mios-portal-winpack derives that homepage per host from [desktop.portal.gecko.windows].home_service.
 home_url_windows   = ""
 # The sidebar embeds the web UI; native inference uses [ai].endpoint separately.
 chat_url     = "${MIOS_BROWSER_AI_PROVIDER_URL}"
@@ -23152,10 +23158,24 @@ install_dir      = "%LOCALAPPDATA%\\Programs\\MiOS Portal"   # the installer cop
 profile_dir      = "%APPDATA%\\MiOS Portal\\Profile"          # the shortcut starts firefox.exe -profile <profile_dir>
 app_user_model_id = "MiOS.Portal"                    # set on the shortcut AND under HKCU TaskBarIDs for install_dir, so taskbar grouping and pins are the Portal's
 # DWM system backdrop behind the window (Gecko widget.windows.mica*); the chrome is transparent over it
-# (miosWindowsWindowChrome in the autoconfig) and the Portal page is tinted at [theme.windows].opacity_pct.
+# (miosWindowsWindowChrome in the autoconfig) and the Portal page is tinted at [theme.windows].opacity_pct. Rendered into
+# the product tree's default prefs (portal-prefs -> install/browser/defaults/preferences/mios-portal.js), so every Windows
+# build -- the native full lane and the repack -- ships them from that one file. Gecko declares both prefs only under
+# XP_WIN (StaticPrefList.yaml), so the Linux builds carry them unread.
 mica             = true                              # widget.windows.mica: the backdrop for top-level windows
-backdrop         = "acrylic"                         # widget.windows.mica.toplevel-backdrop: auto | mica | acrylic (the blurred glass) | mica-alt
-prefs_file       = "mios-portal-windows.js"          # written beside the rendered mios-portal.js in browser/defaults/preferences
+backdrop         = 2                                 # widget.windows.mica.toplevel-backdrop (DWM_SYSTEMBACKDROP_TYPE): 0 auto | 1 mica | 2 acrylic (the blurred glass) | 3 mica-alt
+prefs_file       = "mios-portal-windows.js"          # written beside the rendered mios-portal.js in browser/defaults/preferences; Gecko reads a folder's pref files in reverse name order, so it is read after mios-portal.js and its values win
+# The Windows home page (localhost is refused there, see home_url_windows). mios-portal-winpack build takes --home-url,
+# else [desktop.portal.gecko].home_url_windows from any layer, else home_url_form with {label} = home_service (a
+# [tailscale.services] key: the Tailscale Service that publishes the Portal) and {suffix} = this host's MagicDNS suffix
+# (`tailscale status --json` MagicDNSSuffix, from the first tailscale_cli that answers -- a bare name is looked up on
+# PATH, %VAR% is the environment -- then [tailscale.status].windows_cli, each bounded by [tailscale.status].timeout_ms).
+# Nothing resolves: the build fails, unless --allow-local-home keeps home_url. The URL replaces every pref and policy
+# value that is home_url in the Windows app folder only (mios-portal-windows.js, distribution/policies.json); the
+# manifest records it and how it was found, and verify re-derives from that record without asking tailscale.
+home_service     = "portal"
+home_url_form    = "https://{label}.{suffix}/"
+tailscale_cli    = ["tailscale", "%ProgramFiles%\\Tailscale\\tailscale.exe"]
 window_icon      = "main-window"                     # root icon attribute -> browser/chrome/icons/default/<window_icon>.ico (Gecko on Windows reads .ico by that name)
 
 [desktop.launchers.mios-svc-ceph]
