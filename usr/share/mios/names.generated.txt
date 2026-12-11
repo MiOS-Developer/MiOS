@@ -3266,7 +3266,7 @@ owui.model_id  MIOS_OWUI_MODEL_ID
 owui.display_name  MIOS_OWUI_DISPLAY_NAME
 owui.api_type  MIOS_OWUI_API_TYPE
 owui.skills.managed  MIOS_OWUI_SKILLS_MANAGED
-owui.skills.source_dir  MIOS_OWUI_SKILLS_SOURCE_DIR
+owui.skills.source_dirs  MIOS_OWUI_SKILLS_SOURCE_DIRS
 owui.skills.id_prefix  MIOS_OWUI_SKILLS_ID_PREFIX
 owui.skills.name_prefix  MIOS_OWUI_SKILLS_NAME_PREFIX
 owui.skills.summary_characters  MIOS_OWUI_SKILLS_SUMMARY_CHARACTERS
