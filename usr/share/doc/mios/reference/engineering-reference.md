@@ -133,9 +133,8 @@ identifier used in paths, env vars, package names, and code.
 │       └── evals/                 # OpenAI Evals API artifacts
 ├── usr/share/mios/prompts/              # XML-structured prompt templates
 ├── tools/                         # Repo-internal dev/operator tooling
-│   ├── lib/                       # Shared helpers (path-refactor.py, ascii-sweep.py,
-│   │                              #   quote-mios.py, install-env.ps1, userenv.sh,
-│   │                              #   generate-sbom.py)
+│   ├── lib/                       # Shared helpers (ascii-sweep.py, install-env.ps1,
+│   │                              #   userenv.sh, generate-sbom.py)
 │   ├── *.sh / *.py / *.ps1        # Operator-runnable scripts (preflight, vfio,
 │   │                              #   profilers, etc.)
 │   └── windows/                   # Windows-specific helpers
@@ -889,8 +888,8 @@ so the agent stack stays portable and sandboxed. Enforced by build-time lint and
     keep all unit file content ASCII-only outside Description= to avoid surprise.
     Postcheck enforces via `systemd-analyze verify`.
 19. **`'MiOS'` (capital) in JSON keys breaks single-quote-wrapping policy** --
-    quote-mios.py's regex skips bare-string-literal `"MiOS"` so identifier values
-    are preserved. Without that exclusion the PowerShell `$WslName = "MiOS"`
+    any 'MiOS' quoting sweep must skip bare-string-literal `"MiOS"` so identifier
+    values are preserved. Without that exclusion the PowerShell `$WslName = "MiOS"`
     becomes `"'MiOS'"` and WSL imports a distro literally named `'MiOS'`.
 20. **`init.mount: target is busy` on WSL2 shutdown** -- WSL2-specific quirk
     where /init can't be unmounted because the WSL relay process holds it.

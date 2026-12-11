@@ -120,8 +120,5 @@ Unowned went from 151 to 5, and `max_unowned` went from 128 to 5. Each mapping i
 
 | script | reason |
 |---|---|
-| tools/fix-token-input.ps1 | one-shot migration of a bootstrap-owned file that is not in this repo; candidate for deletion |
 | tools/journal-sync.py | one-shot migration of legacy memory logs |
-| tools/lib/path-refactor.py | one-shot source refactor |
-| tools/lib/quote-mios.py | one-shot source refactor |
 | usr/lib/mios/log.sh | shared bash logging template; dissolves into each binary rather than porting to one |
