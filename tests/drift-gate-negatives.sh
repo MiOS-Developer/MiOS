@@ -1428,10 +1428,6 @@ test_oci_archive_path() {
     local stage_script="${ROOT}/usr/libexec/mios/mios-stage-oci-archive"
     local bak; bak="$(mktemp)"
     cp -p "$stage_script" "$bak"
-    # Restore on every exit path too (a kill between plant and restore left the stager
-    # mutated); the explicit mv -f below consumes the backup, so this is a no-op then.
-    # shellcheck disable=SC2064  # bound now: the locals are gone when the subshell exits
-    trap "[ -e $(printf %q "$bak") ] && mv -f $(printf %q "$bak") $(printf %q "$stage_script")" EXIT
 
     # Realistic regression: the producer drops the SSOT key read and writes the legacy
     # MiOS-Repo tar literally. The key name survives only in a comment and a message.
