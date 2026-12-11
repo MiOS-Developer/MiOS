@@ -10,6 +10,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -552,6 +553,136 @@ class TestFieldOfflineMirrors(unittest.TestCase):
         out, blkid = self.kickstart_pre()
         self.assertIn("-L FIELD-X", blkid)
         self.assertTrue(out.startswith("# ") and "repo " not in out, out)
+
+    # mios-kickstart.cfg's %post copies mios-bootstrap (and MiOS) from the stick before it clones.
+    def kickstart_post(self, usb_mp):
+        """Run the %post repo search against the volume usb_mp; returns (git calls, bootstrap, tree)."""
+        with open(KICKSTART, encoding="utf-8") as fh:
+            text = fh.read()
+        body = text.split("# --- Locate the MiOS payload", 1)[1].split("# --- Apply the MiOS FHS overlay", 1)[0]
+        script = os.path.join(self.tmp, "post.sh")
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write("set -euo pipefail\n# ---" + body)
+        git_log = os.path.join(self.tmp, "git.log")
+        if os.path.exists(git_log):
+            os.remove(git_log)
+        self.tool("blkid", "exit 2\n")
+        self.tool("git", f'echo "$*" >> "{git_log}"\n')
+        dest = tempfile.mkdtemp(dir=self.tmp)
+        boot, tree = os.path.join(dest, "mios-bootstrap"), os.path.join(dest, "mios")
+        env = dict(self.env, MIOS_KS_USB_MP=usb_mp, MIOS_KS_BOOT_DEST=boot, MIOS_KS_MIOS_TREE=tree)
+        r = subprocess.run(["bash", script], capture_output=True, text=True, env=env, cwd=self.tmp, check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        calls = open(git_log, encoding="utf-8").read() if os.path.exists(git_log) else ""
+        return calls, boot, tree
+
+    def test_kickstart_post_copies_the_one_drive_repos_without_cloning(self):
+        self.tool("podman", "exit 1\n")
+        r = self.stage("--archive", self.archive)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        repos = os.path.join(self.stick, "MiOS-Repo", "repos")
+        # What the stager's clones hold: the bootstrap entry point and the MiOS overlay.
+        open(os.path.join(repos, "mios-bootstrap", "build-mios.sh"), "w").close()
+        os.makedirs(os.path.join(repos, "MiOS", "usr", "share", "mios"))
+        calls, boot, tree = self.kickstart_post(self.stick)
+        self.assertEqual(calls, "")
+        self.assertTrue(os.path.isfile(os.path.join(boot, "build-mios.sh")))
+        self.assertTrue(os.path.isdir(os.path.join(tree, "usr", "share", "mios")))
+        # A volume without the directories falls back to the network clone.
+        empty = tempfile.mkdtemp(dir=self.tmp)
+        calls, boot, _ = self.kickstart_post(empty)
+        self.assertEqual(calls, f"clone --depth 1 https://github.com/mios-dev/mios-bootstrap.git {boot}\n")
+
+
+STAGE_SH = os.path.join(_ROOT, "installation", "stage-mios-repo.sh")
+OCI_KS = os.path.join(_ROOT, "usr", "share", "mios", "ventoy", "mios-oci-install.ks")
+
+
+class TestFieldKickstartLoader(unittest.TestCase):
+    """field/loopback.cfg's OCI-archive entry finds mios-oci-install.ks on a labelled MiOS-Repo
+    partition and on a one-drive stick (MiOS-Repo/ as a directory on the Ventoy volume)."""
+
+    setUp = TestFieldDataImage.setUp
+    tool = TestFieldDataImage.tool
+    stage = TestFieldDataImage.stage
+
+    def labels(self):
+        with open(SSOT, "rb") as fh:
+            field = tomllib.load(fh)["field"]
+        return field["repo_partition"]["label"], field["data_partition"]["label"]
+
+    def stage_repo(self, repo_mp, data_mp):
+        """installation/stage-mios-repo.sh onto mounted volumes; returns the rendered GRUB menu."""
+        build = os.path.join(self.tmp, "build")
+        with open(os.path.join(_ROOT, "VERSION"), encoding="utf-8") as fh:
+            version = fh.read().strip()
+        for rel in (f"oci-archive/mios-{version}.tar", "iso/MiOS.iso"):
+            os.makedirs(os.path.dirname(os.path.join(build, rel)), exist_ok=True)
+            open(os.path.join(build, rel), "w").close()
+        env = dict(self.env, MIOS_REPO_MP=repo_mp, MIOS_DATA_MP=data_mp, MIOS_BUILD_DIR=build, MIOS_STAGE_REPOS="0")
+        r = subprocess.run(["bash", STAGE_SH], capture_output=True, text=True, env=env, check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with open(os.path.join(data_mp, "ventoy", "ventoy_grub.cfg"), encoding="utf-8") as fh:
+            return fh.read()
+
+    def resolve(self, menu, volumes):
+        """The kernel's inst.ks= and the file it names, from the OCI-archive menuentry, where
+        volumes maps each filesystem label to its directory (GRUB's search --label/--file)."""
+        entry = menu.split('menuentry "Install MiOS from OCI archive', 1)[1].split("\n}\n", 1)[0]
+        self.assertRegex(entry, r"inst\.ks=\$mios_ks\b")
+        label = re.search(r"search --no-floppy --set=ksdev --label (\S+); then", entry).group(1)
+        ks = re.search(r'set mios_ks="hd:LABEL=([^:"]+):([^"]+)"', entry)
+        self.assertEqual(ks.group(1), label)
+        if label in volumes:
+            return ks.group(0).split('"')[1], os.path.join(volumes[label], ks.group(2).lstrip("/"))
+        found = re.search(r"for kspath in ([^;]+); do", entry)
+        if found:
+            # The one-drive branch must pass the label GRUB probed on the volume where the
+            # file search hit, not a fixed label: emulate exactly those two lines.
+            loop = entry[found.end():].split("done", 1)[0]
+            self.assertRegex(loop, r"search --no-floppy --set=ksdev --file \$kspath")
+            self.assertRegex(loop, r"probe --set=kslabel --label \$ksdev")
+            self.assertIn('set mios_ks="hd:LABEL=${kslabel}:${kspath}"', loop)
+        for path in (found.group(1).split() if found else []):
+            for name, vol in volumes.items():
+                if os.path.isfile(os.path.join(vol, path.lstrip("/"))):
+                    return f"hd:LABEL={name}:{path}", os.path.join(vol, path.lstrip("/"))
+        return "", ""
+
+    def assert_resolves(self, menu, volumes, want):
+        ks, path = self.resolve(menu, volumes)
+        self.assertEqual(ks, want)
+        with open(path, encoding="utf-8") as a, open(OCI_KS, encoding="utf-8") as b:
+            self.assertEqual(a.read(), b.read())
+
+    def test_labelled_partitions(self):
+        repo_label, data_label = self.labels()
+        repo, data = os.path.join(self.tmp, "part-repo"), os.path.join(self.tmp, "part-data")
+        menu = self.stage_repo(repo, data)
+        self.assert_resolves(menu, {repo_label: repo, data_label: data},
+                             f"hd:LABEL={repo_label}:/ventoy/mios-oci-install.ks")
+
+    def test_one_drive_staged_by_stage_mios_repo(self):
+        repo_label, _ = self.labels()
+        vol = os.path.join(self.tmp, "ventoy-vol")
+        menu = self.stage_repo(os.path.join(vol, repo_label), vol)
+        self.assert_resolves(menu, {"Ventoy": vol}, f"hd:LABEL=Ventoy:/{repo_label}/ventoy/mios-oci-install.ks")
+
+    def test_one_drive_staged_by_the_bootstrap_stager(self):
+        repo_label, _ = self.labels()
+        r = self.stage("--simulated-disk-gb", "16")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(os.path.isdir(os.path.join(self.stick, "MiOS-Data")))
+        # The stager's clone of MiOS carries the kickstart at its source path.
+        dst = os.path.join(self.stick, repo_label, "repos", "MiOS", "usr", "share", "mios", "ventoy")
+        os.makedirs(dst)
+        shutil.copy(OCI_KS, dst)
+        with open(os.path.join(_ROOT, "field", "loopback.cfg"), encoding="utf-8") as fh:
+            menu = fh.read().replace("@@REPO_LABEL@@", repo_label).replace("@@DATA_LABEL@@", self.labels()[1])
+        self.assert_resolves(menu, {"MiOS-Field": self.stick},
+                             f"hd:LABEL=MiOS-Field:/{repo_label}/repos/MiOS/usr/share/mios/ventoy/mios-oci-install.ks")
+        # A volume with neither layout resolves nothing.
+        self.assertEqual(self.resolve(menu, {"Ventoy": tempfile.mkdtemp(dir=self.tmp)}), ("", ""))
 
 
 def main() -> int:
