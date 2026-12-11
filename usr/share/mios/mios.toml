@@ -1201,14 +1201,14 @@ WantedBy = "default.target"
 # ----------------------------------------------------------------------------
 [identity]
 username  = "user"
-fullname  = "MiOS Operator"
-hostname  = "mios"
+fullname  = "User"
+hostname  = "user"
 shell     = "/bin/bash"
 name      = "mios"
 email     = "mios@localhost"
 location  = ""
 groups    = ["wheel", "libvirt", "kvm", "video", "render", "input", "dialout", "docker"]
-default_password = "mios"
+default_password = ""
 admin_username   = "admin"
 admin_fullname   = "MiOS Administrator"
 admin_password   = ""

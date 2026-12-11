@@ -3379,9 +3379,9 @@ class TestInstallEnvCarriesNoCredential(unittest.TestCase):
 class TestLoginShellCarriesNoCredential(unittest.TestCase):
     """The login-shell export and --show-source carry no [security.secret_keys] name or value."""
 
-    def _emit(self, module):
+    def _emit(self, module, user=os.devnull):
         env = {"PATH": "/usr/bin:/bin", "HOME": tempfile.gettempdir(), "MIOS_TOML_ROOT": ROOT,
-               "MIOS_HOST_TOML": os.devnull, "MIOS_USER_TOML": os.devnull}
+               "MIOS_HOST_TOML": os.devnull, "MIOS_USER_TOML": user}
         r = subprocess.run([sys.executable, module, "--emit=shell"], env=env, capture_output=True,
                            text=True, timeout=300)
         self.assertEqual(r.returncode, 0, r.stderr[-400:])
@@ -3393,7 +3393,13 @@ class TestLoginShellCarriesNoCredential(unittest.TestCase):
             names = mios_toml.secret_projection(tomllib.load(fh))[1]
         self.assertTrue({"MIOS_IDENTITY_DEFAULT_PASSWORD", "MIOS_DEFAULT_PASSWORD",
                          "MIOS_TTYD_AUTH_PASS"} <= names, "the check would be vacuous")
-        return sorted(self._emit(module) & names)
+        # The vendor default password may be empty, and an empty value is not
+        # projected at all; a user layer sets one so there is a secret to leak.
+        with tempfile.TemporaryDirectory(prefix="mios-emit-user-") as d:
+            user = os.path.join(d, "mios.toml")
+            with open(user, "w", encoding="utf-8") as fh:
+                fh.write('[identity]\ndefault_password = "emit-fixture"\n')
+            return sorted(self._emit(module, user) & names)
 
     def test_python_emit_exports_no_secret_name(self):
         self.assertEqual(self._leaks(os.path.join(LIB, "mios_toml.py")), [])

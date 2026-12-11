@@ -7,6 +7,7 @@ import base64
 import json
 import os
 import pwd
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -464,8 +465,12 @@ globalThis.fetch = async (url, o) => { sent.push(JSON.parse(o.body).messages.map
         from mios_pipe.routing import portal_settings
         with tempfile.TemporaryDirectory() as tmp:
             user, vendor = os.path.join(tmp, "user.toml"), os.path.join(_TREE, "usr/share/mios/mios.toml")
+            with open(vendor, "rb") as fh:
+                shipped = tomllib.load(fh)["identity"]
             with open(user, "w", encoding="utf-8") as fh:
-                fh.write('[identity]\nhostname = "neu"\nfullname = "MiOS Operator"\ndefault_password = "fixture-secret"\n[brand_new]\nx = 1\n')
+                # fullname repeats the shipped value, so it is not the person's own change.
+                fh.write(f'[identity]\nhostname = "neu"\nfullname = {json.dumps(shipped["fullname"])}\n'
+                         'default_password = "fixture-secret"\n[brand_new]\nx = 1\n')
             env = {"MIOS_VENDOR_TOML": vendor, "MIOS_VENDOR_TOML_D": tmp + "/none", "MIOS_HOST_TOML": tmp + "/none.toml", "MIOS_HOST_TOML_D": tmp + "/none",
                    "MIOS_USER_TOML": user, "MIOS_USER_TOML_D": tmp + "/none"}
             with mock.patch.dict(os.environ, env), mock.patch.object(config, "operator_toggles_view", return_value={}):
@@ -482,9 +487,13 @@ globalThis.fetch = async (url, o) => { sent.push(JSON.parse(o.body).messages.map
                     saved = tomllib.load(fh)
             mios_toml.clear_cache()
         own = {".".join(o["path"]): o["below"] for o in got["own"]}
-        self.assertEqual(own, {"identity.hostname": '"mios"', "identity.default_password": '"<redacted>"', "brand_new.x": None})
+        self.assertEqual(own, {"identity.hostname": json.dumps(shipped["hostname"]),
+                               "identity.default_password": '"<redacted>"', "brand_new.x": None})
         self.assertNotIn("fixture-secret", json.dumps(got))
-        self.assertRegex(got["shipped"], r'(?m)^default_password\s*= "<redacted>"')
+        # A shipped secret is masked; an empty one ("" -- nothing set) has no value to mask.
+        want = '"<redacted>"' if shipped["default_password"] else '""'
+        self.assertRegex(got["shipped"], r'(?m)^default_password\s*= ' + re.escape(want))
+        self.assertNotRegex(got["shipped"], r'(?m)^default_password\s*= "(?!<redacted>")[^"\n]+"')
         self.assertIn("\n# ", got["shipped"], "the explanations are the file's comments")
         self.assertEqual(saved, {"identity": {"hostname": "later"}, "brand_new": {"x": 1}})
 

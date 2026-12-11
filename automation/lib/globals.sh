@@ -1369,7 +1369,7 @@ _mios_input MIOS_IDENTITY_GROUPS MIOS_USER_GROUPS MIOS_DEFAULT_GROUPS || { retur
 : "${MIOS_IDENTITY_GROUPS:=wheel,libvirt,kvm,video,render,input,dialout,docker}"
 [ -n "${MIOS_DEFAULT_GROUPS+x}" ] || MIOS_DEFAULT_GROUPS="${MIOS_IDENTITY_GROUPS:-}"
 _mios_input MIOS_IDENTITY_HOSTNAME MIOS_HOSTNAME MIOS_DEFAULT_HOST || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_IDENTITY_HOSTNAME:=mios}"
+: "${MIOS_IDENTITY_HOSTNAME:=user}"
 [ -n "${MIOS_DEFAULT_HOST+x}" ] || MIOS_DEFAULT_HOST="${MIOS_IDENTITY_HOSTNAME:-}"
 _mios_input MIOS_LOCALE_KEYBOARD_LAYOUT MIOS_KEYBOARD MIOS_DEFAULT_KEYBOARD || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_LOCALE_KEYBOARD_LAYOUT:=us}"
@@ -1377,11 +1377,6 @@ _mios_input MIOS_LOCALE_KEYBOARD_LAYOUT MIOS_KEYBOARD MIOS_DEFAULT_KEYBOARD || {
 _mios_input MIOS_LOCALE_LANGUAGE MIOS_LOCALE MIOS_DEFAULT_LOCALE || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_LOCALE_LANGUAGE:=en_US.UTF-8}"
 [ -n "${MIOS_DEFAULT_LOCALE+x}" ] || MIOS_DEFAULT_LOCALE="${MIOS_LOCALE_LANGUAGE:-}"
-# credential -- NOT baked from the SSOT (env passthrough only); resolve at use: usr/libexec/mios/mios-credential
-_mios_input MIOS_IDENTITY_DEFAULT_PASSWORD MIOS_DEFAULT_PASSWORD || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_IDENTITY_DEFAULT_PASSWORD:=}"
-# credential -- NOT baked from the SSOT (env passthrough only); resolve at use: usr/libexec/mios/mios-credential
-: "${MIOS_DEFAULT_PASSWORD:=}"
 _mios_input MIOS_IDENTITY_SHELL MIOS_USER_SHELL MIOS_DEFAULT_SHELL || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_IDENTITY_SHELL:=/bin/bash}"
 [ -n "${MIOS_DEFAULT_SHELL+x}" ] || MIOS_DEFAULT_SHELL="${MIOS_IDENTITY_SHELL:-}"
@@ -3421,7 +3416,7 @@ _mios_input MIOS_SERVICES_HERMES_USER MIOS_HERMES_USER || { return 1 2>/dev/null
 : "${MIOS_IDENTITY_ADMIN_FULLNAME:=MiOS Administrator}"
 : "${MIOS_IDENTITY_ADMIN_USERNAME:=admin}"
 : "${MIOS_IDENTITY_EMAIL:=mios@localhost}"
-: "${MIOS_IDENTITY_FULLNAME:=MiOS Operator}"
+: "${MIOS_IDENTITY_FULLNAME:=User}"
 : "${MIOS_IDENTITY_IPA_DOMAIN:=mios.internal}"
 : "${MIOS_IDENTITY_IPA_ENABLED:=false}"
 : "${MIOS_IDENTITY_IPA_ENROLL_PRINCIPAL:=admin}"
@@ -7116,7 +7111,7 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 : "${MIOS_URLS_BOOTSTRAP_REPO:=https://github.com/mios-developer/mios-bootstrap.git}"
 : "${MIOS_URLS_NON_ADDRESSABLE:=adguard_dns,adguard_ui,agent_pipe,agent_share,arbiter,ceph_dashboard,mcp_gateway,cockpit_internal,crawl4ai,crawl4ai_internal,field_live_chat,firecrawl_internal,hermes,llm_heavy,llm_light,llm_distributed,login_db,node,pgvector,pgvector_internal,chrome_cdp_worker,cockpit_link,cpu_node,daemon_agent,devpod_agent,igpu,win_llm_light,firecrawl,forge_ssh,guacamole_web,guacd,headscale,hermes_dashboard,llm_igpu,rpc_igpu,k3s_api,mcp,model_router,opencode_gateway,oscontrol,otelcol_otlp,piper,portal_tailnet,pxe_hub_api,radosgw,rdp,rdp_gnome,redis,registry,registry_internal,windows_rdp,ssh_wsl,ssh,ssh_ca,tailnet_https,ttyd_bash,ttyd_powershell,whisper,open_terminal,sunshine_https,sunshine,sunshine_web,sunshine_video,sunshine_control,sunshine_audio,sunshine_rtsp,steam_stream_udp,steam_remote_play,steam_stream_tcp,vnc}"
 [ -n "${MIOS_USER+x}" ] || MIOS_USER="${MIOS_IDENTITY_USERNAME:-}"
-: "${MIOS_USER_FULLNAME:=MiOS Operator}"
+: "${MIOS_USER_FULLNAME:=User}"
 [ -n "${MIOS_USER_GROUPS+x}" ] || MIOS_USER_GROUPS="${MIOS_IDENTITY_GROUPS:-}"
 [ -n "${MIOS_USER_SHELL+x}" ] || MIOS_USER_SHELL="${MIOS_IDENTITY_SHELL:-}"
 : "${MIOS_USER_UNITS_MIOS_APPMENU_SERVICE_INSTALL_WANTEDBY:=mios-desktop.target}"
