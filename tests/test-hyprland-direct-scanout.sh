@@ -58,8 +58,10 @@ else
     _pass "Wayland session entry found"
     # The session runs MiOS's launcher, which execs Hyprland with the session.lua projection (and the boot
     # hardware profile); a bare Exec=Hyprland would skip it. The launcher is the SSOT's [desktop.greeter].session_cmd.
-    SESSION_CMD="$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["desktop"]["greeter"]["session_cmd"])' \
-        "$REPO_ROOT/usr/share/mios/mios.toml" 2>/dev/null || true)"
+    # session_cmd names mios-wsl-desktop.service's ExecStart key, so it is read as the resolver renders it.
+    SESSION_CMD="$(MIOS_TOML_ROOT="$REPO_ROOT" MIOS_HOST_TOML=/nonexistent MIOS_USER_TOML=/nonexistent MIOS_RESOLVER_NATIVE=0 \
+        python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import mios_toml; print(mios_toml.resolved_export("MIOS_DESKTOP_GREETER_SESSION_CMD"))' \
+        "$REPO_ROOT/usr/lib/mios" 2>/dev/null || true)"
     EXEC_LINE="$(grep -m1 '^Exec=' "$WAYLAND_SESSION" || true)"
     exec_ok=0
     if [[ -n "$SESSION_CMD" ]]; then

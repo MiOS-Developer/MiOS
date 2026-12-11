@@ -27783,7 +27783,7 @@
     },
     {
       "path": "usr/lib/systemd/system/mios-wsl-kms.service",
-      "hint": "Loads the MiOS-built vkms modules for the running WSL kernel ([wsl2.kernel]) and writes the udev rule that names the virtual KMS card with [wsl2.kernel].device_alias, so the operator's headless MiOS desktop (mios-wsl-desktop.service) has its DRM device on MiOS-DEV. WSL guests only.",
+      "hint": "Loads the MiOS-built vkms modules for the running WSL kernel ([wsl2.kernel]) and writes the udev rule that names the virtual KMS card with [desktop.hyprland.hardware_profiles.igpu].device, so the operator's headless MiOS desktop (mios-wsl-desktop.service) has its DRM device on MiOS-DEV. WSL guests only.",
       "related": [
         "usr/share/mios/mios.toml",
         "tools/native/mios-gen/src/wsl_kernel.rs",
