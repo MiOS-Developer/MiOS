@@ -13,7 +13,7 @@
    - choose an approval mechanism for raising a floor, which is what `check_ratchet_direction` waits on.
 
    This was #122's open ruling on 11-29, and nothing has been decided since.
-2. **Hermes and Python 3.15** (seen on `8bdb5a6ce`, re-checked in §2). `test-code-server-bake` fails because the baked Hermes requires Python < 3.14, while CI's machine-os 6.2 image ships 3.15.2. The options:
+2. **Hermes and Python 3.15** (confirmed on `main` + #176, §2). `test-code-server-bake` fails because the baked Hermes requires Python < 3.14, while CI's machine-os 6.2 image ships 3.15.2. The options:
    - pin the Hermes venv to a 3.13 interpreter that is baked into the image;
    - wait for a Hermes release that supports 3.15;
    - exempt the suite until then, with a dated reason.
@@ -22,7 +22,11 @@
    - **B:** look in the checked tree's own build before the caller's checkout. This changes which `mios-gate` a host drift check runs.
 
    Setting `MIOS_GATE_BIN` in the test races with the version and hardcode tests, which resolve the same tool.
-4. **CI is still billing-locked.** Every job on every PR, and on `main`, fails within seconds with `runner_id 0` and no steps. Until that is fixed, every PR below is proved only by this replica, and the Integrator has no CI signal to land on.
+4. **The bootstrap repo address has two names.** `test-offload-overlay` fails: `[urls].bootstrap_repo` is read as both `MIOS_URLS_BOOTSTRAP_REPO` (canonical; `miosd` `workspace.rs`, the settings page) and the alias `MIOS_BOOTSTRAP_REPO_URL`. The alias is read by `usr/bin/mios-pull` (whose fallback still names the retired `mios-dev` org) and set in `.env.mios`, a Law 15 mirrored file. mios-bootstrap's `install.sh` also reads the alias, before any MiOS resolver exists. Renaming changes the installer's environment contract in both repos, so the operator must decide whether the installer keeps honouring the old name. The options:
+   - **A:** canonical name everywhere, with `install.sh` still reading the alias as a deprecated input;
+   - **B:** a clean break;
+   - **C:** declare the alias the installer-facing name and exempt it in the test.
+5. **CI is still billing-locked.** Every job on every PR, and on `main`, fails within seconds with `runner_id 0` and no steps. Until that is fixed, every PR below is proved only by this replica, and the Integrator has no CI signal to land on.
 
 ## How this was measured
 
@@ -70,20 +74,70 @@
 | #177 + bootstrap#35 | Law 15: 7 drifted mirror surfaces; `[identity]` takes bootstrap's neutral values (operator ruling) | `bootstrap-sync --check` green only as a pair (16 files, 2 tables, 11 keys) |
 | #178 | stale projections (merged with `d86c8dc28`) | CI generated step clean on the branch; 6 files drift on `main` |
 | #181 | `test-audio-tts-piper`: same template/bake split as #168 | 45/45 vs 3 failing; 3 plants fail |
+| #186 | `mios-gen env-snapshot` drops `[security.secret_keys]` names (Law 11) | parity 4/4 vs failing at baseline line 1044; planted filter removal fails the new unit test |
+| #190 | `test-resolver-dropin-parity` compares the twins' shell view | 17/17 vs 1 failing; planted one-twin export fails |
 
 **Merge order:** #142 first (it unblocks the native build). Then #145 and #176. #168, #176, #177 and #178 all carry corpus rows: whichever lands later needs a corpus-only re-sync.
 
-## 2. Unit tier (in progress)
+## 2. Unit tier on `main` + #176: 43 red of 653 (11-29: 4 of 584)
 
-The unit tier cannot start on `main` (§1, `ci-suites --check`), so it is being measured on `main` + #176. Two earlier attempts were thrown away because their environment was wrong: the native catalogue was not installed where `55-native-build` puts it (`/usr/libexec/mios/mios-gen`, `miosd`, the canonical symlinks). That produced dozens of false "required native artifact missing" reds.
+Measured with the native catalogue installed by CI's own `55-native-build.sh`. Each red is classified as follows.
 
-The valid run installs the catalogue with CI's own `55-native-build.sh` (from `main` + #142 + #145) and is still running. This section will list each red as real, environment-only or replica-limited, with its PR or plan.
+### Real, with a PR
 
-Confirmed real so far:
-- **`test-blade-port-wiring`:** #164.
-- **`test-searxng-endpoint-ssot`:** #168.
-- **`test-audio-tts-piper`:** #181.
-- **`test-bootstrap-sync-parity` and `test_sync-bootstrap`:** #177 + bootstrap#35 and #162.
+| Suite | Root cause | PR |
+|---|---|---|
+| `test-audio-tts-piper` (.py and .sh) | the template holds `${MIOS_PORTS_PIPER:-N}`, but the test read literals | #181 |
+| `test-blade-port-wiring` | same template/bake split | #164 |
+| `test-searxng-endpoint-ssot` | same split, plus the settings-page seed read as a consumer | #168 |
+| `test-bootstrap-sync-parity`, `tools/test_sync-bootstrap.py`, `test_native_static_hardening_e2e` f9_01 | Law 15: 7 drifted mirror surfaces; the test predates the 4 identity keys | #177 + bootstrap#35, #162 |
+| `test-env-snapshot-native-parity` | `mios-gen env-snapshot` skipped the `[security.secret_keys]` filter (Law 11) | #186 |
+| `test-resolver-dropin-parity` | the test compared the shell view with unfiltered Python exports | #190 |
+
+### Needs the operator (questions above)
+
+| Suite | Question |
+|---|---|
+| `test-m4-root-git-substrate` (ADR-0030 file-budget ratchet, 4397 > 3250) | 1 |
+| `test-code-server-bake` (Hermes needs Python < 3.14) | 2 |
+| `test-offload-overlay` (`bootstrap_repo` under two names) | 4 |
+
+### Real, no PR yet (operator-free; plans)
+
+| Suite | Root cause | Plan |
+|---|---|---|
+| `test-seat-activates-nothing`, `tools/test_check-ssot.py` | `k3s-agent` (#147/#165 k3s agent role) has no seat/long-running classification, so "k3s-agent is classified nowhere" | classify it in the SSOT; per CLAUDE.md k3s is guest-plane |
+| `tools/test_native_generator_dispatch.py` | `generate-pod-quadlets` cannot resolve group `mios-ai` for `mios-open-webui` `GroupAdd` from the fixture's `sysusers.d` | ship the group in the fixture or the vendor `sysusers.d` |
+| `test_native_static_hardening_e2e` f10_04 | `tools/patches/guacamole/README.md:14` hardcodes version `0.9.15` | float it or allow-list it with a reason |
+| `test-shaderglass` | the projected Hyprland Lua differs from the expectation (`window_rule` vs `hyprbars.add_button` ordering) | re-derive from the SSOT; triage pending |
+| `test-nested-multiuse` | expects "signature missing", but the tool now reports "parent Wayland display missing" first | align the fail-closed order or the expectation |
+| `test-document-portal-isolation` | `tests/test-keyring-autounlock.py:7` names `dbus-run-session` on an inherited environment | guard that test like its peers |
+| `test-credential-ssot` (`show_source`) | the layered-source view withholds whole layers instead of marking `default_password` | triage pending; may move with #177 |
+| `test-owui-canonical-skills` (symlink/fifo swap) | the swap is not denied when run as uid 0 | confirm on a non-root runner before changing code |
+| `test-install-fhs`, `test-profile-packages`, `test-template-conform-sparse-bound` | `build-mios.sh` redirector assertion; compositor source-lifetime fixture; `mios-ai-tag` absent under `--root` | triage pending |
+
+### Environment-only in this replica (not code defects)
+
+- **No system users or real host:**
+  - `test-database-signin`: no `mios-pgvector` user;
+  - `test_mios_sunshine_cdi`: no uid 1000;
+  - `test_mios_tailscale_sync`: refuses uid 0 by design;
+  - `test-cosign-trust-anchor`: needs a non-container host;
+  - `test-mios-portal-build`: needs a memory-capped cgroup;
+  - `test-unit-boot-order`: `rpm -ql systemd`;
+  - `test-greenboot-rollback`: composefs.
+- **Desktop and runtime pieces missing:**
+  - `test-remote-session-catalogue`, `test-session-selector-controller`: the desktop tmux (`tmux-desktop.sh`) cannot fetch upstream behind the proxy;
+  - `test-desktop-session-features`: bwrap with a read-only `/var/lib/alternatives`;
+  - `test-flatpak-bake`, `test-flatpak-run-env-strip`: no `flatpak`;
+  - `test-mios-inputd`: EAGAIN on the input device;
+  - `test-power-profiles`, `test-profile-gateway-model`: no job control or tty;
+  - `test-recovery-unit-guards`: the Hermes dashboard SPA is built only in MiOS-DEV;
+  - `test_mios_mcp_aio`: `mios-terminal --action ai` without a session;
+  - `doc-production-evidence.sh`: its Pester legs pass 206/0, and the failing leg is host evidence.
+- **Toolchain and checkout:**
+  - `test-bake-user-unit-check`: no musl std for Fedora cargo;
+  - `test-upstream-latest`: a worktree `.git` file, where CI uses a full clone.
 
 ## 3. Gate tier (pending)
 
