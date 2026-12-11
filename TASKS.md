@@ -65,12 +65,12 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1777 |
-| in_progress | 96 |
-| completed | 1901 |
+| pending | 1769 |
+| in_progress | 78 |
+| completed | 1928 |
 | incomplete | 20 |
-| cancelled | 21 |
-| total | 3815 |
+| cancelled | 22 |
+| total | 3817 |
 
 48 record(s) carry at least one override.
 
@@ -543,7 +543,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3150` Automated 1,500-task swarm concurrency memory bounding (<16GB) test suite -- pending · P2 · size S · depends_on task_3149
 - `task_3151` Distributed pipeline tensor dispatcher with dynamic RPC worker layer partitioning -- pending · P1 · size M · depends_on task_3150
 - `task_3152` Automated distributed 70B layer-split forward pass and network failover test suite -- pending · P2 · size S · depends_on task_3151
-- `task_3428` Define MIOS_PORTS_MCP for mcp-server-runner (unbound variable under set -u) -- in_progress · owner claude-code · P1 · size S
+- `task_3428` Define MIOS_PORTS_MCP for mcp-server-runner (unbound variable under set -u) -- completed · owner claude-code · P1 · size S
 - `task_3433` Provision persistent speech model storage before its service starts -- in_progress · owner claude-code · P1 · size S
 - `task_3506` MiOS-MCP runs out of the box in every image: executable relay, no port literals, no retired-port peer, started by the dev/cloud lifecycle (WS-AI | P1 | S) -- pending · P1 · size S
 - `task_3509` Heavy lane loads real weights with tool calling; pgvector and the firstboot model resolve (WS-AI | P0 | S) -- completed · P0 · size S
@@ -725,7 +725,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3812` K3S-03: [k3s.cluster] membership SSOT -- three servers on three SSD Blades, agents elsewhere, one launch path, k3s_api port drift fixed -- pending · P0 · size L
 - `task_3813` K3S-04: tailnet naming -- Tailscale operator ProxyGroup, tag/ACL policy, one-publisher-per-name gate -- pending · P1 · size M
 - `task_3814` K3S-05: stateful strategy (pgvector, forge) -- pin+backup, then replicate; ceph-csi after task_933 -- pending · P2 · size L
-- `task_3815` K3S-06: scrub and rotate token-looking values committed in usr/share/mios/k3s-manifests/*.yaml -- pending · P1 · size S
+- `task_3815` K3S-06: scrub and rotate token-looking values committed in usr/share/mios/k3s-manifests/*.yaml -- completed · P1 · size S
 
 ### Epic task_3596
 
@@ -852,12 +852,12 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_950` REPOS-01: offline-first repo rendering restates [repos] in three places instead of reading it -- pending · P2 · size M · depends_on task_962
 - `task_963` PFDISK-01: the build-disk floor is measured with a rounding-up tool -- pending · P3 · size S
 - `task_968` PYSYNTAX-01: the globals renderer did not parse, and the gate blamed the output -- completed · P1 · size S
-- `task_971` UKICMD-01: a swallowed parse error deletes kernel arguments, and --check certifies the result -- in_progress · P0 · size M
-- `task_975` PHASELIST-01: the phase list omits the stage that builds the Rust tier -- in_progress · P0 · size M
+- `task_971` UKICMD-01: a swallowed parse error deletes kernel arguments, and --check certifies the result -- completed · P0 · size M
+- `task_975` PHASELIST-01: the phase list omits the stage that builds the Rust tier -- completed · P0 · size M
 - `task_976` BAKEPLAN-01: the live Rust tier drops every locally-built image from the bake plan -- completed · P0 · size M
 - `task_977` ENVSUB-01: envsubst eats systemd's escaped runtime references -- completed · P0 · size M
 - `task_978` FIREWALL-01: a malformed SSOT silently opens the wrong ports -- pending · P1 · size M
-- `task_994` BAKEPARITY-01: the bake stage prefers a generator two fixes behind the one the gate checks -- in_progress · P1 · size M · depends_on task_962
+- `task_994` BAKEPARITY-01: the bake stage prefers a generator two fixes behind the one the gate checks -- completed · P1 · size M · depends_on task_962
 - `task_995` SOCKETREND-01: a shipped socket unit carried an unsubstituted placeholder -- completed · P0 · size S
 - `task_2277` Make the firstboot tier's contents provable -- completed · P1 · size M
 - `task_2278` Prove the bake plan against a real registry resolution -- pending · P1 · size M
@@ -928,7 +928,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 ### No epic
 
-- `task_234` task_234: Flatten MiOS-Cat to a single owner — `mios-bootstrap` owns `cat/` -- pending · P1 · size M
+- `task_234` task_234: Flatten MiOS-Cat to a single owner — `mios-bootstrap` owns `cat/` -- completed · P1 · size M
 - `task_235` task_235: One verb vocabulary across the tri-launcher, with all logic in `cat\lib\` -- pending · P1 · size L
 - `task_236` task_236: Add the `[cat]` SSOT block and fix the dangling `drivepath`/`medicatver`/`cache_path` reads -- pending · P1 · size M
 - `task_237` task_237: Fold the web one-liners (`irm|iex` ⇄ `curl`) into `cat install` -- pending · P1 · size M
@@ -946,7 +946,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 ### No epic
 
 - `task_242` task_242: Dead-weight purge — leave nothing behind in the bootstrap root -- pending · P2 · size S · depends_on task_234
-- `task_243` task_243: Generated ADR root breadcrumb plus spec cross-reference -- pending · P2 · size S · depends_on task_234, task_233
+- `task_243` task_243: Generated ADR root breadcrumb plus spec cross-reference -- completed · P2 · size S · depends_on task_234, task_233
 - `task_244` task_244: `mios.toml` seed-copy consolidation — flag the duplicates, then fix them -- completed · P3 · size M
 
 ## WS-CATREPO
@@ -989,7 +989,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3461` Package every MiOS image as Linux FHS, OCI/bootc and AI-standard artifacts, with docs laid out to match -- in_progress · owner claude-code · P1 · size L
 - `task_3462` One canonical tasks.jsonl at the repo root; TASKS.md is rendered documentation plus operator overrides -- in_progress · owner claude-code · P0 · size L
 - `task_3476` Size measurements refuse a mid-merge index instead of counting conflicted paths once per stage -- completed · owner claude-code · P1 · size S
-- `task_3525` PR #61 lands: drift-gate and smoke-test green, bootstrap #26 first, merged only on the operator's final go (WS-CI | P0 | M) -- in_progress · owner claude-code · P0 · size M · depends_on task_3521, task_3522, task_957
+- `task_3525` PR #61 lands: drift-gate and smoke-test green, bootstrap #26 first, merged only on the operator's final go (WS-CI | P0 | M) -- cancelled · owner claude-code · P0 · size M · depends_on task_3521, task_3522, task_957
 - `task_3544` Turn on the CI VHDX build and boot job ([ci.artifacts].vhdx) once the disk blockers are fixed (WS-CI | P0 | S) -- pending · P0 · size S · depends_on task_3526, task_3534, task_3542, task_3543
 - `task_3554` P1-3: CI shape -- tier matrix from [ci.tiers], natives built once, the build's own image smoke-tested, timeouts from SSOT (WS-CI | P1 | M) -- pending · P1 · size M
 
@@ -1109,7 +1109,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 ### No epic
 
 - `task_3797` Port the credential reconciler and the tailnet serve planner to the native tier (Law 14) -- pending · P2 · size L
-- `task_3798` Take the operator credential off the terminal server's command line -- pending · P1 · size M
+- `task_3798` Take the operator credential off the terminal server's command line -- completed · P1 · size M
 - `task_3799` Declare the Forge pull mirrors in SSOT and drive mios-forge-mirror.sh from them -- pending · P2 · size M
 - `task_3800` Mirror the SSOT serve routes in the Windows tailnet serve script (Law 15) -- pending · P3 · size M
 - `task_3801` Finish the GitHub organisation rename to MiOS-Developer across both repositories -- pending · P2 · size L
@@ -1121,6 +1121,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3807` Reload only code-server on a credential change, and drop the build driver's literal password fallback -- pending · P3 · size S
 - `task_3808` Harvest the operator-credential change's new comment blocks into the manual (docs ratchet) -- pending · P3 · size M
 - `task_3809` Gate agent-pipe's anonymous routes so the tailnet Portal front door can be published -- pending · P2 · size M
+- `task_3816` Local accounts cannot use the MiOS tools without a sign-in: MiOS-MCP, desktop control and agent-pipe check who owns the caller's socket -- in_progress · P0 · size M
 
 ## WS-D2
 
@@ -1188,7 +1189,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_1706` Package the 122 libexec Python tools as an installable `mios_tools` module, killing the 52 sys.path hacks -- pending · P1 · size L
 - `task_1707` Capture every SSOT `--check` projector's stdout/stderr/exit in a trycmd golden-master harness before any Rust port -- pending · P1 · size M
 - `task_1708` Consolidate the 8 tools/native crates into ONE cargo workspace with a committed Cargo.lock and cargo-deny/audit gates -- pending · P1 · size M
-- `task_1709` Eliminate the os.system() command-injection sites in mios-models and mios-v2v-import -- pending · P1 · size S
+- `task_1709` Eliminate the os.system() command-injection sites in mios-models and mios-v2v-import -- completed · P1 · size S
 - `task_1710` Harden sqlite identifier interpolation in the CLIs behind a validated table allowlist -- pending · P1 · size M
 - `task_1711` Make ruff lint+format a mandatory Python drift-gate across libexec, lib and tools -- pending · P1 · size M
 - `task_1712` Pin and audit the Python third-party dependency surface with a constraints lock + pip-audit gate -- pending · P1 · size M
@@ -1213,7 +1214,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_1731` Split mios-dotfiles-render (1239) and mios-computer-use (1113) below the module ceiling -- pending · P3 · size L
 - `task_1732` Route every tool through the shared resolver, deleting the ~13 re-rolled `try tomllib/except tomli` + hardcoded-layer copies -- pending · P3 · size M
 - `task_1733` Give the migrated Rust projectors a miette/thiserror typed-diagnostic error surface pointing at mios.toml spans -- pending · P3 · size M
-- `task_1734` Eliminate the shell=True recipe-template command-injection in mios-os-recipe -- pending · P1 · size M
+- `task_1734` Eliminate the shell=True recipe-template command-injection in mios-os-recipe -- completed · P1 · size M
 - `task_1735` Replace predictable /tmp temp-file paths with tempfile mkstemp/mkdtemp and gate literal-/tmp -- pending · P2 · size M
 - `task_1736` Normalize Python shebangs and retire the two hardcoded venv-path interpreters -- pending · P2 · size S
 - `task_1737` Pin requires-python and add a Python 3.14 forward-compat drift-gate -- pending · P2 · size M
@@ -1271,7 +1272,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_1789` Split the four over-ceiling routing modules (swarm/refine/agent_call/web_research) behind transcript goldens -- pending · P2 · size XL
 - `task_1790` Split oscontrol/vision/toolexec and memory/knowledge, typing the OS-control action schema on the way -- pending · P2 · size XL
 - `task_3480` Clear pre-existing shellcheck findings in the audited shell scripts, then remove their dead code -- pending · P3 · size S
-- `task_3585` Fold the two kvfork copies into one module (WS-DEBT | P3 | S) -- pending · P3 · size S
+- `task_3585` Fold the two kvfork copies into one module (WS-DEBT | P3 | S) -- completed · P3 · size S
 - `task_3593` Remove [build.ratchet]'s residue: mios-config's BuildRatchet and ADR-0025's max_phase_scripts (WS-DEBT | P3 | S) -- pending · P3 · size S
 - `task_3791` Shrink mios_pipe/routing/portal.py and lower its oversize register entry -- pending · P2 · size M
 - `task_3793` Legibility drain: fold the Portal status view's ratchet growth -- pending · P3 · size S
@@ -1290,7 +1291,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_110` CHATQ-01 -- Route refine/plan trace to the reasoning channel, one answer in content -- completed · P1 · size M
 - `task_111` FV-01 -- Canonical typed-event schema, per-surface routing, sub-agent visibility -- completed · P1 · size L
 - `task_116` CQ1 -- Deploy task_110 and de-duplicate the refine pass on the strict CLI surface -- completed · P1 · size S · depends_on task_110
-- `task_251` Extract the `mios_dispatch.py` verb→bash chokepoint into `mios_pipe/` and finish the server.py decomposition (TD-5) -- in_progress · P2 · size M
+- `task_251` Extract the `mios_dispatch.py` verb→bash chokepoint into `mios_pipe/` and finish the server.py decomposition (TD-5) -- pending · P2 · size M
 - `task_1074` Extract ONE cohesive unit out of the `server.py` / `mios_dispatch.py` god-module with a sibling test -- completed · P1 · size M · depends_on task_251
 - `task_1165` Extract the REAL MCP/tool-call dispatch seam, not a fabricated envelope helper -- incomplete · P1 · size L · depends_on task_1147
 - `task_3284` Harden agent-pipe: split server.py (9k) + mios_dispatch, typing, pydantic wire schemas, kill eval-verbs, pytest **[P1/P2]** (-> task_1746..task_1790, 45 tasks) -- pending
@@ -1422,7 +1423,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_2360` Collapse the two hand-maintained boot menus into one generator -- pending · P2 · size S · depends_on task_2359
 - `task_2361` Join MiOS-Cat's stage verb to the archive chain that exists -- completed · P0 · size M · depends_on task_2356
 - `task_2362` Install MiOS from the medium onto bare metal with the network absent -- completed · P0 · size L · depends_on task_2359
-- `task_2363` Resolve the root redirector that points at nothing -- pending · P2 · size S
+- `task_2363` Resolve the root redirector that points at nothing -- completed · P2 · size S
 - `task_2364` Make the FHS installer find the tree it is supposed to install -- completed · P1 · size S
 - `task_2365` Ship an image that can update itself -- completed · P0 · size M
 - `task_2366` Make `mios update` reach bootc on every surface -- completed · P1 · size S · depends_on task_2365
@@ -1430,13 +1431,13 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_2368` Watch a greenboot rollback happen once -- completed · P1 · size M · depends_on task_2367
 - `task_2369` Guard the ISO credential the way the sibling recipes do -- completed · P1 · size S · depends_on task_2356
 - `task_2378` Reconcile the two [cat] tables and the two MiOS-Cat.bat copies -- completed · P1 · size M · depends_on task_2370
-- `task_2380` Carry the models, or stop claiming the medium does -- pending · P2 · size M · depends_on task_2356
+- `task_2380` Carry the models, or stop claiming the medium does -- completed · P2 · size M · depends_on task_2356
 - `task_2464` The bare-metal install leg does not install MiOS -- completed · P1 · size L
 - `task_2465` `installation/mios-install.sh` swallows the install mode -- completed · P1 · size S
 - `task_2466` The image cannot update itself -- completed · P1 · size M · depends_on task_2464
 - `task_2467` Offline dependencies are not staged or verified -- completed · P1 · size L · depends_on task_2464
 - `task_2468` The two build entry points diverge in functionality -- pending · P1 · size M
-- `task_2469` The portable-media working name collides with a coreutils command -- pending · P3 · size S
+- `task_2469` The portable-media working name collides with a coreutils command -- completed · P3 · size S
 - `task_2470` The three launchers are not proven byte-identical where they must be -- pending · P2 · size M · depends_on task_2468
 - `task_2471` Deployment formats are declared but not all exercised -- pending · P2 · size L
 - `task_2472` Repair tooling exists but has no failure fixtures -- pending · P2 · size M · depends_on task_2466
@@ -1789,11 +1790,11 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_945` GATE-05: check_no_inert_ssot_tables credits a table from prose, and cannot tell a sub-table read from a top-level one -- pending · P1 · size S · depends_on task_940
 - `task_969` PYSHIM-01: the gate ran every check on a cached copy of a different interpreter -- completed · P0 · size S
 - `task_970` BSPATH-01: the Law 15 gate could only run in CI -- completed · P1 · size S
-- `task_974` HOLLOW-01: 55 of 76 drift checks in miosd are a constant Pass -- in_progress · P0 · size L · depends_on task_967
-- `task_980` PIPENUM-01: a check that passes against a tree that is not there -- in_progress · P2 · size S · depends_on task_974
+- `task_974` HOLLOW-01: 55 of 76 drift checks in miosd are a constant Pass -- completed · P0 · size L · depends_on task_967
+- `task_980` PIPENUM-01: a check that passes against a tree that is not there -- completed · P2 · size S · depends_on task_974
 - `task_981` PYTEST-01: the tooling ratchet forbids adding a Python test -- completed · P2 · size S
 - `task_982` STUBPRED-01: a path join is not a read, and two checks still claim without looking -- completed · P2 · size M · depends_on task_974
-- `task_983` MERGERATCHET-01: a shrink-only ratchet cannot see a base-branch merge -- in_progress · P2 · size S · depends_on task_981
+- `task_983` MERGERATCHET-01: a shrink-only ratchet cannot see a base-branch merge -- pending · P2 · size S · depends_on task_981
 - `task_984` BUDGETKEYS-01: the budget gate checked 9 of 128 keys and said "all" -- completed · P2 · size M · depends_on task_962
 - `task_985` PROJREG-01: the Law 8 registry is never checked for completeness -- completed · P2 · size M · depends_on task_984
 - `task_986` LAWPTR-01: four laws name an enforcer that is a comment after `exit 0` -- completed · P1 · size S
@@ -2431,7 +2432,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_955` task_3206: mios-serve -- the daemon tier -- pending · P2 · size L · depends_on task_951
 - `task_956` task_3206: cross-compile the PowerShell host surface -- pending · P2 · size L · depends_on task_951
 - `task_959` MIGRATE-01: the Rust-resolver cutover toggles all say true and nothing reads them -- pending · P1 · size M
-- `task_962` DISPATCH-01: the Rust build tier is compiled into the image and never invoked -- in_progress · P0 · size M
+- `task_962` DISPATCH-01: the Rust build tier is compiled into the image and never invoked -- pending · P0 · size M
 - `task_993` NAMESGEN-01: a Rust generator is built, tested and never called -- completed · P2 · size S
 - `task_996` TOOLCHAIN-01: nothing pins a Rust toolchain, so CI lints against a version the tree never chose -- completed · P1 · size S
 - `task_1079` Scaffold the `tools/native/` cargo workspace and port the version-SSOT comparator to Rust -- completed · P2 · size M
@@ -2652,20 +2653,20 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 ### No epic
 
 - `task_3674` Linux installer failure: deployed MiOS root lacks Git metadata and project sources -- in_progress · owner mios-root-overlay · P1 · size M
-- `task_3675` Linux root-merge failure: recursive chmod corrupts tracked executable modes -- in_progress · owner mios-root-overlay · P1 · size M
+- `task_3675` Linux root-merge failure: recursive chmod corrupts tracked executable modes -- completed · owner mios-root-overlay · P1 · size M
 - `task_3676` Linux installer failure: native runtime catalog is absent after overlay -- in_progress · owner mios-root-overlay · P1 · size M
 - `task_3677` Linux installer failure: MiOS services remain disabled and local AI plane unavailable -- in_progress · owner mios-root-overlay · P1 · size M
-- `task_3678` Linux native validation failure: canonical SSOT is rejected by obsolete schema assumptions -- in_progress · owner mios-ssot-validation · P1 · size M
+- `task_3678` Linux native validation failure: canonical SSOT is rejected by obsolete schema assumptions -- completed · owner mios-ssot-validation · P1 · size M
 - `task_3679` Linux root verification failure: test requires Windows C:/.git on POSIX -- in_progress · owner mios-root-checks · P1 · size M
 - `task_3680` Linux repository gate failure: tracked file count exceeds shrink-only SSOT budget -- in_progress · owner mios-root-checks · P1 · size M
-- `task_3681` Linux apply engine failure: universal stages omitted and placeholder apply reports success -- in_progress · owner mios-linux-installer · P1 · size M
-- `task_3682` Linux installer failure: core dispatch calls undefined resolve_install_core -- in_progress · owner mios-linux-installer · P1 · size M
+- `task_3681` Linux apply engine failure: universal stages omitted and placeholder apply reports success -- completed · owner mios-linux-installer · P1 · size M
+- `task_3682` Linux installer failure: core dispatch calls undefined resolve_install_core -- completed · owner mios-linux-installer · P1 · size M
 - `task_3683` Linux source gate failures: five SSOT domain file ceilings exceeded -- pending · P1 · size L
-- `task_3684` Linux typed configuration failure: Fedora compatibility view ignores canonical SSOT -- in_progress · owner mios-ssot-validation · P1 · size M
-- `task_3685` Linux installer failure: failed bootstrap overlay copy is reported as success -- in_progress · owner mios-linux-installer · P1 · size M
-- `task_3686` Linux installer failure: failed package installation is reported as success -- in_progress · owner mios-linux-installer · P1 · size M
-- `task_3687` Linux installer failure: account and persistent-state provisioning errors are suppressed -- in_progress · owner mios-linux-installer · P1 · size M
-- `task_3688` Linux bootstrap failure: unsupported host classification bypasses rejection -- in_progress · owner mios-linux-installer · P1 · size M
+- `task_3684` Linux typed configuration failure: Fedora compatibility view ignores canonical SSOT -- completed · owner mios-ssot-validation · P1 · size M
+- `task_3685` Linux installer failure: failed bootstrap overlay copy is reported as success -- completed · owner mios-linux-installer · P1 · size M
+- `task_3686` Linux installer failure: failed package installation is reported as success -- completed · owner mios-linux-installer · P1 · size M
+- `task_3687` Linux installer failure: account and persistent-state provisioning errors are suppressed -- completed · owner mios-linux-installer · P1 · size M
+- `task_3688` Linux bootstrap failure: unsupported host classification bypasses rejection -- completed · owner mios-linux-installer · P1 · size M
 - `task_3689` Linux native installer failure: compatibility aliases overwrite root source shims -- pending · owner mios-native-aliases · P1 · size M
 - `task_3690` Linux root projection failure: sync stages unrelated installed host artifacts -- pending · owner mios-projection-scope · P0 · size M
 - `task_3691` Linux provisioning failure: tmpfiles requires undeclared nixbld group -- pending · owner mios-root-overlay · P1 · size S
@@ -3665,7 +3666,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_926` Consult the policy arbiter by default instead of shipping it unreachable -- pending · P1 · size S
 - `task_946` LAW5-01: retired lane ports are hardcoded across the code surface and no gate covers code -- completed · P1 · size M
 - `task_965` SECRED-01: check_secret_handling measured the wrong property -- completed · P1 · size S
-- `task_972` QUADSEC-01: secrets at 0644 and a build-env var that writes User=0 -- in_progress · P0 · size M
+- `task_972` QUADSEC-01: secrets at 0644 and a build-env var that writes User=0 -- completed · P0 · size M
 - `task_973` COSIGN-01: signature verification is off and cannot be turned on -- cancelled · P1 · size M
 - `task_987` LAW11KEYS-01: the secret-bearing key list is three hardcoded names, and a projected OTP is not one of them -- completed · P1 · size M · depends_on task_965
 - `task_990` IPANAME-01: zero-touch FreeIPA enrollment reads two variable names nothing emits -- completed · P1 · size S · depends_on task_989
@@ -4774,7 +4775,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3229` Flatten + single-owner · verb dispatch + tri-launcher parity · `[cat]` SSOT + dangling-read fix · fold the web one-liners **[P1]** (→ task_234..task_237) -- pending
 - `task_3230` Small MiOS-Repo shadow-config partition (always) + degrade-open fallback **[P1]** (→ task_238) -- pending
 - `task_3231` harden+complete the RAG-artifact bootstrap logger (→ task_3319) -- completed
-- `task_3232` repos wrongly staged onto MiOS-Data instead of MiOS-Repo **[P1]** (→ task_3320) -- pending
+- `task_3232` repos wrongly staged onto MiOS-Data instead of MiOS-Repo **[P1]** (→ task_3320) -- completed
 - `task_3233` Separate MiOS-Data bulk store (512GB+) + model embedding + `cat provision` (Law 12) + offline mirrors **[P1]** (→ task_239..task_241) -- pending
 - `task_3234` Dead-weight purge + leave-nothing-behind · ADR root breadcrumb · seed-copy consolidation **[P2]** (→ task_242..task_244) -- pending
 - `task_3235` Fold `mios.html` into the MiOS Portal at `:8640/` (one web + API front door) **[P1]** (→ task_245) -- pending
@@ -4943,3 +4944,4 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3718` Retain a live mobile play/debug session for MiOS-Mons -- in_progress · owner mios-tamagotchi-live-coordinator
 - `task_3719` Independently verify final animal roster, dialogue and mobile HUD build -- completed · owner mios-tamagotchi-final-verifier
 - `task_3736` Serve responsive MiOS-Mon browser play through authenticated localhost -- completed · owner mios-tamagotchi-live-coordinator
+- `task_3817` GrapheneOS Pixel MiOS node bring-up (global; live owner Codex on the X570) -- in_progress · owner codex · P2

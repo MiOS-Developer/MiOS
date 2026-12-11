@@ -1,5 +1,5 @@
-# AI-hint: Generates canonical SSOT isometric 3D cube drive icons and autorun.inf metadata across MiOS-Cat target USB partitions at runtime.
-# AI-related: /usr/share/mios/ventoy/autorun/mios-stage-icons.ps1, /usr/share/mios/mios.toml, MiOS-Cat.bat, build-mios.ps1
+# AI-hint: Generates canonical SSOT isometric 3D cube drive icons and autorun.inf metadata across MiOS-Field target USB partitions at runtime.
+# AI-related: /usr/share/mios/ventoy/autorun/mios-stage-icons.ps1, /usr/share/mios/mios.toml, MiOS-Field.bat, build-mios.ps1
 param(
     [string]$CatDrive = "D",
     [string]$RepoDrive = "",
@@ -134,6 +134,6 @@ label=$Label
     } catch {}
 }
 
-Stage-PartitionIcon -Letter $CatDrive  -Label "MiOS-Cat"
+Stage-PartitionIcon -Letter $CatDrive  -Label "MiOS-Field"
 Stage-PartitionIcon -Letter $RepoDrive -Label "MiOS-Repo"
 Stage-PartitionIcon -Letter $DataDrive -Label "MiOS-Data"

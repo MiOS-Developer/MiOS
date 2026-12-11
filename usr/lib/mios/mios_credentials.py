@@ -25,10 +25,11 @@ user tier (the file mios.html writes; a Portal save reaches it through ingest_in
 root); every username, path, unit, host and port is vendor/host. `mios-credential apply`
 reconciles each surface whenever that value changes. No surface ever invents a value, and
 an unparseable or unlocatable tier, or an operator credential it must refuse, fails closed.
-ttyd is the one exception to the shared credential: it takes its login only on argv, which
-every local uid can read in /proc, so it gets its OWN login ([ttyd].auth_pass or
-MIOS_TTYD_AUTH_PASS, else a secret generated once), delivered by root through the credstore
--- never a credential another surface uses (follow-up: ttyd behind the Portal).
+The web terminals (ttyd) take no login on any command line: mios-ttyd-launch binds them to
+a private socket ([ttyd].socket, owner + the Portal's group) and the Portal login is their
+login. The ttyd surface is only the OWN login of a ttyd somebody starts by hand ([ttyd].
+auth_pass or MIOS_TTYD_AUTH_PASS, else a secret generated once), delivered by root through
+the credstore -- never a credential another surface uses (one equal to any is refused).
 code-server (the IDE, [ide]) never serves the PUBLISHED vendor default: while the operator
 credential still equals the vendor tier's own [identity].default_password, the IDE gets a
 login generated once and kept 0600 root, which `mios-credential show code_server --reveal`
@@ -329,7 +330,7 @@ _SURFACE_ENV = {"forge": "MIOS_FORGE_ADMIN_PASSWORD", "owui": "MIOS_OWUI_ADMIN_P
                 "portal": "MIOS_PORTAL_PASSWORD", "ttyd": "MIOS_TTYD_AUTH_PASS"}
 _SURFACE_TOML = {"portal": ("portal", "password"), "ttyd": ("ttyd", "auth_pass")}
 _SURFACE_USER_TOML = {"portal": ("portal", "user"), "forge": ("services.forge", "admin_user"), "ttyd": ("ttyd", "auth_user")}
-_OWN_LOGIN = ("ttyd",)                # argv-only consumers: never the shared operator credential
+_OWN_LOGIN = ("ttyd",)                # hand-started ttyd's own login: never the shared operator credential
 OWN_GENERATED = "generated"           # tier of an _OWN_LOGIN surface with no own login set
 GENERATED_FOR_DEFAULT = ("code_server",)  # a published vendor-default login becomes a generated one
 SECRETS_ENV_NAME = "secrets.env"      # Law 11: <[paths].etc_dir>/secrets.env, 0600 root
@@ -1198,9 +1199,9 @@ def _apply_portal(data, user, secret, ctx):
 
 
 def _apply_ttyd(data, user, secret, ctx):
-    """ttyd's OWN login into the credstore its units import; one equal to a shared
-    credential (ttyd's argv is readable in /proc) is refused and withdrawn, and a ttyd
-    still running on the withdrawn login is restarted (exec ttyd then exits 3)."""
+    """ttyd's OWN login (a hand-started ttyd's; the web terminal units take none) into the
+    credstore; one equal to a shared credential is refused and withdrawn, and the ttyd
+    units are restarted so nothing keeps running on the withdrawn login."""
     if ctx.get("collides"):
         ctx["no_record"] = True
         if not ctx["check"]:

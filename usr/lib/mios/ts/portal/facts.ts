@@ -68,6 +68,8 @@ export interface Ssot {
   host_tags: string[];
   node_os: string[];
   remote_sessions: boolean;
+  /** [nanokvm]: KVM devices on the tailnet (host names) and their AI Mode page's title and https port. */
+  nanokvm?: { title: string; port: number | null; devices: string[] };
 }
 
 export interface HostStats {
@@ -259,6 +261,8 @@ export interface Target {
   local?: string | null;
   client_label?: string | null;
   client?: string | null;
+  /** A device's own https web page (a [nanokvm] device: its AI Mode and its NanoKVM viewer). */
+  web?: string | null;
 }
 
 export interface CatalogueEntry {
@@ -324,7 +328,8 @@ export interface HostRow {
   dns: string;
   address: string;
   os: string;
-  kind: "mios" | "windows";
+  /** device: a [nanokvm].devices KVM -- no Portal, terminal or ssh of its own, only its web pages. */
+  kind: "mios" | "windows" | "device";
   tags: string[];
   online: boolean;
   self: boolean;
@@ -464,9 +469,9 @@ export interface IdeTile {
   note: string;
 }
 
-/** One way to open a desktop session: an app URI, a generated .rdp file or a browser stream. */
+/** One way to open a desktop session: an app URI, a generated .rdp file, a browser stream or a device's own web page. */
 export interface DesktopAction {
-  kind: "app" | "rdp-file" | "browser";
+  kind: "app" | "rdp-file" | "browser" | "web";
   label: string;
   href: string;
   file: string;

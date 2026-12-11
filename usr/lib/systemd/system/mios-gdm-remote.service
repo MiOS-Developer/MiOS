@@ -19,3 +19,6 @@ EnvironmentFile=-/etc/locale.conf
 ExecReload=/bin/kill -SIGHUP $MAINPID
 KeyringMode=shared
 TemporaryFileSystem=/run/systemd/seats:ro
+
+# No WantedBy: started per boot by mios-rdp gnome (mios-rdp-gnome.service), never enabled; preset disables it.
+[Install]
