@@ -611,4 +611,31 @@ mod tests {
         assert!(router(&ctx).is_err_and(|e| e.contains("cannot run SSOT drift.lint.python")));
         Ok(())
     }
+
+    /// The registered check, not only the helper: in-bounds SSOT is a Pass and
+    /// a planted out-of-bounds value is a Fail through `Check::run`.
+    #[test]
+    fn converge_ssot_check_passes_in_bounds_ssot_and_fails_a_planted_zstd_level(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        write(root, SSOT, &format!("{CONVERGE}{LANE}"))?;
+        let ctx = DriftCtx::new(root.into(), false);
+        let verdict = ConvergeSSOTCheck.run(&ctx);
+        assert!(
+            matches!(verdict, Verdict::Pass(ref t) if t.contains("7 subject")),
+            "{verdict:?}"
+        );
+        write(
+            root,
+            SSOT,
+            &format!("{}{LANE}", CONVERGE.replace("= 10", "= 20")),
+        )?;
+        let verdict = ConvergeSSOTCheck.run(&ctx);
+        assert!(
+            matches!(verdict, Verdict::Fail(ref t) if t.contains("mios.toml:9:") && t.contains("1..19, got 20")),
+            "{verdict:?}"
+        );
+        Ok(())
+    }
 }
