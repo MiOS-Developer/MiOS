@@ -4754,11 +4754,14 @@ enabled = true
 devices = ["mios-nanokvm-pro"]
 ssh_user = "root"
 config_path = "/etc/mios/nanokvm-ai.json"
+[nanokvm.viewer]
+port = 8443
 [nanokvm.ai_mode]
 title = "MiOS AI Mode"
 port = 5000
 auth = true
 service = "cua.service"
+embedded = true
 endpoints = ["svc:ai", "agent_pipe", "llm_light"]
 lane_tags = ["tag:mios-blade", "tag:mios-dev"]
 vision_model = ""
@@ -10167,6 +10170,13 @@ function startPlace(hash        , pathname        , saved        , signedIn     
   return signedIn ? { host: last.host, page: pages[0] || "", item: "" } : last;
 }
 
+function deviceFrameHref(viewer        , here                                        , suffix        )         {
+  const tail = "." + bareDns(suffix).toLowerCase();
+  const m = /^https:\/\/([A-Za-z0-9.-]+)(?::[0-9]+)?\/$/.exec(viewer);
+  if (!m || tail === "." || here.protocol !== "https:" || !here.hostname.toLowerCase().endsWith(tail) || !m[1].toLowerCase().endsWith(tail)) return "";
+  return viewer;
+}
+
 function frameHref(portal        , page        , here                                        , suffix        )         {
   const tail = "." + bareDns(suffix).toLowerCase();
   const m = /^https:\/\/([A-Za-z0-9.-]+)(?::[0-9]+)?\/$/.exec(portal);
@@ -11030,6 +11040,7 @@ function renderPeer(view      , place       , frame        )         {
   const back = anchor(routeHref("", "overview"), "All machines", "mh-btn");
   if (!h) return renderState("error", "No machine is called “" + place.host + "”.", "It may have been renamed or taken out of the network.", back);
   if (!h.online) return renderState("off", h.label + " is off.", "It is switched off or out of reach. Its pages come back when it does.", back);
+  if (h.kind === "device" && frame) return "";
   if (h.kind === "windows" || h.kind === "device") {
     return place.page === "desktops" ? '<div class="mh-actions" data-delivery></div>' + desktopHost(h, true)
       : renderState("off", label + " is not available on " + h.label + ".", h.kind === "device" ? "It is a NanoKVM, without a MiOS Portal of its own."

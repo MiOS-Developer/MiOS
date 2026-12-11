@@ -9,7 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { DesktopFacts, Facts, SpecNode, View } from "../../usr/lib/mios/ts/portal/facts.ts";
-import { appLinks, frameHref, joinPath, parseRoute, parseUrlTemplate, portalRoot, routeHref, serveHref, sshHref, startPlace, webTerminal } from "../../usr/lib/mios/ts/portal/links.ts";
+import { appLinks, deviceFrameHref, frameHref, joinPath, parseRoute, parseUrlTemplate, portalRoot, routeHref, serveHref, sshHref, startPlace, webTerminal } from "../../usr/lib/mios/ts/portal/links.ts";
 import { desktopOptions, filterDelivery, ideTiles, rdpFilename } from "../../usr/lib/mios/ts/portal/desktops.ts";
 import { appGroups, buildView, hostRows, laneRows, offReason, stubView } from "../../usr/lib/mios/ts/portal/view.ts";
 import { drawer, esc, MACHINE_PAGES, renderAccounts, renderApps, renderBlockedFrame, renderChart, renderChatOff, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderHosts, renderIdeTiles, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "../../usr/lib/mios/ts/portal/render.ts";
@@ -584,6 +584,27 @@ test("the mesh lists each [nanokvm] device as a KVM with no Portal, terminal or 
   assert.match(renderDesktops(view), /data-desktop-host="mios-nanokvm-pro"[^]*?<span class="mh-badge ">NanoKVM<\/span>/);
   assert.match(renderHosts(view), /KVM devices/);
   assert.match(renderPeer(view, at("desktops", "mios-nanokvm-pro"), ""), /data-desktop-slot="mios-nanokvm-pro"/);
+});
+
+test("a served [nanokvm] device opens full-bleed in the Portal frame; unserved or off-tailnet it keeps its desktops card", () => {
+  const f = facts();
+  f.ssot.nanokvm = { title: "MiOS AI Mode", port: 5000, embedded: true, viewer_port: 8443, devices: ["mios-nanokvm-pro"] };
+  f.probes.tailnet!.peers.push({ name: "mios-nanokvm-pro", dns_name: "mios-nanokvm-pro.tail1234.ts.net.", os: "linux", tags: [], online: true, address: "100.64.0.77" });
+  const view = buildView(f);
+  const kvm = hostRows(f).find((r) => r.name === "mios-nanokvm-pro")!;
+  assert.equal(kvm.portal, "https://mios-nanokvm-pro.tail1234.ts.net:8443/");
+  const here = { protocol: "https:", hostname: "portal.tail1234.ts.net" };
+  const src = deviceFrameHref(kvm.portal, here, "tail1234.ts.net");
+  assert.equal(src, kvm.portal, "the page itself, no Portal route appended");
+  assert.equal(renderPeer(view, at("desktops", "mios-nanokvm-pro"), src), "", "framed: no card over it");
+  assert.equal(deviceFrameHref(kvm.portal, { protocol: "http:", hostname: "portal.tail1234.ts.net" }, "tail1234.ts.net"), "");
+  assert.equal(deviceFrameHref(kvm.portal, { protocol: "https:", hostname: "localhost" }, "tail1234.ts.net"), "");
+  assert.equal(deviceFrameHref("https://evil.example/", here, "tail1234.ts.net"), "");
+  assert.equal(deviceFrameHref("javascript:alert(1)", here, "tail1234.ts.net"), "");
+  assert.match(renderPeer(view, at("desktops", "mios-nanokvm-pro"), ""), /data-desktop-slot="mios-nanokvm-pro"/);
+  // no viewer port: no page to frame
+  f.ssot.nanokvm = { title: "MiOS AI Mode", port: 5000, devices: ["mios-nanokvm-pro"] };
+  assert.equal(hostRows(f).find((r) => r.name === "mios-nanokvm-pro")!.portal, "");
 });
 
 test("each host's IDE tile: the ssh tunnel while the route is off, the tailnet URL once it is on, unsafe values dropped", () => {
