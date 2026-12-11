@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Hermetic maintained-skill import contracts: canonical full-file export, metadata-only discovery, operator collision/update/grant preservation, request races and no write retry. No service, credential or skill execution.
-# AI-related: usr/libexec/mios/mios-owui-install-skills, usr/share/mios/mios.toml [owui.skills], SKILLS/definitions
+# AI-related: usr/libexec/mios/mios-owui-install-skills, usr/share/mios/mios.toml [owui.skills], .agents/skills, usr/share/mios/hermes/skills, .agents/plugins/mios-cicd/skills
 import contextlib
 import copy
 import importlib.machinery
@@ -22,6 +22,7 @@ helper=importlib.util.module_from_spec(spec)
 loader.exec_module(helper)
 CONFIG=tomllib.loads((ROOT/'usr/share/mios/mios.toml').read_text())
 POLICY=helper.settings(CONFIG)
+AUTHORITATIVE=('.agents/skills','usr/share/mios/hermes/skills','.agents/plugins/mios-cicd/skills')
 
 
 def package(name='fixture',body='fixture body'):
@@ -66,14 +67,18 @@ class NativeAPI:
 
 class CanonicalSkills(unittest.TestCase):
     def test_ship_exact16_and_all_supporting_files_without_body_in_summary(self):
+        self.assertEqual(POLICY['source_dirs'],['/'+d for d in AUTHORITATIVE])
         catalog=helper.packages(POLICY,ROOT)
         self.assertEqual(len(catalog),16)
         self.assertEqual(sum(len(p['files']) for p in catalog),73)
         for p,slug in zip(catalog,POLICY['catalog']):
             self.assertEqual(p['id'],POLICY['id_prefix']+slug)
             self.assertLessEqual(len(p['description']),POLICY['summary_characters'])
+            # Read from the authoritative tree that owns the slug, never an export snapshot.
+            owners=[d for d in AUTHORITATIVE if (ROOT/d/slug).is_dir()]
+            self.assertEqual(len(owners),1,slug)
             for f in p['files']:
-                self.assertEqual(f['content'],(ROOT/'SKILLS/definitions'/slug/f['path']).read_text())
+                self.assertEqual(f['content'],(ROOT/owners[0]/slug/f['path']).read_text())
             self.assertTrue(p['is_active'])
         dev=next(p for p in catalog if p['id']=='mios-dev-loop')
         self.assertEqual(len(dev['files']),58)
@@ -87,7 +92,7 @@ class CanonicalSkills(unittest.TestCase):
             with self.assertRaises(ValueError):helper.frontmatter(text)
 
     def test_invalid_policy_refuses_instead_of_coercing_or_traversing(self):
-        for changed in ({'managed':'true'},{'catalog':['../escape']},{'catalog':['same','same']},{'source_dir':'/path/../escape'},{'id_prefix':'bad/'},{'summary_characters':True},{'max_files':0}):
+        for changed in ({'managed':'true'},{'catalog':['../escape']},{'catalog':['same','same']},{'source_dirs':['/path/../escape']},{'source_dirs':'/canonical'},{'source_dirs':[]},{'source_dirs':['/a','/a']},{'source_dirs':['relative']},{'id_prefix':'bad/'},{'summary_characters':True},{'max_files':0}):
             with self.subTest(changed=changed),self.assertRaises(ValueError):
                 helper.settings({'owui':{'skills':{**POLICY,**changed}}})
 
@@ -99,9 +104,10 @@ class CanonicalSkills(unittest.TestCase):
 
     def test_source_links_nonregular_files_size_and_name_mismatch_refuse(self):
         with tempfile.TemporaryDirectory() as temp:
-            root=Path(temp);folder=root/'SKILLS/definitions/fixture';folder.mkdir(parents=True)
+            root=Path(temp);folder=root/'canonical/fixture';folder.mkdir(parents=True)
             source=folder/'SKILL.md';source.write_text('---\nname: fixture\ndescription: fixture\n---\nbody')
-            policy={**POLICY,'catalog':['fixture']}
+            policy={**POLICY,'source_dirs':['/canonical'],'catalog':['fixture']}
+            self.assertEqual(len(helper.packages(policy,root)),1)
             link=folder/'linked';link.symlink_to(source)
             with self.assertRaises(ValueError):helper.packages(policy,root)
             link.unlink();fifo=folder/'pipe';os.mkfifo(fifo)
@@ -112,9 +118,21 @@ class CanonicalSkills(unittest.TestCase):
             with self.assertRaises(ValueError):helper.packages(policy,root)
 
     def fixture_source(self,temp):
-        root=Path(temp);folder=root/'SKILLS/definitions/fixture';folder.mkdir(parents=True)
+        root=Path(temp);folder=root/'canonical/fixture';folder.mkdir(parents=True)
         source=folder/'SKILL.md';source.write_text('---\nname: fixture\ndescription: fixture\n---\noriginal body')
-        return root,folder,source,{**POLICY,'catalog':['fixture']}
+        return root,folder,source,{**POLICY,'source_dirs':['/canonical'],'catalog':['fixture']}
+
+    def test_each_slug_comes_from_exactly_one_configured_tree(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root,folder,source,policy=self.fixture_source(temp)
+            other=root/'other';other.mkdir()
+            policy={**policy,'source_dirs':['/other','/canonical']}
+            self.assertEqual(helper.packages(policy,root)[0]['files'][0]['content'],source.read_text())
+            for missing in (['/other'],['/other','/absent']):
+                with self.subTest(missing=missing),self.assertRaises((OSError,ValueError)):
+                    helper.packages({**policy,'source_dirs':missing},root)
+            (other/'fixture').mkdir();(other/'fixture/SKILL.md').write_text(source.read_text())
+            with self.assertRaisesRegex(ValueError,'ambiguous'):helper.packages(policy,root)
 
     def test_denies_final_and_parent_symlinks_and_hardlinks(self):
         for kind in ('final','parent','hardlink'):
@@ -195,16 +213,16 @@ class CanonicalSkills(unittest.TestCase):
             import mios_toml
         with tempfile.TemporaryDirectory() as temp:
             folder=Path(temp);vendor=folder/'vendor.toml';user=folder/'user.toml'
-            vendor.write_text('[security.operator_tier]\nvalues=[]\nlines=[]\ntoggles=[]\n[owui.skills]\nsource_dir="/canonical"\ncatalog=["fixture"]\n[urls]\nopen_webui="http://127.0.0.1:8200"\n')
-            user.write_text('[owui.skills]\nsource_dir="/root/private"\ncatalog=["secret"]\n[urls]\nopen_webui="http://untrusted.invalid"\n')
+            vendor.write_text('[security.operator_tier]\nvalues=[]\nlines=[]\ntoggles=[]\n[owui.skills]\nsource_dirs=["/canonical"]\ncatalog=["fixture"]\n[urls]\nopen_webui="http://127.0.0.1:8200"\n')
+            user.write_text('[owui.skills]\nsource_dirs=["/root/private"]\ncatalog=["secret"]\n[urls]\nopen_webui="http://untrusted.invalid"\n')
             env={'MIOS_VENDOR_TOML':str(vendor),'MIOS_HOST_TOML':str(folder/'missing-host'),'MIOS_USER_TOML':str(user),'MIOS_VENDOR_TOML_D':str(folder/'missing-vd'),'MIOS_HOST_TOML_D':str(folder/'missing-hd'),'MIOS_USER_TOML_D':str(folder/'missing-ud')}
             with patch.dict(os.environ,env):
                 privileged=mios_toml.operator_view(euid=0,uid_min=1000)[0]
                 ordinary=mios_toml.operator_view(euid=1000,uid_min=1000)[0]
-            self.assertEqual(privileged['owui']['skills']['source_dir'],'/canonical')
+            self.assertEqual(privileged['owui']['skills']['source_dirs'],['/canonical'])
             self.assertEqual(privileged['owui']['skills']['catalog'],['fixture'])
             self.assertEqual(privileged['urls']['open_webui'],'http://127.0.0.1:8200')
-            self.assertEqual(ordinary['owui']['skills']['source_dir'],'/root/private')
+            self.assertEqual(ordinary['owui']['skills']['source_dirs'],['/root/private'])
             self.assertEqual(ordinary['urls']['open_webui'],'http://untrusted.invalid')
 
     def test_main_and_signin_select_filtered_view_not_merged_or_global_exports(self):

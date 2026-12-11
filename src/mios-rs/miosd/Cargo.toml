@@ -18,6 +18,8 @@ tokio.workspace = true
 libc.workspace = true
 sha2.workspace = true
 flate2 = "1"
+# Sizes the members of usr/share/mios/vendored/*.tar (check_vendored_assets_non_stub).
+tar = "0.4"
 mios-build = { path = "../mios-build" }
 mios-config = { path = "../mios-config" }
 mios-unit-gen = { path = "../../../tools/native/mios-unit-gen" }

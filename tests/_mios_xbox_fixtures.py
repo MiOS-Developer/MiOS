@@ -299,8 +299,9 @@ def _write_component(dst: str, it: Dict[str, Any], doc: Dict[str, Any], root: st
         font = doc["identity"]["font"]
         f = next(f for f in font["files"] if f"identity.font.{f['file']}" == it["id"])
         arch = os.path.join(root, *font["archive"].split("/"))
-        if not os.path.isfile(arch):   # a fixture tree does not copy the vendored archive: read it from the repo
-            arch = os.path.join(ROOT, *font["archive"].split("/"))
+        if not os.path.isfile(arch):   # a fixture tree does not copy the vendored archive: read it from the repo's bundle
+            import render_spec as RS
+            arch = RS.mios_toml.vendored_member(ROOT, font["archive"])
         with zipfile.ZipFile(arch) as z, open(dst, "wb") as fh:
             fh.write(z.read(f["member"]))
         return
