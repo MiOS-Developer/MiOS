@@ -47468,7 +47468,7 @@
         "cat/loopback.cfg",
         "usr/share/mios/ventoy/mios-kickstart.cfg",
         "usr/share/mios/ventoy/ventoy.json",
-        "usr/share/mios/mios.toml [cat.repo_partition]",
+        "usr/share/mios/mios.toml [field.repo_partition] [field.data_partition]",
         "automation/98-drift-checks.sh (checks 81/85/88)"
       ],
       "functions": [],

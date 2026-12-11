@@ -2901,6 +2901,7 @@ _mios_input MIOS_PATHS_EVERYTHING_CLI MIOS_EVERYTHING_CLI || { return 1 2>/dev/n
 : "${MIOS_FAPOLICYD_OBSERVE_ENABLE:=false}"
 : "${MIOS_FIELD_BUILD_XBOX:=Enabled}"
 [ -n "${MIOS_FIELD_CACHE_PATH+x}" ] || MIOS_FIELD_CACHE_PATH='M:\MediCat.USB.v21.12.7z'
+: "${MIOS_FIELD_DATA_PARTITION_IMAGE_ARCHIVE:=images/mios-latest.tar}"
 : "${MIOS_FIELD_DATA_PARTITION_LABEL:=MiOS-Data}"
 : "${MIOS_FIELD_DATA_PARTITION_MIN_DISK_GB:=512}"
 : "${MIOS_FIELD_DRIVEPATH:=D}"
@@ -7068,7 +7069,7 @@ _mios_input MIOS_STORAGE_CEPHFS_XDG_CACHE_HOME_OVERRIDE MIOS_XDG_CACHE_LOCAL_PAT
 : "${MIOS_TESTING_BOOT_SECURE_BOOT:=true}"
 : "${MIOS_TESTING_BOOT_TIMEOUT:=30m}"
 : "${MIOS_TESTING_MIN_SMOKE_COMPONENTS:=24}"
-: "${MIOS_TESTING_NEGATIVE_COVERAGE_EXEMPT_EXEMPT:=check_ps_signatures,check_static_linkage,check_native_lint,check_resolver_ps_equivalence,check_resolver_shell_equivalence,check_template_self_conformance,check_ai_manifest,check_bib_rootfs_label_policy,check_blade_dropins,check_coordination_hygiene,check_dag_integrity,check_drift_build_catalog,check_drift_projection,check_flatpak_overrides,check_fluff_tokens,check_hint_coverage,check_hummingbird,check_kargs_projection,check_negative_test_coverage,check_no_bare_port_literals,check_no_hardcode,check_python_lint,check_raw_toml_readers,check_resolver_twin_parity,check_surface_parity,check_template_conformance,check_unwired_modules,check_var_closure,check_verb_backends}"
+: "${MIOS_TESTING_NEGATIVE_COVERAGE_EXEMPT_EXEMPT:=check_ps_signatures,check_static_linkage,check_native_lint,check_resolver_ps_equivalence,check_resolver_shell_equivalence,check_template_self_conformance,check_coordination_hygiene,check_negative_test_coverage,check_no_hardcode,check_template_conformance,check_var_closure}"
 : "${MIOS_TESTING_SMOKE_COMPONENTS_COMMANDS:=podman,bootc,rpm-ostree}"
 : "${MIOS_TESTING_SMOKE_COMPONENTS_MANPAGES:=usr/share/man/man1/mios.1,usr/share/man/man7/mios-variants.7,usr/share/man/man5/mios.toml.5,usr/share/man/man7/mios.7}"
 : "${MIOS_TESTING_SMOKE_COMPONENTS_PATHS:=usr/lib/mios/agents/.venv/bin/python3}"

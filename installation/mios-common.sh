@@ -206,6 +206,42 @@ get_mios_disk_info() {
     return 0
 }
 
+# First string value of one dotted SSOT key across the given mios.toml files (first file
+# that has it wins). Prints nothing and fails when none has it: callers never default it.
+mios_field_toml_value() {
+    local key="$1" t v
+    shift
+    command -v python3 >/dev/null 2>&1 || return 1
+    for t in "$@"; do
+        [[ -n "$t" && -f "$t" ]] || continue
+        v="$(python3 - "$t" "$key" <<'PY' 2>/dev/null || true
+import sys, tomllib
+try:
+    with open(sys.argv[1], 'rb') as stream:
+        node = tomllib.load(stream)
+    for part in sys.argv[2].split('.'):
+        node = node[part]
+except Exception:
+    node = None
+if isinstance(node, str) and node.strip():
+    print(node.strip())
+PY
+)"
+        [[ -n "$v" ]] && { printf '%s\n' "$v"; return 0; }
+    done
+    return 1
+}
+
+# [field.data_partition].image_archive: the OCI archive's path inside MiOS-Data. The stager
+# writes it there and tools/install.sh reads it there. A path that leaves the volume is refused.
+mios_field_image_archive() {
+    local rel
+    rel="$(mios_field_toml_value field.data_partition.image_archive "$@")" || return 1
+    rel="${rel#/}"
+    [[ -n "$rel" && "/$rel/" != */../* ]] || return 1
+    printf '%s\n' "$rel"
+}
+
 test_mios_media_layout() {
     local drive="${1:-/mnt/usb}"
     local minDiskGB="${2:-512}"
@@ -238,11 +274,15 @@ test_mios_media_layout() {
     fi
 
     if [[ "$isLargeDisk" -eq 1 ]]; then
-        local dataValid=0
-        if [[ -d "$dataDir" && -d "$dataDir/images" && -f "$dataDir/manifest.json" ]]; then
-            if [[ -f "$dataDir/images/mios-latest.tar" && -d "$dataDir/models" ]] &&
-                test_mios_oci_archive "$dataDir/images/mios-latest.tar" &&
-                python3 - "$dataDir/manifest.json" "$dataDir/images/mios-latest.tar" <<'PY'
+        local dataValid=0 archiveRel
+        archiveRel="$(mios_field_image_archive "$repoDir/mios.toml" \
+            "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/usr/share/mios/mios.toml" \
+            "/usr/share/mios/mios.toml")" \
+            || log_err '[field.data_partition].image_archive is not set in any mios.toml'
+        if [[ -n "$archiveRel" && -d "$dataDir" && -f "$dataDir/manifest.json" ]]; then
+            if [[ -f "$dataDir/$archiveRel" && -d "$dataDir/models" ]] &&
+                test_mios_oci_archive "$dataDir/$archiveRel" &&
+                python3 - "$dataDir/manifest.json" "$dataDir/$archiveRel" <<'PY'
 import hashlib, json, sys
 try:
     manifest = json.load(open(sys.argv[1], encoding='utf-8'))
@@ -456,10 +496,14 @@ sys.exit(1)
 
     echo "Target disk: $drive (Total: $diskSizeGB GB, Free: $freeSpaceGB GB, min_disk_gb: $minDiskGB GB)"
 
-    local sourceArchive=""
+    local sourceArchive="" podmanRef=""
+    local repoRoot
+    repoRoot="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+    # The SSOT this checkout carries, then the host's; the staged MiOS-Repo copy goes first
+    # once it exists (it is what tools/install.sh reads on the stick).
+    local ssotFiles=("$repoRoot/usr/share/mios/mios.toml" "$repoRoot/mios.toml"
+        "/usr/share/mios/mios.toml" "C:/MiOS/usr/share/mios/mios.toml")
     if (( diskSizeGB >= minDiskGB )); then
-        local repoRoot
-        repoRoot="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
         for candidate in "$optArchive" "${MIOS_OCI_ARCHIVE:-}" \
             "$repoRoot/build/oci-archive/mios-latest.tar" "$repoRoot/build/mios-latest.tar"; do
             [[ -n "$candidate" && -f "$candidate" ]] || continue
@@ -470,8 +514,20 @@ sys.exit(1)
             sourceArchive="$candidate"
             break
         done
-        [[ -n "$sourceArchive" ]] || {
-            log_err 'Large media requires a real MiOS OCI archive. Supply --archive or MIOS_OCI_ARCHIVE.'
+        # No prebuilt archive: save the image this host already has ([image].local_tag, then
+        # [image].ref) with podman. Nothing is built or pulled here.
+        if [[ -z "$sourceArchive" ]] && command -v podman >/dev/null 2>&1; then
+            local imageKey imageRef
+            for imageKey in image.local_tag image.ref; do
+                imageRef="$(mios_field_toml_value "$imageKey" "${ssotFiles[@]}")" || continue
+                if podman image exists "$imageRef" >/dev/null 2>&1; then
+                    podmanRef="$imageRef"
+                    break
+                fi
+            done
+        fi
+        [[ -n "$sourceArchive" || -n "$podmanRef" ]] || {
+            log_err 'Large media requires a real MiOS OCI archive. Supply --archive or MIOS_OCI_ARCHIVE, or have [image].local_tag or [image].ref present in podman.'
             return 1
         }
     fi
@@ -579,11 +635,29 @@ PY
         local modelsDir="$dataDir/models"
         mkdir -p "$imagesDir" "$modelsDir" "$dataDir/dnf" "$dataDir/flatpak" "$dataDir/pip"
 
-        # Stage OCI archive strictly into MiOS-Data/images/
-        local stagedArchive="$imagesDir/mios-latest.tar"
+        # Stage the OCI archive at [field.data_partition].image_archive, where tools/install.sh
+        # looks first.
+        local archiveRel
+        archiveRel="$(mios_field_image_archive "$repoDir/mios.toml" "${ssotFiles[@]}")" || {
+            log_err '[field.data_partition].image_archive is not set (or leaves MiOS-Data) in any mios.toml'
+            return 1
+        }
+        local stagedArchive="$dataDir/$archiveRel"
+        mkdir -p "$(dirname "$stagedArchive")"
         log_info "Staging OCI archive to $stagedArchive..."
-        if [[ "$(realpath "$sourceArchive")" != "$(realpath -m "$stagedArchive")" ]]; then
-            cp "$sourceArchive" "$stagedArchive" || return 1
+        if [[ -n "$sourceArchive" ]]; then
+            if [[ "$(realpath "$sourceArchive")" != "$(realpath -m "$stagedArchive")" ]]; then
+                cp "$sourceArchive" "$stagedArchive" || return 1
+            fi
+        else
+            log_info "Saving local image $podmanRef with podman..."
+            rm -f "$stagedArchive.partial"
+            if ! podman save --format oci-archive -o "$stagedArchive.partial" "$podmanRef" \
+                || ! mv -f "$stagedArchive.partial" "$stagedArchive"; then
+                rm -f "$stagedArchive.partial"
+                log_err "podman save of $podmanRef failed"
+                return 1
+            fi
         fi
         test_mios_oci_archive "$stagedArchive" || { log_err 'Staged OCI archive failed validation'; return 1; }
 
@@ -666,7 +740,8 @@ PY
   "min_disk_gb": $minDiskGB,
   "gate_passed": true,
   "oci_archive": {
-    "file": "mios-latest.tar",
+    "file": "${archiveRel##*/}",
+    "path": "MiOS-Data/$archiveRel",
     "size_bytes": $archiveSize,
     "sha256": "$archiveHash",
     "extracted": $extractedOk
