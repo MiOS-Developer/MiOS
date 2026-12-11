@@ -76,6 +76,7 @@
 | #181 | `test-audio-tts-piper`: same template/bake split as #168 | 45/45 vs 3 failing; 3 plants fail |
 | #186 | `mios-gen env-snapshot` drops `[security.secret_keys]` names (Law 11) | parity 4/4 vs failing at baseline line 1044; planted filter removal fails the new unit test |
 | #190 | `test-resolver-dropin-parity` compares the twins' shell view | 17/17 vs 1 failing; planted one-twin export fails |
+| #192 | `k3s-agent` classified (service-plane); its role targets are `soft_ok` | `check-ssot`/seat suites clear of `k3s-agent`; 2 plants fail |
 
 **Merge order:** #142 first (it unblocks the native build). Then #145 and #176. #168, #176, #177 and #178 all carry corpus rows: whichever lands later needs a corpus-only re-sync.
 
@@ -139,10 +140,45 @@ Measured with the native catalogue installed by CI's own `55-native-build.sh`. E
   - `test-bake-user-unit-check`: no musl std for Fedora cargo;
   - `test-upstream-latest`: a worktree `.git` file, where CI uses a full clone.
 
-## 3. Gate tier (pending)
+## 3. Gate tier on `main` + #176: `98-drift-checks.sh`, 40 checks red (11-29: 39)
 
-Measured after the unit tier, on the same tree. For comparison, `8bdb5a6ce` with an incomplete native install showed 175 drift violations. That count includes environment artefacts (for example `check_no_hardcode`: native `mios-hardcode-lint` missing) and is not a baseline.
+189 violation lines across 40 checks. The 11-29 table is on `claude/coord-main-red-census-20261129`; some checks recur (ratchets, archive, doc refs, var closure, module length, static linkage), and others are new.
 
-Already known:
-- **`check_bootstrap_sync`:** 7 surfaces. #177 + bootstrap#35 make it green as a pair.
-- **`check_legibility_ratchet`:** operator question 1.
+### Fixed by an open PR
+
+| Check | PR |
+|---|---|
+| `check_bootstrap_sync` (7 surfaces) | #177 + bootstrap#35 |
+| `check_names_registry`, `check_manual_ledger`, `check_ai_manifests_fresh`, `check_ai_metadata_fresh` (stale projections) | #178 |
+| `check_blade_coverage` (`k3s-agent` unclassified) | #192 |
+| `check_shellcheck` (`selinux-rdp.sh`) | #160 |
+| `check_native_lint` (`tools/native` cargo check) | #142, #145; the replica also lacks musl std |
+| `check_edge_status` (`can't find crate for std`) | replica only (musl std) |
+
+### Operator
+
+| Check | Question |
+|---|---|
+| `check_legibility_ratchet` (tracked_files 4681/4397, ps_lines 34895/33043, shell_lines 65347/62131, …) | 1 |
+| `check_docs_ratchet` (713 unmigrated narrative blocks > ceiling 0) | 1, same mechanism |
+| `check_no_duplicate_value_key` (drift from `value-dup-baseline.tsv`) | 1, re-baseline |
+| `check_static_linkage` (`wayvnc` dynamically linked) | as on 11-29: rebuild static or a justified exemption |
+| `check_rust_categories` (ownership audit) | as on 11-29: review of the owner table |
+
+### Real, operator-free, no PR yet
+
+| Check | Finding | Plan |
+|---|---|---|
+| `check_ports_bound` | `rpc_igpu` is allocated, but nothing binds `MIOS_PORT_RPC_IGPU` | bind it in its consumer, or drop the allocation |
+| `check_preset_roster_complete` | `mios-k3s-cluster-config.service` (k3s work) has no preset decision | add it to `90-mios.preset` |
+| `check_unit_dependency_closure` | `mios-pgvector-major-upgrade.service` `Requires=` the missing `mios-shared-data@pgvector.service` | ship the template or drop the dependency |
+| `check_var_closure` | `MIOS_CEPH_ETC` and others are referenced but not emitted | emit from the SSOT or stop referencing |
+| `check_github_slug_casing` | `.devcontainer/codespaces/startup.sh:69` uses `MiOS-Developer` (from #134) | lowercase the slug |
+| `check_agentpipe_mypy` | `mios_pipe/memory/pg.py:71` returns `Any` | type the return |
+| `check_module_length` | `routing/agent_call.py` 1126 > 1093 (and others) | split, as on 11-29 |
+| `check_redact_coverage` | schema table `portal_client` is in neither redact nor exempt (#175) | classify it |
+| `check_doc_refs_resolve` | 38 stale references | fix the references |
+| `check_legacy_archive` | `.devloop/handoff/mios-*.bundle*` exclude matches nothing | drop the entry, then regenerate the archive once |
+| `check_version_ssot`, `check_toml_projection`, `check_roadmap_index`, `check_task_store`, `check_coordination_hygiene`, `check_projection_coverage`, `check_build_tool_dispatch`, `check_hint_coverage`, `check_no_hardcode`, `check_no_hardcode_version`, `check_target_languages`, `check_template_self_conformance`, `check_test_hermeticity`, `check_negatives_are_effective`, `check_resolver_twin_equivalence`, `check_resolver_shell_equivalence` | one finding each; see `98-drift-checks` output | triage; the resolver-twin pair may share #186/#190's secret-filter cause, so re-run after those land |
+
+**After the gate's first suite:** the rest of the gate tier (`drift-gate-negatives.sh` and the others) was still running when this section was written. #143 fixes the negatives harness's leaked file mode, which this run reproduced: `mios-stage-oci-archive` was left at 0644 when a run stopped.
