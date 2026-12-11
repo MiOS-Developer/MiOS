@@ -19,7 +19,7 @@ Unowned went from 151 to 5, and `max_unowned` went from 128 to 5. Each mapping i
 | usr/libexec/mios/win/xbox/probe.py | gate | host side of the conformance probe |
 | usr/share/mios/windows/xbox/mios-xbox-probe.ps1 | gate | read-only in-guest conformance probe |
 | tools/lib/generate-sbom.py | gen | projects mios.toml into an SBOM |
-| tools/sync-dotfiles.py | gen | projects the .dotfiles SSOT into IDE and devcontainer files |
+| tools/sync-dotfiles.py | gen (replaces) | retired by ADR-0021 into `mios-gen sync-dotfiles`; moved from scope to replaces= because the script is gone |
 | usr/libexec/mios/config/nix_project.py | gen | mios.toml to Nix projection generator |
 | usr/libexec/mios/mios-ai-metadata.py | gen | projects AI header metadata into schemas |
 | usr/libexec/mios/win/xbox/answer.py | gen | payload and answer-file renderer |
@@ -35,6 +35,7 @@ Unowned went from 151 to 5, and `max_unowned` went from 128 to 5. Each mapping i
 | usr/libexec/mios/materialize-user-config.py | resolver | materializes the user tier config |
 | usr/libexec/mios/seed-db-config.py | resolver | seeds SSOT sections into config_kv |
 | usr/libexec/mios/cfg/drift_reconciler.py | resolver | 3-way reconciliation of the vendor, host and runtime layers |
+| usr/lib/mios/mios_access.py | resolver | reads the people and their access from PostgreSQL and keeps a signed copy (peer of mios_db_config.py) |
 | usr/lib/mios/mios_mcp_federation.py | serve | MCP federation front door |
 | usr/libexec/mios/mcp/sandbox.py | serve | MCP server sandboxing |
 | usr/lib/mios/mios_oscontrol_client.py | serve | OS-control client contract |
@@ -50,6 +51,7 @@ Unowned went from 151 to 5, and `max_unowned` went from 128 to 5. Each mapping i
 | usr/share/mios/windows/mios-oscontrol-server.ps1 | serve | OS-control HTTP listener |
 | usr/share/mios/windows/mios-pc-control.ps1 | serve | OS-control GUI execution bridge |
 | usr/share/mios/windows/mios-uia-dump.ps1 | serve | OS-control UI Automation tree dump |
+| usr/lib/mios/mios_callers.py | serve | kernel-proved local caller check for the MCP servers and agent-pipe |
 | tools/vfio-verify.sh | probe | checks VFIO readiness |
 | tools/find-ovmf-firmware.sh | probe | discovers OVMF firmware and proves its capabilities |
 | tools/get-secureboot-ovmf.sh | probe | locates and checks Secure Boot varstores |
@@ -70,10 +72,12 @@ Unowned went from 151 to 5, and `max_unowned` went from 128 to 5. Each mapping i
 | usr/share/mios/windows/mios-agent-cli-setup.ps1 | install | Windows host client setup |
 | usr/share/mios/windows/mios-*-mcp-setup.ps1 | install | MCP client setup (glob avoids writing the vendor name) |
 | usr/share/mios/windows/mios-ssh-setup.ps1 | install | SSH service install |
+| usr/lib/mios/selinux-rdp.sh | install | registers the GNOME RDP port with its SELinux type (sits beside 35-xrdp-enhanced-session.sh) |
 | usr/share/mios/windows/mios-wsl-session-task.ps1 | build | boots the dev distro, sits beside mios-wsl-keepalive.ps1 |
 | automation/mios-build-builder.ps1 | build | provisions the builder podman machine |
 | tools/compile-dashboard-binary.py | build | binary compilation |
 | tools/lib/ci-runtime.sh | build | CI publisher runtime helpers |
+| tools/stage-portal.sh | build | stages the verified Portal browser into the image build context |
 | tools/mios-upstream-monitor.sh | build | tracks upstream versions for pin bumps |
 | tools/sign-powershell.ps1 | build | artifact signing |
 | usr/lib/mios/heavy-lock.sh | build | serializes heavy builds |
@@ -91,6 +95,7 @@ Unowned went from 151 to 5, and `max_unowned` went from 128 to 5. Each mapping i
 | usr/libexec/mios/reconcile-blade.py | node | Blade database reconcile |
 | usr/libexec/mios/cluster/raft_coordinator.py | node | cluster consensus coordinator |
 | usr/share/mios/windows/mios-tailscale-serve.ps1 | node | mesh VPN serve exposure |
+| usr/lib/mios/mios_fleet_peers.py | node | mesh peer eligibility for AI lane discovery |
 | usr/share/mios/windows/mios-ai.ps1 | apps | Windows terminal entry |
 | usr/share/mios/windows/mios-native-shell.ps1 | apps | Windows terminal shell |
 | usr/share/mios/windows/mios-window-foreground.ps1 | apps | launcher window foregrounding |
