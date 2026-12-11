@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4681,
-  "total_metadata_entries": 3786,
+  "total_files_scanned": 4684,
+  "total_metadata_entries": 3787,
   "total_hints": 3779,
   "total_functions_indexed": 2963,
-  "total_related_links": 8122,
+  "total_related_links": 8124,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -22533,6 +22533,18 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/test_mios_agent_relay_dir.py",
+      "hint": null,
+      "related": [
+        "/usr/libexec/mios/mios-mcp-server",
+        "/usr/share/mios/mios.toml [mcp.agents]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_agent_tui.py",

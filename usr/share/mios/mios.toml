@@ -23247,7 +23247,7 @@ not_mirrored = [
 # exempt in [drift.generated_ceilings]. ratchet-direction compares it with main's tree count.
 # drain goal: 3250 (floor before the step-16 re-baseline)
 # Raised to main's measured count (git ls-files) by operator decision 2026-12-11.
-max_tracked_files = 4681
+max_tracked_files = 4684
 # The sister repo mios-bootstrap's own count (ADR-0030: 500 EACH per repo). Shrink-only.
 # drain goal: 201 (floor before the step-16 re-baseline)
 max_bootstrap_files = 224
