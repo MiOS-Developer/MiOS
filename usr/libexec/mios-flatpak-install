@@ -42,12 +42,27 @@ field_flatpak_mirror() {
         mp="$(findmnt -rn -o TARGET -S "LABEL=$label" 2>/dev/null | head -n1)"
         if [[ -z "$mp" ]]; then
             dev="$(blkid -L "$label" 2>/dev/null || true)"
-            [[ -n "$dev" ]] || return 0
-            mp=/run/mios-data
-            mkdir -p "$mp"
-            mount -o ro "$dev" "$mp" 2>/dev/null || return 0
-            DATA_MOUNTED="$mp"
+            if [[ -n "$dev" ]]; then
+                mp=/run/mios-data
+                mkdir -p "$mp"
+                mount -o ro "$dev" "$mp" 2>/dev/null || return 0
+                DATA_MOUNTED="$mp"
+            fi
         fi
+        # One-drive media (installation/mios-common.sh invoke_mios_stage): no labelled
+        # partition, but a <label>/ DIRECTORY with manifest.json at the root of a mounted
+        # volume (the Ventoy data partition).
+        if [[ -z "$mp" && "$label" != */* && "$label" != . && "$label" != .. ]]; then
+            local root
+            while IFS= read -r root; do
+                root="$(printf '%b' "$root")"
+                if [[ -f "${root%/}/$label/manifest.json" ]]; then
+                    mp="${root%/}/$label"
+                    break
+                fi
+            done < <(findmnt -rn -o TARGET 2>/dev/null)
+        fi
+        [[ -n "$mp" ]] || return 0
     fi
     python3 - "$mp/manifest.json" <<'PY' 2>/dev/null || { log "MiOS-Data flatpak mirror not marked ok: installing from the remotes"; return 0; }
 import json, sys
