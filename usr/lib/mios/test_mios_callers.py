@@ -7,9 +7,11 @@ import http.client
 import http.server
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import socket
+import struct
 import sys
 import tempfile
 import threading
@@ -97,6 +99,95 @@ class TestOwner(unittest.TestCase):
     def test_a_caller_from_elsewhere_has_no_owner_here(self):
         for peer in (("127.0.0.1", 1), ("100.101.102.103", 40000), ("", 0), ("nonsense", 5)):
             self.assertIsNone(callers.owner(peer, ("127.0.0.1", 8770)), peer)
+
+
+class TestProcOwner(unittest.TestCase):
+    """The fallback proves the same live socket, never a privileged forwarder."""
+
+    peer, here = ("127.0.0.1", 41000), ("127.0.0.1", 8770)
+
+    @staticmethod
+    def endpoint(point, family):
+        packed = socket.inet_pton(family, point[0])
+        words = struct.unpack("=" + "I" * (len(packed) // 4), packed)
+        return "".join(f"{word:08X}" for word in words) + f":{point[1]:04X}"
+
+    def row(self, peer=None, here=None, family=socket.AF_INET, uid=1007, inode=12345):
+        return (f"0: {self.endpoint(peer or self.peer, family)} {self.endpoint(here or self.here, family)} "
+                f"01 00000000:00000000 00:00000000 00000000 {uid} 0 {inode}\n")
+
+    def lookup(self, text, family=socket.AF_INET, peer=None, here=None):
+        with mock.patch("builtins.open", return_value=io.StringIO(text)):
+            return callers._proc_owner(family, peer or self.peer, here or self.here)
+
+    def test_exact_live_nonroot_socket_in_both_families(self):
+        for family, peer, here in ((socket.AF_INET, self.peer, self.here),
+                                   (socket.AF_INET6, ("::1", 41000), ("::1", 8770))):
+            with self.subTest(family=family):
+                self.assertEqual(self.lookup("local_address rem_address inode\n" + self.row(peer, here, family),
+                                             family, peer, here), (1007, 0))
+
+    def test_root_closed_and_ambiguous_sockets_are_not_identified(self):
+        for rows in (self.row(uid=0), self.row(uid=-1), self.row(inode=0), self.row(inode=-1),
+                     self.row() + self.row(uid=1008), self.row() + self.row()):
+            with self.subTest(rows=rows):
+                self.assertIsNone(self.lookup("local_address rem_address inode\n" + rows))
+
+    def test_matching_only_one_port_or_address_does_not_grant_access(self):
+        for peer, here in ((("127.0.0.2", 41000), self.here), (self.peer, ("127.0.0.2", 8770)),
+                           (("127.0.0.1", 41001), self.here), (self.peer, ("127.0.0.1", 8771)),
+                           (self.here, self.peer)):
+            with self.subTest(peer=peer, here=here):
+                self.assertIsNone(self.lookup("local_address rem_address inode\n" + self.row(peer, here)))
+
+    def test_malformed_missing_or_unreadable_tables_fail_closed(self):
+        for text in ("", self.row(), "local_address inode\ntruncated\n",
+                     "local_address inode\n" + self.row().replace("0100007F", "not-an-ip")):
+            with self.subTest(text=text):
+                self.assertIsNone(self.lookup(text))
+        with mock.patch("builtins.open", side_effect=PermissionError):
+            self.assertIsNone(callers._proc_owner(socket.AF_INET, self.peer, self.here))
+
+    def test_scoped_ipv6_cannot_be_disambiguated_by_procfs(self):
+        with mock.patch("builtins.open") as opened:
+            self.assertIsNone(callers._proc_owner(socket.AF_INET6, ("fe80::1", 41000, 0, 2), ("fe80::2", 8770, 0, 2)))
+            opened.assert_not_called()
+
+    def test_proc_uses_the_querying_threads_network_namespace(self):
+        with mock.patch("builtins.open", return_value=io.StringIO("local_address inode\n" + self.row())) as opened:
+            self.assertEqual(callers._proc_owner(socket.AF_INET, self.peer, self.here), (1007, 0))
+            opened.assert_called_once_with("/proc/thread-self/net/tcp", encoding="ascii")
+
+    def test_fallback_is_used_only_after_diag_has_no_answer(self):
+        with mock.patch.object(callers, "_diag_owner", return_value=(0, 77)), \
+                mock.patch.object(callers, "_proc_owner") as fallback:
+            self.assertEqual(callers.owner(self.peer, self.here), (0, 77))
+            fallback.assert_not_called()
+        with mock.patch.object(callers, "_diag_owner", return_value=None), \
+                mock.patch.object(callers, "_proc_owner", return_value=(1007, 0)) as fallback:
+            self.assertEqual(callers.owner(self.peer, self.here), (1007, 0))
+            fallback.assert_called_once()
+
+
+class TestDiagReply(unittest.TestCase):
+    def test_only_a_complete_matching_kernel_reply_names_an_owner(self):
+        wanted = struct.pack("!HH", 41000, 8770) + socket.inet_pton(socket.AF_INET, "127.0.0.1").ljust(16, b"\0") * 2 + struct.pack("=I", 0) + b"\xff" * 8
+        payload = struct.pack("=BBBB", socket.AF_INET, 1, 0, 0) + wanted + struct.pack("=IIIII", 0, 0, 0, 1007, 12345)
+        attribute = struct.pack("=HHQ", 12, 21, 77)
+        reply = struct.pack("=IHHII", 16 + len(payload) + len(attribute), 20, 0, 1, 0) + payload + attribute
+        wrong_tuple = bytearray(reply)
+        wrong_tuple[20:22] = struct.pack("!H", 41001)
+        malformed_attribute = bytearray(reply)
+        malformed_attribute[88:90] = struct.pack("=H", 0)
+        oversized = bytearray(reply)
+        oversized[:4] = struct.pack("=I", len(reply) + 1)
+        for packet, sender, expected in ((reply, (0, 0), (1007, 77)), (reply, (123, 0), None),
+                                          (reply[:20], (0, 0), None), (wrong_tuple, (0, 0), None),
+                                          (malformed_attribute, (0, 0), None), (oversized, (0, 0), None)):
+            with self.subTest(packet=packet, sender=sender):
+                with mock.patch.object(callers.socket, "socket") as factory:
+                    factory.return_value.__enter__.return_value.recvfrom.return_value = (packet, sender)
+                    self.assertEqual(callers._diag_owner(socket.AF_INET, wanted), expected)
 
 
 class TestWhoIsAllowed(unittest.TestCase):
