@@ -5,7 +5,15 @@
 - **Compared against:** the 11-29 census on `claude/coord-main-red-census-20261129`, `main` `ac3ccbbdd`.
 - **Purpose:** every red step, marked *still red*, *now green* or *newly red* against 11-29, with the PR that fixes it or the question that blocks it.
 
-## Operator questions (answer these first)
+## Operator decisions (12-11, in session)
+
+1. **Legibility ratchet:** re-baseline the ceilings to today's counts.
+2. **Hermes and Python 3.15:** exempt `test-code-server-bake` in `[ci]` with a dated reason until Hermes supports 3.15.
+3. **miosd tool resolution:** inject a test-only tool override through `DriftCtx`. Host resolution is unchanged.
+4. **Bootstrap repo address:** both repos use `MIOS_URLS_BOOTSTRAP_REPO`, and `install.sh` still accepts `MIOS_BOOTSTRAP_REPO_URL` as a deprecated input (paired PRs).
+5. **CI billing:** unchanged ("I'll fix billing").
+
+## Operator questions (as asked)
 
 1. **Legibility ratchet re-baseline.** `check_legibility_ratchet` is above its floors and keeps growing: tracked files were 4397 against a floor of 3250 on 11-29, and are 4681 now. The options:
    - re-baseline the floors to today's counts;
