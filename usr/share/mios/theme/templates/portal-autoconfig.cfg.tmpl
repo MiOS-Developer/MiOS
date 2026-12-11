@@ -3153,6 +3153,30 @@ function keepPinnedPanels(win) {
   again();
 }
 
+// A window that comes back has the conversation again that its chat showed when it was closed. A new chat that is still
+// empty is kept as such: the window then comes back with an empty chat, and the conversation stays in the history.
+function keepMiOSConversation(win) {
+  const { SessionStore } = ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/SessionStore.sys.mjs");
+  const { AIWindow } = ChromeUtils.importESModule("moz-src:///browser/components/aiwindow/ui/modules/AIWindow.sys.mjs");
+  const { AIWindowUI } = ChromeUtils.importESModule("moz-src:///browser/components/aiwindow/ui/modules/AIWindowUI.sys.mjs");
+  const chat = () => AIWindowUI.getAiWindowElement(win, win.document.getElementById(AIWindowUI.BROWSER_ID));
+  const save = async () => {
+    const shown = (await chat())?.conversation;
+    SessionStore.setCustomWindowValue(win, "mios-conversation", shown?.messageCount ? shown.id : "");
+  };
+  for (const name of ["ai-window:opened-conversation", "ai-window:conversation-changed"]) win.addEventListener(name, save);
+  const again = async () => {
+    const id = SessionStore.getCustomWindowValue(win, "mios-conversation");
+    if (!id) return;
+    const element = await chat();
+    if (!element || element.conversationId === id) return;
+    const conversation = await AIWindow.chatStore.findConversationById(id);
+    if (conversation?.messageCount) element.openConversation(conversation);
+  };
+  win.addEventListener("SSWindowStateReady", () => again().catch(e => Cu.reportError("mios-autoconfig: conversation: " + e)));
+  again().catch(e => Cu.reportError("mios-autoconfig: conversation: " + e));
+}
+
 // The browser's own ways to its sidebars (keys, menus, the tab panel's buttons) show and hide the two panels.
 function routeSidebarToPanels(win) {
   const sc = win.SidebarController;
@@ -3193,6 +3217,8 @@ function routeSidebarToPanels(win) {
   tabs.opening = () => { if (sc._state) sc._state.launcherExpanded = true; };
   tabs.opening();
   keepPinnedPanels(win);
+  // The chat's key and button below are set up even when the conversation cannot be brought back.
+  try { keepMiOSConversation(win); } catch (e) { Cu.reportError("mios-autoconfig: conversation: " + e); }
   // The chat's key and button.
   const { AIWindowUI } = ChromeUtils.importESModule(
     "moz-src:///browser/components/aiwindow/ui/modules/AIWindowUI.sys.mjs"
