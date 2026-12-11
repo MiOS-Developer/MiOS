@@ -859,6 +859,8 @@ const part=re=>text.match(re)[0].replace(/^const /,'var ');
 vm.runInContext(part(/^const miosPanelOptions = [\s\S]*?\n\};\n/m),ctx);
 vm.runInContext(part(/^const miosPixel = .*\n/m),ctx);
 vm.runInContext(part(/^const miosAdd = [\s\S]*?;\n/m),ctx);
+// The Windows frame (TestWindowsFrame) is not what this window is about.
+ctx.miosWindowsWindowChrome=()=>{};
 for(const name of ['miosPanelState','miosPanelPlaces','miosPanelSize','miosFillPins','miosKeyMatches','miosPinButton',
   'hydrateMainWindowChrome','miosTermPanel'])
   vm.runInContext(text.match(new RegExp('^function '+name+'\\([^\\n]*\\n[\\s\\S]*?^}','m'))[0],ctx);
@@ -1096,6 +1098,48 @@ ctx.miosPageView(220,input.panels);
 for(const type of input.events)for(const f of heard[type]||[])f({type,target:doc});
 process.stdout.write(JSON.stringify({attrs:root.attrs,fired}));
 '''
+
+
+class TestWindowsFrame(Case):
+    """The MiOS Portal build on Windows: a frameless window with a grip, over Mica, its page tinted like every Windows window."""
+
+    def auto(self):
+        self.assertOk(self.root.render("portal-autoconfig"))
+        return self.root.read(f"{TREE}/install/mios-autoconfig.cfg")
+
+    def test_positive_the_grip_and_the_glass_are_windows_only_and_not_for_zen(self):
+        auto = self.auto()
+        chrome = auto[auto.index("function miosWindowsWindowChrome(win) {"):]
+        self.assertIn('if (miosTry(() => Services.appinfo.OS, "") !== "WINNT" || miosZenWindow(win)) return;', chrome[:200])
+        self.assertIn('grip.id = "mios-window-grip";', chrome)
+        self.assertIn("-moz-window-dragging: drag;", chrome)
+        self.assertIn(":root#main-window { background-color: transparent !important; }", chrome)
+        startup = auto[auto.index("function hydrateMainWindowChrome(win) {"):]
+        self.assertLess(startup.index("if (sc.inSingleTabWindow) return;"), startup.index("miosWindowsWindowChrome(win);"))
+
+    def test_positive_the_tunables_come_from_the_ssot(self):
+        auto = self.auto()
+        ssot = self.root.ssot()
+        layout = ssot["desktop"]["portal"]["gecko"]["layout"]
+        self.assertIn("width: %spx;" % layout["window_grip_width_px"], auto)
+        self.assertIn("opacity: calc(%s / 100);" % layout["window_grip_bar_opacity_pct"], auto)
+        self.assertIn("miosWindowsPortalGlassCss(miosHomeUrl, %s);" % ssot["theme"]["windows"]["opacity_pct"], auto)
+        self.assertIn("color-mix(in srgb, %s ${alpha}%%, transparent)" % ssot["colors"]["bg"], auto)
+        self.assertNotIn("@MIOS:", auto)
+
+    def test_negative_a_changed_opacity_reaches_the_page_glass(self):
+        self.root.edit("usr/share/mios/mios.toml", "\n[theme.windows]\nopacity_pct = 85", "\n[theme.windows]\nopacity_pct = 61")
+        self.assertIn("miosWindowsPortalGlassCss(miosHomeUrl, 61);", self.auto())
+
+    def test_negative_the_page_glass_refuses_a_page_that_is_not_the_portal(self):
+        auto = self.auto()
+        fn = re.search(r"^function miosWindowsPortalGlassCss[\s\S]*?^}", auto, re.M).group(0)
+        proc = subprocess.run(["node", "-e", fn + """
+const out=[miosWindowsPortalGlassCss('http://localhost:8640',85)!=='',miosWindowsPortalGlassCss('http://example.com/',85),
+  miosWindowsPortalGlassCss('https://u:p@portal.example/',85),miosWindowsPortalGlassCss('https://portal.example/',0),
+  miosWindowsPortalGlassCss('not a url',85)];process.stdout.write(JSON.stringify(out));"""], capture_output=True, text=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout), [True, "", "", "", ""])
 
 
 class TestPortalPage(unittest.TestCase):
@@ -1896,6 +1940,8 @@ vm.runInContext(part(/^const miosApps = \[[\s\S]*?^\];/m),ctx);
 vm.runInContext(part(/^const miosPanelOptions = [\s\S]*?\n\};\n/m),ctx);
 vm.runInContext(part(/^const miosPixel = .*\n/m),ctx);
 vm.runInContext(part(/^const miosAdd = [\s\S]*?;\n/m),ctx);
+// The Windows frame (TestWindowsFrame) is not what this window is about.
+ctx.miosWindowsWindowChrome=()=>{};
 for(const name of ['miosPanelState','miosPanelPlaces','miosPanelSize','miosFillPins','miosKeyMatches','miosPinButton',
   'miosOpenLauncherApp','miosZenSheet','miosZenWindowBefore','hydrateZenChrome','hydrateMainWindowChrome','miosTermPanel'])
   vm.runInContext(part(new RegExp('^function '+name+'\\([^\\n]*\\n[\\s\\S]*?^}','m')),ctx);
@@ -1942,7 +1988,7 @@ const ctx={win,Cu:{reportError:e=>errors.push(String(e))},
   Services:{prefs:{PREF_INVALID:0,getDefaultBranch:()=>({getPrefType:k=>input.zen&&k.startsWith('zen.')?128:0})}},
   ChromeUtils:{importESModule:()=>({AIWindow:{_startSchedulers:rec('_startSchedulers')}})}};
 for(const name of ['ensureMiOSSmartWindowSubsystem','allowSidebarInSmartWindow','routeSidebarToPanels','hydrateSidebarFooter',
-  'offerMiOSAssistantsInTabs'])ctx[name]=rec(name);
+  'offerMiOSAgents'])ctx[name]=rec(name);
 vm.createContext(ctx);
 for(const name of ['miosTry','miosOnZen','miosZenWindow']){
   const m=text.match(new RegExp('^const '+name+' = [\\s\\S]*?;\\n','m'));
@@ -2091,7 +2137,7 @@ class TestZenPortal(Case):
         r = self.startup_hook(zen=False)
         self.assertEqual(r["aiWindow"], "true")
         self.assertEqual(r["calls"], ["ensureMiOSSmartWindowSubsystem", "allowSidebarInSmartWindow", "routeSidebarToPanels",
-                                      "hydrateSidebarFooter", "offerMiOSAssistantsInTabs", "_startSchedulers"])
+                                      "hydrateSidebarFooter", "offerMiOSAgents", "_startSchedulers"])
 
     def test_negative_a_zen_window_keeps_its_address_bar_and_footer(self):
         """Zen's address bar is not made the chat's question box, and its footer is hydrated by hydrateZenChrome only."""

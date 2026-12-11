@@ -1544,6 +1544,81 @@ function hydrateZenChrome(win) {
   }
 }
 
+// The MiOS Portal build on Windows is a frameless window over Mica: a grip at the top moves it, its own background is
+// transparent where the browser lets pages composite over the glass ([desktop.portal.gecko.layout].transparent_content),
+// and the Portal's page is tinted [colors].bg at the opacity of every Windows window ([theme.windows].opacity_pct), the
+// same theme opacity as the Linux compositor, on one page layer. Zen draws its own frame and is left as it is.
+function miosWindowsPortalGlassCss(home, alpha) {
+  let page;
+  try { page = new URL(home); } catch { return ""; }
+  const loopback = page.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(page.hostname);
+  if ((page.protocol !== "https:" && !loopback) || page.username || page.password ||
+      !Number.isInteger(alpha) || alpha < 1 || alpha > 100) return "";
+  const target = JSON.stringify(page.origin + "/");
+  return `
+    @-moz-document url-prefix(${target}) {
+      @media (forced-colors: none) and (prefers-reduced-transparency: no-preference) {
+        html:root { background: color-mix(in srgb, @MIOS:bg@ ${alpha}%, transparent) !important; }
+        html:root > body { background-color: transparent !important; }
+      }
+    }`;
+}
+const miosAcrylicWindows = new Set();
+let miosAcrylicSheet;
+function miosWindowsWindowChrome(win) {
+  if (miosTry(() => Services.appinfo.OS, "") !== "WINNT" || miosZenWindow(win)) return;
+  const doc = win.document;
+  const root = doc.documentElement;
+  const grip = doc.createElementNS("http://www.w3.org/1999/xhtml", "div");
+  grip.id = "mios-window-grip";
+  grip.title = "Drag to move the MiOS Portal window";
+  grip.setAttribute("aria-hidden", "true");
+  root.appendChild(grip);
+  win.windowUtils.loadSheetUsingURIString("data:text/css;charset=utf-8," + encodeURIComponent(`
+    @media (-moz-windows-mica) and (forced-colors: none) and (prefers-reduced-transparency: no-preference) {
+      @media -moz-pref("browser.tabs.allow_transparent_browser") {
+        :root#main-window { background-color: transparent !important; }
+      }
+    }
+    #mios-window-grip {
+      position: fixed; inset: @MIOS:desktop.portal.gecko.layout.window_grip_top_px@px auto auto 50%; translate: -50% 0;
+      z-index: 1000; width: @MIOS:desktop.portal.gecko.layout.window_grip_width_px@px;
+      height: @MIOS:desktop.portal.gecko.layout.window_grip_height_px@px; border-radius: 999px;
+      -moz-window-dragging: drag;
+      cursor: grab; display: grid; place-items: center;
+    }
+    #mios-window-grip::before {
+      content: ""; border-radius: 999px; width: @MIOS:desktop.portal.gecko.layout.window_grip_bar_width_px@px;
+      height: @MIOS:desktop.portal.gecko.layout.window_grip_bar_height_px@px;
+      background: var(--mios-fg); opacity: calc(@MIOS:desktop.portal.gecko.layout.window_grip_bar_opacity_pct@ / 100); pointer-events: none;
+    }
+    :root:is([inFullscreen], [inDOMFullscreen], [sizemode="fullscreen"]) #mios-window-grip { display: none; }
+  `), win.windowUtils.USER_SHEET);
+  if (!Services.prefs.getBoolPref("browser.tabs.allow_transparent_browser", false)) return;
+  const css = miosWindowsPortalGlassCss(miosHomeUrl, @MIOS:theme.windows.opacity_pct@);
+  if (!css) return;
+  const sss = Cc["@mozilla.org/content/style-sheet-service;1"].getService(Ci.nsIStyleSheetService);
+  const native = win.matchMedia("(-moz-windows-mica)");
+  const update = (enabled) => {
+    if (enabled) miosAcrylicWindows.add(win); else miosAcrylicWindows.delete(win);
+    if (miosAcrylicWindows.size && !miosAcrylicSheet) {
+      const uri = Services.io.newURI("data:text/css;charset=utf-8," + encodeURIComponent(css));
+      sss.loadAndRegisterSheet(uri, sss.USER_SHEET);
+      miosAcrylicSheet = uri;
+    } else if (!miosAcrylicWindows.size && miosAcrylicSheet) {
+      sss.unregisterSheet(miosAcrylicSheet, sss.USER_SHEET);
+      miosAcrylicSheet = null;
+    }
+  };
+  const changed = () => update(native.matches);
+  native.addEventListener("change", changed);
+  win.addEventListener("unload", () => {
+    native.removeEventListener("change", changed);
+    update(false);
+  }, { once: true });
+  changed();
+}
+
 // Runs before the window is first painted, so no panel is ever seen at startup.
 function hydrateMainWindowChrome(win) {
   try {
@@ -1557,6 +1632,7 @@ function hydrateMainWindowChrome(win) {
     if (zen) miosZenWindowBefore(win);
     // A window that a page opened for itself has neither tabs nor a chat.
     if (sc.inSingleTabWindow) return;
+    try { miosWindowsWindowChrome(win); } catch (e) { Cu.reportError("mios-autoconfig: Windows window: " + e); }
 
     const chatRight = Services.prefs.getBoolPref("mios.portal.chat.end", true);
     const panels = win._miosPanels = {};
