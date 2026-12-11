@@ -65,8 +65,8 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1771 |
-| in_progress | 92 |
+| pending | 1770 |
+| in_progress | 93 |
 | completed | 1913 |
 | incomplete | 20 |
 | cancelled | 21 |
@@ -4944,4 +4944,4 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3718` Retain a live mobile play/debug session for MiOS-Mons -- in_progress · owner mios-tamagotchi-live-coordinator
 - `task_3719` Independently verify final animal roster, dialogue and mobile HUD build -- completed · owner mios-tamagotchi-final-verifier
 - `task_3736` Serve responsive MiOS-Mon browser play through authenticated localhost -- completed · owner mios-tamagotchi-live-coordinator
-- `task_3817` GrapheneOS Pixel MiOS node bring-up (global; live owner Codex on the X570) -- pending · owner codex · P2
+- `task_3817` GrapheneOS Pixel MiOS node bring-up (global; live owner Codex on the X570) -- in_progress · owner codex · P2
