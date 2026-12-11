@@ -10464,11 +10464,15 @@ devices = ["mios-nanokvm-pro"]            # tailnet host names of the NanoKVMs t
 ssh_user = "root"                         # the device's own account (no MiOS users exist there)
 config_path = "/etc/mios/nanokvm-ai.json" # where the rendered file lands on the device
 
+[nanokvm.viewer]
+port = 8443                                  # the KVM web page as `tailscale serve` fronts it (tailnet cert); 0 = the device's own 443 (self-signed)
+
 [nanokvm.ai_mode]
 title = "MiOS AI Mode"
 port = 5000
 auth = true                               # single-user token, as the device app ships
 service = "cua.service"
+embedded = true                              # AI Mode is a tab inside the viewer page: Portal links there, not to :port (plain HTTP)
 endpoints = ["svc:ai", "agent_pipe", "llm_light"]
 lane_tags = ["tag:mios-blade", "tag:mios-dev"]   # peers whose lanes are tried (cloud/agent nodes are not lanes)
 vision_model = ""

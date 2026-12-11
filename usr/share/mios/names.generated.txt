@@ -4019,10 +4019,12 @@ nanokvm.enabled  MIOS_NANOKVM_ENABLED
 nanokvm.devices  MIOS_NANOKVM_DEVICES
 nanokvm.ssh_user  MIOS_NANOKVM_SSH_USER
 nanokvm.config_path  MIOS_NANOKVM_CONFIG_PATH
+nanokvm.viewer.port  MIOS_NANOKVM_VIEWER_PORT
 nanokvm.ai_mode.title  MIOS_NANOKVM_AI_MODE_TITLE
 nanokvm.ai_mode.port  MIOS_NANOKVM_AI_MODE_PORT
 nanokvm.ai_mode.auth  MIOS_NANOKVM_AI_MODE_AUTH
 nanokvm.ai_mode.service  MIOS_NANOKVM_AI_MODE_SERVICE
+nanokvm.ai_mode.embedded  MIOS_NANOKVM_AI_MODE_EMBEDDED
 nanokvm.ai_mode.endpoints  MIOS_NANOKVM_AI_MODE_ENDPOINTS
 nanokvm.ai_mode.lane_tags  MIOS_NANOKVM_AI_MODE_LANE_TAGS
 nanokvm.ai_mode.vision_model  MIOS_NANOKVM_AI_MODE_VISION_MODEL
