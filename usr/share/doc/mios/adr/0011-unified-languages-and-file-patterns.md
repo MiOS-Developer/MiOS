@@ -3,7 +3,7 @@
 ---
 adr: 0011
 title: Unified languages & compiled file-patterns — language-per-domain + one-template-per-type
-status: proposed
+status: accepted
 date: 2026-07-16
 deciders: [operator, ai-pair]
 tags: [languages, rust, bash, python, typescript, templates, file-patterns, tech-debt, governance]
