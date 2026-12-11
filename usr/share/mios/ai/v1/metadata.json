@@ -3,7 +3,7 @@
   "total_files_scanned": 4438,
   "total_metadata_entries": 3771,
   "total_hints": 3763,
-  "total_functions_indexed": 2997,
+  "total_functions_indexed": 2998,
   "total_related_links": 8060,
   "entries": [
     {
@@ -32960,6 +32960,7 @@
         "panel_glass",
         "motion_tokens",
         "portal_links",
+        "mcp_servers",
         "terminal",
         "endpoints",
         "peers_from_status",

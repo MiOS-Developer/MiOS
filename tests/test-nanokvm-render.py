@@ -200,6 +200,27 @@ class RenderTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.r.render(m, STATUS)
 
+    def test_mcp_servers_svc_address_becomes_the_tailnet_gateway(self):
+        servers = self.cfg["mcp_servers"]
+        self.assertEqual(servers[0]["name"], "mios")
+        suffix = STATUS["MagicDNSSuffix"].strip(".")
+        self.assertEqual(servers[0]["url"], f"https://ai.{suffix}/mcp")
+        self.assertEqual(servers[0]["auth"], "portal")
+
+    def test_negative_mcp_server_without_table_or_bad_address_refused(self):
+        import copy
+        m = copy.deepcopy(self.merged)
+        m["nanokvm"]["ai_mode"]["mcp"]["servers"] = ["ghost"]
+        with self.assertRaises(SystemExit):
+            self.r.render(m, STATUS)
+        m = copy.deepcopy(self.merged)
+        m["nanokvm"]["ai_mode"]["mcp"]["mios"]["address"] = "http://plain/mcp"
+        with self.assertRaises(SystemExit):
+            self.r.render(m, STATUS)
+
+    def test_negative_mcp_svc_without_tailnet_view_is_left_out(self):
+        self.assertEqual(self.r.render(self.merged, {})["mcp_servers"], [])
+
     def test_negative_terminal_disabled_renders_nothing_to_reach(self):
         import copy
         m = copy.deepcopy(self.merged)

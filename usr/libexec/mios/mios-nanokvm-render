@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Renders the NanoKVM AI Mode panel's config (/etc/mios/nanokvm-ai.json on the device) from the layered mios.toml [nanokvm] / [nanokvm.ai_mode] SSOT plus the tailnet view (tailscale status --json): endpoint failover list, vision/chat models ([ai]), theme ([colors]), title, port, limits. --push installs it on each [nanokvm].devices host over ssh, keeping the device-only vision_fallback (its key never leaves the device) unless vision_fallback_allowed is false.
 # AI-related: /usr/share/mios/mios.toml, /usr/lib/mios/mios_toml.py, /usr/share/doc/mios/guides/nanokvm-ai-mode.md
-# AI-functions: render, ui_tokens, panel_glass, motion_tokens, portal_links, terminal, endpoints, peers_from_status, push, main
+# AI-functions: render, ui_tokens, panel_glass, motion_tokens, portal_links, mcp_servers, terminal, endpoints, peers_from_status, push, main
 """mios-nanokvm-render -- [nanokvm.ai_mode] SSOT -> the NanoKVM AI Mode config.
 
 Usage:
@@ -108,6 +108,28 @@ def portal_links(merged, status):
              if p[2] and _host_match(pattern, p[0]) and (not tags or tags & set(p[3]))]
     hosts.sort(key=lambda p: (0 if "tag:mios-blade" in p[3] else 1, p[0]))
     return [{"host": name, "url": f"http://{ip}:{port}/"} for name, ip, _on, _tags in hosts] if port else []
+
+
+def mcp_servers(merged, status):
+    """[nanokvm.ai_mode.mcp]: the MCP servers the AI Mode agent may call besides the KVM's own."""
+    mcp = mios_toml.section(merged, "nanokvm.ai_mode.mcp")
+    suffix = (status.get("MagicDNSSuffix") or "").strip(".")
+    out = []
+    for name in mcp.get("servers", []):
+        spec = mcp.get(name)
+        if not isinstance(spec, dict):
+            raise SystemExit(f"[nanokvm.ai_mode.mcp].servers names {name!r}, which has no [nanokvm.ai_mode.mcp.{name}]")
+        address = str(spec.get("address", ""))
+        if address.startswith("svc:"):
+            if not suffix:
+                continue                  # no tailnet view: the server is left out, not guessed
+            url = f"https://{address[4:]}.{suffix}/mcp"
+        elif address.startswith("https://"):
+            url = address
+        else:
+            raise SystemExit(f"[nanokvm.ai_mode.mcp.{name}].address must be svc:<label> or https://...")
+        out.append({"name": name, "url": url, "auth": spec.get("auth", "portal"), "note": spec.get("note", "")})
+    return out
 
 
 def terminal(merged, status):
@@ -280,6 +302,7 @@ def render(merged, status):
         "ui": ui_tokens(merged),
         "portal": portal_links(merged, status),
         "terminal": terminal(merged, status),
+        "mcp_servers": mcp_servers(merged, status),
         "api_key": ai.get("api_key", ""),
     }
 
