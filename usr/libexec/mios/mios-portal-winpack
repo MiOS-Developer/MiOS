@@ -1,0 +1,1203 @@
+#!/usr/bin/env python3
+# AI-hint: MiOS-Portal Windows repack lane: Mozilla's compiled Windows release of the latest Firefox (complete MAR, checked against the release SHA256SUMS) laid out as an app folder, the SAME rendered src/mios-portal install tree the Linux lane ships overlaid (its mios-portal.js carries the Mica/Acrylic backdrop prefs for every Windows build), browser/omni.ja rebranded in place (brand strings, icon_source icons, the MiOS chrome CSS), Windows paths from [desktop.portal.gecko.windows] and the Windows home URL (--home-url, home_url_windows, else https://<home_service>.<MagicDNS suffix>/ from the tailscale CLI; fails closed) written over every home_url pref and policy; the native build's identity where a repack can carry it (browser/application.ini with [desktop.portal.gecko] vendor/name/binary, crash reporting off, no update URL, started by -app as the shortcut's first argument; distribution.ini id = app_id; channel-prefs.js channel = brand; the updater, maintenance service, crash reporter and default-browser agent left out per [desktop.portal.gecko.windows].omit); the build fails when the MiOS branding prefs omit a pref the release's firefox-branding.js defines; verify re-derives the whole app folder from the kept package, the recorded home URL and the current tree and fails on any drift.
+# AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-portal-tree, usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl, tests/test-portal-winpack.py
+"""Build and verify the Windows MiOS Portal app folder (stdlib only; Pillow because mios-portal-tree needs it).
+
+  mios-portal-winpack build --out DIR [--package FILE] [--home-url URL | --allow-local-home] [--root MIOS_ROOT]
+  mios-portal-winpack verify --dir DIR [--root MIOS_ROOT]
+
+build resolves LATEST_FIREFOX_VERSION from [desktop.portal.builder].product_details_url (no fallback), fetches
+<archive_url>/releases/<v>/<[desktop.portal.gecko.windows].package> (or takes --package), checks its sha256 against
+that release's SHA256SUMS, and writes:
+
+  DIR/app/                  the install folder: every package file except [desktop.portal.gecko.windows].omit, plus
+                            the src/mios-portal/install overlay, the Windows prefs file (the home URL) and window
+                            icons; distribution/policies.json with its home_url values pointed at the Windows home
+                            URL; browser/omni.ja rebranded (and the build fails if the MiOS firefox-branding.js omits
+                            a pref the release's defines); the identity files: browser/application.ini (read with
+                            -app, the shortcut's first argument), distribution/distribution.ini, and
+                            defaults/pref/channel-prefs.js naming [desktop.portal.gecko].brand as the channel
+  DIR/package/<file>        the verified package, kept so `verify` re-derives offline
+  DIR/manifest.json         resolved version, package sha256, every written/rebranded file with sha256, Windows
+                            install metadata (install_dir, profile_dir, shortcut, AppUserModelID, TaskBarIDs key,
+                            the home URL and how it was resolved)
+
+The Windows home URL (localhost is refused there: the WSL relay): --home-url, else [desktop.portal.gecko].home_url_windows
+(any layer), else [desktop.portal.gecko.windows].home_url_form filled with home_service (a [tailscale.services] key) and
+this host's MagicDNS suffix from `tailscale status --json`. None resolves: the build fails, unless --allow-local-home
+keeps home_url.
+
+verify re-derives DIR/app from DIR/package, the manifest's recorded home URL (tailscale is never asked: verify is
+offline) and the CURRENT tree (one implementation with build) and fails on any missing, extra or different file.
+Every failure exits non-zero; nothing is defaulted.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import importlib.machinery
+import importlib.util
+import io
+import json
+import lzma
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+import zlib
+
+_SELF = os.path.abspath(__file__)
+DEFAULT_ROOT = os.path.abspath(os.path.join(os.path.dirname(_SELF), "..", "..", ".."))
+TREE = "src/mios-portal"
+APP, PACKAGE, MANIFEST = "app", "package", "manifest.json"
+_RELEASE = re.compile(r"^[0-9]+\.[0-9]+(\.[0-9]+)?$")
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+# Mozilla's layout facts (not operator-tunable): where Gecko reads each thing in a packaged build.
+OMNI = "browser/omni.ja"
+BRAND_FTL = re.compile(r"^localization/[^/]+/branding/brand\.ftl$")
+BRAND_PROPS = re.compile(r"^chrome/[^/]+/locale/branding/brand\.properties$")
+BRANDING_DIR = "chrome/browser/content/branding/"
+BRANDING_PREFS = "defaults/preferences/firefox-branding.js"
+SHARED_CSS = "chrome/browser/skin/classic/browser/browser-shared.css"
+SHARED_INC = "src/browser/themes/custom/shared/shared.inc.css"   # what the Linux browser-shared.css patch %includes
+ICON_DIR = "browser/chrome/icons/default/"                       # nsIWidget::ResolveIconName: <chrome dir>/icons/default
+APP_PREFS_DIR = "browser/defaults/preferences/"
+MAR_META = re.compile(r"^update(v[0-9]+)?\.manifest$")           # the updater's instructions, not an install file
+# WinTaskbar::GenerateAppUserModelID reads HKLM/HKCU Software\Mozilla\<application.ini Name>\TaskBarIDs, value
+# name = the install folder, data = the AppUserModelID.
+TASKBAR_KEY = "Software\\Mozilla\\{name}\\TaskBarIDs"
+
+# Brand term -> the [desktop.portal.gecko] key that names it; an unknown term in a brand file fails the build
+# (a new upstream brand string must be mapped, never left saying the upstream name).
+FTL_TERMS = {"-brand-shorter-name": "short_name", "-brand-short-name": "name", "-brand-shortcut-name": "name",
+             "-brand-full-name": "name", "-brand-product-name": "name", "-vendor-short-name": "vendor",
+             "trademarkInfo": None}
+PROP_KEYS = {"brandShorterName": "short_name", "brandShortName": "name", "brandFullName": "name",
+             "vendorShortName": "vendor"}
+# Window icons Gecko on Windows reads (.ico by icon name) plus the PNG set Linux builds ship there.
+WINDOW_PNGS = (16, 32, 48)
+POLICIES = "distribution/policies.json"                         # the rendered install file whose home_url values move
+# nsBrowserApp.cpp: firefox.exe -app <ini> (FIRST argument) reads its app data (Vendor, Name, RemotingName, crash
+# reporting, update URL) from <ini> instead of the compiled-in data; the release's root application.ini says to put the
+# edited copy under browser/ (kDesktopFolder), which keeps the app directory where the compiled data has it.
+APP_INI = "browser/application.ini"
+UPSTREAM_INI = "application.ini"
+DIST_INI = "distribution/distribution.ini"                      # XREAppDist = <GRE>/distribution (nsXREDirProvider)
+CHANNEL_PREFS = "defaults/pref/channel-prefs.js"                # the release's app.update.channel, outside omni.ja
+PREF_NAME = re.compile(r'^\s*(?:pref|sticky_pref|lockPref)\(\s*"([^"\\]+)"', re.M)
+_INI_SAFE = re.compile(r"^[^\r\n;#\[\]=]+$")
+_WIN_NAME = re.compile(r'^[^\\/:*?"<>|\r\n]+(?<![ .])$')
+PREF_LINE = re.compile(r'^\s*pref\(\s*"([^"\\]+)"\s*,\s*("(?:[^"\\]|\\.)*")\s*\);\s*$', re.M)
+_DNS = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+_HOME_BY = ("--home-url", "[desktop.portal.gecko].home_url_windows", "tailscale", "--allow-local-home")
+
+
+def mios_toml_section(tree, merged, name):
+    """A table of the merged SSOT through the same reader mios-portal-tree uses ({} when absent)."""
+    return tree.mios_toml.section(merged, name)
+
+
+def _die(msg):
+    sys.stderr.write(f"[mios-portal-winpack] FAIL: {msg}\n")
+    raise SystemExit(1)
+
+
+def _log(msg):
+    print(f"[mios-portal-winpack] {msg}", flush=True)
+
+
+def _sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+# ------------------------------------------------------------------------------------------- the tree and SSOT
+class Ctx:
+    """The SSOT tables and the rendered product tree of one MiOS root, read through mios-portal-tree so the
+    two lanes share the overlay reader, the @BUILD filler and the icon derivation."""
+
+    def __init__(self, root):
+        self.root = os.path.abspath(root)
+        tool = os.path.join(self.root, "usr/libexec/mios/mios-portal-tree")
+        if not os.path.isfile(tool):
+            _die(f"{tool} is absent -- --root must be a MiOS tree")
+        os.environ["MIOS_THEME_ROOT"] = self.root
+        os.environ["MIOS_TOML_ROOT"] = self.root
+        loader = importlib.machinery.SourceFileLoader("mios_portal_tree", tool)
+        spec = importlib.util.spec_from_loader("mios_portal_tree", loader)
+        self.tree = importlib.util.module_from_spec(spec)
+        loader.exec_module(self.tree)
+        merged = self.tree._merged()
+        self.builder = self.tree._table(merged, "desktop.portal.builder")
+        self.gecko = self.tree._table(merged, "desktop.portal.gecko")
+        self.win = self.tree._table(merged, "desktop.portal.gecko.windows")
+        self.merged = merged
+        for k in ("product_details_url", "archive_url", "artifact_app_name"):
+            if not isinstance(self.builder.get(k), str) or not self.builder[k]:
+                _die(f"[desktop.portal.builder].{k} is missing")
+        for k in ("name", "short_name", "vendor", "brand", "icon_source", "app_id", "binary"):
+            if not isinstance(self.gecko.get(k), str) or not self.gecko[k]:
+                _die(f"[desktop.portal.gecko].{k} is missing")
+        # application.ini / distribution.ini values; Name and Vendor also name %APPDATA%\<Vendor>\<Name> folders.
+        for k in ("name", "vendor"):
+            v = self.gecko[k]
+            if not _INI_SAFE.match(v) or not _WIN_NAME.match(v) or v != v.strip():
+                _die(f"[desktop.portal.gecko].{k} = {v!r} cannot be an application.ini value and a Windows folder name")
+        for k in ("binary", "brand", "app_id"):
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", self.gecko[k]):
+                _die(f"[desktop.portal.gecko].{k} = {self.gecko[k]!r} must be a plain name")
+        for k in ("package", "install_dir", "profile_dir", "app_user_model_id", "prefs_file", "window_icon",
+                  "home_service", "home_url_form"):
+            if not isinstance(self.win.get(k), str) or not self.win[k]:
+                _die(f"[desktop.portal.gecko.windows].{k} is missing")
+        cli = self.win.get("tailscale_cli")
+        if not isinstance(cli, list) or not all(isinstance(c, str) and c for c in cli):
+            _die("[desktop.portal.gecko.windows].tailscale_cli must be a list of CLI names or paths")
+        services = mios_toml_section(self.tree, merged, "tailscale.services")
+        svc = services.get(self.win["home_service"])
+        if not isinstance(svc, dict) or svc.get("enabled") is not True:
+            _die(f"[desktop.portal.gecko.windows].home_service {self.win['home_service']!r} is not an enabled "
+                 "[tailscale.services] Service")
+        if not _DNS.match(self.win["home_service"]) or "." in self.win["home_service"]:
+            _die(f"[desktop.portal.gecko.windows].home_service {self.win['home_service']!r} is not a DNS label")
+        self.ts_status = mios_toml_section(self.tree, merged, "tailscale.status")
+        ms = self.ts_status.get("timeout_ms")
+        if type(ms) is not int or ms <= 0:
+            _die("[tailscale.status].timeout_ms must be a positive integer")
+        t = mios_toml_section(self.tree, merged, "network.retry").get("total_timeout_sec")
+        if type(t) is not int or t <= 0:
+            _die("[network.retry].total_timeout_sec must be a positive integer")
+        self.timeout = t
+        for k in ("prefs_file", "window_icon"):
+            if not re.fullmatch(r"[A-Za-z0-9._-]+", self.win[k]) or self.win[k] in (".", ".."):
+                _die(f"[desktop.portal.gecko.windows].{k} must be a plain file name")
+        omit = self.win.get("omit")
+        if not isinstance(omit, list) or not all(isinstance(o, str) and o for o in omit) or len(set(omit)) != len(omit):
+            _die("[desktop.portal.gecko.windows].omit must be a list of distinct package paths")
+        for o in omit:
+            if (o.startswith("/") or "\\" in o or ":" in o or any(x in ("", ".", "..") for x in o.split("/"))):
+                _die(f"[desktop.portal.gecko.windows].omit entry {o!r} is not a relative package path")
+        self.exe = self.builder["artifact_app_name"] + ".exe"
+        vital = sorted(set(omit) & {self.exe, OMNI, UPSTREAM_INI, CHANNEL_PREFS, "xul.dll", "mozglue.dll"})
+        if vital:
+            _die(f"[desktop.portal.gecko.windows].omit names files Firefox cannot start without: {vital}")
+        self.omit = list(omit)
+        self.src = os.path.join(self.root, TREE)
+        if not os.path.isdir(os.path.join(self.src, "install")):
+            _die(f"{self.src}/install is absent -- render it with mios-dotfiles-render render")
+        # home_url as the committed tree carries it: the tree is the vendor layer's render (check_render), so a
+        # host layer that moves a port does not change which values in it are "home_url".
+        vendor = self.tree.mios_toml.load_merged([os.path.join(self.root, "usr/share/mios/mios.toml")])
+        try:
+            self.local_home = self.tree.mios_toml.expand_refs(
+                vendor, self.tree._table(vendor, "desktop.portal.gecko").get("home_url", ""))
+        except Exception as e:   # mios_toml.LayerError
+            _die(f"[desktop.portal.gecko].home_url: {e}")
+        if not self.local_home:
+            _die("[desktop.portal.gecko].home_url is missing")
+
+    def check_render(self):
+        """The committed render must be the SSOT's (the same gate mios-portal-tree stage runs)."""
+        renderer = os.path.join(self.root, "usr/libexec/mios/mios-dotfiles-render")
+        env = dict(os.environ, MIOS_THEME_ROOT=self.root, MIOS_TOML_ROOT=self.root,
+                   MIOS_VENDOR_TOML=os.path.join(self.root, "usr/share/mios/mios.toml"),
+                   MIOS_HOST_TOML=os.devnull + ".toml", MIOS_USER_TOML=os.devnull + ".toml")
+        env.pop("MIOS_TOML", None)
+        rc = subprocess.call([sys.executable, "-I", renderer, "check", *self.tree._portal_surfaces(self.merged)],
+                             env=env, stdout=subprocess.DEVNULL)
+        if rc != 0:
+            _die("the committed product tree drifted from the SSOT (mios-dotfiles-render check)")
+
+    def product(self, rel, version):
+        """One rendered product file, @BUILD sentinels filled exactly as the Linux stage fills them."""
+        p = os.path.join(self.src, *rel.split("/"))
+        try:
+            with open(p, "rb") as fh:
+                raw = fh.read()
+        except OSError as e:
+            _die(f"{TREE}/{rel}: {e}")
+        return self.tree._fill(rel, raw, {"firefox_version": version}, set())
+
+    def source_commit(self):
+        try:
+            out = subprocess.run(["git", "-C", self.root, "rev-parse", "HEAD"], capture_output=True, text=True,
+                                 timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        sha = out.stdout.strip()
+        return sha if out.returncode == 0 and re.fullmatch(r"[0-9a-f]{40,64}", sha) else None
+
+
+# ------------------------------------------------------------------------------------------------- network
+def _fetch(url, timeout, dest=None):
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            if dest is None:
+                return r.read()
+            with open(dest, "wb") as fh:
+                shutil.copyfileobj(r, fh, 1 << 20)
+            return None
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        _die(f"{url}: {e}")
+
+
+def resolve_version(ctx):
+    url = ctx.builder["product_details_url"].rstrip("/") + "/firefox_versions.json"
+    try:
+        v = json.loads(_fetch(url, ctx.timeout))["LATEST_FIREFOX_VERSION"]
+    except (ValueError, KeyError, TypeError) as e:
+        _die(f"product-details has no LATEST_FIREFOX_VERSION ({url}: {e})")
+    if not isinstance(v, str) or not _RELEASE.match(v):
+        _die(f"latest Firefox {v!r} is not a release version")
+    return v
+
+
+def package_rel(ctx, version):
+    rel = ctx.win["package"].format(app=ctx.builder["artifact_app_name"], version=version)
+    if rel.startswith("/") or ".." in rel.split("/"):
+        _die(f"[desktop.portal.gecko.windows].package expands to an unsafe path {rel!r}")
+    return rel
+
+
+def release_url(ctx, version, rel):
+    return (ctx.builder["archive_url"].rstrip("/") + f"/releases/{version}/"
+            + "/".join(urllib.parse.quote(p) for p in rel.split("/")))
+
+
+def expected_sha256(ctx, version, rel):
+    sums_url = release_url(ctx, version, "SHA256SUMS")
+    text = _fetch(sums_url, ctx.timeout).decode("utf-8", "replace")
+    found = [ln.split(None, 1)[0].lower() for ln in text.splitlines()
+             if len(ln.split(None, 1)) == 2 and ln.split(None, 1)[1].strip() == rel]
+    if len(found) != 1 or not _HEX64.match(found[0]):
+        _die(f"{sums_url} has no single sha256 entry for {rel}")
+    return found[0], sums_url
+
+
+# --------------------------------------------------------------------------------------------- MAR reading
+def mar_entries(path):
+    """{relative path: (offset, length, mode)} of a Mozilla ARchive (modules/libmar: "MAR1", BE index offset,
+    index of offset/length/flags/NUL-terminated name). Names are validated as relative, forward-slash paths."""
+    with open(path, "rb") as fh:
+        head = fh.read(8)
+        if len(head) != 8 or head[:4] != b"MAR1":
+            _die(f"{path} is not a MAR archive")
+        idx = struct.unpack(">I", head[4:])[0]
+        size = os.fstat(fh.fileno()).st_size
+        fh.seek(idx)
+        raw = fh.read(4)
+        if len(raw) != 4:
+            _die(f"{path}: truncated MAR index")
+        n = struct.unpack(">I", raw)[0]
+        data = fh.read(n)
+    if len(data) != n:
+        _die(f"{path}: truncated MAR index")
+    out, p = {}, 0
+    while p < n:
+        if p + 12 > n:
+            _die(f"{path}: malformed MAR index")
+        off, length, flags = struct.unpack(">III", data[p:p + 12])
+        end = data.find(b"\0", p + 12)
+        if end < 0:
+            _die(f"{path}: malformed MAR index")
+        name = data[p + 12:end].decode("utf-8")
+        p = end + 1
+        parts = name.split("/")
+        if (not name or name.startswith("/") or "\\" in name or ":" in name
+                or any(x in ("", ".", "..") for x in parts)):
+            _die(f"{path}: unsafe MAR entry name {name!r}")
+        if off + length > idx or off + length > size:
+            _die(f"{path}: MAR entry {name} lies outside the archive")
+        if name in out:
+            _die(f"{path}: duplicate MAR entry {name}")
+        out[name] = (off, length, flags & 0o777)
+    return out
+
+
+def mar_read(fh, entry):
+    off, length, _mode = entry
+    fh.seek(off)
+    blob = fh.read(length)
+    if blob[:6] == b"\xfd7zXZ\x00":
+        return lzma.decompress(blob, format=lzma.FORMAT_XZ)
+    if blob[:3] == b"BZh":
+        import bz2
+        return bz2.decompress(blob)
+    _die("MAR entry is neither xz nor bzip2")
+
+
+# ------------------------------------------------------------------------------------------- omni.ja (zip)
+_LFH, _CDH, _EOCD = b"PK\x03\x04", b"PK\x01\x02", b"PK\x05\x06"
+_CD_FMT = "<4sHHHHHHIIIHHHHHII"
+
+
+class Jar:
+    """A Mozilla jar as written by mozpack: either a plain zip, or the "optimized" layout (bug 559961) --
+    u32 readahead length, central directory, end record, then the local entries. nsZipArchive reads the
+    central directory at offset 4 when it finds CENTRALSIG there, and prefetches the first <readahead> bytes."""
+
+    def __init__(self, data, label):
+        self.data, self.label = data, label
+        self.optimized = len(data) > 8 and data[:4] != _LFH and data[4:8] == _CDH
+        if self.optimized:
+            self.readahead = struct.unpack("<I", data[:4])[0]
+            p = 4
+        else:
+            e = data.rfind(_EOCD)
+            if e < 0 or e + 22 > len(data):
+                _die(f"{label}: no zip end-of-central-directory record")
+            p = struct.unpack("<I", data[e + 16:e + 20])[0]
+        self.entries = []
+        while data[p:p + 4] == _CDH:
+            f = list(struct.unpack(_CD_FMT, data[p:p + 46]))
+            nl, el, cl = f[10], f[11], f[12]
+            name = data[p + 46:p + 46 + nl]
+            extra = data[p + 46 + nl:p + 46 + nl + el]
+            comment = data[p + 46 + nl + el:p + 46 + nl + el + cl]
+            if 0xFFFFFFFF in (f[8], f[9], f[16]):
+                _die(f"{label}: zip64 entries are not supported")
+            self.entries.append({"f": f, "name": name.decode("utf-8"), "extra": extra, "comment": comment})
+            p += 46 + nl + el + cl
+        if data[p:p + 4] != _EOCD:
+            _die(f"{label}: central directory is not followed by its end record")
+        self.cd_start = 4 if self.optimized else struct.unpack("<I", data[p + 16:p + 20])[0]
+        self.eocd = data[p:p + 22]
+        cl = struct.unpack("<H", data[p + 20:p + 22])[0]
+        self.eocd_comment = data[p + 22:p + 22 + cl]
+        if struct.unpack("<H", data[p + 10:p + 12])[0] != len(self.entries):
+            _die(f"{label}: end record counts a different number of entries")
+        self.eocd_end = p + 22 + cl
+        names = [e["name"] for e in self.entries]
+        if len(set(names)) != len(names):
+            _die(f"{label}: duplicate entry names")
+        # Local spans in file order: each runs to the next entry (or the central directory / end of file).
+        order = sorted(range(len(self.entries)), key=lambda i: self.entries[i]["f"][16])
+        tail = len(data) if self.optimized else self.cd_start
+        for k, i in enumerate(order):
+            start = self.entries[i]["f"][16]
+            end = self.entries[order[k + 1]]["f"][16] if k + 1 < len(order) else tail
+            if data[start:start + 4] != _LFH or end <= start:
+                _die(f"{label}: entry {self.entries[i]['name']} has no local header at its offset")
+            self.entries[i]["span"] = (start, end)
+        self.order = order
+        self.head = data[:self.entries[order[0]]["f"][16]] if (order and not self.optimized) else b""
+        if self.optimized:
+            if order and self.entries[order[0]]["f"][16] != self.eocd_end:
+                _die(f"{label}: optimized jar has bytes between its end record and the first entry")
+            bounds = {self.eocd_end} | {self.entries[i]["span"][1] for i in order}
+            if self.readahead not in bounds:
+                _die(f"{label}: readahead length {self.readahead} does not end on an entry boundary")
+
+    def names(self):
+        return [self.entries[i]["name"] for i in self.order]
+
+    def read(self, name):
+        for e in self.entries:
+            if e["name"] == name:
+                return self._payload(e)
+        _die(f"{self.label}: no entry {name}")
+
+    def _payload(self, e):
+        f, d = e["f"], self.data
+        off = f[16]
+        nl, el = struct.unpack("<HH", d[off + 26:off + 30])
+        start = off + 30 + nl + el
+        comp = d[start:start + f[8]]
+        if f[4] == 0:
+            raw = comp
+        elif f[4] == 8:
+            raw = zlib.decompressobj(-15).decompress(comp)
+        else:
+            _die(f"{self.label}: {e['name']} uses compression method {f[4]}")
+        if zlib.crc32(raw) & 0xFFFFFFFF != f[7] or len(raw) != f[9]:
+            _die(f"{self.label}: {e['name']} fails its CRC/size check")
+        return raw
+
+    def span(self, name):
+        for e in self.entries:
+            if e["name"] == name:
+                s, t = e["span"]
+                return self.data[s:t]
+        _die(f"{self.label}: no entry {name}")
+
+    def repack(self, replace):
+        """The same jar with the payloads in `replace` swapped in: same entries, same order, same compression
+        method, same layout (optimized readahead header recomputed); every other entry's local bytes copied
+        verbatim. No entry is added or removed."""
+        unknown = sorted(set(replace) - {e["name"] for e in self.entries})
+        if unknown:
+            _die(f"{self.label}: cannot replace absent entries {unknown[:5]}")
+        d = self.data
+        body, new_off, boundary = io.BytesIO(), {}, {}
+        base = len(self.head)
+        for i in self.order:
+            e = self.entries[i]
+            f = list(e["f"])
+            s, t = e["span"]
+            here = base + body.tell()
+            new_off[i] = here
+            if e["name"] in replace:
+                raw = replace[e["name"]]
+                if f[4] == 8:
+                    co = zlib.compressobj(9, zlib.DEFLATED, -15)
+                    comp = co.compress(raw) + co.flush()
+                else:
+                    comp = raw
+                lnl, lel = struct.unpack("<HH", d[s + 26:s + 30])
+                lextra = d[s + 30 + lnl:s + 30 + lnl + lel]
+                name = e["name"].encode("utf-8")
+                ver, flags, method, tm, dt = struct.unpack("<HHHHH", d[s + 4:s + 14])
+                flags &= ~0x0008
+                crc = zlib.crc32(raw) & 0xFFFFFFFF
+                body.write(struct.pack("<4sHHHHHIIIHH", _LFH, ver, flags, method, tm, dt, crc, len(comp), len(raw),
+                                       len(name), len(lextra)) + name + lextra + comp)
+                f[3] &= ~0x0008
+                f[7], f[8], f[9] = crc, len(comp), len(raw)
+            else:
+                body.write(d[s:t])
+            boundary[t] = base + body.tell()
+            e["new"] = f
+        if self.optimized:
+            cd_len = sum(46 + len(e["name"].encode("utf-8")) + len(e["extra"]) + len(e["comment"])
+                         for e in self.entries)
+            shift = 4 + cd_len + 22 + len(self.eocd_comment)
+            boundary[self.eocd_end] = 0
+        else:
+            shift = 0
+        cd = io.BytesIO()
+        for i, e in enumerate(self.entries):
+            f = e["new"]
+            f[16] = new_off[i] + shift
+            name = e["name"].encode("utf-8")
+            f[10], f[11], f[12] = len(name), len(e["extra"]), len(e["comment"])
+            cd.write(struct.pack(_CD_FMT, *f) + name + e["extra"] + e["comment"])
+        cd = cd.getvalue()
+        n = len(self.entries)
+        if self.optimized:
+            eocd = struct.pack("<4sHHHHIIH", _EOCD, 0, 0, n, n, len(cd), 4, len(self.eocd_comment)) + self.eocd_comment
+            readahead = boundary[self.readahead] + shift if self.readahead != self.eocd_end else shift
+            return struct.pack("<I", readahead) + cd + eocd + body.getvalue()
+        eocd = (struct.pack("<4sHHHHIIH", _EOCD, 0, 0, n, n, len(cd), base + len(body.getvalue()),
+                            len(self.eocd_comment)) + self.eocd_comment)
+        return self.head + body.getvalue() + cd + eocd
+
+
+def check_repack(old, new_data, replace, label):
+    """The repack is faithful: it parses, every entry passes CRC, the replaced ones carry the new payload and
+    every other entry's local header + data is byte-identical to the original."""
+    new = Jar(new_data, label)
+    if new.names() != old.names() or new.optimized != old.optimized:
+        _die(f"{label}: repack changed the entry list, order or layout")
+    for name in new.names():
+        payload = new.read(name)
+        if name in replace:
+            if payload != replace[name]:
+                _die(f"{label}: {name} does not carry the rebranded payload")
+        elif new.span(name) != old.span(name):
+            _die(f"{label}: untouched entry {name} changed bytes")
+    return new
+
+
+# ------------------------------------------------------------------------------------------------ rebrand
+def _png_size(data):
+    if data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
+        return None
+    return struct.unpack(">II", data[16:24])
+
+
+def _svg_box(text):
+    m = re.search(r"<svg\b[^>]*>", text)
+    if not m:
+        return None
+    tag = m.group(0)
+    vb = re.search(r'viewBox="\s*([-0-9.]+)[\s,]+([-0-9.]+)[\s,]+([0-9.]+)[\s,]+([0-9.]+)\s*"', tag)
+    w = re.search(r'\swidth="([0-9.]+)(px)?"', tag)
+    h = re.search(r'\sheight="([0-9.]+)(px)?"', tag)
+    if vb:
+        box = tuple(float(x) for x in vb.groups())
+    elif w and h:
+        box = (0.0, 0.0, float(w.group(1)), float(h.group(1)))
+    else:
+        return None
+    return box, (w.group(1) if w else None), (h.group(1) if h else None)
+
+
+def _num(x):
+    return ("%f" % x).rstrip("0").rstrip(".")
+
+
+class Brand:
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.icons = ctx.tree.derive_icons(os.path.join(ctx.root, ctx.gecko["icon_source"]))   # dies without Pillow
+        from PIL import Image  # present: derive_icons just used it
+        self.Image = Image
+        self.values = {k: ctx.gecko[k] for k in ("name", "short_name", "vendor")}
+        for k, v in self.values.items():
+            if any(c in v for c in "\r\n{}") or v != v.strip():
+                _die(f"[desktop.portal.gecko].{k} = {v!r} cannot be written into a brand file")
+
+    def logo_png(self, w, h):
+        if w == h and f"logo{w}.png" in self.icons:
+            return self.icons[f"logo{w}.png"]
+        with self.Image.open(os.path.join(self.ctx.root, self.ctx.gecko["icon_source"])) as im:
+            im = im.convert("RGBA")
+            side = min(w, h)
+            logo = im.resize((side, side), self.Image.LANCZOS)
+            canvas = self.Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            canvas.paste(logo, ((w - side) // 2, (h - side) // 2))
+            buf = io.BytesIO()
+            canvas.save(buf, format="PNG")
+            return buf.getvalue()
+
+    def ftl(self, raw, label):
+        out = []
+        for line in raw.decode("utf-8").split("\n"):
+            m = re.match(r"^(-?[A-Za-z][A-Za-z0-9_-]*)\s*=", line)
+            if m:
+                term = m.group(1)
+                if term not in FTL_TERMS:
+                    _die(f"{label}: brand term {term} has no [desktop.portal.gecko] mapping")
+                key = FTL_TERMS[term]
+                line = f'{term} = {self.values[key]}' if key else f'{term} = {{ "" }}'
+            elif line[:1] in (" ", "\t", ".", "[", "*") and line.strip():
+                _die(f"{label}: multi-line brand value {line.strip()!r} is not supported")
+            out.append(line)
+        return "\n".join(out).encode("utf-8")
+
+    def properties(self, raw, label):
+        out = []
+        for line in raw.decode("utf-8").split("\n"):
+            s = line.strip()
+            if s and not s.startswith(("#", "!")):
+                key = re.split(r"\s*[=:]\s*", s, maxsplit=1)[0]
+                if key not in PROP_KEYS:
+                    _die(f"{label}: brand key {key} has no [desktop.portal.gecko] mapping")
+                line = f"{key}={self.values[PROP_KEYS[key]]}"
+            out.append(line)
+        return "\n".join(out).encode("utf-8")
+
+    def branding_asset(self, name, raw):
+        """The replacement for one chrome/browser/content/branding/ file, or None to keep it (and say so)."""
+        base = name.rsplit("/", 1)[-1]
+        if base.endswith(".png"):
+            size = _png_size(raw)
+            return self.logo_png(*size) if size else None
+        if base.endswith(".ico"):
+            return self.icons["firefox.ico"]
+        if base.endswith(".svg"):
+            box = _svg_box(raw.decode("utf-8", "replace"))
+            if not box:
+                return None
+            (x, y, w, h), aw, ah = box
+            size = ""
+            if aw and ah:
+                size = f' width="{aw}" height="{ah}"'
+            vb = f'viewBox="{_num(x)} {_num(y)} {_num(w)} {_num(h)}"'
+            if "wordmark" in base:
+                return (f'<svg xmlns="http://www.w3.org/2000/svg"{size} {vb} fill="context-fill" '
+                        f'fill-opacity="context-fill-opacity"><text x="{_num(x)}" y="{_num(y + h * 0.8)}" '
+                        f'font-family="sans-serif" font-size="{_num(h * 0.8)}" textLength="{_num(w)}" '
+                        f'lengthAdjust="spacingAndGlyphs">{_xml(self.values["name"])}</text></svg>\n').encode()
+            if "logo" in base:
+                png = base64.b64encode(self.icons["logo.png"]).decode("ascii")
+                return (f'<svg xmlns="http://www.w3.org/2000/svg"{size} {vb}><image x="{_num(x)}" y="{_num(y)}" '
+                        f'width="{_num(w)}" height="{_num(h)}" href="data:image/png;base64,{png}"/></svg>\n').encode()
+        return None
+
+
+def _xml(s):
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def shared_css(css, inc, label):
+    """browser-shared.css with the MiOS shared.inc.css where the Linux patch %includes it: after the @import
+    block (CSS ignores an @import that follows a rule, so this is the first place a rule may stand)."""
+    if b"\n%" in b"\n" + inc:
+        _die(f"{TREE}/{SHARED_INC} carries a preprocessor directive; the repack cannot expand it")
+    lines = css.decode("utf-8").split("\n")
+    last = max((i for i, ln in enumerate(lines) if ln.lstrip().startswith("@import")), default=None)
+    if last is None:
+        _die(f"{label}: {SHARED_CSS} has no @import block to follow")
+    out = lines[:last + 1] + [""] + inc.decode("utf-8").rstrip("\n").split("\n") + [""] + lines[last + 1:]
+    return "\n".join(out).encode("utf-8")
+
+
+# ------------------------------------------------------------------------------------------------ home URL
+def _url_ok(url):
+    """An https URL that can stand in a JS string and a JSON value unescaped: no credentials, quotes or spaces."""
+    if not isinstance(url, str):
+        return False
+    try:
+        u = urllib.parse.urlsplit(url)
+        host = u.hostname
+    except ValueError:
+        return False
+    return (u.scheme == "https" and bool(host) and not u.username and not u.password
+            and not re.search(r"[\s\"'\\<>]", url))
+
+
+def _expand_win(path):
+    """%VAR% references from the environment; None when one is unset (that candidate does not exist here)."""
+    missing = []
+
+    def sub(m):
+        v = os.environ.get(m.group(1))
+        if not v:
+            missing.append(m.group(1))
+            return ""
+        return v
+    out = re.sub(r"%([A-Za-z_][A-Za-z0-9_()]*)%", sub, path)
+    return None if missing else out
+
+
+def tailscale_clis(ctx):
+    """(as written in the SSOT, executable path) of each tailscale CLI that exists here, in SSOT order:
+    [desktop.portal.gecko.windows].tailscale_cli, then [tailscale.status].windows_cli (a WSL guest's view of it)."""
+    seen = set()
+    for want in list(ctx.win["tailscale_cli"]) + [str(ctx.ts_status.get("windows_cli") or "")]:
+        path = _expand_win(want) if want else None
+        if not path:
+            continue
+        if not any(sep in path for sep in ("/", "\\")):
+            path = shutil.which(path)
+        elif not (os.path.isfile(path) and os.access(path, os.X_OK)):
+            path = None
+        if path and path not in seen:
+            seen.add(path)
+            yield want, path
+
+
+def magicdns_suffix(ctx):
+    """(suffix, the SSOT entry of the CLI that named it), or (None, what was tried)."""
+    tried = []
+    for want, path in tailscale_clis(ctx):
+        try:
+            out = subprocess.run([path, "status", "--json"], capture_output=True, text=True,
+                                 timeout=ctx.ts_status["timeout_ms"] / 1000)
+        except (OSError, subprocess.SubprocessError) as e:
+            tried.append(f"{want}: {e}")
+            continue
+        if out.returncode != 0:
+            tried.append(f"{want}: exit {out.returncode}")
+            continue
+        try:
+            doc = json.loads(out.stdout)
+            raw = doc.get("MagicDNSSuffix") or (doc.get("CurrentTailnet") or {}).get("MagicDNSSuffix")
+        except (ValueError, AttributeError):
+            tried.append(f"{want}: status is not JSON")
+            continue
+        suffix = str(raw or "").strip().rstrip(".").lower()
+        if not suffix or not _DNS.match(suffix) or "." not in suffix:
+            tried.append(f"{want}: no MagicDNSSuffix (logged out, or MagicDNS off)")
+            continue
+        return suffix, want
+    return None, tried
+
+
+def resolve_home(ctx, home_url=None, allow_local=False):
+    """{"url", "resolved_by"} of the Windows home page; fails closed when nothing names one."""
+    if home_url is not None:
+        if not _url_ok(home_url):
+            _die(f"--home-url {home_url!r} is not an https URL")
+        return {"url": home_url, "resolved_by": "--home-url"}
+    own = ctx.gecko.get("home_url_windows") or ""
+    if own:
+        try:
+            own = ctx.tree.mios_toml.expand_refs(ctx.merged, own)
+        except Exception as e:   # mios_toml.LayerError
+            _die(f"[desktop.portal.gecko].home_url_windows: {e}")
+        if not _url_ok(own):
+            _die(f"[desktop.portal.gecko].home_url_windows {own!r} is not an https URL")
+        return {"url": own, "resolved_by": "[desktop.portal.gecko].home_url_windows"}
+    suffix, how = magicdns_suffix(ctx)
+    if suffix:
+        try:
+            url = ctx.win["home_url_form"].format(label=ctx.win["home_service"], suffix=suffix)
+        except (KeyError, IndexError, ValueError) as e:
+            _die(f"[desktop.portal.gecko.windows].home_url_form: {e}")
+        if not _url_ok(url):
+            _die(f"[desktop.portal.gecko.windows].home_url_form makes {url!r}, not an https URL")
+        return {"url": url, "resolved_by": f"tailscale ({how}): MagicDNSSuffix"}
+    if allow_local:
+        return {"url": ctx.local_home, "resolved_by": "--allow-local-home"}
+    _die("no Windows home URL: give --home-url, set [desktop.portal.gecko].home_url_windows, or run where a tailscale "
+         f"CLI names the MagicDNS suffix (tried: {'; '.join(how) or 'no tailscale CLI found'}). The Windows app cannot "
+         f"reach {ctx.local_home} (the WSL relay refuses it); --allow-local-home builds with it anyway")
+
+
+def check_home(ctx, home):
+    """A recorded home (verify): the shape resolve_home writes, re-checked without asking tailscale."""
+    if not isinstance(home, dict) or set(home) != {"url", "resolved_by"}:
+        _die(f"{MANIFEST}: windows.home must be {{url, resolved_by}}")
+    url, by = home["url"], home["resolved_by"]
+    if not isinstance(by, str) or not any(by == b or by.startswith(b + " ") for b in _HOME_BY):
+        _die(f"{MANIFEST}: windows.home.resolved_by {by!r} is not one of {', '.join(_HOME_BY)}")
+    if by == "--allow-local-home":
+        if url != ctx.local_home:
+            _die(f"{MANIFEST}: windows.home.url {url!r} is not home_url, which --allow-local-home keeps")
+    elif not _url_ok(url):
+        _die(f"{MANIFEST}: windows.home.url {url!r} is not an https URL")
+    return home
+
+
+def home_prefs(ctx, sources, url):
+    """{pref: url} for every string pref the Linux lane's pref files set to home_url."""
+    want = json.dumps(ctx.local_home)
+    out = {}
+    for label, raw in sources:
+        for m in PREF_LINE.finditer(raw.decode("utf-8")):
+            try:
+                value = json.loads(m.group(2))
+            except ValueError:
+                continue
+            if value == ctx.local_home or m.group(2) == want:
+                out[m.group(1)] = url
+    if "browser.startup.homepage" not in out:
+        _die(f"no rendered pref file sets browser.startup.homepage to home_url ({ctx.local_home})")
+    return out
+
+
+def windows_prefs(ctx, prefs):
+    lines = "".join(f"pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in sorted(prefs.items()))
+    return ("/* This Source Code Form is subject to the terms of the Mozilla Public\n"
+            " * License, v. 2.0. If a copy of the MPL was not distributed with this\n"
+            " * file, You can obtain one at http://mozilla.org/MPL/2.0/. */\n\n"
+            "// Written by mios-portal-winpack: the Windows home page (manifest.json windows.home) for every pref the\n"
+            "// rendered mios-portal.js / firefox-branding.js set to home_url. Gecko reads this folder's files in reverse\n"
+            "// name order, so these follow mios-portal.js and win; the autoconfig takes the https homepage on Windows.\n"
+            + lines).encode("utf-8")
+
+
+def windows_policies(ctx, raw, url):
+    """policies.json with every string that is exactly home_url replaced by the Windows home URL."""
+    if url == ctx.local_home:
+        return raw
+    try:
+        doc = json.loads(raw)
+    except ValueError as e:
+        _die(f"{TREE}/install/{POLICIES}: {e}")
+    hits = []
+
+    def walk(v, where):
+        if isinstance(v, dict):
+            return {k: walk(x, f"{where}.{k}") for k, x in v.items()}
+        if isinstance(v, list):
+            return [walk(x, f"{where}[{i}]") for i, x in enumerate(v)]
+        if v == ctx.local_home:
+            hits.append(where)
+            return url
+        return v
+    doc = walk(doc, "")
+    if ".policies.Homepage.URL" not in hits:
+        _die(f"{TREE}/install/{POLICIES} has no Homepage URL equal to home_url ({ctx.local_home})")
+    return (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+# ------------------------------------------------------------------------------------------------ identity
+def parse_ini(raw, label):
+    """[(section, [(key, value)])] of an INI file as nsINIParser reads it (';'/'#' comments, blank lines); a line
+    that is neither, a key outside a section, or a repeated section or key fails."""
+    out, keys = [], None
+    for n, line in enumerate(raw.decode("utf-8").splitlines(), 1):
+        s = line.strip()
+        if not s or s[0] in ";#":
+            continue
+        m = re.fullmatch(r"\[([^\]]+)\]", s)
+        if m:
+            if any(sec == m.group(1) for sec, _ in out):
+                _die(f"{label}:{n}: section [{m.group(1)}] repeats")
+            keys = []
+            out.append((m.group(1), keys))
+            continue
+        if "=" not in s or keys is None:
+            _die(f"{label}:{n}: {s!r} is not a key=value line of a section")
+        k, v = s.split("=", 1)
+        k = k.strip()
+        if any(k == x for x, _ in keys):
+            _die(f"{label}:{n}: key {k} repeats")
+        keys.append((k, v.strip()))
+    return out
+
+
+def _ini_text(header, sections):
+    body = "\n".join(f"[{sec}]\n" + "".join(f"{k}={v}\n" for k, v in keys) for sec, keys in sections)
+    return ("".join(f"; {h}\n" for h in header) + body).encode("utf-8")
+
+
+def identity_ini(ctx, raw):
+    """browser/application.ini: the release's application.ini with the MiOS identity -- Vendor, Name, RemotingName
+    from [desktop.portal.gecko], crash reporting off with no ServerURL, no [AppUpdate] -- and every other value
+    (ID, Version, BuildID, the [Gecko] range, [XRE]) unchanged, so add-on and Gecko version checks still match."""
+    label = f"{ctx.exe}'s {UPSTREAM_INI}"
+    secs = parse_ini(raw, label)
+    get = {sec: dict(keys) for sec, keys in secs}
+    for sec, need in (("App", ("Vendor", "Name", "Version", "BuildID", "ID")), ("Gecko", ("MinVersion", "MaxVersion"))):
+        for k in need:
+            if not get.get(sec, {}).get(k):
+                _die(f"{label} has no [{sec}] {k}")
+    want = {"Vendor": ctx.gecko["vendor"], "Name": ctx.gecko["name"], "RemotingName": ctx.gecko["binary"]}
+    out = []
+    for sec, keys in secs:
+        if sec == "AppUpdate":
+            continue
+        if sec == "App":
+            keys = [(k, want.get(k, v)) for k, v in keys]
+            if "RemotingName" not in dict(keys):
+                i = [k for k, _ in keys].index("Name") + 1
+                keys = keys[:i] + [("RemotingName", want["RemotingName"])] + keys[i:]
+        elif sec == "Crash Reporter":
+            keys = [("Enabled", "0")]
+        out.append((sec, keys))
+    if "Crash Reporter" not in get:
+        out.append(("Crash Reporter", [("Enabled", "0")]))
+    header = ["Written by mios-portal-winpack from the release's application.ini ([desktop.portal.gecko] vendor, name,",
+              "binary). firefox.exe reads this file instead of its compiled-in app data when it is started with",
+              "-app <this file> as its FIRST argument (the Start Menu shortcut does): crash reporting off, no update URL."]
+    return _ini_text(header, out)
+
+
+def distribution_ini(ctx, version):
+    """distribution/distribution.ini: [Global] id/version/about, which Firefox's DistributionCustomizer makes the
+    distribution.id / distribution.version / distribution.about default prefs (about:support Distribution ID)."""
+    if not _INI_SAFE.match(version):
+        _die(f"release {version!r} cannot be a distribution.ini value")
+    header = ["Written by mios-portal-winpack: [desktop.portal.gecko] app_id is the distribution id, as the native",
+              "build's --with-distribution-id makes it; version is the release this app folder was built from."]
+    return _ini_text(header, [("Global", [("id", ctx.gecko["app_id"]), ("version", version),
+                                          ("about", ctx.gecko["name"])])])
+
+
+def channel_prefs(ctx, raw):
+    """defaults/pref/channel-prefs.js naming [desktop.portal.gecko].brand as the update channel, as Surfer's
+    --enable-update-channel=<brand> makes it in the native build."""
+    if not re.search(r'^\s*pref\(\s*"app\.update\.channel"\s*,', raw.decode("utf-8", "replace"), re.M):
+        _die(f"the release's {CHANNEL_PREFS} sets no app.update.channel")
+    return ("/* This Source Code Form is subject to the terms of the Mozilla Public\n"
+            " * License, v. 2.0. If a copy of the MPL was not distributed with this\n"
+            " * file, You can obtain one at http://mozilla.org/MPL/2.0/. */\n\n"
+            "// Written by mios-portal-winpack: the update channel is [desktop.portal.gecko].brand, as Surfer's\n"
+            "// --enable-update-channel=<brand> makes it in the native build. Do not add other prefs to this file.\n\n"
+            f"pref(\"app.update.channel\", {json.dumps(ctx.gecko['brand'])});\n").encode("utf-8")
+
+
+def pref_names(raw):
+    return set(PREF_NAME.findall(raw.decode("utf-8", "replace")))
+
+
+def check_branding_prefs(ctx, upstream, ours, label):
+    """The MiOS branding file replaces the release's whole: it must define every pref the release's defines, or a
+    caller that reads one unguarded (getIntPref without a default) throws."""
+    missing = sorted(pref_names(upstream) - pref_names(ours))
+    if missing:
+        _die(f"{TREE}/src/browser/branding/{ctx.gecko['brand']}/pref/firefox-branding.js omits pref(s) that {label} "
+             f"defines: {', '.join(missing)} -- define each in "
+             "usr/share/mios/theme/templates/portal-firefox-branding.js.tmpl (from [desktop.portal.gecko.policies])")
+    return sorted(pref_names(upstream))
+
+
+# ---------------------------------------------------------------------------------------------- derivation
+def derive(ctx, package, version, sink, home):
+    """THE derivation, shared by build and verify: calls sink(rel, data) for every file of the app folder
+    (package files, rebranded omni.ja, overlay) and returns the manifest body. home = resolve_home's record."""
+    entries = mar_entries(package)
+    if ctx.exe not in entries:
+        _die(f"{package} carries no {ctx.exe} ([desktop.portal.builder].artifact_app_name)")
+    for need in (OMNI, UPSTREAM_INI, CHANNEL_PREFS):
+        if need not in entries:
+            _die(f"{package} carries no {need}")
+    brand = Brand(ctx)
+    overlay, written, omni_report, replaced = {}, {}, {}, {}
+    with open(package, "rb") as fh:
+        app_ini = identity_ini(ctx, mar_read(fh, entries[UPSTREAM_INI]))
+    # The Linux lane's install overlay, byte-for-byte the rendered files (cp -a install-overlay/. <app dir>/).
+    inst = os.path.join(ctx.src, "install")
+    for d, _ds, fs in os.walk(inst):
+        for f in sorted(fs):
+            rel = os.path.relpath(os.path.join(d, f), inst).replace(os.sep, "/")
+            overlay[rel] = ctx.product("install/" + rel, version)
+    prefs_rel = APP_PREFS_DIR + ctx.win["prefs_file"]
+    if prefs_rel in overlay:
+        _die(f"{prefs_rel} would overwrite a rendered install file")
+    if POLICIES not in overlay:
+        _die(f"{TREE}/install/{POLICIES} is absent")
+    for own in (APP_INI, DIST_INI):
+        if own in overlay:
+            _die(f"{TREE}/install/{own} would collide with the file mios-portal-winpack writes there")
+    overlay[APP_INI] = app_ini
+    overlay[DIST_INI] = distribution_ini(ctx, version)
+    branding = ctx.product(f"src/browser/branding/{ctx.gecko['brand']}/pref/firefox-branding.js", version)
+    sources = [(r, overlay[r]) for r in sorted(overlay) if r.startswith(APP_PREFS_DIR) and r.endswith(".js")]
+    overlay[prefs_rel] = windows_prefs(ctx, home_prefs(ctx, sources + [(BRANDING_PREFS, branding)], home["url"]))
+    overlay[POLICIES] = windows_policies(ctx, overlay[POLICIES], home["url"])
+    for size in WINDOW_PNGS:
+        overlay[f"{ICON_DIR}default{size}.png"] = brand.icons[f"logo{size}.png"]
+    overlay[f"{ICON_DIR}default.ico"] = brand.icons["firefox.ico"]
+    overlay[f"{ICON_DIR}{ctx.win['window_icon']}.ico"] = brand.icons["firefox.ico"]
+    clash = sorted(set(overlay) & set(entries))
+    if clash:
+        _die(f"the overlay would replace package files {clash[:5]}")
+
+    omitted = sorted(set(ctx.omit) & set(entries))
+    for rel in sorted(set(ctx.omit) - set(entries)):
+        _log(f"[desktop.portal.gecko.windows].omit: {rel} is not in this release (nothing to leave out)")
+    with open(package, "rb") as fh:
+        for rel in sorted(entries):
+            if MAR_META.match(rel) or rel in omitted:
+                continue
+            data = mar_read(fh, entries[rel])
+            if rel == OMNI:
+                data, omni_report = rebrand_omni(ctx, brand, data, version)
+            elif rel == CHANNEL_PREFS:
+                new = channel_prefs(ctx, data)
+                replaced[rel] = {"from": _sha256_bytes(data), "to": _sha256_bytes(new)}
+                data = new
+            sink(rel, data)
+    for rel in sorted(overlay):
+        sink(rel, overlay[rel])
+        written[rel] = _sha256_bytes(overlay[rel])
+    ini = {sec: dict(keys) for sec, keys in parse_ini(app_ini, APP_INI)}
+    return {"overlay": written, "omni": omni_report, "app_name": ini["App"]["Name"], "omitted": omitted,
+            "replaced": replaced,
+            "identity": {"application_ini": APP_INI, "vendor": ini["App"]["Vendor"], "name": ini["App"]["Name"],
+                         "remoting_name": ini["App"]["RemotingName"], "app_id": ini["App"]["ID"],
+                         "distribution_id": ctx.gecko["app_id"], "update_channel": ctx.gecko["brand"],
+                         "crash_reporter": ini["Crash Reporter"]["Enabled"] != "0",
+                         "update_url": ini.get("AppUpdate", {}).get("URL")}}
+
+
+def rebrand_omni(ctx, brand, data, version):
+    label = OMNI
+    jar = Jar(data, label)
+    names = jar.names()
+    replace, kept = {}, []
+    for name in names:
+        if BRAND_FTL.match(name):
+            replace[name] = brand.ftl(jar.read(name), f"{label}!{name}")
+        elif BRAND_PROPS.match(name):
+            replace[name] = brand.properties(jar.read(name), f"{label}!{name}")
+        elif name.startswith(BRANDING_DIR) and not name.endswith("/"):
+            new = brand.branding_asset(name, jar.read(name))
+            if new is None:
+                kept.append(name)
+            else:
+                replace[name] = new
+    if not any(BRAND_FTL.match(n) for n in replace) or not any(BRAND_PROPS.match(n) for n in replace):
+        _die(f"{label} carries no brand.ftl or brand.properties to rebrand")
+    if BRANDING_PREFS not in names:
+        _die(f"{label} carries no {BRANDING_PREFS}")
+    replace[BRANDING_PREFS] = ctx.product(
+        f"src/browser/branding/{ctx.gecko['brand']}/pref/firefox-branding.js", version)
+    upstream_prefs = check_branding_prefs(ctx, jar.read(BRANDING_PREFS), replace[BRANDING_PREFS],
+                                          f"{label}!{BRANDING_PREFS}")
+    if SHARED_CSS not in names:
+        _die(f"{label} carries no {SHARED_CSS}")
+    replace[SHARED_CSS] = shared_css(jar.read(SHARED_CSS), ctx.product(SHARED_INC, version), label)
+    for name, raw in replace.items():
+        if name.endswith((".ftl", ".properties")) and re.search(r"[A-Za-z]", raw.decode("utf-8")) is None:
+            _die(f"{label}!{name}: rebrand produced an empty file")
+    new = jar.repack(replace)
+    check_repack(jar, new, replace, label + " (repacked)")
+    report = {
+        "layout": "optimized" if jar.optimized else "zip",
+        "entries": len(names),
+        "untouched": len(names) - len(replace),
+        "source_sha256": _sha256_bytes(data),
+        "sha256": _sha256_bytes(new),
+        "replaced": {n: {"from": _sha256_bytes(jar.read(n)), "to": _sha256_bytes(replace[n])}
+                     for n in sorted(replace)},
+        "branding_kept": sorted(kept),
+        "branding_prefs": upstream_prefs,
+    }
+    return new, report
+
+
+def manifest_for(ctx, version, pkg_name, pkg_sha, sums_url, pkg_url, files, body, home):
+    w = ctx.win
+    return {
+        "product": ctx.gecko["name"],
+        "firefox_version": version,
+        "executable": ctx.exe,
+        "app_dir": APP,
+        "package": {"file": pkg_name, "sha256": pkg_sha, "url": pkg_url, "sha256sums": sums_url,
+                    "path": f"{PACKAGE}/{pkg_name}"},
+        "overlay": body["overlay"],
+        "omni": {OMNI: body["omni"]},
+        "replaced": body["replaced"],
+        "omitted": body["omitted"],
+        "identity": body["identity"],
+        "files": files,
+        "windows": {
+            "install_dir": w["install_dir"],
+            "profile_dir": w["profile_dir"],
+            "shortcut_name": ctx.gecko["name"],
+            "app_user_model_id": w["app_user_model_id"],
+            # -app must be the FIRST argument (nsBrowserApp.cpp do_main), and the shortcut passes these verbatim.
+            "arguments": ["-app", w["install_dir"].rstrip("\\") + "\\" + APP_INI.replace("/", "\\"),
+                          "-profile", w["profile_dir"]],
+            "icon": f"{ICON_DIR}{w['window_icon']}.ico",
+            "taskbar_ids": {"key": TASKBAR_KEY.format(name=body["app_name"]), "value_name": w["install_dir"],
+                            "data": w["app_user_model_id"]},
+            "prefs_file": APP_PREFS_DIR + w["prefs_file"],
+            "home": dict(home),
+        },
+    }
+
+
+def _safe_join(base, rel):
+    p = os.path.join(base, *rel.split("/"))
+    if os.path.commonpath([os.path.abspath(p), os.path.abspath(base)]) != os.path.abspath(base):
+        _die(f"{rel} escapes {base}")
+    return p
+
+
+# ---------------------------------------------------------------------------------------------- commands
+def cmd_build(args):
+    ctx = Ctx(args.root)
+    ctx.check_render()
+    out = os.path.abspath(args.out)
+    if os.path.exists(out) and (not os.path.isdir(out) or os.listdir(out)):
+        _die(f"{out} exists and is not an empty directory -- build into a fresh one")
+    home = resolve_home(ctx, args.home_url, args.allow_local_home)
+    _log(f"Windows home {home['url']} ({home['resolved_by']})")
+    version = resolve_version(ctx)
+    rel = package_rel(ctx, version)
+    want, sums_url = expected_sha256(ctx, version, rel)
+    pkg_url = release_url(ctx, version, rel)
+    pkg_name = rel.rsplit("/", 1)[-1]
+    parent = os.path.dirname(out)
+    os.makedirs(parent, exist_ok=True)
+    tmp = tempfile.mkdtemp(prefix=".mios-portal-winpack-", dir=parent)
+    try:
+        pkg_dir = os.path.join(tmp, PACKAGE)
+        os.makedirs(pkg_dir)
+        pkg = os.path.join(pkg_dir, pkg_name)
+        if args.package:
+            shutil.copyfile(args.package, pkg)
+            _log(f"package {args.package}")
+        else:
+            _log(f"downloading {pkg_url}")
+            _fetch(pkg_url, ctx.timeout, dest=pkg)
+        got = _sha256(pkg)
+        if got != want:
+            _die(f"{pkg_name} sha256 {got} is not the {want} that {sums_url} lists")
+        app = os.path.join(tmp, APP)
+        files = {}
+
+        def sink(r, data):
+            p = _safe_join(app, r)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "wb") as fh:
+                fh.write(data)
+            files[r] = _sha256_bytes(data)
+
+        body = derive(ctx, pkg, version, sink, home)
+        man = manifest_for(ctx, version, pkg_name, got, sums_url, pkg_url, files, body, home)
+        man["source_commit"] = ctx.source_commit()
+        with open(os.path.join(tmp, MANIFEST), "w", encoding="utf-8") as fh:
+            json.dump(man, fh, indent=2, sort_keys=True)
+            fh.write("\n")
+        if os.path.isdir(out):
+            os.rmdir(out)
+        os.replace(tmp, out)
+    finally:
+        if os.path.exists(tmp):
+            shutil.rmtree(tmp)
+    rep = man["omni"][OMNI]
+    _log(f"built {out}: Firefox {version}, {len(files)} file(s) in {APP}/, {len(man['overlay'])} overlay file(s), "
+         f"{OMNI} {len(rep['replaced'])} rebranded / {rep['untouched']} untouched entries")
+    return 0
+
+
+def cmd_verify(args):
+    ctx = Ctx(args.root)
+    d = os.path.abspath(args.dir)
+    try:
+        with open(os.path.join(d, MANIFEST), encoding="utf-8") as fh:
+            man = json.load(fh)
+        version, pkg = man["firefox_version"], man["package"]
+        pkg_name, pkg_sha = pkg["file"], pkg["sha256"]
+        home = man["windows"]["home"]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        _die(f"{d}/{MANIFEST}: {e}")
+    if (not isinstance(version, str) or not _RELEASE.match(version) or not isinstance(pkg_name, str)
+            or pkg_name != os.path.basename(pkg_name) or pkg_name in ("", ".", "..")
+            or not isinstance(pkg_sha, str) or not _HEX64.match(pkg_sha)):
+        _die(f"{MANIFEST} package fields are incomplete or unsafe")
+    if pkg_name != package_rel(ctx, version).rsplit("/", 1)[-1]:
+        _die(f"{pkg_name} is not the package [desktop.portal.gecko.windows].package names for {version}")
+    pkg_path = os.path.join(d, PACKAGE, pkg_name)
+    if not os.path.isfile(pkg_path) or _sha256(pkg_path) != pkg_sha:
+        _die(f"{PACKAGE}/{pkg_name} is missing or is not the package the manifest recorded")
+    home = check_home(ctx, home)
+    expect = {}
+    body = derive(ctx, pkg_path, version, lambda r, data: expect.__setitem__(r, _sha256_bytes(data)), home)
+    app = os.path.join(d, APP)
+    found = {}
+    for root_, ds, fs in os.walk(app):
+        for f in fs + [x for x in ds if os.path.islink(os.path.join(root_, x))]:
+            p = os.path.join(root_, f)
+            r = os.path.relpath(p, app).replace(os.sep, "/")
+            found[r] = None if os.path.islink(p) else _sha256(p)
+    problems = []
+    for r in sorted(set(expect) - set(found)):
+        problems.append(f"{r}: derived from the package and current tree, missing from {APP}/")
+    for r in sorted(set(found) - set(expect)):
+        if r in ctx.omit:
+            problems.append(f"{r}: [desktop.portal.gecko.windows].omit leaves it out (the native build does not ship "
+                            f"it), but it is in {APP}/")
+        else:
+            problems.append(f"{r}: in {APP}/, not derived from the package and current tree")
+    for r in sorted(set(found) & set(expect)):
+        if found[r] != expect[r]:
+            problems.append(f"{r}: {APP}/ {str(found[r])[:12]}, derived {expect[r][:12]}")
+    want = manifest_for(ctx, version, pkg_name, pkg_sha, pkg.get("sha256sums"), pkg.get("url"), expect, body, home)
+    have = {k: v for k, v in man.items() if k != "source_commit"}
+    for k in sorted(set(want) | set(have)):
+        if want.get(k) != have.get(k):
+            problems.append(f"{MANIFEST}: {k} differs from the derivation")
+    if problems:
+        for p in problems[:200]:
+            sys.stderr.write(f"[mios-portal-winpack] drift: {p}\n")
+        _die(f"{len(problems)} difference(s) between {d} and the current {TREE}")
+    _log(f"verify: {d} == package {pkg_sha[:12]} + current {TREE} + home {home['url']} (Firefox {version}, "
+         f"{len(expect)} file(s))")
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="mios-portal-winpack", description=__doc__.splitlines()[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    b = sub.add_parser("build", help="build the Windows app folder from the latest release and the current tree")
+    b.add_argument("--out", required=True, help="a fresh (absent or empty) directory")
+    b.add_argument("--package", help="a local copy of the release package; still checked against SHA256SUMS")
+    b.add_argument("--root", default=DEFAULT_ROOT, help="the MiOS tree (default: the one this tool lives in)")
+    h = b.add_mutually_exclusive_group()
+    h.add_argument("--home-url", help="the Windows home page (https); wins over home_url_windows and tailscale")
+    h.add_argument("--allow-local-home", action="store_true",
+                   help="when no Windows home URL resolves, keep home_url (refused on Windows) instead of failing")
+    v = sub.add_parser("verify", help="prove a built directory equals what the current tree derives")
+    v.add_argument("--dir", required=True)
+    v.add_argument("--root", default=DEFAULT_ROOT)
+    args = ap.parse_args(argv)
+    return {"build": cmd_build, "verify": cmd_verify}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

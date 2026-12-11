@@ -1,11 +1,63 @@
-// AI-hint: The MiOS Portal stylesheet, laid out like Cockpit: a top bar over a sidebar and the page area, one column with an off-canvas drawer at or below [portal.home].phone_max_px. Dark and light come only from the [colors] tokens agent-pipe's theme projection puts on :root (--bg, --fg, --panel, --accent, --ok, --bad, --warn, --info, --mut); every other shade is derived from them, never a literal. Corners, padding and glass opacity are the [theme.shell] tokens of the boot data.
-// AI-related: /usr/lib/mios/ts/portal/render.ts, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py (_portal_theme_css), /usr/share/mios/mios.toml [colors] [theme.shell] [portal.home]
-// AI-functions: homeCss
+// AI-hint: The MiOS Portal stylesheet, laid out like Cockpit: a top bar over a sidebar and the page area, one column with an off-canvas drawer at or below [portal.home].phone_max_px. Dark and light come only from the [colors] tokens agent-pipe's theme projection puts on :root (--bg, --fg, --panel, --accent, --ok, --bad, --warn, --info, --mut); every other shade is derived from them, never a literal. Corners, padding and glass opacity are the [theme.shell] tokens of the boot data; every --mh-glass surface is the desktop's glass (the hyprglass preset of the boot data: frost, specular streak, bevel ring, fresnel rim, tint), drawn as the Portal chrome draws its panels (portal-autoconfig.cfg.tmpl miosPanelSheet / miosEdgeLight).
+// AI-related: /usr/lib/mios/ts/portal/render.ts, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py (_portal_theme_css), /usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py (glass_tokens), /usr/share/mios/mios.toml [colors] [theme.shell] [portal.home] [desktop.hyprland.hyprglass]
+// AI-functions: homeCss, glassLook, glassSurfaces
 
-import type { Glass } from "./facts.ts";
+import type { Glass, GlassPigment, GlassTheme } from "./facts.ts";
 
 function bounded(n: number | undefined, low: number, high: number, fallback: number): number {
   return typeof n === "number" && Number.isFinite(n) && n >= low && n <= high ? Math.round(n) : fallback;
+}
+
+/** A finite number within [low, high], else the fallback; kept to four decimals. */
+function real(n: number | undefined, low: number, high: number, fallback: number): number {
+  return typeof n === "number" && Number.isFinite(n) && n >= low && n <= high ? Math.round(n * 1e4) / 1e4 : fallback;
+}
+
+/** A palette role at a level: its [colors] name through the theme projection on :root (else the fallback token). */
+function pigment(p: GlassPigment | undefined, gain: number, fallback: string): string {
+  const name = p && typeof p.name === "string" && /^[a-z][a-z0-9_]{0,40}$/.test(p.name) ? p.name.replace(/_/g, "-") : fallback;
+  const pct = Math.round(Math.min(1, real(p && p.alpha, 0, 16, 1) * gain) * 1e4) / 100;
+  const colour = name === fallback ? `var(--${name})` : `var(--${name},var(--${fallback}))`;
+  return `color-mix(in srgb,${colour} ${pct}%,transparent)`;
+}
+
+/** The custom properties of one glass theme, as the desktop draws a window's glass (hyprglass, mios-gen):
+ *  --mh-g-filter  the frost: one gaussian of the preset's sigma 4 x blur_strength x sqrt(blur_iterations) DEVICE px
+ *                 (frost, from agent-pipe), so it is scaled by --mh-device-px as the Portal chrome scales its panels'
+ *                 (--mios-device-px), with the theme's saturation, brightness and contrast;
+ *  --mh-g-tint    the preset's tint (palette_tint at tint_alpha) over the shell's fill;
+ *  --mh-g-spec    the specular streak, lit from specular_angle (clockwise degrees, 0 = from the top), fading over the
+ *                 edge pass width;
+ *  --mh-g-edge    the bevel ring (the lit side in palette_bevel at bevel_strength x bevel_alpha, the side across from
+ *                 bevel_angle dark at bevel_shadow, over bevel_size px) and the fresnel rim (palette_fresnel at
+ *                 fresnel_strength x fresnel_alpha) along the outline.
+ *  Every strength is drawn twice, as the compositor draws it (the pane and its edge pass: gain 1 + edge_pass). */
+export function glassLook(look: GlassTheme, edgePass: number, edgeWidth: number): string {
+  const gain = 1 + real(edgePass, 0, 4, 0);
+  const frost = real(look.frost, 0, 256, 0);
+  const size = real(look.bevel_size, 0, 64, 0);
+  const width = real(edgeWidth, 0, 256, 0) || size;
+  const spec = (real(look.specular_angle, 0, 360, 0) + 180) % 360;
+  const turn = (real(look.bevel_angle, 0, 360, 0) * Math.PI) / 180;
+  const off = (v: number) => Math.round(v * (size / 4) * 1e3) / 1e3 + 0;
+  const dx = off(-Math.sin(turn)), dy = off(Math.cos(turn)), soft = Math.round((size / 2) * 1e3) / 1e3;
+  const lit = pigment({ name: look.bevel && look.bevel.name, alpha: real(look.bevel && look.bevel.alpha, 0, 1, 1) * real(look.bevel_strength, 0, 4, 0) }, gain, "fg");
+  const shade = pigment({ name: "bg", alpha: real(look.bevel_shadow, 0, 4, 0) }, gain, "bg");
+  const rim = pigment({ name: look.fresnel && look.fresnel.name, alpha: real(look.fresnel && look.fresnel.alpha, 0, 1, 1) * real(look.fresnel_strength, 0, 4, 0) }, gain, "subtle");
+  const streak = pigment({ name: look.bevel && look.bevel.name, alpha: real(look.specular_strength, 0, 4, 0) }, gain, "fg");
+  return `--mh-g-filter:blur(calc(${frost} * var(--mh-device-px,1px))) saturate(${real(look.saturation, 0, 4, 1)}) brightness(${real(look.brightness, 0, 4, 1)}) contrast(${real(look.contrast, 0, 4, 1)});` +
+    `--mh-g-tint:${pigment(look.tint, 1, "bg")};` +
+    `--mh-g-spec:linear-gradient(${spec}deg,${streak},transparent ${width}px);` +
+    `--mh-g-edge:inset ${dx}px ${dy}px ${soft}px ${lit},inset ${-dx + 0}px ${-dy + 0}px ${soft}px ${shade},inset 0 0 ${width}px ${rim}`;
+}
+
+/** Every selector whose rule paints var(--mh-glass): the surfaces that take the desktop's glass. */
+export function glassSurfaces(css: string): string[] {
+  const out: string[] = [];
+  for (const m of css.matchAll(/(?:^|\})([^{}@]+)\{[^}]*background:var\(--mh-glass\)/g)) {
+    for (const sel of m[1].split(",").map((x) => x.trim())) if (sel && !out.includes(sel)) out.push(sel);
+  }
+  return out;
 }
 
 /** The stylesheet for a phone breakpoint and the glass tokens; each is bounded so a bad SSOT value cannot break a rule. */
@@ -13,6 +65,21 @@ export function homeCss(phoneMaxPx: number, glass?: Glass): string {
   const phone = bounded(phoneMaxPx, 320, 2000, 760);
   const rad = bounded(glass && glass.radius, 0, 40, 20), inset = bounded(glass && glass.inset, 0, 24, 6);
   const fill = bounded(glass && glass.fill, 0, 100, 22), line = bounded(glass && glass.outline, 0, 100, 14);
+  const dark = glass && glass.dark, light = (glass && glass.light) || dark;
+  if (!glass || !dark || !light) return homeSheet(phone, rad, inset, fill, line, "");
+  // The desktop's glass on every --mh-glass surface: its layers ride on --mh-glass, the ring and the frost on the
+  // surfaces (:where, so a rule that gives a surface its own shadow, the phone drawer's, still wins).
+  const surfaces = ":where(" + glassSurfaces(homeSheet(phone, rad, inset, fill, line, "")).join(",") + ")";
+  return homeSheet(phone, rad, inset, fill, line, `:root{${glassLook(dark, glass.edge_pass as number, glass.edge_width as number)};
+--mh-glass:var(--mh-g-spec),linear-gradient(var(--mh-g-tint),var(--mh-g-tint)),color-mix(in srgb,var(--c-tint) ${fill + 12}%,transparent)}
+:root[data-theme=light]{${glassLook(light, glass.edge_pass as number, glass.edge_width as number)}}
+${surfaces}{box-shadow:var(--mh-g-edge)}
+@supports ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){${surfaces}{-webkit-backdrop-filter:var(--mh-g-filter);backdrop-filter:var(--mh-g-filter)}}
+`);
+}
+
+/** The sheet itself; `glass` (the desktop's glass, or nothing) goes before the motion and phone blocks. */
+function homeSheet(phone: number, rad: number, inset: number, fill: number, line: number, glass: string): string {
   return `
 :root{color-scheme:dark;--mh-side-w:16rem;--mh-top-h:3.5rem;--mh-rad:${rad}px;--mh-inset:${inset}px;--mh-gap:16px;
 --c-page:var(--bg);--c-text:var(--fg);--c-tint:var(--panel);--c-link:color-mix(in srgb,var(--accent) 62%,var(--fg));
@@ -184,7 +251,7 @@ border:1px solid var(--mh-line);border-radius:var(--mh-rad);padding:calc(var(--m
 .mh-frame{border:1px solid var(--mh-line);border-radius:var(--mh-rad);overflow:hidden;background:var(--mh-glass)}
 .mh-frame iframe{display:block;width:100%;height:min(52dvh,520px);border:0}
 .mh-frame.tall iframe{height:calc(var(--mh-viewport) - var(--mh-top-h) - 130px);min-height:420px}
-.mh-page[data-framed] [data-peer-frame]{border:0;border-radius:0;background:none;margin:0 -28px -36px}
+.mh-page[data-framed] [data-peer-frame]{border:0;border-radius:0;background:none;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none;margin:0 -28px -36px}
 .mh-page[data-framed] iframe{height:calc(var(--mh-viewport) - var(--mh-top-h) - 78px)}
 .mh-dock{display:grid;gap:var(--mh-gap)}
 .mh-dock-bar{display:flex;align-items:center;gap:10px;padding:8px 14px;font-size:13.5px;border-bottom:1px solid var(--mh-line)}
@@ -307,8 +374,7 @@ background:var(--mh-solid);border:1px solid var(--mh-line);border-radius:999px;p
 .mh-set-nav>ul{display:block}
 .mh-set-nav>details{display:none}
 .mh-set-body,.mh-set-foot{grid-column:2}}
-@supports (backdrop-filter:blur(1px)){.mh-top,.mh-side{backdrop-filter:blur(18px)}}
-@media (prefers-reduced-motion:no-preference){.mh-toast{transition:opacity .2s}.mh-side{transition:transform .2s ease}}
+${glass}@media (prefers-reduced-motion:no-preference){.mh-toast{transition:opacity .2s}.mh-side{transition:transform .2s ease}}
 @media (max-width:${phone}px){
 .mh-shell{grid-template-columns:minmax(0,1fr);grid-template-areas:"top" "main"}
 .mh-top{padding-left:calc(4px + var(--mh-safe-left));padding-right:calc(6px + var(--mh-safe-right));gap:2px}
