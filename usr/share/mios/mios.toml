@@ -3132,6 +3132,7 @@ fields = [
   { key = "packages.remote-desktop", text = "xrdp + wayvnc: RDP (Windows App on iOS/Android) into the live Hyprland session ([remote.rdp])" },
   { key = "packages.gaming", text = "gamemode, vulkan-tools (base gaming utilities)" },
   { key = "packages.steam", text = "Steam + Proton + Wine + Lutris + gamescope (SteamOS surface)" },
+  { key = "packages.xbox", text = "Xbox peripherals: xone (USB + Wireless Adapter), xpadneo (Bluetooth), xpad-noone (Xbox 360)" },
   { key = "packages.bloat", text = "gnome-tour, malcontent, PackageKit (intentionally bloat; opt-in only)" },
   { key = "deployment.target_anaconda_iso", label = "Anaconda-based installer ISO (Fedora-style)" },
   { key = "deployment.target_vmdk", label = "VirtualBox / VMware" },
@@ -11395,7 +11396,7 @@ sections = [
     "gnome", "gnome-core-apps", "phosh",
     "ai", "k3s", "k3s-selinux-build", "cockpit-plugins-build",
     "sbom-tools", "uki", "self-build", "network-discovery", "updater",
-    "wintools", "gaming", "steam", "nut", "ceph", "freeipa", "ha",
+    "wintools", "gaming", "steam", "xbox", "nut", "ceph", "freeipa", "ha",
     "looking-glass-build", "android", "wayvnc-build",
 ]
 
@@ -12017,6 +12018,24 @@ pkgs = [
     "vkBasalt",               # post-processing (sharpening, AO); dnf matches the name's case
     "goverlay",               # GUI for mangohud / vkBasalt config
     "protontricks",           # winetricks for Steam-installed games
+]
+
+# Xbox peripherals, built as akmods from Terra for the image kernel by automation/20-hardware.sh.
+#   xone       -- Xbox One / Series controllers over USB and the Xbox Wireless Adapter (dongle), incl.
+#                 headsets and chatpads through it. Its modprobe.d blacklists the in-kernel xpad and
+#                 mt76x2u (the 2nd-gen adapter's USB id is otherwise claimed by that Wi-Fi driver).
+#   xpadneo    -- Xbox One / Series controllers over Bluetooth (rumble, battery, button mapping).
+#   xpad-noone -- xpad without the Xbox One devices, so Xbox 360 / original pads keep working.
+[packages.xbox]
+enable = true   # default ON; toggle via /configurator.html (configurator.packages.<section>.enable)
+pkgs = [
+    "akmod-xone",
+    "xone",
+    "xone-firmware",
+    "akmod-xpadneo",
+    "xpadneo",
+    "akmod-xpad-noone",
+    "xpad-noone",
 ]
 
 # ShaderGlass overlay ([desktop.shaderglass]): Wine (Fedora's WoW64 build) and DXVK for its Direct3D 11 renderer,
