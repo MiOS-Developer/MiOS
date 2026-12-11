@@ -2764,22 +2764,50 @@ check_gate_index() {
 }
 
 check_oci_archive_path() {
-    local consumer="$ROOT/tools/install.sh"
-    local producer="$ROOT/usr/libexec/mios/mios-stage-oci-archive"
+    # Producers and the consumer of the offline OCI archive must resolve it through
+    # [field.data_partition].image_archive (MiOS-Data), never a literal path. A key read
+    # counts only in executable code: comments and the "[field.data_partition].image_archive"
+    # message notation are stripped first. Producers may not write the legacy MiOS-Repo tar.
+    local toml="$ROOT/usr/share/mios/mios.toml"
+    local consumer="tools/install.sh"
+    local producers=(usr/libexec/mios/mios-stage-oci-archive installation/mios-common.sh installation/mios-common.ps1)
+    local rel code lit bad=0
 
-    if [[ ! -f "$consumer" || ! -f "$producer" ]]; then
-        _violation "oci-archive producer/consumer absent -- a tracked deliverable is missing, so this check cannot run"
-        return
+    for rel in "$toml" "$ROOT/$consumer" "${producers[@]/#/$ROOT/}"; do
+        if [[ ! -f "$rel" ]]; then
+            _violation "oci-archive subject ${rel#"$ROOT"/} absent -- a tracked deliverable is missing, so this check cannot run"
+            return
+        fi
+    done
+    _need_python || return 0
+
+    if ! python3 - "$toml" <<'PY'
+import sys, tomllib
+v = tomllib.load(open(sys.argv[1], 'rb')).get('field', {}).get('data_partition', {}).get('image_archive')
+sys.exit(0 if isinstance(v, str) and v.strip() else 1)
+PY
+    then
+        _violation "[field.data_partition].image_archive is missing from usr/share/mios/mios.toml" || true
+        bad=1
     fi
 
-    local c_path p_path
-    c_path="$(grep -oE '/mnt/mios-repo/[a-zA-Z0-9_.-]+\.tar' "$consumer" | head -1 || true)"
-    p_path="$(grep -oE '/mnt/mios-repo/[a-zA-Z0-9_.-]+\.tar' "$producer" | head -1 || true)"
+    for rel in "$consumer" "${producers[@]}"; do
+        code="$(sed -E '/^[[:space:]]*#/d; s/[[:space:]]+#.*$//; s/\[field\.data_partition\]\.image_archive//g' "$ROOT/$rel")"
+        if ! grep -qE '(^|[^A-Za-z0-9_])image_archive([^A-Za-z0-9_]|$)' <<<"$code"; then
+            _violation "$rel does not read [field.data_partition].image_archive in executable code" || true
+            bad=1
+        fi
+    done
+    for rel in "${producers[@]}"; do
+        lit="$(sed -E '/^[[:space:]]*#/d; s/[[:space:]]+#.*$//' "$ROOT/$rel" | grep -oE '/mnt/mios-repo(/[A-Za-z0-9_.-]+)*/[A-Za-z0-9_.-]+\.tar' | head -1 || true)"
+        if [[ -n "$lit" ]]; then
+            _violation "producer $rel writes the literal archive path $lit instead of MiOS-Data/<[field.data_partition].image_archive>" || true
+            bad=1
+        fi
+    done
 
-    if [[ -z "$c_path" || -z "$p_path" || "$c_path" != "$p_path" ]]; then
-        _violation "oci-archive default path mismatch between producer ($p_path) and consumer ($c_path)"
-    else
-        echo "[98-drift-checks]   oci-archive producer and consumer paths match"
+    if (( bad == 0 )); then
+        echo "[98-drift-checks]   oci-archive producers and consumer resolve [field.data_partition].image_archive"
     fi
 }
 

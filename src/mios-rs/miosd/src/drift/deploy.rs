@@ -268,29 +268,115 @@ impl Check for DeployPlaneCheck {
 }
 
 pub struct OCIArchivePathCheck;
+
+/// The consumer of the offline OCI archive; it reads MiOS-Data first, then the legacy tar.
+const OCI_ARCHIVE_CONSUMER: &str = "tools/install.sh";
+/// Everything that writes the offline OCI archive.
+const OCI_ARCHIVE_PRODUCERS: [&str; 3] = [
+    "usr/libexec/mios/mios-stage-oci-archive",
+    "installation/mios-common.sh",
+    "installation/mios-common.ps1",
+];
+
+/// Executable code only: drops whole-line and trailing `#` comments, and the
+/// `[field.data_partition].image_archive` message notation, which is not a key read.
+fn oci_code(text: &str) -> String {
+    let mut out = String::new();
+    for line in text.lines() {
+        if line.trim_start().starts_with('#') {
+            continue;
+        }
+        let mut code = line;
+        let bytes = line.as_bytes();
+        for (i, c) in line.char_indices() {
+            if c == '#' && i > 0 && bytes[i - 1].is_ascii_whitespace() {
+                code = &line[..i];
+                break;
+            }
+        }
+        out.push_str(&code.replace("[field.data_partition].image_archive", ""));
+        out.push('\n');
+    }
+    out
+}
+
+fn reads_image_archive(code: &str) -> bool {
+    regex::Regex::new(r"(^|[^A-Za-z0-9_])image_archive([^A-Za-z0-9_]|$)")
+        .map(|re| code.lines().any(|l| re.is_match(l)))
+        .unwrap_or(false)
+}
+
+fn legacy_tar_literal(code: &str) -> Option<String> {
+    regex::Regex::new(r"/mnt/mios-repo(/[A-Za-z0-9_.-]+)*/[A-Za-z0-9_.-]+\.tar")
+        .ok()?
+        .find(code)
+        .map(|m| m.as_str().to_string())
+}
+
 impl Check for OCIArchivePathCheck {
     fn id(&self) -> &'static str {
         "check_oci_archive_path"
     }
     fn describe(&self) -> &'static str {
-        "Assert OCI archive producer and consumer paths match"
+        "Assert OCI archive producers and consumer resolve [field.data_partition].image_archive"
     }
     fn run(&self, ctx: &DriftCtx) -> Verdict {
-        let install_sh = ctx.root.join("tools/install.sh");
-        if !install_sh.exists() {
-            return Verdict::Fail("tools/install.sh absent for OCI archive path check".to_string());
+        let mut bad = Vec::new();
+        let toml_path = ctx.root.join("usr/share/mios/mios.toml");
+        match fs::read_to_string(&toml_path) {
+            Err(e) => return Verdict::Fail(format!("usr/share/mios/mios.toml unreadable: {e}")),
+            Ok(text) => match text.parse::<toml::Value>() {
+                Err(e) => {
+                    return Verdict::Fail(format!("usr/share/mios/mios.toml does not parse: {e}"))
+                }
+                Ok(v) => {
+                    let ok = v
+                        .get("field")
+                        .and_then(|f| f.get("data_partition"))
+                        .and_then(|d| d.get("image_archive"))
+                        .and_then(|a| a.as_str())
+                        .is_some_and(|a| !a.trim().is_empty());
+                    if !ok {
+                        bad.push(
+                            "[field.data_partition].image_archive is missing from usr/share/mios/mios.toml"
+                                .to_string(),
+                        );
+                    }
+                }
+            },
         }
-        match std::fs::read_to_string(&install_sh) {
-            Ok(content) => {
-                if content.contains("/mnt/mios-repo/mios-latest.tar")
-                    || content.contains("OCI_ARCHIVE")
-                {
-                    Verdict::Pass("OCI archive path verified".to_string())
-                } else {
-                    Verdict::Fail("tools/install.sh missing standard OCI archive path".to_string())
+        let subjects = std::iter::once((OCI_ARCHIVE_CONSUMER, false))
+            .chain(OCI_ARCHIVE_PRODUCERS.iter().map(|p| (*p, true)));
+        for (rel, producer) in subjects {
+            let text = match fs::read_to_string(ctx.root.join(rel)) {
+                Ok(t) => t,
+                Err(e) => {
+                    return Verdict::Fail(format!(
+                        "oci-archive subject {rel} unreadable ({e}) -- a tracked deliverable is missing, so this check cannot run"
+                    ))
+                }
+            };
+            let code = oci_code(&text);
+            if !reads_image_archive(&code) {
+                bad.push(format!(
+                    "{rel} does not read [field.data_partition].image_archive in executable code"
+                ));
+            }
+            if producer {
+                if let Some(lit) = legacy_tar_literal(&code) {
+                    bad.push(format!(
+                        "producer {rel} writes the literal archive path {lit} instead of MiOS-Data/<[field.data_partition].image_archive>"
+                    ));
                 }
             }
-            Err(e) => Verdict::Fail(format!("Failed to read tools/install.sh: {}", e)),
+        }
+        if bad.is_empty() {
+            Verdict::Pass(
+                "oci-archive producers and consumer resolve [field.data_partition].image_archive"
+                    .to_string(),
+            )
+        } else {
+            Verdict::Fail(bad.join("; "))
         }
     }
 }
@@ -316,5 +402,90 @@ impl Check for Win11VMTemplateCheck {
             }
         }
         Verdict::Fail("[vm.win11] section missing from SSOT".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn write(root: &Path, path: &str, text: &str) -> Result<(), Box<dyn std::error::Error>> {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().ok_or("no parent")?)?;
+        fs::write(path, text)?;
+        Ok(())
+    }
+
+    const TOML: &str = "[field.data_partition]\nlabel = \"MiOS-Data\"\nimage_archive = \"images/mios-latest.tar\"\n";
+    const CONSUMER: &str = "LEGACY_ARCHIVE=\"/mnt/mios-repo/mios-latest.tar\"\nrel=\"$(ssot_field_data image_archive)\"\n";
+    const STAGER: &str = "# writes MiOS-Data/<image_archive>\nARCHIVE_REL=\"$(ssot_field_data image_archive)\"\nDEST_TAR=\"$DATA_MP/$ARCHIVE_REL\"\n";
+    const COMMON_SH: &str =
+        "rel=\"$(mios_field_toml_value field.data_partition.image_archive \"$@\")\"\n";
+    const COMMON_PS1: &str =
+        "$rel = Get-MiosFieldTomlValue -Section 'field.data_partition' -Key 'image_archive'\n";
+
+    fn fixture(root: &Path, stager: &str) -> Result<(), Box<dyn std::error::Error>> {
+        write(root, "usr/share/mios/mios.toml", TOML)?;
+        write(root, OCI_ARCHIVE_CONSUMER, CONSUMER)?;
+        write(root, OCI_ARCHIVE_PRODUCERS[0], stager)?;
+        write(root, OCI_ARCHIVE_PRODUCERS[1], COMMON_SH)?;
+        write(root, OCI_ARCHIVE_PRODUCERS[2], COMMON_PS1)?;
+        Ok(())
+    }
+
+    fn verdict(root: &Path) -> Verdict {
+        OCIArchivePathCheck.run(&DriftCtx::new(root.into(), false))
+    }
+
+    #[test]
+    fn oci_archive_ssot_resolution_passes() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        fixture(temp.path(), STAGER)?;
+        assert!(matches!(verdict(temp.path()), Verdict::Pass(_)));
+        Ok(())
+    }
+
+    #[test]
+    fn oci_archive_literal_producer_fails_naming_it() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        // The key survives only in a comment and an error message; the write is literal.
+        let stager = "# reads [field.data_partition].image_archive\necho \"[field.data_partition].image_archive unset\"\nDEST_TAR=\"/mnt/mios-repo/mios-latest.tar\"\n";
+        fixture(temp.path(), stager)?;
+        match verdict(temp.path()) {
+            Verdict::Fail(msg) => {
+                assert!(
+                    msg.contains("mios-stage-oci-archive does not read"),
+                    "{msg}"
+                );
+                assert!(msg.contains("/mnt/mios-repo/mios-latest.tar"), "{msg}");
+                assert!(
+                    !msg.contains("tools/install.sh"),
+                    "consumer legacy fallback is allowed: {msg}"
+                );
+            }
+            other => panic!("expected Fail, got {other:?}"),
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn oci_archive_missing_key_or_subject_fails() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        fixture(temp.path(), STAGER)?;
+        write(
+            temp.path(),
+            "usr/share/mios/mios.toml",
+            "[field.data_partition]\nlabel = \"MiOS-Data\"\n",
+        )?;
+        assert!(
+            matches!(verdict(temp.path()), Verdict::Fail(m) if m.contains("missing from usr/share/mios/mios.toml"))
+        );
+        fixture(temp.path(), STAGER)?;
+        fs::remove_file(temp.path().join(OCI_ARCHIVE_PRODUCERS[1]))?;
+        assert!(
+            matches!(verdict(temp.path()), Verdict::Fail(m) if m.contains("installation/mios-common.sh"))
+        );
+        Ok(())
     }
 }

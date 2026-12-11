@@ -7,12 +7,15 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
+import tomllib
 import unittest
 import zipfile
 from unittest.mock import patch
@@ -226,6 +229,211 @@ ca_sha256 = "{digest[self.path('good.cer')]}"
         r = self.run_cmd("bash", FIELD_IMAGE, "mios", self.path("mios"), self.path("mios"), self.path("boot"), check=False)
         self.assertIn("is not the MiOS-Repo volume", r.stderr)
         self.assertFalse(os.path.exists(self.path("mios", "install-mios.sh")))
+
+
+COMMON_SH = os.path.join(_ROOT, "installation", "mios-common.sh")
+INSTALL_SH = os.path.join(_ROOT, "tools", "install.sh")
+MIRROR_TOOLS = ("dnf", "dnf5", "createrepo_c", "flatpak", "pip", "pip3")
+SSOT = os.path.join(_ROOT, "usr", "share", "mios", "mios.toml")
+
+
+def _oci_archive(path):
+    """A minimal OCI image archive that installation/mios-common.sh test_mios_oci_archive accepts."""
+    blobs = {}
+
+    def blob(data):
+        digest = hashlib.sha256(data).hexdigest()
+        blobs[digest] = data
+        return {"digest": "sha256:" + digest, "size": len(data)}
+
+    layer_buf = io.BytesIO()
+    with tarfile.open(fileobj=layer_buf, mode="w") as layer:
+        info = tarfile.TarInfo("etc/os-release")
+        info.size = 8
+        layer.addfile(info, io.BytesIO(b"ID=mios\n"))
+    layer = blob(layer_buf.getvalue())
+    config = blob(json.dumps({"os": "linux", "architecture": "amd64",
+                              "rootfs": {"type": "layers", "diff_ids": [layer["digest"]]}}).encode())
+    manifest = blob(json.dumps({"schemaVersion": 2, "config": config, "layers": [layer]}).encode())
+    index = {"schemaVersion": 2, "manifests": [dict(manifest, mediaType="application/vnd.oci.image.manifest.v1+json")]}
+    with tarfile.open(path, "w") as out:
+        for name, data in [("oci-layout", b'{"imageLayoutVersion": "1.0.0"}'), ("index.json", json.dumps(index).encode())] + \
+                [("blobs/sha256/" + d, b) for d, b in blobs.items()]:
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            out.addfile(info, io.BytesIO(data))
+
+
+class TestFieldDataImage(unittest.TestCase):
+    """The stager writes the OCI archive at [field.data_partition].image_archive inside MiOS-Data,
+    and tools/install.sh finds it there on a mounted MiOS-Data (deploy-plane-state H6)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.stick = os.path.join(self.tmp, "stick")
+        repo = os.path.join(self.stick, "MiOS-Repo")
+        # Pre-staged clones keep the stager off the network.
+        for name in ("MiOS", "mios-bootstrap"):
+            os.makedirs(os.path.join(repo, "repos", name))
+        shutil.copy(SSOT, os.path.join(repo, "mios.toml"))
+        os.makedirs(os.path.join(self.tmp, "src"))
+        self.bin = os.path.join(self.tmp, "bin")
+        os.makedirs(self.bin)
+        self.archive = os.path.join(self.tmp, "fixture.tar")
+        _oci_archive(self.archive)
+        self.env = {k: v for k, v in os.environ.items() if k not in ("MIOS_OCI_ARCHIVE", "MIOS_DATA_MP")}
+        # No real dnf/createrepo_c/flatpak/pip: the stager's offline mirrors would hit the network.
+        farm = os.path.join(self.tmp, "farm")
+        os.makedirs(farm)
+        for d in os.environ["PATH"].split(os.pathsep):
+            if not os.path.isdir(d):
+                continue
+            for entry in os.scandir(d):
+                dst = os.path.join(farm, entry.name)
+                if entry.name in MIRROR_TOOLS or os.path.lexists(dst) or not os.access(entry.path, os.X_OK):
+                    continue
+                os.symlink(entry.path, dst)
+        self.env.update(HOME=os.path.join(self.tmp, "home"), MIOS_NO_COLOR="1", PATH=self.bin + os.pathsep + farm)
+        with open(SSOT, "rb") as fh:
+            self.rel = tomllib.load(fh)["field"]["data_partition"]["image_archive"]
+
+    def tool(self, name, body):
+        path = os.path.join(self.bin, name)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("#!/usr/bin/env bash\n" + body)
+        os.chmod(path, 0o755)
+
+    def stage(self, *extra):
+        return subprocess.run(
+            ["bash", "-c", '. "$1"; shift; invoke_mios_stage "$@"', "_", COMMON_SH, self.stick,
+             "--source-root", os.path.join(self.tmp, "src"), "--min-disk-gb", "512",
+             "--simulated-disk-gb", "600", "--simulated-free-gb", "100", *extra],
+            capture_output=True, text=True, env=self.env, cwd=self.tmp, check=False)
+
+    def install_source(self):
+        """What tools/install.sh hands mios-install, from a MiOS-Data mounted at MIOS_DATA_MP."""
+        self.tool("mios-install", 'printf "%s\\n" "$@"\n')
+        r = subprocess.run(["bash", INSTALL_SH, "--target-disk", "/dev/null", "--dry-run"], capture_output=True,
+                           text=True, env=dict(self.env, MIOS_DATA_MP=os.path.join(self.stick, "MiOS-Data")), check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout.splitlines()[r.stdout.splitlines().index("--source") + 1]
+
+    def assert_staged_and_found(self, r):
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        staged = os.path.join(self.stick, "MiOS-Data", self.rel)
+        with open(staged, "rb") as a, open(self.archive, "rb") as b:
+            self.assertEqual(a.read(), b.read())
+        with open(os.path.join(self.stick, "MiOS-Data", "manifest.json"), encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["oci_archive"]["path"], "MiOS-Data/" + self.rel)
+        self.assertEqual(self.install_source(), "oci-archive:" + staged)
+
+    def test_prebuilt_archive_lands_where_install_sh_looks(self):
+        self.tool("podman", "exit 1\n")
+        self.assert_staged_and_found(self.stage("--archive", self.archive))
+
+    def test_local_image_is_saved_with_podman_when_no_archive_exists(self):
+        log = os.path.join(self.tmp, "podman.log")
+        self.tool("podman", f'''echo "$*" >> "{log}"
+[[ "$1 $2" == "image exists" ]] && {{ [[ "$3" == localhost/mios:latest ]]; exit; }}
+if [[ "$1" == save ]]; then
+    while [[ $# -gt 0 ]]; do [[ "$1" == -o ]] && {{ cp "{self.archive}" "$2"; exit 0; }}; shift; done
+fi
+exit 1
+''')
+        self.assert_staged_and_found(self.stage())
+        with open(log, encoding="utf-8") as fh:
+            calls = fh.read()
+        self.assertIn("save --format oci-archive -o", calls)
+        self.assertNotIn("build", calls)
+        self.assertNotIn("pull", calls)
+
+    def test_no_archive_and_no_local_image_is_refused(self):
+        self.tool("podman", "exit 1\n")
+        r = self.stage()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Large media requires a real MiOS OCI archive", r.stderr)
+
+
+class TestFieldOfflineMirrors(unittest.TestCase):
+    """`stage` (and `update`, which re-runs it) fills MiOS-Data's dnf/flatpak/pip mirrors from the
+    SSOT's own lists into the [field.mirrors] dirs and stamps each one into manifest.json; a missing
+    tool is a named skip and the stage still exits 0 (ADR-0008 D4, task_241). setUp's PATH carries
+    no real mirror tool."""
+
+    setUp = TestFieldDataImage.setUp
+    tool = TestFieldDataImage.tool
+    stage = TestFieldDataImage.stage
+
+    def ssot(self):
+        with open(SSOT, "rb") as fh:
+            data = tomllib.load(fh)
+        pkgs = data["packages"]
+        rpms = []
+
+        def closure(name):
+            for dep in pkgs[name].get("requires_sections", []):
+                closure(dep)
+            rpms.extend(pkgs[name]["pkgs"])
+        for name in pkgs["sections"]:
+            if pkgs[name].get("enable", True):
+                closure(name)
+        return (data["field"]["mirrors"], list(dict.fromkeys(rpms)),
+                [r.split(":", 1)[-1] for r in data["desktop"]["flatpaks"]], pkgs["ai"]["python_requirements"])
+
+    def recording_stubs(self):
+        log = os.path.join(self.tmp, "mirrors.log")
+        rec = f'printf "%s" "$(basename "$0")" >> "{log}"; printf "\\t%s" "$@" >> "{log}"; echo >> "{log}"\n'
+        self.tool("podman", "exit 1\n")
+        self.tool("dnf", rec + 'while [[ $# -gt 0 ]]; do [[ "$1" == --destdir ]] && { mkdir -p "$2"; : > "$2/a-1.rpm"; }; shift; done\n')
+        self.tool("createrepo_c", rec + 'mkdir -p "${@: -1}/repodata"\n')
+        self.tool("flatpak", rec)
+        self.tool("pip", rec + 'while [[ $# -gt 0 ]]; do [[ "$1" == -d ]] && : > "$2/w-1-py3-none-any.whl"; shift; done\n')
+        return log
+
+    def manifest(self):
+        with open(os.path.join(self.stick, "MiOS-Data", "manifest.json"), encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def test_mirrors_run_with_the_ssot_lists_into_the_ssot_dirs(self):
+        log = self.recording_stubs()
+        r = self.stage("--archive", self.archive)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        cfg, rpms, flatpaks, reqs = self.ssot()
+        self.assertTrue(rpms and flatpaks and reqs)
+        data = os.path.join(self.stick, "MiOS-Data")
+        with open(log, encoding="utf-8") as fh:
+            calls = {line.split("\t")[0]: line.split("\t")[1:] for line in fh.read().splitlines()}
+        self.assertEqual(calls["dnf"], ["download", "--resolve", "--alldeps", "--destdir",
+                                        os.path.join(data, cfg["dnf_dir"], "Packages"), *rpms])
+        self.assertEqual(calls["createrepo_c"], ["--update", os.path.join(data, cfg["dnf_dir"])])
+        self.assertEqual(calls["flatpak"], ["create-usb", "--allow-partial", os.path.join(data, cfg["flatpak_dir"]), *flatpaks])
+        self.assertEqual(calls["pip"], ["download", "-d", os.path.join(data, cfg["pip_dir"]),
+                                        *[a for q in reqs for a in ("-r", os.path.join(_ROOT, q))]])
+        mirrors = self.manifest()["mirrors"]
+        for name, tool, count in (("dnf", "dnf+createrepo_c", 1), ("flatpak", "flatpak", len(flatpaks)), ("pip", "pip", 1)):
+            self.assertEqual(mirrors[name]["status"], "ok", mirrors[name])
+            self.assertEqual(mirrors[name]["tool"], tool)
+            self.assertEqual(mirrors[name]["count"], count)
+            self.assertEqual(mirrors[name]["path"], "MiOS-Data/" + cfg[name + "_dir"])
+        self.assertEqual(mirrors["dnf"]["requested"], len(rpms))
+        # `update` re-runs the stage: the mirrors run again and the manifest is re-stamped.
+        os.remove(os.path.join(data, "manifest.json"))
+        self.assertEqual(self.stage("--archive", self.archive).returncode, 0)
+        with open(log, encoding="utf-8") as fh:
+            self.assertEqual(sum(1 for line in fh if line.startswith("dnf\t")), 2)
+        self.assertEqual(self.manifest()["mirrors"]["pip"]["status"], "ok")
+
+    def test_absent_tools_are_named_skips_and_the_stage_still_passes(self):
+        self.tool("podman", "exit 1\n")
+        r = self.stage("--archive", self.archive)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        mirrors = self.manifest()["mirrors"]
+        self.assertEqual({n: (m["status"], m["reason"], m["count"]) for n, m in mirrors.items()},
+                         {"dnf": ("skipped", "dnf not found on PATH", 0),
+                          "flatpak": ("skipped", "flatpak not found on PATH", 0),
+                          "pip": ("skipped", "pip3/pip not found on PATH", 0)})
 
 
 def main() -> int:

@@ -175,6 +175,11 @@ fn eval_safety(ctx: &DriftCtx) -> audit::Audit {
             continue;
         }
         let bytes = std::fs::read(ctx.root.join(&path)).map_err(|e| format!("{path}: {e}"))?;
+        // A zero-byte file holds nothing to scan: it is neither a shell backend
+        // nor a TD-2 subject, so an emptied tree cannot satisfy the floor.
+        if bytes.is_empty() {
+            continue;
+        }
         let text = String::from_utf8_lossy(&bytes);
         let lines: Vec<&str> = text.lines().collect();
         // Comment-only lines are skipped; a trailing comment is cut at the first '#'.
@@ -376,5 +381,103 @@ mod eval_tests {
         assert!(shell_backend("x", "#!/usr/bin/env -S bash -euo pipefail"));
         assert!(!shell_backend("x", "#!/usr/bin/env python3"));
         assert!(!shell_backend("x.ps1", "# netsh portproxy helper"));
+    }
+}
+
+#[cfg(test)]
+mod empty_subject_tests {
+    use super::*;
+    use std::path::Path;
+
+    fn put(root: &Path, rel: &str, body: &str) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+
+    fn passes(check: &dyn Check, root: &Path) -> bool {
+        matches!(
+            check.run(&DriftCtx::new(root.into(), false)),
+            Verdict::Pass(_)
+        )
+    }
+
+    #[test]
+    fn zero_byte_shell_backends_do_not_meet_the_floor() {
+        let temp = tempfile::tempdir().unwrap();
+        for i in 0..MIN_SHELL_BACKENDS {
+            put(temp.path(), &format!("usr/libexec/mios/v{i}.sh"), "");
+        }
+        assert!(!passes(&CLIEvalSafetyCheck, temp.path()));
+        for i in 0..MIN_SHELL_BACKENDS {
+            put(
+                temp.path(),
+                &format!("usr/libexec/mios/v{i}.sh"),
+                "#!/bin/sh\necho ok\n",
+            );
+        }
+        assert!(passes(&CLIEvalSafetyCheck, temp.path()));
+    }
+
+    /// `check_python_lint` runs the SSOT `[drift.lint].python` compiler on every
+    /// tracked Python file. The fixture names a stand-in by absolute path: it
+    /// accepts only `-c <compile program> <file>`, records that it ran, and
+    /// exits 1 on a file carrying the planted marker -- the compiler's exit
+    /// contract. This proves the wiring and the exit-to-verdict mapping, not
+    /// CPython's parser (the real-compiler test above covers that).
+    #[cfg(unix)]
+    #[test]
+    fn python_lint_check_maps_the_ssot_compiler_exit_both_ways() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let tools = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let compiler = tools.path().join("python-stand-in");
+        let marker = tools.path().join(".fake-ran");
+        std::fs::write(
+            &compiler,
+            format!(
+                "#!/bin/sh\n\
+                 if [ \"$#\" -ne 3 ] || [ \"$1\" != -c ]; then echo \"unexpected arguments: $*\" >&2; exit 64; fi\n\
+                 case \"$2\" in *'compile(open(sys.argv[1]'*) ;; *) echo \"unexpected program: $2\" >&2; exit 64;; esac\n\
+                 : > '{}'\n\
+                 if grep -q PLANTED_SYNTAX_DEFECT \"$3\"; then echo 'SyntaxError: planted defect' >&2; exit 1; fi\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&compiler, std::fs::Permissions::from_mode(0o755)).unwrap();
+        put(
+            root,
+            "usr/share/mios/mios.toml",
+            &format!(
+                "[drift.lint]\npython='{}'\nshellcheck='shellcheck'\nshell_severity='error'\nshell_directories=['']\nshell_exclude=[]\npython_exclude=[]\n",
+                compiler.display()
+            ),
+        );
+        put(root, "subject.py", "x = 1\n");
+        put(root, "notes.txt", "not python\n");
+        for args in [vec!["init", "-q"], vec!["add", "."]] {
+            assert!(Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+        let ctx = DriftCtx::new(root.into(), false);
+        let verdict = PythonCompileLintCheck.run(&ctx);
+        assert!(marker.exists(), "stand-in compiler never ran: {verdict:?}");
+        assert!(
+            matches!(verdict, Verdict::Pass(ref t) if t.contains("Python syntax compiler: 1 subject")),
+            "{verdict:?}"
+        );
+        put(root, "subject.py", "PLANTED_SYNTAX_DEFECT = (\n");
+        let verdict = PythonCompileLintCheck.run(&ctx);
+        assert!(
+            matches!(verdict, Verdict::Fail(ref t) if t.contains("subject.py") && t.contains("SyntaxError: planted defect")),
+            "{verdict:?}"
+        );
     }
 }
