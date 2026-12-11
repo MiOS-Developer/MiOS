@@ -12,6 +12,7 @@ import importlib.machinery
 import importlib.util
 import os
 import sys
+import json
 import unittest
 from pathlib import Path
 
@@ -115,6 +116,31 @@ class RenderTests(unittest.TestCase):
     def test_negative_unknown_portal_keys_not_carried(self):
         self.assertNotIn("fill_key", self.cfg["ui"]["portal_layout"])
         self.assertNotIn("term_port_key", self.cfg["ui"]["portal_layout"])
+
+    def test_terminal_thin_client_targets_lane_nodes(self):
+        t = self.cfg["terminal"]
+        self.assertTrue(t["enabled"])
+        # online lane hosts only, Blades first; never the KVM itself, never an offline node
+        self.assertEqual([n["host"] for n in t["nodes"]], ["mios-b550", "mios-x570"])
+        self.assertEqual(t["nodes"][0]["address"], "100.64.0.3")
+        self.assertEqual(t["port"], self.merged["terminal"]["sessions"]["ssh_port"])
+        self.assertEqual(t["command"], ["/usr/libexec/mios/mios-terminal"])
+        self.assertIn(t["host_key_policy"], ("yes", "accept-new"))
+        blob = json.dumps(t)
+        self.assertNotIn("PRIVATE KEY", blob)
+
+    def test_negative_terminal_bad_host_key_policy_refused(self):
+        import copy
+        m = copy.deepcopy(self.merged)
+        m["nanokvm"]["ai_mode"]["terminal"]["host_key_policy"] = "no"
+        with self.assertRaises(SystemExit):
+            self.r.render(m, STATUS)
+
+    def test_negative_terminal_disabled_renders_nothing_to_reach(self):
+        import copy
+        m = copy.deepcopy(self.merged)
+        m["nanokvm"]["ai_mode"]["terminal"]["enabled"] = False
+        self.assertEqual(self.r.render(m, STATUS)["terminal"], {"enabled": False})
 
 
 if __name__ == "__main__":

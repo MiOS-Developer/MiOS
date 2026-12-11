@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Renders the NanoKVM AI Mode panel's config (/etc/mios/nanokvm-ai.json on the device) from the layered mios.toml [nanokvm] / [nanokvm.ai_mode] SSOT plus the tailnet view (tailscale status --json): endpoint failover list, vision/chat models ([ai]), theme ([colors]), title, port, limits. --push installs it on each [nanokvm].devices host over ssh, keeping the device-only vision_fallback (its key never leaves the device) unless vision_fallback_allowed is false.
 # AI-related: /usr/share/mios/mios.toml, /usr/lib/mios/mios_toml.py, /usr/share/doc/mios/guides/nanokvm-ai-mode.md
-# AI-functions: render, ui_tokens, motion_tokens, portal_links, endpoints, peers_from_status, push, main
+# AI-functions: render, ui_tokens, motion_tokens, portal_links, terminal, endpoints, peers_from_status, push, main
 """mios-nanokvm-render -- [nanokvm.ai_mode] SSOT -> the NanoKVM AI Mode config.
 
 Usage:
@@ -109,6 +109,36 @@ def portal_links(merged, status):
     return [{"host": name, "url": f"http://{ip}:{port}/"} for name, ip, _on, _tags in hosts] if port else []
 
 
+def terminal(merged, status):
+    """The terminal panel's thin-client target ([nanokvm.ai_mode.terminal]): MiOS nodes by tailnet address, the
+    login, the node's terminal entry and the KVM-side key paths. No secret: the key is made and kept on the KVM."""
+    t = mios_toml.section(merged, "nanokvm.ai_mode.terminal")
+    if not t or not t.get("enabled", False):
+        return {"enabled": False}
+    sessions = mios_toml.section(merged, "terminal.sessions")
+    mode = mios_toml.section(merged, "nanokvm.ai_mode")
+    pattern = mios_toml.section(merged, "tailscale.ai_lanes").get("hosts", "mios-*")
+    tags = set(mode.get("lane_tags") or [])
+    peers = [p for p in peers_from_status(status) if p[2]]
+    wanted = list(t.get("nodes") or [])
+    if wanted:
+        by_name = {p[0]: p for p in peers}
+        hosts = [by_name[n] for n in wanted if n in by_name]
+    else:
+        hosts = [p for p in peers if _host_match(pattern, p[0]) and (not tags or tags & set(p[3]))]
+        hosts.sort(key=lambda p: (0 if "tag:mios-blade" in p[3] else 1, p[0]))
+    port = int(t.get("port") or sessions.get("ssh_port") or 0)
+    policy = t.get("host_key_policy", "yes")
+    if policy not in ("yes", "accept-new"):
+        raise SystemExit("[nanokvm.ai_mode.terminal].host_key_policy must be \"yes\" or \"accept-new\"")
+    if not 0 < port < 65536:
+        raise SystemExit("[nanokvm.ai_mode.terminal].port is 0 and [terminal.sessions].ssh_port is unset")
+    return {"enabled": True, "nodes": [{"host": n, "address": ip} for n, ip, _on, _tags in hosts],
+            "user": t.get("user", ""), "port": port, "command": list(t.get("command") or []),
+            "identity": t.get("identity", ""), "known_hosts": t.get("known_hosts", ""),
+            "host_key_policy": policy, "connect_timeout_s": int(t.get("connect_timeout_s", 5))}
+
+
 def ui_tokens(merged):
     """The panel's window geometry, glass and motion, all from the MiOS design language.
 
@@ -194,6 +224,7 @@ def render(merged, status):
         "theme": {k: colors[k] for k in THEME_KEYS if k in colors},
         "ui": ui_tokens(merged),
         "portal": portal_links(merged, status),
+        "terminal": terminal(merged, status),
         "api_key": ai.get("api_key", ""),
     }
 
