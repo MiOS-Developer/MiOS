@@ -224,7 +224,9 @@ set -eu
              echo 'negative-coverage: 2 check(s) covered'\n",
         );
         std::fs::set_permissions(root.join(rel), std::fs::Permissions::from_mode(0o755)).unwrap();
-        let verdict = NegativeTestCoverageCheck.run(&DriftCtx::new(root.into(), false));
+        let mut ctx = DriftCtx::new(root.into(), false);
+        ctx.tool_dir = Some(root.join("tools/native/target/release"));
+        let verdict = NegativeTestCoverageCheck.run(&ctx);
         assert!(
             root.join(".fake-ran").exists(),
             "fixture tool shadowed (MIOS_GATE_BIN / MIOS_NATIVE_BIN_DIR or a built tool?): {verdict:?}"
@@ -234,7 +236,7 @@ set -eu
             "{verdict:?}"
         );
         put(root, "uncovered", "x\n");
-        let verdict = NegativeTestCoverageCheck.run(&DriftCtx::new(root.into(), false));
+        let verdict = NegativeTestCoverageCheck.run(&ctx);
         assert!(
             matches!(verdict, Verdict::Fail(ref t) if t.contains("check_planted: no negative test")),
             "{verdict:?}"

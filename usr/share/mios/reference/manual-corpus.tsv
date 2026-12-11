@@ -5803,8 +5803,9 @@ src/mios-rs/miosd/src/drift/aiplane.rs	1197	1197	1	6	db15e2a6c547	DROP	banner		0
 src/mios-rs/miosd/src/drift/aiplane.rs	1219	1219	1	4	ccfbc1ac3810	STAY	inline-scoped		0				0
 src/mios-rs/miosd/src/drift/aiplane.rs	1324	1326	3	34	e036caf773ec	STAY	midsize-why		0				0
 src/mios-rs/miosd/src/drift/audit.rs	1	2	2	14	269b08a7b382	STAY	ai-header		0				0
-src/mios-rs/miosd/src/drift/audit.rs	134	135	2	18	5fbcb3c12f68	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/drift/audit.rs	238	239	2	22	31ca508f0f9e	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/drift/audit.rs	132	132	1	15	d1a054a3019a	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/drift/audit.rs	137	138	2	18	5fbcb3c12f68	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/drift/audit.rs	241	242	2	22	31ca508f0f9e	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/drift/bake.rs	1	2	2	14	4fb1d9426477	STAY	ai-header		0				0
 src/mios-rs/miosd/src/drift/boot.rs	1	2	2	15	f40853bf6137	STAY	ai-header		0				0
 src/mios-rs/miosd/src/drift/boot.rs	36	38	3	31	bf73b53d7860	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/drift.md	mios-src:bf73b53d7860	31	0
@@ -5928,12 +5929,13 @@ src/mios-rs/miosd/src/drift/laws.rs	805	806	2	24	651f93353302	STAY	local-scoped	
 src/mios-rs/miosd/src/drift/laws.rs	837	837	1	3	38ea9d8c192a	STAY	inline-scoped		0				0
 src/mios-rs/miosd/src/drift/laws.rs	933	934	2	21	9f3ddbe1bbc7	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/drift/mod.rs	1	2	2	14	a42e6aa660c2	STAY	ai-header		0				0
-src/mios-rs/miosd/src/drift/mod.rs	112	114	3	38	7869c8781017	STAY	midsize-why		0				0
-src/mios-rs/miosd/src/drift/mod.rs	226	228	3	33	b3374e1b79ec	STAY	midsize-why		0				0
-src/mios-rs/miosd/src/drift/mod.rs	513	514	2	24	344c53704f0f	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/drift/mod.rs	657	657	1	4	d1f5d26b7791	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/drift/mod.rs	660	660	1	4	209d9f193fc2	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/drift/mod.rs	664	664	1	4	acdb3f5c7dbb	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/drift/mod.rs	33	35	3	37	12848c6f85fd	STAY	midsize-why		0				0
+src/mios-rs/miosd/src/drift/mod.rs	117	119	3	38	7869c8781017	STAY	midsize-why		0				0
+src/mios-rs/miosd/src/drift/mod.rs	231	233	3	33	b3374e1b79ec	STAY	midsize-why		0				0
+src/mios-rs/miosd/src/drift/mod.rs	518	519	2	24	344c53704f0f	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/drift/mod.rs	662	662	1	4	d1f5d26b7791	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/drift/mod.rs	665	665	1	4	209d9f193fc2	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/drift/mod.rs	669	669	1	4	acdb3f5c7dbb	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/drift/modules.rs	1	2	2	16	13b823a8e1ac	STAY	ai-header		0				0
 src/mios-rs/miosd/src/drift/modules.rs	77	79	3	32	2535381627ae	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/drift.md	mios-src:2535381627ae	32	0
 src/mios-rs/miosd/src/drift/modules.rs	322	323	2	24	5ffab2211c83	STAY	local-scoped		0				0
@@ -5941,7 +5943,7 @@ src/mios-rs/miosd/src/drift/modules.rs	338	338	1	9	2c037fa1194b	STAY	local-scope
 src/mios-rs/miosd/src/drift/modules.rs	354	355	2	20	110543719290	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/drift/names.rs	1	2	2	14	4818274ab249	STAY	ai-header		0				0
 src/mios-rs/miosd/src/drift/names.rs	19	33	15	127	dd6be916debb	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/drift.md	mios-src:6ddc94017988	127	0
-src/mios-rs/miosd/src/drift/names.rs	63	63	1	10	abbcf3b82145	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/drift/names.rs	64	64	1	10	abbcf3b82145	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/drift/numbering.rs	1	2	2	15	92cd668254bc	STAY	ai-header		0				0
 src/mios-rs/miosd/src/drift/numbering.rs	20	23	4	47	f38c990e8408	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/drift.md	mios-src:3980a58c9a9e	47	0
 src/mios-rs/miosd/src/drift/numbering.rs	29	30	2	17	27bb549c30fc	STAY	local-scoped		0				0

@@ -331,6 +331,7 @@ mod tests {
             in_image: false,
             git_ok: true,
             incomplete_tree: false,
+            tool_dir: None,
         };
         fs::write(root.path().join("a"), b"original").unwrap();
         fs::write(root.path().join("b"), b"second").unwrap();
