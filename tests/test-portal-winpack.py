@@ -1,0 +1,471 @@
+#!/usr/bin/env python3
+# AI-hint: Hermetic positive and negative controls for mios-portal-winpack (the Windows repack lane of the MiOS Portal): a SYNTHETIC Mozilla release (MAR of xz entries, browser/omni.ja in both the optimized and the plain zip layout) served from file:// product-details and archive URLs; build+verify pass, brand strings/icons/chrome CSS rebranded, every untouched omni.ja entry byte-identical, the rendered install overlay and Windows prefs present, manifest complete; negatives: tampered or extra app file, tampered manifest or kept package, SHA256SUMS mismatch, product-details failure, missing Pillow, and a mutant that leaves the upstream brand strings.
+# AI-related: usr/libexec/mios/mios-portal-winpack, usr/libexec/mios/mios-portal-tree, usr/share/mios/mios.toml
+# AI-functions: Release, Root, TestBuild, TestOptimizedLayout, TestNegatives, TestBrandMutant
+"""Builds go to throwaway directories; the repository is only read (the SSOT host layer is a temp file)."""
+
+import hashlib
+import importlib.machinery
+import importlib.util
+import io
+import json
+import lzma
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unittest
+import zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.environ.get("MIOS_ROOT") or os.path.normpath(os.path.join(HERE, ".."))
+TOOL = os.path.join(REPO, "usr/libexec/mios/mios-portal-winpack")
+TREE = os.path.join(REPO, "src/mios-portal")
+VERSION = "1.0"   # the synthetic release; never a real Firefox version
+
+with open(os.path.join(REPO, "usr/share/mios/mios.toml"), "rb") as _fh:
+    SSOT = tomllib.load(_fh)
+GECKO = SSOT["desktop"]["portal"]["gecko"]
+WIN = GECKO["windows"]
+APP_NAME = SSOT["desktop"]["portal"]["builder"]["artifact_app_name"]
+PKG_REL = WIN["package"].format(app=APP_NAME, version=VERSION)
+UPSTREAM_WORDS = re.compile(r"Firefox|Mozilla")
+
+
+def sha(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+def readb(path):
+    with open(path, "rb") as fh:
+        return fh.read()
+
+
+def manifest(out):
+    with open(os.path.join(out, "manifest.json"), encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def load_tree():
+    os.environ["MIOS_THEME_ROOT"] = REPO
+    loader = importlib.machinery.SourceFileLoader("mios_portal_tree_t", os.path.join(REPO, "usr/libexec/mios/mios-portal-tree"))
+    spec = importlib.util.spec_from_loader("mios_portal_tree_t", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def png(w, h, colour):
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGBA", (w, h), colour).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+FTL = (b"# upstream brand\n\n-brand-shorter-name = Firefox\n-brand-short-name = Firefox\n"
+       b"-brand-shortcut-name = Firefox\n-brand-full-name = Mozilla Firefox\n-brand-product-name = Firefox\n"
+       b"-vendor-short-name = Mozilla\ntrademarkInfo = Firefox and the Firefox logos are trademarks.\n")
+PROPS = b"\nbrandShorterName=Firefox\nbrandShortName=Firefox\nbrandFullName=Mozilla Firefox\n"
+CSS = (b"/* upstream */\n\n@import url(\"chrome://browser/skin/a.css\");\n@import url(\"chrome://browser/skin/b.css\");\n\n"
+       b":root,\nbody {\n  height: 100%;\n}\n")
+
+
+def omni_entries():
+    """(name, payload, compress) in file order: brand files, branding assets, chrome CSS and untouched entries."""
+    return [
+        ("chrome/browser/content/browser/browser.js", b"// untouched, deflated\n" * 200, zipfile.ZIP_DEFLATED),
+        ("localization/en-US/branding/brand.ftl", FTL, zipfile.ZIP_STORED),
+        ("localization/de/branding/brand.ftl", FTL, zipfile.ZIP_DEFLATED),
+        ("chrome/en-US/locale/branding/brand.properties", PROPS, zipfile.ZIP_STORED),
+        ("defaults/preferences/firefox-branding.js", b'pref("startup.homepage_welcome_url", "about:welcome");\n',
+         zipfile.ZIP_STORED),
+        ("chrome/browser/skin/classic/browser/browser-shared.css", CSS, zipfile.ZIP_DEFLATED),
+        ("chrome/browser/content/branding/icon16.png", png(16, 16, (255, 113, 57, 255)), zipfile.ZIP_STORED),
+        ("chrome/browser/content/branding/icon32.png", png(32, 32, (255, 113, 57, 255)), zipfile.ZIP_STORED),
+        ("chrome/browser/content/branding/about.png", png(30, 20, (255, 113, 57, 255)), zipfile.ZIP_STORED),
+        ("chrome/browser/content/branding/about-logo.svg",
+         b'<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><circle r="9"/></svg>', zipfile.ZIP_STORED),
+        ("chrome/browser/content/branding/about-wordmark.svg",
+         b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 172 42"><path d="M0 0"/></svg>', zipfile.ZIP_STORED),
+        ("chrome/browser/content/branding/aboutDialog.css", b"#rightBox { margin: 0 }\n", zipfile.ZIP_STORED),
+        ("chrome/browser/content/branding/document.ico", b"\x00\x00\x01\x00upstream-ico", zipfile.ZIP_STORED),
+        ("modules/untouched.sys.mjs", b"export const x = 1;\n", zipfile.ZIP_STORED),
+        ("res/untouched.bin", bytes(range(256)) * 64, zipfile.ZIP_DEFLATED),
+    ]
+
+
+def plain_zip():
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for name, data, comp in omni_entries():
+            info = zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0))
+            info.compress_type = comp
+            z.writestr(info, data)
+    return buf.getvalue()
+
+
+def optimize(data, preloaded):
+    """Mozilla's optimized jar layout from a plain zip, written independently of the tool: u32 readahead,
+    central directory (offsets shifted), end record with cdir offset 4, then the local entries."""
+    e = data.rfind(b"PK\x05\x06")
+    n, cd_size, cd_off = struct.unpack("<HII", data[e + 10:e + 20])
+    cd, p, out, offs = data[cd_off:cd_off + cd_size], 0, io.BytesIO(), []
+    shift = 4 + cd_size + 22
+    while p < len(cd):
+        nl, el, cl = struct.unpack("<HHH", cd[p + 28:p + 34])
+        off = struct.unpack("<I", cd[p + 42:p + 46])[0]
+        offs.append(off)
+        out.write(cd[p:p + 42] + struct.pack("<I", off + shift) + cd[p + 46:p + 46 + nl + el + cl])
+        p += 46 + nl + el + cl
+    offs.sort()
+    readahead = shift + offs[preloaded]
+    eocd = struct.pack("<4sHHHHIIH", b"PK\x05\x06", 0, 0, n, n, cd_size, 4, 0)
+    return struct.pack("<I", readahead) + out.getvalue() + eocd + data[:cd_off]
+
+
+def deoptimize(data):
+    """An optimized jar as a plain zip, so zipfile can open it: locals unchanged, the central directory
+    appended at the end (offsets shifted back to the appended copy's frame)."""
+    assert data[4:8] == b"PK\x01\x02", "not an optimized jar"
+    p, cd, n = 4, io.BytesIO(), 0
+    while data[p:p + 4] == b"PK\x01\x02":
+        nl, el, cl = struct.unpack("<HHH", data[p + 28:p + 34])
+        cd.write(data[p:p + 46 + nl + el + cl])
+        p += 46 + nl + el + cl
+        n += 1
+    cdb = cd.getvalue()
+    return data + cdb + struct.pack("<4sHHHHIIH", b"PK\x05\x06", 0, 0, n, n, len(cdb), len(data), 0)
+
+
+def local_spans(zdata):
+    """{name: local header + data bytes} of a plain zip, by its own central directory."""
+    z = zipfile.ZipFile(io.BytesIO(zdata))
+    infos = sorted(z.infolist(), key=lambda i: i.header_offset)
+    e = zdata.rfind(b"PK\x05\x06")
+    cd_off = struct.unpack("<I", zdata[e + 16:e + 20])[0]
+    out = {}
+    for k, i in enumerate(infos):
+        end = infos[k + 1].header_offset if k + 1 < len(infos) else cd_off
+        out[i.filename] = zdata[i.header_offset:end]
+    return out
+
+
+def mar(files):
+    """A MAR (modules/libmar): "MAR1", BE index offset, xz entries, index of offset/length/flags/name."""
+    body, index, off = io.BytesIO(), io.BytesIO(), 8
+    for name, data in files:
+        blob = lzma.compress(data, format=lzma.FORMAT_XZ)
+        body.write(blob)
+        index.write(struct.pack(">III", off, len(blob), 0o644) + name.encode() + b"\0")
+        off += len(blob)
+    idx = index.getvalue()
+    return b"MAR1" + struct.pack(">I", off) + body.getvalue() + struct.pack(">I", len(idx)) + idx
+
+
+class Release:
+    """A synthetic release tree on disk, served as file:// product-details and archive URLs."""
+
+    def __init__(self, base, omni, sums_ok=True, details=True):
+        self.base = base
+        self.files = [
+            ("updatev3.manifest", b'type "complete"\nadd "firefox.exe"\n'),
+            (APP_NAME + ".exe", b"MZ synthetic executable"),
+            ("application.ini", b"[App]\nVendor=Mozilla\nName=Firefox\nVersion=1.0\n"),
+            ("omni.ja", plain_zip()),
+            ("browser/omni.ja", omni),
+            ("xul.dll", os.urandom(4096)),
+        ]
+        self.package = mar(self.files)
+        pd = os.path.join(base, "pd")
+        os.makedirs(pd)
+        if details:
+            with open(os.path.join(pd, "firefox_versions.json"), "w") as fh:
+                json.dump({"LATEST_FIREFOX_VERSION": VERSION}, fh)
+        rel = os.path.join(base, "archive", "releases", VERSION)
+        pkg = os.path.join(rel, *PKG_REL.split("/"))
+        os.makedirs(os.path.dirname(pkg))
+        with open(pkg, "wb") as fh:
+            fh.write(self.package)
+        digest = sha(self.package) if sums_ok else sha(b"something else")
+        with open(os.path.join(rel, "SHA256SUMS"), "w") as fh:
+            fh.write(f"{sha(b'x')}  linux-x86_64/other.tar.xz\n{digest}  {PKG_REL}\n")
+        self.host = os.path.join(base, "host.toml")
+        with open(self.host, "w") as fh:
+            fh.write("[desktop.portal.builder]\n"
+                     f"product_details_url = {json.dumps('file://' + pd)}\n"
+                     f"archive_url = {json.dumps('file://' + os.path.join(base, 'archive'))}\n")
+
+    def env(self, **extra):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_")}
+        env.update(MIOS_VENDOR_TOML=os.path.join(REPO, "usr/share/mios/mios.toml"), MIOS_HOST_TOML=self.host,
+                   MIOS_USER_TOML=os.path.join(self.base, "nonexistent-user.toml"), MIOS_RESOLVER_NATIVE="0")
+        env.update(extra)
+        return env
+
+    def run(self, *args, tool=TOOL, python=("-I",), **extra):
+        return subprocess.run([sys.executable, *python, tool, *args, "--root", REPO], capture_output=True,
+                              text=True, env=self.env(**extra), timeout=600)
+
+
+def read_omni(path):
+    with open(path, "rb") as fh:
+        data = fh.read()
+    plain = deoptimize(data) if data[4:8] == b"PK\x01\x02" else data
+    return data, plain, zipfile.ZipFile(io.BytesIO(plain))
+
+
+def assert_rebranded(tc, z):
+    """The brand files say the SSOT's name/short_name/vendor and never the upstream's."""
+    want = {"-brand-shorter-name": GECKO["short_name"], "-brand-short-name": GECKO["name"],
+            "-brand-full-name": GECKO["name"], "-vendor-short-name": GECKO["vendor"]}
+    for name in ("localization/en-US/branding/brand.ftl", "localization/de/branding/brand.ftl"):
+        text = z.read(name).decode()
+        tc.assertIsNone(UPSTREAM_WORDS.search(text), f"{name} still names the upstream: {text}")
+        for term, value in want.items():
+            tc.assertIn(f"{term} = {value}\n", text)
+    props = z.read("chrome/en-US/locale/branding/brand.properties").decode()
+    tc.assertIsNone(UPSTREAM_WORDS.search(props), props)
+    tc.assertIn(f"brandShorterName={GECKO['short_name']}\n", props)
+    tc.assertIn(f"brandFullName={GECKO['name']}\n", props)
+
+
+class Base(unittest.TestCase):
+    optimized = False
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="winpack-test-")
+        omni = plain_zip()
+        cls.source_omni = optimize(omni, 3) if cls.optimized else omni
+        cls.rel = Release(os.path.join(cls.tmp, "rel"), cls.source_omni)
+        cls.out = os.path.join(cls.tmp, "out")
+        cls.build = cls.rel.run("build", "--out", cls.out)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+
+class TestBuild(Base):
+    def test_build_and_verify_pass(self):
+        self.assertEqual(self.build.returncode, 0, self.build.stderr)
+        v = self.rel.run("verify", "--dir", self.out)
+        self.assertEqual(v.returncode, 0, v.stderr)
+        self.assertIn("verify:", v.stdout)
+
+    def test_package_files_and_layout(self):
+        app = os.path.join(self.out, "app")
+        for name, data in self.rel.files:
+            p = os.path.join(app, *name.split("/"))
+            if name == "updatev3.manifest":
+                self.assertFalse(os.path.exists(p), "the updater's manifest is not an install file")
+            elif name != "browser/omni.ja":
+                with open(p, "rb") as fh:
+                    self.assertEqual(fh.read(), data, name)
+        self.assertTrue(os.path.isfile(os.path.join(self.out, "package", PKG_REL.rsplit("/", 1)[-1])))
+        self.assertEqual(sorted(os.listdir(self.out)), ["app", "manifest.json", "package"])
+
+    def test_brand_strings_icons_css(self):
+        _raw, _plain, z = read_omni(os.path.join(self.out, "app/browser/omni.ja"))
+        self.assertIsNone(z.testzip())
+        assert_rebranded(self, z)
+        tree = load_tree()
+        icons = tree.derive_icons(os.path.join(REPO, GECKO["icon_source"]))
+        self.assertEqual(z.read("chrome/browser/content/branding/icon16.png"), icons["logo16.png"])
+        self.assertEqual(z.read("chrome/browser/content/branding/icon32.png"), icons["logo32.png"])
+        about = z.read("chrome/browser/content/branding/about.png")
+        self.assertEqual(struct.unpack(">II", about[16:24]), (30, 20))
+        self.assertNotEqual(about, dict((n, d) for n, d, _ in omni_entries())["chrome/browser/content/branding/about.png"])
+        self.assertIn(b"data:image/png;base64,", z.read("chrome/browser/content/branding/about-logo.svg"))
+        self.assertIn(GECKO["name"].encode(), z.read("chrome/browser/content/branding/about-wordmark.svg"))
+        self.assertEqual(z.read("chrome/browser/content/branding/document.ico"), icons["firefox.ico"])
+        with open(os.path.join(TREE, "src/browser/branding", GECKO["brand"], "pref/firefox-branding.js"), "rb") as fh:
+            self.assertEqual(z.read("defaults/preferences/firefox-branding.js"), fh.read())
+        css = z.read("chrome/browser/skin/classic/browser/browser-shared.css").decode()
+        with open(os.path.join(TREE, "src/browser/themes/custom/shared/shared.inc.css"), encoding="utf-8") as fh:
+            inc = fh.read().rstrip("\n")
+        self.assertIn(inc, css)
+        self.assertLess(css.index('@import url("chrome://browser/skin/b.css");'), css.index(inc))
+        self.assertLess(css.index(inc), css.index(":root,"))
+        for size in (16, 32, 48):
+            with open(os.path.join(self.out, f"app/browser/chrome/icons/default/default{size}.png"), "rb") as fh:
+                self.assertEqual(fh.read(), icons[f"logo{size}.png"])
+        with open(os.path.join(self.out, f"app/browser/chrome/icons/default/{WIN['window_icon']}.ico"), "rb") as fh:
+            self.assertEqual(fh.read(), icons["firefox.ico"])
+
+    def test_untouched_entries_byte_identical(self):
+        raw, plain, z = read_omni(os.path.join(self.out, "app/browser/omni.ja"))
+        src_plain = deoptimize(self.source_omni) if self.optimized else self.source_omni
+        before, after = local_spans(src_plain), local_spans(plain)
+        self.assertEqual(list(before), list(after), "entry order changed")
+        man = manifest(self.out)
+        replaced = set(man["omni"]["browser/omni.ja"]["replaced"])
+        self.assertEqual(replaced & {"chrome/browser/content/browser/browser.js", "modules/untouched.sys.mjs"}, set())
+        for name in before:
+            if name not in replaced:
+                self.assertEqual(after[name], before[name], f"{name} changed bytes")
+        src_z = zipfile.ZipFile(io.BytesIO(src_plain))
+        for i in src_z.infolist():
+            self.assertEqual(z.getinfo(i.filename).compress_type, i.compress_type, i.filename)
+        self.assertEqual(man["omni"]["browser/omni.ja"]["untouched"], len(before) - len(replaced))
+
+    def test_overlay_and_windows_prefs(self):
+        app = os.path.join(self.out, "app")
+        inst = os.path.join(TREE, "install")
+        n = 0
+        for d, _ds, fs in os.walk(inst):
+            for f in fs:
+                rel = os.path.relpath(os.path.join(d, f), inst)
+                with open(os.path.join(d, f), "rb") as a, open(os.path.join(app, rel), "rb") as b:
+                    self.assertEqual(a.read(), b.read(), rel)
+                n += 1
+        self.assertGreaterEqual(n, 3)
+        with open(os.path.join(app, "browser/defaults/preferences", WIN["prefs_file"]), encoding="utf-8") as fh:
+            prefs = fh.read()
+        self.assertIn(f'pref("widget.windows.mica", {str(WIN["mica"]).lower()});', prefs)
+        enum = {"auto": 0, "mica": 1, "acrylic": 2, "mica-alt": 3}[WIN["backdrop"]]
+        self.assertIn(f'pref("widget.windows.mica.toplevel-backdrop", {enum});', prefs)
+
+    def test_manifest_complete(self):
+        man = manifest(self.out)
+        self.assertEqual(man["firefox_version"], VERSION)
+        self.assertEqual(man["package"]["sha256"], sha(self.rel.package))
+        self.assertEqual(man["executable"], APP_NAME + ".exe")
+        app = os.path.join(self.out, "app")
+        on_disk = {}
+        for d, _ds, fs in os.walk(app):
+            for f in fs:
+                p = os.path.join(d, f)
+                on_disk[os.path.relpath(p, app).replace(os.sep, "/")] = sha(readb(p))
+        self.assertEqual(man["files"], on_disk)
+        for rel, h in man["overlay"].items():
+            self.assertEqual(on_disk[rel], h)
+        w = man["windows"]
+        for k in ("install_dir", "profile_dir", "app_user_model_id"):
+            self.assertEqual(w[k], WIN[k])
+        self.assertEqual(w["shortcut_name"], GECKO["name"])
+        self.assertEqual(w["taskbar_ids"], {"key": "Software\\Mozilla\\Firefox\\TaskBarIDs",
+                                            "value_name": WIN["install_dir"], "data": WIN["app_user_model_id"]})
+        self.assertIn("source_commit", man)
+
+
+class TestOptimizedLayout(TestBuild):
+    """The same controls on Mozilla's optimized jar layout (central directory first, readahead header)."""
+    optimized = True
+
+    def test_readahead_still_ends_on_an_entry(self):
+        raw, plain, z = read_omni(os.path.join(self.out, "app/browser/omni.ja"))
+        readahead = struct.unpack("<I", raw[:4])[0]
+        n_cd = len(z.infolist())
+        offs = sorted(i.header_offset for i in z.infolist())
+        # The source preloaded its first 3 entries; the repack must preload the same 3, now resized.
+        self.assertEqual(readahead, offs[3])
+        self.assertEqual(n_cd, len(omni_entries()))
+
+
+class TestNegatives(Base):
+    def test_tampered_overlay_file_fails_verify(self):
+        work = os.path.join(self.tmp, "tamper")
+        shutil.copytree(self.out, work)
+        with open(os.path.join(work, "app/mios-autoconfig.cfg"), "ab") as fh:
+            fh.write(b"\n// planted\n")
+        v = self.rel.run("verify", "--dir", work)
+        self.assertNotEqual(v.returncode, 0)
+        self.assertIn("mios-autoconfig.cfg", v.stderr)
+
+    def test_extra_file_fails_verify(self):
+        work = os.path.join(self.tmp, "extra")
+        shutil.copytree(self.out, work)
+        with open(os.path.join(work, "app/planted.dll"), "wb") as fh:
+            fh.write(b"x")
+        v = self.rel.run("verify", "--dir", work)
+        self.assertNotEqual(v.returncode, 0)
+        self.assertIn("planted.dll", v.stderr)
+
+    def test_tampered_manifest_fails_verify(self):
+        work = os.path.join(self.tmp, "manifest")
+        shutil.copytree(self.out, work)
+        man = manifest(work)
+        man["windows"]["install_dir"] = "C:\\planted"
+        with open(os.path.join(work, "manifest.json"), "w", encoding="utf-8") as fh:
+            json.dump(man, fh)
+        v = self.rel.run("verify", "--dir", work)
+        self.assertNotEqual(v.returncode, 0)
+        self.assertIn("manifest.json: windows", v.stderr)
+
+    def test_tampered_package_fails_verify(self):
+        work = os.path.join(self.tmp, "package")
+        shutil.copytree(self.out, work)
+        with open(os.path.join(work, "package", PKG_REL.rsplit("/", 1)[-1]), "ab") as fh:
+            fh.write(b"planted")   # past every MAR entry: the derivation alone would not notice
+        v = self.rel.run("verify", "--dir", work)
+        self.assertNotEqual(v.returncode, 0)
+        self.assertIn("package", v.stderr)
+
+    def test_rebranded_entry_reverted_fails_verify(self):
+        work = os.path.join(self.tmp, "revert")
+        shutil.copytree(self.out, work)
+        with open(os.path.join(work, "app/browser/omni.ja"), "wb") as fh:
+            fh.write(self.source_omni)
+        v = self.rel.run("verify", "--dir", work)
+        self.assertNotEqual(v.returncode, 0)
+        self.assertIn("browser/omni.ja", v.stderr)
+
+    def test_sha256sums_mismatch_fails_build(self):
+        rel = Release(os.path.join(self.tmp, "badsums"), plain_zip(), sums_ok=False)
+        out = os.path.join(self.tmp, "badsums-out")
+        r = rel.run("build", "--out", out)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("sha256", r.stderr)
+        self.assertFalse(os.path.exists(out))
+
+    def test_product_details_failure_fails_build(self):
+        rel = Release(os.path.join(self.tmp, "nodetails"), plain_zip(), details=False)
+        out = os.path.join(self.tmp, "nodetails-out")
+        r = rel.run("build", "--out", out)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("firefox_versions.json", r.stderr)
+        self.assertFalse(os.path.exists(out))
+
+    def test_without_pillow_fails_closed(self):
+        block = os.path.join(self.tmp, "nopil", "PIL")
+        os.makedirs(block)
+        with open(os.path.join(block, "__init__.py"), "w") as fh:
+            fh.write("raise ImportError('blocked by the test')\n")
+        out = os.path.join(self.tmp, "nopil-out")
+        r = self.rel.run("build", "--out", out, python=(), PYTHONPATH=os.path.dirname(block))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("pillow", r.stderr.lower())
+        self.assertFalse(os.path.exists(out))
+
+
+class TestBrandMutant(unittest.TestCase):
+    """A tool that leaves the upstream brand strings must make the brand control fail."""
+
+    def test_mutant_is_caught(self):
+        tmp = tempfile.mkdtemp(prefix="winpack-mutant-")
+        try:
+            with open(TOOL, encoding="utf-8") as fh:
+                src = fh.read()
+            target = "replace[name] = brand.ftl(jar.read(name), f\"{label}!{name}\")"
+            self.assertEqual(src.count(target), 1, "mutation site moved; update the mutant")
+            mutant = os.path.join(tmp, "mios-portal-winpack")
+            with open(mutant, "w", encoding="utf-8") as fh:
+                fh.write(src.replace(target, "replace[name] = jar.read(name)"))
+            rel = Release(os.path.join(tmp, "rel"), plain_zip())
+            out = os.path.join(tmp, "out")
+            r = rel.run("build", "--out", out, tool=mutant)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            _raw, _plain, z = read_omni(os.path.join(out, "app/browser/omni.ja"))
+            with self.assertRaises(AssertionError):
+                assert_rebranded(self, z)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

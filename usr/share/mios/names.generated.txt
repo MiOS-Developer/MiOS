@@ -14531,6 +14531,14 @@ desktop.portal.gecko.ai.alt_text  MIOS_DESKTOP_PORTAL_GECKO_AI_ALT_TEXT
 desktop.portal.gecko.ai.translations  MIOS_DESKTOP_PORTAL_GECKO_AI_TRANSLATIONS
 desktop.portal.gecko.ai.translate_chars  MIOS_DESKTOP_PORTAL_GECKO_AI_TRANSLATE_CHARS
 desktop.portal.gecko.ai.speech_pause_ms  MIOS_DESKTOP_PORTAL_GECKO_AI_SPEECH_PAUSE_MS
+desktop.portal.gecko.windows.package  MIOS_DESKTOP_PORTAL_GECKO_WINDOWS_PACKAGE
+desktop.portal.gecko.windows.install_dir  MIOS_DESKTOP_PORTAL_GECKO_WINDOWS_INSTALL_DIR
+desktop.portal.gecko.windows.profile_dir  MIOS_DESKTOP_PORTAL_GECKO_WINDOWS_PROFILE_DIR
+desktop.portal.gecko.windows.app_user_model_id  MIOS_DESKTOP_PORTAL_GECKO_WINDOWS_APP_USER_MODEL_ID
+desktop.portal.gecko.windows.mica  MIOS_DESKTOP_PORTAL_GECKO_WINDOWS_MICA
+desktop.portal.gecko.windows.backdrop  MIOS_DESKTOP_PORTAL_GECKO_WINDOWS_BACKDROP
+desktop.portal.gecko.windows.prefs_file  MIOS_DESKTOP_PORTAL_GECKO_WINDOWS_PREFS_FILE
+desktop.portal.gecko.windows.window_icon  MIOS_DESKTOP_PORTAL_GECKO_WINDOWS_WINDOW_ICON
 desktop.launchers.mios-svc-ceph.port_key  MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_CEPH_PORT_KEY
 desktop.launchers.mios-svc-ceph.scheme  MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_CEPH_SCHEME
 desktop.launchers.mios-svc-ceph.title  MIOS_DESKTOP_LAUNCHERS_MIOS_SVC_CEPH_TITLE

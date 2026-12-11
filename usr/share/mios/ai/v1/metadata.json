@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4434,
-  "total_metadata_entries": 3767,
-  "total_hints": 3759,
-  "total_functions_indexed": 2986,
-  "total_related_links": 8047,
+  "total_files_scanned": 4436,
+  "total_metadata_entries": 3769,
+  "total_hints": 3761,
+  "total_functions_indexed": 2992,
+  "total_related_links": 8054,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -11258,6 +11258,26 @@
         "/usr/share/mios/mios.toml [settings_page]"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-portal-winpack.py",
+      "hint": "Hermetic positive and negative controls for mios-portal-winpack (the Windows repack lane of the MiOS Portal): a SYNTHETIC Mozilla release (MAR of xz entries, browser/omni.ja in both the optimized and the plain zip layout) served from file:// product-details and archive URLs; build+verify pass, brand strings/icons/chrome CSS rebranded, every untouched omni.ja entry byte-identical, the rendered install overlay and Windows prefs present, manifest complete; negatives: tampered or extra app file, tampered manifest or kept package, SHA256SUMS mismatch, product-details failure, missing Pillow, and a mutant that leaves the upstream brand strings.",
+      "related": [
+        "usr/libexec/mios/mios-portal-winpack",
+        "usr/libexec/mios/mios-portal-tree",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [
+        "Release",
+        "Root",
+        "TestBuild",
+        "TestOptimizedLayout",
+        "TestNegatives",
+        "TestBrandMutant"
+      ],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -33375,6 +33395,20 @@
         "usr/libexec/mios/mios-dotfiles-render",
         "usr/libexec/mios/mios-portal-build",
         "automation/67-bake-portal.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-portal-winpack",
+      "hint": "MiOS-Portal Windows repack lane: Mozilla's compiled Windows release of the latest Firefox (complete MAR, checked against the release SHA256SUMS) laid out as an app folder, the SAME rendered src/mios-portal install tree the Linux lane ships overlaid, browser/omni.ja rebranded in place (brand strings, icon_source icons, the MiOS chrome CSS) and Windows prefs/paths from [desktop.portal.gecko.windows]; verify re-derives the whole app folder from the kept package and the current tree and fails on any drift.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/libexec/mios/mios-portal-tree",
+        "usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl",
+        "tests/test-portal-winpack.py"
       ],
       "functions": [],
       "doc": null,

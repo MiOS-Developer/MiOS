@@ -23136,6 +23136,28 @@ translations       = true               # browser.translations.enable
 translate_chars    = 2000               # so much text of a page is translated with one question
 speech_pause_ms    = 1200               # dictation in web pages: a pause this long ends what is written down at once
 
+# The Windows build of the same MiOS Portal (usr/libexec/mios/mios-portal-winpack): Mozilla's compiled Windows release
+# for the version product-details names latest ([desktop.portal.builder].product_details_url), checked against the
+# release's SHA256SUMS, with the SAME rendered src/mios-portal install tree the Linux lane ships laid into the app
+# folder and browser/omni.ja rebranded from [desktop.portal.gecko] (brand strings, icon_source icons, the chrome CSS).
+# The executable keeps [desktop.portal.builder].artifact_app_name, as in the Linux artifact lane. Windows paths are
+# written as the installer expands them (%VAR% environment references).
+[desktop.portal.gecko.windows]
+# The package under <archive_url>/releases/<version>/: the complete update archive (MAR) is the Windows release that
+# SHA256SUMS lists (the multi-locale .msix is not in it), and it is en-US like the Linux artifact lane.
+# {app} = [desktop.portal.builder].artifact_app_name, {version} = the resolved release. Each request (product-details,
+# SHA256SUMS, the package) is bounded by [network.retry].total_timeout_sec. The shortcut is named [desktop.portal.gecko].name.
+package          = "update/win64/en-US/{app}-{version}.complete.mar"
+install_dir      = "%LOCALAPPDATA%\\Programs\\MiOS Portal"   # the installer copies <out>/app here
+profile_dir      = "%APPDATA%\\MiOS Portal\\Profile"          # the shortcut starts firefox.exe -profile <profile_dir>
+app_user_model_id = "MiOS.Portal"                    # set on the shortcut AND under HKCU TaskBarIDs for install_dir, so taskbar grouping and pins are the Portal's
+# DWM system backdrop behind the window (Gecko widget.windows.mica*); the chrome is transparent over it
+# (miosWindowsWindowChrome in the autoconfig) and the Portal page is tinted at [theme.windows].opacity_pct.
+mica             = true                              # widget.windows.mica: the backdrop for top-level windows
+backdrop         = "acrylic"                         # widget.windows.mica.toplevel-backdrop: auto | mica | acrylic (the blurred glass) | mica-alt
+prefs_file       = "mios-portal-windows.js"          # written beside the rendered mios-portal.js in browser/defaults/preferences
+window_icon      = "main-window"                     # root icon attribute -> browser/chrome/icons/default/<window_icon>.ico (Gecko on Windows reads .ico by that name)
+
 [desktop.launchers.mios-svc-ceph]
 port_key = "ceph_dashboard"
 scheme = "https"
@@ -23904,6 +23926,7 @@ unit = [
     "tests/test-portal-product.py",
     "tests/test-portal-policies-stability.py",
     "tests/test-bake-portal.py",
+    "tests/test-portal-winpack.py",
     "tests/test-portal-probe.py",
     "tests/test-portal-home.sh",
     "tests/test-portal-settings.py",
