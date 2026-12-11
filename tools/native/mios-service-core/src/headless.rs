@@ -1645,7 +1645,11 @@ pub fn extract_executable_path(cmd: &str) -> Option<String> {
     let lower = trimmed.to_ascii_lowercase();
     if let Some(idx) = lower.find(".exe") {
         let after = idx + 4;
-        if trimmed.as_bytes().get(after).is_none_or(|b| b.is_ascii_whitespace()) {
+        if trimmed
+            .as_bytes()
+            .get(after)
+            .is_none_or(|b| b.is_ascii_whitespace())
+        {
             return Some(trimmed[..after].to_owned());
         }
     }

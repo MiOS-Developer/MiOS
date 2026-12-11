@@ -2032,15 +2032,13 @@ mod tests {
             "${MIOS_PORTS_TEST:-19001}"
         );
         exports.clear();
-        assert!(
-            expand_str(
-                "${MIOS_PORTS_MISSING:-8510}",
-                &placeholders,
-                &exports,
-                &sidecars
-            )
-            .is_err()
-        );
+        assert!(expand_str(
+            "${MIOS_PORTS_MISSING:-8510}",
+            &placeholders,
+            &exports,
+            &sidecars
+        )
+        .is_err());
         let placeholders = BTreeSet::from(["FEDORA_VERSION".into()]);
         assert_eq!(
             expand_str("${FEDORA_VERSION:-44}", &placeholders, &exports, &sidecars).unwrap(),
@@ -2383,11 +2381,9 @@ mod tests {
             &sidecars,
         );
         assert!(gf_out.is_ok(), "Grandfathered credential must pass");
-        assert!(
-            gf_out
-                .unwrap()
-                .contains("Environment=POSTGRES_PASSWORD=mios")
-        );
+        assert!(gf_out
+            .unwrap()
+            .contains("Environment=POSTGRES_PASSWORD=mios"));
 
         // Positive Control: secret reference via EnvironmentFile passes
         let ref_spec: toml::Value = toml::from_str(
@@ -2415,11 +2411,9 @@ mod tests {
             ref_out.is_ok(),
             "Secret reference via EnvironmentFile must pass"
         );
-        assert!(
-            ref_out
-                .unwrap()
-                .contains("EnvironmentFile=/etc/mios/secrets.env")
-        );
+        assert!(ref_out
+            .unwrap()
+            .contains("EnvironmentFile=/etc/mios/secrets.env"));
 
         // Negative Control: Non-placeholder password literal in Environment is rejected
         let secret_spec: toml::Value = toml::from_str(

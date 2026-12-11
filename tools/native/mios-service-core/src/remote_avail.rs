@@ -2788,7 +2788,6 @@ tcp = ["steam_remote_play..steam_stream_tcp"]
         );
     }
 
-
     /// A WSL guest's report carries how it is reached: its Windows host's tailnet address,
     /// on which its transports' (forwarded) ports answer; or why no address is known.
     #[test]

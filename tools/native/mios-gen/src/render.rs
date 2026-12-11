@@ -5819,15 +5819,20 @@ report("again")
         fn hyprglass_topbar_contour_preserves_layer_allowlist() {
             let mut d = vendor();
             let wildcard = " hg.layer(\"*\")";
-            let contour = " hg.layer(\"mios-topbar\", {mask_mode = \"contour\", mask_threshold = 0.15})";
+            let contour =
+                " hg.layer(\"mios-topbar\", {mask_mode = \"contour\", mask_threshold = 0.15})";
             let default = project(&d).unwrap();
             assert!(default.find(wildcard).unwrap() < default.find(contour).unwrap());
             for (names, has_contour) in [
                 (&["mios-dock"][..], false),
                 (&["mios-dock", "mios-topbar"][..], true),
             ] {
-                d["desktop"]["hyprland"]["hyprglass"]["layers"] =
-                    Value::Array(names.iter().map(|name| Value::String((*name).into())).collect());
+                d["desktop"]["hyprland"]["hyprglass"]["layers"] = Value::Array(
+                    names
+                        .iter()
+                        .map(|name| Value::String((*name).into()))
+                        .collect(),
+                );
                 let output = project(&d).unwrap();
                 assert!(!output.contains(wildcard));
                 assert!(output.contains(" hg.layer(\"mios-dock\")"));
