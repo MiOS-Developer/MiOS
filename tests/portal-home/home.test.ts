@@ -541,6 +541,51 @@ test("without the catalogue a Windows host falls back to mios-rdp windows-sessio
   assert.equal(rdpFilename("x570", "rdp/../admin"), "x570-rdp-..-admin.rdp");
 });
 
+/** A [nanokvm].devices host's desktops, as portal_home.nanokvm_desktops returns them. */
+function kvmDesktops(): DesktopFacts {
+  const note = "mios-nanokvm-pro uses a self-signed certificate: the browser asks once to trust it for this address.";
+  const row = (transport: string, label: string, web: string) => ({ entry: "nanokvm", label, transport, host: "mios-nanokvm-pro", note, web });
+  return {
+    object: "mios.portal.home.desktops", host: "mios-nanokvm-pro", state: "ok", detail: "", windows: null,
+    catalogue: { entries: [{ id: "nanokvm", label: "NanoKVM", type: "graphical", transports: ["ai-mode", "viewer"] }],
+      transports: [{ id: "ai-mode", label: "MiOS AI Mode" }, { id: "viewer", label: "NanoKVM viewer" }] },
+    targets: [row("ai-mode", "MiOS AI Mode", "https://100.64.0.77:5000/"), row("viewer", "NanoKVM viewer", "https://100.64.0.77/")],
+  };
+}
+
+test("a NanoKVM: its AI Mode and viewer pages are web actions every delivery choice keeps; an unsafe page is dropped", () => {
+  const view = desktopOptions(kvmDesktops());
+  assert.deepEqual(view.options.map((o) => [o.group, o.label, o.isDefault]), [["NanoKVM", "MiOS AI Mode", true], ["NanoKVM", "NanoKVM viewer", false]]);
+  assert.deepEqual(view.options.map((o) => o.actions.map((a) => [a.kind, a.label, a.href])),
+    [[["web", "MiOS AI Mode", "https://100.64.0.77:5000/"]], [["web", "NanoKVM viewer", "https://100.64.0.77/"]]]);
+  for (const d of ["both", "app", "browser"]) assert.equal(filterDelivery(view, d).length, 2, d);
+  const html = renderDesktopOptions(view.options, view.state, view.detail);
+  assert.match(html, /<a class="mh-btn primary" href="https:\/\/100\.64\.0\.77:5000\/" target="_blank" rel="noopener" data-act="launch">MiOS AI Mode<\/a>/);
+  assert.match(html, /self-signed certificate/);
+  const bad = kvmDesktops();
+  bad.targets[0].web = "javascript:alert(1)";
+  bad.targets[1].web = "http://100.64.0.77/";
+  assert.deepEqual(desktopOptions(bad).options, [], "only https pages open");
+  // A MiOS host's targets never grow a web action.
+  assert.ok(desktopOptions(desktops("blade")).options.every((o) => o.actions.every((a) => a.kind !== "web")));
+});
+
+test("the mesh lists each [nanokvm] device as a KVM with no Portal, terminal or ssh; other peers are unchanged", () => {
+  const f = facts();
+  const before = hostRows(facts());
+  f.ssot.nanokvm = { title: "MiOS AI Mode", port: 5000, devices: ["mios-nanokvm-pro", "kvm-away"] };
+  f.probes.tailnet!.peers.push({ name: "mios-nanokvm-pro", dns_name: "", os: "linux", tags: [], online: true, address: "100.64.0.77" });
+  const rows = hostRows(f);
+  const kvm = rows.find((r) => r.name === "mios-nanokvm-pro")!;
+  assert.deepEqual([kvm.kind, kvm.online, kvm.address, kvm.portal, kvm.terminal, kvm.ssh], ["device", true, "100.64.0.77", "", "", ""]);
+  assert.deepEqual(rows.find((r) => r.name === "kvm-away")!.kind, "device", "a device off the tailnet is still listed");
+  assert.deepEqual(rows.filter((r) => r.kind !== "device").map((r) => [r.name, r.kind, r.portal]), before.map((r) => [r.name, r.kind, r.portal]));
+  const view = buildView(f);
+  assert.match(renderDesktops(view), /data-desktop-host="mios-nanokvm-pro"[^]*?<span class="mh-badge ">NanoKVM<\/span>/);
+  assert.match(renderHosts(view), /KVM devices/);
+  assert.match(renderPeer(view, at("desktops", "mios-nanokvm-pro"), ""), /data-desktop-slot="mios-nanokvm-pro"/);
+});
+
 test("each host's IDE tile: the ssh tunnel while the route is off, the tailnet URL once it is on, unsafe values dropped", () => {
   const d = desktops("blade");
   const tiles = ideTiles(d);

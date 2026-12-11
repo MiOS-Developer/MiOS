@@ -1198,6 +1198,79 @@ def walk(d, prefix=""):
             results.append((path, v))
     return results
 
+def secret_projection(data):
+    """(dotted paths, env names) that [security.secret_keys].keys of `data` covers: every
+    listed name, plus every walked leaf whose canonical name or an alias is listed, with ALL
+    of that leaf's spellings (identity.default_password -> MIOS_IDENTITY_DEFAULT_PASSWORD
+    and MIOS_DEFAULT_PASSWORD). The list is read from `data` only -- no second copy here.
+    Twin of names::secret_projection in mios-resolver (Law 13)."""
+    sk = _dotted_get(data, "security.secret_keys") if isinstance(data, dict) else None
+    keys = sk.get("keys") if isinstance(sk, dict) else None
+    keys = frozenset(k for k in keys if isinstance(k, str)) if isinstance(keys, list) else frozenset()
+    paths, names = set(), set(keys)
+    for dotted, _ in walk(data):
+        projected = {canonical_name(dotted), *get_aliases(dotted)}
+        if projected & keys:
+            paths.add(dotted)
+            names |= projected
+    return frozenset(paths), frozenset(names)
+
+REDACTED = "<redacted>"
+
+def _toml_key(raw):
+    return ".".join(part.strip().strip("\"'") for part in raw.split("."))
+
+def _bracket_delta(text):
+    text = re.sub(r'"(?:\\.|[^"\\])*"|\'[^\']*\'', "", text).split("#", 1)[0]
+    return text.count("[") + text.count("{") - text.count("]") - text.count("}")
+
+def redact_toml_text(text, paths):
+    """One raw TOML layer with the value at every dotted path in `paths` (and any inline
+    table holding one) replaced by "<redacted>", comments and layout kept. Fails closed:
+    unless the result parses and every path reads back absent or redacted, ValueError
+    (naming the path, never a value) -- the caller withholds the layer instead."""
+    paths = frozenset(paths)
+    out, table, depth, mstr, skip = [], "", 0, None, False
+    for line in text.splitlines(keepends=True):
+        if mstr or depth > 0:
+            if mstr:
+                mstr = None if line.count(mstr) % 2 else mstr
+            else:
+                depth += _bracket_delta(line)
+            if not skip:
+                out.append(line)
+            continue
+        skip = False
+        head = re.match(r"\s*\[\[?([^\[\]]+)\]\]?\s*(#.*)?$", line)
+        if head:
+            table = _toml_key(head.group(1))
+            out.append(line)
+            continue
+        kv = re.match(r"(\s*)([A-Za-z0-9_\-.\"' ]+?)\s*=\s*(.*)$", line.rstrip("\r\n"))
+        if not kv:
+            out.append(line)
+            continue
+        value = kv.group(3)
+        if value[:3] in ('"""', "'''") and value[3:].count(value[:3]) % 2 == 0:
+            mstr = value[:3]
+        elif value[:1] in ("[", "{"):
+            depth = max(0, _bracket_delta(value))
+        dotted = (table + "." if table else "") + _toml_key(kv.group(2))
+        if dotted in paths or (value[:1] == "{" and any(p.startswith(dotted + ".") for p in paths)):
+            out.append(f'{kv.group(1)}{kv.group(2)} = "{REDACTED}"\n')
+            skip = True
+        else:
+            out.append(line)
+    result = "".join(out)
+    try:
+        parsed = _toml.loads(result)
+    except Exception:
+        raise ValueError("the redacted layer does not parse as TOML") from None
+    for dotted in sorted(paths):
+        if _dotted_get(parsed, dotted) not in (None, REDACTED):
+            raise ValueError(f"{dotted} survived redaction")
+    return result
+
 def process_val(dotted, v, stack_offset=0):
     if isinstance(v, bool):
         return "true" if v else "false"
@@ -1492,6 +1565,19 @@ if __name__ == "__main__":
     import sys
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
+    for arg in sys.argv[1:]:
+        if arg.startswith("--redact-toml="):
+            # system-sync-env.sh --show-source: one raw layer, secret values replaced.
+            try:
+                paths, names = secret_projection(load_merged())
+                if not names:  # no vendor tier, no list: never print a layer unfiltered
+                    raise ValueError("[security.secret_keys] is unresolved")
+                with open(arg.split("=", 1)[1], encoding="utf-8") as fh:
+                    sys.stdout.write(redact_toml_text(fh.read(), paths))
+            except (OSError, ValueError, LayerError) as error:
+                print(f"[mios-resolver] layer withheld: {error}", file=sys.stderr)
+                raise SystemExit(1)
+            raise SystemExit(0)
     data = load_merged()
     try:
         overlay_inputs(data)
@@ -1507,5 +1593,9 @@ if __name__ == "__main__":
     if fmt == "json":
         print(json.dumps(exports, indent=2))
     else:
+        # A login shell exports to every process it starts: no [security.secret_keys] name,
+        # nor any spelling of a leaf that projects to one (emit_shell twin).
+        secret_names = secret_projection(data)[1]
         for k, v in sorted(exports.items()):
-            print(f"export {k}={shlex.quote(str(v))}")
+            if k not in secret_names:
+                print(f"export {k}={shlex.quote(str(v))}")

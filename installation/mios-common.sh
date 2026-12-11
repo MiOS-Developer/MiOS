@@ -206,6 +206,222 @@ get_mios_disk_info() {
     return 0
 }
 
+# First string value of one dotted SSOT key across the given mios.toml files (first file
+# that has it wins). Prints nothing and fails when none has it: callers never default it.
+mios_field_toml_value() {
+    local key="$1" t v
+    shift
+    command -v python3 >/dev/null 2>&1 || return 1
+    for t in "$@"; do
+        [[ -n "$t" && -f "$t" ]] || continue
+        v="$(python3 - "$t" "$key" <<'PY' 2>/dev/null || true
+import sys, tomllib
+try:
+    with open(sys.argv[1], 'rb') as stream:
+        node = tomllib.load(stream)
+    for part in sys.argv[2].split('.'):
+        node = node[part]
+except Exception:
+    node = None
+if isinstance(node, str) and node.strip():
+    print(node.strip())
+PY
+)"
+        [[ -n "$v" ]] && { printf '%s\n' "$v"; return 0; }
+    done
+    return 1
+}
+
+# [field.data_partition].image_archive: the OCI archive's path inside MiOS-Data. The stager
+# writes it there and tools/install.sh reads it there. A path that leaves the volume is refused.
+mios_field_image_archive() {
+    local rel
+    rel="$(mios_field_toml_value field.data_partition.image_archive "$@")" || return 1
+    rel="${rel#/}"
+    [[ -n "$rel" && "/$rel/" != */../* ]] || return 1
+    printf '%s\n' "$rel"
+}
+
+# ADR-0008 D4 / task_241: the offline dnf, flatpak and pip mirrors inside MiOS-Data.
+# Reads [field.mirrors] (<name>_enable, <name>_dir) and the SSOT's own lists, first file that
+# has a key wins (the same per-key overlay as automation/lib/packages.sh):
+#   dnf     -- enabled [packages].sections with their requires_sections closure
+#   flatpak -- [desktop].flatpaks, a "remote:" prefix dropped
+#   pip     -- the files [packages.ai].python_requirements names, found under the source root
+#              or this checkout
+# Writes <plan>/<name>.items (one entry per line) and prints "name<TAB>state<TAB>dir<TAB>reason"
+# per mirror, state run|disabled|skipped. Never defaults a key: a missing one is a named skip.
+MIOS_FIELD_MIRROR_PLAN_PY='
+import os, sys, tomllib
+plan, src_root, repo_root, *files = sys.argv[1:]
+docs = []
+for path in files:
+    try:
+        with open(path, "rb") as stream:
+            docs.append(tomllib.load(stream))
+    except Exception:
+        pass
+MISSING = object()
+def lookup(dotted):
+    for doc in docs:
+        node = doc
+        try:
+            for part in dotted.split("."):
+                node = node[part]
+        except (KeyError, TypeError):
+            continue
+        return node
+    return MISSING
+def rpm_items():
+    sections = lookup("packages.sections")
+    if not isinstance(sections, list):
+        raise ValueError("[packages].sections is not set")
+    out = []
+    def closure(name, trail):
+        if name in trail:
+            raise ValueError("cyclic [packages] section dependency: " + " -> ".join(trail + [name]))
+        pkgs = lookup("packages." + name + ".pkgs")
+        if not isinstance(pkgs, list):
+            raise ValueError("[packages." + name + "].pkgs is not set")
+        deps = lookup("packages." + name + ".requires_sections")
+        for dep in deps if isinstance(deps, list) else []:
+            if lookup("packages." + dep + ".enable") is False:
+                raise ValueError("[packages." + name + "] requires disabled [packages." + dep + "]")
+            closure(dep, trail + [name])
+        out.extend(str(p) for p in pkgs)
+    for name in sections:
+        if lookup("packages." + name + ".enable") is not False:
+            closure(name, [])
+    return out
+def flatpak_items():
+    refs = lookup("desktop.flatpaks")
+    if not isinstance(refs, list):
+        raise ValueError("[desktop].flatpaks is not set")
+    return [str(r).split(":", 1)[-1] for r in refs]
+def pip_items():
+    reqs = lookup("packages.ai.python_requirements")
+    if not isinstance(reqs, list):
+        raise ValueError("[packages.ai].python_requirements is not set")
+    found, missing = [], []
+    for rel in reqs:
+        rel = str(rel).lstrip("/")
+        hit = next((os.path.join(b, rel) for b in (src_root, repo_root) if os.path.isfile(os.path.join(b, rel))), None)
+        (found if hit else missing).append(hit or rel)
+    if missing:
+        raise ValueError("requirements file(s) not found under the source root or checkout: " + ", ".join(missing))
+    return found
+for name, items in (("dnf", rpm_items), ("flatpak", flatpak_items), ("pip", pip_items)):
+    enable = lookup("field.mirrors." + name + "_enable")
+    sub = lookup("field.mirrors." + name + "_dir")
+    sub = sub.strip().replace("\\", "/").strip("/") if isinstance(sub, str) else ""
+    state, reason, entries = "run", "", []
+    if not isinstance(enable, bool):
+        state, reason = "skipped", "[field.mirrors]." + name + "_enable is not set"
+    elif not sub or "/" + sub + "/" != ("/" + sub + "/").replace("/../", "/"):
+        state, reason, sub = "skipped", "[field.mirrors]." + name + "_dir is not set or leaves MiOS-Data", ""
+    elif not enable:
+        state, reason = "disabled", "[field.mirrors]." + name + "_enable = false"
+    else:
+        try:
+            entries = list(dict.fromkeys(items()))
+        except Exception as exc:
+            state, reason = "skipped", str(exc) if isinstance(exc, ValueError) else "could not read the SSOT list: " + repr(exc)
+        if state == "run" and not entries:
+            state, reason = "skipped", "the SSOT list for this mirror is empty"
+    with open(os.path.join(plan, name + ".items"), "w", encoding="utf-8") as stream:
+        stream.write("".join(e + "\n" for e in entries))
+    print("\t".join((name, state, sub, reason.replace("\t", " "))))
+'
+
+# Fill the mirrors into <dataDir> and print the manifest's "mirrors" JSON object on stdout
+# (tool output goes to stderr). Best effort per tool: a missing tool or a tool that fails is
+# recorded by name and the stage goes on; nothing here reports a mirror it did not build.
+invoke_mios_data_mirrors() {
+    local dataDir="$1" srcRoot="$2" repoRoot="$3"
+    shift 3
+    local plan name state sub reason tool dest rc status count
+    plan="$(mktemp -d)" || return 1
+    : > "$plan/results.tsv"
+    if ! command -v python3 >/dev/null 2>&1; then
+        for name in dnf flatpak pip; do
+            printf '%s\tskipped\t\tpython3 not found (needed to read the SSOT lists)\t0\t0\t\n' "$name" >> "$plan/results.tsv"
+        done
+    else
+        python3 -c "$MIOS_FIELD_MIRROR_PLAN_PY" "$plan" "${srcRoot%/}" "$repoRoot" "$@" > "$plan/plan.tsv" \
+            || log_warn 'Could not read the SSOT for the offline mirrors.'
+        while IFS=$'\t' read -r name state sub reason; do
+            local -a items=()
+            mapfile -t items < "$plan/$name.items"
+            status="$state" tool="" count=0
+            dest="$dataDir/$sub"
+            if [[ "$state" == run ]]; then
+                mkdir -p "$dest"
+                case "$name" in
+                    dnf)
+                        if ! command -v dnf >/dev/null 2>&1; then
+                            status=skipped reason='dnf not found on PATH'
+                        else
+                            tool=dnf
+                            log_info "Mirroring ${#items[@]} rpm package(s) into $dest..." >&2
+                            dnf download --resolve --alldeps --destdir "$dest/Packages" "${items[@]}" >&2; rc=$?
+                            if (( rc != 0 )); then
+                                status=failed reason="dnf download exited $rc"
+                            elif ! command -v createrepo_c >/dev/null 2>&1; then
+                                status=incomplete reason='createrepo_c not found on PATH: packages downloaded without repo metadata'
+                            else
+                                tool="dnf+createrepo_c"
+                                createrepo_c --update "$dest" >&2; rc=$?
+                                if (( rc == 0 )); then status=ok reason=''; else status=failed reason="createrepo_c exited $rc"; fi
+                            fi
+                            count="$(find "$dest" -type f -name '*.rpm' 2>/dev/null | wc -l | tr -d ' ')"
+                        fi ;;
+                    flatpak)
+                        if ! command -v flatpak >/dev/null 2>&1; then
+                            status=skipped reason='flatpak not found on PATH'
+                        else
+                            tool=flatpak
+                            log_info "Mirroring ${#items[@]} flatpak ref(s) into $dest..." >&2
+                            flatpak create-usb --allow-partial "$dest" "${items[@]}" >&2; rc=$?
+                            if (( rc == 0 )); then status=ok reason='' count="${#items[@]}"; else status=failed reason="flatpak create-usb exited $rc"; fi
+                        fi ;;
+                    pip)
+                        local pipBin=""
+                        for tool in pip3 pip; do command -v "$tool" >/dev/null 2>&1 && { pipBin="$tool"; break; }; done
+                        tool="$pipBin"
+                        if [[ -z "$pipBin" ]]; then
+                            status=skipped reason='pip3/pip not found on PATH'
+                        else
+                            local -a reqArgs=()
+                            local req
+                            for req in "${items[@]}"; do reqArgs+=(-r "$req"); done
+                            log_info "Mirroring wheels for ${#items[@]} requirements file(s) into $dest..." >&2
+                            "$pipBin" download -d "$dest" "${reqArgs[@]}" >&2; rc=$?
+                            if (( rc == 0 )); then status=ok reason=''; else status=failed reason="$pipBin download exited $rc"; fi
+                            count="$(find "$dest" -maxdepth 1 -type f \( -name '*.whl' -o -name '*.tar.gz' -o -name '*.zip' \) 2>/dev/null | wc -l | tr -d ' ')"
+                        fi ;;
+                esac
+            fi
+            [[ "$status" == ok ]] || log_warn "Offline $name mirror: $status${reason:+ ($reason)}"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$status" "$sub" "$reason" "${#items[@]}" "$count" "$tool" >> "$plan/results.tsv"
+        done < "$plan/plan.tsv"
+        for name in dnf flatpak pip; do
+            grep -q "^$name"$'\t' "$plan/results.tsv" \
+                || printf '%s\tskipped\t\tcould not read the SSOT for this mirror\t0\t0\t\n' "$name" >> "$plan/results.tsv"
+        done
+    fi
+    python3 - "$plan/results.tsv" <<'PY' 2>/dev/null || printf '{}\n'
+import json, sys
+out = {}
+for line in open(sys.argv[1], encoding='utf-8').read().splitlines():
+    name, status, sub, reason, requested, count, tool = line.split('\t')
+    out[name] = {'status': status, 'path': 'MiOS-Data/' + sub if sub else '', 'requested': int(requested),
+                 'count': int(count), 'tool': tool, 'reason': reason}
+print(json.dumps(out, indent=2))
+PY
+    rm -rf "$plan" 2>/dev/null
+    return 0
+}
+
 test_mios_media_layout() {
     local drive="${1:-/mnt/usb}"
     local minDiskGB="${2:-512}"
@@ -238,11 +454,15 @@ test_mios_media_layout() {
     fi
 
     if [[ "$isLargeDisk" -eq 1 ]]; then
-        local dataValid=0
-        if [[ -d "$dataDir" && -d "$dataDir/images" && -f "$dataDir/manifest.json" ]]; then
-            if [[ -f "$dataDir/images/mios-latest.tar" && -d "$dataDir/models" ]] &&
-                test_mios_oci_archive "$dataDir/images/mios-latest.tar" &&
-                python3 - "$dataDir/manifest.json" "$dataDir/images/mios-latest.tar" <<'PY'
+        local dataValid=0 archiveRel
+        archiveRel="$(mios_field_image_archive "$repoDir/mios.toml" \
+            "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/usr/share/mios/mios.toml" \
+            "/usr/share/mios/mios.toml")" \
+            || log_err '[field.data_partition].image_archive is not set in any mios.toml'
+        if [[ -n "$archiveRel" && -d "$dataDir" && -f "$dataDir/manifest.json" ]]; then
+            if [[ -f "$dataDir/$archiveRel" && -d "$dataDir/models" ]] &&
+                test_mios_oci_archive "$dataDir/$archiveRel" &&
+                python3 - "$dataDir/manifest.json" "$dataDir/$archiveRel" <<'PY'
 import hashlib, json, sys
 try:
     manifest = json.load(open(sys.argv[1], encoding='utf-8'))
@@ -360,9 +580,15 @@ invoke_mios_stage() {
     local optExtract=0
     local optForce=0
     local optArchive=""
+    # Root of the MiOS overlay the stager copies from (models, configurator, Portal);
+    # "/" on a MiOS host, a fixture tree in tests, a mounted target root offline.
+    local srcRoot="${MIOS_FIELD_SOURCE_ROOT:-/}"
 
     while [[ $# -gt 0 ]]; do
         case "$1" in
+            --source-root)
+                [[ $# -ge 2 ]] || { log_err '--source-root requires a path'; return 1; }
+                srcRoot="$2"; shift 2 ;;
             --min-disk-gb)
                 optMinDiskGB="$2"; shift 2 ;;
             --simulated-disk-gb)
@@ -450,10 +676,14 @@ sys.exit(1)
 
     echo "Target disk: $drive (Total: $diskSizeGB GB, Free: $freeSpaceGB GB, min_disk_gb: $minDiskGB GB)"
 
-    local sourceArchive=""
+    local sourceArchive="" podmanRef=""
+    local repoRoot
+    repoRoot="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+    # The SSOT this checkout carries, then the host's; the staged MiOS-Repo copy goes first
+    # once it exists (it is what tools/install.sh reads on the stick).
+    local ssotFiles=("$repoRoot/usr/share/mios/mios.toml" "$repoRoot/mios.toml"
+        "/usr/share/mios/mios.toml" "C:/MiOS/usr/share/mios/mios.toml")
     if (( diskSizeGB >= minDiskGB )); then
-        local repoRoot
-        repoRoot="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
         for candidate in "$optArchive" "${MIOS_OCI_ARCHIVE:-}" \
             "$repoRoot/build/oci-archive/mios-latest.tar" "$repoRoot/build/mios-latest.tar"; do
             [[ -n "$candidate" && -f "$candidate" ]] || continue
@@ -464,8 +694,20 @@ sys.exit(1)
             sourceArchive="$candidate"
             break
         done
-        [[ -n "$sourceArchive" ]] || {
-            log_err 'Large media requires a real MiOS OCI archive. Supply --archive or MIOS_OCI_ARCHIVE.'
+        # No prebuilt archive: save the image this host already has ([image].local_tag, then
+        # [image].ref) with podman. Nothing is built or pulled here.
+        if [[ -z "$sourceArchive" ]] && command -v podman >/dev/null 2>&1; then
+            local imageKey imageRef
+            for imageKey in image.local_tag image.ref; do
+                imageRef="$(mios_field_toml_value "$imageKey" "${ssotFiles[@]}")" || continue
+                if podman image exists "$imageRef" >/dev/null 2>&1; then
+                    podmanRef="$imageRef"
+                    break
+                fi
+            done
+        fi
+        [[ -n "$sourceArchive" || -n "$podmanRef" ]] || {
+            log_err 'Large media requires a real MiOS OCI archive. Supply --archive or MIOS_OCI_ARCHIVE, or have [image].local_tag or [image].ref present in podman.'
             return 1
         }
     fi
@@ -512,19 +754,90 @@ sys.exit(1)
         [[ ! -d "$reposDir/mios-bootstrap" ]] && git clone https://github.com/mios-dev/mios-bootstrap.git "$reposDir/mios-bootstrap" 2>/dev/null || true
     fi
 
+    # ADR-0008 D4: MiOS-Repo also carries the configurator (mios.html), the Portal assets
+    # and a copy of the launcher (field/). The configurator directory is read from the staged
+    # SSOT ([paths].share_dir / share_configurator_dir); the Portal has no key of its own and
+    # sits at <share_dir>/portal. Overlay sources, first hit wins: the source root, the MiOS
+    # clone just staged under repos/, then C:/MiOS.
+    local shareDir="/usr/share/mios" configuratorDir=""
+    if command -v python3 >/dev/null 2>&1; then
+        local tomlDirs
+        tomlDirs="$(python3 - "$repoDir/mios.toml" <<'PY' 2>/dev/null || true
+import sys, tomllib
+try:
+    with open(sys.argv[1], 'rb') as stream:
+        paths = tomllib.load(stream).get('paths') or {}
+except Exception:
+    paths = {}
+share = str(paths.get('share_dir') or '/usr/share/mios').rstrip('/')
+conf = str(paths.get('share_configurator_dir') or '${MIOS_SHARE_DIR}/configurator')
+print(share)
+print(conf.replace('${MIOS_SHARE_DIR}', share).rstrip('/'))
+PY
+)"
+        if [[ -n "$tomlDirs" ]]; then
+            shareDir="$(sed -n 1p <<<"$tomlDirs")"
+            configuratorDir="$(sed -n 2p <<<"$tomlDirs")"
+        fi
+    fi
+    [[ -n "$configuratorDir" ]] || configuratorDir="$shareDir/configurator"
+    local overlayRoot htmlSrc="" portalSrc=""
+    for overlayRoot in "${srcRoot%/}" "$reposDir/MiOS" "C:/MiOS"; do
+        [[ -z "$htmlSrc" && -f "$overlayRoot$configuratorDir/mios.html" ]] && htmlSrc="$overlayRoot$configuratorDir/mios.html"
+        [[ -z "$portalSrc" && -d "$overlayRoot$shareDir/portal" ]] && portalSrc="$overlayRoot$shareDir/portal"
+    done
+    if [[ -n "$htmlSrc" ]]; then
+        cp -f "$htmlSrc" "$repoDir/mios.html" || return 1
+    else
+        log_warn "No configurator (mios.html) found under $configuratorDir; MiOS-Repo carries none."
+    fi
+    if [[ -n "$portalSrc" ]]; then
+        mkdir -p "$repoDir/portal" && cp -Rf "$portalSrc/." "$repoDir/portal/" || return 1
+    else
+        log_warn "No Portal assets found under $shareDir/portal; MiOS-Repo carries none."
+    fi
+    local launcherSrc=""
+    for launcherSrc in "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/field" "$reposDir/mios-bootstrap/field"; do
+        [[ -f "$launcherSrc/MiOS-Field.sh" ]] && break
+        launcherSrc=""
+    done
+    if [[ -n "$launcherSrc" ]]; then
+        mkdir -p "$repoDir/field" && cp -Rf "$launcherSrc/." "$repoDir/field/" || return 1
+    else
+        log_warn "No launcher (field/) found beside this script or under repos/mios-bootstrap; MiOS-Repo carries none."
+    fi
+
     # task_239: Stage separate MiOS-Data bulk store ONLY on disks meeting min_disk_gb gate
     if (( diskSizeGB >= minDiskGB )); then
         log_info "Disk >= ${minDiskGB}GB gate met ($diskSizeGB GB). Staging separate MiOS-Data bulk store..."
         local dataDir="$drive/MiOS-Data"
         local imagesDir="$dataDir/images"
         local modelsDir="$dataDir/models"
-        mkdir -p "$imagesDir" "$modelsDir" "$dataDir/dnf" "$dataDir/flatpak" "$dataDir/pip"
+        mkdir -p "$imagesDir" "$modelsDir"
 
-        # Stage OCI archive strictly into MiOS-Data/images/
-        local stagedArchive="$imagesDir/mios-latest.tar"
+        # Stage the OCI archive at [field.data_partition].image_archive, where tools/install.sh
+        # looks first.
+        local archiveRel
+        archiveRel="$(mios_field_image_archive "$repoDir/mios.toml" "${ssotFiles[@]}")" || {
+            log_err '[field.data_partition].image_archive is not set (or leaves MiOS-Data) in any mios.toml'
+            return 1
+        }
+        local stagedArchive="$dataDir/$archiveRel"
+        mkdir -p "$(dirname "$stagedArchive")"
         log_info "Staging OCI archive to $stagedArchive..."
-        if [[ "$(realpath "$sourceArchive")" != "$(realpath -m "$stagedArchive")" ]]; then
-            cp "$sourceArchive" "$stagedArchive" || return 1
+        if [[ -n "$sourceArchive" ]]; then
+            if [[ "$(realpath "$sourceArchive")" != "$(realpath -m "$stagedArchive")" ]]; then
+                cp "$sourceArchive" "$stagedArchive" || return 1
+            fi
+        else
+            log_info "Saving local image $podmanRef with podman..."
+            rm -f "$stagedArchive.partial"
+            if ! podman save --format oci-archive -o "$stagedArchive.partial" "$podmanRef" \
+                || ! mv -f "$stagedArchive.partial" "$stagedArchive"; then
+                rm -f "$stagedArchive.partial"
+                log_err "podman save of $podmanRef failed"
+                return 1
+            fi
         fi
         test_mios_oci_archive "$stagedArchive" || { log_err 'Staged OCI archive failed validation'; return 1; }
 
@@ -549,11 +862,21 @@ sys.exit(1)
         # Stage model artifacts into MiOS-Data/models/
         log_info "Staging model artifacts to $modelsDir..."
         local stagedModels=0
-        for msrc in "/var/lib/mios/finetune" "/usr/share/mios/vllm/model" "/usr/share/mios/models" "models" "build/models" "C:/MiOS/models"; do
+        # The heavy lane serves /var/lib/mios/vllm/model (wave 8 provision target); hosts
+        # provisioned before that still carry /usr/share/mios/vllm/model. Only the first of
+        # the two that exists is staged, and it goes first: a file name staged once in this
+        # run is never overwritten by a later source.
+        local vllmSrc="" rootPrefix="${srcRoot%/}"
+        for msrc in "$rootPrefix/var/lib/mios/vllm/model" "$rootPrefix/usr/share/mios/vllm/model"; do
+            [[ -d "$msrc" ]] && { vllmSrc="$msrc"; break; }
+        done
+        local -A stagedNames=()
+        for msrc in ${vllmSrc:+"$vllmSrc"} "$rootPrefix/var/lib/mios/finetune" "$rootPrefix/usr/share/mios/models" "models" "build/models" "C:/MiOS/models"; do
             if [[ -d "$msrc" ]]; then
                 for mf in "$msrc"/*.gguf "$msrc"/*.bin "$msrc"/*.safetensors "$msrc"/*.pt "$msrc"/*.json; do
-                    if [[ -f "$mf" ]]; then
-                        cp "$mf" "$modelsDir/" 2>/dev/null || true
+                    if [[ -f "$mf" && -z "${stagedNames[${mf##*/}]:-}" ]]; then
+                        cp "$mf" "$modelsDir/" 2>/dev/null || continue
+                        stagedNames[${mf##*/}]=1
                         stagedModels=$(( stagedModels + 1 ))
                     fi
                 done
@@ -588,6 +911,12 @@ PY
             fi
         fi
 
+        # Offline dnf/flatpak/pip mirrors ([field.mirrors]); `update` re-runs this stage, so it
+        # refreshes them and re-stamps the manifest below.
+        local mirrorsJson
+        mirrorsJson="$(invoke_mios_data_mirrors "$dataDir" "$srcRoot" "$repoRoot" \
+            "$repoDir/mios.toml" "${ssotFiles[@]}")" || mirrorsJson='{}'
+
         # Write MiOS-Data manifest.json
         cat <<EOF > "$dataDir/manifest.json"
 {
@@ -597,18 +926,17 @@ PY
   "min_disk_gb": $minDiskGB,
   "gate_passed": true,
   "oci_archive": {
-    "file": "mios-latest.tar",
+    "file": "${archiveRel##*/}",
+    "path": "MiOS-Data/$archiveRel",
     "size_bytes": $archiveSize,
     "sha256": "$archiveHash",
     "extracted": $extractedOk
   },
   "components": {
     "images": "MiOS-Data/images",
-    "models": "MiOS-Data/models",
-    "dnf": "MiOS-Data/dnf",
-    "flatpak": "MiOS-Data/flatpak",
-    "pip": "MiOS-Data/pip"
-  }
+    "models": "MiOS-Data/models"
+  },
+  "mirrors": $mirrorsJson
 }
 EOF
         log_ok "MiOS-Data bulk store staged successfully ($dataDir/manifest.json)."

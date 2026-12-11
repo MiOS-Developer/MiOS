@@ -87,7 +87,7 @@ export function renderHostList(view: View, place: Place): string {
   const chosen = place.host ? findHost(view, place.host) : undefined;
   return row("", !place.host, up ? "ok" : "muted", "All machines", up + " of " + view.hosts.length + " on") +
     view.hosts.map((h) => row(h.name, h === chosen, h.online ? (h.portalUp === false ? "warn" : "ok") : "muted", h.label,
-      h.self ? "this machine" : !h.online ? "off" : h.kind === "windows" ? "Windows" : h.portalUp === false ? "Portal off" : "on")).join("");
+      h.self ? "this machine" : !h.online ? "off" : h.kind === "windows" ? "Windows" : h.kind === "device" ? "NanoKVM" : h.portalUp === false ? "Portal off" : "on")).join("");
 }
 
 /** What the menu button does: on a phone the sidebar is a drawer over the page, which then takes no input; else it folds away. */
@@ -507,7 +507,7 @@ export function renderTerminals(view: View): string {
 
 function desktopHost(h: HostRow, open: boolean): string {
   return '<details class="mh-card mh-hostcard' + (h.online ? "" : " off") + '" data-desktop-host="' + esc(h.name) + '"' + (open ? " open" : "") + ">" +
-    "<summary><h3>" + dot(h.online ? "ok" : "muted") + '<span class="mh-t">' + esc(h.label) + "</span>" + badge(h.kind === "windows" ? "Windows" : h.self ? "this machine" : "MiOS") + "</h3>" +
+    "<summary><h3>" + dot(h.online ? "ok" : "muted") + '<span class="mh-t">' + esc(h.label) + "</span>" + badge(h.kind === "windows" ? "Windows" : h.kind === "device" ? "NanoKVM" : h.self ? "this machine" : "MiOS") + "</h3>" +
     '<div class="mh-meta"><span>' + esc(h.dns || h.address || "") + "</span></div></summary>" +
     '<div data-desktop-slot="' + esc(h.name) + '"><p class="mh-empty" data-state="loading">' + (open ? "Loading sessions..." : "Open to list its sessions.") + "</p></div></details>";
 }
@@ -535,7 +535,7 @@ export function renderDesktopOptions(options: DesktopOption[], state: string, de
     const confirm = o.warning ? ' data-confirm="' + esc(o.warning) + '"' : "";
     const acts = o.actions.map((a) => a.kind === "rdp-file"
       ? '<button class="mh-btn" type="button" data-act="rdp-file" data-file="' + esc(a.file) + '" data-name="' + esc(a.filename) + '"' + confirm + ">" + esc(a.label) + "</button>"
-      : anchor(a.href, a.label, "mh-btn" + (o.isDefault && a.kind === "app" ? " primary" : "") + (o.warning ? " danger" : ""), ' data-act="launch"' + confirm)).join("");
+      : anchor(a.href, a.label, "mh-btn" + (o.isDefault && (a.kind === "app" || a.kind === "web") ? " primary" : "") + (o.warning ? " danger" : ""), ' data-act="launch"' + confirm)).join("");
     return head + '<div class="mh-option"><div class="mh-option-head">' + dot(o.warning ? "warn" : "ok") + "<b>" + esc(o.label) + "</b>" + (o.isDefault ? badge("default", "ok") : "") + "</div>" +
       (o.note ? '<div class="mh-kv">' + esc(o.note) + "</div>" : "") + (o.warning ? '<div class="mh-warning">' + esc(o.warning) + "</div>" : "") +
       '<div class="mh-actions">' + acts + "</div></div>";
@@ -559,16 +559,18 @@ function hostCard(h: HostRow): string {
     (h.online ? "" : '<p class="mh-off"><b>Off.</b> It is switched off or out of reach.</p>') +
     (h.portalUp === false ? '<p class="mh-off"><b>Portal off.</b> Its Portal does not answer.</p>' : "") +
     kv("Address", h.dns || h.address) + kv("System", h.os) +
-    '<div class="mh-actions">' + anchor(routeHref(h.name, h.kind === "windows" ? "desktops" : "overview"), "Show", "mh-btn primary", ' aria-label="Show ' + esc(h.label) + '"') +
-    (h.online ? anchor(h.terminal, "Terminal", "mh-btn") + anchor(h.ssh, "SSH", "mh-btn") : "") + "</div></div>";
+    '<div class="mh-actions">' + anchor(routeHref(h.name, h.kind === "mios" ? "overview" : "desktops"), "Show", "mh-btn primary", ' aria-label="Show ' + esc(h.label) + '"') +
+    (h.online && h.kind === "mios" ? anchor(h.terminal, "Terminal", "mh-btn") + anchor(h.ssh, "SSH", "mh-btn") : "") + "</div></div>";
 }
 
 export function renderHosts(view: View): string {
   if (!view.ready) return renderState("loading", "Loading machines...");
   const mios = view.hosts.filter((h) => h.kind === "mios");
   const win = view.hosts.filter((h) => h.kind === "windows");
+  const kvm = view.hosts.filter((h) => h.kind === "device");
   return renderSection("Blades and nodes", mios.length ? '<div class="mh-grid">' + mios.map(hostCard).join("") + "</div>" : renderState("empty", "No MiOS machine is listed.")) +
-    (win.length ? renderSection("Windows machines", '<div class="mh-grid">' + win.map(hostCard).join("") + "</div>") : "");
+    (win.length ? renderSection("Windows machines", '<div class="mh-grid">' + win.map(hostCard).join("") + "</div>") : "") +
+    (kvm.length ? renderSection("KVM devices", '<div class="mh-grid">' + kvm.map(hostCard).join("") + "</div>") : "");
 }
 
 /** A machine page while all machines are chosen: the machines themselves, or the choice of one. */
@@ -587,9 +589,10 @@ export function renderPeer(view: View, place: Place, frame: string): string {
   const back = anchor(routeHref("", "overview"), "All machines", "mh-btn");
   if (!h) return renderState("error", "No machine is called “" + place.host + "”.", "It may have been renamed or taken out of the network.", back);
   if (!h.online) return renderState("off", h.label + " is off.", "It is switched off or out of reach. Its pages come back when it does.", back);
-  if (h.kind === "windows") {
+  if (h.kind === "windows" || h.kind === "device") {
     return place.page === "desktops" ? '<div class="mh-actions" data-delivery></div>' + desktopHost(h, true)
-      : renderState("off", label + " is not available on " + h.label + ".", "It runs Windows, without a MiOS Portal of its own.", anchor(routeHref(h.name, "desktops"), "Remote desktops", "mh-btn primary") + back);
+      : renderState("off", label + " is not available on " + h.label + ".", h.kind === "device" ? "It is a NanoKVM, without a MiOS Portal of its own."
+        : "It runs Windows, without a MiOS Portal of its own.", anchor(routeHref(h.name, "desktops"), "Remote desktops", "mh-btn primary") + back);
   }
   const ways = anchor(h.terminal, "Terminal", "mh-btn") + anchor(h.ssh, "SSH", "mh-btn");
   if (h.portalUp === false) return renderState("off", "The Portal on " + h.label + " does not answer.", "The machine is on. Sign in to it another way, or wait until its Portal is back.", ways + back);

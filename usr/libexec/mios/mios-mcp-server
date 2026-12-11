@@ -1646,19 +1646,31 @@ def _agent_relay_directory():
         raise ValueError("[mcp.agents].state_directory must stay beneath caller state")
     primary = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / relative
     # Hardened service units (ProtectHome=read-only + ReadWritePaths=/var/lib/mios/mcp)
-    # cannot create state under ~/.local/state. Probe writability and fall back cleanly
-    # to the MCP service state directory when primary is on a read-only mount.
-    try:
-        primary.mkdir(parents=True, exist_ok=True)
+    # cannot write state under ~/.local/state. mkdir(exist_ok=True) succeeds on a
+    # directory that already exists on a read-only mount, so writability is probed
+    # with a real file before the primary is chosen; otherwise fall back to the MCP
+    # service state directory.
+    if _relay_directory_writable(primary):
         return primary
+    mcp_state_root = Path(os.environ.get("MIOS_MCP_STATE_DIR") or "/var/lib/mios/mcp")
+    fallback = mcp_state_root / relative
+    if _relay_directory_writable(fallback):
+        return fallback
+    return primary
+
+
+def _relay_directory_writable(directory):
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        handle, probe = tempfile.mkstemp(prefix=".relay-write-probe-", dir=directory)
     except OSError:
-        mcp_state_root = Path(os.environ.get("MIOS_MCP_STATE_DIR") or "/var/lib/mios/mcp")
-        fallback = mcp_state_root / relative
-        try:
-            fallback.mkdir(parents=True, exist_ok=True)
-            return fallback
-        except OSError:
-            return primary
+        return False
+    os.close(handle)
+    try:
+        os.unlink(probe)
+    except OSError:
+        pass
+    return True
 
 
 def _translation_tools():

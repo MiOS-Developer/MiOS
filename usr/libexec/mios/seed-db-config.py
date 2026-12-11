@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # AI-hint: MiOS system and orchestration module providing seed-db-config capabilities.
 # AI-related: /usr/share/mios/mios.toml, automation/, mios-find, mios-bootstrap, https://github.com/mios-dev/mios-bootstrap/blob/main/field/autounattend/mios-debloat.json, https://github.com/mios-dev/mios-bootstrap/blob/main/field/autounattend/mios-xbox-features.txt
-# AI-functions: get_seeded_sections, main
+# AI-functions: get_seeded_sections, secret_paths, without_secrets, config_kv_rows, main
 
 import os
 import json
+import re
 import logging
 import sys
 import subprocess
@@ -17,13 +18,55 @@ log = logging.getLogger("seed-db-config")
 _CANONICAL_SECTIONS = {
     'migration', 'artifacts', 'security', 'firewall', 'ssot_consumers', 'ssot_tables', 'unit_projection', 'units', 'identity', 'user', 'accounts', 'mios', 'agent_passport', 'repos', 'ai_tag', 'selfimprove', 'portal', 'locale', 'auth', 'network', 'management_mesh', 'power', 'metal', 'meta', 'bootc_install', 'psi', 'install_phases', 'messages', 'search', 'hermes', 'gpu', 'sandbox', 'laws', 'uki', 'fs_watcher', 'pkg', 'ttyd', 'agents', 'gateway', 'blades', 'nodes', 'lanes', 'cost', 'audit', 'worker_tools', 'slo', 'sched', 'scheduler', 'admission', 'reflect', 'drift_monitor', 'schema', 'refactor', 'shell_session', 'powershell', 'consensus', 'drift', 'dispatch', 'council', 'web_research', 'knowledge', 'hitl', 'memory', 'run_template', 'aci', 'dci', 'verity', 'code_mode', 'refine', 'planner', 'polish', 'passport', 'daemon', 'budget', 'os_control', 'computer_use', 'observability', 'gossip', 'a2a', 'mcp', 'routing', 'browser', 'owui', 'recipes', 'skills', 'reliability', 'frontier', 'agent_pipe', 'pgvector', 'lsfs', 'offline', 'llamacpp', 'enhanced_session', 'flatpak', 'appearance', 'graphics', 'ai', 'desktop', 'image', 'deployment', 'hwcaps', 'browser_ai', 'virt', 'ports', 'urls', 'generator', 'versions', 'services', 'pods', 'adguard', 'paths', 'mios-find', 'compliance', 'build', 'deploy', 'vm', 'cockpit', 'greenboot', 'colors', 'bootstrap', 'wsl2', 'terminal', 'theme', 'branding', 'btop', 'dashboard', 'apps', 'windows', 'preflight', 'quadlets', 'env', 'finetune', 'storage', 'converge', 'networks', 'images', 'containers', 'editions', 'blade', 'field', 'dotfiles', 'shell', 'ssh', 'gitconfig', 'templates', 'kargs', 'testing', 'pipeline', 'resolver', 'tasks', 'docs', 'legibility', 'ci', 'tests', 'variants', 'profiles', 'rust', 'database', 'logging', 'orchestration',
     'agent_cli', 'keybindings', 'headscale', 'tailscale', 'aliases', 'workspace', 'generation',
-    'node', 'open_terminal', 'updates', 'guacamole', 'streaming',
-    'autounattend', 'hardware', 'smoke_tests', 'remote', 'boot', 'host', 'rde', 'spec', 'user_units', 'system', 'mons', 'settings_page'
+    'node', 'open_terminal', 'updates', 'guacamole', 'streaming', 'nanokvm',
+    'autounattend', 'hardware', 'smoke_tests', 'remote', 'boot', 'host', 'rde', 'spec', 'user_units', 'system', 'mons', 'settings_page',
+    'shared_login', 'k3s', 'ide'
 }
 
 def get_seeded_sections(data: dict) -> list:
     """Returns top-level SSOT section keys that seed-db-config seeds into config_kv."""
     return [k for k in data.keys() if k in _CANONICAL_SECTIONS]
+
+def secret_paths(data: dict) -> set:
+    """Dotted leaves whose canonical name ([^A-Z0-9_] -> _, MIOS_ prefix) is in
+    [security.secret_keys].keys of `data` -- the SSOT's own list, no second copy. Lexical
+    only: the DB round-trip gate withholds mios_toml from this script, so its alias table
+    is out of reach; test_mios_firstboot_seeders holds this equal to mios_toml.secret_projection."""
+    sk = (data.get("security") or {}).get("secret_keys") if isinstance(data.get("security"), dict) else None
+    keys = sk.get("keys") if isinstance(sk, dict) else None
+    keys = {k for k in keys if isinstance(k, str)} if isinstance(keys, list) else set()
+    found, stack = set(), [("", data)]
+    while stack:
+        prefix, table = stack.pop()
+        for k, v in table.items():
+            dotted = f"{prefix}.{k}" if prefix else k
+            if isinstance(v, dict):
+                if dotted != "routing.domains":
+                    stack.append((dotted, v))
+            elif re.sub(r"^(?!MIOS_)", "MIOS_", re.sub(r"[^A-Z0-9_]", "_", dotted.upper())) in keys:
+                found.add(dotted)
+    return found
+
+def without_secrets(data: dict) -> dict:
+    """A copy of `data` without every secret_paths leaf: a [security.secret_keys]
+    credential is never a database row (config_kv / system_config). mios-credential
+    reads the value from the layered SSOT instead."""
+    import copy
+    clean = copy.deepcopy(data)
+    for dotted in secret_paths(data):
+        node = clean
+        *parents, leaf = dotted.split(".")
+        for part in parents:
+            node = node[part]
+        node.pop(leaf, None)
+    return clean
+
+def config_kv_rows(data: dict) -> list:
+    """(scope, key, JSON value) for every vendor-layer config_kv row, secrets withheld."""
+    data = without_secrets(data)
+    return [(sec, k, json.dumps(val)) for sec in get_seeded_sections(data)
+            if isinstance(data.get(sec), dict)
+            for k, val in data[sec].items() if not (sec == "routing" and k == "domains")]
 
 def get_pg_config():
     from mios_db_login import login
@@ -89,9 +132,10 @@ def main():
             with conn.cursor() as cur:
                 log.info("Connected to database. Starting seeding...")
 
+                public = without_secrets(data)
                 sys_sections = ["ports", "ai", "routing", "pgvector", "a2a", "mcp", "observability", "sandbox", "security", "agent_passport", "agent_pipe"]
                 for sec in sys_sections:
-                    sec_data = data.get(sec) or {}
+                    sec_data = public.get(sec) or {}
                     if not isinstance(sec_data, dict):
                         continue
                     for k, val in sec_data.items():
@@ -119,22 +163,15 @@ def main():
                     (json.dumps(defaults),)
                 )
 
-                kv_sections = get_seeded_sections(data)
-                for sec in kv_sections:
-                    sec_data = data.get(sec) or {}
-                    if not isinstance(sec_data, dict):
-                        continue
-                    for k, val in sec_data.items():
-                        if sec == "routing" and k == "domains":
-                            continue
-                        cur.execute(
-                            """
-                            INSERT INTO config_kv (scope, key, value, layer, description)
-                            VALUES (%s, %s, %s, 0, %s)
-                            ON CONFLICT (scope, key, layer) DO UPDATE SET value = EXCLUDED.value;
-                            """,
-                            (sec, k, json.dumps(val), f"Vendor default for {sec}.{k}")
-                        )
+                for sec, k, val in config_kv_rows(data):
+                    cur.execute(
+                        """
+                        INSERT INTO config_kv (scope, key, value, layer, description)
+                        VALUES (%s, %s, %s, 0, %s)
+                        ON CONFLICT (scope, key, layer) DO UPDATE SET value = EXCLUDED.value;
+                        """,
+                        (sec, k, val, f"Vendor default for {sec}.{k}")
+                    )
                 log.info("config_kv seeded.")
 
                 verbs = data.get("verbs") or {}

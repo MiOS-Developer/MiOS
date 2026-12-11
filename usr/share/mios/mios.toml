@@ -281,6 +281,9 @@ ProtectSystem = "strict"
 ReadWritePaths = "/etc/mios"
 PrivateTmp = "yes"
 
+[units."mios-mesh-lanes.service".Install]
+comment = "# No WantedBy: started only by mios-mesh-lanes.timer (WantedBy=timers.target); never enabled on its own."
+
 [units."mios-mesh-lanes.timer".Unit]
 comment = "# AI-hint: Re-runs mios-mesh-lanes so the AI lanes follow the machines that join and leave the tailnet.\n# AI-related: mios-mesh-lanes.service, timers.target"
 Description = "Periodic 'MiOS' AI lane discovery"
@@ -717,6 +720,8 @@ EnvironmentFile = "-/etc/locale.conf"
 ExecReload = "/bin/kill -SIGHUP $MAINPID"
 KeyringMode = "shared"
 TemporaryFileSystem = "/run/systemd/seats:ro"
+[units."mios-gdm-remote.service".Install]
+comment = "# No WantedBy: started per boot by mios-rdp gnome (mios-rdp-gnome.service), never enabled; preset disables it."
 
 # The headless GNOME shells of a remote login (the GDM greeter and each signed-in session) on a
 # WSL guest: no KMS and no GPU of its own, so they render surfaceless on llvmpipe, and without
@@ -1273,6 +1278,18 @@ api_require_auth     = false
 api_caller_keys_path = "/etc/mios/ai/v1/caller-keys.json"
 
 principal_bind_mode  = "audit"
+
+# Who may call agent-pipe from another machine (usr/lib/mios/agent-pipe/mios_pipe/auth.py, TailnetSignIn). Loopback and
+# this machine's own programs keep [security.local_callers]. Everything else, through the tailnet or any wider bind, is
+# refused (401) unless it carries a Portal / [shared_login] session, which always counts, or one of these proofs:
+#   "caller_key" -- a bearer from api_caller_keys_path (or the backend key);
+#   "whois"      -- the device the local tailscaled names for the caller's address (LocalAPI whois through
+#                   tailscaled_socket) is in the lists below. A Tailscale-User-* header is never read: only the address
+#                   counts, and an address behind a proxy only when the kernel says the proxy is tailscaled itself.
+offbox_accept       = ["caller_key", "whois"]
+tailnet_allow_users = []   # login names (user@example.com) whose untagged devices are let in; empty = none
+tailnet_allow_tags  = []   # node tags ("tag:mios-admin") whose devices are let in; a tagged device never counts as its user
+tailscaled_socket   = "/run/tailscale/tailscaled.sock"
 
 firewall_high_privilege_verbs = [
     "service_restart",
@@ -2029,7 +2046,7 @@ groups = [
   { id = "agents-and-tools", label = "Agents and tools", text = "What agents may do, how they work together and what they may spend.", applies = "after the next restart", tables = ["agents", "agent_pipe", "agent_cli", "gateway", "mcp", "a2a", "gossip", "hermes", "dispatch", "routing", "verbs", "recipes", "skills", "hitl", "computer_use", "os_control", "code_mode", "aci", "dci", "sandbox", "worker_tools", "refine", "planner", "polish", "council", "consensus", "reflect", "daemon", "selfimprove", "cost", "slo", "sched", "scheduler", "admission", "budget", "reliability", "frontier", "drift_monitor", "orchestration", "open_terminal", "run_template", "tasks", "pipeline", "converge"] },
   { id = "programs", label = "Apps and services", text = "Programs, the services MiOS runs and where they answer.", applies = "after the next restart", tables = ["apps", "flatpak", "browser", "aliases", "mios-find", "quadlets", "services", "containers", "pods", "images", "cockpit", "guacamole", "streaming", "ide", "workspace", "ttyd", "ports", "urls"] },
   { id = "networking", label = "Network", text = "Tailscale, the firewall, names and addresses.", applies = "after the next restart", tables = ["network", "networks", "tailscale", "headscale", "management_mesh", "firewall", "adguard", "k3s"] },
-  { id = "remote-access", label = "Remote access and terminals", text = "Remote desktops, shared sessions and terminals.", applies = "after the next restart", tables = ["remote", "enhanced_session", "terminal", "shell_session", "powershell"] },
+  { id = "remote-access", label = "Remote access and terminals", text = "Remote desktops, shared sessions and terminals.", applies = "after the next restart", tables = ["remote", "enhanced_session", "terminal", "shell_session", "powershell", "nanokvm"] },
   { id = "this-machine", label = "This machine", text = "Hardware, power, storage, starting up and virtual machines.", applies = "after the next restart", tables = ["host", "system", "hardware", "metal", "power", "node", "blade", "blades", "boot", "kargs", "storage", "virt", "vm", "psi", "logging", "observability", "greenboot", "paths", "env"] },
   { id = "protection", label = "Security", text = "Protection, approvals, encryption and what is recorded.", applies = "after the next restart", tables = ["security", "compliance", "audit", "verity", "uki"] },
   { id = "windows-setup", label = "Windows", text = "Windows machines, WSL and setting up Windows without questions.", applies = "the next time the Windows setup runs", tables = ["windows", "wsl2", "autounattend", "bootstrap", "preflight", "install_phases"] },
@@ -2305,8 +2322,8 @@ fields = [
   { key = "agent_pipe.stream_keepalive_s", label = "Chat stream keepalive interval (seconds)", min = 1 },
   { key = "agent_pipe.enable", text = "Master toggle" },
   { key = "ttyd.enable", text = "Master toggle" },
-  { key = "tailscale.serve.routes.ttyd_bash.enabled", label = "Phone access over Tailscale HTTPS", text = "Tailnet-only, not public; needs tailscale.serve.enabled; login = ttyd's own auth_pass below, never the [identity] credential -- refused until auth_pass is set" },
-  { key = "ttyd.auth_pass", text = "Ttyd's own login, never the one above: it sits on ttyd's command line, so a value equal to any other credential is refused; empty = a generated secret only root can read" },
+  { key = "tailscale.serve.routes.ttyd_bash.enabled", label = "Phone access over Tailscale HTTPS", text = "Leave off: the web terminals take no login of their own -- they sit on a private socket only the Portal opens, so the Portal login is their login; reach them in the Portal (the tailnet name ttyd leads there)" },
+  { key = "ttyd.auth_pass", text = "Only for a ttyd somebody starts by hand; the web terminals take no password (private socket, behind the Portal login). A value equal to any other credential is refused; empty = a generated secret only root can read" },
   { key = "ttyd.ssl_cert", text = "PEM path; empty = http" },
   { key = "ttyd.ssl_key", text = "PEM path; empty = http" },
   { key = "ttyd.powershell_shell", text = "Override" },
@@ -3115,6 +3132,7 @@ fields = [
   { key = "packages.remote-desktop", text = "xrdp + wayvnc: RDP (Windows App on iOS/Android) into the live Hyprland session ([remote.rdp])" },
   { key = "packages.gaming", text = "gamemode, vulkan-tools (base gaming utilities)" },
   { key = "packages.steam", text = "Steam + Proton + Wine + Lutris + gamescope (SteamOS surface)" },
+  { key = "packages.xbox", text = "Xbox peripherals: xone (USB + Wireless Adapter), xpadneo (Bluetooth), xpad-noone (Xbox 360)" },
   { key = "packages.bloat", text = "gnome-tour, malcontent, PackageKit (intentionally bloat; opt-in only)" },
   { key = "deployment.target_anaconda_iso", label = "Anaconda-based installer ISO (Fedora-style)" },
   { key = "deployment.target_vmdk", label = "VirtualBox / VMware" },
@@ -3325,6 +3343,84 @@ kind      = "ingress"
 workload  = "open-webui"
 namespace = "default"
 port_key  = "open_webui"
+
+# [k3s.manifests] -- how `mios-gen k3s` renders [k3s.workloads.*] (ADR-0031 decisions 3 and 5).
+# One file per workload lands in output_dir: a Deployment, a ClusterIP Service and a
+# PodDisruptionBudget. The [generation.sync] step k3s.workloads regenerates it and CI fails on a
+# diff. Nothing here is applied yet: migration (decision 7) turns a workload on only after its
+# Quadlet is off on that node. output_dir stays outside usr/share/mios/k3s (and its k3s-manifests
+# alias): an older /etc mios-k3s.container hands that tree to K3s, which would apply these files
+# beside the running Quadlets.
+#   not_ready_toleration_s / unreachable_toleration_s -- how long a Pod stays bound to a node
+#     Kubernetes marks not-ready or unreachable before it is evicted (upstream default 300).
+#   spread_when_unsatisfiable -- DoNotSchedule keeps replicas on different nodes; a one-node
+#     cluster leaves the extra replica Pending. ScheduleAnyway lets them share a node.
+#   pdb_min_available -- replicas a voluntary drain must leave running; replicas must exceed it.
+[k3s.manifests]
+output_dir                = "usr/share/mios/k3s-workloads"
+namespace                 = "mios"
+not_ready_toleration_s    = 30
+unreachable_toleration_s  = 30
+spread_when_unsatisfiable = "DoNotSchedule"
+pdb_min_available         = 1
+
+# [k3s.workloads.<name>] -- one k3s workload, rendered by `mios-gen k3s` (ADR-0031 decision 5).
+#   class             K (k3s, guest-plane), B (per-Blade, hardware-bound) or S (singleton with
+#                     election). Only K with data = "replicate" is rendered today; B is never a
+#                     k3s workload and S / data = "pin" (stateful) are refused until rendered.
+#   replicas          Deployment replicas; spread across kubernetes.io/hostname.
+#   data              replicate (stateless or application-replicated) | pin (one node + backups).
+#   memory_mib        memory request and limit per replica, MiB. Initial budgets, not measured.
+#   image_key         dotted SSOT key holding the image reference (e.g. image.sidecars.open_webui).
+#                     "" = no OCI image exists yet: the workload is declared but not rendered.
+#   port_key          the [ports] key the ClusterIP Service publishes (stack_id offset applied).
+#   container         the [containers.<c>] Quadlet the workload replaces; read only when rendered.
+#   listen_env        the Environment entry of that Quadlet that sets its listen port (Open WebUI:
+#                     PORT). It is copied into the Pod with MIOS_PORTS_* expanded, its port is the
+#                     containerPort, and the Quadlet's Exec, if any, becomes the container args.
+#   tailscale_service the [tailscale.services] name that fronts it (recorded as an annotation;
+#                     publishing is the Tailscale operator's job, decision 4).
+# portal and ttyd are served today by host units (agent-pipe's venv, the host ttyd binary) and
+# have no OCI image, so their image_key stays empty until one exists (ADR-0031 consequences).
+[k3s.workloads.portal]
+class             = "K"
+replicas          = 2
+data              = "replicate"
+memory_mib        = 512
+image_key         = ""
+port_key          = "portal_tailnet"
+tailscale_service = "portal"
+
+[k3s.workloads.open-webui]
+class             = "K"
+replicas          = 2
+data              = "replicate"
+memory_mib        = 2048
+image_key         = "image.sidecars.open_webui"
+port_key          = "open_webui"
+container         = "mios-open-webui"
+listen_env        = "PORT"
+tailscale_service = "open-webui"
+
+[k3s.workloads.code-server]
+class             = "K"
+replicas          = 2
+data              = "replicate"
+memory_mib        = 2048
+image_key         = "image.sidecars.code_server"
+port_key          = "code_server"
+container         = "mios-code-server"
+listen_env        = "BIND_ADDR"
+tailscale_service = "code-server"
+
+[k3s.workloads.ttyd]
+class             = "K"
+replicas          = 2
+data              = "replicate"
+memory_mib        = 128
+image_key         = ""
+port_key          = "ttyd_bash"
+tailscale_service = "ttyd"
 
 # [network.vpn] -- mios-vpn-killswitch.service, the nftables VPN kill switch.
 # killswitch is an opt-in. When it is true, from the next boot every egress that is
@@ -7153,6 +7249,12 @@ global_menu = true
 compact_height_ratio = 0.618   # compact-mode tab popout height as a fraction of the window (golden ratio), vertically centred
 ai_sidebar_width_px  = 380     # right AI chat sidebar width when revealed (mios.zen.ai-sidebar.autohide)
 ai_sidebar_peek_px   = 6       # visible edge strip of the hidden AI sidebar; hover it to slide the panel in
+# The Windows Portal App: Zen ([browser_ai].package) with the MiOS Portal's chrome -- the same panels, glass, terminal, fill
+# mode and page contract as the Portal build, from the same file ([dotfiles.registry.portal-autoconfig]). The installer
+# copies src/mios-portal/install/mios-autoconfig.cfg ([bootstrap.sync]) into Zen's install folder as autoconfig_file and
+# names it in defaults/pref/autoconfig.js: general.config.filename = autoconfig_file, general.config.obscure_value = 0,
+# general.config.sandbox_enabled = false.
+autoconfig_file      = "mios-zen-autoconfig.cfg"
 
 [browser.flags.firefox]
 tab          = "--new-tab"
@@ -10339,6 +10441,71 @@ max_devices = 4                     # redirected devices per session, 1..16
 #                                        '+' '/' '=' percent-encoded
 # `mios-gen guacamole-url --host <host> --session <session>` prints it from the SSOT alone.
 # ----------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
+# NanoKVM console devices and their AI Mode panel (Sipeed's Computer Use Agent,
+# /kvmapp/cua on the device). A NanoKVM is a MiOS Node of role "device"
+# ([[remote.sessions.roles]]), not a MiOS image, so it cannot read this overlay
+# itself: /usr/libexec/mios/mios-nanokvm-render resolves this table against the
+# layered SSOT and the tailnet view (tailscale status --json) into the device's
+# /etc/mios/nanokvm-ai.json, which the panel reads for every value it uses.
+# Endpoint entries, tried in order (first that answers GET /models wins):
+#   "svc:<name>"   the Tailscale Service, https://<name>.<tailnet>/v1
+#   "<port key>"   http://<tailnet address>:[ports].<key>/v1 on every online peer
+#                  matching [tailscale.ai_lanes].hosts (Blades first)
+# Empty vision_model / chat_model mean [ai].vision_grounding_model / [ai].agent_model.
+# vision_fallback_allowed: Operate may use the non-MiOS provider kept on the
+# device only (never in this file) while no endpoint serves the vision model;
+# operator decision 2026-12-10, temporary. false removes it at the next render.
+# ----------------------------------------------------------------------------
+[nanokvm]
+enabled = true
+devices = ["mios-nanokvm-pro"]            # tailnet host names of the NanoKVMs to render for
+ssh_user = "root"                         # the device's own account (no MiOS users exist there)
+config_path = "/etc/mios/nanokvm-ai.json" # where the rendered file lands on the device
+
+[nanokvm.ai_mode]
+title = "MiOS AI Mode"
+port = 5000
+auth = true                               # single-user token, as the device app ships
+service = "cua.service"
+endpoints = ["svc:ai", "agent_pipe", "llm_light"]
+lane_tags = ["tag:mios-blade", "tag:mios-dev"]   # peers whose lanes are tried (cloud/agent nodes are not lanes)
+vision_model = ""
+chat_model = ""
+img_keep_n = 3
+max_rounds = 20
+theme = "colors"                          # the SSOT table its colours come from
+vision_fallback_allowed = true
+# The panel's tiled panes. Geometry (radii, gaps, margins, bar and control heights, corner curve, glass, blur,
+# shadow, font) is NOT set here: mios-nanokvm-render takes it from the design language ([theme.shell],
+# [desktop.hyprland.config.decoration], [desktop.hyprland.placement]) so the panel matches every MiOS window.
+[nanokvm.ai_mode.layout]
+background = "desktop"                  # the KVM desktop fills the page behind the panel (screenshot tool frames)
+panes = ["chat", "controls"]             # inside the ONE floating glass panel; drag, resize, snap (edges, halves, corners)
+arrangement = "float"                    # "float" (one floating glass panel over the desktop) | "tile" (panel docked to a side)
+preview_interval_ms = 1000               # desktop background refresh; frames come from the KVM's MCP screenshot tool (~1-1.7 s each,
+                                         # measured 2026-12-10, calls serialized), never the video stream, so the viewer never stutters.
+screenshot_quality = 60                  # JPEG quality asked of the screenshot tool (1..100); 60 = ~49 KB at 1920x1080
+# split_ratio: chat share of the panel; unset = 1 / [desktop.hyprland.placement].aspect (the MiOS window ratio)
+# min_pane_px: unset = 10 x [theme.shell].top_height_px;  snap_px: unset = 2 x [theme.shell].edge_margin_px
+
+# The AI Mode terminal panel is a THIN CLIENT to a MiOS node (operator decision 2026-12-11): the KVM holds its own
+# mesh SSH key (identity; the private key never leaves the device) and opens ONE ssh session to a node's terminal
+# entry. An external SSH terminal there follows the node's [terminal.remote_login] policy (tuigreet over real PAM),
+# so the operator signs in on the node with the shared login and gets the same tmux-os sessions as every MiOS host.
+# The KVM never runs a local shell for the page, and never runs mios-node. Each node authorizes the KVM's public
+# key for `user` with a forced command (command=..., restrict, pty), so the key alone opens only the sign-in.
+[nanokvm.ai_mode.terminal]
+enabled = true
+nodes = ["mios-b550"]                    # host names; empty = the online AI lane hosts (as for the Portal links), Blades first. X570 MiOS-DEV has no mesh sshd for mios-editor yet
+user = "mios-editor"                     # unprivileged account on the node that owns the KVM key's forced command
+port = 0                                 # 0 = [terminal.sessions].ssh_port (the MiOS mesh sshd)
+command = ["/usr/libexec/mios/mios-terminal"]  # the node's terminal entry (it runs the remote login first)
+identity = "/etc/mios/nanokvm-term/id_ed25519"       # on the KVM, mode 600, generated there
+known_hosts = "/etc/mios/nanokvm-term/known_hosts"   # on the KVM; the nodes' host keys
+host_key_policy = "accept-new"           # "yes" (pinned known_hosts only) | "accept-new" (trust a node's key on first use)
+connect_timeout_s = 5
+
 [guacamole]
 connections         = true               # false = render no connections (the login still renders)
 runtime_dir         = "mios-guacamole"   # /run/<runtime_dir>: the Quadlet's RuntimeDirectory= and the rendered template
@@ -11235,7 +11402,7 @@ sections = [
     "gnome", "gnome-core-apps", "phosh",
     "ai", "k3s", "k3s-selinux-build", "cockpit-plugins-build",
     "sbom-tools", "uki", "self-build", "network-discovery", "updater",
-    "wintools", "gaming", "steam", "nut", "ceph", "freeipa", "ha",
+    "wintools", "gaming", "steam", "xbox", "nut", "ceph", "freeipa", "ha",
     "looking-glass-build", "android", "wayvnc-build",
 ]
 
@@ -11857,6 +12024,24 @@ pkgs = [
     "vkBasalt",               # post-processing (sharpening, AO); dnf matches the name's case
     "goverlay",               # GUI for mangohud / vkBasalt config
     "protontricks",           # winetricks for Steam-installed games
+]
+
+# Xbox peripherals, built as akmods from Terra for the image kernel by automation/20-hardware.sh.
+#   xone       -- Xbox One / Series controllers over USB and the Xbox Wireless Adapter (dongle), incl.
+#                 headsets and chatpads through it. Its modprobe.d blacklists the in-kernel xpad and
+#                 mt76x2u (the 2nd-gen adapter's USB id is otherwise claimed by that Wi-Fi driver).
+#   xpadneo    -- Xbox One / Series controllers over Bluetooth (rumble, battery, button mapping).
+#   xpad-noone -- xpad without the Xbox One devices, so Xbox 360 / original pads keep working.
+[packages.xbox]
+enable = true   # default ON; toggle via /configurator.html (configurator.packages.<section>.enable)
+pkgs = [
+    "akmod-xone",
+    "xone",
+    "xone-firmware",
+    "akmod-xpadneo",
+    "xpadneo",
+    "akmod-xpad-noone",
+    "xpad-noone",
 ]
 
 # ShaderGlass overlay ([desktop.shaderglass]): Wine (Fedora's WoW64 build) and DXVK for its Direct3D 11 renderer,
@@ -20650,6 +20835,27 @@ label              = "MiOS-Repo"
 [field.data_partition]
 label              = "MiOS-Data"
 min_disk_gb        = 512
+# The OCI image archive inside the MiOS-Data volume, relative to its root. The stager
+# (installation/mios-common.{sh,ps1}) writes it here and tools/install.sh reads it from here
+# first; media staged before this key existed still carry <MiOS-Repo>/mios-latest.tar.
+image_archive      = "images/mios-latest.tar"
+
+# Offline package mirrors inside the MiOS-Data volume (ADR-0008 D4, task_241). `stage` and
+# `update` (installation/mios-common.{sh,ps1}) fill each enabled mirror into its <name>_dir,
+# relative to the MiOS-Data root, from this file's own lists, and stamp its status and count
+# into MiOS-Data/manifest.json:
+#   dnf     -- the enabled [packages].sections (with requires_sections): dnf download
+#              --resolve --alldeps, then createrepo_c
+#   flatpak -- [desktop].flatpaks (a "remote:" prefix is dropped): flatpak create-usb
+#   pip     -- the files [packages.ai].python_requirements names: pip download -d
+# A missing tool, list or key is a named skip in the manifest, never a failed stage.
+[field.mirrors]
+dnf_enable         = true
+dnf_dir            = "dnf"
+flatpak_enable     = true
+flatpak_dir        = "flatpak"
+pip_enable         = true
+pip_dir            = "pip"
 
 # The memory test: `installation/field-image.sh memtest` writes it as a small image of its
 # own, `field-image.sh build` adds it to the field drive. The EFI program is taken from
@@ -21813,100 +22019,18 @@ exempt = [
   "check_resolver_shell_equivalence",
   # Template validator: meta-conformance engine requires full template hierarchy.
   "check_template_self_conformance",
-  # Agent schema: requires external jsonschema validator toolchain.
-  "check_agent_schema",
-  # AI manifest: requires live AI plane model specification.
-  "check_ai_manifest",
-  # BIB rootfs policy: requires container disk-image build context.
-  "check_bib_rootfs_label_policy",
-  # Blade dropins: requires blade hardware profile dropin generator.
-  "check_blade_dropins",
-  # Canonical bools: requires strict TOML boolean parser state.
-  "check_canonical_bools",
-  # Capability manifest: requires full verb/recipe capability tree.
-  "check_capability_manifest",
-  # CephFS SSOT: requires Ceph cluster storage configuration context.
-  "check_cephfs_ssot",
-  # CLI SQL safety: requires static code scanner across libexec CLIs.
-  "check_cli_sql_safety",
-  # Container ports: requires container network port mapping definitions.
-  "check_container_ports",
-  # Converge SSOT: requires state convergence engine runtime.
-  "check_converge_ssot",
-  # Coordination hygiene: requires multi-node cluster coordination config.
+  # Coordination hygiene: no shell negative yet. tasks.jsonl on main does not rebuild
+  # AGY-TASKS.md (mios-task: task_2115 slice overlaps the one before it), so the
+  # check is red on an unplanted copy and a plant would prove nothing.
   "check_coordination_hygiene",
-  # DAG integrity: requires full component dependency graph context.
-  "check_dag_integrity",
-  # Dotfiles projection: requires user home dotfiles projection tree.
-  "check_dotfiles_projection",
-  # Drift build catalog: requires build catalog generator context.
-  "check_drift_build_catalog",
-  # Drift projection: requires SSOT projection matrix context.
-  "check_drift_projection",
-  # Egress firewall: requires nftables egress rule generator context.
-  "check_egress_firewall",
-  # Flatpak overrides: requires the native mios-gen render-flatpak-overrides projection.
-  "check_flatpak_overrides",
-  # ETC duplicates: requires system configuration file deduplication scanner.
-  "check_etc_duplicates",
-  # Fluff tokens: requires token hygiene scanner.
-  "check_fluff_tokens",
-  # Gate index: requires full fitness function gate registry index.
-  "check_gate_index",
-  # Globals image parity: requires container image SSOT reference parity.
-  "check_globals_image_parity",
-  # Globals ports: requires global port allocation registry.
-  "check_globals_ports",
-  # Greenboot healthcheck: requires ostree/bootc deployment environment.
-  "check_greenboot",
-  # Greenboot enablement: requires systemd service enablement state.
-  "check_greenboot_enablement",
-  # Hint coverage: requires AI hint comment static analyzer.
-  "check_hint_coverage",
-  # Hummingbird: requires hummingbird mesh network topology context.
-  "check_hummingbird",
-  # Kargs projection: requires kernel argument rendering context.
-  "check_kargs_projection",
-  # Module boundary: requires module isolation boundary analyzer.
-  "check_module_boundary",
   # Negative test coverage: meta-ratchet verifying negative test coverage.
   "check_negative_test_coverage",
-  # No bare port literals: requires raw port literal static scanner.
-  "check_no_bare_port_literals",
   # No hardcode: requires hardcoded version/URL static scanner.
   "check_no_hardcode",
-  # Pod quadlets: requires quadlet systemd container generator context.
-  "check_pod_quadlets",
-  # Python lint: requires flake8/black static analyzer toolchain.
-  "check_python_lint",
-  # Raw TOML readers: requires raw TOML reader prohibition scanner.
-  "check_raw_toml_readers",
-  # RBAC tiers: requires role-based access control definition tree.
-  "check_rbac_tiers",
-  # Resolver twin parity: requires dual-resolver parity validator.
-  "check_resolver_twin_parity",
-  # Retired models: requires model deprecation catalog.
-  "check_retired_models",
-  # Structured logs: requires structured log JSON schema validator.
-  "check_structured",
-  # Surface parity: requires multi-surface configuration projection.
-  "check_surface_parity",
   # Template conformance: requires template conformance validator.
   "check_template_conformance",
-  # Unwired modules: requires unwired component detector.
-  "check_unwired_modules",
-  # Userenv parity: requires shell user environment parity validator.
-  "check_userenv_parity",
-  # Unit security: requires systemd unit security analyzer.
-  "check_unit_security",
   # Var closure: requires variable closure scope analyzer.
-  "check_var_closure",
-  # Vendor URLs: requires vendor URL fetch integrity scanner.
-  "check_vendor_urls",
-  # Verb backends: requires verb backend implementation mapper.
-  "check_verb_backends",
-  # Static linkage: requires built Linux musl ELF binaries.
-  "check_static_linkage"
+  "check_var_closure"
 ]
 
 # ----------------------------------------------------------------------------
@@ -22952,6 +23076,14 @@ panel_pinned_gap_px  = 2                # what is left free around a pinned pane
 panel_page_min_px    = 400              # the chat is below a page that would be narrower than this beside it
 panel_page_renew_ms  = 1000             # after a change in the page, what a pinned panel shows of it is this old at most; a page at rest is looked at less often
 panel_page_light_pct = 45               # the lightest a page is seen through a panel: its text stays readable over a white page
+term_enabled         = true             # a terminal panel along the bottom edge, under the page and between the tab and chat panels; shown like them at the bottom edge (panel_reveal_px)
+term_share           = 0.382            # its height, as a share of the window's (the golden split, as the chat below the page)
+term_min_height_px   = 160              # it keeps a few rows of text in a low window
+term_port_key        = "ttyd_bash"      # the [ports] key of the web terminal it shows, through the Portal's own terminal page (the Portal login is its login)
+term_port_key_windows = "ttyd_powershell" # the same on Windows (the Windows Portal App, [browser.zen].autoconfig_file): the PowerShell terminal
+fill_mode_default    = false            # true: a new window starts in fill mode -- the page fills the window and every panel floats over it, shown at its edge; the person's choice is kept after that
+fill_key             = "Ctrl+Alt+F"     # turns fill mode on and off; also in the tab panel's footer
+panel_resizable      = true             # a panel is resized by dragging its inner edge (a strip [theme.shell].inset_px wide), pinned or floating: never under its *_min_* size, the page keeps panel_page_min_px (panel_min_height_px upright); it snaps to the golden split and the window halves within 2 x edge_margin_px, a double click gives the golden split back, and the size is kept (mios.portal.size.*)
 uidensity            = 1                # browser.uidensity: 1 = compact
 hide_window_controls = true             # mios.portal.hide-window-controls: window controls are the shell's
 transparent_content  = true             # browser.tabs.allow_transparent_browser: pages composite over the glass
@@ -23087,6 +23219,9 @@ mirror_files = [
   # Get-MiOS.ps1's web-entry and failure-diagnostics regressions run in both repos' CI.
   "tests/test_getmios_failure_diagnostics.ps1",
   "tests/test_getmios_web_entry.ps1",
+  # The Portal's chrome ([dotfiles.registry.portal-autoconfig]) is the Windows Portal App's too: the file finds out at run
+  # time that it is in Zen. src/install-host-tools.ps1 copies it into Zen's install folder as [browser.zen].autoconfig_file.
+  "src/mios-portal/install/mios-autoconfig.cfg",
 ]
 
 # SSOT tables mirrored into bootstrap's root mios.toml.
@@ -23137,7 +23272,8 @@ not_mirrored = [
 # EVERY tracked file, dependencies included (ADR-0030). Shrink-only, really: it is no longer
 # exempt in [drift.generated_ceilings]. ratchet-direction compares it with main's tree count.
 # drain goal: 3250 (floor before the step-16 re-baseline)
-max_tracked_files = 4397
+# Raised to main's measured count (git ls-files) by operator decision 2026-12-11.
+max_tracked_files = 4684
 # The sister repo mios-bootstrap's own count (ADR-0030: 500 EACH per repo). Shrink-only.
 # drain goal: 201 (floor before the step-16 re-baseline)
 max_bootstrap_files = 224
@@ -23359,7 +23495,9 @@ max_leaked_fixtures = 0
 # measured gap it never enforced: write a test, lower the number.
 # 48 -> 47: four new two-sided tests, less five the tightened
 # argument-position coverage predicate correctly re-counted.
-max_checks_without_negative = 44
+# 44 -> 31: nine new shell negatives (wave 9), four stale counts dropped.
+# 31 -> 14: seventeen new shell negatives (HOLLOW-01 batch 3).
+max_checks_without_negative = 14
 
 [ci.smoke]
 # Minutes the smoke-test image build may run. GitHub stops a hosted-runner job at six
@@ -23500,6 +23638,7 @@ unit = [
     "tests/test-code-server-bake.py",
     "tests/test-machine-os-mirror.py",
     "tests/test-cloud-overlay.py",
+    "tests/test-codespaces-profile.py",
     "tests/test-quadlet-state-mounts.py",
     "tests/test-swarm-pack-arming.sh",
     "tests/test-hardware-target-profiling.sh",
@@ -23577,7 +23716,6 @@ unit = [
     "tests/test-db.py",
     "tests/test-storage-ceph.py",
     "tests/test-looking-glass.py",
-    "tests/test-cat-launcher.py",
     "tests/test-windows-driver-pack.py",
     "tests/test-wallpaper-service.py",
     "tests/test-agent-pipe-scheduling.py",
@@ -23752,6 +23890,7 @@ unit = [
     "tests/test-portal-probe.py",
     "tests/test-portal-home.sh",
     "tests/test-portal-settings.py",
+    "tests/test-portal-terminal-init.py",
     "tools/test_configurator_security.py",
     "tests/test-credential-ssot.py",
     "tests/test-build-github-secret.py",
@@ -23903,9 +24042,11 @@ unit = [
     "tests/test-self-heal.py",
     "tests/test-sysview-process.py",
     "tests/test-owui-preload-context.py",
+    "tests/test-mios-compact-owui.py",
     "tests/test-ai-tool-catalogue.py",
     "tests/test-arm-blade-ssh-proot.py",
     "tests/test-desktop-session-features.py",
+    "tests/test-nanokvm-render.py",
 ]
 # Fitness functions over the whole tree. Slowest, so they run last.
 gate = [
@@ -24412,12 +24553,13 @@ replaces = [
   "usr/libexec/mios/ux/tmux_theme.py",
   "usr/libexec/mios/ux/btop_theme.py",
   "usr/libexec/mios/ux/fastfetch_gen.py",
+  "tools/sync-dotfiles.py",
 ]
 scope = [
   "usr/libexec/mios/win/*.py",
   "usr/libexec/mios/ux/theme_sync.py",
   "usr/libexec/mios/ux/editor_config_gen.py", "usr/libexec/mios/ux/wm_config_gen.py",
-  "tools/lib/generate-sbom.py", "tools/sync-dotfiles.py",
+  "tools/lib/generate-sbom.py",
   "usr/libexec/mios/config/nix_project.py", "usr/libexec/mios/mios-ai-metadata.py",
   "usr/libexec/mios/win/xbox/answer.py", "usr/libexec/mios/win/xbox/render_spec.py",
   "usr/libexec/mios/win/xbox/capture.py",
@@ -24436,7 +24578,7 @@ scope = [
   "tools/refresh-env.py",
   "usr/lib/mios/userenv.sh", "usr/lib/mios/paths.sh", "automation/lib/globals.ps1",
   "usr/lib/mios/mios_credentials.py", "usr/lib/mios/mios_db_config.py", "usr/lib/mios/mios_db_login.py",
-  "usr/lib/mios/mios_env.py",
+  "usr/lib/mios/mios_env.py", "usr/lib/mios/mios_access.py",
   "usr/libexec/mios/materialize-config-toml.py", "usr/libexec/mios/materialize-user-config.py",
   "usr/libexec/mios/seed-db-config.py", "usr/libexec/mios/cfg/drift_reconciler.py",
 ]
@@ -24461,7 +24603,7 @@ scope = [
   "usr/libexec/mios/ux/diff_auditor.py", "usr/libexec/mios/ux/focus_audio.py",
   "usr/libexec/mios/ux/gnome_extension.py", "usr/libexec/mios/ux/font_scaler.py",
   "usr/lib/mios/mios_mcp_federation.py", "usr/libexec/mios/mcp/sandbox.py",
-  "usr/lib/mios/mios_oscontrol_client.py",
+  "usr/lib/mios/mios_oscontrol_client.py", "usr/lib/mios/mios_callers.py",
   "usr/lib/mios/ipc/varlink_activator.py", "usr/libexec/mios/ipc/shm_ring.py",
   "usr/libexec/mios/telemetry/log_archiver.py", "usr/libexec/mios/gpu_arbiter.py",
   "usr/libexec/mios/app/snapshot.py", "usr/libexec/mios/containers/native_storage.py",
@@ -24503,6 +24645,7 @@ scope = [
   "tools/rtx4090-vfio-configurator.sh", "tools/vm-cpu-pin-manager.sh",
   "usr/libexec/mios/vfio/setup-looking-glass.py",
   "usr/libexec/mios/automation/35-xrdp-enhanced-session.sh",
+  "usr/lib/mios/selinux-rdp.sh",
   "usr/share/mios/windows/build/MiOS-Xbox.Provision.ps1",
   "usr/share/mios/windows/xbox/mios-gpu-driver.ps1",
   "usr/share/mios/windows/mios-looking-glass-idd.ps1",
@@ -24530,7 +24673,7 @@ scope = [
   "usr/share/mios/windows/mios-wsl-keepalive.ps1",
   "usr/share/mios/windows/mios-wsl-session-task.ps1",
   "automation/mios-build-builder.ps1", "tools/compile-dashboard-binary.py",
-  "tools/lib/ci-runtime.sh", "tools/mios-upstream-monitor.sh",
+  "tools/lib/ci-runtime.sh", "tools/stage-portal.sh", "tools/mios-upstream-monitor.sh",
   "tools/sign-powershell.ps1", "usr/lib/mios/heavy-lock.sh",
   "usr/libexec/mios/materialize-build-ctx.py",
   "usr/libexec/mios/build/liveiso.py", "usr/libexec/mios/boot/fastboot_mgr.py",
@@ -24552,7 +24695,7 @@ binary = "mios-node"
 description = "MiOS edge mesh VPN coordinator and node daemon"
 replaces = []
 scope = [
-  "usr/lib/mios/blade.sh", "usr/libexec/mios/reconcile-blade.py",
+  "usr/lib/mios/blade.sh", "usr/libexec/mios/reconcile-blade.py", "usr/lib/mios/mios_fleet_peers.py",
   "usr/share/mios/windows/mios-tailscale-serve.ps1",
 ]
 
@@ -24563,7 +24706,7 @@ replaces = []
 scope = [
   "usr/share/mios/windows/mios-ai.ps1", "usr/share/mios/windows/mios-native-shell.ps1",
   "usr/share/mios/windows/mios-window-foreground.ps1",
-  "usr/libexec/mios/cat/launcher.py", "usr/libexec/mios/desktop/gpu_terminal.py",
+  "usr/libexec/mios/desktop/gpu_terminal.py",
   "usr/libexec/mios/display/looking_glass.py",
 ]
 crates = ["mios-browser"]
@@ -24730,6 +24873,9 @@ copy = ["etc/wsl.conf", "usr/lib/wsl.conf"]
 [[generation.sync.steps]]
 id = "llamacpp.light-tiers"
 calls = [{ tool = "mios-gen", args = ["light-tiers", "--root", "{root}"] }]
+[[generation.sync.steps]]
+id = "k3s.workloads"
+calls = [{ tool = "mios-gen", args = ["k3s", "--root", "{root}"] }]
 [[generation.sync.steps]]
 id = "udev.usb-storage"
 calls = [{ tool = "mios-gen", args = ["render-usb-storage", "--root", "{root}"] }]
@@ -26259,6 +26405,9 @@ ProtectSystem = "strict"
 ProtectHome = "yes"
 PrivateTmp = "yes"
 
+[units."mios-agent-share-config.service".Install]
+comment = "# No WantedBy: pulled in only by mios-agent-share.service (Requires=); preset disables it on its own."
+
 [units."mios-wsl-early.service".Unit]
 comment = "# AI-hint: Executes /usr/libexec/mios/wsl-early to perform critical WSL2 pre-sysinit fixes, including rshared root and mounting /dev/net/tun and /dev/fuse, enabling subsequent system sandboxing.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' WSL2 pre-sysinit fixups (rshared root + /dev/{net/tun,fuse})"
@@ -26717,6 +26866,7 @@ RestrictRealtime = 'true'
 WantedBy = 'multi-user.target'
 
 [units."mios-llm-distributed.service".Unit]
+comment = "# AI-hint: Proof-gated native distributed llama.cpp server: shared-prepare admits this host's pool (root, ExecStartPre), then mios-gen distributed-inference serve runs the OpenAI-compatible endpoint as the operator account over llama-rpc-server workers.\n# AI-related: usr/share/mios/llamacpp/native/README.md, llama-rpc-server.service, mios-operator-identity.service, mios-shared-inference-proof.service"
 Description = "'MiOS' proof-gated native distributed OpenAI inference"
 Documentation = 'file:///usr/share/mios/llamacpp/native/README.md'
 After = 'network-online.target mios-operator-identity.service llama-rpc-server.service'
@@ -26754,6 +26904,7 @@ TimeoutStopSec = '15s'
 WantedBy = 'multi-user.target'
 
 [units."mios-primary-inference-proof.service".Unit]
+comment = "# AI-hint: Oneshot that proves the native primary llama.cpp process is actually serving (mios-gen distributed-inference primary-proof --apply) and records the proof under /run/mios/inference.\n# AI-related: mios-primary-inference-proof.timer, mios-llm-heavy.service"
 Description = "MiOS actual native primary inference process proof"
 After = 'network-online.target mios-llm-heavy.service'
 ConditionPathExists = '/usr/bin/podman'
@@ -26777,6 +26928,7 @@ TimeoutStartSec = '60s'
 Also = 'mios-primary-inference-proof.timer'
 
 [units."mios-primary-inference-proof.timer".Unit]
+comment = "# AI-hint: Re-runs mios-primary-inference-proof every [ai.engine_policy] primary probe interval so the primary process proof stays current.\n# AI-related: mios-primary-inference-proof.service, timers.target"
 Description = 'Refresh actual primary llama.cpp process proof'
 
 [units."mios-primary-inference-proof.timer".Timer]
@@ -26788,6 +26940,7 @@ Unit = 'mios-primary-inference-proof.service'
 WantedBy = 'timers.target'
 
 [units."mios-shared-inference-proof.service".Unit]
+comment = "# AI-hint: Oneshot that refreshes the root-signed lease for the one admitted shared native inference pool (mios-gen distributed-inference shared-proof --apply), only on a host with a shared binding.\n# AI-related: mios-shared-inference-proof.timer, mios-llm-distributed.service"
 Description = "MiOS root-signed current shared native inference lease"
 After = 'network-online.target mios-llm-distributed.service'
 ConditionPathExists = '/var/lib/mios/distributed-inference/shared-binding.json'
@@ -26811,6 +26964,7 @@ TimeoutStartSec = '55s'
 Also = 'mios-shared-inference-proof.timer'
 
 [units."mios-shared-inference-proof.timer".Unit]
+comment = "# AI-hint: Re-runs mios-shared-inference-proof every [llamacpp.sharing] probe interval so the shared pool lease stays current.\n# AI-related: mios-shared-inference-proof.service, timers.target"
 Description = 'Refresh the one admitted shared native pool lease'
 
 [units."mios-shared-inference-proof.timer".Timer]
@@ -28096,6 +28250,10 @@ Before = 'k3s-agent.service k3s.service mios-k3s.service'
 comment = '# No RemainAfterExit: every k3s unit start that wants this re-runs the projection.'
 Type = 'oneshot'
 ExecStart = '/usr/libexec/mios/mios-k3s-cluster-config'
+
+[units."mios-k3s-cluster-config.service".Install]
+comment = '# Only the k3s units pull this in (they also Wants= it); it never starts on its own at boot.'
+WantedBy = 'k3s.service k3s-agent.service mios-k3s.service'
 
 [units."mios-k3s-master.target".Unit]
 comment = "# AI-hint: Defines the systemd target for a K3s master node role, ensuring the K3s service is active and mutually exclusive with other MiOS node profiles like desktop or headless.\n# AI-doc: usr/share/doc/mios/manual/system.md"
@@ -30023,6 +30181,9 @@ ProtectSystem = "strict"
 ProtectHome = "yes"
 PrivateTmp = "yes"
 ReadWritePaths = "/etc/systemd/system"
+
+[units."mios-operator-identity.service".Install]
+comment = "# No WantedBy: pulled in only by the operator services that Requires= it; preset disables it on its own."
 
 # Authenticated native terminal; credentials and connection are provisioned per host.
 [open_terminal]

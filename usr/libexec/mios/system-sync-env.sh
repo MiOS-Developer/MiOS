@@ -169,7 +169,7 @@ if [[ "$SHOW_SOURCE" -eq 1 ]]; then
     do
         if [[ -r "$layer" ]]; then
             echo "#"
-            cat "$layer"
+            MIOS_TOML='' MIOS_VENDOR_TOML='' MIOS_TOML_ROOT="$_CALLER_ROOT" python3 "$(dirname "${BASH_SOURCE[0]}")/../../lib/mios/mios_toml.py" --redact-toml="$layer" || echo "# <redacted: layer withheld>"
             echo ""
         fi
     done

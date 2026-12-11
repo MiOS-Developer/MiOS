@@ -81,6 +81,20 @@ if [[ $NVIDIA_PRESENT -eq 0 ]]; then
     mios_warn "Sudo akmods"
 fi
 
+# Xbox peripherals ([packages.xbox]): Terra akmods (xone, xpadneo, xpad-noone) built for $KVER.
+# Not fatal, like the NVIDIA fallback: without kernel-devel-$KVER the image ships without them.
+if _in_build_profile "xbox" && _is_section_enabled "xbox"; then
+    [[ -d "/usr/src/kernels/$KVER" ]] || $DNF_BIN "${DNF_SETOPT[@]}" install -y "${DNF_OPTS[@]}" "kernel-devel-$KVER" >/dev/null 2>&1 || true
+    install_packages "xbox"
+    if command -v akmods &>/dev/null && [[ -d "/usr/src/kernels/$KVER" ]]; then
+        akmods --force --kernels "$KVER" 2>&1 | sed 's/^/[akmods] /' || true
+        depmod -a "$KVER" 2>/dev/null || true
+    fi
+    _xbox_mods=""; for _mod in xone_dongle xone_gip hid_xpadneo xpad_noone; do modinfo -k "$KVER" "$_mod" &>/dev/null && _xbox_mods+=" $_mod"; done
+    if [[ -n "$_xbox_mods" ]]; then mios_ok "Xbox modules for $KVER:$_xbox_mods"
+    else mios_warn "No Xbox modules for $KVER (kernel-devel-$KVER missing or akmods failed: /var/cache/akmods/)"; fi
+fi
+
 # The official refresh service owns the canonical NVIDIA specification.
 # Its hardware-owner condition skips VFIO-owned and absent GPUs without
 # treating either state as a failed image build; generation errors remain
