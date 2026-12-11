@@ -4458,6 +4458,8 @@ packages.gaming.enable  MIOS_PACKAGES_GAMING_ENABLE
 packages.gaming.pkgs  MIOS_PACKAGES_GAMING_PKGS
 packages.steam.enable  MIOS_PACKAGES_STEAM_ENABLE
 packages.steam.pkgs  MIOS_PACKAGES_STEAM_PKGS
+packages.xbox.enable  MIOS_PACKAGES_XBOX_ENABLE
+packages.xbox.pkgs  MIOS_PACKAGES_XBOX_PKGS
 packages.shaderglass.enable  MIOS_PACKAGES_SHADERGLASS_ENABLE
 packages.shaderglass.pkgs  MIOS_PACKAGES_SHADERGLASS_PKGS
 packages.guests.enable  MIOS_PACKAGES_GUESTS_ENABLE
@@ -13586,6 +13588,12 @@ field.repo_partition.label  MIOS_FIELD_REPO_PARTITION_LABEL
 field.data_partition.label  MIOS_FIELD_DATA_PARTITION_LABEL
 field.data_partition.min_disk_gb  MIOS_FIELD_DATA_PARTITION_MIN_DISK_GB
 field.data_partition.image_archive  MIOS_FIELD_DATA_PARTITION_IMAGE_ARCHIVE
+field.mirrors.dnf_enable  MIOS_FIELD_MIRRORS_DNF_ENABLE
+field.mirrors.dnf_dir  MIOS_FIELD_MIRRORS_DNF_DIR
+field.mirrors.flatpak_enable  MIOS_FIELD_MIRRORS_FLATPAK_ENABLE
+field.mirrors.flatpak_dir  MIOS_FIELD_MIRRORS_FLATPAK_DIR
+field.mirrors.pip_enable  MIOS_FIELD_MIRRORS_PIP_ENABLE
+field.mirrors.pip_dir  MIOS_FIELD_MIRRORS_PIP_DIR
 field.memtest.version  MIOS_FIELD_MEMTEST_VERSION
 field.memtest.url  MIOS_FIELD_MEMTEST_URL
 field.memtest.sha256  MIOS_FIELD_MEMTEST_SHA256
@@ -14490,6 +14498,7 @@ desktop.portal.gecko.layout.term_min_height_px  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT
 desktop.portal.gecko.layout.term_port_key  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_TERM_PORT_KEY
 desktop.portal.gecko.layout.fill_mode_default  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_FILL_MODE_DEFAULT
 desktop.portal.gecko.layout.fill_key  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_FILL_KEY
+desktop.portal.gecko.layout.panel_resizable  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_PANEL_RESIZABLE
 desktop.portal.gecko.layout.uidensity  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_UIDENSITY
 desktop.portal.gecko.layout.hide_window_controls  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_HIDE_WINDOW_CONTROLS
 desktop.portal.gecko.layout.transparent_content  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_TRANSPARENT_CONTENT

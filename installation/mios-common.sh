@@ -242,6 +242,186 @@ mios_field_image_archive() {
     printf '%s\n' "$rel"
 }
 
+# ADR-0008 D4 / task_241: the offline dnf, flatpak and pip mirrors inside MiOS-Data.
+# Reads [field.mirrors] (<name>_enable, <name>_dir) and the SSOT's own lists, first file that
+# has a key wins (the same per-key overlay as automation/lib/packages.sh):
+#   dnf     -- enabled [packages].sections with their requires_sections closure
+#   flatpak -- [desktop].flatpaks, a "remote:" prefix dropped
+#   pip     -- the files [packages.ai].python_requirements names, found under the source root
+#              or this checkout
+# Writes <plan>/<name>.items (one entry per line) and prints "name<TAB>state<TAB>dir<TAB>reason"
+# per mirror, state run|disabled|skipped. Never defaults a key: a missing one is a named skip.
+MIOS_FIELD_MIRROR_PLAN_PY='
+import os, sys, tomllib
+plan, src_root, repo_root, *files = sys.argv[1:]
+docs = []
+for path in files:
+    try:
+        with open(path, "rb") as stream:
+            docs.append(tomllib.load(stream))
+    except Exception:
+        pass
+MISSING = object()
+def lookup(dotted):
+    for doc in docs:
+        node = doc
+        try:
+            for part in dotted.split("."):
+                node = node[part]
+        except (KeyError, TypeError):
+            continue
+        return node
+    return MISSING
+def rpm_items():
+    sections = lookup("packages.sections")
+    if not isinstance(sections, list):
+        raise ValueError("[packages].sections is not set")
+    out = []
+    def closure(name, trail):
+        if name in trail:
+            raise ValueError("cyclic [packages] section dependency: " + " -> ".join(trail + [name]))
+        pkgs = lookup("packages." + name + ".pkgs")
+        if not isinstance(pkgs, list):
+            raise ValueError("[packages." + name + "].pkgs is not set")
+        deps = lookup("packages." + name + ".requires_sections")
+        for dep in deps if isinstance(deps, list) else []:
+            if lookup("packages." + dep + ".enable") is False:
+                raise ValueError("[packages." + name + "] requires disabled [packages." + dep + "]")
+            closure(dep, trail + [name])
+        out.extend(str(p) for p in pkgs)
+    for name in sections:
+        if lookup("packages." + name + ".enable") is not False:
+            closure(name, [])
+    return out
+def flatpak_items():
+    refs = lookup("desktop.flatpaks")
+    if not isinstance(refs, list):
+        raise ValueError("[desktop].flatpaks is not set")
+    return [str(r).split(":", 1)[-1] for r in refs]
+def pip_items():
+    reqs = lookup("packages.ai.python_requirements")
+    if not isinstance(reqs, list):
+        raise ValueError("[packages.ai].python_requirements is not set")
+    found, missing = [], []
+    for rel in reqs:
+        rel = str(rel).lstrip("/")
+        hit = next((os.path.join(b, rel) for b in (src_root, repo_root) if os.path.isfile(os.path.join(b, rel))), None)
+        (found if hit else missing).append(hit or rel)
+    if missing:
+        raise ValueError("requirements file(s) not found under the source root or checkout: " + ", ".join(missing))
+    return found
+for name, items in (("dnf", rpm_items), ("flatpak", flatpak_items), ("pip", pip_items)):
+    enable = lookup("field.mirrors." + name + "_enable")
+    sub = lookup("field.mirrors." + name + "_dir")
+    sub = sub.strip().replace("\\", "/").strip("/") if isinstance(sub, str) else ""
+    state, reason, entries = "run", "", []
+    if not isinstance(enable, bool):
+        state, reason = "skipped", "[field.mirrors]." + name + "_enable is not set"
+    elif not sub or "/" + sub + "/" != ("/" + sub + "/").replace("/../", "/"):
+        state, reason, sub = "skipped", "[field.mirrors]." + name + "_dir is not set or leaves MiOS-Data", ""
+    elif not enable:
+        state, reason = "disabled", "[field.mirrors]." + name + "_enable = false"
+    else:
+        try:
+            entries = list(dict.fromkeys(items()))
+        except Exception as exc:
+            state, reason = "skipped", str(exc) if isinstance(exc, ValueError) else "could not read the SSOT list: " + repr(exc)
+        if state == "run" and not entries:
+            state, reason = "skipped", "the SSOT list for this mirror is empty"
+    with open(os.path.join(plan, name + ".items"), "w", encoding="utf-8") as stream:
+        stream.write("".join(e + "\n" for e in entries))
+    print("\t".join((name, state, sub, reason.replace("\t", " "))))
+'
+
+# Fill the mirrors into <dataDir> and print the manifest's "mirrors" JSON object on stdout
+# (tool output goes to stderr). Best effort per tool: a missing tool or a tool that fails is
+# recorded by name and the stage goes on; nothing here reports a mirror it did not build.
+invoke_mios_data_mirrors() {
+    local dataDir="$1" srcRoot="$2" repoRoot="$3"
+    shift 3
+    local plan name state sub reason tool dest rc status count
+    plan="$(mktemp -d)" || return 1
+    : > "$plan/results.tsv"
+    if ! command -v python3 >/dev/null 2>&1; then
+        for name in dnf flatpak pip; do
+            printf '%s\tskipped\t\tpython3 not found (needed to read the SSOT lists)\t0\t0\t\n' "$name" >> "$plan/results.tsv"
+        done
+    else
+        python3 -c "$MIOS_FIELD_MIRROR_PLAN_PY" "$plan" "${srcRoot%/}" "$repoRoot" "$@" > "$plan/plan.tsv" \
+            || log_warn 'Could not read the SSOT for the offline mirrors.'
+        while IFS=$'\t' read -r name state sub reason; do
+            local -a items=()
+            mapfile -t items < "$plan/$name.items"
+            status="$state" tool="" count=0
+            dest="$dataDir/$sub"
+            if [[ "$state" == run ]]; then
+                mkdir -p "$dest"
+                case "$name" in
+                    dnf)
+                        if ! command -v dnf >/dev/null 2>&1; then
+                            status=skipped reason='dnf not found on PATH'
+                        else
+                            tool=dnf
+                            log_info "Mirroring ${#items[@]} rpm package(s) into $dest..." >&2
+                            dnf download --resolve --alldeps --destdir "$dest/Packages" "${items[@]}" >&2; rc=$?
+                            if (( rc != 0 )); then
+                                status=failed reason="dnf download exited $rc"
+                            elif ! command -v createrepo_c >/dev/null 2>&1; then
+                                status=incomplete reason='createrepo_c not found on PATH: packages downloaded without repo metadata'
+                            else
+                                tool="dnf+createrepo_c"
+                                createrepo_c --update "$dest" >&2; rc=$?
+                                if (( rc == 0 )); then status=ok reason=''; else status=failed reason="createrepo_c exited $rc"; fi
+                            fi
+                            count="$(find "$dest" -type f -name '*.rpm' 2>/dev/null | wc -l | tr -d ' ')"
+                        fi ;;
+                    flatpak)
+                        if ! command -v flatpak >/dev/null 2>&1; then
+                            status=skipped reason='flatpak not found on PATH'
+                        else
+                            tool=flatpak
+                            log_info "Mirroring ${#items[@]} flatpak ref(s) into $dest..." >&2
+                            flatpak create-usb --allow-partial "$dest" "${items[@]}" >&2; rc=$?
+                            if (( rc == 0 )); then status=ok reason='' count="${#items[@]}"; else status=failed reason="flatpak create-usb exited $rc"; fi
+                        fi ;;
+                    pip)
+                        local pipBin=""
+                        for tool in pip3 pip; do command -v "$tool" >/dev/null 2>&1 && { pipBin="$tool"; break; }; done
+                        tool="$pipBin"
+                        if [[ -z "$pipBin" ]]; then
+                            status=skipped reason='pip3/pip not found on PATH'
+                        else
+                            local -a reqArgs=()
+                            local req
+                            for req in "${items[@]}"; do reqArgs+=(-r "$req"); done
+                            log_info "Mirroring wheels for ${#items[@]} requirements file(s) into $dest..." >&2
+                            "$pipBin" download -d "$dest" "${reqArgs[@]}" >&2; rc=$?
+                            if (( rc == 0 )); then status=ok reason=''; else status=failed reason="$pipBin download exited $rc"; fi
+                            count="$(find "$dest" -maxdepth 1 -type f \( -name '*.whl' -o -name '*.tar.gz' -o -name '*.zip' \) 2>/dev/null | wc -l | tr -d ' ')"
+                        fi ;;
+                esac
+            fi
+            [[ "$status" == ok ]] || log_warn "Offline $name mirror: $status${reason:+ ($reason)}"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$status" "$sub" "$reason" "${#items[@]}" "$count" "$tool" >> "$plan/results.tsv"
+        done < "$plan/plan.tsv"
+        for name in dnf flatpak pip; do
+            grep -q "^$name"$'\t' "$plan/results.tsv" \
+                || printf '%s\tskipped\t\tcould not read the SSOT for this mirror\t0\t0\t\n' "$name" >> "$plan/results.tsv"
+        done
+    fi
+    python3 - "$plan/results.tsv" <<'PY' 2>/dev/null || printf '{}\n'
+import json, sys
+out = {}
+for line in open(sys.argv[1], encoding='utf-8').read().splitlines():
+    name, status, sub, reason, requested, count, tool = line.split('\t')
+    out[name] = {'status': status, 'path': 'MiOS-Data/' + sub if sub else '', 'requested': int(requested),
+                 'count': int(count), 'tool': tool, 'reason': reason}
+print(json.dumps(out, indent=2))
+PY
+    rm -rf "$plan" 2>/dev/null
+    return 0
+}
+
 test_mios_media_layout() {
     local drive="${1:-/mnt/usb}"
     local minDiskGB="${2:-512}"
@@ -633,7 +813,7 @@ PY
         local dataDir="$drive/MiOS-Data"
         local imagesDir="$dataDir/images"
         local modelsDir="$dataDir/models"
-        mkdir -p "$imagesDir" "$modelsDir" "$dataDir/dnf" "$dataDir/flatpak" "$dataDir/pip"
+        mkdir -p "$imagesDir" "$modelsDir"
 
         # Stage the OCI archive at [field.data_partition].image_archive, where tools/install.sh
         # looks first.
@@ -731,6 +911,12 @@ PY
             fi
         fi
 
+        # Offline dnf/flatpak/pip mirrors ([field.mirrors]); `update` re-runs this stage, so it
+        # refreshes them and re-stamps the manifest below.
+        local mirrorsJson
+        mirrorsJson="$(invoke_mios_data_mirrors "$dataDir" "$srcRoot" "$repoRoot" \
+            "$repoDir/mios.toml" "${ssotFiles[@]}")" || mirrorsJson='{}'
+
         # Write MiOS-Data manifest.json
         cat <<EOF > "$dataDir/manifest.json"
 {
@@ -748,11 +934,9 @@ PY
   },
   "components": {
     "images": "MiOS-Data/images",
-    "models": "MiOS-Data/models",
-    "dnf": "MiOS-Data/dnf",
-    "flatpak": "MiOS-Data/flatpak",
-    "pip": "MiOS-Data/pip"
-  }
+    "models": "MiOS-Data/models"
+  },
+  "mirrors": $mirrorsJson
 }
 EOF
         log_ok "MiOS-Data bulk store staged successfully ($dataDir/manifest.json)."

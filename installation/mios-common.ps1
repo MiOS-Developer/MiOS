@@ -696,6 +696,109 @@ function Get-MiosFieldImageArchive {
     return $rel
 }
 
+# ADR-0008 D4 / task_241: the offline dnf, flatpak and pip mirrors inside MiOS-Data, twin of
+# invoke_mios_data_mirrors in mios-common.sh. The SSOT lists ([packages].sections closure,
+# [desktop].flatpaks, [packages.ai].python_requirements) and [field.mirrors] are read by the one
+# planner that file carries (MIOS_FIELD_MIRROR_PLAN_PY), run with python. Best effort per tool:
+# a missing tool, list or key is a named skip in the returned record, never a failed stage.
+function Invoke-MiosDataMirrors {
+    param(
+        [Parameter(Mandatory = $true)][string]$DataDir,
+        [string]$SourceRoot = '',
+        [string]$RepoRoot = '',
+        [string[]]$Paths
+    )
+    $result = [ordered]@{}
+    $record = {
+        param($name, $status, $sub, $reason, $requested, $count, $tool)
+        $result[$name] = [ordered]@{
+            status = $status; path = $(if ($sub) { "MiOS-Data/$sub" } else { '' })
+            requested = [int]$requested; count = [int]$count; tool = [string]$tool; reason = [string]$reason
+        }
+        if ($status -ne 'ok') { Write-Host "  [WARN] Offline $name mirror: $status$(if ($reason) { " ($reason)" })" -ForegroundColor Yellow }
+    }
+    $python = $null
+    foreach ($cand in @('python3', 'python')) {
+        $cmd = Get-Command $cand -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($cmd) { $python = $cmd.Source; break }
+    }
+    $planner = ''
+    $commonSh = Join-Path $PSScriptRoot 'mios-common.sh'
+    if (Test-Path -LiteralPath $commonSh -PathType Leaf) {
+        $m = [regex]::Match([System.IO.File]::ReadAllText($commonSh), "(?ms)^MIOS_FIELD_MIRROR_PLAN_PY='(?<py>.*?)^'")
+        if ($m.Success) { $planner = $m.Groups['py'].Value }
+    }
+    $plan = Join-Path ([System.IO.Path]::GetTempPath()) ("mios-mirrors-" + [guid]::NewGuid().ToString('N'))
+    $null = New-Item -ItemType Directory -Force -Path $plan
+    $lines = @()
+    if (-not $python) {
+        $why = 'python3/python not found (needed to read the SSOT lists)'
+    } elseif (-not $planner) {
+        $why = "the mirror planner was not found in $commonSh"
+    } else {
+        $why = 'could not read the SSOT for this mirror'
+        $pyFile = Join-Path $plan 'plan.py'
+        [System.IO.File]::WriteAllText($pyFile, $planner)
+        $existing = @($Paths | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) })
+        $lines = @(& $python $pyFile $plan $SourceRoot.TrimEnd('/', '\') $RepoRoot @existing 2>$null)
+    }
+    foreach ($line in $lines) {
+        $f = ([string]$line).Split("`t")
+        if ($f.Count -lt 4) { continue }
+        $name = $f[0]; $state = $f[1]; $sub = $f[2]; $reason = $f[3]
+        $itemsFile = Join-Path $plan "$name.items"
+        $items = @()
+        if (Test-Path -LiteralPath $itemsFile) { $items = @(Get-Content -LiteralPath $itemsFile | Where-Object { $_ }) }
+        if ($state -ne 'run') { & $record $name $state $sub $reason $items.Count 0 ''; continue }
+        $dest = Join-Path $DataDir $sub
+        $null = New-Item -ItemType Directory -Force -Path $dest
+        switch ($name) {
+            'dnf' {
+                if (-not (Get-Command dnf -CommandType Application -ErrorAction SilentlyContinue)) { & $record $name 'skipped' $sub 'dnf not found on PATH' $items.Count 0 ''; break }
+                Write-Host "Mirroring $($items.Count) rpm package(s) into $dest..." -ForegroundColor Cyan
+                & dnf download --resolve --alldeps --destdir (Join-Path $dest 'Packages') @items | Out-Host
+                $rc = $LASTEXITCODE; $tool = 'dnf'
+                if ($rc -ne 0) { $status = 'failed'; $why2 = "dnf download exited $rc" }
+                elseif (-not (Get-Command createrepo_c -CommandType Application -ErrorAction SilentlyContinue)) {
+                    $status = 'incomplete'; $why2 = 'createrepo_c not found on PATH: packages downloaded without repo metadata'
+                } else {
+                    $tool = 'dnf+createrepo_c'
+                    & createrepo_c --update $dest | Out-Host
+                    if ($LASTEXITCODE -eq 0) { $status = 'ok'; $why2 = '' } else { $status = 'failed'; $why2 = "createrepo_c exited $LASTEXITCODE" }
+                }
+                $count = @(Get-ChildItem -LiteralPath $dest -Recurse -File -Filter '*.rpm' -ErrorAction SilentlyContinue).Count
+                & $record $name $status $sub $why2 $items.Count $count $tool
+            }
+            'flatpak' {
+                if (-not (Get-Command flatpak -CommandType Application -ErrorAction SilentlyContinue)) { & $record $name 'skipped' $sub 'flatpak not found on PATH' $items.Count 0 ''; break }
+                Write-Host "Mirroring $($items.Count) flatpak ref(s) into $dest..." -ForegroundColor Cyan
+                & flatpak create-usb --allow-partial $dest @items | Out-Host
+                if ($LASTEXITCODE -eq 0) { & $record $name 'ok' $sub '' $items.Count $items.Count 'flatpak' }
+                else { & $record $name 'failed' $sub "flatpak create-usb exited $LASTEXITCODE" $items.Count 0 'flatpak' }
+            }
+            'pip' {
+                $pip = $null
+                foreach ($cand in @('pip3', 'pip')) {
+                    if (Get-Command $cand -CommandType Application -ErrorAction SilentlyContinue) { $pip = $cand; break }
+                }
+                if (-not $pip) { & $record $name 'skipped' $sub 'pip3/pip not found on PATH' $items.Count 0 ''; break }
+                $reqArgs = @(); foreach ($req in $items) { $reqArgs += @('-r', $req) }
+                Write-Host "Mirroring wheels for $($items.Count) requirements file(s) into $dest..." -ForegroundColor Cyan
+                & $pip download -d $dest @reqArgs | Out-Host
+                $rc = $LASTEXITCODE
+                $count = @(Get-ChildItem -LiteralPath $dest -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '\.(whl|tar\.gz|zip)$' }).Count
+                if ($rc -eq 0) { & $record $name 'ok' $sub '' $items.Count $count $pip }
+                else { & $record $name 'failed' $sub "$pip download exited $rc" $items.Count $count $pip }
+            }
+        }
+    }
+    foreach ($name in @('dnf', 'flatpak', 'pip')) {
+        if (-not $result.Contains($name)) { & $record $name 'skipped' '' $why 0 0 '' }
+    }
+    Remove-Item -LiteralPath $plan -Recurse -Force -ErrorAction SilentlyContinue
+    return $result
+}
+
 function Test-MiosMediaLayout {
     [CmdletBinding()]
     param(
@@ -1005,15 +1108,9 @@ function Invoke-MiosStage {
         $dataDir = Join-Path $drivePath "MiOS-Data"
         $imagesDir = Join-Path $dataDir "images"
         $modelsDir = Join-Path $dataDir "models"
-        $dnfDir = Join-Path $dataDir "dnf"
-        $flatpakDir = Join-Path $dataDir "flatpak"
-        $pipDir = Join-Path $dataDir "pip"
 
         $null = New-Item -ItemType Directory -Force -Path $imagesDir
         $null = New-Item -ItemType Directory -Force -Path $modelsDir
-        $null = New-Item -ItemType Directory -Force -Path $dnfDir
-        $null = New-Item -ItemType Directory -Force -Path $flatpakDir
-        $null = New-Item -ItemType Directory -Force -Path $pipDir
 
         # Stage the OCI archive at [field.data_partition].image_archive, where tools/install.sh
         # looks first.
@@ -1118,6 +1215,10 @@ function Invoke-MiosStage {
         }
         $modelsObj | ConvertTo-Json -Depth 4 | Out-File -FilePath $modelsManifest -Encoding utf8
 
+        # Offline dnf/flatpak/pip mirrors ([field.mirrors]); `update` re-runs this stage, so it
+        # refreshes them and re-stamps the manifest below.
+        $mirrors = Invoke-MiosDataMirrors -DataDir $dataDir -SourceRoot $SourceRoot -RepoRoot $checkoutRoot -Paths (@($shadowToml) + $ssotFiles)
+
         # Stamp MiOS-Data manifest.json
         $manifestPath = Join-Path $dataDir "manifest.json"
         $manifestObj = [ordered]@{
@@ -1134,12 +1235,10 @@ function Invoke-MiosStage {
             components = [ordered]@{
                 images = "MiOS-Data/images"
                 models = "MiOS-Data/models"
-                dnf = "MiOS-Data/dnf"
-                flatpak = "MiOS-Data/flatpak"
-                pip = "MiOS-Data/pip"
             }
+            mirrors = $mirrors
         }
-        $manifestObj | ConvertTo-Json -Depth 4 | Out-File -FilePath $manifestPath -Encoding utf8
+        $manifestObj | ConvertTo-Json -Depth 5 | Out-File -FilePath $manifestPath -Encoding utf8
         Write-Host "MiOS-Data bulk store staged successfully ($manifestPath)." -ForegroundColor Green
     } else {
         Write-Host "[MiOS-Install] Disk size ($diskSizeGB GB) < min_disk_gb ($MinDiskGB GB) gate from [field.data_partition]." -ForegroundColor Yellow
