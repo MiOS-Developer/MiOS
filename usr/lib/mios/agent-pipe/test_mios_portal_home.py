@@ -417,7 +417,8 @@ globalThis.fetch = async (url, o) => { sent.push(JSON.parse(o.body).messages.map
         merged = _vendor()
         ssot = portal_home.ssot_facts(merged, portal_home.home_config(merged))
         kvm, ai = merged["nanokvm"], merged["nanokvm"]["ai_mode"]
-        self.assertEqual(ssot["nanokvm"], {"title": ai["title"], "port": ai["port"], "devices": kvm["devices"]})
+        self.assertEqual(ssot["nanokvm"], {"title": ai["title"], "port": ai["port"], "embedded": ai["embedded"],
+                                           "viewer_port": kvm["viewer"]["port"], "devices": kvm["devices"]})
         blob = json.dumps(ssot["nanokvm"])
         for needle in (kvm["ssh_user"], kvm["config_path"], "ssh_user", "config_path", "auth"):
             self.assertNotIn(needle, blob, needle)
@@ -463,6 +464,26 @@ globalThis.fetch = async (url, o) => { sent.push(JSON.parse(o.body).messages.map
         ssot = {"serve": {"enabled": False, "routes": {}}, "ports": {"agent_pipe": 8640}, "node_os": ["linux"], "host_tags": [],
                 "nanokvm": facts["ssot"]["nanokvm"]}
         self.assertEqual(list(portal_home.portal_probe_targets(ssot, facts["probes"]["tailnet"])), ["mios-2.tail1234.ts.net"])
+
+    def test_a_served_nanokvm_links_its_tailnet_name_and_the_embedded_ai_tab_never_plain_http(self):
+        async def run(argv, timeout):
+            return -1, b""
+
+        facts = self._kvm_facts()
+        facts["ssot"]["nanokvm"] = {**facts["ssot"]["nanokvm"], "embedded": True, "viewer_port": 8443}
+        facts["probes"]["tailnet"]["peers"][0]["dns_name"] = "mios-nanokvm-pro.tail1234.ts.net."
+        merged = {"terminal": {"sessions": {"program": "/usr/bin/miosd"}}}
+        out = _run(portal_home.desktop_facts(facts, "mios-nanokvm-pro", merged, 3.0, run=run))
+        url = "https://mios-nanokvm-pro.tail1234.ts.net:8443/"
+        self.assertEqual([(t["label"], t["web"]) for t in out["targets"]], [("MiOS AI Mode", url), ("NanoKVM viewer", url)])
+        self.assertFalse(any(":5000" in t["web"] or "self-signed" in t["note"] for t in out["targets"]))
+        # Not embedded: AI Mode keeps its own port, on the tailnet name.
+        facts["ssot"]["nanokvm"]["embedded"] = False
+        out = _run(portal_home.desktop_facts(facts, "mios-nanokvm-pro", merged, 3.0, run=run))
+        self.assertEqual(out["targets"][0]["web"], "https://mios-nanokvm-pro.tail1234.ts.net:5000/")
+        # A served port but no MagicDNS name: the device's own self-signed pages, as before.
+        away = _run(portal_home.desktop_facts(facts, "kvm-away", merged, 3.0, run=run))
+        self.assertEqual([t["web"] for t in away["targets"]], ["https://kvm-away:5000/", "https://kvm-away/"])
 
     def test_a_host_that_is_no_nanokvm_device_still_asks_miosd(self):
         calls = []

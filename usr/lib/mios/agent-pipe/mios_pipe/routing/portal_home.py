@@ -132,6 +132,7 @@ def ssot_facts(merged: Json, home: Json) -> Json:
     kvm = _table(merged, "nanokvm")
     ai_mode = _table(kvm, "ai_mode")
     port = ai_mode.get("port")
+    vport = _table(kvm, "viewer").get("port")
     return {"home": {k: home[k] for k in ("title", "refresh_s", "phone_max_px", "nav", "lanes", "hide_apps", "labels",
                                           "category_labels", "app_paths", "hosts_show_offline", "pins")},
             "public_host": os.environ.get("MIOS_PUBLIC_HOST", "").strip() or public,
@@ -143,6 +144,8 @@ def ssot_facts(merged: Json, home: Json) -> Json:
             "remote_sessions": remote.get("enabled") is True,
             # [nanokvm]: the KVM devices on the tailnet and their AI Mode page; no account, no config path.
             "nanokvm": {"title": _text(ai_mode.get("title")), "port": port if type(port) is int and 0 < port < 65536 else None,
+                        "embedded": ai_mode.get("embedded") is True,
+                        "viewer_port": vport if type(vport) is int and 0 < vport < 65536 else None,
                         "devices": [d for d in map(_name, _strs(kvm.get("devices"))) if d] if kvm.get("enabled") is True else []}}
 
 
@@ -603,18 +606,29 @@ NANOKVM_VIEWER = "NanoKVM viewer"
 
 
 def nanokvm_desktops(facts: Json, host: Json) -> Json:
-    """A [nanokvm].devices host's targets: its AI Mode page (https on [nanokvm.ai_mode].port) and the stock NanoKVM
-    viewer (https on 443), by tailnet IPv4 address first (KVMs often lack MagicDNS). No miosd: it is no MiOS node."""
+    """A [nanokvm].devices host's targets: its AI Mode page and the NanoKVM viewer. With [nanokvm.viewer].port (the
+    `tailscale serve` front, tailnet certificate) both go to https://<MagicDNS name>:<port>/, and an [nanokvm.ai_mode]
+    .embedded AI Mode is the viewer's own AI tab; otherwise the device's self-signed https on 443 and on
+    [nanokvm.ai_mode].port, by tailnet IPv4 address first (KVMs often lack MagicDNS). No miosd: it is no MiOS node."""
     kvm = facts["ssot"].get("nanokvm") or {}
-    addr = host["address"] or host["dns_name"] or host["name"]
-    base = "https://" + (f"[{addr}]" if ":" in addr else addr)
-    note = (f"{host['name']} uses a self-signed certificate: the browser asks once to trust it for this address. "
-            f"{kvm.get('title') or 'AI Mode'} also floats inside the NanoKVM viewer.")
+    title = kvm.get("title") or "AI Mode"
+    dns = (host["dns_name"] or "").rstrip(".")
+    served = bool(kvm.get("viewer_port")) and bool(dns)
+    if served:
+        viewer = f"https://{dns}:{kvm['viewer_port']}/"
+        note = f"{title} is a tab inside the NanoKVM viewer." if kvm.get("embedded") else ""
+    else:
+        addr = host["address"] or dns or host["name"]
+        viewer = "https://" + (f"[{addr}]" if ":" in addr else addr) + "/"
+        note = (f"{host['name']} uses a self-signed certificate: the browser asks once to trust it for this address. "
+                f"{title} also floats inside the NanoKVM viewer.")
+    origin = f"https://{dns}" if served else viewer[:-1]
+    ai_web = viewer if kvm.get("embedded") else (f"{origin}:{kvm['port']}/" if kvm.get("port") else "")
     blank = {k: None for k in _TARGET_KEYS}
-    targets = ([{**blank, "entry": "nanokvm", "label": kvm.get("title") or "AI Mode", "transport": "ai-mode", "host": host["name"],
-                 "note": note, "web": f"{base}:{kvm['port']}/"}] if kvm.get("port") else [])
+    targets = ([{**blank, "entry": "nanokvm", "label": title, "transport": "ai-mode", "host": host["name"],
+                 "note": note, "web": ai_web}] if ai_web else [])
     targets.append({**blank, "entry": "nanokvm", "label": NANOKVM_VIEWER, "transport": "viewer", "host": host["name"], "note": note,
-                    "web": f"{base}/"})
+                    "web": viewer})
     catalogue = {"entries": [{"id": "nanokvm", "label": "NanoKVM", "type": "graphical", "transports": [t["transport"] for t in targets]}],
                  "transports": [{"id": t["transport"], "label": t["label"]} for t in targets]}
     return {"object": DESKTOPS_OBJECT, "host": host["name"], "state": "ok", "detail": "", "catalogue": catalogue,

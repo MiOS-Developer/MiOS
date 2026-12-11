@@ -589,6 +589,7 @@ export function renderPeer(view: View, place: Place, frame: string): string {
   const back = anchor(routeHref("", "overview"), "All machines", "mh-btn");
   if (!h) return renderState("error", "No machine is called “" + place.host + "”.", "It may have been renamed or taken out of the network.", back);
   if (!h.online) return renderState("off", h.label + " is off.", "It is switched off or out of reach. Its pages come back when it does.", back);
+  if (h.kind === "device" && frame) return "";
   if (h.kind === "windows" || h.kind === "device") {
     return place.page === "desktops" ? '<div class="mh-actions" data-delivery></div>' + desktopHost(h, true)
       : renderState("off", label + " is not available on " + h.label + ".", h.kind === "device" ? "It is a NanoKVM, without a MiOS Portal of its own."
