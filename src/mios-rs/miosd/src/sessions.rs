@@ -5414,9 +5414,7 @@ mod tests {
             .iter()
             .map(|(n, conf)| (n.name.as_str(), n.online, *conf))
             .collect();
-        assert!(!names
-            .iter()
-            .any(|(n, _, _)| n.contains("offline-peer")));
+        assert!(!names.iter().any(|(n, _, _)| n.contains("offline-peer")));
         assert!(!names.iter().any(|(n, _, _)| *n == "mios-full"));
         assert!(names.contains(&("mios-ps5", true, false)));
         assert!(names.contains(&("kvm-0000", true, false)));

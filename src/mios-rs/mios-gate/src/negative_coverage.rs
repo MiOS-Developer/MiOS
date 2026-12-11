@@ -187,10 +187,7 @@ mod tests {
     }
 
     fn tmp(tag: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "negcov-unit-{tag}-{}",
-            std::process::id()
-        ));
+        let d = std::env::temp_dir().join(format!("negcov-unit-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         d
     }
@@ -215,7 +212,10 @@ mod tests {
         let r = check(&d);
         let _ = fs::remove_dir_all(&d);
         assert!(!r.ok, "empty dispatched set must fail: {}", r.summary);
-        assert!(r.findings.iter().any(|f| f.contains("empty dispatched set")));
+        assert!(r
+            .findings
+            .iter()
+            .any(|f| f.contains("empty dispatched set")));
     }
 
     #[test]
