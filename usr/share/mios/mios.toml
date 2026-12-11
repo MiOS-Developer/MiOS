@@ -23959,6 +23959,9 @@ unit = [
     "tests/test-ai-tool-catalogue.py",
     "tests/test-arm-blade-ssh-proot.py",
     "tests/test-desktop-session-features.py",
+    "tests/test-codespaces-profile.py",
+    "tests/test-mios-compact-owui.py",
+    "tests/test-portal-terminal-init.py",
 ]
 # Fitness functions over the whole tree. Slowest, so they run last.
 gate = [
