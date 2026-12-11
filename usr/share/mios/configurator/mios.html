@@ -1777,6 +1777,7 @@ fields = [
 { key = "packages.remote-desktop", text = "xrdp + wayvnc: RDP (Windows App on iOS/Android) into the live Hyprland session ([remote.rdp])" },
 { key = "packages.gaming", text = "gamemode, vulkan-tools (base gaming utilities)" },
 { key = "packages.steam", text = "Steam + Proton + Wine + Lutris + gamescope (SteamOS surface)" },
+{ key = "packages.xbox", text = "Xbox peripherals: xone (USB + Wireless Adapter), xpadneo (Bluetooth), xpad-noone (Xbox 360)" },
 { key = "packages.bloat", text = "gnome-tour, malcontent, PackageKit (intentionally bloat; opt-in only)" },
 { key = "deployment.target_anaconda_iso", label = "Anaconda-based installer ISO (Fedora-style)" },
 { key = "deployment.target_vmdk", label = "VirtualBox / VMware" },
@@ -4773,7 +4774,7 @@ preview_interval_ms = 1000
 screenshot_quality = 60
 [nanokvm.ai_mode.terminal]
 enabled = true
-nodes = []
+nodes = ["mios-b550"]
 user = "mios-editor"
 port = 0
 command = ["/usr/libexec/mios/mios-terminal"]
@@ -6331,6 +6332,7 @@ term_min_height_px = 160
 term_port_key = "ttyd_bash"
 fill_mode_default = false
 fill_key = "Ctrl+Alt+F"
+panel_resizable = true
 uidensity = 1
 hide_window_controls = true
 transparent_content = true
@@ -6612,7 +6614,7 @@ level = "v1"
 ld_so_hwcaps_autoselect = true
 native_rebuild = false
 [packages]
-sections = ["base", "mcp", "security", "utils", "build-toolchain", "containers", "cockpit", "storage", "virt", "guests", "gpu-mesa", "gpu-nvidia", "gpu-nvidia-runtime", "gpu-amd-compute", "gpu-intel-compute", "gnome", "gnome-core-apps", "phosh", "ai", "k3s", "k3s-selinux-build", "cockpit-plugins-build", "sbom-tools", "uki", "self-build", "network-discovery", "updater", "wintools", "gaming", "steam", "nut", "ceph", "freeipa", "ha", "looking-glass-build", "android", "wayvnc-build"]
+sections = ["base", "mcp", "security", "utils", "build-toolchain", "containers", "cockpit", "storage", "virt", "guests", "gpu-mesa", "gpu-nvidia", "gpu-nvidia-runtime", "gpu-amd-compute", "gpu-intel-compute", "gnome", "gnome-core-apps", "phosh", "ai", "k3s", "k3s-selinux-build", "cockpit-plugins-build", "sbom-tools", "uki", "self-build", "network-discovery", "updater", "wintools", "gaming", "steam", "xbox", "nut", "ceph", "freeipa", "ha", "looking-glass-build", "android", "wayvnc-build"]
 [packages.windows]
 enable = true
 pkgs = ["Git.Git", "Microsoft.PowerShell", "chrisant996.Clink", "Microsoft.WSL", "Microsoft.WindowsTerminal", "7zip.7zip", "Microsoft.VCRedist.2015+.x64", "Python.Python.3.14", "sharkdp.bat", "sharkdp.fd", "BurntSushi.ripgrep.MSVC", "junegunn.fzf", "jqlang.jq", "GitHub.cli", "aristocratos.btop4win", "arndawg.tmux-windows", "fastfetch-cli.fastfetch", "Anchore.Syft", "Tailscale.Tailscale"]
@@ -6728,6 +6730,9 @@ pkgs = ["gamemode", "gnome-shell-extension-gamemode", "vulkan-tools", "steam-dev
 [packages.steam]
 enable = true
 pkgs = ["steam", "wine", "winetricks", "lutris", "gamescope", "mangohud", "vkBasalt", "goverlay", "protontricks"]
+[packages.xbox]
+enable = true
+pkgs = ["akmod-xone", "xone", "xone-firmware", "akmod-xpadneo", "xpadneo", "akmod-xpad-noone", "xpad-noone"]
 [packages.shaderglass]
 enable = true
 pkgs = ["wine-core", "wine-common", "wine-dxvk"]

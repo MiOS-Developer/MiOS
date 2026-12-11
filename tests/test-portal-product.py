@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Hermetic positive and negative controls for the MiOS-Portal SSOT spec (mp-01..03): the [desktop.portal.gecko] table renders every src/mios-portal product file through [dotfiles.registry.portal-*]; the portal-product gate rejects a pinned version, a literal colour or port, an unregistered file, a missing Gecko linkage exception and a phase header that disagrees with [build.phases]; the stager fills @BUILD sentinels only in the build copy.
 # AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-dotfiles-render, usr/libexec/mios/mios-portal-tree, tools/drift-checks.py, automation/67-bake-portal.sh
-# AI-functions: Root, TestRender, TestSidePanels, TestPanelPlaces, TestTerminalStrip, TestFillMode, TestChatAnswers, TestBrowserFeatures, TestWebAssistants, TestGate, TestStage
+# AI-functions: Root, TestRender, TestSidePanels, TestPanelPlaces, TestTerminalStrip, TestFillMode, TestPanelResize, TestPortalGlass, TestPortalPage, TestChatAnswers, TestBrowserFeatures, TestWebAssistants, TestZenPortal, TestGate, TestStage
 """Every case runs in a throwaway copy of the files it needs; the repository is only read."""
 
 import json
@@ -363,9 +363,15 @@ class TestRender(Case):
                                    ("column_share = 0.3819660112501051", "0.37", "chatShare: 0.37,"),
                                    ("monitor_share = 0.2360679774997897", "0.22", "tabsShare: 0.22,"),
                                    ("\naspect = 1.414", "1.5", "paperAspect: 1.5,"),
-                                   ("\nbevel_strength = 0.12", "0.13", 'layer("light", 0.13,'),
+                                   ("\nbevel_strength = 0.12", "0.13", 'layer("light", 0.13 *'),
                                    ("\nbevel_shadow = 0.12", "0.14", 'layer("shade", 0.14,'),
-                                   ("\nfill_opacity_pct = 22", "29", "--mios-fill: color-mix(in srgb, {bg} 29%")):
+                                   ("\nfocused_pct        = 22", "29", "--mios-fill: color-mix(in srgb, {bg} 29%"),
+                                   ("\nmaximized_pct      = 22", "31", "--mios-fill: color-mix(in srgb, {bg} 31%"),
+                                   ("\nfullscreen_pct     = 22", "33", "--mios-fill: color-mix(in srgb, {bg} 33%"),
+                                   ("\nbevel_angle = 0.0", "45.0", 'gradientTransform="rotate(45.0 0.5 0.5)"'),
+                                   ("\nblur_strength = 0.25", "0.5", "const blur = `calc(${{4 * 0.5 *"),
+                                   ("\nblur_iterations = 2", "3", "Math.sqrt(3)}} * var(--mios-device-px, 1px))`"),
+                                   ("panel_resizable      = true", "false", "resizable: false,")):
             with self.subTest(key=key):
                 self.root.edit("usr/share/mios/mios.toml", key, key[:key.rindex(" ") + 1] + new)
                 self.assertOk(self.root.render("portal-autoconfig"))
@@ -665,7 +671,7 @@ class TestTerminalStrip(Case):
         key = d["desktop"]["portal"]["gecko"]["layout"]["term_port_key"]
         self.assertIn(key, d["ports"])
         node = ("const vm=require('vm'),fs=require('fs');const t=fs.readFileSync(process.argv[1],'utf8');"
-                "const c={};vm.createContext(c);for(const s of ['const miosHomeUrl','const miosTermPort','const miosTermEnabled','const miosTermUrl'])"
+                "const c={};vm.createContext(c);for(const s of ['const miosHomeUrl','const miosTry','const miosTermKey','const miosTermPort','const miosTermEnabled','const miosTermUrl'])"
                 "vm.runInContext(t.slice(t.indexOf('\\n'+s)+1).split('\\n')[0].replace('const ','var '),c);"
                 "process.stdout.write(JSON.stringify([c.miosTermEnabled,c.miosTermUrl]));")
         def rendered():
@@ -753,7 +759,7 @@ class TestFillMode(Case):
         self.assertIn("const page = { top: 0, right: 0, bottom: 0, left: 0 };", draw)
         self.assertEqual(draw.count("page[panel.edge] ="), 1)
         self.assertLess(draw.index("if (beside) {"), draw.index("page[panel.edge] ="))
-        self.assertIn('root.hasAttribute("mios-fill")', auto[auto.index("    const places = () => {"):auto.index("    const draw = () => {")])
+        self.assertIn('root.hasAttribute("mios-fill")', auto[auto.index("    const places = (more = {}) => {"):auto.index("    const draw = () => {")])
 
     def test_pins_are_put_aside_and_given_back(self):
         out = self.fill(["show", "tabs"], ["pin", "tabs", True], ["show", "term"], ["pin", "term", True], ["show", "chat"],
@@ -793,6 +799,325 @@ class TestFillMode(Case):
         auto = self.root.read(f"{TREE}/install/mios-autoconfig.cfg")
         self.assertIn("const miosFillDefault = true;", auto)
         self.assertIn('const miosFillKey = "Ctrl+Alt+M";', auto)
+
+
+RESIZE_NODE = r'''
+const fs=require('fs'),vm=require('vm');
+const input=JSON.parse(fs.readFileSync(0,'utf8'));
+const text=fs.readFileSync(input.path,'utf8');
+const ctx={};
+vm.createContext(ctx);
+vm.runInContext(text.slice(text.indexOf('\nconst miosPanelOptions = ')).match(/^[\s\S]*?\n\};\n/)[0].replace('const ','var '),ctx);
+for(const name of ['miosPanelPlaces','miosPanelSize'])
+  vm.runInContext(text.match(new RegExp('^function '+name+'\\([^\\n]*\\n[\\s\\S]*?^}','m'))[0],ctx);
+const none={shown:false,pinned:false};
+process.stdout.write(JSON.stringify(input.cases.map(([what,...args])=>{
+  if(what==='size')return ctx.miosPanelSize(ctx.miosPanelOptions,...args);
+  const [more,w,h,tabs,chat,term,fill]=args;
+  return ctx.miosPanelPlaces({...ctx.miosPanelOptions,...more},w,h,tabs||none,chat||none,term||undefined,Boolean(fill));
+})));
+'''
+
+# One window of the browser, made of the few parts hydrateMainWindowChrome() touches: its panels, their edges and the prefs.
+WINDOW_NODE = r'''
+const fs=require('fs'),vm=require('vm');
+const input=JSON.parse(fs.readFileSync(0,'utf8'));
+const text=fs.readFileSync(input.path,'utf8');
+const made=[];
+let clock=0;
+class El {
+  constructor(doc,tag,id){Object.assign(this,{ownerDocument:doc,localName:tag,id:id||'',attrs:new Map(),children:[],heard:{},
+    style:{setProperty(k,v){this[k]=v;}}});made.push(this);}
+  setAttribute(k,v){this.attrs.set(k,String(v));} getAttribute(k){return this.attrs.has(k)?this.attrs.get(k):null;}
+  hasAttribute(k){return this.attrs.has(k);} removeAttribute(k){this.attrs.delete(k);}
+  toggleAttribute(k,on=!this.attrs.has(k)){if(on)this.attrs.set(k,'');else this.attrs.delete(k);return on;}
+  appendChild(c){c.parentNode=this;this.children.push(c);return c;} append(...c){c.forEach(x=>this.appendChild(x));}
+  addEventListener(t,f){(this.heard[t]=this.heard[t]||[]).push(f);}
+  removeEventListener(t,f){this.heard[t]=(this.heard[t]||[]).filter(g=>g!==f);}
+  fire(t,ev={}){for(const f of [...(this.heard[t]||[])])f({type:t,button:0,pointerId:1,preventDefault(){},stopPropagation(){},...ev});}
+  contains(x){return x===this||this.children.some(c=>c.contains(x));}
+  getBoundingClientRect(){return {};} setPointerCapture(){} focus(){} fixupAndLoadURIString(){}
+}
+const doc={activeElement:null,createElementNS:(ns,tag)=>new El(doc,tag),createXULElement:tag=>new El(doc,tag),
+  getElementById:id=>made.find(e=>e.id===id)||new El(doc,'div',id)};
+doc.documentElement=new El(doc,'html');
+const pinned=new Map(Object.entries(input.prefs||{})),watchers=[],pins=[];
+const prefs={getIntPref:(k,d)=>pinned.has(k)?pinned.get(k):d,getBoolPref:(k,d)=>pinned.has(k)?pinned.get(k):d,
+  setIntPref(k,v){if(!Number.isInteger(v))throw new Error('not an int: '+k+'='+v);pinned.set(k,v);watchers.forEach(([p,f])=>k.startsWith(p)&&f());},
+  setBoolPref(k,v){pinned.set(k,v);},clearUserPref(k){pinned.delete(k);watchers.forEach(([p,f])=>k.startsWith(p)&&f());},
+  addObserver(p,f){watchers.push([p,f]);},removeObserver(){}};
+const win=new El(doc,'window');
+Object.assign(win,{document:doc,SidebarController:{inSingleTabWindow:false},innerWidth:input.size[0],innerHeight:input.size[1],
+  desktopToDeviceScale:1,devicePixelRatio:1,performance:{now:()=>clock+=1000},setTimeout:()=>1,clearTimeout(){},
+  windowUtils:{loadSheetUsingURIString(){},USER_SHEET:2},gBrowser:{selectedBrowser:{focus(){}}}});
+const errors=[];
+const ctx={win,Services:{prefs,scriptSecurityManager:{createNullPrincipal:()=>({})}},Cu:{reportError:e=>errors.push(String(e))},encodeURIComponent,miosTermEnabled:true,
+  miosTermUrl:'http://localhost/term',miosFillDefault:false,miosFillKey:'Ctrl+Alt+F',miosPanelSheet:()=>'',
+  miosPageBeyond:()=>()=>{},watchMiOSPanels(){},hydrateChatSidebar(){},miosZenWindow:()=>false};
+vm.createContext(ctx);
+const part=re=>text.match(re)[0].replace(/^const /,'var ');
+vm.runInContext(part(/^const miosPanelOptions = [\s\S]*?\n\};\n/m),ctx);
+vm.runInContext(part(/^const miosPixel = .*\n/m),ctx);
+vm.runInContext(part(/^const miosAdd = [\s\S]*?;\n/m),ctx);
+for(const name of ['miosPanelState','miosPanelPlaces','miosPanelSize','miosFillPins','miosKeyMatches','miosPinButton',
+  'hydrateMainWindowChrome','miosTermPanel'])
+  vm.runInContext(text.match(new RegExp('^function '+name+'\\([^\\n]*\\n[\\s\\S]*?^}','m'))[0],ctx);
+ctx.hydrateMainWindowChrome(win);
+const root=doc.documentElement,panels=win._miosPanels;
+const box=name=>{const side=panels[name].side;const inset=root.style['--mios-'+side+'-inset'];
+  return inset?inset.split(' ').map(v=>Math.round(parseFloat(v))):null;};
+const out=[];
+for(const [what,...args] of input.steps){
+  if(what==='show'){panels[args[0]].show();}
+  else if(what==='pin'){panels[args[0]].show();panels[args[0]].pin(true);}
+  else if(what==='down')panels[args[0]].grip.fire('pointerdown',{clientX:args[1],clientY:args[2]});
+  else if(what==='move')win.fire('pointermove',{clientX:args[0],clientY:args[1]});
+  else if(what==='up')win.fire('pointerup');
+  else if(what==='dblclick')panels[args[0]].grip.fire('dblclick');
+  else if(what==='other')prefs.setIntPref('mios.portal.size.'+args[0],args[1]);
+  out.push({what,page:root.style['--mios-page-inset'].split(' ').map(v=>Math.round(parseFloat(v))),dragging:root.getAttribute('mios-dragging'),
+    resizing:root.hasAttribute('mios-resizing'),
+    edges:Object.fromEntries(Object.entries(panels).map(([n,p])=>[n,p.grip?p.grip.getAttribute('edge'):null])),
+    boxes:Object.fromEntries(Object.keys(panels).map(n=>[n,box(n)])),
+    prefs:Object.fromEntries([...pinned].filter(([k])=>k.startsWith('mios.portal.size.')))});
+}
+process.stdout.write(JSON.stringify({out,errors}));
+'''
+
+
+class TestPanelResize(Case):
+    """Every panel is resized by dragging its inner edge ([desktop.portal.gecko.layout].panel_resizable)."""
+
+    def run_node(self, script, payload):
+        self.assertOk(self.root.render("portal-autoconfig"))
+        payload = {"path": self.root.p(f"{TREE}/install/mios-autoconfig.cfg"), **payload}
+        proc = subprocess.run(["node", "-e", script], input=json.dumps(payload), capture_output=True, text=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout)
+
+    def cases(self, *cases):
+        return self.run_node(RESIZE_NODE, {"cases": cases})
+
+    def window(self, size, *steps, prefs=None):
+        result = self.run_node(WINDOW_NODE, {"size": size, "steps": steps, "prefs": prefs or {}})
+        self.assertEqual(result["errors"], [])
+        return result["out"]
+
+    LAYOUTS = [[w, h, tabs, chat, term, fill] for (w, h) in ((1920, 964), (960, 964), (768, 1024), (412, 900), (950, 685), (563, 296))
+               for tabs, chat, term in ((OPEN, OPEN, OPEN), (PINNED, PINNED, PINNED), (PINNED, OPEN, None), (None, PINNED, PINNED))
+               for fill in (False, True)]
+
+    def test_without_a_size_of_its_own_every_layout_is_the_golden_split(self):
+        nulls = {"sizes": {"tabs": None, "chat": None, "below": None, "term": None}}
+        golden, unsized, off = (self.cases(*[["places", more, *case] for case in self.LAYOUTS])
+                                for more in ({}, nulls, {"resizable": False, "sizes": {"tabs": 333, "chat": 444, "below": 300, "term": 250}}))
+        self.assertEqual(unsized, golden)
+        # Turned off in the SSOT, a size kept in the prefs changes nothing.
+        self.assertEqual(off, golden)
+
+    def test_negative_a_size_of_its_own_changes_only_that_panel(self):
+        golden, sized = self.cases(["places", {}, 1920, 964, PINNED, PINNED, PINNED],
+                                   ["places", {"sizes": {"tabs": 333}}, 1920, 964, PINNED, PINNED, PINNED])
+        self.assertEqual((round(golden["tabs"]["width"]), sized["tabs"]["width"]), (260, 333))
+        self.assertEqual(sized["chat"], golden["chat"])
+        # The terminal lies between the pinned panels: its column starts where the tabs now end.
+        self.assertEqual(sized["term"]["left"], 333)
+
+    def test_each_panel_takes_its_size_pinned_and_floating(self):
+        for state in (OPEN, PINNED):
+            with self.subTest(pinned=state["pinned"]):
+                wide, portrait = self.cases(["places", {"sizes": {"tabs": 333, "chat": 555, "term": 300}}, 1920, 964, state, state, state],
+                                            ["places", {"sizes": {"below": 500}}, 768, 1024, None, state, None])
+                self.assertEqual((wide["tabs"]["width"], wide["chat"]["width"], wide["term"]["height"]), (333, 555, 300))
+                self.assertTrue(portrait["below"])
+                self.assertEqual(portrait["chat"]["height"], 500)
+
+    def test_a_size_is_kept_within_what_the_panel_and_the_page_need(self):
+        small, large = self.cases(["places", {"sizes": {"tabs": 50, "chat": 50, "term": 20}}, 1920, 964, PINNED, PINNED, PINNED],
+                                  ["places", {"sizes": {"tabs": 5000, "term": 5000}}, 1920, 964, PINNED, None, PINNED])
+        self.assertEqual((small["tabs"]["width"], small["chat"]["width"], small["term"]["height"]), (200, 300, 160))
+        # The page keeps panel_page_min_px of the width and the height of a low panel (panel_min_height_px).
+        self.assertEqual((large["tabs"]["width"], large["term"]["height"]), (1920 - 400, 964 - 224))
+        portrait, = self.cases(["places", {"sizes": {"below": 10}}, 768, 1024, None, PINNED, None])
+        self.assertEqual(portrait["chat"]["height"], 224)
+
+    def test_negative_a_kept_size_never_moves_a_panel_to_another_place(self):
+        # Sizes kept from a larger window (the prefs are one set for every window) are drawn in a smaller one: they shrink
+        # to fit, and never turn the chat into the lower pane or push the terminal out of the window.
+        sized = {"sizes": {"tabs": 900, "chat": 900, "below": 400, "term": 600}}
+        cases = [[1200, 800, PINNED, PINNED, None], [500, 400, None, PINNED, None], [600, 800, None, PINNED, PINNED]]
+        golden = self.cases(*[["places", {}, *case] for case in cases])
+        kept = self.cases(*[["places", sized, *case] for case in cases])
+        for case, before, after in zip(cases, golden, kept):
+            with self.subTest(window=case[:2]):
+                self.assertEqual(after["below"], before["below"])
+                self.assertEqual((after["tabs"]["beside"], after["chat"]["beside"]), (before["tabs"]["beside"], before["chat"]["beside"]))
+                self.assertGreaterEqual(after["term"]["top"], 0)
+        wide, _low, upright = kept
+        # Pinned tabs leave a pinned chat its least width, and the page keeps panel_page_min_px between them.
+        self.assertEqual((wide["tabs"]["width"], wide["chat"]["width"]), (1200 - 300 - 400, 300))
+        # A pinned terminal under a pinned lower pane keeps to what that pane leaves, the page above them a low panel.
+        self.assertEqual((round(upright["chat"]["top"]), round(upright["chat"]["top"] + upright["chat"]["height"])),
+                         (224, round(upright["term"]["top"])))
+
+    def test_a_dragged_edge_snaps_to_the_golden_split_and_to_half_the_window(self):
+        size = lambda *args: self.cases(["size", *args])[0]
+        # Within 2 x edge_margin_px of the golden split: none of its own, it follows the window again.
+        self.assertEqual([size("tabs", s, 260, 1920) for s in (244, 276, 243, 277)], [None, None, 243, 277])
+        self.assertEqual([size("term", s, 368, 964) for s in (466, 498, 465)], [482, 482, 465])
+        # Never smaller than the panel may be, never so large that the page is smaller than it may be.
+        self.assertEqual([size("chat", 10, 421, 1920), size("chat", 1800, 421, 1920), size("below", 0, 391, 1024)], [300, 1520, 224])
+        # Beside pinned tabs the chat has only what they leave.
+        self.assertEqual(size("chat", 1800, 421, 1920, 1920 - 260), 1920 - 260 - 400)
+        self.assertEqual(size("chat", 777.4, 421, 1920), 777)
+
+    def test_dragging_the_inner_edge_resizes_a_pinned_panel_and_moves_the_page_edge_live(self):
+        out = self.window([1920, 964], ["pin", "tabs"], ["pin", "chat"], ["down", "tabs", 259, 400], ["move", 400, 400],
+                          ["move", 333, 500], ["up"])
+        _tabs, pinned, down, first, second, up = out
+        self.assertEqual(pinned["edges"], {"tabs": "right", "chat": "left", "term": "top"})
+        self.assertEqual(pinned["page"][3], 258)
+        self.assertEqual((down["dragging"], down["resizing"]), ("col", True))
+        # The page's left edge follows the pointer, less the pinned gap.
+        self.assertEqual([step["page"][3] for step in (first, second)], [398, 331])
+        self.assertEqual(second["prefs"], {})
+        self.assertEqual((up["dragging"], up["prefs"]), (None, {"mios.portal.size.tabs": 333}))
+        # The chat on the right: its far edge stays at the window's edge.
+        chat = self.window([1920, 964], ["pin", "chat"], ["down", "chat", 1500, 400], ["move", 1400, 400], ["up"])
+        self.assertEqual(chat[-1]["prefs"], {"mios.portal.size.chat": 520})
+
+    def test_a_floating_panel_and_the_terminal_are_resized_from_their_inner_edge_too(self):
+        out = self.window([1920, 964], ["show", "term"], ["down", "term", 900, 600], ["move", 900, 500], ["up"])
+        self.assertEqual(out[-1]["prefs"], {"mios.portal.size.term": 456})
+        floating = self.window([1920, 964], ["show", "tabs"], ["down", "tabs", 267, 400], ["move", 400, 400], ["up"])
+        self.assertEqual(floating[-1]["prefs"], {"mios.portal.size.tabs": 392})
+
+    def test_the_lower_pane_of_chat_is_resized_by_its_top_edge_and_kept_apart(self):
+        out = self.window([768, 1024], ["pin", "chat"], ["down", "chat", 300, 633], ["move", 300, 600], ["up"])
+        self.assertEqual(out[0]["edges"]["chat"], "top")
+        self.assertEqual(out[-1]["prefs"], {"mios.portal.size.below": 424})
+        # Near half of the window it snaps to that half.
+        half = self.window([768, 1024], ["pin", "chat"], ["down", "chat", 300, 633], ["move", 300, 524], ["up"])
+        self.assertEqual(half[-1]["prefs"], {"mios.portal.size.below": 512})
+        self.assertEqual(out[-1]["dragging"], None)
+
+    def test_negative_a_double_click_gives_the_golden_split_back_and_a_snap_keeps_no_size(self):
+        prefs = {"mios.portal.size.tabs": 333}
+        kept = self.window([1920, 964], ["pin", "tabs"], prefs=prefs)
+        self.assertEqual(kept[-1]["page"][3], 331)
+        reset = self.window([1920, 964], ["pin", "tabs"], ["dblclick", "tabs"], prefs=prefs)
+        self.assertEqual((reset[-1]["prefs"], reset[-1]["page"][3]), ({}, 258))
+        snapped = self.window([1920, 964], ["pin", "tabs"], ["down", "tabs", 332, 400], ["move", 265, 400], ["up"], prefs=prefs)
+        self.assertEqual((snapped[-1]["prefs"], snapped[-1]["page"][3]), ({}, 258))
+
+    def test_a_size_given_in_another_window_is_taken_at_once(self):
+        out = self.window([1920, 964], ["pin", "tabs"], ["other", "tabs", 345])
+        self.assertEqual(out[-1]["page"][3], 343)
+
+    def test_negative_turned_off_in_the_ssot_no_panel_has_an_edge_to_drag(self):
+        self.root.edit("usr/share/mios/mios.toml", "panel_resizable      = true", "panel_resizable      = false")
+        out = self.window([1920, 964], ["pin", "tabs"], prefs={"mios.portal.size.tabs": 333})
+        self.assertEqual(out[-1]["edges"], {"tabs": None, "chat": None, "term": None})
+        self.assertEqual(out[-1]["page"][3], 258)
+
+    def test_the_edge_is_a_strip_as_wide_as_the_inset_with_a_resize_pointer(self):
+        self.assertOk(self.root.render("portal-autoconfig"))
+        auto = self.root.read(f"{TREE}/install/mios-autoconfig.cfg")
+        sheet = auto[auto.index("\nfunction miosPanelSheet("):auto.index("\nfunction ensureMiOSChatProvider(")]
+        self.assertRegex(sheet, r'\.mios-grip:is\(\[edge="left"\], \[edge="right"\]\) \{[^}]*width: var\(--mios-inset\); cursor: col-resize;')
+        self.assertRegex(sheet, r'\.mios-grip\[edge="top"\] \{[^}]*height: var\(--mios-inset\); cursor: row-resize;')
+        self.assertIn("--mios-inset: calc(%s * var(--mios-px));" % self.root.ssot()["theme"]["shell"]["inset_px"], auto)
+        # Above the edge light, and the page never takes the pointer while an edge is dragged.
+        self.assertIn(':root[mios-dragging] :is(#tabbrowser-tabbox, [mios-side] browser) { pointer-events: none !important; }', sheet)
+
+
+class TestPortalGlass(Case):
+    """The panels are the desktop's glass ([theme.shell.glass_states], the hyprglass "mios" preset, decoration)."""
+
+    def sheet(self):
+        self.assertOk(self.root.render("portal-autoconfig"))
+        return self.root.read(f"{TREE}/install/mios-autoconfig.cfg")
+
+    def test_the_frost_is_hyprglass_kernel_in_screen_pixels(self):
+        auto = self.sheet()
+        preset = self.root.ssot()["desktop"]["hyprland"]["hyprglass"]["presets"]["mios"]
+        self.assertIn("const blur = `calc(${4 * %s *\n    Math.sqrt(%s)} * var(--mios-device-px, 1px))`;" %
+                      (preset["blur_strength"], preset["blur_iterations"]), auto)
+        self.assertIn('root.style.setProperty("--mios-device-px", 1 / win.devicePixelRatio + "px");', auto)
+        # The value mios-gen gives the window controls tab: pill_blur_sigma 1.41 for the shipped preset.
+        self.assertAlmostEqual(4 * preset["blur_strength"] * preset["blur_iterations"] ** 0.5, 1.41, places=2)
+
+    def test_negative_the_old_decoration_blur_size_no_longer_reaches_the_frost(self):
+        before = self.sheet()
+        self.root.edit("usr/share/mios/mios.toml", "\n[desktop.hyprland.config.decoration.blur]\nenabled = true\nsize = 10",
+                       "\n[desktop.hyprland.config.decoration.blur]\nenabled = true\nsize = 17")
+        after = self.sheet()
+        frost = lambda text: text[text.index("const blur = `"):text.index("const spread = ")]
+        self.assertEqual(frost(before), frost(after))
+
+    def test_the_colour_layer_lies_over_the_presets_tint(self):
+        auto = self.sheet()
+        panel = auto[auto.index("    [mios-side] {\n      z-index: 20"):]
+        self.assertIn("background: linear-gradient(var(--mios-fill), var(--mios-fill)), var(--mios-tint) !important;", panel[:2000])
+        self.assertIn('--mios-tint: color-mix(in srgb, ${miosGlassColour(miosGlassTheme.palette_tint, "', auto)
+        proc = subprocess.run(["node", "-e", r'''
+const fs=require('fs'),vm=require('vm');const text=fs.readFileSync(process.argv[1],'utf8');const ctx={};vm.createContext(ctx);
+for(const re of [/^const miosGlassTheme = .*\n/m,/^const miosGlassColour = .*\n/m,/^const miosPanelTokens = `[\s\S]*?`;\n/m])vm.runInContext(text.match(re)[0].replace('const ','var '),ctx);
+process.stdout.write(JSON.stringify(ctx.miosPanelTokens.match(/--mios-tint: ([^;]*);/)[1].replace(/\s+/g,' ')));''',
+                               self.root.p(f"{TREE}/install/mios-autoconfig.cfg")], capture_output=True, text=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        ssot = self.root.ssot()
+        dark = ssot["desktop"]["hyprland"]["hyprglass"]["presets"]["mios"]["dark"]
+        self.assertEqual(json.loads(proc.stdout), "color-mix(in srgb, %s %g%%, transparent)" %
+                         (ssot["colors"][dark["palette_tint"]], 100 * dark["tint_alpha"]))
+
+    def test_the_glass_levels_follow_the_windows_state(self):
+        auto = self.sheet()
+        states = self.root.ssot()["theme"]["shell"]["glass_states"]
+        bg = self.root.ssot()["colors"]["bg"]
+        self.assertIn("--mios-fill: color-mix(in srgb, %s %s%%, transparent);" % (bg, states["focused_pct"]), auto)
+        for mode in ("maximized", "fullscreen"):
+            self.assertRegex(auto, r':root\[sizemode="%s"\] \{\s*--mios-fill: color-mix\(in srgb, %s %s%%' % (mode, bg, states[mode + "_pct"]))
+
+
+PORTAL_PAGE_NODE = r'''
+const fs=require('fs'),vm=require('vm');
+const input=JSON.parse(fs.readFileSync(0,'utf8'));
+const text=fs.readFileSync(input.path,'utf8');
+const heard={},fired=[];
+const root={attrs:{},hasAttribute(k){return k in this.attrs;},setAttribute(k,v){this.attrs[k]=v;}};
+const doc={documentElement:root,querySelector:q=>input.meta&&q==='meta[name="mios-portal"]'?{}:null,
+  dispatchEvent:ev=>fired.push(ev.type)};
+const ctx={content:{document:doc,Event:class{constructor(type){this.type=type;}}},
+  addEventListener:(t,f)=>(heard[t]=heard[t]||[]).push(f),addMessageListener(){},sendAsyncMessage(){}};
+vm.createContext(ctx);
+vm.runInContext(text.match(/^function miosPageView\([^\n]*\n[\s\S]*?^}/m)[0],ctx);
+ctx.miosPageView(220,input.panels);
+for(const type of input.events)for(const f of heard[type]||[])f({type,target:doc});
+process.stdout.write(JSON.stringify({attrs:root.attrs,fired}));
+'''
+
+
+class TestPortalPage(unittest.TestCase):
+    """A page that asks is told that it is shown in the Portal, and which panels the Portal has; no other page is."""
+
+    def page(self, meta, events=("DOMMetaAdded", "DOMContentLoaded")):
+        payload = {"path": os.path.join(REPO, "usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl"), "meta": meta,
+                   "panels": ["tabs", "chat", "term"], "events": list(events)}
+        proc = subprocess.run(["node", "-e", PORTAL_PAGE_NODE], input=json.dumps(payload), capture_output=True, text=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout)
+
+    def test_a_page_that_asks_learns_it_once_as_soon_as_its_head_has_the_meta(self):
+        self.assertEqual(self.page(True), {"attrs": {"data-mios-portal": "tabs chat term"}, "fired": ["mios-portal"]})
+        self.assertEqual(self.page(True, ["DOMContentLoaded"])["fired"], ["mios-portal"])
+
+    def test_negative_a_page_that_does_not_ask_is_not_told(self):
+        self.assertEqual(self.page(False), {"attrs": {}, "fired": []})
+
+    def test_the_portal_names_its_own_panels(self):
+        source = open(os.path.join(REPO, "usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl"), encoding="utf-8").read()
+        self.assertIn('(${miosPageView})(${miosPanelOptions.transition}, ${JSON.stringify(["tabs", "chat", ...(sides.includes("bottom") ? ["term"] : [])])});', source)
 
 
 BEYOND_NODE = r'''
@@ -975,6 +1300,8 @@ vm.createContext(ctx);vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),ct
   await AIWindowUI.openSidebar(win,'talk');
   AIWindowUI.closeSidebar(win);
   result.sidebar={before,after:AIWindowUI.isSidebarOpen(win),opened,ownTabs:AIWindow._aiWindowTabStateManagers.has(win)};
+  // The tab panel opens the browser's launcher expanded (Zen's tab panel has no launcher: tabs.opening is guarded).
+  result.launcherExpanded=win.SidebarController._state.launcherExpanded===true;
   // The panel shows an assistant on the web when a question comes from the page.
   Object.assign(chat,{shown:true,web:{}});chat.box.toggleAttribute=()=>{};chat.box.querySelectorAll=()=>[];
   await AIWindowUI.openSidebar(win,'second talk');
@@ -1101,6 +1428,7 @@ class TestBrowserFeatures(Startup):
     def test_a_question_from_the_page_shows_the_chat_panel(self):
         """The browser opens a sidebar of its own, which the panels hide, and takes the chat into it."""
         self.assertEqual(self.result["sidebar"], {"before": False, "after": True, "opened": ["talk", "second talk"], "ownTabs": True})
+        self.assertTrue(self.result["launcherExpanded"], "the Portal build's tab panel opens its launcher expanded")
 
     def test_a_question_from_the_page_is_never_for_an_assistant_on_the_web(self):
         self.assertEqual(self.result["fromWeb"], {"web": None, "opened": ["talk", "second talk"]})
@@ -1224,6 +1552,273 @@ class TestWebAssistants(Case):
         self.root.edit("usr/share/mios/mios.toml", "web_assistants     = true", "web_assistants     = false")
         out = self.menu()
         self.assertEqual(([row[0] for row in out["rows"]], out["titles"]), (["MiOS AI"], []))
+
+
+ZEN_WINDOW_NODE = r'''
+const fs=require('fs'),vm=require('vm');
+const input=JSON.parse(fs.readFileSync(0,'utf8'));
+const text=fs.readFileSync(input.path,'utf8');
+const made=[];
+class El {
+  constructor(doc,tag,id){Object.assign(this,{ownerDocument:doc,localName:tag,id:id||'',className:'',attrs:new Map(),children:[],heard:{},
+    parentNode:null,style:{setProperty(k,v){this[k]=v;}}});made.push(this);}
+  setAttribute(k,v){this.attrs.set(k,String(v));} getAttribute(k){return this.attrs.has(k)?this.attrs.get(k):null;}
+  hasAttribute(k){return this.attrs.has(k);} removeAttribute(k){this.attrs.delete(k);}
+  toggleAttribute(k,on=!this.attrs.has(k)){if(on)this.attrs.set(k,'');else this.attrs.delete(k);return on;}
+  appendChild(c){if(c.parentNode)c.parentNode.children=c.parentNode.children.filter(x=>x!==c);c.parentNode=this;this.children.push(c);return c;}
+  append(...c){c.forEach(x=>this.appendChild(x));}
+  addEventListener(t,f){(this.heard[t]=this.heard[t]||[]).push(f);}
+  removeEventListener(t,f){this.heard[t]=(this.heard[t]||[]).filter(g=>g!==f);}
+  fire(t,ev={}){for(const f of [...(this.heard[t]||[])])f({type:t,button:0,pointerId:1,preventDefault(){},stopPropagation(){},...ev});}
+  contains(x){return x===this||this.children.some(c=>c.contains(x));}
+  getBoundingClientRect(){return {};} setPointerCapture(){} focus(){} fixupAndLoadURIString(){}
+}
+const doc={activeElement:null,createElementNS:(ns,tag)=>new El(doc,tag),createXULElement:tag=>new El(doc,tag),
+  getElementById:id=>made.find(e=>e.id===id)||null};
+doc.documentElement=new El(doc,'html');
+// A Zen window as Zen 1.26 lays it out: the sidebar box is inside the page's box.
+const at=(parent,id,tag='box')=>{const e=new El(doc,tag,id);if(parent)parent.appendChild(e);return e;};
+const wrapper=input.zen?at(doc.documentElement,'zen-main-app-wrapper'):null;
+const browser=at(wrapper||doc.documentElement,'browser');
+const toolbox=at(browser,'navigator-toolbox','toolbox');
+at(toolbox,'zen-sidebar-top-buttons','toolbar');
+at(toolbox,'zen-sidebar-foot-buttons','toolbar');
+at(browser,'sidebar-container');
+const tabbox=at(browser,'tabbrowser-tabbox','tabbox');
+at(tabbox,'sidebar-box','vbox');
+const pinned=new Map(),defaults=[],locked=[],sheets=[];
+const prefs={getIntPref:(k,d)=>pinned.has(k)?pinned.get(k):d,getBoolPref:(k,d)=>pinned.has(k)?pinned.get(k):d,
+  setIntPref(k,v){pinned.set(k,v);},setBoolPref(k,v){pinned.set(k,v);},clearUserPref(k){pinned.delete(k);},
+  addObserver(){},removeObserver(){},PREF_INVALID:0,
+  getDefaultBranch:()=>({getPrefType:k=>input.zen&&k.startsWith('zen.')?128:0})};
+const compact={preference:false,sets:[]};
+const win=new El(doc,'window');
+Object.assign(win,{document:doc,SidebarController:{inSingleTabWindow:false},innerWidth:1600,innerHeight:1000,
+  desktopToDeviceScale:1,devicePixelRatio:1,performance:{now:()=>0},setTimeout:()=>1,clearTimeout(){},
+  windowUtils:{loadSheetUsingURIString(s){sheets.push(decodeURIComponent(s));},USER_SHEET:2},gBrowser:{selectedBrowser:{focus(){}}},
+  MutationObserver:class{constructor(f){this.f=f;}observe(){}},
+  gZenCompactModeManager:{get preference(){return compact.preference;},set preference(v){compact.preference=v;compact.sets.push(v);
+    win.fire('ZenCompactMode:Toggled',{detail:v});}}});
+const errors=[];
+const ctx={win,Services:{prefs,appinfo:{OS:input.os||'Linux'}},Cu:{reportError:e=>errors.push(String(e))},encodeURIComponent,
+  miosTermEnabled:true,miosTermUrl:'http://localhost/term',miosFillDefault:false,miosHomeUrl:'home',miosConfigUrl:'configure',
+  miosChatOff:()=>false,miosPanelSheet:()=>'',miosPageBeyond:()=>()=>{},watchMiOSPanels(){},hydrateChatSidebar(){},
+  defaultPref(k,v){defaults.push([k,v]);},lockPref(k,v){locked.push([k,v]);}};
+vm.createContext(ctx);
+const part=re=>{const m=text.match(re);if(!m)throw new Error('missing '+re);return m[0].replace(/^const /,'var ');};
+for(const name of ['miosTry','miosOnZen','miosZenWindow','miosTermKey','miosFillKey','miosChatUrl','miosInferenceEndpoint'])
+  vm.runInContext(part(new RegExp('^const '+name+' = [\\s\\S]*?;\\n','m')),ctx);
+vm.runInContext(part(/^const miosApps = \[[\s\S]*?^\];/m),ctx);
+vm.runInContext(part(/^const miosPanelOptions = [\s\S]*?\n\};\n/m),ctx);
+vm.runInContext(part(/^const miosPixel = .*\n/m),ctx);
+vm.runInContext(part(/^const miosAdd = [\s\S]*?;\n/m),ctx);
+for(const name of ['miosPanelState','miosPanelPlaces','miosPanelSize','miosFillPins','miosKeyMatches','miosPinButton',
+  'miosOpenLauncherApp','miosZenSheet','miosZenWindowBefore','hydrateZenChrome','hydrateMainWindowChrome','miosTermPanel'])
+  vm.runInContext(part(new RegExp('^function '+name+'\\([^\\n]*\\n[\\s\\S]*?^}','m')),ctx);
+// The Zen defaults: what the file sets before any window opens.
+vm.runInContext(part(/^if \(miosOnZen\) \{[\s\S]*?^\}\n/m),ctx);
+ctx.hydrateMainWindowChrome(win);
+const root=doc.documentElement,panels=win._miosPanels||{};
+const out=[];
+const snap=what=>out.push({what,fill:root.hasAttribute('mios-fill'),compact:compact.preference,
+  tabs:panels.tabs&&[panels.tabs.shown,panels.tabs.pinned],chat:panels.chat&&[panels.chat.shown,panels.chat.pinned]});
+for(const [what,...args] of input.steps||[]){
+  if(what==='pin'){panels[args[0]].show();panels[args[0]].pin(true);}
+  else if(what==='fill')win._miosLayout.fill(args[0]);
+  else if(what==='zen'){compact.preference=args[0];win.fire('ZenCompactMode:Toggled',{detail:args[0]});}
+  else if(what==='key')win.fire('keydown',{key:'f',code:'KeyF',ctrlKey:true,altKey:true,shiftKey:false,metaKey:false,repeat:false,stopCrossProcessForwarding(){}});
+  else if(what==='app')for(const f of doc.getElementById(args[0]).heard.command||[])f({});
+  snap(what);
+}
+const top=doc.getElementById('zen-sidebar-top-buttons'),foot=doc.getElementById('zen-sidebar-foot-buttons');
+const sheet=ctx.miosZenSheet?ctx.miosZenSheet():'';
+process.stdout.write(JSON.stringify({errors,out,onZen:vm.runInContext('miosOnZen',ctx),termKey:vm.runInContext('miosTermKey',ctx),
+  panels:Object.keys(panels),tabsBox:panels.tabs&&panels.tabs.box.id,chatBox:panels.chat&&panels.chat.box.id,
+  chatParent:doc.getElementById('sidebar-box').parentNode.id,
+  topPins:top.children.filter(c=>c.className==='mios-pin').length,
+  footApps:foot.children.filter(c=>/mios-app/.test(c.className)).map(c=>c.id),
+  defaults:Object.fromEntries(defaults),locked:Object.fromEntries(locked),
+  navbarFixed:/#navigator-toolbox\[mios-side\] > #nav-bar \{ position: relative !important; \}/.test(sheet),
+  splitterHidden:/#zen-sidebar-splitter[^{]*\{ display: none !important; \}/.test(sheet),
+  zenSheetLoaded:sheets.some(s=>s.includes('#zen-sidebar-splitter'))}));
+'''
+
+# The window startup hook (browser-delayed-startup-finished) alone, with the functions it calls recorded.
+ZEN_STARTUP_HOOK_NODE = r'''
+const fs=require('fs'),vm=require('vm');
+const input=JSON.parse(fs.readFileSync(0,'utf8'));
+const text=fs.readFileSync(input.path,'utf8');
+const hook=text.match(/Services\.obs\.addObserver\((win => \{[\s\S]*?\n  \}), "browser-delayed-startup-finished"\);/);
+if(!hook)throw new Error('no window startup hook');
+const calls=[],errors=[],attrs=new Map();
+const rec=name=>()=>{calls.push(name);};
+const win={document:{documentElement:{setAttribute:(k,v)=>attrs.set(k,String(v))},
+  getElementById:id=>input.zen&&id==='zen-main-app-wrapper'?{}:null}};
+const ctx={win,Cu:{reportError:e=>errors.push(String(e))},
+  Services:{prefs:{PREF_INVALID:0,getDefaultBranch:()=>({getPrefType:k=>input.zen&&k.startsWith('zen.')?128:0})}},
+  ChromeUtils:{importESModule:()=>({AIWindow:{_startSchedulers:rec('_startSchedulers')}})}};
+for(const name of ['ensureMiOSSmartWindowSubsystem','allowSidebarInSmartWindow','routeSidebarToPanels','hydrateSidebarFooter',
+  'offerMiOSAssistantsInTabs'])ctx[name]=rec(name);
+vm.createContext(ctx);
+for(const name of ['miosTry','miosOnZen','miosZenWindow']){
+  const m=text.match(new RegExp('^const '+name+' = [\\s\\S]*?;\\n','m'));
+  if(!m)throw new Error('missing '+name);
+  vm.runInContext(m[0].replace(/^const /,'var '),ctx);
+}
+vm.runInContext('('+hook[1]+')(win)',ctx);
+process.stdout.write(JSON.stringify({errors,calls,aiWindow:attrs.has('ai-window')?attrs.get('ai-window'):null}));
+'''
+
+
+class TestZenPortal(Case):
+    """The Windows Portal App (Zen, [browser.zen]) gets the Portal's chrome from the same template: Zen's sidebar is the
+    tab panel, the browser's sidebar box the chat, Zen's compact mode is fill mode, the terminal on Windows is the
+    PowerShell one, and none of it reaches the Portal build (no zen.* defaults, no Zen window)."""
+
+    ZEN = f"{TREE}/install/mios-autoconfig.cfg"
+    TMPL = "usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl"
+
+    def zen(self, steps=(), zen=True, os_name="WINNT", rendered=None):
+        if rendered is None:
+            self.assertOk(self.root.render("portal-autoconfig"))
+            rendered = self.ZEN
+        payload = {"path": self.root.p(rendered), "zen": zen, "os": os_name, "steps": list(steps)}
+        proc = subprocess.run(["node", "-e", ZEN_WINDOW_NODE], input=json.dumps(payload), capture_output=True, text=True,
+                              timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout)
+
+    # The behaviour every mutant below must break; each assertion names the feature it guards.
+    def assertZenPortal(self, r):
+        self.assertEqual(r["errors"], [])
+        self.assertTrue(r["onZen"], "Zen is recognised by its zen.* defaults")
+        self.assertEqual(r["tabsBox"], "navigator-toolbox", "Zen's sidebar is the tab panel (no second sidebar over the page)")
+        self.assertEqual(r["chatBox"], "sidebar-box")
+        self.assertEqual(r["chatParent"], "browser", "the chat box stands beside the page, not inside its box")
+        self.assertEqual(r["topPins"], 1, "the tab panel's pin is at the top of Zen's sidebar")
+        self.assertEqual(r["footApps"], ["mios-app-portal", "mios-app-settings", "mios-app-ai-chat", "mios-app-terminal",
+                                         "mios-app-fill"], "the MiOS apps are in Zen's footer")
+        self.assertEqual(r["termKey"], "ttyd_powershell", "the Windows terminal is the PowerShell one ([desktop.portal.gecko.layout])")
+        steps = {s["what"]: s for s in r["out"]}
+        self.assertTrue(steps["fill"]["fill"] and steps["fill"]["compact"], "fill mode turns Zen's compact mode on")
+        self.assertFalse(steps["zen"]["fill"], "Zen's compact mode off ends fill mode")
+        self.assertTrue(steps["key"]["fill"] and steps["key"]["compact"], "Ctrl+Alt+F is fill mode and Zen's compact mode")
+        self.assertEqual(r["defaults"].get("zen.view.compact.show-sidebar-and-toolbar-on-hover"), False,
+                         "Zen's own hover reveal gives way to the panels'")
+        self.assertEqual(r["defaults"].get("zen.theme.content-element-separation"), 0)
+        d = self.root.ssot()
+        self.assertEqual(r["locked"].get("browser.smartwindow.endpoint"),
+                         d["ai"]["endpoint"].replace("${MIOS_PORTS_AGENT_PIPE}", str(d["ports"]["agent_pipe"])),
+                         "the chat stays with MiOS AI")
+        self.assertTrue(r["navbarFixed"], "Zen's address bar keeps its row in the fixed sidebar")
+        self.assertTrue(r["splitterHidden"], "Zen's sidebar splitter gives way to the MiOS grip")
+        self.assertTrue(r["zenSheetLoaded"], "Zen's window loads the Zen sheet")
+
+    STEPS = (["pin", "tabs"], ["fill", True], ["zen", False], ["key"])
+
+    def test_positive_zen_window_has_the_portal_chrome(self):
+        r = self.zen(self.STEPS)
+        self.assertZenPortal(r)
+        steps = {s["what"]: s for s in r["out"]}
+        # A pin kept from before fill mode comes back when Zen's compact mode ends it.
+        self.assertEqual(steps["pin"]["tabs"], [True, True])
+        self.assertEqual(steps["zen"]["tabs"], [True, True])
+
+    def test_positive_the_portal_chrome_is_mirrored_to_bootstrap_for_zen(self):
+        """One file for both: the Windows chrome is the Portal build's, mirrored byte for byte, so the two cannot drift."""
+        d = self.root.ssot()
+        target = d["dotfiles"]["registry"]["portal-autoconfig"]["target"]
+        self.assertEqual(target, self.ZEN)
+        self.assertIn(target, d["bootstrap"]["sync"]["mirror_files"])
+        self.assertTrue(d["browser"]["zen"]["autoconfig_file"].endswith(".cfg"))
+        self.assertNotIn("/", d["browser"]["zen"]["autoconfig_file"])
+        self.assertIn(d["desktop"]["portal"]["gecko"]["layout"]["term_port_key_windows"], d["ports"])
+        self.assertOk(self.root.render("portal-autoconfig-installed", "portal-autoconfig"))
+        self.assertEqual(self.root.read(self.ZEN), self.root.read("usr/lib/mios/portal/mios-autoconfig.cfg"))
+
+    def test_negative_the_portal_build_is_left_as_it_is(self):
+        """No zen.* defaults (the Portal build): no Zen pref, no Zen window, the Linux terminal on Linux."""
+        r = self.zen(zen=False, os_name="Linux")
+        self.assertEqual(r["errors"], [])
+        self.assertFalse(r["onZen"])
+        self.assertEqual(r["defaults"], {})
+        self.assertEqual(r["locked"], {})
+        self.assertEqual(r["tabsBox"], "sidebar-container")
+        self.assertEqual(r["chatParent"], "tabbrowser-tabbox")
+        self.assertEqual(r["topPins"], 0)
+        self.assertEqual(r["footApps"], [])
+        self.assertFalse(r["zenSheetLoaded"])
+        self.assertEqual(r["termKey"], self.root.ssot()["desktop"]["portal"]["gecko"]["layout"]["term_port_key"])
+
+    def test_negative_zen_on_linux_keeps_the_linux_terminal(self):
+        r = self.zen(os_name="Linux")
+        self.assertEqual(r["termKey"], self.root.ssot()["desktop"]["portal"]["gecko"]["layout"]["term_port_key"])
+
+    def test_negative_each_mutant_breaks_one_feature_and_is_caught(self):
+        mutants = {
+            "zen sidebar not the tab panel": ('add("tabs", zen ? "navigator-toolbox" : "sidebar-container"',
+                                              'add("tabs", zen ? "sidebar-container" : "sidebar-container"'),
+            "chat box left in the page's box": ('if (box && box.parentNode.id !== "browser") doc.getElementById("browser").append(box);',
+                                                ''),
+            "zen compact mode does not end fill": ('win.addEventListener("ZenCompactMode:Toggled", ({ detail }) => layout.fill(Boolean(detail)));',
+                                                   ''),
+            "fill does not turn compact": ('if (manager && manager.preference !== on) manager.preference = on;', ''),
+            "windows terminal is bash": ('"@MIOS:desktop.portal.gecko.layout.term_port_key_windows@" :',
+                                         '"@MIOS:desktop.portal.gecko.layout.term_port_key@" :'),
+            "zen window never recognised": ('miosOnZen && Boolean(win.document.getElementById("zen-main-app-wrapper"))', 'false'),
+            "no pin in zen's sidebar": ('(doc.getElementById("zen-sidebar-top-buttons") || tabs.box).append(miosPinButton(doc, tabs));', ''),
+            "zen hover reveal left on": ('["zen.view.compact.show-sidebar-and-toolbar-on-hover", false],', ''),
+            "endpoint not locked": ('try { lockPref(name, miosInferenceEndpoint); }', 'try { }'),
+            "address bar fixed out of the sidebar": ('#navigator-toolbox[mios-side] > #nav-bar { position: relative !important; }', ''),
+            "zen splitter shown": ('#zen-sidebar-splitter, ', ''),
+            "zen sheet never loaded": ('encodeURIComponent(miosZenSheet()), win.windowUtils.USER_SHEET);',
+                                       '"", win.windowUtils.USER_SHEET);'),
+        }
+        original = self.root.read(self.TMPL)
+        for name, (old, new) in mutants.items():
+            with self.subTest(mutant=name):
+                self.assertEqual(original.count(old), 1, name)
+                self.root.write(self.TMPL, original.replace(old, new))
+                self.assertOk(self.root.render("portal-autoconfig"))
+                payload = {"path": self.root.p(self.ZEN), "zen": True, "os": "WINNT", "steps": list(self.STEPS)}
+                proc = subprocess.run(["node", "-e", ZEN_WINDOW_NODE], input=json.dumps(payload), capture_output=True,
+                                      text=True, timeout=15)
+                caught = proc.returncode != 0
+                if not caught:
+                    try:
+                        self.assertZenPortal(json.loads(proc.stdout))
+                    except AssertionError:
+                        caught = True
+                self.assertTrue(caught, f"mutant not caught: {name}")
+        self.root.write(self.TMPL, original)
+
+    def startup_hook(self, zen):
+        self.assertOk(self.root.render("portal-autoconfig"))
+        payload = {"path": self.root.p(self.ZEN), "zen": zen}
+        proc = subprocess.run(["node", "-e", ZEN_STARTUP_HOOK_NODE], input=json.dumps(payload), capture_output=True,
+                              text=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        r = json.loads(proc.stdout)
+        self.assertEqual(r["errors"], [])
+        return r
+
+    def test_positive_the_portal_build_window_startup_is_as_before(self):
+        """The Portal build's window still becomes a Smart Window and still gets its sidebar footer."""
+        r = self.startup_hook(zen=False)
+        self.assertEqual(r["aiWindow"], "true")
+        self.assertEqual(r["calls"], ["ensureMiOSSmartWindowSubsystem", "allowSidebarInSmartWindow", "routeSidebarToPanels",
+                                      "hydrateSidebarFooter", "offerMiOSAssistantsInTabs", "_startSchedulers"])
+
+    def test_negative_a_zen_window_keeps_its_address_bar_and_footer(self):
+        """Zen's address bar is not made the chat's question box, and its footer is hydrated by hydrateZenChrome only."""
+        r = self.startup_hook(zen=True)
+        self.assertIsNone(r["aiWindow"])
+        self.assertNotIn("hydrateSidebarFooter", r["calls"])
+        self.assertIn("routeSidebarToPanels", r["calls"])
+
+    def test_negative_the_committed_zen_chrome_is_gated(self):
+        self.root.edit(self.ZEN, "const miosOnZen", "const miosOnZenX")
+        self.assertFails(self.root.check(), "portal-autoconfig")
 
 
 class TestGate(Case):

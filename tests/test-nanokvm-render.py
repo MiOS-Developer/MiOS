@@ -5,7 +5,7 @@
 # online MiOS lane hosts (Blades first, lane_tags filter, svc: names via MagicDNS). Negative controls: a status with no
 # lane hosts yields no host endpoints, a tampered token table is detected, an unknown [ports] key is refused.
 # AI-related: usr/libexec/mios/mios-nanokvm-render, usr/share/mios/mios.toml, usr/libexec/mios/mios-sync-theme
-# AI-functions: load_renderer, design_expected, RenderTests
+# AI-functions: load_renderer, design_expected, panel_glass_expected, RenderTests
 """Usage: python3 tests/test-nanokvm-render.py"""
 import copy
 import importlib.machinery
@@ -23,7 +23,8 @@ import mios_toml  # noqa: E402
 
 
 def load_renderer():
-    path = TREE / "usr/libexec/mios/mios-nanokvm-render"
+    # MIOS_NANOKVM_RENDER: a broken copy, to show a check failing on it (two-sided).
+    path = Path(os.environ.get("MIOS_NANOKVM_RENDER") or TREE / "usr/libexec/mios/mios-nanokvm-render")
     loader = importlib.machinery.SourceFileLoader("mios_nanokvm_render", str(path))
     spec = importlib.util.spec_from_loader(loader.name, loader)
     mod = importlib.util.module_from_spec(spec)
@@ -39,6 +40,30 @@ def design_expected(merged):
     return {"bar_px": bar, "inset_px": inset, "gap_px": gap, "control_px": bar - 2 * inset, "radius_px": r,
             "panel_radius_px": min(r, bar / 2 + inset), "panel_pad_px": max(inset, r - bar / 2),
             "corner_power": float(shell["corner_power"])}
+
+
+def panel_glass_expected(merged):
+    """The Portal's panel glass (miosPanelSheet / miosEdgeLight in portal-autoconfig.cfg.tmpl), written out from mios.toml
+    independently of the renderer."""
+    hypr = merged["desktop"]["hyprland"]
+    deco = hypr["config"]["decoration"]
+    mios = hypr["hyprglass"]["presets"]["mios"]
+    look = mios[hypr["hyprglass"]["config"]["default_theme"]]
+    size = float(deco["blur"]["size"])
+    rng = float(deco["shadow"]["range"])
+    colour = deco["shadow"]["color_inactive"]
+    return {"rounding_px": float(deco["rounding"]),
+            # hyprglass' frost as one gaussian: sigma 4 x blur_strength x sqrt(blur_iterations) device px (the Portal's
+            # miosPanelSheet blur, mios-gen's pill_blur_sigma)
+            "blur_px": 4 * float(mios["blur_strength"]) * float(mios["blur_iterations"]) ** 0.5,
+            "page_blur_px": size * float(mios["blur_iterations"]),
+            # the preset's tint and bevel light in the desktop's glass theme, colours named in [colors]
+            "tint_color": merged["colors"][look["palette_tint"]], "tint_pct": 100 * float(look["tint_alpha"]),
+            "bevel_color": merged["colors"][look["palette_bevel"]], "bevel_alpha": float(look["bevel_alpha"]),
+            "shadow_color": "#" + colour[len("rgba("):-1], "shadow_spread_px": 0.28 * rng, "shadow_blur_px": 0.56 * rng,
+            "bevel_size_px": float(mios["bevel_size"]), "bevel_strength": float(mios["bevel_strength"]),
+            "bevel_shadow": float(mios["bevel_shadow"]), "bevel_angle": float(mios["bevel_angle"]),
+            "specular_angle": float(mios["specular_angle"]), "edge_pass": float(hypr["hyprglass"]["config"]["edge_pass"])}
 
 
 STATUS = {
@@ -107,7 +132,7 @@ class RenderTests(unittest.TestCase):
         """The viewer lays out its terminal and fill mode from the same keys as the Portal browser."""
         want = self.merged["desktop"]["portal"]["gecko"]["layout"]
         got = self.cfg["ui"]["portal_layout"]
-        for k in ("term_enabled", "term_share", "term_min_height_px", "fill_mode_default"):
+        for k in ("term_enabled", "term_share", "term_min_height_px", "fill_mode_default", "panel_resizable"):
             self.assertIn(k, want, k)
             self.assertEqual(got.get(k), want[k], k)
         self.assertEqual(self.cfg["ui"]["placement"].get("max_height_ratio"),
@@ -117,8 +142,47 @@ class RenderTests(unittest.TestCase):
         self.assertNotIn("fill_key", self.cfg["ui"]["portal_layout"])
         self.assertNotIn("term_port_key", self.cfg["ui"]["portal_layout"])
 
+    def test_panel_glass_is_the_portals(self):
+        """The viewer's panels are drawn with the Portal's window glass: blur, light ring, shadow and rounding."""
+        got = self.cfg["ui"]["panel_glass"]
+        for key, want in panel_glass_expected(self.merged).items():
+            if isinstance(want, str):
+                self.assertEqual(got[key], want, key)
+            else:
+                self.assertAlmostEqual(float(got[key]), want, places=6, msg=key)
+        self.assertRegex(got["shadow_color"], r"^#[0-9A-Fa-f]{8}$")
+
+    def test_panel_blur_is_the_portals_formula(self):
+        """The Portal's panels frost with hyprglass' sigma (miosPanelSheet); the viewer's blur_px is that same number, so
+        the two cannot drift apart: the template must still compute 4 x blur_strength x sqrt(blur_iterations)."""
+        tmpl = (TREE / "usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl").read_text()
+        self.assertIn("const blur = `calc(${4 * @MIOS:desktop.hyprland.hyprglass.presets.mios.blur_strength@ *\n"
+                      "    Math.sqrt(@MIOS:desktop.hyprland.hyprglass.presets.mios.blur_iterations@)} * var(--mios-device-px, 1px))`;",
+                      tmpl)
+        mios = self.merged["desktop"]["hyprland"]["hyprglass"]["presets"]["mios"]
+        self.assertAlmostEqual(float(self.cfg["ui"]["panel_glass"]["blur_px"]),
+                               4 * float(mios["blur_strength"]) * float(mios["blur_iterations"]) ** 0.5, places=6)
+
+    def test_negative_panel_glass_follows_the_ssot(self):
+        """A changed preset changes the rendered glass (the values are read, not fixed)."""
+        m = copy.deepcopy(self.merged)
+        m["desktop"]["hyprland"]["hyprglass"]["presets"]["mios"]["blur_strength"] = 0.5
+        m["desktop"]["hyprland"]["config"]["decoration"]["shadow"]["color_inactive"] = "rgba(11223344)"
+        got = self.r.render(m, STATUS)["ui"]["panel_glass"]
+        self.assertAlmostEqual(float(got["blur_px"]), panel_glass_expected(m)["blur_px"], places=6)
+        self.assertNotAlmostEqual(float(got["blur_px"]), float(self.cfg["ui"]["panel_glass"]["blur_px"]), places=6)
+        self.assertEqual(got["shadow_color"], "#11223344")
+
+    def test_terminal_shipped_nodes_are_b550_only(self):
+        # X570 MiOS-DEV has no mesh sshd for mios-editor yet, so the SSOT names b550 alone
+        self.assertEqual(self.merged["nanokvm"]["ai_mode"]["terminal"]["nodes"], ["mios-b550"])
+        self.assertEqual([n["host"] for n in self.cfg["terminal"]["nodes"]], ["mios-b550"])
+
     def test_terminal_thin_client_targets_lane_nodes(self):
-        t = self.cfg["terminal"]
+        import copy
+        m = copy.deepcopy(self.merged)
+        m["nanokvm"]["ai_mode"]["terminal"]["nodes"] = []  # empty = auto-pick online lane hosts
+        t = self.r.render(m, STATUS)["terminal"]
         self.assertTrue(t["enabled"])
         # online lane hosts only, Blades first; never the KVM itself, never an offline node
         self.assertEqual([n["host"] for n in t["nodes"]], ["mios-b550", "mios-x570"])

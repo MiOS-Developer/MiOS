@@ -2181,6 +2181,7 @@ browser.zen.global_menu  MIOS_BROWSER_ZEN_GLOBAL_MENU
 browser.zen.compact_height_ratio  MIOS_BROWSER_ZEN_COMPACT_HEIGHT_RATIO
 browser.zen.ai_sidebar_width_px  MIOS_BROWSER_ZEN_AI_SIDEBAR_WIDTH_PX
 browser.zen.ai_sidebar_peek_px  MIOS_BROWSER_ZEN_AI_SIDEBAR_PEEK_PX
+browser.zen.autoconfig_file  MIOS_BROWSER_ZEN_AUTOCONFIG_FILE
 browser.flags.firefox.tab  MIOS_BROWSER_FLAGS_FIREFOX_TAB
 browser.flags.firefox.window  MIOS_BROWSER_FLAGS_FIREFOX_WINDOW
 browser.flags.firefox.new-window  MIOS_BROWSER_FLAGS_FIREFOX_NEW_WINDOW
@@ -4459,6 +4460,8 @@ packages.gaming.enable  MIOS_PACKAGES_GAMING_ENABLE
 packages.gaming.pkgs  MIOS_PACKAGES_GAMING_PKGS
 packages.steam.enable  MIOS_PACKAGES_STEAM_ENABLE
 packages.steam.pkgs  MIOS_PACKAGES_STEAM_PKGS
+packages.xbox.enable  MIOS_PACKAGES_XBOX_ENABLE
+packages.xbox.pkgs  MIOS_PACKAGES_XBOX_PKGS
 packages.shaderglass.enable  MIOS_PACKAGES_SHADERGLASS_ENABLE
 packages.shaderglass.pkgs  MIOS_PACKAGES_SHADERGLASS_PKGS
 packages.guests.enable  MIOS_PACKAGES_GUESTS_ENABLE
@@ -14495,8 +14498,10 @@ desktop.portal.gecko.layout.term_enabled  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_TERM_
 desktop.portal.gecko.layout.term_share  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_TERM_SHARE
 desktop.portal.gecko.layout.term_min_height_px  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_TERM_MIN_HEIGHT_PX
 desktop.portal.gecko.layout.term_port_key  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_TERM_PORT_KEY
+desktop.portal.gecko.layout.term_port_key_windows  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_TERM_PORT_KEY_WINDOWS
 desktop.portal.gecko.layout.fill_mode_default  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_FILL_MODE_DEFAULT
 desktop.portal.gecko.layout.fill_key  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_FILL_KEY
+desktop.portal.gecko.layout.panel_resizable  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_PANEL_RESIZABLE
 desktop.portal.gecko.layout.uidensity  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_UIDENSITY
 desktop.portal.gecko.layout.hide_window_controls  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_HIDE_WINDOW_CONTROLS
 desktop.portal.gecko.layout.transparent_content  MIOS_DESKTOP_PORTAL_GECKO_LAYOUT_TRANSPARENT_CONTENT
