@@ -322,9 +322,15 @@ impl Check for NoMkdirInVarCheck {
             }
             let pattern =
                 regex::Regex::new(r#"\bmkdir[^;&|#]*[\s'\"]/var/"#).map_err(|e| e.to_string())?;
-            let mut errors = Vec::new();
+            let (mut examined, mut errors) = (0, Vec::new());
             for path in &paths {
-                for (line, text) in read(&ctx.root, path)?.lines().enumerate() {
+                let body = read(&ctx.root, path)?;
+                // A zero-byte script has nothing to scan: not a subject.
+                if body.is_empty() {
+                    continue;
+                }
+                examined += 1;
+                for (line, text) in body.lines().enumerate() {
                     if !text.trim_start().starts_with('#') && pattern.is_match(text) {
                         errors.push(format!(
                             "{path}:{}: imperative /var mkdir; declare tmpfiles instead",
@@ -333,7 +339,7 @@ impl Check for NoMkdirInVarCheck {
                     }
                 }
             }
-            finish(paths.len(), errors, "numbered build /var mkdir audit")
+            finish(examined, errors, "numbered build /var mkdir audit")
         })())
     }
 }
@@ -1056,5 +1062,34 @@ mod var_closure_tests {
         assert!(!closure_assigned("VAR_MIOS_A=1", "MIOS_A"));
         assert!(!closure_assigned("MIOS_AB=1 $MIOS_A", "MIOS_A"));
         assert!(!closure_assigned("x=\"${MIOS_A:-}\"", "MIOS_A"));
+    }
+}
+
+#[cfg(test)]
+mod empty_subject_tests {
+    use super::*;
+    use std::path::Path;
+
+    fn put(root: &Path, rel: &str, body: &str) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+
+    fn passes(check: &dyn Check, root: &Path) -> bool {
+        matches!(
+            check.run(&DriftCtx::new(root.into(), false)),
+            Verdict::Pass(_)
+        )
+    }
+
+    #[test]
+    fn zero_byte_build_scripts_are_not_scanned_subjects() {
+        let temp = tempfile::tempdir().unwrap();
+        put(temp.path(), "automation/10-a.sh", "");
+        put(temp.path(), "Containerfile", "");
+        assert!(!passes(&NoMkdirInVarCheck, temp.path()));
+        put(temp.path(), "automation/10-a.sh", "echo ok\n");
+        assert!(passes(&NoMkdirInVarCheck, temp.path()));
     }
 }

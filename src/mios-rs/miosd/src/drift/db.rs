@@ -349,8 +349,12 @@ fn sql_safety(ctx: &DriftCtx) -> audit::Audit {
         if name.starts_with("test_") || name.ends_with(".pyc") {
             continue;
         }
-        subjects += 1;
         let bytes = std::fs::read(entry.path()).map_err(|e| format!("{LIBEXEC}/{name}: {e}"))?;
+        // A zero-byte CLI holds nothing to scan: not a subject.
+        if bytes.is_empty() {
+            continue;
+        }
+        subjects += 1;
         for (index, line) in String::from_utf8_lossy(&bytes).lines().enumerate() {
             // sed's [[:space:]] also covers the vertical tab.
             if line
@@ -1206,5 +1210,94 @@ for s, t in out.items():
             |e| e.contains("no config_kv scope is allowlisted for or written by the seeder")
         ));
         Ok(())
+    }
+
+    // The registered checks, not only their helpers: a fixture is a Pass and
+    // a planted defect a Fail through `Check::run`.
+
+    #[test]
+    fn rbac_tiers_check_passes_catalog_ceilings_and_fails_a_planted_unknown_tier(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        std::fs::create_dir_all(temp.path().join("usr/share/mios"))?;
+        let path = temp.path().join(SSOT);
+        let good = "[ai]\npermission_tiers=['read','write']\n[agents.example]\nmax_permission='write'\n[users.op]\nmax_permission=''\n";
+        std::fs::write(&path, good)?;
+        let ctx = DriftCtx::new(temp.path().into(), false);
+        let verdict = RBACTiersCheck.run(&ctx);
+        assert!(
+            matches!(verdict, Verdict::Pass(ref t) if t.contains("2 subject")),
+            "{verdict:?}"
+        );
+        std::fs::write(
+            &path,
+            good.replace("max_permission='write'", "max_permission='root'"),
+        )?;
+        let verdict = RBACTiersCheck.run(&ctx);
+        assert!(
+            matches!(verdict, Verdict::Fail(ref t) if t.contains("agents.example.max_permission \"root\" not in SSOT permission tiers")),
+            "{verdict:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cli_sql_safety_check_passes_clean_clis_and_fails_a_planted_legacy_transport(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join(LIBEXEC);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(
+            dir.join("mios-query"),
+            "#!/bin/sh\n# post_sql( is only named in a comment\nmios-pg-query --exec-json \"$1\"\n",
+        )?;
+        let ctx = DriftCtx::new(temp.path().into(), false);
+        let verdict = CLISQLSafetyCheck.run(&ctx);
+        assert!(
+            matches!(verdict, Verdict::Pass(ref t) if t.contains("1 subject")),
+            "{verdict:?}"
+        );
+        std::fs::write(
+            dir.join("mios-legacy"),
+            "#!/usr/bin/env python3\nimport x\nx.post_sql(\"SELECT 1\")\n",
+        )?;
+        let verdict = CLISQLSafetyCheck.run(&ctx);
+        assert!(
+            matches!(verdict, Verdict::Fail(ref t) if t.contains("usr/libexec/mios/mios-legacy:3: `post_sql(`")),
+            "{verdict:?}"
+        );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod empty_subject_tests {
+    use super::*;
+    use std::path::Path;
+
+    fn put(root: &Path, rel: &str, body: &str) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+
+    fn passes(check: &dyn Check, root: &Path) -> bool {
+        matches!(
+            check.run(&DriftCtx::new(root.into(), false)),
+            Verdict::Pass(_)
+        )
+    }
+
+    #[test]
+    fn zero_byte_clis_are_not_scanned_subjects() {
+        let temp = tempfile::tempdir().unwrap();
+        put(temp.path(), "usr/libexec/mios/mios-x", "");
+        assert!(!passes(&CLISQLSafetyCheck, temp.path()));
+        put(
+            temp.path(),
+            "usr/libexec/mios/mios-x",
+            "#!/bin/sh\necho ok\n",
+        );
+        assert!(passes(&CLISQLSafetyCheck, temp.path()));
     }
 }

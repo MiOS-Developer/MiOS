@@ -1,4 +1,4 @@
-<!-- AI-hint: Defines the MiOS deployment model and execution modes -- the mutable Fedora server leg with FHS overlay via build-mios.sh, the MiOS-Sudo identity configuration, the immutable bootc-install mode, and the virtualized VM/Windows/Xbox modes using MiOS-Cat as the u
+<!-- AI-hint: Defines the MiOS deployment model and execution modes -- the mutable Fedora server leg with FHS overlay via build-mios.sh, the MiOS-Sudo identity configuration, the immutable bootc-install mode, and the virtualized VM/Windows/Xbox modes using MiOS-Field as the u
      AI-related: mios-install mutable, mios-admin, mios-agent-pipe, mios-sudo, mios-sys, mios-dev, mios-cat, autounattend.service -->
 # MiOS Deployment Model & Execution Modes
 
@@ -355,10 +355,10 @@ graph TD
   - **QEMU / KVM / Proxmox**: `.qcow2` images configured with `qemu-guest-agent`.
 - **Use Case**: Running MiOS on enterprise cloud platforms or nested inside Windows Hyper-V.
 
-### Windows & Xbox Mode (Universal MiOS-Cat Launcher)
+### Windows & Xbox Mode (Universal MiOS-Field Launcher)
 - **WSL2 tar**: Packaged as a WSL2 distribution root fs. Sourcing `userenv.sh` inside Windows/WSL environments handles hardware forwarding.
 - **Xbox DevMode**: MiOS can be launched on Xbox console hardware in Developer Mode.
-- **MiOS-Cat**: The universal launcher agent (`mios-cat`) abstracts target virtualization layers, translating agent commands and service hooks across the Windows/Xbox host boundary seamlessly.
+- **MiOS-Field**: The universal launcher agent (`mios-cat`) abstracts target virtualization layers, translating agent commands and service hooks across the Windows/Xbox host boundary seamlessly.
 
 ---
 

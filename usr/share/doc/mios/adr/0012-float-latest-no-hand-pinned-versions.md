@@ -8,7 +8,7 @@ date: 2026-07-28
 deciders: [operator, ai-pair]
 tags: [float-latest, sbom, provenance, reproducibility, no-hand-pin, supply-chain]
 laws: [7, 8, 12]
-ssot_keys: [image.sidecars, build.bake, build.bake_groups, ai.bake_models]
+ssot_keys: [image.sidecars, build.bake, build.bake.groups, ai.bake_models]
 related_ws: [WS-SBOM, WS-MIOSSYS, WS-RELTOP]
 supersedes: []
 superseded_by: []

@@ -203,6 +203,27 @@ pub mod adr_index {
         lines.join("\n")
     }
 
+    /// One violation per ADR `ssot_keys` entry that names no table or key of `ssot` (dotted
+    /// path; a table prefix counts). Resolution reuses the ROADMAP workstream validator's
+    /// `flatten_keys`; surrounding quotes (`"legibility.x"`) are stripped first.
+    pub fn unresolved_ssot_keys(rows: &[AdrRow], ssot: &Value) -> Vec<String> {
+        let mut valid = std::collections::HashSet::new();
+        super::roadmap_index::flatten_keys(ssot, "", &mut valid);
+        let mut out = Vec::new();
+        for r in rows {
+            for raw in &r.ssot {
+                let key = raw.trim().trim_matches(|c| c == '"' || c == '\'');
+                if !valid.contains(key) {
+                    out.push(format!(
+                        "{}/{}: ssot_keys entry `{}` resolves to no table or key in usr/share/mios/mios.toml",
+                        ADR_DIR, r.file, key
+                    ));
+                }
+            }
+        }
+        out
+    }
+
     pub fn validate_adr_ssot_consistency(root: &Path) -> Vec<String> {
         let ssot_path = root.join("usr/share/mios/mios.toml");
         if !ssot_path.is_file() {
@@ -270,6 +291,10 @@ pub mod adr_index {
         if let Some(images) = ssot.get("image") {
             check_image_node("", images, &mut violations);
         }
+
+        // Every ADR front-matter ssot_keys entry must resolve to a table or key in mios.toml.
+        let (rows, _) = collect(root);
+        violations.extend(unresolved_ssot_keys(&rows, &ssot));
 
         // Enforce single canonical ADR directory: no shadow ADR namespaces in any */adr/
         let mut shadow_adrs = Vec::new();
@@ -402,6 +427,66 @@ pub mod adr_index {
             println!("wrote {} from {} ADR(s)", OUT, rows.len());
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn row(file: &str, ssot: &[&str]) -> AdrRow {
+            AdrRow {
+                file: file.to_string(),
+                num: "0001".to_string(),
+                title: "T".to_string(),
+                status: "accepted".to_string(),
+                date: "2026-12-11".to_string(),
+                laws: Vec::new(),
+                ssot: ssot.iter().map(|s| s.to_string()).collect(),
+            }
+        }
+
+        fn ssot() -> Value {
+            toml::from_str(
+                "[build.bake]\ngroups = [\"sys\"]\n[build.bake.group_members]\nsys = []\n[laws]\n",
+            )
+            .unwrap()
+        }
+
+        /// Positive: leaf keys, nested tables, a bare table prefix and a quoted entry all resolve.
+        #[test]
+        fn ssot_keys_that_name_a_table_or_key_resolve() {
+            let rows = [row(
+                "0001-a.md",
+                &[
+                    "build",
+                    "build.bake",
+                    "build.bake.groups",
+                    "build.bake.group_members.sys",
+                    "laws",
+                    "\"build.bake\"",
+                ],
+            )];
+            assert_eq!(unresolved_ssot_keys(&rows, &ssot()), Vec::<String>::new());
+        }
+
+        /// Negative: a renamed leaf, a missing table and a dangling sub-key each fail, naming the ADR file and the key.
+        #[test]
+        fn ssot_keys_that_resolve_nowhere_are_named() {
+            let rows = [
+                row("0001-a.md", &["build.bake", "build.bake_groups"]),
+                row("0002-b.md", &["cat.models", "laws.nope"]),
+            ];
+            let v = unresolved_ssot_keys(&rows, &ssot());
+            assert_eq!(v.len(), 3, "{v:?}");
+            assert!(
+                v[0].contains("usr/share/doc/mios/adr/0001-a.md")
+                    && v[0].contains("`build.bake_groups`")
+            );
+            assert!(
+                v[1].contains("usr/share/doc/mios/adr/0002-b.md") && v[1].contains("`cat.models`")
+            );
+            assert!(v[2].contains("`laws.nope`"));
+        }
     }
 }
 
@@ -918,7 +1003,9 @@ pub mod roadmap_index {
         pub part: Option<String>,
     }
 
-    fn flatten_keys(v: &toml::Value, prefix: &str, set: &mut HashSet<String>) {
+    /// Every dotted table/key path of `v` (a table prefix is itself a member). Shared with
+    /// `adr_index::unresolved_ssot_keys`, so ROADMAP workstreams and ADRs resolve keys the same way.
+    pub(crate) fn flatten_keys(v: &toml::Value, prefix: &str, set: &mut HashSet<String>) {
         if let toml::Value::Table(t) = v {
             for (k, val) in t {
                 let full_key = if prefix.is_empty() {

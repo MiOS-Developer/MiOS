@@ -180,6 +180,8 @@ function targetActions(host        , t        )                  {
     const peerDesktop = /^https:\/\/[^\s/#]+\/#\/@[A-Za-z0-9-]+\/desktops$/.test(browser);
     out.push({ kind: "browser", label: peerDesktop ? "Open on host Portal" : "Browser stream", href: browser, file: "", filename: "" });
   }
+  const web = /^https:\/\/[^\s]+$/i.test(String(t.web || "")) ? safeUri(t.web) : "";
+  if (web) out.push({ kind: "web", label: String(t.label || "Open"), href: web, file: "", filename: "" });
   return out;
 }
 
@@ -296,7 +298,7 @@ function ideTiles(facts              )            {
 }
 
 function filterDelivery(view             , delivery        )                  {
-  const keep = (a               ) => delivery === "both" || (delivery === "browser" ? a.kind === "browser" : a.kind !== "browser");
+  const keep = (a               ) => delivery === "both" || a.kind === "web" || (delivery === "browser" ? a.kind === "browser" : a.kind !== "browser");
   return view.options
     .map((o) => ({ ...o, actions: o.actions.filter(keep) }))
     .filter((o) => o.actions.length > 0);
@@ -370,7 +372,7 @@ function hostRows(f       )            {
       if (!prev.dns && r.dns) prev.dns = r.dns;
       if (!prev.address && r.address) prev.address = r.address;
       if (r.configured && r.label) prev.label = r.label;
-      if (r.kind === "windows") prev.kind = "windows";
+      if (r.kind === "windows" || r.kind === "device") prev.kind = r.kind;
       return;
     }
     rows.set(keyOf(r.name, r.dns) || String(rows.size), r);
@@ -390,7 +392,20 @@ function hostRows(f       )            {
     me.tags = tn.self.tags || [];
   }
   add(me);
+  const devices = ((ssot.nanokvm && ssot.nanokvm.devices) || []).map(lc);
+  const isDevice = (name        , dns        ) => devices.includes(lc(name)) || devices.includes(lc(bareDns(dns).split(".")[0]));
   for (const p of tn ? tn.peers : []) {
+    if (isDevice(p.name, p.dns_name)) {
+      const r = blank(p.name);
+      r.dns = bareDns(p.dns_name);
+      r.address = p.address;
+      r.os = p.os;
+      r.kind = "device";
+      r.tags = p.tags || [];
+      r.online = p.online;
+      add(r);
+      continue;
+    }
     const windows = lc(p.os) === "windows";
     const mios = ssot.node_os.map(lc).includes(lc(p.os)) || (p.tags || []).some((t) => ssot.host_tags.includes(t));
     if (!windows && !mios) continue;
@@ -411,6 +426,12 @@ function hostRows(f       )            {
     r.configured = true;
     add(r);
   }
+  for (const d of (ssot.nanokvm && ssot.nanokvm.devices) || []) {
+    const r = blank(d);
+    r.kind = "device";
+    r.configured = true;
+    add(r);
+  }
   for (const n of f.probes.sessions.nodes || []) {
     if (n.local) continue;
     const r = blank(n.name);
@@ -420,7 +441,7 @@ function hostRows(f       )            {
   }
   const out = Array.from(rows.values()).filter((r) => r.self || r.online || ssot.home.hosts_show_offline);
   for (const r of out) {
-    if (r.kind === "windows") continue;
+    if (r.kind !== "mios") continue;
     r.portal = portalRoot(ssot, r.dns, r.address, r.self);
     r.terminal = webTerminal(ssot, r.dns, r.portal, r.self);
     r.ssh = sshHref(ssot, r.dns, r.address || (r.self ? f.request.host : ""), f.user);
@@ -1047,7 +1068,7 @@ function renderHostList(view      , place       )         {
   const chosen = place.host ? findHost(view, place.host) : undefined;
   return row("", !place.host, up ? "ok" : "muted", "All machines", up + " of " + view.hosts.length + " on") +
     view.hosts.map((h) => row(h.name, h === chosen, h.online ? (h.portalUp === false ? "warn" : "ok") : "muted", h.label,
-      h.self ? "this machine" : !h.online ? "off" : h.kind === "windows" ? "Windows" : h.portalUp === false ? "Portal off" : "on")).join("");
+      h.self ? "this machine" : !h.online ? "off" : h.kind === "windows" ? "Windows" : h.kind === "device" ? "NanoKVM" : h.portalUp === false ? "Portal off" : "on")).join("");
 }
 
 function drawer(phone         , open         )                                                               {
@@ -1413,7 +1434,7 @@ function renderTerminals(view      )         {
 
 function desktopHost(h         , open         )         {
   return '<details class="mh-card mh-hostcard' + (h.online ? "" : " off") + '" data-desktop-host="' + esc(h.name) + '"' + (open ? " open" : "") + ">" +
-    "<summary><h3>" + dot(h.online ? "ok" : "muted") + '<span class="mh-t">' + esc(h.label) + "</span>" + badge(h.kind === "windows" ? "Windows" : h.self ? "this machine" : "MiOS") + "</h3>" +
+    "<summary><h3>" + dot(h.online ? "ok" : "muted") + '<span class="mh-t">' + esc(h.label) + "</span>" + badge(h.kind === "windows" ? "Windows" : h.kind === "device" ? "NanoKVM" : h.self ? "this machine" : "MiOS") + "</h3>" +
     '<div class="mh-meta"><span>' + esc(h.dns || h.address || "") + "</span></div></summary>" +
     '<div data-desktop-slot="' + esc(h.name) + '"><p class="mh-empty" data-state="loading">' + (open ? "Loading sessions..." : "Open to list its sessions.") + "</p></div></details>";
 }
@@ -1440,7 +1461,7 @@ function renderDesktopOptions(options                 , state        , detail   
     const confirm = o.warning ? ' data-confirm="' + esc(o.warning) + '"' : "";
     const acts = o.actions.map((a) => a.kind === "rdp-file"
       ? '<button class="mh-btn" type="button" data-act="rdp-file" data-file="' + esc(a.file) + '" data-name="' + esc(a.filename) + '"' + confirm + ">" + esc(a.label) + "</button>"
-      : anchor(a.href, a.label, "mh-btn" + (o.isDefault && a.kind === "app" ? " primary" : "") + (o.warning ? " danger" : ""), ' data-act="launch"' + confirm)).join("");
+      : anchor(a.href, a.label, "mh-btn" + (o.isDefault && (a.kind === "app" || a.kind === "web") ? " primary" : "") + (o.warning ? " danger" : ""), ' data-act="launch"' + confirm)).join("");
     return head + '<div class="mh-option"><div class="mh-option-head">' + dot(o.warning ? "warn" : "ok") + "<b>" + esc(o.label) + "</b>" + (o.isDefault ? badge("default", "ok") : "") + "</div>" +
       (o.note ? '<div class="mh-kv">' + esc(o.note) + "</div>" : "") + (o.warning ? '<div class="mh-warning">' + esc(o.warning) + "</div>" : "") +
       '<div class="mh-actions">' + acts + "</div></div>";
@@ -1463,16 +1484,18 @@ function hostCard(h         )         {
     (h.online ? "" : '<p class="mh-off"><b>Off.</b> It is switched off or out of reach.</p>') +
     (h.portalUp === false ? '<p class="mh-off"><b>Portal off.</b> Its Portal does not answer.</p>' : "") +
     kv("Address", h.dns || h.address) + kv("System", h.os) +
-    '<div class="mh-actions">' + anchor(routeHref(h.name, h.kind === "windows" ? "desktops" : "overview"), "Show", "mh-btn primary", ' aria-label="Show ' + esc(h.label) + '"') +
-    (h.online ? anchor(h.terminal, "Terminal", "mh-btn") + anchor(h.ssh, "SSH", "mh-btn") : "") + "</div></div>";
+    '<div class="mh-actions">' + anchor(routeHref(h.name, h.kind === "mios" ? "overview" : "desktops"), "Show", "mh-btn primary", ' aria-label="Show ' + esc(h.label) + '"') +
+    (h.online && h.kind === "mios" ? anchor(h.terminal, "Terminal", "mh-btn") + anchor(h.ssh, "SSH", "mh-btn") : "") + "</div></div>";
 }
 
 function renderHosts(view      )         {
   if (!view.ready) return renderState("loading", "Loading machines...");
   const mios = view.hosts.filter((h) => h.kind === "mios");
   const win = view.hosts.filter((h) => h.kind === "windows");
+  const kvm = view.hosts.filter((h) => h.kind === "device");
   return renderSection("Blades and nodes", mios.length ? '<div class="mh-grid">' + mios.map(hostCard).join("") + "</div>" : renderState("empty", "No MiOS machine is listed.")) +
-    (win.length ? renderSection("Windows machines", '<div class="mh-grid">' + win.map(hostCard).join("") + "</div>") : "");
+    (win.length ? renderSection("Windows machines", '<div class="mh-grid">' + win.map(hostCard).join("") + "</div>") : "") +
+    (kvm.length ? renderSection("KVM devices", '<div class="mh-grid">' + kvm.map(hostCard).join("") + "</div>") : "");
 }
 
 function renderMachines(view      , page        )         {
@@ -1489,9 +1512,10 @@ function renderPeer(view      , place       , frame        )         {
   const back = anchor(routeHref("", "overview"), "All machines", "mh-btn");
   if (!h) return renderState("error", "No machine is called “" + place.host + "”.", "It may have been renamed or taken out of the network.", back);
   if (!h.online) return renderState("off", h.label + " is off.", "It is switched off or out of reach. Its pages come back when it does.", back);
-  if (h.kind === "windows") {
+  if (h.kind === "windows" || h.kind === "device") {
     return place.page === "desktops" ? '<div class="mh-actions" data-delivery></div>' + desktopHost(h, true)
-      : renderState("off", label + " is not available on " + h.label + ".", "It runs Windows, without a MiOS Portal of its own.", anchor(routeHref(h.name, "desktops"), "Remote desktops", "mh-btn primary") + back);
+      : renderState("off", label + " is not available on " + h.label + ".", h.kind === "device" ? "It is a NanoKVM, without a MiOS Portal of its own."
+        : "It runs Windows, without a MiOS Portal of its own.", anchor(routeHref(h.name, "desktops"), "Remote desktops", "mh-btn primary") + back);
   }
   const ways = anchor(h.terminal, "Terminal", "mh-btn") + anchor(h.ssh, "SSH", "mh-btn");
   if (h.portalUp === false) return renderState("off", "The Portal on " + h.label + " does not answer.", "The machine is on. Sign in to it another way, or wait until its Portal is back.", ways + back);

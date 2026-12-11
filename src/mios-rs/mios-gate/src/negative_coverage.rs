@@ -106,6 +106,36 @@ pub fn check(root: &Path) -> Report {
         );
     }
 
+    // An empty input proves nothing: zero dispatched checks makes "all
+    // covered" vacuously true, so a truncated or zero-byte dispatcher (or
+    // negatives file) would otherwise PASS. Fail closed and name why.
+    let mut empty: Vec<String> = Vec::new();
+    if c_content.trim().is_empty() {
+        empty.push(format!(
+            "{} is empty, so no dispatched checks could be read",
+            checks_sh.display()
+        ));
+    }
+    if n_content.trim().is_empty() {
+        empty.push(format!(
+            "{} is empty, so no negative test coverage could be read",
+            negatives_sh.display()
+        ));
+    }
+    if dispatched.is_empty() {
+        empty.push(
+            "no check_* dispatch found in main() of 98-drift-checks.sh; an empty dispatched set cannot be called covered"
+                .to_string(),
+        );
+    }
+    if !empty.is_empty() {
+        return report(
+            false,
+            "0 dispatched check(s): nothing to compare, refusing a vacuous pass".to_string(),
+            empty,
+        );
+    }
+
     let uncovered: Vec<&String> = dispatched
         .iter()
         .filter(|d| !covered.contains(*d) && !exempt.contains(*d))
@@ -139,4 +169,62 @@ pub fn check(root: &Path) -> Report {
         ),
         Vec::new(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check;
+    use std::fs;
+    use std::path::Path;
+
+    fn tree(dir: &Path, checks: &str, negatives: &str, toml: &str) {
+        fs::create_dir_all(dir.join("automation")).unwrap();
+        fs::create_dir_all(dir.join("tests")).unwrap();
+        fs::create_dir_all(dir.join("usr/share/mios")).unwrap();
+        fs::write(dir.join("automation/98-drift-checks.sh"), checks).unwrap();
+        fs::write(dir.join("tests/drift-gate-negatives.sh"), negatives).unwrap();
+        fs::write(dir.join("usr/share/mios/mios.toml"), toml).unwrap();
+    }
+
+    fn tmp(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "negcov-unit-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn zero_byte_tree_fails_naming_why() {
+        let d = tmp("zero");
+        tree(&d, "", "", "");
+        let r = check(&d);
+        let _ = fs::remove_dir_all(&d);
+        assert!(!r.ok, "a zero-byte tree must not pass: {}", r.summary);
+        let all = r.findings.join("\n");
+        assert!(all.contains("98-drift-checks.sh is empty"), "{all}");
+        assert!(all.contains("drift-gate-negatives.sh is empty"), "{all}");
+        assert!(all.contains("empty dispatched set"), "{all}");
+    }
+
+    #[test]
+    fn empty_dispatch_set_fails_even_with_nonempty_files() {
+        let d = tmp("nodispatch");
+        tree(&d, "main() {\n  echo hi\n}\n", "check_foo\n", "");
+        let r = check(&d);
+        let _ = fs::remove_dir_all(&d);
+        assert!(!r.ok, "empty dispatched set must fail: {}", r.summary);
+        assert!(r.findings.iter().any(|f| f.contains("empty dispatched set")));
+    }
+
+    #[test]
+    fn covered_dispatch_still_passes() {
+        let d = tmp("covered");
+        tree(&d, "main() {\n  check_foo\n}\n", "check_foo\n", "");
+        let r = check(&d);
+        let _ = fs::remove_dir_all(&d);
+        assert!(r.ok, "{:?}", r.findings);
+        assert!(r.summary.starts_with("1 dispatched"), "{}", r.summary);
+    }
 }
