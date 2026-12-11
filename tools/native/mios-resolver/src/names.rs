@@ -461,6 +461,9 @@ pub fn get_aliases(dotted_path: &str) -> Vec<String> {
                 } else if key.starts_with("FIRECRAWL_") || key.starts_with("CRAWL4AI_") {
                     aliases.push(format!("MIOS_{}", key));
                 }
+            } else if service == "FORGE" && key == "IMAGE" {
+                // [image.sidecars].forge (`${MIOS_SERVICES_FORGE_IMAGE}`) is the one writer of
+                // MIOS_FORGE_IMAGE; a second writer made it an alias of nothing in particular.
             } else {
                 aliases.push(format!("MIOS_{}_{}", service, key));
             }
@@ -612,6 +615,8 @@ pub fn get_aliases(dotted_path: &str) -> Vec<String> {
         let name = rest.to_uppercase();
         if name == "LOCAL_FORGE_REPO" {
             aliases.push("MIOS_LOCAL_FORGE_REPO".into());
+        } else if name == "BOOTSTRAP_REPO" {
+            // [bootstrap].bootstrap_repo writes MIOS_BOOTSTRAP_REPO_URL; this key names it.
         } else if name != "NON_ADDRESSABLE" {
             aliases.push(format!("MIOS_{}_URL", name));
         }
@@ -770,6 +775,25 @@ mod tests {
     }
 
     #[test]
+    fn forge_image_has_one_alias_writer() {
+        let input: Value = toml::from_str(
+            "[services.forge]\nimage='localhost/mios-forge:latest'\nport=1\n[image.sidecars]\nforge='${MIOS_SERVICES_FORGE_IMAGE}'\n",
+        )
+        .unwrap();
+        let registry = registry(&input).unwrap();
+        assert!(!registry.ambiguous_aliases.contains_key("MIOS_FORGE_IMAGE"));
+        let writers: Vec<&str> = registry
+            .entries
+            .iter()
+            .filter(|e| e.aliases.iter().any(|a| a.name == "MIOS_FORGE_IMAGE"))
+            .map(|e| e.key.as_str())
+            .collect();
+        assert_eq!(writers, ["image.sidecars.forge"]);
+        // Other [services.*] keys keep their MIOS_<SERVICE>_<KEY> alias.
+        assert!(get_aliases("services.forge.port").contains(&"MIOS_FORGE_PORT".to_string()));
+    }
+
+    #[test]
     fn old_inputs_survive_and_canonical_inputs_win_without_secret_diagnostics() {
         let original: Value =
             toml::from_str("[ports]\nagent_pipe=8700\n[identity]\nusername='mios'\n").unwrap();
@@ -845,6 +869,11 @@ mod tests {
             vec!["MIOS_LOCAL_FORGE_REPO"]
         );
         assert!(get_aliases("urls.non_addressable").is_empty());
+        assert!(get_aliases("urls.bootstrap_repo").is_empty());
+        assert_eq!(
+            get_aliases("bootstrap.bootstrap_repo"),
+            vec!["MIOS_BOOTSTRAP_REPO_URL"]
+        );
         assert_eq!(
             get_aliases("units.var-lib-nfs.mount"),
             vec!["MIOS_UNIT_VAR_LIB_NFS_MOUNT"]

@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4670,
-  "total_metadata_entries": 3788,
-  "total_hints": 3780,
-  "total_functions_indexed": 2985,
-  "total_related_links": 8135,
+  "total_files_scanned": 4635,
+  "total_metadata_entries": 3781,
+  "total_hints": 3773,
+  "total_functions_indexed": 2986,
+  "total_related_links": 8131,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -7853,26 +7853,8 @@
       "has_shebang": true
     },
     {
-      "path": "tests/test-audio-stream-whisper.sh",
-      "hint": "Verification wrapper for WebRTC streaming audio ingress and streaming Whisper STT bridge (task_477, task_2710).",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/ch78-streaming-audio-whisper.md",
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "tests/test-audio-tts-piper.py",
       "hint": "Verification suite for concurrent streaming Piper/Kokoro TTS audio synthesis and PipeWire buffer feeder (task_478, task_2711).",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/ch79-streaming-tts-piper.md",
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tests/test-audio-tts-piper.sh",
-      "hint": "Verification wrapper for concurrent streaming Piper/Kokoro TTS audio synthesis and PipeWire buffer feeder (task_478, task_2711).",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/ch79-streaming-tts-piper.md",
@@ -11491,7 +11473,9 @@
         "TestPortalPage",
         "TestChatAnswers",
         "TestBrowserFeatures",
+        "TestBuiltInModels",
         "TestWebAssistants",
+        "TestZenPortal",
         "TestGate",
         "TestStage"
       ],
@@ -13666,17 +13650,6 @@
       "has_shebang": true
     },
     {
-      "path": "tools/fix-token-input.ps1",
-      "hint": "A migration script that replaces a broken manual ReadKey loop with Read-Host -MaskInput in mios-build-local.ps1 to ensure pasted tokens are correctly captured in PowerShell 7.x.",
-      "related": [
-        "mios-build-local"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "tools/get-secureboot-ovmf.sh",
       "hint": "Locates enrolled OVMF Secure Boot varstores by CONTENT (bounded EDK2 variable-store parser) across all known layouts, checks each CODE/VARS pair against qemu firmware descriptors and offers a verification-gated repair menu.",
       "related": [
@@ -13736,24 +13709,6 @@
     {
       "path": "tools/lib/generate-sbom.py",
       "hint": "Parses mios.toml to generate MiOS-SBOM.csv, aggregating package metadata, Quadlet image references, and environment defaults to provide a comp...",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/lib.md",
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tools/lib/path-refactor.py",
-      "hint": "Refactors hardcoded MiOS system paths into environment variable constants (e.g., ${MIOS_LOG_DIR}) in configuration files while preserving comm...",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/lib.md",
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tools/lib/quote-mios.py",
-      "hint": "A utility script that uses regex to wrap the \"MiOS\" proper noun in single quotes in documentation and config files to ensure legal-attribution co...",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/lib.md",
@@ -27828,7 +27783,7 @@
     },
     {
       "path": "usr/lib/systemd/system/mios-wsl-kms.service",
-      "hint": "Loads the MiOS-built vkms modules for the running WSL kernel ([wsl2.kernel]) and writes the udev rule that names the virtual KMS card with [wsl2.kernel].device_alias, so the operator's headless MiOS desktop (mios-wsl-desktop.service) has its DRM device on MiOS-DEV. WSL guests only.",
+      "hint": "Loads the MiOS-built vkms modules for the running WSL kernel ([wsl2.kernel]) and writes the udev rule that names the virtual KMS card with [desktop.hyprland.hardware_profiles.igpu].device, so the operator's headless MiOS desktop (mios-wsl-desktop.service) has its DRM device on MiOS-DEV. WSL guests only.",
       "related": [
         "usr/share/mios/mios.toml",
         "tools/native/mios-gen/src/wsl_kernel.rs",
@@ -31520,17 +31475,6 @@
       "has_shebang": true
     },
     {
-      "path": "usr/libexec/mios/mios-conductor",
-      "hint": "stub",
-      "related": [
-        "stub"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "usr/libexec/mios/mios-configurator-launch",
       "hint": "Opens the unified MiOS Settings surface. PRIMARY target is the configurator embedded in the MiOS Portal at /configure on the `agent_pipe` port (probed with curl); only when the Portal is unreachable does it fall back to the standalone HTML configurator staged in ~/Downloads and opened via file:// (offline / USB, ADR-0008).",
       "related": [
@@ -33639,7 +33583,7 @@
     },
     {
       "path": "usr/libexec/mios/mios-portal-probe",
-      "hint": "MiOS-Portal live probe: launches an isolated headless MiOS-Portal (temporary profile, its own memory-capped user scope, Marionette) and checks (layout) the sketch layout against [desktop.portal.gecko.layout] with per-state screenshots and DOM geometry, (beyond) that what comes next in a page lies under its pinned panels, or (egress) that no DNS lookup or socket leaves loopback, tracking every process of the scope's cgroup (the real firefox-bin and its children, never a wrapper PID).",
+      "hint": "MiOS-Portal live probe: launches an isolated headless MiOS-Portal (temporary profile, its own memory-capped user scope, Marionette) and checks (layout) the sketch layout against [desktop.portal.gecko.layout] with per-state screenshots and DOM geometry, (beyond) that what comes next in a page lies under its pinned panels, (assistants) that the browser still puts a question into an assistant's text box, or (egress) that no DNS lookup or socket leaves loopback, tracking every process of the scope's cgroup (the real firefox-bin and its children, never a wrapper PID).",
       "related": [
         "usr/share/mios/mios.toml",
         "src/mios-portal/install/",
@@ -34519,20 +34463,6 @@
         "write_gateway_settings",
         "sync_serve",
         "share_serve"
-      ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "usr/libexec/mios/mios-template-engine",
-      "hint": "Thin shim delegating template rendering to the mios-new canonical generator, preserving the legacy <kind> <target_filepath> [description] contract.",
-      "related": [
-        "/usr/libexec/mios/mios-new",
-        "/usr/share/mios/templates/"
-      ],
-      "functions": [
-        "main"
       ],
       "doc": null,
       "comment_style": "hash",

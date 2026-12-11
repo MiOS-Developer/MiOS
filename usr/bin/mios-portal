@@ -23,6 +23,7 @@ load() {
 
 load portal desktop.portal launcher runner host_qml width height surface_opacity_pct
 load gecko desktop.portal.gecko binary install_dir profile_root home_url
+load ai desktop.portal.gecko.ai builtin_models
 load entry "desktop.launchers.$portal_launcher" startup_wm_class title port_key scheme path
 load web theme.web page_opacity_pct
 
@@ -69,6 +70,7 @@ if [ -x "$gecko_bin" ] && { [ -n "${MIOS_PORTAL_BIN:-}" ] || [ -f "${MIOS_PORTAL
     export MOZ_ENABLE_WAYLAND=1
     export MOZ_CRASHREPORTER_DISABLE=1
     export MOZ_CRASHREPORTER_NO_REPORT=1
+    export MIOS_DESKTOP_PORTAL_GECKO_AI_BUILTIN_MODELS="$ai_builtin_models"
     unset TMUX TMUX_PANE
 
     if [ -n "$target_url" ]; then

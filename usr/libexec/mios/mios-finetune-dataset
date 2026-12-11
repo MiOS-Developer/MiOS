@@ -61,6 +61,12 @@ def load_cfg(role: str | None = None) -> dict:
             env_generic = os.environ.get("MIOS_FINETUNE_" + k.upper())
             if env_generic is not None:
                 ft[k] = env_generic
+    # A value may name another key (pipe_url = "${MIOS_MCP_GATEWAY_PORTAL}", teacher_endpoint's
+    # ${MIOS_PORTS_LLM_LIGHT}): render it exactly as install.env carries it, so a run outside the
+    # unit's environment reaches the same URL instead of a literal "${...}".
+    for k, v in list(ft.items()):
+        if isinstance(v, str) and "${" in v:
+            ft[k] = mios_toml.expand_refs(cfg, v)
     return ft
 
 
