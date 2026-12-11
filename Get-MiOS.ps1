@@ -205,6 +205,16 @@ function Get-MiosWindowsInstallRoot {
     return Join-Path $LocalAppData 'MiOS'
 }
 
+# The canonical mios-bootstrap checkout: the -RepoDir default and the -Action fetch target.
+# Defined beside the install root because the -Action router runs before the main body.
+function Get-MiosWindowsBootstrapRoot {
+    param([bool]$Elevated = (Test-MiosElevated),
+          [string]$LocalAppData = ([Environment]::GetFolderPath('LocalApplicationData')),
+          [string]$SystemDrive = $env:SystemDrive)
+    if ($Elevated) { return Join-Path $SystemDrive 'mios-bootstrap' }
+    return Join-Path (Get-MiosWindowsInstallRoot -Elevated $false -LocalAppData $LocalAppData -SystemDrive $SystemDrive) 'repo\mios-bootstrap'
+}
+
 # The installed Windows layout, the one source for every native-bin default and both PowerShell profile redirectors.
 # build-mios.ps1 carries the same function; tests/test_install_native_layout.ps1 holds the two to one answer.
 # Unelevated: %LOCALAPPDATA%\MiOS, User scope. Elevated: %SystemDrive%\MiOS, Machine scope. MIOS_NATIVE_BIN overrides
@@ -243,19 +253,30 @@ function Start-MiosBuildMonitor {
 
 function Ensure-MiosBootstrapRepo {
     param(
-        [string]$TargetDir = 'C:\mios-bootstrap',
-        [string]$RepoUrl = 'https://github.com/mios-dev/mios-bootstrap.git',
-        [string]$ZipUrl = 'https://codeload.github.com/mios-dev/mios-bootstrap/zip/refs/heads/main',
+        [string]$TargetDir = '',
+        [string]$CloneUrl = '',
+        [string]$ZipUrl = '',
         [string]$SentinelFile = 'field\autounattend\Build-MiOSXboxISO.ps1'
     )
-    if (Get-Command Get-MiosTomlValue -ErrorAction SilentlyContinue) {
-        # The clone URL lives in [urls].bootstrap_repo -- NOT [bootstrap].mios_repo,
-        # which is the LOCAL MiOS checkout path (C:/MiOS). Reading mios_repo here
-        # would hand a filesystem path to `git clone <url>`.
-        $cfgRepo = Get-MiosTomlValue -Key 'urls.bootstrap_repo' -Default $RepoUrl
-        if ($cfgRepo) { $RepoUrl = $cfgRepo }
-        $cfgDir = Get-MiosTomlValue -Key 'bootstrap.bootstrap_repo' -Default $TargetDir
-        if ($cfgDir) { $TargetDir = $cfgDir }
+    # Clone URL: [bootstrap].bootstrap_repo, the key $Script:MiosBootstrapUrl reads, with the
+    # script's -RepoUrl as the fallback. Checkout directory: the script's -RepoDir, else the
+    # canonical Get-MiosWindowsBootstrapRoot. The URL and the directory are separate values:
+    # a URL must never become the `git clone` target.
+    if (-not $CloneUrl) {
+        $CloneUrl = [string]$RepoUrl
+        if (Get-Command Get-MiosTomlValue -ErrorAction SilentlyContinue) {
+            $cfgRepo = [string](Get-MiosTomlValue -Section 'bootstrap' -Key 'bootstrap_repo' -Default $CloneUrl)
+            if ($cfgRepo) { $CloneUrl = $cfgRepo }
+        }
+    }
+    if (-not $TargetDir) { $TargetDir = [string]$RepoDir }
+    if (-not $TargetDir) { $TargetDir = Get-MiosWindowsBootstrapRoot }
+    if ($TargetDir -match '^[A-Za-z][A-Za-z0-9+.-]*://') {
+        throw "mios-bootstrap checkout directory must be a filesystem path, not a URL: $TargetDir"
+    }
+    # The archive fallback is derived from the same clone URL and the script's -Branch.
+    if (-not $ZipUrl -and $Branch -and $CloneUrl -match '^https://github\.com/(?<slug>[^/]+/[^/]+?)(?:\.git)?/?$') {
+        $ZipUrl = 'https://codeload.github.com/' + $Matches['slug'] + '/zip/refs/heads/' + [string]$Branch
     }
 
     $sentinelPath = Join-Path $TargetDir $SentinelFile
@@ -264,10 +285,10 @@ function Ensure-MiosBootstrapRepo {
     Write-Host "  [*] mios-bootstrap repo missing -- fetching to $TargetDir ..." -ForegroundColor Cyan
 
     if (Get-Command git -ErrorAction SilentlyContinue) {
-        try { & git clone --depth 1 $RepoUrl $TargetDir 2>&1 | Out-Null } catch {}
+        try { & git clone --depth 1 $CloneUrl $TargetDir 2>&1 | Out-Null } catch {}
     }
 
-    if (-not (Test-Path $sentinelPath)) {
+    if ($ZipUrl -and -not (Test-Path $sentinelPath)) {
         $zip = Join-Path $env:TEMP 'mios-bootstrap.zip'
         $tmp = Join-Path $env:TEMP ('mios-bs-' + [System.Guid]::NewGuid().ToString('N').Substring(0,8))
         try {
@@ -2393,14 +2414,6 @@ function Assert-MiosOriginContext {
     Assert-MiosNoReparsePath $Context.Profile
     Assert-MiosNoReparsePath $Context.LocalAppData
     Assert-MiosNoReparsePath $Context.ConfigPath
-}
-
-function Get-MiosWindowsBootstrapRoot {
-    param([bool]$Elevated = (Test-MiosElevated),
-          [string]$LocalAppData = ([Environment]::GetFolderPath('LocalApplicationData')),
-          [string]$SystemDrive = $env:SystemDrive)
-    if ($Elevated) { return Join-Path $SystemDrive 'mios-bootstrap' }
-    return Join-Path (Get-MiosWindowsInstallRoot -Elevated $false -LocalAppData $LocalAppData -SystemDrive $SystemDrive) 'repo\mios-bootstrap'
 }
 
 function Initialize-MiosPipePeerApi {
