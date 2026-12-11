@@ -510,21 +510,56 @@ class TestBoundImageCompletion(Harness):
 
 
 class TestFlatpakInstall(Harness):
-    def run_installer(self):
+    NETWORK = "flatpak install --system --noninteractive --or-update -y flathub org.example.App"
+
+    def run_installer(self, **extra):
         userenv = os.path.join(self.tmp, "userenv.sh")
         _write(userenv, 'MIOS_DESKTOP_FLATPAKS="org.example.App"\n')
         self.stub("flatpak", 'case "$1" in remote-list) echo flathub ;; esac\n')
+        # No MiOS-Data volume on this machine unless a test mounts one at MIOS_DATA_MP.
+        self.stub("blkid")
+        self.stub("findmnt")
         script = self.copy("usr/libexec/mios-flatpak-install", [
             ("/usr/lib/mios/userenv.sh", userenv),
             ("/usr/share/mios/flatpak-list", os.path.join(self.tmp, "none.list")),
             ("/var/lib/mios", os.path.join(self.tmp, "var")),
         ])
-        return subprocess.run(["bash", script], capture_output=True, text=True, env=self.env(), timeout=60)
+        return subprocess.run(["bash", script], capture_output=True, text=True, env=self.env(**extra), timeout=60)
+
+    def mios_data(self, status, flatpak_dir=None):
+        """A MiOS-Data tree as `stage` leaves it: <flatpak_dir>/.ostree/repo plus manifest.json."""
+        with open(SSOT, "rb") as fh:
+            flatpak_dir = flatpak_dir or tomllib.load(fh)["field"]["mirrors"]["flatpak_dir"]
+        data = os.path.join(self.tmp, "MiOS-Data")
+        os.makedirs(os.path.join(data, flatpak_dir, ".ostree", "repo"), exist_ok=True)
+        _write(os.path.join(data, "manifest.json"), json.dumps(
+            {"mirrors": {"flatpak": {"status": status, "path": "MiOS-Data/" + flatpak_dir}}}))
+        return data, os.path.join(data, flatpak_dir, ".ostree", "repo")
 
     def test_without_overlay_flatpaks_install(self):
         r = self.run_installer()
-        self.assertIn("flatpak install --system --noninteractive --or-update -y flathub org.example.App",
-                      self.calls(), r.stdout + r.stderr)
+        self.assertIn(self.NETWORK, self.calls(), r.stdout + r.stderr)
+        self.assertNotIn("--sideload-repo", self.calls())
+
+    def test_ok_mirror_on_mios_data_is_sideloaded(self):
+        data, repo = self.mios_data("ok")
+        r = self.run_installer(MIOS_DATA_MP=data)
+        self.assertIn("flatpak install --system --noninteractive --or-update -y --sideload-repo=" + repo
+                      + " flathub org.example.App", self.calls(), r.stdout + r.stderr)
+
+    def test_mirror_dir_is_read_from_field_mirrors(self):
+        _write(os.path.join(self.dropins, "60-mirror.toml"), '[field.mirrors]\nflatpak_dir = "apps"\n')
+        data, repo = self.mios_data("ok", "apps")
+        r = self.run_installer(MIOS_DATA_MP=data)
+        self.assertTrue(repo.endswith("/apps/.ostree/repo"))
+        self.assertIn("--sideload-repo=" + repo + " flathub", self.calls(), r.stdout + r.stderr)
+
+    def test_skipped_mirror_falls_back_to_the_remote(self):
+        data, _ = self.mios_data("skipped")
+        r = self.run_installer(MIOS_DATA_MP=data)
+        self.assertIn(self.NETWORK, self.calls(), r.stdout + r.stderr)
+        self.assertNotIn("--sideload-repo", self.calls())
+        self.assertIn("not marked ok", r.stdout)
 
     def test_with_overlay_nothing_installs(self):
         self.apply_overlay()
