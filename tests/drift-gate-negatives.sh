@@ -6383,6 +6383,270 @@ test_remote_projections() (
     log "check_remote_projections negative test passed"
 )
 
+# HOLLOW-01: each check below was register-exempt with only unit-test coverage.
+# Every test plants ONE named defect in a scratch copy, asserts the real gate
+# names it, then proves the copy is green again once the defect is removed.
+_neg_scratch_sed() {  # <scratch> <rel> <sed-expr> ; dies when the plant changed nothing
+    sed -i -E "$3" "${1}/${2}"
+    cmp -s "${ROOT}/${2}" "${1}/${2}" && die "planting into ${2} changed nothing (sed: $3) -- a plant that plants nothing proves nothing"
+    return 0
+}
+
+test_userenv_parity() (
+    log "Testing check_userenv_parity"
+    local s; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    local src="tools/lib/userenv.sh" dst="usr/lib/mios/userenv.sh"
+    _neg_scratch_copy "$s" "$src" "$dst" || die "check_userenv_parity: a twin it reads is missing from the tree"
+    _neg_scratch_gate "$s" check_userenv_parity \
+        || die "check_userenv_parity is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
+    # (1) The shipped twin hand-edited away from the authoritative one.
+    printf '%s\n' "$(printf '# hand-%s' edit)" >> "${s}/${dst}"
+    _neg_scratch_gate "$s" check_userenv_parity && die "check_userenv_parity passed with ${dst} drifted from ${src}"
+    grep -qF "${dst} drifted from the authoritative ${src}" <<<"$_NEG_GATE_OUT" \
+        || die "check_userenv_parity went red without naming the drifted twin: ${_NEG_GATE_OUT}"
+    # (2) The shipped twin deleted: absence is a defect, never a pass-shaped skip.
+    rm -f "${s}/${dst}"
+    _neg_scratch_gate "$s" check_userenv_parity && die "check_userenv_parity passed with ${dst} deleted"
+    grep -qF "userenv.sh twin missing, so parity is unverifiable: ${dst}" <<<"$_NEG_GATE_OUT" \
+        || die "check_userenv_parity went red without naming the missing twin: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/usr/lib/mios/userenv.sh" "${s}/${dst}"
+    _neg_scratch_gate "$s" check_userenv_parity || die "check_userenv_parity failed after restoring the copy: ${_NEG_GATE_OUT}"
+    log "check_userenv_parity negative test passed"
+)
+
+test_module_boundary() (
+    log "Testing check_module_boundary"
+    local s; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    local probe="usr/lib/mios/agent-pipe/mios_negprobe_boundary.py"
+    _neg_scratch_copy "$s" usr/lib/mios/agent-pipe || die "check_module_boundary: agent-pipe is missing from the tree"
+    _neg_scratch_gate "$s" check_module_boundary \
+        || die "check_module_boundary is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
+    # A commented-out import is not an import: the gate must stay green on it.
+    printf '# %s\n' "$(printf 'from %s import app' server)" > "${s}/${probe}"
+    _neg_scratch_gate "$s" check_module_boundary \
+        || die "check_module_boundary went red on a commented-out server import: ${_NEG_GATE_OUT}"
+    # (1) A sibling module importing the server monolith.
+    printf '%s\n' "$(printf 'from %s import app' server)" > "${s}/${probe}"
+    _neg_scratch_gate "$s" check_module_boundary && die "check_module_boundary passed with ${probe} importing the server monolith"
+    grep -qF "${s}/${probe}" <<<"$_NEG_GATE_OUT" \
+        || die "check_module_boundary went red without naming ${probe}: ${_NEG_GATE_OUT}"
+    grep -qF "imports the server monolith" <<<"$_NEG_GATE_OUT" \
+        || die "check_module_boundary went red for another reason: ${_NEG_GATE_OUT}"
+    # (2) The bare `import server` spelling.
+    printf '%s\n' "$(printf 'import %s' server)" > "${s}/${probe}"
+    _neg_scratch_gate "$s" check_module_boundary && die "check_module_boundary passed with ${probe} doing a bare server import"
+    grep -qF "${s}/${probe}" <<<"$_NEG_GATE_OUT" || die "check_module_boundary missed the bare import in ${probe}: ${_NEG_GATE_OUT}"
+    rm -f "${s}/${probe}"
+    _neg_scratch_gate "$s" check_module_boundary || die "check_module_boundary failed after removing the probe: ${_NEG_GATE_OUT}"
+    log "check_module_boundary negative test passed"
+)
+
+test_cli_sql_safety() (
+    log "Testing check_cli_sql_safety"
+    local s; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    local probe="usr/libexec/mios/mios-negprobe-sql"
+    _neg_scratch_copy "$s" usr/libexec/mios || die "check_cli_sql_safety: usr/libexec/mios is missing from the tree"
+    _neg_scratch_gate "$s" check_cli_sql_safety \
+        || die "check_cli_sql_safety is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
+    # (1) Hand-rolled SQL escaping (the retired _pgesc helper).
+    printf '#!/usr/bin/env python3\nq = %s(name)\n' "$(printf '_pg%s' esc)" > "${s}/${probe}"
+    _neg_scratch_gate "$s" check_cli_sql_safety && die "check_cli_sql_safety passed with hand-rolled SQL escaping in ${probe}"
+    grep -qF "${s}/${probe} (legacy DB transport or escaping)" <<<"$_NEG_GATE_OUT" \
+        || die "check_cli_sql_safety went red without naming the escaping in ${probe}: ${_NEG_GATE_OUT}"
+    # (2) An unwhitelisted identifier interpolated into an execute() f-string.
+    printf '#!/usr/bin/env python3\ncur.%s(f"SELECT * FROM {table}")\n' "$(printf 'exe%s' cute)" > "${s}/${probe}"
+    _neg_scratch_gate "$s" check_cli_sql_safety && die "check_cli_sql_safety passed with an f-string SQL interpolation in ${probe}"
+    grep -qF "${s}/${probe} (unwhitelisted f-string SQL interpolation" <<<"$_NEG_GATE_OUT" \
+        || die "check_cli_sql_safety went red without naming the f-string in ${probe}: ${_NEG_GATE_OUT}"
+    rm -f "${s}/${probe}"
+    _neg_scratch_gate "$s" check_cli_sql_safety || die "check_cli_sql_safety failed after removing the probe: ${_NEG_GATE_OUT}"
+    log "check_cli_sql_safety negative test passed"
+)
+
+test_converge_ssot() (
+    log "Testing check_converge_ssot"
+    local s; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    # Environment overrides win over the SSOT inside the check; none may mask a plant.
+    unset MIOS_CONVERGE_INFERENCE_VLLM_ALLOW_RUNTIME_LORA MIOS_CONVERGE_MEMORY_COLD_STORAGE_DIR \
+        MIOS_CONVERGE_MEMORY_COLD_RETENTION_DAYS MIOS_CONVERGE_MEMORY_COLD_ZSTD_LEVEL MIOS_CONVERGE_MEMORY_SQLITE_VEC_ENABLE
+    local t="usr/share/mios/mios.toml"
+    _neg_scratch_copy "$s" "$t" || die "check_converge_ssot: mios.toml is missing from the tree"
+    _neg_scratch_gate "$s" check_converge_ssot \
+        || die "check_converge_ssot is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
+    grep -qE '^heavy_engine *= *"vllm"' "${s}/${t}" && die "check_converge_ssot: [ai].heavy_engine is vllm, so plant (1) is legal"
+    # (1) Runtime LoRA switched on under a heavy engine that is not vLLM.
+    _neg_scratch_sed "$s" "$t" "s/^(vllm_allow_runtime_lora *= *)false/\\1$(printf 'tr%s' ue)/"
+    _neg_scratch_gate "$s" check_converge_ssot && die "check_converge_ssot passed with runtime LoRA on a non-vLLM heavy engine"
+    grep -qF "[converge.inference].vllm_allow_runtime_lora=true but [ai].heavy_engine is" <<<"$_NEG_GATE_OUT" \
+        || die "check_converge_ssot went red without naming runtime LoRA: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/usr/share/mios/mios.toml" "${s}/${t}"
+    # (2) A zstd level outside 1..19.
+    _neg_scratch_sed "$s" "$t" "s/^(cold_zstd_level *= *)[0-9]+/\\1$(printf '4%s' 2)/"
+    _neg_scratch_gate "$s" check_converge_ssot && die "check_converge_ssot passed with cold_zstd_level=42"
+    grep -qF "[converge.memory].cold_zstd_level must be an integer 1..19, got: 42" <<<"$_NEG_GATE_OUT" \
+        || die "check_converge_ssot went red without naming cold_zstd_level: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/usr/share/mios/mios.toml" "${s}/${t}"
+    # (3) Cold storage inside a CephFS tenants mount.
+    _neg_scratch_sed "$s" "$t" "s|^(cold_storage_dir *= *)\"[^\"]*\"|\\1\"/srv/$(printf 'ten%s' ants)/neg/\"|"
+    _neg_scratch_gate "$s" check_converge_ssot && die "check_converge_ssot passed with cold_storage_dir inside a tenants mount"
+    grep -qF "[converge.memory].cold_storage_dir cannot sit inside a CephFS tenants mount" <<<"$_NEG_GATE_OUT" \
+        || die "check_converge_ssot went red without naming cold_storage_dir: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/usr/share/mios/mios.toml" "${s}/${t}"
+    _neg_scratch_gate "$s" check_converge_ssot || die "check_converge_ssot failed after restoring the copy: ${_NEG_GATE_OUT}"
+    log "check_converge_ssot negative test passed"
+)
+
+test_rbac_tiers() (
+    log "Testing check_rbac_tiers"
+    local s; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    local t="usr/share/mios/mios.toml" tier; tier="$(printf 'super%s' user)"
+    _neg_scratch_copy "$s" "$t" tools/drift-checks.py tools/mios_tracked.py \
+        || die "check_rbac_tiers: a source it reads is missing from the tree"
+    _neg_scratch_gate "$s" check_rbac_tiers \
+        || die "check_rbac_tiers is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
+    # (1) An [agents.*] ceiling naming a tier [ai].permission_tiers does not define.
+    _neg_scratch_sed "$s" "$t" "0,/^max_permission( *)= *\"\"/s//max_permission\\1= \"${tier}\"/"
+    _neg_scratch_gate "$s" check_rbac_tiers && die "check_rbac_tiers passed with max_permission=${tier}"
+    grep -qF "[agents._defaults].max_permission='${tier}' not in" <<<"$_NEG_GATE_OUT" \
+        || die "check_rbac_tiers went red without naming [agents._defaults]: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/usr/share/mios/mios.toml" "${s}/${t}"
+    # (2) The same typo on a [users.*] table.
+    printf '\n[users.negprobe]\nmax_permission = "%s"\n' "$tier" >> "${s}/${t}"
+    _neg_scratch_gate "$s" check_rbac_tiers && die "check_rbac_tiers passed with [users.negprobe].max_permission=${tier}"
+    grep -qF "[users.negprobe].max_permission='${tier}' not in" <<<"$_NEG_GATE_OUT" \
+        || die "check_rbac_tiers went red without naming [users.negprobe]: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/usr/share/mios/mios.toml" "${s}/${t}"
+    _neg_scratch_gate "$s" check_rbac_tiers || die "check_rbac_tiers failed after restoring the copy: ${_NEG_GATE_OUT}"
+    log "check_rbac_tiers negative test passed"
+)
+
+test_globals_image_parity() (
+    log "Testing check_globals_image_parity"
+    local s; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    local sh="automation/lib/globals.sh" ps1="automation/lib/globals.ps1" img; img="$(printf 'localhost/neg-%s' probe)"
+    _neg_scratch_copy "$s" usr/share/mios/mios.toml "$sh" "$ps1" tools/drift-checks.py tools/mios_tracked.py \
+        || die "check_globals_image_parity: a source it reads is missing from the tree"
+    _neg_scratch_gate "$s" check_globals_image_parity \
+        || die "check_globals_image_parity is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
+    # (1) globals.sh default image name drifted from [image].name.
+    _neg_scratch_sed "$s" "$sh" "s|(MIOS_IMAGE_NAME:=)[^}]+\\}|\\1${img}}|"
+    _neg_scratch_gate "$s" check_globals_image_parity && die "check_globals_image_parity passed with ${sh} defaulting to ${img}"
+    grep -qF "globals.sh default MIOS_IMAGE_NAME=${img} != mios.toml [image].name=" <<<"$_NEG_GATE_OUT" \
+        || die "check_globals_image_parity went red without naming globals.sh: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/automation/lib/globals.sh" "${s}/${sh}"
+    # (2) globals.ps1 default image name drifted from [image].name.
+    _neg_scratch_sed "$s" "$ps1" "s|^(\\\$defaultImageName *= *)'[^']*'|\\1'${img}'|"
+    _neg_scratch_gate "$s" check_globals_image_parity && die "check_globals_image_parity passed with ${ps1} defaulting to ${img}"
+    grep -qF "globals.ps1 defaultImageName=${img} != mios.toml [image].name=" <<<"$_NEG_GATE_OUT" \
+        || die "check_globals_image_parity went red without naming globals.ps1: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/automation/lib/globals.ps1" "${s}/${ps1}"
+    _neg_scratch_gate "$s" check_globals_image_parity || die "check_globals_image_parity failed after restoring the copy: ${_NEG_GATE_OUT}"
+    log "check_globals_image_parity negative test passed"
+)
+
+test_globals_ports() (
+    log "Testing check_globals_ports"
+    local s gen; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    gen="$(native_bin mios-gen)" || die "check_globals_ports needs native mios-gen to be tested (cd tools/native && cargo build -p mios-gen)"
+    export MIOS_NATIVE_BIN_DIR="${gen%/*}"
+    local sh="automation/lib/globals.sh" ps1="automation/lib/globals.ps1"
+    _neg_scratch_copy "$s" usr/share/mios/mios.toml "$sh" "$ps1" || die "check_globals_ports: a source it reads is missing from the tree"
+    # Render the copy from its own mios.toml, so the baseline is green whatever
+    # state the tree's committed resolvers are in; the plant is then the only drift.
+    "$gen" render-globals --root "$s" >/dev/null 2>&1 || die "mios-gen render-globals could not render the scratch copy"
+    _neg_scratch_gate "$s" check_globals_ports \
+        || die "check_globals_ports is red on a freshly rendered copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
+    local good; good="$(mktemp -d)"; cp -p "${s}/${sh}" "${s}/${ps1}" "$good/"
+    # (1) A hand-edited port constant in the generated globals.sh.
+    sed -i -E '0,/^: "\$\{MIOS_PORTS_[A-Z0-9_]+:=[0-9]+\}"/s//: "${MIOS_PORTS_NEGPROBE:=1}"/' "${s}/${sh}"
+    cmp -s "$good/globals.sh" "${s}/${sh}" && die "planting into ${sh} changed nothing"
+    _neg_scratch_gate "$s" check_globals_ports && die "check_globals_ports passed with a hand-edited port in ${sh}"
+    grep -qF "    ${sh}" <<<"$_NEG_GATE_OUT" || die "check_globals_ports went red without naming ${sh}: ${_NEG_GATE_OUT}"
+    grep -qF "are stale -- they are GENERATED IN FULL from mios.toml" <<<"$_NEG_GATE_OUT" \
+        || die "check_globals_ports went red for another reason: ${_NEG_GATE_OUT}"
+    cp -p "$good/globals.sh" "${s}/${sh}"
+    # (2) A hand edit in the PowerShell twin alone.
+    printf '%s\n' "$(printf '# hand-%s' edit)" >> "${s}/${ps1}"
+    _neg_scratch_gate "$s" check_globals_ports && die "check_globals_ports passed with a hand edit in ${ps1}"
+    grep -qF "    ${ps1}" <<<"$_NEG_GATE_OUT" || die "check_globals_ports went red without naming ${ps1}: ${_NEG_GATE_OUT}"
+    cp -p "$good/globals.ps1" "${s}/${ps1}"; rm -rf "$good"
+    _neg_scratch_gate "$s" check_globals_ports || die "check_globals_ports failed after restoring the copy: ${_NEG_GATE_OUT}"
+    log "check_globals_ports negative test passed"
+)
+
+test_capability_manifest() (
+    log "Testing check_capability_manifest"
+    local s; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    local man="usr/share/mios/ai/v1/capabilities.generated.json" verb
+    _neg_scratch_copy "$s" usr/share/mios/mios.toml usr/share/mios/skills usr/lib/mios/agent-pipe "$man" \
+        tools/drift-checks.py tools/mios_tracked.py || die "check_capability_manifest: a source it reads is missing from the tree"
+    _neg_scratch_gate "$s" check_capability_manifest \
+        || die "check_capability_manifest is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
+    # (1) A verb the SSOT still projects, dropped from the committed manifest.
+    verb="$(python3 - "${s}/${man}" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p, encoding="utf-8"))
+i = next(i for i, c in enumerate(d["data"]) if c.get("kind") == "verb")
+print(d["data"].pop(i)["name"])
+json.dump(d, open(p, "w", encoding="utf-8"), indent=2)
+PY
+)" || die "check_capability_manifest: could not plant into ${man}"
+    _neg_scratch_gate "$s" check_capability_manifest && die "check_capability_manifest passed with verb ${verb} missing from ${man}"
+    grep -qF "+ verb:${verb} (in SSOT, missing from committed)" <<<"$_NEG_GATE_OUT" \
+        || die "check_capability_manifest went red without naming verb:${verb}: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/usr/share/mios/ai/v1/capabilities.generated.json" "${s}/${man}"
+    # (2) The committed manifest unreadable.
+    printf '{' > "${s}/${man}"
+    _neg_scratch_gate "$s" check_capability_manifest && die "check_capability_manifest passed with ${man} truncated"
+    grep -qF "committed capabilities manifest unreadable" <<<"$_NEG_GATE_OUT" \
+        || die "check_capability_manifest went red without naming the unreadable manifest: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/usr/share/mios/ai/v1/capabilities.generated.json" "${s}/${man}"
+    _neg_scratch_gate "$s" check_capability_manifest || die "check_capability_manifest failed after restoring the copy: ${_NEG_GATE_OUT}"
+    log "check_capability_manifest negative test passed"
+)
+
+test_structured() (
+    log "Testing check_structured"
+    local s; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    local t="usr/share/mios/mios.toml" v1="usr/share/mios/ai/v1" bad; bad="$(printf 'lo%s' ud)"
+    _neg_scratch_copy "$s" "$t" "$v1" usr/share/containers/systemd usr/lib/systemd/system usr/lib/mios/tools usr/lib/mios/schemas \
+        tools/drift-checks.py tools/mios_tracked.py || die "check_structured: a source it reads is missing from the tree"
+    _neg_scratch_gate "$s" check_structured \
+        || die "check_structured is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
+    # (1) An [observability].surface_default outside clean|inline.
+    _neg_scratch_sed "$s" "$t" "s/^(surface_default *= *)\"clean\"/\\1\"${bad}\"/"
+    _neg_scratch_gate "$s" check_structured && die "check_structured passed with surface_default=${bad}"
+    grep -qF "[observability] surface_default '${bad}' must be 'clean' or 'inline'" <<<"$_NEG_GATE_OUT" \
+        || die "check_structured went red without naming surface_default: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/usr/share/mios/mios.toml" "${s}/${t}"
+    # (2) An ai/v1 manifest that no longer parses.
+    printf '{' > "${s}/${v1}/negprobe.json"
+    _neg_scratch_gate "$s" check_structured && die "check_structured passed with an unparseable ${v1}/negprobe.json"
+    grep -qF "ai/v1/negprobe.json does not parse as JSON" <<<"$_NEG_GATE_OUT" \
+        || die "check_structured went red without naming negprobe.json: ${_NEG_GATE_OUT}"
+    rm -f "${s}/${v1}/negprobe.json"
+    # (3) A tools.json entry whose referenced schema file is gone from disk.
+    local ref="usr/lib/mios/tools/responses-api/mcp.json"
+    [[ -f "${s}/${ref}" ]] || die "check_structured: ${ref} is not in the copy, so plant (3) cannot be made"
+    rm -f "${s}/${ref}"
+    _neg_scratch_gate "$s" check_structured && die "check_structured passed with ${ref} missing on disk"
+    grep -qF "tools.json: 'mcp' responses -> /${ref} (missing on disk)" <<<"$_NEG_GATE_OUT" \
+        || die "check_structured went red without naming the missing ${ref}: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/usr/lib/mios/tools/responses-api/mcp.json" "${s}/${ref}"
+    _neg_scratch_gate "$s" check_structured || die "check_structured failed after restoring the copy: ${_NEG_GATE_OUT}"
+    log "check_structured negative test passed"
+)
+
 main() {
     if [[ $# -eq 1 && -n "$1" ]]; then
         if declare -f "$1" >/dev/null; then
@@ -6629,6 +6893,15 @@ _run_test test_leaked_fixtures
     _run_test test_portal_product
     _run_test test_portal_home_bundle
     _run_test test_remote_projections
+    _run_test test_userenv_parity
+    _run_test test_module_boundary
+    _run_test test_cli_sql_safety
+    _run_test test_converge_ssot
+    _run_test test_rbac_tiers
+    _run_test test_globals_image_parity
+    _run_test test_globals_ports
+    _run_test test_capability_manifest
+    _run_test test_structured
     if (( ${#_FAILED[@]} )); then
         echo -e "[1;31m[drift-gate-negatives][0m ${#_FAILED[@]} test(s) failed:" >&2
         printf '  %s

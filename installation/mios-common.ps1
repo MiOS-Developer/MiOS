@@ -706,9 +706,16 @@ function Invoke-MiosStage {
         [switch]$Extract,
 
         [Parameter()]
-        [string]$ArchivePath = ''
+        [string]$ArchivePath = '',
+
+        # Root of the MiOS overlay the stager copies from (models, configurator, Portal):
+        # C:\MiOS on Windows, / elsewhere, a fixture tree in tests.
+        [Parameter()]
+        [string]$SourceRoot = ''
     )
     Write-Host "[MiOS-Install] Executing target: stage" -ForegroundColor Green
+    if (-not $SourceRoot) { $SourceRoot = $env:MIOS_FIELD_SOURCE_ROOT }
+    if (-not $SourceRoot) { $SourceRoot = if ($IsLinux -or $IsMacOS) { '/' } else { 'C:\MiOS' } }
 
     $cleanLetter = $DriveLetter.TrimEnd(':\')
     $isPath = ($DriveLetter.Contains('\') -or $DriveLetter.Contains('/') -or (Test-Path -LiteralPath $DriveLetter))
@@ -894,6 +901,54 @@ function Invoke-MiosStage {
         }
     }
 
+    # ADR-0008 D4: MiOS-Repo also carries the configurator (mios.html), the Portal assets
+    # and a copy of the launcher (field\). The configurator directory is read from the staged
+    # SSOT ([paths].share_dir / share_configurator_dir); the Portal has no key of its own and
+    # sits at <share_dir>/portal. Overlay sources, first hit wins: the source root, the MiOS
+    # clone just staged under repos\, then C:\MiOS.
+    $shareDir = '/usr/share/mios'
+    $configuratorDir = ''
+    $tomlText = Get-Content -LiteralPath $shadowToml -Raw -ErrorAction SilentlyContinue
+    $pathsBlock = [regex]::Match([string]$tomlText, '(?ms)^\[paths\][^\S\n]*\n(.*?)(?=^\[|\z)')
+    if ($pathsBlock.Success) {
+        $mShare = [regex]::Match($pathsBlock.Groups[1].Value, '(?m)^\s*share_dir\s*=\s*"([^"]+)"')
+        if ($mShare.Success) { $shareDir = $mShare.Groups[1].Value.TrimEnd('/') }
+        $mConf = [regex]::Match($pathsBlock.Groups[1].Value, '(?m)^\s*share_configurator_dir\s*=\s*"([^"]+)"')
+        if ($mConf.Success) { $configuratorDir = $mConf.Groups[1].Value.Replace('${MIOS_SHARE_DIR}', $shareDir).TrimEnd('/') }
+    }
+    if (-not $configuratorDir) { $configuratorDir = "$shareDir/configurator" }
+    $htmlSrc = $null
+    $portalSrc = $null
+    foreach ($overlayRoot in @($SourceRoot, $miosGit, 'C:\MiOS')) {
+        $htmlCand = [IO.Path]::Combine($overlayRoot, $configuratorDir.TrimStart('/'), 'mios.html')
+        $portalCand = [IO.Path]::Combine($overlayRoot, $shareDir.TrimStart('/'), 'portal')
+        if (-not $htmlSrc -and (Test-Path -LiteralPath $htmlCand -PathType Leaf)) { $htmlSrc = $htmlCand }
+        if (-not $portalSrc -and (Test-Path -LiteralPath $portalCand -PathType Container)) { $portalSrc = $portalCand }
+    }
+    if ($htmlSrc) {
+        Copy-Item -LiteralPath $htmlSrc -Destination (Join-Path $repoDir 'mios.html') -Force -ErrorAction Stop
+    } else {
+        Write-Host "  [WARN] No configurator (mios.html) found under $configuratorDir; MiOS-Repo carries none." -ForegroundColor Yellow
+    }
+    if ($portalSrc) {
+        $portalDst = Join-Path $repoDir 'portal'
+        $null = New-Item -ItemType Directory -Force -Path $portalDst
+        Copy-Item -Path (Join-Path $portalSrc '*') -Destination $portalDst -Recurse -Force -ErrorAction Stop
+    } else {
+        Write-Host "  [WARN] No Portal assets found under $shareDir/portal; MiOS-Repo carries none." -ForegroundColor Yellow
+    }
+    $launcherSrc = $null
+    foreach ($cand in @((Join-Path (Split-Path -Parent $PSScriptRoot) 'field'), (Join-Path $bootstrapGit 'field'))) {
+        if (Test-Path -LiteralPath (Join-Path $cand 'MiOS-Field.ps1') -PathType Leaf) { $launcherSrc = $cand; break }
+    }
+    if ($launcherSrc) {
+        $launcherDst = Join-Path $repoDir 'field'
+        $null = New-Item -ItemType Directory -Force -Path $launcherDst
+        Copy-Item -Path (Join-Path $launcherSrc '*') -Destination $launcherDst -Recurse -Force -ErrorAction Stop
+    } else {
+        Write-Host '  [WARN] No launcher (field\) found beside this script or under repos\mios-bootstrap; MiOS-Repo carries none.' -ForegroundColor Yellow
+    }
+
     # task_239: Stage separate MiOS-Data bulk store ONLY on disks meeting min_disk_gb gate
     if ($diskSizeGB -ge $MinDiskGB) {
         Write-Host "Disk >= ${MinDiskGB}GB gate met ($diskSizeGB GB). Staging separate MiOS-Data bulk store..." -ForegroundColor Cyan
@@ -947,21 +1002,34 @@ function Invoke-MiosStage {
 
         # Stage model artifacts into MiOS-Data/models/
         Write-Host "Staging model artifacts to $modelsDir..." -ForegroundColor Cyan
-        $modelSources = @(
+        # The heavy lane serves var/lib/mios/vllm/model (wave 8 provision target); hosts
+        # provisioned before that still carry usr/share/mios/vllm/model. Only the first of the
+        # two that exists is staged, and it goes first: a file name staged once in this run is
+        # never overwritten by a later source.
+        $vllmSrc = $null
+        foreach ($vc in @([IO.Path]::Combine($SourceRoot, 'var/lib/mios/vllm/model'), [IO.Path]::Combine($SourceRoot, 'usr/share/mios/vllm/model'), "usr\share\mios\vllm\model")) {
+            if (Test-Path -LiteralPath $vc -PathType Container) { $vllmSrc = $vc; break }
+        }
+        $modelSources = @()
+        if ($vllmSrc) { $modelSources += $vllmSrc }
+        $modelSources += @(
             "C:\MiOS\models",
             "M:\models",
             "M:\MiOS-models",
             "build\models",
-            "usr\share\mios\vllm\model",
+            [IO.Path]::Combine($SourceRoot, 'usr/share/mios/models'),
             "usr\share\mios\models"
         )
         $stagedModelCount = 0
+        $stagedNames = @{}
         foreach ($ms in $modelSources) {
             if (Test-Path -LiteralPath $ms) {
                 $mFiles = Get-ChildItem -Path $ms -File -Include "*.gguf", "*.bin", "*.safetensors", "*.pt", "*.json" -Recurse -ErrorAction SilentlyContinue
                 if ($mFiles) {
                     foreach ($mf in $mFiles) {
+                        if ($stagedNames.ContainsKey($mf.Name)) { continue }
                         Copy-Item $mf.FullName -Destination $modelsDir -Force
+                        $stagedNames[$mf.Name] = $true
                         $stagedModelCount++
                     }
                 }
