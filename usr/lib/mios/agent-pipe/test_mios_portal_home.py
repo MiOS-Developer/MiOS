@@ -272,6 +272,21 @@ globalThis.fetch = async (url, o) => { sent.push(JSON.parse(o.body).messages.map
         self.assertEqual(portal_home.catalogue_roles(cat, {"tags": [], "os": "linux", "self": True}, "wsl"), ["dev"])
         self.assertEqual(portal_home.catalogue_roles(cat, {"tags": [], "os": "linux"}, "wsl"), ["node"], "virtualization is this node's only")
 
+    def test_the_sessions_program_is_resolved_before_it_is_checked(self):
+        # [terminal.remote_login].worker names [terminal.sessions].program; a program that names a key
+        # is resolved from the SSOT first, and only an absolute plain path is ever run.
+        merged = {"terminal": {"sessions": {"program": "/usr/bin/miosd"}, "remote_login": {}}}
+        program = lambda v: portal_home._program(merged, v)
+        self.assertEqual(program("/usr/bin/miosd"), "/usr/bin/miosd")
+        self.assertEqual(program("${MIOS_TERMINAL_SESSIONS_PROGRAM}"), "/usr/bin/miosd")
+        merged["terminal"]["remote_login"]["worker"] = "miosd"
+        for refused in ("${MIOS_TERMINAL_NO_SUCH_PROGRAM}", "${MIOS_TERMINAL_REMOTE_LOGIN_WORKER}",
+                        "${MIOS_TERMINAL_SESSIONS_PROGRAM}/../sh", "${MIOS_TERMINAL_SESSIONS_PROGRAM}x",
+                        "miosd", "/usr/bin/miosd\n/bin/sh", "", None, 7):
+            self.assertEqual(program(refused), "", refused)
+        vendor = mios_toml.vendor_tree(_TREE)
+        self.assertEqual(portal_home._program(vendor, vendor["terminal"]["sessions"]["program"]), "/usr/bin/miosd")
+
     def test_desktop_targets_for_a_windows_host_with_stubbed_tools(self):
         with open(os.path.join(_TREE, "tests", "fixtures", "portal-home", "desktops.json"), encoding="utf-8") as fh:
             fix = json.load(fh)
