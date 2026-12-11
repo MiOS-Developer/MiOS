@@ -2046,7 +2046,7 @@ groups = [
   { id = "agents-and-tools", label = "Agents and tools", text = "What agents may do, how they work together and what they may spend.", applies = "after the next restart", tables = ["agents", "agent_pipe", "agent_cli", "gateway", "mcp", "a2a", "gossip", "hermes", "dispatch", "routing", "verbs", "recipes", "skills", "hitl", "computer_use", "os_control", "code_mode", "aci", "dci", "sandbox", "worker_tools", "refine", "planner", "polish", "council", "consensus", "reflect", "daemon", "selfimprove", "cost", "slo", "sched", "scheduler", "admission", "budget", "reliability", "frontier", "drift_monitor", "orchestration", "open_terminal", "run_template", "tasks", "pipeline", "converge"] },
   { id = "programs", label = "Apps and services", text = "Programs, the services MiOS runs and where they answer.", applies = "after the next restart", tables = ["apps", "flatpak", "browser", "aliases", "mios-find", "quadlets", "services", "containers", "pods", "images", "cockpit", "guacamole", "streaming", "ide", "workspace", "ttyd", "ports", "urls"] },
   { id = "networking", label = "Network", text = "Tailscale, the firewall, names and addresses.", applies = "after the next restart", tables = ["network", "networks", "tailscale", "headscale", "management_mesh", "firewall", "adguard", "k3s"] },
-  { id = "remote-access", label = "Remote access and terminals", text = "Remote desktops, shared sessions and terminals.", applies = "after the next restart", tables = ["remote", "enhanced_session", "terminal", "shell_session", "powershell"] },
+  { id = "remote-access", label = "Remote access and terminals", text = "Remote desktops, shared sessions and terminals.", applies = "after the next restart", tables = ["remote", "enhanced_session", "terminal", "shell_session", "powershell", "nanokvm"] },
   { id = "this-machine", label = "This machine", text = "Hardware, power, storage, starting up and virtual machines.", applies = "after the next restart", tables = ["host", "system", "hardware", "metal", "power", "node", "blade", "blades", "boot", "kargs", "storage", "virt", "vm", "psi", "logging", "observability", "greenboot", "paths", "env"] },
   { id = "protection", label = "Security", text = "Protection, approvals, encryption and what is recorded.", applies = "after the next restart", tables = ["security", "compliance", "audit", "verity", "uki"] },
   { id = "windows-setup", label = "Windows", text = "Windows machines, WSL and setting up Windows without questions.", applies = "the next time the Windows setup runs", tables = ["windows", "wsl2", "autounattend", "bootstrap", "preflight", "install_phases"] },
@@ -10434,6 +10434,71 @@ max_devices = 4                     # redirected devices per session, 1..16
 #                                        '+' '/' '=' percent-encoded
 # `mios-gen guacamole-url --host <host> --session <session>` prints it from the SSOT alone.
 # ----------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
+# NanoKVM console devices and their AI Mode panel (Sipeed's Computer Use Agent,
+# /kvmapp/cua on the device). A NanoKVM is a MiOS Node of role "device"
+# ([[remote.sessions.roles]]), not a MiOS image, so it cannot read this overlay
+# itself: /usr/libexec/mios/mios-nanokvm-render resolves this table against the
+# layered SSOT and the tailnet view (tailscale status --json) into the device's
+# /etc/mios/nanokvm-ai.json, which the panel reads for every value it uses.
+# Endpoint entries, tried in order (first that answers GET /models wins):
+#   "svc:<name>"   the Tailscale Service, https://<name>.<tailnet>/v1
+#   "<port key>"   http://<tailnet address>:[ports].<key>/v1 on every online peer
+#                  matching [tailscale.ai_lanes].hosts (Blades first)
+# Empty vision_model / chat_model mean [ai].vision_grounding_model / [ai].agent_model.
+# vision_fallback_allowed: Operate may use the non-MiOS provider kept on the
+# device only (never in this file) while no endpoint serves the vision model;
+# operator decision 2026-12-10, temporary. false removes it at the next render.
+# ----------------------------------------------------------------------------
+[nanokvm]
+enabled = true
+devices = ["mios-nanokvm-pro"]            # tailnet host names of the NanoKVMs to render for
+ssh_user = "root"                         # the device's own account (no MiOS users exist there)
+config_path = "/etc/mios/nanokvm-ai.json" # where the rendered file lands on the device
+
+[nanokvm.ai_mode]
+title = "MiOS AI Mode"
+port = 5000
+auth = true                               # single-user token, as the device app ships
+service = "cua.service"
+endpoints = ["svc:ai", "agent_pipe", "llm_light"]
+lane_tags = ["tag:mios-blade", "tag:mios-dev"]   # peers whose lanes are tried (cloud/agent nodes are not lanes)
+vision_model = ""
+chat_model = ""
+img_keep_n = 3
+max_rounds = 20
+theme = "colors"                          # the SSOT table its colours come from
+vision_fallback_allowed = true
+# The panel's tiled panes. Geometry (radii, gaps, margins, bar and control heights, corner curve, glass, blur,
+# shadow, font) is NOT set here: mios-nanokvm-render takes it from the design language ([theme.shell],
+# [desktop.hyprland.config.decoration], [desktop.hyprland.placement]) so the panel matches every MiOS window.
+[nanokvm.ai_mode.layout]
+background = "desktop"                  # the KVM desktop fills the page behind the panel (screenshot tool frames)
+panes = ["chat", "controls"]             # inside the ONE floating glass panel; drag, resize, snap (edges, halves, corners)
+arrangement = "float"                    # "float" (one floating glass panel over the desktop) | "tile" (panel docked to a side)
+preview_interval_ms = 1000               # desktop background refresh; frames come from the KVM's MCP screenshot tool (~1-1.7 s each,
+                                         # measured 2026-12-10, calls serialized), never the video stream, so the viewer never stutters.
+screenshot_quality = 60                  # JPEG quality asked of the screenshot tool (1..100); 60 = ~49 KB at 1920x1080
+# split_ratio: chat share of the panel; unset = 1 / [desktop.hyprland.placement].aspect (the MiOS window ratio)
+# min_pane_px: unset = 10 x [theme.shell].top_height_px;  snap_px: unset = 2 x [theme.shell].edge_margin_px
+
+# The AI Mode terminal panel is a THIN CLIENT to a MiOS node (operator decision 2026-12-11): the KVM holds its own
+# mesh SSH key (identity; the private key never leaves the device) and opens ONE ssh session to a node's terminal
+# entry. An external SSH terminal there follows the node's [terminal.remote_login] policy (tuigreet over real PAM),
+# so the operator signs in on the node with the shared login and gets the same tmux-os sessions as every MiOS host.
+# The KVM never runs a local shell for the page, and never runs mios-node. Each node authorizes the KVM's public
+# key for `user` with a forced command (command=..., restrict, pty), so the key alone opens only the sign-in.
+[nanokvm.ai_mode.terminal]
+enabled = true
+nodes = []                               # host names; empty = the online AI lane hosts (as for the Portal links), Blades first
+user = "mios-editor"                     # unprivileged account on the node that owns the KVM key's forced command
+port = 0                                 # 0 = [terminal.sessions].ssh_port (the MiOS mesh sshd)
+command = ["/usr/libexec/mios/mios-terminal"]  # the node's terminal entry (it runs the remote login first)
+identity = "/etc/mios/nanokvm-term/id_ed25519"       # on the KVM, mode 600, generated there
+known_hosts = "/etc/mios/nanokvm-term/known_hosts"   # on the KVM; the nodes' host keys
+host_key_policy = "accept-new"           # "yes" (pinned known_hosts only) | "accept-new" (trust a node's key on first use)
+connect_timeout_s = 5
+
 [guacamole]
 connections         = true               # false = render no connections (the login still renders)
 runtime_dir         = "mios-guacamole"   # /run/<runtime_dir>: the Quadlet's RuntimeDirectory= and the rendered template
@@ -22969,6 +23034,12 @@ panel_pinned_gap_px  = 2                # what is left free around a pinned pane
 panel_page_min_px    = 400              # the chat is below a page that would be narrower than this beside it
 panel_page_renew_ms  = 1000             # after a change in the page, what a pinned panel shows of it is this old at most; a page at rest is looked at less often
 panel_page_light_pct = 45               # the lightest a page is seen through a panel: its text stays readable over a white page
+term_enabled         = true             # a terminal panel along the bottom edge, under the page and between the tab and chat panels; shown like them at the bottom edge (panel_reveal_px)
+term_share           = 0.382            # its height, as a share of the window's (the golden split, as the chat below the page)
+term_min_height_px   = 160              # it keeps a few rows of text in a low window
+term_port_key        = "ttyd_bash"      # the [ports] key of the web terminal it shows, through the Portal's own terminal page (the Portal login is its login)
+fill_mode_default    = false            # true: a new window starts in fill mode -- the page fills the window and every panel floats over it, shown at its edge; the person's choice is kept after that
+fill_key             = "Ctrl+Alt+F"     # turns fill mode on and off; also in the tab panel's footer
 uidensity            = 1                # browser.uidensity: 1 = compact
 hide_window_controls = true             # mios.portal.hide-window-controls: window controls are the shell's
 transparent_content  = true             # browser.tabs.allow_transparent_browser: pages composite over the glass

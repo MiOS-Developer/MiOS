@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Hermetic positive and negative controls for the MiOS-Portal SSOT spec (mp-01..03): the [desktop.portal.gecko] table renders every src/mios-portal product file through [dotfiles.registry.portal-*]; the portal-product gate rejects a pinned version, a literal colour or port, an unregistered file, a missing Gecko linkage exception and a phase header that disagrees with [build.phases]; the stager fills @BUILD sentinels only in the build copy.
 # AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-dotfiles-render, usr/libexec/mios/mios-portal-tree, tools/drift-checks.py, automation/67-bake-portal.sh
-# AI-functions: Root, TestRender, TestSidePanels, TestChatAnswers, TestBrowserFeatures, TestWebAssistants, TestGate, TestStage
+# AI-functions: Root, TestRender, TestSidePanels, TestPanelPlaces, TestTerminalStrip, TestFillMode, TestChatAnswers, TestBrowserFeatures, TestWebAssistants, TestGate, TestStage
 """Every case runs in a throwaway copy of the files it needs; the repository is only read."""
 
 import json
@@ -120,27 +120,38 @@ const apps=source.match(/^const miosApps = \[[\s\S]*?^\];/m)[0];
 const toggles=[],errors=[];
 // sidebar-main.mjs draws a button for each of getLauncherActions() and for nothing else.
 const sm={requestUpdate(){},updated(){},getLauncherActions(){return [{view:'viewHistorySidebar'}];},async showView(){}};
-const win={document:{querySelector(){return sm;}},openTrustedLinkIn(){},
+const win={document:{querySelector(){return sm;}},openTrustedLinkIn(){},_miosPanels:JSON.parse(process.argv[1]),
+  _miosLayout:{toggle(name){toggles.push('panel:'+name);},fill(){toggles.push('fill');}},
   SidebarController:{sidebars:new Map([['viewGenaiChatSidebar',{}]]),async toggle(view){toggles.push(view);}}};
-const ctx={miosHomeUrl:'home',miosConfigUrl:'configure',win,miosChatOff(){return false;},syncSidebarShadow(){},syncTabstripHeight(){},
+const ctx={miosHomeUrl:'home',miosConfigUrl:'configure',miosFillKey:'Ctrl+Alt+F',win,miosChatOff(){return false;},syncSidebarShadow(){},syncTabstripHeight(){},
   Services:{prefs:{getStringPref(){return 'aichat,history,bookmarks';}}},Cu:{reportError(error){errors.push(String(error));}}};
 vm.createContext(ctx);vm.runInContext(apps,ctx);
 for(const part of source.match(/^function [A-Za-z]*(Launcher|SidebarFooter)[A-Za-z]*\([^\n]*\n[\s\S]*?^}/mg))vm.runInContext(part,ctx);
 vm.runInContext('hydrateSidebarFooter(win)',ctx);
 const buttons=sm.getLauncherActions().map(a=>a.miosSidebar||a.view);
-sm.showView('mios-app-ai-chat').then(()=>process.stdout.write(JSON.stringify({buttons,toggles,errors})));
+(async()=>{for(const view of ['mios-app-ai-chat','mios-app-terminal','mios-app-fill'])await sm.showView(view);
+  process.stdout.write(JSON.stringify({buttons,toggles,errors}));})();
 '''
 
 
 class TestSidebarButtons(unittest.TestCase):
-    def test_the_left_panel_shows_portal_ai_chat_and_settings(self):
+    def footer(self, panels):
         with open(os.path.join(REPO,'usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl')) as template:
-            proc=subprocess.run(['node','-e',SIDEBAR_FOOTER_NODE],stdin=template,
+            proc=subprocess.run(['node','-e',SIDEBAR_FOOTER_NODE,json.dumps(panels)],stdin=template,
                                 capture_output=True,text=True,check=True,timeout=15)
-        result=json.loads(proc.stdout)
-        self.assertEqual(sorted(result['buttons']),['mios-app-portal','mios-app-settings','viewGenaiChatSidebar'])
-        self.assertEqual(result['toggles'],['viewGenaiChatSidebar'])
+        return json.loads(proc.stdout)
+
+    def test_the_left_panel_shows_portal_ai_chat_settings_terminal_and_fill(self):
+        result=self.footer({'term':{}})
+        self.assertEqual(sorted(result['buttons']),['mios-app-fill','mios-app-portal','mios-app-settings','mios-app-terminal',
+                                                    'viewGenaiChatSidebar'])
+        self.assertEqual(result['toggles'],['viewGenaiChatSidebar','panel:term','fill'])
         self.assertEqual(result['errors'],[])
+
+    def test_negative_no_terminal_button_where_the_window_has_no_terminal_panel(self):
+        result=self.footer({})
+        self.assertNotIn('mios-app-terminal',result['buttons'])
+        self.assertIn('mios-app-fill',result['buttons'])
 
 
 class Root:
@@ -323,7 +334,8 @@ class TestRender(Case):
         self.assertRegex(sheet, r"\.mios-ground \{[^}]*background: var\(--mios-bg\);")
         # A square of it would stand out around the round panel.
         self.assertIn(".mios-ground.around { background: none; }", sheet)
-        self.assertRegex(sheet, r"\.mios-ground\.right:not\(\.around\) \{\s*clip-path: inset\(.* round")
+        for side in ("left", "right", "bottom"):
+            self.assertRegex(sheet, r"\.mios-ground\.%s:not\(\.around\)[^{]*\{\s*clip-path: inset\(.* round" % side)
         panel = next(rule for rule in sheet.split("}\n") if rule.lstrip().startswith("[mios-side] {") and "z-index" in rule)
         self.assertRegex(panel, r"backdrop-filter: [^;]*blur\(")
         self.assertIn("view-transition-name: none !important;", panel)
@@ -464,12 +476,13 @@ const input=JSON.parse(fs.readFileSync(0,'utf8'));
 const text=fs.readFileSync(input.path,'utf8');
 const ctx={Cu:{importGlobalProperties(){}}};
 vm.createContext(ctx);
-for(const start of ['const miosPanelOptions = ','function miosPanelPlaces(','function miosEdgeDistance('])
+for(const start of ['const miosPanelOptions = ','function miosPanelPlaces(','function miosEdgeDistance(','function miosKeyMatches('])
   vm.runInContext(text.slice(text.indexOf('\n'+start)).match(/^[\s\S]*?\n\};?\n/)[0].replace('const ','var '),ctx);
 const none={shown:false,pinned:false};
-process.stdout.write(JSON.stringify(input.cases.map(([w,h,tabs,chat])=>
+process.stdout.write(JSON.stringify(input.cases.map(([w,h,tabs,chat,term,fill])=>
+  w==='key'?ctx.miosKeyMatches(h,tabs):
   typeof w==='object'?ctx.miosEdgeDistance(w,...h,1000,600):
-  ctx.miosPanelPlaces(ctx.miosPanelOptions,w,h,tabs||none,chat||none))));
+  ctx.miosPanelPlaces(ctx.miosPanelOptions,w,h,tabs||none,chat||none,term||undefined,Boolean(fill)))));
 '''
 
 OPEN = {"shown": True, "pinned": False}
@@ -540,6 +553,246 @@ class TestPanelPlaces(Case):
     def test_the_lower_pane_answers_to_the_bottom_edge_and_to_its_side(self):
         chat = {"side": "right", "edge": "bottom"}
         self.assertEqual(self.places([chat, [500, 590]], [chat, [980, 300]], [{**chat, "edge": "right"}, [500, 590]]), [10, 20, 500])
+
+    def test_the_terminal_has_the_bottom_edge_and_a_lower_pane_of_chat_then_only_its_side(self):
+        term = {"side": "bottom", "edge": "bottom", "reach": "bottom"}
+        chat = {"side": "right", "edge": "bottom", "reach": "right"}
+        self.assertEqual(self.places([term, [500, 590]], [term, [5, 300]], [chat, [500, 590]], [chat, [980, 590]]),
+                         [10, 300, 500, 20])
+
+    def test_the_terminal_answers_only_along_its_own_span_of_the_bottom_edge(self):
+        # Pinned tabs and chat stand at the corners: the bottom of their columns is theirs, not the terminal's.
+        term = {"side": "bottom", "edge": "bottom", "reach": "bottom", "span": [300, 700]}
+        self.assertEqual(self.places([term, [500, 590]], [term, [200, 590]], [term, [800, 595]], [term, [300, 595]]),
+                         [10, None, None, 5])
+
+
+class TestTerminalStrip(Case):
+    """The terminal along the bottom edge ([desktop.portal.gecko.layout].term_*): the Portal layout of the reference shot."""
+
+    places = TestPanelPlaces.places
+
+    def edges(self, box):
+        return box["left"], box["left"] + box["width"], box["top"], box["top"] + box["height"]
+
+    def test_pinned_it_lies_under_the_page_between_the_pinned_tab_and_chat_panels(self):
+        place, = self.places([1920, 964, PINNED, PINNED, PINNED])
+        tabs, chat, term = place["tabs"], place["chat"], place["term"]
+        self.assertFalse(place["below"])
+        self.assertTrue(term["beside"])
+        # Tabs and chat keep the whole height; the terminal fills the page's column from the bottom edge up.
+        self.assertEqual((tabs["height"], chat["height"]), (964, 964))
+        self.assertEqual((term["left"], term["left"] + term["width"]), (tabs["width"], 1920 - chat["width"]))
+        self.assertAlmostEqual(term["top"] + term["height"], 964)
+        self.assertEqual(round(term["height"]), round(0.382 * 964))
+
+    def test_negative_unpinned_it_floats_over_the_page_and_leaves_the_pinned_panels_as_they_are(self):
+        pinned, floating, hidden = self.places([1920, 964, PINNED, PINNED, PINNED], [1920, 964, PINNED, PINNED, OPEN],
+                                               [1920, 964, PINNED, PINNED, None])
+        term = floating["term"]
+        self.assertFalse(term["beside"])
+        self.assertEqual(term["out"], 8)
+        left, right, _top, bottom = self.edges(term)
+        self.assertEqual((left, right), (floating["tabs"]["width"] + 8, 1920 - floating["chat"]["width"] - 8))
+        self.assertAlmostEqual(bottom, 964 - 8)
+        self.assertEqual([p["tabs"] for p in (pinned, floating, hidden)], 3 * [pinned["tabs"]])
+        self.assertEqual([p["chat"] for p in (pinned, floating, hidden)], 3 * [pinned["chat"]])
+
+    def test_floating_side_panels_keep_above_a_shown_terminal(self):
+        shown, gone = self.places([1920, 964, OPEN, OPEN, PINNED], [1920, 964, OPEN, OPEN, None])
+        for name in ("tabs", "chat"):
+            with self.subTest(name=name):
+                self.assertLessEqual(shown[name]["top"] + shown[name]["height"], shown["term"]["top"] - 8)
+                # Without the terminal they are as high as before it existed.
+                self.assertEqual(round(gone[name]["height"]), 596)
+
+    def test_a_narrow_window_stacks_the_chat_above_the_terminal(self):
+        for width, height in ((768, 1024), (960, 964)):
+            with self.subTest(width=width):
+                pinned, floating = self.places([width, height, PINNED, PINNED, PINNED], [width, height, None, OPEN, OPEN])
+                tabs, chat, term = pinned["tabs"], pinned["chat"], pinned["term"]
+                self.assertTrue(pinned["below"])
+                self.assertEqual((term["beside"], chat["beside"]), (True, True))
+                # Edge to edge, from the bottom: the terminal, the chat above it, the tabs above both.
+                self.assertEqual((term["left"], term["width"], chat["width"]), (0, width, width))
+                self.assertAlmostEqual(term["top"] + term["height"], height)
+                self.assertAlmostEqual(chat["top"] + chat["height"], term["top"])
+                self.assertAlmostEqual(tabs["height"], chat["top"])
+                self.assertGreaterEqual(chat["top"], 224)
+                # Floating, they keep the same order, a gap apart.
+                self.assertAlmostEqual(floating["chat"]["top"] + floating["chat"]["height"], floating["term"]["top"] - 8)
+                self.assertAlmostEqual(floating["term"]["top"] + floating["term"]["height"], height - 8)
+
+    def test_negative_in_a_low_window_floating_side_panels_lie_over_the_terminal_instead_of_shrinking(self):
+        low, gone = self.places([800, 300, OPEN, OPEN, PINNED], [800, 300, OPEN, OPEN, None])
+        self.assertFalse(low["term"]["beside"])
+        for name in ("tabs", "chat"):
+            with self.subTest(name=name):
+                self.assertEqual(low[name], gone[name])
+                self.assertGreaterEqual(low[name]["height"], 224)
+
+    def test_negative_a_pinned_terminal_floats_where_it_would_leave_no_page(self):
+        phone, = self.places([412, 900, PINNED, PINNED, PINNED])
+        tabs, chat, term = phone["tabs"], phone["chat"], phone["term"]
+        # The pinned chat keeps the bottom edge; the terminal floats above it, beside the pinned tabs.
+        self.assertEqual((chat["beside"], term["beside"]), (True, False))
+        self.assertAlmostEqual(chat["top"] + chat["height"], 900)
+        self.assertAlmostEqual(term["top"] + term["height"], chat["top"] - 8)
+        self.assertEqual(term["left"], tabs["width"] + 8)
+        roomy, = self.places([412, 1400, PINNED, PINNED, PINNED])
+        self.assertTrue(roomy["term"]["beside"])
+
+    def test_a_pinned_chat_never_moves_for_a_terminal_that_comes_and_goes(self):
+        size = [768, 1024, PINNED, PINNED]
+        alone, by = self.places([*size, None], [*size, OPEN])
+        self.assertEqual(alone["chat"], by["chat"])
+        self.assertAlmostEqual(by["term"]["top"] + by["term"]["height"], by["chat"]["top"] - 8)
+
+    def test_the_terminal_takes_its_size_from_the_ssot(self):
+        for key, new, rendered in (("term_share           = 0.382", "0.4", "termShare: 0.4,"),
+                                   ("term_min_height_px   = 160", "171", "termMinPx: 171,")):
+            with self.subTest(key=key):
+                self.root.edit("usr/share/mios/mios.toml", key, key[:key.rindex(" ") + 1] + new)
+                self.assertOk(self.root.render("portal-autoconfig"))
+                self.assertIn(rendered, self.root.read(f"{TREE}/install/mios-autoconfig.cfg"))
+        place, = self.places([1000, 600, None, None, PINNED])
+        self.assertEqual(place["term"]["height"], 240)
+        low, = self.places([1000, 400, None, None, PINNED])
+        self.assertEqual(low["term"]["height"], 171)
+
+    def test_the_terminal_shows_the_portals_page_of_the_web_terminal_the_ssot_names(self):
+        d = self.root.ssot()
+        key = d["desktop"]["portal"]["gecko"]["layout"]["term_port_key"]
+        self.assertIn(key, d["ports"])
+        node = ("const vm=require('vm'),fs=require('fs');const t=fs.readFileSync(process.argv[1],'utf8');"
+                "const c={};vm.createContext(c);for(const s of ['const miosHomeUrl','const miosTermPort','const miosTermEnabled','const miosTermUrl'])"
+                "vm.runInContext(t.slice(t.indexOf('\\n'+s)+1).split('\\n')[0].replace('const ','var '),c);"
+                "process.stdout.write(JSON.stringify([c.miosTermEnabled,c.miosTermUrl]));")
+        def rendered():
+            self.assertOk(self.root.render("portal-autoconfig"))
+            proc = subprocess.run(["node", "-e", node, self.root.p(f"{TREE}/install/mios-autoconfig.cfg")],
+                                  capture_output=True, text=True, timeout=15)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return json.loads(proc.stdout)
+        self.assertEqual(rendered(), [True, f"http://localhost:{d['ports']['agent_pipe']}/portal/terminal/{d['ports'][key]}"])
+        self.root.edit("usr/share/mios/mios.toml", 'term_port_key        = "ttyd_bash"', 'term_port_key        = "ttyd_powershell"')
+        self.assertEqual(rendered()[1], f"http://localhost:{d['ports']['agent_pipe']}/portal/terminal/{d['ports']['ttyd_powershell']}")
+        # A key that names no port, or the switch, turns the panel off instead of loading a wrong page.
+        self.root.edit("usr/share/mios/mios.toml", 'term_port_key        = "ttyd_powershell"', 'term_port_key        = "no_such_port"')
+        self.assertFalse(rendered()[0])
+        self.root.edit("usr/share/mios/mios.toml", 'term_port_key        = "no_such_port"', 'term_port_key        = "ttyd_bash"')
+        self.root.edit("usr/share/mios/mios.toml", "term_enabled         = true", "term_enabled         = false")
+        self.assertFalse(rendered()[0])
+
+    def test_the_terminal_is_styled_and_placed_like_the_other_panels(self):
+        self.assertOk(self.root.render("portal-autoconfig"))
+        auto = self.root.read(f"{TREE}/install/mios-autoconfig.cfg")
+        sheet = auto[auto.index("\nfunction miosPanelSheet("):auto.index("\nfunction ensureMiOSChatProvider(")]
+        for rule in ('[mios-side="bottom"] { inset: var(--mios-bottom-inset) !important; translate: var(--mios-bottom-away)',
+                     ".mios-ground.bottom { inset: var(--mios-bottom-ground)", ':root[mios-bottom] [mios-side="bottom"]',
+                     '#mios-term-box > browser {',
+                     # A page in DOM fullscreen (the KVM stream's own button) has the whole screen: no panel, no ground.
+                     ':root[inDOMFullscreen] :is([mios-side], .mios-ground)'):
+            self.assertIn(rule, sheet)
+        term = auto[auto.index("\nfunction miosTermPanel("):]
+        term = term[:term.index("\n}\n")]
+        # Its own row with the pin, a remote page that is loaded only when the panel is first shown, Escape for the shell.
+        self.assertIn('add("term", "mios-term-box", "bottom");', term)
+        self.assertIn("miosPinButton(doc, panel)", term)
+        self.assertIn('remote: "true"', term)
+        self.assertIn("panel.opening = () => {", term)
+        self.assertIn("panel.listed = () => true;", term)
+        self.assertNotIn('"browsers"', term)
+
+
+FILL_NODE = r'''
+const fs=require('fs'),vm=require('vm');
+const input=JSON.parse(fs.readFileSync(0,'utf8'));
+const text=fs.readFileSync(input.path,'utf8');
+const ctx={timers:{setTimeout(){return 1;},clearTimeout(){}},options:{revealDelay:100,hideDelay:600}};
+vm.createContext(ctx);
+for(const name of ['miosPanelState','miosFillPins'])vm.runInContext(text.match(new RegExp('^function '+name+'\\([^\\n]*\\n[\\s\\S]*?^}','m'))[0],ctx);
+vm.runInContext('this.panels={tabs:miosPanelState(options,timers,()=>{}),chat:miosPanelState(options,timers,()=>{}),term:miosPanelState(options,timers,()=>{})}',ctx);
+const state=()=>Object.fromEntries(Object.entries(ctx.panels).map(([n,p])=>[n,[p.shown,p.pinned]]));
+const out=[];
+for(const [what,...args] of input.steps){
+  if(what==='fill')ctx.miosFillPins(Object.values(ctx.panels),args[0]);
+  else ctx.panels[args[0]][what](...args.slice(1));
+  out.push(state());
+}
+process.stdout.write(JSON.stringify(out));
+'''
+
+
+class TestFillMode(Case):
+    """Fill mode: the page fills the window and every panel floats over it; pins are put aside and given back."""
+
+    places = TestPanelPlaces.places
+
+    def fill(self, *steps):
+        payload = {"path": os.path.join(REPO, "usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl"), "steps": steps}
+        proc = subprocess.run(["node", "-e", FILL_NODE], input=json.dumps(payload), capture_output=True, text=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout)
+
+    def test_every_panel_floats_over_the_page_and_the_page_keeps_the_whole_window(self):
+        for size in ((1920, 964), (768, 1024), (412, 900)):
+            with self.subTest(size=size):
+                filled, normal = self.places([*size, PINNED, PINNED, PINNED, True], [*size, PINNED, PINNED, PINNED, False])
+                self.assertTrue(filled["fill"])
+                # Nothing beside the page: draw() then leaves it no inset at all.
+                self.assertEqual([filled[n]["beside"] for n in ("tabs", "chat", "term")], [False, False, False])
+                self.assertEqual([filled[n]["out"] for n in ("tabs", "chat", "term")], [8, 8, 8])
+                # The same window without fill mode has pinned panels beside the page.
+                self.assertTrue(any(normal[n]["beside"] for n in ("tabs", "chat", "term")))
+
+    def test_the_page_inset_is_made_only_of_panels_beside_it(self):
+        self.assertOk(self.root.render("portal-autoconfig"))
+        auto = self.root.read(f"{TREE}/install/mios-autoconfig.cfg")
+        draw = auto[auto.index("    const draw = () => {"):auto.index("    const add = (name, id, side) => {")]
+        self.assertIn("const page = { top: 0, right: 0, bottom: 0, left: 0 };", draw)
+        self.assertEqual(draw.count("page[panel.edge] ="), 1)
+        self.assertLess(draw.index("if (beside) {"), draw.index("page[panel.edge] ="))
+        self.assertIn('root.hasAttribute("mios-fill")', auto[auto.index("    const places = () => {"):auto.index("    const draw = () => {")])
+
+    def test_pins_are_put_aside_and_given_back(self):
+        out = self.fill(["show", "tabs"], ["pin", "tabs", True], ["show", "term"], ["pin", "term", True], ["show", "chat"],
+                        ["fill", True], ["fill", False])
+        self.assertEqual(out[4], {"tabs": [True, True], "chat": [True, False], "term": [True, True]})
+        # In fill mode the pinned panels go, so the page is seen whole; one that was only shown stays until it hides itself.
+        self.assertEqual(out[5], {"tabs": [False, False], "chat": [True, False], "term": [False, False]})
+        self.assertEqual(out[6], {"tabs": [True, True], "chat": [True, False], "term": [True, True]})
+
+    def test_negative_a_panel_that_was_not_pinned_is_not_brought_back_and_a_pin_made_in_fill_mode_stays(self):
+        out = self.fill(["fill", True], ["show", "chat"], ["pin", "chat", True], ["fill", False])
+        self.assertEqual(out[-1], {"tabs": [False, False], "chat": [True, True], "term": [False, False]})
+        again = self.fill(["show", "tabs"], ["pin", "tabs", True], ["fill", True], ["hide", "tabs"], ["fill", False], ["fill", True],
+                          ["fill", False])
+        # Given back once, then put aside and given back again.
+        self.assertEqual([again[4]["tabs"], again[5]["tabs"], again[6]["tabs"]], [[True, True], [False, False], [True, True]])
+
+    def test_the_fill_key_is_the_ssot_key_and_nothing_near_it(self):
+        ev = lambda key, code, ctrl=True, alt=True, shift=False, meta=False: {
+            "key": key, "code": code, "ctrlKey": ctrl, "altKey": alt, "shiftKey": shift, "metaKey": meta}
+        hits = self.places(["key", "Ctrl+Alt+F", ev("f", "KeyF")], ["key", "Ctrl+Alt+F", ev("F", "KeyF")],
+                           ["key", "Ctrl+Alt+F", ev("\u0192", "KeyF")], ["key", "Accel+Alt+F", ev("f", "KeyF")],
+                           ["key", "Ctrl+Alt+F", ev("f", "KeyF", alt=False)], ["key", "Ctrl+Alt+F", ev("f", "KeyF", shift=True)],
+                           ["key", "Ctrl+Alt+F", ev("g", "KeyG")], ["key", "Ctrl+Alt+F", ev("f", "KeyF", meta=True)])
+        self.assertEqual(hits, [True, True, True, True, False, False, False, False])
+
+    def test_fill_mode_starts_as_the_ssot_says_and_is_remembered(self):
+        self.assertOk(self.root.render("portal-autoconfig"))
+        auto = self.root.read(f"{TREE}/install/mios-autoconfig.cfg")
+        self.assertIn("const miosFillDefault = false;", auto)
+        self.assertIn('const miosFillKey = "Ctrl+Alt+F";', auto)
+        self.assertIn('Services.prefs.getBoolPref("mios.portal.fill", miosFillDefault)', auto)
+        self.assertIn('Services.prefs.setBoolPref("mios.portal.fill", on);', auto)
+        self.root.edit("usr/share/mios/mios.toml", "fill_mode_default    = false", "fill_mode_default    = true")
+        self.root.edit("usr/share/mios/mios.toml", 'fill_key             = "Ctrl+Alt+F"', 'fill_key             = "Ctrl+Alt+M"')
+        self.assertOk(self.root.render("portal-autoconfig"))
+        auto = self.root.read(f"{TREE}/install/mios-autoconfig.cfg")
+        self.assertIn("const miosFillDefault = true;", auto)
+        self.assertIn('const miosFillKey = "Ctrl+Alt+M";', auto)
 
 
 BEYOND_NODE = r'''
