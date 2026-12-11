@@ -24,12 +24,41 @@ export interface NavItem {
   cockpit?: string;
 }
 
-/** The glass tokens of [theme.shell] and the window rounding, as the page uses them. */
+/** A palette role of the glass: a [colors] name and its level (0..1). */
+export interface GlassPigment {
+  name: string;
+  alpha: number;
+}
+
+/** One glass theme of the desktop's hyprglass preset, resolved by agent-pipe (portal_home.glass_tokens). */
+export interface GlassTheme {
+  frost: number;
+  specular_strength: number;
+  specular_angle: number;
+  bevel_strength: number;
+  bevel_shadow: number;
+  bevel_size: number;
+  bevel_angle: number;
+  fresnel_strength: number;
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  tint: GlassPigment;
+  bevel: GlassPigment;
+  fresnel: GlassPigment;
+}
+
+/** The glass tokens of [theme.shell] and the window rounding, and the desktop's glass in its dark and light theme. */
 export interface Glass {
   radius: number;
   inset: number;
   fill: number;
   outline: number;
+  dark?: GlassTheme;
+  light?: GlassTheme;
+  theme?: string;
+  edge_pass?: number;
+  edge_width?: number;
 }
 
 /** [portal.home] as agent-pipe resolves it from the layered SSOT. */
