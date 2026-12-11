@@ -387,10 +387,51 @@ def trc_main():
     print(f"\n{8 - trc_FAILED}/8 checks pass")
     return 1 if trc_FAILED else 0
 
+"""MiOS-Cat was renamed MiOS-Field: the hand-written docs carry only the new name.
+
+Out of scope, and so not scanned: the manual pages distilled from source comments
+(manual/root.md, manual/deploy.md, manual/installation.md, manual/_harvest/), which
+follow their sources; ADR-0008's front matter, whose title feeds the generated ADR.md;
+and the one note in ADR-0008 that records the rename.
+"""
+tfr_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+tfr_OLD = "MiOS-" + "Cat"
+tfr_ADR = "usr/share/doc/mios/adr/0008-mios-cat-unified-entry-and-minification.md"
+tfr_DISTILLED = ("usr/share/doc/mios/manual/root.md", "usr/share/doc/mios/manual/deploy.md",
+                 "usr/share/doc/mios/manual/installation.md", "usr/share/doc/mios/manual/_harvest/")
+
+def tfr_offenders(root):
+    files = [os.path.join(root, "installation/README.md")]
+    for d, _, names in os.walk(os.path.join(root, "usr/share/doc/mios")):
+        files += [os.path.join(d, n) for n in names if n.endswith((".md", ".html"))]
+    hits = []
+    for path in sorted(files):
+        rel = os.path.relpath(path, root).replace(os.sep, "/")
+        if rel.startswith(tfr_DISTILLED) or not os.path.isfile(path):
+            continue
+        lines = open(path, encoding="utf-8", errors="replace").read().split("\n")
+        fences = [i for i, l in enumerate(lines) if l == "---"][:2] if rel == tfr_ADR else []
+        for i, line in enumerate(lines):
+            if fences and len(fences) == 2 and fences[0] <= i <= fences[1]:
+                continue
+            if rel == tfr_ADR and line.startswith("> " + tfr_OLD + " was renamed"):
+                continue
+            if tfr_OLD in line:
+                hits.append(f"{rel}:{i + 1}")
+    return hits
+
+def tfr_main() -> int:
+    hits = tfr_offenders(tfr_ROOT)
+    print(f"[test_field_rename] {len(hits)} {tfr_OLD} mention(s) in the renamed docs")
+    for h in hits:
+        print(f"  FAIL {h}")
+    return 1 if hits else 0
+
+
 def main():
     # Every suite runs even when an earlier one fails.
     rc = 0
-    for fn in (tdrm_main, tml_main, tcle_main, thcs_main, tngp_main, trc_main):
+    for fn in (tdrm_main, tml_main, tcle_main, thcs_main, tngp_main, trc_main, tfr_main):
         rc |= (fn() or 0)
     return rc
 

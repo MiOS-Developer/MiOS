@@ -1279,6 +1279,18 @@ api_caller_keys_path = "/etc/mios/ai/v1/caller-keys.json"
 
 principal_bind_mode  = "audit"
 
+# Who may call agent-pipe from another machine (usr/lib/mios/agent-pipe/mios_pipe/auth.py, TailnetSignIn). Loopback and
+# this machine's own programs keep [security.local_callers]. Everything else, through the tailnet or any wider bind, is
+# refused (401) unless it carries a Portal / [shared_login] session, which always counts, or one of these proofs:
+#   "caller_key" -- a bearer from api_caller_keys_path (or the backend key);
+#   "whois"      -- the device the local tailscaled names for the caller's address (LocalAPI whois through
+#                   tailscaled_socket) is in the lists below. A Tailscale-User-* header is never read: only the address
+#                   counts, and an address behind a proxy only when the kernel says the proxy is tailscaled itself.
+offbox_accept       = ["caller_key", "whois"]
+tailnet_allow_users = []   # login names (user@example.com) whose untagged devices are let in; empty = none
+tailnet_allow_tags  = []   # node tags ("tag:mios-admin") whose devices are let in; a tagged device never counts as its user
+tailscaled_socket   = "/run/tailscale/tailscaled.sock"
+
 firewall_high_privilege_verbs = [
     "service_restart",
     "container_restart",
@@ -23234,7 +23246,8 @@ not_mirrored = [
 # EVERY tracked file, dependencies included (ADR-0030). Shrink-only, really: it is no longer
 # exempt in [drift.generated_ceilings]. ratchet-direction compares it with main's tree count.
 # drain goal: 3250 (floor before the step-16 re-baseline)
-max_tracked_files = 4397
+# Raised to main's measured count (git ls-files) by operator decision 2026-12-11.
+max_tracked_files = 4684
 # The sister repo mios-bootstrap's own count (ADR-0030: 500 EACH per repo). Shrink-only.
 # drain goal: 201 (floor before the step-16 re-baseline)
 max_bootstrap_files = 224
