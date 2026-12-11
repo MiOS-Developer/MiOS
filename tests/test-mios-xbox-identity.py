@@ -159,7 +159,7 @@ class Base(P.PayloadBase):
         tree = self.scratch("tree.")
         arch = os.path.join(tree, *self.font["archive"].split("/"))
         os.makedirs(os.path.dirname(arch))
-        shutil.copyfile(os.path.join(P.ROOT, *self.font["archive"].split("/")), arch)
+        shutil.copyfile(R.mios_toml.vendored_member(P.ROOT, self.font["archive"]), arch)
         if mark is not None:
             p = os.path.join(tree, *(rel or self.idn["oem_logo"]["source"]).split("/"))
             os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -255,7 +255,7 @@ class TestSpec(Base):
         theme = self.resolved()[1]["identity.cursor_theme_ref"]
         self.assertTrue(self.cur["scheme_name"].startswith(theme), "the Windows build is the SSOT cursor theme")
         self.assertTrue(self.font["files"])
-        again = R._font_members(self.font["family"], os.path.join(P.ROOT, *self.font["archive"].split("/")))
+        again = R._font_members(self.font["family"], R.mios_toml.vendored_member(P.ROOT, self.font["archive"]))
         self.assertEqual(again, self.font["files"])
         for f in self.font["files"]:
             self.assertRegex(f["file"], r"\.(otf|ttf)$")
@@ -894,7 +894,7 @@ class TestPayload(Base):
         archive = os.path.join(tree, *self.font["archive"].split("/"))
         os.makedirs(os.path.dirname(archive))
         try:
-            os.symlink(os.path.join(P.ROOT, *self.font["archive"].split("/")), archive)
+            os.symlink(R.mios_toml.vendored_member(P.ROOT, self.font["archive"]), archive)
         except (OSError, NotImplementedError) as exc:
             self.skipTest(f"UNRUN: file symlinks unavailable: {type(exc).__name__}")
         with self.assertRaisesRegex(R.SpecError, "outside"):
@@ -942,7 +942,7 @@ class TestPayload(Base):
         tree = self.scratch("tree.")
         arch = os.path.join(tree, *self.font["archive"].split("/"))
         os.makedirs(os.path.dirname(arch))
-        rezip(os.path.join(P.ROOT, *self.font["archive"].split("/")), arch, drop=(self.font["files"][0]["member"],))
+        rezip(R.mios_toml.vendored_member(P.ROOT, self.font["archive"]), arch, drop=(self.font["files"][0]["member"],))
         with self.assertRaisesRegex(A.PayloadError, "absent or changed"):
             self.stage(self.doc, self.inputs, tree)
         with self.assertRaisesRegex(A.PayloadError, "absent or changed"):

@@ -5,7 +5,7 @@
 import type { DesktopFacts, Facts, HostRow, HostStats, SpecNode, View } from "./facts.ts";
 import { DESKTOPS_OBJECT, FACTS_OBJECT } from "./facts.ts";
 import { desktopOptions, filterDelivery, ideTiles } from "./desktops.ts";
-import { frameHref, parseRoute, routeHref, startPlace } from "./links.ts";
+import { deviceFrameHref, frameHref, parseRoute, routeHref, startPlace } from "./links.ts";
 import type { Place } from "./links.ts";
 import { homeCss } from "./styles.ts";
 import { dot, drawer, esc, findHost, hitsOf, MACHINE_PAGES, onSelf, renderAccounts, renderApps, renderBlockedFrame, renderChatOff, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderIdeTiles, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderState, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "./render.ts";
@@ -210,7 +210,9 @@ function showPeer(s: HomeState): void {
   if (!peer || !box) return;
   const host = peer.host;
   const label = (s.view.nav.find((n) => n.id === s.place.page) || { label: "" }).label;
-  const src = host && host.online && host.portalUp !== false && host.kind === "mios" ? frameHref(host.portal, s.place.page, window.location, s.view.suffix) : "";
+  const src = !host || !host.online ? ""
+    : host.kind === "device" ? deviceFrameHref(host.portal, window.location, s.view.suffix)
+    : host.portalUp !== false && host.kind === "mios" ? frameHref(host.portal, s.place.page, window.location, s.view.suffix) : "";
   const title = q("[data-peer-title]");
   if (title) title.textContent = label;
   paint(q("[data-peer-head]"), '<span class="mh-note">' + esc(host ? host.label : s.place.host) + "</span>");

@@ -8711,7 +8711,8 @@ api_type = "responses"
 # only names/descriptions; view_skill loads the selected body/supporting files.
 # Never attach every package to model.meta.skillIds or copy bodies into prompts.
 managed = true
-source_dir = "/SKILLS/definitions"
+# Each catalog name lives in exactly one authoritative tree (a second copy refuses).
+source_dirs = ["/.agents/skills", "/usr/share/mios/hermes/skills", "/.agents/plugins/mios-cicd/skills"]
 id_prefix = "mios-"
 name_prefix = "MiOS: "
 summary_characters = 320
@@ -10463,11 +10464,15 @@ devices = ["mios-nanokvm-pro"]            # tailnet host names of the NanoKVMs t
 ssh_user = "root"                         # the device's own account (no MiOS users exist there)
 config_path = "/etc/mios/nanokvm-ai.json" # where the rendered file lands on the device
 
+[nanokvm.viewer]
+port = 8443                                  # the KVM web page as `tailscale serve` fronts it (tailnet cert); 0 = the device's own 443 (self-signed)
+
 [nanokvm.ai_mode]
 title = "MiOS AI Mode"
 port = 5000
 auth = true                               # single-user token, as the device app ships
 service = "cua.service"
+embedded = true                              # AI Mode is a tab inside the viewer page: Portal links there, not to :port (plain HTTP)
 endpoints = ["svc:ai", "agent_pipe", "llm_light"]
 lane_tags = ["tag:mios-blade", "tag:mios-dev"]   # peers whose lanes are tried (cloud/agent nodes are not lanes)
 vision_model = ""
@@ -23286,7 +23291,8 @@ not_mirrored = [
 # exempt in [drift.generated_ceilings]. ratchet-direction compares it with main's tree count.
 # drain goal: 3250 (floor before the step-16 re-baseline)
 # Raised to main's measured count (git ls-files) by operator decision 2026-12-11.
-max_tracked_files = 4684
+# task_3662: lowered by the 101 loose vendored files the bundles replace (4684 - 101), keeping the headroom.
+max_tracked_files = 4583
 # The sister repo mios-bootstrap's own count (ADR-0030: 500 EACH per repo). Shrink-only.
 # drain goal: 201 (floor before the step-16 re-baseline)
 max_bootstrap_files = 224
@@ -23300,7 +23306,7 @@ max_bootstrap_files = 224
 # (83% of the measurement, and Law 12 forbids shedding it) and re-baseline down
 # the way generated globals are excluded from the shell/PowerShell counts -- is
 # recorded in task_988 with the numbers.
-max_tracked_mb    = 716
+max_tracked_mb    = 447
 # The allowance, and the only operator-tunable half: how far the tree may grow
 # between regenerations before the gate says anything. 0 makes the ceiling exact
 # and every MiB boundary a failure, which is the state task_988 was filed about.
@@ -23327,7 +23333,7 @@ order = ["dependency", "projections", "agent_pipe", "modules", "harness", "docs"
 
 [legibility.file_budget.domains.dependency]  # vendored wheels and archives fold into one bundle per kind (Law 12 still bakes them); one Cargo.lock
 # drain goal: 6 (cap before the step-16 re-baseline)
-max_files = 108
+max_files = 8                   # task_3662: 4 bundles + 4 Cargo.lock; the 101 loose vendored files are gone
 target_files = 5
 globs = ["usr/share/mios/vendored/*", "*Cargo.lock"]
 
@@ -23351,7 +23357,7 @@ globs = ["usr/libexec/*", "usr/bin/*"]
 
 [legibility.file_budget.domains.docs]  # one manual volume per domain; one ADR log
 # drain goal: 542 (cap before the step-16 re-baseline)
-max_files = 703
+max_files = 675
 target_files = 40
 globs = ["usr/share/doc/*", "docs/*", ".research/*", ".devloop/*", "*.md"]
 
@@ -23380,7 +23386,7 @@ target_files = 25
 globs = ["etc/*"]
 
 [legibility.file_budget.domains.harness]  # per-harness shims rendered from one source at dev setup
-max_files = 131
+max_files = 127
 target_files = 20
 globs = [".agents/*", "commands/*", ".claude/*", ".github/*", ".forgejo/*", ".devcontainer/*", ".mios/*", ".dotfiles/*"]
 
@@ -23403,7 +23409,7 @@ globs = [".archive/**"]
 
 [legibility.file_budget.domains.misc]  # root dotfiles and var seeds rendered or folded
 # drain goal: 20 (cap before the step-16 re-baseline)
-max_files = 66
+max_files = 33
 target_files = 20
 globs = ["*"]
 
@@ -24967,6 +24973,11 @@ calls = [
   { script = "usr/libexec/mios/mios-manual", args = ["--root", "{root}", "ledger", "--write"] },
   { script = "usr/libexec/mios/mios-manual", args = ["--root", "{root}", "coverage", "--write-floor"] },
 ]
+# The published SKILLS archive, packed from the skill trees SKILLS/MANIFEST.json names (source_files);
+# last, after every step that may rewrite a packed source.
+[[generation.sync.steps]]
+id = "skills.archive"
+calls = [{ tool = "mios-gen", args = ["skills-archive", "--root", "{root}"] }]
 
 # Native palette is installed before the first VT greeter starts.
 [units."mios-console-theme.service".Unit]

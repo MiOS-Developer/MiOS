@@ -43,9 +43,9 @@ are all in scope. Design ahead of hardware is legitimate here; presenting a
 | | Measured | Note |
 |---|---:|---|
 | Runs on | MiOS-DEV VM / WSL | Bare metal is **untried**; blade/mesh/vfio behaviour is design, not observation. |
-| Tracked files | 4,636 | The reading surface. |
-| Tracked size | 716 MB | Two vendored assets are most of it. |
-| Shell / Python / PowerShell / Rust | 77k / 405k / 44k / 396k lines | Law 14 makes Rust the native tier; PowerShell currently outweighs it 0.1x. |
+| Tracked files | 4,435 | The reading surface. |
+| Tracked size | 446 MB | Two vendored assets are most of it. |
+| Shell / Python / PowerShell / Rust | 75k / 403k / 44k / 397k lines | Law 14 makes Rust the native tier; PowerShell currently outweighs it 0.1x. |
 | Drift checks | 250 | Falsifiability audited per check, not assumed. |
 | Units reproducing from SSOT | 341 faithful of 341 | Every shipped unit and drop-in, system and session, renders from [units.*] / [user_units.*]; `mios-unit-gen --check` fails a hand edit. |
 <!-- ROADMAP_METRICS_END -->

@@ -1130,6 +1130,59 @@ class TestVendoredBundleUnpack(unittest.TestCase):
         self.assertEqual((self.vdir / "k3s" / "sha256sum-amd64.txt").read_text(), "only-in-bundle\n")
 
 
+class TestVendoredMember(unittest.TestCase):
+    """mios_toml.vendored_member: a source-tree reader gets a bundled member from a cache, never the checkout."""
+
+    _bundle = TestVendoredBundleUnpack._bundle
+
+    def setUp(self):
+        import tempfile
+        TestVendoredBundleUnpack.setUp(self)
+        self.addCleanup(self.tmp.cleanup)
+        self.cache = tempfile.TemporaryDirectory()
+        self.addCleanup(self.cache.cleanup)
+        patcher = mock.patch.dict(os.environ, {"XDG_CACHE_HOME": self.cache.name})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.root = self.tmp.name
+
+    def test_bundle_only_member_comes_from_the_cache(self):
+        got = mios_toml.vendored_member(self.root, "usr/share/mios/vendored/k3s/sha256sum-amd64.txt")
+        self.assertTrue(got.startswith(self.cache.name), got)
+        self.assertEqual(Path(got).read_text(), "only-in-bundle\n")
+        self.assertFalse((self.vdir / "k3s" / "sha256sum-amd64.txt").exists())   # the tree stays bundle-only
+
+    def test_a_loose_file_wins_over_its_bundle(self):
+        got = mios_toml.vendored_member(self.root, "/usr/share/mios/vendored/VERSIONS.txt")
+        self.assertEqual(Path(got).read_text(), self.tracked)
+
+    def test_a_rebuilt_bundle_never_serves_the_old_member(self):
+        rel = "usr/share/mios/vendored/k3s/new.txt"
+        self._bundle("bin.tar", [("k3s/new.txt", b"one\n")])
+        self.assertEqual(Path(mios_toml.vendored_member(self.root, rel)).read_text(), "one\n")
+        self._bundle("bin.tar", [("k3s/new.txt", b"two\n")])   # same size: only the bundle's sha256 tells them apart
+        mios_toml._BUNDLE_SHA.clear()                             # a later process
+        self.assertEqual(Path(mios_toml.vendored_member(self.root, rel)).read_text(), "two\n")
+
+    def test_negative_a_same_size_tampered_cache_copy_is_replaced(self):
+        rel = "usr/share/mios/vendored/k3s/sha256sum-amd64.txt"
+        got = Path(mios_toml.vendored_member(self.root, rel))
+        got.write_text("tampered-bundl\n")                    # same size as the member, different bytes
+        self.assertEqual(Path(mios_toml.vendored_member(self.root, rel)).read_text(), "only-in-bundle\n")
+
+    def test_negative_a_member_no_bundle_holds_is_named(self):
+        with self.assertRaisesRegex(FileNotFoundError, "vendored member fonts/geist-nerd.zip is in no bundle"):
+            mios_toml.vendored_member(self.root, "usr/share/mios/vendored/fonts/geist-nerd.zip")
+
+    def test_negative_paths_outside_the_tree_or_the_vendored_dir_are_refused(self):
+        outside = Path(self.cache.name) / "outside.txt"
+        outside.write_text("x")
+        up = os.path.relpath(outside, self.root).replace(os.sep, "/")
+        for rel in (up, "usr/share/mios/vendored/../../../../" + up, "etc/hosts"):
+            with self.subTest(rel=rel), self.assertRaises(FileNotFoundError):
+                mios_toml.vendored_member(self.root, rel)
+
+
 class TestAgentCliCatalog(unittest.TestCase):
     """Validates SSOT agent_cli catalog conformance and approval defaults."""
 
