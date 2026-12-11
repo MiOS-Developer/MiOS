@@ -235,6 +235,7 @@ COMMON_SH = os.path.join(_ROOT, "installation", "mios-common.sh")
 INSTALL_SH = os.path.join(_ROOT, "tools", "install.sh")
 MIRROR_TOOLS = ("dnf", "dnf5", "createrepo_c", "flatpak", "pip", "pip3")
 SSOT = os.path.join(_ROOT, "usr", "share", "mios", "mios.toml")
+KICKSTART = os.path.join(_ROOT, "usr", "share", "mios", "ventoy", "mios-kickstart.cfg")
 
 
 def _oci_archive(path):
@@ -387,7 +388,7 @@ class TestFieldOfflineMirrors(unittest.TestCase):
         rec = f'printf "%s" "$(basename "$0")" >> "{log}"; printf "\\t%s" "$@" >> "{log}"; echo >> "{log}"\n'
         self.tool("podman", "exit 1\n")
         self.tool("dnf", rec + 'while [[ $# -gt 0 ]]; do [[ "$1" == --destdir ]] && { mkdir -p "$2"; : > "$2/a-1.rpm"; }; shift; done\n')
-        self.tool("createrepo_c", rec + 'mkdir -p "${@: -1}/repodata"\n')
+        self.tool("createrepo_c", rec + 'mkdir -p "${@: -1}/repodata"; : > "${@: -1}/repodata/repomd.xml"\n')
         self.tool("flatpak", rec)
         self.tool("pip", rec + 'while [[ $# -gt 0 ]]; do [[ "$1" == -d ]] && : > "$2/w-1-py3-none-any.whl"; shift; done\n')
         return log
@@ -434,6 +435,67 @@ class TestFieldOfflineMirrors(unittest.TestCase):
                          {"dnf": ("skipped", "dnf not found on PATH", 0),
                           "flatpak": ("skipped", "flatpak not found on PATH", 0),
                           "pip": ("skipped", "pip3/pip not found on PATH", 0)})
+
+    # The consumer: mios-kickstart.cfg's %pre turns an ok dnf mirror into an Anaconda repo line.
+    def kickstart_pre(self, data_mp=None):
+        """Run the kickstart's %pre with bash against this stick; returns (include text, blkid args)."""
+        with open(KICKSTART, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("%include /tmp/mios-field-repo.ks\n", text)
+        body = text.split("\n%pre --log=/tmp/mios-field-repo.log\n", 1)[1].split("\n%end\n", 1)[0]
+        self.assertIn('out="${MIOS_KS_INCLUDE:-/tmp/mios-field-repo.ks}"', body)
+        script = os.path.join(self.tmp, "pre.sh")
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write(body + "\n")
+        blkid_log = os.path.join(self.tmp, "blkid.log")
+        self.tool("blkid", f'echo "$*" >> "{blkid_log}"; exit 2\n')
+        include = os.path.join(self.tmp, "mios-field-repo.ks")
+        env = dict(self.env, MIOS_KS_INCLUDE=include, MIOS_KS_REPO_MP=os.path.join(self.stick, "MiOS-Repo"))
+        env.pop("MIOS_KS_DATA_MP", None)
+        if data_mp:
+            env["MIOS_KS_DATA_MP"] = data_mp
+        r = subprocess.run(["bash", "-n", script], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = subprocess.run(["bash", script], capture_output=True, text=True, env=env, cwd=self.tmp, check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with open(include, encoding="utf-8") as fh:
+            out = fh.read()
+        blkid = open(blkid_log, encoding="utf-8").read() if os.path.exists(blkid_log) else ""
+        return out, blkid
+
+    def test_kickstart_installs_from_an_ok_dnf_mirror(self):
+        self.recording_stubs()
+        r = self.stage("--archive", self.archive)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.manifest()["mirrors"]["dnf"]["status"], "ok")
+        cfg = self.ssot()[0]
+        data = os.path.join(self.stick, "MiOS-Data")
+        out, _ = self.kickstart_pre(data)
+        self.assertEqual(out, "repo --name=mios-field --baseurl=file://"
+                         + os.path.join(data, cfg["dnf_dir"]) + " --cost=10\n")
+
+    def test_kickstart_keeps_cdrom_when_the_dnf_mirror_was_skipped(self):
+        self.tool("podman", "exit 1\n")
+        r = self.stage("--archive", self.archive)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.manifest()["mirrors"]["dnf"]["status"], "skipped")
+        out, _ = self.kickstart_pre(os.path.join(self.stick, "MiOS-Data"))
+        self.assertTrue(out.startswith("# ") and "repo " not in out, out)
+
+    def test_kickstart_reads_label_and_dir_from_the_ssot_and_falls_back_without_the_volume(self):
+        with open(os.path.join(self.stick, "MiOS-Repo", "mios.toml"), "w", encoding="utf-8") as fh:
+            fh.write('[field.data_partition]\nlabel = "FIELD-X"\n[field.mirrors]\ndnf_enable = true\ndnf_dir = "rpms"\n')
+        data = os.path.join(self.tmp, "fixture-data")
+        os.makedirs(os.path.join(data, "rpms", "repodata"))
+        open(os.path.join(data, "rpms", "repodata", "repomd.xml"), "w").close()
+        with open(os.path.join(data, "manifest.json"), "w", encoding="utf-8") as fh:
+            json.dump({"mirrors": {"dnf": {"status": "ok", "path": "MiOS-Data/rpms"}}}, fh)
+        out, _ = self.kickstart_pre(data)
+        self.assertEqual(out, f"repo --name=mios-field --baseurl=file://{data}/rpms --cost=10\n")
+        # No volume mounted and blkid finds no FIELD-X: the network/cdrom path stays.
+        out, blkid = self.kickstart_pre()
+        self.assertIn("-L FIELD-X", blkid)
+        self.assertTrue(out.startswith("# ") and "repo " not in out, out)
 
 
 def main() -> int:

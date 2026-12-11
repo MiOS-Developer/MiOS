@@ -104,6 +104,18 @@ class Fido2EnrollEngine:
             "/dev/sdb2": {
                 "is_luks2": True,
                 "uuid": "a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d",
+                "label": "MiOS-Field-Storage",
+                "keyslots": {
+                    0: LuksKeyslot(slot_id=0, slot_type="passphrase", cipher="aes-xts-plain64"),
+                },
+                "tokens": [],
+            },
+            # A drive formatted before the MiOS-Cat -> MiOS-Field rename keeps its old
+            # LUKS2 label. Nothing here selects a device by label, so it must inspect and
+            # enroll exactly like a MiOS-Field-Storage drive.
+            "/dev/sde2": {
+                "is_luks2": True,
+                "uuid": "0c1d2e3f-4a5b-6c7d-8e9f-a0b1c2d3e4f5",
                 "label": "MiOS-Cat-Storage",
                 "keyslots": {
                     0: LuksKeyslot(slot_id=0, slot_type="passphrase", cipher="aes-xts-plain64"),

@@ -65,9 +65,9 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1770 |
+| pending | 1769 |
 | in_progress | 93 |
-| completed | 1913 |
+| completed | 1914 |
 | incomplete | 20 |
 | cancelled | 21 |
 | total | 3817 |
@@ -1423,7 +1423,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_2360` Collapse the two hand-maintained boot menus into one generator -- pending · P2 · size S · depends_on task_2359
 - `task_2361` Join MiOS-Cat's stage verb to the archive chain that exists -- completed · P0 · size M · depends_on task_2356
 - `task_2362` Install MiOS from the medium onto bare metal with the network absent -- completed · P0 · size L · depends_on task_2359
-- `task_2363` Resolve the root redirector that points at nothing -- pending · P2 · size S
+- `task_2363` Resolve the root redirector that points at nothing -- completed · P2 · size S
 - `task_2364` Make the FHS installer find the tree it is supposed to install -- completed · P1 · size S
 - `task_2365` Ship an image that can update itself -- completed · P0 · size M
 - `task_2366` Make `mios update` reach bootc on every surface -- completed · P1 · size S · depends_on task_2365
