@@ -233,6 +233,7 @@ ca_sha256 = "{digest[self.path('good.cer')]}"
 
 COMMON_SH = os.path.join(_ROOT, "installation", "mios-common.sh")
 INSTALL_SH = os.path.join(_ROOT, "tools", "install.sh")
+MIRROR_TOOLS = ("dnf", "dnf5", "createrepo_c", "flatpak", "pip", "pip3")
 SSOT = os.path.join(_ROOT, "usr", "share", "mios", "mios.toml")
 
 
@@ -283,8 +284,18 @@ class TestFieldDataImage(unittest.TestCase):
         self.archive = os.path.join(self.tmp, "fixture.tar")
         _oci_archive(self.archive)
         self.env = {k: v for k, v in os.environ.items() if k not in ("MIOS_OCI_ARCHIVE", "MIOS_DATA_MP")}
-        self.env.update(HOME=os.path.join(self.tmp, "home"), MIOS_NO_COLOR="1",
-                        PATH=self.bin + os.pathsep + os.environ["PATH"])
+        # No real dnf/createrepo_c/flatpak/pip: the stager's offline mirrors would hit the network.
+        farm = os.path.join(self.tmp, "farm")
+        os.makedirs(farm)
+        for d in os.environ["PATH"].split(os.pathsep):
+            if not os.path.isdir(d):
+                continue
+            for entry in os.scandir(d):
+                dst = os.path.join(farm, entry.name)
+                if entry.name in MIRROR_TOOLS or os.path.lexists(dst) or not os.access(entry.path, os.X_OK):
+                    continue
+                os.symlink(entry.path, dst)
+        self.env.update(HOME=os.path.join(self.tmp, "home"), MIOS_NO_COLOR="1", PATH=self.bin + os.pathsep + farm)
         with open(SSOT, "rb") as fh:
             self.rel = tomllib.load(fh)["field"]["data_partition"]["image_archive"]
 
@@ -343,6 +354,86 @@ exit 1
         r = self.stage()
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("Large media requires a real MiOS OCI archive", r.stderr)
+
+
+class TestFieldOfflineMirrors(unittest.TestCase):
+    """`stage` (and `update`, which re-runs it) fills MiOS-Data's dnf/flatpak/pip mirrors from the
+    SSOT's own lists into the [field.mirrors] dirs and stamps each one into manifest.json; a missing
+    tool is a named skip and the stage still exits 0 (ADR-0008 D4, task_241). setUp's PATH carries
+    no real mirror tool."""
+
+    setUp = TestFieldDataImage.setUp
+    tool = TestFieldDataImage.tool
+    stage = TestFieldDataImage.stage
+
+    def ssot(self):
+        with open(SSOT, "rb") as fh:
+            data = tomllib.load(fh)
+        pkgs = data["packages"]
+        rpms = []
+
+        def closure(name):
+            for dep in pkgs[name].get("requires_sections", []):
+                closure(dep)
+            rpms.extend(pkgs[name]["pkgs"])
+        for name in pkgs["sections"]:
+            if pkgs[name].get("enable", True):
+                closure(name)
+        return (data["field"]["mirrors"], list(dict.fromkeys(rpms)),
+                [r.split(":", 1)[-1] for r in data["desktop"]["flatpaks"]], pkgs["ai"]["python_requirements"])
+
+    def recording_stubs(self):
+        log = os.path.join(self.tmp, "mirrors.log")
+        rec = f'printf "%s" "$(basename "$0")" >> "{log}"; printf "\\t%s" "$@" >> "{log}"; echo >> "{log}"\n'
+        self.tool("podman", "exit 1\n")
+        self.tool("dnf", rec + 'while [[ $# -gt 0 ]]; do [[ "$1" == --destdir ]] && { mkdir -p "$2"; : > "$2/a-1.rpm"; }; shift; done\n')
+        self.tool("createrepo_c", rec + 'mkdir -p "${@: -1}/repodata"\n')
+        self.tool("flatpak", rec)
+        self.tool("pip", rec + 'while [[ $# -gt 0 ]]; do [[ "$1" == -d ]] && : > "$2/w-1-py3-none-any.whl"; shift; done\n')
+        return log
+
+    def manifest(self):
+        with open(os.path.join(self.stick, "MiOS-Data", "manifest.json"), encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def test_mirrors_run_with_the_ssot_lists_into_the_ssot_dirs(self):
+        log = self.recording_stubs()
+        r = self.stage("--archive", self.archive)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        cfg, rpms, flatpaks, reqs = self.ssot()
+        self.assertTrue(rpms and flatpaks and reqs)
+        data = os.path.join(self.stick, "MiOS-Data")
+        with open(log, encoding="utf-8") as fh:
+            calls = {line.split("\t")[0]: line.split("\t")[1:] for line in fh.read().splitlines()}
+        self.assertEqual(calls["dnf"], ["download", "--resolve", "--alldeps", "--destdir",
+                                        os.path.join(data, cfg["dnf_dir"], "Packages"), *rpms])
+        self.assertEqual(calls["createrepo_c"], ["--update", os.path.join(data, cfg["dnf_dir"])])
+        self.assertEqual(calls["flatpak"], ["create-usb", "--allow-partial", os.path.join(data, cfg["flatpak_dir"]), *flatpaks])
+        self.assertEqual(calls["pip"], ["download", "-d", os.path.join(data, cfg["pip_dir"]),
+                                        *[a for q in reqs for a in ("-r", os.path.join(_ROOT, q))]])
+        mirrors = self.manifest()["mirrors"]
+        for name, tool, count in (("dnf", "dnf+createrepo_c", 1), ("flatpak", "flatpak", len(flatpaks)), ("pip", "pip", 1)):
+            self.assertEqual(mirrors[name]["status"], "ok", mirrors[name])
+            self.assertEqual(mirrors[name]["tool"], tool)
+            self.assertEqual(mirrors[name]["count"], count)
+            self.assertEqual(mirrors[name]["path"], "MiOS-Data/" + cfg[name + "_dir"])
+        self.assertEqual(mirrors["dnf"]["requested"], len(rpms))
+        # `update` re-runs the stage: the mirrors run again and the manifest is re-stamped.
+        os.remove(os.path.join(data, "manifest.json"))
+        self.assertEqual(self.stage("--archive", self.archive).returncode, 0)
+        with open(log, encoding="utf-8") as fh:
+            self.assertEqual(sum(1 for line in fh if line.startswith("dnf\t")), 2)
+        self.assertEqual(self.manifest()["mirrors"]["pip"]["status"], "ok")
+
+    def test_absent_tools_are_named_skips_and_the_stage_still_passes(self):
+        self.tool("podman", "exit 1\n")
+        r = self.stage("--archive", self.archive)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        mirrors = self.manifest()["mirrors"]
+        self.assertEqual({n: (m["status"], m["reason"], m["count"]) for n, m in mirrors.items()},
+                         {"dnf": ("skipped", "dnf not found on PATH", 0),
+                          "flatpak": ("skipped", "flatpak not found on PATH", 0),
+                          "pip": ("skipped", "pip3/pip not found on PATH", 0)})
 
 
 def main() -> int:

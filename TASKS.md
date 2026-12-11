@@ -65,9 +65,9 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1775 |
+| pending | 1770 |
 | in_progress | 92 |
-| completed | 1908 |
+| completed | 1913 |
 | incomplete | 20 |
 | cancelled | 21 |
 | total | 3816 |
@@ -928,7 +928,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 ### No epic
 
-- `task_234` task_234: Flatten MiOS-Cat to a single owner — `mios-bootstrap` owns `cat/` -- pending · P1 · size M
+- `task_234` task_234: Flatten MiOS-Cat to a single owner — `mios-bootstrap` owns `cat/` -- completed · P1 · size M
 - `task_235` task_235: One verb vocabulary across the tri-launcher, with all logic in `cat\lib\` -- pending · P1 · size L
 - `task_236` task_236: Add the `[cat]` SSOT block and fix the dangling `drivepath`/`medicatver`/`cache_path` reads -- pending · P1 · size M
 - `task_237` task_237: Fold the web one-liners (`irm|iex` ⇄ `curl`) into `cat install` -- pending · P1 · size M
@@ -946,7 +946,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 ### No epic
 
 - `task_242` task_242: Dead-weight purge — leave nothing behind in the bootstrap root -- pending · P2 · size S · depends_on task_234
-- `task_243` task_243: Generated ADR root breadcrumb plus spec cross-reference -- pending · P2 · size S · depends_on task_234, task_233
+- `task_243` task_243: Generated ADR root breadcrumb plus spec cross-reference -- completed · P2 · size S · depends_on task_234, task_233
 - `task_244` task_244: `mios.toml` seed-copy consolidation — flag the duplicates, then fix them -- completed · P3 · size M
 
 ## WS-CATREPO
@@ -1431,13 +1431,13 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_2368` Watch a greenboot rollback happen once -- completed · P1 · size M · depends_on task_2367
 - `task_2369` Guard the ISO credential the way the sibling recipes do -- completed · P1 · size S · depends_on task_2356
 - `task_2378` Reconcile the two [cat] tables and the two MiOS-Cat.bat copies -- completed · P1 · size M · depends_on task_2370
-- `task_2380` Carry the models, or stop claiming the medium does -- pending · P2 · size M · depends_on task_2356
+- `task_2380` Carry the models, or stop claiming the medium does -- completed · P2 · size M · depends_on task_2356
 - `task_2464` The bare-metal install leg does not install MiOS -- completed · P1 · size L
 - `task_2465` `installation/mios-install.sh` swallows the install mode -- completed · P1 · size S
 - `task_2466` The image cannot update itself -- completed · P1 · size M · depends_on task_2464
 - `task_2467` Offline dependencies are not staged or verified -- completed · P1 · size L · depends_on task_2464
 - `task_2468` The two build entry points diverge in functionality -- pending · P1 · size M
-- `task_2469` The portable-media working name collides with a coreutils command -- pending · P3 · size S
+- `task_2469` The portable-media working name collides with a coreutils command -- completed · P3 · size S
 - `task_2470` The three launchers are not proven byte-identical where they must be -- pending · P2 · size M · depends_on task_2468
 - `task_2471` Deployment formats are declared but not all exercised -- pending · P2 · size L
 - `task_2472` Repair tooling exists but has no failure fixtures -- pending · P2 · size M · depends_on task_2466
@@ -4775,7 +4775,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3229` Flatten + single-owner · verb dispatch + tri-launcher parity · `[cat]` SSOT + dangling-read fix · fold the web one-liners **[P1]** (→ task_234..task_237) -- pending
 - `task_3230` Small MiOS-Repo shadow-config partition (always) + degrade-open fallback **[P1]** (→ task_238) -- pending
 - `task_3231` harden+complete the RAG-artifact bootstrap logger (→ task_3319) -- completed
-- `task_3232` repos wrongly staged onto MiOS-Data instead of MiOS-Repo **[P1]** (→ task_3320) -- pending
+- `task_3232` repos wrongly staged onto MiOS-Data instead of MiOS-Repo **[P1]** (→ task_3320) -- completed
 - `task_3233` Separate MiOS-Data bulk store (512GB+) + model embedding + `cat provision` (Law 12) + offline mirrors **[P1]** (→ task_239..task_241) -- pending
 - `task_3234` Dead-weight purge + leave-nothing-behind · ADR root breadcrumb · seed-copy consolidation **[P2]** (→ task_242..task_244) -- pending
 - `task_3235` Fold `mios.html` into the MiOS Portal at `:8640/` (one web + API front door) **[P1]** (→ task_245) -- pending
