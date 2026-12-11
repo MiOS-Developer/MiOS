@@ -14142,6 +14142,7 @@ tests/test-mobile-layout.py	233	233	1	11	88557b90275b	STAY	local-scoped		0				0
 tests/test-model-bake-ready.py	1	3	3	24	5a9a656ce952	STAY	ai-header		0				0
 tests/test-model-bake-ready.py	23	23	1	12	108da30aa562	STAY	local-scoped		0				0
 tests/test-model-bake-ready.py	31	31	1	6	389b72d0f18d	STAY	inline-scoped		0				0
+tests/test-model-bake-ready.py	67	68	2	26	7ece72f33b1c	STAY	midsize-why		0				0
 tests/test-model-router-disconnect.py	1	2	2	20	2567ec391941	STAY	ai-header		0				0
 tests/test-model-router-disconnect.py	3	3	1	9	6ae272031102	STAY	local-scoped		0				0
 tests/test-model-router-disconnect.py	52	52	1	9	f0d2e4d2da38	STAY	local-scoped		0				0
