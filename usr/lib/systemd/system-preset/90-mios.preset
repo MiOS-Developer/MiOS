@@ -178,6 +178,8 @@ enable mios-k3s.service
 # Not role-gated: ConditionPathExists= on the marker mios-k3s-cluster-config writes for
 # [k3s.cluster].role = "agent" is its only switch, so it starts nowhere else.
 enable k3s-agent.service
+# Oneshot that projects [k3s.cluster] before any k3s unit starts; its [Install] names only the k3s units, never boot on its own.
+enable mios-k3s-cluster-config.service
 enable mios-llm-heavy.service
 # Oneshot the heavy unit Requires before each start (its image drop-in); its [Install] only names that unit, never boot on its own.
 disable mios-heavy-engine.service
