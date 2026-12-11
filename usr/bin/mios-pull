@@ -47,8 +47,10 @@ if [[ $EUID -ne 0 ]] && [[ "$MODE" != "check" ]]; then
     exec sudo -E "$0" "${ORIG_ARGS[@]}"
 fi
 
-MIOS_REPO_URL="${MIOS_REPO_URL:-https://github.com/mios-dev/MiOS.git}"
-MIOS_BOOTSTRAP_REPO_URL="${MIOS_BOOTSTRAP_REPO_URL:-https://github.com/mios-dev/mios-bootstrap.git}"
+MIOS_URLS_REPO="${MIOS_URLS_REPO:-https://github.com/mios-developer/MiOS.git}"
+# [urls].bootstrap_repo under its one canonical name (ADR-0016 Decision 1); the
+# fallback is that SSOT value for a shell the resolver has not populated.
+MIOS_URLS_BOOTSTRAP_REPO="${MIOS_URLS_BOOTSTRAP_REPO:-https://github.com/mios-developer/mios-bootstrap.git}"
 
 C_R=$'\033[0m'; C_B=$'\033[1m'; C_GRN=$'\033[32m'; C_YLW=$'\033[33m'; C_GRY=$'\033[90m'
 [[ -t 1 ]] || { C_R=""; C_B=""; C_GRN=""; C_YLW=""; C_GRY=""; }
@@ -65,8 +67,8 @@ fi
 CURRENT_HEAD="$(git -C / rev-parse --short HEAD 2>/dev/null || echo unknown)"
 say "current /  HEAD: ${C_GRN}${CURRENT_HEAD}${C_R}"
 say "branch         : ${BRANCH}"
-say "mios.git       : ${MIOS_REPO_URL}"
-say "mios-bootstrap : ${MIOS_BOOTSTRAP_REPO_URL}"
+say "mios.git       : ${MIOS_URLS_REPO}"
+say "mios-bootstrap : ${MIOS_URLS_BOOTSTRAP_REPO}"
 
 say "fetching mios.git origin/${BRANCH} ..."
 git -C / fetch --depth=1 origin "$BRANCH" 2>&1 | tail -3 || die "Git fetch failed"
@@ -97,7 +99,7 @@ if [[ "$SKIP_BOOTSTRAP" != "1" ]]; then
         git -C "$boot" reset --hard FETCH_HEAD 2>&1 | tail -2 || true
     else
         say "cloning mios-bootstrap ($BRANCH) -> $boot ..."
-        git clone --depth=1 -b "$BRANCH" "$MIOS_BOOTSTRAP_REPO_URL" "$boot" 2>&1 | tail -3
+        git clone --depth=1 -b "$BRANCH" "$MIOS_URLS_BOOTSTRAP_REPO" "$boot" 2>&1 | tail -3
     fi
     if [[ -x "$boot/seed-merge.sh" ]]; then
         say "seed-merging $boot onto / ..."

@@ -224,8 +224,9 @@ def _build_agent_card() -> dict:
         ],
         "provider": {
             "organization": "MiOS",
+            # [urls].repo under its one canonical name (ADR-0016 Decision 1).
             "url": os.environ.get(
-                "MIOS_REPO_URL", "https://github.com/mios-dev/MiOS"),
+                "MIOS_URLS_REPO", "https://github.com/mios-developer/MiOS.git"),
         },
         "capabilities": {
             "streaming": True,

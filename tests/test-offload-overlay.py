@@ -148,6 +148,9 @@ class TestCanonicalAddressIsTheKeyConsumersRead(unittest.TestCase):
             # MIOS_URLS_FORGE as sample data, which is not code reading it.
             "tools/test_",
             "tasks.jsonl", "ROADMAP.md", "ADR.md", "tests/",
+            # mios-gen env-snapshot names MIOS_REPO_URL only to EXCLUDE it: its list is the
+            # frozen retired bash body (test-env-snapshot-native-parity), not a reader.
+            "tools/native/mios-gen/src/env_snapshot.rs",
             # The emitters are not consumers: the two resolver twins name every
             # alias they emit, and the globals renderer carries fixture names.
             "usr/lib/mios/mios_toml.py", "tools/native/mios-resolver/",
