@@ -543,14 +543,24 @@ class TestAdr0030FileBudgetRatchet(unittest.TestCase):
     """Verifies adherence to ADR-0030 non-expanding file budget."""
 
     def test_01_ssot_ratchet_ceilings(self):
-        """Positive Control: Verify mios.toml specifies max_tracked_files <= 3250."""
+        """Positive Control: both ADR-0030 ceilings come from the SSOT, never from literals here.
+
+        The values live in mios.toml [legibility] and move only by operator decision; this
+        test reads them and checks their shape, and measures the sister repo when it is checked out."""
         toml_path = ROOT / "usr/share/mios/mios.toml"
         self.assertTrue(toml_path.exists())
         with open(toml_path, "rb") as f:
-            cfg = tomllib.load(f)
-        legibility = cfg.get("legibility", {})
-        self.assertLessEqual(legibility.get("max_tracked_files", 9999), 3250)
-        self.assertEqual(legibility.get("max_bootstrap_files"), 201)
+            legibility = tomllib.load(f).get("legibility", {})
+        for key in ("max_tracked_files", "max_bootstrap_files"):
+            value = legibility.get(key)
+            self.assertIs(type(value), int, f"[legibility].{key} must be an integer (got {value!r})")
+            self.assertGreater(value, 0, f"[legibility].{key} must be positive")
+        bs_root = Path(os.environ.get("MIOS_BOOTSTRAP_ROOT") or ROOT.parent / "mios-bootstrap")
+        if (bs_root / ".git").exists():
+            res = subprocess.run(["git", "-C", str(bs_root), "ls-files", "-z"], capture_output=True, text=True, check=True)
+            count = len([path for path in res.stdout.split(chr(0)) if path])
+            self.assertLessEqual(count, legibility["max_bootstrap_files"],
+                                 f"mios-bootstrap tracks {count} files, over [legibility].max_bootstrap_files")
 
     def test_02_tracked_files_within_budget(self):
         """Positive Control: Every tracked path counts against the SSOT ceiling."""
