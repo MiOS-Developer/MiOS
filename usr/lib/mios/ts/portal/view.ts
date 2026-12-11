@@ -112,6 +112,9 @@ export function hostRows(f: Facts): HostRow[] {
       r.kind = "device";
       r.tags = p.tags || [];
       r.online = p.online;
+      // its "Portal" is the tailnet-served KVM page: shown full-bleed in the frame, like a MiOS machine's Portal
+      const vp = ssot.nanokvm && ssot.nanokvm.viewer_port;
+      if (vp && r.dns) r.portal = "https://" + r.dns + ":" + vp + "/";
       add(r);
       continue;
     }

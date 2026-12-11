@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Import the SSOT-selected canonical SKILL.md packages through maintained Open WebUI skills APIs, preserving operator skills, grants and activation choices. Export is portable and apply is explicit; no model bindings or prompt bodies are installed.
-# AI-related: usr/share/mios/mios.toml [owui.skills], SKILLS/definitions, usr/libexec/mios/mios-hermes-firstboot, tests/test-owui-canonical-skills.py
+# AI-related: usr/share/mios/mios.toml [owui.skills], .agents/skills, usr/share/mios/hermes/skills, .agents/plugins/mios-cicd/skills, usr/libexec/mios/mios-hermes-firstboot, tests/test-owui-canonical-skills.py
 """Canonical procedural skills, distinct from mined DAGs and RAG knowledge.
 
 --export emits the maintained Open WebUI JSON import format. --plan authenticates
@@ -43,12 +43,18 @@ def settings(config: dict) -> dict | None:
     if not value['managed']:
         return None
     value = copy.deepcopy(value)
-    for key in ('source_dir', 'id_prefix', 'name_prefix'):
+    for key in ('id_prefix', 'name_prefix'):
         if not isinstance(value.get(key), str) or not value[key]:
             raise ValueError('owui.skills.' + key + ' is required')
-    path = Path(value['source_dir'])
-    if not path.is_absolute() or '..' in path.parts:
-        raise ValueError('skills source must be an absolute FHS path')
+    sources = value.get('source_dirs')
+    if (not isinstance(sources, list) or not sources
+            or any(not isinstance(s, str) or not s for s in sources)
+            or len(set(sources)) != len(sources)):
+        raise ValueError('owui.skills.source_dirs must list unique source trees')
+    for source in sources:
+        path = Path(source)
+        if not path.is_absolute() or '..' in path.parts:
+            raise ValueError('skills source must be an absolute FHS path')
     if not SLUG.fullmatch(value['id_prefix'] + 'a'):
         raise ValueError('skills ID prefix must be a safe slug')
     catalog = value.get('catalog')
@@ -199,11 +205,27 @@ def _package_files(parent: int, policy: dict) -> list[dict]:
     return sorted(files,key=lambda item:item['path'])
 
 
+def _owner(directories: list[int], slug: str) -> int:
+    # Each slug lives in exactly one authoritative tree; a copy in a second tree is ambiguous.
+    found=[]
+    for fd in directories:
+        try:
+            os.stat(slug,dir_fd=fd,follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        found.append(fd)
+    if len(found)!=1:
+        raise ValueError(('ambiguous' if found else 'missing')+' canonical skill source: '+slug)
+    return found[0]
+
+
 def packages(policy: dict, root: Path = Path('/')) -> list[dict]:
     output = []
-    with _source_directory(root,policy['source_dir']) as directory:
+    with contextlib.ExitStack() as stack:
+        directories=[stack.enter_context(_source_directory(root,source))
+                     for source in policy['source_dirs']]
         for slug in policy['catalog']:
-            with _directory_at(directory,slug) as folder:
+            with _directory_at(_owner(directories,slug),slug) as folder:
                 files=_package_files(folder,policy)
             content = next((f['content'] for f in files if f['path'] == 'SKILL.md'), None)
             if content is None:

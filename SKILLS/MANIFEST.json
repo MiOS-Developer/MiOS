@@ -827,15 +827,15 @@
     {
       "path": "context/.agents/COORDINATION.md",
       "source": "/.agents/COORDINATION.md",
-      "sha256": "1bf273eeed998ba8690b8914d1343ecb84d49b9a3446fba37185464ae41a889f",
-      "bytes": 6775,
+      "sha256": "7e8bd30f391a8cf47d65328c1a99b7410c4884588e55ab1cfb9fd6f0127f934e",
+      "bytes": 8485,
       "kind": "context"
     },
     {
       "path": "context/usr/share/doc/mios/mcp-tmux.md",
       "source": "/usr/share/doc/mios/mcp-tmux.md",
-      "sha256": "f0bf02686a5ce6789f5842f5421cc88a4d3db312ddd9e627ba3b21831d1c0137",
-      "bytes": 21980,
+      "sha256": "363915f23f717ae43b5d5051b2f32e978041232aa43e0582bbc3401003f54436",
+      "bytes": 29596,
       "kind": "context"
     },
     {

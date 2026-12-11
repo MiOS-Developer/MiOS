@@ -65,9 +65,9 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1769 |
+| pending | 1768 |
 | in_progress | 78 |
-| completed | 1928 |
+| completed | 1929 |
 | incomplete | 20 |
 | cancelled | 22 |
 | total | 3817 |
@@ -2053,7 +2053,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3659` M9 F2: etc/profile.d folds to one file per shell (48 files to 2) -- pending · P1 · size S
 - `task_3660` M9 F2: bootc kargs.d, dracut and modprobe drop-ins fold to one file per kind -- pending · P2 · size S
 - `task_3661` M9 F2: Harness shims render from one source at dev setup (.agents, .claude, commands, .github/agents, cloud-shell) -- pending · P1 · size M
-- `task_3662` M9 F2: Vendored wheels and archives fold into one bundle per kind (99 files to 5) -- pending · P1 · size M
+- `task_3662` M9 F2: Vendored wheels and archives fold into one bundle per kind (99 files to 5) -- completed · P1 · size M
 - `task_3663` M9 F2: Root dotfiles and var seeds: render or fold (62 misc files to 20) -- pending · P2 · size S
 - `task_3664` M9 F3: Tests fold to one suite per domain (281 files to 40) -- pending · P1 · size L
 - `task_3665` M9 F4: Docs fold into manual volumes and one ADR log (650 files to 40) -- pending · P1 · size L
