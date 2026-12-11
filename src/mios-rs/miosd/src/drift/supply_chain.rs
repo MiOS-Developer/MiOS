@@ -131,30 +131,75 @@ impl Check for VendoredAssetsNonStubCheck {
     }
     fn run(&self, ctx: &DriftCtx) -> Verdict {
         audit::verdict((|| {
-            let paths = files(&ctx.root, "usr/share/mios/vendored")?;
+            let paths = files(&ctx.root, VENDORED_DIR)?;
             let mut errors = Vec::new();
             let mut count = 0;
             for path in &paths {
-                if path.ends_with("/.keep") || path.ends_with("/VERSIONS.txt") {
+                if vendored_size_exempt(path) {
                     continue;
                 }
                 count += 1;
                 let size = std::fs::metadata(ctx.root.join(path))
                     .map_err(|e| format!("{path}: {e}"))?
                     .len();
-                if size < 100 {
-                    errors.push(format!(
-                        "{path}: vendored asset is only {size} bytes (<100 byte stub threshold)"
-                    ));
+                if size < VENDORED_STUB_BYTES {
+                    errors.push(vendored_stub_error(path, size));
+                }
+                // A bundle directly under the vendored dir carries the assets
+                // the image unpacks; size each regular member like a loose file.
+                if is_vendored_bundle(path) {
+                    for (member, size) in vendored_bundle_members(&ctx.root.join(path))
+                        .map_err(|e| format!("{path}: unreadable bundle: {e}"))?
+                    {
+                        if vendored_size_exempt(&member) {
+                            continue;
+                        }
+                        count += 1;
+                        if size < VENDORED_STUB_BYTES {
+                            errors.push(vendored_stub_error(&format!("{path}:{member}"), size));
+                        }
+                    }
                 }
             }
             finish(
                 count,
                 errors,
-                "vendored asset minimum size; contents not certified",
+                "vendored asset and bundle-member minimum size; contents not certified",
             )
         })())
     }
+}
+
+const VENDORED_DIR: &str = "usr/share/mios/vendored";
+const VENDORED_STUB_BYTES: u64 = 100;
+
+fn vendored_size_exempt(path: &str) -> bool {
+    matches!(path.rsplit('/').next(), Some(".keep" | "VERSIONS.txt"))
+}
+
+fn vendored_stub_error(subject: &str, size: u64) -> String {
+    format!(
+        "{subject}: vendored asset is only {size} bytes (<{VENDORED_STUB_BYTES} byte stub threshold)"
+    )
+}
+
+fn is_vendored_bundle(path: &str) -> bool {
+    path.strip_prefix(VENDORED_DIR)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .is_some_and(|name| !name.contains('/') && name.ends_with(".tar"))
+}
+
+/// (member path, size) of every regular-file member of an uncompressed tar.
+fn vendored_bundle_members(bundle: &std::path::Path) -> std::io::Result<Vec<(String, u64)>> {
+    let mut archive = tar::Archive::new(std::fs::File::open(bundle)?);
+    let mut out = Vec::new();
+    for entry in archive.entries()? {
+        let entry = entry?;
+        if entry.header().entry_type().is_file() {
+            out.push((entry.path()?.to_string_lossy().into_owned(), entry.size()));
+        }
+    }
+    Ok(out)
 }
 
 pub struct BakeRefDefaultsCheck;
@@ -314,5 +359,62 @@ mod empty_subject_tests {
             );
         }
         assert!(passes(&ContainerfilePinnedClonesCheck, temp.path()));
+    }
+
+    fn bundle(root: &Path, rel: &str, members: &[(&str, usize)]) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut builder = tar::Builder::new(std::fs::File::create(path).unwrap());
+        for (name, size) in members {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(*size as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, name, &vec![b'x'; *size][..])
+                .unwrap();
+        }
+        builder.finish().unwrap();
+    }
+
+    fn verdict_text(root: &Path) -> String {
+        VendoredAssetsNonStubCheck
+            .run(&DriftCtx::new(root.into(), false))
+            .to_string()
+    }
+
+    #[test]
+    fn a_stub_inside_a_vendored_bundle_fails_naming_bundle_and_member() {
+        let temp = tempfile::tempdir().unwrap();
+        let real = [("VERSIONS.txt", 5), ("k3s/k3s", 4096)];
+        bundle(temp.path(), "usr/share/mios/vendored/bin.tar", &real);
+        let text = verdict_text(temp.path());
+        // The bundle and its one non-exempt member are both subjects.
+        assert!(
+            text.starts_with("[PASS]") && text.contains("2 subject"),
+            "{text}"
+        );
+
+        let stub = [("VERSIONS.txt", 5), ("k3s/k3s", 5)];
+        bundle(temp.path(), "usr/share/mios/vendored/bin.tar", &stub);
+        let text = verdict_text(temp.path());
+        assert!(text.starts_with("[FAIL]"), "{text}");
+        assert!(
+            text.contains(
+                "usr/share/mios/vendored/bin.tar:k3s/k3s: vendored asset is only 5 bytes"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_vendored_bundle_fails() {
+        let temp = tempfile::tempdir().unwrap();
+        put(
+            temp.path(),
+            "usr/share/mios/vendored/bin.tar",
+            &"not a tar ".repeat(60),
+        );
+        assert!(verdict_text(temp.path()).starts_with("[FAIL]"));
     }
 }

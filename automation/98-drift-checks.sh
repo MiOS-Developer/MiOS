@@ -3561,20 +3561,40 @@ check_vendored_assets_non_stub() {
         _violation "vendored assets dir absent -- a tracked deliverable is missing, so this check cannot run"
         return
     fi
-    local stubs="" f sz
+    local stubs="" f sz perm _own _d _t member listing subjects=0
     while IFS= read -r f; do
         [[ -f "$f" ]] || continue
+        subjects=$((subjects + 1))
         sz=$(wc -c < "$f" 2>/dev/null || stat -c %s "$f" 2>/dev/null || echo 0)
         if [[ "$sz" -lt 100 ]]; then
             stubs+="    $f (${sz} bytes - stub file)"$'\n'
         fi
     done < <(find "$vdir" -type f ! -name '.keep' ! -name 'VERSIONS.txt' 2>/dev/null)
 
+    # A bundle directly under the vendored dir carries the assets the image
+    # unpacks: size every regular member against the same threshold and
+    # exemptions, named bundle:member (twin of the miosd check).
+    while IFS= read -r f; do
+        if ! listing="$(LC_ALL=C tar --numeric-owner -tvf "$f" 2>/dev/null)"; then
+            stubs+="    $f (unreadable bundle)"$'\n'
+            continue
+        fi
+        while read -r perm _own sz _d _t member; do
+            [[ "$perm" == -* ]] || continue
+            case "${member##*/}" in .keep|VERSIONS.txt) continue ;; esac
+            subjects=$((subjects + 1))
+            if [[ "$sz" -lt 100 ]]; then
+                stubs+="    $f:$member (${sz} bytes - stub file)"$'\n'
+            fi
+        done <<< "$listing"
+    done < <(find "$vdir" -maxdepth 1 -type f -name '*.tar' 2>/dev/null)
+
     if [[ -n "$stubs" ]]; then
         printf '%s' "$stubs" >&2
         _violation "(87, WS-OFFL) vendored asset directory contains stub files (<100 bytes); replace with real assets or mios-vendor-refresh"
     else
         echo "[98-drift-checks]   vendored assets are non-stub"
+        echo "[98-drift-checks]     ${subjects} subjects: loose files plus every bundle member"
     fi
 }
 

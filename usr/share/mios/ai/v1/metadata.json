@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4635,
-  "total_metadata_entries": 3781,
-  "total_hints": 3773,
-  "total_functions_indexed": 2989,
-  "total_related_links": 8130,
+  "total_files_scanned": 4434,
+  "total_metadata_entries": 3767,
+  "total_hints": 3759,
+  "total_functions_indexed": 2986,
+  "total_related_links": 8044,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -195,7 +195,7 @@
     },
     {
       "path": ".devcontainer/setup-devcontainer.sh",
-      "hint": "Post-create provisioning for the MiOS devcontainer: syncs every [workspace] repo side by side (miosd workspace sync), mounts the repo overlay and the root merge, then the agent shims and editor projection.",
+      "hint": "Post-create provisioning for the MiOS devcontainer: syncs every [workspace] repo side by side (miosd workspace sync), mounts the repo overlay and the root merge, then renders the agent shims (--render-shims for only that) and the editor projection.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -971,252 +971,12 @@
     },
     {
       "path": "SKILLS/README.md",
-      "hint": "Portable snapshot of global MiOS skills for detached transfer and installation.",
+      "hint": "Portable archive of the global MiOS skills, packed from their authoritative trees for detached transfer and installation.",
       "related": [
         "MANIFEST.json",
-        "SHA256SUMS",
-        "definitions/",
-        "catalog/",
-        "context/"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "SKILLS/context/.agents/COORDINATION.md",
-      "hint": "Implemented MiOS session messaging and visible tmux worker coordination contract.",
-      "related": [
-        "usr/share/mios/mios.toml [mcp.agents]",
-        "[mcp.tmux]",
-        "[keybindings]; usr/share/doc/mios/mcp-tmux.md"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "SKILLS/context/.agents/rules/AGENTS.md",
-      "hint": "Workspace project rules for MiOS development pipelines, CI/CD cycles, and artifacting.",
-      "related": [
-        "/usr/share/mios/ai/system.md",
-        "/etc/mios/ai/system-prompt.md",
-        "AGENTS.md",
-        "GEMINI.md",
-        "usr/share/mios/mios.toml",
-        "tools/sync-generated.sh"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "SKILLS/context/AGENTS.md",
-      "hint": "The primary entry point and source of truth for all AI agents in mios.git \u2014 the system FHS overlay and OCI/bootc image source of MiOS. Defines the project identity, the whole-system context (immutable bootc/OCI Fedora workstation that is also a local self-replicating agentic AI OS), OpenAI-compatible interface standards, and this repo's role as the system FHS substrate.",
-      "related": [
-        "/usr/share/mios/ai/system.md",
-        "/etc/mios/ai/system-prompt.md",
-        "/usr/share/mios/ai/",
-        "/usr/share/mios/mios.toml",
-        "/usr/share/mios/llamacpp/mios-llm-light.yaml",
-        "/etc/mios/install.env",
-        "mios-dev",
-        "mios-pipeline",
-        "mios-pull",
-        "mios-llm-light",
-        "mios-pgvector"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "SKILLS/context/usr/share/doc/mios/mcp-tmux.md",
-      "hint": "Native MiOS-MCP and tmux-mcp architecture, packaging, runtime theme projection and verification contract.",
-      "related": [
-        "/usr/share/mios/mios.toml [mcp]",
-        "[packages.mcp]",
-        "[keybindings]",
-        "[theme]; /usr/libexec/mios/mios-mcp-server"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "SKILLS/definitions/app-launch/SKILL.md",
-      "hint": "Defines the canonical `app-launch` skill for the Hermes agent, mandating the use of the `launch_windows_app` tool to resolve and execute any application, game, or service via the MiOS broker instead of direct shell commands.",
-      "related": [
-        "/usr/share/mios/hermes/skills/app-launch/SKILL.md._",
-        "mios-launch",
-        "mios-hermes",
-        "mios-launcher",
-        "localhost:9090"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "SKILLS/definitions/find-files-and-apps/SKILL.md",
-      "hint": "Defines the logic for locating files and applications across Linux and Windows filesystems by mapping user intent to specific discovery tools (find_file_fast, app_search, list_installed_apps, linux_file_search, windows_file_search) to resolve concrete paths; the NTFS file index (windows_file_search / find_file_fast) is the authoritative answer for whether a file/app exists on any Windows drive, so never fabricate a negative without querying it.",
-      "related": [
-        "/usr/share/mios/hermes/skills/find-files-and-apps/SKILL.md._",
-        "/usr/lib/mios/agent-pipe"
-      ],
-      "functions": [
-        "app_search",
-        "find_file_fast",
-        "windows_file_search",
-        "linux_file_search",
-        "list_installed_apps",
-        "resolve_launch_command",
-        "verify_launch"
-      ],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "SKILLS/definitions/linux-control/SKILL.md",
-      "hint": "Defines the linux-control skill for interacting with Linux/Wayland desktops via the linux_desktop_* verbs, providing an environment-adaptive interface for UI automation using AT-SPI semantic trees or vision-based fallbacks.",
-      "related": [
-        "/etc/mios/ai/v1/mcp.json",
-        "/etc/mios/ai/v1/a2a-peers.json",
-        "mios-computer-use",
-        "mios-pc-control",
-        "mios-env-probe",
-        "mios-environment",
-        "mios-grounding",
-        "mios-pc-vision",
-        "mios-computer-use-server"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "SKILLS/definitions/mios-environment/SKILL.md",
-      "hint": "Maps the MiOS host environment and provides a reference for agents to use specific helper tools (mios-find, mios-windows, mios-gui) to launch apps, manage services, and handle cross-platform execution.",
-      "related": [
-        "/usr/share/mios/hermes/skills/mios-environment/SKILL.md.",
-        "/etc/mios/cron-rules.toml",
-        "mios-environment",
-        "mios-find",
-        "mios-windows",
-        "mios-gui",
-        "mios-hermes-firstboot",
-        "mios-apps",
-        "mios-open-url",
-        "mios-pc-control"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "SKILLS/definitions/mios-skill-catalog/SKILL.md",
-      "hint": "Defines the MiOS skill catalog as a repository of codified, multi-agent procedure DAGs; agents use tool_search to discover, list, and execute promoted skill chains over the `agent_pipe` port.",
-      "related": [
-        "/usr/share/mios/hermes/skills/mios-skill-catalog/SKILL.md._",
-        "mios-skill-catalog",
-        "mios-skills-miner",
-        "mios-skills",
-        "mios-skills-miner.timer"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "SKILLS/definitions/opencode-delegation/SKILL.md",
-      "hint": "Defines the routing logic for the agent-pipe orchestrator to delegate multi-file refactors, filesystem-heavy loops, and code-aware PC-control tasks to the opencode peer via the gateway on the `opencode_gateway` port.",
-      "related": [
-        "/usr/lib/mios/agents/opencode/bin/opencode",
-        "mios-opencode-gateway",
-        "mios-opencode",
-        "mios-find",
-        "mios-opencode-gateway.service"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "SKILLS/definitions/package-management/SKILL.md",
-      "hint": "Defines the unified package-management skill for Hermes, mapping \"install\", \"find\", and \"update\" commands to platform-specific winget (Windows) or flatpak (Linux) tools based on application type.",
-      "related": [
-        "/usr/share/mios/hermes/skills/package-management/SKILL.md._",
-        "mios-launch",
-        "mios-winget"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "SKILLS/definitions/parallel-fanout/SKILL.md",
-      "hint": "Defines the parallel-fanout skill for Hermes to replace serial tool-call loops with `delegate_subtask_to_peer_agent(tasks=[...])` when processing independent subtasks like multi-file audits or multi-host queries to optimize execution via child agents.",
-      "related": [
-        "/usr/share/mios/hermes/skills/parallel-fanout/SKILL.md.",
-        "mios-hermes-firstboot",
-        "mios-llm-light",
-        "hermes-agent.service",
-        "MIOS_AI_ENDPOINT"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "SKILLS/definitions/self-improvement/SKILL.md",
-      "hint": "Defines the self-improvement skill for agents to clone and modify immutable vendor skills or shims into writable overlays, ensuring local overrides are used instead of failing on read-only system paths.",
-      "related": [
-        "/usr/share/mios/hermes/skills/",
-        "/usr/share/mios/hermes/",
-        "mios-skill-clone",
-        "mios-tool-clone",
-        "mios-windows",
-        "mios-windows-extended"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "SKILLS/definitions/windows-control/SKILL.md",
-      "hint": "Defines the windows-control skill for the Hermes agent to manage Windows host window state (focus/move/resize/minimize/maximize/restore/close/query) and drive the Windows desktop (click UI elements, type text, press keys) via native Win32-backed broker dispatch verbs, resolving windows by title and elements by name rather than by raw hwnd or coordinates.",
-      "related": [
-        "list_windows",
-        "focus_window",
-        "move_window_to_region",
-        "place_window_at_pixel",
-        "resize_window",
-        "minimize_window",
-        "maximize_window",
-        "restore_window",
-        "close_window",
-        "window_state",
-        "screen_layout",
-        "windows_desktop_click",
-        "windows_desktop_click_element",
-        "windows_desktop_find_element_by_name",
-        "windows_desktop_list_elements",
-        "windows_desktop_type_text",
-        "windows_desktop_press_key"
+        "mios-global-skills.tar.gz",
+        "mios-global-skills.tar.gz.sha256",
+        "tools/native/mios-gen/src/main.rs (skills-archive)"
       ],
       "functions": [],
       "doc": null,
@@ -10011,6 +9771,7 @@
         "tools/drift-checks.py",
         ".archive/",
         "SKILLS/MANIFEST.json",
+        "tools/native/mios-gen/src/main.rs (skills-archive)",
         "usr/lib/greenboot/check/wanted.d/15-mios-root-git.sh"
       ],
       "functions": [],
@@ -11198,7 +10959,9 @@
       "related": [
         "usr/libexec/mios/mios-owui-install-skills",
         "usr/share/mios/mios.toml [owui.skills]",
-        "SKILLS/definitions"
+        ".agents/skills",
+        "usr/share/mios/hermes/skills",
+        ".agents/plugins/mios-cicd/skills"
       ],
       "functions": [],
       "doc": null,
@@ -11999,6 +11762,7 @@
         "test_the_shipped_key_is_the_one_that_signs_the_packages",
         "test_the_published_image_reuses_compiled_outputs",
         "test_bound_images_hold_only_links",
+        "test_the_image_renders_the_harness_commands",
         "test_bound_local_images_are_in_the_image",
         "test_the_recipe_runs_only_programs_the_tree_ships",
         "test_self_replication_build_and_digest"
@@ -24831,6 +24595,7 @@
         "routeHref",
         "parseRoute",
         "startPlace",
+        "deviceFrameHref",
         "frameHref"
       ],
       "doc": null,
@@ -33413,7 +33178,9 @@
       "hint": "Import the SSOT-selected canonical SKILL.md packages through maintained Open WebUI skills APIs, preserving operator skills, grants and activation choices. Export is portable and apply is explicit; no model bindings or prompt bodies are installed.",
       "related": [
         "usr/share/mios/mios.toml [owui.skills]",
-        "SKILLS/definitions",
+        ".agents/skills",
+        "usr/share/mios/hermes/skills",
+        ".agents/plugins/mios-cicd/skills",
         "usr/libexec/mios/mios-hermes-firstboot",
         "tests/test-owui-canonical-skills.py"
       ],
@@ -34662,6 +34429,7 @@
       "hint": "One-command offline asset vendor refresh tool. Re-pulls vendored k3s, cursors, fonts, and wheels at LATEST tag resolution.",
       "related": [
         "/usr/share/mios/vendored/",
+        "/usr/share/mios/vendored/*.tar",
         "/usr/share/mios/vendored/VERSIONS.txt",
         "/usr/share/mios/mios.toml"
       ],
@@ -34669,7 +34437,9 @@
         "vendor_refresh_k3s",
         "vendor_refresh_cursors",
         "vendor_refresh_fonts",
-        "vendor_refresh_wheels"
+        "vendor_refresh_wheels",
+        "stage_bundles",
+        "rebuild_bundles"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -39914,12 +39684,12 @@
     },
     {
       "path": "usr/share/doc/mios/guides/skills-package.md",
-      "hint": "How to derive a re-rooted, upload-ready skills package (skills/, tools/catalog, context/) from the tracked SKILLS/ export instead of committing a binary archive to the repository.",
+      "hint": "How to derive a re-rooted, upload-ready skills package (skills/, tools/catalog, context/) from the published SKILLS archive, which mios-gen skills-archive packs from the authoritative skill trees.",
       "related": [
         "SKILLS/README.md",
         "SKILLS/MANIFEST.json",
-        "SKILLS/SHA256SUMS",
         "SKILLS/mios-global-skills.tar.gz",
+        "tools/native/mios-gen/src/main.rs (skills-archive)",
         "tools/manifest.json"
       ],
       "functions": [],
