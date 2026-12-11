@@ -4,8 +4,11 @@
 
 from __future__ import annotations
 
+import asyncio
+import ipaddress
 import json
 import os
+import socket
 from typing import Optional
 
 _BACKEND_KEY: str = ""
@@ -129,3 +132,95 @@ def _bind_host(require_auth: bool, override: str = "") -> str:
     if ov:
         return ov
     return "0.0.0.0" if require_auth else "127.0.0.1"
+
+
+# Off-box sign-in (mios_pipe/auth.py TailnetSignIn): the proofs besides a Portal session, [security] offbox_accept.
+def _auth():
+    from mios_pipe import auth
+    return auth
+
+
+TAILSCALED_UNIT = "tailscaled.service"     # the one forwarder whose X-Forwarded-For is the tailnet caller's own address
+
+
+def _offbox_policy():
+    """[security] offbox_accept, tailnet_allow_users/tags and tailscaled_socket. A Portal session always counts."""
+    from mios_pipe.kernel.config import _toml_section
+    sec = _toml_section("security") or {}
+    return {"accept": frozenset(sec.get("offbox_accept") or ()), "users": frozenset(sec.get("tailnet_allow_users") or ()),
+            "tags": frozenset(sec.get("tailnet_allow_tags") or ()),
+            "socket": sec.get("tailscaled_socket") or "/run/tailscale/tailscaled.sock"}
+
+
+def _loopback(address):
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    return (getattr(ip, "ipv4_mapped", None) or ip).is_loopback
+
+
+def _from_tailscaled(scope):
+    """Whether the socket of this request belongs to the local tailscaled (root, in its own control group). Only then is
+    the address X-Forwarded-For names the tailnet caller's; anyone else on this machine can write that header."""
+    import mios_callers
+    peer, here = scope.get("mios_peer"), scope.get("server")
+    if not peer or not here or here[1] is None:
+        return False
+    found = mios_callers.owner(peer, here)
+    try:
+        return bool(found) and found[0] == 0 and os.stat(f"/sys/fs/cgroup/system.slice/{TAILSCALED_UNIT}").st_ino == found[1]
+    except OSError:
+        return False
+
+
+async def _whois(address, socket_path):
+    """What the local tailscaled answers for an address (LocalAPI whois over its unix socket), or None."""
+    try:
+        ipaddress.ip_address(address)
+        async with asyncio.timeout(_auth().ANSWER_S):
+            reader, writer = await asyncio.open_unix_connection(socket_path)
+            try:
+                writer.write(f"GET /localapi/v0/whois?addr={address} HTTP/1.0\r\nHost: local-tailscaled.sock\r\n"
+                             "Sec-Tailscale: localapi\r\nConnection: close\r\n\r\n".encode())
+                await writer.drain()
+                raw = b""
+                while len(raw) <= 1 << 20 and (chunk := await reader.read(65536)):     # to the end: one read may be a part
+                    raw += chunk
+            finally:
+                writer.close()
+        head, _, body = raw.partition(b"\r\n\r\n")
+        if head.split(b" ", 2)[1:2] != [b"200"]:
+            return None
+        found = json.loads(body)
+        return found if isinstance(found, dict) else None
+    except (OSError, ValueError, IndexError, TimeoutError):
+        return None
+
+
+def _whois_identity(found, policy):
+    """The principal an allowed whois answer names, or "". A tagged device is its tags, never the person who tagged it."""
+    try:
+        tags = list(found["Node"].get("Tags") or [])
+        if tags:
+            hit = sorted(policy["tags"].intersection(tags))
+            return f"tailnet:{hit[0]}" if hit else ""
+        login = found["UserProfile"]["LoginName"]
+        return f"tailnet:{login}" if login in policy["users"] else ""
+    except (KeyError, TypeError, AttributeError):
+        return ""
+
+
+def _named_by_us(conn):
+    """The Host a whois-admitted page asked for: an address, this machine's name or a MagicDNS one, or allowlist_hosts.
+    A name someone else points at a tailnet address must not borrow the device's identity (DNS rebinding)."""
+    from mios_pipe.kernel.config import _toml_section
+    host = (_auth()._url(f"//{conn.headers.get('host') or '[::]'}").hostname or "").lower()
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    me = socket.gethostname().lower()
+    return (host in (me, *((_toml_section("security") or {}).get("allowlist_hosts") or ()))
+            or host.startswith(me + ".") or host.endswith(".ts.net"))

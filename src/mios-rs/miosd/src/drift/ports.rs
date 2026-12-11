@@ -470,4 +470,31 @@ mod tests {
         assert!(retired_in("114340 and 211434", &retired).is_empty());
         assert_eq!(retired_in("211434 then 11434", &retired), vec!["11434"]);
     }
+
+    /// The registered check, not only the helper: the corpus is a Pass and a
+    /// planted retired port in code is a Fail through `Check::run`.
+    #[test]
+    fn bare_port_literals_check_passes_the_corpus_and_fails_a_planted_retired_port(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        corpus(root)?;
+        let ctx = DriftCtx::new(root.into(), false);
+        let verdict = BarePortLiteralsCheck.run(&ctx);
+        assert!(
+            matches!(verdict, Verdict::Pass(ref t) if t.contains("2 retired port(s): 102 subject")),
+            "{verdict:?}"
+        );
+        write(
+            root,
+            "usr/libexec/mios/planted.sh",
+            "URL=http://localhost:3030/v1\n",
+        )?;
+        let verdict = BarePortLiteralsCheck.run(&ctx);
+        assert!(
+            matches!(verdict, Verdict::Fail(ref t) if t.contains("usr/libexec/mios/planted.sh:1: retired port 3030")),
+            "{verdict:?}"
+        );
+        Ok(())
+    }
 }
