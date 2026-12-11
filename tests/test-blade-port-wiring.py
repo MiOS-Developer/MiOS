@@ -28,6 +28,11 @@ class BladePortWiring(unittest.TestCase):
         cls.containers = ssot["containers"]
         cls.units = ssot["units"]
 
+    def ref(self, key: str) -> str:
+        """The port as a generated Quadlet writes it (Law 7, db0d35b20): a reference the
+        bake expands from the layered SSOT, its default the vendor [ports] value."""
+        return f"${{MIOS_PORTS_{key.upper()}:-{self.ports[key]}}}"
+
     def quadlet_exec(self, name: str) -> str:
         execs = directive((QUADLETS / name).read_text(encoding="utf-8"), "Exec")
         self.assertEqual(len(execs), 1, f"{name}: expected one Exec=")
@@ -36,7 +41,7 @@ class BladePortWiring(unittest.TestCase):
     def test_k3s_quadlet_listens_on_ssot_port(self):
         argv = self.quadlet_exec("mios-k3s.container").split()
         self.assertEqual(argv[0], "server")     # the image starts k3s itself
-        self.assertIn(f"--https-listen-port={self.ports['k3s_api']}", argv)
+        self.assertIn(f"--https-listen-port={self.ref('k3s_api')}", argv)
 
     def test_the_trace_viewer_sends_its_own_traces_to_its_own_receiver(self):
         # Its default, 4317, has no listener here: it then logged a failed connection every few seconds.
@@ -139,25 +144,25 @@ class BladePortWiring(unittest.TestCase):
 
     def test_guacd_and_its_client_use_ssot_port(self):
         argv = self.entrypoint_args("mios-guacd.container")
-        self.assertEqual(argv[argv.index("-l") + 1], str(self.ports["guacd"]))
+        self.assertEqual(argv[argv.index("-l") + 1], self.ref("guacd"))
         text = (QUADLETS / "mios-guacd.container").read_text(encoding="utf-8")
         # The image's own healthcheck probes the upstream port.
-        self.assertIn(str(self.ports["guacd"]), " ".join(directive(text, "HealthCmd")))
+        self.assertIn(self.ref("guacd"), " ".join(directive(text, "HealthCmd")))
         env = directive(
             (QUADLETS / "mios-guacamole.container").read_text(encoding="utf-8"), "Environment"
         )
-        self.assertIn(f"GUACD_PORT={self.ports['guacd']}", env)
+        self.assertIn(f"GUACD_PORT={self.ref('guacd')}", env)
 
     def test_matchbox_uses_ssot_port(self):
         argv = self.entrypoint_args("mios-pxe-hub.container")
         address = argv[argv.index("-address") + 1]
-        self.assertEqual(address.rsplit(":", 1)[1], str(self.ports["pxe_hub_api"]))
+        self.assertTrue(address.endswith(":" + self.ref("pxe_hub_api")), address)
 
     def test_guacamole_tomcat_listens_on_ssot_port(self):
         text = (QUADLETS / "mios-guacamole.container").read_text(encoding="utf-8")
         opts = [e for e in directive(text, "Environment") if e.startswith("CATALINA_OPTS=")]
         self.assertEqual(
-            opts, [f"CATALINA_OPTS=-Dmios.guacamole.port={self.ports['guacamole_web']}"]
+            opts, [f"CATALINA_OPTS=-Dmios.guacamole.port={self.ref('guacamole_web')}"]
         )
         self.assertIn(
             "/usr/share/mios/guacamole/server.xml:/usr/local/tomcat/conf/server.xml:ro",
