@@ -56,7 +56,7 @@
 | `tools/native` fmt | green | **newly red**: 10 files | **#145** |
 | `tools/native` clippy | green | **newly red**: the same 9 lints plus `items_after_test_module` | **#142** |
 | `tools/native` test | green | not measurable in the replica (musl std) | - |
-| Gate tier | red (39 checks + negatives harness) | see §3 | see §3 |
+| Gate tier | red (39 checks + negatives harness) | still red: 40 checks + negatives cascade (§3) | see §3 |
 
 ## Open PRs from this census (all drafts; the Integrator lands them)
 
@@ -77,6 +77,8 @@
 | #186 | `mios-gen env-snapshot` drops `[security.secret_keys]` names (Law 11) | parity 4/4 vs failing at baseline line 1044; planted filter removal fails the new unit test |
 | #190 | `test-resolver-dropin-parity` compares the twins' shell view | 17/17 vs 1 failing; planted one-twin export fails |
 | #192 | `k3s-agent` classified (service-plane); its role targets are `soft_ok` | `check-ssot`/seat suites clear of `k3s-agent`; 2 plants fail |
+| #193 | Codespaces clone uses the canonical lowercase org slug | slug check clean (3906 files) vs `main` naming line 69 |
+| #194 | preset decision for `mios-k3s-cluster-config` | finding gone vs `main` naming it |
 
 **Merge order:** #142 first (it unblocks the native build). Then #145 and #176. #168, #176, #177 and #178 all carry corpus rows: whichever lands later needs a corpus-only re-sync.
 
@@ -170,10 +172,10 @@ Measured with the native catalogue installed by CI's own `55-native-build.sh`. E
 | Check | Finding | Plan |
 |---|---|---|
 | `check_ports_bound` | `rpc_igpu` is allocated, but nothing binds `MIOS_PORT_RPC_IGPU` | bind it in its consumer, or drop the allocation |
-| `check_preset_roster_complete` | `mios-k3s-cluster-config.service` (k3s work) has no preset decision | add it to `90-mios.preset` |
+| `check_preset_roster_complete` | `mios-k3s-cluster-config.service` has no preset decision (**#194**). Still open: `mios-mesh-lanes`, `mios-primary-inference-proof`, `mios-shared-inference-proof.{service,timer}` (boot policy is a product call) and the orphan `enable pcsd.service` | decide boot policy for the rest |
 | `check_unit_dependency_closure` | `mios-pgvector-major-upgrade.service` `Requires=` the missing `mios-shared-data@pgvector.service` | ship the template or drop the dependency |
 | `check_var_closure` | `MIOS_CEPH_ETC` and others are referenced but not emitted | emit from the SSOT or stop referencing |
-| `check_github_slug_casing` | `.devcontainer/codespaces/startup.sh:69` uses `MiOS-Developer` (from #134) | lowercase the slug |
+| `check_github_slug_casing` | `.devcontainer/codespaces/startup.sh:69` uses `MiOS-Developer` (from #134) | **#193** |
 | `check_agentpipe_mypy` | `mios_pipe/memory/pg.py:71` returns `Any` | type the return |
 | `check_module_length` | `routing/agent_call.py` 1126 > 1093 (and others) | split, as on 11-29 |
 | `check_redact_coverage` | schema table `portal_client` is in neither redact nor exempt (#175) | classify it |
@@ -181,4 +183,6 @@ Measured with the native catalogue installed by CI's own `55-native-build.sh`. E
 | `check_legacy_archive` | `.devloop/handoff/mios-*.bundle*` exclude matches nothing | drop the entry, then regenerate the archive once |
 | `check_version_ssot`, `check_toml_projection`, `check_roadmap_index`, `check_task_store`, `check_coordination_hygiene`, `check_projection_coverage`, `check_build_tool_dispatch`, `check_hint_coverage`, `check_no_hardcode`, `check_no_hardcode_version`, `check_target_languages`, `check_template_self_conformance`, `check_test_hermeticity`, `check_negatives_are_effective`, `check_resolver_twin_equivalence`, `check_resolver_shell_equivalence` | one finding each; see `98-drift-checks` output | triage; the resolver-twin pair may share #186/#190's secret-filter cause, so re-run after those land |
 
-**After the gate's first suite:** the rest of the gate tier (`drift-gate-negatives.sh` and the others) was still running when this section was written. #143 fixes the negatives harness's leaked file mode, which this run reproduced: `mios-stage-oci-archive` was left at 0644 when a run stopped.
+**`tests/drift-gate-negatives.sh`:** red (699 s), again as a cascade, as on 11-29. It refuses to probe checks that are already red on the clean tree (for example `check_no_hardcode is red before the probe`; `mios-hardcode-lint` reports 57 violations), so it clears as the checks above do. Its harness bug, a mutation left behind when it is stopped, is #143; this run reproduced it (`mios-stage-oci-archive` left at 0644).
+
+**Gate tier:** 0 passed, 2 failed (`98-drift-checks.sh`, `drift-gate-negatives.sh`).
