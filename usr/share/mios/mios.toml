@@ -3132,6 +3132,7 @@ fields = [
   { key = "packages.remote-desktop", text = "xrdp + wayvnc: RDP (Windows App on iOS/Android) into the live Hyprland session ([remote.rdp])" },
   { key = "packages.gaming", text = "gamemode, vulkan-tools (base gaming utilities)" },
   { key = "packages.steam", text = "Steam + Proton + Wine + Lutris + gamescope (SteamOS surface)" },
+  { key = "packages.xbox", text = "Xbox peripherals: xone (USB + Wireless Adapter), xpadneo (Bluetooth), xpad-noone (Xbox 360)" },
   { key = "packages.bloat", text = "gnome-tour, malcontent, PackageKit (intentionally bloat; opt-in only)" },
   { key = "deployment.target_anaconda_iso", label = "Anaconda-based installer ISO (Fedora-style)" },
   { key = "deployment.target_vmdk", label = "VirtualBox / VMware" },
@@ -7248,6 +7249,12 @@ global_menu = true
 compact_height_ratio = 0.618   # compact-mode tab popout height as a fraction of the window (golden ratio), vertically centred
 ai_sidebar_width_px  = 380     # right AI chat sidebar width when revealed (mios.zen.ai-sidebar.autohide)
 ai_sidebar_peek_px   = 6       # visible edge strip of the hidden AI sidebar; hover it to slide the panel in
+# The Windows Portal App: Zen ([browser_ai].package) with the MiOS Portal's chrome -- the same panels, glass, terminal, fill
+# mode and page contract as the Portal build, from the same file ([dotfiles.registry.portal-autoconfig]). The installer
+# copies src/mios-portal/install/mios-autoconfig.cfg ([bootstrap.sync]) into Zen's install folder as autoconfig_file and
+# names it in defaults/pref/autoconfig.js: general.config.filename = autoconfig_file, general.config.obscure_value = 0,
+# general.config.sandbox_enabled = false.
+autoconfig_file      = "mios-zen-autoconfig.cfg"
 
 [browser.flags.firefox]
 tab          = "--new-tab"
@@ -10490,7 +10497,7 @@ screenshot_quality = 60                  # JPEG quality asked of the screenshot 
 # key for `user` with a forced command (command=..., restrict, pty), so the key alone opens only the sign-in.
 [nanokvm.ai_mode.terminal]
 enabled = true
-nodes = []                               # host names; empty = the online AI lane hosts (as for the Portal links), Blades first
+nodes = ["mios-b550"]                    # host names; empty = the online AI lane hosts (as for the Portal links), Blades first. X570 MiOS-DEV has no mesh sshd for mios-editor yet
 user = "mios-editor"                     # unprivileged account on the node that owns the KVM key's forced command
 port = 0                                 # 0 = [terminal.sessions].ssh_port (the MiOS mesh sshd)
 command = ["/usr/libexec/mios/mios-terminal"]  # the node's terminal entry (it runs the remote login first)
@@ -11395,7 +11402,7 @@ sections = [
     "gnome", "gnome-core-apps", "phosh",
     "ai", "k3s", "k3s-selinux-build", "cockpit-plugins-build",
     "sbom-tools", "uki", "self-build", "network-discovery", "updater",
-    "wintools", "gaming", "steam", "nut", "ceph", "freeipa", "ha",
+    "wintools", "gaming", "steam", "xbox", "nut", "ceph", "freeipa", "ha",
     "looking-glass-build", "android", "wayvnc-build",
 ]
 
@@ -12017,6 +12024,24 @@ pkgs = [
     "vkBasalt",               # post-processing (sharpening, AO); dnf matches the name's case
     "goverlay",               # GUI for mangohud / vkBasalt config
     "protontricks",           # winetricks for Steam-installed games
+]
+
+# Xbox peripherals, built as akmods from Terra for the image kernel by automation/20-hardware.sh.
+#   xone       -- Xbox One / Series controllers over USB and the Xbox Wireless Adapter (dongle), incl.
+#                 headsets and chatpads through it. Its modprobe.d blacklists the in-kernel xpad and
+#                 mt76x2u (the 2nd-gen adapter's USB id is otherwise claimed by that Wi-Fi driver).
+#   xpadneo    -- Xbox One / Series controllers over Bluetooth (rumble, battery, button mapping).
+#   xpad-noone -- xpad without the Xbox One devices, so Xbox 360 / original pads keep working.
+[packages.xbox]
+enable = true   # default ON; toggle via /configurator.html (configurator.packages.<section>.enable)
+pkgs = [
+    "akmod-xone",
+    "xone",
+    "xone-firmware",
+    "akmod-xpadneo",
+    "xpadneo",
+    "akmod-xpad-noone",
+    "xpad-noone",
 ]
 
 # ShaderGlass overlay ([desktop.shaderglass]): Wine (Fedora's WoW64 build) and DXVK for its Direct3D 11 renderer,
@@ -23055,8 +23080,10 @@ term_enabled         = true             # a terminal panel along the bottom edge
 term_share           = 0.382            # its height, as a share of the window's (the golden split, as the chat below the page)
 term_min_height_px   = 160              # it keeps a few rows of text in a low window
 term_port_key        = "ttyd_bash"      # the [ports] key of the web terminal it shows, through the Portal's own terminal page (the Portal login is its login)
+term_port_key_windows = "ttyd_powershell" # the same on Windows (the Windows Portal App, [browser.zen].autoconfig_file): the PowerShell terminal
 fill_mode_default    = false            # true: a new window starts in fill mode -- the page fills the window and every panel floats over it, shown at its edge; the person's choice is kept after that
 fill_key             = "Ctrl+Alt+F"     # turns fill mode on and off; also in the tab panel's footer
+panel_resizable      = true             # a panel is resized by dragging its inner edge (a strip [theme.shell].inset_px wide), pinned or floating: never under its *_min_* size, the page keeps panel_page_min_px (panel_min_height_px upright); it snaps to the golden split and the window halves within 2 x edge_margin_px, a double click gives the golden split back, and the size is kept (mios.portal.size.*)
 uidensity            = 1                # browser.uidensity: 1 = compact
 hide_window_controls = true             # mios.portal.hide-window-controls: window controls are the shell's
 transparent_content  = true             # browser.tabs.allow_transparent_browser: pages composite over the glass
@@ -23192,6 +23219,9 @@ mirror_files = [
   # Get-MiOS.ps1's web-entry and failure-diagnostics regressions run in both repos' CI.
   "tests/test_getmios_failure_diagnostics.ps1",
   "tests/test_getmios_web_entry.ps1",
+  # The Portal's chrome ([dotfiles.registry.portal-autoconfig]) is the Windows Portal App's too: the file finds out at run
+  # time that it is in Zen. src/install-host-tools.ps1 copies it into Zen's install folder as [browser.zen].autoconfig_file.
+  "src/mios-portal/install/mios-autoconfig.cfg",
 ]
 
 # SSOT tables mirrored into bootstrap's root mios.toml.
@@ -23608,6 +23638,7 @@ unit = [
     "tests/test-code-server-bake.py",
     "tests/test-machine-os-mirror.py",
     "tests/test-cloud-overlay.py",
+    "tests/test-codespaces-profile.py",
     "tests/test-quadlet-state-mounts.py",
     "tests/test-swarm-pack-arming.sh",
     "tests/test-hardware-target-profiling.sh",
@@ -23859,6 +23890,7 @@ unit = [
     "tests/test-portal-probe.py",
     "tests/test-portal-home.sh",
     "tests/test-portal-settings.py",
+    "tests/test-portal-terminal-init.py",
     "tools/test_configurator_security.py",
     "tests/test-credential-ssot.py",
     "tests/test-build-github-secret.py",
@@ -24010,9 +24042,11 @@ unit = [
     "tests/test-self-heal.py",
     "tests/test-sysview-process.py",
     "tests/test-owui-preload-context.py",
+    "tests/test-mios-compact-owui.py",
     "tests/test-ai-tool-catalogue.py",
     "tests/test-arm-blade-ssh-proot.py",
     "tests/test-desktop-session-features.py",
+    "tests/test-nanokvm-render.py",
 ]
 # Fitness functions over the whole tree. Slowest, so they run last.
 gate = [
@@ -24519,12 +24553,13 @@ replaces = [
   "usr/libexec/mios/ux/tmux_theme.py",
   "usr/libexec/mios/ux/btop_theme.py",
   "usr/libexec/mios/ux/fastfetch_gen.py",
+  "tools/sync-dotfiles.py",
 ]
 scope = [
   "usr/libexec/mios/win/*.py",
   "usr/libexec/mios/ux/theme_sync.py",
   "usr/libexec/mios/ux/editor_config_gen.py", "usr/libexec/mios/ux/wm_config_gen.py",
-  "tools/lib/generate-sbom.py", "tools/sync-dotfiles.py",
+  "tools/lib/generate-sbom.py",
   "usr/libexec/mios/config/nix_project.py", "usr/libexec/mios/mios-ai-metadata.py",
   "usr/libexec/mios/win/xbox/answer.py", "usr/libexec/mios/win/xbox/render_spec.py",
   "usr/libexec/mios/win/xbox/capture.py",
@@ -24543,7 +24578,7 @@ scope = [
   "tools/refresh-env.py",
   "usr/lib/mios/userenv.sh", "usr/lib/mios/paths.sh", "automation/lib/globals.ps1",
   "usr/lib/mios/mios_credentials.py", "usr/lib/mios/mios_db_config.py", "usr/lib/mios/mios_db_login.py",
-  "usr/lib/mios/mios_env.py",
+  "usr/lib/mios/mios_env.py", "usr/lib/mios/mios_access.py",
   "usr/libexec/mios/materialize-config-toml.py", "usr/libexec/mios/materialize-user-config.py",
   "usr/libexec/mios/seed-db-config.py", "usr/libexec/mios/cfg/drift_reconciler.py",
 ]
@@ -24568,7 +24603,7 @@ scope = [
   "usr/libexec/mios/ux/diff_auditor.py", "usr/libexec/mios/ux/focus_audio.py",
   "usr/libexec/mios/ux/gnome_extension.py", "usr/libexec/mios/ux/font_scaler.py",
   "usr/lib/mios/mios_mcp_federation.py", "usr/libexec/mios/mcp/sandbox.py",
-  "usr/lib/mios/mios_oscontrol_client.py",
+  "usr/lib/mios/mios_oscontrol_client.py", "usr/lib/mios/mios_callers.py",
   "usr/lib/mios/ipc/varlink_activator.py", "usr/libexec/mios/ipc/shm_ring.py",
   "usr/libexec/mios/telemetry/log_archiver.py", "usr/libexec/mios/gpu_arbiter.py",
   "usr/libexec/mios/app/snapshot.py", "usr/libexec/mios/containers/native_storage.py",
@@ -24610,6 +24645,7 @@ scope = [
   "tools/rtx4090-vfio-configurator.sh", "tools/vm-cpu-pin-manager.sh",
   "usr/libexec/mios/vfio/setup-looking-glass.py",
   "usr/libexec/mios/automation/35-xrdp-enhanced-session.sh",
+  "usr/lib/mios/selinux-rdp.sh",
   "usr/share/mios/windows/build/MiOS-Xbox.Provision.ps1",
   "usr/share/mios/windows/xbox/mios-gpu-driver.ps1",
   "usr/share/mios/windows/mios-looking-glass-idd.ps1",
@@ -24637,7 +24673,7 @@ scope = [
   "usr/share/mios/windows/mios-wsl-keepalive.ps1",
   "usr/share/mios/windows/mios-wsl-session-task.ps1",
   "automation/mios-build-builder.ps1", "tools/compile-dashboard-binary.py",
-  "tools/lib/ci-runtime.sh", "tools/mios-upstream-monitor.sh",
+  "tools/lib/ci-runtime.sh", "tools/stage-portal.sh", "tools/mios-upstream-monitor.sh",
   "tools/sign-powershell.ps1", "usr/lib/mios/heavy-lock.sh",
   "usr/libexec/mios/materialize-build-ctx.py",
   "usr/libexec/mios/build/liveiso.py", "usr/libexec/mios/boot/fastboot_mgr.py",
@@ -24659,7 +24695,7 @@ binary = "mios-node"
 description = "MiOS edge mesh VPN coordinator and node daemon"
 replaces = []
 scope = [
-  "usr/lib/mios/blade.sh", "usr/libexec/mios/reconcile-blade.py",
+  "usr/lib/mios/blade.sh", "usr/libexec/mios/reconcile-blade.py", "usr/lib/mios/mios_fleet_peers.py",
   "usr/share/mios/windows/mios-tailscale-serve.ps1",
 ]
 

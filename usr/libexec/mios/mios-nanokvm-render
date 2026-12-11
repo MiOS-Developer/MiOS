@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Renders the NanoKVM AI Mode panel's config (/etc/mios/nanokvm-ai.json on the device) from the layered mios.toml [nanokvm] / [nanokvm.ai_mode] SSOT plus the tailnet view (tailscale status --json): endpoint failover list, vision/chat models ([ai]), theme ([colors]), title, port, limits. --push installs it on each [nanokvm].devices host over ssh, keeping the device-only vision_fallback (its key never leaves the device) unless vision_fallback_allowed is false.
 # AI-related: /usr/share/mios/mios.toml, /usr/lib/mios/mios_toml.py, /usr/share/doc/mios/guides/nanokvm-ai-mode.md
-# AI-functions: render, ui_tokens, motion_tokens, portal_links, terminal, endpoints, peers_from_status, push, main
+# AI-functions: render, ui_tokens, panel_glass, motion_tokens, portal_links, terminal, endpoints, peers_from_status, push, main
 """mios-nanokvm-render -- [nanokvm.ai_mode] SSOT -> the NanoKVM AI Mode config.
 
 Usage:
@@ -12,6 +12,7 @@ Usage:
 """
 
 import json
+import math
 import os
 import shlex
 import subprocess
@@ -139,6 +140,58 @@ def terminal(merged, status):
             "host_key_policy": policy, "connect_timeout_s": int(t.get("connect_timeout_s", 5))}
 
 
+# The Portal draws its panels' shadow with a spread of this share of [desktop.hyprland.config.decoration.shadow].range and
+# a blur of twice that (miosPanelSheet in usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl).
+_SHADOW_SPREAD = 0.28
+
+
+def _hypr_colour(value):
+    """Hyprland's rgba(RRGGBBAA) as CSS #RRGGBBAA, as the Portal's sheet turns it; anything else passes as it is."""
+    text = str(value).strip()
+    if text.startswith("rgba(") and text.endswith(")") and text[5:-1].isalnum():
+        return "#" + text[5:-1]
+    return text
+
+
+def panel_glass(merged):
+    """The glass of a desktop window as the MiOS Portal draws its panels (miosPanelSheet / miosEdgeLight): hyprglass'
+    frost, the page light limit, the preset's tint under the shell's fill, the bevel ring (shade below, light above in
+    the glass theme's bevel colour, one light direction), the inactive window shadow and the window rounding. The
+    viewer's panels use exactly these, so a panel looks like a window of the desktop it shows.
+
+    The frost is hyprglass' own: blur_iterations passes of a kernel blur_strength x 12 device px wide (sigma a third of
+    it) are one gaussian of sigma 4 x blur_strength x sqrt(blur_iterations) device px -- what mios-gen gives the window
+    controls tab (pill_blur_sigma), the Hypr3D room (blur_sigma) and the Portal's panels. blur_px is that sigma in
+    DEVICE px; the page divides it by its devicePixelRatio, as the Portal does (--mios-device-px)."""
+    hypr = mios_toml.section(merged, "desktop.hyprland")
+    deco = hypr.get("config", {}).get("decoration", {})
+    blur, shadow = deco.get("blur", {}), deco.get("shadow", {})
+    glass = hypr.get("hyprglass", {})
+    gcfg = glass.get("config", {})
+    preset = glass.get("presets", {}).get(gcfg.get("default_preset", "mios"), {})
+    # The colours of the preset in the desktop's glass theme (default_theme): names of [colors], as the Portal reads them.
+    look = preset.get(gcfg.get("default_theme", "dark"), {})
+    colours = mios_toml.section(merged, "colors")
+    size, strength, passes = float(blur["size"]), float(preset["blur_strength"]), float(preset["blur_iterations"])
+    spread = _SHADOW_SPREAD * float(shadow["range"])
+    return {
+        "rounding_px": _num(deco["rounding"]),
+        "blur_size_px": _num(size), "blur_strength": _num(strength), "blur_iterations": _num(passes),
+        "blur_px": _num(round(4 * strength * math.sqrt(passes), 6)),   # hyprglass' frost sigma, device px
+        "page_blur_px": _num(size * passes),                   # the Portal's pageBlur: the strip the page's light runs on from
+        "tint_color": colours.get(look.get("palette_tint"), colours.get("bg")),
+        "tint_pct": _num(round(100 * float(look.get("tint_alpha", 0)), 6)),
+        "bevel_color": colours.get(look.get("palette_bevel"), colours.get("fg")),
+        "bevel_alpha": _num(look.get("bevel_alpha", 1)),
+        "shadow_color": _hypr_colour(shadow["color_inactive"]),
+        "shadow_spread_px": _num(round(spread, 6)), "shadow_blur_px": _num(round(2 * spread, 6)),
+        "bevel_size_px": _num(preset["bevel_size"]), "bevel_strength": _num(preset["bevel_strength"]),
+        "bevel_shadow": _num(preset["bevel_shadow"]), "bevel_angle": _num(preset.get("bevel_angle", 0)),
+        "specular_angle": _num(preset.get("specular_angle", 0)),
+        "edge_pass": _num(gcfg.get("edge_pass", 0)),
+    }
+
+
 def ui_tokens(merged):
     """The panel's window geometry, glass and motion, all from the MiOS design language.
 
@@ -180,6 +233,7 @@ def ui_tokens(merged):
             # cards, buttons and headers over the glass, exactly as the Portal draws them
             "surface_opacity_pct": int(mios_toml.section(merged, "desktop.portal").get("surface_opacity_pct", 55)),
         },
+        "panel_glass": panel_glass(merged),
         "font": {"family": font.get("family", "monospace"), "size_px": _num(font.get("size", 12)),
                  "title_step_px": _num(shell.get("title_font_step_px", 4))},
         "motion": motion_tokens(merged),
@@ -191,7 +245,8 @@ def ui_tokens(merged):
                           if k in ("tabs_at_start", "chat_at_end", "tabs_min_width_px", "chat_min_width_px",
                                    "panel_min_height_px", "chat_below_aspect", "panel_reveal_px", "panel_reveal_delay_ms",
                                    "panel_transition_ms", "panel_pinned_gap_px", "panel_page_min_px", "panel_page_light_pct",
-                                   "term_enabled", "term_share", "term_min_height_px", "fill_mode_default")},
+                                   "term_enabled", "term_share", "term_min_height_px", "fill_mode_default",
+                                   "panel_resizable")},
         "layout": {
             "background": layout.get("background", "desktop"),
             "panes": list(layout.get("panes", ["chat", "controls"])),

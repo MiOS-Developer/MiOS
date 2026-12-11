@@ -5,20 +5,57 @@ set -euo pipefail
 
 DRY_RUN=0
 TARGET_DISK=""
+
+# Two layouts carry MiOS-Repo and MiOS-Data. installation/stage-mios-repo.sh makes them
+# labelled PARTITIONS; installation/mios-common.sh invoke_mios_stage writes them as
+# DIRECTORIES named by the label at the root of one drive (the Ventoy data volume).
+# A labelled partition wins; else the first mounted volume whose <name>/ holds mios.toml or
+# manifest.json. MIOS_USB_MP names that volume and is then the only one looked at.
+ONE_DRIVE_ROOT=""
+find_on_volume() {
+    local name="$1" root marker
+    local -a roots=()
+    case "$name" in ""|*/*|.|..) return 0 ;; esac
+    if [[ -n "${MIOS_USB_MP:-}" ]]; then
+        roots=("$MIOS_USB_MP")
+    else
+        [[ -n "$ONE_DRIVE_ROOT" ]] && roots+=("$ONE_DRIVE_ROOT")
+        roots+=(/mnt/usb /run/install/repo /run/install/isodir)
+        while IFS= read -r root; do
+            roots+=("$(printf '%b' "$root")")
+        done < <(findmnt -rn -o TARGET 2>/dev/null || true)
+    fi
+    for root in "${roots[@]}"; do
+        for marker in mios.toml manifest.json; do
+            if [[ -f "${root%/}/$name/$marker" ]]; then
+                printf '%s\n' "${root%/}/$name"
+                return 0
+            fi
+        done
+    done
+}
+
+REPO_MP="/mnt/mios-repo"
 REPO_DEV="$(blkid -L "MiOS-Repo" 2>/dev/null || true)"
 if [[ -n "$REPO_DEV" ]]; then
     mkdir -p /mnt/mios-repo
     mount "$REPO_DEV" /mnt/mios-repo 2>/dev/null || true
+else
+    found="$(find_on_volume "MiOS-Repo")"
+    if [[ -n "$found" ]]; then
+        REPO_MP="$found"
+        ONE_DRIVE_ROOT="$(dirname "$found")"
+    fi
 fi
 # Media staged before [field.data_partition].image_archive existed carry the archive here.
-LEGACY_ARCHIVE="/mnt/mios-repo/mios-latest.tar"
+LEGACY_ARCHIVE="$REPO_MP/mios-latest.tar"
 OCI_ARCHIVE="${MIOS_OCI_ARCHIVE:-}"
 
 # One [field.data_partition] key from the SSOT the stick carries, then this checkout's,
 # then the host's. Prints nothing when none has it; the caller never defaults it.
 ssot_field_data() {
     command -v python3 >/dev/null 2>&1 || return 0
-    python3 - "$1" /mnt/mios-repo/mios.toml \
+    python3 - "$1" "$REPO_MP/mios.toml" \
         "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/usr/share/mios/mios.toml" \
         /usr/share/mios/mios.toml <<'PY' 2>/dev/null || true
 import sys, tomllib
@@ -35,7 +72,8 @@ PY
 }
 
 # The stager writes the archive into MiOS-Data at [field.data_partition].image_archive.
-# MIOS_DATA_MP names an already-mounted MiOS-Data; otherwise its label is mounted.
+# MIOS_DATA_MP names an already-mounted MiOS-Data; otherwise its label is mounted, else
+# the <label>/ directory on a one-drive volume is used.
 resolve_archive() {
     local rel label data_dev data_mp="${MIOS_DATA_MP:-}"
     rel="$(ssot_field_data image_archive)"
@@ -49,6 +87,8 @@ resolve_archive() {
                 mkdir -p /mnt/mios-data
                 mount -o ro "$data_dev" /mnt/mios-data 2>/dev/null || true
                 data_mp=/mnt/mios-data
+            elif [[ -n "$label" ]]; then
+                data_mp="$(find_on_volume "$label")"
             fi
         fi
         if [[ -n "$data_mp" && -f "$data_mp/$rel" ]]; then

@@ -217,9 +217,17 @@ impl Check for DeployPlaneCheck {
         // carrying on, because these are tracked deliverables.
         let mut bad: Vec<String> = Vec::new();
 
+        let fedora = fedora_release_ssot(ctx);
+        if fedora.is_none() {
+            bad.push(
+                "mios.toml [versions].fedora is missing or not a Fedora release number".to_string(),
+            );
+        }
+
         let ks_path = ctx.root.join("usr/share/mios/ventoy/mios-kickstart.cfg");
         match fs::read_to_string(&ks_path) {
             Ok(text) => {
+                fedora_server_refs_match(&mut bad, "mios-kickstart.cfg", &text, fedora.as_deref());
                 // The Total Root Merge is what makes `.git` IS `/` true at
                 // install time; without the export the installer lays down a
                 // conventional Fedora instead.
@@ -246,23 +254,94 @@ impl Check for DeployPlaneCheck {
         let vj_path = ctx.root.join("usr/share/mios/ventoy/ventoy.json");
         match fs::read_to_string(&vj_path) {
             Ok(text) => {
-                if !text.contains("Fedora-Server.iso") || !text.contains("mios-kickstart.cfg") {
-                    bad.push(
-                        "ventoy.json: does not point the Fedora-Server.iso entry at mios-kickstart.cfg"
-                            .to_string(),
-                    );
-                }
+                fedora_server_refs_match(&mut bad, "ventoy.json", &text, fedora.as_deref());
+                ventoy_auto_install_bound(&mut bad, &text);
             }
             Err(e) => bad.push(format!("ventoy.json unreadable: {e}")),
         }
 
         if bad.is_empty() {
             Verdict::Pass(
-                "Deploy plane: kickstart exports, OCI install script and ventoy.json all present and wired"
+                "Deploy plane: kickstart exports, OCI install script, ventoy.json auto_install bindings and Fedora release all wired"
                     .to_string(),
             )
         } else {
             Verdict::Fail(bad.join("; "))
+        }
+    }
+}
+
+/// The base image's Fedora release, `[versions].fedora` in the vendor SSOT: the
+/// value `{fedora_release}` placeholders in `base_image` templates resolve to.
+fn fedora_release_ssot(ctx: &DriftCtx) -> Option<String> {
+    let text = fs::read_to_string(ctx.root.join("usr/share/mios/mios.toml")).ok()?;
+    let value = text.parse::<toml::Value>().ok()?;
+    let release = value
+        .get("versions")?
+        .get("fedora")?
+        .as_str()?
+        .trim()
+        .to_string();
+    (!release.is_empty() && release.bytes().all(|b| b.is_ascii_digit())).then_some(release)
+}
+
+/// Every versioned `Fedora-Server-<N>` reference must name the SSOT release.
+fn fedora_server_refs_match(bad: &mut Vec<String>, name: &str, text: &str, fedora: Option<&str>) {
+    let Some(fedora) = fedora else { return };
+    let mut seen: Vec<&str> = Vec::new();
+    for (i, _) in text.match_indices("Fedora-Server-") {
+        let rest = &text[i + "Fedora-Server-".len()..];
+        let n = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if n == 0 {
+            continue;
+        }
+        let num = &rest[..n];
+        if num != fedora && !seen.contains(&num) {
+            seen.push(num);
+            bad.push(format!(
+                "{name}: Fedora-Server-{num} does not match [versions].fedora = {fedora}"
+            ));
+        }
+    }
+}
+
+/// Ventoy's Auto Installation plugin key is `auto_install` ({image, template});
+/// any other key is ignored at boot, so a binding is only real under it.
+fn ventoy_auto_install_bound(bad: &mut Vec<String>, text: &str) {
+    let json: serde_json::Value = match serde_json::from_str(text) {
+        Ok(v) => v,
+        Err(e) => {
+            bad.push(format!("ventoy.json: unparseable: {e}"));
+            return;
+        }
+    };
+    let Some(entries) = json.get("auto_install").and_then(|v| v.as_array()) else {
+        bad.push(
+            "ventoy.json: no \"auto_install\" plugin list (Ventoy ignores any other key)"
+                .to_string(),
+        );
+        return;
+    };
+    let base = |v: Option<&serde_json::Value>| {
+        v.and_then(|s| s.as_str())
+            .unwrap_or("")
+            .rsplit('/')
+            .next()
+            .unwrap_or("")
+            .to_string()
+    };
+    let pairs: Vec<(String, String)> = entries
+        .iter()
+        .map(|e| (base(e.get("image")), base(e.get("template"))))
+        .collect();
+    for (iso, tpl) in [
+        ("Fedora-Server.iso", "mios-kickstart.cfg"),
+        ("MiOS.iso", "mios-oci-install.ks"),
+    ] {
+        if !pairs.iter().any(|(i, t)| i == iso && t == tpl) {
+            bad.push(format!(
+                "ventoy.json: auto_install does not bind {iso} to {tpl}"
+            ));
         }
     }
 }
@@ -485,6 +564,91 @@ mod tests {
         fs::remove_file(temp.path().join(OCI_ARCHIVE_PRODUCERS[1]))?;
         assert!(
             matches!(verdict(temp.path()), Verdict::Fail(m) if m.contains("installation/mios-common.sh"))
+        );
+        Ok(())
+    }
+
+    const DP_TOML: &str = "[versions]\nfedora = \"45\"\n[desktop.x.builder]\nbase_image = \"registry.fedoraproject.org/fedora:{fedora_release}\"\n";
+    const DP_KS: &str = "export MIOS_FHS_TOTAL_ROOT_MERGE=1\nBOOTSTRAP_REPO=x\nMIOS_REPO=y\n# Fedora-Server-45 DVD\n";
+    const DP_VJ: &str = r#"{"auto_install":[{"image":"/Live_Operating_Systems/MiOS.iso","template":"/ventoy/mios-oci-install.ks"},{"image":"/Fedora-Server.iso","template":"/ventoy/mios-kickstart.cfg"}]}"#;
+
+    fn deploy_fixture(
+        root: &Path,
+        toml: &str,
+        ks: &str,
+        vj: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        write(root, "usr/share/mios/mios.toml", toml)?;
+        write(root, "usr/share/mios/ventoy/mios-kickstart.cfg", ks)?;
+        write(root, "usr/share/mios/ventoy/mios-oci-install.ks", "# oci\n")?;
+        write(root, "usr/share/mios/ventoy/ventoy.json", vj)?;
+        Ok(())
+    }
+
+    fn deploy_verdict(root: &Path) -> Verdict {
+        DeployPlaneCheck.run(&DriftCtx::new(root.into(), false))
+    }
+
+    #[test]
+    fn deploy_plane_templated_base_image_passes() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        deploy_fixture(temp.path(), DP_TOML, DP_KS, DP_VJ)?;
+        match deploy_verdict(temp.path()) {
+            Verdict::Pass(_) => Ok(()),
+            other => panic!("expected Pass, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn deploy_plane_release_mismatch_fails_naming_it() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        deploy_fixture(
+            temp.path(),
+            &DP_TOML.replace("\"45\"", "\"46\""),
+            DP_KS,
+            DP_VJ,
+        )?;
+        match deploy_verdict(temp.path()) {
+            Verdict::Fail(m) => assert!(
+                m.contains(
+                    "mios-kickstart.cfg: Fedora-Server-45 does not match [versions].fedora = 46"
+                ),
+                "{m}"
+            ),
+            other => panic!("expected Fail, got {other:?}"),
+        }
+        deploy_fixture(
+            temp.path(),
+            &DP_TOML.replace("\"45\"", "\"{fedora_release}\""),
+            DP_KS,
+            DP_VJ,
+        )?;
+        assert!(
+            matches!(deploy_verdict(temp.path()), Verdict::Fail(m) if m.contains("[versions].fedora is missing"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn deploy_plane_inert_ventoy_key_fails() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        deploy_fixture(
+            temp.path(),
+            DP_TOML,
+            DP_KS,
+            &DP_VJ.replace("auto_install", "kickstart"),
+        )?;
+        assert!(
+            matches!(deploy_verdict(temp.path()), Verdict::Fail(m) if m.contains("no \"auto_install\" plugin list"))
+        );
+        deploy_fixture(
+            temp.path(),
+            DP_TOML,
+            DP_KS,
+            &DP_VJ.replace("mios-oci-install.ks", "x.ks"),
+        )?;
+        assert!(
+            matches!(deploy_verdict(temp.path()), Verdict::Fail(m) if m.contains("does not bind MiOS.iso to mios-oci-install.ks"))
         );
         Ok(())
     }
