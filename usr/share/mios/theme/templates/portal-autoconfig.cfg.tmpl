@@ -102,8 +102,17 @@ const miosPageTools = @MIOS:desktop.portal.gecko.ai.page_tools@;
 const miosPageChars = @MIOS:desktop.portal.gecko.ai.page_chars@;
 const miosTranslateChars = @MIOS:desktop.portal.gecko.ai.translate_chars@;
 const miosWebAllowed = @MIOS:desktop.portal.gecko.ai.web_assistants@;
-// The terminal panel shows the Portal's own page of one web terminal; the Portal login is its login.
-const miosTermPort = (@MIOS:json.ports@)["@MIOS:desktop.portal.gecko.layout.term_port_key@"];
+// The Windows Portal App is Zen ([browser_ai].package, [browser.zen]) and this file is its chrome too: Zen loads it from its
+// install folder ([browser.zen].autoconfig_file, named in defaults/pref/autoconfig.js; [bootstrap.sync] mirrors this file). Only Zen has zen.* defaults and a
+// #zen-main-app-wrapper; the MiOS Portal build has neither, and every line that asks miosOnZen leaves that build as it is.
+const miosTry = (question, otherwise) => { try { return question(); } catch (e) { return otherwise; } };
+const miosOnZen = miosTry(() =>
+  Services.prefs.getDefaultBranch("").getPrefType("zen.tabs.vertical") !== Services.prefs.PREF_INVALID, false);
+const miosZenWindow = win => miosOnZen && Boolean(win.document.getElementById("zen-main-app-wrapper"));
+// The terminal panel shows the Portal's own page of one web terminal; the Portal login is its login. On Windows it is
+// the PowerShell one.
+const miosTermKey = miosTry(() => Services.appinfo.OS, "") === "WINNT" ? "@MIOS:desktop.portal.gecko.layout.term_port_key_windows@" : "@MIOS:desktop.portal.gecko.layout.term_port_key@";
+const miosTermPort = (@MIOS:json.ports@)[miosTermKey];
 const miosTermEnabled = @MIOS:desktop.portal.gecko.layout.term_enabled@ && Number.isInteger(miosTermPort);
 const miosTermUrl = miosHomeUrl.replace(/\/?$/, "/portal/terminal/" + miosTermPort);
 const miosFillDefault = @MIOS:desktop.portal.gecko.layout.fill_mode_default@;
@@ -1291,19 +1300,7 @@ function hydrateSidebarFooter(win) {
         set: () => {},
         configurable: true
       });
-      sm.showView = async function(view) {
-        const app = miosApps.find(a => a.view === view);
-        if (!app) return;
-        if (app.miosSidebar && win.SidebarController) {
-          await win.SidebarController.toggle(app.miosSidebar);
-        } else if (app.miosPanel && win._miosLayout) {
-          win._miosLayout.toggle(app.miosPanel);
-        } else if (app.miosLayout && win._miosLayout) {
-          win._miosLayout[app.miosLayout]();
-        } else if (app.miosUrl && typeof win.openTrustedLinkIn === "function") {
-          win.openTrustedLinkIn(app.miosUrl, "tab");
-        }
-      };
+      sm.showView = view => miosOpenLauncherApp(win, miosApps.find(a => a.view === view));
       const origUpdated = typeof sm.updated === "function" ? sm.updated.bind(sm) : null;
       sm.updated = function(...args) {
         if (origUpdated) {
@@ -1319,6 +1316,20 @@ function hydrateSidebarFooter(win) {
   }
 }
 
+// What one of the MiOS apps of the tab panel's footer does.
+function miosOpenLauncherApp(win, app) {
+  if (!app) return;
+  if (app.miosSidebar && win.SidebarController) {
+    return win.SidebarController.toggle(app.miosSidebar);
+  } else if (app.miosPanel && win._miosLayout) {
+    win._miosLayout.toggle(app.miosPanel);
+  } else if (app.miosLayout && win._miosLayout) {
+    win._miosLayout[app.miosLayout]();
+  } else if (app.miosUrl && typeof win.openTrustedLinkIn === "function") {
+    win.openTrustedLinkIn(app.miosUrl, "tab");
+  }
+}
+
 function miosPinButton(doc, panel) {
   const pin = doc.createElementNS("http://www.w3.org/1999/xhtml", "button");
   pin.className = "mios-pin";
@@ -1331,6 +1342,102 @@ function miosPinButton(doc, panel) {
   return pin;
 }
 
+// Zen's window as the MiOS Portal's. Its frame around the page, the splitter and backdrop of its sidebar give way to the
+// panels, and its sidebar takes the tab panel's rows. Loaded only in a Zen window, over miosPanelSheet().
+function miosZenSheet() {
+  return `
+    #zen-sidebar-splitter, #zen-appcontent-wrapper > #zen-appcontent-navbar-wrapper:empty { display: none !important; }
+    #zen-browser-background { background: var(--mios-bg) !important; opacity: 1 !important; }
+    #zen-browser-background::before, #zen-browser-background::after { display: none !important; }
+    #tabbrowser-tabpanels { margin: 0 !important; padding: 0 !important; background: none !important; }
+    :root:not([zen-split-view]) #tabbrowser-tabpanels .browserSidebarContainer {
+      margin: 0 !important;
+      border-radius: 0 !important;
+      box-shadow: none !important;
+      outline: none !important;
+    }
+    #navigator-toolbox[mios-side] {
+      --zen-sidebar-width: auto !important;
+      --zen-toolbox-padding: 0px !important;
+      --tab-min-height: var(--mios-row) !important;
+      --tab-border-radius: var(--mios-inner-radius) !important;
+      --toolbarbutton-border-radius: var(--mios-inner-radius) !important;
+      --toolbar-bgcolor: transparent !important;
+    }
+    #navigator-toolbox[mios-side] :is(#titlebar, #TabsToolbar, #nav-bar, #zen-sidebar-top-buttons, #zen-sidebar-foot-buttons,
+      #TabsToolbar-customization-target, #zen-essentials, .zen-workspace-tabs-section) {
+      background: none !important;
+      box-shadow: none !important;
+      border-color: var(--mios-line) !important;
+    }
+    /* Zen's address bar takes its position from the sidebar, which is a fixed panel here. */
+    #navigator-toolbox[mios-side] > #nav-bar { position: relative !important; }
+    #navigator-toolbox[mios-side] #titlebar { flex: 1 1 auto !important; min-height: 0 !important; }
+    #navigator-toolbox[mios-side] :is(.toolbarbutton-1, .zen-workspace-tabs-section, .tab-label, #urlbar) { color: var(--mios-fg) !important; }
+    #navigator-toolbox[mios-side] #urlbar-background { background: var(--mios-line) !important; border: none !important; box-shadow: none !important; }
+    #zen-sidebar-top-buttons > .mios-pin { margin-inline-start: auto; }
+    .mios-app[mios-on] { background: var(--mios-selected) !important; border-radius: var(--mios-inner-radius) !important; }
+  `;
+}
+
+// Before Zen's window is first painted: its sheet, and the browser's sidebar box (the chat) beside the page, as in the
+// Portal build. Zen keeps that box inside the page's box.
+function miosZenWindowBefore(win) {
+  const doc = win.document;
+  win.windowUtils.loadSheetUsingURIString(
+    "data:text/css;charset=utf-8," + encodeURIComponent(miosZenSheet()), win.windowUtils.USER_SHEET);
+  const box = doc.getElementById("sidebar-box");
+  if (box && box.parentNode.id !== "browser") doc.getElementById("browser").append(box);
+}
+
+// The rest of Zen's window: the tab panel's pin at the top of Zen's sidebar, the MiOS apps in its footer, and Zen's compact
+// mode as fill mode (its key, button and menu turn fill mode, and fill mode turns it).
+function hydrateZenChrome(win) {
+  try {
+    const doc = win.document;
+    const root = doc.documentElement;
+    const { tabs } = win._miosPanels;
+    (doc.getElementById("zen-sidebar-top-buttons") || tabs.box).append(miosPinButton(doc, tabs));
+    const foot = doc.getElementById("zen-sidebar-foot-buttons");
+    const buttons = [];
+    for (const app of foot ? miosApps : []) {
+      if (app.miosPanel && !win._miosPanels[app.miosPanel]) continue;
+      const button = doc.createXULElement("toolbarbutton");
+      button.className = "toolbarbutton-1 chromeclass-toolbar-additional mios-app";
+      button.id = app.view;
+      button.setAttribute("image", app.iconUrl);
+      button.setAttribute("tooltiptext", app.tooltiptext);
+      button.setAttribute("label", app.label);
+      button.addEventListener("command", () => miosOpenLauncherApp(win, app));
+      buttons.push([button, app]);
+      foot.append(button);
+    }
+    const layout = win._miosLayout;
+    const fill = layout.fill;
+    const compact = () => win.gZenCompactModeManager;
+    const mark = () => {
+      for (const [button, app] of buttons) {
+        const on = app.miosLayout === "fill" ? root.hasAttribute("mios-fill") :
+          Boolean(app.miosPanel && win._miosPanels[app.miosPanel].shown);
+        button.toggleAttribute("mios-on", on);
+      }
+    };
+    layout.fill = (on = !root.hasAttribute("mios-fill")) => {
+      fill(on);
+      mark();
+      try {
+        const manager = compact();
+        if (manager && manager.preference !== on) manager.preference = on;
+      } catch (e) {}
+    };
+    win.addEventListener("ZenCompactMode:Toggled", ({ detail }) => layout.fill(Boolean(detail)));
+    new win.MutationObserver(mark).observe(root, { attributes: true, attributeFilter: ["mios-bottom", "mios-fill"] });
+    mark();
+  } catch (e) {
+    Cu.reportError("mios-autoconfig: Zen window: " + e);
+  }
+}
+
 // Runs before the window is first painted, so no panel is ever seen at startup.
 function hydrateMainWindowChrome(win) {
   try {
@@ -1340,6 +1447,8 @@ function hydrateMainWindowChrome(win) {
     const root = doc.documentElement;
     win.windowUtils.loadSheetUsingURIString(
       "data:text/css;charset=utf-8," + encodeURIComponent(miosPanelSheet()), win.windowUtils.USER_SHEET);
+    const zen = miosZenWindow(win);
+    if (zen) miosZenWindowBefore(win);
     // A window that a page opened for itself has neither tabs nor a chat.
     if (sc.inSingleTabWindow) return;
 
@@ -1499,7 +1608,8 @@ function hydrateMainWindowChrome(win) {
         draw();
       });
     };
-    add("tabs", "sidebar-container", chatRight ? "left" : "right");
+    // Zen's sidebar (its tabs, essentials and address bar) is the tab panel there.
+    add("tabs", zen ? "navigator-toolbox" : "sidebar-container", chatRight ? "left" : "right");
     add("chat", "sidebar-box", chatRight ? "right" : "left");
     panels.chat.opening = () => hydrateChatSidebar(win);
     if (miosTermEnabled) miosTermPanel(win, add);
@@ -1525,6 +1635,7 @@ function hydrateMainWindowChrome(win) {
         draw();
       }
     };
+    if (zen) hydrateZenChrome(win);
     win.addEventListener("keydown", ev => {
       if (!miosKeyMatches(miosFillKey, ev)) return;
       ev.preventDefault();
@@ -2510,7 +2621,8 @@ function routeSidebarToPanels(win) {
     return open(chat);
   };
   sc.handleToolbarButtonClick = async () => tabs.shown ? tabs.hide() : open(tabs);
-  tabs.opening = () => { sc._state.launcherExpanded = true; };
+  // Zen's tab panel is its own sidebar, which has no launcher to expand.
+  tabs.opening = () => { if (sc._state) sc._state.launcherExpanded = true; };
   tabs.opening();
   // The chat's key and button.
   const { AIWindowUI } = ChromeUtils.importESModule(
@@ -2528,6 +2640,42 @@ function routeSidebarToPanels(win) {
     if (element && conversation) element.openConversation(conversation);
   };
   AIWindowUI.closeSidebar = () => {};
+}
+
+// Zen's own ways of laying out a window give way to the MiOS panels ([desktop.portal.gecko.layout]): its sidebar is the
+// tab panel, the page has the whole window under the panels, and the Portal is home. The person may change them.
+if (miosOnZen) {
+  for (const [name, value] of [
+    ["browser.startup.homepage", miosHomeUrl],
+    ["browser.startup.page", 1],
+    ["mios.portal.chat.end", @MIOS:desktop.portal.gecko.layout.chat_at_end@],
+    ["browser.ml.chat.sidebar", true],
+    ["browser.tabs.allow_transparent_browser", @MIOS:desktop.portal.gecko.layout.transparent_content@],
+    ["zen.tabs.vertical", @MIOS:desktop.portal.gecko.layout.vertical_tabs@],
+    ["zen.tabs.vertical.right-side", !@MIOS:desktop.portal.gecko.layout.chat_at_end@],
+    ["zen.view.use-single-toolbar", true],
+    ["zen.view.sidebar-expanded", true],
+    ["zen.view.compact.animate-sidebar", false],
+    ["zen.view.compact.show-sidebar-and-toolbar-on-hover", false],
+    ["zen.view.hide-window-controls", @MIOS:desktop.portal.gecko.layout.hide_window_controls@],
+    ["zen.theme.content-element-separation", 0],
+    // Dark, as the glass is (the Portal build's prefs file has the same).
+    ["ui.systemUsesDarkTheme", 1],
+    ["layout.css.prefers-color-scheme.content-override", 0],
+    // The chat panel is Smart Window on MiOS AI, as the Portal build's policies.json has it.
+    ["browser.ml.enable", true],
+    ["browser.smartwindow.enabled", @MIOS:desktop.portal.gecko.ai.smart_window@],
+    ["browser.smartwindow.memories.generateFromConversation", @MIOS:desktop.portal.gecko.ai.memories@],
+    ["browser.smartwindow.memories.generateFromHistory", @MIOS:desktop.portal.gecko.ai.memories@],
+    ["browser.ml.chat.enabled", @MIOS:desktop.portal.gecko.ai.chat_enabled@],
+    ["browser.ml.chat.provider", miosChatUrl],
+    ["browser.ml.chat.shortcuts", @MIOS:desktop.portal.gecko.ai.chat_shortcuts@]
+  ]) {
+    try { defaultPref(name, value); } catch (e) { Cu.reportError("mios-autoconfig: Zen default " + name + ": " + e); }
+  }
+  for (const name of ["browser.smartwindow.endpoint", "browser.smartwindow.customEndpoint"]) {
+    try { lockPref(name, miosInferenceEndpoint); } catch (e) { Cu.reportError("mios-autoconfig: Zen lock " + name + ": " + e); }
+  }
 }
 
 try {
@@ -2552,9 +2700,11 @@ try {
     try {
       ensureMiOSSmartWindowSubsystem();
       allowSidebarInSmartWindow(win);
-      win.document.documentElement.setAttribute("ai-window", "true");
+      // In Zen the address bar is Zen's own, and a Smart Window would make it the chat's question box.
+      if (!miosZenWindow(win)) win.document.documentElement.setAttribute("ai-window", "true");
       routeSidebarToPanels(win);
-      hydrateSidebarFooter(win);
+      // Zen's footer is hydrated with its window (hydrateZenChrome).
+      if (!miosZenWindow(win)) hydrateSidebarFooter(win);
       offerMiOSAssistantsInTabs(win);
       ChromeUtils.importESModule("moz-src:///browser/components/aiwindow/ui/modules/AIWindow.sys.mjs").AIWindow._startSchedulers();
     } catch (e) {

@@ -7249,6 +7249,12 @@ global_menu = true
 compact_height_ratio = 0.618   # compact-mode tab popout height as a fraction of the window (golden ratio), vertically centred
 ai_sidebar_width_px  = 380     # right AI chat sidebar width when revealed (mios.zen.ai-sidebar.autohide)
 ai_sidebar_peek_px   = 6       # visible edge strip of the hidden AI sidebar; hover it to slide the panel in
+# The Windows Portal App: Zen ([browser_ai].package) with the MiOS Portal's chrome -- the same panels, glass, terminal, fill
+# mode and page contract as the Portal build, from the same file ([dotfiles.registry.portal-autoconfig]). The installer
+# copies src/mios-portal/install/mios-autoconfig.cfg ([bootstrap.sync]) into Zen's install folder as autoconfig_file and
+# names it in defaults/pref/autoconfig.js: general.config.filename = autoconfig_file, general.config.obscure_value = 0,
+# general.config.sandbox_enabled = false.
+autoconfig_file      = "mios-zen-autoconfig.cfg"
 
 [browser.flags.firefox]
 tab          = "--new-tab"
@@ -23074,6 +23080,7 @@ term_enabled         = true             # a terminal panel along the bottom edge
 term_share           = 0.382            # its height, as a share of the window's (the golden split, as the chat below the page)
 term_min_height_px   = 160              # it keeps a few rows of text in a low window
 term_port_key        = "ttyd_bash"      # the [ports] key of the web terminal it shows, through the Portal's own terminal page (the Portal login is its login)
+term_port_key_windows = "ttyd_powershell" # the same on Windows (the Windows Portal App, [browser.zen].autoconfig_file): the PowerShell terminal
 fill_mode_default    = false            # true: a new window starts in fill mode -- the page fills the window and every panel floats over it, shown at its edge; the person's choice is kept after that
 fill_key             = "Ctrl+Alt+F"     # turns fill mode on and off; also in the tab panel's footer
 panel_resizable      = true             # a panel is resized by dragging its inner edge (a strip [theme.shell].inset_px wide), pinned or floating: never under its *_min_* size, the page keeps panel_page_min_px (panel_min_height_px upright); it snaps to the golden split and the window halves within 2 x edge_margin_px, a double click gives the golden split back, and the size is kept (mios.portal.size.*)
@@ -23212,6 +23219,9 @@ mirror_files = [
   # Get-MiOS.ps1's web-entry and failure-diagnostics regressions run in both repos' CI.
   "tests/test_getmios_failure_diagnostics.ps1",
   "tests/test_getmios_web_entry.ps1",
+  # The Portal's chrome ([dotfiles.registry.portal-autoconfig]) is the Windows Portal App's too: the file finds out at run
+  # time that it is in Zen. src/install-host-tools.ps1 copies it into Zen's install folder as [browser.zen].autoconfig_file.
+  "src/mios-portal/install/mios-autoconfig.cfg",
 ]
 
 # SSOT tables mirrored into bootstrap's root mios.toml.
