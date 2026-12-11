@@ -80,10 +80,17 @@ pub fn snapshot(root: &Path, vendor: &Path) -> Result<BTreeMap<String, String>, 
     mios_resolver::names::overlay_inputs(&mut merged, |key| sealed.get(key).cloned())?;
     let stack_offset = mios_resolver::stack_offset_of(&merged);
     let exports = mios_resolver::emit_shell::shell_exports(&merged, stack_offset);
+    // userenv.sh evals `mios-resolver --emit shell`, which exports no
+    // [security.secret_keys] name (emit_shell, Law 11); the snapshot is that
+    // environment, so a secret never reaches the committed baseline either.
+    let secret = mios_resolver::names::secret_projection(&merged).1;
 
     // The shell environment: the sealed inputs, then every `export` the eval ran.
     let mut env: BTreeMap<String, String> = sealed;
-    for (name, value) in exports {
+    for (name, value) in exports
+        .into_iter()
+        .filter(|(name, _)| !secret.contains(name))
+    {
         // userenv.sh strips every CR from the export block before eval.
         env.insert(name, value.replace('\r', ""));
     }
@@ -215,6 +222,19 @@ mod tests {
             body.contains("MIOS_A_V=vendor\n") && body.contains("MIOS_A_F=fragment\n"),
             "{body}"
         );
+    }
+
+    #[test]
+    fn secret_key_names_are_not_snapshotted() {
+        let dir = tree(
+            "[identity]\ndefault_password = \"vendor-secret\"\nusername = \"u\"\n\
+             [security.secret_keys]\nkeys = [\"MIOS_IDENTITY_DEFAULT_PASSWORD\"]\n",
+        );
+        let body = run(dir.path(), None, None, None).unwrap();
+        assert!(body.contains("MIOS_IDENTITY_USERNAME=u\n"), "{body}");
+        assert!(!body.contains("vendor-secret"), "{body}");
+        assert!(!body.contains("MIOS_IDENTITY_DEFAULT_PASSWORD="), "{body}");
+        assert!(!body.contains("MIOS_DEFAULT_PASSWORD="), "{body}");
     }
 
     #[test]
