@@ -21,6 +21,10 @@ quarantine_mode = "audit"
 api_require_auth = false
 api_caller_keys_path = "/etc/mios/ai/v1/caller-keys.json"
 principal_bind_mode = "audit"
+offbox_accept = ["caller_key", "whois"]
+tailnet_allow_users = []
+tailnet_allow_tags = []
+tailscaled_socket = "/run/tailscale/tailscaled.sock"
 firewall_high_privilege_verbs = ["service_restart", "container_restart", "pc_type", "pc_key", "pc_click", "text_create", "text_str_replace", "text_insert", "powershell_run", "minimize_window", "maximize_window", "restore_window", "resize_window", "position_window", "winget_install", "winget_upgrade", "winget_uninstall", "flatpak_install", "flatpak_upgrade", "flatpak_uninstall"]
 taint_verbs = []
 text_view_taint_prefixes = ["/etc/", "/usr/", "/boot/", "/sys/", "/proc/", "/dev/", "/mnt/c/Windows/", "/mnt/c/Program Files/", "/mnt/c/Program Files (x86)/"]
@@ -690,7 +694,7 @@ groups = [
 { id = "agents-and-tools", label = "Agents and tools", text = "What agents may do, how they work together and what they may spend.", applies = "after the next restart", tables = ["agents", "agent_pipe", "agent_cli", "gateway", "mcp", "a2a", "gossip", "hermes", "dispatch", "routing", "verbs", "recipes", "skills", "hitl", "computer_use", "os_control", "code_mode", "aci", "dci", "sandbox", "worker_tools", "refine", "planner", "polish", "council", "consensus", "reflect", "daemon", "selfimprove", "cost", "slo", "sched", "scheduler", "admission", "budget", "reliability", "frontier", "drift_monitor", "orchestration", "open_terminal", "run_template", "tasks", "pipeline", "converge"] },
 { id = "programs", label = "Apps and services", text = "Programs, the services MiOS runs and where they answer.", applies = "after the next restart", tables = ["apps", "flatpak", "browser", "aliases", "mios-find", "quadlets", "services", "containers", "pods", "images", "cockpit", "guacamole", "streaming", "ide", "workspace", "ttyd", "ports", "urls"] },
 { id = "networking", label = "Network", text = "Tailscale, the firewall, names and addresses.", applies = "after the next restart", tables = ["network", "networks", "tailscale", "headscale", "management_mesh", "firewall", "adguard", "k3s"] },
-{ id = "remote-access", label = "Remote access and terminals", text = "Remote desktops, shared sessions and terminals.", applies = "after the next restart", tables = ["remote", "enhanced_session", "terminal", "shell_session", "powershell"] },
+{ id = "remote-access", label = "Remote access and terminals", text = "Remote desktops, shared sessions and terminals.", applies = "after the next restart", tables = ["remote", "enhanced_session", "terminal", "shell_session", "powershell", "nanokvm"] },
 { id = "this-machine", label = "This machine", text = "Hardware, power, storage, starting up and virtual machines.", applies = "after the next restart", tables = ["host", "system", "hardware", "metal", "power", "node", "blade", "blades", "boot", "kargs", "storage", "virt", "vm", "psi", "logging", "observability", "greenboot", "paths", "env"] },
 { id = "protection", label = "Security", text = "Protection, approvals, encryption and what is recorded.", applies = "after the next restart", tables = ["security", "compliance", "audit", "verity", "uki"] },
 { id = "windows-setup", label = "Windows", text = "Windows machines, WSL and setting up Windows without questions.", applies = "the next time the Windows setup runs", tables = ["windows", "wsl2", "autounattend", "bootstrap", "preflight", "install_phases"] },
@@ -963,8 +967,8 @@ fields = [
 { key = "agent_pipe.stream_keepalive_s", label = "Chat stream keepalive interval (seconds)", min = 1 },
 { key = "agent_pipe.enable", text = "Master toggle" },
 { key = "ttyd.enable", text = "Master toggle" },
-{ key = "tailscale.serve.routes.ttyd_bash.enabled", label = "Phone access over Tailscale HTTPS", text = "Tailnet-only, not public; needs tailscale.serve.enabled; login = ttyd's own auth_pass below, never the [identity] credential -- refused until auth_pass is set" },
-{ key = "ttyd.auth_pass", text = "Ttyd's own login, never the one above: it sits on ttyd's command line, so a value equal to any other credential is refused; empty = a generated secret only root can read" },
+{ key = "tailscale.serve.routes.ttyd_bash.enabled", label = "Phone access over Tailscale HTTPS", text = "Leave off: the web terminals take no login of their own -- they sit on a private socket only the Portal opens, so the Portal login is their login; reach them in the Portal (the tailnet name ttyd leads there)" },
+{ key = "ttyd.auth_pass", text = "Only for a ttyd somebody starts by hand; the web terminals take no password (private socket, behind the Portal login). A value equal to any other credential is refused; empty = a generated secret only root can read" },
 { key = "ttyd.ssl_cert", text = "PEM path; empty = http" },
 { key = "ttyd.ssl_key", text = "PEM path; empty = http" },
 { key = "ttyd.powershell_shell", text = "Override" },
@@ -1773,6 +1777,7 @@ fields = [
 { key = "packages.remote-desktop", text = "xrdp + wayvnc: RDP (Windows App on iOS/Android) into the live Hyprland session ([remote.rdp])" },
 { key = "packages.gaming", text = "gamemode, vulkan-tools (base gaming utilities)" },
 { key = "packages.steam", text = "Steam + Proton + Wine + Lutris + gamescope (SteamOS surface)" },
+{ key = "packages.xbox", text = "Xbox peripherals: xone (USB + Wireless Adapter), xpadneo (Bluetooth), xpad-noone (Xbox 360)" },
 { key = "packages.bloat", text = "gnome-tour, malcontent, PackageKit (intentionally bloat; opt-in only)" },
 { key = "deployment.target_anaconda_iso", label = "Anaconda-based installer ISO (Fedora-style)" },
 { key = "deployment.target_vmdk", label = "VirtualBox / VMware" },
@@ -1923,6 +1928,66 @@ token_file = "/etc/rancher/k3s/cluster-token"
 flannel_iface = "tailscale0"
 tls_san = []
 etcd_snapshot_retention = 14
+[k3s.tailscale_operator]
+enabled = false
+repo = "https://pkgs.tailscale.com/helmcharts"
+chart = "tailscale-operator"
+version = "1.106.4"
+namespace = "tailscale"
+operator_tags = ["tag:k8s-operator"]
+proxygroup = "mios-frontdoor"
+replicas = 2
+tags = ["tag:mios-blade"]
+oauth_secret_dir = "/etc/rancher/k3s/tailscale-operator-oauth"
+[k3s.tailscale_operator.services.open-webui]
+enabled = false
+kind = "ingress"
+workload = "open-webui"
+namespace = "default"
+port_key = "open_webui"
+[k3s.manifests]
+output_dir = "usr/share/mios/k3s-workloads"
+namespace = "mios"
+not_ready_toleration_s = 30
+unreachable_toleration_s = 30
+spread_when_unsatisfiable = "DoNotSchedule"
+pdb_min_available = 1
+[k3s.workloads.portal]
+class = "K"
+replicas = 2
+data = "replicate"
+memory_mib = 512
+image_key = ""
+port_key = "portal_tailnet"
+tailscale_service = "portal"
+[k3s.workloads.open-webui]
+class = "K"
+replicas = 2
+data = "replicate"
+memory_mib = 2048
+image_key = "image.sidecars.open_webui"
+port_key = "open_webui"
+container = "mios-open-webui"
+listen_env = "PORT"
+tailscale_service = "open-webui"
+[k3s.workloads.code-server]
+class = "K"
+replicas = 2
+data = "replicate"
+memory_mib = 2048
+image_key = "image.sidecars.code_server"
+port_key = "code_server"
+container = "mios-code-server"
+listen_env = "BIND_ADDR"
+tailscale_service = "code-server"
+[k3s.workloads.ttyd]
+class = "K"
+replicas = 2
+data = "replicate"
+memory_mib = 128
+image_key = ""
+port_key = "ttyd_bash"
+tailscale_service = "ttyd"
 [management_mesh]
 subnet = "10.200.0.0/16"
 interface = "wg-ipkvm"
@@ -4683,6 +4748,40 @@ exclude_domains = ["mios-xbox*"]
 allow = []
 deny = ["class:09", "class:03", "class:e0"]
 max_devices = 4
+[nanokvm]
+enabled = true
+devices = ["mios-nanokvm-pro"]
+ssh_user = "root"
+config_path = "/etc/mios/nanokvm-ai.json"
+[nanokvm.ai_mode]
+title = "MiOS AI Mode"
+port = 5000
+auth = true
+service = "cua.service"
+endpoints = ["svc:ai", "agent_pipe", "llm_light"]
+lane_tags = ["tag:mios-blade", "tag:mios-dev"]
+vision_model = ""
+chat_model = ""
+img_keep_n = 3
+max_rounds = 20
+theme = "colors"
+vision_fallback_allowed = true
+[nanokvm.ai_mode.layout]
+background = "desktop"
+panes = ["chat", "controls"]
+arrangement = "float"
+preview_interval_ms = 1000
+screenshot_quality = 60
+[nanokvm.ai_mode.terminal]
+enabled = true
+nodes = ["mios-b550"]
+user = "mios-editor"
+port = 0
+command = ["/usr/libexec/mios/mios-terminal"]
+identity = "/etc/mios/nanokvm-term/id_ed25519"
+known_hosts = "/etc/mios/nanokvm-term/known_hosts"
+host_key_policy = "accept-new"
+connect_timeout_s = 5
 [guacamole]
 connections = true
 runtime_dir = "mios-guacamole"
@@ -4868,7 +4967,7 @@ catalog = [
 ]
 firstboot_models = [
 { name = "lfm2-700m.gguf", source = "https://huggingface.co/LiquidAI/LFM2-700M-GGUF/resolve/main/LFM2-700M-Q8_0.gguf" },
-{ name = "qwen2.5-coder-1.5b-instruct-q8_0.gguf", source = "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-1.5b-instruct-q8_0.gguf" },
+{ name = "qwen2.5-coder-1.5b-instruct-q8_0.gguf", source = "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/f86cb2c1fa58255f8052cc32aeede1b7482d4361/qwen2.5-coder-1.5b-instruct-q8_0.gguf", sha256 = "507de59046601282ba768a9789900e6ccf60ed93ddf346730b7c68eb0715bc47" },
 { name = "Qwen3.5-4B-Q4_K_M.gguf", source = "https://huggingface.co/ggml-org/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf" },
 { name = "Qwen3.5-4B-Q8_0.gguf", source = "https://huggingface.co/ggml-org/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q8_0.gguf" },
 { name = "granite-4.2-3b-Q8_0.gguf", source = "https://huggingface.co/ibm-granite/granite-4.2-3b-GGUF/resolve/main/granite-4.2-3b-Q8_0.gguf" },
@@ -6227,6 +6326,13 @@ panel_pinned_gap_px = 2
 panel_page_min_px = 400
 panel_page_renew_ms = 1000
 panel_page_light_pct = 45
+term_enabled = true
+term_share = 0.382
+term_min_height_px = 160
+term_port_key = "ttyd_bash"
+fill_mode_default = false
+fill_key = "Ctrl+Alt+F"
+panel_resizable = true
 uidensity = 1
 hide_window_controls = true
 transparent_content = true
@@ -6508,7 +6614,7 @@ level = "v1"
 ld_so_hwcaps_autoselect = true
 native_rebuild = false
 [packages]
-sections = ["base", "mcp", "security", "utils", "build-toolchain", "containers", "cockpit", "storage", "virt", "guests", "gpu-mesa", "gpu-nvidia", "gpu-nvidia-runtime", "gpu-amd-compute", "gpu-intel-compute", "gnome", "gnome-core-apps", "phosh", "ai", "k3s", "k3s-selinux-build", "cockpit-plugins-build", "sbom-tools", "uki", "self-build", "network-discovery", "updater", "wintools", "gaming", "steam", "nut", "ceph", "freeipa", "ha", "looking-glass-build", "android", "wayvnc-build"]
+sections = ["base", "mcp", "security", "utils", "build-toolchain", "containers", "cockpit", "storage", "virt", "guests", "gpu-mesa", "gpu-nvidia", "gpu-nvidia-runtime", "gpu-amd-compute", "gpu-intel-compute", "gnome", "gnome-core-apps", "phosh", "ai", "k3s", "k3s-selinux-build", "cockpit-plugins-build", "sbom-tools", "uki", "self-build", "network-discovery", "updater", "wintools", "gaming", "steam", "xbox", "nut", "ceph", "freeipa", "ha", "looking-glass-build", "android", "wayvnc-build"]
 [packages.windows]
 enable = true
 pkgs = ["Git.Git", "Microsoft.PowerShell", "chrisant996.Clink", "Microsoft.WSL", "Microsoft.WindowsTerminal", "7zip.7zip", "Microsoft.VCRedist.2015+.x64", "Python.Python.3.14", "sharkdp.bat", "sharkdp.fd", "BurntSushi.ripgrep.MSVC", "junegunn.fzf", "jqlang.jq", "GitHub.cli", "aristocratos.btop4win", "arndawg.tmux-windows", "fastfetch-cli.fastfetch", "Anchore.Syft", "Tailscale.Tailscale"]
@@ -6624,6 +6730,9 @@ pkgs = ["gamemode", "gnome-shell-extension-gamemode", "vulkan-tools", "steam-dev
 [packages.steam]
 enable = true
 pkgs = ["steam", "wine", "winetricks", "lutris", "gamescope", "mangohud", "vkBasalt", "goverlay", "protontricks"]
+[packages.xbox]
+enable = true
+pkgs = ["akmod-xone", "xone", "xone-firmware", "akmod-xpadneo", "xpadneo", "akmod-xpad-noone", "xpad-noone"]
 [packages.shaderglass]
 enable = true
 pkgs = ["wine-core", "wine-common", "wine-dxvk"]
@@ -9065,6 +9174,14 @@ label = "MiOS-Repo"
 [field.data_partition]
 label = "MiOS-Data"
 min_disk_gb = 512
+image_archive = "images/mios-latest.tar"
+[field.mirrors]
+dnf_enable = true
+dnf_dir = "dnf"
+flatpak_enable = true
+flatpak_dir = "flatpak"
+pip_enable = true
+pip_dir = "pip"
 [field.memtest]
 version = "9.10"
 url = "https://memtest.org/download"
@@ -9476,7 +9593,7 @@ rpm_sections = ["critical"]
 [testing.smoke_components.sections.devcontainer]
 commands = ["just", "git", "gh"]
 [testing.negative_coverage_exempt]
-exempt = ["check_ps_signatures", "check_static_linkage", "check_native_lint", "check_resolver_ps_equivalence", "check_resolver_shell_equivalence", "check_template_self_conformance", "check_agent_schema", "check_ai_manifest", "check_bib_rootfs_label_policy", "check_blade_dropins", "check_canonical_bools", "check_capability_manifest", "check_cephfs_ssot", "check_cli_sql_safety", "check_container_ports", "check_converge_ssot", "check_coordination_hygiene", "check_dag_integrity", "check_dotfiles_projection", "check_drift_build_catalog", "check_drift_projection", "check_egress_firewall", "check_flatpak_overrides", "check_etc_duplicates", "check_fluff_tokens", "check_gate_index", "check_globals_image_parity", "check_globals_ports", "check_greenboot", "check_greenboot_enablement", "check_hint_coverage", "check_hummingbird", "check_kargs_projection", "check_module_boundary", "check_negative_test_coverage", "check_no_bare_port_literals", "check_no_hardcode", "check_pod_quadlets", "check_python_lint", "check_raw_toml_readers", "check_rbac_tiers", "check_resolver_twin_parity", "check_retired_models", "check_structured", "check_surface_parity", "check_template_conformance", "check_unwired_modules", "check_userenv_parity", "check_unit_security", "check_var_closure", "check_vendor_urls", "check_verb_backends", "check_static_linkage"]
+exempt = ["check_ps_signatures", "check_static_linkage", "check_native_lint", "check_resolver_ps_equivalence", "check_resolver_shell_equivalence", "check_template_self_conformance", "check_coordination_hygiene", "check_negative_test_coverage", "check_no_hardcode", "check_template_conformance", "check_var_closure"]
 [pipeline]
 identity_axes = ["script_prefix", "log_label"]
 future_axes = ["oci_run_step"]
@@ -9557,7 +9674,7 @@ frozen = [
 numbered = 3650
 purged = ["DEDUP-CROSSSURFACE-[0-9]{2}", "DEDUP-STRUCTURAL-[0-9]{2}", "DEDUP-DISCOVER-[0-9]{2}", "DEDUP-AIPLANE-[0-9]{2}", "DEDUP-NETPATH-[0-9]{2}", "DEDUP-SIGNOFF-[0-9]{2}", "DEDUP-COLOR-[0-9]{2}", "DEDUP-GUP56-[0-9]{2}", "DIFFCYCLE-[0-9]{2}", "NODEDROID-[0-9]{2}", "DOTFILES-[0-9]{2}", "MODELOCI-[0-9]{2}", "TEMPLATE-[0-9]{2}", "UPSTREAM-[0-9]{2}", "CATFLAT-[0-9]{2}", "CATREPO-[0-9]{2}", "G2-TASK [0-9]{1}", "LOGBOOT-[0-9]{2}", "MIOSSYS-[0-9]{2}", "TESTDOC-[0-9]{2}", "CONFIG-[0-9]{2}", "DEPLOY-[0-9]{2}", "DEPRED-[0-9]{2}", "DOCGEN-[0-9]{2}", "G-TASK [0-9]{1}", "MDRIVE-[0-9]{2}", "RELTOP-[0-9]{2}", "AGY-[0-9]{1,4}", "BLADE-[0-9]{2}", "SCHED-[0-9]{2}", "BAKE-[0-9]{2}", "DEBT-[0-9]{2}", "DOCS-[0-9]{2}", "DURA-[0-9]{2}", "LANG-[0-9]{2}", "MINI-[0-9]{2}", "NODE-[0-9]{2}", "ORCH-[0-9]{2}", "SBOM-[0-9]{2}", "VFIO-[0-9]{2}", "CAT-[0-9]{2}", "CATREPO\\-FIX", "HCI-[0-9]{2}", "MON-[0-9]{3}", "T-[0-9]{3,4}", "F-[0-9]{3}", "M-[0-9]{2}"]
 [legibility]
-max_tracked_files = 4397
+max_tracked_files = 4684
 max_bootstrap_files = 224
 max_tracked_mb = 716
 tracked_mb_headroom = 1
@@ -9636,7 +9753,7 @@ author = "mios-gen archive \u003carchive@mios.localhost>"
 exclude = ["usr/share/mios/vendored/*", "usr/lib/bootc/bound-images.d/*", ".devloop/handoff/mios-*.bundle*", "src/mios-rs/mios-node/src/overlay.rs", "src/mios-rs/mios-node/tests/m2_deep_adversarial_stress_test.rs", "src/mios-rs/mios-node/tests/mesh_m2_stress_challenger_test.rs"]
 [tests]
 max_leaked_fixtures = 0
-max_checks_without_negative = 44
+max_checks_without_negative = 14
 [variants]
 max_design_variants = 2
 [variants.naming]
@@ -10465,7 +10582,7 @@ function renderHostList(view      , place       )         {
   const chosen = place.host ? findHost(view, place.host) : undefined;
   return row("", !place.host, up ? "ok" : "muted", "All machines", up + " of " + view.hosts.length + " on") +
     view.hosts.map((h) => row(h.name, h === chosen, h.online ? (h.portalUp === false ? "warn" : "ok") : "muted", h.label,
-      h.self ? "this machine" : !h.online ? "off" : h.kind === "windows" ? "Windows" : h.portalUp === false ? "Portal off" : "on")).join("");
+      h.self ? "this machine" : !h.online ? "off" : h.kind === "windows" ? "Windows" : h.kind === "device" ? "NanoKVM" : h.portalUp === false ? "Portal off" : "on")).join("");
 }
 
 function drawer(phone         , open         )                                                               {
@@ -10831,7 +10948,7 @@ function renderTerminals(view      )         {
 
 function desktopHost(h         , open         )         {
   return '<details class="mh-card mh-hostcard' + (h.online ? "" : " off") + '" data-desktop-host="' + esc(h.name) + '"' + (open ? " open" : "") + ">" +
-    "<summary><h3>" + dot(h.online ? "ok" : "muted") + '<span class="mh-t">' + esc(h.label) + "</span>" + badge(h.kind === "windows" ? "Windows" : h.self ? "this machine" : "MiOS") + "</h3>" +
+    "<summary><h3>" + dot(h.online ? "ok" : "muted") + '<span class="mh-t">' + esc(h.label) + "</span>" + badge(h.kind === "windows" ? "Windows" : h.kind === "device" ? "NanoKVM" : h.self ? "this machine" : "MiOS") + "</h3>" +
     '<div class="mh-meta"><span>' + esc(h.dns || h.address || "") + "</span></div></summary>" +
     '<div data-desktop-slot="' + esc(h.name) + '"><p class="mh-empty" data-state="loading">' + (open ? "Loading sessions..." : "Open to list its sessions.") + "</p></div></details>";
 }
@@ -10858,7 +10975,7 @@ function renderDesktopOptions(options                 , state        , detail   
     const confirm = o.warning ? ' data-confirm="' + esc(o.warning) + '"' : "";
     const acts = o.actions.map((a) => a.kind === "rdp-file"
       ? '<button class="mh-btn" type="button" data-act="rdp-file" data-file="' + esc(a.file) + '" data-name="' + esc(a.filename) + '"' + confirm + ">" + esc(a.label) + "</button>"
-      : anchor(a.href, a.label, "mh-btn" + (o.isDefault && a.kind === "app" ? " primary" : "") + (o.warning ? " danger" : ""), ' data-act="launch"' + confirm)).join("");
+      : anchor(a.href, a.label, "mh-btn" + (o.isDefault && (a.kind === "app" || a.kind === "web") ? " primary" : "") + (o.warning ? " danger" : ""), ' data-act="launch"' + confirm)).join("");
     return head + '<div class="mh-option"><div class="mh-option-head">' + dot(o.warning ? "warn" : "ok") + "<b>" + esc(o.label) + "</b>" + (o.isDefault ? badge("default", "ok") : "") + "</div>" +
       (o.note ? '<div class="mh-kv">' + esc(o.note) + "</div>" : "") + (o.warning ? '<div class="mh-warning">' + esc(o.warning) + "</div>" : "") +
       '<div class="mh-actions">' + acts + "</div></div>";
@@ -10881,16 +10998,18 @@ function hostCard(h         )         {
     (h.online ? "" : '<p class="mh-off"><b>Off.</b> It is switched off or out of reach.</p>') +
     (h.portalUp === false ? '<p class="mh-off"><b>Portal off.</b> Its Portal does not answer.</p>' : "") +
     kv("Address", h.dns || h.address) + kv("System", h.os) +
-    '<div class="mh-actions">' + anchor(routeHref(h.name, h.kind === "windows" ? "desktops" : "overview"), "Show", "mh-btn primary", ' aria-label="Show ' + esc(h.label) + '"') +
-    (h.online ? anchor(h.terminal, "Terminal", "mh-btn") + anchor(h.ssh, "SSH", "mh-btn") : "") + "</div></div>";
+    '<div class="mh-actions">' + anchor(routeHref(h.name, h.kind === "mios" ? "overview" : "desktops"), "Show", "mh-btn primary", ' aria-label="Show ' + esc(h.label) + '"') +
+    (h.online && h.kind === "mios" ? anchor(h.terminal, "Terminal", "mh-btn") + anchor(h.ssh, "SSH", "mh-btn") : "") + "</div></div>";
 }
 
 function renderHosts(view      )         {
   if (!view.ready) return renderState("loading", "Loading machines...");
   const mios = view.hosts.filter((h) => h.kind === "mios");
   const win = view.hosts.filter((h) => h.kind === "windows");
+  const kvm = view.hosts.filter((h) => h.kind === "device");
   return renderSection("Blades and nodes", mios.length ? '<div class="mh-grid">' + mios.map(hostCard).join("") + "</div>" : renderState("empty", "No MiOS machine is listed.")) +
-    (win.length ? renderSection("Windows machines", '<div class="mh-grid">' + win.map(hostCard).join("") + "</div>") : "");
+    (win.length ? renderSection("Windows machines", '<div class="mh-grid">' + win.map(hostCard).join("") + "</div>") : "") +
+    (kvm.length ? renderSection("KVM devices", '<div class="mh-grid">' + kvm.map(hostCard).join("") + "</div>") : "");
 }
 
 function renderMachines(view      , page        )         {
@@ -10907,9 +11026,10 @@ function renderPeer(view      , place       , frame        )         {
   const back = anchor(routeHref("", "overview"), "All machines", "mh-btn");
   if (!h) return renderState("error", "No machine is called “" + place.host + "”.", "It may have been renamed or taken out of the network.", back);
   if (!h.online) return renderState("off", h.label + " is off.", "It is switched off or out of reach. Its pages come back when it does.", back);
-  if (h.kind === "windows") {
+  if (h.kind === "windows" || h.kind === "device") {
     return place.page === "desktops" ? '<div class="mh-actions" data-delivery></div>' + desktopHost(h, true)
-      : renderState("off", label + " is not available on " + h.label + ".", "It runs Windows, without a MiOS Portal of its own.", anchor(routeHref(h.name, "desktops"), "Remote desktops", "mh-btn primary") + back);
+      : renderState("off", label + " is not available on " + h.label + ".", h.kind === "device" ? "It is a NanoKVM, without a MiOS Portal of its own."
+        : "It runs Windows, without a MiOS Portal of its own.", anchor(routeHref(h.name, "desktops"), "Remote desktops", "mh-btn primary") + back);
   }
   const ways = anchor(h.terminal, "Terminal", "mh-btn") + anchor(h.ssh, "SSH", "mh-btn");
   if (h.portalUp === false) return renderState("off", "The Portal on " + h.label + " does not answer.", "The machine is on. Sign in to it another way, or wait until its Portal is back.", ways + back);

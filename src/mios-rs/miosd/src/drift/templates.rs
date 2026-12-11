@@ -103,3 +103,168 @@ impl Check for VerbBackendsCheck {
         })())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    // Test code: unwrap() is the intended failure mode -- a panic here IS the
+    // assertion. Scoped to this module so production unwraps stay lint errors.
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use std::path::Path;
+
+    fn put(root: &Path, rel: &str, body: &str) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+
+    fn run(check: &dyn Check, root: &Path) -> Verdict {
+        check.run(&DriftCtx::new(root.into(), false))
+    }
+
+    fn fails_with(check: &dyn Check, root: &Path, needle: &str) -> bool {
+        matches!(run(check, root), Verdict::Fail(ref text) if text.contains(needle))
+    }
+
+    fn ssot(root: &Path, body: &str) {
+        put(root, "usr/share/mios/mios.toml", body);
+    }
+
+    #[test]
+    fn verb_templates_pass_well_formed_and_fail_each_planted_defect() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let good = "[verbs.open]\ncmd = 'mios-open {target} {mode=view} {force?}'\n\
+                    cmd_positioned = 'mios-open {target} --at {x} {y}'\n\
+                    [verbs.list]\ncmd = 'mios-list'\n";
+        ssot(root, good);
+        let verdict = run(&VerbTemplatesCheck, root);
+        assert!(
+            matches!(verdict, Verdict::Pass(ref t) if t.contains("3 subject")),
+            "{verdict:?}"
+        );
+
+        ssot(root, "[verbs.open]\ncmd = 'mios-open {target'\n");
+        assert!(fails_with(
+            &VerbTemplatesCheck,
+            root,
+            "verbs.open.cmd: mismatched braces"
+        ));
+
+        ssot(root, "[verbs.open]\ncmd_resize = 'mios-open {9lives}'\n");
+        assert!(fails_with(
+            &VerbTemplatesCheck,
+            root,
+            "verbs.open.cmd_resize: malformed placeholder at byte 10"
+        ));
+
+        // A defect in a later placeholder is still found after a good one.
+        ssot(root, "[verbs.open]\ncmd_args = '{a} {b c}'\n");
+        assert!(fails_with(
+            &VerbTemplatesCheck,
+            root,
+            "verbs.open.cmd_args: malformed placeholder at byte 4"
+        ));
+
+        // No template fields at all: nothing examined is not a pass.
+        ssot(root, "[verbs.open]\nsig = 'open(x)'\n");
+        assert!(fails_with(
+            &VerbTemplatesCheck,
+            root,
+            "no subjects examined"
+        ));
+        ssot(root, "[ports]\n");
+        assert!(fails_with(
+            &VerbTemplatesCheck,
+            root,
+            "SSOT verbs is missing"
+        ));
+        let empty = tempfile::tempdir().unwrap();
+        assert!(!matches!(
+            run(&VerbTemplatesCheck, empty.path()),
+            Verdict::Pass(_)
+        ));
+    }
+
+    #[test]
+    fn verb_backends_pass_when_present_and_fail_when_planted_missing() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        ssot(
+            root,
+            "[verbs.update]\ncmd = 'mios-update --now'\n\
+             [verbs.logs]\ncmd = 'mios-log-tail {unit} | mios-pager'\n\
+             [verbs.plain]\ncmd = 'true'\n",
+        );
+        put(root, "usr/bin/mios-update", "#!/bin/sh\n");
+        put(root, "usr/libexec/mios/mios-log-tail", "#!/bin/sh\n");
+        put(root, "usr/bin/mios-pager", "#!/bin/sh\n");
+        let verdict = run(&VerbBackendsCheck, root);
+        assert!(
+            matches!(verdict, Verdict::Pass(ref t) if t.contains("3 subject")),
+            "{verdict:?}"
+        );
+
+        std::fs::remove_file(root.join("usr/bin/mios-pager")).unwrap();
+        assert!(fails_with(
+            &VerbBackendsCheck,
+            root,
+            "verbs.logs: backend mios-pager missing"
+        ));
+        // A directory named like the backend is not a backend.
+        std::fs::create_dir_all(root.join("usr/bin/mios-pager")).unwrap();
+        assert!(fails_with(
+            &VerbBackendsCheck,
+            root,
+            "verbs.logs: backend mios-pager missing"
+        ));
+
+        ssot(root, "[verbs.update]\nsig = 'update()'\n");
+        assert!(fails_with(
+            &VerbBackendsCheck,
+            root,
+            "verbs.update: cmd missing"
+        ));
+        ssot(root, "[verbs]\n");
+        assert!(fails_with(&VerbBackendsCheck, root, "no subjects examined"));
+    }
+
+    /// `mios-template-conform` is a native tool. A stand-in at the checkout
+    /// path the resolver tries for the fixture root accepts only
+    /// `--root <root>`, records that it ran, and fails when a planted
+    /// non-conforming file exists -- the tool's exit contract.
+    #[cfg(unix)]
+    #[test]
+    fn template_conformance_maps_native_exit_both_ways() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let rel = "tools/native/target/release/mios-template-conform";
+        put(
+            root,
+            rel,
+            "#!/bin/sh\n\
+             if [ \"$#\" -ne 2 ] || [ \"$1\" != --root ]; then echo \"unexpected arguments: $*\" >&2; exit 64; fi\n\
+             : > \"$2/.fake-ran\"\n\
+             if [ -e \"$2/nonconforming\" ]; then echo 'nonconforming: no template header'; exit 1; fi\n\
+             echo 'conform: 1 file(s) checked'\n",
+        );
+        std::fs::set_permissions(root.join(rel), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let verdict = run(&TemplateConformanceCheck, root);
+        assert!(
+            root.join(".fake-ran").exists(),
+            "fixture tool shadowed (MIOS_TEMPLATE_CONFORM_BIN / MIOS_NATIVE_BIN_DIR or a built tool?): {verdict:?}"
+        );
+        assert!(
+            matches!(verdict, Verdict::Pass(ref t) if t.contains("1 file(s) checked")),
+            "{verdict:?}"
+        );
+        put(root, "nonconforming", "x\n");
+        assert!(fails_with(
+            &TemplateConformanceCheck,
+            root,
+            "no template header"
+        ));
+    }
+}

@@ -18,9 +18,15 @@ impl Check for ContainerfilePinnedClonesCheck {
                 .into_iter()
                 .filter(|p| p.rsplit('/').next().unwrap_or("").contains("Containerfile"))
                 .collect();
-            let mut errors = Vec::new();
+            let (mut examined, mut errors) = (0, Vec::new());
             for path in &paths {
-                for (line, text) in read(&ctx.root, path)?.lines().enumerate() {
+                let body = read(&ctx.root, path)?;
+                // A zero-byte Containerfile has no clone to judge: not a subject.
+                if body.is_empty() {
+                    continue;
+                }
+                examined += 1;
+                for (line, text) in body.lines().enumerate() {
                     if text.trim_start().starts_with('#') || !text.contains("git clone") {
                         continue;
                     }
@@ -35,14 +41,14 @@ impl Check for ContainerfilePinnedClonesCheck {
                     }
                 }
             }
-            if paths.len() < 5 {
+            if examined < 5 {
                 return Err(format!(
-                    "Containerfile ref audit read only {} files; expected at least five",
+                    "Containerfile ref audit read only {examined} non-empty of {} files; expected at least five",
                     paths.len()
                 ));
             }
             finish(
-                paths.len(),
+                examined,
                 errors,
                 "Containerfile explicit clone refs (not immutable-commit certification)",
             )
@@ -272,5 +278,41 @@ impl Check for VendorURLsCheck {
                 "AI configuration endpoint source audit; runtime routing unverified",
             )
         })())
+    }
+}
+
+#[cfg(test)]
+mod empty_subject_tests {
+    use super::*;
+    use std::path::Path;
+
+    fn put(root: &Path, rel: &str, body: &str) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+
+    fn passes(check: &dyn Check, root: &Path) -> bool {
+        matches!(
+            check.run(&DriftCtx::new(root.into(), false)),
+            Verdict::Pass(_)
+        )
+    }
+
+    #[test]
+    fn zero_byte_containerfiles_do_not_meet_the_floor() {
+        let temp = tempfile::tempdir().unwrap();
+        for i in 0..5 {
+            put(temp.path(), &format!("d{i}/Containerfile"), "");
+        }
+        assert!(!passes(&ContainerfilePinnedClonesCheck, temp.path()));
+        for i in 0..5 {
+            put(
+                temp.path(),
+                &format!("d{i}/Containerfile"),
+                "FROM scratch\n",
+            );
+        }
+        assert!(passes(&ContainerfilePinnedClonesCheck, temp.path()));
     }
 }

@@ -4664,42 +4664,59 @@ fn run_cosign_policy(check: bool) -> Result<(), Box<dyn std::error::Error>> {
 /// and every [firewall].tailnet_services service are admitted from [remote.rdp].tailscale_cidrs alone, as
 /// rich rules on the image's public zone. Only AdGuard DNS and the LAN PXE hub stay plain openings.
 /// Pure: the firewall-offline-cmd argument lists, from the projected MIOS_* environment.
-fn firewall_ports_plan(env: &dyn Fn(&str) -> Option<String>) -> Vec<Vec<String>> {
+/// Strict (FIREWALL-01): a malformed [firewall].open_ports / open_udp_ports key, a key with no numeric
+/// MIOS_PORTS_<KEY>, or an absent [firewall] projection is an Err naming it, never a silent skip -- a
+/// dropped key would bake an image that quietly refuses a service the SSOT says is open.
+fn firewall_ports_plan(env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Vec<String>>, String> {
     const SVC: &str = "mios-services";
-    let list = |key: &str| -> Vec<String> {
-        env(key)
-            .unwrap_or_default()
-            .split([',', ' '])
+    let split = |raw: String| -> Vec<String> {
+        raw.split([',', ' '])
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .collect()
     };
+    let list = |key: &str| -> Vec<String> { split(env(key).unwrap_or_default()) };
     let digits =
         |v: &String| !v.is_empty() && v.len() <= 5 && v.bytes().all(|c| c.is_ascii_digit());
+    let open_tcp = split(env("MIOS_FIREWALL_OPEN_PORTS").ok_or_else(|| {
+        "firewall-ports: MIOS_FIREWALL_OPEN_PORTS is not set: the [firewall] projection is absent \
+         (was the mios.toml shell projection loaded?)"
+            .to_owned()
+    })?);
     let mut plan: Vec<Vec<String>> = vec![vec![format!("--new-service={SVC}")]];
-    for key in list("MIOS_FIREWALL_OPEN_PORTS") {
-        if !key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
-            continue;
-        }
-        if let Some(port) = env(&format!("MIOS_PORTS_{}", key.to_ascii_uppercase())).filter(digits)
-        {
-            plan.push(vec![
-                format!("--service={SVC}"),
-                format!("--add-port={port}/tcp"),
-            ]);
-        }
-    }
     // [firewall].open_udp_ports: the same tailnet-only service, over UDP (the mios-node edge daemon).
-    for key in list("MIOS_FIREWALL_OPEN_UDP_PORTS") {
-        if !key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
-            continue;
-        }
-        if let Some(port) = env(&format!("MIOS_PORTS_{}", key.to_ascii_uppercase())).filter(digits)
-        {
+    for (var, keys, proto) in [
+        ("MIOS_FIREWALL_OPEN_PORTS", open_tcp, "tcp"),
+        (
+            "MIOS_FIREWALL_OPEN_UDP_PORTS",
+            list("MIOS_FIREWALL_OPEN_UDP_PORTS"),
+            "udp",
+        ),
+    ] {
+        for key in keys {
+            if !key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+                return Err(format!(
+                    "firewall-ports: {var} key {key:?} is not a [ports] key name (only [A-Za-z0-9_])"
+                ));
+            }
+            let port_var = format!("MIOS_PORTS_{}", key.to_ascii_uppercase());
+            let port = match env(&port_var) {
+                None => {
+                    return Err(format!(
+                        "firewall-ports: {var} key {key:?} has no [ports] entry ({port_var} is not set)"
+                    ))
+                }
+                Some(v) if !digits(&v) => {
+                    return Err(format!(
+                        "firewall-ports: {var} key {key:?} resolves to non-numeric {port_var}={v:?}"
+                    ))
+                }
+                Some(v) => v,
+            };
             plan.push(vec![
                 format!("--service={SVC}"),
-                format!("--add-port={port}/udp"),
+                format!("--add-port={port}/{proto}"),
             ]);
         }
     }
@@ -4742,29 +4759,78 @@ fn firewall_ports_plan(env: &dyn Fn(&str) -> Option<String>) -> Vec<Vec<String>>
         "--zone=public".to_owned(),
         "--add-service=mios-pxe".to_owned(),
     ]);
-    plan
+    Ok(plan)
 }
 
 fn run_firewall_ports() -> Result<(), Box<dyn std::error::Error>> {
-    if !std::path::Path::new("/usr/bin/firewall-offline-cmd").exists() {
+    let bin = std::path::Path::new("/usr/bin/firewall-offline-cmd");
+    if !bin.exists() {
         println!("[miosd] firewall-ports: firewall-offline-cmd not found, skipped offline firewall rules.");
         return Ok(());
     }
-    let env = |key: &str| std::env::var(key).ok();
-    for args in firewall_ports_plan(&env) {
-        let _ = std::process::Command::new("/usr/bin/firewall-offline-cmd")
+    run_firewall_ports_with(bin, &|key: &str| std::env::var(key).ok())
+}
+
+/// Runs the plan through `bin` (injectable so a shim can stand in under cargo test). Every non-zero exit
+/// is an Err naming the arguments. The one rerun case is handled explicitly: when `--get-services` already
+/// lists mios-services, the `--new-service` step is skipped instead of being run and its failure ignored.
+fn run_firewall_ports_with(
+    bin: &std::path::Path,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let plan = firewall_ports_plan(env)?;
+    let listed = std::process::Command::new(bin)
+        .arg("--get-services")
+        .output()
+        .map_err(|e| {
+            format!(
+                "firewall-ports: {} --get-services could not run: {e}",
+                bin.display()
+            )
+        })?;
+    if !listed.status.success() {
+        return Err(format!(
+            "firewall-ports: {} --get-services exited {}: {}",
+            bin.display(),
+            listed.status,
+            String::from_utf8_lossy(&listed.stderr).trim()
+        )
+        .into());
+    }
+    let exists = String::from_utf8_lossy(&listed.stdout)
+        .split_whitespace()
+        .any(|s| s == "mios-services");
+    for args in plan {
+        if exists && args.len() == 1 && args[0] == "--new-service=mios-services" {
+            println!(
+                "[miosd] firewall-ports: service mios-services already exists, not re-creating it."
+            );
+            continue;
+        }
+        let status = std::process::Command::new(bin)
             .args(&args)
-            .status();
+            .status()
+            .map_err(|e| {
+                format!(
+                    "firewall-ports: {} {args:?} could not run: {e}",
+                    bin.display()
+                )
+            })?;
+        if !status.success() {
+            return Err(
+                format!("firewall-ports: {} {args:?} exited {status}", bin.display()).into(),
+            );
+        }
     }
     Ok(())
 }
 
 #[cfg(test)]
 mod firewall_ports_tests {
-    use super::firewall_ports_plan;
+    use super::{firewall_ports_plan, run_firewall_ports_with};
     use std::collections::HashMap;
 
-    fn plan(pairs: &[(&str, &str)]) -> Vec<Vec<String>> {
+    fn try_plan(pairs: &[(&str, &str)]) -> Result<Vec<Vec<String>>, String> {
         let env: HashMap<String, String> = pairs
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -4772,27 +4838,186 @@ mod firewall_ports_tests {
         firewall_ports_plan(&|k: &str| env.get(k).cloned())
     }
 
+    fn plan(pairs: &[(&str, &str)]) -> Vec<Vec<String>> {
+        try_plan(pairs).expect("plan")
+    }
+
+    const FIXTURE: &[(&str, &str)] = &[
+        ("MIOS_FIREWALL_OPEN_PORTS", "ssh,cockpit,guacamole_web"),
+        ("MIOS_PORTS_SSH", "8100"),
+        ("MIOS_PORTS_COCKPIT", "8110"),
+        ("MIOS_PORTS_GUACAMOLE_WEB", "8220"),
+        ("MIOS_FIREWALL_OPEN_UDP_PORTS", "node"),
+        ("MIOS_PORTS_NODE", "8650"),
+        (
+            "MIOS_FIREWALL_TAILNET_SERVICES",
+            "ssh,samba,high-availability,kubelet,mios-evil,Bad",
+        ),
+        (
+            "MIOS_REMOTE_RDP_TAILSCALE_CIDRS",
+            "100.64.0.0/10,fd7a:115c:a1e0::/48,0.0.0.0 evil",
+        ),
+        ("MIOS_PORTS_ADGUARD_DNS", "53"),
+    ];
+
     fn fixture() -> Vec<Vec<String>> {
-        plan(&[
-            (
-                "MIOS_FIREWALL_OPEN_PORTS",
-                "ssh,cockpit,guacamole_web,bad;key",
-            ),
-            ("MIOS_PORTS_SSH", "8100"),
-            ("MIOS_PORTS_COCKPIT", "8110"),
-            ("MIOS_PORTS_GUACAMOLE_WEB", "8220"),
-            ("MIOS_FIREWALL_OPEN_UDP_PORTS", "node,bad;key"),
-            ("MIOS_PORTS_NODE", "8650"),
-            (
-                "MIOS_FIREWALL_TAILNET_SERVICES",
-                "ssh,samba,high-availability,kubelet,mios-evil,Bad",
-            ),
-            (
-                "MIOS_REMOTE_RDP_TAILSCALE_CIDRS",
-                "100.64.0.0/10,fd7a:115c:a1e0::/48,0.0.0.0 evil",
-            ),
-            ("MIOS_PORTS_ADGUARD_DNS", "53"),
-        ])
+        plan(FIXTURE)
+    }
+
+    /// FIXTURE with one variable overridden (or removed, for None).
+    fn with(var: &str, val: Option<&str>) -> Result<Vec<Vec<String>>, String> {
+        let mut pairs: Vec<(&str, &str)> =
+            FIXTURE.iter().copied().filter(|(k, _)| *k != var).collect();
+        if let Some(v) = val {
+            pairs.push((var, v));
+        }
+        try_plan(&pairs)
+    }
+
+    #[test]
+    fn a_malformed_key_is_an_error_naming_it() {
+        let e = with(
+            "MIOS_FIREWALL_OPEN_PORTS",
+            Some("ssh,cockpit,guacamole_web,bad;key"),
+        )
+        .unwrap_err();
+        assert!(
+            e.contains("bad;key") && e.contains("MIOS_FIREWALL_OPEN_PORTS"),
+            "{e}"
+        );
+        let e = with("MIOS_FIREWALL_OPEN_UDP_PORTS", Some("node,bad;key")).unwrap_err();
+        assert!(
+            e.contains("bad;key") && e.contains("MIOS_FIREWALL_OPEN_UDP_PORTS"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn an_unresolvable_key_is_an_error_naming_it() {
+        let e = with("MIOS_FIREWALL_OPEN_PORTS", Some("ssh,nosuchkey")).unwrap_err();
+        assert!(
+            e.contains("nosuchkey") && e.contains("MIOS_PORTS_NOSUCHKEY"),
+            "{e}"
+        );
+        let e = with("MIOS_FIREWALL_OPEN_UDP_PORTS", Some("node,nosuchkey")).unwrap_err();
+        assert!(e.contains("nosuchkey"), "{e}");
+        let e = with("MIOS_PORTS_COCKPIT", Some("81x0")).unwrap_err();
+        assert!(e.contains("cockpit") && e.contains("81x0"), "{e}");
+    }
+
+    #[test]
+    fn an_absent_firewall_projection_is_an_error() {
+        let e = with("MIOS_FIREWALL_OPEN_PORTS", None).unwrap_err();
+        assert!(e.contains("MIOS_FIREWALL_OPEN_PORTS"), "{e}");
+        assert!(try_plan(&[]).is_err());
+    }
+
+    /// The real repo SSOT: every [firewall].open_ports / open_udp_ports key resolves to a [ports] entry,
+    /// so the strict plan does not start failing the bake (automation/44-firewall-ports.sh).
+    #[test]
+    fn the_repo_ssot_projection_plans() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../usr/share/mios/mios.toml");
+        let doc: toml::Value = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+        let join = |t: &str, k: &str| -> String {
+            doc[t][k]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let mut env: HashMap<String, String> = HashMap::new();
+        env.insert(
+            "MIOS_FIREWALL_OPEN_PORTS".into(),
+            join("firewall", "open_ports"),
+        );
+        env.insert(
+            "MIOS_FIREWALL_OPEN_UDP_PORTS".into(),
+            join("firewall", "open_udp_ports"),
+        );
+        for (k, v) in doc["ports"].as_table().unwrap() {
+            if let Some(n) = v.as_integer() {
+                env.insert(
+                    format!("MIOS_PORTS_{}", k.to_ascii_uppercase()),
+                    n.to_string(),
+                );
+            }
+        }
+        let p = firewall_ports_plan(&|k: &str| env.get(k).cloned()).expect("repo SSOT plans");
+        let n = env["MIOS_FIREWALL_OPEN_PORTS"].split(',').count()
+            + env["MIOS_FIREWALL_OPEN_UDP_PORTS"].split(',').count();
+        assert_eq!(
+            p.iter()
+                .filter(|a| a[0] == "--service=mios-services")
+                .count(),
+            n
+        );
+    }
+
+    /// A shim firewall-offline-cmd: logs each argv line, prints `get_services` for --get-services, and
+    /// exits 1 on call number `fail_on` (1-based; 0 never).
+    fn shim(dir: &std::path::Path, get_services: &str, fail_on: u32) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join("firewall-offline-cmd");
+        let log = dir.join("log");
+        let script = format!(
+            "#!/bin/sh\nn=$(( $(wc -l < '{log}' 2>/dev/null || echo 0) + 1 ))\necho \"$*\" >> '{log}'\n\
+             [ \"$n\" = {fail_on} ] && exit 1\n[ \"$1\" = --get-services ] && echo '{get_services}'\nexit 0\n",
+            log = log.display()
+        );
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bin
+    }
+
+    fn fixture_env() -> HashMap<String, String> {
+        FIXTURE
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_failing_firewall_offline_cmd_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = shim(dir.path(), "ssh samba", 2);
+        let env = fixture_env();
+        let e = run_firewall_ports_with(&bin, &|k: &str| env.get(k).cloned()).unwrap_err();
+        assert!(e.to_string().contains("--new-service=mios-services"), "{e}");
+        let log = std::fs::read_to_string(dir.path().join("log")).unwrap();
+        assert_eq!(log.lines().count(), 2, "stops at the first failure: {log}");
+    }
+
+    #[test]
+    fn a_rerun_skips_creating_the_existing_service() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = shim(dir.path(), "ssh mios-services samba", 0);
+        let env = fixture_env();
+        run_firewall_ports_with(&bin, &|k: &str| env.get(k).cloned()).expect("rerun");
+        let log = std::fs::read_to_string(dir.path().join("log")).unwrap();
+        assert!(!log.contains("--new-service"), "{log}");
+        assert_eq!(
+            log.lines().count(),
+            fixture().len(),
+            "--get-services + plan minus --new-service: {log}"
+        );
+    }
+
+    #[test]
+    fn a_first_run_creates_the_service() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = shim(dir.path(), "ssh samba", 0);
+        let env = fixture_env();
+        run_firewall_ports_with(&bin, &|k: &str| env.get(k).cloned()).expect("first run");
+        let log = std::fs::read_to_string(dir.path().join("log")).unwrap();
+        assert_eq!(
+            log.lines().nth(1),
+            Some("--new-service=mios-services"),
+            "{log}"
+        );
+        assert_eq!(log.lines().count(), fixture().len() + 1, "{log}");
     }
 
     #[test]
@@ -4873,7 +5098,7 @@ mod firewall_ports_tests {
 
     #[test]
     fn an_empty_projection_opens_nothing_but_the_lan_pxe_hub() {
-        let p = plan(&[]);
+        let p = plan(&[("MIOS_FIREWALL_OPEN_PORTS", "")]);
         assert_eq!(
             p,
             vec![

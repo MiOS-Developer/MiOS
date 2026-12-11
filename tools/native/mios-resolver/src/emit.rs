@@ -1049,8 +1049,9 @@ pub mod emit_shell {
     ) -> Result<String, String> {
         let keep = runtime_export_names(merged, ref_names)?;
         let exports = shell_exports(merged, stack_offset);
+        let secret = crate::names::secret_projection(merged).1;
         let mut lines = Vec::new();
-        for (key, value) in exports {
+        for (key, value) in exports.into_iter().filter(|(k, _)| !secret.contains(k)) {
             if !key.starts_with("MIOS_") || keep.contains(&key) {
                 lines.push(format!("export {key}={}", shlex_quote(&value)));
             } else {
@@ -1087,9 +1088,12 @@ pub mod emit_shell {
 
     pub fn emit_shell(merged: &Value, stack_offset: i64, ref_names_path: Option<&Path>) -> String {
         let exports = shell_exports(merged, stack_offset);
+        // A login shell exports to every process it starts: no [security.secret_keys]
+        // name, nor any spelling of a leaf that projects to one (mios_toml.py twin).
+        let secret = crate::names::secret_projection(merged).1;
 
         let mut lines = Vec::new();
-        for (k, v) in &exports {
+        for (k, v) in exports.iter().filter(|(k, _)| !secret.contains(*k)) {
             lines.push(format!("export {}={}", k, shlex_quote(v)));
         }
 
@@ -1099,7 +1103,10 @@ pub mod emit_shell {
                 if let Ok(content) = fs::read_to_string(ref_path) {
                     for line in content.lines() {
                         let name = line.trim();
-                        if valid_environment_name(name) && !exports.contains_key(name) {
+                        if valid_environment_name(name)
+                            && !exports.contains_key(name)
+                            && !secret.contains(name)
+                        {
                             lines.push(format!("export {}=\"${{{}:-}}\"", name, name));
                         }
                     }
@@ -1114,6 +1121,48 @@ pub mod emit_shell {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn shell_emits_never_carry_a_secret_key() {
+            let merged: Value = "[identity]\ndefault_password = \"fixture-pw\"\nusername = \"u\"\n\
+                [ttyd]\nauth_pass = \"fixture-tty\"\n\
+                [security.secret_keys]\nkeys = [\"MIOS_IDENTITY_DEFAULT_PASSWORD\", \"MIOS_TTYD_AUTH_PASS\"]\n"
+                .parse()
+                .unwrap();
+            let dir = std::env::temp_dir().join(format!("mios-secret-emit-{}", std::process::id()));
+            fs::create_dir_all(&dir).unwrap();
+            let refs = dir.join("referenced_names.txt");
+            fs::write(
+                &refs,
+                "MIOS_DEFAULT_PASSWORD\nMIOS_TTYD_AUTH_PASS\nMIOS_OTHER\n",
+            )
+            .unwrap();
+            let shell = emit_shell(&merged, 0, Some(&refs));
+            let login = emit_login_shell(&merged, 0, &refs).unwrap();
+            let _ = fs::remove_dir_all(&dir);
+            for (emit, out) in [("emit_shell", &shell), ("emit_login_shell", &login)] {
+                assert!(
+                    out.contains("MIOS_IDENTITY_USERNAME"),
+                    "{emit} lost a public key"
+                );
+                for name in [
+                    "MIOS_IDENTITY_DEFAULT_PASSWORD",
+                    "MIOS_DEFAULT_PASSWORD",
+                    "MIOS_TTYD_AUTH_PASS",
+                ] {
+                    let line = |l: &str| {
+                        l.trim_start_matches("export ")
+                            .starts_with(&format!("{name}="))
+                    };
+                    assert!(!out.lines().any(line), "{emit} leaked {name}");
+                }
+                assert!(!out.contains("fixture-"), "{emit} leaked a secret value");
+            }
+            assert!(
+                shell.contains("MIOS_OTHER"),
+                "the passthrough of a public name was lost"
+            );
+        }
 
         #[test]
         fn test_shlex_quote() {

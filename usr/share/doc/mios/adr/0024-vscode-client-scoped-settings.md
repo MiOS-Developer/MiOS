@@ -3,7 +3,7 @@
 ---
 adr: 0024
 title: VS Code settings are partitioned by the client that applies them
-status: proposed
+status: accepted
 date: 2026-09-25
 deciders: [operator, ai-pair]
 tags: [dotfiles, vscode, codespaces, devcontainer, ssot, projection, drift-gate]

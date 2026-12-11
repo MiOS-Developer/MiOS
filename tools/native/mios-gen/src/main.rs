@@ -29,6 +29,7 @@ mod guacamole;
 mod hypr3d_spawn;
 mod hyprland_build;
 mod ide_agents;
+mod k3s;
 mod rpm_artifacts;
 mod tuigreet_build;
 mod usb_storage;
@@ -946,7 +947,16 @@ enum Commands {
         check: bool,
     },
 
-    /// Renders usr/lib/tuned/profiles/<name>/tuned.conf from mios.toml [host.tuning.profiles]
+    /// Render [k3s.workloads.*] into [k3s.manifests].output_dir: per stateless K-class workload a
+    /// Deployment, a ClusterIP Service and a PodDisruptionBudget (ADR-0031 decisions 3 and 5).
+    #[command(name = "k3s")]
+    K3s {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Fail when a committed manifest is stale, missing or orphaned instead of writing.
+        #[arg(long)]
+        check: bool,
+    },
     /// Render the USB mass-storage power rule from [hardware.storage_link].usb_storage_autosuspend.
     #[command(name = "render-usb-storage")]
     RenderUsbStorage {
@@ -1029,6 +1039,7 @@ enum Commands {
         #[arg(long)]
         host: Option<String>,
     },
+    /// Renders usr/lib/tuned/profiles/<name>/tuned.conf from mios.toml [host.tuning.profiles]
     #[command(name = "render-tuned")]
     RenderTuned {
         /// Repository root directory
@@ -3051,6 +3062,31 @@ fn main() -> ExitCode {
                 },
             )
         }
+        Commands::K3s { root, check } => {
+            let r = resolve_root(root);
+            (
+                "k3s",
+                "usr/share/mios/k3s-workloads/*.yaml",
+                k3s::run(&r, check)
+                    .map(|o| {
+                        for path in o.written.iter() {
+                            println!("[k3s] wrote {path}");
+                        }
+                        for path in o.removed.iter() {
+                            println!("[k3s] removed {path}");
+                        }
+                        for name in o.skipped.iter() {
+                            println!("[k3s] {name}: declared, not rendered (image_key is empty: no OCI image yet)");
+                        }
+                        println!(
+                            "[k3s] {} workload manifest(s) {}",
+                            o.rendered.len(),
+                            if check { "match the SSOT" } else { "rendered" }
+                        );
+                    })
+                    .map_err(|message| (message, 1)),
+            )
+        }
         Commands::RenderUsbStorage { root, check } => {
             let r = resolve_root(root);
             (
@@ -3465,7 +3501,13 @@ fn main() -> ExitCode {
             "distributed-inference",
             "[llamacpp.distributed] native engine admission",
             distributed_inference::run(action)
-                .map(|report| println!("{}", serde_json::to_string_pretty(&report).unwrap_or_else(|_| report.to_string())))
+                .map(|report| {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&report)
+                            .unwrap_or_else(|_| report.to_string())
+                    )
+                })
                 .map_err(|message| (message, 1)),
         ),
         Commands::GpuResource { root, id } => {

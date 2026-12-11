@@ -16,3 +16,6 @@ ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 ReadWritePaths=/etc/systemd/system
+
+# No WantedBy: pulled in only by the operator services that Requires= it; preset disables it on its own.
+[Install]
