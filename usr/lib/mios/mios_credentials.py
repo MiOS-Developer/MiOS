@@ -1656,7 +1656,11 @@ def _known_hosts_merged(current: str, entries: list[str]) -> str | None:
 def _ssh_host_trust_entries(data: dict) -> tuple[str, str, list[str]]:
     host_ca = _sect(data, "ssh.host_ca")
     mesh = _sect(data, "ssh.mesh")
-    known_hosts_file = _s(mesh.get("known_hosts_file") or host_ca.get("known_hosts_file") or "/etc/ssh/ssh_known_hosts").strip()
+    # One file, declared once as [terminal.sessions].known_hosts_file (the web terminal's
+    # GlobalKnownHostsFile); a host-tier [ssh.mesh] or [ssh.host_ca] spelling still wins.
+    sessions = _sect(data, "terminal.sessions")
+    known_hosts_file = _s(mesh.get("known_hosts_file") or host_ca.get("known_hosts_file")
+                          or sessions.get("known_hosts_file") or "/etc/ssh/ssh_known_hosts").strip()
     ssh_config_dropin = _s(mesh.get("ssh_config_dropin") or host_ca.get("ssh_config_dropin") or "/etc/ssh/ssh_config.d/40-mios-mesh.conf").strip()
     for path_label, path_val in (("[ssh.mesh].known_hosts_file", known_hosts_file),
                                  ("[ssh.mesh].ssh_config_dropin", ssh_config_dropin)):
