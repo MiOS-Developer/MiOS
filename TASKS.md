@@ -65,9 +65,9 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1772 |
+| pending | 1769 |
 | in_progress | 78 |
-| completed | 1925 |
+| completed | 1928 |
 | incomplete | 20 |
 | cancelled | 22 |
 | total | 3817 |
@@ -725,7 +725,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3812` K3S-03: [k3s.cluster] membership SSOT -- three servers on three SSD Blades, agents elsewhere, one launch path, k3s_api port drift fixed -- pending · P0 · size L
 - `task_3813` K3S-04: tailnet naming -- Tailscale operator ProxyGroup, tag/ACL policy, one-publisher-per-name gate -- pending · P1 · size M
 - `task_3814` K3S-05: stateful strategy (pgvector, forge) -- pin+backup, then replicate; ceph-csi after task_933 -- pending · P2 · size L
-- `task_3815` K3S-06: scrub and rotate token-looking values committed in usr/share/mios/k3s-manifests/*.yaml -- pending · P1 · size S
+- `task_3815` K3S-06: scrub and rotate token-looking values committed in usr/share/mios/k3s-manifests/*.yaml -- completed · P1 · size S
 
 ### Epic task_3596
 
@@ -1109,7 +1109,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 ### No epic
 
 - `task_3797` Port the credential reconciler and the tailnet serve planner to the native tier (Law 14) -- pending · P2 · size L
-- `task_3798` Take the operator credential off the terminal server's command line -- pending · P1 · size M
+- `task_3798` Take the operator credential off the terminal server's command line -- completed · P1 · size M
 - `task_3799` Declare the Forge pull mirrors in SSOT and drive mios-forge-mirror.sh from them -- pending · P2 · size M
 - `task_3800` Mirror the SSOT serve routes in the Windows tailnet serve script (Law 15) -- pending · P3 · size M
 - `task_3801` Finish the GitHub organisation rename to MiOS-Developer across both repositories -- pending · P2 · size L
@@ -1272,7 +1272,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_1789` Split the four over-ceiling routing modules (swarm/refine/agent_call/web_research) behind transcript goldens -- pending · P2 · size XL
 - `task_1790` Split oscontrol/vision/toolexec and memory/knowledge, typing the OS-control action schema on the way -- pending · P2 · size XL
 - `task_3480` Clear pre-existing shellcheck findings in the audited shell scripts, then remove their dead code -- pending · P3 · size S
-- `task_3585` Fold the two kvfork copies into one module (WS-DEBT | P3 | S) -- pending · P3 · size S
+- `task_3585` Fold the two kvfork copies into one module (WS-DEBT | P3 | S) -- completed · P3 · size S
 - `task_3593` Remove [build.ratchet]'s residue: mios-config's BuildRatchet and ADR-0025's max_phase_scripts (WS-DEBT | P3 | S) -- pending · P3 · size S
 - `task_3791` Shrink mios_pipe/routing/portal.py and lower its oversize register entry -- pending · P2 · size M
 - `task_3793` Legibility drain: fold the Portal status view's ratchet growth -- pending · P3 · size S

@@ -1,9 +1,9 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4685,
+  "total_files_scanned": 4670,
   "total_metadata_entries": 3788,
   "total_hints": 3780,
-  "total_functions_indexed": 2980,
+  "total_functions_indexed": 2985,
   "total_related_links": 8135,
   "entries": [
     {
@@ -10940,6 +10940,7 @@
       "functions": [
         "load_renderer",
         "design_expected",
+        "panel_glass_expected",
         "RenderTests"
       ],
       "doc": null,
@@ -11485,6 +11486,9 @@
         "TestPanelPlaces",
         "TestTerminalStrip",
         "TestFillMode",
+        "TestPanelResize",
+        "TestPortalGlass",
+        "TestPortalPage",
         "TestChatAnswers",
         "TestBrowserFeatures",
         "TestWebAssistants",
@@ -33201,6 +33205,7 @@
       "functions": [
         "render",
         "ui_tokens",
+        "panel_glass",
         "motion_tokens",
         "portal_links",
         "terminal",
