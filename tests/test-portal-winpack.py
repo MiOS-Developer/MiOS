@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# AI-hint: Hermetic positive and negative controls for mios-portal-winpack (the Windows repack lane of the MiOS Portal): a SYNTHETIC Mozilla release (MAR of xz entries, browser/omni.ja in both the optimized and the plain zip layout) served from file:// product-details and archive URLs; build+verify pass, brand strings/icons/chrome CSS rebranded, every untouched omni.ja entry byte-identical, the rendered install overlay and Windows prefs present, manifest complete; negatives: tampered or extra app file, tampered manifest or kept package, SHA256SUMS mismatch, product-details failure, missing Pillow, and a mutant that leaves the upstream brand strings.
+# AI-hint: Hermetic positive and negative controls for mios-portal-winpack (the Windows repack lane of the MiOS Portal): a SYNTHETIC Mozilla release (MAR of xz entries, browser/omni.ja in both the optimized and the plain zip layout) served from file:// product-details and archive URLs and a fake tailscale CLI on PATH; build+verify pass, brand strings/icons/chrome CSS rebranded, every untouched omni.ja entry byte-identical, the rendered install overlay (with the tree's Mica/Acrylic prefs) present, the Windows home URL derived from the MagicDNS suffix and written over every home_url pref and policy, manifest complete; negatives: tampered or extra app file, tampered manifest, recorded home or kept package, SHA256SUMS mismatch, product-details failure, missing Pillow, no tailscale CLI, an http --home-url, and mutants that leave the upstream brand strings or the local home in policies.json.
 # AI-related: usr/libexec/mios/mios-portal-winpack, usr/libexec/mios/mios-portal-tree, usr/share/mios/mios.toml
-# AI-functions: Release, Root, TestBuild, TestOptimizedLayout, TestNegatives, TestBrandMutant
+# AI-functions: Release, Root, TestBuild, TestOptimizedLayout, TestNegatives, TestHome, TestBrandMutant, TestPolicyMutant
 """Builds go to throwaway directories; the repository is only read (the SSOT host layer is a temp file)."""
 
 import hashlib
@@ -34,6 +34,11 @@ WIN = GECKO["windows"]
 APP_NAME = SSOT["desktop"]["portal"]["builder"]["artifact_app_name"]
 PKG_REL = WIN["package"].format(app=APP_NAME, version=VERSION)
 UPSTREAM_WORDS = re.compile(r"Firefox|Mozilla")
+SUFFIX = "tail0000.ts.net"          # the fake tailnet's MagicDNS suffix; never a real one
+HOME = WIN["home_url_form"].format(label=WIN["home_service"], suffix=SUFFIX)
+LOCAL_HOME = "http://localhost:%d/" % SSOT["ports"]["agent_pipe"]
+POLICIES = "distribution/policies.json"
+PREFS_JS = "browser/defaults/preferences/mios-portal.js"
 
 
 def sha(b):
@@ -194,21 +199,67 @@ class Release:
         with open(os.path.join(rel, "SHA256SUMS"), "w") as fh:
             fh.write(f"{sha(b'x')}  linux-x86_64/other.tar.xz\n{digest}  {PKG_REL}\n")
         self.host = os.path.join(base, "host.toml")
+        self.write_host()
+        # PATH holds only a fake tailscale CLI (the real one on this machine is never asked); bin-none holds nothing.
+        self.bin = fake_tailscale(os.path.join(base, "bin"), {"MagicDNSSuffix": SUFFIX + "."})
+        self.no_bin = os.path.join(base, "bin-none")
+        os.makedirs(self.no_bin)
+
+    def write_host(self, extra=""):
         with open(self.host, "w") as fh:
             fh.write("[desktop.portal.builder]\n"
-                     f"product_details_url = {json.dumps('file://' + pd)}\n"
-                     f"archive_url = {json.dumps('file://' + os.path.join(base, 'archive'))}\n")
+                     f"product_details_url = {json.dumps('file://' + os.path.join(self.base, 'pd'))}\n"
+                     f"archive_url = {json.dumps('file://' + os.path.join(self.base, 'archive'))}\n"
+                     "[tailscale.status]\n"
+                     f"windows_cli = {json.dumps(os.path.join(self.base, 'no-windows-host', 'tailscale.exe'))}\n"
+                     + extra)
 
     def env(self, **extra):
-        env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_")}
+        env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_") and k.upper() != "PROGRAMFILES"}
         env.update(MIOS_VENDOR_TOML=os.path.join(REPO, "usr/share/mios/mios.toml"), MIOS_HOST_TOML=self.host,
-                   MIOS_USER_TOML=os.path.join(self.base, "nonexistent-user.toml"), MIOS_RESOLVER_NATIVE="0")
+                   MIOS_USER_TOML=os.path.join(self.base, "nonexistent-user.toml"), MIOS_RESOLVER_NATIVE="0",
+                   PATH=self.bin)
         env.update(extra)
         return env
 
     def run(self, *args, tool=TOOL, python=("-I",), **extra):
         return subprocess.run([sys.executable, *python, tool, *args, "--root", REPO], capture_output=True,
                               text=True, env=self.env(**extra), timeout=600)
+
+
+def fake_tailscale(d, status, rc=0):
+    """A tailscale CLI that answers `status --json` with `status` (and nothing else)."""
+    os.makedirs(d, exist_ok=True)
+    p = os.path.join(d, "tailscale")
+    with open(p, "w") as fh:
+        fh.write(f"#!{sys.executable}\nimport sys\n"
+                 f"if sys.argv[1:] != ['status', '--json']: sys.exit(9)\n"
+                 f"sys.stdout.write({json.dumps(json.dumps(status))})\nsys.exit({rc})\n")
+    os.chmod(p, 0o755)
+    return d
+
+
+def assert_windows_home(tc, app, url):
+    """Every home_url pref and policy of the Windows app folder says url; nothing there is left on the local home."""
+    with open(os.path.join(app, "browser/defaults/preferences", WIN["prefs_file"]), encoding="utf-8") as fh:
+        prefs = fh.read()
+    tc.assertIn(f'pref("browser.startup.homepage", {json.dumps(url)});', prefs)
+    with open(os.path.join(TREE, "src/browser/branding", GECKO["brand"], "pref/firefox-branding.js"),
+              encoding="utf-8") as fh:
+        for name in re.findall(r'pref\("([^"]+)", ' + re.escape(json.dumps(LOCAL_HOME)) + r"\);", fh.read()):
+            tc.assertIn(f'pref({json.dumps(name)}, {json.dumps(url)});', prefs)
+    with open(os.path.join(app, POLICIES), encoding="utf-8") as fh:
+        pol = json.load(fh)
+    tc.assertEqual(pol["policies"]["Homepage"]["URL"], url)
+    if url != LOCAL_HOME:
+        tc.assertNotIn(json.dumps(LOCAL_HOME), json.dumps(pol), "policies.json still points at the local home")
+    return prefs, pol
+
+
+def assert_backdrop(tc, prefs):
+    """The tree's mios-portal.js carries the Windows backdrop prefs from [desktop.portal.gecko.windows]."""
+    tc.assertIn(f'pref("widget.windows.mica", {str(WIN["mica"]).lower()});', prefs)
+    tc.assertIn(f'pref("widget.windows.mica.toplevel-backdrop", {WIN["backdrop"]});', prefs)
 
 
 def read_omni(path):
@@ -319,16 +370,39 @@ class TestBuild(Base):
         n = 0
         for d, _ds, fs in os.walk(inst):
             for f in fs:
-                rel = os.path.relpath(os.path.join(d, f), inst)
+                rel = os.path.relpath(os.path.join(d, f), inst).replace(os.sep, "/")
+                if rel == POLICIES:
+                    continue   # its home_url values move to the Windows home (test_windows_home)
                 with open(os.path.join(d, f), "rb") as a, open(os.path.join(app, rel), "rb") as b:
                     self.assertEqual(a.read(), b.read(), rel)
                 n += 1
-        self.assertGreaterEqual(n, 3)
+        self.assertGreaterEqual(n, 2)
+        # The backdrop comes from the tree's mios-portal.js (one source for every Windows build), never twice.
+        with open(os.path.join(app, PREFS_JS), encoding="utf-8") as fh:
+            assert_backdrop(self, fh.read())
         with open(os.path.join(app, "browser/defaults/preferences", WIN["prefs_file"]), encoding="utf-8") as fh:
-            prefs = fh.read()
-        self.assertIn(f'pref("widget.windows.mica", {str(WIN["mica"]).lower()});', prefs)
-        enum = {"auto": 0, "mica": 1, "acrylic": 2, "mica-alt": 3}[WIN["backdrop"]]
-        self.assertIn(f'pref("widget.windows.mica.toplevel-backdrop", {enum});', prefs)
+            self.assertNotIn("widget.windows.mica", fh.read())
+        # Gecko reads a folder's pref files in reverse name order: the Windows file must sort first to be read last.
+        self.assertLess(WIN["prefs_file"], os.path.basename(PREFS_JS))
+
+    def test_windows_home(self):
+        app = os.path.join(self.out, "app")
+        self.assertTrue(HOME.startswith("https://" + WIN["home_service"] + "." + SUFFIX))
+        _prefs, pol = assert_windows_home(self, app, HOME)
+        with open(os.path.join(TREE, "install", POLICIES), encoding="utf-8") as fh:
+            tree = json.load(fh)
+        tree["policies"]["Homepage"]["URL"] = HOME
+        self.assertEqual(pol, tree, "policies.json changed anything but its home_url values")
+        self.assertEqual(manifest(self.out)["windows"]["home"],
+                         {"url": HOME, "resolved_by": "tailscale (tailscale): MagicDNSSuffix"})
+
+    def test_verify_uses_the_recorded_home_offline(self):
+        # No tailscale on PATH, then one naming ANOTHER tailnet: verify re-derives from the manifest's home either way.
+        other = fake_tailscale(os.path.join(self.tmp, "other-bin"), {"MagicDNSSuffix": "tail9999.ts.net"})
+        for path in (self.rel.no_bin, other):
+            v = self.rel.run("verify", "--dir", self.out, PATH=path)
+            self.assertEqual(v.returncode, 0, v.stderr)
+            self.assertIn(HOME, v.stdout)
 
     def test_manifest_complete(self):
         man = manifest(self.out)
@@ -397,6 +471,20 @@ class TestNegatives(Base):
         self.assertNotEqual(v.returncode, 0)
         self.assertIn("manifest.json: windows", v.stderr)
 
+    def test_tampered_recorded_home_fails_verify(self):
+        for url, needle in (("https://portal.tail9999.ts.net/", "mios-portal-windows.js"),
+                            (LOCAL_HOME, "not an https URL")):
+            with self.subTest(url=url):
+                work = os.path.join(self.tmp, "home-" + str(len(url)))
+                shutil.copytree(self.out, work)
+                man = manifest(work)
+                man["windows"]["home"]["url"] = url
+                with open(os.path.join(work, "manifest.json"), "w", encoding="utf-8") as fh:
+                    json.dump(man, fh)
+                v = self.rel.run("verify", "--dir", work)
+                self.assertNotEqual(v.returncode, 0)
+                self.assertIn(needle, v.stderr)
+
     def test_tampered_package_fails_verify(self):
         work = os.path.join(self.tmp, "package")
         shutil.copytree(self.out, work)
@@ -441,6 +529,113 @@ class TestNegatives(Base):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("pillow", r.stderr.lower())
         self.assertFalse(os.path.exists(out))
+
+
+class TestHome(unittest.TestCase):
+    """How the Windows home URL resolves: --home-url, home_url_windows, the MagicDNS suffix, or a closed failure."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="winpack-home-")
+        cls.rel = Release(os.path.join(cls.tmp, "rel"), plain_zip())
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def build(self, name, *args, host="", **env):
+        self.rel.write_host(host)
+        try:
+            out = os.path.join(self.tmp, name)
+            return out, self.rel.run("build", "--out", out, *args, **env)
+        finally:
+            self.rel.write_host()
+
+    def test_no_tailscale_cli_fails_closed(self):
+        out, r = self.build("none", PATH=self.rel.no_bin)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no Windows home URL", r.stderr)
+        self.assertIn("--allow-local-home", r.stderr)
+        self.assertFalse(os.path.exists(out))
+
+    def test_logged_out_tailscale_fails_closed(self):
+        bin_ = fake_tailscale(os.path.join(self.tmp, "nosuffix-bin"), {"BackendState": "NeedsLogin"})
+        out, r = self.build("nosuffix", PATH=bin_)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no MagicDNSSuffix", r.stderr)
+        self.assertFalse(os.path.exists(out))
+
+    def test_ssot_cli_path_is_found_off_path(self):
+        # A tailscale_cli entry with a %VAR% path (as %ProgramFiles%\Tailscale\tailscale.exe on Windows).
+        d = fake_tailscale(os.path.join(self.tmp, "programfiles", "Tailscale"), {"CurrentTailnet": {"MagicDNSSuffix": SUFFIX}})
+        out, r = self.build("pf", PATH=self.rel.no_bin, MIOS_TEST_PF=os.path.dirname(d),
+                            host='[desktop.portal.gecko.windows]\ntailscale_cli = ["tailscale", "%MIOS_TEST_PF%/Tailscale/tailscale"]\n')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(manifest(out)["windows"]["home"]["url"], HOME)
+
+    def test_allow_local_home_keeps_home_url(self):
+        out, r = self.build("local", "--allow-local-home", PATH=self.rel.no_bin)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(manifest(out)["windows"]["home"], {"url": LOCAL_HOME, "resolved_by": "--allow-local-home"})
+        with open(os.path.join(TREE, "install", POLICIES), "rb") as a, open(os.path.join(out, "app", POLICIES), "rb") as b:
+            self.assertEqual(a.read(), b.read())
+        assert_windows_home(self, os.path.join(out, "app"), LOCAL_HOME)
+        v = self.rel.run("verify", "--dir", out, PATH=self.rel.no_bin)
+        self.assertEqual(v.returncode, 0, v.stderr)
+
+    def test_home_url_flag_wins(self):
+        url = "https://portal.example.ts.net/"
+        out, r = self.build("flag", "--home-url", url, host='[desktop.portal.gecko]\nhome_url_windows = "https://other.example/"\n')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(manifest(out)["windows"]["home"], {"url": url, "resolved_by": "--home-url"})
+        assert_windows_home(self, os.path.join(out, "app"), url)
+
+    def test_host_home_url_windows_wins_over_tailscale(self):
+        url = "https://portal.host-layer.example/"
+        out, r = self.build("hostlayer", host=f'[desktop.portal.gecko]\nhome_url_windows = "{url}"\n')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(manifest(out)["windows"]["home"],
+                         {"url": url, "resolved_by": "[desktop.portal.gecko].home_url_windows"})
+        assert_windows_home(self, os.path.join(out, "app"), url)
+
+    def test_http_home_url_is_refused(self):
+        out, r = self.build("http", "--home-url", LOCAL_HOME)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not an https URL", r.stderr)
+        self.assertFalse(os.path.exists(out))
+
+    def test_unknown_home_service_is_refused(self):
+        out, r = self.build("svc", host='[desktop.portal.gecko.windows]\nhome_service = "no-such-service"\n')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("[tailscale.services]", r.stderr)
+
+
+class TestPolicyMutant(unittest.TestCase):
+    """A tool that leaves policies.json on the local home must make the Windows-home control fail."""
+
+    def test_mutant_is_caught(self):
+        tmp = tempfile.mkdtemp(prefix="winpack-polmutant-")
+        try:
+            with open(TOOL, encoding="utf-8") as fh:
+                src = fh.read()
+            target = 'overlay[POLICIES] = windows_policies(ctx, overlay[POLICIES], home["url"])'
+            self.assertEqual(src.count(target), 1, "mutation site moved; update the mutant")
+            mutant = os.path.join(tmp, "mios-portal-winpack")
+            with open(mutant, "w", encoding="utf-8") as fh:
+                fh.write(src.replace(target, "pass"))
+            rel = Release(os.path.join(tmp, "rel"), plain_zip())
+            out = os.path.join(tmp, "out")
+            r = rel.run("build", "--out", out, tool=mutant)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            with self.assertRaises(AssertionError):
+                assert_windows_home(self, os.path.join(out, "app"), HOME)
+            # and the backdrop control fails on a mios-portal.js without the mica pref
+            with open(os.path.join(out, "app", PREFS_JS), encoding="utf-8") as fh:
+                prefs = fh.read()
+            with self.assertRaises(AssertionError):
+                assert_backdrop(self, re.sub(r'pref\("widget\.windows\.mica", [a-z]+\);\n', "", prefs))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 class TestBrandMutant(unittest.TestCase):

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Hermetic positive and negative controls for the MiOS-Portal SSOT spec (mp-01..03): the [desktop.portal.gecko] table renders every src/mios-portal product file through [dotfiles.registry.portal-*]; the portal-product gate rejects a pinned version, a literal colour or port, an unregistered file, a missing Gecko linkage exception and a phase header that disagrees with [build.phases]; the stager fills @BUILD sentinels only in the build copy.
 # AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-dotfiles-render, usr/libexec/mios/mios-portal-tree, tools/drift-checks.py, automation/67-bake-portal.sh
-# AI-functions: Root, TestRender, TestSidePanels, TestPanelPlaces, TestTerminalStrip, TestFillMode, TestPanelResize, TestPortalGlass, TestPortalPage, TestChatAnswers, TestBrowserFeatures, TestBuiltInModels, TestWebAssistants, TestZenPortal, TestGate, TestStage
+# AI-functions: Root, merged_mozconfig_options, TestRender, TestMozconfigLanes, TestWindowsBackdrop, TestSidePanels, TestPanelPlaces, TestTerminalStrip, TestFillMode, TestPanelResize, TestPortalGlass, TestPortalPage, TestChatAnswers, TestBrowserFeatures, TestBuiltInModels, TestWebAssistants, TestZenPortal, TestGate, TestStage
 """Every case runs in a throwaway copy of the files it needs; the repository is only read."""
 
 import json
@@ -32,7 +32,8 @@ NEEDED = [
     "automation/67-bake-portal.sh",
     "usr/bin/mios-portal",
 ]
-SURFACES = ["portal-surfer", "portal-mozconfig-common", "portal-mozconfig-linux", "portal-lane-artifact",
+SURFACES = ["portal-surfer", "portal-mozconfig-common", "portal-mozconfig-linux", "portal-mozconfig-windows",
+            "portal-lane-artifact",
             "portal-lane-full", "portal-branding-prefs", "portal-chrome", "portal-policies", "portal-prefs",
             "portal-autoconfig", "portal-policies-installed", "portal-prefs-installed", "portal-autoconfig-installed"]
 
@@ -212,6 +213,18 @@ class Root:
     def ssot(self):
         with open(self.p("usr/share/mios/mios.toml"), "rb") as fh:
             return tomllib.load(fh)
+
+
+def merged_mozconfig_options(tree, os_name, lane):
+    """The ac_add_options Surfer's merged mozconfig (common + configs/<os>/mozconfig + the lane file, Surfer's
+    ${binName}-style keys left as they are) hands configure, by sourcing it in sh with a recording ac_add_options:
+    (returncode, [options], stderr)."""
+    parts = [os.path.join(tree, "configs", "common", "mozconfig"), os.path.join(tree, "configs", os_name, "mozconfig"),
+             os.path.join(tree, "configs", "lanes", f"{lane}.mozconfig")]
+    merged = "\n\n".join(open(p, encoding="utf-8").read() for p in parts)
+    script = ('ac_add_options() { for o; do printf "%s\\n" "$o"; done; }\nmk_add_options() { :; }\n' + merged)
+    proc = subprocess.run(["sh", "-c", script], capture_output=True, text=True, timeout=30)
+    return proc.returncode, proc.stdout.split(), proc.stderr
 
 
 class Case(unittest.TestCase):
@@ -1173,6 +1186,116 @@ const out=[miosWindowsPortalGlassCss('http://localhost:8640',85)!=='',miosWindow
   miosWindowsPortalGlassCss('not a url',85)];process.stdout.write(JSON.stringify(out));"""], capture_output=True, text=True, timeout=15)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(json.loads(proc.stdout), [True, "", "", "", ""])
+
+
+class TestMozconfigLanes(Case):
+    """Compile-only options per OS: the Linux full lane links with lld; Windows (configure has no --enable-linker on
+    WINNT) and the artifact lane (no compile environment) never see it."""
+
+    def tree(self):
+        return self.root.p(TREE)
+
+    def test_positive_linux_full_lane_gets_lld(self):
+        rc, opts, err = merged_mozconfig_options(self.tree(), "linux", "full")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("--enable-linker=lld", opts)
+        self.assertIn("--disable-lto", opts)
+
+    def test_positive_windows_full_lane_and_artifact_lane_have_no_linker(self):
+        for os_name, lane in (("windows", "full"), ("linux", "artifact"), ("windows", "artifact")):
+            with self.subTest(os=os_name, lane=lane):
+                rc, opts, err = merged_mozconfig_options(self.tree(), os_name, lane)
+                self.assertEqual(rc, 0, err)
+                self.assertFalse([o for o in opts if o.startswith("--enable-linker")], opts)
+        rc, opts, _err = merged_mozconfig_options(self.tree(), "windows", "full")
+        self.assertIn("--disable-lto", opts)
+        self.assertIn("--enable-release", opts)
+
+    def test_positive_the_windows_mozconfig_is_rendered_and_registered(self):
+        reg = self.root.ssot()["dotfiles"]["registry"]["portal-mozconfig-windows"]
+        self.assertEqual(reg["target"], f"{TREE}/configs/windows/mozconfig")
+        self.assertOk(self.root.check())
+
+    def test_negative_an_os_mozconfig_without_the_compile_options_fails_the_full_lane(self):
+        self.root.edit(f"{TREE}/configs/windows/mozconfig", 'mios_portal_compile_options=""\n', "")
+        rc, _opts, err = merged_mozconfig_options(self.tree(), "windows", "full")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("mios_portal_compile_options", err)
+
+    def test_negative_lld_back_in_the_shared_full_lane_fails_the_gate_and_the_windows_control(self):
+        self.root.edit("usr/share/mios/theme/templates/portal-lane-full.mozconfig.tmpl",
+                       "ac_add_options --disable-lto\n", "ac_add_options --disable-lto\nac_add_options --enable-linker=lld\n")
+        self.assertFails(self.root.gate(), "--enable-linker belongs to the Linux mozconfig")
+        self.assertOk(self.root.render("portal-lane-full"))
+        _rc, opts, _err = merged_mozconfig_options(self.tree(), "windows", "full")
+        self.assertIn("--enable-linker=lld", opts)   # the mutant the positive control above rejects
+
+    def test_negative_a_windows_mozconfig_that_names_a_linker_fails_the_gate(self):
+        self.root.edit("usr/share/mios/theme/templates/portal-mozconfig-windows.tmpl",
+                       'mios_portal_compile_options=""', 'mios_portal_compile_options="--enable-linker=lld"')
+        self.assertFails(self.root.gate(), "portal-mozconfig-windows.tmpl: --enable-linker")
+
+    def test_stage_full_lane_ships_both_os_mozconfigs_and_verifies(self):
+        try:
+            import PIL  # noqa: F401
+        except ImportError:
+            self.skipTest("python3-pillow is not installed")
+        versions = self.root.p("versions.txt")
+        with open(versions, "w") as fh:
+            fh.write("firefox_version=158.0\nfirefox_revision=" + "a" * 40 + "\nsurfer_version=1.14.9\n")
+        out = self.root.p("stage")
+        tool = self.root.p("usr/libexec/mios/mios-portal-tree")
+        self.assertOk(self.root.run(tool, "stage", "--out", out, "--versions", versions, "--lane", "full"))
+        for os_name in ("linux", "windows"):
+            self.assertEqual(open(os.path.join(out, "configs", os_name, "mozconfig")).read(),
+                             self.root.read(f"{TREE}/configs/{os_name}/mozconfig"))
+        self.assertOk(self.root.run(tool, "verify-stage", "--stage", os.path.join(out, "mios-portal-stage.json")))
+        # the staged project, as Surfer merges it on each OS
+        merged = {}
+        for os_name in ("linux", "windows"):
+            parts = [os.path.join(out, "configs", "common", "mozconfig"),
+                     os.path.join(out, "configs", os_name, "mozconfig"), os.path.join(out, "mozconfig")]
+            text = "\n\n".join(open(p).read() for p in parts)
+            proc = subprocess.run(["sh", "-c", 'ac_add_options() { for o; do printf "%s\\n" "$o"; done; }\n'
+                                   'mk_add_options() { :; }\n' + text], capture_output=True, text=True, timeout=30)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            merged[os_name] = proc.stdout.split()
+        self.assertIn("--enable-linker=lld", merged["linux"])
+        self.assertNotIn("--enable-linker=lld", merged["windows"])
+
+
+class TestWindowsBackdrop(Case):
+    """Mica/Acrylic for every Windows build: the tree's own mios-portal.js carries them (the native full lane and the
+    repack ship that file), from [desktop.portal.gecko.windows]."""
+
+    PREFS = f"{TREE}/install/browser/defaults/preferences/mios-portal.js"
+
+    def assert_backdrop(self, prefs):
+        win = self.root.ssot()["desktop"]["portal"]["gecko"]["windows"]
+        self.assertIn(f'pref("widget.windows.mica", {str(win["mica"]).lower()});', prefs)
+        self.assertIn(f'pref("widget.windows.mica.toplevel-backdrop", {win["backdrop"]});', prefs)
+
+    def test_positive_the_tree_and_the_installed_copy_carry_the_backdrop(self):
+        self.assert_backdrop(self.root.read(self.PREFS))
+        self.assert_backdrop(self.root.read("usr/lib/mios/portal/browser/defaults/preferences/mios-portal.js"))
+
+    def test_negative_removing_the_mica_pref_from_the_tree_fails(self):
+        self.root.edit("usr/share/mios/theme/templates/portal-prefs.js.tmpl",
+                       'pref("widget.windows.mica", @MIOS:desktop.portal.gecko.windows.mica@);\n', "")
+        self.assertFails(self.root.check(), "portal-prefs")
+        self.assertOk(self.root.render("portal-prefs"))
+        with self.assertRaises(AssertionError):
+            self.assert_backdrop(self.root.read(self.PREFS))
+
+    def test_negative_a_changed_backdrop_reaches_the_tree(self):
+        self.root.edit("usr/share/mios/mios.toml", "backdrop         = 2 ", "backdrop         = 1 ")
+        self.assertFails(self.root.check(), "portal-prefs")
+        self.assertOk(self.root.render("portal-prefs"))
+        self.assertIn('pref("widget.windows.mica.toplevel-backdrop", 1);', self.root.read(self.PREFS))
+
+    def test_negative_a_backdrop_name_fails_the_gate(self):
+        self.root.edit("usr/share/mios/mios.toml", "backdrop         = 2 ", 'backdrop         = "acrylic" ')
+        self.assertFails(self.root.gate(), "backdrop must be 0..3")
 
 
 class TestPortalPage(unittest.TestCase):
