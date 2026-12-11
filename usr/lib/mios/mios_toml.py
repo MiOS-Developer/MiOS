@@ -957,6 +957,8 @@ def get_aliases(dotted_path):
         # consumer reads either spelling. REPO/BOOTSTRAP_REPO matched the default.
         if name == "LOCAL_FORGE_REPO":
             aliases.append("MIOS_LOCAL_FORGE_REPO")
+        elif name == "BOOTSTRAP_REPO":
+            pass  # [bootstrap].bootstrap_repo writes MIOS_BOOTSTRAP_REPO_URL; this key names it (names.rs twin)
         elif name != "NON_ADDRESSABLE":
             aliases.append(f"MIOS_{name}_URL")
 
@@ -1061,6 +1063,8 @@ def get_aliases(dotted_path):
                     aliases.append("MIOS_CRAWL_MIN_CHARS")
                 elif key.startswith("FIRECRAWL_") or key.startswith("CRAWL4AI_"):
                     aliases.append(f"MIOS_{key}")
+            elif service == "FORGE" and key == "IMAGE":
+                pass  # [image.sidecars].forge is MIOS_FORGE_IMAGE's one writer (names.rs twin)
             else:
                 aliases.append(f"MIOS_{service}_{key}")
 

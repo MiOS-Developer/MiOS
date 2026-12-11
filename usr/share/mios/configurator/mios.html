@@ -214,7 +214,7 @@ realm = "MIOS.INTERNAL"
 server = "ipa.mios.internal"
 domain = "mios.internal"
 enroll_principal = "admin"
-otp_file = "/etc/mios/secrets.env"
+otp_file = "${MIOS_REMOTE_GNOME_CREDENTIALS_FILE}"
 otp_key = "MIOS_IPA_OTP"
 [user]
 name = ""
@@ -2291,13 +2291,13 @@ api = "llamacpp"
 health_gate = true
 [nodes.local-llamaswap]
 endpoint = "http://localhost:${MIOS_PORTS_LLM_LIGHT}/v1"
-model = "lfm2:700m"
+model = "${MIOS_MICRO_MODEL}"
 lane = "cpu"
 api = "llamacpp"
 health_gate = true
 [nodes.local-distributed]
 endpoint = "http://127.0.0.1:${MIOS_PORTS_LLM_DISTRIBUTED}/v1"
-model = "mios-distributed"
+model = "${MIOS_LLAMACPP_DISTRIBUTED_MODEL_NAME}"
 lane = "cpu"
 api = "llamacpp"
 health_gate = true
@@ -3004,9 +3004,9 @@ url_key = "antigravity_linux_installer"
 method = "image"
 [ide.agents.state]
 claude = [".claude/", ".claude.json"]
-claude-cloud = [".claude/", ".claude.json"]
+claude-cloud = "${MIOS_IDE_AGENTS_STATE_CLAUDE}"
 codex = [".codex/"]
-codex-cloud = [".codex/"]
+codex-cloud = "${MIOS_IDE_AGENTS_STATE_CODEX}"
 gemini = [".gemini/"]
 copilot = [".copilot/"]
 opencode = [".config/opencode/", ".local/share/opencode/"]
@@ -3830,6 +3830,7 @@ global_menu = true
 compact_height_ratio = 0.618
 ai_sidebar_width_px = 380
 ai_sidebar_peek_px = 6
+autoconfig_file = "mios-zen-autoconfig.cfg"
 [browser.flags.firefox]
 tab = "--new-tab"
 window = "--new-window"
@@ -3874,7 +3875,7 @@ enabled = true
 id = "mios_native"
 name = "MiOS Native Systems"
 description = "Native MiOS terminal, web tools, applications and system operations."
-url = "http://${MIOS_NETWORK_LOOPBACK}:${MIOS_PORTS_MCP}/mcp"
+url = "${MIOS_MCP_GATEWAY_BACKENDS_MCP}"
 [owui.preload_context]
 image_key = "image.sidecars.open_webui"
 patch = "/usr/share/mios/open-webui/patches/preload-context.patch"
@@ -4736,7 +4737,7 @@ binaries = ["/usr/bin/ttyd"]
 [remote.transports.code-server]
 protocol = "http"
 port = "code_server"
-unit = "mios-ide.service"
+unit = "${MIOS_IDE_UNIT}"
 scope = "user"
 provided_by = "ide"
 [remote.device_forwarding]
@@ -5152,7 +5153,6 @@ window_rules = [
 { name = "mios-browser-pip", match = { class = "^(app\\.zen_browser\\.zen|zen|firefox|org\\.mozilla\\.firefox|mios-webshell|mios-portal)$", title = "^(Picture-in-Picture)$" }, float = true, pin = true, keep_aspect_ratio = true, size = "monitor_w*0.236 monitor_w*0.13275", move = "monitor_w*0.75 monitor_h*0.68" },
 { name = "mios-chromium-pip", match = { class = "^(chromium|chromium-browser|Chromium-browser|org\\.chromium\\.Chromium|google-chrome|brave-browser|com\\.brave\\.Browser|microsoft-edge)$", title = "^(Picture in picture)$" }, float = true, pin = true, keep_aspect_ratio = true, size = "monitor_w*0.236 monitor_w*0.13275", move = "monitor_w*0.75 monitor_h*0.68" },
 { name = "mios-browser-dialogs", match = { class = "^(app\\.zen_browser\\.zen|zen|firefox|org\\.mozilla\\.firefox|mios-webshell|mios-portal|org\\.gnome\\.Epiphany)$", title = "^(Library|About .*|Extension: .*|Page Info.*|Downloads|Print.*|Save As.*|Open File.*|Choose .*|Enter name of file.*)$" }, float = true, center = true },
-{ name = "mios-portal", match = { class = "^(mios-portal)$" }, float = true, center = true, size = "window_w window_h" },
 { name = "mios-modal-dialogs", match = { modal = true }, float = true, center = true },
 { name = "mios-file-portals", match = { class = "^(xdg-desktop-portal-gtk|xdg-desktop-portal-gnome|org\\.freedesktop\\.impl\\.portal\\..*)$" }, float = true, center = true },
 { name = "mios-looking-glass", match = { class = "^(looking-glass-client)$" }, float = true, center = true },
@@ -5996,7 +5996,7 @@ wallpaper = ""
 session_dirs = ["/usr/share/wayland-sessions", "/usr/share/xsessions"]
 tuigreet = "/usr/bin/tuigreet"
 tuigreet_args = ["--time", "--asterisks", "--remember", "--remember-user-session"]
-session_cmd = "/usr/bin/mios-gen hyprland-session"
+session_cmd = "${MIOS_USER_UNITS_MIOS_WSL_DESKTOP_SERVICE_SERVICE_EXECSTART}"
 autologin = false
 autologin_user = "mios"
 console_palette = true
@@ -6208,7 +6208,6 @@ keywords = "mios;forge;forgejo;git;gitea;repo;"
 ai_hint = "Desktop entry for the MiOS Forge (Forgejo) service, providing a launcher to open the local Git repository management web interface at http://localhost:{port}/ via the system's default browser."
 [desktop.launchers.mios-svc-guacamole]
 port_key = "guacamole_web"
-path = "/guacamole/"
 title = "MiOS Guacamole"
 generic_name = "Browser Remote Desktop"
 comment = "Open Apache Guacamole at http://localhost:{port}/guacamole/"
@@ -6307,6 +6306,7 @@ source_repo = "${MIOS_URLS_REPO}"
 phase_script = "67-bake-portal.sh"
 home_url = "http://localhost:${MIOS_PORTS_AGENT_PIPE}/"
 newtab_url = "http://localhost:${MIOS_PORTS_AGENT_PIPE}/"
+home_url_windows = ""
 chat_url = "${MIOS_BROWSER_AI_PROVIDER_URL}"
 pipewire_camera = true
 [desktop.portal.gecko.layout]
@@ -6330,12 +6330,19 @@ term_enabled = true
 term_share = 0.382
 term_min_height_px = 160
 term_port_key = "ttyd_bash"
+term_port_key_windows = "ttyd_bash"
 fill_mode_default = false
 fill_key = "Ctrl+Alt+F"
 panel_resizable = true
 uidensity = 1
 hide_window_controls = true
 transparent_content = true
+window_grip_top_px = 3
+window_grip_width_px = 84
+window_grip_height_px = 18
+window_grip_bar_width_px = 42
+window_grip_bar_height_px = 4
+window_grip_bar_opacity_pct = 55
 [desktop.portal.gecko.policies]
 disable_app_update = true
 disable_telemetry = true
@@ -6350,6 +6357,7 @@ page_tools = false
 memories = false
 chat_enabled = true
 web_assistants = true
+builtin_models = false
 search_suggestions = false
 chat_shortcuts = true
 page_chars = 8000
@@ -6414,6 +6422,7 @@ expand_ms = 220
 label_lines = 2
 label_min_font_px = 9
 tooltip_delay_ms = 450
+reorder_idle_ms = 8000
 [desktop.dock.capture.border_glow]
 enabled = true
 color = "#F35C15"
@@ -7074,7 +7083,7 @@ otelcol_ui = "http://localhost:${MIOS_PORTS_OTELCOL_UI}/"
 chrome_cdp = "http://localhost:${MIOS_PORTS_CHROME_CDP}/"
 local_forge_repo = "http://localhost:${MIOS_PORTS_FORGE_HTTP}/mios/mios.git"
 repo = "https://github.com/mios-developer/MiOS.git"
-bootstrap_repo = "https://github.com/mios-developer/mios-bootstrap.git"
+bootstrap_repo = "${MIOS_BOOTSTRAP_REPO_URL}"
 dev_loop_repo = "https://github.com/mios-developer/-dev-loop.git"
 micro_repo = "https://github.com/mios-developer/mios-micro.git"
 non_addressable = ["adguard_dns", "adguard_ui", "agent_pipe", "agent_share", "arbiter", "ceph_dashboard", "mcp_gateway", "cockpit_internal", "crawl4ai", "crawl4ai_internal", "field_live_chat", "firecrawl_internal", "hermes", "llm_heavy", "llm_light", "llm_distributed", "login_db", "node", "pgvector", "pgvector_internal", "chrome_cdp_worker", "cockpit_link", "cpu_node", "daemon_agent", "devpod_agent", "igpu", "win_llm_light", "firecrawl", "forge_ssh", "guacamole_web", "guacd", "headscale", "hermes_dashboard", "llm_igpu", "rpc_igpu", "k3s_api", "mcp", "model_router", "opencode_gateway", "oscontrol", "otelcol_otlp", "piper", "portal_tailnet", "pxe_hub_api", "radosgw", "rdp", "rdp_gnome", "redis", "registry", "registry_internal", "windows_rdp", "ssh_wsl", "ssh", "ssh_ca", "tailnet_https", "ttyd_bash", "ttyd_powershell", "whisper", "open_terminal", "sunshine_https", "sunshine", "sunshine_web", "sunshine_video", "sunshine_control", "sunshine_audio", "sunshine_rtsp", "steam_stream_udp", "steam_remote_play", "steam_stream_tcp", "vnc"]
@@ -7852,7 +7861,7 @@ bootstrap_url = "https://github.com/mios-developer/mios-bootstrap.git"
 bootstrap_branch = "main"
 clone_root = "C:\\"
 [bootstrap.sync]
-mirror_files = ["Get-MiOS.ps1", "LICENSE", "build-mios.ps1", "installation/UNIFY.md", "installation/mios-common.ps1", "installation/mios-common.sh", "installation/mios-install.sh", "installation/mios-install.ps1", "installation/bin/7z.dll", "usr/libexec/mios/user/uid_enforce.py", ".devcontainer/Containerfile", ".claude/settings.json", ".env.mios", "VERSION", "tests/test_getmios_failure_diagnostics.ps1", "tests/test_getmios_web_entry.ps1"]
+mirror_files = ["Get-MiOS.ps1", "LICENSE", "build-mios.ps1", "installation/UNIFY.md", "installation/mios-common.ps1", "installation/mios-common.sh", "installation/mios-install.sh", "installation/mios-install.ps1", "installation/bin/7z.dll", "usr/libexec/mios/user/uid_enforce.py", ".devcontainer/Containerfile", ".claude/settings.json", ".env.mios", "VERSION", "tests/test_getmios_failure_diagnostics.ps1", "tests/test_getmios_web_entry.ps1", "src/mios-portal/install/mios-autoconfig.cfg"]
 mirror_toml_tables = ["ports", "colors"]
 mirror_toml_keys = ["bootstrap.dev_vm.minimum_cpus", "identity.username", "identity.fullname", "identity.hostname", "identity.default_password", "theme.padding", "theme.scrollbar_state", "bootstrap.windows_install_mode", "network.loopback", "network.bind_all", "network.win_tailscale_ip"]
 not_mirrored = ["bootstrap.sh", "bootstrap.ps1", "README.md", "CLAUDE.md", "AGENTS.md", "GEMINI.md", ".gitignore", ".devcontainer/Dockerfile", ".devcontainer/devcontainer.json", ".editorconfig", ".gitattributes", "installation/README.md", "llms.txt", "system-prompt.md", "usr/share/mios/names.generated.txt", "usr/share/mios/referenced_names.txt"]
@@ -7939,7 +7948,6 @@ store_dir = "/var/lib/mios/wsl-kernel"
 build_lock = "~/.cache/mios-fleet-build.lock"
 lock_retry_seconds = 120
 jobs = 0
-device_alias = "/dev/dri/igpu"
 udev_rule = "/run/udev/rules.d/71-mios-wsl-kms.rules"
 load_unit = "mios-wsl-kms.service"
 desktop_unit = "mios-wsl-desktop.service"
@@ -8044,7 +8052,7 @@ greetd_sha256 = "1cc5e065a2241216c937589e668c9fcbd3e00aa1ccccd58879264be2504cc14
 greetd_source_revision = "08efe60feceea8c81f9571c666880ff1e1c2e3ff"
 systemd_run = "/usr/bin/systemd-run"
 tuigreet = "/usr/bin/tuigreet"
-worker = "/usr/bin/miosd"
+worker = "${MIOS_TERMINAL_SESSIONS_PROGRAM}"
 pam_service = "mios-remote-login"
 greeter_pam_service = "mios-remote-greeter"
 pam_environment = "/usr/share/mios/pam/remote-login.conf"
@@ -8615,7 +8623,7 @@ max_seq_len = 2048
 warmup_ratio = 0.03
 grad_checkpointing = true
 teacher_endpoint = "http://localhost:${MIOS_PORTS_LLM_LIGHT}"
-pipe_url = "http://127.0.0.1:${MIOS_PORTS_AGENT_PIPE}"
+pipe_url = "${MIOS_MCP_GATEWAY_PORTAL}"
 seeds_per_capability = 4
 include_knowledge = true
 dataset_path = "/var/lib/mios/finetune/refiner-sft.jsonl"
@@ -8727,7 +8735,7 @@ automount_idle_timeout_s = 600
 [storage.shared]
 services = []
 [storage.shared.folders]
-pgvector = "/var/lib/mios/pgvector"
+pgvector = "${MIOS_PGVECTOR_DATA_DIR}"
 forge = "/srv/mios/forge"
 open-webui = "/var/lib/mios/open-webui"
 [storage.ledger]
@@ -9193,7 +9201,6 @@ size_mb = 128
 [field.image]
 size_mb = 14800
 repo_mb = 2048
-label = "MiOS-Field"
 ventoy_version = "1.1.19"
 ventoy_url = "https://github.com/ventoy/Ventoy/releases/download"
 ventoy_sha256 = "7eaa775fc5ecaef75ee81b5f0e98c976560db8e1d4032190ea8d70144da1e4a9"
@@ -9528,8 +9535,6 @@ key_file = "/var/lib/mios/ssh-ca/mios-host-ca"
 host_key_file = "/etc/ssh/ssh_host_ed25519_key.pub"
 host_cert_file = "/etc/ssh/ssh_host_ed25519_key-cert.pub"
 sshd_dropin = "/etc/ssh/sshd_config.d/25-mios-host-cert.conf"
-known_hosts_file = "/etc/ssh/ssh_known_hosts"
-ssh_config_dropin = "/etc/ssh/ssh_config.d/40-mios-mesh.conf"
 hostname_glob = "*"
 trusted_tags = ["tag:mios"]
 validity_s = 604800
@@ -9538,7 +9543,6 @@ max_header_bytes = 8192
 max_body_bytes = 16384
 read_timeout_s = 10
 [ssh.mesh]
-known_hosts_file = "/etc/ssh/ssh_known_hosts"
 ssh_config_dropin = "/etc/ssh/ssh_config.d/40-mios-mesh.conf"
 hosts = []
 key_type = "ed25519"

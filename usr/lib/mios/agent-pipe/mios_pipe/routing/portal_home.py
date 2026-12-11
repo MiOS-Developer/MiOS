@@ -44,6 +44,26 @@ def _text(value: Any, limit: int = _MAX_TEXT) -> str:
     return value[:limit] if isinstance(value, str) else ""
 
 
+def _program(merged: Json, value: Any) -> str:
+    """An executable path from the SSOT, "" when it is not one. A value that names another key
+    (`${MIOS_*}`) is resolved from `merged` first, and the RESOLVED value must be an absolute
+    path of plain text: a reference to nothing, a composed reference, a relative name or a control character is refused."""
+    text = _text(value, 256)
+    if "${" in text:
+        # Like the Rust readers: only a value that is wholly ONE reference resolves;
+        # a composed one (`${X}/../sh`) is refused before expansion.
+        if not re.fullmatch(r"\$\{MIOS_[A-Z0-9_]+\}", text):
+            return ""
+        import mios_toml
+        try:
+            text = mios_toml.expand_refs(merged, text)
+        except mios_toml.LayerError:
+            return ""
+    if not text.startswith("/") or any(ch < " " or ch == "\x7f" for ch in text):
+        return ""
+    return text
+
+
 def _name(value: Any) -> str:
     s = _text(value, 253).rstrip(".")
     return s if _NAME.fullmatch(s) else ""
@@ -613,7 +633,7 @@ async def desktop_facts(facts: Json, host_name: str, merged: Json, timeout: floa
         return None
     if host.get("role") == "device":
         return nanokvm_desktops(facts, host)
-    miosd = _text(_table(merged, "terminal", "sessions").get("program"), 256)
+    miosd = _program(merged, _table(merged, "terminal", "sessions").get("program"))
     out: Json = {"object": DESKTOPS_OBJECT, "host": host["name"], "state": "ok", "detail": "", "catalogue": None,
                  "targets": [], "windows": None}
     rc, raw = await run([miosd, "remote-session", "catalogue", "--root", _TREE], timeout) if miosd else (-1, b"")
