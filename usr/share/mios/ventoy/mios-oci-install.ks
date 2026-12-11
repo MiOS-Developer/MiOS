@@ -1,5 +1,5 @@
 # AI-hint: Path-B OFFLINE immutable-bootc Anaconda kickstart -- its %post mounts the MiOS-Repo brain partition and finally calls the real tools/install.sh (role bootc-baremetal-disk-installer), which runs `bootc install to-disk --transport oci-archive` from the staged /mnt/mios-repo/mios-latest.tar (zero-network). This deploys the REAL immutable ghcr.io/mios-dev/mios image, unlike the sibling mutable-Fedora mios-kickstart.cfg (that stays a separate deploy MODE). No clearpart/%packages here on purpose: the OS is laid down by bootc, not by an Anaconda package transaction.
-# AI-related: tools/install.sh, usr/libexec/mios/mios-stage-oci-archive, cat/loopback.cfg, usr/share/mios/ventoy/mios-kickstart.cfg, usr/share/mios/ventoy/ventoy.json, usr/share/mios/mios.toml [cat.repo_partition], automation/98-drift-checks.sh (checks 81/85/88)
+# AI-related: tools/install.sh, usr/libexec/mios/mios-stage-oci-archive, cat/loopback.cfg, usr/share/mios/ventoy/mios-kickstart.cfg, usr/share/mios/ventoy/ventoy.json, usr/share/mios/mios.toml [field.repo_partition] [field.data_partition], automation/98-drift-checks.sh (checks 81/85/88)
 
 # Non-interactive text install. Booted by cat/loopback.cfg's "Install MiOS from OCI
 # archive" entry via `rd.live.image inst.ks=hd:LABEL=MiOS-Repo:/ventoy/mios-oci-install.ks`,
@@ -18,9 +18,10 @@ reboot
 %post --nochroot --log=/var/log/mios-oci-install.log --erroronfail
 set -euo pipefail
 
-# SSOT: mios.toml [cat.repo_partition].label / the tools/install.sh default archive.
+# SSOT: mios.toml [field.repo_partition].label. The archive is resolved by
+# tools/install.sh: MiOS-Data [field.data_partition].image_archive first, then the
+# legacy MiOS-Repo path that media staged before that key still carry.
 REPO_LABEL="MiOS-Repo"
-OCI_ARCHIVE="/mnt/mios-repo/mios-latest.tar"
 
 echo "[mios-oci-install] Path-B offline immutable install starting..."
 
@@ -56,11 +57,9 @@ if [ -z "$installer" ]; then
     exit 1
 fi
 
-# 3. Confirm the zero-network source of the immutable image is present.
-if [ ! -f "$OCI_ARCHIVE" ]; then
-    echo "[mios-oci-install] FATAL: staged oci-archive $OCI_ARCHIVE missing (produce it with 'just oci-archive' + the USB stager)." >&2
-    exit 1
-fi
+# 3. The zero-network source of the immutable image: tools/install.sh mounts MiOS-Data
+#    and finds [field.data_partition].image_archive there, else the legacy
+#    /mnt/mios-repo/mios-latest.tar, and stops by name when neither exists.
 
 # 4. Auto-select the first FIXED (non-removable, RM=0) disk as the install target;
 #    the boot USB is removable (RM=1) and loop devices are TYPE=loop, so both are
@@ -71,14 +70,14 @@ if [ -z "$target" ]; then
     exit 1
 fi
 
-echo "[mios-oci-install] installer=$installer target=$target archive=$OCI_ARCHIVE"
+echo "[mios-oci-install] installer=$installer target=$target"
 
 # 5. Hand off to the genuine offline installer. tools/install.sh runs:
 #      bootc install to-disk --target-no-signature-verification \
-#        --source-imgref "oci-archive:$OCI_ARCHIVE" "$target"
+#        --source-imgref "oci-archive:<resolved archive>" "$target"
 #    i.e. the immutable --transport oci-archive path, fully offline. Its interactive
 #    'Type YES to proceed' confirm gate is satisfied by the piped 'YES'.
-echo "YES" | bash "$installer" --target-disk "$target" --oci-archive "$OCI_ARCHIVE"
+echo "YES" | bash "$installer" --target-disk "$target"
 
 echo "[mios-oci-install] Immutable bootc install complete; rebooting into MiOS."
 %end

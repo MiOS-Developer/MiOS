@@ -37,6 +37,13 @@ fn regen_and_diff(
     if !committed.exists() {
         return Verdict::Fail(format!("Target artifact missing: {}", target));
     }
+    // An all-empty projection matches an all-empty render byte for byte, yet
+    // nothing was compared: zero non-empty committed files is could-not-run.
+    if content_files(&committed) == 0 {
+        return Verdict::Fail(format!(
+            "{target}: no non-empty committed projection file to compare, so drift is unverifiable"
+        ));
+    }
 
     let scratch = std::env::temp_dir().join(format!("mios-drift-{}", std::process::id()));
     let _ = fs::remove_dir_all(&scratch);
@@ -125,6 +132,21 @@ fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Committed projection files (the file itself, or the files directly under the
+/// directory, as diff_tree compares them) whose content is not blank.
+fn content_files(committed: &Path) -> usize {
+    let blank = |p: &Path| fs::read(p).map_or(true, |b| b.iter().all(u8::is_ascii_whitespace));
+    if committed.is_file() {
+        return usize::from(!blank(committed));
+    }
+    fs::read_dir(committed).map_or(0, |entries| {
+        entries
+            .flatten()
+            .filter(|e| e.path().is_file() && !blank(&e.path()))
+            .count()
+    })
 }
 
 /// Names that differ in content. Line endings are normalised: a Windows checkout
@@ -381,6 +403,22 @@ mod tests {
         });
         assert!(matches!(verdict, Verdict::Fail(ref text) if text.contains("restore a failed")));
         assert_eq!(fs::read(root.path().join("b")).unwrap(), b"second");
+    }
+
+    #[test]
+    fn an_all_empty_projection_is_not_a_match() {
+        let (root, ctx) = native_fixture();
+        fs::create_dir_all(root.path().join("out")).unwrap();
+        fs::write(root.path().join("out/00.toml"), b"").unwrap();
+        fs::write(root.path().join("render.sh"), b"").unwrap();
+        let verdict = regen_and_diff_shell(&ctx, "render.sh", "OUT_DIR", "out");
+        assert!(
+            matches!(verdict, Verdict::Fail(ref t) if t.contains("no non-empty committed projection")),
+            "{verdict:?}"
+        );
+        fs::write(root.path().join("out/00.toml"), b"kargs = [\"quiet\"]\n").unwrap();
+        let verdict = regen_and_diff_shell(&ctx, "render.sh", "OUT_DIR", "out");
+        assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
     }
 
     #[test]
