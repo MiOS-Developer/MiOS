@@ -1,4 +1,4 @@
-// AI-hint: MiOS Portal desktop launch options: turns the [remote.sessions] targets `miosd remote-session resolve` returns (or, without the catalogue, `mios-rdp windows-sessions` options) into ordered open actions -- the client's default app (rdp://, moonlight://, steam://), a generated .rdp file, or a Guacamole browser stream -- with the stream first, the console reconnect next and any option that disconnects someone last, behind its warning; and the host's IDE (code-server) tile.
+// AI-hint: MiOS Portal desktop launch options: turns the [remote.sessions] targets `miosd remote-session resolve` returns (or, without the catalogue, `mios-rdp windows-sessions` options) into ordered open actions -- the client's default app (rdp://, moonlight://, steam://), a generated .rdp file, or a Guacamole browser stream, or a [nanokvm] device's own https pages (its AI Mode and the NanoKVM viewer) -- with the stream first, the console reconnect next and any option that disconnects someone last, behind its warning; and the host's IDE (code-server) tile.
 // AI-related: /usr/lib/mios/ts/portal/facts.ts, /usr/lib/mios/ts/portal/render.ts, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, /usr/libexec/mios/mios-rdp, /usr/share/mios/mios.toml [remote.sessions] [windows.remote]
 // AI-functions: appLabel, rdpFilename, deliveryChoices, desktopOptions, filterDelivery, ideTiles
 
@@ -44,6 +44,8 @@ function targetActions(host: string, t: Target): DesktopAction[] {
     const peerDesktop = /^https:\/\/[^\s/#]+\/#\/@[A-Za-z0-9-]+\/desktops$/.test(browser);
     out.push({ kind: "browser", label: peerDesktop ? "Open on host Portal" : "Browser stream", href: browser, file: "", filename: "" });
   }
+  const web = /^https:\/\/[^\s]+$/i.test(String(t.web || "")) ? safeUri(t.web) : "";
+  if (web) out.push({ kind: "web", label: String(t.label || "Open"), href: web, file: "", filename: "" });
   return out;
 }
 
@@ -172,9 +174,12 @@ export function ideTiles(facts: DesktopFacts): IdeTile[] {
   return out;
 }
 
-/** Keep only the actions a delivery choice admits: app = app URIs and .rdp files, browser = browser streams. */
+/**
+ * Keep only the actions a delivery choice admits: app = app URIs and .rdp files, browser = browser streams. A device's
+ * own web page (kind web) has no app to open in, so every choice keeps it.
+ */
 export function filterDelivery(view: DesktopView, delivery: string): DesktopOption[] {
-  const keep = (a: DesktopAction) => delivery === "both" || (delivery === "browser" ? a.kind === "browser" : a.kind !== "browser");
+  const keep = (a: DesktopAction) => delivery === "both" || a.kind === "web" || (delivery === "browser" ? a.kind === "browser" : a.kind !== "browser");
   return view.options
     .map((o) => ({ ...o, actions: o.actions.filter(keep) }))
     .filter((o) => o.actions.length > 0);

@@ -1152,7 +1152,7 @@ fn install(cfg: &Config, root: &Path, o: &Opts) -> Res<serde_json::Value> {
     )
 }
 
-/// The runtime udev rule naming the vkms card with [wsl2.kernel].device_alias.
+/// The runtime udev rule naming the vkms card with [desktop.hyprland.hardware_profiles.igpu].device (wsl_kms::DEVICE_ALIAS_KEY).
 pub fn udev_rule(cfg: &Config) -> String {
     format!(
         "# Written by `mios-gen wsl-kernel load` from /usr/share/mios/mios.toml [wsl2.kernel] -- runtime only, WSL guests only.\n\

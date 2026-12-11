@@ -258,15 +258,16 @@ function Ensure-MiosBootstrapRepo {
         [string]$ZipUrl = '',
         [string]$SentinelFile = 'field\autounattend\Build-MiOSXboxISO.ps1'
     )
-    # Clone URL: [bootstrap].bootstrap_repo, the key $Script:MiosBootstrapUrl reads, with the
-    # script's -RepoUrl as the fallback. Checkout directory: the script's -RepoDir, else the
+    # Clone URL: [bootstrap].bootstrap_repo, declared there as written ([urls].bootstrap_repo only
+    # names it with a ${...} reference this lexical reader does not resolve), with the script's
+    # -RepoUrl as the fallback. Checkout directory: the script's -RepoDir, else the
     # canonical Get-MiosWindowsBootstrapRoot. The URL and the directory are separate values:
     # a URL must never become the `git clone` target.
     if (-not $CloneUrl) {
         $CloneUrl = [string]$RepoUrl
         if (Get-Command Get-MiosTomlValue -ErrorAction SilentlyContinue) {
             $cfgRepo = [string](Get-MiosTomlValue -Section 'bootstrap' -Key 'bootstrap_repo' -Default $CloneUrl)
-            if ($cfgRepo) { $CloneUrl = $cfgRepo }
+            if ($cfgRepo -and $cfgRepo -notmatch '\$\{') { $CloneUrl = $cfgRepo }
         }
     }
     if (-not $TargetDir) { $TargetDir = [string]$RepoDir }
