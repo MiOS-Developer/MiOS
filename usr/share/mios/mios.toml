@@ -776,7 +776,7 @@ WantedBy = "multi-user.target"
 # any user manager starts (so the operator's mios-wsl-desktop.service finds it). Skipped, with the
 # missing step logged, while nothing is installed for this kernel or [wsl2].kms = "none".
 [units."mios-wsl-kms.service".Unit]
-comment = "# AI-hint: Loads the MiOS-built vkms modules for the running WSL kernel ([wsl2.kernel]) and writes the udev rule that names the virtual KMS card with [wsl2.kernel].device_alias, so the operator's headless MiOS desktop (mios-wsl-desktop.service) has its DRM device on MiOS-DEV. WSL guests only.\n# AI-related: usr/share/mios/mios.toml, tools/native/mios-gen/src/wsl_kernel.rs, usr/lib/systemd/user/mios-wsl-desktop.service"
+comment = "# AI-hint: Loads the MiOS-built vkms modules for the running WSL kernel ([wsl2.kernel]) and writes the udev rule that names the virtual KMS card with [desktop.hyprland.hardware_profiles.igpu].device, so the operator's headless MiOS desktop (mios-wsl-desktop.service) has its DRM device on MiOS-DEV. WSL guests only.\n# AI-related: usr/share/mios/mios.toml, tools/native/mios-gen/src/wsl_kernel.rs, usr/lib/systemd/user/mios-wsl-desktop.service"
 Description = "MiOS WSL KMS: load the vkms build for the running WSL kernel and name its card ([wsl2.kernel])"
 Documentation = "file:///usr/share/doc/mios/wsl-kms.md"
 ConditionVirtualization = "wsl"
@@ -4463,14 +4463,14 @@ api         = "llamacpp"
 health_gate = true             # inert until the gated mios-llm-heavy.service is enabled + reachable
 [nodes.local-llamaswap]
 endpoint    = "http://localhost:${MIOS_PORTS_LLM_LIGHT}/v1"
-model       = "lfm2:700m"      # [ai].micro_model, resident in the light lane (mios-agent-cpu is the CPU lane's)
+model       = "${MIOS_MICRO_MODEL}"   # [ai].micro_model, resident in the light lane (mios-agent-cpu is the CPU lane's)
 lane        = "cpu"            # llama.cpp serving lane, not the dGPU semaphore
 api         = "llamacpp"       # /slots KV-paging, no tool_choice=required
 health_gate = true             # inert until GGUFs are provisioned + the lane is up
 
 [nodes.local-distributed]
 endpoint = "http://127.0.0.1:${MIOS_PORTS_LLM_DISTRIBUTED}/v1"
-model = "mios-distributed"
+model = "${MIOS_LLAMACPP_DISTRIBUTED_MODEL_NAME}"   # [llamacpp.distributed].model_name, the alias the lane serves
 lane = "cpu"
 api = "llamacpp"
 health_gate = true             # joins only after proof-gated native RPC serving succeeds
@@ -5505,9 +5505,9 @@ zcode = { method = "image" }
 # start). They live in the IDE home, the IDE service's user volume, so a sign-in survives a rebuild.
 [ide.agents.state]
 claude = [".claude/", ".claude.json"]
-claude-cloud = [".claude/", ".claude.json"]
+claude-cloud = "${MIOS_IDE_AGENTS_STATE_CLAUDE}"   # the claude CLI: the same sign-in files
 codex = [".codex/"]
-codex-cloud = [".codex/"]
+codex-cloud = "${MIOS_IDE_AGENTS_STATE_CODEX}"     # the codex CLI: the same sign-in files
 gemini = [".gemini/"]
 copilot = [".copilot/"]
 opencode = [".config/opencode/", ".local/share/opencode/"]
@@ -8752,7 +8752,7 @@ enabled = true
 id = "mios_native"
 name = "MiOS Native Systems"
 description = "Native MiOS terminal, web tools, applications and system operations."
-url = "http://${MIOS_NETWORK_LOOPBACK}:${MIOS_PORTS_MCP}/mcp"
+url = "${MIOS_MCP_GATEWAY_BACKENDS_MCP}"   # the machine's one loopback MCP endpoint ([mcp.gateway.backends].mcp)
 
 [owui.preload_context]
 # MiOS tracks the latest upstream release. The patch follows the Open WebUI image the
@@ -10192,7 +10192,7 @@ binaries    = ["/usr/bin/ttyd"]
 [remote.transports.code-server]
 protocol    = "http"
 port        = "code_server"
-unit        = "mios-ide.service"
+unit        = "${MIOS_IDE_UNIT}"   # the IDE's own unit, declared once as [ide].unit
 scope       = "user"
 provided_by = "ide"
 
@@ -12185,7 +12185,6 @@ window_rules = [
   { name = "mios-browser-pip", match = { class = "^(app\\.zen_browser\\.zen|zen|firefox|org\\.mozilla\\.firefox|mios-webshell|mios-portal)$", title = "^(Picture-in-Picture)$" }, float = true, pin = true, keep_aspect_ratio = true, size = "monitor_w*0.236 monitor_w*0.13275", move = "monitor_w*0.75 monitor_h*0.68" },
   { name = "mios-chromium-pip", match = { class = "^(chromium|chromium-browser|Chromium-browser|org\\.chromium\\.Chromium|google-chrome|brave-browser|com\\.brave\\.Browser|microsoft-edge)$", title = "^(Picture in picture)$" }, float = true, pin = true, keep_aspect_ratio = true, size = "monitor_w*0.236 monitor_w*0.13275", move = "monitor_w*0.75 monitor_h*0.68" },
   { name = "mios-browser-dialogs", match = { class = "^(app\\.zen_browser\\.zen|zen|firefox|org\\.mozilla\\.firefox|mios-webshell|mios-portal|org\\.gnome\\.Epiphany)$", title = "^(Library|About .*|Extension: .*|Page Info.*|Downloads|Print.*|Save As.*|Open File.*|Choose .*|Enter name of file.*)$" }, float = true, center = true },
-  { name = "mios-portal", match = { class = "^(mios-portal)$" }, float = true, center = true, size = "window_w window_h" },  # keep the [desktop.portal] size it requests (overrides mios-placement)
   { name = "mios-modal-dialogs", match = { modal = true }, float = true, center = true },
   { name = "mios-file-portals", match = { class = "^(xdg-desktop-portal-gtk|xdg-desktop-portal-gnome|org\\.freedesktop\\.impl\\.portal\\..*)$" }, float = true, center = true },
   # Looking Glass (MiOS-Xbox): floats centred at the placement size (the mios-placement rule sizes it;
@@ -13908,7 +13907,7 @@ otelcol_ui         = "http://localhost:${MIOS_PORTS_OTELCOL_UI}/"
 chrome_cdp         = "http://localhost:${MIOS_PORTS_CHROME_CDP}/"
 local_forge_repo   = "http://localhost:${MIOS_PORTS_FORGE_HTTP}/mios/mios.git"
 repo               = "https://github.com/mios-developer/MiOS.git"
-bootstrap_repo     = "https://github.com/mios-developer/mios-bootstrap.git"
+bootstrap_repo     = "${MIOS_BOOTSTRAP_REPO_URL}"   # [bootstrap].bootstrap_repo, which the installers read as written
 dev_loop_repo      = "https://github.com/mios-developer/-dev-loop.git"        # the engineering-loop plugin repo
 micro_repo         = "https://github.com/mios-developer/mios-micro.git"       # the resident miniature model's sources
 
@@ -14769,7 +14768,7 @@ domain = "mios.internal"
 enroll_principal = "admin"
 # The one-time password is a credential, so the SSOT carries a POINTER to it.
 # A value here is committed to git and projected into a 0644 file (task_987).
-otp_file = "/etc/mios/secrets.env"
+otp_file = "${MIOS_REMOTE_GNOME_CREDENTIALS_FILE}"   # the machine's one root-only secrets file (Law 11), declared once
 otp_key = "MIOS_IPA_OTP"
 
 [cockpit]
@@ -15549,8 +15548,8 @@ kms                  = "vkms"       # the KMS device MiOS-DEV's MiOS (Hyprland) 
 #     operator's OK at install, never automatic.
 # Builds run as the operator in a rootless, network-less builder container under build_lock
 # (`flock`; busy = exit 75, --wait retries every lock_retry_seconds); install / load / remove
-# are explicit root commands. The card gets device_alias (the default hardware profile's
-# device, [desktop.hyprland.hardware_profiles.igpu].device) from a runtime udev rule, and
+# are explicit root commands. The card gets the default hardware profile's device,
+# [desktop.hyprland.hardware_profiles.igpu].device, as its alias from a runtime udev rule, and
 # the operator's user unit desktop_unit starts the MiOS session headless on it.
 # Verbs: `mios-gen wsl-kernel plan|build|install|load|loadable|ready|status|remove`
 # (tools/native/mios-gen/src/wsl_kernel.rs); the availability report reads the same state
@@ -15575,7 +15574,8 @@ store_dir           = "/var/lib/mios/wsl-kernel"   # root-owned installed builds
 build_lock          = "~/.cache/mios-fleet-build.lock"   # the fleet's heavy-build lock ("~/" = the builder's home)
 lock_retry_seconds  = 120
 jobs                = 0             # make -j; 0 = every CPU of the builder
-device_alias        = "/dev/dri/igpu"   # = [desktop.hyprland.hardware_profiles.igpu].device: the default profile opens the vkms card
+# The card is named [desktop.hyprland.hardware_profiles.igpu].device (the device the default profile opens);
+# wsl_kms.rs reads it there, so the alias is not declared a second time here.
 udev_rule           = "/run/udev/rules.d/71-mios-wsl-kms.rules"
 load_unit           = "mios-wsl-kms.service"
 desktop_unit        = "mios-wsl-desktop.service"
@@ -15771,7 +15771,7 @@ greetd_sha256 = "1cc5e065a2241216c937589e668c9fcbd3e00aa1ccccd58879264be2504cc14
 greetd_source_revision = "08efe60feceea8c81f9571c666880ff1e1c2e3ff"
 systemd_run = "/usr/bin/systemd-run"
 tuigreet = "/usr/bin/tuigreet"
-worker = "/usr/bin/miosd"
+worker = "${MIOS_TERMINAL_SESSIONS_PROGRAM}"   # the installed miosd; readers resolve it, then validate the resolved path
 pam_service = "mios-remote-login"
 greeter_pam_service = "mios-remote-greeter"
 pam_environment = "/usr/share/mios/pam/remote-login.conf"
@@ -16432,7 +16432,7 @@ wallpaper           = ""                                    # optional image pat
 session_dirs        = ["/usr/share/wayland-sessions", "/usr/share/xsessions"]  # passed to both greeters (tuigreet --sessions, glass session list)
 tuigreet            = "/usr/bin/tuigreet"                   # the real tuigreet binary (NOT the /usr/local/bin/tuigreet helper wrapper)
 tuigreet_args       = ["--time", "--asterisks", "--remember", "--remember-user-session"]  # flags before --sessions/--cmd, same as the live config
-session_cmd = "/usr/bin/mios-gen hyprland-session"  # Boot profile selects the GPU.
+session_cmd = "${MIOS_USER_UNITS_MIOS_WSL_DESKTOP_SERVICE_SERVICE_EXECSTART}"  # the command mios-wsl-desktop.service starts too (mios-gen hyprland-session); boot profile selects the GPU
 autologin           = false                                 # true = greetd [initial_session] starts session_cmd for autologin_user once per boot, skipping the greeter
 autologin_user      = "mios"                                # read only when autologin = true
 console_palette     = true                                  # paint the greeter VT with [colors].ansi_* (terminal::console) before tuigreet draws
@@ -17963,7 +17963,7 @@ warmup_ratio    = 0.03
 grad_checkpointing = true              # saves memory; set false if a custom-op base breaks in backward
 
 teacher_endpoint     = "http://localhost:${MIOS_PORTS_LLM_LIGHT}"   # mios-llm-light (ALL llama.cpp)
-pipe_url             = "http://127.0.0.1:${MIOS_PORTS_AGENT_PIPE}"
+pipe_url             = "${MIOS_MCP_GATEWAY_PORTAL}"   # this machine's agent pipe, declared once as [mcp.gateway].portal
 seeds_per_capability = 4               # teacher-generated phrasings per catalog verb
 include_knowledge    = true            # also mine REAL operator queries from the knowledge table
 dataset_path         = "/var/lib/mios/finetune/refiner-sft.jsonl"
@@ -18523,8 +18523,8 @@ automount_idle_timeout_s        = 600    # Unmount idle home dirs after 10 min
 [storage.shared]
 services = []   # of the names below; mios-shared-data@<service>.service lets one machine at a time run each
 
-[storage.shared.folders]
-pgvector   = "/var/lib/mios/pgvector"
+[storage.shared.folders]   # read resolved (mios_toml.resolved_export), so a folder may name the service's own data_dir key
+pgvector   = "${MIOS_PGVECTOR_DATA_DIR}"
 forge      = "/srv/mios/forge"
 open-webui = "/var/lib/mios/open-webui"
 
@@ -20879,7 +20879,8 @@ size_mb            = 128                        # FAT32 needs more than 33; repo
 [field.image]
 size_mb            = 14800
 repo_mb            = 2048
-label              = "MiOS-Field"
+# The Ventoy data partition's label is [field.sysrescue].ar_source_label: the volume this build
+# formats is the one the SystemRescue autorun scanner mounts by that label, so it is declared once.
 ventoy_version     = "1.1.19"
 ventoy_url         = "https://github.com/ventoy/Ventoy/releases/download"
 ventoy_sha256      = "7eaa775fc5ecaef75ee81b5f0e98c976560db8e1d4032190ea8d70144da1e4a9"
@@ -21445,8 +21446,8 @@ key_file          = "/var/lib/mios/ssh-ca/mios-host-ca"
 host_key_file     = "/etc/ssh/ssh_host_ed25519_key.pub"
 host_cert_file    = "/etc/ssh/ssh_host_ed25519_key-cert.pub"
 sshd_dropin       = "/etc/ssh/sshd_config.d/25-mios-host-cert.conf"
-known_hosts_file  = "/etc/ssh/ssh_known_hosts"
-ssh_config_dropin = "/etc/ssh/ssh_config.d/40-mios-mesh.conf"
+# The known_hosts file and ssh_config drop-in the @cert-authority line lands in are
+# [terminal.sessions].known_hosts_file and [ssh.mesh].ssh_config_dropin: one file each.
 hostname_glob     = "*"
 trusted_tags      = ["tag:mios"]
 validity_s        = 604800
@@ -21466,7 +21467,8 @@ read_timeout_s    = 10
 # reaches that sshd through the Windows host's port forward and checks it by that name
 # (HostKeyAlias). No key material is ever printed; root reads secrets.env to retrieve one.
 [ssh.mesh]
-known_hosts_file  = "/etc/ssh/ssh_known_hosts"
+# The managed known_hosts block is written into [terminal.sessions].known_hosts_file, the
+# GlobalKnownHostsFile the web terminal's hop checks: one file, declared there once.
 ssh_config_dropin = "/etc/ssh/ssh_config.d/40-mios-mesh.conf"
 hosts             = []
 key_type          = "ed25519"             # ssh-keygen -t: ed25519 | ecdsa | rsa
@@ -23042,6 +23044,11 @@ phase_script = "67-bake-portal.sh"     # the image phase that installs the artif
 # cloud AI endpoint is reachable from the defaults below.
 home_url     = "http://localhost:${MIOS_PORTS_AGENT_PIPE}/"
 newtab_url   = "http://localhost:${MIOS_PORTS_AGENT_PIPE}/"
+# The Portal app on Windows reaches MiOS-DEV's agent-pipe through the WSL relay, so agent-pipe cannot tell who is
+# asking: its local listener refuses ("this account may not use the MiOS tools here") or the relay hangs. On Windows
+# the pages are the tailnet Portal, which asks for the Portal login (https://portal.<tailnet>.ts.net/, a host value:
+# set it in /etc/mios/mios.toml). Empty = the Windows build's own default homepage when that is https, else home_url.
+home_url_windows   = ""
 # The sidebar embeds the web UI; native inference uses [ai].endpoint separately.
 chat_url     = "${MIOS_BROWSER_AI_PROVIDER_URL}"
 # WebRTC camera pickers enumerate PipeWire cameras (camera portal), which includes MiOS RDP remote
@@ -23080,13 +23087,19 @@ term_enabled         = true             # a terminal panel along the bottom edge
 term_share           = 0.382            # its height, as a share of the window's (the golden split, as the chat below the page)
 term_min_height_px   = 160              # it keeps a few rows of text in a low window
 term_port_key        = "ttyd_bash"      # the [ports] key of the web terminal it shows, through the Portal's own terminal page (the Portal login is its login)
-term_port_key_windows = "ttyd_powershell" # the same on Windows (the Windows Portal App, [browser.zen].autoconfig_file): the PowerShell terminal
+term_port_key_windows = "ttyd_bash"  # the same on Windows (the Windows Portal App): MiOS-DEV's shell; nothing serves ttyd_powershell behind the tailnet Portal yet
 fill_mode_default    = false            # true: a new window starts in fill mode -- the page fills the window and every panel floats over it, shown at its edge; the person's choice is kept after that
 fill_key             = "Ctrl+Alt+F"     # turns fill mode on and off; also in the tab panel's footer
 panel_resizable      = true             # a panel is resized by dragging its inner edge (a strip [theme.shell].inset_px wide), pinned or floating: never under its *_min_* size, the page keeps panel_page_min_px (panel_min_height_px upright); it snaps to the golden split and the window halves within 2 x edge_margin_px, a double click gives the golden split back, and the size is kept (mios.portal.size.*)
 uidensity            = 1                # browser.uidensity: 1 = compact
 hide_window_controls = true             # mios.portal.hide-window-controls: window controls are the shell's
 transparent_content  = true             # browser.tabs.allow_transparent_browser: pages composite over the glass
+window_grip_top_px   = 3                # the MiOS Portal build on Windows is frameless: a grip this far below the window's top edge moves it
+window_grip_width_px = 84               # the grip's size (also where the window can be dragged)
+window_grip_height_px = 18
+window_grip_bar_width_px = 42           # the bar drawn in it
+window_grip_bar_height_px = 4
+window_grip_bar_opacity_pct = 55        # the bar is [colors].fg at this opacity
 
 # Enterprise policies (distribution/policies.json). The image is the updater.
 [desktop.portal.gecko.policies]
@@ -23096,7 +23109,7 @@ disable_studies           = true
 disable_pocket            = true
 disable_feedback          = true
 disable_default_check     = true        # DontCheckDefaultBrowser
-disable_firefox_accounts  = true        # no Mozilla account / sync cloud
+disable_firefox_accounts  = true        # no Mozilla account / sync cloud, except for a person who has builtin_models on
 
 # The browser's AI features. MiOS AI ([ai].endpoint) does all of them and nothing is downloaded or asked outside (Law 5).
 # true = on until the person turns it off in the browser's settings.
@@ -23105,7 +23118,8 @@ smart_window       = true               # browser.smartwindow.enabled: the chat 
 page_tools         = false              # true: the chat itself may read open pages and tabs. That makes a question so long that a processor needs many minutes
 memories           = false              # browser.smartwindow.memories.*: learns from chats and visited pages, which keeps MiOS AI busy
 chat_enabled       = true               # browser.ml.chat.enabled
-web_assistants     = true               # the chat bar's menu also offers the assistants on the web that the browser knows. One is contacted when the person chooses it
+web_assistants     = true               # the Smart Window's menu also offers the assistants on the web that the browser knows. One is contacted when the person asks it something
+builtin_models     = false              # true: the menu also offers the browser's own models (Gemini, Qwen, Mistral). They answer in the chat itself, through Mozilla, for who signs in there and accepts its terms. A person's own mios.toml decides
 search_suggestions = false              # browser.search.suggest.enabled: true sends what is typed into the chat to the search engine, letter by letter
 chat_shortcuts     = true               # browser.ml.chat.shortcuts: questions about a selection or a page
 page_chars         = 8000               # "Summarize page": so much text of the page goes with the question
@@ -23161,8 +23175,7 @@ keywords = "mios;forge;forgejo;git;gitea;repo;"
 ai_hint = "Desktop entry for the MiOS Forge (Forgejo) service, providing a launcher to open the local Git repository management web interface at http://localhost:{port}/ via the system's default browser."
 
 [desktop.launchers.mios-svc-guacamole]
-port_key = "guacamole_web"
-path = "/guacamole/"
+port_key = "guacamole_web"   # its page (/guacamole/) is [portal.home.app_paths].guacamole_web, declared once
 title = "MiOS Guacamole"
 generic_name = "Browser Remote Desktop"
 comment = "Open Apache Guacamole at http://localhost:{port}/guacamole/"
@@ -23664,9 +23677,7 @@ unit = [
     "tests/test-greenboot-hardware-degrade.sh",
     "tests/test-attest-server.sh",
     "tests/test-audio-stream-whisper.py",
-    "tests/test-audio-stream-whisper.sh",
     "tests/test-audio-tts-piper.py",
-    "tests/test-audio-tts-piper.sh",
     "tests/test-hardware-fallback.sh",
     "tests/test-mesh-distributor.py",
     "tests/test-task-failover.py",
@@ -23957,7 +23968,6 @@ unit = [
     "tests/test-hypr3d-stills.py",
     "tests/test-hypr3d-edge-quality.py",
     "tests/test-hypr3d-retina-spawn.py",
-    "tests/test-hypr3d-spawn.py",
     "tests/test-hypr3d-crt.py",
     "tests/test-hypr3d-controller.py",
     "tests/test-hypr3d-dock-capture.py",
@@ -25159,7 +25169,7 @@ WantedBy = "default.target"
 comment = "# AI-hint: Publishes the operator's global session inventory (miosd sessions --publish: the --list inventory of tmux-os sessions on this node and tailnet MiOS nodes, desktop systems) to [portal.status].snapshot_dir for the Portal home, which runs unprivileged and reaches neither the operator's tmux sockets nor the mesh SSH identity.\n# AI-related: src/mios-rs/miosd/src/sessions.rs (/usr/bin/miosd), /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, mios.toml [portal.home] [portal.status] [terminal.sessions]"
 Description = "MiOS session inventory for the Portal home"
 ConditionGroup = "mios-ai"
-ConditionPathExists = "/usr/bin/miosd"
+ConditionPathExists = "${MIOS_TERMINAL_SESSIONS_PROGRAM}"
 [user_units."mios-portal-sessions.service".Service]
 Type = "oneshot"
 ExecStart = "/usr/bin/miosd sessions --publish --root /"
@@ -25602,6 +25612,7 @@ expand_ms = 220                   # expand / collapse animation
 label_lines = 2                   # app names wrap to this many lines...
 label_min_font_px = 9             # ...and shrink down to this size before anything is cut; the tooltip shows the full name
 tooltip_delay_ms = 450            # hover or controller/keyboard focus this long shows the full app name
+reorder_idle_ms = 8000            # rearranging the dock ends by itself after this long without a touch, a click or a move
 
 [desktop.dock.capture.border_glow]
 enabled = true
@@ -29995,7 +30006,7 @@ WantedBy = 'default.target'
 Description = 'MiOS PiP gravity (magnetic flank rails, HUD magnetism, springy snap)'
 PartOf = 'mios-desktop.target'
 After = 'graphical-session.target'
-ConditionFileIsExecutable = '/usr/libexec/mios/mios-pip-gravity'
+ConditionFileIsExecutable = '${MIOS_USER_UNITS_MIOS_PIP_GRAVITY_SERVICE_SERVICE_EXECSTART}'   # the program ExecStart runs (mios-unit-gen bakes it)
 
 [user_units."mios-pip-gravity.service".Service]
 Type = 'simple'
@@ -30074,7 +30085,7 @@ WantedBy = 'default.target'
 comment = "# AI-hint: User-level systemd unit that executes a script to restart stalled flatpak portal services in WSL2g environments to prevent sandbox-credential failures during application launches.\n# AI-doc: usr/share/doc/mios/manual/user.md"
 Description = "'MiOS' WSL2g flatpak portal heal -- restart inactive portals"
 Documentation = 'file:///usr/libexec/mios/mios-wsl-flatpak-heal'
-ConditionPathExists = '/usr/libexec/mios/mios-wsl-flatpak-heal'
+ConditionPathExists = '${MIOS_USER_UNITS_MIOS_WSL_FLATPAK_HEAL_SERVICE_SERVICE_EXECSTART}'   # the program ExecStart runs (mios-unit-gen bakes it)
 
 [user_units."mios-wsl-flatpak-heal.service".Service]
 Type = 'oneshot'
@@ -30088,7 +30099,7 @@ WantedBy = 'graphical-session.target'
 [user_units."mios-wsl-flatpak-heal.timer".Unit]
 comment = "# AI-hint: Triggers the mios-wsl-flatpak-heal.service every 5 minutes to keep the flatpak-portal active and prevent it from entering an idle timeout state in WSL environments.\n# AI-doc: usr/share/doc/mios/manual/user.md"
 Description = "'MiOS' WSL2g flatpak portal heal cadence"
-Documentation = 'file:///usr/libexec/mios/mios-wsl-flatpak-heal'
+Documentation = '${MIOS_USER_UNITS_MIOS_WSL_FLATPAK_HEAL_SERVICE_UNIT_DOCUMENTATION}'   # the service's own page (mios-unit-gen bakes it)
 
 [user_units."mios-wsl-flatpak-heal.timer".Timer]
 OnActiveSec = '30s'
