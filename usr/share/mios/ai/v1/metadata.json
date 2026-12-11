@@ -3,8 +3,8 @@
   "total_files_scanned": 4434,
   "total_metadata_entries": 3767,
   "total_hints": 3759,
-  "total_functions_indexed": 2982,
-  "total_related_links": 8045,
+  "total_functions_indexed": 2986,
+  "total_related_links": 8047,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -21027,6 +21027,7 @@
         "ssot_facts",
         "nanokvm_devices",
         "nanokvm_desktops",
+        "glass_frost",
         "glass_tokens",
         "boot_payload",
         "shell_html",
@@ -24595,6 +24596,7 @@
         "routeHref",
         "parseRoute",
         "startPlace",
+        "deviceFrameHref",
         "frameHref"
       ],
       "doc": null,
@@ -24723,14 +24725,18 @@
     },
     {
       "path": "usr/lib/mios/ts/portal/styles.ts",
-      "hint": "The MiOS Portal stylesheet, laid out like Cockpit: a top bar over a sidebar and the page area, one column with an off-canvas drawer at or below [portal.home].phone_max_px. Dark and light come only from the [colors] tokens agent-pipe's theme projection puts on :root (--bg, --fg, --panel, --accent, --ok, --bad, --warn, --info, --mut); every other shade is derived from them, never a literal. Corners, padding and glass opacity are the [theme.shell] tokens of the boot data.",
+      "hint": "The MiOS Portal stylesheet, laid out like Cockpit: a top bar over a sidebar and the page area, one column with an off-canvas drawer at or below [portal.home].phone_max_px. Dark and light come only from the [colors] tokens agent-pipe's theme projection puts on :root (--bg, --fg, --panel, --accent, --ok, --bad, --warn, --info, --mut); every other shade is derived from them, never a literal. Corners, padding and glass opacity are the [theme.shell] tokens of the boot data; every --mh-glass surface is the desktop's glass (the hyprglass preset of the boot data: frost, specular streak, bevel ring, fresnel rim, tint), drawn as the Portal chrome draws its panels (portal-autoconfig.cfg.tmpl miosPanelSheet / miosEdgeLight).",
       "related": [
         "/usr/lib/mios/ts/portal/render.ts",
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py (_portal_theme_css)",
-        "/usr/share/mios/mios.toml [colors] [theme.shell] [portal.home]"
+        "/usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py (glass_tokens)",
+        "/usr/share/mios/mios.toml [colors] [theme.shell] [portal.home] [desktop.hyprland.hyprglass]"
       ],
       "functions": [
-        "homeCss"
+        "homeCss",
+        "glassLook",
+        "glassSurfaces"
       ],
       "doc": null,
       "comment_style": "slash",
