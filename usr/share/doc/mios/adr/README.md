@@ -118,15 +118,15 @@ they are enforced by `automation/98-drift-checks.sh` (offline), `automation/99-p
 | [0005](0005-sovereign-run-off-m-drive.md) | Sovereign run-off-M: Hyper-V VHDX deployment | accepted | 2, 12 | WS-MDRIVE |
 | [0006](0006-openai-api-only-ai-contract.md) | OpenAI-API-only AI contract (the governing AI standard) | accepted | 5 | WS-DEPRED |
 | [0007](0007-governance-model-laws-adrs-spec.md) | Governance model: laws as fitness functions, ADRs as decisions, generated MiOS Spec | accepted | 7, 8 | WS-DOCS |
-| [0008](0008-mios-cat-unified-entry-and-minification.md) | MiOS-Cat unified entry point + repo minification | proposed | 1, 7, 8, 9, 12 | WS-CAT, WS-CATREPO, WS-CATFLAT |
+| [0008](0008-mios-cat-unified-entry-and-minification.md) | MiOS-Cat unified entry point + repo minification | accepted | 1, 7, 8, 9, 12 | WS-CAT, WS-CATREPO, WS-CATFLAT |
 | [0009](0009-unified-config-surface.md) | Unified config surface: mios.toml ⇄ Portal + configurator + /v1 on the agent_pipe port | accepted | 5, 7, 8 | WS-CONFIG, WS-DEPRED |
 | [0010](0010-ssot-as-system-dotfiles.md) | SSOT-as-system-dotfiles: one mios.toml projects every dotfile on every platform | accepted | 1, 7, 8, 9, 13 | WS-DOTFILES, WS-CONFIG |
-| [0011](0011-unified-languages-and-file-patterns.md) | Unified languages & compiled file-patterns: language-per-domain + one-template-per-type | proposed | 7, 8, 9 | WS-LANG, WS-TEMPLATE, WS-DEBT |
+| [0011](0011-unified-languages-and-file-patterns.md) | Unified languages & compiled file-patterns: language-per-domain + one-template-per-type | accepted | 7, 8, 9 | WS-LANG, WS-TEMPLATE, WS-DEBT |
 | [0012](0012-float-latest-no-hand-pinned-versions.md) | Float-latest: no hand-pinned versions anywhere | accepted | 7, 8, 12 | WS-SBOM, WS-MIOSSYS, WS-RELTOP |
 | [0013](0013-deploy-surface-consolidation.md) | Deploy-surface consolidation behind installation/mios-install | accepted | 1, 7, 8, 9 | WS-INSTALL, WS-CONFIG |
 | [0014](0014-bootc-install-bare-metal-leg.md) | The bootc-install bare-metal leg: bootc install to-disk --transport oci | proposed | 3, 4, 12 | WS-CAT, WS-MDRIVE |
 | [0015](0015-unified-key-library-architecture.md) | Unified key library architecture & full de-duplication campaign | accepted | 7, 8, 9, 13 | WS-DEDUP-DISCOVER, WS-DEDUP-SIGNOFF |
-| [0026](0026-global-task-store.md) | One canonical task store, merged losslessly from every task list | proposed | 1, 2, 8, 14, 16 | WS-DEBT, WS-PROCESS |
+| [0026](0026-global-task-store.md) | One canonical task store, merged losslessly from every task list | superseded | 1, 2, 8, 14, 16 | WS-DEBT, WS-PROCESS |
 | [0027](0027-dual-tier-oci-ai-artifacts.md) | Dual-tier OCI AI artifact architecture for resident inference and daily training corpora | accepted | 1, 3, 5, 12, 14, 16 | WS-DEPRED, WS-SBOM |
 
 ## New MiOS decisions — how to add an ADR
