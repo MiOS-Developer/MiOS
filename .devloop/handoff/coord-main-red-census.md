@@ -11,7 +11,7 @@
 2. **Hermes and Python 3.15:** exempt `test-code-server-bake` in `[ci]` with a dated reason until Hermes supports 3.15. **#198**
 3. **miosd tool resolution:** inject a test-only tool override through `DriftCtx`. Host resolution is unchanged. **#200**
 4. **Bootstrap repo address:** both repos use `MIOS_URLS_BOOTSTRAP_REPO`, and `install.sh` still accepts `MIOS_BOOTSTRAP_REPO_URL` as a deprecated input (paired PRs). `[urls].repo` gets the same treatment. **#201 + bootstrap#41**
-5. **CI billing:** unchanged ("I'll fix billing").
+5. **CI billing:** Actions is still locked. Operator ruling: **land on local proof**. The Integrator may land the PRs on the local CI-replica evidence in each PR body, with GitHub CI unverified. #176 is superseded by `main` (#197) and should be closed rather than landed.
 
 ## Operator questions (as asked)
 
