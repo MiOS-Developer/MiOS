@@ -7,8 +7,10 @@
 connections are not configured by hand: `mios-gen render-guacamole` generates
 them from `[guacamole]` in `usr/share/mios/mios.toml` each time the container
 starts (the Quadlet's `ExecStartPre`, run as root). guacd signs in to the
-target server-side, so a stream opens without a second login and no
-credential ever reaches the browser.
+target server-side. A connection can use a provisioned credential or ask
+for it interactively. For private MiOS on WayVNC, keep PAM enabled and use
+the [certificate-verified guacd VNC client](../../../../../tools/patches/guacamole/README.md)
+where the backend requires X509Plain.
 
 ## What gets a connection
 

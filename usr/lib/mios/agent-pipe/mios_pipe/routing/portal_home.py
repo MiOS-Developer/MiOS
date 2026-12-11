@@ -1,6 +1,6 @@
-# AI-hint: The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session`, its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and a plain list of the services for a browser without JavaScript. Never sends a credential, identity file or probe list to the browser.
-# AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, /usr/lib/mios/ts/portal/facts.ts, /usr/share/mios/portal/home.js, src/mios-rs/miosd/src/sessions.rs (miosd sessions --publish), /usr/lib/mios/agent-pipe/test_mios_portal_home.py, /usr/share/mios/mios.toml, mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions]
-# AI-functions: home_config, ssot_facts, glass_tokens, boot_payload, shell_html, parse_tailnet, parse_units, parse_sessions, app_probe_targets, system_facts, parse_volumes, volumes, parse_interfaces, containers, accounts, portal_probe_targets, read_sessions, collect_probes, collect_facts, host_index, catalogue_roles, desktop_facts, home_enabled, plain_list, shell_response, home_page
+# AI-hint: The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session` (a [nanokvm].devices host: its AI Mode and NanoKVM viewer https pages instead), its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and a plain list of the services for a browser without JavaScript. Never sends a credential, identity file or probe list to the browser.
+# AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, /usr/lib/mios/ts/portal/facts.ts, /usr/share/mios/portal/home.js, src/mios-rs/miosd/src/sessions.rs (miosd sessions --publish), /usr/lib/mios/agent-pipe/test_mios_portal_home.py, /usr/share/mios/mios.toml, mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions] [nanokvm]
+# AI-functions: home_config, ssot_facts, nanokvm_devices, nanokvm_desktops, glass_tokens, boot_payload, shell_html, parse_tailnet, parse_units, parse_sessions, app_probe_targets, system_facts, parse_volumes, volumes, parse_interfaces, containers, accounts, portal_probe_targets, read_sessions, collect_probes, collect_facts, host_index, catalogue_roles, desktop_facts, home_enabled, plain_list, shell_response, home_page
 
 from __future__ import annotations
 
@@ -19,6 +19,10 @@ from typing import Any, Awaitable, Callable, Optional
 import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+
+from mios_pipe.routing.portal_guacamole import (guacamole_bindings, guacamole_client_binding,  # noqa: F401  (re-exported)
+                                                guacamole_target_available, guacamole_target_roles,
+                                                private_browser_host_portal)
 
 log = logging.getLogger("mios-agent-pipe")
 
@@ -105,6 +109,9 @@ def ssot_facts(merged: Json, home: Json) -> Json:
              for p in (sessions.get("peers") or [])[:_MAX_LIST] if isinstance(p, dict) and _name(p.get("node"))]
     remote = _table(merged, "remote", "sessions")
     public = _text(_table(merged, "portal").get("public_host"), 253)
+    kvm = _table(merged, "nanokvm")
+    ai_mode = _table(kvm, "ai_mode")
+    port = ai_mode.get("port")
     return {"home": {k: home[k] for k in ("title", "refresh_s", "phone_max_px", "nav", "lanes", "hide_apps", "labels",
                                           "category_labels", "app_paths", "hosts_show_offline", "pins")},
             "public_host": os.environ.get("MIOS_PUBLIC_HOST", "").strip() or public,
@@ -113,7 +120,10 @@ def ssot_facts(merged: Json, home: Json) -> Json:
             "services": {"enabled": svc.get("enabled") is True, "items": items},
             "urls": _str_map(_table(merged, "urls")), "units": _str_map(_table(merged, "units")),
             "peers": peers, "host_tags": _strs(svc.get("host_tags")), "node_os": _strs(sessions.get("node_os")),
-            "remote_sessions": remote.get("enabled") is True}
+            "remote_sessions": remote.get("enabled") is True,
+            # [nanokvm]: the KVM devices on the tailnet and their AI Mode page; no account, no config path.
+            "nanokvm": {"title": _text(ai_mode.get("title")), "port": port if type(port) is int and 0 < port < 65536 else None,
+                        "devices": [d for d in map(_name, _strs(kvm.get("devices"))) if d] if kvm.get("enabled") is True else []}}
 
 
 def glass_tokens(merged: Json) -> Json:
@@ -309,14 +319,24 @@ def accounts(users: Optional[list[Any]] = None, admins: Optional[list[str]] = No
     return sorted(out, key=lambda a: (a["uid"] == 0, a["name"]))[:_MAX_LIST]
 
 
+def nanokvm_devices(ssot: Json) -> set[str]:
+    """The lower-cased tailnet host names [nanokvm].devices names: KVM devices, never MiOS nodes."""
+    return {d.lower() for d in (ssot.get("nanokvm") or {}).get("devices") or []}
+
+
+def _is_device(host: Json, devices: set[str]) -> bool:
+    return bool(devices) and (host["name"].lower() in devices or host["dns_name"].split(".")[0].lower() in devices)
+
+
 def portal_probe_targets(ssot: Json, tailnet: Optional[Json]) -> dict[str, str]:
     """{MagicDNS name or address: Portal URL} of the MiOS machines that are on, where links.ts portalRoot sends the browser."""
     route = ssot["serve"]["routes"].get("portal") or {}
     front = ssot["serve"]["enabled"] and route.get("enabled") and route.get("proto") == "https" and route.get("front_door")
     out = {}
+    devices = nanokvm_devices(ssot)
     for p in (tailnet or {}).get("peers") or []:
         host = p["dns_name"] or p["address"]
-        if p["online"] and host and (p["os"].lower() in [o.lower() for o in ssot["node_os"]] or set(p["tags"]) & set(ssot["host_tags"])):
+        if p["online"] and host and not _is_device(p, devices) and (p["os"].lower() in [o.lower() for o in ssot["node_os"]] or set(p["tags"]) & set(ssot["host_tags"])):
             out[host] = f"https://{p['dns_name']}/login" if front and p["dns_name"] else f"http://{host}:{ssot['ports'].get('agent_pipe')}/login"
     return out
 
@@ -515,7 +535,8 @@ async def collect_facts(request_host: str, scheme: str, user: str, proxy_ports: 
 
 
 def host_index(facts: Json) -> list[Json]:
-    """This node and the mesh hosts the browser may ask desktops for: tailnet nodes and configured peers."""
+    """This node and the mesh hosts the browser may ask desktops for: tailnet nodes, configured peers and the
+    [nanokvm].devices (role "device"; one off the tailnet is still listed, by name)."""
     tn, out = facts["probes"].get("tailnet") or {}, []
     me = tn.get("self") or {"name": facts["probes"]["host"].get("host") or "", "dns_name": "", "os": "linux", "tags": [], "address": ""}
     out.append({**me, "self": True, "backend": ""})
@@ -526,6 +547,12 @@ def host_index(facts: Json) -> list[Json]:
                         "backend": peer["backend"]})
         else:
             next(h for h in out if h["name"].lower() == peer["node"].lower())["backend"] = peer["backend"]
+    devices = nanokvm_devices(facts["ssot"])
+    for name in (facts["ssot"].get("nanokvm") or {}).get("devices") or []:
+        if not any(_is_device(h, {name.lower()}) for h in out):
+            out.append({"name": name, "dns_name": "", "os": "", "tags": [], "address": "", "self": False, "backend": ""})
+    for h in out:
+        h["role"] = "device" if not h["self"] and _is_device(h, devices) else "node"
     return out
 
 
@@ -550,8 +577,28 @@ def _catalogue_view(catalogue: Json) -> Json:
     return {"entries": entries, "transports": transports}
 
 
-_TARGET_KEYS = ("entry", "label", "transport", "host", "session", "account", "app", "rdp_file", "browser", "note", "warning",
+_TARGET_KEYS = ("entry", "label", "transport", "host", "session", "account", "app", "rdp_file", "rdp_file_mobile", "browser", "note", "warning",
                 "tunnel", "local", "client_label", "client")
+NANOKVM_VIEWER = "NanoKVM viewer"
+
+
+def nanokvm_desktops(facts: Json, host: Json) -> Json:
+    """A [nanokvm].devices host's targets: its AI Mode page (https on [nanokvm.ai_mode].port) and the stock NanoKVM
+    viewer (https on 443), by tailnet IPv4 address first (KVMs often lack MagicDNS). No miosd: it is no MiOS node."""
+    kvm = facts["ssot"].get("nanokvm") or {}
+    addr = host["address"] or host["dns_name"] or host["name"]
+    base = "https://" + (f"[{addr}]" if ":" in addr else addr)
+    note = (f"{host['name']} uses a self-signed certificate: the browser asks once to trust it for this address. "
+            f"{kvm.get('title') or 'AI Mode'} also floats inside the NanoKVM viewer.")
+    blank = {k: None for k in _TARGET_KEYS}
+    targets = ([{**blank, "entry": "nanokvm", "label": kvm.get("title") or "AI Mode", "transport": "ai-mode", "host": host["name"],
+                 "note": note, "web": f"{base}:{kvm['port']}/"}] if kvm.get("port") else [])
+    targets.append({**blank, "entry": "nanokvm", "label": NANOKVM_VIEWER, "transport": "viewer", "host": host["name"], "note": note,
+                    "web": f"{base}/"})
+    catalogue = {"entries": [{"id": "nanokvm", "label": "NanoKVM", "type": "graphical", "transports": [t["transport"] for t in targets]}],
+                 "transports": [{"id": t["transport"], "label": t["label"]} for t in targets]}
+    return {"object": DESKTOPS_OBJECT, "host": host["name"], "state": "ok", "detail": "", "catalogue": catalogue,
+            "targets": targets, "windows": None}
 
 
 async def desktop_facts(facts: Json, host_name: str, merged: Json, timeout: float,
@@ -564,6 +611,8 @@ async def desktop_facts(facts: Json, host_name: str, merged: Json, timeout: floa
     host = next((h for h in hosts if want in (h["name"].lower(), h["dns_name"].split(".")[0].lower())), None)
     if host is None:
         return None
+    if host.get("role") == "device":
+        return nanokvm_desktops(facts, host)
     miosd = _text(_table(merged, "terminal", "sessions").get("program"), 256)
     out: Json = {"object": DESKTOPS_OBJECT, "host": host["name"], "state": "ok", "detail": "", "catalogue": None,
                  "targets": [], "windows": None}
@@ -579,11 +628,15 @@ async def desktop_facts(facts: Json, host_name: str, merged: Json, timeout: floa
         virt = virt_raw.decode("utf-8", "replace").strip()
         base = [miosd, "remote-session", "resolve", "--root", _TREE, "--host", host["name"], "--host-name", host["name"],
                 "--dns-name", host["dns_name"], "--address", host["address"] or (facts["request"]["host"] if host["self"] else "")]
-        base += [a for r in catalogue_roles(catalogue, host, virt) for a in ("--role", r)]
+        roles = catalogue_roles(catalogue, host, virt)
+        browser_roles = guacamole_target_roles(catalogue, host, roles)
         base += ["--gateway-name", me["name"], "--gateway-dns-name", me["dns_name"]]
         base += [a for r in catalogue_roles(catalogue, me, virt) for a in ("--gateway-role", r)]
-        jobs = [base + ["--entry", e["id"], "--transport", t] for e in out["catalogue"]["entries"]
-                if e["type"] in ("graphical", "ide") for t in e["transports"]]
+        jobs = [base + [a for role in (browser_roles if t == "guacamole-browser" else roles)
+                        for a in ("--role", role)] + ["--entry", e["id"], "--transport", t]
+                for e in out["catalogue"]["entries"] if e["type"] in ("graphical", "ide") for t in e["transports"]
+                if t != "guacamole-browser" or browser_roles]
+        bindings = guacamole_bindings(merged) if any(j[-1] == "guacamole-browser" for j in jobs) else set()
         sem = asyncio.Semaphore(6)
 
         async def one(argv: list[str]) -> tuple[int, bytes]:
@@ -595,8 +648,11 @@ async def desktop_facts(facts: Json, host_name: str, merged: Json, timeout: floa
                 t = json.loads(body) if code == 0 else None
             except ValueError:
                 t = None
-            if isinstance(t, dict):
+            host_portal = private_browser_host_portal(t, host, facts) if isinstance(t, dict) else ""
+            if isinstance(t, dict) and (host_portal or guacamole_target_available(t, bindings)):
                 row = {k: (_text(t[k], 4000) if isinstance(t.get(k), str) else None) for k in _TARGET_KEYS}
+                if host_portal:
+                    row["browser"] = host_portal
                 # A stream's launch_help (how to open a client the page cannot launch) rides in the note.
                 help_text = _text(t["help"], 4000) if isinstance(t.get("help"), str) else None
                 if help_text:
@@ -663,6 +719,16 @@ def shell_response(merged: Json, theme_css: str, user: str, plain: str = "") -> 
                         headers={"Cache-Control": "no-store, must-revalidate"})
 
 
+def _request_user(request: Any) -> str:
+    """Use the signed-in account for display and client launch links, not for authorization."""
+    from mios_pipe.routing import portal as _portal
+    scope = getattr(request, "scope", None) or {}
+    if scope.get("mios_signed_in"):
+        user = scope.get("mios_portal_username")
+        return user if isinstance(user, str) else ""
+    return _portal.PORTAL_USER
+
+
 async def home_page(request: Request) -> Response:
     """GET / and /configure: the Portal while [portal.home] validates and its bundle exists, else a plain list of the services."""
     from mios_pipe.routing import portal as _portal, portal_proxy
@@ -673,7 +739,7 @@ async def home_page(request: Request) -> Response:
     plain = plain_list([{"name": s["name"], "url": portal_proxy.resolve_public_url(request, s, _portal.PORTAL_PUBLIC_HOST, public)}
                         for s in _portal._PORTAL_SERVICES])
     if home_enabled(merged):
-        return shell_response(merged, _portal._portal_theme_css(), _portal.PORTAL_USER, plain)
+        return shell_response(merged, _portal._portal_theme_css(), _request_user(request), plain)
     return HTMLResponse('<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
                         f"<title>MiOS</title></head><body>{plain}</body></html>", headers={"Cache-Control": "no-store, must-revalidate"})
 
@@ -695,7 +761,8 @@ async def portal_home_facts(request: Request) -> JSONResponse:
     if not _portal._portal_authed(request):
         return JSONResponse({"error": "auth required"}, status_code=401)
     host, scheme = _request_origin(request)
-    facts = await collect_facts(host, scheme, _portal.PORTAL_USER, [int(s["port"]) for s in _portal._PORTAL_SERVICES])
+    facts = await collect_facts(host, scheme, _request_user(request),
+                                [int(s["port"]) for s in _portal._PORTAL_SERVICES])
     if facts is None:
         return JSONResponse({"error": "[portal.home] is disabled or invalid"}, status_code=404)
     return JSONResponse(facts, headers={"Cache-Control": "no-store"})

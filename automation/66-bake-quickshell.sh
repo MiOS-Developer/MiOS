@@ -25,6 +25,13 @@ mios_log "Quickshell pin ref: ${PIN_REF}"
 
 BUILD_DIR="/tmp/quickshell-build"
 QUICKSHELL_OK=""
+QS_QMLDIR=/usr/lib64/qt6/qml
+
+quickshell_payload_ready() {
+    local root="$1"
+    [[ -x "${root}/usr/bin/quickshell" && -s "${root}${QS_QMLDIR}/Quickshell/qmldir" &&
+       -s "${root}${QS_QMLDIR}/Quickshell/Hyprland/qmldir" ]]
+}
 
 # [build.bake_cache.units.quickshell]: keyed, after the build dependencies are installed, on the
 # upstream object(s) PIN_REF names; a hit lays the stored install tree over DESTDIR.
@@ -38,7 +45,7 @@ if [[ "$_qs_commit" =~ ^[0-9a-f]{40}(,[0-9a-f]{40})*$ ]]; then
         --ref "url=${_qs_url}" --ref "ref=${PIN_REF}" --ref "commit=${_qs_commit}")" || _qs_key=""
 fi
 if [[ -n "$_qs_key" ]] && "$_bake_cache" cache restore quickshell "$_qs_key" "${DESTDIR:-/}" --root "${SCRIPT_DIR}/.." \
-    && [[ -x "${DESTDIR}/usr/bin/quickshell" ]]; then
+    && quickshell_payload_ready "$DESTDIR"; then
     QUICKSHELL_OK=1
 fi
 
@@ -114,16 +121,17 @@ EOF
     fi
 
     rm -rf build && mkdir -p build && cd build
-    if (cmake -GNinja -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release -DCRASH_REPORTER=OFF .. 2>/dev/null || \
-        cmake -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release -DCRASH_REPORTER=OFF .. 2>/dev/null || \
-        cmake -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release ..) && \
+    cmake_args=(-DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release
+                -DCRASH_HANDLER=OFF "-DINSTALL_QMLDIR=$QS_QMLDIR")
+    if (cmake -GNinja "${cmake_args[@]}" .. || cmake "${cmake_args[@]}" ..) && \
        (ninja 2>/dev/null || cmake --build . --parallel "$(nproc)" 2>/dev/null || make -j1) && \
        (DESTDIR="$DESTDIR" cmake --install . 2>/dev/null || make install DESTDIR="$DESTDIR"); then
-        if [[ -x "${DESTDIR}/usr/bin/quickshell" || -x /usr/bin/quickshell ]]; then
+        if quickshell_payload_ready "$DESTDIR"; then
             QUICKSHELL_OK=1
             if [[ -n "$_qs_key" ]]; then
                 _qs_keep="$(mktemp -d)"
                 DESTDIR="$_qs_keep" cmake --install . >/dev/null \
+                    && quickshell_payload_ready "$_qs_keep" \
                     && "$_bake_cache" cache save quickshell "$_qs_key" "$_qs_keep" --root "${SCRIPT_DIR}/.." \
                     || mios_warn "Quickshell install tree not stored in the bake cache"
                 rm -rf -- "$_qs_keep"
@@ -143,7 +151,7 @@ fi
 
 record_version quickshell "$PIN_REF" "https://github.com/quickshell-mirror/quickshell/tree/${PIN_REF}"
 
-if [[ ! -s "${DESTDIR}/usr/share/mios/quickshell/Config.qml" && ! -s /usr/share/mios/quickshell/Config.qml ]]; then
+if [[ ! -s "${DESTDIR}/usr/share/mios/quickshell/Config.qml" ]]; then
     mios_log "Writing canonical ${DESTDIR}/usr/share/mios/quickshell/Config.qml"
     mkdir -p "${DESTDIR}/usr/share/mios/quickshell"
     cat << 'EOF' > "${DESTDIR}/usr/share/mios/quickshell/Config.qml"
@@ -161,4 +169,3 @@ fi
 # Fedora's own package installs the same program; this file tells the two apart on a running machine.
 printf '{"ref": "%s", "commit": "%s"}\n' "$PIN_REF" "$_qs_commit" > "${DESTDIR}/usr/share/mios/quickshell/build.json"
 mios_ok "Installed ${DESTDIR}/usr/bin/quickshell and verified ${DESTDIR}/usr/share/mios/quickshell/Config.qml"
-

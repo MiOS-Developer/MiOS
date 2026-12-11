@@ -398,5 +398,80 @@ out({ written, problems, shown, own: about.own ? [...about.own.keys()] : null })
                 self.assertIn("// ---- " + part, fh.read())
 
 
+LAUNCH = os.path.join(ROOT, "usr/libexec/mios/mios-configurator-launch")
+# Each recorder appends its argv (one JSON list per line) and its stdin; curl answers 000 first, then 200.
+RECORDER = """#!/usr/bin/env python3
+import json, os, sys
+log = os.path.join(os.environ["REC_DIR"], os.path.basename(sys.argv[0]) + ".log")
+with open(log, "a") as fh:
+    fh.write(json.dumps({"argv": sys.argv, "stdin": "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.read()}) + "\\n")
+if sys.argv[0].endswith("curl"):
+    print("000" if sum(1 for _ in open(log)) == 1 else "200", end="")
+"""
+
+
+class TheLauncherKeepsTheTokenOffArgv(unittest.TestCase):
+    def launch(self, tmp, prepare=None):
+        rec, run = os.path.join(tmp, "rec"), os.path.join(tmp, "run")
+        os.makedirs(rec)
+        os.makedirs(run, mode=0o700)
+        for name in ("curl", "miosd", "mios-open-url"):
+            with open(os.path.join(rec, name), "w") as fh:
+                fh.write(RECORDER)
+            os.chmod(os.path.join(rec, name), 0o755)
+        if prepare:
+            prepare(os.path.join(run, "mios"))
+        env = dict(os.environ, PATH=rec + os.pathsep + os.environ["PATH"], HOME=tmp, XDG_RUNTIME_DIR=run,
+                   REC_DIR=rec, MIOS_MIOSD_BIN=os.path.join(rec, "miosd"), MIOS_PORTS_AGENT_PIPE="18799")
+        done = subprocess.run(["bash", LAUNCH], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+        return done, rec, os.path.join(run, "mios", "portal-token")
+
+    def calls(self, rec, name):
+        path = os.path.join(rec, name + ".log")
+        for _ in range(50):
+            if os.path.exists(path):
+                break
+            subprocess.run(["sleep", "0.1"])
+        with open(path) as fh:
+            return [json.loads(line) for line in fh]
+
+    def test_the_token_is_on_no_miosd_or_curl_argv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            done, rec, token_file = self.launch(tmp)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            with open(token_file) as fh:
+                token = fh.read()
+            self.assertRegex(token, r"^[0-9a-f]{64}$")
+            self.assertEqual(os.stat(token_file).st_mode & 0o777, 0o600)
+            miosd, curl = self.calls(rec, "miosd"), self.calls(rec, "curl")
+            self.assertEqual(len(curl), 2, "the launcher probes, starts miosd, probes again")
+            for name, got in (("miosd", miosd), ("curl", curl)):
+                for call in got:
+                    self.assertFalse([a for a in call["argv"] if token in a], f"the token was found in the recorded {name} argv: {call['argv']}")
+            argv = miosd[0]["argv"]
+            self.assertEqual(argv[argv.index("--token-file") + 1], token_file)
+            self.assertNotIn("--token", argv)
+            for call in curl:
+                self.assertIn(f"X-Portal-Token: {token}", call["stdin"], "curl gets the token as a header from its config")
+
+    def refused(self, prepare):
+        with tempfile.TemporaryDirectory() as tmp:
+            done, rec, token_file = self.launch(tmp, prepare)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn("refusing", done.stderr)
+            self.assertFalse(os.path.exists(token_file), "a token was written into a directory others can reach")
+            self.assertFalse(os.path.exists(os.path.join(rec, "curl.log")))
+
+    def test_a_token_directory_others_can_read_is_refused(self):
+        self.refused(lambda d: (os.mkdir(d), os.chmod(d, 0o755)))
+
+    @unittest.skipUnless(os.geteuid() == 0, "chown to another uid needs root")
+    def test_a_token_directory_someone_else_owns_is_refused(self):
+        self.refused(lambda d: (os.mkdir(d, 0o700), os.chown(d, 65534, 65534)))
+
+    def test_there_is_no_weak_random_fallback(self):
+        with open(LAUNCH, encoding="utf-8") as fh:
+            self.assertNotIn("$RANDOM", fh.read())
+
 if __name__ == "__main__":
     unittest.main()

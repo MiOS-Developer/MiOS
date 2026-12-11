@@ -97,8 +97,18 @@ test("host links: each peer's Portal root, web terminal and ssh", () => {
   assert.equal(portalRoot(f.ssot, "", "100.64.0.3", true), "/");
   assert.equal(webTerminal(f.ssot, "", "/", true), "/portal/terminal/8310");
   assert.equal(webTerminal(f.ssot, "b550.tail1234.ts.net", "https://b550.tail1234.ts.net/", false), "https://b550.tail1234.ts.net:8310/");
-  assert.equal(sshHref(f.ssot, "b550.tail1234.ts.net", ""), "ssh://b550.tail1234.ts.net:8100");
-  assert.equal(sshHref(f.ssot, "", "127.0.0.1"), "");
+  assert.equal(sshHref(f.ssot, "b550.tail1234.ts.net", "", "kabu"), "ssh://kabu@b550.tail1234.ts.net:8100");
+  assert.equal(sshHref(f.ssot, "", "127.0.0.1", "kabu"), "");
+  assert.equal(sshHref(f.ssot, "b550.tail1234.ts.net", "", "gaboo"), "ssh://gaboo@b550.tail1234.ts.net:8100");
+  for (const user of ["", "root@other.example", "a:b", "a b", "-oProxyCommand", "a%40b"]) {
+    assert.equal(sshHref(f.ssot, "b550.tail1234.ts.net", "", user), "");
+  }
+  const ports = { ...f.ssot.ports, ssh: 8100, ssh_wsl: 22 };
+  assert.equal(sshHref({ ...f.ssot, ports }, "b550.tail1234.ts.net", "", "kabu"), "ssh://kabu@b550.tail1234.ts.net:8100");
+  for (const invalid of [0, -1, 65536, 8100.5, NaN]) {
+    assert.equal(sshHref({ ...f.ssot, ports: { ...ports, ssh: invalid } }, "b550.tail1234.ts.net", "", "kabu"), "",
+      "an invalid native port must not fall back to the mesh SSH port");
+  }
   f.ssot.serve.routes.portal.enabled = false;
   f.ssot.serve.routes.ttyd_bash.enabled = false;
   const root = portalRoot(f.ssot, "b550.tail1234.ts.net", "", false);
@@ -361,7 +371,7 @@ test("every page renders from the fixture", () => {
   assert.match(term, /<code>tmux-os-2<\/code>/);
   assert.match(term, /data-act="term-embed" data-src="\/portal\/terminal\/8310"/);
   assert.match(term, /href="https:\/\/b550\.tail1234\.ts\.net:8310\/"/);
-  assert.match(term, /href="ssh:\/\/b550\.tail1234\.ts\.net:8100"/);
+  assert.match(term, /href="ssh:\/\/mios@b550\.tail1234\.ts\.net:8100"/);
   assert.match(term, /ssh: connect timed out/);
   assert.match(term, /PowerShell<\/span><\/h3><p class="mh-off"><b>Off\.<\/b> Not installed/);
   const desk = renderDesktops(view);
@@ -476,6 +486,8 @@ test("blade desktops: catalogue order, terminals and unsafe schemes left out, ap
   assert.deepEqual(rdp.actions.map((a) => a.kind), ["app", "rdp-file"]);
   assert.match(rdp.actions[0].href, /^rdp:\/\/full%20address=s:mios-1\.tail1234\.ts\.net:8300/);
   assert.equal(rdp.actions[1].filename, "mios-1-mios.rdp");
+  assert.match(rdp.note, /save and select your MiOS user account/);
+  assert.doesNotMatch(view.options.find(o => o.id === "gnome:rdp")!.note, /Ask when required/);
   assert.equal(view.options[1].actions[0].href, "moonlight://mios-1.tail1234.ts.net:47989/Desktop");
   assert.match(view.options[1].note, /start pairing it, then enter the PIN Moonlight shows/);
   assert.equal(view.options[2].actions[0].label, "Steam");
@@ -486,6 +498,25 @@ test("blade desktops: catalogue order, terminals and unsafe schemes left out, ap
   // A browser row opens its own Guacamole connection (<session>@<host>), never the bare home page.
   assert.match(view.options[3].actions[0].href, /\/guacamole\/#\/client\/[A-Za-z0-9%]+$/);
   assert.ok(filterDelivery(view, "app").every((o) => o.actions.every((a) => a.kind !== "browser")));
+});
+
+test("a private remote desktop handoff opens the destination's Portal", () => {
+  const f = desktops("blade");
+  const target = f.targets.find(t => t.entry === "mios" && t.transport === "guacamole-browser")!;
+  target.browser = "https://mios-b550.tail1234.ts.net/#/@mios-b550/desktops";
+  const option = desktopOptions(f).options.find(o => o.id === "mios:guacamole-browser")!;
+  assert.deepEqual(option.actions.map(a => [a.label, a.href]), [["Open on host Portal", target.browser]]);
+});
+
+test("the portrait profile is an optional separate download for native MiOS RDP only", () => {
+  const f = desktops("blade");
+  const profile = "full address:s:mios-1.tail1234.ts.net:8300\r\ndesktopwidth:i:720\r\ndesktopheight:i:1280\r\n";
+  for (const target of f.targets) target.rdp_file_mobile = profile;
+  const view = desktopOptions(f);
+  const phone = view.options.flatMap((o) => o.actions.filter((a) => a.label === "Phone portrait .rdp").map((a) => [o.id, a.filename, a.file]));
+  assert.deepEqual(phone, [["mios:rdp", "mios-1-mios-phone.rdp", profile]]);
+  const native = view.options.find((o) => o.id === "mios:rdp")!;
+  assert.ok(native.actions.some((a) => a.filename === "mios-1-mios.rdp"));
 });
 
 test("windows desktops: stream first, console reconnect next, another user last behind its warning", () => {
@@ -508,6 +539,51 @@ test("without the catalogue a Windows host falls back to mios-rdp windows-sessio
   assert.deepEqual(view.options[1].actions.map((a) => a.kind), ["app", "rdp-file"]);
   assert.match(view.options[2].warning, /disconnects the active console session of user/);
   assert.equal(rdpFilename("x570", "rdp/../admin"), "x570-rdp-..-admin.rdp");
+});
+
+/** A [nanokvm].devices host's desktops, as portal_home.nanokvm_desktops returns them. */
+function kvmDesktops(): DesktopFacts {
+  const note = "mios-nanokvm-pro uses a self-signed certificate: the browser asks once to trust it for this address.";
+  const row = (transport: string, label: string, web: string) => ({ entry: "nanokvm", label, transport, host: "mios-nanokvm-pro", note, web });
+  return {
+    object: "mios.portal.home.desktops", host: "mios-nanokvm-pro", state: "ok", detail: "", windows: null,
+    catalogue: { entries: [{ id: "nanokvm", label: "NanoKVM", type: "graphical", transports: ["ai-mode", "viewer"] }],
+      transports: [{ id: "ai-mode", label: "MiOS AI Mode" }, { id: "viewer", label: "NanoKVM viewer" }] },
+    targets: [row("ai-mode", "MiOS AI Mode", "https://100.64.0.77:5000/"), row("viewer", "NanoKVM viewer", "https://100.64.0.77/")],
+  };
+}
+
+test("a NanoKVM: its AI Mode and viewer pages are web actions every delivery choice keeps; an unsafe page is dropped", () => {
+  const view = desktopOptions(kvmDesktops());
+  assert.deepEqual(view.options.map((o) => [o.group, o.label, o.isDefault]), [["NanoKVM", "MiOS AI Mode", true], ["NanoKVM", "NanoKVM viewer", false]]);
+  assert.deepEqual(view.options.map((o) => o.actions.map((a) => [a.kind, a.label, a.href])),
+    [[["web", "MiOS AI Mode", "https://100.64.0.77:5000/"]], [["web", "NanoKVM viewer", "https://100.64.0.77/"]]]);
+  for (const d of ["both", "app", "browser"]) assert.equal(filterDelivery(view, d).length, 2, d);
+  const html = renderDesktopOptions(view.options, view.state, view.detail);
+  assert.match(html, /<a class="mh-btn primary" href="https:\/\/100\.64\.0\.77:5000\/" target="_blank" rel="noopener" data-act="launch">MiOS AI Mode<\/a>/);
+  assert.match(html, /self-signed certificate/);
+  const bad = kvmDesktops();
+  bad.targets[0].web = "javascript:alert(1)";
+  bad.targets[1].web = "http://100.64.0.77/";
+  assert.deepEqual(desktopOptions(bad).options, [], "only https pages open");
+  // A MiOS host's targets never grow a web action.
+  assert.ok(desktopOptions(desktops("blade")).options.every((o) => o.actions.every((a) => a.kind !== "web")));
+});
+
+test("the mesh lists each [nanokvm] device as a KVM with no Portal, terminal or ssh; other peers are unchanged", () => {
+  const f = facts();
+  const before = hostRows(facts());
+  f.ssot.nanokvm = { title: "MiOS AI Mode", port: 5000, devices: ["mios-nanokvm-pro", "kvm-away"] };
+  f.probes.tailnet!.peers.push({ name: "mios-nanokvm-pro", dns_name: "", os: "linux", tags: [], online: true, address: "100.64.0.77" });
+  const rows = hostRows(f);
+  const kvm = rows.find((r) => r.name === "mios-nanokvm-pro")!;
+  assert.deepEqual([kvm.kind, kvm.online, kvm.address, kvm.portal, kvm.terminal, kvm.ssh], ["device", true, "100.64.0.77", "", "", ""]);
+  assert.deepEqual(rows.find((r) => r.name === "kvm-away")!.kind, "device", "a device off the tailnet is still listed");
+  assert.deepEqual(rows.filter((r) => r.kind !== "device").map((r) => [r.name, r.kind, r.portal]), before.map((r) => [r.name, r.kind, r.portal]));
+  const view = buildView(f);
+  assert.match(renderDesktops(view), /data-desktop-host="mios-nanokvm-pro"[^]*?<span class="mh-badge ">NanoKVM<\/span>/);
+  assert.match(renderHosts(view), /KVM devices/);
+  assert.match(renderPeer(view, at("desktops", "mios-nanokvm-pro"), ""), /data-desktop-slot="mios-nanokvm-pro"/);
 });
 
 test("each host's IDE tile: the ssh tunnel while the route is off, the tailnet URL once it is on, unsafe values dropped", () => {

@@ -163,8 +163,9 @@ they are correct by construction rather than by maintenance.
 | `usr/share/doc/mios/guides/mobile-keybindings.md` | Shared SSOT shortcut contract for MiOS desktop, editor, native tmux and mobile SSH. |
 | `usr/share/doc/mios/guides/security.md` | Documentation of MiOS security hardening posture, mapping kernel boot parameters, sysctl values, SELinux modules/booleans, firewalld ports, and supply-chain controls to the exact files that enforce... |
 | `usr/share/doc/mios/guides/self-build.md` | Documentation for the MiOS self-build lifecycle, detailing the build chain, CI/CD workflows, and local build modes (Bootstrap, CI/CD, Windows, Linux/Justfile, in-place self-build, Ignition appliance)... |
+| `usr/share/doc/mios/guides/skills-package.md` | How to derive a re-rooted, upload-ready skills package (skills/, tools/catalog, context/) from the tracked SKILLS/ export instead of committing a binary archive to the repository. |
 
-<!-- derived from the AI-hint headers of 19 file(s) matching usr/share/doc/mios/guides/*.md -->
+<!-- derived from the AI-hint headers of 20 file(s) matching usr/share/doc/mios/guides/*.md -->
 <!-- /MIOS-GEN:index:usr/share/doc/mios/guides/*.md -->
 
 ## upstream
@@ -216,7 +217,7 @@ decision is always a new record, never a rewrite of the old one.
 | `usr/share/doc/mios/adr/0005-sovereign-run-off-m-drive.md` | Deploy the universal MiOS image as a Hyper-V Gen 2 VM booting a .vhdx on M: cut by bootc install/BIB, because the installer factory-populates /var + /var/home that a raw podman-export skips — read... |
 | `usr/share/doc/mios/adr/0006-openai-api-only-ai-contract.md` | The OpenAI public /v1 API surface is the ONE addressable AI contract across all of MiOS, exposed through a single front door (MIOS_AI_ENDPOINT, agent-pipe, port key `agent_pipe`); read before adding... |
 | `usr/share/doc/mios/adr/0007-governance-model-laws-adrs-spec.md` | The governance model — laws are enforced invariants (fitness functions), ADRs are decisions, and a generated MiOS Spec renders both; read before "converting" laws to anything. |
-| `usr/share/doc/mios/adr/0008-mios-cat-unified-entry-and-minification.md` | MiOS-Cat is the ONE unified front door (stage/install/build/update/provision/manual) that deploys the whole system on every platform off a SMALL always-present MiOS-Repo shadow-config USB partition... |
+| `usr/share/doc/mios/adr/0008-mios-cat-unified-entry-and-minification.md` | MiOS-Field is the ONE unified front door (stage/install/build/update/provision/manual) that deploys the whole system on every platform off a SMALL always-present MiOS-Repo shadow-config USB partition... |
 | `usr/share/doc/mios/adr/0009-unified-config-surface.md` | mios.toml (the SSOT), mios.html (the configurator), and the MiOS Portal are ONE config surface served on the `agent_pipe` port by agent-pipe — the same single front door that serves the OpenAI /v1... |
 | `usr/share/doc/mios/adr/0010-ssot-as-system-dotfiles.md` | mios.toml IS the cross-platform system dotfiles-as-code. One SSOT + a [dotfiles.registry.<surface>] map + the generalized mios-theme-render/mios-dotfiles-render engine project EVERY declared dotfile... |
 | `usr/share/doc/mios/adr/0011-unified-languages-and-file-patterns.md` | Unify the codebase to language-per-domain (Rust/Go for resilient native tooling — build driver, drift-runner, the verb dispatcher that removes the eval surface; Bun/TS for the Portal/configurator;... |
@@ -239,7 +240,7 @@ decision is always a new record, never a rewrite of the old one.
 | `usr/share/doc/mios/adr/0028-one-canonical-task-list.md` | ADR-0028 makes tasks.jsonl at the repo root the only canonical MiOS task list, edited directly; TASKS.md is its rendered documentation plus an operator-overrides block every task tool applies; the... |
 | `usr/share/doc/mios/adr/0029-agent-succession-and-interop.md` | ADR-0029 adds a coordinator lease (agent.lease, Kubernetes Lease semantics) beside the relay's presence lease, so a standby harness can detect the holder's credit exhaustion from its transcript and... |
 | `usr/share/doc/mios/adr/0030-source-file-budget.md` | ADR-0030 caps EACH MiOS repo (mios.git and mios-bootstrap) at 500 tracked files TOTAL (dependencies included): shrink-only per-domain budgets in [legibility.file_budget], projections become build... |
-| `usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md` | ADR-0031 (proposed) decides how non-hardware MiOS services move to k3s across 2-6 Blades with failover, and how each gets a tailnet MagicDNS name; the reasoning, inventory and open questions are in... |
+| `usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md` | ADR-0031 (accepted 2026-12-10) decides how non-hardware MiOS services move to k3s across 2-6 Blades with failover, and how each gets a tailnet MagicDNS name; the reasoning, inventory and open... |
 | `usr/share/doc/mios/adr/README.md` | Index + process spec for MiOS Architecture Decision Records; read this first to learn the ADR format, status lifecycle, and which ADR governs the workstream you are implementing. |
 
 <!-- derived from the AI-hint headers of 32 file(s) matching usr/share/doc/mios/adr/*.md -->

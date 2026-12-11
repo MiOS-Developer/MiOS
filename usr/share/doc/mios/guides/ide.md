@@ -15,7 +15,15 @@ MiOS repository at once. It is configured in `mios.toml [ide]`.
 | Who and where | `miosd ide allowed` (its ExecCondition): `[ide].enabled`, the operator's own account (`[identity].username`), and the capability `[blade.requires].mios-ide` names (`service-plane`: every Blade and node archetype except a seat, and MiOS-DEV) |
 | Network | `[network].loopback:[ports].code_server` only; the tailnet reaches it through `[tailscale.serve.routes.code_server]` (on MiOS-DEV, the Windows host's forward of `code_server`) |
 | Privilege | rootless, `UserNS=keep-id`: the image's passwordless sudo is root of the operator's user namespace, never of the host |
-| cgroup | `[ide].memory_high`, `memory_max`, `cpu_weight`, `io_weight` on the unit, so the AI lanes keep serving |
+| cgroup | `[ide].memory_high`, `memory_max`, `cpu_weight`, `io_weight` and the IDE service's `CPUQuota` keep the AI lanes and cluster services responsive |
+
+`[containers.mios-ide.Service].CPUQuota` defaults to four logical CPUs' worth of time (`400%`),
+shared by the IDE and its child processes, including extension searches,
+integrated terminals, and the initial image build. The quota is a ceiling;
+`cpu_weight` still governs relative priority under contention. Extensions
+that run their own file walkers may ignore editor search exclusions, so
+narrow their workspace when possible. The quota protects the rest of the
+host even when an extension ignores those exclusions.
 
 ## Persistence and the workspace
 
