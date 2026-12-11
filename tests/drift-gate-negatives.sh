@@ -6307,6 +6307,82 @@ test_template_conformance_fail_closed() {
     log "check-template-conformance fail-closed negative test passed"
 }
 
+# Scratch-root plants: copy only what a check reads into a mktemp root, run the
+# real gate script against it, never touch the tree. Green on the unplanted
+# copy first, so a red after the plant is the plant's doing.
+_neg_scratch_copy() {  # <scratch> <rel>... ; a directory is copied whole
+    local s="$1" rel; shift
+    for rel in "$@"; do
+        [[ -e "${ROOT}/${rel}" ]] || return 1
+        mkdir -p "${s}/$(dirname "$rel")"
+        cp -a "${ROOT}/${rel}" "${s}/${rel}" || return 1
+    done
+}
+
+_neg_scratch_gate() {  # <scratch> <check> ; output in _NEG_GATE_OUT
+    _NEG_GATE_OUT="$(MIOS_THEME_ROOT="$1" MIOS_TOML_ROOT="$1" MIOS_DRIFT_CHECK_ROOT="$1" \
+        MIOS_DRIFT_ROOT="$1" MIOS_DRIFT_REQUIRE_TOOLS="${MIOS_DRIFT_REQUIRE_TOOLS:-0}" \
+        bash "${ROOT}/automation/98-drift-checks.sh" "$2" 2>&1)"
+}
+
+test_portal_home_bundle() (
+    log "Testing check_portal_home_bundle"
+    local s shim d f
+    command -v node >/dev/null 2>&1 || die "check_portal_home_bundle needs node to be tested (it only warns without it)"
+    s="$(mktemp -d)"; shim="$(mktemp -d)"
+    trap 'rm -rf "$s" "$shim"' EXIT
+    local home="usr/share/mios/portal/home.js" page="usr/share/mios/configurator/mios.html"
+    _neg_scratch_copy "$s" usr/lib/mios/ts/portal "$home" "$page" usr/share/mios/mios.toml \
+        || die "check_portal_home_bundle: a source it reads is missing from the tree"
+    _neg_scratch_gate "$s" check_portal_home_bundle \
+        || die "check_portal_home_bundle is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
+    # (1) A hand edit to the committed Portal bundle.
+    printf '%s\n' "$(printf '// hand-%s' edit)" >> "${s}/${home}"
+    _neg_scratch_gate "$s" check_portal_home_bundle && die "check_portal_home_bundle passed with a hand edit in ${home}"
+    grep -qF "${home} differs" <<<"$_NEG_GATE_OUT" || die "check_portal_home_bundle went red without naming ${home}: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/usr/share/mios/portal/home.js" "${s}/${home}"
+    # (2) The Settings page as a file, stale against [settings_page] / the editor modules.
+    printf '%s\n' "$(printf '<!-- hand-%s -->' edit)" >> "${s}/${page}"
+    _neg_scratch_gate "$s" check_portal_home_bundle && die "check_portal_home_bundle passed with a hand edit in ${page}"
+    grep -qF "${page} differs" <<<"$_NEG_GATE_OUT" || die "check_portal_home_bundle went red without naming ${page}: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/usr/share/mios/configurator/mios.html" "${s}/${page}"
+    # (3) No node under MIOS_DRIFT_REQUIRE_TOOLS=1 is a violation, never a skip: mirror PATH minus node.
+    for d in ${PATH//:/ }; do
+        for f in "$d"/*; do
+            [[ -x "$f" && "${f##*/}" != node && ! -e "$shim/${f##*/}" ]] && ln -s "$f" "$shim/${f##*/}"
+        done
+    done
+    PATH="$shim" MIOS_DRIFT_REQUIRE_TOOLS=1 _neg_scratch_gate "$s" check_portal_home_bundle \
+        && die "check_portal_home_bundle passed with node absent under MIOS_DRIFT_REQUIRE_TOOLS=1"
+    grep -qF "node missing under MIOS_DRIFT_REQUIRE_TOOLS=1" <<<"$_NEG_GATE_OUT" \
+        || die "check_portal_home_bundle went red without naming the missing node: ${_NEG_GATE_OUT}"
+    _neg_scratch_gate "$s" check_portal_home_bundle || die "check_portal_home_bundle failed after restoring the copy: ${_NEG_GATE_OUT}"
+    log "check_portal_home_bundle negative test passed"
+)
+
+test_remote_projections() (
+    log "Testing check_remote_projections"
+    local s gen svc="usr/lib/firewalld/services/mios-sunshine.xml"
+    gen="$(native_bin mios-gen)" || die "check_remote_projections needs native mios-gen to be tested (cd tools/native && cargo build -p mios-gen)"
+    s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    _neg_scratch_copy "$s" usr/share/mios/mios.toml usr/lib/firewalld/services \
+        || die "check_remote_projections: a source it reads is missing from the tree"
+    export MIOS_NATIVE_BIN_DIR="${gen%/*}"
+    _neg_scratch_gate "$s" check_remote_projections \
+        || die "check_remote_projections is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
+    # (1) A committed firewalld service stale against [streaming.hosts] (stream-firewall --check).
+    printf '%s\n' "$(printf '<!-- hand-%s -->' edit)" >> "${s}/${svc}"
+    _neg_scratch_gate "$s" check_remote_projections && die "check_remote_projections passed with a hand edit in ${svc}"
+    grep -qF "check_remote_projections: stream-firewall:" <<<"$_NEG_GATE_OUT" \
+        || die "check_remote_projections went red outside stream-firewall: ${_NEG_GATE_OUT}"
+    grep -qF "mios-sunshine.xml is stale" <<<"$_NEG_GATE_OUT" \
+        || die "check_remote_projections went red without naming the stale service: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/usr/lib/firewalld/services/mios-sunshine.xml" "${s}/${svc}"
+    _neg_scratch_gate "$s" check_remote_projections || die "check_remote_projections failed after restoring the copy: ${_NEG_GATE_OUT}"
+    log "check_remote_projections negative test passed"
+)
+
 main() {
     if [[ $# -eq 1 && -n "$1" ]]; then
         if declare -f "$1" >/dev/null; then
@@ -6551,6 +6627,8 @@ _run_test test_leaked_fixtures
     _run_test test_keybind_collisions
     _run_test test_memory_poisoning_scan
     _run_test test_portal_product
+    _run_test test_portal_home_bundle
+    _run_test test_remote_projections
     if (( ${#_FAILED[@]} )); then
         echo -e "[1;31m[drift-gate-negatives][0m ${#_FAILED[@]} test(s) failed:" >&2
         printf '  %s

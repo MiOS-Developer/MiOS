@@ -3,7 +3,7 @@
 ---
 adr: 0008
 title: MiOS-Cat unified entry point + repo minification
-status: proposed
+status: accepted
 date: 2026-07-16
 deciders: [operator, ai-pair]
 tags: [entry-point, installer, ventoy, usb, offline, provisioning, minification, all-platform]

@@ -281,6 +281,9 @@ ProtectSystem = "strict"
 ReadWritePaths = "/etc/mios"
 PrivateTmp = "yes"
 
+[units."mios-mesh-lanes.service".Install]
+comment = "# No WantedBy: started only by mios-mesh-lanes.timer (WantedBy=timers.target); never enabled on its own."
+
 [units."mios-mesh-lanes.timer".Unit]
 comment = "# AI-hint: Re-runs mios-mesh-lanes so the AI lanes follow the machines that join and leave the tailnet.\n# AI-related: mios-mesh-lanes.service, timers.target"
 Description = "Periodic 'MiOS' AI lane discovery"
@@ -717,6 +720,8 @@ EnvironmentFile = "-/etc/locale.conf"
 ExecReload = "/bin/kill -SIGHUP $MAINPID"
 KeyringMode = "shared"
 TemporaryFileSystem = "/run/systemd/seats:ro"
+[units."mios-gdm-remote.service".Install]
+comment = "# No WantedBy: started per boot by mios-rdp gnome (mios-rdp-gnome.service), never enabled; preset disables it."
 
 # The headless GNOME shells of a remote login (the GDM greeter and each signed-in session) on a
 # WSL guest: no KMS and no GPU of its own, so they render surfaceless on llvmpipe, and without
@@ -2305,8 +2310,8 @@ fields = [
   { key = "agent_pipe.stream_keepalive_s", label = "Chat stream keepalive interval (seconds)", min = 1 },
   { key = "agent_pipe.enable", text = "Master toggle" },
   { key = "ttyd.enable", text = "Master toggle" },
-  { key = "tailscale.serve.routes.ttyd_bash.enabled", label = "Phone access over Tailscale HTTPS", text = "Tailnet-only, not public; needs tailscale.serve.enabled; login = ttyd's own auth_pass below, never the [identity] credential -- refused until auth_pass is set" },
-  { key = "ttyd.auth_pass", text = "Ttyd's own login, never the one above: it sits on ttyd's command line, so a value equal to any other credential is refused; empty = a generated secret only root can read" },
+  { key = "tailscale.serve.routes.ttyd_bash.enabled", label = "Phone access over Tailscale HTTPS", text = "Leave off: the web terminals take no login of their own -- they sit on a private socket only the Portal opens, so the Portal login is their login; reach them in the Portal (the tailnet name ttyd leads there)" },
+  { key = "ttyd.auth_pass", text = "Only for a ttyd somebody starts by hand; the web terminals take no password (private socket, behind the Portal login). A value equal to any other credential is refused; empty = a generated secret only root can read" },
   { key = "ttyd.ssl_cert", text = "PEM path; empty = http" },
   { key = "ttyd.ssl_key", text = "PEM path; empty = http" },
   { key = "ttyd.powershell_shell", text = "Override" },
@@ -21949,15 +21954,18 @@ exempt = [
   "check_blade_dropins",
   # Canonical bools: requires strict TOML boolean parser state.
   "check_canonical_bools",
-  # Capability manifest: requires full verb/recipe capability tree.
+  # Capability manifest: no shell negative yet; covered both ways (fixture Pass, planted
+  # defect Fail through Check::run) by unit tests in miosd/src/drift/aiplane.rs.
   "check_capability_manifest",
   # CephFS SSOT: requires Ceph cluster storage configuration context.
   "check_cephfs_ssot",
-  # CLI SQL safety: requires static code scanner across libexec CLIs.
+  # CLI SQL safety: no shell negative yet; covered both ways (fixture Pass, planted
+  # defect Fail through Check::run) by unit tests in miosd/src/drift/db.rs.
   "check_cli_sql_safety",
   # Container ports: requires container network port mapping definitions.
   "check_container_ports",
-  # Converge SSOT: requires state convergence engine runtime.
+  # Converge SSOT: no shell negative yet; covered both ways (fixture Pass, planted
+  # defect Fail through Check::run) by unit tests in miosd/src/drift/converge.rs.
   "check_converge_ssot",
   # Coordination hygiene: requires multi-node cluster coordination config.
   "check_coordination_hygiene",
@@ -21979,49 +21987,59 @@ exempt = [
   "check_fluff_tokens",
   # Gate index: requires full fitness function gate registry index.
   "check_gate_index",
-  # Globals image parity: requires container image SSOT reference parity.
+  # Globals image parity: no shell negative yet; covered both ways (fixture Pass, planted
+  # defect Fail through Check::run) by unit tests in miosd/src/drift/resolver.rs.
   "check_globals_image_parity",
-  # Globals ports: requires global port allocation registry.
+  # Globals ports: no shell negative yet; covered both ways (fixture Pass, planted
+  # defect Fail through Check::run) by unit tests in miosd/src/drift/resolver.rs.
   "check_globals_ports",
   # Greenboot healthcheck: requires ostree/bootc deployment environment.
   "check_greenboot",
   # Greenboot enablement: requires systemd service enablement state.
   "check_greenboot_enablement",
-  # Hint coverage: requires AI hint comment static analyzer.
+  # Hint coverage: no shell negative yet; covered both ways (fixture Pass, planted
+  # defect Fail through Check::run) by unit tests in miosd/src/drift/aiplane.rs.
   "check_hint_coverage",
   # Hummingbird: requires hummingbird mesh network topology context.
   "check_hummingbird",
   # Kargs projection: requires kernel argument rendering context.
   "check_kargs_projection",
-  # Module boundary: requires module isolation boundary analyzer.
+  # Module boundary: no shell negative yet; covered both ways (fixture Pass, planted
+  # defect Fail through Check::run) by unit tests in miosd/src/drift/modules.rs.
   "check_module_boundary",
   # Negative test coverage: meta-ratchet verifying negative test coverage.
   "check_negative_test_coverage",
-  # No bare port literals: requires raw port literal static scanner.
+  # No bare port literals: no shell negative yet; covered both ways (fixture Pass, planted
+  # defect Fail through Check::run) by unit tests in miosd/src/drift/ports.rs.
   "check_no_bare_port_literals",
   # No hardcode: requires hardcoded version/URL static scanner.
   "check_no_hardcode",
   # Pod quadlets: requires quadlet systemd container generator context.
   "check_pod_quadlets",
-  # Python lint: requires flake8/black static analyzer toolchain.
+  # Python lint: no shell negative yet; covered both ways (fixture Pass, planted
+  # defect Fail through Check::run) by unit tests in miosd/src/drift/security.rs.
   "check_python_lint",
   # Raw TOML readers: requires raw TOML reader prohibition scanner.
   "check_raw_toml_readers",
-  # RBAC tiers: requires role-based access control definition tree.
+  # RBAC tiers: no shell negative yet; covered both ways (fixture Pass, planted
+  # defect Fail through Check::run) by unit tests in miosd/src/drift/db.rs.
   "check_rbac_tiers",
   # Resolver twin parity: requires dual-resolver parity validator.
   "check_resolver_twin_parity",
   # Retired models: requires model deprecation catalog.
   "check_retired_models",
-  # Structured logs: requires structured log JSON schema validator.
+  # Structured AI plane: no shell negative yet; covered both ways (fixture Pass, planted
+  # defect Fail through Check::run) by unit tests in miosd/src/drift/aiplane.rs.
   "check_structured",
   # Surface parity: requires multi-surface configuration projection.
   "check_surface_parity",
   # Template conformance: requires template conformance validator.
   "check_template_conformance",
-  # Unwired modules: requires unwired component detector.
+  # Unwired modules: no shell negative yet; covered both ways (fixture Pass, planted
+  # defect Fail through Check::run) by unit tests in miosd/src/drift/modules.rs.
   "check_unwired_modules",
-  # Userenv parity: requires shell user environment parity validator.
+  # Userenv parity: no shell negative yet; covered both ways (fixture Pass, planted
+  # defect Fail through Check::run) by unit tests in miosd/src/drift/resolver.rs.
   "check_userenv_parity",
   # Unit security: requires systemd unit security analyzer.
   "check_unit_security",
@@ -22029,7 +22047,8 @@ exempt = [
   "check_var_closure",
   # Vendor URLs: requires vendor URL fetch integrity scanner.
   "check_vendor_urls",
-  # Verb backends: requires verb backend implementation mapper.
+  # Verb backends: no shell negative yet; covered both ways (fixture Pass, planted
+  # defect Fail through Check::run) by unit tests in miosd/src/drift/templates.rs.
   "check_verb_backends",
   # Static linkage: requires built Linux musl ELF binaries.
   "check_static_linkage"
@@ -26388,6 +26407,9 @@ ProtectSystem = "strict"
 ProtectHome = "yes"
 PrivateTmp = "yes"
 
+[units."mios-agent-share-config.service".Install]
+comment = "# No WantedBy: pulled in only by mios-agent-share.service (Requires=); preset disables it on its own."
+
 [units."mios-wsl-early.service".Unit]
 comment = "# AI-hint: Executes /usr/libexec/mios/wsl-early to perform critical WSL2 pre-sysinit fixes, including rshared root and mounting /dev/net/tun and /dev/fuse, enabling subsequent system sandboxing.\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' WSL2 pre-sysinit fixups (rshared root + /dev/{net/tun,fuse})"
@@ -26846,6 +26868,7 @@ RestrictRealtime = 'true'
 WantedBy = 'multi-user.target'
 
 [units."mios-llm-distributed.service".Unit]
+comment = "# AI-hint: Proof-gated native distributed llama.cpp server: shared-prepare admits this host's pool (root, ExecStartPre), then mios-gen distributed-inference serve runs the OpenAI-compatible endpoint as the operator account over llama-rpc-server workers.\n# AI-related: usr/share/mios/llamacpp/native/README.md, llama-rpc-server.service, mios-operator-identity.service, mios-shared-inference-proof.service"
 Description = "'MiOS' proof-gated native distributed OpenAI inference"
 Documentation = 'file:///usr/share/mios/llamacpp/native/README.md'
 After = 'network-online.target mios-operator-identity.service llama-rpc-server.service'
@@ -26883,6 +26906,7 @@ TimeoutStopSec = '15s'
 WantedBy = 'multi-user.target'
 
 [units."mios-primary-inference-proof.service".Unit]
+comment = "# AI-hint: Oneshot that proves the native primary llama.cpp process is actually serving (mios-gen distributed-inference primary-proof --apply) and records the proof under /run/mios/inference.\n# AI-related: mios-primary-inference-proof.timer, mios-llm-heavy.service"
 Description = "MiOS actual native primary inference process proof"
 After = 'network-online.target mios-llm-heavy.service'
 ConditionPathExists = '/usr/bin/podman'
@@ -26906,6 +26930,7 @@ TimeoutStartSec = '60s'
 Also = 'mios-primary-inference-proof.timer'
 
 [units."mios-primary-inference-proof.timer".Unit]
+comment = "# AI-hint: Re-runs mios-primary-inference-proof every [ai.engine_policy] primary probe interval so the primary process proof stays current.\n# AI-related: mios-primary-inference-proof.service, timers.target"
 Description = 'Refresh actual primary llama.cpp process proof'
 
 [units."mios-primary-inference-proof.timer".Timer]
@@ -26917,6 +26942,7 @@ Unit = 'mios-primary-inference-proof.service'
 WantedBy = 'timers.target'
 
 [units."mios-shared-inference-proof.service".Unit]
+comment = "# AI-hint: Oneshot that refreshes the root-signed lease for the one admitted shared native inference pool (mios-gen distributed-inference shared-proof --apply), only on a host with a shared binding.\n# AI-related: mios-shared-inference-proof.timer, mios-llm-distributed.service"
 Description = "MiOS root-signed current shared native inference lease"
 After = 'network-online.target mios-llm-distributed.service'
 ConditionPathExists = '/var/lib/mios/distributed-inference/shared-binding.json'
@@ -26940,6 +26966,7 @@ TimeoutStartSec = '55s'
 Also = 'mios-shared-inference-proof.timer'
 
 [units."mios-shared-inference-proof.timer".Unit]
+comment = "# AI-hint: Re-runs mios-shared-inference-proof every [llamacpp.sharing] probe interval so the shared pool lease stays current.\n# AI-related: mios-shared-inference-proof.service, timers.target"
 Description = 'Refresh the one admitted shared native pool lease'
 
 [units."mios-shared-inference-proof.timer".Timer]
@@ -30156,6 +30183,9 @@ ProtectSystem = "strict"
 ProtectHome = "yes"
 PrivateTmp = "yes"
 ReadWritePaths = "/etc/systemd/system"
+
+[units."mios-operator-identity.service".Install]
+comment = "# No WantedBy: pulled in only by the operator services that Requires= it; preset disables it on its own."
 
 # Authenticated native terminal; credentials and connection are provisioned per host.
 [open_terminal]
