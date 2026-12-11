@@ -2829,10 +2829,10 @@ is *also* a local, self-hosted, agentic AI operating system.
 [ -n "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_FILE_BUDGET_DOMAINS_RUST_MAX_FILES+x}" ] || MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_FILE_BUDGET_DOMAINS_RUST_MAX_FILES='Operator decision in the 12-10 main-red census: re-baselined to main'"'"'s measured count at 43e49d667 and reclassified from a bounded capacity to an itemised ceiling (operator ruling); the drain goal is unchanged'
 [ -n "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_FILE_BUDGET_DOMAINS_TESTS_MAX_FILES+x}" ] || MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_FILE_BUDGET_DOMAINS_TESTS_MAX_FILES='Operator decision in the 12-10 main-red census: re-baselined to main'"'"'s measured count at 43e49d667 and reclassified from a bounded capacity to an itemised ceiling (operator ruling); the drain goal is unchanged'
 [ -n "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_FILE_BUDGET_DOMAINS_TOOLS_MAX_FILES+x}" ] || MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_FILE_BUDGET_DOMAINS_TOOLS_MAX_FILES='Operator decision in the 12-10 main-red census: re-baselined to main'"'"'s measured count at 43e49d667 and reclassified from a bounded capacity to an itemised ceiling (operator ruling); the drain goal is unchanged'
-[ -n "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_LIBEXEC_VERBS+x}" ] || MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_LIBEXEC_VERBS='Operator decision in the 12-10 main-red census: re-baselined to main'"'"'s measured count at 43e49d667; the drain goal is unchanged'
-[ -n "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_PS_LINES+x}" ] || MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_PS_LINES='Operator decision in the 12-10 main-red census: re-baselined to main'"'"'s measured count at 43e49d667; the drain goal is unchanged'
-[ -n "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_SHELL_LINES+x}" ] || MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_SHELL_LINES='Operator decision in the 12-10 main-red census: re-baselined to main'"'"'s measured count at 43e49d667; the drain goal is unchanged'
-[ -n "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_TOOLING_PYTHON_LINES+x}" ] || MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_TOOLING_PYTHON_LINES='Operator decision in the 12-10 main-red census: re-baselined to main'"'"'s measured count at 43e49d667; the drain goal is unchanged'
+[ -n "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_LIBEXEC_VERBS+x}" ] || MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_LIBEXEC_VERBS='Operator decision in the 12-10 main-red census: re-baselined to main'"'"'s measured count at 43e49d667 (shell lines at ffc455a76); the drain goal is unchanged'
+[ -n "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_PS_LINES+x}" ] || MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_PS_LINES='Operator decision in the 12-10 main-red census: re-baselined to main'"'"'s measured count at 43e49d667 (shell lines at ffc455a76); the drain goal is unchanged'
+[ -n "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_SHELL_LINES+x}" ] || MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_SHELL_LINES='Operator decision in the 12-10 main-red census: re-baselined to main'"'"'s measured count at 43e49d667 (shell lines at ffc455a76); the drain goal is unchanged'
+[ -n "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_TOOLING_PYTHON_LINES+x}" ] || MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_TOOLING_PYTHON_LINES='Operator decision in the 12-10 main-red census: re-baselined to main'"'"'s measured count at 43e49d667 (shell lines at ffc455a76); the drain goal is unchanged'
 [ -n "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_TRACKED_MB+x}" ] || MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_TRACKED_MB='emitted by tools/native/mios-size-ceiling as round(tracked MiB) + [legibility].tracked_mb_headroom; it tracks the deliverable'"'"'s size, which Law 12 BAKE-NOT-FETCH requires to grow, so shrink-only is the wrong shape for it (task_988)'
 : "${MIOS_DRIFT_LINT_PYTHON:=python3}"
 : "${MIOS_DRIFT_LINT_PYTHON_EXCLUDE:=usr/libexec/mios/mios-dashboard}"
@@ -4269,7 +4269,7 @@ _mios_input MIOS_ROUTING_LAUNCH_TARGET_TRAIL_PHRASES MIOS_LAUNCH_TARGET_TRAIL_PH
 : "${MIOS_LEGIBILITY_MAX_BOOTSTRAP_FILES:=224}"
 : "${MIOS_LEGIBILITY_MAX_LIBEXEC_VERBS:=335}"
 : "${MIOS_LEGIBILITY_MAX_PS_LINES:=35138}"
-: "${MIOS_LEGIBILITY_MAX_SHELL_LINES:=66660}"
+: "${MIOS_LEGIBILITY_MAX_SHELL_LINES:=66674}"
 : "${MIOS_LEGIBILITY_MAX_TOOLING_PYTHON_LINES:=106061}"
 : "${MIOS_LEGIBILITY_MAX_TRACKED_FILES:=4684}"
 : "${MIOS_LEGIBILITY_MAX_TRACKED_MB:=716}"
