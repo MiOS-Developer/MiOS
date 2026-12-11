@@ -249,13 +249,11 @@ function Ensure-MiosBootstrapRepo {
         [string]$SentinelFile = 'field\autounattend\Build-MiOSXboxISO.ps1'
     )
     if (Get-Command Get-MiosTomlValue -ErrorAction SilentlyContinue) {
-        # The clone URL lives in [urls].bootstrap_repo -- NOT [bootstrap].mios_repo,
-        # which is the LOCAL MiOS checkout path (C:/MiOS). Reading mios_repo here
-        # would hand a filesystem path to `git clone <url>`.
-        $cfgRepo = Get-MiosTomlValue -Key 'urls.bootstrap_repo' -Default $RepoUrl
-        if ($cfgRepo) { $RepoUrl = $cfgRepo }
-        $cfgDir = Get-MiosTomlValue -Key 'bootstrap.bootstrap_repo' -Default $TargetDir
-        if ($cfgDir) { $TargetDir = $cfgDir }
+        # The clone URL is declared once, as written, in [bootstrap].bootstrap_repo
+        # ([urls].bootstrap_repo only names it with a ${...} reference this lexical
+        # reader does not resolve). It is a URL, never the checkout directory.
+        $cfgRepo = Get-MiosTomlValue -Section 'bootstrap' -Key 'bootstrap_repo' -Default $RepoUrl
+        if ($cfgRepo -and $cfgRepo -notmatch '\$\{') { $RepoUrl = $cfgRepo }
     }
 
     $sentinelPath = Join-Path $TargetDir $SentinelFile
