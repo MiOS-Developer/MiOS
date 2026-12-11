@@ -5,8 +5,10 @@
 import asyncio
 import base64
 import json
+import math
 import os
 import pwd
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -208,6 +210,180 @@ class TestPortalHome(unittest.TestCase):
         self.assertEqual(got["inset"], shell["inset_px"])
         self.assertEqual(got["radius"], min(merged["desktop"]["hyprland"]["config"]["decoration"]["rounding"], shell["top_height_px"] // 2 + shell["inset_px"]))
         self.assertEqual(portal_home.glass_tokens({}), {})
+
+    # ---------------------------------------------------------------- the desktop's glass on the page
+
+    _STYLES = os.path.join(_TREE, "usr", "lib", "mios", "ts", "portal", "styles.ts")
+    _SURFACES = (".mh-top", ".mh-side", ".mh-card", ".mh-wrap", ".mh-banner", ".mh-seg", ".mh-frame", ".mh-chip",
+                 ".mh-set-nav summary", ".mh-set-links")
+
+    def _css(self, glass, styles=None):
+        """homeCss(760, glass) from the page's own stylesheet module (or a mutant of it), run in node."""
+        import shutil
+        import subprocess
+        if not shutil.which("node"):
+            self.skipTest("node is not installed")
+        flags = ["--experimental-strip-types"] if subprocess.run(["node", "--experimental-strip-types", "-e", "0"],
+                                                                 capture_output=True).returncode == 0 else []
+        with tempfile.TemporaryDirectory() as tmp:
+            script = os.path.join(tmp, "css.ts")
+            with open(script, "w", encoding="utf-8") as fh:
+                fh.write(f"import {{ homeCss }} from {json.dumps(styles or self._STYLES)};\n"
+                         "let raw = ''; process.stdin.on('data', (c) => raw += c);\n"
+                         "process.stdin.on('end', () => process.stdout.write(homeCss(760, JSON.parse(raw))));\n")
+            run = subprocess.run(["node", *flags, "--no-warnings", script], input=json.dumps(glass), capture_output=True,
+                                 text=True, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return run.stdout
+
+    @staticmethod
+    def _glass_problems(css, glass):
+        """What the page's stylesheet gets wrong about the glass: each term of each theme, and every surface."""
+        problems = []
+        for theme, root in (("dark", ":root{--mh-g-filter:"), ("light", ":root[data-theme=light]{--mh-g-filter:")):
+            look, gain = glass[theme], 1 + glass["edge_pass"]
+            block = css.split(root, 1)[1].split("}", 1)[0] if root in css else ""
+            frost = f"blur(calc({look['frost']:g} * var(--mh-device-px,1px)))"
+            spec = f"--mh-g-spec:linear-gradient({(look['specular_angle'] + 180) % 360:g}deg,"
+            pct = lambda a: f"{round(min(1.0, a * gain) * 100, 2):g}%"  # noqa: E731
+            lit = f"{pct(look['bevel_strength'] * look['bevel']['alpha'])},transparent)"
+            shade = f"color-mix(in srgb,var(--bg) {pct(look['bevel_shadow'])},transparent)"
+            rim = f"inset 0 0 {glass['edge_width']:g}px color-mix(in srgb,var(--{look['fresnel']['name']}"
+            tint_name = look["tint"]["name"].replace("_", "-")
+            tint_colour = "var(--bg)" if tint_name == "bg" else f"var(--{tint_name},var(--bg))"
+            tint = f"--mh-g-tint:color-mix(in srgb,{tint_colour} {round(min(1.0, look['tint']['alpha']) * 100, 2):g}%,transparent)"
+            turn, quarter = math.radians(look["bevel_angle"]), look["bevel_size"] / 4
+            off = lambda v: f"{round(v * quarter * 1000) / 1000 + 0:g}px"  # noqa: E731
+            ring = f"--mh-g-edge:inset {off(-math.sin(turn))} {off(math.cos(turn))} {look['bevel_size'] / 2:g}px"
+            for what, needle in (("frost", frost), ("saturation", f"saturate({look['saturation']:g})"), ("specular", spec),
+                                 ("specular strength", f"{pct(look['specular_strength'])},transparent),transparent {glass['edge_width']:g}px"),
+                                 ("bevel ring", ring), ("bevel light", lit), ("bevel shadow", shade), ("fresnel", rim), ("tint", tint)):
+                if needle not in block:
+                    problems.append(f"{theme} {what}: {needle!r} missing")
+        if "blur(18px)" in css:
+            problems.append("an invented frost (blur(18px))")
+        for rule in ("{box-shadow:var(--mh-g-edge)}", "{-webkit-backdrop-filter:var(--mh-g-filter);backdrop-filter:var(--mh-g-filter)}"):
+            m = re.search(r":where\(([^)]*)\)" + re.escape(rule), css)
+            missing = set(TestPortalHome._SURFACES) - set(m.group(1).split(",") if m else [])
+            if missing:
+                problems.append(f"{rule} misses {sorted(missing)}")
+        return problems
+
+    def test_glass_tokens_are_the_desktops_hyprglass_preset(self):
+        merged = _vendor()
+        preset = merged["desktop"]["hyprland"]["hyprglass"]["presets"]["mios"]
+        got = portal_home.glass_tokens(merged)
+        look = got[merged["theme"]["mode"]]
+        self.assertEqual(got["theme"], merged["theme"]["mode"])
+        self.assertAlmostEqual(look["frost"], 4 * preset["blur_strength"] * preset["blur_iterations"] ** 0.5, places=4)
+        self.assertAlmostEqual(look["frost"], 1.4142, places=4)
+        for key in ("specular_strength", "specular_angle", "bevel_strength", "bevel_shadow", "bevel_size", "bevel_angle",
+                    "fresnel_strength"):
+            self.assertEqual(look[key], preset[key], key)
+        dark = preset["dark"]
+        self.assertEqual(got["dark"]["tint"], {"name": dark["palette_tint"], "alpha": dark["tint_alpha"]})
+        self.assertEqual(got["dark"]["bevel"], {"name": dark["palette_bevel"], "alpha": dark["bevel_alpha"]})
+        self.assertEqual(got["dark"]["fresnel"], {"name": dark["palette_fresnel"], "alpha": dark["fresnel_alpha"]})
+        self.assertEqual(got["dark"]["saturation"], dark["saturation"])
+        config = merged["desktop"]["hyprland"]["hyprglass"]["config"]
+        self.assertEqual((got["edge_pass"], got["edge_width"]), (config["edge_pass"], config["edge_pass_width"]))
+        # No light table in the preset: hyprglass' light defaults, and no tint.
+        self.assertEqual((got["light"]["saturation"], got["light"]["tint"]["alpha"]), (0.85, 0.0))
+
+    def test_glass_tokens_resolve_the_inherits_chain(self):
+        merged = _vendor()
+        presets = merged["desktop"]["hyprland"]["hyprglass"]["presets"]
+        for key in ("specular_strength", "fresnel_strength", "blur_iterations"):
+            del presets["mios"][key]
+        got = portal_home.glass_tokens(merged)["dark"]
+        # hyprglass' built-in "glass" (mios inherits it): specular 0.8, fresnel 0.4, two passes
+        self.assertEqual((got["specular_strength"], got["fresnel_strength"]), (0.8, 0.4))
+        self.assertAlmostEqual(got["frost"], 4 * presets["mios"]["blur_strength"] * 2 ** 0.5, places=4)
+        presets["base"] = {"specular_strength": 0.5, "blur_iterations": 4, "light": {"palette_tint": "fg", "tint_alpha": 0.2}}
+        presets["mios"]["inherits"] = "base"
+        got = portal_home.glass_tokens(merged)
+        self.assertEqual(got["dark"]["specular_strength"], 0.5)
+        self.assertAlmostEqual(got["dark"]["frost"], 4 * presets["mios"]["blur_strength"] * 2.0, places=4)
+        self.assertEqual(got["light"]["tint"], {"name": "fg", "alpha": 0.2})
+        # Not inheriting "glass": hyprglass' global defaults (fresnel 0.6)
+        self.assertEqual(got["dark"]["fresnel_strength"], 0.6)
+        # A preset's theme table wins over the preset itself (hyprglass resolvePreset*, mios-gen hypr3d_glass).
+        presets["mios"]["saturation"] = 0.5
+        got = portal_home.glass_tokens(merged)
+        self.assertEqual((got["dark"]["saturation"], got["light"]["saturation"]),
+                         (presets["mios"]["dark"]["saturation"], 0.5))
+        merged["theme"]["mode"] = "light"
+        self.assertEqual(portal_home.glass_tokens(merged)["theme"], "light")
+
+    def test_the_hyprglass_fallbacks_are_mios_gens(self):
+        """The page's copy of hyprglass' fallbacks equals mios-gen's tables (tools/native/mios-gen/src/render.rs)."""
+        rust = Path(_TREE, "tools", "native", "mios-gen", "src", "render.rs").read_text(encoding="utf-8")
+
+        def table(name):
+            body = re.search(r"const " + name + r": &\[\(&str, f64\)\] = &\[(.*?)\];", rust, re.S).group(1)
+            return {k: float(v.replace("_", "")) for k, v in re.findall(r'\("([a-z_]+)",\s*([0-9_.]+)', body)}
+        for ours, theirs in ((portal_home._HYPRGLASS_TONED["dark"], "HYPRGLASS_DARK_DEFAULTS"),
+                             (portal_home._HYPRGLASS_TONED["light"], "HYPRGLASS_LIGHT_DEFAULTS"),
+                             (portal_home._HYPRGLASS_GLOBAL, "HYPRGLASS_GLOBAL_DEFAULTS"),
+                             (portal_home._HYPRGLASS_GLASS, "HYPRGLASS_BUILTIN_GLASS")):
+            rs = table(theirs)
+            self.assertEqual({k: rs[k] for k in ours}, ours, theirs)
+
+    def test_the_frost_is_the_one_formula_of_the_chrome_and_mios_gen(self):
+        tmpl = Path(_TREE, "usr", "share", "mios", "theme", "templates", "portal-autoconfig.cfg.tmpl").read_text(encoding="utf-8")
+        self.assertIn("4 * @MIOS:desktop.hyprland.hyprglass.presets.mios.blur_strength@ *\n    "
+                      "Math.sqrt(@MIOS:desktop.hyprland.hyprglass.presets.mios.blur_iterations@)", tmpl)
+        for strength, passes in ((0.25, 2), (1.0, 3), (0.5, 1)):
+            self.assertAlmostEqual(portal_home.glass_frost(strength, passes), 4 * strength * passes ** 0.5, places=4)
+
+    def test_positive_every_glass_surface_is_drawn_with_the_ssot_glass(self):
+        glass = portal_home.glass_tokens(_vendor())
+        css = self._css(glass)
+        self.assertEqual(self._glass_problems(css, glass), [])
+        self.assertIn("blur(calc(1.4142 * var(--mh-device-px,1px)))", css)
+        self.assertIn("--mh-g-edge:inset 0px 2.5px 5px color-mix(in srgb,var(--fg) 24%,transparent),"
+                      "inset 0px -2.5px 5px color-mix(in srgb,var(--bg) 24%,transparent),"
+                      "inset 0 0 8px color-mix(in srgb,var(--subtle) 36%,transparent)", css)
+        self.assertRegex(css, r"--mh-glass:var\(--mh-g-spec\),linear-gradient\(var\(--mh-g-tint\),var\(--mh-g-tint\)\),")
+        self.assertRegex(css, r"@media \(max-width:760px\)\{[\s\S]*\}\s*$", "the phone block stays last")
+        self.assertNotRegex(css, r"#[0-9a-fA-F]{3,8}\b", "no colour literal")
+        bundle = Path(portal_home.BUNDLE).read_text(encoding="utf-8")
+        self.assertNotIn("blur(18px)", bundle)
+        self.assertIn("--mh-device-px", bundle)
+
+    def test_negative_the_ssot_glass_reaches_the_css(self):
+        base = self._css(portal_home.glass_tokens(_vendor()))
+        for key, value, needle in (("blur_strength", 0.5, "blur(calc(2.8284 *"), ("blur_iterations", 4, "blur(calc(2 *"),
+                                   ("specular_angle", 90.0, "--mh-g-spec:linear-gradient(270deg,"),
+                                   ("bevel_angle", 90.0, "--mh-g-edge:inset -2.5px 0px 5px"),
+                                   ("specular_strength", 0.1, "var(--fg) 20%,transparent),transparent 8px")):
+            merged = _vendor()
+            merged["desktop"]["hyprland"]["hyprglass"]["presets"]["mios"][key] = value
+            glass = portal_home.glass_tokens(merged)
+            css = self._css(glass)
+            self.assertNotEqual(css, base, key)
+            self.assertIn(needle, css, key)
+            self.assertEqual(self._glass_problems(css, glass), [], key)
+            # the stale vendor CSS does not pass for the changed SSOT
+            self.assertNotEqual(self._glass_problems(base, glass), [], key)
+        self.assertNotIn("--mh-g-filter", self._css({"radius": 20, "inset": 6, "fill": 22, "outline": 14}),
+                         "no preset, no invented glass")
+
+    def test_negative_a_mutant_with_an_invented_frost_fails(self):
+        glass = portal_home.glass_tokens(_vendor())
+        src = Path(self._STYLES).read_text(encoding="utf-8")
+        real = "--mh-g-filter:blur(calc(${frost} * var(--mh-device-px,1px)))"
+        self.assertIn(real, src)
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("facts.ts",):
+                Path(tmp, name).write_text(Path(self._STYLES).with_name(name).read_text(encoding="utf-8"), encoding="utf-8")
+            for label, mutant in (("blur(18px)", src.replace(real, "--mh-g-filter:blur(18px)")),
+                                  ("no bevel ring", src.replace("${surfaces}{box-shadow:var(--mh-g-edge)}", "")),
+                                  ("specular from the bottom", src.replace("+ 180) % 360", "+ 0) % 360"))):
+                self.assertNotEqual(mutant, src, label)
+                path = Path(tmp, "styles.ts")
+                path.write_text(mutant, encoding="utf-8")
+                self.assertNotEqual(self._glass_problems(self._css(glass, str(path)), glass), [], label)
 
     def test_a_cockpit_page_is_a_plain_path(self):
         merged = _vendor()

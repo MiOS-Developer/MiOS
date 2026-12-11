@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Renders the NanoKVM AI Mode panel's config (/etc/mios/nanokvm-ai.json on the device) from the layered mios.toml [nanokvm] / [nanokvm.ai_mode] SSOT plus the tailnet view (tailscale status --json): endpoint failover list, vision/chat models ([ai]), theme ([colors]), title, port, limits. --push installs it on each [nanokvm].devices host over ssh, keeping the device-only vision_fallback (its key never leaves the device) unless vision_fallback_allowed is false.
 # AI-related: /usr/share/mios/mios.toml, /usr/lib/mios/mios_toml.py, /usr/share/doc/mios/guides/nanokvm-ai-mode.md
-# AI-functions: render, ui_tokens, panel_glass, motion_tokens, portal_links, terminal, endpoints, peers_from_status, push, main
+# AI-functions: render, ui_tokens, panel_glass, agent_glow, motion_tokens, portal_links, mcp_servers, terminal, endpoints, peers_from_status, push, main
 """mios-nanokvm-render -- [nanokvm.ai_mode] SSOT -> the NanoKVM AI Mode config.
 
 Usage:
@@ -110,6 +110,29 @@ def portal_links(merged, status):
     return [{"host": name, "url": f"http://{ip}:{port}/"} for name, ip, _on, _tags in hosts] if port else []
 
 
+def mcp_servers(merged, status):
+    """[nanokvm.ai_mode.mcp]: the MCP servers the AI Mode agent may call besides the KVM's own."""
+    mcp = mios_toml.section(merged, "nanokvm.ai_mode.mcp")
+    suffix = (status.get("MagicDNSSuffix") or "").strip(".")
+    out = []
+    for name in mcp.get("servers", []):
+        spec = mcp.get(name)
+        if not isinstance(spec, dict):
+            raise SystemExit(f"[nanokvm.ai_mode.mcp].servers names {name!r}, which has no [nanokvm.ai_mode.mcp.{name}]")
+        address = str(spec.get("address", ""))
+        if address.startswith("svc:"):
+            if not suffix:
+                continue                  # no tailnet view: the server is left out, not guessed
+            label, _, path = address[4:].partition("/")
+            url = f"https://{label}.{suffix}/{path or 'mcp'}"
+        elif address.startswith("https://"):
+            url = address
+        else:
+            raise SystemExit(f"[nanokvm.ai_mode.mcp.{name}].address must be svc:<label>[/path] or https://...")
+        out.append({"name": name, "url": url, "auth": spec.get("auth", "portal"), "note": spec.get("note", "")})
+    return out
+
+
 def terminal(merged, status):
     """The terminal panel's thin-client target ([nanokvm.ai_mode.terminal]): MiOS nodes by tailnet address, the
     login, the node's terminal entry and the KVM-side key paths. No secret: the key is made and kept on the KVM."""
@@ -192,6 +215,33 @@ def panel_glass(merged):
     }
 
 
+def agent_glow(merged):
+    """The frame glow while the agent holds input: [nanokvm.ai_mode.agent_glow], palette keys resolved in the theme.
+
+    width/period default to [desktop.dock.capture.border_glow] (the other "input is owned" cue). A palette entry
+    that is not a [colors] key nor a #hex colour is refused, so a typo can't silently draw black.
+    """
+    glow = mios_toml.section(merged, "nanokvm.ai_mode.agent_glow")
+    dock = mios_toml.section(merged, "desktop.dock.capture.border_glow")
+    colors = mios_toml.section(merged, mios_toml.section(merged, "nanokvm.ai_mode").get("theme", "colors"))
+    stops = []
+    for key in glow.get("palette", ["cursor", "accent"]):
+        value = colors.get(key, key)
+        if not (isinstance(value, str) and value.startswith("#") and len(value) in (7, 9)):
+            raise SystemExit(f"[nanokvm.ai_mode.agent_glow].palette: {key!r} is not a [colors] key or #hex colour")
+        stops.append(value)
+    if len(stops) < 2:
+        raise SystemExit("[nanokvm.ai_mode.agent_glow].palette needs at least two colours")
+    width = float(glow.get("width_px", dock.get("width_px", 4)))
+    period = int(glow.get("period_ms", dock.get("period_ms", 2400)))
+    if width <= 0 or period < 100:
+        raise SystemExit("[nanokvm.ai_mode.agent_glow] width_px must be > 0 and period_ms >= 100")
+    bloom = float(glow.get("bloom_px", 0)) or 3 * width
+    return {"enabled": bool(glow.get("enabled", True)), "colors": stops, "width_px": _num(width),
+            "period_ms": period, "bloom_px": _num(bloom),
+            "paused_alpha_pct": int(glow.get("paused_alpha_pct", 45))}
+
+
 def ui_tokens(merged):
     """The panel's window geometry, glass and motion, all from the MiOS design language.
 
@@ -237,6 +287,7 @@ def ui_tokens(merged):
         "font": {"family": font.get("family", "monospace"), "size_px": _num(font.get("size", 12)),
                  "title_step_px": _num(shell.get("title_font_step_px", 4))},
         "motion": motion_tokens(merged),
+        "agent_glow": agent_glow(merged),
         "placement": {k: placement[k] for k in ("width_ratio", "aspect", "min_width_px", "min_height_px",
                                                   "max_width_px", "max_width_ratio", "max_height_ratio") if k in placement},
         # The MiOS Portal browser's panel layout (tab panel + chat panel, reveal at the edge, pinnable), so the
@@ -280,6 +331,7 @@ def render(merged, status):
         "ui": ui_tokens(merged),
         "portal": portal_links(merged, status),
         "terminal": terminal(merged, status),
+        "mcp_servers": mcp_servers(merged, status),
         "api_key": ai.get("api_key", ""),
     }
 
