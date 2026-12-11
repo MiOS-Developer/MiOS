@@ -3830,6 +3830,7 @@ global_menu = true
 compact_height_ratio = 0.618
 ai_sidebar_width_px = 380
 ai_sidebar_peek_px = 6
+autoconfig_file = "mios-zen-autoconfig.cfg"
 [browser.flags.firefox]
 tab = "--new-tab"
 window = "--new-window"
@@ -5152,7 +5153,6 @@ window_rules = [
 { name = "mios-browser-pip", match = { class = "^(app\\.zen_browser\\.zen|zen|firefox|org\\.mozilla\\.firefox|mios-webshell|mios-portal)$", title = "^(Picture-in-Picture)$" }, float = true, pin = true, keep_aspect_ratio = true, size = "monitor_w*0.236 monitor_w*0.13275", move = "monitor_w*0.75 monitor_h*0.68" },
 { name = "mios-chromium-pip", match = { class = "^(chromium|chromium-browser|Chromium-browser|org\\.chromium\\.Chromium|google-chrome|brave-browser|com\\.brave\\.Browser|microsoft-edge)$", title = "^(Picture in picture)$" }, float = true, pin = true, keep_aspect_ratio = true, size = "monitor_w*0.236 monitor_w*0.13275", move = "monitor_w*0.75 monitor_h*0.68" },
 { name = "mios-browser-dialogs", match = { class = "^(app\\.zen_browser\\.zen|zen|firefox|org\\.mozilla\\.firefox|mios-webshell|mios-portal|org\\.gnome\\.Epiphany)$", title = "^(Library|About .*|Extension: .*|Page Info.*|Downloads|Print.*|Save As.*|Open File.*|Choose .*|Enter name of file.*)$" }, float = true, center = true },
-{ name = "mios-portal", match = { class = "^(mios-portal)$" }, float = true, center = true, size = "window_w window_h" },
 { name = "mios-modal-dialogs", match = { modal = true }, float = true, center = true },
 { name = "mios-file-portals", match = { class = "^(xdg-desktop-portal-gtk|xdg-desktop-portal-gnome|org\\.freedesktop\\.impl\\.portal\\..*)$" }, float = true, center = true },
 { name = "mios-looking-glass", match = { class = "^(looking-glass-client)$" }, float = true, center = true },
@@ -6307,6 +6307,7 @@ source_repo = "${MIOS_URLS_REPO}"
 phase_script = "67-bake-portal.sh"
 home_url = "http://localhost:${MIOS_PORTS_AGENT_PIPE}/"
 newtab_url = "http://localhost:${MIOS_PORTS_AGENT_PIPE}/"
+home_url_windows = ""
 chat_url = "${MIOS_BROWSER_AI_PROVIDER_URL}"
 pipewire_camera = true
 [desktop.portal.gecko.layout]
@@ -6330,12 +6331,19 @@ term_enabled = true
 term_share = 0.382
 term_min_height_px = 160
 term_port_key = "ttyd_bash"
+term_port_key_windows = "ttyd_bash"
 fill_mode_default = false
 fill_key = "Ctrl+Alt+F"
 panel_resizable = true
 uidensity = 1
 hide_window_controls = true
 transparent_content = true
+window_grip_top_px = 3
+window_grip_width_px = 84
+window_grip_height_px = 18
+window_grip_bar_width_px = 42
+window_grip_bar_height_px = 4
+window_grip_bar_opacity_pct = 55
 [desktop.portal.gecko.policies]
 disable_app_update = true
 disable_telemetry = true
@@ -6350,6 +6358,7 @@ page_tools = false
 memories = false
 chat_enabled = true
 web_assistants = true
+builtin_models = false
 search_suggestions = false
 chat_shortcuts = true
 page_chars = 8000
@@ -6414,6 +6423,7 @@ expand_ms = 220
 label_lines = 2
 label_min_font_px = 9
 tooltip_delay_ms = 450
+reorder_idle_ms = 8000
 [desktop.dock.capture.border_glow]
 enabled = true
 color = "#F35C15"
@@ -7852,7 +7862,7 @@ bootstrap_url = "https://github.com/mios-developer/mios-bootstrap.git"
 bootstrap_branch = "main"
 clone_root = "C:\\"
 [bootstrap.sync]
-mirror_files = ["Get-MiOS.ps1", "LICENSE", "build-mios.ps1", "installation/UNIFY.md", "installation/mios-common.ps1", "installation/mios-common.sh", "installation/mios-install.sh", "installation/mios-install.ps1", "installation/bin/7z.dll", "usr/libexec/mios/user/uid_enforce.py", ".devcontainer/Containerfile", ".claude/settings.json", ".env.mios", "VERSION", "tests/test_getmios_failure_diagnostics.ps1", "tests/test_getmios_web_entry.ps1"]
+mirror_files = ["Get-MiOS.ps1", "LICENSE", "build-mios.ps1", "installation/UNIFY.md", "installation/mios-common.ps1", "installation/mios-common.sh", "installation/mios-install.sh", "installation/mios-install.ps1", "installation/bin/7z.dll", "usr/libexec/mios/user/uid_enforce.py", ".devcontainer/Containerfile", ".claude/settings.json", ".env.mios", "VERSION", "tests/test_getmios_failure_diagnostics.ps1", "tests/test_getmios_web_entry.ps1", "src/mios-portal/install/mios-autoconfig.cfg"]
 mirror_toml_tables = ["ports", "colors"]
 mirror_toml_keys = ["bootstrap.dev_vm.minimum_cpus", "identity.username", "identity.fullname", "identity.hostname", "identity.default_password", "theme.padding", "theme.scrollbar_state", "bootstrap.windows_install_mode", "network.loopback", "network.bind_all", "network.win_tailscale_ip"]
 not_mirrored = ["bootstrap.sh", "bootstrap.ps1", "README.md", "CLAUDE.md", "AGENTS.md", "GEMINI.md", ".gitignore", ".devcontainer/Dockerfile", ".devcontainer/devcontainer.json", ".editorconfig", ".gitattributes", "installation/README.md", "llms.txt", "system-prompt.md", "usr/share/mios/names.generated.txt", "usr/share/mios/referenced_names.txt"]
