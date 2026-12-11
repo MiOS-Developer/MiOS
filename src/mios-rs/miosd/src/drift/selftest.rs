@@ -37,8 +37,11 @@ impl Check for SoftModeNotCommittedCheck {
                 }
             }
             let (mut examined, mut errors) = (0, Vec::new());
+            // `=` (shell, `VAR=1 cmd`), `:` (YAML env maps) and `:=` (Justfile
+            // assignments, `export` or plain; under `set export` the plain form
+            // reaches recipes as an env var too).
             let pattern =
-                regex::Regex::new(r#"MIOS_(?:DRIFT_CHECK|SSOT_LINT)_SOFT\s*(?:=|:)\s*['\"]?1"#)
+                regex::Regex::new(r#"MIOS_(?:DRIFT_CHECK|SSOT_LINT)_SOFT\s*(?:=|:=?)\s*['\"]?1"#)
                     .map_err(|e| e.to_string())?;
             for path in &paths {
                 let text = super::audit::read(&ctx.root, path)?;
@@ -154,6 +157,50 @@ set -eu
         // A missing required source is could-not-run.
         std::fs::remove_file(root.join("automation/build.sh")).unwrap();
         assert!(!passes(&SoftModeNotCommittedCheck, root));
+    }
+
+    /// Justfile assignment syntax (`:=`) commits soft mode as surely as
+    /// `VAR=1 cmd`; assignments to 0, empty or false do not.
+    #[test]
+    fn justfile_assignment_soft_mode_is_found() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        put(root, "automation/build.sh", "#!/bin/bash\nset -eu\n");
+        put(root, "Justfile", "build:\n\tjust lint\n");
+        assert!(passes(&SoftModeNotCommittedCheck, root));
+        for planted in [
+            "export MIOS_SSOT_LINT_SOFT := '1'",
+            "export MIOS_DRIFT_CHECK_SOFT := \"1\"",
+            "MIOS_SSOT_LINT_SOFT := \"1\"",
+            "MIOS_DRIFT_CHECK_SOFT := 1",
+            "MIOS_SSOT_LINT_SOFT:='1'",
+        ] {
+            put(
+                root,
+                "Justfile",
+                &format!("set export\n{planted}\nlint:\n\tjust lint\n"),
+            );
+            let verdict = SoftModeNotCommittedCheck.run(&DriftCtx::new(root.into(), false));
+            assert!(
+                matches!(verdict, Verdict::Fail(ref t) if t.contains("Justfile:2: committed soft-mode override")),
+                "{planted}: {verdict:?}"
+            );
+        }
+        for off in [
+            "export MIOS_SSOT_LINT_SOFT := '0'",
+            "export MIOS_DRIFT_CHECK_SOFT := \"\"",
+            "MIOS_SSOT_LINT_SOFT := ''",
+            "MIOS_DRIFT_CHECK_SOFT := 0",
+            "MIOS_SSOT_LINT_SOFT := \"false\"",
+            "export MIOS_DRIFT_CHECK_SOFT := 'false'",
+        ] {
+            put(
+                root,
+                "Justfile",
+                &format!("set export\n{off}\nlint:\n\tjust lint\n"),
+            );
+            assert!(passes(&SoftModeNotCommittedCheck, root), "{off}");
+        }
     }
 
     /// `mios-gate negative-coverage` is a native tool. A stand-in at the
