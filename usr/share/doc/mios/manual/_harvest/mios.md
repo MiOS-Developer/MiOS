@@ -1271,15 +1271,6 @@ AI-related: mios-system-status, mios-podman-ps, mios-podman-ps.service
 
 <!-- mios-src:32aa94805296 from usr/libexec/mios/mios-sysview:1-3 -->
 
-### !/usr/bin/env python3 AI-hint: Thin shim delegating...
-
-!/usr/bin/env python3
-AI-hint: Thin shim delegating template rendering to the mios-new canonical generator, preserving the legacy <kind> <target_filepath> [description] contract.
-AI-related: /usr/libexec/mios/mios-new, /usr/share/mios/templates/
-AI-functions: main
-
-<!-- mios-src:b126857f5771 from usr/libexec/mios/mios-template-engine:1-4 -->
-
 ### !/usr/bin/env python3 AI-hint: Provides a robust...
 
 !/usr/bin/env python3

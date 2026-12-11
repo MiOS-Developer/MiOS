@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-# AI-hint: MiOS-Portal live probe: launches an isolated headless MiOS-Portal (temporary profile, its own memory-capped user scope, Marionette) and checks (layout) the sketch layout against [desktop.portal.gecko.layout] with per-state screenshots and DOM geometry, (beyond) that what comes next in a page lies under its pinned panels, or (egress) that no DNS lookup or socket leaves loopback, tracking every process of the scope's cgroup (the real firefox-bin and its children, never a wrapper PID).
+# AI-hint: MiOS-Portal live probe: launches an isolated headless MiOS-Portal (temporary profile, its own memory-capped user scope, Marionette) and checks (layout) the sketch layout against [desktop.portal.gecko.layout] with per-state screenshots and DOM geometry, (beyond) that what comes next in a page lies under its pinned panels, (assistants) that the browser still puts a question into an assistant's text box, or (egress) that no DNS lookup or socket leaves loopback, tracking every process of the scope's cgroup (the real firefox-bin and its children, never a wrapper PID).
 # AI-related: usr/share/mios/mios.toml, src/mios-portal/install/, usr/share/mios/theme/templates/portal-shared.inc.css.tmpl, tests/test-portal-probe.py
 # AI-doc: usr/share/doc/mios/manual/automation.md
 """Probe a MiOS-Portal build headless, in an instance of its own.
 
   mios-portal-probe layout --out DIR [--app DIR] [--url URL] [--width W] [--height H]
   mios-portal-probe beyond --out DIR [--app DIR] [--width W] [--height H]
+  mios-portal-probe assistants --out DIR [--app DIR]
   mios-portal-probe egress --out DIR [--app DIR] [--url URL] [--seconds N] [--plant-url URL]
 
 They start the app from --app (default [desktop.portal.gecko].install_dir) with a fresh profile in
@@ -719,6 +720,51 @@ def cmd_beyond(args):
     return 0 if not problems else 1
 
 
+# ------------------------------------------------------------------ assistants
+# A text box and a button like those of the assistants on the web.
+ASSISTANT = """<!doctype html><div id="prompt-textarea" contenteditable="true"></div><button data-testid="send-button">Send</button>
+<script>const box = document.querySelector("div"), sent = window.sent = [];
+document.querySelector("button").onclick = () => { sent.push(box.textContent); box.textContent = ""; };</script>"""
+
+
+def cmd_assistants(args):
+    """The parts of the browser that the Smart Window needs to ask an assistant on the web. A browser update may change them."""
+    spec = ssot()
+    out = os.path.abspath(args.out)
+    os.makedirs(out, exist_ok=True)
+    with Instance(args.app or spec["gecko"]["install_dir"], spec["gecko"]["binary"], out, "about:blank", args.width, args.height,
+                  args.memory) as inst:
+        inst.wait_started()
+        inst.m.js("window._miosPanels.chat.show(); window._miosPanels.chat.pin(true); return 1;")
+        inst.m.cmd("Marionette:SetContext", {"value": "content"})
+        inst.m.cmd("WebDriver:Navigate", {"url": "data:text/html;charset=utf-8," + urllib.parse.quote(ASSISTANT)})
+        time.sleep(5)
+        has = inst.m.js("""
+            const {GenAI} = ChromeUtils.importESModule("moz-src:///browser/components/genai/GenAI.sys.mjs");
+            const smart = document.getElementById("ai-window-browser")?.contentDocument?.querySelector("ai-window");
+            const bar = smart?.shadowRoot.getElementById("ai-window-smartbar");
+            return {"assistants with auto-submit": [...GenAI.chatProviders.values()].some(p => p.supportAutoSubmit && p.name && p.id),
+                "the browser's questions": ["handleAskChat", "buildAskChatMenu", "buildChatPrompt", "getPageUrl"].every(f => GenAI[f]),
+                "the Smart Window with MiOS' agents": Boolean(smart?.miosArrange),
+                "its model menu": Boolean(bar?.querySelector("input-model-select")),
+                "its chat": ["submitChatMessage", "onCreateNewChatClick", "availableModels"].every(f => smart?.[f])};""")
+        for question in ("one", "two"):  # the second one as MiOS repeats it
+            inst.m.js("""
+                gBrowser.selectedBrowser.messageManager.loadFrameScript("data:application/javascript," + encodeURIComponent(
+                  `content._autosent = false; content.windowGlobalChild.getActor("GenAI").autoSubmitClick({promptText: "${arguments[0]}"})`), false);
+                return 1;""", [question])
+            time.sleep(3)
+        has["auto-submit"] = inst.m.js("return window.wrappedJSObject ? [...window.wrappedJSObject.sent] : [...window.sent];",
+                                       ctx="content") == ["one", "two"]
+    problems = [f"the browser no longer has {part}" for part, there in has.items() if not there]
+    with open(os.path.join(out, "result.json"), "w", encoding="utf-8") as fh:
+        json.dump({"mode": "assistants", "has": has, "problems": problems, "ok": not problems}, fh, indent=2)
+    for problem in problems:
+        sys.stderr.write(f"[mios-portal-probe] assistants: {problem}\n")
+    print(f"[mios-portal-probe] assistants {'OK' if not problems else 'FAILED'}: {len(problems)} problem(s)")
+    return 0 if not problems else 1
+
+
 # ------------------------------------------------------------------ egress
 def _proc_net(kind):
     """{inode: (remote_ip, remote_port, state)} for /proc/net/<kind> (the probe's network namespace)."""
@@ -857,7 +903,7 @@ def cmd_egress(args):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="mios-portal-probe", description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("layout", "beyond", "egress"):
+    for name in ("layout", "beyond", "assistants", "egress"):
         p = sub.add_parser(name)
         p.add_argument("--out", required=True)
         p.add_argument("--app", help="app dir (default [desktop.portal.gecko].install_dir)")
@@ -869,7 +915,7 @@ def main(argv=None):
             p.add_argument("--seconds", type=int, default=45)
             p.add_argument("--plant-url", help="negative control: also open this page")
     args = ap.parse_args(argv)
-    return {"layout": cmd_layout, "beyond": cmd_beyond, "egress": cmd_egress}[args.cmd](args)
+    return {"layout": cmd_layout, "beyond": cmd_beyond, "assistants": cmd_assistants, "egress": cmd_egress}[args.cmd](args)
 
 
 if __name__ == "__main__":

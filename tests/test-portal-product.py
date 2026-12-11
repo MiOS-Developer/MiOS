@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Hermetic positive and negative controls for the MiOS-Portal SSOT spec (mp-01..03): the [desktop.portal.gecko] table renders every src/mios-portal product file through [dotfiles.registry.portal-*]; the portal-product gate rejects a pinned version, a literal colour or port, an unregistered file, a missing Gecko linkage exception and a phase header that disagrees with [build.phases]; the stager fills @BUILD sentinels only in the build copy.
 # AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-dotfiles-render, usr/libexec/mios/mios-portal-tree, tools/drift-checks.py, automation/67-bake-portal.sh
-# AI-functions: Root, TestRender, TestSidePanels, TestPanelPlaces, TestTerminalStrip, TestFillMode, TestPanelResize, TestPortalGlass, TestPortalPage, TestChatAnswers, TestBrowserFeatures, TestWebAssistants, TestZenPortal, TestGate, TestStage
+# AI-functions: Root, TestRender, TestSidePanels, TestPanelPlaces, TestTerminalStrip, TestFillMode, TestPanelResize, TestPortalGlass, TestPortalPage, TestChatAnswers, TestBrowserFeatures, TestBuiltInModels, TestWebAssistants, TestZenPortal, TestGate, TestStage
 """Every case runs in a throwaway copy of the files it needs; the repository is only read."""
 
 import json
@@ -316,8 +316,8 @@ class TestRender(Case):
         self.assertOk(self.root.render("portal-autoconfig"))
         auto = self.root.read(f"{TREE}/install/mios-autoconfig.cfg")
         startup = auto[auto.rindex("\ntry {"):]
-        self.assertIn("offerMiOSAssistantsInTabs(win);", startup)
-        self.assertEqual(auto.count("offerMiOSAssistants("), 3)
+        self.assertIn("offerMiOSAgents(win);", startup)
+        self.assertIn('"#ai-window-browser, .browserStack > browser"', auto)
 
     def test_the_side_panels_are_styled_in_one_place(self):
         baked = self.root.read(f"{TREE}/src/browser/themes/custom/shared/shared.inc.css")
@@ -859,6 +859,8 @@ const part=re=>text.match(re)[0].replace(/^const /,'var ');
 vm.runInContext(part(/^const miosPanelOptions = [\s\S]*?\n\};\n/m),ctx);
 vm.runInContext(part(/^const miosPixel = .*\n/m),ctx);
 vm.runInContext(part(/^const miosAdd = [\s\S]*?;\n/m),ctx);
+// The Windows frame (TestWindowsFrame) is not what this window is about.
+ctx.miosWindowsWindowChrome=()=>{};
 for(const name of ['miosPanelState','miosPanelPlaces','miosPanelSize','miosFillPins','miosKeyMatches','miosPinButton',
   'hydrateMainWindowChrome','miosTermPanel'])
   vm.runInContext(text.match(new RegExp('^function '+name+'\\([^\\n]*\\n[\\s\\S]*?^}','m'))[0],ctx);
@@ -1098,6 +1100,81 @@ process.stdout.write(JSON.stringify({attrs:root.attrs,fired}));
 '''
 
 
+class TestWindowsFrame(Case):
+    """The MiOS Portal build on Windows: a frameless window with a grip, over Mica, its page tinted like every Windows window."""
+
+    def auto(self):
+        self.assertOk(self.root.render("portal-autoconfig"))
+        return self.root.read(f"{TREE}/install/mios-autoconfig.cfg")
+
+    def test_positive_the_grip_and_the_glass_are_windows_only_and_not_for_zen(self):
+        auto = self.auto()
+        chrome = auto[auto.index("function miosWindowsWindowChrome(win) {"):]
+        self.assertIn('if (miosTry(() => Services.appinfo.OS, "") !== "WINNT" || miosZenWindow(win)) return;', chrome[:200])
+        self.assertIn('grip.id = "mios-window-grip";', chrome)
+        self.assertIn("-moz-window-dragging: drag;", chrome)
+        self.assertIn(":root#main-window { background-color: transparent !important; }", chrome)
+        startup = auto[auto.index("function hydrateMainWindowChrome(win) {"):]
+        self.assertLess(startup.index("if (sc.inSingleTabWindow) return;"), startup.index("miosWindowsWindowChrome(win);"))
+
+    def test_positive_the_tunables_come_from_the_ssot(self):
+        auto = self.auto()
+        ssot = self.root.ssot()
+        layout = ssot["desktop"]["portal"]["gecko"]["layout"]
+        self.assertIn("width: %spx;" % layout["window_grip_width_px"], auto)
+        self.assertIn("opacity: calc(%s / 100);" % layout["window_grip_bar_opacity_pct"], auto)
+        self.assertIn("miosWindowsPortalGlassCss(miosHomeUrl, %s);" % ssot["theme"]["windows"]["opacity_pct"], auto)
+        self.assertIn("color-mix(in srgb, %s ${alpha}%%, transparent)" % ssot["colors"]["bg"], auto)
+        self.assertNotIn("@MIOS:", auto)
+
+    def test_negative_a_changed_opacity_reaches_the_page_glass(self):
+        self.root.edit("usr/share/mios/mios.toml", "\n[theme.windows]\nopacity_pct = 85", "\n[theme.windows]\nopacity_pct = 61")
+        self.assertIn("miosWindowsPortalGlassCss(miosHomeUrl, 61);", self.auto())
+
+    def test_positive_windows_pages_and_terminal_go_to_the_tailnet_portal(self):
+        auto = self.auto()
+        d = self.root.ssot()
+        gecko = d["desktop"]["portal"]["gecko"]
+        local = "http://localhost:%s/" % d["ports"]["agent_pipe"]
+        self.assertEqual(gecko["home_url_windows"], "")
+        line = auto[auto.index("const miosHomeUrl = "):]
+        line = line[:line.index("\n")]
+        node = ("const vm=require('vm');const [line,os,built]=JSON.parse(process.argv[1]);"
+                "const c={Services:{appinfo:os===null?undefined:{OS:os},prefs:{getDefaultBranch:()=>({getStringPref:(k,o)=>built||o})}}};"
+                "vm.createContext(c);vm.runInContext(line.replace('const ','var '),c);process.stdout.write(c.miosHomeUrl);")
+        def home(os_name, built=""):
+            proc = subprocess.run(["node", "-e", node, json.dumps([line, os_name, built])], capture_output=True, text=True, timeout=15)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return proc.stdout
+        self.assertEqual(home("Linux", "https://portal.example.ts.net/"), local)
+        self.assertEqual(home(None), local)
+        # Windows: the build's own https homepage (the tailnet Portal, with its login), never a plain http one
+        self.assertEqual(home("WINNT", "https://portal.example.ts.net/"), "https://portal.example.ts.net/")
+        self.assertEqual(home("WINNT", "http://localhost:8700/"), local)
+        self.assertEqual(home("WINNT"), local)
+        self.assertIn("AboutNewTab.newTabURL = miosHomeUrl;", auto)
+        self.assertIn('defaultPref("browser.startup.homepage", miosHomeUrl);', auto)
+        # the terminal panel is built on miosHomeUrl and, on Windows, shows MiOS-DEV's shell
+        self.assertIn("const miosTermUrl = miosHomeUrl.replace(", auto)
+        self.assertEqual(gecko["layout"]["term_port_key_windows"], "ttyd_bash")
+        self.assertLess(auto.index("const miosHomeUrl"), auto.index("const miosTermUrl"))
+
+    def test_negative_a_host_windows_home_wins(self):
+        self.root.edit("usr/share/mios/mios.toml", 'home_url_windows   = ""',
+                       'home_url_windows   = "https://portal.example.ts.net/"')
+        self.assertIn('const own = "https://portal.example.ts.net/";', self.auto())
+
+    def test_negative_the_page_glass_refuses_a_page_that_is_not_the_portal(self):
+        auto = self.auto()
+        fn = re.search(r"^function miosWindowsPortalGlassCss[\s\S]*?^}", auto, re.M).group(0)
+        proc = subprocess.run(["node", "-e", fn + """
+const out=[miosWindowsPortalGlassCss('http://localhost:8640',85)!=='',miosWindowsPortalGlassCss('http://example.com/',85),
+  miosWindowsPortalGlassCss('https://u:p@portal.example/',85),miosWindowsPortalGlassCss('https://portal.example/',0),
+  miosWindowsPortalGlassCss('not a url',85)];process.stdout.write(JSON.stringify(out));"""], capture_output=True, text=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout), [True, "", "", "", ""])
+
+
 class TestPortalPage(unittest.TestCase):
     """A page that asks is told that it is shown in the Portal, and which panels the Portal has; no other page is."""
 
@@ -1197,6 +1274,7 @@ class TestPageBeyond(unittest.TestCase):
 
 
 STARTUP_NODE = r'''
+const keptHere={};
 const fs=require('fs'),vm=require('vm');
 const requests=[],errors=[];
 // The shipped chat records of a browser that wants version 12 of them.
@@ -1207,16 +1285,27 @@ const utils={GENERIC_MODEL_NAME:'generic',FEATURE_MAJOR_VERSIONS:{chat:12},FALLB
   checkMajorVersion:(version,major)=>version.split('.')[0]===String(major),
   _setRemoteClientForTesting(client){utils.client=client;},async refreshModelsDataCache(){}};
 class Tabs {getTabsToSuggest(tabs,grouped){return tabs.map((t,i)=>i).filter(i=>!grouped.includes(i));}}
-const AIWindow={isAvailable:true},AIWindowUI={BROWSER_ID:'chat',async getAiWindowElement(win){return win.element;}};
-const modules={Utils:utils,openAIEngine:{openAIEngine:class {}},IntentClassifier:{IntentClassifier:{async getPromptIntent(){return 'search';}}},
-  AuthProvider:{AuthProvider:{}},AIWindow:{AIWindow},AIWindowUI:{AIWindowUI},MemoriesSchedulers:{MemoriesSchedulers:{}},
-  EngineProcess:{EngineProcess:{async getMLEngineParent(){throw new Error('loads a model');}}},
+const AIWindow={isAvailable:true,chatStore:{async findConversationById(id){return id==='kept'?{id,messageCount:2}:null;}}},AIWindowUI={BROWSER_ID:'chat',async getAiWindowElement(win){return win.element;}};
+// The browser's own service for its models, which nothing may reach unasked.
+const service='https://service.example/v1',native=[];
+class openAIEngine {static endpoint=service;constructor(feature,url){Object.assign(this,{feature,url});}get isCustomEndpoint(){return this.url!==service;}
+  static async _createEngine(cfg){const parent=await modules.EngineProcess.EngineProcess.getMLEngineParent();return parent.getEngine({pipelineOptions:cfg});}}
+const AuthProvider=new class {asked=0;hasToUConsent=false;async hasAccess(){return this.hasToUConsent;}async getToken(){this.asked++;return 'person';}};
+const tool=async()=>[{url:'http://localhost:8700/'},{url:'https://page.example/'}];
+const modules={Utils:utils,openAIEngine:{openAIEngine},
+  Chat:{Chat:{async fetchWithHistory({tokenPromise}){const token=await tokenPromise;return token?[token,await AuthProvider.getToken()]:[token];}}},
+  MemoriesManager:{MemoriesManager:{shouldEnableMemoriesFromSchedulers:()=>AuthProvider.hasToUConsent}},
+  Tools:{toolFns:{getOpenTabs:tool,searchBrowsingHistory:async()=>({results:await tool()})},
+    GetPageContent:{getPageContent:async({url_list})=>url_list.map(url=>({url,ok:true,content:'text'}))}},TelemetryUtils:{TelemetryEngine:class {}},IntentClassifier:{IntentClassifier:{async getPromptIntent(){return 'search';}}},
+  AuthProvider:{AuthProvider},AIWindow:{AIWindow},AIWindowUI:{AIWindowUI},MemoriesSchedulers:{MemoriesSchedulers:{}},
+  EngineProcess:{EngineProcess:{async getMLEngineParent(){return {async getEngine({pipelineOptions}){native.push([pipelineOptions.baseURL,pipelineOptions.featureId]);return {};}};}}},
   TextGenerationEngine:{TextGenerationEngine:{shouldRoute:()=>true}},LinkPreview:{LinkPreview:{canRunOnDevice:false}},
   SmartTabGrouping:{SmartTabGroupingManager:Tabs},TranslationsParent:{TranslationsParent:{}},
-  ChatConversation:{ChatConversation:class {tokenToUrl={A_1:'https://x.example/a'};runWithGenerator(r){return r.args;}}},
+  ChatConversation:{ChatConversation:class {engine={isCustomEndpoint:true};tokenToUrl={A_1:'https://x.example/a'};runWithGenerator(r){return r.args;}
+    async generatePrompt(...a){return a;}}},
   UrlTokenizer:{expandUrlTokens:(text,urls)=>text.replace(/§(\w+)§/g,(m,name)=>urls[name])},
   SpeechRecognitionFeature:{SpeechRecognitionFeature:{isBlocked:false}},AppConstants:{AppConstants:{}},AboutNewTab:{AboutNewTab:{}},GenAI:{GenAI:{chatProviders:new Map()}}};
-const texts=[],heard={},scripts=[];
+const texts=[],heard={},scripts=[],chosen={},later={};
 const answer=body=>({json:async()=>body});
 let say='local answer';const asked=[];
 const extras={URL,Blob,FormData,fetch:async(url,options)=>{
@@ -1232,17 +1321,40 @@ const ctx={locked:{},lockPref(k,v){ctx.locked[k]=v;},Ci:{},Cc:new Proxy({},{get:
   ChromeUtils:{importESModule(uri){
     const name=uri.split('/').pop().split('.')[0];
     if(modules[name])return modules[name];
+    if(uri.endsWith('/SessionStore.sys.mjs'))return {SessionStore:{setCustomWindowValue:(_,key,value)=>{keptHere[key]=value;},getCustomWindowValue:(_,key)=>keptHere[key]||''}};
     throw new Error('not in this browser: '+uri);}},
-  Services:{prefs:{unlockPref(){},setBoolPref(){},setStringPref(){},setIntPref(){},getStringPref:(key,other)=>other},
+  Services:{env:{get:name=>name==='MIOS_DESKTOP_PORTAL_GECKO_AI_BUILTIN_MODELS'?process.argv[2]:''},
+    prefs:{unlockPref(key){delete ctx.locked[key];},getBoolPref:(key,other)=>key.endsWith('generateFromHistory')||other,setBoolPref(){},setStringPref(key,value){chosen[key]=value;},setIntPref(key,value){chosen[key]=value;},getStringPref:(key,other)=>other,
+      getIntPref:()=>1792260000,clearUserPref(key){chosen[key]=null;},getDefaultBranch:()=>({deleteBranch(key){chosen[key]='own value';},setBoolPref(key,value){chosen[key]=value;}})},
     ppmm:{addMessageListener:(name,fn)=>{heard[name]=fn;},loadProcessScript:(url,later)=>scripts.push([url,later])},
     wm:{getMostRecentWindow:()=>({gBrowser:{selectedBrowser:{contentTitle:'Harbour',currentURI:{spec:'https://x.example/a'}}}}),getEnumerator:()=>[{gBrowser:{tabs:['https://x.example/','https://x.example/a'].map(spec=>({linkedBrowser:{currentURI:{spec},
       browsingContext:{currentWindowGlobal:{getActor:()=>({getText:async()=>({text:spec+'x'.repeat(99999)})})}}}}))}}]},
-    obs:{addObserver(){}},io:{newURI:x=>x}}};
+    obs:{addObserver(fn,topic){later[topic]=fn;}},io:{newURI:x=>x}}};
 vm.createContext(ctx);vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),ctx);
-(async()=>{
+if(process.argv[2]==='true')(async()=>{
+  if(later['profile-after-change'])later['profile-after-change']();
+  vm.runInContext("miosPublicAddress=async url=>/localhost/.test(url)?null:url",ctx);
+  const {_createEngine}=openAIEngine,local=[];
+  for(const [baseURL,featureId] of [[service,'chat'],['http://localhost:8700/v1','chat'],[service,'llm-telemetry'],[service,'title-generation']])
+    local.push(Boolean((await _createEngine({baseURL,featureId,taskName:'text-generation'})).pipelineOptions));
+  const ask=(url,feature='chat')=>modules.Chat.Chat.fetchWithHistory({conversation:{engine:new openAIEngine(feature,url)}});
+  const result={errors,native,local,chosen,locked:ctx.locked,mios:await ask('http://localhost:8700/v1'),stranger:await ask(service),unasked:AuthProvider.asked,
+    maker:(AuthProvider.hasToUConsent=true,await ask(service)),after:await AuthProvider.getToken(),
+    memories:['history','conversation'].map(source=>modules.MemoriesManager.MemoriesManager.shouldEnableMemoriesFromSchedulers(source)),
+    records:(await utils.client.get()).map(r=>[r.model_choice_id,r.model]),graded:await new modules.TelemetryUtils.TelemetryEngine().getTriggers()};
+  const pages=['http://localhost:8700/','https://page.example/'];
+  for(const url of [service,'http://localhost:8700/v1']){
+    const talk=Object.assign(new modules.ChatConversation.ChatConversation(),{engine:new openAIEngine('chat',url)});
+    const {toolFns,GetPageContent}=modules.Tools;
+    result[url]=[await talk.generatePrompt('x',pages[0],{memoriesEnabled:true,contextMentions:pages.map(url=>({url}))}),await toolFns.getOpenTabs({},talk),
+      (await toolFns.searchBrowsingHistory({},talk)).results,(await GetPageContent.getPageContent({url_list:pages},talk)).map(p=>p.ok)];
+  }
+  process.stdout.write(JSON.stringify(result));
+})().catch(error=>{console.error(error,errors);process.exitCode=1;});
+else (async()=>{
   const engine=await modules.openAIEngine.openAIEngine._createEngine({baseURL:'https://cloud.example/v1',modelId:'cloud'});
   const said=await engine.run({args:[{role:'user',content:'what is this?'}]});
-  const result={requests:[...requests],errors:[...errors],said:said.text,records:await utils.client.get(),
+  const result={native,chosen,requests:[...requests],errors:[...errors],said:said.text,records:await utils.client.get(),
     intent:await modules.IntentClassifier.IntentClassifier.getPromptIntent('what is this?')};
   const use=async(taskName,request,words)=>{
     say=words;asked.length=0;
@@ -1292,20 +1404,32 @@ vm.createContext(ctx);vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),ct
   result.speech={spoken,everyProcess:scripts.map(x=>x[1]),url:scripts[0][0].slice(0,5)};
   result.texts=texts.join('');result.locked=ctx.locked;
   // The browser's own ways into its chat sidebar.
-  const opened=[],chat={shown:false,hold(){},show(){chat.shown=true;},hide(){chat.shown=false;},box:{getBoundingClientRect(){}},focus(){}};
-  const win={_miosPanels:{tabs:{inUse:()=>false,hold(){},show(){},hide(){}},chat},document:{getElementById:()=>null},
-    element:{openConversation:c=>opened.push(c)},SidebarController:{async show(){return true;},hide(){},isOpen:false,_state:{}}};
+  const opened=[],chat={shown:false,pinned:false,hold(){},show(){chat.shown=true;},hide(){chat.shown=chat.pinned=false;},pin(on){chat.pinned=on;},box:{getBoundingClientRect(){}},focus(){}};
+  const on={},fire=async name=>{for(const run of on[name]||[])await run();};
+  const win={addEventListener:(name,run)=>{(on[name]||=[]).push(run);},_miosPanels:{tabs:{inUse:()=>false,hold(){},show(){},hide(){}},chat},document:{getElementById:()=>null},
+    element:{conversation:null,get conversationId(){return this.conversation&&this.conversation.id;},openConversation:c=>opened.push(c)},SidebarController:{async show(){return true;},hide(){},isOpen:false,_state:{}}};
   ctx.win=win;vm.runInContext('routeSidebarToPanels(win)',ctx);
   const before=AIWindowUI.isSidebarOpen(win);
   await AIWindowUI.openSidebar(win,'talk');
   AIWindowUI.closeSidebar(win);
-  result.sidebar={before,after:AIWindowUI.isSidebarOpen(win),opened,ownTabs:AIWindow._aiWindowTabStateManagers.has(win)};
+  result.sidebar={before,after:AIWindowUI.isSidebarOpen(win),opened:[...opened],ownTabs:AIWindow._aiWindowTabStateManagers.has(win)};
   // The tab panel opens the browser's launcher expanded (Zen's tab panel has no launcher: tabs.opening is guarded).
   result.launcherExpanded=win.SidebarController._state.launcherExpanded===true;
-  // The panel shows an assistant on the web when a question comes from the page.
-  Object.assign(chat,{shown:true,web:{}});chat.box.toggleAttribute=()=>{};chat.box.querySelectorAll=()=>[];
-  await AIWindowUI.openSidebar(win,'second talk');
-  result.fromWeb={web:chat.web,opened};
+  // The panel is pinned, the browser closes its own sidebar, the window comes back, and the person closes the panel.
+  chat.pin(true);win.SidebarController.hide({dismissPanel:false});
+  result.pin=[chat.pinned,keptHere['mios-pinned']];
+  Object.assign(chat,{shown:false,pinned:false});await fire('SSWindowStateReady');
+  result.pin.push(chat.shown&&chat.pinned);
+  win.SidebarController.hide();result.pin.push(chat.pinned,keptHere['mios-pinned']);
+  // A conversation is shown, the window comes back with a new empty chat, and later the person starts a new chat.
+  win.element.conversation={id:'kept',messageCount:2};await fire('ai-window:opened-conversation');
+  result.conversation=[keptHere['mios-conversation']];
+  win.element.conversation={id:'fresh',messageCount:0};opened.length=0;await fire('SSWindowStateReady');
+  result.conversation.push(opened.map(c=>c.id));
+  win.element.conversation={id:'kept',messageCount:2};opened.length=0;await fire('SSWindowStateReady');
+  result.conversation.push(opened.length);
+  win.element.conversation={id:'empty',messageCount:0};await fire('ai-window:conversation-changed');
+  result.conversation.push(keptHere['mios-conversation']);
   AIWindow.isAvailable=false;
   result.off=[AIWindow.isAIWindowActive(win),vm.runInContext('miosChatOff()',ctx)];
   process.stdout.write(JSON.stringify(result));
@@ -1320,9 +1444,9 @@ class Startup(Case):
         super().setUp()
         self.start()
 
-    def start(self):
+    def start(self, builtin_models="false"):
         self.assertOk(self.root.render("portal-autoconfig"))
-        proc = subprocess.run(["node", "-e", STARTUP_NODE, self.root.p(f"{TREE}/install/mios-autoconfig.cfg")],
+        proc = subprocess.run(["node", "-e", STARTUP_NODE, self.root.p(f"{TREE}/install/mios-autoconfig.cfg"), builtin_models],
                               capture_output=True, text=True, timeout=15)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.result = json.loads(proc.stdout)
@@ -1427,14 +1551,67 @@ class TestBrowserFeatures(Startup):
 
     def test_a_question_from_the_page_shows_the_chat_panel(self):
         """The browser opens a sidebar of its own, which the panels hide, and takes the chat into it."""
-        self.assertEqual(self.result["sidebar"], {"before": False, "after": True, "opened": ["talk", "second talk"], "ownTabs": True})
+        self.assertEqual(self.result["sidebar"], {"before": False, "after": True, "opened": ["talk"], "ownTabs": True})
         self.assertTrue(self.result["launcherExpanded"], "the Portal build's tab panel opens its launcher expanded")
 
-    def test_a_question_from_the_page_is_never_for_an_assistant_on_the_web(self):
-        self.assertEqual(self.result["fromWeb"], {"web": None, "opened": ["talk", "second talk"]})
+    def test_a_pinned_panel_is_pinned_again_after_a_restart_until_the_person_closes_it(self):
+        self.assertEqual(self.result["pin"], [True, "chat", True, False, ""])
+
+    def test_the_conversation_of_the_chat_comes_back_after_a_restart_and_a_new_empty_chat_stays_empty(self):
+        """Kept when shown; opened again in the window that comes back unless it is shown already; a new chat forgets it."""
+        self.assertEqual(self.result["conversation"], ["kept", ["kept"], 0, ""])
 
     def test_smart_window_turned_off_in_the_settings_turns_the_chat_off(self):
         self.assertEqual(self.result["off"], [False, True])
+
+
+class TestBuiltInModels(Startup):
+    """Gemini, Qwen and Mistral of the browser's maker, in the chat itself."""
+    SERVICE = "https://service.example/v1"
+
+    def test_they_are_off_until_a_person_switches_them_on(self):
+        self.assertIs(self.root.ssot()["desktop"]["portal"]["gecko"]["ai"]["builtin_models"], False)
+        self.assertEqual(self.result["native"], [])
+        self.assertNotIn("browser.smartwindow.endpoint", self.result["chosen"])
+        self.assertIn("builtin_models", self.root.read("usr/bin/mios-portal"))
+
+    def test_nothing_pretends_that_the_person_accepted_terms(self):
+        for value in ("false", "true"):
+            self.start(value)
+            self.assertIsNone(self.result["chosen"]["browser.smartwindow.tos.consentTime"])
+
+    def test_only_a_chat_with_such_a_model_reaches_the_service(self):
+        self.start("true")
+        self.assertEqual(self.result["errors"], [])
+        self.assertEqual(self.result["native"], [[self.SERVICE, "chat"]])
+        self.assertEqual(self.result["local"], [False, True, True, True])
+        self.assertEqual(self.result["graded"], [])
+
+    def test_the_service_address_is_the_browsers_own(self):
+        self.start("true")
+        for pref in ("browser.smartwindow.endpoint", "browser.smartwindow.searchQuery.endpointURL"):
+            self.assertEqual(self.result["chosen"][pref], "own value")
+        self.assertIs(self.result["chosen"]["identity.fxaccounts.enabled"], True)
+
+    def test_mios_ai_stays_the_default_and_needs_no_account(self):
+        self.start("true")
+        self.assertEqual(self.result["locked"]["browser.smartwindow.firstrun.modelChoice"], "0")
+        self.assertIn(["0", self.model], self.result["records"])
+        self.assertIn(["1", "cloud"], self.result["records"])
+        self.assertEqual((self.result["mios"], self.result["unasked"]), (["mios-local"] * 2, 0))
+        self.assertEqual((self.result["maker"], self.result["after"]), (["person"] * 2, "mios-local"))
+        # Without a sign-in the service is not even asked for a token.
+        self.assertEqual(self.result["stranger"], [None])
+        # Learning follows the person's setting and needs no terms.
+        self.assertEqual(self.result["memories"], [True, False])
+
+    def test_pages_of_this_computer_and_what_mios_ai_learned_stay_here(self):
+        self.start("true")
+        public = [{"url": "https://page.example/"}]
+        prompt, tabs, history, read = self.result[self.SERVICE]
+        self.assertEqual(prompt, ["x", None, {"memoriesEnabled": False, "contextMentions": public}])
+        self.assertEqual((tabs, history, read), (public, public, [False, True]))
+        self.assertEqual([len(x) for x in self.result["http://localhost:8700/v1"][1:]], [2, 2, 2])
 
 
 WEB_NODE = r'''
@@ -1442,79 +1619,183 @@ const fs=require('fs'),vm=require('vm');
 const text=fs.readFileSync(process.argv[1],'utf8');
 // As much of a document as the menu and the panel need.
 class Node {
-  constructor(name){Object.assign(this,{localName:name,children:[],heard:{},set:{},className:'',hidden:false,own:''});}
+  constructor(name){Object.assign(this,{localName:name,children:[],heard:{},set:{},className:'',hidden:false,own:'',style:{}});
+    this.classList={add:c=>{this.className+=' '+c;},toggle:(c,on)=>{this.className=this.className.split(' ').filter(x=>x!==c).concat(on?c:[]).join(' ');},contains:c=>this.className.split(' ').includes(c)};}
   get ownerDocument(){return doc;}
   get textContent(){return this.own+this.children.map(c=>c.textContent).join('');}
-  set textContent(value){this.own=value;}
+  set textContent(value){this.own=value;this.children=[];}
   appendChild(node){node.parentNode=this;this.children.push(node);return node;}
   append(...nodes){for(const node of nodes)if(node instanceof Node)this.appendChild(node);else this.own+=node;}
   insertBefore(){}
   remove(){this.parentNode.children=this.parentNode.children.filter(c=>c!==this);}
   setAttribute(key,value){this.set[key]=value;}
   toggleAttribute(key,on){this.set[key]=on;}
+  hasAttribute(key){return Boolean(this.set[key]);}
   addEventListener(type,fn){this.heard[type]=fn;}
-  getBoundingClientRect(){}
+  getBoundingClientRect(){return {left:0,right:0,top:0,bottom:0,width:0,height:1};}
+  getRootNode(){return this.root||this.parentNode.getRootNode();}
+  contains(node){for(let at=node;at;at=at.parentNode)if(at===this)return true;return false;}
+  closest(selector){for(let at=this;at;at=at.parentNode)if(at.fits(selector))return at;return null;}
   focus(){doc.activeElement=this;}
+  fits(part){return part.split(',').some(one=>{const [,name,id,cls,not]=one.trim().match(/^([\w-]*)(?:#([\w-]+))?(?:\.([\w-]+))?(:not\(\[hidden\]\))?$/);
+    return (!name||this.localName===name)&&(!id||this.id===id)&&(!cls||this.className.split(' ').includes(cls))&&(!not||!this.hidden);});}
   all(){return this.children.flatMap(c=>[c,...c.all()]);}
-  querySelectorAll(selector){
-    const is=(node,part)=>part[0]==='.'?node.className.split(' ').includes(part.slice(1)):node.localName===part;
-    const parts=selector.split(' > ').reverse();
-    return this.all().filter(node=>{let at=node;return parts.every(part=>{const fits=is(at,part);at=at.parentNode;return fits;});});
-  }
+  querySelectorAll(selector){return selector.startsWith(':scope > ')?this.children.filter(c=>c.fits(selector.slice(9))):this.all().filter(c=>c.fits(selector));}
   querySelector(selector){return this.querySelectorAll(selector)[0]||null;}
+  getElementById(id){return this.querySelector('#'+id);}
 }
-const loaded=[],opened=[];
-const doc={createElementNS:(_,name)=>new Node(name),createXULElement:name=>Object.assign(new Node(name),
-  {fixupAndLoadURIString(url,{headers}){loaded.push([url,(headers&&headers.text)||null]);}})};
-const entry=(name,more)=>({name,iconUrl:'chrome://icons/'+name,...more});
-const GenAI={isBlocked:false,buildChatPrompt:(question,context)=>question.value+context.selection,setupAutoSubmit(){},
-  async summarizeCurrentPage(){await this.handleAskChat({value:'Summarize: '},{selection:'text of the page'});},
-  chatProviders:new Map([['https://zeta.example/new',entry('Zeta')],['https://alpha.example',entry('Alpha',{header:'X-Ask'})],
+const uri=spec=>{const u=new URL(spec);return {spec,host:u.hostname,asciiHost:u.hostname,asciiHostPort:u.host,filePath:u.pathname};};
+// What the names stand for: this computer, its networks, and the rest of the world.
+const names={localhost:['127.0.0.1','::1'],'127.0.0.1':'127.0.0.1','192.168.1.2':'192.168.1.2','nas.example':'192.168.1.2','pc.tailnet.example':['8.8.4.4','100.101.2.3'],'page.example':['8.8.8.8','2001:db8::1']};
+// The assistants' pages: what they load, and what their text box gets.
+const loaded=[],told=[],opened=[],mios=[],still=[],prefs={};
+const sites={'zeta.example':{box:true},'mail.zeta.example':{box:true},'alpha.example':{box:true,own:'/talk/abcd1234'},'sign-in.example':{box:false}};
+class Page extends Node {
+  constructor(){super('browser');this.currentURI=uri('https://none.example/');this.currentURI.spec='about:blank';const heard={};
+    this.messageManager={addMessageListener:(key,fn)=>{heard[key]=fn;},removeMessageListener:key=>{delete heard[key];},loadFrameScript(){},
+      sendAsyncMessage:(_,{key,way,question})=>{const site=sites[this.currentURI.host];if(way==='rest'){still.push(()=>heard[key]({data:'still'}));return;}
+        if(way!=='look')told.push([this.currentURI.host,way,question]);
+        setImmediate(()=>heard[key]({data:way==='look'?Boolean(site&&site.box):site.typed?'typed':'sent'}));}};}
+  addProgressListener(watch){this.watch=watch;}
+  fixupAndLoadURIString(url,{headers}){loaded.push([url,(headers&&headers.text)||null]);this.arrive(url);}
+  arrive(url,from=url){this.currentURI=uri(url);setImmediate(()=>{
+    this.watch.onStateChange({isTopLevel:true},{originalURI:uri(from),URI:uri(url)},3);
+    const site=sites[this.currentURI.host];if(from===url&&site&&site.own)this.currentURI=uri(new URL(site.own,url).href);});}
+}
+const doc={createElementNS:(_,name)=>new Node(name),createXULElement:()=>new Page()};
+const entry=(name,more)=>({name,id:name.toLowerCase().split(' ').pop(),iconUrl:'chrome://icons/'+name,maxLength:500,...more});
+const GenAI={isBlocked:false,getPageUrl:({currentURI})=>/^http/.test(currentURI.spec)?currentURI.spec:undefined,
+  async prepareChatPromptPrefix(){},buildChatPrompt:(question,context)=>question.value+context.selection,
+  async handleAskChat(question){mios.push(question.value);},buildAskChatMenu(){},
+  chatProviders:new Map([['https://zeta.example/new',entry('Zeta',{supportAutoSubmit:true})],['https://alpha.example',entry('Big Alpha',{header:'X-Ask'})],
     ['http://localhost:8080',entry('localhost')],['https://search.beta.example/ff?fr=some_widget',entry('Beta Search')]])};
-const ctx={URL,Ci:{},Cc:new Proxy({},{get:()=>({createInstance:()=>({setByteStringData(value){this.text=value;}})})}),
-  ChromeUtils:{importESModule:()=>({GenAI})},Services:{scriptSecurityManager:{createNullPrincipal(){}}},miosPanelHeaderCss:''};
+const kept={};
+// Whether the person has an account with the browser's maker, or gets one when asked to.
+const account={has:false,gets:false,asked:0};
+const names1={'0':{brandName:'MiOS AI'},'1':{shortName:'Gemini 3',brandName:'Gemini'},'2':{shortName:'Qwen 3',brandName:'Qwen'}};
+const modules={GenAI,getCachedModelsData:()=>names1,AuthProvider:{get hasToUConsent(){return account.has;},isSignedIn:async()=>account.has},
+  AIWindow:{async launchSignInFlow(){account.asked++;account.has=account.gets;return account.gets;}},SessionStore:{setCustomWindowValue:(_,key,value)=>{kept[key]=value;},getCustomWindowValue:(_,key)=>kept[key]||''},
+  AIWindowUI:{BROWSER_ID:'ai-window-browser',openSidebar:async()=>{chat.shown=true;}}};
+const ctx={URL,URLSearchParams,Ci:{nsIWebProgressListener:{STATE_STOP:1,STATE_IS_DOCUMENT:2,LOCATION_CHANGE_SAME_DOCUMENT:1},nsIWebProgress:{},nsIChannel:{[Symbol.hasInstance]:()=>true},nsIDNSService:{}},
+  Cc:new Proxy({},{get:()=>({createInstance:()=>({setByteStringData(value){this.text=value;}})})}),ChromeUtils:{importESModule:()=>modules,generateQI(){}},miosPanelHeaderCss:'',
+  Services:{env:{get:()=>process.argv[2]},scriptSecurityManager:{createNullPrincipal(){}},uuid:{generateUUID:()=>Math.random()},tm:{},
+    io:{newURI:uri,hostnameIsLocalIPAddress:({host})=>host.startsWith('192.168.'),hostnameIsSharedIPAddress:({host})=>host.startsWith('100.')},
+    dns:{asyncResolve(host,_,__,___,{onLookupComplete}){const ips=[names[host]].flat().filter(Boolean);
+      setImmediate(()=>onLookupComplete(null,ips.length?{QueryInterface(){},hasMore:()=>ips.length,getNextAddrAsString:()=>ips.shift()}:null));}},prefs:{getStringPref:(key,other)=>prefs[key]||other,setStringPref:(key,value)=>{prefs[key]=value;},clearUserPref:key=>{delete prefs[key];}}}};
 vm.createContext(ctx);
-vm.runInContext(text.match(/^const mios(HomeUrl|ConfigUrl|ChatUrl|ChatName|WebAllowed) = .*;$/gm).join('\n')+'\n'+text.match(/^function miosPinButton[\s\S]*?^}/m)[0]+
+vm.runInContext(text.match(/^const mios(HomeUrl|ConfigUrl|ChatUrl|ChatName|LocalName|WebAllowed|BuiltIn) = .*;$/gm).join('\n')+
+  text.match(/^function miosPinButton[\s\S]*?^}/m)[0]+
   text.slice(text.indexOf('\nconst miosAdd = '),text.indexOf('\nfunction allowSidebarInSmartWindow(')),ctx);
 GenAI.chatProviders.set(vm.runInContext('miosChatUrl',ctx),entry('MiOS AI'));
 
-const box=new Node('box');Object.assign(box.appendChild(new Node('stack')),{className:'sidebar-browser-stack'});
-const chat={box,pins:[],shown:true,pinned:false,web:null,focus(){}};
-const win={document:doc,_miosPanels:{chat},PopupNotifications:{_isActiveBrowser:()=>false},openTrustedLinkIn:(...a)=>opened.push(a)};
-const menu=new Node('input-model-select');menu.shadowRoot=new Node('root');
-const list=menu.shadowRoot.appendChild(new Node('panel-list'));list.appendChild(new Node('hr'));
-Object.assign(ctx,{menu,win});vm.runInContext('fillMiOSAssistantMenu(menu,win)',ctx);
-const rows=()=>{menu.heard.showing();return list.querySelectorAll('.model-item');};
+const box=new Node('box'),stack=box.appendChild(new Node('stack'));
+const place=Object.assign(stack.appendChild(new Node('browser')),{id:'ai-window-browser',isConnected:true});
+const element=Object.assign(new Node('ai-window'),{mode:'sidebar',availableModels:{1:{model:'m',brandName:'MiOS AI'}},shadowRoot:new Node('root'),isConnected:true,
+  conversation:{messages:[]},restoreModelChoiceOverride(choice){this.choice=choice;},
+  submitChatMessage:({text})=>mios.push(text),onCreateNewChatClick(){this.conversation.messages=[];mios.push('new chat');},focusSmartbar(){this.asked=true;},loadStarterPrompts(){},requestUpdate(){}});
+const root=element.shadowRoot;root.adoptedStyleSheets=[];
+for(const id of ['aichat-browser','ai-window-smartbar'])root.appendChild(Object.assign(new Node('part'),{id}));
+const inside=place.contentDocument=Object.assign(new Node('document'),{documentURI:'chrome://browser/content/aiwindow/aiWindow.html',querySelector:()=>element,
+  defaultView:{innerWidth:300,innerHeight:500,browsingContext:{embedderElement:place},CSSStyleSheet:class{replaceSync(){}},ResizeObserver:class{observe(){}},MutationObserver:class{observe(){}}}});
+Object.defineProperty(element,'ownerDocument',{value:inside});
+const chat={box,shown:true,hold(){},pins:[]};
+const win={document:Object.assign(doc,{querySelectorAll:()=>[place],getElementById:()=>place,l10n:{}}),_miosPanels:{chat},PopupNotifications:{_isActiveBrowser:()=>false},setTimeout:(fn)=>setImmediate(fn),
+  ResizeObserver:class{observe(){}},openTrustedLinkIn:(...a)=>opened.push(a),addEventListener(){},gBrowser:{addTabsProgressListener(){},selectedBrowser:new Node('browser')}};
+win.browsingContext={topChromeWindow:win};doc.defaultView=win;
+Object.assign(ctx,{win});vm.runInContext('offerMiOSAgents(win)',ctx);
+
+const list=new Node('panel-list');list.appendChild(new Node('hr'));list.root={host:new Node('input-model-select')};
+const rows=()=>{inside.heard.showing({composedTarget:list});return list.querySelectorAll('.model-item');};
 const choose=name=>rows().find(row=>row.textContent===name).heard.click();
-const result={rows:rows().map(row=>[row.textContent,row.querySelector('img').src]),titles:list.querySelectorAll('h2').map(h=>h.textContent),before:[...loaded]};
-if(rows().length>1)(async()=>{
-  choose('Zeta');const first=chat.web;result.zeta=[...loaded];result.inPanel=[box.set['mios-web'],first.parentNode.hidden];
-  choose('Alpha');result.alpha=[...loaded];result.kept=[first.parentNode.hidden,chat.web.parentNode.hidden,first.parentNode.parentNode===chat.web.parentNode.parentNode];
-  const page=chat.web;result.asks=[win.PopupNotifications._isActiveBrowser(page),win.PopupNotifications._isActiveBrowser(first)];
-  chat.web.parentNode.querySelector('button').heard.click();result.back=[chat.web,box.set['mios-web'],page.parentNode.hidden];
-  choose('Zeta');result.again=[chat.web===first,loaded.length];
-  choose('Alpha');await page.parentNode.querySelectorAll('button')[1].heard.click();result.summary=loaded.slice(2);
-  menu.heard['aiwindow-input-model-select:open-settings']({stopPropagation(){}});result.settings=opened;
+const settled=async()=>{for(let i=0;i<60;i++)await new Promise(setImmediate);};
+const ask=async(text,more)=>{element.submitChatMessage({text,...more});await settled();};
+const pane=()=>stack.querySelector(':scope > .mios-web:not([hidden])'),page=()=>pane()&&pane().children[2];
+const note=()=>{const n=pane().children[1];return n.hidden?'':n.textContent;};
+const take=list=>list.splice(0);
+const result={rows:rows().map(row=>[row.textContent,row.querySelector('img').src,row.querySelectorAll('img').length>1]),titles:list.querySelectorAll('h2').map(h=>h.textContent)};
+if(process.argv[2]==='true')(async()=>{
+  const pick=async name=>{choose(name);await settled();return [element.choice??null,kept['mios-agent']??'',account.asked];};
+  result.refused=await pick('Gemini 3');await ask('one');
+  account.gets=true;element.conversation.messages=[{modelId:vm.runInContext('miosChatName',ctx)}];
+  result.signedIn=await pick('Gemini 3');await ask('two');result.heard=take(mios);
+  result.tick=rows().filter(row=>row.querySelectorAll('img').length>1).map(row=>row.textContent);
+  result.back=await pick('MiOS AI');await pick('Gemini 3');
+  // To go on with something that the browser remembers.
+  await ask('own',{skipPromptGeneration:true});result.own=[element.choice,kept['mios-agent'],take(mios)];await pick('Gemini 3');
+  // The window comes back, and the account is gone.
+  Object.assign(account,{has:false,gets:false});await ask('three');result.gone=[element.choice,kept['mios-agent'],take(mios),take(loaded)];
   process.stdout.write(JSON.stringify(result));
-})();else process.stdout.write(JSON.stringify(result));
+})().catch(e=>{console.error(e);process.exit(1);});
+else if(rows().length>1)(async()=>{
+  choose('Zeta');await settled();result.chosen=[take(loaded),Boolean(pane()),element.availableModels.mios.brandName,kept['mios-agent']];
+  await ask('one');result.first=[take(loaded),take(told),note()];
+  take(still).forEach(now=>now());await settled();result.answered=note();
+  await ask('two',{contextPageUrl:'https://page.example/a',contextMentions:[{url:'http://localhost:8700/'},{url:'http://127.0.0.1/'},{url:'http://192.168.1.2/'},{url:'http://nas.example/'},{url:'https://pc.tailnet.example/'},{url:'https://gone.example/'},{url:'about:config'},{url:'https://page.example/b'}]});
+  result.second=[take(loaded),take(told),note()];
+  const zeta=page();result.asks=[win.PopupNotifications._isActiveBrowser(zeta)];
+  choose('Big Alpha');await settled();page().arrive('https://elsewhere.example/');take(loaded);await settled();await ask('three');result.header=[take(loaded),take(told),element.availableModels.mios.brandName,zeta.parentNode.hidden];
+  result.asks.push(win.PopupNotifications._isActiveBrowser(zeta));
+  choose('MiOS AI');result.back=[pane(),rows().map(row=>row.querySelectorAll('img').length>1)];await ask('four');element.onCreateNewChatClick();result.mios=[take(mios),take(loaded)];
+  choose('Zeta');result.again=[page()===zeta,take(loaded)];
+  result.elsewhere=[];for(const other of ['https://elsewhere.example/','https://mail.zeta.example/']){zeta.arrive(other);await settled();await ask('five');result.elsewhere.push([take(loaded),take(told)]);}
+  sites['zeta.example'].typed=true;await ask('six');result.typed=[take(told),note()];
+  prefs['mios.portal.assistants.page.zeta']='https://zeta.example/chat/kept1234';pane().remove();choose('Zeta');await settled();result.kept=take(loaded);
+  element.onCreateNewChatClick();await settled();result.renewed=[Boolean(pane()),take(loaded),take(mios)];sites['zeta.example']={box:false};await ask('seven');result.signIn=[take(loaded),take(told),note()];
+  sites['zeta.example']={box:true};page().arrive('https://zeta.example/new');await settled();result.signedIn=[take(loaded),take(told)];
+  chat.shown=false;await GenAI.handleAskChat({value:'What is '},{selection:'this',window:win});await settled();result.selected=[chat.shown,take(told),take(mios)];
+  for(const pageUrl of ['https://page.example/a','http://localhost:8700/?key=1']){await GenAI.handleAskChat({value:'Summarize '},{contentType:'page',pageUrl,selection:pageUrl,window:win});await settled();}
+  result.page=[take(told),take(mios),kept['mios-agent']];choose('Zeta');
+  result.header_row=pane().children[0].children.map(part=>part.title||part.textContent||part.src);pane().children[0].children[0].heard.click();result.backButton=[pane(),kept['mios-agent'],element.asked];choose('Zeta');
+  inside.heard['smartwindow-history-menu:open-chat']();result.old=[pane(),kept['mios-agent']];
+  inside.heard['aiwindow-input-model-select:open-settings']({stopPropagation(){}});result.settings=opened;
+  choose('Open WebUI');await settled();result.local=[take(loaded)];sites['localhost']={box:true};
+  await ask('eight',{contextPageUrl:'http://localhost:8700/'});result.local.push(take(told),note());
+  process.stdout.write(JSON.stringify(result));
+})().catch(e=>{console.error(e);process.exit(1);});else process.stdout.write(JSON.stringify(result));
+'''
+
+# The part that runs in an assistant's page. Its text box takes what the browser's auto-submit or the keyboard would write.
+QUESTION_NODE = r'''
+const fs=require('fs'),vm=require('vm');
+const source=fs.readFileSync(process.argv[1],'utf8').match(/^function miosPutQuestion\(\) \{[\s\S]*?^}/m)[0];
+const put=async(box,way,auto,enter=()=>{})=>{
+  let heard;const out=[],calls=[];
+  Object.assign(box,{checkVisibility:()=>true,clientWidth:9,childNodes:[],focus(){calls.push('focus');},dispatchEvent({key}){calls.push(key);enter(box);}});
+  const page={setTimeout:fn=>setImmediate(fn),KeyboardEvent:class{constructor(_,more){Object.assign(this,more);}},windowGlobalChild:{getActor:()=>({async autoSubmitClick({promptText}){calls.push('auto');auto(page,promptText);}})},
+    document:{querySelectorAll:()=>box.none?[]:[box],getSelection:()=>({collapse(){}}),execCommand:(_,__,text)=>{if('value' in box)box.value+=text;else box.textContent+=text;}}};
+  const ctx={content:page,addMessageListener:(_,fn)=>{heard=fn;},removeMessageListener(){},sendAsyncMessage:(_,data)=>out.push(data)};
+  vm.createContext(ctx);vm.runInContext(`(${source})()`,ctx);await heard({data:{key:'k',way,question:'what is it?'}});
+  return [out[0],box.value??box.textContent,calls];
+};
+const sends=page=>{page._autosent=true;},finds=()=>{},throws=()=>{throw new Error('gone');},takes=box=>{box.value=box.textContent='';};
+(async()=>process.stdout.write(JSON.stringify({
+  look:await put({textContent:''},'look',sends),none:await put({none:true,textContent:''},'look',sends),
+  sent:await put({textContent:''},'send',sends),notFound:await put({textContent:''},'send',finds),broken:await put({textContent:''},'send',throws),
+  entered:await put({textContent:''},'send',finds,takes),plain:await put({value:''},'send',sends,takes),
+  left:await put({textContent:''},'type',sends),draft:await put({value:'my own words'},'send',sends)
+})))();
 '''
 
 
 class TestWebAssistants(Case):
-    """The chat bar's menu: MiOS AI, then the assistants on the web that the browser knows."""
+    """The Smart Window's agent: MiOS AI, or an assistant on the web that the browser knows, with the person's login there."""
 
-    def menu(self):
+    def run_node(self, source, builtin_models="false"):
         self.assertOk(self.root.render("portal-autoconfig"))
-        proc = subprocess.run(["node", "-e", WEB_NODE, self.root.p(f"{TREE}/install/mios-autoconfig.cfg")],
+        proc = subprocess.run(["node", "-e", source, self.root.p(f"{TREE}/install/mios-autoconfig.cfg"), builtin_models],
                               capture_output=True, text=True, timeout=15)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return json.loads(proc.stdout)
 
+    def menu(self):
+        return self.run_node(WEB_NODE)
+
     def test_mios_ai_comes_first_and_the_browsers_assistants_have_their_names_and_icons(self):
         out = self.menu()
-        self.assertEqual(out["rows"], [["MiOS AI", "chrome://global/skin/icons/highlights.svg"],
-                                       ["Alpha", "chrome://icons/Alpha"], ["Zeta", "chrome://icons/Zeta"]])
-        self.assertEqual(out["titles"], ["On the web"])
+        self.assertEqual(out["rows"], [["MiOS AI", "chrome://global/skin/icons/highlights.svg", True],
+                                       ["Open WebUI", "http://localhost:8200/static/favicon.png", False],
+                                       ["Big Alpha", "chrome://icons/Big Alpha", False], ["Zeta", "chrome://icons/Zeta", False]])
+        self.assertEqual(out["titles"], ["On this computer", "On the web"])
 
     def test_the_whole_menu_is_in_view_in_a_low_panel(self):
         self.assertOk(self.root.render("portal-autoconfig"))
@@ -1526,21 +1807,88 @@ class TestWebAssistants(Case):
         for room in (354, 395):
             self.assertLessEqual(7 * max(least, (room - rest) / 7) + 87 + 88, room)
 
-    def test_an_address_is_asked_for_only_when_the_person_chooses_it(self):
-        out = self.menu()
-        self.assertEqual(out["before"], [])
-        self.assertEqual(out["zeta"], [["https://zeta.example/new", None]])
-        self.assertEqual(out["alpha"], [["https://zeta.example/new", None], ["https://alpha.example", None]])
+    def test_choosing_one_shows_its_page_at_once_and_its_name_in_the_bar(self):
+        self.assertEqual(self.menu()["chosen"], [[["https://zeta.example/new", None]], True, "Zeta", "https://zeta.example/new"])
 
-    def test_each_keeps_its_place_and_one_click_leads_back_to_mios_ai(self):
+    def test_the_page_has_the_panel_under_a_row_with_the_way_back_its_name_and_the_open_page(self):
         out = self.menu()
-        self.assertEqual((out["inPanel"], out["kept"]), ([True, False], [True, False, True]))
-        self.assertEqual(out["back"], [None, False, True])
-        self.assertEqual(out["again"], [True, 2])
+        self.assertEqual(out["header_row"], ["Back to MiOS AI", "chrome://icons/Zeta", "Zeta",
+                                             "Summarize the open page with Zeta", "Keep this panel open"])
+        self.assertEqual(out["backButton"], [None, "", True])
 
-    def test_a_page_goes_to_an_assistant_only_with_the_browsers_own_action(self):
-        self.assertEqual(self.menu()["summary"],
-                         [["https://alpha.example/", "X-Ask: Summarize%3A%20text%20of%20the%20page\r\n"]])
+    def test_a_question_goes_into_the_text_box_and_the_window_says_once_that_it_leaves(self):
+        out = self.menu()
+        loaded, told, note = out["first"]
+        self.assertEqual((loaded, told), ([], [["zeta.example", "send", "one"]]))
+        self.assertIn("This leaves your computer for Zeta: questions, chosen text and page addresses.", note)
+        self.assertEqual(out["second"][2], "")
+
+    def test_the_note_goes_away_with_the_first_answer(self):
+        self.assertEqual(self.menu()["answered"], "")
+
+    def test_the_browsers_own_models_answer_in_the_chat_after_the_sign_in(self):
+        out = self.run_node(WEB_NODE, "true")
+        self.assertEqual([row[0] for row in out["rows"]], ["MiOS AI", "Gemini 3", "Qwen 3", "Open WebUI", "Big Alpha", "Zeta"])
+        self.assertEqual(out["titles"], ["In this chat, through Mozilla", "On this computer", "On the web"])
+        # Who does not sign in stays with MiOS AI, which keeps its chat to itself.
+        self.assertEqual(out["refused"], [None, "", 1])
+        self.assertEqual(out["signedIn"], ["1", "1", 2])
+        self.assertEqual(out["heard"], ["one", "new chat", "two"])
+        self.assertEqual(out["tick"], ["Gemini 3"])
+        self.assertEqual(out["back"], [None, "", 2])
+        # What MiOS AI has learned is for MiOS AI.
+        self.assertEqual(out["own"], [None, "", ["own"]])
+        self.assertEqual(out["gone"], [None, "", ["three"], []])
+
+    def test_a_second_question_goes_on_in_the_same_page_with_the_chosen_public_pages(self):
+        loaded, told, _ = self.menu()["second"]
+        self.assertEqual((loaded, told), ([], [["zeta.example", "send",
+            "two\n\n<pageUrl>https://page.example/a</pageUrl>\n\n<pageUrl>https://page.example/b</pageUrl>"]]))
+
+    def test_an_assistant_without_auto_submit_gets_it_in_its_address_once(self):
+        self.assertEqual(self.menu()["header"], [[["https://alpha.example/", "X-Ask: three\r\n"]], [], "Alpha", True])
+
+    def test_mios_ai_has_its_own_conversation_and_both_are_kept(self):
+        out = self.menu()
+        self.assertEqual(out["back"], [None, [True, False, False, False]])
+        self.assertEqual(out["mios"], [["four", "new chat"], []])
+        self.assertEqual(out["again"], [True, []])
+
+    def test_a_question_is_never_put_into_another_site(self):
+        self.assertEqual(self.menu()["elsewhere"], [[[["https://zeta.example/new", None]], [["zeta.example", "send", "five"]]]] * 2)
+
+    def test_the_person_learns_when_a_question_waits_in_the_text_box(self):
+        told, note = self.menu()["typed"]
+        self.assertEqual(told, [["zeta.example", "send", "six"]])
+        self.assertIn("Press Enter", note)
+
+    def test_open_webui_of_this_computer_is_an_assistant_that_may_see_its_pages(self):
+        loaded, told, note = self.menu()["local"]
+        self.assertEqual(loaded, [["http://localhost:8200", None]])
+        self.assertEqual(told, [["localhost", "send", "eight\n\n<pageUrl>http://localhost:8700/</pageUrl>"]])
+        self.assertEqual(note, "")
+
+    def test_the_side_panel_goes_on_with_the_page_it_had(self):
+        out = self.menu()
+        self.assertEqual(out["kept"], [["https://zeta.example/chat/kept1234", None]])
+        self.assertEqual(out["renewed"][1], [["https://zeta.example/new", None]])
+
+    def test_a_question_waits_for_the_sign_in(self):
+        out = self.menu()
+        self.assertEqual(out["renewed"], [True, [["https://zeta.example/new", None]], []])
+        loaded, told, note = out["signIn"]
+        self.assertEqual((loaded, told), ([], []))
+        self.assertIn("Sign in here", note)
+        self.assertEqual(out["signedIn"], [[], [["zeta.example", "send", "seven"]]])
+
+    def test_ask_for_selected_text_follows_the_chosen_assistant(self):
+        self.assertEqual(self.menu()["selected"], [True, [["zeta.example", "send", "What is this"]], []])
+
+    def test_mios_ai_summarizes_the_pages_of_this_computer(self):
+        self.assertEqual(self.menu()["page"], [[["zeta.example", "send", "Summarize https://page.example/a"]], ["Summarize "], ""])
+
+    def test_an_old_chat_with_mios_ai_is_shown_by_mios_ai(self):
+        self.assertEqual(self.menu()["old"], [None, ""])
 
     def test_only_the_assistant_in_view_may_ask_for_the_microphone(self):
         self.assertEqual(self.menu()["asks"], [True, False])
@@ -1552,6 +1900,19 @@ class TestWebAssistants(Case):
         self.root.edit("usr/share/mios/mios.toml", "web_assistants     = true", "web_assistants     = false")
         out = self.menu()
         self.assertEqual(([row[0] for row in out["rows"]], out["titles"]), (["MiOS AI"], []))
+
+    def test_in_the_page_the_question_is_sent_or_left_in_the_text_box(self):
+        out = self.run_node(QUESTION_NODE)
+        self.assertEqual((out["look"][0], out["none"][0]), (True, False))
+        self.assertEqual(out["sent"], ["sent", "", ["auto"]])
+        for case in ("notFound", "broken"):
+            self.assertEqual(out[case], ["typed", "what is it?", ["auto", "focus", "Enter"]])
+        self.assertEqual(out["entered"], ["sent", "", ["auto", "focus", "Enter"]])
+        self.assertEqual(out["plain"], ["sent", "", ["focus", "Enter"]])
+        self.assertEqual(out["left"], ["typed", "what is it?", ["focus"]])
+
+    def test_in_the_page_the_persons_own_words_are_never_sent_or_lost(self):
+        self.assertEqual(self.run_node(QUESTION_NODE)["draft"], ["typed", "my own words\nwhat is it?", ["focus"]])
 
 
 ZEN_WINDOW_NODE = r'''
@@ -1612,6 +1973,8 @@ vm.runInContext(part(/^const miosApps = \[[\s\S]*?^\];/m),ctx);
 vm.runInContext(part(/^const miosPanelOptions = [\s\S]*?\n\};\n/m),ctx);
 vm.runInContext(part(/^const miosPixel = .*\n/m),ctx);
 vm.runInContext(part(/^const miosAdd = [\s\S]*?;\n/m),ctx);
+// The Windows frame (TestWindowsFrame) is not what this window is about.
+ctx.miosWindowsWindowChrome=()=>{};
 for(const name of ['miosPanelState','miosPanelPlaces','miosPanelSize','miosFillPins','miosKeyMatches','miosPinButton',
   'miosOpenLauncherApp','miosZenSheet','miosZenWindowBefore','hydrateZenChrome','hydrateMainWindowChrome','miosTermPanel'])
   vm.runInContext(part(new RegExp('^function '+name+'\\([^\\n]*\\n[\\s\\S]*?^}','m')),ctx);
@@ -1658,7 +2021,7 @@ const ctx={win,Cu:{reportError:e=>errors.push(String(e))},
   Services:{prefs:{PREF_INVALID:0,getDefaultBranch:()=>({getPrefType:k=>input.zen&&k.startsWith('zen.')?128:0})}},
   ChromeUtils:{importESModule:()=>({AIWindow:{_startSchedulers:rec('_startSchedulers')}})}};
 for(const name of ['ensureMiOSSmartWindowSubsystem','allowSidebarInSmartWindow','routeSidebarToPanels','hydrateSidebarFooter',
-  'offerMiOSAssistantsInTabs'])ctx[name]=rec(name);
+  'offerMiOSAgents'])ctx[name]=rec(name);
 vm.createContext(ctx);
 for(const name of ['miosTry','miosOnZen','miosZenWindow']){
   const m=text.match(new RegExp('^const '+name+' = [\\s\\S]*?;\\n','m'));
@@ -1672,8 +2035,8 @@ process.stdout.write(JSON.stringify({errors,calls,aiWindow:attrs.has('ai-window'
 
 class TestZenPortal(Case):
     """The Windows Portal App (Zen, [browser.zen]) gets the Portal's chrome from the same template: Zen's sidebar is the
-    tab panel, the browser's sidebar box the chat, Zen's compact mode is fill mode, the terminal on Windows is the
-    PowerShell one, and none of it reaches the Portal build (no zen.* defaults, no Zen window)."""
+    tab panel, the browser's sidebar box the chat, Zen's compact mode is fill mode, the terminal on Windows is
+    MiOS-DEV's shell, and none of it reaches the Portal build (no zen.* defaults, no Zen window)."""
 
     ZEN = f"{TREE}/install/mios-autoconfig.cfg"
     TMPL = "usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl"
@@ -1698,7 +2061,7 @@ class TestZenPortal(Case):
         self.assertEqual(r["topPins"], 1, "the tab panel's pin is at the top of Zen's sidebar")
         self.assertEqual(r["footApps"], ["mios-app-portal", "mios-app-settings", "mios-app-ai-chat", "mios-app-terminal",
                                          "mios-app-fill"], "the MiOS apps are in Zen's footer")
-        self.assertEqual(r["termKey"], "ttyd_powershell", "the Windows terminal is the PowerShell one ([desktop.portal.gecko.layout])")
+        self.assertEqual(r["termKey"], "ttyd_bash", "the Windows terminal is MiOS-DEV's shell: nothing serves ttyd_powershell behind the tailnet Portal ([desktop.portal.gecko.layout])")
         steps = {s["what"]: s for s in r["out"]}
         self.assertTrue(steps["fill"]["fill"] and steps["fill"]["compact"], "fill mode turns Zen's compact mode on")
         self.assertFalse(steps["zen"]["fill"], "Zen's compact mode off ends fill mode")
@@ -1763,8 +2126,8 @@ class TestZenPortal(Case):
             "zen compact mode does not end fill": ('win.addEventListener("ZenCompactMode:Toggled", ({ detail }) => layout.fill(Boolean(detail)));',
                                                    ''),
             "fill does not turn compact": ('if (manager && manager.preference !== on) manager.preference = on;', ''),
-            "windows terminal is bash": ('"@MIOS:desktop.portal.gecko.layout.term_port_key_windows@" :',
-                                         '"@MIOS:desktop.portal.gecko.layout.term_port_key@" :'),
+            "windows terminal is not the windows key": ('"@MIOS:desktop.portal.gecko.layout.term_port_key_windows@" :',
+                                                        '"ttyd_powershell" :'),
             "zen window never recognised": ('miosOnZen && Boolean(win.document.getElementById("zen-main-app-wrapper"))', 'false'),
             "no pin in zen's sidebar": ('(doc.getElementById("zen-sidebar-top-buttons") || tabs.box).append(miosPinButton(doc, tabs));', ''),
             "zen hover reveal left on": ('["zen.view.compact.show-sidebar-and-toolbar-on-hover", false],', ''),
@@ -1807,7 +2170,7 @@ class TestZenPortal(Case):
         r = self.startup_hook(zen=False)
         self.assertEqual(r["aiWindow"], "true")
         self.assertEqual(r["calls"], ["ensureMiOSSmartWindowSubsystem", "allowSidebarInSmartWindow", "routeSidebarToPanels",
-                                      "hydrateSidebarFooter", "offerMiOSAssistantsInTabs", "_startSchedulers"])
+                                      "hydrateSidebarFooter", "offerMiOSAgents", "_startSchedulers"])
 
     def test_negative_a_zen_window_keeps_its_address_bar_and_footer(self):
         """Zen's address bar is not made the chat's question box, and its footer is hydrated by hydrateZenChrome only."""
