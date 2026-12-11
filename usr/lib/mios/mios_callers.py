@@ -1,6 +1,6 @@
 # AI-hint: The one check of who on this machine may use the MiOS tools: the kernel says which account owns the caller's socket, [security.local_callers] names the services and PostgreSQL the people.
 # AI-related: /usr/share/mios/mios.toml [security.local_callers], /usr/libexec/mios/mios-mcp-server, /usr/libexec/mios/mios-computer-use-server, /usr/lib/mios/agent-pipe/server.py, /usr/libexec/mios/mios-mcp-gateway, /usr/lib/mios/test_mios_callers.py
-# AI-functions: owner, may_use_tools, counted_as, while_allowed, without, Seal, LocalCallers
+# AI-functions: owner, _diag_owner, _proc_owner, may_use_tools, counted_as, while_allowed, without, Seal, LocalCallers
 """Which account on this machine is calling, and whether it may use the MiOS tools.
 
 A tool runs with the operator's rights, so a loopback port is no sign-in. The answer comes from the kernel
@@ -21,6 +21,7 @@ import pwd
 import secrets
 import socket
 import struct
+import time
 import urllib.request
 
 WITHOUT = "mios-without"    # a request header: what this one caller may not do ("desktop"). It only ever takes away.
@@ -30,31 +31,97 @@ OWN_UID = os.geteuid()      # it can already do everything this process can
 RECHECK_S = ANSWER_S = 2    # an open request asks again this often and waits this long for the answer: never 5 seconds
 
 
-def owner(peer, here):
-    """(uid, control group) of the socket at peer that is connected to here, or None when no running program of
-    this machine has it. The question is the kernel's sock_diag one, which any account may ask."""
-    family = socket.AF_INET6 if ":" in peer[0] else socket.AF_INET
+def _diag_owner(family, wanted):
+    """Ask sock_diag for one socket, accepting only a complete kernel reply."""
     try:
-        address = [socket.inet_pton(family, host).ljust(16, b"\0") for host in (peer[0], here[0])]
-        wanted = struct.pack("!HH", peer[1], here[1]) + b"".join(address) + struct.pack("=I", 0) + b"\xff" * 8
         request = struct.pack("=BBBBI", family, socket.IPPROTO_TCP, 0xff, 0, 0xffffffff) + wanted
         with socket.socket(socket.AF_NETLINK, socket.SOCK_DGRAM, 4) as diag:        # NETLINK_SOCK_DIAG
-            diag.settimeout(2)
+            diag.settimeout(ANSWER_S)
             diag.sendto(struct.pack("=IHHII", 16 + len(request), 20, 1, 1, 0) + request, (0, 0))
-            answer = diag.recv(65536)
+            answer, sender = diag.recvfrom(65536)
     except OSError:
         return None
-    length, kind = struct.unpack_from("=IH", answer)
-    if kind != 20 or length < 88:
+    if sender[0] != 0 or len(answer) < 88:
+        return None
+    length, kind, _flags, sequence, _pid = struct.unpack_from("=IHHII", answer)
+    if (kind != 20 or sequence != 1 or not 88 <= length <= len(answer)
+            or answer[16] != family or answer[20:56] != wanted[:36]):
         return None
     uid, inode = struct.unpack_from("=II", answer, 16 + 64)
     group, at = 0, 88
     while at + 4 <= length:
         size, attribute = struct.unpack_from("=HH", answer, at)
+        if size < 4 or at + size > length:
+            return None
         if attribute == 21:                                                         # INET_DIAG_CGROUP_ID
+            if size != 12:
+                return None
             group = struct.unpack_from("=Q", answer, at + 4)[0]
-        at += max(4, (size + 3) & ~3)
+        at += (size + 3) & ~3
     return (uid, group) if inode else None      # no inode: the program closed it, so nobody answers for it
+
+
+def _proc_owner(family, peer, here):
+    """Kernel TCP-table fallback when sock_diag cannot answer in this runtime.
+
+    A live inode and the exact four-tuple are required. Procfs has no socket
+    cgroup: never identify root this way, since root may be a forwarder.
+    Ambiguous, scoped or malformed entries remain unidentified, not trusted.
+    """
+    if family == socket.AF_INET6 and any(len(point) > 3 and point[3] for point in (peer, here)):
+        return None
+
+    def endpoint(text):
+        address, port = text.split(":")
+        size = 8 if family == socket.AF_INET else 32
+        if len(address) != size or len(port) != 4:
+            raise ValueError("invalid kernel TCP endpoint")
+        # /proc prints native-endian 32-bit words, including each IPv6 word.
+        packed = b"".join(struct.pack("=I", int(address[i:i + 8], 16)) for i in range(0, size, 8))
+        return packed, int(port, 16)
+
+    try:
+        wanted = [(socket.inet_pton(family, point[0]), point[1]) for point in (peer, here)]
+        # Match the querying thread's network namespace, just as sock_diag does.
+        path = "/proc/thread-self/net/tcp6" if family == socket.AF_INET6 else "/proc/thread-self/net/tcp"
+        found, deadline = None, time.monotonic() + ANSWER_S
+        with open(path, encoding="ascii") as table:
+            header = next(table, "").split()
+            if "local_address" not in header or "inode" not in header:
+                return None
+            for row in table:
+                if time.monotonic() >= deadline:
+                    return None
+                fields = row.split()
+                if len(fields) < 10:
+                    return None
+                if [endpoint(fields[1]), endpoint(fields[2])] != wanted:
+                    continue
+                uid, inode = int(fields[7]), int(fields[9])
+                if uid <= 0 or inode <= 0 or found is not None:
+                    return None
+                found = (uid, 0)
+        return found
+    except (OSError, ValueError, UnicodeError, struct.error):
+        return None
+
+
+def owner(peer, here):
+    """Kernel-verified (uid, control group), or None when ownership is unproved.
+
+    Some runtimes return ENOENT even for a live sock_diag request. Their procfs
+    TCP tables can still prove a non-root owner; neither path trusts headers.
+    """
+    try:
+        family = socket.AF_INET6 if ":" in peer[0] else socket.AF_INET
+        if not all(type(point[1]) is int and 0 < point[1] <= 65535 for point in (peer, here)):
+            return None
+        address = [socket.inet_pton(family, point[0]).ljust(16, b"\0") for point in (peer, here)]
+        wanted = struct.pack("!HH", peer[1], here[1]) + b"".join(address) + struct.pack("=I", 0) + b"\xff" * 8
+        found = _diag_owner(family, wanted)
+        return found if found is not None else _proc_owner(family, peer, here)
+    except (OSError, ValueError, TypeError, IndexError, struct.error):
+        return None
 
 
 def counted_as(scope, client):

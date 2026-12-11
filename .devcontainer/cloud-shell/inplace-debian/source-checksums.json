@@ -1,0 +1,8 @@
+{
+  "usr/lib/mios/mios_callers.py": "8c8b676048b0860998b4e8d84c3886b53cd7c8ad082db1a6af3da61da56d73da",
+  "usr/lib/mios/test_mios_callers.py": "fe503c52f2bcad5098664ae80d5f2a11f8a90106376f0507c767929df6950eb5",
+  "usr/share/mios/mios.toml": "0f4ab84022f8369253303a8f4f2ba3575b175529f564456ee96c043df0367b8c",
+  "src/mios-rs/Cargo.lock": "2d82675a0abdc01027baf01a6bf7413c64bc5f82be7e1caf18e5e0012ad949ba",
+  "tools/native/Cargo.lock": "cf2af19ca2087c9d23a83f30055633238f4c337f5b9eb909c335b53bcb6ea73c",
+  ".dotfiles/vscode/settings.json": "94767ca029ff6ca3928af2453a5c4d8e0b2d2acaf18519e1f64f04623107c8fc"
+}
