@@ -3852,7 +3852,7 @@ display_name = "${MIOS_AI_AGENT_MODEL}"
 api_type = "responses"
 [owui.skills]
 managed = true
-source_dir = "/SKILLS/definitions"
+source_dirs = ["/.agents/skills", "/usr/share/mios/hermes/skills", "/.agents/plugins/mios-cicd/skills"]
 id_prefix = "mios-"
 name_prefix = "MiOS: "
 summary_characters = 320
@@ -9678,9 +9678,9 @@ frozen = [
 numbered = 3650
 purged = ["DEDUP-CROSSSURFACE-[0-9]{2}", "DEDUP-STRUCTURAL-[0-9]{2}", "DEDUP-DISCOVER-[0-9]{2}", "DEDUP-AIPLANE-[0-9]{2}", "DEDUP-NETPATH-[0-9]{2}", "DEDUP-SIGNOFF-[0-9]{2}", "DEDUP-COLOR-[0-9]{2}", "DEDUP-GUP56-[0-9]{2}", "DIFFCYCLE-[0-9]{2}", "NODEDROID-[0-9]{2}", "DOTFILES-[0-9]{2}", "MODELOCI-[0-9]{2}", "TEMPLATE-[0-9]{2}", "UPSTREAM-[0-9]{2}", "CATFLAT-[0-9]{2}", "CATREPO-[0-9]{2}", "G2-TASK [0-9]{1}", "LOGBOOT-[0-9]{2}", "MIOSSYS-[0-9]{2}", "TESTDOC-[0-9]{2}", "CONFIG-[0-9]{2}", "DEPLOY-[0-9]{2}", "DEPRED-[0-9]{2}", "DOCGEN-[0-9]{2}", "G-TASK [0-9]{1}", "MDRIVE-[0-9]{2}", "RELTOP-[0-9]{2}", "AGY-[0-9]{1,4}", "BLADE-[0-9]{2}", "SCHED-[0-9]{2}", "BAKE-[0-9]{2}", "DEBT-[0-9]{2}", "DOCS-[0-9]{2}", "DURA-[0-9]{2}", "LANG-[0-9]{2}", "MINI-[0-9]{2}", "NODE-[0-9]{2}", "ORCH-[0-9]{2}", "SBOM-[0-9]{2}", "VFIO-[0-9]{2}", "CAT-[0-9]{2}", "CATREPO\\-FIX", "HCI-[0-9]{2}", "MON-[0-9]{3}", "T-[0-9]{3,4}", "F-[0-9]{3}", "M-[0-9]{2}"]
 [legibility]
-max_tracked_files = 4684
+max_tracked_files = 4583
 max_bootstrap_files = 224
-max_tracked_mb = 716
+max_tracked_mb = 447
 tracked_mb_headroom = 1
 max_shell_lines = 62131
 max_ps_lines = 33043
@@ -9693,7 +9693,7 @@ target_tracked_files = 500
 target_bootstrap_files = 500
 order = ["dependency", "projections", "agent_pipe", "modules", "harness", "docs", "tests", "rust", "automation", "etc", "data", "tools", "archive", "misc"]
 [legibility.file_budget.domains.dependency]
-max_files = 108
+max_files = 8
 target_files = 5
 globs = ["usr/share/mios/vendored/*", "*Cargo.lock"]
 [legibility.file_budget.domains.projections]
@@ -9709,7 +9709,7 @@ max_files = 581
 target_files = 45
 globs = ["usr/libexec/*", "usr/bin/*"]
 [legibility.file_budget.domains.docs]
-max_files = 703
+max_files = 675
 target_files = 40
 globs = ["usr/share/doc/*", "docs/*", ".research/*", ".devloop/*", "*.md"]
 [legibility.file_budget.domains.tests]
@@ -9729,7 +9729,7 @@ max_files = 86
 target_files = 25
 globs = ["etc/*"]
 [legibility.file_budget.domains.harness]
-max_files = 131
+max_files = 127
 target_files = 20
 globs = [".agents/*", "commands/*", ".claude/*", ".github/*", ".forgejo/*", ".devcontainer/*", ".mios/*", ".dotfiles/*"]
 [legibility.file_budget.domains.data]
@@ -9745,7 +9745,7 @@ max_files = 5
 target_files = 5
 globs = [".archive/**"]
 [legibility.file_budget.domains.misc]
-max_files = 66
+max_files = 33
 target_files = 20
 globs = ["*"]
 [legibility.archive]
