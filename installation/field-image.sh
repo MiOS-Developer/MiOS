@@ -163,7 +163,7 @@ TABLE
     part="$img.part"; rm -f "$part"
     # The boot sector records where the partition starts and the drive's geometry.
     truncate -s $(( p1 * 512 )) "$part"
-    mkntfs -q -F -f -c 65536 -p "$START" -H 255 -S 63 -s 512 -L "$(setting field.image label)" "$part" 2>/dev/null
+    mkntfs -q -F -f -c 65536 -p "$START" -H 255 -S 63 -s 512 -L "$(setting field.sysrescue ar_source_label)" "$part" 2>/dev/null
     log_info "copying the files"
     unshare --user --map-root-user --map-auto --mount bash "$SELF/${0##*/}" _fill "$part" "$efi" "$@"
     dd if="$part" of="$img" bs=1M seek=$(( START * 512 )) oflag=seek_bytes conv=notrunc,sparse status=none

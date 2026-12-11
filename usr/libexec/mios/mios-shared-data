@@ -104,12 +104,27 @@ copy() { # [--replace] [folder]   the folder: another machine's copy, brought he
     log "copied and compared: $from. Nothing in it was changed"
 }
 
+# The folder as the resolver renders it into install.env: a folder that names another key
+# (pgvector's is ${MIOS_PGVECTOR_DATA_DIR}) arrives as that key's value, never as the raw reference.
+folder_of() { # <service>
+    python3 - "$1" <<'PY'
+import os, sys
+sys.path.insert(0, os.environ.get("MIOS_LIB", "/usr/lib/mios"))
+import mios_toml
+try:
+    print(mios_toml.resolved_export(mios_toml.canonical_name("storage.shared.folders." + sys.argv[1])))
+except KeyError as exc:
+    sys.exit("[mios-shared-data] " + str(exc))
+PY
+}
+
 main() {
     local section
     SVC="${2:-}"
     # An unreadable configuration must not look like "keep the old folder".
     section="$("$TOML_GET" --section storage.shared)"
-    DIR="$(jq -er --arg s "$SVC" '.folders[$s]' <<<"$section")" || refuse "[storage.shared].folders has no '$SVC', or mios.toml cannot be read"
+    jq -e --arg s "$SVC" '.folders | has($s)' <<<"$section" >/dev/null || refuse "[storage.shared].folders has no '$SVC', or mios.toml cannot be read"
+    DIR="$(folder_of "$SVC")" || refuse "[storage.shared].folders.$SVC does not resolve to a folder"
     SHARED="$(jq -r --arg s "$SVC" '(.services // []) | index($s) != null' <<<"$section")"
     case "${1:-}" in
         hold) hold ;;

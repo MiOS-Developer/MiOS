@@ -32,6 +32,19 @@ fn s(t: &Value, key: &str, ctx: &str) -> Result<String, String> {
         .ok_or_else(|| format!("[{ctx}].{key} must be a string"))
 }
 
+/// A value that names another key (`unit = "${MIOS_IDE_UNIT}"`: the code-server transport's unit
+/// is the IDE's own, declared once in [ide]) rendered exactly as install.env carries it. A value
+/// with no reference is returned as written; one that does not resolve keeps its `${...}`, which
+/// the plain-name check then refuses.
+fn resolved(data: &Value, raw: String) -> String {
+    if !raw.contains("${") {
+        return raw;
+    }
+    let exports =
+        mios_resolver::emit::build_exports_map(data, mios_resolver::stack_offset_of(data));
+    mios_resolver::expand::expand(&raw, &exports).text
+}
+
 fn opt_s(t: &Value, key: &str, ctx: &str) -> Result<String, String> {
     match t.get(key) {
         None => Ok(String::new()),
@@ -778,7 +791,7 @@ fn transport(
     }
     let declared = s(t, "port", &ctx)?;
     port_of(data, &declared)?;
-    let unit = s(t, "unit", &ctx)?;
+    let unit = resolved(data, s(t, "unit", &ctx)?);
     let scope = s(t, "scope", &ctx)?;
     if !matches!(scope.as_str(), "system" | "user") || !plain_name(&unit) {
         return Err(format!(
@@ -2400,6 +2413,29 @@ launch_help = "Pair {host}:{port} in Moonlight"
             "{text}\n[remote.transports.code-server]\nprotocol = \"http\"\nport = \"code_server\"\nunit = \"mios-agents.service\"\nscope = \"system\"\nprovided_by = \"\"\n"
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn a_transport_unit_that_names_the_ide_unit_is_that_unit() {
+        // The vendor SSOT declares the IDE's unit once ([ide].unit); the code-server transport
+        // names it. The report judges the unit the reference resolves to, never the "${...}".
+        let text = toml::to_string(&with_web_app(
+            "expose = [\"rdp\", \"rdp_gnome\", \"ssh_wsl\", \"code_server\"]",
+        ))
+        .unwrap()
+        .replacen("unit = \"mios-agents.service\"", "unit = \"${MIOS_IDE_UNIT}\"", 1);
+        let d: Value = toml::from_str(&format!("{text}\n[ide]\nunit = \"mios-agents.service\"\n")).unwrap();
+        let mut units = ALL_UNITS.to_vec();
+        units.push("usr/lib/systemd/system/mios-agents.service");
+        let r = root(&units, &[]);
+        let rep = report(&d, Some(r.path()), &BLADE, &Live::default(), None).unwrap();
+        assert!(rep.web_app("code_server").unwrap().available);
+        // An unresolved reference is no plain unit name: refused, not judged as a literal.
+        let text = text.replacen("${MIOS_IDE_UNIT}", "${MIOS_NO_SUCH_UNIT}", 1);
+        let bad: Value = toml::from_str(&text).unwrap();
+        assert!(report(&bad, Some(r.path()), &BLADE, &Live::default(), None)
+            .unwrap_err()
+            .contains("plain unit name"));
     }
 
     #[test]
