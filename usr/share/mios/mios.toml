@@ -10478,7 +10478,7 @@ lane_tags = ["tag:mios-blade", "tag:mios-dev"]   # peers whose lanes are tried (
 vision_model = ""
 chat_model = ""
 img_keep_n = 3
-max_rounds = 20
+max_rounds = 60                           # agent rounds per task; tool calls count as commands (Kabu hit 20 on one terminal task)
 theme = "colors"                          # the SSOT table its colours come from
 vision_fallback_allowed = true
 # The panel's tiled panes. Geometry (radii, gaps, margins, bar and control heights, corner curve, glass, blur,
@@ -10493,6 +10493,17 @@ preview_interval_ms = 1000               # desktop background refresh; frames co
 screenshot_quality = 60                  # JPEG quality asked of the screenshot tool (1..100); 60 = ~49 KB at 1920x1080
 # split_ratio: chat share of the panel; unset = 1 / [desktop.hyprland.placement].aspect (the MiOS window ratio)
 # min_pane_px: unset = 10 x [theme.shell].top_height_px;  snap_px: unset = 2 x [theme.shell].edge_margin_px
+
+# The frame glow while AI Mode holds the KVM's keyboard and mouse: a gradient ring that cycles round the video
+# frame, so the operator sees at a glance that the agent is driving. Colours are [colors] palette KEYS (the
+# theme engine resolves them, so a theme change recolours the glow); width and orbit default to the captured-dock
+# glow ([desktop.dock.capture.border_glow]) so both "something else owns input" cues match.
+[nanokvm.ai_mode.agent_glow]
+enabled = true
+palette = ["cursor", "ansi_12_bright_blue", "accent"]   # gradient stops, in order; the ring closes back on the first
+# width_px: unset = [desktop.dock.capture.border_glow].width_px;  period_ms (one full cycle): unset = its period_ms
+bloom_px = 0                             # soft outer glow; 0 = 3 x width_px
+paused_alpha_pct = 45                    # ring opacity while the agent waits on the operator (Run / Always / Deny)
 
 # The AI Mode terminal panel is a THIN CLIENT to a MiOS node (operator decision 2026-12-11): the KVM holds its own
 # mesh SSH key (identity; the private key never leaves the device) and opens ONE ssh session to a node's terminal
@@ -10510,6 +10521,26 @@ identity = "/etc/mios/nanokvm-term/id_ed25519"       # on the KVM, mode 600, gen
 known_hosts = "/etc/mios/nanokvm-term/known_hosts"   # on the KVM; the nodes' host keys
 host_key_policy = "accept-new"           # "yes" (pinned known_hosts only) | "accept-new" (trust a node's key on first use)
 connect_timeout_s = 5
+
+# MCP tools for the AI Mode agent (operator ask): instead of typing shell commands into the host's terminal,
+# Operate desktop calls `tool <server>.<tool> {json}`. The KVM's own MCP server (nanokvm) is always there. Each entry
+# here is another server, rendered into the device file as mcp_servers. A "svc:<label>" address is the tailnet
+# service's MCP gateway, https://<label>.<tailnet>/mcp ([mcp.gateway], behind the Portal's sign-in: the operator signs
+# AI Mode in once from its tools page with the MiOS Portal, OAuth 2.1 + PKCE). MiOS-MCP there carries the terminal_*
+# tmux-MCP tools, tasks, goals, loops, skills and commands. A tool that changes anything needs the operator's yes
+# each time (the shell policy's confirm), and tools about passwords, secrets, tokens or keys are refused.
+[nanokvm.ai_mode.mcp]
+servers = ["mios", "computer"]
+[nanokvm.ai_mode.mcp.mios]
+address = "svc:ai"                       # svc:<label>[/path] -> https://<label>.<tailnet>/<path, default mcp>, or a full https:// URL
+auth = "portal"                          # "portal" (MiOS Portal sign-in) | "none"
+note = "MiOS-MCP on the MiOS node: shell, files, services, terminal_* tmux, tasks, goals, loops, skills, agents"
+# The node's desktop and browser control ([mcp.gateway.backends].computer): its own Portal token, so allowing the tools
+# above never also allows clicking and typing on the node's desktop.
+[nanokvm.ai_mode.mcp.computer]
+address = "svc:ai/mcp/computer"
+auth = "portal"
+note = "Computer and browser use on the MiOS node's desktop (screens, apps, browser)"
 
 [guacamole]
 connections         = true               # false = render no connections (the login still renders)
@@ -21185,7 +21216,7 @@ target   = "usr/share/mios/theme/gecko-userChrome.css"
 # MiOS-Portal product tree (src/mios-portal/, from [desktop.portal.gecko] and [desktop.portal.builder]).
 # Rendered here and committed; the off-image build copy (usr/libexec/mios/mios-portal-tree stage) only
 # fills the @BUILD:<key>@ sentinels with the versions resolved that day. Layout follows Surfer's own
-# project template: surfer.json, configs/{common,linux}/mozconfig, src/** copy-patches.
+# project template: surfer.json, configs/{common,linux,windows}/mozconfig, src/** copy-patches.
 [dotfiles.registry.portal-surfer]
 template = "usr/share/mios/theme/templates/portal-surfer.json.tmpl"
 target   = "src/mios-portal/surfer.json"
@@ -21198,6 +21229,11 @@ target   = "src/mios-portal/configs/common/mozconfig"
 [dotfiles.registry.portal-mozconfig-linux]
 template = "usr/share/mios/theme/templates/portal-mozconfig-linux.tmpl"
 target   = "src/mios-portal/configs/linux/mozconfig"
+
+# Surfer on win32 reads configs/windows/mozconfig in place of the Linux one (the native Windows full lane).
+[dotfiles.registry.portal-mozconfig-windows]
+template = "usr/share/mios/theme/templates/portal-mozconfig-windows.tmpl"
+target   = "src/mios-portal/configs/windows/mozconfig"
 
 # Project-root mozconfig per [desktop.portal.builder].lane; stage copies the chosen one to mozconfig.
 [dotfiles.registry.portal-lane-artifact]
@@ -23033,7 +23069,7 @@ short_name   = "Portal"                # brandShorterName
 vendor       = "MiOS"                  # surfer.json vendor (brand.ftl vendorShortName)
 app_id       = "os.mios.portal"        # surfer.json appId -> MOZ_DISTRIBUTION_ID
 binary       = "mios-portal"           # surfer.json binaryName -> --with-app-name, MOZ_APP_REMOTINGNAME (Wayland app_id / WM class)
-brand        = "mios"                  # configs/branding/<brand> -> --with-branding=browser/branding/<brand>
+brand        = "mios"                  # configs/branding/<brand> -> --with-branding=browser/branding/<brand>; also the update channel (Surfer: --enable-update-channel=<brand>, MAR_CHANNEL_ID), which mios-portal-winpack writes to defaults/pref/channel-prefs.js
 # One profile for the Portal and everyday browsing. Runtime --profile ~/.<profile_name> with
 # --with-user-appdir=.<profile_name> puts it at ~/.<profile_name>; profile_root must equal that
 # (check_portal_product), and is the path every other consumer (theme projection, backups) reads.
@@ -23052,7 +23088,8 @@ newtab_url   = "http://localhost:${MIOS_PORTS_AGENT_PIPE}/"
 # The Portal app on Windows reaches MiOS-DEV's agent-pipe through the WSL relay, so agent-pipe cannot tell who is
 # asking: its local listener refuses ("this account may not use the MiOS tools here") or the relay hangs. On Windows
 # the pages are the tailnet Portal, which asks for the Portal login (https://portal.<tailnet>.ts.net/, a host value:
-# set it in /etc/mios/mios.toml). Empty = the Windows build's own default homepage when that is https, else home_url.
+# set it in /etc/mios/mios.toml). Empty = the Windows build's own default homepage when that is https, else home_url;
+# mios-portal-winpack derives that homepage per host from [desktop.portal.gecko.windows].home_service.
 home_url_windows   = ""
 # The sidebar embeds the web UI; native inference uses [ai].endpoint separately.
 chat_url     = "${MIOS_BROWSER_AI_PROVIDER_URL}"
@@ -23115,6 +23152,14 @@ disable_pocket            = true
 disable_feedback          = true
 disable_default_check     = true        # DontCheckDefaultBrowser
 disable_firefox_accounts  = true        # no Mozilla account / sync cloud, except for a person who has builtin_models on
+# The app.update.* prefs Firefox's own branding file defines (portal-branding-prefs defines every pref that file does;
+# mios-portal-winpack fails a build where it does not). Code reads them unguarded (BrowserGlue getIntPref
+# app.update.checkInstallTime.days); the image or the installer is the updater, so none of them schedules a check.
+check_install_time        = false       # app.update.checkInstallTime: no "build too old" background update check
+check_install_time_days   = 63          # app.update.checkInstallTime.days
+update_interval_s         = 21600       # app.update.interval
+update_prompt_wait_s      = 691200      # app.update.promptWaitTime
+update_badge_wait_s       = 345600      # app.update.badgeWaitTime
 
 # The browser's AI features. MiOS AI ([ai].endpoint) does all of them and nothing is downloaded or asked outside (Law 5).
 # true = on until the person turns it off in the browser's settings.
@@ -23135,6 +23180,57 @@ alt_text           = true               # pdfjs.enableAltText: descriptions of i
 translations       = true               # browser.translations.enable
 translate_chars    = 2000               # so much text of a page is translated with one question
 speech_pause_ms    = 1200               # dictation in web pages: a pause this long ends what is written down at once
+
+# The Windows build of the same MiOS Portal (usr/libexec/mios/mios-portal-winpack): Mozilla's compiled Windows release
+# for the version product-details names latest ([desktop.portal.builder].product_details_url), checked against the
+# release's SHA256SUMS, with the SAME rendered src/mios-portal install tree the Linux lane ships laid into the app
+# folder and browser/omni.ja rebranded from [desktop.portal.gecko] (brand strings, icon_source icons, the chrome CSS).
+# The executable keeps [desktop.portal.builder].artifact_app_name, as in the Linux artifact lane. Windows paths are
+# written as the installer expands them (%VAR% environment references).
+# Identity, as near the native full lane's as a repack gets: browser/application.ini carries Vendor/Name = [desktop.portal.gecko]
+# vendor/name and RemotingName = binary, crash reporting off and no update URL (ID, Version, BuildID and the Gecko range stay
+# the release's, so add-ons still match); firefox.exe reads it when started with "-app <that file>" as its FIRST argument
+# (nsBrowserApp.cpp), which the manifest's windows.arguments put first. distribution/distribution.ini names app_id (the
+# distribution id), the release and name; defaults/pref/channel-prefs.js names the brand as the update channel.
+[desktop.portal.gecko.windows]
+# The package under <archive_url>/releases/<version>/: the complete update archive (MAR) is the Windows release that
+# SHA256SUMS lists (the multi-locale .msix is not in it), and it is en-US like the Linux artifact lane.
+# {app} = [desktop.portal.builder].artifact_app_name, {version} = the resolved release. Each request (product-details,
+# SHA256SUMS, the package) is bounded by [network.retry].total_timeout_sec. The shortcut is named [desktop.portal.gecko].name.
+package          = "update/win64/en-US/{app}-{version}.complete.mar"
+install_dir      = "%LOCALAPPDATA%\\Programs\\MiOS Portal"   # the installer copies <out>/app here
+profile_dir      = "%APPDATA%\\MiOS Portal\\Profile"          # the shortcut starts firefox.exe -app <install_dir>\browser\application.ini -profile <profile_dir>
+app_user_model_id = "MiOS.Portal"                    # set on the shortcut AND under HKCU TaskBarIDs for install_dir, so taskbar grouping and pins are the Portal's
+# DWM system backdrop behind the window (Gecko widget.windows.mica*); the chrome is transparent over it
+# (miosWindowsWindowChrome in the autoconfig) and the Portal page is tinted at [theme.windows].opacity_pct. Rendered into
+# the product tree's default prefs (portal-prefs -> install/browser/defaults/preferences/mios-portal.js), so every Windows
+# build -- the native full lane and the repack -- ships them from that one file. Gecko declares both prefs only under
+# XP_WIN (StaticPrefList.yaml), so the Linux builds carry them unread.
+mica             = true                              # widget.windows.mica: the backdrop for top-level windows
+backdrop         = 2                                 # widget.windows.mica.toplevel-backdrop (DWM_SYSTEMBACKDROP_TYPE): 0 auto | 1 mica | 2 acrylic (the blurred glass) | 3 mica-alt
+prefs_file       = "mios-portal-windows.js"          # written beside the rendered mios-portal.js in browser/defaults/preferences; Gecko reads a folder's pref files in reverse name order, so it is read after mios-portal.js and its values win
+# The Windows home page (localhost is refused there, see home_url_windows). mios-portal-winpack build takes --home-url,
+# else [desktop.portal.gecko].home_url_windows from any layer, else home_url_form with {label} = home_service (a
+# [tailscale.services] key: the Tailscale Service that publishes the Portal) and {suffix} = this host's MagicDNS suffix
+# (`tailscale status --json` MagicDNSSuffix, from the first tailscale_cli that answers -- a bare name is looked up on
+# PATH, %VAR% is the environment -- then [tailscale.status].windows_cli, each bounded by [tailscale.status].timeout_ms).
+# Nothing resolves: the build fails, unless --allow-local-home keeps home_url. The URL replaces every pref and policy
+# value that is home_url in the Windows app folder only (mios-portal-windows.js, distribution/policies.json); the
+# manifest records it and how it was found, and verify re-derives from that record without asking tailscale.
+home_service     = "portal"
+home_url_form    = "https://{label}.{suffix}/"
+tailscale_cli    = ["tailscale", "%ProgramFiles%\\Tailscale\\tailscale.exe"]
+window_icon      = "main-window"                     # root icon attribute -> browser/chrome/icons/default/<window_icon>.ico (Gecko on Windows reads .ico by that name)
+# Package files left out of the app folder: what the native Windows build does not ship (--disable-updater: the updater,
+# its settings and the maintenance service; --disable-crashreporter: the crash reporter, crash helper and WER module)
+# plus the default-browser agent (a scheduled Mozilla telemetry task the Mozilla installer registers). Firefox starts
+# without each: it runs the updater only to apply a staged update (DisableAppUpdate stages none), the launcher process
+# needs no maintenance service, and the crash helper and reporter start only when application.ini enables crash
+# reporting (the repack's browser/application.ini does not). verify fails while any of them is in the app folder.
+omit = [
+  "updater.exe", "updater.ini", "update-settings.ini", "maintenanceservice.exe", "maintenanceservice_installer.exe",
+  "crashreporter.exe", "crashhelper.exe", "mozwer.dll", "default-browser-agent.exe",
+]
 
 [desktop.launchers.mios-svc-ceph]
 port_key = "ceph_dashboard"
@@ -23904,6 +24000,7 @@ unit = [
     "tests/test-portal-product.py",
     "tests/test-portal-policies-stability.py",
     "tests/test-bake-portal.py",
+    "tests/test-portal-winpack.py",
     "tests/test-portal-probe.py",
     "tests/test-portal-home.sh",
     "tests/test-portal-settings.py",
