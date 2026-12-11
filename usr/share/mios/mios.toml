@@ -21906,15 +21906,18 @@ exempt = [
   "check_blade_dropins",
   # Canonical bools: requires strict TOML boolean parser state.
   "check_canonical_bools",
-  # Capability manifest: requires full verb/recipe capability tree.
+  # Capability manifest: no shell negative yet; covered both ways (fixture Pass, planted
+  # defect Fail through Check::run) by unit tests in miosd/src/drift/aiplane.rs.
   "check_capability_manifest",
   # CephFS SSOT: requires Ceph cluster storage configuration context.
   "check_cephfs_ssot",
-  # CLI SQL safety: requires static code scanner across libexec CLIs.
+  # CLI SQL safety: no shell negative yet; covered both ways (fixture Pass, planted
+  # defect Fail through Check::run) by unit tests in miosd/src/drift/db.rs.
   "check_cli_sql_safety",
   # Container ports: requires container network port mapping definitions.
   "check_container_ports",
-  # Converge SSOT: requires state convergence engine runtime.
+  # Converge SSOT: no shell negative yet; covered both ways (fixture Pass, planted
+  # defect Fail through Check::run) by unit tests in miosd/src/drift/converge.rs.
   "check_converge_ssot",
   # Coordination hygiene: requires multi-node cluster coordination config.
   "check_coordination_hygiene",
@@ -21936,49 +21939,59 @@ exempt = [
   "check_fluff_tokens",
   # Gate index: requires full fitness function gate registry index.
   "check_gate_index",
-  # Globals image parity: requires container image SSOT reference parity.
+  # Globals image parity: no shell negative yet; covered both ways (fixture Pass, planted
+  # defect Fail through Check::run) by unit tests in miosd/src/drift/resolver.rs.
   "check_globals_image_parity",
-  # Globals ports: requires global port allocation registry.
+  # Globals ports: no shell negative yet; covered both ways (fixture Pass, planted
+  # defect Fail through Check::run) by unit tests in miosd/src/drift/resolver.rs.
   "check_globals_ports",
   # Greenboot healthcheck: requires ostree/bootc deployment environment.
   "check_greenboot",
   # Greenboot enablement: requires systemd service enablement state.
   "check_greenboot_enablement",
-  # Hint coverage: requires AI hint comment static analyzer.
+  # Hint coverage: no shell negative yet; covered both ways (fixture Pass, planted
+  # defect Fail through Check::run) by unit tests in miosd/src/drift/aiplane.rs.
   "check_hint_coverage",
   # Hummingbird: requires hummingbird mesh network topology context.
   "check_hummingbird",
   # Kargs projection: requires kernel argument rendering context.
   "check_kargs_projection",
-  # Module boundary: requires module isolation boundary analyzer.
+  # Module boundary: no shell negative yet; covered both ways (fixture Pass, planted
+  # defect Fail through Check::run) by unit tests in miosd/src/drift/modules.rs.
   "check_module_boundary",
   # Negative test coverage: meta-ratchet verifying negative test coverage.
   "check_negative_test_coverage",
-  # No bare port literals: requires raw port literal static scanner.
+  # No bare port literals: no shell negative yet; covered both ways (fixture Pass, planted
+  # defect Fail through Check::run) by unit tests in miosd/src/drift/ports.rs.
   "check_no_bare_port_literals",
   # No hardcode: requires hardcoded version/URL static scanner.
   "check_no_hardcode",
   # Pod quadlets: requires quadlet systemd container generator context.
   "check_pod_quadlets",
-  # Python lint: requires flake8/black static analyzer toolchain.
+  # Python lint: no shell negative yet; covered both ways (fixture Pass, planted
+  # defect Fail through Check::run) by unit tests in miosd/src/drift/security.rs.
   "check_python_lint",
   # Raw TOML readers: requires raw TOML reader prohibition scanner.
   "check_raw_toml_readers",
-  # RBAC tiers: requires role-based access control definition tree.
+  # RBAC tiers: no shell negative yet; covered both ways (fixture Pass, planted
+  # defect Fail through Check::run) by unit tests in miosd/src/drift/db.rs.
   "check_rbac_tiers",
   # Resolver twin parity: requires dual-resolver parity validator.
   "check_resolver_twin_parity",
   # Retired models: requires model deprecation catalog.
   "check_retired_models",
-  # Structured logs: requires structured log JSON schema validator.
+  # Structured AI plane: no shell negative yet; covered both ways (fixture Pass, planted
+  # defect Fail through Check::run) by unit tests in miosd/src/drift/aiplane.rs.
   "check_structured",
   # Surface parity: requires multi-surface configuration projection.
   "check_surface_parity",
   # Template conformance: requires template conformance validator.
   "check_template_conformance",
-  # Unwired modules: requires unwired component detector.
+  # Unwired modules: no shell negative yet; covered both ways (fixture Pass, planted
+  # defect Fail through Check::run) by unit tests in miosd/src/drift/modules.rs.
   "check_unwired_modules",
-  # Userenv parity: requires shell user environment parity validator.
+  # Userenv parity: no shell negative yet; covered both ways (fixture Pass, planted
+  # defect Fail through Check::run) by unit tests in miosd/src/drift/resolver.rs.
   "check_userenv_parity",
   # Unit security: requires systemd unit security analyzer.
   "check_unit_security",
@@ -21986,7 +21999,8 @@ exempt = [
   "check_var_closure",
   # Vendor URLs: requires vendor URL fetch integrity scanner.
   "check_vendor_urls",
-  # Verb backends: requires verb backend implementation mapper.
+  # Verb backends: no shell negative yet; covered both ways (fixture Pass, planted
+  # defect Fail through Check::run) by unit tests in miosd/src/drift/templates.rs.
   "check_verb_backends",
   # Static linkage: requires built Linux musl ELF binaries.
   "check_static_linkage"

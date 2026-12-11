@@ -150,4 +150,84 @@ mod tests {
         assert!(userenv_parity(&ctx)?.contains("(12 bytes)"));
         Ok(())
     }
+
+    /// The registered check, not only the helper: a passing twin pair is a
+    /// Pass and a planted drift is a Fail through `Check::run`.
+    #[test]
+    fn userenv_parity_check_passes_matching_twins_and_fails_planted_drift(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        fs::create_dir_all(root.join("tools/lib"))?;
+        fs::create_dir_all(root.join("usr/lib/mios"))?;
+        let body = "#!/bin/bash\nexport MIOS_X=1\n";
+        fs::write(root.join(USERENV_AUTHORITATIVE), body)?;
+        fs::write(root.join(USERENV_SHIPPED), body)?;
+        let ctx = DriftCtx::new(root.into(), false);
+        let verdict = ResolverParityCheck.run(&ctx);
+        assert!(
+            matches!(verdict, Verdict::Pass(ref t) if t.contains("matches authoritative")),
+            "{verdict:?}"
+        );
+        fs::write(root.join(USERENV_SHIPPED), body.replace("=1", "=2"))?;
+        let verdict = ResolverParityCheck.run(&ctx);
+        assert!(
+            matches!(verdict, Verdict::Fail(ref t) if t.contains("userenv.sh:2: drifted")),
+            "{verdict:?}"
+        );
+        Ok(())
+    }
+
+    /// Both globals checks delegate to `mios-gen render-globals --check`. A
+    /// stand-in at the checkout path the resolver tries for the fixture root
+    /// accepts only that argv, records that it ran, and exits 1 when a planted
+    /// `globals-drifted` file exists -- the generator's --check contract. This
+    /// proves the delegation and the exit-to-verdict mapping, not mios-gen's
+    /// own comparison, which its own tests own.
+    #[cfg(unix)]
+    fn globals_check_maps_native_exit_both_ways(check: &dyn Check) {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let rel = "tools/native/target/release/mios-gen";
+        fs::create_dir_all(root.join("tools/native/target/release")).unwrap();
+        fs::write(
+            root.join(rel),
+            "#!/bin/sh\n\
+             if [ \"$#\" -ne 4 ] || [ \"$1\" != render-globals ] || [ \"$2\" != --check ] || [ \"$3\" != --root ]; then echo \"unexpected arguments: $*\" >&2; exit 64; fi\n\
+             : > \"$4/.fake-ran\"\n\
+             if [ -e \"$4/globals-drifted\" ]; then echo 'globals.ps1: MIOS_PORTS_X 1 != SSOT 2'; exit 1; fi\n\
+             echo 'globals.ps1 up to date'\n",
+        )
+        .unwrap();
+        fs::set_permissions(root.join(rel), fs::Permissions::from_mode(0o755)).unwrap();
+        let ctx = DriftCtx::new(root.into(), false);
+        let verdict = check.run(&ctx);
+        assert!(
+            root.join(".fake-ran").exists(),
+            "fixture tool shadowed (MIOS_GEN_BIN / MIOS_NATIVE_BIN_DIR or a built tool?): {verdict:?}"
+        );
+        assert!(
+            matches!(verdict, Verdict::Pass(ref t) if t.contains("globals.ps1 up to date")),
+            "{verdict:?}"
+        );
+        fs::write(root.join("globals-drifted"), "x\n").unwrap();
+        let verdict = check.run(&ctx);
+        assert!(
+            matches!(verdict, Verdict::Fail(ref t) if t.contains("MIOS_PORTS_X 1 != SSOT 2")),
+            "{verdict:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn globals_ports_maps_render_globals_check_exit_both_ways() {
+        globals_check_maps_native_exit_both_ways(&GlobalsPortsCheck);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn globals_image_parity_maps_render_globals_check_exit_both_ways() {
+        globals_check_maps_native_exit_both_ways(&GlobalsImageParityCheck);
+    }
 }

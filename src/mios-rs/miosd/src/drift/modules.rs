@@ -350,4 +350,64 @@ mod tests {
         assert!(length(&ctx).is_err());
         Ok(())
     }
+
+    // The registered checks, not only their helpers: a fixture is a Pass and
+    // a planted defect a Fail through `Check::run`.
+
+    #[test]
+    fn module_boundary_check_passes_server_free_siblings_and_fails_a_planted_server_import(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let base = temp.path().join("usr/lib/mios/agent-pipe");
+        std::fs::create_dir_all(&base)?;
+        std::fs::create_dir_all(temp.path().join("usr/share/mios"))?;
+        std::fs::write(
+            temp.path().join("usr/share/mios/mios.toml"),
+            "[drift.lint]\npython='python3'\n",
+        )?;
+        let subject = base.join("mios_example.py");
+        std::fs::write(&subject, "import os\nimport serverless\n")?;
+        let ctx = DriftCtx::new(temp.path().into(), false);
+        let verdict = ModuleBoundaryCheck.run(&ctx);
+        assert!(
+            matches!(verdict, Verdict::Pass(ref t) if t.contains("1 subject")),
+            "{verdict:?}"
+        );
+        std::fs::write(&subject, "import os\nfrom server import app\n")?;
+        let verdict = ModuleBoundaryCheck.run(&ctx);
+        assert!(
+            matches!(verdict, Verdict::Fail(ref t) if t.contains("mios_example.py:2: sibling imports server monolith")),
+            "{verdict:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unwired_modules_check_passes_a_referenced_import_and_fails_a_planted_dead_one(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let base = temp.path().join("usr/lib/mios/agent-pipe");
+        std::fs::create_dir_all(&base)?;
+        std::fs::create_dir_all(temp.path().join("usr/share/mios"))?;
+        std::fs::write(
+            temp.path().join("usr/share/mios/mios.toml"),
+            "[drift]\ndenylist=[]\n[drift.lint]\npython='python3'\n[drift.modules]\nimport_roots=['usr/lib/mios/agent-pipe']\n",
+        )?;
+        std::fs::write(base.join("mios_subject.py"), "def ping(): return 'value'\n")?;
+        let caller = base.join("mios_caller.py");
+        std::fs::write(&caller, "import mios_subject\nmios_subject.ping()\n")?;
+        let ctx = DriftCtx::new(temp.path().into(), false);
+        let verdict = UnwiredModulesCheck.run(&ctx);
+        assert!(
+            matches!(verdict, Verdict::Pass(ref t) if t.contains("2 subject")),
+            "{verdict:?}"
+        );
+        std::fs::write(&caller, "import mios_subject\n")?;
+        let verdict = UnwiredModulesCheck.run(&ctx);
+        assert!(
+            matches!(verdict, Verdict::Fail(ref t) if t.contains("mios_subject: imported by agent-pipe without a non-test reference")),
+            "{verdict:?}"
+        );
+        Ok(())
+    }
 }
