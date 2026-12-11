@@ -5270,6 +5270,7 @@ units.mios-mesh-lanes.service.Service.ExecStart  MIOS_UNITS_MIOS_MESH_LANES_SERV
 units.mios-mesh-lanes.service.Service.ProtectSystem  MIOS_UNITS_MIOS_MESH_LANES_SERVICE_SERVICE_PROTECTSYSTEM
 units.mios-mesh-lanes.service.Service.ReadWritePaths  MIOS_UNITS_MIOS_MESH_LANES_SERVICE_SERVICE_READWRITEPATHS
 units.mios-mesh-lanes.service.Service.PrivateTmp  MIOS_UNITS_MIOS_MESH_LANES_SERVICE_SERVICE_PRIVATETMP
+units.mios-mesh-lanes.service.Install.comment  MIOS_UNITS_MIOS_MESH_LANES_SERVICE_INSTALL_COMMENT
 units.mios-mesh-lanes.timer.Unit.comment  MIOS_UNITS_MIOS_MESH_LANES_TIMER_UNIT_COMMENT
 units.mios-mesh-lanes.timer.Unit.Description  MIOS_UNITS_MIOS_MESH_LANES_TIMER_UNIT_DESCRIPTION
 units.mios-mesh-lanes.timer.Timer.OnBootSec  MIOS_UNITS_MIOS_MESH_LANES_TIMER_TIMER_ONBOOTSEC
@@ -5564,6 +5565,7 @@ units.mios-gdm-remote.service.Service.EnvironmentFile  MIOS_UNITS_MIOS_GDM_REMOT
 units.mios-gdm-remote.service.Service.ExecReload  MIOS_UNITS_MIOS_GDM_REMOTE_SERVICE_SERVICE_EXECRELOAD
 units.mios-gdm-remote.service.Service.KeyringMode  MIOS_UNITS_MIOS_GDM_REMOTE_SERVICE_SERVICE_KEYRINGMODE
 units.mios-gdm-remote.service.Service.TemporaryFileSystem  MIOS_UNITS_MIOS_GDM_REMOTE_SERVICE_SERVICE_TEMPORARYFILESYSTEM
+units.mios-gdm-remote.service.Install.comment  MIOS_UNITS_MIOS_GDM_REMOTE_SERVICE_INSTALL_COMMENT
 units.mios-vnc-firewall.service.Unit.comment  MIOS_UNITS_MIOS_VNC_FIREWALL_SERVICE_UNIT_COMMENT
 units.mios-vnc-firewall.service.Unit.Description  MIOS_UNITS_MIOS_VNC_FIREWALL_SERVICE_UNIT_DESCRIPTION
 units.mios-vnc-firewall.service.Unit.Documentation  MIOS_UNITS_MIOS_VNC_FIREWALL_SERVICE_UNIT_DOCUMENTATION
@@ -5968,6 +5970,7 @@ units.mios-agent-share-config.service.Service.NoNewPrivileges  MIOS_UNITS_MIOS_A
 units.mios-agent-share-config.service.Service.ProtectSystem  MIOS_UNITS_MIOS_AGENT_SHARE_CONFIG_SERVICE_SERVICE_PROTECTSYSTEM
 units.mios-agent-share-config.service.Service.ProtectHome  MIOS_UNITS_MIOS_AGENT_SHARE_CONFIG_SERVICE_SERVICE_PROTECTHOME
 units.mios-agent-share-config.service.Service.PrivateTmp  MIOS_UNITS_MIOS_AGENT_SHARE_CONFIG_SERVICE_SERVICE_PRIVATETMP
+units.mios-agent-share-config.service.Install.comment  MIOS_UNITS_MIOS_AGENT_SHARE_CONFIG_SERVICE_INSTALL_COMMENT
 units.mios-wsl-early.service.Unit.comment  MIOS_UNITS_MIOS_WSL_EARLY_SERVICE_UNIT_COMMENT
 units.mios-wsl-early.service.Unit.Description  MIOS_UNITS_MIOS_WSL_EARLY_SERVICE_UNIT_DESCRIPTION
 units.mios-wsl-early.service.Unit.Documentation  MIOS_UNITS_MIOS_WSL_EARLY_SERVICE_UNIT_DOCUMENTATION
@@ -6292,6 +6295,7 @@ units.llama-rpc-server.service.Service.RestrictAddressFamilies  MIOS_UNITS_LLAMA
 units.llama-rpc-server.service.Service.LockPersonality  MIOS_UNITS_LLAMA_RPC_SERVER_SERVICE_SERVICE_LOCKPERSONALITY
 units.llama-rpc-server.service.Service.RestrictRealtime  MIOS_UNITS_LLAMA_RPC_SERVER_SERVICE_SERVICE_RESTRICTREALTIME
 units.llama-rpc-server.service.Install.WantedBy  MIOS_UNITS_LLAMA_RPC_SERVER_SERVICE_INSTALL_WANTEDBY
+units.mios-llm-distributed.service.Unit.comment  MIOS_UNITS_MIOS_LLM_DISTRIBUTED_SERVICE_UNIT_COMMENT
 units.mios-llm-distributed.service.Unit.Description  MIOS_UNITS_MIOS_LLM_DISTRIBUTED_SERVICE_UNIT_DESCRIPTION
 units.mios-llm-distributed.service.Unit.Documentation  MIOS_UNITS_MIOS_LLM_DISTRIBUTED_SERVICE_UNIT_DOCUMENTATION
 units.mios-llm-distributed.service.Unit.After  MIOS_UNITS_MIOS_LLM_DISTRIBUTED_SERVICE_UNIT_AFTER
@@ -6323,6 +6327,7 @@ units.mios-llm-distributed.service.Service.RestrictRealtime  MIOS_UNITS_MIOS_LLM
 units.mios-llm-distributed.service.Service.KillMode  MIOS_UNITS_MIOS_LLM_DISTRIBUTED_SERVICE_SERVICE_KILLMODE
 units.mios-llm-distributed.service.Service.TimeoutStopSec  MIOS_UNITS_MIOS_LLM_DISTRIBUTED_SERVICE_SERVICE_TIMEOUTSTOPSEC
 units.mios-llm-distributed.service.Install.WantedBy  MIOS_UNITS_MIOS_LLM_DISTRIBUTED_SERVICE_INSTALL_WANTEDBY
+units.mios-primary-inference-proof.service.Unit.comment  MIOS_UNITS_MIOS_PRIMARY_INFERENCE_PROOF_SERVICE_UNIT_COMMENT
 units.mios-primary-inference-proof.service.Unit.Description  MIOS_UNITS_MIOS_PRIMARY_INFERENCE_PROOF_SERVICE_UNIT_DESCRIPTION
 units.mios-primary-inference-proof.service.Unit.After  MIOS_UNITS_MIOS_PRIMARY_INFERENCE_PROOF_SERVICE_UNIT_AFTER
 units.mios-primary-inference-proof.service.Unit.ConditionPathExists  MIOS_UNITS_MIOS_PRIMARY_INFERENCE_PROOF_SERVICE_UNIT_CONDITIONPATHEXISTS
@@ -6340,11 +6345,13 @@ units.mios-primary-inference-proof.service.Service.ProtectControlGroups  MIOS_UN
 units.mios-primary-inference-proof.service.Service.RestrictAddressFamilies  MIOS_UNITS_MIOS_PRIMARY_INFERENCE_PROOF_SERVICE_SERVICE_RESTRICTADDRESSFAMILIES
 units.mios-primary-inference-proof.service.Service.TimeoutStartSec  MIOS_UNITS_MIOS_PRIMARY_INFERENCE_PROOF_SERVICE_SERVICE_TIMEOUTSTARTSEC
 units.mios-primary-inference-proof.service.Install.Also  MIOS_UNITS_MIOS_PRIMARY_INFERENCE_PROOF_SERVICE_INSTALL_ALSO
+units.mios-primary-inference-proof.timer.Unit.comment  MIOS_UNITS_MIOS_PRIMARY_INFERENCE_PROOF_TIMER_UNIT_COMMENT
 units.mios-primary-inference-proof.timer.Unit.Description  MIOS_UNITS_MIOS_PRIMARY_INFERENCE_PROOF_TIMER_UNIT_DESCRIPTION
 units.mios-primary-inference-proof.timer.Timer.OnBootSec  MIOS_UNITS_MIOS_PRIMARY_INFERENCE_PROOF_TIMER_TIMER_ONBOOTSEC
 units.mios-primary-inference-proof.timer.Timer.OnUnitActiveSec  MIOS_UNITS_MIOS_PRIMARY_INFERENCE_PROOF_TIMER_TIMER_ONUNITACTIVESEC
 units.mios-primary-inference-proof.timer.Timer.Unit  MIOS_UNITS_MIOS_PRIMARY_INFERENCE_PROOF_TIMER_TIMER_UNIT
 units.mios-primary-inference-proof.timer.Install.WantedBy  MIOS_UNITS_MIOS_PRIMARY_INFERENCE_PROOF_TIMER_INSTALL_WANTEDBY
+units.mios-shared-inference-proof.service.Unit.comment  MIOS_UNITS_MIOS_SHARED_INFERENCE_PROOF_SERVICE_UNIT_COMMENT
 units.mios-shared-inference-proof.service.Unit.Description  MIOS_UNITS_MIOS_SHARED_INFERENCE_PROOF_SERVICE_UNIT_DESCRIPTION
 units.mios-shared-inference-proof.service.Unit.After  MIOS_UNITS_MIOS_SHARED_INFERENCE_PROOF_SERVICE_UNIT_AFTER
 units.mios-shared-inference-proof.service.Unit.ConditionPathExists  MIOS_UNITS_MIOS_SHARED_INFERENCE_PROOF_SERVICE_UNIT_CONDITIONPATHEXISTS
@@ -6362,6 +6369,7 @@ units.mios-shared-inference-proof.service.Service.ProtectControlGroups  MIOS_UNI
 units.mios-shared-inference-proof.service.Service.RestrictAddressFamilies  MIOS_UNITS_MIOS_SHARED_INFERENCE_PROOF_SERVICE_SERVICE_RESTRICTADDRESSFAMILIES
 units.mios-shared-inference-proof.service.Service.TimeoutStartSec  MIOS_UNITS_MIOS_SHARED_INFERENCE_PROOF_SERVICE_SERVICE_TIMEOUTSTARTSEC
 units.mios-shared-inference-proof.service.Install.Also  MIOS_UNITS_MIOS_SHARED_INFERENCE_PROOF_SERVICE_INSTALL_ALSO
+units.mios-shared-inference-proof.timer.Unit.comment  MIOS_UNITS_MIOS_SHARED_INFERENCE_PROOF_TIMER_UNIT_COMMENT
 units.mios-shared-inference-proof.timer.Unit.Description  MIOS_UNITS_MIOS_SHARED_INFERENCE_PROOF_TIMER_UNIT_DESCRIPTION
 units.mios-shared-inference-proof.timer.Timer.OnBootSec  MIOS_UNITS_MIOS_SHARED_INFERENCE_PROOF_TIMER_TIMER_ONBOOTSEC
 units.mios-shared-inference-proof.timer.Timer.OnUnitActiveSec  MIOS_UNITS_MIOS_SHARED_INFERENCE_PROOF_TIMER_TIMER_ONUNITACTIVESEC
@@ -8428,6 +8436,7 @@ units.mios-operator-identity.service.Service.ProtectSystem  MIOS_UNITS_MIOS_OPER
 units.mios-operator-identity.service.Service.ProtectHome  MIOS_UNITS_MIOS_OPERATOR_IDENTITY_SERVICE_SERVICE_PROTECTHOME
 units.mios-operator-identity.service.Service.PrivateTmp  MIOS_UNITS_MIOS_OPERATOR_IDENTITY_SERVICE_SERVICE_PRIVATETMP
 units.mios-operator-identity.service.Service.ReadWritePaths  MIOS_UNITS_MIOS_OPERATOR_IDENTITY_SERVICE_SERVICE_READWRITEPATHS
+units.mios-operator-identity.service.Install.comment  MIOS_UNITS_MIOS_OPERATOR_IDENTITY_SERVICE_INSTALL_COMMENT
 units.mios-open-terminal.service.Unit.comment  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_UNIT_COMMENT
 units.mios-open-terminal.service.Unit.Description  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_UNIT_DESCRIPTION
 units.mios-open-terminal.service.Unit.After  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_UNIT_AFTER

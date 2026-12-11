@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4673,
-  "total_metadata_entries": 3781,
-  "total_hints": 3774,
+  "total_files_scanned": 4681,
+  "total_metadata_entries": 3786,
+  "total_hints": 3779,
   "total_functions_indexed": 2963,
-  "total_related_links": 8110,
+  "total_related_links": 8122,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -26696,6 +26696,20 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-llm-distributed.service",
+      "hint": "Proof-gated native distributed llama.cpp server: shared-prepare admits this host's pool (root, ExecStartPre), then mios-gen distributed-inference serve runs the OpenAI-compatible endpoint as the operator account over llama-rpc-server workers.",
+      "related": [
+        "usr/share/mios/llamacpp/native/README.md",
+        "llama-rpc-server.service",
+        "mios-operator-identity.service",
+        "mios-shared-inference-proof.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-llm-heavy.service.d/50-blade-gpu-serving.conf",
       "hint": "GENERATED systemd capability drop-in for MiOS (WS-BLADE). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins.",
       "related": [],
@@ -27091,6 +27105,30 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-primary-inference-proof.service",
+      "hint": "Oneshot that proves the native primary llama.cpp process is actually serving (mios-gen distributed-inference primary-proof --apply) and records the proof under /run/mios/inference.",
+      "related": [
+        "mios-primary-inference-proof.timer",
+        "mios-llm-heavy.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-primary-inference-proof.timer",
+      "hint": "Re-runs mios-primary-inference-proof every [ai.engine_policy] primary probe interval so the primary process proof stays current.",
+      "related": [
+        "mios-primary-inference-proof.service",
+        "timers.target"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-pstore.service",
       "hint": "Systemd oneshot that extracts and purges persistent pstore/ramoops kernel crash buffers at boot for post-mortem forensics.",
       "related": [
@@ -27227,6 +27265,30 @@
       "related": [
         "/usr/libexec/mios/mios-shared-data",
         "usr/share/mios/mios.toml [storage.shared]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-shared-inference-proof.service",
+      "hint": "Oneshot that refreshes the root-signed lease for the one admitted shared native inference pool (mios-gen distributed-inference shared-proof --apply), only on a host with a shared binding.",
+      "related": [
+        "mios-shared-inference-proof.timer",
+        "mios-llm-distributed.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-shared-inference-proof.timer",
+      "hint": "Re-runs mios-shared-inference-proof every [llamacpp.sharing] probe interval so the shared pool lease stays current.",
+      "related": [
+        "mios-shared-inference-proof.service",
+        "timers.target"
       ],
       "functions": [],
       "doc": null,
