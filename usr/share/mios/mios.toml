@@ -10494,6 +10494,17 @@ screenshot_quality = 60                  # JPEG quality asked of the screenshot 
 # split_ratio: chat share of the panel; unset = 1 / [desktop.hyprland.placement].aspect (the MiOS window ratio)
 # min_pane_px: unset = 10 x [theme.shell].top_height_px;  snap_px: unset = 2 x [theme.shell].edge_margin_px
 
+# The frame glow while AI Mode holds the KVM's keyboard and mouse: a gradient ring that cycles round the video
+# frame, so the operator sees at a glance that the agent is driving. Colours are [colors] palette KEYS (the
+# theme engine resolves them, so a theme change recolours the glow); width and orbit default to the captured-dock
+# glow ([desktop.dock.capture.border_glow]) so both "something else owns input" cues match.
+[nanokvm.ai_mode.agent_glow]
+enabled = true
+palette = ["cursor", "ansi_12_bright_blue", "accent"]   # gradient stops, in order; the ring closes back on the first
+# width_px: unset = [desktop.dock.capture.border_glow].width_px;  period_ms (one full cycle): unset = its period_ms
+bloom_px = 0                             # soft outer glow; 0 = 3 x width_px
+paused_alpha_pct = 45                    # ring opacity while the agent waits on the operator (Run / Always / Deny)
+
 # The AI Mode terminal panel is a THIN CLIENT to a MiOS node (operator decision 2026-12-11): the KVM holds its own
 # mesh SSH key (identity; the private key never leaves the device) and opens ONE ssh session to a node's terminal
 # entry. An external SSH terminal there follows the node's [terminal.remote_login] policy (tuigreet over real PAM),
