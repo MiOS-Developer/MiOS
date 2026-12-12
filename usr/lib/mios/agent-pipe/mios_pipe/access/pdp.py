@@ -44,9 +44,12 @@ def resolve_ceiling(max_perm: str, tiers: Iterable[str]) -> Optional[int]:
 
 def decide(name: str, *, in_catalog: bool, verb_perm: str,
            denied: Iterable[str], allowed: Iterable[str],
-           ceiling_rank: Optional[int], tiers: Iterable[str]) -> Decision:
+           ceiling_rank: Optional[int], tiers: Iterable[str],
+           catalog_only: bool = False) -> Decision:
     """Evaluate one verb/tool against one caller's policy. See module docstring
-    for the clause order. `ceiling_rank` is the output of resolve_ceiling()."""
+    for the clause order. `ceiling_rank` is the output of resolve_ceiling().
+    `catalog_only`: a tool outside the verb catalogue (an MCP server's, say) is
+    refused too, instead of passing as a non-verb."""
     nm = str(name or "")
     denied_s = {str(v) for v in (denied or [])}
     allowed_s = {str(v) for v in (allowed or [])}
@@ -54,6 +57,9 @@ def decide(name: str, *, in_catalog: bool, verb_perm: str,
         return Decision(False, "denied_verbs",
                         f"'{nm}' is in the caller's denied_verbs")
     if not in_catalog:
+        if catalog_only:
+            return Decision(False, "catalog_only",
+                            f"'{nm}' is no verb of the catalogue, and the caller may use only those")
         return Decision(True, "non_verb", "")
     if allowed_s and nm not in allowed_s:
         return Decision(False, "allowed_verbs",

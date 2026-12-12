@@ -222,7 +222,10 @@ for case in json.load(sys.stdin):
     mios_toml.clear_cache()
     try:
         merged = mios_toml.load_merged()
-        exports = mios_toml.emit_exports()
+        # userenv.sh evals the shell emission, which exports no
+        # [security.secret_keys] name (Law 11); compare that same view.
+        secret = mios_toml.secret_projection(merged)[1]
+        exports = {k: v for k, v in mios_toml.emit_exports().items() if k not in secret}
     except Exception as e:  # a crash is a result to compare, not a test error
         merged = exports = {"<error>": type(e).__name__}
     results.append({"merged": merged, "exports": exports})
