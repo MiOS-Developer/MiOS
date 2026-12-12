@@ -24,6 +24,8 @@ log = logging.getLogger("mios-agent-pipe")
 ADDITIONS = _cfg_num(_DISPATCH_TOML, "MIOS_DISPATCH_COUNCIL_ADDITIONS", "council_additions", True,
                      cast=lambda value: str(value).lower() in ("1", "true"))
 CONNECT_S = 2.0
+# A lane that takes its question and says no word for this long (a model that never loads) gives way to the next.
+FIRST_WORD_S = _cfg_num(_DISPATCH_TOML, "MIOS_DISPATCH_ANSWER_FIRST_WORD_S", "answer_first_word_s", 90.0, cast=float)
 _DONE = _sse_done()
 _CHECK = (
     'Check an answer that a person already has. "others" are texts by other processors about the same question; '
@@ -85,8 +87,12 @@ async def words(payload: dict, client, *, chat_id: str, first=None, alone: bool 
             client, f"{endpoint.rstrip('/')}/chat/completions", request,
             headers=lanes._inference_headers(endpoint), timeout=timeout, on_delta=queue.put,
             finishes=("stop", "length")))
+        asked_at, spoke = asyncio.get_running_loop().time(), False
         try:
             async for value in drain_stream_task(task, queue):
+                if value is None and not spoke and asyncio.get_running_loop().time() - asked_at > FIRST_WORD_S:
+                    raise ChatStreamError(f"no first word in {FIRST_WORD_S:g} s")
+                spoke = spoke or value is not None
                 if value:
                     if value["kind"] == "content":
                         said += value["text"]

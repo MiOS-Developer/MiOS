@@ -6,6 +6,7 @@
 set -euo pipefail
 
 MIOSD=/usr/bin/miosd
+TOML_GET=/usr/libexec/mios/mios-toml-get
 
 log_error() {
     printf '[%s] ERROR: %s\n' "mios-shaderglass" "$*" >&2
@@ -13,9 +14,17 @@ log_error() {
 
 notify_error() {
     log_error "$1"
-    if command -v notify-send >/dev/null 2>&1; then
-        notify-send -a "ShaderGlass" "ShaderGlass overlay" "$1" || true
+    command -v notify-send >/dev/null 2>&1 || return 0
+    # A notification server that never answers would hold the key's action for D-Bus' default 25 s ("Failed to
+    # show notification: Timeout was reached"): the notice waits [desktop.shaderglass].notify_timeout_s at most.
+    local wait
+    wait=$("$TOML_GET" desktop.shaderglass notify_timeout_s 2>/dev/null || true)
+    if [[ ! "$wait" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+        log_error "[desktop.shaderglass].notify_timeout_s is unset; the error above is not shown on the desktop"
+        return 0
     fi
+    timeout -k 1 "$wait" notify-send -a "ShaderGlass" "ShaderGlass overlay" "$1" </dev/null >/dev/null \
+        || log_error "the desktop notification was not shown within ${wait}s"
 }
 
 hypr3d_is_active() {

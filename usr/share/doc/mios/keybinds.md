@@ -36,10 +36,12 @@ The current global controller policy reserves two chords on each physical contro
   holding, repeats and partial releases cannot retrigger it.
 - **Select+Start** toggles zoom on the focused window or tmux pane once after both
   release. This changes geometry without changing controller ownership.
-- **Select** alone opens the selected view/navigation menu; **Start** alone opens the
-  verified app's pause/options action. MiOS-Mons uses its menu and pause actions via
-  a private per-process endpoint. Unsupported apps consume Start; no pause key is
-  typed into a shell. Existing long-Select binding help stays in its profile.
+- **Select** alone opens the selected view/navigation menu. **Start** alone is cursor
+  mode wherever no verified app owns it (the desktop, terminals, game and VM windows,
+  a VT), and it leaves cursor mode wherever cursor mode is on. Inside a verified app
+  it is the app's pause/options action: MiOS-Mons gets its menu and pause actions via
+  a private per-process endpoint, and no pause key is typed into a shell. In the room
+  Start drives the room cursor. Existing long-Select binding help stays in its profile.
 
 These chords suppress their singles and are cancelled by focus, app, ownership or
 login changes, reset and dropped input. Two controllers cannot combine a chord.
@@ -62,7 +64,9 @@ server or missing client/pane witness consumes it without selecting another clie
 - **Take ownership: North.** A tap captures the aimed or focused window. A hold of
   `capture_hold_ms` (500 ms) makes it fullscreen and captures it. In the room, a tap
   gives the aimed window all input, and a hold enters 2D fullscreen.
-- **Release: hold L3+R3** (`toggle_chord`) for `capture_hold_ms`. This is the only release.
+- **Release: L3+R3** (`toggle_chord`). With `global_capture_toggle` (shipped) the chord
+  detaches when both buttons are physically up, however long they were held. Without it
+  (the legacy policy) a hold of `capture_hold_ms` releases. This is the only release.
   - The release is stored on the window as `release_tag = "mios-input-released"`. It
     cancels fullscreen, `capture_tag` and room capture for that window until North
     captures it again (North removes the tag).
@@ -79,14 +83,16 @@ server or missing client/pane witness consumes it without selecting another clie
 - **While captured, the controller belongs to the app.** Every button, stick, trigger and
   Guide press reaches it through the `mios-vctl-*` virtual gamepad. A Guide tap is
   replayed to the app. There are two exceptions:
-  - the L3+R3 hold (release);
+  - the L3+R3 chord (release);
   - `mode_override_chord` (Guide+Select), which enters **half-capture**:
     - the right stick moves the host pointer;
     - the left stick scrolls;
     - LT and RT right-click and left-click;
     - every button, Guide included, still goes to the app (ShaderGlass, the Guide layer and
       North never fire on the host);
-    - Start or Guide+Select returns to full capture.
+    - Guide+Select returns to full capture. Start returns too only without
+      `nav.start_options`; with it (shipped) Start stays the app's own pause/options
+      button in half-capture as well.
 - **While captured, the keyboard belongs to the app.** Only the chords on
   `bypass_mod = "SUPER+CTRL"` reach the host: mios-gen marks every compositor handle
   whose chord starts with `bypass_mod` as an escape (the declared bypass chords, the
@@ -140,12 +146,13 @@ The same control means the same thing everywhere MiOS owns input:
 | Start | cursor mode: the sticks and triggers become a mouse, buttons keep their meaning | |
 | Guide | app drawer (in tmux-os and on a VT: the tmux-os launcher) | modifier for the system layer |
 | L3 / R3 | new tab or window / reset view | |
-| L3+R3 | enter or leave the room (VT: back to the desktop) | release capture |
+| L3+R3 | attach or detach the focused window on the full release (detach returns the cursor) | the same: the chord commits once, however long it is held |
 
 A tap fires when you release the button before 500 ms. A hold fires once at 500 ms and
 never repeats. An L3 or R3 click is ignored while its own stick is deflected, and an
 overlap of L3 and R3 cancels both single clicks. L3 and R3 act on release, because they
-might still become the L3+R3 chord.
+might still become the L3+R3 chord. Select and Start act on release for the same reason:
+together they are the Select+Start zoom chord.
 
 ### 3.1 Desktop
 
@@ -160,23 +167,26 @@ MiOS tmux client runs in that terminal (a server listed in `nav.tmux_sockets`).
 | West | Tab · Shift+Tab | Tab · Shift+Tab | Tab · Shift+Tab | as the context | posture; hold = down |
 | North | capture · fullscreen | capture · fullscreen | capture · fullscreen | capture · fullscreen | room capture · 2D fullscreen |
 | D-pad | arrows | arrows | arrows | arrows | move |
-| Left stick | scroll (and sideways) | scroll | scrollback | scroll (shipped) | walk |
-| Right stick | focus window | focus pane, then window at the edge | focus window | pointer (shipped) | look |
-| LT | previous tab | previous tmux window | page up | right click (shipped) | resize |
-| RT | next tab | next tmux window | page down | left click (shipped) | grab |
-| LB | ShaderGlass cycle (shipped) | same | same | same | CRT cycle |
-| RB | ShaderGlass toggle (shipped) | same | same | same | CRT toggle |
-| Select | context menu · overlay | session tree · overlay | none · overlay | as the context | camera view · bindings overlay |
-| Start | cursor on (shipped) | cursor on | cursor on | cursor off | room cursor/camera |
-| Guide tap | app drawer | the tmux-os launcher (`tmux:menu`) | app drawer | app drawer | app drawer |
+| Left stick | scroll (and sideways) | scroll (tmux mouse scroll) | scroll (terminal scrollback) | scroll | walk |
+| Right stick | focus window | focus pane, then window at the edge | focus window | pointer | look |
+| LT | previous tab | previous tmux window | page up (Shift+PgUp) | right click | resize |
+| RT | next tab | next tmux window | page down (Shift+PgDn) | left click | grab |
+| LB | ShaderGlass cycle | ShaderGlass cycle | ShaderGlass cycle | ShaderGlass cycle | CRT cycle |
+| RB | ShaderGlass toggle | ShaderGlass toggle | ShaderGlass toggle | ShaderGlass toggle | CRT toggle |
+| Select | context menu · overlay | session tree · overlay | none · overlay | as the context | camera view · overlay |
+| Start | cursor on | cursor on | cursor on | cursor off | room cursor/camera |
+| Guide tap | app drawer | the tmux-os launcher (`tmux:menu`) | app drawer | as the context | app drawer |
 | L3 | new tab (Ctrl+T) | new tmux window | new terminal window | as the context | sprint toggle |
 | R3 | zoom reset (Ctrl+0) | compact/auto view | font size reset | as the context | recenter the camera |
-| L3+R3 tap | enter the room (shipped) | same | same | same | leave the room |
+| L3+R3 tap | attach or detach the focused window | attach or detach the focused window | attach or detach the focused window | attach or detach the focused window | attach or detach the focused window (detach leaves cursor mode on over the room) |
+
+Cursor mode is the same in every uncaptured context: Start or Guide+Select leaves it, also in
+the 3D desktop, where host cursor mode suspends the room camera until it is off again.
 
 In the room, `[keybindings.global.controller.room]` adds East, L3, R3, Select and the Guide tap
 to the camera map, and only while the room is not captured (a captured window, whatever its
 kind, receives those buttons). East fires on press. L3 and R3 fire on a clean release: any
-overlap of the two cancels both, and the overlap inside the chord debounce is the room toggle.
+overlap of the two cancels both, because the overlap is the L3+R3 attach/detach chord.
 R3 is ignored while the right stick is deflected; L3 is not, so the sprint toggle works while
 you walk. Select fires its tap on release (the view cycles on the next room frame) and its hold
 once at 500 ms. The Guide tap fires on a release before 500 ms with no other button in between.
@@ -201,18 +211,19 @@ sensors are not forwarded.
 | South | app | app | toggle floating | Enter | Enter |
 | East | app | app | close window | Esc · Ctrl+C | Esc · Ctrl+C |
 | West | app | app | terminal | Tab · BTab | Tab · BTab |
-| North | app | app | browser | zoom pane | none |
+| North | app | app | browser | capture the verified pane · fullscreen | none (no verified pane) |
 | D-pad | app | app | focus window (HAT and button d-pads alike) | arrows | arrows |
-| Left stick | app | scroll | flick up/down = volume +/- 5 %, left/right = previous/next track | page up/down | arrows |
-| Right stick | app | pointer | flick = move window | focus pane | none (the pointer in cursor mode) |
-| LT / RT | app | right / left click | move window to previous/next workspace | previous/next tmux window | PageUp / PageDown |
-| LB / RB | app | app | previous/next workspace | previous/next tmux session | BTab / Tab |
-| Select | app | app | Guide+Select = cursor / half-capture | session tree · bindings popup | none |
-| Start | app | back to full capture | system monitor | copy mode · cursor mode | cursor mode |
-| Guide tap | replayed to app | replayed to app | (modifier) | MiOS menu | none |
+| Left stick | app | scroll | volume and media (flick up/down = volume +/- 5 %, left/right = previous/next track) | page up/down | arrows |
+| Right stick | app | pointer | move window (one flick each) | focus pane (stops at the pane edge) | none (the pointer in cursor mode) |
+| LT | app | right click | move window to previous workspace | previous tmux window | PageUp |
+| RT | app | left click | move window to next workspace | next tmux window | PageDown |
+| LB | app | app | previous workspace | consumed (ShaderGlass has no VT) | consumed (ShaderGlass has no VT) |
+| RB | app | app | next workspace | consumed (ShaderGlass has no VT) | consumed (ShaderGlass has no VT) |
+| Select | app | app | cursor mode / half-capture (Guide+Select) | session tree · bindings popup | none |
+| Start | app | app (its pause/options; Guide+Select returns to full capture) | system monitor | cursor on | cursor on |
+| Guide tap | replayed to app | replayed to app | (modifier) | the tmux-os launcher (`tmux:menu`) | none |
 | L3 / R3 | app | app | lock / VM passthrough latch | new tmux window / compact view | none |
-| L3+R3 tap | app | app | suppressed | back to the graphical VT | back to the graphical VT |
-| L3+R3 hold | release capture | release capture | suppressed | | |
+| L3+R3 | detach on the full release | detach on the full release | suppressed | attach or detach the verified pane | consumed (no verified pane) |
 
 Guide held (desktop): every row fires once per press or stick flick and never repeats; a
 stick that was already pushed when Guide went down waits until it is centred again. LT/RT
@@ -231,15 +242,21 @@ On a VT:
 - **Shift+Enter cannot be sent.** The console encodes it like Enter, so South has no hold there.
 - **BTab is Shift+Tab, as on the desktop.** The `us` console keymaps send it as ESC Tab, which
   is back-tab for TERM=linux, so tmux and TUIs read it as BTab.
-- **The Guide layer does nothing**, because there is no compositor. A Guide tap still opens
-  the MiOS menu in tmux.
+- **The Guide layer is the desktop's, through `nav.console_actions`.** Guide+D-pad focuses
+  panes, Guide+LB/RB switches sessions, Guide+South/East/West float, close and open a terminal
+  float, Guide+Start opens the native monitor float, Guide+right stick snaps the pane and
+  Guide+left stick keeps volume and media. Rows without a console adapter (browser, workspaces,
+  lock, VM latch, ShaderGlass, the room) are consumed. A Guide tap opens the tmux-os launcher in
+  tmux.
 - **The keys are pressed by a virtual keyboard.** The console's own keymap reads them. Every key
   a VT row sends (Enter, Esc, Ctrl+C, Tab, arrows, paging) sits in the same place on the common
   layouts.
 - **tmux actions are tmux commands, not keystrokes.** They run against the tmux client on
   that VT, so a bare shell never receives a stray `Ctrl-b`. The right stick stops at the pane edge.
-- **Back to the desktop.** L3+R3 presses Ctrl+Alt+F<n> for the VT of your graphical session.
-  Without one, it does nothing.
+- **Back to the desktop.** With `global_capture_toggle` (shipped) L3+R3 is the attach/detach
+  chord here too, so the controller has no route back to the graphical VT; use Ctrl+Alt+F<n>.
+  Without it, L3+R3 fires the console profile's `TOGGLE_CHORD` (`mios:graphical-vt` presses
+  Ctrl+Alt+F<n> for the VT of your graphical session).
 - **Cursor mode drives the console pointer.** The sticks move the virtual pointer, which gpm
   draws. RT selects and LT extends a gpm selection.
 - **The mouse reaches tmux.** mios-terminal runs a VT tmux client under
@@ -459,8 +476,8 @@ launcher reads nothing from the pad itself, so every row also works from a
 keyboard, a mouse or `send-keys -c CLIENT -K`.
 Start and the bumpers keep their contract meaning everywhere (cursor mode,
 ShaderGlass; section 3), so the launcher pages with the triggers and opens from
-the Guide tap; on a VT, where no compositor owns them, the console profile keeps
-its own Start (copy mode, held: cursor mode) and bumpers (previous/next session).
+the Guide tap. On a VT Start is the same cursor toggle (the console pointer) and
+the bumpers are consumed, because ShaderGlass has no VT.
 
 **Options** of a running instance: go to it; pop it out to its own desktop window
 (it moves into a new session `popout_session_prefix` + its name and a new

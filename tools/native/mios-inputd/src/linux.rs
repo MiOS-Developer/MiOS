@@ -1,5 +1,5 @@
-// AI-hint: Linux evdev/uinput file-descriptor ownership, capability cloning, the virtual pointer and keyboard, and private fixture gates.
-// AI-related: https://docs.kernel.org/input/uinput.html, https://docs.kernel.org/input/event-codes.html
+// AI-hint: Linux evdev/uinput file-descriptor ownership, which evdev nodes are controllers (refusal), capability cloning, the virtual pointer and keyboard, and private fixture gates.
+// AI-related: https://docs.kernel.org/input/uinput.html, https://docs.kernel.org/input/event-codes.html, usr/lib/udev/rules.d/71-mios-xbox-gip.rules (xbox_gip_rule_tests)
 use crate::config::VIRTUAL_PREFIX;
 use crate::router::{Axis, Event, EV_ABS, EV_KEY, EV_REL, EV_SYN, SYN_REPORT};
 use std::collections::{BTreeMap, BTreeSet};
@@ -86,6 +86,37 @@ fn name_of(fd: RawFd) -> io::Result<String> {
     let end = b.iter().position(|c| *c == 0).unwrap_or(b.len());
     Ok(String::from_utf8_lossy(&b[..end]).into())
 }
+/// Why a node that passed the name gates is still not a controller this bridge may own, from its ids (EVIOCGID) and
+/// its key and absolute-axis capabilities (EVIOCGBIT); None when it is one. Pure, so every exclusion is tested
+/// without hardware.
+fn refusal(id: InputId, keys: &[u16], abs: &[u16]) -> Option<&'static str> {
+    if [0x1c, 0x1e, 0x2c].iter().all(|code| keys.contains(code)) {
+        return Some("typing keyboard capabilities: controller bridge must not claim keyboards");
+    }
+    if !keys.contains(&0x130) || !abs.contains(&0) || !abs.contains(&1) {
+        return Some("not a gamepad (requires BTN_SOUTH, ABS_X/Y)");
+    }
+    // Digitizer buttons (BTN_TOOL_PEN..BTN_TOOL_QUADTAP: tools, BTN_TOUCH, BTN_STYLUS*) mark a tablet, pen or touch
+    // node; no gamepad node has them. A Wacom pad with more than ten ExpressKeys reports BTN_A (= BTN_SOUTH) and dummy
+    // ABS_X/ABS_Y, i.e. the gamepad shape, and BTN_STYLUS (the bit udev's input_id classifies tablets by).
+    if keys.iter().any(|k| (0x140..=0x14f).contains(k)) {
+        return Some("tablet or touch digitizer buttons (BTN_TOOL_*, BTN_TOUCH, BTN_STYLUS): not a controller");
+    }
+    // This keyboard's auxiliary HID interface advertises a joystick but no typing keys. Preserve the legacy daemon's
+    // hardware exclusion; evdev shape and ID_INPUT_JOYSTICK alone cannot distinguish it.
+    if id.vendor == 0x04d9 && id.product == 0xa293 {
+        return Some("keyboard HID quirk: OBINS auxiliary joystick is not a controller");
+    }
+    // Steam Input's virtual gamepad ("Microsoft X-Box 360 pad N", the id SDL also keys it by) re-emits a pad Steam
+    // reads: a DualSense through hidraw, whose own node this bridge routes, or this bridge's mios-vctl clone. Owning it
+    // would route every press twice and starve the game Steam created it for.
+    if id.vendor == 0x28de && id.product == 0x11ff {
+        return Some(
+            "Steam Input virtual gamepad (28de:11ff): a re-emission of a pad the bridge routes from its own node",
+        );
+    }
+    None
+}
 pub struct Device {
     pub file: File,
     pub path: PathBuf,
@@ -124,15 +155,14 @@ impl Device {
         }
         let keys = codes(&bitset(fd, EV_KEY as u8)?);
         let ac = codes(&bitset(fd, EV_ABS as u8)?);
-        if [0x1c, 0x1e, 0x2c].iter().all(|code| keys.contains(code)) {
-            return Err(io::Error::other(
-                "typing keyboard capabilities: controller bridge must not claim keyboards",
-            ));
-        }
-        if !keys.contains(&0x130) || !ac.contains(&0) || !ac.contains(&1) {
-            return Err(io::Error::other(
-                "not a gamepad (requires BTN_SOUTH, ABS_X/Y)",
-            ));
+        let mut id = InputId::default();
+        ioctl_ptr(
+            fd,
+            read_ioctl(0x02, std::mem::size_of::<InputId>()),
+            &mut id,
+        )?;
+        if let Some(why) = refusal(id, &keys, &ac) {
+            return Err(io::Error::other(why));
         }
         let mut axes = BTreeMap::new();
         let mut abs = BTreeMap::new();
@@ -152,20 +182,6 @@ impl Device {
                 },
             );
             abs.insert(code, info);
-        }
-        let mut id = InputId::default();
-        ioctl_ptr(
-            fd,
-            read_ioctl(0x02, std::mem::size_of::<InputId>()),
-            &mut id,
-        )?;
-        // This keyboard's auxiliary HID interface advertises a joystick but
-        // no typing keys. Preserve the legacy daemon's hardware exclusion;
-        // evdev shape and ID_INPUT_JOYSTICK alone cannot distinguish it.
-        if id.vendor == 0x04d9 && id.product == 0xa293 {
-            return Err(io::Error::other(
-                "keyboard HID quirk: OBINS auxiliary joystick is not a controller",
-            ));
         }
         Ok(Self {
             file,
@@ -1196,6 +1212,536 @@ pub fn fixture_pad(layout: &str) -> Result<(), String> {
 
 #[cfg(test)]
 include!("mios-controller-acceptance-linux.rs");
+
+#[cfg(test)]
+mod device_class_tests {
+    //! Which evdev nodes the bridge may own, from the ids and capabilities real drivers report.
+    use super::*;
+
+    /// A sysfs capability mask (`capabilities/key` and friends): hex words, most significant first.
+    fn sysfs_bits(mask: &str) -> Vec<u16> {
+        let words: Vec<u64> = mask
+            .split_whitespace()
+            .rev()
+            .map(|w| u64::from_str_radix(w, 16).unwrap())
+            .collect();
+        (0..words.len() * 64)
+            .filter(|n| words[n / 64] & (1 << (n % 64)) != 0)
+            .map(|n| n as u16)
+            .collect()
+    }
+    fn id(bustype: u16, vendor: u16, product: u16) -> InputId {
+        InputId {
+            bustype,
+            vendor,
+            product,
+            version: 1,
+        }
+    }
+    const PAD_ABS: [u16; 8] = [0, 1, 2, 3, 4, 5, 16, 17];
+
+    #[test]
+    fn the_b550_xbox_series_pad_on_xone_is_a_controller_and_gets_the_xbox_face_swap() {
+        // Captured on b550 (045e:0b12 wired, handed from xpad to xone-gip-gamepad, Bus=0006 under gip0.0).
+        let keys = sysfs_bits("7cdb000000000000 0 8000000000 0 0");
+        let abs = sysfs_bits("3003f");
+        assert_eq!(abs, PAD_ABS);
+        assert_eq!(
+            keys,
+            [0xa7, 0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x13a, 0x13b, 0x13c, 0x13d, 0x13e],
+            "KEY_RECORD (Share), A B X Y, LB RB, View Menu Guide, L3 R3: no BTN_C/Z, no digital triggers"
+        );
+        assert_eq!(refusal(id(6, 0x045e, 0x0b12), &keys, &abs), None);
+        // xone reports the Xbox labels as xpad does: X (left) = BTN_X = 0x133 = BTN_NORTH, Y (top) = BTN_Y =
+        // 0x134 = BTN_WEST. The shipped xpad quirk (matched for xone by the USB id) swaps exactly those two; its
+        // dpad_to_buttons sources are codes this pad never reports (its d-pad is the HAT), so they stay inert.
+        let v: toml::Value = include_str!("../../../../usr/share/mios/mios.toml")
+            .parse()
+            .unwrap();
+        let (g, _) = crate::config::GlobalConfig::from_value(&v).unwrap();
+        let (names, mut map) = crate::config::quirk_maps(
+            &g.controller.quirks,
+            Some("xone-gip-gamepad"),
+            0x045e,
+            0x0b12,
+        );
+        assert_eq!(names, ["xpad"]);
+        map.retain(|from, _| keys.contains(from));
+        assert_eq!(map, BTreeMap::from([(0x133, 0x134), (0x134, 0x133)]));
+        assert_eq!(crate::config::quirk_collision(&keys, &map), None);
+        let device = Device {
+            file: tempfile::tempfile().unwrap(),
+            path: PathBuf::from("owned-inert-xone-fixture"),
+            name: "Microsoft Xbox Controller".into(),
+            axes: BTreeMap::new(),
+            keys: keys.clone(),
+            abs: abs.iter().map(|c| (*c, AbsInfo::default())).collect(),
+            id: id(6, 0x045e, 0x0b12),
+            grabbed: false,
+            remap: BTreeMap::new(),
+            unmap: BTreeMap::new(),
+            quirks: vec![],
+        };
+        assert!(
+            device.analog_triggers(),
+            "triggers only as ABS_Z/RZ: nav synthesizes their edges"
+        );
+    }
+
+    #[test]
+    fn keyboards_touchpads_sensors_and_the_obins_joystick_are_not_controllers() {
+        let keyboard: Vec<u16> = (1..=0x58).collect();
+        assert!(refusal(id(3, 0x046d, 0xc31c), &keyboard, &[])
+            .is_some_and(|w| w.contains("typing keyboard")));
+        // DualSense's touchpad and motion-sensor nodes (hid-playstation): no BTN_SOUTH.
+        let touchpad = [0x110, 0x145, 0x14a, 0x14d];
+        assert!(refusal(
+            id(3, 0x054c, 0x0ce6),
+            &touchpad,
+            &[0, 1, 0x2f, 0x35, 0x36, 0x39]
+        )
+        .is_some_and(|w| w.contains("not a gamepad")));
+        assert!(refusal(id(3, 0x054c, 0x0ce6), &[], &[0, 1, 2, 3, 4, 5])
+            .is_some_and(|w| w.contains("not a gamepad")));
+        assert!(refusal(id(3, 0x04d9, 0xa293), &[0x130], &[0, 1])
+            .is_some_and(|w| w.contains("keyboard HID quirk")));
+    }
+
+    #[test]
+    fn dualsense_xpad_and_the_agent_pad_are_controllers() {
+        let dualsense = [
+            0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x138, 0x139, 0x13a, 0x13b, 0x13c, 0x13d,
+            0x13e,
+        ];
+        assert_eq!(refusal(id(3, 0x054c, 0x0ce6), &dualsense, &PAD_ABS), None);
+        let xpad360 = [
+            0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x13a, 0x13b, 0x13c, 0x13d, 0x13e,
+        ];
+        assert_eq!(refusal(id(3, 0x045e, 0x028e), &xpad360, &PAD_ABS), None);
+        assert_eq!(
+            refusal(id(6, 0x1209, 0x4d50), &crate::vpad::KEYS, &PAD_ABS),
+            None
+        );
+    }
+
+    #[test]
+    fn a_steam_input_virtual_gamepad_is_not_a_second_controller() {
+        // Steam Input re-emits a pad it reads (a DualSense through hidraw, or this bridge's own mios-vctl clone of a
+        // grabbed pad) as "Microsoft X-Box 360 pad N", 28de:11ff, an ordinary gamepad node. Owned as a controller,
+        // every press would run through two routers (Guide and the capture chord fire twice), the grab would starve
+        // the game Steam made it for, and its own mios-vctl clone would be one more pad for Steam to mirror.
+        let steam = [
+            0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x13a, 0x13b, 0x13c, 0x13d, 0x13e,
+        ];
+        assert!(refusal(id(3, 0x28de, 0x11ff), &steam, &PAD_ABS)
+            .is_some_and(|w| w.contains("Steam Input virtual gamepad")));
+        // Valve's physical pads stay controllers: the Steam Deck's own hid-steam node is 28de:1205.
+        assert_eq!(refusal(id(3, 0x28de, 0x1205), &steam, &PAD_ABS), None);
+    }
+
+    #[test]
+    fn a_tablet_pad_with_many_express_keys_is_not_a_controller() {
+        // The wacom driver numbers pad buttons BTN_0..BTN_9, then BTN_A.. (BTN_A is BTN_SOUTH) and BTN_BASE..; it
+        // also gives every pad node a dummy ABS_X/ABS_Y (0..1) and BTN_STYLUS for xf86-input-wacom and libwacom. So a
+        // pad with more than ten buttons (Cintiq 24HD, 22HD, 27QHD, the ExpressKey Remote) has the gamepad shape;
+        // grabbing it takes the tablet's ExpressKeys from the desktop.
+        let mut express_keys: Vec<u16> = (0x100..=0x109).collect();
+        express_keys.extend(0x130..=0x135);
+        express_keys.extend([0x126, 0x127, 0x14b]);
+        assert!(
+            refusal(id(3, 0x056a, 0x00f4), &express_keys, &[0, 1, 0x08, 0x28])
+                .is_some_and(|w| w.contains("tablet")),
+            "Wacom pad node accepted as a controller"
+        );
+        // A pen or touch node never has BTN_SOUTH, but a digitizer bit alone is enough to refuse a node.
+        assert!(
+            refusal(id(3, 0x056a, 0x00f4), &[0x130, 0x140, 0x14a], &[0, 1])
+                .is_some_and(|w| w.contains("tablet"))
+        );
+    }
+}
+
+#[cfg(test)]
+mod xbox_gip_rule_tests {
+    //! 71-mios-xbox-gip.rules against a private sysfs tree. The rule's match keys are evaluated for each event as udev
+    //! does, and its RUN program runs under the real shell with /sys, /run and modprobe re-rooted in a temporary
+    //! directory. The kernel side is emulated: writing the interface name to <driver>/unbind or <driver>/bind moves
+    //! it (a directory in place of xone-wired/bind makes that bind fail, as xone-wired fails for an interface it
+    //! refuses), and every bind that lands on xpad delivers the next "bind" event, which udev runs the rule for.
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    const RULE: &str = include_str!("../../../../usr/lib/udev/rules.d/71-mios-xbox-gip.rules");
+    const KERNEL: &str = "3-4:1.0";
+    const DEVPATH: &str = "/devices/pci0000:00/0000:00:08.1/0000:0b:00.3/usb3/3-4/3-4:1.0";
+
+    struct Rule {
+        /// (key, equal, alternatives): `KEY=="a|b"` or `KEY!="a|b"`.
+        matches: Vec<(String, bool, Vec<String>)>,
+        run: String,
+    }
+
+    /// The rule file's rules: comma-separated `KEY op "value"` pairs (quotes protect commas).
+    fn rules() -> Vec<Rule> {
+        let mut out = vec![];
+        for line in RULE.lines().map(str::trim) {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (mut parts, mut cur, mut quoted) = (vec![], String::new(), false);
+            for c in line.chars() {
+                match c {
+                    '"' => {
+                        quoted = !quoted;
+                        cur.push(c);
+                    }
+                    ',' if !quoted => parts.push(std::mem::take(&mut cur)),
+                    _ => cur.push(c),
+                }
+            }
+            parts.push(cur);
+            let mut rule = Rule {
+                matches: vec![],
+                run: String::new(),
+            };
+            for part in parts.iter().map(|p| p.trim()) {
+                let (key, op, value) = ["==", "!=", "+="]
+                    .iter()
+                    .find_map(|op| part.split_once(op).map(|(k, v)| (k, *op, v)))
+                    .unwrap_or_else(|| panic!("unsupported rule token {part:?}"));
+                let value = value
+                    .strip_prefix('"')
+                    .and_then(|v| v.strip_suffix('"'))
+                    .unwrap_or_else(|| panic!("unquoted value in {part:?}"));
+                match (key, op) {
+                    ("RUN", "+=") => rule.run = value.to_owned(),
+                    (_, "==") | (_, "!=") => rule.matches.push((
+                        key.to_owned(),
+                        op == "==",
+                        value.split('|').map(str::to_owned).collect(),
+                    )),
+                    _ => panic!("unsupported assignment {part:?}"),
+                }
+            }
+            out.push(rule);
+        }
+        assert!(!out.is_empty(), "the rule file holds a rule");
+        out
+    }
+
+    /// udev's substitutions in a RUN string: %k, %p, $kernel, $devpath, and the escapes %% and $$. Anything else
+    /// would be substituted (or refused) by udev, so it fails here instead of reaching the shell.
+    fn substitute(s: &str) -> String {
+        let mut out = String::new();
+        let mut it = s.chars().peekable();
+        while let Some(c) = it.next() {
+            match c {
+                '%' => match it.next() {
+                    Some('k') => out.push_str(KERNEL),
+                    Some('p') => out.push_str(DEVPATH),
+                    Some('%') => out.push('%'),
+                    other => panic!("udev would substitute %{other:?} in the RUN string"),
+                },
+                '$' => {
+                    if it.peek() == Some(&'$') {
+                        it.next();
+                        out.push('$');
+                        continue;
+                    }
+                    let word: String =
+                        std::iter::from_fn(|| it.next_if(|c| c.is_ascii_alphabetic())).collect();
+                    match word.as_str() {
+                        "kernel" => out.push_str(KERNEL),
+                        "devpath" => out.push_str(DEVPATH),
+                        _ => panic!("udev would substitute ${word} in the RUN string (write $$ for the shell)"),
+                    }
+                }
+                _ => out.push(c),
+            }
+        }
+        out
+    }
+
+    /// The shell program of `/usr/bin/sh -c '<program>'`, with /sys/, /run/ and modprobe moved under `root`.
+    fn program(run: &str, root: &Path) -> String {
+        let script = run
+            .strip_prefix("/usr/bin/sh -c '")
+            .and_then(|s| s.strip_suffix('\''))
+            .unwrap_or_else(|| panic!("RUN is not a single-quoted sh -c program: {run}"));
+        assert!(!script.contains('\''), "one quoted argument");
+        let script = substitute(script);
+        let modprobe = root.join("modprobe");
+        let swaps = [
+            (
+                "/usr/sbin/modprobe",
+                modprobe.to_string_lossy().into_owned(),
+            ),
+            ("/sys/", format!("{}/sys/", root.display())),
+            ("/run/", format!("{}/run/", root.display())),
+        ];
+        let mut out = String::new();
+        let mut rest = script.as_str();
+        'scan: while !rest.is_empty() {
+            for (from, to) in &swaps {
+                if let Some(tail) = rest.strip_prefix(from) {
+                    out.push_str(to);
+                    rest = tail;
+                    continue 'scan;
+                }
+            }
+            let c = rest.chars().next().unwrap();
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+        out
+    }
+
+    /// The emulated kernel: one GIP interface, xpad, and optionally xone-wired (accepting or refusing it).
+    struct Sysfs {
+        root: tempfile::TempDir,
+        xone_accepts: bool,
+    }
+    impl Sysfs {
+        fn new(xone_installed: bool, xone_accepts: bool) -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let drivers = root.path().join("sys/bus/usb/drivers");
+            std::fs::create_dir_all(drivers.join("xpad")).unwrap();
+            if xone_installed {
+                std::fs::create_dir_all(drivers.join("xone-wired")).unwrap();
+            }
+            std::fs::create_dir_all(root.path().join(format!("sys{DEVPATH}"))).unwrap();
+            std::fs::create_dir_all(root.path().join("run")).unwrap();
+            // modprobe fails exactly when xone is not installed (no module to load).
+            let modprobe = root.path().join("modprobe");
+            std::fs::write(
+                &modprobe,
+                format!("#!/bin/sh\nexit {}\n", u8::from(!xone_installed)),
+            )
+            .unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&modprobe, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let s = Self { root, xone_accepts };
+            s.set_driver(Some("xpad"));
+            s
+        }
+        fn drivers(&self) -> PathBuf {
+            self.root.path().join("sys/bus/usb/drivers")
+        }
+        fn link(&self) -> PathBuf {
+            self.root.path().join(format!("sys{DEVPATH}/driver"))
+        }
+        fn driver(&self) -> Option<String> {
+            std::fs::read_link(self.link())
+                .ok()
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        }
+        fn set_driver(&self, driver: Option<&str>) {
+            let _ = std::fs::remove_file(self.link());
+            if let Some(d) = driver {
+                std::os::unix::fs::symlink(self.drivers().join(d), self.link()).unwrap();
+            }
+        }
+        fn markers(&self) -> Vec<String> {
+            std::fs::read_dir(self.root.path().join("run"))
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect()
+        }
+        fn wrote(&self, file: &str) -> bool {
+            std::fs::read_to_string(self.drivers().join(file)).is_ok_and(|s| s == KERNEL)
+        }
+        /// Deliver one uevent: run every matching rule's program, then apply what it wrote as the kernel would.
+        /// Returns whether a rule ran and whether xpad was bound again (which emits the next "bind" event).
+        fn deliver(&self, action: &str, driver: &str) -> (bool, bool, Writes) {
+            for f in [
+                "xpad/bind",
+                "xpad/unbind",
+                "xone-wired/bind",
+                "xone-wired/unbind",
+            ] {
+                let _ = std::fs::remove_file(self.drivers().join(f));
+            }
+            if !self.xone_accepts && self.drivers().join("xone-wired").is_dir() {
+                std::fs::create_dir_all(self.drivers().join("xone-wired/bind")).unwrap();
+            }
+            let event: BTreeMap<&str, &str> = [
+                ("ACTION", action),
+                ("SUBSYSTEM", "usb"),
+                ("ENV{DEVTYPE}", "usb_interface"),
+                ("DRIVER", driver),
+                ("ATTR{bInterfaceClass}", "ff"),
+                ("ATTR{bInterfaceSubClass}", "47"),
+                ("ATTR{bInterfaceProtocol}", "d0"),
+            ]
+            .into_iter()
+            .collect();
+            let mut ran = false;
+            for rule in rules() {
+                let hit = rule.matches.iter().all(|(key, equal, alts)| {
+                    let v = event.get(key.as_str()).copied().unwrap_or("");
+                    alts.iter().any(|a| a == v) == *equal
+                });
+                if !hit || rule.run.is_empty() {
+                    continue;
+                }
+                ran = true;
+                let sh = if Path::new("/usr/bin/sh").exists() {
+                    "/usr/bin/sh"
+                } else {
+                    "sh"
+                };
+                let out = Command::new(sh)
+                    .arg("-c")
+                    .arg(program(&rule.run, self.root.path()))
+                    .env_clear()
+                    .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+                    .output()
+                    .unwrap();
+                // A refused bind writes the shell's own "cannot create" line; a broken program is a test failure.
+                let err = String::from_utf8_lossy(&out.stderr);
+                assert!(
+                    !["yntax error", "not found", "unexpected", "unterminated"]
+                        .iter()
+                        .any(|e| err.contains(e)),
+                    "the RUN program is broken: {err}"
+                );
+            }
+            let writes = Writes {
+                unbind_xpad: self.wrote("xpad/unbind"),
+                bind_xone: self.wrote("xone-wired/bind"),
+                bind_xpad: self.wrote("xpad/bind"),
+            };
+            if self.xone_accepts && writes.bind_xone {
+                self.set_driver(Some("xone-wired"));
+            } else if writes.bind_xpad {
+                self.set_driver(Some("xpad"));
+            } else if writes.unbind_xpad {
+                self.set_driver(None);
+            }
+            if !self.xone_accepts {
+                let _ = std::fs::remove_dir(self.drivers().join("xone-wired/bind"));
+            }
+            (ran, writes.bind_xpad, writes)
+        }
+        /// Deliver `action` and every "bind" event the rule's own writes cause, at most `max` events. Returns the
+        /// events delivered and the handover attempts (runs that unbound xpad).
+        fn settle(&self, action: &str, max: usize) -> (usize, usize) {
+            let (mut events, mut attempts) = (0, 0);
+            let mut next = Some(action.to_owned());
+            while let Some(action) = next.take() {
+                if events == max {
+                    break;
+                }
+                events += 1;
+                let driver = self.driver().unwrap_or_default();
+                let (_, rebound, writes) = self.deliver(&action, &driver);
+                attempts += usize::from(writes.unbind_xpad);
+                if rebound {
+                    next = Some("bind".into());
+                }
+            }
+            (events, attempts)
+        }
+    }
+    #[derive(Debug, Default, PartialEq)]
+    struct Writes {
+        unbind_xpad: bool,
+        bind_xone: bool,
+        bind_xpad: bool,
+    }
+
+    #[test]
+    fn an_accepted_handover_moves_the_interface_to_xone_once() {
+        let sys = Sysfs::new(true, true);
+        let (events, attempts) = sys.settle("bind", 8);
+        assert_eq!((events, attempts), (1, 1));
+        assert_eq!(sys.driver().as_deref(), Some("xone-wired"));
+        assert!(sys.markers().is_empty(), "nothing is left in /run");
+        // xone-wired's own bind event does not match: the rule is for interfaces xpad holds.
+        let (ran, _, writes) = sys.deliver("bind", "xone-wired");
+        assert!(!ran && writes == Writes::default());
+    }
+
+    #[test]
+    fn without_xone_the_pad_stays_on_xpad_untouched() {
+        let sys = Sysfs::new(false, false);
+        let (ran, rebound, writes) = sys.deliver("bind", "xpad");
+        assert!(ran, "the rule matches an xpad-held GIP interface");
+        assert!(!rebound && writes == Writes::default(), "{writes:?}");
+        assert_eq!(sys.driver().as_deref(), Some("xpad"));
+    }
+
+    #[test]
+    fn a_refused_handover_is_tried_once_and_gives_the_pad_back_to_xpad() {
+        // xone-wired refuses the interface (a GIP pad from a vendor xpad knows and xone does not): the fallback
+        // binds xpad again, which is itself a "bind" event of an xpad-held GIP interface. Without a guard the rule
+        // runs again, unbinds xpad again, and the pad drops off and comes back for as long as udev runs.
+        let sys = Sysfs::new(true, false);
+        let (events, attempts) = sys.settle("bind", 8);
+        assert_eq!(
+            attempts, 1,
+            "one handover attempt per xpad bind, not an unbind/bind loop ({events} events)"
+        );
+        assert!(
+            events <= 2,
+            "the fallback's own bind event ends it: {events}"
+        );
+        assert_eq!(sys.driver().as_deref(), Some("xpad"));
+        assert!(
+            sys.markers().is_empty(),
+            "the guard is consumed by the event it was set for: {:?}",
+            sys.markers()
+        );
+        // A later bind (the pad replugged) is a new attempt, not suppressed by the earlier failure.
+        let (_, attempts) = sys.settle("bind", 8);
+        assert_eq!(attempts, 1);
+    }
+
+    #[test]
+    fn a_coldplug_or_change_event_hands_over_a_pad_xpad_already_holds() {
+        // udev's coldplug (`udevadm trigger --action=add`) and an operator's `udevadm trigger --action=change` replay
+        // an interface xpad bound before the rule could run (or before xone was installed) as add/change carrying
+        // DRIVER=xpad; no "bind" event ever comes for it, so a bind-only rule leaves the pad on xpad until a replug.
+        for action in ["add", "change"] {
+            let sys = Sysfs::new(true, true);
+            let (ran, _, writes) = sys.deliver(action, "xpad");
+            assert!(
+                ran,
+                "{action} of an xpad-held GIP interface runs the handover"
+            );
+            assert!(
+                writes.unbind_xpad && writes.bind_xone,
+                "{action}: {writes:?}"
+            );
+            assert_eq!(sys.driver().as_deref(), Some("xone-wired"), "{action}");
+            // A refused replay still ends after the fallback's own bind event.
+            let sys = Sysfs::new(true, false);
+            let (events, attempts) = sys.settle(action, 8);
+            assert_eq!((events, attempts), (2, 1), "{action}");
+            assert!(sys.markers().is_empty());
+        }
+        // A real hotplug's add carries no DRIVER yet: nothing to do until xpad's bind event.
+        let sys = Sysfs::new(true, true);
+        sys.set_driver(None);
+        let (ran, _, writes) = sys.deliver("add", "");
+        assert!(!ran && writes == Writes::default());
+    }
+
+    #[test]
+    fn an_event_whose_driver_is_no_longer_xpad_changes_nothing() {
+        // On a hotplug udev may resolve DRIVER for the add event from sysfs once xpad has bound, so the add and the
+        // following bind event both match. The first one hands over; the second (stale: DRIVER=xpad in its uevent, the
+        // interface is xone-wired's now) must not unbind, bind or fall back again.
+        let sys = Sysfs::new(true, true);
+        let (_, _, first) = sys.deliver("add", "xpad");
+        assert!(first.bind_xone);
+        let (_, _, stale) = sys.deliver("bind", "xpad");
+        assert_eq!(stale, Writes::default(), "stale event acted: {stale:?}");
+        assert_eq!(sys.driver().as_deref(), Some("xone-wired"));
+        assert!(sys.markers().is_empty());
+    }
+}
 
 #[cfg(test)]
 mod login_output_tests {

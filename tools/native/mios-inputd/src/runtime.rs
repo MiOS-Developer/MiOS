@@ -206,7 +206,8 @@ impl PlainCaptureWorker {
                 if cancelled.load(Ordering::Relaxed) {break;}
                 if job.queued.elapsed()>=Duration::from_millis(cfg.controller.context_stale_ms) {continue;}
                 let Some(chord)=job.action.strip_prefix("key:") else {continue};
-                let result=crate::nav::parse_key_chord(chord).and_then(|c|ipc(&format!("/eval {}",captured_key_lua(&c,&address,pid,&cfg))));
+                let budget=Duration::from_millis(cfg.controller.context_stale_ms).saturating_sub(job.queued.elapsed());
+                let result=crate::nav::parse_key_chord(chord).and_then(|c|ipc_within(&format!("/eval {}",captured_key_lua(&c,&address,pid,&cfg)),budget));
                 eprintln!("{}",serde_json::json!({"captured_window":address,"action":job.action,"ok":result.as_ref().is_ok_and(|v|v.trim()=="ok"),"error":result.err()}));
             }
         }).map_err(|e|e.to_string())?;
@@ -1099,37 +1100,43 @@ pub fn seat_view(state: &Path, uid: u32) -> SeatView {
     };
     SeatView { seat, graphical_vt }
 }
-pub(crate) fn ipc(request: &str) -> Result<String, String> {
+/// The followed compositor's request socket (C-16: the signature rediscovery selected).
+fn compositor_socket() -> Result<PathBuf, String> {
     let runtime = std::env::var("XDG_RUNTIME_DIR").map_err(|_| "XDG_RUNTIME_DIR missing")?;
     let sig = signature()?;
     if sig.contains('/') || sig.contains("..") {
         return Err("invalid compositor signature".into());
     }
-    let mut stream = UnixStream::connect(
-        Path::new(&runtime)
-            .join("hypr")
-            .join(sig)
-            .join(".socket.sock"),
+    Ok(Path::new(&runtime)
+        .join("hypr")
+        .join(sig)
+        .join(".socket.sock"))
+}
+/// The whole-request budget of a compositor query that carries no policy deadline of its own (the vm-action CLI and
+/// the shutdown cursor reset). Policy-scoped queries pass context_stale_ms through ipc_within instead.
+const IPC_TIMEOUT: Duration = Duration::from_millis(1000);
+pub(crate) fn ipc(request: &str) -> Result<String, String> {
+    ipc_within(request, IPC_TIMEOUT)
+}
+/// One compositor request under one absolute deadline for connect, write and the whole reply. A busy compositor that
+/// answers late inside the budget has answered: a read or write slice that times out (EAGAIN) is retried until the
+/// deadline, never reported as the transaction's failure.
+pub(crate) fn ipc_within(request: &str, timeout: Duration) -> Result<String, String> {
+    ipc_bounded(request, timeout, || Ok(timeout))
+}
+/// Whether a socket error only means "this slice found no progress yet" (the per-slice timeout or a signal).
+fn ipc_slice_elapsed(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::Interrupted
+            | std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::TimedOut
     )
-    .map_err(|e| e.to_string())?;
-    stream
-        .set_read_timeout(Some(Duration::from_millis(150)))
-        .map_err(|e| e.to_string())?;
-    stream
-        .set_write_timeout(Some(Duration::from_millis(150)))
-        .map_err(|e| e.to_string())?;
-    stream
-        .write_all(request.as_bytes())
-        .map_err(|e| e.to_string())?;
-    let mut out = String::new();
-    stream
-        .take(1 << 20)
-        .read_to_string(&mut out)
-        .map_err(|e| e.to_string())?;
-    Ok(out)
 }
 /// One absolute remaining-job deadline for queued compositor connection, write
-/// and read. A timeout cannot retract a request already accepted by the peer.
+/// and read. Slices are at most 150 ms so `authorize` (a queued job's focus and
+/// login scope) is re-checked while the compositor is busy; an empty slice is
+/// not an error. A timeout cannot retract a request already accepted by the peer.
 fn ipc_bounded(
     request: &str,
     timeout: Duration,
@@ -1143,21 +1150,16 @@ fn ipc_bounded(
             .saturating_duration_since(Instant::now())
             .min(authorize()?);
         if time.is_zero() {
-            Err("queued compositor deadline expired".to_owned())
+            Err(format!(
+                "queued compositor deadline expired: no complete reply within {} ms",
+                timeout.as_millis()
+            ))
         } else {
             Ok(time.min(Duration::from_millis(150)))
         }
     };
     remaining()?;
-    let runtime = std::env::var("XDG_RUNTIME_DIR").map_err(|_| "XDG_RUNTIME_DIR missing")?;
-    let sig = signature()?;
-    if sig.contains('/') || sig.contains("..") {
-        return Err("invalid compositor signature".into());
-    }
-    let path = Path::new(&runtime)
-        .join("hypr")
-        .join(sig)
-        .join(".socket.sock");
+    let path = compositor_socket()?;
     // Reuse the existing nonblocking-connect/deadline and same-UID peer check.
     let mut stream = crate::tmux_handoff::connect(&path, until)?;
     let mut pending = request.as_bytes();
@@ -1170,7 +1172,7 @@ fn ipc_bounded(
         match stream.write(pending) {
             Ok(0) => return Err("compositor closed while writing".into()),
             Ok(n) => pending = &pending[n..],
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) if ipc_slice_elapsed(&e) => {}
             Err(e) => return Err(e.to_string()),
         }
     }
@@ -1187,7 +1189,7 @@ fn ipc_bounded(
                 return String::from_utf8(out).map_err(|e| e.to_string());
             }
             Ok(n) => out.extend_from_slice(&buffer[..n]),
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) if ipc_slice_elapsed(&e) => {}
             Err(e) => return Err(e.to_string()),
         }
     }
@@ -2176,7 +2178,11 @@ pub fn context_report(
     )
 }
 fn context_query(cfg: &GlobalConfig, lua: &str) -> Result<ContextSnapshot, String> {
-    let reply = ipc(&format!("/eval {lua}"))?;
+    // A reply within context_stale_ms is still fresh focus; only a compositor silent for that long goes stale.
+    let reply = ipc_within(
+        &format!("/eval {lua}"),
+        Duration::from_millis(cfg.controller.context_stale_ms),
+    )?;
     let json = reply
         .split_once("MIOS_INPUT_CONTEXT:")
         .and_then(|(_, v)| v.lines().next())
@@ -2247,14 +2253,26 @@ pub fn window_transaction(
     cfg: &GlobalConfig,
     expect: Option<&str>,
 ) -> Result<(String, String), String> {
-    capture_transaction(mode, cfg, expect).map(|r| (r.address, r.class))
+    capture_transaction(
+        mode,
+        cfg,
+        expect,
+        Duration::from_millis(cfg.controller.context_stale_ms),
+    )
+    .map(|r| (r.address, r.class))
 }
+/// `timeout` is what remains of the request's context_stale_ms: the router reverts an unconfirmed capture at that
+/// bound, so a later receipt could only confirm a capture it already gave up.
 fn capture_transaction(
     mode: &str,
     cfg: &GlobalConfig,
     expect: Option<&str>,
+    timeout: Duration,
 ) -> Result<CaptureReceipt, String> {
-    let reply = ipc(&format!("/eval {}", window_lua(mode, cfg, expect)?))?;
+    let reply = ipc_within(
+        &format!("/eval {}", window_lua(mode, cfg, expect)?),
+        timeout,
+    )?;
     let rest = reply
         .split_once("MIOS_INPUT_WINDOW_OK:")
         .map(|(_, r)| r)
@@ -3306,7 +3324,9 @@ impl OwnershipWorker {
                         && selection.lock().is_ok_and(|s|s.generation==generation) =>
                         if let Some(request)=&native {
                             native_ownership(cfg,request,&request_mode,Duration::from_millis(cfg.controller.context_stale_ms))
-                        } else if mode=="inspect" {inspect_capture(cfg,target)} else {capture_transaction(&mode, cfg, target)},
+                        } else if mode=="inspect" {inspect_capture(cfg,target)} else {
+                            capture_transaction(&mode,cfg,target,Duration::from_millis(cfg.controller.context_stale_ms).saturating_sub(queued.elapsed()))
+                        },
                     Ok(_) => Err("ownership request expired".into()),
                     Err(_) => Err("ownership policy lock failed".into()),
                 };
@@ -3838,240 +3858,284 @@ fn emit(
             }
         }
     }
+    Ok(emit_actions(
+        output.actions,
+        &device.device.path,
+        &device.router,
+        &mut device.capture,
+        device.remote_input.as_ref(),
+        sinks,
+        focus,
+    ))
+}
+/// The host projection of one output's actions: everything emit does that needs no physical device (dispatch to the
+/// workers, the uinput keyboard, child commands, and one JSON line per action). The caller applies the returned
+/// ownership change (`input:window on|fullscreen` = true, `off` = false) to every other controller of the session.
+fn emit_actions(
+    actions: Vec<String>,
+    path: &Path,
+    router: &Router,
+    capture: &mut Option<CaptureBinding>,
+    remote_input: Option<&RemoteInput>,
+    sinks: &mut Sinks,
+    focus: &ContextSnapshot,
+) -> Option<bool> {
     let mut ownership = None;
-    for action in output.actions {
-        let action =
-            crate::router::console_action(device.router.policy(), device.router.console(), action);
+    for action in actions {
+        let action = crate::router::console_action(router.policy(), router.console(), action);
         if action == "none" {
             continue;
         }
-        let mut submitted = false;
-        // input:cursor on|off is router state: the router switched pointer mode when it emitted the action, so
-        // nothing is queued. The log says so instead of reading as a failed dispatch (live b550 2026-12-12).
-        let router_local = is_router_local(&action);
-        if router_local {
-            // Router state: nothing to dispatch.
-        } else if let Some(request) = action.strip_prefix("input:app-key ") {
-            if let Some((app, key)) = request.split_once(' ') {
-                if (sinks.execute_actions || sinks.project)
-                    && device.router.app() == Some(app)
-                    && app_input_focus(focus, device.router.policy().controller.context_stale_ms)
-                        .is_some()
-                {
-                    if let Some(worker) = &sinks.actions {
-                        submitted = worker.submit(Job::AppKey {
-                            app: app.into(),
-                            action: key.into(),
-                            focus: Box::new(focus.clone()),
-                            queued: Instant::now(),
-                        });
-                    }
-                }
-            }
-        } else if action == "input:window-zoom" {
-            let cfg = device.router.policy();
-            if focus.suspended.is_none()
-                && focus.sampled.elapsed() < Duration::from_millis(cfg.controller.context_stale_ms)
-                && (sinks.execute_actions || sinks.project)
+        // One action's failure (a launcher that is not installed, a full dispatch queue, a lost uinput keyboard)
+        // refuses that action on its own line. It never ends the serve loop: that would release every controller
+        // and, after the unit's start limit, leave the seat with no bridge at all.
+        let (submitted, error) = match dispatch_action(
+            &action,
+            router,
+            capture,
+            remote_input,
+            sinks,
+            focus,
+            &mut ownership,
+        ) {
+            Ok(submitted) => (submitted, None),
+            Err(error) => (false, Some(error)),
+        };
+        println!(
+            "{}",
+            action_record(path, router, &action, submitted, error.as_deref())
+        );
+    }
+    ownership
+}
+/// The JSON line for one host action. `submitted` means handed to a dispatcher (a worker queue, the uinput
+/// keyboard or a started command). Cursor mode is the router's own state: by the time `input:cursor on|off` is
+/// logged the router has already switched it, so the line says it was applied and gives the resulting state rather
+/// than reading as an undelivered request.
+fn action_record(
+    path: &Path,
+    router: &Router,
+    action: &str,
+    submitted: bool,
+    error: Option<&str>,
+) -> serde_json::Value {
+    let router_state = matches!(action, "input:cursor on" | "input:cursor off");
+    serde_json::json!({"device":path,"context":router.context,"action":action,"submitted":submitted,"executed":false,
+        "error":error,"applied":router_state.then_some("router"),"cursor":router_state.then_some(router.cursor)})
+}
+/// One host action: Ok(submitted), or Err with why this action alone was refused. An `input:window` request records
+/// its ownership change in `ownership` for the caller.
+fn dispatch_action(
+    action: &str,
+    router: &Router,
+    capture: &mut Option<CaptureBinding>,
+    remote_input: Option<&RemoteInput>,
+    sinks: &mut Sinks,
+    focus: &ContextSnapshot,
+    ownership: &mut Option<bool>,
+) -> Result<bool, String> {
+    let mut submitted = false;
+    if let Some(request) = action.strip_prefix("input:app-key ") {
+        if let Some((app, key)) = request.split_once(' ') {
+            if (sinks.execute_actions || sinks.project)
+                && router.app() == Some(app)
+                && app_input_focus(focus, router.policy().controller.context_stale_ms).is_some()
             {
                 if let Some(worker) = &sinks.actions {
-                    let native = fresh_native_target(focus, cfg).cloned().map(Box::new);
-                    let window = if native.is_none() && !focus.remote && !device.router.console() {
-                        focus.address.clone().zip(focus.pid)
-                    } else {
-                        None
-                    };
-                    if native.is_some() || window.is_some() {
-                        submitted = worker.submit(Job::WindowZoom {
-                            native,
-                            window,
-                            generation: focus.routing_generation,
-                            epoch: focus.focus_epoch,
-                            queued: Instant::now(),
-                        });
-                    }
-                }
-            }
-        } else if device.router.shell_overlay() && action.starts_with("key:") {
-            let chord = crate::nav::parse_key_chord(action.strip_prefix("key:").unwrap())?;
-            if sinks.execute_actions && !sinks.nested {
-                sinks.stroke(&chord)?;
-                submitted = true;
-            }
-        } else if device.router.captured_navigation()
-            && (action.starts_with("key:") || action.starts_with("tmux:"))
-        {
-            if let Some(binding) = &device.capture {
-                let matches = focus.address.as_deref() == Some(binding.address.as_str())
-                    && focus.pid == Some(u64::from(binding.pid));
-                if matches && binding.error.is_none() {
-                    if let Some(worker) = &binding.worker {
-                        submitted = sinks.execute_actions && worker.submit(action.clone());
-                    }
-                }
-            }
-        } else if device.router.captured_navigation()
-            && !action.starts_with("input:")
-            && action != device.router.policy().controller.guide_double_press_action
-        {
-            // Captured terminal navigation never executes host-global commands.
-        } else if let Some(mode) = action.strip_prefix("input:window ") {
-            if mode == "on" || mode == "on-pinned" || mode == "off" {
-                device.capture = None;
-            }
-            ownership = Some(mode != "off");
-            if let Some(worker) = &mut sinks.ownership {
-                worker.submit(
-                    mode,
-                    focus.address.clone(),
-                    device.router.legacy_toggle_chord(),
-                    focus.native_target.as_ref().map(|t| NativeOwnership {
-                        target: t.clone(),
-                        outer: focus.native_outer,
-                    }),
-                    focus.routing_generation,
-                )?;
-                submitted = true;
-            }
-        } else if let Some(chord) = action.strip_prefix("key:") {
-            // C-07: an atomic stroke on the mios-vctl-keyboard virtual keyboard (US layout), or, on the fixture tier
-            // following a nested compositor, the same keysym sent to its focused window.
-            // On a VT the kernel console reads the same uinput keyboard (C-16); the fixture tier writes the bytes the
-            // console keymap would deliver into the pty that stands in for the VT.
-            let chord = crate::nav::parse_key_chord(chord)?;
-            if focus.remote {
-                submitted = sinks.execute_actions
-                    && device
-                        .remote_input
-                        .as_ref()
-                        .is_some_and(|r| r.keys.submit(action.clone()));
-            } else if sinks.execute_actions && !sinks.nested {
-                sinks.stroke(&chord)?;
-                submitted = true;
-            } else if let (true, Some(sink)) = (device.router.console(), &mut sinks.console_sink) {
-                if let Some(bytes) = crate::nav::vt_bytes(&chord) {
-                    sink.write_all(&bytes).map_err(|e| e.to_string())?;
-                    submitted = true;
-                }
-            } else if sinks.project {
-                if let (Some(worker), Some(window), Some(_)) =
-                    (&sinks.actions, &focus.address, focus.pid)
-                {
-                    submitted = worker.submit(Job::Lua {
-                        action: action.clone(),
-                        lua: key_lua(&chord, window),
-                        scope: ActionScope::new(
-                            focus,
-                            device.router.policy().controller.context_stale_ms,
-                        ),
+                    submitted = worker.submit(Job::AppKey {
+                        app: app.into(),
+                        action: key.into(),
+                        focus: Box::new(focus.clone()),
+                        queued: Instant::now(),
                     });
                 }
             }
-        } else if let Some(verb) = action.strip_prefix("tmux:") {
-            if focus.remote {
-                submitted = sinks.runs_tmux()
-                    && device
-                        .remote_input
-                        .as_ref()
-                        .is_some_and(|r| r.keys.submit(action.clone()));
-            } else
-            // C-30: only against the tmux client discovery found; without one the *_plain profile is active.
-            if sinks.runs_tmux() {
-                if let (Some(worker), Some(client)) = (&sinks.actions, &focus.tmux_client) {
-                    submitted = worker.submit(Job::Tmux {
-                        verb: verb.into(),
-                        client: client.clone(),
-                        console: device.router.console(),
-                        scope: ActionScope::new(
-                            focus,
-                            device.router.policy().controller.context_stale_ms,
-                        ),
-                    });
-                }
-            }
-        } else if action == "mios:graphical-vt" {
-            // C-17: no graphical session (or a VT beyond F12) sends nothing.
-            let chord = graphical_vt_chord(focus.graphical_vt);
-            if let (false, Some(c)) = (focus.remote, &chord) {
-                let c = crate::nav::parse_key_chord(c)?;
-                if sinks.execute_actions {
-                    sinks.stroke(&c)?;
-                    submitted = true;
-                } else if sinks.console_sink.is_some() {
-                    submitted = true; // a VT switch: the console keymap delivers no bytes
-                }
-            }
-            println!(
-                "{}",
-                serde_json::json!({"vt_switch": chord, "graphical_vt": focus.graphical_vt, "submitted": submitted})
-            );
-        } else if sinks.project && action.starts_with("hypr:") {
+        }
+    } else if action == "input:window-zoom" {
+        let cfg = router.policy();
+        if focus.suspended.is_none()
+            && focus.sampled.elapsed() < Duration::from_millis(cfg.controller.context_stale_ms)
+            && (sinks.execute_actions || sinks.project)
+        {
             if let Some(worker) = &sinks.actions {
-                let lua = configured_command(&action, device.router.policy())?.remove(2);
-                if !window_scoped_action(&action) || focus.address.as_ref().zip(focus.pid).is_some()
-                {
-                    submitted = worker.submit(Job::Lua {
-                        action: action.clone(),
-                        lua,
-                        scope: ActionScope::new(
-                            focus,
-                            device.router.policy().controller.context_stale_ms,
-                        ),
+                let native = fresh_native_target(focus, cfg).cloned().map(Box::new);
+                let window = if native.is_none() && !focus.remote && !router.console() {
+                    focus.address.clone().zip(focus.pid)
+                } else {
+                    None
+                };
+                if native.is_some() || window.is_some() {
+                    submitted = worker.submit(Job::WindowZoom {
+                        native,
+                        window,
+                        generation: focus.routing_generation,
+                        epoch: focus.focus_epoch,
+                        queued: Instant::now(),
                     });
                 }
             }
-        } else if sinks.execute_actions {
-            let args = configured_command(&action, device.router.policy())?;
-            if !args.is_empty() {
-                // Cap/reap subprocesses; a stalled compositor cannot fill the host
-                // with an unbounded dispatch queue while a controller is held.
-                if sinks.children.len() >= 8 {
-                    return Err("action dispatch queue full".into());
+        }
+    } else if router.shell_overlay() && action.starts_with("key:") {
+        let chord = crate::nav::parse_key_chord(action.strip_prefix("key:").unwrap())?;
+        if sinks.execute_actions && !sinks.nested {
+            sinks.stroke(&chord)?;
+            submitted = true;
+        }
+    } else if router.captured_navigation()
+        && (action.starts_with("key:") || action.starts_with("tmux:"))
+    {
+        if let Some(binding) = capture.as_ref() {
+            let matches = focus.address.as_deref() == Some(binding.address.as_str())
+                && focus.pid == Some(u64::from(binding.pid));
+            if matches && binding.error.is_none() {
+                if let Some(worker) = &binding.worker {
+                    submitted = sinks.execute_actions && worker.submit(action.to_owned());
                 }
-                let child = Command::new(&args[0])
-                    .args(&args[1..])
-                    .env("MIOS_INPUT_CONTEXT", &device.router.context)
-                    .env("MIOS_INPUT_WINDOW", focus.address.as_deref().unwrap_or(""))
-                    .env("MIOS_INPUT_WINDOW_PID", focus.pid.unwrap_or(0).to_string())
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::inherit())
-                    .spawn()
-                    .map_err(|e| e.to_string())?;
-                sinks.children.push((Instant::now(), child));
+            }
+        }
+    } else if router.captured_navigation()
+        && !action.starts_with("input:")
+        && action != router.policy().controller.guide_double_press_action
+    {
+        // Captured terminal navigation never executes host-global commands.
+    } else if let Some(mode) = action.strip_prefix("input:window ") {
+        if mode == "on" || mode == "on-pinned" || mode == "off" {
+            *capture = None;
+        }
+        *ownership = Some(mode != "off");
+        if let Some(worker) = &mut sinks.ownership {
+            worker.submit(
+                mode,
+                focus.address.clone(),
+                router.legacy_toggle_chord(),
+                focus.native_target.as_ref().map(|t| NativeOwnership {
+                    target: t.clone(),
+                    outer: focus.native_outer,
+                }),
+                focus.routing_generation,
+            )?;
+            submitted = true;
+        }
+    } else if let Some(chord) = action.strip_prefix("key:") {
+        // C-07: an atomic stroke on the mios-vctl-keyboard virtual keyboard (US layout), or, on the fixture tier
+        // following a nested compositor, the same keysym sent to its focused window.
+        // On a VT the kernel console reads the same uinput keyboard (C-16); the fixture tier writes the bytes the
+        // console keymap would deliver into the pty that stands in for the VT.
+        let chord = crate::nav::parse_key_chord(chord)?;
+        if focus.remote {
+            submitted = sinks.execute_actions
+                && remote_input.is_some_and(|r| r.keys.submit(action.to_owned()));
+        } else if sinks.execute_actions && !sinks.nested {
+            sinks.stroke(&chord)?;
+            submitted = true;
+        } else if let (true, Some(sink)) = (router.console(), &mut sinks.console_sink) {
+            if let Some(bytes) = crate::nav::vt_bytes(&chord) {
+                sink.write_all(&bytes).map_err(|e| e.to_string())?;
                 submitted = true;
+            }
+        } else if sinks.project {
+            if let (Some(worker), Some(window), Some(_)) =
+                (&sinks.actions, &focus.address, focus.pid)
+            {
+                submitted = worker.submit(Job::Lua {
+                    action: action.to_owned(),
+                    lua: key_lua(&chord, window),
+                    scope: ActionScope::new(focus, router.policy().controller.context_stale_ms),
+                });
+            }
+        }
+    } else if let Some(verb) = action.strip_prefix("tmux:") {
+        if focus.remote {
+            submitted =
+                sinks.runs_tmux() && remote_input.is_some_and(|r| r.keys.submit(action.to_owned()));
+        } else
+        // C-30: only against the tmux client discovery found; without one the *_plain profile is active.
+        if sinks.runs_tmux() {
+            if let (Some(worker), Some(client)) = (&sinks.actions, &focus.tmux_client) {
+                submitted = worker.submit(Job::Tmux {
+                    verb: verb.into(),
+                    client: client.clone(),
+                    console: router.console(),
+                    scope: ActionScope::new(focus, router.policy().controller.context_stale_ms),
+                });
+            }
+        }
+    } else if action == "mios:graphical-vt" {
+        // C-17: no graphical session (or a VT beyond F12) sends nothing.
+        let chord = graphical_vt_chord(focus.graphical_vt);
+        if let (false, Some(c)) = (focus.remote, &chord) {
+            let c = crate::nav::parse_key_chord(c)?;
+            if sinks.execute_actions {
+                sinks.stroke(&c)?;
+                submitted = true;
+            } else if sinks.console_sink.is_some() {
+                submitted = true; // a VT switch: the console keymap delivers no bytes
             }
         }
         println!(
             "{}",
-            action_log(
-                &device.device.path,
-                &device.router.context,
-                &action,
-                submitted,
-                router_local
-            )
+            serde_json::json!({"vt_switch": chord, "graphical_vt": focus.graphical_vt, "submitted": submitted})
         );
+    } else if sinks.project && action.starts_with("hypr:") {
+        if let Some(worker) = &sinks.actions {
+            let lua = configured_command(action, router.policy())?.remove(2);
+            if !window_scoped_action(action) || focus.address.as_ref().zip(focus.pid).is_some() {
+                submitted = worker.submit(Job::Lua {
+                    action: action.to_owned(),
+                    lua,
+                    scope: ActionScope::new(focus, router.policy().controller.context_stale_ms),
+                });
+            }
+        }
+    } else if sinks.execute_actions {
+        let args = configured_command(action, router.policy())?;
+        if !args.is_empty() {
+            admit_action_child(&sinks.children)?;
+            let child = Command::new(&args[0])
+                .args(&args[1..])
+                .env("MIOS_INPUT_CONTEXT", &router.context)
+                .env("MIOS_INPUT_WINDOW", focus.address.as_deref().unwrap_or(""))
+                .env("MIOS_INPUT_WINDOW_PID", focus.pid.unwrap_or(0).to_string())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            sinks.children.push((Instant::now(), child));
+            submitted = true;
+        }
     }
-    Ok(ownership)
+    Ok(submitted)
 }
-/// Actions the router applies itself (pointer mode): never dispatched, never queued.
-fn is_router_local(action: &str) -> bool {
-    matches!(action, "input:cursor on" | "input:cursor off")
-}
-/// One bridge action line. `applied: "router"` marks router state, which has no worker to submit to.
-fn action_log(
-    device: &impl serde::Serialize,
-    context: &str,
-    action: &str,
-    submitted: bool,
-    router_local: bool,
-) -> serde_json::Value {
-    let mut line = serde_json::json!({"device":device,"context":context,"action":action,"submitted":submitted,"executed":false});
-    if router_local {
-        line["applied"] = "router".into();
+/// Commands an action may start inside one DISPATCH_WINDOW, and how many it may keep running at once: a held
+/// controller or a stalled compositor cannot grow an unbounded process queue.
+const DISPATCH_WINDOW: Duration = Duration::from_secs(2);
+const DISPATCH_BURST: usize = 8;
+const DISPATCH_LIVE: usize = 32;
+fn admit_action_child(children: &[(Instant, Child)]) -> Result<(), String> {
+    let recent = children
+        .iter()
+        .filter(|(started, _)| started.elapsed() < DISPATCH_WINDOW)
+        .count();
+    if recent >= DISPATCH_BURST {
+        return Err(format!(
+            "action dispatch queue full: {recent} commands started in the last {} ms",
+            DISPATCH_WINDOW.as_millis()
+        ));
     }
-    line
+    if children.len() >= DISPATCH_LIVE {
+        return Err(format!(
+            "action dispatch refused: {} earlier action commands are still running",
+            children.len()
+        ));
+    }
+    Ok(())
+}
+/// Reap the action commands that exited. A command that is still running is never killed: a launched terminal,
+/// system monitor or screen locker (exec:mios-terminal, mios:system-monitor, quickshell:lock) is the action's
+/// result, and a SIGKILL at the end of the dispatch window closed the terminal and crashed the locker.
+fn reap_action_children(children: &mut Vec<(Instant, Child)>) {
+    children.retain_mut(|(_, child)| matches!(child.try_wait(), Ok(None)));
 }
 fn atomic_packet(path: &Path, pad: &PadState) -> Result<(), String> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -6607,25 +6671,7 @@ pub fn run(
                     dev.router.pad.sequences = seed.sequences;
                 }
             }
-            let mut i = 0;
-            while i < sinks.children.len() {
-                let expired = sinks.children[i].0.elapsed() > Duration::from_secs(2);
-                if expired {
-                    let _ = sinks.children[i].1.kill();
-                }
-                if expired
-                    || sinks.children[i]
-                        .1
-                        .try_wait()
-                        .map_err(|e| e.to_string())?
-                        .is_some()
-                {
-                    let (_, mut child) = sinks.children.swap_remove(i);
-                    let _ = child.wait();
-                } else {
-                    i += 1;
-                }
-            }
+            reap_action_children(&mut sinks.children);
             std::thread::sleep(Duration::from_secs_f64(
                 1.0 / f64::from(global.controller.pointer_hz),
             ));
@@ -6648,10 +6694,9 @@ pub fn run(
         let _ = emit(out, dev, &mut sinks, &focus);
         dev.device.release();
     }
-    for (_, mut child) in std::mem::take(&mut sinks.children) {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
+    // Launched applications outlive the bridge; reap only what already exited.
+    reap_action_children(&mut sinks.children);
+    sinks.children.clear();
     if opt.bridge && opt.write_pad {
         seed.neutralize();
         let _ = atomic_packet(&opt.pad_path, &seed);
@@ -6817,31 +6862,6 @@ pub fn vm_action(action: &str, global: &GlobalConfig) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn cursor_mode_logs_as_router_state_not_as_a_failed_dispatch() {
-        // Live b550 2026-12-12: "input:cursor on" logged submitted:false/executed:false while cursor mode was on.
-        assert!(is_router_local("input:cursor on") && is_router_local("input:cursor off"));
-        assert!(!is_router_local("input:window on") && !is_router_local("pointer:cursor"));
-        let line = action_log(
-            &"/dev/input/event18",
-            "desktop-2d",
-            "input:cursor on",
-            false,
-            true,
-        );
-        assert_eq!(line["applied"], "router");
-        assert_eq!(line["action"], "input:cursor on");
-        let dispatched = action_log(
-            &"/dev/input/event18",
-            "desktop-2d",
-            "hypr:killactive",
-            true,
-            false,
-        );
-        assert!(dispatched.get("applied").is_none());
-        assert_eq!(dispatched["submitted"], true);
-    }
-
     use super::*;
     #[test]
     fn shell_input_requires_a_fresh_valid_local_surface_lease() {
@@ -7974,6 +7994,337 @@ mod tests {
             vec!["/usr/bin/mios-gen", "hyprland-3d-toggle"]
         );
     }
+    /// Run `test` (its path below the crate) again in a child test process whose XDG_RUNTIME_DIR is private and whose
+    /// followed compositor is `mios-private`, so the process-wide signature never leaks between tests. Returns the
+    /// private runtime in the child; the parent asserts that the child ran and passed exactly that test.
+    fn private_compositor_runtime(test: &str) -> Option<PathBuf> {
+        const CHILD: &str = "MIOS_PRIVATE_COMPOSITOR_TEST";
+        if let Some(runtime) =
+            std::env::var_os("XDG_RUNTIME_DIR").filter(|_| std::env::var_os(CHILD).is_some())
+        {
+            return Some(PathBuf::from(runtime));
+        }
+        let dir = tempfile::Builder::new()
+            .prefix("mios-compositor-")
+            .tempdir()
+            .unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(CHILD, "1")
+            .env("XDG_RUNTIME_DIR", dir.path())
+            .env("HYPRLAND_INSTANCE_SIGNATURE", "mios-private")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "private compositor subprocess: {stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            stdout.contains("1 passed"),
+            "the subprocess must run exactly {test}: {stdout}"
+        );
+        None
+    }
+    /// A compositor that accepts one request and answers `reply` only after `delay` (a busy frame, a fullscreen
+    /// game): it returns the request it read.
+    fn busy_compositor(
+        runtime: &Path,
+        delay: Duration,
+        reply: String,
+    ) -> std::thread::JoinHandle<String> {
+        let socket = runtime.join("hypr/mios-private/.socket.sock");
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = vec![0u8; 1 << 16];
+            let n = stream.read(&mut request).unwrap();
+            std::thread::sleep(delay);
+            stream.write_all(reply.as_bytes()).unwrap();
+            String::from_utf8_lossy(&request[..n]).into_owned()
+        })
+    }
+    #[test]
+    fn a_busy_compositor_confirms_a_capture_instead_of_failing_with_eagain() {
+        // Live b550 14:10:02: {"ownership":"on","ok":false,"error":"Resource temporarily unavailable (os error 11)",
+        // "reverted":true}. The compositor answered after one 150 ms read slice; that slice is not the deadline.
+        let Some(runtime) = private_compositor_runtime(
+            "runtime::tests::a_busy_compositor_confirms_a_capture_instead_of_failing_with_eagain",
+        ) else {
+            return;
+        };
+        let (cfg, _) = crate::config::tests::fixture();
+        assert!(cfg.controller.context_stale_ms >= 800);
+        let compositor = busy_compositor(
+            &runtime,
+            Duration::from_millis(400),
+            "MIOS_INPUT_WINDOW_OK:0xgame steam_app_588650\nMIOS_INPUT_WINDOW_PID:4242".into(),
+        );
+        let receipt = capture_transaction(
+            "on",
+            &cfg,
+            None,
+            Duration::from_millis(cfg.controller.context_stale_ms),
+        )
+        .unwrap();
+        assert!(compositor.join().unwrap().contains("MIOS_INPUT_WINDOW_OK"));
+        assert_eq!(
+            (
+                receipt.address.as_str(),
+                receipt.class.as_str(),
+                receipt.pid
+            ),
+            ("0xgame", "steam_app_588650", 4242)
+        );
+        assert!(receipt.error.is_none() && receipt.tmux.is_none());
+    }
+    #[test]
+    fn a_busy_compositor_keeps_focus_and_queued_actions_fresh_within_their_budget() {
+        // Context polls failing on one slow slice left focus stale ("waiting for fresh local seat focus") and the
+        // router fell back to app-capture, dropping cursor mode; queued Lua actions failed the same way.
+        let Some(runtime) = private_compositor_runtime(
+            "runtime::tests::a_busy_compositor_keeps_focus_and_queued_actions_fresh_within_their_budget",
+        ) else {
+            return;
+        };
+        let (cfg, _) = crate::config::tests::fixture();
+        let compositor = busy_compositor(
+            &runtime,
+            Duration::from_millis(400),
+            r#"MIOS_INPUT_CONTEXT:{"class":"Alacritty","address":"0xterm","pid":77,"fullscreen":0,"handler":"","room":false,"captured":false,"released":false}"#.into(),
+        );
+        let snapshot = context(&cfg).unwrap();
+        compositor.join().unwrap();
+        assert_eq!(
+            (
+                snapshot.name.as_str(),
+                snapshot.address.as_deref(),
+                snapshot.pid
+            ),
+            ("terminal", Some("0xterm"), Some(77))
+        );
+        std::fs::remove_file(runtime.join("hypr/mios-private/.socket.sock")).unwrap();
+        let compositor = busy_compositor(&runtime, Duration::from_millis(400), "ok".into());
+        let checks = std::sync::atomic::AtomicUsize::new(0);
+        let reply = ipc_bounded("/eval queued", Duration::from_secs(2), || {
+            checks.fetch_add(1, Ordering::Relaxed);
+            Ok(Duration::from_secs(2))
+        })
+        .unwrap();
+        assert_eq!(compositor.join().unwrap(), "/eval queued");
+        assert_eq!(reply, "ok");
+        assert!(
+            checks.load(Ordering::Relaxed) >= 3,
+            "authority is re-checked on every empty slice while the compositor is busy"
+        );
+        // A compositor that never answers still fails at the job's own deadline, not later.
+        std::fs::remove_file(runtime.join("hypr/mios-private/.socket.sock")).unwrap();
+        let _silent = busy_compositor(&runtime, Duration::from_secs(30), String::new());
+        let began = Instant::now();
+        let error = ipc_within("/eval silent", Duration::from_millis(300)).unwrap_err();
+        assert!(error.contains("deadline expired"), "{error}");
+        assert!(
+            began.elapsed() < Duration::from_millis(900),
+            "{:?}",
+            began.elapsed()
+        );
+    }
+    /// The physical bridge's sinks with no worker threads and no uinput device yet (created lazily on first use).
+    fn host_sinks() -> Sinks {
+        Sinks {
+            pointer: None,
+            remote_pointer: None,
+            ownership_generation: 0,
+            keyboard: None,
+            children: vec![],
+            ownership: None,
+            actions: None,
+            bridge: true,
+            execute_actions: true,
+            project: false,
+            console_sink: None,
+            nested: false,
+        }
+    }
+    /// A desktop router whose policy resolves `actions` to these argv.
+    fn router_with_actions(actions: &[(&str, &[&str])]) -> Router {
+        let (mut cfg, legacy) = crate::config::tests::fixture();
+        for (action, argv) in actions {
+            cfg.resolved_actions.insert(
+                (*action).into(),
+                argv.iter().map(|a| (*a).to_owned()).collect(),
+            );
+        }
+        Router::new(cfg, legacy, BTreeMap::new())
+    }
+    fn stale_capture() -> Option<CaptureBinding> {
+        Some(CaptureBinding {
+            address: "0xold".into(),
+            pid: 7,
+            worker: None,
+            error: None,
+        })
+    }
+    #[test]
+    fn a_refused_action_never_aborts_the_rest_of_its_output() {
+        // A launcher that is not installed used to return its spawn error through emit to run(): the serve loop
+        // exited, every pad was released and systemd's start limit (5 in 60 s) could leave the seat with no bridge.
+        let router =
+            router_with_actions(&[("mios:launch-browser", &["/nonexistent/mios-browser"])]);
+        let mut sinks = host_sinks();
+        let mut capture = stale_capture();
+        let focus = ContextSnapshot::new("desktop-2d");
+        let _ = emit_actions(
+            vec!["mios:launch-browser".into(), "input:window off".into()],
+            Path::new("/dev/input/event18"),
+            &router,
+            &mut capture,
+            None,
+            &mut sinks,
+            &focus,
+        );
+        assert!(
+            capture.is_none(),
+            "the release after the refused launcher still ran"
+        );
+        assert!(sinks.children.is_empty(), "nothing was started");
+    }
+    #[test]
+    fn the_action_log_says_the_router_applied_cursor_mode() {
+        // Live b550 14:08-14:14: each L3+R3 release logged "input:cursor on" as {"context":"app-capture",
+        // "submitted":false,"executed":false} although the router had already switched cursor mode on.
+        let mut router = router_with_actions(&[]);
+        let event = Path::new("/dev/input/event18");
+        router.cursor = true;
+        let on = action_record(event, &router, "input:cursor on", false, None);
+        assert_eq!(
+            (&on["applied"], &on["cursor"]),
+            (&"router".into(), &true.into())
+        );
+        router.cursor = false;
+        let off = action_record(event, &router, "input:cursor off", false, None);
+        assert_eq!(
+            (&off["applied"], &off["cursor"]),
+            (&"router".into(), &false.into())
+        );
+        // A dispatched or refused action keeps its own meaning and claims nothing about cursor mode.
+        let queued = action_record(event, &router, "mios:volume up", true, None);
+        assert!(queued["applied"].is_null() && queued["cursor"].is_null());
+        assert_eq!(queued["submitted"], true);
+        let refused = action_record(
+            event,
+            &router,
+            "mios:launch-browser",
+            false,
+            Some("missing"),
+        );
+        assert_eq!(
+            (&refused["submitted"], &refused["error"]),
+            (&false.into(), &"missing".into())
+        );
+    }
+    #[test]
+    fn a_launched_desktop_app_outlives_the_dispatch_window() {
+        // exec:mios-terminal (alacritty), mios:system-monitor and quickshell:lock (hyprlock) run as action children.
+        // The reaper SIGKILLed every child older than 2 s: the terminal closed and the locker crashed.
+        let mut children = vec![];
+        let launched = Command::new("/bin/sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = launched.id() as i32;
+        children.push((Instant::now() - Duration::from_secs(3), launched));
+        let finished = Command::new("/bin/true").spawn().unwrap();
+        let finished_pid = finished.id() as i32;
+        children.push((Instant::now(), finished));
+        std::thread::sleep(Duration::from_millis(200));
+        reap_action_children(&mut children);
+        // SAFETY: signal 0 only probes whether the pid still names a process.
+        let alive = unsafe { libc::kill(pid, 0) } == 0;
+        let tracked: Vec<i32> = children.iter().map(|(_, c)| c.id() as i32).collect();
+        // Older launched commands no longer hold dispatch slots: the burst bound counts only the window.
+        let mut old = vec![];
+        for _ in 0..DISPATCH_BURST {
+            old.push((
+                Instant::now() - DISPATCH_WINDOW,
+                Command::new("/bin/sleep").arg("30").spawn().unwrap(),
+            ));
+        }
+        let admitted = admit_action_child(&old);
+        for (_, child) in old.iter_mut().chain(children.iter_mut()) {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert!(alive, "a still running launched app is never killed");
+        assert_eq!(
+            tracked,
+            vec![pid],
+            "it stays tracked; the exited command {finished_pid} is reaped"
+        );
+        assert!(admitted.is_ok(), "{admitted:?}");
+    }
+    #[test]
+    fn running_action_commands_are_bounded_without_killing_them() {
+        let mut live = vec![];
+        for _ in 0..DISPATCH_LIVE {
+            live.push((
+                Instant::now() - DISPATCH_WINDOW,
+                Command::new("/bin/sleep").arg("30").spawn().unwrap(),
+            ));
+        }
+        let refused = admit_action_child(&live);
+        let recent: Vec<_> = (0..DISPATCH_BURST)
+            .map(|_| {
+                (
+                    Instant::now(),
+                    Command::new("/bin/sleep").arg("30").spawn().unwrap(),
+                )
+            })
+            .collect();
+        let burst = admit_action_child(&recent);
+        for (_, mut child) in live.into_iter().chain(recent) {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert!(refused.unwrap_err().contains("still running"));
+        assert!(burst.unwrap_err().contains("queue full"));
+    }
+    #[test]
+    fn a_full_dispatch_queue_refuses_the_action_instead_of_stopping_serve() {
+        let router = router_with_actions(&[("mios:volume up", &["/bin/true"])]);
+        let mut sinks = host_sinks();
+        for _ in 0..8 {
+            let child = Command::new("/bin/sleep")
+                .arg("5")
+                .stdin(Stdio::null())
+                .spawn()
+                .unwrap();
+            sinks.children.push((Instant::now(), child));
+        }
+        let mut capture = stale_capture();
+        let focus = ContextSnapshot::new("desktop-2d");
+        let _ = emit_actions(
+            vec!["mios:volume up".into(), "input:window off".into()],
+            Path::new("/dev/input/event18"),
+            &router,
+            &mut capture,
+            None,
+            &mut sinks,
+            &focus,
+        );
+        let refused = sinks.children.len() == 8 && capture.is_none();
+        for (_, child) in &mut sinks.children {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert!(
+            refused,
+            "the ninth command is refused and the output's next action still runs"
+        );
+    }
     mod session_worker_integration {
         use super::*;
         struct PrivateServer {
@@ -8355,7 +8706,13 @@ mod tests {
                 )
                 .unwrap();
             });
-            let selected_b = capture_transaction("on", &cfg, None).unwrap();
+            let selected_b = capture_transaction(
+                "on",
+                &cfg,
+                None,
+                Duration::from_millis(cfg.controller.context_stale_ms),
+            )
+            .unwrap();
             compositor.join().unwrap();
             assert_eq!(selected_b.address, "0xbbb");
             assert_eq!(selected_b.pid, b_client.process.id());

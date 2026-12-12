@@ -249,7 +249,10 @@ def evaluate(items: List[Dict[str, Any]], probe: Dict[str, Any], host: Optional[
                         findings.append(Finding("users.autologon", "Winlogon does not sign the desktop account in automatically"))
                     if it.get("persistent") and al.get("logon_count") not in (None, ""):
                         findings.append(Finding("users.autologon-persistent", "AutoLogonCount is set (autologon expires)"))
-                    if al.get("password_sha256") and al["password_sha256"] != it["password_sha256"]:
+                    # A one-off build password is replaced by the owner's own on join (owner_password.py): only a
+                    # spec that names an SSOT password can say what Winlogon must hold.
+                    if (not it.get("one_off") and al.get("password_sha256")
+                            and al["password_sha256"] != it["password_sha256"]):
                         findings.append(Finding(f"users.password:{iid}", "Winlogon DefaultPassword does not equal the SSOT value"))
                 if probe.get("auth_user") and str(probe["auth_user"]).lower() != it["name"].lower() and not al.get("password_sha256"):
                     res(it, "pass" if len(findings) == before else "fail",
@@ -340,6 +343,9 @@ def _credentials(doc: Dict[str, Any], answer_file: Optional[str] = None) -> Tupl
     for role in ("admin", "desktop"):
         d = users.get(role) or {}
         if d.get("name") and d.get("password"):
+            if d.get("one_off") and doc.get("in_memory"):
+                raise S.SpecError(f"users.{role}: the image's passwords are one-off ones made by its build, so a spec "
+                                  "rendered now does not know them: probe with that build's xbox-spec.json (--spec)")
             return d["name"], d["password"]
     raise S.SpecError("users.admin / users.desktop: no SSOT credentials in the rendered spec (render it with render_spec.py)")
 
@@ -385,7 +391,9 @@ def default_spec(env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     import render_spec  # noqa: PLC0415
     import build as B  # noqa: PLC0415
     try:
-        return render_spec.render_layers(B.build_layers(env))
+        doc = render_spec.render_layers(B.build_layers(env))
+        doc["in_memory"] = True  # its one-off passwords are not the image's (_credentials)
+        return doc
     except render_spec.SpecError as e:
         raise S.SpecError(f"rendering the SSOT failed: {e}") from None
 

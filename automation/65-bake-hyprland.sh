@@ -116,9 +116,54 @@ else
     _hl_rc=0
 fi
 install_packages_strict "console-pointer"
-# ShaderGlass overlay pane ([desktop.shaderglass]): Wine + DXVK only. The GPL-3 release itself is fetched and
-# verified on the host by `miosd shaderglass install`, never baked into the image.
+# ShaderGlass overlay pane ([desktop.shaderglass]): Wine + DXVK, then the GPL-3 release itself.
 install_packages "shaderglass"
+# [desktop.shaderglass.bake]: the [build.pins.shaderglass] release (proven by its pinned sha256) and WineCap
+# built from the same tag plus the MiOS patches by `miosd shaderglass bake`, into install_dir, with the GPL-3
+# section 6 Corresponding Source in bake.source_dir. The builder packages are build-only and leave with it.
+# Hosts update it with `miosd shaderglass install` (into update_dir; /usr is the image's).
+_sg_bake() {
+    local miosd="" c pin version dir before after
+    local -a builder added
+    for c in /usr/bin/miosd /usr/libexec/mios/miosd; do [[ -x "$c" ]] && { miosd="$c"; break; }; done
+    [[ -n "$miosd" ]] || { mios_err "ShaderGlass bake: no miosd in the image"; return 1; }
+    pin="$(/usr/libexec/mios/mios-toml-get desktop.shaderglass.bake pin)"
+    version="$(MIOS_TOML_ROOT="$_rpm_source_root" "$_rpm_source_root/usr/libexec/mios/mios-toml-get" --vendor "build.pins.${pin}" version)"
+    [[ -n "$pin" && -n "$version" ]] || { mios_err "ShaderGlass bake: [build.pins.${pin:-?}] pins no version"; return 1; }
+    if [[ -z "$(MIOS_TOML_ROOT="$_rpm_source_root" "$_rpm_source_root/usr/libexec/mios/mios-toml-get" --vendor "build.pins.${pin}.assets.$(uname -m)" name)" ]]; then
+        mios_warn "ShaderGlass: [build.pins.${pin}] has no $(uname -m) release; this image carries none"
+        return 0
+    fi
+    # shellcheck source=automation/lib/upstream-latest.sh
+    source "${SCRIPT_DIR}/lib/upstream-latest.sh"
+    dir="$(mktemp -d)" before="$(mktemp)" after="$(mktemp)"
+    # Every command is checked: this runs under `||`, where set -e does not apply. An empty snapshot would
+    # make every installed package look new below.
+    rpm -qa --qf '%{NAME}\n' | sort -u > "$before" && [[ -s "$before" ]] || return 1
+    mapfile -t builder < <(/usr/libexec/mios/mios-toml-get desktop.shaderglass.winecap.builder packages | jq -r '.[]')
+    ((${#builder[@]})) || { mios_err "ShaderGlass bake: [desktop.shaderglass.winecap.builder].packages is empty"; return 1; }
+    _dnf_retry_exec "$DNF_BIN" "${DNF_SETOPT[@]}" install -y "${DNF_OPTS[@]}" --exclude=PackageKit "${builder[@]}" \
+        || { mios_err "ShaderGlass bake: the WineCap builder packages did not install"; return 1; }
+    mios_pinned_asset "$pin" "$version" "$dir" ShaderGlass \
+        || { mios_err "ShaderGlass ${version}: no verified release asset"; return 1; }
+    "$miosd" shaderglass bake --root / --archive "$mios_pin_file" --patch-root "$_rpm_source_root" || return 1
+    mios_record_resolved ShaderGlass "$version" "${mios_pin_url} (${mios_pin_source})" "$mios_pin_sha"
+    rpm -qa --qf '%{NAME}\n' | sort -u > "$after" && [[ -s "$after" ]] || return 1
+    mapfile -t added < <(comm -13 "$before" "$after")
+    if ((${#added[@]})); then
+        dnf -y remove --noautoremove "${added[@]}" || { mios_err "ShaderGlass bake: builder packages not removed"; return 1; }
+    fi
+    rm -rf -- "$dir" "$before" "$after"
+}
+if [[ "${MIOS_LIVE_APPLY:-0}" == 1 ]]; then
+    mios_warn "ShaderGlass not baked on a live host (/usr is the image's); \`miosd shaderglass install\` updates it"
+elif ! _in_build_profile shaderglass; then
+    mios_log "ShaderGlass: outside the build profile; not baked"
+elif [[ "$(/usr/libexec/mios/mios-toml-get desktop.shaderglass.bake enabled)" != true ]]; then
+    mios_log "ShaderGlass: [desktop.shaderglass.bake].enabled = false; not baked"
+else
+    _sg_bake || { mios_err "ShaderGlass was not baked"; exit 1; }
+fi
 systemctl enable gpm.service mios-console-theme.service mios-boot-display-report.service
 
 # Render each imperative generator's installed surface from the merged build SSOT (MIOS_VENDOR_TOML), so operator edits ship.
