@@ -160,6 +160,8 @@ REQUIRED = {
     "portal_home.home_dir": str, "portal_home.portal_dir": str, "portal_home.profile_dir_ref": str,
     "portal_home.pack_dir": str, "portal_home.config_path": str, "portal_home.register_script": str,
     "portal_home.launcher_source": str, "portal_home.csc": str, "portal_home.tile_color_ref": str,
+    # the pinned release publisher certificate: imported into LocalMachine\Root only when true
+    "release_signing.trust_root": bool,
 }
 SSH_INSTALL_MODES = ("fod-offline",)   # F4: the OpenSSH.Server FOD is baked into install.wim; never online-only
 SSH_KEY_RE = re.compile(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com) [A-Za-z0-9+/=]+( .*)?$")

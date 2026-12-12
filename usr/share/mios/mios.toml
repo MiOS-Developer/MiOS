@@ -17241,6 +17241,15 @@ launcher_source        = "usr/share/mios/windows/portal/mios-portal-home.cs"
 csc                    = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'   # the inbox .NET Framework 4 C# compiler
 tile_color_ref         = "colors.accent"            # logo tile background when the Portal window icon is absent
 
+# The MiOS-Xbox release publisher: usr/share/mios/windows/build/MiOS-Xbox-Release-Signing.cer, a public, self-signed,
+# code-signing-only leaf (pinned by SHA-256 and thumbprint in answer.py; no private key ships). trust_root = true
+# renders a SYSTEM step right after environment_probe that imports it into LocalMachine\Root, so packages signed
+# with it install. false = no such step, the certificate is not read, and no installer depends on it. A self-signed
+# leaf in the machine Root store is trusted for what its own EKU allows (this one: Code Signing only). Kabu chose
+# true (2026-12-12): MiOS-Xbox images trust the MiOS-Xbox release publisher.
+[windows.xbox.release_signing]
+trust_root = true
+
 # Non-feature-id items found by the research: registry / policy / DISM / app-level switches that complement
 # MiOS (gaming VM + passthrough + Looking Glass, remote/mobile access, glass desktop, Linux host). in_spec names
 # the spec key that already owns the value (do not duplicate it); empty in_spec = proposed new spec item for
@@ -23736,6 +23745,8 @@ lint = [
 ]
 # Behavioural suites. Each asserts something about the tree it ships from.
 unit = [
+    "tests/test-local-producer-sbom.py",
+    "tests/test-mios-xbox-release-publisher.py",
     "tests/test-keybind-collisions.py",
     "tests/test-mios-inputd.py",
     "tests/test-mios-mon-shared-probe.py",
