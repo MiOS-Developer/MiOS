@@ -1233,10 +1233,23 @@ impl Router {
             && (!self.pointer_mode() || self.half_capture())
             && !self.nav_active()
     }
+    /// The active nav profile's own value for `code` toggles cursor mode (pointer:cursor as its tap or hold).
+    fn profile_toggles_cursor(&self, code: u16) -> bool {
+        self.nav_active()
+            && self
+                .nav_value(Input::Button(code))
+                .is_some_and(|v| v.actions().contains(&crate::nav::CURSOR))
+    }
     fn legacy_action(&mut self, code: u16, now: u64, o: &mut Output) -> bool {
         let room = self.room();
-        if !self.global.controller.nav.start_options
-            && code == button_code(&self.global.controller.cursor_mode_button).unwrap()
+        // nav.start_options hands Start to the focused profile: cursor mode outside apps, a verified app's own
+        // pause/options. Where no profile owns the toggle -- the room (no profile at all) and cursor mode over a
+        // context whose Start is not pointer:cursor (desktop-3d with the room detached, a verified app) -- Start
+        // keeps its contract meaning: the room cursor, and leaving cursor mode with the button that entered it.
+        if code == button_code(&self.global.controller.cursor_mode_button).unwrap()
+            && (!self.global.controller.nav.start_options
+                || room
+                || (self.pointer_mode() && !self.profile_toggles_cursor(code)))
         {
             if room {
                 self.pad.increment(1);
@@ -7424,6 +7437,77 @@ mod shipped_start_cursor {
         o.extend(r.event(Event::new(EV_KEY, START, 0), 4));
         assert_eq!(o.actions, ["input:window-zoom"]);
         assert!(!r.cursor, "a chord member never toggles cursor mode");
+    }
+    /// The whole vendor SSOT as shipped: room table, legacy buttons, global chords and app layers.
+    fn vendor(context: &str) -> Router {
+        let v: toml::Value = include_str!("../../../../usr/share/mios/mios.toml")
+            .parse()
+            .unwrap();
+        let (g, l) = GlobalConfig::from_value(&v).unwrap();
+        assert!(g.controller.nav.start_options && g.controller.global_capture_toggle);
+        let mut r = Router::with_context(g, l, pad_axes(), context);
+        r.set_focus(context, Some(("focus-A:g1".into(), 42)), false);
+        r
+    }
+    /// L3+R3 tapped together: the global attach/detach gesture fires on the full release.
+    fn thumbs(r: &mut Router, at: u64) -> Output {
+        let mut o = r.event(Event::new(EV_KEY, 0x13d, 1), at);
+        o.extend(r.event(Event::new(EV_KEY, 0x13e, 1), at + 20));
+        o.extend(r.event(Event::new(EV_KEY, 0x13d, 0), at + 70));
+        o.extend(r.event(Event::new(EV_KEY, 0x13e, 0), at + 80));
+        o
+    }
+    #[test]
+    fn start_is_the_room_cursor_in_the_room() {
+        let mut r = vendor("desktop-3d");
+        assert!(r.room() && r.nav_profile().is_none());
+        let o = tap(&mut r, START, 1);
+        assert!(o.actions.is_empty() && o.app.is_empty(), "{o:?}");
+        assert_eq!(r.pad.sequences[1], 1, "Start drives the room cursor");
+        tap(&mut r, START, 100);
+        assert_eq!(r.pad.sequences[1], 2);
+        assert!(!r.cursor && r.room());
+    }
+    #[test]
+    fn start_leaves_cursor_mode_where_no_profile_owns_the_toggle() {
+        // A room window attached and detached again: detaching leaves host cursor mode on, and desktop-3d has no nav
+        // profile to carry Start. Only Guide+Select used to leave it.
+        let mut r = vendor("desktop-3d");
+        assert_eq!(thumbs(&mut r, 1).actions, ["input:window on-pinned"]);
+        r.confirm_capture_target("focus-A:g1");
+        assert_eq!(
+            thumbs(&mut r, 200).actions,
+            ["input:window off", "input:cursor on"]
+        );
+        assert!(r.cursor && !r.room() && r.nav_profile().is_none());
+        assert_eq!(tap(&mut r, START, 400).actions, ["input:cursor off"]);
+        assert!(!r.cursor && r.room(), "back to the room camera");
+        assert_eq!(
+            r.pad.sequences[1], 0,
+            "leaving cursor mode is not a room-cursor press"
+        );
+
+        // Cursor mode entered on the 2D desktop survives the switch into the 3D desktop.
+        let mut r = vendor("desktop-2d");
+        assert_eq!(tap(&mut r, START, 1).actions, ["input:cursor on"]);
+        r.set_focus("desktop-3d", Some(("focus-A:g1".into(), 42)), false);
+        assert!(r.cursor && !r.room());
+        assert_eq!(tap(&mut r, START, 100).actions, ["input:cursor off"]);
+        assert!(!r.cursor && r.room());
+
+        // A verified app's Start is its own pause key, but over cursor mode Start still leaves cursor mode.
+        let mut r = vendor("terminal");
+        assert_eq!(tap(&mut r, START, 1).actions, ["input:cursor on"]);
+        r.set_app(Some("mon"), Some(&("focus-A:g1".into(), 42)));
+        assert_eq!(r.app(), Some("mon"));
+        assert!(r.cursor);
+        assert_eq!(tap(&mut r, START, 100).actions, ["input:cursor off"]);
+        assert!(!r.cursor);
+        assert_eq!(
+            tap(&mut r, START, 200).actions,
+            ["input:app-key mon key:p"],
+            "outside cursor mode Start is the app's pause again"
+        );
     }
     #[test]
     fn the_dock_and_search_layer_keeps_start_inert() {
