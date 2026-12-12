@@ -965,7 +965,27 @@ export function bootPortalHome(): void {
   document.body.appendChild(status);
   document.addEventListener("visibilitychange", () => { watchDesks(s); if (!document.hidden) void tick(s); });
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).catch(() => undefined);
+  watchConnection(s);
+  // "auto" follows the device as it switches between light and dark (sunset, a control centre toggle).
+  window.matchMedia("(prefers-color-scheme:light)").addEventListener?.("change", () => { if ((store("mode") || boot.mode) === "auto") setMode(boot); });
   void tick(s);
+}
+
+/** Offline: a banner says the page is the last one loaded and live figures wait; back online it goes and the page
+ *  refreshes its facts at once. */
+function watchConnection(s: HomeState): void {
+  const banner = document.createElement("div");
+  banner.className = "mh-offline";
+  banner.setAttribute("role", "status");
+  banner.textContent = "Offline. This is the last page loaded; live figures return with the connection.";
+  const show = () => {
+    banner.hidden = navigator.onLine !== false;
+    document.documentElement.toggleAttribute("data-offline", !banner.hidden);
+  };
+  show();
+  document.body.appendChild(banner);
+  window.addEventListener("offline", show);
+  window.addEventListener("online", () => { show(); void tick(s); });
 }
 
 if (typeof document !== "undefined") bootPortalHome();

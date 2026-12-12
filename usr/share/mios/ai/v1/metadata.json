@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4467,
-  "total_metadata_entries": 3795,
-  "total_hints": 3787,
-  "total_functions_indexed": 3111,
-  "total_related_links": 8185,
+  "total_files_scanned": 4468,
+  "total_metadata_entries": 3796,
+  "total_hints": 3788,
+  "total_functions_indexed": 3113,
+  "total_related_links": 8191,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -21146,6 +21146,7 @@
         "desktop_html",
         "picker_rows",
         "picker_html",
+        "message_html",
         "owner_signed_in",
         "embedded",
         "portal_osk_js",
@@ -21157,7 +21158,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_assets.py",
-      "hint": "Portal STATIC ASSETS -- dashboard style, SVG/PNG icons, PWA web manifest, service worker, sign-in page (a .mios-glass card on the shared Portal glass), status & goals script and iOS embed test page, split out of portal.py.",
+      "hint": "Portal STATIC ASSETS -- dashboard style, SVG/PNG icons in the [colors] palette (any, maskable, monochrome), the PWA web manifest from the SSOT ([portal.app] description/shortcuts, [colors].bg), the installed-app head tags, the service worker (app shell only, never signed-in data or streams; an offline page), the message-page CSS, sign-in page (a .mios-glass card on the shared Portal glass), status & goals script and iOS embed test page, split out of portal.py.",
       "related": [
         "usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
         "usr/lib/mios/agent-pipe/test_mios_portal.py",
@@ -23399,6 +23400,22 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/test_mios_portal_pwa.py",
+      "hint": "Sibling unit test for the Portal as an installed web app (portal_assets): the manifest from the SSOT (name, short_name, id, start_url, scope, display + display_override, [colors].bg theme/background, any/maskable/monochrome icons, [portal.app].shortcuts), the icons in the [colors] palette, the service worker run in node (the app shell only; never /portal/home.json, /portal/home/stats, /portal/desktop, /portal/proxy, terminals or the API; the offline page for a lost network), the offline and refusal pages, the sign-in paths, and in a real browser the reduced-transparency fallback and the tables that stack into cards in a narrow container. Every check has its negative control.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_assets.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py",
+        "usr/lib/mios/ts/portal/styles.ts",
+        "usr/lib/mios/agent-pipe/mios_pipe/auth.py",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/routing.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/test_mios_preempt.py",
       "hint": "Standalone assert-script unit test for mios_preempt (WS-A12 RR-preemption state machine + snapshot contract, PLUS the task_19/...",
       "related": [],
@@ -25074,6 +25091,7 @@
         "withVendorStyle",
         "glassLook",
         "glassSurfaces",
+        "ACCESS_CSS",
         "glassCss",
         "homeCss"
       ],

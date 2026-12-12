@@ -2043,6 +2043,11 @@ guacamole_web = "/guacamole/"
 # second value.
 [portal.app]
 toolbar   = "top-left"
+# The installed Portal app (GET /portal/manifest.webmanifest, portal_assets.manifest): its name is [desktop.portal.gecko].name,
+# its colours [colors].bg. description: the store and install dialog text; shortcuts: [portal.home].nav ids in the app
+# icon's jump list (long-press on a phone, right-click on a desktop), each opening that page.
+description = "Your MiOS machines, services, remote desktops and AI in one place."
+shortcuts   = ["chat", "overview", "desktops", "terminals", "settings"]
 osk_dvh   = [38, 22, 72]
 osk_px    = [980, 420, 1680]
 repeat_ms = [450, 45]

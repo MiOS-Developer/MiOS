@@ -304,7 +304,9 @@ def shell_html(theme_css: str, theme_color: str, boot: Json, plain: str = "") ->
             '<meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes">'
             '<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">'
             f'<meta name="apple-mobile-web-app-title" content="{title}">'
-            '<link rel="icon" href="/portal/icon.svg"><link rel="apple-touch-icon" href="/portal/icon-192.png">'
+            '<meta name="color-scheme" content="dark light">'
+            '<link rel="icon" href="/portal/icon.svg" type="image/svg+xml"><link rel="icon" type="image/png" sizes="192x192" href="/portal/icon-192.png">'
+            '<link rel="apple-touch-icon" sizes="192x192" href="/portal/icon-192.png">'
             + theme_css + '</head><body><div id="mh-root"><noscript>' + plain + '</noscript></div>'
             f'<script type="application/json" id="mh-boot">{data}</script>'
             '<script src="/portal/home.js" defer></script></body></html>')
