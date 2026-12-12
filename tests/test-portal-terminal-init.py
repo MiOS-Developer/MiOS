@@ -416,6 +416,38 @@ class Reattach(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.ttyds[0].closed, "past park_s the parked terminal ends (its tmux session stays)")
         self.assertIsNone(self.registry.claim(token, "cookie:owner", 8310))
 
+    async def test_positive_server_heartbeat_reaches_the_page_and_never_ttyd(self):
+        s = _settings(heartbeat_s=1)
+        ws = Browser()
+        task = self.serve(ws, "cookie:owner", "", s)
+        await _settle()
+        await asyncio.sleep(1.3)
+        self.assertIn(b"9", ws.sent[1:], "agent-pipe sends its own heartbeat inside heartbeat_s")
+        self.assertNotIn(b"9", self.ttyds[0].seen)
+        ws.leave()
+        await asyncio.wait_for(task, 2)
+        # Negative: a parked page (the browser gone) gets no heartbeat; the session waits silently.
+        count = len(ws.sent)
+        await asyncio.sleep(1.3)
+        self.assertEqual(len(ws.sent), count)
+
+    async def test_max_parked_per_identity_ends_the_oldest_and_spares_others(self):
+        s = _settings(max_parked=2)
+        other = Browser()
+        task = self.serve(other, "cookie:other", "", s)
+        await _settle()
+        other.leave()
+        await asyncio.wait_for(task, 2)
+        for _ in range(3):
+            ws = Browser()
+            task = self.serve(ws, "cookie:owner", "", s)
+            await _settle()
+            ws.leave()
+            await asyncio.wait_for(task, 2)
+        self.assertFalse(self.ttyds[0].closed, "another identity's parked terminal is not counted against the owner")
+        self.assertTrue(self.ttyds[1].closed, "past max_parked the owner's oldest parked terminal ends")
+        self.assertEqual([t.closed for t in self.ttyds[2:]], [False, False])
+
     async def test_ended_process_tells_the_page(self):
         ws = Browser()
         task = self.serve(ws, "cookie:owner", "")
