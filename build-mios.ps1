@@ -1486,7 +1486,7 @@ function Resolve-MiosTomlAiDefaults([string]$RepoDir) {
         EmbedModel         = [string](Get-MiosTomlValue -Section 'ai' -Key 'embed_model' -Default 'nomic-embed-text')
         BakeModels         = [string](Get-MiosTomlValue -Section 'ai' -Key 'bake_models' -Default 'qwen3.5:2b,nomic-embed-text')
         LlamacppBakeModels = [string](Get-MiosTomlValue -Section 'llamacpp' -Key 'bake_models' -Default 'granite-4.1-8b.gguf=unsloth/granite-4.1-8b-GGUF:granite-4.1-8b-Q4_K_M.gguf,lfm2-700m.gguf=LiquidAI/LFM2-700M-GGUF:LFM2-700M-Q4_K_M.gguf,embeddinggemma-300m-qat-q8_0.gguf=ggml-org/embeddinggemma-300m-qat-q8_0-GGUF:embeddinggemma-300m-qat-Q8_0.gguf')
-        VllmBakeModel      = [string](Get-MiosTomlValue -Section 'ai.vllm' -Key 'bake_model' -Default 'Qwen/Qwen2.5-0.5B-Instruct')
+        SglangBakeModel    = [string](Get-MiosTomlValue -Section 'ai.sglang' -Key 'bake_model' -Default '')
     }
 }
 
@@ -8887,14 +8887,14 @@ exit 0
     # -- Phase 7 -- Write identity ---------------------------------------------
     Start-Phase 7
     $MiosLlamacppBakeModels = $aiDefaults.LlamacppBakeModels
-    $MiosVllmBakeModel       = $aiDefaults.VllmBakeModel
+    $MiosSglangBakeModel     = $aiDefaults.SglangBakeModel
     # secrets.env also holds what MiOS-DEV generated itself (the Sunshine API logins of [remote.sunshine]):
     # only the password-hash line is replaced, atomically and 0600, never the whole file.
     $identBash = @"
 mkdir -p /etc/mios
 touch /etc/mios/install.env
 if [ -n '$MiosHash' ]; then umask 077; t=`$(mktemp /etc/mios/.secrets.env.XXXXXX) && { if [ -f /etc/mios/secrets.env ]; then grep -v '^MIOS_USER_PASSWORD_HASH=' /etc/mios/secrets.env; fi; printf "MIOS_USER_PASSWORD_HASH='%s'\n" '$MiosHash'; } > "`$t" && chmod 0600 "`$t" && mv -f "`$t" /etc/mios/secrets.env; fi
-for p in "MIOS_IDENTITY_USERNAME=$MiosUser" "MIOS_IDENTITY_HOSTNAME=$MiosHostname" "MIOS_AI_MODEL=$MiosAiModel" "MIOS_AI_EMBED_MODEL=$MiosAiEmbedModel" "MIOS_LLAMACPP_BAKE_MODELS=$MiosLlamacppBakeModels" "MIOS_VLLM_BAKE_MODEL=$MiosVllmBakeModel"; do
+for p in "MIOS_IDENTITY_USERNAME=$MiosUser" "MIOS_IDENTITY_HOSTNAME=$MiosHostname" "MIOS_AI_MODEL=$MiosAiModel" "MIOS_AI_EMBED_MODEL=$MiosAiEmbedModel" "MIOS_LLAMACPP_BAKE_MODELS=$MiosLlamacppBakeModels" "MIOS_SGLANG_BAKE_MODEL=$MiosSglangBakeModel"; do
     k="`${p%%=*}"; v="`${p#*=}"
     grep -q "^`${k}=" /etc/mios/install.env && sed -i "s|^`${k}=.*|`${k}=`${v}|" /etc/mios/install.env || printf '%s=%s\n' "`$k" "`$v" >> /etc/mios/install.env
 done

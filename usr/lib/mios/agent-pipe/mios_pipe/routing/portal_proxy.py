@@ -130,7 +130,151 @@ def embed_metadata(request: Any, svc: dict, public_url: str) -> tuple[bool, str]
     return True, f"/portal/proxy/{port}{path}"
 
 
-def render_terminal_html(port: int, title: str, palette: dict | None = None, glass: str = "", font_px: float = 0) -> str:
+_TERMINAL_SCRIPT = r"""(function() {
+  try { if (window.top !== window.self) document.documentElement.className += " mh-framed"; }
+  catch (e) { document.documentElement.className += " mh-framed"; }
+  // The glass' frost is in device pixels, as on the Portal home and the desktop page (DPR 3 on an iPhone).
+  document.documentElement.style.setProperty("--mh-device-px",1/(window.devicePixelRatio||1)+"px");
+  var term = new Terminal({ cursorBlink: true, __SIZE__allowTransparency: true, theme: __THEME__ });
+  var fitAddon = new FitAddon.FitAddon();
+  term.loadAddon(fitAddon);
+  term.open(document.getElementById("term"));
+  fitAddon.fit();
+  var enc = new TextEncoder();
+  var dec = new TextDecoder();
+  var proto = location.protocol === "https:" ? "wss:" : "ws:";
+  var base = proto + "//" + location.host + "/portal/term/__PORT__";
+  // [portal.terminal] in milliseconds, or null: no reconnect, the bar's button reloads the page (as before).
+  var cfg = __CFG__;
+  var key = "mios-term-__PORT__", ws = null, opened = false, ended = false, had = false, resumed = false;
+  var delay = cfg ? cfg.retry_min_ms : 0, timer = null, lastSeen = 0;
+  function stored() { try { return sessionStorage.getItem(key) || ""; } catch (e) { return ""; } }
+  function store(v) { try { if (v) sessionStorage.setItem(key, v); else sessionStorage.removeItem(key); } catch (e) {} }
+  function bar(text, label, action) {
+    var box = document.getElementById("closed"), again = document.getElementById("reconnect"), msg = document.getElementById("closed-text");
+    if (msg) msg.textContent = text;
+    if (again) { again.textContent = label; again.onclick = action; }
+    if (box) box.hidden = false;
+  }
+  function hideBar() { var box = document.getElementById("closed"); if (box) box.hidden = true; }
+  function send(bytes) { if (ws && ws.readyState === 1) ws.send(enc.encode(bytes)); }
+  function size(cols, rows) { send("1" + JSON.stringify({ columns: cols, rows: rows })); }
+  function now() { delay = cfg.retry_min_ms; clearTimeout(timer); timer = null; connect(); }
+  function retry() {
+    bar("Reconnecting...", "Reconnect now", now);
+    clearTimeout(timer);
+    timer = setTimeout(connect, delay);
+    delay = Math.min(delay * 2, cfg.retry_max_ms);
+  }
+  function signedIn() {
+    // A refused connection is either a dropped network or an ended Portal sign-in: the page itself tells which.
+    return fetch(location.pathname, { credentials: "same-origin", redirect: "manual", cache: "no-store" })
+      .then(function(r) { return r.type !== "opaqueredirect" && r.status === 200; }, function() { return true; });
+  }
+  function lost(sock) {
+    if (ws !== sock) return;
+    ws = null;
+    if (ended) { bar("Session ended", "New session", function() { ended = false; now(); }); return; }
+    if (!opened) {
+      signedIn().then(function(ok) {
+        if (ok) retry();
+        else bar("Portal sign-in expired", "Sign in", function() { location.href = "/login"; });
+      });
+      return;
+    }
+    retry();
+  }
+  function drop(sock) {        // a silent connection: give up on it at once, the reattach takes the session over
+    sock.onclose = sock.onmessage = sock.onopen = null;
+    try { sock.close(); } catch (e) {}
+    lost(sock);
+  }
+  function hello(msg) {
+    if (msg.ended) { ended = true; store(""); return; }
+    if (!("session" in msg)) return;
+    store(msg.session || "");
+    delay = cfg.retry_min_ms;
+    resumed = !!msg.resumed;
+    hideBar();
+    if (resumed) {
+      // The same process, still signed in: only the screen may be stale (a reloaded page, output past the replay).
+      if (!had || msg.overflow) {
+        size(term.cols, Math.max(1, term.rows - 1));
+        setTimeout(function() { size(term.cols, term.rows); }, cfg.redraw_ms);
+      } else size(term.cols, term.rows);
+    } else {
+      if (had) term.reset();
+      // ttyd starts the process on unprefixed JSON. A "1" frame only resizes
+      // an already-running process; the connection itself starts nothing.
+      send(JSON.stringify({ AuthToken: "", columns: term.cols, rows: term.rows }));
+    }
+    had = true;
+    term.focus();
+  }
+  function connect() {
+    clearTimeout(timer); timer = null;
+    if (ws && ws.readyState <= 1) return;
+    opened = false;
+    var sock = new WebSocket(cfg ? base + "?resume=" + encodeURIComponent(stored()) : base, ["tty"]);
+    ws = sock;
+    sock.binaryType = "arraybuffer";
+    sock.onopen = function() {
+      if (ws !== sock) return;
+      opened = true;
+      lastSeen = Date.now();
+      if (!cfg) {
+        send(JSON.stringify({ AuthToken: "", columns: term.cols, rows: term.rows }));
+        term.focus();
+      }
+    };
+    sock.onmessage = function(ev) {
+      if (ws !== sock) return;
+      lastSeen = Date.now();
+      var data = ev.data instanceof ArrayBuffer ? new Uint8Array(ev.data) : enc.encode(String(ev.data || ""));
+      if (!data.length) return;
+      var cmd = String.fromCharCode(data[0]);
+      var payload = data.subarray(1);
+      if (cmd === "0") term.write(payload);
+      else if (cmd === "1") document.title = dec.decode(payload);
+      else if (cmd === "9" && cfg && payload.length) {
+        try { hello(JSON.parse(dec.decode(payload))); } catch (e) {}
+      }
+    };
+    sock.onclose = function() {
+      if (ws !== sock) return;
+      if (!cfg) {
+        ws = null;
+        term.write("\r\n[connection closed]\r\n");
+        bar("Disconnected", "Reconnect", function() { location.reload(); });
+        return;
+      }
+      lost(sock);
+    };
+  }
+  function check(force) {      // back from sleep, a hidden tab or a network change
+    if (!cfg || ended) return;
+    if (!ws) { if (timer || force) now(); return; }
+    if (force || (opened && Date.now() - lastSeen > cfg.dead_ms)) { drop(ws); now(); return; }
+    send("9");
+  }
+  if (cfg) {
+    setInterval(function() {
+      if (!ws || ws.readyState !== 1) return;
+      if (Date.now() - lastSeen > cfg.dead_ms) { drop(ws); return; }
+      send("9");
+    }, cfg.heartbeat_ms);
+    document.addEventListener("visibilitychange", function() { if (document.visibilityState === "visible") check(false); });
+    window.addEventListener("online", function() { check(true); });
+  }
+  connect();
+  term.onData(function(d) { send("0" + d); });
+  term.onResize(function() { size(term.cols, term.rows); });
+  window.addEventListener("resize", function() { fitAddon.fit(); });
+})();"""
+
+
+def render_terminal_html(port: int, title: str, palette: dict | None = None, glass: str = "", font_px: float = 0,
+                         keepalive: dict | None = None) -> str:
     """Render standalone same-origin xterm.js terminal page wired to /portal/term/{port}.
 
     The page is glass: html, body, the xterm viewport and the terminal's own background are transparent, so the
@@ -139,7 +283,12 @@ def render_terminal_html(port: int, title: str, palette: dict | None = None, gla
     not framed) it paints the SSOT [colors].bg instead. palette = mios_toml.colors(): fg/bg/cursor and the 16 ansi_*
     keys become the xterm theme; any key that is not #rrggbb is left out (xterm's default stays). glass: the shared Portal
     head (portal._portal_glass_head), so a page opened on its own paints the SSOT page colour (--c-page); font_px:
-    [theme.portal_style].terminal_font_px (anything but a number from 6 to 64 leaves xterm's own size)."""
+    [theme.portal_style].terminal_font_px (anything but a number from 6 to 64 leaves xterm's own size).
+
+    keepalive: portal_term.page_config([portal.terminal]): the page then asks for a resumable terminal (?resume=, the
+    session token kept in sessionStorage), sends and expects MiOS heartbeats, and on a drop shows "Reconnecting..." and
+    reattaches with backoff, also on visibilitychange and online; an ended Portal sign-in shows "Sign in" and stops.
+    None: as before, a closed connection shows Disconnected and its button reloads the page."""
     import json as _json
     import re as _re
     safe_title = html.escape(title or f"Terminal :{port}")
@@ -163,7 +312,12 @@ def render_terminal_html(port: int, title: str, palette: dict | None = None, gla
     size = (f"fontSize: {font_px:g}, " if isinstance(font_px, (int, float)) and not isinstance(font_px, bool)
             and 6 <= font_px <= 64 else "")
     standalone = f"var(--c-page,{solid})" if glass else solid
-    return f"""<!DOCTYPE html>
+    cfg_keys = ("heartbeat_ms", "dead_ms", "retry_min_ms", "retry_max_ms", "redraw_ms")
+    cfg = ({k: int(keepalive[k]) for k in cfg_keys} if isinstance(keepalive, dict)
+           and all(type(keepalive.get(k)) is int and keepalive[k] > 0 for k in cfg_keys) else None)
+    script = (_TERMINAL_SCRIPT.replace("__SIZE__", size).replace("__THEME__", theme_js)
+              .replace("__CFG__", _json.dumps(cfg, sort_keys=True)).replace("__PORT__", str(int(port))))
+    page = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>{safe_title}</title>
@@ -185,55 +339,14 @@ def render_terminal_html(port: int, title: str, palette: dict | None = None, gla
 </style>
 </head><body>
 <div id="term"></div>
-<div id="closed" class="mios-glass" role="status" hidden><span>Disconnected</span><button type="button" id="reconnect">Reconnect</button></div>
+<div id="closed" class="mios-glass" role="status" hidden><span id="closed-text">Disconnected</span><button type="button" id="reconnect">Reconnect</button></div>
 <script src="/portal/xterm.js"></script>
 <script src="/portal/addon-fit.js"></script>
 <script>
-(function() {{
-  try {{ if (window.top !== window.self) document.documentElement.className += " mh-framed"; }}
-  catch (e) {{ document.documentElement.className += " mh-framed"; }}
-  // The glass' frost is in device pixels, as on the Portal home and the desktop page (DPR 3 on an iPhone).
-  document.documentElement.style.setProperty("--mh-device-px",1/(window.devicePixelRatio||1)+"px");
-  var term = new Terminal({{ cursorBlink: true, {size}allowTransparency: true, theme: {theme_js} }});
-  var fitAddon = new FitAddon.FitAddon();
-  term.loadAddon(fitAddon);
-  term.open(document.getElementById("term"));
-  fitAddon.fit();
-  var enc = new TextEncoder();
-  var dec = new TextDecoder();
-  var proto = location.protocol === "https:" ? "wss:" : "ws:";
-  var ws = new WebSocket(proto + "//" + location.host + "/portal/term/{int(port)}", ["tty"]);
-  ws.binaryType = "arraybuffer";
-  function sendResize() {{
-    if (ws.readyState === 1) {{
-      ws.send(enc.encode("1" + JSON.stringify({{ columns: term.cols, rows: term.rows }})));
-    }}
-  }}
-  ws.onopen = function() {{
-    // ttyd starts the process on unprefixed JSON. A "1" frame only resizes
-    // an already-running process; the connection itself starts nothing.
-    ws.send(enc.encode(JSON.stringify({{ AuthToken: "", columns: term.cols, rows: term.rows }})));
-    term.focus();
-  }};
-  ws.onmessage = function(ev) {{
-    var data = ev.data instanceof ArrayBuffer ? new Uint8Array(ev.data) : enc.encode(String(ev.data || ""));
-    if (!data.length) return;
-    var cmd = String.fromCharCode(data[0]);
-    var payload = data.subarray(1);
-    if (cmd === "0") term.write(payload);
-    else if (cmd === "1") document.title = dec.decode(payload);
-  }};
-  ws.onclose = function() {{
-    term.write("\\r\\n[connection closed]\\r\\n");
-    var bar = document.getElementById("closed"), again = document.getElementById("reconnect");
-    if (bar) bar.hidden = false;
-    if (again) again.onclick = function() {{ location.reload(); }};
-  }};
-  term.onData(function(d) {{ if (ws.readyState === 1) ws.send(enc.encode("0" + d)); }});
-  term.onResize(function() {{ sendResize(); }});
-  window.addEventListener("resize", function() {{ fitAddon.fit(); }});
-}})();
+__SCRIPT__
 </script></body></html>"""
+    before, _, after = page.rpartition("__SCRIPT__")    # the last one is the script's place, whatever a title holds
+    return before + script + after
 
 
 def _rewrite_csp(csp: str, port: int) -> str:
