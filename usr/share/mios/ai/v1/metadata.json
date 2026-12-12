@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4510,
-  "total_metadata_entries": 3835,
-  "total_hints": 3827,
+  "total_files_scanned": 4505,
+  "total_metadata_entries": 3830,
+  "total_hints": 3822,
   "total_functions_indexed": 3193,
-  "total_related_links": 8367,
+  "total_related_links": 8360,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -5281,8 +5281,7 @@
         "src/mios-rs/mios-node/src/exec.rs",
         "usr/libexec/mios/node/hardware.py",
         "usr/libexec/mios/node/wasm_sandbox.py",
-        "src/mios-rs/mios-node/src/node.rs",
-        "usr/libexec/mios/node/watchdog.py"
+        "src/mios-rs/mios-node/src/node.rs"
       ],
       "functions": [],
       "doc": null,
@@ -11041,7 +11040,7 @@
     },
     {
       "path": "tests/test-node.py",
-      "hint": "Consolidated WS-NODE edge-mesh suite: CRDT/GC, cgroups pinning, watchdog, Wasm sandbox+hardware, BLE bootstrap, buffer pool, capabilities, discovery, overlay, scheduler, wire codec, mesh logs, M1/M2 adversarial.",
+      "hint": "Consolidated WS-NODE edge-mesh suite: CRDT/GC, cgroups pinning, Wasm sandbox+hardware, BLE bootstrap, buffer pool, capabilities, discovery, overlay, scheduler, wire codec, mesh logs, M1/M2 adversarial.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -13108,15 +13107,6 @@
       ],
       "functions": [],
       "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tests/test-watchdog.py",
-      "hint": "Unit tests for MiOS hardware watchdog driver configurator.",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/tests.md",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -24966,7 +24956,7 @@
       ],
       "doc": null,
       "comment_style": "hash",
-      "has_shebang": false
+      "has_shebang": true
     },
     {
       "path": "usr/lib/mios/test_mios_callers.py",
@@ -29976,18 +29966,6 @@
       "has_shebang": true
     },
     {
-      "path": "usr/libexec/mios/ai/vram-watchdog.py",
-      "hint": "Per-lane VRAM watermark monitor and emergency KV-cache eviction daemon.",
-      "related": [
-        "tests/test-ai.py",
-        "usr/share/doc/mios/manual/ch11-heavy-gpu-lanes-and-sglang-vllm.md"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "usr/libexec/mios/ai/vram_swap.py",
       "hint": "Dynamic VRAM layer swapping and LRU KV-cache paging manager for llama-swap (task_573, task_574).",
       "related": [
@@ -30937,18 +30915,6 @@
       "has_shebang": true
     },
     {
-      "path": "usr/libexec/mios/hw/gpu_thermal_watchdog.py",
-      "hint": "GPU thermal, junction temperature, and clock frequency watchdog for MiOS.",
-      "related": [
-        "usr/libexec/mios/hw/gpu_thermal_watchdog.py",
-        "tests/test-hw.py"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "usr/libexec/mios/hw/inventory_monitor.py",
       "hint": "In-kernel udev netlink hardware change monitor and PostgreSQL hardware inventory recorder.",
       "related": [
@@ -31027,15 +30993,6 @@
         "tests/test-hw.py",
         "/etc/udev/rules.d/98-usb-overcurrent.rules"
       ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "usr/libexec/mios/hw/watchdog_manager.py",
-      "hint": "Tiered hardware watchdog driver configurator and systemd watchdog integration for MiOS.",
-      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -36089,18 +36046,6 @@
         "src/mios-rs/mios-node/src/exec.rs",
         "tests/test-node.py",
         "usr/share/doc/mios/adr/0020-edge-node-mesh-protocol-and-dual-tier-execution.md"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "usr/libexec/mios/node/watchdog.py",
-      "hint": "Hardware watchdog timer integration (/dev/watchdog) with safe 'V' magic close.",
-      "related": [
-        "src/mios-rs/mios-node/src/device.rs",
-        "tests/test-node.py"
       ],
       "functions": [],
       "doc": null,

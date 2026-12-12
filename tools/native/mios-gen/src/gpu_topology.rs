@@ -3300,7 +3300,16 @@ mod tests {
             want("llamacpp-vulkan", GpuKind::Vulkan)
         );
         pinned["ai"]["heavy_engine"] = Value::String("vllm".into());
-        assert!(crate::light_tiers::resolve_heavy_engine_on(d.path(), &pinned, &Host { dri: &dri, sys: &sys }).unwrap_err().contains("migrate"));
+        assert!(crate::light_tiers::resolve_heavy_engine_on(
+            d.path(),
+            &pinned,
+            &Host {
+                dri: &dri,
+                sys: &sys
+            }
+        )
+        .unwrap_err()
+        .contains("migrate"));
         // A prefer entry that is not a GPU kind is an SSOT error, not a silent skip.
         let mut bad = data.clone();
         bad["llamacpp"]["heavy_auto"]["prefer"] = Value::Array(vec![Value::String("rocm".into())]);
@@ -3728,7 +3737,9 @@ mod tests {
         assert!(heavy_image_dropin(bare.path(), &data).unwrap().is_none());
         let mut vllm = data.clone();
         vllm["ai"]["heavy_engine"] = Value::String("vllm".into());
-        assert!(heavy_image_dropin(d.path(), &vllm).unwrap_err().contains("migrate"));
+        assert!(heavy_image_dropin(d.path(), &vllm)
+            .unwrap_err()
+            .contains("migrate"));
         // The drop-in path is the heavy container's own 30-*.conf, nothing else.
         for path in [
             "/etc/containers/systemd/mios-llm-light.container.d/30-x.conf",
