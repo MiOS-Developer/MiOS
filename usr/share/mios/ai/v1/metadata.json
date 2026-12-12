@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4511,
-  "total_metadata_entries": 3835,
-  "total_hints": 3827,
+  "total_files_scanned": 4512,
+  "total_metadata_entries": 3836,
+  "total_hints": 3828,
   "total_functions_indexed": 3205,
-  "total_related_links": 8368,
+  "total_related_links": 8374,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -29320,10 +29320,12 @@
     },
     {
       "path": "usr/lib/systemd/user/xdg-desktop-portal-hyprland.service.d/10-mios.conf",
-      "hint": "Keep xdg-desktop-portal-hyprland bound to mios-desktop.target and prevent StartLimitBurst lockout during compositor restarts so OBS and ScreenCast consumers never lose display sources.",
+      "hint": "Keep xdg-desktop-portal-hyprland bound to mios-desktop.target, prevent StartLimitBurst lockout during compositor restarts so OBS and ScreenCast consumers never lose display sources, and render its xdph.conf (the MiOS share picker) from the SSOT before every start.",
       "related": [
         "usr/lib/systemd/user/mios-desktop.target",
-        "etc/xdg/xdg-desktop-portal/portals.conf"
+        "etc/xdg/xdg-desktop-portal/portals.conf",
+        "usr/share/mios/mios.toml [desktop.hyprland.xdph]",
+        "src/mios-rs/miosd/src/shaderglass.rs"
       ],
       "functions": [],
       "doc": null,
@@ -46922,6 +46924,20 @@
       "related": [
         "usr/share/mios/mios.toml [image.sidecars] [containers.mios-otelcol] [observability]",
         "TASKS.md",
+        ".prompts/README.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/prompts/upstream-researched-patterns/foss/packaging/agent-runtime-python-version-support.xml.md",
+      "hint": "Primary-source prompt for when the gateway agent runtime MiOS bakes from",
+      "related": [
+        "usr/share/mios/mios.toml [ci.exempt] [drift.generated_ceilings] [ai].hermes_agent_ref [ci.python]",
+        "automation/72-hermes-agent.sh",
+        "tests/test-code-server-bake.py",
         ".prompts/README.md"
       ],
       "functions": [],
