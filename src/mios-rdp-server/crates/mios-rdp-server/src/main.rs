@@ -666,6 +666,10 @@ async fn stats_loop(s: Arc<Session>) {
             (std::mem::take(&mut a.ack_ms), std::mem::take(&mut a.glass_ms))
         };
         let attached = s.attached.load(Ordering::SeqCst);
+        // The desktop ended under its client (a log out there, a crash): its frozen picture would keep the next connection out.
+        if attached && s.capture.lock().expect("cap").as_ref().is_some_and(capture::CaptureHandle::ended) {
+            s.disconnect(ironrdp_pdu::rdp::server_error_info::ProtocolIndependentCode::LogoffByUser);
+        }
         if let Some(cs) = s.conn_suppressed.lock().expect("sup").as_ref() {
             s.suppressed.store(s.operator_paused.load(Ordering::SeqCst) || cs.load(Ordering::Relaxed), Ordering::Relaxed);
         }

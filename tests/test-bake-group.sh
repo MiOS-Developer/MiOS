@@ -28,7 +28,12 @@ if [[ "$*" == *"pull"* ]]; then
     echo "$img" >> "${MIOS_TEST_PULL_LOG}"
     exit 0
 elif [[ "$*" == *"image inspect"* ]]; then
-    echo '{"Digest": "sha256:1234567890abcdef"}'
+    case "${MIOS_TEST_DIGEST_MODE:-valid}" in
+        failed) exit 1 ;;
+        missing) exit 0 ;;
+        malformed) echo 'sha256:not-a-digest' ;;
+        *) printf 'sha256:%064d\n' 1 ;;
+    esac
     exit 0
 fi
 exit 0
@@ -52,12 +57,13 @@ log "Case 2: group .list with N images -> N stub pulls + bound-images.tsv entrie
 plan_dir="${tmp_dir}/plan.d"
 mkdir -p "$plan_dir"
 cat << 'EOF' > "${plan_dir}/01-testgroup.list"
-docker.io/library/alpine:latest
-docker.io/library/ubuntu:latest
+docker.io/library/alpine:3.20
+docker.io/library/ubuntu:24.04
 EOF
 
 sbom_dir="${tmp_dir}/sbom"
 mkdir -p "$sbom_dir"
+printf 'image\tdigest\tgroup\tsize_gb\ndocker.io/library/alpine:3.20\tlocal\ttestgroup\t1.5\ndocker.io/library/alpine:3.20\tunknown\ttestgroup\t1.5\ndocker.io/library/ubuntu:24.04\tlocal\ttestgroup\t2.5\n' > "$sbom_dir/bound-images.tsv"
 
 rm -f "$pull_log"
 MIOS_PLAN_DIR="$plan_dir" \
@@ -83,6 +89,12 @@ tsv_rows="$(grep -c "docker.io/library/" "${sbom_dir}/bound-images.tsv" || true)
 if [[ "$tsv_rows" -ne 2 ]]; then
     die "Case 2 failed: expected 2 rows in bound-images.tsv, got $tsv_rows"
 fi
+digest="$(printf 'sha256:%064d' 1)"
+awk -F '\t' -v expected="$digest" '
+    NR > 1 { if ($2 != expected || NF != 4) exit 1 }
+    $1 == "docker.io/library/alpine:3.20" && $4 != "1.5" { exit 1 }
+    $1 == "docker.io/library/ubuntu:24.04" && $4 != "2.5" { exit 1 }
+' "$sbom_dir/bound-images.tsv" || die 'Case 2: stale digest or lost size column'
 log "Case 2 passed"
 
 log "Case 3: firstboot-token image never appears in group .list files"
@@ -103,7 +115,7 @@ log "Case 3 passed"
 log "Case 4: localhost/ ref in a pull group fails fast with zero pulls"
 cat << 'EOF' > "${plan_dir}/02-badgroup.list"
 localhost/mios-testonly:latest
-docker.io/library/alpine:latest
+docker.io/library/alpine:3.20
 EOF
 
 rm -f "$pull_log"
@@ -126,4 +138,95 @@ if [[ -f "$pull_log" && -s "$pull_log" ]]; then
 fi
 log "Case 4 passed"
 
+log "Case 5: missing, malformed or failed local inspect rejects the bake and preserves SBOM"
+for mode in missing malformed failed; do
+    before="$(sha256sum "$sbom_dir/bound-images.tsv")"
+    if out="$(MIOS_TEST_DIGEST_MODE="$mode" MIOS_PLAN_DIR="$plan_dir" \
+        STORE="${tmp_dir}/store" SCRATCH="${tmp_dir}/scratch" SBOM_DIR="$sbom_dir" \
+        bash "${ROOT}/usr/libexec/mios/mios-bake-group" testgroup 2>&1)"; then
+        die "Case 5 failed: $mode digest accepted"
+    fi
+    [[ "$out" == *"has no valid SHA-256 digest"* ]] || die "Case 5: $mode not diagnosed"
+    [[ "$(sha256sum "$sbom_dir/bound-images.tsv")" == "$before" ]] || die "Case 5: SBOM changed on $mode"
+done
+log "Case 5 passed"
+
+log "Case 6: registry post-check rejects unavailable or invalid digests without claiming versions"
+post_script="$tmp_dir/post-image-digests.sh"
+quadlets="$tmp_dir/quadlets"
+mkdir -p "$quadlets/vendor" "$quadlets/host"
+printf '[Container]\nImage=docker.io/library/alpine:3.20\n' > "$quadlets/vendor/test.container"
+python3 - "$ROOT/automation/build.sh" "$post_script" "$quadlets" <<'PY'
+from pathlib import Path
+import sys
+text=Path(sys.argv[1]).read_text()
+body=text.split('_post_image_digests() {',1)[1].split('_post_log_chain() {',1)[0]
+body='_post_image_digests() {'+body
+body=body.replace('/usr/share/containers/systemd/',sys.argv[3]+'/vendor/').replace('/etc/containers/systemd/',sys.argv[3]+'/host/')
+body=body.replace('/usr/libexec/mios/mios-bake-plan',sys.argv[3]+'/resolver')
+Path(sys.argv[2]).write_text('set -euo pipefail\nrecord_version() { printf "%s\t%s\t%s\n" "$@" >> "$MIOS_TEST_VERSION_LOG"; }\n_finding() { printf "%s\n" "$*" >&2; }\n'+body+'\n_post_image_digests\n')
+PY
+cat > "$stub_bin/skopeo" <<'EOF'
+#!/usr/bin/env bash
+case "${MIOS_TEST_DIGEST_MODE:-valid}" in
+    failed) exit 1 ;;
+    missing) exit 0 ;;
+    malformed) echo 'sha256:not-a-digest' ;;
+    *) printf 'sha256:%064d\n' 1 ;;
+esac
+EOF
+cat > "$quadlets/resolver" <<'EOF'
+#!/usr/bin/env bash
+case "${MIOS_TEST_RESOLVER_MODE:-passthrough}" in
+    failed) exit 1 ;;
+    empty) exit 0 ;;
+    float) echo 'code.forgejo.org/forgejo/runner:13' ;;
+    *) printf '%s\n' "$2" ;;
+esac
+EOF
+chmod +x "$quadlets/resolver"
+chmod +x "$stub_bin/skopeo"
+export MIOS_TEST_VERSION_LOG="$tmp_dir/versions.tsv"
+bash "$post_script"
+[[ "$(wc -l < "$MIOS_TEST_VERSION_LOG")" -eq 1 ]] || die 'Case 6: valid digest not recorded'
+for mode in missing malformed failed; do
+    before="$(sha256sum "$MIOS_TEST_VERSION_LOG")"
+    if out="$(MIOS_DRIFT_REQUIRE_TOOLS=1 MIOS_TEST_DIGEST_MODE="$mode" bash "$post_script" 2>&1)"; then
+        die "Case 6: $mode registry digest accepted"
+    fi
+    [[ "$out" == *"no verified SHA-256 digest"* ]] || die "Case 6: $mode not diagnosed"
+    [[ "$(sha256sum "$MIOS_TEST_VERSION_LOG")" == "$before" ]] || die "Case 6: $mode falsely recorded"
+done
+log "Case 6 passed"
+log "Case 7: local images are explicit skips; empty census and missing inspector fail loudly"
+printf '[Container]\nImage=localhost/mios-fixture:latest\n' > "$quadlets/vendor/local.container"
+: > "$MIOS_TEST_VERSION_LOG"
+out="$(bash "$post_script")"
+[[ "$out" == *"Registry digest for locally-built image"* ]] || die 'Case 7: local skip not explicit'
+[[ "$(wc -l < "$MIOS_TEST_VERSION_LOG")" -eq 1 ]] || die 'Case 7: local image claimed registry proof'
+mv "$quadlets/vendor/test.container" "$quadlets/vendor/test.disabled"
+if out="$(bash "$post_script" 2>&1)"; then die 'Case 7: empty registry census accepted'; fi
+[[ "$out" == *"No registry image digest subjects"* ]] || die 'Case 7: empty census not diagnosed'
+mkdir -p "$tmp_dir/empty-bin"
+if out="$(PATH="$tmp_dir/empty-bin" /bin/bash "$post_script" 2>&1)"; then die 'Case 7: missing inspector accepted'; fi
+[[ "$out" == *"Required image digest inspector skopeo unavailable"* ]] || die 'Case 7: missing tool not diagnosed'
+log "Case 7 passed"
+log "Case 8: canonical floating resolver selects concrete registry ref and fails closed"
+printf '[Container]\nImage=code.forgejo.org/forgejo/runner:latest\n' > "$quadlets/vendor/test.container"
+cat > "$stub_bin/skopeo" <<'EOF'
+#!/usr/bin/env bash
+[[ "$*" == *'docker://code.forgejo.org/forgejo/runner:13'* ]] || exit 1
+printf 'sha256:%064d\n' 1
+EOF
+: > "$MIOS_TEST_VERSION_LOG"
+MIOS_TEST_RESOLVER_MODE=float bash "$post_script"
+grep -q $'\tcode.forgejo.org/forgejo/runner:13\t' "$MIOS_TEST_VERSION_LOG" || die 'Case 8: concrete resolved version not recorded'
+for mode in failed empty; do
+    before="$(sha256sum "$MIOS_TEST_VERSION_LOG")"
+    if out="$(MIOS_TEST_RESOLVER_MODE="$mode" bash "$post_script" 2>&1)"; then die "Case 8: $mode resolver accepted"; fi
+    [[ "$out" == *"could not resolve its floating release"* ]] || die "Case 8: $mode resolver not diagnosed"
+    [[ "$(sha256sum "$MIOS_TEST_VERSION_LOG")" == "$before" ]] || die "Case 8: $mode resolver falsely recorded"
+done
+log "Case 8 passed"
+python3 -B "$ROOT/tests/test-local-producer-sbom.py"
 log "All mios-bake-group unit tests passed"

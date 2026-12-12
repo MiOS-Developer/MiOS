@@ -118,8 +118,6 @@ $Recycle.Bin\**
 /.devcontainer/**
 
 !/.gitignore
-!/usr/share/mios/vendored/tmux-mcp/
-!/usr/share/mios/vendored/tmux-mcp/**
 !/usr/share/mios/keybindings/
 !/usr/share/mios/keybindings/**
 !/etc/tmux.conf
@@ -129,6 +127,8 @@ $Recycle.Bin\**
 !/.claude/**
 /.claude/settings.local.json
 /.claude/worktrees/
+# Rendered from .agents/workflows by .devcontainer/setup-devcontainer.sh (--render-shims).
+/.claude/commands/
 /.claude/*.lock
 !/.devcontainer/
 !/.devcontainer/devcontainer.json
@@ -534,6 +534,8 @@ etc/sysctl.d/*
 /usr/share/cockpit/branding/*
 !/usr/share/cockpit/branding/mios/
 !/usr/share/cockpit/branding/mios/**
+!/usr/share/wireplumber/
+!/usr/share/wireplumber/**
 !/usr/share/wayland-sessions/
 !/usr/share/wayland-sessions/hyprland.desktop
 !/usr/share/wayland-sessions/mios-desktop-dgpu.desktop
@@ -988,7 +990,6 @@ tests/powershell/*.exe
 # Native terminal defaults are required on every MiOS image.
 !/etc/tmux.conf
 !/etc/dconf/db/local.d/10-mios-keybindings
-!/usr/share/mios/vendored/fonts/geist-nerd.zip
 !/usr/share/mios/sway/mios-keys.conf
 !/etc/skel/.config/Code/User/keybindings.json
 !/etc/skel/.local/share/code-server/User/keybindings.json
@@ -1155,9 +1156,6 @@ usr/share/mios/virtio/*.iso
 # Operator prompt for remote Blade agents and subagents.
 !/handoff.md
 
-!/usr/share/mios/vendored/wheels/llguidance-1.9.1-cp39-abi3-manylinux_2_31_x86_64.whl
-!/usr/share/mios/vendored/wheels/openai-2.24.0-py3-none-any.whl
-!/usr/share/mios/vendored/wheels/hermes_dashboard.tar.gz
 !tools/native/mios-mons/src/characters.rs
 
 !tools/native/mios-mons/src/dialogs.rs
@@ -1385,3 +1383,8 @@ usr/share/mios/virtio/*.iso
 !/usr/lib/rpm/macros.d/
 /usr/lib/rpm/macros.d/*
 !/usr/lib/rpm/macros.d/macros.mios-owned-files
+
+# Vendored payloads are tracked only as their bundles (usr/share/mios/vendored/*.tar); the members
+# mios-mcp-server --install-native or the image overlay unpacks beside them are never tracked (task_3662).
+/usr/share/mios/vendored/*/
+/usr/share/mios/vendored/VERSIONS.txt

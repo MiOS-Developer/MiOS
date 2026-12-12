@@ -1,15 +1,17 @@
-// AI-hint: MiOS Portal browser entry: renders the shell at once from #mh-boot, polls GET /portal/home.json every [portal.home].refresh_s (paused while hidden) and shows the page in the address (#/page, #/@machine/page): search and chat on Home (/portal/search, the /v1 chat pane), one topic per page, another machine's own Portal in a frame. Keeps the last page, machine, pins, colors and recent questions in this browser, and the existing Portal features: status.js, configuration, agents, logs, app search, terminals, Open WebUI, settings, PWA install, logout.
-// AI-related: /usr/lib/mios/ts/portal/render.ts, /usr/lib/mios/ts/portal/view.ts, /usr/lib/mios/ts/portal/links.ts, /usr/lib/mios/ts/portal/desktops.ts, /usr/lib/mios/ts/portal/setpage.ts, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/share/mios/portal/home.js
+// AI-hint: MiOS Portal browser entry: renders the shell at once from #mh-boot, polls GET /portal/home.json every [portal.home].refresh_s (paused while hidden) and shows the page in the address (#/page, #/@machine/page): search and chat on Home (/portal/search, the /v1 chat pane), one topic per page, another machine's own Portal in a frame. Keeps the last page, machine, pins, colors and recent questions in this browser, and the Overview of every machine (mesh.ts: each machine's quick stats from its own Portal, the mesh's figures, live view-only desktops connected only while on screen and visible), and the existing Portal features: status.js, configuration, agents, logs, app search, terminals, Open WebUI, settings, PWA install, logout.
+// AI-related: /usr/lib/mios/ts/portal/render.ts, /usr/lib/mios/ts/portal/mesh.ts, /usr/lib/mios/ts/portal/view.ts, /usr/lib/mios/ts/portal/links.ts, /usr/lib/mios/ts/portal/desktops.ts, /usr/lib/mios/ts/portal/setpage.ts, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/share/mios/portal/home.js
 // AI-functions: bootPortalHome
 
 import type { DesktopFacts, Facts, HostRow, HostStats, SpecNode, View } from "./facts.ts";
 import { DESKTOPS_OBJECT, FACTS_OBJECT } from "./facts.ts";
 import { desktopOptions, filterDelivery, ideTiles } from "./desktops.ts";
-import { frameHref, parseRoute, routeHref, startPlace } from "./links.ts";
+import { deviceFrameHref, frameHref, parseRoute, routeHref, startPlace } from "./links.ts";
 import type { Place } from "./links.ts";
 import { homeCss } from "./styles.ts";
 import { dot, drawer, esc, findHost, hitsOf, MACHINE_PAGES, onSelf, renderAccounts, renderApps, renderBlockedFrame, renderChatOff, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderIdeTiles, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderState, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "./render.ts";
 import type { LogSource, Recent, Sample, SearchOutcome } from "./render.ts";
+import { aggregate, answerState, meshCss, meshSample, nextLive, parseStats, renderLiveDesktops, renderMeshOverview, renderMeshStrip, selfStats, statsUrl, streamOf } from "./mesh.ts";
+import type { HostLive } from "./mesh.ts";
 import { mountSettings, serverStore } from "./setpage.ts";
 import type { SettingsStore, SettingsView } from "./setpage.ts";
 import { buildView, stubView } from "./view.ts";
@@ -32,6 +34,12 @@ interface HomeState {
   samples: Sample[];
   recent: Recent[];
   installPrompt: { prompt: () => void } | null;
+  /** Every machine's quick stats and their samples (mesh.ts), the mesh's own samples, and the live desktops' switch and size. */
+  mesh: Record<string, HostLive>;
+  meshSamples: Sample[];
+  asking: boolean;
+  live: boolean | null;
+  tile: number;
 }
 
 const RENDERERS: Record<string, (v: View, s: Sample[]) => string> = {
@@ -102,7 +110,9 @@ function setStyle(boot: Boot, px: number): void {
     el.id = "mh-style";
     document.head.appendChild(el);
   }
-  const css = homeCss(px, boot.glass);
+  // The glass' frost is in device pixels, as the desktop draws it (and the Portal chrome: --mios-device-px).
+  document.documentElement.style.setProperty("--mh-device-px", 1 / (window.devicePixelRatio || 1) + "px");
+  const css = homeCss(px, boot.glass, boot.style) + meshCss(boot.style);
   if (el.textContent !== css) el.textContent = css;
 }
 
@@ -186,8 +196,8 @@ function renderPage(s: HomeState): void {
   const fn = RENDERERS[id];
   if (!slot || !(fn || all)) return;
   const open = Array.from(slot.querySelectorAll("details[data-desktop-host]")).filter((d) => d.hasAttribute("open")).map((d) => d.getAttribute("data-desktop-host"));
-  paint(slot, all ? renderMachines(s.view, id) : fn(s.view, s.samples));
-  if (id === "overview") fillConfig(s);
+  paint(slot, id === "overview" ? overviewHtml(s, all) : all ? renderMachines(s.view, id) : fn(s.view, s.samples));
+  if (id === "overview") { fillConfig(s); paintLive(s, all); }
   if (id === "models") fillSwarm(s);
   if (id === "apps") { fillServices(s); fillAppSearch(); }
   if (id === "desktops") {
@@ -196,6 +206,123 @@ function renderPage(s: HomeState): void {
     });
     loadOpenDesktops(s);
   }
+}
+
+// ---------------------------------------------------------------- Overview: every machine, live desktops
+
+function streamsOf(s: HomeState): Record<string, string> {
+  return Object.fromEntries(s.view.hosts.map((h) => [h.name, streamOf(s.desktops[h.name])]));
+}
+
+/** All machines: the figures, the cards (the live desktops sit in their own box below); one machine: the mesh strip over its page. */
+function overviewHtml(s: HomeState, all: boolean): string {
+  if (all) return renderMeshOverview(s.view, s.mesh, streamsOf(s), s.meshSamples, s.view.limits);
+  return (embedded ? "" : renderMeshStrip(s.view, s.mesh, streamsOf(s), s.meshSamples, s.view.limits)) + renderOverview(s.view, s.samples);
+}
+
+function styleNum(s: HomeState, key: string): number | undefined {
+  const v = s.boot.style && s.boot.style[key];
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined;
+}
+
+/** The person's choice, else [portal.home].live_desktops. */
+function liveOn(s: HomeState): boolean {
+  if (s.live !== null) return s.live;
+  const v = store("live");
+  return v ? v === "on" : Boolean(s.facts && s.facts.ssot.home.live_desktops);
+}
+
+function tileBounds(s: HomeState): [number, number] {
+  const size = styleNum(s, "desk_tile_px") || 0;
+  return [styleNum(s, "desk_tile_min_px") || size, styleNum(s, "desk_tile_max_px") || size];
+}
+
+function liveHtml(s: HomeState): string {
+  const pending = s.view.hosts.some((h) => h.online && h.kind !== "device" && (s.pending[h.name] || !s.desktops[h.name]));
+  return renderLiveDesktops(s.view.hosts, streamsOf(s), liveOn(s), s.tile, tileBounds(s), pending);
+}
+
+/** The live desktops keep their own box, so a refresh of the figures never reloads a stream. */
+function paintLive(s: HomeState, all: boolean): void {
+  const slot = q('[data-slot="overview"]');
+  if (!slot) return;
+  let box = q('[data-keep="live"]');
+  if (!box) {
+    box = document.createElement("div");
+    box.setAttribute("data-keep", "live");
+    slot.after(box);
+  }
+  box.hidden = !all || embedded || !s.view.ready;
+  if (!box.hidden) paint(box, liveHtml(s));
+  box.querySelector<HTMLElement>(".mh-desks")?.style.setProperty("--mh-desk-tile", s.tile + "px");
+  watchDesks(s);
+}
+
+let deskWatch: IntersectionObserver | null = null;
+const deskSeen = new WeakMap<Element, boolean>();
+
+/** A stream is connected only while its tile is on screen, the page is visible, Overview is open and live is on. */
+function deskFrame(s: HomeState, f: HTMLIFrameElement): void {
+  const want = liveOn(s) && !document.hidden && deskSeen.get(f) !== false && !f.closest("[hidden]");
+  const src = f.getAttribute("data-src") || "";
+  const now = f.getAttribute("src") || "";
+  if (want && src && now !== src) f.setAttribute("src", src);
+  else if (!want && now && now !== "about:blank") f.setAttribute("src", "about:blank");
+}
+
+function watchDesks(s: HomeState): void {
+  const frames = Array.from(document.querySelectorAll<HTMLIFrameElement>('[data-keep="live"] iframe[data-src]'));
+  if (!deskWatch && "IntersectionObserver" in window) {
+    deskWatch = new IntersectionObserver((entries) => entries.forEach((e) => { deskSeen.set(e.target, e.isIntersecting); deskFrame(s, e.target as HTMLIFrameElement); }));
+  }
+  frames.forEach((f) => {
+    if (deskWatch && !deskSeen.has(f)) { deskSeen.set(f, false); deskWatch.observe(f); }
+    deskFrame(s, f);
+  });
+}
+
+/** Ask every other online MiOS machine's Portal for its quick stats, in parallel, each within [portal.home].probe_timeout_s. */
+async function fetchMesh(s: HomeState): Promise<void> {
+  if (!s.facts || s.asking || embedded || s.place.page !== "overview" || peerOf(s)) return;
+  s.asking = true;
+  const home = s.facts.ssot.home;
+  const wait = Math.max(1, home.probe_timeout_s || s.view.refresh_s) * 1000;
+  const now = Date.now() / 1000;
+  const ask = async (h: HostRow): Promise<void> => {
+    const prev = s.mesh[h.name];
+    if (h.self) return;
+    if (!h.online) { s.mesh[h.name] = nextLive(prev, "off", null, now); return; }
+    if (h.kind !== "mios" || !home.mesh_stats) { s.mesh[h.name] = nextLive(prev, "none", null, now); return; }
+    const url = statsUrl(h, window.location.protocol);
+    if (!url) { s.mesh[h.name] = nextLive(prev, h.portalUp === false ? "error" : "blocked", null, now); return; }
+    if (!prev) s.mesh[h.name] = nextLive(prev, "loading", null, now);
+    const stop = new AbortController();
+    const timer = window.setTimeout(() => stop.abort(), wait);
+    try {
+      const r = await fetch(url, { credentials: "include", cache: "no-store", mode: "cors", signal: stop.signal });
+      const stats = r.ok ? parseStats(await r.json()) : null;
+      s.mesh[h.name] = nextLive(s.mesh[h.name], answerState(r.status, stats), stats, now);
+    } catch (_e) {
+      s.mesh[h.name] = nextLive(s.mesh[h.name], "error", null, now);
+    } finally {
+      window.clearTimeout(timer);
+    }
+  };
+  const desks = s.view.hosts.filter((h) => h.online && h.kind !== "device" && !s.desktops[h.name]).map((h) => fetchDesktops(s, h.name));
+  try {
+    await Promise.all([...s.view.hosts.map(ask), ...desks]);
+  } finally {
+    s.asking = false;
+  }
+  const sample = meshSample(aggregate(s.view.hosts, s.mesh, streamsOf(s), s.view.limits), Date.now() / 1000);
+  if (sample) s.meshSamples = s.meshSamples.concat(sample).slice(-120);
+  if (s.place.page === "overview" && !peerOf(s)) renderPage(s);
+}
+
+/** This machine's own figures, from each new facts. */
+function selfLive(s: HomeState): void {
+  const me = s.view.hosts.find((h) => h.self);
+  if (me && s.facts) s.mesh[me.name] = nextLive(s.mesh[me.name], "self", selfStats(s.view), s.facts.ts);
 }
 
 function loadOpenDesktops(s: HomeState): void {
@@ -210,7 +337,9 @@ function showPeer(s: HomeState): void {
   if (!peer || !box) return;
   const host = peer.host;
   const label = (s.view.nav.find((n) => n.id === s.place.page) || { label: "" }).label;
-  const src = host && host.online && host.portalUp !== false && host.kind === "mios" ? frameHref(host.portal, s.place.page, window.location, s.view.suffix) : "";
+  const src = !host || !host.online ? ""
+    : host.kind === "device" ? deviceFrameHref(host.portal, window.location, s.view.suffix)
+    : host.portalUp !== false && host.kind === "mios" ? frameHref(host.portal, s.place.page, window.location, s.view.suffix) : "";
   const title = q("[data-peer-title]");
   if (title) title.textContent = label;
   paint(q("[data-peer-head]"), '<span class="mh-note">' + esc(host ? host.label : s.place.host) + "</span>");
@@ -249,6 +378,7 @@ function go(s: HomeState, place: Place, moveFocus = true): void {
   document.querySelectorAll(".mh-page").forEach((p) => { (p as HTMLElement).hidden = p.getAttribute("data-page") !== open; });
   renderChrome(s);
   renderPage(s);
+  watchDesks(s);
   loadFeeds(s);
   document.querySelectorAll("details.mh-menu[open]").forEach((d) => d.removeAttribute("open"));
   if (isPhone(s)) setDrawer(s, false);
@@ -402,6 +532,7 @@ function submitAsk(s: HomeState): void {
 function loadFeeds(s: HomeState): void {
   const id = peerOf(s) ? "" : s.place.page;
   const then = (url: string, done: (j: Record<string, unknown> | null) => void) => void getJson(url).then(done, () => done(null));
+  if (id === "overview") void fetchMesh(s);
   if (id === "overview") then("/portal/config/status", (j) => { s.config = j || { error: true }; fillConfig(s); });
   if (id === "models") then("/portal/swarm", (j) => { s.swarm = j || { error: true }; fillSwarm(s); });
   if (id === "apps" || id === "logs") then("/portal/stats", (j) => { s.stats = j || { error: true }; fillServices(s); paintLogs(s); });
@@ -483,7 +614,7 @@ function fillAppSearch(): void {
   if (!box || box.childElementCount) return;
   box.innerHTML = "<h2>Installed apps</h2>" +
     '<form class="mh-form" data-act="appsearch"><input name="q" type="search" placeholder="Search installed apps (browser, htop, steam)" aria-label="Search installed apps"><button class="mh-btn" type="submit">Search</button></form>' +
-    '<div class="mh-grid" data-appsearch-results style="margin-top:12px"></div>';
+    '<div class="mh-grid" data-appsearch-results style="margin-top:var(--mh-sp-6)"></div>';
 }
 
 async function appSearch(query: string): Promise<void> {
@@ -554,13 +685,33 @@ function paintDesktops(s: HomeState, host: string): void {
   const slot = desktopSlot(host);
   const facts = s.desktops[host];
   if (!slot || !facts) return;
-  const dv = desktopOptions(facts);
+  const dv = desktopOptions(facts, s.view.join);
   slot.innerHTML = renderIdeTiles(ideTiles(facts)) + renderDesktopOptions(filterDelivery(dv, s.delivery), dv.state, dv.detail);
 }
 
-async function loadDesktops(s: HomeState, host: string): Promise<void> {
-  if (s.pending[host]) return;
-  if (s.desktops[host]) { paintDesktops(s, host); return; }
+/** Puts text on the clipboard; false where the browser refuses. */
+function copyText(text: string): boolean {
+  try {
+    if (navigator.clipboard && window.isSecureContext) { void navigator.clipboard.writeText(text).catch(() => toast("Copy refused: select the text instead")); return true; }
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    const done = document.execCommand("copy");
+    area.remove();
+    return done;
+  } catch (_e) {
+    return false;
+  }
+}
+
+/** One host's desktop facts into s.desktops; false when they could not be read. */
+async function fetchDesktops(s: HomeState, host: string): Promise<boolean> {
+  if (s.desktops[host]) return true;
+  if (s.pending[host]) return false;
   s.pending[host] = true;
   let j: DesktopFacts | null = null;
   try {
@@ -569,8 +720,13 @@ async function loadDesktops(s: HomeState, host: string): Promise<void> {
     j = null;
   }
   s.pending[host] = false;
-  if (j && j.object === DESKTOPS_OBJECT) {
-    s.desktops[host] = j;
+  if (j && j.object === DESKTOPS_OBJECT) s.desktops[host] = j;
+  return Boolean(s.desktops[host]);
+}
+
+async function loadDesktops(s: HomeState, host: string): Promise<void> {
+  if (s.pending[host]) return;
+  if (await fetchDesktops(s, host)) {
     renderDelivery(s);
     paintDesktops(s, host);
     return;
@@ -599,6 +755,7 @@ function wire(s: HomeState): void {
     const name = act ? act.getAttribute("data-act") : "";
     const value = (act && act.getAttribute("data-value")) || "";
     if (name === "nav-toggle") { setDrawer(s, !navShown(s)); return; }
+    if (name === "copy") { toast(copyText(value) ? "Copied" : "Copy refused: select the text instead", true); return; }
     if (name === "nav-close") { setDrawer(s, false); return; }
     if (name === "skip") { e.preventDefault(); q("#mh-main")?.focus(); return; }
     if (name === "mode") { store("mode", value); setMode(s.boot); return; }
@@ -653,10 +810,27 @@ function wire(s: HomeState): void {
     if (act === "ask") submitAsk(s);
     else if (input && input.value.trim()) void appSearch(input.value.trim());
   });
-  document.addEventListener("input", (e) => { if ((e.target as Element).getAttribute("data-act") === "nav-filter") paintNav(s); });
+  document.addEventListener("input", (e) => {
+    const t = e.target as HTMLInputElement;
+    if (t.getAttribute("data-act") === "nav-filter") paintNav(s);
+    if (t.getAttribute("data-act") === "live-size") {
+      const [low, high] = tileBounds(s);
+      s.tile = Math.min(high, Math.max(low, Number(t.value) || low));
+      store("desk", String(s.tile));
+      q('[data-keep="live"] .mh-desks')?.style.setProperty("--mh-desk-tile", s.tile + "px");
+      const box = q('[data-keep="live"]');
+      // The slider already shows the new size: record it, so the next refresh does not rebuild (and reload) the streams.
+      if (box) (box as unknown as { mhHtml?: string }).mhHtml = liveHtml(s);
+    }
+  });
   document.addEventListener("change", (e) => {
     const t = e.target as HTMLInputElement;
     if (t.getAttribute("name") === "mode") setAskMode(s, t.value);
+    if (t.getAttribute("data-act") === "live-toggle") {
+      s.live = t.checked;
+      store("live", t.checked ? "on" : "off");
+      renderPage(s);
+    }
     if (t.getAttribute("data-act") === "log-pick") window.location.hash = routeHref(s.place.host, "logs", t.value);
   });
   document.addEventListener("toggle", (e) => {
@@ -719,7 +893,7 @@ function wire(s: HomeState): void {
 }
 
 function setView(s: HomeState, f: Facts): void {
-  s.view = buildView(f, s.spec);
+  s.view = buildView(f, s.spec, window.location, s.boot.style);
   s.view.pins = stored<string>("pins") || s.view.pins;
 }
 
@@ -735,6 +909,7 @@ async function tick(s: HomeState): Promise<void> {
     const sample = sampleOf(s.last, s.facts.ts, s.view.host);
     if (sample) s.samples = s.samples.concat(sample).slice(-120);
     if (!s.last || s.facts.ts > s.last.t) s.last = { t: s.facts.ts, h: s.view.host };
+    selfLive(s);
     setStyle(s.boot, s.view.phone_max_px);
     // The first facts say which machine is which, so the chosen one can now open.
     if (first) go(s, s.place, false);
@@ -765,7 +940,10 @@ export function bootPortalHome(): void {
   const s: HomeState = {
     boot, view, facts: null, place, timer: 0, delivery: store("delivery") || "both", desktops: {}, pending: {},
     stats: null, config: null, swarm: null, spec: undefined, last: null, samples: [], recent: stored<Recent>("recent") || [], installPrompt: null,
+    mesh: {}, meshSamples: [], asking: false, live: null, tile: 0,
   };
+  const size = styleNum(s, "desk_tile_px") || 0, [low, high] = tileBounds(s);
+  s.tile = Math.min(high, Math.max(low, Number(store("desk")) || size));
   setStyle(boot, boot.phone_max_px);
   root.innerHTML = renderShell(view, place);
   if (embedded) [document.documentElement, q(".mh-shell")].forEach((el) => el?.setAttribute("data-embed", "true"));
@@ -782,7 +960,7 @@ export function bootPortalHome(): void {
   status.src = "/portal/status.js";
   status.onload = mountStatus;
   document.body.appendChild(status);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) void tick(s); });
+  document.addEventListener("visibilitychange", () => { watchDesks(s); if (!document.hidden) void tick(s); });
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).catch(() => undefined);
   void tick(s);
 }
