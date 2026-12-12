@@ -227,6 +227,9 @@ db_render_prefs = false
 apply = []
 groups = []
 keep = ["mios-editor"]
+owner_from_database = true
+owner_database_wait_s = 90
+owner_password_min_length = 8
 [accounts.new_person]
 allowed_verbs = ["web_search", "fetch_page"]
 max_permission = "read"
@@ -646,6 +649,17 @@ secret = ""
 discord_channel_default = ""
 discord_guild_default = ""
 config_max_body_bytes = 2097152
+[portal.terminal]
+heartbeat_s = 11
+dead_after_s = 35
+park_s = 1800
+replay_bytes = 262144
+max_parked = 3
+reconnect_min_ms = 400
+reconnect_max_ms = 16000
+redraw_ms = 350
+ws_ping_interval_s = 20
+ws_ping_timeout_s = 20
 [portal.status]
 snapshot_dir = "/run/mios/status"
 repo_root = "/"
