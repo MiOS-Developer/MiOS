@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4459,
-  "total_metadata_entries": 3788,
-  "total_hints": 3780,
-  "total_functions_indexed": 3086,
-  "total_related_links": 8142,
+  "total_files_scanned": 4460,
+  "total_metadata_entries": 3789,
+  "total_hints": 3781,
+  "total_functions_indexed": 3087,
+  "total_related_links": 8145,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -7064,6 +7064,19 @@
       ],
       "functions": [],
       "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "tests/powershell/PodmanPrereqFallback.Tests.ps1",
+      "hint": "Pester tests for build-mios.ps1 Install-MiosPrereqDirect -Cmd podman -- the Phase-0 fallback downloads and launches nothing and names the pinned [bootstrap.prereqs] Podman MSI; an AST gate requires a sha256 and Authenticode check before any Start-Process/msiexec of a downloaded file.",
+      "related": [
+        "build-mios.ps1",
+        "Get-MiOS.ps1 Install-MiosPodmanClient",
+        "usr/share/mios/mios.toml [bootstrap.prereqs]"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -33250,6 +33263,7 @@
       "functions": [
         "render",
         "ui_tokens",
+        "portal_glass_url",
         "panel_glass",
         "agent_glow",
         "motion_tokens",
