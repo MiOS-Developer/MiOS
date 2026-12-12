@@ -5794,14 +5794,19 @@ test_legibility_ratchet() {
     [[ "$got" == "$py0" ]] || _lr_fail "check_legibility_ratchet counted a sibling unit test as tooling ($py0 -> ${got:-none}): $_NEG_GATE_OUT"
     _lr_unplant "$pytest_probe"
     # ADR-0030: one planted file is charged to its domain AND the total.
-    local f0 fcap k abase="${ROOT}/automation/mios-negtest-bulk"
+    local f0 fcap k t0 t1 abase="${ROOT}/automation/mios-negtest-bulk"
+    _neg_gate check_legibility_ratchet || :    # fresh baseline: the last run still carried the sibling-test probe
     read -r f0 fcap < <(_lr_metric files.automation)
+    read -r t0 _ < <(_lr_metric tracked_files)
     [[ -n "$f0" && -n "$fcap" ]] || _lr_fail "check_legibility_ratchet printed no files.automation measurement: $_NEG_GATE_OUT"
     k=$(( fcap + hrf - f0 + 1 )); (( k > 0 )) || k=1
     _lr_plant_files "$abase" "$k" sh
     _neg_gate check_legibility_ratchet && { _lr_unplant_files "$abase" "$k" sh; _lr_fail "check_legibility_ratchet passed despite $k new files over the automation budget and its headroom"; }
-    [[ "$_NEG_GATE_OUT" == *"files.automation = $(( f0 + k )), over the floor"* && "$_NEG_GATE_OUT" == *"tracked_files = "*", over the floor"* ]] \
-        || { _lr_unplant_files "$abase" "$k" sh; _lr_fail "check_legibility_ratchet did not charge the planted files to their domain and the total: $_NEG_GATE_OUT"; }
+    # The total is charged too: it rises by exactly k (it is over its own floor only
+    # when the tree already sits at that floor, so "over" would test the tree, not the gate).
+    read -r t1 _ < <(_lr_metric tracked_files)
+    [[ "$_NEG_GATE_OUT" == *"files.automation = $(( f0 + k )), over the floor"* && -n "$t0" && "$t1" == "$(( t0 + k ))" ]] \
+        || { _lr_unplant_files "$abase" "$k" sh; _lr_fail "check_legibility_ratchet did not charge the planted files to their domain and the total ($t0 -> ${t1:-none}, k=$k): $_NEG_GATE_OUT"; }
     _lr_unplant_files "$abase" "$k" sh
 
     # task_3662: planted file in dependency domain is refused by files.dependency
