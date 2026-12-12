@@ -306,7 +306,9 @@ padding:var(--mh-pad-top) calc(var(--mh-pad-side) + var(--mh-safe-right)) calc(v
 .mh-area{fill:var(--c-link);opacity:var(--mh-area-mix)}
 .mh-banner{border:1px solid var(--mh-line);background:var(--mh-glass);border-radius:var(--mh-rad);padding:var(--mh-sp-6) var(--mh-sp-8);margin:0 0 var(--mh-sp-8);font-size:var(--mh-fs-md)}
 .mh-option{border-top:1px solid var(--mh-line);padding:var(--mh-sp-5) 0}
-.mh-option-head{display:flex;align-items:center;gap:var(--mh-sp-4)}
+.mh-option-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--mh-sp-2) var(--mh-sp-4)}
+.mh-option-head b{min-width:0;overflow-wrap:anywhere}
+.mh-option-head .mh-badge{flex:none;max-width:none}
 .mh-addrs{list-style:none;margin:var(--mh-sp-5) 0 0;padding:0;display:grid;gap:var(--mh-sp-3);font-size:var(--mh-fs-note)}
 .mh-addrs li{display:flex;flex-wrap:wrap;align-items:center;gap:var(--mh-sp-3) var(--mh-sp-5);min-width:0}
 .mh-addrs b{font-weight:400;color:var(--mh-dim);min-width:var(--mh-label-width);flex:none}

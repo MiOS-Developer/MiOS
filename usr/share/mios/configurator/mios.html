@@ -630,6 +630,7 @@ phone_max_px = 760
 hosts_show_offline = true
 mesh_stats = true
 live_desktops = true
+mesh_limits = [600, 120]
 nav = [
 { id = "home", label = "Home", services = ["searxng"] },
 { id = "chat", label = "AI chat", services = ["open_webui"] },
@@ -4791,6 +4792,7 @@ img_keep_n = 3
 max_rounds = 60
 theme = "colors"
 vision_fallback_allowed = true
+portal_glass = "svc:portal/portal/glass.css"
 [nanokvm.ai_mode.layout]
 background = "desktop"
 panes = ["chat", "controls"]
@@ -8370,6 +8372,7 @@ desk_tile_px = 360
 desk_tile_min_px = 220
 desk_tile_max_px = 960
 desk_aspect = "16 / 9"
+osk_label_fluid = 2.6
 warn_at_pct = 90
 bad_at_pct = 95
 [theme.cursor_windows]
@@ -10857,7 +10860,9 @@ padding:var(--mh-pad-top) calc(var(--mh-pad-side) + var(--mh-safe-right)) calc(v
 .mh-area{fill:var(--c-link);opacity:var(--mh-area-mix)}
 .mh-banner{border:1px solid var(--mh-line);background:var(--mh-glass);border-radius:var(--mh-rad);padding:var(--mh-sp-6) var(--mh-sp-8);margin:0 0 var(--mh-sp-8);font-size:var(--mh-fs-md)}
 .mh-option{border-top:1px solid var(--mh-line);padding:var(--mh-sp-5) 0}
-.mh-option-head{display:flex;align-items:center;gap:var(--mh-sp-4)}
+.mh-option-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--mh-sp-2) var(--mh-sp-4)}
+.mh-option-head b{min-width:0;overflow-wrap:anywhere}
+.mh-option-head .mh-badge{flex:none;max-width:none}
 .mh-addrs{list-style:none;margin:var(--mh-sp-5) 0 0;padding:0;display:grid;gap:var(--mh-sp-3);font-size:var(--mh-fs-note)}
 .mh-addrs li{display:flex;flex-wrap:wrap;align-items:center;gap:var(--mh-sp-3) var(--mh-sp-5);min-width:0}
 .mh-addrs b{font-weight:400;color:var(--mh-dim);min-width:var(--mh-label-width);flex:none}
@@ -11355,7 +11360,7 @@ function renderOverview(view      , samples           = [])         {
     : '<p class="mh-ok">' + dot("ok") + "This machine is running well.</p>";
   const card = (title        , body        , wide = "") => '<section class="mh-card' + wide + '"><h2>' + esc(title) + "</h2>" + body + "</section>";
   return '<div class="mh-grid wide">' + card("Health", health) +
-    card("Usage", meter("Memory", h.mem_used_pct, h.mem_used_pct != null ? h.mem_used_pct + "% of " + (h.mem_total_gb != null ? h.mem_total_gb + " GB" : "?") : "not known", l) +
+    card("Usage", meter("Memory", h.mem_used_pct, h.mem_used_pct != null ? h.mem_used_pct + "% of " + (h.mem_total_gb != null ? h.mem_total_gb + "\u00a0GB" : "?") : "not known", l) +
       (h.swap_used_pct ? meter("Swap", h.swap_used_pct, h.swap_used_pct + "%", l) : "") + meter("Load", null, h.load ? h.load.join(" ") + (h.cpu ? " on " + h.cpu + " CPUs" : "") : "not known", l)) +
     card("System information", kv("Name", view.self.label) + kv("Address", view.self.dns || view.self.address) + kv("Model", h.model) + kv("Processor", h.cpu_model) +
       kv("System", h.os) + kv("Kernel", h.kernel) + kv("Running for", fmtUptime(h.uptime_s))) +

@@ -1960,6 +1960,7 @@ phone_max_px       = 760    # at or below this viewport width the sidebar is a d
 hosts_show_offline = true   # offline mesh hosts stay listed, dimmed
 mesh_stats         = true   # Overview asks every online MiOS machine's Portal for its quick stats (GET /portal/home/stats, signed in there)
 live_desktops      = true   # Overview shows each machine's view-only browser desktop stream by default (the person can switch it off)
+mesh_limits        = [600, 120]  # [how long a browser may reuse the mesh stats preflight (Access-Control-Max-Age, s), history samples each chart keeps]
 # Sidebar order, labels and groups; each id is a page the Portal renders and the first one opens after signing in.
 # services = the [ports] keys of the web apps listed on that page, and only there (the rest are on "apps").
 # cockpit  = the page of that machine's Cockpit that goes deeper.
@@ -16381,6 +16382,7 @@ desk_tile_px        = 360     # a live desktop's column: the default the person'
 desk_tile_min_px    = 220     # ... and the slider's bounds
 desk_tile_max_px    = 960
 desk_aspect         = "16 / 9"    # a live desktop's frame shape before its stream sizes it
+osk_label_fluid     = 2.6     # the glass keyboard's named keys (Super, Ctrl, Fn): label size in % of the key row's width, at most fs_sm_px
 warn_at_pct         = 90      # a usage bar (memory, swap, a file system) warns from here
 bad_at_pct          = 95      # ... and is bad from here
 

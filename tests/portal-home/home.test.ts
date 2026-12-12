@@ -14,7 +14,7 @@ import { desktopOptions, filterDelivery, ideTiles, rdpFilename } from "../../usr
 import { appGroups, buildView, hostRows, laneRows, offReason, stubView } from "../../usr/lib/mios/ts/portal/view.ts";
 import { drawer, esc, MACHINE_PAGES, renderAccounts, renderApps, renderBlockedFrame, renderChart, renderChatOff, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderIdeTiles, renderJoin, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "../../usr/lib/mios/ts/portal/render.ts";
 import { homeCss, styleOf } from "../../usr/lib/mios/ts/portal/styles.ts";
-import { aggregate, answerState, embedHref, meshCss, nextLive, parseStats, renderLiveDesktops, renderMachineCard, renderMeshOverview, renderMeshStrip, selfStats, statsUrl, streamOf, STATS_OBJECT } from "../../usr/lib/mios/ts/portal/mesh.ts";
+import { aggregate, answerState, embedHref, gb, keepOf, meshCss, nextLive, renderBand, parseStats, renderLiveDesktops, renderMachineCard, renderMeshOverview, renderMeshStrip, selfStats, statsUrl, streamOf, STATS_OBJECT } from "../../usr/lib/mios/ts/portal/mesh.ts";
 import type { HostLive, MeshStats } from "../../usr/lib/mios/ts/portal/mesh.ts";
 import { glassCss } from "../../usr/lib/mios/ts/portal/styles.ts";
 import { limitsOf } from "../../usr/lib/mios/ts/portal/view.ts";
@@ -25,7 +25,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "../..");
 const FIX = join(ROOT, "tests/fixtures/portal-home");
 /** The vendor [theme.portal_style]: every size of the stylesheet. */
-const STYLE = styleOf(parseToml(readFileSync(join(ROOT, "usr/share/mios/mios.toml"), "utf8")).root);
+const VENDOR = parseToml(readFileSync(join(ROOT, "usr/share/mios/mios.toml"), "utf8")).root as Record<string, unknown>;
+const STYLE = styleOf(VENDOR);
 
 /** Overview with all machines and nothing asked yet. */
 function renderHosts(view: View): string {
@@ -879,10 +880,18 @@ test("both sides at the edges: this machine is never asked, thresholds without t
   // A machine that is up but asks for a sign-in warns; one that answers is ok.
   assert.match(renderMachineCard(b550, nextLive(undefined, "signin", null, 1), "", LIMITS), /<h3><span class="mh-dot warn"/);
   assert.match(renderMachineCard(b550, answered({ cpu: 4, failed: 0 }), "", LIMITS), /<h3><span class="mh-dot ok"/);
-  // The history of one machine is bounded.
-  let l: HostLive | undefined;
-  for (let i = 0; i < 300; i++) l = nextLive(l, "ok", { cpu: 4, ts: i * 10, cpu_ticks: [i * 10, i * 100] }, i * 10);
-  assert.ok(l!.samples.length > 100 && l!.samples.length <= 120, "kept: " + l!.samples.length);
+  // The history of one machine is bounded by [portal.home].mesh_limits[1], not a literal.
+  const keep = Number((VENDOR.portal as { home: { mesh_limits: { raw: string }[] } }).home.mesh_limits[1].raw);
+  const run = (n: number | undefined) => {
+    let l: HostLive | undefined;
+    for (let i = 0; i < 300; i++) l = nextLive(l, "ok", { cpu: 4, ts: i * 10, cpu_ticks: [i * 10, i * 100] }, i * 10, n);
+    return l!.samples.length;
+  };
+  assert.ok(keep >= 2 && keep < 299, "the vendor keeps a bounded history: " + keep);
+  assert.equal(run(keep), keep);
+  assert.equal(run(7), 7, "a changed SSOT value is what is kept");
+  for (const bad of [undefined, 1, 0, -5, 2.5, NaN]) assert.equal(run(bad), 2, "a missing or bad value keeps the two a line needs: " + bad);
+  assert.equal(keepOf(keep), keep);
   // This machine's Usage card follows bad_at_pct, not a literal.
   const f = facts();
   f.probes.host.mem_used_pct = 92;
@@ -890,4 +899,94 @@ test("both sides at the edges: this machine is never asked, thresholds without t
   assert.match(usage({ ...STYLE, warn_at_pct: 80, bad_at_pct: 91 }), /<div class="mh-meter bad"><b>Memory/);
   assert.match(usage({ ...STYLE, warn_at_pct: 90, bad_at_pct: 95 }), /<div class="mh-meter warn"><b>Memory/);
   assert.match(usage({ ...STYLE, warn_at_pct: 93, bad_at_pct: 99 }), /<div class="mh-meter"><b>Memory/);
+});
+
+// ---------------------------------------------------------------- wave 2: phone option heads, ultrawide grids, figures
+
+/** The mesh's figures for these totals, with no history. */
+function renderBandOf(t: Parameters<typeof renderBand>[0]): string {
+  return renderBand(t, [], LIMITS);
+}
+
+/** The body of one rule of a sheet: rule(css, ".a{") -> "x:y;z:w". */
+function rule(css: string, head: string): string {
+  const at = css.indexOf(head);
+  assert.ok(at >= 0, "no rule " + head);
+  return css.slice(at + head.length, css.indexOf("}", at));
+}
+
+test("positive: a desktop option's head wraps, so its default badge moves to the next line whole on a phone", () => {
+  const css = homeCss(760, undefined, STYLE);
+  assert.match(rule(css, ".mh-option-head{"), /display:flex;flex-wrap:wrap/);
+  assert.match(rule(css, ".mh-option-head .mh-badge{"), /flex:none;max-width:none/);
+  assert.match(rule(css, ".mh-option-head b{"), /min-width:0;overflow-wrap:anywhere/);
+  const html = renderDesktopOptions([{ id: "a", label: "guacamole-browser-remote-desktop", group: "GNOME", transport: "x", note: "", warning: "", isDefault: true, actions: [], addresses: [] }] as unknown as Parameters<typeof renderDesktopOptions>[0], "ok", "");
+  assert.match(html, /<div class="mh-option-head"><span class="mh-dot ok"[^>]*><\/span><b>guacamole-browser-remote-desktop<\/b><span class="mh-badge ok">default<\/span><\/div>/);
+});
+
+test("negative: other badges still clip their text, and the option head is not a single nowrap line", () => {
+  const css = homeCss(760, undefined, STYLE);
+  assert.match(rule(css, ".mh-badge{"), /max-width:100%;overflow:hidden;text-overflow:ellipsis/);
+  assert.doesNotMatch(rule(css, ".mh-option-head{"), /nowrap/);
+});
+
+test("positive: the Overview's grids fit their columns to the cards they hold (auto-fit, SSOT minimums)", () => {
+  const css = meshCss(STYLE);
+  assert.match(rule(css, ".mh-machines{"), /grid-template-columns:repeat\(auto-fit,minmax\(min\(100%,var\(--mh-card-min\)\),1fr\)\)/);
+  assert.match(rule(css, ".mh-desks{"), /grid-template-columns:repeat\(auto-fit,minmax\(min\(100%,var\(--mh-desk-tile\)\),1fr\)\)/);
+  assert.match(rule(css, ".mh-band{"), /grid-template-columns:repeat\(auto-fit,minmax\(min\(100%,var\(--mh-stat-min\)\),1fr\)\)/);
+});
+
+test("negative: no Overview grid leaves empty columns (auto-fill) or a literal minimum", () => {
+  const css = meshCss(STYLE);
+  assert.doesNotMatch(css, /auto-fill/);
+  assert.doesNotMatch(css, /minmax\(min\(100%,\d/);
+});
+
+test("positive: a size and its unit stay together (no-break space) and the figure wraps only between words", () => {
+  assert.equal(gb(93.9), "93.9 GB");
+  const t = { online: 2, total: 2, reporting: 2, cpus: 8, cpuAvg: 10, cpuPeak: 12, peakHost: "b550", memUsedGb: 45.4, memTotalGb: 93.9, disksWarn: 0, failed: 0, running: 1, containers: 1, desktops: 0 };
+  const html = renderBandOf(t);
+  assert.match(html, /<span class="mh-fig">45\.4 GB<small> of 93\.9 GB<\/small><\/span>/);
+  assert.match(rule(meshCss(STYLE), ".mh-fig{"), /font-variant-numeric:tabular-nums;overflow-wrap:break-word/);
+});
+
+test("negative: no plain space splits a memory figure from its unit, and figures never break inside a word", () => {
+  const html = renderBandOf({ online: 1, total: 1, reporting: 1, cpus: 4, cpuAvg: 5, cpuPeak: 5, peakHost: "a", memUsedGb: 45.4, memTotalGb: 93.9, disksWarn: 0, failed: 0, running: 0, containers: 0, desktops: 0 });
+  assert.doesNotMatch(html, /\d GB/);
+  assert.doesNotMatch(rule(meshCss(STYLE), ".mh-fig{"), /anywhere/);
+});
+
+test("positive: this machine's Usage card keeps its memory size and unit together", () => {
+  const f = facts();
+  f.probes.host.mem_used_pct = 40;
+  f.probes.host.mem_total_gb = 93.9;
+  assert.match(renderOverview(buildView(f)), /40% of 93\.9 GB/);
+});
+
+test("negative: no plain space splits the Usage card's memory size from its unit", () => {
+  const f = facts();
+  f.probes.host.mem_used_pct = 40;
+  f.probes.host.mem_total_gb = 93.9;
+  assert.doesNotMatch(renderOverview(buildView(f)), /93\.9 GB/);
+});
+
+test("positive: every history the page keeps is cut by keepOf([portal.home].mesh_limits[1]))", () => {
+  const app = readFileSync(join(ROOT, "usr/lib/mios/ts/portal/app.ts"), "utf8");
+  const cuts = app.match(/\.slice\(-[^)]*\)?\)/g) || [];
+  assert.ok(cuts.length >= 2, "the page's own and the mesh's history: " + cuts);
+  for (const c of cuts) assert.match(c, /^\.slice\(-(keep|keepOf\(s\.facts\.ssot\.home\.history_samples\))\)$/, c);
+  const calls = app.match(/nextLive\([^;]*\);/g) || [];
+  assert.equal(calls.filter((c) => !/, null, now\);$/.test(c)).length, 2, "an answer and this machine's own figures");
+  for (const call of calls) {
+    if (!/, null, now\);$/.test(call)) assert.match(call, /, (keep|keepOf\([^)]*\))\);$/, "an answer keeps the SSOT's history: " + call);
+  }
+});
+
+test("negative: no literal sample cap is left in the page or the Overview", () => {
+  for (const f of ["app.ts", "mesh.ts"]) {
+    const src = readFileSync(join(ROOT, "usr/lib/mios/ts/portal", f), "utf8");
+    assert.doesNotMatch(src, /\.slice\(-\d/, f);
+    assert.doesNotMatch(src, /SAMPLES_MAX/, f);
+  }
 });
