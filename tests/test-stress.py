@@ -1216,7 +1216,7 @@ class es593_TestEmpiricalStressT593T602(unittest.TestCase):
 # ======================================================================
 # from tests/test-stress.py
 # ======================================================================
-# Tests boundary conditions across worktrees, async HTTPX, Libei input, PostgreSQL autovacuum, and hardware watchdogs.
+# Tests boundary conditions across worktrees, async HTTPX, Libei input, and PostgreSQL autovacuum.
 import unittest
 import sys
 import os
@@ -1232,7 +1232,6 @@ from mios_worktree import AgentWorktreeManager
 from mios_httpx import MiOSAsyncHTTPTransport
 from libei_input import LibeiInputInjector
 from pg_vacuum_tuner import PGVacuumTuner
-from watchdog_manager import HardwareWatchdogManager
 
 class es603_TestEmpiricalStressT603T612(unittest.TestCase):
     def setUp(self):
@@ -1272,13 +1271,6 @@ class es603_TestEmpiricalStressT603T612(unittest.TestCase):
         self.assertIn("autovacuum_max_workers = 8", conf)
         self.assertIn("wal_compression = 'zstd'", conf)
 
-    # --- 5. Watchdog Stress Tests ---
-    def test_watchdog_timeout_ordering_invariants(self):
-        """Stress: RebootWatchdogSec must always exceed RuntimeWatchdogSec."""
-        mgr = HardwareWatchdogManager(runtime_watchdog_sec=30, reboot_watchdog_sec=60, dry_run=True)
-        conf = mgr.render_systemd_conf()
-        self.assertIn("RuntimeWatchdogSec=30s", conf)
-        self.assertIn("RebootWatchdogSec=60s", conf)
 
 
 # ======================================================================

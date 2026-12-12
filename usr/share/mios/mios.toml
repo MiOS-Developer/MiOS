@@ -24604,7 +24604,6 @@ unit = [
     "tests/test-agent-worktree.py",
     "tests/test-httpx-transport.py",
     "tests/test-libei-input.py",
-    "tests/test-watchdog.py",
     "tests/test-wireplumber-audio.py",
     "tests/test-git-ops.py",
     "tests/test-iommu-validator.py",

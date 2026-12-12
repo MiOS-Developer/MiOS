@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4510,
-  "total_metadata_entries": 3835,
-  "total_hints": 3827,
-  "total_functions_indexed": 3197,
-  "total_related_links": 8367,
+  "total_files_scanned": 4500,
+  "total_metadata_entries": 3825,
+  "total_hints": 3817,
+  "total_functions_indexed": 3184,
+  "total_related_links": 8338,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -5281,8 +5281,7 @@
         "src/mios-rs/mios-node/src/exec.rs",
         "usr/libexec/mios/node/hardware.py",
         "usr/libexec/mios/node/wasm_sandbox.py",
-        "src/mios-rs/mios-node/src/node.rs",
-        "usr/libexec/mios/node/watchdog.py"
+        "src/mios-rs/mios-node/src/node.rs"
       ],
       "functions": [],
       "doc": null,
@@ -6251,6 +6250,20 @@
       "hint": "miosd shaderglass zip: a minimal, bounded ZIP reader (central directory, stored and deflate members, CRC-32 checked) for the ShaderGlass release archive; only named root members are ever read.",
       "related": [
         "src/mios-rs/miosd/src/shaderglass/release.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/shell_watchdog.rs",
+      "hint": "`miosd shell-watchdog serve`: restarts the desktop shell (mios-shell.service, Quickshell) when its event loop hangs. The shell owns org.freedesktop.Notifications, so a GetServerInformation call that times out [desktop.shell_watchdog].failures times in a row means the HUD is frozen while the compositor still runs. Settings come from mios.toml.",
+      "related": [
+        "usr/share/mios/mios.toml [desktop.shell_watchdog]",
+        "usr/lib/systemd/user/mios-shell-watchdog.service",
+        "usr/lib/systemd/user/mios-shell.service",
+        "usr/share/mios/quickshell/Config.qml"
       ],
       "functions": [],
       "doc": null,
@@ -11027,7 +11040,7 @@
     },
     {
       "path": "tests/test-node.py",
-      "hint": "Consolidated WS-NODE edge-mesh suite: CRDT/GC, cgroups pinning, watchdog, Wasm sandbox+hardware, BLE bootstrap, buffer pool, capabilities, discovery, overlay, scheduler, wire codec, mesh logs, M1/M2 adversarial.",
+      "hint": "Consolidated WS-NODE edge-mesh suite: CRDT/GC, cgroups pinning, Wasm sandbox+hardware, BLE bootstrap, buffer pool, capabilities, discovery, overlay, scheduler, wire codec, mesh logs, M1/M2 adversarial.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -13094,15 +13107,6 @@
       ],
       "functions": [],
       "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tests/test-watchdog.py",
-      "hint": "Unit tests for MiOS hardware watchdog driver configurator.",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/tests.md",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -24984,24 +24988,6 @@
       "has_shebang": true
     },
     {
-      "path": "usr/lib/mios/test_mios_owner_password.py",
-      "hint": "Tests for mios-owner-password: a locked owner login takes the login database's hash, a set password is never changed, a missing or wrong owner row waits, the hash only travels on stdin; and the build no longer bakes a password.",
-      "related": [
-        "usr/libexec/mios/mios-owner-password",
-        "automation/11-user.sh",
-        "Containerfile",
-        "Justfile",
-        "usr/libexec/mios/mios-build-driver"
-      ],
-      "functions": [
-        "OwnerPasswordTest",
-        "BuildBakesNoPasswordTest"
-      ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "usr/lib/mios/test_mios_owui_accounts.py",
       "hint": "Tests that Open WebUI's accounts follow the MiOS accounts: the owner's account from before becomes user@localhost with all its chats, every person gets an account, admin only when MiOS says so, others are made pending and lose nothing, a copy of webui.db comes first, and nothing changes while MiOS does not know its people.",
       "related": [
@@ -27380,46 +27366,6 @@
         "usr/share/mios/mios.toml [identity]",
         "tools/native/mios-unit-gen (operator-identity)",
         "usr/share/doc/mios/guides/deploy.md"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/lib/systemd/system/mios-owner-password-console.service",
-      "hint": "On a desktop (graphical.target) that has no login database, asks at the console (tty1) for the owner's password before the desktop starts; it waits [accounts].owner_database_wait_s for the database first and exits at once when the owner's login already has a password.",
-      "related": [
-        "/usr/libexec/mios/mios-owner-password",
-        "mios-owner-password.service",
-        "/usr/share/mios/mios.toml [accounts]"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/lib/systemd/system/mios-owner-password.service",
-      "hint": "Oneshot that gives the owner's locked login (UID 1000) its password from the shared login database, because an image bakes none; it never changes a password that is already set.",
-      "related": [
-        "/usr/libexec/mios/mios-owner-password",
-        "mios-owner-password.timer",
-        "mios-owner-password-console.service",
-        "mios-pgvector.service",
-        "/usr/share/mios/mios.toml [accounts]"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/lib/systemd/system/mios-owner-password.timer",
-      "hint": "systemd timer that re-runs mios-owner-password.service, so a machine that joins the mesh after its first boot takes the owner's password from the login database within one interval.",
-      "related": [
-        "/usr/lib/systemd/system/mios-owner-password.service",
-        "/usr/libexec/mios/mios-owner-password"
       ],
       "functions": [],
       "doc": null,
@@ -29962,18 +29908,6 @@
       "has_shebang": true
     },
     {
-      "path": "usr/libexec/mios/ai/vram-watchdog.py",
-      "hint": "Per-lane VRAM watermark monitor and emergency KV-cache eviction daemon.",
-      "related": [
-        "tests/test-ai.py",
-        "usr/share/doc/mios/manual/ch11-heavy-gpu-lanes-and-sglang-vllm.md"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "usr/libexec/mios/ai/vram_swap.py",
       "hint": "Dynamic VRAM layer swapping and LRU KV-cache paging manager for llama-swap (task_573, task_574).",
       "related": [
@@ -30923,18 +30857,6 @@
       "has_shebang": true
     },
     {
-      "path": "usr/libexec/mios/hw/gpu_thermal_watchdog.py",
-      "hint": "GPU thermal, junction temperature, and clock frequency watchdog for MiOS.",
-      "related": [
-        "usr/libexec/mios/hw/gpu_thermal_watchdog.py",
-        "tests/test-hw.py"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "usr/libexec/mios/hw/inventory_monitor.py",
       "hint": "In-kernel udev netlink hardware change monitor and PostgreSQL hardware inventory recorder.",
       "related": [
@@ -31013,15 +30935,6 @@
         "tests/test-hw.py",
         "/etc/udev/rules.d/98-usb-overcurrent.rules"
       ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "usr/libexec/mios/hw/watchdog_manager.py",
-      "hint": "Tiered hardware watchdog driver configurator and systemd watchdog integration for MiOS.",
-      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -33998,31 +33911,6 @@
       "has_shebang": true
     },
     {
-      "path": "usr/libexec/mios/mios-owner-password",
-      "hint": "Gives the owner's login (UID 1000) its password at runtime, because an image bakes none: on the first join it takes the owner's hash from the shared login database; a machine with no login database can ask at its own console. It only ever fills a locked login and never changes a password that is already set.",
-      "related": [
-        "automation/11-user.sh",
-        "usr/lib/mios/mios_access.py",
-        "usr/libexec/mios/mios-account-sync",
-        "mios-owner-password.service",
-        "mios-owner-password.timer",
-        "mios-owner-password-console.service",
-        "usr/share/mios/mios.toml [accounts]"
-      ],
-      "functions": [
-        "shadow_field",
-        "needs_password",
-        "owner_row",
-        "plan",
-        "give",
-        "ask",
-        "main"
-      ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "usr/libexec/mios/mios-owui-accounts",
       "hint": "Makes Open WebUI's accounts follow the MiOS accounts on this machine: the people in PostgreSQL and the owner, each <name>@[owui.accounts].email_domain, admin only when MiOS says so; the owner's account from before becomes the owner's with its chats; a copy of webui.db first.",
       "related": [
@@ -34798,25 +34686,6 @@
         "do_list",
         "do_kill",
         "main"
-      ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "usr/libexec/mios/mios-shell-watchdog",
-      "hint": "Restarts the desktop shell (mios-shell.service, Quickshell) when its event loop hangs: the shell owns org.freedesktop.Notifications, so a GetServerInformation call that times out [desktop.shell_watchdog].failures times in a row means the HUD is frozen while the compositor still runs. Settings come from mios.toml.",
-      "related": [
-        "usr/share/mios/mios.toml [desktop.shell_watchdog]",
-        "usr/lib/systemd/user/mios-shell-watchdog.service",
-        "usr/lib/systemd/user/mios-shell.service",
-        "usr/share/mios/quickshell/Config.qml"
-      ],
-      "functions": [
-        "_get",
-        "_probe",
-        "_shell_pid",
-        "_owner_pid"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -36094,18 +35963,6 @@
         "src/mios-rs/mios-node/src/exec.rs",
         "tests/test-node.py",
         "usr/share/doc/mios/adr/0020-edge-node-mesh-protocol-and-dual-tier-execution.md"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "usr/libexec/mios/node/watchdog.py",
-      "hint": "Hardware watchdog timer integration (/dev/watchdog) with safe 'V' magic close.",
-      "related": [
-        "src/mios-rs/mios-node/src/device.rs",
-        "tests/test-node.py"
       ],
       "functions": [],
       "doc": null,

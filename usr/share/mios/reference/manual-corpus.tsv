@@ -18319,7 +18319,6 @@ tests/test-wallpaper-service.py	110	110	1	3	522c73a6e380	STAY	inline-scoped		0		
 tests/test-wallpaper-service.py	111	111	1	3	decf602283c6	STAY	inline-scoped		0				0
 tests/test-wallpaper-service.py	112	112	1	2	996e84c8a89c	STAY	inline-scoped		0				0
 tests/test-wallpaper-service.py	114	114	1	11	23affe3f7a6b	STAY	local-scoped		0				0
-tests/test-watchdog.py	1	3	3	13	75aeff092fce	STAY	ai-header		0				0
 tests/test-webhook-receiver.py	1	3	3	18	8657bdf92f22	STAY	ai-header		0				0
 tests/test-webhook-receiver.py	25	25	1	8	d9a0f087d9fa	STAY	local-scoped		0				0
 tests/test-webhook-receiver.py	39	39	1	7	33448e3b43ed	STAY	local-scoped		0				0
@@ -34525,11 +34524,6 @@ usr/libexec/mios/ai/visual-rag.py	1	3	3	18	3a3b77656e9d	STAY	ai-header		0				0
 usr/libexec/mios/ai/visual-rag.py	4	7	3	19	41e50a436a13	STAY	midsize-why		0				0
 usr/libexec/mios/ai/visual-rag.py	17	17	1	9	efee21144e82	STAY	local-scoped		0				0
 usr/libexec/mios/ai/visual-rag.py	23	23	1	8	b6bcecbef4dc	STAY	local-scoped		0				0
-usr/libexec/mios/ai/vram-watchdog.py	1	3	3	15	b26692104696	STAY	ai-header		0				0
-usr/libexec/mios/ai/vram-watchdog.py	4	7	3	22	3f5a7001d8c4	STAY	midsize-why		0				0
-usr/libexec/mios/ai/vram-watchdog.py	16	16	1	8	67510d064550	STAY	local-scoped		0				0
-usr/libexec/mios/ai/vram-watchdog.py	22	22	1	8	22b9e12fdacf	STAY	local-scoped		0				0
-usr/libexec/mios/ai/vram-watchdog.py	30	30	1	9	97814413c38a	STAY	local-scoped		0				0
 usr/libexec/mios/ai/vram_swap.py	1	3	3	20	6b532bfcdbe2	STAY	ai-header		0				0
 usr/libexec/mios/ai/vram_swap.py	4	9	5	45	ab037aed537a	STAY	midsize-why		0				0
 usr/libexec/mios/ai/vram_swap.py	25	25	1	9	b898d6bf95b2	STAY	inline-scoped		0				0
@@ -35422,35 +35416,6 @@ usr/libexec/mios/hw/gpu_slice.py	85	85	1	4	3fbb9414b8b5	STAY	local-scoped		0				
 usr/libexec/mios/hw/gpu_slice.py	122	122	1	9	baefc7d5167c	STAY	local-scoped		0				0
 usr/libexec/mios/hw/gpu_slice.py	189	189	1	7	e51f03741c8a	STAY	local-scoped		0				0
 usr/libexec/mios/hw/gpu_slice.py	197	197	1	5	6f07b1a15f78	STAY	local-scoped		0				0
-usr/libexec/mios/hw/gpu_thermal_watchdog.py	1	3	3	16	e540eae4edc5	STAY	ai-header		0				0
-usr/libexec/mios/hw/gpu_thermal_watchdog.py	4	11	7	44	0ddf929795a7	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/hw.md	mios-src:0ddf929795a7	44	0
-usr/libexec/mios/hw/gpu_thermal_watchdog.py	34	34	1	9	e4a3bbb22d7e	STAY	local-scoped		0				0
-usr/libexec/mios/hw/gpu_thermal_watchdog.py	64	64	1	10	b111837aa69b	STAY	local-scoped		0				0
-usr/libexec/mios/hw/gpu_thermal_watchdog.py	84	84	1	12	46182103aad9	STAY	local-scoped		0				0
-usr/libexec/mios/hw/gpu_thermal_watchdog.py	97	97	1	5	50ef24eef8c1	STAY	local-scoped		0				0
-usr/libexec/mios/hw/gpu_thermal_watchdog.py	102	102	1	14	ada7a938177a	STAY	local-scoped		0				0
-usr/libexec/mios/hw/gpu_thermal_watchdog.py	114	114	1	6	d7a213a314ff	STAY	local-scoped		0				0
-usr/libexec/mios/hw/gpu_thermal_watchdog.py	125	125	1	6	3bbebe581964	STAY	local-scoped		0				0
-usr/libexec/mios/hw/gpu_thermal_watchdog.py	138	138	1	10	665ada5ebc5f	STAY	local-scoped		0				0
-usr/libexec/mios/hw/gpu_thermal_watchdog.py	141	141	1	6	00b69196f6ed	STAY	local-scoped		0				0
-usr/libexec/mios/hw/gpu_thermal_watchdog.py	154	154	1	13	85f6d825d220	STAY	local-scoped		0				0
-usr/libexec/mios/hw/gpu_thermal_watchdog.py	163	163	1	7	39b6dbd7f1cb	STAY	local-scoped		0				0
-usr/libexec/mios/hw/gpu_thermal_watchdog.py	171	171	1	2	fcc75807de89	STAY	inline-scoped		0				0
-usr/libexec/mios/hw/gpu_thermal_watchdog.py	186	186	1	10	1a4e6de18941	STAY	local-scoped		0				0
-usr/libexec/mios/hw/gpu_thermal_watchdog.py	189	189	1	4	0e891535284d	STAY	local-scoped		0				0
-usr/libexec/mios/hw/gpu_thermal_watchdog.py	213	213	1	2	a29876e513fb	STAY	local-scoped		0				0
-usr/libexec/mios/hw/gpu_thermal_watchdog.py	242	242	1	7	cd08da40c2b3	STAY	local-scoped		0				0
-usr/libexec/mios/hw/gpu_thermal_watchdog.py	272	272	1	7	329dcf5b46a9	STAY	local-scoped		0				0
-usr/libexec/mios/hw/gpu_thermal_watchdog.py	279	284	6	28	29ec5a44792e	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/hw.md	mios-src:29ec5a44792e	28	0
-usr/libexec/mios/hw/gpu_thermal_watchdog.py	285	289	5	30	f286a03dc063	STAY	midsize-why		0				0
-usr/libexec/mios/hw/gpu_thermal_watchdog.py	303	303	1	12	29b473b8842f	STAY	local-scoped		0				0
-usr/libexec/mios/hw/gpu_thermal_watchdog.py	308	308	1	9	1165737d3d12	STAY	local-scoped		0				0
-usr/libexec/mios/hw/gpu_thermal_watchdog.py	309	309	1	7	eb9732787232	STAY	local-scoped		0				0
-usr/libexec/mios/hw/gpu_thermal_watchdog.py	312	312	1	2	583c2062a095	STAY	inline-scoped		0				0
-usr/libexec/mios/hw/gpu_thermal_watchdog.py	318	318	1	8	aa7f62e385f9	STAY	local-scoped		0				0
-usr/libexec/mios/hw/gpu_thermal_watchdog.py	328	328	1	10	c3ffd70dd8e8	STAY	local-scoped		0				0
-usr/libexec/mios/hw/gpu_thermal_watchdog.py	361	361	1	5	481ae1056ffa	STAY	local-scoped		0				0
-usr/libexec/mios/hw/gpu_thermal_watchdog.py	430	430	1	5	f4ef53d96280	STAY	local-scoped		0				0
 usr/libexec/mios/hw/inventory_monitor.py	1	3	3	17	fd94b4683698	STAY	ai-header		0				0
 usr/libexec/mios/hw/inventory_monitor.py	4	9	5	35	0edb67823309	STAY	midsize-why		0				0
 usr/libexec/mios/hw/inventory_monitor.py	33	33	1	9	b83d5bc68a79	STAY	local-scoped		0				0
@@ -35571,11 +35536,6 @@ usr/libexec/mios/hw/usb_surge.py	36	36	1	10	4263d5504f10	STAY	local-scoped		0			
 usr/libexec/mios/hw/usb_surge.py	43	43	1	10	56be115ba5ee	STAY	local-scoped		0				0
 usr/libexec/mios/hw/usb_surge.py	46	46	1	6	c1885fc2f97b	STAY	local-scoped		0				0
 usr/libexec/mios/hw/usb_surge.py	47	47	1	3	f7356360af54	STAY	inline-scoped		0				0
-usr/libexec/mios/hw/watchdog_manager.py	1	2	2	14	38cea833f151	STAY	ai-header		0				0
-usr/libexec/mios/hw/watchdog_manager.py	19	19	1	12	8e97c0ccae0c	STAY	local-scoped		0				0
-usr/libexec/mios/hw/watchdog_manager.py	36	36	1	9	8513d58b8a23	STAY	local-scoped		0				0
-usr/libexec/mios/hw/watchdog_manager.py	54	54	1	5	c25f513817bd	STAY	local-scoped		0				0
-usr/libexec/mios/hw/watchdog_manager.py	67	67	1	4	8dc7fbd2c9e8	STAY	local-scoped		0				0
 usr/libexec/mios/install-ai-clis.sh	1	4	4	17	4ec1e8676fdd	STAY	ai-header		0				0
 usr/libexec/mios/install-ai-clis.sh	26	26	1	1	111c0070b618	STAY	inline-scoped		0				0
 usr/libexec/mios/install-nvidia-wsl-userland.sh	1	3	3	14	72493bba8652	STAY	ai-header		0				0
@@ -39527,14 +39487,6 @@ usr/libexec/mios/node/wasm_sandbox.py	154	154	1	4	aca3db385a91	STAY	local-scoped
 usr/libexec/mios/node/wasm_sandbox.py	166	166	1	4	01fe121697aa	STAY	local-scoped		0				0
 usr/libexec/mios/node/wasm_sandbox.py	179	179	1	5	96960faaac99	STAY	local-scoped		0				0
 usr/libexec/mios/node/wasm_sandbox.py	182	182	1	7	afa2e374b351	STAY	local-scoped		0				0
-usr/libexec/mios/node/watchdog.py	1	3	3	16	ec2e13452f23	STAY	ai-header		0				0
-usr/libexec/mios/node/watchdog.py	4	7	3	16	b194622f521a	STAY	midsize-why		0				0
-usr/libexec/mios/node/watchdog.py	16	16	1	6	5456ef5ac0cd	STAY	local-scoped		0				0
-usr/libexec/mios/node/watchdog.py	33	33	1	4	1cdfee7e619c	STAY	local-scoped		0				0
-usr/libexec/mios/node/watchdog.py	57	57	1	7	acab7a749b63	STAY	local-scoped		0				0
-usr/libexec/mios/node/watchdog.py	89	89	1	10	dcd1271ca869	STAY	local-scoped		0				0
-usr/libexec/mios/node/watchdog.py	103	103	1	8	53a8d676131b	STAY	local-scoped		0				0
-usr/libexec/mios/node/watchdog.py	147	147	1	8	84ea9b0ba4ed	STAY	local-scoped		0				0
 usr/libexec/mios/node/wire.py	1	4	4	23	bcf0c564d006	STAY	ai-header		0				0
 usr/libexec/mios/node/wire.py	5	15	10	50	42584fd7eced	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/node.md	mios-src:c20a378cf0d7	50	0
 usr/libexec/mios/node/wire.py	26	26	1	1	e7d6af81d330	DROP	banner		0				0
