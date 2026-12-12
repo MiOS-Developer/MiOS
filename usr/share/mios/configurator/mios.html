@@ -70,8 +70,8 @@ upstream_license = "AGPL-3.0-only"
 replacement = "devpod"
 replacement_license = "MPL-2.0"
 [security.credential_literals]
-max_literals = 2
-grandfathered = ["usr/lib/systemd/system/mios-ha-bootstrap.service:HA_PASSWORD=mios", "usr/share/containers/systemd/mios-open-webui.container:RAG_OPENAI_API_KEY=sk-noop"]
+max_literals = 1
+grandfathered = ["usr/share/containers/systemd/mios-open-webui.container:RAG_OPENAI_API_KEY=sk-noop"]
 [security.redact]
 enable = true
 fail_closed = true

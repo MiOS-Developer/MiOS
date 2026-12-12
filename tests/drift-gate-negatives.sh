@@ -5030,11 +5030,25 @@ test_credential_literals() {
     printf 'Environment=NEGATIVE_TEST_SECRET_KEY=hunter2\n' >> "$unit"
     _neg_gate check_credential_literals && die "check_credential_literals passed despite a new baked-in credential"
     cp "$backup" "$unit"
-    local pg="${ROOT}/usr/share/containers/systemd/mios-pgvector.container"
+    # A changed value on a key the register still pins. The pgvector literal this
+    # case used to rewrite is gone from the unit, so the sed matched nothing and
+    # the case went red on a clean tree; it now targets the live register entry,
+    # and a sed that matches nothing is a stale fixture, not a pass.
+    local pg="${ROOT}/usr/share/containers/systemd/mios-open-webui.container"
     local pgbak; pgbak="$(mktemp)"; cp "$pg" "$pgbak"
-    sed -i 's/^Environment=POSTGRES_PASSWORD=mios$/Environment=POSTGRES_PASSWORD=NOT-A-REAL-PASSWORD-negative-test/' "$pg"
+    sed -i 's/^Environment=RAG_OPENAI_API_KEY=sk-noop$/Environment=RAG_OPENAI_API_KEY=NOT-A-REAL-KEY-negative-test/' "$pg"
+    grep -qx 'Environment=RAG_OPENAI_API_KEY=NOT-A-REAL-KEY-negative-test' "$pg" || { cp "$pgbak" "$pg"; rm -f "$backup" "$pgbak"; die "grandfathered-key plant did not apply; fixture is stale"; }
     _neg_gate check_credential_literals && { cp "$pgbak" "$pg"; rm -f "$backup" "$pgbak"; die "check_credential_literals passed with a real password on a grandfathered key"; }
     cp "$pgbak" "$pg"; rm -f "$pgbak"
+    # The hacluster password comes from /etc/mios/secrets.env; its old literal
+    # default is off the register, so putting it back must fail and name it.
+    local ha="${ROOT}/usr/lib/systemd/system/mios-ha-bootstrap.service"
+    local habak; habak="$(mktemp)"; cp "$ha" "$habak"
+    sed -i 's|^EnvironmentFile=/etc/mios/secrets.env$|&\nEnvironment=HA_PASSWORD=mios|' "$ha"
+    grep -qx 'Environment=HA_PASSWORD=mios' "$ha" || { cp "$habak" "$ha"; rm -f "$backup" "$habak"; die "HA_PASSWORD plant did not apply; fixture is stale"; }
+    _neg_gate check_credential_literals && { cp "$habak" "$ha"; rm -f "$backup" "$habak"; die "check_credential_literals passed with a literal HA_PASSWORD back in mios-ha-bootstrap.service"; }
+    grep -Fq 'mios-ha-bootstrap.service:HA_PASSWORD=mios' <<<"$_NEG_GATE_OUT" || { cp "$habak" "$ha"; rm -f "$backup" "$habak"; die "check_credential_literals failed without naming the planted HA_PASSWORD literal"; }
+    cp "$habak" "$ha"; rm -f "$habak"
     _neg_gate check_credential_literals || { rm -f "$backup"; die "check_credential_literals failed after restoration"; }
     rm -f "$backup"
     log "check_credential_literals negative test passed"
