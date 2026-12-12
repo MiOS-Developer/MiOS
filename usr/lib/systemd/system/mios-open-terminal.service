@@ -6,8 +6,8 @@ After=network.target
 # User= is the operator account; its identity projection must exist first.
 Requires=mios-operator-identity.service
 ConditionPathExists=/etc/mios/open-terminal/api.key
-ConditionPathIsExecutable=/usr/lib/mios/open-terminal/.venv/bin/open-terminal
-ConditionPathIsExecutable=/usr/libexec/mios/mios-open-terminal-shell
+ConditionFileIsExecutable=/usr/lib/mios/open-terminal/.venv/bin/open-terminal
+ConditionFileIsExecutable=/usr/libexec/mios/mios-open-terminal-shell
 StartLimitIntervalSec=300
 StartLimitBurst=2
 
@@ -62,7 +62,6 @@ KillMode=control-group
 MemoryAccounting=yes
 MemoryHigh=256M
 MemoryMax=512M
-CPUAccounting=yes
 CPUQuota=100%
 TasksMax=64
 # Hardening, as for the ttyd operator shells: no privilege gain, a read-only system and

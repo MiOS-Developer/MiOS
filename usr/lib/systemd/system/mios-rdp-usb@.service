@@ -1,6 +1,8 @@
 [Unit]
 Description=MiOS RDP USB helper (holds one vhci port for one redirected device)
 Documentation=file:///usr/share/doc/mios/remote-usb.md
+# Degrade open: a profile without mios-rdp-priv (core) skips mios-rdp-usb@.service, not 203/EXEC.
+ConditionFileIsExecutable=/usr/libexec/mios/rdp-native/mios-rdp-priv
 
 # One connection = one redirected device: the helper attaches the server's socket to a free vhci port
 # and detaches exactly that port when the connection closes (device close, disconnect or server exit).

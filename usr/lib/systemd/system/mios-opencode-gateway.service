@@ -33,6 +33,8 @@ Wants=network-online.target mios-llm-light.service
 # rather than crash-loop; `mios update` re-runs 72-hermes-agent.sh (PHASE 2)
 # to complete it.
 ConditionPathExists=/usr/lib/mios/agents/opencode/bin/opencode
+# Degrade open: a profile without python3 (core) skips mios-opencode-gateway.service, not 203/EXEC.
+ConditionFileIsExecutable=/usr/lib/mios/agents/.venv/bin/python3
 
 [Service]
 Type=simple

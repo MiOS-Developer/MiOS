@@ -14,6 +14,7 @@ fn run(args: &[&str]) -> (i32, String) {
         .env("MIOS_BOOTC_INSTALL_BOUND_IMAGES", "stored")
         .env("MIOS_BOOTC_INSTALL_ROOT_MIN_GB", "80")
         .env("MIOS_LOCAL_TAG", "localhost/mios:test")
+        .env("MIOS_SECURITY_COMPOSEFS_MODE", "verity")
         .output()
         .unwrap_or_else(|e| panic!("{e}"));
     let mut s = String::from_utf8_lossy(&out.stdout).to_string();
@@ -118,10 +119,13 @@ fn existing_root_plans_over_the_running_system_and_needs_yes() {
     let t = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     fixture(t.path(), true);
     let sys = t.path().to_string_lossy().to_string();
+    let mounts = mount_table(t.path(), "ext4");
     let (code, out) = run(&[
         "existing-root",
         "--sysfs",
         &sys,
+        "--mounts",
+        &mounts,
         "--dry-run",
         "--cleanup",
         "--json",
@@ -137,9 +141,49 @@ fn existing_root_plans_over_the_running_system_and_needs_yes() {
         .join(" ");
     assert!(cmd.contains("-v /:/target"), "{cmd}");
     assert!(cmd.ends_with("registry.example/mios:test bootc install to-existing-root --acknowledge-destructive --bound-images stored --cleanup"), "{cmd}");
-    let (code, out) = run(&["existing-root", "--sysfs", &sys]);
+    let (code, out) = run(&["existing-root", "--sysfs", &sys, "--mounts", &mounts]);
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("pass --yes to confirm"), "{out}");
+}
+
+fn mount_table(dir: &Path, root_fstype: &str) -> String {
+    let p = dir.join("mounts");
+    fs::write(
+        &p,
+        format!("/dev/vda4 / {root_fstype} rw 0 0\nproc /proc proc rw 0 0\n"),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    p.to_string_lossy().to_string()
+}
+
+#[test]
+fn existing_root_refuses_verity_on_an_xfs_root_before_podman_unless_forced() {
+    let t = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    fixture(t.path(), true);
+    let sys = t.path().to_string_lossy().to_string();
+    let mounts = mount_table(t.path(), "xfs");
+    let (code, out) = run(&[
+        "existing-root",
+        "--sysfs",
+        &sys,
+        "--mounts",
+        &mounts,
+        "--yes",
+    ]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("[security].composefs_mode"), "{out}");
+    assert!(out.contains("\"xfs\""), "{out}");
+    assert!(!out.contains("podman"), "{out}");
+    let (code, out) = run(&[
+        "existing-root",
+        "--sysfs",
+        &sys,
+        "--mounts",
+        &mounts,
+        "--force",
+        "--dry-run",
+    ]);
+    assert_eq!(code, 0, "{out}");
 }
 
 #[test]
