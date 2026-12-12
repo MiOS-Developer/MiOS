@@ -1,41 +1,36 @@
-# AI-hint: Provides Open WebUI tools for direct desktop interaction (vision, AT-SPI grounding, input actions) and document generation via the mios-launcher.
+# AI-hint: Open WebUI tools for desktop interaction (screenshot, AT-SPI grounding, input) and document generation; every call runs on the host through agent-pipe /v1/dispatch for the signed-in person, never through a socket in the container.
 # AI-doc: usr/share/doc/mios/manual/tools.md
 """
 title: MiOS Computer Use
 author: MiOS
-version: 0.1.0
+version: 1.0.0
 description: |
   ONE Open WebUI Native tool surfacing the MiOS computer-use capability
-  (WS-4 P0) as typed tool_calls: the EXISTING desktop control + vision
-  grounding verbs (mios-computer-use / mios-pc-control / mios-pc-vision)
-  PLUS the new FOSS offline document generation tool (mios-docgen ->
-  Pandoc + LibreOffice). The chat model invokes these directly instead of
-  indirecting through the generic `terminal:` shell tool.
-
-  This is the LiteCUA Perceptor/Reasoner/Worker pattern assembled from
-  MiOS parts (NO Wide-Moat / BSL vendor stack -- see
-  concepts/aios-implementation-plan.md section 0-B):
+  as typed tool_calls: the desktop control + vision grounding verbs
+  (mios-computer-use) PLUS offline document generation (mios-docgen ->
+  Pandoc + LibreOffice).
     * Perceive : cu_screenshot  (one-shot capture)
     * Ground   : cu_ground / cu_atspi_query  (AT-SPI first, vision fallback)
     * Act      : cu_click / cu_type / cu_key / cu_key_combo / cu_window_list
     * Produce  : docgen_build / docgen_convert  (author/convert artifacts)
 
-  Dispatch goes through the OPERATOR-side launcher broker (unix socket at
-  /run/mios-launcher/launcher.sock), exactly like the sibling mios_verbs
-  tool -- so the verbs inherit the operator's WSLg / Wayland session
-  (WAYLAND_DISPLAY, DBUS, WSL_INTEROP) that an in-container subprocess
-  could never see.
+  Every call goes to MiOS AI (agent-pipe) on the host, POST /v1/dispatch,
+  at the address Open WebUI already uses for chat (OPENAI_API_BASE_URL,
+  [ports].agent_pipe), exactly like the sibling mios_verbs tool. agent-pipe
+  runs the [verbs.cu_*] / [verbs.docgen_*] entry of mios.toml in the
+  operator's desktop session (whoever asks), with the approval gate ([computer_use]
+  require_approval: injected input waits for the person's "yes" in this
+  chat), taint, permission and caller checks every MiOS AI entry point
+  shares. Each call names Open WebUI's signed-in person; a call without one
+  is not sent. The container has no launcher socket and needs none.
 
-  GATING + SAFETY (binding rule -- default-off / degrade-open):
+  GATING + SAFETY (default-off for input):
     * Master valve ENABLED (default True) toggles the whole tool.
     * WRITE_ACTIONS_ENABLED (default FALSE) gates the side-effecting input
-      verbs (click/type/key/key_combo). Read-class verbs (screenshot,
-      ground, atspi_query, window_list, docgen) work with writes off.
-    * mios-docgen itself is independently gated by [computer_use].docgen_enable
-      server-side; when off it returns ok=false (this tool surfaces that).
-  Every method returns structured JSON the model can reason over, so a
-  failure is unambiguous (no "I clicked the button" hallucination over a
-  silently-failed call).
+      verbs (click/type/key/key_combo) in this tool, before agent-pipe's own
+      gates. Read-class verbs (screenshot, ground, atspi_query, window_list,
+      docgen) work with writes off.
+  Every method returns structured JSON whose stderr says plainly what failed.
 
 requirements:
   pydantic
@@ -46,8 +41,10 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import shlex
 import socket
+import urllib.error
+import urllib.parse
+import urllib.request
 from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
@@ -55,90 +52,127 @@ from pydantic import BaseModel, Field
 ButtonLiteral = Literal["left", "right", "middle"]
 BuildFromLiteral = Literal["markdown", "plain", "html", "csv"]
 
-LAUNCHER_SOCKET = os.environ.get(
-    "MIOS_LAUNCHER_SOCK", "/run/mios-launcher/launcher.sock"
-)
 
-def _broker_send(line: str, timeout: float, capture: bool) -> dict:
-    """Talk to the operator-side launcher broker. Returns a dict the model
-    can reason over deterministically. Never raises. (Mirrors mios_verbs.)"""
-    if not line.strip():
-        return {"success": False, "exit_code": -1,
-                "stdout": "", "stderr": "empty command"}
-    if not os.path.exists(LAUNCHER_SOCKET):
-        return {"success": False, "exit_code": -1, "stdout": "",
-                "stderr": f"launcher broker socket not present at {LAUNCHER_SOCKET} "
-                          "(mios-launcher.service down? container missing the mount?)"}
-    payload = (f"CAPTURE_JSON: {line}").encode("utf-8") + b"\n" if capture \
-        else line.encode("utf-8") + b"\n"
-    timed_out = False
+# Each Open WebUI tool is one self-contained file, so this client is the same as
+# mios_verbs' (usr/share/mios/owui/tools/mios_verbs.py); keep the two alike.
+def _agent_pipe_base() -> str:
+    """agent-pipe's origin: explicit, else Open WebUI's own OpenAI connection."""
+    explicit = os.environ.get("MIOS_AGENT_PIPE_URL", "").strip().rstrip("/")
+    if explicit:
+        return explicit
+    base = os.environ.get("OPENAI_API_BASE_URL", "").strip().rstrip("/")
+    return base[:-3] if base.endswith("/v1") else base
+
+
+def _chat_of(metadata: Optional[dict], chat_id: Optional[str] = None) -> str:
+    return str((metadata or {}).get("chat_id") or chat_id or "").strip()[:128]
+
+
+def _person_headers(user: Optional[dict]) -> dict:
+    """Open WebUI's signed-in person, named as Open WebUI names them on its chat requests
+    to MiOS AI. {} when nobody is signed in."""
+    if not isinstance(user, dict) or not str(user.get("id") or "").strip():
+        return {}
+    headers = {"X-OpenWebUI-User-Id": str(user["id"]).strip()}
+    name = str(user.get("name") or "").strip()
+    if name:
+        headers["X-OpenWebUI-User-Name"] = urllib.parse.quote(name, safe=" ")
+    for key, header in (("email", "X-OpenWebUI-User-Email"), ("role", "X-OpenWebUI-User-Role")):
+        value = str(user.get(key) or "").strip()
+        if value and value.isascii():
+            headers[header] = value
+    return headers
+
+
+def _failed(verb: str, why: str) -> dict:
+    return {"success": False, "tool": verb, "output": "", "exit_code": -1, "stderr": why}
+
+
+def _dispatch_verb(verb: str, args: dict, *, user: Optional[dict], chat: str, timeout: float) -> dict:
+    """One verb through agent-pipe /v1/dispatch, for Open WebUI's signed-in person.
+    Returns agent-pipe's envelope {success, output, stderr, exit_code, ...}. Never raises."""
+    person = _person_headers(user)
+    if not person:
+        return _failed(verb, f"{verb} did not run: Open WebUI did not say who is signed in, and MiOS runs "
+                             "no tool for nobody in particular. Sign in to Open WebUI and ask again.")
+    base = _agent_pipe_base()
+    if not base:
+        return _failed(verb, f"{verb} did not run: MiOS AI's address is unknown in this container "
+                             "(OPENAI_API_BASE_URL is not set).")
+    body = {"tool": verb, "args": {k: v for k, v in (args or {}).items() if v is not None}}
+    headers = {"Content-Type": "application/json", "Accept": "application/json", **person}
+    if chat:
+        body["conversation"] = f"openwebui:{chat}"
+        headers["X-OpenWebUI-Chat-Id"] = chat
+    key = os.environ.get("OPENAI_API_KEY", "").strip()
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    request = urllib.request.Request(base + "/v1/dispatch", data=json.dumps(body).encode("utf-8"),
+                                     headers=headers, method="POST")
     try:
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.settimeout(timeout)
-        s.connect(LAUNCHER_SOCKET)
-        s.sendall(payload)
-        chunks: list[bytes] = []
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            text = response.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as error:
         try:
-            while True:
-                buf = s.recv(65536)
-                if not buf:
-                    break
-                chunks.append(buf)
-        except socket.timeout:
-            timed_out = True
+            raw = error.read().decode("utf-8", errors="replace")
         finally:
-            s.close()
-    except OSError as e:
-        return {"success": False, "exit_code": -1,
-                "stdout": "", "stderr": f"broker connect: {e}"}
-    raw = b"".join(chunks).decode("utf-8", errors="replace").strip()
-    if capture:
-        if timed_out and not raw:
-            return {"success": False, "exit_code": -1,
-                    "stdout": "", "stderr": f"broker timed out after {timeout}s"}
-        if not raw:
-            return {"success": False, "exit_code": -1,
-                    "stdout": "", "stderr": "broker returned empty reply"}
+            error.close()
         try:
-            j = json.loads(raw)
-        except (json.JSONDecodeError, ValueError):
-            j = None
-        if not isinstance(j, dict) or not j:
-            if timed_out:
-                return {"success": False, "exit_code": -1,
-                        "stdout": raw[:12000],
-                        "stderr": f"broker timed out after {timeout}s with incomplete reply"}
-            if raw.startswith("ERROR:"):
-                return {"success": False, "exit_code": -1, "stdout": "", "stderr": raw}
-            return {"success": True, "exit_code": 0, "stdout": raw[:12000], "stderr": ""}
-        exit_code = int(j.get("exit_code", -1))
-        return {"success": exit_code == 0, "exit_code": exit_code,
-                "stdout": (j.get("stdout") or "")[:12000],
-                "stderr": (j.get("stderr") or "")[:4000]}
-    if raw.startswith("OK"):
-        return {"success": True, "exit_code": 0, "stdout": "", "stderr": ""}
-    if timed_out and not raw:
-        return {"success": False, "exit_code": -1,
-                "stdout": "", "stderr": f"broker timed out after {timeout}s"}
-    return {"success": False, "exit_code": -1,
-            "stdout": "", "stderr": raw or "broker returned no reply"}
+            said = json.loads(raw)
+        except ValueError:
+            said = None
+        if isinstance(said, dict) and ("success" in said or "stderr" in said):
+            return {**_failed(verb, ""), **said}
+        why = (said.get("error") or said.get("detail")) if isinstance(said, dict) else raw.strip()
+        return _failed(verb, f"MiOS AI refused {verb} (HTTP {error.code}): {str(why or error.reason)[:400]}")
+    except (socket.timeout, TimeoutError):
+        return _failed(verb, f"MiOS AI did not answer within {timeout:.0f} s for {verb}; it may still be "
+                             "running, so check before asking for it again.")
+    except urllib.error.URLError as error:
+        return _failed(verb, f"{verb} did not run: MiOS AI at {base} could not be reached ({error.reason}).")
+    except OSError as error:
+        return _failed(verb, f"{verb} did not run: MiOS AI at {base} could not be reached ({error}).")
+    try:
+        reply = json.loads(text or "{}")
+    except ValueError:
+        return _failed(verb, f"MiOS AI's answer for {verb} was not JSON: {text[:200]}")
+    if not isinstance(reply, dict):
+        return _failed(verb, f"MiOS AI's answer for {verb} was not a JSON object.")
+    reply.setdefault("success", False)
+    reply["output"] = str(reply.get("output") or "")
+    reply["stderr"] = str(reply.get("stderr") or reply.get("error") or "")
+    if not reply["success"] and not reply["stderr"]:
+        reply["stderr"] = f"{verb} failed (exit code {reply.get('exit_code', 'unknown')}) without saying why."
+    return reply
 
-async def _broker_send_async(line: str, timeout: float, capture: bool) -> dict:
-    """Run blocking broker socket I/O off the Open WebUI asyncio event loop."""
-    return await asyncio.to_thread(_broker_send, line, timeout, capture)
+
+_GATE_KEYS = ("hitl_blocked", "hitl_pending", "action_ref", "quarantine_blocked", "pdp_blocked",
+              "quota_blocked", "firewall_blocked", "tainted", "taint_reason", "mios_unavailable")
+
 
 def _passthru_json(result: dict, **fallback) -> str:
-    """A verb whose shim already emits JSON on stdout -> surface verbatim;
-    else wrap the broker envelope so the model still gets structured data."""
-    raw = (result.get("stdout") or "").strip()
+    """A verb whose program already prints JSON -> surface it verbatim; else wrap
+    the dispatch envelope so the model still gets structured data."""
+    raw = (result.get("output") or "").strip()
+    gate = {key: result[key] for key in _GATE_KEYS if key in result}
     try:
-        return json.dumps(json.loads(raw))
+        parsed = json.loads(raw)
     except (json.JSONDecodeError, ValueError):
-        return json.dumps({
-            "success": result.get("success", False),
-            "stderr": (result.get("stderr") or "")[:600] or f"non-JSON: {raw[:300]}",
-            **fallback,
-        })
+        parsed = None
+    if isinstance(parsed, dict):
+        if not result.get("success") and result.get("stderr"):
+            parsed.setdefault("stderr", result["stderr"][:600])
+        return json.dumps({**parsed, **gate})
+    if parsed is not None and result.get("success"):
+        return json.dumps(parsed)
+    return json.dumps({
+        "success": bool(result.get("success")),
+        "output": raw[:600],
+        "stderr": (result.get("stderr") or "")[:600] or f"not JSON: {raw[:300]}",
+        **fallback,
+        **gate,
+    })
+
 
 class Tools:
     class Valves(BaseModel):
@@ -152,56 +186,63 @@ class Tools:
                         "key_combo). OFF by default -- read-class verbs "
                         "(screenshot/ground/atspi_query/window_list/docgen) "
                         "stay usable. Turn ON to let the agent drive the "
-                        "operator's desktop input.",
+                        "desktop input (MiOS AI still asks for approval).",
         )
         ACTION_TIMEOUT_S: float = Field(
-            default=20.0,
-            description="Timeout for screenshot / ground / input verbs.",
+            default=60.0,
+            description="How long a screenshot / ground / input call waits for MiOS AI.",
         )
         DOCGEN_TIMEOUT_S: float = Field(
             default=150.0,
-            description="Timeout for mios-docgen (LibreOffice cold start + "
-                        "conversion can take ~30-60s).",
+            description="How long mios-docgen waits for MiOS AI (LibreOffice cold "
+                        "start + conversion can take ~30-60s).",
         )
 
     def __init__(self) -> None:
         self.valves = self.Valves()
 
     def _off(self) -> str:
-        return json.dumps({"success": False, "stderr": "MiOS computer-use disabled by valve"})
+        return json.dumps({"success": False, "stderr": "MiOS computer-use is turned off in this tool's valves"})
 
     def _writes_off(self, verb: str) -> str:
         return json.dumps({
             "success": False,
-            "stderr": f"{verb} is a WRITE action; enable Valves.WRITE_ACTIONS_ENABLED "
-                      "to let the agent drive desktop input.",
+            "stderr": f"{verb} did not run: it is a WRITE action and this tool's valve "
+                      "WRITE_ACTIONS_ENABLED is off.",
         })
 
-    async def cu_screenshot(self, path: str, __user__: Optional[dict] = None) -> str:
-        """Capture the desktop to a PNG (one-shot, read-only). Env-adaptive:
-        local Wayland (portal/grim), WSLg via mios-pc-control, or a federated
-        remote executor -- the same verb works everywhere.
+    async def _run(self, verb: str, args: dict, user: Optional[dict], metadata: Optional[dict],
+                   timeout: float) -> dict:
+        """Run one verb on the host through agent-pipe, off Open WebUI's event loop."""
+        return await asyncio.to_thread(_dispatch_verb, verb, args, user=user,
+                                       chat=_chat_of(metadata), timeout=timeout)
+
+    async def cu_screenshot(self, path: str, __user__: Optional[dict] = None,
+                            __metadata__: Optional[dict] = None) -> str:
+        """Capture the desktop to a PNG (one-shot, read-only).
 
         :param path: Output PNG path (e.g. /tmp/screen.png). Feed this to
             cu_ground to locate a UI element before clicking.
-        :return: JSON {success, stdout, stderr}.
+        :return: JSON {success, path, output, stderr}.
         """
         if not self.valves.ENABLED:
             return self._off()
-        result = await _broker_send_async(f"mios-computer-use screenshot {shlex.quote(path)}",
-                                          timeout=self.valves.ACTION_TIMEOUT_S, capture=True)
+        result = await self._run("cu_screenshot", {"path": path}, __user__, __metadata__,
+                                 self.valves.ACTION_TIMEOUT_S)
         return json.dumps({
-            "success": result["success"],
+            "success": bool(result["success"]),
             "path": path,
-            "output": (result.get("stdout") or "")[:600],
-            "stderr": result.get("stderr", ""),
+            "output": result["output"][:600],
+            "stderr": result["stderr"],
+            **{key: result[key] for key in _GATE_KEYS if key in result},
         })
 
-    async def cu_ground(self, query: str, __user__: Optional[dict] = None) -> str:
+    async def cu_ground(self, query: str, __user__: Optional[dict] = None,
+                        __metadata__: Optional[dict] = None) -> str:
         """Locate a UI element by natural-language description -> click
-        coordinates. Read-only. AT-SPI accessibility tree FIRST (deterministic,
-        no pixels), local vision model (qwen3-vl / UI-TARS) only as fallback.
-        Returns {x, y, confidence}; pass x/y to cu_click.
+        coordinates. Read-only. AT-SPI accessibility tree FIRST, a local
+        vision model only as fallback. Returns {x, y, confidence}; pass x/y
+        to cu_click.
 
         :param query: Description of the target (e.g. "the OK button",
             "the search field", "Save toolbar icon").
@@ -209,11 +250,12 @@ class Tools:
         """
         if not self.valves.ENABLED:
             return self._off()
-        result = await _broker_send_async(f"mios-computer-use ground {shlex.quote(query)} --json",
-                                          timeout=self.valves.ACTION_TIMEOUT_S, capture=True)
+        result = await self._run("cu_ground", {"query": query}, __user__, __metadata__,
+                                 self.valves.ACTION_TIMEOUT_S)
         return _passthru_json(result, query=query)
 
-    async def cu_atspi_query(self, query: str, __user__: Optional[dict] = None) -> str:
+    async def cu_atspi_query(self, query: str, __user__: Optional[dict] = None,
+                             __metadata__: Optional[dict] = None) -> str:
         """Semantic accessibility-tree lookup (role/name match) -> screen
         coordinates, NO pixels/vision. Read-only. Faster + more reliable than
         cu_ground for standard widgets (buttons, menus, fields).
@@ -224,11 +266,12 @@ class Tools:
         """
         if not self.valves.ENABLED:
             return self._off()
-        result = await _broker_send_async(f"mios-computer-use atspi-query {shlex.quote(query)} --json",
-                                          timeout=self.valves.ACTION_TIMEOUT_S, capture=True)
+        result = await self._run("cu_atspi_query", {"query": query}, __user__, __metadata__,
+                                 self.valves.ACTION_TIMEOUT_S)
         return _passthru_json(result, query=query)
 
-    async def cu_window_list(self, __user__: Optional[dict] = None) -> str:
+    async def cu_window_list(self, __user__: Optional[dict] = None,
+                             __metadata__: Optional[dict] = None) -> str:
         """List top-level windows on the desktop (read-only). Use to
         disambiguate / verify a window is presented before acting.
 
@@ -236,8 +279,8 @@ class Tools:
         """
         if not self.valves.ENABLED:
             return self._off()
-        result = await _broker_send_async("mios-computer-use window-list --json",
-                                          timeout=self.valves.ACTION_TIMEOUT_S, capture=True)
+        result = await self._run("cu_window_list", {}, __user__, __metadata__,
+                                 self.valves.ACTION_TIMEOUT_S)
         return _passthru_json(result)
 
     async def cu_click(
@@ -246,6 +289,7 @@ class Tools:
         y: int,
         button: ButtonLiteral = "left",
         __user__: Optional[dict] = None,
+        __metadata__: Optional[dict] = None,
     ) -> str:
         """Click at pixel (x,y) on the desktop. WRITE action -- gated.
         Usually preceded by cu_ground / cu_atspi_query to find the coords.
@@ -259,11 +303,12 @@ class Tools:
             return self._off()
         if not self.valves.WRITE_ACTIONS_ENABLED:
             return self._writes_off("cu_click")
-        cmd = f"mios-computer-use click {int(x)} {int(y)} {shlex.quote(button)}"
-        result = await _broker_send_async(cmd, timeout=self.valves.ACTION_TIMEOUT_S, capture=True)
+        result = await self._run("cu_click", {"x": int(x), "y": int(y), "button": button},
+                                 __user__, __metadata__, self.valves.ACTION_TIMEOUT_S)
         return _passthru_json(result, x=x, y=y, button=button)
 
-    async def cu_type(self, text: str, __user__: Optional[dict] = None) -> str:
+    async def cu_type(self, text: str, __user__: Optional[dict] = None,
+                      __metadata__: Optional[dict] = None) -> str:
         """Type literal text into the focused surface. WRITE action -- gated.
         For editing FILES prefer the text-editor verbs; this is for live UI.
 
@@ -274,11 +319,12 @@ class Tools:
             return self._off()
         if not self.valves.WRITE_ACTIONS_ENABLED:
             return self._writes_off("cu_type")
-        result = await _broker_send_async(f"mios-computer-use type {shlex.quote(text)}",
-                                          timeout=self.valves.ACTION_TIMEOUT_S, capture=True)
+        result = await self._run("cu_type", {"text": text}, __user__, __metadata__,
+                                 self.valves.ACTION_TIMEOUT_S)
         return _passthru_json(result)
 
-    async def cu_key(self, key: str, __user__: Optional[dict] = None) -> str:
+    async def cu_key(self, key: str, __user__: Optional[dict] = None,
+                     __metadata__: Optional[dict] = None) -> str:
         """Press a single key (Enter, Tab, Escape, F5, Up, ...). WRITE -- gated.
 
         :param key: Key name (Enter | Tab | Escape | Up | Down | F1..F12 | a char).
@@ -288,11 +334,12 @@ class Tools:
             return self._off()
         if not self.valves.WRITE_ACTIONS_ENABLED:
             return self._writes_off("cu_key")
-        result = await _broker_send_async(f"mios-computer-use key {shlex.quote(key)}",
-                                          timeout=self.valves.ACTION_TIMEOUT_S, capture=True)
+        result = await self._run("cu_key", {"key": key}, __user__, __metadata__,
+                                 self.valves.ACTION_TIMEOUT_S)
         return _passthru_json(result, key=key)
 
-    async def cu_key_combo(self, combo: str, __user__: Optional[dict] = None) -> str:
+    async def cu_key_combo(self, combo: str, __user__: Optional[dict] = None,
+                           __metadata__: Optional[dict] = None) -> str:
         """Press a modifier combo (Ctrl+S, Alt+Tab, Ctrl+Shift+T). WRITE -- gated.
 
         :param combo: Combo string with + or - separators (e.g. "Ctrl+S").
@@ -302,8 +349,8 @@ class Tools:
             return self._off()
         if not self.valves.WRITE_ACTIONS_ENABLED:
             return self._writes_off("cu_key_combo")
-        result = await _broker_send_async(f"mios-computer-use key-combo {shlex.quote(combo)}",
-                                          timeout=self.valves.ACTION_TIMEOUT_S, capture=True)
+        result = await self._run("cu_key_combo", {"combo": combo}, __user__, __metadata__,
+                                 self.valves.ACTION_TIMEOUT_S)
         return _passthru_json(result, combo=combo)
 
     async def docgen_build(
@@ -312,6 +359,7 @@ class Tools:
         content: str,
         from_fmt: BuildFromLiteral = "markdown",
         __user__: Optional[dict] = None,
+        __metadata__: Optional[dict] = None,
     ) -> str:
         """Author a NEW document from text content you write, emitting a real
         office artifact (.docx / .pptx / .xlsx / .pdf / .html). The OUTPUT
@@ -332,14 +380,9 @@ class Tools:
             return self._off()
         if not (out_path or "").strip():
             return json.dumps({"ok": False, "error": "out_path is required"})
-        if content is None:
-            content = ""
-        q_out = shlex.quote(out_path)
-        q_from = shlex.quote(from_fmt)
-        q_content = shlex.quote(content)
-        cmd = (f"printf %s {q_content} | "
-               f"mios-docgen build {q_out} --from {q_from} --stdin")
-        result = await _broker_send_async(cmd, timeout=self.valves.DOCGEN_TIMEOUT_S, capture=True)
+        result = await self._run("docgen_build",
+                                 {"out_path": out_path, "content": content or "", "from_fmt": from_fmt},
+                                 __user__, __metadata__, self.valves.DOCGEN_TIMEOUT_S)
         return _passthru_json(result, output=out_path, source=from_fmt)
 
     async def docgen_convert(
@@ -347,6 +390,7 @@ class Tools:
         in_path: str,
         out_path: str,
         __user__: Optional[dict] = None,
+        __metadata__: Optional[dict] = None,
     ) -> str:
         """Convert an EXISTING file to another format (e.g. .docx -> .pdf,
         .md -> .docx, .csv -> .xlsx, .pptx -> .pdf). Fully local via Pandoc /
@@ -361,6 +405,6 @@ class Tools:
             return self._off()
         if not (in_path or "").strip() or not (out_path or "").strip():
             return json.dumps({"ok": False, "error": "in_path and out_path are required"})
-        cmd = f"mios-docgen convert {shlex.quote(in_path)} {shlex.quote(out_path)}"
-        result = await _broker_send_async(cmd, timeout=self.valves.DOCGEN_TIMEOUT_S, capture=True)
+        result = await self._run("docgen_convert", {"in_path": in_path, "out_path": out_path},
+                                 __user__, __metadata__, self.valves.DOCGEN_TIMEOUT_S)
         return _passthru_json(result, input=in_path, output=out_path)

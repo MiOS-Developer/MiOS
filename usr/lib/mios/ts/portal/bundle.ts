@@ -1,14 +1,15 @@
-// AI-hint: Builds the MiOS Portal browser bundle usr/share/mios/portal/home.js and the Settings page as a file, usr/share/mios/configurator/mios.html, from the TypeScript modules beside it: strips the types (node:module stripTypeScriptTypes, position-preserving), drops the intra-bundle imports, export keywords and whole-line comments, refuses any other module syntax or a top-level name declared twice, and wraps the modules in one IIFE. --check regenerates and diffs against the committed files (Law 8; check_portal_home_bundle).
+// AI-hint: Builds the MiOS Portal browser bundle usr/share/mios/portal/home.js and the Settings page as a file, usr/share/mios/configurator/mios.html, from the TypeScript modules beside it: strips the types (node:module stripTypeScriptTypes, position-preserving), drops the intra-bundle imports, export keywords and whole-line comments, refuses any other module syntax or a top-level name declared twice, and wraps the modules in one IIFE. home.js opens with const MIOS_VENDOR_STYLE: the vendor [theme.portal_style] of usr/share/mios/mios.toml at build time (vendorStyle), the fallback styles.ts withVendorStyle merges the boot data over and agent-pipe's portal_glass reads back when the installed mios.toml lacks keys. --check regenerates and diffs against the committed files (Law 8; check_portal_home_bundle).
 // AI-related: /usr/share/mios/portal/home.js, /usr/lib/mios/ts/portal/app.ts, /automation/98-drift-checks.sh, /tests/test-portal-home.sh
-// AI-functions: MODULES, stripTypes, bundleModule, buildBundle, editorSeed, buildEditor, main
+// AI-functions: MODULES, stripTypes, bundleModule, vendorStyle, vendorStylePrelude, buildBundle, editorSeed, buildEditor, main
 
 import { readFileSync, writeFileSync, mkdirSync, renameSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as nodeModule from "node:module";
-import { emitValue, isTable, newTable, pathId } from "./toml.ts";
+import { emitValue, isTable, newTable, parseToml, pathId } from "./toml.ts";
 import type { TomlTable, TomlValue } from "./toml.ts";
 import { isSecret, makeModel } from "./settings.ts";
+import { styleOf } from "./styles.ts";
 
 /** Bundle order: every module imports only from modules before it. */
 export const MODULES = ["facts.ts", "qr.ts", "links.ts", "desktops.ts", "view.ts", "styles.ts", "render.ts", "mesh.ts", "toml.ts", "settings.ts", "setpage.ts", "app.ts"];
@@ -102,7 +103,20 @@ export function buildEditor(root: string): string {
     '<script type="text/plain" id="ms-seed">\n' + seed + "</script>\n<script>\n" + buildBundle(root, EDITOR_MODULES, "") + "</script>\n</body></html>\n";
 }
 
-export function buildBundle(root: string, modules = MODULES, header = HEADER): string {
+/** The vendor [theme.portal_style] table of a settings file, as the page reads it (styles.ts styleOf). */
+export function vendorStyle(toml: string): Record<string, unknown> {
+  const style = styleOf(parseToml(toml).root);
+  if (!style || !Object.keys(style).length) throw new Error(SETTINGS + " has no [theme.portal_style] table");
+  return style;
+}
+
+/** home.js's first line in the IIFE: the build's vendor table, one line of JSON (portal_glass._SNAPSHOT reads it back). */
+export function vendorStylePrelude(root: string): string {
+  const json = JSON.stringify(vendorStyle(readFileSync(join(root, SETTINGS), "utf8"))).replace(/</g, "\\u003c");
+  return "const MIOS_VENDOR_STYLE = " + json + ";\n";
+}
+
+export function buildBundle(root: string, modules = MODULES, header = HEADER, prelude = modules === MODULES ? vendorStylePrelude(root) : ""): string {
   const seen = new Map<string, string>();
   const parts: string[] = [];
   modules.forEach((name, i) => {
@@ -114,7 +128,7 @@ export function buildBundle(root: string, modules = MODULES, header = HEADER): s
     }
     parts.push(text);
   });
-  return header + '(function () {\n"use strict";\n' + parts.join("\n") + "})();\n";
+  return header + '(function () {\n"use strict";\n' + prelude + parts.join("\n") + "})();\n";
 }
 
 function main(argv: string[]): number {

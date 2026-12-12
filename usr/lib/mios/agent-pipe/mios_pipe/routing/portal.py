@@ -320,6 +320,7 @@ def _portal_glass_head(merged=None) -> str:
 
 # The static PWA assets live in portal_assets, imported where they were defined (icon read order kept);
 # re-exported for the routes below, server.py and the tests (mios_portal.<name>).
+from mios_pipe.routing import portal_assets  # noqa: E402
 from mios_pipe.routing.portal_assets import (  # noqa: E402,F401 -- re-exported
     _PORTAL_ICON, _read_portal_asset, _PORTAL_ICON_192, _PORTAL_ICON_512,
     _PORTAL_MANIFEST, _PORTAL_SW, _PORTAL_LOGIN_HTML, _IOSTEST_HTML,
@@ -485,7 +486,7 @@ async def portal_term_ws_logic(ws: WebSocket, port: int):
 async def portal_login_page_logic(request: Request, e: int = 0):
     if _portal_authed(request):
         return RedirectResponse("/", status_code=303)
-    err = '<div class="err">Incorrect password &mdash; try again.</div>' if e else ""
+    err = '<div class="err" role="alert">Incorrect password &mdash; try again.</div>' if e else ""
     if (getattr(request, "scope", None) or {}).get("mios_people"):
         err += '<input name="username" placeholder="Name" autocomplete="username">'
     html = _PORTAL_LOGIN_HTML.replace("{ERR}", err).replace("{OTHER}", (getattr(request, "scope", None) or {}).get("mios_offer", ""))
@@ -502,6 +503,7 @@ async def portal_login_page_logic(request: Request, e: int = 0):
     except Exception:  # noqa: BLE001
         bg = ""
     head = (f'<meta name="theme-color" content="{bg}">' if re.fullmatch(r"#[0-9A-Fa-f]{3,8}", bg or "") else "")
+    head += portal_assets.pwa_head(merged)
     return HTMLResponse(html.replace("</head>", head + _portal_glass_head(merged) + "</head>"),
                         headers={"Cache-Control": "no-store, must-revalidate"})
 
@@ -549,9 +551,36 @@ async def portal_swarm(request: Request) -> JSONResponse:
     the model(s) it actually serves. Calls portal_swarm_logic (same module)."""
     return await portal_swarm_logic(request)
 
+def _layered():
+    """The layered SSOT for a static asset, or None (the asset then draws from the vendor palette)."""
+    from mios_pipe.routing import portal_home
+    try:
+        return portal_home._merged()
+    except Exception:  # noqa: BLE001 -- an icon or a manifest is not worth a failed request
+        return None
+
 @portal_router.get("/portal/icon.svg")
 async def portal_icon() -> Response:
-    return Response(_PORTAL_ICON, media_type="image/svg+xml")
+    """The app icon in the [colors] palette (portal_assets.icon_svg); no secret in it, open without a sign-in."""
+    return Response(portal_assets.icon_svg(_layered(), "any"), media_type="image/svg+xml",
+                    headers={"Cache-Control": "no-cache"})
+
+@portal_router.get("/portal/icon-maskable.svg")
+async def portal_icon_maskable() -> Response:
+    """The full-bleed icon a launcher masks to its own shape (the mark inside the 80% safe zone)."""
+    return Response(portal_assets.icon_svg(_layered(), "maskable"), media_type="image/svg+xml",
+                    headers={"Cache-Control": "no-cache"})
+
+@portal_router.get("/portal/icon-monochrome.svg")
+async def portal_icon_monochrome() -> Response:
+    """The bare mark an OS tints (notification and status icons)."""
+    return Response(portal_assets.icon_svg(_layered(), "monochrome"), media_type="image/svg+xml",
+                    headers={"Cache-Control": "no-cache"})
+
+@portal_router.get("/portal/offline", response_class=HTMLResponse)
+async def portal_offline() -> Response:
+    """The page the service worker shows while the network is gone (static: no host, person or data in it)."""
+    return HTMLResponse(portal_assets.offline_html(_layered()), headers={"Cache-Control": "no-cache"})
 
 @portal_router.get("/portal/icon-192.png")
 async def portal_icon_192() -> Response:
@@ -567,7 +596,10 @@ async def portal_icon_512() -> Response:
 
 @portal_router.get("/portal/manifest.webmanifest")
 async def portal_manifest() -> Response:
-    return Response(_PORTAL_MANIFEST, media_type="application/manifest+json")
+    """The web app manifest of the layered SSOT (portal_assets.manifest), the vendor's when that cannot be read."""
+    merged = _layered()
+    body = portal_assets.manifest_json(merged) if merged is not None else _PORTAL_MANIFEST
+    return Response(body, media_type="application/manifest+json", headers={"Cache-Control": "no-cache"})
 
 @portal_router.get("/portal/xterm.js")
 async def portal_xterm_js() -> Response:

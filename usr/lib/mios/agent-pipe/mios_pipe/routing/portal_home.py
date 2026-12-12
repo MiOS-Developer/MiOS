@@ -1,6 +1,6 @@
 # AI-hint: The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/stats (this machine's quick stats for the Overview of every Portal of the mesh: counts only, readable cross-origin with the person's session by an https page of this tailnet's MagicDNS suffix or the public host, CORS with credentials), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session` (a [nanokvm].devices host: its AI Mode and NanoKVM viewer https pages instead), its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and a plain list of the services for a browser without JavaScript. Never sends a credential, identity file or probe list to the browser.
 # AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, /usr/lib/mios/ts/portal/facts.ts, /usr/share/mios/portal/home.js, src/mios-rs/miosd/src/sessions.rs (miosd sessions --publish), /usr/lib/mios/agent-pipe/test_mios_portal_home.py, /usr/share/mios/mios.toml, mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions] [nanokvm], /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py (style_tokens), /usr/lib/mios/ts/portal/mesh.ts (the Overview that reads GET /portal/home/stats), /usr/lib/mios/agent-pipe/mios_pipe/auth.py (MESH_READS)
-# AI-functions: home_config, ssot_facts, nanokvm_devices, nanokvm_desktops, glass_frost, glass_tokens, boot_payload, shell_html, parse_tailnet, parse_units, parse_sessions, app_probe_targets, system_facts, parse_volumes, volumes, parse_interfaces, containers, accounts, portal_probe_targets, read_sessions, collect_probes, collect_facts, host_index, catalogue_roles, desktop_facts, quick_stats, mesh_suffixes, origin_allowed, cors_headers, home_enabled, plain_list, shell_response, home_page
+# AI-functions: home_config, mesh_limits, ssot_facts, nanokvm_devices, nanokvm_desktops, glass_frost, glass_tokens, boot_payload, shell_html, parse_tailnet, parse_units, parse_sessions, app_probe_targets, system_facts, parse_volumes, volumes, parse_interfaces, containers, accounts, portal_probe_targets, read_sessions, collect_probes, collect_facts, host_index, catalogue_roles, desktop_facts, quick_stats, mesh_suffixes, origin_allowed, cors_headers, home_enabled, plain_list, shell_response, home_page
 
 from __future__ import annotations
 
@@ -107,7 +107,29 @@ def home_config(merged: Json) -> Optional[Json]:
             "labels": _str_map(h.get("labels")), "category_labels": _str_map(h.get("category_labels")),
             "app_paths": {k: v for k, v in _str_map(h.get("app_paths")).items() if v.startswith("/")},
             "hosts_show_offline": h["hosts_show_offline"], "pins": _strs(h.get("pins")),
-            "mesh_stats": h.get("mesh_stats") is True, "live_desktops": h.get("live_desktops") is True}
+            "mesh_stats": h.get("mesh_stats") is True, "live_desktops": h.get("live_desktops") is True,
+            "history_samples": mesh_limits(merged)[1]}
+
+
+_VENDOR_HOME: list[Json] = []
+
+
+def mesh_limits(merged: Json) -> tuple[int, int]:
+    """[portal.home].mesh_limits = [preflight Access-Control-Max-Age in s (0..86400), history samples a chart keeps
+    (2..10000)]: the layered value when both items are in range, else the vendor's; (0, 2) when neither is (no cached
+    preflight, the shortest line)."""
+    if not _VENDOR_HOME:
+        import mios_toml
+        try:
+            _VENDOR_HOME.append(_table(mios_toml.load_vendor(), "portal", "home"))
+        except Exception:  # noqa: BLE001 -- no vendor file: the fallback below
+            _VENDOR_HOME.append({})
+    for table in (_table(merged, "portal", "home"), _VENDOR_HOME[0]):
+        v = table.get("mesh_limits")
+        if (isinstance(v, list) and len(v) == 2 and all(type(x) is int for x in v)
+                and 0 <= v[0] <= 86400 and 2 <= v[1] <= 10000):
+            return v[0], v[1]
+    return 0, 2
 
 
 def ssot_facts(merged: Json, home: Json) -> Json:
@@ -137,7 +159,7 @@ def ssot_facts(merged: Json, home: Json) -> Json:
     vport = _table(kvm, "viewer").get("port")
     return {"home": {k: home[k] for k in ("title", "refresh_s", "phone_max_px", "nav", "lanes", "hide_apps", "labels",
                                           "category_labels", "app_paths", "hosts_show_offline", "pins",
-                                          "probe_timeout_s", "mesh_stats", "live_desktops")},
+                                          "probe_timeout_s", "mesh_stats", "live_desktops", "history_samples")},
             "public_host": os.environ.get("MIOS_PUBLIC_HOST", "").strip() or public,
             "ports": ports, "port_categories": cats,
             "serve": {"enabled": serve.get("enabled") is True, "routes": routes},
@@ -255,11 +277,13 @@ def glass_tokens(merged: Json) -> Json:
 
 def boot_payload(home: Json, user: str, host: str, merged: Optional[Json] = None) -> Json:
     """What the shell renders before the first facts: title, user, host, navigation, pins, breakpoint, cadence, theme,
-    glass and the [theme.portal_style] tokens (portal_glass.style_tokens)."""
+    glass and the [theme.portal_style] tokens (portal_glass.style_tokens); style_stale ({file, missing}) when the installed
+    vendor mios.toml lacks keys the Portal was built with (portal_glass.style_health: the Overview names them)."""
     return {"title": home["title"], "user": user, "host": host, "nav": home["nav"], "pins": home["pins"],
             "phone_max_px": home["phone_max_px"], "refresh_s": home["refresh_s"],
             "mode": _text(_table(merged or {}, "theme").get("mode"), 8), "glass": glass_tokens(merged or {}),
-            "style": portal_glass.style_tokens(merged or {})}
+            "style": portal_glass.style_tokens(merged or {}),
+            **({"style_stale": stale} if (stale := portal_glass.style_health()) else {})}
 
 
 def plain_list(services: list[Json]) -> str:
@@ -280,7 +304,9 @@ def shell_html(theme_css: str, theme_color: str, boot: Json, plain: str = "") ->
             '<meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes">'
             '<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">'
             f'<meta name="apple-mobile-web-app-title" content="{title}">'
-            '<link rel="icon" href="/portal/icon.svg"><link rel="apple-touch-icon" href="/portal/icon-192.png">'
+            '<meta name="color-scheme" content="dark light">'
+            '<link rel="icon" href="/portal/icon.svg" type="image/svg+xml"><link rel="icon" type="image/png" sizes="192x192" href="/portal/icon-192.png">'
+            '<link rel="apple-touch-icon" sizes="192x192" href="/portal/icon-192.png">'
             + theme_css + '</head><body><div id="mh-root"><noscript>' + plain + '</noscript></div>'
             f'<script type="application/json" id="mh-boot">{data}</script>'
             '<script src="/portal/home.js" defer></script></body></html>')
@@ -994,7 +1020,8 @@ async def portal_home_stats_preflight(request: Request) -> Response:
     cors = _mesh_cors(request)
     if not cors:
         return Response(status_code=403, headers={"Vary": "Origin"})
-    return Response(status_code=204, headers={**cors, "Access-Control-Allow-Methods": "GET", "Access-Control-Max-Age": "600"})
+    return Response(status_code=204, headers={**cors, "Access-Control-Allow-Methods": "GET",
+                                              "Access-Control-Max-Age": str(mesh_limits(_merged())[0])})
 
 
 @home_router.get("/portal/home/stats")

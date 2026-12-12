@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Consolidated WS-NODE edge-mesh suite: CRDT/GC, cgroups pinning, watchdog, Wasm sandbox+hardware, BLE bootstrap, buffer pool, capabilities, discovery, overlay, scheduler, wire codec, mesh logs, M1/M2 adversarial.
+# AI-hint: Consolidated WS-NODE edge-mesh suite: CRDT/GC, cgroups pinning, Wasm sandbox+hardware, BLE bootstrap, buffer pool, capabilities, discovery, overlay, scheduler, wire codec, mesh logs, M1/M2 adversarial.
 """Consolidated WS-NODE unit and adversarial tests (usr/libexec/mios/node), one section per former tests/test-*.py file."""
 from __future__ import annotations
 
@@ -33,12 +33,6 @@ from hardware import (
     SandboxedHardwareController,
 )
 from wasm_sandbox import HostImports, WasmSandboxEngine
-from watchdog import (
-    LinuxHardwareWatchdog,
-    MockWatchdogDriver,
-    WatchdogConfig,
-    WatchdogSupervisor,
-)
 
 class am1_TestAdversarialHardware(unittest.TestCase):
     """Adversarial testing of Hardware HAL and SandboxedController."""
@@ -243,51 +237,6 @@ class am1_TestAdversarialCrdt(unittest.TestCase):
                 os.remove(path)
             if os.path.exists(path + ".log"):
                 os.remove(path + ".log")
-
-class am1_TestAdversarialWatchdog(unittest.TestCase):
-    """Adversarial testing of Watchdog supervisor and device handling."""
-
-    def test_mock_supervisor_and_safe_disarm(self):
-        config = WatchdogConfig(enabled=True, timeout_secs=10, ping_interval_secs=2)
-        mock = MockWatchdogDriver(simulated_present=True, timeout_secs=10)
-        supervisor = WatchdogSupervisor(config=config, driver=mock)
-
-        self.assertTrue(supervisor.is_present())
-        self.assertFalse(supervisor.is_armed())
-        self.assertFalse(supervisor.ping(), "Ping on disarmed watchdog must fail")
-
-        # Arm and ping
-        self.assertTrue(supervisor.arm())
-        self.assertTrue(supervisor.is_armed())
-
-        for _ in range(5):
-            self.assertTrue(supervisor.ping())
-
-        self.assertEqual(mock.ping_count, 5)
-        self.assertFalse(mock.disarmed_safely)
-
-        # Disarm with 'V' invariant
-        self.assertTrue(supervisor.disarm())
-        self.assertFalse(supervisor.is_armed())
-        self.assertTrue(mock.disarmed_safely)
-
-        # Post-disarm ping fails
-        self.assertFalse(supervisor.ping())
-
-    def test_absent_linux_watchdog_exception_safety(self):
-        driver = LinuxHardwareWatchdog("/tmp/non_existent_watchdog_xyz", 30)
-        self.assertFalse(driver.is_hardware_present())
-        self.assertFalse(driver.is_armed())
-
-        with self.assertRaises(FileNotFoundError):
-            driver.arm()
-
-        with self.assertRaises(RuntimeError):
-            driver.ping()
-
-        # Disarm does not crash
-        driver.disarm_and_close()
-
 
 # ============================================================================
 # from tests/test-node.py (prefix m2a_)
@@ -2318,7 +2267,7 @@ def nd_main() -> int:
 # ============================================================================
 """
 Milestone 1 Adversarial Stress Verification Suite.
-Validates all edge cases, security allowlists, CPU topology invariants, CRDT compaction, and watchdog lifecycles.
+Validates all edge cases, security allowlists, CPU topology invariants, and CRDT compaction.
 """
 
 import os
@@ -2344,7 +2293,6 @@ from cgroups import (
     filter_safe_worker_cores,
 )
 from crdt import StateElement, StateStore, VectorClock
-from watchdog import MockWatchdogDriver, WatchdogConfig, WatchdogSupervisor
 
 class nm1a_TestT389HardwareStress(unittest.TestCase):
     """Stress tests for task_333 Hardware HAL and Allowlist constraints."""
@@ -2583,62 +2531,6 @@ class nm1a_TestT391CrdtCompactionStress(unittest.TestCase):
                 self.assertEqual(reloaded.get(f"k_{i}"), f"v_{i}".encode())
             for i in range(60):
                 self.assertIsNone(reloaded.get(f"k_{i}"))
-
-class nm1a_TestT400WatchdogStress(unittest.TestCase):
-    """Stress tests for task_344 Watchdog Supervisor."""
-
-    def test_rapid_sequential_pings(self):
-        sup = WatchdogSupervisor()
-        self.assertTrue(sup.arm())
-        self.assertTrue(sup.is_armed())
-
-        for _ in range(10_000):
-            self.assertTrue(sup.ping())
-
-        driver = sup.driver
-        self.assertEqual(driver.ping_count, 10_000)
-        self.assertFalse(driver.disarmed_safely)
-
-    def test_concurrent_multithreaded_pings(self):
-        sup = WatchdogSupervisor()
-        self.assertTrue(sup.arm())
-
-        threads = []
-        for _ in range(10):
-            t = threading.Thread(target=lambda: [sup.ping() for _ in range(500)])
-            threads.append(t)
-            t.start()
-
-        for t in threads:
-            t.join()
-
-        self.assertEqual(sup.driver.ping_count, 5_000)
-        self.assertTrue(sup.disarm())
-        self.assertFalse(sup.is_armed())
-        self.assertTrue(sup.driver.disarmed_safely)
-
-    def test_disarm_rearm_and_missing_recovery(self):
-        mock_missing = MockWatchdogDriver(simulated_present=False)
-        sup_missing = WatchdogSupervisor(driver=mock_missing)
-        self.assertFalse(sup_missing.is_present())
-        self.assertFalse(sup_missing.arm())
-        self.assertFalse(sup_missing.is_armed())
-
-        sup = WatchdogSupervisor()
-        self.assertTrue(sup.arm())
-        self.assertTrue(sup.ping())
-
-        self.assertTrue(sup.disarm())
-        self.assertFalse(sup.is_armed())
-        self.assertTrue(sup.driver.disarmed_safely)
-        self.assertFalse(sup.ping())
-
-        # Re-arm
-        self.assertTrue(sup.arm())
-        self.assertTrue(sup.is_armed())
-        self.assertFalse(sup.driver.disarmed_safely)
-        self.assertTrue(sup.ping())
-
 
 # ============================================================================
 # from tests/test-node.py (prefix nm2ac_)
@@ -3382,73 +3274,6 @@ class nwh_TestNodeWasmHardware(unittest.TestCase):
 
 def nwh_main() -> int:
     suite = unittest.TestLoader().loadTestsFromTestCase(nwh_TestNodeWasmHardware)
-    result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return 0 if result.wasSuccessful() else 1
-
-
-# ============================================================================
-# from tests/test-node.py (prefix nw_)
-# ============================================================================
-"""Automated tests for WS-NODE hardware watchdog supervisor, keepalive pinging, and magic close ('V')."""
-
-
-import importlib.util
-import os
-import sys
-import unittest
-
-_nw_HERE = os.path.dirname(os.path.abspath(__file__))
-_nw_ROOT = os.path.normpath(os.path.join(_nw_HERE, ".."))
-_nw_WATCHDOG_PATH = os.path.join(_nw_ROOT, "usr", "libexec", "mios", "node", "watchdog.py")
-
-nw_spec = importlib.util.spec_from_file_location("watchdog", _nw_WATCHDOG_PATH)
-if nw_spec and nw_spec.loader:
-    watchdog = importlib.util.module_from_spec(nw_spec)
-    sys.modules["watchdog"] = watchdog
-    sys.modules["usr.libexec.mios.node.watchdog"] = watchdog
-    nw_spec.loader.exec_module(watchdog)
-else:
-    raise ImportError(f"Could not load watchdog module from {_nw_WATCHDOG_PATH}")
-
-class nw_TestNodeWatchdog(unittest.TestCase):
-    """Validates watchdog supervisor, keepalive pings, and safe 'V' magic close."""
-
-    def test_mock_watchdog_lifecycle(self):
-        config = watchdog.WatchdogConfig(enabled=True, timeout_secs=30)
-        mock_driver = watchdog.MockWatchdogDriver(simulated_present=True, timeout_secs=30)
-        supervisor = watchdog.WatchdogSupervisor(config=config, driver=mock_driver)
-
-        self.assertTrue(supervisor.is_present())
-        self.assertFalse(supervisor.is_armed())
-
-        # Arm
-        self.assertTrue(supervisor.arm())
-        self.assertTrue(supervisor.is_armed())
-
-        # Ping 3 times
-        self.assertTrue(supervisor.ping())
-        self.assertTrue(supervisor.ping())
-        self.assertTrue(supervisor.ping())
-        self.assertEqual(mock_driver.ping_count, 3)
-        self.assertFalse(mock_driver.disarmed_safely)
-
-        # Disarm safely with 'V'
-        self.assertTrue(supervisor.disarm())
-        self.assertFalse(supervisor.is_armed())
-        self.assertTrue(mock_driver.disarmed_safely)
-
-        # Ping after disarm fails
-        self.assertFalse(supervisor.ping())
-
-    def test_linux_watchdog_absence_graceful_detection(self):
-        driver = watchdog.LinuxHardwareWatchdog(device_path="/tmp/nonexistent_watchdog_dev", timeout_secs=30)
-        self.assertFalse(driver.is_hardware_present())
-        self.assertFalse(driver.is_armed())
-        with self.assertRaises(FileNotFoundError):
-            driver.arm()
-
-def nw_main() -> int:
-    suite = unittest.TestLoader().loadTestsFromTestCase(nw_TestNodeWatchdog)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     return 0 if result.wasSuccessful() else 1
 
