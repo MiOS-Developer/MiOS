@@ -1,7 +1,7 @@
 #!/bin/bash
 # AI-hint: A title-pattern-driven wrapper for mios-pc-control that allows agents to perform window operations (center, focus, move, resize) using human-readable titles instead of raw handles.
 # AI-related: /usr/libexec/mios/mios-window, /etc/mios/mios.toml, /usr/share/mios/mios.toml, mios-pc-control, mios-windows, mios-oscontrol-server
-# AI-functions: _resolve_hwnd, _show_window, usage, _exec_post, _exec_get, _json_str, _fp
+# AI-functions: _resolve_hwnd, _show_window, _force_pick, _force_close_linux, usage, _exec_post, _exec_get, _json_str, _fp
 set -euo pipefail
 
 set -u
@@ -46,6 +46,56 @@ _show_window() {
     "
 }
 
+_force_pick() {  # <pattern> < [{pid, title, class?, key}]: "<pid> <key>" of the one process force may end
+    # Force ends a process with every window it shows. So it ends one only when the pattern names one process and
+    # every window of it: a pattern that also fits another program, or a process that hosts other windows too (a
+    # browser's other window, WSLg's msrdc with every Linux window, explorer with the taskbar), loses nothing.
+    # Exit 1: no window matches; 2: the list is unreadable; 3: refused (the reason on stderr).
+    python3 -c '
+import json, sys
+needle = sys.argv[1].lower()
+try:
+    rows = [r for r in json.load(sys.stdin) if isinstance(r, dict)]
+except (ValueError, TypeError):
+    sys.exit(2)
+def fits(r):
+    return needle in str(r.get("title", "")).lower() or needle in str(r.get("class", "")).lower()
+def pid(r):
+    try:
+        return int(r.get("pid") or 0)
+    except (TypeError, ValueError):
+        return 0
+hits = [r for r in rows if fits(r)]
+if not hits:
+    print(f"mios-window: no window title matches {sys.argv[1]!r}", file=sys.stderr)
+    sys.exit(1)
+pids = sorted({pid(r) for r in hits})
+if len(pids) != 1 or pids[0] <= 1:
+    print(f"mios-window: force refused: {sys.argv[1]!r} fits windows of {len(pids)} processes: "
+          + "; ".join(sorted({str(r.get("title", "")) for r in hits})[:8]) + ". Name only the one to end.", file=sys.stderr)
+    sys.exit(3)
+others = [r for r in rows if pid(r) == pids[0] and not fits(r)]
+if others:
+    print(f"mios-window: force refused: process {pids[0]} also shows other windows, which would close too: "
+          + "; ".join(sorted({str(r.get("title", "")) for r in others})[:8])
+          + ". Close the window gracefully, or name the program so that all its windows fit.", file=sys.stderr)
+    sys.exit(3)
+print(pids[0], hits[0].get("key", ""))
+' "$1"
+}
+
+_force_close_linux() {  # <title-pattern>: kill the process of the Hyprland window whose title or class holds it
+    # 1 when this is no Hyprland desktop (the caller goes on with the other ways); exits when force may not or did.
+    command -v hyprctl >/dev/null 2>&1 || return 1
+    local clients pick rc
+    clients="$(hyprctl -j clients 2>/dev/null)" || return 1
+    pick="$(printf '%s' "$clients" | _force_pick "$1")" && rc=0 || rc=$?
+    [ "$rc" -eq 2 ] && return 1
+    [ "$rc" -ne 0 ] && exit 1
+    kill -KILL "${pick%% *}" || exit 1
+    echo "{\"ok\": true, \"op\": \"close\", \"mode\": \"force\", \"method\": \"kill\", \"pid\": ${pick%% *}}"
+}
+
 usage() {
     cat <<'USAGE'
 usage: mios-window <subcommand> [args...]
@@ -58,7 +108,9 @@ usage: mios-window <subcommand> [args...]
   minimize <title-pattern>
   maximize <title-pattern>
   restore  <title-pattern>
-  close    <title-pattern>           (graceful WM_CLOSE; not a kill)
+  close    <title-pattern> [--mode graceful|force]
+                                      (graceful: WM_CLOSE, the app may save; force: the
+                                       window's process is killed, unsaved work is lost)
   left-half | right-half | top-half | bottom-half <title-pattern>
                                       (snap to half the monitor work area;
                                        rectangle derived live from screen geometry)
@@ -98,6 +150,26 @@ PYEOF
 sub="${1:-}"
 [[ -z "$sub" ]] && { usage; exit 64; }
 shift
+
+# close: --mode graceful|force (or --force) may stand anywhere after the title words.
+_close_mode="graceful"
+if [[ "$sub" =~ ^(close|quit|x)$ ]]; then
+    _rest=()
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --force) _close_mode="force"; shift ;;
+            --mode)
+                [ "$#" -gt 1 ] || { echo "Mios-window close: --mode needs graceful or force" >&2; exit 64; }
+                case "$2" in
+                    graceful|force) _close_mode="$2" ;;
+                    *) echo "Mios-window close: unknown mode '$2' (graceful or force)" >&2; exit 64 ;;
+                esac
+                shift 2 ;;
+            *) _rest+=("$1"); shift ;;
+        esac
+    done
+    set -- "${_rest[@]}"
+fi
 
 _OSC_EP="${MIOS_OSCONTROL_EXECUTOR:-}"
 if [ -z "$_OSC_EP" ] && [ -r /etc/mios/mios.toml ]; then
@@ -198,10 +270,14 @@ if [ -n "$_OSC_EP" ]; then
                     { id=$1; seg=id; sub(/.*\./,"",seg); slc=tolower(seg); ilc=tolower(id);
                       if (index(n, slc)>0 || index(slc, n)>0 || index(ilc, n)>0) { print id; exit } }')"
             fi
-            if [ -n "$_fp_id" ]; then
+            # flatpak kill ends the app: force only. Graceful asks the window (WM_CLOSE), so the app can save.
+            if [ -n "$_fp_id" ] && [ "$_close_mode" = "force" ]; then
                 _fp kill "$_fp_id" >/dev/null 2>&1; _rc=$?
                 echo "{\"ok\": true, \"op\": \"close\", \"method\": \"flatpak-kill\", \"app\": \"$_fp_id\", \"rc\": $_rc}"
                 exit 0
+            fi
+            if [ "$_close_mode" = "force" ]; then
+                _exec_post /window/close "{\"title\": $_t, \"force\": true}"; exit $?
             fi
             _exec_post /window/close "{\"title\": $_t}"; exit $? ;;
         center)    _exec_post /window/position "{\"title\": $_t, \"state\": \"center\", \"monitor\": $_monitor}"; exit $? ;;
@@ -323,9 +399,26 @@ PYEOF
         mios-pc-control window-resize "$hwnd" "$_rw" "$_rh"
         ;;
     close|quit|x)
-        pat="${1:-}"; [[ -z "$pat" ]] && { echo "Mios-window close: missing <title-pattern>" >&2; exit 64; }
-        hwnd="$(_resolve_hwnd "$pat")" || exit 1
-        mios-pc-control window-close "$hwnd"
+        pat="$*"; [[ -z "$pat" ]] && { echo "Mios-window close: missing <title-pattern>" >&2; exit 64; }
+        if [ "$_close_mode" = "force" ] && _force_close_linux "$pat"; then
+            exit 0
+        fi
+        if [ "$_close_mode" = "force" ]; then
+            # The same rule as on Hyprland, over the helper's list (hwnd pid x y w h title).
+            _pick="$(mios-pc-control window-list 2>/dev/null | python3 -c '
+import json, re, sys
+rows = []
+for line in sys.stdin:
+    m = re.match(r"^\s*(\d+)\s+(\d+)\s+(-?\d+)\s+(-?\d+)\s+(\d+)\s+(\d+)\s+(.*)$", line.rstrip())
+    if m:
+        rows.append({"key": m.group(1), "pid": int(m.group(2)), "title": m.group(7).strip()})
+print(json.dumps(rows))
+' | _force_pick "$pat")" || exit 1
+            mios-pc-control window-close "${_pick#* }" --force
+        else
+            hwnd="$(_resolve_hwnd "$pat")" || exit 1
+            mios-pc-control window-close "$hwnd"
+        fi
         ;;
     *)
         echo "Mios-window: unknown subcommand: $sub" >&2

@@ -262,12 +262,17 @@ def tool_visibility_main(argv=None):
             print("[mios-owui-apply-system-prompt:tool-visibility] policy unmanaged; existing settings preserved")
             return 0
         import mios_credentials
-        base = mios_toml.resolved_export("MIOS_URLS_OPEN_WEBUI")
-        data = mios_credentials.operator_load()[0]
-        password = mios_credentials.surface_password("owui", data)["value"]
-        if not password or password == mios_credentials.RANDOM_OPT_IN:
-            raise ValueError("existing Open WebUI credential unavailable")
-        session = request(base, "/api/v1/auths/signin", payload={"email": data["identity"]["email"], "password": password})
+        import mios_owui_accounts
+
+        def with_password():
+            base = mios_toml.resolved_export("MIOS_URLS_OPEN_WEBUI")
+            data = mios_credentials.operator_load()[0]
+            password = mios_credentials.surface_password("owui", data)["value"]
+            if not password or password == mios_credentials.RANDOM_OPT_IN:
+                raise ValueError("existing Open WebUI credential unavailable")
+            return base, request(base, "/api/v1/auths/signin", payload={"email": data["identity"]["email"],
+                                                                         "password": password})
+        base, session = mios_owui_accounts.admin_session(with_password)
         token = session.get("token") if isinstance(session, dict) else None
         if not isinstance(token, str) or not token:
             raise ValueError("authentication returned no session")
@@ -296,13 +301,17 @@ def main(*, apply=True):
             raise ValueError("workspace model ID contains whitespace")
         display = os.environ.get("MIOS_OWUI_DISPLAY_NAME") or mios_toml.resolved_export("MIOS_OWUI_DISPLAY_NAME")
         legacy_id = mios_toml.resolved_export("MIOS_AI_AGENT_MODEL")
-        base = mios_toml.resolved_export("MIOS_URLS_OPEN_WEBUI")
-        data = mios_credentials.operator_load()[0]
-        password = mios_credentials.surface_password("owui", data)["value"]
-        if not password or password == mios_credentials.RANDOM_OPT_IN:
-            raise ValueError("existing Open WebUI credential unavailable")
-        session = request(base, "/api/v1/auths/signin", payload={
-            "email": data["identity"]["email"], "password": password})
+        import mios_owui_accounts
+
+        def with_password():
+            base = mios_toml.resolved_export("MIOS_URLS_OPEN_WEBUI")
+            data = mios_credentials.operator_load()[0]
+            password = mios_credentials.surface_password("owui", data)["value"]
+            if not password or password == mios_credentials.RANDOM_OPT_IN:
+                raise ValueError("existing Open WebUI credential unavailable")
+            return base, request(base, "/api/v1/auths/signin", payload={
+                "email": data["identity"]["email"], "password": password})
+        base, session = mios_owui_accounts.admin_session(with_password)
         token = session.get("token")
         if session.get("role") != "admin" or not isinstance(token, str) or not token:
             raise ValueError("authentication returned no session")

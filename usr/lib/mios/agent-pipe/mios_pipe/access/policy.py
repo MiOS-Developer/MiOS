@@ -233,27 +233,56 @@ def _agent_rbac_filter(aname: str, tools: list) -> list:
                  max_perm or "-")
     return out
 
+def _account_of(uname: str, uemail: str) -> tuple:
+    """(the MiOS account a principal is, whether that is the owner). Open WebUI's accounts are the MiOS accounts,
+    each as <name>@[owui.accounts].email_domain (mios-owui-accounts), and nobody makes one there but MiOS, so the
+    address names the account. [identity].email is the owner's address from before MiOS kept those accounts.
+    ("", False) for a principal no MiOS account stands behind."""
+    ident = _toml_section("identity") or {}
+    owner = str(ident.get("username") or "").strip().lower()
+    domain = str(((_toml_section("owui") or {}).get("accounts") or {}).get("email_domain") or "").strip().lower()
+    if not uemail:
+        return "", False
+    if owner and uemail == str(ident.get("email") or "").strip().lower():
+        return owner, True
+    local, at, where = uemail.rpartition("@")
+    if not (at and local and domain and where == domain):
+        return "", False
+    return local, bool(owner) and local == owner
+
+
 def _match_user_cfg() -> tuple:
     """WS-6/WS-A9: resolve the [users.<name>] policy for the CURRENT request's
     principal (the surface-claimed user_name/user_email in _client_env_var).
     Returns (label, cfg) or ("", None) when no entry matches. Shared by the
     user-axis surface filter AND the dispatch-time PDP so both enforce ONE policy
-    (surface and dispatch can never diverge)."""
+    (surface and dispatch can never diverge).
+
+    The owner's answer of 5 December 02:00: the owner may do everything, whatever [users] says, and a person of
+    MiOS whom the owner has given no [users.<name>] yet gets [accounts].new_person (chat and search)."""
     env = _client_env_var.get() if isinstance(_client_env_var.get(), dict) else {}
     uname = str((env or {}).get("user_name") or "").strip().lower()
     uemail = str((env or {}).get("user_email") or "").strip().lower()
     if not uname and not uemail:
         return "", None
+    person, owner = _account_of(uname, uemail)
+    if owner:
+        return person, None
     users = _toml_section("users") or {}
-    if not isinstance(users, dict) or not users:
-        return "", None
-    for k, v in users.items():
+    # A person of Open WebUI chooses their own display name (user_name), never their address: for a person of MiOS
+    # only the account and the address say whose rules apply, so nobody takes another's rules by a name.
+    names = (person, uemail) if person else (uname, uemail)
+    for k, v in (users.items() if isinstance(users, dict) else ()):
         if not isinstance(v, dict):
             continue
         kk = str(k).strip().lower()
         _vemail = str(v.get("email", "")).strip().lower()
-        if (kk and kk in (uname, uemail)) or (uemail and _vemail == uemail):
-            return (uname or uemail), v
+        if (kk and kk in names) or (uemail and _vemail == uemail):
+            return (person or uname or uemail), v
+    if person:
+        rules = (_toml_section("accounts") or {}).get("new_person")
+        # No rules in mios.toml must not mean every right: then the person may use no tool at all.
+        return person, dict(rules) if isinstance(rules, dict) and rules else {"allowed_verbs": [""], "catalog_only": True}
     return "", None
 
 def _user_rbac_filter(tools: list) -> list:
@@ -266,7 +295,8 @@ def _user_rbac_filter(tools: list) -> list:
     allowed = {str(v) for v in (cfg.get("allowed_verbs") or [])}
     max_perm = str(cfg.get("max_permission") or "").strip().lower()
     ceiling = _pdp.resolve_ceiling(max_perm, _PERMISSION_TIERS)  # WS-A9: fail-closed
-    if not denied and not allowed and ceiling is None:
+    catalog_only = cfg.get("catalog_only") is True
+    if not denied and not allowed and ceiling is None and not catalog_only:
         return tools
     out = []
     for t in tools:
@@ -274,7 +304,7 @@ def _user_rbac_filter(tools: list) -> list:
         vperm = str((_VERB_CATALOG.get(nm) or {}).get("permission", "read")).lower()
         if _pdp.decide(nm, in_catalog=nm in _VERB_CATALOG, verb_perm=vperm,
                        denied=denied, allowed=allowed, ceiling_rank=ceiling,
-                       tiers=_PERMISSION_TIERS).allow:
+                       tiers=_PERMISSION_TIERS, catalog_only=catalog_only).allow:
             out.append(t)
     if len(out) != len(tools):
         log.info("user RBAC: %s surface %d -> %d (denied=%d allowed=%d max_perm=%s)",
@@ -408,7 +438,7 @@ def _dispatch_pdp_reason(verb: str) -> "Optional[str]":
                 allowed={str(v) for v in (cfg.get("allowed_verbs") or [])},
                 ceiling_rank=_pdp.resolve_ceiling(
                     str(cfg.get("max_permission") or ""), _PERMISSION_TIERS),
-                tiers=_PERMISSION_TIERS)
+                tiers=_PERMISSION_TIERS, catalog_only=cfg.get("catalog_only") is True)
             if not d.allow:
                 return (f"'{verb}' is not permitted for {who} ({d.rule}): "
                         f"{d.reason}. It was NOT executed.")
