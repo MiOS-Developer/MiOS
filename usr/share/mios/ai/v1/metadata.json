@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4459,
-  "total_metadata_entries": 3788,
-  "total_hints": 3780,
-  "total_functions_indexed": 3090,
-  "total_related_links": 8142,
+  "total_files_scanned": 4480,
+  "total_metadata_entries": 3808,
+  "total_hints": 3800,
+  "total_functions_indexed": 3129,
+  "total_related_links": 8247,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -6088,6 +6088,35 @@
       "has_shebang": false
     },
     {
+      "path": "src/mios-rs/miosd/src/resume.rs",
+      "hint": "miosd resume: after a logout or a restart the live desktop opens again what was open, on its workspace, floating or tiled, at its size, without asking ([desktop.resume], mios-session-resume.service). `serve` keeps the list in $XDG_STATE_HOME as the desktop changes and, at the first start of a new compositor, opens every app once (its desktop entry, its Flatpak or its command line) and puts each window it shows where its record was. Apps that keep their own windows and tabs (the Portal) open once and restore the rest themselves.",
+      "related": [
+        "usr/share/mios/mios.toml [desktop.resume]",
+        "usr/lib/systemd/user/mios-session-resume.service",
+        "src/mios-rs/miosd/src/placement.rs",
+        "usr/libexec/mios/mios-desktop-launch",
+        "usr/share/doc/mios/desktop-resume.md"
+      ],
+      "functions": [
+        "Config",
+        "Facts",
+        "Launch",
+        "Window",
+        "State",
+        "launch_of",
+        "record",
+        "plan",
+        "place_lua",
+        "workspace_selector",
+        "fresh_desktop",
+        "serve",
+        "run"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "src/mios-rs/miosd/src/sessions.rs",
       "hint": "miosd sessions: global tmux session selector, the default entry of every interactive MiOS login (local and tailnet nodes), with the shared Apps and TUIs launcher section and the per-host remote-session catalogue ([remote.sessions]: each MiOS host's IDE (code-server) row included; Windows hosts judged on their local-account facts and a TCP probe; Options pairs a Moonlight client by its PIN); keyboard, controller vocabulary and mouse driven, Linux-console safe. Also the web terminal's logon hop (web_entry).",
       "related": [
@@ -7958,6 +7987,22 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-close-window-force.py",
+      "hint": "Hermetic proof of the owner's answer of 5 December 02:00: close_window mode \"force\" kills the window's process, on the Hyprland desktop and through the Windows executor, and \"graceful\" never does.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/libexec/mios/mios-window",
+        "usr/libexec/mios/mios-pc-control",
+        "usr/share/mios/windows/mios-oscontrol-server.ps1",
+        "usr/share/mios/windows/mios-pc-control.ps1",
+        "usr/lib/mios/agent-pipe/mios_template.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-cloud-overlay.py",
       "hint": "Two-sided tests for the cloud/container overlay: bootstrap.sh renders [deployment.cloud.overlay] as a host drop-in, the resolver merges it, and the first-boot model pullers and flatpak installer then do nothing; without it they run as before. gce-up's Fedora CoreOS node: its Ignition config bootc-switches the VM to [image].ref.",
       "related": [
@@ -8614,6 +8659,20 @@
       "related": [
         "usr/libexec/mios/boot/fastboot_mgr.py",
         "tests/test-fastboot-mgr.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-fetch-page-camoufox.py",
+      "hint": "Hermetic proof of the owner's answer of 5 December 02:00: the Camoufox fetch stays an option of fetch_page, as [verbs.fetch_page] format stealth-md, which Open WebUI's tool reaches last or on request.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/share/mios/owui/tools/mios_verbs.py",
+        "usr/libexec/mios/mios-crawl",
+        "usr/lib/mios/agent-pipe/mios_template.py"
       ],
       "functions": [],
       "doc": null,
@@ -11039,7 +11098,7 @@
     },
     {
       "path": "tests/test-owui-live-tools.py",
-      "hint": "Hermetic tests for the Open WebUI live tool fixes: broker send fail-closed, structured desktop dispatch, Windows launch resolution and app listing.",
+      "hint": "Hermetic tests for the Open WebUI live tool fixes: the agent-pipe dispatch client, structured desktop dispatch, Windows launch resolution and app listing.",
       "related": [
         "usr/libexec/mios/mios-launch",
         "usr/libexec/mios/mios-windows",
@@ -11087,6 +11146,20 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-owui-signin.py",
+      "hint": "Hermetic proof that people sign in to Open WebUI only through MiOS: mios-owui-signin adds the secret trusted header for the person the Portal's session or the kernel names, only on Open WebUI's own page, removes every copy a client sends, keeps the Portal's cookie from Open WebUI, and clears a browser's Open WebUI login when another person is there.",
+      "related": [
+        "usr/libexec/mios/mios-owui-signin",
+        "usr/lib/mios/mios_owui_accounts.py",
+        "usr/lib/mios/mios_callers.py",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-owui-tool-visibility.py",
       "hint": "Hermetic contracts for Open WebUI native tool visibility: the vendor [owui] default derived from [ai.tool_catalogue] and explicit policy; no service, credential or tool run.",
       "related": [
@@ -11096,6 +11169,22 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": false
+    },
+    {
+      "path": "tests/test-owui-tools-via-agent-pipe.py",
+      "hint": "Hermetic proof that Open WebUI's MiOS tools reach the desktop only through agent-pipe /v1/dispatch for the signed-in person: no launcher socket, no mount, every call a catalogue verb, the app's name passed as the model gave it.",
+      "related": [
+        "usr/share/mios/owui/tools/mios_verbs.py",
+        "usr/share/mios/openwebui/tools/mios_computer_use.py",
+        "usr/share/containers/systemd/mios-open-webui.container",
+        "usr/share/mios/mios.toml [containers.mios-open-webui] [verbs.open_app]",
+        "usr/libexec/mios/mios-owui-install-tools",
+        "usr/lib/mios/agent-pipe/mios_dispatch.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
     },
     {
       "path": "tests/test-package-registry-switch.py",
@@ -23253,6 +23342,19 @@
       "has_shebang": true
     },
     {
+      "path": "usr/lib/mios/agent-pipe/test_mios_people_rules.py",
+      "hint": "Offline assert-script for the owner's answer of 5 December 02:00: per-person rules come from the MiOS accounts. The owner may do everything, a new person chat and search, a person with [users.<name>] those rules.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/access/policy.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/access/pdp.py",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/test_mios_persona.py",
       "hint": "Standalone unit test for mios_persona sibling module.",
       "related": [],
@@ -23738,6 +23840,21 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/test_mios_taint_rows.py",
+      "hint": "Offline assert-script: every writer of a tainting tool_call row (MCP tool, DAG node, DCI dissent, /v1/dispatch) puts the row in its session for both stores, so the firewall finds the taint.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/dbwrite.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/toolexec.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/dag_exec.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/dci.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/access/firewall.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_template.py",
@@ -24423,6 +24540,7 @@
       ],
       "functions": [
         "owner",
+        "acts_for_people",
         "may_use_tools",
         "counted_as",
         "while_allowed",
@@ -24568,6 +24686,33 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/mios_owui_accounts.py",
+      "hint": "Open WebUI's accounts are the MiOS accounts: who they are (the people in PostgreSQL and the owner), their address and role in Open WebUI, the plan that makes Open WebUI follow them, and Open WebUI's own API to carry it out.",
+      "related": [
+        "usr/libexec/mios/mios-owui-accounts",
+        "usr/libexec/mios/mios-owui-signin",
+        "usr/lib/mios/mios_access.py",
+        "usr/share/mios/mios.toml",
+        "usr/lib/mios/agent-pipe/mios_pipe/access/policy.py",
+        "usr/lib/mios/test_mios_owui_accounts.py"
+      ],
+      "functions": [
+        "settings",
+        "email_for",
+        "role_for",
+        "people",
+        "plan",
+        "OpenWebUI",
+        "backup",
+        "write_people_map",
+        "read_people_map",
+        "read_header_name"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/mios_toml.py",
       "hint": "The single shared Python resolver for the layered mios.toml SSOT -- the Python peer of tools/lib/userenv.sh.",
       "related": [],
@@ -24693,6 +24838,26 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/mios.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/lib/mios/test_mios_owui_accounts.py",
+      "hint": "Tests that Open WebUI's accounts follow the MiOS accounts: the owner's account from before becomes user@localhost with all its chats, every person gets an account, admin only when MiOS says so, others are made pending and lose nothing, a copy of webui.db comes first, and nothing changes while MiOS does not know its people.",
+      "related": [
+        "/usr/lib/mios/mios_owui_accounts.py",
+        "/usr/libexec/mios/mios-owui-accounts",
+        "/usr/libexec/mios/mios-owui-bootstrap-admin",
+        "/usr/libexec/mios/sec/rotate-quadlet-secrets.py",
+        "/usr/share/mios/mios.toml"
+      ],
+      "functions": [
+        "FakeOpenWebUI",
+        "TestPlan",
+        "TestPass",
+        "TestSettings"
+      ],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -27011,6 +27176,48 @@
         "usr/share/mios/mios.toml [identity]",
         "tools/native/mios-unit-gen (operator-identity)",
         "usr/share/doc/mios/guides/deploy.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-owui-accounts.service",
+      "hint": "Oneshot that makes Open WebUI's accounts follow the MiOS accounts ([owui.accounts]): the people in PostgreSQL and the owner, admin only when MiOS says so, after a copy of webui.db.",
+      "related": [
+        "/usr/libexec/mios/mios-owui-accounts",
+        "/usr/lib/mios/mios_owui_accounts.py",
+        "mios-owui-accounts.timer",
+        "mios-open-webui.service",
+        "mios-pgvector.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-owui-accounts.timer",
+      "hint": "systemd timer that re-runs mios-owui-accounts.service, so a person added, removed or made an administrator in MiOS is so in Open WebUI within one interval.",
+      "related": [
+        "/usr/lib/systemd/system/mios-owui-accounts.service",
+        "/usr/share/mios/mios.toml [owui.accounts]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-owui-signin.service",
+      "hint": "Open WebUI's address for people and programs ([ports].open_webui): passes every request on to Open WebUI on loopback and signs a person in through its trusted header, the person the Portal's session or the kernel names.",
+      "related": [
+        "/usr/libexec/mios/mios-owui-signin",
+        "/usr/lib/mios/mios_owui_accounts.py",
+        "mios-open-webui.service",
+        "mios-owui-accounts.service",
+        "mios-agent-pipe.service"
       ],
       "functions": [],
       "doc": null,
@@ -33412,6 +33619,24 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-owui-accounts",
+      "hint": "Makes Open WebUI's accounts follow the MiOS accounts on this machine: the people in PostgreSQL and the owner, each <name>@[owui.accounts].email_domain, admin only when MiOS says so; the owner's account from before becomes the owner's with its chats; a copy of webui.db first.",
+      "related": [
+        "usr/lib/mios/mios_owui_accounts.py",
+        "usr/libexec/mios/mios-owui-signin",
+        "mios-owui-accounts.service",
+        "mios-owui-accounts.timer",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [
+        "run",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-owui-apply-knowledge",
       "hint": "Registers the authoritative MiOS knowledge corpus from FHS paths into the Open WebUI database, linking specific files and their content to the MiOS-Agent model row for RAG-enabled context.",
       "related": [
@@ -33548,6 +33773,30 @@
         "mios-llm-light"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-owui-signin",
+      "hint": "Open WebUI's front door on [ports].open_webui: passes everything on to Open WebUI on [ports].open_webui_app, and signs a person in through Open WebUI's trusted header only when MiOS knows who it is (the Portal's session, or the kernel naming a person's own program). The header's name is this machine's secret; a client's copy is removed. Its second listener, [ports].open_webui_tailnet, is Open WebUI's shared name on the tailnet: there every request needs the Portal's sign-in, whose pages (with the device approval) it passes to the Portal.",
+      "related": [
+        "usr/lib/mios/mios_owui_accounts.py",
+        "usr/libexec/mios/mios-owui-accounts",
+        "usr/lib/mios/mios_callers.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/auth.py (/portal/session)",
+        "mios-owui-signin.service",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [
+        "local_name",
+        "in_own_login",
+        "own_page",
+        "raw_target",
+        "strip",
+        "SignIn",
+        "main"
+      ],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -34946,6 +35195,8 @@
       "functions": [
         "_resolve_hwnd",
         "_show_window",
+        "_force_pick",
+        "_force_close_linux",
         "usage",
         "_exec_post",
         "_exec_get",
@@ -39638,6 +39889,20 @@
         "usr/share/mios/quickshell/DockPopup.qml",
         "usr/share/mios/mios.toml",
         "usr/share/doc/mios/README.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/doc/mios/desktop-resume.md",
+      "hint": "Operator guide for the desktop resume: after a logout or a restart, what was open opens again on its workspace, floating or tiled, at its size, without asking -- the Portal with its tabs, pinned panel and conversation, Flatpak and native apps ([desktop.resume], mios-session-resume.service, `miosd resume`).",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "src/mios-rs/miosd/src/resume.rs",
+        "usr/lib/systemd/user/mios-session-resume.service",
+        "usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl"
       ],
       "functions": [],
       "doc": null,
@@ -45681,7 +45946,7 @@
     },
     {
       "path": "usr/share/mios/openwebui/tools/mios_computer_use.py",
-      "hint": "Provides Open WebUI tools for direct desktop interaction (vision, AT-SPI grounding, input actions) and document generation via the mios-launcher.",
+      "hint": "Open WebUI tools for desktop interaction (screenshot, AT-SPI grounding, input) and document generation; every call runs on the host through agent-pipe /v1/dispatch for the signed-in person, never through a socket in the container.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tools.md",
@@ -45753,7 +46018,7 @@
     },
     {
       "path": "usr/share/mios/owui/tools/mios_verbs.py",
-      "hint": "Provides typed Python tools for the LLM to directly invoke MiOS shell verbs (launch_app, everything_search, mios_apps, mios_find) via a local Unix sock...",
+      "hint": "Typed Open WebUI tools for the MiOS verbs (open_app, searches, windows, services); every call runs on the host through agent-pipe /v1/dispatch for the signed-in person, never through a socket in the container.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tools.md",
@@ -46037,6 +46302,22 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/mios/prompts/upstream-researched-patterns/foss/image/chunked-oci-rechunk-recipe.xml.md",
+      "hint": "Primary-source prompt for rechunking the MiOS bootc image: the flags and",
+      "related": [
+        "automation/build/rechunk.sh",
+        ".github/workflows/mios-ci.yml",
+        "usr/share/mios/mios.toml [build] [converge.image]",
+        "docs/research/upstream-prior-art-gaps-2026-10.md",
+        "tasks.jsonl task_3557",
+        ".prompts/README.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/mios/prompts/upstream-researched-patterns/foss/image/logically-bound-image-lifecycle.xml.md",
       "hint": "Primary-source prompt for the bootc logically bound image lifecycle:",
       "related": [
@@ -46045,6 +46326,22 @@
         "automation/01-system-files-overlay.sh",
         "automation/99-postcheck.sh",
         "TASKS.jsonl task_3413",
+        ".prompts/README.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/prompts/upstream-researched-patterns/foss/isolation/krun-microvm-sandbox.xml.md",
+      "hint": "Primary-source prompt for running MiOS agent code in a libkrun microVM",
+      "related": [
+        "usr/share/containers/systemd/users/mios-microvm-krun@.container",
+        "usr/share/mios/mios.toml [sandbox] [security.privileged_quadlets] [verbs.coderun]",
+        "usr/libexec/mios/virt/microvm_sandbox.py",
+        "usr/share/doc/mios/concepts/container-os-runtime.md",
+        "tasks.jsonl task_3564",
         ".prompts/README.md"
       ],
       "functions": [],
@@ -46182,6 +46479,58 @@
         "usr/lib/mios/agent-pipe/mios_mcp_transport.py",
         "usr/lib/mios/agent-pipe/mios_mcp_schema.py",
         "TASKS.jsonl task_3416",
+        ".prompts/README.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/prompts/upstream-researched-patterns/foss/security/systemd-credentials-secret-store.xml.md",
+      "hint": "Primary-source prompt for storing MiOS secrets as systemd credentials:",
+      "related": [
+        "usr/share/mios/mios.toml [security.secret_keys] [security.credential_apply]",
+        "usr/libexec/mios/mios-tpm-seal",
+        "usr/lib/systemd/system/mios-credential-apply.service",
+        "docs/research/upstream-prior-art-gaps-2026-10.md",
+        ".research/ssot-engine-prior-art-2026-10.md",
+        "tasks.jsonl task_3569 task_3570",
+        ".prompts/README.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/prompts/upstream-researched-patterns/foss/security/tpm2-luks-install-enrollment.xml.md",
+      "hint": "Primary-source prompt for disk encryption at bare-metal install: what",
+      "related": [
+        "usr/share/mios/mios.toml [security.disk_encryption] [security.luks] [security.luks_rotate] [bootc_install]",
+        "usr/libexec/mios/mios-luks-enroll",
+        "usr/libexec/mios/sec/mios-luks-rotate",
+        "usr/lib/repart.d/50-root.conf",
+        "tools/native/mios-install/src/lib.rs",
+        "tasks.jsonl task_3561",
+        ".prompts/README.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/prompts/upstream-researched-patterns/foss/supply-chain/container-signature-policy-enforcement.xml.md",
+      "hint": "Primary-source prompt for container signature enforcement on MiOS hosts:",
+      "related": [
+        "usr/share/mios/mios.toml [security.sigstore] [security.cosign]",
+        "usr/lib/containers/policy.json",
+        "usr/lib/containers/registries.d/",
+        "automation/49-cosign-policy.sh",
+        ".github/workflows/mios-ci.yml",
+        "docs/research/upstream-prior-art-gaps-2026-10.md",
+        "tasks.jsonl task_3536",
         ".prompts/README.md"
       ],
       "functions": [],
