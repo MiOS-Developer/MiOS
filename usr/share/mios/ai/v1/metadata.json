@@ -3,7 +3,7 @@
   "total_files_scanned": 4459,
   "total_metadata_entries": 3788,
   "total_hints": 3780,
-  "total_functions_indexed": 3086,
+  "total_functions_indexed": 3087,
   "total_related_links": 8142,
   "entries": [
     {
@@ -6956,7 +6956,7 @@
     },
     {
       "path": "tests/powershell/InstallationMode.Tests.ps1",
-      "hint": "Pester tests: Get-MiOS.ps1 resolves the installation mode from the SSOT.",
+      "hint": "Pester tests: Get-MiOS.ps1 resolves the installation mode and the -Action bootstrap repo fetch (URL and checkout path) from the SSOT.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -33250,6 +33250,7 @@
       "functions": [
         "render",
         "ui_tokens",
+        "portal_glass_url",
         "panel_glass",
         "agent_glow",
         "motion_tokens",
