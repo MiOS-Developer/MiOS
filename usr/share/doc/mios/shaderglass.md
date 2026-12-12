@@ -1,5 +1,5 @@
-<!-- AI-hint: Operator guide to the ShaderGlass overlay pane (miosd shaderglass): keys, per-application profile and window-state persistence across 2D/Hypr3D room/Theatre/PiP/nested sessions, the WineCap command channel, crash relaunch and supervisor resume, the exact-geometry follower, and how to verify it. -->
-<!-- AI-related: src/mios-rs/miosd/src/shaderglass.rs, src/mios-rs/miosd/src/shaderglass/state.rs, src/mios-rs/miosd/src/shaderglass/follow.rs, usr/share/mios/shaderglass/patches/winecap-mios-portal.patch, usr/bin/mios-shaderglass, usr/share/mios/mios.toml [desktop.shaderglass], tests/test-shaderglass-state.py -->
+<!-- AI-hint: Operator guide to the ShaderGlass overlay pane (miosd shaderglass): keys, the image tree vs host updates, per-app profile persistence across 2D/Hypr3D/PiP/nested sessions, the WineCap command channel, crash relaunch, resume, the follower, and how to verify it. -->
+<!-- AI-related: src/mios-rs/miosd/src/shaderglass.rs, src/mios-rs/miosd/src/shaderglass/release.rs, src/mios-rs/miosd/src/shaderglass/state.rs, src/mios-rs/miosd/src/shaderglass/follow.rs, usr/share/mios/shaderglass/patches/winecap-mios-portal.patch, usr/bin/mios-shaderglass, usr/share/mios/mios.toml [desktop.shaderglass], tests/test-shaderglass.py, tests/test-shaderglass-state.py -->
 
 # ShaderGlass overlay
 
@@ -84,10 +84,37 @@ An explicit `mios-shaderglass stop` forgets the attached panes, so there is
 nothing to resume after it. A clean *File > Exit* in ShaderGlass is your choice
 and is not relaunched.
 
+## Installed trees and updates
+
+A runnable tree is `ShaderGlass.exe` and `WineCap.dll` side by side with the
+`INSTALLED.json` record that names the release. Two places can hold one:
+
+| `[desktop.shaderglass]` | Path | Written by |
+|---|---|---|
+| `install_dir` | `/usr/lib/mios/shaderglass` | the image (read-only `/usr` on a deployed bootc host) |
+| `update_dir` | `/usr/local/lib/mios/shaderglass` | `mios-shaderglass install` (alias `update`) on the host; on bootc `/usr/local` is `/var/usrlocal`, kept across upgrades |
+
+Panes run the update unless the image's tree carries a newer release (by the
+release tag's version; a tag without one never supersedes an update). An image
+upgrade that brings a newer release therefore supersedes a stale update by
+itself. `miosd shaderglass status` names the tree in use (`active`: `dir`,
+`origin` image or update, `tag`) and shows `update.superseded_by_image`.
+
+`install` resolves the newest release of `channel`, accepts the zip only
+against GitHub's sha256 digest, builds WineCap with rootless podman, stages the
+tree and installs it into `update_dir`. It never writes the image's tree: a
+destination on a read-only filesystem is refused before anything is
+downloaded. When the desktop user cannot write the destination it prints the
+root step (`sudo miosd shaderglass install --from-stage <tree>`, with the same
+`--dest` when one was given), which re-verifies every staged file against its
+record. A release that the tree in use already carries is not installed again
+(`--force` reinstalls).
+
 ## Commands
 
 ```
 mios-shaderglass toggle | setup | cycle | save | stop | status
+mios-shaderglass install        # newest verified release into update_dir (alias: update)
 miosd shaderglass resume        # start the supervisor and re-attach what a dead one left
 miosd shaderglass status        # JSON: panes (profile, restarts, command_channel, menu, last save, placement_gave_up),
                                 # hypr3d_room, and the state store

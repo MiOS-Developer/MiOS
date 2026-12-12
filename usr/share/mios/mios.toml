@@ -13343,6 +13343,11 @@ github_api = "https://api.github.com"
 channel = "newest"                 # newest (pre-releases included: Linux/WineCap fixes land there first) | stable (newest non-pre-release)
 asset_pattern = '^ShaderGlass-[0-9][0-9A-Za-z.+-]*-win-x64\.zip$'   # exactly one asset of the chosen release must match
 install_dir = "/usr/lib/mios/shaderglass"
+# Where `install` (alias `update`) puts a newer release on a host: an image's /usr is read-only (bootc), so the
+# updater never writes install_dir there. /usr/local is /var/usrlocal on bootc (writable, kept across upgrades).
+# A tree here is used instead of install_dir unless install_dir carries a newer release (an image upgrade that
+# bakes a newer one supersedes a stale update; `status` names the tree in use and why).
+update_dir = "/usr/local/lib/mios/shaderglass"
 exe = "ShaderGlass.exe"
 # Taken from the zip root by exact name (exe and LICENSE required); WineCap.dll comes from [desktop.shaderglass.winecap].
 install_files = ["ShaderGlass.exe", "LICENSE", "MANUAL.pdf", "README.txt", "CustomShader.slang"]

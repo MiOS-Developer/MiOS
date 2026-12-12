@@ -388,6 +388,10 @@ class Miosd(unittest.TestCase):
         for d in ("home", "run", "cfg", "data", "cache", "state", "work"):
             os.makedirs(os.path.join(t, d))
         os.chmod(os.path.join(t, "run"), 0o700)
+        # Never the host's own trees: the image's install_dir and the update_dir point into this test's root.
+        self.image_dir = os.path.join(t, "image", "shaderglass")
+        self.update_dir = os.path.join(t, "update", "shaderglass")
+        self.set_dirs(self.image_dir, self.update_dir)
         self.env = {k: v for k, v in os.environ.items() if k not in ("HYPRLAND_INSTANCE_SIGNATURE", "WAYLAND_DISPLAY", "DISPLAY", "MIOS_TOML")}
         self.env.update({"MIOS_ROOT": os.path.join(t, "root"), "MIOS_VENDOR_TOML": self.vendor,
                          "MIOS_HOST_TOML": os.path.join(t, "none"), "MIOS_USER_TOML": os.path.join(t, "none"),
@@ -398,6 +402,21 @@ class Miosd(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
+
+    def set_dirs(self, image: str, update: str) -> None:
+        """Point [desktop.shaderglass] install_dir (the image's tree) and update_dir at `image` and `update`."""
+        text = read(self.vendor)
+        start = text.index("[desktop.shaderglass]\n")
+        end = text.index("\n[", start + 1)
+        body = text[start:end]
+        body, n = re.subn(r'(?m)^install_dir = "[^"]*"', f'install_dir = "{image}"', body, count=1)
+        self.assertEqual(n, 1, "[desktop.shaderglass].install_dir")
+        body, n = re.subn(r'(?m)^update_dir = "[^"]*"', f'update_dir = "{update}"', body, count=1)
+        self.assertEqual(n, 1, "[desktop.shaderglass].update_dir")
+        with open(self.vendor, "w", encoding="utf-8") as f:
+            f.write(text[:start] + body + text[end:])
+        sg = tomllib.loads(read(self.vendor))["desktop"]["shaderglass"]
+        self.assertEqual((sg["install_dir"], sg["update_dir"]), (image, update))
 
     def sg(self, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
         return run([self.bin, "shaderglass", *args], env=env or self.env, cwd=self.t)
@@ -473,6 +492,40 @@ class Miosd(unittest.TestCase):
         self.assertIn("INTEGRITY", r.stderr)
         self.assertEqual(read_bytes(os.path.join(dest, "WineCap.dll")), fake_winecap(), "installed tree untouched")
 
+    def test_install_updates_beside_the_image_tree_which_it_never_writes(self) -> None:
+        """A bootc image's /usr is read-only: `install` without --dest writes update_dir, never the image's
+        install_dir, and panes run the update unless the image carries a newer release."""
+        os.makedirs(self.image_dir)
+        for name, body in (("ShaderGlass.exe", b"MZbaked"), ("WineCap.dll", fake_winecap()), ("LICENSE", b"GPL")):
+            with open(os.path.join(self.image_dir, name), "wb") as f:
+                f.write(body)
+        with open(os.path.join(self.image_dir, "INSTALLED.json"), "w", encoding="utf-8") as f:
+            json.dump({"release": {"tag": "v1.0.0"}, "files": {}}, f)
+
+        def image_tree() -> dict:
+            return {n: read_bytes(os.path.join(self.image_dir, n)) for n in sorted(os.listdir(self.image_dir))}
+
+        before = image_tree()
+        z, rels = self.make_release()
+        wc = os.path.join(self.t, "WineCap.dll")
+        with open(wc, "wb") as f:
+            f.write(fake_winecap())
+        r = self.sg("install", "--releases-json", rels, "--archive", z, "--winecap", wc)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(image_tree(), before, "the image's tree is never written by an update")
+        self.assertFalse(os.path.exists(self.image_dir + ".prev"), "nor moved aside")
+        self.assertEqual(json.loads(read(os.path.join(self.update_dir, "INSTALLED.json")))["release"]["tag"], "v9.9.9")
+        st = json.loads(self.sg("status").stdout)
+        self.assertEqual((st["active"]["origin"], st["active"]["dir"]), ("update", self.update_dir))
+        self.assertEqual(st["installed"]["release"]["tag"], "v9.9.9")
+        r = self.sg("install", "--releases-json", rels, "--archive", z, "--winecap", wc)
+        self.assertIn(f"already installed at {self.update_dir}", r.stdout)
+        # An image upgrade that bakes a newer release supersedes the stale update.
+        with open(os.path.join(self.image_dir, "INSTALLED.json"), "w", encoding="utf-8") as f:
+            json.dump({"release": {"tag": "v10.0.0"}, "files": {}}, f)
+        st = json.loads(self.sg("status").stdout)
+        self.assertEqual((st["active"]["origin"], st["update"]["superseded_by_image"]), ("image", True))
+
     def test_install_refuses_a_tampered_archive_a_changed_licence_and_a_non_winelib_winecap(self) -> None:
         z, rels = self.make_release()
         wc = os.path.join(self.t, "WineCap.dll")
@@ -547,10 +600,11 @@ class Miosd(unittest.TestCase):
         r = self.sg("attach")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("disabled", r.stderr)
-        # Enabled but not installed: still refused before any compositor contact.
+        # Enabled but not installed (neither in the image's tree nor as an update): still refused before any
+        # compositor contact.
         with open(self.vendor, "w", encoding="utf-8") as f:
-            f.write(with_enabled(off, True).replace('install_dir = "/usr/lib/mios/shaderglass"',
-                                                     f'install_dir = "{self.t}/none/shaderglass"', 1))
+            f.write(with_enabled(off, True))
+        self.set_dirs(f"{self.t}/none/shaderglass", f"{self.t}/none-update/shaderglass")
         r = self.sg("attach", "--window", "0x1")
         self.assertIn("not installed", r.stderr)
         # No supervisor: detach is a no-op, status says so.

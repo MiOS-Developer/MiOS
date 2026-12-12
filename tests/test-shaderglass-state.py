@@ -438,7 +438,10 @@ class Binary(unittest.TestCase):
             (inst / f).write_bytes(b"")
         text = self.vendor.read_text()
         self.assertIn('install_dir = "/usr/lib/mios/shaderglass"', text)
-        self.vendor.write_text(text.replace('install_dir = "/usr/lib/mios/shaderglass"', f'install_dir = "{inst}"', 1))
+        self.assertIn('update_dir = "/usr/local/lib/mios/shaderglass"', text)
+        # The host's own update (update_dir) must not stand in for the test tree.
+        self.vendor.write_text(text.replace('install_dir = "/usr/lib/mios/shaderglass"', f'install_dir = "{inst}"', 1)
+                               .replace('update_dir = "/usr/local/lib/mios/shaderglass"', f'update_dir = "{t / "no-update"}"', 1))
         log = t / "guard.log"
         extra = {"PATH": f"{guard_bin(t / 'guard', log)}:{self.env.get('PATH', '/usr/bin:/bin')}",
                  "HYPRLAND_INSTANCE_SIGNATURE": "mios-test-no-such-instance"}
@@ -621,7 +624,8 @@ class LiveNested(unittest.TestCase):
         cls.vendors = {}
         for label, inst in (("new", cls.install), ("old", cls.old_install)):
             v = cls.work / f"mios-{label}.toml"
-            v.write_text(text.replace('install_dir = "/usr/lib/mios/shaderglass"', f'install_dir = "{inst}"', 1))
+            v.write_text(text.replace('install_dir = "/usr/lib/mios/shaderglass"', f'install_dir = "{inst}"', 1)
+                         .replace('update_dir = "/usr/local/lib/mios/shaderglass"', f'update_dir = "{cls.work / "no-update"}"', 1))
             cls.vendors[label] = v
         (cls.work / "user.toml").write_text("")
         # Guard: nothing under test may reach the operator's user manager (the installed miosd imports the

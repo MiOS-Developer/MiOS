@@ -1,10 +1,11 @@
-// AI-hint: miosd shaderglass release: resolve the newest ShaderGlass release of the SSOT channel, download and accept it only against GitHub's sha256 digest, extract the named files, build WineCap from the same tag's verified source with the MiOS patches (rootless podman, heavy lock, memory caps), and install the staged tree atomically with INSTALLED.json.
+// AI-hint: miosd shaderglass release: the newest release accepted only against GitHub's sha256, WineCap built from the same tag plus the MiOS patches (rootless podman), the staged tree + INSTALLED.json swapped atomically into update_dir.
 // AI-related: src/mios-rs/miosd/src/shaderglass.rs, src/mios-rs/miosd/src/shaderglass/zip.rs, usr/share/mios/shaderglass/winecap-build/Containerfile, usr/share/mios/shaderglass/patches/, usr/share/mios/mios.toml [desktop.shaderglass]
 //! Two steps, so root never runs the network or the builder: `install` (as the desktop user) resolves,
 //! downloads, verifies, extracts, builds WineCap and stages the complete tree with its INSTALLED.json;
-//! it then installs the stage when it can write install_dir, else prints the root step,
+//! it then installs the stage when it can write update_dir (or --dest), else prints the root step,
 //! `install --from-stage <dir>`, which re-verifies every staged file against that record before it
-//! swaps the tree in (the previous one is kept as <install_dir>.prev).
+//! swaps the tree in (the previous one is kept as <dir>.prev). Neither step writes the image's own
+//! install_dir: a destination on a read-only filesystem (a deployed bootc /usr) is refused up front.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -547,7 +548,11 @@ fn write_file(path: &Path, data: &[u8], mode: u32) -> Result<(), String> {
 pub fn install(cfg: &Config, o: &Opts) -> Result<String, String> {
     let channel = o.channel.clone().unwrap_or_else(|| cfg.channel.clone());
     let repo = github_repo(&cfg.source_repository)?;
-    let dest = o.dest.clone().unwrap_or_else(|| cfg.install_dir.clone());
+    // Updates go to update_dir: the image's install_dir is read-only on a deployed (bootc) host.
+    let dest = o.dest.clone().unwrap_or_else(|| cfg.update_dir.clone());
+    if !o.stage_only && !o.dry_run {
+        refuse_read_only(&dest, read_only_fs)?;
+    }
     let base = work_base(cfg);
     let work = work_dir(&base)?;
     let releases = match &o.releases_json {
@@ -577,10 +582,15 @@ pub fn install(cfg: &Config, o: &Opts) -> Result<String, String> {
         Vec::new()
     };
     if !o.force {
-        let installed = std::fs::read(dest.join("INSTALLED.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Json>(&b).ok());
-        if let Some(i) = installed {
+        // The tree panes run (the image's, or an earlier update), unless --dest names another one.
+        let installed: Option<(PathBuf, Json)> = match &o.dest {
+            Some(d) => std::fs::read(d.join("INSTALLED.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Json>(&b).ok())
+                .map(|r| (d.clone(), r)),
+            None => super::active_tree(cfg).and_then(|t| t.record.map(|r| (t.dir, r))),
+        };
+        if let Some((dir, i)) = installed {
             let same = i.pointer("/release/tag").and_then(Json::as_str) == Some(rel.tag.as_str())
                 && i.pointer("/release/asset/sha256").and_then(Json::as_str)
                     == Some(rel.asset.sha256.as_str())
@@ -590,7 +600,7 @@ pub fn install(cfg: &Config, o: &Opts) -> Result<String, String> {
                 return Ok(format!(
                     "ShaderGlass {} is already installed at {} (use --force to reinstall)",
                     rel.tag,
-                    dest.display()
+                    dir.display()
                 ));
             }
         }
@@ -699,16 +709,73 @@ pub fn install(cfg: &Config, o: &Opts) -> Result<String, String> {
         ));
     }
     let parent = dest.parent().ok_or("install_dir has no parent")?;
-    if !writable(parent) {
+    // A first update creates update_dir's parent when this user may (else the root step does).
+    if !(std::fs::create_dir_all(parent).is_ok() && writable(parent)) {
+        let exe = std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| "miosd".into());
         return Ok(format!(
-            "ShaderGlass {} verified and staged at {}.\nInstall it (root, no network): sudo {} shaderglass install --from-stage {}",
+            "ShaderGlass {} verified and staged at {}.\nInstall it (root, no network): {}",
             rel.tag,
             tree.display(),
-            std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "miosd".into()),
-            tree.display()
+            root_step(&exe, &tree, &dest, &cfg.update_dir)
         ));
     }
     install_stage(&tree, &dest)
+}
+
+/// The root step `install` prints when it cannot write the destination's parent: the same destination, so a
+/// `--dest` the operator gave is never swapped for the default one.
+pub fn root_step(exe: &str, tree: &Path, dest: &Path, default_dest: &Path) -> String {
+    let q = |p: &Path| {
+        let s = p.display().to_string();
+        if s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"/._-+@%:,".contains(&c))
+        {
+            s
+        } else {
+            format!("'{}'", s.replace('\'', r"'\''"))
+        }
+    };
+    let mut step = format!(
+        "sudo {} shaderglass install --from-stage {}",
+        q(Path::new(exe)),
+        q(tree)
+    );
+    if dest != default_dest {
+        step.push_str(&format!(" --dest {}", q(dest)));
+    }
+    step
+}
+
+/// Whether `path` -- or, while it does not exist yet, its nearest existing ancestor -- is on a read-only
+/// filesystem (statvfs ST_RDONLY), e.g. a deployed bootc image's /usr.
+pub fn read_only_fs(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Some(existing) = path.ancestors().find(|p| p.exists()) else {
+        return false;
+    };
+    let Ok(c) = std::ffi::CString::new(existing.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `c` is NUL-terminated and `st` is a valid, writable statvfs.
+    unsafe {
+        let mut st: libc::statvfs = std::mem::zeroed();
+        libc::statvfs(c.as_ptr(), &mut st) == 0 && st.f_flag & libc::ST_RDONLY != 0
+    }
+}
+
+/// Refuse an install whose destination is on a read-only filesystem before anything is downloaded or built,
+/// naming where ShaderGlass comes from instead.
+pub fn refuse_read_only(dest: &Path, read_only: impl Fn(&Path) -> bool) -> Result<(), String> {
+    let at = dest.parent().unwrap_or(dest);
+    if read_only(at) {
+        return Err(format!(
+            "{} is on a read-only filesystem (a bootc image's /usr belongs to the image): the image bakes ShaderGlass into [desktop.shaderglass].install_dir and `install` puts updates into update_dir; give a writable --dest",
+            dest.display()
+        ));
+    }
+    Ok(())
 }
 
 /// Re-verify a staged tree against its INSTALLED.json and swap it into `dest` (previous tree kept as .prev).
@@ -965,6 +1032,50 @@ mod tests {
         let mut arm = good;
         arm[18] = 183;
         assert!(check_winecap(&arm).is_err());
+    }
+
+    #[test]
+    fn the_root_step_keeps_the_destination_it_was_given() {
+        let tree = Path::new("/var/lib/mios-build/shaderglass/stage/run-1-2/tree");
+        let def = Path::new("/usr/local/lib/mios/shaderglass");
+        assert_eq!(
+            root_step("/usr/bin/miosd", tree, def, def),
+            "sudo /usr/bin/miosd shaderglass install --from-stage /var/lib/mios-build/shaderglass/stage/run-1-2/tree"
+        );
+        // A --dest the operator chose: the root step installs there, not into the default.
+        let custom = root_step("/usr/bin/miosd", tree, Path::new("/opt/sg it's"), def);
+        assert!(
+            custom.ends_with(r" --dest '/opt/sg it'\''s'"),
+            "quoted for the shell: {custom}"
+        );
+    }
+
+    #[test]
+    fn a_read_only_destination_is_refused_before_anything_is_fetched() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(!read_only_fs(d.path()), "a temp directory is writable");
+        assert!(
+            !read_only_fs(&d.path().join("not/yet/there")),
+            "a missing path answers for its nearest existing ancestor"
+        );
+        let usr = Path::new("/usr/lib/mios/shaderglass");
+        let e = refuse_read_only(usr, |p| {
+            p.starts_with("/usr") && !p.starts_with("/usr/local")
+        })
+        .unwrap_err();
+        assert!(
+            e.contains("read-only")
+                && e.contains("update_dir")
+                && e.contains(&usr.display().to_string()),
+            "{e}"
+        );
+        assert!(
+            refuse_read_only(Path::new("/usr/local/lib/mios/shaderglass"), |p| p
+                .starts_with("/usr")
+                && !p.starts_with("/usr/local"))
+            .is_ok()
+        );
+        assert!(refuse_read_only(&d.path().join("sg"), read_only_fs).is_ok());
     }
 
     #[test]
