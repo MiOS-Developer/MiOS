@@ -2027,6 +2027,23 @@ audio     = "Speech"
 [portal.home.app_paths]
 guacamole_web = "/guacamole/"
 
+# The Portal's full-screen desktop (GET /portal/desktop?c=..., mios_pipe/routing/portal_app.py) and its glass on-screen
+# keyboard (GET /portal/osk.js, window.MiosOsk, which other pages such as the NanoKVM AI Mode overlay reuse). Its look is
+# the shared Portal glass ([theme.portal_style], the hyprglass preset). Unset values fall back to safe built-ins:
+# short_name ([portal.home].title), stream_max_width_px / stream_max_height_px (0 = no limit), toolbar_hide_ms (3000),
+# touch_mode (touchpad | direct), reconnect_s (0 = off), guacamole_sign_in_timeout_s (5), first_frame_s (20).
+# toolbar: where the toolbar sits on a screen wider than [portal.home].phone_max_px (top-left | top-center); on a phone
+# it is always top-left and folds its rarer buttons into a glass menu.
+# osk_dvh: the keyboard's height as % of the screen height: default, smallest, largest (the person drags it; kept per
+# device). osk_px: its width when it floats (a screen whose shorter side is wider than phone_max_px): default, smallest,
+# largest. A phone docks it at the bottom, full width. repeat_ms: a held key repeats after the first value, then every
+# second value.
+[portal.app]
+toolbar   = "top-left"
+osk_dvh   = [38, 22, 72]
+osk_px    = [980, 420, 1680]
+repeat_ms = [450, 45]
+
 # ----------------------------------------------------------------------------
 # [settings_page] -- The Settings page, in the Portal and as a file (usr/share/mios/configurator/mios.html).
 # Every table and value of this file is on that page by itself, with its comment as the explanation. This table only adds
@@ -16288,6 +16305,7 @@ terminal_font_px    = 13      # the browser terminal's text
 shadow_y_px         = 14      # a raised surface's shadow (menus, the save bar, the drawer)
 shadow_blur_px      = 36
 motion_ms           = 200     # transitions (only with prefers-reduced-motion: no-preference)
+fold_opacity_pct    = 35      # the handle of a folded toolbar (the full-screen desktop)
 # -- mixes: how much of a [colors] role each derived shade takes
 fill_boost_pct      = 12      # the glass fill over [theme.shell].fill_opacity_pct
 solid_mix_pct       = 34      # opaque menus: the panel tint over the page

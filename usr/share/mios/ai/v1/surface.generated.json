@@ -39,6 +39,7 @@
     "GET /portal/icon.svg -> portal_icon",
     "GET /portal/logout -> portal_logout",
     "GET /portal/manifest.webmanifest -> portal_manifest",
+    "GET /portal/osk.js -> portal_osk_js",
     "GET /portal/proxy/{port} -> portal_proxy_root",
     "GET /portal/proxy/{port}/{path:path} -> portal_proxy_http_route",
     "GET /portal/search -> portal_search_proxy",
@@ -1507,7 +1508,7 @@
     "websockets"
   ],
   "counts": {
-    "routes": 129,
+    "routes": 130,
     "provided": 1374
   }
 }

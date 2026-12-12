@@ -1,6 +1,6 @@
-# AI-hint: Sibling unit test for portal_app (GET /portal/desktop, the phone's full-screen Guacamole desktop) and portal_guacamole.portal_desktop_href: the stream address and its refusals, [portal.app] fallbacks, the page's pure JS run under node (uniform fit in portrait and landscape at any pixel ratio, keyboard and pinch hold the canvas, each failure stage gives readable text), and an iPhone-emulated browser run of the real page against a stub Guacamole: first picture in portrait, re-fit on rotation, a tap reaching the desktop, and a readable Retry when Guacamole asks for its own login, the tunnel fails, no picture comes or the display is sized but blank; and the owner-only rule: no other signed-in account gets the owner's Guacamole login.
+# AI-hint: Sibling unit test for portal_app (GET /portal/desktop, the phone's full-screen Guacamole desktop) and portal_guacamole.portal_desktop_href: the stream address and its refusals, [portal.app] fallbacks, the page's pure JS run under node (uniform fit in portrait and landscape at any pixel ratio, keyboard and pinch hold the canvas, each failure stage gives readable text), and an iPhone-emulated browser run of the real page against a stub Guacamole: first picture in portrait, re-fit on rotation, a tap reaching the desktop, and a readable Retry when Guacamole asks for its own login, the tunnel fails, no picture comes or the display is sized but blank, the glass keyboard typing Ctrl+c with the modifier held around the key and the stream fitted above it, and a view-only embed tile that takes no tap or key and asks its page to open; the glass keyboard module under node (every key's X11 keysym, sticky and locked modifiers pressed and released in order, Ctrl+Alt+Del, local Caps, key repeat at [portal.app].repeat_ms, mutants that must fail, SSOT defaults and overlay fallback); the page and keyboard CSS free of literal sizes, blurs and colours (and a reintroduced one caught), drawn with and following the SSOT glass; embed only for a same-origin frame; /portal/osk.js with its ETag; and the owner-only rule: no other signed-in account gets the owner's Guacamole login.
 # AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_guacamole.py, /usr/lib/mios/ts/portal/desktops.ts
-# AI-functions: TestStreamAndConfig, TestOwnerOnly, TestPageScript, TestPhoneBrowser
+# AI-functions: TestStreamAndConfig, TestOwnerOnly, TestPageScript, TestPhoneBrowser, TestGlassKeyboard, TestStreamPage
 
 import base64
 import json
@@ -156,7 +156,7 @@ class TestOwnerOnly(unittest.TestCase):
     """The page signs in to Guacamole with the OWNER's login, so only the owner's own Portal session may get it: every
     other signed-in account fails closed, and Guacamole is never even asked for a token for them."""
 
-    def _run(self, session, raises=False, cid=CID, bindings=frozenset()):
+    def _run(self, session, raises=False, cid=CID, bindings=frozenset(), headers=None, embed=""):
         import asyncio
         from unittest import mock
         import types
@@ -187,7 +187,7 @@ class TestOwnerOnly(unittest.TestCase):
                 mock.patch.object(routing, "portal_home", fake_home, create=True), \
                 mock.patch.object(portal_app, "guacamole_token", token), \
                 mock.patch.object(portal_guacamole, "guacamole_bindings", lambda merged: set(bindings)):
-            response = asyncio.run(portal_app.portal_desktop(_Req(), cid))
+            response = asyncio.run(portal_app.portal_desktop(_Req(headers), cid, embed))
         return response, calls
 
     def test_owner_gets_the_stream_signed_in(self):
@@ -195,6 +195,18 @@ class TestOwnerOnly(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(calls), 1)
         self.assertIn("?token=" + "T" * 32, response.body.decode())
+
+    def test_embed_is_the_view_only_tile_only_in_a_same_origin_frame(self):
+        owner = {"uid": 1000, "is_admin": True, "username": "owner"}
+        framed = {"sec-fetch-dest": "iframe", "sec-fetch-site": "same-origin"}
+        tile, _ = self._run(owner, headers=framed, embed="1")
+        self.assertIn("<body data-embed>", tile.body.decode())
+        self.assertNotIn('id="bar"', tile.body.decode())
+        self.assertEqual(tile.headers["content-security-policy"], "frame-ancestors 'self'")
+        for headers in ({}, {"sec-fetch-dest": "document", "sec-fetch-site": "none"}):
+            full, _ = self._run(owner, headers=headers, embed="1")
+            self.assertNotIn("<body data-embed>", full.body.decode(), headers)
+            self.assertIn('id="bar"', full.body.decode(), headers)
 
     def test_other_accounts_never_inherit_the_owners_login(self):
         for who in ({"uid": 2000, "is_admin": False, "username": "gaboo"},
@@ -343,7 +355,8 @@ if(how==="login"){document.body.innerHTML='<div class="login-ui"><div class="log
 else{
   var layer=document.createElement("canvas");layer.width=layer.height=0;
   var display={getWidth:function(){return w;},getHeight:function(){return w?720:0;},getDefaultLayer:function(){return {getCanvas:function(){return layer;}};}};
-  var client={client:{sendKeyEvent:function(){},getDisplay:function(){return display;}},
+  window.keys=[];
+  var client={client:{sendKeyEvent:function(p,k){keys.push([p,k]);},getDisplay:function(){return display;}},
               clientState:{connectionState:"CONNECTING"},clientProperties:{}};
   var scope={client:client,$parent:null,$applyAsync:function(){}};
   window.angular={element:function(){return {scope:function(){return scope;}};}};
@@ -378,6 +391,9 @@ class TestPhoneBrowser(unittest.TestCase):
         cls.dir = tempfile.mkdtemp()
         with open(os.path.join(cls.dir, "guac.html"), "w") as f:
             f.write(_STUB)
+        os.makedirs(os.path.join(cls.dir, "portal"))
+        with open(os.path.join(cls.dir, "portal", "osk.js"), "w") as f:
+            f.write(portal_app.osk_js(portal_app.app_config({})))
         for how in ("draw", "login", "tunnel", "never", "sized"):
             cfg = {**portal_app.app_config({}), "first_frame_s": 2}
             with open(os.path.join(cls.dir, how + ".html"), "w") as f:
@@ -390,6 +406,12 @@ class TestPhoneBrowser(unittest.TestCase):
                         True,
                     )
                 )
+            with open(os.path.join(cls.dir, how + "-embed.html"), "w") as f:
+                f.write(portal_app.desktop_html("/guac.html#/client/x?how=" + how, cfg, {"bg": "#000000"}, "MiOS desktop",
+                                                True, embed=True, open_href="/portal/desktop?c=abc"))
+        with open(os.path.join(cls.dir, "tile.html"), "w") as f:
+            f.write('<!DOCTYPE html><body style="margin:0"><iframe id="t" src="/draw-embed.html" style="width:390px;height:220px;border:0">'
+                    '</iframe><script>window.msgs=[];addEventListener("message",function(e){msgs.push(e.data);});</script></body>')
         cls.httpd = ThreadingHTTPServer(
             ("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=cls.dir)
         )
@@ -453,6 +475,220 @@ class TestPhoneBrowser(unittest.TestCase):
                 self.assertTrue(page.is_visible("#retry"), how)
             finally:
                 ctx.close()
+
+    def test_positive_the_glass_keyboard_types_with_modifiers_held_around_the_key(self):
+        ctx, page = self._page("draw")
+        try:
+            page.wait_for_function("document.body.dataset.stage==='ok'", timeout=5000)
+            page.tap("#keys")
+            page.tap("#oskbtn")
+            self.assertTrue(page.is_visible(".mios-osk"))
+            self.assertEqual(page.get_attribute(".mios-osk", "data-float"), "false", "a phone docks the keyboard")
+            self.assertTrue(page.evaluate("document.body.classList.contains('osk-docked')"))
+            stream = page.eval_on_selector("#stream", "e=>e.getBoundingClientRect().bottom")
+            top = page.eval_on_selector(".mios-osk", "e=>e.getBoundingClientRect().top")
+            self.assertLessEqual(stream, top + 1, "the stream is fitted above the docked keyboard")
+            page.tap(".mios-osk button[data-k=Ctrl]")
+            page.tap(".mios-osk button[data-k=c]")
+            page.tap(".mios-osk button[data-k=c]")
+            keys = page.frame_locator("#stream").locator("body").evaluate("()=>window.keys")
+            self.assertEqual(keys, [[1, 0xFFE3], [1, 0x63], [0, 0x63], [0, 0xFFE3], [1, 0x63], [0, 0x63]])
+            self.assertNotEqual(page.evaluate("document.activeElement.tagName"), "BUTTON", "a key never takes the focus")
+            page.tap(".mios-osk button[data-k=Hide]")
+            self.assertFalse(page.is_visible(".mios-osk"))
+            self.assertFalse(page.evaluate("document.body.classList.contains('osk-docked')"))
+        finally:
+            ctx.close()
+
+    def test_negative_the_embed_tile_takes_no_input_and_asks_its_page_to_open(self):
+        ctx, page = self._page("tile")
+        try:
+            frame = page.frame_locator("#t")
+            frame.locator("body[data-stage=ok]").wait_for(timeout=6000)
+            self.assertEqual(frame.locator("#bar, #kbd, .mios-osk, script[src]").count(), 0)
+            page.touchscreen.tap(195, 110)
+            page.keyboard.type("x")
+            inner = page.frames[1].child_frames[0]
+            self.assertEqual(inner.evaluate("()=>[window.taps.length, window.keys.length]"), [0, 0], "view only")
+            page.wait_for_function("window.msgs.length===1", timeout=3000)
+            self.assertEqual(page.evaluate("window.msgs[0]"), {"type": "mios-desktop-open", "href": "/portal/desktop?c=abc"})
+        finally:
+            ctx.close()
+
+
+# Every key of the glass keyboard and the X11 keysym it must send (keysymdef.h), independent of the module's own table.
+_X11 = {"Esc": 0xFF1B, "Tab": 0xFF09, "Enter": 0xFF0D, "Bksp": 0xFF08, "Del": 0xFFFF, "Ins": 0xFF63, "Home": 0xFF50,
+        "End": 0xFF57, "PgUp": 0xFF55, "PgDn": 0xFF56, "Left": 0xFF51, "Up": 0xFF52, "Right": 0xFF53, "Down": 0xFF54,
+        "PrtSc": 0xFF61, "Menu": 0xFF67, "Space": 0x20, "Shift": 0xFFE1, "Ctrl": 0xFFE3, "Alt": 0xFFE9, "Super": 0xFFEB,
+        **{f"F{i}": 0xFFBE + i - 1 for i in range(1, 13)}}
+_LOCAL = {"Caps", "abc", "sym", "fn", "Combo", "Device", "Hide"}
+
+
+def _osk(script: str, js: str = ""):
+    """Run the served module under node (no DOM) with a recording send and fake timers."""
+    module = js or portal_app.osk_js(portal_app.app_config({}))
+    harness = ("var log=[],timers=[],O=globalThis.MiosOsk;function send(k,p){log.push([p?1:0,k]);}"
+               "var opts={setTimeout:function(f,ms){timers.push([f,ms]);return timers.length;},clearTimeout:function(t){timers[t-1]=null;}};"
+               "function fire(){var t=timers.filter(Boolean).pop();timers[timers.indexOf(t)]=null;t[0]();return t[1];}\n")
+    out = subprocess.run([_NODE, "-e", module + "\n" + harness + script], capture_output=True, text=True, timeout=30)
+    if out.returncode:
+        raise AssertionError(out.stderr)
+    return json.loads(out.stdout)
+
+
+@unittest.skipUnless(_NODE, "node is required for the keyboard module")
+class TestGlassKeyboard(unittest.TestCase):
+    def test_positive_every_key_sends_its_x11_keysym(self):
+        got = _osk("var o={};Object.keys(O.LAYERS).forEach(function(l){O.LAYERS[l].forEach(function(r){r.forEach(function(c){"
+                   "var id=O.cell(c).id;o[id]=O.keysym(id);});});});console.log(JSON.stringify(o))")
+        ids = set(got)
+        for want in ("a", "z", "0", "9", "!", "~", "\\", "\"", "Ctrl", "Alt", "Super", "Shift", "Caps", "Esc", "Tab", "Enter",
+                     "Bksp", "Del", "Home", "End", "PgUp", "PgDn", "Left", "Up", "Right", "Down", "Combo", "Space", "abc", "sym", "fn",
+                     *[f"F{i}" for i in range(1, 13)]):
+            self.assertIn(want, ids, "the keyboard has " + want)
+        for key, sym in got.items():
+            if key in _LOCAL:
+                self.assertIsNone(sym, key)
+            elif key in _X11:
+                self.assertEqual(sym, _X11[key], key)
+            else:
+                self.assertEqual(len(key), 1, key)
+                c = ord(key)
+                self.assertEqual(sym, c if 0x20 <= c <= 0x7E or 0xA0 <= c <= 0xFF else 0x01000000 | c, key)
+
+    def test_positive_sticky_modifiers_wrap_the_key_in_press_release_order(self):
+        got = _osk("var e=O.engine(send,opts);e.tap('Ctrl');e.tap('Alt');e.tap('t');var one=log.slice();log.length=0;"
+                   "e.tap('t');var after=log.slice();log.length=0;"
+                   "e.tap('Shift');e.tap('Shift');e.tap('a');e.tap('b');var locked=log.slice();log.length=0;e.tap('Shift');e.tap('a');"
+                   "var off=log.slice();log.length=0;e.tap('Combo');console.log(JSON.stringify({one:one,after:after,locked:locked,off:off,combo:log}))")
+        C, A, S, D = 0xFFE3, 0xFFE9, 0xFFE1, 0xFFFF
+        self.assertEqual(got["one"], [[1, C], [1, A], [1, 0x74], [0, 0x74], [0, A], [0, C]])
+        self.assertEqual(got["after"], [[1, 0x74], [0, 0x74]], "a latched modifier lasts one key")
+        self.assertEqual(got["locked"], [[1, S], [1, 0x41], [0, 0x41], [0, S], [1, S], [1, 0x42], [0, 0x42], [0, S]])
+        self.assertEqual(got["off"], [[1, 0x61], [0, 0x61]], "a third tap releases the lock")
+        self.assertEqual(got["combo"], [[1, C], [1, A], [1, D], [0, D], [0, A], [0, C]])
+
+    def test_positive_caps_is_local_and_a_held_key_repeats(self):
+        got = _osk("var e=O.engine(send,opts);e.tap('Caps');e.tap('q');e.tap('Ctrl');e.tap('q');var caps=log.slice();log.length=0;"
+                   "e.down('Bksp');var d=fire(),r=fire();e.up();console.log(JSON.stringify({caps:caps,rep:log,delays:[d,r],left:timers.filter(Boolean).length}))")
+        C, B = 0xFFE3, 0xFF08
+        self.assertEqual(got["caps"], [[1, 0x51], [0, 0x51], [1, C], [1, 0x71], [0, 0x71], [0, C]])
+        self.assertEqual(got["rep"], [[1, B], [0, B], [1, B], [0, B], [1, B], [0, B]])
+        self.assertEqual(got["delays"], portal_app.app_config({})["osk"]["repeat"], "[portal.app].repeat_ms")
+        self.assertEqual(got["left"], 0, "release stops the repeat")
+
+    def test_negative_a_keyboard_that_releases_out_of_order_or_sends_wrong_keysyms_is_caught(self):
+        js = portal_app.osk_js(portal_app.app_config({}))
+        backwards = js.replace("h.mods.slice().reverse().forEach", "h.mods.slice().forEach")
+        self.assertNotEqual(backwards, js)
+        got = _osk("var e=O.engine(send,opts);e.tap('Ctrl');e.tap('Alt');e.tap('t');console.log(JSON.stringify(log))", backwards)
+        self.assertNotEqual(got[-2:], [[0, 0xFFE9], [0, 0xFFE3]], "the mutant releases Ctrl first")
+        wrong = js.replace("Del:0xFFFF", "Del:0xFF9F")
+        got = _osk("console.log(JSON.stringify(O.keysym('Del')))", wrong)
+        self.assertNotEqual(got, _X11["Del"])
+        unlatched = js.replace("if(e.mods[m]===1)e.mods[m]=0;", "")
+        got = _osk("var e=O.engine(send,opts);e.tap('Ctrl');e.tap('t');log.length=0;e.tap('t');console.log(JSON.stringify(log))", unlatched)
+        self.assertNotEqual(got, [[1, 0x74], [0, 0x74]])
+
+    def test_ssot_defaults_reach_the_module_and_a_bad_overlay_falls_back(self):
+        vendor = portal_app.app_config({})["osk"]
+        mine = portal_app.app_config({"portal": {"app": {"osk_dvh": [50, 30, 80], "osk_px": [800, 400, 1200], "repeat_ms": [300, 30],
+                                                         "toolbar": "top-center"}, "home": {"phone_max_px": 600}}})
+        self.assertEqual((mine["osk"]["dvh"], mine["osk"]["repeat"], mine["toolbar"], mine["phone_max"]),
+                         ([50, 30, 80], [300, 30], "top-center", 600))
+        got = _osk("console.log(JSON.stringify(O.DEFAULTS))", portal_app.osk_js(mine))
+        self.assertEqual(got, {"dvh": [50, 30, 80], "px": [800, 400, 1200], "repeat": [300, 30], "floatAt": 600})
+        bad = portal_app.app_config({"portal": {"app": {"osk_dvh": [10, 30, 80], "osk_px": "wide", "repeat_ms": [0, 30, 1],
+                                                        "toolbar": "bottom"}}})
+        self.assertEqual(bad["osk"], vendor)
+        self.assertIn(bad["toolbar"], portal_app._PLACES)
+        self.assertIn('data-place="top-center"', portal_app.desktop_html("/x", mine, {}, "d"))
+
+
+def _literals(css: str) -> list:
+    allowed = {"0px", "1px", "50%", "100%", "-50%", "100vw", "100vh", "100dvh", "100lvh"}
+    found = re.findall(r"-?(?<![\w.#-])\d*\.?\d+(?:px|%|rem|em|vh|vw|dvh|lvh|svh|ch|pt|s|ms)(?![\w-])", css)
+    return [m for m in found if m not in allowed] + re.findall(r"blur\(\d|#[0-9a-fA-F]{3,8}\b|\brgba?\(", css)
+
+
+class TestStreamPage(unittest.TestCase):
+    """The page's look comes from the shared SSOT glass; embed is view-only and only for a frame of this origin."""
+
+    def _vendor(self):
+        import mios_toml
+        return mios_toml.load_vendor()
+
+    def test_positive_no_literal_style_in_the_page_or_the_keyboard(self):
+        self.assertEqual(_literals(portal_app._PAGE_CSS), [])
+        self.assertEqual(_literals(portal_app._OSK_CSS), [])
+        for embed in (False, True):
+            page = portal_app.desktop_html("/x", portal_app.app_config({}), {"bg": "#101010"}, "d", embed=embed)
+            own = page.split("<style>", 1)[1].split("</style>", 1)[0].replace(":root{--bg:#101010;}", "")
+            self.assertEqual(_literals(own), [], embed)
+
+    def test_negative_a_reintroduced_literal_is_found(self):
+        for bad in ("transition:opacity .4s", "opacity:.35;blur(12px)", "border-radius:14px", "background:#f55", "gap:8px"):
+            self.assertNotEqual(_literals(portal_app._PAGE_CSS + bad), [], bad)
+
+    def test_positive_the_page_is_drawn_with_the_ssot_glass_and_follows_it(self):
+        from mios_pipe.routing import portal_glass
+        import copy
+        merged = self._vendor()
+        head = portal_glass.glass_head(merged)
+        self.assertIn("--mh-g-filter:blur(", head)
+        page = portal_app.desktop_html("/x", portal_app.app_config(merged), {}, "d", glass=head)
+        self.assertIn(head, page)
+        for rule in ("#bar a,#bar button{", ".menu{", "#state{"):
+            body = page.split(rule, 1)[1].split("}", 1)[0]
+            self.assertIn("background:var(--mh-glass)", body, rule)
+            self.assertIn("backdrop-filter:var(--mh-g-filter)", body, rule)
+        for rule in (".mios-osk{", ".mios-osk button{"):
+            self.assertIn("var(--mh-g-edge)", portal_app._OSK_CSS.split(rule, 1)[1].split("}", 1)[0], rule)
+        changed = copy.deepcopy(merged)
+        presets = changed["desktop"]["hyprland"]["hyprglass"]["presets"]
+        presets["mios"]["blur_strength"] = (presets["mios"].get("blur_strength") or 1) * 3
+        other = portal_glass.glass_head(changed)
+        self.assertNotEqual(other, head, "the page follows the desktop's glass")
+        self.assertIn(other, portal_app.desktop_html("/x", portal_app.app_config(changed), {}, "d", glass=other))
+        changed["theme"]["portal_style"]["fold_opacity_pct"] = 50
+        self.assertIn("--mh-fold-opacity:50%;", portal_glass.glass_head(changed))
+
+    def test_negative_embed_has_no_controls_and_the_full_page_has_them(self):
+        cfg = portal_app.app_config({})
+        full = portal_app.desktop_html("/x", cfg, {}, "d")
+        tile = portal_app.desktop_html("/x", cfg, {}, "d", embed=True, open_href="/portal/desktop?c=abc")
+        for part in ('id="bar"', 'id="kbd"', 'src="/portal/osk.js"', 'id="keys"', 'id="oskbtn"', 'id="devbtn"', "microphone"):
+            self.assertIn(part, full, part)
+            self.assertNotIn(part, tile, part)
+        self.assertIn("<body data-embed>", tile)
+        self.assertIn("view.inert=true", tile)
+        self.assertNotIn("view.inert=true", full)
+        self.assertIn('"open": "/portal/desktop?c=abc"', tile)
+        self.assertIn('"open": ""', portal_app.desktop_html("/x", cfg, {}, "d", embed=True, open_href="https://evil/"))
+
+    def test_embed_only_for_a_frame_of_this_origin(self):
+        same = {"sec-fetch-dest": "iframe", "sec-fetch-site": "same-origin"}
+        self.assertTrue(portal_app.embedded(_Req(same), "1"))
+        for headers, flag in ((same, ""), (same, "0"), ({}, "1"), ({**same, "sec-fetch-dest": "document"}, "1"),
+                              ({**same, "sec-fetch-site": "cross-site"}, "1"), ({**same, "sec-fetch-site": "same-site"}, "1")):
+            self.assertFalse(portal_app.embedded(_Req(headers), flag), (headers, flag))
+
+    def test_osk_route_serves_the_module_and_revalidates(self):
+        import asyncio
+        import types
+        from unittest import mock
+        import mios_pipe.routing as routing
+        fake_home = types.ModuleType("mios_pipe.routing.portal_home")
+        fake_home._merged = lambda: {}
+        with mock.patch.dict(sys.modules, {"mios_pipe.routing.portal_home": fake_home}), \
+                mock.patch.object(routing, "portal_home", fake_home, create=True):
+            first = asyncio.run(portal_app.portal_osk_js(_Req()))
+            again = asyncio.run(portal_app.portal_osk_js(_Req({"if-none-match": first.headers["etag"]})))
+        self.assertEqual(first.media_type, "text/javascript")
+        self.assertIn("root.MiosOsk=", first.body.decode())
+        self.assertNotRegex(first.body.decode(), r"password|token")
+        self.assertEqual(again.status_code, 304)
+        self.assertIn("/portal/osk.js", {getattr(r, "path", "") for r in portal_app.app_router.routes})
 
 
 if __name__ == "__main__":
