@@ -725,6 +725,61 @@ def t_council_stream_failure_guard():
           len(requests) == 2 and '"tool_calls"' not in output and "blocked before execution" in output)
 
 
+def t_tool_backend_that_never_speaks_gives_way():
+    """A tool backend still reading a long prompt (a processor) says nothing; past the deadline the next lane answers."""
+    import functools
+    from mios_pipe.routing import fanout as real, sse
+
+    class Silent(_CouncilStreamClient):
+        def __init__(self):
+            super().__init__([[{"delta": {"content": "From the card."}, "finish_reason": "stop"}]])
+            self.urls = []
+
+        def stream(self, method, url, content, headers=None, timeout=None):
+            self.urls.append(url)
+            if "cpu.invalid" in url:
+                self.requests.append(json.loads(content))
+                class Hang:
+                    status_code = 200
+                    async def __aenter__(self): return self
+                    async def __aexit__(self, *args): return False
+                    async def aiter_raw(self):
+                        await asyncio.sleep(3600)
+                        yield b""
+                    aiter_bytes = aiter_lines = aiter_raw
+                return Hang()
+            return super().stream(method, url, content, headers, timeout)
+
+    async def run():
+        client = Silent()
+        async def get_client(): return client
+        async def backend(): return "http://cpu.invalid/v1", "small"
+        async def alternative(tried): return ("http://card.invalid/v1", "big") if len(tried) == 1 else None
+        f.configure_tools_council(client=get_client, tool_backend=backend)
+        f._TC["prune"] = None
+        saved = (real.TOOL_FIRST_WORD_S, real.drain_stream_task, real._lanes._pick_tool_backend_alternative)
+        real.TOOL_FIRST_WORD_S = 0.2
+        real.drain_stream_task = functools.partial(sse.drain_stream_task, keepalive_s=0.05)
+        real._lanes._pick_tool_backend_alternative = alternative
+        try:
+            body = {"messages": [{"role": "user", "content": "hi"}], "tools": [{"type": "function", "function": {"name": "web_search"}}]}
+            out = await asyncio.wait_for(_collect(f._tc_stream_backend(body, "c", "MiOS AI")), 10)
+        finally:
+            real.TOOL_FIRST_WORD_S, real.drain_stream_task, real._lanes._pick_tool_backend_alternative = saved
+        return client, out
+
+    async def _collect(gen):
+        return b"".join([chunk async for chunk in gen]).decode()
+    try:
+        client, out = asyncio.run(run())
+    except Exception as e:  # noqa: BLE001
+        check("a tool backend that never speaks gives way to the next lane", False, repr(e))
+        return
+    check("a tool backend that never speaks gives way to the next lane",
+          "From the card." in out and [u.split("/")[2] for u in client.urls] == ["cpu.invalid", "card.invalid"],
+          (client.urls, out[-300:]))
+
+
 def t_council_live_node_deltas():
     async def scenario():
         registry = {
@@ -1014,6 +1069,7 @@ def main():
     t_tools_council_parallel_gpu_sticky_and_guards()
     t_council_goal_and_failure_policy()
     t_council_stream_failure_guard()
+    t_tool_backend_that_never_speaks_gives_way()
     t_council_live_node_deltas()
     t_council_configured_deadline_and_failure_status()
     t_council_buffered_failure_guard()
