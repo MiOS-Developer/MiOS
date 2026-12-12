@@ -25085,6 +25085,13 @@ fan                = "on"                                # ps5_control --fan at 
 boost              = "on"                                # ps5_control --boost at boot; set off at shutdown
 clock_floor        = 20261201                            # clock-sync runs only while the date is before this
 clock_url          = "https://fedoraproject.org"         # any HTTPS host; clock-sync reads its Date header
+# Network install (make-stick --netinst, root-image, serve): stage-1 joins the hotspot and writes
+# the zstd ext4 root image onto an empty M.2 partition, then grows it to root_size.
+wifi_firmware      = "nxp/pcieuartiw620_combo_v1.bin"    # moal fw_name; make-stick --firmware puts it at <FAT>/lib/
+root_size          = "256G"                              # the root's size on the M.2; the rest stays for backends
+netinst_image_size = "40G"                               # root-image's scratch file system before it shrinks
+netinst_port       = 8785                                # mios-ps5 serve
+netinst_bind       = "0.0.0.0"                           # mios-ps5 serve
 
 # Spec coverage (mios-spec-01): the images each spec section applies to; spec_coverage.py fails applicable keys an image never reads.
 [spec.coverage]

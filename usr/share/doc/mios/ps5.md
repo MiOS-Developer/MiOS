@@ -141,3 +141,29 @@ Left behind on purpose: the USB-SSD tuning and udev clamp (the root is on
 the M.2 now), PS5 Pro GPU firmware staging, and the old Hyprland launcher
 (MiOS's own desktop session is used). User homes, games and containers stay
 on the old drive's backup and are not copied into the image.
+
+## Network install over the hotspot
+
+The image never has to leave the build host. On the build host (root):
+
+```sh
+mios-ps5 root-image /srv/ps5/mios-ps5-root.img.zst --wifi "$SSID" psk.txt --tailnet authkey.txt
+mios-ps5 serve /srv/ps5            # http://<hotspot address>:8785/
+```
+
+`root-image` runs `bootc install to-filesystem` into a scratch ext4 image, stages the Wi-Fi and
+one-shot tailnet enrollment in it, shrinks it and compresses it with zstd. Write the stick with the
+kernel and stage-1 of the same image (`--boot-dir` takes a copied `bzImage` + `initrd.img`):
+
+```sh
+mios-ps5 -y make-stick /dev/sdX --rescue none --boot-dir boot/ \
+    --netinst http://192.168.137.1:8785/mios-ps5-root.img.zst \
+    --wifi "$SSID" psk.txt --firmware pcieuartiw620_combo_v1.bin
+```
+
+On the PS5 (SSD back in the M.2 slot, formatted by the PS5 OS, `m2-init` done), stage-1 finds no
+root, sees that m2-init's partition holds no filesystem, loads the Wi-Fi driver with the firmware
+from `<FAT>/lib/`, joins the hotspot from `<FAT>/mios-netinst.conf`, streams the image onto the
+partition, grows it to `[ps5].root_size` (the rest of the disk stays for backends), wipes the
+passphrase file from the stick and boots the new root. A partition that already holds a filesystem
+is never written.

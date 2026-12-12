@@ -16,9 +16,15 @@ ARG PS5_ROOT_LABEL=mios-ps5-m2
 ARG PS5_RESCUE_LABEL=mios-ps5-rescue
 ARG PS5_STAGE1_WAIT=10
 COPY usr/libexec/mios/ps5/mios-ps5 /src/mios-ps5
-RUN apk add --no-cache bash busybox-static kexec-tools cpio zstd >/dev/null && \
+# The network install payload (ps5boot.netinst): the kernel's Wi-Fi modules and
+# their options from the kernel RPMs, wpa_supplicant, zstd, e2fsck, resize2fs.
+RUN --mount=type=bind,from=kernel,src=/,dst=/ctx-kernel \
+    apk add --no-cache bash busybox-static kexec-tools cpio zstd libarchive-tools \
+        wpa_supplicant e2fsprogs e2fsprogs-extra >/dev/null && \
+    mkdir -p /kx && for r in /ctx-kernel/rpm/*.rpm; do bsdtar -xf "$r" -C /kx; done && \
     MIOS_PS5_ROOT_LABEL="$PS5_ROOT_LABEL" MIOS_PS5_RESCUE_LABEL="$PS5_RESCUE_LABEL" \
-    MIOS_PS5_STAGE1_WAIT="$PS5_STAGE1_WAIT" bash /src/mios-ps5 stage1-build /out/stage1.img
+    MIOS_PS5_STAGE1_WAIT="$PS5_STAGE1_WAIT" MIOS_PS5_NETINST_TREE=/kx \
+    bash /src/mios-ps5 stage1-build /out/stage1.img
 
 # ps5_control (fan servo pattern, CPU boost) from ps5-linux-tools, pinned by
 # commit and digest, built static so the image needs no compiler.

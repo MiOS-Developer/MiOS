@@ -15278,6 +15278,11 @@ ps5.fan  MIOS_PS5_FAN
 ps5.boost  MIOS_PS5_BOOST
 ps5.clock_floor  MIOS_PS5_CLOCK_FLOOR
 ps5.clock_url  MIOS_PS5_CLOCK_URL
+ps5.wifi_firmware  MIOS_PS5_WIFI_FIRMWARE
+ps5.root_size  MIOS_PS5_ROOT_SIZE
+ps5.netinst_image_size  MIOS_PS5_NETINST_IMAGE_SIZE
+ps5.netinst_port  MIOS_PS5_NETINST_PORT
+ps5.netinst_bind  MIOS_PS5_NETINST_BIND
 spec.coverage.images_ref  MIOS_SPEC_COVERAGE_IMAGES_REF
 spec.coverage.gated  MIOS_SPEC_COVERAGE_GATED
 spec.coverage.roots.colors  MIOS_SPEC_COVERAGE_ROOTS_COLORS

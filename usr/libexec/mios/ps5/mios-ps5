@@ -22,9 +22,16 @@ usage: mios-ps5 <command> [args]   (SSOT: [ps5] in mios.toml)
 
 On a PC or on the PS5:
   make-stick <dev> [--image REF] [--rescue REF|none] [--autoloader DIR]
+             [--netinst URL --wifi SSID PSK-FILE --firmware FILE] [--boot-dir DIR]
                          erase <dev>: p1 ext4 rescue root (bootc install of the
                          rescue image), p2 FAT32 the PS5 loader reads (bzImage,
-                         stage-1 initrd.img, cmdline.txt, vram.txt)
+                         stage-1 initrd.img, cmdline.txt, vram.txt); --netinst
+                         arms stage-1 to install the root image at URL over Wi-Fi
+                         (--boot-dir: bzImage + initrd.img instead of the image)
+  root-image <out.zst> [--image REF] [--size N] [--wifi SSID PSK-FILE] [--tailnet KEY-FILE]
+                         the installed root as a zstd ext4 image for --netinst
+  serve <dir> [--port N] [--bind ADDR]
+                         serve root images over HTTP for --netinst
   stage-image <dev|dir> [--image REF]
                          save the image as an oci-archive for an offline m2-install
   wifi <ssid> <psk-file> [--root DIR]
@@ -69,6 +76,9 @@ FAT_LABEL="$(cfg fat_label PS5BOOT)"
 FAT_PARTLABEL="$(cfg fat_partlabel ps5boot)"
 STAGE1_WAIT="$(cfg stage1_wait 10)"
 STAGE1_PATH=/usr/lib/ps5-boot/stage1.img
+WIFI_FW="$(cfg wifi_firmware nxp/pcieuartiw620_combo_v1.bin)"
+NETINST_CONF=mios-netinst.conf
+ROOT_SIZE="$(cfg root_size 256G)"
 
 need_root() { [ "$(id -u)" -eq 0 ] || die "run as root"; }
 
@@ -113,8 +123,9 @@ put() {
 # The stage-1 init. Adapted from psboot-dev/images PR #18 stage1/init; adds
 # ps5boot.fallback= and falls back when the root has no BLS entry either.
 stage1_init() {
-    sed -e "s|@ROOT@|LABEL=$ROOT_LABEL|" -e "s|@FALLBACK@|LABEL=$RESCUE_LABEL|" \
-        -e "s|@WAIT@|$STAGE1_WAIT|" <<'EOF'
+    sed -e "s|@ROOT@|LABEL=$ROOT_LABEL|g" -e "s|@FALLBACK@|LABEL=$RESCUE_LABEL|g" \
+        -e "s|@WAIT@|$STAGE1_WAIT|g" -e "s|@ROOTNAME@|$ROOT_LABEL|g" -e "s|@FATLABEL@|$FAT_LABEL|g" \
+        -e "s|@WIFIFW@|$WIFI_FW|g" -e "s|@NETCONF@|$NETINST_CONF|g" -e "s|@ROOTSIZE@|$ROOT_SIZE|g" <<'EOF'
 #!/bin/busybox sh
 # MiOS-PS5 stage-1: find the bootc root, pick a BLS entry, kexec into it.
 # Adapted from psboot-dev/images (Apache-2.0) PR #18 stage1/init.
@@ -130,6 +141,10 @@ stage1_init() {
 #   ps5boot.entry=N        1 = default deployment, 2 = rollback, ...
 #   ps5boot.wait=SEC       seconds to wait for each root (default @WAIT@)
 #   ps5boot.shell          open a shell with the root on /mnt instead of booting
+#   ps5boot.netinst=URL    network install: when the root is missing and the M.2
+#                          partition @ROOTNAME@ holds no filesystem, join the Wi-Fi
+#                          in <FAT>/@NETCONF@ and write the zstd ext4 image at URL
+#                          onto it (grown to ps5boot.rootsize, default @ROOTSIZE@)
 # Every other parameter is appended to the chosen entry's options unless the
 # entry already has it. root=, ostree=, rw, ... come from the entry only.
 
@@ -154,6 +169,8 @@ FALLBACK=@FALLBACK@
 ENTRY=1
 WAIT=@WAIT@
 SHELL_ONLY=
+NETINST=
+ROOTSIZE=@ROOTSIZE@
 PASS=
 for arg in ${PS5BOOT_CMDLINE:-$(cat /proc/cmdline)}; do
     case "$arg" in
@@ -162,6 +179,8 @@ for arg in ${PS5BOOT_CMDLINE:-$(cat /proc/cmdline)}; do
         ps5boot.entry=*)    ENTRY="${arg#ps5boot.entry=}" ;;
         ps5boot.wait=*)     WAIT="${arg#ps5boot.wait=}" ;;
         ps5boot.shell)      SHELL_ONLY=1 ;;
+        ps5boot.netinst=*)  NETINST="${arg#ps5boot.netinst=}" ;;
+        ps5boot.rootsize=*) ROOTSIZE="${arg#ps5boot.rootsize=}" ;;
         --|root=*|rw|ro|rootwait|rootflags=*|rootfstype=*|ostree=*|init=*|rdinit=*|initrd=*|BOOT_IMAGE=*) ;;
         *)                  PASS="${PASS:+$PASS }$arg" ;;
     esac
@@ -195,6 +214,80 @@ try_root() {
     umount /mnt
     return 1
 }
+
+# Network install (ps5boot.netinst=URL). Only onto m2-init's partition, and only
+# while it holds no filesystem: a booted or half-made root is never overwritten.
+netinst() {
+    part='' i=0
+    while [ "$i" -lt "$WAIT" ]; do
+        for u in /sys/class/block/*/uevent; do
+            grep -qx "PARTNAME=@ROOTNAME@" "$u" 2>/dev/null || continue
+            part="/dev/$(sed -n 's/^DEVNAME=//p' "$u")"
+            break
+        done
+        [ -n "$part" ] && break
+        sleep 1
+        i=$((i + 1))
+    done
+    [ -n "$part" ] || { log "netinst: no partition named @ROOTNAME@ (run mios-ps5 m2-init)"; return 0; }
+    if [ -n "$(blkid "$part" 2>/dev/null)" ]; then
+        log "netinst: $part already holds a filesystem; nothing to install"
+        return 0
+    fi
+    mkdir -p /fat /run /lib/firmware
+    fat="$(findfs LABEL=@FATLABEL@ 2>/dev/null)" || { log "netinst: no FAT @FATLABEL@"; return 1; }
+    mount -t vfat "$fat" /fat || return 1
+    conf=/fat/@NETCONF@
+    [ -s "$conf" ] || { log "netinst: no $conf on the stick"; umount /fat; return 1; }
+    fw="/fat/lib/@WIFIFW@"
+    [ -s "$fw" ] || { log "netinst: no Wi-Fi firmware $fw on the stick"; umount /fat; return 1; }
+    mkdir -p "/lib/firmware/$(dirname @WIFIFW@)"
+    cp "$fw" "/lib/firmware/@WIFIFW@"
+    echo /lib/firmware > /sys/module/firmware_class/parameters/path 2>/dev/null || true
+    for m in cfg80211 mlan; do insmod "/lib/modules/$m.ko" 2>/dev/null || true; done
+    # shellcheck disable=SC2046
+    insmod /lib/modules/moal.ko $(cat /etc/moal.opts) || { log "netinst: moal did not load"; umount /fat; return 1; }
+    ifc='' i=0
+    while [ "$i" -lt 30 ]; do
+        for n in /sys/class/net/*; do
+            [ -d "$n/wireless" ] || [ -d "$n/phy80211" ] || continue
+            ifc="${n##*/}"
+            break
+        done
+        [ -n "$ifc" ] && break
+        sleep 1
+        i=$((i + 1))
+    done
+    [ -n "$ifc" ] || { log "netinst: no Wi-Fi interface"; umount /fat; return 1; }
+    ip link set lo up
+    ip link set "$ifc" up
+    log "netinst: joining the Wi-Fi on $ifc"
+    wpa_supplicant -B -i "$ifc" -c "$conf" -P /run/wpa.pid >/dev/null || { umount /fat; return 1; }
+    udhcpc -i "$ifc" -t 30 -T 2 -n -q -s /etc/udhcpc.sh || { log "netinst: no DHCP lease"; umount /fat; return 1; }
+    log "netinst: writing $NETINST to $part"
+    set -o pipefail
+    if ! wget -q -O - "$NETINST" | zstd -dc | dd of="$part" bs=4M 2>/dev/null; then
+        set +o pipefail
+        log "netinst: download or write failed; $part wiped so it is retried"
+        dd if=/dev/zero of="$part" bs=1M count=4 2>/dev/null
+        umount /fat
+        return 1
+    fi
+    set +o pipefail
+    sync
+    e2fsck -fy "$part" >/dev/null 2>&1 || true
+    resize2fs "$part" "$ROOTSIZE" >/dev/null 2>&1 || resize2fs "$part" >/dev/null 2>&1 || log "netinst: root left at its image size"
+    # The Wi-Fi passphrase leaves the stick once the install is down.
+    dd if=/dev/zero of="$conf" bs=1 count="$(wc -c < "$conf")" conv=notrunc 2>/dev/null
+    rm -f "$conf"
+    sync
+    umount /fat
+    kill "$(cat /run/wpa.pid 2>/dev/null)" 2>/dev/null || true
+    ip link set "$ifc" down
+    log "netinst: done; booting the new root"
+}
+
+[ -n "$NETINST" ] && [ -z "$(finddev "$ROOT")" ] && { netinst || rescue "network install failed"; }
 
 try_root "$ROOT" || { [ "$FALLBACK" != "$ROOT" ] && try_root "$FALLBACK"; } ||
     rescue "no bootable root: tried $ROOT and $FALLBACK"
@@ -254,8 +347,44 @@ stage1_build() {
         while read -r lib; do cp -L "$lib" "$r/lib/"; done
     stage1_init > "$r/init"
     chmod 0755 "$r/init"
+    [ -z "${MIOS_PS5_NETINST_TREE:-}" ] || stage1_netinst_payload "$r" "$MIOS_PS5_NETINST_TREE"
     (cd "$r" && find . | sort | cpio -o -H newc -R 0:0 --quiet) | zstd -q -19 -o "$out" -f
     log "stage-1: $out ($(du -h "$out" | cut -f1))"
+}
+
+# What ps5boot.netinst needs in stage-1, from the extracted kernel RPMs in
+# TREE: the Wi-Fi modules with their options, wpa_supplicant, zstd, e2fsck and
+# resize2fs (Alpine binaries with their libraries) and a udhcpc script.
+stage1_netinst_payload() {
+    local r="$1" tree="$2" kdir m f b lib
+    kdir="$(find "$tree/usr/lib/modules" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+    [ -n "$kdir" ] || die "no kernel modules under $tree"
+    mkdir -p "$r/lib/modules" "$r/etc" "$r/usr/lib"
+    for m in cfg80211 mlan moal; do
+        f="$(find "$kdir" -name "$m.ko" | head -n 1)"
+        [ -n "$f" ] || die "no $m.ko in $kdir"
+        cp "$f" "$r/lib/modules/"
+    done
+    sed -n 's/^options[[:space:]]\{1,\}moal[[:space:]]\{1,\}//p' "$tree"/usr/lib/modprobe.d/*.conf | tr '\n' ' ' > "$r/etc/moal.opts"
+    grep -q fw_name "$r/etc/moal.opts" || die "no moal options in $tree/usr/lib/modprobe.d"
+    for b in wpa_supplicant zstd e2fsck resize2fs; do
+        f="$(command -v "$b")" || die "no $b in the stage-1 builder"
+        cp -L "$f" "$r/bin/$b"
+        ldd "$f" | awk '$2 == "=>" { print $3 } $1 ~ /^\/lib\/ld-musl/ { print $1 }' |
+            while read -r lib; do cp -L "$lib" "$r/lib/"; done
+    done
+    cat > "$r/etc/udhcpc.sh" <<'EOS'
+#!/bin/sh
+case "$1" in
+    bound|renew)
+        ifconfig "$interface" "$ip" netmask "${subnet:-255.255.255.0}"
+        for g in $router; do ip route replace default via "$g" dev "$interface"; break; done
+        : > /etc/resolv.conf
+        for d in $dns; do echo "nameserver $d" >> /etc/resolv.conf; done ;;
+esac
+EOS
+    chmod 0755 "$r/etc/udhcpc.sh"
+    log "stage-1: network install payload from $kdir"
 }
 
 # ------------------------------------------------------------ image build
@@ -680,10 +809,14 @@ check_free_disk() {
 
 # Adapted from psboot-dev/images PR #18 disk/make-disk.sh.
 make_stick() {
-    local dev="" image="" rescue="" autoloader="" fat_mib t p1 p2
+    local dev="" image="" rescue="" autoloader="" fat_mib t p1 p2 netinst="" ssid="" pskf="" firmware=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --image) image="$2"; shift ;;
+            --netinst) netinst="$2"; shift ;;
+            --wifi) ssid="$2"; pskf="$3"; shift 2 ;;
+            --firmware) firmware="$2"; shift ;;
+            --boot-dir) BOOT_DIR="$2"; shift ;;
             --rescue) rescue="$2"; shift ;;
             --autoloader) autoloader="$2"; shift ;;
             -*) usage ;;
@@ -692,6 +825,11 @@ make_stick() {
         shift
     done
     [ -n "$dev" ] || usage
+    if [ -n "$netinst" ]; then
+        [ -n "$ssid" ] && [ -f "$pskf" ] || die "--netinst needs --wifi SSID PSK-FILE (the PS5 joins it to fetch the root)"
+        [ -f "$firmware" ] || die "--netinst needs --firmware FILE ($WIFI_FW, from a PS5 loader stick's lib/)"
+        case "$netinst" in http://*) ;; *) die "--netinst takes an http:// URL" ;; esac
+    fi
     need_root
     check_free_disk "$dev"
     autoloader="${autoloader:-$(cfg autoloader_dir '')}"
@@ -707,7 +845,11 @@ make_stick() {
     # rmdir, never rm -rf: a mount that would not let go keeps its files.
     trap "umount '$t/fat' '$t/root' 2>/dev/null; rm -rf '$t/boot'; rmdir '$t/fat' '$t/root' '$t'" EXIT
     mkdir -p "$t/fat" "$t/root" "$t/boot"
-    boot_files "$image" "$t/boot"
+    if [ -n "${BOOT_DIR:-}" ]; then
+        cp "$BOOT_DIR/bzImage" "$BOOT_DIR/initrd.img" "$t/boot/"
+    else
+        boot_files "$image" "$t/boot"
+    fi
 
     wipefs -a -q "$dev"
     # p1 listed first so it is number 1; the FAT sits at the front.
@@ -732,7 +874,14 @@ EOF
     mount "$p2" "$t/fat"
     cp "$t/boot/bzImage" "$t/boot/initrd.img" "$t/fat/"
     cfg vram 0x40000000 > "$t/fat/vram.txt"
-    stick_cmdline > "$t/fat/cmdline.txt"
+    if [ -n "$netinst" ]; then
+        printf 'ps5boot.netinst=%s %s' "$netinst" "$(stick_cmdline)" > "$t/fat/cmdline.txt"
+        mkdir -p "$t/fat/lib/$(dirname "$WIFI_FW")"
+        cp "$firmware" "$t/fat/lib/$WIFI_FW"
+        netinst_conf "$ssid" "$pskf" > "$t/fat/$NETINST_CONF"
+    else
+        stick_cmdline > "$t/fat/cmdline.txt"
+    fi
     if [ -n "$autoloader" ]; then
         mkdir -p "$t/fat/ps5_autoloader"
         cp -r "$autoloader/." "$t/fat/ps5_autoloader/"
@@ -740,8 +889,90 @@ EOF
     sync
     ls -la "$t/fat"
     cat "$t/fat/cmdline.txt"
+    [ -z "$netinst" ] || log "network install armed: stage-1 fetches $netinst onto an empty $ROOT_LABEL"
     umount "$t/fat"
     log "done: send the loader to the PS5 with this stick in (see usr/share/doc/mios/ps5.md)"
+}
+
+# wpa_supplicant configuration for stage-1's network install (the FAT copy is
+# wiped by stage-1 once the root is written).
+netinst_conf() {
+    local ssid="$1" psk
+    case "$ssid" in *'"'*|*$'\n'*|*$'\r'*) die "the SSID has a quote or a line break" ;; esac
+    psk="$(tr -d '\r\n' < "$2")"
+    [ "${#psk}" -ge 8 ] && [ "${#psk}" -le 63 ] || die "the passphrase in $2 is not 8..63 characters"
+    case "$psk" in *'"'*) die "the passphrase has a double quote" ;; esac
+    printf 'network={\n    ssid="%s"\n    psk="%s"\n    key_mgmt=WPA-PSK\n}\n' "$ssid" "$psk"
+}
+
+# The installed root as one zstd ext4 image for ps5boot.netinst: bootc install
+# of REF into a file system image here, Wi-Fi/tailnet enrollment staged in it,
+# shrunk to its minimum. stage-1 writes it onto the M.2 partition and grows it.
+root_image() {
+    local out="" image="" tgt="" size ssid="" pskf="" keyf="" t img loop
+    size="$(cfg netinst_image_size 40G)"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --image) image="$2"; shift ;;
+            --target-imgref) tgt="$2"; shift ;;
+            --size) size="$2"; shift ;;
+            --wifi) ssid="$2"; pskf="$3"; shift 2 ;;
+            --tailnet) keyf="$2"; shift ;;
+            -*) usage ;;
+            *) [ -z "$out" ] || usage; out="$1" ;;
+        esac
+        shift
+    done
+    [ -n "$out" ] || usage
+    case "$out" in *.zst) ;; *) die "the output is a .zst file" ;; esac
+    need_root
+    command -v zstd >/dev/null || die "zstd is needed"
+    imgrefs "${image:-containers-storage:$(cfg image localhost/mios-ps5:latest)}" "$tgt"
+    img="${out%.zst}"
+    t="$(mktemp -d)"
+    loop=""
+    # shellcheck disable=SC2064 # expand now
+    trap "umount '$t/root' 2>/dev/null; [ -z \"\$loop\" ] || losetup -d \"\$loop\"; rmdir '$t/root' '$t'" EXIT
+    mkdir -p "$t/root" "$(dirname "$out")"
+    rm -f "$img" "$out"
+    truncate -s "$size" "$img"
+    mkfs.ext4 -q -F -L "$ROOT_LABEL" -O "$(cfg mkfs_ext4_features verity)" "$img"
+    loop="$(losetup -f --show "$img")"
+    mount "$loop" "$t/root"
+    bootc_install "$t/root" "$ROOT_LABEL"
+    if [ -n "$ssid" ]; then wifi "$ssid" "$pskf" --root "$t/root"; fi
+    if [ -n "$keyf" ]; then tailnet "$keyf" --root "$t/root"; fi
+    sync
+    umount "$t/root"
+    e2fsck -fy "$loop" >/dev/null || [ $? -le 1 ] || die "e2fsck failed on $img"
+    resize2fs -M "$loop" >/dev/null 2>&1 || die "resize2fs -M failed on $img"
+    local bc bs
+    bc="$(dumpe2fs -h "$loop" 2>/dev/null | sed -n 's/^Block count:[[:space:]]*//p')"
+    bs="$(dumpe2fs -h "$loop" 2>/dev/null | sed -n 's/^Block size:[[:space:]]*//p')"
+    losetup -d "$loop"; loop=""
+    truncate -s $((bc * bs)) "$img"
+    log "root image $img: $((bc * bs / 1048576)) MiB; compressing"
+    zstd -q -T0 -6 --rm -o "$out" "$img"
+    (cd "$(dirname "$out")" && sha256sum "$(basename "$out")" > "$(basename "$out").sha256")
+    log "done: $out ($(du -h "$out" | cut -f1)); serve it with: mios-ps5 serve $(dirname "$out")"
+}
+
+# Serves DIR over plain HTTP for ps5boot.netinst (the hotspot is the trust boundary).
+serve() {
+    local dir="" port bind
+    port="$(cfg netinst_port 8785)" bind="$(cfg netinst_bind 0.0.0.0)"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --port) port="$2"; shift ;;
+            --bind) bind="$2"; shift ;;
+            -*) usage ;;
+            *) dir="$1" ;;
+        esac
+        shift
+    done
+    [ -d "$dir" ] || usage
+    log "serving $dir on http://$bind:$port/"
+    exec python3 -m http.server "$port" --bind "$bind" --directory "$dir"
 }
 
 # The image as an oci-archive: into the stick's rescue /var (m2-install's
@@ -1077,6 +1308,8 @@ cmd="${args[0]}"
 args=("${args[@]:1}")
 case "$cmd" in
     make-stick) make_stick "${args[@]}" ;;
+    root-image) root_image "${args[@]}" ;;
+    serve) serve "${args[@]}" ;;
     stage-image) stage_image "${args[@]}" ;;
     m2-init) [ "${#args[@]}" -eq 0 ] || usage; m2_init ;;
     m2-install) m2_install "${args[@]}" ;;
