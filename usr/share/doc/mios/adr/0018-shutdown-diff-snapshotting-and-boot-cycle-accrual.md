@@ -8,7 +8,7 @@ date: 2026-08-25
 deciders: [operator, ai-pair]
 tags: [diff, snapshot, shutdown, boot-cycle, hitl, bake, greenboot, self-replication]
 laws: [1, 3, 7, 8, 12]
-ssot_keys: [build.bake, security.diff_policy, build.roll_in]
+ssot_keys: [build.bake]
 related_ws: [WS-DIFFCYCLE, WS-BUILD, WS-SEC]
 supersedes: []
 superseded_by: []

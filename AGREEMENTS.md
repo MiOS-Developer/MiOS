@@ -82,7 +82,7 @@ referencing this file when it starts.
 | `./build-mios.ps1` | mios.git | Windows build orchestrator (formerly `mios-build-local.ps1`) |
 | `./push-to-github.ps1` | mios.git | GHCR push helper |
 | `./Get-MiOS.ps1` | mios.git | Image fetcher |
-| `./install.sh`, `./install.ps1` | mios.git | System-side installers (Phase-3) |
+| `./install.sh`, `./install.ps1` | mios-bootstrap.git | Legacy entry points that hand off to `field/MiOS-Field.{sh,ps1} install` (the `.sh` resolves its bootstrap checkout first) |
 | `./install-mios-agents.sh` | mios.git | Agent-launcher installer |
 | `./build-mios.sh`, `./build-mios.ps1` | mios-bootstrap.git | Canonical user-facing entry points (formerly `install.{sh,ps1}` / `bootstrap.{sh,ps1}`; old names are now redirector stubs) |
 | `mios`, `mios-llm`, `mios-agent-claude`, `mios-agent-gemini` | deployed image | Runtime CLI surface |

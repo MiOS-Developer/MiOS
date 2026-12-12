@@ -45,28 +45,6 @@ Manages fractional GPU hardware compute allocation:
 
 <!-- mios-src:e89e537a1da8 from usr/libexec/mios/hw/gpu_slice.py:4-12 -->
 
-### GPU thermal, junction temperature, and clock frequency...
-
-GPU thermal, junction temperature, and clock frequency watchdog for MiOS.
-
-Monitors discrete GPU junction/hotspot temperatures via DRM/hwmon and NVML,
-calculating dynamic fan curves to maintain junction temperatures under 80°C.
-
-Architectural Invariant:
-Do NOT set fan speeds to 0% under any operational thermal condition.
-
-<!-- mios-src:0ddf929795a7 from usr/libexec/mios/hw/gpu_thermal_watchdog.py:4-11 -->
-
-### Calculate target fan duty cycle percentage based on...
-
-Calculate target fan duty cycle percentage based on temperature.
-
-        Enforces:
-        - Fan floor invariant: duty cycle >= self.min_fan_floor_percent (NEVER 0%).
-        - Target ceiling: 100% when temp >= target junction temp (80.0°C).
-
-<!-- mios-src:29ec5a44792e from usr/libexec/mios/hw/gpu_thermal_watchdog.py:279-284 -->
-
 ### Power-supply state detector (mios-powerd) and battery-aware...
 
 Power-supply state detector (mios-powerd) and battery-aware AI inference downscaler.

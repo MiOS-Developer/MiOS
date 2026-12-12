@@ -1147,6 +1147,240 @@ def test_a_wider_listener_still_tells_the_tailnet_apart():
         got = _own_page(HTTPConnection({"type": "http", "scheme": scheme, "headers": [(b"host", host.encode()), (b"origin", origin.encode())]}))
         check(f"a page of {origin} {'is' if want else 'is not'} the one of {scheme}://{host}", got is want)
 
+class _FakeTailscaled:
+    """tailscaled's LocalAPI on a unix socket: /localapi/v0/whois answers from a table of tailnet addresses."""
+    NODES = {
+        "100.64.0.9": {"Node": {"Tags": None}, "UserProfile": {"LoginName": "owner@example.com"}},
+        "100.64.0.10": {"Node": {"Tags": None}, "UserProfile": {"LoginName": "guest@example.com"}},
+        "100.64.0.11": {"Node": {"Tags": ["tag:mios-admin"]}, "UserProfile": {"LoginName": "tagged-devices"}},
+        "100.64.0.12": {"Node": {"Tags": ["tag:printer"]}, "UserProfile": {"LoginName": "owner@example.com"}},
+    }
+
+    def __enter__(self):
+        import http.server
+        import socketserver
+        import threading
+        from urllib.parse import parse_qs, urlsplit
+        self.tmp = _tempfile.TemporaryDirectory()
+        self.path, self.asked = self.tmp.name + "/tailscaled.sock", []
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                url = urlsplit(self.path)
+                addr = (parse_qs(url.query).get("addr") or [""])[0]
+                outer.asked.append(addr)
+                found = outer.NODES.get(addr) if url.path == "/localapi/v0/whois" else None
+                body = json.dumps(found).encode() if found else b"no match for IP:port"
+                self.send_response(200 if found else 404)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def address_string(self):
+                return "local"
+
+            def log_message(self, *_args):
+                pass
+
+        self.server = socketserver.ThreadingUnixStreamServer(self.path, Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        return self
+
+    def __exit__(self, *_exc):
+        self.server.shutdown()
+        self.server.server_close()
+        self.tmp.cleanup()
+
+def _offbox_security(tailscaled, accept=("caller_key", "whois")):
+    """[security] as the operator would set it, wrapped around whatever _toml_section answers now."""
+    from unittest import mock
+
+    from mios_pipe.kernel import config
+    real = config._toml_section
+    extra = {"offbox_accept": list(accept), "tailnet_allow_users": ["owner@example.com"],
+             "tailnet_allow_tags": ["tag:mios-admin"], "tailscaled_socket": tailscaled.path}
+    return mock.patch.object(config, "_toml_section", lambda name: {**(real(name) or {}), **extra} if name == "security" else real(name))
+
+def _route_paths():
+    """Every route agent-pipe serves, as (label, path to ask): ws: for a websocket, path parameters filled in."""
+    import re
+
+    from test_server_import import _resolve_toml
+    _resolve_toml()
+    import server
+    seen = {}
+
+    def walk(routes, prefix):
+        for route in routes:
+            if hasattr(route, "original_router"):       # an included router (FastAPI keeps it whole)
+                walk(route.original_router.routes, prefix + getattr(route.include_context, "prefix", ""))
+                continue
+            path = prefix + (getattr(route, "path", "") or "")
+            if not path.startswith("/"):
+                continue
+            concrete = re.sub(r"\{[^}]+\}", "1", re.sub(r"\{[^}:]+:path\}", "x/y", path))
+            ws = type(route).__name__ in ("WebSocketRoute", "APIWebSocketRoute")
+            method = "GET" if ws else sorted(getattr(route, "methods", None) or {"GET"})[0]
+            seen[("ws:" if ws else "") + concrete] = method
+    walk(server.app.routes, "")
+    return seen
+
+def test_every_route_refuses_an_anonymous_caller_from_another_machine():
+    """Through the tailnet listener every route of agent-pipe answers 401 (a websocket is refused before it opens), the
+    terminal ones included; only the pages a browser needs to sign in stay open. A caller key and a whois-verified
+    allowed device get in; a Tailscale-User-Login header from anyone but tailscaled opens nothing."""
+    from unittest import mock
+
+    from mios_pipe import auth
+    from mios_pipe.access import authn
+    routes = _route_paths()
+    check("the route list is the whole app", len(routes) > 100, len(routes))
+    for must in ("ws:/portal/term/1", "/portal/terminal/1", "/v1/dispatch", "/v1/mcp/dispatch", "/skills/run"):
+        check(f"the route list has the terminal/tool route {must}", must in routes)
+    with _LiveAgentPipe() as pipe, _FakeTailscaled() as tailscaled, _offbox_security(tailscaled), \
+            _tempfile.TemporaryDirectory() as keys:
+        open_ = []
+        for path, method in sorted(routes.items()):
+            if path in auth.SIGN_IN_PATHS:
+                open_.append(path)
+                continue
+            got = pipe.ask(pipe.tailnet, path, "GET" if path.startswith("ws:") else method, b"" if method != "GET" else None)[0]
+            want = 403 if path.startswith("ws:") else 401
+            check(f"anonymous {method} {path} from the tailnet -> {want}", got == want, got)
+        check("the only routes open before sign-in are the sign-in pages", set(open_) <= auth.SIGN_IN_PATHS, open_)
+
+        key_file = _Path(keys, "caller-keys.json")
+        key_file.write_text(json.dumps({"keys": {"planted-caller-key": {"principal": "ci-runner", "scope": "full"}}}))
+        with mock.patch.object(authn, "_CALLER_KEYS_PATH", str(key_file)):
+            authn._CALLER_KEYS_CACHE.update(mtime=-1.0, keys={})
+            got = pipe.ask(pipe.tailnet, "/dci/schema", Authorization="Bearer planted-caller-key")[0]
+            check("a caller key signs a program in through the tailnet", got == 200, got)
+            got = pipe.ask(pipe.tailnet, "/dci/schema", Authorization="Bearer not-a-caller-key")[0]
+            check("a wrong caller key does not", got == 401, got)
+            for path in ("ws:/portal/term/1", "/v1/mcp/dispatch"):
+                got = pipe.ask(pipe.tailnet, path, Authorization="Bearer not-a-caller-key")[0]
+                check(f"a wrong caller key does not open {path}", got in (401, 403), got)
+        with _offbox_security(tailscaled, accept=("whois",)), mock.patch.object(authn, "_CALLER_KEYS_PATH", str(key_file)):
+            authn._CALLER_KEYS_CACHE.update(mtime=-1.0, keys={})
+            got = pipe.ask(pipe.tailnet, "/dci/schema", Authorization="Bearer planted-caller-key")[0]
+            check("with caller_key out of offbox_accept the key opens nothing", got == 401, got)
+
+        spoof = {"Tailscale_User_Login": "owner@example.com", "Tailscale_User_Name": "Owner"}
+        tailscaled.asked.clear()
+        got = pipe.ask(pipe.tailnet, "/dci/schema", X_Forwarded_For="100.64.0.9", **spoof)[0]
+        check("a Tailscale-User-Login header from a program that is not tailscaled -> 401", got == 401, got)
+        check("... and tailscaled is not even asked about the address it names", tailscaled.asked == [], tailscaled.asked)
+        with mock.patch.object(authn, "_from_tailscaled", lambda _scope: True):      # the kernel says: tailscaled forwards
+            for address, want, label in (("100.64.0.9", 200, "an allowed person's device"),
+                                         ("100.64.0.10", 401, "another person's device"),
+                                         ("100.64.0.11", 200, "a device with an allowed tag"),
+                                         ("100.64.0.12", 401, "a tagged device of an allowed person (a tag is not its user)"),
+                                         ("100.64.0.99", 401, "an address tailscaled does not know")):
+                got = pipe.ask(pipe.tailnet, "/dci/schema", X_Forwarded_For=address)[0]
+                check(f"whois through tailscaled: {label} -> {want}", got == want, got)
+            got = pipe.ask(pipe.tailnet, "/dci/schema", X_Forwarded_For="100.64.0.10", **spoof)[0]
+            check("the header does not turn another person's device into an allowed one", got == 401, got)
+            got = pipe.ask(pipe.tailnet, "/dci/schema", X_Forwarded_For="100.64.0.9", Origin="https://evil.example",
+                           Host="portal.tail0000.ts.net")[0]
+            check("another site's page cannot borrow an allowed device's identity", got == 401, got)
+            got = pipe.ask(pipe.tailnet, "/dci/schema", X_Forwarded_For="100.64.0.9", Host="rebound.example")[0]
+            check("nor a name someone else points at this machine", got == 401, got)
+            with _offbox_security(tailscaled, accept=("caller_key",)):
+                got = pipe.ask(pipe.tailnet, "/dci/schema", X_Forwarded_For="100.64.0.9")[0]
+                check("with whois out of offbox_accept an allowed device needs a login again", got == 401, got)
+        session = pipe.sign_in()
+        got = pipe.ask(pipe.tailnet, "/dci/schema", Cookie=session)[0]
+        check("a Portal session still signs in", got == 200, got)
+        got = pipe.ask(pipe.local, "/dci/schema")[0]
+        check("a program on this machine over loopback still needs no login", got == 200, got)
+
+def test_a_wide_bind_refuses_every_other_machine():
+    """[ports].agent_pipe bound to every address: a caller from another machine, tailnet or LAN, signs in like the tailnet
+    listener; loopback and this machine's own programs (the kernel names them) go on to the local-caller check unchanged."""
+    from unittest import mock
+
+    import mios_callers
+    from mios_pipe import auth
+    from mios_pipe.access import authn
+    reached = []
+
+    async def app(scope, receive, send):
+        reached.append((scope["path"], bool(scope.get("mios_tailnet")),
+                        (scope.get("state") or {}).get("mios_principal")))
+        if scope["type"] == "websocket":
+            return await send({"type": "websocket.accept"})
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"{}"})
+
+    def ask(server, client, path, ws=False, **headers):
+        """(status or websocket answer, whether the app was reached)."""
+        sent, before = [], len(reached)
+        scope = {"type": "websocket" if ws else "http", "scheme": "ws" if ws else "http", "method": "GET", "path": path,
+                 "raw_path": path.encode(), "query_string": b"", "root_path": "", "http_version": "1.1",
+                 "server": server, "client": client,
+                 "headers": [(k.lower().replace("_", "-").encode(), v.encode())
+                             for k, v in {"Host": f"[{server[0]}]:8700" if ":" in server[0] else f"{server[0]}:8700", **headers}.items()]}
+
+        async def receive():
+            return {"type": "websocket.connect"} if ws else {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):
+            sent.append(message)
+        asyncio.run(gate(scope, receive, send))
+        first = sent[0] if sent else {}
+        return first.get("status") or first.get("code") or first.get("type"), len(reached) > before
+
+    gate = auth.TailnetSignIn(app, local_port=8700, tailnet=["100.64.0.0/10"])
+    with _FakeTailscaled() as tailscaled, _offbox_security(tailscaled), _tempfile.TemporaryDirectory() as keys, \
+            mock.patch.object(mios_callers, "owner", lambda peer, _here: (830, 0) if peer[0] == "10.89.0.7" else None):
+        key_file = _Path(keys, "caller-keys.json")
+        key_file.write_text(json.dumps({"keys": {"planted-caller-key": {"principal": "ci-runner", "scope": "full"},
+                                                 "narrow-caller-key": {"principal": "reader", "scope": "read"}}}))
+        with mock.patch.object(authn, "_CALLER_KEYS_PATH", str(key_file)):
+            authn._CALLER_KEYS_CACHE.update(mtime=-1.0, keys={})
+            for label, server, client in (("a tailnet peer", ("100.64.0.1", 8700), ("100.64.0.10", 40000)),
+                                          ("a LAN peer", ("192.168.1.2", 8700), ("192.168.1.50", 40000))):
+                for path in ("/v1/mcp/dispatch", "/portal/session", "/portal/terminal/1", "/v1/models",
+                             *(("/login", "/portal/login") if label == "a LAN peer" else ())):   # the tailnet may sign in
+                    got = ask(server, client, path)
+                    check(f"{label}, anonymous, {path} -> 401", got == (401, False), got)
+                got = ask(server, client, "/portal/term/1", ws=True)
+                check(f"{label}, anonymous, the terminal websocket is closed unopened", got == (1008, False), got)
+                got = ask(server, client, "/portal/term/1", ws=True, Tailscale_User_Login="owner@example.com")
+                check(f"{label}, a spoofed Tailscale-User-Login does not open the terminal", got == (1008, False), got)
+                got = ask(server, client, "/v1/mcp/dispatch", Authorization="Bearer narrow-caller-key")
+                check(f"{label} with a caller key narrower than full scope -> 401 (past the gate is the owner's rights)",
+                      got == (401, False), got)
+                got = ask(server, client, "/v1/mcp/dispatch", Authorization="Bearer planted-caller-key")
+                check(f"{label} with a caller key is let in", got == (200, True), got)
+                last = reached[-1] if got[1] else (None, None, None)
+                check("... as that caller's principal", bool(last[2]) and last[2]["principal"] == "ci-runner", last)
+            async def signed_in(_conn):
+                return {"username": "owner"}
+            with mock.patch.object(auth, "_signed_in", signed_in), mock.patch.object(auth, "_operates", bool):
+                lan, peer = ("192.168.1.2", 8700), ("192.168.1.50", 40000)
+                for origin in ("http://evil.example", "http://192.168.1.2:9999"):
+                    got = ask(lan, peer, "/portal/term/1", ws=True, Origin=origin)
+                    check(f"a LAN peer's session cookie sent by another site's page ({origin}) does not open the terminal",
+                          got == (1008, False), got)
+                got = ask(lan, peer, "/portal/term/1", ws=True, Origin="http://192.168.1.2:8700")
+                check("a LAN peer's session from the Portal's own page opens the terminal", got == ("websocket.accept", True), got)
+            got = ask(("100.64.0.1", 8700), ("100.64.0.9", 40000), "/portal/term/1", ws=True)
+            check("a whois-verified allowed device on the tailnet opens the terminal", got == ("websocket.accept", True), got)
+            last = reached[-1] if got[1] else (None, None, None)
+            check("... as its tailnet identity", last[2] == {"principal": "tailnet:owner@example.com", "via": "tailscale-whois"}, last)
+            got = ask(("100.64.0.1", 8700), ("100.64.0.10", 40000), "/v1/mcp/dispatch", Tailscale_User_Login="owner@example.com")
+            check("a direct peer that whois does not allow -> 401 whatever header it sends", got == (401, False), got)
+            for label, server, client in (("loopback", ("127.0.0.1", 8700), ("127.0.0.1", 41000)),
+                                          ("loopback over IPv6", ("::1", 8700), ("::1", 41000)),
+                                          ("this machine by its own address", ("100.64.0.1", 8700), ("100.64.0.1", 41000)),
+                                          ("a program here behind a container bridge", ("10.89.0.1", 8700), ("10.89.0.7", 41000))):
+                got = ask(server, client, "/v1/mcp/dispatch")
+                check(f"{label} goes on to the local-caller check, as before", got == (200, True) and reached[-1][1] is False,
+                      (got, reached[-1] if got[1] else None))
+
+
 def main():
     test_portal_login_reads_the_applied_operator_credential()
     test_the_tailnet_signs_in_and_this_machine_does_not()
@@ -1157,6 +1391,8 @@ def main():
     test_each_service_needs_its_own_token()
     test_the_shared_login_database_decides_everything()
     test_a_wider_listener_still_tells_the_tailnet_apart()
+    test_every_route_refuses_an_anonymous_caller_from_another_machine()
+    test_a_wide_bind_refuses_every_other_machine()
     test_token_roundtrip()
     test_authed_flag()
     test_manifest_shape()

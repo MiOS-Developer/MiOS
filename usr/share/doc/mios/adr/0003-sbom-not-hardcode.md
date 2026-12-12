@@ -8,7 +8,7 @@ date: 2026-07-12
 deciders: [operator, ai-pair]
 tags: [sbom, provenance, reproducibility, security, no-hardcode, supply-chain]
 laws: [7, 8, 12]
-ssot_keys: [image.sidecars, build.bake_groups, build.bake_group]
+ssot_keys: [image.sidecars, build.bake.groups, build.bake.group_members]
 related_ws: [WS-SBOM]
 supersedes: []
 superseded_by: []

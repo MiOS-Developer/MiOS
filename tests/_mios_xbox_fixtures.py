@@ -75,6 +75,29 @@ def shell_inputs(tmp: str) -> Dict[str, Any]:
     return {"oh_my_posh": row(omp), "fastfetch": row(ffz)}
 
 
+def portal_pack_inputs(tmp: str, exe: str = "firefox.exe") -> str:
+    """A fixture mios-portal-winpack output (manifest.json + app/) for [windows.xbox.portal_home]: the executable,
+    browser/application.ini and the window icon, each recorded with its sha256 the way cmd_build records them.
+    Returns the directory (inputs['portal_pack_dir'])."""
+    pack = os.path.join(tmp, "portal-pack")
+    app = {exe: b"fixture portal exe", "browser/application.ini": b"[App]\nName=MiOS Portal\n",
+           "browser/chrome/icons/default/main-window.ico": b"fixture icon"}
+    files = {}
+    for rel, data in app.items():
+        p = os.path.join(pack, "app", *rel.split("/"))
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as fh:
+            fh.write(data)
+        files[rel] = hashlib.sha256(data).hexdigest()
+    inst = "%LOCALAPPDATA%\\Programs\\MiOS Portal"
+    prof = "%APPDATA%\\MiOS Portal\\Profile"
+    write_json(os.path.join(pack, "manifest.json"), {
+        "executable": exe, "app_dir": "app", "files": files,
+        "windows": {"install_dir": inst, "profile_dir": prof, "icon": "browser/chrome/icons/default/main-window.ico",
+                    "arguments": ["-app", inst + "\\browser\\application.ini", "-profile", prof]}})
+    return pack
+
+
 def load_module(name: str, path: str):
     spec = importlib.util.spec_from_file_location(name, path)
     mod = importlib.util.module_from_spec(spec)
@@ -299,8 +322,9 @@ def _write_component(dst: str, it: Dict[str, Any], doc: Dict[str, Any], root: st
         font = doc["identity"]["font"]
         f = next(f for f in font["files"] if f"identity.font.{f['file']}" == it["id"])
         arch = os.path.join(root, *font["archive"].split("/"))
-        if not os.path.isfile(arch):   # a fixture tree does not copy the vendored archive: read it from the repo
-            arch = os.path.join(ROOT, *font["archive"].split("/"))
+        if not os.path.isfile(arch):   # a fixture tree does not copy the vendored archive: read it from the repo's bundle
+            import render_spec as RS
+            arch = RS.mios_toml.vendored_member(ROOT, font["archive"])
         with zipfile.ZipFile(arch) as z, open(dst, "wb") as fh:
             fh.write(z.read(f["member"]))
         return
@@ -333,6 +357,11 @@ def _write_component(dst: str, it: Dict[str, Any], doc: Dict[str, Any], root: st
             src = os.path.join(ROOT, *lg["source"].split("/"))
         with open(src, "rb") as s, open(dst, "wb") as fh:
             fh.write(RS.oem_logo_bmp(s.read(), int(lg["px"]), RS._rgb(lg["background"], "fixture")))
+        return
+    if it["id"] in ("portal_home.register_script", "portal_home.launcher_source"):   # [windows.xbox.portal_home]: tree file
+        rel = doc["portal_home"][it["id"].split(".", 1)[1]]
+        src = os.path.join(root, *rel.split("/"))
+        shutil.copyfile(src if os.path.isfile(src) else os.path.join(ROOT, *rel.split("/")), dst)
         return
     if it["id"] == "gpu.script":
         src = os.path.join(root, x["drivers"]["gpu_step"])

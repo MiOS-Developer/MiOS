@@ -8,7 +8,7 @@ date: 2026-08-25
 deciders: [operator, ai-pair]
 tags: [mesh, node, binary-protocol, wasm, sandboxing, work-stealing, crdt]
 laws: [2, 5, 7, 8, 12]
-ssot_keys: [blade.mesh, nodes, nodes.limits, nodes.hardware_allowlist]
+ssot_keys: [blade.mesh, nodes]
 related_ws: [WS-NODE, WS-LANG, WS-BLADE]
 supersedes: []
 superseded_by: []

@@ -43,7 +43,7 @@ defaults = {
     "target_hz": 90, "refresh_pacing": "adaptive", "min_hz": 30,
     "capture_dmabuf": True, "render_cursor": "auto", "stats_seconds": 60,
     "max_bpp": 32, "gfx": False, "dynamic_resize": True,
-    "mode": "virtual", "virtual_output": "HEADLESS-MIOS-RDP", "virtual_attach": "below-center",
+    "mode": "own", "virtual_output": "HEADLESS-MIOS-RDP", "virtual_attach": "below-center",
     "virtual_workspace": "remote", "virtual_initial_mode": "1280x720",
     "keep_virtual_output": False, "linger_seconds": 20, "virtual_scale": "auto",
     "scale_dpi_hint": True, "scale_reference_dpi": 120, "min_logical_short_px": 400,
@@ -101,7 +101,8 @@ sys.stdout.write("\0".join(fields + ["MIOS_RDP_CONFIG_COMPLETE"]) + "\0")
     VNC_DIR="/run/user/${RDP_OPERATOR_UID}/mios-rdp"
     VNC_SOCK="${VNC_DIR}/wayvnc.sock"   # wayvnc (RFB 3.8), reachable only by the bridge
     FRONT_SOCK="${VNC_DIR}/rfb.sock"    # mios-rdp-rfb-bridge (RFB 3.3 for xrdp libvnc)
-    case "$RDP_MODE" in virtual|mirror) ;; *) log "invalid [remote.rdp].mode '$RDP_MODE' (virtual|mirror)"; exit 1 ;; esac
+    [[ "$RDP_MODE" == virtual ]] && RDP_MODE=own   # the old name: a second display in the live session
+    case "$RDP_MODE" in own|mirror) ;; *) log "invalid [remote.rdp].mode '$RDP_MODE' (own|mirror)"; exit 1 ;; esac
     # Dynamic resize (rotation, window resize) arrives over the DISP dynamic channel, which needs
     # drdynvc. Without GFX, cap the colour depth at 24 bpp: xrdp only negotiates GFX for 32 bpp
     # sessions, so drdynvc carries DISP while bitmap updates stay on the classic path.
@@ -431,6 +432,31 @@ _live_instance() {
     [[ -n "$best" ]] && printf '%s\n' "$best"
 }
 
+# The desktop RDP clients get. mode "own": the person's own without a screen ([desktop.nested.targets.headless]), started
+# by the first connection -- its display, sound and size belong to it, and the touch and pen devices of the machine, which
+# the live session would read, are not created. Else the live session's, which a WSL guest (no screen) serves either way.
+_own_desktop() { [[ "$RDP_MODE" == own && "$(systemd-detect-virt 2>/dev/null || true)" != wsl ]]; }
+_desktop() { # runtime dir -> WAYLAND_DISPLAY, RDP_JSON; returns 1 without one
+    local rt="$1" inst own
+    if ! _own_desktop; then
+        inst="$(_live_instance "$rt")" || { log "no live Wayland session"; return 1; }
+        export HYPRLAND_INSTANCE_SIGNATURE="${inst%% *}" WAYLAND_DISPLAY="${inst##* }"
+        return 0
+    fi
+    own="$("$GEN" remote-desktop session-path)" || return 1
+    RDP_VIRTUAL_OUTPUT="${own##* }"; own="${own% *}"
+    export WAYLAND_DISPLAY="$own/wayland-1"
+    unset HYPRLAND_INSTANCE_SIGNATURE
+    RDP_JSON="$(printf '%s' "$RDP_JSON" | OWN="$own" OUT="$RDP_VIRTUAL_OUTPUT" python3 -I -c '
+import json, os, sys
+c, own = json.load(sys.stdin), os.environ["OWN"]
+c.update(own_desktop=True, virtual_output=os.environ["OUT"], virtual_attach="0x0", virtual_workspace="",
+         keep_virtual_output=True, hints_dir=own)
+c["native"] = dict(c.get("native") or {}, audio_server=f"unix:{own}/pulse/native", camera_pipewire_runtime=own)
+c["redirect"] = dict(c.get("redirect") or {}, touch=False, pen=False)
+print(json.dumps(c))')"
+}
+
 # bridge.json for mios-rdp-rfb-bridge (atomic) in $VNC_DIR: the merged [remote.rdp] table plus the
 # wayvnc argv. $1 = runtime dir, $2 = wayvnc config path.
 _bridge_json() {
@@ -449,6 +475,7 @@ except ValueError:
     mons = {}
 prim = [n for n, m in (mons.items() if isinstance(mons, dict) else []) if isinstance(m, dict) and m.get("primary") is True]
 c["primary_output"] = sorted(prim)[0] if prim else ""
+c["mode"] = "mirror" if c.get("mode") == "mirror" else "virtual"   # the bridge sizes the output, or shares one
 # wayvnc_binary "auto": the upstream build (automation/70-bake-wayvnc-upstream.sh) when installed,
 # else the distro package. wayvnc < 0.10 exits on a scaled output; the bridge then keeps scale 1.
 wb = str(c.get("wayvnc_binary") or "auto")
@@ -477,21 +504,18 @@ os.replace(tmp, e["VNC_DIR"] + "/bridge.json")
 cmd_vnc() {
     load_cfg
     [[ "$(id -u)" == "$RDP_OPERATOR_UID" ]] || { log "not the operator (uid ${RDP_OPERATOR_UID})"; exit 1; }
-    local rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" inst
-    if inst="$(_live_instance "$rt")"; then
-        export HYPRLAND_INSTANCE_SIGNATURE="${inst%% *}" WAYLAND_DISPLAY="${inst##* }"
-    fi
-    [[ -n "${WAYLAND_DISPLAY:-}" && -S "$rt/${WAYLAND_DISPLAY}" ]] || { log "no live Wayland session"; exit 1; }
-    if [[ "$RDP_MODE" == virtual && "$RDP_VIRTUAL_OUTPUT" != HEADLESS-* ]]; then
+    local rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    if [[ "$RDP_MODE" == own && "$RDP_VIRTUAL_OUTPUT" != HEADLESS-* ]]; then
         log "[remote.rdp].virtual_output must start with HEADLESS- (wayvnc resizes only headless outputs)"; exit 1
     fi
+    _desktop "$rt" || exit 1
     install -d -m 0700 "$VNC_DIR"
     rm -f -- "$VNC_SOCK" "$FRONT_SOCK" "$VNC_DIR/control.sock"
     local cfg="$VNC_DIR/wayvnc.config"
     : > "$cfg"   # pin an empty config: a stray ~/.config/wayvnc/config must not re-enable TCP or relax auth
     # The bridge starts wayvnc per RDP attach and appends -o <output>, --disable-resizing (mirror) and the socket.
     _bridge_json "$rt" "$cfg"
-    log "bridge on ${FRONT_SOCK} (mode ${RDP_MODE}$([[ "$RDP_MODE" == virtual ]] && echo ", output ${RDP_VIRTUAL_OUTPUT}" || echo ", output ${RDP_OUTPUT:-focused}")) in ${WAYLAND_DISPLAY} (${HYPRLAND_INSTANCE_SIGNATURE:-?})"
+    log "bridge on ${FRONT_SOCK} (mode ${RDP_MODE}$([[ "$RDP_MODE" == own ]] && echo ", output ${RDP_VIRTUAL_OUTPUT}" || echo ", output ${RDP_OUTPUT:-focused}")) in ${WAYLAND_DISPLAY} (${HYPRLAND_INSTANCE_SIGNATURE:-?})"
     umask 077
     exec python3 -I /usr/libexec/mios/mios-rdp-rfb-bridge --config "$VNC_DIR/bridge.json"
 }
@@ -534,6 +558,8 @@ cmd_enabled() {
     case "${1:-}" in
         "") exit 0 ;;                                  # legacy: RDP enabled at all
         xrdp|native)
+            # The live session is served only while there is one; mios-desktop.target starts the server with it.
+            if [[ "$(id -u)" != 0 ]] && ! _own_desktop && ! _live_instance "/run/user/$RDP_OPERATOR_UID" >/dev/null; then exit 1; fi
             if gnome_owns_rdp_port; then log "[ports].rdp ${RDP_PORT} is GNOME remote login's on this host ([remote.gnome].wsl_port_key): ${1} stands down"; exit 1; fi
             [[ "$(backend)" == "$1" ]] && exit 0 || exit 1 ;;
         *) log "enabled: unknown backend '${1}' (xrdp|native|gnome)"; exit 2 ;;
@@ -804,6 +830,7 @@ except ValueError:
     mons = {}
 prim = [n for n, m in (mons.items() if isinstance(mons, dict) else []) if isinstance(m, dict) and m.get("primary") is True]
 c["primary_output"] = sorted(prim)[0] if prim else ""
+c["mode"] = "mirror" if c.get("mode") == "mirror" else "virtual"   # the bridge sizes the output, or shares one
 try:
     df = json.loads(e.get("DF_JSON") or "{}")
 except ValueError:
@@ -832,16 +859,13 @@ os.replace(tmp, e["VNC_DIR"] + "/native.json")
 cmd_native() {
     load_cfg
     [[ "$(id -u)" == "$RDP_OPERATOR_UID" ]] || { log "not the operator (uid ${RDP_OPERATOR_UID})"; exit 1; }
-    local bin rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" inst
+    local bin rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
     bin="$(native_binary)" || true
     [[ -n "$bin" ]] || { log "native server not installed ($NATIVE_DIR); xrdp stays the server"; exit 1; }
-    if inst="$(_live_instance "$rt")"; then
-        export HYPRLAND_INSTANCE_SIGNATURE="${inst%% *}" WAYLAND_DISPLAY="${inst##* }"
-    fi
-    [[ -n "${WAYLAND_DISPLAY:-}" && -S "$rt/${WAYLAND_DISPLAY}" ]] || { log "no live Wayland session"; exit 1; }
-    if [[ "$RDP_MODE" == virtual && "$RDP_VIRTUAL_OUTPUT" != HEADLESS-* ]]; then
+    if [[ "$RDP_MODE" == own && "$RDP_VIRTUAL_OUTPUT" != HEADLESS-* ]]; then
         log "[remote.rdp].virtual_output must start with HEADLESS-"; exit 1
     fi
+    _desktop "$rt" || exit 1
     install -d -m 0700 "$VNC_DIR"
     _native_json "$rt" "$bin"
     log "native server $bin on [::]:${RDP_PORT} (mode ${RDP_MODE}, output ${RDP_VIRTUAL_OUTPUT}) in ${WAYLAND_DISPLAY} (${HYPRLAND_INSTANCE_SIGNATURE:-?})"
@@ -1203,7 +1227,7 @@ case "${1:-}" in
     services-firewall) cmd_services_firewall ;;
     vnc)      cmd_vnc ;;
     bridge-config)  # bridge-config DIR: write DIR/bridge.json only (tests / inspection; no session needed)
-              load_cfg; VNC_DIR="${2:?usage: mios-rdp bridge-config DIR}"; VNC_SOCK="$VNC_DIR/wayvnc.sock"
+              load_cfg; VNC_DIR="${2:?usage: mios-rdp bridge-config DIR}"; ! _own_desktop || _desktop "$VNC_DIR" || log "no mios-gen here that knows the desktop without a screen"; VNC_SOCK="$VNC_DIR/wayvnc.sock"
               FRONT_SOCK="$VNC_DIR/rfb.sock"; _bridge_json "$VNC_DIR" "$VNC_DIR/wayvnc.config" ;;
     enabled)  cmd_enabled "${2:-}" ;;
     gnome)    if [[ "${2:-}" == credentials ]]; then shift 2; cmd_gnome_credentials "$@"; else cmd_gnome; fi ;;
@@ -1211,7 +1235,7 @@ case "${1:-}" in
     native)   cmd_native ;;
     native-failed) cmd_native_failed "${2:-}" ;;
     native-config)  # native-config DIR: write DIR/native.json only (tests / inspection; no session needed)
-              load_cfg; VNC_DIR="${2:?usage: mios-rdp native-config DIR}"; _native_json "$VNC_DIR" "$(native_binary || echo none)" ;;
+              load_cfg; VNC_DIR="${2:?usage: mios-rdp native-config DIR}"; ! _own_desktop || _desktop "$VNC_DIR" || log "no mios-gen here that knows the desktop without a screen"; _native_json "$VNC_DIR" "$(native_binary || echo none)" ;;
     switch)   cmd_switch "${2:-}" "${3:-}" ;;
     status)   cmd_status ;;
     backend)  load_cfg; backend ;;

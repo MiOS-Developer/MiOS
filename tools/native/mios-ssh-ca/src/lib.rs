@@ -1070,7 +1070,7 @@ pub fn render_ssh_config(
          \x20   CertificateFile {d}/id_ed25519-cert.pub\n\
          \x20   IdentitiesOnly yes\n\
          \x20   UserKnownHostsFile {d}/known_hosts\n\
-         \x20   StrictHostKeyChecking accept-new\n\
+         \x20   StrictHostKeyChecking yes\n\
          \x20   ProxyCommand tailscale{sock_arg} nc %h %p\n",
         match_hosts = hosts.join(","),
         hosts = hosts.join(" "),
@@ -1539,6 +1539,9 @@ mod tests {
         assert!(text.contains("    Port 18100\n"), "{text}");
         assert!(text.contains("    CertificateFile /var/lib/mios-cloud/ssh/id_ed25519-cert.pub\n"));
         assert!(text.contains("    IdentitiesOnly yes\n"));
+        assert!(text.contains("    StrictHostKeyChecking yes\n"));
+        assert!(!text.contains("StrictHostKeyChecking accept-new"));
+        assert!(text.contains("    UserKnownHostsFile /var/lib/mios-cloud/ssh/known_hosts\n"));
         assert!(text.contains("\nMatch host mios,mios-* exec \"/opt/bin/mios-ssh-ca request --dir /var/lib/mios-cloud/ssh --socket /var/lib/mios-cloud/tailscale/tailscaled.sock --quiet >&2; true\"\nHost mios mios-*\n"), "{text}");
         assert!(text.contains("    ProxyCommand tailscale --socket=/var/lib/mios-cloud/tailscale/tailscaled.sock nc %h %p\n"), "{text}");
         assert!(render_ssh_config(&c, renew, Path::new("/tmp/a b"), None).is_err());

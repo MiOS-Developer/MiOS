@@ -68,11 +68,12 @@ def rid_to_pg_id(rid: Any) -> "Optional[int]":
 def pg_config(env: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
     """Resolve connection settings from the environment (already layered from
     mios.toml by userenv.sh). Local-only defaults match the quadlet."""
-    return mios_db_login.login(env)
+    # mios_db_login sits outside the typed agent-pipe path, so its result is Any here.
+    return dict(mios_db_login.login(env))
 
 def dsn(cfg: Optional[dict[str, Any]] = None) -> str:
     """Build a libpq connection URI from a config dict (or the env)."""
-    return mios_db_login.url(cfg or pg_config())
+    return str(mios_db_login.url(cfg or pg_config()))
 
 def vector_literal(vec: Any) -> str:
     """Format a float sequence as a pgvector text literal: '[0.1,0.2,...]'.

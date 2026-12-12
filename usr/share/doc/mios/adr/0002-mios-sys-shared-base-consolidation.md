@@ -8,7 +8,7 @@ date: 2026-07-12
 deciders: [operator, ai-pair]
 tags: [build, images, consolidation, cuda, sidecars, dedup]
 laws: [3, 6, 7, 8, 12]
-ssot_keys: [image.sys, image.cuda, image.sidecars, build.bake_groups, build.bake_group]
+ssot_keys: [image.sys, image.cuda, image.sidecars, build.bake.groups, build.bake.group_members]
 related_ws: [WS-MIOSSYS]
 supersedes: []
 superseded_by: []

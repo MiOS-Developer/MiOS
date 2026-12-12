@@ -1,10 +1,43 @@
 #!/usr/bin/env bash
-# AI-hint: Stages built mios oci-archive tarball to /mnt/mios-repo/mios-latest.tar for tools/install.sh (task_1203)
+# AI-hint: Stages the built mios oci-archive tarball into the MiOS-Data volume at [field.data_partition].image_archive, where tools/install.sh reads it first (task_1203)
+# AI-related: tools/install.sh, installation/mios-common.sh, usr/lib/mios/mios_toml.py, usr/share/mios/mios.toml [field.data_partition], automation/98-drift-checks.sh (check_oci_archive_path)
 set -euo pipefail
 
 _self="${BASH_SOURCE[0]}"
 _self_dir="$(cd "$(dirname "$_self")" && pwd)"
-ROOT="$(cd "$_self_dir/../.." && pwd)"
+# usr/libexec/mios -> the checkout root (or / on a deployed system).
+ROOT="$(cd "$_self_dir/../../.." && pwd)"
+MIOS_PYLIB="$(cd "$_self_dir/../../lib/mios" && pwd)"
+
+usage() {
+    cat <<EOF
+Usage: $0 [SRC_TAR] [MIOS_DATA_ROOT]
+
+  SRC_TAR         oci-archive to stage (default: build/oci-archive/mios-<VERSION>.tar)
+  MIOS_DATA_ROOT  mounted MiOS-Data root (default: \$MIOS_DATA_MP, else the volume
+                  labelled [field.data_partition].label is mounted at /mnt/mios-data)
+
+The archive lands at <MIOS_DATA_ROOT>/<[field.data_partition].image_archive>, read
+from the layered mios.toml SSOT (user > host > vendor).
+EOF
+}
+
+case "${1:-}" in
+    -h|--help) usage; exit 0 ;;
+esac
+
+# One [field.data_partition] key from the layered SSOT. Prints nothing when it is
+# unset; the caller never defaults it.
+ssot_field_data() {
+    command -v python3 >/dev/null 2>&1 || return 0
+    python3 - "$MIOS_PYLIB" "$1" <<'PY' 2>/dev/null || true
+import sys
+sys.path.insert(0, sys.argv[1]); import mios_toml  # the ONE shared layered resolver
+value = mios_toml.load_merged().get('field', {}).get('data_partition', {}).get(sys.argv[2])
+if isinstance(value, str) and value.strip():
+    print(value.strip())
+PY
+}
 
 VERSION_FILE="$ROOT/VERSION"
 VERSION="0.3.0"
@@ -13,14 +46,46 @@ if [[ -f "$VERSION_FILE" ]]; then
 fi
 
 SRC_TAR="${1:-$ROOT/build/oci-archive/mios-${VERSION}.tar}"
-DEST_DIR="${2:-/mnt/mios-repo}"
-DEST_TAR="${DEST_DIR}/mios-latest.tar"
+DATA_MP="${2:-${MIOS_DATA_MP:-}}"
 
 if [[ ! -f "$SRC_TAR" ]]; then
     echo "[mios-stage-oci-archive] Error: Source archive $SRC_TAR not found" >&2
     exit 1
 fi
 
-mkdir -p "$DEST_DIR"
-cp -f "$SRC_TAR" "$DEST_TAR"
+ARCHIVE_REL="$(ssot_field_data image_archive)"
+ARCHIVE_REL="${ARCHIVE_REL#/}"
+if [[ -z "$ARCHIVE_REL" || "/$ARCHIVE_REL/" == */../* ]]; then
+    echo "[mios-stage-oci-archive] Error: [field.data_partition].image_archive is not set (or leaves MiOS-Data) in mios.toml" >&2
+    exit 1
+fi
+
+# Mount MiOS-Data by its label, the same way tools/install.sh resolves it (read-write here).
+if [[ -z "$DATA_MP" ]]; then
+    DATA_LABEL="$(ssot_field_data label)"
+    if [[ -z "$DATA_LABEL" ]]; then
+        echo "[mios-stage-oci-archive] Error: [field.data_partition].label is not set in mios.toml" >&2
+        exit 1
+    fi
+    DATA_DEV="$(blkid -L "$DATA_LABEL" 2>/dev/null || true)"
+    if [[ -z "$DATA_DEV" ]]; then
+        echo "[mios-stage-oci-archive] Error: no volume labelled $DATA_LABEL; pass MIOS_DATA_ROOT or set MIOS_DATA_MP" >&2
+        exit 1
+    fi
+    DATA_MP=/mnt/mios-data
+    mkdir -p "$DATA_MP"
+    if ! mountpoint -q "$DATA_MP"; then
+        mount "$DATA_DEV" "$DATA_MP"
+    fi
+fi
+
+if [[ ! -d "$DATA_MP" ]]; then
+    echo "[mios-stage-oci-archive] Error: MiOS-Data root $DATA_MP is not a directory" >&2
+    exit 1
+fi
+
+DEST_TAR="$DATA_MP/$ARCHIVE_REL"
+mkdir -p "$(dirname "$DEST_TAR")"
+cp -f "$SRC_TAR" "$DEST_TAR.partial"
+mv -f "$DEST_TAR.partial" "$DEST_TAR"
 echo "[mios-stage-oci-archive] Staged $SRC_TAR -> $DEST_TAR"

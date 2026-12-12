@@ -167,6 +167,14 @@ def test_hitl_inner_chokepoint_no_bypass():
 
 test_hitl_inner_chokepoint_no_bypass()
 
+class _Request:
+    """The parts of a starlette Request the /v1/dispatch route reads."""
+
+    def __init__(self, headers=None, caller=None):
+        self.headers = {k.lower(): v for k, v in (headers or {}).items()}
+        self.scope = {} if caller is None else {"mios_caller": caller}
+
+
 def test_dispatch_persists_taint_row():
     _base_configure()
     captured = {}
@@ -196,7 +204,7 @@ def test_dispatch_persists_taint_row():
         mios_dispatch.dispatch_mios_verb = _fake_dispatch
 
         body = {"tool": "open_url", "args": {"url": "https://x.test"}, "session_id": "s9"}
-        asyncio.run(mios_dispatch.dispatch_verb(body))
+        asyncio.run(mios_dispatch.dispatch_verb(body, _Request()))
 
         assert captured.get("table") == "tool_call", captured
         row = captured.get("row") or {}
@@ -205,6 +213,7 @@ def test_dispatch_persists_taint_row():
         assert row.get("tool") == "open_url", row
         assert captured.get("fired") is not None, "row write must fire"
         assert "session = s9" in str(captured.get("posted") or ""), captured
+        assert row.get("session_id") == "s9", "PostgreSQL's mirror of the row must carry the session"
 
         import mios_firewall
 
@@ -221,13 +230,100 @@ def test_dispatch_persists_taint_row():
         def _boom_post(sql):
             raise RuntimeError("db down")
         mios_dispatch.configure(db_post=_boom_post)
-        out = asyncio.run(mios_dispatch.dispatch_verb(body))
+        out = asyncio.run(mios_dispatch.dispatch_verb(body, _Request()))
         assert out is not None, "dispatch must still return when the audit write fails"
         print("[PASS] /v1/dispatch persists a tainting tool_call row (A9/F2)")
     finally:
         mios_dispatch.dispatch_mios_verb = orig_dispatch
 
 test_dispatch_persists_taint_row()
+
+
+def test_dispatch_route_names_the_person_a_front_end_acts_for():
+    """Open WebUI's tools: a call from a front end ([security.local_callers].front_ends) must name its
+    signed-in person; that person is what the permission checks see, and the chat's conversation is
+    the approval key and the taint session -- as in the chat. Nothing reaches a launcher socket here."""
+    import json as _json
+    import os as _os
+    import sys as _sys
+    _sys.path.insert(0, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "..")))
+    import mios_callers
+
+    _base_configure()
+    env_var = contextvars.ContextVar("client_env", default=None)
+    conv_var = contextvars.ContextVar("conv", default="default")
+
+    def _fake_client_env(body, headers):
+        vars_ = (body or {}).get("variables") or {}
+        return {"user_name": vars_.get("user_name", ""), "user_email": vars_.get("user_email", ""),
+                "location": ""}
+
+    mios_dispatch.configure(client_env=_fake_client_env, client_env_var=env_var, conv_key_var=conv_var)
+    seen = []
+
+    async def _fake_dispatch(tool, args, *, session_id=None):
+        seen.append({"tool": tool, "args": args, "session_id": session_id,
+                     "person": env_var.get(), "conversation": conv_var.get()})
+        return {"success": True, "tool": tool, "args": args, "output": "ok", "latency_ms": 1}
+
+    front_ends = {817}
+    orig = (mios_dispatch.dispatch_mios_verb, mios_callers.acts_for_people)
+    try:
+        mios_dispatch.dispatch_mios_verb = _fake_dispatch
+        mios_callers.acts_for_people = lambda uid: uid in front_ends
+        body = {"tool": "open_app", "args": {"name": "spotify"}, "conversation": "openwebui:chat-1"}
+
+        async def _route(body, request):
+            return await mios_dispatch.dispatch_verb(dict(body), request)
+
+        # 1. A front end that names nobody is refused, plainly, and nothing runs.
+        resp = asyncio.run(_route(body, _Request(caller=817)))
+        out = _json.loads(resp.body)
+        assert resp.status_code == 403 and out["success"] is False, (resp.status_code, out)
+        assert "did not say who is signed in" in out["stderr"], out
+        assert seen == [], seen
+
+        # 2. The same call naming its person runs for that person, in that chat's approval scope and taint session.
+        headers = {"X-OpenWebUI-User-Id": "u1", "X-OpenWebUI-User-Name": "Pat%20Example",
+                   "X-OpenWebUI-User-Email": "pat@example.test", "X-OpenWebUI-Chat-Id": "chat-1"}
+        resp = asyncio.run(_route(body, _Request(headers, caller=817)))
+        assert resp.status_code == 200, resp.status_code
+        assert seen[-1]["person"]["user_name"] == "Pat Example", seen
+        assert seen[-1]["person"]["user_email"] == "pat@example.test", seen
+        assert seen[-1]["conversation"] == "openwebui:chat-1", seen
+        assert seen[-1]["session_id"] == "openwebui:chat-1", seen
+        assert seen[-1]["args"] == {"name": "spotify"}, seen
+
+        # 3. An account that is no front end (agent-pipe's own MCP server) is unchanged.
+        resp = asyncio.run(_route({"tool": "open_app", "args": {"name": "x"}}, _Request(caller=850)))
+        assert resp.status_code == 200 and seen[-1]["person"] is None and seen[-1]["session_id"] is None, seen
+
+        # 4. A conversation key or session id with other characters is refused (it becomes a session id).
+        resp = asyncio.run(_route({**body, "conversation": "openwebui:x; DROP"}, _Request(headers, caller=817)))
+        assert resp.status_code == 400, resp.status_code
+        resp = asyncio.run(_route({**body, "session_id": "s9; DROP"}, _Request(headers, caller=817)))
+        assert resp.status_code == 400, resp.status_code
+
+        # 5. A page that taints, fetched through the chat's tool, taints that chat: the row carries its session.
+        rows = []
+        mios_dispatch.configure(db_create=lambda table, row=None, **kw: rows.append((table, dict(row))) or "SQL;",
+                                db_post=lambda sql: sql, db_fire=lambda x: None)
+
+        async def _tainting(tool, args, *, session_id=None):
+            return {"success": True, "tool": tool, "args": args, "output": "page", "latency_ms": 1,
+                    "tainted": True, "taint_reason": "fetch_page_external"}
+        mios_dispatch.dispatch_mios_verb = _tainting
+        asyncio.run(_route({"tool": "fetch_page", "args": {"url": "https://x.test"},
+                            "conversation": "openwebui:chat-1"}, _Request(headers, caller=817)))
+        assert rows and rows[-1][0] == "tool_call" and rows[-1][1].get("session_id") == "openwebui:chat-1", rows
+        print("[PASS] /v1/dispatch: a front end names its signed-in person; the chat is the approval and taint scope")
+    finally:
+        mios_dispatch.dispatch_mios_verb, mios_callers.acts_for_people = orig
+        mios_dispatch.configure(conv_key_var=_conv)
+        mios_dispatch._client_env = mios_dispatch._client_env_var = None
+
+
+test_dispatch_route_names_the_person_a_front_end_acts_for()
 
 def test_sandbox_profile_coverage():
     import os

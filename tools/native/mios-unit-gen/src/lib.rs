@@ -752,11 +752,26 @@ pub fn render_ipa_enroll(ssot: &str) -> Result<String, UnitGenError> {
         ("otp_file", "MIOS_IPA_OTP_FILE"),
         ("otp_key", "MIOS_IPA_OTP_KEY"),
     ] {
-        let value = config_value(config, "identity.ipa", key)?
+        let raw = config_value(config, "identity.ipa", key)?
             .as_str()
             .ok_or_else(|| {
                 UnitGenError::GoldenMaster(format!("[identity.ipa].{key} must be a string"))
             })?;
+        // A value that is wholly one `${MIOS_*}` reference names the key that declares it
+        // (otp_file is the machine's one root-only secrets file, [remote.gnome].credentials_file)
+        // and projects that key's value. Anything else is projected literally, `$` escaped below.
+        let resolved;
+        let value = match mios_resolver::expand::sole_reference(raw) {
+            Some(name) => {
+                resolved = ssot_reference(&doc, name, &Exports::new()).ok_or_else(|| {
+                    UnitGenError::GoldenMaster(format!(
+                        "[identity.ipa].{key} = {raw:?} names a key the SSOT does not resolve"
+                    ))
+                })?;
+                resolved.as_str()
+            }
+            None => raw,
+        };
         if value.chars().any(char::is_control) {
             return Err(UnitGenError::GoldenMaster(format!(
                 "[identity.ipa].{key} must not contain control characters"
@@ -1177,6 +1192,7 @@ fn resolve_port_placeholders(
     value: &str,
     ssot: Option<&toml::Value>,
     keep_bake: bool,
+    exports: &Exports,
 ) -> String {
     let Some(ssot) = ssot else {
         return value.to_owned();
@@ -1281,7 +1297,13 @@ fn resolve_port_placeholders(
             None => (inner, false),
         };
         out.push_str(&rest[..start]);
-        match lookup(name).filter(|_| has_default || !exec) {
+        let bakeable = has_default || !exec;
+        let resolved = if bakeable {
+            lookup(name).or_else(|| ssot_reference(ssot, name, exports))
+        } else {
+            None
+        };
+        match resolved {
             Some(v) => out.push_str(&v),
             None => out.push_str(placeholder),
         }
@@ -1290,6 +1312,48 @@ fn resolve_port_placeholders(
     out.push_str(rest);
     out
 }
+
+/// Any other `${MIOS_*}` a directive systemd cannot expand names: the value the resolver emits
+/// for it (install.env's rendering). A unit's `ConditionPathExists` or `Documentation` that is the
+/// same fact as another key -- its own `ExecStart`, a sibling unit's `Documentation` -- names that
+/// key instead of restating its value. Only reached for a placeholder the generator must bake (not
+/// a bare Exec*= runtime reference), and never for a name the specific lookup owns. None when the
+/// name is unknown or still unresolved: the UNEXPANDABLE gate then reports the placeholder.
+/// `exports` is the resolver's map for `ssot`, built on the first reference of a render and
+/// shared by every directive after it.
+fn ssot_reference(ssot: &toml::Value, name: &str, exports: &Exports) -> Option<String> {
+    // The names `resolve_port_placeholders` validates itself (a uid that must be a real
+    // operator, a positive budget, an account name, a port with its stack offset) never
+    // fall through to the plain export: an invalid value there must stay unresolved.
+    if name == "MIOS_REMOTE_RDP_OPERATOR_UID"
+        || name == "MIOS_IDENTITY_USERNAME"
+        || [
+            "MIOS_PORTS_",
+            "MIOS_PORT_",
+            "MIOS_NETWORK_",
+            "MIOS_AI_ENGINE_POLICY_",
+            "MIOS_LLAMACPP_DISTRIBUTED_",
+            "MIOS_LLAMACPP_SHARING_",
+        ]
+        .iter()
+        .any(|p| name.starts_with(p))
+    {
+        return None;
+    }
+    exports
+        .get_or_init(|| {
+            let mut map =
+                mios_resolver::emit::build_exports_map(ssot, mios_resolver::stack_offset_of(ssot));
+            mios_resolver::emit::resolve_cross_references(&mut map);
+            map
+        })
+        .get(name)
+        .filter(|v| !v.is_empty() && !v.contains("${"))
+        .cloned()
+}
+
+/// The resolver's export map for one SSOT document, built at most once per render.
+type Exports = std::cell::OnceCell<BTreeMap<String, String>>;
 
 /// What systemd would leave unexpanded in a rendered unit: any `${...:-...}`
 /// (shell syntax, on every line) and any `${...}` outside an Exec*= command
@@ -1391,6 +1455,7 @@ fn render_units_mode(
     let root: SsotRoot = toml::from_str(ssot_toml)?;
     let doc: toml::Value = toml::from_str(ssot_toml)?;
     let ports = Some(&doc);
+    let exports = Exports::new();
     let mut rendered = BTreeMap::new();
 
     let unconfined_units: Vec<String> = root
@@ -1469,14 +1534,17 @@ fn render_units_mode(
                             existing_keys.insert(k, v);
                             match v {
                                 toml::Value::String(s) => {
-                                    let s = resolve_port_placeholders(k, s, ports, keep_bake);
+                                    let s = resolve_port_placeholders(
+                                        k, s, ports, keep_bake, &exports,
+                                    );
                                     out.push_str(&format!("{}={}\n", k, s));
                                 }
                                 toml::Value::Array(arr) => {
                                     for item in arr {
                                         if let Some(s) = item.as_str() {
-                                            let s =
-                                                resolve_port_placeholders(k, s, ports, keep_bake);
+                                            let s = resolve_port_placeholders(
+                                                k, s, ports, keep_bake, &exports,
+                                            );
                                             out.push_str(&format!("{}={}\n", k, s));
                                         }
                                     }
@@ -2490,7 +2558,8 @@ worker_memory_mib = 3072
                 "MemoryMax",
                 "${MIOS_LLAMACPP_DISTRIBUTED_WORKER_MEMORY_MIB}M",
                 Some(&ssot),
-                true
+                true,
+                &Exports::new()
             ),
             "3072M"
         );
@@ -2499,7 +2568,8 @@ worker_memory_mib = 3072
                 "MemoryMax",
                 "${MIOS_LLAMACPP_DISTRIBUTED_MISSING}M",
                 Some(&ssot),
-                true
+                true,
+                &Exports::new()
             ),
             "${MIOS_LLAMACPP_DISTRIBUTED_MISSING}M"
         );
@@ -2512,7 +2582,8 @@ worker_memory_mib = 3072
                 "OnUnitActiveSec",
                 "${MIOS_LLAMACPP_SHARING_PROBE_INTERVAL_S}s",
                 Some(&ssot),
-                true
+                true,
+                &Exports::new()
             ),
             "25s"
         );

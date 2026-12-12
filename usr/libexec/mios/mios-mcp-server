@@ -2760,12 +2760,10 @@ def _agent_cli_main(args):
 def _unpack_vendored_bundles(vdir):
     """Unpack only the vendored bundle members the tree does not carry yet.
 
-    A checkout tracks every vendored file unpacked as well as packed, and a
-    bundle can be older than the file it duplicates (bin.tar's VERSIONS.txt
-    predates the tracked wheel provenance block), so an existing file is never
-    overwritten: a bundle-only tree still gets its members, a full checkout is
-    left byte-identical. Each member is judged by the path it would really
-    write: the data filter strips a leading "/" (so "/x" names the in-tree
+    A checkout tracks only the bundles, so a source tree gets every member
+    here; a root the image overlay already unpacked (or a file placed by hand)
+    is never overwritten and is left byte-identical. Each member is judged
+    by the path it would really write: the data filter strips a leading "/" (so "/x" names the in-tree
     "x") and refuses members, links or targets that would leave the tree and
     device nodes; the name is then normalised (so "d/../x" is judged as "x")
     and presence is tested without following links, so neither form can

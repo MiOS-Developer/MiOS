@@ -178,6 +178,22 @@ class SsotAndProjection(unittest.TestCase):
         self.assertTrue(minimize_action_errors(d_act))
 
 
+class ReorderEndsByItself(unittest.TestCase):
+    """A long press on a touch screen or over remote desktop starts rearranging; it must never stay on."""
+
+    def test_rearranging_ends_after_the_ssot_idle_time(self):
+        import tomllib
+        with open(os.path.join(ROOT, "usr", "share", "mios", "mios.toml"), "rb") as fh:
+            idle = tomllib.load(fh)["desktop"]["dock"]["reorder_idle_ms"]
+        self.assertGreater(idle, 0)
+        with open(os.path.join(QS_DIR, "DockConfig.qml"), encoding="utf-8") as fh:
+            self.assertIn('num(table, "reorder_idle_ms"', fh.read())
+        with open(os.path.join(QS_DIR, "DockLamp.qml"), encoding="utf-8") as fh:
+            lamp = fh.read()
+        self.assertRegex(lamp, r"Timer \{ interval: DockConfig\.reorderIdleMs; running: lamp\.reorderMode; onTriggered: lamp\.reorderMode = false \}")
+        self.assertIn("lamp.touchReorder()", lamp.split("function movePin(", 1)[1].split("\n", 3)[1])
+
+
 class PluginHostTests(unittest.TestCase):
     """Runs the C++ unit tests for wobble_model.hpp and lampmath.hpp (positive and negative controls)."""
 

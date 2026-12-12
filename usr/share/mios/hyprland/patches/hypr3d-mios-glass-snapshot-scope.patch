@@ -1,0 +1,87 @@
+MiOS Hypr3D glass snapshot scope (applies after hypr3d-mios-dock-capture.patch; pairs with hyprglass-mios-glass.patch).
+The room showed no glass: every window face came out as its own client over black.
+
+- Cause. hyprglass draws its pane UNDER every window and its edge pass over it. Its window decoration skips a
+  foreign render, but Hyprland 0.57's makeSnapshotFB is not one: it starts a fresh render context whose main
+  framebuffer IS the snapshot, so only m_renderingSnapshot marks it. The pane frosted the snapshot's cleared
+  (black) framebuffer at the preset's glass_opacity 1, so every captured window was opaque. The face composites
+  the pane under the client at the client's own opacity, and an opaque client hides it: no glass anywhere. The
+  face's fallback (swap a baked pane for the live one) only removed the part above the window's active alpha.
+- Fix. CForeignSnapshotScope opens hyprglass' plugin snapshot scope (mios_hyprglass_snapshot_scope_v1) around
+  every window capture. While it is open hyprglass adds no pane, edge pass or shaped glass to a snapshot pass, so
+  the texture holds the client alone and the face draws the one glass look itself. Hyprland's own snapshots (the
+  2D close fade) are unchanged. hyprglass is found among the loaded objects by that export (re-resolved when a
+  plugin loads or unloads); without it the scope is a no-op.
+
+diff --git a/src/HyprlandCompat/WindowCapture.cpp b/src/HyprlandCompat/WindowCapture.cpp
+index 78f4d3f..1e0a4df 100644
+--- a/src/HyprlandCompat/WindowCapture.cpp
++++ b/src/HyprlandCompat/WindowCapture.cpp
+@@ -22,7 +22,9 @@
+ 
+ #include <algorithm>
+ #include <cmath>
++#include <dlfcn.h>
+ #include <fstream>
++#include <link.h>
+ 
+ namespace H3D::Compat {
+ 
+@@ -385,10 +387,49 @@ void finishSkirtMask(CWindowCapture::SSkirtState& state,
+ // transformers (wobble, motion blur) are not applied to snapshots, and the 3D face
+ // draws the desktop's stack itself -- pane, client, edge pass -- same preset.
+ // What remains for this scope is the client's own opacity.
++// MiOS one glass look: hyprglass draws its pane UNDER every window and its edge pass over it. In this plugin's
++// snapshot the pane would frost only the snapshot's cleared (black) framebuffer, so the client came out opaque
++// and the room face showed no glass at all (the face draws the pane, client and edge pass itself). Hyprland 0.57
++// resets the render context when makeSnapshotFB begins, so the pass cannot be marked from here; hyprglass exports
++// a scope instead (hyprglass-mios-glass.patch, mios_hyprglass_snapshot_scope_v1): while one is open, a snapshot
++// pass gets no pane, edge pass or shaped glass. Hyprland's own snapshots (the 2D close fade) keep their glass.
++// hyprglass is found among the loaded objects by its export (it may be loaded from a memfd); without it this is
++// a no-op.
++static void hyprglassSnapshotScope(int enter) {
++    using FScope = void (*)(int);
++    static FScope   scope    = nullptr;
++    static uint64_t resolved = 0; // dl adds+subs when last resolved: a plugin load/unload re-resolves
++    uint64_t        gen      = 0;
++    dl_iterate_phdr([](dl_phdr_info* info, size_t, void* data) {
++        *static_cast<uint64_t*>(data) = info->dlpi_adds + info->dlpi_subs;
++        return 1;
++    }, &gen);
++    if (gen != resolved) {
++        resolved = gen;
++        scope    = nullptr;
++        dl_iterate_phdr([](dl_phdr_info* info, size_t, void* data) {
++            if (!info->dlpi_name || !*info->dlpi_name)
++                return 0;
++            void* handle = dlopen(info->dlpi_name, RTLD_LAZY | RTLD_NOLOAD);
++            if (!handle)
++                return 0;
++            void* sym = dlsym(handle, "mios_hyprglass_snapshot_scope_v1");
++            dlclose(handle); // NOLOAD: drops only the reference just taken
++            if (!sym)
++                return 0;
++            *static_cast<FScope*>(data) = reinterpret_cast<FScope>(sym);
++            return 1;
++        }, &scope);
++    }
++    if (scope)
++        scope(enter);
++}
++
+ class CForeignSnapshotScope {
+   public:
+     explicit CForeignSnapshotScope(const PHLWINDOW& window = nullptr, bool opaqueClient = false)
+         : m_window(window) {
++        hyprglassSnapshotScope(1);
+         if (m_window) {
+             // A foreign capture needs opaque pixels, but must not change the live
+             // alpha animation's value, goal, timer, or fullscreen input ownership.
+@@ -408,6 +449,7 @@ class CForeignSnapshotScope {
+         }
+     }
+     ~CForeignSnapshotScope() {
++        hyprglassSnapshotScope(0);
+         if (m_window) {
+             auto& pool = opaqueAlphas();
+             for (size_t i = 0; i < CHANNELS.size(); ++i) {

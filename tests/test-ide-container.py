@@ -58,7 +58,10 @@ class IdeSsot(unittest.TestCase):
                          ("code_server", True, "code_server"))
         self.assertEqual(d["tailscale"]["services"]["code-server"]["routes"], ["code_server"])
         t = d["remote"]["transports"]["code-server"]
-        self.assertEqual((t["port"], t["unit"], t["scope"], t["provided_by"]),
+        # The transport names the IDE's unit by reference, so the two can never drift.
+        self.assertEqual(t["unit"], "${MIOS_IDE_UNIT}")
+        import mios_toml  # noqa: E402
+        self.assertEqual((t["port"], mios_toml.expand_refs(d, t["unit"]), t["scope"], t["provided_by"]),
                          ("code_server", d["ide"]["unit"], "user", "ide"))
         self.assertEqual(d["remote"]["apps"]["order"], ["ide"])
         self.assertEqual(d["remote"]["apps"]["ide"]["transport"], "code-server")

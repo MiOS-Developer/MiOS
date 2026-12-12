@@ -67,7 +67,7 @@ pub struct Rewrite {
 }
 
 #[cfg(unix)]
-fn u32_at(b: &[u8], o: usize) -> Option<u32> {
+pub(crate) fn u32_at(b: &[u8], o: usize) -> Option<u32> {
     b.get(o..o + 4)
         .map(|s| u32::from_ne_bytes(s.try_into().unwrap()))
 }
@@ -79,7 +79,7 @@ fn pad4(n: usize) -> usize {
 
 /// The string argument at `o`: (text without NUL, offset after it).
 #[cfg(unix)]
-fn string_at(b: &[u8], o: usize) -> Option<(&str, usize)> {
+pub(crate) fn string_at(b: &[u8], o: usize) -> Option<(&str, usize)> {
     let len = u32_at(b, o)? as usize;
     let s = b.get(o + 4..o + 4 + len)?;
     let text = std::str::from_utf8(s.strip_suffix(&[0]).unwrap_or(s)).ok()?;
@@ -124,7 +124,7 @@ fn note_request(objs: &mut Objects, id: u32, op: u16, args: &[u8]) {
 }
 
 #[cfg(unix)]
-fn message(id: u32, op: u16, args: &[u8]) -> Vec<u8> {
+pub(crate) fn message(id: u32, op: u16, args: &[u8]) -> Vec<u8> {
     let mut m = Vec::with_capacity(8 + args.len());
     m.extend_from_slice(&id.to_ne_bytes());
     m.extend_from_slice(&((((8 + args.len()) as u32) << 16) | op as u32).to_ne_bytes());
@@ -133,7 +133,7 @@ fn message(id: u32, op: u16, args: &[u8]) -> Vec<u8> {
 }
 
 #[cfg(unix)]
-fn array_arg(data: &[u8]) -> Vec<u8> {
+pub(crate) fn array_arg(data: &[u8]) -> Vec<u8> {
     let mut a = (data.len() as u32).to_ne_bytes().to_vec();
     a.extend_from_slice(data);
     a.resize(4 + pad4(data.len()), 0);
@@ -251,7 +251,7 @@ fn rewrite_event(
 }
 
 #[cfg(unix)]
-fn recv(sock: &UnixStream, buf: &mut [u8], fds: &mut VecDeque<OwnedFd>) -> io::Result<usize> {
+pub(crate) fn recv(sock: &UnixStream, buf: &mut [u8], fds: &mut VecDeque<OwnedFd>) -> io::Result<usize> {
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(64))];
     let mut cmsg = RecvAncillaryBuffer::new(&mut space);
     loop {
@@ -277,7 +277,7 @@ fn recv(sock: &UnixStream, buf: &mut [u8], fds: &mut VecDeque<OwnedFd>) -> io::R
 
 /// Send `data` with `fds` attached to its first byte (libwayland sends at most 28 fds per message batch).
 #[cfg(unix)]
-fn send(sock: &UnixStream, data: &[u8], fds: Vec<OwnedFd>) -> io::Result<()> {
+pub(crate) fn send(sock: &UnixStream, data: &[u8], fds: Vec<OwnedFd>) -> io::Result<()> {
     let mut off = 0;
     let mut fds = Some(fds).filter(|f| !f.is_empty());
     while off < data.len() || fds.is_some() {
@@ -311,11 +311,11 @@ fn send(sock: &UnixStream, data: &[u8], fds: Vec<OwnedFd>) -> io::Result<()> {
 
 /// Object id, opcode and argument byte range within the pending buffer.
 #[cfg(unix)]
-type PendingMessage = (u32, u16, std::ops::Range<usize>);
+pub(crate) type PendingMessage = (u32, u16, std::ops::Range<usize>);
 
 /// Complete messages at the front of `pending` and the bytes consumed.
 #[cfg(unix)]
-fn split(pending: &[u8]) -> Result<(Vec<PendingMessage>, usize), String> {
+pub(crate) fn split(pending: &[u8]) -> Result<(Vec<PendingMessage>, usize), String> {
     let mut msgs = Vec::new();
     let mut o = 0;
     while pending.len() - o >= 8 {

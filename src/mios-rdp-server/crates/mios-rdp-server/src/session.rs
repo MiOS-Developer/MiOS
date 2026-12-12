@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
 use ironrdp_displaycontrol::pdu::DisplayControlMonitorLayout;
+use ironrdp_pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
 use ironrdp_server::{
     BitmapUpdate, ConnectionHandler, ConnectionInfo, DesktopSize, DisplayContext, DisplayUpdate, PixelFormat,
     RdpServerDisplay, RdpServerDisplayUpdates, ServerResult,
@@ -107,7 +108,8 @@ impl Session {
             convert_threads: self.cfg.native.convert_threads,
             gpu_priority: self.cfg.native.gpu_priority.clone(),
             output_wait: Duration::from_secs(10),
-        })?;
+        })
+        .inspect_err(|_| drop(self.display.detach()))?;
         *self.mailbox.lock().expect("mb") = Some(Arc::clone(&cap.mailbox));
         *self.capture_info.lock().expect("ci") = Some(Arc::clone(&cap.info));
         *self.capture_stats.lock().expect("cs") = Some(Arc::clone(&cap.stats));
@@ -133,6 +135,12 @@ impl Session {
         *self.pipe.lock().expect("pipe") = Some((pstop, jh));
         self.attached.store(true, Ordering::SeqCst);
         Ok(applied)
+    }
+
+    pub fn disconnect(&self, why: ProtocolIndependentCode) {
+        if let Some(h) = self.disconnect_handle.lock().expect("dh").as_ref() {
+            let _ = h.disconnect(ErrorInfo::ProtocolIndependentCode(why));
+        }
     }
 
     /// Connection over: stop capture/encode, release input, hand the cursor back, linger the output.
@@ -200,6 +208,8 @@ impl RdpServerDisplay for Display {
             Ok(Ok(a)) => DesktopSize { width: a.width as u16, height: a.height as u16 },
             Ok(Err(e)) => {
                 error!("could not start the remote display: {e:#}");
+                // A client without a desktop would keep the next one out.
+                self.s.disconnect(ProtocolIndependentCode::RpcInitiatedDisconnect);
                 self.s.set_desktop(w, h);
                 DesktopSize { width: w as u16, height: h as u16 }
             }
@@ -406,7 +416,6 @@ impl ConnectionHandler for Hooks {
                     let _ = ch.set(Some(inv));
                 }
                 if let Some(ref dh) = *self.s.disconnect_handle.lock().expect("dh") {
-                    use ironrdp_pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
                     let _ = dh.disconnect(ErrorInfo::ProtocolIndependentCode(ProtocolIndependentCode::ServerDeniedConnection));
                 }
                 return;

@@ -24,13 +24,13 @@ The bootc leg (Path B) is broken in four independent places, each sufficient on 
 - The kickstart is never staged. `installation/stage-mios-repo.sh` creates `$REPO_MP/ventoy/` and writes exactly one file into it, `mios-loopback.cfg` (`:151-157`); it never touches `usr/share/mios/ventoy/`. The `.ks` reaches a stick only buried inside the `git archive HEAD` dump at `$REPO_MP/repos/MiOS/...` (`:192`), where Anaconda's `inst.ks=hd:LABEL=MiOS-Repo:/ventoy/mios-oci-install.ks` will not find it.
 - The menu that would offer Path B is dangling. `cat/loopback.cfg` (35 lines, `@@REPO_LABEL@@` placeholders) has no reader; `stage-mios-repo.sh:72-96` carries a hand-maintained second copy of the same three `menuentry` blocks, and the AI-hint on the dead file tells maintainers to edit *that* one.
 - The rendered copy lands where Ventoy cannot read it: `$REPO_MP/ventoy/mios-loopback.cfg` is on the MiOS-Repo partition, not Ventoy's first partition, and under a filename Ventoy does not load.
-- The menu Ventoy *does* load, `ventoy_grub.cfg` (xcopied by `MiOS-Cat.bat:550`), chainloads Fedora-Server, MiOS-Xbox, MiOS_PE and SystemRescue. No MiOS.iso, no bootc entry.
+- The menu Ventoy *does* load, `ventoy_grub.cfg` (xcopied by `MiOS-Field.bat:550`), chainloads Fedora-Server, MiOS-Xbox, MiOS_PE and SystemRescue. No MiOS.iso, no bootc entry.
 
 The FHS leg (Path A) is what actually runs, and `mios-kickstart.cfg:97` falls back to `git clone --depth 1 https://github.com/mios-dev/mios-bootstrap.git` â a network call in what is documented as the offline path.
 
 The stager has no caller. `grep -rn stage-mios-repo` returns only docs, `AGY-TASKS.md`, the corpus TSV and a comment in `cat/loopback.cfg`.
 
-The staging verb that should produce the payload is a mock: `mios-bootstrap/cat/lib/cat.sh:68-69` is `echo "Saving localhost/mios:latest..."` followed by a commented-out `podman save`; `:71-72` are bare echoes for models and mirrors; `MiOS-Cat.psm1:78-79` is the byte-twin. The real chain exists â `Justfile:299-302` runs the `podman save --format oci-archive`, and two real copiers stage it â the verb is simply not joined to it. Note a detail the audit surfaced and I confirmed against both files: even uncommented, `cat.sh` writes to `$dataDir/images/mios-latest.tar` (**MiOS-Data**), while `tools/install.sh:12` defaults to `/mnt/mios-repo/mios-latest.tar` (**MiOS-Repo**). Uncommenting alone still misses.
+The staging verb that should produce the payload is a mock: `mios-bootstrap/cat/lib/cat.sh:68-69` is `echo "Saving localhost/mios:latest..."` followed by a commented-out `podman save`; `:71-72` are bare echoes for models and mirrors; `MiOS-Field.psm1:78-79` is the byte-twin. The real chain exists â `Justfile:299-302` runs the `podman save --format oci-archive`, and two real copiers stage it â the verb is simply not joined to it. Note a detail the audit surfaced and I confirmed against both files: even uncommented, `cat.sh` writes to `$dataDir/images/mios-latest.tar` (**MiOS-Data**), while `tools/install.sh:12` defaults to `/mnt/mios-repo/mios-latest.tar` (**MiOS-Repo**). Uncommenting alone still misses.
 
 ### RC-2 â The published image has no way to update itself
 *Cost: every deployed machine is frozen at install time, silently.* â **Confirmed by a second agent** (verify:updater ran inside `ghcr.io/mios-dev/mios:latest`).
@@ -56,7 +56,7 @@ Three consumers disagree about one output path, and all three are wrong under bo
 `installation/mios-install.{sh,ps1}`, `install.sh`, `install.ps1`, `installation/mios-common.sh` and `installation/README.md` are all in `[bootstrap.sync].not_mirrored`, so `tools/sync-bootstrap.py` never compares them. Result: mios.git's guided installer is 403 lines; mios-bootstrap's is 1713, and the real `do_install_core` is at `mios-bootstrap/installation/mios-install.sh:1548`.
 
 - `cat/` in mios.git contains exactly one file, `loopback.cfg` â which makes `[[ ! -d "$CAT_DIR" ]]` false and therefore *disables* the working `../mios-bootstrap/cat` fallback. `flash` and `live` hard-error on a repo whose sibling has the backend one directory away.
-- `installation/mios-install.ps1:14-15` computes `$script:CatBat` and references it nowhere else; `:163` hardcodes `Join-Path $PSScriptRoot 'MiOS-Cat.bat'`, absent from mios.git. `flash|live|xbox|provision|test-vm` all resolve to files that do not exist â and the "type ERASE" confirmation runs at `:254`, *before* target resolution at `:268`.
+- `installation/mios-install.ps1:14-15` computes `$script:CatBat` and references it nowhere else; `:163` hardcodes `Join-Path $PSScriptRoot 'MiOS-Field.bat'`, absent from mios.git. `flash|live|xbox|provision|test-vm` all resolve to files that do not exist â and the "type ERASE" confirmation runs at `:254`, *before* target resolution at `:268`.
 - Root `install.sh` is a `MIOS_INSTALLER_ROLE=root-overlay-redirector` pointing at `build-mios.sh`, which exists in neither repo's root (`ls build-mios.*` â only `build-mios.ps1`). `UNIFY.md:130-133`'s rationale for the divergence describes a shape neither repo currently has.
 - `automation/install-fhs.sh:19` sets `REPO_ROOT` to the script's own directory (`automation/`), so its overlay loop never executes; it also prints `bootc switch ghcr.io/MiOS-DEV/mios:latest` at `:10` where GHCR paths must be lowercase and the SSOT says `ghcr.io/mios-dev/mios:latest`.
 - **The mode-swallow is upstream.** In `mios-bootstrap/installation/mios-install.sh`, `TYPE=""` (`:118`), the arg loop's lenient `*)` branch (`:134-144`) shunts a positional `bootc` into `PASSTHROUGH` and `break`s, and `:1605` dispatches `do_install_core "${TYPE:-fhs}"`. `_install_core bootc` therefore still runs **fhs** there. mios.git's copy was fixed at `24217fb1` (`:330` now reads `"${TYPE:-${PASSTHROUGH[0]:-fhs}}"`); mios-bootstrap was not.
@@ -125,8 +125,8 @@ Each step: **what changes / what proves it / what would make it a FALSE pass**.
 *Proves it:* `bash installation/mios-install.sh _install_core bootc --dry-run` prints a bootc plan, and `_install_core fhs` prints an fhs plan, and the two differ.
 *FALSE pass:* checking only that `--type bootc` works. The bug is the *positional* form, which is what the dispatch at `:218` generates.
 
-**H6. Join the MiOS-Cat stage verb to the real `podman save` chain.** Depends on H1, H2.
-*Changes:* `cat/lib/cat.sh` and `MiOS-Cat.psm1` invoke the real archive producer and write to the MiOS-Repo path `tools/install.sh` reads; the `echo "Fetching models..."` lines either fetch or are deleted; the `>= 128` disk threshold reads `[cat.data_partition].min_disk_gb`.
+**H6. Join the MiOS-Field stage verb to the real `podman save` chain.** Depends on H1, H2.
+*Changes:* `cat/lib/cat.sh` and `MiOS-Field.psm1` invoke the real archive producer and write to the MiOS-Repo path `tools/install.sh` reads; the `echo "Fetching models..."` lines either fetch or are deleted; the `>= 128` disk threshold reads `[cat.data_partition].min_disk_gb`.
 *Proves it:* after `stage`, `sha256sum` of the file on the stick equals `sha256sum build/oci-archive/mios-<version>.tar`.
 *FALSE pass:* uncommenting the `podman save` line. It writes to `MiOS-Data/images/`, and the installer reads `/mnt/mios-repo/mios-latest.tar`.
 
@@ -163,7 +163,7 @@ Each step: **what changes / what proves it / what would make it a FALSE pass**.
 *Proves it:* a per-gate table of four exit codes, mutation described, with `mutated-before=0, mutated-after=1` for every repaired gate.
 *FALSE pass:* counting gates that "ran and printed passed"; treating an exemption as coverage; reporting a count of tests rather than a count of tests observed to fail against a broken gate.
 
-**H14. Reconcile the two `[cat]` tables and the two `MiOS-Cat.bat` copies, then rename.** Depends on H0 (specifically `check_repo_partition_label_ssot`).
+**H14. Reconcile the two `[cat]` tables and the two launcher `.bat` copies, then rename.** Depends on H0 (specifically `check_repo_partition_label_ssot`).
 *Proves it:* the two SSOT tables agree key-for-key; the two `.bat` files are one file or one is deleted; then the rename lands atomically and `tools/check-variant-registry.py` goes red on a half-done rename (it demonstrably does â mutating either half returns exit 1).
 *FALSE pass:* renaming while `check_repo_partition_label_ssot` still substitutes `MiOS-Repo` for a missing SSOT key â it will report green through the entire operation, which is exactly what it did in the naming research's shadow-root reproduction.
 

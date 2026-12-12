@@ -24,6 +24,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from starlette.requests import HTTPConnection
 
 from mios_pipe import shared_login
+from mios_pipe.access import authn
 
 _loads_lenient = None
 _usage_estimate = None
@@ -139,11 +140,17 @@ async def peercred_auth_mw(request, call_next):
             "type": "peercred_auth_error", "code": 401}})
 
 
-# What a browser loads before it can sign in. Everything else behind the Portal needs the session.
+# What a browser loads before it can sign in, and the style and keyboard modules other MiOS surfaces load before theirs
+# (glass.css, osk.js: no secret in either), the installed app's icons and the static offline page its service worker
+# shows without a network. Everything else behind the Portal needs the session.
 SIGN_IN_PATHS = frozenset({
     "/login", "/portal/login", "/portal/logout", "/portal/device", "/portal/devices", "/sw.js", "/portal/manifest.webmanifest",
-    "/portal/icon.svg", "/portal/icon-192.png", "/portal/icon-512.png",
+    "/portal/icon.svg", "/portal/icon-192.png", "/portal/icon-512.png", "/portal/icon-maskable.svg",
+    "/portal/icon-monochrome.svg", "/portal/offline", "/portal/glass.css", "/portal/osk.js",
     "/.well-known/oauth-authorization-server", "/portal/register", "/portal/authorize", "/portal/token"})
+# Read-only counts a page of another machine's Portal (same tailnet, https) reads with the person's session here: the
+# Overview of every Portal shows every machine (portal_home.portal_home_stats, origin_allowed). Nothing else is.
+MESH_READS = frozenset({"/portal/home/stats"})
 # Pages that services write and the Portal shows as its own: no other page may send the browser there.
 SERVICE_PAGES = ("/portal/proxy/", "/portal/search")
 # A stream or terminal that is already open outlives its session by at most these two together, 5 seconds.
@@ -188,6 +195,14 @@ def _own_page(conn):
         u = _url(url)
         return u.scheme, u.hostname, u.port or {"http": 80, "https": 443}.get(u.scheme)
     return bool(_url(origin).hostname) and address(origin) == address(f"{scheme}://{conn.headers.get('host')}")
+
+
+def _mesh_read(conn):
+    """A GET (or its preflight) of a MESH_READS path from a page portal_home.origin_allowed admits: its session counts."""
+    if not (conn.scope.get("type") == "http" and conn.scope["path"] in MESH_READS and conn.scope.get("method") in ("GET", "OPTIONS")):
+        return False
+    from mios_pipe.routing import portal_home
+    return portal_home.origin_allowed(conn.headers.get("origin", ""), conn.headers.get("host", ""))
 
 
 def own_cookie(conn, name):
@@ -251,6 +266,63 @@ class TailnetSignIn:
         peer = scope["client"][0] if scope.get("client") else None
         return peer != here and any(self._on_tailnet(a) for a in (here, peer) if a)
 
+    def _wide(self, scope):
+        """A caller on [ports].agent_pipe that is neither loopback nor this machine's own address."""
+        here, peer = scope.get("server") or ("", None), scope.get("mios_peer")
+        return here[1] == self.local_port and bool(peer) and not authn._loopback(peer[0]) and peer[0] != here[0]
+
+    async def _off_box(self, scope):
+        """[ports].agent_pipe bound wider than loopback: a caller that is neither loopback, this machine's own address,
+        nor a socket of a program here (the kernel answers) is another machine, tailnet or not."""
+        import mios_callers
+        if not self._wide(scope):
+            return False
+        return await asyncio.to_thread(mios_callers.owner, scope["mios_peer"], scope["server"]) is None
+
+    async def _proof(self, conn, scope, own):
+        """(principal, a recheck) from a caller key or an allowed tailnet identity; (None, None) without one. Past this
+        gate a caller has the owner's rights (no LocalCallers), so only a key of scope "full" counts: a narrower one
+        must not become a terminal."""
+        policy = authn._offbox_policy()
+        token = conn.headers.get("authorization", "").removeprefix("Bearer ").strip()
+        if token and "caller_key" in policy["accept"]:
+            check = _check_inbound_principal or authn._check_inbound_principal
+
+            def full():
+                with suppress(Exception):
+                    principal = check(token)
+                    return principal if isinstance(principal, dict) and principal.get("scope") == "full" else None
+            principal = full()
+            if principal is not None:
+                async def key_still():
+                    return full() is not None
+                return principal, key_still
+        if "whois" not in policy["accept"] or not (policy["users"] or policy["tags"]) or not own or not authn._named_by_us(conn):
+            return None, None
+        peer = scope.get("mios_peer")
+        if not peer:
+            return None, None
+        if authn._loopback(peer[0]):      # a proxy: its X-Forwarded-For counts only when the kernel says it is tailscaled
+            if not await asyncio.to_thread(authn._from_tailscaled, scope):
+                return None, None
+            address = conn.client.host if conn.client else ""
+        else:
+            address = peer[0]
+        who = authn._whois_identity(await authn._whois(address, policy["socket"]), policy)
+        if not who:
+            return None, None
+
+        async def whois_still():
+            return authn._whois_identity(await authn._whois(address, policy["socket"]), authn._offbox_policy()) == who
+        return {"principal": who, "via": "tailscale-whois"}, whois_still
+
+    async def _admit(self, conn, scope, receive, send, principal, still):
+        """Serve a request a caller key or tailnet identity signed in, as long as that proof still holds."""
+        name = principal.get("principal") if isinstance(principal, dict) else str(principal)
+        scope = {**scope, "mios_tailnet": True, "mios_signed_in": True, "mios_portal_username": name,
+                 "state": {**(scope.get("state") or {}), "mios_principal": principal}}
+        return await self._while_signed_in(conn, scope, receive, send, still)
+
     async def __call__(self, scope, receive, send):
         scope["mios_peer"] = scope.get("client")
         await self.forwarded(scope, receive, send)
@@ -263,6 +335,21 @@ class TailnetSignIn:
         async def refuse(why):
             await (_refuse(why, 403)(scope, receive, send) if http else send({"type": "websocket.close", "code": 1008}))
         scope["mios_offer"] = WITHOUT_PASSWORD
+        if not self._through_tailnet(scope) and await self._off_box(scope):
+            # Another machine, not through the tailnet: no sign-in pages, only a session or a proof it already holds.
+            scope["mios_tailnet"] = True        # past this gate LocalCallers does not ask again; a session stays on its device
+            own = _own_page(conn)       # another site's page carries the cookie too: only the Portal's own page uses it
+            session = await _signed_in(conn) if own else {}
+            if _operates(session):
+                scope["mios_signed_in"], scope["mios_portal_username"] = True, session.get("username")
+                return await self._while_signed_in(conn, scope, receive, send)
+            principal, still = await self._proof(conn, scope, own)
+            if principal is not None:
+                return await self._admit(conn, scope, receive, send, principal, still)
+            if not http:
+                return await send({"type": "websocket.close", "code": 1008})
+            return await JSONResponse({"error": "sign in to the MiOS Portal first"}, status_code=401,
+                                      headers={"WWW-Authenticate": "Bearer"})(scope, receive, send)
         if not self._through_tailnet(scope):
             if (scope.get("server") or ("", None))[1] and _website(conn):       # no browser opens the unix socket
                 return await refuse("a website may not use this")
@@ -277,6 +364,9 @@ class TailnetSignIn:
         if "tailscale-funnel-request" in conn.headers:      # published to the internet: not even the login page
             return await refuse("tailnet only")
         own, path = _own_page(conn), scope["path"]
+        mesh = not own and _mesh_read(conn)
+        if mesh and scope["method"] == "OPTIONS":       # a preflight carries no session and gets no data
+            return await self.app(scope, receive, send)
         if own and http and path in SIGN_IN_PATHS:
             if path == "/portal/login" and scope["method"] == "POST":
                 return await (await tailnet_login(Request(scope, receive)))(scope, receive, send)
@@ -284,13 +374,16 @@ class TailnetSignIn:
                 if not await _log_out(conn):        # keep the cookie: the person can try again
                     return await _page(NO_ANSWER, 503)(scope, receive, send)
             return await self.app(scope, receive, send)
-        session = await _signed_in(conn) if own else {}
+        session = await _signed_in(conn) if own or mesh else {}
         if _operates(session):
             scope["mios_signed_in"] = True
             scope["mios_portal_username"] = session.get("username")
             if conn.headers.get("authorization") and session["id"] == _hash(_tokens(conn)[-1]):     # the Portal passes headers on
                 scope = {**scope, "headers": [(k, v) for k, v in scope["headers"] if k != b"authorization"]}
             return await self._while_signed_in(conn, scope, receive, send)
+        principal, still = await self._proof(conn, scope, own)
+        if principal is not None:
+            return await self._admit(conn, scope, receive, send, principal, still)
         if not http:
             return await send({"type": "websocket.close", "code": 1008})
         browser = scope["method"] == "GET" and "text/html" in conn.headers.get("accept", "")
@@ -304,14 +397,26 @@ class TailnetSignIn:
             _forget(response, conn)
         else:
             response = JSONResponse({"error": "sign in to the MiOS Portal first"}, status_code=401)
+        if mesh:        # the other Portal's page can tell "sign in here" from "does not answer"
+            from mios_pipe.routing import portal_home
+            response.headers.update(portal_home.cors_headers(conn.headers.get("origin", "")))
         await response(scope, receive, send)
 
-    async def _while_signed_in(self, conn, scope, receive, send):
-        """Serve the request, and end it within 5 seconds when its session ends: a terminal can stay open for days."""
+    async def _while_signed_in(self, conn, scope, receive, send, still=None):
+        """Serve the request, and end it within 5 seconds when its session (or other proof) ends: a terminal can stay
+        open for days."""
+        async def session_still():
+            return _operates(await _signed_in(conn))
+        still = still or session_still
         app = asyncio.ensure_future(self.app(scope, receive, send))
         try:
             while not (await asyncio.wait({app}, timeout=RECHECK_S))[0]:
-                if not _operates(await _signed_in(conn)):
+                try:
+                    async with asyncio.timeout(ANSWER_S):
+                        held = await still()
+                except Exception:  # noqa: BLE001 -- an answer that does not come is not a yes
+                    held = False
+                if not held:
                     app.cancel()
                     await asyncio.wait({app})
                     if scope["type"] == "websocket":

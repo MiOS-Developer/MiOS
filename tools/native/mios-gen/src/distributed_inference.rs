@@ -1057,7 +1057,7 @@ fn skip<R: Read + Seek>(r: &mut R, typ: u64) -> Result<Option<u64>, String> {
     match typ {
         0 | 1 | 7 => num(r, 1).map(Some),
         2 | 3 => num(r, 2).map(Some),
-        4 | 5 | 6 => num(r, 4).map(Some),
+        4..=6 => num(r, 4).map(Some),
         10..=12 => num(r, 8).map(Some),
         8 => {
             string(r, false)?;
@@ -1286,7 +1286,7 @@ fn geometry(path: &Path) -> Result<Geometry, String> {
                 .ok_or("shared weight overflow")?;
         }
     }
-    if layer_weights.iter().any(|bytes| *bytes == 0) {
+    if layer_weights.contains(&0) {
         return Err("GGUF layer weight placement is unsupported or incomplete".into());
     }
     Ok(Geometry {
@@ -1815,6 +1815,12 @@ fn proof(root: &Path, p: &Policy, plan: &Plan, path: &Path) -> Result<(), String
     if !missing.to_lowercase().contains("failed to connect") {
         return Err("missing-peer witness does not contain a native connection failure".into());
     }
+    let allocation = regex::Regex::new(
+        r"\[alloc_buffer\].*remote_ptr: 0x[1-9a-fA-F][0-9a-fA-F]*, remote_size: ",
+    )
+    .map_err(|e| e.to_string())?;
+    let graphs = regex::Regex::new(r"\[graph_compute\].*n_nodes: [1-9][0-9]*,")
+        .map_err(|e| e.to_string())?;
     let mut seen = BTreeSet::new();
     for peer in receipt.peers {
         if !seen.insert(peer.endpoint)
@@ -1844,12 +1850,6 @@ fn proof(root: &Path, p: &Policy, plan: &Plan, path: &Path) -> Result<(), String
             .rsplit_once(&header)
             .map(|(_, records)| records)
             .ok_or("RPC log session/source/endpoint does not match fresh device facts")?;
-        let allocation = regex::Regex::new(
-            r"\[alloc_buffer\].*remote_ptr: 0x[1-9a-fA-F][0-9a-fA-F]*, remote_size: ",
-        )
-        .map_err(|e| e.to_string())?;
-        let graphs = regex::Regex::new(r"\[graph_compute\].*n_nodes: [1-9][0-9]*,")
-            .map_err(|e| e.to_string())?;
         if !allocation.is_match(log) || !graphs.is_match(log) {
             return Err(
                 "preserved worker log has no native positive allocation and graph computation"

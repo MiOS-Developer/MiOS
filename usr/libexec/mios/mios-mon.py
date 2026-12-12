@@ -1798,11 +1798,18 @@ if TEXTUAL_AVAILABLE:
 
         def _find_flash_logs(self):
             candidates = [
+                # MiOS-Field.bat writes mios-field-{install,flash}.log; the mios-cat-* names are
+                # still read so a log left by an older (pre-rename) launcher is found.
+                r"C:\Windows\Temp\mios-field-install.log",
+                r"C:\Windows\Temp\mios-field-flash.log",
                 r"C:\Windows\Temp\mios-cat-install.log",
                 r"C:\Windows\Temp\mios-cat-flash.log",
                 r"C:\mios-bootstrap\installation\mios-install-live.log",
+                os.path.join(os.environ.get("TEMP", r"C:\Windows\Temp"), "mios-field-install.log"),
+                os.path.join(os.environ.get("TEMP", r"C:\Windows\Temp"), "mios-field-flash.log"),
                 os.path.join(os.environ.get("TEMP", r"C:\Windows\Temp"), "mios-cat-install.log"),
                 os.path.join(os.environ.get("TEMP", r"C:\Windows\Temp"), "mios-cat-flash.log"),
+                "/tmp/mios-field-install.log",
                 "/tmp/mios-cat-install.log"
             ]
             for d in [r"C:\mios-bootstrap\installation", r"C:\MiOS\logs", r"M:\MiOS\logs"]:
