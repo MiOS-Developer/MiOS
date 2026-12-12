@@ -556,6 +556,8 @@ test("every device joins by the Portal's service name: join address, QR code and
   assert.deepEqual(desktopOptions(d).options.find(o => o.id === "mios:guacamole-browser")!.addresses, [], "no join name: no relative link offered");
   const html = renderDesktopOptions(opts, "ok", "");
   assert.match(html, /<ul class="mh-addrs"[\s\S]*Full-screen link[\s\S]*<details class="mh-qrbox"><summary>QR code<\/summary><svg/);
+  // Label, then one chip row of value, badge and Copy: never run together as one line of text.
+  assert.match(html, /<li><b>Full-screen link<\/b><span class="mh-addr"><code>[^<]+<\/code>(<span class="mh-badge[^"]*">tailnet only<\/span>)?<button class="mh-btn mh-copy"[^>]*>Copy<\/button><\/span>/);
 });
 
 test("a private remote desktop handoff opens the destination's Portal", () => {

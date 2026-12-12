@@ -157,6 +157,17 @@ def glass_look(look: Json, edge_pass: Any, edge_width: Any) -> str:
             f"inset 0 0 {j(width)}px {rim}")
 
 
+# styles.ts ACCESS_CSS, character for character: the person's reduced-transparency (solid surfaces, no frost),
+# forced-colors (system colours, outlines) and reduced-motion settings, after the glass on every Portal page.
+ACCESS_CSS = (
+    "@media (prefers-reduced-transparency:reduce){:root{--mh-glass:var(--mh-solid);--mh-fill-tint:var(--mh-solid)}\n"
+    "*,::before,::after{-webkit-backdrop-filter:none!important;backdrop-filter:none!important}}\n"
+    "@media (forced-colors:active){:root{--mh-glass:Canvas;--mh-solid:Canvas;--mh-line:CanvasText;--mh-hover:Canvas}\n"
+    "*,::before,::after{-webkit-backdrop-filter:none!important;backdrop-filter:none!important;box-shadow:none!important}\n"
+    ".mios-glass{border-color:CanvasText}:focus-visible{outline-color:Highlight}}\n"
+    "@media (prefers-reduced-motion:reduce){*,::before,::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}\n")
+
+
 def glass_css_of(glass: Optional[Json], style: Optional[Json]) -> str:
     """styles.ts glassCss(glass, style), character for character."""
     g = glass or {}
@@ -188,7 +199,7 @@ def glass_css_of(glass: Optional[Json], style: Optional[Json]) -> str:
         "--mh-dim:color-mix(in srgb,var(--c-text) var(--mh-dim-mix),var(--c-page));--mh-shadow:var(--c-shade);\n"
         "--mh-elevation:0 var(--mh-shadow-y) var(--mh-shadow-blur) var(--mh-shadow)}\n"
         ".mios-glass{background:var(--mh-glass);color:var(--c-text);border:1px solid var(--mh-line);border-radius:var(--mh-rad)}\n"
-        + desk
+        + desk + ACCESS_CSS
     )
 
 

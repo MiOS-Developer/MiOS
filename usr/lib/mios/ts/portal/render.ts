@@ -562,8 +562,8 @@ export function renderAddresses(addresses: DesktopAddress[], codes = true): stri
   if (!addresses.length) return "";
   return '<ul class="mh-addrs" aria-label="Addresses">' + addresses.map((x) => {
     const qr = codes ? qrSvg(x.value, "QR code of " + x.label) : "";
-    return "<li><b>" + esc(x.label) + "</b><code>" + esc(x.value) + "</code>" + (x.tailnet ? badge("tailnet only") : "") +
-      '<button class="mh-btn mh-copy" type="button" data-act="copy" data-value="' + esc(x.value) + '" aria-label="Copy ' + esc(x.label) + '">Copy</button>' +
+    return "<li><b>" + esc(x.label) + '</b><span class="mh-addr"><code>' + esc(x.value) + "</code>" + (x.tailnet ? badge("tailnet only") : "") +
+      '<button class="mh-btn mh-copy" type="button" data-act="copy" data-value="' + esc(x.value) + '" aria-label="Copy ' + esc(x.label) + '">Copy</button></span>' +
       (qr ? '<details class="mh-qrbox"><summary>QR code</summary>' + qr + "</details>" : "") + "</li>";
   }).join("") + "</ul>";
 }

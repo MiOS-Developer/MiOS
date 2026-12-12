@@ -37,9 +37,12 @@
     "GET /portal/home/stats -> portal_home_stats",
     "GET /portal/icon-192.png -> portal_icon_192",
     "GET /portal/icon-512.png -> portal_icon_512",
+    "GET /portal/icon-maskable.svg -> portal_icon_maskable",
+    "GET /portal/icon-monochrome.svg -> portal_icon_monochrome",
     "GET /portal/icon.svg -> portal_icon",
     "GET /portal/logout -> portal_logout",
     "GET /portal/manifest.webmanifest -> portal_manifest",
+    "GET /portal/offline -> portal_offline",
     "GET /portal/osk.js -> portal_osk_js",
     "GET /portal/proxy/{port} -> portal_proxy_root",
     "GET /portal/proxy/{port}/{path:path} -> portal_proxy_http_route",
@@ -1510,7 +1513,7 @@
     "websockets"
   ],
   "counts": {
-    "routes": 132,
+    "routes": 135,
     "provided": 1374
   }
 }
