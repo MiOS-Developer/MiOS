@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4468,
-  "total_metadata_entries": 3796,
-  "total_hints": 3788,
-  "total_functions_indexed": 3113,
-  "total_related_links": 8191,
+  "total_files_scanned": 4483,
+  "total_metadata_entries": 3811,
+  "total_hints": 3803,
+  "total_functions_indexed": 3142,
+  "total_related_links": 8259,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -7987,6 +7987,22 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-close-window-force.py",
+      "hint": "Hermetic proof of the owner's answer of 5 December 02:00: close_window mode \"force\" kills the window's process, on the Hyprland desktop and through the Windows executor, and \"graceful\" never does.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/libexec/mios/mios-window",
+        "usr/libexec/mios/mios-pc-control",
+        "usr/share/mios/windows/mios-oscontrol-server.ps1",
+        "usr/share/mios/windows/mios-pc-control.ps1",
+        "usr/lib/mios/agent-pipe/mios_template.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-cloud-overlay.py",
       "hint": "Two-sided tests for the cloud/container overlay: bootstrap.sh renders [deployment.cloud.overlay] as a host drop-in, the resolver merges it, and the first-boot model pullers and flatpak installer then do nothing; without it they run as before. gce-up's Fedora CoreOS node: its Ignition config bootc-switches the VM to [image].ref.",
       "related": [
@@ -8643,6 +8659,20 @@
       "related": [
         "usr/libexec/mios/boot/fastboot_mgr.py",
         "tests/test-fastboot-mgr.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-fetch-page-camoufox.py",
+      "hint": "Hermetic proof of the owner's answer of 5 December 02:00: the Camoufox fetch stays an option of fetch_page, as [verbs.fetch_page] format stealth-md, which Open WebUI's tool reaches last or on request.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/share/mios/owui/tools/mios_verbs.py",
+        "usr/libexec/mios/mios-crawl",
+        "usr/lib/mios/agent-pipe/mios_template.py"
       ],
       "functions": [],
       "doc": null,
@@ -11068,7 +11098,7 @@
     },
     {
       "path": "tests/test-owui-live-tools.py",
-      "hint": "Hermetic tests for the Open WebUI live tool fixes: broker send fail-closed, structured desktop dispatch, Windows launch resolution and app listing.",
+      "hint": "Hermetic tests for the Open WebUI live tool fixes: the agent-pipe dispatch client, structured desktop dispatch, Windows launch resolution and app listing.",
       "related": [
         "usr/libexec/mios/mios-launch",
         "usr/libexec/mios/mios-windows",
@@ -11116,6 +11146,20 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-owui-signin.py",
+      "hint": "Hermetic proof that people sign in to Open WebUI only through MiOS: mios-owui-signin adds the secret trusted header for the person the Portal's session or the kernel names, only on Open WebUI's own page, removes every copy a client sends, keeps the Portal's cookie from Open WebUI, and clears a browser's Open WebUI login when another person is there.",
+      "related": [
+        "usr/libexec/mios/mios-owui-signin",
+        "usr/lib/mios/mios_owui_accounts.py",
+        "usr/lib/mios/mios_callers.py",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-owui-tool-visibility.py",
       "hint": "Hermetic contracts for Open WebUI native tool visibility: the vendor [owui] default derived from [ai.tool_catalogue] and explicit policy; no service, credential or tool run.",
       "related": [
@@ -11125,6 +11169,22 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": false
+    },
+    {
+      "path": "tests/test-owui-tools-via-agent-pipe.py",
+      "hint": "Hermetic proof that Open WebUI's MiOS tools reach the desktop only through agent-pipe /v1/dispatch for the signed-in person: no launcher socket, no mount, every call a catalogue verb, the app's name passed as the model gave it.",
+      "related": [
+        "usr/share/mios/owui/tools/mios_verbs.py",
+        "usr/share/mios/openwebui/tools/mios_computer_use.py",
+        "usr/share/containers/systemd/mios-open-webui.container",
+        "usr/share/mios/mios.toml [containers.mios-open-webui] [verbs.open_app]",
+        "usr/libexec/mios/mios-owui-install-tools",
+        "usr/lib/mios/agent-pipe/mios_dispatch.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
     },
     {
       "path": "tests/test-package-registry-switch.py",
@@ -11282,6 +11342,23 @@
       ],
       "functions": [
         "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-portal-login-session.py",
+      "hint": "Positive and negative controls for the Linux MiOS Portal session at sign-in: [desktop.portal].start_on_login, the mios-portal-home.service user unit (one-shot, mios-desktop.target, rendered from [user_units]) and `mios-portal --login`, which asks the compositor to open the Portal home only when the flag is true; the Linux side of MiOS-Xbox's Portal gaming home.",
+      "related": [
+        "usr/bin/mios-portal",
+        "usr/share/mios/mios.toml [desktop.portal] [user_units.\"mios-portal-home.service\"]",
+        "usr/lib/systemd/user/mios-portal-home.service"
+      ],
+      "functions": [
+        "run_login",
+        "TestSsot",
+        "TestLogin"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -23285,6 +23362,19 @@
       "has_shebang": true
     },
     {
+      "path": "usr/lib/mios/agent-pipe/test_mios_people_rules.py",
+      "hint": "Offline assert-script for the owner's answer of 5 December 02:00: per-person rules come from the MiOS accounts. The owner may do everything, a new person chat and search, a person with [users.<name>] those rules.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/access/policy.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/access/pdp.py",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/test_mios_persona.py",
       "hint": "Standalone unit test for mios_persona sibling module.",
       "related": [],
@@ -23787,6 +23877,21 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/test_mios_taint_rows.py",
+      "hint": "Offline assert-script: every writer of a tainting tool_call row (MCP tool, DAG node, DCI dissent, /v1/dispatch) puts the row in its session for both stores, so the firewall finds the taint.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/dbwrite.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/toolexec.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/dag_exec.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/dci.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/access/firewall.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_template.py",
@@ -24472,6 +24577,7 @@
       ],
       "functions": [
         "owner",
+        "acts_for_people",
         "may_use_tools",
         "counted_as",
         "while_allowed",
@@ -24617,6 +24723,33 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/mios_owui_accounts.py",
+      "hint": "Open WebUI's accounts are the MiOS accounts: who they are (the people in PostgreSQL and the owner), their address and role in Open WebUI, the plan that makes Open WebUI follow them, and Open WebUI's own API to carry it out.",
+      "related": [
+        "usr/libexec/mios/mios-owui-accounts",
+        "usr/libexec/mios/mios-owui-signin",
+        "usr/lib/mios/mios_access.py",
+        "usr/share/mios/mios.toml",
+        "usr/lib/mios/agent-pipe/mios_pipe/access/policy.py",
+        "usr/lib/mios/test_mios_owui_accounts.py"
+      ],
+      "functions": [
+        "settings",
+        "email_for",
+        "role_for",
+        "people",
+        "plan",
+        "OpenWebUI",
+        "backup",
+        "write_people_map",
+        "read_people_map",
+        "read_header_name"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/mios_toml.py",
       "hint": "The single shared Python resolver for the layered mios.toml SSOT -- the Python peer of tools/lib/userenv.sh.",
       "related": [],
@@ -24742,6 +24875,26 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/mios.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/lib/mios/test_mios_owui_accounts.py",
+      "hint": "Tests that Open WebUI's accounts follow the MiOS accounts: the owner's account from before becomes user@localhost with all its chats, every person gets an account, admin only when MiOS says so, others are made pending and lose nothing, a copy of webui.db comes first, and nothing changes while MiOS does not know its people.",
+      "related": [
+        "/usr/lib/mios/mios_owui_accounts.py",
+        "/usr/libexec/mios/mios-owui-accounts",
+        "/usr/libexec/mios/mios-owui-bootstrap-admin",
+        "/usr/libexec/mios/sec/rotate-quadlet-secrets.py",
+        "/usr/share/mios/mios.toml"
+      ],
+      "functions": [
+        "FakeOpenWebUI",
+        "TestPlan",
+        "TestPass",
+        "TestSettings"
+      ],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -27073,6 +27226,48 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-owui-accounts.service",
+      "hint": "Oneshot that makes Open WebUI's accounts follow the MiOS accounts ([owui.accounts]): the people in PostgreSQL and the owner, admin only when MiOS says so, after a copy of webui.db.",
+      "related": [
+        "/usr/libexec/mios/mios-owui-accounts",
+        "/usr/lib/mios/mios_owui_accounts.py",
+        "mios-owui-accounts.timer",
+        "mios-open-webui.service",
+        "mios-pgvector.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-owui-accounts.timer",
+      "hint": "systemd timer that re-runs mios-owui-accounts.service, so a person added, removed or made an administrator in MiOS is so in Open WebUI within one interval.",
+      "related": [
+        "/usr/lib/systemd/system/mios-owui-accounts.service",
+        "/usr/share/mios/mios.toml [owui.accounts]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-owui-signin.service",
+      "hint": "Open WebUI's address for people and programs ([ports].open_webui): passes every request on to Open WebUI on loopback and signs a person in through its trusted header, the person the Portal's session or the kernel names.",
+      "related": [
+        "/usr/libexec/mios/mios-owui-signin",
+        "/usr/lib/mios/mios_owui_accounts.py",
+        "mios-open-webui.service",
+        "mios-owui-accounts.service",
+        "mios-agent-pipe.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-passport-provision.service",
       "hint": "Systemd unit that executes the mios-passport provision tool to generate Ed25519 keypairs for all agents in [passport.agents] and sets strict 0600 permissions on private keys before agent services start.",
       "related": [],
@@ -28570,6 +28765,19 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/user.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/user/mios-portal-home.service",
+      "hint": "Opens the MiOS Portal home when the desktop session starts ([desktop.portal].start_on_login), so a MiOS desktop signs in to a full Portal session, like MiOS-Xbox images boot Xbox mode into the Portal home. One-shot: the Portal belongs to the session, not to this unit, and a second start only focuses the open window.",
+      "related": [
+        "/usr/bin/mios-portal (--login)",
+        "mios.toml [desktop.portal] [windows.xbox.portal_home]",
+        "usr/share/mios/windows/portal/Register-MiOSPortalHome.ps1"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -33467,6 +33675,24 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-owui-accounts",
+      "hint": "Makes Open WebUI's accounts follow the MiOS accounts on this machine: the people in PostgreSQL and the owner, each <name>@[owui.accounts].email_domain, admin only when MiOS says so; the owner's account from before becomes the owner's with its chats; a copy of webui.db first.",
+      "related": [
+        "usr/lib/mios/mios_owui_accounts.py",
+        "usr/libexec/mios/mios-owui-signin",
+        "mios-owui-accounts.service",
+        "mios-owui-accounts.timer",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [
+        "run",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-owui-apply-knowledge",
       "hint": "Registers the authoritative MiOS knowledge corpus from FHS paths into the Open WebUI database, linking specific files and their content to the MiOS-Agent model row for RAG-enabled context.",
       "related": [
@@ -33603,6 +33829,30 @@
         "mios-llm-light"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-owui-signin",
+      "hint": "Open WebUI's front door on [ports].open_webui: passes everything on to Open WebUI on [ports].open_webui_app, and signs a person in through Open WebUI's trusted header only when MiOS knows who it is (the Portal's session, or the kernel naming a person's own program). The header's name is this machine's secret; a client's copy is removed. Its second listener, [ports].open_webui_tailnet, is Open WebUI's shared name on the tailnet: there every request needs the Portal's sign-in, whose pages (with the device approval) it passes to the Portal.",
+      "related": [
+        "usr/lib/mios/mios_owui_accounts.py",
+        "usr/libexec/mios/mios-owui-accounts",
+        "usr/lib/mios/mios_callers.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/auth.py (/portal/session)",
+        "mios-owui-signin.service",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [
+        "local_name",
+        "in_own_login",
+        "own_page",
+        "raw_target",
+        "strip",
+        "SignIn",
+        "main"
+      ],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -35001,6 +35251,8 @@
       "functions": [
         "_resolve_hwnd",
         "_show_window",
+        "_force_pick",
+        "_force_close_linux",
         "usage",
         "_exec_post",
         "_exec_get",
@@ -45750,7 +46002,7 @@
     },
     {
       "path": "usr/share/mios/openwebui/tools/mios_computer_use.py",
-      "hint": "Provides Open WebUI tools for direct desktop interaction (vision, AT-SPI grounding, input actions) and document generation via the mios-launcher.",
+      "hint": "Open WebUI tools for desktop interaction (screenshot, AT-SPI grounding, input) and document generation; every call runs on the host through agent-pipe /v1/dispatch for the signed-in person, never through a socket in the container.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tools.md",
@@ -45822,7 +46074,7 @@
     },
     {
       "path": "usr/share/mios/owui/tools/mios_verbs.py",
-      "hint": "Provides typed Python tools for the LLM to directly invoke MiOS shell verbs (launch_app, everything_search, mios_apps, mios_find) via a local Unix sock...",
+      "hint": "Typed Open WebUI tools for the MiOS verbs (open_app, searches, windows, services); every call runs on the host through agent-pipe /v1/dispatch for the signed-in person, never through a socket in the container.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tools.md",
@@ -47921,7 +48173,7 @@
     },
     {
       "path": "usr/share/mios/windows/build/MiOS-Xbox.Provision.ps1",
-      "hint": "MiOS-Xbox in-guest stages driven by C:\\ProgramData\\MiOS\\xbox-spec.json (the credential-free guest projection staged by answer.py): -Stage Hydrate runs AS the desktop user (its logon task; Store installs are per user) and installs the [windows.xbox.store_hydrate] Store-only packages (winget msstore) and registers the MiOS Portal home package for that user (Register-MiOSPortalHome.ps1 -RegisterOnly; [windows.xbox.portal_home], Xbox mode's gaming home), logging under its own %LOCALAPPDATA%\\MiOS (the SYSTEM state dir is read-only for users); -Stage Retry runs as SYSTEM at startup and re-runs any guest-tool MSI SetupComplete queued (MSDTC first) until its service exists, then removes its task; -Stage Verify runs as SYSTEM (the SetupComplete stage once, then the [windows.xbox.provision].verify_task at startup and desktop logon), first reconciles what Windows' first desktop sign-in changes after SetupComplete (deletes AutoLogonCount once the desktop account holds AutoLogon; re-applies the spec's DEFAULT_USER registry items to the loaded desktop hive), then records, read-only, the guest-tool services, MiOS services/tasks, Store packages, GPU step record, Looking Glass display, sshd/TermService/WinRM and whether RDP, WinRM and sshd listen on their ports, AutoLogon persistence, whether the portal home package is registered and the desktop user's GamingHomeApp equals its AUMID, RID-500 state and any cached Panther answer file into provision-state.json for the host probe; once every Store package and the portal home are present it removes the hydrate task (a standard user cannot delete a task SYSTEM registered). Every line is mirrored to the guest serial port the host logs. Every name comes from the spec; nothing is hardcoded.",
+      "hint": "MiOS-Xbox in-guest stages driven by C:\\ProgramData\\MiOS\\xbox-spec.json (the credential-free guest projection staged by answer.py): -Stage Hydrate runs AS the desktop user (its logon task; Store installs are per user) and installs the [windows.xbox.store_hydrate] Store-only packages (winget msstore) and registers the MiOS Portal home package for that user and makes it the gaming home, with a logon guard task that writes it again (Register-MiOSPortalHome.ps1 -RegisterOnly -SetHome -InstallGuard; [windows.xbox.portal_home], Xbox mode's gaming home), logging under its own %LOCALAPPDATA%\\MiOS (the SYSTEM state dir is read-only for users); -Stage Retry runs as SYSTEM at startup and re-runs any guest-tool MSI SetupComplete queued (MSDTC first) until its service exists, then removes its task; -Stage Verify runs as SYSTEM (the SetupComplete stage once, then the [windows.xbox.provision].verify_task at startup and desktop logon), first reconciles what Windows' first desktop sign-in changes after SetupComplete (deletes AutoLogonCount once the desktop account holds AutoLogon; re-applies the spec's DEFAULT_USER registry items to the loaded desktop hive), then records, read-only, the guest-tool services, MiOS services/tasks, Store packages, GPU step record, Looking Glass display, sshd/TermService/WinRM and whether RDP, WinRM and sshd listen on their ports, AutoLogon persistence, whether the portal home package is registered and the desktop user's GamingHomeApp equals its AUMID, RID-500 state and any cached Panther answer file into provision-state.json for the host probe; once every Store package and the portal home are present it removes the hydrate task (a standard user cannot delete a task SYSTEM registered). Every line is mirrored to the guest serial port the host logs. Every name comes from the spec; nothing is hardcoded.",
       "related": [
         "usr/libexec/mios/win/xbox/answer.py (renders the SYSTEM stage that registers both tasks and calls Verify)",
         "usr/libexec/mios/win/xbox/probe.py",

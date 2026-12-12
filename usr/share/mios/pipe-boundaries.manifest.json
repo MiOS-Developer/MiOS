@@ -1199,10 +1199,21 @@
         "app_config",
         "desktop_html",
         "embedded",
+        "message_html",
         "osk_js",
         "picker_html",
         "picker_rows",
         "stream_src"
+      ]
+    },
+    "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_assets.py": {
+      "configure_kwargs": [],
+      "public_symbols": [
+        "icon_svg",
+        "manifest",
+        "manifest_json",
+        "offline_html",
+        "pwa_head"
       ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_edge.py": {
@@ -1229,10 +1240,12 @@
         "js_num",
         "off",
         "roles_css",
+        "style_health",
         "style_tokens",
         "style_var",
         "style_vars",
-        "theme_attr"
+        "theme_attr",
+        "vendor_snapshot"
       ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_guacamole.py": {

@@ -324,6 +324,8 @@ portal.home.category_labels.sidecar  MIOS_PORTAL_HOME_CATEGORY_LABELS_SIDECAR
 portal.home.category_labels.audio  MIOS_PORTAL_HOME_CATEGORY_LABELS_AUDIO
 portal.home.app_paths.guacamole_web  MIOS_PORTAL_HOME_APP_PATHS_GUACAMOLE_WEB
 portal.app.toolbar  MIOS_PORTAL_APP_TOOLBAR
+portal.app.description  MIOS_PORTAL_APP_DESCRIPTION
+portal.app.shortcuts  MIOS_PORTAL_APP_SHORTCUTS
 portal.app.osk_dvh  MIOS_PORTAL_APP_OSK_DVH
 portal.app.osk_px  MIOS_PORTAL_APP_OSK_PX
 portal.app.repeat_ms  MIOS_PORTAL_APP_REPEAT_MS
@@ -14687,6 +14689,7 @@ desktop.portal.host_qml  MIOS_DESKTOP_PORTAL_HOST_QML
 desktop.portal.width  MIOS_DESKTOP_PORTAL_WIDTH
 desktop.portal.height  MIOS_DESKTOP_PORTAL_HEIGHT
 desktop.portal.surface_opacity_pct  MIOS_DESKTOP_PORTAL_SURFACE_OPACITY_PCT
+desktop.portal.start_on_login  MIOS_DESKTOP_PORTAL_START_ON_LOGIN
 desktop.portal.builder.image  MIOS_DESKTOP_PORTAL_BUILDER_IMAGE
 desktop.portal.builder.containerfile_dir  MIOS_DESKTOP_PORTAL_BUILDER_CONTAINERFILE_DIR
 desktop.portal.builder.base_image  MIOS_DESKTOP_PORTAL_BUILDER_BASE_IMAGE
@@ -15658,6 +15661,16 @@ user_units.mios-wallpaper.service.Service.ExecStart  MIOS_USER_UNITS_MIOS_WALLPA
 user_units.mios-wallpaper.service.Service.Restart  MIOS_USER_UNITS_MIOS_WALLPAPER_SERVICE_SERVICE_RESTART
 user_units.mios-wallpaper.service.Service.RestartSec  MIOS_USER_UNITS_MIOS_WALLPAPER_SERVICE_SERVICE_RESTARTSEC
 user_units.mios-wallpaper.service.Install.WantedBy  MIOS_USER_UNITS_MIOS_WALLPAPER_SERVICE_INSTALL_WANTEDBY
+user_units.mios-portal-home.service.Unit.comment  MIOS_USER_UNITS_MIOS_PORTAL_HOME_SERVICE_UNIT_COMMENT
+user_units.mios-portal-home.service.Unit.Description  MIOS_USER_UNITS_MIOS_PORTAL_HOME_SERVICE_UNIT_DESCRIPTION
+user_units.mios-portal-home.service.Unit.PartOf  MIOS_USER_UNITS_MIOS_PORTAL_HOME_SERVICE_UNIT_PARTOF
+user_units.mios-portal-home.service.Unit.After  MIOS_USER_UNITS_MIOS_PORTAL_HOME_SERVICE_UNIT_AFTER
+user_units.mios-portal-home.service.Unit.Requisite  MIOS_USER_UNITS_MIOS_PORTAL_HOME_SERVICE_UNIT_REQUISITE
+user_units.mios-portal-home.service.Service.Type  MIOS_USER_UNITS_MIOS_PORTAL_HOME_SERVICE_SERVICE_TYPE
+user_units.mios-portal-home.service.Service.ExecCondition  MIOS_USER_UNITS_MIOS_PORTAL_HOME_SERVICE_SERVICE_EXECCONDITION
+user_units.mios-portal-home.service.Service.ExecStart  MIOS_USER_UNITS_MIOS_PORTAL_HOME_SERVICE_SERVICE_EXECSTART
+user_units.mios-portal-home.service.Service.TimeoutStartSec  MIOS_USER_UNITS_MIOS_PORTAL_HOME_SERVICE_SERVICE_TIMEOUTSTARTSEC
+user_units.mios-portal-home.service.Install.WantedBy  MIOS_USER_UNITS_MIOS_PORTAL_HOME_SERVICE_INSTALL_WANTEDBY
 user_units.mios-status-agents.service.Unit.comment  MIOS_USER_UNITS_MIOS_STATUS_AGENTS_SERVICE_UNIT_COMMENT
 user_units.mios-status-agents.service.Unit.Description  MIOS_USER_UNITS_MIOS_STATUS_AGENTS_SERVICE_UNIT_DESCRIPTION
 user_units.mios-status-agents.service.Unit.ConditionGroup  MIOS_USER_UNITS_MIOS_STATUS_AGENTS_SERVICE_UNIT_CONDITIONGROUP
