@@ -176,6 +176,57 @@ class TestLogStreamer(unittest.TestCase):
         saved_cursor = log_streamer.load_cursor(cursor_file)
         self.assertEqual(saved_cursor, "cursor_marker_999")
 
+    def test_repeated_lines_are_embedded_once(self):
+        sent = []
+        orig = log_streamer.fetch_remote_embeddings
+
+        def fake(texts, endpoint=None, model=None):
+            sent.append(list(texts))
+            return [[float(i + 1)] * 768 for i in range(len(texts))]
+
+        log_streamer.fetch_remote_embeddings = fake
+        try:
+            batch = [{"unit": "a.service", "priority": 3, "message": m,
+                      "ts": "2026-12-12T00:00:00+00:00", "cursor": f"c{i}", "metadata": {}}
+                     for i, m in enumerate(["db down", "db down", "disk full", "db down"])]
+            ok = log_streamer.process_log_batch(
+                batch=batch, mock_db=True,
+                cursor_path=os.path.join(self.test_dir, "c.state"))
+        finally:
+            log_streamer.fetch_remote_embeddings = orig
+        self.assertTrue(ok)
+        self.assertEqual(sent, [["[a.service] db down", "[a.service] disk full"]])
+        self.assertEqual(len(batch), 4)
+        self.assertEqual(batch[0]["emb"], batch[1]["emb"])
+        self.assertEqual(batch[0]["emb"], batch[3]["emb"])
+        self.assertNotEqual(batch[0]["emb"], batch[2]["emb"])
+        self.assertTrue(all(r["emb_version"] for r in batch))
+
+    def test_own_unit_lines_are_skipped(self):
+        rec = {"PRIORITY": "3", "MESSAGE": "embed failed",
+               "_SYSTEMD_UNIT": "mios-log-streamer.service"}
+        self.assertIsNone(log_streamer.parse_journal_record(rec))
+        rec["_SYSTEMD_UNIT"] = "mios-backup-remote.service"
+        self.assertIsNotNone(log_streamer.parse_journal_record(rec))
+
+    def test_stderr_non_errors_are_skipped(self):
+        def rec(msg, unit="mios-pgvector.service"):
+            return {"PRIORITY": "3", "MESSAGE": msg, "_SYSTEMD_UNIT": unit}
+        skip = [
+            '2026-12-12 22:06:01.123 UTC [812] LOG:  connection authenticated: identity="mios-ai" method=peer',
+            'time=2026-12-12T22:06:01Z level=debug msg="span finished"',
+            '127.0.0.1 - - [12/Dec/2026 22:06:01] "GET /info HTTP/1.1" 200 -',
+        ]
+        keep = [
+            '2026-12-12 22:06:01.123 UTC [812] FATAL:  password authentication failed for user "x"',
+            'time=2026-12-12T22:06:01Z level=error msg="push failed"',
+            '127.0.0.1 - - [12/Dec/2026 22:06:01] "GET /info HTTP/1.1" 500 -',
+        ]
+        for m in skip:
+            self.assertIsNone(log_streamer.parse_journal_record(rec(m)), m)
+        for m in keep:
+            self.assertIsNotNone(log_streamer.parse_journal_record(rec(m)), m)
+
 def main() -> int:
     suite = unittest.TestLoader().loadTestsFromTestCase(TestLogStreamer)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
