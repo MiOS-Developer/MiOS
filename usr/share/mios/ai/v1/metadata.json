@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4442,
-  "total_metadata_entries": 3775,
-  "total_hints": 3767,
-  "total_functions_indexed": 3015,
-  "total_related_links": 8079,
+  "total_files_scanned": 4444,
+  "total_metadata_entries": 3777,
+  "total_hints": 3769,
+  "total_functions_indexed": 3024,
+  "total_related_links": 8084,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -6851,6 +6851,20 @@
       "functions": [
         "El",
         "openPage"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tests/portal-home/qr.test.ts",
+      "hint": "Unit test for the Portal's QR encoder (usr/lib/mios/ts/portal/qr.ts): every version 1-10 and every mask gives module for module what the reference encoder (python3-qrcode, byte mode, error correction M) gives; too long a text gives none; the SVG carries a quiet zone and escapes its label.",
+      "related": [
+        "/usr/lib/mios/ts/portal/qr.ts",
+        "/tests/portal-home/home.test.ts"
+      ],
+      "functions": [
+        "reference"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -24611,6 +24625,9 @@
         "appLabel",
         "rdpFilename",
         "deliveryChoices",
+        "tailnetOnly",
+        "actionAddress",
+        "optionAddresses",
         "desktopOptions",
         "filterDelivery",
         "ideTiles"
@@ -24678,7 +24695,24 @@
         "parseRoute",
         "startPlace",
         "deviceFrameHref",
-        "frameHref"
+        "frameHref",
+        "portalJoinHref"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/ts/portal/qr.ts",
+      "hint": "MiOS Portal QR codes: a byte-mode QR encoder (ISO/IEC 18004, error correction M, versions 1-10, the mask with the lowest penalty unless one is asked for) and its SVG, so a phone can scan the Portal's install link and every connection address the Portal lists. No library: the image ships none the Portal can use.",
+      "related": [
+        "/usr/lib/mios/ts/portal/render.ts",
+        "/usr/lib/mios/ts/portal/desktops.ts",
+        "/tests/portal-home/qr.test.ts"
+      ],
+      "functions": [
+        "qrMatrix",
+        "qrSvg"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -24729,7 +24763,9 @@
         "renderApps",
         "renderTerminals",
         "renderDesktops",
+        "renderJoin",
         "renderDesktopOptions",
+        "renderAddresses",
         "renderIdeTiles",
         "renderHosts",
         "renderMachines",
@@ -43887,7 +43923,7 @@
     },
     {
       "path": "usr/share/mios/configurator/mios.html",
-      "hint": "The Portal's Settings page as a file, for a machine without a Portal (before an install, mios build, miosd config-server). GENERATED IN FULL from usr/share/mios/mios.toml and usr/lib/mios/ts/portal/{facts.ts,links.ts,styles.ts,render.ts,toml.ts,settings.ts,setpage.ts,editor.ts} by usr/lib/mios/ts/portal/bundle.ts. Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it.",
+      "hint": "The Portal's Settings page as a file, for a machine without a Portal (before an install, mios build, miosd config-server). GENERATED IN FULL from usr/share/mios/mios.toml and usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,styles.ts,render.ts,toml.ts,settings.ts,setpage.ts,editor.ts} by usr/lib/mios/ts/portal/bundle.ts. Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -45609,7 +45645,7 @@
     },
     {
       "path": "usr/share/mios/portal/home.js",
-      "hint": "GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,links.ts,desktops.ts,view.ts,styles.ts,render.ts,toml.ts,settings.ts,setpage.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */",
+      "hint": "GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,desktops.ts,view.ts,styles.ts,render.ts,toml.ts,settings.ts,setpage.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */",
       "related": [],
       "functions": [],
       "doc": null,

@@ -1,10 +1,11 @@
 // AI-hint: MiOS Portal HTML renderers (pure strings, every value escaped), laid out like Cockpit: top bar with the machine switcher, sidebar with search and pinned services, cards and tables, and one clear state (loading, off, empty, error) for every page. Home is web search and AI chat; every other page is a topic ([portal.home].nav) and lists the services that belong to it.
 // AI-related: /usr/lib/mios/ts/portal/view.ts, /usr/lib/mios/ts/portal/links.ts, /usr/lib/mios/ts/portal/desktops.ts, /usr/lib/mios/ts/portal/styles.ts, /usr/lib/mios/ts/portal/app.ts
-// AI-functions: esc, dot, fmtUptime, fmtBytes, renderState, MACHINE_PAGES, findHost, renderChatOff, tilesOf, renderHostList, drawer, renderNav, renderNavSearch, renderHead, renderShell, renderHomeNote, renderHomeMore, hitsOf, renderResults, renderChart, renderOverview, renderServices, renderStorage, renderNetwork, renderLogPicker, renderLog, renderTracing, renderAccounts, renderUpdates, renderModels, renderFiles, renderApps, renderTerminals, renderDesktops, renderDesktopOptions, renderIdeTiles, renderHosts, renderMachines, renderPeer, renderSection, renderBlockedFrame
+// AI-functions: esc, dot, fmtUptime, fmtBytes, renderState, MACHINE_PAGES, findHost, renderChatOff, tilesOf, renderHostList, drawer, renderNav, renderNavSearch, renderHead, renderShell, renderHomeNote, renderHomeMore, hitsOf, renderResults, renderChart, renderOverview, renderServices, renderStorage, renderNetwork, renderLogPicker, renderLog, renderTracing, renderAccounts, renderUpdates, renderModels, renderFiles, renderApps, renderTerminals, renderDesktops, renderJoin, renderDesktopOptions, renderAddresses, renderIdeTiles, renderHosts, renderMachines, renderPeer, renderSection, renderBlockedFrame
 
-import type { AppTile, DesktopOption, HostRow, HostStats, IdeTile, Link, NavItem, Tone, UnitRow, View } from "./facts.ts";
+import type { AppTile, DesktopAddress, DesktopOption, HostRow, HostStats, IdeTile, Link, NavItem, Tone, UnitRow, View } from "./facts.ts";
 import type { Place } from "./links.ts";
 import { routeHref } from "./links.ts";
+import { qrSvg } from "./qr.ts";
 
 export function esc(value: unknown): string {
   return String(value == null ? "" : value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] || c);
@@ -523,7 +524,21 @@ export function renderDesktops(view: View): string {
   const note = d.remote_sessions ? "" : '<div class="mh-banner info">The [remote.sessions] catalogue is not on this host: Windows hosts still offer their live console stream and RDP options.</div>';
   return note + renderSection("Open a desktop", '<div class="mh-actions" data-delivery></div><div class="mh-grid wide">' + d.hosts.map((h) => desktopHost(h, h.self)).join("") + "</div>",
     "Each opens in its default app (Remote Desktop, Moonlight, Steam) or in the browser. The other machine asks for the password.") +
-    renderSection("Sessions on this machine", sys) + placed(view, "desktops", "Desktop gateway");
+    renderSection("Sessions on this machine", sys) +
+    (view.join ? renderSection("Join from another device", renderJoin(view.join),
+      "Every phone, tablet and computer opens the Portal by this one address, whichever machine serves it.") : "") +
+    placed(view, "desktops", "Desktop gateway");
+}
+
+/** How another device joins: the Portal's one tailnet address with Copy and its QR code (open), and what to do next. */
+export function renderJoin(join: string): string {
+  if (!join) return "";
+  const qr = qrSvg(join, "QR code of the Portal address");
+  return (qr ? '<div class="mh-qrjoin">' + qr + "</div>" : "") +
+    renderAddresses([{ kind: "browser", label: "Portal", value: join, tailnet: /\.ts\.net\/$/.test(join) }], false) +
+    '<dl class="mh-steps"><dt>1</dt><dd>Scan the code with the device\'s camera (it must be on the tailnet) or open the address.</dd>' +
+    "<dt>2</dt><dd>Sign in with your MiOS account.</dd>" +
+    "<dt>3</dt><dd>Keep it as an app: iPhone and iPad Share, Add to Home Screen; Android and computers Install app.</dd></dl>";
 }
 
 /** One host's desktop options; an option with a warning asks before it opens. */
@@ -538,8 +553,19 @@ export function renderDesktopOptions(options: DesktopOption[], state: string, de
       : anchor(a.href, a.label, "mh-btn" + (o.isDefault && (a.kind === "app" || a.kind === "web") ? " primary" : "") + (o.warning ? " danger" : ""), ' data-act="launch"' + confirm)).join("");
     return head + '<div class="mh-option"><div class="mh-option-head">' + dot(o.warning ? "warn" : "ok") + "<b>" + esc(o.label) + "</b>" + (o.isDefault ? badge("default", "ok") : "") + "</div>" +
       (o.note ? '<div class="mh-kv">' + esc(o.note) + "</div>" : "") + (o.warning ? '<div class="mh-warning">' + esc(o.warning) + "</div>" : "") +
-      '<div class="mh-actions">' + acts + "</div></div>";
+      '<div class="mh-actions">' + acts + "</div>" + renderAddresses(o.addresses) + "</div>";
   }).join("");
+}
+
+/** An option's addresses, each with a Copy button and its QR code for a phone or a native client; tailnet-only ones say so. */
+export function renderAddresses(addresses: DesktopAddress[], codes = true): string {
+  if (!addresses.length) return "";
+  return '<ul class="mh-addrs" aria-label="Addresses">' + addresses.map((x) => {
+    const qr = codes ? qrSvg(x.value, "QR code of " + x.label) : "";
+    return "<li><b>" + esc(x.label) + "</b><code>" + esc(x.value) + "</code>" + (x.tailnet ? badge("tailnet only") : "") +
+      '<button class="mh-btn mh-copy" type="button" data-act="copy" data-value="' + esc(x.value) + '" aria-label="Copy ' + esc(x.label) + '">Copy</button>' +
+      (qr ? '<details class="mh-qrbox"><summary>QR code</summary>' + qr + "</details>" : "") + "</li>";
+  }).join("") + "</ul>";
 }
 
 /** One host's IDE tiles: open it on the tailnet, the phone client's command, the ssh tunnel and the URL it opens. */
