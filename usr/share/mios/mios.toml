@@ -24115,6 +24115,15 @@ max_tracked_mb    = 449
 # between regenerations before the gate says anything. 0 makes the ceiling exact
 # and every MiB boundary a failure, which is the state task_988 was filed about.
 tracked_mb_headroom = 1
+# Ratchet headroom (operator ruling in the 12-12 main-red census): the max_* and
+# file-domain ceilings below still only come DOWN, but check_legibility_ratchet
+# fails only past ceiling + allowance, so ordinary growth between re-baselines
+# does not turn main red. ratchet_headroom_files is an absolute count added to
+# each [legibility.file_budget.domains.*].max_files and to max_libexec_verbs;
+# ratchet_headroom_lines_pct is a percentage of each *_lines ceiling. Phases,
+# tracked_files and bootstrap_files stay exact. 0 makes every ceiling exact.
+ratchet_headroom_files = 5
+ratchet_headroom_lines_pct = 1
 # drain goal: 54941 (floor before the step-16 re-baseline)
 max_shell_lines   = 65668  # bash is glue only (Law 14). Re-baselined from approved merges.
 # drain goal: 27878 (floor before the step-16 re-baseline)

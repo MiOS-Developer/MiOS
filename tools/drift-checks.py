@@ -292,6 +292,26 @@ def check_legibility_ratchet() -> int:
     # The budget fails closed: an absent table, a missing or non-integer target, or a
     # malformed domain is a violation, never a skipped comparison (peer-lane review of
     # af498021 planted all four and each passed).
+    # Headroom (operator ruling, 12-12 census): a ceiling still only comes down, but
+    # the gate fails only past ceiling + allowance, so ordinary growth between
+    # re-baselines no longer turns main red. Files: an absolute count per domain and
+    # for libexec verbs. Lines: a percentage of each *_lines ceiling. Absent means 0
+    # (exact, the strict state); a malformed value is a violation, never a silent 0.
+    def _headroom(key):
+        v = lim.get(key, 0)
+        if type(v) is not int or v < 0:
+            viol.append("[legibility].%s must be a non-negative integer (got %r)" % (key, v))
+            return 0
+        return v
+    hr_files, hr_pct = _headroom("ratchet_headroom_files"), _headroom("ratchet_headroom_lines_pct")
+
+    def _allow(key, cap):
+        if key.endswith("_lines"):
+            return cap * hr_pct // 100
+        return hr_files if key == "max_libexec_verbs" else 0
+
+    def _over(cap, allow):
+        return "over the floor of %d%s" % (cap, " (+%d headroom)" % allow if allow else "")
     budget = lim.get("file_budget")
     if not isinstance(budget, dict) or not budget:
         viol.append("[legibility.file_budget] is absent -- ADR-0030's 500-file budget is then bounded by nothing")
@@ -340,9 +360,9 @@ def check_legibility_ratchet() -> int:
             spec = domains.get(d) if isinstance(domains.get(d), dict) else {}
             cap = spec.get("max_files")
             per_domain[d] = (counts.get(d, 0), cap, spec.get("target_files"))
-            if type(cap) is int and counts.get(d, 0) > cap:
-                viol.append("files.%s = %d, over the floor of %d. This ratchet only comes DOWN: "
-                            "fold or delete, do not raise it." % (d, counts[d], cap))
+            if type(cap) is int and counts.get(d, 0) > cap + hr_files:
+                viol.append("files.%s = %d, %s. This ratchet only comes DOWN: "
+                            "fold or delete, do not raise it." % (d, counts[d], _over(cap, hr_files)))
         # Only reached with every target an int (malformed ones were reported above).
         planned = sum(t for _, _, t in per_domain.values() if type(t) is int)
         if type(target) is int and planned > target:
@@ -352,11 +372,13 @@ def check_legibility_ratchet() -> int:
         cap = lim.get(k)
         if cap is None:
             continue
-        if got > cap:
-            viol.append("%s = %d, over the floor of %d. This ratchet only comes DOWN: "
-                        "fold or delete, do not raise it." % (k.replace("max_", ""), got, cap))
+        allow = _allow(k, cap) if type(cap) is int else 0
+        if got > cap + allow:
+            viol.append("%s = %d, %s. This ratchet only comes DOWN: "
+                        "fold or delete, do not raise it." % (k.replace("max_", ""), got, _over(cap, allow)))
     print("[legibility] " + "  ".join("%s=%d/%s" % (k.replace("max_", ""), v, lim.get(k, "-"))
                                       for k, v in sorted(measured.items())), file=sys.stderr)
+    print("[legibility] headroom files=+%d lines=+%d%%" % (hr_files, hr_pct), file=sys.stderr)
     if per_domain:
         print("[legibility] files toward target %s: " % budget.get("target_tracked_files", "-")
               + "  ".join("files.%s=%d/%s(->%s)" % (d, n, cap, t) for d, (n, cap, t) in per_domain.items()),

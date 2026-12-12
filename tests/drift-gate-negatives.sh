@@ -5749,6 +5749,12 @@ test_legibility_ratchet() {
     # tree already over the shell floor the plants looked caught and the
     # sibling-test leg looked miscounted when nothing had counted it.
     _lr_metric() { sed -n "s/.*[] ]$1=\([0-9]*\)\/\([0-9]*\).*/\1 \2/p" <<<"$_NEG_GATE_OUT" | head -1; }
+    # The gate's own headroom line: plants are sized past ceiling + allowance, so a
+    # headroom can never make a plant fall short and read as a miss.
+    _lr_headroom() { sed -n "s/.*headroom files=+\([0-9]*\) lines=+\([0-9]*\)%.*/\1 \2/p" <<<"$_NEG_GATE_OUT" | head -1; }
+    # N planted files in one domain: base.1 .. base.N, each one line.
+    _lr_plant_files() { local i; for i in $(seq 1 "$2"); do _lr_plant "$1.$i.$3" 1; done; }
+    _lr_unplant_files() { local i; for i in $(seq 1 "$2"); do _lr_unplant "$1.$i.$3"; done; }
     _lr_plant() { local i; for i in $(seq 1 "$2"); do echo "# filler $i"; done > "$1"; git -C "$ROOT" add -f -- "$1" >/dev/null 2>&1; }
     _lr_unplant() { git -C "$ROOT" rm -q --cached --force --ignore-unmatch -- "$@" >/dev/null 2>&1; rm -f "$@"; }
     _lr_fail() { _lr_unplant "$probe" "$pytool" "$pytest_probe"; unset -f _lr_metric _lr_plant _lr_unplant _lr_fail; die "$1"; }
@@ -5758,10 +5764,13 @@ test_legibility_ratchet() {
     read -r sh0 shcap < <(_lr_metric shell_lines)
     read -r py0 pycap < <(_lr_metric tooling_python_lines)
     [[ -n "$sh0" && -n "$py0" ]] || _lr_fail "check_legibility_ratchet printed no measurement table: $_NEG_GATE_OUT"
+    local hrf hrp
+    read -r hrf hrp < <(_lr_headroom)
+    [[ -n "$hrf" && -n "$hrp" ]] || _lr_fail "check_legibility_ratchet printed no headroom line: $_NEG_GATE_OUT"
 
     # Shell lines must bite: bash is glue only, and the floors only fall. Sized
     # to cross the floor by one line whatever the slack.
-    n=$(( shcap - sh0 + 1 )); (( n > 0 )) || n=1
+    n=$(( shcap + shcap * hrp / 100 - sh0 + 1 )); (( n > 0 )) || n=1
     _lr_plant "$probe" "$n"
     _neg_gate check_legibility_ratchet && _lr_fail "check_legibility_ratchet passed despite $n new shell lines over the floor"
     read -r got _ < <(_lr_metric shell_lines)
@@ -5772,7 +5781,7 @@ test_legibility_ratchet() {
     # The Python arm, both ways. A tooling file must bite; a sibling unit test
     # must NOT count, or this ratchet pulls against check_module_test_coverage
     # and the cheapest way to stay green is to not write the test (task_981).
-    n=$(( pycap - py0 + 1 )); (( n > 0 )) || n=1
+    n=$(( pycap + pycap * hrp / 100 - py0 + 1 )); (( n > 0 )) || n=1
     _lr_plant "$pytool" "$n"
     _neg_gate check_legibility_ratchet && _lr_fail "check_legibility_ratchet passed despite $n new tooling-python lines over the floor"
     read -r got _ < <(_lr_metric tooling_python_lines)
@@ -5785,22 +5794,27 @@ test_legibility_ratchet() {
     [[ "$got" == "$py0" ]] || _lr_fail "check_legibility_ratchet counted a sibling unit test as tooling ($py0 -> ${got:-none}): $_NEG_GATE_OUT"
     _lr_unplant "$pytest_probe"
     # ADR-0030: one planted file is charged to its domain AND the total.
-    local f0; read -r f0 _ < <(_lr_metric files.automation)
-    _lr_plant "$probe" 1
-    _neg_gate check_legibility_ratchet && _lr_fail "check_legibility_ratchet passed despite a new file over the automation budget"
-    [[ -n "$f0" && "$_NEG_GATE_OUT" == *"files.automation = $(( f0 + 1 )), over the floor"* && "$_NEG_GATE_OUT" == *"tracked_files = "*", over the floor"* ]] \
-        || _lr_fail "check_legibility_ratchet did not charge the planted file to its domain and the total: $_NEG_GATE_OUT"
-    _lr_unplant "$probe"
+    local f0 fcap k abase="${ROOT}/automation/mios-negtest-bulk"
+    read -r f0 fcap < <(_lr_metric files.automation)
+    [[ -n "$f0" && -n "$fcap" ]] || _lr_fail "check_legibility_ratchet printed no files.automation measurement: $_NEG_GATE_OUT"
+    k=$(( fcap + hrf - f0 + 1 )); (( k > 0 )) || k=1
+    _lr_plant_files "$abase" "$k" sh
+    _neg_gate check_legibility_ratchet && { _lr_unplant_files "$abase" "$k" sh; _lr_fail "check_legibility_ratchet passed despite $k new files over the automation budget and its headroom"; }
+    [[ "$_NEG_GATE_OUT" == *"files.automation = $(( f0 + k )), over the floor"* && "$_NEG_GATE_OUT" == *"tracked_files = "*", over the floor"* ]] \
+        || { _lr_unplant_files "$abase" "$k" sh; _lr_fail "check_legibility_ratchet did not charge the planted files to their domain and the total: $_NEG_GATE_OUT"; }
+    _lr_unplant_files "$abase" "$k" sh
 
     # task_3662: planted file in dependency domain is refused by files.dependency
-    local dep_probe="${ROOT}/usr/share/mios/vendored/fake_dep.whl"
-    local d0; read -r d0 _ < <(_lr_metric files.dependency)
-    _lr_plant "$dep_probe" 1
-    _neg_gate check_legibility_ratchet && _lr_fail "check_legibility_ratchet passed despite a new file over the dependency budget"
-    [[ -n "$d0" && "$_NEG_GATE_OUT" == *"files.dependency = $(( d0 + 1 )), over the floor"* ]] \
-        || _lr_fail "check_legibility_ratchet did not charge planted file to dependency domain: $_NEG_GATE_OUT"
-    _lr_unplant "$dep_probe"
-    unset -f _lr_metric _lr_plant _lr_unplant _lr_fail
+    local dbase="${ROOT}/usr/share/mios/vendored/fake_dep" d0 dcap
+    read -r d0 dcap < <(_lr_metric files.dependency)
+    [[ -n "$d0" && -n "$dcap" ]] || _lr_fail "check_legibility_ratchet printed no files.dependency measurement: $_NEG_GATE_OUT"
+    k=$(( dcap + hrf - d0 + 1 )); (( k > 0 )) || k=1
+    _lr_plant_files "$dbase" "$k" whl
+    _neg_gate check_legibility_ratchet && { _lr_unplant_files "$dbase" "$k" whl; _lr_fail "check_legibility_ratchet passed despite $k new files over the dependency budget and its headroom"; }
+    [[ "$_NEG_GATE_OUT" == *"files.dependency = $(( d0 + k )), over the floor"* ]] \
+        || { _lr_unplant_files "$dbase" "$k" whl; _lr_fail "check_legibility_ratchet did not charge planted files to dependency domain: $_NEG_GATE_OUT"; }
+    _lr_unplant_files "$dbase" "$k" whl
+    unset -f _lr_metric _lr_headroom _lr_plant _lr_plant_files _lr_unplant _lr_unplant_files _lr_fail
 
     _neg_gate check_legibility_ratchet || die "check_legibility_ratchet failed after restoration: $_NEG_GATE_OUT"
     log "check_legibility_ratchet negative test passed"
