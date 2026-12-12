@@ -3520,7 +3520,9 @@ _EMBED_FAIL_LOG_INTERVAL = float(
 _embed_fail_last_log = 0.0
 _embed_fail_suppressed = 0
 
-async def _embed_one(text: str, prefix: Optional[str] = "search_query: ") -> Optional[list[float]]:
+async def _embed_one(text: str, prefix: Optional[str] = "search_query: ",
+                     caller: Optional[str] = None,
+                     background: bool = False) -> Optional[list[float]]:
     """Single-vector embed over OpenAI /v1/embeddings ({input} -> {data:[{embedding}]})
     -- MiOS is /v1-only; the nomic lane runs on llama.cpp (mios-llm-light). Returns
     None on failure (caller falls back to substring match)."""
@@ -3528,14 +3530,23 @@ async def _embed_one(text: str, prefix: Optional[str] = "search_query: ") -> Opt
         return None
     if prefix and not text.startswith(prefix):
         text = prefix + text
+    if caller is None:
+        # Name the calling function in slow-embed logs (the journal otherwise
+        # shows only a bare httpx line, and the flooder can't be told apart).
+        try:
+            caller = sys._getframe(1).f_code.co_name
+        except (AttributeError, ValueError):
+            caller = "embed_one"
     client = await _get_client()
+    from mios_pipe.routing.embedgate import embed_slot
     try:
-        r = await client.post(
-            _VERB_EMBED_URL,
-            content=json.dumps(
-                {"model": _VERB_EMBED_MODEL, "input": text}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-        )
+        async with embed_slot(caller, background=background):
+            r = await client.post(
+                _VERB_EMBED_URL,
+                content=json.dumps(
+                    {"model": _VERB_EMBED_MODEL, "input": text}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
         if r.status_code != 200:
             return None
         data = r.json()
@@ -4912,6 +4923,17 @@ def main() -> int:
     ws_ping = {name: float(term_cfg[key]) for name, key in (("ws_ping_interval", "ws_ping_interval_s"),
                                                              ("ws_ping_timeout", "ws_ping_timeout_s"))
                if type(term_cfg.get(key)) is int and term_cfg[key] > 0}
+
+    # Bounded drain on stop: uvicorn otherwise waits forever for long SSE
+    # streams and terminal websockets, so every restart ran into systemd's stop
+    # timeout and ended in SIGABRT. [agent_pipe].shutdown_grace_s (default 20).
+    try:
+        grace = float((_toml_section("agent_pipe") or {}).get("shutdown_grace_s", 20))
+        if not grace > 0:
+            grace = 20.0
+    except (TypeError, ValueError):
+        grace = 20.0
+    ws_ping["timeout_graceful_shutdown"] = grace
 
     async def _serve_all():
         http_cls = _make_peercred_protocol()

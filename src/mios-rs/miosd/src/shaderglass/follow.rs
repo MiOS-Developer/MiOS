@@ -455,22 +455,32 @@ pub fn key_press_lua(address: &str, key: &str) -> String {
 }
 
 /// Setup mode on: drop the passthrough tag, focus the pane and send ShaderGlass' menu toggle. Off: send the
-/// toggle again (menu hidden) and restore the tag. Focus and shortcut are best effort (pcall). `shortcut`
-/// None: the menu is toggled inside ShaderGlass through the WineCap command channel instead (the same
-/// IDM_TOGGLEMENU the key triggers, without depending on the key reaching Wine), so no key is sent.
-pub fn setup_lua(address: &str, tag: &str, entering: bool, shortcut: Option<&str>) -> String {
-    let w = window_ref(address);
+/// toggle again (menu hidden), restore the tag and give focus back to `target` (the captured window): a
+/// passthrough pane never takes input, so leaving it focused left the keyboard on nothing (live b550
+/// 2026-12-12). Focus and shortcut are best effort (pcall). `shortcut` None: the menu is toggled inside
+/// ShaderGlass through the WineCap command channel instead (the same IDM_TOGGLEMENU the key triggers,
+/// without depending on the key reaching Wine), so no key is sent.
+pub fn setup_lua(
+    address: &str,
+    tag: &str,
+    entering: bool,
+    shortcut: Option<&str>,
+    target: Option<&str>,
+) -> String {
+    let focus = |a: &str| {
+        let w = window_ref(a);
+        format!("pcall(function() hl.dispatch(hl.dsp.focus({{window={w}}})) end)")
+    };
     let send = shortcut.map(|k| key_press_lua(address, k));
     let mut parts = Vec::new();
     if entering {
         parts.push(passthrough_lua(address, tag, false));
-        parts.push(format!(
-            "pcall(function() hl.dispatch(hl.dsp.focus({{window={w}}})) end)"
-        ));
+        parts.push(focus(address));
         parts.extend(send);
     } else {
         parts.extend(send);
         parts.push(passthrough_lua(address, tag, true));
+        parts.extend(target.map(focus));
     }
     parts.join("; ")
 }
@@ -1184,15 +1194,26 @@ mod tests {
             "hl.dispatch(hl.dsp.window.tag({tag='+pt', window='address:0xab'}))"
         );
         assert!(passthrough_lua("0xab", "pt", false).contains("tag='-pt'"));
-        let on = setup_lua("0xab", "pt", true, Some("m"));
+        let on = setup_lua("0xab", "pt", true, Some("m"), Some("0xcd"));
         assert!(
-            on.starts_with("hl.dispatch(hl.dsp.window.tag({tag='-pt'") && on.contains("key='m'"),
-            "{on}"
+            on.starts_with("hl.dispatch(hl.dsp.window.tag({tag='-pt'")
+                && on.contains("key='m'")
+                && on.contains("hl.dsp.focus({window='address:0xab'})")
+                && !on.contains("0xcd"),
+            "entering focuses the pane, never the target: {on}"
         );
-        let off = setup_lua("0xab", "pt", false, Some("m"));
+        let off = setup_lua("0xab", "pt", false, Some("m"), None);
         assert!(
             off.ends_with("tag='+pt', window='address:0xab'}))") && off.contains("send_key_state"),
             "{off}"
+        );
+        // Leaving gives the keyboard back to the captured window, after the tag makes the pane passthrough.
+        let back = setup_lua("0xab", "pt", false, Some("m"), Some("0xcd"));
+        let tag_at = back.find("tag='+pt'").unwrap();
+        let focus_at = back.find("hl.dsp.focus({window='address:0xcd'})").unwrap();
+        assert!(
+            tag_at < focus_at && !back.contains("focus({window='address:0xab'})"),
+            "{back}"
         );
         // A press and a release, never hl.send_shortcut (it does not reach Wine).
         let k = key_press_lua("0xab", "n");
@@ -1204,9 +1225,9 @@ mod tests {
             "{k}"
         );
         // Quotes in a shortcut cannot break out of the Lua string.
-        assert!(setup_lua("0xab", "pt", true, Some("a'b")).contains("key='a\\'b'"));
+        assert!(setup_lua("0xab", "pt", true, Some("a'b"), None).contains("key='a\\'b'"));
         // The WineCap channel toggles the menu: no key is sent, the tag and focus still change.
-        let on = setup_lua("0xab", "pt", true, None);
+        let on = setup_lua("0xab", "pt", true, None, None);
         assert!(
             on.contains("tag='-pt'")
                 && on.contains("hl.dsp.focus")
@@ -1214,7 +1235,7 @@ mod tests {
             "{on}"
         );
         assert_eq!(
-            setup_lua("0xab", "pt", false, None),
+            setup_lua("0xab", "pt", false, None, None),
             passthrough_lua("0xab", "pt", true)
         );
     }

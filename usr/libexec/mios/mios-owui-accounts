@@ -40,6 +40,9 @@ def run(cfg: dict, check: bool, client=None, people=None, backup=None) -> tuple[
         client.sign_in(accounts.email_for(cfg["owner"], cfg), cfg["legacy_owner_email"],
                        admins=accounts.admins_in(cfg["database"]))
         steps, notes = accounts.plan(persons, client.users(), cfg, complete)
+    except accounts.NotAnswering as waiting:
+        # Not up yet (at boot the timer can come first): nothing changed, and the next pass tries again.
+        return [f"{waiting}: nothing changes until it answers"], 3
     except accounts.Refused as refused:
         return [str(refused)], 4
     lines += notes

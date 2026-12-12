@@ -162,14 +162,23 @@ pub fn token_generation(path: &Path) -> Option<(u64, u64)> {
     (metadata.is_file() && metadata.len() > 0).then(|| (metadata.dev(), metadata.ino()))
 }
 
+/// WineCap's selection file (MIOS_WINECAP_SELECTED_FILE): written once the portal's Start answered, whichever picker
+/// made the selection (the MiOS picker, the stock picker, a restored session) and whether or not a token came back.
+pub fn selection_completed(selected_file: &Path) -> bool {
+    std::fs::metadata(selected_file).is_ok_and(|m| m.is_file() && m.len() > 0)
+}
+
 /// A mapped window is not capture readiness. A picker consumes its request; a
-/// restored session bypasses the picker and saves a new token instead. Retire
-/// that unused request before another capture can claim it. Cancellation uses
-/// the same cleanup path, and a cleanup failure keeps the launch gate closed.
+/// restored session bypasses the picker and saves a new token instead; any
+/// completed selection (the stock picker included, live b550 2026-12-12: no
+/// token without its checkbox) writes WineCap's selection file. Retire that unused
+/// request before another capture can claim it. Cancellation uses the same
+/// cleanup path, and a cleanup failure keeps the launch gate closed.
 pub fn retire_request(
     request: &Path,
     token_file: Option<&Path>,
     token_seed: Option<(u64, u64)>,
+    selected_file: Option<&Path>,
     cancel: bool,
 ) -> Result<bool, String> {
     if !request
@@ -181,7 +190,8 @@ pub fn retire_request(
     let restored = token_file
         .and_then(token_generation)
         .is_some_and(|generation| Some(generation) != token_seed);
-    if !cancel && !restored {
+    let selected = selected_file.is_some_and(selection_completed);
+    if !cancel && !restored && !selected {
         return Ok(false);
     }
     match std::fs::remove_file(request) {
@@ -441,13 +451,13 @@ mod tests {
         let seed = token_generation(&token);
         assert!(seed.is_some());
         assert!(
-            !retire_request(&request, Some(&token), seed, false).unwrap(),
+            !retire_request(&request, Some(&token), seed, None, false).unwrap(),
             "mapping alone must not release an unconsumed request"
         );
         std::fs::write(&replacement, "same-token").unwrap();
         std::fs::rename(&replacement, &token).unwrap();
         assert_ne!(token_generation(&token), seed);
-        assert!(retire_request(&request, Some(&token), seed, false).unwrap());
+        assert!(retire_request(&request, Some(&token), seed, None, false).unwrap());
         assert!(
             !request.exists(),
             "a later picker must not claim the restored session's request"
@@ -460,23 +470,50 @@ mod tests {
         let request = dir.path().join("mios-pick.json");
         std::fs::write(&request, "{}").unwrap();
         assert!(
-            !retire_request(&request, None, None, false).unwrap(),
+            !retire_request(&request, None, None, None, false).unwrap(),
             "without tokens only picker consumption can release a live request"
         );
         assert!(
-            retire_request(&request, None, None, true).unwrap(),
+            retire_request(&request, None, None, None, true).unwrap(),
             "closing a pane cancels its request before the next launch"
         );
         assert!(!request.exists());
         assert!(
-            retire_request(&request, None, None, false).unwrap(),
+            retire_request(&request, None, None, None, false).unwrap(),
             "a consumed request opens the gate"
         );
         std::fs::create_dir(&request).unwrap();
         assert!(
-            retire_request(&request, None, None, true).is_err(),
+            retire_request(&request, None, None, None, true).is_err(),
             "cleanup failure must hold the launch gate closed"
         );
         assert!(request.is_dir());
+    }
+
+    #[test]
+    fn a_selection_from_any_picker_retires_the_request() {
+        // Live b550 2026-12-12: the stock hyprland-share-picker answered (xdph.conf missing), no token came back
+        // (its restore checkbox was off), and the pane was closed at request_ttl while it was streaming.
+        let dir = tempfile::tempdir().unwrap();
+        let request = dir.path().join("mios-pick.json");
+        let selected = dir.path().join("pane.selected");
+        std::fs::write(&request, "{}").unwrap();
+        assert!(
+            !retire_request(&request, None, None, Some(&selected), false).unwrap(),
+            "no selection file yet: the selection is still pending"
+        );
+        std::fs::write(&selected, "").unwrap();
+        assert!(
+            !retire_request(&request, None, None, Some(&selected), false).unwrap(),
+            "an empty selection file (a torn write) is not a completed selection"
+        );
+        assert!(request.exists());
+        std::fs::write(&selected, "57\n").unwrap();
+        assert!(selection_completed(&selected));
+        assert!(retire_request(&request, None, None, Some(&selected), false).unwrap());
+        assert!(
+            !request.exists(),
+            "the completed selection retires the request"
+        );
     }
 }
