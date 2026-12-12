@@ -383,6 +383,30 @@ health_checks() (
     [[ "$PKG_OK" -eq 12 && "$PKG_MISS" -eq 1 && "$VALIDATION_FAIL" -eq 1 ]] || exit 1
     grep -q 'kernel-core.*\[MISS\]' "$TMP/health.log" || exit 1
     pass "one missing critical package is named and fails health validation"
+    # A profile build (core) skips an absent critical package no selected section
+    # declares, and still fails one that a selected section declares.
+    get_packages_strict() {
+        case "$1" in
+            critical) printf '%s\n' "$catalog"; return "$catalog_rc" ;;
+            base) printf 'podman bootc\nkernel-core\n' ;;
+            *) return 1 ;;
+        esac
+    }
+    missing=gdm
+    BUILD_PROFILE_SECTIONS='base critical' _check_critical_packages > "$TMP/health.log" || exit 1
+    [[ "$PKG_OK" -eq 12 && "$PKG_MISS" -eq 0 && "$VALIDATION_FAIL" -eq 0 ]] || exit 1
+    grep -q 'gdm (outside profile).*\[SKIP\]' "$TMP/health.log" || exit 1
+    pass "a core build skips a critical package that no selected section declares"
+    missing=kernel-core
+    if BUILD_PROFILE_SECTIONS='base critical' _check_critical_packages > "$TMP/health.log"; then exit 1; fi
+    [[ "$PKG_MISS" -eq 1 && "$VALIDATION_FAIL" -eq 1 ]] || exit 1
+    grep -q 'kernel-core.*\[MISS\]' "$TMP/health.log" || exit 1
+    pass "a core build still fails a missing critical package a selected section declares"
+    missing=gdm
+    if _check_critical_packages > "$TMP/health.log"; then exit 1; fi
+    grep -q 'gdm.*\[MISS\]' "$TMP/health.log" || exit 1
+    pass "a full build still fails the same absent package"
+    get_packages_strict() { printf '%s\n' "$catalog"; return "$catalog_rc"; }
     # build.sh runs the health gate as a post-build stage: _run_stage records it
     # in FAIL_LOG and in the native progress ledger, whose final receipt is the
     # build's exit. Drive those production functions over a one-stage ledger.
@@ -444,6 +468,10 @@ main() {
     [[ " $core " == *" utils "* && " $core " != *" gaming "* ]] \
         && pass "miosd build --sections --profile core selects utils, not gaming: $core" \
         || fail "core sections unexpected: $core"
+    # Phase tools (in core) bakes mios-tmux, so its build packages must be in core too.
+    [[ " $core " == *" tmux-desktop-build "* ]] \
+        && pass "core selects tmux-desktop-build for phase tools' mios-tmux bake" \
+        || fail "core omits tmux-desktop-build, so phase tools cannot configure tmux: $core"
     [[ "$(MIOS_ROOT="$ROOT" "$miosd" build --sections --profile full)" == "*" ]] \
         && pass "the full profile selects every section (*)" || fail "full profile did not print *"
 

@@ -26,6 +26,8 @@ Wants=network-online.target mios-llm-light.service hermes-worker-firstboot.servi
 # Keep the entrypoint gate; discover runtime packages as the service user in
 # ExecCondition so persistent editable installs work and missing sources skip.
 ConditionPathExists=/usr/lib/mios/agents/.venv/bin/hermes
+# Degrade open: a profile without python3 (core) skips hermes-worker.service, not 203/EXEC.
+ConditionFileIsExecutable=/usr/lib/mios/agents/.venv/bin/python3
 
 [Service]
 Type=simple

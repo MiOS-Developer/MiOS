@@ -119,7 +119,7 @@ mios_install_open_terminal
         self.assertEqual(unit["Service"]["User"], "${MIOS_IDENTITY_USERNAME}")
         self.assertEqual(unit["Service"]["Restart"], "no")
         self.assertEqual(unit["Unit"]["ConditionPathExists"], "/etc/mios/open-terminal/api.key")
-        self.assertIn(VENV + "/bin/open-terminal", unit["Unit"]["ConditionPathIsExecutable"])
+        self.assertIn(VENV + "/bin/open-terminal", unit["Unit"]["ConditionFileIsExecutable"])
         self.assertIn("--host ${MIOS_NETWORK_LOOPBACK:-required}", unit["Service"]["ExecStart"])
 
     def test_native_adapter_is_a_catalogued_cargo_target(self):
