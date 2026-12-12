@@ -3903,10 +3903,25 @@ fn emit_actions(
         };
         println!(
             "{}",
-            serde_json::json!({"device":path,"context":router.context,"action":action,"submitted":submitted,"executed":false,"error":error})
+            action_record(path, router, &action, submitted, error.as_deref())
         );
     }
     ownership
+}
+/// The JSON line for one host action. `submitted` means handed to a dispatcher (a worker queue, the uinput
+/// keyboard or a started command). Cursor mode is the router's own state: by the time `input:cursor on|off` is
+/// logged the router has already switched it, so the line says it was applied and gives the resulting state rather
+/// than reading as an undelivered request.
+fn action_record(
+    path: &Path,
+    router: &Router,
+    action: &str,
+    submitted: bool,
+    error: Option<&str>,
+) -> serde_json::Value {
+    let router_state = matches!(action, "input:cursor on" | "input:cursor off");
+    serde_json::json!({"device":path,"context":router.context,"action":action,"submitted":submitted,"executed":false,
+        "error":error,"applied":router_state.then_some("router"),"cursor":router_state.then_some(router.cursor)})
 }
 /// One host action: Ok(submitted), or Err with why this action alone was refused. An `input:window` request records
 /// its ownership change in `ownership` for the caller.
@@ -8168,6 +8183,40 @@ mod tests {
             "the release after the refused launcher still ran"
         );
         assert!(sinks.children.is_empty(), "nothing was started");
+    }
+    #[test]
+    fn the_action_log_says_the_router_applied_cursor_mode() {
+        // Live b550 14:08-14:14: each L3+R3 release logged "input:cursor on" as {"context":"app-capture",
+        // "submitted":false,"executed":false} although the router had already switched cursor mode on.
+        let mut router = router_with_actions(&[]);
+        let event = Path::new("/dev/input/event18");
+        router.cursor = true;
+        let on = action_record(event, &router, "input:cursor on", false, None);
+        assert_eq!(
+            (&on["applied"], &on["cursor"]),
+            (&"router".into(), &true.into())
+        );
+        router.cursor = false;
+        let off = action_record(event, &router, "input:cursor off", false, None);
+        assert_eq!(
+            (&off["applied"], &off["cursor"]),
+            (&"router".into(), &false.into())
+        );
+        // A dispatched or refused action keeps its own meaning and claims nothing about cursor mode.
+        let queued = action_record(event, &router, "mios:volume up", true, None);
+        assert!(queued["applied"].is_null() && queued["cursor"].is_null());
+        assert_eq!(queued["submitted"], true);
+        let refused = action_record(
+            event,
+            &router,
+            "mios:launch-browser",
+            false,
+            Some("missing"),
+        );
+        assert_eq!(
+            (&refused["submitted"], &refused["error"]),
+            (&false.into(), &"missing".into())
+        );
     }
     #[test]
     fn a_full_dispatch_queue_refuses_the_action_instead_of_stopping_serve() {
