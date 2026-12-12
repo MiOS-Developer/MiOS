@@ -1,5 +1,8 @@
-# AI-hint: MiOS-Portal Linux mozconfig (Surfer configs/linux/mozconfig, which Surfer requires); rendered by mios-dotfiles-render from mios.toml [desktop.portal.gecko]. Lane-neutral: compile-only options live in configs/lanes/full.mozconfig.
+# AI-hint: MiOS-Portal Linux mozconfig (Surfer configs/linux/mozconfig, which Surfer requires); rendered by mios-dotfiles-render from mios.toml [desktop.portal.gecko]. Lane-neutral: its compile-only options are a variable that configs/lanes/full.mozconfig applies.
 # AI-related: usr/share/mios/mios.toml, src/mios-portal/configs/lanes/
 # MiOS Portal keeps Gecko's default GTK toolkit (X11 + Wayland): the artifact lane
 # reuses Mozilla's compiled libxul, and a toolkit that differs from it would desynchronise the
 # preprocessed frontend. Linux-only options that are valid in both lanes go here.
+# Compile-only options of a Linux build (the full lane applies them; configure has no --enable-linker without a
+# compile environment, so the artifact lane must not see them): lld, as the capped full compile always linked.
+mios_portal_compile_options="--enable-linker=lld"

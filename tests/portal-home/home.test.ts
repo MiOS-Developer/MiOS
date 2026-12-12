@@ -1,6 +1,6 @@
-// AI-hint: Unit suite for the MiOS Portal (usr/lib/mios/ts/portal): renders every page from fixture SSOT/catalogue facts with its loading, off, empty and error state, the sidebar, its search and pins, the machine switcher, page addresses and another machine's frame, resolves app links (serve route, public host, host:port, localhost, named service, Portal proxy) and desktop launch targets (stream first, warned options last, .rdp files, browser streams, unsafe schemes dropped), checks the phone-width layout contract and that the stylesheet carries no colour literals, and that the committed bundle matches its sources.
-// AI-related: /usr/lib/mios/ts/portal/view.ts, /usr/lib/mios/ts/portal/links.ts, /usr/lib/mios/ts/portal/desktops.ts, /usr/lib/mios/ts/portal/render.ts, /usr/lib/mios/ts/portal/styles.ts, /usr/lib/mios/ts/portal/bundle.ts, /tests/fixtures/portal-home/facts.json, /tests/fixtures/portal-home/desktops.json, /tests/test-portal-home.sh
-// AI-functions: facts, desktops, at
+// AI-hint: Unit suite for the MiOS Portal (usr/lib/mios/ts/portal): the Overview of every machine (mesh.ts: aggregate figures with off and silent machines left out, the stream picker that never embeds an option with a warning, checked and escaped foreign stats, the SSOT thresholds and the literal-free sheet, both sides); renders every page from fixture SSOT/catalogue facts with its loading, off, empty and error state, the sidebar, its search and pins, the machine switcher, page addresses and another machine's frame, resolves app links (serve route, public host, host:port, localhost, named service, Portal proxy) and desktop launch targets (stream first, warned options last, .rdp files, browser streams, unsafe schemes dropped), checks the phone-width layout contract and that the stylesheet carries no colour literals, and that the committed bundle matches its sources.
+// AI-related: /usr/lib/mios/ts/portal/view.ts, /usr/lib/mios/ts/portal/links.ts, /usr/lib/mios/ts/portal/desktops.ts, /usr/lib/mios/ts/portal/render.ts, /usr/lib/mios/ts/portal/styles.ts, /usr/lib/mios/ts/portal/bundle.ts, /tests/fixtures/portal-home/facts.json, /tests/fixtures/portal-home/desktops.json, /tests/test-portal-home.sh, /usr/lib/mios/ts/portal/mesh.ts
+// AI-functions: renderHosts, facts, desktops, at, answered
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -9,16 +9,29 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { DesktopFacts, Facts, SpecNode, View } from "../../usr/lib/mios/ts/portal/facts.ts";
-import { appLinks, frameHref, joinPath, parseRoute, parseUrlTemplate, portalRoot, routeHref, serveHref, sshHref, startPlace, webTerminal } from "../../usr/lib/mios/ts/portal/links.ts";
+import { appLinks, deviceFrameHref, frameHref, joinPath, parseRoute, parseUrlTemplate, portalJoinHref, portalRoot, routeHref, serveHref, sshHref, startPlace, webTerminal } from "../../usr/lib/mios/ts/portal/links.ts";
 import { desktopOptions, filterDelivery, ideTiles, rdpFilename } from "../../usr/lib/mios/ts/portal/desktops.ts";
 import { appGroups, buildView, hostRows, laneRows, offReason, stubView } from "../../usr/lib/mios/ts/portal/view.ts";
-import { drawer, esc, MACHINE_PAGES, renderAccounts, renderApps, renderBlockedFrame, renderChart, renderChatOff, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderHosts, renderIdeTiles, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "../../usr/lib/mios/ts/portal/render.ts";
-import { homeCss } from "../../usr/lib/mios/ts/portal/styles.ts";
-import { buildBundle } from "../../usr/lib/mios/ts/portal/bundle.ts";
+import { drawer, esc, MACHINE_PAGES, renderAccounts, renderApps, renderBlockedFrame, renderChart, renderChatOff, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderIdeTiles, renderJoin, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "../../usr/lib/mios/ts/portal/render.ts";
+import { homeCss, styleOf, styleVars, withVendorStyle } from "../../usr/lib/mios/ts/portal/styles.ts";
+import { aggregate, answerState, embedHref, gb, keepOf, meshCss, nextLive, renderBand, parseStats, renderLiveDesktops, renderMachineCard, renderMeshOverview, renderMeshStrip, selfStats, statsUrl, streamOf, STATS_OBJECT } from "../../usr/lib/mios/ts/portal/mesh.ts";
+import type { HostLive, MeshStats } from "../../usr/lib/mios/ts/portal/mesh.ts";
+import { glassCss } from "../../usr/lib/mios/ts/portal/styles.ts";
+import { limitsOf, staleStyleNotice } from "../../usr/lib/mios/ts/portal/view.ts";
+import { parseToml } from "../../usr/lib/mios/ts/portal/toml.ts";
+import { buildBundle, vendorStyle, vendorStylePrelude } from "../../usr/lib/mios/ts/portal/bundle.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "../..");
 const FIX = join(ROOT, "tests/fixtures/portal-home");
+/** The vendor [theme.portal_style]: every size of the stylesheet. */
+const VENDOR = parseToml(readFileSync(join(ROOT, "usr/share/mios/mios.toml"), "utf8")).root as Record<string, unknown>;
+const STYLE = styleOf(VENDOR);
+
+/** Overview with all machines and nothing asked yet. */
+function renderHosts(view: View): string {
+  return renderMeshOverview(view, {}, {}, [], view.limits);
+}
 
 function facts(): Facts {
   return JSON.parse(readFileSync(join(FIX, "facts.json"), "utf8")) as Facts;
@@ -80,6 +93,18 @@ test("the second web app of a named service opens on its own port", () => {
   assert.equal(links.find((l) => l.via === "service")?.href, "https://open-webui.tail1234.ts.net:8220/guacamole/");
 });
 
+test("the desktop gateway opens the Portal's own desktop page first; Guacamole's own page stays a fallback", () => {
+  const f = facts();
+  const app = { portKey: "guacamole_web", routeId: "guacamole", scheme: "http", path: "/guacamole/" };
+  const port = f.ssot.ports["guacamole_web"] as number;
+  const proxied = appLinks({ ...ctx(f), proxyPorts: [port] }, app);
+  assert.deepEqual(proxied[0], { href: "/portal/desktop", via: "desktop" });
+  assert.ok(proxied.slice(1).some((l) => l.via === "proxy" && l.href === "/portal/proxy/" + port + "/guacamole/"), "the raw page stays a fallback");
+  const bare = appLinks({ ...ctx(f), proxyPorts: [] }, app);
+  assert.ok(bare.every((l) => l.via !== "desktop"), "no proxy, no desktop page: it frames the stream through the proxy");
+  assert.ok(appLinks({ ...ctx(f), proxyPorts: [f.ssot.ports["code_server"] as number] }, { portKey: "code_server", routeId: "", scheme: "http", path: "/" }).every((l) => l.via !== "desktop"));
+});
+
 test("url templates, path joins and refusals", () => {
   assert.deepEqual(parseUrlTemplate("https://localhost:${MIOS_PORTS_COCKPIT}"), { scheme: "https", portKey: "cockpit", path: "/" });
   assert.deepEqual(parseUrlTemplate("http://localhost:${MIOS_PORTS_FORGE_HTTP}/mios/mios.git"), { scheme: "http", portKey: "forge_http", path: "/mios/mios.git" });
@@ -97,8 +122,18 @@ test("host links: each peer's Portal root, web terminal and ssh", () => {
   assert.equal(portalRoot(f.ssot, "", "100.64.0.3", true), "/");
   assert.equal(webTerminal(f.ssot, "", "/", true), "/portal/terminal/8310");
   assert.equal(webTerminal(f.ssot, "b550.tail1234.ts.net", "https://b550.tail1234.ts.net/", false), "https://b550.tail1234.ts.net:8310/");
-  assert.equal(sshHref(f.ssot, "b550.tail1234.ts.net", ""), "ssh://b550.tail1234.ts.net:8100");
-  assert.equal(sshHref(f.ssot, "", "127.0.0.1"), "");
+  assert.equal(sshHref(f.ssot, "b550.tail1234.ts.net", "", "kabu"), "ssh://kabu@b550.tail1234.ts.net:8100");
+  assert.equal(sshHref(f.ssot, "", "127.0.0.1", "kabu"), "");
+  assert.equal(sshHref(f.ssot, "b550.tail1234.ts.net", "", "gaboo"), "ssh://gaboo@b550.tail1234.ts.net:8100");
+  for (const user of ["", "root@other.example", "a:b", "a b", "-oProxyCommand", "a%40b"]) {
+    assert.equal(sshHref(f.ssot, "b550.tail1234.ts.net", "", user), "");
+  }
+  const ports = { ...f.ssot.ports, ssh: 8100, ssh_wsl: 22 };
+  assert.equal(sshHref({ ...f.ssot, ports }, "b550.tail1234.ts.net", "", "kabu"), "ssh://kabu@b550.tail1234.ts.net:8100");
+  for (const invalid of [0, -1, 65536, 8100.5, NaN]) {
+    assert.equal(sshHref({ ...f.ssot, ports: { ...ports, ssh: invalid } }, "b550.tail1234.ts.net", "", "kabu"), "",
+      "an invalid native port must not fall back to the mesh SSH port");
+  }
   f.ssot.serve.routes.portal.enabled = false;
   f.ssot.serve.routes.ttyd_bash.enabled = false;
   const root = portalRoot(f.ssot, "b550.tail1234.ts.net", "", false);
@@ -245,9 +280,10 @@ test("machine switcher: all machines first, then each machine with its state, st
 
 test("all machines: Overview lists them, the other machine pages ask for one", () => {
   const view = buildView(facts());
-  const all = renderMachines(view, "overview");
-  assert.match(all, /<h2>Windows machines<\/h2>/);
+  const all = renderHosts(view);
+  assert.match(all, /X570 \(Windows\)<\/span><span class="mh-badge ">Windows<\/span>/);
   assert.match(all, /<b>Off\.<\/b> It is switched off or out of reach/);
+  assert.match(renderMachines(stubView({ title: "MiOS", user: "mios", host: "mios-1", nav: facts().ssot.home.nav, phone_max_px: 760, refresh_s: 15 }), "overview"), /data-state="loading"/);
   for (const page of MACHINE_PAGES.slice(1)) {
     const html = renderMachines(view, page);
     assert.match(html, /data-state="empty"><h3>Choose a machine/);
@@ -334,7 +370,7 @@ test("home: web results are links to web pages only, with a loading, empty and e
 // ---------------------------------------------------------------- pages
 
 test("every page renders from the fixture", () => {
-  const view = buildView(facts());
+  const view = buildView(facts(), undefined, undefined, STYLE);
   const ov = renderOverview(view);
   assert.match(ov, /2 services have stopped with an error: mios-searxng\.service, sample-backup\.service\.<\/span><a class="" href="#\/@mios-1\/services">Show/);
   assert.match(ov, /Storage \/var\/lib\/models is 93% full\./);
@@ -361,7 +397,7 @@ test("every page renders from the fixture", () => {
   assert.match(term, /<code>tmux-os-2<\/code>/);
   assert.match(term, /data-act="term-embed" data-src="\/portal\/terminal\/8310"/);
   assert.match(term, /href="https:\/\/b550\.tail1234\.ts\.net:8310\/"/);
-  assert.match(term, /href="ssh:\/\/b550\.tail1234\.ts\.net:8100"/);
+  assert.match(term, /href="ssh:\/\/mios@b550\.tail1234\.ts\.net:8100"/);
   assert.match(term, /ssh: connect timed out/);
   assert.match(term, /PowerShell<\/span><\/h3><p class="mh-off"><b>Off\.<\/b> Not installed/);
   const desk = renderDesktops(view);
@@ -476,6 +512,8 @@ test("blade desktops: catalogue order, terminals and unsafe schemes left out, ap
   assert.deepEqual(rdp.actions.map((a) => a.kind), ["app", "rdp-file"]);
   assert.match(rdp.actions[0].href, /^rdp:\/\/full%20address=s:mios-1\.tail1234\.ts\.net:8300/);
   assert.equal(rdp.actions[1].filename, "mios-1-mios.rdp");
+  assert.match(rdp.note, /save and select your MiOS user account/);
+  assert.doesNotMatch(view.options.find(o => o.id === "gnome:rdp")!.note, /Ask when required/);
   assert.equal(view.options[1].actions[0].href, "moonlight://mios-1.tail1234.ts.net:47989/Desktop");
   assert.match(view.options[1].note, /start pairing it, then enter the PIN Moonlight shows/);
   assert.equal(view.options[2].actions[0].label, "Steam");
@@ -486,6 +524,59 @@ test("blade desktops: catalogue order, terminals and unsafe schemes left out, ap
   // A browser row opens its own Guacamole connection (<session>@<host>), never the bare home page.
   assert.match(view.options[3].actions[0].href, /\/guacamole\/#\/client\/[A-Za-z0-9%]+$/);
   assert.ok(filterDelivery(view, "app").every((o) => o.actions.every((a) => a.kind !== "browser")));
+});
+
+test("every device joins by the Portal's service name: join address, QR code and absolute desktop links", () => {
+  const f = facts();
+  const here = { protocol: "https:", host: "mios-1.tail1234.ts.net" };
+  assert.equal(portalJoinHref(f.ssot, "tail1234.ts.net.", here), "https://portal.tail1234.ts.net/", "the svc:portal name, not this node's");
+  assert.equal(buildView(f, null, here).join, "https://portal.tail1234.ts.net/");
+  f.ssot.services.items["portal"].enabled = false;
+  assert.equal(portalJoinHref(f.ssot, "tail1234.ts.net", here), "https://mios-1.tail1234.ts.net/", "no service name: this page's https origin");
+  assert.equal(portalJoinHref(f.ssot, "tail1234.ts.net", { protocol: "http:", host: "localhost:8700" }), "", "never a plain-http or loopback join address");
+  const join = renderJoin("https://portal.tail1234.ts.net/");
+  assert.match(join, /<svg class="mh-qr"[^>]*aria-label="QR code of the Portal address"/);
+  assert.match(join, /data-act="copy" data-value="https:\/\/portal\.tail1234\.ts\.net\/"/);
+  assert.match(join, /tailnet only/);
+  assert.equal((join.match(/<svg/g) || []).length, 1, "one QR code: the address row does not repeat it");
+  assert.equal(renderJoin(""), "");
+  const v = buildView(facts(), null, here);
+  assert.match(renderDesktops(v), /Join from another device/);
+  assert.doesNotMatch(renderDesktops({ ...v, join: "" }), /Join from another device/);
+  // The desktop rows: a same-origin page becomes absolute on the join name; native clients get host:port to copy or scan.
+  const d = desktops("blade");
+  const target = d.targets.find(t => t.entry === "mios" && t.transport === "guacamole-browser")!;
+  target.browser = "/portal/desktop?c=abc";
+  const opts = desktopOptions(d, "https://portal.tail1234.ts.net/").options;
+  const full = opts.find(o => o.id === "mios:guacamole-browser")!.addresses;
+  assert.deepEqual(full.map(a => [a.label, a.value, a.tailnet]), [["Full-screen link", "https://portal.tail1234.ts.net/portal/desktop?c=abc", true]]);
+  assert.deepEqual(opts.find(o => o.id === "mios:rdp")!.addresses.map(a => a.value), ["mios-1.tail1234.ts.net:8300"]);
+  assert.deepEqual(opts.find(o => o.id === "mios:sunshine")!.addresses.map(a => [a.label, a.value]), [["Moonlight host", "mios-1.tail1234.ts.net:47989"]]);
+  assert.deepEqual(opts.find(o => o.id === "mios:steam")!.addresses, [], "Steam has no address");
+  assert.deepEqual(desktopOptions(d).options.find(o => o.id === "mios:guacamole-browser")!.addresses, [], "no join name: no relative link offered");
+  const html = renderDesktopOptions(opts, "ok", "");
+  assert.match(html, /<ul class="mh-addrs"[\s\S]*Full-screen link[\s\S]*<details class="mh-qrbox"><summary>QR code<\/summary><svg/);
+  // Label, then one chip row of value, badge and Copy: never run together as one line of text.
+  assert.match(html, /<li><b>Full-screen link<\/b><span class="mh-addr"><code>[^<]+<\/code>(<span class="mh-badge[^"]*">tailnet only<\/span>)?<button class="mh-btn mh-copy"[^>]*>Copy<\/button><\/span>/);
+});
+
+test("a private remote desktop handoff opens the destination's Portal", () => {
+  const f = desktops("blade");
+  const target = f.targets.find(t => t.entry === "mios" && t.transport === "guacamole-browser")!;
+  target.browser = "https://mios-b550.tail1234.ts.net/#/@mios-b550/desktops";
+  const option = desktopOptions(f).options.find(o => o.id === "mios:guacamole-browser")!;
+  assert.deepEqual(option.actions.map(a => [a.label, a.href]), [["Open on host Portal", target.browser]]);
+});
+
+test("the portrait profile is an optional separate download for native MiOS RDP only", () => {
+  const f = desktops("blade");
+  const profile = "full address:s:mios-1.tail1234.ts.net:8300\r\ndesktopwidth:i:720\r\ndesktopheight:i:1280\r\n";
+  for (const target of f.targets) target.rdp_file_mobile = profile;
+  const view = desktopOptions(f);
+  const phone = view.options.flatMap((o) => o.actions.filter((a) => a.label === "Phone portrait .rdp").map((a) => [o.id, a.filename, a.file]));
+  assert.deepEqual(phone, [["mios:rdp", "mios-1-mios-phone.rdp", profile]]);
+  const native = view.options.find((o) => o.id === "mios:rdp")!;
+  assert.ok(native.actions.some((a) => a.filename === "mios-1-mios.rdp"));
 });
 
 test("windows desktops: stream first, console reconnect next, another user last behind its warning", () => {
@@ -508,6 +599,72 @@ test("without the catalogue a Windows host falls back to mios-rdp windows-sessio
   assert.deepEqual(view.options[1].actions.map((a) => a.kind), ["app", "rdp-file"]);
   assert.match(view.options[2].warning, /disconnects the active console session of user/);
   assert.equal(rdpFilename("x570", "rdp/../admin"), "x570-rdp-..-admin.rdp");
+});
+
+/** A [nanokvm].devices host's desktops, as portal_home.nanokvm_desktops returns them. */
+function kvmDesktops(): DesktopFacts {
+  const note = "mios-nanokvm-pro uses a self-signed certificate: the browser asks once to trust it for this address.";
+  const row = (transport: string, label: string, web: string) => ({ entry: "nanokvm", label, transport, host: "mios-nanokvm-pro", note, web });
+  return {
+    object: "mios.portal.home.desktops", host: "mios-nanokvm-pro", state: "ok", detail: "", windows: null,
+    catalogue: { entries: [{ id: "nanokvm", label: "NanoKVM", type: "graphical", transports: ["ai-mode", "viewer"] }],
+      transports: [{ id: "ai-mode", label: "MiOS AI Mode" }, { id: "viewer", label: "NanoKVM viewer" }] },
+    targets: [row("ai-mode", "MiOS AI Mode", "https://100.64.0.77:5000/"), row("viewer", "NanoKVM viewer", "https://100.64.0.77/")],
+  };
+}
+
+test("a NanoKVM: its AI Mode and viewer pages are web actions every delivery choice keeps; an unsafe page is dropped", () => {
+  const view = desktopOptions(kvmDesktops());
+  assert.deepEqual(view.options.map((o) => [o.group, o.label, o.isDefault]), [["NanoKVM", "MiOS AI Mode", true], ["NanoKVM", "NanoKVM viewer", false]]);
+  assert.deepEqual(view.options.map((o) => o.actions.map((a) => [a.kind, a.label, a.href])),
+    [[["web", "MiOS AI Mode", "https://100.64.0.77:5000/"]], [["web", "NanoKVM viewer", "https://100.64.0.77/"]]]);
+  for (const d of ["both", "app", "browser"]) assert.equal(filterDelivery(view, d).length, 2, d);
+  const html = renderDesktopOptions(view.options, view.state, view.detail);
+  assert.match(html, /<a class="mh-btn primary" href="https:\/\/100\.64\.0\.77:5000\/" target="_blank" rel="noopener" data-act="launch">MiOS AI Mode<\/a>/);
+  assert.match(html, /self-signed certificate/);
+  const bad = kvmDesktops();
+  bad.targets[0].web = "javascript:alert(1)";
+  bad.targets[1].web = "http://100.64.0.77/";
+  assert.deepEqual(desktopOptions(bad).options, [], "only https pages open");
+  // A MiOS host's targets never grow a web action.
+  assert.ok(desktopOptions(desktops("blade")).options.every((o) => o.actions.every((a) => a.kind !== "web")));
+});
+
+test("the mesh lists each [nanokvm] device as a KVM with no Portal, terminal or ssh; other peers are unchanged", () => {
+  const f = facts();
+  const before = hostRows(facts());
+  f.ssot.nanokvm = { title: "MiOS AI Mode", port: 5000, devices: ["mios-nanokvm-pro", "kvm-away"] };
+  f.probes.tailnet!.peers.push({ name: "mios-nanokvm-pro", dns_name: "", os: "linux", tags: [], online: true, address: "100.64.0.77" });
+  const rows = hostRows(f);
+  const kvm = rows.find((r) => r.name === "mios-nanokvm-pro")!;
+  assert.deepEqual([kvm.kind, kvm.online, kvm.address, kvm.portal, kvm.terminal, kvm.ssh], ["device", true, "100.64.0.77", "", "", ""]);
+  assert.deepEqual(rows.find((r) => r.name === "kvm-away")!.kind, "device", "a device off the tailnet is still listed");
+  assert.deepEqual(rows.filter((r) => r.kind !== "device").map((r) => [r.name, r.kind, r.portal]), before.map((r) => [r.name, r.kind, r.portal]));
+  const view = buildView(f);
+  assert.match(renderDesktops(view), /data-desktop-host="mios-nanokvm-pro"[^]*?<span class="mh-badge ">NanoKVM<\/span>/);
+  assert.match(renderHosts(view), /mios-nanokvm-pro<\/span><span class="mh-badge ">NanoKVM<\/span>/);
+  assert.match(renderPeer(view, at("desktops", "mios-nanokvm-pro"), ""), /data-desktop-slot="mios-nanokvm-pro"/);
+});
+
+test("a served [nanokvm] device opens full-bleed in the Portal frame; unserved or off-tailnet it keeps its desktops card", () => {
+  const f = facts();
+  f.ssot.nanokvm = { title: "MiOS AI Mode", port: 5000, embedded: true, viewer_port: 8443, devices: ["mios-nanokvm-pro"] };
+  f.probes.tailnet!.peers.push({ name: "mios-nanokvm-pro", dns_name: "mios-nanokvm-pro.tail1234.ts.net.", os: "linux", tags: [], online: true, address: "100.64.0.77" });
+  const view = buildView(f);
+  const kvm = hostRows(f).find((r) => r.name === "mios-nanokvm-pro")!;
+  assert.equal(kvm.portal, "https://mios-nanokvm-pro.tail1234.ts.net:8443/");
+  const here = { protocol: "https:", hostname: "portal.tail1234.ts.net" };
+  const src = deviceFrameHref(kvm.portal, here, "tail1234.ts.net");
+  assert.equal(src, kvm.portal, "the page itself, no Portal route appended");
+  assert.equal(renderPeer(view, at("desktops", "mios-nanokvm-pro"), src), "", "framed: no card over it");
+  assert.equal(deviceFrameHref(kvm.portal, { protocol: "http:", hostname: "portal.tail1234.ts.net" }, "tail1234.ts.net"), "");
+  assert.equal(deviceFrameHref(kvm.portal, { protocol: "https:", hostname: "localhost" }, "tail1234.ts.net"), "");
+  assert.equal(deviceFrameHref("https://evil.example/", here, "tail1234.ts.net"), "");
+  assert.equal(deviceFrameHref("javascript:alert(1)", here, "tail1234.ts.net"), "");
+  assert.match(renderPeer(view, at("desktops", "mios-nanokvm-pro"), ""), /data-desktop-slot="mios-nanokvm-pro"/);
+  // no viewer port: no page to frame
+  f.ssot.nanokvm = { title: "MiOS AI Mode", port: 5000, devices: ["mios-nanokvm-pro"] };
+  assert.equal(hostRows(f).find((r) => r.name === "mios-nanokvm-pro")!.portal, "");
 });
 
 test("each host's IDE tile: the ssh tunnel while the route is off, the tailnet URL once it is on, unsafe values dropped", () => {
@@ -538,7 +695,7 @@ test("each host's IDE tile: the ssh tunnel while the route is off, the tailnet U
 // ---------------------------------------------------------------- layout
 
 test("phone width: at or below [portal.home].phone_max_px the sidebar is an off-canvas drawer over one column", () => {
-  const css = homeCss(760);
+  const css = homeCss(760, undefined, STYLE);
   const m = /@media \(max-width:760px\)\{([\s\S]*)\}\s*$/.exec(css);
   assert.ok(m, "one phone media block at the SSOT breakpoint");
   const phone = m![1];
@@ -546,14 +703,15 @@ test("phone width: at or below [portal.home].phone_max_px the sidebar is an off-
   assert.match(phone, /\.mh-side\{position:fixed;[^}]*transform:translateX\(-100%\)/);
   assert.match(phone, /\.mh-shell\[data-nav-open="true"\] \.mh-side\{transform:none/);
   assert.match(phone, /\.mh-burger\{display:inline-flex\}/);
-  assert.match(phone, /min-height:44px/, "touch targets are at least 44px");
+  assert.match(phone, /min-height:var\(--mh-touch\)/, "touch targets are the SSOT touch size");
+  assert.match(css, /--mh-touch:44px;/, "... which is at least 44px");
   assert.match(phone, /\.mh-grid\{grid-template-columns:minmax\(0,1fr\)\}/);
   assert.ok(!/\.mh-hostswitch\{[^}]*display:none/.test(phone), "the phone top bar still names the machine");
-  assert.match(phone, /\.mh-home\{padding-top:2vh/, "the search input is at the top of the screen");
+  assert.match(phone, /\.mh-home\{padding-top:var\(--mh-home-top-short\)/, "the search input is at the top of the screen");
   assert.match(css, /\.mh-main\{grid-area:main;min-width:0/, "the page column can shrink below its content");
   for (const rule of ["mh-home", "mh-ask"]) assert.match(css, new RegExp("\\." + rule + "\\{[^}]*grid-template-columns:minmax\\(0,1fr\\)"), "the search row never runs past a narrow screen");
-  assert.match(homeCss(Number.NaN), /@media \(max-width:760px\)/, "a bad breakpoint falls back");
-  assert.match(homeCss(414), /@media \(max-width:414px\)/);
+  assert.match(homeCss(Number.NaN, undefined, STYLE), /@media \(max-width:760px\)/, "a bad breakpoint falls back");
+  assert.match(homeCss(414, undefined, STYLE), /@media \(max-width:414px\)/);
   assert.match(homeCss(760, { radius: 12, inset: 4, fill: 30, outline: 10 }), /--mh-rad:12px;--mh-inset:4px/, "the glass tokens reach the page");
   assert.match(homeCss(760, { radius: 1e9, inset: -1, fill: Number.NaN, outline: 200 }), /--mh-rad:20px;--mh-inset:6px/, "a bad token cannot break a rule");
   assert.match(css, /:root\[data-theme=light\]\{color-scheme:light;--c-page:var\(--fg\);--c-text:var\(--bg\)/, "light mode swaps the same two tokens");
@@ -575,4 +733,323 @@ test("the committed bundle is the build of these sources, and is inert without a
   assert.equal(readFileSync(join(ROOT, "usr/share/mios/portal/home.js"), "utf8"), built, "regenerate: node usr/lib/mios/ts/portal/bundle.ts");
   assert.ok(!/^\s*(?:import|export)\b/m.test(built));
   assert.doesNotThrow(() => new Function(built)());
+});
+
+// ---------------------------------------------------------------- Overview of every machine (mesh.ts)
+
+const LIMITS = { warn: 90, bad: 95 };
+
+/** A machine that answered twice: 10 s apart, cpu_ticks busy 40 of 100. */
+function answered(stats: MeshStats, state: "ok" | "self" = "ok"): HostLive {
+  const a = nextLive(undefined, state, { ...stats, ts: 100, cpu_ticks: [1000, 10000] }, 100);
+  return nextLive(a, state, { ...stats, ts: 110, cpu_ticks: [1040, 10100] }, 110);
+}
+
+test("positive: the mesh's figures add the machines that answer; streams and a NanoKVM viewer are desktops", () => {
+  const f = facts();
+  f.ssot.nanokvm = { title: "MiOS AI Mode", port: 5000, viewer_port: 8443, devices: ["kvm"] };
+  f.probes.tailnet!.peers.push({ name: "kvm", dns_name: "kvm.tail1234.ts.net.", os: "linux", tags: [], online: true, address: "100.64.0.77" });
+  const view = buildView(f, undefined, undefined, STYLE);
+  const live: Record<string, HostLive> = {
+    "mios-1": answered({ cpu: 16, mem_used_pct: 50, mem_total_gb: 64, disk_pct: 93, failed: 2, containers: [5, 7] }, "self"),
+    b550: answered({ cpu: 8, mem_used_pct: 25, mem_total_gb: 32, disk_pct: 40, failed: 0, containers: [3, 3] }),
+    "MiOS-DEV": nextLive(undefined, "signin", null, 110),
+  };
+  const t = aggregate(view.hosts, live, { b550: "/portal/desktop?c=YQ" }, LIMITS);
+  assert.deepEqual([t.online, t.total, t.reporting, t.cpus, t.cpuAvg, t.cpuPeak], [5, 6, 2, 24, 40, 40]);
+  assert.deepEqual([t.memUsedGb, t.memTotalGb, t.disksWarn, t.failed, t.running, t.containers, t.desktops], [40, 96, 1, 2, 8, 10, 2]);
+  const html = renderMeshOverview(view, live, { b550: "/portal/desktop?c=YQ" }, [], LIMITS);
+  assert.match(html, /Machines on<\/b><span class="mh-fig">5<small> of 6/);
+  assert.match(html, /<meter class="ok" min="0" max="100" value="40" low="90" high="95" optimum="0" aria-label="CPU use">/);
+  assert.match(html, /data-host="MiOS-DEV" data-live-state="signin"[^]*?<b>Not signed in there\.<\/b> <a class="" href="https:\/\/mios-dev\.tail1234\.ts\.net\/"[^>]*>Sign in on MiOS-DEV<\/a>/, "a machine without a session here says where to sign in");
+  assert.match(html, /data-host="mios-ps5" data-live-state="off"/);
+  assert.match(html, /data-host="kvm" data-live-state="none"[^]*?href="https:\/\/kvm\.tail1234\.ts\.net:8443\/"[^>]*>Viewer</);
+  assert.match(renderMeshStrip(view, live, {}, [], LIMITS), /mh-band compact[^]*href="#\/overview">All machines</);
+});
+
+test("negative: a machine that is off, or answers no more, is left out of the figures", () => {
+  const view = buildView(facts(), undefined, undefined, STYLE);
+  const big = answered({ cpu: 128, mem_used_pct: 99, mem_total_gb: 1024, disk_pct: 99, failed: 9, containers: [9, 9] });
+  const base = aggregate(view.hosts, {}, {}, LIMITS);
+  // mios-ps5 is off: its last answer counts for nothing.
+  assert.deepEqual(aggregate(view.hosts, { "mios-ps5": big }, {}, LIMITS), base);
+  // b550 answered once, then its Portal stopped answering.
+  const gone = nextLive(big, "error", null, 200);
+  assert.deepEqual(aggregate(view.hosts, { b550: gone }, {}, LIMITS), base);
+  assert.equal(gone.samples.length, 1, "the samples stay for when it answers again");
+  assert.notDeepEqual(aggregate(view.hosts, { b550: big }, {}, LIMITS), base, "the same answer from a machine that is on counts");
+  assert.equal(base.cpuAvg, null);
+  assert.match(renderMachineCard(view.hosts.find((h) => h.name === "b550")!, gone, "", LIMITS), /<b>No figures\.<\/b> Its Portal does not answer/);
+});
+
+test("the usage thresholds are the SSOT's: [theme.portal_style].warn_at_pct and bad_at_pct", () => {
+  const lim = limitsOf(STYLE);
+  assert.deepEqual(lim, { warn: STYLE!.warn_at_pct, bad: STYLE!.bad_at_pct });
+  const host = buildView(facts(), undefined, undefined, STYLE).hosts.find((h) => h.name === "b550")!;
+  const card = (l: typeof lim) => renderMachineCard(host, answered({ cpu: 4, mem_used_pct: 92, mem_total_gb: 8, disk_pct: 10 }), "", l);
+  assert.match(card({ warn: 90, bad: 95 }), /<meter class="warn"[^>]*aria-label="Memory">/);
+  assert.match(card({ warn: 80, bad: 91 }), /<meter class="bad"[^>]*aria-label="Memory">/);
+  assert.match(card({ warn: Infinity, bad: Infinity }), /<meter class="ok"[^>]*aria-label="Memory">/, "without the tokens nothing warns");
+  assert.match(renderOverview(buildView(facts(), undefined, undefined, { ...STYLE, warn_at_pct: 90 })), /\/var\/lib\/models is 93% full/);
+  assert.doesNotMatch(renderOverview(buildView(facts(), undefined, undefined, { ...STYLE, warn_at_pct: 94 })), /is 93% full/, "a raised threshold drops the notice");
+});
+
+test("positive: a stream to watch is a /portal/desktop?c= browser target without a warning, framed view-only", () => {
+  const base = desktops("blade");
+  const ok = { entry: "gnome", label: "GNOME", transport: "guacamole-browser", host: "b550", browser: "/portal/desktop?c=Z25vbWU" };
+  assert.equal(streamOf({ ...base, targets: [...base.targets, ok] }), "/portal/desktop?c=Z25vbWU");
+  assert.equal(embedHref("/portal/desktop?c=Z25vbWU"), "/portal/desktop?c=Z25vbWU&embed=1");
+  const view = buildView(facts());
+  const html = renderLiveDesktops(view.hosts, { b550: "/portal/desktop?c=Z25vbWU" }, true, 360, [220, 960], false);
+  assert.match(html, /<iframe data-src="\/portal\/desktop\?c=Z25vbWU&amp;embed=1" title="Desktop of b550, view only" loading="lazy"/);
+  assert.ok(!/<iframe[^>]* src=/.test(html), "a frame connects only when app.ts sees it on screen");
+  assert.match(html, /data-act="live-toggle" checked/);
+  assert.match(html, /type="range" data-act="live-size" min="220" max="960" value="360"/);
+  assert.doesNotMatch(renderLiveDesktops(view.hosts, { b550: "/portal/desktop?c=Z25vbWU" }, false, 360, [220, 960], false), /<iframe/, "switched off: no stream at all");
+});
+
+test("negative: an option with a warning is never embedded, nor a Guacamole page of its own or another site", () => {
+  const base = desktops("blade");
+  const warned = { entry: "console", label: "Console", transport: "guacamole-browser", host: "x570", browser: "/portal/desktop?c=Y29uc29sZQ", warning: "This disconnects the signed-in user." };
+  assert.equal(streamOf({ ...base, targets: [warned] }), "");
+  assert.equal(streamOf({ ...base, targets: [warned, { ...warned, warning: null, browser: "/portal/desktop?c=b2s" }] }), "/portal/desktop?c=b2s", "the calm one after it is taken");
+  assert.equal(streamOf(base), "", "the blade's own Guacamole address is not framed");
+  assert.equal(streamOf({ ...base, targets: [{ ...warned, warning: null, browser: "https://evil.example/portal/desktop?c=x" }] }), "");
+  assert.equal(streamOf({ ...base, targets: [{ ...warned, warning: null, browser: "/portal/desktop?c=x\"><script>" }] }), "");
+  assert.equal(embedHref("javascript:alert(1)"), "");
+  const view = buildView(facts());
+  assert.match(renderLiveDesktops(view.hosts, { x570: streamOf({ ...base, targets: [warned] }) }, true, 360, [220, 960], false), /No machine offers a desktop to watch/);
+});
+
+test("a machine's stats come from its own Portal over https; a foreign answer is checked and escaped", () => {
+  const view = buildView(facts());
+  const b550 = view.hosts.find((h) => h.name === "b550")!;
+  assert.equal(statsUrl(b550, "https:"), "https://b550.tail1234.ts.net/portal/home/stats");
+  assert.equal(statsUrl(view.self, "https:"), "", "this machine uses its own facts");
+  assert.equal(statsUrl(view.hosts.find((h) => h.name === "MiOS-DEV")!, "https:"), "", "its Portal does not answer");
+  assert.equal(statsUrl({ ...b550, portal: "http://b550.tail1234.ts.net:8700/" }, "https:"), "", "an https page cannot ask an http one");
+  assert.equal(statsUrl({ ...b550, portal: "http://b550.tail1234.ts.net:8700/" }, "http:"), "http://b550.tail1234.ts.net:8700/portal/home/stats");
+  assert.equal(parseStats({ object: "something.else", cpu: 4 }), null);
+  const got = parseStats({ object: STATS_OBJECT, ts: 5, cpu: 4, os: "<img src=x onerror=alert(1)>", mem_used_pct: 400, load: ["0.5", "<b>", "1.25"],
+    containers: [1, -2], cpu_ticks: [1, 2], disk_pct: 50 })!;
+  assert.deepEqual([got.cpu, got.mem_used_pct, got.load, got.containers, got.cpu_ticks, got.disk_pct], [4, undefined, ["0.5", "1.25"], null, [1, 2], 50]);
+  const card = renderMachineCard(b550, nextLive(undefined, "ok", got, 5), "", LIMITS);
+  assert.ok(card.includes("&lt;img src=x") && !card.includes("<img"), "the other machine's text is escaped");
+  assert.deepEqual([answerState(401, null), answerState(200, got), answerState(200, null), answerState(500, got), answerState(0, null)],
+    ["signin", "ok", "error", "error", "error"], "only a 401 asks to sign in; a foreign or broken answer is no figures");
+  const me = selfStats(buildView(facts()));
+  assert.equal(typeof me.failed, "number");
+});
+
+test("the Overview's sheet is all SSOT tokens: no literal sizes, no property the tokens do not define", () => {
+  const src = readFileSync(join(ROOT, "usr/lib/mios/ts/portal/mesh.ts"), "utf8").split("export function meshCss")[1];
+  const allowed = new Set(["0px", "1px", "50%", "100%"]);
+  const lits = (x: string) => [...x.matchAll(/-?(?<![\w.#-])\d*\.?\d+(?:px|%|rem|em|vh|vw|dvh|lvh|svh|ch|pt)(?![\w-])/g)].map((m) => m[0]).filter((v) => !allowed.has(v));
+  assert.deepEqual(lits(src), []);
+  assert.deepEqual(lits(src + ".x{width:30vw}"), ["30vw"], "negative: a literal brought back is found");
+  const undef = (css: string) => {
+    const defined = new Set([...css.matchAll(/(--mh-[a-z0-9-]+)\s*:/g)].map((m) => m[1]));
+    return [...new Set([...css.matchAll(/var\((--mh-[a-z0-9-]+)/g)].map((m) => m[1]))].filter((v) => !defined.has(v));
+  };
+  assert.deepEqual(undef(glassCss(undefined, STYLE) + meshCss(STYLE)), []);
+  const less = { ...STYLE };
+  delete less.desk_tile_px;
+  delete less.desk_aspect;
+  assert.deepEqual(undef(glassCss(undefined, less) + meshCss(less)).sort(), ["--mh-desk-aspect", "--mh-desk-tile"], "negative: a missing token is seen");
+  assert.match(glassCss(undefined, { ...STYLE, desk_tile_px: 480 }), /--mh-desk-tile:480px/);
+  assert.match(meshCss(STYLE), new RegExp("@container card \\(max-width:" + STYLE!.narrow_at_px + "px\\)\\{\\.mh-figs"));
+  assert.doesNotMatch(meshCss({ ...STYLE, narrow_at_px: "x" }), /@container card/);
+  assert.match(meshCss(STYLE), /\.mh-desk-view iframe\{[^}]*pointer-events:none/, "a live desktop takes no input");
+});
+
+test("both sides at the edges: this machine is never asked, thresholds without tokens, a disk at the line, the history cap", () => {
+  const view = buildView(facts(), undefined, undefined, STYLE);
+  const b550 = view.hosts.find((h) => h.name === "b550")!;
+  // This machine reads its own facts, even when it has an https Portal address like the others.
+  assert.equal(statsUrl({ ...view.self, portal: "https://mios-1.tail1234.ts.net/" }, "https:"), "");
+  assert.equal(statsUrl({ ...view.self, self: false, portal: "https://mios-1.tail1234.ts.net/" }, "https:"), "https://mios-1.tail1234.ts.net/portal/home/stats", "the same row as another machine is asked");
+  // Without (or with out-of-range) [theme.portal_style] thresholds nothing warns.
+  assert.deepEqual(limitsOf(undefined), { warn: Infinity, bad: Infinity });
+  assert.deepEqual(limitsOf({ ...STYLE, warn_at_pct: 150, bad_at_pct: -1 }), { warn: Infinity, bad: Infinity });
+  assert.deepEqual(limitsOf({ ...STYLE, warn_at_pct: 70, bad_at_pct: 80 }), { warn: 70, bad: 80 });
+  // A disk exactly at warn_at_pct is a full disk; one point under is not.
+  const at = (pct: number) => aggregate(view.hosts, { b550: answered({ cpu: 4, disk_pct: pct }) }, {}, LIMITS).disksWarn;
+  assert.deepEqual([at(LIMITS.warn), at(LIMITS.warn - 1)], [1, 0]);
+  // A NanoKVM is a desktop only with a viewer address.
+  const kvm = { ...b550, name: "kvm", kind: "device" as const };
+  assert.equal(aggregate([{ ...kvm, portal: "https://kvm.tail1234.ts.net:8443/" }], {}, {}, LIMITS).desktops, 1);
+  assert.equal(aggregate([{ ...kvm, portal: "" }], {}, {}, LIMITS).desktops, 0);
+  // A machine that is up but asks for a sign-in warns; one that answers is ok.
+  assert.match(renderMachineCard(b550, nextLive(undefined, "signin", null, 1), "", LIMITS), /<h3><span class="mh-dot warn"/);
+  assert.match(renderMachineCard(b550, answered({ cpu: 4, failed: 0 }), "", LIMITS), /<h3><span class="mh-dot ok"/);
+  // The history of one machine is bounded by [portal.home].mesh_limits[1], not a literal.
+  const keep = Number((VENDOR.portal as { home: { mesh_limits: { raw: string }[] } }).home.mesh_limits[1].raw);
+  const run = (n: number | undefined) => {
+    let l: HostLive | undefined;
+    for (let i = 0; i < 300; i++) l = nextLive(l, "ok", { cpu: 4, ts: i * 10, cpu_ticks: [i * 10, i * 100] }, i * 10, n);
+    return l!.samples.length;
+  };
+  assert.ok(keep >= 2 && keep < 299, "the vendor keeps a bounded history: " + keep);
+  assert.equal(run(keep), keep);
+  assert.equal(run(7), 7, "a changed SSOT value is what is kept");
+  for (const bad of [undefined, 1, 0, -5, 2.5, NaN]) assert.equal(run(bad), 2, "a missing or bad value keeps the two a line needs: " + bad);
+  assert.equal(keepOf(keep), keep);
+  // This machine's Usage card follows bad_at_pct, not a literal.
+  const f = facts();
+  f.probes.host.mem_used_pct = 92;
+  const usage = (style: typeof STYLE) => renderOverview(buildView(f, undefined, undefined, style));
+  assert.match(usage({ ...STYLE, warn_at_pct: 80, bad_at_pct: 91 }), /<div class="mh-meter bad"><b>Memory/);
+  assert.match(usage({ ...STYLE, warn_at_pct: 90, bad_at_pct: 95 }), /<div class="mh-meter warn"><b>Memory/);
+  assert.match(usage({ ...STYLE, warn_at_pct: 93, bad_at_pct: 99 }), /<div class="mh-meter"><b>Memory/);
+});
+
+// ---------------------------------------------------------------- wave 2: phone option heads, ultrawide grids, figures
+
+/** The mesh's figures for these totals, with no history. */
+function renderBandOf(t: Parameters<typeof renderBand>[0]): string {
+  return renderBand(t, [], LIMITS);
+}
+
+/** The body of one rule of a sheet: rule(css, ".a{") -> "x:y;z:w". */
+function rule(css: string, head: string): string {
+  const at = css.indexOf(head);
+  assert.ok(at >= 0, "no rule " + head);
+  return css.slice(at + head.length, css.indexOf("}", at));
+}
+
+test("positive: a desktop option's head wraps, so its default badge moves to the next line whole on a phone", () => {
+  const css = homeCss(760, undefined, STYLE);
+  assert.match(rule(css, ".mh-option-head{"), /display:flex;flex-wrap:wrap/);
+  assert.match(rule(css, ".mh-option-head .mh-badge{"), /flex:none;max-width:none/);
+  assert.match(rule(css, ".mh-option-head b{"), /min-width:0;overflow-wrap:anywhere/);
+  const html = renderDesktopOptions([{ id: "a", label: "guacamole-browser-remote-desktop", group: "GNOME", transport: "x", note: "", warning: "", isDefault: true, actions: [], addresses: [] }] as unknown as Parameters<typeof renderDesktopOptions>[0], "ok", "");
+  assert.match(html, /<div class="mh-option-head"><span class="mh-dot ok"[^>]*><\/span><b>guacamole-browser-remote-desktop<\/b><span class="mh-badge ok">default<\/span><\/div>/);
+});
+
+test("negative: other badges still clip their text, and the option head is not a single nowrap line", () => {
+  const css = homeCss(760, undefined, STYLE);
+  assert.match(rule(css, ".mh-badge{"), /max-width:100%;overflow:hidden;text-overflow:ellipsis/);
+  assert.doesNotMatch(rule(css, ".mh-option-head{"), /nowrap/);
+});
+
+test("positive: the Overview's grids fit their columns to the cards they hold (auto-fit, SSOT minimums)", () => {
+  const css = meshCss(STYLE);
+  assert.match(rule(css, ".mh-machines{"), /grid-template-columns:repeat\(auto-fit,minmax\(min\(100%,var\(--mh-card-min\)\),1fr\)\)/);
+  assert.match(rule(css, ".mh-desks{"), /grid-template-columns:repeat\(auto-fit,minmax\(min\(100%,var\(--mh-desk-tile\)\),1fr\)\)/);
+  assert.match(rule(css, ".mh-band{"), /grid-template-columns:repeat\(auto-fit,minmax\(min\(100%,var\(--mh-stat-min\)\),1fr\)\)/);
+});
+
+test("negative: no Overview grid leaves empty columns (auto-fill) or a literal minimum", () => {
+  const css = meshCss(STYLE);
+  assert.doesNotMatch(css, /auto-fill/);
+  assert.doesNotMatch(css, /minmax\(min\(100%,\d/);
+});
+
+test("positive: a size and its unit stay together (no-break space) and the figure wraps only between words", () => {
+  assert.equal(gb(93.9), "93.9 GB");
+  const t = { online: 2, total: 2, reporting: 2, cpus: 8, cpuAvg: 10, cpuPeak: 12, peakHost: "b550", memUsedGb: 45.4, memTotalGb: 93.9, disksWarn: 0, failed: 0, running: 1, containers: 1, desktops: 0 };
+  const html = renderBandOf(t);
+  assert.match(html, /<span class="mh-fig">45\.4 GB<small> of 93\.9 GB<\/small><\/span>/);
+  assert.match(rule(meshCss(STYLE), ".mh-fig{"), /font-variant-numeric:tabular-nums;overflow-wrap:break-word/);
+});
+
+test("negative: no plain space splits a memory figure from its unit, and figures never break inside a word", () => {
+  const html = renderBandOf({ online: 1, total: 1, reporting: 1, cpus: 4, cpuAvg: 5, cpuPeak: 5, peakHost: "a", memUsedGb: 45.4, memTotalGb: 93.9, disksWarn: 0, failed: 0, running: 0, containers: 0, desktops: 0 });
+  assert.doesNotMatch(html, /\d GB/);
+  assert.doesNotMatch(rule(meshCss(STYLE), ".mh-fig{"), /anywhere/);
+});
+
+test("positive: this machine's Usage card keeps its memory size and unit together", () => {
+  const f = facts();
+  f.probes.host.mem_used_pct = 40;
+  f.probes.host.mem_total_gb = 93.9;
+  assert.match(renderOverview(buildView(f)), /40% of 93\.9 GB/);
+});
+
+test("negative: no plain space splits the Usage card's memory size from its unit", () => {
+  const f = facts();
+  f.probes.host.mem_used_pct = 40;
+  f.probes.host.mem_total_gb = 93.9;
+  assert.doesNotMatch(renderOverview(buildView(f)), /93\.9 GB/);
+});
+
+test("positive: every history the page keeps is cut by keepOf([portal.home].mesh_limits[1]))", () => {
+  const app = readFileSync(join(ROOT, "usr/lib/mios/ts/portal/app.ts"), "utf8");
+  const cuts = app.match(/\.slice\(-[^)]*\)?\)/g) || [];
+  assert.ok(cuts.length >= 2, "the page's own and the mesh's history: " + cuts);
+  for (const c of cuts) assert.match(c, /^\.slice\(-(keep|keepOf\(s\.facts\.ssot\.home\.history_samples\))\)$/, c);
+  const calls = app.match(/nextLive\([^;]*\);/g) || [];
+  assert.equal(calls.filter((c) => !/, null, now\);$/.test(c)).length, 2, "an answer and this machine's own figures");
+  for (const call of calls) {
+    if (!/, null, now\);$/.test(call)) assert.match(call, /, (keep|keepOf\([^)]*\))\);$/, "an answer keeps the SSOT's history: " + call);
+  }
+});
+
+test("negative: no literal sample cap is left in the page or the Overview", () => {
+  for (const f of ["app.ts", "mesh.ts"]) {
+    const src = readFileSync(join(ROOT, "usr/lib/mios/ts/portal", f), "utf8");
+    assert.doesNotMatch(src, /\.slice\(-\d/, f);
+    assert.doesNotMatch(src, /SAMPLES_MAX/, f);
+  }
+});
+
+// ---------------------------------------------------------------- stale vendor mios.toml (build-time style snapshot)
+
+/** The MIOS_VENDOR_STYLE line of a bundle, parsed. */
+function snapshotOf(bundle: string): Record<string, unknown> {
+  const line = bundle.split("\n").find((l) => l.startsWith("const MIOS_VENDOR_STYLE = "));
+  assert.ok(line, "home.js declares MIOS_VENDOR_STYLE");
+  return JSON.parse(line!.slice("const MIOS_VENDOR_STYLE = ".length, -1));
+}
+
+test("home.js carries the vendor [theme.portal_style] of mios.toml as its fallback, never a hand-kept copy", () => {
+  const home = readFileSync(join(ROOT, "usr/share/mios/portal/home.js"), "utf8");
+  assert.deepEqual(snapshotOf(home), STYLE, "the snapshot is the SSOT table");
+  assert.ok(Object.keys(STYLE!).length > 20);
+  // Negative: a snapshot that drifted from mios.toml is not the build, so the bundle check fails.
+  const drifted = home.replace(/"gap_px":\d+/, '"gap_px":999');
+  assert.notEqual(drifted, home);
+  assert.notEqual(drifted, buildBundle(ROOT), "a drifted snapshot is caught by the bundle check");
+  assert.notDeepEqual(snapshotOf(drifted), STYLE);
+  assert.throws(() => vendorStyle("[theme]\nmode = \"dark\"\n"), /no \[theme.portal_style\]/, "a build without the table refuses");
+  assert.ok(vendorStylePrelude(ROOT).endsWith(";\n"));
+  assert.ok(!buildBundle(ROOT, ["facts.ts", "qr.ts", "links.ts", "styles.ts"], "").includes("MIOS_VENDOR_STYLE ="), "only home.js gets it");
+});
+
+test("withVendorStyle: a stale boot style (empty or partial) is filled key by key; a valid boot value wins", () => {
+  const vendor = STYLE!;
+  const vars = styleVars(vendor);
+  assert.equal(styleVars(withVendorStyle({}, vendor)), vars, "an empty table: every --mh-* var with the vendor value");
+  assert.equal(styleVars(withVendorStyle(undefined, vendor)), vars);
+  const partial = Object.fromEntries(Object.entries(vendor).slice(0, 5));
+  assert.deepEqual(Object.keys(withVendorStyle(partial, vendor)), Object.keys(vendor), "missing keys filled");
+  // An overlay value the page takes still wins; one it cannot take falls back.
+  const won = withVendorStyle({ gap_px: 7 }, vendor);
+  assert.equal(won.gap_px, 7);
+  assert.equal(withVendorStyle({ gap_px: -1 }, vendor).gap_px, vendor.gap_px);
+  assert.equal(withVendorStyle({ gap_px: "x;}" }, vendor).gap_px, vendor.gap_px);
+  assert.ok(homeCss(760, undefined, withVendorStyle({}, vendor)).includes("--mh-gap:"), "the sheet has the tokens");
+  // Without a build snapshot (a module loaded on its own) nothing is invented.
+  assert.deepEqual(withVendorStyle({ gap_px: 7 }), { gap_px: 7 });
+});
+
+test("the bundle's own withVendorStyle reads MIOS_VENDOR_STYLE", () => {
+  const home = readFileSync(join(ROOT, "usr/share/mios/portal/home.js"), "utf8");
+  const probe = home.replace(/\}\)\(\);\n$/, "return withVendorStyle({});\n})();\n").replace("(function () {", "return (function () {");
+  assert.deepEqual(new Function(probe)(), STYLE, "an empty boot style gets the whole vendor table");
+});
+
+test("staleStyleNotice: names the file and the missing keys; nothing when the table is whole", () => {
+  assert.deepEqual(staleStyleNotice(undefined), []);
+  assert.deepEqual(staleStyleNotice({ file: "/usr/share/mios/mios.toml", missing: [] }), []);
+  const [n] = staleStyleNotice({ file: "/usr/share/mios/mios.toml", missing: ["gap_px", "font", "a", "b", "c", "d"] });
+  assert.equal(n.tone, "warn");
+  assert.equal(n.page, "overview");
+  assert.match(n.text, /^\/usr\/share\/mios\/mios\.toml is older than this Portal: \[theme\.portal_style\] lacks gap_px, font, a, b and 2 more\./);
+  const view = stubView({ title: "MiOS", user: "u", host: "h", nav: [], phone_max_px: 760, refresh_s: 5, style_stale: { file: "/f", missing: ["gap_px"] } });
+  assert.ok(view.notices.some((x) => x.text.startsWith("/f is older")), "the boot view shows it");
+  const built = buildView(facts(), null, undefined, STYLE, { file: "/f", missing: ["gap_px"] });
+  assert.ok(built.notices.some((x) => x.text.includes("gap_px")), "and the Overview after facts");
+  assert.ok(renderOverview(built).includes("/f is older than this Portal"));
+  assert.ok(!buildView(facts(), null, undefined, STYLE).notices.some((x) => x.text.includes("older than this Portal")));
 });

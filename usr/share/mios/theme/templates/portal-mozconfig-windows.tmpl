@@ -1,0 +1,6 @@
+# AI-hint: MiOS-Portal Windows mozconfig (Surfer configs/windows/mozconfig: Surfer on win32 reads it instead of configs/linux/mozconfig); rendered by mios-dotfiles-render from mios.toml [desktop.portal.gecko] for the native Windows full lane (mios-portal-tree stage --lane full, built in MozillaBuild with mach bootstrap's clang-cl and lld-link).
+# AI-related: usr/share/mios/mios.toml, src/mios-portal/configs/lanes/full.mozconfig, src/mios-portal/configs/linux/mozconfig
+# @MIOS:desktop.portal.gecko.name@ on Windows: Gecko's own toolchain choice. configure picks lld-link itself and
+# refuses --enable-linker on WINNT ("--enable-linker is not available in this configuration"), so the Windows build
+# has no compile-only options of its own; configs/lanes/full.mozconfig applies this (empty) set.
+mios_portal_compile_options=""

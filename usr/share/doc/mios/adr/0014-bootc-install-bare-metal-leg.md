@@ -118,5 +118,5 @@ installed; host-run `--source-imgref` installs are outside that envelope
 
 - `usr/share/doc/mios/upstream/bootc.md` §Installing a bootc image
 - `.research/native-installer-bootc-prior-art-2026-10.md`
-- ADR-0005 (sovereign run-off-M), ADR-0008 (MiOS-Cat unified entry point)
+- ADR-0005 (sovereign run-off-M), ADR-0008 (MiOS-Field unified entry point)
 - Architectural Laws 3, 4, 12, 14 (`usr/share/mios/mios.toml` `[laws]`)

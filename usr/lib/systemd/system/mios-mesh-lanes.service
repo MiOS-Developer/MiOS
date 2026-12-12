@@ -12,3 +12,6 @@ ExecStart=/usr/libexec/mios/mios-mesh-lanes
 ProtectSystem=strict
 ReadWritePaths=/etc/mios
 PrivateTmp=yes
+
+# No WantedBy: started only by mios-mesh-lanes.timer (WantedBy=timers.target); never enabled on its own.
+[Install]

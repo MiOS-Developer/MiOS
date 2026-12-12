@@ -237,9 +237,10 @@ package manager; install what has a candidate, record the rest. Two traps:
   (`src/mios-rs`, `tools/native`) and install into `/opt/mios/bin` plus the
   `[build.native.categories]` layout. Do not use `miosd native-build` here (it runs
   `rustup` updates).
-- MCP venv `/usr/lib/mios/mcp/.venv` **offline** from
-  `usr/share/mios/vendored/wheels` (`mcp uvicorn openai`); tmux-mcp from the SSOT
-  asset with its `sha256` checked.
+- MCP venv `/usr/lib/mios/mcp/.venv` **offline** from the
+  `usr/share/mios/vendored/wheels-N.tar` bundles, unpacked into a temp dir first
+  (`mcp uvicorn openai`); tmux-mcp from its SSOT asset inside `bin.tar`, with its
+  `sha256` checked.
 - Agent venv `/usr/lib/mios/agents/.venv` with `-c usr/share/mios/agents/constraints.txt`.
 
 ### Step 7: tools the generated config needs

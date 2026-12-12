@@ -22,7 +22,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 import mios_credentials
 from mios_jsonsalvage import loads_lenient as _loads_lenient
 from mios_pipe.kernel.config import PROBE_VERIFY_TLS as _PROBE_VERIFY_TLS
-from mios_pipe.routing import portal_proxy
+from mios_pipe.routing import portal_proxy, portal_term
 
 log = logging.getLogger("mios-agent-pipe")
 
@@ -151,6 +151,9 @@ def _login_required(request: Any) -> bool:
 
 def _cookie_ok(conn: Any) -> bool:      # mios_signed_in: auth.TailnetSignIn has signed this request in
     return bool((getattr(conn, "scope", None) or {}).get("mios_signed_in")) or _portal_token_ok(conn.cookies.get(PORTAL_COOKIE))
+
+def _portal_term_settings() -> Optional["portal_term.Settings"]:
+    return portal_term.settings_or_none(_PORTAL_TOML)
 
 def _portal_authed(request: Request) -> bool:
     if not _login_required(request) or _cookie_ok(request):
@@ -302,28 +305,25 @@ async def _podman_ps() -> dict:
                 by_port[int(hp)] = info
     return {"port": by_port, "name": by_name}
 
-def _portal_theme_css() -> str:
+def _portal_theme_css(merged=None, edge=True) -> str:
+    """The [colors] roles as :root custom properties (portal_glass.roles_css) in a <style>, plus the [theme.edge]
+    terminal card rules unless edge=False; "" without a palette."""
     try:
-        import mios_toml
-        from mios_pipe.routing import portal_edge
-        c = mios_toml.colors()
+        from mios_pipe.routing import portal_edge, portal_glass
+        decl = portal_glass.roles_css(merged)
     except Exception:
         return ""
-    roles = {"--bg": c.get("bg"), "--fg": c.get("fg"),
-             "--panel": c.get("accent"), "--accent": c.get("cursor"),
-             "--ok": c.get("success"), "--bad": c.get("error"),
-             "--mut": c.get("subtle") or c.get("muted"),
-             "--silver": c.get("silver"), "--earth": c.get("earth"),
-             "--warn": c.get("warning") or c.get("ansi_11_bright_yellow"),
-             "--info": c.get("info") or c.get("ansi_12_bright_blue"),
-             "--ok2": c.get("ansi_10_bright_green") or c.get("success"),
-             "--rust": c.get("ansi_13_bright_magenta") or c.get("earth"),
-             "--subtle": c.get("subtle") or c.get("muted")}
-    decl = ";".join(f"{k}:{v}" for k, v in roles.items() if isinstance(v, str) and v.startswith("#"))
-    return (f"<style>:root{{{decl}}}</style>" if decl else "") + portal_edge.style_block(safe=True)
+    return (f"<style>{decl}</style>" if decl else "") + (portal_edge.style_block(safe=True) if edge else "")
+
+
+def _portal_glass_head(merged=None) -> str:
+    """What a Portal page without the home shell puts in its head (portal_glass.glass_head)."""
+    from mios_pipe.routing import portal_glass
+    return portal_glass.glass_head(merged)
 
 # The static PWA assets live in portal_assets, imported where they were defined (icon read order kept);
 # re-exported for the routes below, server.py and the tests (mios_portal.<name>).
+from mios_pipe.routing import portal_assets  # noqa: E402
 from mios_pipe.routing.portal_assets import (  # noqa: E402,F401 -- re-exported
     _PORTAL_ICON, _read_portal_asset, _PORTAL_ICON_192, _PORTAL_ICON_512,
     _PORTAL_MANIFEST, _PORTAL_SW, _PORTAL_LOGIN_HTML, _IOSTEST_HTML,
@@ -473,10 +473,17 @@ async def portal_term_ws_logic(ws: WebSocket, port: int):
                     if s.get("kind") == "terminal"}:
         await ws.close(code=1008)
         return
+
+    def connect():
+        return websockets.unix_connect(_terminal_socket(port), "ws://localhost/ws", subprotocols=["tty"],
+                                       max_size=None, open_timeout=10)
+    # ?resume= asks for a resumable terminal (portal_term); a reattach also needs this connection's Portal identity.
+    resume = portal_term.resume_of(ws)
+    if resume is not None and (term_settings := _portal_term_settings()) is not None:
+        return await portal_term.serve(ws, port, portal_term.identity(ws, PORTAL_COOKIE, _portal_token_ok), resume, connect, term_settings)
     await ws.accept(subprotocol="tty")
     try:
-        upstream = await websockets.unix_connect(_terminal_socket(port), "ws://localhost/ws", subprotocols=["tty"],
-                                                 max_size=None, open_timeout=10)
+        upstream = await connect()
     except Exception as e:
         log.warning("portal term proxy: terminal :%s connect failed -- %s", port, e)
         try:
@@ -489,11 +496,25 @@ async def portal_term_ws_logic(ws: WebSocket, port: int):
 async def portal_login_page_logic(request: Request, e: int = 0):
     if _portal_authed(request):
         return RedirectResponse("/", status_code=303)
-    err = '<div class="err">Incorrect password &mdash; try again.</div>' if e else ""
+    err = '<div class="err" role="alert">Incorrect password &mdash; try again.</div>' if e else ""
     if (getattr(request, "scope", None) or {}).get("mios_people"):
         err += '<input name="username" placeholder="Name" autocomplete="username">'
     html = _PORTAL_LOGIN_HTML.replace("{ERR}", err).replace("{OTHER}", (getattr(request, "scope", None) or {}).get("mios_offer", ""))
-    return HTMLResponse(html.replace("</head>", _portal_theme_css() + "</head>"),
+    from mios_pipe.routing import portal_glass, portal_home
+    try:
+        merged = portal_home._merged()
+        theme = portal_glass.theme_attr(merged)
+    except Exception:  # noqa: BLE001 -- the page still signs in without its SSOT look
+        merged, theme = None, "dark"
+    html = html.replace('<html lang="en">', f'<html lang="en" data-theme="{theme}">', 1)
+    try:
+        import mios_toml
+        bg = mios_toml.colors(merged).get("bg", "")
+    except Exception:  # noqa: BLE001
+        bg = ""
+    head = (f'<meta name="theme-color" content="{bg}">' if re.fullmatch(r"#[0-9A-Fa-f]{3,8}", bg or "") else "")
+    head += portal_assets.pwa_head(merged)
+    return HTMLResponse(html.replace("</head>", head + _portal_glass_head(merged) + "</head>"),
                         headers={"Cache-Control": "no-store, must-revalidate"})
 
 def _cteq(left: str, right: str) -> bool:
@@ -540,9 +561,36 @@ async def portal_swarm(request: Request) -> JSONResponse:
     the model(s) it actually serves. Calls portal_swarm_logic (same module)."""
     return await portal_swarm_logic(request)
 
+def _layered():
+    """The layered SSOT for a static asset, or None (the asset then draws from the vendor palette)."""
+    from mios_pipe.routing import portal_home
+    try:
+        return portal_home._merged()
+    except Exception:  # noqa: BLE001 -- an icon or a manifest is not worth a failed request
+        return None
+
 @portal_router.get("/portal/icon.svg")
 async def portal_icon() -> Response:
-    return Response(_PORTAL_ICON, media_type="image/svg+xml")
+    """The app icon in the [colors] palette (portal_assets.icon_svg); no secret in it, open without a sign-in."""
+    return Response(portal_assets.icon_svg(_layered(), "any"), media_type="image/svg+xml",
+                    headers={"Cache-Control": "no-cache"})
+
+@portal_router.get("/portal/icon-maskable.svg")
+async def portal_icon_maskable() -> Response:
+    """The full-bleed icon a launcher masks to its own shape (the mark inside the 80% safe zone)."""
+    return Response(portal_assets.icon_svg(_layered(), "maskable"), media_type="image/svg+xml",
+                    headers={"Cache-Control": "no-cache"})
+
+@portal_router.get("/portal/icon-monochrome.svg")
+async def portal_icon_monochrome() -> Response:
+    """The bare mark an OS tints (notification and status icons)."""
+    return Response(portal_assets.icon_svg(_layered(), "monochrome"), media_type="image/svg+xml",
+                    headers={"Cache-Control": "no-cache"})
+
+@portal_router.get("/portal/offline", response_class=HTMLResponse)
+async def portal_offline() -> Response:
+    """The page the service worker shows while the network is gone (static: no host, person or data in it)."""
+    return HTMLResponse(portal_assets.offline_html(_layered()), headers={"Cache-Control": "no-cache"})
 
 @portal_router.get("/portal/icon-192.png")
 async def portal_icon_192() -> Response:
@@ -558,7 +606,10 @@ async def portal_icon_512() -> Response:
 
 @portal_router.get("/portal/manifest.webmanifest")
 async def portal_manifest() -> Response:
-    return Response(_PORTAL_MANIFEST, media_type="application/manifest+json")
+    """The web app manifest of the layered SSOT (portal_assets.manifest), the vendor's when that cannot be read."""
+    merged = _layered()
+    body = portal_assets.manifest_json(merged) if merged is not None else _PORTAL_MANIFEST
+    return Response(body, media_type="application/manifest+json", headers={"Cache-Control": "no-cache"})
 
 @portal_router.get("/portal/xterm.js")
 async def portal_xterm_js() -> Response:
@@ -622,7 +673,18 @@ async def portal_terminal_page(port: int, request: Request):
     svc = next((s for s in _PORTAL_SERVICES if s["port"] == port and s.get("kind") == "terminal"), None)
     if not svc:
         return JSONResponse({"error": "unknown terminal"}, status_code=404)
-    return HTMLResponse(portal_proxy.render_terminal_html(port, svc["name"]),
+    try:
+        import mios_toml
+        palette = mios_toml.colors()
+    except Exception:
+        palette = {}
+    try:
+        from mios_pipe.routing import portal_glass, portal_home
+        font = portal_glass.style_tokens(portal_home._merged()).get("terminal_font_px", 0)
+    except Exception:  # noqa: BLE001 -- xterm's own size
+        font = 0
+    keepalive = portal_term.page_config(_portal_term_settings())
+    return HTMLResponse(portal_proxy.render_terminal_html(port, svc["name"], palette, _portal_glass_head(), font, keepalive),
                         headers={"Cache-Control": "no-store, must-revalidate"})
 
 @portal_router.get("/portal/search")
@@ -837,4 +899,5 @@ async def portal_v1_chat_page(request: Request):
     fg = str(_pcfg("colors", "fg") or "#E7DFD3")
     bg = str(_pcfg("colors", "bg") or "#282262")
     cursor = str(_pcfg("colors", "cursor") or "#F35C15")
-    return HTMLResponse(portal_proxy.render_v1_chat_html(fg, bg, cursor, str(_pcfg("owui", "model_id") or "")))
+    return HTMLResponse(portal_proxy.render_v1_chat_html(fg, bg, cursor, str(_pcfg("owui", "model_id") or ""),
+                                                      _portal_glass_head()))

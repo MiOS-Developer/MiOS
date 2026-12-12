@@ -336,24 +336,9 @@ unset _v
 export MIOS_IDENTITY_USERNAME MIOS_IDENTITY_HOSTNAME MIOS_AI_MODEL MIOS_AI_EMBED_MODEL \
        MIOS_AUTH_PASSWORD_POLICY
 
-# D0: the image bakes the operator's own password and nothing else. `mios-credential bake-hash`
-# resolves it -- a MIOS_USER_PASSWORD_HASH the caller exports, or [identity].default_password in
-# the operator's mios.html tier -- and refuses a vendor/host default, the retired literal and a
-# missing credential. No prompt, no fallback, and nothing is written to /etc/mios/secrets.env.
-_cred_cli=""
-for cand in "${MIOS_REPO:-}/usr/libexec/mios/mios-credential" /usr/libexec/mios/mios-credential; do
-    if [[ -r "$cand" ]]; then _cred_cli="$cand"; break; fi
-done
-[[ -n "$_cred_cli" ]] || _fail "mios-credential not found -- cannot resolve the operator's image password (D0)"
-_cred_vendor=""
-if [[ -n "${MIOS_REPO:-}" && -r "$MIOS_REPO/usr/share/mios/mios.toml" ]]; then
-    _cred_vendor="$MIOS_REPO/usr/share/mios/mios.toml"
-fi
-MIOS_USER_PASSWORD_HASH="$(MIOS_VENDOR_TOML="$_cred_vendor" python3 "$_cred_cli" bake-hash)" \
-    || _fail "no operator password for the image (D0): set your own password in mios.html, then re-run mios build"
-unset _cred_cli _cred_vendor
-_log "image password: the operator's own credential (D0)"
-export MIOS_USER_PASSWORD_HASH
+# The image bakes no password: the owner's account is made at runtime with a locked password and
+# takes its password from the shared login database on the first join (mios-owner-password).
+unset MIOS_USER_PASSWORD_HASH MIOS_PASSWORD_HASH
 
 sudo install -d -m 0755 /etc/mios
 {
@@ -426,13 +411,12 @@ rm -rf "$BUILD_CTX/.staged-portal"
 bash "$BUILD_CTX/tools/stage-portal.sh" 2>&1 | tee -a "$LOG_FILE" || _fail "the Portal browser could not be staged -- see $LOG_FILE"
 
 _log "starting podman build at $BUILD_CTX"
-_log "  podman build --secret id=mios_user_password_hash -t localhost/mios:latest -f Containerfile $BUILD_CTX"
+_log "  podman build -t localhost/mios:latest -f Containerfile $BUILD_CTX"
 
-# The hash reaches the bake only as the Containerfile's build secret, from a private 0600 file
+# Secrets reach the bake only as the Containerfile's build secrets, from private 0600 files
 # (sudo drops the environment): never a build argument, a command line or a log line.
 _secret_dir="$(mktemp -d)"
 trap 'rm -rf "$_secret_dir" "$BUILD_CTX/.staged-portal"' EXIT
-( umask 077; printf '%s' "$MIOS_USER_PASSWORD_HASH" > "$_secret_dir/mios_user_password_hash" )
 # A caller's GitHub token reaches the bake the same way, as the optional mios_github_token secret
 # (scurl authenticates api.github.com with it). Without one the bake's API calls stay anonymous and
 # share the build host's 60-requests-per-hour limit.
@@ -450,7 +434,6 @@ python3 "$BUILD_CTX/usr/lib/mios/mios_access.py" image > "$_secret_dir/mios_peop
 [[ ! -s "$_secret_dir/mios_people" ]] || _gh_secret+=(--secret "id=mios_people,src=$_secret_dir/mios_people")
 if cd "$BUILD_CTX" && sudo podman build \
         --network=host \
-        --secret "id=mios_user_password_hash,src=$_secret_dir/mios_user_password_hash" \
         "${_gh_secret[@]}" \
         --secret "id=mios_rpm_signing_key,src=$MIOS_RPM_SIGNING_KEY_FILE" \
         --build-arg "BASE_IMAGE=$_base_image" \

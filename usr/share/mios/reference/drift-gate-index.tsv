@@ -104,7 +104,7 @@
 103	check_soft_mode_not_committed	no soft-mode override committed in CI/build pipeline
 104	check_ssot_lint_equivalence	97-ssot-lint (native mios-ssot-lint) passes on the tree and names a planted orphan placeholder
 105	check_gate_index	gate index in sync with main registration
-106	check_oci_archive_path	oci-archive producer and consumer paths match
+106	check_oci_archive_path	oci-archive producers and consumer resolve [field.data_partition].image_archive
 107	check_replaceme_mount_substitution	no Justfile BIB recipe mounts a format recipe or a placeholder raw; miosd artifact-build renders credentials
 108	check_kickstart_shell_syntax	embedded kickstart %post shell syntax verified clean with bash -n
 109	check_bib_rootfs_label_policy	BIB recipes enforce valid

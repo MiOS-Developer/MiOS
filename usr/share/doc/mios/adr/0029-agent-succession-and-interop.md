@@ -3,7 +3,7 @@
 ---
 adr: 0029
 title: Agent succession and interop -- a coordinator lease over the MiOS-MCP relay, mapped to A2A, MCP tasks, OpenAI handoffs and OpenTelemetry GenAI
-status: proposed
+status: accepted
 date: 2026-10-09
 deciders: [operator, ai-pair]
 tags: [agents, mcp, relay, a2a, openai, lease, succession, tmux, translation, interop]

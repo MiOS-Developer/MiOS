@@ -1,0 +1,35 @@
+# AI-hint: Runs `k3s agent` on a node whose [k3s.cluster].role is "agent", joining the one embedded-etcd cluster over the tailnet as a worker (ADR-0031); the marker mios-k3s-cluster-config writes for that role is its only switch, and the same marker keeps the k3s server units off.
+# AI-related: usr/libexec/mios/mios-k3s-cluster-config, usr/lib/systemd/system/mios-k3s-cluster-config.service, usr/lib/systemd/system/k3s.service, usr/share/containers/systemd/mios-k3s.container
+# AI-doc: usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md
+[Unit]
+Description=Lightweight Kubernetes agent (K3s)
+Documentation=https://k3s.io
+Wants=network-online.target mios-k3s-cluster-config.service
+# The server units share /var/lib/rancher/k3s; the same marker conditions them off.
+After=network-online.target mios-k3s-cluster-config.service mios-k3s.service k3s.service
+# Written by mios-k3s-cluster-config only for [k3s.cluster].role = "agent".
+ConditionPathExists=/etc/rancher/k3s/mios-agent-role
+
+[Service]
+Type=notify
+EnvironmentFile=-/etc/default/%N
+EnvironmentFile=-/etc/sysconfig/%N
+EnvironmentFile=-/etc/systemd/system/k3s-agent.service.env
+KillMode=process
+Delegate=yes
+LimitNOFILE=1048576
+LimitNPROC=infinity
+LimitCORE=infinity
+TasksMax=infinity
+TimeoutStartSec=0
+Restart=always
+RestartSec=5s
+ExecStartPre=-/sbin/modprobe br_netfilter
+ExecStartPre=-/sbin/modprobe overlay
+ExecStartPre=/usr/libexec/mios/mios-k3s-cluster-config
+# server, token-file, flannel-iface and node-ip come from the config.yaml.d drop-in
+# ([k3s.cluster] + [k3s].node_ip). /usr/bin/k3s: see k3s.service.
+ExecStart=/usr/bin/k3s agent
+
+[Install]
+WantedBy=multi-user.target

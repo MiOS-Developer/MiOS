@@ -1,0 +1,25 @@
+--- a/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py
++++ b/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py
+@@ -240,13 +240,19 @@
+ function store(k,v){try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v);}catch(e){return null;}}
+ // Measure the fullscreen canvas, not documentElement.clientHeight (which can omit iOS safe areas).
+ // The iframe is out of flow, so its negotiated size cannot resize the viewport we measure.
+-var fitMode="fit";
++var fitMode="fit",lastOrientation=0;
+ function size(){raf=0;var w=viewport.clientWidth||window.innerWidth,h=viewport.clientHeight||window.innerHeight;
++  if(w<1||h<1)return;
++  var orientation=w>h?1:(h>w?-1:lastOrientation);
++  // A soft keyboard must not trigger a desktop orientation change.
+   if(document.activeElement===$("kbd")&&w===lastW&&h<lastH)return;
+-  lastW=w;lastH=h;
++  // Cover zoom from one orientation can crop most of the opposite view.
++  // Refitting is safe while the guest's old framebuffer is still visible.
++  if(lastOrientation&&orientation!==lastOrientation)fitMode="fit";
++  lastOrientation=orientation;lastW=w;lastH=h;
+   var dpr=window.devicePixelRatio||1,canFill=remoteW>0&&remoteH>0,
+     fill=fitMode==="fill"&&canFill,r=fill?coverFit(w,h,dpr,cfg.maxW,cfg.maxH,remoteW,remoteH):fit(w,h,dpr,cfg.maxW,cfg.maxH),
+-    key=w+"x"+h+"@"+r.width+"x"+r.height+"@"+remoteW+"x"+remoteH+"@"+fill;
++    key=w+"x"+h+"@"+r.width+"x"+r.height+"@"+remoteW+"x"+remoteH+"@"+fill+"@"+dpr;
+   var fitButton=$("fitmode");fitButton.disabled=!canFill;
+   fitButton.setAttribute("aria-pressed",String(fitMode==="fill"));
+   fitButton.textContent=fitMode==="fill"?"Show whole desktop":"Fill screen";

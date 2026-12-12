@@ -158,10 +158,13 @@ impl Egress {
 fn degrade_open(ctx: &DriftCtx) -> Audit {
     let egress = Egress::new()?;
     let subjects = firstboot_subjects(ctx)?;
-    let mut errors = Vec::new();
+    let (mut examined, mut errors) = (0, Vec::new());
     for path in &subjects {
         match std::fs::read(ctx.root.join(path)) {
+            // A zero-byte script holds no egress call to judge: not a subject.
+            Ok(bytes) if bytes.is_empty() => {}
             Ok(bytes) => {
+                examined += 1;
                 for (number, text) in egress.scan(&String::from_utf8_lossy(&bytes)) {
                     errors.push(format!("{path}:{number}: does not degrade open (Law 12): egress call runs under active set -e with no fallback -- {text}; add '|| true'/'|| return', test it in an 'if', or drop errexit around it"));
                 }
@@ -170,7 +173,7 @@ fn degrade_open(ctx: &DriftCtx) -> Audit {
         }
     }
     audit::finish(
-        subjects.len(),
+        examined,
         errors,
         "firstboot scripts whose egress calls all degrade open (Law 12)",
     )
@@ -423,5 +426,38 @@ mod tests {
             assert!(greenboot(&tracked).is_ok());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod empty_subject_tests {
+    use super::*;
+    use std::path::Path;
+
+    fn put(root: &Path, rel: &str, body: &str) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+
+    fn passes(check: &dyn Check, root: &Path) -> bool {
+        matches!(
+            check.run(&DriftCtx::new(root.into(), false)),
+            Verdict::Pass(_)
+        )
+    }
+
+    #[test]
+    fn zero_byte_firstboot_scripts_are_not_subjects() {
+        let temp = tempfile::tempdir().unwrap();
+        put(temp.path(), "usr/libexec/mios/mios-firstboot", "");
+        put(temp.path(), "automation/firstboot/a.sh", "");
+        assert!(!passes(&FirstbootDegradeOpenCheck, temp.path()));
+        put(
+            temp.path(),
+            "automation/firstboot/a.sh",
+            "set -e\ncurl -f x || true\n",
+        );
+        assert!(passes(&FirstbootDegradeOpenCheck, temp.path()));
     }
 }

@@ -1,3 +1,5 @@
+# AI-hint: Oneshot that refreshes the root-signed lease for the one admitted shared native inference pool (mios-gen distributed-inference shared-proof --apply), only on a host with a shared binding.
+# AI-related: mios-shared-inference-proof.timer, mios-llm-distributed.service
 [Unit]
 Description=MiOS root-signed current shared native inference lease
 After=network-online.target mios-llm-distributed.service

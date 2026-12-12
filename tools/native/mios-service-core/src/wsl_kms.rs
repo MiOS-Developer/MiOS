@@ -166,6 +166,9 @@ fn abs_plain(p: &str) -> bool {
             .all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
+/// The SSOT key the vkms card's device alias is read from: the default hardware profile's device.
+pub const DEVICE_ALIAS_KEY: &str = "desktop.hyprland.hardware_profiles.igpu.device";
+
 impl Config {
     /// None when the SSOT declares no [wsl2.kernel] (nothing is known, nothing is claimed).
     pub fn from_ssot(data: &Value) -> Result<Option<Self>, String> {
@@ -243,7 +246,12 @@ impl Config {
             build_lock: s(t, "build_lock")?,
             lock_retry_seconds: int(t, "lock_retry_seconds", 5, 3600)? as u64,
             jobs: int(t, "jobs", 0, 1024)? as u32,
-            device_alias: s(t, "device_alias")?,
+            // The name the card gets is the device the default hardware profile opens: one
+            // declaration, [desktop.hyprland.hardware_profiles.igpu].device, not a copy here.
+            device_alias: at(data, DEVICE_ALIAS_KEY)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| format!("[{DEVICE_ALIAS_KEY}] (the vkms card's name) must be a string"))?,
             udev_rule: s(t, "udev_rule")?,
             load_unit: s(t, "load_unit")?,
             desktop_unit: s(t, "desktop_unit")?,
@@ -336,12 +344,13 @@ impl Config {
             ("device_alias", &self.device_alias),
         ] {
             if !abs_plain(v) {
-                return Err(format!("[{ctx}].{k} {v:?} must be a plain absolute path"));
+                let k = if k == "device_alias" { format!("[{DEVICE_ALIAS_KEY}]") } else { format!("[{ctx}].{k}") };
+                return Err(format!("{k} {v:?} must be a plain absolute path"));
             }
         }
         if !self.device_alias.starts_with("/dev/dri/") || !self.udev_rule.ends_with(".rules") {
             return Err(format!(
-                "[{ctx}]: device_alias must sit under /dev/dri/ and udev_rule must be a .rules file"
+                "[{DEVICE_ALIAS_KEY}] must sit under /dev/dri/ and [{ctx}].udev_rule must be a .rules file"
             ));
         }
         let lock_ok = self
@@ -767,13 +776,14 @@ store_dir = "/var/lib/mios/wsl-kernel"
 build_lock = "~/.cache/mios-fleet-build.lock"
 lock_retry_seconds = 120
 jobs = 0
-device_alias = "/dev/dri/igpu"
 udev_rule = "/run/udev/rules.d/71-mios-wsl-kms.rules"
 load_unit = "mios-wsl-kms.service"
 desktop_unit = "mios-wsl-desktop.service"
 windows_dir = "MiOS/wsl-kernel"
 [wsl2.kernel.module_params]
 vkms = ["enable_cursor=1"]
+[desktop.hyprland.hardware_profiles.igpu]
+device = "/dev/dri/igpu"
 "#;
 
     fn cfg() -> Config {

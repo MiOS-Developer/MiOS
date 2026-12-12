@@ -1,3 +1,6 @@
+// AI-hint: Two-sided integration tests for [k3s].node_ip projected into the mios-k3s Quadlet's k3s server --node-ip by mios-gen pod-quadlets (ADR-0031).
+// AI-doc: usr/share/doc/mios/manual/tools.md
+// AI-related: tools/native/mios-gen/src/pod_quadlets.rs, usr/share/mios/mios.toml, tests/fixtures/k3s/node-ip-flag.go
 // Exercise the real compiled generator, not a mocked projector or a live host.
 use std::process::Command;
 

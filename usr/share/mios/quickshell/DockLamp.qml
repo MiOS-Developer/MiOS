@@ -30,6 +30,9 @@ Singleton {
     property var customPinned: null
     property var starredApps: []
     property bool reorderMode: false
+    // Rearranging ends by itself: a long press on a touch screen or over remote desktop can start it unnoticed.
+    function touchReorder() { if (lamp.reorderMode) reorderIdle.restart() }
+    property Timer reorderIdle: Timer { interval: DockConfig.reorderIdleMs; running: lamp.reorderMode; onTriggered: lamp.reorderMode = false }
     property int prefsWriteCount: 0
     property string queuedPrefsJson: ""
 
@@ -146,6 +149,7 @@ Singleton {
     }
 
     function unpinApp(entryOrId, defaultPinned) {
+        lamp.touchReorder()
         const c = canonAppId(entryOrId)
         if (!c) return false
         const list = effectivePinned(defaultPinned).filter(id => id.toLowerCase() !== c.toLowerCase())
@@ -164,6 +168,7 @@ Singleton {
     }
 
     function movePin(entryOrId, delta, defaultPinned) {
+        lamp.touchReorder()
         const c = canonAppId(entryOrId)
         if (!c || !delta) return false
         const list = effectivePinned(defaultPinned).slice()

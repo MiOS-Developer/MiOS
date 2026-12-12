@@ -1,4 +1,4 @@
-<!-- AI-hint: Operator guide for the remote desktop transports per desktop session type: the [remote.sessions] map (MiOS/Hyprland -> RDP live or VNC, GNOME -> the GRD remote login on [ports].rdp, MiOS-Tmux -> SSH or ttyd), the VNC transport into the live Hyprland session on a headless output (mios-vnc.service, PAM over TLS, tailnet-only firewall), and how headless Hyprland and headless GNOME behave inside the MiOS-DEV WSL guest. -->
+<!-- AI-hint: Operator guide for the remote desktop transports per desktop session type: the [remote.sessions] map (MiOS/Hyprland -> RDP live or VNC, GNOME -> the GRD remote login on [ports].rdp, MiOS-Tmux -> SSH or ttyd), the desktop of one's own a remote connection gets (mios-desktop-session@.service), what opens where in it, the shared live screen, the VNC transport (PAM over TLS, tailnet-only firewall), and how headless Hyprland and headless GNOME behave inside the MiOS-DEV WSL guest. -->
 <!-- AI-related: usr/share/mios/mios.toml, tools/native/mios-gen/src/remote_desktop.rs, usr/lib/systemd/user/mios-vnc.service, usr/lib/systemd/system/mios-vnc-firewall.service, usr/lib/pam.d/wayvnc, usr/libexec/mios/mios-rdp, tests/test-remote-desktop.py -->
 
 # Remote desktop transports
@@ -137,28 +137,74 @@ Guacamole's `gnome@<this host>` connection reads the same keys server-side
 (`credentials_scope = "host"`), so the browser path asks for nothing; a peer's
 `gnome@<peer>` connection asks, because each host generates its own.
 
-## VNC into the MiOS session
+## A desktop of your own
 
-`mios-vnc.service` is a user unit pulled in by `mios-desktop.target`, so it runs
-whenever the operator's Hyprland session runs. It:
+A remote connection does not show the screen of the machine. It starts a MiOS
+desktop without a screen, or comes back to the one you left, and the desktop at
+the screen goes on as it is: no display is added to it, and no pointer, keyboard,
+lock or window of yours reaches it. Input devices of the machine (its mouse, a
+NanoKVM) act on the real screen only.
 
-1. Finds the live Hyprland session (newest instance with a live lock-file PID,
-   never a nested one).
-2. In `mode = "virtual"` (the default), creates the headless output
-   `virtual_output` (`HEADLESS-MIOS-VNC`) at `virtual_mode`, with its default
-   workspace `virtual_workspace`. The output exists without any monitor, so a
-   Blade with no display attached still serves a full desktop. In
-   `mode = "mirror"` it shares `output`, or the focused output.
-3. Generates the TLS material once under `$XDG_STATE_HOME/mios/vnc` (directory
+| You connect with | You get |
+|---|---|
+| VNC on `[ports].vnc`, RDP on `[ports].rdp`, the Portal's and Guacamole's **MiOS** | your own desktop, in the size of your window |
+| VNC on `[ports].vnc_live`, Guacamole's **MiOS, the shared screen** | the screen of the machine, as it is: to help somebody or to look |
+| Moonlight (Sunshine) | the screen of the machine: games use its graphics card, and Sunshine's input devices belong to the machine |
+
+Both kinds of VNC and RDP connection sign in the same way and are reachable from
+the same places. `[remote.vnc].mode = "mirror"` and `[remote.rdp].mode =
+"mirror"` make the shared screen the default again.
+
+**What runs where.** The desktop (`mios-desktop-session@remote.service`) has its
+own compositor, display, pointer, keyboard, clipboard, notifications, lock
+screen, sound (heard by RDP clients) and D-Bus, and its own tmux-os sessions.
+Your files, settings and installed programs are the same. So:
+
+- Files, terminals, MiOS Settings and the MiOS Portal open in the desktop you
+  start them in. The Portal keeps a second profile there (`~/.mios-portal-remote`)
+  and asks you to sign in once.
+- A browser opens each of its profiles once. While it runs at the screen, start
+  it in the remote desktop with another profile (`about:profiles`); Chromium and its
+  relatives open their window at the screen otherwise.
+- Steam, and other programs that run once per person, stay where they run.
+- Passwords are the same keyring; it asks for its password in each desktop.
+  `ssh` asks for a key's password in the terminal, not through the agent of the screen.
+- In a terminal, `sudo` asks for your password there. A program that asks for it in
+  a window asks at the screen of the machine.
+- `systemctl --user` talks to the machine's services. In a terminal of the
+  remote desktop, start it with `XDG_RUNTIME_DIR=/run/user/$UID`.
+- The 3D room, touch and pen devices, and game controllers belong to the screen.
+  Touch on an RDP client works as a pointer.
+
+**Several clients** of the same person share one remote desktop; its display has
+the size of the one that changed it last. VNC and RDP reach the same one.
+
+**Cost.** An empty desktop takes about 600 MB of memory. Nothing starts before a
+client has signed in, its display is off while no client is connected (it then
+uses about a sixth of one processor core), and it gets less processor time than
+the desktop at the screen. It does not start below
+`min_available_mb` of free memory. It ends by itself after `end_unused_min`
+minutes without a client, or `end_empty_min` without one and without an open
+window (`[desktop.nested.targets.headless]`). Log out in its power menu to end it
+now.
+
+**Where it runs.** It needs no monitor and nobody signed in at the machine. It
+draws on the first graphics device it can open; without one it cannot start. A
+WSL guest has no screen at all: its one MiOS session serves both kinds of
+connection.
+
+## VNC
+
+`mios-vnc.service` (your own desktop) and `mios-vnc-live.service` (the shared
+screen) are user units. Each:
+
+1. Generates the TLS material once under `$XDG_STATE_HOME/mios/vnc` (directory
    0700, files 0600): a self-signed host certificate and key for VeNCrypt X.509
    TLS. Nothing is baked into the image.
-4. Renders the wayvnc config into `$XDG_RUNTIME_DIR/mios-vnc/wayvnc.config`
-   (0600) and runs wayvnc on `listen_address:[ports].vnc`.
-
-Stopping the unit removes the headless output, unless `keep_virtual_output` is
-set. A Hyprland config reload drops runtime monitor rules. The output then
-follows the projection's catch-all rule (Hyprland's default headless size)
-until `mios-vnc.service` restarts.
+2. Renders the wayvnc config into `$XDG_RUNTIME_DIR/mios-vnc*/wayvnc.config`
+   (0600) and runs wayvnc on `listen_address` and its port, attached to nothing.
+3. Attaches it when the first client has signed in, and detaches it when the
+   last one left.
 
 **Authentication** is never optional. `auth = "pam"` is the only mode:
 `enable_auth` and `enable_pam` are always set, and the PAM service is
@@ -172,8 +218,8 @@ or the PAM service file is missing.
 firewalld service `mios-vnc` on every boot:
 
 - It first scrubs every zone of the service, of rich rules naming it, and of any
-  plain `[ports].vnc/tcp` opening.
-- It then opens the port only on the zone that holds
+  plain opening of its ports (`[ports].vnc` and, while `share_live` is on, `vnc_live`).
+- It then opens them only on the zone that holds
   `[remote.rdp].tailscale_interface`. If that interface has no dedicated zone,
   it adds source rich rules for `[remote.rdp].tailscale_cidrs` instead. The port
   is never opened plainly in the default or public zone.
@@ -183,12 +229,9 @@ firewalld service `mios-vnc` on every boot:
 
 With `enabled = false` the port is closed everywhere.
 
-The only security type offered is VeNCrypt X509Plain: a TLS handshake with the
-host certificate, then the username and password inside it. Clients must
-support VeNCrypt: TigerVNC, Remmina, or Guacamole's VNC protocol. RSA-AES
-(RealVNC's RA2) is not offered, because the shipped wayvnc build refuses every
-RSA key it is given and then stops listening. Connect to
-`<host>:<[ports].vnc>` over the tailnet.
+Clients sign in through VeNCrypt X509Plain: a TLS handshake with the host
+certificate, then the username and password inside it (TigerVNC, Remmina,
+Guacamole's VNC protocol). Connect to `<host>:<[ports].vnc>` over the tailnet.
 
 ## MiOS-DEV: what runs inside the WSL guest
 
@@ -270,7 +313,9 @@ upstream compositor and the whole MiOS session exactly as a Blade runs them.
 |---|---|
 | `[ports].vnc` | VNC listener port (desktop band, after `open_terminal`) |
 | `[remote.vnc].enabled` | the VNC transport and its firewall opening |
-| `[remote.vnc].mode`, `virtual_output`, `virtual_mode`, `virtual_position`, `virtual_workspace`, `output`, `keep_virtual_output` | which output is shared |
+| `[remote.vnc].mode`, `share_live`, `output` | your own desktop or the live screen, and which live screen |
+| `[ports].vnc_live` | VNC into the live screen |
+| `[desktop.nested.targets.headless]` | the desktop without a screen: size, programs, memory, when it ends |
 | `[remote.vnc].listen_address`, `max_fps`, `keyboard_layout`, `capture_dmabuf`, `wayvnc_binary` | wayvnc runtime |
 | `[remote.vnc].auth`, `cert_dir`, `cert_days` | authentication and generated TLS material |
 | `[remote.vnc].allow_tailscale`, `allow_lan`, `allow_hosting_gateway` | who the firewall admits |

@@ -34,6 +34,7 @@ Volume=/:/workspaces/MiOS:rslave
 WantedBy=default.target
 
 [Service]
+CPUQuota=400%
 CPUWeight=50
 Delegate=yes
 ExecCondition=/usr/bin/miosd ide allowed

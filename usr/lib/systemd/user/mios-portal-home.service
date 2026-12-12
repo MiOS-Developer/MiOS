@@ -1,0 +1,16 @@
+# AI-hint: Opens the MiOS Portal home when the desktop session starts ([desktop.portal].start_on_login), so a MiOS desktop signs in to a full Portal session, like MiOS-Xbox images boot Xbox mode into the Portal home. One-shot: the Portal belongs to the session, not to this unit, and a second start only focuses the open window.
+# AI-related: /usr/bin/mios-portal (--login), mios.toml [desktop.portal] [windows.xbox.portal_home], usr/share/mios/windows/portal/Register-MiOSPortalHome.ps1
+[Unit]
+Description=MiOS Portal session at sign-in
+PartOf=mios-desktop.target
+After=graphical-session.target mios-shell.service
+Requisite=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/bin/hyprctl -q version
+ExecStart=/usr/bin/mios-portal --login
+TimeoutStartSec=30
+
+[Install]
+WantedBy=mios-desktop.target

@@ -45,7 +45,9 @@ impl Check for VLLMNameCanonicalCheck {
                     }
                     let bytes =
                         std::fs::read(ctx.root.join(&path)).map_err(|e| format!("{path}: {e}"))?;
-                    if bytes.contains(&0) {
+                    // A zero-byte file holds nothing to scan: it is not a
+                    // subject, so an all-empty tree reaches finish() with 0.
+                    if bytes.is_empty() || bytes.contains(&0) {
                         continue;
                     }
                     let Ok(text) = std::str::from_utf8(&bytes) else {
@@ -1317,5 +1319,122 @@ AI_HINT_TXT_RE = re.compile(r"AI-hint:\s*(.+?)\s*(?:-->)?\s*$", re.I)
         write(root, CAPS, r#"{"data":[]}"#)?;
         assert!(capabilities(&ctx).is_err_and(|e| e.contains("no subjects examined")));
         Ok(())
+    }
+
+    // The registered checks, not only their helpers: each fixture is a Pass
+    // and each planted defect a Fail through `Check::run`, so a check whose
+    // run() stopped calling its audit cannot keep these tests green.
+
+    fn run_verdict(check: &dyn Check, root: &Path) -> Verdict {
+        check.run(&DriftCtx::new(root.into(), false))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hint_coverage_check_passes_under_the_ceiling_and_fails_a_planted_untagged_file() -> Outcome {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        write(root, SSOT, HINT_POLICY)?;
+        write(root, TAGGER, TAGGER_FIXTURE)?;
+        write(root, "a.sh", "#!/bin/sh\n# AI-hint: tagged script\n")?;
+        write(root, "prompt.md", "header-free prompt\n")?;
+        let verdict = run_verdict(&HintCoverageCheck, root);
+        assert!(
+            matches!(verdict, Verdict::Pass(ref t) if t.contains("1 of 2 taggable")),
+            "{verdict:?}"
+        );
+        write(root, "planted.md", "another header-free doc\n")?;
+        let verdict = run_verdict(&HintCoverageCheck, root);
+        assert!(
+            matches!(verdict, Verdict::Fail(ref t) if t.contains("planted.md:1:")
+                && t.contains("2 untagged > [ai_tag].max_untagged 1")),
+            "{verdict:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn structured_check_passes_a_served_lane_and_fails_a_planted_missing_reference() -> Outcome {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        write(root, SSOT, &structured_ssot())?;
+        write(
+            root,
+            "usr/share/containers/systemd/light.container",
+            "[Container]\nExec=--listen 0.0.0.0:${MIOS_PORTS_LLM_LIGHT}\n",
+        )?;
+        write(
+            root,
+            "usr/share/mios/ai/v1/tools.json",
+            r#"{"data":[{"name":"t","chat_completions":"/usr/lib/mios/tools/t.json"}]}"#,
+        )?;
+        write(root, "usr/lib/mios/tools/t.json", "{}")?;
+        let verdict = run_verdict(&StructuredAIManifestCheck, root);
+        assert!(
+            matches!(verdict, Verdict::Pass(ref t) if t.contains("1 localhost lane(s)")),
+            "{verdict:?}"
+        );
+        fs::remove_file(root.join("usr/lib/mios/tools/t.json"))?;
+        let verdict = run_verdict(&StructuredAIManifestCheck, root);
+        assert!(
+            matches!(verdict, Verdict::Fail(ref t) if t.contains("/usr/lib/mios/tools/t.json is missing")),
+            "{verdict:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn capability_manifest_check_passes_a_matching_projection_and_fails_a_planted_tier_drift(
+    ) -> Outcome {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        write(root, SSOT, CAPS_SSOT)?;
+        write(
+            root,
+            &format!("{SKILLS}/flow.json"),
+            r#"{"name":"flow","body":{"steps":[{"verb":"alpha"}]}}"#,
+        )?;
+        write(root, CAPS, &committed("write", r#"["linux"]"#))?;
+        let verdict = run_verdict(&CapabilityManifestCheck, root);
+        assert!(
+            matches!(verdict, Verdict::Pass(ref t) if t.contains("3 SSOT capabilities")),
+            "{verdict:?}"
+        );
+        write(root, CAPS, &committed("read", r#"["linux"]"#))?;
+        let verdict = run_verdict(&CapabilityManifestCheck, root);
+        assert!(
+            matches!(verdict, Verdict::Fail(ref t) if t.contains("~ verb:alpha tier \"read\" -> \"write\"")),
+            "{verdict:?}"
+        );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod empty_subject_tests {
+    use super::*;
+    use std::path::Path;
+
+    fn put(root: &Path, rel: &str, body: &str) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+
+    fn passes(check: &dyn Check, root: &Path) -> bool {
+        matches!(
+            check.run(&DriftCtx::new(root.into(), false)),
+            Verdict::Pass(_)
+        )
+    }
+
+    #[test]
+    fn zero_byte_files_are_not_scanned_subjects() {
+        let temp = tempfile::tempdir().unwrap();
+        put(temp.path(), "automation/10-a.sh", "");
+        put(temp.path(), "usr/lib/mios/b.sh", "");
+        assert!(!passes(&VLLMNameCanonicalCheck, temp.path()));
+        put(temp.path(), "usr/lib/mios/b.sh", "echo ok\n");
+        assert!(passes(&VLLMNameCanonicalCheck, temp.path()));
     }
 }

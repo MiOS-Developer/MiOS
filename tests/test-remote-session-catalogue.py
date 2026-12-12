@@ -140,8 +140,12 @@ check('the ide entry offers only web apps, on every MiOS host role and never a W
       and not set(web['roles']) & {'windows'}, ide)
 check('web apps are the availability report\'s ([remote.sessions].web_apps -> [remote.transports])',
       set(at('remote.sessions.web_apps') or []) == WEB_APPS and all(at(f'remote.transports.{w}') for w in WEB_APPS))
+# The transport names the IDE's unit by reference ([ide].unit, declared once); compared as resolved.
+sys.path.insert(0, str(ROOT / 'usr/lib/mios'))
+import mios_toml  # noqa: E402
 check('the IDE is the ide-container\'s code-server: [units].code_server, [ports].code_server, its serve route',
-      server.get('unit') == at('units.code_server') and server.get('port') == web.get('port') == 'code_server'
+      server.get('unit') == '${MIOS_IDE_UNIT}'
+      and mios_toml.expand_refs(DOC, server.get('unit')) == at('units.code_server') == at('ide.unit') and server.get('port') == web.get('port') == 'code_server'
       and route.get('upstream') == 'code_server' and route.get('proto') == 'https', (server, web.get('route')))
 check('the phone client command places the URL and names no credential',
       '{url}' in web.get('client_command', '') and web.get('client_label')

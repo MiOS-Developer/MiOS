@@ -1,3 +1,5 @@
+# AI-hint: Proof-gated native distributed llama.cpp server: shared-prepare admits this host's pool (root, ExecStartPre), then mios-gen distributed-inference serve runs the OpenAI-compatible endpoint as the operator account over llama-rpc-server workers.
+# AI-related: usr/share/mios/llamacpp/native/README.md, llama-rpc-server.service, mios-operator-identity.service, mios-shared-inference-proof.service
 [Unit]
 Description='MiOS' proof-gated native distributed OpenAI inference
 Documentation=file:///usr/share/mios/llamacpp/native/README.md

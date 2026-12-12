@@ -3,7 +3,7 @@
 ---
 adr: 0028
 title: One canonical task list, tasks.jsonl, with TASKS.md as its rendered view and operator overrides
-status: proposed
+status: accepted
 date: 2026-10-03
 deciders: [operator, ai-pair]
 tags: [tasks, backlog, ssot, openai-strict-schema, generated-views, overrides, dev-loop]

@@ -158,7 +158,7 @@ DONE vs PLANNED (honest):
   ADR extends to the web/config surface: `0006-openai-api-only-ai-contract.md`.
 - ADR-0007 (Governance model) — laws as fitness functions; the config UI writes the
   SSOT that the MiOS Spec renders: `0007-governance-model-laws-adrs-spec.md`.
-- ADR-0008 (MiOS-Cat unified entry point) — the USB `MiOS-Repo` shadow-config
+- ADR-0008 (MiOS-Field unified entry point) — the USB `MiOS-Repo` shadow-config
   partition is the offline embodiment of this shareable-link surface:
   `0008-mios-cat-unified-entry-and-minification.md`.
 - SSOT: `usr/share/mios/mios.toml [portal]` (L220), `ports.agent_pipe`.

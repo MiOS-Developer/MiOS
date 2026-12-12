@@ -24,12 +24,47 @@ export interface NavItem {
   cockpit?: string;
 }
 
-/** The glass tokens of [theme.shell] and the window rounding, as the page uses them. */
+/** A palette role of the glass: a [colors] name and its level (0..1). */
+export interface GlassPigment {
+  name: string;
+  alpha: number;
+}
+
+/** One glass theme of the desktop's hyprglass preset, resolved by agent-pipe (portal_home.glass_tokens). */
+export interface GlassTheme {
+  frost: number;
+  specular_strength: number;
+  specular_angle: number;
+  bevel_strength: number;
+  bevel_shadow: number;
+  bevel_size: number;
+  bevel_angle: number;
+  fresnel_strength: number;
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  tint: GlassPigment;
+  bevel: GlassPigment;
+  fresnel: GlassPigment;
+}
+
+/** One [theme.portal_style] value: a number (its unit is the key's suffix), a string, or a list (one property per item). */
+export type StyleValue = number | string | (number | string)[];
+
+/** [theme.portal_style] as agent-pipe resolves it (portal_glass.style_tokens): every key a CSS custom property. */
+export type Style = Record<string, StyleValue>;
+
+/** The glass tokens of [theme.shell] and the window rounding, and the desktop's glass in its dark and light theme. */
 export interface Glass {
   radius: number;
   inset: number;
   fill: number;
   outline: number;
+  dark?: GlassTheme;
+  light?: GlassTheme;
+  theme?: string;
+  edge_pass?: number;
+  edge_width?: number;
 }
 
 /** [portal.home] as agent-pipe resolves it from the layered SSOT. */
@@ -45,6 +80,14 @@ export interface HomeConfig {
   app_paths: Record<string, string>;
   hosts_show_offline: boolean;
   pins?: string[];
+  /** Bound on every probe, and on the Overview's question to each other machine's Portal (GET /portal/home/stats). */
+  probe_timeout_s?: number;
+  /** Overview asks every online MiOS machine's Portal for its quick stats. */
+  mesh_stats?: boolean;
+  /** Overview shows the machines' view-only desktop streams by default. */
+  live_desktops?: boolean;
+  /** How many samples each history chart keeps ([portal.home].mesh_limits[1]). */
+  history_samples?: number;
 }
 
 /** One [[terminal.sessions.peers]] row: identity files and known_hosts paths never leave the server. */
@@ -68,6 +111,9 @@ export interface Ssot {
   host_tags: string[];
   node_os: string[];
   remote_sessions: boolean;
+  /** [nanokvm]: KVM devices on the tailnet (host names) and their AI Mode page's title and https port. */
+  /** viewer_port: the KVM page as `tailscale serve` fronts it (tailnet certificate); embedded: AI Mode is a tab inside it. */
+  nanokvm?: { title: string; port: number | null; embedded?: boolean; viewer_port?: number | null; devices: string[] };
 }
 
 export interface HostStats {
@@ -249,6 +295,8 @@ export interface Target {
   account?: string | null;
   app?: string | null;
   rdp_file?: string | null;
+  /** Optional portrait preset for the private native MiOS desktop only. */
+  rdp_file_mobile?: string | null;
   browser?: string | null;
   note?: string | null;
   warning?: string | null;
@@ -257,6 +305,8 @@ export interface Target {
   local?: string | null;
   client_label?: string | null;
   client?: string | null;
+  /** A device's own https web page (a [nanokvm] device: its AI Mode and its NanoKVM viewer). */
+  web?: string | null;
 }
 
 export interface CatalogueEntry {
@@ -307,7 +357,7 @@ export interface DesktopFacts {
 }
 
 /** How a resolved link reaches its upstream. */
-export type Via = "serve" | "public" | "host-port" | "localhost" | "proxy" | "service";
+export type Via = "serve" | "public" | "host-port" | "localhost" | "proxy" | "service" | "desktop";
 
 export interface Link {
   href: string;
@@ -322,7 +372,8 @@ export interface HostRow {
   dns: string;
   address: string;
   os: string;
-  kind: "mios" | "windows";
+  /** device: a [nanokvm].devices KVM -- no Portal, terminal or ssh of its own, only its web pages. */
+  kind: "mios" | "windows" | "device";
   tags: string[];
   online: boolean;
   self: boolean;
@@ -434,6 +485,8 @@ export interface View {
   /** False until the first facts arrive: pages then say they are loading. */
   ready: boolean;
   suffix: string;
+  /** The address every device joins this Portal by (portalJoinHref): the join QR code and the absolute desktop links use it. */
+  join: string;
   terminals: {
     state: string;
     detail: string;
@@ -448,6 +501,8 @@ export interface View {
     hosts: HostRow[];
   };
   chat: string;
+  /** The usage bar thresholds ([theme.portal_style].warn_at_pct, bad_at_pct; Infinity without them). */
+  limits: { warn: number; bad: number };
 }
 
 /** One host's IDE (code-server): its tailnet URL, the ssh tunnel and the URL that opens, the phone client's command. */
@@ -462,9 +517,9 @@ export interface IdeTile {
   note: string;
 }
 
-/** One way to open a desktop session: an app URI, a generated .rdp file or a browser stream. */
+/** One way to open a desktop session: an app URI, a generated .rdp file, a browser stream or a device's own web page. */
 export interface DesktopAction {
-  kind: "app" | "rdp-file" | "browser";
+  kind: "app" | "rdp-file" | "browser" | "web";
   label: string;
   href: string;
   file: string;
@@ -480,6 +535,17 @@ export interface DesktopOption {
   warning: string;
   isDefault: boolean;
   actions: DesktopAction[];
+  /** The addresses behind the actions, to copy or scan into another device or a native client. */
+  addresses: DesktopAddress[];
+}
+
+/** One address of a desktop option: a full-screen or browser link, or host:port for a native RDP, VNC or Moonlight client. */
+export interface DesktopAddress {
+  kind: DesktopAction["kind"];
+  label: string;
+  value: string;
+  /** Only reachable on the tailnet (a *.ts.net name or a 100.64.0.0/10 address). */
+  tailnet: boolean;
 }
 
 export interface DesktopView {

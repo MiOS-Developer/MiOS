@@ -1493,7 +1493,7 @@ def test_f9_f18_uri_guardrail_and_cu_async_offload() -> None:
         ])
         assert err, f"expected Python guardrail rejection for {bad_py!r}"
 
-    # 4. F10 parity: mios_computer_use.py async methods offload _broker_send via _broker_send_async
+    # 4. F10 parity: mios_computer_use.py async methods offload the blocking agent-pipe call (_dispatch_verb)
     repo_root = pathlib.Path(__file__).resolve().parents[4]
     cu_path = repo_root / "usr" / "share" / "mios" / "openwebui" / "tools" / "mios_computer_use.py"
     cu_src = cu_path.read_text(encoding="utf-8")
@@ -1504,16 +1504,16 @@ def test_f9_f18_uri_guardrail_and_cu_async_offload() -> None:
                 if isinstance(item, ast.AsyncFunctionDef):
                     direct = [
                         n for n in ast.walk(item)
-                        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "_broker_send"
+                        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "_dispatch_verb"
                     ]
-                    assert not direct, f"{item.name} still calls synchronous _broker_send directly"
+                    assert not direct, f"{item.name} still calls the blocking _dispatch_verb directly"
     spec = importlib.util.spec_from_file_location("mios_cu_async_test", cu_path)
     cu_mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(cu_mod)
 
-    def _slow_broker(line, timeout, capture):
+    def _slow_dispatch(verb, args, *, user, chat, timeout):
         time.sleep(0.08)
-        return {"success": True, "exit_code": 0, "stdout": json.dumps({"windows": []}), "stderr": ""}
+        return {"success": True, "exit_code": 0, "output": json.dumps({"windows": []}), "stderr": ""}
 
     async def _check_nonblocking():
         ticks = 0
@@ -1522,10 +1522,10 @@ def test_f9_f18_uri_guardrail_and_cu_async_offload() -> None:
             for _ in range(5):
                 await asyncio.sleep(0.01)
                 ticks += 1
-        with mock.patch.object(cu_mod, "_broker_send", side_effect=_slow_broker):
+        with mock.patch.object(cu_mod, "_dispatch_verb", side_effect=_slow_dispatch):
             tools = cu_mod.Tools()
             res, _ = await asyncio.gather(tools.cu_window_list(), _heartbeat())
-            assert ticks >= 2, f"event loop stalled during _broker_send (ticks={ticks})"
+            assert ticks >= 2, f"event loop stalled during _dispatch_verb (ticks={ticks})"
             assert json.loads(res) == {"windows": []}
     asyncio.run(_check_nonblocking())
     print("ok: F9/F18 client-tools URI guardrail + F10 mios_computer_use async offload")

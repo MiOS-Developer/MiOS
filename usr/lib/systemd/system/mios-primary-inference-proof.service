@@ -1,3 +1,5 @@
+# AI-hint: Oneshot that proves the native primary llama.cpp process is actually serving (mios-gen distributed-inference primary-proof --apply) and records the proof under /run/mios/inference.
+# AI-related: mios-primary-inference-proof.timer, mios-llm-heavy.service
 [Unit]
 Description=MiOS actual native primary inference process proof
 After=network-online.target mios-llm-heavy.service

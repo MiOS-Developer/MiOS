@@ -24,7 +24,7 @@ The MiOS thesis rests on four core hypotheses that stand or fall together:
 It is essential to distinguish between **designed deployment scope** and **empirically observed environments**:
 
 * **Designed Deployment Scope (Universal Target Shapes)**:
-  - Bare-metal live media and installer (`MiOS-Cat` Ventoy/MediCat payload).
+  - Bare-metal live media and installer (`MiOS-Field` Ventoy/MediCat payload).
   - Edge micro-mesh runtime (`mios-node` 16-byte wire protocol framing).
   - Multi-node blades & Kubernetes expansion (`k3s` + CephFS).
   - Cloud OCI images & Anaconda ISO matrix.
