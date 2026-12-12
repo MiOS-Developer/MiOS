@@ -614,6 +614,48 @@ fn pending_path() -> PathBuf {
     runtime_dir().join("mios/framerate/revert.json")
 }
 
+/// $XDG_STATE_HOME/mios/framerate/inflight.json: written just before a modeset is sent and removed once it is
+/// verified or reverted. It lives in the state home (not the runtime dir) so it survives the compositor, and the
+/// session, going down. If the next `serve` finds it and the compositor instance changed, that modeset took the
+/// desktop down (b550, Dec 12: the gaming tier modeset an output with VRR off, then Hyprland exited), so the mode
+/// is blocklisted for that panel instead of being tried again on every GameMode start.
+fn inflight_path() -> PathBuf {
+    state_home().join("mios/framerate/inflight.json")
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Inflight {
+    pub output: String,
+    pub identity: String,
+    pub mode: String,
+    pub previous: String,
+    /// the compositor instance directory the modeset was sent to
+    pub instance: String,
+}
+
+/// What `serve` does with a leftover in-flight marker. The modeset is blamed only when the compositor instance it
+/// was sent to is gone (no compositor now, or a different one): a miosd restart under the same compositor proves
+/// nothing about the mode. Returns the log line when the mode was added to `bad`.
+pub fn adopt_inflight(
+    bad: &mut BTreeMap<String, BTreeSet<String>>,
+    marker: &Inflight,
+    current_instance: Option<&str>,
+) -> Option<String> {
+    if current_instance == Some(marker.instance.as_str()) {
+        return None;
+    }
+    if marker.identity.is_empty() || marker.mode.is_empty() {
+        return None;
+    }
+    bad.entry(marker.identity.clone())
+        .or_default()
+        .insert(marker.mode.clone());
+    Some(format!(
+        "{}: the modeset {} -> {} did not finish before the compositor went away: blocklisting {} on this panel",
+        marker.output, marker.previous, marker.mode, marker.mode
+    ))
+}
+
 fn read_bad() -> BTreeMap<String, BTreeSet<String>> {
     std::fs::read_to_string(bad_modes_path())
         .ok()
@@ -1068,6 +1110,21 @@ impl Server {
         let snapshot = plan::monitor_lua(m, current);
         let revert = pending_path();
         let _ = write_atomic(&revert, serde_json::json!({"output": m.name, "mode": want, "previous": current, "lua": snapshot}).to_string().as_bytes(), 0o644);
+        let inflight = inflight_path();
+        let marker = Inflight {
+            output: m.name.clone(),
+            identity: m.identity.clone(),
+            mode: want.to_owned(),
+            previous: current.to_owned(),
+            instance: h.dir().display().to_string(),
+        };
+        if let Err(e) = write_atomic(
+            &inflight,
+            &serde_json::to_vec(&marker).unwrap_or_default(),
+            0o644,
+        ) {
+            log(&format!("inflight: {e}"));
+        }
         log(&format!(
             "{}: mode {current}{} -> {want} (a modeset: no active VRR cap, or a mode output)",
             m.name,
@@ -1086,6 +1143,8 @@ impl Server {
                 }
             }
         }
+        // verified or about to be reverted: the compositor survived the modeset
+        let _ = std::fs::remove_file(&inflight);
         if ok {
             log(&format!(
                 "{}: {want} verified after {} ms",
@@ -1296,6 +1355,17 @@ async fn serve() -> Result<(), String> {
         wake: None,
     };
     srv.connect_hypr();
+    if let Some(marker) = std::fs::read_to_string(inflight_path())
+        .ok()
+        .and_then(|s| serde_json::from_str::<Inflight>(&s).ok())
+    {
+        let now = srv.hypr.as_ref().map(|h| h.dir().display().to_string());
+        if let Some(msg) = adopt_inflight(&mut srv.bad, &marker, now.as_deref()) {
+            log(&msg);
+            write_bad(&srv.bad);
+        }
+    }
+    let _ = std::fs::remove_file(inflight_path());
     log(&format!("serving (state {})", srv.state_path().display()));
     srv.evaluate(true).await;
     let mut dirty: Option<Instant> = None;
@@ -1662,6 +1732,45 @@ async fn modeline(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn marker() -> Inflight {
+        Inflight {
+            output: "DP-1".into(),
+            identity: "GSM 27GL850 0x1234".into(),
+            mode: "2560x1440@144".into(),
+            previous: "2560x1440@60".into(),
+            instance: "/run/user/1000/hypr/aaa".into(),
+        }
+    }
+
+    #[test]
+    fn inflight_left_by_a_dead_compositor_blocklists_the_mode() {
+        let mut bad = BTreeMap::new();
+        let msg = adopt_inflight(&mut bad, &marker(), Some("/run/user/1000/hypr/bbb"));
+        assert!(msg.unwrap().contains("blocklisting 2560x1440@144"));
+        assert!(bad["GSM 27GL850 0x1234"].contains("2560x1440@144"));
+        let mut bad = BTreeMap::new();
+        assert!(adopt_inflight(&mut bad, &marker(), None).is_some());
+        assert_eq!(bad.len(), 1);
+    }
+
+    #[test]
+    fn inflight_under_the_same_compositor_is_not_blamed() {
+        let mut bad = BTreeMap::new();
+        assert!(adopt_inflight(&mut bad, &marker(), Some("/run/user/1000/hypr/aaa")).is_none());
+        assert!(bad.is_empty());
+        let mut m = marker();
+        m.mode.clear();
+        assert!(adopt_inflight(&mut bad, &m, None).is_none());
+        assert!(bad.is_empty());
+    }
+
+    #[test]
+    fn inflight_marker_round_trips() {
+        let m = marker();
+        let back: Inflight = serde_json::from_slice(&serde_json::to_vec(&m).unwrap()).unwrap();
+        assert_eq!(back, m);
+    }
 
     #[test]
     fn config_reads_pins_and_the_pacing_option() {

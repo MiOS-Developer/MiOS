@@ -1,0 +1,30 @@
+# AI-hint: Open WebUI's address for people and programs ([ports].open_webui): passes every request on to Open WebUI on loopback and signs a person in through its trusted header, the person the Portal's session or the kernel names.
+# AI-related: /usr/libexec/mios/mios-owui-signin, /usr/lib/mios/mios_owui_accounts.py, mios-open-webui.service, mios-owui-accounts.service, mios-agent-pipe.service
+[Unit]
+Description='MiOS' sign-in to Open WebUI
+Documentation=file:///usr/libexec/mios/mios-owui-signin
+After=network.target mios-secret-init.service
+
+[Service]
+# People's requests and sign-ins pass through this process, so no other service's uid may read its memory.
+# The header's secret name arrives as a credential; nothing else here can read /etc/mios/secrets.
+DynamicUser=yes
+LoadCredential=open-webui-signin:/etc/mios/secrets/open-webui-signin.env
+EnvironmentFile=/etc/mios/install.env
+ExecStart=/usr/lib/mios/agents/.venv/bin/python3 /usr/libexec/mios/mios-owui-signin
+Restart=always
+RestartSec=5s
+MemoryMax=512M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+# AF_NETLINK: the kernel's answer which account owns a caller's socket (sock_diag).
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

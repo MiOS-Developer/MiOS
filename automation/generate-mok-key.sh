@@ -1,88 +1,56 @@
 #!/usr/bin/bash
-# AI-hint: One-shot script to generate a 2048-bit RSA MOK key with specific code-signing EKU extensions for kernel module signing, outputting to /etc/pki/mios/ for use in secure boot verification.
+# AI-hint: One-shot generator for the MiOS fleet kernel-module signing keys ([build.module_signing]): a CA that each host MOK-enrolls once, plus a code-signing cert issued by it that signs out-of-tree modules at image build. Fedora kernels accept only CA certs from MOK (CONFIG_INTEGRITY_CA_MACHINE_KEYRING_MAX), so a single self-signed leaf no longer works.
+# AI-related: usr/share/mios/mios.toml [build.module_signing], automation/lib/module-sign.sh, usr/share/mios/pki/
 set -euo pipefail
 
-KEY_DIR=/etc/pki/mios
-PRIV_KEY="${KEY_DIR}/mok.priv"
-DER_CERT="${KEY_DIR}/mok.der"
-PEM_CERT="${KEY_DIR}/mok.pem"
-B64_PRIV="${KEY_DIR}/mok.priv.b64"
-SHA256_OUT="${KEY_DIR}/mok.sha256"
+KEY_DIR="${1:-/etc/pki/mios-module-signing}"
+DAYS=3650
 
-if [[ -f "$DER_CERT" ]]; then
-    echo "ERROR: $DER_CERT already exists. MOK keys are generated once"
-    echo "If you need to rotate, delete the old key files first, re-enroll with mokutil,"
-    echo "And then re-run this script"
+if [[ "$(id -u)" -ne 0 ]]; then echo "ERROR: run as root" >&2; exit 1; fi
+if [[ -e "$KEY_DIR/ca.key" ]]; then
+    echo "ERROR: $KEY_DIR/ca.key already exists. The CA is generated once: rotating it means every host" >&2
+    echo "re-enrolls the new CA with mokutil. To rotate only the signing cert, issue a new one from this CA." >&2
     exit 1
 fi
-
-if [[ "$(id -u)" -ne 0 ]]; then
-    echo "ERROR: run as root"
-    exit 1
-fi
-
 install -d -m 0700 "$KEY_DIR"
+umask 077
+cd "$KEY_DIR"
 
-echo "'MiOS' MOK key generation"
-echo "Set passphrase prompt: store in GitHub secret MIOS_MOK_KEY_PASSWORD"
-
-EXTFILE=$(mktemp /tmp/mok-ext.XXXXXX.conf)
-cat >"$EXTFILE" <<'EOF'
-[req]
-default_bits       = 2048
-default_md         = sha256
-distinguished_name = dn
-x509_extensions    = v3_ca
-prompt             = no
-
-[dn]
-CN = 'MiOS' Module Signing Key
-
-[v3_ca]
-basicConstraints       = CA:FALSE
-keyUsage               = digitalSignature
-extendedKeyUsage       = codeSigning, 1.3.6.1.5.5.7.3.3, 1.3.6.1.4.1.311.61.1.1, 1.3.6.1.4.1.311.10.3.5
-subjectKeyIdentifier   = hash
-authorityKeyIdentifier = keyid:always
+cat > ca.ext <<'EOF'
+basicConstraints = critical,CA:TRUE
+keyUsage = critical,keyCertSign,cRLSign
+subjectKeyIdentifier = hash
+EOF
+cat > signing.ext <<'EOF'
+basicConstraints = critical,CA:FALSE
+keyUsage = critical,digitalSignature
+extendedKeyUsage = codeSigning
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid
 EOF
 
-openssl req \
-    -newkey rsa:2048 \
-    -nodes \
-    -keyout "${PRIV_KEY}.plain" \
-    -x509 \
-    -outform PEM \
-    -out "$PEM_CERT" \
-    -days 3650 \
-    -config "$EXTFILE"
-
-openssl x509 -in "$PEM_CERT" -outform DER -out "$DER_CERT"
-
-echo "Enter passphrase to encrypt the private key:"
-openssl pkcs8 -topk8 -inform PEM -outform PEM \
-    -in "${PRIV_KEY}.plain" \
-    -out "$PRIV_KEY"
-rm -f "${PRIV_KEY}.plain"
-
-base64 -w0 "$PRIV_KEY" > "$B64_PRIV"
-
-FINGERPRINT=$(openssl x509 -inform DER -in "$DER_CERT" -fingerprint -sha256 -noout | sed 's/.*=//')
-echo "$FINGERPRINT" > "$SHA256_OUT"
-
-chmod 0600 "$PRIV_KEY" "$B64_PRIV" "$SHA256_OUT"
-chmod 0644 "$DER_CERT" "$PEM_CERT"
-
-rm -f "$EXTFILE"
+openssl req -new -newkey rsa:4096 -nodes -sha256 \
+    -subj "/O=MiOS-Developer/CN=MiOS Module Signing CA" -keyout ca.key -out ca.csr
+openssl x509 -req -in ca.csr -signkey ca.key -sha256 -days "$DAYS" -extfile ca.ext -out ca.crt
+openssl req -new -newkey rsa:4096 -nodes -sha256 \
+    -subj "/O=MiOS-Developer/CN=MiOS Module Signing" -keyout signing.key -out signing.csr
+openssl x509 -req -in signing.csr -CA ca.crt -CAkey ca.key -CAcreateserial -sha256 \
+    -days "$DAYS" -extfile signing.ext -out signing.crt
+openssl x509 -in ca.crt -outform DER -out ca.der
+openssl x509 -in signing.crt -outform DER -out signing.der
+openssl verify -CAfile ca.crt signing.crt
+chmod 0600 ca.key signing.key
+chmod 0644 ca.der signing.der ca.crt signing.crt
+rm -f ca.csr signing.csr
 
 cat <<EOF
-Key files:
-  $PRIV_KEY   (encrypted PEM)
-  $DER_CERT   (DER cert)
-  $PEM_CERT   (PEM cert)
-  $B64_PRIV   (base64 priv)
-  $SHA256_OUT (sha256 fp)
-Fingerprint: $FINGERPRINT
-GitHub secrets: COSIGN_PRIVATE_KEY, MIOS_MOK_KEY_B64 (= $B64_PRIV), MIOS_MOK_KEY_PASSWORD
-Commit DER:    cp $DER_CERT etc/pki/mios/mok.der && git add etc/pki/mios/mok.der
-Never commit:  /etc/pki/mios/mok.priv
+Keys in $KEY_DIR:
+  ca.key        CA private key: keep offline on this box only
+  signing.key   module signing key: the build secret
+  ca.der        commit as usr/share/mios/pki/mios-module-ca.der
+  signing.der   commit as usr/share/mios/pki/mios-module-signing.der
+Build secret:  gh secret set MIOS_MODULE_SIGNING_KEY --repo <owner>/MiOS < $KEY_DIR/signing.key
+Local build:   MIOS_MODULE_SIGNING_KEY_FILE=$KEY_DIR/signing.key just build
+Per host once: mios-mok-enroll.service queues ca.der; confirm it in MokManager on the next boot
+               (Secure Boot must be on for the kernel to trust it).
 EOF
