@@ -722,6 +722,30 @@ class TestPortalHome(Base):
         tail = src[src.rindex("if ($HomeOnly)"):]
         self.assertLess(tail.index("while ($Watch)"), tail.index("exit 0"))
 
+    def test_negative_registry_keys_are_never_recreated_empty(self):
+        # New-Item -Force on an existing registry key deletes every value and subkey (measured on the X570: HKCU
+        # GamingConfiguration emptied). Every registry New-Item is guarded by Test-Path and never forced.
+        import re as _re
+        with open(REGISTER_PS1, encoding="utf-8") as fh:
+            src = fh.read()
+        for line in src.splitlines():
+            if _re.search(r"\bNew-Item\s", line) and "-ItemType Directory" not in line and not line.lstrip().startswith("#"):
+                self.assertNotIn("-Force", line, line)
+                self.assertIn("if (-not (Test-Path -LiteralPath", line, line)
+        body = src[src.index("function Set-GamingHome"):src.index("function Remove-XboxAutostart")]
+        self.assertIn("PSObject.Properties['GamingHomeApp']", body)
+        self.assertIsNone(_re.search(r"Get-ItemProperty[^\n]*-Name GamingHomeApp", body))
+
+    def test_positive_xbox_startup_task_and_guard_user_and_negative(self):
+        with open(REGISTER_PS1, encoding="utf-8") as fh:
+            src = fh.read()
+        rx = src[src.index("function Remove-XboxAutostart"):src.index("function Install-HomeGuard")]
+        # only an enabled (State 2) startup task is turned off, after it is recorded
+        self.assertIn("[int]$st.State -ne 2) { continue }", rx)
+        self.assertLess(rx.index("xbox-autostart-removed.json", rx.index("SystemAppData")), rx.index("-Name State -Value 1"))
+        guard = src[src.index("function Install-HomeGuard"):src.index("$cfg = Read-Config")]
+        self.assertIn("if ($GuardUser) { $GuardUser }", guard)
+
     def test_positive_register_script_guards_the_home_and_negative(self):
         with open(REGISTER_PS1, encoding="utf-8") as fh:
             src = fh.read()

@@ -15,7 +15,8 @@ param(
     [switch]$HomeOnly,              # only re-assert the gaming home (the guard tasks); never lays out or registers
     [switch]$InstallGuard,          # register \MiOS\ tasks that run -HomeOnly at logon (and at startup as SYSTEM when elevated)
     [switch]$Watch,                 # with -HomeOnly: stay running and re-assert the home within WatchSeconds of any change
-    [int]$WatchSeconds = 5
+    [int]$WatchSeconds = 5,
+    [string]$GuardUser              # with -InstallGuard: the desktop user whose logon guard is registered (default: the caller)
 )
 
 $ErrorActionPreference = 'Stop'
@@ -39,6 +40,7 @@ $ExitNoDeveloperMode = 3
 $GamingConfigKey = 'Software\Microsoft\Windows\CurrentVersion\GamingConfiguration'
 $GuardTaskPath = '\MiOS\'
 $XboxAutostartPattern = '(?i)XboxPcApp|XboxPcTray|Microsoft\.GamingApp'
+$XboxStartupFamilies = @('Microsoft.GamingApp_8wekyb3d8bbwe')   # packages whose StartupTask opens the Xbox app at sign-in
 $GuardTasks = @{ User = 'MiOS-PortalHome-Guard-User'; System = 'MiOS-PortalHome-Guard-System' }
 
 function Fail([string]$Message, [int]$Code) {
@@ -148,7 +150,7 @@ function Assert-DeveloperMode {
               "Developer Mode. Turn it on (Settings > System > For developers), or re-run elevated with -EnableDeveloperMode.") $ExitNoDeveloperMode
     }
     if (-not (Test-Elevated)) { Fail 'Developer Mode is off and -EnableDeveloperMode needs an elevated (administrator) PowerShell to turn it on' $ExitNoDeveloperMode }
-    New-Item -Path $DevModeKey -Force | Out-Null
+    if (-not (Test-Path -LiteralPath $DevModeKey)) { New-Item -Path $DevModeKey | Out-Null }   # forced, it would empty an existing key
     New-ItemProperty -Path $DevModeKey -Name $DevModeValue -PropertyType DWord -Value 1 -Force | Out-Null
     Write-Output "Developer Mode turned on ($DevModeKey $DevModeValue = 1)"
 }
@@ -246,8 +248,12 @@ function Set-GamingHome($c, [switch]$Quiet) {
     foreach ($hive in $hives) {
         if (-not (Test-HomeHealthy $c ($hive -eq 'HKLM'))) { Write-Output "$($c.name) is not installed and healthy; $hive gaming home left as it is"; continue }
         $key = "${hive}:\$GamingConfigKey"
-        New-Item -Path $key -Force | Out-Null
-        $was = (Get-ItemProperty -LiteralPath $key -Name GamingHomeApp -ErrorAction SilentlyContinue).GamingHomeApp
+        # New-Item -Force on an existing registry key recreates it EMPTY (every value and subkey gone): create only
+        # when absent. The read goes through PSObject.Properties: a missing value must not throw under StrictMode.
+        if (-not (Test-Path -LiteralPath $key)) { New-Item -Path $key | Out-Null }
+        $was = $null
+        $item = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
+        if ($item -and $item.PSObject.Properties['GamingHomeApp']) { $was = [string]$item.GamingHomeApp }
         if ($was -ne [string]$c.aumid) {
             Set-ItemProperty -LiteralPath $key -Name GamingHomeApp -Value ([string]$c.aumid) -Type String
             Write-Output "$hive GamingHomeApp: '$was' -> '$($c.aumid)'"
@@ -279,6 +285,23 @@ function Remove-XboxAutostart($c) {
         Remove-ItemProperty -LiteralPath $run -Name $p.Name
         Write-Output "removed the Xbox app's sign-in autostart HKCU Run\$($p.Name) (recorded in $log)"
     }
+    # The Xbox package's own StartupTask (windows.startupTask): State 2 = enabled; 1 = disabled by the user, which
+    # Settings > Apps > Startup shows as off and can turn back on. Recorded the same way.
+    $sad = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData'
+    foreach ($fam in $XboxStartupFamilies) {
+        foreach ($task in @(Get-ChildItem -LiteralPath (Join-Path $sad $fam) -ErrorAction SilentlyContinue)) {
+            $st = Get-ItemProperty -LiteralPath $task.PSPath -ErrorAction SilentlyContinue
+            if (-not $st -or -not $st.PSObject.Properties['State'] -or [int]$st.State -ne 2) { continue }
+            $state = Join-Path $env:LOCALAPPDATA 'MiOS\state'
+            New-Item -ItemType Directory -Path $state -Force | Out-Null
+            $log = Join-Path $state 'xbox-autostart-removed.json'
+            $kept = @(); if (Test-Path -LiteralPath $log) { $kept = @(Get-Content -LiteralPath $log -Raw | ConvertFrom-Json) }
+            $kept += [ordered]@{ at = [DateTime]::UtcNow.ToString('o'); key = [string]$task.Name; name = 'State'; value = '2' }
+            [IO.File]::WriteAllText($log, (ConvertTo-Json -InputObject @($kept) -Depth 3), (New-Object Text.UTF8Encoding $false))
+            Set-ItemProperty -LiteralPath $task.PSPath -Name State -Value 1 -Type DWord
+            Write-Output "turned off the Xbox app's startup task $fam\$($task.PSChildName) (recorded in $log)"
+        }
+    }
 }
 function Install-HomeGuard($c) {
     $self = $PSCommandPath
@@ -287,7 +310,8 @@ function Install-HomeGuard($c) {
     # The user guard stays running for the session (-Watch): Windows and the Xbox app rewrite HKCU minutes after sign-in.
     $watch = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "$arg -Watch"
     $forever = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-    $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    # The desktop user's guard: -GuardUser names them when an administrator runs this for someone else.
+    $user = if ($GuardUser) { $GuardUser } else { [Security.Principal.WindowsIdentity]::GetCurrent().Name }
     Register-ScheduledTask -TaskPath $GuardTaskPath -TaskName $GuardTasks.User -Action $watch -Settings $forever -Force `
         -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $user) -User $user -RunLevel Limited | Out-Null
     Write-Output "guard task $GuardTaskPath$($GuardTasks.User) (at logon of $user, watching for the session)"
