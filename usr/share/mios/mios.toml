@@ -12492,7 +12492,7 @@ application_dirs = ["$XDG_DATA_HOME/applications", "~/.local/share/flatpak/expor
 
 # The desktop shell (Quickshell) can hang with the compositor still running: the HUD stops answering, the mouse still
 # moves (b550, Dec 12 19:03-19:06Z, after fast drawer toggles under load: every thread parked, nothing logged). The
-# shell owns org.freedesktop.Notifications, so mios-shell-watchdog.service asks it GetServerInformation every
+# shell owns org.freedesktop.Notifications, so mios-shell-watchdog.service (miosd) asks it GetServerInformation every
 # interval_s; after `failures` answers missing timeout_s in a row it restarts `unit` (open apps stay open:
 # KillMode=process). It judges only a shell that owns the name, never another notification daemon.
 [desktop.shell_watchdog]
@@ -25958,14 +25958,14 @@ RestartSec = 2
 [user_units."mios-shell.service".Install]
 WantedBy = "mios-desktop.target"
 
-# Restarts the shell when it hangs ([desktop.shell_watchdog]; usr/libexec/mios/mios-shell-watchdog).
+# Restarts the shell when it hangs ([desktop.shell_watchdog]; `miosd shell-watchdog serve`, src/mios-rs/miosd/src/shell_watchdog.rs).
 [user_units."mios-shell-watchdog.service".Unit]
 Description = "MiOS desktop shell watchdog (restart a hung Quickshell)"
 PartOf = "mios-desktop.target"
 Requisite = "graphical-session.target"
 [user_units."mios-shell-watchdog.service".Service]
 Type = "exec"
-ExecStart = "/usr/libexec/mios/mios-shell-watchdog"
+ExecStart = "/usr/bin/miosd shell-watchdog serve"
 Restart = "on-failure"
 RestartSec = 10
 [user_units."mios-shell-watchdog.service".Install]

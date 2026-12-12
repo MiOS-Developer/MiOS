@@ -24,13 +24,15 @@ mod placement;
 #[cfg(target_os = "linux")]
 mod remote_login;
 #[cfg(target_os = "linux")]
-mod resume;
-#[cfg(target_os = "linux")]
 mod remote_sessions;
+#[cfg(target_os = "linux")]
+mod resume;
 #[cfg(target_os = "linux")]
 mod sessions;
 #[cfg(target_os = "linux")]
 mod shaderglass;
+#[cfg(target_os = "linux")]
+mod shell_watchdog;
 #[cfg(target_os = "linux")]
 mod stream_pair;
 #[cfg(target_os = "linux")]
@@ -523,6 +525,12 @@ enum Commands {
     Resume {
         #[command(subcommand)]
         action: resume::ResumeCommand,
+    },
+    /// Restart the desktop shell when it hangs ([desktop.shell_watchdog])
+    #[cfg(target_os = "linux")]
+    ShellWatchdog {
+        #[command(subcommand)]
+        action: shell_watchdog::ShellWatchdogCommand,
     },
     /// Read or update global topbar visibility in the user TOML.
     #[cfg(target_os = "linux")]
@@ -2034,6 +2042,13 @@ async fn main() {
         Commands::Resume { action } => {
             if let Err(error) = resume::run(action) {
                 eprintln!("[miosd] resume: {error}");
+                std::process::exit(1);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        Commands::ShellWatchdog { action } => {
+            if let Err(error) = shell_watchdog::run(action) {
+                eprintln!("[miosd] shell-watchdog: {error}");
                 std::process::exit(1);
             }
         }
