@@ -7,6 +7,8 @@ ConditionVirtualization=|wsl
 After=network-online.target
 Wants=network-online.target
 Before=display-manager.service
+# Degrade open: a profile without dbus-run-session (core) skips mios-flatpak-install.service, not 203/EXEC.
+ConditionFileIsExecutable=/usr/bin/dbus-run-session
 
 [Service]
 Type=oneshot

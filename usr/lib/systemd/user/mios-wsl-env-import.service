@@ -25,6 +25,8 @@ Documentation=https://wiki.archlinux.org/title/XDG_Desktop_Portal
 ConditionPathIsDirectory=/mnt/wslg
 DefaultDependencies=no
 After=basic.target
+# Degrade open: a profile without dbus-update-activation-environment (core) skips mios-wsl-env-import.service, not 203/EXEC.
+ConditionFileIsExecutable=/usr/bin/dbus-update-activation-environment
 
 [Service]
 Type=oneshot

@@ -7,6 +7,8 @@ Documentation=file:///usr/lib/mios/agent-pipe/mios_pipe/memory/embed_backfill.py
 # + the embedding lane (mios-llm-light), NOT the boot-time model fetch.
 After=mios-pgvector.service mios-llm-light.service mios-agent-pipe.service
 Requires=mios-pgvector.service
+# Degrade open: a profile without python3 (core) skips mios-embed-backfill.service, not 203/EXEC.
+ConditionFileIsExecutable=/usr/lib/mios/agents/.venv/bin/python3
 
 [Service]
 Type=oneshot
