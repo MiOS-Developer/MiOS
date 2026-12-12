@@ -15727,6 +15727,7 @@ disk_gb             = 32      # always keep 32 GB free on C:\ for Windows-side
 [bootstrap.prereqs]
 git_pkg             = "Git.Git"                         # Git for Windows (Install-* uses for clone)
 wsl_pkg             = "Microsoft.WSL"                   # WSL2 substrate (kernel + wsl.exe)
+wsl_pre_release     = false                             # true: elevated prep runs `wsl --update --pre-release` (preview channel); false: plain `wsl --update` (stable)
 podman_pkg          = "RedHat.Podman-Desktop"           # Podman Desktop GUI + machine
 podman_cli_pkg      = "RedHat.Podman"                   # Podman CLI MSI (lays down podman.exe + PATH)
 # Pinned Podman CLI that elevated machine preparation installs when the client is older than
