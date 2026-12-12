@@ -128,7 +128,10 @@ pub fn native(ctx: &DriftCtx, name: &str, args: &[&str]) -> Verdict {
         let filename = format!("{name}{}", std::env::consts::EXE_SUFFIX);
         let override_name = format!("{}_BIN", name.replace('-', "_").to_uppercase());
         let mut candidates = Vec::<PathBuf>::new();
-        if let Some(path) = std::env::var_os(&override_name) {
+        if let Some(dir) = &ctx.tool_dir {
+            // A test's injected fixture root is the only place a tool is looked for.
+            candidates.push(dir.join(&filename));
+        } else if let Some(path) = std::env::var_os(&override_name) {
             candidates.push(path.into());
         } else if let Some(directory) = std::env::var_os("MIOS_NATIVE_BIN_DIR") {
             // An explicit catalog root is authoritative. Missing tools fail

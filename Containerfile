@@ -70,7 +70,8 @@ COPY --from=rust-builder /out/usr/ /usr/
 # SSOT inside the build ([identity].username/hostname, [ai].model/embed_model).
 ARG MIOS_IDENTITY_USERNAME
 ARG MIOS_IDENTITY_HOSTNAME
-# desk-038 F2: Operator credential hash is passed via --secret id=mios_user_password_hash, never ARG.
+# No password is baked: the owner account is locked in the image and takes its password from the
+# shared login database on the first join (mios-owner-password), never from a secret or an ARG.
 # GitHub API token for the bake (optional): --secret id=mios_github_token; scurl
 # reads /run/secrets/mios_github_token. Absent, API calls run unauthenticated.
 ARG MIOS_DESKTOP_FLATPAKS=
@@ -103,15 +104,12 @@ RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
     --mount=type=cache,dst=/var/cache/dnf5,sharing=locked \
     --mount=type=cache,dst=/var/cache/dnf,sharing=locked \
     --mount=type=cache,target=/var/tmp/mios-bakescratch \
-    --mount=type=secret,id=mios_user_password_hash,required=false \
     --mount=type=secret,id=mios_github_token,required=false \
     --mount=type=secret,id=mios_people,required=false \
     --mount=type=secret,id=mios_rpm_signing_key,mode=0400,required=false \
+    --mount=type=secret,id=mios_module_signing_key,mode=0400,required=false \
     set +x; set -e; \
-    if [ -f /run/secrets/mios_user_password_hash ]; then \
-        MIOS_USER_PASSWORD_HASH="$(cat /run/secrets/mios_user_password_hash)"; \
-        export MIOS_USER_PASSWORD_HASH; \
-    fi; \
+    unset MIOS_USER_PASSWORD_HASH MIOS_PASSWORD_HASH; \
     install -d -m 0755 /tmp/build; \
     cp -a /ctx/automation /ctx/usr /ctx/etc /ctx/VERSION /ctx/config /ctx/tests /ctx/tools /ctx/Justfile /ctx/.dotfiles /ctx/src /ctx/artifacts /tmp/build/; \
     if [ -d /ctx/.git ]; then \

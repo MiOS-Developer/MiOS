@@ -10,6 +10,7 @@ ConditionPathExists=!/var/lib/mios/.mok-enrolled
 # image -- the operator-generated key (generate-mok-key.sh) OR, on ucore-hci
 # variants, the pre-signed ublue akmods key. Same two paths enroll-mok.sh's
 # pick_key() resolves. No key baked -> unit is a clean no-op.
+ConditionPathExists=|/usr/share/mios/pki/mios-module-ca.der
 ConditionPathExists=|/etc/pki/mios/mok.der
 ConditionPathExists=|/etc/pki/akmods/certs/akmods-ublue.der
 After=local-fs.target
@@ -28,7 +29,8 @@ StandardError=journal+console
 # the next reboot), avoiding any shipped/hardcoded MOK secret.
 ExecStart=/usr/bin/bash -c '\
   command -v mokutil >/dev/null 2>&1 || { echo "mokutil absent -- skipping MOK enrollment"; exit 0; }; \
-  KEY=/etc/pki/mios/mok.der; \
+  KEY=/usr/share/mios/pki/mios-module-ca.der; \
+  [ -f "$KEY" ] || KEY=/etc/pki/mios/mok.der; \
   [ -f "$KEY" ] || KEY=/etc/pki/akmods/certs/akmods-ublue.der; \
   [ -f "$KEY" ] || { echo "no MOK key present -- nothing to enroll"; exit 0; }; \
   if mokutil --sb-state 2>/dev/null | grep -qi "SecureBoot disabled"; then \

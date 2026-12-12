@@ -78,12 +78,18 @@ EXIT_NOT_READY = 5
 def _read_mios_toml_identity():
     """Return (username, email) from layered mios.toml; defaults if missing.
     Resolved through the shared real-TOML overlay (per-user > host > vendor,
-    per-key) -- replaces the former hand-rolled line scanner."""
+    per-key) -- replaces the former hand-rolled line scanner.
+
+    With [owui.accounts].enabled, Open WebUI's accounts are the MiOS accounts and the owner's address is
+    <username>@<email_domain> (mios-owui-accounts makes the account from before, [identity].email, into it)."""
     data = mc.operator_load()[0]
     ident = mios_toml.section(data, "identity")
     name = str(ident.get("username") or "mios")
     email = str(ident.get("email") or "admin@mios.local")
-    return name, email
+    owui = mios_toml.section(data, "owui.accounts")
+    if owui.get("enabled") and owui.get("email_domain") and ident.get("username"):
+        return name, f"{name.lower()}@{owui['email_domain']}", email
+    return name, email, email
 
 
 def _resolved() -> dict:
@@ -226,9 +232,9 @@ def main():
             _log("OWUI user table not ready (no columns) -- skipping")
             return EXIT_NOT_READY
 
-        name, email = _read_mios_toml_identity()
+        name, email, before = _read_mios_toml_identity()
         if "--verify" in sys.argv[1:] and conn.execute(
-                "SELECT 1 FROM user WHERE email = ? LIMIT 1", (email,)).fetchone():
+                "SELECT 1 FROM user WHERE email IN (?, ?) LIMIT 1", (email, before)).fetchone():
             _log("--verify: the OWUI admin is present -- nothing written")
             return 0
         try:
@@ -244,6 +250,9 @@ def main():
         password_hash = _bcrypt_hash(password)
 
         row = conn.execute("SELECT id FROM user WHERE email = ? LIMIT 1", (email,)).fetchone()
+        if not row and before != email:     # mios-owui-accounts has not made it the owner's account yet
+            row = conn.execute("SELECT id FROM user WHERE email = ? LIMIT 1", (before,)).fetchone()
+            email = before if row else email
         if row:
             uid = row[0]
             arow = conn.execute("SELECT id FROM auth WHERE id = ?", (uid,)).fetchone()

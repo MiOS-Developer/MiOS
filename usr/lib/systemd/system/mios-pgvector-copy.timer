@@ -1,0 +1,14 @@
+# AI-hint: Daily timer of mios-pgvector-copy.service, an hour after the pgvector dump (mios-pgvector-backup.timer).
+# AI-related: usr/lib/systemd/system/mios-pgvector-copy.service, usr/lib/systemd/system/mios-pgvector-backup.timer
+[Unit]
+Description='MiOS' daily copy of this machine's database dump in the shared login database
+Documentation=file:///usr/libexec/mios/db/mios-pgvector-copy.py
+
+[Timer]
+OnCalendar=*-*-* 01:30:00
+Persistent=true
+RandomizedDelaySec=15m
+AccuracySec=5m
+
+[Install]
+WantedBy=timers.target
