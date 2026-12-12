@@ -23698,6 +23698,24 @@ max_checks_without_negative = 14
 # ([build.bake_cache]); the run then fails by name, not cancelled with no verdict.
 build_timeout_minutes = 330
 
+[ci.job_timeout_minutes]
+# Job-level timeout-minutes for every job in .github/workflows/*.yml, keyed by
+# job name. Without one a hung job holds its runner for GitHub's 360-minute
+# default. tools/ci-suites.py --check fails when a job lacks the key or carries
+# a value other than this table's; a job that calls a reusable workflow cannot
+# take the key, so the called workflow's jobs are listed instead.
+# Values: the longest observed run of each job in the Actions run history,
+# with headroom.
+mirror = 30            # longest observed 4.7 min
+drift-gate = 180       # longest observed 88 min; about 2 h with a cold native catalog
+portal-artifact = 330  # longest success 25 min; the value it already carried
+build = 355            # full bake, never yet reached; same budget as smoke-test
+build-core = 355       # core bake, never yet reached; same budget as build
+smoke-test = 355       # above [ci.smoke].build_timeout_minutes so the cache store steps run
+artifact-plan = 15     # median 0.3 min, longest observed 10.5 min
+artifact-boot = 330    # the value it already carried; never yet run
+check-urls = 15        # longest observed 0.4 min
+
 [ci.artifacts]
 # Disk formats the artifact-boot job (.github/workflows/mios-ci.yml) builds and
 # boots on every run: a second image build, a BIB run and a QEMU boot, about an
