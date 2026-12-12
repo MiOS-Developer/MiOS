@@ -389,6 +389,57 @@ pub fn plan_existing_root(image_ref: &str, bound_images: &str, cleanup: bool) ->
     command
 }
 
+/// Root filesystems that carry fs-verity, which composefs `verity` needs
+/// (usr/share/doc/mios/upstream/composefs.md: "`verity` requires ext4 or
+/// btrfs at install time (xfs does not support fs-verity)"). Anything else,
+/// xfs above all, is refused rather than assumed.
+const FS_VERITY_ROOTS: [&str; 2] = ["ext4", "btrfs"];
+
+/// The physical root filesystem's type from /proc/self/mounts: /sysroot on an
+/// ostree-booted host (there / is the composefs overlay), else /. The last
+/// mount on a mountpoint is the visible one.
+pub fn root_fstype(mounts: &str) -> Option<String> {
+    let on = |target: &str| {
+        mounts.lines().rev().find_map(|l| {
+            let mut f = l.split_whitespace();
+            let (_src, mnt, fstype) = (f.next()?, f.next()?, f.next()?);
+            (mnt == target).then(|| fstype.to_string())
+        })
+    };
+    on("/sysroot").or_else(|| on("/"))
+}
+
+/// `bootc install to-existing-root` stops at `Filesystem does not support
+/// fs-verity` when the image's composefs mode needs fs-verity and the root
+/// filesystem lacks it (usr/share/doc/mios/upstream/bib.md). Only `yes` and
+/// `off` do without it: automation/77-composefs-verity.sh bakes any other
+/// value, `signed` included, as `verity`.
+pub fn existing_root_preflight(root_fstype: &str, composefs_mode: &str) -> Result<(), String> {
+    if matches!(composefs_mode, "yes" | "off") || FS_VERITY_ROOTS.contains(&root_fstype) {
+        return Ok(());
+    }
+    let why = if root_fstype == "xfs" {
+        "xfs does not support fs-verity".to_string()
+    } else {
+        format!(
+            "fs-verity support is only known for {}",
+            FS_VERITY_ROOTS.join(" | ")
+        )
+    };
+    let fstype = if root_fstype.is_empty() {
+        "unknown"
+    } else {
+        root_fstype
+    };
+    Err(format!(
+        "[security].composefs_mode = {composefs_mode:?} needs fs-verity on the root \
+         filesystem, but the root is {fstype:?} ({why}); bootc install would stop at \
+         `Filesystem does not support fs-verity`. Install onto {} or set \
+         [security].composefs_mode = \"yes\"",
+        FS_VERITY_ROOTS.join(" | ")
+    ))
+}
+
 /// Options for `bootc install to-filesystem`.
 #[derive(Clone, Debug, Default)]
 pub struct FsOpts {
@@ -708,5 +759,51 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
         let mi = "29 1 253:0 / / rw - xfs /dev/dm-0 rw\n30 29 259:1 / /boot rw - ext4 /dev/nvme0n1p2 rw\n";
         assert_eq!(boot_disks(sys, mi), vec!["nvme0n1".to_string()]);
+    }
+
+    #[test]
+    fn verity_on_an_xfs_root_is_refused_naming_both_values_and_the_key() {
+        let e = existing_root_preflight("xfs", "verity")
+            .err()
+            .unwrap_or_default();
+        assert!(e.contains("\"xfs\""), "{e}");
+        assert!(e.contains("\"verity\""), "{e}");
+        assert!(e.contains("[security].composefs_mode"), "{e}");
+        assert!(e.contains("xfs does not support fs-verity"), "{e}");
+    }
+
+    #[test]
+    fn composefs_without_verity_is_allowed_on_xfs() {
+        assert_eq!(existing_root_preflight("xfs", "yes"), Ok(()));
+        assert_eq!(existing_root_preflight("xfs", "off"), Ok(()));
+    }
+
+    #[test]
+    fn signed_is_baked_as_verity_so_xfs_refuses_it_too() {
+        // 77-composefs-verity.sh accepts verity | yes | off and bakes any other
+        // value as verity, so `signed` needs fs-verity exactly as `verity` does.
+        assert!(existing_root_preflight("xfs", "signed").is_err());
+    }
+
+    #[test]
+    fn verity_is_allowed_on_ext4_and_btrfs_and_refused_on_unknown_roots() {
+        assert_eq!(existing_root_preflight("ext4", "verity"), Ok(()));
+        assert_eq!(existing_root_preflight("btrfs", "verity"), Ok(()));
+        assert!(existing_root_preflight("f2fs", "verity").is_err());
+        let e = existing_root_preflight("", "verity")
+            .err()
+            .unwrap_or_default();
+        assert!(e.contains("\"unknown\""), "{e}");
+    }
+
+    #[test]
+    fn the_root_fstype_is_the_physical_root_on_an_ostree_host() {
+        let plain = "/dev/vda4 / xfs rw 0 0\nproc /proc proc rw 0 0\n";
+        assert_eq!(root_fstype(plain).as_deref(), Some("xfs"));
+        let ostree = "/dev/vda4 /sysroot ext4 ro 0 0\ncomposefs / overlay ro 0 0\n";
+        assert_eq!(root_fstype(ostree).as_deref(), Some("ext4"));
+        let stacked = "rootfs / rootfs rw 0 0\n/dev/vda / btrfs rw 0 0\n";
+        assert_eq!(root_fstype(stacked).as_deref(), Some("btrfs"));
+        assert_eq!(root_fstype("proc /proc proc rw 0 0\n"), None);
     }
 }

@@ -294,6 +294,16 @@ portal.secret  MIOS_PORTAL_SECRET
 portal.discord_channel_default  MIOS_PORTAL_DISCORD_CHANNEL_DEFAULT
 portal.discord_guild_default  MIOS_PORTAL_DISCORD_GUILD_DEFAULT
 portal.config_max_body_bytes  MIOS_PORTAL_CONFIG_MAX_BODY_BYTES
+portal.terminal.heartbeat_s  MIOS_PORTAL_TERMINAL_HEARTBEAT_S
+portal.terminal.dead_after_s  MIOS_PORTAL_TERMINAL_DEAD_AFTER_S
+portal.terminal.park_s  MIOS_PORTAL_TERMINAL_PARK_S
+portal.terminal.replay_bytes  MIOS_PORTAL_TERMINAL_REPLAY_BYTES
+portal.terminal.max_parked  MIOS_PORTAL_TERMINAL_MAX_PARKED
+portal.terminal.reconnect_min_ms  MIOS_PORTAL_TERMINAL_RECONNECT_MIN_MS
+portal.terminal.reconnect_max_ms  MIOS_PORTAL_TERMINAL_RECONNECT_MAX_MS
+portal.terminal.redraw_ms  MIOS_PORTAL_TERMINAL_REDRAW_MS
+portal.terminal.ws_ping_interval_s  MIOS_PORTAL_TERMINAL_WS_PING_INTERVAL_S
+portal.terminal.ws_ping_timeout_s  MIOS_PORTAL_TERMINAL_WS_PING_TIMEOUT_S
 portal.status.snapshot_dir  MIOS_PORTAL_STATUS_SNAPSHOT_DIR
 portal.status.repo_root  MIOS_PORTAL_STATUS_REPO_ROOT
 portal.status.goal_state  MIOS_PORTAL_STATUS_GOAL_STATE
@@ -4236,6 +4246,7 @@ ai.engine_policy.primary_receipt_file  MIOS_AI_ENGINE_POLICY_PRIMARY_RECEIPT_FIL
 ai.engine_policy.primary_receipt_max_age_s  MIOS_AI_ENGINE_POLICY_PRIMARY_RECEIPT_MAX_AGE_S
 ai.engine_policy.primary_probe_interval_s  MIOS_AI_ENGINE_POLICY_PRIMARY_PROBE_INTERVAL_S
 ai.firstboot_pulls  MIOS_AI_FIRSTBOOT_PULLS
+ai.firstboot_bound_images  MIOS_AI_FIRSTBOOT_BOUND_IMAGES
 ai.vision_grounding_enable  MIOS_AI_VISION_GROUNDING_ENABLE
 ai.vision_grounding_model  MIOS_AI_VISION_GROUNDING_MODEL
 ai.kernel_dispatch  MIOS_AI_KERNEL_DISPATCH
@@ -6190,6 +6201,8 @@ units.mios-rdp-usb.socket.Socket.MaxConnections  MIOS_UNITS_MIOS_RDP_USB_SOCKET_
 units.mios-rdp-usb.socket.Install.WantedBy  MIOS_UNITS_MIOS_RDP_USB_SOCKET_INSTALL_WANTEDBY
 units.mios-rdp-usb@.service.Unit.Description  MIOS_UNITS_MIOS_RDP_USB__SERVICE_UNIT_DESCRIPTION
 units.mios-rdp-usb@.service.Unit.Documentation  MIOS_UNITS_MIOS_RDP_USB__SERVICE_UNIT_DOCUMENTATION
+units.mios-rdp-usb@.service.Unit.comment_degrade_open  MIOS_UNITS_MIOS_RDP_USB__SERVICE_UNIT_COMMENT_DEGRADE_OPEN
+units.mios-rdp-usb@.service.Unit.ConditionFileIsExecutable  MIOS_UNITS_MIOS_RDP_USB__SERVICE_UNIT_CONDITIONFILEISEXECUTABLE
 units.mios-rdp-usb@.service.Service.comment  MIOS_UNITS_MIOS_RDP_USB__SERVICE_SERVICE_COMMENT
 units.mios-rdp-usb@.service.Service.Type  MIOS_UNITS_MIOS_RDP_USB__SERVICE_SERVICE_TYPE
 units.mios-rdp-usb@.service.Service.ExecStart  MIOS_UNITS_MIOS_RDP_USB__SERVICE_SERVICE_EXECSTART
@@ -6392,6 +6405,8 @@ units.hermes-dashboard.service.Unit.After#2  MIOS_UNITS_HERMES_DASHBOARD_SERVICE
 units.hermes-dashboard.service.Unit.comment_3  MIOS_UNITS_HERMES_DASHBOARD_SERVICE_UNIT_COMMENT_3
 units.hermes-dashboard.service.Unit.ConditionPathExists  MIOS_UNITS_HERMES_DASHBOARD_SERVICE_UNIT_CONDITIONPATHEXISTS
 units.hermes-dashboard.service.Unit.comment_4  MIOS_UNITS_HERMES_DASHBOARD_SERVICE_UNIT_COMMENT_4
+units.hermes-dashboard.service.Unit.comment_degrade_open  MIOS_UNITS_HERMES_DASHBOARD_SERVICE_UNIT_COMMENT_DEGRADE_OPEN
+units.hermes-dashboard.service.Unit.ConditionFileIsExecutable  MIOS_UNITS_HERMES_DASHBOARD_SERVICE_UNIT_CONDITIONFILEISEXECUTABLE
 units.hermes-dashboard.service.Service.Type  MIOS_UNITS_HERMES_DASHBOARD_SERVICE_SERVICE_TYPE
 units.hermes-dashboard.service.Service.User  MIOS_UNITS_HERMES_DASHBOARD_SERVICE_SERVICE_USER
 units.hermes-dashboard.service.Service.Group  MIOS_UNITS_HERMES_DASHBOARD_SERVICE_SERVICE_GROUP
@@ -6449,6 +6464,8 @@ units.hermes-worker.service.Unit.After  MIOS_UNITS_HERMES_WORKER_SERVICE_UNIT_AF
 units.hermes-worker.service.Unit.Wants  MIOS_UNITS_HERMES_WORKER_SERVICE_UNIT_WANTS
 units.hermes-worker.service.Unit.comment_3  MIOS_UNITS_HERMES_WORKER_SERVICE_UNIT_COMMENT_3
 units.hermes-worker.service.Unit.ConditionPathExists  MIOS_UNITS_HERMES_WORKER_SERVICE_UNIT_CONDITIONPATHEXISTS
+units.hermes-worker.service.Unit.comment_degrade_open  MIOS_UNITS_HERMES_WORKER_SERVICE_UNIT_COMMENT_DEGRADE_OPEN
+units.hermes-worker.service.Unit.ConditionFileIsExecutable  MIOS_UNITS_HERMES_WORKER_SERVICE_UNIT_CONDITIONFILEISEXECUTABLE
 units.hermes-worker.service.Service.Type  MIOS_UNITS_HERMES_WORKER_SERVICE_SERVICE_TYPE
 units.hermes-worker.service.Service.User  MIOS_UNITS_HERMES_WORKER_SERVICE_SERVICE_USER
 units.hermes-worker.service.Service.Group  MIOS_UNITS_HERMES_WORKER_SERVICE_SERVICE_GROUP
@@ -6494,6 +6511,8 @@ units.k3s-agent.service.Unit.comment_1  MIOS_UNITS_K3S_AGENT_SERVICE_UNIT_COMMEN
 units.k3s-agent.service.Unit.After  MIOS_UNITS_K3S_AGENT_SERVICE_UNIT_AFTER
 units.k3s-agent.service.Unit.comment_2  MIOS_UNITS_K3S_AGENT_SERVICE_UNIT_COMMENT_2
 units.k3s-agent.service.Unit.ConditionPathExists  MIOS_UNITS_K3S_AGENT_SERVICE_UNIT_CONDITIONPATHEXISTS
+units.k3s-agent.service.Unit.comment_degrade_open  MIOS_UNITS_K3S_AGENT_SERVICE_UNIT_COMMENT_DEGRADE_OPEN
+units.k3s-agent.service.Unit.ConditionFileIsExecutable  MIOS_UNITS_K3S_AGENT_SERVICE_UNIT_CONDITIONFILEISEXECUTABLE
 units.k3s-agent.service.Service.Type  MIOS_UNITS_K3S_AGENT_SERVICE_SERVICE_TYPE
 units.k3s-agent.service.Service.EnvironmentFile  MIOS_UNITS_K3S_AGENT_SERVICE_SERVICE_ENVIRONMENTFILE
 units.k3s-agent.service.Service.KillMode  MIOS_UNITS_K3S_AGENT_SERVICE_SERVICE_KILLMODE
@@ -7055,6 +7074,8 @@ units.mios-embed-backfill.service.Unit.Documentation  MIOS_UNITS_MIOS_EMBED_BACK
 units.mios-embed-backfill.service.Unit.comment_1  MIOS_UNITS_MIOS_EMBED_BACKFILL_SERVICE_UNIT_COMMENT_1
 units.mios-embed-backfill.service.Unit.After  MIOS_UNITS_MIOS_EMBED_BACKFILL_SERVICE_UNIT_AFTER
 units.mios-embed-backfill.service.Unit.Requires  MIOS_UNITS_MIOS_EMBED_BACKFILL_SERVICE_UNIT_REQUIRES
+units.mios-embed-backfill.service.Unit.comment_degrade_open  MIOS_UNITS_MIOS_EMBED_BACKFILL_SERVICE_UNIT_COMMENT_DEGRADE_OPEN
+units.mios-embed-backfill.service.Unit.ConditionFileIsExecutable  MIOS_UNITS_MIOS_EMBED_BACKFILL_SERVICE_UNIT_CONDITIONFILEISEXECUTABLE
 units.mios-embed-backfill.service.Service.Type  MIOS_UNITS_MIOS_EMBED_BACKFILL_SERVICE_SERVICE_TYPE
 units.mios-embed-backfill.service.Service.TimeoutStartSec  MIOS_UNITS_MIOS_EMBED_BACKFILL_SERVICE_SERVICE_TIMEOUTSTARTSEC
 units.mios-embed-backfill.service.Service.Nice  MIOS_UNITS_MIOS_EMBED_BACKFILL_SERVICE_SERVICE_NICE
@@ -7172,6 +7193,8 @@ units.mios-flatpak-install.service.Unit.ConditionVirtualization  MIOS_UNITS_MIOS
 units.mios-flatpak-install.service.Unit.After  MIOS_UNITS_MIOS_FLATPAK_INSTALL_SERVICE_UNIT_AFTER
 units.mios-flatpak-install.service.Unit.Wants  MIOS_UNITS_MIOS_FLATPAK_INSTALL_SERVICE_UNIT_WANTS
 units.mios-flatpak-install.service.Unit.Before  MIOS_UNITS_MIOS_FLATPAK_INSTALL_SERVICE_UNIT_BEFORE
+units.mios-flatpak-install.service.Unit.comment_degrade_open  MIOS_UNITS_MIOS_FLATPAK_INSTALL_SERVICE_UNIT_COMMENT_DEGRADE_OPEN
+units.mios-flatpak-install.service.Unit.ConditionFileIsExecutable  MIOS_UNITS_MIOS_FLATPAK_INSTALL_SERVICE_UNIT_CONDITIONFILEISEXECUTABLE
 units.mios-flatpak-install.service.Service.Type  MIOS_UNITS_MIOS_FLATPAK_INSTALL_SERVICE_SERVICE_TYPE
 units.mios-flatpak-install.service.Service.comment_2  MIOS_UNITS_MIOS_FLATPAK_INSTALL_SERVICE_SERVICE_COMMENT_2
 units.mios-flatpak-install.service.Service.ExecStart  MIOS_UNITS_MIOS_FLATPAK_INSTALL_SERVICE_SERVICE_EXECSTART
@@ -7803,6 +7826,8 @@ units.mios-opencode-gateway.service.Unit.After  MIOS_UNITS_MIOS_OPENCODE_GATEWAY
 units.mios-opencode-gateway.service.Unit.Wants  MIOS_UNITS_MIOS_OPENCODE_GATEWAY_SERVICE_UNIT_WANTS
 units.mios-opencode-gateway.service.Unit.comment_2  MIOS_UNITS_MIOS_OPENCODE_GATEWAY_SERVICE_UNIT_COMMENT_2
 units.mios-opencode-gateway.service.Unit.ConditionPathExists  MIOS_UNITS_MIOS_OPENCODE_GATEWAY_SERVICE_UNIT_CONDITIONPATHEXISTS
+units.mios-opencode-gateway.service.Unit.comment_degrade_open  MIOS_UNITS_MIOS_OPENCODE_GATEWAY_SERVICE_UNIT_COMMENT_DEGRADE_OPEN
+units.mios-opencode-gateway.service.Unit.ConditionFileIsExecutable  MIOS_UNITS_MIOS_OPENCODE_GATEWAY_SERVICE_UNIT_CONDITIONFILEISEXECUTABLE
 units.mios-opencode-gateway.service.Service.Type  MIOS_UNITS_MIOS_OPENCODE_GATEWAY_SERVICE_SERVICE_TYPE
 units.mios-opencode-gateway.service.Service.comment_1  MIOS_UNITS_MIOS_OPENCODE_GATEWAY_SERVICE_SERVICE_COMMENT_1
 units.mios-opencode-gateway.service.Service.User  MIOS_UNITS_MIOS_OPENCODE_GATEWAY_SERVICE_SERVICE_USER
@@ -8706,6 +8731,8 @@ units.ventulusd.service.d/10-mios.conf.Unit.comment_2  MIOS_UNITS_VENTULUSD_SERV
 units.ventulusd.service.d/10-mios.conf.Unit.After  MIOS_UNITS_VENTULUSD_SERVICE_D_10_MIOS_CONF_UNIT_AFTER
 units.ventulusd.service.d/10-mios.conf.Unit.comment_3  MIOS_UNITS_VENTULUSD_SERVICE_D_10_MIOS_CONF_UNIT_COMMENT_3
 units.ventulusd.service.d/10-mios.conf.Unit.ConditionFileIsExecutable  MIOS_UNITS_VENTULUSD_SERVICE_D_10_MIOS_CONF_UNIT_CONDITIONFILEISEXECUTABLE
+units.ventulusd.service.d/10-mios.conf.Unit.comment_degrade_open  MIOS_UNITS_VENTULUSD_SERVICE_D_10_MIOS_CONF_UNIT_COMMENT_DEGRADE_OPEN
+units.ventulusd.service.d/10-mios.conf.Unit.ConditionFileIsExecutable#2  MIOS_UNITS_VENTULUSD_SERVICE_D_10_MIOS_CONF_UNIT_CONDITIONFILEISEXECUTABLE_2
 units.ventulusd.service.d/10-mios.conf.Service.Environment  MIOS_UNITS_VENTULUSD_SERVICE_D_10_MIOS_CONF_SERVICE_ENVIRONMENT
 units.ventulusd.service.d/10-mios.conf.Service.comment_1  MIOS_UNITS_VENTULUSD_SERVICE_D_10_MIOS_CONF_SERVICE_COMMENT_1
 units.ventulusd.service.d/10-mios.conf.Service.ExecCondition  MIOS_UNITS_VENTULUSD_SERVICE_D_10_MIOS_CONF_SERVICE_EXECCONDITION
@@ -8739,7 +8766,7 @@ units.mios-open-terminal.service.Unit.After  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVI
 units.mios-open-terminal.service.Unit.comment_1  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_UNIT_COMMENT_1
 units.mios-open-terminal.service.Unit.Requires  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_UNIT_REQUIRES
 units.mios-open-terminal.service.Unit.ConditionPathExists  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_UNIT_CONDITIONPATHEXISTS
-units.mios-open-terminal.service.Unit.ConditionPathIsExecutable  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_UNIT_CONDITIONPATHISEXECUTABLE
+units.mios-open-terminal.service.Unit.ConditionFileIsExecutable  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_UNIT_CONDITIONFILEISEXECUTABLE
 units.mios-open-terminal.service.Unit.StartLimitIntervalSec  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_UNIT_STARTLIMITINTERVALSEC
 units.mios-open-terminal.service.Unit.StartLimitBurst  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_UNIT_STARTLIMITBURST
 units.mios-open-terminal.service.Service.Type  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_SERVICE_TYPE
@@ -8758,7 +8785,6 @@ units.mios-open-terminal.service.Service.KillMode  MIOS_UNITS_MIOS_OPEN_TERMINAL
 units.mios-open-terminal.service.Service.MemoryAccounting  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_SERVICE_MEMORYACCOUNTING
 units.mios-open-terminal.service.Service.MemoryHigh  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_SERVICE_MEMORYHIGH
 units.mios-open-terminal.service.Service.MemoryMax  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_SERVICE_MEMORYMAX
-units.mios-open-terminal.service.Service.CPUAccounting  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_SERVICE_CPUACCOUNTING
 units.mios-open-terminal.service.Service.CPUQuota  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_SERVICE_CPUQUOTA
 units.mios-open-terminal.service.Service.TasksMax  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_SERVICE_TASKSMAX
 units.mios-open-terminal.service.Service.comment_hardening  MIOS_UNITS_MIOS_OPEN_TERMINAL_SERVICE_SERVICE_COMMENT_HARDENING
@@ -13918,6 +13944,7 @@ blade.requires.hermes-worker  MIOS_BLADE_REQUIRES_HERMES_WORKER
 blade.requires.mios-searxng  MIOS_BLADE_REQUIRES_MIOS_SEARXNG
 blade.requires.mios-hermes-browser-worker  MIOS_BLADE_REQUIRES_MIOS_HERMES_BROWSER_WORKER
 blade.requires.k3s  MIOS_BLADE_REQUIRES_K3S
+blade.requires.k3s-agent  MIOS_BLADE_REQUIRES_K3S_AGENT
 blade.requires.mios-account-sync  MIOS_BLADE_REQUIRES_MIOS_ACCOUNT_SYNC
 blade.requires.mios-agent-share  MIOS_BLADE_REQUIRES_MIOS_AGENT_SHARE
 blade.requires.mios-ssh-ca  MIOS_BLADE_REQUIRES_MIOS_SSH_CA
@@ -14688,6 +14715,7 @@ drift.generated_ceilings.legibility.max_libexec_verbs  MIOS_DRIFT_GENERATED_CEIL
 drift.generated_ceilings.legibility.max_shell_lines  MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_SHELL_LINES
 drift.generated_ceilings.legibility.max_ps_lines  MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_PS_LINES
 drift.generated_ceilings.legibility.max_tooling_python_lines  MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_TOOLING_PYTHON_LINES
+drift.generated_ceilings.ci.max_exempt_suites  MIOS_DRIFT_GENERATED_CEILINGS_CI_MAX_EXEMPT_SUITES
 drift.generated_ceilings.laws.projection_registry.max_exempt  MIOS_DRIFT_GENERATED_CEILINGS_LAWS_PROJECTION_REGISTRY_MAX_EXEMPT
 drift.budget_keys.required  MIOS_DRIFT_BUDGET_KEYS_REQUIRED
 drift.budget_keys.unconsumed  MIOS_DRIFT_BUDGET_KEYS_UNCONSUMED
@@ -15120,6 +15148,15 @@ ci.suite_timeout_s  MIOS_CI_SUITE_TIMEOUT_S
 tests.max_leaked_fixtures  MIOS_TESTS_MAX_LEAKED_FIXTURES
 tests.max_checks_without_negative  MIOS_TESTS_MAX_CHECKS_WITHOUT_NEGATIVE
 ci.smoke.build_timeout_minutes  MIOS_CI_SMOKE_BUILD_TIMEOUT_MINUTES
+ci.job_timeout_minutes.mirror  MIOS_CI_JOB_TIMEOUT_MINUTES_MIRROR
+ci.job_timeout_minutes.drift-gate  MIOS_CI_JOB_TIMEOUT_MINUTES_DRIFT_GATE
+ci.job_timeout_minutes.portal-artifact  MIOS_CI_JOB_TIMEOUT_MINUTES_PORTAL_ARTIFACT
+ci.job_timeout_minutes.build  MIOS_CI_JOB_TIMEOUT_MINUTES_BUILD
+ci.job_timeout_minutes.build-core  MIOS_CI_JOB_TIMEOUT_MINUTES_BUILD_CORE
+ci.job_timeout_minutes.smoke-test  MIOS_CI_JOB_TIMEOUT_MINUTES_SMOKE_TEST
+ci.job_timeout_minutes.artifact-plan  MIOS_CI_JOB_TIMEOUT_MINUTES_ARTIFACT_PLAN
+ci.job_timeout_minutes.artifact-boot  MIOS_CI_JOB_TIMEOUT_MINUTES_ARTIFACT_BOOT
+ci.job_timeout_minutes.check-urls  MIOS_CI_JOB_TIMEOUT_MINUTES_CHECK_URLS
 ci.artifacts.vhdx  MIOS_CI_ARTIFACTS_VHDX
 ci.python.requirements  MIOS_CI_PYTHON_REQUIREMENTS
 ci.python.packages  MIOS_CI_PYTHON_PACKAGES
@@ -15148,6 +15185,7 @@ ci.exempt.tests/drift-parity.sh  MIOS_CI_EXEMPT_TESTS_DRIFT_PARITY_SH
 ci.exempt.tests/test-directory-dispatch.sh  MIOS_CI_EXEMPT_TESTS_TEST_DIRECTORY_DISPATCH_SH
 ci.exempt.tests/test-expand-from.py  MIOS_CI_EXEMPT_TESTS_TEST_EXPAND_FROM_PY
 ci.exempt.tests/test-reflection.py  MIOS_CI_EXEMPT_TESTS_TEST_REFLECTION_PY
+ci.exempt.tests/test-code-server-bake.py  MIOS_CI_EXEMPT_TESTS_TEST_CODE_SERVER_BAKE_PY
 ci.fixture_helpers.tests/fixtures/mios-rdp/cap-meter.sh  MIOS_CI_FIXTURE_HELPERS_TESTS_FIXTURES_MIOS_RDP_CAP_METER_SH
 ci.fixture_helpers.tests/fixtures/mios-rdp/e2e.sh  MIOS_CI_FIXTURE_HELPERS_TESTS_FIXTURES_MIOS_RDP_E2E_SH
 ci.fixture_helpers.tests/fixtures/mios-rdp/meter.sh  MIOS_CI_FIXTURE_HELPERS_TESTS_FIXTURES_MIOS_RDP_METER_SH
@@ -16106,6 +16144,8 @@ user_units.mios-computer-use-server.service.Unit.Documentation  MIOS_USER_UNITS_
 user_units.mios-computer-use-server.service.Unit.After  MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_AFTER
 user_units.mios-computer-use-server.service.Unit.PartOf  MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_PARTOF
 user_units.mios-computer-use-server.service.Unit.ConditionUser  MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_CONDITIONUSER
+user_units.mios-computer-use-server.service.Unit.comment_degrade_open  MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_COMMENT_DEGRADE_OPEN
+user_units.mios-computer-use-server.service.Unit.ConditionFileIsExecutable  MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_CONDITIONFILEISEXECUTABLE
 user_units.mios-computer-use-server.service.Service.Type  MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_SERVICE_TYPE
 user_units.mios-computer-use-server.service.Service.comment_1  MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_SERVICE_COMMENT_1
 user_units.mios-computer-use-server.service.Service.ExecStart  MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_SERVICE_EXECSTART
@@ -16188,6 +16228,8 @@ user_units.mios-wsl-env-import.service.Unit.comment_1  MIOS_USER_UNITS_MIOS_WSL_
 user_units.mios-wsl-env-import.service.Unit.ConditionPathIsDirectory  MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_CONDITIONPATHISDIRECTORY
 user_units.mios-wsl-env-import.service.Unit.DefaultDependencies  MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_DEFAULTDEPENDENCIES
 user_units.mios-wsl-env-import.service.Unit.After  MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_AFTER
+user_units.mios-wsl-env-import.service.Unit.comment_degrade_open  MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_COMMENT_DEGRADE_OPEN
+user_units.mios-wsl-env-import.service.Unit.ConditionFileIsExecutable  MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_CONDITIONFILEISEXECUTABLE
 user_units.mios-wsl-env-import.service.Service.Type  MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_SERVICE_TYPE
 user_units.mios-wsl-env-import.service.Service.comment_1  MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_SERVICE_COMMENT_1
 user_units.mios-wsl-env-import.service.Service.ExecStart  MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_SERVICE_EXECSTART
