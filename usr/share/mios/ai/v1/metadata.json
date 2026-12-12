@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4448,
-  "total_metadata_entries": 3778,
-  "total_hints": 3770,
-  "total_functions_indexed": 3048,
-  "total_related_links": 8101,
+  "total_files_scanned": 4459,
+  "total_metadata_entries": 3788,
+  "total_hints": 3780,
+  "total_functions_indexed": 3086,
+  "total_related_links": 8142,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -6684,6 +6684,18 @@
       "has_shebang": true
     },
     {
+      "path": "tests/fixtures/mios-vnc/rfb.py",
+      "hint": "A small RFB 3.8 client for tests: VeNCrypt X509Plain sign-in, asks for a desktop size, sends pointer and keys, and reads the server's size changes.",
+      "related": [
+        "tests/test-remote-own-desktop.py",
+        "tools/native/mios-gen/src/remote_desktop.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "tests/fixtures/mios-xbox/fixture-identity.toml",
       "hint": "Test-only identity and SSH-key overlay layer for the mios-xbox spec, build and provisioning tests; holds no real credential.",
       "related": [
@@ -6820,7 +6832,7 @@
     },
     {
       "path": "tests/portal-home/home.test.ts",
-      "hint": "Unit suite for the MiOS Portal (usr/lib/mios/ts/portal): renders every page from fixture SSOT/catalogue facts with its loading, off, empty and error state, the sidebar, its search and pins, the machine switcher, page addresses and another machine's frame, resolves app links (serve route, public host, host:port, localhost, named service, Portal proxy) and desktop launch targets (stream first, warned options last, .rdp files, browser streams, unsafe schemes dropped), checks the phone-width layout contract and that the stylesheet carries no colour literals, and that the committed bundle matches its sources.",
+      "hint": "Unit suite for the MiOS Portal (usr/lib/mios/ts/portal): the Overview of every machine (mesh.ts: aggregate figures with off and silent machines left out, the stream picker that never embeds an option with a warning, checked and escaped foreign stats, the SSOT thresholds and the literal-free sheet, both sides); renders every page from fixture SSOT/catalogue facts with its loading, off, empty and error state, the sidebar, its search and pins, the machine switcher, page addresses and another machine's frame, resolves app links (serve route, public host, host:port, localhost, named service, Portal proxy) and desktop launch targets (stream first, warned options last, .rdp files, browser streams, unsafe schemes dropped), checks the phone-width layout contract and that the stylesheet carries no colour literals, and that the committed bundle matches its sources.",
       "related": [
         "/usr/lib/mios/ts/portal/view.ts",
         "/usr/lib/mios/ts/portal/links.ts",
@@ -6830,12 +6842,15 @@
         "/usr/lib/mios/ts/portal/bundle.ts",
         "/tests/fixtures/portal-home/facts.json",
         "/tests/fixtures/portal-home/desktops.json",
-        "/tests/test-portal-home.sh"
+        "/tests/test-portal-home.sh",
+        "/usr/lib/mios/ts/portal/mesh.ts"
       ],
       "functions": [
+        "renderHosts",
         "facts",
         "desktops",
-        "at"
+        "at",
+        "answered"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -9045,6 +9060,25 @@
         "tests/test-hyprbars-overlay.py"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-hypr3d-glass-snapshot-scope.py",
+      "hint": "Gate for the Hypr3D room glass fix: hyprglass must leave its pane, edge pass and shaped glass out of a window snapshot Hypr3D takes (a scope Hypr3D opens around every capture), and keep them in Hyprland's own snapshots.",
+      "related": [
+        "usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch",
+        "usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [
+        "added",
+        "hunk",
+        "ScopeExport",
+        "ScopeUse",
+        "Ssot"
+      ],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -11627,6 +11661,23 @@
         "RenderedConfigOnRealWayvnc",
         "FirewallVerb",
         "PreChangeNegative"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-remote-own-desktop.py",
+      "hint": "Opt-in end-to-end check of a remote connection's own MiOS desktop (MIOS_REMOTE_DESKTOP_LIVE=1): the real `mios-gen remote-desktop vnc-serve`, wayvnc, the headless desktop and an RFB client on 127.0.0.1 -- nothing starts before sign-in, the display takes the client's size, pointer and keys arrive in it, a second connection comes back to the same windows, and neither input devices nor the user manager of the machine change.",
+      "related": [
+        "tools/native/mios-gen/src/nested_headless.rs",
+        "tools/native/mios-gen/src/remote_desktop.rs",
+        "tests/fixtures/mios-vnc/rfb.py",
+        "usr/share/doc/mios/remote-desktop.md"
+      ],
+      "functions": [
+        "outer",
+        "Desk"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -15033,6 +15084,22 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-gen/src/nested_headless.rs",
+      "hint": "The MiOS desktop without a screen that a remote connection gets (`mios-gen nested-session --target headless`,",
+      "related": [
+        "tools/native/mios-gen/src/nested_session.rs",
+        "tools/native/mios-gen/src/wl_screenless.rs"
+      ],
+      "functions": [
+        "Desk",
+        "Session",
+        "Clients"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-gen/src/nested_session.rs",
       "hint": "Isolated native MiOS desktop sessions for many uses: a parent PiP/window (default), a whole attached output for a second local user, the parent's remote display output (RDP/VNC), or a Hypr3D room window; per-session seat/user identity, private tmux namespace and assigned evdev nodes bound into its namespace.",
       "related": [
@@ -15079,8 +15146,9 @@
     },
     {
       "path": "tools/native/mios-gen/src/remote_desktop.rs",
-      "hint": "[remote.sessions] + [remote.transports] + [remote.vnc] consumer: the desktop session type -> remote transport map with per-host availability and how a client reaches the host on the tailnet (`transports`; a WSL guest: its Windows host's address), the VNC transport into the operator's LIVE MiOS (Hyprland) session -- wayvnc on a dedicated HEADLESS-* output so it works without a physical display, PAM auth inside VeNCrypt X.509 TLS with a host certificate generated on first start (`vnc-enabled`, `vnc-config`, `vnc-serve`, `vnc-stop`) -- and its tailnet-only firewalld allowance (`firewall`).",
+      "hint": "[remote.sessions] + [remote.transports] + [remote.vnc] consumer: the desktop session type -> remote transport map with per-host availability and how a client reaches the host on the tailnet (`transports`; a WSL guest: its Windows host's address), the VNC transport -- wayvnc attached per connection to the person's own desktop without a screen (nested_headless.rs) or, on [ports].vnc_live, to the live one, PAM auth inside VeNCrypt X.509 TLS with a host certificate generated on first start (`vnc-enabled`, `vnc-config`, `vnc-serve`) -- and its tailnet-only firewalld allowance (`firewall`).",
       "related": [
+        "tools/native/mios-gen/src/nested_headless.rs",
         "tools/native/mios-service-core/src/remote_avail.rs",
         "tools/native/mios-service-core/src/tailnet.rs",
         "usr/share/mios/mios.toml [remote.vnc]",
@@ -15096,6 +15164,7 @@
         "wayvnc_config",
         "wayvnc_argv",
         "HostFacts",
+        "attach",
         "sessions_report",
         "Firewall",
         "firewall_apply",
@@ -15324,6 +15393,22 @@
         "tools/native/mios-gen/src/gpu_topology.rs"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-gen/src/wl_screenless.rs",
+      "hint": "The parent of a MiOS desktop that has no screen (`mios-gen nested-session --target headless`): a Wayland server",
+      "related": [
+        "tools/native/mios-gen/src/nested_session.rs",
+        "tools/native/mios-gen/src/wl_device_proxy.rs (wire helpers)"
+      ],
+      "functions": [
+        "Screenless",
+        "serve",
+        "Client"
+      ],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -21133,7 +21218,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
-      "hint": "The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session` (a [nanokvm].devices host: its AI Mode and NanoKVM viewer https pages instead), its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and a plain list of the services for a browser without JavaScript. Never sends a credential, identity file or probe list to the browser.",
+      "hint": "The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/stats (this machine's quick stats for the Overview of every Portal of the mesh: counts only, readable cross-origin with the person's session by an https page of this tailnet's MagicDNS suffix or the public host, CORS with credentials), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session` (a [nanokvm].devices host: its AI Mode and NanoKVM viewer https pages instead), its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and a plain list of the services for a browser without JavaScript. Never sends a credential, identity file or probe list to the browser.",
       "related": [
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
         "/usr/lib/mios/agent-pipe/mios_pipe/portal_status.py",
@@ -21143,7 +21228,9 @@
         "/usr/lib/mios/agent-pipe/test_mios_portal_home.py",
         "/usr/share/mios/mios.toml",
         "mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions] [nanokvm]",
-        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py (style_tokens)"
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py (style_tokens)",
+        "/usr/lib/mios/ts/portal/mesh.ts (the Overview that reads GET /portal/home/stats)",
+        "/usr/lib/mios/agent-pipe/mios_pipe/auth.py (MESH_READS)"
       ],
       "functions": [
         "home_config",
@@ -21171,6 +21258,10 @@
         "host_index",
         "catalogue_roles",
         "desktop_facts",
+        "quick_stats",
+        "mesh_suffixes",
+        "origin_allowed",
+        "cors_headers",
         "home_enabled",
         "plain_list",
         "shell_response",
@@ -23259,7 +23350,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_portal_home.py",
-      "hint": "Sibling unit test for the portal_home python module: [portal.home] validation against the vendor SSOT, the browser-facing SSOT whitelist (no credential, probe list, identity file or password), this machine's volumes, interfaces, containers and accounts, the chat pane's question from the Portal page, the shell page (phone viewport, </script>-safe boot data, [colors] projection), tailnet/systemctl/session-snapshot parsing, app probe targets, catalogue roles, one host's desktop targets with a stubbed miosd and mios-rdp, and the auth gate on every new route. Also portal_glass: the Python glass equals styles.ts glassCss (run in node), style_tokens overlay validation, GET /portal/glass.css without a sign-in, and the sign-in, terminal and desktop pages on the shared glass.",
+      "hint": "Sibling unit test for the portal_home python module: GET /portal/home/stats (counts only; CORS with credentials for an https page of this tailnet's MagicDNS suffix or the public host and never another origin; 401 without a session; the preflight; the auth gate takes a mesh page's session for that read alone), [portal.home] validation against the vendor SSOT, the browser-facing SSOT whitelist (no credential, probe list, identity file or password), this machine's volumes, interfaces, containers and accounts, the chat pane's question from the Portal page, the shell page (phone viewport, </script>-safe boot data, [colors] projection), tailnet/systemctl/session-snapshot parsing, app probe targets, catalogue roles, one host's desktop targets with a stubbed miosd and mios-rdp, and the auth gate on every new route. Also portal_glass: the Python glass equals styles.ts glassCss (run in node), style_tokens overlay validation, GET /portal/glass.css without a sign-in, and the sign-in, terminal and desktop pages on the shared glass.",
       "related": [
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
         "/usr/lib/mios/agent-pipe/test_mios_portal_home.py",
@@ -23267,7 +23358,8 @@
         "/tests/fixtures/portal-home/desktops.json"
       ],
       "functions": [
-        "TestPortalHome"
+        "TestPortalHome",
+        "TestPortalMeshStats"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -24618,9 +24710,10 @@
     },
     {
       "path": "usr/lib/mios/ts/portal/app.ts",
-      "hint": "MiOS Portal browser entry: renders the shell at once from #mh-boot, polls GET /portal/home.json every [portal.home].refresh_s (paused while hidden) and shows the page in the address (#/page, #/@machine/page): search and chat on Home (/portal/search, the /v1 chat pane), one topic per page, another machine's own Portal in a frame. Keeps the last page, machine, pins, colors and recent questions in this browser, and the existing Portal features: status.js, configuration, agents, logs, app search, terminals, Open WebUI, settings, PWA install, logout.",
+      "hint": "MiOS Portal browser entry: renders the shell at once from #mh-boot, polls GET /portal/home.json every [portal.home].refresh_s (paused while hidden) and shows the page in the address (#/page, #/@machine/page): search and chat on Home (/portal/search, the /v1 chat pane), one topic per page, another machine's own Portal in a frame. Keeps the last page, machine, pins, colors and recent questions in this browser, and the Overview of every machine (mesh.ts: each machine's quick stats from its own Portal, the mesh's figures, live view-only desktops connected only while on screen and visible), and the existing Portal features: status.js, configuration, agents, logs, app search, terminals, Open WebUI, settings, PWA install, logout.",
       "related": [
         "/usr/lib/mios/ts/portal/render.ts",
+        "/usr/lib/mios/ts/portal/mesh.ts",
         "/usr/lib/mios/ts/portal/view.ts",
         "/usr/lib/mios/ts/portal/links.ts",
         "/usr/lib/mios/ts/portal/desktops.ts",
@@ -24751,6 +24844,42 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/ts/portal/mesh.ts",
+      "hint": "The MiOS Portal Overview of every machine: each online MiOS machine's quick stats (GET /portal/home/stats on its own Portal, signed in there, CORS with credentials; this machine from its own facts), their samples over time, the aggregate figures of the mesh (machines on, CPUs, average and peak CPU, memory, disks over [theme.portal_style].warn_at_pct, failed services, containers, live desktops), one quick-view card per machine with its sign-in state, and a grid of live view-only desktop streams (a /portal/desktop?c= browser target without a warning, framed with &embed=1) or a NanoKVM's viewer link. Pure strings and maths plus its stylesheet (meshCss: every size a [theme.portal_style] token); app.ts fetches and wires.",
+      "related": [
+        "/usr/lib/mios/ts/portal/app.ts",
+        "/usr/lib/mios/ts/portal/render.ts",
+        "/usr/lib/mios/ts/portal/styles.ts",
+        "/usr/lib/mios/ts/portal/desktops.ts",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py (quick_stats",
+        "portal_home_stats",
+        "origin_allowed)",
+        "/usr/share/mios/mios.toml [portal.home] [theme.portal_style]"
+      ],
+      "functions": [
+        "STATS_OBJECT",
+        "statsUrl",
+        "parseStats",
+        "answerState",
+        "selfStats",
+        "nextLive",
+        "cpuOf",
+        "streamOf",
+        "embedHref",
+        "aggregate",
+        "meshSample",
+        "renderBand",
+        "renderMachineCard",
+        "renderLiveDesktops",
+        "renderMeshOverview",
+        "renderMeshStrip",
+        "meshCss"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/ts/portal/qr.ts",
       "hint": "MiOS Portal QR codes: a byte-mode QR encoder (ISO/IEC 18004, error correction M, versions 1-10, the mask with the lowest penalty unless one is asked for) and its SVG, so a phone can scan the Portal's install link and every connection address the Portal lists. No library: the image ships none the Portal can use.",
       "related": [
@@ -24774,6 +24903,7 @@
         "/usr/lib/mios/ts/portal/links.ts",
         "/usr/lib/mios/ts/portal/desktops.ts",
         "/usr/lib/mios/ts/portal/styles.ts",
+        "/usr/lib/mios/ts/portal/mesh.ts (the Overview of all machines)",
         "/usr/lib/mios/ts/portal/app.ts"
       ],
       "functions": [
@@ -24815,7 +24945,6 @@
         "renderDesktopOptions",
         "renderAddresses",
         "renderIdeTiles",
-        "renderHosts",
         "renderMachines",
         "renderPeer",
         "renderSection",
@@ -24942,7 +25071,7 @@
     },
     {
       "path": "usr/lib/mios/ts/portal/view.ts",
-      "hint": "Builds the MiOS Portal home view model from the /portal/home.json facts: mesh hosts (tailnet peers, [[terminal.sessions.peers]] and the global selector's nodes), web apps grouped by [ports.categories] with their resolved links, [units] states, the AI lanes [portal.home].lanes names, tmux sessions across the mesh and the desktop hosts. Pure: no DOM, no fetch.",
+      "hint": "Builds the MiOS Portal home view model from the /portal/home.json facts: mesh hosts (tailnet peers, [[terminal.sessions.peers]] and the global selector's nodes), web apps grouped by [ports.categories] with their resolved links, [units] states, the AI lanes [portal.home].lanes names, tmux sessions across the mesh and the desktop hosts. The usage thresholds are [theme.portal_style].warn_at_pct and bad_at_pct (limitsOf). Pure: no DOM, no fetch.",
       "related": [
         "/usr/lib/mios/ts/portal/facts.ts",
         "/usr/lib/mios/ts/portal/links.ts",
@@ -24962,6 +25091,7 @@
         "terminalView",
         "chatHref",
         "noticesFor",
+        "limitsOf",
         "stubView",
         "buildView"
       ],
@@ -28344,6 +28474,21 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/user/mios-desktop-session@.service",
+      "hint": "A MiOS desktop without a screen for remote connections (instance = seat label): own compositor, outputs, input, sound, D-Bus and runtime directory -- `mios-gen nested-session --target headless`.",
+      "related": [
+        "tools/native/mios-gen/src/nested_headless.rs",
+        "tools/native/mios-gen/src/nested_session.rs",
+        "usr/lib/systemd/user/mios-vnc.service",
+        "usr/share/doc/mios/remote-desktop.md",
+        "mios.toml [desktop.nested.targets.headless]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/user/mios-hardware-fallback.service",
       "hint": "Automated network and audio fallback manager with operator desktop alert daemon (task_476, task_2709).",
       "related": [],
@@ -28446,10 +28591,25 @@
       "has_shebang": false
     },
     {
-      "path": "usr/lib/systemd/user/mios-vnc.service",
-      "hint": "wayvnc into the operator's live MiOS (Hyprland) session on a HEADLESS-* output: TLS with PAM sign-in on [ports].vnc, gated by [remote.vnc].enabled -- `mios-gen remote-desktop vnc-serve`.",
+      "path": "usr/lib/systemd/user/mios-vnc-live.service",
+      "hint": "wayvnc into the live MiOS session's own screen, for a connection that asks for it ([ports].vnc_live, [remote.vnc].share_live); same sign-in as mios-vnc.service, no output is added.",
       "related": [
         "tools/native/mios-gen/src/remote_desktop.rs",
+        "usr/lib/systemd/user/mios-vnc.service",
+        "usr/share/doc/mios/remote-desktop.md",
+        "mios.toml [remote.vnc]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/user/mios-vnc.service",
+      "hint": "wayvnc into the person's own MiOS desktop without a screen: TLS with PAM sign-in on [ports].vnc, gated by [remote.vnc].enabled -- `mios-gen remote-desktop vnc-serve`.",
+      "related": [
+        "tools/native/mios-gen/src/remote_desktop.rs",
+        "usr/lib/systemd/user/mios-desktop-session@.service",
         "usr/lib/systemd/system/mios-vnc-firewall.service",
         "usr/lib/pam.d/wayvnc",
         "usr/share/doc/mios/remote-desktop.md",
@@ -43106,7 +43266,7 @@
     },
     {
       "path": "usr/share/doc/mios/remote-desktop.md",
-      "hint": "Operator guide for the remote desktop transports per desktop session type: the [remote.sessions] map (MiOS/Hyprland -> RDP live or VNC, GNOME -> the GRD remote login on [ports].rdp, MiOS-Tmux -> SSH or ttyd), the VNC transport into the live Hyprland session on a headless output (mios-vnc.service, PAM over TLS, tailnet-only firewall), and how headless Hyprland and headless GNOME behave inside the MiOS-DEV WSL guest.",
+      "hint": "Operator guide for the remote desktop transports per desktop session type: the [remote.sessions] map (MiOS/Hyprland -> RDP live or VNC, GNOME -> the GRD remote login on [ports].rdp, MiOS-Tmux -> SSH or ttyd), the desktop of one's own a remote connection gets (mios-desktop-session@.service), what opens where in it, the shared live screen, the VNC transport (PAM over TLS, tailnet-only firewall), and how headless Hyprland and headless GNOME behave inside the MiOS-DEV WSL guest.",
       "related": [
         "usr/share/mios/mios.toml",
         "tools/native/mios-gen/src/remote_desktop.rs",
@@ -45699,7 +45859,7 @@
     },
     {
       "path": "usr/share/mios/portal/home.js",
-      "hint": "GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,desktops.ts,view.ts,styles.ts,render.ts,toml.ts,settings.ts,setpage.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */",
+      "hint": "GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,desktops.ts,view.ts,styles.ts,render.ts,mesh.ts,toml.ts,settings.ts,setpage.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */",
       "related": [],
       "functions": [],
       "doc": null,
@@ -47540,6 +47700,18 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/mios/wayvnc/detached-size.patch",
+      "hint": "wayvnc that listens detached (mios-gen remote-desktop vnc-serve) keeps the size a client asks for until it is attached to an output; applied by automation/70-bake-wayvnc-upstream.sh.",
+      "related": [
+        "automation/70-bake-wayvnc-upstream.sh",
+        "tools/native/mios-gen/src/remote_desktop.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/mios/web/Containerfile",
       "hint": "Consolidated web tools container image ('mios-web') deriving FROM localhost/mios-base. Combines searxng + firecrawl + crawl4ai.",
       "related": [
@@ -47950,6 +48122,18 @@
         "usr/libexec/mios/mios-terminal",
         "src/mios-rs/miosd/src/sessions.rs",
         "usr/share/mios/mios.toml [terminal.sessions]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/wireplumber/wireplumber.conf.d/50-mios-desktop-session.conf",
+      "hint": "WirePlumber profile of a MiOS desktop without a screen: it manages streams and the remote client's speaker and microphone, opens no sound card, camera or Bluetooth device and keeps no state, so the live session's sound stays untouched. Used only with `wireplumber -p mios-desktop-session`.",
+      "related": [
+        "tools/native/mios-gen/src/nested_headless.rs",
+        "usr/share/mios/mios.toml [desktop.nested.targets.headless]"
       ],
       "functions": [],
       "doc": null,
