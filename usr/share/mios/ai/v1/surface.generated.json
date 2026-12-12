@@ -30,6 +30,7 @@
     "GET /portal/desktop -> portal_desktop",
     "GET /portal/device -> wait",
     "GET /portal/devices -> devices",
+    "GET /portal/glass.css -> portal_glass_css",
     "GET /portal/home.js -> portal_home_js",
     "GET /portal/home.json -> portal_home_facts",
     "GET /portal/home/desktops -> portal_home_desktops",
@@ -1378,6 +1379,7 @@
     "functools",
     "get_domain_guidelines",
     "get_psi_monitor",
+    "glass_router",
     "glob",
     "hashlib",
     "health",
@@ -1505,7 +1507,7 @@
     "websockets"
   ],
   "counts": {
-    "routes": 128,
-    "provided": 1373
+    "routes": 129,
+    "provided": 1374
   }
 }

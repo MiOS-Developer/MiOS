@@ -1,4 +1,4 @@
-# AI-hint: Portal URL resolution, embed metadata, same-origin xterm terminal HTML, and SSRF-safe HTTP/WebSocket proxy helpers for mios_pipe.routing.portal.
+# AI-hint: Portal URL resolution, embed metadata, same-origin xterm terminal HTML (on the shared Portal glass, portal_glass.glass_head), and SSRF-safe HTTP/WebSocket proxy helpers for mios_pipe.routing.portal.
 # AI-doc: usr/share/doc/mios/manual/routing.md
 """Same-origin Portal proxy, public URL resolver, and terminal page helpers."""
 
@@ -130,14 +130,16 @@ def embed_metadata(request: Any, svc: dict, public_url: str) -> tuple[bool, str]
     return True, f"/portal/proxy/{port}{path}"
 
 
-def render_terminal_html(port: int, title: str, palette: dict | None = None) -> str:
+def render_terminal_html(port: int, title: str, palette: dict | None = None, glass: str = "", font_px: float = 0) -> str:
     """Render standalone same-origin xterm.js terminal page wired to /portal/term/{port}.
 
     The page is glass: html, body, the xterm viewport and the terminal's own background are transparent, so the
     Portal's glass frame (.mh-frame, var(--mh-glass)) and the command palette's acrylic show through, edge to edge,
     with no black strip where the fitted grid leaves a remainder at the right and bottom. Opened on its own (a new tab,
     not framed) it paints the SSOT [colors].bg instead. palette = mios_toml.colors(): fg/bg/cursor and the 16 ansi_*
-    keys become the xterm theme; any key that is not #rrggbb is left out (xterm's default stays)."""
+    keys become the xterm theme; any key that is not #rrggbb is left out (xterm's default stays). glass: the shared Portal
+    head (portal._portal_glass_head), so a page opened on its own paints the SSOT page colour (--c-page); font_px:
+    [theme.portal_style].terminal_font_px (anything but a number from 6 to 64 leaves xterm's own size)."""
     import json as _json
     import re as _re
     safe_title = html.escape(title or f"Terminal :{port}")
@@ -158,14 +160,17 @@ def render_terminal_html(port: int, title: str, palette: dict | None = None) -> 
             theme[name] = _colour(key)
     solid = _colour("bg") or "#0f111a"
     theme_js = _json.dumps(theme, sort_keys=True).replace("<", "\\u003c")
+    size = (f"fontSize: {font_px:g}, " if isinstance(font_px, (int, float)) and not isinstance(font_px, bool)
+            and 6 <= font_px <= 64 else "")
+    standalone = f"var(--c-page,{solid})" if glass else solid
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{safe_title}</title>
 <link rel="stylesheet" href="/portal/xterm.css">
-<style>
+{glass}<style>
   html, body, #term {{ margin: 0; padding: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }}
-  html:not(.mh-framed), html:not(.mh-framed) body {{ background: {solid}; }}
+  html:not(.mh-framed), html:not(.mh-framed) body {{ background: {standalone}; }}
   .xterm, .xterm .xterm-viewport, .xterm .xterm-screen {{ background-color: transparent !important; }}
 </style>
 </head><body>
@@ -176,7 +181,7 @@ def render_terminal_html(port: int, title: str, palette: dict | None = None) -> 
 (function() {{
   try {{ if (window.top !== window.self) document.documentElement.className += " mh-framed"; }}
   catch (e) {{ document.documentElement.className += " mh-framed"; }}
-  var term = new Terminal({{ cursorBlink: true, fontSize: 13, allowTransparency: true, theme: {theme_js} }});
+  var term = new Terminal({{ cursorBlink: true, {size}allowTransparency: true, theme: {theme_js} }});
   var fitAddon = new FitAddon.FitAddon();
   term.loadAddon(fitAddon);
   term.open(document.getElementById("term"));

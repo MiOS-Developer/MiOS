@@ -143,7 +143,7 @@ async def peercred_auth_mw(request, call_next):
 # What a browser loads before it can sign in. Everything else behind the Portal needs the session.
 SIGN_IN_PATHS = frozenset({
     "/login", "/portal/login", "/portal/logout", "/portal/device", "/portal/devices", "/sw.js", "/portal/manifest.webmanifest",
-    "/portal/icon.svg", "/portal/icon-192.png", "/portal/icon-512.png",
+    "/portal/icon.svg", "/portal/icon-192.png", "/portal/icon-512.png", "/portal/glass.css",
     "/.well-known/oauth-authorization-server", "/portal/register", "/portal/authorize", "/portal/token"})
 # Pages that services write and the Portal shows as its own: no other page may send the browser there.
 SERVICE_PAGES = ("/portal/proxy/", "/portal/search")

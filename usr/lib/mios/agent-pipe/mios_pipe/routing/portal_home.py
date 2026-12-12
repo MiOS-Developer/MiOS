@@ -1,5 +1,5 @@
 # AI-hint: The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session` (a [nanokvm].devices host: its AI Mode and NanoKVM viewer https pages instead), its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and a plain list of the services for a browser without JavaScript. Never sends a credential, identity file or probe list to the browser.
-# AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, /usr/lib/mios/ts/portal/facts.ts, /usr/share/mios/portal/home.js, src/mios-rs/miosd/src/sessions.rs (miosd sessions --publish), /usr/lib/mios/agent-pipe/test_mios_portal_home.py, /usr/share/mios/mios.toml, mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions] [nanokvm]
+# AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, /usr/lib/mios/ts/portal/facts.ts, /usr/share/mios/portal/home.js, src/mios-rs/miosd/src/sessions.rs (miosd sessions --publish), /usr/lib/mios/agent-pipe/test_mios_portal_home.py, /usr/share/mios/mios.toml, mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions] [nanokvm], /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py (style_tokens)
 # AI-functions: home_config, ssot_facts, nanokvm_devices, nanokvm_desktops, glass_frost, glass_tokens, boot_payload, shell_html, parse_tailnet, parse_units, parse_sessions, app_probe_targets, system_facts, parse_volumes, volumes, parse_interfaces, containers, accounts, portal_probe_targets, read_sessions, collect_probes, collect_facts, host_index, catalogue_roles, desktop_facts, home_enabled, plain_list, shell_response, home_page
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from typing import Any, Awaitable, Callable, Optional
 import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from mios_pipe.routing import portal_glass
 
 from mios_pipe.routing.portal_guacamole import (guacamole_bindings, guacamole_client_binding,  # noqa: F401  (re-exported)
                                                 guacamole_target_available, guacamole_target_roles,
@@ -251,10 +252,12 @@ def glass_tokens(merged: Json) -> Json:
 
 
 def boot_payload(home: Json, user: str, host: str, merged: Optional[Json] = None) -> Json:
-    """What the shell renders before the first facts: title, user, host, navigation, pins, breakpoint, cadence, theme."""
+    """What the shell renders before the first facts: title, user, host, navigation, pins, breakpoint, cadence, theme,
+    glass and the [theme.portal_style] tokens (portal_glass.style_tokens)."""
     return {"title": home["title"], "user": user, "host": host, "nav": home["nav"], "pins": home["pins"],
             "phone_max_px": home["phone_max_px"], "refresh_s": home["refresh_s"],
-            "mode": _text(_table(merged or {}, "theme").get("mode"), 8), "glass": glass_tokens(merged or {})}
+            "mode": _text(_table(merged or {}, "theme").get("mode"), 8), "glass": glass_tokens(merged or {}),
+            "style": portal_glass.style_tokens(merged or {})}
 
 
 def plain_list(services: list[Json]) -> str:

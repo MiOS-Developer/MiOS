@@ -48,6 +48,12 @@ export interface GlassTheme {
   fresnel: GlassPigment;
 }
 
+/** One [theme.portal_style] value: a number (its unit is the key's suffix), a string, or a list (one property per item). */
+export type StyleValue = number | string | (number | string)[];
+
+/** [theme.portal_style] as agent-pipe resolves it (portal_glass.style_tokens): every key a CSS custom property. */
+export type Style = Record<string, StyleValue>;
+
 /** The glass tokens of [theme.shell] and the window rounding, and the desktop's glass in its dark and light theme. */
 export interface Glass {
   radius: number;

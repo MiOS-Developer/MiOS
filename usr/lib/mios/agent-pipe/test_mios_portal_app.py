@@ -215,7 +215,7 @@ class TestOwnerOnly(unittest.TestCase):
         body = response.body.decode()
         self.assertEqual(response.status_code, 200)
         self.assertEqual(calls, [])
-        links = re.findall(r'<a class="go" href="([^"]+)">([^<]+)</a>', body)
+        links = re.findall(r'<a class="go mios-glass" href="([^"]+)">([^<]+)</a>', body)
         self.assertEqual([label for _, label in links], ["mios@x570", "windows@x570"])
         for href, label in links:
             cid = href.split("c=", 1)[1].replace("%3D", "=").replace("%2F", "/").replace("%2B", "+")

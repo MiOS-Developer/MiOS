@@ -302,25 +302,21 @@ async def _podman_ps() -> dict:
                 by_port[int(hp)] = info
     return {"port": by_port, "name": by_name}
 
-def _portal_theme_css() -> str:
+def _portal_theme_css(merged=None, edge=True) -> str:
+    """The [colors] roles as :root custom properties (portal_glass.roles_css) in a <style>, plus the [theme.edge]
+    terminal card rules unless edge=False; "" without a palette."""
     try:
-        import mios_toml
-        from mios_pipe.routing import portal_edge
-        c = mios_toml.colors()
+        from mios_pipe.routing import portal_edge, portal_glass
+        decl = portal_glass.roles_css(merged)
     except Exception:
         return ""
-    roles = {"--bg": c.get("bg"), "--fg": c.get("fg"),
-             "--panel": c.get("accent"), "--accent": c.get("cursor"),
-             "--ok": c.get("success"), "--bad": c.get("error"),
-             "--mut": c.get("subtle") or c.get("muted"),
-             "--silver": c.get("silver"), "--earth": c.get("earth"),
-             "--warn": c.get("warning") or c.get("ansi_11_bright_yellow"),
-             "--info": c.get("info") or c.get("ansi_12_bright_blue"),
-             "--ok2": c.get("ansi_10_bright_green") or c.get("success"),
-             "--rust": c.get("ansi_13_bright_magenta") or c.get("earth"),
-             "--subtle": c.get("subtle") or c.get("muted")}
-    decl = ";".join(f"{k}:{v}" for k, v in roles.items() if isinstance(v, str) and v.startswith("#"))
-    return (f"<style>:root{{{decl}}}</style>" if decl else "") + portal_edge.style_block(safe=True)
+    return (f"<style>{decl}</style>" if decl else "") + (portal_edge.style_block(safe=True) if edge else "")
+
+
+def _portal_glass_head(merged=None) -> str:
+    """What a Portal page without the home shell puts in its head (portal_glass.glass_head)."""
+    from mios_pipe.routing import portal_glass
+    return portal_glass.glass_head(merged)
 
 # The static PWA assets live in portal_assets, imported where they were defined (icon read order kept);
 # re-exported for the routes below, server.py and the tests (mios_portal.<name>).
@@ -493,7 +489,20 @@ async def portal_login_page_logic(request: Request, e: int = 0):
     if (getattr(request, "scope", None) or {}).get("mios_people"):
         err += '<input name="username" placeholder="Name" autocomplete="username">'
     html = _PORTAL_LOGIN_HTML.replace("{ERR}", err).replace("{OTHER}", (getattr(request, "scope", None) or {}).get("mios_offer", ""))
-    return HTMLResponse(html.replace("</head>", _portal_theme_css() + "</head>"),
+    from mios_pipe.routing import portal_glass, portal_home
+    try:
+        merged = portal_home._merged()
+        theme = portal_glass.theme_attr(merged)
+    except Exception:  # noqa: BLE001 -- the page still signs in without its SSOT look
+        merged, theme = None, "dark"
+    html = html.replace('<html lang="en">', f'<html lang="en" data-theme="{theme}">', 1)
+    try:
+        import mios_toml
+        bg = mios_toml.colors(merged).get("bg", "")
+    except Exception:  # noqa: BLE001
+        bg = ""
+    head = (f'<meta name="theme-color" content="{bg}">' if re.fullmatch(r"#[0-9A-Fa-f]{3,8}", bg or "") else "")
+    return HTMLResponse(html.replace("</head>", head + _portal_glass_head(merged) + "</head>"),
                         headers={"Cache-Control": "no-store, must-revalidate"})
 
 def _cteq(left: str, right: str) -> bool:
@@ -627,7 +636,12 @@ async def portal_terminal_page(port: int, request: Request):
         palette = mios_toml.colors()
     except Exception:
         palette = {}
-    return HTMLResponse(portal_proxy.render_terminal_html(port, svc["name"], palette),
+    try:
+        from mios_pipe.routing import portal_glass, portal_home
+        font = portal_glass.style_tokens(portal_home._merged()).get("terminal_font_px", 0)
+    except Exception:  # noqa: BLE001 -- xterm's own size
+        font = 0
+    return HTMLResponse(portal_proxy.render_terminal_html(port, svc["name"], palette, _portal_glass_head(), font),
                         headers={"Cache-Control": "no-store, must-revalidate"})
 
 @portal_router.get("/portal/search")

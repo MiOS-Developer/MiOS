@@ -104,7 +104,7 @@ function setStyle(boot: Boot, px: number): void {
   }
   // The glass' frost is in device pixels, as the desktop draws it (and the Portal chrome: --mios-device-px).
   document.documentElement.style.setProperty("--mh-device-px", 1 / (window.devicePixelRatio || 1) + "px");
-  const css = homeCss(px, boot.glass);
+  const css = homeCss(px, boot.glass, boot.style);
   if (el.textContent !== css) el.textContent = css;
 }
 
@@ -487,7 +487,7 @@ function fillAppSearch(): void {
   if (!box || box.childElementCount) return;
   box.innerHTML = "<h2>Installed apps</h2>" +
     '<form class="mh-form" data-act="appsearch"><input name="q" type="search" placeholder="Search installed apps (browser, htop, steam)" aria-label="Search installed apps"><button class="mh-btn" type="submit">Search</button></form>' +
-    '<div class="mh-grid" data-appsearch-results style="margin-top:12px"></div>';
+    '<div class="mh-grid" data-appsearch-results style="margin-top:var(--mh-sp-6)"></div>';
 }
 
 async function appSearch(query: string): Promise<void> {

@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4447,
-  "total_metadata_entries": 3777,
-  "total_hints": 3769,
-  "total_functions_indexed": 3026,
-  "total_related_links": 8084,
+  "total_files_scanned": 4448,
+  "total_metadata_entries": 3778,
+  "total_hints": 3770,
+  "total_functions_indexed": 3043,
+  "total_related_links": 8101,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -6888,9 +6888,17 @@
     },
     {
       "path": "tests/portal-home/viewport.test.ts",
-      "hint": "Regression checks for the shared Portal's edge-to-edge iPhone PWA canvas.",
-      "related": [],
-      "functions": [],
+      "hint": "Regression checks for the shared Portal's edge-to-edge iPhone PWA canvas and its SSOT style: every size, step, font, mix and breakpoint of the stylesheet is a [theme.portal_style] token (no px/%/rem literal left in styles.ts or the sign-in page), every --mh-* property the sheet reads is one the SSOT defines, a changed token reaches the CSS and a bad one never does, and the fluid layout rules (resizable sidebar, ultrawide centring, short landscape screens, container queries) are compiled from the SSOT breakpoints.",
+      "related": [
+        "/usr/lib/mios/ts/portal/styles.ts",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_assets.py",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py",
+        "/usr/share/mios/mios.toml [theme.portal_style]"
+      ],
+      "functions": [
+        "literals",
+        "undefinedVars"
+      ],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -21006,14 +21014,15 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py",
-      "hint": "GET /portal/desktop?c=<Guacamole client id>: the Portal's full-screen phone desktop. A signed-in page draws this machine's Guacamole stream (through the Portal proxy, same origin) edge to edge, uniformly fitted and centred at screen x devicePixelRatio (capped), re-fitted on rotation and pixel-ratio changes and kept still under the soft keyboard; the Portal signs the owner in to Guacamole (no second login), for the owner's own sign-in only (every other account is refused, fail closed); a small hidden toolbar (back, keyboard, touchpad/direct touch, files, menu, reconnect, full screen, microphone light); and a readable status with Retry when sign-in, the tunnel or the first picture fails instead of a blank page.",
+      "hint": "GET /portal/desktop?c=<Guacamole client id>: the Portal's full-screen phone desktop. A signed-in page draws this machine's Guacamole stream (through the Portal proxy, same origin) edge to edge, uniformly fitted and centred at screen x devicePixelRatio (capped), re-fitted on rotation and pixel-ratio changes and kept still under the soft keyboard; the Portal signs the owner in to Guacamole (no second login), for the owner's own sign-in only (every other account is refused, fail closed); a small hidden toolbar (back, keyboard, touchpad/direct touch, files, menu, reconnect, full screen, microphone light); and a readable status with Retry when sign-in, the tunnel or the first picture fails instead of a blank page; the status, the toolbar and the gateway's picker are drawn on the shared Portal glass (portal_glass.glass_head: [theme.portal_style] sizes, the desktop's hyprglass glass).",
       "related": [
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_guacamole.py",
         "/usr/lib/mios/ts/portal/desktops.ts",
         "/usr/lib/mios/agent-pipe/test_mios_portal_app.py",
-        "/usr/share/mios/mios.toml [portal.app] [guacamole] [ports] [network] [colors]"
+        "/usr/share/mios/mios.toml [portal.app] [guacamole] [ports] [network] [colors]",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py"
       ],
       "functions": [
         "app_config",
@@ -21031,12 +21040,13 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_assets.py",
-      "hint": "Portal STATIC ASSETS -- dashboard style, SVG/PNG icons, PWA web manifest, service worker, sign-in page, status & goals script and iOS embed test page, split out of portal.py.",
+      "hint": "Portal STATIC ASSETS -- dashboard style, SVG/PNG icons, PWA web manifest, service worker, sign-in page (a .mios-glass card on the shared Portal glass), status & goals script and iOS embed test page, split out of portal.py.",
       "related": [
         "usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
         "usr/lib/mios/agent-pipe/test_mios_portal.py",
         "usr/share/mios/portal",
-        "usr/lib/mios/agent-pipe/mios_pipe/portal_status.py"
+        "usr/lib/mios/agent-pipe/mios_pipe/portal_status.py",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py"
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/routing.md",
@@ -21063,6 +21073,36 @@
         "ttyd_golden",
         "goldens",
         "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py",
+      "hint": "The Portal's one glass and style for every page agent-pipe draws: style_tokens(merged) resolves [theme.portal_style] (every key of the vendor table, an overlay value only when it has the vendor's type and its unit's range, else the vendor's), glass_css(merged) is the CSS of the home shell's shared part (usr/lib/mios/ts/portal/styles.ts glassCss, ported line for line and held identical by test_mios_portal_home.py): the [theme.shell] corner/padding/fill/outline, every style token as a --mh-* custom property, the dark and light roles from [colors], the surfaces (--mh-glass, --mh-solid, --mh-hover, --mh-line, --mh-dim, --mh-elevation), the desktop's hyprglass glass in both themes (--mh-g-filter/-tint/-spec/-edge) and the .mios-glass class. GET /portal/glass.css serves it with the [colors] projection, without a sign-in (no secret in it), ETag-revalidated, so any page (the sign-in, terminal and desktop pages, the NanoKVM AI Mode overlay) can link it.",
+      "related": [
+        "/usr/lib/mios/ts/portal/styles.ts",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py (glass_tokens",
+        "boot_payload)",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py (_portal_theme_css)",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
+        "/usr/lib/mios/agent-pipe/test_mios_portal_home.py",
+        "/usr/share/mios/mios.toml [theme.portal_style] [theme.shell] [desktop.hyprland.hyprglass]"
+      ],
+      "functions": [
+        "js_num",
+        "style_var",
+        "style_vars",
+        "style_tokens",
+        "glass_look",
+        "glass_css_of",
+        "glass_css",
+        "roles_css",
+        "glass_head",
+        "theme_attr",
+        "portal_glass_css"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -21099,7 +21139,8 @@
         "src/mios-rs/miosd/src/sessions.rs (miosd sessions --publish)",
         "/usr/lib/mios/agent-pipe/test_mios_portal_home.py",
         "/usr/share/mios/mios.toml",
-        "mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions] [nanokvm]"
+        "mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions] [nanokvm]",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py (style_tokens)"
       ],
       "functions": [
         "home_config",
@@ -21138,7 +21179,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
-      "hint": "Portal URL resolution, embed metadata, same-origin xterm terminal HTML, and SSRF-safe HTTP/WebSocket proxy helpers for mios_pipe.routing.portal.",
+      "hint": "Portal URL resolution, embed metadata, same-origin xterm terminal HTML (on the shared Portal glass, portal_glass.glass_head), and SSRF-safe HTTP/WebSocket proxy helpers for mios_pipe.routing.portal.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/routing.md",
@@ -23213,7 +23254,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_portal_home.py",
-      "hint": "Sibling unit test for the portal_home python module: [portal.home] validation against the vendor SSOT, the browser-facing SSOT whitelist (no credential, probe list, identity file or password), this machine's volumes, interfaces, containers and accounts, the chat pane's question from the Portal page, the shell page (phone viewport, </script>-safe boot data, [colors] projection), tailnet/systemctl/session-snapshot parsing, app probe targets, catalogue roles, one host's desktop targets with a stubbed miosd and mios-rdp, and the auth gate on every new route.",
+      "hint": "Sibling unit test for the portal_home python module: [portal.home] validation against the vendor SSOT, the browser-facing SSOT whitelist (no credential, probe list, identity file or password), this machine's volumes, interfaces, containers and accounts, the chat pane's question from the Portal page, the shell page (phone viewport, </script>-safe boot data, [colors] projection), tailnet/systemctl/session-snapshot parsing, app probe targets, catalogue roles, one host's desktop targets with a stubbed miosd and mios-rdp, and the auth gate on every new route. Also portal_glass: the Python glass equals styles.ts glassCss (run in node), style_tokens overlay validation, GET /portal/glass.css without a sign-in, and the sign-in, terminal and desktop pages on the shared glass.",
       "related": [
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
         "/usr/lib/mios/agent-pipe/test_mios_portal_home.py",
@@ -24844,18 +24885,24 @@
     },
     {
       "path": "usr/lib/mios/ts/portal/styles.ts",
-      "hint": "The MiOS Portal stylesheet, laid out like Cockpit: a top bar over a sidebar and the page area, one column with an off-canvas drawer at or below [portal.home].phone_max_px. Dark and light come only from the [colors] tokens agent-pipe's theme projection puts on :root (--bg, --fg, --panel, --accent, --ok, --bad, --warn, --info, --mut); every other shade is derived from them, never a literal. Corners, padding and glass opacity are the [theme.shell] tokens of the boot data; every --mh-glass surface is the desktop's glass (the hyprglass preset of the boot data: frost, specular streak, bevel ring, fresnel rim, tint), drawn as the Portal chrome draws its panels (portal-autoconfig.cfg.tmpl miosPanelSheet / miosEdgeLight).",
+      "hint": "The MiOS Portal stylesheet, laid out like Cockpit: a top bar over a resizable sidebar and the page area, one column with an off-canvas drawer at or below [portal.home].phone_max_px, a compact bar on a short (landscape phone) screen, page content centred at most [theme.portal_style].content_max_px wide (ultrawide), container queries on the page, cards and Settings. Dark and light come only from the [colors] tokens agent-pipe's theme projection puts on :root (--bg, --fg, --panel, --accent, --ok, --bad, --warn, --info, --mut); every other shade is derived from them, never a literal. Every size, step, font, mix and breakpoint is a [theme.portal_style] token of the boot data (a --mh-* custom property, styleVars); corners, padding and glass opacity are the [theme.shell] tokens; every --mh-glass surface is the desktop's glass (the hyprglass preset of the boot data: frost, specular streak, bevel ring, fresnel rim, tint), drawn as the Portal chrome draws its panels (portal-autoconfig.cfg.tmpl miosPanelSheet / miosEdgeLight). glassCss is the part every Portal page shares; agent-pipe's portal_glass.glass_css is its port, kept identical by test_mios_portal_home.py.",
       "related": [
         "/usr/lib/mios/ts/portal/render.ts",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py (glass_css",
+        "style_tokens)",
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py (_portal_theme_css)",
         "/usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl",
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py (glass_tokens)",
-        "/usr/share/mios/mios.toml [colors] [theme.shell] [portal.home] [desktop.hyprland.hyprglass]"
+        "/usr/share/mios/mios.toml [colors] [theme.shell] [theme.portal_style] [portal.home] [desktop.hyprland.hyprglass]"
       ],
       "functions": [
-        "homeCss",
+        "styleVar",
+        "styleVars",
+        "styleOf",
         "glassLook",
-        "glassSurfaces"
+        "glassSurfaces",
+        "glassCss",
+        "homeCss"
       ],
       "doc": null,
       "comment_style": "slash",

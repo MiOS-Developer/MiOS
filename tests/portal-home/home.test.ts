@@ -13,12 +13,15 @@ import { appLinks, deviceFrameHref, frameHref, joinPath, parseRoute, parseUrlTem
 import { desktopOptions, filterDelivery, ideTiles, rdpFilename } from "../../usr/lib/mios/ts/portal/desktops.ts";
 import { appGroups, buildView, hostRows, laneRows, offReason, stubView } from "../../usr/lib/mios/ts/portal/view.ts";
 import { drawer, esc, MACHINE_PAGES, renderAccounts, renderApps, renderBlockedFrame, renderChart, renderChatOff, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderHosts, renderIdeTiles, renderJoin, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "../../usr/lib/mios/ts/portal/render.ts";
-import { homeCss } from "../../usr/lib/mios/ts/portal/styles.ts";
+import { homeCss, styleOf } from "../../usr/lib/mios/ts/portal/styles.ts";
+import { parseToml } from "../../usr/lib/mios/ts/portal/toml.ts";
 import { buildBundle } from "../../usr/lib/mios/ts/portal/bundle.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "../..");
 const FIX = join(ROOT, "tests/fixtures/portal-home");
+/** The vendor [theme.portal_style]: every size of the stylesheet. */
+const STYLE = styleOf(parseToml(readFileSync(join(ROOT, "usr/share/mios/mios.toml"), "utf8")).root);
 
 function facts(): Facts {
   return JSON.parse(readFileSync(join(FIX, "facts.json"), "utf8")) as Facts;
@@ -679,7 +682,7 @@ test("each host's IDE tile: the ssh tunnel while the route is off, the tailnet U
 // ---------------------------------------------------------------- layout
 
 test("phone width: at or below [portal.home].phone_max_px the sidebar is an off-canvas drawer over one column", () => {
-  const css = homeCss(760);
+  const css = homeCss(760, undefined, STYLE);
   const m = /@media \(max-width:760px\)\{([\s\S]*)\}\s*$/.exec(css);
   assert.ok(m, "one phone media block at the SSOT breakpoint");
   const phone = m![1];
@@ -687,14 +690,15 @@ test("phone width: at or below [portal.home].phone_max_px the sidebar is an off-
   assert.match(phone, /\.mh-side\{position:fixed;[^}]*transform:translateX\(-100%\)/);
   assert.match(phone, /\.mh-shell\[data-nav-open="true"\] \.mh-side\{transform:none/);
   assert.match(phone, /\.mh-burger\{display:inline-flex\}/);
-  assert.match(phone, /min-height:44px/, "touch targets are at least 44px");
+  assert.match(phone, /min-height:var\(--mh-touch\)/, "touch targets are the SSOT touch size");
+  assert.match(css, /--mh-touch:44px;/, "... which is at least 44px");
   assert.match(phone, /\.mh-grid\{grid-template-columns:minmax\(0,1fr\)\}/);
   assert.ok(!/\.mh-hostswitch\{[^}]*display:none/.test(phone), "the phone top bar still names the machine");
-  assert.match(phone, /\.mh-home\{padding-top:2vh/, "the search input is at the top of the screen");
+  assert.match(phone, /\.mh-home\{padding-top:var\(--mh-home-top-short\)/, "the search input is at the top of the screen");
   assert.match(css, /\.mh-main\{grid-area:main;min-width:0/, "the page column can shrink below its content");
   for (const rule of ["mh-home", "mh-ask"]) assert.match(css, new RegExp("\\." + rule + "\\{[^}]*grid-template-columns:minmax\\(0,1fr\\)"), "the search row never runs past a narrow screen");
-  assert.match(homeCss(Number.NaN), /@media \(max-width:760px\)/, "a bad breakpoint falls back");
-  assert.match(homeCss(414), /@media \(max-width:414px\)/);
+  assert.match(homeCss(Number.NaN, undefined, STYLE), /@media \(max-width:760px\)/, "a bad breakpoint falls back");
+  assert.match(homeCss(414, undefined, STYLE), /@media \(max-width:414px\)/);
   assert.match(homeCss(760, { radius: 12, inset: 4, fill: 30, outline: 10 }), /--mh-rad:12px;--mh-inset:4px/, "the glass tokens reach the page");
   assert.match(homeCss(760, { radius: 1e9, inset: -1, fill: Number.NaN, outline: 200 }), /--mh-rad:20px;--mh-inset:6px/, "a bad token cannot break a rule");
   assert.match(css, /:root\[data-theme=light\]\{color-scheme:light;--c-page:var\(--fg\);--c-text:var\(--bg\)/, "light mode swaps the same two tokens");
