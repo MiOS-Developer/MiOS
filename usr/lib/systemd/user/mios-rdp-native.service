@@ -1,9 +1,6 @@
 [Unit]
-Description=MiOS native RDP server (IronRDP, EGFX AVC420 H.264 via Cisco OpenH264) into the live Hyprland session
+Description=MiOS native RDP server (IronRDP, EGFX AVC420 H.264 via Cisco OpenH264)
 Documentation=file:///usr/libexec/mios/mios-rdp
-PartOf=mios-desktop.target
-After=graphical-session.target
-Requisite=graphical-session.target
 ConditionPathExists=/usr/libexec/mios/rdp-native/mios-rdp-server
 StartLimitIntervalSec=120
 StartLimitBurst=5
@@ -24,4 +21,4 @@ KillMode=mixed
 TimeoutStopSec=15
 
 [Install]
-WantedBy=mios-desktop.target
+WantedBy=default.target

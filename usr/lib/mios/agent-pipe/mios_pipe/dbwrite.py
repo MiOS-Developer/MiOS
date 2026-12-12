@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from typing import Optional
 
 import mios_audit
@@ -97,6 +98,26 @@ def _db_create(table: str, fields: dict, *,
     if _mirror:
         _pg_mirror(table, fields)
     return sql + ";"
+
+SESSION_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,200}")    # what a conversation key may hold (mios_dispatch)
+
+
+def tool_call_sql(db_create, row: dict, session_id) -> str:
+    """CREATE tool_call for one tool's run, in the session it ran in.
+
+    The firewall (_session_is_tainted) finds a taint by its session: in PostgreSQL by the row's session_id, which the
+    mirror of db_create only knows as a field of the row, and in SurrealDB by the link spliced in after it. A row
+    without them taints no session, so a web page fetched in a chat would not stop a high-privilege verb in that chat.
+    The link is spliced into the statement, so it is left out for a session id with any other character than a
+    conversation key may hold; PostgreSQL gets that one as a parameter all the same."""
+    session = str(session_id or "").strip()
+    if session:
+        row = {**row, "session_id": session}
+    sql = db_create("tool_call", row, now_fields=("ts",))
+    if session and SESSION_KEY.fullmatch(session):
+        sql = sql.rstrip().rstrip(";") + f", session = {session};"
+    return sql
+
 
 def _db_write(table: str, fields: dict, *, now_fields: tuple = (),
               extra: str = "", passport_sign: bool = True) -> None:

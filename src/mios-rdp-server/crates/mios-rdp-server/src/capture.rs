@@ -176,6 +176,11 @@ pub struct CaptureInfo {
 }
 
 impl CaptureHandle {
+    /// Nothing more comes: the output or the desktop is gone.
+    pub fn ended(&self) -> bool {
+        self.join.as_ref().is_some_and(std::thread::JoinHandle::is_finished)
+    }
+
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(j) = self.join.take() {

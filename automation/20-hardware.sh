@@ -95,6 +95,12 @@ if _in_build_profile "xbox" && _is_section_enabled "xbox"; then
     else mios_warn "No Xbox modules for $KVER (kernel-devel-$KVER missing or akmods failed: /var/cache/akmods/)"; fi
 fi
 
+# Sign the out-of-tree modules built above (Xbox, NVIDIA fallback) with the MiOS fleet key
+# ([build.module_signing]); without the build secret they stay unsigned and lockdown refuses them.
+# shellcheck source=automation/lib/module-sign.sh
+source "${SCRIPT_DIR}/lib/module-sign.sh"
+mios_sign_modules "$KVER" "/usr/lib/modules/$KVER/extra"
+
 # The official refresh service owns the canonical NVIDIA specification.
 # Its hardware-owner condition skips VFIO-owned and absent GPUs without
 # treating either state as a failed image build; generation errors remain

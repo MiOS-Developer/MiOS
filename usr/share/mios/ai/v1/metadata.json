@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4442,
-  "total_metadata_entries": 3775,
-  "total_hints": 3767,
-  "total_functions_indexed": 3015,
-  "total_related_links": 8079,
+  "total_files_scanned": 4505,
+  "total_metadata_entries": 3830,
+  "total_hints": 3822,
+  "total_functions_indexed": 3193,
+  "total_related_links": 8360,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -2008,8 +2008,12 @@
     },
     {
       "path": "automation/generate-mok-key.sh",
-      "hint": "One-shot script to generate a 2048-bit RSA MOK key with specific code-signing EKU extensions for kernel module signing, outputting to /etc/pki/mios/ for use in secure boot verification.",
-      "related": [],
+      "hint": "One-shot generator for the MiOS fleet kernel-module signing keys ([build.module_signing]): a CA that each host MOK-enrolls once, plus a code-signing cert issued by it that signs out-of-tree modules at image build. Fedora kernels accept only CA certs from MOK (CONFIG_INTEGRITY_CA_MACHINE_KEYRING_MAX), so a single self-signed leaf no longer works.",
+      "related": [
+        "usr/share/mios/mios.toml [build.module_signing]",
+        "automation/lib/module-sign.sh",
+        "usr/share/mios/pki/"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -2188,6 +2192,22 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/lib.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "automation/lib/module-sign.sh",
+      "hint": "Signs out-of-tree kernel modules (akmods: Xbox, NVIDIA fallback, kvmfr) at image build with the MiOS fleet module-signing key from the mios_module_signing_key build secret, so they load under the image's lockdown and module.sig_enforce kargs once the MiOS CA is MOK-enrolled.",
+      "related": [
+        "usr/share/mios/mios.toml [build.module_signing]",
+        "automation/20-hardware.sh",
+        "automation/68-bake-kvmfr.sh",
+        "usr/share/mios/pki/"
+      ],
+      "functions": [
+        "mios_sign_modules"
+      ],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -5261,8 +5281,7 @@
         "src/mios-rs/mios-node/src/exec.rs",
         "usr/libexec/mios/node/hardware.py",
         "usr/libexec/mios/node/wasm_sandbox.py",
-        "src/mios-rs/mios-node/src/node.rs",
-        "usr/libexec/mios/node/watchdog.py"
+        "src/mios-rs/mios-node/src/node.rs"
       ],
       "functions": [],
       "doc": null,
@@ -6088,6 +6107,35 @@
       "has_shebang": false
     },
     {
+      "path": "src/mios-rs/miosd/src/resume.rs",
+      "hint": "miosd resume: after a logout or a restart the live desktop opens again what was open, on its workspace, floating or tiled, at its size, without asking ([desktop.resume], mios-session-resume.service). `serve` keeps the list in $XDG_STATE_HOME as the desktop changes and, at the first start of a new compositor, opens every app once (its desktop entry, its Flatpak or its command line) and puts each window it shows where its record was. Apps that keep their own windows and tabs (the Portal) open once and restore the rest themselves.",
+      "related": [
+        "usr/share/mios/mios.toml [desktop.resume]",
+        "usr/lib/systemd/user/mios-session-resume.service",
+        "src/mios-rs/miosd/src/placement.rs",
+        "usr/libexec/mios/mios-desktop-launch",
+        "usr/share/doc/mios/desktop-resume.md"
+      ],
+      "functions": [
+        "Config",
+        "Facts",
+        "Launch",
+        "Window",
+        "State",
+        "launch_of",
+        "record",
+        "plan",
+        "place_lua",
+        "workspace_selector",
+        "fresh_desktop",
+        "serve",
+        "run"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "src/mios-rs/miosd/src/sessions.rs",
       "hint": "miosd sessions: global tmux session selector, the default entry of every interactive MiOS login (local and tailnet nodes), with the shared Apps and TUIs launcher section and the per-host remote-session catalogue ([remote.sessions]: each MiOS host's IDE (code-server) row included; Windows hosts judged on their local-account facts and a TCP probe; Options pairs a Moonlight client by its PIN); keyboard, controller vocabulary and mouse driven, Linux-console safe. Also the web terminal's logon hop (web_entry).",
       "related": [
@@ -6202,6 +6250,20 @@
       "hint": "miosd shaderglass zip: a minimal, bounded ZIP reader (central directory, stored and deflate members, CRC-32 checked) for the ShaderGlass release archive; only named root members are ever read.",
       "related": [
         "src/mios-rs/miosd/src/shaderglass/release.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/shell_watchdog.rs",
+      "hint": "`miosd shell-watchdog serve`: restarts the desktop shell (mios-shell.service, Quickshell) when its event loop hangs. The shell owns org.freedesktop.Notifications, so a GetServerInformation call that times out [desktop.shell_watchdog].failures times in a row means the HUD is frozen while the compositor still runs. Settings come from mios.toml.",
+      "related": [
+        "usr/share/mios/mios.toml [desktop.shell_watchdog]",
+        "usr/lib/systemd/user/mios-shell-watchdog.service",
+        "usr/lib/systemd/user/mios-shell.service",
+        "usr/share/mios/quickshell/Config.qml"
       ],
       "functions": [],
       "doc": null,
@@ -6684,6 +6746,18 @@
       "has_shebang": true
     },
     {
+      "path": "tests/fixtures/mios-vnc/rfb.py",
+      "hint": "A small RFB 3.8 client for tests: VeNCrypt X509Plain sign-in, asks for a desktop size, sends pointer and keys, and reads the server's size changes.",
+      "related": [
+        "tests/test-remote-own-desktop.py",
+        "tools/native/mios-gen/src/remote_desktop.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "tests/fixtures/mios-xbox/fixture-identity.toml",
       "hint": "Test-only identity and SSH-key overlay layer for the mios-xbox spec, build and provisioning tests; holds no real credential.",
       "related": [
@@ -6763,7 +6837,8 @@
       "hint": "Runs a test against real PostgreSQL servers in a throwaway container: no network, no volumes, no rights, only images that are already here.",
       "related": [
         "tests/test-shared-login.py",
-        "tests/test-login-db.py"
+        "tests/test-login-db.py",
+        "tests/test-login-db-patroni.py"
       ],
       "functions": [],
       "doc": null,
@@ -6820,7 +6895,7 @@
     },
     {
       "path": "tests/portal-home/home.test.ts",
-      "hint": "Unit suite for the MiOS Portal (usr/lib/mios/ts/portal): renders every page from fixture SSOT/catalogue facts with its loading, off, empty and error state, the sidebar, its search and pins, the machine switcher, page addresses and another machine's frame, resolves app links (serve route, public host, host:port, localhost, named service, Portal proxy) and desktop launch targets (stream first, warned options last, .rdp files, browser streams, unsafe schemes dropped), checks the phone-width layout contract and that the stylesheet carries no colour literals, and that the committed bundle matches its sources.",
+      "hint": "Unit suite for the MiOS Portal (usr/lib/mios/ts/portal): the Overview of every machine (mesh.ts: aggregate figures with off and silent machines left out, the stream picker that never embeds an option with a warning, checked and escaped foreign stats, the SSOT thresholds and the literal-free sheet, both sides); renders every page from fixture SSOT/catalogue facts with its loading, off, empty and error state, the sidebar, its search and pins, the machine switcher, page addresses and another machine's frame, resolves app links (serve route, public host, host:port, localhost, named service, Portal proxy) and desktop launch targets (stream first, warned options last, .rdp files, browser streams, unsafe schemes dropped), checks the phone-width layout contract and that the stylesheet carries no colour literals, and that the committed bundle matches its sources.",
       "related": [
         "/usr/lib/mios/ts/portal/view.ts",
         "/usr/lib/mios/ts/portal/links.ts",
@@ -6830,12 +6905,15 @@
         "/usr/lib/mios/ts/portal/bundle.ts",
         "/tests/fixtures/portal-home/facts.json",
         "/tests/fixtures/portal-home/desktops.json",
-        "/tests/test-portal-home.sh"
+        "/tests/test-portal-home.sh",
+        "/usr/lib/mios/ts/portal/mesh.ts"
       ],
       "functions": [
+        "renderHosts",
         "facts",
         "desktops",
-        "at"
+        "at",
+        "answered"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -6851,6 +6929,20 @@
       "functions": [
         "El",
         "openPage"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tests/portal-home/qr.test.ts",
+      "hint": "Unit test for the Portal's QR encoder (usr/lib/mios/ts/portal/qr.ts): every version 1-10 and every mask gives module for module what the reference encoder (python3-qrcode, byte mode, error correction M) gives; too long a text gives none; the SVG carries a quiet zone and escapes its label.",
+      "related": [
+        "/usr/lib/mios/ts/portal/qr.ts",
+        "/tests/portal-home/home.test.ts"
+      ],
+      "functions": [
+        "reference"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -6874,9 +6966,17 @@
     },
     {
       "path": "tests/portal-home/viewport.test.ts",
-      "hint": "Regression checks for the shared Portal's edge-to-edge iPhone PWA canvas.",
-      "related": [],
-      "functions": [],
+      "hint": "Regression checks for the shared Portal's edge-to-edge iPhone PWA canvas and its SSOT style: every size, step, font, mix and breakpoint of the stylesheet is a [theme.portal_style] token (no px/%/rem literal left in styles.ts or the sign-in page), every --mh-* property the sheet reads is one the SSOT defines, a changed token reaches the CSS and a bad one never does, and the fluid layout rules (resizable sidebar, ultrawide centring, short landscape screens, container queries) are compiled from the SSOT breakpoints.",
+      "related": [
+        "/usr/lib/mios/ts/portal/styles.ts",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_assets.py",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py",
+        "/usr/share/mios/mios.toml [theme.portal_style]"
+      ],
+      "functions": [
+        "literals",
+        "undefinedVars"
+      ],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -7058,6 +7158,15 @@
       "related": [],
       "functions": [],
       "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "tests/powershell/WindowsPeople.Tests.ps1",
+      "hint": "Pester tests for Get-MiOS.ps1's people of mios.toml on Windows (SSOT ADDS USERS): a [users.<name>] entry of the host tier with os \"windows\" becomes a LOCAL standard account, made switched off and without a password, never a Microsoft account or an administrator; removed people are switched off, never deleted; what mios-people refuses on Linux is refused here too; accounts MiOS did not make are never taken over; no login while the login database lets every local program in; the first sign-in is opened only from the owner's own console session. Every Windows cmdlet is a recording stub.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -7921,6 +8030,22 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-close-window-force.py",
+      "hint": "Hermetic proof of the owner's answer of 5 December 02:00: close_window mode \"force\" kills the window's process, on the Hyprland desktop and through the Windows executor, and \"graceful\" never does.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/libexec/mios/mios-window",
+        "usr/libexec/mios/mios-pc-control",
+        "usr/share/mios/windows/mios-oscontrol-server.ps1",
+        "usr/share/mios/windows/mios-pc-control.ps1",
+        "usr/lib/mios/agent-pipe/mios_template.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-cloud-overlay.py",
       "hint": "Two-sided tests for the cloud/container overlay: bootstrap.sh renders [deployment.cloud.overlay] as a host drop-in, the resolver merges it, and the first-boot model pullers and flatpak installer then do nothing; without it they run as before. gce-up's Fedora CoreOS node: its Ignition config bootc-switches the VM to [image].ref.",
       "related": [
@@ -8584,6 +8709,20 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-fetch-page-camoufox.py",
+      "hint": "Hermetic proof of the owner's answer of 5 December 02:00: the Camoufox fetch stays an option of fetch_page, as [verbs.fetch_page] format stealth-md, which Open WebUI's tool reaches last or on request.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/share/mios/owui/tools/mios_verbs.py",
+        "usr/libexec/mios/mios-crawl",
+        "usr/lib/mios/agent-pipe/mios_template.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-fhs-sync-e2e.py",
       "hint": "Comprehensive E2E test suite for native bidirectional FHS root overlay sync daemon (mios-fhs-sync).",
       "related": [],
@@ -9023,6 +9162,25 @@
         "tests/test-hyprbars-overlay.py"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-hypr3d-glass-snapshot-scope.py",
+      "hint": "Gate for the Hypr3D room glass fix: hyprglass must leave its pane, edge pass and shaped glass out of a window snapshot Hypr3D takes (a scope Hypr3D opens around every capture), and keep them in Hyprland's own snapshots.",
+      "related": [
+        "usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch",
+        "usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [
+        "added",
+        "hunk",
+        "ScopeExport",
+        "ScopeUse",
+        "Ssot"
+      ],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -9742,6 +9900,37 @@
       "related": [
         "usr/libexec/mios/log/mios-log-streamer",
         "usr/lib/systemd/system/mios-log-streamer.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-login-db-copy.py",
+      "hint": "mios-pgvector-copy against a real login database: a machine's nightly dumps go in and come back byte for byte, only the last [pgvector].copies stay, a machine can change only its own copies but read every one, and nothing happens without shared machines.",
+      "related": [
+        "usr/libexec/mios/db/mios-pgvector-copy.py",
+        "usr/share/mios/mios.toml [pgvector]",
+        "[shared_login]",
+        "usr/share/mios/postgres/login-db.sh",
+        "tests/fixtures/with-postgres.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-login-db-patroni.py",
+      "hint": "The login database on three machines with Patroni and the etcd vote, against real servers: what mios-login-db.py writes at two and at three voters, the switch from script mode to Patroni on the same data, confirmed saves, the takeover by command and an old server that comes back.",
+      "related": [
+        "usr/share/mios/postgres/login-db.sh",
+        "usr/libexec/mios/db/mios-login-db.py",
+        "usr/share/mios/mios.toml [shared_login]",
+        "[ports.categories.login]",
+        "usr/share/mios/login-db/Containerfile",
+        "tests/fixtures/with-postgres.sh"
       ],
       "functions": [],
       "doc": null,
@@ -10851,7 +11040,7 @@
     },
     {
       "path": "tests/test-node.py",
-      "hint": "Consolidated WS-NODE edge-mesh suite: CRDT/GC, cgroups pinning, watchdog, Wasm sandbox+hardware, BLE bootstrap, buffer pool, capabilities, discovery, overlay, scheduler, wire codec, mesh logs, M1/M2 adversarial.",
+      "hint": "Consolidated WS-NODE edge-mesh suite: CRDT/GC, cgroups pinning, Wasm sandbox+hardware, BLE bootstrap, buffer pool, capabilities, discovery, overlay, scheduler, wire codec, mesh logs, M1/M2 adversarial.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -10983,7 +11172,7 @@
     },
     {
       "path": "tests/test-owui-live-tools.py",
-      "hint": "Hermetic tests for the Open WebUI live tool fixes: broker send fail-closed, structured desktop dispatch, Windows launch resolution and app listing.",
+      "hint": "Hermetic tests for the Open WebUI live tool fixes: the agent-pipe dispatch client, structured desktop dispatch, Windows launch resolution and app listing.",
       "related": [
         "usr/libexec/mios/mios-launch",
         "usr/libexec/mios/mios-windows",
@@ -11031,6 +11220,20 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-owui-signin.py",
+      "hint": "Hermetic proof that people sign in to Open WebUI only through MiOS: mios-owui-signin adds the secret trusted header for the person the Portal's session or the kernel names, only on Open WebUI's own page, removes every copy a client sends, keeps the Portal's cookie from Open WebUI, and clears a browser's Open WebUI login when another person is there.",
+      "related": [
+        "usr/libexec/mios/mios-owui-signin",
+        "usr/lib/mios/mios_owui_accounts.py",
+        "usr/lib/mios/mios_callers.py",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-owui-tool-visibility.py",
       "hint": "Hermetic contracts for Open WebUI native tool visibility: the vendor [owui] default derived from [ai.tool_catalogue] and explicit policy; no service, credential or tool run.",
       "related": [
@@ -11040,6 +11243,22 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": false
+    },
+    {
+      "path": "tests/test-owui-tools-via-agent-pipe.py",
+      "hint": "Hermetic proof that Open WebUI's MiOS tools reach the desktop only through agent-pipe /v1/dispatch for the signed-in person: no launcher socket, no mount, every call a catalogue verb, the app's name passed as the model gave it.",
+      "related": [
+        "usr/share/mios/owui/tools/mios_verbs.py",
+        "usr/share/mios/openwebui/tools/mios_computer_use.py",
+        "usr/share/containers/systemd/mios-open-webui.container",
+        "usr/share/mios/mios.toml [containers.mios-open-webui] [verbs.open_app]",
+        "usr/libexec/mios/mios-owui-install-tools",
+        "usr/lib/mios/agent-pipe/mios_dispatch.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
     },
     {
       "path": "tests/test-package-registry-switch.py",
@@ -11069,6 +11288,23 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-people-db.py",
+      "hint": "The people of mios.toml in a real PostgreSQL login database: mios-people adds, updates and switches off rows through mios-pg-query with its own column rights, never deletes one, never reaches the owner, a service, a program's row or a password column; mios-first-password writes a first password hash once.",
+      "related": [
+        "usr/lib/mios/mios_people.py",
+        "usr/libexec/mios/mios-people",
+        "usr/libexec/mios/mios-first-password",
+        "usr/libexec/mios/mios-pg-query",
+        "usr/share/mios/postgres/schema-init.sql",
+        "usr/share/mios/mios.toml [pgvector.signin.roles]",
+        "tests/fixtures/with-postgres.sh"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -11197,6 +11433,23 @@
       ],
       "functions": [
         "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-portal-login-session.py",
+      "hint": "Positive and negative controls for the Linux MiOS Portal session at sign-in: [desktop.portal].start_on_login, the mios-portal-home.service user unit (one-shot, mios-desktop.target, rendered from [user_units]) and `mios-portal --login`, which asks the compositor to open the Portal home only when the flag is true; the Linux side of MiOS-Xbox's Portal gaming home.",
+      "related": [
+        "usr/bin/mios-portal",
+        "usr/share/mios/mios.toml [desktop.portal] [user_units.\"mios-portal-home.service\"]",
+        "usr/lib/systemd/user/mios-portal-home.service"
+      ],
+      "functions": [
+        "run_login",
+        "TestSsot",
+        "TestLogin"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -11605,6 +11858,23 @@
         "RenderedConfigOnRealWayvnc",
         "FirewallVerb",
         "PreChangeNegative"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-remote-own-desktop.py",
+      "hint": "Opt-in end-to-end check of a remote connection's own MiOS desktop (MIOS_REMOTE_DESKTOP_LIVE=1): the real `mios-gen remote-desktop vnc-serve`, wayvnc, the headless desktop and an RFB client on 127.0.0.1 -- nothing starts before sign-in, the display takes the client's size, pointer and keys arrive in it, a second connection comes back to the same windows, and neither input devices nor the user manager of the machine change.",
+      "related": [
+        "tools/native/mios-gen/src/nested_headless.rs",
+        "tools/native/mios-gen/src/remote_desktop.rs",
+        "tests/fixtures/mios-vnc/rfb.py",
+        "usr/share/doc/mios/remote-desktop.md"
+      ],
+      "functions": [
+        "outer",
+        "Desk"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -12837,15 +13107,6 @@
       ],
       "functions": [],
       "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tests/test-watchdog.py",
-      "hint": "Unit tests for MiOS hardware watchdog driver configurator.",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/tests.md",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -15011,6 +15272,22 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-gen/src/nested_headless.rs",
+      "hint": "The MiOS desktop without a screen that a remote connection gets (`mios-gen nested-session --target headless`,",
+      "related": [
+        "tools/native/mios-gen/src/nested_session.rs",
+        "tools/native/mios-gen/src/wl_screenless.rs"
+      ],
+      "functions": [
+        "Desk",
+        "Session",
+        "Clients"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-gen/src/nested_session.rs",
       "hint": "Isolated native MiOS desktop sessions for many uses: a parent PiP/window (default), a whole attached output for a second local user, the parent's remote display output (RDP/VNC), or a Hypr3D room window; per-session seat/user identity, private tmux namespace and assigned evdev nodes bound into its namespace.",
       "related": [
@@ -15057,8 +15334,9 @@
     },
     {
       "path": "tools/native/mios-gen/src/remote_desktop.rs",
-      "hint": "[remote.sessions] + [remote.transports] + [remote.vnc] consumer: the desktop session type -> remote transport map with per-host availability and how a client reaches the host on the tailnet (`transports`; a WSL guest: its Windows host's address), the VNC transport into the operator's LIVE MiOS (Hyprland) session -- wayvnc on a dedicated HEADLESS-* output so it works without a physical display, PAM auth inside VeNCrypt X.509 TLS with a host certificate generated on first start (`vnc-enabled`, `vnc-config`, `vnc-serve`, `vnc-stop`) -- and its tailnet-only firewalld allowance (`firewall`).",
+      "hint": "[remote.sessions] + [remote.transports] + [remote.vnc] consumer: the desktop session type -> remote transport map with per-host availability and how a client reaches the host on the tailnet (`transports`; a WSL guest: its Windows host's address), the VNC transport -- wayvnc attached per connection to the person's own desktop without a screen (nested_headless.rs) or, on [ports].vnc_live, to the live one, PAM auth inside VeNCrypt X.509 TLS with a host certificate generated on first start (`vnc-enabled`, `vnc-config`, `vnc-serve`) -- and its tailnet-only firewalld allowance (`firewall`).",
       "related": [
+        "tools/native/mios-gen/src/nested_headless.rs",
         "tools/native/mios-service-core/src/remote_avail.rs",
         "tools/native/mios-service-core/src/tailnet.rs",
         "usr/share/mios/mios.toml [remote.vnc]",
@@ -15074,6 +15352,7 @@
         "wayvnc_config",
         "wayvnc_argv",
         "HostFacts",
+        "attach",
         "sessions_report",
         "Firewall",
         "firewall_apply",
@@ -15302,6 +15581,22 @@
         "tools/native/mios-gen/src/gpu_topology.rs"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-gen/src/wl_screenless.rs",
+      "hint": "The parent of a MiOS desktop that has no screen (`mios-gen nested-session --target headless`): a Wayland server",
+      "related": [
+        "tools/native/mios-gen/src/nested_session.rs",
+        "tools/native/mios-gen/src/wl_device_proxy.rs (wire helpers)"
+      ],
+      "functions": [
+        "Screenless",
+        "serve",
+        "Client"
+      ],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -20992,21 +21287,28 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py",
-      "hint": "GET /portal/desktop?c=<Guacamole client id>: the Portal's full-screen phone desktop. A signed-in page draws this machine's Guacamole stream (through the Portal proxy, same origin) edge to edge, uniformly fitted and centred at screen x devicePixelRatio (capped), re-fitted on rotation and pixel-ratio changes and kept still under the soft keyboard; the Portal signs the owner in to Guacamole (no second login), for the owner's own sign-in only (every other account is refused, fail closed); a small hidden toolbar (back, keyboard, touchpad/direct touch, files, menu, reconnect, full screen, microphone light); and a readable status with Retry when sign-in, the tunnel or the first picture fails instead of a blank page.",
+      "hint": "GET /portal/desktop?c=<Guacamole client id>: the Portal's full-screen phone desktop. A signed-in page draws this machine's Guacamole stream (through the Portal proxy, same origin) edge to edge, uniformly fitted and centred at screen x devicePixelRatio (capped), re-fitted on rotation and pixel-ratio changes and kept still under the soft keyboard; the Portal signs the owner in to Guacamole (no second login), for the owner's own sign-in only (every other account is refused, fail closed); a toolbar that folds to its handle (back, keyboard, touchpad/direct touch, More: files, menu, reconnect, full screen; microphone light), top-left or top-centre per [portal.app].toolbar, folding its rarer buttons into a glass menu on a phone or short screen; and a readable status with Retry when sign-in, the tunnel or the first picture fails instead of a blank page. Everything is drawn on the shared Portal glass (portal_glass.glass_head: [theme.portal_style] tokens, the desktop's hyprglass glass, frost scaled to device pixels by --mh-device-px, light or dark per [theme].mode), no literal size, blur or colour; over the stream the glass is laid on the opaque menu tint (--mh-solid) so it reads over a white desktop too. The Keyboard button offers the glass on-screen keyboard or the device's own (hidden field). GET /portal/osk.js serves the keyboard as a framework-free module, window.MiosOsk: mount(container, {send(keysym, pressed), onAction?, onLayout?, dvh?, px?, repeat?, floatAt?, storage?}) -> {el, engine, show, hide, toggle, visible, layout, destroy}; engine(send, opts) is the DOM-less keyboard; KEYSYMS, LAYERS (abc, sym, fn), LABELS, DEFAULTS ([portal.app] osk_dvh, osk_px, repeat_ms, float breakpoint [portal.home].phone_max_px). It has letters, digits, symbols, F1-F12, Esc, Tab, Enter, Backspace, Del, Ins, Home/End/PgUp/PgDn, arrows, PrtSc, Menu, Caps, sticky Ctrl/Alt/Super/Shift (tap: next key, tap again: lock, again: off; pressed around the key, released in reverse), Ctrl+Alt+Del, key repeat on hold, X11 keysyms; docked full width on a phone (the stream is fitted above it), floating on a tablet or computer; resizable by its grip (height) and side (width), kept in localStorage; it never takes the focus. ?embed=1 from a frame of the same origin (Sec-Fetch-Dest iframe, Sec-Fetch-Site same-origin; frame-ancestors 'self'): the view-only tile, only the fitted stream and a small glass pill, the view inert so no pointer or key reaches the desktop, a click posts {type: 'mios-desktop-open', href} to the framing page.",
       "related": [
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_guacamole.py",
         "/usr/lib/mios/ts/portal/desktops.ts",
         "/usr/lib/mios/agent-pipe/test_mios_portal_app.py",
-        "/usr/share/mios/mios.toml [portal.app] [guacamole] [ports] [network] [colors]"
+        "/usr/share/mios/mios.toml [portal.app] [guacamole] [ports] [network] [colors]",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py"
       ],
       "functions": [
         "app_config",
         "stream_src",
         "guacamole_token",
+        "osk_js",
         "desktop_html",
+        "picker_rows",
+        "picker_html",
+        "message_html",
         "owner_signed_in",
+        "embedded",
+        "portal_osk_js",
         "portal_desktop"
       ],
       "doc": null,
@@ -21015,12 +21317,13 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_assets.py",
-      "hint": "Portal STATIC ASSETS -- dashboard style, SVG/PNG icons, PWA web manifest, service worker, sign-in page, status & goals script and iOS embed test page, split out of portal.py.",
+      "hint": "Portal STATIC ASSETS -- dashboard style, SVG/PNG icons in the [colors] palette (any, maskable, monochrome), the PWA web manifest from the SSOT ([portal.app] description/shortcuts, [colors].bg), the installed-app head tags, the service worker (app shell only, never signed-in data or streams; an offline page), the message-page CSS, sign-in page (a .mios-glass card on the shared Portal glass), status & goals script and iOS embed test page, split out of portal.py.",
       "related": [
         "usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
         "usr/lib/mios/agent-pipe/test_mios_portal.py",
         "usr/share/mios/portal",
-        "usr/lib/mios/agent-pipe/mios_pipe/portal_status.py"
+        "usr/lib/mios/agent-pipe/mios_pipe/portal_status.py",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py"
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/routing.md",
@@ -21053,6 +21356,38 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py",
+      "hint": "The Portal's one glass and style for every page agent-pipe draws: style_tokens(merged) resolves [theme.portal_style] (every key of the vendor table -- the installed mios.toml's, each key it lacks filled from the build's snapshot of the same SSOT table that bundle.ts writes into home.js as MIOS_VENDOR_STYLE (vendor_snapshot), so a host whose mios.toml is older than its Portal is never unstyled; style_health names the missing keys and the file, logged once and shown as an Overview notice -- an overlay value only when it has the vendor's type and its unit's range, else the vendor's), glass_css(merged) is the CSS of the home shell's shared part (usr/lib/mios/ts/portal/styles.ts glassCss, ported line for line and held identical by test_mios_portal_home.py): the [theme.shell] corner/padding/fill/outline, every style token as a --mh-* custom property, the dark and light roles from [colors], the surfaces (--mh-glass, --mh-solid, --mh-hover, --mh-line, --mh-dim, --mh-elevation), the desktop's hyprglass glass in both themes (--mh-g-filter/-tint/-spec/-edge) and the .mios-glass class. GET /portal/glass.css serves it with the [colors] projection, without a sign-in (no secret in it), ETag-revalidated, so any page (the sign-in, terminal and desktop pages, the NanoKVM AI Mode overlay) can link it.",
+      "related": [
+        "/usr/lib/mios/ts/portal/styles.ts",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py (glass_tokens",
+        "boot_payload)",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py (_portal_theme_css)",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
+        "/usr/lib/mios/agent-pipe/test_mios_portal_home.py",
+        "/usr/share/mios/mios.toml [theme.portal_style] [theme.shell] [desktop.hyprland.hyprglass]"
+      ],
+      "functions": [
+        "js_num",
+        "style_var",
+        "style_vars",
+        "vendor_snapshot",
+        "style_health",
+        "style_tokens",
+        "glass_look",
+        "glass_css_of",
+        "glass_css",
+        "roles_css",
+        "glass_head",
+        "theme_attr",
+        "portal_glass_css"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_guacamole.py",
       "hint": "Guacamole browser-desktop gating for the Portal home's desktop rows: which held roles a Windows peer may serve in the browser, the connection id/datasource bound in a client link, the secret-free connection catalog rendered by this host's Guacamole, and the private same-origin handoff to a Linux peer's own Portal. Pure helpers; imports nothing from the Portal.",
       "related": [
@@ -21074,7 +21409,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
-      "hint": "The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session` (a [nanokvm].devices host: its AI Mode and NanoKVM viewer https pages instead), its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and a plain list of the services for a browser without JavaScript. Never sends a credential, identity file or probe list to the browser.",
+      "hint": "The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/stats (this machine's quick stats for the Overview of every Portal of the mesh: counts only, readable cross-origin with the person's session by an https page of this tailnet's MagicDNS suffix or the public host, CORS with credentials), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session` (a [nanokvm].devices host: its AI Mode and NanoKVM viewer https pages instead), its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and a plain list of the services for a browser without JavaScript. Never sends a credential, identity file or probe list to the browser.",
       "related": [
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
         "/usr/lib/mios/agent-pipe/mios_pipe/portal_status.py",
@@ -21083,10 +21418,14 @@
         "src/mios-rs/miosd/src/sessions.rs (miosd sessions --publish)",
         "/usr/lib/mios/agent-pipe/test_mios_portal_home.py",
         "/usr/share/mios/mios.toml",
-        "mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions] [nanokvm]"
+        "mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions] [nanokvm]",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py (style_tokens)",
+        "/usr/lib/mios/ts/portal/mesh.ts (the Overview that reads GET /portal/home/stats)",
+        "/usr/lib/mios/agent-pipe/mios_pipe/auth.py (MESH_READS)"
       ],
       "functions": [
         "home_config",
+        "mesh_limits",
         "ssot_facts",
         "nanokvm_devices",
         "nanokvm_desktops",
@@ -21111,6 +21450,10 @@
         "host_index",
         "catalogue_roles",
         "desktop_facts",
+        "quick_stats",
+        "mesh_suffixes",
+        "origin_allowed",
+        "cors_headers",
         "home_enabled",
         "plain_list",
         "shell_response",
@@ -21122,7 +21465,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
-      "hint": "Portal URL resolution, embed metadata, same-origin xterm terminal HTML, and SSRF-safe HTTP/WebSocket proxy helpers for mios_pipe.routing.portal.",
+      "hint": "Portal URL resolution, embed metadata, same-origin xterm terminal and local AI chat pages (both on the shared Portal glass, portal_glass.glass_head), and SSRF-safe HTTP/WebSocket proxy helpers for mios_pipe.routing.portal.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/routing.md",
@@ -23101,6 +23444,19 @@
       "has_shebang": true
     },
     {
+      "path": "usr/lib/mios/agent-pipe/test_mios_people_rules.py",
+      "hint": "Offline assert-script for the owner's answer of 5 December 02:00: per-person rules come from the MiOS accounts. The owner may do everything, a new person chat and search, a person with [users.<name>] rules those rules, one declared there without rules chat and search.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/access/policy.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/access/pdp.py",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/test_mios_persona.py",
       "hint": "Standalone unit test for mios_persona sibling module.",
       "related": [],
@@ -23165,7 +23521,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_portal_app.py",
-      "hint": "Sibling unit test for portal_app (GET /portal/desktop, the phone's full-screen Guacamole desktop) and portal_guacamole.portal_desktop_href: the stream address and its refusals, [portal.app] fallbacks, the page's pure JS run under node (uniform fit in portrait and landscape at any pixel ratio, keyboard and pinch hold the canvas, each failure stage gives readable text), and an iPhone-emulated browser run of the real page against a stub Guacamole: first picture in portrait, re-fit on rotation, a tap reaching the desktop, and a readable Retry when Guacamole asks for its own login, the tunnel fails, no picture comes or the display is sized but blank; and the owner-only rule: no other signed-in account gets the owner's Guacamole login.",
+      "hint": "Sibling unit test for portal_app (GET /portal/desktop, the phone's full-screen Guacamole desktop) and portal_guacamole.portal_desktop_href: the stream address and its refusals, [portal.app] fallbacks, the page's pure JS run under node (uniform fit in portrait and landscape at any pixel ratio, keyboard and pinch hold the canvas, each failure stage gives readable text), and an iPhone-emulated browser run of the real page against a stub Guacamole: first picture in portrait, re-fit on rotation, a tap reaching the desktop, and a readable Retry when Guacamole asks for its own login, the tunnel fails, no picture comes or the display is sized but blank, the glass keyboard typing Ctrl+c with the modifier held around the key and the stream fitted above it, and a view-only embed tile that takes no tap or key and asks its page to open; the glass keyboard module under node (every key's X11 keysym, sticky and locked modifiers pressed and released in order, Ctrl+Alt+Del, local Caps, key repeat at [portal.app].repeat_ms, mutants that must fail, SSOT defaults and overlay fallback); the page and keyboard CSS free of literal sizes, blurs and colours (and a reintroduced one caught), drawn with and following the SSOT glass; embed only for a same-origin frame; /portal/osk.js with its ETag; and the owner-only rule: no other signed-in account gets the owner's Guacamole login.",
       "related": [
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py",
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_guacamole.py",
@@ -23175,7 +23531,9 @@
         "TestStreamAndConfig",
         "TestOwnerOnly",
         "TestPageScript",
-        "TestPhoneBrowser"
+        "TestPhoneBrowser",
+        "TestGlassKeyboard",
+        "TestStreamPage"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -23197,7 +23555,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_portal_home.py",
-      "hint": "Sibling unit test for the portal_home python module: [portal.home] validation against the vendor SSOT, the browser-facing SSOT whitelist (no credential, probe list, identity file or password), this machine's volumes, interfaces, containers and accounts, the chat pane's question from the Portal page, the shell page (phone viewport, </script>-safe boot data, [colors] projection), tailnet/systemctl/session-snapshot parsing, app probe targets, catalogue roles, one host's desktop targets with a stubbed miosd and mios-rdp, and the auth gate on every new route.",
+      "hint": "Sibling unit test for the portal_home python module: GET /portal/home/stats (counts only; CORS with credentials for an https page of this tailnet's MagicDNS suffix or the public host and never another origin; 401 without a session; the preflight; the auth gate takes a mesh page's session for that read alone), [portal.home] validation against the vendor SSOT, the browser-facing SSOT whitelist (no credential, probe list, identity file or password), this machine's volumes, interfaces, containers and accounts, the chat pane's question from the Portal page, the shell page (phone viewport, </script>-safe boot data, [colors] projection), tailnet/systemctl/session-snapshot parsing, app probe targets, catalogue roles, one host's desktop targets with a stubbed miosd and mios-rdp, and the auth gate on every new route. Also portal_glass: the Python glass equals styles.ts glassCss (run in node), style_tokens overlay validation, GET /portal/glass.css without a sign-in, and the sign-in, terminal and desktop pages on the shared glass.",
       "related": [
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
         "/usr/lib/mios/agent-pipe/test_mios_portal_home.py",
@@ -23205,9 +23563,27 @@
         "/tests/fixtures/portal-home/desktops.json"
       ],
       "functions": [
-        "TestPortalHome"
+        "TestPortalHome",
+        "TestStaleVendorStyle",
+        "TestPortalMeshStats"
       ],
       "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/test_mios_portal_pwa.py",
+      "hint": "Sibling unit test for the Portal as an installed web app (portal_assets): the manifest from the SSOT (name, short_name, id, start_url, scope, display + display_override, [colors].bg theme/background, any/maskable/monochrome icons, [portal.app].shortcuts), the icons in the [colors] palette, the service worker run in node (the app shell only; never /portal/home.json, /portal/home/stats, /portal/desktop, /portal/proxy, terminals or the API; the offline page for a lost network), the offline and refusal pages, the sign-in paths, and in a real browser the reduced-transparency fallback and the tables that stack into cards in a narrow container. Every check has its negative control.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_assets.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py",
+        "usr/lib/mios/ts/portal/styles.ts",
+        "usr/lib/mios/agent-pipe/mios_pipe/auth.py",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/routing.md",
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -23583,6 +23959,21 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/test_mios_taint_rows.py",
+      "hint": "Offline assert-script: every writer of a tainting tool_call row (MCP tool, DAG node, DCI dissent, /v1/dispatch) puts the row in its session for both stores, so the firewall finds the taint.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/dbwrite.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/toolexec.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/dag_exec.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/dci.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/access/firewall.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_template.py",
@@ -24268,6 +24659,7 @@
       ],
       "functions": [
         "owner",
+        "acts_for_people",
         "may_use_tools",
         "counted_as",
         "while_allowed",
@@ -24413,6 +24805,60 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/mios_owui_accounts.py",
+      "hint": "Open WebUI's accounts are the MiOS accounts: who they are (the people in PostgreSQL and the owner), their address and role in Open WebUI, the plan that makes Open WebUI follow them, and Open WebUI's own API to carry it out.",
+      "related": [
+        "usr/libexec/mios/mios-owui-accounts",
+        "usr/libexec/mios/mios-owui-signin",
+        "usr/lib/mios/mios_access.py",
+        "usr/share/mios/mios.toml",
+        "usr/lib/mios/agent-pipe/mios_pipe/access/policy.py",
+        "usr/lib/mios/test_mios_owui_accounts.py"
+      ],
+      "functions": [
+        "settings",
+        "email_for",
+        "role_for",
+        "people",
+        "plan",
+        "OpenWebUI",
+        "backup",
+        "write_people_map",
+        "read_people_map",
+        "read_header_name"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/mios_people.py",
+      "hint": "The people of MiOS as mios.toml declares them ([users.<name>], checked against [accounts.people]) and the plan that makes the login database (the account table) follow them on this machine. No password is ever part of it.",
+      "related": [
+        "usr/libexec/mios/mios-people",
+        "usr/share/mios/mios.toml [accounts.people] [users]",
+        "usr/lib/mios/mios_access.py",
+        "usr/libexec/mios/mios-account-sync",
+        "usr/lib/mios/mios_owui_accounts.py",
+        "usr/lib/mios/test_mios_people.py"
+      ],
+      "functions": [
+        "settings",
+        "this_machine",
+        "declared",
+        "for_machine",
+        "row_for",
+        "plan",
+        "made",
+        "others",
+        "describe",
+        "statements"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/mios_toml.py",
       "hint": "The single shared Python resolver for the layered mios.toml SSOT -- the Python peer of tools/lib/userenv.sh.",
       "related": [],
@@ -24510,7 +24956,7 @@
       ],
       "doc": null,
       "comment_style": "hash",
-      "has_shebang": false
+      "has_shebang": true
     },
     {
       "path": "usr/lib/mios/test_mios_callers.py",
@@ -24542,6 +24988,70 @@
       "has_shebang": true
     },
     {
+      "path": "usr/lib/mios/test_mios_owner_password.py",
+      "hint": "Tests for mios-owner-password: a locked owner login takes the login database's hash, a set password is never changed, a missing or wrong owner row waits, the hash only travels on stdin; and the build no longer bakes a password.",
+      "related": [
+        "usr/libexec/mios/mios-owner-password",
+        "automation/11-user.sh",
+        "Containerfile",
+        "Justfile",
+        "usr/libexec/mios/mios-build-driver"
+      ],
+      "functions": [
+        "OwnerPasswordTest",
+        "BuildBakesNoPasswordTest"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/lib/mios/test_mios_owui_accounts.py",
+      "hint": "Tests that Open WebUI's accounts follow the MiOS accounts: the owner's account from before becomes user@localhost with all its chats, every person gets an account, admin only when MiOS says so, others are made pending and lose nothing, a copy of webui.db comes first, and nothing changes while MiOS does not know its people.",
+      "related": [
+        "/usr/lib/mios/mios_owui_accounts.py",
+        "/usr/libexec/mios/mios-owui-accounts",
+        "/usr/libexec/mios/mios-owui-bootstrap-admin",
+        "/usr/libexec/mios/sec/rotate-quadlet-secrets.py",
+        "/usr/share/mios/mios.toml"
+      ],
+      "functions": [
+        "FakeOpenWebUI",
+        "TestPlan",
+        "TestPass",
+        "TestSettings"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/lib/mios/test_mios_people.py",
+      "hint": "Tests that the people of MiOS come from mios.toml (SSOT ADDS USERS): [users.<name>] is checked against [accounts.people], the login database follows it (added, updated, switched off, never deleted, no number given twice, never the owner, a service or a program's row, never a password), Linux logins, Open WebUI and the MiOS AI rules follow the login database, and a person's own tier cannot add anyone.",
+      "related": [
+        "/usr/lib/mios/mios_people.py",
+        "/usr/libexec/mios/mios-people",
+        "/usr/libexec/mios/mios-account-sync",
+        "/usr/lib/mios/mios_access.py",
+        "/usr/lib/mios/mios_owui_accounts.py",
+        "/usr/share/mios/mios.toml"
+      ],
+      "functions": [
+        "vendor",
+        "with_people",
+        "TestDeclared",
+        "TestPlan",
+        "TestStatements",
+        "TestPass",
+        "TestLogins",
+        "TestOpenWebUI",
+        "TestTiers"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/lib/mios/ts/index.ts",
       "hint": "Entry point for MiOS TypeScript global schemas and core types.",
       "related": [
@@ -24556,9 +25066,10 @@
     },
     {
       "path": "usr/lib/mios/ts/portal/app.ts",
-      "hint": "MiOS Portal browser entry: renders the shell at once from #mh-boot, polls GET /portal/home.json every [portal.home].refresh_s (paused while hidden) and shows the page in the address (#/page, #/@machine/page): search and chat on Home (/portal/search, the /v1 chat pane), one topic per page, another machine's own Portal in a frame. Keeps the last page, machine, pins, colors and recent questions in this browser, and the existing Portal features: status.js, configuration, agents, logs, app search, terminals, Open WebUI, settings, PWA install, logout.",
+      "hint": "MiOS Portal browser entry: renders the shell at once from #mh-boot, polls GET /portal/home.json every [portal.home].refresh_s (paused while hidden) and shows the page in the address (#/page, #/@machine/page): search and chat on Home (/portal/search, the /v1 chat pane), one topic per page, another machine's own Portal in a frame. Keeps the last page, machine, pins, colors and recent questions in this browser, and the Overview of every machine (mesh.ts: each machine's quick stats from its own Portal, the mesh's figures, live view-only desktops connected only while on screen and visible), and the existing Portal features: status.js, configuration, agents, logs, app search, terminals, Open WebUI, settings, PWA install, logout.",
       "related": [
         "/usr/lib/mios/ts/portal/render.ts",
+        "/usr/lib/mios/ts/portal/mesh.ts",
         "/usr/lib/mios/ts/portal/view.ts",
         "/usr/lib/mios/ts/portal/links.ts",
         "/usr/lib/mios/ts/portal/desktops.ts",
@@ -24577,7 +25088,7 @@
     },
     {
       "path": "usr/lib/mios/ts/portal/bundle.ts",
-      "hint": "Builds the MiOS Portal browser bundle usr/share/mios/portal/home.js and the Settings page as a file, usr/share/mios/configurator/mios.html, from the TypeScript modules beside it: strips the types (node:module stripTypeScriptTypes, position-preserving), drops the intra-bundle imports, export keywords and whole-line comments, refuses any other module syntax or a top-level name declared twice, and wraps the modules in one IIFE. --check regenerates and diffs against the committed files (Law 8; check_portal_home_bundle).",
+      "hint": "Builds the MiOS Portal browser bundle usr/share/mios/portal/home.js and the Settings page as a file, usr/share/mios/configurator/mios.html, from the TypeScript modules beside it: strips the types (node:module stripTypeScriptTypes, position-preserving), drops the intra-bundle imports, export keywords and whole-line comments, refuses any other module syntax or a top-level name declared twice, and wraps the modules in one IIFE. home.js opens with const MIOS_VENDOR_STYLE: the vendor [theme.portal_style] of usr/share/mios/mios.toml at build time (vendorStyle), the fallback styles.ts withVendorStyle merges the boot data over and agent-pipe's portal_glass reads back when the installed mios.toml lacks keys. --check regenerates and diffs against the committed files (Law 8; check_portal_home_bundle).",
       "related": [
         "/usr/share/mios/portal/home.js",
         "/usr/lib/mios/ts/portal/app.ts",
@@ -24588,6 +25099,8 @@
         "MODULES",
         "stripTypes",
         "bundleModule",
+        "vendorStyle",
+        "vendorStylePrelude",
         "buildBundle",
         "editorSeed",
         "buildEditor",
@@ -24611,6 +25124,9 @@
         "appLabel",
         "rdpFilename",
         "deliveryChoices",
+        "tailnetOnly",
+        "actionAddress",
+        "optionAddresses",
         "desktopOptions",
         "filterDelivery",
         "ideTiles"
@@ -24678,7 +25194,62 @@
         "parseRoute",
         "startPlace",
         "deviceFrameHref",
-        "frameHref"
+        "frameHref",
+        "portalJoinHref"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/ts/portal/mesh.ts",
+      "hint": "The MiOS Portal Overview of every machine: each online MiOS machine's quick stats (GET /portal/home/stats on its own Portal, signed in there, CORS with credentials; this machine from its own facts), their samples over time, the aggregate figures of the mesh (machines on, CPUs, average and peak CPU, memory, disks over [theme.portal_style].warn_at_pct, failed services, containers, live desktops), one quick-view card per machine with its sign-in state, and a grid of live view-only desktop streams (a /portal/desktop?c= browser target without a warning, framed with &embed=1) or a NanoKVM's viewer link. Pure strings and maths plus its stylesheet (meshCss: every size a [theme.portal_style] token); app.ts fetches and wires.",
+      "related": [
+        "/usr/lib/mios/ts/portal/app.ts",
+        "/usr/lib/mios/ts/portal/render.ts",
+        "/usr/lib/mios/ts/portal/styles.ts",
+        "/usr/lib/mios/ts/portal/desktops.ts",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py (quick_stats",
+        "portal_home_stats",
+        "origin_allowed)",
+        "/usr/share/mios/mios.toml [portal.home] [theme.portal_style]"
+      ],
+      "functions": [
+        "STATS_OBJECT",
+        "keepOf",
+        "gb",
+        "statsUrl",
+        "parseStats",
+        "answerState",
+        "selfStats",
+        "nextLive",
+        "cpuOf",
+        "streamOf",
+        "embedHref",
+        "aggregate",
+        "meshSample",
+        "renderBand",
+        "renderMachineCard",
+        "renderLiveDesktops",
+        "renderMeshOverview",
+        "renderMeshStrip",
+        "meshCss"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/ts/portal/qr.ts",
+      "hint": "MiOS Portal QR codes: a byte-mode QR encoder (ISO/IEC 18004, error correction M, versions 1-10, the mask with the lowest penalty unless one is asked for) and its SVG, so a phone can scan the Portal's install link and every connection address the Portal lists. No library: the image ships none the Portal can use.",
+      "related": [
+        "/usr/lib/mios/ts/portal/render.ts",
+        "/usr/lib/mios/ts/portal/desktops.ts",
+        "/tests/portal-home/qr.test.ts"
+      ],
+      "functions": [
+        "qrMatrix",
+        "qrSvg"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -24692,6 +25263,7 @@
         "/usr/lib/mios/ts/portal/links.ts",
         "/usr/lib/mios/ts/portal/desktops.ts",
         "/usr/lib/mios/ts/portal/styles.ts",
+        "/usr/lib/mios/ts/portal/mesh.ts (the Overview of all machines)",
         "/usr/lib/mios/ts/portal/app.ts"
       ],
       "functions": [
@@ -24729,9 +25301,10 @@
         "renderApps",
         "renderTerminals",
         "renderDesktops",
+        "renderJoin",
         "renderDesktopOptions",
+        "renderAddresses",
         "renderIdeTiles",
-        "renderHosts",
         "renderMachines",
         "renderPeer",
         "renderSection",
@@ -24806,18 +25379,27 @@
     },
     {
       "path": "usr/lib/mios/ts/portal/styles.ts",
-      "hint": "The MiOS Portal stylesheet, laid out like Cockpit: a top bar over a sidebar and the page area, one column with an off-canvas drawer at or below [portal.home].phone_max_px. Dark and light come only from the [colors] tokens agent-pipe's theme projection puts on :root (--bg, --fg, --panel, --accent, --ok, --bad, --warn, --info, --mut); every other shade is derived from them, never a literal. Corners, padding and glass opacity are the [theme.shell] tokens of the boot data; every --mh-glass surface is the desktop's glass (the hyprglass preset of the boot data: frost, specular streak, bevel ring, fresnel rim, tint), drawn as the Portal chrome draws its panels (portal-autoconfig.cfg.tmpl miosPanelSheet / miosEdgeLight).",
+      "hint": "The MiOS Portal stylesheet, laid out like Cockpit: a top bar over a resizable sidebar and the page area, one column with an off-canvas drawer at or below [portal.home].phone_max_px, a compact bar on a short (landscape phone) screen, page content centred at most [theme.portal_style].content_max_px wide (ultrawide), container queries on the page, cards and Settings. Dark and light come only from the [colors] tokens agent-pipe's theme projection puts on :root (--bg, --fg, --panel, --accent, --ok, --bad, --warn, --info, --mut); every other shade is derived from them, never a literal. Every size, step, font, mix and breakpoint is a [theme.portal_style] token of the boot data (a --mh-* custom property, styleVars); corners, padding and glass opacity are the [theme.shell] tokens; every --mh-glass surface is the desktop's glass (the hyprglass preset of the boot data: frost, specular streak, bevel ring, fresnel rim, tint), drawn as the Portal chrome draws its panels (portal-autoconfig.cfg.tmpl miosPanelSheet / miosEdgeLight). glassCss is the part every Portal page shares; agent-pipe's portal_glass.glass_css is its port, kept identical by test_mios_portal_home.py.",
       "related": [
         "/usr/lib/mios/ts/portal/render.ts",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py (glass_css",
+        "style_tokens)",
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py (_portal_theme_css)",
         "/usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl",
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py (glass_tokens)",
-        "/usr/share/mios/mios.toml [colors] [theme.shell] [portal.home] [desktop.hyprland.hyprglass]"
+        "/usr/share/mios/mios.toml [colors] [theme.shell] [theme.portal_style] [portal.home] [desktop.hyprland.hyprglass]"
       ],
       "functions": [
-        "homeCss",
+        "styleVar",
+        "styleVars",
+        "styleOf",
+        "styleValid",
+        "withVendorStyle",
         "glassLook",
-        "glassSurfaces"
+        "glassSurfaces",
+        "ACCESS_CSS",
+        "glassCss",
+        "homeCss"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -24852,7 +25434,7 @@
     },
     {
       "path": "usr/lib/mios/ts/portal/view.ts",
-      "hint": "Builds the MiOS Portal home view model from the /portal/home.json facts: mesh hosts (tailnet peers, [[terminal.sessions.peers]] and the global selector's nodes), web apps grouped by [ports.categories] with their resolved links, [units] states, the AI lanes [portal.home].lanes names, tmux sessions across the mesh and the desktop hosts. Pure: no DOM, no fetch.",
+      "hint": "Builds the MiOS Portal home view model from the /portal/home.json facts: mesh hosts (tailnet peers, [[terminal.sessions.peers]] and the global selector's nodes), web apps grouped by [ports.categories] with their resolved links, [units] states, the AI lanes [portal.home].lanes names, tmux sessions across the mesh and the desktop hosts. The usage thresholds are [theme.portal_style].warn_at_pct and bad_at_pct (limitsOf). Pure: no DOM, no fetch.",
       "related": [
         "/usr/lib/mios/ts/portal/facts.ts",
         "/usr/lib/mios/ts/portal/links.ts",
@@ -24872,6 +25454,8 @@
         "terminalView",
         "chatHref",
         "noticesFor",
+        "staleStyleNotice",
+        "limitsOf",
         "stubView",
         "buildView"
       ],
@@ -26716,6 +27300,18 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-module-signing-cert.service",
+      "hint": "Loads the MiOS module signing cert ([build.module_signing].signing_cert) into .secondary_trusted_keys before udev and modules-load, so modules the bake signed load under lockdown. The kernel accepts it only when the MiOS CA is in .machine (MOK-enrolled, Secure Boot on).",
+      "related": [
+        "automation/lib/module-sign.sh",
+        "usr/share/mios/pki/"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-mok-enroll.service",
       "hint": "One-shot first-boot Machine Owner Key (MOK) enrollment so the baked signed-UKI (rendered by automation/76-uki-render.sh + tools/native/mios-unit-gen/src/lib.rs) verifies under ENFORCING Secure Boot on the INSTALLED disk; mirrors...",
       "related": [],
@@ -26795,11 +27391,121 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-owner-password-console.service",
+      "hint": "On a desktop (graphical.target) that has no login database, asks at the console (tty1) for the owner's password before the desktop starts; it waits [accounts].owner_database_wait_s for the database first and exits at once when the owner's login already has a password.",
+      "related": [
+        "/usr/libexec/mios/mios-owner-password",
+        "mios-owner-password.service",
+        "/usr/share/mios/mios.toml [accounts]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-owner-password.service",
+      "hint": "Oneshot that gives the owner's locked login (UID 1000) its password from the shared login database, because an image bakes none; it never changes a password that is already set.",
+      "related": [
+        "/usr/libexec/mios/mios-owner-password",
+        "mios-owner-password.timer",
+        "mios-owner-password-console.service",
+        "mios-pgvector.service",
+        "/usr/share/mios/mios.toml [accounts]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-owner-password.timer",
+      "hint": "systemd timer that re-runs mios-owner-password.service, so a machine that joins the mesh after its first boot takes the owner's password from the login database within one interval.",
+      "related": [
+        "/usr/lib/systemd/system/mios-owner-password.service",
+        "/usr/libexec/mios/mios-owner-password"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-owui-accounts.service",
+      "hint": "Oneshot that makes Open WebUI's accounts follow the MiOS accounts ([owui.accounts]): the people in PostgreSQL and the owner, admin only when MiOS says so, after a copy of webui.db.",
+      "related": [
+        "/usr/libexec/mios/mios-owui-accounts",
+        "/usr/lib/mios/mios_owui_accounts.py",
+        "mios-owui-accounts.timer",
+        "mios-open-webui.service",
+        "mios-pgvector.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-owui-accounts.timer",
+      "hint": "systemd timer that re-runs mios-owui-accounts.service, so a person added, removed or made an administrator in MiOS is so in Open WebUI within one interval.",
+      "related": [
+        "/usr/lib/systemd/system/mios-owui-accounts.service",
+        "/usr/share/mios/mios.toml [owui.accounts]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-owui-signin.service",
+      "hint": "Open WebUI's address for people and programs ([ports].open_webui): passes every request on to Open WebUI on loopback and signs a person in through its trusted header, the person the Portal's session or the kernel names.",
+      "related": [
+        "/usr/libexec/mios/mios-owui-signin",
+        "/usr/lib/mios/mios_owui_accounts.py",
+        "mios-open-webui.service",
+        "mios-owui-accounts.service",
+        "mios-agent-pipe.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-passport-provision.service",
       "hint": "Systemd unit that executes the mios-passport provision tool to generate Ed25519 keypairs for all agents in [passport.agents] and sets strict 0600 permissions on private keys before agent services start.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/system.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-people.service",
+      "hint": "Oneshot that makes the login database (the account table) follow the people mios.toml declares ([users.<name>], [accounts.people]): adds, updates and switches off rows, never a password, the owner or a service.",
+      "related": [
+        "/usr/libexec/mios/mios-people",
+        "/usr/lib/mios/mios_people.py",
+        "mios-people.timer",
+        "mios-pgvector.service",
+        "mios-account-sync.service",
+        "mios-owui-accounts.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-people.timer",
+      "hint": "systemd timer that re-runs mios-people.service, so a person added to, changed in or removed from mios.toml is so in the login database within one interval.",
+      "related": [
+        "/usr/lib/systemd/system/mios-people.service",
+        "/usr/share/mios/mios.toml [accounts.people] [users]"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -26818,6 +27524,33 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/system.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-pgvector-copy.service",
+      "hint": "Daily oneshot after the pgvector dump: stores this machine's newest dump in the shared login database (table machine_copy), keeps the last [pgvector].copies, and never touches the running mios-pgvector.",
+      "related": [
+        "usr/libexec/mios/db/mios-pgvector-copy.py",
+        "usr/lib/systemd/system/mios-pgvector-copy.timer",
+        "usr/lib/systemd/system/mios-pgvector-backup.service",
+        "usr/share/mios/mios.toml [pgvector]",
+        "[shared_login]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-pgvector-copy.timer",
+      "hint": "Daily timer of mios-pgvector-copy.service, an hour after the pgvector dump (mios-pgvector-backup.timer).",
+      "related": [
+        "usr/lib/systemd/system/mios-pgvector-copy.service",
+        "usr/lib/systemd/system/mios-pgvector-backup.timer"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -28254,6 +28987,21 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/user/mios-desktop-session@.service",
+      "hint": "A MiOS desktop without a screen for remote connections (instance = seat label): own compositor, outputs, input, sound, D-Bus and runtime directory -- `mios-gen nested-session --target headless`.",
+      "related": [
+        "tools/native/mios-gen/src/nested_headless.rs",
+        "tools/native/mios-gen/src/nested_session.rs",
+        "usr/lib/systemd/user/mios-vnc.service",
+        "usr/share/doc/mios/remote-desktop.md",
+        "mios.toml [desktop.nested.targets.headless]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/user/mios-hardware-fallback.service",
       "hint": "Automated network and audio fallback manager with operator desktop alert daemon (task_476, task_2709).",
       "related": [],
@@ -28277,6 +29025,19 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/user.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/user/mios-portal-home.service",
+      "hint": "Opens the MiOS Portal home when the desktop session starts ([desktop.portal].start_on_login), so a MiOS desktop signs in to a full Portal session, like MiOS-Xbox images boot Xbox mode into the Portal home. One-shot: the Portal belongs to the session, not to this unit, and a second start only focuses the open window.",
+      "related": [
+        "/usr/bin/mios-portal (--login)",
+        "mios.toml [desktop.portal] [windows.xbox.portal_home]",
+        "usr/share/mios/windows/portal/Register-MiOSPortalHome.ps1"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -28356,10 +29117,25 @@
       "has_shebang": false
     },
     {
-      "path": "usr/lib/systemd/user/mios-vnc.service",
-      "hint": "wayvnc into the operator's live MiOS (Hyprland) session on a HEADLESS-* output: TLS with PAM sign-in on [ports].vnc, gated by [remote.vnc].enabled -- `mios-gen remote-desktop vnc-serve`.",
+      "path": "usr/lib/systemd/user/mios-vnc-live.service",
+      "hint": "wayvnc into the live MiOS session's own screen, for a connection that asks for it ([ports].vnc_live, [remote.vnc].share_live); same sign-in as mios-vnc.service, no output is added.",
       "related": [
         "tools/native/mios-gen/src/remote_desktop.rs",
+        "usr/lib/systemd/user/mios-vnc.service",
+        "usr/share/doc/mios/remote-desktop.md",
+        "mios.toml [remote.vnc]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/user/mios-vnc.service",
+      "hint": "wayvnc into the person's own MiOS desktop without a screen: TLS with PAM sign-in on [ports].vnc, gated by [remote.vnc].enabled -- `mios-gen remote-desktop vnc-serve`.",
+      "related": [
+        "tools/native/mios-gen/src/remote_desktop.rs",
+        "usr/lib/systemd/user/mios-desktop-session@.service",
         "usr/lib/systemd/system/mios-vnc-firewall.service",
         "usr/lib/pam.d/wayvnc",
         "usr/share/doc/mios/remote-desktop.md",
@@ -28637,6 +29413,18 @@
       "related": [
         "tools/native/mios-inputd/src/linux.rs",
         "keybindings.global.controller"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/udev/rules.d/71-mios-xbox-gip.rules",
+      "hint": "Xbox One/Series pads speak GIP (USB interface ff/47/d0). xone owns them: when xpad (xpad-noone or the",
+      "related": [
+        "usr/share/mios/mios.toml [packages.xbox]",
+        "automation/20-hardware.sh"
       ],
       "functions": [],
       "doc": null,
@@ -29178,18 +29966,6 @@
       "has_shebang": true
     },
     {
-      "path": "usr/libexec/mios/ai/vram-watchdog.py",
-      "hint": "Per-lane VRAM watermark monitor and emergency KV-cache eviction daemon.",
-      "related": [
-        "tests/test-ai.py",
-        "usr/share/doc/mios/manual/ch11-heavy-gpu-lanes-and-sglang-vllm.md"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "usr/libexec/mios/ai/vram_swap.py",
       "hint": "Dynamic VRAM layer swapping and LRU KV-cache paging manager for llama-swap (task_573, task_574).",
       "related": [
@@ -29458,18 +30234,27 @@
     },
     {
       "path": "usr/libexec/mios/db/mios-login-db.py",
-      "hint": "Makes the files of the shared login database from [shared_login] in mios.toml, and this machine's own certificate. Every kind of installation uses it, so they all end up the same.",
+      "hint": "Makes the files of the shared login database from [shared_login] in mios.toml, and this machine's own certificate. Every kind of installation uses it, so they all end up the same. With three voting machines it also writes patroni.yml and the vote's etcd settings, and opens their ports to the cluster's machines only.",
       "related": [
         "usr/share/mios/mios.toml [shared_login]",
+        "[k3s]",
+        "[ports.categories.login]",
         "usr/share/mios/postgres/login-db.sh",
         "usr/lib/mios/mios_db_login.py",
-        "usr/lib/mios/agent-pipe/mios_pipe/shared_login.py"
+        "usr/lib/mios/agent-pipe/mios_pipe/shared_login.py",
+        "tests/test-login-db-patroni.py"
       ],
       "functions": [
         "files",
         "certificate",
         "first_account",
+        "voters",
+        "patroni",
+        "vote_settings",
+        "hosts",
+        "firewall",
         "server",
+        "vote",
         "main"
       ],
       "doc": null,
@@ -29487,6 +30272,29 @@
         "people",
         "compare",
         "sql",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/db/mios-pgvector-copy.py",
+      "hint": "Keeps the newest nightly dump of this machine's own database (mios-pgvector) in the shared login database, table machine_copy, as the last [pgvector].copies per machine, and writes one back to a file to restore a lost machine on another. Only reads the dump file; never touches the running mios-pgvector.",
+      "related": [
+        "usr/share/mios/mios.toml [pgvector]",
+        "[shared_login]",
+        "usr/lib/systemd/system/mios-pgvector-copy.service",
+        "usr/lib/systemd/system/mios-pgvector-backup.service",
+        "usr/lib/mios/mios_db_login.py",
+        "tests/test-login-db-copy.py"
+      ],
+      "functions": [
+        "newest_dump",
+        "connect",
+        "store",
+        "restore",
+        "listing",
         "main"
       ],
       "doc": null,
@@ -30107,18 +30915,6 @@
       "has_shebang": true
     },
     {
-      "path": "usr/libexec/mios/hw/gpu_thermal_watchdog.py",
-      "hint": "GPU thermal, junction temperature, and clock frequency watchdog for MiOS.",
-      "related": [
-        "usr/libexec/mios/hw/gpu_thermal_watchdog.py",
-        "tests/test-hw.py"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "usr/libexec/mios/hw/inventory_monitor.py",
       "hint": "In-kernel udev netlink hardware change monitor and PostgreSQL hardware inventory recorder.",
       "related": [
@@ -30197,15 +30993,6 @@
         "tests/test-hw.py",
         "/etc/udev/rules.d/98-usb-overcurrent.rules"
       ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "usr/libexec/mios/hw/watchdog_manager.py",
-      "hint": "Tiered hardware watchdog driver configurator and systemd watchdog integration for MiOS.",
-      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -30571,7 +31358,7 @@
     },
     {
       "path": "usr/libexec/mios/mios-account-sync",
-      "hint": "Makes the Linux logins of this machine follow the people in PostgreSQL (mios_access). It only reports until [accounts].apply names \"logins\", and never changes the owner's login (UID 1000) or a system account.",
+      "hint": "Makes the Linux logins of this machine follow the people in PostgreSQL (mios_access), whom mios-people renders from mios.toml. It only reports until [accounts].apply names \"logins\" (and always with --check), never changes the owner's login (UID 1000) or a system account, and never gives anyone an administrator's group.",
       "related": [
         "usr/lib/mios/mios_access.py",
         "mios-account-sync.service",
@@ -30581,6 +31368,7 @@
       "functions": [
         "shadow",
         "packaged_logins",
+        "rules",
         "plan",
         "change_login",
         "sync",
@@ -31920,6 +32708,28 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-first-password",
+      "hint": "A person's first password, typed by the person themselves at the owner's unlocked desktop: once per person, only for someone mios.toml declares, never shown, logged or passed in an argument; only its hash reaches the login database, and Linux and the Portal follow from there.",
+      "related": [
+        "usr/lib/mios/mios_people.py",
+        "usr/libexec/mios/mios-people",
+        "usr/libexec/mios/mios-account-sync",
+        "usr/lib/mios/mios_credentials.py",
+        "usr/share/mios/mios.toml [accounts.people]"
+      ],
+      "functions": [
+        "owner_session",
+        "at_a_terminal",
+        "may_set",
+        "acceptable",
+        "save",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-flatpak",
       "hint": "Agent-facing JSON-wrapped CLI for managing flatpak packages (search, install, upgrade, run) providing structured output for automated lifecycle management and non-interactive installation.",
       "related": [
@@ -33000,6 +33810,7 @@
       "functions": [
         "render",
         "ui_tokens",
+        "portal_glass_url",
         "panel_glass",
         "agent_glow",
         "motion_tokens",
@@ -33158,6 +33969,49 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-owner-password",
+      "hint": "Gives the owner's login (UID 1000) its password at runtime, because an image bakes none: on the first join it takes the owner's hash from the shared login database; a machine with no login database can ask at its own console. It only ever fills a locked login and never changes a password that is already set.",
+      "related": [
+        "automation/11-user.sh",
+        "usr/lib/mios/mios_access.py",
+        "usr/libexec/mios/mios-account-sync",
+        "mios-owner-password.service",
+        "mios-owner-password.timer",
+        "mios-owner-password-console.service",
+        "usr/share/mios/mios.toml [accounts]"
+      ],
+      "functions": [
+        "shadow_field",
+        "needs_password",
+        "owner_row",
+        "plan",
+        "give",
+        "ask",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-owui-accounts",
+      "hint": "Makes Open WebUI's accounts follow the MiOS accounts on this machine: the people in PostgreSQL and the owner, each <name>@[owui.accounts].email_domain, admin only when MiOS says so; the owner's account from before becomes the owner's with its chats; a copy of webui.db first.",
+      "related": [
+        "usr/lib/mios/mios_owui_accounts.py",
+        "usr/libexec/mios/mios-owui-signin",
+        "mios-owui-accounts.service",
+        "mios-owui-accounts.timer",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [
+        "run",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-owui-apply-knowledge",
       "hint": "Registers the authoritative MiOS knowledge corpus from FHS paths into the Open WebUI database, linking specific files and their content to the MiOS-Agent model row for RAG-enabled context.",
       "related": [
@@ -33299,6 +34153,30 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-owui-signin",
+      "hint": "Open WebUI's front door on [ports].open_webui: passes everything on to Open WebUI on [ports].open_webui_app, and signs a person in through Open WebUI's trusted header only when MiOS knows who it is (the Portal's session, or the kernel naming a person's own program). The header's name is this machine's secret; a client's copy is removed. Its second listener, [ports].open_webui_tailnet, is Open WebUI's shared name on the tailnet: there every request needs the Portal's sign-in, whose pages (with the device approval) it passes to the Portal.",
+      "related": [
+        "usr/lib/mios/mios_owui_accounts.py",
+        "usr/libexec/mios/mios-owui-accounts",
+        "usr/lib/mios/mios_callers.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/auth.py (/portal/session)",
+        "mios-owui-signin.service",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [
+        "local_name",
+        "in_own_login",
+        "own_page",
+        "raw_target",
+        "strip",
+        "SignIn",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-passport",
       "hint": "CLI tool for managing Ed25519 identity keys for MiOS agents, used to provision, rotate, and verify signed passport envelopes for authenticated agent-DB operations like tool calls and skill invocations.",
       "related": [
@@ -33343,6 +34221,26 @@
         "localhost:8450"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-people",
+      "hint": "Makes the login database (the account table) of this machine follow the people mios.toml declares ([users.<name>], [accounts.people]): adds, updates and switches off rows, never deletes one, never writes a password, never touches the owner, a service or a program's row. --check only prints; --validate only checks mios.toml (build, overlay).",
+      "related": [
+        "usr/lib/mios/mios_people.py",
+        "mios-people.service",
+        "mios-people.timer",
+        "usr/libexec/mios/mios-account-sync",
+        "usr/libexec/mios/mios-owui-accounts",
+        "usr/share/mios/mios.toml [accounts.people] [users]"
+      ],
+      "functions": [
+        "run",
+        "validate",
+        "main"
+      ],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -34692,6 +35590,8 @@
       "functions": [
         "_resolve_hwnd",
         "_show_window",
+        "_force_pick",
+        "_force_close_linux",
         "usage",
         "_exec_post",
         "_exec_get",
@@ -35146,18 +36046,6 @@
         "src/mios-rs/mios-node/src/exec.rs",
         "tests/test-node.py",
         "usr/share/doc/mios/adr/0020-edge-node-mesh-protocol-and-dual-tier-execution.md"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "usr/libexec/mios/node/watchdog.py",
-      "hint": "Hardware watchdog timer integration (/dev/watchdog) with safe 'V' magic close.",
-      "related": [
-        "src/mios-rs/mios-node/src/device.rs",
-        "tests/test-node.py"
       ],
       "functions": [],
       "doc": null,
@@ -37836,6 +38724,15 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/containers/systemd/mios-login-vote.container",
+      "hint": "MiOS mios-login-vote container. (WS-7 pods-as-SSOT).",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/containers/systemd/mios-micro.image",
       "hint": "MiOS mios-micro image. (WS-7 pods-as-SSOT).",
       "related": [],
@@ -39384,6 +40281,20 @@
         "usr/share/mios/quickshell/DockPopup.qml",
         "usr/share/mios/mios.toml",
         "usr/share/doc/mios/README.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/doc/mios/desktop-resume.md",
+      "hint": "Operator guide for the desktop resume: after a logout or a restart, what was open opens again on its workspace, floating or tiled, at its size, without asking -- the Portal with its tabs, pinned panel and conversation, Flatpak and native apps ([desktop.resume], mios-session-resume.service, `miosd resume`).",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "src/mios-rs/miosd/src/resume.rs",
+        "usr/lib/systemd/user/mios-session-resume.service",
+        "usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl"
       ],
       "functions": [],
       "doc": null,
@@ -43016,7 +43927,7 @@
     },
     {
       "path": "usr/share/doc/mios/remote-desktop.md",
-      "hint": "Operator guide for the remote desktop transports per desktop session type: the [remote.sessions] map (MiOS/Hyprland -> RDP live or VNC, GNOME -> the GRD remote login on [ports].rdp, MiOS-Tmux -> SSH or ttyd), the VNC transport into the live Hyprland session on a headless output (mios-vnc.service, PAM over TLS, tailnet-only firewall), and how headless Hyprland and headless GNOME behave inside the MiOS-DEV WSL guest.",
+      "hint": "Operator guide for the remote desktop transports per desktop session type: the [remote.sessions] map (MiOS/Hyprland -> RDP live or VNC, GNOME -> the GRD remote login on [ports].rdp, MiOS-Tmux -> SSH or ttyd), the desktop of one's own a remote connection gets (mios-desktop-session@.service), what opens where in it, the shared live screen, the VNC transport (PAM over TLS, tailnet-only firewall), and how headless Hyprland and headless GNOME behave inside the MiOS-DEV WSL guest.",
       "related": [
         "usr/share/mios/mios.toml",
         "tools/native/mios-gen/src/remote_desktop.rs",
@@ -43887,7 +44798,7 @@
     },
     {
       "path": "usr/share/mios/configurator/mios.html",
-      "hint": "The Portal's Settings page as a file, for a machine without a Portal (before an install, mios build, miosd config-server). GENERATED IN FULL from usr/share/mios/mios.toml and usr/lib/mios/ts/portal/{facts.ts,links.ts,styles.ts,render.ts,toml.ts,settings.ts,setpage.ts,editor.ts} by usr/lib/mios/ts/portal/bundle.ts. Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it.",
+      "hint": "The Portal's Settings page as a file, for a machine without a Portal (before an install, mios build, miosd config-server). GENERATED IN FULL from usr/share/mios/mios.toml and usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,styles.ts,render.ts,toml.ts,settings.ts,setpage.ts,editor.ts} by usr/lib/mios/ts/portal/bundle.ts. Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -45239,6 +46150,20 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/mios/login-db/Containerfile",
+      "hint": "The shared login database's image: the pgvector image plus Patroni 4.1 and its PostgreSQL driver, from the PGDG apt repository that image already uses. Below three voting machines login-db.sh runs PostgreSQL itself; with three it starts Patroni on the same data.",
+      "related": [
+        "usr/share/mios/mios.toml [shared_login] [image.sidecars]",
+        "usr/libexec/mios/57-mios-sys-build.sh",
+        "usr/share/mios/postgres/login-db.sh",
+        "usr/libexec/mios/db/mios-login-db.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/mios/looking-glass/source/README.md",
       "hint": "Complete upstream source replacements and verified deployment receipts for Linux Looking Glass capture and hover input.",
       "related": [],
@@ -45427,7 +46352,7 @@
     },
     {
       "path": "usr/share/mios/openwebui/tools/mios_computer_use.py",
-      "hint": "Provides Open WebUI tools for direct desktop interaction (vision, AT-SPI grounding, input actions) and document generation via the mios-launcher.",
+      "hint": "Open WebUI tools for desktop interaction (screenshot, AT-SPI grounding, input) and document generation; every call runs on the host through agent-pipe /v1/dispatch for the signed-in person, never through a socket in the container.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tools.md",
@@ -45499,7 +46424,7 @@
     },
     {
       "path": "usr/share/mios/owui/tools/mios_verbs.py",
-      "hint": "Provides typed Python tools for the LLM to directly invoke MiOS shell verbs (launch_app, everything_search, mios_apps, mios_find) via a local Unix sock...",
+      "hint": "Typed Open WebUI tools for the MiOS verbs (open_app, searches, windows, services); every call runs on the host through agent-pipe /v1/dispatch for the signed-in person, never through a socket in the container.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tools.md",
@@ -45609,7 +46534,7 @@
     },
     {
       "path": "usr/share/mios/portal/home.js",
-      "hint": "GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,links.ts,desktops.ts,view.ts,styles.ts,render.ts,toml.ts,settings.ts,setpage.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */",
+      "hint": "GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,desktops.ts,view.ts,styles.ts,render.ts,mesh.ts,toml.ts,settings.ts,setpage.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */",
       "related": [],
       "functions": [],
       "doc": null,
@@ -45639,12 +46564,13 @@
     },
     {
       "path": "usr/share/mios/postgres/login-db.sh",
-      "hint": "Runs the login database in its container: one machine is in charge, the others hold a copy. Decides at every start which one this is, and steps back when another machine took over.",
+      "hint": "Runs the login database in its container: one machine is in charge, the others hold a copy. Below three voting machines it decides at every start which one this is, and steps back when another machine took over; with three it hands the same data to Patroni, which then decides through the vote (mios-login-vote).",
       "related": [
         "usr/libexec/mios/db/mios-login-db.py",
         "usr/share/mios/mios.toml [shared_login]",
         "usr/share/containers/systemd/mios-login-db.container",
-        "tests/test-login-db.py"
+        "tests/test-login-db.py",
+        "tests/test-login-db-patroni.py"
       ],
       "functions": [],
       "doc": null,
@@ -45783,6 +46709,22 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/mios/prompts/upstream-researched-patterns/foss/image/chunked-oci-rechunk-recipe.xml.md",
+      "hint": "Primary-source prompt for rechunking the MiOS bootc image: the flags and",
+      "related": [
+        "automation/build/rechunk.sh",
+        ".github/workflows/mios-ci.yml",
+        "usr/share/mios/mios.toml [build] [converge.image]",
+        "docs/research/upstream-prior-art-gaps-2026-10.md",
+        "tasks.jsonl task_3557",
+        ".prompts/README.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/mios/prompts/upstream-researched-patterns/foss/image/logically-bound-image-lifecycle.xml.md",
       "hint": "Primary-source prompt for the bootc logically bound image lifecycle:",
       "related": [
@@ -45791,6 +46733,22 @@
         "automation/01-system-files-overlay.sh",
         "automation/99-postcheck.sh",
         "TASKS.jsonl task_3413",
+        ".prompts/README.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/prompts/upstream-researched-patterns/foss/isolation/krun-microvm-sandbox.xml.md",
+      "hint": "Primary-source prompt for running MiOS agent code in a libkrun microVM",
+      "related": [
+        "usr/share/containers/systemd/users/mios-microvm-krun@.container",
+        "usr/share/mios/mios.toml [sandbox] [security.privileged_quadlets] [verbs.coderun]",
+        "usr/libexec/mios/virt/microvm_sandbox.py",
+        "usr/share/doc/mios/concepts/container-os-runtime.md",
+        "tasks.jsonl task_3564",
         ".prompts/README.md"
       ],
       "functions": [],
@@ -45928,6 +46886,58 @@
         "usr/lib/mios/agent-pipe/mios_mcp_transport.py",
         "usr/lib/mios/agent-pipe/mios_mcp_schema.py",
         "TASKS.jsonl task_3416",
+        ".prompts/README.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/prompts/upstream-researched-patterns/foss/security/systemd-credentials-secret-store.xml.md",
+      "hint": "Primary-source prompt for storing MiOS secrets as systemd credentials:",
+      "related": [
+        "usr/share/mios/mios.toml [security.secret_keys] [security.credential_apply]",
+        "usr/libexec/mios/mios-tpm-seal",
+        "usr/lib/systemd/system/mios-credential-apply.service",
+        "docs/research/upstream-prior-art-gaps-2026-10.md",
+        ".research/ssot-engine-prior-art-2026-10.md",
+        "tasks.jsonl task_3569 task_3570",
+        ".prompts/README.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/prompts/upstream-researched-patterns/foss/security/tpm2-luks-install-enrollment.xml.md",
+      "hint": "Primary-source prompt for disk encryption at bare-metal install: what",
+      "related": [
+        "usr/share/mios/mios.toml [security.disk_encryption] [security.luks] [security.luks_rotate] [bootc_install]",
+        "usr/libexec/mios/mios-luks-enroll",
+        "usr/libexec/mios/sec/mios-luks-rotate",
+        "usr/lib/repart.d/50-root.conf",
+        "tools/native/mios-install/src/lib.rs",
+        "tasks.jsonl task_3561",
+        ".prompts/README.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/prompts/upstream-researched-patterns/foss/supply-chain/container-signature-policy-enforcement.xml.md",
+      "hint": "Primary-source prompt for container signature enforcement on MiOS hosts:",
+      "related": [
+        "usr/share/mios/mios.toml [security.sigstore] [security.cosign]",
+        "usr/lib/containers/policy.json",
+        "usr/lib/containers/registries.d/",
+        "automation/49-cosign-policy.sh",
+        ".github/workflows/mios-ci.yml",
+        "docs/research/upstream-prior-art-gaps-2026-10.md",
+        "tasks.jsonl task_3536",
         ".prompts/README.md"
       ],
       "functions": [],
@@ -47450,6 +48460,18 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/mios/wayvnc/detached-size.patch",
+      "hint": "wayvnc that listens detached (mios-gen remote-desktop vnc-serve) keeps the size a client asks for until it is attached to an output; applied by automation/70-bake-wayvnc-upstream.sh.",
+      "related": [
+        "automation/70-bake-wayvnc-upstream.sh",
+        "tools/native/mios-gen/src/remote_desktop.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/mios/web/Containerfile",
       "hint": "Consolidated web tools container image ('mios-web') deriving FROM localhost/mios-base. Combines searxng + firecrawl + crawl4ai.",
       "related": [
@@ -47502,7 +48524,7 @@
     },
     {
       "path": "usr/share/mios/windows/build/MiOS-Xbox.Provision.ps1",
-      "hint": "MiOS-Xbox in-guest stages driven by C:\\ProgramData\\MiOS\\xbox-spec.json (the credential-free guest projection staged by answer.py): -Stage Hydrate runs AS the desktop user (its logon task; Store installs are per user) and installs the [windows.xbox.store_hydrate] Store-only packages (winget msstore) and registers the MiOS Portal home package for that user (Register-MiOSPortalHome.ps1 -RegisterOnly; [windows.xbox.portal_home], Xbox mode's gaming home), logging under its own %LOCALAPPDATA%\\MiOS (the SYSTEM state dir is read-only for users); -Stage Retry runs as SYSTEM at startup and re-runs any guest-tool MSI SetupComplete queued (MSDTC first) until its service exists, then removes its task; -Stage Verify runs as SYSTEM (the SetupComplete stage once, then the [windows.xbox.provision].verify_task at startup and desktop logon), first reconciles what Windows' first desktop sign-in changes after SetupComplete (deletes AutoLogonCount once the desktop account holds AutoLogon; re-applies the spec's DEFAULT_USER registry items to the loaded desktop hive), then records, read-only, the guest-tool services, MiOS services/tasks, Store packages, GPU step record, Looking Glass display, sshd/TermService/WinRM and whether RDP, WinRM and sshd listen on their ports, AutoLogon persistence, whether the portal home package is registered and the desktop user's GamingHomeApp equals its AUMID, RID-500 state and any cached Panther answer file into provision-state.json for the host probe; once every Store package and the portal home are present it removes the hydrate task (a standard user cannot delete a task SYSTEM registered). Every line is mirrored to the guest serial port the host logs. Every name comes from the spec; nothing is hardcoded.",
+      "hint": "MiOS-Xbox in-guest stages driven by C:\\ProgramData\\MiOS\\xbox-spec.json (the credential-free guest projection staged by answer.py): -Stage Hydrate runs AS the desktop user (its logon task; Store installs are per user) and installs the [windows.xbox.store_hydrate] Store-only packages (winget msstore) and registers the MiOS Portal home package for that user and makes it the gaming home, with a logon guard task that writes it again (Register-MiOSPortalHome.ps1 -RegisterOnly -SetHome -InstallGuard; [windows.xbox.portal_home], Xbox mode's gaming home), logging under its own %LOCALAPPDATA%\\MiOS (the SYSTEM state dir is read-only for users); -Stage Retry runs as SYSTEM at startup and re-runs any guest-tool MSI SetupComplete queued (MSDTC first) until its service exists, then removes its task; -Stage Verify runs as SYSTEM (the SetupComplete stage once, then the [windows.xbox.provision].verify_task at startup and desktop logon), first reconciles what Windows' first desktop sign-in changes after SetupComplete (deletes AutoLogonCount once the desktop account holds AutoLogon; re-applies the spec's DEFAULT_USER registry items to the loaded desktop hive), then records, read-only, the guest-tool services, MiOS services/tasks, Store packages, GPU step record, Looking Glass display, sshd/TermService/WinRM and whether RDP, WinRM and sshd listen on their ports, AutoLogon persistence, whether the portal home package is registered and the desktop user's GamingHomeApp equals its AUMID, RID-500 state and any cached Panther answer file into provision-state.json for the host probe; once every Store package and the portal home are present it removes the hydrate task (a standard user cannot delete a task SYSTEM registered). Every line is mirrored to the guest serial port the host logs. Every name comes from the spec; nothing is hardcoded.",
       "related": [
         "usr/libexec/mios/win/xbox/answer.py (renders the SYSTEM stage that registers both tasks and calls Verify)",
         "usr/libexec/mios/win/xbox/probe.py",
@@ -47730,7 +48752,7 @@
     },
     {
       "path": "usr/share/mios/windows/portal/Register-MiOSPortalHome.ps1",
-      "hint": "MiOS Portal as the Xbox mode home app: from portal-home.json (render_spec.py portal_home_config: [windows.xbox.portal_home] + the mios-portal-winpack launch line) lays out the MiOS.PortalHome loose package in home_dir (the launcher mios-portal-home.cs compiled with the inbox .NET Framework csc, its mios-portal-home.json, logo PNGs drawn with System.Drawing from the Portal's window icon or a solid tile_color square, AppxManifest.xml: full trust Windows.FullTrustApplication, the windows.gamingApp app extension, runFullTrust + unvirtualizedResources + the Microsoft.appCategory.gamingHome_8wekyb3d8bbwe custom capability, desktop6 file/registry write virtualization disabled) and registers it for the CURRENT user (Add-AppxPackage -Register). Idempotent; -LayoutOnly (SYSTEM, the image's SetupComplete stage), -RegisterOnly (the desktop user, MiOS-Xbox.Provision.ps1 -Stage Hydrate), -Unregister, -RenderManifestTo (writes only the manifest). Refuses (exit 3) while Developer Mode is off unless -EnableDeveloperMode is given in an elevated process. Windows PowerShell 5.1.",
+      "hint": "MiOS Portal as the Xbox mode home app: from portal-home.json (render_spec.py portal_home_config: [windows.xbox.portal_home] + the mios-portal-winpack launch line) lays out the MiOS.PortalHome loose package in home_dir (the launcher mios-portal-home.cs compiled with the inbox .NET Framework csc, its mios-portal-home.json, logo PNGs drawn with System.Drawing from the Portal's window icon or a solid tile_color square, AppxManifest.xml: full trust Windows.FullTrustApplication, the windows.gamingApp app extension, runFullTrust + unvirtualizedResources + the Microsoft.appCategory.gamingHome_8wekyb3d8bbwe custom capability, desktop6 file/registry write virtualization disabled; CustomCapability.SCCD: AllowAny under the development catalog FFFF, which Add-AppxPackage requires even in Developer Mode) and registers it for the CURRENT user (Add-AppxPackage -Register). Idempotent; -LayoutOnly (SYSTEM, the image's SetupComplete stage), -RegisterOnly (the desktop user, MiOS-Xbox.Provision.ps1 -Stage Hydrate), -Unregister, -RenderManifestTo (writes only the manifest). Refuses (exit 3) while Developer Mode is off unless -EnableDeveloperMode is given in an elevated process. Windows PowerShell 5.1.",
       "related": [
         "usr/share/mios/windows/portal/mios-portal-home.cs",
         "usr/libexec/mios/win/xbox/render_spec.py",
@@ -47860,6 +48882,18 @@
         "usr/libexec/mios/mios-terminal",
         "src/mios-rs/miosd/src/sessions.rs",
         "usr/share/mios/mios.toml [terminal.sessions]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/wireplumber/wireplumber.conf.d/50-mios-desktop-session.conf",
+      "hint": "WirePlumber profile of a MiOS desktop without a screen: it manages streams and the remote client's speaker and microphone, opens no sound card, camera or Bluetooth device and keeps no state, so the live session's sound stays untouched. Used only with `wireplumber -p mios-desktop-session`.",
+      "related": [
+        "tools/native/mios-gen/src/nested_headless.rs",
+        "usr/share/mios/mios.toml [desktop.nested.targets.headless]"
       ],
       "functions": [],
       "doc": null,

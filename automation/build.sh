@@ -254,22 +254,43 @@ fi
 }
 
 _post_image_digests() {
-if command -v skopeo >/dev/null 2>&1; then
+    local q img resolved digest
+    local inspected=0 failed=0
+    if ! command -v skopeo >/dev/null 2>&1; then
+        _finding missing "Required image digest inspector skopeo unavailable"
+        return 125
+    fi
     shopt -s nullglob
     for q in /usr/share/containers/systemd/*.container /etc/containers/systemd/*.container; do
         img=$(awk -F= '/^Image=/{print $2; exit}' "$q" 2>/dev/null)
         [[ -n "$img" ]] || continue
-        digest=$(skopeo inspect "docker://${img}" 2>/dev/null \
-            | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d.get("Digest",""))' 2>/dev/null \
-            || true)
-        record_version "quadlet:$(basename "$q" .container)" "$img" "${digest:-<unresolved>}"
+        case "$img" in
+            localhost/*)
+                # Local builder outputs have no registry endpoint. Their own bake
+                # stage validates them; never report a registry resolution here.
+                printf '[SKIP] Registry digest for locally-built image %s\n' "$img"
+                continue
+                ;;
+        esac
+        inspected=$((inspected + 1))
+        # The SSOT may request :latest from a registry that publishes only
+        # release tags. Use the same policy resolver as the bound-image bake.
+        if ! resolved=$(/usr/libexec/mios/mios-bake-plan latest-image "$img") || [[ -z "$resolved" ]]; then
+            printf '[FAIL] Registry image %s could not resolve its floating release\n' "$img" >&2
+            failed=$((failed + 1))
+            continue
+        fi
+        if ! digest=$(skopeo inspect --format '{{.Digest}}' "docker://${resolved}" 2>/dev/null) \
+            || [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            printf '[FAIL] Registry image %s has no verified SHA-256 digest\n' "$img" >&2
+            failed=$((failed + 1))
+            continue
+        fi
+        record_version "quadlet:$(basename "$q" .container)" "$resolved" "$digest"
     done
     shopt -u nullglob
-else
-    _finding missing "Required image digest inspector skopeo unavailable"
-    return 125
-fi
-    return 0
+    [[ "$inspected" -gt 0 ]] || { _finding missing "No registry image digest subjects discovered"; return 125; }
+    [[ "$failed" -eq 0 ]]
 }
 
 _post_log_chain() {

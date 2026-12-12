@@ -168,7 +168,10 @@ fn windows_lists_resolve_from_the_vendor_ssot() {
     assert_eq!(plan.shell.exit_message, 0x5B4);
     assert_eq!(plan.steam_task.task_path, r"\MiOS\");
     assert_eq!(plan.steam_task.task_name, "mios-headless-steam");
-    assert_eq!(plan.steam_task.full_task_name(), r"\MiOS\mios-headless-steam");
+    assert_eq!(
+        plan.steam_task.full_task_name(),
+        r"\MiOS\mios-headless-steam"
+    );
     assert_eq!(plan.steam_task.delay_s, 20);
     assert_eq!(plan.steam_task.process, "steam");
     assert_eq!(plan.steam_task.args, strings(&["-silent"]));
@@ -1414,7 +1417,10 @@ fn steam_logon_task_round_trips_and_generates_expected_xml() {
     let plan = WindowsPlan::from_ssot(&vendor()).unwrap();
     let mut host = FakeWin::new(&plan);
     let (user, report) = windows_user_on(&plan, &mut host, None, false).unwrap();
-    assert_eq!(user.steam_task.as_deref(), Some(r"\MiOS\mios-headless-steam"));
+    assert_eq!(
+        user.steam_task.as_deref(),
+        Some(r"\MiOS\mios-headless-steam")
+    );
     assert!(report
         .iter()
         .any(|l| l.contains(r"\MiOS\mios-headless-steam") && l.contains("registered")));

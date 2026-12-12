@@ -332,7 +332,10 @@ fn live_session_uids(data: &Value) -> BTreeSet<u32> {
     let mut out = BTreeSet::new();
     if let Some(t) = at(data, "remote.transports").and_then(Value::as_table) {
         for spec in t.values() {
-            if spec.get("live_session").and_then(Value::as_bool) != Some(true) {
+            if !["live_session", "wsl_live_session"]
+                .iter()
+                .any(|k| spec.get(*k).and_then(Value::as_bool) == Some(true))
+            {
                 continue;
             }
             let uid = spec
@@ -843,14 +846,13 @@ fn transport(
     if !provisioner.is_empty() && !plain_name(&provisioner) {
         return Err(format!("[{ctx}].provisioner must be a plain unit name"));
     }
-    let live_session = t
-        .get("live_session")
-        .map(|v| {
-            v.as_bool()
-                .ok_or_else(|| format!("[{ctx}].live_session must be a boolean"))
-        })
-        .transpose()?
-        .unwrap_or(false);
+    let flag = |k: &str| {
+        t.get(k)
+            .map(|v| v.as_bool().ok_or_else(|| format!("[{ctx}].{k} must be a boolean")))
+            .transpose()
+            .map(|v| v.unwrap_or(false))
+    };
+    let live_session = flag("live_session")? || (flag("wsl_live_session")? && host.wsl);
     // The port a client dials: on a WSL guest its Windows host forwards each [ports] key on the
     // same port, so the transport is reached on the key the provider (or the transport) moves to there.
     let own_wsl = opt_s(t, "wsl_port", &ctx)?;
@@ -2816,14 +2818,40 @@ tcp = ["steam_remote_play..steam_stream_tcp"]
         let timeout = std::time::Duration::from_millis(500);
         let got = probe_tcp("127.0.0.1", &ports, timeout);
         assert_eq!(got.get("open"), Some(&Reach::Answered));
-        assert_eq!(got.get("closed"), Some(&Reach::Refused));
+        // WSL2 mirrored networking forwards unbound 127.0.0.1 ports over loopback0 to the
+        // Windows host, which stealth-drops SYNs (Silent) rather than sending RST (Refused).
+        if std::path::Path::new("/sys/class/net/loopback0").exists() {
+            assert!(matches!(
+                got.get("closed"),
+                Some(Reach::Refused | Reach::Silent)
+            ));
+        } else {
+            assert_eq!(got.get("closed"), Some(&Reach::Refused));
+        }
         assert!(probe_tcp("mios-1.tailnet.ts.net", &ports, timeout).is_empty());
-        assert_eq!(
-            probe_tcp("[::1]", &[("v6".to_owned(), closed_port)], timeout).len(),
-            1
-        );
+        if let Ok(open6) = std::net::TcpListener::bind("[::1]:0") {
+            let open6_port = open6.local_addr().unwrap().port();
+            let closed6_port = {
+                let gone6 = std::net::TcpListener::bind("[::1]:0").unwrap();
+                gone6.local_addr().unwrap().port()
+            };
+            let v6 = probe_tcp(
+                "[::1]",
+                &[
+                    ("open".to_owned(), open6_port),
+                    ("closed".to_owned(), closed6_port),
+                ],
+                timeout,
+            );
+            assert_eq!(v6.get("open"), Some(&Reach::Answered));
+            assert_eq!(v6.get("closed"), Some(&Reach::Refused));
+        } else {
+            assert_eq!(
+                probe_tcp("[::1]", &[("v6".to_owned(), closed_port)], timeout).len(),
+                1
+            );
+        }
     }
-
 
     /// A WSL guest's report carries how it is reached: its Windows host's tailnet address,
     /// on which its transports' (forwarded) ports answer; or why no address is known.

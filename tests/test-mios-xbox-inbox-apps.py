@@ -26,6 +26,7 @@ import os
 import shutil
 import socket
 import sys
+import subprocess
 import tempfile
 import unittest
 
@@ -527,7 +528,7 @@ class TestPortalHome(Base):
         _, cfg = self.config()
         self.assertEqual(cfg["portal_exe"], cfg["portal_dir"] + "\\firefox.exe")
         self.assertEqual(cfg["portal_args"], ["-app", cfg["portal_dir"] + "\\browser\\application.ini", "-profile",
-                                              self.doc["portal_home"]["profile_dir"]])
+                                              self.doc["portal_home"]["profile_dir"], "--kiosk"])
         self.assertTrue(cfg["portal_icon"].endswith("\\browser\\chrome\\icons\\default\\main-window.ico"))
         live = R.portal_home_config(self.doc["portal_home"], R.read_portal_pack(P.FX.portal_pack_inputs(self.tmp)),
                                     portal_dir="%LOCALAPPDATA%\\Programs\\MiOS Portal")
@@ -544,6 +545,18 @@ class TestPortalHome(Base):
         with self.assertRaisesRegex(R.SpecError, "windows.arguments"):
             R.portal_home_config(self.doc["portal_home"], {"executable": "firefox.exe", "windows": {
                 "install_dir": "C:\\P", "arguments": ["-url", "x"]}})
+
+    def test_positive_pack_dir_is_absolute_on_any_host_and_negative_relative(self):
+        # the build-host pack_dir is a POSIX path; Python 3.13 on Windows says os.path.isabs("/var/...") is False,
+        # and a live Windows host passes a drive path: both are absolute, a relative one is not
+        for good in ("/var/lib/mios-build/artifacts/mios-portal-windows", "C:\\Users\\u\\pack"):
+            m = copy.deepcopy(self.merged)
+            m["windows"]["xbox"]["portal_home"]["pack_dir"] = good
+            self.render(m)
+        m = copy.deepcopy(self.merged)
+        m["windows"]["xbox"]["portal_home"]["pack_dir"] = "relative/pack"
+        with self.assertRaisesRegex(R.SpecError, r"portal_home\.pack_dir"):
+            self.render(m)
 
     def test_positive_payload_stages_the_portal_and_negative_missing_or_changed_pack(self):
         inputs = P.fake_inputs(os.path.join(self.tmp, "in"), self.doc)
@@ -638,6 +651,14 @@ class TestPortalHome(Base):
                           (f"{UAP4}CustomCapability", "Microsoft.appCategory.gamingHome_8wekyb3d8bbwe")])
         props = root.find(f"{APPX}Properties")
         self.assertEqual(props.findtext(f"{DESKTOP6}FileSystemWriteVirtualization"), "disabled")
+        # Add-AppxPackage refuses the custom capability without CustomCapability.SCCD in the package root, even in
+        # Developer Mode (measured 0x80073CF6 on the X570): the dev-catalog SCCD sits beside the manifest
+        sccd = ET.parse(os.path.join(self.tmp, "CustomCapability.SCCD")).getroot()
+        ns = "{http://schemas.microsoft.com/appx/2018/sccd}"
+        self.assertEqual(sccd.tag, f"{ns}CustomCapabilityDescriptor")
+        self.assertEqual([c.get("Name") for c in sccd.find(f"{ns}CustomCapabilities")], ["Microsoft.appCategory.gamingHome_8wekyb3d8bbwe"])
+        self.assertEqual(sccd.find(f"{ns}AuthorizedEntities").get("AllowAny"), "true")
+        self.assertEqual(sccd.findtext(f"{ns}Catalog"), "FFFF")
         self.assertEqual(props.findtext(f"{DESKTOP6}RegistryWriteVirtualization"), "disabled")
         self.assertEqual(root.find(f"{APPX}Resources/{APPX}Resource").get("Language"), "en-US")
         # negative: a config missing a field, or not the schema, is refused (exit 2) and writes no manifest
@@ -647,6 +668,169 @@ class TestPortalHome(Base):
             r = run_pwsh(["-ConfigPath", path, "-RenderManifestTo", out])
             self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
             self.assertFalse(os.path.exists(out))
+
+    def test_positive_config_makes_the_portal_the_gaming_home_and_negative(self):
+        _, cfg = self.config()
+        self.assertTrue(cfg["set_home"])
+        self.assertTrue(cfg["start_on_startup"])
+        # negative: with the Xbox app as the home, the package is still registered but never made the home
+        m = copy.deepcopy(self.merged)
+        m["windows"]["xbox"]["xbox"]["home_app"] = "Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.App"
+        doc = self.render(m)
+        other = R.portal_home_config(doc["portal_home"], R.read_portal_pack(P.FX.portal_pack_inputs(self.tmp)))
+        self.assertFalse(other["set_home"])
+        self.assertFalse(other["start_on_startup"])
+        m["windows"]["xbox"]["xbox"]["start_on_startup"] = False
+        m["windows"]["xbox"]["xbox"]["home_app"] = self.doc["portal_home"]["aumid"]
+        quiet = R.portal_home_config(self.render(m)["portal_home"], R.read_portal_pack(P.FX.portal_pack_inputs(self.tmp)))
+        self.assertTrue(quiet["set_home"])
+        self.assertFalse(quiet["start_on_startup"])
+
+    def test_positive_home_is_a_bare_kiosk_portal_with_the_palette_and_negative(self):
+        _, cfg = self.config()
+        self.assertEqual(cfg["portal_args"][-1], "--kiosk")
+        self.assertEqual(cfg["companions"], [{"aumid": "Microsoft.CommandPalette.Dev_8wekyb3d8bbwe!App", "args": "--mios-primary"}])
+        self.assertTrue(cfg["xbox_autostart_off"])
+        pack = lambda: R.read_portal_pack(P.FX.portal_pack_inputs(self.tmp))
+        # negative: kiosk off keeps the framed Portal; the Xbox app as home never removes its autostart
+        m = copy.deepcopy(self.merged)
+        m["windows"]["xbox"]["portal_home"]["kiosk"] = False
+        self.assertNotIn("--kiosk", R.portal_home_config(self.render(m)["portal_home"], pack())["portal_args"])
+        m["windows"]["xbox"]["xbox"]["home_app"] = "Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.App"
+        self.assertFalse(R.portal_home_config(self.render(m)["portal_home"], pack())["xbox_autostart_off"])
+        # negative: a companion that is not an AUMID is refused
+        m = copy.deepcopy(self.merged)
+        m["windows"]["xbox"]["portal_home"]["companions"] = [{"aumid": "notepad.exe"}]
+        with self.assertRaises(R.SpecError):
+            self.render(m)
+
+    def test_positive_launcher_and_guard_keep_the_home_and_negative(self):
+        with open(REGISTER_PS1, encoding="utf-8") as fh:
+            src = fh.read()
+        # the launcher config carries the companions; the home activates them after starting or focusing the Portal
+        self.assertIn("companions = $companions", src)
+        cs = open(os.path.join(os.path.dirname(REGISTER_PS1), "mios-portal-home.cs"), encoding="utf-8").read()
+        main = cs[cs.index("private static int Main()"):cs.index("private static Config Load()")]
+        self.assertLess(main.index("Start(cfg);"), main.index("StartCompanions(cfg);"))
+        self.assertLess(main.index("StartCompanions(cfg);"), main.index("WaitForPortal(cfg.Exe);"))
+        # the user guard watches for the session; the Xbox autostart goes only when the config says so
+        guard = src[src.index("function Install-HomeGuard"):src.index("$cfg = Read-Config")]
+        self.assertIn('"$arg -Watch"', guard)
+        self.assertIn("ExecutionTimeLimit ([TimeSpan]::Zero)", guard)
+        rx = src[src.index("function Remove-XboxAutostart"):src.index("function Install-HomeGuard")]
+        self.assertLess(rx.index("xbox_autostart_off"), rx.index("Remove-ItemProperty"))
+        self.assertLess(rx.index("xbox-autostart-removed.json"), rx.index("Remove-ItemProperty"))
+        tail = src[src.rindex("if ($HomeOnly)"):]
+        self.assertLess(tail.index("while ($Watch)"), tail.index("exit 0"))
+
+    def test_negative_registry_keys_are_never_recreated_empty(self):
+        # New-Item -Force on an existing registry key deletes every value and subkey (measured on the X570: HKCU
+        # GamingConfiguration emptied). Every registry New-Item is guarded by Test-Path and never forced.
+        import re as _re
+        with open(REGISTER_PS1, encoding="utf-8") as fh:
+            src = fh.read()
+        for line in src.splitlines():
+            if _re.search(r"\bNew-Item\s", line) and "-ItemType Directory" not in line and not line.lstrip().startswith("#"):
+                self.assertNotIn("-Force", line, line)
+                self.assertIn("if (-not (Test-Path -LiteralPath", line, line)
+        body = src[src.index("function Set-GamingHome"):src.index("function Remove-XboxAutostart")]
+        self.assertIn("PSObject.Properties['GamingHomeApp']", body)
+        self.assertIsNone(_re.search(r"Get-ItemProperty[^\n]*-Name GamingHomeApp", body))
+
+    def test_positive_xbox_startup_task_and_guard_user_and_negative(self):
+        with open(REGISTER_PS1, encoding="utf-8") as fh:
+            src = fh.read()
+        rx = src[src.index("function Remove-XboxAutostart"):src.index("function Install-HomeGuard")]
+        # only an enabled (State 2) startup task is turned off, after it is recorded
+        self.assertIn("[int]$st.State -ne 2) { continue }", rx)
+        self.assertLess(rx.index("xbox-autostart-removed.json", rx.index("SystemAppData")), rx.index("-Name State -Value 1"))
+        guard = src[src.index("function Install-HomeGuard"):src.index("$cfg = Read-Config")]
+        self.assertIn("if ($GuardUser) { $GuardUser }", guard)
+        # the SYSTEM guard runs an administrators-only copy, never the caller's (possibly user-writable) script
+        sysblk = guard[guard.index("if (Test-Elevated)"):]
+        self.assertLess(sysblk.index("Copy-Item -LiteralPath $self"), sysblk.index("-User 'SYSTEM'"))
+        self.assertIn("-File \"{0}\" -ConfigPath \"{1}\" -HomeOnly' -f $sysScript, $sysConfig", sysblk)
+        self.assertNotIn("$self, $ConfigPath", sysblk)
+        # -GuardOnly sets the home and the guards and exits before any layout or registration
+        tail = src[src.rindex("$cfg = Read-Config"):]
+        self.assertLess(tail.index("if ($GuardOnly)"), tail.index("Install-Layout $cfg"))
+        self.assertLess(tail.index("if ($GuardOnly)"), tail.index("Register-Package $cfg"))
+
+    def _run_palette(self, cfg_palette, stock, extra_pt=None):
+        src = open(REGISTER_PS1, encoding="utf-8").read()
+        fn = src[src.index("function Set-MiOSPalette"):src.index("# The Xbox app's sign-in autostart")]
+        root = tempfile.mkdtemp(dir=self.tmp)
+        fam = cfg_palette["family"] if cfg_palette else "Microsoft.CommandPalette.Dev_8wekyb3d8bbwe"
+        os.makedirs(os.path.join(root, "Packages", fam, "LocalState"))
+        os.makedirs(os.path.join(root, "Microsoft", "PowerToys"))
+        with open(os.path.join(root, "Microsoft", "PowerToys", "settings.json"), "w") as f:
+            json.dump(extra_pt or {"enabled": {"CmdPal": True, "FancyZones": True}, "theme": "dark"}, f)
+        with open(os.path.join(root, "Packages", fam, "LocalState", "settings.json"), "w") as f:
+            json.dump({"Hotkey": {"win": True, "ctrl": False, "alt": True, "shift": False, "code": 32, "key": ""}, "Other": 7}, f)
+        cfgjson = json.dumps({"palette": cfg_palette}).replace("'", "''")
+        ps = "Set-StrictMode -Version 2.0\n$removed = [Collections.Generic.List[string]]::new()\n" + \
+            "function Get-AppxPackage { param([string]$Name, $ErrorAction) foreach ($p in $script:stock) { if ($p.n -eq $Name) { [pscustomobject]@{ PackageFullName = $p.full; PackageFamilyName = $p.fam } } } }\n" + \
+            "function Remove-AppxPackage { param([string]$Package, $ErrorAction) $removed.Add($Package) }\n" + \
+            "$script:stock = ConvertFrom-Json '" + json.dumps(stock).replace("'", "''") + "'\n" + fn + \
+            "\n$env:LOCALAPPDATA = '" + root + "'\n$c = ConvertFrom-Json '" + cfgjson + "'\nSet-MiOSPalette $c\n'REMOVED=' + ($removed -join ',')\n"
+        script = os.path.join(root, "t.ps1")
+        open(script, "w").write(ps)
+        out = subprocess.run([PWSH, "-NoProfile", "-File", script], capture_output=True, text=True, timeout=120)
+        pt = json.load(open(os.path.join(root, "Microsoft", "PowerToys", "settings.json")))
+        pal = json.load(open(os.path.join(root, "Packages", fam, "LocalState", "settings.json")))
+        return out, pt, pal
+
+    @unittest.skipUnless(PWSH, "pwsh not on PATH")
+    def test_positive_mios_palette_is_the_only_palette_and_negative(self):
+        _, cfg = self.config()
+        pal_cfg = cfg["palette"]
+        self.assertEqual(pal_cfg["hotkey"], {"win": True, "ctrl": False, "alt": False, "shift": False, "code": 32})
+        stock = [{"n": "Microsoft.CommandPalette", "full": "Microsoft.CommandPalette_0.14_x64__8wekyb3d8bbwe", "fam": "Microsoft.CommandPalette_8wekyb3d8bbwe"},
+                 {"n": "Microsoft.CommandPalette", "full": "Microsoft.CommandPalette.Dev_0.0.1.0_x64__8wekyb3d8bbwe", "fam": pal_cfg["family"]}]
+        out, pt, pal = self._run_palette(pal_cfg, stock)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        # the stock package goes, the MiOS palette's own family never does
+        self.assertIn("REMOVED=Microsoft.CommandPalette_0.14_x64__8wekyb3d8bbwe\n", out.stdout)
+        self.assertNotIn("Dev_0.0.1.0", out.stdout.split("REMOVED=")[1])
+        self.assertIs(pt["enabled"]["CmdPal"], False)
+        self.assertIs(pt["enabled"]["FancyZones"], True)
+        self.assertEqual(pt["theme"], "dark")
+        self.assertEqual(pal["Hotkey"], {"win": True, "ctrl": False, "alt": False, "shift": False, "code": 32, "key": ""})
+        self.assertIs(pal["UseLowLevelGlobalHotkey"], True)
+        self.assertEqual(pal["Other"], 7)
+        # negative: no palette block (the Xbox app as home) changes nothing
+        out, pt, pal = self._run_palette(None, stock)
+        self.assertIn("REMOVED=\n", out.stdout)
+        self.assertIs(pt["enabled"]["CmdPal"], True)
+        self.assertIs(pal["Hotkey"]["alt"], True)
+        # negative: the stock list may never name the MiOS palette's own package
+        m = copy.deepcopy(self.merged)
+        m["windows"]["xbox"]["portal_home"]["palette_stock_packages"] = ["Microsoft.CommandPalette.Dev"]
+        with self.assertRaises(R.SpecError):
+            self.render(m)
+        m["windows"]["xbox"]["xbox"]["home_app"] = "Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.App"
+        m["windows"]["xbox"]["portal_home"]["palette_stock_packages"] = ["Microsoft.CommandPalette"]
+        self.assertIsNone(R.portal_home_config(self.render(m)["portal_home"], R.read_portal_pack(P.FX.portal_pack_inputs(self.tmp)))["palette"])
+
+    def test_positive_register_script_guards_the_home_and_negative(self):
+        with open(REGISTER_PS1, encoding="utf-8") as fh:
+            src = fh.read()
+        body = src[src.index("function Set-GamingHome"):src.index("function Install-HomeGuard")]
+        # the home is written only when the config makes this package the home and the package is healthy,
+        # HKLM only from an elevated process, and never into SYSTEM's own HKCU
+        self.assertLess(body.index("set_home"), body.index("Set-ItemProperty"))
+        self.assertLess(body.index("Test-HomeHealthy"), body.index("Set-ItemProperty"))
+        self.assertIn("if ($elevated) { $hives += 'HKLM' }", body)
+        self.assertIn("IsSystem", body)
+        guard = src[src.index("function Install-HomeGuard"):src.index("$cfg = Read-Config")]
+        self.assertIn("-HomeOnly", guard)
+        self.assertLess(guard.index("Test-Elevated"), guard.index("-User 'SYSTEM'"))
+        tail = src[src.rindex("$cfg = Read-Config"):]
+        # -HomeOnly returns before any layout or registration; -SetHome/-InstallGuard run after registering
+        self.assertLess(tail.index("if ($HomeOnly)"), tail.index("Install-Layout $cfg"))
+        self.assertLess(tail.index("Register-Package $cfg"), tail.index("if ($SetHome -and -not $LayoutOnly) { Set-GamingHome"))
+        with open(os.path.join(P.ROOT, "usr", "share", "mios", "windows", "build", "MiOS-Xbox.Provision.ps1"), encoding="utf-8") as fh:
+            self.assertIn("-RegisterOnly -SetHome -InstallGuard", fh.read())
 
     @unittest.skipUnless(PWSH, "pwsh not on PATH")
     def test_negative_register_refuses_without_developer_mode(self):
