@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AI-hint: bash Runs the 99-postcheck kargs.d gate against fixture roots: the shipped kargs.d passes; a missing dir, an empty dir, malformed TOML and a non-string kargs array each fail.
+# AI-hint: bash Runs the 99-postcheck kargs.d gate against fixture roots: the shipped kargs.d passes; a missing dir, an empty dir, malformed TOML, a non-string kargs array and a btrfs-only rootflags=discard=async on a non-btrfs SSOT root each fail.
 # AI-doc: usr/share/doc/mios/manual/tests.md
 set -euo pipefail
 
@@ -54,6 +54,25 @@ printf 'kargs = ["iommu=pt", 3]\n' > "$fix/type/usr/lib/bootc/kargs.d/10-type.to
 if gate "$fix/type"; then die "case 5: non-string karg passed"; fi
 printf 'match-architectures = ["x86_64"]\n' > "$fix/type/usr/lib/bootc/kargs.d/10-type.toml"
 if gate "$fix/type"; then die "case 5: file without kargs passed"; fi
+
+log "Case 5b: the shipped kargs.d with the shipped SSOT carries no btrfs-only rootflags"
+mkdir -p "$fix/ship/usr/lib/bootc" "$fix/ship/usr/share/mios"
+cp -r "$KARGS_SRC" "$fix/ship/usr/lib/bootc/kargs.d"
+cp "$ROOT/usr/share/mios/mios.toml" "$fix/ship/usr/share/mios/mios.toml"
+gate "$fix/ship" || { cat "$fix/out" >&2; die "case 5b: shipped kargs.d rejected against the shipped SSOT"; }
+
+log "Case 5c: rootflags=discard=async fails unless the SSOT root_fs_type is btrfs"
+mkdir -p "$fix/discard/usr/lib/bootc" "$fix/discard/usr/share/mios"
+cp -r "$KARGS_SRC" "$fix/discard/usr/lib/bootc/kargs.d"
+printf '[bootc_install]\nroot_fs_type = "xfs"\n' > "$fix/discard/usr/share/mios/mios.toml"
+printf 'kargs = ["rootflags=discard=async,noatime"]\n' > "$fix/discard/usr/lib/bootc/kargs.d/15-rootflags.toml"
+if gate "$fix/discard"; then die "case 5c: rootflags=discard=async passed on an xfs root"; fi
+grep -q '15-rootflags.toml: rootflags=discard=async,noatime carries btrfs-only discard=async' "$fix/out" \
+    || { cat "$fix/out" >&2; die "case 5c: failure does not name the discard=async karg"; }
+rm -f "$fix/discard/usr/share/mios/mios.toml"
+if gate "$fix/discard"; then die "case 5c: rootflags=discard=async passed with no SSOT root_fs_type"; fi
+printf '[bootc_install]\nroot_fs_type = "btrfs"\n' > "$fix/discard/usr/share/mios/mios.toml"
+gate "$fix/discard" || { cat "$fix/out" >&2; die "case 5c: discard=async rejected on a btrfs root"; }
 
 log "Case 6: a valid expired password (lastchg = 0) passes"
 mkdir -p "$fix/good_pw/etc"

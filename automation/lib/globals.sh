@@ -5815,7 +5815,7 @@ _mios_input MIOS_ROUTING_PREFILTER_CONVERSATIONAL_BYPASS_MODE MIOS_PREFILTER_CON
 : "${MIOS_PREFLIGHT_REQUIRE_ADMIN:=true}"
 : "${MIOS_PREFLIGHT_REQUIRE_VIRT:=true}"
 : "${MIOS_PROFILES_CORE_FLOOR:=true}"
-: "${MIOS_PROFILES_CORE_PACKAGE_SECTIONS:=repos,base,containers,build-toolchain,self-build,utils,ai,critical}"
+: "${MIOS_PROFILES_CORE_PACKAGE_SECTIONS:=repos,base,containers,build-toolchain,self-build,tmux-desktop-build,utils,ai,critical}"
 : "${MIOS_PROFILES_CORE_PHASES:=system-files-overlay,materialize-build-ctx,repos,locale-theme,user,hostname,subuid-alloc,generate-quadlets,render-quadlets,render-ports,services,mios-dropin-fanout,tools,finalize,cleanup,ssot-lint,drift-checks,postcheck}"
 : "${MIOS_PROFILES_CORE_SUMMARY:=the smallest MiOS that is still MiOS: SSOT, miosd, agent-pipe, the datastore, the verbs}"
 : "${MIOS_PROFILES_CORE_TARGETS:=cloud}"
@@ -6346,6 +6346,7 @@ _mios_input MIOS_SERVICES_SEARXNG_USER MIOS_SEARXNG_USER || { return 1 2>/dev/nu
 [ -n "${MIOS_SEARXNG_USER+x}" ] || MIOS_SEARXNG_USER="${MIOS_SERVICES_SEARXNG_USER:-}"
 : "${MIOS_SEARXNG_VERSION:=latest}"
 : "${MIOS_SECURITY_ALLOWLIST_HOSTS:=localhost,127.0.0.1,::1,host.containers.internal,mios-llm-light,mios-open-webui,mios-hermes,mios-pgvector,mios-forge,mios-searxng,mios-crawl4ai,mios-code-server}"
+: "${MIOS_SECURITY_COMPOSEFS_MODE:=verity}"
 : "${MIOS_SECURITY_PROBE_VERIFY_TLS:=true}"
 : "${MIOS_SECURITY_PROVENANCE_TAINT:=true}"
 : "${MIOS_SECURITY_SIGSTORE_COSIGN_RELEASE_URL:=https://github.com/sigstore/cosign/releases/download}"
@@ -7428,6 +7429,8 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 # group + the uinput uaccess udev rule; the default `portal` backend on
 # GNOME/KDE needs neither. Off-switch: `systemctl --user disable --now
 # mios-computer-use-server` or set [computer_use].bind_address = "".'
+: "${MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_COMMENT_DEGRADE_OPEN:=# Degrade open: a profile without python3 (core) skips mios-computer-use-server.service, not 203/EXEC.}"
+: "${MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_CONDITIONFILEISEXECUTABLE:=/usr/lib/mios/agents/.venv/bin/python3}"
 : "${MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_CONDITIONUSER:=!@system}"
 [ -n "${MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_DESCRIPTION+x}" ] || MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_DESCRIPTION=''"'"'MiOS'"'"' computer-use server (dual MCP + A2A + executor for this desktop)'
 : "${MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_DOCUMENTATION:=file:///usr/libexec/mios/mios-computer-use-server}"
@@ -7867,6 +7870,8 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 # at user-bus startup. After this, every dbus-activated service that
 # d-bus launches (including the portal frontends + backends) sees the
 # WSLg env.'
+: "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_COMMENT_DEGRADE_OPEN:=# Degrade open: a profile without dbus-update-activation-environment (core) skips mios-wsl-env-import.service, not 203/EXEC.}"
+: "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_CONDITIONFILEISEXECUTABLE:=/usr/bin/dbus-update-activation-environment}"
 : "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_CONDITIONPATHISDIRECTORY:=/mnt/wslg}"
 : "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_DEFAULTDEPENDENCIES:=no}"
 [ -n "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_DESCRIPTION+x}" ] || MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_DESCRIPTION=''"'"'MiOS'"'"': import WSLg env into systemd user-bus + dbus activation'

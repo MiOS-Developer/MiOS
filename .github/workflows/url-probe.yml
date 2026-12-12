@@ -9,6 +9,7 @@ on:
 jobs:
   check-urls:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Build-time asset URLs resolve

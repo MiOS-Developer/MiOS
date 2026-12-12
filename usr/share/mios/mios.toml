@@ -11147,6 +11147,15 @@ primary_probe_interval_s = 30
 # the image is unchanged. false skips without writing a done-sentinel, so
 # removing the drop-in resumes them at the next run.
 firstboot_pulls = true
+# The OCI images mios-bound-images-firstboot pre-stages into local podman
+# storage at first boot, each an inline table {image = "<registry/name:tag>"}.
+# An image already present is not pulled again; the done-sentinel is written
+# only once every listed image is available. The vendor default stages none:
+# the heavy lanes these would serve (vLLM/SGLang) are gated off by default on
+# VRAM grounds and the puller has no host-capacity gate, so a vendor list would
+# pull multi-GB images onto every host. A host that runs a heavy lane lists its
+# images in an /etc/mios/mios.d drop-in, which replaces this array.
+firstboot_bound_images = []
 vision_grounding_enable = true
 vision_grounding_model = "qwen3-vl:4b"
 kernel_dispatch = true
@@ -24340,6 +24349,24 @@ max_checks_without_negative = 14
 # ([build.bake_cache]); the run then fails by name, not cancelled with no verdict.
 build_timeout_minutes = 330
 
+[ci.job_timeout_minutes]
+# Job-level timeout-minutes for every job in .github/workflows/*.yml, keyed by
+# job name. Without one a hung job holds its runner for GitHub's 360-minute
+# default. tools/ci-suites.py --check fails when a job lacks the key or carries
+# a value other than this table's; a job that calls a reusable workflow cannot
+# take the key, so the called workflow's jobs are listed instead.
+# Values: the longest observed run of each job in the Actions run history,
+# with headroom.
+mirror = 30            # longest observed 4.7 min
+drift-gate = 180       # longest observed 88 min; about 2 h with a cold native catalog
+portal-artifact = 330  # longest success 25 min; the value it already carried
+build = 355            # full bake, never yet reached; same budget as smoke-test
+build-core = 355       # core bake, never yet reached; same budget as build
+smoke-test = 355       # above [ci.smoke].build_timeout_minutes so the cache store steps run
+artifact-plan = 15     # median 0.3 min, longest observed 10.5 min
+artifact-boot = 330    # the value it already carried; never yet run
+check-urls = 15        # longest observed 0.4 min
+
 [ci.artifacts]
 # Disk formats the artifact-boot job (.github/workflows/mios-ci.yml) builds and
 # boots on every run: a second image build, a BIB run and a QEMU boot, about an
@@ -24542,6 +24569,7 @@ unit = [
     "tests/test-path-normalization.py",
     "tests/test-bootstrap-sync-parity.py",
     "tests/test-install-fhs.py",
+    "tests/test-install-prereqs.py",
     "tests/test-mios-update-verb.py",
     "tests/test-iso-credential-guard.py",
     "tests/test-greenboot-rollback.py",
@@ -25135,7 +25163,7 @@ summary          = "the smallest MiOS that is still MiOS: SSOT, miosd, agent-pip
 # Published as [image].core_ref; the cloud kind takes it where the store cannot
 # hold the full image ([deployment.cloud].core_min_free_gb).
 targets          = ["cloud"]
-package_sections = ["repos", "base", "containers", "build-toolchain", "self-build", "utils", "ai", "critical"]
+package_sections = ["repos", "base", "containers", "build-toolchain", "self-build", "tmux-desktop-build", "utils", "ai", "critical"]  # tmux-desktop-build: phase tools bakes mios-tmux (the relay backend)
 phases           = ["system-files-overlay", "materialize-build-ctx", "repos", "locale-theme",
                     "user", "hostname", "subuid-alloc", "generate-quadlets", "render-quadlets",
                     "render-ports", "services", "mios-dropin-fanout", "tools", "finalize",
@@ -25652,7 +25680,7 @@ emit_keep = [
   "MIOS_IMAGE_NAME", "MIOS_IMAGE_REF", "MIOS_IMAGE_TAG",
   "MIOS_BOOTSTRAP_MODE",
   "MIOS_SANDBOX_ENABLE", "MIOS_SECURITY_ALLOWLIST_HOSTS", "MIOS_SECURITY_PROBE_VERIFY_TLS",
-  "MIOS_SECURITY_PROVENANCE_TAINT",
+  "MIOS_SECURITY_PROVENANCE_TAINT", "MIOS_SECURITY_COMPOSEFS_MODE",
   "MIOS_SECURITY_SIGSTORE_COSIGN_VERSION", "MIOS_SECURITY_SIGSTORE_COSIGN_RELEASE_URL",
   "MIOS_HEADLESS", "MIOS_MONITOR_RUNNING", "MIOS_NO_COLOR", "MIOS_NO_MONITOR",
 ]
@@ -26374,6 +26402,8 @@ WantedBy = "sockets.target"
 [units."mios-rdp-usb@.service".Unit]
 Description = "MiOS RDP USB helper (holds one vhci port for one redirected device)"
 Documentation = "file:///usr/share/doc/mios/remote-usb.md"
+comment_degrade_open = '# Degrade open: a profile without mios-rdp-priv (core) skips mios-rdp-usb@.service, not 203/EXEC.'
+ConditionFileIsExecutable = '/usr/libexec/mios/rdp-native/mios-rdp-priv'
 [units."mios-rdp-usb@.service".Service]
 comment = """# One connection = one redirected device: the helper attaches the server's socket to a free vhci port
 # and detaches exactly that port when the connection closes (device close, disconnect or server exit).
@@ -27566,6 +27596,8 @@ comment_2 = "# Soft-dep on the gateway; we share its HERMES_HOME, kanban.db, mem
 comment_3 = "\n# Without the [web] extras (fastapi + uvicorn) installed into the venv,\n# `hermes dashboard` aborts. mios-hermes-firstboot installs them; if the\n# venv isn't there yet, skip rather than crash-loop."
 ConditionPathExists = ['/usr/lib/mios/agents/.venv/bin/hermes', '/usr/lib/mios/agents/.venv/bin/fastapi']
 comment_4 = "# Discover runtime packages as the service user, including persistent editable\n# installs. Do not import application code or create its data root in the probe."
+comment_degrade_open = '# Degrade open: a profile without python3 (core) skips hermes-dashboard.service, not 203/EXEC.'
+ConditionFileIsExecutable = '/usr/lib/mios/agents/.venv/bin/python3'
 
 [units."hermes-dashboard.service".Service]
 Type = 'simple'
@@ -27642,6 +27674,8 @@ After = 'network-online.target mios-llm-heavy.service mios-llm-light.service her
 Wants = 'network-online.target mios-llm-light.service hermes-worker-firstboot.service'
 comment_3 = "# Keep the entrypoint gate; discover runtime packages as the service user in\n# ExecCondition so persistent editable installs work and missing sources skip."
 ConditionPathExists = '/usr/lib/mios/agents/.venv/bin/hermes'
+comment_degrade_open = '# Degrade open: a profile without python3 (core) skips hermes-worker.service, not 203/EXEC.'
+ConditionFileIsExecutable = '/usr/lib/mios/agents/.venv/bin/python3'
 
 [units."hermes-worker.service".Service]
 Type = 'simple'
@@ -27693,6 +27727,8 @@ comment_1 = "# The server units share /var/lib/rancher/k3s; the same marker cond
 After = 'network-online.target mios-k3s-cluster-config.service mios-k3s.service k3s.service'
 comment_2 = '# Written by mios-k3s-cluster-config only for [k3s.cluster].role = "agent".'
 ConditionPathExists = '/etc/rancher/k3s/mios-agent-role'
+comment_degrade_open = '# Degrade open: a profile without k3s (core) skips k3s-agent.service, not 203/EXEC.'
+ConditionFileIsExecutable = '/usr/bin/k3s'
 
 [units."k3s-agent.service".Service]
 Type = 'notify'
@@ -28534,6 +28570,8 @@ Documentation = 'file:///usr/lib/mios/agent-pipe/mios_pipe/memory/embed_backfill
 comment_1 = "# R8: dropped After=mios-ai-firstboot.service -- the backfill worker needs pgvector\n# + the embedding lane (mios-llm-light), NOT the boot-time model fetch."
 After = 'mios-pgvector.service mios-llm-light.service mios-agent-pipe.service'
 Requires = 'mios-pgvector.service'
+comment_degrade_open = '# Degrade open: a profile without python3 (core) skips mios-embed-backfill.service, not 203/EXEC.'
+ConditionFileIsExecutable = '/usr/lib/mios/agents/.venv/bin/python3'
 
 [units."mios-embed-backfill.service".Service]
 Type = 'oneshot'
@@ -28697,6 +28735,8 @@ ConditionVirtualization = ['|!container', '|wsl']
 After = 'network-online.target'
 Wants = 'network-online.target'
 Before = 'display-manager.service'
+comment_degrade_open = '# Degrade open: a profile without dbus-run-session (core) skips mios-flatpak-install.service, not 203/EXEC.'
+ConditionFileIsExecutable = '/usr/bin/dbus-run-session'
 
 [units."mios-flatpak-install.service".Service]
 Type = 'oneshot'
@@ -29593,6 +29633,8 @@ After = 'network-online.target mios-llm-light.service'
 Wants = 'network-online.target mios-llm-light.service'
 comment_2 = "# Makes [agents.opencode] endpoint :8633/v1 a REAL OpenAI endpoint so\n# agent-pipe's multi-agent fan-out (opencode secondary) + the primary path\n# (refine target_agent=opencode) can reach it. opencode has no native /v1\n# (its `serve` is opencode's own OpenAPI on :4096); this shim wraps\n# `opencode run`. FOSS + offline (opencode -> local mios-llm-light coder model).\n#\n# FRONT-DOOR commitment (operator 2026-05-31): opencode is a first-class /v1\n# council peer via this gateway (NOT a Hermes ACP subprocess). The shim now\n# passes the FULL conversation (system + history) to `opencode run`, lands its\n# config at MIOS_OPENCODE_CONFIG, unifies the model id, and streams proper SSE\n# deltas. Deployed + enabled by the UNIFIED agent-plane install driver\n# automation/72-hermes-agent.sh: PHASE 1 builds the shared venv + Hermes,\n# PHASE 2 fetches the opencode binary + lands opencode.json. The gateway\n# server.py itself ships via the system-files overlay (this file's tree).\n#\n# This unit lives in /usr/lib/systemd/system, which 34-render-quadlets.sh does\n# NOT process, and systemd does not expand env vars in User=/WorkingDirectory=/\n# ConditionPathExists=/ExecStart=. So the values below are LITERALS that MIRROR\n# mios.toml ([ports].opencode_gateway, [ai].opencode_*, [ai].agent_venv) — the\n# same convention hermes-agent.service uses. If a value changes in mios.toml,\n# update this unit to match.\n#\n# Skip cleanly if the opencode binary never landed (build-time fetch failure)\n# rather than crash-loop; `mios update` re-runs 72-hermes-agent.sh (PHASE 2)\n# to complete it."
 ConditionPathExists = '/usr/lib/mios/agents/opencode/bin/opencode'
+comment_degrade_open = '# Degrade open: a profile without python3 (core) skips mios-opencode-gateway.service, not 203/EXEC.'
+ConditionFileIsExecutable = '/usr/lib/mios/agents/.venv/bin/python3'
 
 [units."mios-opencode-gateway.service".Service]
 Type = 'simple'
@@ -30879,6 +30921,8 @@ comment_2 = '# nct6775 is loaded by /usr/lib/modules-load.d/mios-fan-control.con
 After = 'systemd-modules-load.service'
 comment_3 = '# [hardware.fan_control].enabled = false skips the bake: no daemon, no unit.'
 ConditionFileIsExecutable = '/usr/bin/ventulusd'
+comment_degrade_open = '# Degrade open: a profile without ventulus-restore-auto (core) skips ventulusd.service.d, not 203/EXEC.'
+"ConditionFileIsExecutable#2" = '/usr/bin/ventulus-restore-auto'
 
 [units."ventulusd.service.d/10-mios.conf".Service]
 Environment = ['VENTULUS_CONFIG=/usr/share/mios/fan-control/daemon.toml', 'OPENFAN_PROFILE=mios-default']
@@ -30916,6 +30960,8 @@ Documentation = 'file:///usr/libexec/mios/mios-computer-use-server'
 After = 'graphical-session.target'
 PartOf = 'graphical-session.target'
 ConditionUser = '!@system'
+comment_degrade_open = '# Degrade open: a profile without python3 (core) skips mios-computer-use-server.service, not 203/EXEC.'
+ConditionFileIsExecutable = '/usr/lib/mios/agents/.venv/bin/python3'
 
 [user_units."mios-computer-use-server.service".Service]
 Type = 'simple'
@@ -31034,6 +31080,8 @@ comment_1 = "\n# WSLg-only. xdg-desktop-portal-gnome (and most graphical-session
 ConditionPathIsDirectory = '/mnt/wslg'
 DefaultDependencies = 'no'
 After = 'basic.target'
+comment_degrade_open = '# Degrade open: a profile without dbus-update-activation-environment (core) skips mios-wsl-env-import.service, not 203/EXEC.'
+ConditionFileIsExecutable = '/usr/bin/dbus-update-activation-environment'
 
 [user_units."mios-wsl-env-import.service".Service]
 Type = 'oneshot'
@@ -31204,7 +31252,7 @@ After = "network.target"
 comment_1 = "# User= is the operator account; its identity projection must exist first."
 Requires = "mios-operator-identity.service"
 ConditionPathExists = "/etc/mios/open-terminal/api.key"
-ConditionPathIsExecutable = ["/usr/lib/mios/open-terminal/.venv/bin/open-terminal", "/usr/libexec/mios/mios-open-terminal-shell"]
+ConditionFileIsExecutable = ["/usr/lib/mios/open-terminal/.venv/bin/open-terminal", "/usr/libexec/mios/mios-open-terminal-shell"]
 StartLimitIntervalSec = 300
 StartLimitBurst = 2
 
@@ -31225,7 +31273,6 @@ KillMode = "control-group"
 MemoryAccounting = "yes"
 MemoryHigh = "256M"
 MemoryMax = "512M"
-CPUAccounting = "yes"
 CPUQuota = "100%"
 TasksMax = 64
 comment_hardening = "# Hardening, as for the ttyd operator shells: no privilege gain, a read-only system and\n# private /tmp; the operator's home and the temp trees stay writable so the shell works."

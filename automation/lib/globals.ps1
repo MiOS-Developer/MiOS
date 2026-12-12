@@ -5407,7 +5407,7 @@ $script:MIOS_PREFLIGHT_MIN_WINDOWS_BUILD = if ($env:MIOS_PREFLIGHT_MIN_WINDOWS_B
 $script:MIOS_PREFLIGHT_REQUIRE_ADMIN = if ($env:MIOS_PREFLIGHT_REQUIRE_ADMIN) { $env:MIOS_PREFLIGHT_REQUIRE_ADMIN } else { 'true' }
 $script:MIOS_PREFLIGHT_REQUIRE_VIRT = if ($env:MIOS_PREFLIGHT_REQUIRE_VIRT) { $env:MIOS_PREFLIGHT_REQUIRE_VIRT } else { 'true' }
 $script:MIOS_PROFILES_CORE_FLOOR = if ($env:MIOS_PROFILES_CORE_FLOOR) { $env:MIOS_PROFILES_CORE_FLOOR } else { 'true' }
-$script:MIOS_PROFILES_CORE_PACKAGE_SECTIONS = if ($env:MIOS_PROFILES_CORE_PACKAGE_SECTIONS) { $env:MIOS_PROFILES_CORE_PACKAGE_SECTIONS } else { 'repos,base,containers,build-toolchain,self-build,utils,ai,critical' }
+$script:MIOS_PROFILES_CORE_PACKAGE_SECTIONS = if ($env:MIOS_PROFILES_CORE_PACKAGE_SECTIONS) { $env:MIOS_PROFILES_CORE_PACKAGE_SECTIONS } else { 'repos,base,containers,build-toolchain,self-build,tmux-desktop-build,utils,ai,critical' }
 $script:MIOS_PROFILES_CORE_PHASES = if ($env:MIOS_PROFILES_CORE_PHASES) { $env:MIOS_PROFILES_CORE_PHASES } else { 'system-files-overlay,materialize-build-ctx,repos,locale-theme,user,hostname,subuid-alloc,generate-quadlets,render-quadlets,render-ports,services,mios-dropin-fanout,tools,finalize,cleanup,ssot-lint,drift-checks,postcheck' }
 $script:MIOS_PROFILES_CORE_SUMMARY = if ($env:MIOS_PROFILES_CORE_SUMMARY) { $env:MIOS_PROFILES_CORE_SUMMARY } else { 'the smallest MiOS that is still MiOS: SSOT, miosd, agent-pipe, the datastore, the verbs' }
 $script:MIOS_PROFILES_CORE_TARGETS = if ($env:MIOS_PROFILES_CORE_TARGETS) { $env:MIOS_PROFILES_CORE_TARGETS } else { 'cloud' }
@@ -5925,6 +5925,7 @@ $script:MIOS_SERVICES_SEARXNG_USER = if ($env:MIOS_SERVICES_SEARXNG_USER) { $env
 $script:MIOS_SEARXNG_USER = if ($env:MIOS_SEARXNG_USER) { $env:MIOS_SEARXNG_USER } else { "$($script:MIOS_SERVICES_SEARXNG_USER)" }
 $script:MIOS_SEARXNG_VERSION = if ($env:MIOS_SEARXNG_VERSION) { $env:MIOS_SEARXNG_VERSION } else { 'latest' }
 $script:MIOS_SECURITY_ALLOWLIST_HOSTS = if ($env:MIOS_SECURITY_ALLOWLIST_HOSTS) { $env:MIOS_SECURITY_ALLOWLIST_HOSTS } else { 'localhost,127.0.0.1,::1,host.containers.internal,mios-llm-light,mios-open-webui,mios-hermes,mios-pgvector,mios-forge,mios-searxng,mios-crawl4ai,mios-code-server' }
+$script:MIOS_SECURITY_COMPOSEFS_MODE = if ($env:MIOS_SECURITY_COMPOSEFS_MODE) { $env:MIOS_SECURITY_COMPOSEFS_MODE } else { 'verity' }
 $script:MIOS_SECURITY_PROBE_VERIFY_TLS = if ($env:MIOS_SECURITY_PROBE_VERIFY_TLS) { $env:MIOS_SECURITY_PROBE_VERIFY_TLS } else { 'true' }
 $script:MIOS_SECURITY_PROVENANCE_TAINT = if ($env:MIOS_SECURITY_PROVENANCE_TAINT) { $env:MIOS_SECURITY_PROVENANCE_TAINT } else { 'true' }
 $script:MIOS_SECURITY_SIGSTORE_COSIGN_RELEASE_URL = if ($env:MIOS_SECURITY_SIGSTORE_COSIGN_RELEASE_URL) { $env:MIOS_SECURITY_SIGSTORE_COSIGN_RELEASE_URL } else { 'https://github.com/sigstore/cosign/releases/download' }
@@ -6994,6 +6995,8 @@ $script:MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_COMMENT_1 = if ($e
 # group + the uinput uaccess udev rule; the default `portal` backend on
 # GNOME/KDE needs neither. Off-switch: `systemctl --user disable --now
 # mios-computer-use-server` or set [computer_use].bind_address = "".' }
+$script:MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_COMMENT_DEGRADE_OPEN = if ($env:MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_COMMENT_DEGRADE_OPEN) { $env:MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_COMMENT_DEGRADE_OPEN } else { '# Degrade open: a profile without python3 (core) skips mios-computer-use-server.service, not 203/EXEC.' }
+$script:MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_CONDITIONFILEISEXECUTABLE = if ($env:MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_CONDITIONFILEISEXECUTABLE) { $env:MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_CONDITIONFILEISEXECUTABLE } else { '/usr/lib/mios/agents/.venv/bin/python3' }
 $script:MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_CONDITIONUSER = if ($env:MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_CONDITIONUSER) { $env:MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_CONDITIONUSER } else { '!@system' }
 $script:MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_DESCRIPTION = if ($env:MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_DESCRIPTION) { $env:MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_DESCRIPTION } else { '''MiOS'' computer-use server (dual MCP + A2A + executor for this desktop)' }
 $script:MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_DOCUMENTATION = if ($env:MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_DOCUMENTATION) { $env:MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_DOCUMENTATION } else { 'file:///usr/libexec/mios/mios-computer-use-server' }
@@ -7433,6 +7436,8 @@ $script:MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_COMMENT_1 = if ($env:MI
 # at user-bus startup. After this, every dbus-activated service that
 # d-bus launches (including the portal frontends + backends) sees the
 # WSLg env.' }
+$script:MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_COMMENT_DEGRADE_OPEN = if ($env:MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_COMMENT_DEGRADE_OPEN) { $env:MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_COMMENT_DEGRADE_OPEN } else { '# Degrade open: a profile without dbus-update-activation-environment (core) skips mios-wsl-env-import.service, not 203/EXEC.' }
+$script:MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_CONDITIONFILEISEXECUTABLE = if ($env:MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_CONDITIONFILEISEXECUTABLE) { $env:MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_CONDITIONFILEISEXECUTABLE } else { '/usr/bin/dbus-update-activation-environment' }
 $script:MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_CONDITIONPATHISDIRECTORY = if ($env:MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_CONDITIONPATHISDIRECTORY) { $env:MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_CONDITIONPATHISDIRECTORY } else { '/mnt/wslg' }
 $script:MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_DEFAULTDEPENDENCIES = if ($env:MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_DEFAULTDEPENDENCIES) { $env:MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_DEFAULTDEPENDENCIES } else { 'no' }
 $script:MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_DESCRIPTION = if ($env:MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_DESCRIPTION) { $env:MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_DESCRIPTION } else { '''MiOS'': import WSLg env into systemd user-bus + dbus activation' }
