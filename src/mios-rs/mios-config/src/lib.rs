@@ -455,12 +455,12 @@ pub mod validator {
                 if let Some(ci_table) = ci.as_table() {
                     if let Some(exempt) = ci_table.get("max_exempt_suites") {
                         if let Some(ex_val) = exempt.as_integer() {
-                            if ex_val > 6 {
+                            if ex_val > 7 {
                                 errors.push(ValidationError::RatchetViolation {
                                     name: "ci.max_exempt_suites".to_string(),
                                     current: ex_val as usize,
-                                    bound: 6,
-                                    message: "exemption limit cannot exceed ratchet ceiling 6"
+                                    bound: 7,
+                                    message: "exemption limit cannot exceed ratchet ceiling 7"
                                         .to_string(),
                                 });
                             }

@@ -22417,6 +22417,7 @@ suppress_hint = "quiet flags only (dnf5 -q, buildah --quiet, cargo -q). Never pa
 "legibility.max_shell_lines" = "Re-baselined to 54941 following approved merges on main (ADR-0026 task store, operator-approved 2026-09-26)"
 "legibility.max_ps_lines" = "Re-baselined to 27878 following approved merges on main"
 "legibility.max_tooling_python_lines" = "Re-baselined to 81188 following approved merges on main (ADR-0026 task store, operator-approved 2026-09-26)"
+"ci.max_exempt_suites" = "Raised 6 -> 7 by operator ruling: tests/test-code-server-bake.py is exempt while the baked Hermes requires Python <3.14 and the CI image ships 3.15; it returns to the unit tier, and this ceiling to 6, once Hermes supports 3.15"
 "laws.projection_registry.max_exempt" = "Exempts the three mios-gen build generators that write only build artifacts, never a tracked file: hyprland_build.rs (compositor RPM in --out), rpm_artifacts.rs (signed RPMs and manifest) and source_stage.rs (image-root source and Git seed)"
 
 # Global relay capacity can scale within this explicit bound. The ratchet gate
@@ -23824,7 +23825,7 @@ source = "https://huggingface.co/ggml-org/Qwen3.6-35B-A3B-GGUF/resolve/main/Qwen
 [ci]
 # Shrink-only. An exemption is a suite that cannot currently run, not a suite
 # that need not: each carries the reason it was measured to fail.
-max_exempt_suites = 6
+max_exempt_suites = 7
 # Harnesses, not suites. They execute the tiers rather than asserting anything
 # themselves, so they are covered without consuming the exemption ratchet.
 runners = ["tests/run-suites.sh"]
@@ -23987,7 +23988,6 @@ unit = [
     "tests/test-image-equivalence.sh",
     "tests/test-bootc-rollback-recovery.sh",
     "tests/test-vscode-custom-css.sh",
-    "tests/test-code-server-bake.py",
     "tests/test-machine-os-mirror.py",
     "tests/test-cloud-overlay.py",
     "tests/test-codespaces-profile.py",
@@ -24434,6 +24434,7 @@ tier = "unit"
 "tests/test-directory-dispatch.sh" = "dispatch returns no hits without a populated directory index, and the suite indexes hits[0] unguarded -- task_2329"
 "tests/test-expand-from.py" = "the open-url-fallback-chain skill resolves to not_found, so the suite sees 0 steps where it expects 3 -- task_2330"
 "tests/test-reflection.py" = "needs a reachable refine backend; every connection attempt fails and reflection returns None -- task_2331"
+"tests/test-code-server-bake.py" = "the baked Hermes declares requires-python >=3.11,<3.14 and CI's machine-os image ships Python 3.15, so its import proof cannot install; operator ruling: exempt until a Hermes release supports 3.15, then return it to the unit tier"
 
 # Argument-driven fixtures belong to a registered suite; they are not standalone suites.
 [ci.fixture_helpers]

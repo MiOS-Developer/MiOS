@@ -2536,6 +2536,7 @@ MIOS_DRIFT_BUDGET_KEYS_UNCONSUMED=lane_concurrency_cpu,lane_concurrency_gpu0,ref
 MIOS_DRIFT_DENYLIST=mios_ctxpack,mios_deliberate,mios_embed_backfill,mios_persona,mios_provider_translate,mios_smartroute,mios_worker_tools
 MIOS_DRIFT_GENERATED_CEILINGS_BUILD_RATCHET_MAX_PHASE_SCRIPTS=Phase scripts expanded during Phase 2 build features; ceiling raised to 79 to match verified phase scripts on disk (task_459, task_441, task_453)
 MIOS_DRIFT_GENERATED_CEILINGS_BUILD_RECHUNK_MAX_LAYERS=OCI layer ceiling for hhd-dev/rechunk; trades layer count against pull size and rebuild caching, so it is an operator-tunable budget rather than a shrink-only code-debt ratchet (task_3397)
+MIOS_DRIFT_GENERATED_CEILINGS_CI_MAX_EXEMPT_SUITES=Raised 6 -> 7 by operator ruling: tests/test-code-server-bake.py is exempt while the baked Hermes requires Python <3.14 and the CI image ships 3.15; it returns to the unit tier, and this ceiling to 6, once Hermes supports 3.15
 MIOS_DRIFT_GENERATED_CEILINGS_LAWS_PROJECTION_REGISTRY_MAX_EXEMPT=Exempts the three mios-gen build generators that write only build artifacts, never a tracked file: hyprland_build.rs (compositor RPM in --out), rpm_artifacts.rs (signed RPMs and manifest) and source_stage.rs (image-root source and Git seed)
 MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_LIBEXEC_VERBS=Re-baselined to 332: owner-ordered merge of 2026-12-04
 MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_PS_LINES=Re-baselined to 27878 following approved merges on main

@@ -491,7 +491,7 @@ test_ratchet_direction() {
 import os
 p = os.environ["RATCHET_TOML"]
 text = open(p, "r", encoding="utf-8").read()
-new_text = text.replace("max_exempt_suites = 6", "max_exempt_suites = 99", 1)
+new_text = text.replace("max_exempt_suites = 7", "max_exempt_suites = 99", 1)
 open(p, "w", encoding="utf-8").write(new_text)
 EOF
 
@@ -512,7 +512,7 @@ import sys
 p = sys.argv[1]
 t = open(p, encoding="utf-8").read()
 t = t.replace('[drift.generated_ceilings]\n', '[drift.generated_ceilings]\n"ci.max_exempt_suites" = ""\n', 1)
-t = t.replace("max_exempt_suites = 6", "max_exempt_suites = 99", 1)
+t = t.replace("max_exempt_suites = 7", "max_exempt_suites = 99", 1)
 open(p, "w", encoding="utf-8").write(t)
 EOF
     _neg_gate check_ratchet_direction && { _rd_restore; die "check_ratchet_direction passed with an exemption carrying no reason"; }
@@ -529,7 +529,7 @@ import sys
 p = sys.argv[1]
 t = open(p, encoding="utf-8").read()
 t = t.replace('[drift.generated_ceilings]\n', '[drift.generated_ceilings]\n"ci.max_exempt_suites" = "negative-test fixture"\n', 1)
-t = t.replace("max_exempt_suites = 6", "max_exempt_suites = 99", 1)
+t = t.replace("max_exempt_suites = 7", "max_exempt_suites = 99", 1)
 open(p, "w", encoding="utf-8").write(t)
 EOF
     _neg_gate check_ratchet_direction || { _rd_restore; die "check_ratchet_direction rejected an itemised generated-budget raise: ${_NEG_GATE_OUT}"; }
