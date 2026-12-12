@@ -101,6 +101,14 @@ fn refusal(id: InputId, keys: &[u16], abs: &[u16]) -> Option<&'static str> {
     if id.vendor == 0x04d9 && id.product == 0xa293 {
         return Some("keyboard HID quirk: OBINS auxiliary joystick is not a controller");
     }
+    // Steam Input's virtual gamepad ("Microsoft X-Box 360 pad N", the id SDL also keys it by) re-emits a pad Steam
+    // reads: a DualSense through hidraw, whose own node this bridge routes, or this bridge's mios-vctl clone. Owning it
+    // would route every press twice and starve the game Steam created it for.
+    if id.vendor == 0x28de && id.product == 0x11ff {
+        return Some(
+            "Steam Input virtual gamepad (28de:11ff): a re-emission of a pad the bridge routes from its own node",
+        );
+    }
     None
 }
 pub struct Device {
@@ -1308,6 +1316,21 @@ mod device_class_tests {
             refusal(id(6, 0x1209, 0x4d50), &crate::vpad::KEYS, &PAD_ABS),
             None
         );
+    }
+
+    #[test]
+    fn a_steam_input_virtual_gamepad_is_not_a_second_controller() {
+        // Steam Input re-emits a pad it reads (a DualSense through hidraw, or this bridge's own mios-vctl clone of a
+        // grabbed pad) as "Microsoft X-Box 360 pad N", 28de:11ff, an ordinary gamepad node. Owned as a controller,
+        // every press would run through two routers (Guide and the capture chord fire twice), the grab would starve
+        // the game Steam made it for, and its own mios-vctl clone would be one more pad for Steam to mirror.
+        let steam = [
+            0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x13a, 0x13b, 0x13c, 0x13d, 0x13e,
+        ];
+        assert!(refusal(id(3, 0x28de, 0x11ff), &steam, &PAD_ABS)
+            .is_some_and(|w| w.contains("Steam Input virtual gamepad")));
+        // Valve's physical pads stay controllers: the Steam Deck's own hid-steam node is 28de:1205.
+        assert_eq!(refusal(id(3, 0x28de, 0x1205), &steam, &PAD_ABS), None);
     }
 }
 
