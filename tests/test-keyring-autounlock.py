@@ -4,12 +4,12 @@
 import os, pathlib, shutil, subprocess, tempfile, unittest
 
 HELPER = pathlib.Path(__file__).resolve().parents[1] / "usr/libexec/mios/mios-keyring-autounlock"
-NEEDS = ("gnome-keyring-daemon", "dbus-run-session", "secret-tool", "busctl")
+NEEDS = ("gnome-keyring-daemon", "secret-tool", "busctl")
 SAVE = '''(printf ok | timeout 8 secret-tool store --label=t a b) 2>/dev/null; echo "saved=$(timeout 5 secret-tool lookup a b)"'''
 OLD = 'printf old | gnome-keyring-daemon --replace --unlock --components=secrets --daemonize >/dev/null 2>&1; sleep 1; '
 
 
-@unittest.skipUnless(all(map(shutil.which, NEEDS)), "keyring programs are not installed")
+@unittest.skipUnless(all(map(shutil.which, NEEDS)) and shutil.which("dbus-run-session"), "keyring programs are not installed")
 class KeyringTests(unittest.TestCase):
     def run_session(self, script):
         with tempfile.TemporaryDirectory() as root:
