@@ -341,6 +341,7 @@ enable mios-ledger-sync.service
 enable mios-log-streamer.service
 enable mios-mdns-mesh.service
 enable mios-mok-enroll.service
+enable mios-module-signing-cert.service
 enable mios-node.service
 enable mios-oci-delta-apply.service
 enable mios-passport-provision.service

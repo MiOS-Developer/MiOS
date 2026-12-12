@@ -57,6 +57,10 @@ _rpm_signing_mount := '''
     printf 'id=mios_rpm_signing_key,src=%s\n' "$real"
 '''
 
+# The kernel-module signing build secret ([build.module_signing]): the same file contract,
+# but optional. Unset MIOS_MODULE_SIGNING_KEY_FILE builds an image whose out-of-tree modules stay unsigned.
+_module_signing_mount := replace(replace(replace(_rpm_signing_mount, "MIOS_RPM_SIGNING_KEY_FILE", "MIOS_MODULE_SIGNING_KEY_FILE"), "mios_rpm_signing_key", "mios_module_signing_key"), "RPM signing file", "module signing file")
+
 # Resolved by ABSOLUTE path, never `command -v` (task_962).
 preflight:
     @bin=""; for c in "${MIOS_PROBE_BIN:-}" \
@@ -237,9 +241,10 @@ build: preflight flight-status
     MIOS_PEOPLE="$(python3 ./usr/lib/mios/mios_access.py image)"; export MIOS_PEOPLE; \
     [ -z "$MIOS_PEOPLE" ] || _gh_secret="$_gh_secret --secret id=mios_people,env=MIOS_PEOPLE"; \
     _rpm_mount="$(bash -c {{quote(_rpm_signing_mount)}} mios-rpm-signing-mount {{quote(justfile_directory())}})" || exit 3; \
+    _mod_secret=""; if [ -n "${MIOS_MODULE_SIGNING_KEY_FILE:-}" ]; then _mod_secret="--secret $(bash -c {{quote(_module_signing_mount)}} mios-module-signing-mount {{quote(justfile_directory())}})" || exit 3; fi; \
     podman build --retry 5 --retry-delay 3s --no-cache --network=host \
         --secret id=mios_user_password_hash,env=MIOS_USER_PASSWORD_HASH $_gh_secret \
-        --secret "$_rpm_mount" \
+        --secret "$_rpm_mount" $_mod_secret \
         --build-arg BASE_IMAGE="${MIOS_BASE_IMAGE:-$(usr/libexec/mios/mios-toml-get image base)}" \
         --build-arg MIOS_DESKTOP_FLATPAKS={{env_var_or_default("MIOS_DESKTOP_FLATPAKS", "")}} \
         --build-arg MIOS_IDENTITY_USERNAME="$MIOS_IDENTITY_USERNAME" \
@@ -265,9 +270,10 @@ build-logged: artifact
     MIOS_PEOPLE="$(python3 ./usr/lib/mios/mios_access.py image)"; export MIOS_PEOPLE; \
     [ -z "$MIOS_PEOPLE" ] || _gh_secret="$_gh_secret --secret id=mios_people,env=MIOS_PEOPLE"; \
     _rpm_mount="$(bash -c {{quote(_rpm_signing_mount)}} mios-rpm-signing-mount {{quote(justfile_directory())}})" || exit 3; \
+    _mod_secret=""; if [ -n "${MIOS_MODULE_SIGNING_KEY_FILE:-}" ]; then _mod_secret="--secret $(bash -c {{quote(_module_signing_mount)}} mios-module-signing-mount {{quote(justfile_directory())}})" || exit 3; fi; \
     podman build --retry 5 --retry-delay 3s --no-cache --network=host \
         --secret id=mios_user_password_hash,env=MIOS_USER_PASSWORD_HASH $_gh_secret \
-        --secret "$_rpm_mount" \
+        --secret "$_rpm_mount" $_mod_secret \
         --build-arg BASE_IMAGE="${MIOS_BASE_IMAGE:-$(usr/libexec/mios/mios-toml-get image base)}" \
         --build-arg MIOS_DESKTOP_FLATPAKS={{env_var_or_default("MIOS_DESKTOP_FLATPAKS", "")}} \
         --build-arg MIOS_IDENTITY_USERNAME="$MIOS_IDENTITY_USERNAME" \
@@ -290,9 +296,10 @@ build-verbose: artifact
     MIOS_PEOPLE="$(python3 ./usr/lib/mios/mios_access.py image)"; export MIOS_PEOPLE; \
     [ -z "$MIOS_PEOPLE" ] || _gh_secret="$_gh_secret --secret id=mios_people,env=MIOS_PEOPLE"; \
     _rpm_mount="$(bash -c {{quote(_rpm_signing_mount)}} mios-rpm-signing-mount {{quote(justfile_directory())}})" || exit 3; \
+    _mod_secret=""; if [ -n "${MIOS_MODULE_SIGNING_KEY_FILE:-}" ]; then _mod_secret="--secret $(bash -c {{quote(_module_signing_mount)}} mios-module-signing-mount {{quote(justfile_directory())}})" || exit 3; fi; \
     podman build --retry 5 --retry-delay 3s --no-cache --network=host \
         --secret id=mios_user_password_hash,env=MIOS_USER_PASSWORD_HASH $_gh_secret \
-        --secret "$_rpm_mount" \
+        --secret "$_rpm_mount" $_mod_secret \
         --build-arg BASE_IMAGE="${MIOS_BASE_IMAGE:-$(usr/libexec/mios/mios-toml-get image base)}" \
         --build-arg MIOS_DESKTOP_FLATPAKS={{env_var_or_default("MIOS_DESKTOP_FLATPAKS", "")}} \
         --build-arg MIOS_IDENTITY_USERNAME="$MIOS_IDENTITY_USERNAME" \

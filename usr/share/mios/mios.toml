@@ -12276,6 +12276,8 @@ pkgs = [
     "efitools",
     "sbsigntools",
     "tpm2-tss",
+    "mokutil",    # mios-mok-enroll.service queues the MiOS module CA ([build.module_signing])
+    "keyutils",   # keyctl: mios-module-signing-cert.service loads the module signing cert
 ]
 
 [packages.cockpit]
@@ -15099,6 +15101,19 @@ optional_packages = ["hyprland-devel"]
 authority = "MiOS Local RPM Signing"
 created_epoch = 1796337697
 expires_epoch = 1890945697
+
+# Out-of-tree kernel modules (akmods: Xbox, NVIDIA fallback, kvmfr) are signed at image build
+# (automation/lib/module-sign.sh) by the MiOS fleet module-signing key, whose private half reaches
+# the bake only as the named Podman build secret (GitHub secret MIOS_MODULE_SIGNING_KEY, or
+# MIOS_MODULE_SIGNING_KEY_FILE for `just build`). Fedora kernels trust a MOK key only when it is a
+# CA cert (CONFIG_INTEGRITY_CA_MACHINE_KEYRING_MAX) and only with Secure Boot on, so the CA is
+# MOK-enrolled once per host (mios-mok-enroll.service) and the signing cert it issued is loaded into
+# .secondary_trusted_keys at boot (mios-module-signing-cert.service).
+[build.module_signing]
+ca_cert = "/usr/share/mios/pki/mios-module-ca.der"
+signing_cert = "/usr/share/mios/pki/mios-module-signing.der"
+secret_name = "mios_module_signing_key"
+authority = "MiOS Module Signing CA"
 
 [build.artifacts]
 output_dir = "build"
@@ -29420,7 +29435,7 @@ Documentation = 'https://github.com/mios-dev/mios'
 comment_1 = "# Idempotency sentinel (ANDed): once we have queued/confirmed enrollment the\n# unit self-disables until the sentinel is removed."
 ConditionPathExists = '!/var/lib/mios/.mok-enrolled'
 comment_2 = "# Trigger group (ORed): run only when a MOK cert is actually baked into the\n# image -- the operator-generated key (generate-mok-key.sh) OR, on ucore-hci\n# variants, the pre-signed ublue akmods key. Same two paths enroll-mok.sh's\n# pick_key() resolves. No key baked -> unit is a clean no-op."
-"ConditionPathExists#2" = ['|/etc/pki/mios/mok.der', '|/etc/pki/akmods/certs/akmods-ublue.der']
+"ConditionPathExists#2" = ['|/usr/share/mios/pki/mios-module-ca.der', '|/etc/pki/mios/mok.der', '|/etc/pki/akmods/certs/akmods-ublue.der']
 After = 'local-fs.target'
 
 [units."mios-mok-enroll.service".Service]
@@ -29431,10 +29446,27 @@ UMask = '0077'
 StandardOutput = 'journal+console'
 StandardError = 'journal+console'
 comment_2 = "# Inline (no runtime dependency on automation/enroll-mok.sh, which only exists\n# in the build sandbox). Uses mokutil throughout -- sbctl is the WRONG tool for\n# the Fedora bootc GRUB2+shim chain. --root-pw binds enrollment to the existing\n# root password hash (non-interactive; MokManager asks for that same password on\n# the next reboot), avoiding any shipped/hardcoded MOK secret."
-ExecStart = "/usr/bin/bash -c '\\\n  command -v mokutil >/dev/null 2>&1 || { echo \"mokutil absent -- skipping MOK enrollment\"; exit 0; }; \\\n  KEY=/etc/pki/mios/mok.der; \\\n  [ -f \"$KEY\" ] || KEY=/etc/pki/akmods/certs/akmods-ublue.der; \\\n  [ -f \"$KEY\" ] || { echo \"no MOK key present -- nothing to enroll\"; exit 0; }; \\\n  if mokutil --sb-state 2>/dev/null | grep -qi \"SecureBoot disabled\"; then \\\n    echo \"Secure Boot disabled -- MOK enrollment not required\"; exit 0; \\\n  fi; \\\n  if mokutil --test-key \"$KEY\" 2>/dev/null | grep -qi \"already enrolled\"; then \\\n    echo \"MOK already enrolled: $KEY\"; \\\n    install -d -m 0755 /var/lib/mios; : > /var/lib/mios/.mok-enrolled; exit 0; \\\n  fi; \\\n  echo \"Queuing MOK for enrollment (root-pw bound): $KEY\"; \\\n  mokutil --import \"$KEY\" --root-pw || { echo \"mokutil --import failed\"; exit 1; }; \\\n  install -d -m 0755 /var/lib/mios; : > /var/lib/mios/.mok-enrolled; \\\n  echo \"MOK import queued -- confirm in MokManager on next reboot (enter the root password).\"'"
+ExecStart = "/usr/bin/bash -c '\\\n  command -v mokutil >/dev/null 2>&1 || { echo \"mokutil absent -- skipping MOK enrollment\"; exit 0; }; \\\n  KEY=/usr/share/mios/pki/mios-module-ca.der; \\\n  [ -f \"$KEY\" ] || KEY=/etc/pki/mios/mok.der; \\\n  [ -f \"$KEY\" ] || KEY=/etc/pki/akmods/certs/akmods-ublue.der; \\\n  [ -f \"$KEY\" ] || { echo \"no MOK key present -- nothing to enroll\"; exit 0; }; \\\n  if mokutil --sb-state 2>/dev/null | grep -qi \"SecureBoot disabled\"; then \\\n    echo \"Secure Boot disabled -- MOK enrollment not required\"; exit 0; \\\n  fi; \\\n  if mokutil --test-key \"$KEY\" 2>/dev/null | grep -qi \"already enrolled\"; then \\\n    echo \"MOK already enrolled: $KEY\"; \\\n    install -d -m 0755 /var/lib/mios; : > /var/lib/mios/.mok-enrolled; exit 0; \\\n  fi; \\\n  echo \"Queuing MOK for enrollment (root-pw bound): $KEY\"; \\\n  mokutil --import \"$KEY\" --root-pw || { echo \"mokutil --import failed\"; exit 1; }; \\\n  install -d -m 0755 /var/lib/mios; : > /var/lib/mios/.mok-enrolled; \\\n  echo \"MOK import queued -- confirm in MokManager on next reboot (enter the root password).\"'"
 
 [units."mios-mok-enroll.service".Install]
 WantedBy = 'multi-user.target'
+
+[units."mios-module-signing-cert.service".Unit]
+comment = "# AI-hint: Loads the MiOS module signing cert ([build.module_signing].signing_cert) into .secondary_trusted_keys before udev and modules-load, so modules the bake signed load under lockdown. The kernel accepts it only when the MiOS CA is in .machine (MOK-enrolled, Secure Boot on).\n# AI-related: automation/lib/module-sign.sh, usr/share/mios/pki/"
+Description = "MiOS kernel module signing certificate"
+comment_1 = "# No After=local-fs.target: with Before=systemd-udev-trigger that ordering makes a boot cycle (seen on b550)."
+DefaultDependencies = 'no'
+Before = 'systemd-udev-trigger.service systemd-modules-load.service sysinit.target'
+ConditionPathExists = '/usr/share/mios/pki/mios-module-signing.der'
+
+[units."mios-module-signing-cert.service".Service]
+Type = 'oneshot'
+RemainAfterExit = 'yes'
+comment_1 = "# '-': a host without the CA enrolled refuses the cert; that must not fail boot."
+ExecStart = "-/usr/bin/sh -c 'keyctl padd asymmetric \"\" %%:.secondary_trusted_keys < /usr/share/mios/pki/mios-module-signing.der'"
+
+[units."mios-module-signing-cert.service".Install]
+WantedBy = 'sysinit.target'
 
 [units."mios-oci-delta-apply.service".Unit]
 comment = "# AI-hint: stub\n# AI-related: stub"

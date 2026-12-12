@@ -1311,6 +1311,8 @@ usr/share/mios/virtio/*.iso
 !/usr/share/mios/pki/
 !/usr/share/mios/pki/.gitignore
 !/usr/share/mios/pki/mios-local-fleet-rpm.asc
+!/usr/share/mios/pki/mios-module-ca.der
+!/usr/share/mios/pki/mios-module-signing.der
 
 # Native Open WebUI MCP connection reconciliation tests.
 !/tests/test-owui-native-mcp.py
