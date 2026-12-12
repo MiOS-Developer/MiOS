@@ -30,6 +30,10 @@ pub struct DriftCtx {
     pub in_image: bool,
     pub git_ok: bool,
     pub incomplete_tree: bool,
+    /// Where `audit::native` looks for a tool, and only there. `None` (every
+    /// host run) keeps the normal resolution; a test points it at its fixture
+    /// root so a workspace build of the real tool cannot shadow the stand-in.
+    pub tool_dir: Option<PathBuf>,
 }
 
 impl DriftCtx {
@@ -84,6 +88,7 @@ impl DriftCtx {
             in_image,
             git_ok,
             incomplete_tree,
+            tool_dir: None,
         }
     }
 }

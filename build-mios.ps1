@@ -1486,7 +1486,7 @@ function Resolve-MiosTomlAiDefaults([string]$RepoDir) {
         EmbedModel         = [string](Get-MiosTomlValue -Section 'ai' -Key 'embed_model' -Default 'nomic-embed-text')
         BakeModels         = [string](Get-MiosTomlValue -Section 'ai' -Key 'bake_models' -Default 'qwen3.5:2b,nomic-embed-text')
         LlamacppBakeModels = [string](Get-MiosTomlValue -Section 'llamacpp' -Key 'bake_models' -Default 'granite-4.1-8b.gguf=unsloth/granite-4.1-8b-GGUF:granite-4.1-8b-Q4_K_M.gguf,lfm2-700m.gguf=LiquidAI/LFM2-700M-GGUF:LFM2-700M-Q4_K_M.gguf,embeddinggemma-300m-qat-q8_0.gguf=ggml-org/embeddinggemma-300m-qat-q8_0-GGUF:embeddinggemma-300m-qat-Q8_0.gguf')
-        VllmBakeModel      = [string](Get-MiosTomlValue -Section 'ai.vllm' -Key 'bake_model' -Default 'Qwen/Qwen2.5-0.5B-Instruct')
+        SglangBakeModel    = [string](Get-MiosTomlValue -Section 'ai.sglang' -Key 'bake_model' -Default '')
     }
 }
 
@@ -7821,17 +7821,17 @@ function Install-MiosPrereqDirect {
                 return ($LASTEXITCODE -eq 0)
             }
             'podman' {
-                # Podman for Windows installer from containers/podman releases.
-                $rel = Invoke-RestMethod 'https://api.github.com/repos/containers/podman/releases/latest' -Headers @{'User-Agent'='mios-bootstrap'} -ErrorAction Stop
-                $asset = $rel.assets | Where-Object { $_.name -match '^podman-.*-setup\.exe$' } | Select-Object -First 1
-                if (-not $asset) { Log-Warn 'podman: no setup.exe asset in latest containers/podman release'; return $false }
-                $exe = Join-Path $env:TEMP "podman-setup-$(Get-Random).exe"
-                Invoke-WebRequest $asset.browser_download_url -OutFile $exe -UseBasicParsing -ErrorAction Stop
-                Start-Process -FilePath $exe -ArgumentList '/install','/quiet','/norestart' -Wait -ErrorAction Stop  # WiX burn silent
-                Remove-Item $exe -Force -ErrorAction SilentlyContinue
-                $_m = [Environment]::GetEnvironmentVariable('PATH','Machine'); $_u = [Environment]::GetEnvironmentVariable('PATH','User')
-                $env:PATH = (@($_m,$_u) | Where-Object {$_}) -join ';'
-                return ([bool](Get-Command podman -ErrorAction SilentlyContinue))
+                # No direct Podman download here. The only trusted Podman source is the pinned MSI in [bootstrap.prereqs]
+                # (podman_cli_msi_url/_sha256/_signer), which the installer's elevated preparation (Get-MiOS.ps1
+                # Install-MiosPodmanClient) runs only after its sha256, Valid Authenticode signature and signer match.
+                # An unpinned "latest" setup.exe would bypass that policy, so refuse with the remedy instead.
+                $msiUrl = [string](Get-MiosTomlValue -Section 'bootstrap.prereqs' -Key 'podman_cli_msi_url' -Default '')
+                $msiSha = [string](Get-MiosTomlValue -Section 'bootstrap.prereqs' -Key 'podman_cli_msi_sha256' -Default '')
+                Log-Fail ("Podman: no unverified direct download is attempted. The only trusted Podman is the pinned MSI " +
+                    "[bootstrap.prereqs] podman_cli_msi_url '$msiUrl' (sha256 '$msiSha', Authenticode signer podman_cli_msi_signer). " +
+                    "Remedy: re-run the MiOS installer (Get-MiOS.ps1) and approve its UAC prompt; its elevated preparation verifies " +
+                    "and installs that MSI. Nothing was downloaded or installed.")
+                return $false
             }
         }
     } catch { Log-Warn ("{0} direct-install failed: {1}" -f $Label, $_.Exception.Message) }
@@ -8887,42 +8887,45 @@ exit 0
     # -- Phase 7 -- Write identity ---------------------------------------------
     Start-Phase 7
     $MiosLlamacppBakeModels = $aiDefaults.LlamacppBakeModels
-    $MiosVllmBakeModel       = $aiDefaults.VllmBakeModel
+    $MiosSglangBakeModel     = $aiDefaults.SglangBakeModel
     # secrets.env also holds what MiOS-DEV generated itself (the Sunshine API logins of [remote.sunshine]):
     # only the password-hash line is replaced, atomically and 0600, never the whole file.
     $identBash = @"
 mkdir -p /etc/mios
 touch /etc/mios/install.env
 if [ -n '$MiosHash' ]; then umask 077; t=`$(mktemp /etc/mios/.secrets.env.XXXXXX) && { if [ -f /etc/mios/secrets.env ]; then grep -v '^MIOS_USER_PASSWORD_HASH=' /etc/mios/secrets.env; fi; printf "MIOS_USER_PASSWORD_HASH='%s'\n" '$MiosHash'; } > "`$t" && chmod 0600 "`$t" && mv -f "`$t" /etc/mios/secrets.env; fi
-for p in "MIOS_IDENTITY_USERNAME=$MiosUser" "MIOS_IDENTITY_HOSTNAME=$MiosHostname" "MIOS_AI_MODEL=$MiosAiModel" "MIOS_AI_EMBED_MODEL=$MiosAiEmbedModel" "MIOS_LLAMACPP_BAKE_MODELS=$MiosLlamacppBakeModels" "MIOS_VLLM_BAKE_MODEL=$MiosVllmBakeModel"; do
+for p in "MIOS_IDENTITY_USERNAME=$MiosUser" "MIOS_IDENTITY_HOSTNAME=$MiosHostname" "MIOS_AI_MODEL=$MiosAiModel" "MIOS_AI_EMBED_MODEL=$MiosAiEmbedModel" "MIOS_LLAMACPP_BAKE_MODELS=$MiosLlamacppBakeModels" "MIOS_SGLANG_BAKE_MODEL=$MiosSglangBakeModel"; do
     k="`${p%%=*}"; v="`${p#*=}"
     grep -q "^`${k}=" /etc/mios/install.env && sed -i "s|^`${k}=.*|`${k}=`${v}|" /etc/mios/install.env || printf '%s=%s\n' "`$k" "`$v" >> /etc/mios/install.env
 done
 chmod 0640 /etc/mios/install.env
 "@
-    $identB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($identBash))
-    $runB64 = "printf '%s' '$identB64' | base64 -d | bash"
+    # The script carries the password hash, so it travels on stdin, never on a command line that
+    # a process listing would show. Each runner decodes base64 from stdin; tr drops the CR/LF a
+    # Windows pipe appends.
+    $identB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes(($identBash -replace "`r`n", "`n")))
+    $stdinDecode = "tr -d '\r\n' | base64 -d"
     $written = $false
 
     # Try wsl.exe (works when machine runs 'MiOS' after bootc switch).
-    & wsl.exe -d $BuilderDistro --user root --exec bash -c $runB64 *>$null
+    $identB64 | & wsl.exe -d $BuilderDistro --user root --exec bash -c "$stdinDecode | bash" *>$null
     if ($LASTEXITCODE -eq 0) { $written = $true }
 
-    # Try the dev-distro shell via Invoke-DistroSh.
+    # Try the pre-rename podman machine over ssh.
     if (-not $written) {
-        Invoke-DistroSh -Bash $runB64 -MachineName $BuilderDistro *>$null
+        $identB64 | & podman machine ssh $BuilderDistro -- "$stdinDecode | sudo bash" *>$null
         if ($LASTEXITCODE -eq 0) { $written = $true }
     }
 
     # Fallback: write via privileged container that mounts the machine's host filesystem.
     if (-not $written) {
         Set-Step "Writing identity via privileged container..."
-        $identHost = $identBash -replace '/etc/mios','/host/etc/mios'
+        $identHost = ($identBash -replace "`r`n", "`n") -replace '/etc/mios','/host/etc/mios'
         $hostB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($identHost))
-        & podman run --rm -i --privileged --security-opt label=disable `
+        $hostB64 | & podman run --rm -i --privileged --security-opt label=disable `
             -v /:/host:z `
             docker.io/library/alpine:latest `
-            sh -c "printf '%s' '$hostB64' | base64 -d | sh" `
+            sh -c "$stdinDecode | sh" `
             *>$null
         if ($LASTEXITCODE -eq 0) { $written = $true }
     }

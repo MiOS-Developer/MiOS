@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4499,
-  "total_metadata_entries": 3827,
-  "total_hints": 3819,
-  "total_functions_indexed": 3183,
-  "total_related_links": 8332,
+  "total_files_scanned": 4509,
+  "total_metadata_entries": 3833,
+  "total_hints": 3825,
+  "total_functions_indexed": 3205,
+  "total_related_links": 8368,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -2008,8 +2008,12 @@
     },
     {
       "path": "automation/generate-mok-key.sh",
-      "hint": "One-shot script to generate a 2048-bit RSA MOK key with specific code-signing EKU extensions for kernel module signing, outputting to /etc/pki/mios/ for use in secure boot verification.",
-      "related": [],
+      "hint": "One-shot generator for the MiOS fleet kernel-module signing keys ([build.module_signing]): a CA that each host MOK-enrolls once, plus a code-signing cert issued by it that signs out-of-tree modules at image build. Fedora kernels accept only CA certs from MOK (CONFIG_INTEGRITY_CA_MACHINE_KEYRING_MAX), so a single self-signed leaf no longer works.",
+      "related": [
+        "usr/share/mios/mios.toml [build.module_signing]",
+        "automation/lib/module-sign.sh",
+        "usr/share/mios/pki/"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -2188,6 +2192,22 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/lib.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "automation/lib/module-sign.sh",
+      "hint": "Signs out-of-tree kernel modules (akmods: Xbox, NVIDIA fallback, kvmfr) at image build with the MiOS fleet module-signing key from the mios_module_signing_key build secret, so they load under the image's lockdown and module.sig_enforce kargs once the MiOS CA is MOK-enrolled.",
+      "related": [
+        "usr/share/mios/mios.toml [build.module_signing]",
+        "automation/20-hardware.sh",
+        "automation/68-bake-kvmfr.sh",
+        "usr/share/mios/pki/"
+      ],
+      "functions": [
+        "mios_sign_modules"
+      ],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -5261,8 +5281,7 @@
         "src/mios-rs/mios-node/src/exec.rs",
         "usr/libexec/mios/node/hardware.py",
         "usr/libexec/mios/node/wasm_sandbox.py",
-        "src/mios-rs/mios-node/src/node.rs",
-        "usr/libexec/mios/node/watchdog.py"
+        "src/mios-rs/mios-node/src/node.rs"
       ],
       "functions": [],
       "doc": null,
@@ -6238,6 +6257,20 @@
       "has_shebang": false
     },
     {
+      "path": "src/mios-rs/miosd/src/shell_watchdog.rs",
+      "hint": "`miosd shell-watchdog serve`: restarts the desktop shell (mios-shell.service, Quickshell) when its event loop hangs. The shell owns org.freedesktop.Notifications, so a GetServerInformation call that times out [desktop.shell_watchdog].failures times in a row means the HUD is frozen while the compositor still runs. Settings come from mios.toml.",
+      "related": [
+        "usr/share/mios/mios.toml [desktop.shell_watchdog]",
+        "usr/lib/systemd/user/mios-shell-watchdog.service",
+        "usr/lib/systemd/user/mios-shell.service",
+        "usr/share/mios/quickshell/Config.qml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "src/mios-rs/miosd/src/stream_pair.rs",
       "hint": "miosd stream: pairs Moonlight clients with a host's Sunshine through Sunshine's own local API ([remote.sunshine]), so no one opens Sunshine's web UI -- `login` claims a Sunshine that has no login yet with one MiOS generates into secrets.env (0600 root, never printed; `--show` is the explicit root retrieval), `pair` submits the PIN Moonlight shows (GET /api/pin lists the waiting clients, POST /api/pin answers one) on this host or, from its WSL guest, on the Windows host through interop. Every request reaches the API client on stdin (curl --config -), never an argv, a log or a URL.",
       "related": [
@@ -6986,7 +7019,7 @@
     },
     {
       "path": "tests/powershell/InstallationMode.Tests.ps1",
-      "hint": "Pester tests: Get-MiOS.ps1 resolves the installation mode from the SSOT.",
+      "hint": "Pester tests: Get-MiOS.ps1 resolves the installation mode, the WSL update channel and the -Action bootstrap repo fetch (URL and checkout path) from the SSOT.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -7094,6 +7127,19 @@
       ],
       "functions": [],
       "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "tests/powershell/PodmanPrereqFallback.Tests.ps1",
+      "hint": "Pester tests for build-mios.ps1 Install-MiosPrereqDirect -Cmd podman -- the Phase-0 fallback downloads and launches nothing and names the pinned [bootstrap.prereqs] Podman MSI; an AST gate requires a sha256 and Authenticode check before any Start-Process/msiexec of a downloaded file.",
+      "related": [
+        "build-mios.ps1",
+        "Get-MiOS.ps1 Install-MiosPodmanClient",
+        "usr/share/mios/mios.toml [bootstrap.prereqs]"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -9567,6 +9613,18 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-install-prereqs.py",
+      "hint": "Checks that the installer's target prerequisites never ask for a Rust toolchain on 'bootc' and never run dnf on an image-mode host.",
+      "related": [
+        "installation/mios-install.sh",
+        "tests/test-install-fhs.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-iommu-validator.py",
       "hint": "Unit tests for MiOS IOMMU DMA remapper and PCIe ACS validator.",
       "related": [],
@@ -11007,7 +11065,7 @@
     },
     {
       "path": "tests/test-node.py",
-      "hint": "Consolidated WS-NODE edge-mesh suite: CRDT/GC, cgroups pinning, watchdog, Wasm sandbox+hardware, BLE bootstrap, buffer pool, capabilities, discovery, overlay, scheduler, wire codec, mesh logs, M1/M2 adversarial.",
+      "hint": "Consolidated WS-NODE edge-mesh suite: CRDT/GC, cgroups pinning, Wasm sandbox+hardware, BLE bootstrap, buffer pool, capabilities, discovery, overlay, scheduler, wire codec, mesh logs, M1/M2 adversarial.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -11523,7 +11581,7 @@
     },
     {
       "path": "tests/test-postcheck-kargs.sh",
-      "hint": "bash Runs the 99-postcheck kargs.d gate against fixture roots: the shipped kargs.d passes; a missing dir, an empty dir, malformed TOML and a non-string kargs array each fail.",
+      "hint": "bash Runs the 99-postcheck kargs.d gate against fixture roots: the shipped kargs.d passes; a missing dir, an empty dir, malformed TOML, a non-string kargs array and a btrfs-only rootflags=discard=async on a non-btrfs SSOT root each fail.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
@@ -13074,15 +13132,6 @@
       ],
       "functions": [],
       "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "tests/test-watchdog.py",
-      "hint": "Unit tests for MiOS hardware watchdog driver configurator.",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/tests.md",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -18921,7 +18970,7 @@
     },
     {
       "path": "usr/lib/bootc/kargs.d/15-rootflags.toml",
-      "hint": "Configures kernel arguments for the root filesystem mount, specifically enforcing discard=async and noatime flags to optimize filesystem performance and maintenance on x86_64 systems.",
+      "hint": "Sets the root filesystem mount flag noatime via kernel arguments on x86_64; filesystem-neutral, so it mounts on the xfs, ext4 and btrfs roots that [bootc_install].root_fs_type allows (btrfs-only discard=async is rejected by 99-postcheck).",
       "related": [],
       "functions": [],
       "doc": null,
@@ -21464,6 +21513,30 @@
         "masked",
         "about",
         "about_response"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_term.py",
+      "hint": "Resumable Portal web terminals ([portal.terminal]): a dropped browser connection (sleep, a network change, a backgrounded tab, an idle timer on the path) parks the signed-in ttyd session instead of ending it, so the page reconnects to the SAME session (and its tmux attach) with no new logon; reattach needs the same Portal identity, the session's unguessable token and the Portal's own sign-in on the new connection. MiOS heartbeat frames (\"9\") flow both ways and are never forwarded to ttyd.",
+      "related": [
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py (portal_term_ws_logic)",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py (render_terminal_html)",
+        "/usr/share/mios/mios.toml [portal.terminal]",
+        "/usr/libexec/mios/mios-ttyd-launch"
+      ],
+      "functions": [
+        "settings",
+        "settings_or_none",
+        "page_config",
+        "identity",
+        "resume_of",
+        "Settings",
+        "TermSession",
+        "Terminals",
+        "serve"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -24932,7 +25005,7 @@
       ],
       "doc": null,
       "comment_style": "hash",
-      "has_shebang": false
+      "has_shebang": true
     },
     {
       "path": "usr/lib/mios/test_mios_callers.py",
@@ -24960,6 +25033,24 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/mios.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/lib/mios/test_mios_owner_password.py",
+      "hint": "Tests for mios-owner-password: a locked owner login takes the login database's hash, a set password is never changed, a missing or wrong owner row waits, the hash only travels on stdin; and the build no longer bakes a password.",
+      "related": [
+        "usr/libexec/mios/mios-owner-password",
+        "automation/11-user.sh",
+        "Containerfile",
+        "Justfile",
+        "usr/libexec/mios/mios-build-driver"
+      ],
+      "functions": [
+        "OwnerPasswordTest",
+        "BuildBakesNoPasswordTest"
+      ],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -27258,6 +27349,18 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-module-signing-cert.service",
+      "hint": "Loads the MiOS module signing cert ([build.module_signing].signing_cert) into .secondary_trusted_keys before udev and modules-load, so modules the bake signed load under lockdown. The kernel accepts it only when the MiOS CA is in .machine (MOK-enrolled, Secure Boot on).",
+      "related": [
+        "automation/lib/module-sign.sh",
+        "usr/share/mios/pki/"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-mok-enroll.service",
       "hint": "One-shot first-boot Machine Owner Key (MOK) enrollment so the baked signed-UKI (rendered by automation/76-uki-render.sh + tools/native/mios-unit-gen/src/lib.rs) verifies under ENFORCING Secure Boot on the INSTALLED disk; mirrors...",
       "related": [],
@@ -27330,6 +27433,46 @@
         "usr/share/mios/mios.toml [identity]",
         "tools/native/mios-unit-gen (operator-identity)",
         "usr/share/doc/mios/guides/deploy.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-owner-password-console.service",
+      "hint": "On a desktop (graphical.target) that has no login database, asks at the console (tty1) for the owner's password before the desktop starts; it waits [accounts].owner_database_wait_s for the database first and exits at once when the owner's login already has a password.",
+      "related": [
+        "/usr/libexec/mios/mios-owner-password",
+        "mios-owner-password.service",
+        "/usr/share/mios/mios.toml [accounts]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-owner-password.service",
+      "hint": "Oneshot that gives the owner's locked login (UID 1000) its password from the shared login database, because an image bakes none; it never changes a password that is already set.",
+      "related": [
+        "/usr/libexec/mios/mios-owner-password",
+        "mios-owner-password.timer",
+        "mios-owner-password-console.service",
+        "mios-pgvector.service",
+        "/usr/share/mios/mios.toml [accounts]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-owner-password.timer",
+      "hint": "systemd timer that re-runs mios-owner-password.service, so a machine that joins the mesh after its first boot takes the owner's password from the login database within one interval.",
+      "related": [
+        "/usr/lib/systemd/system/mios-owner-password.service",
+        "/usr/libexec/mios/mios-owner-password"
       ],
       "functions": [],
       "doc": null,
@@ -29872,18 +30015,6 @@
       "has_shebang": true
     },
     {
-      "path": "usr/libexec/mios/ai/vram-watchdog.py",
-      "hint": "Per-lane VRAM watermark monitor and emergency KV-cache eviction daemon.",
-      "related": [
-        "tests/test-ai.py",
-        "usr/share/doc/mios/manual/ch11-heavy-gpu-lanes-and-sglang-vllm.md"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "usr/libexec/mios/ai/vram_swap.py",
       "hint": "Dynamic VRAM layer swapping and LRU KV-cache paging manager for llama-swap (task_573, task_574).",
       "related": [
@@ -30833,18 +30964,6 @@
       "has_shebang": true
     },
     {
-      "path": "usr/libexec/mios/hw/gpu_thermal_watchdog.py",
-      "hint": "GPU thermal, junction temperature, and clock frequency watchdog for MiOS.",
-      "related": [
-        "usr/libexec/mios/hw/gpu_thermal_watchdog.py",
-        "tests/test-hw.py"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "usr/libexec/mios/hw/inventory_monitor.py",
       "hint": "In-kernel udev netlink hardware change monitor and PostgreSQL hardware inventory recorder.",
       "related": [
@@ -30923,15 +31042,6 @@
         "tests/test-hw.py",
         "/etc/udev/rules.d/98-usb-overcurrent.rules"
       ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "usr/libexec/mios/hw/watchdog_manager.py",
-      "hint": "Tiered hardware watchdog driver configurator and systemd watchdog integration for MiOS.",
-      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -31392,12 +31502,11 @@
     },
     {
       "path": "usr/libexec/mios/mios-ai-firstboot",
-      "hint": "Provisioning script that installs the hermes-agent Python venv and fetches llama.cpp GGUF models, vLLM weights and firstboot-tier images (unless [ai].firstboot_pulls is false), creating a sentinel file to gate retries.",
+      "hint": "Provisioning script that checks the baked hermes-agent Python venv and fetches llama.cpp GGUF models, vLLM weights and firstboot-tier images (unless [ai].firstboot_pulls is false), creating a sentinel file to gate retries.",
       "related": [
         "/usr/share/mios/llamacpp/mios-llm-light.yaml",
         "/usr/lib/mios/agents/.venv",
         "/usr/share/mios/llamacpp/models",
-        "/usr/libexec/mios/72-hermes-agent.sh",
         "/etc/mios/containers/coderun-sandbox",
         "mios-coderun-sandbox",
         "mios-coderun-session",
@@ -33908,6 +34017,31 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-owner-password",
+      "hint": "Gives the owner's login (UID 1000) its password at runtime, because an image bakes none: on the first join it takes the owner's hash from the shared login database; a machine with no login database can ask at its own console. It only ever fills a locked login and never changes a password that is already set.",
+      "related": [
+        "automation/11-user.sh",
+        "usr/lib/mios/mios_access.py",
+        "usr/libexec/mios/mios-account-sync",
+        "mios-owner-password.service",
+        "mios-owner-password.timer",
+        "mios-owner-password-console.service",
+        "usr/share/mios/mios.toml [accounts]"
+      ],
+      "functions": [
+        "shadow_field",
+        "needs_password",
+        "owner_row",
+        "plan",
+        "give",
+        "ask",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-owui-accounts",
       "hint": "Makes Open WebUI's accounts follow the MiOS accounts on this machine: the people in PostgreSQL and the owner, each <name>@[owui.accounts].email_domain, admin only when MiOS says so; the owner's account from before becomes the owner's with its chats; a copy of webui.db first.",
       "related": [
@@ -35967,18 +36101,6 @@
       "has_shebang": true
     },
     {
-      "path": "usr/libexec/mios/node/watchdog.py",
-      "hint": "Hardware watchdog timer integration (/dev/watchdog) with safe 'V' magic close.",
-      "related": [
-        "src/mios-rs/mios-node/src/device.rs",
-        "tests/test-node.py"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "usr/libexec/mios/node/wire.py",
       "hint": "16-byte fixed binary wire protocol encoder, decoder, async stream codec, and opcode dispatcher for mios-node.",
       "related": [
@@ -36888,7 +37010,10 @@
         "check_seed_rows_secret_free",
         "check_runner",
         "check_ai_firstboot",
-        "TestFirstbootSeedersTwoSided"
+        "check_no_dev_fallbacks",
+        "check_missing_venv",
+        "TestFirstbootSeedersTwoSided",
+        "TestAiFirstbootBakeNotFetch"
       ],
       "doc": null,
       "comment_style": "hash",

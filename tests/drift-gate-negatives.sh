@@ -35,7 +35,11 @@ _neg_snapshot_restore() {
     while IFS= read -r rel; do
         src="${ROOT}/${rel}"
         [[ -f "${_NEG_SNAP}/${rel}" ]] || continue
-        cmp -s "${_NEG_SNAP}/${rel}" "$src" 2>/dev/null && continue
+        # Content AND mode: a case that recreates a file drops its exec bit
+        # without changing a byte, and cmp alone would call that clean.
+        cmp -s "${_NEG_SNAP}/${rel}" "$src" 2>/dev/null \
+            && [[ "$(stat -c %a "${_NEG_SNAP}/${rel}")" == "$(stat -c %a "$src" 2>/dev/null)" ]] \
+            && continue
         cp -p "${_NEG_SNAP}/${rel}" "$src"
         echo "[drift-gate-negatives] RESTORED a mutation left behind: ${rel}" >&2
         leaked=$((leaked + 1))
@@ -491,7 +495,7 @@ test_ratchet_direction() {
 import os
 p = os.environ["RATCHET_TOML"]
 text = open(p, "r", encoding="utf-8").read()
-new_text = text.replace("max_exempt_suites = 6", "max_exempt_suites = 99", 1)
+new_text = text.replace("max_exempt_suites = 7", "max_exempt_suites = 99", 1)
 open(p, "w", encoding="utf-8").write(new_text)
 EOF
 
@@ -512,7 +516,7 @@ import sys
 p = sys.argv[1]
 t = open(p, encoding="utf-8").read()
 t = t.replace('[drift.generated_ceilings]\n', '[drift.generated_ceilings]\n"ci.max_exempt_suites" = ""\n', 1)
-t = t.replace("max_exempt_suites = 6", "max_exempt_suites = 99", 1)
+t = t.replace("max_exempt_suites = 7", "max_exempt_suites = 99", 1)
 open(p, "w", encoding="utf-8").write(t)
 EOF
     _neg_gate check_ratchet_direction && { _rd_restore; die "check_ratchet_direction passed with an exemption carrying no reason"; }
@@ -529,7 +533,7 @@ import sys
 p = sys.argv[1]
 t = open(p, encoding="utf-8").read()
 t = t.replace('[drift.generated_ceilings]\n', '[drift.generated_ceilings]\n"ci.max_exempt_suites" = "negative-test fixture"\n', 1)
-t = t.replace("max_exempt_suites = 6", "max_exempt_suites = 99", 1)
+t = t.replace("max_exempt_suites = 7", "max_exempt_suites = 99", 1)
 open(p, "w", encoding="utf-8").write(t)
 EOF
     _neg_gate check_ratchet_direction || { _rd_restore; die "check_ratchet_direction rejected an itemised generated-budget raise: ${_NEG_GATE_OUT}"; }
@@ -1452,10 +1456,11 @@ test_oci_archive_path() {
 test_replaceme_mount_substitution() {
     log "Testing check_replaceme_mount_substitution"
     local justfile="${ROOT}/Justfile"
-    local orig_val
-    orig_val="$(cat "$justfile")"
-    rm -f "$justfile"
-    echo "$orig_val" > "$justfile"
+    # cp -p keeps every byte; a $(cat) round trip dropped the Justfile's
+    # trailing blank line. The EXIT trap restores it on every exit path.
+    local bak; bak="$(mktemp)"; cp -p "$justfile" "$bak"
+    # shellcheck disable=SC2064  # bound now: the locals are gone when the subshell exits
+    trap "cp -p $(printf %q "$bak") $(printf %q "$justfile"); rm -f $(printf %q "$bak")" EXIT
 
     cat << 'EOF' >> "$justfile"
 
@@ -1464,13 +1469,10 @@ fake-raw-bib:
 EOF
 
     if MIOS_DRIFT_ROOT="$ROOT" MIOS_DRIFT_CHECK_ROOT="$ROOT" bash "${ROOT}/automation/98-drift-checks.sh" check_replaceme_mount_substitution >/dev/null 2>&1; then
-        rm -f "$justfile"
-        echo "$orig_val" > "$justfile"
         die "Check_replaceme_mount_substitution passed despite raw-mounted REPLACEME template"
     fi
 
-    rm -f "$justfile"
-    echo "$orig_val" > "$justfile"
+    cp -p "$bak" "$justfile"
     _neg_gate check_replaceme_mount_substitution || die "Check_replaceme_mount_substitution failed after restoration"
     log "Test_replaceme_mount_substitution negative test passed"
 }
@@ -5030,11 +5032,25 @@ test_credential_literals() {
     printf 'Environment=NEGATIVE_TEST_SECRET_KEY=hunter2\n' >> "$unit"
     _neg_gate check_credential_literals && die "check_credential_literals passed despite a new baked-in credential"
     cp "$backup" "$unit"
-    local pg="${ROOT}/usr/share/containers/systemd/mios-pgvector.container"
+    # A changed value on a key the register still pins. The pgvector literal this
+    # case used to rewrite is gone from the unit, so the sed matched nothing and
+    # the case went red on a clean tree; it now targets the live register entry,
+    # and a sed that matches nothing is a stale fixture, not a pass.
+    local pg="${ROOT}/usr/share/containers/systemd/mios-open-webui.container"
     local pgbak; pgbak="$(mktemp)"; cp "$pg" "$pgbak"
-    sed -i 's/^Environment=POSTGRES_PASSWORD=mios$/Environment=POSTGRES_PASSWORD=NOT-A-REAL-PASSWORD-negative-test/' "$pg"
+    sed -i 's/^Environment=RAG_OPENAI_API_KEY=sk-noop$/Environment=RAG_OPENAI_API_KEY=NOT-A-REAL-KEY-negative-test/' "$pg"
+    grep -qx 'Environment=RAG_OPENAI_API_KEY=NOT-A-REAL-KEY-negative-test' "$pg" || { cp "$pgbak" "$pg"; rm -f "$backup" "$pgbak"; die "grandfathered-key plant did not apply; fixture is stale"; }
     _neg_gate check_credential_literals && { cp "$pgbak" "$pg"; rm -f "$backup" "$pgbak"; die "check_credential_literals passed with a real password on a grandfathered key"; }
     cp "$pgbak" "$pg"; rm -f "$pgbak"
+    # The hacluster password comes from /etc/mios/secrets.env; its old literal
+    # default is off the register, so putting it back must fail and name it.
+    local ha="${ROOT}/usr/lib/systemd/system/mios-ha-bootstrap.service"
+    local habak; habak="$(mktemp)"; cp "$ha" "$habak"
+    sed -i 's|^EnvironmentFile=/etc/mios/secrets.env$|&\nEnvironment=HA_PASSWORD=mios|' "$ha"
+    grep -qx 'Environment=HA_PASSWORD=mios' "$ha" || { cp "$habak" "$ha"; rm -f "$backup" "$habak"; die "HA_PASSWORD plant did not apply; fixture is stale"; }
+    _neg_gate check_credential_literals && { cp "$habak" "$ha"; rm -f "$backup" "$habak"; die "check_credential_literals passed with a literal HA_PASSWORD back in mios-ha-bootstrap.service"; }
+    grep -Fq 'mios-ha-bootstrap.service:HA_PASSWORD=mios' <<<"$_NEG_GATE_OUT" || { cp "$habak" "$ha"; rm -f "$backup" "$habak"; die "check_credential_literals failed without naming the planted HA_PASSWORD literal"; }
+    cp "$habak" "$ha"; rm -f "$habak"
     _neg_gate check_credential_literals || { rm -f "$backup"; die "check_credential_literals failed after restoration"; }
     rm -f "$backup"
     log "check_credential_literals negative test passed"

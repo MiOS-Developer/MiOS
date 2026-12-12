@@ -9,6 +9,8 @@ Wants=network-online.target mios-k3s-cluster-config.service
 After=network-online.target mios-k3s-cluster-config.service mios-k3s.service k3s.service
 # Written by mios-k3s-cluster-config only for [k3s.cluster].role = "agent".
 ConditionPathExists=/etc/rancher/k3s/mios-agent-role
+# Degrade open: a profile without k3s (core) skips k3s-agent.service, not 203/EXEC.
+ConditionFileIsExecutable=/usr/bin/k3s
 
 [Service]
 Type=notify

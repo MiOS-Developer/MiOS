@@ -628,27 +628,31 @@ class TestNoLiteralCredentialDefaults(unittest.TestCase):
         s = self._read(ROOT, "automation/11-user.sh")
         self.assertNotRegex(s, r"openssl passwd -6 '")
         self.assertNotIn('MIOS_IDENTITY_USERNAME:-mios', s)
-        self.assertIn("_mios_cred hash", s)
+        # An image bakes no password (Kabu, 12 December): the login is made locked and takes its
+        # password at runtime (mios-owner-password), so no build step hashes or writes one.
+        self.assertNotIn("_mios_cred hash", s)
+        self.assertNotIn("chpasswd", s)
+        self.assertIn("usermod -p '!*'", s)
         b = self._read(ROOT, "automation/build-mios.sh")
         self.assertNotIn('--build-arg MIOS_PASSWORD_HASH=', b)
         cf = self._read(ROOT, "Containerfile")
         self.assertNotIn("ARG MIOS_USER_PASSWORD_HASH", cf)
-        self.assertIn("--mount=type=secret,id=mios_user_password_hash", cf)
+        self.assertNotIn("id=mios_user_password_hash", cf)
         jf = self._read(ROOT, "Justfile")
         self.assertNotIn("--build-arg MIOS_USER_PASSWORD_HASH", jf)
-        self.assertIn("--secret id=mios_user_password_hash", jf)
+        self.assertNotIn("id=mios_user_password_hash", jf)
 
-    def test_every_local_build_bakes_only_the_operator_credential(self):
-        """D0: the Justfile recipes and the `mios build` driver resolve through bake-hash and hand
-        the result to the bake as its secret; none falls back to a default or prompts for one."""
+    def test_no_local_build_bakes_a_password(self):
+        """No image bakes a password: neither the Justfile recipes nor the `mios build` driver
+        resolve one or hand one to the bake, and none falls back to a default or prompts for one."""
         jf = self._read(ROOT, "Justfile")
-        self.assertNotIn("$_MIOS_CRED hash)", jf)
-        self.assertEqual(jf.count("$_MIOS_CRED bake-hash)"), jf.count("--secret id=mios_user_password_hash"))
         drv = self._read(ROOT, "usr/libexec/mios/mios-build-driver")
+        for text in (jf, drv):
+            self.assertNotIn("bake-hash", text)
+            self.assertNotIn("id=mios_user_password_hash", text)
+            self.assertNotIn("$_MIOS_CRED hash)", text)
         for literal in ("_hash_password", ":-mios}", "default: 'mios'", "tee /etc/mios/secrets.env", "read -rsp"):
             self.assertNotIn(literal, drv)
-        self.assertIn('"$_cred_cli" bake-hash', drv)
-        self.assertIn('--secret "id=mios_user_password_hash,src=', drv)
 
     def test_ai_firstboot_seed(self):
         s = self._read(ROOT, "usr/libexec/mios/mios-ai-firstboot")
@@ -671,6 +675,19 @@ class TestNoLiteralCredentialDefaults(unittest.TestCase):
         self.assertNotRegex(s, r"return '\$6\$")                      # no precomputed literal hash
         self.assertNotRegex(s, r"return @\{ Hash = ''; Plain = '[^']+' \}")  # no literal last resort
         self.assertIn("no login credential in any mios.toml layer", s)
+
+    def test_windows_identity_write_keeps_the_hash_off_argv(self):
+        """Phase 7 carries the password hash into MiOS-DEV: the encoded script is piped to each
+        runner on stdin, never placed in a wsl.exe / podman command line a process listing shows."""
+        s = self._read(ROOT, "build-mios.ps1")
+        start = s.index("# -- Phase 7 -- Write identity")
+        block = s[start:s.index("End-Phase 7", start)]
+        for var in ("$identB64", "$hostB64"):
+            uses = [ln.strip() for ln in block.splitlines() if var in ln and not ln.strip().startswith(var + " =")]
+            self.assertTrue(uses, f"{var} is never sent")
+            for ln in uses:
+                self.assertTrue(ln.startswith(var + " | &"), f"{var} reaches a command line: {ln}")
+        self.assertNotIn("Invoke-DistroSh", block)  # it places its script on argv by design
 
     def test_runtime_driver_hands_over_persistent_autologon(self):
         s = self._read(AU, "MiOS-Provision.ps1")
@@ -3379,9 +3396,9 @@ class TestInstallEnvCarriesNoCredential(unittest.TestCase):
 class TestLoginShellCarriesNoCredential(unittest.TestCase):
     """The login-shell export and --show-source carry no [security.secret_keys] name or value."""
 
-    def _emit(self, module):
+    def _emit(self, module, user=os.devnull):
         env = {"PATH": "/usr/bin:/bin", "HOME": tempfile.gettempdir(), "MIOS_TOML_ROOT": ROOT,
-               "MIOS_HOST_TOML": os.devnull, "MIOS_USER_TOML": os.devnull}
+               "MIOS_HOST_TOML": os.devnull, "MIOS_USER_TOML": user}
         r = subprocess.run([sys.executable, module, "--emit=shell"], env=env, capture_output=True,
                            text=True, timeout=300)
         self.assertEqual(r.returncode, 0, r.stderr[-400:])
@@ -3393,7 +3410,13 @@ class TestLoginShellCarriesNoCredential(unittest.TestCase):
             names = mios_toml.secret_projection(tomllib.load(fh))[1]
         self.assertTrue({"MIOS_IDENTITY_DEFAULT_PASSWORD", "MIOS_DEFAULT_PASSWORD",
                          "MIOS_TTYD_AUTH_PASS"} <= names, "the check would be vacuous")
-        return sorted(self._emit(module) & names)
+        # The vendor default password may be empty, and an empty value is not
+        # projected at all; a user layer sets one so there is a secret to leak.
+        with tempfile.TemporaryDirectory(prefix="mios-emit-user-") as d:
+            user = os.path.join(d, "mios.toml")
+            with open(user, "w", encoding="utf-8") as fh:
+                fh.write('[identity]\ndefault_password = "emit-fixture"\n')
+            return sorted(self._emit(module, user) & names)
 
     def test_python_emit_exports_no_secret_name(self):
         self.assertEqual(self._leaks(os.path.join(LIB, "mios_toml.py")), [])

@@ -2877,6 +2877,32 @@ class qsr_TestQuadletSecretsRotation(unittest.TestCase):
                  for line in (value if isinstance(value, list) else [value]) if secret.search(str(line))}
         self.assertEqual(found, {"mios-ha-bootstrap.service"}, "a unit puts a secret on its command line")   # never runs: disabled
 
+    def test_ha_bootstrap_reads_its_password_from_secrets_env(self):
+        """The hacluster password is generated per host into /etc/mios/secrets.env (0600);
+        no literal HA_PASSWORD ships in the world-readable unit, in SSOT or on disk."""
+        import re
+        import tomllib
+        with open(os.path.join(qsr__ROOT, "usr/share/mios/mios.toml"), "rb") as f:
+            data = tomllib.load(f)
+        unit = data["units"]["mios-ha-bootstrap.service"]
+        svc = unit["Service"]
+        envs = svc.get("Environment", [])
+        for line in envs if isinstance(envs, list) else [envs]:
+            self.assertNotRegex(str(line), r"(^|\s)HA_PASSWORD=", "a literal HA_PASSWORD is baked into the SSOT unit")
+        self.assertEqual(svc.get("EnvironmentFile"), "/etc/mios/secrets.env")
+        self.assertIn("mios-secret-init.service", unit["Unit"].get("Requires", "").split())
+        self.assertIn("mios-secret-init.service", unit["Unit"].get("After", "").split())
+        with open(os.path.join(qsr__ROOT, "usr/lib/systemd/system/mios-ha-bootstrap.service"), encoding="utf-8") as f:
+            rendered = f.read()
+        self.assertIsNone(re.search(r"^\s*Environment=.*\bHA_PASSWORD=", rendered, re.M),
+                          "a literal HA_PASSWORD is baked into the rendered mios-ha-bootstrap.service")
+        self.assertRegex(rendered, r"(?m)^EnvironmentFile=/etc/mios/secrets\.env$")
+        # The producer: mios-secret-init generates HA_PASSWORD into that file.
+        with tempfile.TemporaryDirectory(prefix="mios-sec-ha-") as tmpdir:
+            keys = rotate_quadlet_secrets.QuadletSecretsHardener(secrets_dir=tmpdir).init_secrets_env(
+                secrets_file=os.path.join(tmpdir, "secrets.env"))
+            self.assertEqual(len(keys["HA_PASSWORD"]), 64)
+
     def test_each_service_gets_its_own_key_and_no_other(self):
         with tempfile.TemporaryDirectory(prefix="mios-sec-svc-") as tmpdir:
             folder = os.path.join(tmpdir, "secrets")
