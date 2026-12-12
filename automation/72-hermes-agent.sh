@@ -161,10 +161,16 @@ for _req in ${_REQ_FILES}; do
     _REQ_ARGS+=(-r "$_req")
 done
 _venv_pip_ok=""
-_PIP_ARGS_ONLINE="${PIP_OFFLINE_ARGS//--no-index/}"
+# Retries may fall back to the package index only on an explicitly online
+# build; an offline bake keeps --no-index on every attempt so it never
+# silently reaches the network.
+_PIP_ARGS_RETRY="${PIP_OFFLINE_ARGS}"
+if [[ "${MIOS_ONLINE_BUILD:-0}" == "1" ]]; then
+    _PIP_ARGS_RETRY="${PIP_OFFLINE_ARGS//--no-index/}"
+fi
 for _venv_attempt in 1 2 3; do
     _pa="${PIP_OFFLINE_ARGS}"
-    [ "${_venv_attempt}" -ge 2 ] && _pa="${_PIP_ARGS_ONLINE}"
+    [ "${_venv_attempt}" -ge 2 ] && _pa="${_PIP_ARGS_RETRY}"
     if "${VENV_DIR}/bin/pip" install --no-input --disable-pip-version-check --no-build-isolation ${_pa} ${PIP_CONSTRAINTS_ARG} \
             "${INSTALL_TARGET[@]}" "${_REQ_ARGS[@]}" \
             aiohttp websockets "discord.py>=2.4,<3" "psycopg[binary]" "firecrawl-py" \
