@@ -1955,8 +1955,8 @@ automation/lib/globals.ps1	7497	7497	1	12	3a1406da013f	DROP	generated-artifact		
 automation/lib/globals.ps1	7498	7499	2	17	bb27f8556df1	DROP	generated-artifact		0				0
 automation/lib/globals.ps1	7506	7506	1	10	3a98d948071d	DROP	generated-artifact		0				0
 automation/lib/globals.ps1	7507	7509	3	26	1b05ca8db283	DROP	generated-artifact		0				0
-automation/lib/globals.ps1	9886	9886	1	8	4b15c5579ed0	DROP	generated-artifact		0				0
-automation/lib/globals.ps1	9889	9889	1	8	d7a05b3c83a4	DROP	generated-artifact		0				0
+automation/lib/globals.ps1	9887	9887	1	8	4b15c5579ed0	DROP	generated-artifact		0				0
+automation/lib/globals.ps1	9890	9890	1	8	d7a05b3c83a4	DROP	generated-artifact		0				0
 automation/lib/globals.sh	1	9	9	61	8420d27181ae	DROP	generated-artifact		0				0
 automation/lib/globals.sh	1	9	9	61	8a0fd193deb1	DROP	generated-artifact		0	usr/share/doc/mios/manual/lib.md	mios-src:8a0fd193deb1	61	1
 automation/lib/globals.sh	29	29	1	12	8ee6a393be25	DROP	generated-artifact		0				0
@@ -7520,39 +7520,40 @@ src/mios-rs/miosd/src/shaderglass.rs	2052	2052	1	11	dfe3446e041f	STAY	local-scop
 src/mios-rs/miosd/src/shaderglass.rs	2059	2059	1	14	142dd31b53ef	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/shaderglass.rs	2119	2121	3	45	4c920c8b4e49	STAY	midsize-why		0				0
 src/mios-rs/miosd/src/shaderglass.rs	2129	2129	1	19	142179d684ab	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/shaderglass.rs	2190	2190	1	15	f3532834634f	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/shaderglass.rs	2243	2243	1	13	3226c61962e0	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/shaderglass.rs	2329	2330	2	18	6e5f3e94ed56	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/shaderglass.rs	2343	2343	1	14	d8f02f92c093	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/shaderglass.rs	2365	2365	1	13	69f762408b93	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/shaderglass.rs	2389	2389	1	7	e171878b4051	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/shaderglass.rs	2399	2399	1	9	fe4a8abef362	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/shaderglass.rs	2481	2481	1	17	8a1c3632df01	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/shaderglass.rs	2511	2511	1	19	5ad1574783c1	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/shaderglass.rs	2531	2533	3	48	95fd0bccf166	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/src.md	mios-src:95fd0bccf166	48	0
-src/mios-rs/miosd/src/shaderglass.rs	2547	2547	1	16	7e667f151f84	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/shaderglass.rs	2629	2629	1	12	3ee22918ad4e	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/shaderglass.rs	2709	2710	2	24	0841f3ffa0fe	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/shaderglass.rs	2756	2756	1	11	c95178c4a633	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/shaderglass.rs	2777	2777	1	12	2f438759843c	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/shaderglass.rs	2789	2789	1	12	000566a3190a	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/shaderglass.rs	2858	2858	1	11	57251a35336b	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/shaderglass.rs	2863	2863	1	18	569d4a6fa50e	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/shaderglass.rs	2871	2872	2	29	2b5873ca3396	STAY	midsize-why		0				0
-src/mios-rs/miosd/src/shaderglass.rs	2901	2901	1	21	d43ad28f2ddd	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/shaderglass.rs	2985	2985	1	15	2a64f932d3b4	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/shaderglass.rs	3019	3019	1	8	16b34064cd7f	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/shaderglass.rs	3062	3062	1	16	465fb5752d6d	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/shaderglass.rs	3132	3132	1	1	da3180424702	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/shaderglass.rs	3224	3224	1	8	f2c7d5783bb9	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/shaderglass.rs	3302	3303	2	24	9a5249ab13d6	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/shaderglass.rs	3461	3461	1	12	c2457dc81920	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/shaderglass.rs	3739	3739	1	15	dd4e26151ac8	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/shaderglass.rs	3770	3770	1	5	30c70f02c31c	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/shaderglass.rs	3820	3820	1	16	8cfc38edbc0a	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/shaderglass.rs	3853	3853	1	15	dd29650178d1	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/shaderglass.rs	3884	3885	2	26	de3e568a88f6	STAY	midsize-why		0				0
-src/mios-rs/miosd/src/shaderglass.rs	3898	3898	1	17	f1d29c81357c	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/shaderglass.rs	2189	2191	3	51	bd794b2ea1a3	MIGRATE	midsize-narrative		0				0
+src/mios-rs/miosd/src/shaderglass.rs	2197	2197	1	15	f3532834634f	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/shaderglass.rs	2250	2250	1	13	3226c61962e0	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/shaderglass.rs	2336	2337	2	18	6e5f3e94ed56	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/shaderglass.rs	2350	2350	1	14	d8f02f92c093	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/shaderglass.rs	2372	2372	1	13	69f762408b93	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/shaderglass.rs	2396	2396	1	7	e171878b4051	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/shaderglass.rs	2406	2406	1	9	fe4a8abef362	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/shaderglass.rs	2488	2488	1	17	8a1c3632df01	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/shaderglass.rs	2518	2518	1	19	5ad1574783c1	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/shaderglass.rs	2538	2540	3	48	95fd0bccf166	MIGRATE	midsize-narrative		0	usr/share/doc/mios/manual/src.md	mios-src:95fd0bccf166	48	0
+src/mios-rs/miosd/src/shaderglass.rs	2554	2554	1	16	7e667f151f84	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/shaderglass.rs	2636	2636	1	12	3ee22918ad4e	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/shaderglass.rs	2716	2717	2	24	0841f3ffa0fe	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/shaderglass.rs	2763	2763	1	11	c95178c4a633	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/shaderglass.rs	2784	2784	1	12	2f438759843c	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/shaderglass.rs	2796	2796	1	12	000566a3190a	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/shaderglass.rs	2865	2865	1	11	57251a35336b	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/shaderglass.rs	2870	2870	1	18	569d4a6fa50e	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/shaderglass.rs	2878	2879	2	29	2b5873ca3396	STAY	midsize-why		0				0
+src/mios-rs/miosd/src/shaderglass.rs	2908	2908	1	21	d43ad28f2ddd	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/shaderglass.rs	2992	2992	1	15	2a64f932d3b4	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/shaderglass.rs	3026	3026	1	8	16b34064cd7f	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/shaderglass.rs	3069	3069	1	16	465fb5752d6d	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/shaderglass.rs	3139	3139	1	1	da3180424702	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/shaderglass.rs	3231	3231	1	8	f2c7d5783bb9	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/shaderglass.rs	3309	3310	2	24	9a5249ab13d6	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/shaderglass.rs	3468	3468	1	12	c2457dc81920	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/shaderglass.rs	3746	3746	1	15	dd4e26151ac8	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/shaderglass.rs	3777	3777	1	5	30c70f02c31c	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/shaderglass.rs	3827	3827	1	16	8cfc38edbc0a	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/shaderglass.rs	3860	3860	1	15	dd29650178d1	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/shaderglass.rs	3891	3892	2	26	de3e568a88f6	STAY	midsize-why		0				0
+src/mios-rs/miosd/src/shaderglass.rs	3905	3905	1	17	f1d29c81357c	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/shaderglass/follow.rs	1	7	7	108	1cd286774c60	STAY	ai-header		0				0
 src/mios-rs/miosd/src/shaderglass/follow.rs	15	15	1	14	2facd1a6105d	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/shaderglass/follow.rs	18	20	3	58	b79ba90d8068	STAY	midsize-why		0				0
@@ -34139,8 +34140,8 @@ usr/lib/systemd/user/mios-wslg-env.service	4	14	11	101	6baee29ec169	MIGRATE	narr
 usr/lib/systemd/user/mios-wslg-env.service	24	25	2	28	297ff1272e81	STAY	midsize-why		0				0
 usr/lib/systemd/user/org.gnome.Shell@.service.d/20-mios-remote-login.conf	1	2	2	53	84cc900b1661	MIGRATE_HEADER	overlong-hint		0				0
 usr/lib/systemd/user/tmux-spawn-.scope.d/10-mios-oom.conf	1	4	4	63	884abcc19ced	STAY	ai-header		0				0
-usr/lib/systemd/user/xdg-desktop-portal-hyprland.service.d/10-mios.conf	1	2	2	41	fd5c73fe0f9a	MIGRATE_HEADER	overlong-hint		0				0
-usr/lib/systemd/user/xdg-desktop-portal-hyprland.service.d/10-mios.conf	10	11	2	29	466577b84594	MIGRATE	fat-inline-narrative	note	0				0
+usr/lib/systemd/user/xdg-desktop-portal-hyprland.service.d/10-mios.conf	1	2	2	25	8a0d6f956417	STAY	ai-header		0				0
+usr/lib/systemd/user/xdg-desktop-portal-hyprland.service.d/10-mios.conf	7	8	2	30	a56cc6d13a03	MIGRATE	fat-inline-narrative	note	0				0
 usr/lib/systemd/user/xdg-desktop-portal.service.d/10-mios.conf	1	2	2	24	0a26d2b9be96	STAY	ai-header		0				0
 usr/lib/systemd/user/xdg-document-portal.service.d/10-mios-restart.conf	1	5	5	67	71894c755969	MIGRATE_HEADER	overlong-hint		0				0
 usr/lib/systemd/zram-generator.conf.d/10-mios.conf	1	1	1	24	afe7b7347c5d	STAY	ai-header		0				0
@@ -44312,7 +44313,7 @@ usr/share/mios/mios.toml	13364	13364	1	11	2344fa9acf40	STAY	inline-scoped		0				
 usr/share/mios/mios.toml	13365	13365	1	10	a33006e9cc23	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml	13366	13366	1	24	1c3933e7ef3c	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml	13367	13367	1	1	684be438b04d	DROP	banner		0				0
-usr/share/mios/mios.toml	13368	13368	1	9	2c7b49e11635	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml	13368	13368	1	25	8ceb7d7a5b89	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml	13370	13371	2	26	a24e435e3b4d	STAY	midsize-why		0				0
 usr/share/mios/mios.toml	13373	13373	1	13	2a24d7a970fc	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml	13374	13374	1	18	7adf2da0b34a	STAY	inline-scoped		0				0
@@ -47276,19 +47277,20 @@ usr/share/mios/mios.toml	31159	31159	1	32	3baa8096ae3a	STAY	inline-scoped		0				
 usr/share/mios/mios.toml	31160	31160	1	111	4b44c73ebae8	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml	31170	31170	1	29	49a92795b8cc	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml	31182	31182	1	26	7b91038a061b	STAY	inline-scoped		0				0
-usr/share/mios/mios.toml	31191	31191	1	25	3e2722a6c07b	STAY	inline-scoped		0				0
-usr/share/mios/mios.toml	31197	31197	1	71	ab2447979922	MIGRATE	fat-inline-narrative	note	0				0
-usr/share/mios/mios.toml	31202	31202	1	39	d19ee7b26e3c	MIGRATE	fat-inline-narrative	note	0				0
-usr/share/mios/mios.toml	31220	31220	1	18	3f589036f880	STAY	inline-scoped		0				0
-usr/share/mios/mios.toml	31222	31222	1	10	6110652dd482	STAY	local-scoped		0				0
-usr/share/mios/mios.toml	31226	31227	2	21	6ceb7f9eb2ae	STAY	local-scoped		0				0
-usr/share/mios/mios.toml	31241	31241	1	29	c8fe9389c01a	MIGRATE	fat-inline-narrative	note	0				0
-usr/share/mios/mios.toml	31244	31244	1	11	c19937a97a0c	STAY	inline-scoped		0				0
-usr/share/mios/mios.toml	31270	31270	1	31	aee0aa93ede5	MIGRATE	fat-inline-narrative	note	0				0
-usr/share/mios/mios.toml	31282	31282	1	19	6500bc3ac367	STAY	inline-scoped		0				0
-usr/share/mios/mios.toml	31287	31287	1	20	9dc59ed777bb	STAY	inline-scoped		0				0
-usr/share/mios/mios.toml	31292	31292	1	21	56d2ceef5125	STAY	inline-scoped		0				0
-usr/share/mios/mios.toml	31297	31297	1	19	949978e3a92d	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml	31187	31187	1	31	87ef2cc80ad0	MIGRATE	fat-inline-narrative	note	0				0
+usr/share/mios/mios.toml	31193	31193	1	25	3e2722a6c07b	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml	31199	31199	1	71	ab2447979922	MIGRATE	fat-inline-narrative	note	0				0
+usr/share/mios/mios.toml	31204	31204	1	39	d19ee7b26e3c	MIGRATE	fat-inline-narrative	note	0				0
+usr/share/mios/mios.toml	31222	31222	1	18	3f589036f880	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml	31224	31224	1	10	6110652dd482	STAY	local-scoped		0				0
+usr/share/mios/mios.toml	31228	31229	2	21	6ceb7f9eb2ae	STAY	local-scoped		0				0
+usr/share/mios/mios.toml	31243	31243	1	29	c8fe9389c01a	MIGRATE	fat-inline-narrative	note	0				0
+usr/share/mios/mios.toml	31246	31246	1	11	c19937a97a0c	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml	31272	31272	1	31	aee0aa93ede5	MIGRATE	fat-inline-narrative	note	0				0
+usr/share/mios/mios.toml	31284	31284	1	19	6500bc3ac367	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml	31289	31289	1	20	9dc59ed777bb	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml	31294	31294	1	21	56d2ceef5125	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml	31299	31299	1	19	949978e3a92d	STAY	inline-scoped		0				0
 usr/share/mios/nix/nix.conf	1	2	2	13	7c193470630a	STAY	ai-header		0				0
 usr/share/mios/nix/nix.conf	4	4	1	7	49f68b33b675	STAY	local-scoped		0				0
 usr/share/mios/nix/nix.conf	7	7	1	5	95ad535dfeaf	STAY	local-scoped		0				0

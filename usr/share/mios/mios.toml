@@ -13365,7 +13365,7 @@ driver = "x11"                     # x11 (XWayland: ShaderGlass' Win32 menus and
 d3d = "dxvk"                       # dxvk (Fedora wine-dxvk, through alternatives) | wined3d (WINEDLLOVERRIDES d3d11,dxgi=b)
 gpu = "compositor"                 # compositor (DXVK_FILTER_DEVICE_NAME = the vendor of the compositor's first AQ_DRM_DEVICES card, read at run time: no PRIME copy per frame) | any (DXVK's choice)
 debug = "-all"                     # WINEDEBUG
-dll_overrides = "mscoree,mshtml="  # no Mono/Gecko installer prompt when the prefix is created
+dll_overrides = "mscoree,mshtml=;winedbg.exe=d"  # no Mono/Gecko installer prompt when the prefix is created; no winedbg crash dialog over the desktop (a crashed pane exits and is relaunched or closed)
 [desktop.shaderglass.launch]
 # -f: borderless and never resizing itself (miosd owns the geometry); -input "Choose...": start capturing at once
 # through WineCap's single Linux input entry (no menu clicks).
@@ -31184,6 +31184,8 @@ PartOf = 'mios-desktop.target'
 StartLimitIntervalSec = '0'
 
 [user_units."xdg-desktop-portal-hyprland.service.d/10-mios.conf".Service]
+comment = "# xdph reads $XDG_CONFIG_HOME/hypr/xdph.conf ([desktop.hyprland.xdph]) only when it starts. Without it the stock picker\n# answered every ShaderGlass capture (live b550 2026-12-12). \"-\": a missing or failing miosd never keeps the portal down."
+ExecStartPre = '-/usr/bin/miosd shaderglass portal-config --write'
 Restart = 'on-failure'
 RestartSec = '2s'
 
