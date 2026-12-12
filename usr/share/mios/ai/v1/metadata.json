@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4635,
-  "total_metadata_entries": 3781,
-  "total_hints": 3773,
-  "total_functions_indexed": 2986,
-  "total_related_links": 8131,
+  "total_files_scanned": 4459,
+  "total_metadata_entries": 3788,
+  "total_hints": 3780,
+  "total_functions_indexed": 3086,
+  "total_related_links": 8142,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -195,7 +195,7 @@
     },
     {
       "path": ".devcontainer/setup-devcontainer.sh",
-      "hint": "Post-create provisioning for the MiOS devcontainer: syncs every [workspace] repo side by side (miosd workspace sync), mounts the repo overlay and the root merge, then the agent shims and editor projection.",
+      "hint": "Post-create provisioning for the MiOS devcontainer: syncs every [workspace] repo side by side (miosd workspace sync), mounts the repo overlay and the root merge, then renders the agent shims (--render-shims for only that) and the editor projection.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -971,252 +971,12 @@
     },
     {
       "path": "SKILLS/README.md",
-      "hint": "Portable snapshot of global MiOS skills for detached transfer and installation.",
+      "hint": "Portable archive of the global MiOS skills, packed from their authoritative trees for detached transfer and installation.",
       "related": [
         "MANIFEST.json",
-        "SHA256SUMS",
-        "definitions/",
-        "catalog/",
-        "context/"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "SKILLS/context/.agents/COORDINATION.md",
-      "hint": "Implemented MiOS session messaging and visible tmux worker coordination contract.",
-      "related": [
-        "usr/share/mios/mios.toml [mcp.agents]",
-        "[mcp.tmux]",
-        "[keybindings]; usr/share/doc/mios/mcp-tmux.md"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "SKILLS/context/.agents/rules/AGENTS.md",
-      "hint": "Workspace project rules for MiOS development pipelines, CI/CD cycles, and artifacting.",
-      "related": [
-        "/usr/share/mios/ai/system.md",
-        "/etc/mios/ai/system-prompt.md",
-        "AGENTS.md",
-        "GEMINI.md",
-        "usr/share/mios/mios.toml",
-        "tools/sync-generated.sh"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "SKILLS/context/AGENTS.md",
-      "hint": "The primary entry point and source of truth for all AI agents in mios.git \u2014 the system FHS overlay and OCI/bootc image source of MiOS. Defines the project identity, the whole-system context (immutable bootc/OCI Fedora workstation that is also a local self-replicating agentic AI OS), OpenAI-compatible interface standards, and this repo's role as the system FHS substrate.",
-      "related": [
-        "/usr/share/mios/ai/system.md",
-        "/etc/mios/ai/system-prompt.md",
-        "/usr/share/mios/ai/",
-        "/usr/share/mios/mios.toml",
-        "/usr/share/mios/llamacpp/mios-llm-light.yaml",
-        "/etc/mios/install.env",
-        "mios-dev",
-        "mios-pipeline",
-        "mios-pull",
-        "mios-llm-light",
-        "mios-pgvector"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "SKILLS/context/usr/share/doc/mios/mcp-tmux.md",
-      "hint": "Native MiOS-MCP and tmux-mcp architecture, packaging, runtime theme projection and verification contract.",
-      "related": [
-        "/usr/share/mios/mios.toml [mcp]",
-        "[packages.mcp]",
-        "[keybindings]",
-        "[theme]; /usr/libexec/mios/mios-mcp-server"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "SKILLS/definitions/app-launch/SKILL.md",
-      "hint": "Defines the canonical `app-launch` skill for the Hermes agent, mandating the use of the `launch_windows_app` tool to resolve and execute any application, game, or service via the MiOS broker instead of direct shell commands.",
-      "related": [
-        "/usr/share/mios/hermes/skills/app-launch/SKILL.md._",
-        "mios-launch",
-        "mios-hermes",
-        "mios-launcher",
-        "localhost:9090"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "SKILLS/definitions/find-files-and-apps/SKILL.md",
-      "hint": "Defines the logic for locating files and applications across Linux and Windows filesystems by mapping user intent to specific discovery tools (find_file_fast, app_search, list_installed_apps, linux_file_search, windows_file_search) to resolve concrete paths; the NTFS file index (windows_file_search / find_file_fast) is the authoritative answer for whether a file/app exists on any Windows drive, so never fabricate a negative without querying it.",
-      "related": [
-        "/usr/share/mios/hermes/skills/find-files-and-apps/SKILL.md._",
-        "/usr/lib/mios/agent-pipe"
-      ],
-      "functions": [
-        "app_search",
-        "find_file_fast",
-        "windows_file_search",
-        "linux_file_search",
-        "list_installed_apps",
-        "resolve_launch_command",
-        "verify_launch"
-      ],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "SKILLS/definitions/linux-control/SKILL.md",
-      "hint": "Defines the linux-control skill for interacting with Linux/Wayland desktops via the linux_desktop_* verbs, providing an environment-adaptive interface for UI automation using AT-SPI semantic trees or vision-based fallbacks.",
-      "related": [
-        "/etc/mios/ai/v1/mcp.json",
-        "/etc/mios/ai/v1/a2a-peers.json",
-        "mios-computer-use",
-        "mios-pc-control",
-        "mios-env-probe",
-        "mios-environment",
-        "mios-grounding",
-        "mios-pc-vision",
-        "mios-computer-use-server"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "SKILLS/definitions/mios-environment/SKILL.md",
-      "hint": "Maps the MiOS host environment and provides a reference for agents to use specific helper tools (mios-find, mios-windows, mios-gui) to launch apps, manage services, and handle cross-platform execution.",
-      "related": [
-        "/usr/share/mios/hermes/skills/mios-environment/SKILL.md.",
-        "/etc/mios/cron-rules.toml",
-        "mios-environment",
-        "mios-find",
-        "mios-windows",
-        "mios-gui",
-        "mios-hermes-firstboot",
-        "mios-apps",
-        "mios-open-url",
-        "mios-pc-control"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "SKILLS/definitions/mios-skill-catalog/SKILL.md",
-      "hint": "Defines the MiOS skill catalog as a repository of codified, multi-agent procedure DAGs; agents use tool_search to discover, list, and execute promoted skill chains over the `agent_pipe` port.",
-      "related": [
-        "/usr/share/mios/hermes/skills/mios-skill-catalog/SKILL.md._",
-        "mios-skill-catalog",
-        "mios-skills-miner",
-        "mios-skills",
-        "mios-skills-miner.timer"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "SKILLS/definitions/opencode-delegation/SKILL.md",
-      "hint": "Defines the routing logic for the agent-pipe orchestrator to delegate multi-file refactors, filesystem-heavy loops, and code-aware PC-control tasks to the opencode peer via the gateway on the `opencode_gateway` port.",
-      "related": [
-        "/usr/lib/mios/agents/opencode/bin/opencode",
-        "mios-opencode-gateway",
-        "mios-opencode",
-        "mios-find",
-        "mios-opencode-gateway.service"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "SKILLS/definitions/package-management/SKILL.md",
-      "hint": "Defines the unified package-management skill for Hermes, mapping \"install\", \"find\", and \"update\" commands to platform-specific winget (Windows) or flatpak (Linux) tools based on application type.",
-      "related": [
-        "/usr/share/mios/hermes/skills/package-management/SKILL.md._",
-        "mios-launch",
-        "mios-winget"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "SKILLS/definitions/parallel-fanout/SKILL.md",
-      "hint": "Defines the parallel-fanout skill for Hermes to replace serial tool-call loops with `delegate_subtask_to_peer_agent(tasks=[...])` when processing independent subtasks like multi-file audits or multi-host queries to optimize execution via child agents.",
-      "related": [
-        "/usr/share/mios/hermes/skills/parallel-fanout/SKILL.md.",
-        "mios-hermes-firstboot",
-        "mios-llm-light",
-        "hermes-agent.service",
-        "MIOS_AI_ENDPOINT"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "SKILLS/definitions/self-improvement/SKILL.md",
-      "hint": "Defines the self-improvement skill for agents to clone and modify immutable vendor skills or shims into writable overlays, ensuring local overrides are used instead of failing on read-only system paths.",
-      "related": [
-        "/usr/share/mios/hermes/skills/",
-        "/usr/share/mios/hermes/",
-        "mios-skill-clone",
-        "mios-tool-clone",
-        "mios-windows",
-        "mios-windows-extended"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "xml",
-      "has_shebang": false
-    },
-    {
-      "path": "SKILLS/definitions/windows-control/SKILL.md",
-      "hint": "Defines the windows-control skill for the Hermes agent to manage Windows host window state (focus/move/resize/minimize/maximize/restore/close/query) and drive the Windows desktop (click UI elements, type text, press keys) via native Win32-backed broker dispatch verbs, resolving windows by title and elements by name rather than by raw hwnd or coordinates.",
-      "related": [
-        "list_windows",
-        "focus_window",
-        "move_window_to_region",
-        "place_window_at_pixel",
-        "resize_window",
-        "minimize_window",
-        "maximize_window",
-        "restore_window",
-        "close_window",
-        "window_state",
-        "screen_layout",
-        "windows_desktop_click",
-        "windows_desktop_click_element",
-        "windows_desktop_find_element_by_name",
-        "windows_desktop_list_elements",
-        "windows_desktop_type_text",
-        "windows_desktop_press_key"
+        "mios-global-skills.tar.gz",
+        "mios-global-skills.tar.gz.sha256",
+        "tools/native/mios-gen/src/main.rs (skills-archive)"
       ],
       "functions": [],
       "doc": null,
@@ -4488,10 +4248,23 @@
     },
     {
       "path": "src/mios-portal/configs/linux/mozconfig",
-      "hint": "MiOS-Portal Linux mozconfig (Surfer configs/linux/mozconfig, which Surfer requires); rendered by mios-dotfiles-render from mios.toml [desktop.portal.gecko]. Lane-neutral: compile-only options live in configs/lanes/full.mozconfig.",
+      "hint": "MiOS-Portal Linux mozconfig (Surfer configs/linux/mozconfig, which Surfer requires); rendered by mios-dotfiles-render from mios.toml [desktop.portal.gecko]. Lane-neutral: its compile-only options are a variable that configs/lanes/full.mozconfig applies.",
       "related": [
         "usr/share/mios/mios.toml",
         "src/mios-portal/configs/lanes/"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-portal/configs/windows/mozconfig",
+      "hint": "MiOS-Portal Windows mozconfig (Surfer configs/windows/mozconfig: Surfer on win32 reads it instead of configs/linux/mozconfig); rendered by mios-dotfiles-render from mios.toml [desktop.portal.gecko] for the native Windows full lane (mios-portal-tree stage --lane full, built in MozillaBuild with mach bootstrap's clang-cl and lld-link).",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "src/mios-portal/configs/lanes/full.mozconfig",
+        "src/mios-portal/configs/linux/mozconfig"
       ],
       "functions": [],
       "doc": null,
@@ -4524,7 +4297,7 @@
     },
     {
       "path": "src/mios-portal/src/browser/branding/mios/pref/firefox-branding.js",
-      "hint": "MiOS-Portal branding prefs, a Surfer copy-patch over the pref/firefox-branding.js that Surfer's branding step generates (it hardcodes zen-browser.app URLs). Rendered by mios-dotfiles-render from mios.toml [desktop.portal.gecko].",
+      "hint": "MiOS-Portal branding prefs, a Surfer copy-patch over the pref/firefox-branding.js that Surfer's branding step generates (it hardcodes zen-browser.app URLs). Rendered by mios-dotfiles-render from mios.toml [desktop.portal.gecko] and [desktop.portal.gecko.policies]; defines every pref the upstream branding file does (mios-portal-winpack checks it against the release's own).",
       "related": [
         "usr/share/mios/mios.toml */"
       ],
@@ -6911,6 +6684,18 @@
       "has_shebang": true
     },
     {
+      "path": "tests/fixtures/mios-vnc/rfb.py",
+      "hint": "A small RFB 3.8 client for tests: VeNCrypt X509Plain sign-in, asks for a desktop size, sends pointer and keys, and reads the server's size changes.",
+      "related": [
+        "tests/test-remote-own-desktop.py",
+        "tools/native/mios-gen/src/remote_desktop.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "tests/fixtures/mios-xbox/fixture-identity.toml",
       "hint": "Test-only identity and SSH-key overlay layer for the mios-xbox spec, build and provisioning tests; holds no real credential.",
       "related": [
@@ -7047,7 +6832,7 @@
     },
     {
       "path": "tests/portal-home/home.test.ts",
-      "hint": "Unit suite for the MiOS Portal (usr/lib/mios/ts/portal): renders every page from fixture SSOT/catalogue facts with its loading, off, empty and error state, the sidebar, its search and pins, the machine switcher, page addresses and another machine's frame, resolves app links (serve route, public host, host:port, localhost, named service, Portal proxy) and desktop launch targets (stream first, warned options last, .rdp files, browser streams, unsafe schemes dropped), checks the phone-width layout contract and that the stylesheet carries no colour literals, and that the committed bundle matches its sources.",
+      "hint": "Unit suite for the MiOS Portal (usr/lib/mios/ts/portal): the Overview of every machine (mesh.ts: aggregate figures with off and silent machines left out, the stream picker that never embeds an option with a warning, checked and escaped foreign stats, the SSOT thresholds and the literal-free sheet, both sides); renders every page from fixture SSOT/catalogue facts with its loading, off, empty and error state, the sidebar, its search and pins, the machine switcher, page addresses and another machine's frame, resolves app links (serve route, public host, host:port, localhost, named service, Portal proxy) and desktop launch targets (stream first, warned options last, .rdp files, browser streams, unsafe schemes dropped), checks the phone-width layout contract and that the stylesheet carries no colour literals, and that the committed bundle matches its sources.",
       "related": [
         "/usr/lib/mios/ts/portal/view.ts",
         "/usr/lib/mios/ts/portal/links.ts",
@@ -7057,12 +6842,15 @@
         "/usr/lib/mios/ts/portal/bundle.ts",
         "/tests/fixtures/portal-home/facts.json",
         "/tests/fixtures/portal-home/desktops.json",
-        "/tests/test-portal-home.sh"
+        "/tests/test-portal-home.sh",
+        "/usr/lib/mios/ts/portal/mesh.ts"
       ],
       "functions": [
+        "renderHosts",
         "facts",
         "desktops",
-        "at"
+        "at",
+        "answered"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -7078,6 +6866,20 @@
       "functions": [
         "El",
         "openPage"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tests/portal-home/qr.test.ts",
+      "hint": "Unit test for the Portal's QR encoder (usr/lib/mios/ts/portal/qr.ts): every version 1-10 and every mask gives module for module what the reference encoder (python3-qrcode, byte mode, error correction M) gives; too long a text gives none; the SVG carries a quiet zone and escapes its label.",
+      "related": [
+        "/usr/lib/mios/ts/portal/qr.ts",
+        "/tests/portal-home/home.test.ts"
+      ],
+      "functions": [
+        "reference"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -7101,9 +6903,17 @@
     },
     {
       "path": "tests/portal-home/viewport.test.ts",
-      "hint": "Regression checks for the shared Portal's edge-to-edge iPhone PWA canvas.",
-      "related": [],
-      "functions": [],
+      "hint": "Regression checks for the shared Portal's edge-to-edge iPhone PWA canvas and its SSOT style: every size, step, font, mix and breakpoint of the stylesheet is a [theme.portal_style] token (no px/%/rem literal left in styles.ts or the sign-in page), every --mh-* property the sheet reads is one the SSOT defines, a changed token reaches the CSS and a bad one never does, and the fluid layout rules (resizable sidebar, ultrawide centring, short landscape screens, container queries) are compiled from the SSOT breakpoints.",
+      "related": [
+        "/usr/lib/mios/ts/portal/styles.ts",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_assets.py",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py",
+        "/usr/share/mios/mios.toml [theme.portal_style]"
+      ],
+      "functions": [
+        "literals",
+        "undefinedVars"
+      ],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -9255,6 +9065,25 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-hypr3d-glass-snapshot-scope.py",
+      "hint": "Gate for the Hypr3D room glass fix: hyprglass must leave its pane, edge pass and shaped glass out of a window snapshot Hypr3D takes (a scope Hypr3D opens around every capture), and keep them in Hyprland's own snapshots.",
+      "related": [
+        "usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch",
+        "usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [
+        "added",
+        "hunk",
+        "ScopeExport",
+        "ScopeUse",
+        "Ssot"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-hypr3d-input-transitions-live.py",
       "hint": "LIVE opt-in test (MIOS_LIVE_NESTED=1) of 2D<->3D keyboard input transitions in an owned nested MiOS PiP session: focus kept across mios-gen hyprland-3d-toggle, real key events (primary -> our PiP window -> nested compositor -> Hypr3D key hook -> focused window), room key ownership, the Super+Left Alt keyboard mode, the input:window capture contract, a window opened in the room, repeated cycles, and leaving the room with NO aim focus (rapid 0.4/0.15 s toggles, an immediate re-entry during the exit, the crosshair backed off every window, the 2D window closed in the room): a focused window that receives keys must always come back.",
       "related": [
@@ -10011,6 +9840,7 @@
         "tools/drift-checks.py",
         ".archive/",
         "SKILLS/MANIFEST.json",
+        "tools/native/mios-gen/src/main.rs (skills-archive)",
         "usr/lib/greenboot/check/wanted.d/15-mios-root-git.sh"
       ],
       "functions": [],
@@ -11198,7 +11028,9 @@
       "related": [
         "usr/libexec/mios/mios-owui-install-skills",
         "usr/share/mios/mios.toml [owui.skills]",
-        "SKILLS/definitions"
+        ".agents/skills",
+        "usr/share/mios/hermes/skills",
+        ".agents/plugins/mios-cicd/skills"
       ],
       "functions": [],
       "doc": null,
@@ -11463,7 +11295,10 @@
       ],
       "functions": [
         "Root",
+        "merged_mozconfig_options",
         "TestRender",
+        "TestMozconfigLanes",
+        "TestWindowsBackdrop",
         "TestSidePanels",
         "TestPanelPlaces",
         "TestTerminalStrip",
@@ -11495,6 +11330,29 @@
         "/usr/share/mios/mios.toml [settings_page]"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-portal-winpack.py",
+      "hint": "Hermetic positive and negative controls for mios-portal-winpack (the Windows repack lane of the MiOS Portal): a SYNTHETIC Mozilla release (MAR of xz entries, browser/omni.ja in both the optimized and the plain zip layout) served from file:// product-details and archive URLs and a fake tailscale CLI on PATH; build+verify pass, brand strings/icons/chrome CSS rebranded, every untouched omni.ja entry byte-identical, the rendered install overlay (with the tree's Mica/Acrylic prefs) present, the identity files (browser/application.ini from [desktop.portal.gecko] with crash reporting off and no update URL, distribution.ini, channel-prefs.js = brand) and the manifest's -app-first arguments, the omit list absent, the Windows home URL derived from the MagicDNS suffix and written over every home_url pref and policy, manifest complete; negatives: tampered or extra app file, a planted [desktop.portal.gecko.windows].omit file (updater.exe), tampered identity files (browser/application.ini, distribution.ini, channel-prefs.js) or manifest arguments without -app, a release branding pref the MiOS branding file lacks (and a mutant that drops one), tampered manifest, recorded home or kept package, SHA256SUMS mismatch, product-details failure, missing Pillow, no tailscale CLI, an http --home-url, and mutants that leave the upstream brand strings or the local home in policies.json.",
+      "related": [
+        "usr/libexec/mios/mios-portal-winpack",
+        "usr/libexec/mios/mios-portal-tree",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [
+        "Release",
+        "Root",
+        "TestBuild",
+        "TestOptimizedLayout",
+        "TestNegatives",
+        "TestHome",
+        "TestBrandMutant",
+        "TestPolicyMutant",
+        "TestBrandingPrefsMutant"
+      ],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -11809,6 +11667,23 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-remote-own-desktop.py",
+      "hint": "Opt-in end-to-end check of a remote connection's own MiOS desktop (MIOS_REMOTE_DESKTOP_LIVE=1): the real `mios-gen remote-desktop vnc-serve`, wayvnc, the headless desktop and an RFB client on 127.0.0.1 -- nothing starts before sign-in, the display takes the client's size, pointer and keys arrive in it, a second connection comes back to the same windows, and neither input devices nor the user manager of the machine change.",
+      "related": [
+        "tools/native/mios-gen/src/nested_headless.rs",
+        "tools/native/mios-gen/src/remote_desktop.rs",
+        "tests/fixtures/mios-vnc/rfb.py",
+        "usr/share/doc/mios/remote-desktop.md"
+      ],
+      "functions": [
+        "outer",
+        "Desk"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-remote-session-catalogue.py",
       "hint": "SSOT tests for the remote-session catalogue ([remote.sessions]) and the web-terminal logon: every role, transport and entry reference names an SSOT key, each MiOS host offers its IDE (code-server) over its serve route and an ssh tunnel, a guest role can never claim a GPU-encoded stream (the Blade owns the hardware), Windows RDP signs in only with local [identity] accounts and warns before another user, and the bash web terminal opens the remote logon. With a miosd (MIOSD, else a built or installed one) it resolves real targets per transport and proves no credential reaches them.",
       "related": [
@@ -11999,6 +11874,7 @@
         "test_the_shipped_key_is_the_one_that_signs_the_packages",
         "test_the_published_image_reuses_compiled_outputs",
         "test_bound_images_hold_only_links",
+        "test_the_image_renders_the_harness_commands",
         "test_bound_local_images_are_in_the_image",
         "test_the_recipe_runs_only_programs_the_tree_ships",
         "test_self_replication_build_and_digest"
@@ -15208,6 +15084,22 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-gen/src/nested_headless.rs",
+      "hint": "The MiOS desktop without a screen that a remote connection gets (`mios-gen nested-session --target headless`,",
+      "related": [
+        "tools/native/mios-gen/src/nested_session.rs",
+        "tools/native/mios-gen/src/wl_screenless.rs"
+      ],
+      "functions": [
+        "Desk",
+        "Session",
+        "Clients"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-gen/src/nested_session.rs",
       "hint": "Isolated native MiOS desktop sessions for many uses: a parent PiP/window (default), a whole attached output for a second local user, the parent's remote display output (RDP/VNC), or a Hypr3D room window; per-session seat/user identity, private tmux namespace and assigned evdev nodes bound into its namespace.",
       "related": [
@@ -15254,8 +15146,9 @@
     },
     {
       "path": "tools/native/mios-gen/src/remote_desktop.rs",
-      "hint": "[remote.sessions] + [remote.transports] + [remote.vnc] consumer: the desktop session type -> remote transport map with per-host availability and how a client reaches the host on the tailnet (`transports`; a WSL guest: its Windows host's address), the VNC transport into the operator's LIVE MiOS (Hyprland) session -- wayvnc on a dedicated HEADLESS-* output so it works without a physical display, PAM auth inside VeNCrypt X.509 TLS with a host certificate generated on first start (`vnc-enabled`, `vnc-config`, `vnc-serve`, `vnc-stop`) -- and its tailnet-only firewalld allowance (`firewall`).",
+      "hint": "[remote.sessions] + [remote.transports] + [remote.vnc] consumer: the desktop session type -> remote transport map with per-host availability and how a client reaches the host on the tailnet (`transports`; a WSL guest: its Windows host's address), the VNC transport -- wayvnc attached per connection to the person's own desktop without a screen (nested_headless.rs) or, on [ports].vnc_live, to the live one, PAM auth inside VeNCrypt X.509 TLS with a host certificate generated on first start (`vnc-enabled`, `vnc-config`, `vnc-serve`) -- and its tailnet-only firewalld allowance (`firewall`).",
       "related": [
+        "tools/native/mios-gen/src/nested_headless.rs",
         "tools/native/mios-service-core/src/remote_avail.rs",
         "tools/native/mios-service-core/src/tailnet.rs",
         "usr/share/mios/mios.toml [remote.vnc]",
@@ -15271,6 +15164,7 @@
         "wayvnc_config",
         "wayvnc_argv",
         "HostFacts",
+        "attach",
         "sessions_report",
         "Firewall",
         "firewall_apply",
@@ -15499,6 +15393,22 @@
         "tools/native/mios-gen/src/gpu_topology.rs"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-gen/src/wl_screenless.rs",
+      "hint": "The parent of a MiOS desktop that has no screen (`mios-gen nested-session --target headless`): a Wayland server",
+      "related": [
+        "tools/native/mios-gen/src/nested_session.rs",
+        "tools/native/mios-gen/src/wl_device_proxy.rs (wire helpers)"
+      ],
+      "functions": [
+        "Screenless",
+        "serve",
+        "Client"
+      ],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -21188,13 +21098,43 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py",
+      "hint": "GET /portal/desktop?c=<Guacamole client id>: the Portal's full-screen phone desktop. A signed-in page draws this machine's Guacamole stream (through the Portal proxy, same origin) edge to edge, uniformly fitted and centred at screen x devicePixelRatio (capped), re-fitted on rotation and pixel-ratio changes and kept still under the soft keyboard; the Portal signs the owner in to Guacamole (no second login), for the owner's own sign-in only (every other account is refused, fail closed); a toolbar that folds to its handle (back, keyboard, touchpad/direct touch, More: files, menu, reconnect, full screen; microphone light), top-left or top-centre per [portal.app].toolbar, folding its rarer buttons into a glass menu on a phone or short screen; and a readable status with Retry when sign-in, the tunnel or the first picture fails instead of a blank page. Everything is drawn on the shared Portal glass (portal_glass.glass_head: [theme.portal_style] tokens, the desktop's hyprglass glass, frost scaled to device pixels by --mh-device-px, light or dark per [theme].mode), no literal size, blur or colour; over the stream the glass is laid on the opaque menu tint (--mh-solid) so it reads over a white desktop too. The Keyboard button offers the glass on-screen keyboard or the device's own (hidden field). GET /portal/osk.js serves the keyboard as a framework-free module, window.MiosOsk: mount(container, {send(keysym, pressed), onAction?, onLayout?, dvh?, px?, repeat?, floatAt?, storage?}) -> {el, engine, show, hide, toggle, visible, layout, destroy}; engine(send, opts) is the DOM-less keyboard; KEYSYMS, LAYERS (abc, sym, fn), LABELS, DEFAULTS ([portal.app] osk_dvh, osk_px, repeat_ms, float breakpoint [portal.home].phone_max_px). It has letters, digits, symbols, F1-F12, Esc, Tab, Enter, Backspace, Del, Ins, Home/End/PgUp/PgDn, arrows, PrtSc, Menu, Caps, sticky Ctrl/Alt/Super/Shift (tap: next key, tap again: lock, again: off; pressed around the key, released in reverse), Ctrl+Alt+Del, key repeat on hold, X11 keysyms; docked full width on a phone (the stream is fitted above it), floating on a tablet or computer; resizable by its grip (height) and side (width), kept in localStorage; it never takes the focus. ?embed=1 from a frame of the same origin (Sec-Fetch-Dest iframe, Sec-Fetch-Site same-origin; frame-ancestors 'self'): the view-only tile, only the fitted stream and a small glass pill, the view inert so no pointer or key reaches the desktop, a click posts {type: 'mios-desktop-open', href} to the framing page.",
+      "related": [
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_guacamole.py",
+        "/usr/lib/mios/ts/portal/desktops.ts",
+        "/usr/lib/mios/agent-pipe/test_mios_portal_app.py",
+        "/usr/share/mios/mios.toml [portal.app] [guacamole] [ports] [network] [colors]",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py"
+      ],
+      "functions": [
+        "app_config",
+        "stream_src",
+        "guacamole_token",
+        "osk_js",
+        "desktop_html",
+        "picker_rows",
+        "picker_html",
+        "owner_signed_in",
+        "embedded",
+        "portal_osk_js",
+        "portal_desktop"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_assets.py",
-      "hint": "Portal STATIC ASSETS -- dashboard style, SVG/PNG icons, PWA web manifest, service worker, sign-in page, status & goals script and iOS embed test page, split out of portal.py.",
+      "hint": "Portal STATIC ASSETS -- dashboard style, SVG/PNG icons, PWA web manifest, service worker, sign-in page (a .mios-glass card on the shared Portal glass), status & goals script and iOS embed test page, split out of portal.py.",
       "related": [
         "usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
         "usr/lib/mios/agent-pipe/test_mios_portal.py",
         "usr/share/mios/portal",
-        "usr/lib/mios/agent-pipe/mios_pipe/portal_status.py"
+        "usr/lib/mios/agent-pipe/mios_pipe/portal_status.py",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py"
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/routing.md",
@@ -21227,6 +21167,36 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py",
+      "hint": "The Portal's one glass and style for every page agent-pipe draws: style_tokens(merged) resolves [theme.portal_style] (every key of the vendor table, an overlay value only when it has the vendor's type and its unit's range, else the vendor's), glass_css(merged) is the CSS of the home shell's shared part (usr/lib/mios/ts/portal/styles.ts glassCss, ported line for line and held identical by test_mios_portal_home.py): the [theme.shell] corner/padding/fill/outline, every style token as a --mh-* custom property, the dark and light roles from [colors], the surfaces (--mh-glass, --mh-solid, --mh-hover, --mh-line, --mh-dim, --mh-elevation), the desktop's hyprglass glass in both themes (--mh-g-filter/-tint/-spec/-edge) and the .mios-glass class. GET /portal/glass.css serves it with the [colors] projection, without a sign-in (no secret in it), ETag-revalidated, so any page (the sign-in, terminal and desktop pages, the NanoKVM AI Mode overlay) can link it.",
+      "related": [
+        "/usr/lib/mios/ts/portal/styles.ts",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py (glass_tokens",
+        "boot_payload)",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py (_portal_theme_css)",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
+        "/usr/lib/mios/agent-pipe/test_mios_portal_home.py",
+        "/usr/share/mios/mios.toml [theme.portal_style] [theme.shell] [desktop.hyprland.hyprglass]"
+      ],
+      "functions": [
+        "js_num",
+        "style_var",
+        "style_vars",
+        "style_tokens",
+        "glass_look",
+        "glass_css_of",
+        "glass_css",
+        "roles_css",
+        "glass_head",
+        "theme_attr",
+        "portal_glass_css"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_guacamole.py",
       "hint": "Guacamole browser-desktop gating for the Portal home's desktop rows: which held roles a Windows peer may serve in the browser, the connection id/datasource bound in a client link, the secret-free connection catalog rendered by this host's Guacamole, and the private same-origin handoff to a Linux peer's own Portal. Pure helpers; imports nothing from the Portal.",
       "related": [
@@ -21239,7 +21209,8 @@
         "guacamole_client_binding",
         "guacamole_bindings",
         "private_browser_host_portal",
-        "guacamole_target_available"
+        "guacamole_target_available",
+        "portal_desktop_href"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -21247,7 +21218,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
-      "hint": "The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session` (a [nanokvm].devices host: its AI Mode and NanoKVM viewer https pages instead), its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and a plain list of the services for a browser without JavaScript. Never sends a credential, identity file or probe list to the browser.",
+      "hint": "The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/stats (this machine's quick stats for the Overview of every Portal of the mesh: counts only, readable cross-origin with the person's session by an https page of this tailnet's MagicDNS suffix or the public host, CORS with credentials), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session` (a [nanokvm].devices host: its AI Mode and NanoKVM viewer https pages instead), its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and a plain list of the services for a browser without JavaScript. Never sends a credential, identity file or probe list to the browser.",
       "related": [
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
         "/usr/lib/mios/agent-pipe/mios_pipe/portal_status.py",
@@ -21256,13 +21227,17 @@
         "src/mios-rs/miosd/src/sessions.rs (miosd sessions --publish)",
         "/usr/lib/mios/agent-pipe/test_mios_portal_home.py",
         "/usr/share/mios/mios.toml",
-        "mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions] [nanokvm]"
+        "mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions] [nanokvm]",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py (style_tokens)",
+        "/usr/lib/mios/ts/portal/mesh.ts (the Overview that reads GET /portal/home/stats)",
+        "/usr/lib/mios/agent-pipe/mios_pipe/auth.py (MESH_READS)"
       ],
       "functions": [
         "home_config",
         "ssot_facts",
         "nanokvm_devices",
         "nanokvm_desktops",
+        "glass_frost",
         "glass_tokens",
         "boot_payload",
         "shell_html",
@@ -21283,6 +21258,10 @@
         "host_index",
         "catalogue_roles",
         "desktop_facts",
+        "quick_stats",
+        "mesh_suffixes",
+        "origin_allowed",
+        "cors_headers",
         "home_enabled",
         "plain_list",
         "shell_response",
@@ -21294,7 +21273,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
-      "hint": "Portal URL resolution, embed metadata, same-origin xterm terminal HTML, and SSRF-safe HTTP/WebSocket proxy helpers for mios_pipe.routing.portal.",
+      "hint": "Portal URL resolution, embed metadata, same-origin xterm terminal and local AI chat pages (both on the shared Portal glass, portal_glass.glass_head), and SSRF-safe HTTP/WebSocket proxy helpers for mios_pipe.routing.portal.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/routing.md",
@@ -23336,6 +23315,26 @@
       "has_shebang": true
     },
     {
+      "path": "usr/lib/mios/agent-pipe/test_mios_portal_app.py",
+      "hint": "Sibling unit test for portal_app (GET /portal/desktop, the phone's full-screen Guacamole desktop) and portal_guacamole.portal_desktop_href: the stream address and its refusals, [portal.app] fallbacks, the page's pure JS run under node (uniform fit in portrait and landscape at any pixel ratio, keyboard and pinch hold the canvas, each failure stage gives readable text), and an iPhone-emulated browser run of the real page against a stub Guacamole: first picture in portrait, re-fit on rotation, a tap reaching the desktop, and a readable Retry when Guacamole asks for its own login, the tunnel fails, no picture comes or the display is sized but blank, the glass keyboard typing Ctrl+c with the modifier held around the key and the stream fitted above it, and a view-only embed tile that takes no tap or key and asks its page to open; the glass keyboard module under node (every key's X11 keysym, sticky and locked modifiers pressed and released in order, Ctrl+Alt+Del, local Caps, key repeat at [portal.app].repeat_ms, mutants that must fail, SSOT defaults and overlay fallback); the page and keyboard CSS free of literal sizes, blurs and colours (and a reintroduced one caught), drawn with and following the SSOT glass; embed only for a same-origin frame; /portal/osk.js with its ETag; and the owner-only rule: no other signed-in account gets the owner's Guacamole login.",
+      "related": [
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_guacamole.py",
+        "/usr/lib/mios/ts/portal/desktops.ts"
+      ],
+      "functions": [
+        "TestStreamAndConfig",
+        "TestOwnerOnly",
+        "TestPageScript",
+        "TestPhoneBrowser",
+        "TestGlassKeyboard",
+        "TestStreamPage"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/test_mios_portal_edge.py",
       "hint": "Sibling unit test for portal_edge: term_css, the golden gate both ways, portal.py's --card-pad-* wiring, the patched ttyd page and its golden, and the bash web terminal's remote-logon shell.",
       "related": [
@@ -23351,7 +23350,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_portal_home.py",
-      "hint": "Sibling unit test for the portal_home python module: [portal.home] validation against the vendor SSOT, the browser-facing SSOT whitelist (no credential, probe list, identity file or password), this machine's volumes, interfaces, containers and accounts, the chat pane's question from the Portal page, the shell page (phone viewport, </script>-safe boot data, [colors] projection), tailnet/systemctl/session-snapshot parsing, app probe targets, catalogue roles, one host's desktop targets with a stubbed miosd and mios-rdp, and the auth gate on every new route.",
+      "hint": "Sibling unit test for the portal_home python module: GET /portal/home/stats (counts only; CORS with credentials for an https page of this tailnet's MagicDNS suffix or the public host and never another origin; 401 without a session; the preflight; the auth gate takes a mesh page's session for that read alone), [portal.home] validation against the vendor SSOT, the browser-facing SSOT whitelist (no credential, probe list, identity file or password), this machine's volumes, interfaces, containers and accounts, the chat pane's question from the Portal page, the shell page (phone viewport, </script>-safe boot data, [colors] projection), tailnet/systemctl/session-snapshot parsing, app probe targets, catalogue roles, one host's desktop targets with a stubbed miosd and mios-rdp, and the auth gate on every new route. Also portal_glass: the Python glass equals styles.ts glassCss (run in node), style_tokens overlay validation, GET /portal/glass.css without a sign-in, and the sign-in, terminal and desktop pages on the shared glass.",
       "related": [
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
         "/usr/lib/mios/agent-pipe/test_mios_portal_home.py",
@@ -23359,7 +23358,8 @@
         "/tests/fixtures/portal-home/desktops.json"
       ],
       "functions": [
-        "TestPortalHome"
+        "TestPortalHome",
+        "TestPortalMeshStats"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -24710,9 +24710,10 @@
     },
     {
       "path": "usr/lib/mios/ts/portal/app.ts",
-      "hint": "MiOS Portal browser entry: renders the shell at once from #mh-boot, polls GET /portal/home.json every [portal.home].refresh_s (paused while hidden) and shows the page in the address (#/page, #/@machine/page): search and chat on Home (/portal/search, the /v1 chat pane), one topic per page, another machine's own Portal in a frame. Keeps the last page, machine, pins, colors and recent questions in this browser, and the existing Portal features: status.js, configuration, agents, logs, app search, terminals, Open WebUI, settings, PWA install, logout.",
+      "hint": "MiOS Portal browser entry: renders the shell at once from #mh-boot, polls GET /portal/home.json every [portal.home].refresh_s (paused while hidden) and shows the page in the address (#/page, #/@machine/page): search and chat on Home (/portal/search, the /v1 chat pane), one topic per page, another machine's own Portal in a frame. Keeps the last page, machine, pins, colors and recent questions in this browser, and the Overview of every machine (mesh.ts: each machine's quick stats from its own Portal, the mesh's figures, live view-only desktops connected only while on screen and visible), and the existing Portal features: status.js, configuration, agents, logs, app search, terminals, Open WebUI, settings, PWA install, logout.",
       "related": [
         "/usr/lib/mios/ts/portal/render.ts",
+        "/usr/lib/mios/ts/portal/mesh.ts",
         "/usr/lib/mios/ts/portal/view.ts",
         "/usr/lib/mios/ts/portal/links.ts",
         "/usr/lib/mios/ts/portal/desktops.ts",
@@ -24765,6 +24766,9 @@
         "appLabel",
         "rdpFilename",
         "deliveryChoices",
+        "tailnetOnly",
+        "actionAddress",
+        "optionAddresses",
         "desktopOptions",
         "filterDelivery",
         "ideTiles"
@@ -24831,7 +24835,61 @@
         "routeHref",
         "parseRoute",
         "startPlace",
-        "frameHref"
+        "deviceFrameHref",
+        "frameHref",
+        "portalJoinHref"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/ts/portal/mesh.ts",
+      "hint": "The MiOS Portal Overview of every machine: each online MiOS machine's quick stats (GET /portal/home/stats on its own Portal, signed in there, CORS with credentials; this machine from its own facts), their samples over time, the aggregate figures of the mesh (machines on, CPUs, average and peak CPU, memory, disks over [theme.portal_style].warn_at_pct, failed services, containers, live desktops), one quick-view card per machine with its sign-in state, and a grid of live view-only desktop streams (a /portal/desktop?c= browser target without a warning, framed with &embed=1) or a NanoKVM's viewer link. Pure strings and maths plus its stylesheet (meshCss: every size a [theme.portal_style] token); app.ts fetches and wires.",
+      "related": [
+        "/usr/lib/mios/ts/portal/app.ts",
+        "/usr/lib/mios/ts/portal/render.ts",
+        "/usr/lib/mios/ts/portal/styles.ts",
+        "/usr/lib/mios/ts/portal/desktops.ts",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py (quick_stats",
+        "portal_home_stats",
+        "origin_allowed)",
+        "/usr/share/mios/mios.toml [portal.home] [theme.portal_style]"
+      ],
+      "functions": [
+        "STATS_OBJECT",
+        "statsUrl",
+        "parseStats",
+        "answerState",
+        "selfStats",
+        "nextLive",
+        "cpuOf",
+        "streamOf",
+        "embedHref",
+        "aggregate",
+        "meshSample",
+        "renderBand",
+        "renderMachineCard",
+        "renderLiveDesktops",
+        "renderMeshOverview",
+        "renderMeshStrip",
+        "meshCss"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/ts/portal/qr.ts",
+      "hint": "MiOS Portal QR codes: a byte-mode QR encoder (ISO/IEC 18004, error correction M, versions 1-10, the mask with the lowest penalty unless one is asked for) and its SVG, so a phone can scan the Portal's install link and every connection address the Portal lists. No library: the image ships none the Portal can use.",
+      "related": [
+        "/usr/lib/mios/ts/portal/render.ts",
+        "/usr/lib/mios/ts/portal/desktops.ts",
+        "/tests/portal-home/qr.test.ts"
+      ],
+      "functions": [
+        "qrMatrix",
+        "qrSvg"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -24845,6 +24903,7 @@
         "/usr/lib/mios/ts/portal/links.ts",
         "/usr/lib/mios/ts/portal/desktops.ts",
         "/usr/lib/mios/ts/portal/styles.ts",
+        "/usr/lib/mios/ts/portal/mesh.ts (the Overview of all machines)",
         "/usr/lib/mios/ts/portal/app.ts"
       ],
       "functions": [
@@ -24882,9 +24941,10 @@
         "renderApps",
         "renderTerminals",
         "renderDesktops",
+        "renderJoin",
         "renderDesktopOptions",
+        "renderAddresses",
         "renderIdeTiles",
-        "renderHosts",
         "renderMachines",
         "renderPeer",
         "renderSection",
@@ -24959,13 +25019,23 @@
     },
     {
       "path": "usr/lib/mios/ts/portal/styles.ts",
-      "hint": "The MiOS Portal stylesheet, laid out like Cockpit: a top bar over a sidebar and the page area, one column with an off-canvas drawer at or below [portal.home].phone_max_px. Dark and light come only from the [colors] tokens agent-pipe's theme projection puts on :root (--bg, --fg, --panel, --accent, --ok, --bad, --warn, --info, --mut); every other shade is derived from them, never a literal. Corners, padding and glass opacity are the [theme.shell] tokens of the boot data.",
+      "hint": "The MiOS Portal stylesheet, laid out like Cockpit: a top bar over a resizable sidebar and the page area, one column with an off-canvas drawer at or below [portal.home].phone_max_px, a compact bar on a short (landscape phone) screen, page content centred at most [theme.portal_style].content_max_px wide (ultrawide), container queries on the page, cards and Settings. Dark and light come only from the [colors] tokens agent-pipe's theme projection puts on :root (--bg, --fg, --panel, --accent, --ok, --bad, --warn, --info, --mut); every other shade is derived from them, never a literal. Every size, step, font, mix and breakpoint is a [theme.portal_style] token of the boot data (a --mh-* custom property, styleVars); corners, padding and glass opacity are the [theme.shell] tokens; every --mh-glass surface is the desktop's glass (the hyprglass preset of the boot data: frost, specular streak, bevel ring, fresnel rim, tint), drawn as the Portal chrome draws its panels (portal-autoconfig.cfg.tmpl miosPanelSheet / miosEdgeLight). glassCss is the part every Portal page shares; agent-pipe's portal_glass.glass_css is its port, kept identical by test_mios_portal_home.py.",
       "related": [
         "/usr/lib/mios/ts/portal/render.ts",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py (glass_css",
+        "style_tokens)",
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py (_portal_theme_css)",
-        "/usr/share/mios/mios.toml [colors] [theme.shell] [portal.home]"
+        "/usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py (glass_tokens)",
+        "/usr/share/mios/mios.toml [colors] [theme.shell] [theme.portal_style] [portal.home] [desktop.hyprland.hyprglass]"
       ],
       "functions": [
+        "styleVar",
+        "styleVars",
+        "styleOf",
+        "glassLook",
+        "glassSurfaces",
+        "glassCss",
         "homeCss"
       ],
       "doc": null,
@@ -25001,7 +25071,7 @@
     },
     {
       "path": "usr/lib/mios/ts/portal/view.ts",
-      "hint": "Builds the MiOS Portal home view model from the /portal/home.json facts: mesh hosts (tailnet peers, [[terminal.sessions.peers]] and the global selector's nodes), web apps grouped by [ports.categories] with their resolved links, [units] states, the AI lanes [portal.home].lanes names, tmux sessions across the mesh and the desktop hosts. Pure: no DOM, no fetch.",
+      "hint": "Builds the MiOS Portal home view model from the /portal/home.json facts: mesh hosts (tailnet peers, [[terminal.sessions.peers]] and the global selector's nodes), web apps grouped by [ports.categories] with their resolved links, [units] states, the AI lanes [portal.home].lanes names, tmux sessions across the mesh and the desktop hosts. The usage thresholds are [theme.portal_style].warn_at_pct and bad_at_pct (limitsOf). Pure: no DOM, no fetch.",
       "related": [
         "/usr/lib/mios/ts/portal/facts.ts",
         "/usr/lib/mios/ts/portal/links.ts",
@@ -25021,6 +25091,7 @@
         "terminalView",
         "chatHref",
         "noticesFor",
+        "limitsOf",
         "stubView",
         "buildView"
       ],
@@ -28403,6 +28474,21 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/user/mios-desktop-session@.service",
+      "hint": "A MiOS desktop without a screen for remote connections (instance = seat label): own compositor, outputs, input, sound, D-Bus and runtime directory -- `mios-gen nested-session --target headless`.",
+      "related": [
+        "tools/native/mios-gen/src/nested_headless.rs",
+        "tools/native/mios-gen/src/nested_session.rs",
+        "usr/lib/systemd/user/mios-vnc.service",
+        "usr/share/doc/mios/remote-desktop.md",
+        "mios.toml [desktop.nested.targets.headless]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/user/mios-hardware-fallback.service",
       "hint": "Automated network and audio fallback manager with operator desktop alert daemon (task_476, task_2709).",
       "related": [],
@@ -28505,10 +28591,25 @@
       "has_shebang": false
     },
     {
-      "path": "usr/lib/systemd/user/mios-vnc.service",
-      "hint": "wayvnc into the operator's live MiOS (Hyprland) session on a HEADLESS-* output: TLS with PAM sign-in on [ports].vnc, gated by [remote.vnc].enabled -- `mios-gen remote-desktop vnc-serve`.",
+      "path": "usr/lib/systemd/user/mios-vnc-live.service",
+      "hint": "wayvnc into the live MiOS session's own screen, for a connection that asks for it ([ports].vnc_live, [remote.vnc].share_live); same sign-in as mios-vnc.service, no output is added.",
       "related": [
         "tools/native/mios-gen/src/remote_desktop.rs",
+        "usr/lib/systemd/user/mios-vnc.service",
+        "usr/share/doc/mios/remote-desktop.md",
+        "mios.toml [remote.vnc]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/user/mios-vnc.service",
+      "hint": "wayvnc into the person's own MiOS desktop without a screen: TLS with PAM sign-in on [ports].vnc, gated by [remote.vnc].enabled -- `mios-gen remote-desktop vnc-serve`.",
+      "related": [
+        "tools/native/mios-gen/src/remote_desktop.rs",
+        "usr/lib/systemd/user/mios-desktop-session@.service",
         "usr/lib/systemd/system/mios-vnc-firewall.service",
         "usr/lib/pam.d/wayvnc",
         "usr/share/doc/mios/remote-desktop.md",
@@ -33150,8 +33251,10 @@
         "render",
         "ui_tokens",
         "panel_glass",
+        "agent_glow",
         "motion_tokens",
         "portal_links",
+        "mcp_servers",
         "terminal",
         "endpoints",
         "peers_from_status",
@@ -33414,7 +33517,9 @@
       "hint": "Import the SSOT-selected canonical SKILL.md packages through maintained Open WebUI skills APIs, preserving operator skills, grants and activation choices. Export is portable and apply is explicit; no model bindings or prompt bodies are installed.",
       "related": [
         "usr/share/mios/mios.toml [owui.skills]",
-        "SKILLS/definitions",
+        ".agents/skills",
+        "usr/share/mios/hermes/skills",
+        ".agents/plugins/mios-cicd/skills",
         "usr/libexec/mios/mios-hermes-firstboot",
         "tests/test-owui-canonical-skills.py"
       ],
@@ -33603,6 +33708,20 @@
         "usr/libexec/mios/mios-dotfiles-render",
         "usr/libexec/mios/mios-portal-build",
         "automation/67-bake-portal.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-portal-winpack",
+      "hint": "MiOS-Portal Windows repack lane: Mozilla's compiled Windows release of the latest Firefox (complete MAR, checked against the release SHA256SUMS) laid out as an app folder, the SAME rendered src/mios-portal install tree the Linux lane ships overlaid (its mios-portal.js carries the Mica/Acrylic backdrop prefs for every Windows build), browser/omni.ja rebranded in place (brand strings, icon_source icons, the MiOS chrome CSS), Windows paths from [desktop.portal.gecko.windows] and the Windows home URL (--home-url, home_url_windows, else https://<home_service>.<MagicDNS suffix>/ from the tailscale CLI; fails closed) written over every home_url pref and policy; the native build's identity where a repack can carry it (browser/application.ini with [desktop.portal.gecko] vendor/name/binary, crash reporting off, no update URL, started by -app as the shortcut's first argument; distribution.ini id = app_id; channel-prefs.js channel = brand; the updater, maintenance service, crash reporter and default-browser agent left out per [desktop.portal.gecko.windows].omit); the build fails when the MiOS branding prefs omit a pref the release's firefox-branding.js defines; verify re-derives the whole app folder from the kept package, the recorded home URL and the current tree and fails on any drift.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/libexec/mios/mios-portal-tree",
+        "usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl",
+        "tests/test-portal-winpack.py"
       ],
       "functions": [],
       "doc": null,
@@ -34663,6 +34782,7 @@
       "hint": "One-command offline asset vendor refresh tool. Re-pulls vendored k3s, cursors, fonts, and wheels at LATEST tag resolution.",
       "related": [
         "/usr/share/mios/vendored/",
+        "/usr/share/mios/vendored/*.tar",
         "/usr/share/mios/vendored/VERSIONS.txt",
         "/usr/share/mios/mios.toml"
       ],
@@ -34670,7 +34790,9 @@
         "vendor_refresh_k3s",
         "vendor_refresh_cursors",
         "vendor_refresh_fonts",
-        "vendor_refresh_wheels"
+        "vendor_refresh_wheels",
+        "stage_bundles",
+        "rebuild_bundles"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -37188,7 +37310,7 @@
     },
     {
       "path": "usr/libexec/mios/win/xbox/answer.py",
-      "hint": "MiOS-Xbox payload renderer (xb-05/xb-08/xb-10/xb-12, fix-a M1): from ONE rendered xbox-spec.json (render_spec.py) plus the verified build inputs, writes everything the image carries -- autounattend.xml (accounts/AutoLogon/locale/disk/Xbox home from the spec, credentials from the layered SSOT only, NO FirstLogonCommands: the desktop account is a standard user), SetupComplete.cmd + the rendered SYSTEM stage (individual guest-tool MSIs, never the composite bundle; WinFsp/VirtIO-FS, WebView2, Looking Glass host + IDD, GPU detection task, network profile Private before WinRM, groups, OpenSSH.Server proven/fallback-installed from the staged FOD and configured from the SSOT ssh inputs, MiOS services + tasks + wallpaper, nested-virt features, persistent AutoLogon, the Store hydrate logon task, the SYSTEM Verify task, RDP/WinRM proven by a TCP listener (no false-ok step), the cached Panther answer file removed, RID-500 disabled last), a host-readable log on the guest serial port (System.IO.Ports.SerialPort), the offline registry .reg the worker imports, the credential-free guest spec projection and the MiOS components. No legacy literal, no credential literal outside the answer file, no GPU vendor driver.",
+      "hint": "MiOS-Xbox payload renderer (xb-05/xb-08/xb-10/xb-12, fix-a M1): from ONE rendered xbox-spec.json (render_spec.py) plus the verified build inputs, writes everything the image carries -- autounattend.xml (accounts/AutoLogon/locale/disk/Xbox home from the spec, credentials from the layered SSOT only, NO FirstLogonCommands: the desktop account is a standard user), SetupComplete.cmd + the rendered SYSTEM stage (individual guest-tool MSIs, never the composite bundle; WinFsp/VirtIO-FS, WebView2, Looking Glass host + IDD, GPU detection task, network profile Private before WinRM, groups, OpenSSH.Server proven/fallback-installed from the staged FOD and configured from the SSOT ssh inputs, MiOS services + tasks + wallpaper, nested-virt features, persistent AutoLogon, the MiOS Portal home package ([windows.xbox.portal_home]: the winpack Portal app folder baked at portal_dir, laid out by Register-MiOSPortalHome.ps1 -LayoutOnly, registered per user by the hydrate task), the Store hydrate logon task, the SYSTEM Verify task, RDP/WinRM proven by a TCP listener (no false-ok step), the cached Panther answer file removed, RID-500 disabled last), a host-readable log on the guest serial port (System.IO.Ports.SerialPort), the offline registry .reg the worker imports, the credential-free guest spec projection and the MiOS components. No legacy literal, no credential literal outside the answer file, no GPU vendor driver.",
       "related": [
         "usr/libexec/mios/win/xbox/render_spec.py",
         "usr/libexec/mios/win/xbox/conform.py",
@@ -37204,6 +37326,7 @@
         "render_setupcomplete_cmd",
         "stage_components",
         "stage_extras",
+        "stage_portal_home",
         "render_payload",
         "main"
       ],
@@ -37352,7 +37475,7 @@
     },
     {
       "path": "usr/libexec/mios/win/xbox/render_spec.py",
-      "hint": "MiOS-Xbox spec renderer: layered SSOT [windows.xbox] (vendor -> host -> user via mios_toml.load_merged) -> resolved xbox-spec.json, the single input of every Windows build step; a missing key or empty credential is a hard failure naming the key; a Remote Desktop Services registry_map entry must name its TerminalServer.admx policy and that policy's value name (every settings.rdp key mapped).",
+      "hint": "MiOS-Xbox spec renderer: layered SSOT [windows.xbox] (vendor -> host -> user via mios_toml.load_merged) -> resolved xbox-spec.json, the single input of every Windows build step; a missing key or empty credential is a hard failure naming the key; a Remote Desktop Services registry_map entry must name its TerminalServer.admx policy and that policy's value name (every settings.rdp key mapped); [windows.xbox].portal_home renders the MiOS Portal home package record (publisher id derived from the publisher, home_app must be its AUMID when it names that family, Developer Mode required) and --portal-home-config writes the register script's inputs for a live host.",
       "related": [
         "usr/lib/mios/mios_toml.py",
         "usr/share/mios/mios.toml",
@@ -37366,6 +37489,9 @@
         "resolve_ref",
         "build_registry",
         "guest_projection",
+        "publisher_id",
+        "portal_home_config",
+        "read_portal_pack",
         "main"
       ],
       "doc": null,
@@ -39912,12 +40038,12 @@
     },
     {
       "path": "usr/share/doc/mios/guides/skills-package.md",
-      "hint": "How to derive a re-rooted, upload-ready skills package (skills/, tools/catalog, context/) from the tracked SKILLS/ export instead of committing a binary archive to the repository.",
+      "hint": "How to derive a re-rooted, upload-ready skills package (skills/, tools/catalog, context/) from the published SKILLS archive, which mios-gen skills-archive packs from the authoritative skill trees.",
       "related": [
         "SKILLS/README.md",
         "SKILLS/MANIFEST.json",
-        "SKILLS/SHA256SUMS",
         "SKILLS/mios-global-skills.tar.gz",
+        "tools/native/mios-gen/src/main.rs (skills-archive)",
         "tools/manifest.json"
       ],
       "functions": [],
@@ -43140,7 +43266,7 @@
     },
     {
       "path": "usr/share/doc/mios/remote-desktop.md",
-      "hint": "Operator guide for the remote desktop transports per desktop session type: the [remote.sessions] map (MiOS/Hyprland -> RDP live or VNC, GNOME -> the GRD remote login on [ports].rdp, MiOS-Tmux -> SSH or ttyd), the VNC transport into the live Hyprland session on a headless output (mios-vnc.service, PAM over TLS, tailnet-only firewall), and how headless Hyprland and headless GNOME behave inside the MiOS-DEV WSL guest.",
+      "hint": "Operator guide for the remote desktop transports per desktop session type: the [remote.sessions] map (MiOS/Hyprland -> RDP live or VNC, GNOME -> the GRD remote login on [ports].rdp, MiOS-Tmux -> SSH or ttyd), the desktop of one's own a remote connection gets (mios-desktop-session@.service), what opens where in it, the shared live screen, the VNC transport (PAM over TLS, tailnet-only firewall), and how headless Hyprland and headless GNOME behave inside the MiOS-DEV WSL guest.",
       "related": [
         "usr/share/mios/mios.toml",
         "tools/native/mios-gen/src/remote_desktop.rs",
@@ -44011,7 +44137,7 @@
     },
     {
       "path": "usr/share/mios/configurator/mios.html",
-      "hint": "The Portal's Settings page as a file, for a machine without a Portal (before an install, mios build, miosd config-server). GENERATED IN FULL from usr/share/mios/mios.toml and usr/lib/mios/ts/portal/{facts.ts,links.ts,styles.ts,render.ts,toml.ts,settings.ts,setpage.ts,editor.ts} by usr/lib/mios/ts/portal/bundle.ts. Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it.",
+      "hint": "The Portal's Settings page as a file, for a machine without a Portal (before an install, mios build, miosd config-server). GENERATED IN FULL from usr/share/mios/mios.toml and usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,styles.ts,render.ts,toml.ts,settings.ts,setpage.ts,editor.ts} by usr/lib/mios/ts/portal/bundle.ts. Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -45733,7 +45859,7 @@
     },
     {
       "path": "usr/share/mios/portal/home.js",
-      "hint": "GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,links.ts,desktops.ts,view.ts,styles.ts,render.ts,toml.ts,settings.ts,setpage.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */",
+      "hint": "GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,desktops.ts,view.ts,styles.ts,render.ts,mesh.ts,toml.ts,settings.ts,setpage.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */",
       "related": [],
       "functions": [],
       "doc": null,
@@ -47266,7 +47392,7 @@
     },
     {
       "path": "usr/share/mios/theme/templates/portal-firefox-branding.js.tmpl",
-      "hint": "MiOS-Portal branding prefs, a Surfer copy-patch over the pref/firefox-branding.js that Surfer's branding step generates (it hardcodes zen-browser.app URLs). Rendered by mios-dotfiles-render from mios.toml [desktop.portal.gecko].",
+      "hint": "MiOS-Portal branding prefs, a Surfer copy-patch over the pref/firefox-branding.js that Surfer's branding step generates (it hardcodes zen-browser.app URLs). Rendered by mios-dotfiles-render from mios.toml [desktop.portal.gecko] and [desktop.portal.gecko.policies]; defines every pref the upstream branding file does (mios-portal-winpack checks it against the release's own).",
       "related": [
         "usr/share/mios/mios.toml */"
       ],
@@ -47311,10 +47437,23 @@
     },
     {
       "path": "usr/share/mios/theme/templates/portal-mozconfig-linux.tmpl",
-      "hint": "MiOS-Portal Linux mozconfig (Surfer configs/linux/mozconfig, which Surfer requires); rendered by mios-dotfiles-render from mios.toml [desktop.portal.gecko]. Lane-neutral: compile-only options live in configs/lanes/full.mozconfig.",
+      "hint": "MiOS-Portal Linux mozconfig (Surfer configs/linux/mozconfig, which Surfer requires); rendered by mios-dotfiles-render from mios.toml [desktop.portal.gecko]. Lane-neutral: its compile-only options are a variable that configs/lanes/full.mozconfig applies.",
       "related": [
         "usr/share/mios/mios.toml",
         "src/mios-portal/configs/lanes/"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/theme/templates/portal-mozconfig-windows.tmpl",
+      "hint": "MiOS-Portal Windows mozconfig (Surfer configs/windows/mozconfig: Surfer on win32 reads it instead of configs/linux/mozconfig); rendered by mios-dotfiles-render from mios.toml [desktop.portal.gecko] for the native Windows full lane (mios-portal-tree stage --lane full, built in MozillaBuild with mach bootstrap's clang-cl and lld-link).",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "src/mios-portal/configs/lanes/full.mozconfig",
+        "src/mios-portal/configs/linux/mozconfig"
       ],
       "functions": [],
       "doc": null,
@@ -47561,6 +47700,18 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/mios/wayvnc/detached-size.patch",
+      "hint": "wayvnc that listens detached (mios-gen remote-desktop vnc-serve) keeps the size a client asks for until it is attached to an output; applied by automation/70-bake-wayvnc-upstream.sh.",
+      "related": [
+        "automation/70-bake-wayvnc-upstream.sh",
+        "tools/native/mios-gen/src/remote_desktop.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/mios/web/Containerfile",
       "hint": "Consolidated web tools container image ('mios-web') deriving FROM localhost/mios-base. Combines searxng + firecrawl + crawl4ai.",
       "related": [
@@ -47613,7 +47764,7 @@
     },
     {
       "path": "usr/share/mios/windows/build/MiOS-Xbox.Provision.ps1",
-      "hint": "MiOS-Xbox in-guest stages driven by C:\\ProgramData\\MiOS\\xbox-spec.json (the credential-free guest projection staged by answer.py): -Stage Hydrate runs AS the desktop user (its logon task; Store installs are per user) and installs the [windows.xbox.store_hydrate] Store-only packages (winget msstore), logging under its own %LOCALAPPDATA%\\MiOS (the SYSTEM state dir is read-only for users); -Stage Retry runs as SYSTEM at startup and re-runs any guest-tool MSI SetupComplete queued (MSDTC first) until its service exists, then removes its task; -Stage Verify runs as SYSTEM (the SetupComplete stage once, then the [windows.xbox.provision].verify_task at startup and desktop logon), first reconciles what Windows' first desktop sign-in changes after SetupComplete (deletes AutoLogonCount once the desktop account holds AutoLogon; re-applies the spec's DEFAULT_USER registry items to the loaded desktop hive), then records, read-only, the guest-tool services, MiOS services/tasks, Store packages, GPU step record, Looking Glass display, sshd/TermService/WinRM and whether RDP, WinRM and sshd listen on their ports, AutoLogon persistence, RID-500 state and any cached Panther answer file into provision-state.json for the host probe; once every Store package is present it removes the hydrate task (a standard user cannot delete a task SYSTEM registered). Every line is mirrored to the guest serial port the host logs. Every name comes from the spec; nothing is hardcoded.",
+      "hint": "MiOS-Xbox in-guest stages driven by C:\\ProgramData\\MiOS\\xbox-spec.json (the credential-free guest projection staged by answer.py): -Stage Hydrate runs AS the desktop user (its logon task; Store installs are per user) and installs the [windows.xbox.store_hydrate] Store-only packages (winget msstore) and registers the MiOS Portal home package for that user (Register-MiOSPortalHome.ps1 -RegisterOnly; [windows.xbox.portal_home], Xbox mode's gaming home), logging under its own %LOCALAPPDATA%\\MiOS (the SYSTEM state dir is read-only for users); -Stage Retry runs as SYSTEM at startup and re-runs any guest-tool MSI SetupComplete queued (MSDTC first) until its service exists, then removes its task; -Stage Verify runs as SYSTEM (the SetupComplete stage once, then the [windows.xbox.provision].verify_task at startup and desktop logon), first reconciles what Windows' first desktop sign-in changes after SetupComplete (deletes AutoLogonCount once the desktop account holds AutoLogon; re-applies the spec's DEFAULT_USER registry items to the loaded desktop hive), then records, read-only, the guest-tool services, MiOS services/tasks, Store packages, GPU step record, Looking Glass display, sshd/TermService/WinRM and whether RDP, WinRM and sshd listen on their ports, AutoLogon persistence, whether the portal home package is registered and the desktop user's GamingHomeApp equals its AUMID, RID-500 state and any cached Panther answer file into provision-state.json for the host probe; once every Store package and the portal home are present it removes the hydrate task (a standard user cannot delete a task SYSTEM registered). Every line is mirrored to the guest serial port the host logs. Every name comes from the spec; nothing is hardcoded.",
       "related": [
         "usr/libexec/mios/win/xbox/answer.py (renders the SYSTEM stage that registers both tasks and calls Verify)",
         "usr/libexec/mios/win/xbox/probe.py",
@@ -47840,6 +47991,36 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/mios/windows/portal/Register-MiOSPortalHome.ps1",
+      "hint": "MiOS Portal as the Xbox mode home app: from portal-home.json (render_spec.py portal_home_config: [windows.xbox.portal_home] + the mios-portal-winpack launch line) lays out the MiOS.PortalHome loose package in home_dir (the launcher mios-portal-home.cs compiled with the inbox .NET Framework csc, its mios-portal-home.json, logo PNGs drawn with System.Drawing from the Portal's window icon or a solid tile_color square, AppxManifest.xml: full trust Windows.FullTrustApplication, the windows.gamingApp app extension, runFullTrust + unvirtualizedResources + the Microsoft.appCategory.gamingHome_8wekyb3d8bbwe custom capability, desktop6 file/registry write virtualization disabled; CustomCapability.SCCD: AllowAny under the development catalog FFFF, which Add-AppxPackage requires even in Developer Mode) and registers it for the CURRENT user (Add-AppxPackage -Register). Idempotent; -LayoutOnly (SYSTEM, the image's SetupComplete stage), -RegisterOnly (the desktop user, MiOS-Xbox.Provision.ps1 -Stage Hydrate), -Unregister, -RenderManifestTo (writes only the manifest). Refuses (exit 3) while Developer Mode is off unless -EnableDeveloperMode is given in an elevated process. Windows PowerShell 5.1.",
+      "related": [
+        "usr/share/mios/windows/portal/mios-portal-home.cs",
+        "usr/libexec/mios/win/xbox/render_spec.py",
+        "usr/libexec/mios/win/xbox/answer.py",
+        "usr/share/mios/windows/build/MiOS-Xbox.Provision.ps1",
+        "usr/share/mios/mios.toml ([windows.xbox.portal_home])",
+        "tests/test-mios-xbox-inbox-apps.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/windows/portal/mios-portal-home.cs",
+      "hint": "MiOS Portal home launcher (C# 5, compiled on the guest by Register-MiOSPortalHome.ps1 with the inbox .NET Framework csc): the full-trust entry point of the MiOS.PortalHome loose package that Xbox mode (the full screen experience) starts as its gaming home. Reads mios-portal-home.json beside the exe (portal_exe, portal_args, aumid; %VAR% expanded per user), never its own command line; one instance per session (named mutex); focuses a running MiOS Portal (a process whose image is portal_exe) or starts it OUTSIDE the package context (STARTUPINFOEX + PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY = PROCESS_CREATION_DESKTOP_APP_BREAKAWAY_ENABLE_PROCESS_TREE) so the Portal keeps its own profile and AppData, then stays alive without a window until every Portal process has exited, so Xbox mode does not relaunch the home in a loop.",
+      "related": [
+        "usr/share/mios/windows/portal/Register-MiOSPortalHome.ps1",
+        "usr/libexec/mios/win/xbox/render_spec.py (portal_home_config)",
+        "usr/libexec/mios/mios-portal-winpack",
+        "usr/share/mios/mios.toml ([windows.xbox.portal_home])"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/mios/windows/quadlets/mios-llm-light.container",
       "hint": "Quadlet configuration for the mios-llm-light container on Windows, providing a GPU-accelerated multi-model inference backend for the MiOS Hermes node via host networking and CDI passthrough on port 11450.",
       "related": [],
@@ -47941,6 +48122,18 @@
         "usr/libexec/mios/mios-terminal",
         "src/mios-rs/miosd/src/sessions.rs",
         "usr/share/mios/mios.toml [terminal.sessions]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/wireplumber/wireplumber.conf.d/50-mios-desktop-session.conf",
+      "hint": "WirePlumber profile of a MiOS desktop without a screen: it manages streams and the remote client's speaker and microphone, opens no sound card, camera or Bluetooth device and keeps no state, so the live session's sound stays untouched. Used only with `wireplumber -p mios-desktop-session`.",
+      "related": [
+        "tools/native/mios-gen/src/nested_headless.rs",
+        "usr/share/mios/mios.toml [desktop.nested.targets.headless]"
       ],
       "functions": [],
       "doc": null,

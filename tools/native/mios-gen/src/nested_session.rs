@@ -1,6 +1,7 @@
 // AI-hint: Isolated native MiOS desktop sessions for many uses: a parent PiP/window (default), a whole attached output for a second local user, the parent's remote display output (RDP/VNC), or a Hypr3D room window; per-session seat/user identity, private tmux namespace and assigned evdev nodes bound into its namespace.
 // AI-related: desktop.nested, tools/native/mios-gen/src/nested_devices.rs, Quickshell Nested.qml, mios-pip-gravity, global_bindings, remote.rdp.virtual_output, render_hyprland::toggle_3d
 use crate::nested_devices::{self as devices, Device};
+use crate::nested_headless as headless;
 use serde_json::{json, Value as Json};
 use std::{
     env, fs,
@@ -35,14 +36,16 @@ fn symlink<P: AsRef<Path>, Q: AsRef<Path>>(original: P, link: Q) -> std::io::Res
 
 /// Launch targets. pip/window/side-by-side embed the session in a parent window; output fills an attached parent
 /// output (a second local user); remote fills the parent's remote display output (served by the existing RDP/VNC
-/// path); hypr3d places the session as a window of the parent's Hypr3D room.
-pub const TARGETS: [&str; 6] = [
+/// path); hypr3d places the session as a window of the parent's Hypr3D room. headless has no parent at all: a desktop
+/// without a screen for a remote connection (wl_screenless.rs), which no output, pointer or window of another session sees.
+pub const TARGETS: [&str; 7] = [
     "pip",
     "window",
     "side-by-side",
     "output",
     "remote",
     "hypr3d",
+    "headless",
 ];
 
 /// The fit scale for a viewport: the largest-fitting scale for the logical width x height, clamped, then the nearest
@@ -127,6 +130,60 @@ fn number(v: &Value, key: &str) -> Result<i64, String> {
         .and_then(Value::as_integer)
         .filter(|n| (320..=8192).contains(n))
         .ok_or(format!("desktop.nested.{key} must be 320..8192"))
+}
+/// The Lua configuration of a desktop without a screen: the desktop's own projection with its whole shell. Only the
+/// startup differs -- it must not touch the user manager, which belongs to the live session -- and the outputs, which
+/// the remote client sizes.
+pub fn project_headless(data: &Value) -> Result<String, String> {
+    let n = &data["desktop"]["nested"];
+    let t = headless_table(n)?;
+    let output = opt_str(t.get("output"), "desktop.nested.targets.headless.output")?
+        .filter(|s| s.starts_with("HEADLESS-") && mios_service_core::remote_avail::plain_name(s))
+        .ok_or("desktop.nested.targets.headless.output must be a plain HEADLESS-* name")?;
+    let (width, height) = (number(n, "width")?, number(n, "height")?);
+    let mut d = data.clone();
+    let h = d
+        .get_mut("desktop")
+        .and_then(|v| v.get_mut("hyprland"))
+        .and_then(Value::as_table_mut)
+        .ok_or("desktop.hyprland missing")?;
+    h.insert("startup".into(), Value::Array(vec![]));
+    h.insert("shutdown".into(), Value::Array(vec![]));
+    h.insert("monitors".into(), Value::Table(Default::default()));
+    h.insert(
+        "monitor".into(),
+        toml::toml! {output="" mode="preferred" position="auto" scale=1}.into(),
+    );
+    let config = h
+        .get_mut("config")
+        .and_then(Value::as_table_mut)
+        .ok_or("desktop.hyprland.config missing")?;
+    for (section, key, value) in [
+        ("cursor", "no_hardware_cursors", Value::Integer(1)),
+        ("cursor", "default_monitor", Value::String(String::new())),
+        ("misc", "disable_watchdog_warning", Value::Boolean(true)),
+    ] {
+        config
+            .entry(section)
+            .or_insert_with(|| Value::Table(Default::default()))
+            .as_table_mut()
+            .ok_or(format!("desktop.hyprland.config.{section} must be a table"))?
+            .insert(key.into(), value);
+    }
+    let mut out = crate::render::render_hyprland::project(&d)?;
+    // The launcher adds the display once the compositor runs; the window its parent expects shows nothing from then on. A
+    // reload of this file keeps the size the remote client chose.
+    out += &format!(
+        "\n-- A desktop without a screen ([desktop.nested.targets.headless]).\nlocal desk = hl.get_monitor({name})\nhl.monitor({{output={name},mode=desk and (desk.width..'x'..desk.height) or '{width}x{height}',position='0x0',scale=desk and desk.scale or 1}})\nif desk then hl.monitor({{output='WAYLAND-1',disabled=true}}) end\n",
+        name = lua_str(output)
+    );
+    Ok(out)
+}
+pub fn headless_table(n: &Value) -> Result<&Value, String> {
+    n.get("targets")
+        .and_then(|t| t.get("headless"))
+        .filter(|t| t.is_table())
+        .ok_or("desktop.nested.targets.headless missing".into())
 }
 /// The nested compositor's Lua configuration; `scale_mode` overrides [desktop.nested].scale_mode (a launch target's own).
 pub fn project_for(data: &Value, scale_mode: Option<&str>) -> Result<String, String> {
@@ -371,12 +428,12 @@ impl Drop for OwnedDir {
         }
         // A session helper still exiting (the shell's state writers run `mkdir -p` + rename) can recreate the runtime just
         // after it is removed: watch it for a bounded grace period and remove it again if it comes back.
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = headless::clear(&self.0);
         let end = Instant::now() + Duration::from_millis(1500);
         while Instant::now() < end {
             thread::sleep(Duration::from_millis(100));
             if self.0.exists() {
-                let _ = fs::remove_dir_all(&self.0);
+                let _ = headless::clear(&self.0);
             }
         }
     }
@@ -448,12 +505,22 @@ fn ident(s: &str) -> bool {
 }
 pub fn plan(data: &Value, o: &Options) -> Result<Plan, String> {
     let n = &data["desktop"]["nested"];
+    let headless = o.target.as_deref() == Some("headless");
     let seat = match o.seat.as_deref() {
         Some(s) => s.to_owned(),
+        None if headless => opt_str(
+            headless_table(n)?.get("seat"),
+            "desktop.nested.targets.headless.seat",
+        )?
+        .unwrap_or("")
+        .to_owned(),
         None => opt_str(n.get("seat"), "desktop.nested.seat")?
             .unwrap_or("")
             .to_owned(),
     };
+    if headless && seat.is_empty() {
+        return Err("a desktop without a screen needs a seat label: --seat or desktop.nested.targets.headless.seat".into());
+    }
     if !seat.is_empty() && !devices::valid_seat(&seat) {
         return Err(format!(
             "seat {seat:?} must be 1..32 of a-z, 0-9 and '-' (not leading)"
@@ -984,7 +1051,7 @@ fn serve_control(
 // and Hypr3D room integration require the parent compositor API.
 fn parent_signature(target: &str, signature: Option<String>) -> Result<Option<String>, String> {
     let signature = signature.filter(|s| !s.trim().is_empty());
-    if signature.is_none() && !["pip", "window", "side-by-side"].contains(&target) {
+    if signature.is_none() && !["pip", "window", "side-by-side", "headless"].contains(&target) {
         return Err(format!(
             "nested target {target} requires a parent Hyprland compositor"
         ));
@@ -1020,7 +1087,14 @@ pub fn run(root: &Path, dry_run: bool, o: &Options) -> Result<(), String> {
         return Ok(());
     }
     let plan = plan(&data, o)?;
-    let config = project_for(&data, Some(&plan.scale_mode))?;
+    let desk = (plan.target == "headless")
+        .then(|| headless::Desk::from_ssot(&data))
+        .transpose()?;
+    let config = if desk.is_some() {
+        project_headless(&data)?
+    } else {
+        project_for(&data, Some(&plan.scale_mode))?
+    };
     if dry_run {
         print!("{config}");
         return Ok(());
@@ -1045,15 +1119,25 @@ pub fn run(root: &Path, dry_run: bool, o: &Options) -> Result<(), String> {
         return Ok(());
     }
     // Memory admission before anything starts: a nested session must not push the host into the OOM killer.
-    let admission = crate::mem_admit::Policy::from_ssot(&data)?;
+    let mut admission = crate::mem_admit::Policy::from_ssot(&data)?;
+    if let Some(d) = &desk {
+        admission.min_available_mb = d.min_available_mb;
+        admission.wait_timeout_s = 0;
+    }
     crate::mem_admit::admit(
         &admission,
         Path::new("/proc/meminfo"),
         true,
         "nested-session",
     )?;
-    let signature = parent_signature(&plan.target, env::var("HYPRLAND_INSTANCE_SIGNATURE").ok())?;
-    let display = env::var("WAYLAND_DISPLAY").map_err(|_| "parent Wayland display missing")?;
+    // A desktop without a screen has no parent, whatever session this was started from.
+    let inherited = env::var("HYPRLAND_INSTANCE_SIGNATURE").ok();
+    let signature = parent_signature(&plan.target, inherited.filter(|_| desk.is_none()))?;
+    let display = match env::var("WAYLAND_DISPLAY") {
+        _ if desk.is_some() => String::new(),
+        Ok(d) => d,
+        Err(_) => return Err("parent Wayland display missing".into()),
+    };
     let display = if Path::new(&display).is_absolute() {
         PathBuf::from(display)
     } else {
@@ -1100,7 +1184,15 @@ pub fn run(root: &Path, dry_run: bool, o: &Options) -> Result<(), String> {
         policy.exclusive,
         json!({"state":"starting","target":plan.target,"user":plan.user,"parent_runtime":parent,"parent_instance":signature}),
     )?;
-    let (runtime, link) = session_runtime(&parent, me);
+    let (runtime, link) = match &desk {
+        // One name per seat, so a remote server knows the desktop's sockets before it runs. The claim above is the only
+        // holder of the seat: what is still there was left by one that crashed.
+        Some(_) => (headless::runtime(&parent, &plan.seat), None),
+        None => session_runtime(&parent, me),
+    };
+    if desk.is_some() {
+        headless::clear(&runtime)?;
+    }
     fs::create_dir(&runtime).map_err(|e| e.to_string())?;
     let mut owned = OwnedDir(runtime, None);
     devices::set_mode(&owned.0, 0o700).map_err(|e| e.to_string())?;
@@ -1215,7 +1307,12 @@ pub fn run(root: &Path, dry_run: bool, o: &Options) -> Result<(), String> {
     // Aquamarine's Wayland backend opens the linux-dmabuf main device the parent announces. For a chosen node the
     // compositor reaches the parent through a proxy that announces that node (and LINEAR-only formats, the layout both
     // GPUs share); its shell and clients then follow the nested compositor's own main device.
+    let without_screen = match &desk {
+        Some(_) => Some(headless::Running::start(&owned.0, &render, &gpus, (number(n, "width")? as u32, number(n, "height")? as u32))?),
+        None => None,
+    };
     let parent_display = match render.rdev() {
+        _ if desk.is_some() => owned.0.join("parent-wayland"),
         Some(rdev) => {
             let sock = owned.0.join("parent-wayland");
             render_proxy(&sock, &display, rdev)?;
@@ -1248,10 +1345,26 @@ pub fn run(root: &Path, dry_run: bool, o: &Options) -> Result<(), String> {
     {
         return Err(format!("desktop.nested.compositor {compositor} must be an absolute path to a compositor binary"));
     }
+    // A desktop without a screen is a whole desktop: sudo, the lock screen and containers need programs that may gain
+    // privileges, which a sandbox forbids. It opens no input device and its runtime, bus and display are its own.
+    let program = |name: &str| {
+        if desk.is_some() {
+            let mut c = Command::new("setpriv");
+            c.args(["--pdeathsig", "TERM", "--", name]);
+            c
+        } else {
+            let mut c = Command::new("bwrap");
+            c.args(&sandbox).args(["--", name]);
+            c
+        }
+    };
+    let own_env = desk
+        .as_ref()
+        .map(|d| d.env(&owned.0, &plan.seat))
+        .unwrap_or_default();
     let mut child = spawn_sandboxed(&owned.0.join("desktop.log"), || {
-        let mut c = Command::new("bwrap");
-        c.args(&sandbox)
-            .args(["--", compositor, "--config"])
+        let mut c = program(compositor);
+        c.arg("--config")
             .arg(&path)
             .envs(identity)
             .env("MIOS_USER_TOML", &user)
@@ -1268,12 +1381,15 @@ pub fn run(root: &Path, dry_run: bool, o: &Options) -> Result<(), String> {
             c.env_remove(k);
         }
         c.envs(render_env.iter().map(|(k, v)| (k, v)));
+        c.envs(own_env.iter().map(|(k, v)| (k, v)));
         c
     })?;
     let mut shell_child = None;
     let result = (|| {
         let mut selected = None;
-        for _ in 0..150 {
+        // A busy machine takes its time; a compositor that ended is noticed at once.
+        let end = Instant::now() + Duration::from_secs(45);
+        while Instant::now() < end {
             if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
                 return Err(format!(
                     "nested compositor exited {status}; inspect {}",
@@ -1301,20 +1417,21 @@ pub fn run(root: &Path, dry_run: bool, o: &Options) -> Result<(), String> {
         } else {
             pid
         };
-        let shell_path = n["shell_entry"]
-            .as_str()
-            .ok_or("nested shell entry missing")?;
+        let shell_path = match &desk {
+            Some(d) => d.shell_entry.as_str(),
+            None => n["shell_entry"]
+                .as_str()
+                .ok_or("nested shell entry missing")?,
+        };
         let (isig, iwl) = (
             inst["instance"]
                 .as_str()
                 .ok_or("nested signature missing")?,
             inst["wl_socket"].as_str().ok_or("nested display missing")?,
         );
-        shell_child = Some(spawn_sandboxed(&owned.0.join("shell.log"), || {
-            let mut c = Command::new("bwrap");
-            c.args(&sandbox)
-                .args(["--", "quickshell", "--no-duplicate", "--path", shell_path])
-                .envs(identity)
+        // The session's own names for its display, for everything that starts from here on.
+        let session_env = |c: &mut Command| {
+            c.envs(identity)
                 .env("MIOS_USER_TOML", &user)
                 .env("MIOS_USER_TOML_D", &fragments)
                 .env("XDG_RUNTIME_DIR", &owned.0)
@@ -1333,6 +1450,32 @@ pub fn run(root: &Path, dry_run: bool, o: &Options) -> Result<(), String> {
                 c.env_remove(k);
             }
             c.envs(render_env.iter().map(|(k, v)| (k, v)));
+            c.envs(own_env.iter().map(|(k, v)| (k, v)));
+        };
+        if let (Some(d), Some(r)) = (&desk, &without_screen) {
+            // A starting compositor answers late on a busy machine; a second request for the same name is refused.
+            let end = Instant::now() + Duration::from_secs(30);
+            // A display without a size is one the graphics device cannot draw (a device without dumb buffers or a GPU).
+            let drawn = |m: String| {
+                serde_json::from_str::<Json>(&m).is_ok_and(|m| {
+                    let has = |m: &Json| m["name"] == *d.output && m["width"].as_u64() > Some(0);
+                    m.as_array().is_some_and(|m| m.iter().any(has))
+                })
+            };
+            while !ipc(&owned.0, isig, "j/monitors").is_ok_and(drawn) {
+                if Instant::now() > end {
+                    return Err(format!("{} shows nothing: this machine's graphics device cannot draw a desktop", d.output));
+                }
+                let _ = ipc(&owned.0, isig, &format!("output create headless {}", d.output));
+                thread::sleep(Duration::from_millis(100));
+            }
+            eval(&owned.0, isig, "hl.monitor({output='WAYLAND-1',disabled=true})")?;
+            r.programs(d, &owned.0, &session_env)?;
+        }
+        shell_child = Some(spawn_sandboxed(&owned.0.join("shell.log"), || {
+            let mut c = program("quickshell");
+            c.args(["--no-duplicate", "--path", shell_path]);
+            session_env(&mut c);
             c
         })?);
 
@@ -1561,9 +1704,34 @@ pub fn run(root: &Path, dry_run: bool, o: &Options) -> Result<(), String> {
                 let _ = child.wait();
                 return Ok(());
             }
+            if let (Some(d), Some(r)) = (&desk, &without_screen) {
+                let sig = inst["instance"].as_str().unwrap_or_default();
+                let show = |on: bool| {
+                    let state = if on { "on" } else { "off" };
+                    if let Err(e) = eval(&owned.0, sig, &format!("hl.dispatch(hl.dsp.dpms({{action='{state}'}}))")) {
+                        eprintln!("[mios-desktop] display {state}: {e}");
+                    }
+                };
+                let busy = || ipc(&owned.0, sig, "j/clients").is_ok_and(|t| t.trim() != "[]");
+                if let Some(why) = r.watch(d, show, busy) {
+                    eprintln!("[mios-desktop] {why}");
+                    // A compositor that exits by itself removes its X11 sockets and lock.
+                    let _ = eval(&owned.0, sig, "hl.dispatch(hl.dsp.exit())");
+                    let end = Instant::now() + Duration::from_secs(5);
+                    while Instant::now() < end && matches!(child.try_wait(), Ok(None)) {
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Ok(());
+                }
+            }
             thread::sleep(Duration::from_millis(50));
         }
     })();
+    if let Some(r) = &without_screen {
+        r.stop();
+    }
     let _ = Command::new("tmux")
         .args(["-L", socket_name, "kill-server"])
         .env("TMUX_TMPDIR", &tmux_root)

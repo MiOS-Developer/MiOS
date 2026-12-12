@@ -1,7 +1,7 @@
-// AI-hint: [remote.sessions] + [remote.transports] + [remote.vnc] consumer: the desktop session type -> remote transport map with per-host availability and how a client reaches the host on the tailnet (`transports`; a WSL guest: its Windows host's address), the VNC transport into the operator's LIVE MiOS (Hyprland) session -- wayvnc on a dedicated HEADLESS-* output so it works without a physical display, PAM auth inside VeNCrypt X.509 TLS with a host certificate generated on first start (`vnc-enabled`, `vnc-config`, `vnc-serve`, `vnc-stop`) -- and its tailnet-only firewalld allowance (`firewall`).
-// AI-related: tools/native/mios-service-core/src/remote_avail.rs, tools/native/mios-service-core/src/tailnet.rs, usr/share/mios/mios.toml [remote.vnc], usr/lib/systemd/user/mios-vnc.service, usr/lib/systemd/system/mios-vnc-firewall.service, usr/lib/pam.d/wayvnc, usr/libexec/mios/mios-rdp, tests/test-remote-desktop.py, usr/share/doc/mios/remote-desktop.md
-// AI-functions: Vnc, wayvnc_config, wayvnc_argv, HostFacts, sessions_report, Firewall, firewall_apply, run
-//! `mios-gen remote-desktop transports|vnc-enabled|vnc-config|vnc-serve|vnc-stop|firewall`.
+// AI-hint: [remote.sessions] + [remote.transports] + [remote.vnc] consumer: the desktop session type -> remote transport map with per-host availability and how a client reaches the host on the tailnet (`transports`; a WSL guest: its Windows host's address), the VNC transport -- wayvnc attached per connection to the person's own desktop without a screen (nested_headless.rs) or, on [ports].vnc_live, to the live one, PAM auth inside VeNCrypt X.509 TLS with a host certificate generated on first start (`vnc-enabled`, `vnc-config`, `vnc-serve`) -- and its tailnet-only firewalld allowance (`firewall`).
+// AI-related: tools/native/mios-gen/src/nested_headless.rs, tools/native/mios-service-core/src/remote_avail.rs, tools/native/mios-service-core/src/tailnet.rs, usr/share/mios/mios.toml [remote.vnc], usr/lib/systemd/user/mios-vnc.service, usr/lib/systemd/system/mios-vnc-firewall.service, usr/lib/pam.d/wayvnc, usr/libexec/mios/mios-rdp, tests/test-remote-desktop.py, usr/share/doc/mios/remote-desktop.md
+// AI-functions: Vnc, wayvnc_config, wayvnc_argv, HostFacts, attach, sessions_report, Firewall, firewall_apply, run
+//! `mios-gen remote-desktop transports|vnc-enabled|vnc-config|vnc-serve|session|firewall`.
 //!
 //! GNOME Remote Desktop cannot drive Hyprland, so the MiOS session's own transports are the
 //! wlroots-protocol ones: RDP through [remote.rdp] (xrdp or the native server, both over wayvnc
@@ -31,7 +31,9 @@ pub const PAM_SERVICE: &str = "wayvnc";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
-    Virtual,
+    /// The person's own desktop without a screen ([desktop.nested.targets.headless]).
+    Own,
+    /// An output of the live session.
     Mirror,
 }
 
@@ -42,14 +44,11 @@ pub struct Vnc {
     pub enabled: bool,
     pub operator_uid: u32,
     pub mode: Mode,
-    pub virtual_output: String,
-    pub virtual_mode: String,
-    pub virtual_position: String,
-    pub virtual_workspace: String,
     pub output: String,
-    pub keep_virtual_output: bool,
+    pub share_live: bool,
     pub listen_address: String,
     pub port: u16,
+    pub live_port: u16,
     pub max_fps: u32,
     pub keyboard_layout: String,
     pub capture_dmabuf: bool,
@@ -110,36 +109,6 @@ fn strs(t: &Value, key: &str, ctx: &str) -> Result<Vec<String>, String> {
     }
 }
 
-/// `WxH` or `WxH@Hz`, 64..8192 per side, 1..240 Hz.
-pub fn valid_mode(v: &str) -> bool {
-    let (dims, hz) = match v.split_once('@') {
-        Some((d, h)) => (d, Some(h)),
-        None => (v, None),
-    };
-    let ok_dims = dims.split_once('x').is_some_and(|(w, h)| {
-        [w, h].iter().all(|n| {
-            !n.is_empty()
-                && n.bytes().all(|c| c.is_ascii_digit())
-                && n.parse::<u32>().is_ok_and(|n| (64..=8192).contains(&n))
-        })
-    });
-    let ok_hz = hz.is_none_or(|h| {
-        h.parse::<f64>().is_ok_and(|f| (1.0..=240.0).contains(&f))
-            && h.bytes().all(|c| c.is_ascii_digit() || c == b'.')
-    });
-    ok_dims && ok_hz
-}
-
-fn valid_position(v: &str) -> bool {
-    v == "auto"
-        || v.split_once('x').is_some_and(|(x, y)| {
-            [x, y].iter().all(|n| {
-                let d = n.strip_prefix('-').unwrap_or(*n);
-                !d.is_empty() && d.len() <= 6 && d.bytes().all(|c| c.is_ascii_digit())
-            })
-        })
-}
-
 /// `addr/prefix` with a prefix inside the family's width.
 pub fn valid_cidr(v: &str) -> bool {
     v.split_once('/')
@@ -162,26 +131,26 @@ impl Vnc {
         let rdp = table(data, &["remote", "rdp"])
             .ok_or("[remote.rdp] missing (it holds the tailnet definition)")?;
         // The VNC listener binds [ports].vnc (port_of applies the stack shift).
-        data.get("ports")
-            .and_then(|p| p.get("vnc"))
-            .ok_or("[ports].vnc missing")?;
+        for k in ["vnc", "vnc_live"] {
+            data.get("ports")
+                .and_then(|p| p.get(k))
+                .ok_or(format!("[ports].{k} missing"))?;
+        }
         let mode = match s(t, "mode", ctx)?.as_str() {
-            "virtual" => Mode::Virtual,
+            // "virtual" (a second display in the live session) is the old name of what "own" now does.
+            "own" | "virtual" => Mode::Own,
             "mirror" => Mode::Mirror,
-            other => return Err(format!("[{ctx}].mode {other:?} (virtual|mirror)")),
+            other => return Err(format!("[{ctx}].mode {other:?} (own|mirror)")),
         };
         let v = Self {
             enabled: b(t, "enabled", ctx)?,
             operator_uid: int(t, "operator_uid", ctx, 1, 4_294_967_294)? as u32,
             mode,
-            virtual_output: s(t, "virtual_output", ctx)?,
-            virtual_mode: s(t, "virtual_mode", ctx)?,
-            virtual_position: s(t, "virtual_position", ctx)?,
-            virtual_workspace: s(t, "virtual_workspace", ctx)?,
             output: s(t, "output", ctx)?,
-            keep_virtual_output: b(t, "keep_virtual_output", ctx)?,
+            share_live: b(t, "share_live", ctx)?,
             listen_address: s(t, "listen_address", ctx)?,
             port: port_of(data, "vnc")?,
+            live_port: port_of(data, "vnc_live")?,
             max_fps: int(t, "max_fps", ctx, 1, 240)? as u32,
             keyboard_layout: s(t, "keyboard_layout", ctx)?,
             capture_dmabuf: b(t, "capture_dmabuf", ctx)?,
@@ -209,30 +178,6 @@ impl Vnc {
 
     fn validate(&self) -> Result<(), String> {
         let ctx = "remote.vnc";
-        if !self.virtual_output.starts_with("HEADLESS-") || !plain_name(&self.virtual_output) {
-            return Err(format!(
-                "[{ctx}].virtual_output {:?} must be a plain HEADLESS-* name (Hyprland creates only headless outputs on demand)",
-                self.virtual_output
-            ));
-        }
-        if !valid_mode(&self.virtual_mode) {
-            return Err(format!(
-                "[{ctx}].virtual_mode {:?} (WxH or WxH@Hz)",
-                self.virtual_mode
-            ));
-        }
-        if !valid_position(&self.virtual_position) {
-            return Err(format!(
-                "[{ctx}].virtual_position {:?} (auto or XxY)",
-                self.virtual_position
-            ));
-        }
-        if !self.virtual_workspace.is_empty() && !plain_name(&self.virtual_workspace) {
-            return Err(format!(
-                "[{ctx}].virtual_workspace {:?} is not a plain name",
-                self.virtual_workspace
-            ));
-        }
         if !self.output.is_empty() && !plain_name(&self.output) {
             return Err(format!(
                 "[{ctx}].output {:?} is not a plain output name",
@@ -355,10 +300,10 @@ impl Paths {
     }
 }
 
-/// wayvnc config: authenticated listener on [remote.vnc].listen_address:[ports].vnc. enable_auth
+/// wayvnc config: authenticated listener on [remote.vnc].listen_address and `port`. enable_auth
 /// and enable_pam are unconditional and the X.509 pair is always given, so the only security type
 /// offered is VeNCrypt X509Plain (TLS, then the PAM-checked username/password) -- never None.
-pub fn wayvnc_config(v: &Vnc, p: &Paths) -> String {
+pub fn wayvnc_config(v: &Vnc, p: &Paths, port: u16) -> String {
     format!(
         "# Rendered by mios-gen remote-desktop from /usr/share/mios/mios.toml [remote.vnc] -- do not edit.\n\
          address={}\n\
@@ -369,31 +314,32 @@ pub fn wayvnc_config(v: &Vnc, p: &Paths) -> String {
          certificate_file={}\n\
          private_key_file={}\n",
         v.listen_address,
-        v.port,
+        port,
         p.cert().display(),
         p.key().display()
     )
 }
 
-/// wayvnc argv for one output. --disable-resizing: a wlr-output-management resize re-lists
-/// every head and Hyprland then replaced the physical monitor's rule ([remote.rdp] notes).
-pub fn wayvnc_argv(v: &Vnc, binary: &Path, p: &Paths, output: &str) -> Vec<String> {
+/// wayvnc argv. It starts detached (-D): a signed-in client is what attaches it to a desktop. The live screen is never
+/// resized (-R): a wlr-output-management resize re-lists every head and Hyprland then replaced the physical monitor's rule.
+pub fn wayvnc_argv(v: &Vnc, binary: &Path, p: &Paths, live: bool) -> Vec<String> {
     let mut a = vec![
         binary.display().to_string(),
+        "-D".into(),
         "-C".into(),
         p.config().display().to_string(),
         "-S".into(),
         p.control().display().to_string(),
-        "-o".into(),
-        output.into(),
         "-f".into(),
         v.max_fps.to_string(),
         "-k".into(),
         v.keyboard_layout.clone(),
-        "-R".into(),
         "-L".into(),
         "info".into(),
     ];
+    if live {
+        a.push("-R".into());
+    }
     if v.capture_dmabuf {
         a.push("-g".into());
     }
@@ -408,40 +354,13 @@ pub fn wayvnc_argv_for(
     host: &HostFacts,
     binary: &Path,
     p: &Paths,
-    output: &str,
+    live: bool,
 ) -> Vec<String> {
-    let mut a = wayvnc_argv(v, binary, p, output);
+    let mut a = wayvnc_argv(v, binary, p, live);
     if host.wsl {
         a.retain(|x| x != "-g");
     }
     a
-}
-
-fn lua_str(v: &str) -> String {
-    format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""))
-}
-
-/// hyprctl Lua for the virtual output's monitor rule and (optional) default workspace.
-pub fn virtual_output_lua(v: &Vnc) -> Vec<String> {
-    let mut out = vec![format!(
-        "hl.monitor({{output = {}, mode = {}, position = {}, scale = 1}})",
-        lua_str(&v.virtual_output),
-        lua_str(&v.virtual_mode),
-        lua_str(&v.virtual_position)
-    )];
-    if !v.virtual_workspace.is_empty() {
-        let sel = if v.virtual_workspace.bytes().all(|c| c.is_ascii_digit()) {
-            v.virtual_workspace.clone()
-        } else {
-            format!("name:{}", v.virtual_workspace)
-        };
-        out.push(format!(
-            "hl.workspace_rule({{workspace = {}, monitor = {}, default = true}})",
-            lua_str(&sel),
-            lua_str(&v.virtual_output)
-        ));
-    }
-    out
 }
 
 // ------------------------------------------------------------------ host facts + session map
@@ -546,7 +465,10 @@ pub fn firewall_apply(
     if fw.query(&a(&["--state"])).is_none() {
         return Ok(vec!["firewalld not running; nothing to reconcile".into()]);
     }
-    let port = format!("{}/tcp", v.port);
+    let mut ports = vec![format!("{}/tcp", v.port)];
+    if v.share_live {
+        ports.push(format!("{}/tcp", v.live_port));
+    }
     let services = fw
         .query(&a(&["--permanent", "--get-services"]))
         .unwrap_or_default();
@@ -558,18 +480,20 @@ pub fn firewall_apply(
     fw.apply(&a(&[
         "--permanent",
         &svc,
-        "--set-description=VNC into the MiOS live desktop (wayvnc, [remote.vnc])",
+        "--set-description=VNC into the MiOS desktop (wayvnc, [remote.vnc])",
     ]));
     for p in fw
         .query(&a(&["--permanent", &svc, "--get-ports"]))
         .unwrap_or_default()
         .split_whitespace()
     {
-        if p != port {
+        if !ports.iter().any(|x| x == p) {
             fw.apply(&a(&["--permanent", &svc, &format!("--remove-port={p}")]));
         }
     }
-    fw.apply(&a(&["--permanent", &svc, &format!("--add-port={port}")]));
+    for p in &ports {
+        fw.apply(&a(&["--permanent", &svc, &format!("--add-port={p}")]));
+    }
 
     let zones = fw
         .query(&a(&["--permanent", "--get-zones"]))
@@ -590,15 +514,13 @@ pub fn firewall_apply(
                 &format!("--remove-service={FW_SERVICE}"),
             ]));
         }
-        if fw
-            .query(&a(&["--permanent", &zone, &format!("--query-port={port}")]))
-            .is_some()
-        {
-            fw.apply(&a(&[
-                "--permanent",
-                &zone,
-                &format!("--remove-port={port}"),
-            ]));
+        for port in [v.port, v.live_port].map(|p| format!("{p}/tcp")) {
+            if fw
+                .query(&a(&["--permanent", &zone, &format!("--query-port={port}")]))
+                .is_some()
+            {
+                fw.apply(&a(&["--permanent", &zone, &format!("--remove-port={port}")]));
+            }
         }
         let rules = fw
             .query(&a(&["--permanent", &zone, "--list-rich-rules"]))
@@ -794,11 +716,12 @@ fn write_private(path: &Path, text: &str) -> Result<(), String> {
 
 fn default_paths(
     v: &Vnc,
+    live: bool,
     runtime: Option<PathBuf>,
     state: Option<PathBuf>,
 ) -> Result<Paths, String> {
     let runtime = runtime
-        .or_else(|| std::env::var_os("XDG_RUNTIME_DIR").map(|r| PathBuf::from(r).join("mios-vnc")))
+        .or_else(|| std::env::var_os("XDG_RUNTIME_DIR").map(|r| PathBuf::from(r).join(if live { "mios-vnc-live" } else { "mios-vnc" })))
         .ok_or("XDG_RUNTIME_DIR missing")?;
     let state = match state {
         Some(s) => s,
@@ -851,111 +774,170 @@ fn short_hostname() -> String {
         .unwrap_or_else(|| "mios".into())
 }
 
-/// ExecStart of mios-vnc.service: resolve the live session, create (virtual) or pick (mirror)
-/// the output, generate TLS material once, render the config and exec wayvnc.
+/// What wayvnc shows its clients: the display (and output) it is attached to, held while somebody is connected.
 #[cfg(unix)]
-fn serve(v: &Vnc, root: &Path, paths: &Paths) -> Result<(), String> {
-    use std::os::unix::process::CommandExt;
+struct Shown {
+    display: PathBuf,
+    output: String,
+    _desktop: Option<crate::nested_headless::Session>,
+}
+
+/// The desktop a connection gets: the person's own without a screen, or (`live`) an output of the live session.
+#[cfg(unix)]
+fn shown(v: &Vnc, data: &Value, rt: &Path, live: bool) -> Result<Shown, String> {
+    if !live {
+        let d = crate::nested_headless::Session::open(data, rt)?;
+        return Ok(Shown {
+            display: d.display.clone(),
+            output: d.output.clone(),
+            _desktop: Some(d),
+        });
+    }
+    let (sig, wl) = live_instance(rt, Path::new("/proc")).ok_or("no live Hyprland session")?;
+    let output = if v.output.is_empty() {
+        monitors(&sig, &wl)
+            .iter()
+            .find(|m| m["focused"] == Json::Bool(true))
+            .and_then(|m| m["name"].as_str().map(str::to_owned))
+            .ok_or("no focused output to share")?
+    } else {
+        v.output.clone()
+    };
+    Ok(Shown {
+        display: rt.join(wl),
+        output,
+        _desktop: None,
+    })
+}
+
+/// One wayvnc control command (wayvnc(1), "wayvncctl").
+#[cfg(unix)]
+fn control(socket: &Path, method: &str, params: Json) -> Result<Json, String> {
+    use std::io::Write;
+    let mut c = std::os::unix::net::UnixStream::connect(socket).map_err(|e| e.to_string())?;
+    c.write_all(json!({"method": method, "params": params}).to_string().as_bytes())
+        .map_err(|e| e.to_string())?;
+    let r = serde_json::Deserializer::from_reader(c)
+        .into_iter::<Json>()
+        .next()
+        .ok_or("wayvnc closed its control socket")?
+        .map_err(|e| e.to_string())?;
+    if r["code"] == 0 {
+        Ok(r["data"].clone())
+    } else {
+        Err(format!("wayvnc {method}: {}", r["data"]["error"].as_str().unwrap_or("refused")))
+    }
+}
+
+/// Follow wayvnc's events: the first client that signed in attaches it, the last one leaving detaches it. `open` gives
+/// what to show; a client nothing can be shown to is disconnected.
+#[cfg(unix)]
+fn attach<T>(
+    socket: &Path,
+    open: impl Fn() -> Result<(PathBuf, String, T), String>,
+) -> Result<(), String> {
+    use std::io::Write;
+    let mut events = std::os::unix::net::UnixStream::connect(socket).map_err(|e| e.to_string())?;
+    events
+        .write_all(br#"{"method":"event-receive"}"#)
+        .map_err(|e| e.to_string())?;
+    let mut held: Option<T> = None;
+    for event in serde_json::Deserializer::from_reader(events).into_iter::<Json>() {
+        let event = event.map_err(|e| e.to_string())?;
+        let clients = event["params"]["connection_count"].as_u64();
+        match event["method"].as_str() {
+            Some("client-connected") if held.is_none() => {
+                let r = open().and_then(|(display, output, t)| {
+                    control(socket, "attach", json!({"display": display, "output": output}))?;
+                    eprintln!("[mios-vnc] a client sees {output} of {}", display.display());
+                    Ok(t)
+                });
+                match r {
+                    Ok(t) => held = Some(t),
+                    Err(e) => {
+                        eprintln!("[mios-vnc] nothing to show: {e}");
+                        for c in control(socket, "client-list", json!({}))?.as_array().into_iter().flatten() {
+                            let _ = control(socket, "client-disconnect", json!({"id": c["id"]}));
+                        }
+                    }
+                }
+            }
+            Some("client-disconnected") if clients == Some(0) && held.is_some() => {
+                let _ = control(socket, "detach", json!({}));
+                held = None;
+            }
+            // The desktop ended under its clients; the next connection gets a new one.
+            Some("detached") if held.take().is_some() => {
+                for c in control(socket, "client-list", json!({}))?.as_array().into_iter().flatten() {
+                    let _ = control(socket, "client-disconnect", json!({"id": c["id"]}));
+                }
+            }
+            _ => {}
+        }
+    }
+    Err("wayvnc ended".into())
+}
+
+/// ExecStart of mios-vnc.service and (`live`) mios-vnc-live.service: TLS material once, the rendered config, wayvnc and
+/// what it is attached to.
+#[cfg(unix)]
+fn serve(v: &Vnc, data: &Value, root: &Path, paths: &Paths, live: bool) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt;
     check_enabled(v, root)?;
+    if live && !v.share_live {
+        return Err("[remote.vnc].share_live = false".into());
+    }
     if current_uid() != Some(v.operator_uid) {
         return Err(format!(
-            "not the operator (uid {}); the VNC transport shares only the operator's session",
+            "not the operator (uid {}); the VNC transport serves only the operator's desktops",
             v.operator_uid
         ));
     }
     let rt = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .ok_or("XDG_RUNTIME_DIR missing")?;
-    let (sig, wl) = live_instance(&rt, Path::new("/proc")).ok_or("no live Hyprland session")?;
-    let output = match v.mode {
-        Mode::Virtual => {
-            if !monitors(&sig, &wl)
-                .iter()
-                .any(|m| m["name"] == v.virtual_output.as_str())
-            {
-                for lua in virtual_output_lua(v) {
-                    hyprctl(&sig, &wl, &["eval", &lua])?;
-                }
-                hyprctl(
-                    &sig,
-                    &wl,
-                    &["output", "create", "headless", &v.virtual_output],
-                )?;
-            }
-            let mut seen = false;
-            for _ in 0..30 {
-                if monitors(&sig, &wl)
-                    .iter()
-                    .any(|m| m["name"] == v.virtual_output.as_str())
-                {
-                    seen = true;
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            if !seen {
-                return Err(format!("Hyprland did not create {}", v.virtual_output));
-            }
-            v.virtual_output.clone()
-        }
-        Mode::Mirror => {
-            if v.output.is_empty() {
-                monitors(&sig, &wl)
-                    .iter()
-                    .find(|m| m["focused"] == Json::Bool(true))
-                    .and_then(|m| m["name"].as_str().map(str::to_owned))
-                    .ok_or("no focused output to mirror")?
-            } else {
-                v.output.clone()
-            }
-        }
-    };
+    let host = HostFacts::probe(Path::new("/sys"), Path::new("/proc"));
+    // A WSL guest has no screen: its one MiOS session (mios-wsl-desktop.service) is the desktop without one.
+    let screen = live || v.mode == Mode::Mirror || host.wsl;
     let bin = v.binary(root).ok_or("no wayvnc binary")?;
     ensure_tls(v, paths, &short_hostname())?;
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&paths.runtime)
-            .map_err(|e| format!("{}: {e}", paths.runtime.display()))?;
-    }
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&paths.runtime)
+        .map_err(|e| format!("{}: {e}", paths.runtime.display()))?;
     let _ = fs::remove_file(paths.control());
-    write_private(&paths.config(), &wayvnc_config(v, paths))?;
-    let host = HostFacts::probe(Path::new("/sys"), Path::new("/proc"));
-    let argv = wayvnc_argv_for(v, &host, &bin, paths, &output);
+    let port = if live { v.live_port } else { v.port };
+    write_private(&paths.config(), &wayvnc_config(v, paths, port))?;
+    let argv = wayvnc_argv_for(v, &host, &bin, paths, screen);
+    let mut wayvnc = Command::new("setpriv")
+        .args(["--pdeathsig", "TERM", "--"])
+        .args(&argv)
+        .spawn()
+        .map_err(|e| format!("{}: {e}", argv[0]))?;
+    while std::os::unix::net::UnixStream::connect(paths.control()).is_err() {
+        if let Some(s) = wayvnc.try_wait().map_err(|e| e.to_string())? {
+            return Err(format!("wayvnc ended: {s}"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     eprintln!(
-        "[mios-vnc] wayvnc on {}:{} (output {output}, PAM over TLS) in {wl} ({sig})",
-        v.listen_address, v.port
+        "[mios-vnc] listening on {}:{port} (PAM over TLS), {}",
+        v.listen_address,
+        if screen { "the live screen" } else { "a desktop without a screen" }
     );
-    let err = Command::new(&argv[0])
-        .args(&argv[1..])
-        .env("HYPRLAND_INSTANCE_SIGNATURE", &sig)
-        .env("WAYLAND_DISPLAY", &wl)
-        .exec();
-    Err(format!("exec {}: {err}", argv[0]))
+    let r = attach(&paths.control(), || {
+        let s = shown(v, data, &rt, screen)?;
+        Ok((s.display.clone(), s.output.clone(), s))
+    });
+    let _ = wayvnc.kill();
+    let _ = wayvnc.wait();
+    r
 }
 
 #[cfg(not(unix))]
-fn serve(_v: &Vnc, _root: &Path, _paths: &Paths) -> Result<(), String> {
+fn serve(_v: &Vnc, _data: &Value, _root: &Path, _paths: &Paths, _live: bool) -> Result<(), String> {
     Err("vnc-serve runs only on Linux".into())
-}
-
-/// ExecStopPost: remove the virtual output unless keep_virtual_output (never fails the stop).
-fn stop(v: &Vnc) -> String {
-    if v.mode != Mode::Virtual || v.keep_virtual_output {
-        return "virtual output kept".into();
-    }
-    let Some(rt) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) else {
-        return "XDG_RUNTIME_DIR missing".into();
-    };
-    match live_instance(&rt, Path::new("/proc")) {
-        Some((sig, wl)) => match hyprctl(&sig, &wl, &["output", "remove", &v.virtual_output]) {
-            Ok(_) => format!("removed {}", v.virtual_output),
-            Err(e) => e,
-        },
-        None => "no live Hyprland session".into(),
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1010,38 +992,37 @@ pub fn run(
         }
         "vnc-enabled" => {
             let v = Vnc::from_ssot(&data)?;
+            #[cfg(unix)]
+            if current_uid() != Some(v.operator_uid) {
+                return Err(format!("not the operator (uid {})", v.operator_uid));
+            }
+            if session == Some("live") && !v.share_live {
+                return Err("[remote.vnc].share_live = false; the live screen is not shared".into());
+            }
             eprintln!("[mios-vnc] {}", check_enabled(&v, root)?);
             Ok(())
         }
         "vnc-config" => {
             // Read-only: the rendered config and argv as JSON; creates no file and no output.
             let v = Vnc::from_ssot(&data)?;
-            let paths = default_paths(&v, runtime_dir, state_dir)?;
+            let paths = default_paths(&v, false, runtime_dir, state_dir)?;
             // None installed: show the last candidate (the distro package's path).
             let bin = v.binary(root).unwrap_or_else(|| {
                 PathBuf::from(v.wayvnc_candidates.last().cloned().unwrap_or_default())
             });
-            let (mode, output, lua) = match v.mode {
-                Mode::Virtual => ("virtual", v.virtual_output.clone(), virtual_output_lua(&v)),
-                Mode::Mirror => ("mirror", v.output.clone(), Vec::new()),
-            };
-            let target = if output.is_empty() {
-                "<focused>"
-            } else {
-                output.as_str()
-            };
-            let argv = wayvnc_argv_for(&v, &HostFacts::probe(&sys, &proc_), &bin, &paths, target);
+            let host = HostFacts::probe(&sys, &proc_);
+            let live = v.mode == Mode::Mirror || host.wsl;
+            let argv = wayvnc_argv_for(&v, &host, &bin, &paths, live);
             let doc = json!({
                 "object": "mios.remote_vnc_config",
                 "enabled": v.enabled,
                 "port": v.port,
                 "listen_address": v.listen_address,
-                "mode": mode,
-                "output": output,
+                "mode": if live { "mirror" } else { "own" },
+                "live_port": v.share_live.then_some(v.live_port),
                 "config_path": paths.config(),
-                "config": wayvnc_config(&v, &paths),
+                "config": wayvnc_config(&v, &paths, v.port),
                 "argv": argv,
-                "hyprland_lua": lua,
                 "tls": {"certificate_file": paths.cert(), "private_key_file": paths.key()},
                 "pam_service": PAM_SERVICE,
             });
@@ -1053,12 +1034,25 @@ pub fn run(
         }
         "vnc-serve" => {
             let v = Vnc::from_ssot(&data)?;
-            let paths = default_paths(&v, runtime_dir, state_dir)?;
-            serve(&v, root, &paths)
+            let live = session == Some("live");
+            let paths = default_paths(&v, live, runtime_dir, state_dir)?;
+            serve(&v, &data, root, &paths, live)
         }
-        "vnc-stop" => {
-            let v = Vnc::from_ssot(&data)?;
-            eprintln!("[mios-vnc] {}", stop(&v));
+        #[cfg(unix)]
+        "session" => {
+            // The person's desktop for remote connections, started when none runs: where a server finds it.
+            let rt = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR missing")?;
+            let s = crate::nested_headless::Session::open(&data, Path::new(&rt))?;
+            println!("{}", json!({"runtime": s.runtime, "instance": s.instance, "display": s.display, "output": s.output}));
+            Ok(())
+        }
+        "session-path" => {
+            // Where that desktop is or will be, and its output; starts nothing.
+            let rt = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR missing")?;
+            let t = crate::nested_session::headless_table(&data["desktop"]["nested"])?;
+            let k = "desktop.nested.targets.headless";
+            let dir = crate::nested_headless::runtime(Path::new(&rt), &s(t, "seat", k)?);
+            println!("{} {}", dir.display(), s(t, "output", k)?);
             Ok(())
         }
         "firewall" => {
@@ -1084,7 +1078,7 @@ pub fn run(
             Ok(())
         }
         other => Err(format!(
-            "unknown action {other:?} (transports, vnc-enabled, vnc-config, vnc-serve, vnc-stop, firewall)"
+            "unknown action {other:?} (transports, vnc-enabled, vnc-config, vnc-serve, session, session-path, firewall)"
         )),
     }
 }
@@ -1098,6 +1092,7 @@ mod tests {
 [ports]
 rdp = 8300
 vnc = 8340
+vnc_live = 8360
 ssh = 8100
 ttyd_bash = 8310
 [remote.rdp]
@@ -1108,13 +1103,9 @@ lan_cidrs = ["192.168.0.0/16"]
 [remote.vnc]
 enabled = true
 operator_uid = 1000
-mode = "virtual"
-virtual_output = "HEADLESS-MIOS-VNC"
-virtual_mode = "1920x1080@60"
-virtual_position = "auto"
-virtual_workspace = "vnc"
+mode = "own"
 output = ""
-keep_virtual_output = false
+share_live = true
 listen_address = "::"
 max_fps = 60
 keyboard_layout = "us"
@@ -1205,7 +1196,7 @@ provided_by = ""
             runtime: "/run/user/1000/mios-vnc".into(),
             state: "/home/u/.local/state/mios/vnc".into(),
         };
-        let c = wayvnc_config(&v, &p);
+        let c = wayvnc_config(&v, &p, v.port);
         for line in [
             "address=::",
             "port=8340",
@@ -1219,36 +1210,33 @@ provided_by = ""
         }
         // Negative: no key that loads RSA-AES (the shipped wayvnc refuses every RSA key and exits).
         assert!(!c.contains("rsa_private_key_file"), "{c}");
-        let argv = wayvnc_argv(
-            &v,
-            Path::new("/usr/libexec/mios/wayvnc/wayvnc"),
-            &p,
-            "HEADLESS-MIOS-VNC",
-        );
+        let bin = Path::new("/usr/libexec/mios/wayvnc/wayvnc");
+        let argv = wayvnc_argv(&v, bin, &p, false);
+        // It shows nothing until somebody signed in, and its own desktop follows the client's size.
         assert_eq!(
-            &argv[..7],
+            &argv[..6],
             &[
                 "/usr/libexec/mios/wayvnc/wayvnc",
+                "-D",
                 "-C",
                 "/run/user/1000/mios-vnc/wayvnc.config",
                 "-S",
                 "/run/user/1000/mios-vnc/control.sock",
-                "-o",
-                "HEADLESS-MIOS-VNC"
             ]
         );
-        assert!(argv.contains(&"-R".to_owned()) && argv.contains(&"-g".to_owned()));
+        assert!(!argv.contains(&"-R".to_owned()) && argv.contains(&"-g".to_owned()));
+        // Negative: a client never resizes the live screen.
+        assert!(wayvnc_argv(&v, bin, &p, true).contains(&"-R".to_owned()));
         // The positional listen address is never passed: the authenticated config owns address+port.
         assert!(!argv.iter().any(|a| a == "::" || a == "0.0.0.0"));
         // A WSL guest (vkms, software rendering) captures into shared memory; a Blade keeps -g.
-        let bin = Path::new("/usr/libexec/mios/wayvnc/wayvnc");
         let wsl = HostFacts::assumed("wsl").unwrap();
         let blade = HostFacts::assumed("none").unwrap();
-        let on_wsl = wayvnc_argv_for(&v, &wsl, bin, &p, "HEADLESS-MIOS-VNC");
+        let on_wsl = wayvnc_argv_for(&v, &wsl, bin, &p, false);
         assert!(!on_wsl.contains(&"-g".to_owned()), "{on_wsl:?}");
         assert_eq!(on_wsl.len() + 1, argv.len());
         assert_eq!(
-            wayvnc_argv_for(&v, &blade, bin, &p, "HEADLESS-MIOS-VNC"),
+            wayvnc_argv_for(&v, &blade, bin, &p, false),
             argv
         );
     }
@@ -1268,14 +1256,7 @@ provided_by = ""
         for (k, val) in [
             ("auth", Value::String("none".into())),
             ("auth", Value::String("password".into())),
-            ("virtual_output", Value::String("HDMI-A-1".into())),
-            (
-                "virtual_output",
-                Value::String("HEADLESS-X\"); os.exit(".into()),
-            ),
-            ("virtual_mode", Value::String("1920x1080@999".into())),
-            ("virtual_mode", Value::String("big".into())),
-            ("virtual_position", Value::String("1x".into())),
+            ("output", Value::String("DP-1\"); os.exit(".into())),
             ("listen_address", Value::String("tailnet".into())),
             ("keyboard_layout", Value::String("us;rm".into())),
             ("cert_dir", Value::String("../etc".into())),
@@ -1300,18 +1281,63 @@ provided_by = ""
         );
     }
 
+    /// The first client that signed in gets a desktop, the last one leaving gives it back, and a client nothing can be
+    /// shown to is disconnected (a stub of wayvnc's control socket; events are dropped from it as wayvnc sends them).
+    #[cfg(unix)]
     #[test]
-    fn virtual_output_lua_quotes_and_names_the_workspace() {
-        let v = Vnc::from_ssot(&data()).unwrap();
-        assert_eq!(virtual_output_lua(&v), vec![
-            "hl.monitor({output = \"HEADLESS-MIOS-VNC\", mode = \"1920x1080@60\", position = \"auto\", scale = 1})".to_owned(),
-            "hl.workspace_rule({workspace = \"name:vnc\", monitor = \"HEADLESS-MIOS-VNC\", default = true})".to_owned(),
-        ]);
-        let none = vnc_with(|t| {
-            t.insert("virtual_workspace".into(), Value::String(String::new()));
-        })
-        .unwrap();
-        assert_eq!(virtual_output_lua(&none).len(), 1);
+    fn a_signed_in_client_attaches_and_the_last_one_detaches() {
+        use std::io::{Read, Write};
+        use std::sync::{Arc, Mutex};
+        let d = tempfile::tempdir().unwrap();
+        let sock = d.path().join("ctl");
+        let l = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let log = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = log.clone();
+        let server = std::thread::spawn(move || {
+            let (mut events, _) = l.accept().unwrap();
+            let mut b = [0u8; 256];
+            assert!(events.read(&mut b).unwrap() > 0);
+            let ev = |e: &mut std::os::unix::net::UnixStream, m: &str, n: u32| {
+                let t = json!({"method": m, "params": {"id": "1", "connection_count": n}});
+                e.write_all(t.to_string().as_bytes()).unwrap();
+            };
+            let mut answer = |l: &std::os::unix::net::UnixListener, data: Json| {
+                let (mut c, _) = l.accept().unwrap();
+                let n = c.read(&mut b).unwrap();
+                let q: Json = serde_json::from_slice(&b[..n]).unwrap();
+                seen.lock().unwrap().push(format!("{} {}", q["method"].as_str().unwrap(), q["params"]["output"]));
+                c.write_all(json!({"code": 0, "data": data}).to_string().as_bytes()).unwrap();
+            };
+            ev(&mut events, "client-connected", 1);
+            answer(&l, json!({}));
+            ev(&mut events, "client-connected", 2);
+            ev(&mut events, "client-disconnected", 1);
+            ev(&mut events, "client-disconnected", 0);
+            answer(&l, json!({}));
+            ev(&mut events, "client-connected", 1);
+            answer(&l, json!([{"id": "7"}]));
+            answer(&l, json!({}));
+        });
+        let opened = std::cell::Cell::new(0);
+        let r = attach(&sock, || {
+            opened.set(opened.get() + 1);
+            if opened.get() == 1 {
+                Ok(("/run/x/wayland-1".into(), "HEADLESS-MIOS".into(), ()))
+            } else {
+                Err("no memory".into())
+            }
+        });
+        server.join().unwrap();
+        assert_eq!(r, Err("wayvnc ended".into()));
+        assert_eq!(
+            *log.lock().unwrap(),
+            [
+                "attach \"HEADLESS-MIOS\"",
+                "detach null",
+                "client-list null",
+                "client-disconnect null"
+            ]
+        );
     }
 
     fn host(wsl: bool, kms: bool, render: bool) -> HostFacts {
