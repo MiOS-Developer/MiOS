@@ -368,9 +368,24 @@ class Binary(unittest.TestCase):
         self.assertEqual([a["address"] for a in doc["sessions"]["overlay"]["attached"]], ["0x2"], "the primary can still resume")
         self.assertEqual([a["address"] for a in doc["sessions"]["overlay-0000beef"]["attached"]], ["0x3"])
         self.assertIn("kitty", doc["classes"])
+        # No ShaderGlass tree here, whatever the host has installed: with nothing to re-attach, resume needs none
+        # (it runs when a session starts, installed or not).
+        text = self.vendor.read_text()
+        self.assertIn('install_dir = "/usr/lib/mios/shaderglass"', text)
+        self.assertIn('update_dir = "/usr/local/lib/mios/shaderglass"', text)
+        none = Path(self.tmp.name)
+        self.vendor.write_text(text.replace('install_dir = "/usr/lib/mios/shaderglass"', f'install_dir = "{none / "no-image"}"', 1)
+                               .replace('update_dir = "/usr/local/lib/mios/shaderglass"', f'update_dir = "{none / "no-update"}"', 1))
         r = self.sg("resume")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout)["resumed"], False)
+        # Something to re-attach and no tree to run: refused by name, before any supervisor starts.
+        doc["sessions"][mine] = {"runtime": rt, "attached": [pane_rec("0x1")]}
+        self.state.write_text(json.dumps(doc))
+        r = self.sg("resume")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not installed", r.stderr)
+        self.assertIsNone(json.loads(self.sg("status").stdout)["supervisor"])
 
     def test_a_nested_stop_never_clears_the_primarys_resume_record(self) -> None:
         """Verifier defect 2: `stop` in a nested session (no supervisor of its own) cleared the record the

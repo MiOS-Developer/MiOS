@@ -1494,10 +1494,10 @@ fn save(cfg: &Config, window: Option<&str>) -> Result<String, String> {
     Ok(control(&with_cmd(pane_or_target(cfg, window)?, "save"))?.to_string())
 }
 
-/// Start the supervisor (it resumes what a dead one left attached) and report.
+/// Start the supervisor (it resumes what a dead one left attached) and report. Nothing to re-attach needs no
+/// ShaderGlass tree; something to re-attach without one is refused before anything starts.
 fn resume(cfg: &Config) -> Result<String, String> {
     require_enabled(cfg)?;
-    require_installed(cfg)?;
     if supervisor_running() {
         return Ok(json!({"resumed": false, "reason": "the supervisor is running"}).to_string());
     }
@@ -1505,6 +1505,7 @@ fn resume(cfg: &Config) -> Result<String, String> {
     if pending.is_empty() {
         return Ok(json!({"resumed": false, "reason": "nothing was left attached"}).to_string());
     }
+    require_installed(cfg)?;
     ensure_portal_backend();
     wine::ensure_prefix(cfg)?;
     start_supervisor(cfg)?;
