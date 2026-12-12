@@ -5032,3 +5032,17 @@ Multiplayer revision3 incorporates the operator's four answers and preserves rev
 - runtime: Existing persistent editable packages resolve correctly; a copied-site-packages condition was skipping the worker. Repair the condition instead of reinstalling a working shared interpreter. Stage 72 now refuses existing live interpreter mutation rather than deleting it on pip failure. Native agent coordination resumed through addressed receipts and a verified exhausted-coordinator succession; dormant participants and adopted processes were retained.
 - remaining: Regenerate the final source projections in MiOS-DEV, publish and verify main, then apply source with host-specific backups and per-component acceptance. Preserve the two modified installed Portal overlays before stage 67. The B550 light lane currently returns pressure_stall_shed under measured memory/I/O pressure; a healthy catalog alone is not inference acceptance. Finish the missing model bake only after checking storage and active-model paths. The PS5 is offline; console/controller and other hardware results require actual acceptance.
 - boundaries: No full image build, global clean-CI result, complete fleet installation, or physical controller acceptance is certified by this source checkpoint. Independent native results, skipped checks and failed attempts retain their distinct scopes. Private credentials and relay tokens remain outside source receipts.
+
+## 2026-12-12 02:05 · 9ad2765ec · pre-compact
+- objective: context compaction
+- done: see git log -5
+- next: re-read AGENTS.md, TASKS.md, this ledger; continue the in_progress task
+- blockers: -
+- unverified: anything not yet committed: 0 dirty path(s)
+
+## 2026-12-12 02:45 · a3b22cff3 · portal-guacamole-b550
+- objective: Portal + Guacamole desktops reachable from every device; b550 driver reboot without losing quorum
+- done: #217/#219/#220/#221 live on both Portal hosts; #222 ports dcc747d0a (own desktops, mios-vnc-live) to main + [guacamole].local_vnc_hostname; static musl mios-gen a3b22cff staged for b550 (sha a952d834…)
+- next: after b550's BIOS reboot, install that mios-gen, drop guacd CONNECT_* env, set local_vnc_hostname = the wayvnc cert SAN, re-render, verify mios@ and mios-live@ desktops
+- blockers: b550 BIOS reboot is manual (Kabu); host changes need Kabu's yes
+- unverified: live own-desktop/shared-screen sessions; mios-rdp-server crate build; iPhone stream; pipe-boundaries manifest stale on main (pre-existing)

@@ -22,7 +22,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 
 from mios_pipe.routing.portal_guacamole import (guacamole_bindings, guacamole_client_binding,  # noqa: F401  (re-exported)
                                                 guacamole_target_available, guacamole_target_roles,
-                                                private_browser_host_portal)
+                                                portal_desktop_href, private_browser_host_portal)
 
 log = logging.getLogger("mios-agent-pipe")
 
@@ -776,6 +776,8 @@ async def desktop_facts(facts: Json, host_name: str, merged: Json, timeout: floa
                 row = {k: (_text(t[k], 4000) if isinstance(t.get(k), str) else None) for k in _TARGET_KEYS}
                 if host_portal:
                     row["browser"] = host_portal
+                elif portal_desktop_href(t):
+                    row["browser"] = portal_desktop_href(t)
                 # A stream's launch_help (how to open a client the page cannot launch) rides in the note.
                 help_text = _text(t["help"], 4000) if isinstance(t.get("help"), str) else None
                 if help_text:

@@ -247,29 +247,58 @@ build_image_with_retry "$_forge_image" "/usr/share/mios/forge" \
   --build-arg "GO_MEMORY_LIMIT=$_forge_go_memory"
 
 SBOM_DIR="${SBOM_DIR:-/usr/share/mios/artifacts/sbom}"
-_base_digest="$(CONTAINERS_STORAGE_CONF="$CONF" _podman_local image inspect localhost/mios-base:latest --format '{{.Digest}}' 2>/dev/null || echo "Local")"
-_sys_digest="$(CONTAINERS_STORAGE_CONF="$CONF" _podman_local image inspect localhost/mios-sys --format '{{.Digest}}' 2>/dev/null || echo "Local")"
-_cuda_digest="$(CONTAINERS_STORAGE_CONF="$CONF" _podman_local image inspect localhost/mios-cuda --format '{{.Digest}}' 2>/dev/null || echo "Local")"
-_piper_digest="$(CONTAINERS_STORAGE_CONF="$CONF" _podman_local image inspect localhost/mios-piper:latest --format '{{.Digest}}' 2>/dev/null || echo "Local")"
-_sunshine_digest="$(CONTAINERS_STORAGE_CONF="$CONF" _podman_local image inspect "$_sunshine_image" --format '{{.Digest}}')"
-_node_digest="$(CONTAINERS_STORAGE_CONF="$CONF" _podman_local image inspect "$_node_image" --format '{{.Digest}}')"
-_native_digest="$(CONTAINERS_STORAGE_CONF="$CONF" _podman_local image inspect "$_native_image" --format '{{.Digest}}')"
-_forge_digest="$(CONTAINERS_STORAGE_CONF="$CONF" _podman_local image inspect "$_forge_image" --format '{{.Digest}}')"
+# Validate every local producer output before changing any SBOM or provenance file.
+_sbom_images=("localhost/mios-base:latest" "localhost/mios-sys:latest" "localhost/mios-cuda:latest"
+  "localhost/mios-piper:latest" "$_sunshine_image" "$_node_image" "$_native_image" "$_forge_image")
+_sbom_groups=(base sys cuda sys sys sys sys sys)
+_sbom_digests=()
+for _image in "${_sbom_images[@]}"; do
+    if ! _digest="$(CONTAINERS_STORAGE_CONF="$CONF" _podman_local image inspect "$_image" --format '{{.Digest}}')" \
+        || [[ ! "$_digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+        log "ERROR: local producer image $_image has no valid SHA-256 digest; refusing SBOM update"
+        exit 1
+    fi
+    _sbom_digests+=("$_digest")
+done
+_base_digest="${_sbom_digests[0]}"; _sys_digest="${_sbom_digests[1]}"; _cuda_digest="${_sbom_digests[2]}"
+_piper_digest="${_sbom_digests[3]}"; _sunshine_digest="${_sbom_digests[4]}"; _node_digest="${_sbom_digests[5]}"
+_native_digest="${_sbom_digests[6]}"; _forge_digest="${_sbom_digests[7]}"
 install -d -m 0755 "$SBOM_DIR"
-printf '%s\t%s\t%s\n' "$_forge_image" "${_forge_digest:-local}" "sys" >> "$SBOM_DIR/bound-images.tsv"
+# Both spellings are emitted by the bake-plan generator; keep their verified
+# digests in sync so later plan regeneration cannot restore a placeholder.
+_sbom_images+=("localhost/mios-sys" "localhost/mios-cuda")
+_sbom_groups+=(sys cuda)
+_sbom_digests+=("$_sys_digest" "$_cuda_digest")
+_sbom_updates="$(mktemp "$SBOM_DIR/.local-images.XXXXXX")"
+_sbom_tmp="$(mktemp "$SBOM_DIR/.bound-images.XXXXXX")"
+for _i in "${!_sbom_images[@]}"; do
+    printf '%s\t%s\t%s\n' "${_sbom_images[$_i]}" "${_sbom_digests[$_i]}" "${_sbom_groups[$_i]}"
+done > "$_sbom_updates"
+_sbom_fresh=0
+if [[ ! -f "$SBOM_DIR/bound-images.tsv" ]]; then
+    _sbom_input=/dev/null
+    _sbom_fresh=1
+else
+    _sbom_input="$SBOM_DIR/bound-images.tsv"
+fi
+awk -F '\t' -v OFS='\t' -v fresh="$_sbom_fresh" '
+    BEGIN { if(fresh) print "image","digest","group","size_gb" }
+    NR == FNR { digest[$1]=$2; group[$1]=$3; order[++n]=$1; next }
+    $1 in digest { if (!seen[$1]++) { $2=digest[$1]; $3=group[$1]; print }; next }
+    { print }
+    END { for(i=1;i<=n;i++) if(!seen[order[i]]) print order[i],digest[order[i]],group[order[i]] }
+' "$_sbom_updates" "$_sbom_input" > "$_sbom_tmp" 2>/dev/null || {
+    rm -f -- "$_sbom_updates" "$_sbom_tmp"; log "ERROR: local SBOM update failed"; exit 1;
+}
+chmod 0644 "$_sbom_tmp"
+mv -f -- "$_sbom_tmp" "$SBOM_DIR/bound-images.tsv"
+rm -f -- "$_sbom_updates"
 python3 - "$SBOM_DIR/forge-build.json" "$_forge_ref" "$_forge_commit" "$_forge_base" "$_forge_base_digest" "$_forge_builder" "$_forge_builder_digest" "$_forge_patch_sha" "$_forge_digest" <<'PYFORGE'
 import json, sys
 keys=("source_ref","source_commit","base_image","base_digest","builder_image","builder_digest","patch_sha256","image_digest")
 with open(sys.argv[1],"w",encoding="utf-8") as stream:json.dump(dict(zip(keys,sys.argv[2:])),stream,indent=2)
 PYFORGE
-printf '%s\t%s\t%s\n' "$_node_image" "${_node_digest:-local}" "sys" >> "$SBOM_DIR/bound-images.tsv"
-printf '%s\t%s\t%s\n' "$_native_image" "${_native_digest:-local}" "sys" >> "$SBOM_DIR/bound-images.tsv"
 install -m 0644 "$_native_dir/manifest.json" "$SBOM_DIR/llamacpp-native-build.json"
-printf '%s\t%s\t%s\n' "$_sunshine_image" "${_sunshine_digest:-local}" "sys" >> "$SBOM_DIR/bound-images.tsv"
-printf '%s\t%s\t%s\n' "localhost/mios-base:latest" "${_base_digest:-local}" "base" >> "$SBOM_DIR/bound-images.tsv"
-printf '%s\t%s\t%s\n' "localhost/mios-sys:latest" "${_sys_digest:-local}" "sys" >> "$SBOM_DIR/bound-images.tsv"
-printf '%s\t%s\t%s\n' "localhost/mios-cuda:latest" "${_cuda_digest:-local}" "cuda" >> "$SBOM_DIR/bound-images.tsv"
-printf '%s\t%s\t%s\n' "localhost/mios-piper:latest" "${_piper_digest:-local}" "sys" >> "$SBOM_DIR/bound-images.tsv"
 
 log "Pruning build-stage images from ${STORE}"
 while read -r _img; do

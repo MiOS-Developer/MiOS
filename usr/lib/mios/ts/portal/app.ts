@@ -558,8 +558,27 @@ function paintDesktops(s: HomeState, host: string): void {
   const slot = desktopSlot(host);
   const facts = s.desktops[host];
   if (!slot || !facts) return;
-  const dv = desktopOptions(facts);
+  const dv = desktopOptions(facts, s.view.join);
   slot.innerHTML = renderIdeTiles(ideTiles(facts)) + renderDesktopOptions(filterDelivery(dv, s.delivery), dv.state, dv.detail);
+}
+
+/** Puts text on the clipboard; false where the browser refuses. */
+function copyText(text: string): boolean {
+  try {
+    if (navigator.clipboard && window.isSecureContext) { void navigator.clipboard.writeText(text).catch(() => toast("Copy refused: select the text instead")); return true; }
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    const done = document.execCommand("copy");
+    area.remove();
+    return done;
+  } catch (_e) {
+    return false;
+  }
 }
 
 async function loadDesktops(s: HomeState, host: string): Promise<void> {
@@ -603,6 +622,7 @@ function wire(s: HomeState): void {
     const name = act ? act.getAttribute("data-act") : "";
     const value = (act && act.getAttribute("data-value")) || "";
     if (name === "nav-toggle") { setDrawer(s, !navShown(s)); return; }
+    if (name === "copy") { toast(copyText(value) ? "Copied" : "Copy refused: select the text instead", true); return; }
     if (name === "nav-close") { setDrawer(s, false); return; }
     if (name === "skip") { e.preventDefault(); q("#mh-main")?.focus(); return; }
     if (name === "mode") { store("mode", value); setMode(s.boot); return; }
@@ -723,7 +743,7 @@ function wire(s: HomeState): void {
 }
 
 function setView(s: HomeState, f: Facts): void {
-  s.view = buildView(f, s.spec);
+  s.view = buildView(f, s.spec, window.location);
   s.view.pins = stored<string>("pins") || s.view.pins;
 }
 
