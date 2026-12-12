@@ -488,7 +488,7 @@ SuccessExitStatus = "4"
 NoNewPrivileges = "yes"
 PrivateTmp = "yes"
 ProtectSystem = "strict"
-ReadWritePaths = "/etc"
+ReadWritePaths = "/etc /run/lock"
 ProtectHome = "yes"
 
 [units."mios-owner-password.service".Install]
