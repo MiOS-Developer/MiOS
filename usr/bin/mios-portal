@@ -29,6 +29,9 @@ load web theme.web page_opacity_pct
 
 port=$(mios-toml-get ports "$entry_port_key")
 default_url="$entry_scheme://localhost:$port$entry_path"
+# On a tailnet host mios-tailscale-sync sets home_url to the tailnet Portal (https://portal.<tailnet>/, one name on every
+# device, with failover and the Portal login); the vendor default stays this machine's own listener.
+case "$gecko_home_url" in https://*) default_url="$gecko_home_url" ;; esac
 app_id="$gecko_binary"
 [ -n "$app_id" ] || app_id="$entry_startup_wm_class"
 

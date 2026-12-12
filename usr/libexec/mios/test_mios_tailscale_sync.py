@@ -2204,5 +2204,93 @@ class TestShareProjection(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.mod._read_share_projection(self.path)
 
+
+class TestPortalHome(unittest.TestCase):
+    """WHEN this node hosts svc:portal THE SYSTEM SHALL point the Portal app's home and new-tab pages at
+    https://portal.<tailnet>/ through a host fragment it generated, keep that fragment while another host answers the
+    name, retire it once the service is off, and never write an unvalidated URL or touch a file it did not make."""
+
+    SUFFIX = "tail0000.ts.net"
+
+    def setUp(self):
+        self.mod = load_sync(_SCRIPT)
+        self.mod._log = lambda *_a, **_k: None
+        self.d = tempfile.mkdtemp(prefix="mios-portal-home-")
+        self.path = os.path.join(self.d, "mios.d", "66-portal-home.toml")
+        self.hosting = {"svc:portal|https:443:/": "http://127.0.0.1:8730"}
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def _data(self, enabled=True, form="https://{label}.{suffix}/", service="portal"):
+        return {"desktop": {"portal": {"gecko": {"home_url": "http://localhost:8700/",
+                                                 "windows": {"home_service": service, "home_url_form": form}}}},
+                "tailscale": {"services": {"portal": {"enabled": enabled, "routes": ["portal"]}}}}
+
+    def _sync(self, data, owned, suffix=SUFFIX, check=False):
+        return self.mod.sync_portal_home(data, suffix, owned, check, self.path)
+
+    def _read(self):
+        with open(self.path) as f:
+            return tomllib.loads(f.read())
+
+    def test_shipped_ssot_names_the_portal_service(self):
+        with open(os.path.join(_ROOT, "usr", "share", "mios", "mios.toml"), "rb") as fh:
+            ssot = tomllib.load(fh)
+        self.assertIn(f"https://portal.{self.SUFFIX}/", self.mod.portal_home_toml(ssot, self.SUFFIX))
+
+    def test_hosting_node_writes_the_tailnet_home(self):
+        self.assertTrue(self._sync(self._data(), self.hosting))
+        want = f"https://portal.{self.SUFFIX}/"
+        self.assertEqual(self._read()["desktop"]["portal"]["gecko"], {"home_url": want, "newtab_url": want})
+        self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o644)
+        self.assertFalse(self._sync(self._data(), self.hosting), "a second run changed nothing and says so")
+
+    def test_check_reports_without_writing(self):
+        self.assertTrue(self._sync(self._data(), self.hosting, check=True))
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_nothing_new_while_another_host_answers_the_name(self):
+        self.assertFalse(self._sync(self._data(), {}))
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_kept_while_this_node_stops_hosting(self):
+        self._sync(self._data(), self.hosting)
+        before = open(self.path).read()
+        self.assertFalse(self._sync(self._data(), {}))
+        self.assertEqual(open(self.path).read(), before)
+
+    def test_retired_when_the_service_is_off(self):
+        self._sync(self._data(), self.hosting)
+        self.assertTrue(self._sync(self._data(enabled=False), {}))
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_no_tailnet_name_leaves_the_local_default(self):
+        for suffix in ("", "not a name", "bad..name"):
+            self.assertEqual(self.mod.portal_home_toml(self._data(), suffix), "", suffix)
+        self.assertFalse(self._sync(self._data(), self.hosting, suffix=""))
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_unvalidated_urls_are_never_written(self):
+        for form in ("http://{label}.{suffix}/", "https://{label}.{suffix}/x", "https://evil.example/",
+                     "https://{label}.{suffix}/\nhome_url = 1", "https://{nope}/", ""):
+            self.assertEqual(self.mod.portal_home_toml(self._data(form=form), self.SUFFIX), "", form)
+        for service in ("", "Portal", "por tal", "missing"):
+            self.assertEqual(self.mod.portal_home_toml(self._data(service=service), self.SUFFIX), "", service)
+
+    def test_a_hand_made_file_is_left_alone(self):
+        os.makedirs(os.path.dirname(self.path))
+        with open(self.path, "w") as f:
+            f.write("[desktop.portal.gecko]\nhome_url = \"https://mine.example/\"\n")
+        self.assertFalse(self._sync(self._data(), self.hosting))
+        self.assertFalse(self._sync(self._data(enabled=False), {}))
+        self.assertIn("mine.example", open(self.path).read())
+
+    def test_sync_serve_calls_it(self):
+        src = inspect.getsource(self.mod.sync_serve)
+        self.assertIn("sync_portal_home(data, tailnet_suffix(status), owned, check or dry_run)", src)
+
+
 if __name__ == "__main__":
     unittest.main()
