@@ -567,6 +567,11 @@ function miosPanelSheet() {
         calc(${miosPanelOptions.radius - miosPanelOptions.pinnedGap} * var(--mios-px))) !important;
     }
     [mios-side] { visibility: hidden !important; }
+    /* Browser fullscreen (F11, the green button) collapses the toolbox, and Firefox then skips the tab sidebar's subtree
+       (fullscreen-and-pointerlock.css: :root[fullscreenNavToolboxHidden]:not([inDOMFullscreen]) #sidebar-container
+       { content-visibility: hidden }): its glass stayed and its tabs were gone. A panel is not that sidebar: shown, it
+       draws what it holds in every state of the window, hidden it is away as ever, and DOM fullscreen hides it above. */
+    [mios-side] { content-visibility: visible !important; }
     /* Visible at once, so that it can take the focus. */
     :root[mios-left] [mios-side="left"], :root[mios-right] [mios-side="right"], :root[mios-bottom] [mios-side="bottom"] {
       visibility: visible !important;
