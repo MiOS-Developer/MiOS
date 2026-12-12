@@ -96,6 +96,21 @@ class RenderTests(unittest.TestCase):
         exp = design_expected(self.merged)
         self.assertTrue(any(float(bad[k]) != v for k, v in exp.items()))
 
+    def test_effort_and_access_tiers_from_the_ssot(self):
+        mode = mios_toml.section(self.merged, "nanokvm.ai_mode")
+        self.assertEqual(self.cfg["ask_tool_rounds"], {k: int(v) for k, v in mode["ask_tool_rounds"].items()})
+        self.assertEqual(self.cfg["effort_round_scale"]["high"], float(mode["effort_round_scale"]["high"]))
+        self.assertEqual((self.cfg["access"], self.cfg["effort"]), (mode["access"], mode["effort"]))
+
+    def test_negative_bad_effort_tiers_refused(self):
+        bad = copy.deepcopy(self.merged)
+        mios_toml.section(bad, "nanokvm.ai_mode")["ask_tool_rounds"] = {"low": 6, "high": 0}
+        with self.assertRaises(SystemExit):
+            self.r.render(bad, STATUS)
+        bad = copy.deepcopy(self.merged)
+        mios_toml.section(bad, "nanokvm.ai_mode")["access"] = "root"
+        self.assertNotIn("access", self.r.render(bad, STATUS))
+
     def test_palette_from_colors(self):
         colors = mios_toml.section(self.merged, "colors")
         for k, v in self.cfg["theme"].items():

@@ -919,6 +919,61 @@ fn input_known(name: &str) -> bool {
     PSEUDO_INPUTS.contains(&name) || mios_resolver::keybindings::button_code(name).is_ok()
 }
 
+/// The analog wheel verbs of `pointer:` (mios-inputd nav.rs validate_value); `pointer:cursor` is the button toggle.
+const POINTER_WHEEL: &[&str] = &["wheel-up", "wheel-down", "hwheel-left", "hwheel-right"];
+
+/// What one nav profile input may carry beyond the action grammar, as mios-inputd's profile parser enforces it (a
+/// violation there refuses the whole controller config, or drops an app layer): the wheel only on a stick, and a
+/// [tap, hold] pair never on Guide (its hold is the system layer), a stick direction, the toggle chord, or with an
+/// analog pointer: action.
+fn nav_value_shape(tag: &str, input: &str, v: &Value, out: &mut Vec<String>) {
+    let stick = input.starts_with("LS_") || input.starts_with("RS_");
+    let (actions, tap_hold): (Vec<&str>, bool) = match v {
+        Value::String(a) => (vec![a.as_str()], false),
+        Value::Array(a) if a.len() == 2 && a.iter().all(Value::is_str) => {
+            (a.iter().filter_map(Value::as_str).collect(), true)
+        }
+        _ => return,
+    };
+    for a in &actions {
+        let Some(verb) = a.strip_prefix("pointer:").filter(|_| *a != CURSOR) else {
+            continue;
+        };
+        if !POINTER_WHEEL.contains(&verb) {
+            out.push(format!(
+                "{tag}: unknown pointer verb {verb:?} ({}, cursor)",
+                POINTER_WHEEL.join(", ")
+            ));
+        } else if !stick {
+            out.push(format!(
+                "{tag}: pointer: is the analog wheel; only LS_*/RS_* can drive it"
+            ));
+        }
+        if tap_hold {
+            out.push(format!(
+                "{tag}: pointer: is analog and cannot be a tap or hold"
+            ));
+        }
+    }
+    if tap_hold {
+        if input == "BTN_MODE" {
+            out.push(format!(
+                "{tag}: Guide hold is the system layer modifier; BTN_MODE takes one tap action"
+            ));
+        }
+        if stick {
+            out.push(format!(
+                "{tag}: a stick direction takes one action (a flick has no hold)"
+            ));
+        }
+        if input == "TOGGLE_CHORD" {
+            out.push(format!(
+                "{tag}: the toggle chord takes one action (its hold is the capture release)"
+            ));
+        }
+    }
+}
+
 /// Start's host cursor toggle (cursor mode) in a nav profile.
 const START_CURSOR: &str = "pointer:cursor";
 
@@ -1063,6 +1118,20 @@ pub fn controller_audit(
                         out.push(format!("{tag}: tmux:menu needs [keybindings.tmux].menu_key (its client-exact route is send-keys -c <client> -K <tmux_prefix> <menu_key>)"));
                     } else if v == "key" && !prefix_keys.contains(arg) {
                         out.push(format!("{tag}: tmux:key {arg:?} is not a prefix key bound in [keybindings.tmux]/[keybindings.actions]"));
+                    } else if v == "focus" && !["left", "right", "up", "down"].contains(&arg) {
+                        out.push(format!(
+                            "{tag}: tmux:focus takes left, right, up or down, not {arg:?}"
+                        ));
+                    } else if let Some(k) = ["h", "j", "k", "l"]
+                        .into_iter()
+                        .find(|k| v == "focus" && !prefix_keys.contains(*k))
+                    {
+                        // mios-inputd validate_tmux: tmux:focus runs select-pane through the h/j/k/l prefix keys.
+                        out.push(format!(
+                            "{tag}: tmux:focus needs the prefix key {k} (select-pane) bound in [keybindings.tmux]/[keybindings.actions]"
+                        ));
+                    } else if !["key", "focus", "desktop"].contains(&v) && !arg.trim().is_empty() {
+                        out.push(format!("{tag}: tmux:{v} takes no argument"));
                     }
                 }
             }
@@ -1270,16 +1339,20 @@ pub fn controller_audit(
     if nav.get("enabled").and_then(Value::as_bool) == Some(false) {
         return out;
     }
-    let f = |k: &str| {
-        nav.get(k)
-            .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
+    // mios-inputd nav.rs: an absent threshold is its default (0.6 on, 0.3 off), and a release threshold of 0 is valid.
+    let flick = |k: &str, default: f64| match nav.get(k) {
+        None => Some(default),
+        Some(v) => v.as_float().or_else(|| v.as_integer().map(|i| i as f64)),
     };
-    if let (Some(on), Some(off)) = (f("flick_on"), f("flick_off")) {
-        if !(0.0 < off && off < on && on <= 1.0) {
-            out.push(format!(
-                "controller.nav: need 0 < flick_off ({off}) < flick_on ({on}) <= 1"
-            ));
+    match (flick("flick_on", 0.6), flick("flick_off", 0.3)) {
+        (Some(on), Some(off)) => {
+            if !(on.is_finite() && off.is_finite() && 0.0 <= off && off < on && on <= 1.0) {
+                out.push(format!(
+                    "controller.nav: need 0 <= flick_off ({off}) < flick_on ({on}) <= 1 (absent: 0.3 / 0.6)"
+                ));
+            }
         }
+        _ => out.push("controller.nav: flick_on and flick_off must be numbers".into()),
     }
     for (k, v) in nav
         .get("repeat")
@@ -1287,12 +1360,9 @@ pub fn controller_audit(
         .into_iter()
         .flatten()
     {
-        let ok = v.as_array().is_some_and(|a| {
-            a.len() == 2 && a.iter().all(|x| x.as_integer().is_some_and(|i| i > 0))
-        });
-        if !input_known(k) || !ok {
+        if !input_known(k) || !repeat_ok(v) {
             out.push(format!(
-                "controller.nav.repeat.{k}: needs a known input and [delay_ms, rate_ms] > 0"
+                "controller.nav.repeat.{k}: needs a known input and [delay_ms, rate_ms], delay 50..=5000 ms, rate 16..=5000 ms"
             ));
         }
         if k.starts_with("RS_") {
@@ -1340,6 +1410,7 @@ pub fn controller_audit(
                 ));
             }
             check_value(&format!("controller.nav.{name}.{k}"), k, v, false, &mut out);
+            nav_value_shape(&format!("controller.nav.{name}.{k}"), k, v, &mut out);
         }
     }
     let contexts = nav
@@ -2214,7 +2285,7 @@ passthrough = ["vm-passthrough"]
 key = "t"
 [keybindings.tmux]
 menu_key = "Space"
-bindings = [{ key = "p" }, { key = "n" }, { key = "w" }, { key = "f" }, { key = "z" }, { key = "y" }]
+bindings = [{ key = "h" }, { key = "j" }, { key = "k" }, { key = "l" }, { key = "p" }, { key = "n" }, { key = "w" }, { key = "f" }, { key = "z" }, { key = "y" }]
 [keybindings.global]
 bypass_mod = "SUPER+CTRL"
 action_namespaces = ["hypr", "exec", "quickshell", "mios", "tmux", "readline", "key", "pointer"]
@@ -2472,6 +2543,67 @@ crouch_button = "BTN_WEST"
                 "console = \"vpad\"",
                 "the console has no virtual-pad consumer",
             ),
+            // mios-inputd nav.rs refuses these (the whole controller config, for a base profile); the gate must too.
+            (
+                "BTN_DPAD_UP = [400, 60]",
+                "BTN_DPAD_UP = [10, 5]",
+                "repeat.BTN_DPAD_UP: needs a known input and [delay_ms, rate_ms], delay 50..=5000",
+            ),
+            (
+                "flick_on = 0.6\nflick_off = 0.3",
+                "flick_off = 0.7",
+                "flick_off (0.7) < flick_on (0.6)",
+            ),
+            (
+                "flick_on = 0.6",
+                "flick_on = \"high\"",
+                "flick_on and flick_off must be numbers",
+            ),
+            (
+                "BTN_SOUTH = [\"key:ENTER\", \"key:SHIFT+ENTER\"]",
+                "BTN_SOUTH = \"pointer:wheel-up\"",
+                "only LS_*/RS_* can drive it",
+            ),
+            (
+                "LS_UP = \"pointer:wheel-up\"",
+                "LS_UP = \"pointer:scroll-up\"",
+                "unknown pointer verb",
+            ),
+            (
+                "LS_LEFT = \"pointer:hwheel-left\"",
+                "LS_LEFT = [\"pointer:hwheel-left\", \"none\"]",
+                "cannot be a tap or hold",
+            ),
+            (
+                "BTN_MODE = \"quickshell:drawer-toggle\"",
+                "BTN_MODE = [\"quickshell:drawer-toggle\", \"quickshell:keymap-toggle\"]",
+                "BTN_MODE takes one tap action",
+            ),
+            (
+                "RS_UP = \"hypr:movefocus up\"",
+                "RS_UP = [\"hypr:movefocus up\", \"hypr:movefocus down\"]",
+                "a stick direction takes one action",
+            ),
+            (
+                "TOGGLE_CHORD = \"mios:graphical-vt\"",
+                "TOGGLE_CHORD = [\"mios:graphical-vt\", \"none\"]",
+                "the toggle chord takes one action",
+            ),
+            (
+                "RS_LEFT = \"tmux:focus left\"",
+                "RS_LEFT = \"tmux:focus west\"",
+                "tmux:focus takes left, right, up or down",
+            ),
+            (
+                "bindings = [{ key = \"h\" }, ",
+                "bindings = [",
+                "tmux:focus needs the prefix key h",
+            ),
+            (
+                "BTN_TL2 = \"tmux:key p\"",
+                "BTN_TL2 = \"tmux:page-up now\"",
+                "tmux:page-up takes no argument",
+            ),
         ];
         for (from, to, want) in cases {
             assert!(NAV.contains(from), "fixture lacks {from}");
@@ -2491,11 +2623,14 @@ crouch_button = "BTN_WEST"
     fn inputd_nav_schema_passes_the_audit() {
         let ok = NAV
             .replacen("flick_off = 0.3", "flick_off = 0.3\ntmux_sockets = [\"mios-human\", \"mios-nested\"]", 1)
+            // A release threshold of 0 is valid in nav.rs (0 <= flick_off < flick_on).
+            .replacen("flick_off = 0.3\n", "flick_off = 0\n", 1)
             .replacen("desktop-2d = \"desktop\"", "desktop-2d = \"desktop\"\ngame = \"desktop\"\nvm-passthrough = \"desktop\"", 1)
             .replacen("BTN_START = \"none\"", "BTN_START = \"pointer:cursor\"", 1)
             .replacen("BTN_SELECT = [\"tmux:key w\", \"tmux:keymap\"]", "BTN_SELECT = [\"tmux:key w\", \"tmux:keymap\"]\nBTN_START = [\"tmux:key y\", \"pointer:cursor\"]", 1);
         assert!(
             ok.contains("tmux_sockets")
+                && ok.contains("flick_off = 0\n")
                 && ok.contains("vm-passthrough = ")
                 && ok.contains("[\"tmux:key y\", \"pointer:cursor\"]")
         );

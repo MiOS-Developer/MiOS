@@ -21,7 +21,7 @@ from mios_pipe.routing.sse import (ParticipantStream, ChatStreamError, emit_stre
     visible_thinking_payload, target_thinking_config, bounded_response_body)
 from mios_pipe.routing.participant_display import label
 
-from mios_config import _MICRO_MODEL, _MICRO_ENDPOINT
+from mios_config import _MICRO_MODEL, _MICRO_ENDPOINT, _DISPATCH_TOML, _cfg_num
 from mios_jsonsalvage import loads_lenient as _loads_lenient
 
 log = logging.getLogger("mios-agent-pipe")
@@ -561,6 +561,10 @@ def _tc_applies(body: dict) -> bool:
     return _tc_is_first_leg(body.get("messages") or [])
 
 
+# A tool backend that says no word this long after the question gives way to the next lane (as mesh_answer's lanes do).
+TOOL_FIRST_WORD_S = _cfg_num(_DISPATCH_TOML, "MIOS_DISPATCH_ANSWER_FIRST_WORD_S", "answer_first_word_s", 90.0, cast=float)
+
+
 async def _tc_stream_backend(body: dict, chat_id: str, model: str):
     """Stream the tool backend's SSE chunks live, rewriting model -> requested model."""
     url, mdl = await _TC["tool_backend"]()
@@ -599,9 +603,13 @@ async def _tc_stream_backend(body: dict, chat_id: str, model: str):
         def __init__(self, sizes):
             self.sizes = sizes
 
+    class NoFirstWord(Exception):
+        pass
+
     overflow_retried = False
     final_retry = False
-    for attempt in range(3):  # one context repair and one tool-free final attempt
+    tried = [(url, mdl)]
+    for attempt in range(4):  # one context repair, one tool-free final attempt, one lane that gave way
         participant = ParticipantStream(chat_id, f"tool-model:{attempt}", model=mdl,
             lane="tool-backend", stage="final", endpoint=url)
         yield _sse_participant(participant.event("start"), chat_id=chat_id, model=model)
@@ -617,11 +625,16 @@ async def _tc_stream_backend(body: dict, chat_id: str, model: str):
         task = asyncio.create_task(collect_chat_stream(client, f"{url}/chat/completions", req,
             headers={"content-type": "application/json"}, timeout=None, on_delta=q.put,
             on_http_error=check_http_error))
+        asked_at, spoke = asyncio.get_running_loop().time(), False
         try:
             async for value in drain_stream_task(task, q):
                 if value is None:
+                    # A lane still reading a long tool prompt (a processor) says nothing: past the deadline it gives way.
+                    if not spoke and asyncio.get_running_loop().time() - asked_at > TOOL_FIRST_WORD_S:
+                        raise NoFirstWord()
                     yield b": keepalive\n\n"
                     continue
+                spoke = True
                 event = participant.event(value["kind"], text=value["text"], model=value.get("model"))
                 if value.get("buffered"):
                     event["buffered"] = True
@@ -630,6 +643,23 @@ async def _tc_stream_backend(body: dict, chat_id: str, model: str):
                 else:
                     yield _sse_participant(event, chat_id=chat_id, model=model)
             result = task.result()
+        except NoFirstWord:
+            yield _sse_participant({**participant.event("error", error="no_first_word"), "retryable": True},
+                                   chat_id=chat_id, model=model)
+            alternative = await _lanes._pick_tool_backend_alternative(tried)
+            if alternative is None:
+                raise ChatStreamError("upstream_incomplete") from None
+            log.warning("tool backend %s said no word in %g s: %s goes on", url, TOOL_FIRST_WORD_S, alternative[0])
+            url, mdl = alternative
+            tried.append(alternative)
+            req["model"] = mdl
+            try:
+                max_ctx = await probe_backend_ctx(url, client)
+            except Exception:  # noqa: BLE001
+                max_ctx = effective_tool_ctx(url)
+            if callable(_TC["prune"]):
+                req = _TC["prune"](req, max_ctx=max_ctx)
+            continue
         except ContextOverflow as error:
             yield _sse_participant({**participant.event("error", error="context_overflow"), "retryable": True}, chat_id=chat_id, model=model)
             req_tok, srv_ctx = error.sizes

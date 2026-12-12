@@ -1,10 +1,14 @@
-// AI-hint: miosd shaderglass: ShaderGlass (mausimus, GPL-3.0) under Wine as a Hyprglass-decorated overlay pane pinned over one target window -- install the newest verified release, one supervisor user unit running every pane, follow the target, setup mode, the xdph custom picker and portal restore tokens.
+// AI-hint: miosd shaderglass: ShaderGlass (GPL-3) under Wine as an overlay pane pinned over one window -- the tree in use (update_dir, else the baked install_dir), image bake, install/update, one supervisor unit, follow, setup mode, xdph picker, restore tokens.
 // AI-related: usr/share/mios/mios.toml, tools/native/mios-gen/src/render.rs (shaderglass_lua), usr/bin/mios-shaderglass, usr/libexec/mios/mios-share-picker, src/mios-rs/miosd/src/placement.rs
 //! `miosd shaderglass` (glue: /usr/bin/mios-shaderglass):
 //!
-//! - `install` resolves the newest release of [desktop.shaderglass].channel, accepts the zip only against
-//!   GitHub's sha256 digest, builds WineCap from the same tag with the MiOS patches and installs the tree
-//!   with INSTALLED.json (release.rs). Nothing is pinned; the record is the only place a version lives.
+//! - `install` (alias `update`) resolves the newest release of [desktop.shaderglass].channel, accepts the zip
+//!   only against GitHub's sha256 digest, builds WineCap from the same tag with the MiOS patches and installs
+//!   the tree with INSTALLED.json into update_dir (release.rs), never into the image's read-only install_dir.
+//!   Nothing is pinned here; the record is the only place a version lives.
+//! - `bake` is the image build's step (automation/65-bake-hyprland.sh): the [build.pins] release that
+//!   [desktop.shaderglass.bake] names into install_dir, with its GPL-3 Corresponding Source beside it.
+//! - The tree every pane runs ([`active_tree`]): the update while it is not older than the image's tree.
 //! - `attach` (the keybind's `toggle`) creates the Wine prefix once, makes sure the supervisor runs (a
 //!   transient user unit `app-mios-<app_id>@overlay.service`, so every pane, Wine and wineserver share one
 //!   cgroup, one MemoryMax and one journal) and asks it for a pane over the target.
@@ -45,7 +49,7 @@ use state::{Attached, StateCfg, Store};
 
 #[derive(clap::Subcommand, Debug)]
 pub enum ShaderglassCommand {
-    /// Install or update ShaderGlass from its newest verified release (run as the desktop user)
+    /// Install or update ShaderGlass from its newest verified release into [desktop.shaderglass].update_dir (run as the desktop user)
     #[command(alias = "update")]
     Install {
         /// newest | stable (default: [desktop.shaderglass].channel)
@@ -60,7 +64,7 @@ pub enum ShaderglassCommand {
         /// A WineCap.dll built elsewhere instead of building one
         #[arg(long)]
         winecap: Option<PathBuf>,
-        /// Install into this directory instead of [desktop.shaderglass].install_dir
+        /// Install into this directory instead of [desktop.shaderglass].update_dir
         #[arg(long)]
         dest: Option<PathBuf>,
         /// Install a tree an earlier run staged (the root step: no network, no builder)
@@ -75,6 +79,25 @@ pub enum ShaderglassCommand {
         /// Reinstall even when INSTALLED.json records this release already
         #[arg(long)]
         force: bool,
+    },
+    /// Bake the [build.pins] release into an image root: the image build's step (automation/65-bake-hyprland.sh),
+    /// no GitHub REST call and no podman; WineCap is built with the `make` on PATH (winegcc from wine-devel)
+    Bake {
+        /// The image root ([desktop.shaderglass].install_dir and bake.source_dir are written under it)
+        #[arg(long)]
+        root: PathBuf,
+        /// The pinned release zip (proven by its [build.pins] sha256, which is checked again here)
+        #[arg(long)]
+        archive: PathBuf,
+        /// Clone the tag from here instead of [desktop.shaderglass].source_repository (a mirror)
+        #[arg(long)]
+        source_repository: Option<String>,
+        /// Where the repository-relative winecap.patches are read (default: $MIOS_ROOT, else /)
+        #[arg(long)]
+        patch_root: Option<PathBuf>,
+        /// The make that builds WineCap/ (`<make> -C <tag>/WineCap all`)
+        #[arg(long, default_value = "make")]
+        make: String,
     },
     /// Print the release `install` would take, as JSON (no download)
     Resolve {
@@ -261,6 +284,16 @@ pub struct WinecapCfg {
     pub builder: BuilderCfg,
 }
 
+/// [desktop.shaderglass.bake]: the image build's ShaderGlass (`miosd shaderglass bake`, automation/65-bake-hyprland.sh).
+#[derive(Clone, Debug)]
+pub struct BakeCfg {
+    pub enabled: bool,
+    /// [build.pins.<pin>]: the release the bake proves by its pinned sha256.
+    pub pin: String,
+    /// GPL-3 section 6 Corresponding Source beside the baked binaries.
+    pub source_dir: PathBuf,
+}
+
 #[derive(Clone, Debug)]
 pub struct XdphCfg {
     pub config: String,
@@ -276,7 +309,10 @@ pub struct Config {
     pub github_api: String,
     pub channel: Channel,
     pub asset_pattern: Regex,
+    /// The image's tree (baked at build time; read-only on a deployed bootc host).
     pub install_dir: PathBuf,
+    /// Where `install` puts an update; used instead of install_dir unless install_dir is newer.
+    pub update_dir: PathBuf,
     pub exe: String,
     pub install_files: Vec<String>,
     pub license_markers: Vec<String>,
@@ -294,6 +330,7 @@ pub struct Config {
     pub hide_in_hypr3d: bool,
     pub capture: CaptureCfg,
     pub winecap: WinecapCfg,
+    pub bake: BakeCfg,
     pub xdph: XdphCfg,
     pub state: StateCfg,
 }
@@ -432,6 +469,7 @@ impl Config {
         let c = t.sub("capture")?;
         let wc = t.sub("winecap")?;
         let b = wc.sub("builder")?;
+        let bk = t.sub("bake")?;
         let st = t.sub("state")?;
         let x = Section::of(doc, "desktop.hyprland.xdph")?;
         let app_id = t.str("app_id")?;
@@ -475,6 +513,7 @@ impl Config {
             channel: Channel::parse(&t.str("channel")?)?,
             asset_pattern: t.regex("asset_pattern")?,
             install_dir: PathBuf::from(t.path("install_dir")?),
+            update_dir: PathBuf::from(t.path("update_dir")?),
             exe,
             install_files,
             license_markers: t.list("license_markers")?,
@@ -582,6 +621,11 @@ impl Config {
                     container_cpus: (b.num("container_cpus")? as u32).max(1),
                 },
             },
+            bake: BakeCfg {
+                enabled: bk.boolean("enabled")?,
+                pin: bk.word("pin")?,
+                source_dir: PathBuf::from(bk.path("source_dir")?),
+            },
             xdph: XdphCfg {
                 config: {
                     let p = x.str("config")?;
@@ -641,6 +685,24 @@ impl Config {
                 room_requests: runtime_relative(&st, "room_requests")?,
             },
         };
+        // An install swaps the whole directory (and keeps <dir>.prev beside it): neither tree may hold another.
+        let nested = |a: &Path, b: &Path| a.starts_with(b) || b.starts_with(a);
+        if nested(&cfg.bake.source_dir, &cfg.install_dir)
+            || nested(&cfg.bake.source_dir, &cfg.update_dir)
+        {
+            return Err(
+                "desktop.shaderglass.bake.source_dir must be separate from install_dir and update_dir"
+                    .into(),
+            );
+        }
+        if cfg.update_dir.starts_with(&cfg.install_dir)
+            || cfg.install_dir.starts_with(&cfg.update_dir)
+        {
+            return Err(
+                "desktop.shaderglass.update_dir and install_dir must be separate directories"
+                    .into(),
+            );
+        }
         if cfg.state.runtime_state == cfg.state.room_requests {
             return Err(
                 "desktop.shaderglass.state runtime_state and room_requests must differ".into(),
@@ -663,10 +725,18 @@ impl Config {
     }
 
     pub fn load() -> Result<Self, String> {
-        let doc =
-            mios_resolver::resolve_merged(Some(&mios_root()), false).map_err(|e| e.to_string())?;
-        Self::from_ssot(&doc)
+        Self::from_ssot(&ssot_doc()?)
     }
+
+    /// The [build.pins] release `bake` puts into an image of this machine's architecture.
+    pub fn bake_pin(&self, doc: &Value) -> Result<release::Pin, String> {
+        release::Pin::from_ssot(doc, self, std::env::consts::ARCH)
+    }
+}
+
+/// The merged SSOT (vendor, host and user tiers) under $MIOS_ROOT.
+fn ssot_doc() -> Result<Value, String> {
+    mios_resolver::resolve_merged(Some(&mios_root()), false).map_err(|e| e.to_string())
 }
 
 fn f_profile(p: &Section) -> Result<Vec<(String, String)>, String> {
@@ -878,21 +948,103 @@ pub const SUPERVISOR_ENV: &[&str] = &[
     "DBUS_SESSION_BUS_ADDRESS",
 ];
 
-fn installed(cfg: &Config) -> Option<Json> {
-    std::fs::read(cfg.install_dir.join("INSTALLED.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
+/// Where a ShaderGlass tree comes from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Origin {
+    /// [desktop.shaderglass].install_dir: what the image baked.
+    Image,
+    /// [desktop.shaderglass].update_dir: what `install` put on this host.
+    Update,
 }
 
-fn require_installed(cfg: &Config) -> Result<(), String> {
-    if cfg.install_dir.join(&cfg.exe).is_file() && cfg.install_dir.join("WineCap.dll").is_file() {
-        Ok(())
-    } else {
-        Err(format!(
-            "ShaderGlass is not installed in {}: run `mios-shaderglass install`",
-            cfg.install_dir.display()
-        ))
+impl Origin {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Origin::Image => "image",
+            Origin::Update => "update",
+        }
     }
+}
+
+/// A runnable ShaderGlass tree: the exe and WineCap.dll side by side (ShaderGlass loads WineCap from its own
+/// directory), with the INSTALLED.json record that names its release.
+#[derive(Clone, Debug)]
+pub struct Tree {
+    pub dir: PathBuf,
+    pub origin: Origin,
+    pub record: Option<Json>,
+}
+
+impl Tree {
+    pub fn at(cfg: &Config, dir: &Path, origin: Origin) -> Option<Tree> {
+        if !(dir.join(&cfg.exe).is_file() && dir.join("WineCap.dll").is_file()) {
+            return None;
+        }
+        let record = std::fs::read(dir.join("INSTALLED.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok());
+        Some(Tree {
+            dir: dir.to_path_buf(),
+            origin,
+            record,
+        })
+    }
+
+    pub fn tag(&self) -> Option<&str> {
+        self.record
+            .as_ref()
+            .and_then(|r| r.pointer("/release/tag"))
+            .and_then(Json::as_str)
+    }
+}
+
+/// A release tag's order: its leading dotted numbers ("v1.3.2" -> [1, 3, 2]) and whether it is a final release
+/// (no suffix: "v1.2.0-bfi-alpha1" sorts below "v1.2.0"). None for a tag without a version.
+pub fn release_order(tag: &str) -> Option<(Vec<u64>, bool)> {
+    let t = tag.trim_start_matches(['v', 'V']);
+    let end = t
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(t.len());
+    let (nums, rest) = t.split_at(end);
+    let nums = nums.strip_suffix('.').unwrap_or(nums);
+    let parts = nums
+        .split('.')
+        .map(|n| n.parse::<u64>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    Some((parts, rest.is_empty()))
+}
+
+/// The tree panes run: the update unless the image's tree carries a newer release (an image upgrade that bakes a
+/// newer release supersedes a stale update; a tag without a version never supersedes anything), else whichever exists.
+pub fn choose_tree(image: Option<Tree>, update: Option<Tree>) -> Option<Tree> {
+    match (image, update) {
+        (Some(i), Some(u)) => {
+            let newer = matches!(
+                (i.tag().and_then(release_order), u.tag().and_then(release_order)),
+                (Some(a), Some(b)) if a > b
+            );
+            Some(if newer { i } else { u })
+        }
+        (i, u) => u.or(i),
+    }
+}
+
+pub fn active_tree(cfg: &Config) -> Option<Tree> {
+    choose_tree(
+        Tree::at(cfg, &cfg.install_dir, Origin::Image),
+        Tree::at(cfg, &cfg.update_dir, Origin::Update),
+    )
+}
+
+fn require_installed(cfg: &Config) -> Result<Tree, String> {
+    active_tree(cfg).ok_or_else(|| {
+        format!(
+            "ShaderGlass is not installed (no {} with WineCap.dll in the image's {} or the update directory {}): run `mios-shaderglass install`",
+            cfg.exe,
+            cfg.install_dir.display(),
+            cfg.update_dir.display()
+        )
+    })
 }
 
 fn require_enabled(cfg: &Config) -> Result<(), String> {
@@ -1342,10 +1494,10 @@ fn save(cfg: &Config, window: Option<&str>) -> Result<String, String> {
     Ok(control(&with_cmd(pane_or_target(cfg, window)?, "save"))?.to_string())
 }
 
-/// Start the supervisor (it resumes what a dead one left attached) and report.
+/// Start the supervisor (it resumes what a dead one left attached) and report. Nothing to re-attach needs no
+/// ShaderGlass tree; something to re-attach without one is refused before anything starts.
 fn resume(cfg: &Config) -> Result<String, String> {
     require_enabled(cfg)?;
-    require_installed(cfg)?;
     if supervisor_running() {
         return Ok(json!({"resumed": false, "reason": "the supervisor is running"}).to_string());
     }
@@ -1353,6 +1505,7 @@ fn resume(cfg: &Config) -> Result<String, String> {
     if pending.is_empty() {
         return Ok(json!({"resumed": false, "reason": "nothing was left attached"}).to_string());
     }
+    require_installed(cfg)?;
     ensure_portal_backend();
     wine::ensure_prefix(cfg)?;
     start_supervisor(cfg)?;
@@ -1382,10 +1535,21 @@ fn stop(cfg: &Config) -> Result<String, String> {
 }
 
 fn status(cfg: &Config) -> Json {
+    let image = Tree::at(cfg, &cfg.install_dir, Origin::Image);
+    let update = Tree::at(cfg, &cfg.update_dir, Origin::Update);
+    let active = choose_tree(image.clone(), update.clone());
     json!({
         "enabled": cfg.enabled,
         "install_dir": cfg.install_dir,
-        "installed": installed(cfg),
+        "update_dir": cfg.update_dir,
+        "corresponding_source": cfg.bake.source_dir,
+        "active": active.as_ref().map(|t| json!({"dir": t.dir, "origin": t.origin.as_str(), "tag": t.tag()})),
+        "installed": active.as_ref().and_then(|t| t.record.clone()),
+        "image": image.as_ref().map(|t| t.record.clone()),
+        "update": update.as_ref().map(|t| json!({
+            "record": t.record,
+            "superseded_by_image": active.as_ref().is_some_and(|a| a.origin == Origin::Image),
+        })),
         "unit": unit_name(cfg),
         "supervisor": control(&json!({"cmd": "status"})).ok(),
         "prefix": wine::prefix_dir(cfg),
@@ -2453,6 +2617,9 @@ impl Supervisor {
         setup: bool,
         restarts: u32,
     ) -> Result<(), String> {
+        // Resolved per launch (before any request file is written): an update installed while the supervisor
+        // runs takes the next pane.
+        let tree = require_installed(&self.cfg)?;
         if self.cfg.capture.picker == PickerMode::Mios && primary_session() {
             match sync_portal_config(&self.cfg) {
                 Ok(true) => self.log(&format!(
@@ -2559,7 +2726,7 @@ impl Supervisor {
         };
         let (set, remove) = wine::env(&self.cfg, token_file.as_deref());
         let mut cmd = Command::new(&self.cfg.wine.binary);
-        cmd.arg(self.cfg.install_dir.join(&self.cfg.exe))
+        cmd.arg(tree.dir.join(&self.cfg.exe))
             .args(&self.cfg.launch_args)
             .args(profile_arg.iter())
             .envs(set)
@@ -3160,10 +3327,9 @@ pub fn run(cmd: &ShaderglassCommand) -> Result<(), String> {
             force,
         } => {
             if let Some(stage) = from_stage {
-                return print(release::install_stage(
-                    stage,
-                    dest.as_deref().unwrap_or(&cfg.install_dir),
-                )?);
+                let dest = dest.as_deref().unwrap_or(&cfg.update_dir);
+                release::refuse_read_only(dest, release::read_only_fs)?;
+                return print(release::install_stage(stage, dest)?);
             }
             let o = release::Opts {
                 channel: channel.as_deref().map(Channel::parse).transpose()?,
@@ -3176,6 +3342,33 @@ pub fn run(cmd: &ShaderglassCommand) -> Result<(), String> {
                 force: *force,
             };
             print(release::install(&cfg, &o)?)
+        }
+        ShaderglassCommand::Bake {
+            root,
+            archive,
+            source_repository,
+            patch_root,
+            make,
+        } => {
+            if !cfg.bake.enabled {
+                return Err(
+                    "the image bake is off ([desktop.shaderglass.bake].enabled = false)".into(),
+                );
+            }
+            let pin = cfg.bake_pin(&ssot_doc()?)?;
+            print(release::bake(
+                &cfg,
+                &pin,
+                &release::BakeOpts {
+                    root: root.clone(),
+                    archive: archive.clone(),
+                    source_url: source_repository
+                        .clone()
+                        .unwrap_or_else(|| cfg.source_repository.clone()),
+                    patch_root: patch_root.clone().unwrap_or_else(mios_root),
+                    make: make.clone(),
+                },
+            )?)
         }
         ShaderglassCommand::Resolve {
             channel,
@@ -3506,6 +3699,13 @@ mod tests {
         let cfg = Config::from_ssot(&vendor()).unwrap();
         assert!(cfg.enabled, "the installed vendor overlay is enabled");
         assert_eq!(cfg.channel, Channel::Newest);
+        // Updates never target the image's /usr (read-only on a bootc host): /usr/local is /var/usrlocal there.
+        assert!(cfg.install_dir.starts_with("/usr/lib"));
+        assert!(
+            cfg.update_dir.starts_with("/usr/local"),
+            "{}",
+            cfg.update_dir.display()
+        );
         assert!(cfg
             .asset_pattern
             .is_match("ShaderGlass-1.3.1-beta-win-x64.zip"));
@@ -3551,6 +3751,80 @@ mod tests {
         );
     }
 
+    fn tree(dir: &Path, tag: Option<&str>, winecap: bool) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("ShaderGlass.exe"), b"MZ").unwrap();
+        if winecap {
+            std::fs::write(dir.join("WineCap.dll"), b"\x7fELF").unwrap();
+        }
+        if let Some(t) = tag {
+            std::fs::write(
+                dir.join("INSTALLED.json"),
+                json!({"release": {"tag": t}}).to_string(),
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn an_update_runs_unless_the_image_bakes_a_newer_release() {
+        let d = tempfile::tempdir().unwrap();
+        let mut cfg = Config::from_ssot(&vendor()).unwrap();
+        cfg.install_dir = d.path().join("image/shaderglass");
+        cfg.update_dir = d.path().join("update/shaderglass");
+        let origin =
+            |cfg: &Config| active_tree(cfg).map(|t| (t.origin, t.tag().map(str::to_owned)));
+        let e = require_installed(&cfg).unwrap_err();
+        assert!(
+            e.contains("not installed")
+                && e.contains(&cfg.install_dir.display().to_string())
+                && e.contains(&cfg.update_dir.display().to_string()),
+            "{e}"
+        );
+        tree(&cfg.install_dir, Some("v1.3.2"), true);
+        assert_eq!(origin(&cfg), Some((Origin::Image, Some("v1.3.2".into()))));
+        // Half an update (no WineCap.dll next to the exe) is not a tree ShaderGlass can run.
+        tree(&cfg.update_dir, Some("v1.3.3"), false);
+        assert_eq!(origin(&cfg).unwrap().0, Origin::Image);
+        tree(&cfg.update_dir, Some("v1.3.3"), true);
+        assert_eq!(origin(&cfg), Some((Origin::Update, Some("v1.3.3".into()))));
+        assert_eq!(
+            require_installed(&cfg).unwrap().dir,
+            cfg.update_dir,
+            "panes launch the update"
+        );
+        tree(&cfg.update_dir, Some("v1.3.2"), true);
+        assert_eq!(
+            origin(&cfg).unwrap().0,
+            Origin::Update,
+            "the same release: the operator's update"
+        );
+        // An image upgrade that bakes a newer release supersedes the stale update.
+        tree(&cfg.install_dir, Some("v1.4.0"), true);
+        assert_eq!(origin(&cfg), Some((Origin::Image, Some("v1.4.0".into()))));
+        let st = status(&cfg);
+        assert_eq!(st["active"]["origin"], "image");
+        assert_eq!(st["update"]["superseded_by_image"], true);
+        assert_eq!(st["installed"]["release"]["tag"], "v1.4.0");
+        // An update whose release cannot be ordered is never second-guessed.
+        std::fs::remove_file(cfg.update_dir.join("INSTALLED.json")).unwrap();
+        assert_eq!(origin(&cfg), Some((Origin::Update, None)));
+        std::fs::remove_dir_all(&cfg.install_dir).unwrap();
+        assert_eq!(origin(&cfg).unwrap().0, Origin::Update);
+    }
+
+    #[test]
+    fn release_tags_order_by_version_with_prereleases_first() {
+        let o = |t: &str| release_order(t).unwrap();
+        assert!(o("v1.2.0-bfi-alpha1") < o("v1.2.0"));
+        assert!(o("v1.2.0") < o("v1.2.1"));
+        assert!(o("v1.9.9") < o("v1.10.0"), "numeric, not lexical");
+        assert!(o("v1.3") < o("v1.3.0"));
+        assert_eq!(o("1.3.2"), o("v1.3.2"));
+        assert_eq!(release_order("nightly"), None);
+        assert_eq!(release_order("v1..2"), None);
+    }
+
     #[test]
     fn invalid_ssot_values_are_rejected() {
         let base = vendor();
@@ -3571,6 +3845,33 @@ mod tests {
             (sg("channel"), s("nightly"), "channel"),
             (sg("asset_pattern"), s("ShaderGlass.*zip"), "anchored"),
             (sg("install_dir"), s("usr/lib/x"), "absolute"),
+            (sg("update_dir"), s("var/lib/x"), "absolute"),
+            (
+                sg("update_dir"),
+                s("/usr/lib/mios/shaderglass/update"),
+                "separate",
+            ),
+            (sg("update_dir"), s("/usr/lib/mios"), "separate"),
+            (
+                vec!["desktop", "shaderglass", "bake", "source_dir"],
+                s("usr/share/mios/sources/shaderglass"),
+                "absolute",
+            ),
+            (
+                vec!["desktop", "shaderglass", "bake", "source_dir"],
+                s("/usr/lib/mios/shaderglass/source"),
+                "separate",
+            ),
+            (
+                vec!["desktop", "shaderglass", "bake", "source_dir"],
+                s("/usr/local/lib/mios"),
+                "separate",
+            ),
+            (
+                vec!["desktop", "shaderglass", "bake", "pin"],
+                s("../shaderglass"),
+                "pin",
+            ),
             (sg("app_id"), s("org-mios-sg"), "reverse-DNS"),
             (sg("memory_max"), s("lots"), "memory_max"),
             (

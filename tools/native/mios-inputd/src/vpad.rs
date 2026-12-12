@@ -244,7 +244,9 @@ impl Model {
                 }
                 match req.get("action").and_then(Json::as_str).unwrap_or("tap") {
                     "press" => {
+                        // A press is a hold: a tap still pending on this button must not release it when it runs out.
                         self.buttons.insert(code);
+                        self.taps.retain(|(c, _)| *c != code);
                     }
                     "release" => {
                         self.buttons.remove(&code);
@@ -1244,6 +1246,30 @@ mod tests {
             .command(&json!({"op": "stick", "ease": "bounce"}))
             .is_err());
         assert!(m.command(&json!({"op": "warp"})).is_err());
+    }
+    #[test]
+    fn a_press_after_a_tap_holds_the_button() {
+        // An agent taps BTN_SOUTH and presses it again (hold) before the tap's 80 ms ran out: the press is a hold,
+        // so the old tap's timer must not release it.
+        let mut m = model();
+        m.command(&json!({"op": "button", "button": "BTN_SOUTH", "action": "tap", "ms": 80}))
+            .unwrap();
+        m.tick(4.0);
+        m.command(&json!({"op": "button", "button": "BTN_SOUTH", "action": "press"}))
+            .unwrap();
+        let mut keys = vec![];
+        for _ in 0..50 {
+            keys.extend(m.tick(4.0).into_iter().filter(|e| e.kind == EV_KEY));
+        }
+        assert!(
+            m.buttons.contains(&0x130),
+            "the held press was released by the earlier tap: {keys:?}"
+        );
+        assert!(keys.is_empty(), "no release while held: {keys:?}");
+        assert!(!m.busy(), "nothing pending: the hold is plain state");
+        m.command(&json!({"op": "button", "button": "BTN_SOUTH", "action": "release"}))
+            .unwrap();
+        assert_eq!(m.tick(4.0)[0], Event::new(EV_KEY, 0x130, 0));
     }
     #[test]
     fn dpad_taps_and_release_returns_everything_to_rest() {

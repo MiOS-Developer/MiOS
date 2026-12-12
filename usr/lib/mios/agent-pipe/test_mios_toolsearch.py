@@ -4,6 +4,7 @@
 
 import asyncio
 import json
+import time
 import math
 import os
 import tempfile
@@ -131,6 +132,37 @@ def test_app_search_ranks():
     assert data["embedded"] is True, data
     assert len(data["hits"]) == 1 and data["hits"][0]["name"] == "Browser", data
     assert data["inventory_size"] == 2, data
+
+def test_app_search_never_waits_on_the_inventory():
+    """A refresh that yields to chats (up to 30 s an app) runs beside the search, never in front of it."""
+    _reset()
+    ts._APP_EMBEDDINGS.clear()
+    ts._APP_EMBEDDINGS["cat::Browser::b"] = {"vec": [1.0, 0.0], "record": {
+        "name": "Browser", "description": "surf the web", "category": "cat", "launch": "b"}}
+    calls = []
+
+    async def _slow(force=False, background=True):
+        calls.append(background)
+        await asyncio.sleep(30)
+    orig = ts._refresh_app_inventory
+    ts._refresh_app_inventory = _slow
+    ts._APP_REFRESH_TASK = None
+
+    async def go():
+        t0 = time.monotonic()
+        resp = await ts.app_search_logic(query="find on the web", limit=1)
+        spent = time.monotonic() - t0
+        await asyncio.sleep(0.05)
+        ts._APP_REFRESH_TASK.cancel()
+        return resp, spent
+    try:
+        resp, spent = _run(go())
+    finally:
+        ts._refresh_app_inventory = orig
+        ts._APP_REFRESH_TASK = None
+    assert spent < 2, spent
+    assert calls == [True], calls
+    assert json.loads(resp.body)["hits"][0]["name"] == "Browser"
 
 def test_cosine_known_vectors():
     assert ts._cosine([1.0, 0.0], [1.0, 0.0]) == 1.0

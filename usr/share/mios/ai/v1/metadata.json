@@ -3,8 +3,8 @@
   "total_files_scanned": 4514,
   "total_metadata_entries": 3838,
   "total_hints": 3830,
-  "total_functions_indexed": 3211,
-  "total_related_links": 8381,
+  "total_functions_indexed": 3213,
+  "total_related_links": 8387,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -6153,7 +6153,7 @@
     },
     {
       "path": "src/mios-rs/miosd/src/shaderglass.rs",
-      "hint": "miosd shaderglass: ShaderGlass (mausimus, GPL-3.0) under Wine as a Hyprglass-decorated overlay pane pinned over one target window -- install the newest verified release, one supervisor user unit running every pane, follow the target, setup mode, the xdph custom picker and portal restore tokens.",
+      "hint": "miosd shaderglass: ShaderGlass (GPL-3) under Wine as an overlay pane pinned over one window -- the tree in use (update_dir, else the baked install_dir), image bake, install/update, one supervisor unit, follow, setup mode, xdph picker, restore tokens.",
       "related": [
         "usr/share/mios/mios.toml",
         "tools/native/mios-gen/src/render.rs (shaderglass_lua)",
@@ -6193,13 +6193,14 @@
     },
     {
       "path": "src/mios-rs/miosd/src/shaderglass/release.rs",
-      "hint": "miosd shaderglass release: resolve the newest ShaderGlass release of the SSOT channel, download and accept it only against GitHub's sha256 digest, extract the named files, build WineCap from the same tag's verified source with the MiOS patches (rootless podman, heavy lock, memory caps), and install the staged tree atomically with INSTALLED.json.",
+      "hint": "miosd shaderglass release: host install (newest release vs GitHub's sha256, WineCap via rootless podman, staged tree swapped into update_dir) and the image bake (the [build.pins] release, WineCap by make, GPL-3 source beside it).",
       "related": [
         "src/mios-rs/miosd/src/shaderglass.rs",
         "src/mios-rs/miosd/src/shaderglass/zip.rs",
         "usr/share/mios/shaderglass/winecap-build/Containerfile",
         "usr/share/mios/shaderglass/patches/",
-        "usr/share/mios/mios.toml [desktop.shaderglass]"
+        "usr/share/mios/mios.toml [desktop.shaderglass] [build.pins.shaderglass]",
+        "automation/65-bake-hyprland.sh"
       ],
       "functions": [],
       "doc": null,
@@ -15880,10 +15881,11 @@
     },
     {
       "path": "tools/native/mios-inputd/src/linux.rs",
-      "hint": "Linux evdev/uinput file-descriptor ownership, capability cloning, the virtual pointer and keyboard, and private fixture gates.",
+      "hint": "Linux evdev/uinput file-descriptor ownership, which evdev nodes are controllers (refusal), capability cloning, the virtual pointer and keyboard, and private fixture gates.",
       "related": [
         "https://docs.kernel.org/input/uinput.html",
-        "https://docs.kernel.org/input/event-codes.html"
+        "https://docs.kernel.org/input/event-codes.html",
+        "usr/lib/udev/rules.d/71-mios-xbox-gip.rules (xbox_gip_rule_tests)"
       ],
       "functions": [],
       "doc": null,
@@ -15998,6 +16000,8 @@
         "NavConfig::profile_name",
         "NavConfig::app_profile",
         "NavConfig::text",
+        "MapGestures::new",
+        "pad_label",
         "parse_key_chord",
         "stroke",
         "keysym",
@@ -29504,7 +29508,8 @@
       "hint": "Xbox One/Series pads speak GIP (USB interface ff/47/d0). xone owns them: when xpad (xpad-noone or the",
       "related": [
         "usr/share/mios/mios.toml [packages.xbox]",
-        "automation/20-hardware.sh"
+        "automation/20-hardware.sh",
+        "tools/native/mios-inputd/src/linux.rs (xbox_gip_rule_tests)"
       ],
       "functions": [],
       "doc": null,
@@ -44088,14 +44093,17 @@
     },
     {
       "path": "usr/share/doc/mios/shaderglass.md",
-      "hint": "Operator guide to the ShaderGlass overlay pane (miosd shaderglass): keys, per-application profile and window-state persistence across 2D/Hypr3D room/Theatre/PiP/nested sessions, the WineCap command channel, crash relaunch and supervisor resume, the exact-geometry follower, and how to verify it.",
+      "hint": "Operator guide to the ShaderGlass overlay pane (miosd shaderglass): keys, the baked image tree and its GPL source vs host updates, per-app profiles across 2D/Hypr3D/PiP/nested sessions, the WineCap command channel, resume, the follower, verifying.",
       "related": [
         "src/mios-rs/miosd/src/shaderglass.rs",
+        "src/mios-rs/miosd/src/shaderglass/release.rs",
         "src/mios-rs/miosd/src/shaderglass/state.rs",
         "src/mios-rs/miosd/src/shaderglass/follow.rs",
         "usr/share/mios/shaderglass/patches/winecap-mios-portal.patch",
         "usr/bin/mios-shaderglass",
-        "usr/share/mios/mios.toml [desktop.shaderglass]",
+        "usr/share/mios/mios.toml [desktop.shaderglass] [build.pins.shaderglass]",
+        "automation/65-bake-hyprland.sh",
+        "tests/test-shaderglass.py",
         "tests/test-shaderglass-state.py"
       ],
       "functions": [],
