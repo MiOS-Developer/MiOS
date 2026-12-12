@@ -12491,8 +12491,9 @@ pkgs = [
 ]
 
 # ShaderGlass overlay ([desktop.shaderglass]): Wine (Fedora's WoW64 build) and DXVK for its Direct3D 11 renderer,
-# installed by automation/65-bake-hyprland.sh. The GPL-3 release itself is fetched on the host by
-# `miosd shaderglass install`, never baked.
+# installed by automation/65-bake-hyprland.sh, which then bakes the GPL-3 release itself into the image
+# ([desktop.shaderglass.bake]; WineCap's toolchain, [desktop.shaderglass.winecap.builder].packages, is installed for
+# that step only and removed after it).
 [packages.shaderglass]
 enable = true   # default ON; toggle via /configurator.html (configurator.packages.<section>.enable)
 pkgs = [
@@ -13330,11 +13331,12 @@ vt_labels = {}
 # `miosd shaderglass` (src/mios-rs/miosd/src/shaderglass.rs; /usr/bin/mios-shaderglass is its glue) installs the
 # newest release, runs every pane from one transient user unit (app-mios-<app_id>@overlay.service) and keeps each
 # pane on its target; mios-gen render-hyprland projects [desktop.shaderglass.window] and the bindings below (only
-# while enabled). Nothing here is a version: `install` resolves the newest release of `channel` at install time,
-# accepts the asset only against the sha256 GitHub publishes for it, builds WineCap from the same tag's source plus
-# the MiOS patches, and records tag, commit and digests in <install_dir>/INSTALLED.json (never here). The release
-# is fetched on the operator's host, never committed (.gitignore) and never baked into the image; an image that
-# bakes it must ship or offer the Corresponding Source (GPL-3 section 6).
+# while enabled). Nothing here is a version. Every full-profile image bakes the release [build.pins.shaderglass]
+# names ([desktop.shaderglass.bake]) into install_dir with its GPL-3 section 6 Corresponding Source beside it; on a
+# host, `install` resolves the newest release of `channel`, accepts the asset only against the sha256 GitHub
+# publishes for it, builds WineCap from the same tag's source plus the MiOS patches, and puts the tree into
+# update_dir. Each tree records tag, commit and digests in its own INSTALLED.json (never here), and the release is
+# never committed (.gitignore).
 [desktop.shaderglass]
 enabled = true                    # rules, keybinds and the drawer entry; the install step turns it on once Wine and the release are in place
 binary = "/usr/bin/mios-shaderglass"
@@ -13459,7 +13461,7 @@ restore_tokens = true              # persist the selection (portal restore token
 source = "build"
 patches = ["usr/share/mios/shaderglass/patches/winecap-mios-portal.patch"]   # MiOS: restore tokens, window-only sources, cursor mode
 [desktop.shaderglass.winecap.builder]
-image = "localhost/mios-winecap-build:latest"
+image = "localhost/mios-winecap-build:latest"   # the host updater's builder; the image bake installs `packages` into the build itself (no podman there)
 containerfile_dir = "/usr/share/mios/shaderglass/winecap-build"
 base_image = "registry.fedoraproject.org/fedora:{fedora_release}"   # {fedora_release} = the Fedora release this host is built on (os-release PLATFORM_ID platform:f<N>; MiOS rebrands VERSION_ID to its own version): the library links the ABI it is loaded with
 packages = ["wine-devel", "pipewire-devel", "glib2-devel", "gcc", "gcc-c++", "make", "pkgconf-pkg-config"]   # winegcc drives g++ even for C (upstream's builder installs g++ too)
@@ -13468,6 +13470,18 @@ heavy_lock = "/home/mios/mios-desktop-work-1/heavy.lock"   # HEAVY_LOCK override
 scope_memory_max = "4G"
 container_memory = "3g"
 container_cpus = 4
+# The image's ShaderGlass (operator decision 2026-12-12: "Shader glass should be installed on all my OS images").
+# automation/65-bake-hyprland.sh fetches the [build.pins.<pin>] asset for the build's architecture (proven by its
+# pinned sha256, no GitHub REST call: automation/lib/upstream-latest.sh mios_pinned_asset), installs
+# [desktop.shaderglass.winecap.builder].packages for this step only, and runs `miosd shaderglass bake`: the files
+# `install` takes, WineCap built from the pinned tag plus [desktop.shaderglass.winecap].patches and INSTALLED.json go
+# into install_dir; the tag's source archive (git archive of the commit upstream advertises for it), the patches and
+# SOURCE.json go into source_dir first. The pin is a reviewed release the patches apply to (`just refresh-pins`
+# moves it); a host takes newer releases into update_dir. The core profile has no desktop and never runs that phase.
+[desktop.shaderglass.bake]
+enabled = true                                          # false: images carry no ShaderGlass (hosts can still `install` one)
+pin = "shaderglass"                                     # [build.pins.<pin>]
+source_dir = "/usr/share/mios/sources/shaderglass"      # GPL-3 section 6 Corresponding Source of the baked binaries
 
 # xdg-desktop-portal-hyprland's own config, rendered to $XDG_CONFIG_HOME/<config> by `miosd shaderglass portal-config
 # --write` (xdph reads it only when it starts: restart it or log in again). The MiOS picker answers only miosd's
@@ -15124,6 +15138,15 @@ sha256 = "96bb0951186a86544d6815db88d89895a0f90927431b0a54dbc3d2da2785c1c2"
 [build.pins.satty.assets.aarch64]
 name   = "satty-aarch64-unknown-linux-gnu.tar.gz"
 sha256 = "b810ec7513f330be1062c39fbe612da767d90afa202396b193d8860ace51c7e7"
+
+[build.pins.shaderglass]
+repository_from = "desktop.shaderglass.source_repository"   # baked by automation/65-bake-hyprland.sh ([desktop.shaderglass.bake])
+tag_prefix = "v"
+version    = "1.3.2"
+
+[build.pins.shaderglass.assets.x86_64]
+name   = "ShaderGlass-{version}-win-x64.zip"   # an x86-64 Windows program under Wine: no other architecture bakes it
+sha256 = "d6ccda733179ae4fca040815e2e6e570a690bd7454321190cff75f74b20dd98d"
 
 [build.bake]
 runner_disk_budget_gb = 40

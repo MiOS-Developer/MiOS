@@ -2,15 +2,18 @@
 # AI-hint: ShaderGlass overlay pane ([desktop.shaderglass]: miosd shaderglass, mios-gen shaderglass_lua, mios-share-picker) and the Hyprglass frame-rate knob, in four tiers:
 #   1. SSOT/source (always): the section is unpinned and its window patterns are anchored and scoped; the pane uses the
 #      desktop's one glass preset; the drawer entry, keymap and package wiring follow `enabled`; the keybinds are free;
-#      the glue scripts parse; the release tree is git-ignored; the WineCap patch and builder agree with miosd.
+#      the glue scripts parse; the release tree is git-ignored; the WineCap patch and builder agree with miosd; full
+#      images bake the pinned release (core skips it).
 #   2. projection (MIOS_GEN_BIN, default /usr/bin/mios-gen once it projects ShaderGlass): rules and binds are present
 #      only while enabled and parse as Lua; live_resample_fps = 0 reaches hg.config for windows and layers.
 #   3. miosd (MIOS_SHADERGLASS_MIOSD, default /usr/bin/miosd once it has `shaderglass`), hermetic temp roots, never the
 #      compositor: mocked latest-release resolution, digest-verified install of a synthetic release (tamper, licence and
-#      stage negatives), the picker's one-shot answer and stock fallback, xdph.conf, argument handling.
-#   4. upstream (network; MIOS_TEST_OFFLINE=1 skips): the WineCap patch applies to ShaderGlass HEAD and its newest
-#      release tag; hyprglass HEAD and the commit pinned for [desktop.hyprland.hyprglass].hyprland_version register
-#      windows/layers live_resample_fps with 0 = uncapped and map hg.config's nested tables onto those option paths.
+#      stage negatives), the image bake of a pinned release with its Corresponding Source, the picker's one-shot answer
+#      and stock fallback, xdph.conf, argument handling.
+#   4. upstream (network; MIOS_TEST_OFFLINE=1 skips): the WineCap patch applies to ShaderGlass HEAD, its newest
+#      release tag and the [build.pins.shaderglass] release; hyprglass HEAD and the commit pinned for
+#      [desktop.hyprland.hyprglass].hyprland_version register windows/layers live_resample_fps with 0 = uncapped and map
+#      hg.config's nested tables onto those option paths.
 # AI-related: usr/share/mios/mios.toml [desktop.shaderglass],
 # src/mios-rs/miosd/src/shaderglass.rs, src/mios-rs/miosd/src/shaderglass/, tools/native/mios-gen/src/render.rs (shaderglass_lua),
 # usr/share/mios/shaderglass/, usr/bin/mios-shaderglass, usr/libexec/mios/mios-share-picker, usr/libexec/mios/mios-sync-theme
@@ -219,6 +222,34 @@ class SsotAndSource(unittest.TestCase):
         self.assertNotIn("wine-staging", pk["pkgs"], "Fedora 44 ships no wine-staging")
         step = read(os.path.join(ROOT, "automation", "65-bake-hyprland.sh"))
         self.assertIn('install_packages "shaderglass"', step)
+
+    def test_full_images_bake_the_pinned_release_and_its_source(self) -> None:
+        bake = self.sg["bake"]
+        self.assertIs(bake["enabled"], True, "the operator wants ShaderGlass in every full image")
+        src = bake["source_dir"]
+        self.assertTrue(src.startswith("/usr/share/"), src)
+        for other in (self.sg["install_dir"], self.sg["update_dir"]):
+            self.assertFalse(src.startswith(other + "/") or other.startswith(src + "/") or src == other, other)
+        pin = self.d["build"]["pins"][bake["pin"]]
+        self.assertEqual(pin["repository_from"], "desktop.shaderglass.source_repository", "one repository, declared once")
+        self.assertRegex(pin["version"], r"^[0-9][0-9A-Za-z.+-]*$")
+        asset = pin["assets"]["x86_64"]
+        self.assertRegex(asset["sha256"], r"^[0-9a-f]{64}$")
+        self.assertRegex(asset["name"].replace("{version}", pin["version"]), self.sg["asset_pattern"])
+        # The core profile carries neither the phase nor the packages.
+        core = self.d["profiles"]["core"]
+        self.assertNotIn("bake-hyprland", core["phases"])
+        self.assertNotIn("shaderglass", core["package_sections"])
+        step = read(os.path.join(ROOT, "automation", "65-bake-hyprland.sh"))
+        self.assertEqual(run(["bash", "-n", os.path.join(ROOT, "automation", "65-bake-hyprland.sh")]).returncode, 0)
+        body = step[step.index("_sg_bake() {"):]
+        body = body[:body.index("\n}\n")]
+        for needle in ('mios_pinned_asset "$pin" "$version"', 'shaderglass bake --root / --archive "$mios_pin_file"',
+                       "mios-toml-get desktop.shaderglass.winecap.builder packages", "comm -13", "remove --noautoremove",
+                       "mios_record_resolved ShaderGlass"):
+            self.assertIn(needle, body, needle)
+        self.assertLess(step.index('install_packages "shaderglass"'), step.index("_sg_bake ||"), "Wine first")
+        self.assertIn("desktop.shaderglass.bake enabled", step)
 
     def test_glue_scripts_parse_and_fall_back(self) -> None:
         picker = self.d["desktop"]["hyprland"]["xdph"]["custom_picker_binary"]
@@ -526,6 +557,87 @@ class Miosd(unittest.TestCase):
         st = json.loads(self.sg("status").stdout)
         self.assertEqual((st["active"]["origin"], st["update"]["superseded_by_image"]), ("image", True))
 
+    def test_bake_installs_the_pinned_release_with_its_corresponding_source(self) -> None:
+        """`miosd shaderglass bake` (automation/65-bake-hyprland.sh): the [build.pins] release proven by its pinned
+        sha256, WineCap made from the same tag plus the MiOS patches, and the GPL-3 source beside it, under --root."""
+        t = self.t
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "init.defaultBranch=main",
+               "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"]
+        up = os.path.join(t, "upstream")
+        os.makedirs(os.path.join(up, "WineCap"))
+        with open(os.path.join(up, "WineCap", "WineCap.cpp"), "w", encoding="utf-8") as f:
+            f.write("capture();\n")
+        for cmd in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "release"], ["tag", "-a", "v9.9.9", "-m", "v9.9.9"]):
+            r = run(git + ["-C", up] + cmd)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        commit = run(["git", "-C", up, "rev-parse", "v9.9.9^{}"]).stdout.strip()
+        patch = "usr/share/mios/shaderglass/patches/winecap-test.patch"
+        os.makedirs(os.path.dirname(os.path.join(t, "root", patch)), exist_ok=True)
+        with open(os.path.join(t, "root", patch), "w", encoding="utf-8") as f:
+            f.write("diff --git a/WineCap/WineCap.cpp b/WineCap/WineCap.cpp\n--- a/WineCap/WineCap.cpp\n"
+                    "+++ b/WineCap/WineCap.cpp\n@@ -1 +1 @@\n-capture();\n+capture_with_restore_token();\n")
+        built = os.path.join(t, "built.dll")
+        with open(built, "wb") as f:
+            f.write(fake_winecap())
+        make = os.path.join(t, "make")
+        with open(make, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\nset -e\ngrep -qx 'capture_with_restore_token();' \"$2/WineCap.cpp\"\n"
+                    f"cp '{built}' \"$2/WineCap.dll\"\n")
+        os.chmod(make, 0o755)
+        z, _ = self.make_release()
+        digest = hashlib.sha256(read_bytes(z)).hexdigest()
+
+        def vendor(version: str, sha: str, enabled: str = "true") -> None:
+            text = read(self.vendor)
+            for header, key, value in (("[build.pins.shaderglass]", "version", version),
+                                       ("[build.pins.shaderglass.assets.x86_64]", "sha256", sha),
+                                       ("[desktop.shaderglass.winecap]", "patches", f'["{patch}"]'),
+                                       ("[desktop.shaderglass.bake]", "enabled", enabled)):
+                start = re.search(rf"(?m)^{re.escape(header)}$", text).start()
+                end = text.index("\n[", start + 1)
+                quoted = value if value.startswith("[") or value in ("true", "false") else f'"{value}"'
+                body, n = re.subn(rf"(?m)^{key}( *)= *(\[[^\]]*\]|\"[^\"]*\"|true|false)", lambda m: f"{key}{m.group(1)}= {quoted}", text[start:end], count=1)
+                self.assertEqual(n, 1, f"{header} {key}")
+                text = text[:start] + body + text[end:]
+            with open(self.vendor, "w", encoding="utf-8") as f:
+                f.write(text)
+            d = tomllib.loads(text)
+            self.assertEqual(d["build"]["pins"]["shaderglass"]["assets"]["x86_64"]["sha256"], sha)
+            self.assertEqual(d["desktop"]["shaderglass"]["winecap"]["patches"], [patch])
+
+        vendor("9.9.9", digest)
+        self.set_dirs("/usr/lib/mios/shaderglass", "/usr/local/lib/mios/shaderglass")
+        img = os.path.join(t, "img")
+        bake = ["bake", "--root", img, "--archive", z, "--source-repository", f"file://{up}", "--make", make]
+        r = self.sg(*bake)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        tree = os.path.join(img, "usr/lib/mios/shaderglass")
+        self.assertEqual(read_bytes(os.path.join(tree, "WineCap.dll")), fake_winecap())
+        rec = json.loads(read(os.path.join(tree, "INSTALLED.json")))
+        self.assertEqual((rec["release"]["tag"], rec["source_commit"], rec["release"]["asset"]["sha256"]), ("v9.9.9", commit, digest))
+        src = os.path.join(img, "usr/share/mios/sources/shaderglass")
+        archive = os.path.join(src, "ShaderGlass-v9.9.9.tar.gz")
+        self.assertEqual(rec["corresponding_source"]["sha256"], hashlib.sha256(read_bytes(archive)).hexdigest())
+        self.assertEqual(read_bytes(os.path.join(src, "patches", "winecap-test.patch")), read_bytes(os.path.join(t, "root", patch)))
+        self.assertEqual(json.loads(read(os.path.join(src, "SOURCE.json")))["commit"], commit)
+        # A pane on that image runs the baked tree.
+        self.set_dirs(tree, os.path.join(img, "usr/local/lib/mios/shaderglass"))
+        st = json.loads(self.sg("status").stdout)
+        self.assertEqual((st["active"]["origin"], st["active"]["tag"]), ("image", "v9.9.9"))
+        self.assertEqual(st["corresponding_source"], "/usr/share/mios/sources/shaderglass")
+        self.set_dirs("/usr/lib/mios/shaderglass", "/usr/local/lib/mios/shaderglass")
+        # A different archive than the pinned one, or a disabled bake: refused, nothing under the new root.
+        with open(z, "ab") as f:
+            f.write(b"tampered")
+        r = self.sg(*[a if a != img else img + "2" for a in bake])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("INTEGRITY", r.stderr)
+        vendor("9.9.9", hashlib.sha256(read_bytes(z)).hexdigest(), "false")
+        r = self.sg(*[a if a != img else img + "2" for a in bake])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("bake is off", r.stderr)
+        self.assertFalse(os.path.exists(img + "2"))
+
     def test_install_refuses_a_tampered_archive_a_changed_licence_and_a_non_winelib_winecap(self) -> None:
         z, rels = self.make_release()
         wc = os.path.join(self.t, "WineCap.dll")
@@ -670,6 +782,18 @@ class Upstream(unittest.TestCase):
             with open(bad, "w", encoding="utf-8") as f:
                 f.write(read(os.path.join(ROOT, sg["winecap"]["patches"][0])).replace(" #include <gio/gunixfdlist.h>", " #include <gio/gunixfdlist2.h>", 1))
             self.assertNotEqual(run(["git", "-C", os.path.join(t, "head"), "apply", "--check", bad]).returncode, 0)
+
+    def test_the_pinned_release_takes_the_winecap_patches(self) -> None:
+        d = ssot()
+        sg = d["desktop"]["shaderglass"]
+        pin = d["build"]["pins"][sg["bake"]["pin"]]
+        tag = pin.get("tag_prefix", "") + pin["version"]
+        with tempfile.TemporaryDirectory() as t:
+            if not clone(sg["source_repository"], os.path.join(t, "pin"), tag):
+                self.skipTest(f"{sg['source_repository']} {tag} unreachable")
+            for p in sg["winecap"]["patches"]:
+                r = run(["git", "-C", os.path.join(t, "pin"), "apply", "--check", os.path.join(ROOT, p)])
+                self.assertEqual(r.returncode, 0, f"{p} on the pinned {tag}: {r.stderr}")
 
     def test_hyprglass_honours_live_resample_fps_zero(self) -> None:
         g = ssot()["desktop"]["hyprland"]["hyprglass"]

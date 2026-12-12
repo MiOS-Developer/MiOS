@@ -1,4 +1,4 @@
-// AI-hint: miosd shaderglass: ShaderGlass (GPL-3) under Wine as an overlay pane pinned over one window -- the tree in use (update_dir, else the image's install_dir), install/update, one supervisor unit, follow, setup mode, xdph picker, restore tokens.
+// AI-hint: miosd shaderglass: ShaderGlass (GPL-3) under Wine as an overlay pane pinned over one window -- the tree in use (update_dir, else the baked install_dir), image bake, install/update, one supervisor unit, follow, setup mode, xdph picker, restore tokens.
 // AI-related: usr/share/mios/mios.toml, tools/native/mios-gen/src/render.rs (shaderglass_lua), usr/bin/mios-shaderglass, usr/libexec/mios/mios-share-picker, src/mios-rs/miosd/src/placement.rs
 //! `miosd shaderglass` (glue: /usr/bin/mios-shaderglass):
 //!
@@ -6,6 +6,8 @@
 //!   only against GitHub's sha256 digest, builds WineCap from the same tag with the MiOS patches and installs
 //!   the tree with INSTALLED.json into update_dir (release.rs), never into the image's read-only install_dir.
 //!   Nothing is pinned here; the record is the only place a version lives.
+//! - `bake` is the image build's step (automation/65-bake-hyprland.sh): the [build.pins] release that
+//!   [desktop.shaderglass.bake] names into install_dir, with its GPL-3 Corresponding Source beside it.
 //! - The tree every pane runs ([`active_tree`]): the update while it is not older than the image's tree.
 //! - `attach` (the keybind's `toggle`) creates the Wine prefix once, makes sure the supervisor runs (a
 //!   transient user unit `app-mios-<app_id>@overlay.service`, so every pane, Wine and wineserver share one
@@ -77,6 +79,25 @@ pub enum ShaderglassCommand {
         /// Reinstall even when INSTALLED.json records this release already
         #[arg(long)]
         force: bool,
+    },
+    /// Bake the [build.pins] release into an image root: the image build's step (automation/65-bake-hyprland.sh),
+    /// no GitHub REST call and no podman; WineCap is built with the `make` on PATH (winegcc from wine-devel)
+    Bake {
+        /// The image root ([desktop.shaderglass].install_dir and bake.source_dir are written under it)
+        #[arg(long)]
+        root: PathBuf,
+        /// The pinned release zip (proven by its [build.pins] sha256, which is checked again here)
+        #[arg(long)]
+        archive: PathBuf,
+        /// Clone the tag from here instead of [desktop.shaderglass].source_repository (a mirror)
+        #[arg(long)]
+        source_repository: Option<String>,
+        /// Where the repository-relative winecap.patches are read (default: $MIOS_ROOT, else /)
+        #[arg(long)]
+        patch_root: Option<PathBuf>,
+        /// The make that builds WineCap/ (`<make> -C <tag>/WineCap all`)
+        #[arg(long, default_value = "make")]
+        make: String,
     },
     /// Print the release `install` would take, as JSON (no download)
     Resolve {
@@ -263,6 +284,16 @@ pub struct WinecapCfg {
     pub builder: BuilderCfg,
 }
 
+/// [desktop.shaderglass.bake]: the image build's ShaderGlass (`miosd shaderglass bake`, automation/65-bake-hyprland.sh).
+#[derive(Clone, Debug)]
+pub struct BakeCfg {
+    pub enabled: bool,
+    /// [build.pins.<pin>]: the release the bake proves by its pinned sha256.
+    pub pin: String,
+    /// GPL-3 section 6 Corresponding Source beside the baked binaries.
+    pub source_dir: PathBuf,
+}
+
 #[derive(Clone, Debug)]
 pub struct XdphCfg {
     pub config: String,
@@ -299,6 +330,7 @@ pub struct Config {
     pub hide_in_hypr3d: bool,
     pub capture: CaptureCfg,
     pub winecap: WinecapCfg,
+    pub bake: BakeCfg,
     pub xdph: XdphCfg,
     pub state: StateCfg,
 }
@@ -437,6 +469,7 @@ impl Config {
         let c = t.sub("capture")?;
         let wc = t.sub("winecap")?;
         let b = wc.sub("builder")?;
+        let bk = t.sub("bake")?;
         let st = t.sub("state")?;
         let x = Section::of(doc, "desktop.hyprland.xdph")?;
         let app_id = t.str("app_id")?;
@@ -588,6 +621,11 @@ impl Config {
                     container_cpus: (b.num("container_cpus")? as u32).max(1),
                 },
             },
+            bake: BakeCfg {
+                enabled: bk.boolean("enabled")?,
+                pin: bk.word("pin")?,
+                source_dir: PathBuf::from(bk.path("source_dir")?),
+            },
             xdph: XdphCfg {
                 config: {
                     let p = x.str("config")?;
@@ -647,7 +685,16 @@ impl Config {
                 room_requests: runtime_relative(&st, "room_requests")?,
             },
         };
-        // An install swaps the whole directory (and keeps <dir>.prev beside it): neither tree may hold the other.
+        // An install swaps the whole directory (and keeps <dir>.prev beside it): neither tree may hold another.
+        let nested = |a: &Path, b: &Path| a.starts_with(b) || b.starts_with(a);
+        if nested(&cfg.bake.source_dir, &cfg.install_dir)
+            || nested(&cfg.bake.source_dir, &cfg.update_dir)
+        {
+            return Err(
+                "desktop.shaderglass.bake.source_dir must be separate from install_dir and update_dir"
+                    .into(),
+            );
+        }
         if cfg.update_dir.starts_with(&cfg.install_dir)
             || cfg.install_dir.starts_with(&cfg.update_dir)
         {
@@ -678,10 +725,18 @@ impl Config {
     }
 
     pub fn load() -> Result<Self, String> {
-        let doc =
-            mios_resolver::resolve_merged(Some(&mios_root()), false).map_err(|e| e.to_string())?;
-        Self::from_ssot(&doc)
+        Self::from_ssot(&ssot_doc()?)
     }
+
+    /// The [build.pins] release `bake` puts into an image of this machine's architecture.
+    pub fn bake_pin(&self, doc: &Value) -> Result<release::Pin, String> {
+        release::Pin::from_ssot(doc, self, std::env::consts::ARCH)
+    }
+}
+
+/// The merged SSOT (vendor, host and user tiers) under $MIOS_ROOT.
+fn ssot_doc() -> Result<Value, String> {
+    mios_resolver::resolve_merged(Some(&mios_root()), false).map_err(|e| e.to_string())
 }
 
 fn f_profile(p: &Section) -> Result<Vec<(String, String)>, String> {
@@ -1486,6 +1541,7 @@ fn status(cfg: &Config) -> Json {
         "enabled": cfg.enabled,
         "install_dir": cfg.install_dir,
         "update_dir": cfg.update_dir,
+        "corresponding_source": cfg.bake.source_dir,
         "active": active.as_ref().map(|t| json!({"dir": t.dir, "origin": t.origin.as_str(), "tag": t.tag()})),
         "installed": active.as_ref().and_then(|t| t.record.clone()),
         "image": image.as_ref().map(|t| t.record.clone()),
@@ -3286,6 +3342,33 @@ pub fn run(cmd: &ShaderglassCommand) -> Result<(), String> {
             };
             print(release::install(&cfg, &o)?)
         }
+        ShaderglassCommand::Bake {
+            root,
+            archive,
+            source_repository,
+            patch_root,
+            make,
+        } => {
+            if !cfg.bake.enabled {
+                return Err(
+                    "the image bake is off ([desktop.shaderglass.bake].enabled = false)".into(),
+                );
+            }
+            let pin = cfg.bake_pin(&ssot_doc()?)?;
+            print(release::bake(
+                &cfg,
+                &pin,
+                &release::BakeOpts {
+                    root: root.clone(),
+                    archive: archive.clone(),
+                    source_url: source_repository
+                        .clone()
+                        .unwrap_or_else(|| cfg.source_repository.clone()),
+                    patch_root: patch_root.clone().unwrap_or_else(mios_root),
+                    make: make.clone(),
+                },
+            )?)
+        }
         ShaderglassCommand::Resolve {
             channel,
             releases_json,
@@ -3768,6 +3851,26 @@ mod tests {
                 "separate",
             ),
             (sg("update_dir"), s("/usr/lib/mios"), "separate"),
+            (
+                vec!["desktop", "shaderglass", "bake", "source_dir"],
+                s("usr/share/mios/sources/shaderglass"),
+                "absolute",
+            ),
+            (
+                vec!["desktop", "shaderglass", "bake", "source_dir"],
+                s("/usr/lib/mios/shaderglass/source"),
+                "separate",
+            ),
+            (
+                vec!["desktop", "shaderglass", "bake", "source_dir"],
+                s("/usr/local/lib/mios"),
+                "separate",
+            ),
+            (
+                vec!["desktop", "shaderglass", "bake", "pin"],
+                s("../shaderglass"),
+                "pin",
+            ),
             (sg("app_id"), s("org-mios-sg"), "reverse-DNS"),
             (sg("memory_max"), s("lots"), "memory_max"),
             (

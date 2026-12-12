@@ -1,5 +1,5 @@
-<!-- AI-hint: Operator guide to the ShaderGlass overlay pane (miosd shaderglass): keys, the image tree vs host updates, per-app profile persistence across 2D/Hypr3D/PiP/nested sessions, the WineCap command channel, crash relaunch, resume, the follower, and how to verify it. -->
-<!-- AI-related: src/mios-rs/miosd/src/shaderglass.rs, src/mios-rs/miosd/src/shaderglass/release.rs, src/mios-rs/miosd/src/shaderglass/state.rs, src/mios-rs/miosd/src/shaderglass/follow.rs, usr/share/mios/shaderglass/patches/winecap-mios-portal.patch, usr/bin/mios-shaderglass, usr/share/mios/mios.toml [desktop.shaderglass], tests/test-shaderglass.py, tests/test-shaderglass-state.py -->
+<!-- AI-hint: Operator guide to the ShaderGlass overlay pane (miosd shaderglass): keys, the baked image tree and its GPL source vs host updates, per-app profiles across 2D/Hypr3D/PiP/nested sessions, the WineCap command channel, resume, the follower, verifying. -->
+<!-- AI-related: src/mios-rs/miosd/src/shaderglass.rs, src/mios-rs/miosd/src/shaderglass/release.rs, src/mios-rs/miosd/src/shaderglass/state.rs, src/mios-rs/miosd/src/shaderglass/follow.rs, usr/share/mios/shaderglass/patches/winecap-mios-portal.patch, usr/bin/mios-shaderglass, usr/share/mios/mios.toml [desktop.shaderglass] [build.pins.shaderglass], automation/65-bake-hyprland.sh, tests/test-shaderglass.py, tests/test-shaderglass-state.py -->
 
 # ShaderGlass overlay
 
@@ -91,7 +91,7 @@ A runnable tree is `ShaderGlass.exe` and `WineCap.dll` side by side with the
 
 | `[desktop.shaderglass]` | Path | Written by |
 |---|---|---|
-| `install_dir` | `/usr/lib/mios/shaderglass` | the image (read-only `/usr` on a deployed bootc host) |
+| `install_dir` | `/usr/lib/mios/shaderglass` | the image build (`miosd shaderglass bake`); read-only `/usr` on a deployed bootc host |
 | `update_dir` | `/usr/local/lib/mios/shaderglass` | `mios-shaderglass install` (alias `update`) on the host; on bootc `/usr/local` is `/var/usrlocal`, kept across upgrades |
 
 Panes run the update unless the image's tree carries a newer release (by the
@@ -110,11 +110,49 @@ root step (`sudo miosd shaderglass install --from-stage <tree>`, with the same
 record. A release that the tree in use already carries is not installed again
 (`--force` reinstalls).
 
+### The image's tree
+
+Every full-profile image bakes ShaderGlass (`[desktop.shaderglass.bake]`,
+`enabled = true`; the core profile never runs the phase). Phase 65
+(`automation/65-bake-hyprland.sh`) installs Wine, then:
+
+1. fetches the `[build.pins.shaderglass]` release asset for the build's
+   architecture and proves it by the pinned sha256 (no GitHub API call);
+   upstream ships x86-64 Windows builds only, so other architectures carry no
+   ShaderGlass and say so;
+2. installs `[desktop.shaderglass.winecap.builder].packages` (winegcc and the
+   PipeWire/GLib headers) for this step only; there is no podman in an image
+   build;
+3. runs `miosd shaderglass bake --root / --archive <asset>`, which checks the
+   asset's name and sha256 against the pin again, clones the tag and checks its
+   commit against what upstream advertises, archives that commit
+   (`git archive`, before any patch), applies the MiOS WineCap patches (a patch
+   that no longer applies stops the build), runs `make -C WineCap all`, checks
+   the result is a Winelib x86-64 object, and writes the tree and its
+   `INSTALLED.json` (`resolved_by`, `pin`, `source_commit`, toolchain);
+4. removes the builder packages again and records the release in the version
+   manifest and SBOM.
+
+The GPL-3 section 6 Corresponding Source lands in `bake.source_dir`
+(`/usr/share/mios/sources/shaderglass`) before the binaries do:
+`ShaderGlass-<tag>.tar.gz` (the tagged source), `patches/` (the MiOS patches, in
+the order applied) and `SOURCE.json` (commit, archive sha256, and how each
+binary comes from them). `ShaderGlass.exe` is upstream's own release build of
+that tag. `miosd shaderglass status` shows the directory as
+`corresponding_source`. Nothing under the image root changes unless every step
+passed, and a failed bake fails the image build.
+
+The pin is a reviewed release the patches apply to: moving it means a new
+`version` and `sha256` in `[build.pins.shaderglass]` (`just refresh-pins`).
+Hosts take newer releases with `mios-shaderglass install`, into `update_dir`.
+
 ## Commands
 
 ```
 mios-shaderglass toggle | setup | cycle | save | stop | status
 mios-shaderglass install        # newest verified release into update_dir (alias: update)
+miosd shaderglass bake --root <image root> --archive <pinned asset>
+                                # the image build's step (automation/65-bake-hyprland.sh)
 miosd shaderglass resume        # start the supervisor and re-attach what a dead one left
 miosd shaderglass status        # JSON: panes (profile, restarts, command_channel, menu, last save, placement_gave_up),
                                 # hypr3d_room, and the state store
@@ -168,6 +206,7 @@ than its target, or a target resized by one pixel, was then treated as
 ## Verifying
 
 ```
+MIOS_SHADERGLASS_MIOSD=<candidate> python3 tests/test-shaderglass.py   # SSOT/source, install, update, image bake
 python3 tests/test-shaderglass-state.py                       # SSOT/source + glue (positive and negative)
 MIOS_SHADERGLASS_MIOSD=<candidate> MIOS_SHADERGLASS_OLD_MIOSD=/usr/bin/miosd \
   MIOS_SHADERGLASS_BASE_MIOSD=<previous build> \
