@@ -1411,8 +1411,9 @@ def main() -> int:
     result = runner.run(suite)
 
     print("=" * 80)
-    print(f"Ran: {result.testsRun} | Passed: {result.testsRun - len(result.failures) - len(result.errors)} | "
-          f"Failures: {len(result.failures)} | Errors: {len(result.errors)}")
+    print(f"Ran: {result.testsRun} | Passed: {result.testsRun - len(result.failures) - len(result.errors) - len(result.skipped) - len(result.expectedFailures) - len(result.unexpectedSuccesses)} | "
+          f"Failures: {len(result.failures)} | Errors: {len(result.errors)} | Skipped: {len(result.skipped)} | "
+          f"Expected failures: {len(result.expectedFailures)} | Unexpected successes: {len(result.unexpectedSuccesses)}")
     print("=" * 80)
 
     return 0 if result.wasSuccessful() else 1

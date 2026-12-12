@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4444,
-  "total_metadata_entries": 3777,
-  "total_hints": 3769,
-  "total_functions_indexed": 3024,
-  "total_related_links": 8084,
+  "total_files_scanned": 4457,
+  "total_metadata_entries": 3786,
+  "total_hints": 3778,
+  "total_functions_indexed": 3040,
+  "total_related_links": 8112,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -6684,6 +6684,18 @@
       "has_shebang": true
     },
     {
+      "path": "tests/fixtures/mios-vnc/rfb.py",
+      "hint": "A small RFB 3.8 client for tests: VeNCrypt X509Plain sign-in, asks for a desktop size, sends pointer and keys, and reads the server's size changes.",
+      "related": [
+        "tests/test-remote-own-desktop.py",
+        "tools/native/mios-gen/src/remote_desktop.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "tests/fixtures/mios-xbox/fixture-identity.toml",
       "hint": "Test-only identity and SSH-key overlay layer for the mios-xbox spec, build and provisioning tests; holds no real credential.",
       "related": [
@@ -9037,6 +9049,25 @@
         "tests/test-hyprbars-overlay.py"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-hypr3d-glass-snapshot-scope.py",
+      "hint": "Gate for the Hypr3D room glass fix: hyprglass must leave its pane, edge pass and shaped glass out of a window snapshot Hypr3D takes (a scope Hypr3D opens around every capture), and keep them in Hyprland's own snapshots.",
+      "related": [
+        "usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch",
+        "usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [
+        "added",
+        "hunk",
+        "ScopeExport",
+        "ScopeUse",
+        "Ssot"
+      ],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -11619,6 +11650,23 @@
         "RenderedConfigOnRealWayvnc",
         "FirewallVerb",
         "PreChangeNegative"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-remote-own-desktop.py",
+      "hint": "Opt-in end-to-end check of a remote connection's own MiOS desktop (MIOS_REMOTE_DESKTOP_LIVE=1): the real `mios-gen remote-desktop vnc-serve`, wayvnc, the headless desktop and an RFB client on 127.0.0.1 -- nothing starts before sign-in, the display takes the client's size, pointer and keys arrive in it, a second connection comes back to the same windows, and neither input devices nor the user manager of the machine change.",
+      "related": [
+        "tools/native/mios-gen/src/nested_headless.rs",
+        "tools/native/mios-gen/src/remote_desktop.rs",
+        "tests/fixtures/mios-vnc/rfb.py",
+        "usr/share/doc/mios/remote-desktop.md"
+      ],
+      "functions": [
+        "outer",
+        "Desk"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -15025,6 +15073,22 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-gen/src/nested_headless.rs",
+      "hint": "The MiOS desktop without a screen that a remote connection gets (`mios-gen nested-session --target headless`,",
+      "related": [
+        "tools/native/mios-gen/src/nested_session.rs",
+        "tools/native/mios-gen/src/wl_screenless.rs"
+      ],
+      "functions": [
+        "Desk",
+        "Session",
+        "Clients"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-gen/src/nested_session.rs",
       "hint": "Isolated native MiOS desktop sessions for many uses: a parent PiP/window (default), a whole attached output for a second local user, the parent's remote display output (RDP/VNC), or a Hypr3D room window; per-session seat/user identity, private tmux namespace and assigned evdev nodes bound into its namespace.",
       "related": [
@@ -15071,8 +15135,9 @@
     },
     {
       "path": "tools/native/mios-gen/src/remote_desktop.rs",
-      "hint": "[remote.sessions] + [remote.transports] + [remote.vnc] consumer: the desktop session type -> remote transport map with per-host availability and how a client reaches the host on the tailnet (`transports`; a WSL guest: its Windows host's address), the VNC transport into the operator's LIVE MiOS (Hyprland) session -- wayvnc on a dedicated HEADLESS-* output so it works without a physical display, PAM auth inside VeNCrypt X.509 TLS with a host certificate generated on first start (`vnc-enabled`, `vnc-config`, `vnc-serve`, `vnc-stop`) -- and its tailnet-only firewalld allowance (`firewall`).",
+      "hint": "[remote.sessions] + [remote.transports] + [remote.vnc] consumer: the desktop session type -> remote transport map with per-host availability and how a client reaches the host on the tailnet (`transports`; a WSL guest: its Windows host's address), the VNC transport -- wayvnc attached per connection to the person's own desktop without a screen (nested_headless.rs) or, on [ports].vnc_live, to the live one, PAM auth inside VeNCrypt X.509 TLS with a host certificate generated on first start (`vnc-enabled`, `vnc-config`, `vnc-serve`) -- and its tailnet-only firewalld allowance (`firewall`).",
       "related": [
+        "tools/native/mios-gen/src/nested_headless.rs",
         "tools/native/mios-service-core/src/remote_avail.rs",
         "tools/native/mios-service-core/src/tailnet.rs",
         "usr/share/mios/mios.toml [remote.vnc]",
@@ -15088,6 +15153,7 @@
         "wayvnc_config",
         "wayvnc_argv",
         "HostFacts",
+        "attach",
         "sessions_report",
         "Firewall",
         "firewall_apply",
@@ -15316,6 +15382,22 @@
         "tools/native/mios-gen/src/gpu_topology.rs"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-gen/src/wl_screenless.rs",
+      "hint": "The parent of a MiOS desktop that has no screen (`mios-gen nested-session --target headless`): a Wayland server",
+      "related": [
+        "tools/native/mios-gen/src/nested_session.rs",
+        "tools/native/mios-gen/src/wl_device_proxy.rs (wire helpers)"
+      ],
+      "functions": [
+        "Screenless",
+        "serve",
+        "Client"
+      ],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -21020,6 +21102,8 @@
         "stream_src",
         "guacamole_token",
         "desktop_html",
+        "picker_rows",
+        "picker_html",
         "owner_signed_in",
         "portal_desktop"
       ],
@@ -28290,6 +28374,21 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/user/mios-desktop-session@.service",
+      "hint": "A MiOS desktop without a screen for remote connections (instance = seat label): own compositor, outputs, input, sound, D-Bus and runtime directory -- `mios-gen nested-session --target headless`.",
+      "related": [
+        "tools/native/mios-gen/src/nested_headless.rs",
+        "tools/native/mios-gen/src/nested_session.rs",
+        "usr/lib/systemd/user/mios-vnc.service",
+        "usr/share/doc/mios/remote-desktop.md",
+        "mios.toml [desktop.nested.targets.headless]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/user/mios-hardware-fallback.service",
       "hint": "Automated network and audio fallback manager with operator desktop alert daemon (task_476, task_2709).",
       "related": [],
@@ -28392,10 +28491,25 @@
       "has_shebang": false
     },
     {
-      "path": "usr/lib/systemd/user/mios-vnc.service",
-      "hint": "wayvnc into the operator's live MiOS (Hyprland) session on a HEADLESS-* output: TLS with PAM sign-in on [ports].vnc, gated by [remote.vnc].enabled -- `mios-gen remote-desktop vnc-serve`.",
+      "path": "usr/lib/systemd/user/mios-vnc-live.service",
+      "hint": "wayvnc into the live MiOS session's own screen, for a connection that asks for it ([ports].vnc_live, [remote.vnc].share_live); same sign-in as mios-vnc.service, no output is added.",
       "related": [
         "tools/native/mios-gen/src/remote_desktop.rs",
+        "usr/lib/systemd/user/mios-vnc.service",
+        "usr/share/doc/mios/remote-desktop.md",
+        "mios.toml [remote.vnc]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/user/mios-vnc.service",
+      "hint": "wayvnc into the person's own MiOS desktop without a screen: TLS with PAM sign-in on [ports].vnc, gated by [remote.vnc].enabled -- `mios-gen remote-desktop vnc-serve`.",
+      "related": [
+        "tools/native/mios-gen/src/remote_desktop.rs",
+        "usr/lib/systemd/user/mios-desktop-session@.service",
         "usr/lib/systemd/system/mios-vnc-firewall.service",
         "usr/lib/pam.d/wayvnc",
         "usr/share/doc/mios/remote-desktop.md",
@@ -43052,7 +43166,7 @@
     },
     {
       "path": "usr/share/doc/mios/remote-desktop.md",
-      "hint": "Operator guide for the remote desktop transports per desktop session type: the [remote.sessions] map (MiOS/Hyprland -> RDP live or VNC, GNOME -> the GRD remote login on [ports].rdp, MiOS-Tmux -> SSH or ttyd), the VNC transport into the live Hyprland session on a headless output (mios-vnc.service, PAM over TLS, tailnet-only firewall), and how headless Hyprland and headless GNOME behave inside the MiOS-DEV WSL guest.",
+      "hint": "Operator guide for the remote desktop transports per desktop session type: the [remote.sessions] map (MiOS/Hyprland -> RDP live or VNC, GNOME -> the GRD remote login on [ports].rdp, MiOS-Tmux -> SSH or ttyd), the desktop of one's own a remote connection gets (mios-desktop-session@.service), what opens where in it, the shared live screen, the VNC transport (PAM over TLS, tailnet-only firewall), and how headless Hyprland and headless GNOME behave inside the MiOS-DEV WSL guest.",
       "related": [
         "usr/share/mios/mios.toml",
         "tools/native/mios-gen/src/remote_desktop.rs",
@@ -47486,6 +47600,18 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/mios/wayvnc/detached-size.patch",
+      "hint": "wayvnc that listens detached (mios-gen remote-desktop vnc-serve) keeps the size a client asks for until it is attached to an output; applied by automation/70-bake-wayvnc-upstream.sh.",
+      "related": [
+        "automation/70-bake-wayvnc-upstream.sh",
+        "tools/native/mios-gen/src/remote_desktop.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/mios/web/Containerfile",
       "hint": "Consolidated web tools container image ('mios-web') deriving FROM localhost/mios-base. Combines searxng + firecrawl + crawl4ai.",
       "related": [
@@ -47766,7 +47892,7 @@
     },
     {
       "path": "usr/share/mios/windows/portal/Register-MiOSPortalHome.ps1",
-      "hint": "MiOS Portal as the Xbox mode home app: from portal-home.json (render_spec.py portal_home_config: [windows.xbox.portal_home] + the mios-portal-winpack launch line) lays out the MiOS.PortalHome loose package in home_dir (the launcher mios-portal-home.cs compiled with the inbox .NET Framework csc, its mios-portal-home.json, logo PNGs drawn with System.Drawing from the Portal's window icon or a solid tile_color square, AppxManifest.xml: full trust Windows.FullTrustApplication, the windows.gamingApp app extension, runFullTrust + unvirtualizedResources + the Microsoft.appCategory.gamingHome_8wekyb3d8bbwe custom capability, desktop6 file/registry write virtualization disabled) and registers it for the CURRENT user (Add-AppxPackage -Register). Idempotent; -LayoutOnly (SYSTEM, the image's SetupComplete stage), -RegisterOnly (the desktop user, MiOS-Xbox.Provision.ps1 -Stage Hydrate), -Unregister, -RenderManifestTo (writes only the manifest). Refuses (exit 3) while Developer Mode is off unless -EnableDeveloperMode is given in an elevated process. Windows PowerShell 5.1.",
+      "hint": "MiOS Portal as the Xbox mode home app: from portal-home.json (render_spec.py portal_home_config: [windows.xbox.portal_home] + the mios-portal-winpack launch line) lays out the MiOS.PortalHome loose package in home_dir (the launcher mios-portal-home.cs compiled with the inbox .NET Framework csc, its mios-portal-home.json, logo PNGs drawn with System.Drawing from the Portal's window icon or a solid tile_color square, AppxManifest.xml: full trust Windows.FullTrustApplication, the windows.gamingApp app extension, runFullTrust + unvirtualizedResources + the Microsoft.appCategory.gamingHome_8wekyb3d8bbwe custom capability, desktop6 file/registry write virtualization disabled; CustomCapability.SCCD: AllowAny under the development catalog FFFF, which Add-AppxPackage requires even in Developer Mode) and registers it for the CURRENT user (Add-AppxPackage -Register). Idempotent; -LayoutOnly (SYSTEM, the image's SetupComplete stage), -RegisterOnly (the desktop user, MiOS-Xbox.Provision.ps1 -Stage Hydrate), -Unregister, -RenderManifestTo (writes only the manifest). Refuses (exit 3) while Developer Mode is off unless -EnableDeveloperMode is given in an elevated process. Windows PowerShell 5.1.",
       "related": [
         "usr/share/mios/windows/portal/mios-portal-home.cs",
         "usr/libexec/mios/win/xbox/render_spec.py",
@@ -47896,6 +48022,18 @@
         "usr/libexec/mios/mios-terminal",
         "src/mios-rs/miosd/src/sessions.rs",
         "usr/share/mios/mios.toml [terminal.sessions]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/wireplumber/wireplumber.conf.d/50-mios-desktop-session.conf",
+      "hint": "WirePlumber profile of a MiOS desktop without a screen: it manages streams and the remote client's speaker and microphone, opens no sound card, camera or Bluetooth device and keeps no state, so the live session's sound stays untouched. Used only with `wireplumber -p mios-desktop-session`.",
+      "related": [
+        "tools/native/mios-gen/src/nested_headless.rs",
+        "usr/share/mios/mios.toml [desktop.nested.targets.headless]"
       ],
       "functions": [],
       "doc": null,

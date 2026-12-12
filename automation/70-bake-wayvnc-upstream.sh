@@ -13,6 +13,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/packages.sh"
 DESTDIR="${WAYVNC_DESTDIR:-}"
 OUT_DIR="$DESTDIR/usr/libexec/mios/wayvnc"
 BUILD_DIR="${WAYVNC_BUILD_DIR:-/tmp/wayvnc-upstream-build}"
+PATCH="$(cd "$(dirname "${BASH_SOURCE[0]}")/../usr/share/mios/wayvnc" 2>/dev/null && pwd || echo /usr/share/mios/wayvnc)/detached-size.patch"
+PATCH_SHA="$(sha256sum < "$PATCH" | cut -c1-64)"
 declare -A REPO=(
     [wayvnc]="https://github.com/any1/wayvnc.git"
     [neatvnc]="https://github.com/any1/neatvnc.git"
@@ -28,10 +30,10 @@ for p in wayvnc neatvnc aml; do
 done
 
 if [[ -x "$OUT_DIR/wayvnc" && -r "$OUT_DIR/build.json" ]] \
-   && python3 -I - "$OUT_DIR/build.json" "${SHA[wayvnc]}" "${SHA[neatvnc]}" "${SHA[aml]}" <<'PY'
+   && python3 -I - "$OUT_DIR/build.json" "${SHA[wayvnc]}" "${SHA[neatvnc]}" "${SHA[aml]}" "$PATCH_SHA" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
-sys.exit(0 if [d[p]["commit"] for p in ("wayvnc", "neatvnc", "aml")] == sys.argv[2:5] else 1)
+sys.exit(0 if [d[p]["commit"] for p in ("wayvnc", "neatvnc", "aml")] + [d.get("patch")] == sys.argv[2:6] else 1)
 PY
 then
     mios_ok "wayvnc-upstream already built from ${SHA[wayvnc]:0:12} (neatvnc ${SHA[neatvnc]:0:12}, aml ${SHA[aml]:0:12})"
@@ -61,6 +63,8 @@ fetch neatvnc "$BUILD_DIR/wayvnc/subprojects/neatvnc"
 fetch aml "$BUILD_DIR/wayvnc/subprojects/aml"
 
 cd "$BUILD_DIR/wayvnc"
+# Without it the first connection to a desktop that was not running keeps that desktop's size until the client resizes.
+git apply "$PATCH" || mios_log "wayvnc-upstream: $PATCH no longer applies to ${SHA[wayvnc]:0:12}; built without it"
 # neatvnc/aml as static subprojects: the binary depends only on Fedora's system libraries.
 meson setup build --buildtype=release --prefix=/usr/libexec/mios/wayvnc \
     -Ddefault_library=static -Dman-pages=disabled -Dtests=false \
@@ -84,6 +88,7 @@ rec = {
     "wayvnc": {"repo": "${REPO[wayvnc]}", "commit": "${SHA[wayvnc]}"},
     "neatvnc": {"repo": "${REPO[neatvnc]}", "commit": "${SHA[neatvnc]}"},
     "aml": {"repo": "${REPO[aml]}", "commit": "${SHA[aml]}"},
+    "patch": "$PATCH_SHA",
 }
 tmp = sys.argv[1] + ".new"
 with open(tmp, "w") as f:

@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+# AI-hint: Gate for the Hypr3D room glass fix: hyprglass must leave its pane, edge pass and shaped glass out of a window snapshot Hypr3D takes (a scope Hypr3D opens around every capture), and keep them in Hyprland's own snapshots.
+# AI-related: usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch, usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch, usr/share/mios/mios.toml
+# AI-functions: added, hunk, ScopeExport, ScopeUse, Ssot
+"""Static gate. The live proof is the room on a MiOS desktop: a translucent terminal shows the frosted room
+behind it instead of a dark slab (b550, 2026-12-12: before the fix a forced red tint reached only the edge).
+Both patches were also applied to their pinned upstream revisions (hyprglass 56714382, Hypr3D 1e9559cc)."""
+import pathlib
+import re
+import tomllib
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+H3D = "usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch"
+HG = "usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch"
+SYMBOL = "mios_hyprglass_snapshot_scope_v1"
+
+
+def added(patch, path):
+    """The lines a patch adds to one file (new file or hunk), without the leading '+'."""
+    text = (ROOT / patch).read_text()
+    parts = text.split("diff --git a/" + path + " b/" + path + "\n", 1)
+    if len(parts) < 2:
+        return ""
+    section = parts[1].split("\ndiff --git ", 1)[0]
+    return "\n".join(l[1:] for l in section.splitlines() if l.startswith("+") and not l.startswith("+++"))
+
+
+def hunk(patch, path):
+    text = (ROOT / patch).read_text()
+    parts = text.split("diff --git a/" + path + " b/" + path + "\n", 1)
+    return parts[1].split("\ndiff --git ", 1)[0] if len(parts) == 2 else ""
+
+
+class ScopeExport(unittest.TestCase):
+    """hyprglass: the export and every glass path it gates."""
+
+    def test_export_counts_scopes(self):
+        src = added(HG, "src/MiosGlass.cpp")
+        m = re.search(r'extern "C" __attribute__\(\(visibility\("default"\)\)\) void ' + SYMBOL + r"\(int enter\) \{(.*?)\n\}", src, re.S)
+        self.assertIsNotNone(m, "the scope is a default-visibility C export")
+        body = m.group(1)
+        self.assertIn("++RenderGuards::g_miosPluginSnapshotDepth", body)
+        self.assertIn("g_miosPluginSnapshotDepth > 0", body, "a stray exit never drives the depth negative")
+        self.assertIn(SYMBOL, added(HG, "src/MiosGlass.hpp"))
+
+    def test_guard_needs_both_a_snapshot_pass_and_an_open_scope(self):
+        guards = hunk(HG, "src/RenderGuards.hpp")
+        self.assertRegex(guards, r"\+\s*return ctx\.m_renderingSnapshot && g_miosPluginSnapshotDepth > 0;",
+                         "Hyprland's own snapshots (no scope open) keep their glass")
+
+    def test_every_glass_path_is_gated(self):
+        deco = hunk(HG, "src/GlassDecoration.cpp")
+        # the pane is neither queued nor drawn
+        self.assertRegex(deco, r"\+\s*if \(RenderGuards::isForeignRender\(ctx\) \|\| RenderGuards::isPluginSnapshot\(ctx\)\)\n\+?\s*return;")
+        self.assertRegex(deco, r"\+\s*if \(ctx\.m_renderingCapture \|\| RenderGuards::isPluginSnapshot\(ctx\) \|\| \(!cachedOnly")
+        mios = added(HG, "src/MiosGlass.cpp")
+        edge = re.search(r"void CGlassEdgeDecoration::draw\(.*?\{\n(.*?)\n\s*return;", mios, re.S)
+        self.assertIsNotNone(edge)
+        self.assertIn("RenderGuards::isPluginSnapshot(ctx)", edge.group(1), "edge pass")
+        shape = re.search(r"int mios_hyprglass_draw_shape_v1\(.*?if \(!ctx\.active\(\)(.*?)\)\n", mios, re.S)
+        self.assertIsNotNone(shape)
+        self.assertIn("RenderGuards::isPluginSnapshot(ctx)", shape.group(1), "shaped glass (hyprbars tab)")
+
+
+class ScopeUse(unittest.TestCase):
+    """Hypr3D: the scope wraps every window capture."""
+
+    def test_capture_scope_opens_and_closes_it(self):
+        h = hunk(H3D, "src/HyprlandCompat/WindowCapture.cpp")
+        self.assertIn(f'dlsym(handle, "{SYMBOL}")', h)
+        self.assertIn("RTLD_NOLOAD", h, "never loads hyprglass itself")
+        ctor = re.search(r"explicit CForeignSnapshotScope\(.*?\n\s*: m_window\(window\) \{\n\+\s*hyprglassSnapshotScope\(1\);", h, re.S)
+        self.assertIsNotNone(ctor, "the constructor opens the scope")
+        self.assertRegex(h, r"~CForeignSnapshotScope\(\) \{\n\+\s*hyprglassSnapshotScope\(0\);", "the destructor closes it")
+
+    def test_header_names_the_cause(self):
+        head = (ROOT / H3D).read_text().split("\ndiff --git", 1)[0]
+        self.assertIn("m_renderingSnapshot", head)
+        self.assertIn(SYMBOL, head)
+
+
+class Ssot(unittest.TestCase):
+    def test_patch_trails_the_stack(self):
+        patches = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())["desktop"]["hyprland"]["hypr3d"]["patches"]
+        self.assertEqual(patches.count(H3D), 1)
+        self.assertEqual(patches[-1], H3D, "it wraps the capture scope every earlier patch built")
+        self.assertTrue((ROOT / H3D).is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -4,6 +4,7 @@
 
 import base64
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -20,7 +21,7 @@ for _p in (_HERE, _LIB):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from mios_pipe.routing import portal_app, portal_guacamole  # noqa: E402
+from mios_pipe.routing import portal_app, portal_guacamole, portal_proxy  # noqa: E402
 
 MERGED = {
     "ports": {"guacamole_web": 8220},
@@ -100,6 +101,114 @@ class TestStreamAndConfig(unittest.TestCase):
         self.assertIn("/portal/desktop", paths)
 
 
+class TestProxyBase(unittest.TestCase):
+    """Guacamole's own page through the Portal proxy: its CSS and scripts load by relative name, so the page's base
+    must stay on /portal/proxy/<port>/guacamole/. A base at the proxy root 404s every file: the white page."""
+    # Guacamole 1.5's index.html as served (webpack names; no <base> in the page).
+    INDEX = (
+        '<!DOCTYPE html><html ng-app="index" ng-controller="indexController"><head>'
+        '<meta name="viewport" content="width=device-width, initial-scale=1"/>'
+        '<link rel="icon" type="image/png" href="images/logo-64.png"/>'
+        '<link href="1.guacamole.c2fc0ad3.css" rel="stylesheet"><link href="guacamole.02ba4b77.css" rel="stylesheet">'
+        '</head><body><div ng-view></div>'
+        '<script type="text/javascript" src="guacamole-common-js/all.min.js"></script>'
+        '<script src="1.guacamole.f8f0c1a2.js"></script><script src="guacamole.02ba4b77.js"></script></body></html>'
+    )
+
+    def assets(self, page: str, page_url: str) -> list:
+        from urllib.parse import urljoin
+        import re as _re
+        base = _re.search(r'<base\b[^>]*\bhref="([^"]*)"', page)
+        root = urljoin(page_url, base[1]) if base else page_url
+        return [urljoin(root, u) for u in _re.findall(r'(?:href|src)="([^"]+)"', page) if not u.startswith(("http", "/portal/proxy/8220/guacamole/\""))]
+
+    def test_guacamole_page_loads_its_files_from_its_own_folder(self):
+        for path in ("/guacamole/", "/guacamole/index.html"):
+            page = portal_proxy._rewrite_html(self.INDEX, 8220, path)
+            got = [u for u in self.assets(page, "https://portal.tail0000.ts.net/portal/proxy/8220" + path) if "<base" not in u]
+            self.assertTrue(got)
+            for url in got:
+                if url.endswith("/guacamole/"):
+                    continue
+                self.assertTrue(url.startswith("https://portal.tail0000.ts.net/portal/proxy/8220/guacamole/"), (path, url))
+
+    def test_a_pages_own_base_keeps_its_path_under_the_proxy(self):
+        rewrite = portal_proxy._rewrite_html
+        self.assertIn('<base href="/portal/proxy/8220/guacamole/">', rewrite('<head><base href="/guacamole/"></head>', 8220, "/guacamole/"))
+        self.assertIn('<base href="/portal/proxy/8220/guacamole/">', rewrite('<head><base href=""></head>', 8220, "/guacamole/"))
+        self.assertIn('<base href="/portal/proxy/8220/">', rewrite("<head></head>", 8220, "/index.html"))
+        self.assertIn('<base href="/portal/proxy/8220/">', rewrite("<head></head>", 8220))
+        self.assertIn('<base href="/portal/proxy/8220/x/">', rewrite('<head><base href="/portal/proxy/8220/x/"></head>', 8220, "/"))
+
+    def test_a_path_cannot_break_out_of_the_base_attribute(self):
+        out = portal_proxy._rewrite_html("<head></head>", 8220, '/"><script>alert(1)</script>/x')
+        self.assertNotIn("<script>", out)
+        out = portal_proxy._rewrite_html('<head><base href="/a b"></head>', 8220, "/")
+        self.assertIn('<base href="/portal/proxy/8220/a%20b">', out)
+
+
+class TestProxyRevalidation(unittest.TestCase):
+    """A page the proxy rewrote is not the app's bytes: a browser holding a copy from before a rewrite fix must not
+    revalidate it into a 304 and keep it (the iPhone's second white Guacamole page). Files keep their caching."""
+
+    def _proxy(self, headers, up_status=200, up_type="text/html", up_headers=None):
+        import asyncio
+        import types
+        seen = {}
+
+        class Client:
+            def __init__(self, **kw):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+            async def request(self, method, target, headers=None, content=b""):
+                seen["headers"] = {k.lower(): v for k, v in (headers or {}).items()}
+                h = {"content-type": up_type, **(up_headers or {})} if up_type else dict(up_headers or {})
+                body = b"<html><head></head><body></body></html>" if up_type == "text/html" else b"x"
+                return types.SimpleNamespace(status_code=up_status, content=body if up_status == 200 else b"",
+                                             headers=httpx_headers(h))
+
+        import httpx
+
+        def httpx_headers(h):
+            return httpx.Headers(h)
+
+        class Req:
+            def __init__(self, h):
+                self.headers = h
+                self.method = "GET"
+                self.url = types.SimpleNamespace(query="", scheme="https")
+
+            async def body(self):
+                return b""
+        resp = asyncio.run(portal_proxy.proxy_http(Req(headers), 8220, "guacamole/", {8220: {"local": "http://127.0.0.1:8220"}},
+                                                   client_factory=Client))
+        return resp, seen["headers"]
+
+    def test_a_page_is_fetched_whole_and_never_revalidated(self):
+        for dest in ({"sec-fetch-dest": "iframe"}, {"sec-fetch-dest": "document"}, {"accept": "text/html,*/*"}):
+            resp, sent = self._proxy({**dest, "if-none-match": '"old"', "if-modified-since": "Thu, 11 Dec 2026 00:00:00 GMT"},
+                                     up_headers={"etag": '"new"', "last-modified": "Fri, 12 Dec 2026 00:00:00 GMT",
+                                                 "cache-control": "max-age=3600"})
+            self.assertNotIn("if-none-match", sent, dest)
+            self.assertNotIn("if-modified-since", sent, dest)
+            self.assertNotIn("etag", resp.headers, dest)
+            self.assertNotIn("last-modified", resp.headers, dest)
+            self.assertEqual(resp.headers.get("cache-control"), "no-cache", dest)
+            self.assertIn('<base href="/portal/proxy/8220/guacamole/">', resp.body.decode(), dest)
+
+    def test_files_keep_their_validators(self):
+        resp, sent = self._proxy({"sec-fetch-dest": "script", "accept": "*/*", "if-none-match": '"js"'},
+                                 up_type="application/javascript", up_headers={"etag": '"js"'})
+        self.assertEqual(sent.get("if-none-match"), '"js"')
+        self.assertEqual(resp.headers.get("etag"), '"js"')
+
+
 class _Req:
     def __init__(self, headers=None):
         self.headers = headers or {}
@@ -109,7 +218,7 @@ class TestOwnerOnly(unittest.TestCase):
     """The page signs in to Guacamole with the OWNER's login, so only the owner's own Portal session may get it: every
     other signed-in account fails closed, and Guacamole is never even asked for a token for them."""
 
-    def _run(self, session, raises=False):
+    def _run(self, session, raises=False, cid=CID, bindings=frozenset()):
         import asyncio
         from unittest import mock
         import types
@@ -138,8 +247,9 @@ class TestOwnerOnly(unittest.TestCase):
                 mock.patch.object(mios_pipe, "auth", fake_auth, create=True), \
                 mock.patch.object(routing, "portal", fake_portal, create=True), \
                 mock.patch.object(routing, "portal_home", fake_home, create=True), \
-                mock.patch.object(portal_app, "guacamole_token", token):
-            response = asyncio.run(portal_app.portal_desktop(_Req(), CID))
+                mock.patch.object(portal_app, "guacamole_token", token), \
+                mock.patch.object(portal_guacamole, "guacamole_bindings", lambda merged: set(bindings)):
+            response = asyncio.run(portal_app.portal_desktop(_Req(), cid))
         return response, calls
 
     def test_owner_gets_the_stream_signed_in(self):
@@ -158,6 +268,30 @@ class TestOwnerOnly(unittest.TestCase):
             self.assertEqual(calls, [], who)
             self.assertNotIn("token=", response.body.decode(), who)
             self.assertIn("owner only", response.body.decode(), who)
+
+    def test_gateway_lists_each_desktop_for_the_portal_page(self):
+        # /portal/desktop with no connection: one full-screen button per desktop of this machine, Guacamole's own page
+        # only as the fallback, and no Guacamole token on the page.
+        response, calls = self._run({"uid": 1000, "is_admin": True, "username": "owner"}, cid="",
+                                    bindings={("mios@x570", "mios"), ("windows@x570", "mios")})
+        body = response.body.decode()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(calls, [])
+        links = re.findall(r'<a class="go" href="([^"]+)">([^<]+)</a>', body)
+        self.assertEqual([label for _, label in links], ["mios@x570", "windows@x570"])
+        for href, label in links:
+            cid = href.split("c=", 1)[1].replace("%3D", "=").replace("%2F", "/").replace("%2B", "+")
+            self.assertEqual(portal_guacamole.guacamole_client_binding(cid), (label, "mios"))
+        self.assertIn('href="/portal/proxy/8220/guacamole/">Guacamole in the browser', body)
+        self.assertNotIn("token", body)
+        empty, _ = self._run({"uid": 1000}, cid="")
+        self.assertIn("No desktop on this machine", empty.body.decode())
+
+    def test_gateway_list_is_owner_only_too(self):
+        for who, code in (({"uid": 2000, "username": "gaboo"}, 403), ({}, 403), (None, 503)):
+            response, _ = self._run(who, cid="", bindings={("mios@x570", "mios")})
+            self.assertEqual(response.status_code, code, who)
+            self.assertNotIn("/portal/desktop?c=", response.body.decode(), who)
 
     def test_no_answer_fails_closed(self):
         for session, raises in ((None, False), ({"uid": 1000}, True)):

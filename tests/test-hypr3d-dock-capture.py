@@ -23,11 +23,14 @@ class DockCapture(unittest.TestCase):
         config = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())
         patches = config["desktop"]["hyprland"]["hypr3d"]["patches"]
         self.assertEqual(patches.count(PATCH), 1)
-        self.assertEqual(patches[-3:], [
+        i = patches.index(PATCH)
+        self.assertEqual(patches[i - 2:i + 1], [
             "usr/share/mios/hyprland/patches/hypr3d-mios-room-input.patch",
             "usr/share/mios/hyprland/patches/hypr3d-mios-input-transitions.patch",
             PATCH,
         ])
+        # only the glass snapshot scope (it wraps the capture this patch's context ends on) follows it
+        self.assertEqual(patches[i + 1:], ["usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch"])
 
     def test_native_regressions_are_built(self):
         cmake = added("CMakeLists.txt")

@@ -1,4 +1,4 @@
-# AI-hint: MiOS Portal as the Xbox mode home app: from portal-home.json (render_spec.py portal_home_config: [windows.xbox.portal_home] + the mios-portal-winpack launch line) lays out the MiOS.PortalHome loose package in home_dir (the launcher mios-portal-home.cs compiled with the inbox .NET Framework csc, its mios-portal-home.json, logo PNGs drawn with System.Drawing from the Portal's window icon or a solid tile_color square, AppxManifest.xml: full trust Windows.FullTrustApplication, the windows.gamingApp app extension, runFullTrust + unvirtualizedResources + the Microsoft.appCategory.gamingHome_8wekyb3d8bbwe custom capability, desktop6 file/registry write virtualization disabled) and registers it for the CURRENT user (Add-AppxPackage -Register). Idempotent; -LayoutOnly (SYSTEM, the image's SetupComplete stage), -RegisterOnly (the desktop user, MiOS-Xbox.Provision.ps1 -Stage Hydrate), -Unregister, -RenderManifestTo (writes only the manifest). Refuses (exit 3) while Developer Mode is off unless -EnableDeveloperMode is given in an elevated process. Windows PowerShell 5.1.
+# AI-hint: MiOS Portal as the Xbox mode home app: from portal-home.json (render_spec.py portal_home_config: [windows.xbox.portal_home] + the mios-portal-winpack launch line) lays out the MiOS.PortalHome loose package in home_dir (the launcher mios-portal-home.cs compiled with the inbox .NET Framework csc, its mios-portal-home.json, logo PNGs drawn with System.Drawing from the Portal's window icon or a solid tile_color square, AppxManifest.xml: full trust Windows.FullTrustApplication, the windows.gamingApp app extension, runFullTrust + unvirtualizedResources + the Microsoft.appCategory.gamingHome_8wekyb3d8bbwe custom capability, desktop6 file/registry write virtualization disabled; CustomCapability.SCCD: AllowAny under the development catalog FFFF, which Add-AppxPackage requires even in Developer Mode) and registers it for the CURRENT user (Add-AppxPackage -Register). Idempotent; -LayoutOnly (SYSTEM, the image's SetupComplete stage), -RegisterOnly (the desktop user, MiOS-Xbox.Provision.ps1 -Stage Hydrate), -Unregister, -RenderManifestTo (writes only the manifest). Refuses (exit 3) while Developer Mode is off unless -EnableDeveloperMode is given in an elevated process. Windows PowerShell 5.1.
 # AI-related: usr/share/mios/windows/portal/mios-portal-home.cs, usr/libexec/mios/win/xbox/render_spec.py, usr/libexec/mios/win/xbox/answer.py, usr/share/mios/windows/build/MiOS-Xbox.Provision.ps1, usr/share/mios/mios.toml ([windows.xbox.portal_home]), tests/test-mios-xbox-inbox-apps.py
 #Requires -Version 5.1
 [CmdletBinding()]
@@ -103,6 +103,21 @@ function Get-Manifest($c) {
 </Package>
 "@
 }
+# Measured on the X570 (build 29704, Developer Mode on, 2026-12-12): Add-AppxPackage -Register refuses a custom capability
+# with 0x80073CF6 unless the package root holds CustomCapability.SCCD, even in Developer Mode. Developer Mode accepts an
+# unsigned SCCD that authorizes any entity (AllowAny) under the development catalog FFFF; the Store would need a signed one.
+function Get-Sccd {
+    return @"
+<?xml version="1.0" encoding="utf-8"?>
+<CustomCapabilityDescriptor xmlns="http://schemas.microsoft.com/appx/2018/sccd" xmlns:s="http://schemas.microsoft.com/appx/2018/sccd">
+  <CustomCapabilities>
+    <CustomCapability Name="$GamingCapability"></CustomCapability>
+  </CustomCapabilities>
+  <AuthorizedEntities AllowAny="true"/>
+  <Catalog>FFFF</Catalog>
+</CustomCapabilityDescriptor>
+"@
+}
 function Write-IfChanged([string]$Path, [string]$Text) {
     if ((Test-Path -LiteralPath $Path) -and ([IO.File]::ReadAllText($Path) -ceq $Text)) { return $false }
     [IO.File]::WriteAllText($Path, $Text, (New-Object Text.UTF8Encoding $false))
@@ -140,8 +155,17 @@ function Save-Logos($c, [string]$Dir) {
             $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
             if ($icon -and (Test-Path -LiteralPath $icon)) {
                 $side = [int]([Math]::Min($w, $h) * 0.75)
-                $ico = New-Object System.Drawing.Icon $icon, 256, 256
-                try { $img = $ico.ToBitmap(); $g.DrawImage($img, [int](($w - $side) / 2), [int](($h - $side) / 2), $side, $side); $img.Dispose() } finally { $ico.Dispose() }
+                # .NET Framework's Icon.ToBitmap throws on a PNG-compressed frame (the 256 px one in Firefox icons):
+                # take the largest frame that converts, else keep the solid tile
+                foreach ($px in 256, 128, 64, 48, 32) {
+                    $ico = $null; $img = $null
+                    try {
+                        $ico = New-Object System.Drawing.Icon $icon, $px, $px
+                        $img = $ico.ToBitmap()
+                        $g.DrawImage($img, [int](($w - $side) / 2), [int](($h - $side) / 2), $side, $side)
+                        break
+                    } catch { continue } finally { if ($img) { $img.Dispose() }; if ($ico) { $ico.Dispose() } }
+                }
             }
             $bmp.Save((Join-Path $Dir $name), [System.Drawing.Imaging.ImageFormat]::Png)
         } finally { $g.Dispose(); $bmp.Dispose() }
@@ -167,6 +191,7 @@ function Install-Layout($c) {
     $assets = Join-Path $home_ 'Assets'
     Save-Logos $c $assets   # same inputs, same pixels: redrawn every run, so a changed icon or tile colour lands
     if (Write-IfChanged (Join-Path $home_ 'AppxManifest.xml') (Get-Manifest $c)) { Write-Output 'wrote AppxManifest.xml' }
+    if (Write-IfChanged (Join-Path $home_ 'CustomCapability.SCCD') (Get-Sccd)) { Write-Output 'wrote CustomCapability.SCCD' }
 }
 function Register-Package($c) {
     $manifest = Join-Path ([string]$c.home_dir) 'AppxManifest.xml'
@@ -192,6 +217,7 @@ function Register-Package($c) {
 $cfg = Read-Config
 if ($RenderManifestTo) {
     [IO.File]::WriteAllText($RenderManifestTo, (Get-Manifest $cfg), (New-Object Text.UTF8Encoding $false))
+    [IO.File]::WriteAllText((Join-Path (Split-Path -Parent ([IO.Path]::GetFullPath($RenderManifestTo))) 'CustomCapability.SCCD'), (Get-Sccd), (New-Object Text.UTF8Encoding $false))
     Write-Output "wrote $RenderManifestTo"
     exit 0
 }

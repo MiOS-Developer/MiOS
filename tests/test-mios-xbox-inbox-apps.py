@@ -545,6 +545,18 @@ class TestPortalHome(Base):
             R.portal_home_config(self.doc["portal_home"], {"executable": "firefox.exe", "windows": {
                 "install_dir": "C:\\P", "arguments": ["-url", "x"]}})
 
+    def test_positive_pack_dir_is_absolute_on_any_host_and_negative_relative(self):
+        # the build-host pack_dir is a POSIX path; Python 3.13 on Windows says os.path.isabs("/var/...") is False,
+        # and a live Windows host passes a drive path: both are absolute, a relative one is not
+        for good in ("/var/lib/mios-build/artifacts/mios-portal-windows", "C:\\Users\\u\\pack"):
+            m = copy.deepcopy(self.merged)
+            m["windows"]["xbox"]["portal_home"]["pack_dir"] = good
+            self.render(m)
+        m = copy.deepcopy(self.merged)
+        m["windows"]["xbox"]["portal_home"]["pack_dir"] = "relative/pack"
+        with self.assertRaisesRegex(R.SpecError, r"portal_home\.pack_dir"):
+            self.render(m)
+
     def test_positive_payload_stages_the_portal_and_negative_missing_or_changed_pack(self):
         inputs = P.fake_inputs(os.path.join(self.tmp, "in"), self.doc)
         pay = os.path.join(self.tmp, "payload")
@@ -638,6 +650,14 @@ class TestPortalHome(Base):
                           (f"{UAP4}CustomCapability", "Microsoft.appCategory.gamingHome_8wekyb3d8bbwe")])
         props = root.find(f"{APPX}Properties")
         self.assertEqual(props.findtext(f"{DESKTOP6}FileSystemWriteVirtualization"), "disabled")
+        # Add-AppxPackage refuses the custom capability without CustomCapability.SCCD in the package root, even in
+        # Developer Mode (measured 0x80073CF6 on the X570): the dev-catalog SCCD sits beside the manifest
+        sccd = ET.parse(os.path.join(self.tmp, "CustomCapability.SCCD")).getroot()
+        ns = "{http://schemas.microsoft.com/appx/2018/sccd}"
+        self.assertEqual(sccd.tag, f"{ns}CustomCapabilityDescriptor")
+        self.assertEqual([c.get("Name") for c in sccd.find(f"{ns}CustomCapabilities")], ["Microsoft.appCategory.gamingHome_8wekyb3d8bbwe"])
+        self.assertEqual(sccd.find(f"{ns}AuthorizedEntities").get("AllowAny"), "true")
+        self.assertEqual(sccd.findtext(f"{ns}Catalog"), "FFFF")
         self.assertEqual(props.findtext(f"{DESKTOP6}RegistryWriteVirtualization"), "disabled")
         self.assertEqual(root.find(f"{APPX}Resources/{APPX}Resource").get("Language"), "en-US")
         # negative: a config missing a field, or not the schema, is refused (exit 2) and writes no manifest

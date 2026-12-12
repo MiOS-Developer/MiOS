@@ -26,7 +26,9 @@ import functools
 import hashlib
 import hmac
 import json
+import ntpath
 import os
+import posixpath
 import re
 import struct
 import sys
@@ -158,6 +160,8 @@ REQUIRED = {
     "portal_home.home_dir": str, "portal_home.portal_dir": str, "portal_home.profile_dir_ref": str,
     "portal_home.pack_dir": str, "portal_home.config_path": str, "portal_home.register_script": str,
     "portal_home.launcher_source": str, "portal_home.csc": str, "portal_home.tile_color_ref": str,
+    # the pinned release publisher certificate: imported into LocalMachine\Root only when true
+    "release_signing.trust_root": bool,
 }
 SSH_INSTALL_MODES = ("fod-offline",)   # F4: the OpenSSH.Server FOD is baked into install.wim; never online-only
 SSH_KEY_RE = re.compile(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com) [A-Za-z0-9+/=]+( .*)?$")
@@ -1455,7 +1459,7 @@ def portal_home_aumid(ph: dict) -> str:
 
 
 def _check_portal_home(x: dict, resolved: dict, tree_root: str = _TREE) -> dict:
-    """[windows.xbox.portal_home]: identity syntax, Developer Mode (the gamingHome custom capability has no SCCD),
+    """[windows.xbox.portal_home]: identity syntax, Developer Mode (the gamingHome custom capability has only a dev-catalog SCCD),
     Windows paths, the tree sources, and a home_app naming its family must be exactly its AUMID. Returns the record
     every later step reads (answer.py's staging, the register script's inputs, the probe's appx item)."""
     ph = x["portal_home"]
@@ -1474,7 +1478,7 @@ def _check_portal_home(x: dict, resolved: dict, tree_root: str = _TREE) -> dict:
         raise SpecError(_full("portal_home.app_id"), "must be an application id (a letter, then letters/digits, dot-separated)")
     if not ph["developer_mode"]:
         raise SpecError(_full("portal_home.developer_mode"), "must be true: the gamingHome custom capability installs "
-                        "only in Developer Mode (no Microsoft SCCD)")
+                        "only in Developer Mode (its SCCD is the unsigned development catalog FFFF)")
     if x["settings"]["enablements"].get("developer_mode") != 1:
         raise SpecError(_full("settings.enablements.developer_mode"), "must be 1: portal_home registers a loose package "
                         "with a custom capability (AppModelUnlock AllowDevelopmentWithoutDevLicense)")
@@ -1488,7 +1492,7 @@ def _check_portal_home(x: dict, resolved: dict, tree_root: str = _TREE) -> dict:
             raise SpecError(_full(f"portal_home.{k}"), "must be an absolute Windows path")
     for k in ("register_script", "launcher_source"):
         checked_tree_file(tree_root, ph[k], f"{_full('portal_home.' + k)}")
-    if not os.path.isabs(ph["pack_dir"]):
+    if not (posixpath.isabs(ph["pack_dir"]) or ntpath.isabs(ph["pack_dir"])):   # Python 3.13 on Windows: "/var/..." is not os.path.isabs
         raise SpecError(_full("portal_home.pack_dir"), "must be an absolute build-host path (mios-portal-winpack build --out)")
     color = resolved["portal_home.tile_color_ref"]
     if not isinstance(color, str) or not ACCENT_RE.fullmatch(color):

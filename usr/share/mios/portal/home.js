@@ -279,6 +279,7 @@ function appLinks(ctx             , app                                         
   if (svc) out.push({ href: svc, via: "service" });
   if (typeof port === "number" && ctx.proxyPorts.includes(port)) {
     out.push({ href: "/portal/proxy/" + port + app.path, via: "proxy" });
+    if (app.portKey === "guacamole_web") out.unshift({ href: "/portal/desktop", via: "desktop" });
   }
   return out;
 }
@@ -1358,7 +1359,7 @@ function renderState(kind                                       , title        ,
 
 const VIA_LABEL                         = {
   serve: "tailnet HTTPS", public: "public host", "host-port": "host:port", localhost: "localhost",
-  proxy: "via Portal", service: "mesh service",
+  proxy: "via Portal", service: "mesh service", desktop: "Portal desktop",
 };
 
 function kv(k        , v         )         {
