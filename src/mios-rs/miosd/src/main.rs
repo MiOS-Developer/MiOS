@@ -24,6 +24,8 @@ mod placement;
 #[cfg(target_os = "linux")]
 mod remote_login;
 #[cfg(target_os = "linux")]
+mod resume;
+#[cfg(target_os = "linux")]
 mod remote_sessions;
 #[cfg(target_os = "linux")]
 mod sessions;
@@ -515,6 +517,12 @@ enum Commands {
     Placement {
         #[command(subcommand)]
         action: placement::PlacementCommand,
+    },
+    /// After a logout or a restart, open again what was open ([desktop.resume])
+    #[cfg(target_os = "linux")]
+    Resume {
+        #[command(subcommand)]
+        action: resume::ResumeCommand,
     },
     /// Read or update global topbar visibility in the user TOML.
     #[cfg(target_os = "linux")]
@@ -2019,6 +2027,13 @@ async fn main() {
         Commands::Placement { action } => {
             if let Err(error) = placement::run(action) {
                 eprintln!("[miosd] placement: {error}");
+                std::process::exit(1);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        Commands::Resume { action } => {
+            if let Err(error) = resume::run(action) {
+                eprintln!("[miosd] resume: {error}");
                 std::process::exit(1);
             }
         }
