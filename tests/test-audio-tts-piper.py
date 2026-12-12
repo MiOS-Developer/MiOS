@@ -363,9 +363,10 @@ def test_5_quadlet_container_syntax() -> None:
             assert_fail(f"mios-piper Exec carries flags http_server does not accept: {bad_flags or c_exec}")
 
         # Law 7 + Law 8 (task3756 ruling): the generator resolves the uid/gid/port from the
-        # layered SSOT, so a literal is allowed only where it is projected -- User=/Group=,
-        # Exec='s --port and the HealthCmd URL -- and only when it equals the resolved value.
-        # Any other uid/port literal or ${VAR:-literal} fallback is hand-written. Test 7 holds
+        # layered SSOT, so a value is allowed only where it is projected -- User=/Group=,
+        # Exec's --port and the HealthCmd URL (the port as ${MIOS_PORTS_PIPER:-N}, which the
+        # bake renders) -- and only when it equals the resolved value. Any other uid/port
+        # literal or ${VAR:-literal} fallback is hand-written. Test 7 holds
         # the literal to regeneration, including under a layered override.
         resolved = _resolved_ssot()
         uid = str(resolved["services"]["piper"]["uid"])
@@ -402,6 +403,12 @@ def test_5_quadlet_container_syntax() -> None:
 # Projection helpers: the resolved SSOT and the generator's own render
 # ==============================================================================
 _PORT_MARK = "<MIOS_PORTS_PIPER>"
+# The generated Quadlet is a template: mios-gen writes the port as
+# ${MIOS_PORTS_PIPER:-<layered SSOT value>} and bake stage
+# automation/34-render-quadlets.sh renders it to the literal, because neither
+# systemd (replace_env_full leaves `${VAR:-...}` unexpanded) nor Quadlet
+# expands that form. A projected site is that exact placeholder.
+_PORT_PLACEHOLDER = re.compile(r"\$\{MIOS_PORTS_PIPER:-(\d+)\}")
 
 
 def _mios_toml():
@@ -421,30 +428,71 @@ def _resolved_ssot(host_layer: str | None = None) -> Dict[str, Any]:
     return mt.load_merged(layers + ([host_layer] if host_layer else []))
 
 
-def _projected_port_sites(text: str):
-    """(Exec --port value, HealthCmd URL port, text with exactly those two sites masked)."""
+def _projected_port_sites(text: str, baked: bool = False):
+    """(Exec --port value, HealthCmd URL port, text with exactly those two sites masked).
+
+    A template (the committed or generated Quadlet) projects the port as
+    ${MIOS_PORTS_PIPER:-N}; a baked unit (mios-render-quadlets output) as the
+    literal N. The other form at a site is not a projection."""
+    def value(token: str) -> str | None:
+        if baked:
+            return token if token.isdigit() else None
+        m = _PORT_PLACEHOLDER.fullmatch(token)
+        return m.group(1) if m else None
+
     exec_port = health_port = None
     lines = []
     for ln in text.splitlines():
         if ln.startswith("Exec="):
             toks = shlex.split(ln[len("Exec="):])
             ports = [toks[i + 1] for i, t in enumerate(toks[:-1]) if t == "--port"]
-            if len(ports) == 1 and ln.count(f"--port {ports[0]}") == 1:
-                exec_port = ports[0]
-                ln = ln.replace(f"--port {exec_port}", f"--port {_PORT_MARK}")
+            if len(ports) == 1 and ln.count(f"--port {ports[0]}") == 1 and value(ports[0]):
+                exec_port = value(ports[0])
+                ln = ln.replace(f"--port {ports[0]}", f"--port {_PORT_MARK}")
         elif ln.startswith("HealthCmd="):
-            url = re.search(r"https?://[^\s'\"]+", ln)
-            parsed = urllib.parse.urlparse(url.group(0)) if url else None
-            try:
-                port = parsed.port if parsed else None
-            except ValueError:  # ${VAR:-N} or any other non-numeric port is not a projected literal
-                port = None
-            if port is not None:
-                health_port = str(port)
-                site = f"{parsed.hostname}:{health_port}"
-                ln = ln.replace(url.group(0), url.group(0).replace(site, f"{parsed.hostname}:{_PORT_MARK}", 1))
+            site = re.search(r"(https?://[^\s'\"/:]+):(\$\{MIOS_PORTS_PIPER:-\d+\}|\d+)/", ln)
+            if site and value(site.group(2)):
+                health_port = value(site.group(2))
+                ln = ln.replace(site.group(0), f"{site.group(1)}:{_PORT_MARK}/", 1)
         lines.append(ln)
     return exec_port, health_port, "\n".join(lines)
+
+
+def _render_quadlets_bin() -> str | None:
+    """The bake renderer: MIOS_NATIVE_BIN_DIR's, else this tree's build, else the installed one."""
+    exe = ".exe" if sys.platform == "win32" else ""
+    catalog = os.environ.get("MIOS_NATIVE_BIN_DIR")
+    if catalog:
+        path = os.path.join(catalog, "mios-render-quadlets" + exe)
+        return path if os.path.isfile(path) else None
+    for p in [ROOT_DIR / "tools" / "native" / "target" / t / ("mios-render-quadlets" + exe)
+              for t in ("release", "debug")] + [pathlib.Path("/usr/libexec/mios/mios-render-quadlets")]:
+        if p.is_file():
+            return str(p)
+    return shutil.which("mios-render-quadlets")
+
+
+def _bake_piper(binary: str, work: str, text: str) -> str:
+    """automation/34-render-quadlets.sh's renderer over one copy of the Quadlet, vendor tier only: what ships."""
+    root = os.path.join(work, "bake-root")
+    unit_dir = os.path.join(root, "usr", "share", "containers", "systemd")
+    os.makedirs(unit_dir, exist_ok=True)
+    unit = os.path.join(unit_dir, "mios-piper.container")
+    pathlib.Path(unit).write_text(text, encoding="utf-8")
+    # The renderer resolves the tree it is given: this tree's vendor tier, nothing else.
+    os.makedirs(os.path.join(root, "usr", "share", "mios"), exist_ok=True)
+    shutil.copyfile(SSOT_TOML, os.path.join(root, "usr", "share", "mios", "mios.toml"))
+    frags = ROOT_DIR / "usr" / "lib" / "mios" / "mios.d"
+    if frags.is_dir():
+        shutil.copytree(frags, os.path.join(root, "usr", "lib", "mios", "mios.d"), dirs_exist_ok=True)
+    none = os.path.join(work, "none")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_")}
+    env.update({"MIOS_VENDOR_TOML": str(SSOT_TOML), "MIOS_HOST_TOML": none + ".toml", "MIOS_HOST_TOML_D": none,
+                "MIOS_USER_TOML": none + ".toml", "MIOS_USER_TOML_D": none, "XDG_CONFIG_HOME": none})
+    r = subprocess.run([binary, "--root", root], env=env, capture_output=True, text=True, timeout=300)
+    if r.returncode != 0:
+        raise RuntimeError(f"{binary} exited {r.returncode}: {(r.stdout + r.stderr)[-600:]}")
+    return pathlib.Path(unit).read_text(encoding="utf-8")
 
 
 def _native_mios_gen() -> str | None:
@@ -538,6 +586,28 @@ def test_7_quadlet_ports_follow_the_layered_ssot() -> None:
             assert_pass("The override changes only the projected port sites, and no stale vendor port survives")
         else:
             assert_fail("The override render differs from the committed Quadlet beyond the projected port sites")
+
+        # What ships: the bake renders every placeholder to the literal and leaves no :- form.
+        binary = _render_quadlets_bin()
+        if not binary:
+            assert_fail("mios-render-quadlets is not available, so the shipped unit cannot be checked -- "
+                        "build it: cd tools/native && cargo build -p mios-render-quadlets")
+            return
+        try:
+            shipped = _bake_piper(binary, work, committed)
+        except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+            assert_fail("mios-render-quadlets failed on the committed Quadlet", str(e))
+            return
+        exec_port, health_port, scrubbed = _projected_port_sites(shipped, baked=True)
+        if exec_port == vendor_port and health_port == vendor_port and ":-" not in shipped:
+            assert_pass(f"The baked unit carries the literal port {vendor_port} at both sites and no :- form")
+        else:
+            assert_fail(f"The baked unit must carry the literal {vendor_port}: Exec --port={exec_port} "
+                        f"HealthCmd port={health_port}, :- left={':-' in shipped}")
+        if scrubbed == _projected_port_sites(committed)[2]:
+            assert_pass("The bake changes only the projected port sites")
+        else:
+            assert_fail("The bake changed the Quadlet beyond the projected port sites")
 
 
 def _require_unix_sockets() -> None:
