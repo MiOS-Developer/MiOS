@@ -4090,11 +4090,7 @@ fn dispatch_action(
     } else if sinks.execute_actions {
         let args = configured_command(action, router.policy())?;
         if !args.is_empty() {
-            // Cap/reap subprocesses; a stalled compositor cannot fill the host
-            // with an unbounded dispatch queue while a controller is held.
-            if sinks.children.len() >= 8 {
-                return Err("action dispatch queue full".into());
-            }
+            admit_action_child(&sinks.children)?;
             let child = Command::new(&args[0])
                 .args(&args[1..])
                 .env("MIOS_INPUT_CONTEXT", &router.context)
@@ -4110,6 +4106,36 @@ fn dispatch_action(
         }
     }
     Ok(submitted)
+}
+/// Commands an action may start inside one DISPATCH_WINDOW, and how many it may keep running at once: a held
+/// controller or a stalled compositor cannot grow an unbounded process queue.
+const DISPATCH_WINDOW: Duration = Duration::from_secs(2);
+const DISPATCH_BURST: usize = 8;
+const DISPATCH_LIVE: usize = 32;
+fn admit_action_child(children: &[(Instant, Child)]) -> Result<(), String> {
+    let recent = children
+        .iter()
+        .filter(|(started, _)| started.elapsed() < DISPATCH_WINDOW)
+        .count();
+    if recent >= DISPATCH_BURST {
+        return Err(format!(
+            "action dispatch queue full: {recent} commands started in the last {} ms",
+            DISPATCH_WINDOW.as_millis()
+        ));
+    }
+    if children.len() >= DISPATCH_LIVE {
+        return Err(format!(
+            "action dispatch refused: {} earlier action commands are still running",
+            children.len()
+        ));
+    }
+    Ok(())
+}
+/// Reap the action commands that exited. A command that is still running is never killed: a launched terminal,
+/// system monitor or screen locker (exec:mios-terminal, mios:system-monitor, quickshell:lock) is the action's
+/// result, and a SIGKILL at the end of the dispatch window closed the terminal and crashed the locker.
+fn reap_action_children(children: &mut Vec<(Instant, Child)>) {
+    children.retain_mut(|(_, child)| matches!(child.try_wait(), Ok(None)));
 }
 fn atomic_packet(path: &Path, pad: &PadState) -> Result<(), String> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -6645,25 +6671,7 @@ pub fn run(
                     dev.router.pad.sequences = seed.sequences;
                 }
             }
-            let mut i = 0;
-            while i < sinks.children.len() {
-                let expired = sinks.children[i].0.elapsed() > Duration::from_secs(2);
-                if expired {
-                    let _ = sinks.children[i].1.kill();
-                }
-                if expired
-                    || sinks.children[i]
-                        .1
-                        .try_wait()
-                        .map_err(|e| e.to_string())?
-                        .is_some()
-                {
-                    let (_, mut child) = sinks.children.swap_remove(i);
-                    let _ = child.wait();
-                } else {
-                    i += 1;
-                }
-            }
+            reap_action_children(&mut sinks.children);
             std::thread::sleep(Duration::from_secs_f64(
                 1.0 / f64::from(global.controller.pointer_hz),
             ));
@@ -6686,10 +6694,9 @@ pub fn run(
         let _ = emit(out, dev, &mut sinks, &focus);
         dev.device.release();
     }
-    for (_, mut child) in std::mem::take(&mut sinks.children) {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
+    // Launched applications outlive the bridge; reap only what already exited.
+    reap_action_children(&mut sinks.children);
+    sinks.children.clear();
     if opt.bridge && opt.write_pad {
         seed.neutralize();
         let _ = atomic_packet(&opt.pad_path, &seed);
@@ -8217,6 +8224,73 @@ mod tests {
             (&refused["submitted"], &refused["error"]),
             (&false.into(), &"missing".into())
         );
+    }
+    #[test]
+    fn a_launched_desktop_app_outlives_the_dispatch_window() {
+        // exec:mios-terminal (alacritty), mios:system-monitor and quickshell:lock (hyprlock) run as action children.
+        // The reaper SIGKILLed every child older than 2 s: the terminal closed and the locker crashed.
+        let mut children = vec![];
+        let launched = Command::new("/bin/sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = launched.id() as i32;
+        children.push((Instant::now() - Duration::from_secs(3), launched));
+        let finished = Command::new("/bin/true").spawn().unwrap();
+        let finished_pid = finished.id() as i32;
+        children.push((Instant::now(), finished));
+        std::thread::sleep(Duration::from_millis(200));
+        reap_action_children(&mut children);
+        // SAFETY: signal 0 only probes whether the pid still names a process.
+        let alive = unsafe { libc::kill(pid, 0) } == 0;
+        let tracked: Vec<i32> = children.iter().map(|(_, c)| c.id() as i32).collect();
+        // Older launched commands no longer hold dispatch slots: the burst bound counts only the window.
+        let mut old = vec![];
+        for _ in 0..DISPATCH_BURST {
+            old.push((
+                Instant::now() - DISPATCH_WINDOW,
+                Command::new("/bin/sleep").arg("30").spawn().unwrap(),
+            ));
+        }
+        let admitted = admit_action_child(&old);
+        for (_, child) in old.iter_mut().chain(children.iter_mut()) {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert!(alive, "a still running launched app is never killed");
+        assert_eq!(
+            tracked,
+            vec![pid],
+            "it stays tracked; the exited command {finished_pid} is reaped"
+        );
+        assert!(admitted.is_ok(), "{admitted:?}");
+    }
+    #[test]
+    fn running_action_commands_are_bounded_without_killing_them() {
+        let mut live = vec![];
+        for _ in 0..DISPATCH_LIVE {
+            live.push((
+                Instant::now() - DISPATCH_WINDOW,
+                Command::new("/bin/sleep").arg("30").spawn().unwrap(),
+            ));
+        }
+        let refused = admit_action_child(&live);
+        let recent: Vec<_> = (0..DISPATCH_BURST)
+            .map(|_| {
+                (
+                    Instant::now(),
+                    Command::new("/bin/sleep").arg("30").spawn().unwrap(),
+                )
+            })
+            .collect();
+        let burst = admit_action_child(&recent);
+        for (_, mut child) in live.into_iter().chain(recent) {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert!(refused.unwrap_err().contains("still running"));
+        assert!(burst.unwrap_err().contains("queue full"));
     }
     #[test]
     fn a_full_dispatch_queue_refuses_the_action_instead_of_stopping_serve() {
