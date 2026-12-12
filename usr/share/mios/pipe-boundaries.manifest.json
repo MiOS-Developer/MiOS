@@ -169,6 +169,7 @@
       "public_symbols": [
         "TailnetSignIn",
         "address",
+        "full",
         "own_cookie",
         "random_text"
       ]
@@ -1190,6 +1191,14 @@
         "run_db_reseed_bg"
       ]
     },
+    "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py": {
+      "configure_kwargs": [],
+      "public_symbols": [
+        "app_config",
+        "desktop_html",
+        "stream_src"
+      ]
+    },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_edge.py": {
       "configure_kwargs": [],
       "public_symbols": [
@@ -1211,6 +1220,7 @@
         "guacamole_client_binding",
         "guacamole_target_available",
         "guacamole_target_roles",
+        "portal_desktop_href",
         "private_browser_host_portal"
       ]
     },
@@ -1222,10 +1232,13 @@
         "boot_payload",
         "catalogue_roles",
         "containers",
+        "glass_frost",
         "glass_tokens",
         "home_config",
         "home_enabled",
         "host_index",
+        "nanokvm_desktops",
+        "nanokvm_devices",
         "node",
         "parse_interfaces",
         "parse_sessions",
@@ -1235,6 +1248,7 @@
         "plain_list",
         "portal_probe_targets",
         "read_sessions",
+        "resolve",
         "shell_html",
         "shell_response",
         "ssot_facts",

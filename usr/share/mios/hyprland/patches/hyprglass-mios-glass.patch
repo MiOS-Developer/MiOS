@@ -121,7 +121,7 @@ index 54b48f9..fda651e 100644
      });
  }
 diff --git a/src/GlassDecoration.cpp b/src/GlassDecoration.cpp
-index 3c7f573..c046622 100644
+index 3c7f573..7834a0b 100644
 --- a/src/GlassDecoration.cpp
 +++ b/src/GlassDecoration.cpp
 @@ -279,12 +279,20 @@ void CGlassDecoration::queueGlassPass(Render::CRenderContext& ctx, float alpha,
@@ -150,7 +150,19 @@ index 3c7f573..c046622 100644
  }
  
  // Render-order fingerprint: fold this window's identity/geometry/alpha into
-@@ -476,11 +484,11 @@ bool CGlassDecoration::wantsBackgroundResample(Render::CRenderContext& ctx, PHLM
+@@ -353,8 +361,9 @@ void CGlassDecoration::draw(Render::CRenderContext& ctx, PHLMONITOR monitor, flo
+     }
+ 
+     // A foreign render must not queue a pass element at all: it would sample its own
+-    // framebuffer into this window's real, persistent background cache.
+-    if (RenderGuards::isForeignRender(ctx))
++    // framebuffer into this window's real, persistent background cache. MiOS: nor a
++    // plugin's snapshot of the window (the plugin draws the glass itself).
++    if (RenderGuards::isForeignRender(ctx) || RenderGuards::isPluginSnapshot(ctx))
+         return;
+ 
+     const bool xray = resolveXray();
+@@ -476,11 +485,11 @@ bool CGlassDecoration::wantsBackgroundResample(Render::CRenderContext& ctx, PHLM
      return false;
  }
  
@@ -160,11 +172,11 @@ index 3c7f573..c046622 100644
      // render, but a caller that reaches renderPass() during one anyway must not sample
      // the foreign framebuffer into this decoration's persistent background cache.
 -    if (RenderGuards::isForeignRender(ctx))
-+    if (ctx.m_renderingCapture || (!cachedOnly && RenderGuards::isForeignRender(ctx)))
++    if (ctx.m_renderingCapture || RenderGuards::isPluginSnapshot(ctx) || (!cachedOnly && RenderGuards::isForeignRender(ctx)))
          return;
  
      auto& shaderManager = g_pGlobalState->shaderManager;
-@@ -501,7 +509,7 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
+@@ -501,7 +510,7 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
      if (!optBox)
          return;
  
@@ -173,7 +185,7 @@ index 3c7f573..c046622 100644
          Diagnostics::recordWindowGlassDraw(monitor->m_id);
  
      const CBox windowBox = *optBox;
-@@ -570,7 +578,12 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
+@@ -570,7 +579,12 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
  
      const MONITORID monitorId = monitor ? monitor->m_id : -1; // -1 mirrors Hyprland's own MONITOR_INVALID
  
@@ -187,7 +199,7 @@ index 3c7f573..c046622 100644
          // Background unchanged since the last real sample — reuse it, skip
          // the most expensive GPU work (blit + blur passes) entirely.
          Diagnostics::recordWindowCacheHit(monitorId);
-@@ -677,6 +690,19 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
+@@ -677,6 +691,19 @@ void CGlassDecoration::renderPass(Render::CRenderContext& ctx, PHLMONITOR monito
          }
      }
  
@@ -420,10 +432,10 @@ index 7bea61b..07ec01c 100644
  
 diff --git a/src/MiosGlass.cpp b/src/MiosGlass.cpp
 new file mode 100644
-index 0000000..243e518
+index 0000000..5686984
 --- /dev/null
 +++ b/src/MiosGlass.cpp
-@@ -0,0 +1,246 @@
+@@ -0,0 +1,253 @@
 +// MiOS: edge pass + shaped glass for hyprbars. See MiosGlass.hpp.
 +#include "MiosGlass.hpp"
 +#include "BuiltInPresets.hpp"
@@ -462,7 +474,7 @@ index 0000000..243e518
 +}
 +
 +void CGlassEdgeDecoration::draw(Render::CRenderContext& ctx, PHLMONITOR monitor, float const&, const Render::SWindowRenderPresentation&) {
-+    if (!g_pGlobalState || !monitor || !edgePassOn() || RenderGuards::isForeignRender(ctx))
++    if (!g_pGlobalState || !monitor || !edgePassOn() || RenderGuards::isForeignRender(ctx) || RenderGuards::isPluginSnapshot(ctx))
 +        return;
 +    const auto window = m_window.lock();
 +    if (!window)
@@ -581,7 +593,7 @@ index 0000000..243e518
 +    if (!s || s->structSize < sizeof(SMiosGlassShapeV1) || !g_pGlobalState || !s->window)
 +        return 0;
 +    auto& ctx = g_pHyprRenderer->context();
-+    if (!ctx.active() || RenderGuards::isForeignRender(ctx))
++    if (!ctx.active() || RenderGuards::isForeignRender(ctx) || RenderGuards::isPluginSnapshot(ctx))
 +        return 0;
 +    auto& shaderManager = g_pGlobalState->shaderManager;
 +    shaderManager.initializeIfNeeded();
@@ -670,12 +682,19 @@ index 0000000..243e518
 +    if (g_pGlobalState)
 +        g_pGlobalState->miosShapeSamples.erase(key);
 +}
++
++extern "C" __attribute__((visibility("default"))) void mios_hyprglass_snapshot_scope_v1(int enter) {
++    if (enter)
++        ++RenderGuards::g_miosPluginSnapshotDepth;
++    else if (RenderGuards::g_miosPluginSnapshotDepth > 0)
++        --RenderGuards::g_miosPluginSnapshotDepth;
++}
 diff --git a/src/MiosGlass.hpp b/src/MiosGlass.hpp
 new file mode 100644
-index 0000000..da0103f
+index 0000000..4ae24b8
 --- /dev/null
 +++ b/src/MiosGlass.hpp
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,94 @@
 +#pragma once
 +
 +// MiOS (usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch): two additions that keep every window and its
@@ -724,6 +743,9 @@ index 0000000..da0103f
 +};
 +__attribute__((visibility("default"))) int  mios_hyprglass_draw_shape_v1(const SMiosGlassShapeV1* shape);
 +__attribute__((visibility("default"))) void mios_hyprglass_release_v1(uintptr_t key);
++// 3. Plugin snapshot scope: enter = 1 before another plugin's makeSnapshotFB of a window it redraws itself (Hypr3D's
++//    room textures), 0 after. While a scope is open, a snapshot pass gets no pane, edge pass or shaped glass.
++__attribute__((visibility("default"))) void mios_hyprglass_snapshot_scope_v1(int enter);
 +}
 +
 +class CGlassEdgeDecoration : public IHyprWindowDecoration {
@@ -865,6 +887,26 @@ index eb5188c..a221ce8 100644
      // Derives a smaller blur pass count from the requested radius (GlassRenderer::
      // foldBlurPasses) instead of always running blur_iterations passes at full radius.
      Config::BOOL* const*    blurFold          = nullptr;
+diff --git a/src/RenderGuards.hpp b/src/RenderGuards.hpp
+index 7959dc1..7023206 100644
+--- a/src/RenderGuards.hpp
++++ b/src/RenderGuards.hpp
+@@ -34,4 +34,15 @@ namespace RenderGuards {
+     return ctx.m_renderingSnapshot || isForeignRender(ctx);
+ }
+ 
++// MiOS: open plugin snapshot scopes (mios_hyprglass_snapshot_scope_v1). Hyprland's own window snapshots (the
++// close fade) keep their glass; a snapshot another plugin takes to redraw the window itself -- Hypr3D's room
++// textures -- must hold the client alone. Hyprland 0.57 resets the render context when makeSnapshotFB begins, so
++// the caller cannot mark the pass: it opens a scope around the call, and m_renderingSnapshot identifies the pass.
++// Without it the pane frosts the snapshot's cleared (black) framebuffer and the window comes out opaque.
++inline int g_miosPluginSnapshotDepth = 0;
++
++[[nodiscard]] inline bool isPluginSnapshot(Render::CRenderContext& ctx) {
++    return ctx.m_renderingSnapshot && g_miosPluginSnapshotDepth > 0;
++}
++
+ } // namespace RenderGuards
 diff --git a/src/ShaderManager.cpp b/src/ShaderManager.cpp
 index 68ed282..297c614 100644
 --- a/src/ShaderManager.cpp

@@ -190,8 +190,6 @@ deployed `/` IS a git working tree of `mios.git` (`mios_root_git`).
 │   │   ├─ generate-sbom.py            syft → CSV/JSON SBOM emitter
 │   │   ├─ log-to-bootstrap.sh         log routing helper
 │   │   ├─ mios-upstream-monitor.sh    upstream-deps drift watcher
-│   │   ├─ path-refactor.py            FHS path-refactor sweeper
-│   │   ├─ quote-mios.py               'MiOS' proper-noun quoting linter
 │   │   ├─ standardize-docs.py         docs-standardizer
 │   │   ├─ sync-wiki.py                wiki sync helper
 │   │   ├─ system-assess.sh            host hardware/state assessment
@@ -620,8 +618,6 @@ artifacts have been renamed or removed in the live tree).
 |  |  +- generate-build-scripts.py
 |  |  +- generate-sbom.py
 |  |  +- install-env.ps1
-|  |  +- path-refactor.py
-|  |  +- quote-mios.py
 |  |  `- userenv.sh
 |  +- windows/
 |  |  +- Build-MiOS.ps1
@@ -637,7 +633,6 @@ artifacts have been renamed or removed in the live tree).
 |  +- find-ovmf-firmware.sh
 |  +- fix-ovmf-enrollment.sh
 |  +- fix-secureboot-now.sh
-|  +- fix-token-input.ps1
 |  +- fix-xbox-secureboot.sh
 |  +- flight-control.sh
 |  +- generate-ai-manifest.py

@@ -38,6 +38,7 @@ This document is derived directly from `usr/share/mios/mios.toml`.
 | desktop | open_terminal | 8330 |
 | desktop | rdp_gnome | 8340 |
 | desktop | vnc | 8350 |
+| desktop | vnc_live | 8360 |
 | desktop | windows_rdp (pinned) | 3389 |
 | devtools | code_server | 8900 |
 | devtools | devpod_agent | 8910 |

@@ -776,7 +776,7 @@ WantedBy = "multi-user.target"
 # any user manager starts (so the operator's mios-wsl-desktop.service finds it). Skipped, with the
 # missing step logged, while nothing is installed for this kernel or [wsl2].kms = "none".
 [units."mios-wsl-kms.service".Unit]
-comment = "# AI-hint: Loads the MiOS-built vkms modules for the running WSL kernel ([wsl2.kernel]) and writes the udev rule that names the virtual KMS card with [wsl2.kernel].device_alias, so the operator's headless MiOS desktop (mios-wsl-desktop.service) has its DRM device on MiOS-DEV. WSL guests only.\n# AI-related: usr/share/mios/mios.toml, tools/native/mios-gen/src/wsl_kernel.rs, usr/lib/systemd/user/mios-wsl-desktop.service"
+comment = "# AI-hint: Loads the MiOS-built vkms modules for the running WSL kernel ([wsl2.kernel]) and writes the udev rule that names the virtual KMS card with [desktop.hyprland.hardware_profiles.igpu].device, so the operator's headless MiOS desktop (mios-wsl-desktop.service) has its DRM device on MiOS-DEV. WSL guests only.\n# AI-related: usr/share/mios/mios.toml, tools/native/mios-gen/src/wsl_kernel.rs, usr/lib/systemd/user/mios-wsl-desktop.service"
 Description = "MiOS WSL KMS: load the vkms build for the running WSL kernel and name its card ([wsl2.kernel])"
 Documentation = "file:///usr/share/doc/mios/wsl-kms.md"
 ConditionVirtualization = "wsl"
@@ -1958,6 +1958,8 @@ desktops_cache_s   = 60     # one host's resolved desktop targets
 probe_timeout_s    = 3      # per probe: HTTP, systemctl, tailscale, miosd, mios-rdp
 phone_max_px       = 760    # at or below this viewport width the sidebar is a drawer (phones, portrait and landscape)
 hosts_show_offline = true   # offline mesh hosts stay listed, dimmed
+mesh_stats         = true   # Overview asks every online MiOS machine's Portal for its quick stats (GET /portal/home/stats, signed in there)
+live_desktops      = true   # Overview shows each machine's view-only browser desktop stream by default (the person can switch it off)
 # Sidebar order, labels and groups; each id is a page the Portal renders and the first one opens after signing in.
 # services = the [ports] keys of the web apps listed on that page, and only there (the rest are on "apps").
 # cockpit  = the page of that machine's Cockpit that goes deeper.
@@ -2026,6 +2028,23 @@ audio     = "Speech"
 # An app's page under its upstream when it is not the root.
 [portal.home.app_paths]
 guacamole_web = "/guacamole/"
+
+# The Portal's full-screen desktop (GET /portal/desktop?c=..., mios_pipe/routing/portal_app.py) and its glass on-screen
+# keyboard (GET /portal/osk.js, window.MiosOsk, which other pages such as the NanoKVM AI Mode overlay reuse). Its look is
+# the shared Portal glass ([theme.portal_style], the hyprglass preset). Unset values fall back to safe built-ins:
+# short_name ([portal.home].title), stream_max_width_px / stream_max_height_px (0 = no limit), toolbar_hide_ms (3000),
+# touch_mode (touchpad | direct), reconnect_s (0 = off), guacamole_sign_in_timeout_s (5), first_frame_s (20).
+# toolbar: where the toolbar sits on a screen wider than [portal.home].phone_max_px (top-left | top-center); on a phone
+# it is always top-left and folds its rarer buttons into a glass menu.
+# osk_dvh: the keyboard's height as % of the screen height: default, smallest, largest (the person drags it; kept per
+# device). osk_px: its width when it floats (a screen whose shorter side is wider than phone_max_px): default, smallest,
+# largest. A phone docks it at the bottom, full width. repeat_ms: a held key repeats after the first value, then every
+# second value.
+[portal.app]
+toolbar   = "top-left"
+osk_dvh   = [38, 22, 72]
+osk_px    = [980, 420, 1680]
+repeat_ms = [450, 45]
 
 # ----------------------------------------------------------------------------
 # [settings_page] -- The Settings page, in the Portal and as a file (usr/share/mios/configurator/mios.html).
@@ -2226,7 +2245,10 @@ fields = [
   { key = "remote.rdp.tailscale_cidrs", text = "Used only when the interface has no zone" },
   { key = "remote.gnome.enabled", label = "GNOME remote login over RDP", text = "[remote.gnome]; credentials only in /etc/mios/secrets.env" },
   { key = "remote.rdp.max_bpp", text = "Capped at 24 while dynamic_resize is on and gfx is off" },
-  { key = "remote.rdp.mode", options = ["virtual", "mirror"] },
+  { key = "remote.rdp.mode", label = "Remote desktop (RDP)", options = ["own", "mirror"], text = "own = a MiOS desktop of your own, without a screen; mirror = share the screen of this machine" },
+  { key = "remote.vnc.mode", label = "Remote desktop (VNC, Portal)", options = ["own", "mirror"], text = "own = a MiOS desktop of your own, without a screen; mirror = share the screen of this machine" },
+  { key = "remote.vnc.share_live", label = "Share this screen on request", text = "A second VNC connection shows the screen of this machine" },
+  { key = "desktop.nested.targets.headless.end_unused_min", label = "End an unused remote desktop after (minutes)", text = "0 = never" },
   { key = "remote.rdp.native.tcp_send_buffer_kib", min = 0, max = 4096 },
   { key = "remote.rdp.native.tcp_notsent_lowat_kib", min = 0, max = 4096 },
   { key = "remote.rdp.native.bitmap_damage_threshold", min = 0, max = 16 },
@@ -4463,14 +4485,14 @@ api         = "llamacpp"
 health_gate = true             # inert until the gated mios-llm-heavy.service is enabled + reachable
 [nodes.local-llamaswap]
 endpoint    = "http://localhost:${MIOS_PORTS_LLM_LIGHT}/v1"
-model       = "lfm2:700m"      # [ai].micro_model, resident in the light lane (mios-agent-cpu is the CPU lane's)
+model       = "${MIOS_MICRO_MODEL}"   # [ai].micro_model, resident in the light lane (mios-agent-cpu is the CPU lane's)
 lane        = "cpu"            # llama.cpp serving lane, not the dGPU semaphore
 api         = "llamacpp"       # /slots KV-paging, no tool_choice=required
 health_gate = true             # inert until GGUFs are provisioned + the lane is up
 
 [nodes.local-distributed]
 endpoint = "http://127.0.0.1:${MIOS_PORTS_LLM_DISTRIBUTED}/v1"
-model = "mios-distributed"
+model = "${MIOS_LLAMACPP_DISTRIBUTED_MODEL_NAME}"   # [llamacpp.distributed].model_name, the alias the lane serves
 lane = "cpu"
 api = "llamacpp"
 health_gate = true             # joins only after proof-gated native RPC serving succeeds
@@ -5505,9 +5527,9 @@ zcode = { method = "image" }
 # start). They live in the IDE home, the IDE service's user volume, so a sign-in survives a rebuild.
 [ide.agents.state]
 claude = [".claude/", ".claude.json"]
-claude-cloud = [".claude/", ".claude.json"]
+claude-cloud = "${MIOS_IDE_AGENTS_STATE_CLAUDE}"   # the claude CLI: the same sign-in files
 codex = [".codex/"]
-codex-cloud = [".codex/"]
+codex-cloud = "${MIOS_IDE_AGENTS_STATE_CODEX}"     # the codex CLI: the same sign-in files
 gemini = [".gemini/"]
 copilot = [".copilot/"]
 opencode = [".config/opencode/", ".local/share/opencode/"]
@@ -7249,6 +7271,12 @@ global_menu = true
 compact_height_ratio = 0.618   # compact-mode tab popout height as a fraction of the window (golden ratio), vertically centred
 ai_sidebar_width_px  = 380     # right AI chat sidebar width when revealed (mios.zen.ai-sidebar.autohide)
 ai_sidebar_peek_px   = 6       # visible edge strip of the hidden AI sidebar; hover it to slide the panel in
+# The Windows Portal App: Zen ([browser_ai].package) with the MiOS Portal's chrome -- the same panels, glass, terminal, fill
+# mode and page contract as the Portal build, from the same file ([dotfiles.registry.portal-autoconfig]). The installer
+# copies src/mios-portal/install/mios-autoconfig.cfg ([bootstrap.sync]) into Zen's install folder as autoconfig_file and
+# names it in defaults/pref/autoconfig.js: general.config.filename = autoconfig_file, general.config.obscure_value = 0,
+# general.config.sandbox_enabled = false.
+autoconfig_file      = "mios-zen-autoconfig.cfg"
 
 [browser.flags.firefox]
 tab          = "--new-tab"
@@ -8705,7 +8733,8 @@ api_type = "responses"
 # only names/descriptions; view_skill loads the selected body/supporting files.
 # Never attach every package to model.meta.skillIds or copy bodies into prompts.
 managed = true
-source_dir = "/SKILLS/definitions"
+# Each catalog name lives in exactly one authoritative tree (a second copy refuses).
+source_dirs = ["/.agents/skills", "/usr/share/mios/hermes/skills", "/.agents/plugins/mios-cicd/skills"]
 id_prefix = "mios-"
 name_prefix = "MiOS: "
 summary_characters = 320
@@ -8746,7 +8775,7 @@ enabled = true
 id = "mios_native"
 name = "MiOS Native Systems"
 description = "Native MiOS terminal, web tools, applications and system operations."
-url = "http://${MIOS_NETWORK_LOOPBACK}:${MIOS_PORTS_MCP}/mcp"
+url = "${MIOS_MCP_GATEWAY_BACKENDS_MCP}"   # the machine's one loopback MCP endpoint ([mcp.gateway.backends].mcp)
 
 [owui.preload_context]
 # MiOS tracks the latest upstream release. The patch follows the Open WebUI image the
@@ -9711,7 +9740,7 @@ user       = ""                    # empty = inherits [identity].username
 resolution = "auto"                # "auto" lets mstsc pick from Windows display; otherwise WxH (e.g. "1920x1080")
 
 # ----------------------------------------------------------------------------
-# [remote.rdp] -- RDP access to the operator's LIVE Hyprland session (Microsoft
+# [remote.rdp] -- RDP access to a MiOS desktop of the operator (Microsoft
 # "Windows App" on iOS / Android / macOS / Windows, mstsc, FreeRDP).
 # Chain: RDP client --TLS--> xrdp on [ports].rdp (PAM auth through xrdp-sesman,
 # gateway-only: no session is spawned) --UNIX socket--> mios-rdp-rfb-bridge
@@ -9719,20 +9748,16 @@ resolution = "auto"                # "auto" lets mstsc pick from Windows display
 # wayvnc (started per RDP attach by the bridge in user unit mios-rdp-vnc.service).
 # The VNC hop never listens on TCP: both sockets sit in the operator's 0700
 # $XDG_RUNTIME_DIR, so only that user and root (xrdp) reach them.
-# Remote display (mode): "virtual" gives every RDP client its OWN output of the
-# same live Hyprland -- a headless output (virtual_output, must be HEADLESS-*)
-# created on attach directly below the centre of the primary local output (virtual_attach),
-# sized and oriented by the client (initial size and every resize/rotation: xrdp DISP ->
-# RFB SetDesktopSize -> hl.monitor on the virtual output; [desktop.scaling] scale with
-# output_scale; re-centred after every resize/rotation/scale change); the physical
-# monitor's mode/scale/position are never touched: wayvnc runs --disable-resizing (its
-# wlr-output-management resize re-lists every head and Hyprland 0.56 then replaced the
-# physical monitor's rule) and the bridge applies hl.monitor to the virtual output only,
-# answering xrdp's SetDesktopSize itself. Windows are moved there by
-# the operator (or opened from the remote side); its default workspace is
-# virtual_workspace. The pointer and keyboard focus are one seat: remote input
-# moves the shared cursor onto the virtual output (focus follows it); cursor and
-# windows cross the shared edge (primary's bottom edge) in both directions.
+# Which desktop (mode): "own" gives the person's own desktop without a screen
+# ([desktop.nested.targets.headless]): the first connection starts it, a later one comes back to
+# it. Its display has the size and orientation of the client (initial size and every
+# resize/rotation: the DISP channel -> hl.monitor on its one output; [desktop.scaling] scale with
+# output_scale), and its pointer, keyboard, clipboard and sound are its own: the live desktop gets
+# no output, no input and no window from it. Touch and pen arrive as pointer input, because input
+# devices of the machine would reach the live session. "mirror" shares a live output (output, or
+# the focused one) unscaled; mios-vnc-live.service does that per connection.
+# The virtual_* keys below place the remote display in a WSL guest's one MiOS session, which has no
+# screen; keep_virtual_output and linger_seconds say how long it stays there.
 # wayvnc: the upstream build (automation/70-bake-wayvnc-upstream.sh ->
 # /usr/libexec/mios/wayvnc/wayvnc, latest HEADs, commits recorded in its build.json)
 # is preferred; wayvnc < 0.10 exits when the cursor is on a scaled output, so with it
@@ -9749,8 +9774,8 @@ resolution = "auto"                # "auto" lets mstsc pick from Windows display
 # ----------------------------------------------------------------------------
 [remote.rdp]
 enabled             = true
-operator_uid        = 1000          # desktop operator (first account); its live Hyprland session is the one shared
-allowed_users       = []            # accounts xrdp-sesman admits (managed group mios-rdp, exact membership on every render); [] = the operator (operator_uid) only. Root is never admitted. Each admitted user sees the OPERATOR's live session
+operator_uid        = 1000          # desktop operator (first account); its desktops are the ones served
+allowed_users       = []            # accounts xrdp-sesman admits (managed group mios-rdp, exact membership on every render); [] = the operator (operator_uid) only. Root is never admitted. Each admitted user sees the OPERATOR's desktop
 allowed_group       = ""            # legacy opt-in: admit every PAM user of this existing group instead of allowed_users; "" = use allowed_users
 stale_ports         = ["3389/tcp", "3390/tcp", "5900-5999/tcp"]   # upgrade scrub: mios-rdp firewall removes these plain openings (old 45-firewall.sh / mios-grd-setup) from EVERY zone; the only RDP opening left is the mios-rdp service on the tailnet zone
 allow_tailscale     = true
@@ -9764,8 +9789,8 @@ tls_protocols       = "TLSv1.2, TLSv1.3"
 cert_dir            = "/var/lib/mios-rdp"   # self-signed host cert + key, generated on first start, never baked into the image (outside the git-tracked /var/lib/mios)
 cert_days           = 397           # Apple clients refuse a certificate that is valid for more than 825 days
 keyboard_layout     = "us"          # wayvnc -k <layout>[-<variant>]
-mode                = "virtual"     # "virtual" = client-sized headless output of the live session | "mirror" = share a physical output
-# Single seat: Hyprland has ONE pointer and ONE keyboard focus; wayvnc injects the remote client's
+mode                = "own"         # "own" = the person's MiOS desktop without a screen, in the client's size | "mirror" = share a live output
+# In a shared live session (mirror, a WSL guest) Hyprland has ONE pointer and ONE keyboard focus; wayvnc injects the remote client's
 # input on that same seat, so while the remote client moves its pointer the operator's cursor is on
 # the remote display (local and remote users cannot point independently). The bridge never warps on
 # remote clicks/hover/resize; it saves the local position at attach and hands the cursor + monitor
@@ -9988,16 +10013,17 @@ probe_timeout_ms = 800
 microsoft_account_reason = "{account} on {host} is linked to a Microsoft account: Windows RDP signs in with local MiOS accounts only, so NLA refuses .\\{account}. Switch it to a local account on {host} yourself: Settings > Accounts > Your info > Sign in with a local account instead. Until then the Sunshine stream shows the console with no sign-in."
 
 # ----------------------------------------------------------------------------
-# [remote.vnc] -- VNC (RFB 3.8) into the operator's LIVE MiOS session (Hyprland +
-# extensions + Quickshell, GTK/Qt apps) for VeNCrypt-capable VNC clients: TigerVNC,
-# Remmina, guacd (Guacamole's VNC protocol). GNOME Remote Desktop cannot drive Hyprland, so
-# this is the wlroots-protocol path: wayvnc (the upstream build of
-# automation/70-bake-wayvnc-upstream.sh when installed) captures a dedicated
-# HEADLESS-* output of the same Hyprland (mode "virtual"), so a Blade with no
-# monitor attached still serves a desktop -- the output exists without a display.
-# Unit: user mios-vnc.service (PartOf mios-desktop.target): creates the output,
-# renders the wayvnc config into $XDG_RUNTIME_DIR/mios-vnc (0600) and execs wayvnc
-# on listen_address:[ports].vnc; stopping it removes the output.
+# [remote.vnc] -- VNC (RFB 3.8) into a MiOS desktop for VeNCrypt-capable VNC clients:
+# TigerVNC, Remmina, guacd (Guacamole's VNC protocol). GNOME Remote Desktop cannot
+# drive Hyprland, so this is the wlroots-protocol path: wayvnc (the upstream build of
+# automation/70-bake-wayvnc-upstream.sh when installed). It listens detached; the first
+# client that signed in gets the person's own desktop without a screen (mode "own",
+# [desktop.nested.targets.headless]: started, or the one it left), in the client's size
+# and with its own pointer, keyboard and clipboard. The live desktop gets no output, no
+# input and no window from it. [ports].vnc_live shares the live screen instead
+# (share_live): the choice of a connection to help somebody or to look at what is there.
+# Units: user mios-vnc.service and mios-vnc-live.service render the wayvnc config into
+# $XDG_RUNTIME_DIR/mios-vnc* (0600).
 # Auth: never rendered without it. auth = "pam" (the only mode): wayvnc
 # enable_auth + enable_pam against PAM service usr/lib/pam.d/wayvnc with the
 # operator's own account password -- wayvnc runs as the operator, so no other
@@ -10005,25 +10031,21 @@ microsoft_account_reason = "{account} on {host} is linked to a Microsoft account
 # security type offered) with a self-signed host certificate generated on first start
 # under $XDG_STATE_HOME/<cert_dir> (0600, 0700 dir), never baked into the image.
 # RSA-AES is not offered: the shipped wayvnc build refuses every RSA key and exits.
-# Firewall: system mios-vnc-firewall.service opens [ports].vnc ONLY on the zone that
+# Firewall: system mios-vnc-firewall.service opens [ports].vnc and vnc_live ONLY on the zone that
 # holds [remote.rdp].tailscale_interface (else source rich rules for
 # [remote.rdp].tailscale_cidrs) -- the tailnet definition is [remote.rdp]'s, one copy;
 # allow_lan adds [remote.rdp].lan_cidrs; on a WSL guest with NAT (MiOS-DEV) the
 # tailnet ends on the Windows host, whose portproxy connects from the guest's
 # default-route gateway, so allow_hosting_gateway admits that ONE address (never the
 # NAT subnet). Consumer: tools/native/mios-gen/src/remote_desktop.rs
-# (`mios-gen remote-desktop vnc-enabled|vnc-config|vnc-serve|vnc-stop|firewall`).
+# (`mios-gen remote-desktop vnc-enabled|vnc-config|vnc-serve|session|firewall`).
 # ----------------------------------------------------------------------------
 [remote.vnc]
 enabled             = true
-operator_uid        = 1000          # desktop operator; its live Hyprland session is the one shared (as [remote.rdp].operator_uid)
-mode                = "virtual"     # "virtual" = a dedicated HEADLESS-* output of the live session (no physical display needed) | "mirror" = share a physical output
-virtual_output      = "HEADLESS-MIOS-VNC"   # must start with HEADLESS- and differ from [remote.rdp].virtual_output
-virtual_mode        = "1920x1080@60"  # fixed WxH[@Hz] of the virtual output; wayvnc runs --disable-resizing (a wlr-output-management resize re-lists every head and Hyprland replaced the physical monitor's rule)
-virtual_position    = "auto"        # "auto" = Hyprland places it | "XxY" = fixed logical position
-virtual_workspace   = "vnc"         # default workspace of the virtual output (named; "" = none)
-output              = ""            # mode = "mirror": the output to share; "" = the focused output at start
-keep_virtual_output = false         # true = leave the virtual output in place when the unit stops
+operator_uid        = 1000          # desktop operator; its desktops are the ones served (as [remote.rdp].operator_uid)
+mode                = "own"         # "own" = each person's MiOS desktop without a screen | "mirror" = share a screen of the live session. On a WSL guest, which has no screen, both serve its one MiOS session
+output              = ""            # the live screen that is shared ("mirror", share_live); "" = the focused one at that moment
+share_live          = true          # also serve the live screen on [ports].vnc_live (same sign-in, encryption and firewall; no display is added to it)
 listen_address      = "::"          # wayvnc address ("::" = every IPv6 and v4-mapped IPv4 address; "0.0.0.0" on a host without IPv6); the firewall decides who reaches it
 max_fps             = 60            # wayvnc -f
 keyboard_layout     = "us"          # wayvnc -k <layout>[-<variant>]
@@ -10044,7 +10066,7 @@ allow_hosting_gateway = true        # WSL guest only: admit the single default-r
 #   enabled, title + [[remote.sessions.roles|transports|entries]]  the session
 #       selector's catalogue of client launch targets further down:
 #       `miosd remote-session` and the selector rows. enabled gates that half only.
-# The selector's entry ids ARE the session types: mios, gnome and tmux-os (this type map),
+# The selector's entry ids ARE the session types: mios, mios-live, gnome and tmux-os (this type map),
 # windows and windows-admin (a Windows host's), the ones [guacamole.sessions] streams, so a
 # browser row opens Guacamole's own <id>@<host> connection. The ide row is no session type:
 # it opens a web app (web_apps below), which no greeter or Guacamole connection lists.
@@ -10069,7 +10091,7 @@ allow_hosting_gateway = true        # WSL guest only: admit the single default-r
 [remote.sessions]
 enabled = true
 title   = "Remote sessions"
-order   = ["mios", "gnome", "tmux-os"]
+order   = ["mios", "gnome", "tmux-os", "mios-live"]
 # Web apps a host serves beside its sessions, as [remote.transports.*] names: the availability
 # report judges each like a session's transport (unit, Windows forward, a listening port) and
 # the selector's ide rows follow it. The IDE: code-server inside mios-agents.
@@ -10083,6 +10105,14 @@ compositor    = "hyprland"
 transports    = ["rdp-live", "vnc"]
 # How a WSL guest (MiOS-DEV) serves this session instead: appended to the compositor's reason there.
 wsl_hint      = "Until then the MiOS terminal desktop (miosd desktop, opened through the root -> runuser -l logind hand-off that gives it a Class=user session) serves the MiOS session over the tmux-os row, and the graphical MiOS desktop streams from a Blade"
+
+# What somebody at the machine's screen sees and does: to help them, or to look at what is there.
+[remote.sessions.mios-live]
+label         = "MiOS, the screen of the machine (shared)"
+desktop_names = []
+session_files = []
+compositor    = "hyprland"
+transports    = ["vnc-live"]
 
 [remote.sessions.gnome]
 label         = "GNOME"
@@ -10118,6 +10148,7 @@ transport = "code-server"
 #   binaries      the server program, any one of these absolute paths installed
 #   secrets       dotted SSOT paths naming the secrets.env keys the server signs in with
 #   live_session  it shares the provider's operator_uid's LIVE session: no session, no service
+#   wsl_live_session  the same on a WSL guest only, where that session is the desktop without a screen
 #   wsl_port      the [ports] key a WSL guest's Windows host forwards for it (the provider's
 #                 own wsl_port_key wins); on a WSL guest the key must be in [firewall.windows].expose
 # Probed on the host itself, a port nothing listens on is reported too.
@@ -10134,7 +10165,7 @@ port        = "rdp"
 unit        = "xrdp.service"            # [remote.rdp].server = "native" serves the same port from user mios-rdp-native.service
 scope       = "system"
 provided_by = "remote.rdp"
-live_session = true
+wsl_live_session = true
 binaries    = ["/usr/sbin/xrdp"]
 
 [remote.transports.vnc]
@@ -10143,8 +10174,18 @@ port        = "vnc"
 unit        = "mios-vnc.service"
 scope       = "user"
 provided_by = "remote.vnc"
-live_session = true
+wsl_live_session = true
 # [remote.vnc].wayvnc_binary = "auto" takes the first installed: the upstream build, then the distro package.
+binaries    = ["/usr/libexec/mios/wayvnc/wayvnc", "/usr/bin/wayvnc"]
+
+# The live screen itself, for a connection that asks for it ([remote.vnc].share_live).
+[remote.transports.vnc-live]
+protocol    = "vnc"
+port        = "vnc_live"
+unit        = "mios-vnc-live.service"
+scope       = "user"
+provided_by = "remote.vnc"
+live_session = true
 binaries    = ["/usr/libexec/mios/wayvnc/wayvnc", "/usr/bin/wayvnc"]
 
 # GNOME Remote Desktop in system mode: the RDP client signs in at a headless GDM greeter
@@ -10186,7 +10227,7 @@ binaries    = ["/usr/bin/ttyd"]
 [remote.transports.code-server]
 protocol    = "http"
 port        = "code_server"
-unit        = "mios-ide.service"
+unit        = "${MIOS_IDE_UNIT}"   # the IDE's own unit, declared once as [ide].unit
 scope       = "user"
 provided_by = "ide"
 
@@ -10272,7 +10313,7 @@ settings = ["screen mode id:i:2", "dynamic resolution:i:1", "prompt for credenti
 id          = "vnc"
 label       = "VNC (TigerVNC, Remmina)"
 roles       = ["blade", "dev"]
-port        = "vnc"                 # wayvnc into the live MiOS session, VeNCrypt TLS + PAM: [remote.transports.vnc].port
+port        = "vnc"                 # wayvnc, VeNCrypt TLS + PAM: [remote.transports.vnc].port
 provided_by = "remote.vnc"          # the server's own switch: this row follows [remote.vnc].enabled
 
 # A stream launches its [streaming.hosts.<stream_host>] hint, never a copy of it: on the
@@ -10328,6 +10369,15 @@ type        = "graphical"
 session_key = "desktop.greeter.default_session"
 roles       = ["blade", "dev"]
 transports  = ["rdp", "sunshine", "steam", "guacamole-browser", "vnc"]
+
+[[remote.sessions.entries]]
+id         = "mios-live"
+label      = "MiOS, the screen of the machine (shared)"
+type       = "graphical"
+port       = "vnc_live"
+roles      = ["blade"]
+transports = ["guacamole-browser", "vnc"]
+note       = "Shows {host}'s own screen, with the pointer and keyboard of whoever is there. The MiOS desktop above is a desktop of your own."
 
 [[remote.sessions.entries]]
 id         = "gnome"
@@ -10457,19 +10507,25 @@ devices = ["mios-nanokvm-pro"]            # tailnet host names of the NanoKVMs t
 ssh_user = "root"                         # the device's own account (no MiOS users exist there)
 config_path = "/etc/mios/nanokvm-ai.json" # where the rendered file lands on the device
 
+[nanokvm.viewer]
+port = 8443                                  # the KVM web page as `tailscale serve` fronts it (tailnet cert); 0 = the device's own 443 (self-signed)
+
 [nanokvm.ai_mode]
 title = "MiOS AI Mode"
 port = 5000
 auth = true                               # single-user token, as the device app ships
 service = "cua.service"
+embedded = true                              # AI Mode is a tab inside the viewer page: Portal links there, not to :port (plain HTTP)
 endpoints = ["svc:ai", "agent_pipe", "llm_light"]
 lane_tags = ["tag:mios-blade", "tag:mios-dev"]   # peers whose lanes are tried (cloud/agent nodes are not lanes)
 vision_model = ""
 chat_model = ""
 img_keep_n = 3
-max_rounds = 20
+max_rounds = 60                           # agent rounds per task; tool calls count as commands (Kabu hit 20 on one terminal task)
 theme = "colors"                          # the SSOT table its colours come from
 vision_fallback_allowed = true
+portal_glass = "svc:portal/portal/glass.css"   # the Portal's shared glass stylesheet the viewer loads ([theme.portal_style] +
+                                         # hyprglass, /portal/glass.css); svc:<label>/<path> via MagicDNS, or https://...; "" = off
 # The panel's tiled panes. Geometry (radii, gaps, margins, bar and control heights, corner curve, glass, blur,
 # shadow, font) is NOT set here: mios-nanokvm-render takes it from the design language ([theme.shell],
 # [desktop.hyprland.config.decoration], [desktop.hyprland.placement]) so the panel matches every MiOS window.
@@ -10482,6 +10538,17 @@ preview_interval_ms = 1000               # desktop background refresh; frames co
 screenshot_quality = 60                  # JPEG quality asked of the screenshot tool (1..100); 60 = ~49 KB at 1920x1080
 # split_ratio: chat share of the panel; unset = 1 / [desktop.hyprland.placement].aspect (the MiOS window ratio)
 # min_pane_px: unset = 10 x [theme.shell].top_height_px;  snap_px: unset = 2 x [theme.shell].edge_margin_px
+
+# The frame glow while AI Mode holds the KVM's keyboard and mouse: a gradient ring that cycles round the video
+# frame, so the operator sees at a glance that the agent is driving. Colours are [colors] palette KEYS (the
+# theme engine resolves them, so a theme change recolours the glow); width and orbit default to the captured-dock
+# glow ([desktop.dock.capture.border_glow]) so both "something else owns input" cues match.
+[nanokvm.ai_mode.agent_glow]
+enabled = true
+palette = ["cursor", "ansi_12_bright_blue", "accent"]   # gradient stops, in order; the ring closes back on the first
+# width_px: unset = [desktop.dock.capture.border_glow].width_px;  period_ms (one full cycle): unset = its period_ms
+bloom_px = 0                             # soft outer glow; 0 = 3 x width_px
+paused_alpha_pct = 45                    # ring opacity while the agent waits on the operator (Run / Always / Deny)
 
 # The AI Mode terminal panel is a THIN CLIENT to a MiOS node (operator decision 2026-12-11): the KVM holds its own
 # mesh SSH key (identity; the private key never leaves the device) and opens ONE ssh session to a node's terminal
@@ -10500,6 +10567,26 @@ known_hosts = "/etc/mios/nanokvm-term/known_hosts"   # on the KVM; the nodes' ho
 host_key_policy = "accept-new"           # "yes" (pinned known_hosts only) | "accept-new" (trust a node's key on first use)
 connect_timeout_s = 5
 
+# MCP tools for the AI Mode agent (operator ask): instead of typing shell commands into the host's terminal,
+# Operate desktop calls `tool <server>.<tool> {json}`. The KVM's own MCP server (nanokvm) is always there. Each entry
+# here is another server, rendered into the device file as mcp_servers. A "svc:<label>" address is the tailnet
+# service's MCP gateway, https://<label>.<tailnet>/mcp ([mcp.gateway], behind the Portal's sign-in: the operator signs
+# AI Mode in once from its tools page with the MiOS Portal, OAuth 2.1 + PKCE). MiOS-MCP there carries the terminal_*
+# tmux-MCP tools, tasks, goals, loops, skills and commands. A tool that changes anything needs the operator's yes
+# each time (the shell policy's confirm), and tools about passwords, secrets, tokens or keys are refused.
+[nanokvm.ai_mode.mcp]
+servers = ["mios", "computer"]
+[nanokvm.ai_mode.mcp.mios]
+address = "svc:ai"                       # svc:<label>[/path] -> https://<label>.<tailnet>/<path, default mcp>, or a full https:// URL
+auth = "portal"                          # "portal" (MiOS Portal sign-in) | "none"
+note = "MiOS-MCP on the MiOS node: shell, files, services, terminal_* tmux, tasks, goals, loops, skills, agents"
+# The node's desktop and browser control ([mcp.gateway.backends].computer): its own Portal token, so allowing the tools
+# above never also allows clicking and typing on the node's desktop.
+[nanokvm.ai_mode.mcp.computer]
+address = "svc:ai/mcp/computer"
+auth = "portal"
+note = "Computer and browser use on the MiOS node's desktop (screens, apps, browser)"
+
 [guacamole]
 connections         = true               # false = render no connections (the login still renders)
 runtime_dir         = "mios-guacamole"   # /run/<runtime_dir>: the Quadlet's RuntimeDirectory= and the rendered template
@@ -10515,6 +10602,9 @@ self_name           = ""                 # this host's label; "" = its tailnet H
 self_kind           = "blade"            # offer list this host takes; a WSL guest seen through its Windows host ([tailscale.status]) takes "guest" by itself
 discover            = true               # add tailnet peers ([tailscale.status]: this node's, or a WSL guest's Windows host's) the session selector lists ([terminal.sessions] node_host_glob)
 guest_suffix        = "-dev"             # a Windows peer also carries its MiOS-DEV guest, labelled "<host><guest_suffix>"; "" = none
+peer_tags           = ["tag:mios-blade", "tag:mios-full", "tag:mios-dev"]   # a discovered peer needs one of these tailnet tags ([tailscale.services].host_tags): cloud/agent nodes are left out; [] = no filter
+skip_offline        = false              # true = a peer the tailnet reports offline at render time gets no connection (the render runs at container start)
+local_vnc_hostname  = ""                 # "" = VNC to this host over loopback; a host name (the wayvnc certificate's DNS SAN, mapped to loopback in the pod) makes every local VNC connection -- the private desktop and the shared screen -- use it, so a guacd that pins X509Plain by host name verifies both (tools/patches/guacamole/README.md)
 # Host tier: hosts tailnet discovery cannot see (a host with no tailnet view: no tailscale
 # CLI and no Windows host to ask), each a table:
 #   [[guacamole.hosts]]
@@ -10530,7 +10620,7 @@ hosts               = []
 # owns the hardware: a hosted guest has no GPU encoder or display, so its desktops are
 # software VNC/RDP; the Blade's own hardware streams are Sunshine's, not Guacamole's.
 [guacamole.offer]
-blade   = ["mios", "gnome", "tmux-os"]
+blade   = ["mios", "mios-live", "gnome", "tmux-os"]
 windows = ["windows", "windows-admin"]
 guest   = ["mios", "gnome", "tmux-os"]
 
@@ -10561,7 +10651,13 @@ resize-method = "display-update"
 [guacamole.sessions.mios]
 label           = "MiOS (Hyprland)"
 protocol        = "vnc"
-port_key        = "vnc"                  # wayvnc on the live MiOS session: [remote.transports.vnc].port ([remote.vnc], mios-vnc.service)
+port_key        = "vnc"                  # the person's own desktop without a screen: [remote.transports.vnc].port ([remote.vnc], mios-vnc.service)
+password_key    = "MIOS_GUACAMOLE_VNC_PASSWORD"
+
+[guacamole.sessions.mios-live]
+label           = "MiOS, the shared screen"
+protocol        = "vnc"
+port_key        = "vnc_live"             # the screen of the machine ([remote.vnc].share_live, mios-vnc-live.service)
 password_key    = "MIOS_GUACAMOLE_VNC_PASSWORD"
 
 [guacamole.sessions.gnome]
@@ -12179,7 +12275,6 @@ window_rules = [
   { name = "mios-browser-pip", match = { class = "^(app\\.zen_browser\\.zen|zen|firefox|org\\.mozilla\\.firefox|mios-webshell|mios-portal)$", title = "^(Picture-in-Picture)$" }, float = true, pin = true, keep_aspect_ratio = true, size = "monitor_w*0.236 monitor_w*0.13275", move = "monitor_w*0.75 monitor_h*0.68" },
   { name = "mios-chromium-pip", match = { class = "^(chromium|chromium-browser|Chromium-browser|org\\.chromium\\.Chromium|google-chrome|brave-browser|com\\.brave\\.Browser|microsoft-edge)$", title = "^(Picture in picture)$" }, float = true, pin = true, keep_aspect_ratio = true, size = "monitor_w*0.236 monitor_w*0.13275", move = "monitor_w*0.75 monitor_h*0.68" },
   { name = "mios-browser-dialogs", match = { class = "^(app\\.zen_browser\\.zen|zen|firefox|org\\.mozilla\\.firefox|mios-webshell|mios-portal|org\\.gnome\\.Epiphany)$", title = "^(Library|About .*|Extension: .*|Page Info.*|Downloads|Print.*|Save As.*|Open File.*|Choose .*|Enter name of file.*)$" }, float = true, center = true },
-  { name = "mios-portal", match = { class = "^(mios-portal)$" }, float = true, center = true, size = "window_w window_h" },  # keep the [desktop.portal] size it requests (overrides mios-placement)
   { name = "mios-modal-dialogs", match = { modal = true }, float = true, center = true },
   { name = "mios-file-portals", match = { class = "^(xdg-desktop-portal-gtk|xdg-desktop-portal-gnome|org\\.freedesktop\\.impl\\.portal\\..*)$" }, float = true, center = true },
   # Looking Glass (MiOS-Xbox): floats centred at the placement size (the mios-placement rule sizes it;
@@ -12997,7 +13092,7 @@ enabled = true
 source_repository = "https://github.com/samine825/Hypr3D.git"
 build_system = "cmake"
 path = "/usr/lib64/mios/hypr3d.so"
-patches = ["usr/share/mios/hyprland/patches/hypr3d-mios-glass.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-render-quality.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-ssaa.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-stills.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-edge-quality.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-frame-rate.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-retina-spawn.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-transform.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-crt.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-hud-cursor.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-enter-morph-scale.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-pip-theatre.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-room-input.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-input-transitions.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-dock-capture.patch"]
+patches = ["usr/share/mios/hyprland/patches/hypr3d-mios-glass.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-render-quality.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-ssaa.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-stills.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-edge-quality.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-frame-rate.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-retina-spawn.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-transform.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-crt.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-hud-cursor.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-enter-morph-scale.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-pip-theatre.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-room-input.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-input-transitions.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-dock-capture.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch"]
 toggle_key = "SUPER + F12"
 
 # The existing MiOS patch stack targets this compositor ABI. Upstream HEAD changed its
@@ -13005,7 +13100,7 @@ toggle_key = "SUPER + F12"
 [desktop.hyprland.hypr3d.compatibility]
 hyprland_version = "0.57.2"
 revision = "1e9559cc039947fa632477dcea11e10f823a5ccc"
-reason = "MiOS Hypr3D patch stack moved to Hyprland 0.57.2 (the release Fedora 45 ships): all 15 patches apply at this upstream revision."
+reason = "MiOS Hypr3D patch stack moved to Hyprland 0.57.2 (the release Fedora 45 ships): all 16 patches apply at this upstream revision."
 
 [desktop.hyprland.hypr3d.config]
 # One glass look (MiOS rule): the room's glass is the [desktop.hyprland.hyprglass.presets] entry the desktop draws
@@ -13684,7 +13779,8 @@ ceph_dashboard     = 8460     # Ceph dashboard
 radosgw            = 8470     # Ceph RADOS Gateway (S3 object storage)
 rdp                = 8300     # the MiOS (Hyprland) desktop over RDP: xrdp or the native server, [remote.rdp]
 rdp_gnome          = 8340     # GNOME remote login over RDP: GNOME Remote Desktop system daemon + GDM, a new headless GNOME session per login ([remote.gnome])
-vnc                = 8350     # mios-vnc: wayvnc (VeNCrypt TLS / RSA-AES, PAM) into the live MiOS (Hyprland) session on a HEADLESS-* output ([remote.vnc]); opened on the tailnet zone only by mios-vnc-firewall.service
+vnc                = 8350     # mios-vnc: wayvnc (VeNCrypt TLS, PAM) into the person's own MiOS desktop without a screen ([remote.vnc]); opened on the tailnet zone only by mios-vnc-firewall.service
+vnc_live           = 8360     # mios-vnc-live: the same, sharing the live screen
 windows_rdp        = 3389     # a Windows host's own RDP listener (Remote Desktop Services), protocol-pinned; [windows.remote]
 pgvector           = 8600     # PostgreSQL + pgvector unified agent DB (WS-9, FOSS; sole agent DB since the WS-A3 cutover)
 login_db           = 8610     # the login database that machines share ([shared_login]), always encrypted
@@ -13771,9 +13867,9 @@ doc     = "Browser-facing application UIs a human opens directly."
 [ports.categories.desktop]
 base    = 8300
 stride  = 10
-members = ["rdp", "ttyd_bash", "ttyd_powershell", "open_terminal", "rdp_gnome", "vnc"]
+members = ["rdp", "ttyd_bash", "ttyd_powershell", "open_terminal", "rdp_gnome", "vnc", "vnc_live"]
 pinned  = { windows_rdp = 3389 }
-doc     = "Remote desktop and browser-pty session surfaces: the MiOS desktop (rdp), the browser ptys, GNOME remote login (rdp_gnome), then wayvnc into the live MiOS session (vnc). A Windows host's own RDP listener is protocol-pinned at 3389."
+doc     = "Remote desktop and browser-pty session surfaces: the MiOS desktop (rdp), the browser ptys, GNOME remote login (rdp_gnome), then wayvnc into a person's own MiOS desktop (vnc) and into the live one (vnc_live). A Windows host's own RDP listener is protocol-pinned at 3389."
 
 [ports.categories.forge]
 base    = 8400
@@ -13902,7 +13998,7 @@ otelcol_ui         = "http://localhost:${MIOS_PORTS_OTELCOL_UI}/"
 chrome_cdp         = "http://localhost:${MIOS_PORTS_CHROME_CDP}/"
 local_forge_repo   = "http://localhost:${MIOS_PORTS_FORGE_HTTP}/mios/mios.git"
 repo               = "https://github.com/mios-developer/MiOS.git"
-bootstrap_repo     = "https://github.com/mios-developer/mios-bootstrap.git"
+bootstrap_repo     = "${MIOS_BOOTSTRAP_REPO_URL}"   # [bootstrap].bootstrap_repo, which the installers read as written
 dev_loop_repo      = "https://github.com/mios-developer/-dev-loop.git"        # the engineering-loop plugin repo
 micro_repo         = "https://github.com/mios-developer/mios-micro.git"       # the resident miniature model's sources
 
@@ -14763,7 +14859,7 @@ domain = "mios.internal"
 enroll_principal = "admin"
 # The one-time password is a credential, so the SSOT carries a POINTER to it.
 # A value here is committed to git and projected into a 0644 file (task_987).
-otp_file = "/etc/mios/secrets.env"
+otp_file = "${MIOS_REMOTE_GNOME_CREDENTIALS_FILE}"   # the machine's one root-only secrets file (Law 11), declared once
 otp_key = "MIOS_IPA_OTP"
 
 [cockpit]
@@ -14932,7 +15028,7 @@ auth_probe_paths = [
   "/dci/schema", "/dci/deliberate", "/kg/lookup",
   "/mios.html", "/portal/terminal/0", "/portal/search",
   "/portal/proxy/0", "/portal/proxy/0/0", "/portal/session",
-  "/portal/home.json", "/portal/home.js", "/portal/home/desktops", "/portal/classic", "/portal/device", "/portal/devices",
+  "/portal/home.json", "/portal/home.js", "/portal/home/desktops", "/portal/home/stats", "/portal/classic", "/portal/device", "/portal/devices",
   "ws:/v1/events/ws", "ws:/portal/term/0", "ws:/portal/proxy/0/0",
 ]
 
@@ -15543,8 +15639,8 @@ kms                  = "vkms"       # the KMS device MiOS-DEV's MiOS (Hyprland) 
 #     operator's OK at install, never automatic.
 # Builds run as the operator in a rootless, network-less builder container under build_lock
 # (`flock`; busy = exit 75, --wait retries every lock_retry_seconds); install / load / remove
-# are explicit root commands. The card gets device_alias (the default hardware profile's
-# device, [desktop.hyprland.hardware_profiles.igpu].device) from a runtime udev rule, and
+# are explicit root commands. The card gets the default hardware profile's device,
+# [desktop.hyprland.hardware_profiles.igpu].device, as its alias from a runtime udev rule, and
 # the operator's user unit desktop_unit starts the MiOS session headless on it.
 # Verbs: `mios-gen wsl-kernel plan|build|install|load|loadable|ready|status|remove`
 # (tools/native/mios-gen/src/wsl_kernel.rs); the availability report reads the same state
@@ -15569,7 +15665,8 @@ store_dir           = "/var/lib/mios/wsl-kernel"   # root-owned installed builds
 build_lock          = "~/.cache/mios-fleet-build.lock"   # the fleet's heavy-build lock ("~/" = the builder's home)
 lock_retry_seconds  = 120
 jobs                = 0             # make -j; 0 = every CPU of the builder
-device_alias        = "/dev/dri/igpu"   # = [desktop.hyprland.hardware_profiles.igpu].device: the default profile opens the vkms card
+# The card is named [desktop.hyprland.hardware_profiles.igpu].device (the device the default profile opens);
+# wsl_kms.rs reads it there, so the alias is not declared a second time here.
 udev_rule           = "/run/udev/rules.d/71-mios-wsl-kms.rules"
 load_unit           = "mios-wsl-kms.service"
 desktop_unit        = "mios-wsl-desktop.service"
@@ -15765,7 +15862,7 @@ greetd_sha256 = "1cc5e065a2241216c937589e668c9fcbd3e00aa1ccccd58879264be2504cc14
 greetd_source_revision = "08efe60feceea8c81f9571c666880ff1e1c2e3ff"
 systemd_run = "/usr/bin/systemd-run"
 tuigreet = "/usr/bin/tuigreet"
-worker = "/usr/bin/miosd"
+worker = "${MIOS_TERMINAL_SESSIONS_PROGRAM}"   # the installed miosd; readers resolve it, then validate the resolved path
 pam_service = "mios-remote-login"
 greeter_pam_service = "mios-remote-greeter"
 pam_environment = "/usr/share/mios/pam/remote-login.conf"
@@ -16151,6 +16248,142 @@ selection_opacity_pct = 45   # text selection: accent at this alpha
 scrollbar_opacity_pct = 40   # scrollbar thumb: fg at this alpha
 raised_tint_pct       = 8    # raised site surfaces (cards, menus): bg mixed with this much fg
 
+# The Portal's web style (every Portal page: the home shell usr/lib/mios/ts/portal/styles.ts, the sign-in page, the
+# terminal page and the full-screen desktop, through agent-pipe's mios_pipe/routing/portal_glass.py, also served as
+# GET /portal/glass.css). Colours are never here: they are the [colors] roles; corner, padding, fill and outline are
+# [theme.shell] (inset_px, fill_opacity_pct, outline_opacity_pct, the panel corner); the glass is the hyprglass default
+# preset ([desktop.hyprland.hyprglass.presets.mios]). This table holds every other size, mix and step of the pages.
+# Each key becomes the CSS custom property --mh-<key without its unit suffix, "_" as "-">, in the unit its suffix names:
+# _px px, _rem rem, _pct %, _vw vw, _dvh dvh, _ch ch, _ms ms; no suffix = a plain number, a string, or (an array) one
+# property per item, --mh-<key>-1.. . The *_at_px keys are breakpoints the stylesheet compiles in (CSS cannot read a
+# property in a media or container query). A value that is missing, of another type or out of range takes the vendor's.
+# Kept under [theme] because the pages read it directly (never exported as variables: [generation.walk]).
+[theme.portal_style]
+# -- layout
+side_width_rem      = 16      # sidebar width (the person can drag it between side_min_rem and side_max_rem)
+side_min_rem        = 12
+side_max_rem        = 28
+top_height_rem      = 3.5     # top bar
+top_compact_rem     = 2.75    # top bar on a short screen (a phone held sideways)
+content_max_px      = 1920    # page content is centred at most this wide (ultrawide 21:9 and 32:9 screens)
+gap_px              = 16      # between cards
+card_min_px         = 300     # a card column is at least this wide (grids fit as many as the width takes)
+card_wide_min_px    = 400     # the same for wide cards (machines, desktops)
+chart_min_px        = 220     # one chart's column
+tile_min_rem        = 17      # one app tick column in Settings
+drawer_width_rem    = 20      # the phone's sidebar drawer
+drawer_max_vw       = 86      # ... at most this much of the screen
+menu_width_rem      = 15      # a drop-down menu
+switcher_width_rem  = 21      # the machine switcher's menu
+label_width_rem     = 7       # the label column of a key/value row
+home_width_rem      = 46      # the Home search column
+home_top_dvh        = 9       # space above the Home search
+home_top_short_dvh  = 2       # ... on a phone
+prose_ch            = 68      # the longest line of help text
+measure_ch          = 75      # the longest line of a page note
+settings_nav_rem    = 14      # the Settings table of contents column
+settings_body_rem   = 62      # the Settings form column
+field_width_rem     = 21      # a Settings control beside its label
+input_min_rem       = 12      # a form field
+input_max_rem       = 34
+popover_max_dvh     = 75      # a menu or list taller than this scrolls
+pane_max_dvh        = 55      # a log or text pane taller than this scrolls
+frame_dvh           = 52      # an embedded page (another machine's Portal, a terminal)
+frame_max_px        = 520
+frame_min_px        = 420
+frame_chrome_px     = 130     # what a tall frame leaves for the page head and its bar
+framed_chrome_px    = 78      # ... and a page that is all frame
+qr_px               = 240     # a QR code
+qr_join_px          = 280     # the QR code that joins a device
+qr_max_vw           = 75
+login_width_px      = 360     # the sign-in card
+short_at_px         = 520     # breakpoint: a screen at most this tall is short (compact top bar, tighter page)
+split_at_px         = 560     # breakpoint (container): a Settings field puts its control beside its label
+settings_at_px      = 840     # breakpoint (container): Settings shows its table of contents as a column
+narrow_at_px        = 360     # breakpoint (container): a card this narrow stacks its key/value rows
+# -- type
+font_sans           = '-apple-system,"Segoe UI",system-ui,Roboto,sans-serif'
+font_mono           = 'ui-monospace,"Cascadia Code",Consolas,monospace'
+line_height         = 1.5
+line_height_tight   = 1.2
+fs_xs_px            = 12      # badges, captions
+fs_sm_px            = 12.5    # code, meta lines, group headings
+fs_note_px          = 13.5    # notes and help text
+fs_md_px            = 14      # controls, tables, lists
+fs_base_px          = 15      # body text
+fs_lg_px            = 16      # card titles, links in results, touch fields (16 keeps iOS from zooming)
+fs_xl_px            = 17      # section headings
+fs_2xl_px           = 21      # Settings titles
+fs_h1_px            = 26      # page titles (scaled down fluidly to fs_2xl_px on a narrow screen)
+fs_hero_px          = 30      # the Home question (scaled down fluidly to fs_2xl_px)
+fs_icon_px          = 20      # icon glyphs (the menu button)
+fs_brand_px         = 18      # the MiOS word mark
+fluid_vw            = 1.2     # how fast headings grow with the screen width between their bounds
+# -- spacing: the one step scale, --mh-sp-1 .. --mh-sp-12
+sp_px               = [2, 4, 6, 8, 10, 12, 14, 16, 18, 24, 28, 36]
+# -- controls
+touch_px            = 44      # the smallest touch target (and every control on a touch screen)
+field_px            = 40      # text fields, chips
+control_px          = 38      # buttons
+row_px              = 36      # sidebar links, segmented buttons
+compact_px          = 30      # small inline buttons (pin, copy)
+hero_px             = 48      # the Home question row
+pill_px             = 999     # a capsule (buttons, chips, fields)
+focus_px            = 2       # the keyboard focus ring
+meter_px            = 8       # a usage bar
+chart_px            = 76      # a history chart
+dot_px              = 9       # a status dot
+avatar_px           = 56
+switch_width_px     = 46
+switch_height_px    = 26
+check_px            = 18      # a check box
+swatch_px           = 14      # a palette swatch
+terminal_font_px    = 13      # the browser terminal's text
+# -- elevation and motion
+shadow_y_px         = 14      # a raised surface's shadow (menus, the save bar, the drawer)
+shadow_blur_px      = 36
+motion_ms           = 200     # transitions (only with prefers-reduced-motion: no-preference)
+fold_opacity_pct    = 35      # the handle of a folded toolbar (the full-screen desktop)
+# -- mixes: how much of a [colors] role each derived shade takes
+fill_boost_pct      = 12      # the glass fill over [theme.shell].fill_opacity_pct
+solid_mix_pct       = 34      # opaque menus: the panel tint over the page
+hover_mix_pct       = 9       # hover and pressed: text over transparent
+dim_mix_pct         = 74      # secondary text: text over the page
+active_mix_pct      = 26      # the current page in the sidebar: accent over transparent
+scrollbar_mix_pct   = 30
+down_mix_pct        = 45      # the border of a card that is down: bad over the outline
+scrim_mix_pct       = 62      # behind the phone drawer: bg over transparent
+primary_mix_pct     = 84      # a primary button: accent over fg
+primary_hover_mix_pct = 70
+area_mix_pct        = 14      # under a chart's line
+off_opacity_pct     = 75      # a stopped item's opacity
+link_mix_pct        = 62      # dark: links, accent over fg
+bad_mix_pct         = 50      # dark: errors, bad over fg
+warn_mix_pct        = 74      # dark: warnings, warn over fg
+glow_mix_pct        = 13      # dark: the page's accent glow
+shade_mix_pct       = 60      # dark: shadows, bg over transparent
+light_ok_mix_pct    = 82      # light: ok over bg
+light_bad_mix_pct   = 78
+light_warn_mix_pct  = 58
+light_glow_mix_pct  = 14      # light: the info glow
+light_shade_mix_pct = 16
+light_page_pct      = 94      # light: the page's oklch lightness from fg
+light_page_chroma   = 0.6     # ... and its chroma factor
+light_tint_pct      = 99.5    # light: the glass tint's oklch lightness
+light_tint_chroma   = 0.2
+backdrop_panel_mix_pct = 30      # the page's panel glow
+backdrop_fade_pct   = 64      # where the page's glows fade out
+backdrop_glows      = ["60rem 30rem at 12% -8%", "54rem 34rem at 100% 0%"]   # the page's two glows: size and centre
+# -- Overview: every machine at a glance (mesh.ts)
+stat_min_px         = 150     # one aggregate figure's column in the Overview's band
+spark_px            = 28      # a small history line (a figure's, a machine card's)
+desk_tile_px        = 360     # a live desktop's column: the default the person's size slider starts at
+desk_tile_min_px    = 220     # ... and the slider's bounds
+desk_tile_max_px    = 960
+desk_aspect         = "16 / 9"    # a live desktop's frame shape before its stream sizes it
+warn_at_pct         = 90      # a usage bar (memory, swap, a file system) warns from here
+bad_at_pct          = 95      # ... and is bad from here
+
 # Top bar (usr/share/mios/quickshell/PanelWindow.qml): width follows its live contents.
 [desktop.topbar]
 clock_24h       = true            # false = 12-hour clock with AM/PM
@@ -16426,7 +16659,7 @@ wallpaper           = ""                                    # optional image pat
 session_dirs        = ["/usr/share/wayland-sessions", "/usr/share/xsessions"]  # passed to both greeters (tuigreet --sessions, glass session list)
 tuigreet            = "/usr/bin/tuigreet"                   # the real tuigreet binary (NOT the /usr/local/bin/tuigreet helper wrapper)
 tuigreet_args       = ["--time", "--asterisks", "--remember", "--remember-user-session"]  # flags before --sessions/--cmd, same as the live config
-session_cmd = "/usr/bin/mios-gen hyprland-session"  # Boot profile selects the GPU.
+session_cmd = "${MIOS_USER_UNITS_MIOS_WSL_DESKTOP_SERVICE_SERVICE_EXECSTART}"  # the command mios-wsl-desktop.service starts too (mios-gen hyprland-session); boot profile selects the GPU
 autologin           = false                                 # true = greetd [initial_session] starts session_cmd for autologin_user once per boot, skipping the greeter
 autologin_user      = "mios"                                # read only when autologin = true
 console_palette     = true                                  # paint the greeter VT with [colors].ansi_* (terminal::console) before tuigreet draws
@@ -16976,7 +17209,10 @@ open_start_after_s = 90               # still no start2.bin after this long -> t
 enable            = true    # Xbox mode baked image-wide (spec s.5)
 device_form_spoof = true    # write OEM DeviceForm so the FSE toggle surfaces on desktops/VMs
 device_form       = 46      # DeviceForm value (0x2E, handheld gaming form) used when device_form_spoof = true
-home_app          = "Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.App"   # Gaming-Configuration GamingHomeApp AUMID ("" = no gaming home)
+# The gaming home Xbox mode (the full screen experience) boots into: the MiOS Portal through its home package
+# ([windows.xbox.portal_home]; render_spec derives "<name>_<publisher id>!<app_id>" from that table and refuses any other
+# value naming its family). The Xbox app stays integrated (source.apps) and reachable inside Xbox mode.
+home_app          = "MiOS.PortalHome_7z5ea2byeaa8p!App"   # Gaming-Configuration GamingHomeApp AUMID ("" = no gaming home)
 start_on_startup  = true    # Gaming-Configuration StartupToGamingHome: boot into the gaming home
 game_mode         = 1       # GameBar AutoGameModeEnabled: 1 = Game Mode on (Q4)
 game_bar          = 1       # GameBar UseNexusForGameBarEnabled: 1 = Game Bar on, controller opens it (Q4)
@@ -17163,6 +17399,47 @@ auto_sr_post_ge_51894012 = { id = 51894012, enabled = false, group = "research_2
 native_nvme_ge_client_55369237 = { id = 55369237, enabled = false, group = "research_2026", name = "NativeNVMeStackForGeClient", desc = "Native NVMe stack for 24H2 client", confidence = "dictionary", builds = "26100+", risk = "medium", sources = ["vive"], note = "off: VM disks are virtio; only matters for a passed-through NVMe" }
 d3d_shader_cache_sqlite_52296014 = { id = 52296014, enabled = false, group = "research_2026", name = "ShaderCache_SQLite", desc = "D3D shader cache on SQLite", confidence = "dictionary", builds = "2025+", risk = "medium", sources = ["vive"], note = "off: undocumented; revisit with Advanced Shader Delivery" }
 vrr_surface_sync_refresh_55182474 = { id = 55182474, enabled = false, group = "research_2026", name = "VRRSurfaceSyncRefreshTime", desc = "VRR surface sync refresh timing", confidence = "dictionary", builds = "2025+", risk = "medium", sources = ["vive"], note = "off: undocumented display timing change; Looking Glass/IDD path untested" }
+
+# --- MiOS Portal as the Xbox mode home app (operator 2026-12-11: "start up in MiOS Portal mode instead") ---
+# Windows lists a packaged app as a gaming home ("Choose home app" in Xbox mode, DeviceForm above) when its Application
+# declares the windows.gamingApp app extension and the package holds runFullTrust, unvirtualizedResources and the
+# Microsoft.appCategory.gamingHome_8wekyb3d8bbwe custom capability. A custom capability without a Microsoft-signed SCCD
+# installs only in Developer Mode, and even there Add-AppxPackage needs CustomCapability.SCCD in the package root (an
+# unsigned AllowAny SCCD under the development catalog FFFF, written by the register script; measured 0x80073CF6
+# without), so render_spec requires developer_mode with settings.enablements.developer_mode = 1.
+# usr/share/mios/windows/portal/Register-MiOSPortalHome.ps1 lays the loose package out (the SYSTEM stage, -LayoutOnly:
+# the launcher compiled with the inbox csc, AppxManifest.xml, logos) and registers it per user (-Stage Hydrate at the
+# desktop user's logon, -RegisterOnly: Add-AppxPackage -Register). The launcher (mios-portal-home.cs) starts the
+# unpackaged MiOS Portal (mios-portal-winpack's app folder, baked at portal_dir) outside the package context, focuses a
+# running one instead, and lives as long as the Portal does. The package family name's publisher id is derived from
+# publisher (SHA-256 of UTF-16LE, first 8 bytes, Crockford base32): render_spec computes it, never a literal here.
+[windows.xbox.portal_home]
+enable                 = true
+name                   = "MiOS.PortalHome"          # package Identity Name
+publisher              = "CN=MiOS"                  # package Identity Publisher (the publisher id is derived from it)
+publisher_display_name = "MiOS"                     # Properties PublisherDisplayName
+app_id                 = "App"                      # Application Id (the AUMID's part after "!")
+display_name_ref       = "desktop.portal.gecko.name"   # the name Xbox mode lists ("MiOS Portal")
+description            = "The MiOS Portal as the Xbox mode home"
+developer_mode         = true                       # the custom capability needs Developer Mode (dev-catalog SCCD only)
+home_dir               = 'C:\Program Files\MiOS\PortalHome'   # the loose package layout (SYSTEM writes it; users read)
+portal_dir             = 'C:\Program Files\MiOS\Portal'       # the MiOS Portal app folder the image carries (mios-portal-winpack <out>/app)
+profile_dir_ref        = "desktop.portal.gecko.windows.profile_dir"   # the Portal's profile (per user, %APPDATA%)
+pack_dir               = "/var/lib/mios-build/artifacts/mios-portal-windows"   # build host: `mios-portal-winpack build --out` output (manifest.json + app/); absent = the payload fails
+config_path            = 'C:\ProgramData\MiOS\portal-home.json'    # rendered inputs of the register script (no credential)
+register_script        = "usr/share/mios/windows/portal/Register-MiOSPortalHome.ps1"
+launcher_source        = "usr/share/mios/windows/portal/mios-portal-home.cs"
+csc                    = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'   # the inbox .NET Framework 4 C# compiler
+tile_color_ref         = "colors.accent"            # logo tile background when the Portal window icon is absent
+
+# The MiOS-Xbox release publisher: usr/share/mios/windows/build/MiOS-Xbox-Release-Signing.cer, a public, self-signed,
+# code-signing-only leaf (pinned by SHA-256 and thumbprint in answer.py; no private key ships). trust_root = true
+# renders a SYSTEM step right after environment_probe that imports it into LocalMachine\Root, so packages signed
+# with it install. false = no such step, the certificate is not read, and no installer depends on it. A self-signed
+# leaf in the machine Root store is trusted for what its own EKU allows (this one: Code Signing only). Kabu chose
+# true (2026-12-12): MiOS-Xbox images trust the MiOS-Xbox release publisher.
+[windows.xbox.release_signing]
+trust_root = true
 
 # Non-feature-id items found by the research: registry / policy / DISM / app-level switches that complement
 # MiOS (gaming VM + passthrough + Looking Glass, remote/mobile access, glass desktop, Linux host). in_spec names
@@ -17957,7 +18234,7 @@ warmup_ratio    = 0.03
 grad_checkpointing = true              # saves memory; set false if a custom-op base breaks in backward
 
 teacher_endpoint     = "http://localhost:${MIOS_PORTS_LLM_LIGHT}"   # mios-llm-light (ALL llama.cpp)
-pipe_url             = "http://127.0.0.1:${MIOS_PORTS_AGENT_PIPE}"
+pipe_url             = "${MIOS_MCP_GATEWAY_PORTAL}"   # this machine's agent pipe, declared once as [mcp.gateway].portal
 seeds_per_capability = 4               # teacher-generated phrasings per catalog verb
 include_knowledge    = true            # also mine REAL operator queries from the knowledge table
 dataset_path         = "/var/lib/mios/finetune/refiner-sft.jsonl"
@@ -18517,8 +18794,8 @@ automount_idle_timeout_s        = 600    # Unmount idle home dirs after 10 min
 [storage.shared]
 services = []   # of the names below; mios-shared-data@<service>.service lets one machine at a time run each
 
-[storage.shared.folders]
-pgvector   = "/var/lib/mios/pgvector"
+[storage.shared.folders]   # read resolved (mios_toml.resolved_export), so a folder may name the service's own data_dir key
+pgvector   = "${MIOS_PGVECTOR_DATA_DIR}"
 forge      = "/srv/mios/forge"
 open-webui = "/var/lib/mios/open-webui"
 
@@ -20873,7 +21150,8 @@ size_mb            = 128                        # FAT32 needs more than 33; repo
 [field.image]
 size_mb            = 14800
 repo_mb            = 2048
-label              = "MiOS-Field"
+# The Ventoy data partition's label is [field.sysrescue].ar_source_label: the volume this build
+# formats is the one the SystemRescue autorun scanner mounts by that label, so it is declared once.
 ventoy_version     = "1.1.19"
 ventoy_url         = "https://github.com/ventoy/Ventoy/releases/download"
 ventoy_sha256      = "7eaa775fc5ecaef75ee81b5f0e98c976560db8e1d4032190ea8d70144da1e4a9"
@@ -21173,7 +21451,7 @@ target   = "usr/share/mios/theme/gecko-userChrome.css"
 # MiOS-Portal product tree (src/mios-portal/, from [desktop.portal.gecko] and [desktop.portal.builder]).
 # Rendered here and committed; the off-image build copy (usr/libexec/mios/mios-portal-tree stage) only
 # fills the @BUILD:<key>@ sentinels with the versions resolved that day. Layout follows Surfer's own
-# project template: surfer.json, configs/{common,linux}/mozconfig, src/** copy-patches.
+# project template: surfer.json, configs/{common,linux,windows}/mozconfig, src/** copy-patches.
 [dotfiles.registry.portal-surfer]
 template = "usr/share/mios/theme/templates/portal-surfer.json.tmpl"
 target   = "src/mios-portal/surfer.json"
@@ -21186,6 +21464,11 @@ target   = "src/mios-portal/configs/common/mozconfig"
 [dotfiles.registry.portal-mozconfig-linux]
 template = "usr/share/mios/theme/templates/portal-mozconfig-linux.tmpl"
 target   = "src/mios-portal/configs/linux/mozconfig"
+
+# Surfer on win32 reads configs/windows/mozconfig in place of the Linux one (the native Windows full lane).
+[dotfiles.registry.portal-mozconfig-windows]
+template = "usr/share/mios/theme/templates/portal-mozconfig-windows.tmpl"
+target   = "src/mios-portal/configs/windows/mozconfig"
 
 # Project-root mozconfig per [desktop.portal.builder].lane; stage copies the chosen one to mozconfig.
 [dotfiles.registry.portal-lane-artifact]
@@ -21439,8 +21722,8 @@ key_file          = "/var/lib/mios/ssh-ca/mios-host-ca"
 host_key_file     = "/etc/ssh/ssh_host_ed25519_key.pub"
 host_cert_file    = "/etc/ssh/ssh_host_ed25519_key-cert.pub"
 sshd_dropin       = "/etc/ssh/sshd_config.d/25-mios-host-cert.conf"
-known_hosts_file  = "/etc/ssh/ssh_known_hosts"
-ssh_config_dropin = "/etc/ssh/ssh_config.d/40-mios-mesh.conf"
+# The known_hosts file and ssh_config drop-in the @cert-authority line lands in are
+# [terminal.sessions].known_hosts_file and [ssh.mesh].ssh_config_dropin: one file each.
 hostname_glob     = "*"
 trusted_tags      = ["tag:mios"]
 validity_s        = 604800
@@ -21460,7 +21743,8 @@ read_timeout_s    = 10
 # reaches that sshd through the Windows host's port forward and checks it by that name
 # (HostKeyAlias). No key material is ever printed; root reads secrets.env to retrieve one.
 [ssh.mesh]
-known_hosts_file  = "/etc/ssh/ssh_known_hosts"
+# The managed known_hosts block is written into [terminal.sessions].known_hosts_file, the
+# GlobalKnownHostsFile the web terminal's hop checks: one file, declared there once.
 ssh_config_dropin = "/etc/ssh/ssh_config.d/40-mios-mesh.conf"
 hosts             = []
 key_type          = "ed25519"             # ssh-keygen -t: ed25519 | ecdsa | rsa
@@ -23020,7 +23304,7 @@ short_name   = "Portal"                # brandShorterName
 vendor       = "MiOS"                  # surfer.json vendor (brand.ftl vendorShortName)
 app_id       = "os.mios.portal"        # surfer.json appId -> MOZ_DISTRIBUTION_ID
 binary       = "mios-portal"           # surfer.json binaryName -> --with-app-name, MOZ_APP_REMOTINGNAME (Wayland app_id / WM class)
-brand        = "mios"                  # configs/branding/<brand> -> --with-branding=browser/branding/<brand>
+brand        = "mios"                  # configs/branding/<brand> -> --with-branding=browser/branding/<brand>; also the update channel (Surfer: --enable-update-channel=<brand>, MAR_CHANNEL_ID), which mios-portal-winpack writes to defaults/pref/channel-prefs.js
 # One profile for the Portal and everyday browsing. Runtime --profile ~/.<profile_name> with
 # --with-user-appdir=.<profile_name> puts it at ~/.<profile_name>; profile_root must equal that
 # (check_portal_product), and is the path every other consumer (theme projection, backups) reads.
@@ -23036,6 +23320,12 @@ phase_script = "67-bake-portal.sh"     # the image phase that installs the artif
 # cloud AI endpoint is reachable from the defaults below.
 home_url     = "http://localhost:${MIOS_PORTS_AGENT_PIPE}/"
 newtab_url   = "http://localhost:${MIOS_PORTS_AGENT_PIPE}/"
+# The Portal app on Windows reaches MiOS-DEV's agent-pipe through the WSL relay, so agent-pipe cannot tell who is
+# asking: its local listener refuses ("this account may not use the MiOS tools here") or the relay hangs. On Windows
+# the pages are the tailnet Portal, which asks for the Portal login (https://portal.<tailnet>.ts.net/, a host value:
+# set it in /etc/mios/mios.toml). Empty = the Windows build's own default homepage when that is https, else home_url;
+# mios-portal-winpack derives that homepage per host from [desktop.portal.gecko.windows].home_service.
+home_url_windows   = ""
 # The sidebar embeds the web UI; native inference uses [ai].endpoint separately.
 chat_url     = "${MIOS_BROWSER_AI_PROVIDER_URL}"
 # WebRTC camera pickers enumerate PipeWire cameras (camera portal), which includes MiOS RDP remote
@@ -23074,12 +23364,19 @@ term_enabled         = true             # a terminal panel along the bottom edge
 term_share           = 0.382            # its height, as a share of the window's (the golden split, as the chat below the page)
 term_min_height_px   = 160              # it keeps a few rows of text in a low window
 term_port_key        = "ttyd_bash"      # the [ports] key of the web terminal it shows, through the Portal's own terminal page (the Portal login is its login)
+term_port_key_windows = "ttyd_bash"  # the same on Windows (the Windows Portal App): MiOS-DEV's shell; nothing serves ttyd_powershell behind the tailnet Portal yet
 fill_mode_default    = false            # true: a new window starts in fill mode -- the page fills the window and every panel floats over it, shown at its edge; the person's choice is kept after that
 fill_key             = "Ctrl+Alt+F"     # turns fill mode on and off; also in the tab panel's footer
 panel_resizable      = true             # a panel is resized by dragging its inner edge (a strip [theme.shell].inset_px wide), pinned or floating: never under its *_min_* size, the page keeps panel_page_min_px (panel_min_height_px upright); it snaps to the golden split and the window halves within 2 x edge_margin_px, a double click gives the golden split back, and the size is kept (mios.portal.size.*)
 uidensity            = 1                # browser.uidensity: 1 = compact
 hide_window_controls = true             # mios.portal.hide-window-controls: window controls are the shell's
 transparent_content  = true             # browser.tabs.allow_transparent_browser: pages composite over the glass
+window_grip_top_px   = 3                # the MiOS Portal build on Windows is frameless: a grip this far below the window's top edge moves it
+window_grip_width_px = 84               # the grip's size (also where the window can be dragged)
+window_grip_height_px = 18
+window_grip_bar_width_px = 42           # the bar drawn in it
+window_grip_bar_height_px = 4
+window_grip_bar_opacity_pct = 55        # the bar is [colors].fg at this opacity
 
 # Enterprise policies (distribution/policies.json). The image is the updater.
 [desktop.portal.gecko.policies]
@@ -23089,7 +23386,15 @@ disable_studies           = true
 disable_pocket            = true
 disable_feedback          = true
 disable_default_check     = true        # DontCheckDefaultBrowser
-disable_firefox_accounts  = true        # no Mozilla account / sync cloud
+disable_firefox_accounts  = true        # no Mozilla account / sync cloud, except for a person who has builtin_models on
+# The app.update.* prefs Firefox's own branding file defines (portal-branding-prefs defines every pref that file does;
+# mios-portal-winpack fails a build where it does not). Code reads them unguarded (BrowserGlue getIntPref
+# app.update.checkInstallTime.days); the image or the installer is the updater, so none of them schedules a check.
+check_install_time        = false       # app.update.checkInstallTime: no "build too old" background update check
+check_install_time_days   = 63          # app.update.checkInstallTime.days
+update_interval_s         = 21600       # app.update.interval
+update_prompt_wait_s      = 691200      # app.update.promptWaitTime
+update_badge_wait_s       = 345600      # app.update.badgeWaitTime
 
 # The browser's AI features. MiOS AI ([ai].endpoint) does all of them and nothing is downloaded or asked outside (Law 5).
 # true = on until the person turns it off in the browser's settings.
@@ -23098,7 +23403,8 @@ smart_window       = true               # browser.smartwindow.enabled: the chat 
 page_tools         = false              # true: the chat itself may read open pages and tabs. That makes a question so long that a processor needs many minutes
 memories           = false              # browser.smartwindow.memories.*: learns from chats and visited pages, which keeps MiOS AI busy
 chat_enabled       = true               # browser.ml.chat.enabled
-web_assistants     = true               # the chat bar's menu also offers the assistants on the web that the browser knows. One is contacted when the person chooses it
+web_assistants     = true               # the Smart Window's menu also offers the assistants on the web that the browser knows. One is contacted when the person asks it something
+builtin_models     = false              # true: the menu also offers the browser's own models (Gemini, Qwen, Mistral). They answer in the chat itself, through Mozilla, for who signs in there and accepts its terms. A person's own mios.toml decides
 search_suggestions = false              # browser.search.suggest.enabled: true sends what is typed into the chat to the search engine, letter by letter
 chat_shortcuts     = true               # browser.ml.chat.shortcuts: questions about a selection or a page
 page_chars         = 8000               # "Summarize page": so much text of the page goes with the question
@@ -23109,6 +23415,57 @@ alt_text           = true               # pdfjs.enableAltText: descriptions of i
 translations       = true               # browser.translations.enable
 translate_chars    = 2000               # so much text of a page is translated with one question
 speech_pause_ms    = 1200               # dictation in web pages: a pause this long ends what is written down at once
+
+# The Windows build of the same MiOS Portal (usr/libexec/mios/mios-portal-winpack): Mozilla's compiled Windows release
+# for the version product-details names latest ([desktop.portal.builder].product_details_url), checked against the
+# release's SHA256SUMS, with the SAME rendered src/mios-portal install tree the Linux lane ships laid into the app
+# folder and browser/omni.ja rebranded from [desktop.portal.gecko] (brand strings, icon_source icons, the chrome CSS).
+# The executable keeps [desktop.portal.builder].artifact_app_name, as in the Linux artifact lane. Windows paths are
+# written as the installer expands them (%VAR% environment references).
+# Identity, as near the native full lane's as a repack gets: browser/application.ini carries Vendor/Name = [desktop.portal.gecko]
+# vendor/name and RemotingName = binary, crash reporting off and no update URL (ID, Version, BuildID and the Gecko range stay
+# the release's, so add-ons still match); firefox.exe reads it when started with "-app <that file>" as its FIRST argument
+# (nsBrowserApp.cpp), which the manifest's windows.arguments put first. distribution/distribution.ini names app_id (the
+# distribution id), the release and name; defaults/pref/channel-prefs.js names the brand as the update channel.
+[desktop.portal.gecko.windows]
+# The package under <archive_url>/releases/<version>/: the complete update archive (MAR) is the Windows release that
+# SHA256SUMS lists (the multi-locale .msix is not in it), and it is en-US like the Linux artifact lane.
+# {app} = [desktop.portal.builder].artifact_app_name, {version} = the resolved release. Each request (product-details,
+# SHA256SUMS, the package) is bounded by [network.retry].total_timeout_sec. The shortcut is named [desktop.portal.gecko].name.
+package          = "update/win64/en-US/{app}-{version}.complete.mar"
+install_dir      = "%LOCALAPPDATA%\\Programs\\MiOS Portal"   # the installer copies <out>/app here
+profile_dir      = "%APPDATA%\\MiOS Portal\\Profile"          # the shortcut starts firefox.exe -app <install_dir>\browser\application.ini -profile <profile_dir>
+app_user_model_id = "MiOS.Portal"                    # set on the shortcut AND under HKCU TaskBarIDs for install_dir, so taskbar grouping and pins are the Portal's
+# DWM system backdrop behind the window (Gecko widget.windows.mica*); the chrome is transparent over it
+# (miosWindowsWindowChrome in the autoconfig) and the Portal page is tinted at [theme.windows].opacity_pct. Rendered into
+# the product tree's default prefs (portal-prefs -> install/browser/defaults/preferences/mios-portal.js), so every Windows
+# build -- the native full lane and the repack -- ships them from that one file. Gecko declares both prefs only under
+# XP_WIN (StaticPrefList.yaml), so the Linux builds carry them unread.
+mica             = true                              # widget.windows.mica: the backdrop for top-level windows
+backdrop         = 2                                 # widget.windows.mica.toplevel-backdrop (DWM_SYSTEMBACKDROP_TYPE): 0 auto | 1 mica | 2 acrylic (the blurred glass) | 3 mica-alt
+prefs_file       = "mios-portal-windows.js"          # written beside the rendered mios-portal.js in browser/defaults/preferences; Gecko reads a folder's pref files in reverse name order, so it is read after mios-portal.js and its values win
+# The Windows home page (localhost is refused there, see home_url_windows). mios-portal-winpack build takes --home-url,
+# else [desktop.portal.gecko].home_url_windows from any layer, else home_url_form with {label} = home_service (a
+# [tailscale.services] key: the Tailscale Service that publishes the Portal) and {suffix} = this host's MagicDNS suffix
+# (`tailscale status --json` MagicDNSSuffix, from the first tailscale_cli that answers -- a bare name is looked up on
+# PATH, %VAR% is the environment -- then [tailscale.status].windows_cli, each bounded by [tailscale.status].timeout_ms).
+# Nothing resolves: the build fails, unless --allow-local-home keeps home_url. The URL replaces every pref and policy
+# value that is home_url in the Windows app folder only (mios-portal-windows.js, distribution/policies.json); the
+# manifest records it and how it was found, and verify re-derives from that record without asking tailscale.
+home_service     = "portal"
+home_url_form    = "https://{label}.{suffix}/"
+tailscale_cli    = ["tailscale", "%ProgramFiles%\\Tailscale\\tailscale.exe"]
+window_icon      = "main-window"                     # root icon attribute -> browser/chrome/icons/default/<window_icon>.ico (Gecko on Windows reads .ico by that name)
+# Package files left out of the app folder: what the native Windows build does not ship (--disable-updater: the updater,
+# its settings and the maintenance service; --disable-crashreporter: the crash reporter, crash helper and WER module)
+# plus the default-browser agent (a scheduled Mozilla telemetry task the Mozilla installer registers). Firefox starts
+# without each: it runs the updater only to apply a staged update (DisableAppUpdate stages none), the launcher process
+# needs no maintenance service, and the crash helper and reporter start only when application.ini enables crash
+# reporting (the repack's browser/application.ini does not). verify fails while any of them is in the app folder.
+omit = [
+  "updater.exe", "updater.ini", "update-settings.ini", "maintenanceservice.exe", "maintenanceservice_installer.exe",
+  "crashreporter.exe", "crashhelper.exe", "mozwer.dll", "default-browser-agent.exe",
+]
 
 [desktop.launchers.mios-svc-ceph]
 port_key = "ceph_dashboard"
@@ -23154,8 +23511,7 @@ keywords = "mios;forge;forgejo;git;gitea;repo;"
 ai_hint = "Desktop entry for the MiOS Forge (Forgejo) service, providing a launcher to open the local Git repository management web interface at http://localhost:{port}/ via the system's default browser."
 
 [desktop.launchers.mios-svc-guacamole]
-port_key = "guacamole_web"
-path = "/guacamole/"
+port_key = "guacamole_web"   # its page (/guacamole/) is [portal.home.app_paths].guacamole_web, declared once
 title = "MiOS Guacamole"
 generic_name = "Browser Remote Desktop"
 comment = "Open Apache Guacamole at http://localhost:{port}/guacamole/"
@@ -23212,6 +23568,9 @@ mirror_files = [
   # Get-MiOS.ps1's web-entry and failure-diagnostics regressions run in both repos' CI.
   "tests/test_getmios_failure_diagnostics.ps1",
   "tests/test_getmios_web_entry.ps1",
+  # The Portal's chrome ([dotfiles.registry.portal-autoconfig]) is the Windows Portal App's too: the file finds out at run
+  # time that it is in Zen. src/install-host-tools.ps1 copies it into Zen's install folder as [browser.zen].autoconfig_file.
+  "src/mios-portal/install/mios-autoconfig.cfg",
 ]
 
 # SSOT tables mirrored into bootstrap's root mios.toml.
@@ -23263,7 +23622,8 @@ not_mirrored = [
 # exempt in [drift.generated_ceilings]. ratchet-direction compares it with main's tree count.
 # drain goal: 3250 (floor before the step-16 re-baseline)
 # Raised to main's measured count (git ls-files) by operator decision 2026-12-11.
-max_tracked_files = 4684
+# task_3662: lowered by the 101 loose vendored files the bundles replace (4684 - 101), keeping the headroom.
+max_tracked_files = 4583
 # The sister repo mios-bootstrap's own count (ADR-0030: 500 EACH per repo). Shrink-only.
 # drain goal: 201 (floor before the step-16 re-baseline)
 max_bootstrap_files = 224
@@ -23277,7 +23637,7 @@ max_bootstrap_files = 224
 # (83% of the measurement, and Law 12 forbids shedding it) and re-baseline down
 # the way generated globals are excluded from the shell/PowerShell counts -- is
 # recorded in task_988 with the numbers.
-max_tracked_mb    = 716
+max_tracked_mb    = 447
 # The allowance, and the only operator-tunable half: how far the tree may grow
 # between regenerations before the gate says anything. 0 makes the ceiling exact
 # and every MiB boundary a failure, which is the state task_988 was filed about.
@@ -23304,7 +23664,7 @@ order = ["dependency", "projections", "agent_pipe", "modules", "harness", "docs"
 
 [legibility.file_budget.domains.dependency]  # vendored wheels and archives fold into one bundle per kind (Law 12 still bakes them); one Cargo.lock
 # drain goal: 6 (cap before the step-16 re-baseline)
-max_files = 108
+max_files = 8                   # task_3662: 4 bundles + 4 Cargo.lock; the 101 loose vendored files are gone
 target_files = 5
 globs = ["usr/share/mios/vendored/*", "*Cargo.lock"]
 
@@ -23328,7 +23688,7 @@ globs = ["usr/libexec/*", "usr/bin/*"]
 
 [legibility.file_budget.domains.docs]  # one manual volume per domain; one ADR log
 # drain goal: 542 (cap before the step-16 re-baseline)
-max_files = 703
+max_files = 675
 target_files = 40
 globs = ["usr/share/doc/*", "docs/*", ".research/*", ".devloop/*", "*.md"]
 
@@ -23357,7 +23717,7 @@ target_files = 25
 globs = ["etc/*"]
 
 [legibility.file_budget.domains.harness]  # per-harness shims rendered from one source at dev setup
-max_files = 131
+max_files = 127
 target_files = 20
 globs = [".agents/*", "commands/*", ".claude/*", ".github/*", ".forgejo/*", ".devcontainer/*", ".mios/*", ".dotfiles/*"]
 
@@ -23380,7 +23740,7 @@ globs = [".archive/**"]
 
 [legibility.file_budget.domains.misc]  # root dotfiles and var seeds rendered or folded
 # drain goal: 20 (cap before the step-16 re-baseline)
-max_files = 66
+max_files = 33
 target_files = 20
 globs = ["*"]
 
@@ -23576,6 +23936,8 @@ lint = [
 ]
 # Behavioural suites. Each asserts something about the tree it ships from.
 unit = [
+    "tests/test-local-producer-sbom.py",
+    "tests/test-mios-xbox-release-publisher.py",
     "tests/test-keybind-collisions.py",
     "tests/test-mios-inputd.py",
     "tests/test-mios-mon-shared-probe.py",
@@ -23636,9 +23998,7 @@ unit = [
     "tests/test-greenboot-hardware-degrade.sh",
     "tests/test-attest-server.sh",
     "tests/test-audio-stream-whisper.py",
-    "tests/test-audio-stream-whisper.sh",
     "tests/test-audio-tts-piper.py",
-    "tests/test-audio-tts-piper.sh",
     "tests/test-hardware-fallback.sh",
     "tests/test-mesh-distributor.py",
     "tests/test-task-failover.py",
@@ -23877,6 +24237,7 @@ unit = [
     "tests/test-portal-product.py",
     "tests/test-portal-policies-stability.py",
     "tests/test-bake-portal.py",
+    "tests/test-portal-winpack.py",
     "tests/test-portal-probe.py",
     "tests/test-portal-home.sh",
     "tests/test-portal-settings.py",
@@ -23929,7 +24290,6 @@ unit = [
     "tests/test-hypr3d-stills.py",
     "tests/test-hypr3d-edge-quality.py",
     "tests/test-hypr3d-retina-spawn.py",
-    "tests/test-hypr3d-spawn.py",
     "tests/test-hypr3d-crt.py",
     "tests/test-hypr3d-controller.py",
     "tests/test-hypr3d-dock-capture.py",
@@ -23944,6 +24304,7 @@ unit = [
     "tests/test-global-bindings-s0-live.py",
     "tests/test-mios-controls-live.py",
     "tests/test-nested-multiuse-live.py",
+    "tests/test-remote-own-desktop.py",
     "tests/test-nested-session-scaling.py",
     "tests/test-pip-gravity-drawer-live.py",
     "tests/test-pip-resize-gravity.py",
@@ -24946,6 +25307,11 @@ calls = [
   { script = "usr/libexec/mios/mios-manual", args = ["--root", "{root}", "ledger", "--write"] },
   { script = "usr/libexec/mios/mios-manual", args = ["--root", "{root}", "coverage", "--write-floor"] },
 ]
+# The published SKILLS archive, packed from the skill trees SKILLS/MANIFEST.json names (source_files);
+# last, after every step that may rewrite a packed source.
+[[generation.sync.steps]]
+id = "skills.archive"
+calls = [{ tool = "mios-gen", args = ["skills-archive", "--root", "{root}"] }]
 
 # Native palette is installed before the first VT greeter starts.
 [units."mios-console-theme.service".Unit]
@@ -25084,7 +25450,7 @@ bevel_alpha = 1.0
 # runs only when it is listed here too (tests/test-desktop-session-features.py). Each unit's own conditions still gate it.
 [user_units."mios-desktop.target".Unit]
 Description = "MiOS graphical user session"
-Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-framerate.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service hypridle.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service mios-shell-settings.path"
+Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-framerate.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service hypridle.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-vnc-live.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service mios-shell-settings.path"
 Requires = "graphical-session.target"
 After = "graphical-session.target"
 BindsTo = "graphical-session.target"
@@ -25131,7 +25497,7 @@ WantedBy = "default.target"
 comment = "# AI-hint: Publishes the operator's global session inventory (miosd sessions --publish: the --list inventory of tmux-os sessions on this node and tailnet MiOS nodes, desktop systems) to [portal.status].snapshot_dir for the Portal home, which runs unprivileged and reaches neither the operator's tmux sockets nor the mesh SSH identity.\n# AI-related: src/mios-rs/miosd/src/sessions.rs (/usr/bin/miosd), /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, mios.toml [portal.home] [portal.status] [terminal.sessions]"
 Description = "MiOS session inventory for the Portal home"
 ConditionGroup = "mios-ai"
-ConditionPathExists = "/usr/bin/miosd"
+ConditionPathExists = "${MIOS_TERMINAL_SESSIONS_PROGRAM}"
 [user_units."mios-portal-sessions.service".Service]
 Type = "oneshot"
 ExecStart = "/usr/bin/miosd sessions --publish --root /"
@@ -25277,11 +25643,8 @@ WantedBy = "mios-desktop.target"
 # Hyprland instance (lock-file PID + wayland socket) every time so it follows Hyprland restarts.
 # Stopping the unit removes the remote display. xrdp fronts it.
 [user_units."mios-rdp-vnc.service".Unit]
-Description = "MiOS RDP remote display of the live Hyprland session (per-attach wayvnc + RFB bridge on UNIX sockets, fronted by xrdp)"
+Description = "MiOS RDP remote display (per-attach wayvnc + RFB bridge on UNIX sockets, fronted by xrdp)"
 Documentation = "man:wayvnc(1) man:xrdp.ini(5)"
-PartOf = "mios-desktop.target"
-After = "graphical-session.target"
-Requisite = "graphical-session.target"
 ConditionPathExists = "/usr/bin/wayvnc"
 StartLimitIntervalSec = 120
 StartLimitBurst = 30
@@ -25293,16 +25656,13 @@ Restart = "always"
 RestartSec = 3
 Nice = 5
 [user_units."mios-rdp-vnc.service".Install]
-WantedBy = "mios-desktop.target"
+WantedBy = "default.target"
 
 # Global surface alpha reveals Hyprglass beneath opaque apps in every window state.
 
 [user_units."mios-rdp-native.service".Unit]
-Description = "MiOS native RDP server (IronRDP, EGFX AVC420 H.264 via Cisco OpenH264) into the live Hyprland session"
+Description = "MiOS native RDP server (IronRDP, EGFX AVC420 H.264 via Cisco OpenH264)"
 Documentation = "file:///usr/libexec/mios/mios-rdp"
-PartOf = "mios-desktop.target"
-After = "graphical-session.target"
-Requisite = "graphical-session.target"
 ConditionPathExists = "/usr/libexec/mios/rdp-native/mios-rdp-server"
 StartLimitIntervalSec = 120
 StartLimitBurst = 5
@@ -25321,7 +25681,7 @@ KillSignal = "SIGTERM"
 KillMode = "mixed"
 TimeoutStopSec = 15
 [user_units."mios-rdp-native.service".Install]
-WantedBy = "mios-desktop.target"
+WantedBy = "default.target"
 
 [user_units."mios-rdp-native-failed.service".Unit]
 Description = "MiOS native RDP server crash-looped: hand [ports].rdp back to xrdp (until reboot or mios-rdp switch native)"
@@ -25330,29 +25690,65 @@ Documentation = "file:///usr/libexec/mios/mios-rdp"
 Type = "oneshot"
 ExecStart = "/usr/libexec/mios/mios-rdp native-failed \"mios-rdp-native.service failed\""
 
-# [remote.vnc]: wayvnc into the live Hyprland session on a dedicated HEADLESS-* output (no physical
-# display needed), PAM over TLS on [ports].vnc. ExecCondition skips the unit (with the reason in the
-# journal) when the transport is disabled, wayvnc is missing or the PAM service is absent -- an
-# unauthenticated listener is never started. Stopping the unit removes the output.
+# [remote.vnc]: wayvnc, PAM over TLS on [ports].vnc. It shows nothing until a client signed in, so it runs without
+# anybody at the screen. ExecCondition skips the unit (with the reason in the journal) when the transport is disabled,
+# wayvnc is missing or the PAM service is absent -- an unauthenticated listener is never started.
 [user_units."mios-vnc.service".Unit]
-comment = "# AI-hint: wayvnc into the operator's live MiOS (Hyprland) session on a HEADLESS-* output: TLS with PAM sign-in on [ports].vnc, gated by [remote.vnc].enabled -- `mios-gen remote-desktop vnc-serve`.\n# AI-related: tools/native/mios-gen/src/remote_desktop.rs, usr/lib/systemd/system/mios-vnc-firewall.service, usr/lib/pam.d/wayvnc, usr/share/doc/mios/remote-desktop.md, mios.toml [remote.vnc]"
-Description = "MiOS VNC into the live MiOS (Hyprland) session (wayvnc on a headless output, PAM over TLS, [remote.vnc])"
+comment = "# AI-hint: wayvnc into the person's own MiOS desktop without a screen: TLS with PAM sign-in on [ports].vnc, gated by [remote.vnc].enabled -- `mios-gen remote-desktop vnc-serve`.\n# AI-related: tools/native/mios-gen/src/remote_desktop.rs, usr/lib/systemd/user/mios-desktop-session@.service, usr/lib/systemd/system/mios-vnc-firewall.service, usr/lib/pam.d/wayvnc, usr/share/doc/mios/remote-desktop.md, mios.toml [remote.vnc]"
+Description = "MiOS VNC into a MiOS desktop without a screen (wayvnc, PAM over TLS, [remote.vnc])"
 Documentation = "man:wayvnc(1) file:///usr/share/doc/mios/remote-desktop.md"
-PartOf = "mios-desktop.target"
-After = "graphical-session.target"
-Requisite = "graphical-session.target"
 StartLimitIntervalSec = 120
 StartLimitBurst = 10
 [user_units."mios-vnc.service".Service]
 Type = "exec"
 ExecCondition = "/usr/bin/mios-gen remote-desktop vnc-enabled"
 ExecStart = "/usr/bin/mios-gen remote-desktop vnc-serve"
-ExecStopPost = "/usr/bin/mios-gen remote-desktop vnc-stop"
 Restart = "on-failure"
 RestartSec = 5
 Nice = 5
 [user_units."mios-vnc.service".Install]
+WantedBy = "default.target"
+
+[user_units."mios-vnc-live.service".Unit]
+comment = "# AI-hint: wayvnc into the live MiOS session's own screen, for a connection that asks for it ([ports].vnc_live, [remote.vnc].share_live); same sign-in as mios-vnc.service, no output is added.\n# AI-related: tools/native/mios-gen/src/remote_desktop.rs, usr/lib/systemd/user/mios-vnc.service, usr/share/doc/mios/remote-desktop.md, mios.toml [remote.vnc]"
+Description = "MiOS VNC into the live screen (wayvnc, PAM over TLS, [remote.vnc].share_live)"
+Documentation = "man:wayvnc(1) file:///usr/share/doc/mios/remote-desktop.md"
+PartOf = "mios-desktop.target"
+After = "graphical-session.target"
+Requisite = "graphical-session.target"
+StartLimitIntervalSec = 120
+StartLimitBurst = 10
+[user_units."mios-vnc-live.service".Service]
+Type = "exec"
+ExecCondition = "/usr/bin/mios-gen remote-desktop vnc-enabled --session live"
+ExecStart = "/usr/bin/mios-gen remote-desktop vnc-serve --session live"
+Restart = "on-failure"
+RestartSec = 5
+Nice = 5
+[user_units."mios-vnc-live.service".Install]
 WantedBy = "mios-desktop.target"
+
+# The desktop without a screen a remote connection gets ([desktop.nested.targets.headless]), one per seat label. The
+# remote servers start it; it ends by itself when nobody uses it. It gets less processor time than the live session and
+# no real-time priority. It may not see the live session's display: what it starts opens in itself.
+[user_units."mios-desktop-session@.service".Unit]
+comment = "# AI-hint: A MiOS desktop without a screen for remote connections (instance = seat label): own compositor, outputs, input, sound, D-Bus and runtime directory -- `mios-gen nested-session --target headless`.\n# AI-related: tools/native/mios-gen/src/nested_headless.rs, tools/native/mios-gen/src/nested_session.rs, usr/lib/systemd/user/mios-vnc.service, usr/share/doc/mios/remote-desktop.md, mios.toml [desktop.nested.targets.headless]"
+Description = "MiOS desktop without a screen for remote connections (%i)"
+Documentation = "file:///usr/share/doc/mios/remote-desktop.md"
+StartLimitIntervalSec = 60
+StartLimitBurst = 5
+[user_units."mios-desktop-session@.service".Service]
+Type = "exec"
+ExecStart = "/usr/bin/mios-gen nested-session --target headless --seat %i"
+UnsetEnvironment = "WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_SESSION_ID SSH_AUTH_SOCK AQ_DRM_DEVICES WLR_DRM_DEVICES"
+KillMode = "mixed"
+TimeoutStopSec = 10
+SuccessExitStatus = 143
+OOMPolicy = "continue"
+Nice = 5
+CPUWeight = 50
+IOWeight = 50
+LimitRTPRIO = 0
 
 # [wsl2.kernel]: the MiOS desktop (Hyprland, the MiOS extensions, Quickshell, GTK/Qt apps) headless on
 # a WSL guest's vkms card, the same `mios-gen hyprland-session` a Blade's greeter starts. A WSL guest has
@@ -25574,6 +25970,7 @@ expand_ms = 220                   # expand / collapse animation
 label_lines = 2                   # app names wrap to this many lines...
 label_min_font_px = 9             # ...and shrink down to this size before anything is cut; the tooltip shows the full name
 tooltip_delay_ms = 450            # hover or controller/keyboard focus this long shows the full app name
+reorder_idle_ms = 8000            # rearranging the dock ends by itself after this long without a touch, a click or a move
 
 [desktop.dock.capture.border_glow]
 enabled = true
@@ -25663,6 +26060,24 @@ outputs = []                          # remote display outputs by exact name, tr
 output_prefixes = ["HEADLESS-"]       # then the first attached output with one of these prefixes ([desktop.displays] remote outputs)
 wait_ms = 0                           # wait this long for a remote client to attach its output; 0 = refuse at once
 scale_mode = "native"
+
+# A desktop without a screen: what a remote connection gets ([remote.vnc] and [remote.rdp] mode "own"). It has no parent compositor, so no
+# output, pointer, window, lock or sound of the live session changes; its runtime directory, D-Bus, PipeWire and
+# terminals are its own. Started on demand by mios-desktop-session@<seat>.service.
+[desktop.nested.targets.headless]
+seat = "remote"                       # seat label without --seat; one desktop per seat, several remote clients of one seat share it
+output = "HEADLESS-MIOS"              # its display, in the size of the remote client ([desktop.nested].width x height until one connects)
+scale_mode = "native"
+shell_entry = "/usr/share/mios/quickshell/Config.qml"   # the whole MiOS shell
+# The desktop programs of the live session that this one runs too (their units' own commands; the user manager runs one of each).
+services = ["mios-wallpaper.service", "mios-appmenu.service", "mios-placement.service"]
+min_available_mb = 2048               # refuse to start below this much free memory (a desktop without programs takes about 500 MB)
+end_unused_min = 1440                 # end it, with its programs, after this long without a client; 0 = never
+end_empty_min = 15                    # the same for a desktop without an open window; 0 = never
+# {home} and {seat} are filled in. A Firefox profile opens once: the Portal of this desktop has its own.
+[desktop.nested.targets.headless.env]
+MIOS_PORTAL_PROFILE = "{home}/.mios-portal-{seat}"
+SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT = "0x0000/0x0000"   # games here do not take the controllers of the machine
 
 [desktop.nested.targets.hypr3d]
 open_room = true                      # open the parent's room through the real hyprland-3d-toggle path when it is closed; false = refuse
@@ -29967,7 +30382,7 @@ WantedBy = 'default.target'
 Description = 'MiOS PiP gravity (magnetic flank rails, HUD magnetism, springy snap)'
 PartOf = 'mios-desktop.target'
 After = 'graphical-session.target'
-ConditionFileIsExecutable = '/usr/libexec/mios/mios-pip-gravity'
+ConditionFileIsExecutable = '${MIOS_USER_UNITS_MIOS_PIP_GRAVITY_SERVICE_SERVICE_EXECSTART}'   # the program ExecStart runs (mios-unit-gen bakes it)
 
 [user_units."mios-pip-gravity.service".Service]
 Type = 'simple'
@@ -30046,7 +30461,7 @@ WantedBy = 'default.target'
 comment = "# AI-hint: User-level systemd unit that executes a script to restart stalled flatpak portal services in WSL2g environments to prevent sandbox-credential failures during application launches.\n# AI-doc: usr/share/doc/mios/manual/user.md"
 Description = "'MiOS' WSL2g flatpak portal heal -- restart inactive portals"
 Documentation = 'file:///usr/libexec/mios/mios-wsl-flatpak-heal'
-ConditionPathExists = '/usr/libexec/mios/mios-wsl-flatpak-heal'
+ConditionPathExists = '${MIOS_USER_UNITS_MIOS_WSL_FLATPAK_HEAL_SERVICE_SERVICE_EXECSTART}'   # the program ExecStart runs (mios-unit-gen bakes it)
 
 [user_units."mios-wsl-flatpak-heal.service".Service]
 Type = 'oneshot'
@@ -30060,7 +30475,7 @@ WantedBy = 'graphical-session.target'
 [user_units."mios-wsl-flatpak-heal.timer".Unit]
 comment = "# AI-hint: Triggers the mios-wsl-flatpak-heal.service every 5 minutes to keep the flatpak-portal active and prevent it from entering an idle timeout state in WSL environments.\n# AI-doc: usr/share/doc/mios/manual/user.md"
 Description = "'MiOS' WSL2g flatpak portal heal cadence"
-Documentation = 'file:///usr/libexec/mios/mios-wsl-flatpak-heal'
+Documentation = '${MIOS_USER_UNITS_MIOS_WSL_FLATPAK_HEAL_SERVICE_UNIT_DOCUMENTATION}'   # the service's own page (mios-unit-gen bakes it)
 
 [user_units."mios-wsl-flatpak-heal.timer".Timer]
 OnActiveSec = '30s'

@@ -21,7 +21,8 @@ import mios_toml
 exports = mios_toml.emit_exports(config)
 # cosign floats (the release is resolved at build time); only the release URL is an input.
 assert exports['MIOS_SECURITY_SIGSTORE_COSIGN_RELEASE_URL'] == config['security']['sigstore']['cosign_release_url']
-print(root / font['native_archive'])
+# The archive is tracked only inside a vendored bundle; the image unpacks it in 01-system-files-overlay.sh.
+print(mios_toml.vendored_member(str(root), font['native_archive']))
 print(font['native_sha256'])
 PY
 )

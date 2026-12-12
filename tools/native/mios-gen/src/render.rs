@@ -73,18 +73,47 @@ pub mod render_desktop {
             }
         }
 
-        let mut launchers = BTreeMap::new();
-        let mut default_applications = None;
-        if let Some(desktop) = parsed.get("desktop").and_then(|d| d.as_table()) {
-            if let Some(launchers_table) = desktop.get("launchers").and_then(|l| l.as_table()) {
-                for (k, v) in launchers_table {
-                    launchers.insert(k.clone(), v.clone());
-                }
-            }
-            default_applications = desktop.get("default_applications").cloned();
-        }
+        let launchers = launchers_of(&parsed);
+        let default_applications = parsed
+            .get("desktop")
+            .and_then(|d| d.get("default_applications"))
+            .cloned();
 
         Ok((ports, launchers, default_applications))
+    }
+
+    /// `[desktop.launchers]`, each launcher as declared. An app's page under its upstream is
+    /// declared once, in `[portal.home.app_paths]` by the app's port key; a launcher that declares
+    /// no path of its own opens that page.
+    pub fn launchers_of(parsed: &Value) -> BTreeMap<String, Value> {
+        let app_paths = parsed
+            .get("portal")
+            .and_then(|p| p.get("home"))
+            .and_then(|h| h.get("app_paths"))
+            .and_then(Value::as_table);
+        let mut launchers = BTreeMap::new();
+        for (k, v) in parsed
+            .get("desktop")
+            .and_then(|d| d.get("launchers"))
+            .and_then(Value::as_table)
+            .into_iter()
+            .flatten()
+        {
+            let mut v = v.clone();
+            if let Some(t) = v.as_table_mut() {
+                let page = t
+                    .get("port_key")
+                    .and_then(Value::as_str)
+                    .and_then(|key| app_paths.and_then(|a| a.get(key)))
+                    .filter(|p| p.as_str().is_some_and(|p| p.starts_with('/')))
+                    .cloned();
+                if let (false, Some(page)) = (t.contains_key("path"), page) {
+                    t.insert("path".into(), page);
+                }
+            }
+            launchers.insert(k.clone(), v);
+        }
+        launchers
     }
 
     /// A MIME type as the shared-mime-info spec spells it: `media/subtype`, token characters only.
@@ -522,7 +551,7 @@ pub mod render_desktop {
     }
     #[cfg(test)]
     mod tests {
-        use super::{render_launcher, render_mimeapps};
+        use super::{launchers_of, render_launcher, render_mimeapps};
         use std::collections::BTreeMap;
 
         fn launchers(src: &str) -> BTreeMap<String, toml::Value> {
@@ -619,6 +648,37 @@ pub mod render_desktop {
                 .err()
                 .unwrap_or_else(|| unreachable!("an injected key must not render"));
             assert!(err.contains("not a MIME type"), "{err}");
+        }
+
+        #[test]
+        fn a_launcher_without_a_path_opens_its_apps_portal_page() {
+            let doc: toml::Value = toml::from_str(
+                r#"
+                [ports]
+                guac = 8090
+                [portal.home.app_paths]
+                guac = "/guacamole/"
+                [desktop.launchers.guac]
+                port_key = "guac"
+                [desktop.launchers.own]
+                port_key = "guac"
+                path = "/own/"
+                [desktop.launchers.root]
+                port_key = "other"
+                "#,
+            )
+            .unwrap_or_else(|e| unreachable!("fixture parses: {e}"));
+            let l = launchers_of(&doc);
+            let ports = BTreeMap::from([("guac".to_string(), 8090), ("other".to_string(), 9)]);
+            let exec = |name: &str| {
+                render_launcher(name, &l[name], &ports)
+                    .lines()
+                    .find(|x| x.starts_with("Exec="))
+                    .map(str::to_owned)
+            };
+            assert_eq!(exec("guac").as_deref(), Some("Exec=xdg-open http://localhost:8090/guacamole/"));
+            assert_eq!(exec("own").as_deref(), Some("Exec=xdg-open http://localhost:8090/own/"));
+            assert_eq!(exec("root").as_deref(), Some("Exec=xdg-open http://localhost:9/"));
         }
 
         #[test]
@@ -7135,6 +7195,10 @@ report("again")
 
     pub fn toggle_3d(root: &Path) -> Result<String, String> {
         use std::process::Command;
+        // The room's plugin keeps its state in files of the machine, which the live session's room reads.
+        if std::env::var("MIOS_NESTED_TARGET").as_deref() == Ok("headless") {
+            return Err("the 3D room opens on the desktop at the screen, not in a remote one".into());
+        }
         let data = hardware_profile_data(root)?;
         if hypr3d_profile(&data)?.is_empty() {
             return Err("Hypr3DGlass is disabled".into());

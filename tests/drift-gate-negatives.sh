@@ -3645,6 +3645,19 @@ test_vendored_assets_non_stub() {
 
     rm -f "$stub_file"
     _neg_gate check_vendored_assets_non_stub || die "Check_vendored_assets_non_stub failed after restoration"
+
+    # A stub INSIDE a bundle: the bundle itself is far over the threshold, so
+    # only sizing its members can see the 5-byte k3s/k3s.
+    local stage bundle="${ROOT}/usr/share/mios/vendored/zz-neg-stub.tar"
+    stage="$(mktemp -d)"
+    mkdir -p "${stage}/k3s"
+    printf 'Stub\n' > "${stage}/k3s/k3s"
+    tar -C "$stage" -cf "$bundle" k3s/k3s
+    rm -rf "$stage"
+    _neg_gate check_vendored_assets_non_stub && { rm -f "$bundle"; die "Check_vendored_assets_non_stub passed despite a stub member inside a bundle"; }
+    rm -f "$bundle"
+    [[ "$_NEG_GATE_OUT" == *"zz-neg-stub.tar:k3s/k3s"* ]] || die "Check_vendored_assets_non_stub did not name the stub bundle member"
+    _neg_gate check_vendored_assets_non_stub || die "Check_vendored_assets_non_stub failed after removing the stub bundle"
     log "Test_vendored_assets_non_stub negative test passed"
 }
 
