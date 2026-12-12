@@ -245,7 +245,7 @@ class TestFirstbootPulls(Harness):
             ("/usr/libexec/mios/seed-db-config.py", os.path.join(self.tmp, "none.py")),
             ("/var/lib/mios", os.path.join(self.tmp, "var")),
         ])
-        env = self.env(MIOS_VLLM_BAKE_MODEL="example/model", MIOS_PG_WAIT_RETRIES="0")
+        env = self.env(MIOS_SGLANG_BAKE_MODEL="example/model", MIOS_PG_WAIT_RETRIES="0")
         return subprocess.run(["bash", script], capture_output=True, text=True, env=env, timeout=120)
 
     def test_without_overlay_ai_firstboot_pulls(self):
@@ -264,7 +264,7 @@ class TestFirstbootPulls(Harness):
 
     def assert_ggufs_without_a_snapshot(self, engine):
         # A GGUF engine serves the verified local fleet: the GGUFs and bound images still
-        # come down, the stale safetensors repository in MIOS_VLLM_BAKE_MODEL never does.
+        # come down, the stale safetensors repository in MIOS_SGLANG_BAKE_MODEL never does.
         r = self.ai_firstboot(engine=engine)
         calls = self.calls()
         self.assertEqual(0, r.returncode, r.stdout + r.stderr)

@@ -139,13 +139,19 @@ async def wait(request: Request) -> Response:
         return auth._page('<p>This number does not work any more.</p><p><a href="/login">Try again</a></p>', 403)
     else:
         here = f"http://localhost:{mios_toml.resolved_export('MIOS_PORTS_AGENT_PIPE')}/portal/devices"
+        try:   # the tailnet Portal every device opens (mios-tailscale-sync's 66-portal-home.toml), when this host has it
+            home = str(mios_toml.get("desktop.portal.gecko", "home_url", "") or "")
+        except Exception:
+            home = ""
+        anywhere = (f"<li>on any of your devices: open <b>{html.escape(home.rstrip('/') + '/portal/devices')}</b>, or</li>"
+                    if home.startswith("https://") else "")
         jump = _same_tab_url(request)
         handoff = (f'<p>Note the number, then <a rel="noreferrer" href="{html.escape(jump, quote=True)}">'
                    'open Portal Devices in this tab</a>. The Portal will offer a link back after approval.</p>') if jump else ""
         response = auth._page(
             f'<h1 style="font-size:4em">{number[:3]} {number[3:]}</h1><p>Enter this number:</p><ul><li>where you are already signed'
             " in: open the menu with your name and choose <b>Devices</b>, or</li>"
-            f"<li>on the machine {html.escape(socket.gethostname())} itself: open <b>{here}</b></li></ul>"
+            f"{anywhere}<li>on the machine {html.escape(socket.gethostname())} itself: open <b>{here}</b></li></ul>"
             "<p>On iPhone, use two Safari tabs if you need to approve on this phone. Leave this page in the first tab "
             "and open the signed-in Portal in the other. If you return to the same sign-in page in this browser, "
             "choose <b>Resume device sign-in</b> instead of starting again.</p>"
