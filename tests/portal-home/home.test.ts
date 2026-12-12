@@ -858,3 +858,36 @@ test("the Overview's sheet is all SSOT tokens: no literal sizes, no property the
   assert.doesNotMatch(meshCss({ ...STYLE, narrow_at_px: "x" }), /@container card/);
   assert.match(meshCss(STYLE), /\.mh-desk-view iframe\{[^}]*pointer-events:none/, "a live desktop takes no input");
 });
+
+test("both sides at the edges: this machine is never asked, thresholds without tokens, a disk at the line, the history cap", () => {
+  const view = buildView(facts(), undefined, undefined, STYLE);
+  const b550 = view.hosts.find((h) => h.name === "b550")!;
+  // This machine reads its own facts, even when it has an https Portal address like the others.
+  assert.equal(statsUrl({ ...view.self, portal: "https://mios-1.tail1234.ts.net/" }, "https:"), "");
+  assert.equal(statsUrl({ ...view.self, self: false, portal: "https://mios-1.tail1234.ts.net/" }, "https:"), "https://mios-1.tail1234.ts.net/portal/home/stats", "the same row as another machine is asked");
+  // Without (or with out-of-range) [theme.portal_style] thresholds nothing warns.
+  assert.deepEqual(limitsOf(undefined), { warn: Infinity, bad: Infinity });
+  assert.deepEqual(limitsOf({ ...STYLE, warn_at_pct: 150, bad_at_pct: -1 }), { warn: Infinity, bad: Infinity });
+  assert.deepEqual(limitsOf({ ...STYLE, warn_at_pct: 70, bad_at_pct: 80 }), { warn: 70, bad: 80 });
+  // A disk exactly at warn_at_pct is a full disk; one point under is not.
+  const at = (pct: number) => aggregate(view.hosts, { b550: answered({ cpu: 4, disk_pct: pct }) }, {}, LIMITS).disksWarn;
+  assert.deepEqual([at(LIMITS.warn), at(LIMITS.warn - 1)], [1, 0]);
+  // A NanoKVM is a desktop only with a viewer address.
+  const kvm = { ...b550, name: "kvm", kind: "device" as const };
+  assert.equal(aggregate([{ ...kvm, portal: "https://kvm.tail1234.ts.net:8443/" }], {}, {}, LIMITS).desktops, 1);
+  assert.equal(aggregate([{ ...kvm, portal: "" }], {}, {}, LIMITS).desktops, 0);
+  // A machine that is up but asks for a sign-in warns; one that answers is ok.
+  assert.match(renderMachineCard(b550, nextLive(undefined, "signin", null, 1), "", LIMITS), /<h3><span class="mh-dot warn"/);
+  assert.match(renderMachineCard(b550, answered({ cpu: 4, failed: 0 }), "", LIMITS), /<h3><span class="mh-dot ok"/);
+  // The history of one machine is bounded.
+  let l: HostLive | undefined;
+  for (let i = 0; i < 300; i++) l = nextLive(l, "ok", { cpu: 4, ts: i * 10, cpu_ticks: [i * 10, i * 100] }, i * 10);
+  assert.ok(l!.samples.length > 100 && l!.samples.length <= 120, "kept: " + l!.samples.length);
+  // This machine's Usage card follows bad_at_pct, not a literal.
+  const f = facts();
+  f.probes.host.mem_used_pct = 92;
+  const usage = (style: typeof STYLE) => renderOverview(buildView(f, undefined, undefined, style));
+  assert.match(usage({ ...STYLE, warn_at_pct: 80, bad_at_pct: 91 }), /<div class="mh-meter bad"><b>Memory/);
+  assert.match(usage({ ...STYLE, warn_at_pct: 90, bad_at_pct: 95 }), /<div class="mh-meter warn"><b>Memory/);
+  assert.match(usage({ ...STYLE, warn_at_pct: 93, bad_at_pct: 99 }), /<div class="mh-meter"><b>Memory/);
+});

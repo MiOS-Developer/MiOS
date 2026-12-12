@@ -958,6 +958,15 @@ class TestPortalMeshStats(unittest.TestCase):
         portal_home._CACHE.clear()
         self.assertFalse(portal_home.origin_allowed("https://b550.tail1234.ts.net", "mios-1.tail9.ts.net"))
         self.assertFalse(portal_home.origin_allowed("https://a.b.ts.net", "localhost"), "no suffix is known: nothing but the public host")
+        # A served name with too few labels never widens the suffix to ts.net (every tailnet's pages) or to a TLD.
+        self.assertFalse(portal_home.origin_allowed("https://evil.other.ts.net", "mios-1.ts.net"))
+        self.assertFalse(portal_home.origin_allowed("https://evil.ts.net", "mios-1.ts.net"))
+        self.assertFalse(portal_home.origin_allowed("https://evil.attacker.example.com", "mios-1.attacker.example.com"),
+                         "only a *.ts.net served name gives a suffix: a forged Host header of another site does not")
+        # A one-label suffix (a broken `tailscale status`) admits nothing under it.
+        portal_home._CACHE["facts"] = (__import__("time").time(), {"public_host": ""}, {"tailnet": {"suffix": "net."}})
+        self.assertFalse(portal_home.origin_allowed("https://evil.net", "localhost"))
+        self.assertTrue(portal_home.origin_allowed("https://b550.tail1234.ts.net", "b550.tail1234.ts.net"), "the served name still counts")
 
     def test_positive_allowed_origin_reads_the_counts_with_credentials(self):
         r = _run(portal_home.portal_home_stats(self._req("https://b550.tail1234.ts.net", signed_in=True)))
