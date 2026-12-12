@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4459,
-  "total_metadata_entries": 3788,
-  "total_hints": 3780,
-  "total_functions_indexed": 3090,
-  "total_related_links": 8142,
+  "total_files_scanned": 4467,
+  "total_metadata_entries": 3795,
+  "total_hints": 3787,
+  "total_functions_indexed": 3111,
+  "total_related_links": 8185,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -6081,6 +6081,35 @@
         "Catalogue::offers",
         "Catalogue::resolve",
         "Catalogue::ssh_reach",
+        "run"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/resume.rs",
+      "hint": "miosd resume: after a logout or a restart the live desktop opens again what was open, on its workspace, floating or tiled, at its size, without asking ([desktop.resume], mios-session-resume.service). `serve` keeps the list in $XDG_STATE_HOME as the desktop changes and, at the first start of a new compositor, opens every app once (its desktop entry, its Flatpak or its command line) and puts each window it shows where its record was. Apps that keep their own windows and tabs (the Portal) open once and restore the rest themselves.",
+      "related": [
+        "usr/share/mios/mios.toml [desktop.resume]",
+        "usr/lib/systemd/user/mios-session-resume.service",
+        "src/mios-rs/miosd/src/placement.rs",
+        "usr/libexec/mios/mios-desktop-launch",
+        "usr/share/doc/mios/desktop-resume.md"
+      ],
+      "functions": [
+        "Config",
+        "Facts",
+        "Launch",
+        "Window",
+        "State",
+        "launch_of",
+        "record",
+        "plan",
+        "place_lua",
+        "workspace_selector",
+        "fresh_desktop",
+        "serve",
         "run"
       ],
       "doc": null,
@@ -21168,7 +21197,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py",
-      "hint": "The Portal's one glass and style for every page agent-pipe draws: style_tokens(merged) resolves [theme.portal_style] (every key of the vendor table, an overlay value only when it has the vendor's type and its unit's range, else the vendor's), glass_css(merged) is the CSS of the home shell's shared part (usr/lib/mios/ts/portal/styles.ts glassCss, ported line for line and held identical by test_mios_portal_home.py): the [theme.shell] corner/padding/fill/outline, every style token as a --mh-* custom property, the dark and light roles from [colors], the surfaces (--mh-glass, --mh-solid, --mh-hover, --mh-line, --mh-dim, --mh-elevation), the desktop's hyprglass glass in both themes (--mh-g-filter/-tint/-spec/-edge) and the .mios-glass class. GET /portal/glass.css serves it with the [colors] projection, without a sign-in (no secret in it), ETag-revalidated, so any page (the sign-in, terminal and desktop pages, the NanoKVM AI Mode overlay) can link it.",
+      "hint": "The Portal's one glass and style for every page agent-pipe draws: style_tokens(merged) resolves [theme.portal_style] (every key of the vendor table -- the installed mios.toml's, each key it lacks filled from the build's snapshot of the same SSOT table that bundle.ts writes into home.js as MIOS_VENDOR_STYLE (vendor_snapshot), so a host whose mios.toml is older than its Portal is never unstyled; style_health names the missing keys and the file, logged once and shown as an Overview notice -- an overlay value only when it has the vendor's type and its unit's range, else the vendor's), glass_css(merged) is the CSS of the home shell's shared part (usr/lib/mios/ts/portal/styles.ts glassCss, ported line for line and held identical by test_mios_portal_home.py): the [theme.shell] corner/padding/fill/outline, every style token as a --mh-* custom property, the dark and light roles from [colors], the surfaces (--mh-glass, --mh-solid, --mh-hover, --mh-line, --mh-dim, --mh-elevation), the desktop's hyprglass glass in both themes (--mh-g-filter/-tint/-spec/-edge) and the .mios-glass class. GET /portal/glass.css serves it with the [colors] projection, without a sign-in (no secret in it), ETag-revalidated, so any page (the sign-in, terminal and desktop pages, the NanoKVM AI Mode overlay) can link it.",
       "related": [
         "/usr/lib/mios/ts/portal/styles.ts",
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py (glass_tokens",
@@ -21183,6 +21212,8 @@
         "js_num",
         "style_var",
         "style_vars",
+        "vendor_snapshot",
+        "style_health",
         "style_tokens",
         "glass_look",
         "glass_css_of",
@@ -23360,6 +23391,7 @@
       ],
       "functions": [
         "TestPortalHome",
+        "TestStaleVendorStyle",
         "TestPortalMeshStats"
       ],
       "doc": null,
@@ -24733,7 +24765,7 @@
     },
     {
       "path": "usr/lib/mios/ts/portal/bundle.ts",
-      "hint": "Builds the MiOS Portal browser bundle usr/share/mios/portal/home.js and the Settings page as a file, usr/share/mios/configurator/mios.html, from the TypeScript modules beside it: strips the types (node:module stripTypeScriptTypes, position-preserving), drops the intra-bundle imports, export keywords and whole-line comments, refuses any other module syntax or a top-level name declared twice, and wraps the modules in one IIFE. --check regenerates and diffs against the committed files (Law 8; check_portal_home_bundle).",
+      "hint": "Builds the MiOS Portal browser bundle usr/share/mios/portal/home.js and the Settings page as a file, usr/share/mios/configurator/mios.html, from the TypeScript modules beside it: strips the types (node:module stripTypeScriptTypes, position-preserving), drops the intra-bundle imports, export keywords and whole-line comments, refuses any other module syntax or a top-level name declared twice, and wraps the modules in one IIFE. home.js opens with const MIOS_VENDOR_STYLE: the vendor [theme.portal_style] of usr/share/mios/mios.toml at build time (vendorStyle), the fallback styles.ts withVendorStyle merges the boot data over and agent-pipe's portal_glass reads back when the installed mios.toml lacks keys. --check regenerates and diffs against the committed files (Law 8; check_portal_home_bundle).",
       "related": [
         "/usr/share/mios/portal/home.js",
         "/usr/lib/mios/ts/portal/app.ts",
@@ -24744,6 +24776,8 @@
         "MODULES",
         "stripTypes",
         "bundleModule",
+        "vendorStyle",
+        "vendorStylePrelude",
         "buildBundle",
         "editorSeed",
         "buildEditor",
@@ -25036,6 +25070,8 @@
         "styleVar",
         "styleVars",
         "styleOf",
+        "styleValid",
+        "withVendorStyle",
         "glassLook",
         "glassSurfaces",
         "glassCss",
@@ -25094,6 +25130,7 @@
         "terminalView",
         "chatHref",
         "noticesFor",
+        "staleStyleNotice",
         "limitsOf",
         "stubView",
         "buildView"
@@ -39645,6 +39682,20 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/doc/mios/desktop-resume.md",
+      "hint": "Operator guide for the desktop resume: after a logout or a restart, what was open opens again on its workspace, floating or tiled, at its size, without asking -- the Portal with its tabs, pinned panel and conversation, Flatpak and native apps ([desktop.resume], mios-session-resume.service, `miosd resume`).",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "src/mios-rs/miosd/src/resume.rs",
+        "usr/lib/systemd/user/mios-session-resume.service",
+        "usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/doc/mios/examples/open-terminal/58-open-terminal.host.toml",
       "hint": "Example host-tier overlay for the optional Open Terminal backend (port, native shell selection and operator unit), reviewed before it is merged into the native SSOT.",
       "related": [
@@ -46037,6 +46088,22 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/mios/prompts/upstream-researched-patterns/foss/image/chunked-oci-rechunk-recipe.xml.md",
+      "hint": "Primary-source prompt for rechunking the MiOS bootc image: the flags and",
+      "related": [
+        "automation/build/rechunk.sh",
+        ".github/workflows/mios-ci.yml",
+        "usr/share/mios/mios.toml [build] [converge.image]",
+        "docs/research/upstream-prior-art-gaps-2026-10.md",
+        "tasks.jsonl task_3557",
+        ".prompts/README.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/mios/prompts/upstream-researched-patterns/foss/image/logically-bound-image-lifecycle.xml.md",
       "hint": "Primary-source prompt for the bootc logically bound image lifecycle:",
       "related": [
@@ -46045,6 +46112,22 @@
         "automation/01-system-files-overlay.sh",
         "automation/99-postcheck.sh",
         "TASKS.jsonl task_3413",
+        ".prompts/README.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/prompts/upstream-researched-patterns/foss/isolation/krun-microvm-sandbox.xml.md",
+      "hint": "Primary-source prompt for running MiOS agent code in a libkrun microVM",
+      "related": [
+        "usr/share/containers/systemd/users/mios-microvm-krun@.container",
+        "usr/share/mios/mios.toml [sandbox] [security.privileged_quadlets] [verbs.coderun]",
+        "usr/libexec/mios/virt/microvm_sandbox.py",
+        "usr/share/doc/mios/concepts/container-os-runtime.md",
+        "tasks.jsonl task_3564",
         ".prompts/README.md"
       ],
       "functions": [],
@@ -46182,6 +46265,58 @@
         "usr/lib/mios/agent-pipe/mios_mcp_transport.py",
         "usr/lib/mios/agent-pipe/mios_mcp_schema.py",
         "TASKS.jsonl task_3416",
+        ".prompts/README.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/prompts/upstream-researched-patterns/foss/security/systemd-credentials-secret-store.xml.md",
+      "hint": "Primary-source prompt for storing MiOS secrets as systemd credentials:",
+      "related": [
+        "usr/share/mios/mios.toml [security.secret_keys] [security.credential_apply]",
+        "usr/libexec/mios/mios-tpm-seal",
+        "usr/lib/systemd/system/mios-credential-apply.service",
+        "docs/research/upstream-prior-art-gaps-2026-10.md",
+        ".research/ssot-engine-prior-art-2026-10.md",
+        "tasks.jsonl task_3569 task_3570",
+        ".prompts/README.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/prompts/upstream-researched-patterns/foss/security/tpm2-luks-install-enrollment.xml.md",
+      "hint": "Primary-source prompt for disk encryption at bare-metal install: what",
+      "related": [
+        "usr/share/mios/mios.toml [security.disk_encryption] [security.luks] [security.luks_rotate] [bootc_install]",
+        "usr/libexec/mios/mios-luks-enroll",
+        "usr/libexec/mios/sec/mios-luks-rotate",
+        "usr/lib/repart.d/50-root.conf",
+        "tools/native/mios-install/src/lib.rs",
+        "tasks.jsonl task_3561",
+        ".prompts/README.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/prompts/upstream-researched-patterns/foss/supply-chain/container-signature-policy-enforcement.xml.md",
+      "hint": "Primary-source prompt for container signature enforcement on MiOS hosts:",
+      "related": [
+        "usr/share/mios/mios.toml [security.sigstore] [security.cosign]",
+        "usr/lib/containers/policy.json",
+        "usr/lib/containers/registries.d/",
+        "automation/49-cosign-policy.sh",
+        ".github/workflows/mios-ci.yml",
+        "docs/research/upstream-prior-art-gaps-2026-10.md",
+        "tasks.jsonl task_3536",
         ".prompts/README.md"
       ],
       "functions": [],

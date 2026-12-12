@@ -7,7 +7,7 @@ import { DESKTOPS_OBJECT, FACTS_OBJECT } from "./facts.ts";
 import { desktopOptions, filterDelivery, ideTiles } from "./desktops.ts";
 import { deviceFrameHref, frameHref, parseRoute, routeHref, startPlace } from "./links.ts";
 import type { Place } from "./links.ts";
-import { homeCss } from "./styles.ts";
+import { homeCss, withVendorStyle } from "./styles.ts";
 import { dot, drawer, esc, findHost, hitsOf, MACHINE_PAGES, onSelf, renderAccounts, renderApps, renderBlockedFrame, renderChatOff, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderIdeTiles, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderState, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "./render.ts";
 import type { LogSource, Recent, Sample, SearchOutcome } from "./render.ts";
 import { aggregate, answerState, keepOf, meshCss, meshSample, nextLive, parseStats, renderLiveDesktops, renderMeshOverview, renderMeshStrip, selfStats, statsUrl, streamOf } from "./mesh.ts";
@@ -894,7 +894,7 @@ function wire(s: HomeState): void {
 }
 
 function setView(s: HomeState, f: Facts): void {
-  s.view = buildView(f, s.spec, window.location, s.boot.style);
+  s.view = buildView(f, s.spec, window.location, s.boot.style, s.boot.style_stale);
   s.view.pins = stored<string>("pins") || s.view.pins;
 }
 
@@ -934,6 +934,8 @@ export function bootPortalHome(): void {
   } catch (_e) {
     return;
   }
+  // A host whose installed mios.toml predates its Portal sends fewer tokens: the build's vendor table fills the rest.
+  boot.style = withVendorStyle(boot.style);
   const view = stubView(boot);
   view.pins = stored<string>("pins") || view.pins;
   const signedIn = /^https?:\/\/[^/]+\/login(\?|$)/.test(document.referrer);

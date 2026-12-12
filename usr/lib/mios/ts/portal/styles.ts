@@ -1,6 +1,6 @@
 // AI-hint: The MiOS Portal stylesheet, laid out like Cockpit: a top bar over a resizable sidebar and the page area, one column with an off-canvas drawer at or below [portal.home].phone_max_px, a compact bar on a short (landscape phone) screen, page content centred at most [theme.portal_style].content_max_px wide (ultrawide), container queries on the page, cards and Settings. Dark and light come only from the [colors] tokens agent-pipe's theme projection puts on :root (--bg, --fg, --panel, --accent, --ok, --bad, --warn, --info, --mut); every other shade is derived from them, never a literal. Every size, step, font, mix and breakpoint is a [theme.portal_style] token of the boot data (a --mh-* custom property, styleVars); corners, padding and glass opacity are the [theme.shell] tokens; every --mh-glass surface is the desktop's glass (the hyprglass preset of the boot data: frost, specular streak, bevel ring, fresnel rim, tint), drawn as the Portal chrome draws its panels (portal-autoconfig.cfg.tmpl miosPanelSheet / miosEdgeLight). glassCss is the part every Portal page shares; agent-pipe's portal_glass.glass_css is its port, kept identical by test_mios_portal_home.py.
 // AI-related: /usr/lib/mios/ts/portal/render.ts, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py (glass_css, style_tokens), /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py (_portal_theme_css), /usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py (glass_tokens), /usr/share/mios/mios.toml [colors] [theme.shell] [theme.portal_style] [portal.home] [desktop.hyprland.hyprglass]
-// AI-functions: styleVar, styleVars, styleOf, glassLook, glassSurfaces, glassCss, homeCss
+// AI-functions: styleVar, styleVars, styleOf, styleValid, withVendorStyle, glassLook, glassSurfaces, glassCss, homeCss
 
 import type { Glass, GlassPigment, GlassTheme, Style, StyleValue } from "./facts.ts";
 
@@ -52,6 +52,30 @@ export function styleOf(root: unknown): Style | undefined {
   const value = (v: unknown): StyleValue => (v && typeof v === "object" && typeof (v as { raw?: unknown }).raw === "string"
     ? Number((v as { raw: string }).raw.replace(/_/g, "")) : v as StyleValue);
   return Object.fromEntries(Object.entries(style).map(([k, v]) => [k, Array.isArray(v) ? v.map(value) as StyleValue : value(v)]));
+}
+
+/** The vendor [theme.portal_style] table as it was when the bundle was built: bundle.ts reads it from
+ *  usr/share/mios/mios.toml (the same SSOT) and declares it at the top of home.js, so a host whose installed mios.toml is
+ *  older than its Portal (no table, or keys missing) still has every token. Absent when a module is loaded on its own. */
+declare const MIOS_VENDOR_STYLE: Style | undefined;
+
+/** A token the page takes: a valid value, or a non-empty list of valid items. */
+export function styleValid(key: string, value: StyleValue | undefined): boolean {
+  if (value === undefined || value === null) return false;
+  if (!Array.isArray(value)) return styleVar(key, value) !== null;
+  const suffix = (STYLE_UNITS.find(([s]) => key.endsWith(s)) || [""])[0], stem = key.slice(0, key.length - suffix.length);
+  return value.length > 0 && value.every((v, i) => styleVar(stem + "_" + (i + 1) + suffix, v as StyleValue) !== null);
+}
+
+/** The boot data's tokens over the build-time vendor table, key by key: a boot value wins when the page takes it,
+ *  else the build's; a key only the boot data has is kept after them. `vendor` defaults to the build's table. */
+export function withVendorStyle(style: Style | undefined, vendor?: Style): Style {
+  const base = vendor || (typeof MIOS_VENDOR_STYLE !== "undefined" ? MIOS_VENDOR_STYLE : undefined) || {};
+  const given = style || {};
+  const out: Style = {};
+  for (const [k, v] of Object.entries(base)) out[k] = styleValid(k, given[k]) ? given[k] : v;
+  for (const [k, v] of Object.entries(given)) if (!(k in out)) out[k] = v;
+  return out;
 }
 
 /** A breakpoint token as a number (a media or container query cannot read a custom property). */
