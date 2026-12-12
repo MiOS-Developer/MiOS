@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4500,
-  "total_metadata_entries": 3825,
-  "total_hints": 3817,
-  "total_functions_indexed": 3184,
-  "total_related_links": 8338,
+  "total_files_scanned": 4505,
+  "total_metadata_entries": 3830,
+  "total_hints": 3822,
+  "total_functions_indexed": 3193,
+  "total_related_links": 8360,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -24988,6 +24988,24 @@
       "has_shebang": true
     },
     {
+      "path": "usr/lib/mios/test_mios_owner_password.py",
+      "hint": "Tests for mios-owner-password: a locked owner login takes the login database's hash, a set password is never changed, a missing or wrong owner row waits, the hash only travels on stdin; and the build no longer bakes a password.",
+      "related": [
+        "usr/libexec/mios/mios-owner-password",
+        "automation/11-user.sh",
+        "Containerfile",
+        "Justfile",
+        "usr/libexec/mios/mios-build-driver"
+      ],
+      "functions": [
+        "OwnerPasswordTest",
+        "BuildBakesNoPasswordTest"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/lib/mios/test_mios_owui_accounts.py",
       "hint": "Tests that Open WebUI's accounts follow the MiOS accounts: the owner's account from before becomes user@localhost with all its chats, every person gets an account, admin only when MiOS says so, others are made pending and lose nothing, a copy of webui.db comes first, and nothing changes while MiOS does not know its people.",
       "related": [
@@ -27366,6 +27384,46 @@
         "usr/share/mios/mios.toml [identity]",
         "tools/native/mios-unit-gen (operator-identity)",
         "usr/share/doc/mios/guides/deploy.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-owner-password-console.service",
+      "hint": "On a desktop (graphical.target) that has no login database, asks at the console (tty1) for the owner's password before the desktop starts; it waits [accounts].owner_database_wait_s for the database first and exits at once when the owner's login already has a password.",
+      "related": [
+        "/usr/libexec/mios/mios-owner-password",
+        "mios-owner-password.service",
+        "/usr/share/mios/mios.toml [accounts]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-owner-password.service",
+      "hint": "Oneshot that gives the owner's locked login (UID 1000) its password from the shared login database, because an image bakes none; it never changes a password that is already set.",
+      "related": [
+        "/usr/libexec/mios/mios-owner-password",
+        "mios-owner-password.timer",
+        "mios-owner-password-console.service",
+        "mios-pgvector.service",
+        "/usr/share/mios/mios.toml [accounts]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-owner-password.timer",
+      "hint": "systemd timer that re-runs mios-owner-password.service, so a machine that joins the mesh after its first boot takes the owner's password from the login database within one interval.",
+      "related": [
+        "/usr/lib/systemd/system/mios-owner-password.service",
+        "/usr/libexec/mios/mios-owner-password"
       ],
       "functions": [],
       "doc": null,
@@ -33905,6 +33963,31 @@
       ],
       "functions": [
         "(probe-only)"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-owner-password",
+      "hint": "Gives the owner's login (UID 1000) its password at runtime, because an image bakes none: on the first join it takes the owner's hash from the shared login database; a machine with no login database can ask at its own console. It only ever fills a locked login and never changes a password that is already set.",
+      "related": [
+        "automation/11-user.sh",
+        "usr/lib/mios/mios_access.py",
+        "usr/libexec/mios/mios-account-sync",
+        "mios-owner-password.service",
+        "mios-owner-password.timer",
+        "mios-owner-password-console.service",
+        "usr/share/mios/mios.toml [accounts]"
+      ],
+      "functions": [
+        "shadow_field",
+        "needs_password",
+        "owner_row",
+        "plan",
+        "give",
+        "ask",
+        "main"
       ],
       "doc": null,
       "comment_style": "hash",
