@@ -1,6 +1,7 @@
 /* AI-hint: GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,desktops.ts,view.ts,styles.ts,render.ts,mesh.ts,toml.ts,settings.ts,setpage.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */
 (function () {
 "use strict";
+const MIOS_VENDOR_STYLE = {"side_width_rem":16,"side_min_rem":12,"side_max_rem":28,"top_height_rem":3.5,"top_compact_rem":2.75,"content_max_px":1920,"gap_px":16,"card_min_px":300,"card_wide_min_px":400,"chart_min_px":220,"tile_min_rem":17,"drawer_width_rem":20,"drawer_max_vw":86,"menu_width_rem":15,"switcher_width_rem":21,"label_width_rem":7,"home_width_rem":46,"home_top_dvh":9,"home_top_short_dvh":2,"prose_ch":68,"measure_ch":75,"settings_nav_rem":14,"settings_body_rem":62,"field_width_rem":21,"input_min_rem":12,"input_max_rem":34,"popover_max_dvh":75,"pane_max_dvh":55,"frame_dvh":52,"frame_max_px":520,"frame_min_px":420,"frame_chrome_px":130,"framed_chrome_px":78,"qr_px":240,"qr_join_px":280,"qr_max_vw":75,"login_width_px":360,"short_at_px":520,"split_at_px":560,"settings_at_px":840,"narrow_at_px":360,"font_sans":"-apple-system,\"Segoe UI\",system-ui,Roboto,sans-serif","font_mono":"ui-monospace,\"Cascadia Code\",Consolas,monospace","line_height":1.5,"line_height_tight":1.2,"fs_xs_px":12,"fs_sm_px":12.5,"fs_note_px":13.5,"fs_md_px":14,"fs_base_px":15,"fs_lg_px":16,"fs_xl_px":17,"fs_2xl_px":21,"fs_h1_px":26,"fs_hero_px":30,"fs_icon_px":20,"fs_brand_px":18,"fluid_vw":1.2,"sp_px":[2,4,6,8,10,12,14,16,18,24,28,36],"touch_px":44,"field_px":40,"control_px":38,"row_px":36,"compact_px":30,"hero_px":48,"pill_px":999,"focus_px":2,"meter_px":8,"chart_px":76,"dot_px":9,"avatar_px":56,"switch_width_px":46,"switch_height_px":26,"check_px":18,"swatch_px":14,"terminal_font_px":13,"shadow_y_px":14,"shadow_blur_px":36,"motion_ms":200,"fold_opacity_pct":35,"fill_boost_pct":12,"solid_mix_pct":34,"hover_mix_pct":9,"dim_mix_pct":74,"active_mix_pct":26,"scrollbar_mix_pct":30,"down_mix_pct":45,"scrim_mix_pct":62,"primary_mix_pct":84,"primary_hover_mix_pct":70,"area_mix_pct":14,"off_opacity_pct":75,"link_mix_pct":62,"bad_mix_pct":50,"warn_mix_pct":74,"glow_mix_pct":13,"shade_mix_pct":60,"light_ok_mix_pct":82,"light_bad_mix_pct":78,"light_warn_mix_pct":58,"light_glow_mix_pct":14,"light_shade_mix_pct":16,"light_page_pct":94,"light_page_chroma":0.6,"light_tint_pct":99.5,"light_tint_chroma":0.2,"backdrop_panel_mix_pct":30,"backdrop_fade_pct":64,"backdrop_glows":["60rem 30rem at 12% -8%","54rem 34rem at 100% 0%"],"stat_min_px":150,"spark_px":28,"desk_tile_px":360,"desk_tile_min_px":220,"desk_tile_max_px":960,"desk_aspect":"16 / 9","osk_label_fluid":2.6,"warn_at_pct":90,"bad_at_pct":95};
 // ---- facts.ts
 const FACTS_OBJECT = "mios.portal.home.facts";
 const DESKTOPS_OBJECT = "mios.portal.home.desktops";
@@ -865,6 +866,13 @@ function noticesFor(f       , lanes           , spec                            
   return out.sort((a, b) => Number(b.tone === "bad") - Number(a.tone === "bad"));
 }
 
+function staleStyleNotice(stale                     )           {
+  const missing = stale && Array.isArray(stale.missing) ? stale.missing.filter((k) => typeof k === "string") : [];
+  if (!stale || !missing.length) return [];
+  return [{ tone: "warn", page: "overview", text: String(stale.file || "mios.toml") + " is older than this Portal: [theme.portal_style] lacks " +
+    missing.slice(0, 4).join(", ") + (missing.length > 4 ? " and " + (missing.length - 4) + " more" : "") + ". The Portal uses its built-in values; update the file." }];
+}
+
 const NO_LIMITS = { warn: Infinity, bad: Infinity };
 
 function limitsOf(style                   )                 {
@@ -883,14 +891,14 @@ function stubView(boot      )       {
   return {
     title: boot.title || "MiOS", user: boot.user, self, hosts: [self], nav: boot.nav || [],
     refresh_s: boot.refresh_s, phone_max_px: boot.phone_max_px, host: {}, lanes: [], groups: [], units: [],
-    pins: boot.pins || [], volumes: null, network: null, containers: null, accounts: null, failed: null, notices: [], published: [],
+    pins: boot.pins || [], volumes: null, network: null, containers: null, accounts: null, failed: null, notices: staleStyleNotice(boot.style_stale), published: [],
     spec: undefined, ready: false, suffix: "", join: "",
     terminals: { state: "loading", detail: "", age_s: null, nodes: [], local: [] },
     desktops: { remote_sessions: true, systems: [], nested: [], hosts: [] }, chat: "", limits: limitsOf(boot.style),
   };
 }
 
-function buildView(f       , spec                  , here                                     = { protocol: "", host: "" }, style        )       {
+function buildView(f       , spec                  , here                                     = { protocol: "", host: "" }, style        , stale                      )       {
   const limits = limitsOf(style);
   const hosts = hostRows(f);
   const self = hosts.find((h) => h.self) || hosts[0];
@@ -918,7 +926,7 @@ function buildView(f       , spec                  , here                       
     containers: f.probes.containers || null,
     accounts: f.probes.accounts || null,
     failed: f.probes.failed_units || null,
-    notices: noticesFor(f, lanes, spec, limits),
+    notices: noticesFor(f, lanes, spec, limits).concat(staleStyleNotice(stale)),
     published,
     spec,
     ready: true,
@@ -978,6 +986,22 @@ function styleOf(root         )                    {
   const value = (v         )             => (v && typeof v === "object" && typeof (v                     ).raw === "string"
     ? Number((v                   ).raw.replace(/_/g, "")) : v              );
   return Object.fromEntries(Object.entries(style).map(([k, v]) => [k, Array.isArray(v) ? v.map(value)               : value(v)]));
+}
+
+function styleValid(key        , value                        )          {
+  if (value === undefined || value === null) return false;
+  if (!Array.isArray(value)) return styleVar(key, value) !== null;
+  const suffix = (STYLE_UNITS.find(([s]) => key.endsWith(s)) || [""])[0], stem = key.slice(0, key.length - suffix.length);
+  return value.length > 0 && value.every((v, i) => styleVar(stem + "_" + (i + 1) + suffix, v              ) !== null);
+}
+
+function withVendorStyle(style                   , vendor        )        {
+  const base = vendor || (typeof MIOS_VENDOR_STYLE !== "undefined" ? MIOS_VENDOR_STYLE : undefined) || {};
+  const given = style || {};
+  const out        = {};
+  for (const [k, v] of Object.entries(base)) out[k] = styleValid(k, given[k]) ? given[k] : v;
+  for (const [k, v] of Object.entries(given)) if (!(k in out)) out[k] = v;
+  return out;
 }
 
 function at(style                   , key        )                     {
@@ -4119,7 +4143,7 @@ function wire(s           )       {
 }
 
 function setView(s           , f       )       {
-  s.view = buildView(f, s.spec, window.location, s.boot.style);
+  s.view = buildView(f, s.spec, window.location, s.boot.style, s.boot.style_stale);
   s.view.pins = stored        ("pins") || s.view.pins;
 }
 
@@ -4157,6 +4181,7 @@ function bootPortalHome()       {
   } catch (_e) {
     return;
   }
+  boot.style = withVendorStyle(boot.style);
   const view = stubView(boot);
   view.pins = stored        ("pins") || view.pins;
   const signedIn = /^https?:\/\/[^/]+\/login(\?|$)/.test(document.referrer);

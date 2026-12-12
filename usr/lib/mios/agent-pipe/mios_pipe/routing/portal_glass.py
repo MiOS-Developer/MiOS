@@ -1,10 +1,11 @@
-# AI-hint: The Portal's one glass and style for every page agent-pipe draws: style_tokens(merged) resolves [theme.portal_style] (every key of the vendor table, an overlay value only when it has the vendor's type and its unit's range, else the vendor's), glass_css(merged) is the CSS of the home shell's shared part (usr/lib/mios/ts/portal/styles.ts glassCss, ported line for line and held identical by test_mios_portal_home.py): the [theme.shell] corner/padding/fill/outline, every style token as a --mh-* custom property, the dark and light roles from [colors], the surfaces (--mh-glass, --mh-solid, --mh-hover, --mh-line, --mh-dim, --mh-elevation), the desktop's hyprglass glass in both themes (--mh-g-filter/-tint/-spec/-edge) and the .mios-glass class. GET /portal/glass.css serves it with the [colors] projection, without a sign-in (no secret in it), ETag-revalidated, so any page (the sign-in, terminal and desktop pages, the NanoKVM AI Mode overlay) can link it.
+# AI-hint: The Portal's one glass and style for every page agent-pipe draws: style_tokens(merged) resolves [theme.portal_style] (every key of the vendor table -- the installed mios.toml's, each key it lacks filled from the build's snapshot of the same SSOT table that bundle.ts writes into home.js as MIOS_VENDOR_STYLE (vendor_snapshot), so a host whose mios.toml is older than its Portal is never unstyled; style_health names the missing keys and the file, logged once and shown as an Overview notice -- an overlay value only when it has the vendor's type and its unit's range, else the vendor's), glass_css(merged) is the CSS of the home shell's shared part (usr/lib/mios/ts/portal/styles.ts glassCss, ported line for line and held identical by test_mios_portal_home.py): the [theme.shell] corner/padding/fill/outline, every style token as a --mh-* custom property, the dark and light roles from [colors], the surfaces (--mh-glass, --mh-solid, --mh-hover, --mh-line, --mh-dim, --mh-elevation), the desktop's hyprglass glass in both themes (--mh-g-filter/-tint/-spec/-edge) and the .mios-glass class. GET /portal/glass.css serves it with the [colors] projection, without a sign-in (no secret in it), ETag-revalidated, so any page (the sign-in, terminal and desktop pages, the NanoKVM AI Mode overlay) can link it.
 # AI-related: /usr/lib/mios/ts/portal/styles.ts, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py (glass_tokens, boot_payload), /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py (_portal_theme_css), /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py, /usr/lib/mios/agent-pipe/test_mios_portal_home.py, /usr/share/mios/mios.toml [theme.portal_style] [theme.shell] [desktop.hyprland.hyprglass]
-# AI-functions: js_num, style_var, style_vars, style_tokens, glass_look, glass_css_of, glass_css, roles_css, glass_head, theme_attr, portal_glass_css
+# AI-functions: js_num, style_var, style_vars, vendor_snapshot, style_health, style_tokens, glass_look, glass_css_of, glass_css, roles_css, glass_head, theme_attr, portal_glass_css
 
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import math
 import re
@@ -88,16 +89,64 @@ def _table(data: Any, *path: str) -> Json:
 
 
 _VENDOR: list[Json] = []
+_HEALTH: list[Optional[Json]] = []
+_PRELUDE = "const MIOS_VENDOR_STYLE = "
+
+
+def vendor_snapshot(bundle: Optional[str] = None) -> Json:
+    """The vendor [theme.portal_style] table as of the bundle build (home.js MIOS_VENDOR_STYLE, written by bundle.ts
+    from usr/share/mios/mios.toml); {} when the bundle or the line is missing or unreadable."""
+    if bundle is None:
+        from mios_pipe.routing import portal_home
+        bundle = portal_home.BUNDLE
+    try:
+        with open(bundle, encoding="utf-8") as fh:
+            for _n, line in zip(range(8), fh):
+                if line.startswith(_PRELUDE) and line.rstrip().endswith(";"):
+                    data = json.loads(line[len(_PRELUDE):].rstrip()[:-1])
+                    return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        logging.getLogger("mios-agent-pipe").warning("portal: no build-time style snapshot in %s", bundle, exc_info=True)
+    return {}
+
+
+def _fill(live: Json, snapshot: Json) -> tuple[Json, list[str]]:
+    """The live vendor table with every key it lacks (or holds in a form the page cannot take) filled from the snapshot,
+    in the snapshot's order, then the live table's own extra keys; and the names of the keys filled."""
+    ok = {k: v for k, v in live.items() if _valid(k, v, v)}
+    out = {k: ok.get(k, v) for k, v in snapshot.items()}
+    out.update((k, v) for k, v in ok.items() if k not in out)
+    return out, [k for k in snapshot if k not in ok]
 
 
 def _vendor_style() -> Json:
     if not _VENDOR:
         import mios_toml
         try:
-            _VENDOR.append(_table(mios_toml.load_vendor(), "theme", "portal_style"))
-        except Exception:  # noqa: BLE001 -- no vendor file: no tokens, never a crash
-            return {}
+            live = _table(mios_toml.load_vendor(), "theme", "portal_style")
+        except Exception:  # noqa: BLE001 -- no vendor file: the snapshot alone, never a crash
+            live = {}
+        out, missing = _fill(live, vendor_snapshot())
+        health = None
+        if missing:
+            try:
+                path = mios_toml._tier_dirs()[0]
+            except Exception:  # noqa: BLE001
+                path = "/usr/share/mios/mios.toml"
+            health = {"file": path, "missing": missing}
+            logging.getLogger("mios-agent-pipe").warning(
+                "portal: %s lacks [theme.portal_style] keys %s (older than this Portal); using the build-time values",
+                path, ", ".join(missing))
+        _HEALTH[:] = [health]
+        _VENDOR.append(out)
     return _VENDOR[0]
+
+
+def style_health() -> Optional[Json]:
+    """{file, missing} when the installed vendor mios.toml lacks [theme.portal_style] keys the Portal was built with
+    (they are filled from the snapshot), else None."""
+    _vendor_style()
+    return _HEALTH[0] if _HEALTH else None
 
 
 def style_tokens(merged: Json, vendor: Optional[Json] = None) -> Json:

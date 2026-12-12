@@ -277,11 +277,13 @@ def glass_tokens(merged: Json) -> Json:
 
 def boot_payload(home: Json, user: str, host: str, merged: Optional[Json] = None) -> Json:
     """What the shell renders before the first facts: title, user, host, navigation, pins, breakpoint, cadence, theme,
-    glass and the [theme.portal_style] tokens (portal_glass.style_tokens)."""
+    glass and the [theme.portal_style] tokens (portal_glass.style_tokens); style_stale ({file, missing}) when the installed
+    vendor mios.toml lacks keys the Portal was built with (portal_glass.style_health: the Overview names them)."""
     return {"title": home["title"], "user": user, "host": host, "nav": home["nav"], "pins": home["pins"],
             "phone_max_px": home["phone_max_px"], "refresh_s": home["refresh_s"],
             "mode": _text(_table(merged or {}, "theme").get("mode"), 8), "glass": glass_tokens(merged or {}),
-            "style": portal_glass.style_tokens(merged or {})}
+            "style": portal_glass.style_tokens(merged or {}),
+            **({"style_stale": stale} if (stale := portal_glass.style_health()) else {})}
 
 
 def plain_list(services: list[Json]) -> str:

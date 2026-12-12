@@ -5179,6 +5179,17 @@ activation_fallback_program = "gtk-launch"
 environment_program = "env"
 terminal_command = ["alacritty", "--title", "{name}", "-e"]
 application_dirs = ["$XDG_DATA_HOME/applications", "~/.local/share/flatpak/exports/share/applications", "/var/lib/flatpak/exports/share/applications", "/usr/local/share/applications", "/usr/share/applications"]
+[desktop.resume]
+enabled = true
+state = "mios/session.json"
+settle_ms = 3000
+refresh_s = 60
+start_delay_ms = 1500
+open_timeout_s = 60
+launch_gap_ms = 300
+desktop_launcher = "/usr/libexec/mios/mios-desktop-launch"
+flatpak = ["flatpak", "run", "{app}"]
+command = ["systemd-run", "--user", "--scope", "--slice=app.slice", "--collect", "--quiet", "--"]
 [desktop.hyprland]
 hardware_profile = "igpu"
 main_modifier = "SUPER"
@@ -10630,6 +10641,22 @@ function styleOf(root         )                    {
   const value = (v         )             => (v && typeof v === "object" && typeof (v                     ).raw === "string"
     ? Number((v                   ).raw.replace(/_/g, "")) : v              );
   return Object.fromEntries(Object.entries(style).map(([k, v]) => [k, Array.isArray(v) ? v.map(value)               : value(v)]));
+}
+
+function styleValid(key        , value                        )          {
+  if (value === undefined || value === null) return false;
+  if (!Array.isArray(value)) return styleVar(key, value) !== null;
+  const suffix = (STYLE_UNITS.find(([s]) => key.endsWith(s)) || [""])[0], stem = key.slice(0, key.length - suffix.length);
+  return value.length > 0 && value.every((v, i) => styleVar(stem + "_" + (i + 1) + suffix, v              ) !== null);
+}
+
+function withVendorStyle(style                   , vendor        )        {
+  const base = vendor || (typeof MIOS_VENDOR_STYLE !== "undefined" ? MIOS_VENDOR_STYLE : undefined) || {};
+  const given = style || {};
+  const out        = {};
+  for (const [k, v] of Object.entries(base)) out[k] = styleValid(k, given[k]) ? given[k] : v;
+  for (const [k, v] of Object.entries(given)) if (!(k in out)) out[k] = v;
+  return out;
 }
 
 function at(style                   , key        )                     {
