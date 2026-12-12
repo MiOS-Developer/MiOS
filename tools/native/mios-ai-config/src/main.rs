@@ -123,23 +123,55 @@ mod runtime {
         Ok(config)
     }
 
-    pub fn validate_models(body: &[u8], model: &str) -> Result<usize, String> {
+    /// agent-pipe's `_model_slug`: case-folded, with `_`/`-`/whitespace runs as one `-`.
+    fn model_slug(name: &str) -> String {
+        name.replace(['_', '-'], " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join("-")
+            .to_lowercase()
+    }
+
+    /// The advertised id the selected model names. An exact id wins. Otherwise
+    /// the agent-pipe alias rule applies: GET /v1/models lists the agent as id
+    /// [owui].model_id ("mios-ai") with display name [ai].agent_model
+    /// ("MiOS AI"), and agent-pipe accepts either, so exactly one row whose id
+    /// or name has the same slug selects that row's id. Anything else, or two
+    /// rows matching, is refused: no substitution.
+    pub fn validate_models(body: &[u8], model: &str) -> Result<(usize, String), String> {
         let value: Value = serde_json::from_slice(body)
             .map_err(|e| format!("/v1/models returned invalid JSON: {e}"))?;
         let rows = value
             .get("data")
             .and_then(Value::as_array)
             .ok_or("/v1/models did not return an OpenAI data array")?;
-        if !rows
-            .iter()
-            .any(|v| v.get("id").and_then(Value::as_str) == Some(model))
-        {
-            return Err(format!("selected model {model:?} is not advertised by MIOS_AI_ENDPOINT ({} model(s)); model substitution refused", rows.len()));
+        let ids = || {
+            rows.iter()
+                .filter_map(|v| v.get("id").and_then(Value::as_str))
+        };
+        if ids().any(|id| id == model) {
+            return Ok((rows.len(), model.to_string()));
         }
-        Ok(rows.len())
+        let wanted = model_slug(model);
+        let mut hits: Vec<&str> = if wanted.is_empty() {
+            Vec::new()
+        } else {
+            rows.iter()
+                .filter_map(|v| {
+                    let id = v.get("id").and_then(Value::as_str)?;
+                    let name = v.get("name").and_then(Value::as_str).unwrap_or_default();
+                    (model_slug(id) == wanted || model_slug(name) == wanted).then_some(id)
+                })
+                .collect()
+        };
+        hits.dedup();
+        match hits.as_slice() {
+            [id] => Ok((rows.len(), (*id).to_string())),
+            _ => Err(format!("selected model {model:?} is not advertised by MIOS_AI_ENDPOINT ({} model(s)); model substitution refused", rows.len())),
+        }
     }
 
-    pub fn probe(endpoint: &str, model: &str) -> Result<usize, String> {
+    pub fn probe(endpoint: &str, model: &str) -> Result<(usize, String), String> {
         validate_models(&request(endpoint, "models", None, 5)?, model)
     }
 
@@ -365,8 +397,25 @@ mod runtime {
         fn refuses_wrong_model_empty_and_malformed_catalogs() -> Result<(), String> {
             assert_eq!(
                 validate_models(br#"{"data":[{"id":"brain"},{"id":"other"}]}"#, "brain")?,
-                2
+                (2, "brain".into())
             );
+            // agent-pipe advertises the agent as id "mios-ai", name "MiOS AI".
+            let agent = br#"{"data":[{"id":"mios-ai","name":"MiOS AI"},{"id":"granite4.1:3b"}]}"#;
+            assert_eq!(validate_models(agent, "MiOS AI")?, (2, "mios-ai".into()));
+            assert_eq!(validate_models(agent, "mios_ai")?, (2, "mios-ai".into()));
+            assert_eq!(
+                validate_models(br#"{"data":[{"id":"mios-ai"}]}"#, "MiOS AI")?,
+                (1, "mios-ai".into())
+            );
+            // Ambiguous or merely similar names are still refused.
+            assert!(validate_models(
+                br#"{"data":[{"id":"mios-ai"},{"id":"mios_ai"}]}"#,
+                "MiOS AI"
+            )
+            .is_err());
+            assert!(validate_models(agent, "MiOS").is_err());
+            assert!(validate_models(agent, "MiOS AI 2").is_err());
+            assert!(validate_models(agent, " ").is_err());
             for body in [
                 br#"{"data":[{"id":"mios-igpu"}]}"#.as_slice(),
                 br#"{"data":[]}"#,
@@ -547,8 +596,8 @@ fn main() -> ExitCode {
             Err(e) => return die(&e),
         };
         if mode == "--probe" || mode == "--probe-inference" {
-            let count = match runtime::probe(&endpoint, &model) {
-                Ok(count) => count,
+            let (count, model) = match runtime::probe(&endpoint, &model) {
+                Ok(found) => found,
                 Err(e) => return die(&e),
             };
             if mode == "--probe-inference" {
