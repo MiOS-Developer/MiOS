@@ -1533,6 +1533,50 @@ mod xbox_gip_rule_tests {
         let (_, attempts) = sys.settle("bind", 8);
         assert_eq!(attempts, 1);
     }
+
+    #[test]
+    fn a_coldplug_or_change_event_hands_over_a_pad_xpad_already_holds() {
+        // udev's coldplug (`udevadm trigger --action=add`) and an operator's `udevadm trigger --action=change` replay
+        // an interface xpad bound before the rule could run (or before xone was installed) as add/change carrying
+        // DRIVER=xpad; no "bind" event ever comes for it, so a bind-only rule leaves the pad on xpad until a replug.
+        for action in ["add", "change"] {
+            let sys = Sysfs::new(true, true);
+            let (ran, _, writes) = sys.deliver(action, "xpad");
+            assert!(
+                ran,
+                "{action} of an xpad-held GIP interface runs the handover"
+            );
+            assert!(
+                writes.unbind_xpad && writes.bind_xone,
+                "{action}: {writes:?}"
+            );
+            assert_eq!(sys.driver().as_deref(), Some("xone-wired"), "{action}");
+            // A refused replay still ends after the fallback's own bind event.
+            let sys = Sysfs::new(true, false);
+            let (events, attempts) = sys.settle(action, 8);
+            assert_eq!((events, attempts), (2, 1), "{action}");
+            assert!(sys.markers().is_empty());
+        }
+        // A real hotplug's add carries no DRIVER yet: nothing to do until xpad's bind event.
+        let sys = Sysfs::new(true, true);
+        sys.set_driver(None);
+        let (ran, _, writes) = sys.deliver("add", "");
+        assert!(!ran && writes == Writes::default());
+    }
+
+    #[test]
+    fn an_event_whose_driver_is_no_longer_xpad_changes_nothing() {
+        // On a hotplug udev may resolve DRIVER for the add event from sysfs once xpad has bound, so the add and the
+        // following bind event both match. The first one hands over; the second (stale: DRIVER=xpad in its uevent, the
+        // interface is xone-wired's now) must not unbind, bind or fall back again.
+        let sys = Sysfs::new(true, true);
+        let (_, _, first) = sys.deliver("add", "xpad");
+        assert!(first.bind_xone);
+        let (_, _, stale) = sys.deliver("bind", "xpad");
+        assert_eq!(stale, Writes::default(), "stale event acted: {stale:?}");
+        assert_eq!(sys.driver().as_deref(), Some("xone-wired"));
+        assert!(sys.markers().is_empty());
+    }
 }
 
 #[cfg(test)]
