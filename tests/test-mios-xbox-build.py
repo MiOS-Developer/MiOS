@@ -155,6 +155,7 @@ def fake_inputs(tmp: str, doc) -> dict:
     import _mios_xbox_fixtures as FX   # tests/ is on sys.path (above)
     inputs["identity"] = FX.cursor_archive_inputs(os.path.join(tmp, "identity"), doc)   # xbox-bm-39
     inputs["shell"] = FX.shell_inputs(os.path.join(tmp, "shell"))                       # xbox-bm-39: oh-my-posh + fastfetch
+    inputs["portal_pack_dir"] = FX.portal_pack_inputs(tmp)   # [windows.xbox.portal_home]: mios-portal-winpack output
     return inputs
 
 

@@ -443,8 +443,9 @@ pub fn spawn(p: InputParams, rx: Receiver<Cmd>) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name("mios-rdp-input".into())
         .spawn(move || {
-            if let Err(e) = run(p, rx) {
-                warn!("input thread ended: {e:#}");
+            // The desktop starts with the first connection and may end between two of them.
+            while let Err(e) = run(&p, &rx) {
+                warn!("input: the desktop went away: {e:#}");
             }
         })
         .expect("spawn input thread")
@@ -477,8 +478,18 @@ fn now_ms(t0: Instant) -> u32 {
     t0.elapsed().as_millis() as u32
 }
 
-fn run(p: InputParams, rx: Receiver<Cmd>) -> Result<()> {
-    let conn = Connection::connect_to_env().context("connect to the Wayland session")?;
+/// The desktop's display, as soon as there is one.
+pub fn desktop_connection() -> Connection {
+    loop {
+        match Connection::connect_to_env() {
+            Ok(c) => return c,
+            Err(_) => std::thread::sleep(Duration::from_millis(500)),
+        }
+    }
+}
+
+fn run(p: &InputParams, rx: &Receiver<Cmd>) -> Result<()> {
+    let conn = desktop_connection();
     let (globals, mut queue): (_, EventQueue<WlState>) = registry_queue_init(&conn).context("registry")?;
     let qh = queue.handle();
     let mut st = WlState { outputs: Vec::new() };
@@ -749,7 +760,10 @@ fn run(p: InputParams, rx: Receiver<Cmd>) -> Result<()> {
                 }
             }
         }
-        let _ = conn.flush();
+        match conn.flush() {
+            Err(wayland_client::backend::WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            r => r?,
+        }
     }
     let _ = conn.flush();
     Ok(())
