@@ -3,7 +3,7 @@
   "total_files_scanned": 4510,
   "total_metadata_entries": 3835,
   "total_hints": 3827,
-  "total_functions_indexed": 3197,
+  "total_functions_indexed": 3193,
   "total_related_links": 8367,
   "entries": [
     {
@@ -6251,6 +6251,20 @@
       "hint": "miosd shaderglass zip: a minimal, bounded ZIP reader (central directory, stored and deflate members, CRC-32 checked) for the ShaderGlass release archive; only named root members are ever read.",
       "related": [
         "src/mios-rs/miosd/src/shaderglass/release.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/shell_watchdog.rs",
+      "hint": "`miosd shell-watchdog serve`: restarts the desktop shell (mios-shell.service, Quickshell) when its event loop hangs. The shell owns org.freedesktop.Notifications, so a GetServerInformation call that times out [desktop.shell_watchdog].failures times in a row means the HUD is frozen while the compositor still runs. Settings come from mios.toml.",
+      "related": [
+        "usr/share/mios/mios.toml [desktop.shell_watchdog]",
+        "usr/lib/systemd/user/mios-shell-watchdog.service",
+        "usr/lib/systemd/user/mios-shell.service",
+        "usr/share/mios/quickshell/Config.qml"
       ],
       "functions": [],
       "doc": null,
@@ -34798,25 +34812,6 @@
         "do_list",
         "do_kill",
         "main"
-      ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "usr/libexec/mios/mios-shell-watchdog",
-      "hint": "Restarts the desktop shell (mios-shell.service, Quickshell) when its event loop hangs: the shell owns org.freedesktop.Notifications, so a GetServerInformation call that times out [desktop.shell_watchdog].failures times in a row means the HUD is frozen while the compositor still runs. Settings come from mios.toml.",
-      "related": [
-        "usr/share/mios/mios.toml [desktop.shell_watchdog]",
-        "usr/lib/systemd/user/mios-shell-watchdog.service",
-        "usr/lib/systemd/user/mios-shell.service",
-        "usr/share/mios/quickshell/Config.qml"
-      ],
-      "functions": [
-        "_get",
-        "_probe",
-        "_shell_pid",
-        "_owner_pid"
       ],
       "doc": null,
       "comment_style": "hash",
