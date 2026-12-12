@@ -24841,6 +24841,7 @@ unit = [
     "tests/test-hyprbars-overlay.py",
     "tests/test-hypr3d-enter-morph-scale.py",
     "tests/test-hypr3d-glass-snapshot-scope.py",
+    "tests/test-portal-login-session.py",
     "tests/test-photoshoot-probe.py",
     "tests/test-photoshoot-empirical-audit.py",
     "tests/test-hypr3d-spatial.py",
