@@ -560,11 +560,19 @@ class Miosd(unittest.TestCase):
         r = self.sg(*args, "--force")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(os.path.isdir(dest + ".prev"))
-        # The stage is re-verified by the root step: a file changed after staging is refused.
-        stages = sorted(os.path.join(self.t, "work", "stage", s, "tree") for s in os.listdir(os.path.join(self.t, "work", "stage")))
-        with open(os.path.join(stages[-1], "WineCap.dll"), "ab") as f:
+        stage_root = os.path.join(self.t, "work", "stage")
+        self.assertEqual(os.listdir(stage_root), [], "an installed run leaves no clone, zip or tree behind")
+        # A stage kept for the root step holds the tree only, which the root step re-verifies: a file changed
+        # after staging is refused.
+        r = self.sg(*args, "--force", "--stage-only")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        runs = os.listdir(stage_root)
+        self.assertEqual(len(runs), 1, runs)
+        self.assertEqual(os.listdir(os.path.join(stage_root, runs[0])), ["tree"])
+        stage = os.path.join(stage_root, runs[0], "tree")
+        with open(os.path.join(stage, "WineCap.dll"), "ab") as f:
             f.write(b"tampered")
-        r = self.sg("install", "--from-stage", stages[-1], "--dest", dest)
+        r = self.sg("install", "--from-stage", stage, "--dest", dest)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("INTEGRITY", r.stderr)
         self.assertEqual(read_bytes(os.path.join(dest, "WineCap.dll")), fake_winecap(), "installed tree untouched")
@@ -708,6 +716,8 @@ class Miosd(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("ELF", r.stderr)
         self.assertFalse(os.path.exists(dest))
+        self.assertEqual(os.listdir(os.path.join(self.t, "work", "stage")), [], "refused runs leave nothing behind")
+        self.assertTrue(os.path.isfile(z), "an --archive the operator supplied is never removed")
 
     def test_picker_answers_its_one_shot_request_then_hands_over_to_the_stock_picker(self) -> None:
         picks = os.path.join(self.t, "run", "mios", "shaderglass", "picks")

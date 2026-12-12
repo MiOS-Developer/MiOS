@@ -637,8 +637,6 @@ fn write_file(path: &Path, data: &[u8], mode: u32) -> Result<(), String> {
 
 /// Resolve, verify and stage (and install when possible). Returns a human summary.
 pub fn install(cfg: &Config, o: &Opts) -> Result<String, String> {
-    let channel = o.channel.clone().unwrap_or_else(|| cfg.channel.clone());
-    let repo = github_repo(&cfg.source_repository)?;
     // Updates go to update_dir: the image's install_dir is read-only on a deployed (bootc) host.
     let dest = o.dest.clone().unwrap_or_else(|| cfg.update_dir.clone());
     if !o.stage_only && !o.dry_run {
@@ -646,12 +644,48 @@ pub fn install(cfg: &Config, o: &Opts) -> Result<String, String> {
     }
     let base = work_base(cfg);
     let work = work_dir(&base)?;
+    let out = install_run(cfg, o, &dest, &base, &work);
+    // The run directory holds the clone (hundreds of MB), the zip and the tree: only a staged tree that a root
+    // step (or --stage-only) still needs survives the run.
+    match &out {
+        Ok((_, true)) => prune_run_dir(&work),
+        _ => {
+            let _ = std::fs::remove_dir_all(&work);
+        }
+    }
+    out.map(|(msg, _)| msg)
+}
+
+/// Everything in a run directory but its `tree`.
+fn prune_run_dir(work: &Path) {
+    for e in std::fs::read_dir(work).into_iter().flatten().flatten() {
+        if e.file_name() == "tree" {
+            continue;
+        }
+        let p = e.path();
+        let _ = match e.file_type() {
+            Ok(t) if t.is_dir() => std::fs::remove_dir_all(&p),
+            _ => std::fs::remove_file(&p),
+        };
+    }
+}
+
+/// `install` in its run directory `work`: the message, and whether the staged tree must outlive the run.
+fn install_run(
+    cfg: &Config,
+    o: &Opts,
+    dest: &Path,
+    base: &Path,
+    work: &Path,
+) -> Result<(String, bool), String> {
+    let channel = o.channel.clone().unwrap_or_else(|| cfg.channel.clone());
+    let repo = github_repo(&cfg.source_repository)?;
     let releases = match &o.releases_json {
         Some(p) => {
             serde_json::from_slice(&std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?)
                 .map_err(|e| format!("{}: {e}", p.display()))?
         }
-        None => fetch_releases(cfg, &work)?,
+        None => fetch_releases(cfg, work)?,
     };
     let rel = select(&releases, &channel, &cfg.asset_pattern, &repo)?;
     let source = winecap_source(cfg);
@@ -676,10 +710,13 @@ pub fn install(cfg: &Config, o: &Opts) -> Result<String, String> {
                 && i.pointer("/winecap/source").and_then(Json::as_str) == Some(source.as_str())
                 && i.pointer("/winecap/patches") == Some(&Json::Array(patches.clone()));
             if same {
-                return Ok(format!(
-                    "ShaderGlass {} is already installed at {} (use --force to reinstall)",
-                    rel.tag,
-                    dir.display()
+                return Ok((
+                    format!(
+                        "ShaderGlass {} is already installed at {} (use --force to reinstall)",
+                        rel.tag,
+                        dir.display()
+                    ),
+                    false,
                 ));
             }
         }
@@ -687,8 +724,8 @@ pub fn install(cfg: &Config, o: &Opts) -> Result<String, String> {
     eprintln!("[miosd shaderglass] resolved {repo} {} ({}, published {}, channel {channel:?}): {} sha256 {}", rel.tag,
         if rel.prerelease { "pre-release" } else { "release" }, rel.published_at, rel.asset.name, rel.asset.sha256);
     if o.dry_run {
-        return Ok(serde_json::to_string_pretty(&json!({"release": rel.to_json(), "winecap": source.as_str(), "patches": patches, "dest": dest}))
-            .unwrap_or_default());
+        return Ok((serde_json::to_string_pretty(&json!({"release": rel.to_json(), "winecap": source.as_str(), "patches": patches, "dest": dest}))
+            .unwrap_or_default(), false));
     }
     let archive = match &o.archive {
         Some(p) => p.clone(),
@@ -723,7 +760,7 @@ pub fn install(cfg: &Config, o: &Opts) -> Result<String, String> {
             vec![format!("prebuilt in {}", rel.asset.name)],
         ),
         _ => {
-            let (d, c, t) = build_winecap(cfg, &rel.tag, &base, &work)?;
+            let (d, c, t) = build_winecap(cfg, &rel.tag, base, work)?;
             (d, json!(c), t)
         }
     };
@@ -746,10 +783,9 @@ pub fn install(cfg: &Config, o: &Opts) -> Result<String, String> {
         0o644,
     )?;
     if o.stage_only {
-        return Ok(format!(
-            "ShaderGlass {} staged at {}",
-            rel.tag,
-            tree.display()
+        return Ok((
+            format!("ShaderGlass {} staged at {}", rel.tag, tree.display()),
+            true,
         ));
     }
     let parent = dest.parent().ok_or("install_dir has no parent")?;
@@ -758,14 +794,17 @@ pub fn install(cfg: &Config, o: &Opts) -> Result<String, String> {
         let exe = std::env::current_exe()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|_| "miosd".into());
-        return Ok(format!(
-            "ShaderGlass {} verified and staged at {}.\nInstall it (root, no network): {}",
-            rel.tag,
-            tree.display(),
-            root_step(&exe, &tree, &dest, &cfg.update_dir)
+        return Ok((
+            format!(
+                "ShaderGlass {} verified and staged at {}.\nInstall it (root, no network): {}",
+                rel.tag,
+                tree.display(),
+                root_step(&exe, &tree, dest, &cfg.update_dir)
+            ),
+            true,
         ));
     }
-    install_stage(&tree, &dest)
+    Ok((install_stage(&tree, dest)?, false))
 }
 
 /// The root step `install` prints when it cannot write the destination's parent: the same destination, so a
@@ -1471,6 +1510,32 @@ mod tests {
             .is_ok()
         );
         assert!(refuse_read_only(&d.path().join("sg"), read_only_fs).is_ok());
+    }
+
+    #[test]
+    fn a_kept_stage_keeps_only_its_tree() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let work = d.path().join("run-1-2");
+        let pack = work.join("src/.git/objects/pack");
+        std::fs::create_dir_all(&pack).unwrap();
+        std::fs::write(pack.join("pack-1.pack"), b"x").unwrap();
+        std::fs::set_permissions(
+            pack.join("pack-1.pack"),
+            std::fs::Permissions::from_mode(0o444),
+        )
+        .unwrap();
+        std::fs::create_dir_all(work.join("tree")).unwrap();
+        std::fs::write(work.join("tree/INSTALLED.json"), b"{}").unwrap();
+        std::fs::write(work.join("ShaderGlass-9.9.9-win-x64.zip"), b"zip").unwrap();
+        std::fs::write(work.join("releases.json"), b"[]").unwrap();
+        prune_run_dir(&work);
+        let left: Vec<_> = std::fs::read_dir(&work)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["tree"], "the clone and the zip are gone");
+        assert!(work.join("tree/INSTALLED.json").exists());
     }
 
     #[test]
