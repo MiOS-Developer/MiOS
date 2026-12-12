@@ -85,6 +85,22 @@ goes to rest mode; when the orange LED stops blinking, press power.
 5. Reboot. Stage-1 starts the SSD. If the SSD root is missing, it starts the
    stick's rescue root instead.
 
+### Installing from another machine (no network on the PS5 yet)
+
+With a stick that has no rescue root (`make-stick --rescue none`), install
+the SSD from the build host instead:
+
+1. Fit the SSD in the PS5 and format it in PS5 OS (step 1 above). Power off
+   fully and take the SSD out.
+2. Put it in a USB NVMe enclosure on the build host. With
+   `MIOS_PS5_M2_DISK=/dev/sdX`, run `sudo mios-ps5 m2-init`, then
+   `sudo mios-ps5 m2-install containers-storage:localhost/mios-ps5:latest
+   --target-imgref <registry ref>` with the stick plugged in too. No stock
+   kernel looks for a GPT at LBA 65537, so m2-install reads m2-init's table
+   and installs through a loop device at partition 1's offset.
+3. Put the SSD back in the PS5 and boot PS5 OS once (step 3 above), then send
+   the loader with the stick in.
+
 ## Hotspot and tailnet
 
 The PS5 joins a Windows Mobile Hotspot (WPA2) over Wi-Fi, then the tailnet.

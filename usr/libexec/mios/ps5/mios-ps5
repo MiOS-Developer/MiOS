@@ -760,6 +760,36 @@ m2_init() {
     log "(if it does, do not format). Then boot the stick again and run: mios-ps5 m2-install"
 }
 
+# Partition 1 of the M.2 disk as a block device, in $p. On the PS5 the
+# patched kernel parses m2-init's table (nvme0n1p1). On another machine
+# (the SSD in a USB enclosure, MIOS_PS5_M2_DISK=/dev/sdX) no stock kernel
+# looks for a GPT at LBA 65537, so the partition is read from the table
+# m2-init wrote and attached as a loop device ($M2_LOOP).
+M2_LOOP=""
+m2_partition() {
+    p="$(part "$M2_DISK" 1)"
+    if [ -b "$p" ] && grep -qx "PARTNAME=$ROOT_LABEL" "/sys/class/block/${p#/dev/}/uevent" 2>/dev/null; then
+        return 0
+    fi
+    m2_check_disk
+    local hdr ent start end name
+    hdr="$(dd if="$M2_DISK" bs=512 skip=$((MBR_LBA + 1)) count=1 status=none | od -An -tx1 -v | tr -d ' \n')"
+    [ "${hdr:0:16}" = 4546492050415254 ] || die "no m2-init table at LBA $((MBR_LBA + 1)) of $M2_DISK. Run: mios-ps5 m2-init"
+    ent="$(dd if="$M2_DISK" bs=512 skip=$((MBR_LBA + 2)) count=1 status=none | od -An -tx1 -v | tr -d ' \n')"
+    leval() { local h="$1" r="" i; for ((i = ${#h} - 2; i >= 0; i -= 2)); do r+="${h:i:2}"; done; echo $((16#$r)); }
+    start="$(leval "${ent:64:16}")" end="$(leval "${ent:80:16}")"
+    local i c; name=""
+    for ((i = 112; i < 256; i += 4)); do
+        c="${ent:i:2}"; [ "$c" = 00 ] && break
+        name+="$(printf "\\x$c")"
+    done
+    [ "$name" = "$ROOT_LABEL" ] || die "partition 1 of $M2_DISK is named '$name', not $ROOT_LABEL. Run: mios-ps5 m2-init"
+    M2_LOOP="$(losetup -f --show -o $((start * 512)) --sizelimit $(((end - start + 1) * 512)) "$M2_DISK")" ||
+        die "cannot attach partition 1 of $M2_DISK"
+    p="$M2_LOOP"
+    log "partition 1 of $M2_DISK (LBA $start..$end) is $p"
+}
+
 # The image to install when none is named: the staged oci-archive, else the
 # image this system follows.
 default_imgref() {
@@ -786,10 +816,7 @@ m2_install() {
         shift
     done
     need_root
-    p="$(part "$M2_DISK" 1)"
-    [ -b "$p" ] || die "no $p. Run: mios-ps5 m2-init"
-    grep -qx "PARTNAME=$ROOT_LABEL" "/sys/class/block/${p#/dev/}/uevent" 2>/dev/null ||
-        die "$p is not the partition m2-init makes. Run: mios-ps5 m2-init"
+    m2_partition
     findmnt -rn -S "$p" >/dev/null && die "$p is mounted"
     ref="${ref:-$(default_imgref)}"
     imgrefs "$ref" "$tgt"
@@ -798,7 +825,7 @@ m2_install() {
 
     t="$(mktemp -d)"
     # shellcheck disable=SC2064 # expand now
-    trap "umount '$t/root' '$t/fat' 2>/dev/null; rmdir '$t/root' '$t/fat' '$t'" EXIT
+    trap "umount '$t/root' '$t/fat' 2>/dev/null; rmdir '$t/root' '$t/fat' '$t'; [ -z '$M2_LOOP' ] || losetup -d '$M2_LOOP'" EXIT
     mkdir -p "$t/root" "$t/fat"
     mkfs.ext4 -q -F -L "$ROOT_LABEL" -O "$(cfg mkfs_ext4_features verity)" "$p"
     mount "$p" "$t/root"
