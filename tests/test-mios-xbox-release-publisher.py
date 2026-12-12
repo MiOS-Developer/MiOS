@@ -1,4 +1,5 @@
-"""Pin the public Xbox release publisher and fail closed on missing or altered DER."""
+"""Pin the public Xbox release publisher, fail closed on missing or altered DER, and render its Root import only
+when [windows.xbox.release_signing].trust_root is true."""
 import base64
 import hashlib
 from pathlib import Path
@@ -25,17 +26,62 @@ class ReleasePublisherTests(unittest.TestCase):
         self.assertIn("1.3.6.1.5.5.7.3.3", block)
         self.assertIn("if (-not $ReleasePublisherReady) { throw", block)
 
-    def test_real_setup_keeps_probe_first_and_trust_before_installers(self):
+    def _setup(self, trust_root):
         fixtures = runpy.run_path(str(ROOT / "tests/test-mios-xbox-build.py"))
         _, doc = fixtures["Fixture"].get()
+        if trust_root is not None:
+            doc["spec"]["release_signing"]["trust_root"] = trust_root
         with TemporaryDirectory() as root:
             inputs = fixtures["fake_inputs"](root, doc)
-            script = answer.render_setup_script(doc, inputs, str(ROOT))
+            return answer.render_setup_script(doc, inputs, str(ROOT))
+
+    def test_vendor_default_is_off(self):
+        fixtures = runpy.run_path(str(ROOT / "tests/test-mios-xbox-build.py"))
+        _, doc = fixtures["Fixture"].get()
+        self.assertIs(doc["spec"]["release_signing"]["trust_root"], False)
+
+    def test_trust_root_false_renders_no_step_and_installers_stand_alone(self):
+        script = self._setup(False)
+        steps = re.findall(r"Invoke-MiOS(?:Guest)?Step '([^']+)'", script)
+        self.assertEqual(steps[0], "environment_probe")
+        self.assertNotIn("release_publisher_trust", steps)
+        for absent in ("ReleasePublisherReady", "FromBase64String", "'Root', 'LocalMachine'", answer.RELEASE_CERT_THUMBPRINT):
+            self.assertNotIn(absent, script)
+        self.assertIn("Invoke-MiOSGuestStep 'virtio_win_guest_tools'", script)
+
+    def test_trust_root_false_never_reads_the_certificate(self):
+        fixtures = runpy.run_path(str(ROOT / "tests/test-mios-xbox-build.py"))
+        _, doc = fixtures["Fixture"].get()
+        doc["spec"]["release_signing"]["trust_root"] = False
+        with TemporaryDirectory() as root:
+            inputs = fixtures["fake_inputs"](root, doc)
+            original = answer.release_publisher_trust
+            answer.release_publisher_trust = lambda *_: self.fail("certificate read while trust_root is false")
+            try:
+                answer.render_setup_script(doc, inputs, str(ROOT))
+            finally:
+                answer.release_publisher_trust = original
+
+    def test_trust_root_true_keeps_probe_first_and_trust_before_installers(self):
+        script = self._setup(True)
         steps = re.findall(r"Invoke-MiOS(?:Guest)?Step '([^']+)'", script)
         self.assertEqual(steps[0], "environment_probe")
         self.assertEqual(steps[1], "release_publisher_trust")
+        self.assertIn(answer.RELEASE_CERT_THUMBPRINT, script)
+        self.assertIn("$publisher.HasPrivateKey", script)
         self.assertLess(script.index("if (-not $ReleasePublisherReady) { throw"),
                         script.index("Invoke-MiOSGuestStep 'virtio_win_guest_tools'"))
+
+    def test_trust_root_must_be_a_bool(self):
+        for bad in ("false", 0, None):
+            with self.subTest(value=bad):
+                fixtures = runpy.run_path(str(ROOT / "tests/test-mios-xbox-build.py"))
+                _, doc = fixtures["Fixture"].get()
+                doc["spec"]["release_signing"]["trust_root"] = bad
+                with TemporaryDirectory() as root:
+                    inputs = fixtures["fake_inputs"](root, doc)
+                    with self.assertRaisesRegex(answer.PayloadError, "release_signing.trust_root"):
+                        answer.render_setup_script(doc, inputs, str(ROOT))
 
     def test_missing_certificate_fails(self):
         with TemporaryDirectory() as root, self.assertRaisesRegex(answer.PayloadError, "certificate missing"):

@@ -643,6 +643,15 @@ RELEASE_CERT_SHA256 = "5cda2fa60260fec3d10c4c6871bfb83b089c14dcf3cf2067cdc00e9db
 RELEASE_CERT_THUMBPRINT = "5C9B587A51195A7F69571E28ADECE704B29FCB25"
 
 
+def release_trust_root(x: Dict[str, Any]) -> bool:
+    """[windows.xbox.release_signing].trust_root: only an explicit true renders the Root-store import step; false
+    renders nothing for it, so neither the certificate nor any installer depends on it."""
+    v = _req(x, "release_signing.trust_root")
+    if not isinstance(v, bool):
+        raise PayloadError("windows.xbox.release_signing.trust_root: must be true or false")
+    return v
+
+
 def release_publisher_trust(tree_root: str) -> List[str]:
     """Embed only the pinned public code-signing leaf in the common SYSTEM stage."""
     try:
@@ -746,7 +755,7 @@ def render_setup_script(doc: Dict[str, Any], inputs: Dict[str, Any], tree_root: 
         f"    [IO.File]::WriteAllText({_ps(x['devices']['record'])}, ($rec | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))",
         "    Write-MiOSLog ('devices: ' + (@($MiOSDevices.Keys | ForEach-Object { '{0}={1}' -f $_, $(if ($MiOSDevices[$_].present) { 'present' } else { 'absent' }) }) -join ', ') + \"; HypervisorPresent=$hv (fact only)\")",
         "}",
-        *release_publisher_trust(tree_root),
+        *(release_publisher_trust(tree_root) if release_trust_root(x) else []),
         # -- guest tools: one verified MSI each (fix-a 9), each gated on its device (xbox-bm-01) --------------------
         f"Invoke-MiOSGuestStep 'virtio_win_guest_tools' {_ps(need['virtio_win_guest_tools'])} {{",
         f"    $f = Join-Path $Inst {_ps(names['virtio_guest_tools'])}",
