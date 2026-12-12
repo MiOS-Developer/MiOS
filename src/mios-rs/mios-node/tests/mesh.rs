@@ -193,7 +193,6 @@ mod parity_stubs_test {
 
     #[test]
     fn test_parity_watchdog_timeout_stubs() {
-        // Parity twin: usr/libexec/mios/node/watchdog.py (set_timeout, get_timeout)
         let mut mock = MockWatchdogDriver::new(true, 30);
         assert_eq!(mock.get_timeout().unwrap(), 30);
         assert_eq!(mock.set_timeout(45).unwrap(), 45);

@@ -1,5 +1,5 @@
 // AI-hint: mios-node device layer: GPIO/I2C hardware abstraction with allowlists, capability advertising in Announce frames, and the /dev/watchdog integration (task_338).
-// AI-related: src/mios-rs/mios-node/src/wire.rs, usr/libexec/mios/node/capabilities.py, tests/test-node.py, src/mios-rs/mios-node/src/exec.rs, usr/libexec/mios/node/hardware.py, usr/libexec/mios/node/wasm_sandbox.py, src/mios-rs/mios-node/src/node.rs, usr/libexec/mios/node/watchdog.py
+// AI-related: src/mios-rs/mios-node/src/wire.rs, usr/libexec/mios/node/capabilities.py, tests/test-node.py, src/mios-rs/mios-node/src/exec.rs, usr/libexec/mios/node/hardware.py, usr/libexec/mios/node/wasm_sandbox.py, src/mios-rs/mios-node/src/node.rs
 
 pub mod capabilities {
     //! MiOS Edge Node Capability Advertising & Telemetry Engine
@@ -763,10 +763,8 @@ pub mod watchdog {
         fn arm(&mut self) -> Result<(), String>;
         fn ping(&mut self) -> Result<(), String>;
         /// Sets watchdog timeout in seconds.
-        /// Parity twin: usr/libexec/mios/node/watchdog.py (set_timeout)
         fn set_timeout(&mut self, timeout_secs: u32) -> Result<u32, String>;
         /// Gets watchdog timeout in seconds.
-        /// Parity twin: usr/libexec/mios/node/watchdog.py (get_timeout)
         fn get_timeout(&self) -> Result<u32, String>;
         fn disarm_and_close(&mut self) -> Result<(), String>;
         fn is_hardware_present(&self) -> bool;
@@ -822,13 +820,11 @@ pub mod watchdog {
             }
         }
 
-        /// Parity twin: usr/libexec/mios/node/watchdog.py (set_timeout)
         fn set_timeout(&mut self, timeout_secs: u32) -> Result<u32, String> {
             self.timeout_secs = timeout_secs;
             Ok(self.timeout_secs)
         }
 
-        /// Parity twin: usr/libexec/mios/node/watchdog.py (get_timeout)
         fn get_timeout(&self) -> Result<u32, String> {
             Ok(self.timeout_secs)
         }
@@ -901,13 +897,11 @@ pub mod watchdog {
             Ok(())
         }
 
-        /// Parity twin: usr/libexec/mios/node/watchdog.py (set_timeout)
         fn set_timeout(&mut self, timeout_secs: u32) -> Result<u32, String> {
             self.timeout_secs = timeout_secs;
             Ok(self.timeout_secs)
         }
 
-        /// Parity twin: usr/libexec/mios/node/watchdog.py (get_timeout)
         fn get_timeout(&self) -> Result<u32, String> {
             Ok(self.timeout_secs)
         }

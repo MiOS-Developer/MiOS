@@ -277,7 +277,9 @@
         "pg_primary",
         "span_id_var"
       ],
-      "public_symbols": []
+      "public_symbols": [
+        "tool_call_sql"
+      ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/federation/a2a.py": {
       "configure_kwargs": [
@@ -1197,10 +1199,21 @@
         "app_config",
         "desktop_html",
         "embedded",
+        "message_html",
         "osk_js",
         "picker_html",
         "picker_rows",
         "stream_src"
+      ]
+    },
+    "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_assets.py": {
+      "configure_kwargs": [],
+      "public_symbols": [
+        "icon_svg",
+        "manifest",
+        "manifest_json",
+        "offline_html",
+        "pwa_head"
       ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_edge.py": {
@@ -1227,10 +1240,12 @@
         "js_num",
         "off",
         "roles_css",
+        "style_health",
         "style_tokens",
         "style_var",
         "style_vars",
-        "theme_attr"
+        "theme_attr",
+        "vendor_snapshot"
       ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_guacamole.py": {
@@ -1258,6 +1273,7 @@
         "home_config",
         "home_enabled",
         "host_index",
+        "mesh_limits",
         "mesh_suffixes",
         "nanokvm_desktops",
         "nanokvm_devices",
