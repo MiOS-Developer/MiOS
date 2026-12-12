@@ -180,6 +180,22 @@ RID500_NAMES = ("administrator",)
 WORKER_CREDENTIAL_SOURCES = ("base-answer-file",)
 # References whose target is a credential: must resolve to a non-blank string.
 CREDENTIAL_REFS = ("users.desktop.password_ref", "users.builtin_administrator.password_ref", "users.admin.password_ref")
+# A credential ref naming ONE_OFF_REF gets a random password made for this render only (Kabu, 12 December: images
+# bake no password). Nobody knows it and nothing stores it but the 0600 build spec and the image's own answer file; on
+# the first join the owner types the real password once (owner_password.py) and Windows + AutoLogon take it.
+ONE_OFF_REF = "@one_off"
+ONE_OFF_LENGTH = 24
+
+
+def one_off_password(length: int = ONE_OFF_LENGTH) -> str:
+    """A random password Windows' complexity rule accepts: upper, lower, digit and symbol, from `secrets`."""
+    import secrets  # noqa: PLC0415
+    classes = ("ABCDEFGHJKLMNPQRSTUVWXYZ", "abcdefghijkmnopqrstuvwxyz", "23456789", "-_.:+=@#%")
+    alphabet = "".join(classes)
+    while True:
+        pw = "".join(secrets.choice(alphabet) for _ in range(length))
+        if all(any(c in cls for c in pw) for cls in classes):
+            return pw
 HIVES = ("DEFAULT_USER", "SOFTWARE", "SYSTEM")
 REG_TYPES = ("REG_DWORD", "REG_SZ")
 DEBLOAT_HIVES = {"software": "SOFTWARE", "system": "SYSTEM", "default_user": "DEFAULT_USER"}
@@ -235,6 +251,10 @@ def _walk_refs(node, prefix=""):
 
 def resolve_ref(merged: dict, ref_path: str, target: str, credential: bool = False):
     """Resolve one *_ref; missing or blank target -> SpecError naming both keys."""
+    if target == ONE_OFF_REF:
+        if not credential:
+            raise SpecError(_full(ref_path), f"{ONE_OFF_REF} is only for a password reference")
+        return one_off_password()
     val = _get(merged, target)
     if credential and target in ("identity.admin_password", "identity.user_password") and (
             val is _MISSING or val is None or (isinstance(val, str) and not val.strip())):
@@ -438,6 +458,7 @@ def render(merged: dict, layers: list[str] | None = None) -> dict:
             "autologon": d["autologon"],
             "autologon_persistent": d["autologon_persistent"],
             "logon_count": logon_count,
+            "one_off": d["password_ref"] == ONE_OFF_REF,
         },
         "builtin_administrator": {
             "password": resolved["users.builtin_administrator.password_ref"],
@@ -452,6 +473,7 @@ def render(merged: dict, layers: list[str] | None = None) -> dict:
             "display_name": resolved["users.admin.display_name_ref"],
             "groups": adm.get("groups", ["Administrators", "Remote Desktop Users"]),
             "autologon": bool(adm.get("autologon", False)),
+            "one_off": adm["password_ref"] == ONE_OFF_REF,
         }
     if x["vm"]["worker"]["credential_source"] not in WORKER_CREDENTIAL_SOURCES:
         raise SpecError(_full("vm.worker.credential_source"), f"must be one of {WORKER_CREDENTIAL_SOURCES}")
@@ -1289,11 +1311,17 @@ def _check_accounts(merged: dict, x: dict, resolved: dict) -> int:
     resolver every MiOS image pipeline uses): a separate desktop admin carries the persistent
     AutoLogon; it is never the service account nor the RID-500 Administrator; its password is the
     resolver's. Returns the AutoLogon LogonCount. Errors name keys, never values."""
+    d = x["users"]["desktop"]
+    data = merged
+    if d["password_ref"] == ONE_OFF_REF:
+        # No password in any tier: the resolver still decides the AutoLogon account, its persistence and count, and
+        # its AutoLogon password is this build's one-off (an explicit autounattend password there would differ).
+        data = copy.deepcopy(merged)
+        data.setdefault("identity", {})["default_password"] = resolved["users.desktop.password_ref"]
     try:
-        cred = mios_credentials.resolve(merged)
+        cred = mios_credentials.resolve(data)
     except mios_credentials.CredentialError as exc:
         raise SpecError("identity/autounattend", str(exc)) from None
-    d = x["users"]["desktop"]
     name = str(resolved["users.desktop.name_ref"]).strip()
     svc = str(resolved["users.service_account_ref"]).strip()
     if not name:

@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4511,
-  "total_metadata_entries": 3835,
-  "total_hints": 3827,
-  "total_functions_indexed": 3205,
-  "total_related_links": 8368,
+  "total_files_scanned": 4514,
+  "total_metadata_entries": 3838,
+  "total_hints": 3830,
+  "total_functions_indexed": 3211,
+  "total_related_links": 8383,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -10657,6 +10657,19 @@
         "usr/share/mios/windows/xbox/",
         "automation/21-virt.sh",
         "tests/test-everything-no-pin.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-mios-xbox-owner-password.py",
+      "hint": "Tests for the MiOS-Xbox no-bake join step (owner_password.py) and the probe's handling of one-off build passwords: only the build's own spec signs in, the desktop account is changed before the admin that is signed in, AutoLogon's password follows only when Winlogon signs the desktop account in, the password never appears in argv or output, and success needs a sign-in with the NEW password.",
+      "related": [
+        "usr/libexec/mios/win/xbox/owner_password.py",
+        "usr/libexec/mios/win/xbox/render_spec.py",
+        "usr/libexec/mios/win/xbox/probe.py"
       ],
       "functions": [],
       "doc": null,
@@ -29320,10 +29333,12 @@
     },
     {
       "path": "usr/lib/systemd/user/xdg-desktop-portal-hyprland.service.d/10-mios.conf",
-      "hint": "Keep xdg-desktop-portal-hyprland bound to mios-desktop.target and prevent StartLimitBurst lockout during compositor restarts so OBS and ScreenCast consumers never lose display sources.",
+      "hint": "Keep xdg-desktop-portal-hyprland bound to mios-desktop.target, prevent StartLimitBurst lockout during compositor restarts so OBS and ScreenCast consumers never lose display sources, and render its xdph.conf (the MiOS share picker) from the SSOT before every start.",
       "related": [
         "usr/lib/systemd/user/mios-desktop.target",
-        "etc/xdg/xdg-desktop-portal/portals.conf"
+        "etc/xdg/xdg-desktop-portal/portals.conf",
+        "usr/share/mios/mios.toml [desktop.hyprland.xdph]",
+        "src/mios-rs/miosd/src/shaderglass.rs"
       ],
       "functions": [],
       "doc": null,
@@ -38156,6 +38171,29 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/win/xbox/owner_password.py",
+      "hint": "MiOS-Xbox join step for images that bake no password: the owner types their real password once at a MiOS host, and this signs in to the guest over WinRM with the build's one-off admin password (from that build's 0600 xbox-spec.json) and gives the desktop and admin accounts the owner's password, plus Winlogon's AutoLogon password when AutoLogon signs the desktop account in; then it proves the new password by signing in with it. The password is typed twice at a terminal, never an argument, never printed or logged.",
+      "related": [
+        "usr/libexec/mios/win/xbox/render_spec.py (ONE_OFF_REF)",
+        "usr/libexec/mios/win/xbox/probe.py (WinRM settings",
+        "credentials)",
+        "usr/share/mios/mios.toml [windows.xbox.users]",
+        "[windows.xbox.probe]",
+        "[accounts].owner_password_min_length"
+      ],
+      "functions": [
+        "accounts_to_set",
+        "guest_script",
+        "set_password",
+        "verify",
+        "ask",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/win/xbox/probe.py",
       "hint": "MiOS-Xbox in-guest conformance probe, host side (xb-18, XB-6/XB-3): derives the item list from the same xbox-spec.json as the offline gate, runs usr/share/mios/windows/xbox/mios-xbox-probe.ps1 in the guest over WinRM (read-only; credentials = the SSOT-resolved desktop account from the spec, never printed), optionally checks the host side (qemu-ga guest-ping, listening console ports, Looking Glass shm size), and evaluates the guest's JSON into named findings; `evaluate` replays a recorded probe output offline.",
       "related": [
@@ -46922,6 +46960,20 @@
       "related": [
         "usr/share/mios/mios.toml [image.sidecars] [containers.mios-otelcol] [observability]",
         "TASKS.md",
+        ".prompts/README.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/prompts/upstream-researched-patterns/foss/packaging/agent-runtime-python-version-support.xml.md",
+      "hint": "Primary-source prompt for when the gateway agent runtime MiOS bakes from",
+      "related": [
+        "usr/share/mios/mios.toml [ci.exempt] [drift.generated_ceilings] [ai].hermes_agent_ref [ci.python]",
+        "automation/72-hermes-agent.sh",
+        "tests/test-code-server-bake.py",
         ".prompts/README.md"
       ],
       "functions": [],

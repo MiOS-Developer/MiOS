@@ -18291,7 +18291,7 @@ service_account_ref = "autounattend.service.svc_user"   # the RID-500 service pl
 
 [windows.xbox.users.desktop]
 name_ref         = "identity.username"           # standard gaming account name
-password_ref     = "identity.default_password"   # its password (empty -> render fails)
+password_ref     = "@one_off"   # images bake no password (Kabu, 12 Dec): a random one for this build only; the owner sets the real one on join (owner_password.py)
 display_name_ref = "identity.fullname"           # FullName / DisplayName
 groups           = ["Users", "Remote Desktop Users"]   # standard non-admin gaming account
 autologon        = true                          # AutoLogon into the desktop account
@@ -18300,13 +18300,13 @@ autologon_persistent = true                      # LogonCount = mios_credentials
 
 [windows.xbox.users.admin]
 name_ref         = "identity.admin_username"     # separate elevation admin account name
-password_ref     = "identity.admin_password"     # its password (empty -> render fails)
+password_ref     = "@one_off"   # random for this build only; owner_password.py gives it the owner's password on join
 display_name_ref = "identity.admin_fullname"     # FullName / DisplayName
 groups           = ["Administrators", "Remote Desktop Users"]   # local groups
 autologon        = false
 
 [windows.xbox.users.builtin_administrator]
-password_ref = "identity.admin_password"   # RID-500 password while setup runs (empty -> render fails)
+password_ref = "@one_off"   # RID-500 password while setup runs: random, and RID-500 is disabled at finalize
 disable_at   = "finalize"                    # the last step of the SYSTEM SetupComplete stage disables RID-500 (after the admin account is proven)
 
 # --- Store-only components (operator decision: Store-only components) ---
