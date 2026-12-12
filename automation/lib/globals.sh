@@ -110,6 +110,22 @@ _mios_input MIOS_FRONTIER_STREAM_TO_REASONING MIOS_A2O_STREAM_REASONING || { ret
 : "${MIOS_ACCOUNTS_DB_BACKED:=true}"
 : "${MIOS_ACCOUNTS_DB_RENDER_PREFS:=false}"
 : "${MIOS_ACCOUNTS_KEEP:=mios-editor}"
+: "${MIOS_ACCOUNTS_NEW_PERSON_ALLOWED_VERBS:=web_search,fetch_page}"
+: "${MIOS_ACCOUNTS_NEW_PERSON_CATALOG_ONLY:=true}"
+: "${MIOS_ACCOUNTS_NEW_PERSON_MAX_PERMISSION:=read}"
+: "${MIOS_ACCOUNTS_NEW_PERSON_SERVICES:=portal,open-webui}"
+: "${MIOS_ACCOUNTS_OWNER_DATABASE_WAIT_S:=90}"
+: "${MIOS_ACCOUNTS_OWNER_FROM_DATABASE:=true}"
+: "${MIOS_ACCOUNTS_OWNER_PASSWORD_MIN_LENGTH:=8}"
+: "${MIOS_ACCOUNTS_PEOPLE_ADMIN_GROUPS:=wheel,sudo,adm,docker,libvirt,S-1-5-32-544}"
+: "${MIOS_ACCOUNTS_PEOPLE_ADMIN_SERVICES:=code-server,cockpit,ttyd,guacamole,ai,llm-heavy}"
+: "${MIOS_ACCOUNTS_PEOPLE_FIRST_PASSWORD_MIN_LENGTH:=12}"
+: "${MIOS_ACCOUNTS_PEOPLE_LOGINS_BEFORE_DATABASE_CLOSED:=false}"
+: "${MIOS_ACCOUNTS_PEOPLE_RESERVED_PREFIXES:=mios-cli-}"
+: "${MIOS_ACCOUNTS_PEOPLE_TARGETS:=linux,windows}"
+: "${MIOS_ACCOUNTS_PEOPLE_UIDS:=2000,29999}"
+: "${MIOS_ACCOUNTS_PEOPLE_WINDOWS_DESCRIPTION:=MiOS person (mios.toml)}"
+: "${MIOS_ACCOUNTS_PEOPLE_WINDOWS_GROUPS:=S-1-5-32-545}"
 : "${MIOS_ACI_HEAD_FRAC:=0.6}"
 : "${MIOS_ACI_MAX_LINES:=160}"
 : "${MIOS_ADGUARD_ADMIN_USER:=admin}"
@@ -645,6 +661,7 @@ _mios_input MIOS_PATHS_BLADE_ENV MIOS_BLADE_ENV || { return 1 2>/dev/null || exi
 : "${MIOS_BLADE_REQUIRES_MIOS_LLM_LIGHT:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_LLM_WORKER_:=gpu-serving,service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_LOGIN_DB:=service-plane}"
+: "${MIOS_BLADE_REQUIRES_MIOS_LOGIN_VOTE:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_LOG_ARCHIVER:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_LOG_STREAMER:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_MCP:=service-plane}"
@@ -657,6 +674,8 @@ _mios_input MIOS_PATHS_BLADE_ENV MIOS_BLADE_ENV || { return 1 2>/dev/null || exi
 : "${MIOS_BLADE_REQUIRES_MIOS_OPEN_TERMINAL:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_OPEN_WEBUI:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_OTELCOL:=service-plane}"
+: "${MIOS_BLADE_REQUIRES_MIOS_OWUI_ACCOUNTS:=service-plane}"
+: "${MIOS_BLADE_REQUIRES_MIOS_OWUI_SIGNIN:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_PASSPORT_PROVISION:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_PGVECTOR:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_PGVECTOR_BACKUP:=service-plane}"
@@ -820,7 +839,7 @@ _mios_input MIOS_PORTS_OPEN_WEBUI MIOS_PORT_OPEN_WEBUI MIOS_OPEN_WEBUI_PORT || {
 : "${MIOS_BUILD_BAKE_CACHE_UNITS_QUICKSHELL_RPMS_FROM:=packages.quickshell-build.pkgs}"
 : "${MIOS_BUILD_BAKE_CACHE_UNITS_QUICKSHELL_SCRIPT:=automation/66-bake-quickshell.sh}"
 : "${MIOS_BUILD_BAKE_CACHE_UNITS_QUICKSHELL_SSOT:=build.bake_refs.quickshell}"
-: "${MIOS_BUILD_BAKE_CORE:=docker.io/library/registry:3.1.2,localhost/mios-sys,localhost/mios-cuda,localhost/mios-piper:latest,localhost/mios-crawl4ai-slim:latest,localhost/mios-firecrawl:v1.0.0,localhost/mios-ide:latest,localhost/mios-coderun-sandbox:latest,code.forgejo.org/forgejo/runner:latest,localhost/mios-forge:latest,docker.io/adguard/adguardhome:latest,docker.io/headscale/headscale:latest,docker.io/guacamole/guacamole:latest,docker.io/guacamole/guacd:latest,docker.io/jaegertracing/all-in-one:latest,localhost/mios-sunshine:latest,docker.io/pgvector/pgvector:pg18,docker.io/rancher/k3s:latest,docker.io/searxng/searxng:latest,docker.io/valkey/valkey:latest,ghcr.io/ggml-org/whisper.cpp:main,ghcr.io/mostlygeek/llama-swap:cpu,ghcr.io/mostlygeek/llama-swap:cuda,ghcr.io/mostlygeek/llama-swap:vulkan,localhost/mios-node:latest,localhost/mios-llamacpp-native:latest,ghcr.io/mios-dev/mios-micro:latest,ghcr.io/open-webui/open-webui:main,quay.io/centos-bootc/bootc-image-builder:latest,quay.io/ceph/ceph:v21,quay.io/cilium/tetragon:v1.8.0,quay.io/poseidon/matchbox:latest}"
+: "${MIOS_BUILD_BAKE_CORE:=docker.io/library/registry:3.1.2,localhost/mios-sys,localhost/mios-cuda,localhost/mios-piper:latest,localhost/mios-crawl4ai-slim:latest,localhost/mios-firecrawl:v1.0.0,localhost/mios-ide:latest,localhost/mios-coderun-sandbox:latest,code.forgejo.org/forgejo/runner:latest,localhost/mios-forge:latest,docker.io/adguard/adguardhome:latest,docker.io/headscale/headscale:latest,docker.io/guacamole/guacamole:latest,docker.io/guacamole/guacd:latest,docker.io/jaegertracing/all-in-one:latest,localhost/mios-sunshine:latest,localhost/mios-login-db:latest,docker.io/pgvector/pgvector:pg18,gcr.io/etcd-development/etcd:v3.6.17,docker.io/rancher/k3s:latest,docker.io/searxng/searxng:latest,docker.io/valkey/valkey:latest,ghcr.io/ggml-org/whisper.cpp:main,ghcr.io/mostlygeek/llama-swap:cpu,ghcr.io/mostlygeek/llama-swap:cuda,ghcr.io/mostlygeek/llama-swap:vulkan,localhost/mios-node:latest,localhost/mios-llamacpp-native:latest,ghcr.io/mios-dev/mios-micro:latest,ghcr.io/open-webui/open-webui:main,quay.io/centos-bootc/bootc-image-builder:latest,quay.io/ceph/ceph:v21,quay.io/cilium/tetragon:v1.8.0,quay.io/poseidon/matchbox:latest}"
 : "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_CODERUN_SANDBOX:=Built on the host by mios-ai-firstboot, in the store of the account that runs the sandboxes}"
 : "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_CRAWL4AI:=Webtools heavy crawl runtime deferred from Day-0 bake}"
 : "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_FIRECRAWL:=Webtools heavy crawl runtime deferred from Day-0 bake}"
@@ -832,7 +851,7 @@ _mios_input MIOS_PORTS_OPEN_WEBUI MIOS_PORT_OPEN_WEBUI MIOS_OPEN_WEBUI_PORT || {
 : "${MIOS_BUILD_BAKE_GROUPS:=sys,cuda,heavy,extra}"
 : "${MIOS_BUILD_BAKE_GROUP_MEMBERS_CUDA:=cuda}"
 : "${MIOS_BUILD_BAKE_GROUP_MEMBERS_HEAVY:=open-webui,ceph}"
-: "${MIOS_BUILD_BAKE_GROUP_MEMBERS_SYS:=sys,piper,sunshine,mios-node,mios-forge,mios-llamacpp-native}"
+: "${MIOS_BUILD_BAKE_GROUP_MEMBERS_SYS:=sys,piper,sunshine,mios-node,mios-forge,mios-llamacpp-native,mios-login-db}"
 : "${MIOS_BUILD_BAKE_REFS_HYPRLAND:=main}"
 : "${MIOS_BUILD_BAKE_REFS_LOOKINGGLASS:=latest}"
 : "${MIOS_BUILD_BAKE_REFS_QUICKSHELL:=latest}"
@@ -858,6 +877,10 @@ _mios_input MIOS_PATHS_BUILD_DIR MIOS_BUILD_DIR || { return 1 2>/dev/null || exi
 : "${MIOS_BUILD_IMAGES_OS_TAG_KEY:=image.local_tag}"
 : "${MIOS_BUILD_IMAGES_RETRIES:=5}"
 : "${MIOS_BUILD_IMAGES_RETRY_DELAY:=3s}"
+: "${MIOS_BUILD_MODULE_SIGNING_AUTHORITY:=MiOS Module Signing CA}"
+: "${MIOS_BUILD_MODULE_SIGNING_CA_CERT:=/usr/share/mios/pki/mios-module-ca.der}"
+: "${MIOS_BUILD_MODULE_SIGNING_SECRET_NAME:=mios_module_signing_key}"
+: "${MIOS_BUILD_MODULE_SIGNING_SIGNING_CERT:=/usr/share/mios/pki/mios-module-signing.der}"
 [ -n "${MIOS_BUILD_MONITOR_FAILURE_PATTERN+x}" ] || MIOS_BUILD_MONITOR_FAILURE_PATTERN='FATAL|^Error|exit status [1-9]|\[fail\]'
 : "${MIOS_BUILD_MONITOR_FAILURE_SCAN_LINES:=50}"
 : "${MIOS_BUILD_MONITOR_IMAGE_COMMAND_PREFIX:=sudo,-n}"
@@ -2437,8 +2460,19 @@ _mios_input MIOS_DESKTOP_FLATPAKS MIOS_FLATPAKS || { return 1 2>/dev/null || exi
 : "${MIOS_DESKTOP_PORTAL_HOST_QML:=/usr/share/mios/portal/Host.qml}"
 : "${MIOS_DESKTOP_PORTAL_LAUNCHER:=mios-portal}"
 : "${MIOS_DESKTOP_PORTAL_RUNNER:=/usr/lib64/qt6/bin/qml}"
+: "${MIOS_DESKTOP_PORTAL_START_ON_LOGIN:=true}"
 : "${MIOS_DESKTOP_PORTAL_SURFACE_OPACITY_PCT:=55}"
 : "${MIOS_DESKTOP_PORTAL_WIDTH:=1280}"
+: "${MIOS_DESKTOP_RESUME_COMMAND:=systemd-run,--user,--scope,--slice=app.slice,--collect,--quiet,--}"
+: "${MIOS_DESKTOP_RESUME_DESKTOP_LAUNCHER:=/usr/libexec/mios/mios-desktop-launch}"
+: "${MIOS_DESKTOP_RESUME_ENABLED:=true}"
+[ -n "${MIOS_DESKTOP_RESUME_FLATPAK+x}" ] || MIOS_DESKTOP_RESUME_FLATPAK='flatpak,run,{app}'
+: "${MIOS_DESKTOP_RESUME_LAUNCH_GAP_MS:=300}"
+: "${MIOS_DESKTOP_RESUME_OPEN_TIMEOUT_S:=60}"
+: "${MIOS_DESKTOP_RESUME_REFRESH_S:=60}"
+: "${MIOS_DESKTOP_RESUME_SETTLE_MS:=3000}"
+: "${MIOS_DESKTOP_RESUME_START_DELAY_MS:=1500}"
+: "${MIOS_DESKTOP_RESUME_STATE:=mios/session.json}"
 : "${MIOS_DESKTOP_RUNTIME_INSTALLS:=true}"
 : "${MIOS_DESKTOP_SCALING_APPLY_TO:=local}"
 : "${MIOS_DESKTOP_SCALING_DESKTOP_MIN_DIAGONAL_IN:=15.0}"
@@ -2589,6 +2623,11 @@ _mios_input MIOS_DESKTOP_FLATPAKS MIOS_FLATPAKS || { return 1 2>/dev/null || exi
 : "${MIOS_DESKTOP_SHADERGLASS_WINE_GPU:=compositor}"
 : "${MIOS_DESKTOP_SHADERGLASS_WINE_PREFIX:=mios/shaderglass/prefix}"
 : "${MIOS_DESKTOP_SHADERGLASS_WINE_WINEBOOT:=/usr/bin/wineboot}"
+: "${MIOS_DESKTOP_SHELL_WATCHDOG_ENABLED:=true}"
+: "${MIOS_DESKTOP_SHELL_WATCHDOG_FAILURES:=3}"
+: "${MIOS_DESKTOP_SHELL_WATCHDOG_INTERVAL_S:=20}"
+: "${MIOS_DESKTOP_SHELL_WATCHDOG_TIMEOUT_S:=5}"
+: "${MIOS_DESKTOP_SHELL_WATCHDOG_UNIT:=mios-shell.service}"
 : "${MIOS_DESKTOP_START_MENU_COCKPIT_LABEL:=Cockpit}"
 : "${MIOS_DESKTOP_START_MENU_COCKPIT_PORT_KEY:=cockpit}"
 : "${MIOS_DESKTOP_START_MENU_COCKPIT_SCHEME:=https}"
@@ -2927,6 +2966,8 @@ is *also* a local, self-hosted, agentic AI operating system.
 : "${MIOS_ENHANCED_SESSION_ENABLED:=true}"
 : "${MIOS_ENHANCED_SESSION_PORT:=13389}"
 : "${MIOS_ENHANCED_SESSION_RESOLUTION:=auto}"
+: "${MIOS_ETCD_IMAGE:=gcr.io/etcd-development/etcd:v3.6.17}"
+: "${MIOS_ETCD_VERSION:=v3.6.17}"
 _mios_input MIOS_PATHS_ETC_DIR MIOS_ETC_DIR || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PATHS_ETC_DIR:=/etc/mios}"
 [ -n "${MIOS_ETC_DIR+x}" ] || MIOS_ETC_DIR="${MIOS_PATHS_ETC_DIR:-}"
@@ -4328,7 +4369,7 @@ _mios_input MIOS_ROUTING_LAUNCH_TARGET_TRAIL_PHRASES MIOS_LAUNCH_TARGET_TRAIL_PH
 : "${MIOS_LEGIBILITY_MAX_SHELL_LINES:=62131}"
 : "${MIOS_LEGIBILITY_MAX_TOOLING_PYTHON_LINES:=103348}"
 : "${MIOS_LEGIBILITY_MAX_TRACKED_FILES:=4583}"
-: "${MIOS_LEGIBILITY_MAX_TRACKED_MB:=447}"
+: "${MIOS_LEGIBILITY_MAX_TRACKED_MB:=449}"
 : "${MIOS_LEGIBILITY_PYTHON_AI_PLANE_PREFIXES:=usr/lib/mios/agent-pipe/,usr/lib/mios/agents/}"
 : "${MIOS_LEGIBILITY_TRACKED_MB_HEADROOM:=1}"
 _mios_input MIOS_PATHS_LIBEXEC_DIR MIOS_LIBEXEC_DIR || { return 1 2>/dev/null || exit 1; }
@@ -4583,9 +4624,20 @@ _mios_input MIOS_ROUTING_LOCATION_SENSITIVE_PHRASES MIOS_LOCATION_SENSITIVE_PHRA
 : "${MIOS_LOGGING_PIPELINE_MIN_PRIORITY:=3}"
 : "${MIOS_LOGGING_PIPELINE_STREAMER_SERVICE:=mios-log-streamer.service}"
 : "${MIOS_LOGGING_PIPELINE_TARGET_TABLE:=system_logs}"
+_mios_input MIOS_PORTS_LOGIN_DB_API MIOS_PORT_LOGIN_DB_API MIOS_LOGIN_DB_API_PORT || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_PORTS_LOGIN_DB_API:=8660}"
+[ -n "${MIOS_LOGIN_DB_API_PORT+x}" ] || MIOS_LOGIN_DB_API_PORT="${MIOS_PORTS_LOGIN_DB_API:-}"
+: "${MIOS_LOGIN_DB_IMAGE:=localhost/mios-login-db:latest}"
 _mios_input MIOS_PORTS_LOGIN_DB MIOS_PORT_LOGIN_DB MIOS_LOGIN_DB_PORT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PORTS_LOGIN_DB:=8610}"
 [ -n "${MIOS_LOGIN_DB_PORT+x}" ] || MIOS_LOGIN_DB_PORT="${MIOS_PORTS_LOGIN_DB:-}"
+: "${MIOS_LOGIN_DB_VERSION:=latest}"
+_mios_input MIOS_PORTS_LOGIN_DB_VOTE_PEER MIOS_PORT_LOGIN_DB_VOTE_PEER MIOS_LOGIN_DB_VOTE_PEER_PORT || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_PORTS_LOGIN_DB_VOTE_PEER:=8680}"
+[ -n "${MIOS_LOGIN_DB_VOTE_PEER_PORT+x}" ] || MIOS_LOGIN_DB_VOTE_PEER_PORT="${MIOS_PORTS_LOGIN_DB_VOTE_PEER:-}"
+_mios_input MIOS_PORTS_LOGIN_DB_VOTE MIOS_PORT_LOGIN_DB_VOTE MIOS_LOGIN_DB_VOTE_PORT || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_PORTS_LOGIN_DB_VOTE:=8670}"
+[ -n "${MIOS_LOGIN_DB_VOTE_PORT+x}" ] || MIOS_LOGIN_DB_VOTE_PORT="${MIOS_PORTS_LOGIN_DB_VOTE:-}"
 : "${MIOS_LSFS_EMBED_MODEL:=nomic-embed-text}"
 : "${MIOS_LSFS_ENABLE:=true}"
 : "${MIOS_LSFS_MAX_VERSIONS:=10}"
@@ -4782,6 +4834,7 @@ _mios_input MIOS_PORTS_MODEL_ROUTER MIOS_PORT_MODEL_ROUTER MIOS_MODEL_ROUTER_POR
 : "${MIOS_NANOKVM_AI_MODE_MCP_MIOS_NOTE:=MiOS-MCP on the MiOS node: shell, files, services, terminal_* tmux, tasks, goals, loops, skills, agents}"
 : "${MIOS_NANOKVM_AI_MODE_MCP_SERVERS:=mios,computer}"
 : "${MIOS_NANOKVM_AI_MODE_PORT:=5000}"
+: "${MIOS_NANOKVM_AI_MODE_PORTAL_GLASS:=svc:portal/portal/glass.css}"
 : "${MIOS_NANOKVM_AI_MODE_SERVICE:=cua.service}"
 : "${MIOS_NANOKVM_AI_MODE_TERMINAL_COMMAND:=/usr/libexec/mios/mios-terminal}"
 : "${MIOS_NANOKVM_AI_MODE_TERMINAL_CONNECT_TIMEOUT_S:=5}"
@@ -4891,11 +4944,17 @@ _mios_input MIOS_PORTS_OPEN_TERMINAL MIOS_PORT_OPEN_TERMINAL MIOS_OPEN_TERMINAL_
 : "${MIOS_OPEN_TERMINAL_SHELL_INTERACTIVE:=true}"
 : "${MIOS_OPEN_TERMINAL_SHELL_NATIVE_TUI:=terminal-shell}"
 : "${MIOS_OPEN_TERMINAL_VERSION:=0.17.21}"
+_mios_input MIOS_PORTS_OPEN_WEBUI_APP MIOS_PORT_OPEN_WEBUI_APP MIOS_OPEN_WEBUI_APP_PORT || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_PORTS_OPEN_WEBUI_APP:=8230}"
+[ -n "${MIOS_OPEN_WEBUI_APP_PORT+x}" ] || MIOS_OPEN_WEBUI_APP_PORT="${MIOS_PORTS_OPEN_WEBUI_APP:-}"
 _mios_input MIOS_SERVICES_OPEN_WEBUI_GID MIOS_OPEN_WEBUI_GID || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_SERVICES_OPEN_WEBUI_GID:=817}"
 [ -n "${MIOS_OPEN_WEBUI_GID+x}" ] || MIOS_OPEN_WEBUI_GID="${MIOS_SERVICES_OPEN_WEBUI_GID:-}"
 : "${MIOS_OPEN_WEBUI_IMAGE:=ghcr.io/open-webui/open-webui:main}"
 [ -n "${MIOS_OPEN_WEBUI_PORT+x}" ] || MIOS_OPEN_WEBUI_PORT="${MIOS_PORTS_OPEN_WEBUI:-}"
+_mios_input MIOS_PORTS_OPEN_WEBUI_TAILNET MIOS_PORT_OPEN_WEBUI_TAILNET MIOS_OPEN_WEBUI_TAILNET_PORT || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_PORTS_OPEN_WEBUI_TAILNET:=8240}"
+[ -n "${MIOS_OPEN_WEBUI_TAILNET_PORT+x}" ] || MIOS_OPEN_WEBUI_TAILNET_PORT="${MIOS_PORTS_OPEN_WEBUI_TAILNET:-}"
 _mios_input MIOS_SERVICES_OPEN_WEBUI_UID MIOS_OPEN_WEBUI_UID || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_SERVICES_OPEN_WEBUI_UID:=817}"
 [ -n "${MIOS_OPEN_WEBUI_UID+x}" ] || MIOS_OPEN_WEBUI_UID="${MIOS_SERVICES_OPEN_WEBUI_UID:-}"
@@ -4931,6 +4990,20 @@ _mios_input MIOS_URLS_OTELCOL_UI MIOS_OTELCOL_UI_URL || { return 1 2>/dev/null |
 [ -n "${MIOS_URLS_OTELCOL_UI+x}" ] || MIOS_URLS_OTELCOL_UI='http://localhost:'"${MIOS_PORTS_OTELCOL_UI:-}"'/'
 [ -n "${MIOS_OTELCOL_UI_URL+x}" ] || MIOS_OTELCOL_UI_URL="${MIOS_URLS_OTELCOL_UI:-}"
 : "${MIOS_OTELCOL_VERSION:=latest}"
+: "${MIOS_OWUI_ACCOUNTS_BACKUPS:=20}"
+: "${MIOS_OWUI_ACCOUNTS_BACKUP_DIR:=/var/lib/mios/owui-accounts}"
+: "${MIOS_OWUI_ACCOUNTS_DATABASE:=/var/lib/mios/open-webui/webui.db}"
+: "${MIOS_OWUI_ACCOUNTS_DEFAULT_ROLE:=pending}"
+: "${MIOS_OWUI_ACCOUNTS_EMAIL_DOMAIN:=localhost}"
+: "${MIOS_OWUI_ACCOUNTS_ENABLED:=true}"
+[ -n "${MIOS_OWUI_ACCOUNTS_LISTEN+x}" ] || MIOS_OWUI_ACCOUNTS_LISTEN="${MIOS_NETWORK_BIND_ALL:-}"
+: "${MIOS_OWUI_ACCOUNTS_OTHERS_ROLE:=pending}"
+: "${MIOS_OWUI_ACCOUNTS_PEOPLE_MAP:=/run/mios-owui-accounts/people.json}"
+: "${MIOS_OWUI_ACCOUNTS_PORTAL_COOKIES:=mios_portal,mios_device}"
+: "${MIOS_OWUI_ACCOUNTS_ROLE:=user}"
+: "${MIOS_OWUI_ACCOUNTS_SIGNIN_PATHS:=/api/v1/auths/signin}"
+: "${MIOS_OWUI_ACCOUNTS_SIGNIN_SECRET:=/etc/mios/secrets/open-webui-signin.env}"
+: "${MIOS_OWUI_ACCOUNTS_TAILNET_PORTAL_PATHS:=/login,/portal/login,/portal/logout,/portal/device,/portal/icon.svg,/portal/icon-192.png,/portal/icon-512.png}"
 : "${MIOS_OWUI_API_TYPE:=responses}"
 [ -n "${MIOS_OWUI_DISPLAY_NAME+x}" ] || MIOS_OWUI_DISPLAY_NAME="${MIOS_AI_AGENT_MODEL:-}"
 : "${MIOS_OWUI_MODEL_ID:=mios-ai}"
@@ -5077,6 +5150,8 @@ _mios_input MIOS_PGVECTOR_BACKUP_ENABLE MIOS_PG_BACKUP_ENABLE || { return 1 2>/d
 : "${MIOS_PGVECTOR_BACKUP_ENABLE:=true}"
 _mios_input MIOS_PGVECTOR_BACKUP_KEEP MIOS_PG_BACKUP_KEEP || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PGVECTOR_BACKUP_KEEP:=7}"
+_mios_input MIOS_PGVECTOR_COPIES MIOS_PG_COPIES || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_PGVECTOR_COPIES:=2}"
 _mios_input MIOS_PGVECTOR_DATA_DIR MIOS_PG_DATA_DIR || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PGVECTOR_DATA_DIR:=/var/lib/mios/pgvector}"
 _mios_input MIOS_PGVECTOR_DB MIOS_PG_DB || { return 1 2>/dev/null || exit 1; }
@@ -5193,12 +5268,24 @@ _mios_input MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_OPTIMIZE_IN MIOS_PG_SIGNIN_ROLES_MIO
 : "${MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_OPTIMIZE_IN:=pg_maintain,pg_read_all_data}"
 _mios_input MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_OPTIMIZE_SERVICES MIOS_PG_SIGNIN_ROLES_MIOS_OPTIMIZE_SERVICES || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_OPTIMIZE_SERVICES:=mios-pgvector-optimize.service}"
+_mios_input MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_OWUI_ACCOUNTS_ACCOUNT MIOS_PG_SIGNIN_ROLES_MIOS_OWUI_ACCOUNTS_ACCOUNT || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_OWUI_ACCOUNTS_ACCOUNT:=root}"
+_mios_input MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_OWUI_ACCOUNTS_MAY MIOS_PG_SIGNIN_ROLES_MIOS_OWUI_ACCOUNTS_MAY || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_OWUI_ACCOUNTS_MAY:=SELECT (name, kind, uid, enabled, is_admin) ON account}"
+_mios_input MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_OWUI_ACCOUNTS_SERVICES MIOS_PG_SIGNIN_ROLES_MIOS_OWUI_ACCOUNTS_SERVICES || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_OWUI_ACCOUNTS_SERVICES:=mios-owui-accounts.service}"
 _mios_input MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_PASSPORT_ACCOUNT MIOS_PG_SIGNIN_ROLES_MIOS_PASSPORT_ACCOUNT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_PASSPORT_ACCOUNT:=root}"
 _mios_input MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_PASSPORT_MAY MIOS_PG_SIGNIN_ROLES_MIOS_PASSPORT_MAY || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_PASSPORT_MAY:=SELECT, INSERT, UPDATE ON agent_keypair}"
 _mios_input MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_PASSPORT_SERVICES MIOS_PG_SIGNIN_ROLES_MIOS_PASSPORT_SERVICES || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_PASSPORT_SERVICES:=mios-passport-provision.service}"
+_mios_input MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_PEOPLE_ACCOUNT MIOS_PG_SIGNIN_ROLES_MIOS_PEOPLE_ACCOUNT || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_PEOPLE_ACCOUNT:=root}"
+_mios_input MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_PEOPLE_MAY MIOS_PG_SIGNIN_ROLES_MIOS_PEOPLE_MAY || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_PEOPLE_MAY:=SELECT (id, name, kind, uid, display, groups, is_admin, os_targets, enabled, meta) ON account,INSERT (name, kind, display, uid, groups, is_admin, os_targets, enabled, meta) ON account,UPDATE (display, uid, groups, is_admin, os_targets, enabled, meta) ON account}"
+_mios_input MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_PEOPLE_SERVICES MIOS_PG_SIGNIN_ROLES_MIOS_PEOPLE_SERVICES || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_PEOPLE_SERVICES:=mios-people.service}"
 _mios_input MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_SKILLS_ACCOUNT MIOS_PG_SIGNIN_ROLES_MIOS_SKILLS_ACCOUNT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_SKILLS_ACCOUNT:=mios-ai}"
 _mios_input MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_SKILLS_MAY MIOS_PG_SIGNIN_ROLES_MIOS_SKILLS_MAY || { return 1 2>/dev/null || exit 1; }
@@ -5233,6 +5320,7 @@ _mios_input MIOS_PGVECTOR_USER MIOS_PG_USER || { return 1 2>/dev/null || exit 1;
 [ -n "${MIOS_PG_BACKUP_DIR+x}" ] || MIOS_PG_BACKUP_DIR="${MIOS_PGVECTOR_BACKUP_DIR:-}"
 [ -n "${MIOS_PG_BACKUP_ENABLE+x}" ] || MIOS_PG_BACKUP_ENABLE="${MIOS_PGVECTOR_BACKUP_ENABLE:-}"
 [ -n "${MIOS_PG_BACKUP_KEEP+x}" ] || MIOS_PG_BACKUP_KEEP="${MIOS_PGVECTOR_BACKUP_KEEP:-}"
+[ -n "${MIOS_PG_COPIES+x}" ] || MIOS_PG_COPIES="${MIOS_PGVECTOR_COPIES:-}"
 [ -n "${MIOS_PG_DATA_DIR+x}" ] || MIOS_PG_DATA_DIR="${MIOS_PGVECTOR_DATA_DIR:-}"
 [ -n "${MIOS_PG_DB+x}" ] || MIOS_PG_DB="${MIOS_PGVECTOR_DB:-}"
 [ -n "${MIOS_PG_EMBED_MODEL+x}" ] || MIOS_PG_EMBED_MODEL="${MIOS_PGVECTOR_EMBED_MODEL:-}"
@@ -5286,9 +5374,15 @@ _mios_input MIOS_PGVECTOR_USER MIOS_PG_USER || { return 1 2>/dev/null || exit 1;
 [ -n "${MIOS_PG_SIGNIN_ROLES_MIOS_OPTIMIZE_ACCOUNT+x}" ] || MIOS_PG_SIGNIN_ROLES_MIOS_OPTIMIZE_ACCOUNT="${MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_OPTIMIZE_ACCOUNT:-}"
 [ -n "${MIOS_PG_SIGNIN_ROLES_MIOS_OPTIMIZE_IN+x}" ] || MIOS_PG_SIGNIN_ROLES_MIOS_OPTIMIZE_IN="${MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_OPTIMIZE_IN:-}"
 [ -n "${MIOS_PG_SIGNIN_ROLES_MIOS_OPTIMIZE_SERVICES+x}" ] || MIOS_PG_SIGNIN_ROLES_MIOS_OPTIMIZE_SERVICES="${MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_OPTIMIZE_SERVICES:-}"
+[ -n "${MIOS_PG_SIGNIN_ROLES_MIOS_OWUI_ACCOUNTS_ACCOUNT+x}" ] || MIOS_PG_SIGNIN_ROLES_MIOS_OWUI_ACCOUNTS_ACCOUNT="${MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_OWUI_ACCOUNTS_ACCOUNT:-}"
+[ -n "${MIOS_PG_SIGNIN_ROLES_MIOS_OWUI_ACCOUNTS_MAY+x}" ] || MIOS_PG_SIGNIN_ROLES_MIOS_OWUI_ACCOUNTS_MAY="${MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_OWUI_ACCOUNTS_MAY:-}"
+[ -n "${MIOS_PG_SIGNIN_ROLES_MIOS_OWUI_ACCOUNTS_SERVICES+x}" ] || MIOS_PG_SIGNIN_ROLES_MIOS_OWUI_ACCOUNTS_SERVICES="${MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_OWUI_ACCOUNTS_SERVICES:-}"
 [ -n "${MIOS_PG_SIGNIN_ROLES_MIOS_PASSPORT_ACCOUNT+x}" ] || MIOS_PG_SIGNIN_ROLES_MIOS_PASSPORT_ACCOUNT="${MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_PASSPORT_ACCOUNT:-}"
 [ -n "${MIOS_PG_SIGNIN_ROLES_MIOS_PASSPORT_MAY+x}" ] || MIOS_PG_SIGNIN_ROLES_MIOS_PASSPORT_MAY="${MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_PASSPORT_MAY:-}"
 [ -n "${MIOS_PG_SIGNIN_ROLES_MIOS_PASSPORT_SERVICES+x}" ] || MIOS_PG_SIGNIN_ROLES_MIOS_PASSPORT_SERVICES="${MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_PASSPORT_SERVICES:-}"
+[ -n "${MIOS_PG_SIGNIN_ROLES_MIOS_PEOPLE_ACCOUNT+x}" ] || MIOS_PG_SIGNIN_ROLES_MIOS_PEOPLE_ACCOUNT="${MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_PEOPLE_ACCOUNT:-}"
+[ -n "${MIOS_PG_SIGNIN_ROLES_MIOS_PEOPLE_MAY+x}" ] || MIOS_PG_SIGNIN_ROLES_MIOS_PEOPLE_MAY="${MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_PEOPLE_MAY:-}"
+[ -n "${MIOS_PG_SIGNIN_ROLES_MIOS_PEOPLE_SERVICES+x}" ] || MIOS_PG_SIGNIN_ROLES_MIOS_PEOPLE_SERVICES="${MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_PEOPLE_SERVICES:-}"
 [ -n "${MIOS_PG_SIGNIN_ROLES_MIOS_SKILLS_ACCOUNT+x}" ] || MIOS_PG_SIGNIN_ROLES_MIOS_SKILLS_ACCOUNT="${MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_SKILLS_ACCOUNT:-}"
 [ -n "${MIOS_PG_SIGNIN_ROLES_MIOS_SKILLS_MAY+x}" ] || MIOS_PG_SIGNIN_ROLES_MIOS_SKILLS_MAY="${MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_SKILLS_MAY:-}"
 [ -n "${MIOS_PG_SIGNIN_ROLES_MIOS_SKILLS_SERVICES+x}" ] || MIOS_PG_SIGNIN_ROLES_MIOS_SKILLS_SERVICES="${MIOS_PGVECTOR_SIGNIN_ROLES_MIOS_SKILLS_SERVICES:-}"
@@ -5381,6 +5475,12 @@ _mios_input MIOS_SERVICES_PIPER_VOICE MIOS_PIPER_VOICE || { return 1 2>/dev/null
 _mios_input MIOS_POLISH_TIMEOUT_SECONDS MIOS_POLISH_TIMEOUT_S || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_POLISH_TIMEOUT_SECONDS:=45}"
 [ -n "${MIOS_POLISH_TIMEOUT_S+x}" ] || MIOS_POLISH_TIMEOUT_S="${MIOS_POLISH_TIMEOUT_SECONDS:-}"
+: "${MIOS_PORTAL_APP_DESCRIPTION:=Your MiOS machines, services, remote desktops and AI in one place.}"
+: "${MIOS_PORTAL_APP_OSK_DVH:=38,22,72}"
+: "${MIOS_PORTAL_APP_OSK_PX:=980,420,1680}"
+: "${MIOS_PORTAL_APP_REPEAT_MS:=450,45}"
+: "${MIOS_PORTAL_APP_SHORTCUTS:=chat,overview,desktops,terminals,settings}"
+: "${MIOS_PORTAL_APP_TOOLBAR:=top-left}"
 : "${MIOS_PORTAL_CONFIG_MAX_BODY_BYTES:=2097152}"
 : "${MIOS_PORTAL_DEVICE_TTL:=7776000}"
 : "${MIOS_PORTAL_HOME_APP_PATHS_GUACAMOLE_WEB:=/guacamole/}"
@@ -5421,6 +5521,9 @@ _mios_input MIOS_POLISH_TIMEOUT_SECONDS MIOS_POLISH_TIMEOUT_S || { return 1 2>/d
 : "${MIOS_PORTAL_HOME_LABELS_TTYD_BASH:=Bash}"
 : "${MIOS_PORTAL_HOME_LABELS_TTYD_POWERSHELL:=PowerShell}"
 : "${MIOS_PORTAL_HOME_LANES:=llm_light,cpu_node,llm_heavy,agent_pipe}"
+: "${MIOS_PORTAL_HOME_LIVE_DESKTOPS:=true}"
+: "${MIOS_PORTAL_HOME_MESH_LIMITS:=600,120}"
+: "${MIOS_PORTAL_HOME_MESH_STATS:=true}"
 [ -n "${MIOS_PORTAL_HOME_NAV+x}" ] || MIOS_PORTAL_HOME_NAV='{ id = "home", label = "Home", services = ["searxng"] },{ id = "chat", label = "AI chat", services = ["open_webui"] },{ cockpit = "/system", group = "System", id = "overview", label = "Overview", services = ["cockpit"] },{ cockpit = "/system/services", group = "System", id = "services", label = "Containers & services" },{ cockpit = "/storage", group = "System", id = "storage", label = "Storage", services = ["ceph_dashboard"] },{ cockpit = "/network", group = "System", id = "network", label = "Networking", services = ["adguard_ui"] },{ cockpit = "/system/logs", group = "System", id = "logs", label = "Logs", services = ["otelcol_ui"] },{ cockpit = "/users", group = "System", id = "accounts", label = "Accounts" },{ cockpit = "/updates", group = "System", id = "updates", label = "Updates" },{ cockpit = "/system/terminal", group = "Tools", id = "terminals", label = "Terminal", services = ["ttyd_bash", "ttyd_powershell"] },{ cockpit = "/files", group = "Tools", id = "files", label = "Files & Forge", services = ["forge_http", "code_server", "agent_share"] },{ group = "Tools", id = "desktops", label = "Remote desktops", services = ["guacamole_web"] },{ group = "Tools", id = "apps", label = "Apps" },{ group = "Tools", id = "models", label = "AI models", services = ["hermes_dashboard"] },{ group = "Tools", id = "settings", label = "Settings" }'
 : "${MIOS_PORTAL_HOME_PHONE_MAX_PX:=760}"
 : "${MIOS_PORTAL_HOME_PINS:=open_webui,forge_http,code_server}"
@@ -5498,6 +5601,10 @@ _mios_input MIOS_PORTS_PORTAL_TAILNET MIOS_PORT_PORTAL_TAILNET MIOS_PORTAL_TAILN
 : "${MIOS_PORTS_CATEGORIES_INFERENCE_PINNED_IGPU:=11436}"
 : "${MIOS_PORTS_CATEGORIES_INFERENCE_PINNED_WIN_LLM_LIGHT:=11450}"
 : "${MIOS_PORTS_CATEGORIES_INFERENCE_STRIDE:=10}"
+: "${MIOS_PORTS_CATEGORIES_LOGIN_BASE:=8660}"
+[ -n "${MIOS_PORTS_CATEGORIES_LOGIN_DOC+x}" ] || MIOS_PORTS_CATEGORIES_LOGIN_DOC='Failover of the login database that machines share ([shared_login]): Patroni'"'"'s API, then the etcd vote for clients and between the three voters. Each opens only on the tailnet interface, from the firewalld ipset of the cluster'"'"'s machines.'
+: "${MIOS_PORTS_CATEGORIES_LOGIN_MEMBERS:=login_db_api,login_db_vote,login_db_vote_peer}"
+: "${MIOS_PORTS_CATEGORIES_LOGIN_STRIDE:=10}"
 : "${MIOS_PORTS_CATEGORIES_NODE_BASE:=8642}"
 : "${MIOS_PORTS_CATEGORIES_NODE_DOC:=Field live chat and edge node ports.}"
 : "${MIOS_PORTS_CATEGORIES_NODE_MEMBERS:=field_live_chat,,,,node}"
@@ -5523,7 +5630,7 @@ _mios_input MIOS_PORTS_PORTAL_TAILNET MIOS_PORT_PORTAL_TAILNET MIOS_PORTAL_TAILN
 : "${MIOS_PORTS_CATEGORIES_WEBTOOLS_STRIDE:=10}"
 : "${MIOS_PORTS_CATEGORIES_WEBUI_BASE:=8200}"
 : "${MIOS_PORTS_CATEGORIES_WEBUI_DOC:=Browser-facing application UIs a human opens directly.}"
-: "${MIOS_PORTS_CATEGORIES_WEBUI_MEMBERS:=open_webui,hermes_dashboard,guacamole_web}"
+: "${MIOS_PORTS_CATEGORIES_WEBUI_MEMBERS:=open_webui,hermes_dashboard,guacamole_web,open_webui_app,open_webui_tailnet}"
 : "${MIOS_PORTS_CATEGORIES_WEBUI_STRIDE:=10}"
 _mios_input MIOS_PORTS_FIELD_LIVE_CHAT MIOS_PORT_FIELD_LIVE_CHAT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PORTS_FIELD_LIVE_CHAT:=8642}"
@@ -5624,6 +5731,9 @@ _mios_input MIOS_PORTS_WIN_LLM_LIGHT MIOS_PORT_WIN_LLM_LIGHT MIOS_WIN_LLM_LIGHT_
 [ -n "${MIOS_PORT_LLM_IGPU+x}" ] || MIOS_PORT_LLM_IGPU="${MIOS_PORTS_LLM_IGPU:-}"
 [ -n "${MIOS_PORT_LLM_LIGHT+x}" ] || MIOS_PORT_LLM_LIGHT="${MIOS_PORTS_LLM_LIGHT:-}"
 [ -n "${MIOS_PORT_LOGIN_DB+x}" ] || MIOS_PORT_LOGIN_DB="${MIOS_PORTS_LOGIN_DB:-}"
+[ -n "${MIOS_PORT_LOGIN_DB_API+x}" ] || MIOS_PORT_LOGIN_DB_API="${MIOS_PORTS_LOGIN_DB_API:-}"
+[ -n "${MIOS_PORT_LOGIN_DB_VOTE+x}" ] || MIOS_PORT_LOGIN_DB_VOTE="${MIOS_PORTS_LOGIN_DB_VOTE:-}"
+[ -n "${MIOS_PORT_LOGIN_DB_VOTE_PEER+x}" ] || MIOS_PORT_LOGIN_DB_VOTE_PEER="${MIOS_PORTS_LOGIN_DB_VOTE_PEER:-}"
 [ -n "${MIOS_PORT_MCP+x}" ] || MIOS_PORT_MCP="${MIOS_PORTS_MCP:-}"
 [ -n "${MIOS_PORT_MCP_GATEWAY+x}" ] || MIOS_PORT_MCP_GATEWAY="${MIOS_PORTS_MCP_GATEWAY:-}"
 [ -n "${MIOS_PORT_MODEL_ROUTER+x}" ] || MIOS_PORT_MODEL_ROUTER="${MIOS_PORTS_MODEL_ROUTER:-}"
@@ -5631,6 +5741,8 @@ _mios_input MIOS_PORTS_WIN_LLM_LIGHT MIOS_PORT_WIN_LLM_LIGHT MIOS_WIN_LLM_LIGHT_
 [ -n "${MIOS_PORT_OPENCODE_GATEWAY+x}" ] || MIOS_PORT_OPENCODE_GATEWAY="${MIOS_PORTS_OPENCODE_GATEWAY:-}"
 [ -n "${MIOS_PORT_OPEN_TERMINAL+x}" ] || MIOS_PORT_OPEN_TERMINAL="${MIOS_PORTS_OPEN_TERMINAL:-}"
 [ -n "${MIOS_PORT_OPEN_WEBUI+x}" ] || MIOS_PORT_OPEN_WEBUI="${MIOS_PORTS_OPEN_WEBUI:-}"
+[ -n "${MIOS_PORT_OPEN_WEBUI_APP+x}" ] || MIOS_PORT_OPEN_WEBUI_APP="${MIOS_PORTS_OPEN_WEBUI_APP:-}"
+[ -n "${MIOS_PORT_OPEN_WEBUI_TAILNET+x}" ] || MIOS_PORT_OPEN_WEBUI_TAILNET="${MIOS_PORTS_OPEN_WEBUI_TAILNET:-}"
 [ -n "${MIOS_PORT_OSCONTROL+x}" ] || MIOS_PORT_OSCONTROL="${MIOS_PORTS_OSCONTROL:-}"
 [ -n "${MIOS_PORT_OTELCOL_OTLP+x}" ] || MIOS_PORT_OTELCOL_OTLP="${MIOS_PORTS_OTELCOL_OTLP:-}"
 [ -n "${MIOS_PORT_OTELCOL_UI+x}" ] || MIOS_PORT_OTELCOL_UI="${MIOS_PORTS_OTELCOL_UI:-}"
@@ -6174,7 +6286,7 @@ _mios_input MIOS_RUST_CATEGORIES_MONS_DESCRIPTION MIOS_RUST_CATEGORIES_TAMAGOTCH
 : "${MIOS_RUST_CATEGORIES_SERVE_BINARY:=mios-serve}"
 : "${MIOS_RUST_CATEGORIES_SERVE_CRATES:=mios-agent-relay,mios-service-core,mios-ssh-ca}"
 : "${MIOS_RUST_CATEGORIES_SERVE_DESCRIPTION:=System daemons, MCP runner, and background workers}"
-: "${MIOS_RUST_CATEGORIES_SERVE_SCOPE:=usr/libexec/mios/ai/*.py,usr/libexec/mios/audio/*.py,usr/libexec/mios/db/*.py,usr/libexec/mios/git/*.py,usr/libexec/mios/hw/*.py,usr/libexec/mios/kernel/*.py,usr/libexec/mios/net/*.py,usr/libexec/mios/node/*.py,usr/libexec/mios/sec/*.py,usr/libexec/mios/storage/*.py,usr/libexec/mios/user/*.py,usr/libexec/mios/virt/*.py,usr/libexec/mios/a2a/*.py,usr/libexec/mios/ux/living_wallpaper.py,usr/libexec/mios/ux/wallpaperd.py,usr/libexec/mios/ux/notification_daemon.py,usr/libexec/mios/ux/status_bar.py,usr/libexec/mios/ux/firstboot_wizard.py,usr/libexec/mios/ux/audio_feedback.py,usr/libexec/mios/ux/biometric_lock.py,usr/libexec/mios/ux/clipboard_sync.py,usr/libexec/mios/ux/diff_auditor.py,usr/libexec/mios/ux/focus_audio.py,usr/libexec/mios/ux/gnome_extension.py,usr/libexec/mios/ux/font_scaler.py,usr/lib/mios/mios_mcp_federation.py,usr/libexec/mios/mcp/sandbox.py,usr/lib/mios/mios_oscontrol_client.py,usr/lib/mios/mios_callers.py,usr/lib/mios/ipc/varlink_activator.py,usr/libexec/mios/ipc/shm_ring.py,usr/libexec/mios/telemetry/log_archiver.py,usr/libexec/mios/gpu_arbiter.py,usr/libexec/mios/app/snapshot.py,usr/libexec/mios/containers/native_storage.py,usr/libexec/mios/ui/webrtc_stream.py,tools/provision-agent-mtls.py,usr/share/mios/windows/mios-igpu-server.ps1,usr/share/mios/windows/mios-oscontrol-server.ps1,usr/share/mios/windows/mios-pc-control.ps1,usr/share/mios/windows/mios-uia-dump.ps1}"
+: "${MIOS_RUST_CATEGORIES_SERVE_SCOPE:=usr/libexec/mios/ai/*.py,usr/libexec/mios/audio/*.py,usr/libexec/mios/db/*.py,usr/libexec/mios/git/*.py,usr/libexec/mios/hw/*.py,usr/libexec/mios/kernel/*.py,usr/libexec/mios/net/*.py,usr/libexec/mios/node/*.py,usr/libexec/mios/sec/*.py,usr/libexec/mios/storage/*.py,usr/libexec/mios/user/*.py,usr/libexec/mios/virt/*.py,usr/libexec/mios/a2a/*.py,usr/libexec/mios/ux/living_wallpaper.py,usr/libexec/mios/ux/wallpaperd.py,usr/libexec/mios/ux/notification_daemon.py,usr/libexec/mios/ux/status_bar.py,usr/libexec/mios/ux/firstboot_wizard.py,usr/libexec/mios/ux/audio_feedback.py,usr/libexec/mios/ux/biometric_lock.py,usr/libexec/mios/ux/clipboard_sync.py,usr/libexec/mios/ux/diff_auditor.py,usr/libexec/mios/ux/focus_audio.py,usr/libexec/mios/ux/gnome_extension.py,usr/libexec/mios/ux/font_scaler.py,usr/lib/mios/mios_mcp_federation.py,usr/libexec/mios/mcp/sandbox.py,usr/lib/mios/mios_oscontrol_client.py,usr/lib/mios/mios_callers.py,usr/lib/mios/mios_owui_accounts.py,usr/lib/mios/ipc/varlink_activator.py,usr/libexec/mios/ipc/shm_ring.py,usr/libexec/mios/telemetry/log_archiver.py,usr/libexec/mios/gpu_arbiter.py,usr/libexec/mios/app/snapshot.py,usr/libexec/mios/containers/native_storage.py,usr/libexec/mios/ui/webrtc_stream.py,tools/provision-agent-mtls.py,usr/share/mios/windows/mios-igpu-server.ps1,usr/share/mios/windows/mios-oscontrol-server.ps1,usr/share/mios/windows/mios-pc-control.ps1,usr/share/mios/windows/mios-uia-dump.ps1}"
 : "${MIOS_RUST_CATEGORIES_SHOT_BINARY:=mios-shot}"
 : "${MIOS_RUST_CATEGORIES_SHOT_DESCRIPTION:=Native Wayland screenshots (ext-image-copy-capture, frozen-frame region select on the glass shell, save/clipboard/notify)}"
 : "${MIOS_RUST_CATEGORIES_TASK_BINARY:=mios-task}"
@@ -6285,6 +6397,18 @@ _mios_input MIOS_SERVICES_WHISPER_USER MIOS_WHISPER_USER || { return 1 2>/dev/nu
 : "${MIOS_SGLANG_VERSION:=latest}"
 : "${MIOS_SHARED_LOGIN_CERTIFICATE_DAYS:=3650}"
 : "${MIOS_SHARED_LOGIN_CONNECTIONS:=hostssl  login        +portal   all  cert,hostssl  replication  +portal   all  cert,local    all          postgres       trust}"
+: "${MIOS_SHARED_LOGIN_INTERFACE:=tailscale0}"
+: "${MIOS_SHARED_LOGIN_PATRONI_FAILSAFE_MODE:=false}"
+: "${MIOS_SHARED_LOGIN_PATRONI_LOOP_WAIT:=10}"
+: "${MIOS_SHARED_LOGIN_PATRONI_NAMESPACE:=/mios/}"
+: "${MIOS_SHARED_LOGIN_PATRONI_RETRY_TIMEOUT:=10}"
+: "${MIOS_SHARED_LOGIN_PATRONI_SCOPE:=login}"
+: "${MIOS_SHARED_LOGIN_PATRONI_SYNCHRONOUS_MODE:=true}"
+: "${MIOS_SHARED_LOGIN_PATRONI_SYNCHRONOUS_MODE_STRICT:=true}"
+: "${MIOS_SHARED_LOGIN_PATRONI_SYNCHRONOUS_NODE_COUNT:=1}"
+: "${MIOS_SHARED_LOGIN_PATRONI_TTL:=30}"
+: "${MIOS_SHARED_LOGIN_PATRONI_USE_PG_REWIND:=false}"
+: "${MIOS_SHARED_LOGIN_PATRONI_VERSION:=4.1.5}"
 : "${MIOS_SHARED_LOGIN_SETTINGS_LISTEN_ADDRESSES:=127.0.0.1}"
 : "${MIOS_SHARED_LOGIN_SETTINGS_SSL:=on}"
 : "${MIOS_SHARED_LOGIN_SETTINGS_SSL_MIN_PROTOCOL_VERSION:=TLSv1.3}"
@@ -6336,14 +6460,32 @@ CREATE TABLE portal_session (
     device   text
 );
 
+-- The last [pgvector].copies nightly dumps of each machine'"'"'s own database (mios-pgvector-copy). A machine adds and
+-- removes only its own; every machine may read them all, so a lost one is restored on another.
+CREATE TABLE machine_copy (
+    machine text NOT NULL,
+    taken   timestamptz NOT NULL,
+    dump    bytea NOT NULL,
+    PRIMARY KEY (machine, taken)
+);
+ALTER TABLE machine_copy ENABLE ROW LEVEL SECURITY;
+CREATE POLICY every_machine_reads ON machine_copy FOR SELECT USING (true);
+CREATE POLICY adds_its_own ON machine_copy FOR INSERT WITH CHECK (machine = current_user);
+CREATE POLICY removes_its_own ON machine_copy FOR DELETE USING (machine = current_user);
+
 -- Each machine signs in as itself, with a role that mios-login-db.py makes.
 -- It reads the people and never changes them. People are switched off, not deleted, so nobody gets an old user number.
 CREATE ROLE portal NOLOGIN;
 GRANT SELECT ON account TO portal;
 GRANT SELECT, INSERT, UPDATE, DELETE ON portal_client, portal_code, portal_session TO portal;
+GRANT SELECT, INSERT, DELETE ON machine_copy TO portal;
 
 COMMIT;
 '
+: "${MIOS_SHARED_LOGIN_TAKEOVER:=command}"
+: "${MIOS_SHARED_LOGIN_VOTE_ELECTION_MS:=5000}"
+: "${MIOS_SHARED_LOGIN_VOTE_HEARTBEAT_MS:=500}"
+: "${MIOS_SHARED_LOGIN_VOTE_TOKEN:=mios-login-vote}"
 [ -n "${MIOS_SHARE_BRANDING_DIR+x}" ] || MIOS_SHARE_BRANDING_DIR="${MIOS_PATHS_SHARE_BRANDING_DIR:-}"
 [ -n "${MIOS_SHARE_CONFIGURATOR_DIR+x}" ] || MIOS_SHARE_CONFIGURATOR_DIR="${MIOS_PATHS_SHARE_CONFIGURATOR_DIR:-}"
 [ -n "${MIOS_SHARE_DISTROBOX_DIR+x}" ] || MIOS_SHARE_DISTROBOX_DIR="${MIOS_PATHS_SHARE_DISTROBOX_DIR:-}"
@@ -6687,11 +6829,12 @@ _mios_input MIOS_STORAGE_CEPHFS_XDG_CACHE_HOME_OVERRIDE MIOS_XDG_CACHE_LOCAL_PAT
 : "${MIOS_TAILSCALE_SERVE_ROUTES_MCP_GATEWAY_REQUIRE_AUTH:=true}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_MCP_GATEWAY_TARGET_PATH:=/mcp}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_MCP_GATEWAY_UPSTREAM:=mcp_gateway}"
-: "${MIOS_TAILSCALE_SERVE_ROUTES_OPEN_WEBUI_AUTH_PROBE_PATHS:=/api/v1/chats/,/api/v1/users/,/ollama/api/tags,/openai/models}"
+: "${MIOS_TAILSCALE_SERVE_ROUTES_OPEN_WEBUI_AUTH_PROBE_PATHS:=/,/api/v1/chats/,/api/v1/users/,/ollama/api/tags,/openai/models,/api/v1/auths/signin,ws:/ws/socket.io/}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_OPEN_WEBUI_ENABLED:=false}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_OPEN_WEBUI_PROTO:=https}"
+: "${MIOS_TAILSCALE_SERVE_ROUTES_OPEN_WEBUI_PUBLIC_PATHS:=/login}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_OPEN_WEBUI_REQUIRE_AUTH:=true}"
-: "${MIOS_TAILSCALE_SERVE_ROUTES_OPEN_WEBUI_UPSTREAM:=open_webui}"
+: "${MIOS_TAILSCALE_SERVE_ROUTES_OPEN_WEBUI_UPSTREAM:=open_webui_tailnet}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_OTELCOL_UI_ENABLED:=false}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_OTELCOL_UI_PROTO:=https}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_OTELCOL_UI_REQUIRE_AUTH:=false}"
@@ -6703,7 +6846,7 @@ _mios_input MIOS_STORAGE_CEPHFS_XDG_CACHE_HOME_OVERRIDE MIOS_XDG_CACHE_LOCAL_PAT
 : "${MIOS_TAILSCALE_SERVE_ROUTES_PIPER_PROTO:=https}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_PIPER_REQUIRE_AUTH:=false}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_PIPER_UPSTREAM:=piper}"
-: "${MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_AUTH_PROBE_PATHS:=/,/v1/chat/completions,/a2a,/configure,/v1,/iostest,/portal/stats,/portal/status,/portal/status.js,/portal/service/0,/portal/swarm,/portal/administrator,/portal/configurator,/portal/config,/portal/config/status,/portal/app/webresearch,/portal/app/webresearch/render,/portal/app/webresearch/stream,/skills/list,/skills/show,/skills/openai-tools,/skills/run,/dci/schema,/dci/deliberate,/kg/lookup,/mios.html,/portal/terminal/0,/portal/search,/portal/proxy/0,/portal/proxy/0/0,/portal/session,/portal/home.json,/portal/home.js,/portal/home/desktops,/portal/classic,/portal/device,/portal/devices,ws:/v1/events/ws,ws:/portal/term/0,ws:/portal/proxy/0/0}"
+: "${MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_AUTH_PROBE_PATHS:=/,/v1/chat/completions,/a2a,/configure,/v1,/iostest,/portal/stats,/portal/status,/portal/status.js,/portal/service/0,/portal/swarm,/portal/administrator,/portal/configurator,/portal/config,/portal/config/status,/portal/app/webresearch,/portal/app/webresearch/render,/portal/app/webresearch/stream,/skills/list,/skills/show,/skills/openai-tools,/skills/run,/dci/schema,/dci/deliberate,/kg/lookup,/mios.html,/portal/terminal/0,/portal/search,/portal/proxy/0,/portal/proxy/0/0,/portal/session,/portal/home.json,/portal/home.js,/portal/home/desktops,/portal/home/stats,/portal/classic,/portal/device,/portal/devices,ws:/v1/events/ws,ws:/portal/term/0,ws:/portal/proxy/0/0}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_ENABLED:=true}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_FRONT_DOOR:=true}"
 : "${MIOS_TAILSCALE_SERVE_ROUTES_PORTAL_PATH:=/}"
@@ -7207,7 +7350,7 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 : "${MIOS_UNIT_PROJECTION_MAX_DRIFT:=0}"
 : "${MIOS_UNIT_PROJECTION_MAX_UNDECLARED:=0}"
 : "${MIOS_UNIT_PROJECTION_MAX_UNDECLARED_USER:=0}"
-: "${MIOS_UNIT_PROJECTION_STRICT_NO_WRITE:=mios-agent-share.service,mios-mcp-gateway.service,mios-boot-display-report.service,mios-cockpit-link.service,mios-embed-backfill.service,mios-node.service,mios-policy-arbiter.service,mios-ras-check.service,mios-rdp-usb@.service,mios-storage-link.service,mios-firewall-ports.service,mios-verify-root.service,mios-wol-proxy.service}"
+: "${MIOS_UNIT_PROJECTION_STRICT_NO_WRITE:=mios-agent-share.service,mios-mcp-gateway.service,mios-boot-display-report.service,mios-cockpit-link.service,mios-embed-backfill.service,mios-node.service,mios-policy-arbiter.service,mios-ras-check.service,mios-rdp-usb@.service,mios-storage-link.service,mios-firewall-ports.service,mios-verify-root.service,mios-wol-proxy.service,mios-owui-signin.service,mios-people.service}"
 : "${MIOS_UPDATES_UUPD_CHECKS_HARDWARE_BAT_MIN_PERCENT:=20}"
 : "${MIOS_UPDATES_UUPD_CHECKS_HARDWARE_CPU_MAX_PERCENT:=50}"
 : "${MIOS_UPDATES_UUPD_CHECKS_HARDWARE_ENABLE:=true}"
@@ -7218,7 +7361,7 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 : "${MIOS_UPDATES_UUPD_MODULES_FLATPAK_DISABLE:=false}"
 : "${MIOS_UPDATES_UUPD_MODULES_SYSTEM_DISABLE:=false}"
 [ -n "${MIOS_URLS_BOOTSTRAP_REPO+x}" ] || MIOS_URLS_BOOTSTRAP_REPO="${MIOS_BOOTSTRAP_REPO_URL:-}"
-: "${MIOS_URLS_NON_ADDRESSABLE:=adguard_dns,adguard_ui,agent_pipe,agent_share,arbiter,ceph_dashboard,mcp_gateway,cockpit_internal,crawl4ai,crawl4ai_internal,field_live_chat,firecrawl_internal,hermes,llm_heavy,llm_light,llm_distributed,login_db,node,pgvector,pgvector_internal,chrome_cdp_worker,cockpit_link,cpu_node,daemon_agent,devpod_agent,igpu,win_llm_light,firecrawl,forge_ssh,guacamole_web,guacd,headscale,hermes_dashboard,llm_igpu,rpc_igpu,k3s_api,mcp,model_router,opencode_gateway,oscontrol,otelcol_otlp,piper,portal_tailnet,pxe_hub_api,radosgw,rdp,rdp_gnome,redis,registry,registry_internal,windows_rdp,ssh_wsl,ssh,ssh_ca,tailnet_https,ttyd_bash,ttyd_powershell,whisper,open_terminal,sunshine_https,sunshine,sunshine_web,sunshine_video,sunshine_control,sunshine_audio,sunshine_rtsp,steam_stream_udp,steam_remote_play,steam_stream_tcp,vnc}"
+: "${MIOS_URLS_NON_ADDRESSABLE:=adguard_dns,adguard_ui,agent_pipe,agent_share,arbiter,ceph_dashboard,mcp_gateway,cockpit_internal,crawl4ai,crawl4ai_internal,field_live_chat,firecrawl_internal,hermes,llm_heavy,llm_light,llm_distributed,login_db,login_db_api,login_db_vote,login_db_vote_peer,node,pgvector,pgvector_internal,chrome_cdp_worker,cockpit_link,cpu_node,daemon_agent,devpod_agent,igpu,win_llm_light,firecrawl,forge_ssh,guacamole_web,guacd,open_webui_app,open_webui_tailnet,headscale,hermes_dashboard,llm_igpu,rpc_igpu,k3s_api,mcp,model_router,opencode_gateway,oscontrol,otelcol_otlp,piper,portal_tailnet,pxe_hub_api,radosgw,rdp,rdp_gnome,redis,registry,registry_internal,windows_rdp,ssh_wsl,ssh,ssh_ca,tailnet_https,ttyd_bash,ttyd_powershell,whisper,open_terminal,sunshine_https,sunshine,sunshine_web,sunshine_video,sunshine_control,sunshine_audio,sunshine_rtsp,steam_stream_udp,steam_remote_play,steam_stream_tcp,vnc}"
 [ -n "${MIOS_USER+x}" ] || MIOS_USER="${MIOS_IDENTITY_USERNAME:-}"
 : "${MIOS_USER_FULLNAME:=MiOS Operator}"
 [ -n "${MIOS_USER_GROUPS+x}" ] || MIOS_USER_GROUPS="${MIOS_IDENTITY_GROUPS:-}"
@@ -7304,7 +7447,7 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 : "${MIOS_USER_UNITS_MIOS_DESKTOP_TARGET_UNIT_BINDSTO:=graphical-session.target}"
 : "${MIOS_USER_UNITS_MIOS_DESKTOP_TARGET_UNIT_DESCRIPTION:=MiOS graphical user session}"
 : "${MIOS_USER_UNITS_MIOS_DESKTOP_TARGET_UNIT_REQUIRES:=graphical-session.target}"
-: "${MIOS_USER_UNITS_MIOS_DESKTOP_TARGET_UNIT_WANTS:=mios-launcher.service mios-inputd.service mios-shell.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-framerate.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service hypridle.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-vnc-live.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service mios-shell-settings.path}"
+: "${MIOS_USER_UNITS_MIOS_DESKTOP_TARGET_UNIT_WANTS:=mios-launcher.service mios-inputd.service mios-shell.service mios-shell-watchdog.service mios-portal-home.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-session-resume.service mios-framerate.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service hypridle.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-vnc-live.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service mios-shell-settings.path}"
 : "${MIOS_USER_UNITS_MIOS_DISPLAYS_SETUP_SERVICE_INSTALL_WANTEDBY:=mios-desktop.target}"
 : "${MIOS_USER_UNITS_MIOS_DISPLAYS_SETUP_SERVICE_SERVICE_EXECSTART:=/usr/bin/mios-displays firstrun}"
 : "${MIOS_USER_UNITS_MIOS_DISPLAYS_SETUP_SERVICE_SERVICE_RESTART:=no}"
@@ -7458,6 +7601,15 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 : "${MIOS_USER_UNITS_MIOS_PLACEMENT_SERVICE_UNIT_DESCRIPTION:=MiOS float-first window placement (centered floating size, tile on move)}"
 : "${MIOS_USER_UNITS_MIOS_PLACEMENT_SERVICE_UNIT_PARTOF:=mios-desktop.target}"
 : "${MIOS_USER_UNITS_MIOS_PLACEMENT_SERVICE_UNIT_REQUISITE:=graphical-session.target}"
+: "${MIOS_USER_UNITS_MIOS_PORTAL_HOME_SERVICE_INSTALL_WANTEDBY:=mios-desktop.target}"
+: "${MIOS_USER_UNITS_MIOS_PORTAL_HOME_SERVICE_SERVICE_EXECCONDITION:=/usr/bin/hyprctl -q version}"
+: "${MIOS_USER_UNITS_MIOS_PORTAL_HOME_SERVICE_SERVICE_EXECSTART:=/usr/bin/mios-portal --login}"
+: "${MIOS_USER_UNITS_MIOS_PORTAL_HOME_SERVICE_SERVICE_TIMEOUTSTARTSEC:=30}"
+: "${MIOS_USER_UNITS_MIOS_PORTAL_HOME_SERVICE_SERVICE_TYPE:=oneshot}"
+: "${MIOS_USER_UNITS_MIOS_PORTAL_HOME_SERVICE_UNIT_AFTER:=graphical-session.target mios-shell.service}"
+: "${MIOS_USER_UNITS_MIOS_PORTAL_HOME_SERVICE_UNIT_DESCRIPTION:=MiOS Portal session at sign-in}"
+: "${MIOS_USER_UNITS_MIOS_PORTAL_HOME_SERVICE_UNIT_PARTOF:=mios-desktop.target}"
+: "${MIOS_USER_UNITS_MIOS_PORTAL_HOME_SERVICE_UNIT_REQUISITE:=graphical-session.target}"
 : "${MIOS_USER_UNITS_MIOS_PORTAL_SESSIONS_SERVICE_SERVICE_EXECSTART:=/usr/bin/miosd sessions --publish --root /}"
 : "${MIOS_USER_UNITS_MIOS_PORTAL_SESSIONS_SERVICE_SERVICE_NICE:=10}"
 : "${MIOS_USER_UNITS_MIOS_PORTAL_SESSIONS_SERVICE_SERVICE_TIMEOUTSTARTSEC:=30}"
@@ -7507,6 +7659,19 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 : "${MIOS_USER_UNITS_MIOS_RDP_VNC_SERVICE_UNIT_DOCUMENTATION:=man:wayvnc(1) man:xrdp.ini(5)}"
 : "${MIOS_USER_UNITS_MIOS_RDP_VNC_SERVICE_UNIT_STARTLIMITBURST:=30}"
 : "${MIOS_USER_UNITS_MIOS_RDP_VNC_SERVICE_UNIT_STARTLIMITINTERVALSEC:=120}"
+: "${MIOS_USER_UNITS_MIOS_SESSION_RESUME_SERVICE_INSTALL_WANTEDBY:=mios-desktop.target}"
+: "${MIOS_USER_UNITS_MIOS_SESSION_RESUME_SERVICE_SERVICE_EXECSTART:=/usr/bin/miosd resume serve}"
+: "${MIOS_USER_UNITS_MIOS_SESSION_RESUME_SERVICE_SERVICE_REMAINAFTEREXIT:=true}"
+: "${MIOS_USER_UNITS_MIOS_SESSION_RESUME_SERVICE_SERVICE_RESTART:=on-failure}"
+: "${MIOS_USER_UNITS_MIOS_SESSION_RESUME_SERVICE_SERVICE_RESTARTSEC:=2}"
+: "${MIOS_USER_UNITS_MIOS_SESSION_RESUME_SERVICE_SERVICE_TYPE:=exec}"
+: "${MIOS_USER_UNITS_MIOS_SESSION_RESUME_SERVICE_UNIT_AFTER:=graphical-session.target mios-shell.service mios-placement.service}"
+: "${MIOS_USER_UNITS_MIOS_SESSION_RESUME_SERVICE_UNIT_DESCRIPTION:=MiOS desktop resume: what was open opens again where it was ([desktop.resume])}"
+: "${MIOS_USER_UNITS_MIOS_SESSION_RESUME_SERVICE_UNIT_DOCUMENTATION:=file:///usr/share/doc/mios/desktop-resume.md}"
+: "${MIOS_USER_UNITS_MIOS_SESSION_RESUME_SERVICE_UNIT_PARTOF:=mios-desktop.target}"
+: "${MIOS_USER_UNITS_MIOS_SESSION_RESUME_SERVICE_UNIT_REQUISITE:=graphical-session.target}"
+: "${MIOS_USER_UNITS_MIOS_SESSION_RESUME_SERVICE_UNIT_STARTLIMITBURST:=5}"
+: "${MIOS_USER_UNITS_MIOS_SESSION_RESUME_SERVICE_UNIT_STARTLIMITINTERVALSEC:=60}"
 : "${MIOS_USER_UNITS_MIOS_SHELL_SERVICE_D_10_MIOS_MEMORY_CONF_SERVICE_MEMORYLOW:=2G}"
 : "${MIOS_USER_UNITS_MIOS_SHELL_SERVICE_INSTALL_WANTEDBY:=mios-desktop.target}"
 : "${MIOS_USER_UNITS_MIOS_SHELL_SERVICE_SERVICE_EXECCONDITION:=/usr/bin/hyprctl -q version}"
@@ -7528,6 +7693,14 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 : "${MIOS_USER_UNITS_MIOS_SHELL_SETTINGS_SERVICE_SERVICE_TYPE:=oneshot}"
 : "${MIOS_USER_UNITS_MIOS_SHELL_SETTINGS_SERVICE_UNIT_DESCRIPTION:=Write the MiOS desktop shell settings}"
 : "${MIOS_USER_UNITS_MIOS_SHELL_SETTINGS_SERVICE_UNIT_STARTLIMITINTERVALSEC:=0}"
+: "${MIOS_USER_UNITS_MIOS_SHELL_WATCHDOG_SERVICE_INSTALL_WANTEDBY:=mios-desktop.target}"
+: "${MIOS_USER_UNITS_MIOS_SHELL_WATCHDOG_SERVICE_SERVICE_EXECSTART:=/usr/libexec/mios/mios-shell-watchdog}"
+: "${MIOS_USER_UNITS_MIOS_SHELL_WATCHDOG_SERVICE_SERVICE_RESTART:=on-failure}"
+: "${MIOS_USER_UNITS_MIOS_SHELL_WATCHDOG_SERVICE_SERVICE_RESTARTSEC:=10}"
+: "${MIOS_USER_UNITS_MIOS_SHELL_WATCHDOG_SERVICE_SERVICE_TYPE:=exec}"
+: "${MIOS_USER_UNITS_MIOS_SHELL_WATCHDOG_SERVICE_UNIT_DESCRIPTION:=MiOS desktop shell watchdog (restart a hung Quickshell)}"
+: "${MIOS_USER_UNITS_MIOS_SHELL_WATCHDOG_SERVICE_UNIT_PARTOF:=mios-desktop.target}"
+: "${MIOS_USER_UNITS_MIOS_SHELL_WATCHDOG_SERVICE_UNIT_REQUISITE:=graphical-session.target}"
 : "${MIOS_USER_UNITS_MIOS_STATUS_AGENTS_SERVICE_INSTALL_WANTEDBY:=default.target}"
 : "${MIOS_USER_UNITS_MIOS_STATUS_AGENTS_SERVICE_SERVICE_EXECSTART:=/usr/lib/mios/mcp/.venv/bin/python3 /usr/libexec/mios/mios-mcp-server --agent-cli --observe-stream --publish}"
 : "${MIOS_USER_UNITS_MIOS_STATUS_AGENTS_SERVICE_SERVICE_NICE:=10}"
@@ -8126,6 +8299,7 @@ _mios_input MIOS_VERSIONS_FORGEJO MIOS_VERSION_FORGEJO || { return 1 2>/dev/null
 : "${MIOS_WINDOWS_XBOX_IDENTITY_THEME_NAME_REF:=theme.windows.theme_name}"
 : "${MIOS_WINDOWS_XBOX_IDENTITY_TRANSPARENCY_REF:=theme.windows.transparency}"
 : "${MIOS_WINDOWS_XBOX_PORTAL_HOME_APP_ID:=App}"
+[ -n "${MIOS_WINDOWS_XBOX_PORTAL_HOME_COMPANIONS+x}" ] || MIOS_WINDOWS_XBOX_PORTAL_HOME_COMPANIONS='{ args = "--mios-primary", aumid = "Microsoft.CommandPalette.Dev_8wekyb3d8bbwe!App" }'
 [ -n "${MIOS_WINDOWS_XBOX_PORTAL_HOME_CONFIG_PATH+x}" ] || MIOS_WINDOWS_XBOX_PORTAL_HOME_CONFIG_PATH='C:\ProgramData\MiOS\portal-home.json'
 [ -n "${MIOS_WINDOWS_XBOX_PORTAL_HOME_CSC+x}" ] || MIOS_WINDOWS_XBOX_PORTAL_HOME_CSC='C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 : "${MIOS_WINDOWS_XBOX_PORTAL_HOME_DESCRIPTION:=The MiOS Portal as the Xbox mode home}"
@@ -8133,15 +8307,25 @@ _mios_input MIOS_VERSIONS_FORGEJO MIOS_VERSION_FORGEJO || { return 1 2>/dev/null
 : "${MIOS_WINDOWS_XBOX_PORTAL_HOME_DISPLAY_NAME_REF:=desktop.portal.gecko.name}"
 : "${MIOS_WINDOWS_XBOX_PORTAL_HOME_ENABLE:=true}"
 [ -n "${MIOS_WINDOWS_XBOX_PORTAL_HOME_HOME_DIR+x}" ] || MIOS_WINDOWS_XBOX_PORTAL_HOME_HOME_DIR='C:\Program Files\MiOS\PortalHome'
+: "${MIOS_WINDOWS_XBOX_PORTAL_HOME_KIOSK:=true}"
 : "${MIOS_WINDOWS_XBOX_PORTAL_HOME_LAUNCHER_SOURCE:=usr/share/mios/windows/portal/mios-portal-home.cs}"
 : "${MIOS_WINDOWS_XBOX_PORTAL_HOME_NAME:=MiOS.PortalHome}"
 : "${MIOS_WINDOWS_XBOX_PORTAL_HOME_PACK_DIR:=/var/lib/mios-build/artifacts/mios-portal-windows}"
+: "${MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_FAMILY:=Microsoft.CommandPalette.Dev_8wekyb3d8bbwe}"
+: "${MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_HOTKEY_ALT:=false}"
+: "${MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_HOTKEY_CODE:=32}"
+: "${MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_HOTKEY_CTRL:=false}"
+: "${MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_HOTKEY_SHIFT:=false}"
+: "${MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_HOTKEY_WIN:=true}"
+: "${MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_POWERTOYS_MODULE:=CmdPal}"
+: "${MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_STOCK_PACKAGES:=Microsoft.CommandPalette}"
 [ -n "${MIOS_WINDOWS_XBOX_PORTAL_HOME_PORTAL_DIR+x}" ] || MIOS_WINDOWS_XBOX_PORTAL_HOME_PORTAL_DIR='C:\Program Files\MiOS\Portal'
 : "${MIOS_WINDOWS_XBOX_PORTAL_HOME_PROFILE_DIR_REF:=desktop.portal.gecko.windows.profile_dir}"
 : "${MIOS_WINDOWS_XBOX_PORTAL_HOME_PUBLISHER:=CN=MiOS}"
 : "${MIOS_WINDOWS_XBOX_PORTAL_HOME_PUBLISHER_DISPLAY_NAME:=MiOS}"
 : "${MIOS_WINDOWS_XBOX_PORTAL_HOME_REGISTER_SCRIPT:=usr/share/mios/windows/portal/Register-MiOSPortalHome.ps1}"
 : "${MIOS_WINDOWS_XBOX_PORTAL_HOME_TILE_COLOR_REF:=colors.accent}"
+: "${MIOS_WINDOWS_XBOX_PORTAL_HOME_XBOX_AUTOSTART_OFF:=true}"
 : "${MIOS_WINDOWS_XBOX_PREFERENCES_DESKTOP_ICONS_HIDDEN:=1}"
 : "${MIOS_WINDOWS_XBOX_PREFERENCES_EDGE_DESKTOP_SHORTCUT:=0}"
 : "${MIOS_WINDOWS_XBOX_PREFERENCES_HIDE_FILE_EXTENSIONS:=0}"

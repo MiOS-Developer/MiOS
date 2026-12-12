@@ -4,6 +4,8 @@
 # If the Gecko binary is absent, falls back to the legacy QML host (usr/share/mios/portal/Host.qml) in
 # the Qt runtime. Single-instance aware: a second launch without arguments focuses the existing window;
 # a launch with a URL opens it in the running browser. `mios-portal --url` prints the resolved Portal URL and exits.
+# `mios-portal --login` (mios-portal-home.service) asks the compositor to open the Portal home when
+# [desktop.portal].start_on_login is true, so a MiOS desktop signs in to a full Portal session.
 # AI-related: usr/share/mios/portal/Host.qml, usr/share/applications/mios-portal.desktop,
 # usr/share/mios/mios.toml [desktop.portal], [desktop.portal.gecko]
 # shellcheck disable=SC2154,SC2088
@@ -34,6 +36,11 @@ app_id="$gecko_binary"
 
 case "${1-}" in
     --url) printf '%s\n' "$default_url"; exit 0 ;;
+    --login)
+        # mios-portal-home.service at sign-in: the compositor starts the Portal home, so the Portal belongs to the
+        # session and not to the one-shot unit. [desktop.portal].start_on_login = false keeps it closed.
+        [ "$(mios-toml-get desktop.portal start_on_login)" = true ] || exit 0
+        exec hyprctl -q eval "hl.dispatch(hl.dsp.exec_cmd('$0'))" ;;
     "") target_url="$default_url" ;;
     http://*|https://*|file://*|about:*) target_url="$1"; shift ;;
     -*) target_url="" ;;

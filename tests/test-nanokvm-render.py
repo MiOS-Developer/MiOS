@@ -197,6 +197,22 @@ class RenderTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.r.render(m, STATUS)
 
+    def test_portal_glass_is_the_portals_own_stylesheet(self):
+        """The viewer loads the Portal's /portal/glass.css over svc:portal, so its overlays draw the Portal glass."""
+        self.assertEqual(self.merged["nanokvm"]["ai_mode"]["portal_glass"], "svc:portal/portal/glass.css")
+        self.assertEqual(self.cfg["ui"]["portal_glass_css"], "https://portal.example.ts.net/portal/glass.css")
+
+    def test_negative_portal_glass_off_unknown_or_no_tailnet(self):
+        """"" or no MagicDNS view leaves the key out (the viewer keeps its own glass); a plain-http URL is refused."""
+        m = copy.deepcopy(self.merged)
+        m["nanokvm"]["ai_mode"]["portal_glass"] = ""
+        self.assertNotIn("portal_glass_css", self.r.render(m, STATUS)["ui"])
+        m["nanokvm"]["ai_mode"]["portal_glass"] = "svc:portal/portal/glass.css"
+        self.assertNotIn("portal_glass_css", self.r.render(m, dict(STATUS, MagicDNSSuffix=""))["ui"])
+        m["nanokvm"]["ai_mode"]["portal_glass"] = "http://100.64.0.3:8700/portal/glass.css"
+        with self.assertRaises(SystemExit):
+            self.r.render(m, STATUS)
+
     def test_terminal_shipped_nodes_are_b550_only(self):
         # X570 MiOS-DEV has no mesh sshd for mios-editor yet, so the SSOT names b550 alone
         self.assertEqual(self.merged["nanokvm"]["ai_mode"]["terminal"]["nodes"], ["mios-b550"])

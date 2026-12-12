@@ -57,6 +57,7 @@ mod tests {
             in_image: false,
             git_ok: true,
             incomplete_tree: false,
+            tool_dir: None,
         };
         let dir = root.path().join("tools/native/target/release");
         fs::create_dir_all(&dir).unwrap();
@@ -77,6 +78,7 @@ mod tests {
             in_image: false,
             git_ok: true,
             incomplete_tree: false,
+            tool_dir: None,
         };
         fs::write(root.path().join("artifact"), b"before").unwrap();
         let verdict =

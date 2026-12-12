@@ -379,9 +379,9 @@ public class MiosWin {
     }
 
     'window-close' {
-        # Graceful close of a window via WM_CLOSE.
+        # Graceful close of a window via WM_CLOSE; with --force its process is killed.
         #
-        # Usage: window-close <hwnd-or-pid>
+        # Usage: window-close <hwnd-or-pid> [--force]
         #
         # Posts WM_CLOSE to the target window so the app's own message
         # loop handles it (same as the operator clicking the X / Alt+F4).
@@ -394,8 +394,11 @@ public class MiosWin {
         # directive chat showed agent running
         # `pkill -f hermes-agent` thinking "close the crew" meant
         # "close the agent crew" -- self-terminated. WM_CLOSE on the
-        # right window is the correct verb every time.
+        # right window is the correct verb every time. --force is the
+        # exception the owner asked for (5 December): only when asked, it
+        # ends the window's process, unsaved work included.
         $arg = $Args[0]
+        $force = @($Args | Select-Object -Skip 1) -contains '--force'
         $hwnd = [IntPtr]::Zero
         if ($arg -match '^\d+$') {
             $val = [int64]$arg
@@ -412,6 +415,14 @@ public class MiosWin {
             }
         } else {
             throw "window-close: <hwnd-or-pid> must be numeric"
+        }
+        if ($force) {
+            $procId = [uint32]0
+            [void][W32]::GetWindowThreadProcessId($hwnd, [ref]$procId)
+            if ($procId -eq 0) { throw "window-close --force: no process owns hwnd=$hwnd" }
+            Stop-Process -Id $procId -Force -ErrorAction Stop
+            Write-Output "[mios-pc-control] window-close hwnd=$hwnd (force: process $procId ended)"
+            return
         }
         # SendMessageTimeout with SMTO_ABORTIFHUNG so a hung window
         # doesn't block this helper indefinitely. 5s timeout is plenty
