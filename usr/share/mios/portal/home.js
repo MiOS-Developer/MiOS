@@ -174,6 +174,8 @@ function safeUri(uri                           )         {
   return /^(rdp|moonlight|steam|ssh|vnc):\/\//i.test(u) || /^https:\/\//i.test(u) ? u : "";
 }
 
+const PORTAL_DESKTOP = /^\/portal\/desktop\?c=[A-Za-z0-9%._~-]{1,1600}$/;
+
 function targetActions(host        , t        )                  {
   const out                  = [];
   const app = safeUri(t.app);
@@ -182,7 +184,8 @@ function targetActions(host        , t        )                  {
   if (t.entry === "mios" && t.transport === "rdp" && t.rdp_file_mobile) {
     out.push({ kind: "rdp-file", label: "Phone portrait .rdp", href: "", file: t.rdp_file_mobile, filename: rdpFilename(host, t.entry + "-phone") });
   }
-  const browser = /^https:\/\//i.test(String(t.browser || "")) ? String(t.browser) : "";
+  const raw = String(t.browser || "");
+  const browser = /^https:\/\//i.test(raw) || PORTAL_DESKTOP.test(raw) ? raw : "";
   if (browser) {
     const peerDesktop = /^https:\/\/[^\s/#]+\/#\/@[A-Za-z0-9-]+\/desktops$/.test(browser);
     out.push({ kind: "browser", label: peerDesktop ? "Open on host Portal" : "Browser stream", href: browser, file: "", filename: "" });

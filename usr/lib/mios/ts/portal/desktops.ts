@@ -31,6 +31,9 @@ function safeUri(uri: string | null | undefined): string {
   return /^(rdp|moonlight|steam|ssh|vnc):\/\//i.test(u) || /^https:\/\//i.test(u) ? u : "";
 }
 
+/** The Portal's full-screen desktop page for one of its own Guacamole connections (portal_app.py). */
+export const PORTAL_DESKTOP = /^\/portal\/desktop\?c=[A-Za-z0-9%._~-]{1,1600}$/;
+
 function targetActions(host: string, t: Target): DesktopAction[] {
   const out: DesktopAction[] = [];
   const app = safeUri(t.app);
@@ -39,7 +42,9 @@ function targetActions(host: string, t: Target): DesktopAction[] {
   if (t.entry === "mios" && t.transport === "rdp" && t.rdp_file_mobile) {
     out.push({ kind: "rdp-file", label: "Phone portrait .rdp", href: "", file: t.rdp_file_mobile, filename: rdpFilename(host, t.entry + "-phone") });
   }
-  const browser = /^https:\/\//i.test(String(t.browser || "")) ? String(t.browser) : "";
+  // A local stream opens in this Portal's own full-screen desktop page (same origin, signed in for you); anything else is https.
+  const raw = String(t.browser || "");
+  const browser = /^https:\/\//i.test(raw) || PORTAL_DESKTOP.test(raw) ? raw : "";
   if (browser) {
     const peerDesktop = /^https:\/\/[^\s/#]+\/#\/@[A-Za-z0-9-]+\/desktops$/.test(browser);
     out.push({ kind: "browser", label: peerDesktop ? "Open on host Portal" : "Browser stream", href: browser, file: "", filename: "" });
