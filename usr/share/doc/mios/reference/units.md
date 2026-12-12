@@ -63,6 +63,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-daemon.service` | `usr/lib/systemd/system` | MiOS' consolidated micro-LLM daemon (log classify + refusal detect + cron gate) |
 | `mios-dashboard-issue.service` | `usr/lib/systemd/system` | MiOS' dashboard -> /etc/issue.d (pre-login banner) |
 | `mios-dashboard-issue.timer` | `usr/lib/systemd/system` | MiOS' dashboard /etc/issue.d refresh timer |
+| `mios-desktop-session@.service` | `usr/lib/systemd/user` | MiOS desktop without a screen for remote connections (%i) |
 | `mios-desktop.target` | `usr/lib/systemd/system` | MiOS' Desktop Role |
 | `mios-desktop.target` | `usr/lib/systemd/user` | MiOS graphical user session |
 | `mios-displays-setup.service` | `usr/lib/systemd/user` | MiOS first-logon display setup (guided Displays app, once per user) |
@@ -183,12 +184,12 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-rdp-firewall.service` | `usr/lib/systemd/system` | MiOS RDP firewall: open [ports].rdp and [ports].rdp_gnome on the tailnet zone only ([remote.rdp], [remote.gnome]) |
 | `mios-rdp-gnome.service` | `usr/lib/systemd/system` | MiOS GNOME remote login over RDP ([remote.gnome]: GNOME Remote Desktop system daemon + GDM) |
 | `mios-rdp-native-failed.service` | `usr/lib/systemd/user` | MiOS native RDP server crash-looped: hand [ports].rdp back to xrdp (until reboot or mios-rdp switch native) |
-| `mios-rdp-native.service` | `usr/lib/systemd/user` | MiOS native RDP server (IronRDP, EGFX AVC420 H.264 via Cisco OpenH264) into the live Hyprland session |
+| `mios-rdp-native.service` | `usr/lib/systemd/user` | MiOS native RDP server (IronRDP, EGFX AVC420 H.264 via Cisco OpenH264) |
 | `mios-rdp-priv.socket` | `usr/lib/systemd/system` | MiOS RDP root helper socket (PAM mios-rdp + group check, TLS key hand-over, xrdp fallback) |
 | `mios-rdp-priv@.service` | `usr/lib/systemd/system` | MiOS RDP root helper (one request from the native RDP server) |
 | `mios-rdp-usb.socket` | `usr/lib/systemd/system` | MiOS RDP USB helper socket (attach a redirected device to an already-loaded vhci_hcd port) |
 | `mios-rdp-usb@.service` | `usr/lib/systemd/system` | MiOS RDP USB helper (holds one vhci port for one redirected device) |
-| `mios-rdp-vnc.service` | `usr/lib/systemd/user` | MiOS RDP remote display of the live Hyprland session (per-attach wayvnc + RFB bridge on UNIX sockets, fronted by xrdp) |
+| `mios-rdp-vnc.service` | `usr/lib/systemd/user` | MiOS RDP remote display (per-attach wayvnc + RFB bridge on UNIX sockets, fronted by xrdp) |
 | `mios-registry.service` | `usr/lib/systemd/system` | MiOS Local OCI Distribution Registry (task_454) |
 | `mios-role.service` | `usr/lib/systemd/system` | MiOS' System Init & Role Engine |
 | `mios-searxng.container` | `usr/share/containers/systemd` | MiOS' SearXNG metasearch (privacy-respecting search proxy) |
@@ -237,7 +238,8 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-verify.service` | `usr/lib/systemd/system` | MiOS' Cryptographic Integrity Audit (fs-verity) |
 | `mios-vfio-setup.service` | `usr/lib/systemd/system` | MiOS VFIO & Looking Glass B6 IVSHMEM Setup |
 | `mios-vnc-firewall.service` | `usr/lib/systemd/system` | MiOS VNC firewall: open [ports].vnc on the tailnet zone only ([remote.vnc]) |
-| `mios-vnc.service` | `usr/lib/systemd/user` | MiOS VNC into the live MiOS (Hyprland) session (wayvnc on a headless output, PAM over TLS, [remote.vnc]) |
+| `mios-vnc-live.service` | `usr/lib/systemd/user` | MiOS VNC into the live screen (wayvnc, PAM over TLS, [remote.vnc].share_live) |
+| `mios-vnc.service` | `usr/lib/systemd/user` | MiOS VNC into a MiOS desktop without a screen (wayvnc, PAM over TLS, [remote.vnc]) |
 | `mios-vpn-killswitch.service` | `usr/lib/systemd/system` | MiOS Declarative nftables VPN Kill-Switch and Split-Tunnel Guard |
 | `mios-wakeword.service` | `usr/lib/systemd/user` | MiOS Three-Stage Acoustic Wake-Word Daemon |
 | `mios-wallpaper.service` | `usr/lib/systemd/user` | MiOS shared Windows and Linux living wallpaper |
@@ -275,5 +277,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (267 unit(s)) -->
+<!-- derived from tracked unit files (269 unit(s)) -->
 <!-- /MIOS-GEN:units -->
