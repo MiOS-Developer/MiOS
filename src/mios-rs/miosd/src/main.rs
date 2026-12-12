@@ -2047,7 +2047,7 @@ async fn main() {
         }
         #[cfg(target_os = "linux")]
         Commands::ShellWatchdog { action } => {
-            if let Err(error) = shell_watchdog::run(action) {
+            if let Err(error) = shell_watchdog::run(action).await {
                 eprintln!("[miosd] shell-watchdog: {error}");
                 std::process::exit(1);
             }

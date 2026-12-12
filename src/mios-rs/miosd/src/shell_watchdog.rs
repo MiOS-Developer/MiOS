@@ -202,7 +202,7 @@ async fn serve(cfg: Config) -> Result<(), String> {
     }
 }
 
-pub fn run(cmd: &ShellWatchdogCommand) -> Result<(), String> {
+pub async fn run(cmd: &ShellWatchdogCommand) -> Result<(), String> {
     let cfg = Config::load()?;
     match cmd {
         ShellWatchdogCommand::Show => {
@@ -213,11 +213,9 @@ pub fn run(cmd: &ShellWatchdogCommand) -> Result<(), String> {
             );
             Ok(())
         }
-        ShellWatchdogCommand::Serve => tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| e.to_string())?
-            .block_on(serve(cfg)),
+        // miosd's main already runs on a tokio runtime (#[tokio::main]); building a
+        // second one here panics with "Cannot start a runtime from within a runtime".
+        ShellWatchdogCommand::Serve => serve(cfg).await,
     }
 }
 
