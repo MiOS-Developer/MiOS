@@ -1900,12 +1900,19 @@ resolve_target_prereqs() {
     for pkg in "${pkgs[@]}"; do
         rpm -q "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
     done
-    if [[ "$target" == build || "$target" == fedora || "$target" == bootc ]] \
+    # Only targets that compile the native catalog need a Rust toolchain;
+    # 'bootc' just switches the host to the published image.
+    if [[ "$target" == build || "$target" == fedora ]] \
         && ! command -v cargo >/dev/null 2>&1 && ! command -v rustup >/dev/null 2>&1; then
         missing+=(cargo rust)
     fi
     (( ${#missing[@]} )) || return 0
     log_info "Target prerequisites missing: ${missing[*]}"
+    # An image-mode (bootc/ostree) host has a read-only /usr: dnf cannot
+    # install there, so name what is missing instead of failing inside dnf.
+    if [[ -e "${MIOS_OSTREE_BOOTED_MARKER:-/run/ostree-booted}" ]]; then
+        die "Target '${target}': image-mode host lacks ${missing[*]}; layer them into the image (dnf cannot write /usr here)"
+    fi
     command -v dnf >/dev/null 2>&1 || die "Target '${target}' needs ${missing[*]} and dnf is unavailable to install them"
     [[ "$(id -u)" -eq 0 ]] || sudo=(sudo)
     "${sudo[@]}" dnf install -y "${missing[@]}" \
