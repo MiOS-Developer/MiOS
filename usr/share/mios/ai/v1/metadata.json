@@ -3,7 +3,7 @@
   "total_files_scanned": 4459,
   "total_metadata_entries": 3788,
   "total_hints": 3780,
-  "total_functions_indexed": 3086,
+  "total_functions_indexed": 3087,
   "total_related_links": 8142,
   "entries": [
     {
@@ -33250,6 +33250,7 @@
       "functions": [
         "render",
         "ui_tokens",
+        "portal_glass_url",
         "panel_glass",
         "agent_glow",
         "motion_tokens",
