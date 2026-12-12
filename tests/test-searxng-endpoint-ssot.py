@@ -884,6 +884,31 @@ def baked(stack: Stack, binary: str, **extra) -> tuple[subprocess.CompletedProce
     return r, got
 
 
+def baked_quadlet(stack: Stack, binary: str, text: str, **extra) -> tuple[subprocess.CompletedProcess, str]:
+    """The bake renderer over one copy of a generated SearXNG Quadlet: what ships.
+
+    The tracked Quadlet is a template. It carries `${MIOS_PORTS_SEARXNG:-N}`,
+    which neither systemd (replace_env_full treats `:` as unsupported syntax
+    and leaves the word unexpanded) nor Quadlet expands, so
+    automation/34-render-quadlets.sh bakes every such form to the layered
+    literal before the image ships."""
+    root = stack.root("qbroot")
+    out = os.path.join(root, "usr", "share", "containers", "systemd")
+    shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(out)
+    unit = os.path.join(out, "mios-searxng.container")
+    with open(unit, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    r = run([binary, "--root", root], stack.env(**extra))
+    with open(unit, encoding="utf-8") as fh:
+        return r, fh.read()
+
+
+def placeholder(port: int) -> str:
+    """The generated template form: the canonical name, the layered SSOT value as its default."""
+    return f"${{MIOS_PORTS_SEARXNG:-{port}}}"
+
+
 def env_lines(text: str) -> dict[str, str]:
     out = {}
     for line in text.splitlines():
@@ -955,18 +980,57 @@ FOLLOW_UP: dict[tuple[str, str], tuple[str, str]] = {}
 _FOLLOW_UP_ID = re.compile(r"^searxng-fu-\d+$")
 
 
+# Generated Quadlet templates (mios-gen pod-quadlets). Their port form is
+# `${MIOS_PORTS_SEARXNG:-<layered SSOT value>}`, which bake stage
+# automation/34-render-quadlets.sh renders to the literal before the unit
+# ships: systemd's replace_env_full and Quadlet both leave `${VAR:-...}`
+# unexpanded, and the renderer fails the bake if one survives. That exact form
+# is the template, not a fallback; any other default is still a stale one.
+QUADLET_TEMPLATES = "usr/share/containers/systemd/"
+_QUADLET_EXTS = (".container", ".pod", ".network", ".volume", ".image", ".build", ".kube")
+
+
+# The settings page as a file embeds the SSOT as its seed, re-serialised by
+# usr/lib/mios/ts/portal/bundle.ts (multi-line arrays on one line, the flat
+# [ports] table included). The SSOT itself is scanned under its own rules and
+# check_portal_home_bundle diffs the page against a fresh bundle, so the seed
+# cannot drift on its own; the rest of the page is scanned as a consumer.
+SETTINGS_PAGE = "usr/share/mios/configurator/mios.html"
+_SEED_OPEN = '<script type="text/plain" id="ms-seed">'
+
+
+def without_seed(text: str) -> str:
+    """The settings page with its SSOT seed blanked, line numbers kept."""
+    head, sep, rest = text.partition(_SEED_OPEN)
+    if not sep:
+        return text
+    seed, sep, tail = rest.partition("</script>")
+    if not sep:
+        return text
+    return head + _SEED_OPEN + "\n" * seed.count("\n") + "</script>" + tail
+
+
+def template_placeholder() -> str:
+    return placeholder(derived_searxng(_vendor()))
+
+
 def scan_text(path: str, text: str) -> list[tuple[str, int, str, str]]:
     """(path, line, rule, text) for every stale SearXNG endpoint claim."""
     found = []
     section = ""
     toml = path.endswith(".toml")
+    if path == SETTINGS_PAGE:
+        text = without_seed(text)
+    template = (template_placeholder()
+                if path.startswith(QUADLET_TEMPLATES) and path.endswith(_QUADLET_EXTS) else None)
     for n, line in enumerate(text.splitlines(), 1):
         if toml and (header := _TOML_HEADER.match(line)):
             section = header.group(1)
         rules = []
         if RETIRED_KEY.search(line):
             rules.append("retired-key")
-        if any(p.search(line) for p in FALLBACKS):
+        probe = line.replace(template, "") if template else line
+        if any(p.search(probe) for p in FALLBACKS):
             rules.append("port-fallback")
         if STALE_HOST.search(line):
             rules.append("stale-hostname")
@@ -1163,15 +1227,30 @@ class TestDefaultConsumers(Base):
         with open(os.path.join(_QUADLETS, "mios-searxng.container"), encoding="utf-8") as fh:
             committed = fh.read()
         got = env_lines(committed)
-        p = self.P
-        self.assertEqual(f"{p}", got["Environment=GRANIAN_PORT"])
+        ph = placeholder(self.P)
+        self.assertEqual(ph, got["Environment=GRANIAN_PORT"])
         self.assertEqual("127.0.0.1", got["Environment=GRANIAN_HOST"])
-        self.assertEqual(f"127.0.0.1:{p}", got["Environment=SEARXNG_BIND_ADDRESS"])
-        self.assertEqual(f"http://localhost:{p}/", got["Environment=SEARXNG_BASE_URL"])
+        self.assertEqual(f"127.0.0.1:{ph}", got["Environment=SEARXNG_BIND_ADDRESS"])
+        self.assertEqual(f"http://localhost:{ph}/", got["Environment=SEARXNG_BASE_URL"])
         self.assertIn("Pod=mios-webtools.pod", committed)
         r, fresh = quadlet(self.stack())
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertEqual(committed, fresh, "the generated listener must not move")
+
+    def test_the_baked_quadlet_listener_is_literal(self):
+        """What ships: the bake turns every placeholder into the resolved literal."""
+        binary = self.need(render_quadlets_bin(), "mios-render-quadlets")
+        with open(os.path.join(_QUADLETS, "mios-searxng.container"), encoding="utf-8") as fh:
+            committed = fh.read()
+        r, shipped = baked_quadlet(self.stack(), binary, committed)
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        self.assertNotIn("${MIOS_PORTS_SEARXNG", shipped)
+        got = env_lines(shipped)
+        p = self.P
+        self.assertEqual(f"{p}", got["Environment=GRANIAN_PORT"])
+        self.assertEqual(f"127.0.0.1:{p}", got["Environment=SEARXNG_BIND_ADDRESS"])
+        self.assertEqual(f"http://localhost:{p}/", got["Environment=SEARXNG_BASE_URL"])
+        self.assertEqual(f"http://localhost:{p}/", got["Label=io.podman_desktop.openInBrowser"])
 
     def test_quadlet_template_has_no_port_fallback(self):
         ctr = _vendor()["containers"]["mios-searxng"]["Container"]
@@ -1532,9 +1611,20 @@ class TestLayeredOverrides(Base):
         r, unit = quadlet(s)
         self.assertEqual(0, r.returncode, r.stderr)
         got = env_lines(unit)
-        self.assertEqual(str(p), got["Environment=GRANIAN_PORT"])
-        self.assertEqual(f"127.0.0.1:{p}", got["Environment=SEARXNG_BIND_ADDRESS"])
-        self.assertEqual(f"http://localhost:{p}/", got["Label=io.podman_desktop.openInBrowser"])
+        ph = placeholder(p)
+        self.assertEqual(ph, got["Environment=GRANIAN_PORT"])
+        self.assertEqual(f"127.0.0.1:{ph}", got["Environment=SEARXNG_BIND_ADDRESS"])
+        self.assertEqual(f"http://localhost:{ph}/", got["Label=io.podman_desktop.openInBrowser"])
+        binary = render_quadlets_bin()
+        if binary:
+            r, shipped = baked_quadlet(s, binary, unit)
+            self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+            got = env_lines(shipped)
+            self.assertEqual(str(p), got["Environment=GRANIAN_PORT"])
+            self.assertEqual(f"127.0.0.1:{p}", got["Environment=SEARXNG_BIND_ADDRESS"])
+            self.assertEqual(f"http://localhost:{p}/", got["Label=io.podman_desktop.openInBrowser"])
+        elif _REQUIRE_TOOLS:
+            raise AssertionError("mios-render-quadlets is required (MIOS_DRIFT_REQUIRE_TOOLS=1) but not installed")
         self.assertEqual(f"http://localhost:{p}", gateway_url(s).stdout.strip())
         self.assertEqual(str(p), portal_port(s).stdout.strip().splitlines()[-1])
         self.assertEqual(f"http://localhost:{p}/search?q=<query>", owui_query(s)[1])
@@ -1885,6 +1975,44 @@ class TestScanner(Base):
         ):
             with self.subTest(rel=rel):
                 self.assertIn("port-fallback", self.plant(rel, old, new))
+
+    def test_the_generated_template_form_is_not_a_fallback(self):
+        rel = "usr/share/containers/systemd/mios-searxng.container"
+        ph = template_placeholder()
+        with open(os.path.join(_ROOT, rel), encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertGreater(text.count(ph), 0, "the generated Quadlet carries the template form")
+        self.assertEqual([], scan_text(rel, text))
+        # The same form anywhere but a generated Quadlet is still a fallback.
+        self.assertIn("port-fallback", {f[2] for f in scan_text(
+            "usr/lib/systemd/system/hermes-worker.service", f"Environment=SEARXNG_URL=http://x:{ph}\n")})
+
+    def test_the_settings_page_seed_is_the_ssot(self):
+        with open(os.path.join(_ROOT, SETTINGS_PAGE), encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertEqual(1, text.count(_SEED_OPEN))
+        stripped = without_seed(text)
+        self.assertEqual(text.count("\n"), stripped.count("\n"), "line numbers are kept")
+        self.assertNotIn("[ports]", stripped.split(_SEED_OPEN, 1)[1].split("</script>", 1)[0])
+        self.assertEqual([], scan_text(SETTINGS_PAGE, text))
+
+    def test_plant_outside_the_settings_page_seed(self):
+        with open(os.path.join(_ROOT, SETTINGS_PAGE), encoding="utf-8") as fh:
+            text = fh.read()
+        planted = text.replace("</body>", "<script>const searx = 'http://mios-searxng:8080';</script></body>", 1)
+        self.assertNotEqual(text, planted)
+        self.assertIn("stale-hostname", {f[2] for f in scan_text(SETTINGS_PAGE, planted)})
+
+    def test_plant_a_stale_template_default(self):
+        rel = "usr/share/containers/systemd/mios-searxng.container"
+        ph = template_placeholder()
+        stale = placeholder(derived_searxng(_vendor()) + 1)
+        with open(os.path.join(_ROOT, rel), encoding="utf-8") as fh:
+            text = fh.read()
+        old = f"GRANIAN_PORT={ph}"
+        self.assertEqual(1, text.count(old))
+        got = {f[2] for f in scan_text(rel, text.replace(old, f"GRANIAN_PORT={stale}"))}
+        self.assertIn("port-fallback", got)
 
     def test_plant_the_false_host_maps_comment(self):
         got = self.plant("usr/share/mios/mios.toml",
