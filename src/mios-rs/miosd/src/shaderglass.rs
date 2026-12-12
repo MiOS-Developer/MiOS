@@ -1423,6 +1423,26 @@ fn pick(cfg: Result<Config, String>, args: &[String]) -> Result<(), String> {
     Err(format!("{stock}: {err}"))
 }
 
+/// Write xdph.conf when it differs from [desktop.hyprland.xdph]; Ok(true) when it was rewritten. A running
+/// xdph keeps its old config until it restarts (its unit's ExecStartPre renders it at every start), and the
+/// supervisor never restarts it under another screencast: live b550 2026-12-12 had no xdph.conf at all, so
+/// every pane went to the stock picker.
+fn sync_portal_config(cfg: &Config) -> Result<bool, String> {
+    let path = config_home().join(&cfg.xdph.config);
+    let text = picker::xdph_conf(
+        cfg.xdph.allow_token_by_default,
+        &cfg.xdph.custom_picker_binary,
+    )?;
+    if std::fs::read_to_string(&path).is_ok_and(|cur| cur == text) {
+        return Ok(false);
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    write_atomic(&path, text.as_bytes(), 0o644)?;
+    Ok(true)
+}
+
 fn portal_config(cfg: &Config, check: bool, write: bool) -> Result<String, String> {
     let path = config_home().join(&cfg.xdph.config);
     let text = picker::xdph_conf(
@@ -1444,14 +1464,14 @@ fn portal_config(cfg: &Config, check: bool, write: bool) -> Result<String, Strin
         };
     }
     if write {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        }
-        write_atomic(&path, text.as_bytes(), 0o644)?;
-        return Ok(format!(
-            "wrote {} (xdg-desktop-portal-hyprland reads it when it starts: it applies at the next login or service restart)",
-            path.display()
-        ));
+        return Ok(if sync_portal_config(cfg)? {
+            format!(
+                "wrote {} (xdg-desktop-portal-hyprland reads it when it starts: it applies at the next login or service restart)",
+                path.display()
+            )
+        } else {
+            format!("{} already matches [desktop.hyprland.xdph]", path.display())
+        });
     }
     Ok(text)
 }
@@ -1643,6 +1663,8 @@ struct Pane {
     token_file: Option<PathBuf>,
     token_seed: Option<(u64, u64)>,
     size_file: Option<PathBuf>,
+    /// WineCap writes it once the portal's Start answered (MIOS_WINECAP_SELECTED_FILE): a completed selection.
+    selected_file: Option<PathBuf>,
     request: Option<PathBuf>,
     closing: Option<Instant>,
     /// The supervisor (detach, target closed, stop) asked for the close: never relaunched.
@@ -2111,6 +2133,7 @@ impl Supervisor {
                 &tag,
                 true,
                 menu.is_none().then_some(self.cfg.setup_shortcut.as_str()),
+                Some(target.as_str()),
             )
         } else {
             follow::passthrough_lua(a, &tag, true)
@@ -2307,11 +2330,13 @@ impl Supervisor {
                 // (a relative toggle) otherwise.
                 let menu = self.set_menu_in_pane(i, entering);
                 let key = menu.is_none().then_some(self.cfg.setup_shortcut.as_str());
+                let target = self.panes[i].target.clone();
                 self.eval(&follow::setup_lua(
                     &w,
                     &self.cfg.window.passthrough_tag,
                     entering,
                     key,
+                    Some(target.as_str()),
                 ));
                 self.urgent = true;
                 self.write_state();
@@ -2382,6 +2407,7 @@ impl Supervisor {
                 request,
                 p.token_file.as_deref(),
                 p.token_seed,
+                p.selected_file.as_deref(),
                 p.closing.is_some(),
             ) {
                 Ok(true) => self.panes[i].request = None,
@@ -2420,6 +2446,16 @@ impl Supervisor {
         setup: bool,
         restarts: u32,
     ) -> Result<(), String> {
+        if self.cfg.capture.picker == PickerMode::Mios && primary_session() {
+            match sync_portal_config(&self.cfg) {
+                Ok(true) => self.log(&format!(
+                    "{}: was missing or out of date; rewritten from [desktop.hyprland.xdph] (the MiOS picker answers once xdph restarts or at the next login; until then the stock picker asks)",
+                    config_home().join(&self.cfg.xdph.config).display()
+                )),
+                Ok(false) => {}
+                Err(e) => self.log(&format!("xdph.conf: {e}")),
+            }
+        }
         ensure_portal_backend();
         self.refresh_clients()?;
         let target = identity.address.as_str();
@@ -2472,6 +2508,16 @@ impl Supervisor {
             }
             Some(f)
         };
+        // A stale selection file from an earlier process of this pane would retire the new request before its pick.
+        let selected_file = {
+            let f = panes_dir.join(format!("{id}.selected"));
+            match std::fs::remove_file(&f) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("{}: {e}", f.display())),
+            }
+            Some(f)
+        };
         let request = if self.cfg.capture.picker == PickerMode::Mios {
             let req = picker::Request {
                 target: target.to_owned(),
@@ -2518,6 +2564,9 @@ impl Supervisor {
         if let Some(c) = &command {
             cmd.env("MIOS_WINECAP_COMMAND_FILE", &c.file);
         }
+        if let Some(rf) = &selected_file {
+            cmd.env("MIOS_WINECAP_SELECTED_FILE", rf);
+        }
         for k in remove {
             cmd.env_remove(k);
         }
@@ -2560,6 +2609,7 @@ impl Supervisor {
             token_file,
             token_seed,
             size_file,
+            selected_file,
             request,
             closing: None,
             requested_close: false,
@@ -2717,6 +2767,9 @@ impl Supervisor {
         }
         if let Some(s) = &p.size_file {
             let _ = std::fs::remove_file(s);
+        }
+        if let Some(r) = &p.selected_file {
+            let _ = std::fs::remove_file(r);
         }
         if let Some(c) = &p.command {
             c.cleanup();
