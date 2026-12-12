@@ -44,13 +44,34 @@
     install + OCI build + deploy). Equivalent to passing -FullBuild
     through to bootstrap.ps1.
 
+.PARAMETER BootstrapOnly
+    Stop after the bootstrap stage (repo checkout + preflight + dev VM +
+    Windows install); no OCI build, whatever the SSOT
+    [bootstrap].windows_install_mode says. Forwarded to bootstrap.ps1.
+
+.PARAMETER BuildOnly
+    Skip the bootstrap stage (MiOS-DEV is assumed provisioned) and run the
+    OCI build. The bootstrap checkout is still refreshed because it carries
+    the build entry. Forwarded to bootstrap.ps1.
+
+    -FullBuild, -BootstrapOnly and -BuildOnly select one stage each and are
+    mutually exclusive; they apply only to -Action Default.
+
 .PARAMETER Unattended
     Take all defaults; skip interactive prompts.
 
 .PARAMETER Workflow
     Optional preset workflow name (legacy parameter; passed through
     via $env:MIOS_WORKFLOW for any consumer that reads it).
+
+.PARAMETER ForwardedArgs
+    Collects switch names that arrive as plain strings. bootstrap.ps1's web
+    door runs `& $sb @forwardArgs` with a string array, and array splatting
+    binds '-BootstrapOnly' as a positional value, not as a parameter name.
+    Positional binding is off so those strings land here and are folded back
+    into the matching switches; anything else is refused by name.
 #>
+[CmdletBinding(PositionalBinding = $false)]
 param(
     [Parameter(Mandatory=$false)]
     [ValidateSet('Default', 'BuildXboxISO', 'FlashUSB', 'OfflineSync', 'Install', 'Configure')]
@@ -59,22 +80,65 @@ param(
     [string]$Branch    = "main",
     [string]$RepoDir   = "",
     [switch]$FullBuild,
+    [switch]$BootstrapOnly,
+    [switch]$BuildOnly,
     [switch]$Unattended,
-    [string]$Workflow  = ""
+    [string]$Workflow  = "",
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$ForwardedArgs = @()
 )
+
+# Maps string-splatted switch names (see .PARAMETER ForwardedArgs) onto the declared switches.
+function ConvertFrom-MiosForwardedArguments {
+    param([string[]]$Tokens)
+    $known = @('FullBuild', 'BootstrapOnly', 'BuildOnly', 'Unattended')
+    $set = @{}
+    foreach ($token in @($Tokens)) {
+        if ([string]::IsNullOrWhiteSpace($token)) { continue }
+        $name = @($known | Where-Object { ('-' + $_) -eq $token })
+        if ($name.Count -ne 1) {
+            throw ('Get-MiOS.ps1: unsupported argument ''' + $token + '''; forwarded switches are -' + ($known -join ', -') + '.')
+        }
+        $set[$name[0]] = $true
+    }
+    return $set
+}
+
+# The stage switches pick exactly one bootstrap.ps1 stage for -Action Default.
+function Assert-MiosGetStageSwitches {
+    param([string]$Action = 'Default', [switch]$FullBuild, [switch]$BootstrapOnly, [switch]$BuildOnly)
+    $selected = @()
+    if ($FullBuild) { $selected += '-FullBuild' }
+    if ($BootstrapOnly) { $selected += '-BootstrapOnly' }
+    if ($BuildOnly) { $selected += '-BuildOnly' }
+    if ($selected.Count -gt 1) {
+        throw ('Get-MiOS.ps1: ' + ($selected -join ' and ') + ' are mutually exclusive; pass at most one of -FullBuild, -BootstrapOnly, -BuildOnly.')
+    }
+    if ($selected.Count -eq 1 -and $Action -ne 'Default') {
+        throw ('Get-MiOS.ps1: ' + $selected[0] + ' selects a bootstrap stage and applies only to -Action Default, not -Action ' + $Action + '.')
+    }
+}
 
 function New-MiosGetChildArguments {
     param([string]$EntryPath, [string]$Action, [string]$RepoUrl, [string]$Branch, [string]$RepoDir, [string]$Workflow,
-          [switch]$FullBuild, [switch]$Unattended)
+          [switch]$FullBuild, [switch]$BootstrapOnly, [switch]$BuildOnly, [switch]$Unattended)
     $arguments = @('-NoProfile', '-File', $EntryPath, '-Action', $Action, '-RepoUrl', $RepoUrl, '-Branch', $Branch)
     if (-not [string]::IsNullOrWhiteSpace($RepoDir)) { $arguments += @('-RepoDir', $RepoDir) }
     if ($Workflow) { $arguments += @('-Workflow', $Workflow) }
     if ($FullBuild) { $arguments += '-FullBuild' }
+    if ($BootstrapOnly) { $arguments += '-BootstrapOnly' }
+    if ($BuildOnly) { $arguments += '-BuildOnly' }
     if ($Unattended) { $arguments += '-Unattended' }
     return $arguments
 }
 
 $ErrorActionPreference = "Stop"
+$_forwardedSwitches = ConvertFrom-MiosForwardedArguments -Tokens $ForwardedArgs
+if ($_forwardedSwitches['FullBuild']) { $FullBuild = [switch]$true }
+if ($_forwardedSwitches['BootstrapOnly']) { $BootstrapOnly = [switch]$true }
+if ($_forwardedSwitches['BuildOnly']) { $BuildOnly = [switch]$true }
+if ($_forwardedSwitches['Unattended']) { $Unattended = [switch]$true }
+Assert-MiosGetStageSwitches -Action $Action -FullBuild:$FullBuild -BootstrapOnly:$BootstrapOnly -BuildOnly:$BuildOnly
 $Script:MiosEntrySource = if ($PSCommandPath) { [IO.File]::ReadAllText($PSCommandPath) } else { $MyInvocation.MyCommand.Definition }
 
 # Invoke-Expression runs this body inside its caller's PowerShell process.
@@ -97,7 +161,7 @@ if (-not $PSCommandPath -and -not $env:MIOS_GETMIOS_FILE_RELAUNCHED) {
         $engine = Join-Path $PSHOME $(if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh.exe' } else { 'powershell.exe' })
         if (-not (Test-Path -LiteralPath $engine -PathType Leaf)) { $engine = 'powershell.exe' }
         $childArgs = New-MiosGetChildArguments -EntryPath $entryPath -Action $Action -RepoUrl $RepoUrl -Branch $Branch `
-            -RepoDir $RepoDir -Workflow $Workflow -FullBuild:$FullBuild -Unattended:$Unattended
+            -RepoDir $RepoDir -Workflow $Workflow -FullBuild:$FullBuild -BootstrapOnly:$BootstrapOnly -BuildOnly:$BuildOnly -Unattended:$Unattended
 
         $oldRelaunchFlag = $env:MIOS_GETMIOS_FILE_RELAUNCHED
         $env:MIOS_GETMIOS_FILE_RELAUNCHED = '1'
@@ -474,7 +538,7 @@ if (-not $env:MIOS_CACHE_BUSTED -and -not $env:MIOS_GETMIOS_RELAUNCHED) {
         $freshSrc = Invoke-RestMethod -Uri $bustedUrl -Headers $noCacheHdr -ErrorAction Stop
         if ($freshSrc -and $freshSrc.Length -gt 1000) {
             # Got a real script back -- relaunch with the fresh copy.
-            & ([scriptblock]::Create($freshSrc)) -RepoUrl "$RepoUrl" -Branch "$Branch" -RepoDir "$RepoDir" -Workflow "$Workflow" $(if ($FullBuild) { '-FullBuild' }) $(if ($Unattended) { '-Unattended' })
+            & ([scriptblock]::Create($freshSrc)) -RepoUrl "$RepoUrl" -Branch "$Branch" -RepoDir "$RepoDir" -Workflow "$Workflow" $(if ($FullBuild) { '-FullBuild' }) $(if ($BootstrapOnly) { '-BootstrapOnly' }) $(if ($BuildOnly) { '-BuildOnly' }) $(if ($Unattended) { '-Unattended' })
             return
         }
         # Empty / suspiciously small response -- fall through to the
@@ -7098,7 +7162,10 @@ if ($Workflow) { $env:MIOS_WORKFLOW = $Workflow }
 $forwardArgs = @()
 $installMode = Get-MiosTomlValue -Section 'bootstrap' -Key 'windows_install_mode' -Default 'full'
 if ($installMode -notin @('full','bootstrap')) { throw 'SSOT bootstrap.windows_install_mode must be full or bootstrap' }
-if ($FullBuild -or $installMode -eq 'full') { $forwardArgs += '-FullBuild' }
+# An explicit stage switch outranks the SSOT mode (validated exclusive above).
+if ($BuildOnly) { $forwardArgs += '-BuildOnly' }
+elseif ($BootstrapOnly) { $forwardArgs += '-BootstrapOnly' }
+elseif ($FullBuild -or $installMode -eq 'full') { $forwardArgs += '-FullBuild' }
 else { $forwardArgs += '-BootstrapOnly' }
 if ($Unattended) { $forwardArgs += '-Unattended' }
 
