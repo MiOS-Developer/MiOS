@@ -39,7 +39,7 @@ class TestModelBakeReady(unittest.TestCase):
             result = subprocess.run(["bash", str(script)], capture_output=True, text=True,
                                     env={**os.environ, "PATH": str(binary) + os.pathsep + os.environ["PATH"],
                                          "MIOS_LLAMACPP_MODELS_DIR": str(models),
-                                         "MIOS_LLAMACPP_BAKE_MODELS": spec, "MIOS_VLLM_BAKE_MODEL": ""})
+                                         "MIOS_LLAMACPP_BAKE_MODELS": spec, "MIOS_SGLANG_BAKE_MODEL": ""})
             return result, (models / ".ready").exists()
 
     def test_complete_required_set_is_ready(self):
@@ -61,6 +61,22 @@ class TestModelBakeReady(unittest.TestCase):
         self.assertIn("Malformed entry", result.stdout)
         self.assertFalse(ready)
 
+
+
+class TestWindowsInstallEnvNames(unittest.TestCase):
+    """build-mios.ps1 writes MIOS_* keys into MiOS-DEV's install.env; each must be a name the
+    resolver emits (env-baseline.txt), or every consumer reading the canonical name sees nothing."""
+
+    def test_install_env_keys_are_emitted_names(self):
+        import re
+        source = (ROOT / "build-mios.ps1").read_text(encoding="utf-8", errors="replace")
+        loop = re.search(r'^for p in (.+); do$', source, re.M)
+        self.assertIsNotNone(loop, "the install.env key loop is gone from build-mios.ps1")
+        keys = re.findall(r'"(MIOS_[A-Z0-9_]+)=', loop.group(1))
+        self.assertTrue(keys)
+        baseline = (ROOT / "usr/share/mios/reference/env-baseline.txt").read_text()
+        emitted = {line.split("=", 1)[0] for line in baseline.splitlines() if "=" in line}
+        self.assertEqual([k for k in keys if k not in emitted], [], "install.env keys the resolver does not emit")
 
 if __name__ == "__main__":
     unittest.main()

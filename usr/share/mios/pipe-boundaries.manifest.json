@@ -1196,6 +1196,8 @@
       "public_symbols": [
         "app_config",
         "desktop_html",
+        "picker_html",
+        "picker_rows",
         "stream_src"
       ]
     },
@@ -1261,6 +1263,7 @@
       "public_symbols": [
         "embed_metadata",
         "note_close",
+        "own_base",
         "render_terminal_html",
         "render_v1_chat_html",
         "resolve_public_url"
