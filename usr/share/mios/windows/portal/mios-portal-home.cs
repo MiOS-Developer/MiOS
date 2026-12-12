@@ -88,6 +88,32 @@ namespace MiOS.PortalHome
             [DataMember(Name = "portal_exe", IsRequired = true)] public string Exe;
             [DataMember(Name = "portal_args", IsRequired = true)] public List<string> Args;
             [DataMember(Name = "aumid", IsRequired = true)] public string Aumid;
+            [DataMember(Name = "companions", IsRequired = false)] public List<Companion> Companions;
+        }
+
+        [DataContract]
+        private sealed class Companion
+        {
+            [DataMember(Name = "aumid", IsRequired = true)] public string Aumid;
+            [DataMember(Name = "args", IsRequired = false)] public string Args;
+        }
+
+        // The shell's activator for packaged apps: starts an AUMID with arguments, or hands them to its running instance.
+        [ComImport, Guid("2e941141-7f97-4756-ba1d-9decde894a3d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IApplicationActivationManager
+        {
+            [PreserveSig]
+            int ActivateApplication([MarshalAs(UnmanagedType.LPWStr)] string appUserModelId,
+                                    [MarshalAs(UnmanagedType.LPWStr)] string arguments, int options, out uint processId);
+            [PreserveSig]
+            int ActivateForFile(string appUserModelId, IntPtr itemArray, string verb, out uint processId);
+            [PreserveSig]
+            int ActivateForProtocol(string appUserModelId, IntPtr itemArray, out uint processId);
+        }
+
+        [ComImport, Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C")]
+        private class ApplicationActivationManager
+        {
         }
 
         // No args parameter: the launcher never reads its command line (Xbox mode passes activation arguments).
@@ -123,6 +149,7 @@ namespace MiOS.PortalHome
                     {
                         Start(cfg);
                     }
+                    StartCompanions(cfg);
                     WaitForPortal(cfg.Exe);
                     return 0;
                 }
@@ -251,6 +278,34 @@ namespace MiOS.PortalHome
                 }
                 Marshal.FreeHGlobal(policy);
                 Marshal.FreeHGlobal(attrs);
+            }
+        }
+
+        // Apps the home starts beside the Portal (the MiOS command palette): Xbox mode holds HKCU Run startup apps back
+        // for minutes after sign-in. A running companion only receives the arguments; a missing one is logged.
+        private static void StartCompanions(Config cfg)
+        {
+            if (cfg.Companions == null)
+            {
+                return;
+            }
+            foreach (Companion c in cfg.Companions)
+            {
+                if (c == null || string.IsNullOrEmpty(c.Aumid))
+                {
+                    continue;
+                }
+                try
+                {
+                    IApplicationActivationManager manager = (IApplicationActivationManager)new ApplicationActivationManager();
+                    uint pid;
+                    int hr = manager.ActivateApplication(c.Aumid, c.Args ?? "", 0, out pid);
+                    Log(hr == 0 ? "companion " + c.Aumid + " (pid " + pid + ")" : "companion " + c.Aumid + ": 0x" + hr.ToString("X8"));
+                }
+                catch (Exception e)
+                {
+                    Log("companion " + c.Aumid + ": " + e.Message);
+                }
             }
         }
 

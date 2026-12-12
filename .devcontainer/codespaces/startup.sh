@@ -72,7 +72,7 @@ test -x /usr/libexec/mios/mios-terminal
 for repository in mios-bootstrap mios-micro -dev-loop; do
     destination="$(dirname "$root")/$repository"
     if [[ ! -e "$destination" && ! -L "$destination" ]]; then
-        if ! GIT_TERMINAL_PROMPT=0 git clone -- "https://github.com/MiOS-Developer/$repository.git" "$destination"; then
+        if ! GIT_TERMINAL_PROMPT=0 git clone -- "https://github.com/mios-developer/$repository.git" "$destination"; then
             printf 'MiOS workspace: GitHub did not allow checkout of %s.\n' "$repository" >&2
         fi
     fi
