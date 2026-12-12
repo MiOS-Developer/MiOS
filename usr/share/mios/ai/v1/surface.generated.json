@@ -27,6 +27,7 @@
     "GET /portal/config -> get_portal_config",
     "GET /portal/config/status -> get_portal_config_status",
     "GET /portal/configurator -> portal_configurator_redirect",
+    "GET /portal/desktop -> portal_desktop",
     "GET /portal/device -> wait",
     "GET /portal/devices -> devices",
     "GET /portal/home.js -> portal_home_js",
@@ -1337,6 +1338,7 @@
     "agntcy_manifest_wellknown",
     "annotations",
     "app",
+    "app_router",
     "app_search",
     "ast_diff_endpoint",
     "ast_review_endpoint",
@@ -1503,7 +1505,7 @@
     "websockets"
   ],
   "counts": {
-    "routes": 127,
-    "provided": 1372
+    "routes": 128,
+    "provided": 1373
   }
 }

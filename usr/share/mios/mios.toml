@@ -17018,7 +17018,10 @@ open_start_after_s = 90               # still no start2.bin after this long -> t
 enable            = true    # Xbox mode baked image-wide (spec s.5)
 device_form_spoof = true    # write OEM DeviceForm so the FSE toggle surfaces on desktops/VMs
 device_form       = 46      # DeviceForm value (0x2E, handheld gaming form) used when device_form_spoof = true
-home_app          = "Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.App"   # Gaming-Configuration GamingHomeApp AUMID ("" = no gaming home)
+# The gaming home Xbox mode (the full screen experience) boots into: the MiOS Portal through its home package
+# ([windows.xbox.portal_home]; render_spec derives "<name>_<publisher id>!<app_id>" from that table and refuses any other
+# value naming its family). The Xbox app stays integrated (source.apps) and reachable inside Xbox mode.
+home_app          = "MiOS.PortalHome_7z5ea2byeaa8p!App"   # Gaming-Configuration GamingHomeApp AUMID ("" = no gaming home)
 start_on_startup  = true    # Gaming-Configuration StartupToGamingHome: boot into the gaming home
 game_mode         = 1       # GameBar AutoGameModeEnabled: 1 = Game Mode on (Q4)
 game_bar          = 1       # GameBar UseNexusForGameBarEnabled: 1 = Game Bar on, controller opens it (Q4)
@@ -17205,6 +17208,36 @@ auto_sr_post_ge_51894012 = { id = 51894012, enabled = false, group = "research_2
 native_nvme_ge_client_55369237 = { id = 55369237, enabled = false, group = "research_2026", name = "NativeNVMeStackForGeClient", desc = "Native NVMe stack for 24H2 client", confidence = "dictionary", builds = "26100+", risk = "medium", sources = ["vive"], note = "off: VM disks are virtio; only matters for a passed-through NVMe" }
 d3d_shader_cache_sqlite_52296014 = { id = 52296014, enabled = false, group = "research_2026", name = "ShaderCache_SQLite", desc = "D3D shader cache on SQLite", confidence = "dictionary", builds = "2025+", risk = "medium", sources = ["vive"], note = "off: undocumented; revisit with Advanced Shader Delivery" }
 vrr_surface_sync_refresh_55182474 = { id = 55182474, enabled = false, group = "research_2026", name = "VRRSurfaceSyncRefreshTime", desc = "VRR surface sync refresh timing", confidence = "dictionary", builds = "2025+", risk = "medium", sources = ["vive"], note = "off: undocumented display timing change; Looking Glass/IDD path untested" }
+
+# --- MiOS Portal as the Xbox mode home app (operator 2026-12-11: "start up in MiOS Portal mode instead") ---
+# Windows lists a packaged app as a gaming home ("Choose home app" in Xbox mode, DeviceForm above) when its Application
+# declares the windows.gamingApp app extension and the package holds runFullTrust, unvirtualizedResources and the
+# Microsoft.appCategory.gamingHome_8wekyb3d8bbwe custom capability. A custom capability without a Microsoft-signed SCCD
+# installs only in Developer Mode, so render_spec requires developer_mode with settings.enablements.developer_mode = 1.
+# usr/share/mios/windows/portal/Register-MiOSPortalHome.ps1 lays the loose package out (the SYSTEM stage, -LayoutOnly:
+# the launcher compiled with the inbox csc, AppxManifest.xml, logos) and registers it per user (-Stage Hydrate at the
+# desktop user's logon, -RegisterOnly: Add-AppxPackage -Register). The launcher (mios-portal-home.cs) starts the
+# unpackaged MiOS Portal (mios-portal-winpack's app folder, baked at portal_dir) outside the package context, focuses a
+# running one instead, and lives as long as the Portal does. The package family name's publisher id is derived from
+# publisher (SHA-256 of UTF-16LE, first 8 bytes, Crockford base32): render_spec computes it, never a literal here.
+[windows.xbox.portal_home]
+enable                 = true
+name                   = "MiOS.PortalHome"          # package Identity Name
+publisher              = "CN=MiOS"                  # package Identity Publisher (the publisher id is derived from it)
+publisher_display_name = "MiOS"                     # Properties PublisherDisplayName
+app_id                 = "App"                      # Application Id (the AUMID's part after "!")
+display_name_ref       = "desktop.portal.gecko.name"   # the name Xbox mode lists ("MiOS Portal")
+description            = "The MiOS Portal as the Xbox mode home"
+developer_mode         = true                       # the custom capability needs Developer Mode (no SCCD)
+home_dir               = 'C:\Program Files\MiOS\PortalHome'   # the loose package layout (SYSTEM writes it; users read)
+portal_dir             = 'C:\Program Files\MiOS\Portal'       # the MiOS Portal app folder the image carries (mios-portal-winpack <out>/app)
+profile_dir_ref        = "desktop.portal.gecko.windows.profile_dir"   # the Portal's profile (per user, %APPDATA%)
+pack_dir               = "/var/lib/mios-build/artifacts/mios-portal-windows"   # build host: `mios-portal-winpack build --out` output (manifest.json + app/); absent = the payload fails
+config_path            = 'C:\ProgramData\MiOS\portal-home.json'    # rendered inputs of the register script (no credential)
+register_script        = "usr/share/mios/windows/portal/Register-MiOSPortalHome.ps1"
+launcher_source        = "usr/share/mios/windows/portal/mios-portal-home.cs"
+csc                    = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'   # the inbox .NET Framework 4 C# compiler
+tile_color_ref         = "colors.accent"            # logo tile background when the Portal window icon is absent
 
 # Non-feature-id items found by the research: registry / policy / DISM / app-level switches that complement
 # MiOS (gaming VM + passthrough + Looking Glass, remote/mobile access, glass desktop, Linux host). in_spec names
