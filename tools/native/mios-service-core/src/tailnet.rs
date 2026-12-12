@@ -182,9 +182,7 @@ fn account_name_ok(name: &str) -> bool {
 /// execute it; else as [os_control].windows_interop_user (the drvfs owner for "auto"): root
 /// drops to it, any other caller goes through non-interactive sudo. Err names what is missing.
 pub fn invocation(s: &Settings, p: &dyn Probe) -> Result<Invocation, String> {
-    let status = |program: String| {
-        vec![program, "status".to_owned(), "--json".to_owned()]
-    };
+    let status = |program: String| vec![program, "status".to_owned(), "--json".to_owned()];
     if s.source == Source::Tailscaled {
         return Ok(Invocation {
             argv: status(LOCAL_CLI.to_owned()),
@@ -338,9 +336,8 @@ impl Probe for SystemProbe {
         let mut found: *mut libc::passwd = std::ptr::null_mut();
         let mut buf = vec![0 as libc::c_char; 16384];
         // SAFETY: getpwuid_r writes into entry and buf (its stated length) and sets found.
-        let rc = unsafe {
-            libc::getpwuid_r(uid, &mut entry, buf.as_mut_ptr(), buf.len(), &mut found)
-        };
+        let rc =
+            unsafe { libc::getpwuid_r(uid, &mut entry, buf.as_mut_ptr(), buf.len(), &mut found) };
         (rc == 0).then(|| passwd(found)).flatten()
     }
     fn executable_by(&self, account: &Account, path: &Path) -> bool {
@@ -387,14 +384,22 @@ pub fn run_bounded(inv: &Invocation, deadline: Instant) -> Result<Output, String
             buf
         })
     };
-    let out = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let err = drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let out = drain(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let err = drain(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(10))
-            }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
             _ => break None,
         }
     };
@@ -858,7 +863,10 @@ windows_interop_user = "fixture-user"
         let view = View::from_run(&windows(), ok(WINDOWS_STATUS));
         assert_eq!(view.reason, None);
         assert_eq!(view.peers().len(), 3);
-        assert!(view.own().is_none(), "the guest has no tailnet node of its own");
+        assert!(
+            view.own().is_none(),
+            "the guest has no tailnet node of its own"
+        );
         let host = view.windows_host().unwrap();
         assert_eq!(host["OS"], "windows");
         assert_eq!(ipv4(host).as_deref(), Some("100.64.0.10"));
@@ -871,7 +879,10 @@ windows_interop_user = "fixture-user"
         assert_eq!(reach.peers, 3);
         assert_eq!(reach.reason, None);
         // The same status from a node's own tailscaled is that node's.
-        let own = View::from_status(Source::Tailscaled, serde_json::from_str(WINDOWS_STATUS).unwrap());
+        let own = View::from_status(
+            Source::Tailscaled,
+            serde_json::from_str(WINDOWS_STATUS).unwrap(),
+        );
         assert!(own.windows_host().is_none());
         assert_eq!(own.reach().via, "tailscaled");
         // A peer's IPv4 is found behind its IPv6 address.
@@ -889,7 +900,10 @@ windows_interop_user = "fixture-user"
         let s = windows();
         let timed = View::from_run(&s, Err(TIMED_OUT.into()));
         assert!(timed.status.is_none());
-        assert!(timed.reason.unwrap().contains("did not answer within 1500 ms"));
+        assert!(timed
+            .reason
+            .unwrap()
+            .contains("did not answer within 1500 ms"));
         let refused = View::from_run(
             &s,
             Ok(Output {
@@ -911,7 +925,10 @@ windows_interop_user = "fixture-user"
         let reach = missing.reach();
         assert_eq!(reach.reason.as_deref(), Some("WSL interop is off (x)"));
         assert!(reach.address.is_empty() && reach.peers == 0);
-        let local = View::from_run(&Settings::default(), Err("No such file or directory".into()));
+        let local = View::from_run(
+            &Settings::default(),
+            Err("No such file or directory".into()),
+        );
         assert_eq!(
             local.reason.as_deref(),
             Some("tailscale CLI unavailable (No such file or directory)")

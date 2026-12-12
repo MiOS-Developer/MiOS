@@ -792,7 +792,9 @@ pub fn measure(root: &Path, data: &Value, policy: &Policy) -> Result<Measured, S
         .and_then(|c| cpuinfo_count(&c))
         .or_else(|| {
             if root == Path::new("/") {
-                std::thread::available_parallelism().ok().map(|n| n.get() as u64)
+                std::thread::available_parallelism()
+                    .ok()
+                    .map(|n| n.get() as u64)
             } else {
                 None
             }
@@ -1516,8 +1518,11 @@ mod tier_tests {
         // MiOS specs the X570's WSL VM at memory=16GB: 32 GB host - max(8, 50% of 32) =
         // 16 ([bootstrap.dev_vm.host_reserve]); such a VM reads MemTotal ~15970 MiB.
         let d = with_engine("llamacpp");
-        let m = Measured { ram_mib: 15970, cpus: 16, gpu: gpu(GpuKind::Cuda, 8192, 0, false),
-         };
+        let m = Measured {
+            ram_mib: 15970,
+            cpus: 16,
+            gpu: gpu(GpuKind::Cuda, 8192, 0, false),
+        };
         let p = plan(&d, &m, &all_present).unwrap();
         // heavy: 8192 - 1792 = 6400 -> gpu-6g, Qwen3.5-4B Q4_K_M 64k (4847), family qwen
         // cpu: min(65% = 10380, 15970 - 25% 3992 - 2560) = 9418. Fitting rows: ram-floor (lfm),
@@ -1556,8 +1561,11 @@ mod tier_tests {
         // The same 16 GB spec with no heavy lane: nothing to mix against, so the biggest
         // fitting row wins.
         let d = with_engine("vllm");
-        let m = Measured { ram_mib: 15970, cpus: 16, gpu: None,
-         };
+        let m = Measured {
+            ram_mib: 15970,
+            cpus: 16,
+            gpu: None,
+        };
         let p = plan(&d, &m, &all_present).unwrap();
         assert_eq!(pick(&p), (None, Some("ram-16g".into())), "{:?}", p);
     }
@@ -1635,8 +1643,11 @@ mod tier_tests {
         // The live VM is hand-set to 24 GB, over the 16 GB MiOS spec: the pick follows the
         // VM it is given, which is why the spec is applied on the Windows host.
         let d = with_engine("llamacpp");
-        let m = Measured { ram_mib: 24034, cpus: 16, gpu: gpu(GpuKind::Cuda, 8192, 0, false),
-         };
+        let m = Measured {
+            ram_mib: 24034,
+            cpus: 16,
+            gpu: gpu(GpuKind::Cuda, 8192, 0, false),
+        };
         let p = plan(&d, &m, &all_present).unwrap();
         // cpu: min(15622, 24034-6008-2560) = 15466 -> ram-20g LFM2.5-8B-A1B (9514)
         assert_eq!(
@@ -1651,8 +1662,11 @@ mod tier_tests {
     #[test]
     fn ps5_cpu_only_never_selects_the_dense_8b() {
         let d = with_engine("vllm");
-        let m = Measured { ram_mib: 13931, cpus: 16, gpu: None,
-         };
+        let m = Measured {
+            ram_mib: 13931,
+            cpus: 16,
+            gpu: None,
+        };
         let p = plan(&d, &m, &all_present).unwrap();
         // cpu: min(9055, 13931-3482-2560) = 7889 -> ram-12g (6945); ram-16g and up need a 16 GB spec
         assert_eq!(pick(&p), (None, Some("ram-12g".into())), "{:?}", p);
@@ -1662,8 +1676,11 @@ mod tier_tests {
     #[test]
     fn ps5_apu_serves_on_gpu_and_cpu_inside_its_ram() {
         let d = with_engine("llamacpp-vulkan");
-        let m = Measured { ram_mib: 13931, cpus: 16, gpu: gpu(GpuKind::Vulkan, 1024, 6965, true),
-         };
+        let m = Measured {
+            ram_mib: 13931,
+            cpus: 16,
+            gpu: gpu(GpuKind::Vulkan, 1024, 6965, true),
+        };
         let p = plan(&d, &m, &all_present).unwrap();
         // GPU: min(7989, 0.40 x 13931 = 5572) -> gpu-6g (4847)
         // CPU: min(9055, 13931-3482-2560-4847 = 3042) -> ram-floor LFM3 (2273)
@@ -1687,8 +1704,11 @@ mod tier_tests {
     #[test]
     fn b550_renoir_apu_serves_on_igpu_and_cpu() {
         let d = with_engine("llamacpp-vulkan");
-        let m = Measured { ram_mib: 31416, cpus: 16, gpu: gpu(GpuKind::Vulkan, 512, 15708, true),
-         };
+        let m = Measured {
+            ram_mib: 31416,
+            cpus: 16,
+            gpu: gpu(GpuKind::Vulkan, 512, 15708, true),
+        };
         let p = plan(&d, &m, &all_present).unwrap();
         // GPU: min(16220, 12566) -> gpu-10g (7318); CPU: min(20420, 31416-7854-2560-7318 = 13684) -> ram-32g (13288)
         assert_eq!(
@@ -1702,8 +1722,11 @@ mod tier_tests {
     #[test]
     fn a_64gb_cpu_host_serves_qwen36_at_q8() {
         let d = with_engine("vllm");
-        let m = Measured { ram_mib: 64300, cpus: 16, gpu: None,
-         };
+        let m = Measured {
+            ram_mib: 64300,
+            cpus: 16,
+            gpu: None,
+        };
         let p = plan(&d, &m, &all_present).unwrap();
         assert_eq!(pick(&p), (None, Some("ram-64g".into())), "{:?}", p);
     }
@@ -1711,8 +1734,11 @@ mod tier_tests {
     #[test]
     fn a_24gb_dgpu_host_avoids_loading_one_gguf_twice() {
         let d = with_engine("llamacpp");
-        let m = Measured { ram_mib: 32100, cpus: 16, gpu: gpu(GpuKind::Cuda, 24564, 0, false),
-         };
+        let m = Measured {
+            ram_mib: 32100,
+            cpus: 16,
+            gpu: gpu(GpuKind::Cuda, 24564, 0, false),
+        };
         let p = plan(&d, &m, &all_present).unwrap();
         // heavy: 22772 -> gpu-24g (gpt-oss 128k); the cpu-node's biggest fit, ram-32g, is gpt-oss
         // too, so the family mix takes ram-20g (LFM2.5-8B-A1B, lfm)
@@ -1775,8 +1801,11 @@ mod tier_tests {
     #[test]
     fn heavy_env_values_take_image_and_cdi_references_and_refuse_shell_text() {
         let d = vendor();
-        let m = Measured { ram_mib: 15970, cpus: 16, gpu: gpu(GpuKind::Cuda, 8192, 0, false),
-         };
+        let m = Measured {
+            ram_mib: 15970,
+            cpus: 16,
+            gpu: gpu(GpuKind::Cuda, 8192, 0, false),
+        };
         let p = plan(&d, &m, &all_present).unwrap();
         let env = env_contents(
             &d,
@@ -1813,8 +1842,11 @@ mod tier_tests {
     #[test]
     fn missing_ggufs_fall_back_to_the_floor_then_to_the_ssot_keys() {
         let d = with_engine("vllm");
-        let m = Measured { ram_mib: 13931, cpus: 16, gpu: None,
-         };
+        let m = Measured {
+            ram_mib: 13931,
+            cpus: 16,
+            gpu: None,
+        };
         let only_floor = |f: &str| f == "LFM3-1.7B-Q8_0.gguf";
         let p = plan(&d, &m, &only_floor).unwrap();
         assert_eq!(p.cpu_node.entry.as_ref().unwrap().name, "ram-floor");
@@ -1829,16 +1861,52 @@ mod tier_tests {
     fn cpu_node_threads_scale_with_detected_tier_and_host_cpus() {
         let d = with_engine("vllm");
         // Small 4-CPU edge host -> ram-floor (0.50) => 2 threads
-        let p_edge = plan(&d, &Measured { ram_mib: 4096, cpus: 4, gpu: None }, &all_present).unwrap();
+        let p_edge = plan(
+            &d,
+            &Measured {
+                ram_mib: 4096,
+                cpus: 4,
+                gpu: None,
+            },
+            &all_present,
+        )
+        .unwrap();
         assert_eq!(p_edge.cpu_node.threads, Some(2));
         // 14-CPU / 16 GB WSL Blade (X570 MiOS-DEV) -> ram-16g (0.75) => 11 threads
-        let p_dev = plan(&d, &Measured { ram_mib: 15970, cpus: 14, gpu: None }, &all_present).unwrap();
+        let p_dev = plan(
+            &d,
+            &Measured {
+                ram_mib: 15970,
+                cpus: 14,
+                gpu: None,
+            },
+            &all_present,
+        )
+        .unwrap();
         assert_eq!(p_dev.cpu_node.threads, Some(11));
         // 16-CPU / 30 GB Blade (B550) -> ram-32g (0.85) => 14 threads (cap = 16 - 2 = 14)
-        let p_b550 = plan(&d, &Measured { ram_mib: 30720, cpus: 16, gpu: None }, &all_present).unwrap();
+        let p_b550 = plan(
+            &d,
+            &Measured {
+                ram_mib: 30720,
+                cpus: 16,
+                gpu: None,
+            },
+            &all_present,
+        )
+        .unwrap();
         assert_eq!(p_b550.cpu_node.threads, Some(14));
         // 32-CPU / 64 GB Prosumer Server -> ram-64g (0.90) => 29 threads
-        let p_srv = plan(&d, &Measured { ram_mib: 64300, cpus: 32, gpu: None }, &all_present).unwrap();
+        let p_srv = plan(
+            &d,
+            &Measured {
+                ram_mib: 64300,
+                cpus: 32,
+                gpu: None,
+            },
+            &all_present,
+        )
+        .unwrap();
         assert_eq!(p_srv.cpu_node.threads, Some(29));
         let env = env_contents(&d, &p_srv.cpu_node, &[]).unwrap();
         assert!(env.contains("MIOS_LLAMACPP_CPU_NODE_THREADS=29\n"), "{env}");
@@ -1853,8 +1921,11 @@ mod tier_tests {
     fn a_pin_wins_and_the_env_file_carries_canonical_names() {
         let mut d = with_engine("vllm");
         d["llamacpp"]["tier_pin"]["cpu_node"] = Value::String("ram-6g".into());
-        let m = Measured { ram_mib: 64300, cpus: 16, gpu: None,
-         };
+        let m = Measured {
+            ram_mib: 64300,
+            cpus: 16,
+            gpu: None,
+        };
         let p = plan(&d, &m, &all_present).unwrap();
         assert!(p.cpu_node.pinned);
         let env = env_contents(&d, &p.cpu_node, &[]).unwrap();
