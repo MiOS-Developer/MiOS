@@ -34,6 +34,7 @@
     "GET /portal/home.js -> portal_home_js",
     "GET /portal/home.json -> portal_home_facts",
     "GET /portal/home/desktops -> portal_home_desktops",
+    "GET /portal/home/stats -> portal_home_stats",
     "GET /portal/icon-192.png -> portal_icon_192",
     "GET /portal/icon-512.png -> portal_icon_512",
     "GET /portal/icon.svg -> portal_icon",
@@ -93,6 +94,7 @@
     "GET /v1/verbs -> list_verbs",
     "GET /v1/verbs/openai-tools -> list_verbs_openai_tools",
     "HEAD /portal/proxy/{port}/{path:path} -> portal_proxy_http_route",
+    "OPTIONS /portal/home/stats -> portal_home_stats_preflight",
     "OPTIONS /portal/proxy/{port}/{path:path} -> portal_proxy_http_route",
     "PATCH /portal/proxy/{port}/{path:path} -> portal_proxy_http_route",
     "POST /a2a -> a2a_jsonrpc",
@@ -1507,7 +1509,7 @@
     "websockets"
   ],
   "counts": {
-    "routes": 129,
+    "routes": 131,
     "provided": 1374
   }
 }

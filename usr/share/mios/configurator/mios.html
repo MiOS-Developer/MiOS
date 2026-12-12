@@ -628,6 +628,8 @@ desktops_cache_s = 60
 probe_timeout_s = 3
 phone_max_px = 760
 hosts_show_offline = true
+mesh_stats = true
+live_desktops = true
 nav = [
 { id = "home", label = "Home", services = ["searxng"] },
 { id = "chat", label = "AI chat", services = ["open_webui"] },
@@ -7584,7 +7586,7 @@ front_door = true
 path = "/"
 upstream = "portal_tailnet"
 require_auth = true
-auth_probe_paths = ["/", "/v1/chat/completions", "/a2a", "/configure", "/v1", "/iostest", "/portal/stats", "/portal/status", "/portal/status.js", "/portal/service/0", "/portal/swarm", "/portal/administrator", "/portal/configurator", "/portal/config", "/portal/config/status", "/portal/app/webresearch", "/portal/app/webresearch/render", "/portal/app/webresearch/stream", "/skills/list", "/skills/show", "/skills/openai-tools", "/skills/run", "/dci/schema", "/dci/deliberate", "/kg/lookup", "/mios.html", "/portal/terminal/0", "/portal/search", "/portal/proxy/0", "/portal/proxy/0/0", "/portal/session", "/portal/home.json", "/portal/home.js", "/portal/home/desktops", "/portal/classic", "/portal/device", "/portal/devices", "ws:/v1/events/ws", "ws:/portal/term/0", "ws:/portal/proxy/0/0"]
+auth_probe_paths = ["/", "/v1/chat/completions", "/a2a", "/configure", "/v1", "/iostest", "/portal/stats", "/portal/status", "/portal/status.js", "/portal/service/0", "/portal/swarm", "/portal/administrator", "/portal/configurator", "/portal/config", "/portal/config/status", "/portal/app/webresearch", "/portal/app/webresearch/render", "/portal/app/webresearch/stream", "/skills/list", "/skills/show", "/skills/openai-tools", "/skills/run", "/dci/schema", "/dci/deliberate", "/kg/lookup", "/mios.html", "/portal/terminal/0", "/portal/search", "/portal/proxy/0", "/portal/proxy/0/0", "/portal/session", "/portal/home.json", "/portal/home.js", "/portal/home/desktops", "/portal/home/stats", "/portal/classic", "/portal/device", "/portal/devices", "ws:/v1/events/ws", "ws:/portal/term/0", "ws:/portal/proxy/0/0"]
 [tailscale.serve.routes.agent_share]
 enabled = false
 proto = "https"
@@ -8321,6 +8323,14 @@ light_tint_chroma = 0.2
 backdrop_panel_mix_pct = 30
 backdrop_fade_pct = 64
 backdrop_glows = ["60rem 30rem at 12% -8%", "54rem 34rem at 100% 0%"]
+stat_min_px = 150
+spark_px = 28
+desk_tile_px = 360
+desk_tile_min_px = 220
+desk_tile_max_px = 960
+desk_aspect = "16 / 9"
+warn_at_pct = 90
+bad_at_pct = 95
 [theme.cursor_windows]
 base_size = 24
 channel = "latest"
@@ -11290,22 +11300,22 @@ function renderChart(title        , samples          , key                      
     '<path class="mh-area" d="M0,58L' + pts.join("L") + 'L300,58Z"></path><path class="mh-line" d="M' + pts.join("L") + '"></path></svg></div>';
 }
 
-function meter(label        , pct                           , text        )         {
+function meter(label        , pct                           , text        , lim                )         {
   if (pct == null) return '<div class="mh-meter"><b>' + esc(label) + "</b><span>" + esc(text) + "</span></div>";
-  const tone = pct >= 95 ? " bad" : pct >= 90 ? " warn" : "";
+  const tone = pct >= lim.bad ? " bad" : pct >= lim.warn ? " warn" : "";
   return '<div class="mh-meter' + tone + '"><b>' + esc(label) + "</b><span>" + esc(text) + '</span><progress max="100" value="' + esc(pct) + '" aria-label="' + esc(label) + '">' + esc(pct) + "%</progress></div>";
 }
 
 function renderOverview(view      , samples           = [])         {
   if (!view.ready) return renderState("loading", "Loading this machine...");
-  const h = view.host;
+  const h = view.host, l = view.limits;
   const health = view.notices.length
     ? '<ul class="mh-notices">' + view.notices.map((n) => "<li>" + dot(n.tone) + "<span>" + esc(n.text) + "</span>" + (n.page === "overview" ? "" : anchor(routeHref(view.self.name, n.page), "Show")) + "</li>").join("") + "</ul>"
     : '<p class="mh-ok">' + dot("ok") + "This machine is running well.</p>";
   const card = (title        , body        , wide = "") => '<section class="mh-card' + wide + '"><h2>' + esc(title) + "</h2>" + body + "</section>";
   return '<div class="mh-grid wide">' + card("Health", health) +
-    card("Usage", meter("Memory", h.mem_used_pct, h.mem_used_pct != null ? h.mem_used_pct + "% of " + (h.mem_total_gb != null ? h.mem_total_gb + " GB" : "?") : "not known") +
-      (h.swap_used_pct ? meter("Swap", h.swap_used_pct, h.swap_used_pct + "%") : "") + meter("Load", null, h.load ? h.load.join(" ") + (h.cpu ? " on " + h.cpu + " CPUs" : "") : "not known")) +
+    card("Usage", meter("Memory", h.mem_used_pct, h.mem_used_pct != null ? h.mem_used_pct + "% of " + (h.mem_total_gb != null ? h.mem_total_gb + " GB" : "?") : "not known", l) +
+      (h.swap_used_pct ? meter("Swap", h.swap_used_pct, h.swap_used_pct + "%", l) : "") + meter("Load", null, h.load ? h.load.join(" ") + (h.cpu ? " on " + h.cpu + " CPUs" : "") : "not known", l)) +
     card("System information", kv("Name", view.self.label) + kv("Address", view.self.dns || view.self.address) + kv("Model", h.model) + kv("Processor", h.cpu_model) +
       kv("System", h.os) + kv("Kernel", h.kernel) + kv("Running for", fmtUptime(h.uptime_s))) +
     '<section class="mh-card" data-fill="config"><h2>Configuration</h2>' + renderState("loading", "Loading...") + "</section>" +
@@ -11328,7 +11338,7 @@ function renderServices(view      )         {
 
 function renderStorage(view      )         {
   return renderSection("File systems", table(view, view.volumes, "file systems", "No file system is listed.", ["Mounted at", "Used", "Size", "Device"], (v) =>
-    ["<b>" + esc(v.mount) + "</b>", v.used_pct == null ? (v.network ? "network storage" : "-") : meter("", v.used_pct, v.used_pct + "%"), v.size_gb == null ? "-" : esc(v.size_gb) + " GB",
+    ["<b>" + esc(v.mount) + "</b>", v.used_pct == null ? (v.network ? "network storage" : "-") : meter("", v.used_pct, v.used_pct + "%", view.limits), v.size_gb == null ? "-" : esc(v.size_gb) + " GB",
       "<code>" + esc(v.source) + "</code> " + badge(v.type)])) + placed(view, "storage", "Shared storage");
 }
 
@@ -11490,28 +11500,8 @@ function renderIdeTiles(tiles           )         {
     "</div></div>").join("");
 }
 
-function hostCard(h         )         {
-  return '<div class="mh-card' + (h.online ? "" : " off") + '"><h3>' + dot(h.online ? "ok" : "muted") + '<span class="mh-t">' + esc(h.label) + "</span>" +
-    (h.self ? badge("this machine", "ok") : "") + "</h3>" +
-    (h.online ? "" : '<p class="mh-off"><b>Off.</b> It is switched off or out of reach.</p>') +
-    (h.portalUp === false ? '<p class="mh-off"><b>Portal off.</b> Its Portal does not answer.</p>' : "") +
-    kv("Address", h.dns || h.address) + kv("System", h.os) +
-    '<div class="mh-actions">' + anchor(routeHref(h.name, h.kind === "mios" ? "overview" : "desktops"), "Show", "mh-btn primary", ' aria-label="Show ' + esc(h.label) + '"') +
-    (h.online && h.kind === "mios" ? anchor(h.terminal, "Terminal", "mh-btn") + anchor(h.ssh, "SSH", "mh-btn") : "") + "</div></div>";
-}
-
-function renderHosts(view      )         {
-  if (!view.ready) return renderState("loading", "Loading machines...");
-  const mios = view.hosts.filter((h) => h.kind === "mios");
-  const win = view.hosts.filter((h) => h.kind === "windows");
-  const kvm = view.hosts.filter((h) => h.kind === "device");
-  return renderSection("Blades and nodes", mios.length ? '<div class="mh-grid">' + mios.map(hostCard).join("") + "</div>" : renderState("empty", "No MiOS machine is listed.")) +
-    (win.length ? renderSection("Windows machines", '<div class="mh-grid">' + win.map(hostCard).join("") + "</div>") : "") +
-    (kvm.length ? renderSection("KVM devices", '<div class="mh-grid">' + kvm.map(hostCard).join("") + "</div>") : "");
-}
-
 function renderMachines(view      , page        )         {
-  if (page === "overview" || !view.ready) return renderHosts(view);
+  if (!view.ready) return renderState("loading", "Loading machines...");
   const label = (view.nav.find((n) => n.id === page) || { label: page }).label;
   return renderState("empty", "Choose a machine", label + " shows one machine at a time.",
     view.hosts.filter((h) => h.kind === "mios" && h.online).map((h) => anchor(routeHref(h.name, page), h.label, "mh-btn")).join(""));

@@ -145,6 +145,9 @@ SIGN_IN_PATHS = frozenset({
     "/login", "/portal/login", "/portal/logout", "/portal/device", "/portal/devices", "/sw.js", "/portal/manifest.webmanifest",
     "/portal/icon.svg", "/portal/icon-192.png", "/portal/icon-512.png", "/portal/glass.css",
     "/.well-known/oauth-authorization-server", "/portal/register", "/portal/authorize", "/portal/token"})
+# Read-only counts a page of another machine's Portal (same tailnet, https) reads with the person's session here: the
+# Overview of every Portal shows every machine (portal_home.portal_home_stats, origin_allowed). Nothing else is.
+MESH_READS = frozenset({"/portal/home/stats"})
 # Pages that services write and the Portal shows as its own: no other page may send the browser there.
 SERVICE_PAGES = ("/portal/proxy/", "/portal/search")
 # A stream or terminal that is already open outlives its session by at most these two together, 5 seconds.
@@ -189,6 +192,14 @@ def _own_page(conn):
         u = _url(url)
         return u.scheme, u.hostname, u.port or {"http": 80, "https": 443}.get(u.scheme)
     return bool(_url(origin).hostname) and address(origin) == address(f"{scheme}://{conn.headers.get('host')}")
+
+
+def _mesh_read(conn):
+    """A GET (or its preflight) of a MESH_READS path from a page portal_home.origin_allowed admits: its session counts."""
+    if not (conn.scope.get("type") == "http" and conn.scope["path"] in MESH_READS and conn.scope.get("method") in ("GET", "OPTIONS")):
+        return False
+    from mios_pipe.routing import portal_home
+    return portal_home.origin_allowed(conn.headers.get("origin", ""), conn.headers.get("host", ""))
 
 
 def own_cookie(conn, name):
@@ -350,6 +361,9 @@ class TailnetSignIn:
         if "tailscale-funnel-request" in conn.headers:      # published to the internet: not even the login page
             return await refuse("tailnet only")
         own, path = _own_page(conn), scope["path"]
+        mesh = not own and _mesh_read(conn)
+        if mesh and scope["method"] == "OPTIONS":       # a preflight carries no session and gets no data
+            return await self.app(scope, receive, send)
         if own and http and path in SIGN_IN_PATHS:
             if path == "/portal/login" and scope["method"] == "POST":
                 return await (await tailnet_login(Request(scope, receive)))(scope, receive, send)
@@ -357,7 +371,7 @@ class TailnetSignIn:
                 if not await _log_out(conn):        # keep the cookie: the person can try again
                     return await _page(NO_ANSWER, 503)(scope, receive, send)
             return await self.app(scope, receive, send)
-        session = await _signed_in(conn) if own else {}
+        session = await _signed_in(conn) if own or mesh else {}
         if _operates(session):
             scope["mios_signed_in"] = True
             scope["mios_portal_username"] = session.get("username")
@@ -380,6 +394,9 @@ class TailnetSignIn:
             _forget(response, conn)
         else:
             response = JSONResponse({"error": "sign in to the MiOS Portal first"}, status_code=401)
+        if mesh:        # the other Portal's page can tell "sign in here" from "does not answer"
+            from mios_pipe.routing import portal_home
+            response.headers.update(portal_home.cors_headers(conn.headers.get("origin", "")))
         await response(scope, receive, send)
 
     async def _while_signed_in(self, conn, scope, receive, send, still=None):

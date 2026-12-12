@@ -1,6 +1,6 @@
-# AI-hint: The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session` (a [nanokvm].devices host: its AI Mode and NanoKVM viewer https pages instead), its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and a plain list of the services for a browser without JavaScript. Never sends a credential, identity file or probe list to the browser.
-# AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, /usr/lib/mios/ts/portal/facts.ts, /usr/share/mios/portal/home.js, src/mios-rs/miosd/src/sessions.rs (miosd sessions --publish), /usr/lib/mios/agent-pipe/test_mios_portal_home.py, /usr/share/mios/mios.toml, mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions] [nanokvm], /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py (style_tokens)
-# AI-functions: home_config, ssot_facts, nanokvm_devices, nanokvm_desktops, glass_frost, glass_tokens, boot_payload, shell_html, parse_tailnet, parse_units, parse_sessions, app_probe_targets, system_facts, parse_volumes, volumes, parse_interfaces, containers, accounts, portal_probe_targets, read_sessions, collect_probes, collect_facts, host_index, catalogue_roles, desktop_facts, home_enabled, plain_list, shell_response, home_page
+# AI-hint: The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/stats (this machine's quick stats for the Overview of every Portal of the mesh: counts only, readable cross-origin with the person's session by an https page of this tailnet's MagicDNS suffix or the public host, CORS with credentials), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session` (a [nanokvm].devices host: its AI Mode and NanoKVM viewer https pages instead), its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and a plain list of the services for a browser without JavaScript. Never sends a credential, identity file or probe list to the browser.
+# AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, /usr/lib/mios/ts/portal/facts.ts, /usr/share/mios/portal/home.js, src/mios-rs/miosd/src/sessions.rs (miosd sessions --publish), /usr/lib/mios/agent-pipe/test_mios_portal_home.py, /usr/share/mios/mios.toml, mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions] [nanokvm], /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py (style_tokens), /usr/lib/mios/ts/portal/mesh.ts (the Overview that reads GET /portal/home/stats), /usr/lib/mios/agent-pipe/mios_pipe/auth.py (MESH_READS)
+# AI-functions: home_config, ssot_facts, nanokvm_devices, nanokvm_desktops, glass_frost, glass_tokens, boot_payload, shell_html, parse_tailnet, parse_units, parse_sessions, app_probe_targets, system_facts, parse_volumes, volumes, parse_interfaces, containers, accounts, portal_probe_targets, read_sessions, collect_probes, collect_facts, host_index, catalogue_roles, desktop_facts, quick_stats, mesh_suffixes, origin_allowed, cors_headers, home_enabled, plain_list, shell_response, home_page
 
 from __future__ import annotations
 
@@ -106,7 +106,8 @@ def home_config(merged: Json) -> Optional[Json]:
             "phone_max_px": h["phone_max_px"], "nav": nav, "lanes": _strs(h["lanes"]), "hide_apps": _strs(h["hide_apps"]),
             "labels": _str_map(h.get("labels")), "category_labels": _str_map(h.get("category_labels")),
             "app_paths": {k: v for k, v in _str_map(h.get("app_paths")).items() if v.startswith("/")},
-            "hosts_show_offline": h["hosts_show_offline"], "pins": _strs(h.get("pins"))}
+            "hosts_show_offline": h["hosts_show_offline"], "pins": _strs(h.get("pins")),
+            "mesh_stats": h.get("mesh_stats") is True, "live_desktops": h.get("live_desktops") is True}
 
 
 def ssot_facts(merged: Json, home: Json) -> Json:
@@ -135,7 +136,8 @@ def ssot_facts(merged: Json, home: Json) -> Json:
     port = ai_mode.get("port")
     vport = _table(kvm, "viewer").get("port")
     return {"home": {k: home[k] for k in ("title", "refresh_s", "phone_max_px", "nav", "lanes", "hide_apps", "labels",
-                                          "category_labels", "app_paths", "hosts_show_offline", "pins")},
+                                          "category_labels", "app_paths", "hosts_show_offline", "pins",
+                                          "probe_timeout_s", "mesh_stats", "live_desktops")},
             "public_host": os.environ.get("MIOS_PUBLIC_HOST", "").strip() or public,
             "ports": ports, "port_categories": cats,
             "serve": {"enabled": serve.get("enabled") is True, "routes": routes},
@@ -872,6 +874,68 @@ async def home_page(request: Request) -> Response:
                         f"<title>MiOS</title></head><body>{plain}</body></html>", headers={"Cache-Control": "no-store, must-revalidate"})
 
 
+STATS_OBJECT = "mios.portal.home.stats"
+_STATS_KEYS = ("host", "os", "kernel", "uptime_s", "cpu", "cpu_ticks", "load", "mem_used_pct", "mem_total_gb", "swap_used_pct",
+               "net_bytes", "disk_bytes")
+_LABELS = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*")
+
+
+def quick_stats(facts: Json) -> Json:
+    """This machine at a glance, for the Overview of any Portal of the mesh: the host counters of the cached facts, the
+    root file system's use, how many services failed, containers running of all, and desktop sessions ready. Counts only:
+    no service, account, address or container name."""
+    p = facts["probes"]
+    host = p.get("host") or {}
+    root = next((v for v in p.get("volumes") or [] if isinstance(v, dict) and v.get("mount") == "/"), None)
+    boxes, failed = p.get("containers"), p.get("failed_units")
+    systems = (p.get("sessions") or {}).get("systems") or []
+    return {"object": STATS_OBJECT, "ts": facts["ts"], **{k: host[k] for k in _STATS_KEYS if k in host},
+            "disk_pct": root.get("used_pct") if root else None,
+            "failed": len(failed) if isinstance(failed, list) else None,
+            "containers": [sum(1 for c in boxes if isinstance(c, dict) and c.get("state") == "running"), len(boxes)]
+            if isinstance(boxes, list) else None,
+            "desktops": sum(1 for x in systems if isinstance(x, dict) and x.get("ready") is True)}
+
+
+def mesh_suffixes(host_header: str) -> set[str]:
+    """Whose pages may read GET /portal/home/stats with the person's session: this tailnet's MagicDNS suffix (the cached
+    `tailscale status`, else the *.ts.net name this request was served under) and the Portal's public host."""
+    from mios_pipe.routing import portal as _portal
+    hit = _CACHE.get("facts")
+    tailnet = (hit[2].get("tailnet") or {}) if hit else {}
+    out = {str(tailnet.get("suffix") or "").strip(".").lower()}
+    own = re.sub(r":\d+$", "", host_header or "").strip("[]").rstrip(".").lower()
+    if own.endswith(".ts.net") and own.count(".") >= 3:
+        out.add(own.split(".", 1)[1])
+    public = str((hit[1].get("public_host") if hit else "") or _portal.PORTAL_PUBLIC_HOST or "").strip(".").lower()
+    return {x for x in out | {"=" + public} if x.count(".") >= 1 and _LABELS.fullmatch(x.lstrip("="))}
+
+
+def origin_allowed(origin: str, host_header: str) -> bool:
+    """An https page of a machine of this tailnet (https://<name>.<MagicDNS suffix>[:port]) or of the public host; never
+    http, a path, a user or another site."""
+    from urllib.parse import urlsplit
+    try:
+        u = urlsplit(origin or "")
+        name = (u.hostname or "").lower()
+        u.port      # noqa: B018 -- a port that is no number raises
+    except ValueError:
+        return False
+    if u.scheme != "https" or u.username or u.password or u.path or u.query or u.fragment or not _LABELS.fullmatch(name):
+        return False
+    for suffix in mesh_suffixes(host_header):
+        if suffix.startswith("=") and name == suffix[1:]:
+            return True
+        if not suffix.startswith("=") and name.endswith("." + suffix) and name != suffix:
+            return True
+    return False
+
+
+def cors_headers(origin: str) -> dict[str, str]:
+    """What lets an allowed page read the answer with the person's session (origin_allowed decides; never "*")."""
+    return {"Access-Control-Allow-Origin": origin, "Access-Control-Allow-Credentials": "true", "Vary": "Origin"}
+
+
 def _request_origin(request: Request) -> tuple[str, str]:
     from mios_pipe.routing import portal_proxy
     host = portal_proxy._strip_host_port(str(request.headers.get("x-forwarded-host", "")).split(",")[0].strip()
@@ -917,6 +981,35 @@ async def portal_home_desktops(request: Request, host: str = "") -> JSONResponse
         return JSONResponse({"error": "unknown host"}, status_code=404)
     _CACHE[key] = (now, out)
     return JSONResponse(out, headers={"Cache-Control": "no-store"})
+
+
+def _mesh_cors(request: Request) -> dict[str, str]:
+    origin = str(request.headers.get("origin") or "")
+    return cors_headers(origin) if origin and origin_allowed(origin, str(request.headers.get("host") or "")) else {}
+
+
+@home_router.options("/portal/home/stats")
+async def portal_home_stats_preflight(request: Request) -> Response:
+    """The browser's preflight from another Portal of the mesh: allowed (204 + CORS) or refused (403, no CORS)."""
+    cors = _mesh_cors(request)
+    if not cors:
+        return Response(status_code=403, headers={"Vary": "Origin"})
+    return Response(status_code=204, headers={**cors, "Access-Control-Allow-Methods": "GET", "Access-Control-Max-Age": "600"})
+
+
+@home_router.get("/portal/home/stats")
+async def portal_home_stats(request: Request) -> JSONResponse:
+    """This machine's quick stats (quick_stats) for the Overview of every Portal of the mesh, from the facts cache;
+    readable cross-origin only by an origin_allowed page, with the person's session on this machine (else 401)."""
+    from mios_pipe.routing import portal as _portal
+    headers = {"Cache-Control": "no-store", "Vary": "Origin", **_mesh_cors(request)}
+    if not _portal._portal_authed(request):
+        return JSONResponse({"error": "sign in to the MiOS Portal first", "signin": True}, status_code=401, headers=headers)
+    host, scheme = _request_origin(request)
+    facts = await collect_facts(host, scheme, _request_user(request), [])
+    if facts is None:
+        return JSONResponse({"error": "[portal.home] is disabled or invalid"}, status_code=404, headers=headers)
+    return JSONResponse(quick_stats(facts), headers=headers)
 
 
 @home_router.get("/portal/home.js")

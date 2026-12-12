@@ -1,4 +1,4 @@
-/* AI-hint: GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,desktops.ts,view.ts,styles.ts,render.ts,toml.ts,settings.ts,setpage.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */
+/* AI-hint: GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,desktops.ts,view.ts,styles.ts,render.ts,mesh.ts,toml.ts,settings.ts,setpage.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */
 (function () {
 "use strict";
 // ---- facts.ts
@@ -846,7 +846,7 @@ function chatHref(groups            )         {
   return owui ? owui.primary.href : "/v1";
 }
 
-function noticesFor(f       , lanes           , spec                             )           {
+function noticesFor(f       , lanes           , spec                             , limits                 = NO_LIMITS)           {
   const out           = [];
   const p = f.probes;
   const failed = p.failed_units || [];
@@ -855,14 +855,24 @@ function noticesFor(f       , lanes           , spec                            
       " stopped with an error: " + failed.slice(0, 3).join(", ") + (failed.length > 3 ? " and more" : "") + "." });
   }
   for (const v of p.volumes || []) {
-    if (v.used_pct == null || v.used_pct < 90) continue;
-    out.push({ tone: v.used_pct >= 95 ? "bad" : "warn", page: "storage", text: "Storage " + v.mount + " is " + v.used_pct + "% full." });
+    if (v.used_pct == null || v.used_pct < limits.warn) continue;
+    out.push({ tone: v.used_pct >= limits.bad ? "bad" : "warn", page: "storage", text: "Storage " + v.mount + " is " + v.used_pct + "% full." });
   }
-  if ((p.host.mem_used_pct || 0) >= 95) out.push({ tone: "warn", page: "overview", text: "Memory is " + p.host.mem_used_pct + "% used." });
+  if ((p.host.mem_used_pct || 0) >= limits.bad) out.push({ tone: "warn", page: "overview", text: "Memory is " + p.host.mem_used_pct + "% used." });
   if (!p.tailnet) out.push({ tone: "warn", page: "network", text: "Tailscale does not answer, so other machines are not listed." });
   if (lanes.length && lanes.every((l) => l.tone !== "ok")) out.push({ tone: "warn", page: "models", text: "No AI model answers on this machine." });
   if (spec && spec.staged_image) out.push({ tone: "warn", page: "updates", text: "An update is ready. It starts with the next restart." });
   return out.sort((a, b) => Number(b.tone === "bad") - Number(a.tone === "bad"));
+}
+
+const NO_LIMITS = { warn: Infinity, bad: Infinity };
+
+function limitsOf(style                   )                 {
+  const n = (k        ) => {
+    const v = style && style[k];
+    return typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 100 ? v : Infinity;
+  };
+  return { warn: n("warn_at_pct"), bad: n("bad_at_pct") };
 }
 
 function stubView(boot      )       {
@@ -876,11 +886,12 @@ function stubView(boot      )       {
     pins: boot.pins || [], volumes: null, network: null, containers: null, accounts: null, failed: null, notices: [], published: [],
     spec: undefined, ready: false, suffix: "", join: "",
     terminals: { state: "loading", detail: "", age_s: null, nodes: [], local: [] },
-    desktops: { remote_sessions: true, systems: [], nested: [], hosts: [] }, chat: "",
+    desktops: { remote_sessions: true, systems: [], nested: [], hosts: [] }, chat: "", limits: limitsOf(boot.style),
   };
 }
 
-function buildView(f       , spec                  , here                                     = { protocol: "", host: "" })       {
+function buildView(f       , spec                  , here                                     = { protocol: "", host: "" }, style        )       {
+  const limits = limitsOf(style);
   const hosts = hostRows(f);
   const self = hosts.find((h) => h.self) || hosts[0];
   const groups = appGroups(f);
@@ -907,7 +918,7 @@ function buildView(f       , spec                  , here                       
     containers: f.probes.containers || null,
     accounts: f.probes.accounts || null,
     failed: f.probes.failed_units || null,
-    notices: noticesFor(f, lanes, spec),
+    notices: noticesFor(f, lanes, spec, limits),
     published,
     spec,
     ready: true,
@@ -921,6 +932,7 @@ function buildView(f       , spec                  , here                       
       hosts,
     },
     chat: chatHref(groups),
+    limits,
   };
 }
 
@@ -1680,22 +1692,22 @@ function renderChart(title        , samples          , key                      
     '<path class="mh-area" d="M0,58L' + pts.join("L") + 'L300,58Z"></path><path class="mh-line" d="M' + pts.join("L") + '"></path></svg></div>';
 }
 
-function meter(label        , pct                           , text        )         {
+function meter(label        , pct                           , text        , lim                )         {
   if (pct == null) return '<div class="mh-meter"><b>' + esc(label) + "</b><span>" + esc(text) + "</span></div>";
-  const tone = pct >= 95 ? " bad" : pct >= 90 ? " warn" : "";
+  const tone = pct >= lim.bad ? " bad" : pct >= lim.warn ? " warn" : "";
   return '<div class="mh-meter' + tone + '"><b>' + esc(label) + "</b><span>" + esc(text) + '</span><progress max="100" value="' + esc(pct) + '" aria-label="' + esc(label) + '">' + esc(pct) + "%</progress></div>";
 }
 
 function renderOverview(view      , samples           = [])         {
   if (!view.ready) return renderState("loading", "Loading this machine...");
-  const h = view.host;
+  const h = view.host, l = view.limits;
   const health = view.notices.length
     ? '<ul class="mh-notices">' + view.notices.map((n) => "<li>" + dot(n.tone) + "<span>" + esc(n.text) + "</span>" + (n.page === "overview" ? "" : anchor(routeHref(view.self.name, n.page), "Show")) + "</li>").join("") + "</ul>"
     : '<p class="mh-ok">' + dot("ok") + "This machine is running well.</p>";
   const card = (title        , body        , wide = "") => '<section class="mh-card' + wide + '"><h2>' + esc(title) + "</h2>" + body + "</section>";
   return '<div class="mh-grid wide">' + card("Health", health) +
-    card("Usage", meter("Memory", h.mem_used_pct, h.mem_used_pct != null ? h.mem_used_pct + "% of " + (h.mem_total_gb != null ? h.mem_total_gb + " GB" : "?") : "not known") +
-      (h.swap_used_pct ? meter("Swap", h.swap_used_pct, h.swap_used_pct + "%") : "") + meter("Load", null, h.load ? h.load.join(" ") + (h.cpu ? " on " + h.cpu + " CPUs" : "") : "not known")) +
+    card("Usage", meter("Memory", h.mem_used_pct, h.mem_used_pct != null ? h.mem_used_pct + "% of " + (h.mem_total_gb != null ? h.mem_total_gb + " GB" : "?") : "not known", l) +
+      (h.swap_used_pct ? meter("Swap", h.swap_used_pct, h.swap_used_pct + "%", l) : "") + meter("Load", null, h.load ? h.load.join(" ") + (h.cpu ? " on " + h.cpu + " CPUs" : "") : "not known", l)) +
     card("System information", kv("Name", view.self.label) + kv("Address", view.self.dns || view.self.address) + kv("Model", h.model) + kv("Processor", h.cpu_model) +
       kv("System", h.os) + kv("Kernel", h.kernel) + kv("Running for", fmtUptime(h.uptime_s))) +
     '<section class="mh-card" data-fill="config"><h2>Configuration</h2>' + renderState("loading", "Loading...") + "</section>" +
@@ -1718,7 +1730,7 @@ function renderServices(view      )         {
 
 function renderStorage(view      )         {
   return renderSection("File systems", table(view, view.volumes, "file systems", "No file system is listed.", ["Mounted at", "Used", "Size", "Device"], (v) =>
-    ["<b>" + esc(v.mount) + "</b>", v.used_pct == null ? (v.network ? "network storage" : "-") : meter("", v.used_pct, v.used_pct + "%"), v.size_gb == null ? "-" : esc(v.size_gb) + " GB",
+    ["<b>" + esc(v.mount) + "</b>", v.used_pct == null ? (v.network ? "network storage" : "-") : meter("", v.used_pct, v.used_pct + "%", view.limits), v.size_gb == null ? "-" : esc(v.size_gb) + " GB",
       "<code>" + esc(v.source) + "</code> " + badge(v.type)])) + placed(view, "storage", "Shared storage");
 }
 
@@ -1880,28 +1892,8 @@ function renderIdeTiles(tiles           )         {
     "</div></div>").join("");
 }
 
-function hostCard(h         )         {
-  return '<div class="mh-card' + (h.online ? "" : " off") + '"><h3>' + dot(h.online ? "ok" : "muted") + '<span class="mh-t">' + esc(h.label) + "</span>" +
-    (h.self ? badge("this machine", "ok") : "") + "</h3>" +
-    (h.online ? "" : '<p class="mh-off"><b>Off.</b> It is switched off or out of reach.</p>') +
-    (h.portalUp === false ? '<p class="mh-off"><b>Portal off.</b> Its Portal does not answer.</p>' : "") +
-    kv("Address", h.dns || h.address) + kv("System", h.os) +
-    '<div class="mh-actions">' + anchor(routeHref(h.name, h.kind === "mios" ? "overview" : "desktops"), "Show", "mh-btn primary", ' aria-label="Show ' + esc(h.label) + '"') +
-    (h.online && h.kind === "mios" ? anchor(h.terminal, "Terminal", "mh-btn") + anchor(h.ssh, "SSH", "mh-btn") : "") + "</div></div>";
-}
-
-function renderHosts(view      )         {
-  if (!view.ready) return renderState("loading", "Loading machines...");
-  const mios = view.hosts.filter((h) => h.kind === "mios");
-  const win = view.hosts.filter((h) => h.kind === "windows");
-  const kvm = view.hosts.filter((h) => h.kind === "device");
-  return renderSection("Blades and nodes", mios.length ? '<div class="mh-grid">' + mios.map(hostCard).join("") + "</div>" : renderState("empty", "No MiOS machine is listed.")) +
-    (win.length ? renderSection("Windows machines", '<div class="mh-grid">' + win.map(hostCard).join("") + "</div>") : "") +
-    (kvm.length ? renderSection("KVM devices", '<div class="mh-grid">' + kvm.map(hostCard).join("") + "</div>") : "");
-}
-
 function renderMachines(view      , page        )         {
-  if (page === "overview" || !view.ready) return renderHosts(view);
+  if (!view.ready) return renderState("loading", "Loading machines...");
   const label = (view.nav.find((n) => n.id === page) || { label: page }).label;
   return renderState("empty", "Choose a machine", label + " shows one machine at a time.",
     view.hosts.filter((h) => h.kind === "mios" && h.online).map((h) => anchor(routeHref(h.name, page), h.label, "mh-btn")).join(""));
@@ -1925,6 +1917,271 @@ function renderPeer(view      , place       , frame        )         {
   if (frame) return "";
   return renderState("empty", h.label + " opens in its own tab.", "Its pages can be shown here when both Portals are opened by their tailnet name over https.",
     anchor(h.portal ? h.portal + routeHref("", place.page) : "", "Open " + label, "mh-btn primary") + ways);
+}
+
+// ---- mesh.ts
+const STATS_OBJECT = "mios.portal.home.stats";
+
+const SAMPLES_MAX = 120;
+
+function statsUrl(h         , pageProtocol        )         {
+  if (h.self || h.kind !== "mios" || !h.online || h.portalUp === false) return "";
+  const root = String(h.portal || "");
+  const ok = /^https:\/\/[^\s/?#]+\/?$/i.test(root) || (pageProtocol === "http:" && /^http:\/\/[^\s/?#]+\/?$/i.test(root));
+  return ok ? root.replace(/\/$/, "") + "/portal/home/stats" : "";
+}
+
+function parseStats(j         )                   {
+  if (!j || typeof j !== "object" || (j                        ).object !== STATS_OBJECT) return null;
+  const o = j                           ;
+  const num = (v         , hi        ) => (typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= hi ? v : undefined);
+  const text = (v         ) => (typeof v === "string" ? v.slice(0, 200) : undefined);
+  const pair = (v         )                               =>
+    Array.isArray(v) && v.length === 2 && v.every((x) => num(x, Number.MAX_SAFE_INTEGER) !== undefined) ? [v[0]          , v[1]          ] : undefined;
+  const out            = {
+    ts: num(o.ts, Number.MAX_SAFE_INTEGER), host: text(o.host), os: text(o.os), kernel: text(o.kernel),
+    uptime_s: num(o.uptime_s, Number.MAX_SAFE_INTEGER), cpu: num(o.cpu, 65536), mem_used_pct: num(o.mem_used_pct, 100),
+    mem_total_gb: num(o.mem_total_gb, 1 << 24), swap_used_pct: num(o.swap_used_pct, 100), disk_pct: num(o.disk_pct, 100) ?? null,
+    failed: num(o.failed, 1 << 16) ?? null, desktops: num(o.desktops, 1 << 16),
+    cpu_ticks: pair(o.cpu_ticks), net_bytes: pair(o.net_bytes), disk_bytes: pair(o.disk_bytes),
+    containers: pair(o.containers) ?? null,
+    load: Array.isArray(o.load) ? o.load.slice(0, 3).filter((x) => typeof x === "string" && /^\d{1,6}(\.\d{1,4})?$/.test(x))             : undefined,
+  };
+  return out;
+}
+
+function answerState(status        , stats                  )            {
+  return status === 401 ? "signin" : status >= 200 && status < 300 && stats ? "ok" : "error";
+}
+
+function selfStats(view      )            {
+  const root = (view.volumes || []).find((v) => v.mount === "/");
+  return {
+    ...view.host,
+    disk_pct: root ? root.used_pct : null,
+    failed: view.failed ? view.failed.length : null,
+    containers: view.containers ? [view.containers.filter((c) => c.state === "running").length, view.containers.length] : null,
+    desktops: view.desktops.systems.filter((x) => x.ready).length,
+  };
+}
+
+function nextLive(prev                      , state           , stats                  , t        )           {
+  const base           = prev || { state, stats: null, samples: [], last: null };
+  if (!stats || (state !== "ok" && state !== "self")) return { ...base, state, stats: state === "loading" ? base.stats : null };
+  const at = typeof stats.ts === "number" ? stats.ts : t;
+  const s = sampleOf(base.last, at, stats);
+  return {
+    state, stats,
+    samples: s ? base.samples.concat(s).slice(-SAMPLES_MAX) : base.samples,
+    last: !base.last || at > base.last.t ? { t: at, h: stats } : base.last,
+  };
+}
+
+function cpuOf(live                      )                {
+  return live && live.samples.length ? live.samples[live.samples.length - 1].cpu : null;
+}
+
+function streamOf(facts                          )         {
+  for (const t of (facts && facts.targets) || []) {
+    const b = String(t.browser || "");
+    if (PORTAL_DESKTOP.test(b) && !t.warning) return b;
+  }
+  return "";
+}
+
+function embedHref(browser        )         {
+  return PORTAL_DESKTOP.test(browser) ? browser + "&embed=1" : "";
+}
+
+function aggregate(hosts           , live                          , streams                        , limits        )         {
+  const t         = { online: 0, total: hosts.length, reporting: 0, cpus: 0, cpuAvg: null, cpuPeak: null, peakHost: "", memUsedGb: 0, memTotalGb: 0,
+    disksWarn: 0, failed: 0, running: 0, containers: 0, desktops: 0 };
+  const cpus           = [];
+  for (const h of hosts) {
+    if (!h.online) continue;
+    t.online++;
+    if (streams[h.name] || (h.kind === "device" && h.portal)) t.desktops++;
+    const l = live[h.name];
+    const s = l && (l.state === "ok" || l.state === "self") ? l.stats : null;
+    if (!s) continue;
+    t.reporting++;
+    t.cpus += s.cpu || 0;
+    const c = cpuOf(l);
+    if (c != null) {
+      cpus.push(c);
+      if (t.cpuPeak == null || c > t.cpuPeak) { t.cpuPeak = c; t.peakHost = h.label; }
+    }
+    if (s.mem_total_gb != null && s.mem_used_pct != null) {
+      t.memTotalGb += s.mem_total_gb;
+      t.memUsedGb += (s.mem_total_gb * s.mem_used_pct) / 100;
+    }
+    if (s.disk_pct != null && s.disk_pct >= limits.warn) t.disksWarn++;
+    t.failed += s.failed || 0;
+    if (s.containers) { t.running += s.containers[0]; t.containers += s.containers[1]; }
+  }
+  if (cpus.length) t.cpuAvg = Math.round(cpus.reduce((a, b) => a + b, 0) / cpus.length);
+  t.memUsedGb = Math.round(t.memUsedGb * 10) / 10;
+  t.memTotalGb = Math.round(t.memTotalGb * 10) / 10;
+  return t;
+}
+
+function meshSample(t        , at        )                {
+  if (t.cpuAvg == null && !t.memTotalGb) return null;
+  return { t: at, cpu: t.cpuAvg || 0, mem: t.memTotalGb ? Math.round((100 * t.memUsedGb) / t.memTotalGb) : 0, net: 0, disk: 0 };
+}
+
+function meshLink(href        , label        , cls = "mh-btn", extra = "")         {
+  if (!href) return "";
+  const external = !/^(\/(?!\/)|#)/.test(href);
+  return '<a class="' + esc(cls) + '" href="' + esc(href) + '"' + (external ? ' target="_blank" rel="noopener"' : "") + extra + ">" + esc(label) + "</a>";
+}
+
+function meshBadge(text        , tone            = "")         {
+  return '<span class="mh-badge ' + esc(tone) + '">' + esc(text) + "</span>";
+}
+
+function meshMeter(label        , value        , max        , limits        )         {
+  const pct = max ? (100 * value) / max : 0;
+  const scale = max / 100;
+  const tone = pct >= limits.bad ? "bad" : pct >= limits.warn ? "warn" : "ok";
+  const lim = (x        ) => (Number.isFinite(x) ? ' low="' + esc(x * scale) + '"' : "");
+  const high = Number.isFinite(limits.bad) ? ' high="' + esc(limits.bad * scale) + '"' : "";
+  return '<meter class="' + tone + '" min="0" max="' + esc(max) + '" value="' + esc(value) + '"' + lim(limits.warn) + high + ' optimum="0" aria-label="' + esc(label) + '"></meter>';
+}
+
+function spark(samples          , key               , label        )         {
+  if (samples.length < 2) return "";
+  const t0 = samples[0].t, span = samples[samples.length - 1].t - t0 || 1;
+  const pts = samples.map((s) => (((s.t - t0) / span) * 100).toFixed(1) + "," + (30 - (Math.min(100, s[key]) / 100) * 28).toFixed(1));
+  return '<svg class="mh-spark" viewBox="0 0 100 30" preserveAspectRatio="none" role="img" aria-label="' + esc(label) + '">' +
+    '<path class="a" d="M0,30L' + pts.join("L") + 'L100,30Z"></path><path class="l" d="M' + pts.join("L") + '"></path></svg>';
+}
+
+function stat(label        , fig        , sub        , extra = "")         {
+  return '<div class="mh-card mh-stat"><b>' + esc(label) + '</b><span class="mh-fig">' + esc(fig) + (sub ? "<small> " + esc(sub) + "</small>" : "") + "</span>" + extra + "</div>";
+}
+
+function renderBand(t        , samples          , limits        , compact = false)         {
+  const cpu = t.cpuAvg == null ? stat("CPU use", "-", t.reporting ? "measuring" : "no figures")
+    : stat("CPU use", t.cpuAvg + "%", "average, peak " + t.cpuPeak + "% on " + t.peakHost, meshMeter("CPU use", t.cpuAvg, 100, limits) + spark(samples, "cpu", "CPU use of all machines over time"));
+  const mem = t.memTotalGb ? stat("Memory", t.memUsedGb + " GB", "of " + t.memTotalGb + " GB", meshMeter("Memory", t.memUsedGb, t.memTotalGb, limits) + spark(samples, "mem", "Memory use of all machines over time"))
+    : stat("Memory", "-", "no figures");
+  return '<section class="mh-band' + (compact ? " compact" : "") + '" aria-label="All machines in figures">' +
+    stat("Machines on", String(t.online), "of " + t.total, '<meter class="ok" min="0" max="' + esc(t.total || 1) + '" value="' + esc(t.online) + '" aria-label="Machines on"></meter>') +
+    stat("Processors", String(t.cpus), t.reporting === 1 ? "on 1 machine" : "on " + t.reporting + " machines") + cpu + mem +
+    stat("Full disks", String(t.disksWarn), t.disksWarn === 1 ? "file system" : "file systems") +
+    stat("Failed services", String(t.failed), "") +
+    stat("Containers", String(t.running), "of " + t.containers + " running") +
+    stat("Desktops", String(t.desktops), "to watch") + "</section>";
+}
+
+function renderMachineCard(h         , live                      , stream        , limits        )         {
+  const st            = !h.online ? "off" : h.kind !== "mios" ? "none" : live ? live.state : "loading";
+  const s = live && (st === "ok" || st === "self") ? live.stats : null;
+  const tone       = !h.online ? "muted" : st === "signin" || st === "error" ? "warn" : (s && s.failed) ? "bad" : "ok";
+  const kind = h.kind === "windows" ? "Windows" : h.kind === "device" ? "NanoKVM" : "MiOS";
+  const cpu = cpuOf(live);
+  const fig = (label        , v                           , text        ) =>
+    '<div class="mh-mfig"><b>' + esc(label) + "</b><span>" + esc(text) + "</span>" + (v == null ? "" : meshMeter(label, v, 100, limits)) + "</div>";
+  let body = "";
+  if (s) {
+    body = '<div class="mh-figs">' + fig("CPU", cpu, cpu == null ? "measuring" : cpu + "%") +
+      fig("Memory", s.mem_used_pct, s.mem_used_pct == null ? "-" : s.mem_used_pct + "%") + fig("Disk", s.disk_pct, s.disk_pct == null ? "-" : s.disk_pct + "%") + "</div>" +
+      (live ? spark(live.samples, "cpu", "CPU use of " + h.label + " over time") : "") +
+      '<div class="mh-meta"><span>Load ' + esc(s.load && s.load.length ? s.load.join(" ") : "-") + "</span><span>Up " + esc(fmtUptime(s.uptime_s)) + "</span>" +
+      (s.failed ? meshBadge(s.failed + (s.failed === 1 ? " failed service" : " failed services"), "bad") : meshBadge("services ok", "ok")) + "</div>";
+  } else if (st === "off") body = '<p class="mh-off"><b>Off.</b> It is switched off or out of reach.</p>';
+  else if (st === "signin") body = '<p class="mh-off"><b>Not signed in there.</b> ' + meshLink(h.portal, "Sign in on " + h.label, "") + " to see its figures here.</p>";
+  else if (st === "error") body = '<p class="mh-off"><b>No figures.</b> Its Portal does not answer.</p>';
+  else if (st === "blocked") body = '<p class="mh-note">Its figures are on its own Portal: it has no secure address.</p>';
+  else if (st === "loading") body = '<p class="mh-empty" data-state="loading">Asking ' + esc(h.label) + "...</p>";
+  else body = '<p class="mh-note">' + esc(h.kind === "windows" ? "A Windows machine: its desktops are on Remote desktops." : h.kind === "device" ? "A NanoKVM: its screen is on its viewer." : "Its figures are on its own Portal.") + "</p>";
+  const desk = stream ? meshLink(stream, "Desktop") : h.kind === "device" ? meshLink(h.portal, "Viewer") : meshLink(routeHref(h.name, "desktops"), "Desktop");
+  return '<article class="mh-card mh-mcard' + (h.online ? "" : " off") + '" data-host="' + esc(h.name) + '" data-live-state="' + st + '"><h3>' + dot(tone) +
+    '<span class="mh-t">' + esc(h.label) + "</span>" + meshBadge(h.self ? "this machine" : kind, h.self ? "ok" : "") + "</h3>" +
+    '<div class="mh-meta"><span>' + esc(h.dns || h.address || "") + "</span>" + (s && s.os ? "<span>" + esc(s.os) + "</span>" : "") + "</div>" + body +
+    '<div class="mh-actions">' + meshLink(routeHref(h.name, h.kind === "mios" ? "overview" : "desktops"), "Show", "mh-btn primary", ' aria-label="Show ' + esc(h.label) + '"') +
+    (h.online && h.kind === "mios" ? meshLink(h.terminal, "Terminal") + meshLink(h.ssh, "SSH") : "") + (h.online ? desk : "") + "</div></article>";
+}
+
+function renderLiveDesktops(hosts           , streams                        , on         , size        , bounds                  , pending         )         {
+  const tiles = hosts.filter((h) => h.online && (streams[h.name] || (h.kind === "device" && h.portal))).map((h) => {
+    const s = streams[h.name];
+    const view = s
+      ? (on ? '<iframe data-src="' + esc(embedHref(s)) + '" title="' + esc("Desktop of " + h.label + ", view only") + '" loading="lazy" tabindex="-1"></iframe>' : '<p class="mh-empty">Paused.</p>') +
+        '<a class="mh-desk-open" href="' + esc(s) + '" aria-label="' + esc("Open the desktop of " + h.label) + '"></a>'
+      : '<p class="mh-note">A NanoKVM opens on its own viewer.</p>';
+    return '<figure class="mh-card mh-desk" data-desk="' + esc(h.name) + '"><div class="mh-desk-view">' + view + "</div><figcaption>" + dot("ok") +
+      '<span class="mh-t">' + esc(h.label) + "</span>" + meshLink(s || h.portal, s ? "Open" : "Viewer") + "</figcaption></figure>";
+  });
+  const head = '<div class="mh-live-head"><label class="mh-toggle"><input type="checkbox" role="switch" data-act="live-toggle"' + (on ? " checked" : "") + "> Show live</label>" +
+    '<label class="mh-toggle">Size <input type="range" data-act="live-size" min="' + esc(bounds[0]) + '" max="' + esc(bounds[1]) + '" value="' + esc(size) + '" aria-label="Desktop size"></label></div>';
+  const body = tiles.length ? '<div class="mh-desks">' + tiles.join("") + "</div>"
+    : pending ? renderState("loading", "Looking for desktops...") : renderState("empty", "No machine offers a desktop to watch.", "A desktop stream that would disconnect someone is never opened here.");
+  return renderSection("Live desktops", head + body, "View only: tap one to open it.");
+}
+
+function renderMeshOverview(view      , live                          , streams                        , samples          , limits        )         {
+  if (!view.ready) return renderState("loading", "Loading machines...");
+  const t = aggregate(view.hosts, live, streams, limits);
+  return '<div class="mh-mesh">' + renderBand(t, samples, limits) +
+    renderSection("Machines", '<div class="mh-machines">' + view.hosts.map((h) => renderMachineCard(h, live[h.name], streams[h.name] || "", limits)).join("") + "</div>") + "</div>";
+}
+
+function renderMeshStrip(view      , live                          , streams                        , samples          , limits        )         {
+  if (!view.ready || view.hosts.length < 2) return "";
+  return '<div class="mh-mesh strip">' + renderBand(aggregate(view.hosts, live, streams, limits), samples, limits, true) +
+    '<div class="mh-actions">' + meshLink(routeHref("", "overview"), "All machines") + "</div></div>";
+}
+
+function px(style                   , key        )                     {
+  const v = style && style[key];
+  return typeof v === "number" && Number.isFinite(v) && v > 0 && v <= 4096 ? v : undefined;
+}
+
+function meshCss(style                   )         {
+  const narrow = px(style, "narrow_at_px");
+  const bar = "appearance:none;-webkit-appearance:none;display:block;width:100%;height:var(--mh-meter);border:0;border-radius:var(--mh-meter);background:var(--mh-hover);overflow:hidden";
+  return `.mh-mesh{display:grid;gap:var(--mh-gap);container:mesh/inline-size}
+.mh-mesh.strip{margin-bottom:var(--mh-gap)}
+.mh-band{display:grid;gap:var(--mh-gap);grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--mh-stat-min)),1fr))}
+.mh-band .mh-stat{display:grid;gap:var(--mh-sp-3);align-content:start;padding:var(--mh-sp-6) var(--mh-sp-7)}
+.mh-band.compact .mh-stat{padding:var(--mh-sp-4) var(--mh-sp-6)}
+.mh-band.compact .mh-spark{display:none}
+.mh-stat b,.mh-mfig b{font-weight:400;color:var(--mh-dim);font-size:var(--mh-fs-sm)}
+.mh-fig{font-size:var(--mh-fs-2xl);font-weight:600;line-height:var(--mh-line-height-tight);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.mh-band.compact .mh-fig{font-size:var(--mh-fs-xl)}
+.mh-fig small{font-size:var(--mh-fs-sm);font-weight:400;color:var(--mh-dim)}
+.mh-mesh meter{${bar}}
+.mh-mesh meter::-webkit-meter-bar{${bar}}
+.mh-mesh meter::-webkit-meter-optimum-value{background:var(--c-ok);border-radius:var(--mh-meter)}
+.mh-mesh meter::-webkit-meter-suboptimum-value{background:var(--c-warn);border-radius:var(--mh-meter)}
+.mh-mesh meter::-webkit-meter-even-less-good-value{background:var(--c-bad);border-radius:var(--mh-meter)}
+.mh-mesh meter::-moz-meter-bar{background:var(--c-ok);border-radius:var(--mh-meter)}
+.mh-mesh meter.warn::-moz-meter-bar{background:var(--c-warn)}
+.mh-mesh meter.bad::-moz-meter-bar{background:var(--c-bad)}
+.mh-spark{display:block;width:100%;height:var(--mh-spark)}
+.mh-spark .l{fill:none;stroke:var(--c-link);stroke-width:var(--mh-focus);vector-effect:non-scaling-stroke}
+.mh-spark .a{fill:color-mix(in srgb,var(--c-link) var(--mh-area-mix),transparent);stroke:none}
+.mh-machines{display:grid;gap:var(--mh-gap);grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--mh-card-min)),1fr));align-items:stretch}
+.mh-mcard{display:grid;gap:var(--mh-sp-5);align-content:start}
+.mh-mcard h3{margin:0}
+.mh-figs{display:grid;gap:var(--mh-sp-6);grid-template-columns:repeat(3,minmax(0,1fr))}
+.mh-mfig{display:grid;gap:var(--mh-sp-2);font-size:var(--mh-fs-md);font-variant-numeric:tabular-nums;min-width:0}
+.mh-mcard .mh-actions{margin-top:auto}
+.mh-live-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--mh-sp-6) var(--mh-sp-10);margin:0 0 var(--mh-sp-7)}
+.mh-toggle{display:inline-flex;align-items:center;gap:var(--mh-sp-4);font-size:var(--mh-fs-md);min-height:var(--mh-touch)}
+.mh-toggle input{accent-color:var(--accent)}
+.mh-toggle input[type=range]{width:clamp(var(--mh-input-min),100%,var(--mh-input-max))}
+.mh-desks{display:grid;gap:var(--mh-gap);grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--mh-desk-tile)),1fr))}
+.mh-desk{margin:0;padding:var(--mh-sp-4);display:grid;gap:var(--mh-sp-4);min-width:0}
+.mh-desk-view{position:relative;aspect-ratio:var(--mh-desk-aspect);border-radius:var(--mh-rad-in);overflow:hidden;background:var(--c-page);display:grid;place-items:center}
+.mh-desk-view iframe{position:absolute;inset:0;width:100%;height:100%;border:0;pointer-events:none}
+.mh-desk-open{position:absolute;inset:0}
+.mh-desk-open:focus-visible{outline:var(--mh-focus) solid var(--accent);outline-offset:calc(0px - var(--mh-focus))}
+.mh-desk figcaption{display:flex;align-items:center;gap:var(--mh-sp-4);font-size:var(--mh-fs-md);min-width:0}
+.mh-desk figcaption .mh-t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+${narrow === undefined ? "" : `@container card (max-width:${narrow}px){.mh-figs{grid-template-columns:minmax(0,1fr)}}\n`}`;
 }
 
 // ---- toml.ts
@@ -3103,7 +3360,7 @@ function setStyle(boot      , px        )       {
     document.head.appendChild(el);
   }
   document.documentElement.style.setProperty("--mh-device-px", 1 / (window.devicePixelRatio || 1) + "px");
-  const css = homeCss(px, boot.glass, boot.style);
+  const css = homeCss(px, boot.glass, boot.style) + meshCss(boot.style);
   if (el.textContent !== css) el.textContent = css;
 }
 
@@ -3182,8 +3439,8 @@ function renderPage(s           )       {
   const fn = RENDERERS[id];
   if (!slot || !(fn || all)) return;
   const open = Array.from(slot.querySelectorAll("details[data-desktop-host]")).filter((d) => d.hasAttribute("open")).map((d) => d.getAttribute("data-desktop-host"));
-  paint(slot, all ? renderMachines(s.view, id) : fn(s.view, s.samples));
-  if (id === "overview") fillConfig(s);
+  paint(slot, id === "overview" ? overviewHtml(s, all) : all ? renderMachines(s.view, id) : fn(s.view, s.samples));
+  if (id === "overview") { fillConfig(s); paintLive(s, all); }
   if (id === "models") fillSwarm(s);
   if (id === "apps") { fillServices(s); fillAppSearch(); }
   if (id === "desktops") {
@@ -3192,6 +3449,115 @@ function renderPage(s           )       {
     });
     loadOpenDesktops(s);
   }
+}
+
+function streamsOf(s           )                         {
+  return Object.fromEntries(s.view.hosts.map((h) => [h.name, streamOf(s.desktops[h.name])]));
+}
+
+function overviewHtml(s           , all         )         {
+  if (all) return renderMeshOverview(s.view, s.mesh, streamsOf(s), s.meshSamples, s.view.limits);
+  return (embedded ? "" : renderMeshStrip(s.view, s.mesh, streamsOf(s), s.meshSamples, s.view.limits)) + renderOverview(s.view, s.samples);
+}
+
+function styleNum(s           , key        )                     {
+  const v = s.boot.style && s.boot.style[key];
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined;
+}
+
+function liveOn(s           )          {
+  if (s.live !== null) return s.live;
+  const v = store("live");
+  return v ? v === "on" : Boolean(s.facts && s.facts.ssot.home.live_desktops);
+}
+
+function tileBounds(s           )                   {
+  const size = styleNum(s, "desk_tile_px") || 0;
+  return [styleNum(s, "desk_tile_min_px") || size, styleNum(s, "desk_tile_max_px") || size];
+}
+
+function liveHtml(s           )         {
+  const pending = s.view.hosts.some((h) => h.online && h.kind !== "device" && (s.pending[h.name] || !s.desktops[h.name]));
+  return renderLiveDesktops(s.view.hosts, streamsOf(s), liveOn(s), s.tile, tileBounds(s), pending);
+}
+
+function paintLive(s           , all         )       {
+  const slot = q('[data-slot="overview"]');
+  if (!slot) return;
+  let box = q('[data-keep="live"]');
+  if (!box) {
+    box = document.createElement("div");
+    box.setAttribute("data-keep", "live");
+    slot.after(box);
+  }
+  box.hidden = !all || embedded || !s.view.ready;
+  if (!box.hidden) paint(box, liveHtml(s));
+  box.querySelector             (".mh-desks")?.style.setProperty("--mh-desk-tile", s.tile + "px");
+  watchDesks(s);
+}
+
+let deskWatch                              = null;
+const deskSeen = new WeakMap                  ();
+
+function deskFrame(s           , f                   )       {
+  const want = liveOn(s) && !document.hidden && deskSeen.get(f) !== false && !f.closest("[hidden]");
+  const src = f.getAttribute("data-src") || "";
+  const now = f.getAttribute("src") || "";
+  if (want && src && now !== src) f.setAttribute("src", src);
+  else if (!want && now && now !== "about:blank") f.setAttribute("src", "about:blank");
+}
+
+function watchDesks(s           )       {
+  const frames = Array.from(document.querySelectorAll                   ('[data-keep="live"] iframe[data-src]'));
+  if (!deskWatch && "IntersectionObserver" in window) {
+    deskWatch = new IntersectionObserver((entries) => entries.forEach((e) => { deskSeen.set(e.target, e.isIntersecting); deskFrame(s, e.target                     ); }));
+  }
+  frames.forEach((f) => {
+    if (deskWatch && !deskSeen.has(f)) { deskSeen.set(f, false); deskWatch.observe(f); }
+    deskFrame(s, f);
+  });
+}
+
+async function fetchMesh(s           )                {
+  if (!s.facts || s.asking || embedded || s.place.page !== "overview" || peerOf(s)) return;
+  s.asking = true;
+  const home = s.facts.ssot.home;
+  const wait = Math.max(1, home.probe_timeout_s || s.view.refresh_s) * 1000;
+  const now = Date.now() / 1000;
+  const ask = async (h         )                => {
+    const prev = s.mesh[h.name];
+    if (h.self) return;
+    if (!h.online) { s.mesh[h.name] = nextLive(prev, "off", null, now); return; }
+    if (h.kind !== "mios" || !home.mesh_stats) { s.mesh[h.name] = nextLive(prev, "none", null, now); return; }
+    const url = statsUrl(h, window.location.protocol);
+    if (!url) { s.mesh[h.name] = nextLive(prev, h.portalUp === false ? "error" : "blocked", null, now); return; }
+    if (!prev) s.mesh[h.name] = nextLive(prev, "loading", null, now);
+    const stop = new AbortController();
+    const timer = window.setTimeout(() => stop.abort(), wait);
+    try {
+      const r = await fetch(url, { credentials: "include", cache: "no-store", mode: "cors", signal: stop.signal });
+      const stats = r.ok ? parseStats(await r.json()) : null;
+      s.mesh[h.name] = nextLive(s.mesh[h.name], answerState(r.status, stats), stats, now);
+    } catch (_e) {
+      s.mesh[h.name] = nextLive(s.mesh[h.name], "error", null, now);
+    } finally {
+      window.clearTimeout(timer);
+    }
+  };
+  const desks = s.view.hosts.filter((h) => h.online && h.kind !== "device" && !s.desktops[h.name]).map((h) => fetchDesktops(s, h.name));
+  try {
+    await Promise.all([...s.view.hosts.map(ask), ...desks]);
+  } finally {
+    s.asking = false;
+  }
+  const sample = meshSample(aggregate(s.view.hosts, s.mesh, streamsOf(s), s.view.limits), Date.now() / 1000);
+  if (sample) s.meshSamples = s.meshSamples.concat(sample).slice(-120);
+  if (s.place.page === "overview" && !peerOf(s)) renderPage(s);
+}
+
+function selfLive(s           )       {
+  const me = s.view.hosts.find((h) => h.self);
+  if (me && s.facts) s.mesh[me.name] = nextLive(s.mesh[me.name], "self", selfStats(s.view), s.facts.ts);
 }
 
 function loadOpenDesktops(s           )       {
@@ -3245,6 +3611,7 @@ function go(s           , place       , moveFocus = true)       {
   document.querySelectorAll(".mh-page").forEach((p) => { (p               ).hidden = p.getAttribute("data-page") !== open; });
   renderChrome(s);
   renderPage(s);
+  watchDesks(s);
   loadFeeds(s);
   document.querySelectorAll("details.mh-menu[open]").forEach((d) => d.removeAttribute("open"));
   if (isPhone(s)) setDrawer(s, false);
@@ -3390,6 +3757,7 @@ function submitAsk(s           )       {
 function loadFeeds(s           )       {
   const id = peerOf(s) ? "" : s.place.page;
   const then = (url        , done                                             ) => void getJson(url).then(done, () => done(null));
+  if (id === "overview") void fetchMesh(s);
   if (id === "overview") then("/portal/config/status", (j) => { s.config = j || { error: true }; fillConfig(s); });
   if (id === "models") then("/portal/swarm", (j) => { s.swarm = j || { error: true }; fillSwarm(s); });
   if (id === "apps" || id === "logs") then("/portal/stats", (j) => { s.stats = j || { error: true }; fillServices(s); paintLogs(s); });
@@ -3563,9 +3931,9 @@ function copyText(text        )          {
   }
 }
 
-async function loadDesktops(s           , host        )                {
-  if (s.pending[host]) return;
-  if (s.desktops[host]) { paintDesktops(s, host); return; }
+async function fetchDesktops(s           , host        )                   {
+  if (s.desktops[host]) return true;
+  if (s.pending[host]) return false;
   s.pending[host] = true;
   let j                      = null;
   try {
@@ -3574,8 +3942,13 @@ async function loadDesktops(s           , host        )                {
     j = null;
   }
   s.pending[host] = false;
-  if (j && j.object === DESKTOPS_OBJECT) {
-    s.desktops[host] = j;
+  if (j && j.object === DESKTOPS_OBJECT) s.desktops[host] = j;
+  return Boolean(s.desktops[host]);
+}
+
+async function loadDesktops(s           , host        )                {
+  if (s.pending[host]) return;
+  if (await fetchDesktops(s, host)) {
     renderDelivery(s);
     paintDesktops(s, host);
     return;
@@ -3658,10 +4031,26 @@ function wire(s           )       {
     if (act === "ask") submitAsk(s);
     else if (input && input.value.trim()) void appSearch(input.value.trim());
   });
-  document.addEventListener("input", (e) => { if ((e.target           ).getAttribute("data-act") === "nav-filter") paintNav(s); });
+  document.addEventListener("input", (e) => {
+    const t = e.target                    ;
+    if (t.getAttribute("data-act") === "nav-filter") paintNav(s);
+    if (t.getAttribute("data-act") === "live-size") {
+      const [low, high] = tileBounds(s);
+      s.tile = Math.min(high, Math.max(low, Number(t.value) || low));
+      store("desk", String(s.tile));
+      q('[data-keep="live"] .mh-desks')?.style.setProperty("--mh-desk-tile", s.tile + "px");
+      const box = q('[data-keep="live"]');
+      if (box) (box                                  ).mhHtml = liveHtml(s);
+    }
+  });
   document.addEventListener("change", (e) => {
     const t = e.target                    ;
     if (t.getAttribute("name") === "mode") setAskMode(s, t.value);
+    if (t.getAttribute("data-act") === "live-toggle") {
+      s.live = t.checked;
+      store("live", t.checked ? "on" : "off");
+      renderPage(s);
+    }
     if (t.getAttribute("data-act") === "log-pick") window.location.hash = routeHref(s.place.host, "logs", t.value);
   });
   document.addEventListener("toggle", (e) => {
@@ -3721,7 +4110,7 @@ function wire(s           )       {
 }
 
 function setView(s           , f       )       {
-  s.view = buildView(f, s.spec, window.location);
+  s.view = buildView(f, s.spec, window.location, s.boot.style);
   s.view.pins = stored        ("pins") || s.view.pins;
 }
 
@@ -3737,6 +4126,7 @@ async function tick(s           )                {
     const sample = sampleOf(s.last, s.facts.ts, s.view.host);
     if (sample) s.samples = s.samples.concat(sample).slice(-120);
     if (!s.last || s.facts.ts > s.last.t) s.last = { t: s.facts.ts, h: s.view.host };
+    selfLive(s);
     setStyle(s.boot, s.view.phone_max_px);
     if (first) go(s, s.place, false);
     else { renderChrome(s); renderPage(s); loadFeeds(s); }
@@ -3765,7 +4155,10 @@ function bootPortalHome()       {
   const s            = {
     boot, view, facts: null, place, timer: 0, delivery: store("delivery") || "both", desktops: {}, pending: {},
     stats: null, config: null, swarm: null, spec: undefined, last: null, samples: [], recent: stored        ("recent") || [], installPrompt: null,
+    mesh: {}, meshSamples: [], asking: false, live: null, tile: 0,
   };
+  const size = styleNum(s, "desk_tile_px") || 0, [low, high] = tileBounds(s);
+  s.tile = Math.min(high, Math.max(low, Number(store("desk")) || size));
   setStyle(boot, boot.phone_max_px);
   root.innerHTML = renderShell(view, place);
   if (embedded) [document.documentElement, q(".mh-shell")].forEach((el) => el?.setAttribute("data-embed", "true"));
@@ -3781,7 +4174,7 @@ function bootPortalHome()       {
   status.src = "/portal/status.js";
   status.onload = mountStatus;
   document.body.appendChild(status);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) void tick(s); });
+  document.addEventListener("visibilitychange", () => { watchDesks(s); if (!document.hidden) void tick(s); });
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).catch(() => undefined);
   void tick(s);
 }
