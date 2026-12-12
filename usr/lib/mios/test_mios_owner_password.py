@@ -67,7 +67,9 @@ class OwnerPasswordTest(unittest.TestCase):
             return mock.Mock(returncode=0)
 
         pw = mock.Mock(pw_name="kabu")
+        lock = os.path.join(tempfile.mkdtemp(), "owner.lock")
         with (
+            mock.patch.object(mop, "LOCK", lock),
             mock.patch.object(mop.pwd, "getpwuid", return_value=pw),
             mock.patch.object(mop, "shadow_field", return_value=field),
             mock.patch.object(mop.mios_access, "from_database", return_value=rows),
@@ -89,6 +91,123 @@ class OwnerPasswordTest(unittest.TestCase):
 
     def test_main_waits_without_database(self):
         self.assertEqual(self._run("!*", None), (mop.EXIT_WAIT, []))
+
+
+class FirstJoinTest(unittest.TestCase):
+    """A disposable first join: a real (temporary) shadow file, a chpasswd stand-in that writes it, a login database
+    that answers late. Whatever password the login has when the write happens is the one that stays."""
+
+    ESTABLISHED = "$6$typedsal$" + "b" * 86
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.shadow = os.path.join(self.dir, "shadow")
+        self.write("!*")
+        self.chpasswd = []
+        self.clock = [0.0]
+
+    def write(self, field):
+        with open(self.shadow, "w", encoding="utf-8") as f:
+            f.write(f"root:!:1::::::\nkabu:{field}:20000:0:99999:7:::\n")
+
+    def field(self):
+        return mop.shadow_field("kabu", self.shadow)
+
+    def fake_run(self, cmd, **kw):  # chpasswd -e: "name:hash" on stdin
+        self.chpasswd.append(cmd)
+        name, pw_hash = kw["input"].strip().split(":", 1)
+        self.assertEqual(name, "kabu")
+        self.write(pw_hash)
+        return mock.Mock(returncode=0)
+
+    def tick(self):
+        self.clock[0] += 5.0
+        return self.clock[0]
+
+    def run_main(self, database, argv=("--console",), ask=None):
+        data = {"accounts": {"owner_database_wait_s": 60}}
+        patches = [
+            mock.patch.object(mop, "SHADOW", self.shadow),
+            mock.patch.object(mop, "LOCK", os.path.join(self.dir, "lock")),
+            mock.patch.object(mop.pwd, "getpwuid", return_value=mock.Mock(pw_name="kabu")),
+            mock.patch.object(mop.mios_access, "from_database", side_effect=database),
+            mock.patch.object(mop.mios_toml, "load_merged", return_value=data),
+            mock.patch.object(mop.subprocess, "run", side_effect=self.fake_run),
+            mock.patch.object(mop.time, "sleep", lambda _s: None),
+            mock.patch.object(mop.time, "monotonic", self.tick),
+            mock.patch.object(mop, "ask", ask or (lambda name, n: "")),
+            mock.patch("builtins.print"),
+        ]
+        for p in patches:
+            p.start()
+        try:
+            return mop.main(list(argv))
+        finally:
+            for p in reversed(patches):
+                p.stop()
+
+    def test_locked_login_takes_the_database_password_when_the_network_arrives(self):
+        answers = iter([None, None, [OWNER]])
+        self.assertEqual(self.run_main(lambda: next(answers)), 0)
+        self.assertEqual(self.field(), HASH)
+        self.assertEqual(len(self.chpasswd), 1)
+
+    def test_password_established_during_the_wait_is_kept(self):
+        calls = []
+
+        def database():  # offline twice; the owner sets a password; then the network arrives
+            n = len(calls)
+            calls.append(n)
+            if n == 2:
+                self.write(self.ESTABLISHED)
+            return None if n < 3 else [OWNER]
+
+        self.assertEqual(self.run_main(database), 0)
+        self.assertEqual(self.field(), self.ESTABLISHED)
+        self.assertEqual(self.chpasswd, [])
+
+    def test_password_established_between_the_plan_and_the_write_is_kept(self):
+        def database():  # the network arrives, and in the same moment another pass gives the password
+            self.write(self.ESTABLISHED)
+            return [OWNER]
+
+        self.assertEqual(self.run_main(database, argv=()), 0)
+        self.assertEqual(self.field(), self.ESTABLISHED)
+        self.assertEqual(self.chpasswd, [])
+
+    def test_a_second_pass_waits_for_the_lock_and_then_keeps_what_the_first_wrote(self):
+        import fcntl
+        import threading
+        import time as real_time
+
+        lock = os.path.join(self.dir, "lock")
+        with (
+            mock.patch.object(mop, "SHADOW", self.shadow),
+            mock.patch.object(mop, "LOCK", lock),
+            mock.patch.object(mop.subprocess, "run", side_effect=self.fake_run),
+            mock.patch("builtins.print"),
+            open(lock, "a", encoding="utf-8") as held,
+        ):
+            fcntl.flock(held, fcntl.LOCK_EX)  # the first pass is writing
+            second = threading.Thread(target=mop.give, args=("kabu", HASH))
+            second.start()
+            real_time.sleep(0.3)
+            self.assertEqual(self.chpasswd, [])  # the second pass did not write past the lock
+            self.write(self.ESTABLISHED)  # what the first pass wrote
+            fcntl.flock(held, fcntl.LOCK_UN)
+            second.join(5)
+        self.assertFalse(second.is_alive())
+        self.assertEqual(self.field(), self.ESTABLISHED)
+        self.assertEqual(self.chpasswd, [])
+
+    def test_password_established_while_typing_at_the_console_is_kept(self):
+        def ask(name, n):  # the timer's pass gives the database's password while the owner types
+            self.write(HASH)
+            return self.ESTABLISHED
+
+        self.assertEqual(self.run_main(lambda: None, ask=ask), 0)
+        self.assertEqual(self.field(), HASH)
+        self.assertEqual(self.chpasswd, [])
 
 
 class BuildBakesNoPasswordTest(unittest.TestCase):
