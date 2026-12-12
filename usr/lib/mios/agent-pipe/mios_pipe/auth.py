@@ -140,10 +140,11 @@ async def peercred_auth_mw(request, call_next):
             "type": "peercred_auth_error", "code": 401}})
 
 
-# What a browser loads before it can sign in. Everything else behind the Portal needs the session.
+# What a browser loads before it can sign in, and the style and keyboard modules other MiOS surfaces load before theirs
+# (glass.css, osk.js: no secret in either). Everything else behind the Portal needs the session.
 SIGN_IN_PATHS = frozenset({
     "/login", "/portal/login", "/portal/logout", "/portal/device", "/portal/devices", "/sw.js", "/portal/manifest.webmanifest",
-    "/portal/icon.svg", "/portal/icon-192.png", "/portal/icon-512.png", "/portal/glass.css",
+    "/portal/icon.svg", "/portal/icon-192.png", "/portal/icon-512.png", "/portal/glass.css", "/portal/osk.js",
     "/.well-known/oauth-authorization-server", "/portal/register", "/portal/authorize", "/portal/token"})
 # Read-only counts a page of another machine's Portal (same tailnet, https) reads with the person's session here: the
 # Overview of every Portal shows every machine (portal_home.portal_home_stats, origin_allowed). Nothing else is.

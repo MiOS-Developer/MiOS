@@ -86,6 +86,8 @@ export interface HomeConfig {
   mesh_stats?: boolean;
   /** Overview shows the machines' view-only desktop streams by default. */
   live_desktops?: boolean;
+  /** How many samples each history chart keeps ([portal.home].mesh_limits[1]). */
+  history_samples?: number;
 }
 
 /** One [[terminal.sessions.peers]] row: identity files and known_hosts paths never leave the server. */

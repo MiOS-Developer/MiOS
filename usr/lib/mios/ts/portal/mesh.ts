@@ -1,6 +1,6 @@
 // AI-hint: The MiOS Portal Overview of every machine: each online MiOS machine's quick stats (GET /portal/home/stats on its own Portal, signed in there, CORS with credentials; this machine from its own facts), their samples over time, the aggregate figures of the mesh (machines on, CPUs, average and peak CPU, memory, disks over [theme.portal_style].warn_at_pct, failed services, containers, live desktops), one quick-view card per machine with its sign-in state, and a grid of live view-only desktop streams (a /portal/desktop?c= browser target without a warning, framed with &embed=1) or a NanoKVM's viewer link. Pure strings and maths plus its stylesheet (meshCss: every size a [theme.portal_style] token); app.ts fetches and wires.
 // AI-related: /usr/lib/mios/ts/portal/app.ts, /usr/lib/mios/ts/portal/render.ts, /usr/lib/mios/ts/portal/styles.ts, /usr/lib/mios/ts/portal/desktops.ts, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py (quick_stats, portal_home_stats, origin_allowed), /usr/share/mios/mios.toml [portal.home] [theme.portal_style]
-// AI-functions: STATS_OBJECT, statsUrl, parseStats, answerState, selfStats, nextLive, cpuOf, streamOf, embedHref, aggregate, meshSample, renderBand, renderMachineCard, renderLiveDesktops, renderMeshOverview, renderMeshStrip, meshCss
+// AI-functions: STATS_OBJECT, keepOf, gb, statsUrl, parseStats, answerState, selfStats, nextLive, cpuOf, streamOf, embedHref, aggregate, meshSample, renderBand, renderMachineCard, renderLiveDesktops, renderMeshOverview, renderMeshStrip, meshCss
 
 import type { DesktopFacts, HostRow, HostStats, Style, Tone, View } from "./facts.ts";
 import { routeHref } from "./links.ts";
@@ -50,7 +50,10 @@ export interface Totals {
   desktops: number;
 }
 
-const SAMPLES_MAX = 120;
+/** How many samples a history keeps: [portal.home].mesh_limits[1] (history_samples), at least the two a line needs. */
+export function keepOf(n: unknown): number {
+  return typeof n === "number" && Number.isInteger(n) && n >= 2 ? n : 2;
+}
 
 /** Where a machine's quick stats are read: its Portal root over https (an http one only from an http page); "" for
  *  this machine (its own facts), a machine that is off, not MiOS, or whose Portal does not answer. */
@@ -98,15 +101,16 @@ export function selfStats(view: View): MeshStats {
   };
 }
 
-/** A machine's next state: an answer adds a sample (two readings make one); anything else keeps the samples it had. */
-export function nextLive(prev: HostLive | undefined, state: LiveState, stats: MeshStats | null, t: number): HostLive {
+/** A machine's next state: an answer adds a sample (two readings make one), keeping the last `keep` (keepOf);
+ *  anything else keeps the samples it had. */
+export function nextLive(prev: HostLive | undefined, state: LiveState, stats: MeshStats | null, t: number, keep?: number): HostLive {
   const base: HostLive = prev || { state, stats: null, samples: [], last: null };
   if (!stats || (state !== "ok" && state !== "self")) return { ...base, state, stats: state === "loading" ? base.stats : null };
   const at = typeof stats.ts === "number" ? stats.ts : t;
   const s = sampleOf(base.last, at, stats);
   return {
     state, stats,
-    samples: s ? base.samples.concat(s).slice(-SAMPLES_MAX) : base.samples,
+    samples: s ? base.samples.concat(s).slice(-keepOf(keep)) : base.samples,
     last: !base.last || at > base.last.t ? { t: at, h: stats } : base.last,
   };
 }
@@ -198,6 +202,11 @@ function spark(samples: Sample[], key: "cpu" | "mem", label: string): string {
     '<path class="a" d="M0,30L' + pts.join("L") + 'L100,30Z"></path><path class="l" d="M' + pts.join("L") + '"></path></svg>';
 }
 
+/** A size with its unit, never split over two lines (a no-break space). */
+export function gb(n: number): string {
+  return n + "\u00a0GB";
+}
+
 function stat(label: string, fig: string, sub: string, extra = ""): string {
   return '<div class="mh-card mh-stat"><b>' + esc(label) + '</b><span class="mh-fig">' + esc(fig) + (sub ? "<small> " + esc(sub) + "</small>" : "") + "</span>" + extra + "</div>";
 }
@@ -206,7 +215,7 @@ function stat(label: string, fig: string, sub: string, extra = ""): string {
 export function renderBand(t: Totals, samples: Sample[], limits: Limits, compact = false): string {
   const cpu = t.cpuAvg == null ? stat("CPU use", "-", t.reporting ? "measuring" : "no figures")
     : stat("CPU use", t.cpuAvg + "%", "average, peak " + t.cpuPeak + "% on " + t.peakHost, meshMeter("CPU use", t.cpuAvg, 100, limits) + spark(samples, "cpu", "CPU use of all machines over time"));
-  const mem = t.memTotalGb ? stat("Memory", t.memUsedGb + " GB", "of " + t.memTotalGb + " GB", meshMeter("Memory", t.memUsedGb, t.memTotalGb, limits) + spark(samples, "mem", "Memory use of all machines over time"))
+  const mem = t.memTotalGb ? stat("Memory", gb(t.memUsedGb), "of " + gb(t.memTotalGb), meshMeter("Memory", t.memUsedGb, t.memTotalGb, limits) + spark(samples, "mem", "Memory use of all machines over time"))
     : stat("Memory", "-", "no figures");
   return '<section class="mh-band' + (compact ? " compact" : "") + '" aria-label="All machines in figures">' +
     stat("Machines on", String(t.online), "of " + t.total, '<meter class="ok" min="0" max="' + esc(t.total || 1) + '" value="' + esc(t.online) + '" aria-label="Machines on"></meter>') +
@@ -297,7 +306,7 @@ export function meshCss(style: Style | undefined): string {
 .mh-band.compact .mh-stat{padding:var(--mh-sp-4) var(--mh-sp-6)}
 .mh-band.compact .mh-spark{display:none}
 .mh-stat b,.mh-mfig b{font-weight:400;color:var(--mh-dim);font-size:var(--mh-fs-sm)}
-.mh-fig{font-size:var(--mh-fs-2xl);font-weight:600;line-height:var(--mh-line-height-tight);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.mh-fig{font-size:var(--mh-fs-2xl);font-weight:600;line-height:var(--mh-line-height-tight);font-variant-numeric:tabular-nums;overflow-wrap:break-word}
 .mh-band.compact .mh-fig{font-size:var(--mh-fs-xl)}
 .mh-fig small{font-size:var(--mh-fs-sm);font-weight:400;color:var(--mh-dim)}
 .mh-mesh meter{${bar}}
@@ -311,7 +320,7 @@ export function meshCss(style: Style | undefined): string {
 .mh-spark{display:block;width:100%;height:var(--mh-spark)}
 .mh-spark .l{fill:none;stroke:var(--c-link);stroke-width:var(--mh-focus);vector-effect:non-scaling-stroke}
 .mh-spark .a{fill:color-mix(in srgb,var(--c-link) var(--mh-area-mix),transparent);stroke:none}
-.mh-machines{display:grid;gap:var(--mh-gap);grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--mh-card-min)),1fr));align-items:stretch}
+.mh-machines{display:grid;gap:var(--mh-gap);grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--mh-card-min)),1fr));align-items:stretch}
 .mh-mcard{display:grid;gap:var(--mh-sp-5);align-content:start}
 .mh-mcard h3{margin:0}
 .mh-figs{display:grid;gap:var(--mh-sp-6);grid-template-columns:repeat(3,minmax(0,1fr))}
@@ -321,7 +330,7 @@ export function meshCss(style: Style | undefined): string {
 .mh-toggle{display:inline-flex;align-items:center;gap:var(--mh-sp-4);font-size:var(--mh-fs-md);min-height:var(--mh-touch)}
 .mh-toggle input{accent-color:var(--accent)}
 .mh-toggle input[type=range]{width:clamp(var(--mh-input-min),100%,var(--mh-input-max))}
-.mh-desks{display:grid;gap:var(--mh-gap);grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--mh-desk-tile)),1fr))}
+.mh-desks{display:grid;gap:var(--mh-gap);grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--mh-desk-tile)),1fr))}
 .mh-desk{margin:0;padding:var(--mh-sp-4);display:grid;gap:var(--mh-sp-4);min-width:0}
 .mh-desk-view{position:relative;aspect-ratio:var(--mh-desk-aspect);border-radius:var(--mh-rad-in);overflow:hidden;background:var(--c-page);display:grid;place-items:center}
 .mh-desk-view iframe{position:absolute;inset:0;width:100%;height:100%;border:0;pointer-events:none}

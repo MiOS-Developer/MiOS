@@ -1208,7 +1208,9 @@ padding:var(--mh-pad-top) calc(var(--mh-pad-side) + var(--mh-safe-right)) calc(v
 .mh-area{fill:var(--c-link);opacity:var(--mh-area-mix)}
 .mh-banner{border:1px solid var(--mh-line);background:var(--mh-glass);border-radius:var(--mh-rad);padding:var(--mh-sp-6) var(--mh-sp-8);margin:0 0 var(--mh-sp-8);font-size:var(--mh-fs-md)}
 .mh-option{border-top:1px solid var(--mh-line);padding:var(--mh-sp-5) 0}
-.mh-option-head{display:flex;align-items:center;gap:var(--mh-sp-4)}
+.mh-option-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--mh-sp-2) var(--mh-sp-4)}
+.mh-option-head b{min-width:0;overflow-wrap:anywhere}
+.mh-option-head .mh-badge{flex:none;max-width:none}
 .mh-addrs{list-style:none;margin:var(--mh-sp-5) 0 0;padding:0;display:grid;gap:var(--mh-sp-3);font-size:var(--mh-fs-note)}
 .mh-addrs li{display:flex;flex-wrap:wrap;align-items:center;gap:var(--mh-sp-3) var(--mh-sp-5);min-width:0}
 .mh-addrs b{font-weight:400;color:var(--mh-dim);min-width:var(--mh-label-width);flex:none}
@@ -1706,7 +1708,7 @@ function renderOverview(view      , samples           = [])         {
     : '<p class="mh-ok">' + dot("ok") + "This machine is running well.</p>";
   const card = (title        , body        , wide = "") => '<section class="mh-card' + wide + '"><h2>' + esc(title) + "</h2>" + body + "</section>";
   return '<div class="mh-grid wide">' + card("Health", health) +
-    card("Usage", meter("Memory", h.mem_used_pct, h.mem_used_pct != null ? h.mem_used_pct + "% of " + (h.mem_total_gb != null ? h.mem_total_gb + " GB" : "?") : "not known", l) +
+    card("Usage", meter("Memory", h.mem_used_pct, h.mem_used_pct != null ? h.mem_used_pct + "% of " + (h.mem_total_gb != null ? h.mem_total_gb + "\u00a0GB" : "?") : "not known", l) +
       (h.swap_used_pct ? meter("Swap", h.swap_used_pct, h.swap_used_pct + "%", l) : "") + meter("Load", null, h.load ? h.load.join(" ") + (h.cpu ? " on " + h.cpu + " CPUs" : "") : "not known", l)) +
     card("System information", kv("Name", view.self.label) + kv("Address", view.self.dns || view.self.address) + kv("Model", h.model) + kv("Processor", h.cpu_model) +
       kv("System", h.os) + kv("Kernel", h.kernel) + kv("Running for", fmtUptime(h.uptime_s))) +
@@ -1922,7 +1924,9 @@ function renderPeer(view      , place       , frame        )         {
 // ---- mesh.ts
 const STATS_OBJECT = "mios.portal.home.stats";
 
-const SAMPLES_MAX = 120;
+function keepOf(n         )         {
+  return typeof n === "number" && Number.isInteger(n) && n >= 2 ? n : 2;
+}
 
 function statsUrl(h         , pageProtocol        )         {
   if (h.self || h.kind !== "mios" || !h.online || h.portalUp === false) return "";
@@ -1965,14 +1969,14 @@ function selfStats(view      )            {
   };
 }
 
-function nextLive(prev                      , state           , stats                  , t        )           {
+function nextLive(prev                      , state           , stats                  , t        , keep         )           {
   const base           = prev || { state, stats: null, samples: [], last: null };
   if (!stats || (state !== "ok" && state !== "self")) return { ...base, state, stats: state === "loading" ? base.stats : null };
   const at = typeof stats.ts === "number" ? stats.ts : t;
   const s = sampleOf(base.last, at, stats);
   return {
     state, stats,
-    samples: s ? base.samples.concat(s).slice(-SAMPLES_MAX) : base.samples,
+    samples: s ? base.samples.concat(s).slice(-keepOf(keep)) : base.samples,
     last: !base.last || at > base.last.t ? { t: at, h: stats } : base.last,
   };
 }
@@ -2057,6 +2061,10 @@ function spark(samples          , key               , label        )         {
     '<path class="a" d="M0,30L' + pts.join("L") + 'L100,30Z"></path><path class="l" d="M' + pts.join("L") + '"></path></svg>';
 }
 
+function gb(n        )         {
+  return n + "\u00a0GB";
+}
+
 function stat(label        , fig        , sub        , extra = "")         {
   return '<div class="mh-card mh-stat"><b>' + esc(label) + '</b><span class="mh-fig">' + esc(fig) + (sub ? "<small> " + esc(sub) + "</small>" : "") + "</span>" + extra + "</div>";
 }
@@ -2064,7 +2072,7 @@ function stat(label        , fig        , sub        , extra = "")         {
 function renderBand(t        , samples          , limits        , compact = false)         {
   const cpu = t.cpuAvg == null ? stat("CPU use", "-", t.reporting ? "measuring" : "no figures")
     : stat("CPU use", t.cpuAvg + "%", "average, peak " + t.cpuPeak + "% on " + t.peakHost, meshMeter("CPU use", t.cpuAvg, 100, limits) + spark(samples, "cpu", "CPU use of all machines over time"));
-  const mem = t.memTotalGb ? stat("Memory", t.memUsedGb + " GB", "of " + t.memTotalGb + " GB", meshMeter("Memory", t.memUsedGb, t.memTotalGb, limits) + spark(samples, "mem", "Memory use of all machines over time"))
+  const mem = t.memTotalGb ? stat("Memory", gb(t.memUsedGb), "of " + gb(t.memTotalGb), meshMeter("Memory", t.memUsedGb, t.memTotalGb, limits) + spark(samples, "mem", "Memory use of all machines over time"))
     : stat("Memory", "-", "no figures");
   return '<section class="mh-band' + (compact ? " compact" : "") + '" aria-label="All machines in figures">' +
     stat("Machines on", String(t.online), "of " + t.total, '<meter class="ok" min="0" max="' + esc(t.total || 1) + '" value="' + esc(t.online) + '" aria-label="Machines on"></meter>') +
@@ -2149,7 +2157,7 @@ function meshCss(style                   )         {
 .mh-band.compact .mh-stat{padding:var(--mh-sp-4) var(--mh-sp-6)}
 .mh-band.compact .mh-spark{display:none}
 .mh-stat b,.mh-mfig b{font-weight:400;color:var(--mh-dim);font-size:var(--mh-fs-sm)}
-.mh-fig{font-size:var(--mh-fs-2xl);font-weight:600;line-height:var(--mh-line-height-tight);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.mh-fig{font-size:var(--mh-fs-2xl);font-weight:600;line-height:var(--mh-line-height-tight);font-variant-numeric:tabular-nums;overflow-wrap:break-word}
 .mh-band.compact .mh-fig{font-size:var(--mh-fs-xl)}
 .mh-fig small{font-size:var(--mh-fs-sm);font-weight:400;color:var(--mh-dim)}
 .mh-mesh meter{${bar}}
@@ -2163,7 +2171,7 @@ function meshCss(style                   )         {
 .mh-spark{display:block;width:100%;height:var(--mh-spark)}
 .mh-spark .l{fill:none;stroke:var(--c-link);stroke-width:var(--mh-focus);vector-effect:non-scaling-stroke}
 .mh-spark .a{fill:color-mix(in srgb,var(--c-link) var(--mh-area-mix),transparent);stroke:none}
-.mh-machines{display:grid;gap:var(--mh-gap);grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--mh-card-min)),1fr));align-items:stretch}
+.mh-machines{display:grid;gap:var(--mh-gap);grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--mh-card-min)),1fr));align-items:stretch}
 .mh-mcard{display:grid;gap:var(--mh-sp-5);align-content:start}
 .mh-mcard h3{margin:0}
 .mh-figs{display:grid;gap:var(--mh-sp-6);grid-template-columns:repeat(3,minmax(0,1fr))}
@@ -2173,7 +2181,7 @@ function meshCss(style                   )         {
 .mh-toggle{display:inline-flex;align-items:center;gap:var(--mh-sp-4);font-size:var(--mh-fs-md);min-height:var(--mh-touch)}
 .mh-toggle input{accent-color:var(--accent)}
 .mh-toggle input[type=range]{width:clamp(var(--mh-input-min),100%,var(--mh-input-max))}
-.mh-desks{display:grid;gap:var(--mh-gap);grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--mh-desk-tile)),1fr))}
+.mh-desks{display:grid;gap:var(--mh-gap);grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--mh-desk-tile)),1fr))}
 .mh-desk{margin:0;padding:var(--mh-sp-4);display:grid;gap:var(--mh-sp-4);min-width:0}
 .mh-desk-view{position:relative;aspect-ratio:var(--mh-desk-aspect);border-radius:var(--mh-rad-in);overflow:hidden;background:var(--c-page);display:grid;place-items:center}
 .mh-desk-view iframe{position:absolute;inset:0;width:100%;height:100%;border:0;pointer-events:none}
@@ -3524,6 +3532,7 @@ async function fetchMesh(s           )                {
   const home = s.facts.ssot.home;
   const wait = Math.max(1, home.probe_timeout_s || s.view.refresh_s) * 1000;
   const now = Date.now() / 1000;
+  const keep = keepOf(home.history_samples);
   const ask = async (h         )                => {
     const prev = s.mesh[h.name];
     if (h.self) return;
@@ -3537,7 +3546,7 @@ async function fetchMesh(s           )                {
     try {
       const r = await fetch(url, { credentials: "include", cache: "no-store", mode: "cors", signal: stop.signal });
       const stats = r.ok ? parseStats(await r.json()) : null;
-      s.mesh[h.name] = nextLive(s.mesh[h.name], answerState(r.status, stats), stats, now);
+      s.mesh[h.name] = nextLive(s.mesh[h.name], answerState(r.status, stats), stats, now, keep);
     } catch (_e) {
       s.mesh[h.name] = nextLive(s.mesh[h.name], "error", null, now);
     } finally {
@@ -3551,13 +3560,13 @@ async function fetchMesh(s           )                {
     s.asking = false;
   }
   const sample = meshSample(aggregate(s.view.hosts, s.mesh, streamsOf(s), s.view.limits), Date.now() / 1000);
-  if (sample) s.meshSamples = s.meshSamples.concat(sample).slice(-120);
+  if (sample) s.meshSamples = s.meshSamples.concat(sample).slice(-keep);
   if (s.place.page === "overview" && !peerOf(s)) renderPage(s);
 }
 
 function selfLive(s           )       {
   const me = s.view.hosts.find((h) => h.self);
-  if (me && s.facts) s.mesh[me.name] = nextLive(s.mesh[me.name], "self", selfStats(s.view), s.facts.ts);
+  if (me && s.facts) s.mesh[me.name] = nextLive(s.mesh[me.name], "self", selfStats(s.view), s.facts.ts, keepOf(s.facts.ssot.home.history_samples));
 }
 
 function loadOpenDesktops(s           )       {
@@ -4124,7 +4133,7 @@ async function tick(s           )                {
     s.facts = j                    ;
     setView(s, s.facts);
     const sample = sampleOf(s.last, s.facts.ts, s.view.host);
-    if (sample) s.samples = s.samples.concat(sample).slice(-120);
+    if (sample) s.samples = s.samples.concat(sample).slice(-keepOf(s.facts.ssot.home.history_samples));
     if (!s.last || s.facts.ts > s.last.t) s.last = { t: s.facts.ts, h: s.view.host };
     selfLive(s);
     setStyle(s.boot, s.view.phone_max_px);
