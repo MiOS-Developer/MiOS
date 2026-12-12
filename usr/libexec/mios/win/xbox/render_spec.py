@@ -1508,7 +1508,7 @@ def _check_portal_home(x: dict, resolved: dict, tree_root: str = _TREE) -> dict:
                profile_dir=str(resolved["portal_home.profile_dir_ref"]), pack_dir=ph["pack_dir"],
                config_path=ph["config_path"], register_script=ph["register_script"],
                launcher_source=ph["launcher_source"], csc=ph["csc"], tile_color=color.upper(),
-               is_home=(home == aumid))
+               is_home=(home == aumid), start_on_startup=bool(x["xbox"]["start_on_startup"]))
     return rec
 
 
@@ -1535,7 +1535,11 @@ def portal_home_config(rec: dict, pack_manifest: dict, portal_dir: str | None = 
                portal_exe=root + "\\" + exe, portal_args=["-app", ini, "-profile", rec["profile_dir"]],
                profile_dir=rec["profile_dir"],
                portal_icon=(root + "\\" + icon.replace("/", "\\")) if icon else "",
-               launcher_source=rec["home_dir"] + "\\" + os.path.basename(rec["launcher_source"]))
+               launcher_source=rec["home_dir"] + "\\" + os.path.basename(rec["launcher_source"]),
+               # Xbox mode boots into the package only when [windows.xbox.xbox].home_app names it: the register
+               # script's -SetHome / -HomeOnly (and its guard tasks) write GamingHomeApp only then.
+               set_home=bool(rec.get("is_home")),
+               start_on_startup=bool(rec.get("is_home") and rec.get("start_on_startup")))
     if language:
         cfg["language"] = language   # the package's Resource Language (the image's UI language)
     return cfg

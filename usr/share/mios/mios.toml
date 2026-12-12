@@ -2119,6 +2119,11 @@ guacamole_web = "/guacamole/"
 # second value.
 [portal.app]
 toolbar   = "top-left"
+# The installed Portal app (GET /portal/manifest.webmanifest, portal_assets.manifest): its name is [desktop.portal.gecko].name,
+# its colours [colors].bg. description: the store and install dialog text; shortcuts: [portal.home].nav ids in the app
+# icon's jump list (long-press on a phone, right-click on a desktop), each opening that page.
+description = "Your MiOS machines, services, remote desktops and AI in one place."
+shortcuts   = ["chat", "overview", "desktops", "terminals", "settings"]
 osk_dvh   = [38, 22, 72]
 osk_px    = [980, 420, 1680]
 repeat_ms = [450, 45]
@@ -23383,6 +23388,10 @@ host_qml = "/usr/share/mios/portal/Host.qml"
 width = 1280                        # initial window size (pixels); the window floats centred at this size
 height = 820
 surface_opacity_pct = 55            # Portal cards, buttons and sticky header over the glass
+# A MiOS desktop signs in to a full Portal session: mios-portal-home.service (mios-desktop.target) runs
+# `mios-portal --login`, which opens the Portal home when this is true. The Linux side of [windows.xbox] home_app
+# (MiOS-Xbox images boot Xbox mode into the MiOS Portal home). false = the Portal starts only when opened.
+start_on_login = true
 
 # Off-image capped builder for the MiOS-Portal Gecko build (mp-04/mp-05; Law 12: the image never
 # fetches or compiles Gecko). usr/libexec/mios/mios-portal-build reads this table, builds the
@@ -25609,7 +25618,7 @@ bevel_alpha = 1.0
 # runs only when it is listed here too (tests/test-desktop-session-features.py). Each unit's own conditions still gate it.
 [user_units."mios-desktop.target".Unit]
 Description = "MiOS graphical user session"
-Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-session-resume.service mios-framerate.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service hypridle.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-vnc-live.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service mios-shell-settings.path"
+Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-portal-home.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-session-resume.service mios-framerate.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service hypridle.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-vnc-live.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service mios-shell-settings.path"
 Requires = "graphical-session.target"
 After = "graphical-session.target"
 BindsTo = "graphical-session.target"
@@ -25637,6 +25646,20 @@ ExecStart = "/usr/bin/mios-wallpaperd host"
 Restart = "on-failure"
 RestartSec = 2
 [user_units."mios-wallpaper.service".Install]
+WantedBy = "mios-desktop.target"
+
+[user_units."mios-portal-home.service".Unit]
+comment = "# AI-hint: Opens the MiOS Portal home when the desktop session starts ([desktop.portal].start_on_login), so a MiOS desktop signs in to a full Portal session, like MiOS-Xbox images boot Xbox mode into the Portal home. One-shot: the Portal belongs to the session, not to this unit, and a second start only focuses the open window.\n# AI-related: /usr/bin/mios-portal (--login), mios.toml [desktop.portal] [windows.xbox.portal_home], usr/share/mios/windows/portal/Register-MiOSPortalHome.ps1"
+Description = "MiOS Portal session at sign-in"
+PartOf = "mios-desktop.target"
+After = "graphical-session.target mios-shell.service"
+Requisite = "graphical-session.target"
+[user_units."mios-portal-home.service".Service]
+Type = "oneshot"
+ExecCondition = "/usr/bin/hyprctl -q version"
+ExecStart = "/usr/bin/mios-portal --login"
+TimeoutStartSec = 30
+[user_units."mios-portal-home.service".Install]
 WantedBy = "mios-desktop.target"
 
 [user_units."mios-status-agents.service".Unit]

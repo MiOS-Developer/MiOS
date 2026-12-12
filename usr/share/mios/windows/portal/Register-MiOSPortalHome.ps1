@@ -10,7 +10,10 @@ param(
     [switch]$EnableDeveloperMode,   # turn Developer Mode on when it is off (elevated only)
     [string]$PortalDir,             # override portal_dir (a live host's own Portal install folder)
     [string]$LauncherSource,        # override launcher_source (default: the config's, else beside this script)
-    [string]$RenderManifestTo       # write AppxManifest.xml here and stop (no Windows change)
+    [string]$RenderManifestTo,      # write AppxManifest.xml here and stop (no Windows change)
+    [switch]$SetHome,               # after registering: make the package the gaming home (HKCU; HKLM too when elevated)
+    [switch]$HomeOnly,              # only re-assert the gaming home (the guard tasks); never lays out or registers
+    [switch]$InstallGuard           # register \MiOS\ tasks that run -HomeOnly at logon (and at startup as SYSTEM when elevated)
 )
 
 $ErrorActionPreference = 'Stop'
@@ -28,6 +31,12 @@ $Logos = [ordered]@{ 'Square44x44Logo.png' = @(44, 44); 'Square150x150Logo.png' 
                      'Wide310x150Logo.png' = @(310, 150); 'StoreLogo.png' = @(50, 50) }
 $ExitBadInput = 2
 $ExitNoDeveloperMode = 3
+# What Xbox mode (the full screen experience) boots into: Gaming-Configuration, per user and machine-wide. A sign-in
+# can put the per-user value back to the Xbox app, and the machine value is what a new account starts from, so the
+# home is written to both and the guard tasks write it again at every logon and startup.
+$GamingConfigKey = 'Software\Microsoft\Windows\CurrentVersion\GamingConfiguration'
+$GuardTaskPath = '\MiOS\'
+$GuardTasks = @{ User = 'MiOS-PortalHome-Guard-User'; System = 'MiOS-PortalHome-Guard-System' }
 
 function Fail([string]$Message, [int]$Code) {
     Write-Error -Message "Register-MiOSPortalHome: $Message" -ErrorAction Continue
@@ -214,7 +223,57 @@ function Register-Package($c) {
     Write-Output "registered $($c.aumid) for $([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
 }
 
+function Test-HomeHealthy($c, [bool]$Machine) {
+    # The home is only pointed at a package that is installed and healthy: a broken one would boot into nothing.
+    $pkg = if ($Machine) { Get-AppxPackage -AllUsers -Name ([string]$c.name) -ErrorAction SilentlyContinue | Select-Object -First 1 }
+           else { Get-AppxPackage -Name ([string]$c.name) -ErrorAction SilentlyContinue | Select-Object -First 1 }
+    return [bool]($pkg -and ([string]$pkg.Status -in @('', 'Ok')) -and $pkg.InstallLocation -and (Test-Path -LiteralPath ([string]$pkg.InstallLocation)))
+}
+function Set-GamingHome($c) {
+    if ($c.PSObject.Properties['set_home'] -and -not [bool]$c.set_home) {
+        Write-Output "$ConfigPath does not make $($c.aumid) the gaming home ([windows.xbox.xbox].home_app names another app)"
+        return
+    }
+    $elevated = Test-Elevated
+    $hives = @()
+    # SYSTEM has no desktop session: its HKCU is not a person's, so it writes only the machine value.
+    if (-not [Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) { $hives += 'HKCU' }
+    if ($elevated) { $hives += 'HKLM' }
+    foreach ($hive in $hives) {
+        if (-not (Test-HomeHealthy $c ($hive -eq 'HKLM'))) { Write-Output "$($c.name) is not installed and healthy; $hive gaming home left as it is"; continue }
+        $key = "${hive}:\$GamingConfigKey"
+        New-Item -Path $key -Force | Out-Null
+        $was = (Get-ItemProperty -LiteralPath $key -Name GamingHomeApp -ErrorAction SilentlyContinue).GamingHomeApp
+        if ($was -ne [string]$c.aumid) {
+            Set-ItemProperty -LiteralPath $key -Name GamingHomeApp -Value ([string]$c.aumid) -Type String
+            Write-Output "$hive GamingHomeApp: '$was' -> '$($c.aumid)'"
+        }
+        if ($c.PSObject.Properties['start_on_startup'] -and [bool]$c.start_on_startup) {
+            Set-ItemProperty -LiteralPath $key -Name StartupToGamingHome -Value 1 -Type DWord
+        }
+    }
+    if (-not $elevated) { Write-Output 'not elevated: the machine-wide (HKLM) gaming home is left to an administrator run' }
+}
+function Install-HomeGuard($c) {
+    $self = $PSCommandPath
+    $arg = ('-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -ConfigPath "{1}" -HomeOnly' -f $self, $ConfigPath)
+    $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arg
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    Register-ScheduledTask -TaskPath $GuardTaskPath -TaskName $GuardTasks.User -Action $action -Force `
+        -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $user) -User $user -RunLevel Limited | Out-Null
+    Write-Output "guard task $GuardTaskPath$($GuardTasks.User) (at logon of $user)"
+    if (Test-Elevated) {
+        Register-ScheduledTask -TaskPath $GuardTaskPath -TaskName $GuardTasks.System -Action $action -Force `
+            -Trigger (New-ScheduledTaskTrigger -AtStartup) -User 'SYSTEM' -RunLevel Highest | Out-Null
+        Write-Output "guard task $GuardTaskPath$($GuardTasks.System) (at startup, SYSTEM)"
+    }
+}
+
 $cfg = Read-Config
+if ($HomeOnly) {
+    Set-GamingHome $cfg
+    exit 0
+}
 if ($RenderManifestTo) {
     [IO.File]::WriteAllText($RenderManifestTo, (Get-Manifest $cfg), (New-Object Text.UTF8Encoding $false))
     [IO.File]::WriteAllText((Join-Path (Split-Path -Parent ([IO.Path]::GetFullPath($RenderManifestTo))) 'CustomCapability.SCCD'), (Get-Sccd), (New-Object Text.UTF8Encoding $false))
@@ -224,10 +283,13 @@ if ($RenderManifestTo) {
 if ($Unregister) {
     Get-AppxPackage -Name ([string]$cfg.name) -ErrorAction SilentlyContinue | Remove-AppxPackage
     Write-Output "unregistered $($cfg.name) for the current user"
+    foreach ($t in $GuardTasks.Values) { Unregister-ScheduledTask -TaskPath $GuardTaskPath -TaskName $t -Confirm:$false -ErrorAction SilentlyContinue }
     if ($LayoutOnly -and (Test-Path -LiteralPath ([string]$cfg.home_dir))) { Remove-Item -LiteralPath ([string]$cfg.home_dir) -Recurse -Force; Write-Output "removed $($cfg.home_dir)" }
     exit 0
 }
 if (-not $RegisterOnly -and -not $LayoutOnly) { Assert-DeveloperMode }   # refuse before touching anything
 if (-not $RegisterOnly) { Install-Layout $cfg }
 if (-not $LayoutOnly) { Register-Package $cfg }
+if ($SetHome -and -not $LayoutOnly) { Set-GamingHome $cfg }
+if ($InstallGuard -and -not $LayoutOnly) { Install-HomeGuard $cfg }
 exit 0
