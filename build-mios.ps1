@@ -8900,29 +8900,32 @@ for p in "MIOS_IDENTITY_USERNAME=$MiosUser" "MIOS_IDENTITY_HOSTNAME=$MiosHostnam
 done
 chmod 0640 /etc/mios/install.env
 "@
-    $identB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($identBash))
-    $runB64 = "printf '%s' '$identB64' | base64 -d | bash"
+    # The script carries the password hash, so it travels on stdin, never on a command line that
+    # a process listing would show. Each runner decodes base64 from stdin; tr drops the CR/LF a
+    # Windows pipe appends.
+    $identB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes(($identBash -replace "`r`n", "`n")))
+    $stdinDecode = "tr -d '\r\n' | base64 -d"
     $written = $false
 
     # Try wsl.exe (works when machine runs 'MiOS' after bootc switch).
-    & wsl.exe -d $BuilderDistro --user root --exec bash -c $runB64 *>$null
+    $identB64 | & wsl.exe -d $BuilderDistro --user root --exec bash -c "$stdinDecode | bash" *>$null
     if ($LASTEXITCODE -eq 0) { $written = $true }
 
-    # Try the dev-distro shell via Invoke-DistroSh.
+    # Try the pre-rename podman machine over ssh.
     if (-not $written) {
-        Invoke-DistroSh -Bash $runB64 -MachineName $BuilderDistro *>$null
+        $identB64 | & podman machine ssh $BuilderDistro -- "$stdinDecode | sudo bash" *>$null
         if ($LASTEXITCODE -eq 0) { $written = $true }
     }
 
     # Fallback: write via privileged container that mounts the machine's host filesystem.
     if (-not $written) {
         Set-Step "Writing identity via privileged container..."
-        $identHost = $identBash -replace '/etc/mios','/host/etc/mios'
+        $identHost = ($identBash -replace "`r`n", "`n") -replace '/etc/mios','/host/etc/mios'
         $hostB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($identHost))
-        & podman run --rm -i --privileged --security-opt label=disable `
+        $hostB64 | & podman run --rm -i --privileged --security-opt label=disable `
             -v /:/host:z `
             docker.io/library/alpine:latest `
-            sh -c "printf '%s' '$hostB64' | base64 -d | sh" `
+            sh -c "$stdinDecode | sh" `
             *>$null
         if ($LASTEXITCODE -eq 0) { $written = $true }
     }

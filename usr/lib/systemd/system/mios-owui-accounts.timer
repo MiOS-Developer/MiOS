@@ -1,0 +1,11 @@
+# AI-hint: systemd timer that re-runs mios-owui-accounts.service, so a person added, removed or made an administrator in MiOS is so in Open WebUI within one interval.
+# AI-related: /usr/lib/systemd/system/mios-owui-accounts.service, /usr/share/mios/mios.toml [owui.accounts]
+[Unit]
+Description='MiOS' Open WebUI accounts schedule
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=60s
+
+[Install]
+WantedBy=timers.target

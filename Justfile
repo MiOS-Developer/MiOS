@@ -57,6 +57,10 @@ _rpm_signing_mount := '''
     printf 'id=mios_rpm_signing_key,src=%s\n' "$real"
 '''
 
+# The kernel-module signing build secret ([build.module_signing]): the same file contract,
+# but optional. Unset MIOS_MODULE_SIGNING_KEY_FILE builds an image whose out-of-tree modules stay unsigned.
+_module_signing_mount := replace(replace(replace(_rpm_signing_mount, "MIOS_RPM_SIGNING_KEY_FILE", "MIOS_MODULE_SIGNING_KEY_FILE"), "mios_rpm_signing_key", "mios_module_signing_key"), "RPM signing file", "module signing file")
+
 # Resolved by ABSOLUTE path, never `command -v` (task_962).
 preflight:
     @bin=""; for c in "${MIOS_PROBE_BIN:-}" \
@@ -219,27 +223,25 @@ drift-gate:
 
 
 
-# The image password is the operator's own (D0), resolved on the BUILD HOST by `mios-credential
-# bake-hash`: a MIOS_USER_PASSWORD_HASH the caller exports, or [identity].default_password in the
-# operator's mios.html tier. A vendor/host default or the retired literal refuses, and so does a
-# missing credential: the build fails instead of baking a default. It reaches the bake as a secret.
+# An image bakes no password (Kabu, 12 December): the owner's account is defined in source and made
+# at runtime with a locked password; on the first join to the mesh it takes its password from the
+# shared login database (mios-owner-password), as every other person does (mios-account-sync).
 # A caller's GITHUB_TOKEN (or GH_TOKEN) reaches it the same way, as the optional mios_github_token
 # secret that authenticates the bake's GitHub API calls; without one they stay anonymous.
 build: preflight flight-status
     _MIOS_CRED="python3 ./usr/libexec/mios/mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
-    MIOS_USER_PASSWORD_HASH="$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED bake-hash)" || { echo "[FAIL] no operator image password (D0): set your own password in mios.html; see the mios-credential error above" >&2; exit 3; }; \
     MIOS_IDENTITY_USERNAME="${MIOS_IDENTITY_USERNAME:-$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED username)}" || { echo "[FAIL] SSOT [identity].username unresolved on the build host" >&2; exit 3; }; \
     bash tools/stage-portal.sh || exit 3; \
     trap 'rm -rf -- .staged-portal' EXIT; \
-    export MIOS_USER_PASSWORD_HASH; \
     _gh_tok="${GITHUB_TOKEN:-${GH_TOKEN:-}}"; _gh_secret=""; \
     if [ -n "$_gh_tok" ]; then export GITHUB_TOKEN="$_gh_tok"; _gh_secret="--secret id=mios_github_token,env=GITHUB_TOKEN"; fi; unset _gh_tok; \
     MIOS_PEOPLE="$(python3 ./usr/lib/mios/mios_access.py image)"; export MIOS_PEOPLE; \
     [ -z "$MIOS_PEOPLE" ] || _gh_secret="$_gh_secret --secret id=mios_people,env=MIOS_PEOPLE"; \
     _rpm_mount="$(bash -c {{quote(_rpm_signing_mount)}} mios-rpm-signing-mount {{quote(justfile_directory())}})" || exit 3; \
+    _mod_secret=""; if [ -n "${MIOS_MODULE_SIGNING_KEY_FILE:-}" ]; then _mod_secret="--secret $(bash -c {{quote(_module_signing_mount)}} mios-module-signing-mount {{quote(justfile_directory())}})" || exit 3; fi; \
     podman build --retry 5 --retry-delay 3s --no-cache --network=host \
-        --secret id=mios_user_password_hash,env=MIOS_USER_PASSWORD_HASH $_gh_secret \
-        --secret "$_rpm_mount" \
+        $_gh_secret \
+        --secret "$_rpm_mount" $_mod_secret \
         --build-arg BASE_IMAGE="${MIOS_BASE_IMAGE:-$(usr/libexec/mios/mios-toml-get image base)}" \
         --build-arg MIOS_DESKTOP_FLATPAKS={{env_var_or_default("MIOS_DESKTOP_FLATPAKS", "")}} \
         --build-arg MIOS_IDENTITY_USERNAME="$MIOS_IDENTITY_USERNAME" \
@@ -255,19 +257,18 @@ build-logged: artifact
     @echo "Unified log will be available at: ${LOG_FILE}" | tee -a "${LOG_FILE}"
     @echo "" | tee -a "${LOG_FILE}"
     @set -o pipefail; _MIOS_CRED="python3 ./usr/libexec/mios/mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
-    MIOS_USER_PASSWORD_HASH="$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED bake-hash)" || { echo "[FAIL] no operator image password (D0): set your own password in mios.html; see the mios-credential error above" >&2; exit 3; }; \
     MIOS_IDENTITY_USERNAME="${MIOS_IDENTITY_USERNAME:-$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED username)}" || { echo "[FAIL] SSOT [identity].username unresolved on the build host" >&2; exit 3; }; \
     bash tools/stage-portal.sh || exit 3; \
     trap 'rm -rf -- .staged-portal' EXIT; \
-    export MIOS_USER_PASSWORD_HASH; \
     _gh_tok="${GITHUB_TOKEN:-${GH_TOKEN:-}}"; _gh_secret=""; \
     if [ -n "$_gh_tok" ]; then export GITHUB_TOKEN="$_gh_tok"; _gh_secret="--secret id=mios_github_token,env=GITHUB_TOKEN"; fi; unset _gh_tok; \
     MIOS_PEOPLE="$(python3 ./usr/lib/mios/mios_access.py image)"; export MIOS_PEOPLE; \
     [ -z "$MIOS_PEOPLE" ] || _gh_secret="$_gh_secret --secret id=mios_people,env=MIOS_PEOPLE"; \
     _rpm_mount="$(bash -c {{quote(_rpm_signing_mount)}} mios-rpm-signing-mount {{quote(justfile_directory())}})" || exit 3; \
+    _mod_secret=""; if [ -n "${MIOS_MODULE_SIGNING_KEY_FILE:-}" ]; then _mod_secret="--secret $(bash -c {{quote(_module_signing_mount)}} mios-module-signing-mount {{quote(justfile_directory())}})" || exit 3; fi; \
     podman build --retry 5 --retry-delay 3s --no-cache --network=host \
-        --secret id=mios_user_password_hash,env=MIOS_USER_PASSWORD_HASH $_gh_secret \
-        --secret "$_rpm_mount" \
+        $_gh_secret \
+        --secret "$_rpm_mount" $_mod_secret \
         --build-arg BASE_IMAGE="${MIOS_BASE_IMAGE:-$(usr/libexec/mios/mios-toml-get image base)}" \
         --build-arg MIOS_DESKTOP_FLATPAKS={{env_var_or_default("MIOS_DESKTOP_FLATPAKS", "")}} \
         --build-arg MIOS_IDENTITY_USERNAME="$MIOS_IDENTITY_USERNAME" \
@@ -280,19 +281,18 @@ build-logged: artifact
 
 build-verbose: artifact
     _MIOS_CRED="python3 ./usr/libexec/mios/mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
-    MIOS_USER_PASSWORD_HASH="$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED bake-hash)" || { echo "[FAIL] no operator image password (D0): set your own password in mios.html; see the mios-credential error above" >&2; exit 3; }; \
     MIOS_IDENTITY_USERNAME="${MIOS_IDENTITY_USERNAME:-$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED username)}" || { echo "[FAIL] SSOT [identity].username unresolved on the build host" >&2; exit 3; }; \
     bash tools/stage-portal.sh || exit 3; \
     trap 'rm -rf -- .staged-portal' EXIT; \
-    export MIOS_USER_PASSWORD_HASH; \
     _gh_tok="${GITHUB_TOKEN:-${GH_TOKEN:-}}"; _gh_secret=""; \
     if [ -n "$_gh_tok" ]; then export GITHUB_TOKEN="$_gh_tok"; _gh_secret="--secret id=mios_github_token,env=GITHUB_TOKEN"; fi; unset _gh_tok; \
     MIOS_PEOPLE="$(python3 ./usr/lib/mios/mios_access.py image)"; export MIOS_PEOPLE; \
     [ -z "$MIOS_PEOPLE" ] || _gh_secret="$_gh_secret --secret id=mios_people,env=MIOS_PEOPLE"; \
     _rpm_mount="$(bash -c {{quote(_rpm_signing_mount)}} mios-rpm-signing-mount {{quote(justfile_directory())}})" || exit 3; \
+    _mod_secret=""; if [ -n "${MIOS_MODULE_SIGNING_KEY_FILE:-}" ]; then _mod_secret="--secret $(bash -c {{quote(_module_signing_mount)}} mios-module-signing-mount {{quote(justfile_directory())}})" || exit 3; fi; \
     podman build --retry 5 --retry-delay 3s --no-cache --network=host \
-        --secret id=mios_user_password_hash,env=MIOS_USER_PASSWORD_HASH $_gh_secret \
-        --secret "$_rpm_mount" \
+        $_gh_secret \
+        --secret "$_rpm_mount" $_mod_secret \
         --build-arg BASE_IMAGE="${MIOS_BASE_IMAGE:-$(usr/libexec/mios/mios-toml-get image base)}" \
         --build-arg MIOS_DESKTOP_FLATPAKS={{env_var_or_default("MIOS_DESKTOP_FLATPAKS", "")}} \
         --build-arg MIOS_IDENTITY_USERNAME="$MIOS_IDENTITY_USERNAME" \

@@ -1380,6 +1380,53 @@ mod sync {
         }
     }
 
+    /// The sync PLAN is itself a vendor projection: a host drop-in under the selected
+    /// root's etc/ (the live admin tier when the root is `/`) can neither replace the
+    /// declared stages nor reach a projected value.
+    #[test]
+    fn host_drop_in_cannot_change_the_plan_or_a_projection() {
+        let _tree = super::tree_lock();
+        let root = fixture(COPY);
+        fs::write(root.path().join("host-input"), b"host bytes\n").unwrap();
+        let drop_in = root.path().join("etc/mios/mios.d");
+        fs::create_dir_all(&drop_in).unwrap();
+        fs::write(
+            drop_in.join("99-test.toml"),
+            "[generation.sync]\nunit_projections=[]\n[[generation.sync.steps]]\nid='host-copy'\ncopy=['host-input','output']\n\
+             [[generation.sync.steps]]\nid='host-only'\ncopy=['host-input','host-output']\n",
+        )
+        .unwrap();
+        let receipt = invoke(root.path(), &["--plan"]);
+        assert!(
+            receipt.status.success(),
+            "{}",
+            String::from_utf8_lossy(&receipt.stderr)
+        );
+        let plan: serde_json::Value = serde_json::from_slice(&receipt.stdout).unwrap();
+        let ids: Vec<&str> = plan["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|step| step["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["copy"], "host drop-in reached the sync plan: {plan}");
+        let result = invoke(root.path(), &[]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            fs::read(root.path().join("output")).unwrap(),
+            b"projected bytes\n",
+            "the projection took the host value"
+        );
+        assert!(
+            !root.path().join("host-output").exists(),
+            "a host-only stage ran"
+        );
+    }
+
     #[test]
     fn explicit_native_directory_never_selects_other_platform_artifacts() {
         let _tree = super::tree_lock();

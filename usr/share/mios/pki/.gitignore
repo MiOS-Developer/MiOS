@@ -2,3 +2,5 @@
 *
 !.gitignore
 !mios-local-fleet-rpm.asc
+!mios-module-ca.der
+!mios-module-signing.der
