@@ -60,7 +60,8 @@ Both units are preset-enabled and conditioned on WSL (`ConditionVirtualization=w
   manifest, insmods the built ones (modprobes stock ones) with
   `[wsl2.kernel.module_params]`, records the kernel's refusal in `load.json`
   when insmod fails, and writes `udev_rule`. That rule names the vkms card with
-  `device_alias` (`/dev/dri/igpu`), the device the default hardware profile opens.
+  the device the default hardware profile opens,
+  `[desktop.hyprland.hardware_profiles.igpu].device` (`/dev/dri/igpu`).
 - `mios-wsl-desktop.service` (the operator's user unit) runs
   `mios-gen hyprland-session` with `LIBSEAT_BACKEND=noop`. A WSL guest has no
   console seat, and the operator's video group opens the card. WSLg's
@@ -107,5 +108,5 @@ next WSL start.
 | `load`, `[wsl2.kernel.module_params]` | the modules loaded (with their dependency closure) and their parameters |
 | `builder_image`, `builder_packages`, `builder_install`, `builder_clean` | the builder container's toolchain |
 | `work_dir`, `store_dir`, `build_lock`, `lock_retry_seconds`, `jobs` | where it builds and installs, and the build lock |
-| `device_alias`, `udev_rule`, `load_unit`, `desktop_unit` | how the card is named and who loads and uses it |
+| `udev_rule`, `load_unit`, `desktop_unit` | the rule that names the card (with `[desktop.hyprland.hardware_profiles.igpu].device`) and who loads and uses it |
 | `windows_dir` | mode `kernel`: the kernel's place under `%LOCALAPPDATA%` |

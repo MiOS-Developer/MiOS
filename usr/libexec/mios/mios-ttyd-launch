@@ -29,7 +29,8 @@ if [[ "$VARIANT" == "bash" ]]; then
         # sign-on, then the global session selector -- or, with web_entry off, bash.
         _web="${MIOS_TERMINAL_REMOTE_LOGIN_WEB_ENTRY:-$("$_here/mios-toml-get" terminal.remote_login web_entry 2>/dev/null || true)}"
         if [[ "$_web" == true ]]; then
-            _worker="${MIOS_TERMINAL_REMOTE_LOGIN_WORKER:-$("$_here/mios-toml-get" terminal.remote_login worker 2>/dev/null || true)}"
+            # worker names ${MIOS_TERMINAL_SESSIONS_PROGRAM}: read it as install.env renders it, resolved.
+            _worker="${MIOS_TERMINAL_REMOTE_LOGIN_WORKER:-$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import mios_toml; print(mios_toml.resolved_export("MIOS_TERMINAL_REMOTE_LOGIN_WORKER"))' "${MIOS_LIB:-$_here/../../lib/mios}" 2>/dev/null || true)}"
             if [[ "$_worker" != /* ]]; then
                 echo "Mios-ttyd-launch: the web terminal logon needs an absolute [terminal.remote_login].worker" >&2
                 exit 2

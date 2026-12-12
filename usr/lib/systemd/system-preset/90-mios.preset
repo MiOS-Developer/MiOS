@@ -159,6 +159,7 @@ enable mios-open-webui.service
 # The single code-server IDE is NOT here: it is the operator's rootless user Quadlet
 # mios-ide ([ide]), started by its [Install] WantedBy=default.target in the user manager.
 enable mios-agents.service
+enable mios-login-vote.service
 
 # --- Quadlet Container Services ---
 enable mios-llm-light.service
@@ -175,6 +176,11 @@ enable mios-webtools-firecrawl-worker.service
 enable mios-webtools-redis.service
 disable mios-headscale.service
 enable mios-k3s.service
+# Not role-gated: ConditionPathExists= on the marker mios-k3s-cluster-config writes for
+# [k3s.cluster].role = "agent" is its only switch, so it starts nowhere else.
+enable k3s-agent.service
+# Oneshot that projects [k3s.cluster] before any k3s unit starts; its [Install] names only the k3s units, never boot on its own.
+enable mios-k3s-cluster-config.service
 enable mios-llm-heavy.service
 # Oneshot the heavy unit Requires before each start (its image drop-in); its [Install] only names that unit, never boot on its own.
 disable mios-heavy-engine.service
@@ -278,7 +284,6 @@ disable virtqemud.service
 disable virtstoraged.service
 disable gdm.service
 disable k3s.service
-disable k3s-agent.service
 disable corosync.service
 disable pacemaker.service
 disable ceph-mon@.service
@@ -338,6 +343,7 @@ enable mios-ledger-sync.service
 enable mios-log-streamer.service
 enable mios-mdns-mesh.service
 enable mios-mok-enroll.service
+enable mios-module-signing-cert.service
 enable mios-node.service
 enable mios-oci-delta-apply.service
 enable mios-passport-provision.service
@@ -380,6 +386,14 @@ disable mios-ceph-snap.service
 enable mios-cephfs-quota.timer
 disable mios-cephfs-quota.service
 enable mios-credential-apply.timer
+enable mios-owui-signin.service
+enable mios-owui-accounts.service
+enable mios-owui-accounts.timer
+enable mios-people.service
+enable mios-people.timer
+enable mios-owner-password.service
+enable mios-owner-password.timer
+enable mios-owner-password-console.service
 enable mios-ssh-host-cert.timer
 enable mios-doc-distill.timer
 disable mios-doc-distill.service
@@ -390,6 +404,8 @@ disable mios-log-archiver.service
 enable mios-luks-rotate.timer
 disable mios-luks-rotate.service
 enable mios-pgvector-backup.timer
+enable mios-pgvector-copy.timer
+disable mios-pgvector-copy.service
 disable mios-pgvector-backup.service
 enable mios-pgvector-optimize.timer
 disable mios-pgvector-optimize.service

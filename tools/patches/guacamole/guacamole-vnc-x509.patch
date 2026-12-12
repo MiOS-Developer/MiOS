@@ -1,0 +1,269 @@
+diff --git a/Dockerfile b/Dockerfile
+index 8ec9f4b..76aa4a5 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -230,8 +230,13 @@ ARG LIBVNCCLIENT_X86_OPTS
+ ARG PREFIX_DIR
+ ARG WITH_LIBVNCCLIENT
+ 
+-RUN ${BUILD_DIR}/src/guacd-docker/bin/autobuild.sh "LIBVNCCLIENT" \
+-    "https://github.com/LibVNC/libvncserver"
++COPY mios-libvnc-x509-plain.patch /tmp/
++RUN git clone https://github.com/LibVNC/libvncserver /tmp/libvncserver \
++    && cd /tmp/libvncserver \
++    && git checkout --detach 9b54b1ec32731bd23158ca014dc18014db4194c3 \
++    && git apply /tmp/mios-libvnc-x509-plain.patch \
++    && mv .git /tmp/libvncserver-source.git \
++    && ${BUILD_DIR}/src/guacd-docker/bin/autobuild.sh "LIBVNCCLIENT" /tmp/libvncserver
+ 
+ #
+ # Build dependency: libwebsockets
+diff --git a/src/protocols/vnc/auth.c b/src/protocols/vnc/auth.c
+index 45dacb6..31054cb 100644
+--- a/src/protocols/vnc/auth.c
++++ b/src/protocols/vnc/auth.c
+@@ -32,6 +32,7 @@
+ #include <rfb/rfbproto.h>
+ 
+ #include <pthread.h>
++#include <stdlib.h>
+ #include <string.h>
+ 
+ char* guac_vnc_get_password(rfbClient* client) {
+@@ -70,6 +71,29 @@ rfbCredential* guac_vnc_get_credentials(rfbClient* client, int credentialType) {
+     guac_vnc_client* vnc_client = ((guac_vnc_client*) gc->data);
+     guac_vnc_settings* settings = vnc_client->settings;
+     
++    /* Server-side trust only; never accept a path from a browser client. */
++    if (credentialType == rfbCredentialTypeX509) {
++        const char* ca_file = getenv("MIOS_GUAC_VNC_X509_CA_FILE");
++        const char* allowed_host = getenv("MIOS_GUAC_VNC_X509_HOST");
++        if (!ca_file || ca_file[0] != '/' || !allowed_host
++                || !client->serverHost || strcmp(allowed_host, client->serverHost)
++                || !client->clientAuthSchemes
++                || client->clientAuthSchemes[0] != rfbVeNCrypt
++                || client->clientAuthSchemes[1] != rfbVeNCryptX509Plain)
++            return NULL;
++
++        rfbCredential* creds = calloc(1, sizeof(rfbCredential));
++        if (!creds)
++            return NULL;
++
++        creds->x509Credential.x509CACertFile = strdup(ca_file);
++        if (!creds->x509Credential.x509CACertFile) {
++            free(creds);
++            return NULL;
++        }
++        return creds;
++    }
++
+     /* Handle request for Username/Password credentials */
+     if (credentialType == rfbCredentialTypeUser) {
+         rfbCredential *creds = malloc(sizeof(rfbCredential));
+diff --git a/src/protocols/vnc/display.c b/src/protocols/vnc/display.c
+index ecb0a77..02fc128 100644
+--- a/src/protocols/vnc/display.c
++++ b/src/protocols/vnc/display.c
+@@ -211,7 +211,7 @@ static rfbBool guac_vnc_send_desktop_size(rfbClient* client, int width, int heig
+     size_msg.numberOfScreens = 1;
+ 
+     /* Configure the screen update message. */
+-    new_screen.id = GUAC_VNC_SCREEN_ID;
++    new_screen.id = client->screen.id;
+     new_screen.x = client->screen.x;
+     new_screen.y = client->screen.y;
+     new_screen.flags = client->screen.flags;
+diff --git a/src/protocols/vnc/log.c b/src/protocols/vnc/log.c
+index afb93d0..c5e31b2 100644
+--- a/src/protocols/vnc/log.c
++++ b/src/protocols/vnc/log.c
+@@ -34,6 +34,74 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <syslog.h>
++#include <string.h>
++
++/* Collect a bounded reason only while this thread reads an authenticated
++ * server message. No format string or string argument from libvncclient is
++ * forwarded to guacd logs: desktop names and clipboard/chat can be private. */
++static _Thread_local guac_client* rfb_reader;
++static _Thread_local const char* rfb_reason;
++static _Thread_local int rfb_detail;
++static _Thread_local int rfb_tls_failure;
++static _Thread_local int rfb_tls_errno;
++static _Thread_local unsigned long rfb_tls_reason;
++
++void guac_vnc_log_read_begin(guac_client* client) {
++    rfb_reader = client;
++    rfb_reason = NULL;
++    rfb_detail = 0;
++    rfb_tls_failure = 0;
++    rfb_tls_errno = 0;
++    rfb_tls_reason = 0;
++}
++
++void guac_vnc_log_read_end(int ok) {
++    if (!ok && rfb_reader && rfb_reason) {
++        if (rfb_tls_failure)
++            guac_client_log(rfb_reader, GUAC_LOG_WARNING,
++                    "VNC receive failure: TLS read failed (ssl=%d reason=%lu errno=%d).",
++                    rfb_detail, rfb_tls_reason, rfb_tls_errno);
++        else
++            guac_client_log(rfb_reader, GUAC_LOG_WARNING,
++                    "VNC receive failure: %s (detail=%d).", rfb_reason, rfb_detail);
++    }
++    rfb_reader = NULL;
++}
++
++static void guac_vnc_note_read_error(const char* format, va_list args) {
++    if (!rfb_reader || rfb_reason)
++        return;
++    if (strcmp(format, "Unknown message type %d from VNC server\n") == 0) {
++        rfb_reason = "unknown RFB message";
++        rfb_detail = va_arg(args, int);
++    }
++    else if (strcmp(format, "Unknown rect encoding %d\n") == 0) {
++        rfb_reason = "unknown framebuffer encoding";
++        rfb_detail = va_arg(args, int);
++    }
++    else if (strcmp(format, "read (%d: %s)\n") == 0) {
++        rfb_reason = "socket read failed (errno)";
++        rfb_detail = va_arg(args, int);
++    }
++    else if (strcmp(format, "read (%s)\n") == 0)
++        rfb_reason = "socket read failed";
++    else if (strcmp(format, "VNC server closed connection\n") == 0)
++        rfb_reason = "backend closed the stream";
++    else if (strcmp(format, "Connection timed out\n") == 0)
++        rfb_reason = "backend read timed out";
++    else if (strcmp(format, "TLS read failed: ssl=%d reason=%lu errno=%d\n") == 0) {
++        rfb_reason = "TLS read failed";
++        rfb_tls_failure = 1;
++        rfb_detail = va_arg(args, int);
++        rfb_tls_reason = va_arg(args, unsigned long);
++        rfb_tls_errno = va_arg(args, int);
++    }
++    else if (strcmp(format, "Error reading from TLS: -.\n") == 0
++            || strcmp(format, "Error reading from TLS: %s.\n") == 0)
++        rfb_reason = "TLS read failed";
++    else if (strcmp(format, "Rect too large: %dx%d at (%d, %d)\n") == 0)
++        rfb_reason = "framebuffer rectangle out of bounds";
++}
+ 
+ void guac_vnc_client_log_info(const char* format, ...) {
+ 
+@@ -42,6 +110,10 @@ void guac_vnc_client_log_info(const char* format, ...) {
+     /* Copy log message into buffer */
+     va_list args;
+     va_start(args, format);
++    va_list diagnostic;
++    va_copy(diagnostic, args);
++    guac_vnc_note_read_error(format, diagnostic);
++    va_end(diagnostic);
+     vsnprintf(message, sizeof(message), format, args);
+     va_end(args);
+ 
+@@ -57,6 +129,10 @@ void guac_vnc_client_log_error(const char* format, ...) {
+     /* Copy log message into buffer */
+     va_list args;
+     va_start(args, format);
++    va_list diagnostic;
++    va_copy(diagnostic, args);
++    guac_vnc_note_read_error(format, diagnostic);
++    va_end(diagnostic);
+     vsnprintf(message, sizeof(message), format, args);
+     va_end(args);
+ 
+diff --git a/src/protocols/vnc/log.h b/src/protocols/vnc/log.h
+index 3f34860..6c42fd1 100644
+--- a/src/protocols/vnc/log.h
++++ b/src/protocols/vnc/log.h
+@@ -63,5 +63,9 @@ void guac_vnc_client_log_info(const char* format, ...);
+  */
+ void guac_vnc_client_log_error(const char* format, ...);
+ 
++/* Observe only allowlisted reasons emitted during authenticated RFB reads. */
++void guac_vnc_log_read_begin(guac_client* client);
++void guac_vnc_log_read_end(int ok);
++
+ #endif
+ 
+diff --git a/src/protocols/vnc/vnc.c b/src/protocols/vnc/vnc.c
+index 8f5fa91..1dcff96 100644
+--- a/src/protocols/vnc/vnc.c
++++ b/src/protocols/vnc/vnc.c
+@@ -58,6 +58,7 @@
+ #include <gcrypt.h>
+ #endif
+ 
++#include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <time.h>
+@@ -134,6 +135,43 @@ rfbClient* guac_vnc_get_client(guac_client* client) {
+     guac_vnc_client* vnc_client = (guac_vnc_client*) client->data;
+     guac_vnc_settings* vnc_settings = vnc_client->settings;
+ 
++    if (!rfb_client)
++        return NULL;
++
++    /* Only the configured host is opted into the strict X509Plain policy. */
++    const char* ca_file = getenv("MIOS_GUAC_VNC_X509_CA_FILE");
++    const char* allowed_host = getenv("MIOS_GUAC_VNC_X509_HOST");
++    const char* connect_host = getenv("MIOS_GUAC_VNC_X509_CONNECT_HOST");
++    const char* connect_port = getenv("MIOS_GUAC_VNC_X509_CONNECT_PORT");
++    char port[16];
++    snprintf(port, sizeof(port), "%d", vnc_settings->port);
++
++    if ((ca_file && (!allowed_host || !allowed_host[0]))
++            || (!!connect_host != !!connect_port)
++            || (connect_host && (!allowed_host || !allowed_host[0]
++                    || !connect_host[0] || !connect_port[0]))) {
++        guac_client_log(client, GUAC_LOG_ERROR, "VNC X509: incomplete server-side endpoint configuration");
++        rfbClientCleanup(rfb_client);
++        return NULL;
++    }
++    int require_x509 = allowed_host && (connect_host
++            ? (!strcmp(connect_host, vnc_settings->hostname)
++                && !strcmp(connect_port, port))
++            : !strcmp(allowed_host, vnc_settings->hostname));
++    if (require_x509) {
++#ifdef ENABLE_VNC_GENERIC_CREDENTIALS
++        const uint32_t schemes[] = {rfbVeNCrypt, rfbVeNCryptX509Plain};
++        SetClientAuthSchemes(rfb_client, schemes, 2);
++        if (!rfb_client->clientAuthSchemes || !ca_file || ca_file[0] != '/') {
++            rfbClientCleanup(rfb_client);
++            return NULL;
++        }
++#else
++        rfbClientCleanup(rfb_client);
++        return NULL;
++#endif
++    }
++
+     /* Store Guac client in rfb client */
+     rfbClientSetClientData(rfb_client, GUAC_VNC_CLIENT_KEY, client);
+ 
+@@ -205,7 +243,11 @@ rfbClient* guac_vnc_get_client(guac_client* client) {
+     rfb_client->canHandleNewFBSize = 1;
+ 
+     /* Set hostname and port */
+-    rfb_client->serverHost = strdup(vnc_settings->hostname);
++    rfb_client->serverHost = strdup(require_x509 ? allowed_host : vnc_settings->hostname);
++    if (!rfb_client->serverHost) {
++        rfbClientCleanup(rfb_client);
++        return NULL;
++    }
+     rfb_client->serverPort = vnc_settings->port;
+ 
+ #ifdef ENABLE_VNC_REPEATER
+@@ -293,7 +335,9 @@ static rfbBool guac_vnc_handle_messages(guac_client* client) {
+ 
+     /* Actually handle messages (this may result in drawing to the
+      * guac_display, resizing the display buffer, etc.) */
++    guac_vnc_log_read_begin(client);
+     rfbBool retval = HandleRFBServerMessage(rfb_client);
++    guac_vnc_log_read_end(retval);
+ 
+     /* Use the buffer of libvncclient directly if it matches the guac_display
+      * format */

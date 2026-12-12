@@ -1,3 +1,5 @@
+# AI-hint: Re-runs mios-primary-inference-proof every [ai.engine_policy] primary probe interval so the primary process proof stays current.
+# AI-related: mios-primary-inference-proof.service, timers.target
 [Unit]
 Description=Refresh actual primary llama.cpp process proof
 

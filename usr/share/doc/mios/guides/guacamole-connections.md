@@ -7,8 +7,10 @@
 connections are not configured by hand: `mios-gen render-guacamole` generates
 them from `[guacamole]` in `usr/share/mios/mios.toml` each time the container
 starts (the Quadlet's `ExecStartPre`, run as root). guacd signs in to the
-target server-side, so a stream opens without a second login and no
-credential ever reaches the browser.
+target server-side. A connection can use a provisioned credential or ask
+for it interactively. For private MiOS on WayVNC, keep PAM enabled and use
+the [certificate-verified guacd VNC client](../../../../../tools/patches/guacamole/README.md)
+where the backend requires X509Plain.
 
 ## What gets a connection
 
@@ -20,6 +22,12 @@ Each mesh host gets one connection per session type its kind offers
 | `blade` | this host (over loopback) and every tailnet peer whose OS is `linux` and whose HostName matches `[terminal.sessions].node_host_glob` | `mios`, `gnome`, `tmux-os` |
 | `windows` | every tailnet peer whose OS is `windows` | `windows`, `windows-admin` |
 | `guest` | the MiOS-DEV WSL guest each Windows peer carries, labelled `<host>-dev` (`guest_suffix`) and reached at that host's tailnet address through its portproxy | `mios`, `gnome`, `tmux-os` |
+
+Only MiOS hosts get connections: a discovered peer must carry one of
+`[guacamole].peer_tags` (by default the MiOS host tags `tag:mios-blade`,
+`tag:mios-full`, `tag:mios-dev`), so cloud and agent nodes on the same tailnet
+are left out and every host renders the same set. `skip_offline = true` also
+leaves out a peer the tailnet reports offline when the render runs.
 
 Peers come from this host's tailnet view (`[tailscale.status]`,
 `tools/native/mios-service-core/src/tailnet.rs`): `tailscale status --json` of its
@@ -50,7 +58,7 @@ Session types (`[guacamole.sessions.*]`):
 
 | Session | Protocol | Target port (`port_key`) | Login |
 |---|---|---|---|
-| `mios` | VNC | `[ports].vnc`: wayvnc on the live MiOS (Hyprland) session (`[remote.vnc]`, `mios-vnc.service`; VeNCrypt TLS, PAM) | `[identity].username`, `MIOS_GUACAMOLE_VNC_PASSWORD` (that account's own password: wayvnc checks it through PAM) |
+| `mios` | VNC | `[ports].vnc`: your own MiOS desktop without a screen (`[remote.vnc]`, `mios-vnc.service`; VeNCrypt TLS, PAM). `mios-live` is the same on `[ports].vnc_live`: the screen of the machine | `[identity].username`, `MIOS_GUACAMOLE_VNC_PASSWORD` (that account's own password: wayvnc checks it through PAM) |
 | `gnome` | RDP | `[ports].rdp_gnome`: GNOME Remote Desktop's remote login (`[remote.gnome]`) | `[remote.gnome]`'s `MIOS_RDP_GNOME_USER`, `MIOS_RDP_GNOME_PASSWORD` (`transport_credentials = true`: the keys `[remote.transports.grd-remote-login].secrets` names): the handshake credentials `mios-rdp gnome` generates on each host (`credentials_scope = "host"`), so only this host's own `gnome@<host>` carries them; a peer's connection names `[identity].username` and asks for the password (`sudo mios-rdp gnome credentials` on that host shows it) |
 | `tmux-os` | SSH | `[ports].ssh`, running `[terminal.remote_login].session_command` (the MiOS Session Selector) | `[identity].username`, `MIOS_GUACAMOLE_SSH_KEY`, `MIOS_GUACAMOLE_SSH_PASSPHRASE` |
 | `windows` | RDP | `[ports].windows_rdp`, domain `<host>` (the console user reconnects to the console session) | `[identity].username`, `MIOS_GUACAMOLE_WINDOWS_PASSWORD` |

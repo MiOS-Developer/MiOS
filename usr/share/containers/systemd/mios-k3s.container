@@ -3,11 +3,12 @@
 # /usr/share/containers/systemd/mios-k3s.container
 
 [Unit]
-After=network-online.target mios-webtools-firstboot.service
+After=network-online.target mios-webtools-firstboot.service mios-k3s-cluster-config.service
+ConditionPathExists=!/etc/rancher/k3s/mios-agent-role
 ConditionVirtualization=|!container
 ConditionVirtualization=|wsl
 Description='MiOS' K3s Service (Podman-native)
-Wants=network-online.target
+Wants=network-online.target mios-k3s-cluster-config.service
 
 [Container]
 ContainerName=mios-k3s
@@ -20,11 +21,13 @@ Pod=mios-system.pod
 PodmanArgs=--privileged
 User=root
 Volume=/var/lib/rancher/k3s:/var/lib/rancher/k3s:Z
+Volume=/etc/rancher/k3s:/etc/rancher/k3s:z
 
 [Install]
 WantedBy=multi-user.target
 
 [Service]
 Delegate=yes
+ExecStartPre=/usr/libexec/mios/mios-k3s-cluster-config
 Restart=always
 RestartSec=10s

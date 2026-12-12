@@ -666,6 +666,139 @@ function Expand-MiosOCIImage {
     }
 }
 
+# First string value of [<Section>].<Key> across the given mios.toml files (first file that
+# has it wins). Returns '' when none has it: callers never default it.
+function Get-MiosFieldTomlValue {
+    param(
+        [Parameter(Mandatory = $true)][string]$Section,
+        [Parameter(Mandatory = $true)][string]$Key,
+        [string[]]$Paths
+    )
+    $rxSec = '(?ms)^\s*\[' + [regex]::Escape($Section) + '\][ \t]*\r?\n(?<body>.*?)(?=^\s*\[|\z)'
+    $rxKey = '(?m)^\s*' + [regex]::Escape($Key) + '\s*=\s*"(?<v>[^"]*)"'
+    foreach ($path in $Paths) {
+        if (-not $path -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+        try { $text = [System.IO.File]::ReadAllText($path) } catch { continue }
+        $mSec = [regex]::Match($text, $rxSec)
+        if (-not $mSec.Success) { continue }
+        $mKey = [regex]::Match($mSec.Groups['body'].Value, $rxKey)
+        if ($mKey.Success -and $mKey.Groups['v'].Value.Trim()) { return $mKey.Groups['v'].Value.Trim() }
+    }
+    return ''
+}
+
+# [field.data_partition].image_archive: the OCI archive's path inside MiOS-Data. The stager
+# writes it there and tools/install.sh reads it there. A path that leaves the volume is refused.
+function Get-MiosFieldImageArchive {
+    param([string[]]$Paths)
+    $rel = (Get-MiosFieldTomlValue -Section 'field.data_partition' -Key 'image_archive' -Paths $Paths).Replace('\', '/').TrimStart('/')
+    if (-not $rel -or ('/' + $rel + '/').Contains('/../')) { return '' }
+    return $rel
+}
+
+# ADR-0008 D4 / task_241: the offline dnf, flatpak and pip mirrors inside MiOS-Data, twin of
+# invoke_mios_data_mirrors in mios-common.sh. The SSOT lists ([packages].sections closure,
+# [desktop].flatpaks, [packages.ai].python_requirements) and [field.mirrors] are read by the one
+# planner that file carries (MIOS_FIELD_MIRROR_PLAN_PY), run with python. Best effort per tool:
+# a missing tool, list or key is a named skip in the returned record, never a failed stage.
+function Invoke-MiosDataMirrors {
+    param(
+        [Parameter(Mandatory = $true)][string]$DataDir,
+        [string]$SourceRoot = '',
+        [string]$RepoRoot = '',
+        [string[]]$Paths
+    )
+    $result = [ordered]@{}
+    $record = {
+        param($name, $status, $sub, $reason, $requested, $count, $tool)
+        $result[$name] = [ordered]@{
+            status = $status; path = $(if ($sub) { "MiOS-Data/$sub" } else { '' })
+            requested = [int]$requested; count = [int]$count; tool = [string]$tool; reason = [string]$reason
+        }
+        if ($status -ne 'ok') { Write-Host "  [WARN] Offline $name mirror: $status$(if ($reason) { " ($reason)" })" -ForegroundColor Yellow }
+    }
+    $python = $null
+    foreach ($cand in @('python3', 'python')) {
+        $cmd = Get-Command $cand -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($cmd) { $python = $cmd.Source; break }
+    }
+    $planner = ''
+    $commonSh = Join-Path $PSScriptRoot 'mios-common.sh'
+    if (Test-Path -LiteralPath $commonSh -PathType Leaf) {
+        $m = [regex]::Match([System.IO.File]::ReadAllText($commonSh), "(?ms)^MIOS_FIELD_MIRROR_PLAN_PY='(?<py>.*?)^'")
+        if ($m.Success) { $planner = $m.Groups['py'].Value }
+    }
+    $plan = Join-Path ([System.IO.Path]::GetTempPath()) ("mios-mirrors-" + [guid]::NewGuid().ToString('N'))
+    $null = New-Item -ItemType Directory -Force -Path $plan
+    $lines = @()
+    if (-not $python) {
+        $why = 'python3/python not found (needed to read the SSOT lists)'
+    } elseif (-not $planner) {
+        $why = "the mirror planner was not found in $commonSh"
+    } else {
+        $why = 'could not read the SSOT for this mirror'
+        $pyFile = Join-Path $plan 'plan.py'
+        [System.IO.File]::WriteAllText($pyFile, $planner)
+        $existing = @($Paths | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) })
+        $lines = @(& $python $pyFile $plan $SourceRoot.TrimEnd('/', '\') $RepoRoot @existing 2>$null)
+    }
+    foreach ($line in $lines) {
+        $f = ([string]$line).Split("`t")
+        if ($f.Count -lt 4) { continue }
+        $name = $f[0]; $state = $f[1]; $sub = $f[2]; $reason = $f[3]
+        $itemsFile = Join-Path $plan "$name.items"
+        $items = @()
+        if (Test-Path -LiteralPath $itemsFile) { $items = @(Get-Content -LiteralPath $itemsFile | Where-Object { $_ }) }
+        if ($state -ne 'run') { & $record $name $state $sub $reason $items.Count 0 ''; continue }
+        $dest = Join-Path $DataDir $sub
+        $null = New-Item -ItemType Directory -Force -Path $dest
+        switch ($name) {
+            'dnf' {
+                if (-not (Get-Command dnf -CommandType Application -ErrorAction SilentlyContinue)) { & $record $name 'skipped' $sub 'dnf not found on PATH' $items.Count 0 ''; break }
+                Write-Host "Mirroring $($items.Count) rpm package(s) into $dest..." -ForegroundColor Cyan
+                & dnf download --resolve --alldeps --destdir (Join-Path $dest 'Packages') @items | Out-Host
+                $rc = $LASTEXITCODE; $tool = 'dnf'
+                if ($rc -ne 0) { $status = 'failed'; $why2 = "dnf download exited $rc" }
+                elseif (-not (Get-Command createrepo_c -CommandType Application -ErrorAction SilentlyContinue)) {
+                    $status = 'incomplete'; $why2 = 'createrepo_c not found on PATH: packages downloaded without repo metadata'
+                } else {
+                    $tool = 'dnf+createrepo_c'
+                    & createrepo_c --update $dest | Out-Host
+                    if ($LASTEXITCODE -eq 0) { $status = 'ok'; $why2 = '' } else { $status = 'failed'; $why2 = "createrepo_c exited $LASTEXITCODE" }
+                }
+                $count = @(Get-ChildItem -LiteralPath $dest -Recurse -File -Filter '*.rpm' -ErrorAction SilentlyContinue).Count
+                & $record $name $status $sub $why2 $items.Count $count $tool
+            }
+            'flatpak' {
+                if (-not (Get-Command flatpak -CommandType Application -ErrorAction SilentlyContinue)) { & $record $name 'skipped' $sub 'flatpak not found on PATH' $items.Count 0 ''; break }
+                Write-Host "Mirroring $($items.Count) flatpak ref(s) into $dest..." -ForegroundColor Cyan
+                & flatpak create-usb --allow-partial $dest @items | Out-Host
+                if ($LASTEXITCODE -eq 0) { & $record $name 'ok' $sub '' $items.Count $items.Count 'flatpak' }
+                else { & $record $name 'failed' $sub "flatpak create-usb exited $LASTEXITCODE" $items.Count 0 'flatpak' }
+            }
+            'pip' {
+                $pip = $null
+                foreach ($cand in @('pip3', 'pip')) {
+                    if (Get-Command $cand -CommandType Application -ErrorAction SilentlyContinue) { $pip = $cand; break }
+                }
+                if (-not $pip) { & $record $name 'skipped' $sub 'pip3/pip not found on PATH' $items.Count 0 ''; break }
+                $reqArgs = @(); foreach ($req in $items) { $reqArgs += @('-r', $req) }
+                Write-Host "Mirroring wheels for $($items.Count) requirements file(s) into $dest..." -ForegroundColor Cyan
+                & $pip download -d $dest @reqArgs | Out-Host
+                $rc = $LASTEXITCODE
+                $count = @(Get-ChildItem -LiteralPath $dest -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '\.(whl|tar\.gz|zip)$' }).Count
+                if ($rc -eq 0) { & $record $name 'ok' $sub '' $items.Count $count $pip }
+                else { & $record $name 'failed' $sub "$pip download exited $rc" $items.Count $count $pip }
+            }
+        }
+    }
+    foreach ($name in @('dnf', 'flatpak', 'pip')) {
+        if (-not $result.Contains($name)) { & $record $name 'skipped' '' $why 0 0 '' }
+    }
+    Remove-Item -LiteralPath $plan -Recurse -Force -ErrorAction SilentlyContinue
+    return $result
+}
+
 function Test-MiosMediaLayout {
     [CmdletBinding()]
     param(
@@ -706,9 +839,16 @@ function Invoke-MiosStage {
         [switch]$Extract,
 
         [Parameter()]
-        [string]$ArchivePath = ''
+        [string]$ArchivePath = '',
+
+        # Root of the MiOS overlay the stager copies from (models, configurator, Portal):
+        # C:\MiOS on Windows, / elsewhere, a fixture tree in tests.
+        [Parameter()]
+        [string]$SourceRoot = ''
     )
     Write-Host "[MiOS-Install] Executing target: stage" -ForegroundColor Green
+    if (-not $SourceRoot) { $SourceRoot = $env:MIOS_FIELD_SOURCE_ROOT }
+    if (-not $SourceRoot) { $SourceRoot = if ($IsLinux -or $IsMacOS) { '/' } else { 'C:\MiOS' } }
 
     $cleanLetter = $DriveLetter.TrimEnd(':\')
     $isPath = ($DriveLetter.Contains('\') -or $DriveLetter.Contains('/') -or (Test-Path -LiteralPath $DriveLetter))
@@ -829,6 +969,16 @@ function Invoke-MiosStage {
     # A large disk is an offline image carrier only when a real image is available.
     # Resolve relative to this checkout, never to the caller's working directory.
     $sourceArchive = ''
+    $podmanRef = ''
+    # The SSOT this checkout carries, then the host's; the staged MiOS-Repo copy goes first
+    # once it exists (it is what tools/install.sh reads on the stick).
+    $checkoutRoot = Split-Path -Parent $PSScriptRoot
+    $ssotFiles = @(
+        (Join-Path $checkoutRoot 'usr/share/mios/mios.toml'),
+        (Join-Path $checkoutRoot 'mios.toml'),
+        '/usr/share/mios/mios.toml',
+        'C:\MiOS\usr\share\mios\mios.toml'
+    )
     if ($diskSizeGB -ge $MinDiskGB) {
         $archiveCandidates = @()
         if ($ArchivePath) { $archiveCandidates += $ArchivePath }
@@ -846,8 +996,18 @@ function Invoke-MiosStage {
                 break
             }
         }
-        if (-not $sourceArchive) {
-            Write-Host '  [FAIL] Large media requires a real MiOS OCI archive. Supply -ArchivePath or MIOS_OCI_ARCHIVE.' -ForegroundColor Red
+        # No prebuilt archive: save the image this host already has ([image].local_tag, then
+        # [image].ref) with podman. Nothing is built or pulled here.
+        if (-not $sourceArchive -and (Get-Command podman -ErrorAction SilentlyContinue)) {
+            foreach ($imageKey in @('local_tag', 'ref')) {
+                $imageRef = Get-MiosFieldTomlValue -Section 'image' -Key $imageKey -Paths $ssotFiles
+                if (-not $imageRef) { continue }
+                & podman image exists $imageRef 2>$null | Out-Null
+                if ($LASTEXITCODE -eq 0) { $podmanRef = $imageRef; break }
+            }
+        }
+        if (-not $sourceArchive -and -not $podmanRef) {
+            Write-Host '  [FAIL] Large media requires a real MiOS OCI archive. Supply -ArchivePath or MIOS_OCI_ARCHIVE, or have [image].local_tag or [image].ref present in podman.' -ForegroundColor Red
             $global:LASTEXITCODE = 1; return $false
         }
     }
@@ -894,28 +1054,90 @@ function Invoke-MiosStage {
         }
     }
 
+    # ADR-0008 D4: MiOS-Repo also carries the configurator (mios.html), the Portal assets
+    # and a copy of the launcher (field\). The configurator directory is read from the staged
+    # SSOT ([paths].share_dir / share_configurator_dir); the Portal has no key of its own and
+    # sits at <share_dir>/portal. Overlay sources, first hit wins: the source root, the MiOS
+    # clone just staged under repos\, then C:\MiOS.
+    $shareDir = '/usr/share/mios'
+    $configuratorDir = ''
+    $tomlText = Get-Content -LiteralPath $shadowToml -Raw -ErrorAction SilentlyContinue
+    $pathsBlock = [regex]::Match([string]$tomlText, '(?ms)^\[paths\][^\S\n]*\n(.*?)(?=^\[|\z)')
+    if ($pathsBlock.Success) {
+        $mShare = [regex]::Match($pathsBlock.Groups[1].Value, '(?m)^\s*share_dir\s*=\s*"([^"]+)"')
+        if ($mShare.Success) { $shareDir = $mShare.Groups[1].Value.TrimEnd('/') }
+        $mConf = [regex]::Match($pathsBlock.Groups[1].Value, '(?m)^\s*share_configurator_dir\s*=\s*"([^"]+)"')
+        if ($mConf.Success) { $configuratorDir = $mConf.Groups[1].Value.Replace('${MIOS_SHARE_DIR}', $shareDir).TrimEnd('/') }
+    }
+    if (-not $configuratorDir) { $configuratorDir = "$shareDir/configurator" }
+    $htmlSrc = $null
+    $portalSrc = $null
+    foreach ($overlayRoot in @($SourceRoot, $miosGit, 'C:\MiOS')) {
+        $htmlCand = [IO.Path]::Combine($overlayRoot, $configuratorDir.TrimStart('/'), 'mios.html')
+        $portalCand = [IO.Path]::Combine($overlayRoot, $shareDir.TrimStart('/'), 'portal')
+        if (-not $htmlSrc -and (Test-Path -LiteralPath $htmlCand -PathType Leaf)) { $htmlSrc = $htmlCand }
+        if (-not $portalSrc -and (Test-Path -LiteralPath $portalCand -PathType Container)) { $portalSrc = $portalCand }
+    }
+    if ($htmlSrc) {
+        Copy-Item -LiteralPath $htmlSrc -Destination (Join-Path $repoDir 'mios.html') -Force -ErrorAction Stop
+    } else {
+        Write-Host "  [WARN] No configurator (mios.html) found under $configuratorDir; MiOS-Repo carries none." -ForegroundColor Yellow
+    }
+    if ($portalSrc) {
+        $portalDst = Join-Path $repoDir 'portal'
+        $null = New-Item -ItemType Directory -Force -Path $portalDst
+        Copy-Item -Path (Join-Path $portalSrc '*') -Destination $portalDst -Recurse -Force -ErrorAction Stop
+    } else {
+        Write-Host "  [WARN] No Portal assets found under $shareDir/portal; MiOS-Repo carries none." -ForegroundColor Yellow
+    }
+    $launcherSrc = $null
+    foreach ($cand in @((Join-Path (Split-Path -Parent $PSScriptRoot) 'field'), (Join-Path $bootstrapGit 'field'))) {
+        if (Test-Path -LiteralPath (Join-Path $cand 'MiOS-Field.ps1') -PathType Leaf) { $launcherSrc = $cand; break }
+    }
+    if ($launcherSrc) {
+        $launcherDst = Join-Path $repoDir 'field'
+        $null = New-Item -ItemType Directory -Force -Path $launcherDst
+        Copy-Item -Path (Join-Path $launcherSrc '*') -Destination $launcherDst -Recurse -Force -ErrorAction Stop
+    } else {
+        Write-Host '  [WARN] No launcher (field\) found beside this script or under repos\mios-bootstrap; MiOS-Repo carries none.' -ForegroundColor Yellow
+    }
+
     # task_239: Stage separate MiOS-Data bulk store ONLY on disks meeting min_disk_gb gate
     if ($diskSizeGB -ge $MinDiskGB) {
         Write-Host "Disk >= ${MinDiskGB}GB gate met ($diskSizeGB GB). Staging separate MiOS-Data bulk store..." -ForegroundColor Cyan
         $dataDir = Join-Path $drivePath "MiOS-Data"
         $imagesDir = Join-Path $dataDir "images"
         $modelsDir = Join-Path $dataDir "models"
-        $dnfDir = Join-Path $dataDir "dnf"
-        $flatpakDir = Join-Path $dataDir "flatpak"
-        $pipDir = Join-Path $dataDir "pip"
 
         $null = New-Item -ItemType Directory -Force -Path $imagesDir
         $null = New-Item -ItemType Directory -Force -Path $modelsDir
-        $null = New-Item -ItemType Directory -Force -Path $dnfDir
-        $null = New-Item -ItemType Directory -Force -Path $flatpakDir
-        $null = New-Item -ItemType Directory -Force -Path $pipDir
 
-        # Stage OCI archive for tools/install.sh offline path strictly into MiOS-Data/images/
-        $stagedArchive = Join-Path $imagesDir "mios-latest.tar"
+        # Stage the OCI archive at [field.data_partition].image_archive, where tools/install.sh
+        # looks first.
+        $archiveRel = Get-MiosFieldImageArchive -Paths (@($shadowToml) + $ssotFiles)
+        if (-not $archiveRel) {
+            Write-Host '  [FAIL] [field.data_partition].image_archive is not set (or leaves MiOS-Data) in any mios.toml' -ForegroundColor Red
+            $global:LASTEXITCODE = 1; return $false
+        }
+        $stagedArchive = Join-Path $dataDir $archiveRel
+        $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $stagedArchive)
         Write-Host "Staging OCI archive to $stagedArchive..." -ForegroundColor Cyan
 
-        if ([System.IO.Path]::GetFullPath($sourceArchive) -ine [System.IO.Path]::GetFullPath($stagedArchive)) {
-            Copy-Item -LiteralPath $sourceArchive -Destination $stagedArchive -Force -ErrorAction Stop
+        if ($sourceArchive) {
+            if ([System.IO.Path]::GetFullPath($sourceArchive) -ine [System.IO.Path]::GetFullPath($stagedArchive)) {
+                Copy-Item -LiteralPath $sourceArchive -Destination $stagedArchive -Force -ErrorAction Stop
+            }
+        } else {
+            Write-Host "Saving local image $podmanRef with podman..." -ForegroundColor Cyan
+            $partial = "$stagedArchive.partial"
+            Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue
+            & podman save --format oci-archive -o $partial $podmanRef
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $partial -PathType Leaf)) {
+                Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue
+                Write-Host "  [FAIL] podman save of $podmanRef failed" -ForegroundColor Red
+                $global:LASTEXITCODE = 1; return $false
+            }
+            Move-Item -LiteralPath $partial -Destination $stagedArchive -Force -ErrorAction Stop
         }
         if (-not (Test-MiosOCIArchive -ArchiveFilePath $stagedArchive)) { $global:LASTEXITCODE = 1; return $false }
 
@@ -947,21 +1169,34 @@ function Invoke-MiosStage {
 
         # Stage model artifacts into MiOS-Data/models/
         Write-Host "Staging model artifacts to $modelsDir..." -ForegroundColor Cyan
-        $modelSources = @(
+        # The heavy lane serves var/lib/mios/vllm/model (wave 8 provision target); hosts
+        # provisioned before that still carry usr/share/mios/vllm/model. Only the first of the
+        # two that exists is staged, and it goes first: a file name staged once in this run is
+        # never overwritten by a later source.
+        $vllmSrc = $null
+        foreach ($vc in @([IO.Path]::Combine($SourceRoot, 'var/lib/mios/vllm/model'), [IO.Path]::Combine($SourceRoot, 'usr/share/mios/vllm/model'), "usr\share\mios\vllm\model")) {
+            if (Test-Path -LiteralPath $vc -PathType Container) { $vllmSrc = $vc; break }
+        }
+        $modelSources = @()
+        if ($vllmSrc) { $modelSources += $vllmSrc }
+        $modelSources += @(
             "C:\MiOS\models",
             "M:\models",
             "M:\MiOS-models",
             "build\models",
-            "usr\share\mios\vllm\model",
+            [IO.Path]::Combine($SourceRoot, 'usr/share/mios/models'),
             "usr\share\mios\models"
         )
         $stagedModelCount = 0
+        $stagedNames = @{}
         foreach ($ms in $modelSources) {
             if (Test-Path -LiteralPath $ms) {
                 $mFiles = Get-ChildItem -Path $ms -File -Include "*.gguf", "*.bin", "*.safetensors", "*.pt", "*.json" -Recurse -ErrorAction SilentlyContinue
                 if ($mFiles) {
                     foreach ($mf in $mFiles) {
+                        if ($stagedNames.ContainsKey($mf.Name)) { continue }
                         Copy-Item $mf.FullName -Destination $modelsDir -Force
+                        $stagedNames[$mf.Name] = $true
                         $stagedModelCount++
                     }
                 }
@@ -980,6 +1215,10 @@ function Invoke-MiosStage {
         }
         $modelsObj | ConvertTo-Json -Depth 4 | Out-File -FilePath $modelsManifest -Encoding utf8
 
+        # Offline dnf/flatpak/pip mirrors ([field.mirrors]); `update` re-runs this stage, so it
+        # refreshes them and re-stamps the manifest below.
+        $mirrors = Invoke-MiosDataMirrors -DataDir $dataDir -SourceRoot $SourceRoot -RepoRoot $checkoutRoot -Paths (@($shadowToml) + $ssotFiles)
+
         # Stamp MiOS-Data manifest.json
         $manifestPath = Join-Path $dataDir "manifest.json"
         $manifestObj = [ordered]@{
@@ -989,19 +1228,17 @@ function Invoke-MiosStage {
             min_disk_gb = $MinDiskGB
             gate_passed = $true
             oci_archive = [ordered]@{
-                path = "MiOS-Data/images/mios-latest.tar"
+                path = "MiOS-Data/$archiveRel"
                 sha256 = $archiveSha256
                 extracted = [bool]$extractedSuccessfully
             }
             components = [ordered]@{
                 images = "MiOS-Data/images"
                 models = "MiOS-Data/models"
-                dnf = "MiOS-Data/dnf"
-                flatpak = "MiOS-Data/flatpak"
-                pip = "MiOS-Data/pip"
             }
+            mirrors = $mirrors
         }
-        $manifestObj | ConvertTo-Json -Depth 4 | Out-File -FilePath $manifestPath -Encoding utf8
+        $manifestObj | ConvertTo-Json -Depth 5 | Out-File -FilePath $manifestPath -Encoding utf8
         Write-Host "MiOS-Data bulk store staged successfully ($manifestPath)." -ForegroundColor Green
     } else {
         Write-Host "[MiOS-Install] Disk size ($diskSizeGB GB) < min_disk_gb ($MinDiskGB GB) gate from [field.data_partition]." -ForegroundColor Yellow
@@ -1077,7 +1314,13 @@ function Invoke-MiosVerify {
                 $global:LASTEXITCODE = 1
                 return $false
             }
-            $archive = Join-Path $imagesDir 'mios-latest.tar'
+            $archiveRel = Get-MiosFieldImageArchive -Paths @(
+                (Join-Path $repoDir 'mios.toml'),
+                (Join-Path (Split-Path -Parent $PSScriptRoot) 'usr/share/mios/mios.toml'),
+                '/usr/share/mios/mios.toml',
+                'C:\MiOS\usr\share\mios\mios.toml')
+            if (-not $archiveRel) { $global:LASTEXITCODE = 1; return $false }
+            $archive = Join-Path $dataDir $archiveRel
             if (-not (Test-MiosOCIArchive -ArchiveFilePath $archive) -or
                 (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $manifest.oci_archive.sha256) {
                 $global:LASTEXITCODE = 1

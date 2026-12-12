@@ -51,19 +51,21 @@ def _hermes_scan():
     sources = [Path("/usr/lib/mios/agents/hermes-agent/tools/threat_patterns.py")]
     tmp = tempfile.mkdtemp(prefix="mios-hermes-scan-")
     try:
-        tarball = ROOT / "usr/share/mios/vendored/wheels/hermes_agent.tar.gz"
-        if tarball.is_file():
-            try:
-                with tarfile.open(tarball) as tar:
-                    for member in tar.getmembers():
-                        if member.isfile() and member.name.endswith("tools/threat_patterns.py"):
-                            data = tar.extractfile(member).read()
-                            out = Path(tmp) / "threat_patterns.py"
-                            out.write_bytes(data)
-                            sources.append(out)
-                            break
-            except (tarfile.TarError, OSError, EOFError):   # a truncated / pointer tarball
-                pass
+        # The Hermes snapshot is tracked only inside a vendored bundle (wheels-N.tar): the shared reader unpacks it.
+        spec = importlib.util.spec_from_file_location("_catalogue_mios_toml", ROOT / "usr/lib/mios/mios_toml.py")
+        mios_toml = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mios_toml)
+        # No except: a snapshot the helper cannot find or unpack is a broken tree, and swallowing it
+        # would silently skip the Hermes scan below. The error propagates and the test errors.
+        tarball = mios_toml.vendored_member(str(ROOT), "usr/share/mios/vendored/wheels/hermes_agent.tar.gz")
+        with tarfile.open(tarball) as tar:
+            for member in tar.getmembers():
+                if member.isfile() and member.name.endswith("tools/threat_patterns.py"):
+                    data = tar.extractfile(member).read()
+                    out = Path(tmp) / "threat_patterns.py"
+                    out.write_bytes(data)
+                    sources.append(out)
+                    break
         for path in sources:
             if not path.is_file():
                 continue

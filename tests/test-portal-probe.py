@@ -363,6 +363,10 @@ class TestLive(unittest.TestCase):
         r, res = self.probe("beyond")
         self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_positive_the_browser_still_asks_an_assistant_on_the_web(self):
+        r, res = self.probe("assistants")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_positive_no_egress(self):
         r, res = self.probe("egress")
         self.assertEqual(r.returncode, 0, r.stderr)

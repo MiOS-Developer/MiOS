@@ -1,0 +1,86 @@
+diff --git a/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py b/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py
+index c3b68ef..0ca62d0 100644
+--- a/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py
++++ b/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py
+@@ -136,13 +136,14 @@ async def guacamole_token(merged: Json, user: str, password: str, timeout: float
+ 
+ 
+ # The size the frame asks for (kept free of the DOM so a test runs it): w, h in CSS px, dpr = devicePixelRatio,
+-# maxW/maxH in device px (0 = no limit). The frame is drawn at width x height CSS px and stretched by sx, sy to the screen.
++# maxW/maxH in device px (0 = no limit). A capped frame is uniformly fitted and centered; the inner client preserves the remote desktop aspect ratio.
+ _FIT_JS = """function fit(w,h,dpr,maxW,maxH){
+   var s=1;
+   if(maxW>0&&w*dpr>maxW)s=Math.min(s,maxW/(w*dpr));
+   if(maxH>0&&h*dpr>maxH)s=Math.min(s,maxH/(h*dpr));
+   var width=Math.max(1,Math.floor(w*s)),height=Math.max(1,Math.floor(h*s));
+-  return {width:width,height:height,sx:w/width,sy:h/height,pixels:[Math.round(width*dpr),Math.round(height*dpr)]};
++  var scale=Math.min(w/width,h/height);
++  return {width:width,height:height,scale:scale,left:(w-width*scale)/2,top:(h-height*scale)/2,pixels:[Math.round(width*dpr),Math.round(height*dpr)]};
+ }"""
+ 
+ 
+@@ -176,7 +177,8 @@ def desktop_html(src: str, cfg: Json, palette: Json, title: str, signed_in: bool
+     bg = palette.get("bg") if _COLOR.fullmatch(str(palette.get("bg") or "")) else ""
+     fg = palette.get("fg") if _COLOR.fullmatch(str(palette.get("fg") or "")) else ""
+     vars_ = "".join(f"--{k}:{v};" for k, v in (("bg", bg), ("fg", fg)) if v)
+-    color = f'<meta name="theme-color" content="{cfg["theme_color"]}">' if cfg["theme_color"] else ""
++    # Match the Guacamole canvas, including any edge that iOS paints outside the page.
++    color = '<meta name="theme-color" content="#000000">'
+     t = html.escape(title)
+     data = json.dumps({"src": src, "maxW": cfg["max_width"], "maxH": cfg["max_height"],
+                        "hideMs": cfg.get("toolbar_hide_ms", 3000), "mode": cfg.get("touch_mode", "touchpad"),
+@@ -190,10 +192,12 @@ def desktop_html(src: str, cfg: Json, palette: Json, title: str, signed_in: bool
+             '<link rel="icon" href="/portal/icon.svg"><link rel="apple-touch-icon" href="/portal/icon-192.png">'
+             "<style>"
+             f":root{{{vars_}color-scheme:dark}}"
+-            "html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;background:var(--bg,#000);color:var(--fg,#fff);"
++            "html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;background:#000;color:var(--fg,#fff);"
+             "font:14px/1.4 -apple-system,system-ui,sans-serif;-webkit-text-size-adjust:100%}"
+-            "#stream{position:fixed;left:0;top:0;width:100vw;height:100vh;border:0;display:block;transform-origin:0 0;background:var(--bg,#000)}"
+-            "#bar{position:fixed;z-index:2;display:flex;flex-wrap:wrap;gap:6px;max-width:calc(100vw - 24px);"
++            "#viewport{position:fixed;inset:0;width:100%;height:100%;height:100dvh;overflow:hidden;background:#000}"
++            "@media(display-mode:standalone),(display-mode:fullscreen){#viewport{height:100vh;height:100lvh}}"
++            "#stream{position:absolute;left:0;top:0;width:100%;height:100%;border:0;display:block;transform-origin:0 0;background:#000}"
++            "#bar{position:fixed;z-index:2;display:flex;flex-wrap:wrap;gap:6px;max-width:calc(100% - env(safe-area-inset-left) - env(safe-area-inset-right) - 12px);"
+             "top:calc(env(safe-area-inset-top) + 6px);left:calc(env(safe-area-inset-left) + 6px);transition:opacity .4s}"
+             "#bar.hide>:not(#handle){display:none}#bar.hide #handle{opacity:.35}"
+             "#bar a,#bar button{all:unset;cursor:pointer;min-width:36px;height:36px;padding:0 10px;border-radius:18px;box-sizing:border-box;"
+@@ -204,7 +208,7 @@ def desktop_html(src: str, cfg: Json, palette: Json, title: str, signed_in: bool
+             "#kbd{position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;border:0;padding:0;font-size:16px}"
+             "#files{display:none}"
+             "</style></head><body>"
+-            f'<iframe id="stream" title="{t}" allow="clipboard-read; clipboard-write; fullscreen; keyboard-map; microphone; autoplay" allowfullscreen></iframe>'
++            f'<div id="viewport"><iframe id="stream" title="{t}" allow="clipboard-read; clipboard-write; fullscreen; keyboard-map; microphone; autoplay" allowfullscreen></iframe></div>'
+             '<div id="bar"><button type="button" id="handle" aria-label="Show the toolbar" aria-expanded="true">&#8943;</button>'
+             '<a href="/#/desktops" aria-label="Back to Remote desktops">&#8249; Back</a>'
+             '<button type="button" id="keys" aria-label="Keyboard">Keyboard</button>'
+@@ -219,18 +223,24 @@ def desktop_html(src: str, cfg: Json, palette: Json, title: str, signed_in: bool
+             f'<script type="application/json" id="cfg">{data}</script>'
+             "<script>(function(){\"use strict\";\n" + _FIT_JS + "\n" + _KEYS_JS + "\n" + _GUAC_JS + """
+ var cfg=JSON.parse(document.getElementById("cfg").textContent),f=document.getElementById("stream"),bar=document.getElementById("bar"),
+-    full=document.getElementById("full"),root=document.documentElement,raf=0,last="",$=function(id){return document.getElementById(id);};
++    full=document.getElementById("full"),viewport=document.getElementById("viewport"),root=document.documentElement,raf=0,last="",lastW=0,lastH=0,$=function(id){return document.getElementById(id);};
+ function store(k,v){try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v);}catch(e){return null;}}
+-// The layout viewport: the on-screen keyboard does not shrink it (interactive-widget=resizes-visual), so typing never resizes the desktop.
+-function size(){raf=0;var w=root.clientWidth||window.innerWidth,h=root.clientHeight||window.innerHeight,
+-    r=fit(w,h,window.devicePixelRatio||1,cfg.maxW,cfg.maxH),key=w+"x"+h+"@"+r.width+"x"+r.height;
++// Measure the fullscreen canvas, not documentElement.clientHeight (which can omit iOS safe areas).
++// The iframe is out of flow, so its negotiated size cannot resize the viewport we measure.
++function size(){raf=0;var w=viewport.clientWidth||window.innerWidth,h=viewport.clientHeight||window.innerHeight;
++  if(document.activeElement===$("kbd")&&w===lastW&&h<lastH)return;
++  lastW=w;lastH=h;
++  var r=fit(w,h,window.devicePixelRatio||1,cfg.maxW,cfg.maxH),key=w+"x"+h+"@"+r.width+"x"+r.height;
+   if(key===last)return;last=key;
+   f.style.width=r.width+"px";f.style.height=r.height+"px";
+-  f.style.transform=(r.sx===1&&r.sy===1)?"":"scale("+r.sx+","+r.sy+")";
++  f.style.left=r.left+"px";f.style.top=r.top+"px";
++  f.style.transform=r.scale===1?"":"scale("+r.scale+")";
+   f.setAttribute("data-pixels",r.pixels.join("x"));}
+ function later(){if(!raf)raf=requestAnimationFrame(size);}
+ window.addEventListener("resize",later);window.addEventListener("orientationchange",function(){setTimeout(later,250);});
+ if(screen.orientation&&screen.orientation.addEventListener)screen.orientation.addEventListener("change",later);
++if(typeof ResizeObserver==="function")new ResizeObserver(later).observe(viewport);
++window.addEventListener("pageshow",later);$("kbd").addEventListener("blur",later);
+ size();f.src=cfg.src;
+ // The toolbar folds to its handle after hideMs without a touch; the handle opens it again.
+ var timer=0;function wake(){bar.classList.remove("hide");$("handle").setAttribute("aria-expanded","true");clearTimeout(timer);

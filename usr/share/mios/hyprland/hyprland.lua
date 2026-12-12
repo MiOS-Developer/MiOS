@@ -74,7 +74,6 @@ hl.window_rule({["name"] = "mios-managed-pip-aspect", ["match"] = {["tag"] = "^m
 hl.window_rule({["name"] = "mios-browser-pip", ["match"] = {["class"] = "^(app\\.zen_browser\\.zen|zen|firefox|org\\.mozilla\\.firefox|mios-webshell|mios-portal)$", ["title"] = "^(Picture-in-Picture)$"}, ["float"] = true, ["pin"] = true, ["keep_aspect_ratio"] = true, ["size"] = "monitor_w*0.236 monitor_w*0.13275", ["move"] = "monitor_w*0.75 monitor_h*0.68"})
 hl.window_rule({["name"] = "mios-chromium-pip", ["match"] = {["class"] = "^(chromium|chromium-browser|Chromium-browser|org\\.chromium\\.Chromium|google-chrome|brave-browser|com\\.brave\\.Browser|microsoft-edge)$", ["title"] = "^(Picture in picture)$"}, ["float"] = true, ["pin"] = true, ["keep_aspect_ratio"] = true, ["size"] = "monitor_w*0.236 monitor_w*0.13275", ["move"] = "monitor_w*0.75 monitor_h*0.68"})
 hl.window_rule({["name"] = "mios-browser-dialogs", ["match"] = {["class"] = "^(app\\.zen_browser\\.zen|zen|firefox|org\\.mozilla\\.firefox|mios-webshell|mios-portal|org\\.gnome\\.Epiphany)$", ["title"] = "^(Library|About .*|Extension: .*|Page Info.*|Downloads|Print.*|Save As.*|Open File.*|Choose .*|Enter name of file.*)$"}, ["float"] = true, ["center"] = true})
-hl.window_rule({["name"] = "mios-portal", ["match"] = {["class"] = "^(mios-portal)$"}, ["float"] = true, ["center"] = true, ["size"] = "window_w window_h"})
 hl.window_rule({["name"] = "mios-modal-dialogs", ["match"] = {["modal"] = true}, ["float"] = true, ["center"] = true})
 hl.window_rule({["name"] = "mios-file-portals", ["match"] = {["class"] = "^(xdg-desktop-portal-gtk|xdg-desktop-portal-gnome|org\\.freedesktop\\.impl\\.portal\\..*)$"}, ["float"] = true, ["center"] = true})
 hl.window_rule({["name"] = "mios-looking-glass", ["match"] = {["class"] = "^(looking-glass-client)$"}, ["float"] = true, ["center"] = true})
@@ -198,6 +197,8 @@ if hl.plugin.hyprglass then
  hg.preset("mios", {["inherits"] = "glass", ["blur_strength"] = 0.25, ["blur_iterations"] = 2, ["refraction_strength"] = 1, ["refraction_flow"] = 0.6, ["refraction_spread"] = 0.85, ["lens_distortion"] = 0.8, ["chromatic_aberration"] = 0.35, ["fresnel_strength"] = 0.18, ["specular_strength"] = 0.25, ["bevel_strength"] = 0.12, ["bevel_shadow"] = 0.12, ["bevel_size"] = 10, ["edge_thickness"] = 0.12, ["glass_opacity"] = 1, ["specular_angle"] = 0, ["bevel_angle"] = 0, ["dark"] = {["brightness"] = 1, ["contrast"] = 1, ["saturation"] = 1, ["adaptive_dim"] = 0.1, ["tint_color"] = 673341972, ["fresnel_color"] = 3083458559, ["bevel_color"] = 3890205695}})
  hg.config({["fade_gamma"] = 6, ["default_theme"] = "dark", ["default_preset"] = "mios", ["skip_opaque_windows"] = false, ["subsurfaces"] = {["enabled"] = true}, ["layers"] = {["enabled"] = true, ["exclude_namespaces"] = "mios-wallpaper,mios-wallpaper-native-probe,mios-dock-hotzone,mios-shot-freeze,mios-shot,mios-shot-flash,selection", ["live_resample"] = true, ["popups"] = {["enabled"] = true}}})
  hg.config({["layers"] = {["live_resample_fps"] = mios_rate.glass_fps}, ["windows"] = {["live_resample_fps"] = mios_rate.glass_fps}})
+ hg.layer("*")
+ hg.layer("mios-topbar", {mask_mode = "contour", mask_threshold = 0.15})
  local mios_ok, mios_err = pcall(hg.config, {["edge_pass"] = 1, ["edge_pass_width"] = 8})
  mios_state.hyprglass_mios = mios_ok
  if not mios_ok then error("MiOS hyprglass keys (edge pass): " .. tostring(mios_err)) end
@@ -528,7 +529,8 @@ end
    end
   end
   local bars = hl.plugin ~= nil and hl.plugin.hyprbars ~= nil
-  local MS = rawget(_G, "MIOS_SESSION") or {}
+  -- The private standalone config has no global MIOS_SESSION; use the state plugin setup populated.
+  local MS = mios_state or {}
   -- the plugin's split touch tabs need the MiOS patch's mobile keys to have been accepted
   local mobiletabs = M.hyprbars_tab == "mobile" and bars and MS.hyprbars_mobile == true
   local nobar = M.hyprbars_tab ~= true and bars

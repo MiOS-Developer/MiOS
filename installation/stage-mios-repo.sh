@@ -41,8 +41,9 @@ usage() {
     cat <<EOF
 Usage: $0 [options]
 
-Stages built MiOS artifacts from build/ onto a MiOS-Cat-prepared Ventoy USB.
-Partition labels come from mios.toml [cat.repo_partition]/[cat.data_partition].
+Stages built MiOS artifacts from build/ onto a MiOS-Field-prepared Ventoy USB.
+Partition labels come from mios.toml [field.repo_partition]/[field.data_partition];
+a missing label is an error (no literal fallback).
 
 Options:
   --dry-run           Print the staging plan; make no changes (no mount/copy).
@@ -65,8 +66,11 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-REPO_LABEL="$(mios_ssot_value 'cat.repo_partition' 'label' 'MiOS-Repo')"
-DATA_LABEL="$(mios_ssot_value 'cat.data_partition' 'label' 'MiOS-Data')"
+# No default: a label the SSOT does not define is a failure, never a literal (SSOT law).
+REPO_LABEL="$(mios_ssot_value 'field.repo_partition' 'label')"
+DATA_LABEL="$(mios_ssot_value 'field.data_partition' 'label')"
+[[ -n "$REPO_LABEL" ]] || die "mios.toml [field.repo_partition].label is not set"
+[[ -n "$DATA_LABEL" ]] || die "mios.toml [field.data_partition].label is not set"
 
 render_loopback() {
     local tmpl="$ROOT/field/loopback.cfg"

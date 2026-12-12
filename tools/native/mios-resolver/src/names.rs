@@ -461,6 +461,9 @@ pub fn get_aliases(dotted_path: &str) -> Vec<String> {
                 } else if key.starts_with("FIRECRAWL_") || key.starts_with("CRAWL4AI_") {
                     aliases.push(format!("MIOS_{}", key));
                 }
+            } else if service == "FORGE" && key == "IMAGE" {
+                // [image.sidecars].forge (`${MIOS_SERVICES_FORGE_IMAGE}`) is the one writer of
+                // MIOS_FORGE_IMAGE; a second writer made it an alias of nothing in particular.
             } else {
                 aliases.push(format!("MIOS_{}_{}", service, key));
             }
@@ -612,6 +615,8 @@ pub fn get_aliases(dotted_path: &str) -> Vec<String> {
         let name = rest.to_uppercase();
         if name == "LOCAL_FORGE_REPO" {
             aliases.push("MIOS_LOCAL_FORGE_REPO".into());
+        } else if name == "BOOTSTRAP_REPO" {
+            // [bootstrap].bootstrap_repo writes MIOS_BOOTSTRAP_REPO_URL; this key names it.
         } else if name != "NON_ADDRESSABLE" {
             aliases.push(format!("MIOS_{}_URL", name));
         }
@@ -627,6 +632,36 @@ pub fn get_aliases(dotted_path: &str) -> Vec<String> {
         .collect()
 }
 
+/// (dotted paths, env names) that `[security.secret_keys].keys` of `merged`
+/// covers: every listed name, plus every walked leaf whose canonical name or an
+/// alias is listed, with ALL of that leaf's spellings (identity.default_password
+/// -> MIOS_IDENTITY_DEFAULT_PASSWORD and MIOS_DEFAULT_PASSWORD). The list is read
+/// from the tree only -- no second copy. Twin of mios_toml.secret_projection.
+pub fn secret_projection(merged: &Value) -> (BTreeSet<String>, BTreeSet<String>) {
+    let keys: BTreeSet<String> = merged
+        .get("security")
+        .and_then(|s| s.get("secret_keys"))
+        .and_then(|s| s.get("keys"))
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let (mut paths, mut names) = (BTreeSet::new(), keys.clone());
+    for (path, _) in crate::walk::walk(merged) {
+        let mut projected = get_aliases(&path);
+        projected.push(canonical_name(&path));
+        if projected.iter().any(|name| keys.contains(name)) {
+            names.extend(projected);
+            paths.insert(path);
+        }
+    }
+    (paths, names)
+}
+
 /// mios_toml.py's key transform for these families: upper-case, '.' and '-' to '_'.
 fn py_key(rest: &str) -> String {
     rest.to_uppercase().replace(['.', '-'], "_")
@@ -635,6 +670,30 @@ fn py_key(rest: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secret_projection_reads_the_list_from_the_tree() {
+        let tree = |keys: &str| -> Value {
+            format!("[identity]\ndefault_password = \"x\"\nusername = \"u\"\n[ttyd]\nauth_pass = \"\"\n[security.secret_keys]\nkeys = [{keys}]\n")
+                .parse()
+                .unwrap()
+        };
+        let (paths, names) = secret_projection(&tree(
+            "\"MIOS_IDENTITY_DEFAULT_PASSWORD\", \"MIOS_TTYD_AUTH_PASS\"",
+        ));
+        assert!(paths.contains("identity.default_password") && paths.contains("ttyd.auth_pass"));
+        for name in [
+            "MIOS_IDENTITY_DEFAULT_PASSWORD",
+            "MIOS_DEFAULT_PASSWORD",
+            "MIOS_TTYD_AUTH_PASS",
+        ] {
+            assert!(names.contains(name), "{name} not projected");
+        }
+        assert!(!names.contains("MIOS_IDENTITY_USERNAME"));
+        // Off the list, ttyd's login is no longer filtered: nothing is hardcoded.
+        let (paths, names) = secret_projection(&tree("\"MIOS_IDENTITY_DEFAULT_PASSWORD\""));
+        assert!(!paths.contains("ttyd.auth_pass") && !names.contains("MIOS_TTYD_AUTH_PASS"));
+    }
 
     #[test]
     fn historical_game_category_inputs_are_input_only_and_canonical_values_win() {
@@ -716,6 +775,25 @@ mod tests {
     }
 
     #[test]
+    fn forge_image_has_one_alias_writer() {
+        let input: Value = toml::from_str(
+            "[services.forge]\nimage='localhost/mios-forge:latest'\nport=1\n[image.sidecars]\nforge='${MIOS_SERVICES_FORGE_IMAGE}'\n",
+        )
+        .unwrap();
+        let registry = registry(&input).unwrap();
+        assert!(!registry.ambiguous_aliases.contains_key("MIOS_FORGE_IMAGE"));
+        let writers: Vec<&str> = registry
+            .entries
+            .iter()
+            .filter(|e| e.aliases.iter().any(|a| a.name == "MIOS_FORGE_IMAGE"))
+            .map(|e| e.key.as_str())
+            .collect();
+        assert_eq!(writers, ["image.sidecars.forge"]);
+        // Other [services.*] keys keep their MIOS_<SERVICE>_<KEY> alias.
+        assert!(get_aliases("services.forge.port").contains(&"MIOS_FORGE_PORT".to_string()));
+    }
+
+    #[test]
     fn old_inputs_survive_and_canonical_inputs_win_without_secret_diagnostics() {
         let original: Value =
             toml::from_str("[ports]\nagent_pipe=8700\n[identity]\nusername='mios'\n").unwrap();
@@ -791,6 +869,11 @@ mod tests {
             vec!["MIOS_LOCAL_FORGE_REPO"]
         );
         assert!(get_aliases("urls.non_addressable").is_empty());
+        assert!(get_aliases("urls.bootstrap_repo").is_empty());
+        assert_eq!(
+            get_aliases("bootstrap.bootstrap_repo"),
+            vec!["MIOS_BOOTSTRAP_REPO_URL"]
+        );
         assert_eq!(
             get_aliases("units.var-lib-nfs.mount"),
             vec!["MIOS_UNIT_VAR_LIB_NFS_MOUNT"]

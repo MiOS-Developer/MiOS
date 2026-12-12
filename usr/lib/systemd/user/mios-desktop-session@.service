@@ -1,0 +1,20 @@
+# AI-hint: A MiOS desktop without a screen for remote connections (instance = seat label): own compositor, outputs, input, sound, D-Bus and runtime directory -- `mios-gen nested-session --target headless`.
+# AI-related: tools/native/mios-gen/src/nested_headless.rs, tools/native/mios-gen/src/nested_session.rs, usr/lib/systemd/user/mios-vnc.service, usr/share/doc/mios/remote-desktop.md, mios.toml [desktop.nested.targets.headless]
+[Unit]
+Description=MiOS desktop without a screen for remote connections (%i)
+Documentation=file:///usr/share/doc/mios/remote-desktop.md
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/mios-gen nested-session --target headless --seat %i
+UnsetEnvironment=WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_SESSION_ID SSH_AUTH_SOCK AQ_DRM_DEVICES WLR_DRM_DEVICES
+KillMode=mixed
+TimeoutStopSec=10
+SuccessExitStatus=143
+OOMPolicy=continue
+Nice=5
+CPUWeight=50
+IOWeight=50
+LimitRTPRIO=0

@@ -61,11 +61,11 @@ scenario-2 build. Tracking the work needed to vendor:
 | File | What it fetches | Vendor as |
 |---|---|---|
 | `automation/05-enable-external-repos.sh` | `terra.repo` from github.com | Bundle `usr/share/mios/repos/terra.repo` |
-| `automation/09-fonts.sh` | Geist + Nerd-Fonts archives from github.com | `usr/share/mios/vendored/fonts/{geist,nerd}.tar.xz` (LFS or bundled) |
+| `automation/09-fonts.sh` | Geist + Nerd-Fonts archives from github.com | `fonts/{geist,nerd}.tar.xz` inside the `usr/share/mios/vendored/assets.tar` bundle |
 | `automation/10-gnome.sh` | Bibata cursor + flathub remote URL | Bundle `usr/share/mios/vendored/bibata-*.tar.xz`; ship a local flathub mirror image |
 | `automation/36-ceph-k3s.sh` | k3s binary + checksums from github.com | Bundle `usr/share/mios/vendored/k3s/k3s-<tag>` |
 | `automation/37-k3s-selinux.sh` | k3s-selinux git clone | Bundle as a tarball in `usr/share/mios/vendored/k3s-selinux-<tag>.tar.xz` |
-| `automation/72-hermes-agent.sh` | hermes-agent git + pip deps (aiohttp, websockets, discord.py) | Vendor wheels in `usr/share/mios/vendored/wheels/`; use `pip install --no-index --find-links=...` |
+| `automation/72-hermes-agent.sh` | hermes-agent git + pip deps (aiohttp, websockets, discord.py) | Vendor wheels in the `usr/share/mios/vendored/wheels-N.tar` bundles (unpacked to `/usr/share/mios/vendored/wheels/` in the image); use `pip install --no-index --find-links=...` |
 | `automation/38-llamacpp-prep.sh` | GGUF model blobs + the upstream llama-swap proxy image | Bundle GGUFs under `usr/share/mios/vendored/models/` (or a pre-populated `/models` layer); pre-pull the upstream mios-llm-light image into the local store |
 | (any) | dnf packages from Fedora mirrors | Already mostly cached by the bootc base layer; for full offline, ship a local rpm mirror image |
 
@@ -106,7 +106,7 @@ cloud API keys configured; Quadlet images symlinked into
 
 ## Vendored Asset Strategy & Git Storage Tradeoff
 
-Offline assets (k3s binary, selinux tarballs, fonts, bibata cursor, Python wheels) are vendored under `usr/share/mios/vendored/`. Per operator directive (2026-07-31), assets are committed directly to plain Git (avoiding Git-LFS external service dependencies) to ensure 100% self-contained air-gapped repositories. Run `just vendored-size` to audit total size of vendored assets against repository budgets.
+Offline assets (k3s binary, selinux tarballs, fonts, bibata cursor, Python wheels, tmux-mcp) are vendored under `usr/share/mios/vendored/`. Per operator directive (2026-07-31), assets are committed directly to plain Git (avoiding Git-LFS external service dependencies) to ensure 100% self-contained air-gapped repositories. The checkout tracks them only as bundles (task_3662): `assets.tar` (fonts, cursors), `bin.tar` (k3s, tmux-mcp, `VERSIONS.txt`) and `wheels-1.tar`/`wheels-2.tar` (the wheelhouse and the Hermes snapshots). `automation/01-system-files-overlay.sh` unpacks them in the image, so every `/usr/share/mios/vendored/<kind>/...` path below exists there. In a source checkout a reader gets a member through `mios_toml.vendored_member(root, rel)` (`usr/lib/mios/mios_toml.py`), which unpacks it into `$XDG_CACHE_HOME/mios/vendored/` and never into the tree; unpacked members are git-ignored. `usr/libexec/mios/mios-vendor-refresh` refreshes the members on an unpacked stage and rebuilds each changed bundle byte-reproducibly. Run `just vendored-size` to audit total size of vendored assets against repository budgets.
 
 ### The 42 MB asset we actually ship. It is a SOURCE SNAPSHOT...
 

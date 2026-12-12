@@ -22,6 +22,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.normpath(os.path.join(os.path.dirname(__file__), "..", "..", "lib", "mios")))
 from mios_fleet_peers import load_policy, eligible_peer
+import mios_toml
 OUT = "/etc/mios/mios.d/67-mesh-lanes.toml"
 
 
@@ -56,10 +57,13 @@ def machines(status: dict, pattern: str, trusted_tags=frozenset()) -> dict[str, 
 
 
 def lane_templates(config: dict) -> dict[str, tuple[int, dict]]:
-    """{lane: (port, node)} from this machine's own [nodes.*]: every MiOS machine serves the same lanes."""
+    """{lane: (port, node)} from this machine's own [nodes.*]: every MiOS machine serves the same lanes.
+    A node's model may name another key (${MIOS_MICRO_MODEL}); it is compared with what a peer serves
+    and written into the host tier, so it is rendered here exactly as install.env carries it."""
     lanes = {}
     for name in config["tailscale"]["ai_lanes"]["nodes"]:
-        node = config["nodes"][name]
+        node = dict(config["nodes"][name])
+        node["model"] = mios_toml.expand_refs(config, node["model"])
         port = re.search(r":\$\{MIOS_PORTS_(\w+)\}/|:(\d+)/", node["endpoint"])
         lanes[name.removeprefix("local-")] = (int(port[2] or config["ports"][port[1].lower()]), node)
     return lanes
@@ -96,7 +100,6 @@ def main() -> int:
     if len(sys.argv) > 1:
         print(__doc__, file=sys.stderr)
         return 0 if sys.argv[1] in ("-h", "--help") else 2
-    import mios_toml
     config = mios_toml.load_merged()
     if not config["tailscale"]["ai_lanes"]["enabled"]:
         return 0

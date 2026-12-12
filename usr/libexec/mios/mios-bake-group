@@ -106,10 +106,29 @@ for img in "${IMAGES[@]}"; do
         echo "  bound-image pull attempt ${_try}/5 failed for $img"; sleep "$_wait"
     done
     if [ "$_pulled" = 1 ]; then
-        baked=$((baked + 1))
-        _digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect "$img" --format '{{.Digest}}' 2>/dev/null || true)"
-        install -d -m 0755 "$SBOM_DIR"
-        printf '%s\t%s\t%s\n' "$img" "${_digest:-unknown}" "$GROUP" >> "$SBOM_DIR/bound-images.tsv"
+        if ! _digest="$(CONTAINERS_STORAGE_CONF="$CONF" podman --root "$STORE" image inspect "$img" --format '{{.Digest}}' 2>/dev/null)" \
+            || [[ ! "$_digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "ERROR: pulled bound image $img has no valid SHA-256 digest; refusing unverified SBOM entry"
+            failed=$((failed + 1))
+        else
+            baked=$((baked + 1))
+            install -d -m 0755 "$SBOM_DIR"
+            # Replace the generator's placeholder and any duplicate row for this
+            # image. Preserve unrelated rows and existing size/provenance columns.
+            _sbom="$SBOM_DIR/bound-images.tsv"
+            _sbom_tmp="$(mktemp "$SBOM_DIR/.bound-images.XXXXXX")"
+            if [[ -f "$_sbom" ]]; then
+                awk -F '\t' -v OFS='\t' -v image="$img" -v digest="$_digest" -v group="$GROUP" '
+                    $1 == image { if (!seen++) { $2 = digest; $3 = group; print }; next }
+                    { print }
+                    END { if (!seen) print image, digest, group }
+                ' "$_sbom" > "$_sbom_tmp"
+            else
+                printf '%s\t%s\t%s\n' "$img" "$_digest" "$GROUP" > "$_sbom_tmp"
+            fi
+            chmod 0644 "$_sbom_tmp"
+            mv -f -- "$_sbom_tmp" "$_sbom"
+        fi
     else
         echo "ERROR: failed to bake bound image $img after 5 attempts"; failed=$((failed + 1))
     fi

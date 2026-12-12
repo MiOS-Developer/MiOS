@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# AI-hint: Post-create provisioning for the MiOS devcontainer: syncs every [workspace] repo side by side (miosd workspace sync), mounts the repo overlay and the root merge, then the agent shims and editor projection.
+# AI-hint: Post-create provisioning for the MiOS devcontainer: syncs every [workspace] repo side by side (miosd workspace sync), mounts the repo overlay and the root merge, then renders the agent shims (--render-shims for only that) and the editor projection.
 set -euo pipefail
 
 # [workspace] in the SSOT names the root and every MiOS repo; the devcontainer
 # opens that root, so a codespace shows all of them, not only the one it cloned.
 repo_root="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.."
+# .claude/commands/ (untracked) is rendered from .agents/workflows/*.md, the one tracked source.
+render_harness_shims() { install -D -m 0644 -t "${repo_root}/.claude/commands" "${repo_root}"/.agents/workflows/*.md; }
+[ "${1:-}" != "--render-shims" ] || { render_harness_shims; exit 0; }
 TOML_GET="${repo_root}/usr/libexec/mios/mios-toml-get"
 WORKSPACE_DIR="$(MIOS_TOML_ROOT="${repo_root}" python3 "${TOML_GET}" workspace root)"
 [ -n "$WORKSPACE_DIR" ] || { echo "[devcontainer:setup] ERROR: [workspace].root is empty" >&2; exit 1; }
@@ -90,6 +93,7 @@ if ! command -v agy >/dev/null 2>&1; then
 fi
 
 echo "=== [4/6] Installing Multi-Harness Shims & Skills ==="
+render_harness_shims
 if [ -x "${WORKSPACE_DIR}/-dev-loop/skills/dev-loop/scripts/install.sh" ]; then
     sh "${WORKSPACE_DIR}/-dev-loop/skills/dev-loop/scripts/install.sh" --all --user >/dev/null 2>&1 || true
 fi

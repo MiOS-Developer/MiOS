@@ -3,7 +3,8 @@
 ---
 adr: 0026
 title: One canonical task store, merged losslessly from every task list
-status: proposed
+status: superseded
+superseded_by: [0028]
 date: 2026-09-26
 deciders: [operator, ai-pair]
 tags: [tasks, backlog, queue, ssot, openai-strict-schema, lossless, generated-views]

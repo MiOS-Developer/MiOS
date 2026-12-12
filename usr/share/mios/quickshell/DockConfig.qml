@@ -38,6 +38,7 @@ Singleton {
     readonly property int labelLines: Math.max(1, num(table, "label_lines", 2))
     readonly property int labelMinFont: Math.max(1, num(table, "label_min_font_px", 9))
     readonly property int tooltipDelay: num(table, "tooltip_delay_ms", 450)
+    readonly property int reorderIdleMs: num(table, "reorder_idle_ms", 8000)
 
     // ---- window previews ([desktop.dock.previews]) ------------------------------------------------------------------
     readonly property var previews: sub("previews")

@@ -33,6 +33,8 @@ mod adr_index {
         } else {
             toml.push_str("[image]\nref = \"ghcr.io/example/core:latest\"\n\n");
         }
+        // The keys the fixture ADRs cite in ssot_keys: --check now requires each to resolve.
+        toml.push_str("[image.sidecars]\n\n[build.bake]\ncore = []\n\n");
         fs::write(mios_dir.join("mios.toml"), toml).unwrap();
     }
 

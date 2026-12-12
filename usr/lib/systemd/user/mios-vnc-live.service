@@ -1,0 +1,21 @@
+# AI-hint: wayvnc into the live MiOS session's own screen, for a connection that asks for it ([ports].vnc_live, [remote.vnc].share_live); same sign-in as mios-vnc.service, no output is added.
+# AI-related: tools/native/mios-gen/src/remote_desktop.rs, usr/lib/systemd/user/mios-vnc.service, usr/share/doc/mios/remote-desktop.md, mios.toml [remote.vnc]
+[Unit]
+Description=MiOS VNC into the live screen (wayvnc, PAM over TLS, [remote.vnc].share_live)
+Documentation=man:wayvnc(1) file:///usr/share/doc/mios/remote-desktop.md
+PartOf=mios-desktop.target
+After=graphical-session.target
+Requisite=graphical-session.target
+StartLimitIntervalSec=120
+StartLimitBurst=10
+
+[Service]
+Type=exec
+ExecCondition=/usr/bin/mios-gen remote-desktop vnc-enabled --session live
+ExecStart=/usr/bin/mios-gen remote-desktop vnc-serve --session live
+Restart=on-failure
+RestartSec=5
+Nice=5
+
+[Install]
+WantedBy=mios-desktop.target

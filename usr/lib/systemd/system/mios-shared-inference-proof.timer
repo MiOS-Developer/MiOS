@@ -1,3 +1,5 @@
+# AI-hint: Re-runs mios-shared-inference-proof every [llamacpp.sharing] probe interval so the shared pool lease stays current.
+# AI-related: mios-shared-inference-proof.service, timers.target
 [Unit]
 Description=Refresh the one admitted shared native pool lease
 

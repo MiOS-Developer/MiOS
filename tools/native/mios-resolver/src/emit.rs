@@ -224,9 +224,43 @@ pub fn resolve_cross_references(exports: &mut BTreeMap<String, String>) {
     }
 }
 
+/// `raw` itself, or -- when the WHOLE value is one `${MIOS_*}` reference (a key that names the
+/// key declaring the same fact) -- the value the resolver emits for that name over `doc`, with
+/// cross-references resolved. A reference to an unset, empty or still-unresolved name is an Err,
+/// never passed on raw: a reader validates the returned value exactly as it would a literal.
+pub fn resolve_sole_reference(doc: &Value, raw: &str) -> Result<String, String> {
+    let Some(name) = crate::expand::sole_reference(raw) else {
+        return Ok(raw.to_string());
+    };
+    let mut exports = build_exports_map(doc, crate::stack_offset_of(doc));
+    resolve_cross_references(&mut exports);
+    exports
+        .remove(name)
+        .filter(|v| !v.trim().is_empty() && !v.contains("${"))
+        .ok_or_else(|| format!("{raw:?} names no setting that resolves"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sole_reference_resolves_and_anything_else_passes_through() {
+        let doc: Value = toml::from_str(
+            "[a]\nprog = \"/usr/bin/x\"\nref = \"${MIOS_A_PROG}\"\nloop = \"${MIOS_A_LOOP}\"\n",
+        )
+        .unwrap();
+        assert_eq!(resolve_sole_reference(&doc, "${MIOS_A_PROG}").unwrap(), "/usr/bin/x");
+        assert_eq!(resolve_sole_reference(&doc, "${MIOS_A_REF}").unwrap(), "/usr/bin/x");
+        assert_eq!(resolve_sole_reference(&doc, "/usr/bin/y").unwrap(), "/usr/bin/y");
+        // A composition is not a reference: returned as written, for the reader's own checks to refuse.
+        assert_eq!(
+            resolve_sole_reference(&doc, "${MIOS_A_PROG} -x").unwrap(),
+            "${MIOS_A_PROG} -x"
+        );
+        assert!(resolve_sole_reference(&doc, "${MIOS_A_NOPE}").is_err());
+        assert!(resolve_sole_reference(&doc, "${MIOS_A_LOOP}").is_err());
+    }
 
     #[test]
     fn nested_backend_leaves_have_valid_export_and_input_names() {
@@ -410,11 +444,19 @@ overridden = "y"
         assert_eq!(s["MIOS_OVERRIDDEN"], "env.MIOS_OVERRIDDEN");
         // Two declarations writing one alias: no single source, in any build.
         let two: Value =
-            toml::from_str("[urls]\nbootstrap_repo = \"u\"\n[bootstrap]\nbootstrap_repo = \"u\"\n")
-                .unwrap();
+            toml::from_str("[urls]\nrepo = \"u\"\n[bootstrap]\nmios_repo = \"u\"\n").unwrap();
         let s = export_sources(&two, 0);
-        assert!(!s.contains_key("MIOS_BOOTSTRAP_REPO_URL"), "{s:?}");
-        assert_eq!(s["MIOS_URLS_BOOTSTRAP_REPO"], "urls.bootstrap_repo");
+        assert!(!s.contains_key("MIOS_REPO_URL"), "{s:?}");
+        assert_eq!(s["MIOS_URLS_REPO"], "urls.repo");
+        // [bootstrap].bootstrap_repo is MIOS_BOOTSTRAP_REPO_URL's one writer, and the [urls] key
+        // that names it is the same declaration.
+        let one: Value = toml::from_str(
+            "[urls]\nbootstrap_repo = \"${MIOS_BOOTSTRAP_REPO_URL}\"\n[bootstrap]\nbootstrap_repo = \"u\"\n",
+        )
+        .unwrap();
+        let s = export_sources(&one, 0);
+        assert_eq!(s["MIOS_BOOTSTRAP_REPO_URL"], "bootstrap.bootstrap_repo");
+        assert_eq!(s["MIOS_URLS_BOOTSTRAP_REPO"], "bootstrap.bootstrap_repo");
     }
 
     #[test]
@@ -1049,8 +1091,9 @@ pub mod emit_shell {
     ) -> Result<String, String> {
         let keep = runtime_export_names(merged, ref_names)?;
         let exports = shell_exports(merged, stack_offset);
+        let secret = crate::names::secret_projection(merged).1;
         let mut lines = Vec::new();
-        for (key, value) in exports {
+        for (key, value) in exports.into_iter().filter(|(k, _)| !secret.contains(k)) {
             if !key.starts_with("MIOS_") || keep.contains(&key) {
                 lines.push(format!("export {key}={}", shlex_quote(&value)));
             } else {
@@ -1087,9 +1130,12 @@ pub mod emit_shell {
 
     pub fn emit_shell(merged: &Value, stack_offset: i64, ref_names_path: Option<&Path>) -> String {
         let exports = shell_exports(merged, stack_offset);
+        // A login shell exports to every process it starts: no [security.secret_keys]
+        // name, nor any spelling of a leaf that projects to one (mios_toml.py twin).
+        let secret = crate::names::secret_projection(merged).1;
 
         let mut lines = Vec::new();
-        for (k, v) in &exports {
+        for (k, v) in exports.iter().filter(|(k, _)| !secret.contains(*k)) {
             lines.push(format!("export {}={}", k, shlex_quote(v)));
         }
 
@@ -1099,7 +1145,10 @@ pub mod emit_shell {
                 if let Ok(content) = fs::read_to_string(ref_path) {
                     for line in content.lines() {
                         let name = line.trim();
-                        if valid_environment_name(name) && !exports.contains_key(name) {
+                        if valid_environment_name(name)
+                            && !exports.contains_key(name)
+                            && !secret.contains(name)
+                        {
                             lines.push(format!("export {}=\"${{{}:-}}\"", name, name));
                         }
                     }
@@ -1114,6 +1163,48 @@ pub mod emit_shell {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn shell_emits_never_carry_a_secret_key() {
+            let merged: Value = "[identity]\ndefault_password = \"fixture-pw\"\nusername = \"u\"\n\
+                [ttyd]\nauth_pass = \"fixture-tty\"\n\
+                [security.secret_keys]\nkeys = [\"MIOS_IDENTITY_DEFAULT_PASSWORD\", \"MIOS_TTYD_AUTH_PASS\"]\n"
+                .parse()
+                .unwrap();
+            let dir = std::env::temp_dir().join(format!("mios-secret-emit-{}", std::process::id()));
+            fs::create_dir_all(&dir).unwrap();
+            let refs = dir.join("referenced_names.txt");
+            fs::write(
+                &refs,
+                "MIOS_DEFAULT_PASSWORD\nMIOS_TTYD_AUTH_PASS\nMIOS_OTHER\n",
+            )
+            .unwrap();
+            let shell = emit_shell(&merged, 0, Some(&refs));
+            let login = emit_login_shell(&merged, 0, &refs).unwrap();
+            let _ = fs::remove_dir_all(&dir);
+            for (emit, out) in [("emit_shell", &shell), ("emit_login_shell", &login)] {
+                assert!(
+                    out.contains("MIOS_IDENTITY_USERNAME"),
+                    "{emit} lost a public key"
+                );
+                for name in [
+                    "MIOS_IDENTITY_DEFAULT_PASSWORD",
+                    "MIOS_DEFAULT_PASSWORD",
+                    "MIOS_TTYD_AUTH_PASS",
+                ] {
+                    let line = |l: &str| {
+                        l.trim_start_matches("export ")
+                            .starts_with(&format!("{name}="))
+                    };
+                    assert!(!out.lines().any(line), "{emit} leaked {name}");
+                }
+                assert!(!out.contains("fixture-"), "{emit} leaked a secret value");
+            }
+            assert!(
+                shell.contains("MIOS_OTHER"),
+                "the passthrough of a public name was lost"
+            );
+        }
 
         #[test]
         fn test_shlex_quote() {

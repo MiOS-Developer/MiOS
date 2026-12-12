@@ -1,0 +1,22 @@
+--- a/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py
++++ b/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py
+@@ -242,9 +242,18 @@
+ // The iframe is out of flow, so its negotiated size cannot resize the viewport we measure.
+ var fitMode="fit",lastOrientation=0;
+ function size(){raf=0;var w=viewport.clientWidth||window.innerWidth,h=viewport.clientHeight||window.innerHeight;
++  // Installed app canvas may include pixels behind the platform navigation
++  // area. Use only the visible area at normal zoom; do not resize on pinch.
++  var vv=window.visualViewport;
++  if(vv&&vv.scale===1){
++    if(vv.width>0)w=Math.min(w,Math.floor(vv.width));
++    if(vv.height>0)h=Math.min(h,Math.floor(vv.height));
++  }else if(vv&&vv.scale>0&&lastW>0&&lastH>0){
++    w=lastW;h=lastH;
++  }
+   if(w<1||h<1)return;
+   var orientation=w>h?1:(h>w?-1:lastOrientation);
+-  // A soft keyboard must not trigger a desktop orientation change.
++  // A soft keyboard must not resize the desktop or change orientation.
+   if(document.activeElement===$("kbd")&&w===lastW&&h<lastH)return;
+   // Cover zoom from one orientation can crop most of the opposite view.
+   // Refitting is safe while the guest's old framebuffer is still visible.

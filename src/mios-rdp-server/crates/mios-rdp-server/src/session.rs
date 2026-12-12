@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
 use ironrdp_displaycontrol::pdu::DisplayControlMonitorLayout;
+use ironrdp_pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
 use ironrdp_server::{
     BitmapUpdate, ConnectionHandler, ConnectionInfo, DesktopSize, DisplayContext, DisplayUpdate, PixelFormat,
     RdpServerDisplay, RdpServerDisplayUpdates, ServerResult,
@@ -107,7 +108,8 @@ impl Session {
             convert_threads: self.cfg.native.convert_threads,
             gpu_priority: self.cfg.native.gpu_priority.clone(),
             output_wait: Duration::from_secs(10),
-        })?;
+        })
+        .inspect_err(|_| drop(self.display.detach()))?;
         *self.mailbox.lock().expect("mb") = Some(Arc::clone(&cap.mailbox));
         *self.capture_info.lock().expect("ci") = Some(Arc::clone(&cap.info));
         *self.capture_stats.lock().expect("cs") = Some(Arc::clone(&cap.stats));
@@ -133,6 +135,12 @@ impl Session {
         *self.pipe.lock().expect("pipe") = Some((pstop, jh));
         self.attached.store(true, Ordering::SeqCst);
         Ok(applied)
+    }
+
+    pub fn disconnect(&self, why: ProtocolIndependentCode) {
+        if let Some(h) = self.disconnect_handle.lock().expect("dh").as_ref() {
+            let _ = h.disconnect(ErrorInfo::ProtocolIndependentCode(why));
+        }
     }
 
     /// Connection over: stop capture/encode, release input, hand the cursor back, linger the output.
@@ -200,6 +208,8 @@ impl RdpServerDisplay for Display {
             Ok(Ok(a)) => DesktopSize { width: a.width as u16, height: a.height as u16 },
             Ok(Err(e)) => {
                 error!("could not start the remote display: {e:#}");
+                // A client without a desktop would keep the next one out.
+                self.s.disconnect(ProtocolIndependentCode::RpcInitiatedDisconnect);
                 self.s.set_desktop(w, h);
                 DesktopSize { width: w as u16, height: h as u16 }
             }
@@ -228,7 +238,7 @@ impl RdpServerDisplay for Display {
             return;
         };
         let (w, h) = m.dimensions();
-        let dpi = m.physical_dimensions().and_then(|(pw, _)| (pw > 0).then(|| f64::from(w) * 25.4 / f64::from(pw)));
+        let dpi = monitor_dpi(w, h, m.physical_dimensions());
         info!(
             w,
             h,
@@ -255,6 +265,60 @@ impl RdpServerDisplay for Display {
             }
             Err(e) => warn!("resize refused: {e:#}"),
         });
+    }
+}
+
+/// DISP physical dimensions are millimeters, but some mobile clients send pixel-like
+/// values instead. An implausible hint forces the bridge to use desktop scale on phones.
+/// Treat it as absent so the bridge can retain a prior valid hint or use its sizing policy.
+fn monitor_dpi(w: u32, h: u32, physical: Option<(u32, u32)>) -> Option<f64> {
+    let (pw, ph) = physical?;
+    let density = |mw, mh| {
+        let x = f64::from(w) * 25.4 / f64::from(mw);
+        let y = f64::from(h) * 25.4 / f64::from(mh);
+        ((50.0..=1000.0).contains(&x)
+            && (50.0..=1000.0).contains(&y)
+            && x.max(y) <= 1.25 * x.min(y))
+            .then_some((x + y) * 0.5)
+    };
+    // Prefer dimensions already aligned with the framebuffer; accept clients reporting
+    // their panel dimensions in its natural orientation when only that ordering is sane.
+    density(pw, ph).or_else(|| density(ph, pw))
+}
+
+#[cfg(test)]
+mod monitor_dpi_tests {
+    use super::monitor_dpi;
+
+    #[test]
+    fn ignores_missing_or_invalid_metrics() {
+        assert_eq!(monitor_dpi(1080, 2400, None), None);
+        assert_eq!(monitor_dpi(1080, 2400, Some((0, 160))), None);
+        assert_eq!(monitor_dpi(1080, 2400, Some((70, 0))), None);
+        assert_eq!(monitor_dpi(1080, 2400, Some((40, 350))), None);
+    }
+
+    #[test]
+    fn ignores_pixel_like_mm_for_both_orientations() {
+        assert_eq!(monitor_dpi(1080, 2400, Some((1080, 2400))), None);
+        assert_eq!(monitor_dpi(2400, 1080, Some((1080, 2400))), None);
+        assert_eq!(monitor_dpi(1080, 2400, Some((2400, 1080))), None);
+    }
+
+    #[test]
+    fn realistic_phone_dpi_survives_rotation_and_panel_dimension_order() {
+        let portrait = monitor_dpi(1080, 2400, Some((70, 155))).unwrap();
+        let landscape = monitor_dpi(2400, 1080, Some((155, 70))).unwrap();
+        let native_panel_order = monitor_dpi(2400, 1080, Some((70, 155))).unwrap();
+        assert!((390.0..400.0).contains(&portrait));
+        assert_eq!(portrait, landscape);
+        assert_eq!(portrait, native_panel_order);
+    }
+
+    #[test]
+    fn preserves_ordinary_desktop_dpi() {
+        let dpi = monitor_dpi(1920, 1080, Some((531, 299))).unwrap();
+        assert!((91.0..93.0).contains(&dpi));
     }
 }
 
@@ -352,7 +416,6 @@ impl ConnectionHandler for Hooks {
                     let _ = ch.set(Some(inv));
                 }
                 if let Some(ref dh) = *self.s.disconnect_handle.lock().expect("dh") {
-                    use ironrdp_pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
                     let _ = dh.disconnect(ErrorInfo::ProtocolIndependentCode(ProtocolIndependentCode::ServerDeniedConnection));
                 }
                 return;

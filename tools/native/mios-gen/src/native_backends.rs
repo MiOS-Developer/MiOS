@@ -19,8 +19,8 @@ pub(super) struct Contract {
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-// One parsed config value per run: boxing the CUDA fields would change the
-// serde shape and every match site for no measurable saving.
+// A one-per-runtime receipt value, never stored in bulk: boxing the CUDA fields would only add
+// indirection to every pattern match and serde path.
 #[allow(clippy::large_enum_variant)]
 pub(super) enum Backend {
     Cpu {},

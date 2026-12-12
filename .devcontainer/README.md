@@ -2,11 +2,11 @@
 # MiOS devcontainer harness — portability contract
 
 The committed `devcontainer.json` is the portable MiOS development baseline.
-It provisions the MiOS, mios-bootstrap, and -dev-loop workspace layout and
-automatically initializes the development core on every supported Dev
-Container connection, including GitHub Codespaces.
+It provisions the MiOS, mios-bootstrap, -dev-loop, and mios-micro workspace layout and initializes
+the development core for the published-image profile. GitHub Codespaces can
+also select the Fedora source profile below.
 
-## One image, every environment
+## Canonical published-image profile
 
 `Containerfile` layers only account and container wiring on `[image].ref`.
 Packages, toolchains and application payloads belong to the OS pipeline.
@@ -14,7 +14,7 @@ mios-bootstrap and -dev-loop carry byte-identical copies of this Containerfile;
 edit this source and synchronize its mirrors.
 
 The checkout's `[identity].username` projects
-`build.args.MIOS_IDENTITY_USERNAME`. No `devcontainer.json` names a
+`build.args.MIOS_IDENTITY_USERNAME`. Neither published-image profile names a
 `remoteUser`: the Containerfile ends with `USER ${MIOS_IDENTITY_USERNAME:-1000}`,
 and the Dev Containers CLI attaches as that image user, so a container only
 ever attaches as an account its own image created. If the checkout's identity
@@ -51,6 +51,32 @@ pass publication. The smoke creates its private container before installing
 cleanup and starting it, so a failed start removes only that created ID.
 A failed smoke blocks publication; it does not start sidecars or update a
 running Codespace.
+
+## Fedora source overlay in GitHub Codespaces
+
+When the released MiOS image is unavailable, select the **MiOS Fedora Codespace
+(source overlay)** devcontainer configuration. The normal
+`.devcontainer/devcontainer.json` and its published-image account contract are
+unchanged. For a new Codespace, use the configuration picker or:
+
+```sh
+gh codespace create --repo MiOS-Developer/MiOS --branch "$MIOS_PROFILE_BRANCH" \
+  --devcontainer-path .devcontainer/codespaces/devcontainer.json
+```
+
+This profile runs on Fedora and applies the checked-out MiOS root overlay on
+each start, builds the matching native TmuxOS programs, and installs OpenCode.
+Open `/workspaces/MiOS/mios.code-workspace` for the existing MiOS multi-root
+IDE. The hook restores missing sibling checkouts only and never updates or
+duplicates an existing one. It reports an inaccessible sibling instead of
+overwriting the workspace. The integrated terminal starts a fresh IDE client
+of MiOS TmuxOS; the Python extension defaults to Fedora's Python 3.13. For an
+existing editor session that saved an invalid interpreter, use **Python:
+Select Interpreter** and choose `/usr/bin/python3.13` once.
+
+The Fedora source profile is a userspace development environment, not a boot
+of a signed MiOS image. It does not promise host systemd, hardware services,
+or cluster sidecars.
 
 ## Recovering a missing-account startup
 
