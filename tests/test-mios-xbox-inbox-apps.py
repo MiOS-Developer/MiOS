@@ -745,6 +745,15 @@ class TestPortalHome(Base):
         self.assertLess(rx.index("xbox-autostart-removed.json", rx.index("SystemAppData")), rx.index("-Name State -Value 1"))
         guard = src[src.index("function Install-HomeGuard"):src.index("$cfg = Read-Config")]
         self.assertIn("if ($GuardUser) { $GuardUser }", guard)
+        # the SYSTEM guard runs an administrators-only copy, never the caller's (possibly user-writable) script
+        sysblk = guard[guard.index("if (Test-Elevated)"):]
+        self.assertLess(sysblk.index("Copy-Item -LiteralPath $self"), sysblk.index("-User 'SYSTEM'"))
+        self.assertIn("-File \"{0}\" -ConfigPath \"{1}\" -HomeOnly' -f $sysScript, $sysConfig", sysblk)
+        self.assertNotIn("$self, $ConfigPath", sysblk)
+        # -GuardOnly sets the home and the guards and exits before any layout or registration
+        tail = src[src.rindex("$cfg = Read-Config"):]
+        self.assertLess(tail.index("if ($GuardOnly)"), tail.index("Install-Layout $cfg"))
+        self.assertLess(tail.index("if ($GuardOnly)"), tail.index("Register-Package $cfg"))
 
     def test_positive_register_script_guards_the_home_and_negative(self):
         with open(REGISTER_PS1, encoding="utf-8") as fh:
