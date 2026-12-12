@@ -919,6 +919,32 @@ fn input_known(name: &str) -> bool {
     PSEUDO_INPUTS.contains(&name) || mios_resolver::keybindings::button_code(name).is_ok()
 }
 
+/// Start's host cursor toggle (cursor mode) in a nav profile.
+const START_CURSOR: &str = "pointer:cursor";
+
+/// Every profile the base `context` selects ([nav.contexts]) maps Start to the host cursor toggle. An app profile may
+/// keep that shared toggle there; anywhere else Start inside a verified app is its own pause/options key.
+fn base_start_is_cursor(nav: &toml::Table, context: &str) -> bool {
+    let Some(p) = nav
+        .get("contexts")
+        .and_then(Value::as_table)
+        .and_then(|c| c.get(context))
+        .and_then(Value::as_str)
+    else {
+        return false;
+    };
+    let names: Vec<String> = if nav.contains_key(p) {
+        vec![p.to_string()]
+    } else {
+        vec![format!("{p}_tmux"), format!("{p}_plain")]
+    };
+    names.iter().all(|n| {
+        let mut sink = Vec::new();
+        resolve_profile(nav, n, &mut sink)
+            .is_some_and(|m| m.get("BTN_START").and_then(Value::as_str) == Some(START_CURSOR))
+    })
+}
+
 /// Resolve a nav profile through `inherits` (once, no cycles).
 fn resolve_profile(
     nav: &toml::Table,
@@ -1395,18 +1421,22 @@ pub fn controller_audit(
                 }
             }
             if start_options
-                && map
-                    .get("BTN_START")
-                    .is_some_and(|value| value.as_str() != Some("none"))
+                && map.get("BTN_START").is_some_and(|value| {
+                    !matches!(value.as_str(), Some("none") | Some(START_CURSOR))
+                })
             {
                 out.push(format!(
-                    "{tag}: Start pause/options requires none outside a verified app"
+                    "{tag}: Start pause/options requires none or pointer:cursor outside a verified app"
                 ));
             }
             if !shell && (!console || shared_console) {
                 for input in CONTRACT_INPUTS {
+                    // Start mapped to the cursor toggle is the contract's own Start meaning, never a remap.
                     if contract(input)
-                        && map.get(*input).is_some_and(|v| v.as_str() != Some("none"))
+                        && map.get(*input).is_some_and(|v| {
+                            v.as_str() != Some("none")
+                                && !(*input == "BTN_START" && v.as_str() == Some(START_CURSOR))
+                        })
                     {
                         out.push(format!("{tag}: {input} is owned by the capture contract or the room on a compositor; it cannot be remapped here"));
                     }
@@ -1631,9 +1661,10 @@ fn app_audit(nav: &toml::Table, check_value: &BindingValidator<'_>, out: &mut Ve
                         if input == "BTN_START"
                             && actions.iter().any(|action| {
                                 !["none", "key:o", "key:F1", "key:p"].contains(action)
+                                    && !(*action == START_CURSOR && base_start_is_cursor(nav, ctx))
                             })
                         {
-                            out.push(format!("{ptag}: Start pause/options requires an app-owned menu/pause key or none"));
+                            out.push(format!("{ptag}: Start pause/options requires an app-owned menu/pause key, none, or the base context's pointer:cursor"));
                         }
                         if input == "BTN_SELECT"
                             && actions.iter().any(|action| {
@@ -1655,7 +1686,8 @@ fn app_audit(nav: &toml::Table, check_value: &BindingValidator<'_>, out: &mut Ve
                             .is_some_and(|table| !table.is_empty()))
                         && CONTRACT_INPUTS.contains(&input.as_str())
                         && !(input == "BTN_START"
-                            && nav.get("start_options").and_then(Value::as_bool) == Some(true))
+                            && (nav.get("start_options").and_then(Value::as_bool) == Some(true)
+                                || v.as_str() == Some(START_CURSOR)))
                         && v.as_str() != Some("none")
                     {
                         out.push(format!("{ptag}: {input} is owned by the capture contract or the room on a compositor; it cannot be remapped here"));

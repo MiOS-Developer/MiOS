@@ -179,8 +179,8 @@ pub struct FocusGesture {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct NavConfig {
     pub enabled: bool,
-    /// Start uses the focused profile's pause/options action, rather than the
-    /// legacy global cursor toggle. App menu/options keys use app-owned IPC.
+    /// Start uses the focused profile's own value rather than the legacy global cursor toggle: pointer:cursor
+    /// (cursor mode) or none outside a verified app, the app's pause/options key (app-owned IPC) inside one.
     pub start_options: bool,
     pub flick_on: f64,
     pub flick_off: f64,
@@ -854,6 +854,9 @@ impl NavConfig {
                 "{what}: no profile {p} (or {p}_tmux and {p}_plain)"
             ));
         }
+        // Start outside a verified app is the host cursor toggle (pointer:cursor) or nothing. An app profile may keep
+        // that shared toggle only where its base context has it; otherwise Start there is the app's own pause/options.
+        let base_cursor = !app || self.base_start_is_cursor(context);
         for n in &names {
             for (input, value) in &self.profiles[n] {
                 let name = input.name();
@@ -861,10 +864,11 @@ impl NavConfig {
                     && name == "BTN_START"
                     && value.actions().iter().any(|action| {
                         *action != "none"
+                            && !(*action == CURSOR && base_cursor)
                             && (!app || !["key:o", "key:F1", "key:p"].contains(action))
                     })
                 {
-                    return Err(format!("nav.{n}.BTN_START: Start pause/options requires none outside a verified app, or an app-owned menu/pause key"));
+                    return Err(format!("nav.{n}.BTN_START: Start pause/options requires none or pointer:cursor outside a verified app, or an app-owned menu/pause key"));
                 }
                 if self.start_options
                     && app
@@ -891,13 +895,10 @@ impl NavConfig {
                             return Err(format!("nav.{n}.{name}: {a} cannot reach a VT (console rows use key:, tmux:, native volume/media, mios:graphical-vt, pointer:cursor or none)"));
                         }
                     }
-                    if !self.console_actions.is_empty()
-                        && self.contract_input(&name)
-                        && value != &Value::Press("none".into())
-                    {
+                    if !self.console_actions.is_empty() && self.contract_conflict(&name, value) {
                         return Err(format!("nav.{n}.{name}: owned by the shared capture contract (nav.console_actions)"));
                     }
-                } else if self.contract_input(&name) && value != &Value::Press("none".into()) {
+                } else if self.contract_conflict(&name, value) {
                     return Err(format!("nav.{n}.{name}: owned by the capture contract or the room wherever a compositor runs ({context})"));
                 }
             }
@@ -906,6 +907,27 @@ impl NavConfig {
     }
     fn contract_input(&self, name: &str) -> bool {
         CONTRACT.contains(&name) && !(self.start_options && name == "BTN_START")
+    }
+    /// A profile row that would take a contract input away from the ownership contract. Start mapped to the cursor
+    /// toggle is the contract's own Start meaning (the legacy cursor_mode_button), so it never conflicts.
+    fn contract_conflict(&self, name: &str, value: &Value) -> bool {
+        self.contract_input(name)
+            && value != &Value::Press("none".into())
+            && !(name == "BTN_START" && value == &Value::Press(CURSOR.into()))
+    }
+    /// Every profile the base `context` selects maps Start to the host cursor toggle (pointer:cursor).
+    fn base_start_is_cursor(&self, context: &str) -> bool {
+        let Some(p) = self.contexts.get(context) else {
+            return false;
+        };
+        let names = self.candidates(p);
+        !names.is_empty()
+            && names.iter().all(|n| {
+                self.profiles
+                    .get(n)
+                    .and_then(|p| p.get(&Input::Button(0x13b)))
+                    .is_some_and(|v| v == &Value::Press(CURSOR.into()))
+            })
     }
     /// The profiles a context name can select: the profile itself, or its `_tmux` / `_plain` pair.
     fn candidates(&self, p: &str) -> Vec<String> {
@@ -959,7 +981,7 @@ impl NavConfig {
     /// each profile's inputs with their tap/hold actions.
     pub fn text(&self, hold_ms: u64) -> String {
         let mut out = if self.start_options {
-            format!("MiOS controller map. A hold is {hold_ms} ms. Select: view/navigation; Start: focused app pause/options. App controls use private IPC, never terminal keys.\n\n")
+            format!("MiOS controller map. A hold is {hold_ms} ms. Select: view/navigation; Start: cursor mode (the right stick moves the pointer), or a verified app's own pause/options. App controls use private IPC, never terminal keys.\n\n")
         } else {
             format!("MiOS controller map (uncaptured). A hold is {hold_ms} ms; North captures the focused window, a held L3+R3 releases it.\n\n")
         };
@@ -1689,8 +1711,29 @@ mod tests {
                 "{input}: {error}"
             );
         }
-        let (cfg, _) = crate::config::tests::try_fixture_nav_with(|v| {
+        // The shipped base console maps Start to cursor mode, so an app profile may keep that shared toggle ...
+        let (kept, _) = crate::config::tests::try_fixture_nav_with(|v| {
             v["keybindings"]["global"]["controller"]["nav"]["mon_console_tmux"]
+                .as_table_mut()
+                .unwrap()
+                .insert("BTN_START".into(), "pointer:cursor".into());
+        })
+        .unwrap();
+        assert!(
+            kept.controller.nav.app_error.is_none() && !kept.controller.nav.apps.is_empty(),
+            "an app profile keeps the base context's Start cursor toggle: {:?}",
+            kept.controller.nav.app_error
+        );
+        // ... but where the base context's Start is inert, the same row would steal shared Start.
+        let (cfg, _) = crate::config::tests::try_fixture_nav_with(|v| {
+            let nav = &mut v["keybindings"]["global"]["controller"]["nav"];
+            for base in ["console_tmux", "console_plain"] {
+                nav[base]
+                    .as_table_mut()
+                    .unwrap()
+                    .insert("BTN_START".into(), "none".into());
+            }
+            nav["mon_console_tmux"]
                 .as_table_mut()
                 .unwrap()
                 .insert("BTN_START".into(), "pointer:cursor".into());
@@ -1772,8 +1815,8 @@ mod tests {
         );
         assert_eq!(
             p.get(&Input::Button(0x13b)),
-            Some(&Value::Press("none".into())),
-            "the camera-only P1 fixture inherits the safe base Start action"
+            Some(&Value::Press(CURSOR.into())),
+            "the camera-only P1 fixture inherits the base Start action (cursor mode)"
         );
         let (current, _) = crate::config::tests::fixture_nav();
         assert!(current.controller.nav.start_options);
