@@ -1958,6 +1958,8 @@ desktops_cache_s   = 60     # one host's resolved desktop targets
 probe_timeout_s    = 3      # per probe: HTTP, systemctl, tailscale, miosd, mios-rdp
 phone_max_px       = 760    # at or below this viewport width the sidebar is a drawer (phones, portrait and landscape)
 hosts_show_offline = true   # offline mesh hosts stay listed, dimmed
+mesh_stats         = true   # Overview asks every online MiOS machine's Portal for its quick stats (GET /portal/home/stats, signed in there)
+live_desktops      = true   # Overview shows each machine's view-only browser desktop stream by default (the person can switch it off)
 # Sidebar order, labels and groups; each id is a page the Portal renders and the first one opens after signing in.
 # services = the [ports] keys of the web apps listed on that page, and only there (the rest are on "apps").
 # cockpit  = the page of that machine's Cockpit that goes deeper.
@@ -15007,7 +15009,7 @@ auth_probe_paths = [
   "/dci/schema", "/dci/deliberate", "/kg/lookup",
   "/mios.html", "/portal/terminal/0", "/portal/search",
   "/portal/proxy/0", "/portal/proxy/0/0", "/portal/session",
-  "/portal/home.json", "/portal/home.js", "/portal/home/desktops", "/portal/classic", "/portal/device", "/portal/devices",
+  "/portal/home.json", "/portal/home.js", "/portal/home/desktops", "/portal/home/stats", "/portal/classic", "/portal/device", "/portal/devices",
   "ws:/v1/events/ws", "ws:/portal/term/0", "ws:/portal/proxy/0/0",
 ]
 
@@ -16352,6 +16354,15 @@ light_tint_chroma   = 0.2
 backdrop_panel_mix_pct = 30      # the page's panel glow
 backdrop_fade_pct   = 64      # where the page's glows fade out
 backdrop_glows      = ["60rem 30rem at 12% -8%", "54rem 34rem at 100% 0%"]   # the page's two glows: size and centre
+# -- Overview: every machine at a glance (mesh.ts)
+stat_min_px         = 150     # one aggregate figure's column in the Overview's band
+spark_px            = 28      # a small history line (a figure's, a machine card's)
+desk_tile_px        = 360     # a live desktop's column: the default the person's size slider starts at
+desk_tile_min_px    = 220     # ... and the slider's bounds
+desk_tile_max_px    = 960
+desk_aspect         = "16 / 9"    # a live desktop's frame shape before its stream sizes it
+warn_at_pct         = 90      # a usage bar (memory, swap, a file system) warns from here
+bad_at_pct          = 95      # ... and is bad from here
 
 # Top bar (usr/share/mios/quickshell/PanelWindow.qml): width follows its live contents.
 [desktop.topbar]
