@@ -527,7 +527,7 @@ class TestPortalHome(Base):
         _, cfg = self.config()
         self.assertEqual(cfg["portal_exe"], cfg["portal_dir"] + "\\firefox.exe")
         self.assertEqual(cfg["portal_args"], ["-app", cfg["portal_dir"] + "\\browser\\application.ini", "-profile",
-                                              self.doc["portal_home"]["profile_dir"]])
+                                              self.doc["portal_home"]["profile_dir"], "--kiosk"])
         self.assertTrue(cfg["portal_icon"].endswith("\\browser\\chrome\\icons\\default\\main-window.ico"))
         live = R.portal_home_config(self.doc["portal_home"], R.read_portal_pack(P.FX.portal_pack_inputs(self.tmp)),
                                     portal_dir="%LOCALAPPDATA%\\Programs\\MiOS Portal")
@@ -684,6 +684,43 @@ class TestPortalHome(Base):
         quiet = R.portal_home_config(self.render(m)["portal_home"], R.read_portal_pack(P.FX.portal_pack_inputs(self.tmp)))
         self.assertTrue(quiet["set_home"])
         self.assertFalse(quiet["start_on_startup"])
+
+    def test_positive_home_is_a_bare_kiosk_portal_with_the_palette_and_negative(self):
+        _, cfg = self.config()
+        self.assertEqual(cfg["portal_args"][-1], "--kiosk")
+        self.assertEqual(cfg["companions"], [{"aumid": "Microsoft.CommandPalette.Dev_8wekyb3d8bbwe!App", "args": "--mios-primary"}])
+        self.assertTrue(cfg["xbox_autostart_off"])
+        pack = lambda: R.read_portal_pack(P.FX.portal_pack_inputs(self.tmp))
+        # negative: kiosk off keeps the framed Portal; the Xbox app as home never removes its autostart
+        m = copy.deepcopy(self.merged)
+        m["windows"]["xbox"]["portal_home"]["kiosk"] = False
+        self.assertNotIn("--kiosk", R.portal_home_config(self.render(m)["portal_home"], pack())["portal_args"])
+        m["windows"]["xbox"]["xbox"]["home_app"] = "Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.App"
+        self.assertFalse(R.portal_home_config(self.render(m)["portal_home"], pack())["xbox_autostart_off"])
+        # negative: a companion that is not an AUMID is refused
+        m = copy.deepcopy(self.merged)
+        m["windows"]["xbox"]["portal_home"]["companions"] = [{"aumid": "notepad.exe"}]
+        with self.assertRaises(R.SpecError):
+            self.render(m)
+
+    def test_positive_launcher_and_guard_keep_the_home_and_negative(self):
+        with open(REGISTER_PS1, encoding="utf-8") as fh:
+            src = fh.read()
+        # the launcher config carries the companions; the home activates them after starting or focusing the Portal
+        self.assertIn("companions = $companions", src)
+        cs = open(os.path.join(os.path.dirname(REGISTER_PS1), "mios-portal-home.cs"), encoding="utf-8").read()
+        main = cs[cs.index("private static int Main()"):cs.index("private static Config Load()")]
+        self.assertLess(main.index("Start(cfg);"), main.index("StartCompanions(cfg);"))
+        self.assertLess(main.index("StartCompanions(cfg);"), main.index("WaitForPortal(cfg.Exe);"))
+        # the user guard watches for the session; the Xbox autostart goes only when the config says so
+        guard = src[src.index("function Install-HomeGuard"):src.index("$cfg = Read-Config")]
+        self.assertIn('"$arg -Watch"', guard)
+        self.assertIn("ExecutionTimeLimit ([TimeSpan]::Zero)", guard)
+        rx = src[src.index("function Remove-XboxAutostart"):src.index("function Install-HomeGuard")]
+        self.assertLess(rx.index("xbox_autostart_off"), rx.index("Remove-ItemProperty"))
+        self.assertLess(rx.index("xbox-autostart-removed.json"), rx.index("Remove-ItemProperty"))
+        tail = src[src.rindex("if ($HomeOnly)"):]
+        self.assertLess(tail.index("while ($Watch)"), tail.index("exit 0"))
 
     def test_positive_register_script_guards_the_home_and_negative(self):
         with open(REGISTER_PS1, encoding="utf-8") as fh:

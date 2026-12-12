@@ -17458,6 +17458,14 @@ register_script        = "usr/share/mios/windows/portal/Register-MiOSPortalHome.
 launcher_source        = "usr/share/mios/windows/portal/mios-portal-home.cs"
 csc                    = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'   # the inbox .NET Framework 4 C# compiler
 tile_color_ref         = "colors.accent"            # logo tile background when the Portal window icon is absent
+# Kabu 2026-12-12: Xbox mode boots into a bare full-screen Portal, with the MiOS command palette (Win+Space) running.
+kiosk                  = true                       # the Portal starts with Firefox's --kiosk (no browser frame)
+# Apps the home activates beside the Portal (IApplicationActivationManager, with args): Xbox mode holds HKCU Run startup
+# apps back for minutes after sign-in. A companion that is not installed is logged and skipped.
+companions             = [
+  { aumid = "Microsoft.CommandPalette.Dev_8wekyb3d8bbwe!App", args = "--mios-primary" },   # the MiOS command palette
+]
+xbox_autostart_off     = true                       # remove the Xbox app's HKCU Run autostart while the Portal is home
 
 # The MiOS-Xbox release publisher: usr/share/mios/windows/build/MiOS-Xbox-Release-Signing.cer, a public, self-signed,
 # code-signing-only leaf (pinned by SHA-256 and thumbprint in answer.py; no private key ships). trust_root = true

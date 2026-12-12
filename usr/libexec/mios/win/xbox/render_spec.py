@@ -160,6 +160,7 @@ REQUIRED = {
     "portal_home.home_dir": str, "portal_home.portal_dir": str, "portal_home.profile_dir_ref": str,
     "portal_home.pack_dir": str, "portal_home.config_path": str, "portal_home.register_script": str,
     "portal_home.launcher_source": str, "portal_home.csc": str, "portal_home.tile_color_ref": str,
+    "portal_home.kiosk": bool, "portal_home.companions": list, "portal_home.xbox_autostart_off": bool,
     # the pinned release publisher certificate: imported into LocalMachine\Root only when true
     "release_signing.trust_root": bool,
 }
@@ -1439,6 +1440,7 @@ def _check_apps(x: dict) -> None:
 PUBLISHER_ID_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"
 PACKAGE_NAME_RE = re.compile(r"[A-Za-z0-9.\-]{3,50}")        # AppxManifest Identity/@Name (ST_PackageName)
 APP_ID_RE = re.compile(r"[A-Za-z][A-Za-z0-9]*(\.[A-Za-z][A-Za-z0-9]*)*")   # Application/@Id (ST_ApplicationId)
+AUMID_RE = re.compile(r"[A-Za-z0-9.\-]{3,50}_[a-z0-9]{13}![A-Za-z][A-Za-z0-9]*(\.[A-Za-z][A-Za-z0-9]*)*")   # <family>!<app id>
 WIN_ABS_RE = re.compile(r"[A-Za-z]:\\[^<>\"|?*\r\n]+")
 PORTAL_HOME_CONFIG_SCHEMA = "mios-portal-home/1"
 
@@ -1497,6 +1499,12 @@ def _check_portal_home(x: dict, resolved: dict, tree_root: str = _TREE) -> dict:
     color = resolved["portal_home.tile_color_ref"]
     if not isinstance(color, str) or not ACCENT_RE.fullmatch(color):
         raise SpecError(_full("portal_home.tile_color_ref"), "must resolve to a #RRGGBB colour")
+    companions = []
+    for i, c in enumerate(ph["companions"]):
+        if not isinstance(c, dict) or set(c) - {"aumid", "args"} or not isinstance(c.get("aumid"), str) \
+                or not AUMID_RE.fullmatch(c["aumid"]) or not isinstance(c.get("args", ""), str):
+            raise SpecError(_full(f"portal_home.companions[{i}]"), "must be { aumid = \"<family>!<app id>\", args = \"...\" }")
+        companions.append({"aumid": c["aumid"], "args": c.get("args", "")})
     aumid = portal_home_aumid(ph)
     if home.split("!", 1)[0].lower() == fam.lower() and home != aumid:
         raise SpecError(_full("xbox.home_app"), f"names the portal home family but is not its AUMID {aumid} "
@@ -1508,7 +1516,8 @@ def _check_portal_home(x: dict, resolved: dict, tree_root: str = _TREE) -> dict:
                profile_dir=str(resolved["portal_home.profile_dir_ref"]), pack_dir=ph["pack_dir"],
                config_path=ph["config_path"], register_script=ph["register_script"],
                launcher_source=ph["launcher_source"], csc=ph["csc"], tile_color=color.upper(),
-               is_home=(home == aumid), start_on_startup=bool(x["xbox"]["start_on_startup"]))
+               is_home=(home == aumid), start_on_startup=bool(x["xbox"]["start_on_startup"]),
+               kiosk=bool(ph["kiosk"]), companions=companions, xbox_autostart_off=bool(ph["xbox_autostart_off"]))
     return rec
 
 
@@ -1532,14 +1541,21 @@ def portal_home_config(rec: dict, pack_manifest: dict, portal_dir: str | None = 
     cfg = {k: rec[k] for k in ("name", "publisher", "publisher_display_name", "publisher_id", "family", "app_id", "aumid",
                                "display_name", "description", "home_dir", "tile_color", "csc")}
     cfg.update(schema=PORTAL_HOME_CONFIG_SCHEMA, portal_dir=root, developer_mode=True,
-               portal_exe=root + "\\" + exe, portal_args=["-app", ini, "-profile", rec["profile_dir"]],
+               portal_exe=root + "\\" + exe,
+               # kiosk: Firefox's --kiosk, a bare full-screen Portal with no browser frame (Xbox mode's home)
+               portal_args=["-app", ini, "-profile", rec["profile_dir"]] + (["--kiosk"] if rec.get("kiosk") else []),
+               # apps the home starts beside the Portal (the MiOS command palette): Xbox mode holds Run-key startup
+               # apps back for minutes, so the home activates them itself
+               companions=list(rec.get("companions") or []),
                profile_dir=rec["profile_dir"],
                portal_icon=(root + "\\" + icon.replace("/", "\\")) if icon else "",
                launcher_source=rec["home_dir"] + "\\" + os.path.basename(rec["launcher_source"]),
                # Xbox mode boots into the package only when [windows.xbox.xbox].home_app names it: the register
                # script's -SetHome / -HomeOnly (and its guard tasks) write GamingHomeApp only then.
                set_home=bool(rec.get("is_home")),
-               start_on_startup=bool(rec.get("is_home") and rec.get("start_on_startup")))
+               start_on_startup=bool(rec.get("is_home") and rec.get("start_on_startup")),
+               # the Xbox app's own sign-in autostart (HKCU Run) covers the Portal home: removed while the Portal is home
+               xbox_autostart_off=bool(rec.get("is_home") and rec.get("xbox_autostart_off")))
     if language:
         cfg["language"] = language   # the package's Resource Language (the image's UI language)
     return cfg
