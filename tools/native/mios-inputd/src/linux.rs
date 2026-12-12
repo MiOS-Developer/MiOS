@@ -1,5 +1,5 @@
 // AI-hint: Linux evdev/uinput file-descriptor ownership, capability cloning, the virtual pointer and keyboard, and private fixture gates.
-// AI-related: https://docs.kernel.org/input/uinput.html, https://docs.kernel.org/input/event-codes.html
+// AI-related: https://docs.kernel.org/input/uinput.html, https://docs.kernel.org/input/event-codes.html, usr/lib/udev/rules.d/71-mios-xbox-gip.rules (xbox_gip_rule_tests)
 use crate::config::VIRTUAL_PREFIX;
 use crate::router::{Axis, Event, EV_ABS, EV_KEY, EV_REL, EV_SYN, SYN_REPORT};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1196,6 +1196,344 @@ pub fn fixture_pad(layout: &str) -> Result<(), String> {
 
 #[cfg(test)]
 include!("mios-controller-acceptance-linux.rs");
+
+#[cfg(test)]
+mod xbox_gip_rule_tests {
+    //! 71-mios-xbox-gip.rules against a private sysfs tree. The rule's match keys are evaluated for each event as udev
+    //! does, and its RUN program runs under the real shell with /sys, /run and modprobe re-rooted in a temporary
+    //! directory. The kernel side is emulated: writing the interface name to <driver>/unbind or <driver>/bind moves
+    //! it (a directory in place of xone-wired/bind makes that bind fail, as xone-wired fails for an interface it
+    //! refuses), and every bind that lands on xpad delivers the next "bind" event, which udev runs the rule for.
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    const RULE: &str = include_str!("../../../../usr/lib/udev/rules.d/71-mios-xbox-gip.rules");
+    const KERNEL: &str = "3-4:1.0";
+    const DEVPATH: &str = "/devices/pci0000:00/0000:00:08.1/0000:0b:00.3/usb3/3-4/3-4:1.0";
+
+    struct Rule {
+        /// (key, equal, alternatives): `KEY=="a|b"` or `KEY!="a|b"`.
+        matches: Vec<(String, bool, Vec<String>)>,
+        run: String,
+    }
+
+    /// The rule file's rules: comma-separated `KEY op "value"` pairs (quotes protect commas).
+    fn rules() -> Vec<Rule> {
+        let mut out = vec![];
+        for line in RULE.lines().map(str::trim) {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (mut parts, mut cur, mut quoted) = (vec![], String::new(), false);
+            for c in line.chars() {
+                match c {
+                    '"' => {
+                        quoted = !quoted;
+                        cur.push(c);
+                    }
+                    ',' if !quoted => parts.push(std::mem::take(&mut cur)),
+                    _ => cur.push(c),
+                }
+            }
+            parts.push(cur);
+            let mut rule = Rule {
+                matches: vec![],
+                run: String::new(),
+            };
+            for part in parts.iter().map(|p| p.trim()) {
+                let (key, op, value) = ["==", "!=", "+="]
+                    .iter()
+                    .find_map(|op| part.split_once(op).map(|(k, v)| (k, *op, v)))
+                    .unwrap_or_else(|| panic!("unsupported rule token {part:?}"));
+                let value = value
+                    .strip_prefix('"')
+                    .and_then(|v| v.strip_suffix('"'))
+                    .unwrap_or_else(|| panic!("unquoted value in {part:?}"));
+                match (key, op) {
+                    ("RUN", "+=") => rule.run = value.to_owned(),
+                    (_, "==") | (_, "!=") => rule.matches.push((
+                        key.to_owned(),
+                        op == "==",
+                        value.split('|').map(str::to_owned).collect(),
+                    )),
+                    _ => panic!("unsupported assignment {part:?}"),
+                }
+            }
+            out.push(rule);
+        }
+        assert!(!out.is_empty(), "the rule file holds a rule");
+        out
+    }
+
+    /// udev's substitutions in a RUN string: %k, %p, $kernel, $devpath, and the escapes %% and $$. Anything else
+    /// would be substituted (or refused) by udev, so it fails here instead of reaching the shell.
+    fn substitute(s: &str) -> String {
+        let mut out = String::new();
+        let mut it = s.chars().peekable();
+        while let Some(c) = it.next() {
+            match c {
+                '%' => match it.next() {
+                    Some('k') => out.push_str(KERNEL),
+                    Some('p') => out.push_str(DEVPATH),
+                    Some('%') => out.push('%'),
+                    other => panic!("udev would substitute %{other:?} in the RUN string"),
+                },
+                '$' => {
+                    if it.peek() == Some(&'$') {
+                        it.next();
+                        out.push('$');
+                        continue;
+                    }
+                    let word: String =
+                        std::iter::from_fn(|| it.next_if(|c| c.is_ascii_alphabetic())).collect();
+                    match word.as_str() {
+                        "kernel" => out.push_str(KERNEL),
+                        "devpath" => out.push_str(DEVPATH),
+                        _ => panic!("udev would substitute ${word} in the RUN string (write $$ for the shell)"),
+                    }
+                }
+                _ => out.push(c),
+            }
+        }
+        out
+    }
+
+    /// The shell program of `/usr/bin/sh -c '<program>'`, with /sys/, /run/ and modprobe moved under `root`.
+    fn program(run: &str, root: &Path) -> String {
+        let script = run
+            .strip_prefix("/usr/bin/sh -c '")
+            .and_then(|s| s.strip_suffix('\''))
+            .unwrap_or_else(|| panic!("RUN is not a single-quoted sh -c program: {run}"));
+        assert!(!script.contains('\''), "one quoted argument");
+        let script = substitute(script);
+        let modprobe = root.join("modprobe");
+        let swaps = [
+            (
+                "/usr/sbin/modprobe",
+                modprobe.to_string_lossy().into_owned(),
+            ),
+            ("/sys/", format!("{}/sys/", root.display())),
+            ("/run/", format!("{}/run/", root.display())),
+        ];
+        let mut out = String::new();
+        let mut rest = script.as_str();
+        'scan: while !rest.is_empty() {
+            for (from, to) in &swaps {
+                if let Some(tail) = rest.strip_prefix(from) {
+                    out.push_str(to);
+                    rest = tail;
+                    continue 'scan;
+                }
+            }
+            let c = rest.chars().next().unwrap();
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+        out
+    }
+
+    /// The emulated kernel: one GIP interface, xpad, and optionally xone-wired (accepting or refusing it).
+    struct Sysfs {
+        root: tempfile::TempDir,
+        xone_accepts: bool,
+    }
+    impl Sysfs {
+        fn new(xone_installed: bool, xone_accepts: bool) -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let drivers = root.path().join("sys/bus/usb/drivers");
+            std::fs::create_dir_all(drivers.join("xpad")).unwrap();
+            if xone_installed {
+                std::fs::create_dir_all(drivers.join("xone-wired")).unwrap();
+            }
+            std::fs::create_dir_all(root.path().join(format!("sys{DEVPATH}"))).unwrap();
+            std::fs::create_dir_all(root.path().join("run")).unwrap();
+            // modprobe fails exactly when xone is not installed (no module to load).
+            let modprobe = root.path().join("modprobe");
+            std::fs::write(
+                &modprobe,
+                format!("#!/bin/sh\nexit {}\n", u8::from(!xone_installed)),
+            )
+            .unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&modprobe, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let s = Self { root, xone_accepts };
+            s.set_driver(Some("xpad"));
+            s
+        }
+        fn drivers(&self) -> PathBuf {
+            self.root.path().join("sys/bus/usb/drivers")
+        }
+        fn link(&self) -> PathBuf {
+            self.root.path().join(format!("sys{DEVPATH}/driver"))
+        }
+        fn driver(&self) -> Option<String> {
+            std::fs::read_link(self.link())
+                .ok()
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        }
+        fn set_driver(&self, driver: Option<&str>) {
+            let _ = std::fs::remove_file(self.link());
+            if let Some(d) = driver {
+                std::os::unix::fs::symlink(self.drivers().join(d), self.link()).unwrap();
+            }
+        }
+        fn markers(&self) -> Vec<String> {
+            std::fs::read_dir(self.root.path().join("run"))
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect()
+        }
+        fn wrote(&self, file: &str) -> bool {
+            std::fs::read_to_string(self.drivers().join(file)).is_ok_and(|s| s == KERNEL)
+        }
+        /// Deliver one uevent: run every matching rule's program, then apply what it wrote as the kernel would.
+        /// Returns whether a rule ran and whether xpad was bound again (which emits the next "bind" event).
+        fn deliver(&self, action: &str, driver: &str) -> (bool, bool, Writes) {
+            for f in [
+                "xpad/bind",
+                "xpad/unbind",
+                "xone-wired/bind",
+                "xone-wired/unbind",
+            ] {
+                let _ = std::fs::remove_file(self.drivers().join(f));
+            }
+            if !self.xone_accepts && self.drivers().join("xone-wired").is_dir() {
+                std::fs::create_dir_all(self.drivers().join("xone-wired/bind")).unwrap();
+            }
+            let event: BTreeMap<&str, &str> = [
+                ("ACTION", action),
+                ("SUBSYSTEM", "usb"),
+                ("ENV{DEVTYPE}", "usb_interface"),
+                ("DRIVER", driver),
+                ("ATTR{bInterfaceClass}", "ff"),
+                ("ATTR{bInterfaceSubClass}", "47"),
+                ("ATTR{bInterfaceProtocol}", "d0"),
+            ]
+            .into_iter()
+            .collect();
+            let mut ran = false;
+            for rule in rules() {
+                let hit = rule.matches.iter().all(|(key, equal, alts)| {
+                    let v = event.get(key.as_str()).copied().unwrap_or("");
+                    alts.iter().any(|a| a == v) == *equal
+                });
+                if !hit || rule.run.is_empty() {
+                    continue;
+                }
+                ran = true;
+                let sh = if Path::new("/usr/bin/sh").exists() {
+                    "/usr/bin/sh"
+                } else {
+                    "sh"
+                };
+                let out = Command::new(sh)
+                    .arg("-c")
+                    .arg(program(&rule.run, self.root.path()))
+                    .env_clear()
+                    .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+                    .output()
+                    .unwrap();
+                // A refused bind writes the shell's own "cannot create" line; a broken program is a test failure.
+                let err = String::from_utf8_lossy(&out.stderr);
+                assert!(
+                    !["yntax error", "not found", "unexpected", "unterminated"]
+                        .iter()
+                        .any(|e| err.contains(e)),
+                    "the RUN program is broken: {err}"
+                );
+            }
+            let writes = Writes {
+                unbind_xpad: self.wrote("xpad/unbind"),
+                bind_xone: self.wrote("xone-wired/bind"),
+                bind_xpad: self.wrote("xpad/bind"),
+            };
+            if self.xone_accepts && writes.bind_xone {
+                self.set_driver(Some("xone-wired"));
+            } else if writes.bind_xpad {
+                self.set_driver(Some("xpad"));
+            } else if writes.unbind_xpad {
+                self.set_driver(None);
+            }
+            if !self.xone_accepts {
+                let _ = std::fs::remove_dir(self.drivers().join("xone-wired/bind"));
+            }
+            (ran, writes.bind_xpad, writes)
+        }
+        /// Deliver `action` and every "bind" event the rule's own writes cause, at most `max` events. Returns the
+        /// events delivered and the handover attempts (runs that unbound xpad).
+        fn settle(&self, action: &str, max: usize) -> (usize, usize) {
+            let (mut events, mut attempts) = (0, 0);
+            let mut next = Some(action.to_owned());
+            while let Some(action) = next.take() {
+                if events == max {
+                    break;
+                }
+                events += 1;
+                let driver = self.driver().unwrap_or_default();
+                let (_, rebound, writes) = self.deliver(&action, &driver);
+                attempts += usize::from(writes.unbind_xpad);
+                if rebound {
+                    next = Some("bind".into());
+                }
+            }
+            (events, attempts)
+        }
+    }
+    #[derive(Debug, Default, PartialEq)]
+    struct Writes {
+        unbind_xpad: bool,
+        bind_xone: bool,
+        bind_xpad: bool,
+    }
+
+    #[test]
+    fn an_accepted_handover_moves_the_interface_to_xone_once() {
+        let sys = Sysfs::new(true, true);
+        let (events, attempts) = sys.settle("bind", 8);
+        assert_eq!((events, attempts), (1, 1));
+        assert_eq!(sys.driver().as_deref(), Some("xone-wired"));
+        assert!(sys.markers().is_empty(), "nothing is left in /run");
+        // xone-wired's own bind event does not match: the rule is for interfaces xpad holds.
+        let (ran, _, writes) = sys.deliver("bind", "xone-wired");
+        assert!(!ran && writes == Writes::default());
+    }
+
+    #[test]
+    fn without_xone_the_pad_stays_on_xpad_untouched() {
+        let sys = Sysfs::new(false, false);
+        let (ran, rebound, writes) = sys.deliver("bind", "xpad");
+        assert!(ran, "the rule matches an xpad-held GIP interface");
+        assert!(!rebound && writes == Writes::default(), "{writes:?}");
+        assert_eq!(sys.driver().as_deref(), Some("xpad"));
+    }
+
+    #[test]
+    fn a_refused_handover_is_tried_once_and_gives_the_pad_back_to_xpad() {
+        // xone-wired refuses the interface (a GIP pad from a vendor xpad knows and xone does not): the fallback
+        // binds xpad again, which is itself a "bind" event of an xpad-held GIP interface. Without a guard the rule
+        // runs again, unbinds xpad again, and the pad drops off and comes back for as long as udev runs.
+        let sys = Sysfs::new(true, false);
+        let (events, attempts) = sys.settle("bind", 8);
+        assert_eq!(
+            attempts, 1,
+            "one handover attempt per xpad bind, not an unbind/bind loop ({events} events)"
+        );
+        assert!(
+            events <= 2,
+            "the fallback's own bind event ends it: {events}"
+        );
+        assert_eq!(sys.driver().as_deref(), Some("xpad"));
+        assert!(
+            sys.markers().is_empty(),
+            "the guard is consumed by the event it was set for: {:?}",
+            sys.markers()
+        );
+        // A later bind (the pad replugged) is a new attempt, not suppressed by the earlier failure.
+        let (_, attempts) = sys.settle("bind", 8);
+        assert_eq!(attempts, 1);
+    }
+}
 
 #[cfg(test)]
 mod login_output_tests {
