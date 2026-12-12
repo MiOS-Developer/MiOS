@@ -463,7 +463,8 @@ class TestPeopleSeed(unittest.TestCase):
             sent, image = os.path.join(d, "sent"), _write(os.path.join(d, "people.json"), "[]")
             client = _write(os.path.join(d, "client"), "import sys\nif '--exec-json' in sys.argv:\n"
                             f"    open({sent!r}, 'w').write(sys.stdin.read())\nelse:\n    print({owners!r})\n")
-            host = _write(os.path.join(d, "host.toml"), '[autounattend]\nautologon_enable = false\n[[autounattend.accounts]]\nname = "guest"\npassword = "fixture"\n')
+            # The vendor SSOT bakes no credential (default_password = ""); a host layer supplies it.
+            host = _write(os.path.join(d, "host.toml"), '[identity]\ndefault_password = "fixture"\n[autounattend]\nautologon_enable = false\n[[autounattend.accounts]]\nname = "guest"\npassword = "fixture"\n')
             program = program.replace("/usr/libexec/mios/mios-pg-query", client).replace(
                 "import mios_access\n", f"import mios_access; mios_access.IMAGE_LIST = {image!r}\n")
             done = subprocess.run([sys.executable, "-c", program, _LIB], capture_output=True, text=True, timeout=120, env=_clean_env(

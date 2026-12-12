@@ -56,6 +56,8 @@ ExecStart=/usr/lib/mios/agents/.venv/bin/python3 -u /usr/lib/mios/agent-pipe/ser
 Restart=on-failure
 RestartSec=5s
 TimeoutStartSec=60s
+# server.py drains open streams for [agent_pipe].shutdown_grace_s (20 s), then exits; leave headroom so a stop never ends in SIGABRT.
+TimeoutStopSec=35s
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
