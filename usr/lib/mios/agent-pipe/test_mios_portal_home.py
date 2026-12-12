@@ -29,6 +29,10 @@ from mios_pipe.routing import portal_home  # noqa: E402
 _ME = pwd.getpwuid(os.getuid()).pw_name
 
 
+# What every Portal page without the home bundle runs so the glass' frost is in device pixels.
+_DEVICE_PX = 'document.documentElement.style.setProperty("--mh-device-px",1/(window.devicePixelRatio||1)+"px");'
+
+
 def _vendor():
     return mios_toml.vendor_tree(_TREE)
 
@@ -503,6 +507,33 @@ class TestPortalHome(unittest.TestCase):
         self.assertIn(head, term)
         self.assertIn("background: var(--c-page,#101010);", term)
         self.assertIn("fontSize: 13, ", term)
+
+    def _login_device_px(self, dpr, drop=False):
+        import shutil
+        import subprocess
+        from mios_pipe.routing.portal_assets import _PORTAL_LOGIN_HTML
+        if not shutil.which("node"):
+            self.skipTest("node is not installed")
+        script = _PORTAL_LOGIN_HTML.split("<script>", 1)[1].split("</script>", 1)[0]
+        if drop:
+            script = script.replace(_DEVICE_PX, "")
+        stub = ("const props = {}; global.navigator = {};"
+                "global.document = {documentElement: {style: {setProperty(k, v) { props[k] = v; }}}};"
+                f"global.window = {{devicePixelRatio: {dpr}}};")
+        return json.loads(subprocess.run(["node", "-"], input=stub + script + ";process.stdout.write(JSON.stringify(props))",
+                                         text=True, check=True, capture_output=True).stdout)
+
+    def test_positive_the_sign_in_page_scales_its_frost_to_device_pixels(self):
+        """Like the home page and /portal/desktop: the sign-in card's frost matches on an iPhone (DPR 3)."""
+        from mios_pipe.routing import portal_glass
+        from mios_pipe.routing.portal_assets import _PORTAL_LOGIN_HTML
+        self.assertIn(_DEVICE_PX, _PORTAL_LOGIN_HTML)
+        self.assertIn("var(--mh-device-px,1px)", portal_glass.glass_head(_vendor()), "the frost it scales")
+        self.assertEqual(self._login_device_px(3), {"--mh-device-px": f"{1 / 3}px"})
+        self.assertEqual(self._login_device_px(1), {"--mh-device-px": "1px"})
+
+    def test_negative_the_sign_in_page_without_the_line_sets_nothing(self):
+        self.assertEqual(self._login_device_px(3, drop=True), {})
 
     def test_negative_without_the_shared_glass_the_pages_have_none(self):
         from mios_pipe.routing import portal_app
@@ -1047,6 +1078,49 @@ class TestPortalMeshStats(unittest.TestCase):
             self.assertNotIn(b"access-control-allow-origin", sent[0][1])
         served, _sent = self._gate("/portal/home/stats", "https://b550.tail1234.ts.net", method="POST", session=owner)
         self.assertEqual(served, [], "a mesh page may only read")
+
+    def test_positive_the_style_and_keyboard_modules_open_before_a_sign_in(self):
+        """glass.css and osk.js hold no secret: another MiOS surface loads them before its own sign-in."""
+        from mios_pipe import auth
+        for path in ("/portal/osk.js", "/portal/glass.css"):
+            self.assertIn(path, auth.SIGN_IN_PATHS)
+            served, _sent = self._gate(path, "")
+            self.assertEqual(served, [(path, None)], path)
+
+    def test_negative_the_stats_and_the_desktop_still_need_the_sign_in(self):
+        from mios_pipe import auth
+        for path in ("/portal/home/stats", "/portal/desktop", "/portal/home.json", "/portal/osk.json", "/portal/osk.js/x"):
+            self.assertNotIn(path, auth.SIGN_IN_PATHS)
+            served, sent = self._gate(path, "")
+            self.assertEqual(served, [], path)
+            self.assertIn(sent[0][0], (302, 303, 401), path)
+
+    def test_positive_preflight_age_and_history_come_from_the_ssot(self):
+        vendor = _vendor()
+        age, keep = vendor["portal"]["home"]["mesh_limits"]
+        self.assertEqual(portal_home.mesh_limits(vendor), (age, keep))
+        with mock.patch.object(portal_home, "_merged", _vendor):
+            ok = _run(portal_home.portal_home_stats_preflight(self._req("https://b550.tail1234.ts.net")))
+        self.assertEqual(ok.headers["access-control-max-age"], str(age))
+        changed = _vendor()
+        changed["portal"]["home"]["mesh_limits"] = [30, 9]
+        with mock.patch.object(portal_home, "_merged", lambda: changed):
+            ok = _run(portal_home.portal_home_stats_preflight(self._req("https://b550.tail1234.ts.net")))
+        self.assertEqual(ok.headers["access-control-max-age"], "30")
+        home = portal_home.home_config(changed)
+        self.assertEqual(home["history_samples"], 9)
+        self.assertEqual(portal_home.ssot_facts(changed, home)["home"]["history_samples"], 9, "the page keeps what the SSOT says")
+
+    def test_negative_a_bad_limit_falls_back_to_the_vendor(self):
+        vendor = _vendor()["portal"]["home"]["mesh_limits"]
+        for bad in ([600], [600, 1], [-1, 120], [600, "120"], [90000, 120], "600,120", [600.5, 120], [True, 120]):
+            merged = _vendor()
+            merged["portal"]["home"]["mesh_limits"] = bad
+            self.assertEqual(list(portal_home.mesh_limits(merged)), vendor, bad)
+        with mock.patch.object(portal_home, "_VENDOR_HOME", [{}]):
+            self.assertEqual(portal_home.mesh_limits({}), (0, 2), "no value anywhere: no cached preflight, the shortest line")
+        src = Path(portal_home.__file__).read_text()
+        self.assertNotIn('"Access-Control-Max-Age": "600"', src, "no literal age")
 
     def test_portal_home_projects_the_overview_switches(self):
         home = portal_home.home_config(_vendor())

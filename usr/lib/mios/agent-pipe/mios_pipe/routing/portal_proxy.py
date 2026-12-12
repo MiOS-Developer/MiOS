@@ -181,6 +181,8 @@ def render_terminal_html(port: int, title: str, palette: dict | None = None, gla
 (function() {{
   try {{ if (window.top !== window.self) document.documentElement.className += " mh-framed"; }}
   catch (e) {{ document.documentElement.className += " mh-framed"; }}
+  // The glass' frost is in device pixels, as on the Portal home and the desktop page (DPR 3 on an iPhone).
+  document.documentElement.style.setProperty("--mh-device-px",1/(window.devicePixelRatio||1)+"px");
   var term = new Terminal({{ cursorBlink: true, {size}allowTransparency: true, theme: {theme_js} }});
   var fitAddon = new FitAddon.FitAddon();
   term.loadAddon(fitAddon);

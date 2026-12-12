@@ -115,6 +115,8 @@ border-radius:var(--mh-rad-in);padding:var(--mh-sp-4) var(--mh-sp-6);font-size:v
   {OTHER}
 </form>
 <script>
+// The glass' frost is in device pixels, as on the Portal home and the desktop page (DPR 3 on an iPhone).
+document.documentElement.style.setProperty("--mh-device-px",1/(window.devicePixelRatio||1)+"px");
 // Register the SW on the login page too so the app is installable BEFORE auth
 // (the login screen is the first thing an unauthenticated visitor sees).
 if("serviceWorker" in navigator){navigator.serviceWorker.register("/sw.js",{updateViaCache:"none"}).then(function(r){r.update();}).catch(function(){});}
