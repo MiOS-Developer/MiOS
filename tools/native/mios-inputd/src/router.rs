@@ -1758,9 +1758,12 @@ impl Router {
                         && self.latched.insert("mode-override".into())
                     {
                         o.extend(self.release_outputs());
+                        // With global_capture_toggle host cursor mode suppresses the room, so the toggle can cross
+                        // the room boundary: only a toggle that stays inside the room is the room cursor.
+                        let was_room = self.room();
                         self.cursor = !self.cursor;
                         o.extend(self.nav_flush());
-                        if self.room() {
+                        if was_room && self.room() {
                             self.pad.increment(1);
                         } else {
                             o.actions.push(format!(
@@ -7507,6 +7510,29 @@ mod shipped_start_cursor {
             tap(&mut r, START, 200).actions,
             ["input:app-key mon key:p"],
             "outside cursor mode Start is the app's pause again"
+        );
+    }
+    /// Guide+Select (the mode override) pressed and released on an uncaptured pad.
+    fn guide_select(r: &mut Router, at: u64) -> Output {
+        let mut o = r.event(Event::new(EV_KEY, 0x13c, 1), at);
+        o.extend(r.event(Event::new(EV_KEY, SELECT, 1), at + 30));
+        o.extend(r.event(Event::new(EV_KEY, SELECT, 0), at + 80));
+        o.extend(r.event(Event::new(EV_KEY, 0x13c, 0), at + 100));
+        o
+    }
+    #[test]
+    fn guide_select_across_the_room_boundary_toggles_host_cursor_mode_only() {
+        // Host cursor mode suppresses the room (global_capture_toggle), so leaving it returns to the room camera. It
+        // used to read room() after the toggle and flip the room cursor instead of reporting cursor mode off.
+        let mut r = vendor("desktop-3d");
+        assert!(r.room());
+        assert_eq!(guide_select(&mut r, 1).actions, ["input:cursor on"]);
+        assert!(r.cursor && !r.room());
+        assert_eq!(guide_select(&mut r, 500).actions, ["input:cursor off"]);
+        assert!(!r.cursor && r.room());
+        assert_eq!(
+            r.pad.sequences[1], 0,
+            "neither crossing is a room-cursor press"
         );
     }
     #[test]
