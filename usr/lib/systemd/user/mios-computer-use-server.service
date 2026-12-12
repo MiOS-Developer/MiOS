@@ -33,6 +33,8 @@ Documentation=file:///usr/libexec/mios/mios-computer-use-server
 After=graphical-session.target
 PartOf=graphical-session.target
 ConditionUser=!@system
+# Degrade open: a profile without python3 (core) skips mios-computer-use-server.service, not 203/EXEC.
+ConditionFileIsExecutable=/usr/lib/mios/agents/.venv/bin/python3
 
 [Service]
 Type=simple

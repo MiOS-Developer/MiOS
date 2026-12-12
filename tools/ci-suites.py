@@ -486,6 +486,8 @@ def cmd_check(root: str, ci: dict) -> int:
         viol.append("[ci].suite_timeout_s must be a positive integer -- without it"
                     " one hung suite wedges the whole tier")
 
+    viol.extend(job_timeout_violations(root, ci))
+
     ceiling = ci.get("max_exempt_suites")
     if ceiling is None:
         viol.append("[ci] has no max_exempt_suites -- an absent ceiling is a broken"
@@ -572,6 +574,90 @@ def devcontainer_check(root: str) -> list:
         viol.append(f"[build.images.devcontainer].build_args.MIOS_IMAGE_REF {dev_arg!r} does not name the"
                     f" os target (build.images.os, which carries its tag): a local dev build would not"
                     f" layer on the image it built")
+    return viol
+
+
+WORKFLOW_DIR = ".github/workflows"
+_JOBS = re.compile(r"^jobs:[ \t]*(?:#.*)?$")
+_JOB = re.compile(r"^  ([A-Za-z0-9_-]+):[ \t]*(?:#.*)?$")
+_JOB_KEY = re.compile(r"^    ([A-Za-z0-9_-]+):[ \t]*(.*?)[ \t]*(?:#.*)?$")
+
+
+def workflow_jobs(text: str) -> dict:
+    """{job: {key: value}} for the direct keys of every job under `jobs:`.
+
+    Line-based, so the gate needs no YAML library on the runner: a job is a
+    two-space key under the column-0 `jobs:`, and its own keys sit at four
+    spaces. A step-level `timeout-minutes` (deeper) never counts for the job.
+    """
+    jobs, current, inside = {}, None, False
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line.startswith(" "):
+            inside, current = bool(_JOBS.match(line)), None
+            continue
+        if not inside:
+            continue
+        m = _JOB.match(line)
+        if m:
+            current = jobs.setdefault(m.group(1), {})
+            continue
+        m = _JOB_KEY.match(line)
+        if m and current is not None:
+            current[m.group(1)] = m.group(2).strip("'\"")
+    return jobs
+
+
+def job_timeout_violations(root: str, ci: dict) -> list:
+    """Every workflow job carries timeout-minutes equal to [ci.job_timeout_minutes].
+
+    Without a job-level limit a hung job holds its runner for GitHub's six-hour
+    default. A job that calls a reusable workflow (`uses:`) cannot take the key;
+    the called workflow's own jobs carry it instead.
+    """
+    viol = []
+    table = ci.get("job_timeout_minutes")
+    if not isinstance(table, dict) or not table:
+        return ["[ci.job_timeout_minutes] is missing -- every workflow job needs"
+                " a timeout from the SSOT, not GitHub's 360-minute default"]
+    for job, value in sorted(table.items()):
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            viol.append(f"[ci.job_timeout_minutes].{job} must be a positive integer")
+    smoke = (ci.get("smoke") or {}).get("build_timeout_minutes")
+    if isinstance(smoke, int) and isinstance(table.get("smoke-test"), int) \
+            and table["smoke-test"] <= smoke:
+        viol.append("[ci.job_timeout_minutes].smoke-test must exceed"
+                    f" [ci.smoke].build_timeout_minutes ({smoke}) so the cache"
+                    " store steps still run after the build step stops")
+    seen = set()
+    wdir = os.path.join(root, WORKFLOW_DIR)
+    files = sorted(f for f in os.listdir(wdir) if f.endswith((".yml", ".yaml"))) \
+        if os.path.isdir(wdir) else []
+    for fn in files:
+        wf = f"{WORKFLOW_DIR}/{fn}"
+        jobs = workflow_jobs(Path(wdir, fn).read_text(encoding="utf-8", errors="replace"))
+        if not jobs:
+            viol.append(f"{wf} declares no job the timeout gate can read")
+        for job, keys in sorted(jobs.items()):
+            if "uses" in keys:
+                if "timeout-minutes" in keys:
+                    viol.append(f"{wf} job '{job}' calls a reusable workflow and"
+                                " cannot take timeout-minutes")
+                continue
+            seen.add(job)
+            got = keys.get("timeout-minutes")
+            want = table.get(job)
+            if got is None:
+                viol.append(f"{wf} job '{job}' has no timeout-minutes -- a hung"
+                            " job burns GitHub's 360-minute default")
+            if want is None:
+                viol.append(f"{wf} job '{job}' is not in [ci.job_timeout_minutes]")
+            elif got is not None and got != str(want):
+                viol.append(f"{wf} job '{job}' timeout-minutes {got} differs from"
+                            f" [ci.job_timeout_minutes].{job} = {want}")
+    for job in sorted(set(table) - seen):
+        viol.append(f"[ci.job_timeout_minutes].{job} names no workflow job")
     return viol
 
 

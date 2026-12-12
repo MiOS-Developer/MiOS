@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4505,
-  "total_metadata_entries": 3830,
-  "total_hints": 3822,
-  "total_functions_indexed": 3193,
-  "total_related_links": 8360,
+  "total_files_scanned": 4508,
+  "total_metadata_entries": 3832,
+  "total_hints": 3824,
+  "total_functions_indexed": 3205,
+  "total_related_links": 8365,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -9596,6 +9596,18 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-install-prereqs.py",
+      "hint": "Checks that the installer's target prerequisites never ask for a Rust toolchain on 'bootc' and never run dnf on an image-mode host.",
+      "related": [
+        "installation/mios-install.sh",
+        "tests/test-install-fhs.py"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -21494,6 +21506,30 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_term.py",
+      "hint": "Resumable Portal web terminals ([portal.terminal]): a dropped browser connection (sleep, a network change, a backgrounded tab, an idle timer on the path) parks the signed-in ttyd session instead of ending it, so the page reconnects to the SAME session (and its tmux attach) with no new logon; reattach needs the same Portal identity, the session's unguessable token and the Portal's own sign-in on the new connection. MiOS heartbeat frames (\"9\") flow both ways and are never forwarded to ttyd.",
+      "related": [
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py (portal_term_ws_logic)",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py (render_terminal_html)",
+        "/usr/share/mios/mios.toml [portal.terminal]",
+        "/usr/libexec/mios/mios-ttyd-launch"
+      ],
+      "functions": [
+        "settings",
+        "settings_or_none",
+        "page_config",
+        "identity",
+        "resume_of",
+        "Settings",
+        "TermSession",
+        "Terminals",
+        "serve"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/provider_translate.py",
       "hint": "Pure cross-provider wire-format adapter extracted from server.py (refactor WS R2 leaf wave).",
       "related": [],
@@ -31453,12 +31489,11 @@
     },
     {
       "path": "usr/libexec/mios/mios-ai-firstboot",
-      "hint": "Provisioning script that installs the hermes-agent Python venv and fetches llama.cpp GGUF models, vLLM weights and firstboot-tier images (unless [ai].firstboot_pulls is false), creating a sentinel file to gate retries.",
+      "hint": "Provisioning script that checks the baked hermes-agent Python venv and fetches llama.cpp GGUF models, vLLM weights and firstboot-tier images (unless [ai].firstboot_pulls is false), creating a sentinel file to gate retries.",
       "related": [
         "/usr/share/mios/llamacpp/mios-llm-light.yaml",
         "/usr/lib/mios/agents/.venv",
         "/usr/share/mios/llamacpp/models",
-        "/usr/libexec/mios/72-hermes-agent.sh",
         "/etc/mios/containers/coderun-sandbox",
         "mios-coderun-sandbox",
         "mios-coderun-session",
@@ -36962,7 +36997,10 @@
         "check_seed_rows_secret_free",
         "check_runner",
         "check_ai_firstboot",
-        "TestFirstbootSeedersTwoSided"
+        "check_no_dev_fallbacks",
+        "check_missing_venv",
+        "TestFirstbootSeedersTwoSided",
+        "TestAiFirstbootBakeNotFetch"
       ],
       "doc": null,
       "comment_style": "hash",

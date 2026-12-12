@@ -18,6 +18,8 @@ ConditionPathExists=/usr/lib/mios/agents/.venv/bin/hermes
 ConditionPathExists=/usr/lib/mios/agents/.venv/bin/fastapi
 # Discover runtime packages as the service user, including persistent editable
 # installs. Do not import application code or create its data root in the probe.
+# Degrade open: a profile without python3 (core) skips hermes-dashboard.service, not 203/EXEC.
+ConditionFileIsExecutable=/usr/lib/mios/agents/.venv/bin/python3
 
 [Service]
 Type=simple

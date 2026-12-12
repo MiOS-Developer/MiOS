@@ -1060,6 +1060,11 @@ pub(super) fn worker(root: &Path, p: &Policy, d: &Device, exec: bool) -> Result<
 }
 
 #[cfg(test)]
+pub(super) fn fixture_devices() -> Vec<Device> {
+    tests::fixture().2
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     pub(super) fn fixture() -> (Policy, Geometry, Vec<Device>) {
@@ -1071,7 +1076,7 @@ mod tests {
         p.parallel = 1;
         let layers: Vec<u64> = (0..40)
             .map(|n| {
-                if n < 5 || n >= 35 || n >= 7 && (n - 7) % 3 == 0 {
+                if !(5..35).contains(&n) || n >= 7 && (n - 7) % 3 == 0 {
                     126697472
                 } else {
                     112099328
@@ -1334,9 +1339,4 @@ mod tests {
             serde_json::from_value::<Backend>(json!({"kind":"cpu","plugin":"foreign.so"})).is_err()
         );
     }
-}
-
-#[cfg(test)]
-pub(super) fn fixture_devices() -> Vec<Device> {
-    tests::fixture().2
 }
