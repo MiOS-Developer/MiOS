@@ -10557,6 +10557,8 @@ self_name           = ""                 # this host's label; "" = its tailnet H
 self_kind           = "blade"            # offer list this host takes; a WSL guest seen through its Windows host ([tailscale.status]) takes "guest" by itself
 discover            = true               # add tailnet peers ([tailscale.status]: this node's, or a WSL guest's Windows host's) the session selector lists ([terminal.sessions] node_host_glob)
 guest_suffix        = "-dev"             # a Windows peer also carries its MiOS-DEV guest, labelled "<host><guest_suffix>"; "" = none
+peer_tags           = ["tag:mios-blade", "tag:mios-full", "tag:mios-dev"]   # a discovered peer needs one of these tailnet tags ([tailscale.services].host_tags): cloud/agent nodes are left out; [] = no filter
+skip_offline        = false              # true = a peer the tailnet reports offline at render time gets no connection (the render runs at container start)
 # Host tier: hosts tailnet discovery cannot see (a host with no tailnet view: no tailscale
 # CLI and no Windows host to ask), each a table:
 #   [[guacamole.hosts]]

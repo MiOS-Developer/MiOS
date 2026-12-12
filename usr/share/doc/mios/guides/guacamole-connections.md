@@ -23,6 +23,12 @@ Each mesh host gets one connection per session type its kind offers
 | `windows` | every tailnet peer whose OS is `windows` | `windows`, `windows-admin` |
 | `guest` | the MiOS-DEV WSL guest each Windows peer carries, labelled `<host>-dev` (`guest_suffix`) and reached at that host's tailnet address through its portproxy | `mios`, `gnome`, `tmux-os` |
 
+Only MiOS hosts get connections: a discovered peer must carry one of
+`[guacamole].peer_tags` (by default the MiOS host tags `tag:mios-blade`,
+`tag:mios-full`, `tag:mios-dev`), so cloud and agent nodes on the same tailnet
+are left out and every host renders the same set. `skip_offline = true` also
+leaves out a peer the tailnet reports offline when the render runs.
+
 Peers come from this host's tailnet view (`[tailscale.status]`,
 `tools/native/mios-service-core/src/tailnet.rs`): `tailscale status --json` of its
 own tailscaled, or -- on a WSL guest such as MiOS-DEV, which runs none -- its
