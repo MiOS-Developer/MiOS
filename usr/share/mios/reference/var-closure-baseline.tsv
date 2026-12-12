@@ -40,7 +40,7 @@
 #   FEWER is also a failure: fixing a name must be paid for by tightening this
 #   number in the same commit, which is how a ledger drains instead of settling.
 #
-#!ceiling 396
+#!ceiling 395
 #
 # name	sample location
 MIOS_ADMIT_ENABLE	usr/lib/mios/agent-pipe/server.py:663
@@ -420,7 +420,6 @@ MIOS_VERB_EMBED_URL	usr/lib/mios/agent-pipe/server.py:3482
 MIOS_VERSION_MANIFEST	automation/build.sh:298
 MIOS_VERSION_MANIFEST_FINAL	automation/build.sh:532
 MIOS_VISION_MAX_BYTES	usr/lib/mios/agent-pipe/mios_pipe/routing/vision.py:113
-MIOS_VLLM_BAKE_MODEL	automation/73-model-prep.sh:85
 MIOS_VRAM_BUDGET_MB	usr/lib/mios/agent-pipe/server.py:1222
 MIOS_VRAM_CHECKPOINT	usr/lib/mios/agent-pipe/server.py:1221
 MIOS_VRAM_COLOAD	usr/lib/mios/agent-pipe/server.py:1225
