@@ -13,7 +13,9 @@ param(
     [string]$RenderManifestTo,      # write AppxManifest.xml here and stop (no Windows change)
     [switch]$SetHome,               # after registering: make the package the gaming home (HKCU; HKLM too when elevated)
     [switch]$HomeOnly,              # only re-assert the gaming home (the guard tasks); never lays out or registers
-    [switch]$InstallGuard           # register \MiOS\ tasks that run -HomeOnly at logon (and at startup as SYSTEM when elevated)
+    [switch]$InstallGuard,          # register \MiOS\ tasks that run -HomeOnly at logon (and at startup as SYSTEM when elevated)
+    [switch]$Watch,                 # with -HomeOnly: stay running and re-assert the home within WatchSeconds of any change
+    [int]$WatchSeconds = 5
 )
 
 $ErrorActionPreference = 'Stop'
@@ -36,6 +38,7 @@ $ExitNoDeveloperMode = 3
 # home is written to both and the guard tasks write it again at every logon and startup.
 $GamingConfigKey = 'Software\Microsoft\Windows\CurrentVersion\GamingConfiguration'
 $GuardTaskPath = '\MiOS\'
+$XboxAutostartPattern = '(?i)XboxPcApp|XboxPcTray|Microsoft\.GamingApp'
 $GuardTasks = @{ User = 'MiOS-PortalHome-Guard-User'; System = 'MiOS-PortalHome-Guard-System' }
 
 function Fail([string]$Message, [int]$Code) {
@@ -195,7 +198,8 @@ function Install-Layout($c) {
         [IO.File]::WriteAllText($stamp, $sha)
         Write-Output "compiled $exe"
     }
-    $launch = [ordered]@{ portal_exe = [string]$c.portal_exe; portal_args = @($c.portal_args | ForEach-Object { [string]$_ }); aumid = [string]$c.aumid }
+    $companions = @(@($c.companions) | Where-Object { $_ } | ForEach-Object { [ordered]@{ aumid = [string]$_.aumid; args = [string]$_.args } })
+    $launch = [ordered]@{ portal_exe = [string]$c.portal_exe; portal_args = @($c.portal_args | ForEach-Object { [string]$_ }); aumid = [string]$c.aumid; companions = $companions }
     if (Write-IfChanged (Join-Path $home_ ([IO.Path]::GetFileNameWithoutExtension($exe) + '.json')) ($launch | ConvertTo-Json -Depth 3)) { Write-Output 'wrote the launcher config' }
     $assets = Join-Path $home_ 'Assets'
     Save-Logos $c $assets   # same inputs, same pixels: redrawn every run, so a changed icon or tile colour lands
@@ -229,7 +233,7 @@ function Test-HomeHealthy($c, [bool]$Machine) {
            else { Get-AppxPackage -Name ([string]$c.name) -ErrorAction SilentlyContinue | Select-Object -First 1 }
     return [bool]($pkg -and ([string]$pkg.Status -in @('', 'Ok')) -and $pkg.InstallLocation -and (Test-Path -LiteralPath ([string]$pkg.InstallLocation)))
 }
-function Set-GamingHome($c) {
+function Set-GamingHome($c, [switch]$Quiet) {
     if ($c.PSObject.Properties['set_home'] -and -not [bool]$c.set_home) {
         Write-Output "$ConfigPath does not make $($c.aumid) the gaming home ([windows.xbox.xbox].home_app names another app)"
         return
@@ -252,16 +256,41 @@ function Set-GamingHome($c) {
             Set-ItemProperty -LiteralPath $key -Name StartupToGamingHome -Value 1 -Type DWord
         }
     }
-    if (-not $elevated) { Write-Output 'not elevated: the machine-wide (HKLM) gaming home is left to an administrator run' }
+    if (-not $elevated -and -not $Quiet) { Write-Output 'not elevated: the machine-wide (HKLM) gaming home is left to an administrator run' }
+    Remove-XboxAutostart $c
+}
+# The Xbox app's sign-in autostart (HKCU Run: XboxPcApp / XboxPcTray) opens the Xbox app over the Portal home and has
+# been seen to switch the gaming home back to it. Removed while the Portal is home; each removed value is recorded in
+# %LOCALAPPDATA%\MiOS\state\xbox-autostart-removed.json so it can be put back.
+function Remove-XboxAutostart($c) {
+    if (-not ($c.PSObject.Properties['xbox_autostart_off'] -and [bool]$c.xbox_autostart_off)) { return }
+    if ([Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) { return }
+    $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    $item = Get-ItemProperty -LiteralPath $run -ErrorAction SilentlyContinue
+    if (-not $item) { return }
+    foreach ($p in @($item.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' })) {
+        if ([string]$p.Value -notmatch $XboxAutostartPattern) { continue }
+        $state = Join-Path $env:LOCALAPPDATA 'MiOS\state'
+        New-Item -ItemType Directory -Path $state -Force | Out-Null
+        $log = Join-Path $state 'xbox-autostart-removed.json'
+        $kept = @(); if (Test-Path -LiteralPath $log) { $kept = @(Get-Content -LiteralPath $log -Raw | ConvertFrom-Json) }
+        $kept += [ordered]@{ at = [DateTime]::UtcNow.ToString('o'); key = $run; name = $p.Name; value = [string]$p.Value }
+        [IO.File]::WriteAllText($log, (ConvertTo-Json -InputObject @($kept) -Depth 3), (New-Object Text.UTF8Encoding $false))
+        Remove-ItemProperty -LiteralPath $run -Name $p.Name
+        Write-Output "removed the Xbox app's sign-in autostart HKCU Run\$($p.Name) (recorded in $log)"
+    }
 }
 function Install-HomeGuard($c) {
     $self = $PSCommandPath
     $arg = ('-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -ConfigPath "{1}" -HomeOnly' -f $self, $ConfigPath)
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arg
+    # The user guard stays running for the session (-Watch): Windows and the Xbox app rewrite HKCU minutes after sign-in.
+    $watch = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "$arg -Watch"
+    $forever = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-    Register-ScheduledTask -TaskPath $GuardTaskPath -TaskName $GuardTasks.User -Action $action -Force `
+    Register-ScheduledTask -TaskPath $GuardTaskPath -TaskName $GuardTasks.User -Action $watch -Settings $forever -Force `
         -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $user) -User $user -RunLevel Limited | Out-Null
-    Write-Output "guard task $GuardTaskPath$($GuardTasks.User) (at logon of $user)"
+    Write-Output "guard task $GuardTaskPath$($GuardTasks.User) (at logon of $user, watching for the session)"
     if (Test-Elevated) {
         Register-ScheduledTask -TaskPath $GuardTaskPath -TaskName $GuardTasks.System -Action $action -Force `
             -Trigger (New-ScheduledTaskTrigger -AtStartup) -User 'SYSTEM' -RunLevel Highest | Out-Null
@@ -272,6 +301,10 @@ function Install-HomeGuard($c) {
 $cfg = Read-Config
 if ($HomeOnly) {
     Set-GamingHome $cfg
+    while ($Watch) {
+        Start-Sleep -Seconds ([Math]::Max(1, $WatchSeconds))
+        Set-GamingHome $cfg -Quiet
+    }
     exit 0
 }
 if ($RenderManifestTo) {
