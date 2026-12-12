@@ -488,7 +488,7 @@ SuccessExitStatus = "4"
 NoNewPrivileges = "yes"
 PrivateTmp = "yes"
 ProtectSystem = "strict"
-ReadWritePaths = "/etc"
+ReadWritePaths = "/etc /run/lock"
 ProtectHome = "yes"
 
 [units."mios-owner-password.service".Install]
@@ -6720,7 +6720,8 @@ RS_DOWN = "hypr:movewindow down"
 #   (ignored while their own stick is deflected), BTN_DPAD_* (HAT folded in), LS_*/RS_* (stick directions; RS fires one
 #   flick per deflection), TOGGLE_CHORD (the configured toggle_chord).
 # Not in nav (contract or room owned): BTN_NORTH capture, BTN_TL/TR ShaderGlass, and the global
-#   toggle_chord attach/detach. Select+Start zoom is reserved before profile singles; Start is app pause/options.
+#   toggle_chord attach/detach. Select+Start zoom is reserved before profile singles; Start is cursor mode (a
+#   verified app's own pause/options inside that app).
 #   Console profiles share these gestures when console_actions is set;
 #   a legacy operator profile without that table may still claim them.
 # Namespaces: key: = the mios-vctl-keyboard virtual keyboard, pinned to the "us" layout (the kernel console reads the
@@ -6732,7 +6733,7 @@ RS_DOWN = "hypr:movewindow down"
 #   session (I3). Console profiles use key:, tmux:, native volume/media, mios:graphical-vt, pointer:cursor or "none".
 [keybindings.global.controller.nav]
 enabled = true
-start_options = true               # app-owned menu/options IPC; unsupported shells consume Start
+start_options = true               # a verified app's Start is its pause/options (private IPC); elsewhere Start is the profile's value (pointer:cursor = cursor mode)
 flick_on = 0.6                      # right-stick radial deflection (after stick_deadzone) that fires one flick
 flick_off = 0.3                     # the stick must fall below this before it can flick again
 app_poll_ms = 250                   # recheck the verified foreground executable without blocking input
@@ -6842,7 +6843,7 @@ RS_LEFT = "key:SHIFT+TAB"
 RS_RIGHT = "key:TAB"
 
 [keybindings.global.controller.nav.desktop]
-BTN_START = "none"                 # no generic pause/options key is safe for an unknown foreground app
+BTN_START = "pointer:cursor"       # cursor mode: the right stick is the pointer, RT/LT click; no unknown app gets a pause key
 BTN_SOUTH = ["key:ENTER", "key:SHIFT+ENTER"]
 BTN_EAST = ["key:ESC", "key:ALT+LEFT"]
 BTN_WEST = ["key:TAB", "key:SHIFT+TAB"]
@@ -6905,10 +6906,10 @@ BTN_SELECT = ["tmux:key w", "tmux:keymap"]
 BTN_MODE = "tmux:menu"
 
 # A bare VT (a shell, the session selector or any TUI): operator decision C-18. Sticks and d-pad = arrows, South =
-# Enter, East = Esc (hold Ctrl+C), West = Tab / BTab, triggers = PageUp / PageDown; unknown-app Start is consumed.
+# Enter, East = Esc (hold Ctrl+C), West = Tab / BTab, triggers = PageUp / PageDown; Start = cursor mode (the console pointer).
 # Capture needs a verified native pane; a bare VT never invents one. Linux >= 5.9 has no console scrollback.
 [keybindings.global.controller.nav.console_plain]
-BTN_START = "none"
+BTN_START = "pointer:cursor"         # cursor mode: the sticks drive the console pointer (gpm), RT/LT click
 BTN_SOUTH = "key:ENTER"
 BTN_EAST = ["key:ESC", "key:CTRL+c"]
 BTN_WEST = ["key:TAB", "key:SHIFT+TAB"]
