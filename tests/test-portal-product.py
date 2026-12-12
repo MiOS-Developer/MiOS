@@ -2439,5 +2439,207 @@ class TestStage(Case):
         self.assertOk(self.root.run(tool, "check-import", "--project", proj))
 
 
+SHEET_NODE = r"""
+const fs=require('fs'),vm=require('vm');
+const text=fs.readFileSync(process.argv[1],'utf8');
+const ctx={};
+vm.createContext(ctx);
+vm.runInContext(text.slice(text.indexOf('\nconst miosPanelOptions = ')).match(/^[\s\S]*?\n\};?\n/)[0],ctx);
+const from=text.indexOf('\nconst miosGlassTheme = '),to=text.indexOf('\nfunction ensureMiOSChatProvider(');
+process.stdout.write(vm.runInContext(text.slice(from,to)+'\nmiosPanelSheet();',ctx));
+"""
+
+# Firefox 162.0's own fullscreen rules, verbatim (FIREFOX_162_0_RELEASE,
+# browser/themes/shared/tabbrowser/fullscreen-and-pointerlock.css lines 5-22; unchanged on 163 beta and 164 main).
+# Browser fullscreen sets [inFullscreen], sizemode="fullscreen" and, once the toolbox has slid away,
+# [fullscreenNavToolboxHidden]; a page in DOM fullscreen also sets [inDOMFullscreen].
+FIREFOX_FULLSCREEN_CSS = """
+:root[inDOMFullscreen] #navigator-toolbox,
+:root[inDOMFullscreen] #fullscr-toggler,
+:root[inDOMFullscreen] #sidebar-container,
+:root[fullscreenNavToolboxHidden] #sidebar-launcher-splitter,
+:root[inDOMFullscreen] #sidebar-box,
+:root[inDOMFullscreen] #sidebar-splitter,
+:root[inFullscreen]:not([macOSNativeFullscreen]) toolbar:not([fullscreentoolbar="true"]) {
+  visibility: collapse;
+}
+:root[fullscreenNavToolboxHidden]:not([inDOMFullscreen]) #sidebar-container {
+  content-visibility: hidden;
+  flex-basis: 0;
+  min-width: 0;
+}
+"""
+
+# A Firefox-like window of 1280 x 800: the tab panel ([mios-side="left"] = #sidebar-container, sidebar-main and the
+# vertical tabs in it) and its ground, the page under them (its own sidebar: Pinned, Open WebUI, Overview).
+FULLSCREEN_DOM = """<!DOCTYPE html><html><head><style>
+html, body { margin: 0; width: 1280px; height: 800px; font: 15px sans-serif; color: #eee; }
+.page { position: absolute; inset: 0; background: linear-gradient(90deg, #3a6 0 260px, #fff 260px); }
+.page nav { width: 260px; padding: 20px; box-sizing: border-box; line-height: 32px; color: #012; font-weight: bold; }
+.tabbrowser-tab { height: 28px; line-height: 28px; padding: 0 8px; background: #f80; color: #000; }
+</style></head><body><div id="browser">
+<div class="mios-ground left"></div><div class="mios-ground left around"></div>
+<div id="tabbrowser-tabbox"><div class="page"><nav>Pinned<br>Open WebUI<br>Overview<br>Models<br>Settings</nav></div></div>
+<div id="sidebar-container" mios-side="left"><sidebar-main><div id="vertical-tabs">
+<div class="tabbrowser-tab" id="mios-tab-probe">MiOS Portal</div><div class="tabbrowser-tab">Open WebUI</div>
+</div></sidebar-main></div></div></body></html>"""
+
+# Window states: the root's attributes as Firefox and draw() set them. "over" floats over the page, "beside" is pinned.
+FULLSCREEN_STATES = {
+    "maximized-shown": {"sizemode": "maximized", "mios-left": "over"},
+    "fullscreen-shown": {"sizemode": "fullscreen", "inFullscreen": "true", "fullscreenNavToolboxHidden": "", "mios-left": "over"},
+    "fullscreen-revealed": {"sizemode": "fullscreen", "inFullscreen": "true", "mios-left": "over"},
+    "fullscreen-hidden": {"sizemode": "fullscreen", "inFullscreen": "true", "fullscreenNavToolboxHidden": ""},
+    "fullscreen-pinned": {"sizemode": "fullscreen", "inFullscreen": "true", "fullscreenNavToolboxHidden": "", "mios-left": "beside"},
+    "maximized-pinned": {"sizemode": "maximized", "mios-left": "beside"},
+    "dom-fullscreen": {"sizemode": "fullscreen", "inFullscreen": "true", "inDOMFullscreen": "true",
+                       "fullscreenNavToolboxHidden": "", "mios-left": "over"},
+}
+
+FULLSCREEN_PROBE_JS = """([attrs]) => {
+  const root = document.documentElement;
+  for (const [k, v] of Object.entries(attrs)) root.setAttribute(k, v);
+  const shown = 'mios-left' in attrs, beside = attrs['mios-left'] === 'beside';
+  // What draw() gives a 300 px panel 100 px below the top, 8 px from the edge, hidden 316 px away.
+  root.style.setProperty('--mios-left-inset', beside ? '108px 980px 108px 16px' : '100px 972px 100px 8px');
+  root.style.setProperty('--mios-left-ground', '100px 972px 100px 8px');
+  root.style.setProperty('--mios-left-away', shown ? 'none' : '-316px 0px');
+  root.style.setProperty('--mios-page-inset', beside ? '0px 0px 0px 300px' : '0px 0px 0px 0px');
+}"""
+
+# Read once the panel's transitions ([desktop.portal.gecko.layout] panel transition) have run out.
+FULLSCREEN_MEASURE_JS = """() => {
+  const panel = document.getElementById('sidebar-container');
+  const tab = document.getElementById('mios-tab-probe');
+  const ground = document.querySelector('.mios-ground.left:not(.around)');
+  const r = panel.getBoundingClientRect(), t = tab.getBoundingClientRect();
+  const page = document.getElementById('tabbrowser-tabbox').getBoundingClientRect();
+  const hit = document.elementFromPoint(t.left + t.width / 2, t.top + t.height / 2);
+  const cs = getComputedStyle(panel);
+  return {
+    panelDisplay: cs.display, panelVisibility: cs.visibility, contentVisibility: cs.contentVisibility,
+    panelRight: r.right, groundDisplay: getComputedStyle(ground).display,
+    tabVisible: tab.checkVisibility({ visibilityProperty: true }), tabHit: hit === tab,
+    pageLeft: page.left, pageWidth: page.width,
+  };
+}"""
+
+
+def find_chromium():
+    """The Playwright Chromium to launch: its own, else one in $PLAYWRIGHT_BROWSERS_PATH; None where there is none."""
+    import glob
+    base = os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or os.path.expanduser("~/.cache/ms-playwright")
+    for pattern in ("chromium-*/chrome-linux64/chrome", "chromium-*/chrome-linux/chrome"):
+        found = sorted(glob.glob(os.path.join(base, pattern)))
+        if found:
+            return found[-1]
+    return None
+
+
+class TestBrowserFullscreenPanels(Case):
+    """In browser fullscreen a panel behaves as in a normal window: Firefox 162 skips #sidebar-container's subtree once
+    the toolbox has slid away, which left the tab panel's glass over the page with no tabs in it. DOM fullscreen (a
+    video) still hides every panel and ground."""
+
+    def sheet(self):
+        self.assertOk(self.root.render("portal-autoconfig"))
+        proc = subprocess.run(["node", "-e", SHEET_NODE, self.root.p(f"{TREE}/install/mios-autoconfig.cfg")],
+                              capture_output=True, text=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc.stdout
+
+    RULE = "[mios-side] { content-visibility: visible !important; }"
+
+    def has_rule(self, sheet):
+        return re.search(r"(?m)^\s*" + re.escape(self.RULE) + r"$", sheet) is not None
+
+    def test_a_panel_draws_its_contents_in_every_window_state(self):
+        sheet = self.sheet()
+        # Unscoped and important: a user sheet beats Firefox's author rule only with !important.
+        self.assertTrue(self.has_rule(sheet))
+        self.assertNotRegex(re.sub(r"/\*.*?\*/", "", sheet, flags=re.S), r"content-visibility:\s*(hidden|auto)")
+        # DOM fullscreen still hides every panel and ground, and the page has the whole screen there.
+        self.assertRegex(sheet, r":root\[inDOMFullscreen\] :is\(\[mios-side\], \.mios-ground\) \{\s*display: none !important;")
+        self.assertIn(":root[inDOMFullscreen] #tabbrowser-tabbox { inset: 0 !important; }", sheet)
+
+    def test_negative_a_sheet_without_the_rule_or_with_it_unimportant_fails(self):
+        tmpl = "usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl"
+        for mutant in ("[mios-side] { content-visibility: visible; }", "[mios-side] { }",
+                       ":root:not([inFullscreen]) [mios-side] { content-visibility: visible !important; }"):
+            with self.subTest(mutant=mutant):
+                original = self.root.read(tmpl)
+                self.root.edit(tmpl, self.RULE, mutant)
+                self.assertFalse(self.has_rule(self.sheet()))
+                self.root.write(tmpl, original)
+
+    def cascade(self, sheet):
+        """Every FULLSCREEN_STATES state of the mocked window in Chromium, Firefox's rules first and the panel sheet
+        over them: {state: probe}. Shots go to $MIOS_PORTAL_SHOTS/<state>.png when it is set."""
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest("playwright is not installed")
+        shots = os.environ.get("MIOS_PORTAL_SHOTS")
+        settle = 2 * int(re.search(r"(\d+)ms ease", sheet).group(1)) + 100
+        out = {}
+        with sync_playwright() as pw:
+            try:
+                browser = pw.chromium.launch()
+            except Exception:
+                exe = find_chromium()
+                if not exe:
+                    self.skipTest("no Playwright Chromium")
+                browser = pw.chromium.launch(executable_path=exe)
+            try:
+                for state, attrs in FULLSCREEN_STATES.items():
+                    page = browser.new_page(viewport={"width": 1280, "height": 800})
+                    page.set_content(FULLSCREEN_DOM)
+                    page.add_style_tag(content=FIREFOX_FULLSCREEN_CSS)
+                    page.add_style_tag(content=sheet)
+                    page.evaluate(FULLSCREEN_PROBE_JS, [attrs])
+                    page.wait_for_timeout(settle)
+                    out[state] = page.evaluate(FULLSCREEN_MEASURE_JS)
+                    if shots:
+                        page.screenshot(path=os.path.join(shots, state + ".png"))
+                    page.close()
+            finally:
+                browser.close()
+        return out
+
+    def test_in_fullscreen_a_shown_panel_shows_its_tabs_and_a_hidden_one_is_away(self):
+        got = self.cascade(self.sheet())
+        for state in ("maximized-shown", "fullscreen-shown", "fullscreen-revealed", "fullscreen-pinned", "maximized-pinned"):
+            with self.subTest(state=state):
+                self.assertEqual(got[state]["contentVisibility"], "visible", got[state])
+                self.assertEqual(got[state]["panelVisibility"], "visible", got[state])
+                self.assertTrue(got[state]["tabVisible"], got[state])
+                self.assertTrue(got[state]["tabHit"], got[state])
+        # Hidden: no glass left over the page, the panel lies beyond the window's edge.
+        hidden = got["fullscreen-hidden"]
+        self.assertEqual(hidden["panelVisibility"], "hidden", hidden)
+        self.assertLessEqual(hidden["panelRight"], 0, hidden)
+        # The page makes the same room for a pinned panel in fullscreen as in a maximized window.
+        self.assertEqual(got["fullscreen-pinned"]["pageLeft"], got["maximized-pinned"]["pageLeft"])
+        self.assertEqual(got["fullscreen-pinned"]["pageLeft"], 300)
+        self.assertEqual(got["fullscreen-shown"]["pageLeft"], 0)
+        # DOM fullscreen: no panel, no ground, the page has the whole screen.
+        dom = got["dom-fullscreen"]
+        self.assertEqual((dom["panelDisplay"], dom["groundDisplay"], dom["pageLeft"], dom["pageWidth"]),
+                         ("none", "none", 0, 1280), dom)
+
+    def test_negative_without_the_rule_fullscreen_leaves_empty_glass_over_the_page(self):
+        # The fixture reproduces the bug: the same sheet less the rule draws the glass and skips the tabs.
+        sheet = self.sheet()
+        self.assertTrue(self.has_rule(sheet))
+        got = self.cascade(sheet.replace(self.RULE, ""))
+        bug = got["fullscreen-shown"]
+        self.assertEqual((bug["panelVisibility"], bug["contentVisibility"], bug["tabVisible"], bug["tabHit"]),
+                         ("visible", "hidden", False, False), bug)
+        self.assertGreater(bug["panelRight"], 0, bug)
+        # A normal window and a revealed toolbox were never affected.
+        self.assertTrue(got["maximized-shown"]["tabVisible"])
+        self.assertTrue(got["fullscreen-revealed"]["tabVisible"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

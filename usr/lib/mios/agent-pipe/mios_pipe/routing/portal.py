@@ -22,7 +22,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 import mios_credentials
 from mios_jsonsalvage import loads_lenient as _loads_lenient
 from mios_pipe.kernel.config import PROBE_VERIFY_TLS as _PROBE_VERIFY_TLS
-from mios_pipe.routing import portal_proxy
+from mios_pipe.routing import portal_proxy, portal_term
 
 log = logging.getLogger("mios-agent-pipe")
 
@@ -151,6 +151,9 @@ def _login_required(request: Any) -> bool:
 
 def _cookie_ok(conn: Any) -> bool:      # mios_signed_in: auth.TailnetSignIn has signed this request in
     return bool((getattr(conn, "scope", None) or {}).get("mios_signed_in")) or _portal_token_ok(conn.cookies.get(PORTAL_COOKIE))
+
+def _portal_term_settings() -> Optional["portal_term.Settings"]:
+    return portal_term.settings_or_none(_PORTAL_TOML)
 
 def _portal_authed(request: Request) -> bool:
     if not _login_required(request) or _cookie_ok(request):
@@ -470,10 +473,17 @@ async def portal_term_ws_logic(ws: WebSocket, port: int):
                     if s.get("kind") == "terminal"}:
         await ws.close(code=1008)
         return
+
+    def connect():
+        return websockets.unix_connect(_terminal_socket(port), "ws://localhost/ws", subprotocols=["tty"],
+                                       max_size=None, open_timeout=10)
+    # ?resume= asks for a resumable terminal (portal_term); a reattach also needs this connection's Portal identity.
+    resume = portal_term.resume_of(ws)
+    if resume is not None and (term_settings := _portal_term_settings()) is not None:
+        return await portal_term.serve(ws, port, portal_term.identity(ws, PORTAL_COOKIE, _portal_token_ok), resume, connect, term_settings)
     await ws.accept(subprotocol="tty")
     try:
-        upstream = await websockets.unix_connect(_terminal_socket(port), "ws://localhost/ws", subprotocols=["tty"],
-                                                 max_size=None, open_timeout=10)
+        upstream = await connect()
     except Exception as e:
         log.warning("portal term proxy: terminal :%s connect failed -- %s", port, e)
         try:
@@ -673,7 +683,8 @@ async def portal_terminal_page(port: int, request: Request):
         font = portal_glass.style_tokens(portal_home._merged()).get("terminal_font_px", 0)
     except Exception:  # noqa: BLE001 -- xterm's own size
         font = 0
-    return HTMLResponse(portal_proxy.render_terminal_html(port, svc["name"], palette, _portal_glass_head(), font),
+    keepalive = portal_term.page_config(_portal_term_settings())
+    return HTMLResponse(portal_proxy.render_terminal_html(port, svc["name"], palette, _portal_glass_head(), font, keepalive),
                         headers={"Cache-Control": "no-store, must-revalidate"})
 
 @portal_router.get("/portal/search")
