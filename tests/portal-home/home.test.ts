@@ -956,3 +956,37 @@ test("negative: no plain space splits a memory figure from its unit, and figures
   assert.doesNotMatch(html, /\d GB/);
   assert.doesNotMatch(rule(meshCss(STYLE), ".mh-fig{"), /anywhere/);
 });
+
+test("positive: this machine's Usage card keeps its memory size and unit together", () => {
+  const f = facts();
+  f.probes.host.mem_used_pct = 40;
+  f.probes.host.mem_total_gb = 93.9;
+  assert.match(renderOverview(buildView(f)), /40% of 93\.9 GB/);
+});
+
+test("negative: no plain space splits the Usage card's memory size from its unit", () => {
+  const f = facts();
+  f.probes.host.mem_used_pct = 40;
+  f.probes.host.mem_total_gb = 93.9;
+  assert.doesNotMatch(renderOverview(buildView(f)), /93\.9 GB/);
+});
+
+test("positive: every history the page keeps is cut by keepOf([portal.home].mesh_limits[1]))", () => {
+  const app = readFileSync(join(ROOT, "usr/lib/mios/ts/portal/app.ts"), "utf8");
+  const cuts = app.match(/\.slice\(-[^)]*\)?\)/g) || [];
+  assert.ok(cuts.length >= 2, "the page's own and the mesh's history: " + cuts);
+  for (const c of cuts) assert.match(c, /^\.slice\(-(keep|keepOf\(s\.facts\.ssot\.home\.history_samples\))\)$/, c);
+  const calls = app.match(/nextLive\([^;]*\);/g) || [];
+  assert.equal(calls.filter((c) => !/, null, now\);$/.test(c)).length, 2, "an answer and this machine's own figures");
+  for (const call of calls) {
+    if (!/, null, now\);$/.test(call)) assert.match(call, /, (keep|keepOf\([^)]*\))\);$/, "an answer keeps the SSOT's history: " + call);
+  }
+});
+
+test("negative: no literal sample cap is left in the page or the Overview", () => {
+  for (const f of ["app.ts", "mesh.ts"]) {
+    const src = readFileSync(join(ROOT, "usr/lib/mios/ts/portal", f), "utf8");
+    assert.doesNotMatch(src, /\.slice\(-\d/, f);
+    assert.doesNotMatch(src, /SAMPLES_MAX/, f);
+  }
+});
