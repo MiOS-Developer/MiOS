@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4509,
-  "total_metadata_entries": 3833,
-  "total_hints": 3825,
+  "total_files_scanned": 4512,
+  "total_metadata_entries": 3836,
+  "total_hints": 3828,
   "total_functions_indexed": 3205,
-  "total_related_links": 8368,
+  "total_related_links": 8383,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -865,6 +865,21 @@
       "path": "Containerfile.hummingbird",
       "hint": "Agent-pipe container inheriting the mandatory native MiOS tmux/MCP interface.",
       "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "Containerfile.ps5",
+      "hint": "MiOS-PS5 variant: layers the PS5 kernel (bootc-ready RPMs from [ps5].kernel_image), a busybox+kexec stage-1 initramfs and the stock-loader boot units over the locally built MiOS image, so the core pipeline stays untouched.",
+      "related": [
+        "Containerfile",
+        "usr/libexec/mios/ps5/mios-ps5",
+        "usr/share/mios/mios.toml",
+        "usr/share/doc/mios/ps5.md",
+        "Justfile"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -36134,6 +36149,21 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/ps5/mios-ps5",
+      "hint": "MiOS-PS5 tool: builds the PS5 layer of the image (kernel swap, stage-1, units, kargs), writes the USB stick the stock PS5 loader reads, partitions and installs the M.2 SSD with bootc, and stages Wi-Fi/tailnet enrollment onto a target root. Reads SSOT [ps5].",
+      "related": [
+        "Containerfile.ps5",
+        "usr/share/mios/mios.toml",
+        "usr/share/doc/mios/ps5.md",
+        "/usr/libexec/mios/mios-toml-get",
+        "/usr/libexec/mios/mios-tailscale-sync"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/ps5.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/rag/memory-compact.py",
       "hint": "Cross-turn episodic memory compaction into hierarchical semantic trees.",
       "related": [
@@ -43158,6 +43188,21 @@
         "tests/test-owui-preload-context.py",
         "tests/fixtures/owui/preload-context-contract.py",
         ".devloop/handoff/mios-owui-preload-context.json"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/doc/mios/ps5.md",
+      "hint": "Operator guide for MiOS-PS5: building the PS5 variant over the local MiOS image, writing the USB stick the stock ps5-linux-loader boots (stage-1 kexec into bootc's BLS entry), partitioning and installing the M.2 SSD, and joining a Windows Mobile Hotspot and the tailnet.",
+      "related": [
+        "Containerfile.ps5",
+        "usr/libexec/mios/ps5/mios-ps5",
+        "usr/share/mios/mios.toml",
+        "Justfile",
+        "usr/libexec/mios/mios-tailscale-sync"
       ],
       "functions": [],
       "doc": null,
