@@ -265,6 +265,52 @@ class SsotAndSource(unittest.TestCase):
         self.assertLess(probe, stock, "the stock picker is the fallback, after the probe")
         self.assertIn('exec "$MIOSD" shaderglass pick "$@"', p)
 
+    def test_a_failure_notice_never_holds_the_key_for_the_bus_timeout(self) -> None:
+        """Live: LB/RB ran the glue, miosd failed, and notify-send waited out D-Bus' 25 s ("Failed to show
+        notification: Timeout was reached") while the key's action hung. The notice waits notify_timeout_s; the
+        error stays on stderr and the exit status is miosd's."""
+        wait = self.sg["notify_timeout_s"]
+        self.assertTrue(isinstance(wait, (int, float)) and 0 < wait <= 5, wait)
+        glue = os.path.join(ROOT, self.sg["binary"].lstrip("/"))
+        with tempfile.TemporaryDirectory() as t:
+            bindir, log = os.path.join(t, "bin"), os.path.join(t, "notified")
+            os.makedirs(bindir)
+            scripts = {"miosd": '#!/bin/bash\n[[ "$*" == "shaderglass --help" ]] && exit 0\n'
+                                'echo "[miosd] shaderglass: ShaderGlass is not installed" >&2\nexit 3\n',
+                       "notify-send": f'#!/bin/bash\nprintf "%s|" "$@" >> {log}\n[[ -e {t}/hang ]] && exec sleep 60\nexit 0\n'}
+            for name, body in scripts.items():
+                with open(os.path.join(bindir, name), "w", encoding="utf-8") as f:
+                    f.write(body)
+                os.chmod(os.path.join(bindir, name), 0o755)
+            env = {k: v for k, v in os.environ.items() if k not in ("HYPRLAND_INSTANCE_SIGNATURE", "MIOS_TOML")}
+            env.update(PATH=f"{bindir}:{env.get('PATH', '/usr/bin:/bin')}", HOME=t, XDG_RUNTIME_DIR=t, MIOS_TOML_ROOT=ROOT,
+                       MIOS_VENDOR_TOML=SSOT, MIOS_HOST_TOML=os.path.join(t, "none"), MIOS_USER_TOML=os.path.join(t, "none"))
+            body = (f"source {glue}\nMIOSD={bindir}/miosd\nTOML_GET={os.path.join(ROOT, 'usr/libexec/mios/mios-toml-get')}\n"
+                    "hypr3d_is_active() { return 1; }\nensure_hyprland_env() { :; }\nmain \"$@\"\n")
+
+            def press() -> tuple[int, str, float]:
+                start = time.monotonic()
+                p = subprocess.Popen(["bash", "-c", body, "glue", "cycle"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.PIPE, text=True, env=env, start_new_session=True)
+                try:
+                    _, err = p.communicate(timeout=wait + 8)
+                except subprocess.TimeoutExpired:
+                    os.killpg(p.pid, 9)
+                    p.communicate()
+                    self.fail(f"the key's action was still held after {wait + 8}s")
+                return p.returncode, err, time.monotonic() - start
+
+            # A server that answers: the notice is shown.
+            rc, err, _ = press()
+            self.assertEqual(rc, 3, err)
+            self.assertIn("ShaderGlass is not installed", read(log))
+            # One that never answers: the action ends within notify_timeout_s, the error still logged.
+            open(os.path.join(t, "hang"), "w").close()
+            rc, err, took = press()
+            self.assertEqual(rc, 3, err)
+            self.assertIn("ShaderGlass is not installed", err)
+            self.assertLess(took, wait + 4, err)
+
     def test_release_tree_is_never_tracked(self) -> None:
         if not os.path.isdir(os.path.join(ROOT, ".git")):
             self.skipTest("not a git work tree")

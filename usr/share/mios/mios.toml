@@ -13358,6 +13358,7 @@ app_id = "org.mios.ShaderGlass"    # supervisor unit app-mios-<app_id>@overlay.s
 memory_max = "4G"                  # MemoryMax of that unit (every pane, Wine and wineserver together)
 idle_exit_s = 30                   # the supervisor stops this long after its last pane closes
 map_timeout_s = 60                 # a pane window that does not map within this is given up (its process is stopped)
+notify_timeout_s = 2               # the glue's failure notice waits this long for org.freedesktop.Notifications (an unanswered bus would hold the key's action for D-Bus' 25 s); the error is logged either way
 # Keybinds, projected by mios-gen render-hyprland as hl.bind(key, exec "<binary> <args>"); labels feed the Super+Escape map.
 bindings = [
   { key = "SUPER + G", args = "toggle", label = "ShaderGlass: overlay on the active window on/off" },

@@ -198,6 +198,10 @@ than its target, or a target resized by one pixel, was then treated as
   after the static ones and its `tile` would otherwise override the pane's float
   and pin. Should a pane still map tiled, the supervisor floats and pins it, at
   most three times (paced by `follow.settle_ms`) until it reports both.
+* A key's failure becomes a desktop notification that waits at most
+  `notify_timeout_s` (2 s) for the notification server; the error is in the
+  journal either way, and a server that never answers no longer holds the key
+  for D-Bus' 25 s ("Failed to show notification: Timeout was reached").
 * Profiles are per window class, not per window: two windows of one app share
   their shader.
 * `state.persist = false` turns saving and restoring off. Every pane then starts
