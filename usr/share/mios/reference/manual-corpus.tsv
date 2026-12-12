@@ -11899,6 +11899,7 @@ tests/test-hypr3d-crt.py	368	368	1	14	64c11ad8dbb7	STAY	local-scoped		0				0
 tests/test-hypr3d-crt.py	377	377	1	11	16c114421ace	STAY	local-scoped		0				0
 tests/test-hypr3d-crt.py	390	392	3	32	734b3e07b49f	STAY	midsize-why		0				0
 tests/test-hypr3d-dock-capture.py	1	4	4	32	dbe8336c15c9	STAY	ai-header		0				0
+tests/test-hypr3d-dock-capture.py	32	32	1	17	b1de87c29918	STAY	local-scoped		0				0
 tests/test-hypr3d-edge-quality.py	1	30	30	403	711aec7b3e73	MIGRATE_HEADER	overlong-hint		0				0
 tests/test-hypr3d-edge-quality.py	31	31	1	15	a2506be897a4	STAY	local-scoped		0				0
 tests/test-hypr3d-edge-quality.py	54	54	1	9	a13cae51715a	STAY	inline-scoped		0				0
@@ -11958,6 +11959,12 @@ tests/test-hypr3d-enter-morph-scale.py	43	44	2	25	5abd05ca5b37	STAY	local-scoped
 tests/test-hypr3d-enter-morph-scale.py	51	51	1	4	958829e20100	STAY	inline-scoped		0				0
 tests/test-hypr3d-enter-morph-scale.py	54	54	1	2	cbf0da972f17	STAY	inline-scoped		0				0
 tests/test-hypr3d-enter-morph-scale.py	57	57	1	9	64fb9cd3cba6	STAY	inline-scoped		0				0
+tests/test-hypr3d-glass-snapshot-scope.py	1	4	4	52	b89bcad58bfe	STAY	ai-header		0				0
+tests/test-hypr3d-glass-snapshot-scope.py	5	7	3	53	55b3933a76de	MIGRATE	midsize-narrative		0				0
+tests/test-hypr3d-glass-snapshot-scope.py	20	20	1	15	70b0c9eb0023	STAY	local-scoped		0				0
+tests/test-hypr3d-glass-snapshot-scope.py	36	36	1	9	bf3f83645d52	STAY	local-scoped		0				0
+tests/test-hypr3d-glass-snapshot-scope.py	54	54	1	7	30569cba4da8	STAY	local-scoped		0				0
+tests/test-hypr3d-glass-snapshot-scope.py	67	67	1	7	923d37d15fce	STAY	local-scoped		0				0
 tests/test-hypr3d-input-transitions-live.py	1	5	5	147	1428226c5976	MIGRATE_HEADER	overlong-hint		0				0
 tests/test-hypr3d-input-transitions-live.py	9	10	2	26	0e066c0ee9a3	STAY	midsize-why		0				0
 tests/test-hypr3d-input-transitions-live.py	23	23	1	7	78647808e74e	STAY	inline-scoped		0				0
@@ -11984,9 +11991,9 @@ tests/test-hypr3d-input-transitions-live.py	376	376	1	9	c5e5f620a8d6	STAY	local-
 tests/test-hypr3d-input-transitions.py	1	6	6	107	58abac0c470b	MIGRATE_HEADER	overlong-hint		0				0
 tests/test-hypr3d-input-transitions.py	19	19	1	11	59c13723e1a2	STAY	inline-scoped		0				0
 tests/test-hypr3d-input-transitions.py	43	43	1	15	26242ac40c75	STAY	local-scoped		0				0
-tests/test-hypr3d-input-transitions.py	87	87	1	12	5ba1936fcbc6	STAY	local-scoped		0				0
-tests/test-hypr3d-input-transitions.py	130	130	1	13	85ffdf93b870	STAY	local-scoped		0				0
-tests/test-hypr3d-input-transitions.py	145	145	1	14	868bc219c189	STAY	inline-scoped		0				0
+tests/test-hypr3d-input-transitions.py	89	89	1	12	5ba1936fcbc6	STAY	local-scoped		0				0
+tests/test-hypr3d-input-transitions.py	132	132	1	13	85ffdf93b870	STAY	local-scoped		0				0
+tests/test-hypr3d-input-transitions.py	147	147	1	14	868bc219c189	STAY	inline-scoped		0				0
 tests/test-hypr3d-quality.py	1	24	24	317	ade000e11ec3	MIGRATE_HEADER	overlong-hint		0				0
 tests/test-hypr3d-quality.py	25	25	1	6	9801424e91ad	STAY	local-scoped		0				0
 tests/test-hypr3d-quality.py	49	49	1	10	f66c01d8b6fc	STAY	inline-scoped		0				0

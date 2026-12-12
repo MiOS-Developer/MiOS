@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4447,
-  "total_metadata_entries": 3777,
-  "total_hints": 3769,
-  "total_functions_indexed": 3026,
-  "total_related_links": 8084,
+  "total_files_scanned": 4449,
+  "total_metadata_entries": 3778,
+  "total_hints": 3770,
+  "total_functions_indexed": 3031,
+  "total_related_links": 8087,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -9037,6 +9037,25 @@
         "tests/test-hyprbars-overlay.py"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-hypr3d-glass-snapshot-scope.py",
+      "hint": "Gate for the Hypr3D room glass fix: hyprglass must leave its pane, edge pass and shaped glass out of a window snapshot Hypr3D takes (a scope Hypr3D opens around every capture), and keep them in Hyprland's own snapshots.",
+      "related": [
+        "usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch",
+        "usr/share/mios/hyprland/patches/hyprglass-mios-glass.patch",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [
+        "added",
+        "hunk",
+        "ScopeExport",
+        "ScopeUse",
+        "Ssot"
+      ],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
