@@ -316,9 +316,16 @@ async def proxy_http(
     target = f"{scheme}://127.0.0.1:{int(port)}{norm_path}" + (f"?{qs}" if qs else "")
     fwd_headers = {}
     cookie_parts = []
+    # A page is rewritten here (_rewrite_html), so the app's own validators do not describe what the browser holds: a
+    # browser revalidating a page it got before a rewrite fix would get 304 and keep the broken copy (Guacamole's white
+    # page with its files asked at the proxy root). Pages are always fetched whole; files keep their caching.
+    page = request.headers.get("sec-fetch-dest", "") in ("document", "iframe", "frame") or \
+        "text/html" in request.headers.get("accept", "")
     for k, v in request.headers.items():
         kl = k.lower()
         if kl in _HOP_BY_HOP or kl in {"host", "origin", "content-length", "accept-encoding"}:
+            continue
+        if page and kl in {"if-none-match", "if-modified-since"}:
             continue
         if kl == "cookie":
             stripped = _strip_portal_cookie(v)
@@ -358,9 +365,13 @@ async def proxy_http(
 
     ctype = up.headers.get("content-type", "")
     content = up.content
-    if "text/html" in ctype.lower():
+    html_page = "text/html" in ctype.lower()
+    if html_page:
         rewritten = _rewrite_html(content.decode("utf-8", "replace"), int(port), norm_path)
         content = rewritten.encode("utf-8")
+        # The rewritten page is not the app's bytes: never let the browser revalidate it against the app's validators.
+        out_headers = [(k, v) for k, v in out_headers if k.lower() not in {"etag", "last-modified", "cache-control", "expires"}]
+        out_headers.append(("Cache-Control", "no-cache"))
     resp = Response(content=content, status_code=up.status_code, media_type=ctype.split(";")[0].strip() or None)
     for k, v in out_headers:
         if k.lower() == "content-type":

@@ -147,6 +147,68 @@ class TestProxyBase(unittest.TestCase):
         self.assertIn('<base href="/portal/proxy/8220/a%20b">', out)
 
 
+class TestProxyRevalidation(unittest.TestCase):
+    """A page the proxy rewrote is not the app's bytes: a browser holding a copy from before a rewrite fix must not
+    revalidate it into a 304 and keep it (the iPhone's second white Guacamole page). Files keep their caching."""
+
+    def _proxy(self, headers, up_status=200, up_type="text/html", up_headers=None):
+        import asyncio
+        import types
+        seen = {}
+
+        class Client:
+            def __init__(self, **kw):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+            async def request(self, method, target, headers=None, content=b""):
+                seen["headers"] = {k.lower(): v for k, v in (headers or {}).items()}
+                h = {"content-type": up_type, **(up_headers or {})} if up_type else dict(up_headers or {})
+                body = b"<html><head></head><body></body></html>" if up_type == "text/html" else b"x"
+                return types.SimpleNamespace(status_code=up_status, content=body if up_status == 200 else b"",
+                                             headers=httpx_headers(h))
+
+        import httpx
+
+        def httpx_headers(h):
+            return httpx.Headers(h)
+
+        class Req:
+            def __init__(self, h):
+                self.headers = h
+                self.method = "GET"
+                self.url = types.SimpleNamespace(query="", scheme="https")
+
+            async def body(self):
+                return b""
+        resp = asyncio.run(portal_proxy.proxy_http(Req(headers), 8220, "guacamole/", {8220: {"local": "http://127.0.0.1:8220"}},
+                                                   client_factory=Client))
+        return resp, seen["headers"]
+
+    def test_a_page_is_fetched_whole_and_never_revalidated(self):
+        for dest in ({"sec-fetch-dest": "iframe"}, {"sec-fetch-dest": "document"}, {"accept": "text/html,*/*"}):
+            resp, sent = self._proxy({**dest, "if-none-match": '"old"', "if-modified-since": "Thu, 11 Dec 2026 00:00:00 GMT"},
+                                     up_headers={"etag": '"new"', "last-modified": "Fri, 12 Dec 2026 00:00:00 GMT",
+                                                 "cache-control": "max-age=3600"})
+            self.assertNotIn("if-none-match", sent, dest)
+            self.assertNotIn("if-modified-since", sent, dest)
+            self.assertNotIn("etag", resp.headers, dest)
+            self.assertNotIn("last-modified", resp.headers, dest)
+            self.assertEqual(resp.headers.get("cache-control"), "no-cache", dest)
+            self.assertIn('<base href="/portal/proxy/8220/guacamole/">', resp.body.decode(), dest)
+
+    def test_files_keep_their_validators(self):
+        resp, sent = self._proxy({"sec-fetch-dest": "script", "accept": "*/*", "if-none-match": '"js"'},
+                                 up_type="application/javascript", up_headers={"etag": '"js"'})
+        self.assertEqual(sent.get("if-none-match"), '"js"')
+        self.assertEqual(resp.headers.get("etag"), '"js"')
+
+
 class _Req:
     def __init__(self, headers=None):
         self.headers = headers or {}
