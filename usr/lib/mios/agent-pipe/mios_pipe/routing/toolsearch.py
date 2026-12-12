@@ -289,7 +289,7 @@ def _save_persisted_embeddings(path: str, data: dict) -> None:
     except OSError as e:
         log.warning("embedding persist failed: %s -> %s", path, e)
 
-async def _refresh_app_inventory(force: bool = False) -> None:
+async def _refresh_app_inventory(force: bool = False, background: bool = True) -> None:
     """Re-run `mios-apps --json` if the cache is stale (>5min) or
     missing, parse the NDJSON, embed any new records. Existing
     records reuse persisted embeddings. Persisted to disk so a
@@ -350,7 +350,7 @@ async def _refresh_app_inventory(force: bool = False) -> None:
             if _embed_in_cooldown():
                 continue
             blob = f"{rec.get('name','')}: {rec.get('description','')}".strip()
-            vec = await _embed_one(blob, prefix="search_document: ", background=True)
+            vec = await _embed_one(blob, prefix="search_document: ", background=background)
             if not vec:
                 _embed_note_failure()
                 continue
@@ -455,11 +455,26 @@ async def tool_search_logic(query: str = "", limit: int = 5, namespace: str = ""
     return JSONResponse({"hits": hits, "query": query, "embedded": bool(qvec),
                          "namespace": ns_f, "tier": tier_f, "detail_level": dl})
 
+_APP_REFRESH_TASK: Optional[asyncio.Task] = None
+
+
+def _refresh_app_inventory_soon() -> None:
+    """One background inventory refresh at a time."""
+    global _APP_REFRESH_TASK
+    if _APP_REFRESH_TASK is None or _APP_REFRESH_TASK.done():
+        _APP_REFRESH_TASK = asyncio.create_task(_refresh_app_inventory())
+
+
 async def app_search_logic(query: str = "", limit: int = 5) -> JSONResponse:
     """Logic for GET /v1/app-search (server.py keeps the thin @app route)."""
     if not query.strip():
         return JSONResponse({"hits": [], "error": "empty query"})
-    await _refresh_app_inventory()
+    if _APP_EMBEDDINGS:
+        # A live question never waits on the inventory: its refresh yields to chats, up to 30 s an app, so it
+        # runs beside this search and the next one sees it.
+        _refresh_app_inventory_soon()
+    else:
+        await _refresh_app_inventory(background=False)
     qvec = await _embed_one(query, prefix="search_query: ")
     hits: list[dict] = []
     if qvec and _APP_EMBEDDINGS:
