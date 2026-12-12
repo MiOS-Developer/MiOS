@@ -1,6 +1,6 @@
 # AI-hint: GET /portal/desktop?c=<Guacamole client id>: the Portal's full-screen phone desktop. A signed-in page draws this machine's Guacamole stream (through the Portal proxy, same origin) edge to edge, uniformly fitted and centred at screen x devicePixelRatio (capped), re-fitted on rotation and pixel-ratio changes and kept still under the soft keyboard; the Portal signs the owner in to Guacamole (no second login), for the owner's own sign-in only (every other account is refused, fail closed); a toolbar that folds to its handle (back, keyboard, touchpad/direct touch, More: files, menu, reconnect, full screen; microphone light), top-left or top-centre per [portal.app].toolbar, folding its rarer buttons into a glass menu on a phone or short screen; and a readable status with Retry when sign-in, the tunnel or the first picture fails instead of a blank page. Everything is drawn on the shared Portal glass (portal_glass.glass_head: [theme.portal_style] tokens, the desktop's hyprglass glass, frost scaled to device pixels by --mh-device-px, light or dark per [theme].mode), no literal size, blur or colour; over the stream the glass is laid on the opaque menu tint (--mh-solid) so it reads over a white desktop too. The Keyboard button offers the glass on-screen keyboard or the device's own (hidden field). GET /portal/osk.js serves the keyboard as a framework-free module, window.MiosOsk: mount(container, {send(keysym, pressed), onAction?, onLayout?, dvh?, px?, repeat?, floatAt?, storage?}) -> {el, engine, show, hide, toggle, visible, layout, destroy}; engine(send, opts) is the DOM-less keyboard; KEYSYMS, LAYERS (abc, sym, fn), LABELS, DEFAULTS ([portal.app] osk_dvh, osk_px, repeat_ms, float breakpoint [portal.home].phone_max_px). It has letters, digits, symbols, F1-F12, Esc, Tab, Enter, Backspace, Del, Ins, Home/End/PgUp/PgDn, arrows, PrtSc, Menu, Caps, sticky Ctrl/Alt/Super/Shift (tap: next key, tap again: lock, again: off; pressed around the key, released in reverse), Ctrl+Alt+Del, key repeat on hold, X11 keysyms; docked full width on a phone (the stream is fitted above it), floating on a tablet or computer; resizable by its grip (height) and side (width), kept in localStorage; it never takes the focus. ?embed=1 from a frame of the same origin (Sec-Fetch-Dest iframe, Sec-Fetch-Site same-origin; frame-ancestors 'self'): the view-only tile, only the fitted stream and a small glass pill, the view inert so no pointer or key reaches the desktop, a click posts {type: 'mios-desktop-open', href} to the framing page.
 # AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_guacamole.py, /usr/lib/mios/ts/portal/desktops.ts, /usr/lib/mios/agent-pipe/test_mios_portal_app.py, /usr/share/mios/mios.toml [portal.app] [guacamole] [ports] [network] [colors], /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py
-# AI-functions: app_config, stream_src, guacamole_token, osk_js, desktop_html, picker_rows, picker_html, owner_signed_in, embedded, portal_osk_js, portal_desktop
+# AI-functions: app_config, stream_src, guacamole_token, osk_js, desktop_html, picker_rows, picker_html, message_html, owner_signed_in, embedded, portal_osk_js, portal_desktop
 
 from __future__ import annotations
 
@@ -13,6 +13,8 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
+
+from mios_pipe.routing import portal_assets
 
 Json = dict[str, Any]
 
@@ -424,11 +426,12 @@ _OSK_CSS = (
     ".mios-osk-grip::before{content:\"\";width:var(--mh-sp-12);height:var(--mh-sp-2);border-radius:var(--mh-pill);background:var(--mh-line)}"
     ".mios-osk-grip:focus-visible{outline:var(--mh-focus) solid var(--c-link);border-radius:var(--mh-pill)}"
     ".mios-osk-rows{flex:1;display:flex;flex-direction:column;gap:var(--mh-sp-2);min-height:min-content}"
-    ".mios-osk-row{flex:1;display:flex;gap:var(--mh-sp-2);min-height:var(--mh-compact)}"
+    ".mios-osk-row{flex:1;display:flex;gap:var(--mh-sp-2);min-height:var(--mh-compact);container-type:inline-size}"
     ".mios-osk button{all:unset;box-sizing:border-box;flex:1 1 0;min-width:0;display:flex;align-items:center;justify-content:center;overflow:hidden;"
     "white-space:nowrap;text-overflow:ellipsis;cursor:pointer;border-radius:var(--mh-rad-in);background:var(--mh-hover);box-shadow:var(--mh-g-edge);"
     "color:inherit;font:inherit;touch-action:none}"
-    ".mios-osk button[data-named]{font-size:var(--mh-fs-sm)}"
+    # A named key's label (Super, Ctrl, ?123) grows with its row up to fs_sm, so a phone's narrow keys still show it whole.
+    ".mios-osk-rows button[data-named]{font-size:min(var(--mh-fs-sm),calc(var(--mh-osk-label-fluid) * 1cqi));padding:0 var(--mh-sp-1)}"
     ".mios-osk-head button{flex:0 0 auto;min-height:var(--mh-compact);padding:0 var(--mh-sp-5);border-radius:var(--mh-pill);font-size:var(--mh-fs-sm)}"
     ".mios-osk button.down{background:var(--c-glow);box-shadow:var(--mh-g-edge),inset 0 0 0 var(--mh-focus) var(--mh-line)}"
     ".mios-osk button[data-on=\"1\"]{outline:var(--mh-focus) solid var(--c-link);outline-offset:calc(-1 * var(--mh-focus))}"
@@ -643,9 +646,7 @@ def desktop_html(src: str, cfg: Json, palette: Json, title: str, signed_in: bool
         '<!DOCTYPE html>\n<html lang="en" data-theme="' + ("light" if theme == "light" else "dark") + '"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-visual">'
         f"<title>{t}</title>"
-        '<link rel="manifest" href="/portal/manifest.webmanifest">'
-        '<meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes">'
-        '<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">'
+        + portal_assets.pwa_head()
         + glass
         + f"<style>:root{{{vars_}}}" + _PAGE_CSS + "</style></head>"
         + ("<body data-embed>" if embed else "<body>")
@@ -692,24 +693,58 @@ def picker_html(rows: list[tuple[str, str]], fallback: str, palette: Json, title
     vars_ = "".join(f"--{k}:{v};" for k, v in (("bg", bg), ("fg", fg)) if v)
     items = "".join(f'<li><a class="go mios-glass" href="{html.escape(href, quote=True)}">{html.escape(label)}</a></li>' for label, href in rows)
     body = (f'<ul>{items}</ul>' if items else
-            "<p>No desktop on this machine opens in the browser right now.</p>")
-    alt = (f'<a href="{html.escape(fallback, quote=True)}">Guacamole in the browser</a> &middot; ' if fallback else "")
+            '<p class="none mios-glass">No desktop on this machine opens in the browser right now.</p>')
+    alt = (f'<a href="{html.escape(fallback, quote=True)}">Guacamole in the browser</a>' if fallback else "")
     return (
         '<!DOCTYPE html>\n<html lang="en" data-theme="' + ("light" if theme == "light" else "dark") + '"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">'
         f"<title>{html.escape(title)}</title>"
-        '<link rel="manifest" href="/portal/manifest.webmanifest">'
-        '<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">'
+        + portal_assets.pwa_head()
         + glass
-        + f"<style>:root{{{vars_}color-scheme:dark}}"
-        "body{margin:0;min-height:100vh;min-height:100dvh;background:var(--c-page);color:var(--c-text);font:var(--mh-fs-xl)/var(--mh-line-height) var(--mh-font-sans);"
+        + f"<style>:root{{{vars_}}}"
+        "body{margin:0;min-height:100vh;min-height:100dvh;color:var(--c-text);font:var(--mh-fs-base)/var(--mh-line-height) var(--mh-font-sans);"
+        "background:radial-gradient(var(--mh-backdrop-glows-1),var(--c-glow),transparent var(--mh-backdrop-fade)),var(--c-page);"
         "padding:max(var(--mh-sp-10),env(safe-area-inset-top)) max(var(--mh-sp-9),env(safe-area-inset-right)) max(var(--mh-sp-10),env(safe-area-inset-bottom)) max(var(--mh-sp-9),env(safe-area-inset-left));box-sizing:border-box}"
-        "h1{font-size:var(--mh-fs-2xl);margin:0 0 var(--mh-sp-8)}ul{list-style:none;margin:0;padding:0;display:grid;gap:var(--mh-sp-5);grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--mh-card-min)),1fr))}"
-        ".go{display:flex;align-items:center;min-height:var(--mh-hero);padding:var(--mh-sp-8) var(--mh-sp-9);text-decoration:none;color:var(--c-text);font-weight:600}"
-        "p{opacity:var(--mh-off-opacity)}.alt{margin-top:var(--mh-sp-10);font-size:var(--mh-fs-md)}.alt a{color:inherit}</style></head><body>"
-        f"<h1>{html.escape(title)}</h1>{body}"
-        f'<p class="alt">{alt}<a href="/#/desktops">Remote desktops</a></p>'
+        "main{max-width:var(--mh-content-max);margin:0 auto}"
+        "h1{font-size:clamp(var(--mh-fs-2xl),calc(var(--mh-fs-xl) + var(--mh-fluid)),var(--mh-fs-h1));font-weight:600;line-height:var(--mh-line-height-tight);margin:0 0 var(--mh-sp-3)}"
+        ".sub{margin:0 0 var(--mh-sp-9);color:var(--mh-dim);font-size:var(--mh-fs-md);max-width:var(--mh-prose)}"
+        "ul{list-style:none;margin:0;padding:0;display:grid;gap:var(--mh-gap);grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--mh-card-min)),1fr))}"
+        ".go{display:flex;align-items:center;justify-content:space-between;gap:var(--mh-sp-6);min-height:var(--mh-hero);padding:var(--mh-sp-8) var(--mh-sp-9);"
+        "text-decoration:none;color:var(--c-text);font-size:var(--mh-fs-lg);font-weight:600;overflow-wrap:anywhere}"
+        ".go::after{content:\"\";flex:none;width:var(--mh-sp-4);height:var(--mh-sp-4);border-top:var(--mh-focus) solid currentColor;"
+        "border-right:var(--mh-focus) solid currentColor;transform:rotate(45deg);opacity:var(--mh-off-opacity)}"
+        ".go:hover{border-color:var(--c-link)}"
+        ".none{margin:0;padding:var(--mh-sp-9);color:var(--mh-dim)}"
+        ".alt{display:flex;flex-wrap:wrap;gap:var(--mh-sp-4);margin-top:var(--mh-sp-10)}"
+        ".alt a{display:inline-flex;align-items:center;min-height:var(--mh-control);padding:0 var(--mh-sp-8);border-radius:var(--mh-pill);"
+        "border:1px solid var(--mh-line);background:var(--mh-hover);color:var(--c-text);font-size:var(--mh-fs-md);text-decoration:none}"
+        ".alt a:hover{border-color:var(--c-link)}"
+        ":focus-visible{outline:var(--mh-focus) solid var(--c-link);outline-offset:var(--mh-focus)}"
+        "@media (pointer:coarse){.alt a{min-height:var(--mh-touch)}}"
+        "@media (prefers-reduced-motion:no-preference){.go,.alt a{transition:border-color var(--mh-motion)}}</style></head><body><main>"
+        f"<h1>{html.escape(title)}</h1>"
+        '<p class="sub">Each opens full screen in this browser, with the toolbar and the glass keyboard.</p>'
+        f"{body}"
+        f'<nav class="alt" aria-label="Other ways">{alt}<a href="/#/desktops">Remote desktops</a></nav></main>'
         # The glass' frost is in device pixels, as on the Portal home and the desktop page.
+        '<script>document.documentElement.style.setProperty("--mh-device-px",1/(window.devicePixelRatio||1)+"px");</script>'
+        "</body></html>"
+    )
+
+
+def message_html(text: str, title: str = "MiOS", glass: str = "", theme: str = "dark", state: str = "",
+                 tone: str = "") -> str:
+    """A refusal or a page with nothing to show (owner only, no answer, no stream here): one glass card in the sign-in
+    card's look (portal_assets.PAGE_CSS), a state pill (tone "bad" or "off"), the reason and the way back to Remote
+    desktops. glass: the shared Portal head (portal_glass.glass_head); theme: its data-theme."""
+    pill = (f'<span class="mh-pill {tone if tone in ("bad", "off") else ""}">{html.escape(state)}</span>' if state else "")
+    return (
+        '<!DOCTYPE html>\n<html lang="en" data-theme="' + ("light" if theme == "light" else "dark") + '"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">'
+        f"<title>{html.escape(title)}</title>" + portal_assets.pwa_head() + glass
+        + "<style>" + portal_assets.PAGE_CSS + '</style></head><body class="mh-msg"><main class="mios-glass">'
+        '<div class="brand">Mi<b>OS</b></div>' + pill + f"<h1>{html.escape(title)}</h1><p>{html.escape(text)}</p>"
+        '<div class="row"><a class="btn primary" href="/#/desktops">Remote desktops</a></div></main>'
         '<script>document.documentElement.style.setProperty("--mh-device-px",1/(window.devicePixelRatio||1)+"px");</script>'
         "</body></html>"
     )
@@ -733,6 +768,23 @@ async def owner_signed_in(request: Request) -> Optional[bool]:
     if session is None:
         return None
     return isinstance(session, dict) and type(session.get("uid")) is int and session["uid"] == OWNER_UID
+
+
+NO_STREAM = "This remote desktop has no browser stream here. Remote desktops lists the ways it opens."
+
+
+def _message(merged: Json, text: str, title: str, state: str, tone: str, status: int) -> HTMLResponse:
+    """message_html on this machine's glass and theme, never cached."""
+    from mios_pipe.routing import portal_glass
+    return HTMLResponse(message_html(text, title, portal_glass.glass_head(merged), _theme(merged), state, tone),
+                        status_code=status, headers={"Cache-Control": "no-store"})
+
+
+def _refusal(merged: Json, owner: Optional[bool]) -> HTMLResponse:
+    """503 when the login database gave no answer (try again), 403 for anyone but the owner."""
+    if owner is None:
+        return _message(merged, NO_ANSWER, "Try again in a moment", "No answer", "off", 503)
+    return _message(merged, NOT_FOR_YOU, "Owner only", "Not for this account", "bad", 403)
 
 
 app_router = APIRouter()
@@ -789,12 +841,7 @@ async def portal_desktop(request: Request, c: str = "", embed: str = "") -> Resp
         # like the stream), and Guacamole's own page through the Portal for other browsers.
         owner = await owner_signed_in(request)
         if owner is not True:
-            return HTMLResponse(
-                f"<!DOCTYPE html><title>MiOS</title><p>{html.escape(NO_ANSWER if owner is None else NOT_FOR_YOU)} "
-                '<a href="/#/desktops">Remote desktops</a></p>',
-                status_code=503 if owner is None else 403,
-                headers={"Cache-Control": "no-store"},
-            )
+            return _refusal(merged, owner)
         from mios_pipe.routing.portal_guacamole import guacamole_bindings
         home = stream_src(merged, base64.b64encode(b"x\0c\0x").decode())
         fallback = home.split("#", 1)[0] if home else ""
@@ -806,20 +853,10 @@ async def portal_desktop(request: Request, c: str = "", embed: str = "") -> Resp
         )
     src = stream_src(merged, c)
     if src is None:
-        return HTMLResponse(
-            "<!DOCTYPE html><title>MiOS</title><p>This remote desktop has no browser stream here. "
-            '<a href="/#/desktops">Remote desktops</a></p>',
-            status_code=404,
-            headers={"Cache-Control": "no-store"},
-        )
+        return _message(merged, NO_STREAM, "No browser stream", "Not here", "off", 404)
     owner = await owner_signed_in(request)
     if owner is not True:
-        return HTMLResponse(
-            f"<!DOCTYPE html><title>MiOS</title><p>{html.escape(NO_ANSWER if owner is None else NOT_FOR_YOU)} "
-            '<a href="/#/desktops">Remote desktops</a></p>',
-            status_code=503 if owner is None else 403,
-            headers={"Cache-Control": "no-store"},
-        )
+        return _refusal(merged, owner)
     cfg = app_config(merged)
     token = await guacamole_token(
         merged, _portal.PORTAL_USER, _portal.PORTAL_PASSWORD, cfg["sign_in_timeout_s"]

@@ -1812,49 +1812,6 @@ class vs_TestVRAMSwap(unittest.TestCase):
         self.assertLess(lat, MAX_SWAP_LATENCY_MS)
 
 
-# ===== merged from tests/test-ai.py (prefix vw_) =====
-"""Automated tests for WS-AI GPU memory evaluation and watermark threshold breaches."""
-
-
-import importlib.util
-import os
-import sys
-import unittest
-
-vw__HERE = os.path.dirname(os.path.abspath(__file__))
-vw__ROOT = os.path.normpath(os.path.join(vw__HERE, ".."))
-vw__VRAM_PATH = os.path.join(vw__ROOT, "usr", "libexec", "mios", "ai", "vram-watchdog.py")
-
-vw_spec = importlib.util.spec_from_file_location("vram_watchdog", vw__VRAM_PATH)
-if vw_spec and vw_spec.loader:
-    vw_vram_watchdog = importlib.util.module_from_spec(vw_spec)
-    sys.modules[vw_spec.name] = vw_vram_watchdog
-    vw_spec.loader.exec_module(vw_vram_watchdog)
-else:
-    raise ImportError(f"Could not load vram-watchdog module from {vw__VRAM_PATH}")
-
-class vw_TestVramWatchdog(unittest.TestCase):
-    """Validates VRAM ratio computation and eviction decisions."""
-
-    def test_vram_watermark_evaluation(self):
-        monitor = vw_vram_watchdog.VramMonitor(watermark_threshold=0.95)
-
-        # 90% utilization (below 95%)
-        needs_evict, ratio = monitor.evaluate_vram_status(used_bytes=90, total_bytes=100)
-        self.assertFalse(needs_evict)
-        self.assertAlmostEqual(ratio, 0.90)
-
-        # 96% utilization (above 95%)
-        needs_evict, ratio = monitor.evaluate_vram_status(used_bytes=96, total_bytes=100)
-        self.assertTrue(needs_evict)
-        self.assertAlmostEqual(ratio, 0.96)
-
-def vw_main() -> int:
-    suite = unittest.TestLoader().loadTestsFromTestCase(vw_TestVramWatchdog)
-    result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return 0 if result.wasSuccessful() else 1
-
-
 def main() -> int:
     rc = 0 if unittest.main(argv=[sys.argv[0]], exit=False).result.wasSuccessful() else 1
     return rc

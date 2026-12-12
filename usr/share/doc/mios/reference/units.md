@@ -134,6 +134,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-log-archiver.timer` | `usr/lib/systemd/system` | Hourly MiOS Journal Log Parquet Compaction Timer |
 | `mios-log-streamer.service` | `usr/lib/systemd/system` | MiOS Unified Journald Log Aggregation & pgvector Vector Streamer |
 | `mios-login-db.container` | `usr/share/containers/systemd` | MiOS' login database, shared by all machines |
+| `mios-login-vote.container` | `usr/share/containers/systemd` | MiOS' vote of the login database (etcd), on three machines |
 | `mios-luks-enroll.service` | `usr/lib/systemd/system` | Enroll LUKS keys automatically using TPM2 |
 | `mios-luks-rotate.service` | `usr/lib/systemd/system` | MiOS LUKS2 Drive Encryption Key Rotation Service |
 | `mios-luks-rotate.timer` | `usr/lib/systemd/system` | Monthly Automated LUKS2 Disk Encryption Key Rotation Timer |
@@ -145,6 +146,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-model-router.service` | `usr/lib/systemd/system` | MiOS' model router (OpenAI /v1 lane failover and fan-out, port key `model_router`) |
 | `mios-models-firstboot.service` | `usr/lib/systemd/system` | First-boot model provisioner |
 | `mios-models-firstboot.timer` | `usr/lib/systemd/system` | Retry first-boot model provisioning |
+| `mios-module-signing-cert.service` | `usr/lib/systemd/system` | MiOS kernel module signing certificate |
 | `mios-mok-enroll.service` | `usr/lib/systemd/system` | MiOS' first-boot MOK enrollment for Secure Boot UKI trust |
 | `mios-node-container.container` | `usr/share/containers/systemd` | MiOS' Distributed Edge Micro-Node Quadlet Service |
 | `mios-node.service` | `usr/lib/systemd/system` | MiOS ('My OS') Distributed Edge Micro-Node Runtime Daemon |
@@ -155,9 +157,19 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-opencode-gateway.service` | `usr/lib/systemd/system` | MiOS' OpenCode /v1 gateway (OpenAI adapter fronting the opencode CLI) |
 | `mios-operator-identity.service` | `usr/lib/systemd/system` | MiOS protected host identity projection for operator services |
 | `mios-otelcol.container` | `usr/share/containers/systemd` | MiOS' OpenTelemetry Collector and Jaeger Trace Viewer |
+| `mios-owner-password-console.service` | `usr/lib/systemd/system` | MiOS' owner password at the console |
+| `mios-owner-password.service` | `usr/lib/systemd/system` | MiOS' owner password from the login database |
+| `mios-owner-password.timer` | `usr/lib/systemd/system` | MiOS' owner password from the login database schedule |
+| `mios-owui-accounts.service` | `usr/lib/systemd/system` | MiOS' Open WebUI accounts from the MiOS accounts |
+| `mios-owui-accounts.timer` | `usr/lib/systemd/system` | MiOS' Open WebUI accounts schedule |
+| `mios-owui-signin.service` | `usr/lib/systemd/system` | MiOS' sign-in to Open WebUI |
 | `mios-passport-provision.service` | `usr/lib/systemd/system` | MiOS' Phase C.3 agent passport provisioning (Ed25519 keypairs) |
+| `mios-people.service` | `usr/lib/systemd/system` | MiOS' people from mios.toml into the login database |
+| `mios-people.timer` | `usr/lib/systemd/system` | MiOS' people from mios.toml schedule |
 | `mios-pgvector-backup.service` | `usr/lib/systemd/system` | MiOS' daily pg_dump backup of the unified agent-plane datastore (pgvector) |
 | `mios-pgvector-backup.timer` | `usr/lib/systemd/system` | MiOS' daily pgvector datastore backup schedule |
+| `mios-pgvector-copy.service` | `usr/lib/systemd/system` | MiOS' copy of this machine's database dump in the shared login database |
+| `mios-pgvector-copy.timer` | `usr/lib/systemd/system` | MiOS' daily copy of this machine's database dump in the shared login database |
 | `mios-pgvector-major-upgrade.service` | `usr/lib/systemd/system` | MiOS' pgvector PostgreSQL-major migration guard |
 | `mios-pgvector-optimize.service` | `usr/lib/systemd/system` | MiOS pgvector Database Optimization Service |
 | `mios-pgvector-optimize.timer` | `usr/lib/systemd/system` | Weekly Automated pgvector Index & Table Maintenance Timer |
@@ -170,6 +182,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-podman-ps.service` | `usr/lib/systemd/system` | MiOS' rootful podman snapshot for the agent-pipe portal/dashboard |
 | `mios-podman-ps.timer` | `usr/lib/systemd/system` | MiOS' refresh the podman container snapshot for the dashboard |
 | `mios-policy-arbiter.service` | `usr/lib/systemd/system` | MiOS' out-of-process HITL policy arbiter (WS-9) |
+| `mios-portal-home.service` | `usr/lib/systemd/user` | MiOS Portal session at sign-in |
 | `mios-portal-sessions.service` | `usr/lib/systemd/user` | MiOS session inventory for the Portal home |
 | `mios-portal-sessions.timer` | `usr/lib/systemd/user` | MiOS session inventory refresh for the Portal home |
 | `mios-power-sampler.service` | `usr/lib/systemd/system` | MiOS coarse CPU package power sampler (RAPL stays root-only) |
@@ -196,6 +209,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-secret-init.service` | `usr/lib/systemd/system` | MiOS Quadlet Secrets Environment Initialization |
 | `mios-self-heal.service` | `usr/lib/systemd/system` | MiOS Autonomous Self-Healing Code Remediation Agent |
 | `mios-selinux-init.service` | `usr/lib/systemd/system` | MiOS' SELinux Policy Loader |
+| `mios-session-resume.service` | `usr/lib/systemd/user` | MiOS desktop resume: what was open opens again where it was ([desktop.resume]) |
 | `mios-shared-data@.service` | `usr/lib/systemd/system` | MiOS' shared data of mios-%i |
 | `mios-shared-inference-proof.service` | `usr/lib/systemd/system` | MiOS root-signed current shared native inference lease |
 | `mios-shared-inference-proof.timer` | `usr/lib/systemd/system` | Refresh the one admitted shared native pool lease |
@@ -203,6 +217,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-shell-session-gc.timer` | `usr/lib/systemd/system` | Periodic reap of idle MiOS shell sessions |
 | `mios-shell-settings.path` | `usr/lib/systemd/user` | Watch mios.toml for the MiOS desktop shell |
 | `mios-shell-settings.service` | `usr/lib/systemd/user` | Write the MiOS desktop shell settings |
+| `mios-shell-watchdog.service` | `usr/lib/systemd/user` | MiOS desktop shell watchdog (restart a hung Quickshell) |
 | `mios-shell.service` | `usr/lib/systemd/user` | MiOS Quickshell desktop surfaces |
 | `mios-skills-miner.service` | `usr/lib/systemd/system` | MiOS' Phase C.2 Sequential Pattern Mining over tool_call history |
 | `mios-skills-miner.timer` | `usr/lib/systemd/system` | MiOS' Phase C.2 skill-miner cadence (sequential pattern mining) |
@@ -277,5 +292,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (269 unit(s)) -->
+<!-- derived from tracked unit files (284 unit(s)) -->
 <!-- /MIOS-GEN:units -->

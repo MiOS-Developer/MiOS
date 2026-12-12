@@ -7,10 +7,10 @@ import { DESKTOPS_OBJECT, FACTS_OBJECT } from "./facts.ts";
 import { desktopOptions, filterDelivery, ideTiles } from "./desktops.ts";
 import { deviceFrameHref, frameHref, parseRoute, routeHref, startPlace } from "./links.ts";
 import type { Place } from "./links.ts";
-import { homeCss } from "./styles.ts";
+import { homeCss, withVendorStyle } from "./styles.ts";
 import { dot, drawer, esc, findHost, hitsOf, MACHINE_PAGES, onSelf, renderAccounts, renderApps, renderBlockedFrame, renderChatOff, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderIdeTiles, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderState, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "./render.ts";
 import type { LogSource, Recent, Sample, SearchOutcome } from "./render.ts";
-import { aggregate, answerState, meshCss, meshSample, nextLive, parseStats, renderLiveDesktops, renderMeshOverview, renderMeshStrip, selfStats, statsUrl, streamOf } from "./mesh.ts";
+import { aggregate, answerState, keepOf, meshCss, meshSample, nextLive, parseStats, renderLiveDesktops, renderMeshOverview, renderMeshStrip, selfStats, statsUrl, streamOf } from "./mesh.ts";
 import type { HostLive } from "./mesh.ts";
 import { mountSettings, serverStore } from "./setpage.ts";
 import type { SettingsStore, SettingsView } from "./setpage.ts";
@@ -288,6 +288,7 @@ async function fetchMesh(s: HomeState): Promise<void> {
   const home = s.facts.ssot.home;
   const wait = Math.max(1, home.probe_timeout_s || s.view.refresh_s) * 1000;
   const now = Date.now() / 1000;
+  const keep = keepOf(home.history_samples);
   const ask = async (h: HostRow): Promise<void> => {
     const prev = s.mesh[h.name];
     if (h.self) return;
@@ -301,7 +302,7 @@ async function fetchMesh(s: HomeState): Promise<void> {
     try {
       const r = await fetch(url, { credentials: "include", cache: "no-store", mode: "cors", signal: stop.signal });
       const stats = r.ok ? parseStats(await r.json()) : null;
-      s.mesh[h.name] = nextLive(s.mesh[h.name], answerState(r.status, stats), stats, now);
+      s.mesh[h.name] = nextLive(s.mesh[h.name], answerState(r.status, stats), stats, now, keep);
     } catch (_e) {
       s.mesh[h.name] = nextLive(s.mesh[h.name], "error", null, now);
     } finally {
@@ -315,14 +316,14 @@ async function fetchMesh(s: HomeState): Promise<void> {
     s.asking = false;
   }
   const sample = meshSample(aggregate(s.view.hosts, s.mesh, streamsOf(s), s.view.limits), Date.now() / 1000);
-  if (sample) s.meshSamples = s.meshSamples.concat(sample).slice(-120);
+  if (sample) s.meshSamples = s.meshSamples.concat(sample).slice(-keep);
   if (s.place.page === "overview" && !peerOf(s)) renderPage(s);
 }
 
 /** This machine's own figures, from each new facts. */
 function selfLive(s: HomeState): void {
   const me = s.view.hosts.find((h) => h.self);
-  if (me && s.facts) s.mesh[me.name] = nextLive(s.mesh[me.name], "self", selfStats(s.view), s.facts.ts);
+  if (me && s.facts) s.mesh[me.name] = nextLive(s.mesh[me.name], "self", selfStats(s.view), s.facts.ts, keepOf(s.facts.ssot.home.history_samples));
 }
 
 function loadOpenDesktops(s: HomeState): void {
@@ -893,7 +894,7 @@ function wire(s: HomeState): void {
 }
 
 function setView(s: HomeState, f: Facts): void {
-  s.view = buildView(f, s.spec, window.location, s.boot.style);
+  s.view = buildView(f, s.spec, window.location, s.boot.style, s.boot.style_stale);
   s.view.pins = stored<string>("pins") || s.view.pins;
 }
 
@@ -907,7 +908,7 @@ async function tick(s: HomeState): Promise<void> {
     s.facts = j as unknown as Facts;
     setView(s, s.facts);
     const sample = sampleOf(s.last, s.facts.ts, s.view.host);
-    if (sample) s.samples = s.samples.concat(sample).slice(-120);
+    if (sample) s.samples = s.samples.concat(sample).slice(-keepOf(s.facts.ssot.home.history_samples));
     if (!s.last || s.facts.ts > s.last.t) s.last = { t: s.facts.ts, h: s.view.host };
     selfLive(s);
     setStyle(s.boot, s.view.phone_max_px);
@@ -933,6 +934,8 @@ export function bootPortalHome(): void {
   } catch (_e) {
     return;
   }
+  // A host whose installed mios.toml predates its Portal sends fewer tokens: the build's vendor table fills the rest.
+  boot.style = withVendorStyle(boot.style);
   const view = stubView(boot);
   view.pins = stored<string>("pins") || view.pins;
   const signedIn = /^https?:\/\/[^/]+\/login(\?|$)/.test(document.referrer);
@@ -962,7 +965,27 @@ export function bootPortalHome(): void {
   document.body.appendChild(status);
   document.addEventListener("visibilitychange", () => { watchDesks(s); if (!document.hidden) void tick(s); });
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).catch(() => undefined);
+  watchConnection(s);
+  // "auto" follows the device as it switches between light and dark (sunset, a control centre toggle).
+  window.matchMedia("(prefers-color-scheme:light)").addEventListener?.("change", () => { if ((store("mode") || boot.mode) === "auto") setMode(boot); });
   void tick(s);
+}
+
+/** Offline: a banner says the page is the last one loaded and live figures wait; back online it goes and the page
+ *  refreshes its facts at once. */
+function watchConnection(s: HomeState): void {
+  const banner = document.createElement("div");
+  banner.className = "mh-offline";
+  banner.setAttribute("role", "status");
+  banner.textContent = "Offline. This is the last page loaded; live figures return with the connection.";
+  const show = () => {
+    banner.hidden = navigator.onLine !== false;
+    document.documentElement.toggleAttribute("data-offline", !banner.hidden);
+  };
+  show();
+  document.body.appendChild(banner);
+  window.addEventListener("offline", show);
+  window.addEventListener("online", () => { show(); void tick(s); });
 }
 
 if (typeof document !== "undefined") bootPortalHome();

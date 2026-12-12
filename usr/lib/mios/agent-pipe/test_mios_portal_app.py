@@ -826,6 +826,38 @@ class TestStreamPage(unittest.TestCase):
         own = picker.split("<style>", 2)[-1].split("</style>", 1)[0]
         self.assertNotEqual(_literals(own.replace("var(--c-text)", "var(--c-text,#fff)")), [])
 
+    def test_positive_a_named_key_label_is_sized_with_its_row_from_the_ssot(self):
+        """On a 390px phone the Super key is ~32px wide: its label shrinks with the row (cqi) below fs_sm, never cut."""
+        from mios_pipe.routing import portal_glass
+        import copy
+        merged = self._vendor()
+        fluid = merged["theme"]["portal_style"]["osk_label_fluid"]
+        self.assertIn(f"--mh-osk-label-fluid:{portal_glass.js_num(fluid)};", portal_glass.glass_head(merged))
+        named = portal_app._OSK_CSS.split(".mios-osk-rows button[data-named]{", 1)[1].split("}", 1)[0]
+        self.assertIn("font-size:min(var(--mh-fs-sm),calc(var(--mh-osk-label-fluid) * 1cqi))", named)
+        self.assertIn("container-type:inline-size", portal_app._OSK_CSS.split(".mios-osk-row{", 1)[1].split("}", 1)[0])
+        self.assertNotIn(".mios-osk button[data-named]{", portal_app._OSK_CSS, "the head's pills keep their own size and padding")
+        changed = copy.deepcopy(merged)
+        changed["theme"]["portal_style"]["osk_label_fluid"] = fluid + 1
+        self.assertIn(f"--mh-osk-label-fluid:{portal_glass.js_num(fluid + 1)};", portal_glass.glass_head(changed))
+        page = portal_app.desktop_html("/x", portal_app.app_config(merged), {}, "d", glass=portal_glass.glass_head(merged))
+        self.assertEqual(self._undefined(page, portal_glass.glass_head(merged)), set())
+
+    def test_negative_without_the_token_the_label_size_is_undefined_and_found(self):
+        from mios_pipe.routing import portal_glass
+        import copy
+        merged = self._vendor()
+        del merged["theme"]["portal_style"]["osk_label_fluid"]
+        head = portal_glass.glass_head(merged)
+        self.assertIn("--mh-osk-label-fluid:", head, "a layer that drops it keeps the vendor's")
+        bare = head.replace("--mh-osk-label-fluid:", "--mh-x:")
+        page = portal_app.desktop_html("/x", portal_app.app_config(merged), {}, "d", glass=bare)
+        self.assertEqual(self._undefined(page, bare), {"--mh-osk-label-fluid"})
+        bad = copy.deepcopy(self._vendor())
+        bad["theme"]["portal_style"]["osk_label_fluid"] = "big"
+        self.assertIn(f"--mh-osk-label-fluid:{portal_glass.js_num(self._vendor()['theme']['portal_style']['osk_label_fluid'])};",
+                      portal_glass.glass_head(bad), "a mistyped value is the vendor's")
+
     def test_the_pages_take_the_ssot_theme(self):
         cfg = portal_app.app_config({})
         for theme, want in (("light", "light"), ("dark", "dark"), ("", "dark"), ('x"><script>', "dark")):

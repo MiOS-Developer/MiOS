@@ -12,6 +12,7 @@ from typing import Any, Optional
 from mios_jsonsalvage import loads_lenient as _loads_lenient
 from mios_aci import normalize_output as _aci_normalize
 from mios_skills import execute_skill
+from mios_pipe.dbwrite import tool_call_sql
 
 log = logging.getLogger("mios-agent-pipe")
 
@@ -749,7 +750,4 @@ def _record_mcp_tool_call(tool: str, args: dict, success: bool, output: str,
         "tainted": True,
         "taint_reason": (t_reason or "") or None,
     }
-    sql = _db_create("tool_call", _row, now_fields=("ts",))
-    if session_id:
-        sql = sql.rstrip().rstrip(";") + f", session = {session_id};"
-    _db_fire(_db_post(sql))
+    _db_fire(_db_post(tool_call_sql(_db_create, _row, session_id)))
