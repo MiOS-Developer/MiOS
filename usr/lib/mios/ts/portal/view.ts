@@ -1,6 +1,6 @@
 // AI-hint: Builds the MiOS Portal home view model from the /portal/home.json facts: mesh hosts (tailnet peers, [[terminal.sessions.peers]] and the global selector's nodes), web apps grouped by [ports.categories] with their resolved links, [units] states, the AI lanes [portal.home].lanes names, tmux sessions across the mesh and the desktop hosts. The usage thresholds are [theme.portal_style].warn_at_pct and bad_at_pct (limitsOf). Pure: no DOM, no fetch.
 // AI-related: /usr/lib/mios/ts/portal/facts.ts, /usr/lib/mios/ts/portal/links.ts, /usr/lib/mios/ts/portal/render.ts, /usr/share/mios/mios.toml [portal.home] [ports.categories] [tailscale.serve] [urls] [units] [terminal.sessions]
-// AI-functions: titleCase, unitTone, offReason, unitRow, hostRows, pageOf, appGroups, laneRows, unitRows, terminalView, chatHref, noticesFor, limitsOf, stubView, buildView
+// AI-functions: titleCase, unitTone, offReason, unitRow, hostRows, pageOf, appGroups, laneRows, unitRows, terminalView, chatHref, noticesFor, staleStyleNotice, limitsOf, stubView, buildView
 
 import type { AppGroup, AppTile, Facts, Glass, HostRow, LaneRow, LocalTerminal, NavItem, Notice, SpecNode, Style, TerminalNode, Tone, UnitRow, UnitState, View } from "./facts.ts";
 import { appLinks, bareDns, parseUrlTemplate, portalJoinHref, portalRoot, serveHref, sshHref, webTerminal } from "./links.ts";
@@ -333,6 +333,15 @@ export function noticesFor(f: Facts, lanes: LaneRow[], spec: SpecNode | null | u
   return out.sort((a, b) => Number(b.tone === "bad") - Number(a.tone === "bad"));
 }
 
+/** The Overview notice for an installed mios.toml older than this Portal (boot style_stale: agent-pipe
+ *  portal_glass.style_health): the file and the [theme.portal_style] keys it lacks, filled from the build's values. */
+export function staleStyleNotice(stale: Boot["style_stale"]): Notice[] {
+  const missing = stale && Array.isArray(stale.missing) ? stale.missing.filter((k) => typeof k === "string") : [];
+  if (!stale || !missing.length) return [];
+  return [{ tone: "warn", page: "overview", text: String(stale.file || "mios.toml") + " is older than this Portal: [theme.portal_style] lacks " +
+    missing.slice(0, 4).join(", ") + (missing.length > 4 ? " and " + (missing.length - 4) + " more" : "") + ". The Portal uses its built-in values; update the file." }];
+}
+
 /** Without [theme.portal_style].warn_at_pct and bad_at_pct no usage bar warns. */
 const NO_LIMITS = { warn: Infinity, bad: Infinity };
 
@@ -356,6 +365,8 @@ export interface Boot {
   mode?: string;
   glass?: Glass;
   style?: Style;
+  /** The installed vendor mios.toml lacks [theme.portal_style] keys the Portal was built with (portal_glass.style_health). */
+  style_stale?: { file: string; missing: string[] };
   pins?: string[];
 }
 
@@ -368,7 +379,7 @@ export function stubView(boot: Boot): View {
   return {
     title: boot.title || "MiOS", user: boot.user, self, hosts: [self], nav: boot.nav || [],
     refresh_s: boot.refresh_s, phone_max_px: boot.phone_max_px, host: {}, lanes: [], groups: [], units: [],
-    pins: boot.pins || [], volumes: null, network: null, containers: null, accounts: null, failed: null, notices: [], published: [],
+    pins: boot.pins || [], volumes: null, network: null, containers: null, accounts: null, failed: null, notices: staleStyleNotice(boot.style_stale), published: [],
     spec: undefined, ready: false, suffix: "", join: "",
     terminals: { state: "loading", detail: "", age_s: null, nodes: [], local: [] },
     desktops: { remote_sessions: true, systems: [], nested: [], hosts: [] }, chat: "", limits: limitsOf(boot.style),
@@ -376,7 +387,7 @@ export function stubView(boot: Boot): View {
 }
 
 /** `here` is the page's own address (window.location): the join address falls back to it when no Portal service name is on. */
-export function buildView(f: Facts, spec?: SpecNode | null, here: { protocol: string; host: string } = { protocol: "", host: "" }, style?: Style): View {
+export function buildView(f: Facts, spec?: SpecNode | null, here: { protocol: string; host: string } = { protocol: "", host: "" }, style?: Style, stale?: Boot["style_stale"]): View {
   const limits = limitsOf(style);
   const hosts = hostRows(f);
   const self = hosts.find((h) => h.self) || hosts[0];
@@ -404,7 +415,7 @@ export function buildView(f: Facts, spec?: SpecNode | null, here: { protocol: st
     containers: f.probes.containers || null,
     accounts: f.probes.accounts || null,
     failed: f.probes.failed_units || null,
-    notices: noticesFor(f, lanes, spec, limits),
+    notices: noticesFor(f, lanes, spec, limits).concat(staleStyleNotice(stale)),
     published,
     spec,
     ready: true,

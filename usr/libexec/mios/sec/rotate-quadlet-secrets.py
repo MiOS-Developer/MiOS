@@ -18,7 +18,12 @@ import tempfile
 from typing import Dict, List, Optional, Tuple
 
 # The secret each service reads, in a file of its own: a container must not see the keys of the others.
-SERVICE_FILES = {"k3s.env": "K3S_TOKEN", "open-webui.env": "WEBUI_SECRET_KEY", "searxng.env": "SEARXNG_SECRET"}
+SERVICE_FILES = {"k3s.env": "K3S_TOKEN", "open-webui.env": "WEBUI_SECRET_KEY", "searxng.env": "SEARXNG_SECRET",
+                 # The header that signs a person in to Open WebUI. Its name is the secret: only MiOS's sign-in
+                 # (mios-owui-signin) and account sync (mios-owui-accounts) know it, so no client can set it.
+                 "open-webui-signin.env": "WEBUI_AUTH_TRUSTED_EMAIL_HEADER"}
+# A key whose value is not a bare random hex text.
+_SHAPED = {"WEBUI_AUTH_TRUSTED_EMAIL_HEADER": lambda: "X-MiOS-Signin-" + secrets.token_hex(16)}
 
 
 def _publish(path: str, lines: List[str]) -> None:
@@ -81,6 +86,7 @@ class QuadletSecretsHardener:
             "RAG_OPENAI_API_KEY",
             "WEBUI_SECRET_KEY",
             "SEARXNG_SECRET",
+            "WEBUI_AUTH_TRUSTED_EMAIL_HEADER",
         ]
 
         existing_secrets: Dict[str, str] = {}
@@ -102,7 +108,7 @@ class QuadletSecretsHardener:
         updated = False
         for k in default_keys:
             if k not in existing_secrets or not existing_secrets[k]:
-                token = secrets.token_hex(32)
+                token = _SHAPED[k]() if k in _SHAPED else secrets.token_hex(32)
                 existing_secrets[k] = token
                 updated = True
 
