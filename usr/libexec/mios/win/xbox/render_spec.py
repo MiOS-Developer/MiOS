@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# AI-hint: MiOS-Xbox spec renderer: layered SSOT [windows.xbox] (vendor -> host -> user via mios_toml.load_merged) -> resolved xbox-spec.json, the single input of every Windows build step; a missing key or empty credential is a hard failure naming the key; a Remote Desktop Services registry_map entry must name its TerminalServer.admx policy and that policy's value name (every settings.rdp key mapped).
+# AI-hint: MiOS-Xbox spec renderer: layered SSOT [windows.xbox] (vendor -> host -> user via mios_toml.load_merged) -> resolved xbox-spec.json, the single input of every Windows build step; a missing key or empty credential is a hard failure naming the key; a Remote Desktop Services registry_map entry must name its TerminalServer.admx policy and that policy's value name (every settings.rdp key mapped); [windows.xbox].portal_home renders the MiOS Portal home package record (publisher id derived from the publisher, home_app must be its AUMID when it names that family, Developer Mode required) and --portal-home-config writes the register script's inputs for a live host.
 # AI-related: usr/lib/mios/mios_toml.py, usr/share/mios/mios.toml, tests/test-mios-xbox-spec.py, /.devloop/GOALS-mios-xbox.md, /.devloop/plan-mios-xbox.md
-# AI-functions: render, render_layers, resolve_ref, build_registry, guest_projection, main
+# AI-functions: render, render_layers, resolve_ref, build_registry, guest_projection, publisher_id, portal_home_config, read_portal_pack, main
 """Render the MiOS-Xbox image specification.
 
 Input:  the merged SSOT ([windows.xbox] plus the keys it references by *_ref).
@@ -151,6 +151,13 @@ REQUIRED = {
     "ssh.authorized_keys_files": list, "ssh.settings_path": str, "ssh.authorized_keys_path": str,
     "services": dict, "tasks": dict,
     "wallpaper.html_ref": str, "wallpaper.target_ref": str, "wallpaper.setup_component": str,
+    # the MiOS Portal as the Xbox mode home app (its loose package, registered per user)
+    "portal_home.enable": bool, "portal_home.name": str, "portal_home.publisher": str,
+    "portal_home.publisher_display_name": str, "portal_home.app_id": str,
+    "portal_home.display_name_ref": str, "portal_home.description": str, "portal_home.developer_mode": bool,
+    "portal_home.home_dir": str, "portal_home.portal_dir": str, "portal_home.profile_dir_ref": str,
+    "portal_home.pack_dir": str, "portal_home.config_path": str, "portal_home.register_script": str,
+    "portal_home.launcher_source": str, "portal_home.csc": str, "portal_home.tile_color_ref": str,
 }
 SSH_INSTALL_MODES = ("fod-offline",)   # F4: the OpenSSH.Server FOD is baked into install.wim; never online-only
 SSH_KEY_RE = re.compile(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com) [A-Za-z0-9+/=]+( .*)?$")
@@ -456,6 +463,7 @@ def render(merged: dict, layers: list[str] | None = None) -> dict:
     _check_provision(x, resolved)
     _check_apps(x)
     _check_devices(x)
+    portal_home = _check_portal_home(x, resolved)
     ident, ident_registry = render_identity(x, resolved)
     shell, shell_registry = render_shell(x, resolved, merged)
 
@@ -474,6 +482,7 @@ def render(merged: dict, layers: list[str] | None = None) -> dict:
         "debloat_services": debloat_services,
         "winrm": {"enable": x["winrm"]["enable"], "remote_address": x["winrm"]["remote_address"], "port": port},
         "ssh": ssh,
+        "portal_home": portal_home,
     }
     # credential refs were resolved into users; keep `resolved` free of secrets
     for p in CREDENTIAL_REFS:
@@ -1409,14 +1418,165 @@ def _check_apps(x: dict) -> None:
         if isinstance(v, bool) or not isinstance(v, (int, str)):
             raise SpecError(_full(f"build.converter.store_apps.{k}"), "must be an integer or string")
     home = str(x["xbox"]["home_app"] or "")
-    if x["xbox"]["enable"] and home and home.split("!", 1)[0].lower() not in low:
-        raise SpecError(_full("xbox.home_app"), f"names {home.split('!', 1)[0]}, which source.apps does not integrate "
-                        "(the gaming home would point at an absent app)")
+    ph = x["portal_home"]
+    portal_family = package_family(ph["name"], ph["publisher"]).lower() if ph["enable"] else None
+    if x["xbox"]["enable"] and home and home.split("!", 1)[0].lower() not in low + [portal_family]:
+        raise SpecError(_full("xbox.home_app"), f"names {home.split('!', 1)[0]}, which neither source.apps integrates nor "
+                        "portal_home registers (the gaming home would point at an absent app)")
     names = {a.rsplit("_", 1)[0].lower() for a in apps}
     hydrated = [p["name"] for p in x["store_hydrate"]["packages"] if str(p["name"]).lower() not in names]
     if hydrated and not all(r.lower() in low for r in HYDRATE_REQUIRES):
         raise SpecError(_full("store_hydrate.packages"), f"{', '.join(hydrated)} hydrate through winget/the Store: source.apps "
                         f"must integrate {' and '.join(HYDRATE_REQUIRES)}")
+
+
+# The package family name's publisher id (Microsoft's documented algorithm, e.g. Microsoft Corporation -> 8wekyb3d8bbwe):
+# SHA-256 of the publisher string in UTF-16LE, its first 8 bytes as 64 bits padded to 65, 13 symbols of this base32.
+PUBLISHER_ID_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"
+PACKAGE_NAME_RE = re.compile(r"[A-Za-z0-9.\-]{3,50}")        # AppxManifest Identity/@Name (ST_PackageName)
+APP_ID_RE = re.compile(r"[A-Za-z][A-Za-z0-9]*(\.[A-Za-z][A-Za-z0-9]*)*")   # Application/@Id (ST_ApplicationId)
+WIN_ABS_RE = re.compile(r"[A-Za-z]:\\[^<>\"|?*\r\n]+")
+PORTAL_HOME_CONFIG_SCHEMA = "mios-portal-home/1"
+
+
+def publisher_id(publisher: str) -> str:
+    """The 13-symbol publisher id of a package family name, derived from the Identity Publisher string."""
+    n = int.from_bytes(hashlib.sha256(publisher.encode("utf-16-le")).digest()[:8], "big") << 1
+    return "".join(PUBLISHER_ID_ALPHABET[(n >> (5 * (12 - i))) & 31] for i in range(13))
+
+
+def package_family(name: str, publisher: str) -> str:
+    return f"{name}_{publisher_id(publisher)}"
+
+
+def portal_home_aumid(ph: dict) -> str:
+    """The AppUserModelID of the portal home package: <Name>_<PublisherId>!<AppId>."""
+    return f"{package_family(ph['name'], ph['publisher'])}!{ph['app_id']}"
+
+
+def _check_portal_home(x: dict, resolved: dict, tree_root: str = _TREE) -> dict:
+    """[windows.xbox.portal_home]: identity syntax, Developer Mode (the gamingHome custom capability has no SCCD),
+    Windows paths, the tree sources, and a home_app naming its family must be exactly its AUMID. Returns the record
+    every later step reads (answer.py's staging, the register script's inputs, the probe's appx item)."""
+    ph = x["portal_home"]
+    home = str(x["xbox"]["home_app"] or "")
+    rec = {"enable": ph["enable"]}
+    fam = package_family(ph["name"], ph["publisher"])
+    if not ph["enable"]:
+        if home.split("!", 1)[0].lower() == fam.lower():
+            raise SpecError(_full("xbox.home_app"), "names the portal home package while portal_home.enable is false")
+        return rec
+    if not PACKAGE_NAME_RE.fullmatch(ph["name"]):
+        raise SpecError(_full("portal_home.name"), "must be a package name (3-50 of A-Z a-z 0-9 . -)")
+    if not ph["publisher"].strip() or not ph["publisher_display_name"].strip():
+        raise SpecError(_full("portal_home.publisher"), "publisher and publisher_display_name must not be empty")
+    if not APP_ID_RE.fullmatch(ph["app_id"]):
+        raise SpecError(_full("portal_home.app_id"), "must be an application id (a letter, then letters/digits, dot-separated)")
+    if not ph["developer_mode"]:
+        raise SpecError(_full("portal_home.developer_mode"), "must be true: the gamingHome custom capability installs "
+                        "only in Developer Mode (no Microsoft SCCD)")
+    if x["settings"]["enablements"].get("developer_mode") != 1:
+        raise SpecError(_full("settings.enablements.developer_mode"), "must be 1: portal_home registers a loose package "
+                        "with a custom capability (AppModelUnlock AllowDevelopmentWithoutDevLicense)")
+    dest = x["components"]["dest_dir"].rstrip("\\").lower() + "\\"
+    for k in ("home_dir", "portal_dir"):
+        if not WIN_ABS_RE.fullmatch(ph[k]) or not ph[k].lower().startswith(dest):
+            raise SpecError(_full(f"portal_home.{k}"), f"must be an absolute Windows path under components.dest_dir "
+                            f"({x['components']['dest_dir']}: SYSTEM writes it, users read it)")
+    for k in ("config_path", "csc"):
+        if not WIN_ABS_RE.fullmatch(ph[k]):
+            raise SpecError(_full(f"portal_home.{k}"), "must be an absolute Windows path")
+    for k in ("register_script", "launcher_source"):
+        checked_tree_file(tree_root, ph[k], f"{_full('portal_home.' + k)}")
+    if not os.path.isabs(ph["pack_dir"]):
+        raise SpecError(_full("portal_home.pack_dir"), "must be an absolute build-host path (mios-portal-winpack build --out)")
+    color = resolved["portal_home.tile_color_ref"]
+    if not isinstance(color, str) or not ACCENT_RE.fullmatch(color):
+        raise SpecError(_full("portal_home.tile_color_ref"), "must resolve to a #RRGGBB colour")
+    aumid = portal_home_aumid(ph)
+    if home.split("!", 1)[0].lower() == fam.lower() and home != aumid:
+        raise SpecError(_full("xbox.home_app"), f"names the portal home family but is not its AUMID {aumid} "
+                        "(publisher id derived from portal_home.publisher, app id portal_home.app_id)")
+    rec.update(name=ph["name"], publisher=ph["publisher"], publisher_display_name=ph["publisher_display_name"],
+               publisher_id=publisher_id(ph["publisher"]), family=fam, app_id=ph["app_id"], aumid=aumid,
+               display_name=str(resolved["portal_home.display_name_ref"]),
+               description=ph["description"], home_dir=ph["home_dir"], portal_dir=ph["portal_dir"],
+               profile_dir=str(resolved["portal_home.profile_dir_ref"]), pack_dir=ph["pack_dir"],
+               config_path=ph["config_path"], register_script=ph["register_script"],
+               launcher_source=ph["launcher_source"], csc=ph["csc"], tile_color=color.upper(),
+               is_home=(home == aumid))
+    return rec
+
+
+def portal_home_config(rec: dict, pack_manifest: dict, portal_dir: str | None = None, language: str = "") -> dict:
+    """The register script's inputs (portal-home.json): the rendered portal_home record plus the Portal launch line
+    from the mios-portal-winpack manifest, re-rooted at portal_dir (the image's [portal_home].portal_dir, or a live
+    host's own install folder). %VAR% stay unexpanded: the launcher expands them per user."""
+    if not rec.get("enable"):
+        raise SpecError(_full("portal_home.enable"), "is false: there is no portal home to configure")
+    win = pack_manifest.get("windows") if isinstance(pack_manifest, dict) else None
+    exe = pack_manifest.get("executable") if isinstance(pack_manifest, dict) else None
+    if not isinstance(win, dict) or not isinstance(exe, str) or not exe:
+        raise SpecError(_full("portal_home.pack_dir"), "manifest.json is not a mios-portal-winpack manifest (no executable/windows)")
+    inst, args = str(win.get("install_dir") or ""), win.get("arguments")
+    if not inst or not isinstance(args, list) or len(args) != 4 or args[0] != "-app" or args[2] != "-profile" \
+            or not str(args[1]).lower().startswith(inst.rstrip("\\").lower() + "\\"):
+        raise SpecError(_full("portal_home.pack_dir"), "manifest.json windows.arguments is not -app <install_dir>\\<ini> -profile <dir>")
+    root = (portal_dir or rec["portal_dir"]).rstrip("\\")
+    ini = root + str(args[1])[len(inst.rstrip("\\")):]
+    icon = str(win.get("icon") or "")
+    cfg = {k: rec[k] for k in ("name", "publisher", "publisher_display_name", "publisher_id", "family", "app_id", "aumid",
+                               "display_name", "description", "home_dir", "tile_color", "csc")}
+    cfg.update(schema=PORTAL_HOME_CONFIG_SCHEMA, portal_dir=root, developer_mode=True,
+               portal_exe=root + "\\" + exe, portal_args=["-app", ini, "-profile", rec["profile_dir"]],
+               profile_dir=rec["profile_dir"],
+               portal_icon=(root + "\\" + icon.replace("/", "\\")) if icon else "",
+               launcher_source=rec["home_dir"] + "\\" + os.path.basename(rec["launcher_source"]))
+    if language:
+        cfg["language"] = language   # the package's Resource Language (the image's UI language)
+    return cfg
+
+
+def read_portal_pack(pack_dir: str, verify: bool = True) -> dict:
+    """mios-portal-winpack's output (manifest.json + app/): the manifest, with every recorded app file present and
+    byte-identical (sha256) when verify. Anything absent or different is a SpecError naming the input and its producer."""
+    key = _full("portal_home.pack_dir")
+    man_path = os.path.join(pack_dir, "manifest.json")
+    try:
+        with open(man_path, encoding="utf-8") as fh:
+            man = json.load(fh)
+    except (OSError, ValueError) as e:
+        raise SpecError(key, f"{man_path} unreadable ({e.__class__.__name__}): build the Portal app first with "
+                        f"`mios-portal-winpack build --out {pack_dir}`") from None
+    files, app = man.get("files") if isinstance(man, dict) else None, man.get("app_dir") if isinstance(man, dict) else None
+    if not isinstance(files, dict) or not files or not isinstance(app, str) or not app:
+        raise SpecError(key, f"{man_path} records no app files (not a mios-portal-winpack manifest)")
+    if man.get("executable") not in files:
+        raise SpecError(key, f"{man_path}: the executable {man.get('executable')!r} is not among the app files")
+    if verify:
+        base = os.path.join(pack_dir, app)
+        for rel, sha in sorted(files.items()):
+            target = checked_path(base, rel, f"{key} app file")
+            try:
+                with open(target, "rb") as fh:
+                    got = hashlib.sha256(fh.read()).hexdigest()
+            except OSError:
+                raise SpecError(key, f"{app}/{rel} missing (re-run mios-portal-winpack build, or verify --dir {pack_dir})") from None
+            if got != sha:
+                raise SpecError(key, f"{app}/{rel} differs from manifest.json (run mios-portal-winpack verify --dir {pack_dir})")
+    return man
+
+
+def portal_home_record(merged: dict, tree_root: str = _TREE) -> dict:
+    """The portal_home record from the merged SSOT alone (no account credential needed): what a live host registers."""
+    x = _get(merged, ROOT)
+    if x is _MISSING or not isinstance(x, dict):
+        raise SpecError(ROOT, "missing")
+    for path in [k for k in REQUIRED if k.startswith("portal_home.")] + ["xbox.home_app", "components.dest_dir"]:
+        if _get(x, path) is _MISSING:
+            raise SpecError(_full(path), "missing")
+    resolved = {p: resolve_ref(merged, p, t) for p, t in _walk_refs(x["portal_home"], "portal_home")}
+    return _check_portal_home(x, resolved, tree_root)
 
 
 def _check_provision(x: dict, resolved: dict) -> None:
@@ -1527,7 +1687,16 @@ def parse_args(argv=None):
     out.add_argument("--check", action="store_true", help="validate only; write nothing")
     out.add_argument("--write-oem-logo", action="store_true", help="regenerate the tracked OEM logo projection")
     out.add_argument("--check-fixture", metavar="ROOT", help="verify ROOT's tracked OEM logo projection against its render")
+    out.add_argument("--portal-home-config", metavar="JSON",
+                     help="write the register script's inputs (portal-home.json) for a live host; needs --pack")
+    ap.add_argument("--pack", metavar="DIR", help="mios-portal-winpack build output (manifest.json + app/)")
+    ap.add_argument("--portal-dir", metavar="WINPATH",
+                    help="where the Portal app folder is on that host (default [windows.xbox.portal_home].portal_dir)")
     args = ap.parse_args(argv)
+    if args.portal_home_config and not args.pack:
+        ap.error("--portal-home-config needs --pack DIR (the Portal app's mios-portal-winpack output)")
+    if (args.pack or args.portal_dir) and not args.portal_home_config:
+        ap.error("--pack and --portal-dir go with --portal-home-config")
     if (args.write_oem_logo or args.check_fixture) and (args.layers is not None or args.with_fragment is not None):
         ap.error("OEM logo projections use the checked tree's vendor SSOT; --layers and --with-fragment are image inputs")
     return args
@@ -1550,10 +1719,29 @@ def _oem_logo_projection_cli(args) -> int:
     return 1 if bad else 0
 
 
+def _portal_home_config_cli(args, layers) -> int:
+    try:
+        merged = mios_toml.load_merged(layers) if layers is not None else mios_toml.load_merged()
+        cfg = portal_home_config(portal_home_record(merged), read_portal_pack(args.pack, verify=False), args.portal_dir)
+    except SpecError as exc:
+        print(f"render_spec: {exc}", file=sys.stderr)
+        return 2
+    d = os.path.dirname(os.path.abspath(args.portal_home_config))
+    os.makedirs(d, exist_ok=True)
+    with open(args.portal_home_config, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(cfg, indent=2, sort_keys=True) + "\n")
+    print(f"render_spec: wrote {args.portal_home_config} (home app {cfg['aumid']})", file=sys.stderr)
+    return 0
+
+
 def main(argv=None) -> int:
     args = parse_args(argv)
     if args.write_oem_logo or args.check_fixture:
         return _oem_logo_projection_cli(args)
+    if args.portal_home_config:
+        if args.with_fragment:
+            return _portal_home_config_cli(args, _layers_with_fragment(args.with_fragment))
+        return _portal_home_config_cli(args, args.layers)
     layers = args.layers
     if args.with_fragment:
         if not os.path.isfile(args.with_fragment):

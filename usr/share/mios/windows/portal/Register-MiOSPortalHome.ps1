@@ -1,0 +1,207 @@
+# AI-hint: MiOS Portal as the Xbox mode home app: from portal-home.json (render_spec.py portal_home_config: [windows.xbox.portal_home] + the mios-portal-winpack launch line) lays out the MiOS.PortalHome loose package in home_dir (the launcher mios-portal-home.cs compiled with the inbox .NET Framework csc, its mios-portal-home.json, logo PNGs drawn with System.Drawing from the Portal's window icon or a solid tile_color square, AppxManifest.xml: full trust Windows.FullTrustApplication, the windows.gamingApp app extension, runFullTrust + unvirtualizedResources + the Microsoft.appCategory.gamingHome_8wekyb3d8bbwe custom capability, desktop6 file/registry write virtualization disabled) and registers it for the CURRENT user (Add-AppxPackage -Register). Idempotent; -LayoutOnly (SYSTEM, the image's SetupComplete stage), -RegisterOnly (the desktop user, MiOS-Xbox.Provision.ps1 -Stage Hydrate), -Unregister, -RenderManifestTo (writes only the manifest). Refuses (exit 3) while Developer Mode is off unless -EnableDeveloperMode is given in an elevated process. Windows PowerShell 5.1.
+# AI-related: usr/share/mios/windows/portal/mios-portal-home.cs, usr/libexec/mios/win/xbox/render_spec.py, usr/libexec/mios/win/xbox/answer.py, usr/share/mios/windows/build/MiOS-Xbox.Provision.ps1, usr/share/mios/mios.toml ([windows.xbox.portal_home]), tests/test-mios-xbox-inbox-apps.py
+#Requires -Version 5.1
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)][string]$ConfigPath,   # portal-home.json ([windows.xbox.portal_home].config_path in the image)
+    [switch]$LayoutOnly,            # write home_dir only (needs write access there: SYSTEM / an administrator)
+    [switch]$RegisterOnly,          # register an existing layout for the current user only
+    [switch]$Unregister,            # remove the current user's registration (with -LayoutOnly: also the layout)
+    [switch]$EnableDeveloperMode,   # turn Developer Mode on when it is off (elevated only)
+    [string]$PortalDir,             # override portal_dir (a live host's own Portal install folder)
+    [string]$LauncherSource,        # override launcher_source (default: the config's, else beside this script)
+    [string]$RenderManifestTo       # write AppxManifest.xml here and stop (no Windows change)
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 2.0
+
+# Windows contract facts (not operator-tunable): what makes Xbox mode list a packaged app as a home app.
+$GamingExtension = 'windows.gamingApp'
+$GamingCapability = 'Microsoft.appCategory.gamingHome_8wekyb3d8bbwe'
+$DevModeKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock'
+$DevModeValue = 'AllowDevelopmentWithoutDevLicense'
+$MinVersion = '10.0.19041.0'      # unvirtualizedResources + desktop6 virtualization switches
+$MaxVersionTested = '10.0.26100.0'
+$PackageVersion = '1.0.0.0'        # a loose layout re-registers in place (-ForceUpdateFromAnyVersion): never bumped
+$Logos = [ordered]@{ 'Square44x44Logo.png' = @(44, 44); 'Square150x150Logo.png' = @(150, 150)
+                     'Wide310x150Logo.png' = @(310, 150); 'StoreLogo.png' = @(50, 50) }
+$ExitBadInput = 2
+$ExitNoDeveloperMode = 3
+
+function Fail([string]$Message, [int]$Code) {
+    Write-Error -Message "Register-MiOSPortalHome: $Message" -ErrorAction Continue
+    exit $Code
+}
+function Read-Config {
+    if (-not (Test-Path -LiteralPath $ConfigPath)) { Fail "$ConfigPath missing (render it: render_spec.py --portal-home-config)" $ExitBadInput }
+    $c = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ([string]$c.schema -ne 'mios-portal-home/1') { Fail "$ConfigPath is not a mios-portal-home/1 config" $ExitBadInput }
+    foreach ($k in 'name', 'publisher', 'publisher_display_name', 'family', 'app_id', 'aumid', 'display_name',
+                   'description', 'home_dir', 'tile_color', 'csc', 'portal_dir', 'portal_exe', 'launcher_source') {
+        if (-not $c.PSObject.Properties[$k] -or -not [string]$c.$k) { Fail "$ConfigPath has no $k" $ExitBadInput }
+    }
+    if (@($c.portal_args).Count -lt 1) { Fail "$ConfigPath has no portal_args" $ExitBadInput }
+    if ($PortalDir) {
+        # re-root the Portal launch line at this host's install folder
+        $old = ([string]$c.portal_dir).TrimEnd('\')
+        $new = $PortalDir.TrimEnd('\')
+        $swap = { param($v) if ($v.StartsWith($old + '\', [StringComparison]::OrdinalIgnoreCase)) { $new + $v.Substring($old.Length) } else { $v } }
+        $c.portal_exe = & $swap ([string]$c.portal_exe)
+        $c.portal_args = @(@($c.portal_args) | ForEach-Object { & $swap ([string]$_) })
+        if ([string]$c.portal_icon) { $c.portal_icon = & $swap ([string]$c.portal_icon) }
+        $c.portal_dir = $new
+    }
+    return $c
+}
+function Esc([string]$Value) { return [System.Security.SecurityElement]::Escape($Value) }
+function Get-ExeName($c) { return [IO.Path]::GetFileNameWithoutExtension(([string]$c.launcher_source -split '\\')[-1]) + '.exe' }
+function Get-Manifest($c) {
+    $exe = Get-ExeName $c
+    $n = Esc $c.display_name; $d = Esc $c.description
+    return @"
+<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+         xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+         xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+         xmlns:uap4="http://schemas.microsoft.com/appx/manifest/uap/windows10/4"
+         xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+         xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
+         IgnorableNamespaces="uap uap3 uap4 rescap desktop6">
+  <Identity Name="$(Esc $c.name)" Publisher="$(Esc $c.publisher)" Version="$PackageVersion" ProcessorArchitecture="neutral" />
+  <Properties>
+    <DisplayName>$n</DisplayName>
+    <PublisherDisplayName>$(Esc $c.publisher_display_name)</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+    <desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>
+    <desktop6:RegistryWriteVirtualization>disabled</desktop6:RegistryWriteVirtualization>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="$MinVersion" MaxVersionTested="$MaxVersionTested" />
+  </Dependencies>
+  <Resources>
+    <Resource Language="$(Esc $(if ($c.PSObject.Properties['language'] -and [string]$c.language) { [string]$c.language } else { 'en-us' }))" />
+  </Resources>
+  <Applications>
+    <Application Id="$(Esc $c.app_id)" Executable="$(Esc $exe)" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="$n" Description="$d" BackgroundColor="$(Esc $c.tile_color)"
+                          Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
+      </uap:VisualElements>
+      <Extensions>
+        <uap3:Extension Category="windows.appExtension">
+          <uap3:AppExtension Name="$GamingExtension" Id="$(Esc $c.app_id)" DisplayName="$n" Description="$d" PublicFolder="Public" />
+        </uap3:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+    <rescap:Capability Name="unvirtualizedResources" />
+    <uap4:CustomCapability Name="$GamingCapability" />
+  </Capabilities>
+</Package>
+"@
+}
+function Write-IfChanged([string]$Path, [string]$Text) {
+    if ((Test-Path -LiteralPath $Path) -and ([IO.File]::ReadAllText($Path) -ceq $Text)) { return $false }
+    [IO.File]::WriteAllText($Path, $Text, (New-Object Text.UTF8Encoding $false))
+    return $true
+}
+function Test-DeveloperMode {
+    try { return ([int](Get-ItemProperty -Path $DevModeKey -Name $DevModeValue -ErrorAction Stop).$DevModeValue -eq 1) } catch { return $false }
+}
+function Test-Elevated {
+    try { return ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { return $false }
+}
+function Assert-DeveloperMode {
+    if (Test-DeveloperMode) { return }
+    if (-not $EnableDeveloperMode) {
+        Fail ("Developer Mode is off ($DevModeKey $DevModeValue != 1): the $GamingCapability custom capability installs only in " +
+              "Developer Mode. Turn it on (Settings > System > For developers), or re-run elevated with -EnableDeveloperMode.") $ExitNoDeveloperMode
+    }
+    if (-not (Test-Elevated)) { Fail 'Developer Mode is off and -EnableDeveloperMode needs an elevated (administrator) PowerShell to turn it on' $ExitNoDeveloperMode }
+    New-Item -Path $DevModeKey -Force | Out-Null
+    New-ItemProperty -Path $DevModeKey -Name $DevModeValue -PropertyType DWord -Value 1 -Force | Out-Null
+    Write-Output "Developer Mode turned on ($DevModeKey $DevModeValue = 1)"
+}
+function Save-Logos($c, [string]$Dir) {
+    Add-Type -AssemblyName System.Drawing
+    New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+    $hex = ([string]$c.tile_color).TrimStart('#')
+    $bg = [System.Drawing.Color]::FromArgb(255, [Convert]::ToInt32($hex.Substring(0, 2), 16), [Convert]::ToInt32($hex.Substring(2, 2), 16), [Convert]::ToInt32($hex.Substring(4, 2), 16))
+    $icon = [string]$c.portal_icon
+    foreach ($name in $Logos.Keys) {
+        $w = $Logos[$name][0]; $h = $Logos[$name][1]
+        $bmp = New-Object System.Drawing.Bitmap $w, $h
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        try {
+            $g.Clear($bg)
+            $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+            if ($icon -and (Test-Path -LiteralPath $icon)) {
+                $side = [int]([Math]::Min($w, $h) * 0.75)
+                $ico = New-Object System.Drawing.Icon $icon, 256, 256
+                try { $img = $ico.ToBitmap(); $g.DrawImage($img, [int](($w - $side) / 2), [int](($h - $side) / 2), $side, $side); $img.Dispose() } finally { $ico.Dispose() }
+            }
+            $bmp.Save((Join-Path $Dir $name), [System.Drawing.Imaging.ImageFormat]::Png)
+        } finally { $g.Dispose(); $bmp.Dispose() }
+    }
+}
+function Install-Layout($c) {
+    $home_ = [string]$c.home_dir
+    New-Item -ItemType Directory -Force -Path $home_, (Join-Path $home_ 'Public') | Out-Null
+    $src = if ($LauncherSource) { $LauncherSource } elseif (Test-Path -LiteralPath ([string]$c.launcher_source)) { [string]$c.launcher_source } else { Join-Path $PSScriptRoot (([string]$c.launcher_source -split '\\')[-1]) }
+    if (-not (Test-Path -LiteralPath $src)) { Fail "launcher source $src missing" $ExitBadInput }
+    if (-not (Test-Path -LiteralPath ([string]$c.csc))) { Fail "the inbox C# compiler $($c.csc) is missing (.NET Framework 4)" $ExitBadInput }
+    $exe = Join-Path $home_ (Get-ExeName $c)
+    $stamp = "$exe.sha256"
+    $sha = (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash.ToLowerInvariant()
+    if (-not (Test-Path -LiteralPath $exe) -or -not (Test-Path -LiteralPath $stamp) -or ([IO.File]::ReadAllText($stamp).Trim() -ne $sha)) {
+        $out = & ([string]$c.csc) /nologo /target:winexe /platform:anycpu /optimize+ /r:System.Runtime.Serialization.dll "/out:$exe" $src 2>&1
+        if ($LASTEXITCODE -ne 0) { Fail ("csc exited $LASTEXITCODE`: " + ($out -join ' ')) $ExitBadInput }
+        [IO.File]::WriteAllText($stamp, $sha)
+        Write-Output "compiled $exe"
+    }
+    $launch = [ordered]@{ portal_exe = [string]$c.portal_exe; portal_args = @($c.portal_args | ForEach-Object { [string]$_ }); aumid = [string]$c.aumid }
+    if (Write-IfChanged (Join-Path $home_ ([IO.Path]::GetFileNameWithoutExtension($exe) + '.json')) ($launch | ConvertTo-Json -Depth 3)) { Write-Output 'wrote the launcher config' }
+    $assets = Join-Path $home_ 'Assets'
+    Save-Logos $c $assets   # same inputs, same pixels: redrawn every run, so a changed icon or tile colour lands
+    if (Write-IfChanged (Join-Path $home_ 'AppxManifest.xml') (Get-Manifest $c)) { Write-Output 'wrote AppxManifest.xml' }
+}
+function Register-Package($c) {
+    $manifest = Join-Path ([string]$c.home_dir) 'AppxManifest.xml'
+    Assert-DeveloperMode
+    if (-not (Test-Path -LiteralPath $manifest)) { Fail "$manifest missing (lay the package out first: -LayoutOnly as an administrator)" $ExitBadInput }
+    # per-user record of what was registered: the manifest's sha256 and where (a re-layout re-registers in place)
+    $sha = (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash.ToLowerInvariant()
+    $recDir = Join-Path $env:LOCALAPPDATA 'MiOS'
+    $rec = Join-Path $recDir 'portal-home.registered'
+    $have = Get-AppxPackage -Name ([string]$c.name) -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($have -and $have.InstallLocation -and (Test-Path -LiteralPath $rec) -and ([IO.File]::ReadAllText($rec).Trim() -eq $sha) -and
+        ([IO.Path]::GetFullPath([string]$have.InstallLocation).TrimEnd('\') -ieq [IO.Path]::GetFullPath([string]$c.home_dir).TrimEnd('\'))) {
+        Write-Output "$($c.aumid) already registered"
+        return
+    }
+    Add-AppxPackage -Register $manifest -ForceApplicationShutdown -ForceUpdateFromAnyVersion
+    if (-not (Get-AppxPackage -Name ([string]$c.name) -ErrorAction SilentlyContinue)) { Fail "$($c.name) is not registered after Add-AppxPackage" 1 }
+    New-Item -ItemType Directory -Force -Path $recDir | Out-Null
+    [IO.File]::WriteAllText($rec, $sha)
+    Write-Output "registered $($c.aumid) for $([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
+}
+
+$cfg = Read-Config
+if ($RenderManifestTo) {
+    [IO.File]::WriteAllText($RenderManifestTo, (Get-Manifest $cfg), (New-Object Text.UTF8Encoding $false))
+    Write-Output "wrote $RenderManifestTo"
+    exit 0
+}
+if ($Unregister) {
+    Get-AppxPackage -Name ([string]$cfg.name) -ErrorAction SilentlyContinue | Remove-AppxPackage
+    Write-Output "unregistered $($cfg.name) for the current user"
+    if ($LayoutOnly -and (Test-Path -LiteralPath ([string]$cfg.home_dir))) { Remove-Item -LiteralPath ([string]$cfg.home_dir) -Recurse -Force; Write-Output "removed $($cfg.home_dir)" }
+    exit 0
+}
+if (-not $RegisterOnly -and -not $LayoutOnly) { Assert-DeveloperMode }   # refuse before touching anything
+if (-not $RegisterOnly) { Install-Layout $cfg }
+if (-not $LayoutOnly) { Register-Package $cfg }
+exit 0

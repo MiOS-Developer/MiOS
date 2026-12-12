@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4440,
-  "total_metadata_entries": 3773,
-  "total_hints": 3765,
-  "total_functions_indexed": 3009,
-  "total_related_links": 8069,
+  "total_files_scanned": 4442,
+  "total_metadata_entries": 3775,
+  "total_hints": 3767,
+  "total_functions_indexed": 3013,
+  "total_related_links": 8079,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -37058,7 +37058,7 @@
     },
     {
       "path": "usr/libexec/mios/win/xbox/answer.py",
-      "hint": "MiOS-Xbox payload renderer (xb-05/xb-08/xb-10/xb-12, fix-a M1): from ONE rendered xbox-spec.json (render_spec.py) plus the verified build inputs, writes everything the image carries -- autounattend.xml (accounts/AutoLogon/locale/disk/Xbox home from the spec, credentials from the layered SSOT only, NO FirstLogonCommands: the desktop account is a standard user), SetupComplete.cmd + the rendered SYSTEM stage (individual guest-tool MSIs, never the composite bundle; WinFsp/VirtIO-FS, WebView2, Looking Glass host + IDD, GPU detection task, network profile Private before WinRM, groups, OpenSSH.Server proven/fallback-installed from the staged FOD and configured from the SSOT ssh inputs, MiOS services + tasks + wallpaper, nested-virt features, persistent AutoLogon, the Store hydrate logon task, the SYSTEM Verify task, RDP/WinRM proven by a TCP listener (no false-ok step), the cached Panther answer file removed, RID-500 disabled last), a host-readable log on the guest serial port (System.IO.Ports.SerialPort), the offline registry .reg the worker imports, the credential-free guest spec projection and the MiOS components. No legacy literal, no credential literal outside the answer file, no GPU vendor driver.",
+      "hint": "MiOS-Xbox payload renderer (xb-05/xb-08/xb-10/xb-12, fix-a M1): from ONE rendered xbox-spec.json (render_spec.py) plus the verified build inputs, writes everything the image carries -- autounattend.xml (accounts/AutoLogon/locale/disk/Xbox home from the spec, credentials from the layered SSOT only, NO FirstLogonCommands: the desktop account is a standard user), SetupComplete.cmd + the rendered SYSTEM stage (individual guest-tool MSIs, never the composite bundle; WinFsp/VirtIO-FS, WebView2, Looking Glass host + IDD, GPU detection task, network profile Private before WinRM, groups, OpenSSH.Server proven/fallback-installed from the staged FOD and configured from the SSOT ssh inputs, MiOS services + tasks + wallpaper, nested-virt features, persistent AutoLogon, the MiOS Portal home package ([windows.xbox.portal_home]: the winpack Portal app folder baked at portal_dir, laid out by Register-MiOSPortalHome.ps1 -LayoutOnly, registered per user by the hydrate task), the Store hydrate logon task, the SYSTEM Verify task, RDP/WinRM proven by a TCP listener (no false-ok step), the cached Panther answer file removed, RID-500 disabled last), a host-readable log on the guest serial port (System.IO.Ports.SerialPort), the offline registry .reg the worker imports, the credential-free guest spec projection and the MiOS components. No legacy literal, no credential literal outside the answer file, no GPU vendor driver.",
       "related": [
         "usr/libexec/mios/win/xbox/render_spec.py",
         "usr/libexec/mios/win/xbox/conform.py",
@@ -37074,6 +37074,7 @@
         "render_setupcomplete_cmd",
         "stage_components",
         "stage_extras",
+        "stage_portal_home",
         "render_payload",
         "main"
       ],
@@ -37222,7 +37223,7 @@
     },
     {
       "path": "usr/libexec/mios/win/xbox/render_spec.py",
-      "hint": "MiOS-Xbox spec renderer: layered SSOT [windows.xbox] (vendor -> host -> user via mios_toml.load_merged) -> resolved xbox-spec.json, the single input of every Windows build step; a missing key or empty credential is a hard failure naming the key; a Remote Desktop Services registry_map entry must name its TerminalServer.admx policy and that policy's value name (every settings.rdp key mapped).",
+      "hint": "MiOS-Xbox spec renderer: layered SSOT [windows.xbox] (vendor -> host -> user via mios_toml.load_merged) -> resolved xbox-spec.json, the single input of every Windows build step; a missing key or empty credential is a hard failure naming the key; a Remote Desktop Services registry_map entry must name its TerminalServer.admx policy and that policy's value name (every settings.rdp key mapped); [windows.xbox].portal_home renders the MiOS Portal home package record (publisher id derived from the publisher, home_app must be its AUMID when it names that family, Developer Mode required) and --portal-home-config writes the register script's inputs for a live host.",
       "related": [
         "usr/lib/mios/mios_toml.py",
         "usr/share/mios/mios.toml",
@@ -37236,6 +37237,9 @@
         "resolve_ref",
         "build_registry",
         "guest_projection",
+        "publisher_id",
+        "portal_home_config",
+        "read_portal_pack",
         "main"
       ],
       "doc": null,
@@ -47496,7 +47500,7 @@
     },
     {
       "path": "usr/share/mios/windows/build/MiOS-Xbox.Provision.ps1",
-      "hint": "MiOS-Xbox in-guest stages driven by C:\\ProgramData\\MiOS\\xbox-spec.json (the credential-free guest projection staged by answer.py): -Stage Hydrate runs AS the desktop user (its logon task; Store installs are per user) and installs the [windows.xbox.store_hydrate] Store-only packages (winget msstore), logging under its own %LOCALAPPDATA%\\MiOS (the SYSTEM state dir is read-only for users); -Stage Retry runs as SYSTEM at startup and re-runs any guest-tool MSI SetupComplete queued (MSDTC first) until its service exists, then removes its task; -Stage Verify runs as SYSTEM (the SetupComplete stage once, then the [windows.xbox.provision].verify_task at startup and desktop logon), first reconciles what Windows' first desktop sign-in changes after SetupComplete (deletes AutoLogonCount once the desktop account holds AutoLogon; re-applies the spec's DEFAULT_USER registry items to the loaded desktop hive), then records, read-only, the guest-tool services, MiOS services/tasks, Store packages, GPU step record, Looking Glass display, sshd/TermService/WinRM and whether RDP, WinRM and sshd listen on their ports, AutoLogon persistence, RID-500 state and any cached Panther answer file into provision-state.json for the host probe; once every Store package is present it removes the hydrate task (a standard user cannot delete a task SYSTEM registered). Every line is mirrored to the guest serial port the host logs. Every name comes from the spec; nothing is hardcoded.",
+      "hint": "MiOS-Xbox in-guest stages driven by C:\\ProgramData\\MiOS\\xbox-spec.json (the credential-free guest projection staged by answer.py): -Stage Hydrate runs AS the desktop user (its logon task; Store installs are per user) and installs the [windows.xbox.store_hydrate] Store-only packages (winget msstore) and registers the MiOS Portal home package for that user (Register-MiOSPortalHome.ps1 -RegisterOnly; [windows.xbox.portal_home], Xbox mode's gaming home), logging under its own %LOCALAPPDATA%\\MiOS (the SYSTEM state dir is read-only for users); -Stage Retry runs as SYSTEM at startup and re-runs any guest-tool MSI SetupComplete queued (MSDTC first) until its service exists, then removes its task; -Stage Verify runs as SYSTEM (the SetupComplete stage once, then the [windows.xbox.provision].verify_task at startup and desktop logon), first reconciles what Windows' first desktop sign-in changes after SetupComplete (deletes AutoLogonCount once the desktop account holds AutoLogon; re-applies the spec's DEFAULT_USER registry items to the loaded desktop hive), then records, read-only, the guest-tool services, MiOS services/tasks, Store packages, GPU step record, Looking Glass display, sshd/TermService/WinRM and whether RDP, WinRM and sshd listen on their ports, AutoLogon persistence, whether the portal home package is registered and the desktop user's GamingHomeApp equals its AUMID, RID-500 state and any cached Panther answer file into provision-state.json for the host probe; once every Store package and the portal home are present it removes the hydrate task (a standard user cannot delete a task SYSTEM registered). Every line is mirrored to the guest serial port the host logs. Every name comes from the spec; nothing is hardcoded.",
       "related": [
         "usr/libexec/mios/win/xbox/answer.py (renders the SYSTEM stage that registers both tasks and calls Verify)",
         "usr/libexec/mios/win/xbox/probe.py",
@@ -47719,6 +47723,36 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/windows.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/windows/portal/Register-MiOSPortalHome.ps1",
+      "hint": "MiOS Portal as the Xbox mode home app: from portal-home.json (render_spec.py portal_home_config: [windows.xbox.portal_home] + the mios-portal-winpack launch line) lays out the MiOS.PortalHome loose package in home_dir (the launcher mios-portal-home.cs compiled with the inbox .NET Framework csc, its mios-portal-home.json, logo PNGs drawn with System.Drawing from the Portal's window icon or a solid tile_color square, AppxManifest.xml: full trust Windows.FullTrustApplication, the windows.gamingApp app extension, runFullTrust + unvirtualizedResources + the Microsoft.appCategory.gamingHome_8wekyb3d8bbwe custom capability, desktop6 file/registry write virtualization disabled) and registers it for the CURRENT user (Add-AppxPackage -Register). Idempotent; -LayoutOnly (SYSTEM, the image's SetupComplete stage), -RegisterOnly (the desktop user, MiOS-Xbox.Provision.ps1 -Stage Hydrate), -Unregister, -RenderManifestTo (writes only the manifest). Refuses (exit 3) while Developer Mode is off unless -EnableDeveloperMode is given in an elevated process. Windows PowerShell 5.1.",
+      "related": [
+        "usr/share/mios/windows/portal/mios-portal-home.cs",
+        "usr/libexec/mios/win/xbox/render_spec.py",
+        "usr/libexec/mios/win/xbox/answer.py",
+        "usr/share/mios/windows/build/MiOS-Xbox.Provision.ps1",
+        "usr/share/mios/mios.toml ([windows.xbox.portal_home])",
+        "tests/test-mios-xbox-inbox-apps.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/windows/portal/mios-portal-home.cs",
+      "hint": "MiOS Portal home launcher (C# 5, compiled on the guest by Register-MiOSPortalHome.ps1 with the inbox .NET Framework csc): the full-trust entry point of the MiOS.PortalHome loose package that Xbox mode (the full screen experience) starts as its gaming home. Reads mios-portal-home.json beside the exe (portal_exe, portal_args, aumid; %VAR% expanded per user), never its own command line; one instance per session (named mutex); focuses a running MiOS Portal (a process whose image is portal_exe) or starts it OUTSIDE the package context (STARTUPINFOEX + PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY = PROCESS_CREATION_DESKTOP_APP_BREAKAWAY_ENABLE_PROCESS_TREE) so the Portal keeps its own profile and AppData, then stays alive without a window until every Portal process has exited, so Xbox mode does not relaunch the home in a loop.",
+      "related": [
+        "usr/share/mios/windows/portal/Register-MiOSPortalHome.ps1",
+        "usr/libexec/mios/win/xbox/render_spec.py (portal_home_config)",
+        "usr/libexec/mios/mios-portal-winpack",
+        "usr/share/mios/mios.toml ([windows.xbox.portal_home])"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": false
     },
