@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4438,
-  "total_metadata_entries": 3771,
-  "total_hints": 3763,
-  "total_functions_indexed": 3000,
-  "total_related_links": 8060,
+  "total_files_scanned": 4440,
+  "total_metadata_entries": 3773,
+  "total_hints": 3765,
+  "total_functions_indexed": 3009,
+  "total_related_links": 8069,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -20991,6 +20991,28 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py",
+      "hint": "GET /portal/desktop?c=<Guacamole client id>: the Portal's full-screen phone desktop. A signed-in page draws this machine's Guacamole stream (through the Portal proxy, same origin) edge to edge, uniformly fitted and centred at screen x devicePixelRatio (capped), re-fitted on rotation and pixel-ratio changes and kept still under the soft keyboard; the Portal signs the owner in to Guacamole (no second login); a small hidden toolbar (back, keyboard, touchpad/direct touch, files, menu, reconnect, full screen, microphone light); and a readable status with Retry when sign-in, the tunnel or the first picture fails instead of a blank page.",
+      "related": [
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_guacamole.py",
+        "/usr/lib/mios/ts/portal/desktops.ts",
+        "/usr/lib/mios/agent-pipe/test_mios_portal_app.py",
+        "/usr/share/mios/mios.toml [portal.app] [guacamole] [ports] [network] [colors]"
+      ],
+      "functions": [
+        "app_config",
+        "stream_src",
+        "guacamole_token",
+        "desktop_html",
+        "portal_desktop"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_assets.py",
       "hint": "Portal STATIC ASSETS -- dashboard style, SVG/PNG icons, PWA web manifest, service worker, sign-in page, status & goals script and iOS embed test page, split out of portal.py.",
       "related": [
@@ -21042,7 +21064,8 @@
         "guacamole_client_binding",
         "guacamole_bindings",
         "private_browser_host_portal",
-        "guacamole_target_available"
+        "guacamole_target_available",
+        "portal_desktop_href"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -23138,6 +23161,23 @@
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
       "comment_style": "hash",
       "has_shebang": true
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/test_mios_portal_app.py",
+      "hint": "Sibling unit test for portal_app (GET /portal/desktop, the phone's full-screen Guacamole desktop) and portal_guacamole.portal_desktop_href: the stream address and its refusals, [portal.app] fallbacks, the page's pure JS run under node (uniform fit in portrait and landscape at any pixel ratio, keyboard and pinch hold the canvas, each failure stage gives readable text), and an iPhone-emulated browser run of the real page against a stub Guacamole: first picture in portrait, re-fit on rotation, a tap reaching the desktop, and a readable Retry when Guacamole asks for its own login, the tunnel fails or no picture comes.",
+      "related": [
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_guacamole.py",
+        "/usr/lib/mios/ts/portal/desktops.ts"
+      ],
+      "functions": [
+        "TestStreamAndConfig",
+        "TestPageScript",
+        "TestPhoneBrowser"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_portal_edge.py",
