@@ -38,7 +38,7 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-agents-firstboot.sh` | Build-if-missing bootstrap for the mios-agents A2O war-room image (tmux war room + the agent CLIs + mios-a2o). It seeds no editor state: code-server is the IDE's (mios-ide, `miosd ide prepare`). |
 | `usr/libexec/mios/mios-ai-capabilities-gen` | WS-2/WS-10 generator CLI -- regenerates (or --check verifies) the UNIFIED RBAC capability manifest ai/v1/capabilities.generated.json from the live mios.toml [verbs.*] + [recipes.*] SSOT, via the pure... |
 | `usr/libexec/mios/mios-ai-clear` | Executes a Day-0 global reset of the MiOS AI stack by purging all transient runtime states, Hermes cron jobs, OWUI data, and pgvector agent caches while preserving core identities and configurations. |
-| `usr/libexec/mios/mios-ai-firstboot` | Provisioning script that installs the hermes-agent Python venv and fetches llama.cpp GGUF models, vLLM weights and firstboot-tier images (unless [ai].firstboot_pulls is false), creating a sentinel... |
+| `usr/libexec/mios/mios-ai-firstboot` | Provisioning script that checks the baked hermes-agent Python venv and fetches llama.cpp GGUF models, vLLM weights and firstboot-tier images (unless [ai].firstboot_pulls is false), creating a... |
 | `usr/libexec/mios/mios-ai-hint-coverage` | AI-hint coverage fitness-function -- reuses the mios-ai-tag taggability |
 | `usr/libexec/mios/mios-ai-manifest-gen` | WS-A1 anti-drift generator CLI -- regenerates (or --check verifies) the ai/v1 verb-catalog manifest projection (ai/v1/tools.generated.json) from the live mios.toml [verbs.*] SSOT, via the pure... |
 | `usr/libexec/mios/mios-ai-metadata.py` | Extracts, aggregates, and validates native MiOS AI header metadata (hint, related, functions, doc) across all tracked source files and units into strict OpenAI-compatible schemas. |
@@ -556,11 +556,12 @@ is generated, its generator is here.
 | `usr/lib/mios/agent-pipe/mios_pipe/routing/planner.py` | Planner / DAG-decomposition layer extracted verbatim from server.py. |
 | `usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py` | WEB PORTAL helper logic + PWA asset builders + the swarm-roster probe, extracted VERBATIM from server.py (refactor R10 wave). |
 | `usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py` | GET /portal/desktop?c=<Guacamole client id>: the Portal's full-screen phone desktop. A signed-in page draws this machine's Guacamole stream (through the Portal proxy, same origin) edge to edge,... |
-| `usr/lib/mios/agent-pipe/mios_pipe/routing/portal_assets.py` | Portal STATIC ASSETS -- dashboard style, SVG/PNG icons, PWA web manifest, service worker, sign-in page, status & goals script and iOS embed test page, split out of portal.py. |
+| `usr/lib/mios/agent-pipe/mios_pipe/routing/portal_assets.py` | Portal STATIC ASSETS -- dashboard style, SVG/PNG icons, PWA web manifest, service worker, sign-in page (a .mios-glass card on the shared Portal glass), status & goals script and iOS embed test page,... |
 | `usr/lib/mios/agent-pipe/mios_pipe/routing/portal_edge.py` | Portal terminal edge CSS from mios.toml [theme.edge] plus the patched ttyd -I page baked from [ttyd].version; pure, imports only mios_toml |
+| `usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py` | The Portal's one glass and style for every page agent-pipe draws: style_tokens(merged) resolves [theme.portal_style] (every key of the vendor table, an overlay value only when it has the vendor's... |
 | `usr/lib/mios/agent-pipe/mios_pipe/routing/portal_guacamole.py` | Guacamole browser-desktop gating for the Portal home's desktop rows: which held roles a Windows peer may serve in the browser, the connection id/datasource bound in a client link, the secret-free... |
 | `usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py` | The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET... |
-| `usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py` | Portal URL resolution, embed metadata, same-origin xterm terminal HTML, and SSRF-safe HTTP/WebSocket proxy helpers for mios_pipe.routing.portal. |
+| `usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py` | Portal URL resolution, embed metadata, same-origin xterm terminal and local AI chat pages (both on the shared Portal glass, portal_glass.glass_head), and SSRF-safe HTTP/WebSocket proxy helpers for... |
 | `usr/lib/mios/agent-pipe/mios_pipe/routing/portal_settings.py` | What the Portal's Settings page reads: the settings in use without their secrets, with a mark by which a save notices that somebody else saved in between (ETag and If-Match of /portal/config); GET... |
 | `usr/lib/mios/agent-pipe/mios_pipe/routing/provider_translate.py` | Pure cross-provider wire-format adapter extracted from server.py (refactor WS R2 leaf wave). |
 | `usr/lib/mios/agent-pipe/mios_pipe/routing/pty.py` | Pure PTY-session protocol for the persistent shell substrate (SHELL-01). |
@@ -754,7 +755,7 @@ is generated, its generator is here.
 | `usr/lib/mios/agent-pipe/test_mios_portal.py` | Standalone unit test for mios_portal, mios_pipe.portal_status and mios_pipe.portal_spec -- portal logic with stubs and no network/DB, plus the /portal/status aggregate against planted snapshots. |
 | `usr/lib/mios/agent-pipe/test_mios_portal_app.py` | Sibling unit test for portal_app (GET /portal/desktop, the phone's full-screen Guacamole desktop) and portal_guacamole.portal_desktop_href: the stream address and its refusals, [portal.app]... |
 | `usr/lib/mios/agent-pipe/test_mios_portal_edge.py` | Sibling unit test for portal_edge: term_css, the golden gate both ways, portal.py's --card-pad-* wiring, the patched ttyd page and its golden, and the bash web terminal's remote-logon shell. |
-| `usr/lib/mios/agent-pipe/test_mios_portal_home.py` | Sibling unit test for the portal_home python module: [portal.home] validation against the vendor SSOT, the browser-facing SSOT whitelist (no credential, probe list, identity file or password), this... |
+| `usr/lib/mios/agent-pipe/test_mios_portal_home.py` | Sibling unit test for the portal_home python module: GET /portal/home/stats (counts only; CORS with credentials for an https page of this tailnet's MagicDNS suffix or the public host and never... |
 | `usr/lib/mios/agent-pipe/test_mios_preempt.py` | Standalone assert-script unit test for mios_preempt (WS-A12 RR-preemption state machine + snapshot contract, PLUS the task_19/... |
 | `usr/lib/mios/agent-pipe/test_mios_priority_sched.py` | Unit test for mios_priority_sched.py |
 | `usr/lib/mios/agent-pipe/test_mios_promptfmt.py` | Stdlib unit tests for mios_promptfmt (pure prompt text-block |
@@ -856,7 +857,7 @@ is generated, its generator is here.
 | `usr/lib/mios/test_mios_callers.py` | Tests mios_callers: an account that is not allowed gets 401 from MiOS-MCP, the desktop control server and agent-pipe whatever it sends, an allowed one works, and a session stays with its account. The... |
 | `usr/lib/mios/test_mios_comments.py` | Unit tests for the comment lexer and classifier -- one fixture per classifier rule so every rule is proven to fire, plus lexer tests f... |
 
-<!-- derived from the AI-hint headers of 485 file(s) matching usr/lib/mios/*.py -->
+<!-- derived from the AI-hint headers of 486 file(s) matching usr/lib/mios/*.py -->
 <!-- /MIOS-GEN:index:usr/lib/mios/*.py -->
 
 ## Cross-refs
