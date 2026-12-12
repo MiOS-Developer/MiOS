@@ -1,0 +1,44 @@
+AI-hint: wayvnc that listens detached (mios-gen remote-desktop vnc-serve) keeps the size a client asks for until it is attached to an output; applied by automation/70-bake-wayvnc-upstream.sh.
+AI-related: automation/70-bake-wayvnc-upstream.sh, tools/native/mios-gen/src/remote_desktop.rs
+
+diff --git a/src/main.c b/src/main.c
+index 86b55d5..911408b 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -148,6 +148,7 @@ struct wayvnc {
+ 	bool enable_resizing;
+ 
+ 	struct wayvnc_client* master_layout_client;
++	uint16_t wanted_width, wanted_height;
+ 
+ 	struct wayvnc_client* cursor_master;
+ 	struct screencopy* cursor_sc;
+@@ -848,8 +849,14 @@ static bool on_client_resize(struct nvnc_client* nvnc_client,
+ 	struct wayvnc_client* client = nvnc_client_get_userdata(nvnc_client);
+ 	struct wayvnc* self = client->server;
+ 
+-	if (!self->image_source)
++	if (!self->image_source) {
++		/* Detached: the size is applied once there is an output. */
++		if (nvnc_desktop_layout_get_display_count(layout) == 1) {
++			self->wanted_width = nvnc_desktop_layout_get_display_width(layout, 0);
++			self->wanted_height = nvnc_desktop_layout_get_display_height(layout, 0);
++		}
+ 		return false;
++	}
+ 
+ 	if (self->master_layout_client && self->master_layout_client != client)
+ 		return false;
+@@ -2377,6 +2384,12 @@ static struct cmd_response* on_attach(struct ctl* ctl, const char* display,
+ 		handle_first_client(self);
+ 	}
+ 
++	if (self->wanted_width && image_source_is_output(self->image_source))
++		wlr_output_manager_resize_output(
++				output_from_image_source(self->image_source),
++				self->wanted_width, self->wanted_height);
++	self->wanted_width = self->wanted_height = 0;
++
+ 	nvnc_set_log_fn_thread_local(NULL);
+ 
+ out:

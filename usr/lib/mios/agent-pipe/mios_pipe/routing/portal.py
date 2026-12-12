@@ -622,7 +622,12 @@ async def portal_terminal_page(port: int, request: Request):
     svc = next((s for s in _PORTAL_SERVICES if s["port"] == port and s.get("kind") == "terminal"), None)
     if not svc:
         return JSONResponse({"error": "unknown terminal"}, status_code=404)
-    return HTMLResponse(portal_proxy.render_terminal_html(port, svc["name"]),
+    try:
+        import mios_toml
+        palette = mios_toml.colors()
+    except Exception:
+        palette = {}
+    return HTMLResponse(portal_proxy.render_terminal_html(port, svc["name"], palette),
                         headers={"Cache-Control": "no-store, must-revalidate"})
 
 @portal_router.get("/portal/search")

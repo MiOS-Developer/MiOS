@@ -13,7 +13,7 @@ import logging
 import os
 import re
 from typing import Any
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import httpx
 from fastapi import Request, WebSocket
@@ -130,16 +130,43 @@ def embed_metadata(request: Any, svc: dict, public_url: str) -> tuple[bool, str]
     return True, f"/portal/proxy/{port}{path}"
 
 
-def render_terminal_html(port: int, title: str) -> str:
-    """Render standalone same-origin xterm.js terminal page wired to /portal/term/{port}."""
+def render_terminal_html(port: int, title: str, palette: dict | None = None) -> str:
+    """Render standalone same-origin xterm.js terminal page wired to /portal/term/{port}.
+
+    The page is glass: html, body, the xterm viewport and the terminal's own background are transparent, so the
+    Portal's glass frame (.mh-frame, var(--mh-glass)) and the command palette's acrylic show through, edge to edge,
+    with no black strip where the fitted grid leaves a remainder at the right and bottom. Opened on its own (a new tab,
+    not framed) it paints the SSOT [colors].bg instead. palette = mios_toml.colors(): fg/bg/cursor and the 16 ansi_*
+    keys become the xterm theme; any key that is not #rrggbb is left out (xterm's default stays)."""
+    import json as _json
+    import re as _re
     safe_title = html.escape(title or f"Terminal :{port}")
+    pal = palette if isinstance(palette, dict) else {}
+    hexrgb = _re.compile(r"^#[0-9a-fA-F]{6}$")
+    def _colour(key: str) -> str:
+        v = pal.get(key)
+        return v if isinstance(v, str) and hexrgb.match(v) else ""
+    ansi = {"black": "ansi_0_black", "red": "ansi_1_red", "green": "ansi_2_green", "yellow": "ansi_3_yellow",
+            "blue": "ansi_4_blue", "magenta": "ansi_5_magenta", "cyan": "ansi_6_cyan", "white": "ansi_7_white",
+            "brightBlack": "ansi_8_bright_black", "brightRed": "ansi_9_bright_red",
+            "brightGreen": "ansi_10_bright_green", "brightYellow": "ansi_11_bright_yellow",
+            "brightBlue": "ansi_12_bright_blue", "brightMagenta": "ansi_13_bright_magenta",
+            "brightCyan": "ansi_14_bright_cyan", "brightWhite": "ansi_15_bright_white"}
+    theme = {"background": "rgba(0,0,0,0)"}
+    for name, key in (("foreground", "fg"), ("cursor", "cursor"), ("cursorAccent", "bg")) + tuple(ansi.items()):
+        if _colour(key):
+            theme[name] = _colour(key)
+    solid = _colour("bg") or "#0f111a"
+    theme_js = _json.dumps(theme, sort_keys=True).replace("<", "\\u003c")
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{safe_title}</title>
 <link rel="stylesheet" href="/portal/xterm.css">
 <style>
-  html, body, #term {{ margin: 0; padding: 0; width: 100%; height: 100%; background: #0f111a; overflow: hidden; }}
+  html, body, #term {{ margin: 0; padding: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }}
+  html:not(.mh-framed), html:not(.mh-framed) body {{ background: {solid}; }}
+  .xterm, .xterm .xterm-viewport, .xterm .xterm-screen {{ background-color: transparent !important; }}
 </style>
 </head><body>
 <div id="term"></div>
@@ -147,7 +174,9 @@ def render_terminal_html(port: int, title: str) -> str:
 <script src="/portal/addon-fit.js"></script>
 <script>
 (function() {{
-  var term = new Terminal({{ cursorBlink: true, fontSize: 13 }});
+  try {{ if (window.top !== window.self) document.documentElement.className += " mh-framed"; }}
+  catch (e) {{ document.documentElement.className += " mh-framed"; }}
+  var term = new Terminal({{ cursorBlink: true, fontSize: 13, allowTransparency: true, theme: {theme_js} }});
   var fitAddon = new FitAddon.FitAddon();
   term.loadAddon(fitAddon);
   term.open(document.getElementById("term"));
@@ -237,18 +266,26 @@ def _rewrite_set_cookie(raw_cookie: str, port: int, req_scheme: str) -> str:
     return "; ".join(out)
 
 
-def _rewrite_html(text: str, port: int) -> str:
+def _rewrite_html(text: str, port: int, path: str = "/") -> str:
+    """Root-relative links into the proxy, and the page's <base> kept on its own folder: an app under a path (Guacamole
+    at /guacamole/) loads its CSS and scripts by relative name, so a base at the proxy root asks for /1.guacamole.css,
+    which 404s and leaves a white page. A page's own base keeps its path under the proxy; one without gets the folder it
+    was asked for."""
     prefix = f"/portal/proxy/{port}"
+    folder = "/" + "/".join(p for p in str(path or "/").split("/")[:-1] if p)
+    folder = quote(folder.rstrip("/") + "/", safe="/")     # the path arrives decoded: a quote in it must not end the attribute
+
+    def own_base(m: "re.Match[str]") -> str:
+        href = m.group(2)
+        if href.startswith("/") and not href.startswith("//"):
+            kept = href if href.startswith(prefix + "/") else prefix + quote(href, safe="/%")
+        else:
+            kept = prefix + folder      # an empty or relative base is relative to the page itself
+        return m.group(1) + kept + m.group(3)
     if re.search(r"<base\b", text, re.IGNORECASE):
-        text = re.sub(
-            r'(<base\b[^>]*\bhref\s*=\s*["\'])[^"\']*(["\'])',
-            rf"\g<1>{prefix}/\g<2>",
-            text,
-            count=1,
-            flags=re.IGNORECASE,
-        )
+        text = re.sub(r'(<base\b[^>]*\bhref\s*=\s*["\'])([^"\']*)(["\'])', own_base, text, count=1, flags=re.IGNORECASE)
     else:
-        text = re.sub(r"(<head\b[^>]*>)", rf'\1<base href="{prefix}/">', text, count=1, flags=re.IGNORECASE)
+        text = re.sub(r"(<head\b[^>]*>)", lambda m: m.group(1) + f'<base href="{prefix}{folder}">', text, count=1, flags=re.IGNORECASE)
     text = re.sub(
         rf'(\b(?:href|src|action)\s*=\s*["\'])/(?!/)((?!portal/proxy/{port}/)[^"\']*)',
         rf"\1{prefix}/\2",
@@ -279,9 +316,16 @@ async def proxy_http(
     target = f"{scheme}://127.0.0.1:{int(port)}{norm_path}" + (f"?{qs}" if qs else "")
     fwd_headers = {}
     cookie_parts = []
+    # A page is rewritten here (_rewrite_html), so the app's own validators do not describe what the browser holds: a
+    # browser revalidating a page it got before a rewrite fix would get 304 and keep the broken copy (Guacamole's white
+    # page with its files asked at the proxy root). Pages are always fetched whole; files keep their caching.
+    page = request.headers.get("sec-fetch-dest", "") in ("document", "iframe", "frame") or \
+        "text/html" in request.headers.get("accept", "")
     for k, v in request.headers.items():
         kl = k.lower()
         if kl in _HOP_BY_HOP or kl in {"host", "origin", "content-length", "accept-encoding"}:
+            continue
+        if page and kl in {"if-none-match", "if-modified-since"}:
             continue
         if kl == "cookie":
             stripped = _strip_portal_cookie(v)
@@ -321,9 +365,13 @@ async def proxy_http(
 
     ctype = up.headers.get("content-type", "")
     content = up.content
-    if "text/html" in ctype.lower():
-        rewritten = _rewrite_html(content.decode("utf-8", "replace"), int(port))
+    html_page = "text/html" in ctype.lower()
+    if html_page:
+        rewritten = _rewrite_html(content.decode("utf-8", "replace"), int(port), norm_path)
         content = rewritten.encode("utf-8")
+        # The rewritten page is not the app's bytes: never let the browser revalidate it against the app's validators.
+        out_headers = [(k, v) for k, v in out_headers if k.lower() not in {"etag", "last-modified", "cache-control", "expires"}]
+        out_headers.append(("Cache-Control", "no-cache"))
     resp = Response(content=content, status_code=up.status_code, media_type=ctype.split(";")[0].strip() or None)
     for k, v in out_headers:
         if k.lower() == "content-type":

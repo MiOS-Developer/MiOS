@@ -1,6 +1,6 @@
 # AI-hint: Guacamole browser-desktop gating for the Portal home's desktop rows: which held roles a Windows peer may serve in the browser, the connection id/datasource bound in a client link, the secret-free connection catalog rendered by this host's Guacamole, and the private same-origin handoff to a Linux peer's own Portal. Pure helpers; imports nothing from the Portal.
 # AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, /usr/lib/mios/agent-pipe/test_mios_portal_home.py, /usr/share/mios/mios.toml [guacamole] [remote.sessions]
-# AI-functions: guacamole_target_roles, guacamole_client_binding, guacamole_bindings, private_browser_host_portal, guacamole_target_available
+# AI-functions: guacamole_target_roles, guacamole_client_binding, guacamole_bindings, private_browser_host_portal, guacamole_target_available, portal_desktop_href
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import json
 import os
 import re
 from typing import Any, Optional
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 Json = dict[str, Any]
 # A fixed safety bound on the catalog read back, matching portal_home's snapshot bound.
@@ -91,3 +91,16 @@ def guacamole_target_available(target: Json, bindings: set[tuple[str, str]]) -> 
         return bool(match and guacamole_client_binding(unquote(match[1])) in bindings)
     except ValueError:
         return False
+
+
+def portal_desktop_href(target: Json) -> str:
+    """A local Guacamole stream opens in the Portal's own full-screen desktop page (portal_app: same origin, signed in to
+    Guacamole by the Portal), not on Guacamole's own address, where a phone gets Guacamole's login instead of the desktop."""
+    if target.get("transport") != "guacamole-browser" or not isinstance(target.get("browser"), str):
+        return ""
+    try:
+        match = re.fullmatch(r"/client/([^?/]+)", urlsplit(target["browser"]).fragment)
+    except ValueError:
+        return ""
+    cid = unquote(match[1]) if match else ""
+    return f"/portal/desktop?c={quote(cid, safe='')}" if guacamole_client_binding(cid) else ""
