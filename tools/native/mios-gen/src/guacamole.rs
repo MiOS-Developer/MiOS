@@ -197,6 +197,11 @@ pub struct Settings {
     /// The private local WayVNC capture uses the software fallback.
     pub local_private_vnc_software: bool,
     pub host_glob: String,
+    /// [guacamole].peer_tags: a discovered peer must carry one of these tailnet tags (every MiOS host is tagged,
+    /// [tailscale.services].host_tags); empty = no tag filter. Cloud and agent nodes without one are left out.
+    pub peer_tags: Vec<String>,
+    /// [guacamole].skip_offline: a peer the tailnet reports offline gets no connection.
+    pub skip_offline: bool,
     pub etc_dir: String,
     /// svc:<label> of the enabled Tailscale Service that carries serve_route.
     pub service: Option<String>,
@@ -495,6 +500,8 @@ pub fn settings(data: &Value) -> Result<Settings, String> {
             == Some("own")
             && get(data, "remote.vnc.capture_dmabuf").and_then(Value::as_bool) == Some(false),
         host_glob,
+        peer_tags: texts(g.get("peer_tags")),
+        skip_offline: g.get("skip_offline").and_then(Value::as_bool).unwrap_or(false),
         etc_dir: required(data, "paths.etc_dir")?,
         service,
         node_route,
@@ -595,6 +602,20 @@ pub fn hosts_seen(
                 }
                 let name = label(peer.get("HostName").and_then(Json::as_str).unwrap_or(""));
                 if name.is_empty() || !glob_match(&st.host_glob, &name) {
+                    continue;
+                }
+                if !st.peer_tags.is_empty() {
+                    let tagged = peer
+                        .get("Tags")
+                        .and_then(Json::as_array)
+                        .is_some_and(|t| t.iter().filter_map(Json::as_str).any(|t| st.peer_tags.iter().any(|w| w == t)));
+                    if !tagged {
+                        notes.push(format!("tailnet peer {name}: no MiOS host tag -- skipped"));
+                        continue;
+                    }
+                }
+                if st.skip_offline && peer.get("Online").and_then(Json::as_bool) == Some(false) {
+                    notes.push(format!("tailnet peer {name}: offline -- skipped"));
                     continue;
                 }
                 // The Windows host is this view's Self: a peer reusing its HostName (a stale
@@ -1468,7 +1489,7 @@ warning = "disconnects the console session"
         for (i, (host, os, ip)) in peers.iter().enumerate() {
             map.insert(
                 format!("nodekey:{i}"),
-                json!({"HostName": host, "OS": os, "TailscaleIPs": [ip, "fd7a::1"], "DNSName": format!("{host}.tail0000.ts.net.")}),
+                json!({"HostName": host, "OS": os, "TailscaleIPs": [ip, "fd7a::1"], "DNSName": format!("{host}.tail0000.ts.net."), "Tags": ["tag:mios-blade"]}),
             );
         }
         // An exit node a VPN provider hosts, and a node shared in from another tailnet.
@@ -1980,6 +2001,38 @@ capture_dmabuf = false
         assert!(parsed.status.success());
         let doc: Json = serde_json::from_slice(&parsed.stdout).unwrap();
         assert_eq!(doc["authorize_usernames"], json!([]));
+    }
+
+    #[test]
+    fn only_tagged_mios_hosts_are_discovered_and_offline_ones_on_request() {
+        // Kabu (Dec 12): one unified set across the mesh, not every node of the tailnet: cloud and agent
+        // nodes carry no MiOS host tag, and an offline host is left out when skip_offline is on.
+        let mut status = status(&[]);
+        let peers = status["Peer"].as_object_mut().unwrap();
+        peers.insert("k1".into(), json!({"HostName": "mios-x570", "OS": "windows", "TailscaleIPs": ["100.64.0.2"], "Tags": ["tag:mios-dev"], "Online": true}));
+        peers.insert("k2".into(), json!({"HostName": "codex-environment-1", "OS": "linux", "TailscaleIPs": ["100.64.0.3"], "Tags": ["tag:mios"], "Online": true}));
+        peers.insert("k3".into(), json!({"HostName": "claude-cloud", "OS": "linux", "TailscaleIPs": ["100.64.0.4"], "Online": true}));
+        peers.insert("k4".into(), json!({"HostName": "mios-x870e", "OS": "linux", "TailscaleIPs": ["100.64.0.5"], "Tags": ["tag:mios-blade"], "Online": false}));
+        let mut st = st();
+        st.peer_tags = vec!["tag:mios-blade".into(), "tag:mios-full".into(), "tag:mios-dev".into()];
+        let names = |st: &Settings| {
+            let mut notes = Vec::new();
+            let got: Vec<String> = hosts(st, Some(&status), "b550", &mut notes).into_iter().map(|h| h.name).collect();
+            (got, notes)
+        };
+        let (got, notes) = names(&st);
+        assert!(got.contains(&"mios-x570".to_string()) && got.contains(&"mios-x570-dev".to_string()), "{got:?}");
+        assert!(got.contains(&"mios-x870e".to_string()), "offline kept while skip_offline is off: {got:?}");
+        assert!(!got.iter().any(|n| n.starts_with("codex") || n.starts_with("claude")), "{got:?}");
+        assert!(notes.iter().any(|n| n.contains("codex-environment-1: no MiOS host tag")), "{notes:?}");
+        st.skip_offline = true;
+        let (got, notes) = names(&st);
+        assert!(!got.contains(&"mios-x870e".to_string()), "{got:?}");
+        assert!(notes.iter().any(|n| n.contains("mios-x870e: offline")), "{notes:?}");
+        st.peer_tags.clear();
+        st.skip_offline = false;
+        let (got, _) = names(&st);
+        assert!(got.contains(&"codex-environment-1".to_string()), "no tag list = no tag filter: {got:?}");
     }
 
     #[test]
