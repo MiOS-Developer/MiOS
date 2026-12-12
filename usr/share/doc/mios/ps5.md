@@ -122,3 +122,22 @@ mios-ps5 tailnet ./authkey.txt [--root /mnt/target]
   fragment and runs `tailscale set --ssh` (`[ps5].tailscale_ssh`).
 - `--root` can point at a mounted stick or SSD root. The files then land in the
   deployment's `/etc`.
+
+## What carries over from the old Fedora PS5 install
+
+The image is MiOS plus only what is PS5-specific. The kernel's `ps5-platform`
+RPM already brings the IW620 Wi-Fi/Bluetooth units, firmware staging and
+`moal` loading. `mios-ps5 image-build` adds the rest:
+
+| Piece | Where |
+|---|---|
+| Fan and CPU boost at boot (`ps5_control`, built from ps5-linux-tools `f1fa98a`) | `mios-ps5-control.service`, `[ps5].fan` / `.boost` |
+| Clock from an HTTPS `Date` header while the clock is behind | `mios-ps5-clock-sync.service`, `[ps5].clock_floor` / `.clock_url` |
+| `RADV_DEBUG=nohiz` | `environment.d` and `profile.d` |
+| NetworkManager on `wpa_supplicant` (not iwd), `moal` regulatory options | `NetworkManager/conf.d`, `modprobe.d` |
+| Steam in gamescope sized to DP-1, rendering at most 1080p | `mios-ps5 gaming-session`, wayland session "MiOS-PS5 Gaming" |
+
+Left behind on purpose: the USB-SSD tuning and udev clamp (the root is on
+the M.2 now), PS5 Pro GPU firmware staging, and the old Hyprland launcher
+(MiOS's own desktop session is used). User homes, games and containers stay
+on the old drive's backup and are not copied into the image.

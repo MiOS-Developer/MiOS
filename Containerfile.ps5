@@ -20,6 +20,14 @@ RUN apk add --no-cache bash busybox-static kexec-tools cpio zstd >/dev/null && \
     MIOS_PS5_ROOT_LABEL="$PS5_ROOT_LABEL" MIOS_PS5_RESCUE_LABEL="$PS5_RESCUE_LABEL" \
     MIOS_PS5_STAGE1_WAIT="$PS5_STAGE1_WAIT" bash /src/mios-ps5 stage1-build /out/stage1.img
 
+# ps5_control (fan servo pattern, CPU boost) from ps5-linux-tools, pinned by
+# commit and digest, built static so the image needs no compiler.
+FROM ${STAGE1_BUILDER} AS ps5ctl
+ADD --checksum=sha256:71cb8e15a3fefd7ca4e825ef9403283c45b467a98bafe4bc696c90a45be1ba37 \
+    https://raw.githubusercontent.com/ps5-linux/ps5-linux-tools/f1fa98a931ca30783b2a91d999cbcba87121ee61/ps5_control.c /src/ps5_control.c
+RUN apk add --no-cache gcc musl-dev >/dev/null && mkdir -p /out && \
+    gcc -static -O2 -s -o /out/ps5_control /src/ps5_control.c
+
 FROM ${BASE_IMAGE}
 LABEL org.opencontainers.image.title="MiOS-PS5"
 LABEL org.opencontainers.image.description="MiOS for the PlayStation 5, booted by ps5-linux-loader through a kexec stage-1"
@@ -27,6 +35,7 @@ LABEL containers.bootc="1"
 LABEL ostree.bootable="1"
 COPY usr/libexec/mios/ps5/mios-ps5 /usr/libexec/mios/ps5/mios-ps5
 COPY --from=stage1 /out/stage1.img /usr/lib/ps5-boot/stage1.img
+COPY --from=ps5ctl /out/ps5_control /usr/libexec/mios/ps5/ps5_control
 RUN --mount=type=bind,from=kernel,src=/,dst=/ctx-kernel \
     --mount=type=tmpfs,dst=/tmp \
     /usr/libexec/mios/ps5/mios-ps5 image-build /ctx-kernel/rpm

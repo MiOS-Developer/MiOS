@@ -40,6 +40,7 @@ On the PS5, booted from the stick:
 
 Internal (image build and units):
   image-build <rpm-dir>  stage-1-init  stage1-build <out>  warm-reboot-load
+  clock-sync  gaming-session [--nested]
   tailnet-cleanup
 
 Options: -y/--yes skips the ERASE confirmation.
@@ -468,6 +469,112 @@ EOF
     mkdir -p "$s/local-fs.target.wants" "$s/multi-user.target.wants"
     ln -sf ../boot-efi.mount "$s/local-fs.target.wants/boot-efi.mount"
     ln -sf ../mios-ps5-warm-reboot.service "$s/multi-user.target.wants/mios-ps5-warm-reboot.service"
+    ps5_host_layer
+}
+
+# What the old Fedora PS5 install carried beyond the kernel's ps5-platform
+# RPM, rebased onto MiOS: fan/boost, an HTTPS clock for a PS5 with a dead
+# RTC, RADV and Wi-Fi workarounds, and a gamescope session sized to DP-1.
+ps5_host_layer() {
+    local s=/usr/lib/systemd/system fan boost
+    fan="$(cfg fan on)"
+    boost="$(cfg boost on)"
+    put "$s/mios-ps5-control.service" 0644 <<EOF
+[Unit]
+Description=MiOS-PS5 fan and CPU boost (ps5_control)
+ConditionPathExists=|/dev/icc
+ConditionPathExists=|/dev/mp1
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=-/usr/libexec/mios/ps5/ps5_control --fan $fan
+ExecStart=-/usr/libexec/mios/ps5/ps5_control --boost $boost
+ExecStop=-/usr/libexec/mios/ps5/ps5_control --boost off
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    put "$s/mios-ps5-clock-sync.service" 0644 <<'EOF'
+[Unit]
+Description=MiOS-PS5 set the clock from an HTTPS Date header when it is behind
+Wants=network-online.target
+After=network-online.target
+Before=time-sync.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/mios/ps5/mios-ps5 clock-sync
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    ln -sf ../mios-ps5-control.service "$s/multi-user.target.wants/mios-ps5-control.service"
+    ln -sf ../mios-ps5-clock-sync.service "$s/multi-user.target.wants/mios-ps5-clock-sync.service"
+    put /usr/lib/environment.d/60-mios-ps5-radv.conf 0644 <<'EOF'
+# Cyan Skillfish HiZ corrupts depth in RADV.
+RADV_DEBUG=nohiz
+EOF
+    put /etc/profile.d/60-mios-ps5-radv.sh 0644 <<'EOF'
+export RADV_DEBUG=nohiz
+EOF
+    put /usr/lib/NetworkManager/conf.d/60-mios-ps5-wifi.conf 0644 <<'EOF'
+# moal (NXP IW620) works with wpa_supplicant, not iwd.
+[device]
+wifi.backend=wpa_supplicant
+EOF
+    put /usr/lib/modprobe.d/61-mios-ps5-moal.conf 0644 <<'EOF'
+# Keep the hotspot's regulatory hints from shrinking the channel list.
+options moal country_ie_ignore=0 beacon_hints=0
+EOF
+    put /usr/share/wayland-sessions/mios-ps5-gaming.desktop 0644 <<'EOF'
+[Desktop Entry]
+Name=MiOS-PS5 Gaming
+Comment=Steam Big Picture in gamescope, sized to the PS5's DP-1 output
+Exec=/usr/libexec/mios/ps5/mios-ps5 gaming-session
+Type=Application
+DesktopNames=gamescope
+EOF
+    put /usr/share/applications/mios-ps5-gaming.desktop 0644 <<'EOF'
+[Desktop Entry]
+Name=MiOS-PS5 Gaming (window)
+Exec=/usr/libexec/mios/ps5/mios-ps5 gaming-session --nested
+Type=Application
+Categories=Game;
+EOF
+}
+
+# The PS5 has no battery-backed clock Linux reads, so a cold boot can start
+# in the past and TLS (NTS, registries, the tailnet) fails until NTP runs.
+clock_sync() {
+    local floor url d
+    floor="$(cfg clock_floor 20261201)"
+    url="$(cfg clock_url https://fedoraproject.org)"
+    [ "$(date -u +%Y%m%d)" -lt "$floor" ] || return 0
+    # -k: with the clock behind, every certificate is "not yet valid".
+    d="$(curl -fsSI --max-time 15 -k "$url" | tr -d '\r' | sed -n 's/^[Dd]ate: //p' | head -n1)"
+    [ -n "$d" ] || die "clock-sync: no Date header from $url"
+    date -u -s "$d" >/dev/null
+    log "clock set to $(date -u +%FT%TZ) from $url"
+}
+
+# gamescope at the panel's preferred DP-1 mode, rendering at most 1080p.
+gaming_session() {
+    local modes w=1920 h=1080 iw ih nested=0 m
+    [ "${1:-}" = --nested ] && nested=1
+    for m in /sys/class/drm/card*-DP-1/modes; do
+        [ -r "$m" ] || continue
+        modes="$(head -n1 "$m")"
+        case "$modes" in
+            *x*) w="${modes%%x*}"; h="${modes#*x}"; h="${h%%[!0-9]*}" ;;
+        esac
+        break
+    done
+    iw="$w"; ih="$h"
+    if [ "$ih" -gt 1080 ]; then iw=$((w * 1080 / h)); ih=1080; fi
+    local args=(-W "$w" -H "$h" -w "$iw" -h "$ih" -f -e)
+    [ "$nested" = 1 ] || args+=(--xwayland-count 2)
+    exec gamescope "${args[@]}" -- steam -gamepadui -steamos3 -steampal -steamdeck
 }
 
 # Adapted from psboot-dev/images PR #18 build/warm-reboot/ps5-warm-reboot-load.
@@ -980,5 +1087,7 @@ case "$cmd" in
     stage1-init) stage1_init ;;
     stage1-build) stage1_build "${args[0]:-}" ;;
     warm-reboot-load) warm_reboot_load ;;
+    clock-sync) clock_sync ;;
+    gaming-session) gaming_session "${args[@]}" ;;
     *) usage ;;
 esac

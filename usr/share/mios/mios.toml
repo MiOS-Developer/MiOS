@@ -24992,6 +24992,10 @@ autoloader_dir = ""                                      # copied to <FAT>/ps5_a
 hotspot_connection = "mios-ps5-hotspot"                  # NetworkManager connection id (mios-ps5 wifi)
 tailnet_key_file   = "/etc/mios/ps5-tailnet.key"         # one-shot [tailscale].auth_key_file (mios-ps5 tailnet)
 tailscale_ssh      = true                                # `tailscale set --ssh` once enrolled
+fan                = "on"                                # ps5_control --fan at boot (mios-ps5-control.service)
+boost              = "on"                                # ps5_control --boost at boot; set off at shutdown
+clock_floor        = 20261201                            # clock-sync runs only while the date is before this
+clock_url          = "https://fedoraproject.org"         # any HTTPS host; clock-sync reads its Date header
 
 # Spec coverage (mios-spec-01): the images each spec section applies to; spec_coverage.py fails applicable keys an image never reads.
 [spec.coverage]
