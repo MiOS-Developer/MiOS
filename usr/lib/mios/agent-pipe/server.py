@@ -4906,6 +4906,13 @@ def main() -> int:
     from mios_callers import LocalCallers
     served = _TailnetSignIn(LocalCallers(app, {"/portal/session"}), local_port=PORT, tailnet=tailnet)
 
+    # The websocket ping to every browser: [portal.terminal].ws_ping_interval_s / ws_ping_timeout_s (the resumable
+    # terminal's heartbeat runs below it; portal_term.settings checks they nest). Unset: uvicorn's own.
+    term_cfg = (_toml_section("portal") or {}).get("terminal") or {}
+    ws_ping = {name: float(term_cfg[key]) for name, key in (("ws_ping_interval", "ws_ping_interval_s"),
+                                                             ("ws_ping_timeout", "ws_ping_timeout_s"))
+               if type(term_cfg.get(key)) is int and term_cfg[key] > 0}
+
     async def _serve_all():
         http_cls = _make_peercred_protocol()
         if inherited_sockets:
@@ -4916,6 +4923,7 @@ def main() -> int:
                 http=http_cls,
                 log_level="info",
                 access_log=False,
+                **ws_ping,
             )
             await uvicorn.Server(config).serve(sockets=inherited_sockets)
             return
@@ -4928,6 +4936,7 @@ def main() -> int:
             http=http_cls,
             log_level="info",
             access_log=False,
+            **ws_ping,
         )
         tcp_srv = uvicorn.Server(tcp_cfg)
         servers = [tcp_srv.serve()]
@@ -4949,6 +4958,7 @@ def main() -> int:
                     http=http_cls,
                     log_level="info",
                     access_log=False,
+                    **ws_ping,
                 )
                 uds_srv = uvicorn.Server(uds_cfg)
                 servers.append(uds_srv.serve())
