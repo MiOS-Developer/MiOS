@@ -331,6 +331,20 @@ def ui_tokens(merged):
     }
 
 
+EFFORTS = ("low", "medium", "high", "max")
+ACCESS = ("ask", "smart", "full")
+
+
+def tiers(mode, key, cast):
+    """An effort table ([nanokvm.ai_mode].effort_round_scale / ask_tool_rounds) with exactly the four efforts, each > 0."""
+    table = mode.get(key)
+    if table is None:
+        return None
+    if not isinstance(table, dict) or set(table) != set(EFFORTS) or any(cast(v) <= 0 for v in table.values()):
+        sys.exit(f"mios-nanokvm-render: [nanokvm.ai_mode].{key} needs exactly {', '.join(EFFORTS)}, each above 0")
+    return {k: cast(table[k]) for k in EFFORTS}
+
+
 def render(merged, status):
     mode = mios_toml.section(merged, "nanokvm.ai_mode")
     ai = mios_toml.section(merged, "ai")
@@ -346,6 +360,10 @@ def render(merged, status):
         "img_keep_n": int(mode.get("img_keep_n", 3)),
         "max_rounds": int(mode.get("max_rounds", 20)),
         "vision_fallback_allowed": bool(mode.get("vision_fallback_allowed", False)),
+        **({"access": mode["access"]} if mode.get("access") in ACCESS else {}),
+        **({"effort": mode["effort"]} if mode.get("effort") in EFFORTS else {}),
+        **{k: v for k, cast in (("effort_round_scale", float), ("ask_tool_rounds", int))
+           if (v := tiers(mode, k, cast)) is not None},
         "theme": {k: colors[k] for k in THEME_KEYS if k in colors},
         "ui": dict(ui_tokens(merged), **({"portal_glass_css": glass} if (glass := portal_glass_url(merged, status)) else {})),
         "portal": portal_links(merged, status),

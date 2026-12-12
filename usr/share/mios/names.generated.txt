@@ -924,6 +924,7 @@ dispatch.council_review_max_tokens  MIOS_DISPATCH_COUNCIL_REVIEW_MAX_TOKENS
 dispatch.council_settle_s  MIOS_DISPATCH_COUNCIL_SETTLE_S
 dispatch.council_additions  MIOS_DISPATCH_COUNCIL_ADDITIONS
 dispatch.council_beside_answer  MIOS_DISPATCH_COUNCIL_BESIDE_ANSWER
+dispatch.answer_first_word_s  MIOS_DISPATCH_ANSWER_FIRST_WORD_S
 dispatch.compact_context  MIOS_DISPATCH_COMPACT_CONTEXT
 dispatch.max_sources  MIOS_DISPATCH_MAX_SOURCES
 dispatch.sources_registry_cap  MIOS_DISPATCH_SOURCES_REGISTRY_CAP
@@ -4094,6 +4095,16 @@ nanokvm.ai_mode.vision_model  MIOS_NANOKVM_AI_MODE_VISION_MODEL
 nanokvm.ai_mode.chat_model  MIOS_NANOKVM_AI_MODE_CHAT_MODEL
 nanokvm.ai_mode.img_keep_n  MIOS_NANOKVM_AI_MODE_IMG_KEEP_N
 nanokvm.ai_mode.max_rounds  MIOS_NANOKVM_AI_MODE_MAX_ROUNDS
+nanokvm.ai_mode.access  MIOS_NANOKVM_AI_MODE_ACCESS
+nanokvm.ai_mode.effort  MIOS_NANOKVM_AI_MODE_EFFORT
+nanokvm.ai_mode.effort_round_scale.low  MIOS_NANOKVM_AI_MODE_EFFORT_ROUND_SCALE_LOW
+nanokvm.ai_mode.effort_round_scale.medium  MIOS_NANOKVM_AI_MODE_EFFORT_ROUND_SCALE_MEDIUM
+nanokvm.ai_mode.effort_round_scale.high  MIOS_NANOKVM_AI_MODE_EFFORT_ROUND_SCALE_HIGH
+nanokvm.ai_mode.effort_round_scale.max  MIOS_NANOKVM_AI_MODE_EFFORT_ROUND_SCALE_MAX
+nanokvm.ai_mode.ask_tool_rounds.low  MIOS_NANOKVM_AI_MODE_ASK_TOOL_ROUNDS_LOW
+nanokvm.ai_mode.ask_tool_rounds.medium  MIOS_NANOKVM_AI_MODE_ASK_TOOL_ROUNDS_MEDIUM
+nanokvm.ai_mode.ask_tool_rounds.high  MIOS_NANOKVM_AI_MODE_ASK_TOOL_ROUNDS_HIGH
+nanokvm.ai_mode.ask_tool_rounds.max  MIOS_NANOKVM_AI_MODE_ASK_TOOL_ROUNDS_MAX
 nanokvm.ai_mode.theme  MIOS_NANOKVM_AI_MODE_THEME
 nanokvm.ai_mode.vision_fallback_allowed  MIOS_NANOKVM_AI_MODE_VISION_FALLBACK_ALLOWED
 nanokvm.ai_mode.portal_glass  MIOS_NANOKVM_AI_MODE_PORTAL_GLASS
@@ -4862,6 +4873,7 @@ desktop.shaderglass.github_api  MIOS_DESKTOP_SHADERGLASS_GITHUB_API
 desktop.shaderglass.channel  MIOS_DESKTOP_SHADERGLASS_CHANNEL
 desktop.shaderglass.asset_pattern  MIOS_DESKTOP_SHADERGLASS_ASSET_PATTERN
 desktop.shaderglass.install_dir  MIOS_DESKTOP_SHADERGLASS_INSTALL_DIR
+desktop.shaderglass.update_dir  MIOS_DESKTOP_SHADERGLASS_UPDATE_DIR
 desktop.shaderglass.exe  MIOS_DESKTOP_SHADERGLASS_EXE
 desktop.shaderglass.install_files  MIOS_DESKTOP_SHADERGLASS_INSTALL_FILES
 desktop.shaderglass.license_markers  MIOS_DESKTOP_SHADERGLASS_LICENSE_MARKERS
@@ -4869,6 +4881,7 @@ desktop.shaderglass.app_id  MIOS_DESKTOP_SHADERGLASS_APP_ID
 desktop.shaderglass.memory_max  MIOS_DESKTOP_SHADERGLASS_MEMORY_MAX
 desktop.shaderglass.idle_exit_s  MIOS_DESKTOP_SHADERGLASS_IDLE_EXIT_S
 desktop.shaderglass.map_timeout_s  MIOS_DESKTOP_SHADERGLASS_MAP_TIMEOUT_S
+desktop.shaderglass.notify_timeout_s  MIOS_DESKTOP_SHADERGLASS_NOTIFY_TIMEOUT_S
 desktop.shaderglass.bindings  MIOS_DESKTOP_SHADERGLASS_BINDINGS
 desktop.shaderglass.wine.binary  MIOS_DESKTOP_SHADERGLASS_WINE_BINARY
 desktop.shaderglass.wine.wineboot  MIOS_DESKTOP_SHADERGLASS_WINE_WINEBOOT
@@ -4948,6 +4961,9 @@ desktop.shaderglass.winecap.builder.heavy_lock  MIOS_DESKTOP_SHADERGLASS_WINECAP
 desktop.shaderglass.winecap.builder.scope_memory_max  MIOS_DESKTOP_SHADERGLASS_WINECAP_BUILDER_SCOPE_MEMORY_MAX
 desktop.shaderglass.winecap.builder.container_memory  MIOS_DESKTOP_SHADERGLASS_WINECAP_BUILDER_CONTAINER_MEMORY
 desktop.shaderglass.winecap.builder.container_cpus  MIOS_DESKTOP_SHADERGLASS_WINECAP_BUILDER_CONTAINER_CPUS
+desktop.shaderglass.bake.enabled  MIOS_DESKTOP_SHADERGLASS_BAKE_ENABLED
+desktop.shaderglass.bake.pin  MIOS_DESKTOP_SHADERGLASS_BAKE_PIN
+desktop.shaderglass.bake.source_dir  MIOS_DESKTOP_SHADERGLASS_BAKE_SOURCE_DIR
 desktop.hyprland.xdph.config  MIOS_DESKTOP_HYPRLAND_XDPH_CONFIG
 desktop.hyprland.xdph.allow_token_by_default  MIOS_DESKTOP_HYPRLAND_XDPH_ALLOW_TOKEN_BY_DEFAULT
 desktop.hyprland.xdph.custom_picker_binary  MIOS_DESKTOP_HYPRLAND_XDPH_CUSTOM_PICKER_BINARY
@@ -9186,6 +9202,11 @@ build.pins.satty.assets.x86_64.name  MIOS_BUILD_PINS_SATTY_ASSETS_X86_64_NAME
 build.pins.satty.assets.x86_64.sha256  MIOS_BUILD_PINS_SATTY_ASSETS_X86_64_SHA256
 build.pins.satty.assets.aarch64.name  MIOS_BUILD_PINS_SATTY_ASSETS_AARCH64_NAME
 build.pins.satty.assets.aarch64.sha256  MIOS_BUILD_PINS_SATTY_ASSETS_AARCH64_SHA256
+build.pins.shaderglass.repository_from  MIOS_BUILD_PINS_SHADERGLASS_REPOSITORY_FROM
+build.pins.shaderglass.tag_prefix  MIOS_BUILD_PINS_SHADERGLASS_TAG_PREFIX
+build.pins.shaderglass.version  MIOS_BUILD_PINS_SHADERGLASS_VERSION
+build.pins.shaderglass.assets.x86_64.name  MIOS_BUILD_PINS_SHADERGLASS_ASSETS_X86_64_NAME
+build.pins.shaderglass.assets.x86_64.sha256  MIOS_BUILD_PINS_SHADERGLASS_ASSETS_X86_64_SHA256
 build.bake.runner_disk_budget_gb  MIOS_BUILD_BAKE_RUNNER_DISK_BUDGET_GB
 build.bake.additional_image_store  MIOS_BUILD_BAKE_ADDITIONAL_IMAGE_STORE
 build.bake.core  MIOS_BUILD_BAKE_CORE
@@ -13025,6 +13046,7 @@ memory.tmpfs_spill.max_spill_quota_bytes  MIOS_MEMORY_TMPFS_SPILL_MAX_SPILL_QUOT
 logging.pipeline.enable  MIOS_LOGGING_PIPELINE_ENABLE
 logging.pipeline.streamer_service  MIOS_LOGGING_PIPELINE_STREAMER_SERVICE
 logging.pipeline.exclude_units  MIOS_LOGGING_PIPELINE_EXCLUDE_UNITS
+logging.pipeline.not_error_patterns  MIOS_LOGGING_PIPELINE_NOT_ERROR_PATTERNS
 logging.pipeline.min_priority  MIOS_LOGGING_PIPELINE_MIN_PRIORITY
 logging.pipeline.batch_size  MIOS_LOGGING_PIPELINE_BATCH_SIZE
 logging.pipeline.flush_interval_s  MIOS_LOGGING_PIPELINE_FLUSH_INTERVAL_S
@@ -16300,6 +16322,8 @@ user_units.xdg-desktop-portal-hyprland.service.d/10-mios-restart.conf.Service.Re
 user_units.xdg-desktop-portal-hyprland.service.d/10-mios.conf.Unit.comment  MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_CONF_UNIT_COMMENT
 user_units.xdg-desktop-portal-hyprland.service.d/10-mios.conf.Unit.PartOf  MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_CONF_UNIT_PARTOF
 user_units.xdg-desktop-portal-hyprland.service.d/10-mios.conf.Unit.StartLimitIntervalSec  MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_CONF_UNIT_STARTLIMITINTERVALSEC
+user_units.xdg-desktop-portal-hyprland.service.d/10-mios.conf.Service.comment  MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_CONF_SERVICE_COMMENT
+user_units.xdg-desktop-portal-hyprland.service.d/10-mios.conf.Service.ExecStartPre  MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_CONF_SERVICE_EXECSTARTPRE
 user_units.xdg-desktop-portal-hyprland.service.d/10-mios.conf.Service.Restart  MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_CONF_SERVICE_RESTART
 user_units.xdg-desktop-portal-hyprland.service.d/10-mios.conf.Service.RestartSec  MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_CONF_SERVICE_RESTARTSEC
 user_units.xdg-desktop-portal.service.d/10-mios.conf.Unit.comment  MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_SERVICE_D_10_MIOS_CONF_UNIT_COMMENT

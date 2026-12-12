@@ -635,6 +635,13 @@ impl GlobalConfig {
                 }
             }
         }
+        // The map text (`map --text`, the tmux:keymap popup) states the ownership gestures the router applies.
+        cfg.controller.nav.gestures = crate::nav::MapGestures::new(
+            &legacy.fullscreen_button,
+            &legacy.toggle_chord,
+            cfg.controller.global_capture_toggle,
+            &cfg.controller.window_zoom_chord,
+        );
         Ok((cfg, legacy))
     }
     fn resolve_tmux(&mut self, v: &toml::Value) {
@@ -1611,6 +1618,339 @@ BTN_TR2 = [250, 90]
         v["keybindings"]["global"]["controller"]
             .as_table_mut()
             .unwrap()
+    }
+    /// `map --text` (the tmux:keymap popup) states the ownership gestures the router applies: the shipped L3+R3
+    /// attach/detach and Select+Start zoom, and neither once a tier turns them off. It used to infer them from
+    /// start_options, so the popup claimed attach/detach and zoom that did not exist.
+    #[test]
+    fn map_text_states_the_live_ownership_gestures() {
+        let line = |t: &str, start: &str| {
+            t.lines()
+                .find(|l| l.starts_with(start))
+                .unwrap_or_else(|| panic!("no {start:?} line in {t}"))
+                .to_owned()
+        };
+        let (g, _) = vendor_with(|_| {}).unwrap();
+        let t = g.controller.nav.text(g.controller.capture_hold_ms);
+        assert_eq!(
+            line(&t, "North captures"),
+            "North captures the focused window, L3+R3 tapped together attaches or detaches it (detaching returns the pointer); Select+Start zooms it."
+        );
+        assert_eq!(
+            line(&t, "Console shares"),
+            "Console shares North capture, L3+R3 attach/detach, Select+Start focused-window zoom, and distinct view/options controls."
+        );
+        let (g, _) = vendor_with(|v| {
+            let c = controller(v);
+            c.insert("global_capture_toggle".into(), false.into());
+            c.insert("window_zoom_chord".into(), toml::Value::Array(vec![]));
+        })
+        .unwrap();
+        assert!(g.controller.nav.start_options);
+        let t = g.controller.nav.text(g.controller.capture_hold_ms);
+        assert_eq!(
+            line(&t, "North captures"),
+            "North captures the focused window, a held L3+R3 releases it."
+        );
+        assert_eq!(
+            line(&t, "Console shares"),
+            "Console shares North capture, held L3+R3 release, and distinct view/options controls."
+        );
+    }
+    /// keybinds.md §3.1/§3.2: the rows for the inputs MiOS owns (Start, Select, the Guide tap, the sticks, triggers
+    /// and bumpers, and the uncaptured L3+R3 tap) are derived here from the shipped SSOT column by column, through one
+    /// phrase per SSOT action, and every doc cell must state it. A cell may add a parenthetical or a comma clause.
+    /// A changed SSOT row fails until the doc row says what the pad now does.
+    #[test]
+    fn keybinds_md_controller_tables_match_the_shipped_ssot() {
+        use crate::nav::{Input, Profile, Value};
+        let doc = include_str!("../../../../usr/share/doc/mios/keybinds.md");
+        let (g, l) = vendor_with(|_| {}).unwrap();
+        let c = &g.controller;
+        let nav = &c.nav;
+        let phrase = |a: &str| -> String {
+            match a {
+                "none" => "none",
+                "pointer:cursor" => "cursor on",
+                "key:COMPOSE" => "context menu",
+                "quickshell:keymap-toggle" => "overlay",
+                "quickshell:drawer-toggle" => "app drawer",
+                "tmux:menu" => "the tmux-os launcher",
+                "tmux:key w" => "session tree",
+                "tmux:keymap" => "bindings popup",
+                "tmux:key p" => "previous tmux window",
+                "tmux:key n" => "next tmux window",
+                "key:CTRL+SHIFT+TAB" => "previous tab",
+                "key:CTRL+TAB" => "next tab",
+                "key:SHIFT+PAGEUP" => "page up",
+                "key:SHIFT+PAGEDOWN" => "page down",
+                "key:PAGEUP" => "PageUp",
+                "key:PAGEDOWN" => "PageDown",
+                "hypr:hypr3d:view" => "camera view",
+                "mios:system-monitor" => "system monitor",
+                "hypr:workspace e-1" => "previous workspace",
+                "hypr:workspace e+1" => "next workspace",
+                "hypr:movetoworkspace e-1" => "move window to previous workspace",
+                "hypr:movetoworkspace e+1" => "move window to next workspace",
+                other => panic!(
+                    "no keybinds.md phrase for {other}: add one here and state it in the doc"
+                ),
+            }
+            .into()
+        };
+        let value = |v: Option<&Value>| match v {
+            Some(Value::Press(a)) => phrase(a),
+            Some(Value::TapHold(t, h)) => format!("{} · {}", phrase(t), phrase(h)),
+            None => phrase("none"),
+        };
+        let stick = |dirs: [&str; 4]| -> String {
+            match dirs {
+                ["pointer:wheel-up", "pointer:wheel-down", "pointer:hwheel-left", "pointer:hwheel-right"] => "scroll",
+                ["hypr:movefocus up", "hypr:movefocus down", "hypr:movefocus left", "hypr:movefocus right"] => "focus window",
+                ["tmux:focus up", "tmux:focus down", "tmux:focus left", "tmux:focus right"] => "focus pane",
+                ["tmux:page-up", "tmux:page-down", "none", "none"] => "page up/down",
+                ["key:UP", "key:DOWN", "key:LEFT", "key:RIGHT"] => "arrows",
+                ["none", "none", "none", "none"] => "none",
+                ["mios:volume up", "mios:volume down", "mios:media previous", "mios:media next"] => "volume and media",
+                ["hypr:movewindow up", "hypr:movewindow down", "hypr:movewindow left", "hypr:movewindow right"] => "move window",
+                other => panic!("no keybinds.md stick phrase for {other:?}"),
+            }
+            .into()
+        };
+        let input = |name: &str| Input::parse(name).unwrap();
+        let profile = |context: &str, tmux: bool| -> &Profile {
+            &nav.profiles[&nav.profile_name(context, tmux).unwrap()]
+        };
+        let directions = |side: &str, get: &dyn Fn(&str) -> String| {
+            let [u, d, l, r] =
+                ["UP", "DOWN", "LEFT", "RIGHT"].map(|dir| get(&format!("{side}_{dir}")));
+            stick([&u, &d, &l, &r])
+        };
+        let nav_stick = |p: &Profile, side: &str| {
+            directions(side, &|name| match p.get(&input(name)) {
+                Some(Value::Press(a)) => a.clone(),
+                other => panic!("{name}: a stick direction is one action, got {other:?}"),
+            })
+        };
+        let layer = |name: &str| c.system_layer.get(name).cloned().unwrap_or("none".into());
+        let room = |name: &str| match c.room.get(name).map(RoomAction::parts) {
+            Some((tap, Some(hold))) => format!("{} · {}", phrase(tap), phrase(hold)),
+            Some((tap, None)) => phrase(tap),
+            None => phrase("none"),
+        };
+        // Router semantics the SSOT names by button: ShaderGlass/CRT on the bumpers, clicks and grab/resize on the
+        // triggers, Start's cursor toggle, a consumed contract action on a VT.
+        let bumper = |button: &str, room: bool| -> String {
+            let (glass, crt) = if button == l.shaderglass_cycle_button {
+                ("ShaderGlass cycle", "CRT cycle")
+            } else if button == l.shaderglass_toggle_button {
+                ("ShaderGlass toggle", "CRT toggle")
+            } else {
+                panic!("{button} is no ShaderGlass button")
+            };
+            (if room { crt } else { glass }).into()
+        };
+        let vt_bumper = |button: &str| {
+            let action = if button == l.shaderglass_cycle_button {
+                "mios:shaderglass cycle"
+            } else {
+                "mios:shaderglass toggle"
+            };
+            match crate::router::console_action(&g, true, action.into()).as_str() {
+                "none" => "consumed".to_owned(),
+                native => phrase(native),
+            }
+        };
+        let trigger = |button: &str, room: bool| -> String {
+            match (button == l.resize_button, button == l.grab_button, room) {
+                (true, _, false) => "right click",
+                (_, true, false) => "left click",
+                (true, _, true) => "resize",
+                (_, true, true) => "grab",
+                _ => panic!("{button} is neither the grab nor the resize button"),
+            }
+            .into()
+        };
+        assert_eq!(c.cursor_mode_button, "BTN_START");
+        let attach = if c.global_capture_toggle {
+            "attach or detach the focused window"
+        } else {
+            "enter the room"
+        };
+        let mut want: Vec<(&str, &str, &str, String)> = Vec::new();
+        // §3.1, the uncaptured desktop columns.
+        let desktop = [
+            ("2D app", profile("desktop-2d", false)),
+            ("Terminal with tmux", profile("terminal", true)),
+            ("Terminal without tmux", profile("terminal", false)),
+        ];
+        for (column, p) in desktop {
+            for (row, cell) in [
+                ("Start", value(p.get(&input("BTN_START")))),
+                ("Select", value(p.get(&input("BTN_SELECT")))),
+                ("Guide tap", value(p.get(&input("BTN_MODE")))),
+                ("Left stick", nav_stick(p, "LS")),
+                ("Right stick", nav_stick(p, "RS")),
+                ("LT", value(p.get(&input("BTN_TL2")))),
+                ("RT", value(p.get(&input("BTN_TR2")))),
+                ("LB", bumper("BTN_TL", false)),
+                ("RB", bumper("BTN_TR", false)),
+                ("L3+R3 tap", attach.into()),
+            ] {
+                want.push(("### 3.1", column, row, cell));
+            }
+        }
+        for (row, cell) in [
+            ("Start", "cursor off".into()),
+            ("Select", "as the context".into()),
+            ("Guide tap", "as the context".into()),
+            ("Left stick", nav_stick(profile("desktop-2d", false), "LS")),
+            ("Right stick", "pointer".into()),
+            ("LT", trigger("BTN_TL2", false)),
+            ("RT", trigger("BTN_TR2", false)),
+            ("LB", bumper("BTN_TL", false)),
+            ("RB", bumper("BTN_TR", false)),
+            ("L3+R3 tap", attach.into()),
+        ] {
+            want.push(("### 3.1", "Cursor mode", row, cell));
+        }
+        for (row, cell) in [
+            ("Start", "room cursor/camera".into()),
+            ("Select", room("BTN_SELECT")),
+            ("Guide tap", room("BTN_MODE")),
+            ("LT", trigger("BTN_TL2", true)),
+            ("RT", trigger("BTN_TR2", true)),
+            ("LB", bumper("BTN_TL", true)),
+            ("RB", bumper("BTN_TR", true)),
+            (
+                "L3+R3 tap",
+                if c.global_capture_toggle {
+                    attach.into()
+                } else {
+                    "leave the room".into()
+                },
+            ),
+        ] {
+            want.push(("### 3.1", "Hypr3D room", row, cell));
+        }
+        // §3.2: captured, half-capture, the Guide layer and the VT profiles.
+        for row in [
+            "Start",
+            "Select",
+            "Left stick",
+            "Right stick",
+            "LT",
+            "RT",
+            "LB",
+            "RB",
+        ] {
+            want.push(("### 3.2", "Captured app", row, "app".into()));
+        }
+        want.push((
+            "### 3.2",
+            "Captured app",
+            "Guide tap",
+            "replayed to app".into(),
+        ));
+        for (row, cell) in [
+            (
+                "Start",
+                if nav.start_options {
+                    "app"
+                } else {
+                    "back to full capture"
+                }
+                .into(),
+            ),
+            ("Select", "app".into()),
+            ("Guide tap", "replayed to app".into()),
+            ("Left stick", "scroll".into()),
+            ("Right stick", "pointer".into()),
+            ("LT", trigger("BTN_TL2", false)),
+            ("RT", trigger("BTN_TR2", false)),
+            ("LB", "app".into()),
+            ("RB", "app".into()),
+        ] {
+            want.push(("### 3.2", "Half-capture", row, cell));
+        }
+        assert!(c.mode_override_chord.contains(&"BTN_SELECT".to_owned()));
+        for (row, cell) in [
+            ("Start", phrase(&layer("BTN_START"))),
+            ("Select", "cursor mode / half-capture".into()),
+            ("Guide tap", "(modifier)".into()),
+            ("Left stick", directions("LS", &layer)),
+            ("Right stick", directions("RS", &layer)),
+            ("LT", phrase(&layer("BTN_TL2"))),
+            ("RT", phrase(&layer("BTN_TR2"))),
+            ("LB", phrase(&layer("BTN_TL"))),
+            ("RB", phrase(&layer("BTN_TR"))),
+        ] {
+            want.push(("### 3.2", "Guide held (desktop)", row, cell));
+        }
+        for (column, p) in [
+            ("VT with tmux", profile("console", true)),
+            ("VT without tmux", profile("console", false)),
+        ] {
+            for (row, cell) in [
+                ("Start", value(p.get(&input("BTN_START")))),
+                ("Select", value(p.get(&input("BTN_SELECT")))),
+                ("Guide tap", value(p.get(&input("BTN_MODE")))),
+                ("Left stick", nav_stick(p, "LS")),
+                ("Right stick", nav_stick(p, "RS")),
+                ("LT", value(p.get(&input("BTN_TL2")))),
+                ("RT", value(p.get(&input("BTN_TR2")))),
+                ("LB", vt_bumper("BTN_TL")),
+                ("RB", vt_bumper("BTN_TR")),
+            ] {
+                want.push(("### 3.2", column, row, cell));
+            }
+        }
+        let table = |heading: &str| -> (Vec<String>, BTreeMap<String, Vec<String>>) {
+            let at = doc
+                .find(&format!("\n{heading} "))
+                .unwrap_or_else(|| panic!("keybinds.md lost {heading}"));
+            let rows: Vec<Vec<String>> = doc[at..]
+                .lines()
+                .skip_while(|line| !line.starts_with('|'))
+                .take_while(|line| line.starts_with('|'))
+                .map(|line| {
+                    line.trim()
+                        .trim_matches('|')
+                        .split('|')
+                        .map(|cell| cell.trim().to_owned())
+                        .collect()
+                })
+                .collect();
+            let header = rows[0][1..].to_vec();
+            let body = rows[2..]
+                .iter()
+                .map(|r| (r[0].clone(), r[1..].to_vec()))
+                .collect();
+            (header, body)
+        };
+        let mut wrong = Vec::new();
+        for (heading, column, row, cell) in &want {
+            let (header, body) = table(heading);
+            let col = header
+                .iter()
+                .position(|h| h == column)
+                .unwrap_or_else(|| panic!("{heading}: no column {column:?} in {header:?}"));
+            let Some(doc_cell) = body.get(*row).map(|cells| &cells[col]) else {
+                wrong.push(format!(
+                    "{heading}: no {row:?} row (the SSOT does {cell:?} for {column})"
+                ));
+                continue;
+            };
+            if !(doc_cell == cell
+                || doc_cell.starts_with(&format!("{cell} ("))
+                || doc_cell.starts_with(&format!("{cell}, ")))
+            {
+                wrong.push(format!(
+                    "{heading} {row} / {column}: doc says {doc_cell:?}, the SSOT does {cell:?}"
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
     #[test]
     fn vendor_quirks_map_xpad_to_the_positional_layout() {

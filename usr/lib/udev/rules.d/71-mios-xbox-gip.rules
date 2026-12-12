@@ -1,5 +1,12 @@
 # AI-hint: Xbox One/Series pads speak GIP (USB interface ff/47/d0). xone owns them: when xpad (xpad-noone or the
 # in-kernel xpad) grabs one first, it shows up as "Generic X-Box pad" and the Home/Guide button never arrives.
-# Hand the interface to xone-wired; if xone isn't installed or the bind fails, give it back to xpad.
-# AI-related: usr/share/mios/mios.toml [packages.xbox], automation/20-hardware.sh
-ACTION=="bind", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", DRIVER=="xpad", ATTR{bInterfaceClass}=="ff", ATTR{bInterfaceSubClass}=="47", ATTR{bInterfaceProtocol}=="d0", RUN+="/usr/bin/sh -c '/usr/sbin/modprobe -a xone_wired xone_gip_gamepad 2>/dev/null; [ -d /sys/bus/usb/drivers/xone-wired ] || exit 0; echo -n %k > /sys/bus/usb/drivers/xpad/unbind; echo -n %k > /sys/bus/usb/drivers/xone-wired/bind || echo -n %k > /sys/bus/usb/drivers/xpad/bind'"
+# Hand the interface to xone-wired; if xone isn't installed or the bind fails, give it back to xpad. Giving it back is
+# itself an xpad bind of this interface, so the program first leaves a one-shot marker in /run: the next run for the
+# interface consumes it and stops, instead of unbinding xpad again (an endless unbind/bind loop for a pad xone-wired
+# refuses, e.g. a vendor xpad knows and xone does not). udev substitutes $ itself, so the shell's $ is written $$.
+# The rule describes a state, so it runs on add and change too: udev's coldplug and `udevadm trigger` replay an
+# interface xpad bound before the rule could run (or before xone was installed) as add/change with DRIVER=xpad, and no
+# bind event follows. The program acts on the interface's driver now ([ driver -ef xpad ]), not on the event's
+# snapshot, so a stale event (the bind that follows a hotplug add udev already resolved to xpad) changes nothing.
+# AI-related: usr/share/mios/mios.toml [packages.xbox], automation/20-hardware.sh, tools/native/mios-inputd/src/linux.rs (xbox_gip_rule_tests)
+ACTION=="add|bind|change", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", DRIVER=="xpad", ATTR{bInterfaceClass}=="ff", ATTR{bInterfaceSubClass}=="47", ATTR{bInterfaceProtocol}=="d0", RUN+="/usr/bin/sh -c 'd=/sys/bus/usb/drivers m=/run/mios-xbox-gip.%k; [ /sys%p/driver -ef $$d/xpad ] || exit 0; if [ -e $$m ]; then /usr/bin/rm -f $$m; exit 0; fi; /usr/sbin/modprobe -a xone_wired xone_gip_gamepad 2>/dev/null; [ -d $$d/xone-wired ] || exit 0; echo -n %k > $$d/xpad/unbind; echo -n %k > $$d/xone-wired/bind && exit 0; : > $$m; echo -n %k > $$d/xpad/bind || /usr/bin/rm -f $$m'"

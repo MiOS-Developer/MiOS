@@ -368,9 +368,24 @@ class Binary(unittest.TestCase):
         self.assertEqual([a["address"] for a in doc["sessions"]["overlay"]["attached"]], ["0x2"], "the primary can still resume")
         self.assertEqual([a["address"] for a in doc["sessions"]["overlay-0000beef"]["attached"]], ["0x3"])
         self.assertIn("kitty", doc["classes"])
+        # No ShaderGlass tree here, whatever the host has installed: with nothing to re-attach, resume needs none
+        # (it runs when a session starts, installed or not).
+        text = self.vendor.read_text()
+        self.assertIn('install_dir = "/usr/lib/mios/shaderglass"', text)
+        self.assertIn('update_dir = "/usr/local/lib/mios/shaderglass"', text)
+        none = Path(self.tmp.name)
+        self.vendor.write_text(text.replace('install_dir = "/usr/lib/mios/shaderglass"', f'install_dir = "{none / "no-image"}"', 1)
+                               .replace('update_dir = "/usr/local/lib/mios/shaderglass"', f'update_dir = "{none / "no-update"}"', 1))
         r = self.sg("resume")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout)["resumed"], False)
+        # Something to re-attach and no tree to run: refused by name, before any supervisor starts.
+        doc["sessions"][mine] = {"runtime": rt, "attached": [pane_rec("0x1")]}
+        self.state.write_text(json.dumps(doc))
+        r = self.sg("resume")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not installed", r.stderr)
+        self.assertIsNone(json.loads(self.sg("status").stdout)["supervisor"])
 
     def test_a_nested_stop_never_clears_the_primarys_resume_record(self) -> None:
         """Verifier defect 2: `stop` in a nested session (no supervisor of its own) cleared the record the
@@ -438,7 +453,10 @@ class Binary(unittest.TestCase):
             (inst / f).write_bytes(b"")
         text = self.vendor.read_text()
         self.assertIn('install_dir = "/usr/lib/mios/shaderglass"', text)
-        self.vendor.write_text(text.replace('install_dir = "/usr/lib/mios/shaderglass"', f'install_dir = "{inst}"', 1))
+        self.assertIn('update_dir = "/usr/local/lib/mios/shaderglass"', text)
+        # The host's own update (update_dir) must not stand in for the test tree.
+        self.vendor.write_text(text.replace('install_dir = "/usr/lib/mios/shaderglass"', f'install_dir = "{inst}"', 1)
+                               .replace('update_dir = "/usr/local/lib/mios/shaderglass"', f'update_dir = "{t / "no-update"}"', 1))
         log = t / "guard.log"
         extra = {"PATH": f"{guard_bin(t / 'guard', log)}:{self.env.get('PATH', '/usr/bin:/bin')}",
                  "HYPRLAND_INSTANCE_SIGNATURE": "mios-test-no-such-instance"}
@@ -621,7 +639,8 @@ class LiveNested(unittest.TestCase):
         cls.vendors = {}
         for label, inst in (("new", cls.install), ("old", cls.old_install)):
             v = cls.work / f"mios-{label}.toml"
-            v.write_text(text.replace('install_dir = "/usr/lib/mios/shaderglass"', f'install_dir = "{inst}"', 1))
+            v.write_text(text.replace('install_dir = "/usr/lib/mios/shaderglass"', f'install_dir = "{inst}"', 1)
+                         .replace('update_dir = "/usr/local/lib/mios/shaderglass"', f'update_dir = "{cls.work / "no-update"}"', 1))
             cls.vendors[label] = v
         (cls.work / "user.toml").write_text("")
         # Guard: nothing under test may reach the operator's user manager (the installed miosd imports the
