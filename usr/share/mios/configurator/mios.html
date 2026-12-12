@@ -9221,7 +9221,7 @@ fallback = "headless"
 wsl_gpu_fallback = "compute"
 ungated = []
 optional_planes = ["radio"]
-soft_ok = ["hermes-worker", "mios-hermes-browser", "mios-ai-firstboot"]
+soft_ok = ["hermes-worker", "mios-hermes-browser", "mios-ai-firstboot", "mios-hybrid", "mios-k3s-worker"]
 seat_side = ["mios-agent-pipe", "hermes-dashboard", "mios-hermes-browser", "mios-hermes-tail", "mios-ttyd-bash", "mios-ttyd-powershell", "mios-gdm-remote"]
 [blade.placement]
 containers = "k3s"
@@ -9367,6 +9367,7 @@ hermes-worker = ["service-plane"]
 mios-searxng = ["service-plane"]
 mios-hermes-browser-worker = ["service-plane", "agent-browser"]
 k3s = ["service-plane"]
+k3s-agent = ["service-plane"]
 mios-account-sync = ["service-plane"]
 mios-agent-share = ["service-plane"]
 mios-ssh-ca = ["service-plane"]
