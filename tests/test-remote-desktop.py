@@ -18,8 +18,7 @@ UNIT_GEN = shutil.which('mios-unit-gen')
 PRE = os.environ.get('MIOS_REMOTE_DESKTOP_PRE', '0992f9aec')
 ENV = {k: v for k, v in os.environ.items()
        if k not in ('MIOS_TOML', 'MIOS_VENDOR_TOML', 'MIOS_HOST_TOML', 'MIOS_USER_TOML', 'MIOS_TOML_ROOT', 'XDG_CONFIG_HOME')}
-VNC_KEYS = ('enabled', 'operator_uid', 'mode', 'virtual_output', 'virtual_mode', 'virtual_position', 'virtual_workspace',
-            'output', 'keep_virtual_output', 'listen_address', 'max_fps', 'keyboard_layout', 'capture_dmabuf', 'auth',
+VNC_KEYS = ('enabled', 'operator_uid', 'mode', 'output', 'share_live', 'listen_address', 'max_fps', 'keyboard_layout', 'capture_dmabuf', 'auth',
             'cert_dir', 'cert_days', 'wayvnc_binary', 'allow_tailscale', 'allow_lan', 'allow_hosting_gateway')
 
 
@@ -58,9 +57,11 @@ def ssot_checks(doc, preset, pam):
         bad.append(f'[remote.vnc] lacks {missing}')
     if vnc.get('auth') != 'pam':
         bad.append('[remote.vnc].auth must be "pam" (never unauthenticated)')
-    vout = vnc.get('virtual_output', '')
-    if not vout.startswith('HEADLESS-') or vout == remote.get('rdp', {}).get('virtual_output'):
-        bad.append('virtual_output must be its own HEADLESS-* output')
+    for k in ('vnc', 'rdp'):
+        if remote.get(k, {}).get('mode') != 'own':
+            bad.append(f'[remote.{k}].mode must be "own": a connection gets a desktop of its own, never a display in the live one')
+    if 'vnc_live' not in ports or 'vnc_live' in doc.get('firewall', {}).get('open_ports', []):
+        bad.append('[ports].vnc_live (the shared screen) must exist and never be a public-zone port')
     if os.path.isabs(vnc.get('cert_dir', '/')) or '..' in Path(vnc.get('cert_dir', '..')).parts:
         bad.append('cert_dir must be relative to $XDG_STATE_HOME')
     for k in ('tailscale_interface', 'tailscale_cidrs', 'lan_cidrs'):
@@ -99,8 +100,14 @@ def ssot_checks(doc, preset, pam):
         bad.append('mios-vnc.service must gate on `remote-desktop vnc-enabled`')
     if 'remote-desktop vnc-serve' not in svc.get('Service', {}).get('ExecStart', ''):
         bad.append('mios-vnc.service must run `remote-desktop vnc-serve`')
-    if svc.get('Unit', {}).get('PartOf') != 'mios-desktop.target':
-        bad.append('mios-vnc.service must be PartOf mios-desktop.target')
+    desk = uu.get('mios-desktop-session@.service', {}).get('Service', {})
+    if '--target headless' not in desk.get('ExecStart', '') or 'WAYLAND_DISPLAY' not in desk.get('UnsetEnvironment', ''):
+        bad.append('mios-desktop-session@.service must run the desktop without a screen and not see the live display')
+    for unit in ('mios-vnc.service', 'mios-rdp-native.service', 'mios-rdp-vnc.service'):
+        if set(uu.get(unit, {}).get('Unit', {})) & {'PartOf', 'Requisite', 'BindsTo'}:
+            bad.append(f'{unit} must run without a live session')
+    if uu.get('mios-vnc-live.service', {}).get('Unit', {}).get('Requisite') != 'graphical-session.target':
+        bad.append('mios-vnc-live.service must run only beside a live session')
     if 'mios-vnc.service' not in uu.get('mios-desktop.target', {}).get('Unit', {}).get('Wants', '').split():
         bad.append('mios-desktop.target must want mios-vnc.service')
     fw = doc.get('units', {}).get('mios-vnc-firewall.service', {})
@@ -177,6 +184,8 @@ class Projections(unittest.TestCase):
     @unittest.skipUnless(UNIT_GEN, 'mios-unit-gen not installed')
     def test_units_render_byte_identical(self):
         for unit, flags, path in (('mios-vnc.service', ['--user'], 'usr/lib/systemd/user/mios-vnc.service'),
+                                  ('mios-vnc-live.service', ['--user'], 'usr/lib/systemd/user/mios-vnc-live.service'),
+                                  ('mios-desktop-session@.service', ['--user'], 'usr/lib/systemd/user/mios-desktop-session@.service'),
                                   ('mios-vnc-firewall.service', [], 'usr/lib/systemd/system/mios-vnc-firewall.service')):
             r = subprocess.run([UNIT_GEN, '--render', unit, *flags, '--root', str(ROOT)], capture_output=True, text=True, env=ENV)
             self.assertEqual(r.returncode, 0, r.stderr)
@@ -292,6 +301,7 @@ class FakeRoot:
 
 
 BLADE_UNITS = ('usr/lib/systemd/system/xrdp.service', 'usr/lib/systemd/user/mios-vnc.service',
+               'usr/lib/systemd/user/mios-vnc-live.service',
                'usr/lib/systemd/system/gnome-remote-desktop.service', 'usr/lib/systemd/system/sshd.service',
                'usr/lib/systemd/system/mios-ttyd-bash.service')
 PORTS = derived_ports(tomllib.loads(SSOT.read_text()))
@@ -322,7 +332,7 @@ class Transports(unittest.TestCase):
         fr = FakeRoot(units=BLADE_UNITS, binaries=BLADE_BINARIES, secrets=GNOME_SECRETS, provisioned=True)
         try:
             d, by = self.report(fr)
-            self.assertEqual([s['type'] for s in d['data']], ['mios', 'gnome', 'tmux-os'])
+            self.assertEqual([s['type'] for s in d['data']], ['mios', 'gnome', 'tmux-os', 'mios-live'])
             self.assertEqual(d['host'], {'wsl': False, 'kms': True, 'render_node': True})
             self.assertEqual(by['mios']['default'], 'rdp-live')
             vnc = {t['name']: t for t in by['mios']['transports']}['vnc']
@@ -432,8 +442,10 @@ class Transports(unittest.TestCase):
             d, by = self.report(fr)
             self.assertTrue(d['probed'])
             mios = {t['name']: t for t in by['mios']['transports']}
-            self.assertIn('the MiOS desktop is not running', mios['rdp-live']['reason'])
-            self.assertIsNone(by['mios']['default'])
+            # A desktop of one's own needs nobody at the screen; the shared screen does.
+            self.assertTrue(mios['rdp-live']['available'], mios['rdp-live']['reason'])
+            self.assertIn('the MiOS desktop is not running', by['mios-live']['transports'][0]['reason'])
+            self.assertEqual(by['mios']['default'], 'rdp-live')
             grd = by['gnome']['transports'][0]
             self.assertIn(f"nothing listens on [ports].rdp_gnome ({PORTS['rdp_gnome']})", grd['reason'])
             self.assertEqual(by['tmux-os']['default'], 'ssh')
@@ -466,7 +478,7 @@ class VncVerbs(unittest.TestCase):
             r = fr.gen('vnc-config', '--runtime-dir', str(rt), '--state-dir', str(state))
             self.assertEqual(r.returncode, 0, r.stderr)
             d = json.loads(r.stdout)
-            self.assertEqual((d['port'], d['mode'], d['output']), (8350, 'virtual', 'HEADLESS-MIOS-VNC'))
+            self.assertEqual((d['port'], d['mode'], d['live_port']), (8350, 'own', 8360))
             lines = d['config'].splitlines()
             for want in ('port=8350', 'enable_auth=true', 'enable_pam=true', 'relax_encryption=false',
                          f'certificate_file={state}/cert.pem', f'private_key_file={state}/key.pem'):
@@ -474,16 +486,16 @@ class VncVerbs(unittest.TestCase):
             self.assertFalse(any(l.startswith('rsa_private_key_file=') for l in lines),
                              'the shipped wayvnc refuses every RSA key and exits; RSA-AES must not be configured')
             argv = d['argv']
-            self.assertEqual(argv[1:7], ['-C', f'{rt}/wayvnc.config', '-S', f'{rt}/control.sock', '-o', 'HEADLESS-MIOS-VNC'])
-            self.assertIn('-R', argv)
+            # Attached to nothing until a client signed in; its own desktop follows the client's size.
+            self.assertEqual(argv[1:6], ['-D', '-C', f'{rt}/wayvnc.config', '-S', f'{rt}/control.sock'])
+            self.assertNotIn('-R', argv)
             self.assertEqual(d['pam_service'], 'wayvnc')
-            self.assertIn('hl.monitor({output = "HEADLESS-MIOS-VNC", mode = "1920x1080@60"', d['hyprland_lua'][0])
             self.assertFalse(rt.exists() or state.exists(), 'vnc-config must be read-only')
         finally:
             fr.close()
 
     def test_config_refuses_an_unauthenticated_listener(self):
-        for bad in ('auth = "none"', 'auth = "password"', 'virtual_output = "HDMI-A-1"', 'cert_dir = "/etc/mios"'):
+        for bad in ('auth = "none"', 'auth = "password"', 'mode = "both"', 'cert_dir = "/etc/mios"'):
             fr = FakeRoot(host_toml=f'[remote.vnc]\n{bad}\n')
             try:
                 r = fr.gen('vnc-config', '--runtime-dir', str(fr.dir / 'rt'), '--state-dir', str(fr.dir / 's'))
@@ -491,8 +503,15 @@ class VncVerbs(unittest.TestCase):
             finally:
                 fr.close()
 
+    @unittest.skipIf(os.getuid() == 0, 'the operator is never root')
     def test_enabled_gate(self):
-        fr = FakeRoot()
+        fr = FakeRoot(host_toml=f'[remote.vnc]\noperator_uid = {os.getuid() + 1}\n')
+        try:
+            # mios-vnc.service is enabled for everybody: in another account's user manager it is skipped, not failed.
+            self.assertIn('not the operator', fr.gen('vnc-enabled').stderr)
+        finally:
+            fr.close()
+        fr = FakeRoot(host_toml=f'[remote.vnc]\noperator_uid = {os.getuid()}\n')
         try:
             r = fr.gen('vnc-enabled')
             self.assertNotEqual(r.returncode, 0)
@@ -508,7 +527,7 @@ class VncVerbs(unittest.TestCase):
             self.assertIn('port 8350', r.stderr)
         finally:
             fr.close()
-        fr = FakeRoot(host_toml='[remote.vnc]\nenabled = false\n')
+        fr = FakeRoot(host_toml=f'[remote.vnc]\nenabled = false\noperator_uid = {os.getuid()}\n')
         try:
             r = fr.gen('vnc-enabled')
             self.assertNotEqual(r.returncode, 0)
@@ -566,7 +585,10 @@ class RenderedConfigOnRealWayvnc(unittest.TestCase):
                 self.assertEqual(s.recv(12), b'RFB 003.008\n')
                 s.sendall(b'RFB 003.008\n')
                 n = s.recv(1)[0]
-                self.assertEqual(list(s.recv(n)), [19], 'only VeNCrypt; None (1) must never be offered')
+                # VeNCrypt, and RSA-AES (5, 129) from a wayvnc that makes its own key: both encrypt and ask for the account.
+                offered = set(s.recv(n))
+                self.assertIn(19, offered)
+                self.assertLessEqual(offered, {5, 19, 129}, 'None (1) and the old VNC password (2) must never be offered')
                 s.sendall(bytes([19]))
                 self.assertEqual(s.recv(2), bytes([0, 2]))
                 s.sendall(bytes([0, 2]))
@@ -616,7 +638,7 @@ class FirewallVerb(unittest.TestCase):
         st = self.state(['drop', 'public', 'tailnet'], ifaces={'tailscale0': 'tailnet'})
         st['zones']['public']['ports'].append('8350/tcp')   # a stale plain opening
         out, log, err = self.run_fw(st)
-        self.assertEqual(out['service_ports']['mios-vnc'], ['8350/tcp'])
+        self.assertEqual(out['service_ports']['mios-vnc'], ['8350/tcp', '8360/tcp'])
         self.assertEqual(out['zones']['tailnet']['services'], ['mios-vnc'])
         self.assertEqual(out['zones']['public']['ports'], [], 'stale plain opening scrubbed')
         for z in ('drop', 'public'):
