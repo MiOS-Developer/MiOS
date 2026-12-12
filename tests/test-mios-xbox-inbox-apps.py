@@ -26,6 +26,7 @@ import os
 import shutil
 import socket
 import sys
+import subprocess
 import tempfile
 import unittest
 
@@ -754,6 +755,62 @@ class TestPortalHome(Base):
         tail = src[src.rindex("$cfg = Read-Config"):]
         self.assertLess(tail.index("if ($GuardOnly)"), tail.index("Install-Layout $cfg"))
         self.assertLess(tail.index("if ($GuardOnly)"), tail.index("Register-Package $cfg"))
+
+    def _run_palette(self, cfg_palette, stock, extra_pt=None):
+        src = open(REGISTER_PS1, encoding="utf-8").read()
+        fn = src[src.index("function Set-MiOSPalette"):src.index("# The Xbox app's sign-in autostart")]
+        root = tempfile.mkdtemp(dir=self.tmp)
+        fam = cfg_palette["family"] if cfg_palette else "Microsoft.CommandPalette.Dev_8wekyb3d8bbwe"
+        os.makedirs(os.path.join(root, "Packages", fam, "LocalState"))
+        os.makedirs(os.path.join(root, "Microsoft", "PowerToys"))
+        with open(os.path.join(root, "Microsoft", "PowerToys", "settings.json"), "w") as f:
+            json.dump(extra_pt or {"enabled": {"CmdPal": True, "FancyZones": True}, "theme": "dark"}, f)
+        with open(os.path.join(root, "Packages", fam, "LocalState", "settings.json"), "w") as f:
+            json.dump({"Hotkey": {"win": True, "ctrl": False, "alt": True, "shift": False, "code": 32, "key": ""}, "Other": 7}, f)
+        cfgjson = json.dumps({"palette": cfg_palette}).replace("'", "''")
+        ps = "Set-StrictMode -Version 2.0\n$removed = [Collections.Generic.List[string]]::new()\n" + \
+            "function Get-AppxPackage { param([string]$Name, $ErrorAction) foreach ($p in $script:stock) { if ($p.n -eq $Name) { [pscustomobject]@{ PackageFullName = $p.full; PackageFamilyName = $p.fam } } } }\n" + \
+            "function Remove-AppxPackage { param([string]$Package, $ErrorAction) $removed.Add($Package) }\n" + \
+            "$script:stock = ConvertFrom-Json '" + json.dumps(stock).replace("'", "''") + "'\n" + fn + \
+            "\n$env:LOCALAPPDATA = '" + root + "'\n$c = ConvertFrom-Json '" + cfgjson + "'\nSet-MiOSPalette $c\n'REMOVED=' + ($removed -join ',')\n"
+        script = os.path.join(root, "t.ps1")
+        open(script, "w").write(ps)
+        out = subprocess.run([PWSH, "-NoProfile", "-File", script], capture_output=True, text=True, timeout=120)
+        pt = json.load(open(os.path.join(root, "Microsoft", "PowerToys", "settings.json")))
+        pal = json.load(open(os.path.join(root, "Packages", fam, "LocalState", "settings.json")))
+        return out, pt, pal
+
+    @unittest.skipUnless(PWSH, "pwsh not on PATH")
+    def test_positive_mios_palette_is_the_only_palette_and_negative(self):
+        _, cfg = self.config()
+        pal_cfg = cfg["palette"]
+        self.assertEqual(pal_cfg["hotkey"], {"win": True, "ctrl": False, "alt": False, "shift": False, "code": 32})
+        stock = [{"n": "Microsoft.CommandPalette", "full": "Microsoft.CommandPalette_0.14_x64__8wekyb3d8bbwe", "fam": "Microsoft.CommandPalette_8wekyb3d8bbwe"},
+                 {"n": "Microsoft.CommandPalette", "full": "Microsoft.CommandPalette.Dev_0.0.1.0_x64__8wekyb3d8bbwe", "fam": pal_cfg["family"]}]
+        out, pt, pal = self._run_palette(pal_cfg, stock)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        # the stock package goes, the MiOS palette's own family never does
+        self.assertIn("REMOVED=Microsoft.CommandPalette_0.14_x64__8wekyb3d8bbwe\n", out.stdout)
+        self.assertNotIn("Dev_0.0.1.0", out.stdout.split("REMOVED=")[1])
+        self.assertIs(pt["enabled"]["CmdPal"], False)
+        self.assertIs(pt["enabled"]["FancyZones"], True)
+        self.assertEqual(pt["theme"], "dark")
+        self.assertEqual(pal["Hotkey"], {"win": True, "ctrl": False, "alt": False, "shift": False, "code": 32, "key": ""})
+        self.assertIs(pal["UseLowLevelGlobalHotkey"], True)
+        self.assertEqual(pal["Other"], 7)
+        # negative: no palette block (the Xbox app as home) changes nothing
+        out, pt, pal = self._run_palette(None, stock)
+        self.assertIn("REMOVED=\n", out.stdout)
+        self.assertIs(pt["enabled"]["CmdPal"], True)
+        self.assertIs(pal["Hotkey"]["alt"], True)
+        # negative: the stock list may never name the MiOS palette's own package
+        m = copy.deepcopy(self.merged)
+        m["windows"]["xbox"]["portal_home"]["palette_stock_packages"] = ["Microsoft.CommandPalette.Dev"]
+        with self.assertRaises(R.SpecError):
+            self.render(m)
+        m["windows"]["xbox"]["xbox"]["home_app"] = "Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.App"
+        m["windows"]["xbox"]["portal_home"]["palette_stock_packages"] = ["Microsoft.CommandPalette"]
+        self.assertIsNone(R.portal_home_config(self.render(m)["portal_home"], R.read_portal_pack(P.FX.portal_pack_inputs(self.tmp)))["palette"])
 
     def test_positive_register_script_guards_the_home_and_negative(self):
         with open(REGISTER_PS1, encoding="utf-8") as fh:

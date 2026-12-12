@@ -267,6 +267,53 @@ function Set-GamingHome($c, [switch]$Quiet) {
     }
     if (-not $elevated -and -not $Quiet) { Write-Output 'not elevated: the machine-wide (HKLM) gaming home is left to an administrator run' }
     Remove-XboxAutostart $c
+    if (-not $Quiet) { Set-MiOSPalette $c }   # once per run, never on every watch cycle
+}
+# The MiOS command palette as the only palette (config.palette, set only with the Portal home): the stock Command
+# Palette packages are removed for this user (never the MiOS palette's own family), PowerToys' palette module is turned
+# off so PowerToys does not bring it back, and the MiOS palette's activation key is written into its settings.
+function Set-MiOSPalette($c) {
+    if (-not ($c.PSObject.Properties['palette'] -and $c.palette)) { return }
+    if ([Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) { return }
+    $pal = $c.palette
+    $utf8 = New-Object Text.UTF8Encoding $false
+    foreach ($n in @($pal.stock_packages)) {
+        foreach ($pkg in @(Get-AppxPackage -Name ([string]$n) -ErrorAction SilentlyContinue)) {
+            if ([string]$pkg.PackageFamilyName -eq [string]$pal.family) { continue }
+            try { Remove-AppxPackage -Package $pkg.PackageFullName -ErrorAction Stop; Write-Output "removed the stock command palette $($pkg.PackageFullName)" }
+            catch { Write-Output "could not remove $($pkg.PackageFullName): $($_.Exception.Message)" }
+        }
+    }
+    $mod = [string]$pal.powertoys_module
+    $pt = Join-Path $env:LOCALAPPDATA 'Microsoft\PowerToys\settings.json'
+    if ($mod -and (Test-Path -LiteralPath $pt)) {
+        try {
+            $j = Get-Content -LiteralPath $pt -Raw | ConvertFrom-Json
+            if ($j.PSObject.Properties['enabled'] -and $j.enabled.PSObject.Properties[$mod] -and [bool]$j.enabled.$mod) {
+                $j.enabled.$mod = $false
+                [IO.File]::WriteAllText($pt, ($j | ConvertTo-Json -Depth 50 -Compress), $utf8)
+                Write-Output "PowerToys: turned its $mod module off (the MiOS palette is the only palette)"
+            }
+        } catch { Write-Output "PowerToys settings left as they are: $($_.Exception.Message)" }
+    }
+    $state = Join-Path $env:LOCALAPPDATA ('Packages\{0}\LocalState' -f [string]$pal.family)
+    if (-not (Test-Path -LiteralPath $state)) { Write-Output "the MiOS palette ($($pal.family)) has no settings yet; its activation key is written on a later run"; return }
+    $sj = Join-Path $state 'settings.json'
+    try {
+        $j = if (Test-Path -LiteralPath $sj) { Get-Content -LiteralPath $sj -Raw | ConvertFrom-Json } else { New-Object psobject }
+        $hk = $pal.hotkey
+        $want = [ordered]@{ win = [bool]$hk.win; ctrl = [bool]$hk.ctrl; alt = [bool]$hk.alt; shift = [bool]$hk.shift; code = [int]$hk.code; key = '' }
+        $have = if ($j.PSObject.Properties['Hotkey']) { $j.Hotkey } else { $null }
+        $same = $have -and ([bool]$have.win -eq $want.win) -and ([bool]$have.ctrl -eq $want.ctrl) -and ([bool]$have.alt -eq $want.alt) -and
+                ([bool]$have.shift -eq $want.shift) -and ([int]$have.code -eq $want.code) -and
+                $j.PSObject.Properties['UseLowLevelGlobalHotkey'] -and [bool]$j.UseLowLevelGlobalHotkey
+        if (-not $same) {
+            $j | Add-Member -NotePropertyName Hotkey -NotePropertyValue ([pscustomobject]$want) -Force
+            $j | Add-Member -NotePropertyName UseLowLevelGlobalHotkey -NotePropertyValue $true -Force
+            [IO.File]::WriteAllText($sj, ($j | ConvertTo-Json -Depth 50), $utf8)
+            Write-Output "the MiOS palette opens with its configured key (code $($want.code), win=$($want.win))"
+        }
+    } catch { Write-Output "MiOS palette settings left as they are: $($_.Exception.Message)" }
 }
 # The Xbox app's sign-in autostart (HKCU Run: XboxPcApp / XboxPcTray) opens the Xbox app over the Portal home and has
 # been seen to switch the gaming home back to it. Removed while the Portal is home; each removed value is recorded in
