@@ -3858,10 +3858,31 @@ fn emit(
             }
         }
     }
+    emit_actions(
+        output.actions,
+        &device.device.path,
+        &device.router,
+        &mut device.capture,
+        device.remote_input.as_ref(),
+        sinks,
+        focus,
+    )
+}
+/// The host projection of one output's actions: everything emit does that needs no physical device (dispatch to the
+/// workers, the uinput keyboard, child commands, and one JSON line per action). The caller applies the returned
+/// ownership change (`input:window on|fullscreen` = true, `off` = false) to every other controller of the session.
+fn emit_actions(
+    actions: Vec<String>,
+    path: &Path,
+    router: &Router,
+    capture: &mut Option<CaptureBinding>,
+    remote_input: Option<&RemoteInput>,
+    sinks: &mut Sinks,
+    focus: &ContextSnapshot,
+) -> Result<Option<bool>, String> {
     let mut ownership = None;
-    for action in output.actions {
-        let action =
-            crate::router::console_action(device.router.policy(), device.router.console(), action);
+    for action in actions {
+        let action = crate::router::console_action(router.policy(), router.console(), action);
         if action == "none" {
             continue;
         }
@@ -3869,9 +3890,8 @@ fn emit(
         if let Some(request) = action.strip_prefix("input:app-key ") {
             if let Some((app, key)) = request.split_once(' ') {
                 if (sinks.execute_actions || sinks.project)
-                    && device.router.app() == Some(app)
-                    && app_input_focus(focus, device.router.policy().controller.context_stale_ms)
-                        .is_some()
+                    && router.app() == Some(app)
+                    && app_input_focus(focus, router.policy().controller.context_stale_ms).is_some()
                 {
                     if let Some(worker) = &sinks.actions {
                         submitted = worker.submit(Job::AppKey {
@@ -3884,14 +3904,14 @@ fn emit(
                 }
             }
         } else if action == "input:window-zoom" {
-            let cfg = device.router.policy();
+            let cfg = router.policy();
             if focus.suspended.is_none()
                 && focus.sampled.elapsed() < Duration::from_millis(cfg.controller.context_stale_ms)
                 && (sinks.execute_actions || sinks.project)
             {
                 if let Some(worker) = &sinks.actions {
                     let native = fresh_native_target(focus, cfg).cloned().map(Box::new);
-                    let window = if native.is_none() && !focus.remote && !device.router.console() {
+                    let window = if native.is_none() && !focus.remote && !router.console() {
                         focus.address.clone().zip(focus.pid)
                     } else {
                         None
@@ -3907,16 +3927,16 @@ fn emit(
                     }
                 }
             }
-        } else if device.router.shell_overlay() && action.starts_with("key:") {
+        } else if router.shell_overlay() && action.starts_with("key:") {
             let chord = crate::nav::parse_key_chord(action.strip_prefix("key:").unwrap())?;
             if sinks.execute_actions && !sinks.nested {
                 sinks.stroke(&chord)?;
                 submitted = true;
             }
-        } else if device.router.captured_navigation()
+        } else if router.captured_navigation()
             && (action.starts_with("key:") || action.starts_with("tmux:"))
         {
-            if let Some(binding) = &device.capture {
+            if let Some(binding) = capture.as_ref() {
                 let matches = focus.address.as_deref() == Some(binding.address.as_str())
                     && focus.pid == Some(u64::from(binding.pid));
                 if matches && binding.error.is_none() {
@@ -3925,21 +3945,21 @@ fn emit(
                     }
                 }
             }
-        } else if device.router.captured_navigation()
+        } else if router.captured_navigation()
             && !action.starts_with("input:")
-            && action != device.router.policy().controller.guide_double_press_action
+            && action != router.policy().controller.guide_double_press_action
         {
             // Captured terminal navigation never executes host-global commands.
         } else if let Some(mode) = action.strip_prefix("input:window ") {
             if mode == "on" || mode == "on-pinned" || mode == "off" {
-                device.capture = None;
+                *capture = None;
             }
             ownership = Some(mode != "off");
             if let Some(worker) = &mut sinks.ownership {
                 worker.submit(
                     mode,
                     focus.address.clone(),
-                    device.router.legacy_toggle_chord(),
+                    router.legacy_toggle_chord(),
                     focus.native_target.as_ref().map(|t| NativeOwnership {
                         target: t.clone(),
                         outer: focus.native_outer,
@@ -3956,14 +3976,11 @@ fn emit(
             let chord = crate::nav::parse_key_chord(chord)?;
             if focus.remote {
                 submitted = sinks.execute_actions
-                    && device
-                        .remote_input
-                        .as_ref()
-                        .is_some_and(|r| r.keys.submit(action.clone()));
+                    && remote_input.is_some_and(|r| r.keys.submit(action.clone()));
             } else if sinks.execute_actions && !sinks.nested {
                 sinks.stroke(&chord)?;
                 submitted = true;
-            } else if let (true, Some(sink)) = (device.router.console(), &mut sinks.console_sink) {
+            } else if let (true, Some(sink)) = (router.console(), &mut sinks.console_sink) {
                 if let Some(bytes) = crate::nav::vt_bytes(&chord) {
                     sink.write_all(&bytes).map_err(|e| e.to_string())?;
                     submitted = true;
@@ -3975,20 +3992,14 @@ fn emit(
                     submitted = worker.submit(Job::Lua {
                         action: action.clone(),
                         lua: key_lua(&chord, window),
-                        scope: ActionScope::new(
-                            focus,
-                            device.router.policy().controller.context_stale_ms,
-                        ),
+                        scope: ActionScope::new(focus, router.policy().controller.context_stale_ms),
                     });
                 }
             }
         } else if let Some(verb) = action.strip_prefix("tmux:") {
             if focus.remote {
                 submitted = sinks.runs_tmux()
-                    && device
-                        .remote_input
-                        .as_ref()
-                        .is_some_and(|r| r.keys.submit(action.clone()));
+                    && remote_input.is_some_and(|r| r.keys.submit(action.clone()));
             } else
             // C-30: only against the tmux client discovery found; without one the *_plain profile is active.
             if sinks.runs_tmux() {
@@ -3996,11 +4007,8 @@ fn emit(
                     submitted = worker.submit(Job::Tmux {
                         verb: verb.into(),
                         client: client.clone(),
-                        console: device.router.console(),
-                        scope: ActionScope::new(
-                            focus,
-                            device.router.policy().controller.context_stale_ms,
-                        ),
+                        console: router.console(),
+                        scope: ActionScope::new(focus, router.policy().controller.context_stale_ms),
                     });
                 }
             }
@@ -4022,21 +4030,18 @@ fn emit(
             );
         } else if sinks.project && action.starts_with("hypr:") {
             if let Some(worker) = &sinks.actions {
-                let lua = configured_command(&action, device.router.policy())?.remove(2);
+                let lua = configured_command(&action, router.policy())?.remove(2);
                 if !window_scoped_action(&action) || focus.address.as_ref().zip(focus.pid).is_some()
                 {
                     submitted = worker.submit(Job::Lua {
                         action: action.clone(),
                         lua,
-                        scope: ActionScope::new(
-                            focus,
-                            device.router.policy().controller.context_stale_ms,
-                        ),
+                        scope: ActionScope::new(focus, router.policy().controller.context_stale_ms),
                     });
                 }
             }
         } else if sinks.execute_actions {
-            let args = configured_command(&action, device.router.policy())?;
+            let args = configured_command(&action, router.policy())?;
             if !args.is_empty() {
                 // Cap/reap subprocesses; a stalled compositor cannot fill the host
                 // with an unbounded dispatch queue while a controller is held.
@@ -4045,7 +4050,7 @@ fn emit(
                 }
                 let child = Command::new(&args[0])
                     .args(&args[1..])
-                    .env("MIOS_INPUT_CONTEXT", &device.router.context)
+                    .env("MIOS_INPUT_CONTEXT", &router.context)
                     .env("MIOS_INPUT_WINDOW", focus.address.as_deref().unwrap_or(""))
                     .env("MIOS_INPUT_WINDOW_PID", focus.pid.unwrap_or(0).to_string())
                     .stdin(Stdio::null())
@@ -4059,7 +4064,7 @@ fn emit(
         }
         println!(
             "{}",
-            serde_json::json!({"device":device.device.path,"context":device.router.context,"action":action,"submitted":submitted,"executed":false})
+            serde_json::json!({"device":path,"context":router.context,"action":action,"submitted":submitted,"executed":false})
         );
     }
     Ok(ownership)
