@@ -73,6 +73,10 @@
 - **#199 re-baselined again** to the counts measured on `3119cea52`. `main`'s drain (#204) lowered dependency, harness, docs and misc to their counts; the other eight domains and the four line/verb ceilings are set to the measured counts (0 floors exceeded vs 12 on `main`; 2 plants fail).
 - **Conflicts:** #143, #162, #177, #178, #192, #198 and #199 conflicted with `main` after #204–#226. Each has `main` merged in, with its generated files re-derived against synced `main` (vendor-only sync, fixpoint). Each PR's own positive control was re-run on the merged tree and holds.
 - **#178** now carries `main`'s full projection drift at `3119cea52` (14 files).
+- **Three more census items fixed** (each proved both ways on `main` `7935a27be`):
+  - **#229** `check_agentpipe_mypy`: `pg.py` converts the untyped `mios_db_login` results (`dict()`, `str()`); mypy clean, the bare return re-planted is named.
+  - **#230** `check_redact_coverage`: `portal_client`, `portal_code` and `portal_session` (digests, ids, URIs, times) classified `exempt`; removing one is named.
+  - **#231** `test-document-portal-isolation`: the keyring test names `dbus-run-session` through `shutil.which()`, as its peers do; the guard passes, the old tuple re-planted is named.
 
 ## Open PRs from this census (all drafts; the Integrator lands them)
 
