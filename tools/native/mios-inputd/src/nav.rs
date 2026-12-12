@@ -1,6 +1,6 @@
 // AI-hint: Controller navigation grammar (steps I2, I3): [keybindings.global.controller.nav] profiles with inherits, [tap, hold] values, the repeat table, flick thresholds, the key:/pointer:/tmux: projections and their validation, explicit console action adapters sharing desktop ownership gestures, the verified foreground-app layer ([nav.apps.<name>], camera profiles) and the Linux console byte translation of a key: stroke.
 // AI-related: usr/share/mios/mios.toml [keybindings.global.controller.nav], tools/native/mios-inputd/src/router.rs, docs/design/mios-global-bindings-final.md (section 3)
-// AI-functions: NavConfig::from_value, NavConfig::profile_name, NavConfig::app_profile, NavConfig::text, parse_key_chord, stroke, keysym, vt_bytes, validate_tmux
+// AI-functions: NavConfig::from_value, NavConfig::profile_name, NavConfig::app_profile, NavConfig::text, MapGestures::new, pad_label, parse_key_chord, stroke, keysym, vt_bytes, validate_tmux
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -205,6 +205,78 @@ pub struct NavConfig {
     /// Profiles reachable only through app contexts; base/shared profiles are never removed.
     #[serde(skip)]
     app_only_profiles: BTreeSet<String>,
+    /// The ownership gestures the router applies, for `text()` (config.rs fills it from the controller tables).
+    #[serde(skip)]
+    pub gestures: MapGestures,
+}
+/// The capture, attach/detach and zoom gestures as pad labels, so the map text states the live ownership contract
+/// (global_capture_toggle, window_zoom_chord) instead of inferring it from start_options.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapGestures {
+    /// The capture button (the Hypr3D fullscreen_button).
+    pub capture: String,
+    /// The toggle chord, joined with "+".
+    pub toggle: String,
+    /// global_capture_toggle: a tapped toggle chord attaches or detaches; otherwise its hold releases a capture.
+    pub capture_toggle: bool,
+    /// window_zoom_chord joined with "+"; empty when zoom is off.
+    pub zoom: String,
+}
+impl Default for MapGestures {
+    fn default() -> Self {
+        MapGestures {
+            capture: "North".into(),
+            toggle: "L3+R3".into(),
+            capture_toggle: false,
+            zoom: String::new(),
+        }
+    }
+}
+impl MapGestures {
+    pub fn new(capture: &str, toggle: &[String], capture_toggle: bool, zoom: &[String]) -> Self {
+        let join = |buttons: &[String]| {
+            buttons
+                .iter()
+                .map(|b| pad_label(b))
+                .collect::<Vec<_>>()
+                .join("+")
+        };
+        MapGestures {
+            capture: pad_label(capture),
+            toggle: join(toggle),
+            capture_toggle,
+            zoom: join(zoom),
+        }
+    }
+}
+/// The face/shoulder label the docs and the popup use for an evdev button name; other names stay as written.
+pub fn pad_label(name: &str) -> String {
+    match name {
+        "BTN_SOUTH" | "BTN_A" | "BTN_GAMEPAD" => "South",
+        "BTN_EAST" | "BTN_B" => "East",
+        "BTN_NORTH" | "BTN_X" => "North",
+        "BTN_WEST" | "BTN_Y" => "West",
+        "BTN_TL" => "LB",
+        "BTN_TR" => "RB",
+        "BTN_TL2" => "LT",
+        "BTN_TR2" => "RT",
+        "BTN_SELECT" => "Select",
+        "BTN_START" => "Start",
+        "BTN_MODE" => "Guide",
+        "BTN_THUMBL" => "L3",
+        "BTN_THUMBR" => "R3",
+        other => other,
+    }
+    .into()
+}
+/// "a", "a and b", "a, b, and c".
+fn join_and(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+    }
 }
 const RESERVED: [&str; 12] = [
     "enabled",
@@ -980,10 +1052,28 @@ impl NavConfig {
     /// The resolved controller map as text (`mios-inputd map --text`, the tmux:keymap popup): context -> profile, then
     /// each profile's inputs with their tap/hold actions.
     pub fn text(&self, hold_ms: u64) -> String {
-        let mut out = if self.start_options {
-            format!("MiOS controller map. A hold is {hold_ms} ms. Select: view/navigation; Start: cursor mode (the right stick moves the pointer), or a verified app's own pause/options. App controls use private IPC, never terminal keys.\n\n")
+        let g = &self.gestures;
+        let release = if g.capture_toggle {
+            format!(
+                "{} tapped together attaches or detaches it (detaching returns the pointer)",
+                g.toggle
+            )
         } else {
-            format!("MiOS controller map (uncaptured). A hold is {hold_ms} ms; North captures the focused window, a held L3+R3 releases it.\n\n")
+            format!("a held {} releases it", g.toggle)
+        };
+        let zoom = if g.zoom.is_empty() {
+            String::new()
+        } else {
+            format!("; {} zooms it", g.zoom)
+        };
+        let ownership = format!(
+            "{} captures the focused window, {release}{zoom}.",
+            g.capture
+        );
+        let mut out = if self.start_options {
+            format!("MiOS controller map. A hold is {hold_ms} ms. Select: view/navigation; Start: cursor mode (the right stick moves the pointer), or a verified app's own pause/options. App controls use private IPC, never terminal keys.\n{ownership}\n\n")
+        } else {
+            format!("MiOS controller map (uncaptured). A hold is {hold_ms} ms; {ownership}\n\n")
         };
         for (context, p) in &self.contexts {
             out += &format!(
@@ -996,11 +1086,30 @@ impl NavConfig {
             );
         }
         if !self.console_actions.is_empty() {
-            out += if self.start_options {
-                "\nConsole shares global attach/detach, focused-window zoom and distinct view/options controls.\nNative console actions (unmapped actions are consumed):\n"
+            let mut shared = if self.start_options {
+                vec![format!("{} capture", g.capture)]
             } else {
-                "\nConsole shares Start cursor, North capture/hold fullscreen, Guide+Select half-capture, and held L3+R3 release.\nNative console actions (unmapped actions are consumed):\n"
+                vec![
+                    "Start cursor".into(),
+                    format!("{} capture/hold fullscreen", g.capture),
+                    "Guide+Select half-capture".into(),
+                ]
             };
+            shared.push(if g.capture_toggle {
+                format!("{} attach/detach", g.toggle)
+            } else {
+                format!("held {} release", g.toggle)
+            });
+            if !g.zoom.is_empty() {
+                shared.push(format!("{} focused-window zoom", g.zoom));
+            }
+            if self.start_options {
+                shared.push("distinct view/options controls".into());
+            }
+            out += &format!(
+                "\nConsole shares {}.\nNative console actions (unmapped actions are consumed):\n",
+                join_and(&shared)
+            );
             for (source, action) in &self.console_actions {
                 out += &format!("  {source} -> {action}\n");
             }

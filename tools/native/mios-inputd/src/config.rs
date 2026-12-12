@@ -635,6 +635,13 @@ impl GlobalConfig {
                 }
             }
         }
+        // The map text (`map --text`, the tmux:keymap popup) states the ownership gestures the router applies.
+        cfg.controller.nav.gestures = crate::nav::MapGestures::new(
+            &legacy.fullscreen_button,
+            &legacy.toggle_chord,
+            cfg.controller.global_capture_toggle,
+            &cfg.controller.window_zoom_chord,
+        );
         Ok((cfg, legacy))
     }
     fn resolve_tmux(&mut self, v: &toml::Value) {
@@ -1611,6 +1618,44 @@ BTN_TR2 = [250, 90]
         v["keybindings"]["global"]["controller"]
             .as_table_mut()
             .unwrap()
+    }
+    /// `map --text` (the tmux:keymap popup) states the ownership gestures the router applies: the shipped L3+R3
+    /// attach/detach and Select+Start zoom, and neither once a tier turns them off. It used to infer them from
+    /// start_options, so the popup claimed attach/detach and zoom that did not exist.
+    #[test]
+    fn map_text_states_the_live_ownership_gestures() {
+        let line = |t: &str, start: &str| {
+            t.lines()
+                .find(|l| l.starts_with(start))
+                .unwrap_or_else(|| panic!("no {start:?} line in {t}"))
+                .to_owned()
+        };
+        let (g, _) = vendor_with(|_| {}).unwrap();
+        let t = g.controller.nav.text(g.controller.capture_hold_ms);
+        assert_eq!(
+            line(&t, "North captures"),
+            "North captures the focused window, L3+R3 tapped together attaches or detaches it (detaching returns the pointer); Select+Start zooms it."
+        );
+        assert_eq!(
+            line(&t, "Console shares"),
+            "Console shares North capture, L3+R3 attach/detach, Select+Start focused-window zoom, and distinct view/options controls."
+        );
+        let (g, _) = vendor_with(|v| {
+            let c = controller(v);
+            c.insert("global_capture_toggle".into(), false.into());
+            c.insert("window_zoom_chord".into(), toml::Value::Array(vec![]));
+        })
+        .unwrap();
+        assert!(g.controller.nav.start_options);
+        let t = g.controller.nav.text(g.controller.capture_hold_ms);
+        assert_eq!(
+            line(&t, "North captures"),
+            "North captures the focused window, a held L3+R3 releases it."
+        );
+        assert_eq!(
+            line(&t, "Console shares"),
+            "Console shares North capture, held L3+R3 release, and distinct view/options controls."
+        );
     }
     #[test]
     fn vendor_quirks_map_xpad_to_the_positional_layout() {
