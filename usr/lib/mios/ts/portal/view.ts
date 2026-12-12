@@ -3,7 +3,7 @@
 // AI-functions: titleCase, unitTone, offReason, unitRow, hostRows, pageOf, appGroups, laneRows, unitRows, terminalView, chatHref, noticesFor, stubView, buildView
 
 import type { AppGroup, AppTile, Facts, Glass, HostRow, LaneRow, LocalTerminal, NavItem, Notice, SpecNode, TerminalNode, Tone, UnitRow, UnitState, View } from "./facts.ts";
-import { appLinks, bareDns, parseUrlTemplate, portalRoot, serveHref, sshHref, webTerminal } from "./links.ts";
+import { appLinks, bareDns, parseUrlTemplate, portalJoinHref, portalRoot, serveHref, sshHref, webTerminal } from "./links.ts";
 import type { LinkContext } from "./links.ts";
 
 /** "open_webui" -> "Open Webui": the fallback when [portal.home.labels] names nothing. */
@@ -356,13 +356,14 @@ export function stubView(boot: Boot): View {
     title: boot.title || "MiOS", user: boot.user, self, hosts: [self], nav: boot.nav || [],
     refresh_s: boot.refresh_s, phone_max_px: boot.phone_max_px, host: {}, lanes: [], groups: [], units: [],
     pins: boot.pins || [], volumes: null, network: null, containers: null, accounts: null, failed: null, notices: [], published: [],
-    spec: undefined, ready: false, suffix: "",
+    spec: undefined, ready: false, suffix: "", join: "",
     terminals: { state: "loading", detail: "", age_s: null, nodes: [], local: [] },
     desktops: { remote_sessions: true, systems: [], nested: [], hosts: [] }, chat: "",
   };
 }
 
-export function buildView(f: Facts, spec?: SpecNode | null): View {
+/** `here` is the page's own address (window.location): the join address falls back to it when no Portal service name is on. */
+export function buildView(f: Facts, spec?: SpecNode | null, here: { protocol: string; host: string } = { protocol: "", host: "" }): View {
   const hosts = hostRows(f);
   const self = hosts.find((h) => h.self) || hosts[0];
   const groups = appGroups(f);
@@ -394,6 +395,7 @@ export function buildView(f: Facts, spec?: SpecNode | null): View {
     spec,
     ready: true,
     suffix: bareDns(f.probes.tailnet ? f.probes.tailnet.suffix : ""),
+    join: portalJoinHref(f.ssot, f.probes.tailnet ? f.probes.tailnet.suffix : "", here),
     terminals: terminalView(f, hosts),
     desktops: {
       remote_sessions: f.ssot.remote_sessions,

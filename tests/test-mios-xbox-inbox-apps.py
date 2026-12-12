@@ -6,10 +6,13 @@
 #   (resolve_latest), fetch places them in the UUP set under UUP Dump's names and renders [Store_Apps] CustomList=1 +
 #   CustomAppsList.txt for the converter, render_spec refuses a home app / Hydrate path the image cannot satisfy, and
 #   the image gate (conform) requires every family under Program Files\WindowsApps. Each positive control has a negative
-#   control (the round-1 inputs). No network, no VM.
+#   control (the round-1 inputs). No network, no VM. The gaming home is the MiOS Portal home package
+#   ([windows.xbox.portal_home]): publisher id vectors, home_app derived from it, the register script's manifest and its
+#   Developer Mode refusal (pwsh), the launcher's breakaway + no-argv contract, staging and the payload's fail-closed pack.
 # AI-related: usr/libexec/mios/win/xbox/resolve_latest.py, usr/libexec/mios/win/xbox/fetch.py,
 #   usr/libexec/mios/win/xbox/render_spec.py, usr/libexec/mios/win/xbox/spec_items.py, usr/libexec/mios/win/xbox/conform.py,
-#   usr/share/mios/mios.toml ([windows.xbox.source].apps / app_frameworks, [windows.xbox.build.converter].store_apps)
+#   usr/share/mios/mios.toml ([windows.xbox.source].apps / app_frameworks, [windows.xbox.build.converter].store_apps,
+#   [windows.xbox.portal_home]), usr/share/mios/windows/portal/Register-MiOSPortalHome.ps1, usr/share/mios/windows/portal/mios-portal-home.cs
 """Run: python3 -I tests/test-mios-xbox-inbox-apps.py -v   (temp dirs only; no network, no VM)"""
 
 from __future__ import annotations
@@ -321,12 +324,16 @@ class TestRenderChecks(Base):
         doc = self.render(copy.deepcopy(self.merged))
         self.assertEqual(doc["spec"]["source"]["apps"], self.apps)
         home = doc["spec"]["xbox"]["home_app"].split("!")[0]
-        self.assertIn(home, self.apps)
+        # the gaming home is the MiOS Portal home package (registered, not integrated); the Xbox app stays integrated
+        self.assertEqual(home, doc["portal_home"]["family"])
+        self.assertIn("Microsoft.GamingApp_8wekyb3d8bbwe", self.apps)
         for r in R.HYDRATE_REQUIRES:
             self.assertIn(r, self.apps)
 
     def test_negative_home_app_hydrate_and_derived_keys(self):
         m = copy.deepcopy(self.merged)
+        m["windows"]["xbox"]["xbox"]["home_app"] = "Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.App"
+        self.assertTrue(self.render(copy.deepcopy(m)))   # the Xbox app as the home still renders while integrated
         m["windows"]["xbox"]["source"]["apps"].remove("Microsoft.GamingApp_8wekyb3d8bbwe")
         with self.assertRaisesRegex(R.SpecError, "xbox.home_app"):
             self.render(m)
@@ -415,6 +422,268 @@ class TestImageGate(Base):
         # the rendered gate cannot see install.wim: skipped there, decided by the image gate and the probe
         status, _ = self._eval(None, mode="rendered")
         self.assertEqual(status[f"source.apps.{self.apps[0]}"], "skipped")
+
+
+# ---------------------------------------------------------------------------
+# 5. the MiOS Portal as the Xbox mode home ([windows.xbox.portal_home])
+# ---------------------------------------------------------------------------
+
+PORTAL_DIR = os.path.join(P.ROOT, "usr", "share", "mios", "windows", "portal")
+REGISTER_PS1 = os.path.join(PORTAL_DIR, "Register-MiOSPortalHome.ps1")
+LAUNCHER_CS = os.path.join(PORTAL_DIR, "mios-portal-home.cs")
+PWSH = shutil.which("pwsh")
+APPX = "{http://schemas.microsoft.com/appx/manifest/foundation/windows10}"
+UAP3 = "{http://schemas.microsoft.com/appx/manifest/uap/windows10/3}"
+UAP4 = "{http://schemas.microsoft.com/appx/manifest/uap/windows10/4}"
+RESCAP = "{http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities}"
+DESKTOP6 = "{http://schemas.microsoft.com/appx/manifest/desktop/windows10/6}"
+
+
+def launcher_problems(src: str) -> list:
+    """The launcher contract: breakaway from the package context through STARTUPINFOEX, and no argv passthrough."""
+    import re
+    bad = []
+    for need in ("PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY = new IntPtr(0x00020012)",
+                 "PROCESS_CREATION_DESKTOP_APP_BREAKAWAY_ENABLE_PROCESS_TREE = 0x00000001",
+                 "UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY",
+                 "EXTENDED_STARTUPINFO_PRESENT", "STARTUPINFOEX", "new Mutex(", "private static int Main()"):
+        if need not in src:
+            bad.append(f"missing {need}")
+    for deny in (r"Main\s*\(\s*string\s*\[\]", r"GetCommandLineArgs", r"Environment\.CommandLine\b", r"GetCommandLine[AW]?\b"):
+        if re.search(deny, src):
+            bad.append(f"argv passthrough {deny}")
+    return bad
+
+
+def run_pwsh(args):
+    import subprocess
+    return subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-File", REGISTER_PS1, *args],
+                          capture_output=True, text=True, timeout=120)
+
+
+class TestPortalHome(Base):
+    def render(self, m):
+        return R.render(m, P.LAYERS)
+
+    def config(self, **over):
+        pack = P.FX.portal_pack_inputs(self.tmp)
+        cfg = R.portal_home_config(self.doc["portal_home"], R.read_portal_pack(pack), language="en-US")
+        cfg.update(over)
+        path = os.path.join(self.tmp, "portal-home.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(cfg, fh)
+        return path, cfg
+
+    def test_positive_publisher_id_vectors_and_negative(self):
+        ms = "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
+        self.assertEqual(R.publisher_id(ms), "8wekyb3d8bbwe")   # the documented Microsoft family suffix
+        self.assertEqual(R.publisher_id("CN=MiOS"), "7z5ea2byeaa8p")
+        self.assertEqual(R.package_family("MiOS.PortalHome", "CN=MiOS"), "MiOS.PortalHome_7z5ea2byeaa8p")
+        # negative: a different publisher (even by case or a space) is a different family; UTF-8 hashing is wrong
+        self.assertNotEqual(R.publisher_id("CN=mios"), "7z5ea2byeaa8p")
+        self.assertNotEqual(R.publisher_id(ms + " "), "8wekyb3d8bbwe")
+        n = int.from_bytes(hashlib.sha256(ms.encode("utf-8")).digest()[:8], "big") << 1
+        self.assertNotEqual("".join(R.PUBLISHER_ID_ALPHABET[(n >> (5 * (12 - i))) & 31] for i in range(13)), "8wekyb3d8bbwe")
+        for ch in "ilou":
+            self.assertNotIn(ch, R.PUBLISHER_ID_ALPHABET)
+
+    def test_positive_home_app_is_the_derived_aumid(self):
+        ph = self.doc["portal_home"]
+        self.assertTrue(ph["enable"] and ph["is_home"])
+        self.assertEqual(ph["aumid"], R.portal_home_aumid(self.doc["spec"]["portal_home"]))
+        self.assertEqual(self.doc["spec"]["xbox"]["home_app"], ph["aumid"])
+        self.assertEqual(ph["family"], f"{ph['name']}_{R.publisher_id(ph['publisher'])}")
+        self.assertTrue(self.doc["spec"]["xbox"]["start_on_startup"])
+        self.assertEqual(ph["profile_dir"], self.merged["desktop"]["portal"]["gecko"]["windows"]["profile_dir"])
+        reg = [r for r in self.doc["registry"] if r["owner"] == "xbox.home_app"]
+        self.assertEqual([r["data"] for r in reg], [ph["aumid"]])   # GamingHomeApp in the Default user hive too
+
+    def test_negative_home_app_family_publisher_and_switches(self):
+        def bad(mut, pattern):
+            m = copy.deepcopy(self.merged)
+            mut(m["windows"]["xbox"])
+            with self.assertRaisesRegex(R.SpecError, pattern):
+                self.render(m)
+        bad(lambda x: x["xbox"].__setitem__("home_app", "MiOS.PortalHome_0000000000000!App"), r"xbox\.home_app")
+        bad(lambda x: x["xbox"].__setitem__("home_app", "Contoso.Home_abcdefghjkmnp!App"), r"xbox\.home_app")
+        bad(lambda x: x["xbox"].__setitem__("home_app", "MiOS.PortalHome_7z5ea2byeaa8p!Other"), r"is not its AUMID")
+        bad(lambda x: x["portal_home"].__setitem__("publisher", "CN=Someone Else"), r"xbox\.home_app")
+        bad(lambda x: x["portal_home"].__setitem__("enable", False), r"xbox\.home_app")
+        bad(lambda x: x["portal_home"].__setitem__("developer_mode", False), r"portal_home\.developer_mode")
+        bad(lambda x: x["settings"]["enablements"].__setitem__("developer_mode", 0), r"enablements\.developer_mode")
+        bad(lambda x: x["portal_home"].__setitem__("home_dir", "C:\\Users\\Public\\Home"), r"portal_home\.home_dir")
+        bad(lambda x: (x["portal_home"].__setitem__("name", "M"),
+                       x["xbox"].__setitem__("home_app", f"M_{R.publisher_id('CN=MiOS')}!App")), r"portal_home\.name")
+        bad(lambda x: x["portal_home"].__setitem__("launcher_source", "usr/share/mios/windows/portal/absent.cs"), r"launcher_source")
+        # positive control of the switch: disabled AND the Xbox app as the home renders, with no portal staging
+        m = copy.deepcopy(self.merged)
+        m["windows"]["xbox"]["portal_home"]["enable"] = False
+        m["windows"]["xbox"]["xbox"]["home_app"] = "Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.App"
+        doc = self.render(m)
+        self.assertEqual(doc["portal_home"], {"enable": False})
+        self.assertFalse(any(it["id"].startswith("portal_home.") for it in S.items_from_rendered(doc, P.ROOT)))
+
+    def test_positive_config_and_items(self):
+        _, cfg = self.config()
+        self.assertEqual(cfg["portal_exe"], cfg["portal_dir"] + "\\firefox.exe")
+        self.assertEqual(cfg["portal_args"], ["-app", cfg["portal_dir"] + "\\browser\\application.ini", "-profile",
+                                              self.doc["portal_home"]["profile_dir"]])
+        self.assertTrue(cfg["portal_icon"].endswith("\\browser\\chrome\\icons\\default\\main-window.ico"))
+        live = R.portal_home_config(self.doc["portal_home"], R.read_portal_pack(P.FX.portal_pack_inputs(self.tmp)),
+                                    portal_dir="%LOCALAPPDATA%\\Programs\\MiOS Portal")
+        self.assertEqual(live["portal_exe"], "%LOCALAPPDATA%\\Programs\\MiOS Portal\\firefox.exe")
+        items = {it["id"]: it for it in S.items_from_rendered(self.doc, P.ROOT)}
+        self.assertEqual(items["portal_home.package"], {"id": "portal_home.package", "kind": "appx", "name": "MiOS.PortalHome",
+                                                        "pfn": self.doc["portal_home"]["family"], "present": True})
+        self.assertEqual(items["portal_home.launcher_source"]["path"], "Program Files/MiOS/PortalHome/mios-portal-home.cs")
+        with open(LAUNCHER_CS, "rb") as fh:
+            self.assertEqual(items["portal_home.launcher_source"]["sha256"], hashlib.sha256(fh.read()).hexdigest())
+        # negative: a pack that is not winpack output, and a launch line that is not -app/-profile
+        with self.assertRaisesRegex(R.SpecError, "portal_home.pack_dir"):
+            R.portal_home_config(self.doc["portal_home"], {"executable": "firefox.exe"})
+        with self.assertRaisesRegex(R.SpecError, "windows.arguments"):
+            R.portal_home_config(self.doc["portal_home"], {"executable": "firefox.exe", "windows": {
+                "install_dir": "C:\\P", "arguments": ["-url", "x"]}})
+
+    def test_positive_pack_dir_is_absolute_on_any_host_and_negative_relative(self):
+        # the build-host pack_dir is a POSIX path; Python 3.13 on Windows says os.path.isabs("/var/...") is False,
+        # and a live Windows host passes a drive path: both are absolute, a relative one is not
+        for good in ("/var/lib/mios-build/artifacts/mios-portal-windows", "C:\\Users\\u\\pack"):
+            m = copy.deepcopy(self.merged)
+            m["windows"]["xbox"]["portal_home"]["pack_dir"] = good
+            self.render(m)
+        m = copy.deepcopy(self.merged)
+        m["windows"]["xbox"]["portal_home"]["pack_dir"] = "relative/pack"
+        with self.assertRaisesRegex(R.SpecError, r"portal_home\.pack_dir"):
+            self.render(m)
+
+    def test_positive_payload_stages_the_portal_and_negative_missing_or_changed_pack(self):
+        inputs = P.fake_inputs(os.path.join(self.tmp, "in"), self.doc)
+        pay = os.path.join(self.tmp, "payload")
+        summ = P.A.render_payload(self.doc, inputs, pay, P.ROOT, os.path.join(self.tmp, "in", "native"))
+        names = {c["name"]: c for c in summ["components"]}
+        for n in ("portal:firefox.exe", "portal:browser/application.ini", "portal-home:register", "portal-home:launcher",
+                  "portal-home:config"):
+            self.assertIn(n, names)
+            self.assertTrue(os.path.isfile(os.path.join(pay, names[n]["path"])), n)
+        self.assertEqual(names["portal:firefox.exe"]["path"], "Program Files/MiOS/Portal/firefox.exe")
+        self.assertEqual(names["portal-home:register"]["path"], "Program Files/MiOS/windows/Register-MiOSPortalHome.ps1")
+        with open(os.path.join(pay, "ProgramData", "MiOS", "portal-home.json"), encoding="utf-8") as fh:
+            cfg = json.load(fh)
+        self.assertEqual((cfg["aumid"], cfg["language"]), (self.doc["portal_home"]["aumid"], self.doc["region"]["ui_language"]))
+        with open(os.path.join(pay, "Windows", "Setup", "Scripts", P.A.SETUP_SCRIPT), encoding="utf-8") as fh:
+            stage = fh.read()
+        self.assertIn("Invoke-MiOSStep 'portal_home_layout'", stage)
+        self.assertIn("Register-MiOSPortalHome.ps1' -ConfigPath 'C:\\ProgramData\\MiOS\\portal-home.json' -LayoutOnly", stage)
+        self.assertIn("Invoke-MiOSStep 'store_hydrate_task'", stage)
+        # negative: no winpack output -> no payload, naming the input and the build step that produces it
+        gone = dict(inputs, portal_pack_dir=os.path.join(self.tmp, "absent"))
+        with self.assertRaisesRegex(P.A.PayloadError, r"portal_home\.pack_dir.*mios-portal-winpack build"):
+            P.A.render_payload(self.doc, gone, os.path.join(self.tmp, "p2"), P.ROOT, os.path.join(self.tmp, "in", "native"))
+        with open(os.path.join(inputs["portal_pack_dir"], "app", "firefox.exe"), "ab") as fh:
+            fh.write(b"tampered")
+        with self.assertRaisesRegex(P.A.PayloadError, r"firefox\.exe differs"):
+            P.A.render_payload(self.doc, inputs, os.path.join(self.tmp, "p3"), P.ROOT, os.path.join(self.tmp, "in", "native"))
+
+    def test_positive_cli_writes_the_live_config_and_negative_without_pack(self):
+        import subprocess
+        rs = os.path.join(P.ROOT, "usr", "libexec", "mios", "win", "xbox", "render_spec.py")
+        out = os.path.join(self.tmp, "live.json")
+        pack = P.FX.portal_pack_inputs(self.tmp)
+        r = subprocess.run([sys.executable, rs, "--layers", *P.LAYERS, "--portal-home-config", out, "--pack", pack,
+                            "--portal-dir", "%LOCALAPPDATA%\\Programs\\MiOS Portal"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(out, encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["portal_dir"], "%LOCALAPPDATA%\\Programs\\MiOS Portal")
+        r = subprocess.run([sys.executable, rs, "--portal-home-config", out], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("needs --pack", r.stderr)
+
+    def test_launcher_breakaway_and_no_argv_both_sides(self):
+        with open(LAUNCHER_CS, encoding="utf-8") as fh:
+            src = fh.read()
+        self.assertEqual(launcher_problems(src), [])
+        self.assertTrue(src.startswith("// AI-hint: "))
+        # negative controls: argv passthrough and a dropped breakaway attribute are both caught
+        self.assertTrue(launcher_problems(src.replace("private static int Main()", "private static int Main(string[] args)")))
+        self.assertTrue(launcher_problems(src.replace("PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY, policy", "IntPtr.Zero, policy")
+                                          .replace("UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY", "X")))
+        self.assertTrue(launcher_problems(src + "\nstatic string L() { return Environment.CommandLine; }\n"))
+        mcs = shutil.which("mcs")
+        if mcs:   # the same C# 5 the inbox .NET Framework csc compiles (Mono's compiler, language version pinned)
+            import subprocess
+            r = subprocess.run([mcs, "-langversion:5", "-target:winexe", "-r:System.Runtime.Serialization.dll",
+                                "-out:" + os.path.join(self.tmp, "h.exe"), LAUNCHER_CS], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    @unittest.skipUnless(PWSH, "pwsh not on PATH")
+    def test_scripts_parse(self):
+        import subprocess
+        prov = os.path.join(P.ROOT, "usr", "share", "mios", "windows", "build", "MiOS-Xbox.Provision.ps1")
+        for f in (REGISTER_PS1, prov):
+            cmd = ("$e=$null;$t=$null;[void][System.Management.Automation.Language.Parser]::ParseFile('%s',[ref]$t,[ref]$e);"
+                   "$e | ForEach-Object { $_.ToString() }; exit $e.Count") % f
+            r = subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-Command", cmd], capture_output=True, text=True, timeout=120)
+            self.assertEqual(r.returncode, 0, f + ": " + r.stdout)
+
+    @unittest.skipUnless(PWSH, "pwsh not on PATH")
+    def test_positive_manifest_renders_the_home_app_contract(self):
+        import xml.etree.ElementTree as ET
+        path, cfg = self.config()
+        out = os.path.join(self.tmp, "AppxManifest.xml")
+        r = run_pwsh(["-ConfigPath", path, "-RenderManifestTo", out])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        root = ET.parse(out).getroot()
+        ident = root.find(f"{APPX}Identity")
+        self.assertEqual((ident.get("Name"), ident.get("Publisher")), (cfg["name"], cfg["publisher"]))
+        self.assertEqual(R.package_family(ident.get("Name"), ident.get("Publisher")), cfg["family"])
+        app = root.find(f"{APPX}Applications/{APPX}Application")
+        self.assertEqual((app.get("Id"), app.get("EntryPoint"), app.get("Executable")),
+                         (cfg["app_id"], "Windows.FullTrustApplication", "mios-portal-home.exe"))
+        ext = app.find(f"{APPX}Extensions/{UAP3}Extension")
+        self.assertEqual(ext.get("Category"), "windows.appExtension")
+        ae = ext.find(f"{UAP3}AppExtension")
+        self.assertEqual((ae.get("Name"), ae.get("Id"), ae.get("PublicFolder")), ("windows.gamingApp", cfg["app_id"], "Public"))
+        caps = root.find(f"{APPX}Capabilities")
+        self.assertEqual([(c.tag, c.get("Name")) for c in caps],
+                         [(f"{RESCAP}Capability", "runFullTrust"), (f"{RESCAP}Capability", "unvirtualizedResources"),
+                          (f"{UAP4}CustomCapability", "Microsoft.appCategory.gamingHome_8wekyb3d8bbwe")])
+        props = root.find(f"{APPX}Properties")
+        self.assertEqual(props.findtext(f"{DESKTOP6}FileSystemWriteVirtualization"), "disabled")
+        # Add-AppxPackage refuses the custom capability without CustomCapability.SCCD in the package root, even in
+        # Developer Mode (measured 0x80073CF6 on the X570): the dev-catalog SCCD sits beside the manifest
+        sccd = ET.parse(os.path.join(self.tmp, "CustomCapability.SCCD")).getroot()
+        ns = "{http://schemas.microsoft.com/appx/2018/sccd}"
+        self.assertEqual(sccd.tag, f"{ns}CustomCapabilityDescriptor")
+        self.assertEqual([c.get("Name") for c in sccd.find(f"{ns}CustomCapabilities")], ["Microsoft.appCategory.gamingHome_8wekyb3d8bbwe"])
+        self.assertEqual(sccd.find(f"{ns}AuthorizedEntities").get("AllowAny"), "true")
+        self.assertEqual(sccd.findtext(f"{ns}Catalog"), "FFFF")
+        self.assertEqual(props.findtext(f"{DESKTOP6}RegistryWriteVirtualization"), "disabled")
+        self.assertEqual(root.find(f"{APPX}Resources/{APPX}Resource").get("Language"), "en-US")
+        # negative: a config missing a field, or not the schema, is refused (exit 2) and writes no manifest
+        os.remove(out)
+        for over in ({"aumid": ""}, {"schema": "other/1"}):
+            path, _ = self.config(**over)
+            r = run_pwsh(["-ConfigPath", path, "-RenderManifestTo", out])
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertFalse(os.path.exists(out))
+
+    @unittest.skipUnless(PWSH, "pwsh not on PATH")
+    def test_negative_register_refuses_without_developer_mode(self):
+        path, cfg = self.config(home_dir=os.path.join(self.tmp, "home"))
+        for extra in ([], ["-RegisterOnly"], ["-EnableDeveloperMode"]):   # no AppModelUnlock here; never elevated
+            r = run_pwsh(["-ConfigPath", path, *extra])
+            self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+            self.assertIn("Developer Mode", r.stdout + r.stderr)
+            self.assertFalse(os.path.exists(cfg["home_dir"]), "nothing is laid out before the refusal")
+        with open(REGISTER_PS1, encoding="utf-8") as fh:
+            src = fh.read()
+        # static side: -EnableDeveloperMode writes the switch only when elevated, and the default path refuses first
+        body = src[src.index("function Assert-DeveloperMode"):src.index("function Save-Logos")]
+        self.assertLess(body.index("Test-Elevated"), body.index("New-ItemProperty"))
+        tail = src[src.rindex("$cfg = Read-Config"):]
+        self.assertLess(tail.index("Assert-DeveloperMode"), tail.index("Install-Layout $cfg"))
+        self.assertTrue(src.startswith("# AI-hint: "))
 
 
 if __name__ == "__main__":

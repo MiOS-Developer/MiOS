@@ -47,6 +47,35 @@ if [[ -n "${MIOS_NATIVE_DEST_DIR:-}" ]]; then
     echo '[55-native-build] Use MIOS_NATIVE_INSTALL_ROOT for an SSOT FHS installation root.' >&2
     exit 1
 fi
+# The artifact install root is distinct from the source root and Cargo's cache.
+# Native layout installation writes compatibility links as well as binaries.
+native_install_root() {
+    local uid="$1" explicit="$2" data="$3" home="$4" repo="$5"
+    local prefix
+    if [[ -n "$explicit" ]]; then
+        printf '%s\n' "$explicit"
+        return
+    fi
+    if [[ "$uid" -eq 0 ]]; then
+        printf '/\n'
+        return
+    fi
+    if [[ "$data" != /* ]]; then
+        [[ "$home" == /* ]] || {
+            echo '[55-native-build] Set an absolute XDG_DATA_HOME, HOME, or MIOS_NATIVE_INSTALL_ROOT.' >&2
+            return 1
+        }
+        data="$home/.local/share"
+    fi
+    prefix="$(realpath -m -- "$data/mios/native")" || return 1
+    repo="$(realpath -e -- "$repo")" || return 1
+    if [[ "$prefix" == "$repo" || "$prefix" == "$repo/"* ]]; then
+        echo '[55-native-build] Default install root would write into the checkout; set MIOS_NATIVE_INSTALL_ROOT explicitly.' >&2
+        return 1
+    fi
+    printf '%s\n' "$prefix"
+}
+prefix="$(native_install_root "$EUID" "${MIOS_NATIVE_INSTALL_ROOT:-}" "${XDG_DATA_HOME:-}" "${HOME:-}" "$ROOT_DIR")"
 # Build with the provisioned SSOT toolchain ([build.toolchain]) unless the caller chose one: a
 # live install runs this stage from a service whose environment has no HOME and no rustup.
 if [[ -z "${CARGO_HOME:-}" ]]; then
@@ -77,7 +106,5 @@ if ! command -v rustup >/dev/null 2>&1; then
     export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
     command -v rustup >/dev/null 2>&1 || { echo '[55-native-build] Rustup initialization did not provide its proxy.' >&2; exit 1; }
 fi
-prefix="${MIOS_NATIVE_INSTALL_ROOT:-}"
-[[ -n "$prefix" ]] || { if [[ "$EUID" -eq 0 ]]; then prefix=/; else prefix="$ROOT_DIR"; fi; }
 exec "$target_dir/$host/release/miosd" native-build --root "$ROOT_DIR" \
     --target-dir "$target_dir" --install-root "$prefix"

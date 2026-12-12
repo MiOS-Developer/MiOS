@@ -43,6 +43,7 @@ mod light_tiers;
 mod mem_admit;
 mod metal_vs_hosted;
 mod nested_devices;
+mod nested_headless;
 mod nested_session;
 mod pod_quadlets;
 mod pyfmt;
@@ -56,6 +57,7 @@ mod tmux_desktop;
 mod tmux_desktop_build;
 mod tmux_os;
 mod wl_device_proxy;
+mod wl_screenless;
 mod wsl_kernel;
 
 use ai::{ai_manifest, pipe_boundaries};
@@ -673,8 +675,8 @@ enum Commands {
         root: Option<PathBuf>,
         #[arg(long)]
         dry_run: bool,
-        /// Launch target ([desktop.nested].launch_layout): pip, window, side-by-side, output, remote or hypr3d.
-        #[arg(long="target",visible_alias="layout",value_parser=["pip","window","side-by-side","output","remote","hypr3d"])]
+        /// Launch target ([desktop.nested].launch_layout): pip, window, side-by-side, output, remote, hypr3d or headless (a desktop without a screen).
+        #[arg(long="target",visible_alias="layout",value_parser=["pip","window","side-by-side","output","remote","hypr3d","headless"])]
         layout: Option<String>,
         /// Parent output for the output target (required there) or an explicit remote display output.
         #[arg(long)]
@@ -729,14 +731,14 @@ enum Commands {
         no_libvirt: bool,
     },
 
-    /// Remote desktop transports ([remote.sessions], [remote.transports], [remote.vnc]): the session type -> transport map with per-host availability (transports); the VNC transport into the live MiOS (Hyprland) session on a HEADLESS-* output (vnc-enabled, vnc-config, vnc-serve, vnc-stop); its tailnet-only firewalld allowance (firewall, root).
+    /// Remote desktop transports ([remote.sessions], [remote.transports], [remote.vnc]): the session type -> transport map with per-host availability (transports); the VNC transport (vnc-enabled, vnc-config, vnc-serve); the person's desktop without a screen, started when none runs (session; session-path only names it); its tailnet-only firewalld allowance (firewall, root).
     #[command(name = "remote-desktop")]
     RemoteDesktop {
         #[arg(long)]
         root: Option<PathBuf>,
-        #[arg(value_parser=["transports","provisioners","vnc-enabled","vnc-config","vnc-serve","vnc-stop","firewall"])]
+        #[arg(value_parser=["transports","provisioners","vnc-enabled","vnc-config","vnc-serve","session","session-path","firewall"])]
         action: String,
-        /// transports: only this session type (a [remote.sessions].order entry).
+        /// transports: only this session type (a [remote.sessions].order entry). vnc-serve: "live" shares the live screen on [ports].vnc_live.
         #[arg(long)]
         session: Option<String>,
         /// vnc-*: runtime directory for the wayvnc config and control socket (default $XDG_RUNTIME_DIR/mios-vnc).

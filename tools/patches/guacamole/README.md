@@ -32,6 +32,16 @@ The browser-facing catalog and other transports stay unchanged.
    its absolute in-container path through `MIOS_GUAC_VNC_X509_CA_FILE`.
    Keep raw guacd traffic private to the web application.
 
+One host, several listeners (the private desktop on `[ports].vnc` and the
+shared screen on `[ports].vnc_live`): the CONNECT_HOST/CONNECT_PORT pin
+covers exactly one port, so the shared screen gets no CA and its TLS
+handshake fails. Instead leave `MIOS_GUAC_VNC_X509_CONNECT_HOST`/`_PORT` unset,
+keep `MIOS_GUAC_VNC_X509_HOST` = the certificate's DNS SAN, map that name
+to loopback in the pod (`AddHost=<san>:127.0.0.1`), and set
+`[guacamole].local_vnc_hostname = "<san>"` in the host's mios.toml. Every
+local VNC connection is then rendered with that host name and the patch's
+host-name branch requires and verifies X509Plain for all of them.
+
 For a rollback, remove only the host-specific Quadlet override and restart
 guacd with the stock image. Do not disable certificate validation or PAM.
 

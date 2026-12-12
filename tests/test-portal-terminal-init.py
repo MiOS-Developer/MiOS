@@ -52,6 +52,44 @@ assert.equal(frames[2],"0x");
         subprocess.run(["node", "-"], input=node + script + check, text=True, check=True)
 
 
+def _render(*args):
+    path = Path(__file__).resolve().parents[1] / "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py"
+    tree = ast.parse(path.read_text())
+    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "render_terminal_html")
+    scope = {"html": html}
+    exec(compile(ast.Module(body=[fn], type_ignores=[]), str(path), "exec"), scope)
+    return scope["render_terminal_html"](*args)
+
+
+class PortalTerminalGlass(unittest.TestCase):
+    """The terminal page is glass: no black strip at the right/bottom where the fitted grid leaves a remainder."""
+
+    PALETTE = {"bg": "#282262", "fg": "#E7DFD3", "cursor": "#F35C15", "ansi_1_red": "#C0392B"}
+
+    def test_framed_page_is_transparent_and_themed_from_ssot(self):
+        page = _render(8310, "Terminal", self.PALETTE)
+        style = page.split("<style>")[1].split("</style>")[0]
+        script = page.split("<script>")[-1].split("</script>")[0]
+        self.assertIn("html, body, #term { margin: 0; padding: 0; width: 100%; height: 100%; background: transparent;", style)
+        self.assertIn(".xterm, .xterm .xterm-viewport, .xterm .xterm-screen { background-color: transparent !important; }", style)
+        self.assertIn("html:not(.mh-framed), html:not(.mh-framed) body { background: #282262; }", style)
+        self.assertNotIn("#0f111a", page)
+        theme = json.loads(script.split("theme: ")[1].split(" });")[0])
+        self.assertEqual(theme["background"], "rgba(0,0,0,0)")
+        self.assertEqual((theme["foreground"], theme["cursor"], theme["red"]), ("#E7DFD3", "#F35C15", "#C0392B"))
+        self.assertIn("allowTransparency: true", script)
+        self.assertIn('window.top !== window.self) document.documentElement.className += " mh-framed"', script)
+
+    def test_negative_bad_colours_never_reach_the_page(self):
+        page = _render(8310, "Terminal", {"bg": "#zz0000", "fg": "</script><script>alert(1)", "cursor": 7})
+        script = page.split("<script>")[-1].split("</script>")[0]
+        theme = json.loads(script.split("theme: ")[1].split(" });")[0])
+        self.assertEqual(theme, {"background": "rgba(0,0,0,0)"})
+        self.assertNotIn("alert(1)", page)
+        self.assertIn("html:not(.mh-framed) body { background: #0f111a; }", page)   # no SSOT bg: the old solid stays standalone only
+        self.assertEqual(_render(8310, "Terminal").count("rgba(0,0,0,0)"), 1)
+
+
 class PortalTerminalBridge(unittest.IsolatedAsyncioTestCase):
     async def test_initialized_terminal_echoes_input_through_the_portal_bridge(self):
         root = Path(__file__).resolve().parents[1]
