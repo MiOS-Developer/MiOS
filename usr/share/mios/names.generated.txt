@@ -16291,6 +16291,8 @@ user_units.xdg-desktop-portal-hyprland.service.d/10-mios-restart.conf.Service.Re
 user_units.xdg-desktop-portal-hyprland.service.d/10-mios.conf.Unit.comment  MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_CONF_UNIT_COMMENT
 user_units.xdg-desktop-portal-hyprland.service.d/10-mios.conf.Unit.PartOf  MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_CONF_UNIT_PARTOF
 user_units.xdg-desktop-portal-hyprland.service.d/10-mios.conf.Unit.StartLimitIntervalSec  MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_CONF_UNIT_STARTLIMITINTERVALSEC
+user_units.xdg-desktop-portal-hyprland.service.d/10-mios.conf.Service.comment  MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_CONF_SERVICE_COMMENT
+user_units.xdg-desktop-portal-hyprland.service.d/10-mios.conf.Service.ExecStartPre  MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_CONF_SERVICE_EXECSTARTPRE
 user_units.xdg-desktop-portal-hyprland.service.d/10-mios.conf.Service.Restart  MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_CONF_SERVICE_RESTART
 user_units.xdg-desktop-portal-hyprland.service.d/10-mios.conf.Service.RestartSec  MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_CONF_SERVICE_RESTARTSEC
 user_units.xdg-desktop-portal.service.d/10-mios.conf.Unit.comment  MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_SERVICE_D_10_MIOS_CONF_UNIT_COMMENT

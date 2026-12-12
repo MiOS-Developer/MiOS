@@ -1642,6 +1642,8 @@ struct Pane {
     follower: Follower,
     token_file: Option<PathBuf>,
     token_seed: Option<(u64, u64)>,
+    /// WineCap's selection marker (MIOS_WINECAP_SELECTED_FILE): written when the portal answers Start.
+    selected_file: Option<PathBuf>,
     size_file: Option<PathBuf>,
     request: Option<PathBuf>,
     closing: Option<Instant>,
@@ -2108,6 +2110,7 @@ impl Supervisor {
             let menu = self.set_menu_in_pane(i, true);
             follow::setup_lua(
                 a,
+                &target,
                 &tag,
                 true,
                 menu.is_none().then_some(self.cfg.setup_shortcut.as_str()),
@@ -2160,6 +2163,12 @@ impl Supervisor {
     }
 
     fn close_pane(&mut self, i: usize) {
+        self.close_pane_with(i, false);
+    }
+
+    /// Close pane `i`: through its window when it is mapped, unless `kill` (a pane whose capture never
+    /// started), which stops the ShaderGlass process directly.
+    fn close_pane_with(&mut self, i: usize, kill: bool) {
         if self.panes[i].closing.is_some() {
             return;
         }
@@ -2184,7 +2193,7 @@ impl Supervisor {
             .and_then(Json::as_bool)
             == Some(true);
         match w {
-            Some(w) if mapped => {
+            Some(w) if mapped && !kill => {
                 self.eval(&follow::actions_lua(&w, &target, &[follow::Action::Close]))
             }
             _ => {
@@ -2307,8 +2316,10 @@ impl Supervisor {
                 // (a relative toggle) otherwise.
                 let menu = self.set_menu_in_pane(i, entering);
                 let key = menu.is_none().then_some(self.cfg.setup_shortcut.as_str());
+                let target = self.panes[i].target.clone();
                 self.eval(&follow::setup_lua(
                     &w,
+                    &target,
                     &self.cfg.window.passthrough_tag,
                     entering,
                     key,
@@ -2382,13 +2393,16 @@ impl Supervisor {
                 request,
                 p.token_file.as_deref(),
                 p.token_seed,
+                p.selected_file.as_deref(),
                 p.closing.is_some(),
             ) {
                 Ok(true) => self.panes[i].request = None,
                 Ok(false) => {
                     if p.launched.elapsed() >= self.cfg.capture.request_ttl {
                         self.log(&format!("{}: capture selection did not complete before request expiry; closing pane", p.target));
-                        self.close_pane(i);
+                        // No source was ever chosen: ShaderGlass has had no frame, and its own close path
+                        // faults in that state (a winedbg dialog on the desktop). Stop the process instead.
+                        self.close_pane_with(i, true);
                     }
                     return;
                 }
@@ -2462,6 +2476,15 @@ impl Supervisor {
             None
         };
         let token_seed = token_file.as_deref().and_then(picker::token_generation);
+        let selected_file = {
+            let f = panes_dir.join(format!("{id}.selected"));
+            match std::fs::remove_file(&f) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("{}: {e}", f.display())),
+            }
+            Some(f)
+        };
         let size_file = {
             let f = panes_dir.join(format!("{id}.size"));
             if let Some(t) = self.client(target).and_then(Win::from_json) {
@@ -2515,6 +2538,9 @@ impl Supervisor {
         if let Some(sf) = &size_file {
             cmd.env("MIOS_WINECAP_SIZE_FILE", sf);
         }
+        if let Some(sel) = &selected_file {
+            cmd.env("MIOS_WINECAP_SELECTED_FILE", sel);
+        }
         if let Some(c) = &command {
             cmd.env("MIOS_WINECAP_COMMAND_FILE", &c.file);
         }
@@ -2559,6 +2585,7 @@ impl Supervisor {
             follower: Follower::new(),
             token_file,
             token_seed,
+            selected_file,
             size_file,
             request,
             closing: None,
@@ -2716,6 +2743,9 @@ impl Supervisor {
             let _ = std::fs::remove_file(r);
         }
         if let Some(s) = &p.size_file {
+            let _ = std::fs::remove_file(s);
+        }
+        if let Some(s) = &p.selected_file {
             let _ = std::fs::remove_file(s);
         }
         if let Some(c) = &p.command {

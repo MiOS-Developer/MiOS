@@ -4037,9 +4037,12 @@ fn emit(
                 submitted = true;
             }
         }
+        // Cursor mode is the router's own state (it already switched before this output was emitted): there
+        // is nothing to submit, so say who handled it instead of a bare submitted:false.
+        let handled = (!submitted && action.starts_with("input:cursor ")).then_some("router");
         println!(
             "{}",
-            serde_json::json!({"device":device.device.path,"context":device.router.context,"action":action,"submitted":submitted,"executed":false})
+            serde_json::json!({"device":device.device.path,"context":device.router.context,"action":action,"submitted":submitted,"executed":false,"handled":handled,"cursor":handled.map(|_| device.router.cursor)})
         );
     }
     Ok(ownership)

@@ -156,6 +156,11 @@ pub fn claim(runtime: &Path, windows: &[ShareWindow], allow_token: bool) -> Opti
 
 /// File identity changes when WineCap atomically saves a completed portal response,
 /// even if a restored session returns exactly the same token bytes.
+/// Whether WineCap's selection marker is there: the portal answered Start with a source.
+pub fn source_selected(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0)
+}
+
 pub fn token_generation(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     let metadata = std::fs::metadata(path).ok()?;
@@ -163,13 +168,18 @@ pub fn token_generation(path: &Path) -> Option<(u64, u64)> {
 }
 
 /// A mapped window is not capture readiness. A picker consumes its request; a
-/// restored session bypasses the picker and saves a new token instead. Retire
-/// that unused request before another capture can claim it. Cancellation uses
-/// the same cleanup path, and a cleanup failure keeps the launch gate closed.
+/// restored session bypasses the picker and saves a new token instead; and the
+/// patched WineCap writes its selection marker (MIOS_WINECAP_SELECTED_FILE) as
+/// soon as the portal answers Start with a source, whichever picker chose it
+/// (the stock one included, when xdph has no custom_picker_binary) and whether
+/// or not a restore token came with it. Any of these retires the unused request
+/// before another capture can claim it. Cancellation uses the same cleanup
+/// path, and a cleanup failure keeps the launch gate closed.
 pub fn retire_request(
     request: &Path,
     token_file: Option<&Path>,
     token_seed: Option<(u64, u64)>,
+    selected_file: Option<&Path>,
     cancel: bool,
 ) -> Result<bool, String> {
     if !request
@@ -181,7 +191,8 @@ pub fn retire_request(
     let restored = token_file
         .and_then(token_generation)
         .is_some_and(|generation| Some(generation) != token_seed);
-    if !cancel && !restored {
+    let selected = selected_file.is_some_and(source_selected);
+    if !cancel && !restored && !selected {
         return Ok(false);
     }
     match std::fs::remove_file(request) {
@@ -287,6 +298,27 @@ pub fn class_counts(clients: &[Json]) -> BTreeMap<String, usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_selection_marker_retires_the_request_without_a_token() {
+        let dir = std::env::temp_dir().join(format!("mios-sg-selected-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let request = dir.join("request.json");
+        let marker = dir.join("pane.selected");
+        std::fs::write(&request, "{}").unwrap();
+        let _ = std::fs::remove_file(&marker);
+        // No marker, no token: the stock picker is still open, the request stays.
+        assert!(!retire_request(&request, None, None, Some(&marker), false).unwrap());
+        assert!(request.exists());
+        // An empty marker is not a selection.
+        std::fs::write(&marker, "").unwrap();
+        assert!(!retire_request(&request, None, None, Some(&marker), false).unwrap());
+        // WineCap wrote it: the source was chosen, the request is retired.
+        std::fs::write(&marker, "1\n").unwrap();
+        assert!(retire_request(&request, None, None, Some(&marker), false).unwrap());
+        assert!(!request.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     const LIST: &str =
         "12345[HC>]kitty[HT>]~/src[HE>]94211842195456[HA>]678[HC>]zen[HT>]Docs [HE>]0[HA>]";
@@ -441,13 +473,13 @@ mod tests {
         let seed = token_generation(&token);
         assert!(seed.is_some());
         assert!(
-            !retire_request(&request, Some(&token), seed, false).unwrap(),
+            !retire_request(&request, Some(&token), seed, None, false).unwrap(),
             "mapping alone must not release an unconsumed request"
         );
         std::fs::write(&replacement, "same-token").unwrap();
         std::fs::rename(&replacement, &token).unwrap();
         assert_ne!(token_generation(&token), seed);
-        assert!(retire_request(&request, Some(&token), seed, false).unwrap());
+        assert!(retire_request(&request, Some(&token), seed, None, false).unwrap());
         assert!(
             !request.exists(),
             "a later picker must not claim the restored session's request"
@@ -460,21 +492,21 @@ mod tests {
         let request = dir.path().join("mios-pick.json");
         std::fs::write(&request, "{}").unwrap();
         assert!(
-            !retire_request(&request, None, None, false).unwrap(),
+            !retire_request(&request, None, None, None, false).unwrap(),
             "without tokens only picker consumption can release a live request"
         );
         assert!(
-            retire_request(&request, None, None, true).unwrap(),
+            retire_request(&request, None, None, None, true).unwrap(),
             "closing a pane cancels its request before the next launch"
         );
         assert!(!request.exists());
         assert!(
-            retire_request(&request, None, None, false).unwrap(),
+            retire_request(&request, None, None, None, false).unwrap(),
             "a consumed request opens the gate"
         );
         std::fs::create_dir(&request).unwrap();
         assert!(
-            retire_request(&request, None, None, true).is_err(),
+            retire_request(&request, None, None, None, true).is_err(),
             "cleanup failure must hold the launch gate closed"
         );
         assert!(request.is_dir());

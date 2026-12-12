@@ -458,7 +458,15 @@ pub fn key_press_lua(address: &str, key: &str) -> String {
 /// toggle again (menu hidden) and restore the tag. Focus and shortcut are best effort (pcall). `shortcut`
 /// None: the menu is toggled inside ShaderGlass through the WineCap command channel instead (the same
 /// IDM_TOGGLEMENU the key triggers, without depending on the key reaching Wine), so no key is sent.
-pub fn setup_lua(address: &str, tag: &str, entering: bool, shortcut: Option<&str>) -> String {
+/// Enter (focus the pane, menu shown) or leave setup mode. Leaving gives the keyboard back to `target`, the
+/// window under the pane: a click-through pane can no longer take input, so focus left on it is lost.
+pub fn setup_lua(
+    address: &str,
+    target: &str,
+    tag: &str,
+    entering: bool,
+    shortcut: Option<&str>,
+) -> String {
     let w = window_ref(address);
     let send = shortcut.map(|k| key_press_lua(address, k));
     let mut parts = Vec::new();
@@ -471,6 +479,10 @@ pub fn setup_lua(address: &str, tag: &str, entering: bool, shortcut: Option<&str
     } else {
         parts.extend(send);
         parts.push(passthrough_lua(address, tag, true));
+        let t = window_ref(target);
+        parts.push(format!(
+            "pcall(function() hl.dispatch(hl.dsp.focus({{window={t}}})) end)"
+        ));
     }
     parts.join("; ")
 }
@@ -1184,14 +1196,21 @@ mod tests {
             "hl.dispatch(hl.dsp.window.tag({tag='+pt', window='address:0xab'}))"
         );
         assert!(passthrough_lua("0xab", "pt", false).contains("tag='-pt'"));
-        let on = setup_lua("0xab", "pt", true, Some("m"));
+        let on = setup_lua("0xab", "0xcd", "pt", true, Some("m"));
         assert!(
             on.starts_with("hl.dispatch(hl.dsp.window.tag({tag='-pt'") && on.contains("key='m'"),
             "{on}"
         );
-        let off = setup_lua("0xab", "pt", false, Some("m"));
+        let off = setup_lua("0xab", "0xcd", "pt", false, Some("m"));
         assert!(
-            off.ends_with("tag='+pt', window='address:0xab'}))") && off.contains("send_key_state"),
+            off.contains("tag='+pt', window='address:0xab'}))") && off.contains("send_key_state"),
+            "{off}"
+        );
+        // Leaving setup gives focus back to the window under the pane, after the pane is click-through again.
+        assert!(
+            off.ends_with(
+                "pcall(function() hl.dispatch(hl.dsp.focus({window='address:0xcd'})) end)"
+            ) && off.find("tag='+pt'") < off.find("address:0xcd"),
             "{off}"
         );
         // A press and a release, never hl.send_shortcut (it does not reach Wine).
@@ -1204,9 +1223,9 @@ mod tests {
             "{k}"
         );
         // Quotes in a shortcut cannot break out of the Lua string.
-        assert!(setup_lua("0xab", "pt", true, Some("a'b")).contains("key='a\\'b'"));
+        assert!(setup_lua("0xab", "0xcd", "pt", true, Some("a'b")).contains("key='a\\'b'"));
         // The WineCap channel toggles the menu: no key is sent, the tag and focus still change.
-        let on = setup_lua("0xab", "pt", true, None);
+        let on = setup_lua("0xab", "0xcd", "pt", true, None);
         assert!(
             on.contains("tag='-pt'")
                 && on.contains("hl.dsp.focus")
@@ -1214,8 +1233,11 @@ mod tests {
             "{on}"
         );
         assert_eq!(
-            setup_lua("0xab", "pt", false, None),
-            passthrough_lua("0xab", "pt", true)
+            setup_lua("0xab", "0xcd", "pt", false, None),
+            format!(
+                "{}; pcall(function() hl.dispatch(hl.dsp.focus({{window='address:0xcd'}})) end)",
+                passthrough_lua("0xab", "pt", true)
+            )
         );
     }
 }
