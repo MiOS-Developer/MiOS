@@ -21179,7 +21179,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
-      "hint": "Portal URL resolution, embed metadata, same-origin xterm terminal HTML (on the shared Portal glass, portal_glass.glass_head), and SSRF-safe HTTP/WebSocket proxy helpers for mios_pipe.routing.portal.",
+      "hint": "Portal URL resolution, embed metadata, same-origin xterm terminal and local AI chat pages (both on the shared Portal glass, portal_glass.glass_head), and SSRF-safe HTTP/WebSocket proxy helpers for mios_pipe.routing.portal.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/routing.md",

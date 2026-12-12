@@ -856,4 +856,5 @@ async def portal_v1_chat_page(request: Request):
     fg = str(_pcfg("colors", "fg") or "#E7DFD3")
     bg = str(_pcfg("colors", "bg") or "#282262")
     cursor = str(_pcfg("colors", "cursor") or "#F35C15")
-    return HTMLResponse(portal_proxy.render_v1_chat_html(fg, bg, cursor, str(_pcfg("owui", "model_id") or "")))
+    return HTMLResponse(portal_proxy.render_v1_chat_html(fg, bg, cursor, str(_pcfg("owui", "model_id") or ""),
+                                                      _portal_glass_head()))

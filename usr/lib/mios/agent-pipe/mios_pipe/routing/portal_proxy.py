@@ -1,4 +1,4 @@
-# AI-hint: Portal URL resolution, embed metadata, same-origin xterm terminal HTML (on the shared Portal glass, portal_glass.glass_head), and SSRF-safe HTTP/WebSocket proxy helpers for mios_pipe.routing.portal.
+# AI-hint: Portal URL resolution, embed metadata, same-origin xterm terminal and local AI chat pages (both on the shared Portal glass, portal_glass.glass_head), and SSRF-safe HTTP/WebSocket proxy helpers for mios_pipe.routing.portal.
 # AI-doc: usr/share/doc/mios/manual/routing.md
 """Same-origin Portal proxy, public URL resolver, and terminal page helpers."""
 
@@ -515,21 +515,25 @@ async def proxy_ws(
     await bridge_ws(ws, upstream, trace_desktop=norm_path == "/guacamole/websocket-tunnel")
 
 
-def render_v1_chat_html(fg: str, bg: str, cursor: str, model: str) -> str:
-    """Render the local chat page (Portal sidebar): streamed answers from the advertised model id."""
+def render_v1_chat_html(fg: str, bg: str, cursor: str, model: str, glass: str = "") -> str:
+    """Render the local chat page (Portal sidebar): streamed answers from the advertised model id.
+
+    glass: the shared Portal head (portal._portal_glass_head): every size, step, font and mix below is a
+    [theme.portal_style] token read through its --mh-* variables, and the bubbles and the field are the Portal glass."""
     tpl = """<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>MiOS AI Chat</title>
-<style>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>MiOS AI Chat</title>
+__GLASS__<style>
   :root { color-scheme: dark; --fg: __FG__; --bg: __BG__; --accent: __CURSOR__; }
-  body { margin: 0; font: 13px/1.4 system-ui, sans-serif; background: transparent; color: var(--fg); display: flex; flex-direction: column; height: 100vh; }
-  #mios-chat-panel { flex: 1; display: flex; flex-direction: column; padding: 10px; gap: 10px; min-height: 0; }
-  #mios-chat-messages { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
-  .msg { padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--fg) 8%, transparent); white-space: pre-wrap; overflow-wrap: anywhere; }
-  .msg.user { background: color-mix(in srgb, var(--accent) 22%, transparent); }
-  .progress { padding: 0 10px; opacity: 0.7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #mios-chat-form { display: flex; gap: 6px; }
-  #mios-chat-input { flex: 1; height: 34px; padding: 0 10px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--fg) 20%, transparent); background: color-mix(in srgb, var(--bg) 65%, transparent); color: inherit; }
-  #mios-chat-send { height: 34px; padding: 0 12px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); background: color-mix(in srgb, var(--accent) 22%, transparent); color: inherit; font-weight: 600; cursor: pointer; }
+  body { margin: 0; font: var(--mh-fs-md)/var(--mh-line-height) var(--mh-font-sans); background: transparent; color: var(--fg); display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+  #mios-chat-panel { flex: 1; display: flex; flex-direction: column; padding: var(--mh-sp-5); gap: var(--mh-sp-5); min-height: 0; }
+  #mios-chat-messages { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: var(--mh-sp-4); }
+  .msg { padding: var(--mh-sp-4) var(--mh-sp-5); border-radius: var(--mh-rad-in); background: var(--mh-glass); box-shadow: var(--mh-g-edge); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .msg.user { background: color-mix(in srgb, var(--accent) var(--mh-active-mix), transparent); }
+  .progress { padding: 0 var(--mh-sp-5); color: var(--mh-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #mios-chat-form { display: flex; gap: var(--mh-sp-3); }
+  #mios-chat-input, #mios-chat-send { min-height: var(--mh-field); padding: 0 var(--mh-sp-5); border-radius: var(--mh-rad-in); border: 1px solid var(--mh-line); color: inherit; font: inherit; box-sizing: border-box; }
+  #mios-chat-input { flex: 1; min-width: 0; background: var(--mh-fill-tint); }
+  #mios-chat-send { padding: 0 var(--mh-sp-6); background: color-mix(in srgb, var(--accent) var(--mh-active-mix), transparent); font-weight: 600; cursor: pointer; }
 </style></head><body>
 <div id="mios-chat-panel">
   <div id="mios-chat-messages"><div class="msg">MiOS AI ready.</div></div>
@@ -608,5 +612,5 @@ if (host) globalThis.addEventListener("message", (e) => {
   if (e.data.ask) { input.value = String(e.data.ask); form.requestSubmit(); }
 });
 </script></body></html>"""
-    return (tpl.replace("__FG__", fg).replace("__BG__", bg).replace("__CURSOR__", cursor)
+    return (tpl.replace("__GLASS__", glass).replace("__FG__", fg).replace("__BG__", bg).replace("__CURSOR__", cursor)
             .replace("__MODEL__", json.dumps(model).replace("<", "\\u003c")))

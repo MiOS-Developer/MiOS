@@ -511,6 +511,24 @@ class TestPortalHome(unittest.TestCase):
         self.assertNotIn("fontSize", term, "a size that is not a number leaves xterm's own")
         self.assertIn("background: #101010;", term)
 
+    def test_positive_the_chat_pane_is_on_the_shared_glass(self):
+        from mios_pipe.routing import portal_glass
+        from mios_pipe.routing.portal_proxy import render_v1_chat_html
+        head = portal_glass.glass_head(_vendor())
+        page = render_v1_chat_html("#fff", "#000", "#f00", "m", head)
+        self.assertIn(head, page)
+        own = page.split(head, 1)[1].split("<style>", 1)[1].split("</style>", 1)[0]
+        self.assertEqual(self._literals(own), [], "the chat pane's sizes are the SSOT tokens")
+        self.assertIn("background: var(--mh-glass); box-shadow: var(--mh-g-edge);", own.split(".msg {", 1)[1].split("}", 1)[0])
+        self.assertNotRegex(own, r"system-ui|\b1[0-9]px", "no font or size of its own")
+
+    def test_negative_the_chat_pane_without_the_glass_and_a_literal_is_seen(self):
+        from mios_pipe.routing.portal_proxy import render_v1_chat_html
+        page = render_v1_chat_html("#fff", "#000", "#f00", "m")
+        self.assertNotIn("--mh-g-filter:", page, "no glass head given, none invented")
+        own = page.split("<style>", 1)[1].split("</style>", 1)[0]
+        self.assertEqual(self._literals(own.replace("var(--mh-sp-5)", "10px", 1)), ["10px"], "a size brought back is found")
+
     def test_a_cockpit_page_is_a_plain_path(self):
         merged = _vendor()
         merged["portal"]["home"]["nav"] = [{"id": "a", "label": "A", "cockpit": "/system/logs"}, {"id": "b", "label": "B", "cockpit": "//evil.test/x"}]
