@@ -1,0 +1,11 @@
+# AI-hint: systemd timer that re-runs mios-people.service, so a person added to, changed in or removed from mios.toml is so in the login database within one interval.
+# AI-related: /usr/lib/systemd/system/mios-people.service, /usr/share/mios/mios.toml [accounts.people] [users]
+[Unit]
+Description='MiOS' people from mios.toml schedule
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=60s
+
+[Install]
+WantedBy=timers.target

@@ -1,6 +1,6 @@
 # AI-hint: Sibling unit test for the portal_home python module: GET /portal/home/stats (counts only; CORS with credentials for an https page of this tailnet's MagicDNS suffix or the public host and never another origin; 401 without a session; the preflight; the auth gate takes a mesh page's session for that read alone), [portal.home] validation against the vendor SSOT, the browser-facing SSOT whitelist (no credential, probe list, identity file or password), this machine's volumes, interfaces, containers and accounts, the chat pane's question from the Portal page, the shell page (phone viewport, </script>-safe boot data, [colors] projection), tailnet/systemctl/session-snapshot parsing, app probe targets, catalogue roles, one host's desktop targets with a stubbed miosd and mios-rdp, and the auth gate on every new route. Also portal_glass: the Python glass equals styles.ts glassCss (run in node), style_tokens overlay validation, GET /portal/glass.css without a sign-in, and the sign-in, terminal and desktop pages on the shared glass.
 # AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, /usr/lib/mios/agent-pipe/test_mios_portal_home.py, /usr/share/mios/mios.toml [portal.home], /tests/fixtures/portal-home/desktops.json
-# AI-functions: TestPortalHome, TestPortalMeshStats
+# AI-functions: TestPortalHome, TestStaleVendorStyle, TestPortalMeshStats
 
 import asyncio
 import base64
@@ -27,6 +27,10 @@ import mios_toml  # noqa: E402
 from mios_pipe.routing import portal_home  # noqa: E402
 
 _ME = pwd.getpwuid(os.getuid()).pw_name
+
+
+# What every Portal page without the home bundle runs so the glass' frost is in device pixels.
+_DEVICE_PX = 'document.documentElement.style.setProperty("--mh-device-px",1/(window.devicePixelRatio||1)+"px");'
 
 
 def _vendor():
@@ -504,6 +508,33 @@ class TestPortalHome(unittest.TestCase):
         self.assertIn("background: var(--c-page,#101010);", term)
         self.assertIn("fontSize: 13, ", term)
 
+    def _login_device_px(self, dpr, drop=False):
+        import shutil
+        import subprocess
+        from mios_pipe.routing.portal_assets import _PORTAL_LOGIN_HTML
+        if not shutil.which("node"):
+            self.skipTest("node is not installed")
+        script = _PORTAL_LOGIN_HTML.split("<script>", 1)[1].split("</script>", 1)[0]
+        if drop:
+            script = script.replace(_DEVICE_PX, "")
+        stub = ("const props = {}; global.navigator = {};"
+                "global.document = {documentElement: {style: {setProperty(k, v) { props[k] = v; }}}};"
+                f"global.window = {{devicePixelRatio: {dpr}}};")
+        return json.loads(subprocess.run(["node", "-"], input=stub + script + ";process.stdout.write(JSON.stringify(props))",
+                                         text=True, check=True, capture_output=True).stdout)
+
+    def test_positive_the_sign_in_page_scales_its_frost_to_device_pixels(self):
+        """Like the home page and /portal/desktop: the sign-in card's frost matches on an iPhone (DPR 3)."""
+        from mios_pipe.routing import portal_glass
+        from mios_pipe.routing.portal_assets import _PORTAL_LOGIN_HTML
+        self.assertIn(_DEVICE_PX, _PORTAL_LOGIN_HTML)
+        self.assertIn("var(--mh-device-px,1px)", portal_glass.glass_head(_vendor()), "the frost it scales")
+        self.assertEqual(self._login_device_px(3), {"--mh-device-px": f"{1 / 3}px"})
+        self.assertEqual(self._login_device_px(1), {"--mh-device-px": "1px"})
+
+    def test_negative_the_sign_in_page_without_the_line_sets_nothing(self):
+        self.assertEqual(self._login_device_px(3, drop=True), {})
+
     def test_negative_without_the_shared_glass_the_pages_have_none(self):
         from mios_pipe.routing import portal_app
         from mios_pipe.routing.portal_proxy import render_terminal_html
@@ -925,6 +956,88 @@ globalThis.fetch = async (url, o) => { sent.push(JSON.parse(o.body).messages.map
         self.assertEqual(saved, {"identity": {"hostname": "later"}, "brand_new": {"x": 1}})
 
 
+class TestStaleVendorStyle(unittest.TestCase):
+    """A host whose installed mios.toml predates its Portal (no [theme.portal_style], or keys missing) is never unstyled:
+    portal_glass fills each missing key from the build-time snapshot bundle.ts writes into home.js, and says so."""
+
+    def _with_vendor(self, live, bundle=None):
+        from mios_pipe.routing import portal_glass
+        stack = [mock.patch.object(portal_glass, "_VENDOR", []), mock.patch.object(portal_glass, "_HEALTH", []),
+                 mock.patch.object(mios_toml, "load_vendor", lambda: live)]
+        if bundle is not None:
+            stack.append(mock.patch.object(portal_home, "BUNDLE", bundle))
+        for p in stack:
+            p.start()
+            self.addCleanup(p.stop)
+        return portal_glass
+
+    def test_the_snapshot_is_the_ssot_table(self):
+        from mios_pipe.routing import portal_glass
+        table = _vendor()["theme"]["portal_style"]
+        snap = portal_glass.vendor_snapshot()
+        self.assertEqual(snap, table, "home.js MIOS_VENDOR_STYLE equals mios.toml [theme.portal_style]")
+        self.assertEqual(list(snap), list(table), "in its order")
+        # Negative: a drifted snapshot reads back as drifted, so the equality above fails on it.
+        with open(portal_home.BUNDLE, encoding="utf-8") as fh:
+            home = fh.read()
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = os.path.join(tmp, "home.js")
+            with open(bad, "w", encoding="utf-8") as fh:
+                fh.write(re.sub(r'"gap_px":\d+', '"gap_px":999', home, count=1))
+            self.assertNotEqual(portal_glass.vendor_snapshot(bad), table)
+            with open(bad, "w", encoding="utf-8") as fh:
+                fh.write(home.replace("const MIOS_VENDOR_STYLE = ", "const OTHER = ", 1))
+            self.assertEqual(portal_glass.vendor_snapshot(bad), {}, "no line: no snapshot")
+            self.assertEqual(portal_glass.vendor_snapshot(os.path.join(tmp, "absent.js")), {})
+
+    def test_a_missing_table_still_gives_every_token_with_the_vendor_values(self):
+        table = _vendor()["theme"]["portal_style"]
+        g = self._with_vendor({"theme": {"mode": "dark"}})
+        with self.assertLogs("mios-agent-pipe", "WARNING") as logs:
+            css = g.glass_css({})
+            g.glass_css({})
+        self.assertEqual(len([r for r in logs.output if "lacks [theme.portal_style]" in r]), 1, "logged once")
+        self.assertIn("gap_px", logs.output[0])
+        self.assertIn(g.style_vars(table), css, "every --mh-* var, the vendor values")
+        self.assertEqual(g.style_tokens({}), table)
+        health = g.style_health()
+        self.assertEqual(health["missing"], list(table))
+        self.assertTrue(health["file"].endswith("mios.toml"), health)
+        # The unfixed behaviour, for contrast: no snapshot and no table is no tokens.
+        g2 = self._with_vendor({}, bundle="/nonexistent/home.js")
+        self.assertEqual(g2.style_tokens({}), {})
+
+    def test_a_partial_table_is_filled_and_a_host_overlay_still_wins(self):
+        table = _vendor()["theme"]["portal_style"]
+        keys = list(table)
+        live = {k: table[k] for k in keys[: len(keys) // 2]}
+        live[keys[0]] = table[keys[0]] + 1 if isinstance(table[keys[0]], (int, float)) else table[keys[0]]
+        live["gap_px"] = "broken;}"
+        g = self._with_vendor({"theme": {"portal_style": live}})
+        got = g.style_tokens({})
+        self.assertEqual(list(got), keys)
+        self.assertEqual(got[keys[0]], live[keys[0]], "the installed vendor value is kept where it has one")
+        self.assertEqual(got[keys[-1]], table[keys[-1]], "a missing key is filled")
+        self.assertEqual(got["gap_px"], table["gap_px"], "a value the page cannot take is filled too")
+        missing = g.style_health()["missing"]
+        self.assertEqual(missing, [k for k in keys if k not in live or k == "gap_px"])
+        self.assertNotIn(keys[0], missing)
+        over = g.style_tokens({"theme": {"portal_style": {"gap_px": 20, keys[-1]: table[keys[-1]]}}})
+        self.assertEqual(over["gap_px"], 20, "a host overlay value still wins")
+        self.assertIn("--mh-gap:20px;", g.glass_css({"theme": {"portal_style": {"gap_px": 20}}}))
+
+    def test_a_whole_table_is_quiet_and_the_boot_data_says_so_only_when_stale(self):
+        merged = _vendor()
+        g = self._with_vendor(_vendor())
+        self.assertIsNone(g.style_health())
+        boot = portal_home.boot_payload(portal_home.home_config(merged), "mios", "mios-1", merged)
+        self.assertNotIn("style_stale", boot)
+        g = self._with_vendor({"theme": {}})
+        boot = portal_home.boot_payload(portal_home.home_config(merged), "mios", "mios-1", merged)
+        self.assertEqual(boot["style_stale"]["missing"], list(merged["theme"]["portal_style"]))
+        self.assertEqual(boot["style"], merged["theme"]["portal_style"], "the merged layers still give every token")
+
+
 class TestPortalMeshStats(unittest.TestCase):
     """GET /portal/home/stats: this machine's quick stats for every Portal of the mesh (CORS with credentials)."""
     SUFFIX = "tail1234.ts.net"
@@ -1055,6 +1168,49 @@ class TestPortalMeshStats(unittest.TestCase):
             self.assertNotIn(b"access-control-allow-origin", sent[0][1])
         served, _sent = self._gate("/portal/home/stats", "https://b550.tail1234.ts.net", method="POST", session=owner)
         self.assertEqual(served, [], "a mesh page may only read")
+
+    def test_positive_the_style_and_keyboard_modules_open_before_a_sign_in(self):
+        """glass.css and osk.js hold no secret: another MiOS surface loads them before its own sign-in."""
+        from mios_pipe import auth
+        for path in ("/portal/osk.js", "/portal/glass.css"):
+            self.assertIn(path, auth.SIGN_IN_PATHS)
+            served, _sent = self._gate(path, "")
+            self.assertEqual(served, [(path, None)], path)
+
+    def test_negative_the_stats_and_the_desktop_still_need_the_sign_in(self):
+        from mios_pipe import auth
+        for path in ("/portal/home/stats", "/portal/desktop", "/portal/home.json", "/portal/osk.json", "/portal/osk.js/x"):
+            self.assertNotIn(path, auth.SIGN_IN_PATHS)
+            served, sent = self._gate(path, "")
+            self.assertEqual(served, [], path)
+            self.assertIn(sent[0][0], (302, 303, 401), path)
+
+    def test_positive_preflight_age_and_history_come_from_the_ssot(self):
+        vendor = _vendor()
+        age, keep = vendor["portal"]["home"]["mesh_limits"]
+        self.assertEqual(portal_home.mesh_limits(vendor), (age, keep))
+        with mock.patch.object(portal_home, "_merged", _vendor):
+            ok = _run(portal_home.portal_home_stats_preflight(self._req("https://b550.tail1234.ts.net")))
+        self.assertEqual(ok.headers["access-control-max-age"], str(age))
+        changed = _vendor()
+        changed["portal"]["home"]["mesh_limits"] = [30, 9]
+        with mock.patch.object(portal_home, "_merged", lambda: changed):
+            ok = _run(portal_home.portal_home_stats_preflight(self._req("https://b550.tail1234.ts.net")))
+        self.assertEqual(ok.headers["access-control-max-age"], "30")
+        home = portal_home.home_config(changed)
+        self.assertEqual(home["history_samples"], 9)
+        self.assertEqual(portal_home.ssot_facts(changed, home)["home"]["history_samples"], 9, "the page keeps what the SSOT says")
+
+    def test_negative_a_bad_limit_falls_back_to_the_vendor(self):
+        vendor = _vendor()["portal"]["home"]["mesh_limits"]
+        for bad in ([600], [600, 1], [-1, 120], [600, "120"], [90000, 120], "600,120", [600.5, 120], [True, 120]):
+            merged = _vendor()
+            merged["portal"]["home"]["mesh_limits"] = bad
+            self.assertEqual(list(portal_home.mesh_limits(merged)), vendor, bad)
+        with mock.patch.object(portal_home, "_VENDOR_HOME", [{}]):
+            self.assertEqual(portal_home.mesh_limits({}), (0, 2), "no value anywhere: no cached preflight, the shortest line")
+        src = Path(portal_home.__file__).read_text()
+        self.assertNotIn('"Access-Control-Max-Age": "600"', src, "no literal age")
 
     def test_portal_home_projects_the_overview_switches(self):
         home = portal_home.home_config(_vendor())

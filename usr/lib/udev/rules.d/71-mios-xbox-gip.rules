@@ -1,0 +1,5 @@
+# AI-hint: Xbox One/Series pads speak GIP (USB interface ff/47/d0). xone owns them: when xpad (xpad-noone or the
+# in-kernel xpad) grabs one first, it shows up as "Generic X-Box pad" and the Home/Guide button never arrives.
+# Hand the interface to xone-wired; if xone isn't installed or the bind fails, give it back to xpad.
+# AI-related: usr/share/mios/mios.toml [packages.xbox], automation/20-hardware.sh
+ACTION=="bind", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", DRIVER=="xpad", ATTR{bInterfaceClass}=="ff", ATTR{bInterfaceSubClass}=="47", ATTR{bInterfaceProtocol}=="d0", RUN+="/usr/bin/sh -c '/usr/sbin/modprobe -a xone_wired xone_gip_gamepad 2>/dev/null; [ -d /sys/bus/usb/drivers/xone-wired ] || exit 0; echo -n %k > /sys/bus/usb/drivers/xpad/unbind; echo -n %k > /sys/bus/usb/drivers/xone-wired/bind || echo -n %k > /sys/bus/usb/drivers/xpad/bind'"

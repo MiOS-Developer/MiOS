@@ -106,14 +106,18 @@ def main() -> int:
         sys.path.insert(0, _LIB)
     try:
         import mios_credentials
+        import mios_owui_accounts
         import mios_toml
-        base = mios_toml.resolved_export("MIOS_URLS_OPEN_WEBUI")
-        data = mios_credentials.operator_load()[0]
-        password = mios_credentials.surface_password("owui", data)["value"]
-        if not password or password == mios_credentials.RANDOM_OPT_IN:
-            raise ValueError("existing Open WebUI credential unavailable")
-        session = request(base, "/api/v1/auths/signin", payload={
-            "email": data["identity"]["email"], "password": password})
+
+        def with_password():
+            base = mios_toml.resolved_export("MIOS_URLS_OPEN_WEBUI")
+            data = mios_credentials.operator_load()[0]
+            password = mios_credentials.surface_password("owui", data)["value"]
+            if not password or password == mios_credentials.RANDOM_OPT_IN:
+                raise ValueError("existing Open WebUI credential unavailable")
+            return base, request(base, "/api/v1/auths/signin", payload={
+                "email": data["identity"]["email"], "password": password})
+        base, session = mios_owui_accounts.admin_session(with_password)
         token = session.get("token")
         if not isinstance(token, str) or not token:
             raise ValueError("authentication returned no session")

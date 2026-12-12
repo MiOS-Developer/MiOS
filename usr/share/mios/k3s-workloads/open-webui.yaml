@@ -47,10 +47,10 @@ spec:
         image: ghcr.io/open-webui/open-webui:main
         env:
         - name: PORT
-          value: '8200'
+          value: '8230'
         ports:
         - name: http
-          containerPort: 8200
+          containerPort: 8230
           protocol: TCP
         resources:
           requests:
