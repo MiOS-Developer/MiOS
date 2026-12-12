@@ -4,6 +4,8 @@
 Description='MiOS' sign-in to Open WebUI
 Documentation=file:///usr/libexec/mios/mios-owui-signin
 After=network.target mios-secret-init.service
+# Degrade open: a profile without python3 (core) skips mios-owui-signin.service, not 203/EXEC.
+ConditionFileIsExecutable=/usr/lib/mios/agents/.venv/bin/python3
 
 [Service]
 # People's requests and sign-ins pass through this process, so no other service's uid may read its memory.

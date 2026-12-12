@@ -1826,7 +1826,9 @@ mcp = "http://127.0.0.1:1/mcp"
         routes = ts["serve"]["routes"]
         published = {routes[ep["name"]]["upstream"] for s in services for ep in s["endpoints"]}
         self.assertEqual(published & loopback_only, set(), "loopback-only plumbing is published on the tailnet")
-        for key in ("open_webui", "forge_http", "portal_tailnet", "cockpit", "code_server", "mcp_gateway"):
+        # Open WebUI is published from its sign-in-gated second listener (open_webui_tailnet), never open_webui.
+        self.assertNotIn("open_webui", published, "Open WebUI's own address is published without the Portal sign-in")
+        for key in ("open_webui_tailnet", "forge_http", "portal_tailnet", "cockpit", "code_server", "mcp_gateway"):
             self.assertIn(key, published, f"[ports].{key} has no named service")
         # Nothing answers under a shared name without a sign-in, except what [tailscale.services].open_routes names.
         open_ = {n for s in ts["services"].values() if isinstance(s, dict) for n in s["routes"]
@@ -2044,6 +2046,10 @@ _PUBLIC_ROUTES = {
     "/portal/icon-512.png": "PWA asset", "/portal/manifest.webmanifest": "PWA asset",
     "/portal/xterm.js": "vendored terminal asset", "/portal/xterm.css": "vendored terminal asset",
     "/portal/addon-fit.js": "vendored terminal asset",
+    "/portal/icon-maskable.svg": "PWA asset", "/portal/icon-monochrome.svg": "PWA asset",
+    "/portal/offline": "the static page the service worker shows offline",
+    "/portal/glass.css": "the shared style, no secret (auth.SIGN_IN_PATHS)",
+    "/portal/osk.js": "the glass keyboard module, no secret (auth.SIGN_IN_PATHS)",
     "/.well-known/agntcy-manifest.json": "discovery manifest, the class of the agent cards",
     "/passport/public-key": "a public key", "/passport/verify": "stateless passport check for any agent",
 }

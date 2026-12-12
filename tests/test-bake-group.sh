@@ -164,12 +164,19 @@ body=text.split('_post_image_digests() {',1)[1].split('_post_log_chain() {',1)[0
 body='_post_image_digests() {'+body
 body=body.replace('/usr/share/containers/systemd/',sys.argv[3]+'/vendor/').replace('/etc/containers/systemd/',sys.argv[3]+'/host/')
 body=body.replace('/usr/libexec/mios/mios-bake-plan',sys.argv[3]+'/resolver')
+body=body.replace('/usr/bin/mios-toml-get',sys.argv[3]+'/toml-get')
 Path(sys.argv[2]).write_text('set -euo pipefail\nrecord_version() { printf "%s\t%s\t%s\n" "$@" >> "$MIOS_TEST_VERSION_LOG"; }\n_finding() { printf "%s\n" "$*" >&2; }\n'+body+'\n_post_image_digests\n')
 PY
 cat > "$stub_bin/skopeo" <<'EOF'
 #!/usr/bin/env bash
+mirror=0; [[ "$*" == *mirror.example* ]] && mirror=1
 case "${MIOS_TEST_DIGEST_MODE:-valid}" in
     failed) exit 1 ;;
+    ratelimit) [[ $mirror == 1 ]] && { printf 'sha256:%064d\n' 2; exit 0; }
+               echo 'reading manifest: toomanyrequests: rate limit' >&2; exit 1 ;;
+    ratelimit-mirror-down) echo 'reading manifest: toomanyrequests: rate limit' >&2; exit 1 ;;
+    notfound) [[ $mirror == 1 ]] && { printf 'sha256:%064d\n' 2; exit 0; }
+              echo 'reading manifest: manifest unknown' >&2; exit 1 ;;
     missing) exit 0 ;;
     malformed) echo 'sha256:not-a-digest' ;;
     *) printf 'sha256:%064d\n' 1 ;;
@@ -185,11 +192,20 @@ case "${MIOS_TEST_RESOLVER_MODE:-passthrough}" in
 esac
 EOF
 chmod +x "$quadlets/resolver"
+cat > "$quadlets/toml-get" <<'TOML'
+#!/usr/bin/env bash
+printf '{"digest_mirrors":{"docker.io":"mirror.example"}}\n'
+TOML
+chmod +x "$quadlets/toml-get"
 chmod +x "$stub_bin/skopeo"
 export MIOS_TEST_VERSION_LOG="$tmp_dir/versions.tsv"
 bash "$post_script"
 [[ "$(wc -l < "$MIOS_TEST_VERSION_LOG")" -eq 1 ]] || die 'Case 6: valid digest not recorded'
-for mode in missing malformed failed; do
+: > "$MIOS_TEST_VERSION_LOG"
+out="$(MIOS_TEST_DIGEST_MODE=ratelimit bash "$post_script")" || die 'Case 6: rate-limited registry with live mirror rejected'
+grep -q "sha256:$(printf '%064d' 2) via mirror.example" "$MIOS_TEST_VERSION_LOG" || die 'Case 6: mirror digest not recorded with its source'
+[[ "$out" == *"rate-limited; digest read via mirror.example"* ]] || die 'Case 6: mirror use not reported'
+for mode in missing malformed failed notfound ratelimit-mirror-down; do
     before="$(sha256sum "$MIOS_TEST_VERSION_LOG")"
     if out="$(MIOS_DRIFT_REQUIRE_TOOLS=1 MIOS_TEST_DIGEST_MODE="$mode" bash "$post_script" 2>&1)"; then
         die "Case 6: $mode registry digest accepted"

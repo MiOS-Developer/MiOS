@@ -463,7 +463,8 @@ class TestPeopleSeed(unittest.TestCase):
             sent, image = os.path.join(d, "sent"), _write(os.path.join(d, "people.json"), "[]")
             client = _write(os.path.join(d, "client"), "import sys\nif '--exec-json' in sys.argv:\n"
                             f"    open({sent!r}, 'w').write(sys.stdin.read())\nelse:\n    print({owners!r})\n")
-            host = _write(os.path.join(d, "host.toml"), '[autounattend]\nautologon_enable = false\n[[autounattend.accounts]]\nname = "guest"\npassword = "fixture"\n')
+            # The vendor SSOT bakes no credential (default_password = ""); a host layer supplies it.
+            host = _write(os.path.join(d, "host.toml"), '[identity]\ndefault_password = "fixture"\n[autounattend]\nautologon_enable = false\n[[autounattend.accounts]]\nname = "guest"\npassword = "fixture"\n')
             program = program.replace("/usr/libexec/mios/mios-pg-query", client).replace(
                 "import mios_access\n", f"import mios_access; mios_access.IMAGE_LIST = {image!r}\n")
             done = subprocess.run([sys.executable, "-c", program, _LIB], capture_output=True, text=True, timeout=120, env=_clean_env(
@@ -473,7 +474,10 @@ class TestPeopleSeed(unittest.TestCase):
 
     def test_after_the_first_start_the_database_decides(self) -> None:
         new, known = self.seed("0"), self.seed("1")
-        self.assertEqual(set(new) - set(known), {"guest", "[]"})  # mios.toml's people and the image's
+        # Only the image's people list ('[]' here) is new: [[autounattend.accounts]] are Windows setup accounts, never
+        # rows of the login database (#239: people come from [users.<name>], which mios-people renders).
+        self.assertEqual(set(new) - set(known), {"[]"})
+        self.assertNotIn("guest", new, "an unattended-Windows-setup account became a login database row")
         for name, sql in known.items():
             for column in ("groups", "is_admin", "enabled"):
                 self.assertEqual(f"{column} = COALESCE(account.{column}," in sql, not name.startswith("agent-"), (name, column))

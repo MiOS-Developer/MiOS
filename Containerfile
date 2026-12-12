@@ -191,5 +191,7 @@ RUN chmod 0755 /usr/lib/containers/storage
 
 CMD ["/sbin/init"]
 
-RUN ostree container commit
+# No `ostree container commit`: the base is now rechunked (chunkah) without /sysroot/ostree/repo,
+# so that deprecated command fails ("Not in an ostree-based container environment"). Its own
+# notice names its replacement, the lint below.
 RUN bootc container lint
