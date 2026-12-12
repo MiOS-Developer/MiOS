@@ -1,6 +1,6 @@
 # AI-hint: The one check of who on this machine may use the MiOS tools: the kernel says which account owns the caller's socket, [security.local_callers] names the services and PostgreSQL the people.
 # AI-related: /usr/share/mios/mios.toml [security.local_callers], /usr/libexec/mios/mios-mcp-server, /usr/libexec/mios/mios-computer-use-server, /usr/lib/mios/agent-pipe/server.py, /usr/libexec/mios/mios-mcp-gateway, /usr/lib/mios/test_mios_callers.py
-# AI-functions: owner, may_use_tools, counted_as, while_allowed, without, Seal, LocalCallers
+# AI-functions: owner, acts_for_people, may_use_tools, counted_as, while_allowed, without, Seal, LocalCallers
 """Which account on this machine is calling, and whether it may use the MiOS tools.
 
 A tool runs with the operator's rights, so a loopback port is no sign-in. The answer comes from the kernel
@@ -109,6 +109,16 @@ def _administrator(uid):
     return None if failed else bool(rows)
 
 
+def acts_for_people(uid):
+    """Whether this account is a front end of [security.local_callers].front_ends: a service people sign in to (Open
+    WebUI). Its tool calls must name the person they are for; the kernel only knows the service."""
+    try:
+        name = pwd.getpwuid(uid).pw_name
+    except KeyError:
+        name = str(uid)
+    return name in _policy().get("front_ends", ()) or str(uid) in _policy().get("front_ends", ())
+
+
 def may_use_tools(uid, group):
     """True, False, or None while PostgreSQL does not answer."""
     if uid == 0:        # a forwarder runs as root for anyone who connects to it
@@ -210,7 +220,8 @@ class LocalCallers:
             return await asyncio.to_thread(may_use_tools, *found)
         try:
             async with while_allowed(still) as limit:
-                await self.app({**scope, "headers": headers}, receive, sealed)
+                # mios_caller: the account the kernel names, for a route that asks who is calling. No header can set it.
+                await self.app({**scope, "headers": headers, "mios_caller": uid}, receive, sealed)
         except TimeoutError:
             if not limit.expired():
                 raise

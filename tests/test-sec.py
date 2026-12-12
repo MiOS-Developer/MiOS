@@ -2877,11 +2877,37 @@ class qsr_TestQuadletSecretsRotation(unittest.TestCase):
                  for line in (value if isinstance(value, list) else [value]) if secret.search(str(line))}
         self.assertEqual(found, {"mios-ha-bootstrap.service"}, "a unit puts a secret on its command line")   # never runs: disabled
 
+    def test_ha_bootstrap_reads_its_password_from_secrets_env(self):
+        """The hacluster password is generated per host into /etc/mios/secrets.env (0600);
+        no literal HA_PASSWORD ships in the world-readable unit, in SSOT or on disk."""
+        import re
+        import tomllib
+        with open(os.path.join(qsr__ROOT, "usr/share/mios/mios.toml"), "rb") as f:
+            data = tomllib.load(f)
+        unit = data["units"]["mios-ha-bootstrap.service"]
+        svc = unit["Service"]
+        envs = svc.get("Environment", [])
+        for line in envs if isinstance(envs, list) else [envs]:
+            self.assertNotRegex(str(line), r"(^|\s)HA_PASSWORD=", "a literal HA_PASSWORD is baked into the SSOT unit")
+        self.assertEqual(svc.get("EnvironmentFile"), "/etc/mios/secrets.env")
+        self.assertIn("mios-secret-init.service", unit["Unit"].get("Requires", "").split())
+        self.assertIn("mios-secret-init.service", unit["Unit"].get("After", "").split())
+        with open(os.path.join(qsr__ROOT, "usr/lib/systemd/system/mios-ha-bootstrap.service"), encoding="utf-8") as f:
+            rendered = f.read()
+        self.assertIsNone(re.search(r"^\s*Environment=.*\bHA_PASSWORD=", rendered, re.M),
+                          "a literal HA_PASSWORD is baked into the rendered mios-ha-bootstrap.service")
+        self.assertRegex(rendered, r"(?m)^EnvironmentFile=/etc/mios/secrets\.env$")
+        # The producer: mios-secret-init generates HA_PASSWORD into that file.
+        with tempfile.TemporaryDirectory(prefix="mios-sec-ha-") as tmpdir:
+            keys = rotate_quadlet_secrets.QuadletSecretsHardener(secrets_dir=tmpdir).init_secrets_env(
+                secrets_file=os.path.join(tmpdir, "secrets.env"))
+            self.assertEqual(len(keys["HA_PASSWORD"]), 64)
+
     def test_each_service_gets_its_own_key_and_no_other(self):
         with tempfile.TemporaryDirectory(prefix="mios-sec-svc-") as tmpdir:
             folder = os.path.join(tmpdir, "secrets")
             keys = rotate_quadlet_secrets.init_secrets_env(os.path.join(tmpdir, "secrets.env"))
-            self.assertEqual(sorted(rotate_quadlet_secrets.write_service_files(keys, folder)), ["k3s.env", "open-webui.env", "searxng.env"])
+            self.assertEqual(sorted(rotate_quadlet_secrets.write_service_files(keys, folder)), ["k3s.env", "open-webui-signin.env", "open-webui.env", "searxng.env"])
             for name, key in rotate_quadlet_secrets.SERVICE_FILES.items():
                 with open(os.path.join(folder, name), encoding="utf-8") as f:
                     self.assertEqual(f.read(), f"{key}={keys[key]}\n")
@@ -2894,11 +2920,14 @@ class qsr_TestQuadletSecretsRotation(unittest.TestCase):
         import tomllib
         with open(os.path.join(qsr__ROOT, "usr/share/mios/mios.toml"), "rb") as f:
             containers = tomllib.load(f)["containers"]
+        # The sign-in header's secret name belongs to Open WebUI too (mios-owui-signin knows it as a credential).
+        owner = {"open-webui-signin.env": "mios-open-webui"}
         for name, key in rotate_quadlet_secrets.SERVICE_FILES.items():
-            body = containers["mios-" + name.removesuffix(".env")]["Container"]
+            body = containers[owner.get(name, "mios-" + name.removesuffix(".env"))]["Container"]
             self.assertIn(f"/etc/mios/secrets/{name}", body["EnvironmentFile"])
             self.assertEqual([e for e in body.get("Environment", []) if e.strip('"').startswith(key)], [])
         for path, pattern in (("usr/share/containers/systemd/mios-open-webui.container", "WEBUI_SECRET_KEY="),
+                              ("usr/share/containers/systemd/mios-open-webui.container", "WEBUI_AUTH_TRUSTED_EMAIL_HEADER="),
                               ("usr/share/mios/searxng/settings.yml", "\n  secret_key:")):
             with open(os.path.join(qsr__ROOT, path), encoding="utf-8") as f:
                 self.assertNotIn(pattern, f.read(), f"{path} publishes a key")
@@ -3996,7 +4025,7 @@ class TestOwuiCredentialDiagnostics(unittest.TestCase):
                                          "CREATE TABLE auth(id TEXT, email TEXT, password TEXT, active INTEGER);")
             output = io.StringIO()
             with patch.object(self.admin, "DB", database), patch.object(self.admin, "PASSWORD_OUT", receipt), \
-                 patch.object(self.admin, "_read_mios_toml_identity", return_value=(marker, email)), \
+                 patch.object(self.admin, "_read_mios_toml_identity", return_value=(marker, email, email)), \
                  patch.object(self.admin, "_password_tier", return_value=(0, False)), \
                  patch.object(self.admin, "_read_password", return_value=marker), \
                  patch.object(self.admin, "_bcrypt_hash", return_value="fixture-hash"), contextlib.redirect_stderr(output):

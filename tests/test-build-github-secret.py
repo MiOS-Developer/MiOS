@@ -34,7 +34,7 @@ def read(rel):
 
 
 def recipes(justfile):
-    """name -> body of every Justfile recipe that bakes the operator credential."""
+    """name -> body of every Justfile recipe that runs the image bake with its build secrets."""
     out, name, body = {}, None, []
     for line in justfile.splitlines():
         m = re.match(r"^([A-Za-z][\w-]*)\s*:", line)
@@ -46,7 +46,7 @@ def recipes(justfile):
             body.append(line)
     if name:
         out[name] = "\n".join(body)
-    return {k: v for k, v in out.items() if "bake-hash)" in v}
+    return {k: v for k, v in out.items() if '_gh_tok="' in v and "podman build" in v}
 
 
 class ImageName(unittest.TestCase):
@@ -129,10 +129,8 @@ class JustfileBuilds(unittest.TestCase):
             with self.subTest(recipe=name):
                 build = body[body.index("podman build") :]
                 build = build[: build.index("-t {{LOCAL}}")]
-                self.assertIn(
-                    "--secret id=mios_user_password_hash,env=MIOS_USER_PASSWORD_HASH $_gh_secret",
-                    build,
-                )
+                self.assertIn("$_gh_secret", build)
+                self.assertNotIn("mios_user_password_hash", build)  # images bake no password
                 self.assertNotRegex(build, r"build-arg[^\n]*(GITHUB|GH)_TOKEN")
                 self.assertLess(body.index("_gh_secret="), body.index("podman build"))
 
