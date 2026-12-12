@@ -80,6 +80,18 @@ test("the second web app of a named service opens on its own port", () => {
   assert.equal(links.find((l) => l.via === "service")?.href, "https://open-webui.tail1234.ts.net:8220/guacamole/");
 });
 
+test("the desktop gateway opens the Portal's own desktop page first; Guacamole's own page stays a fallback", () => {
+  const f = facts();
+  const app = { portKey: "guacamole_web", routeId: "guacamole", scheme: "http", path: "/guacamole/" };
+  const port = f.ssot.ports["guacamole_web"] as number;
+  const proxied = appLinks({ ...ctx(f), proxyPorts: [port] }, app);
+  assert.deepEqual(proxied[0], { href: "/portal/desktop", via: "desktop" });
+  assert.ok(proxied.slice(1).some((l) => l.via === "proxy" && l.href === "/portal/proxy/" + port + "/guacamole/"), "the raw page stays a fallback");
+  const bare = appLinks({ ...ctx(f), proxyPorts: [] }, app);
+  assert.ok(bare.every((l) => l.via !== "desktop"), "no proxy, no desktop page: it frames the stream through the proxy");
+  assert.ok(appLinks({ ...ctx(f), proxyPorts: [f.ssot.ports["code_server"] as number] }, { portKey: "code_server", routeId: "", scheme: "http", path: "/" }).every((l) => l.via !== "desktop"));
+});
+
 test("url templates, path joins and refusals", () => {
   assert.deepEqual(parseUrlTemplate("https://localhost:${MIOS_PORTS_COCKPIT}"), { scheme: "https", portKey: "cockpit", path: "/" });
   assert.deepEqual(parseUrlTemplate("http://localhost:${MIOS_PORTS_FORGE_HTTP}/mios/mios.git"), { scheme: "http", portKey: "forge_http", path: "/mios/mios.git" });
