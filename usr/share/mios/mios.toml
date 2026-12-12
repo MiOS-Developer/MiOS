@@ -10868,6 +10868,11 @@ vision_model = ""
 chat_model = ""
 img_keep_n = 3
 max_rounds = 60                           # agent rounds per task; tool calls count as commands (Kabu hit 20 on one terminal task)
+access = "smart"                          # the panel's starting tool access: "ask" | "smart" | "full"
+effort = "medium"                         # the panel's starting effort: "low" | "medium" | "high" | "max"
+# Effort tiers: Operate's round cap is max_rounds x the scale; an Ask turn runs at most that many tool rounds.
+effort_round_scale = { low = 0.334, medium = 1.0, high = 2.5, max = 5.0 }
+ask_tool_rounds = { low = 6, medium = 8, high = 20, max = 40 }
 theme = "colors"                          # the SSOT table its colours come from
 vision_fallback_allowed = true
 portal_glass = "svc:portal/portal/glass.css"   # the Portal's shared glass stylesheet the viewer loads ([theme.portal_style] +
