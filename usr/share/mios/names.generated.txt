@@ -4862,6 +4862,7 @@ desktop.shaderglass.github_api  MIOS_DESKTOP_SHADERGLASS_GITHUB_API
 desktop.shaderglass.channel  MIOS_DESKTOP_SHADERGLASS_CHANNEL
 desktop.shaderglass.asset_pattern  MIOS_DESKTOP_SHADERGLASS_ASSET_PATTERN
 desktop.shaderglass.install_dir  MIOS_DESKTOP_SHADERGLASS_INSTALL_DIR
+desktop.shaderglass.update_dir  MIOS_DESKTOP_SHADERGLASS_UPDATE_DIR
 desktop.shaderglass.exe  MIOS_DESKTOP_SHADERGLASS_EXE
 desktop.shaderglass.install_files  MIOS_DESKTOP_SHADERGLASS_INSTALL_FILES
 desktop.shaderglass.license_markers  MIOS_DESKTOP_SHADERGLASS_LICENSE_MARKERS
@@ -4869,6 +4870,7 @@ desktop.shaderglass.app_id  MIOS_DESKTOP_SHADERGLASS_APP_ID
 desktop.shaderglass.memory_max  MIOS_DESKTOP_SHADERGLASS_MEMORY_MAX
 desktop.shaderglass.idle_exit_s  MIOS_DESKTOP_SHADERGLASS_IDLE_EXIT_S
 desktop.shaderglass.map_timeout_s  MIOS_DESKTOP_SHADERGLASS_MAP_TIMEOUT_S
+desktop.shaderglass.notify_timeout_s  MIOS_DESKTOP_SHADERGLASS_NOTIFY_TIMEOUT_S
 desktop.shaderglass.bindings  MIOS_DESKTOP_SHADERGLASS_BINDINGS
 desktop.shaderglass.wine.binary  MIOS_DESKTOP_SHADERGLASS_WINE_BINARY
 desktop.shaderglass.wine.wineboot  MIOS_DESKTOP_SHADERGLASS_WINE_WINEBOOT
@@ -4948,6 +4950,9 @@ desktop.shaderglass.winecap.builder.heavy_lock  MIOS_DESKTOP_SHADERGLASS_WINECAP
 desktop.shaderglass.winecap.builder.scope_memory_max  MIOS_DESKTOP_SHADERGLASS_WINECAP_BUILDER_SCOPE_MEMORY_MAX
 desktop.shaderglass.winecap.builder.container_memory  MIOS_DESKTOP_SHADERGLASS_WINECAP_BUILDER_CONTAINER_MEMORY
 desktop.shaderglass.winecap.builder.container_cpus  MIOS_DESKTOP_SHADERGLASS_WINECAP_BUILDER_CONTAINER_CPUS
+desktop.shaderglass.bake.enabled  MIOS_DESKTOP_SHADERGLASS_BAKE_ENABLED
+desktop.shaderglass.bake.pin  MIOS_DESKTOP_SHADERGLASS_BAKE_PIN
+desktop.shaderglass.bake.source_dir  MIOS_DESKTOP_SHADERGLASS_BAKE_SOURCE_DIR
 desktop.hyprland.xdph.config  MIOS_DESKTOP_HYPRLAND_XDPH_CONFIG
 desktop.hyprland.xdph.allow_token_by_default  MIOS_DESKTOP_HYPRLAND_XDPH_ALLOW_TOKEN_BY_DEFAULT
 desktop.hyprland.xdph.custom_picker_binary  MIOS_DESKTOP_HYPRLAND_XDPH_CUSTOM_PICKER_BINARY
@@ -9186,6 +9191,11 @@ build.pins.satty.assets.x86_64.name  MIOS_BUILD_PINS_SATTY_ASSETS_X86_64_NAME
 build.pins.satty.assets.x86_64.sha256  MIOS_BUILD_PINS_SATTY_ASSETS_X86_64_SHA256
 build.pins.satty.assets.aarch64.name  MIOS_BUILD_PINS_SATTY_ASSETS_AARCH64_NAME
 build.pins.satty.assets.aarch64.sha256  MIOS_BUILD_PINS_SATTY_ASSETS_AARCH64_SHA256
+build.pins.shaderglass.repository_from  MIOS_BUILD_PINS_SHADERGLASS_REPOSITORY_FROM
+build.pins.shaderglass.tag_prefix  MIOS_BUILD_PINS_SHADERGLASS_TAG_PREFIX
+build.pins.shaderglass.version  MIOS_BUILD_PINS_SHADERGLASS_VERSION
+build.pins.shaderglass.assets.x86_64.name  MIOS_BUILD_PINS_SHADERGLASS_ASSETS_X86_64_NAME
+build.pins.shaderglass.assets.x86_64.sha256  MIOS_BUILD_PINS_SHADERGLASS_ASSETS_X86_64_SHA256
 build.bake.runner_disk_budget_gb  MIOS_BUILD_BAKE_RUNNER_DISK_BUDGET_GB
 build.bake.additional_image_store  MIOS_BUILD_BAKE_ADDITIONAL_IMAGE_STORE
 build.bake.core  MIOS_BUILD_BAKE_CORE

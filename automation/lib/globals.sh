@@ -961,6 +961,11 @@ _mios_input MIOS_PATHS_BUILD_DIR MIOS_BUILD_DIR || { return 1 2>/dev/null || exi
 : "${MIOS_BUILD_PINS_SATTY_REPOSITORY_FROM:=desktop.screenshot.satty_repository}"
 : "${MIOS_BUILD_PINS_SATTY_TAG_PREFIX:=v}"
 : "${MIOS_BUILD_PINS_SATTY_VERSION:=0.23.0}"
+[ -n "${MIOS_BUILD_PINS_SHADERGLASS_ASSETS_X86_64_NAME+x}" ] || MIOS_BUILD_PINS_SHADERGLASS_ASSETS_X86_64_NAME='ShaderGlass-{version}-win-x64.zip'
+: "${MIOS_BUILD_PINS_SHADERGLASS_ASSETS_X86_64_SHA256:=d6ccda733179ae4fca040815e2e6e570a690bd7454321190cff75f74b20dd98d}"
+: "${MIOS_BUILD_PINS_SHADERGLASS_REPOSITORY_FROM:=desktop.shaderglass.source_repository}"
+: "${MIOS_BUILD_PINS_SHADERGLASS_TAG_PREFIX:=v}"
+: "${MIOS_BUILD_PINS_SHADERGLASS_VERSION:=1.3.2}"
 : "${MIOS_BUILD_QUADLET_RENDER_DIRS:=/etc/containers/systemd,/etc/containers/systemd/users,/usr/share/containers/systemd,/usr/share/containers/systemd/users,/etc/mios,/usr/share/mios/kb,/usr/lib/systemd/system/cockpit.socket.d,/usr/lib/systemd/system,/usr/lib/systemd/user,/etc/systemd/system,/etc/systemd/user}"
 : "${MIOS_BUILD_QUADLET_RENDER_EXTENSIONS:=container,network,volume,pod,image,build,toml,json,conf,service,socket}"
 : "${MIOS_BUILD_QUADLET_RENDER_MAX_DEPTH:=2}"
@@ -2532,6 +2537,9 @@ _mios_input MIOS_DESKTOP_FLATPAKS MIOS_FLATPAKS || { return 1 2>/dev/null || exi
 : "${MIOS_DESKTOP_SESSION:=gnome}"
 : "${MIOS_DESKTOP_SHADERGLASS_APP_ID:=org.mios.ShaderGlass}"
 [ -n "${MIOS_DESKTOP_SHADERGLASS_ASSET_PATTERN+x}" ] || MIOS_DESKTOP_SHADERGLASS_ASSET_PATTERN='^ShaderGlass-[0-9][0-9A-Za-z.+-]*-win-x64\.zip$'
+: "${MIOS_DESKTOP_SHADERGLASS_BAKE_ENABLED:=true}"
+: "${MIOS_DESKTOP_SHADERGLASS_BAKE_PIN:=shaderglass}"
+: "${MIOS_DESKTOP_SHADERGLASS_BAKE_SOURCE_DIR:=/usr/share/mios/sources/shaderglass}"
 : "${MIOS_DESKTOP_SHADERGLASS_BINARY:=/usr/bin/mios-shaderglass}"
 [ -n "${MIOS_DESKTOP_SHADERGLASS_BINDINGS+x}" ] || MIOS_DESKTOP_SHADERGLASS_BINDINGS='{ args = "toggle", key = "SUPER + G", label = "ShaderGlass: overlay on the active window on/off" },{ args = "cycle", key = "SUPER + SHIFT + G", label = "ShaderGlass: next shader (kept for the app)" },{ args = "setup", key = "SUPER + ALT + G", label = "ShaderGlass: pane setup (shader menu) / back to overlay" }'
 : "${MIOS_DESKTOP_SHADERGLASS_CAPTURE_CURSOR:=hidden}"
@@ -2558,6 +2566,7 @@ _mios_input MIOS_DESKTOP_FLATPAKS MIOS_FLATPAKS || { return 1 2>/dev/null || exi
 : "${MIOS_DESKTOP_SHADERGLASS_LICENSE_MARKERS:=GNU GENERAL PUBLIC LICENSE,Version 3}"
 : "${MIOS_DESKTOP_SHADERGLASS_MAP_TIMEOUT_S:=60}"
 : "${MIOS_DESKTOP_SHADERGLASS_MEMORY_MAX:=4G}"
+: "${MIOS_DESKTOP_SHADERGLASS_NOTIFY_TIMEOUT_S:=2}"
 : "${MIOS_DESKTOP_SHADERGLASS_PROFILE_ASPECTRATIO:=1}"
 : "${MIOS_DESKTOP_SHADERGLASS_PROFILE_CAPTURECURSOR:=0}"
 : "${MIOS_DESKTOP_SHADERGLASS_PROFILE_CLONE:=1}"
@@ -2593,6 +2602,7 @@ _mios_input MIOS_DESKTOP_FLATPAKS MIOS_FLATPAKS || { return 1 2>/dev/null || exi
 : "${MIOS_DESKTOP_SHADERGLASS_STATE_RUNTIME_STATE:=mios/shaderglass/active.state}"
 : "${MIOS_DESKTOP_SHADERGLASS_STATE_SAVE_TIMEOUT_MS:=3000}"
 : "${MIOS_DESKTOP_SHADERGLASS_STATE_STRIP_KEYS:=CaptureWindow,CaptureDesktop,CaptureDevice,CaptureFormat,InputArea,CroppedArea}"
+: "${MIOS_DESKTOP_SHADERGLASS_UPDATE_DIR:=/usr/local/lib/mios/shaderglass}"
 [ -n "${MIOS_DESKTOP_SHADERGLASS_WINDOW_CLASS+x}" ] || MIOS_DESKTOP_SHADERGLASS_WINDOW_CLASS='^(shaderglass\.exe)$'
 : "${MIOS_DESKTOP_SHADERGLASS_WINDOW_EXCLUDE_FROM_CAPTURES:=false}"
 : "${MIOS_DESKTOP_SHADERGLASS_WINDOW_GLASS_PRESET:=mios}"
