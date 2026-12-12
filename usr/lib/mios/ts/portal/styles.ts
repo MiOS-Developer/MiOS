@@ -239,6 +239,16 @@ border:1px solid var(--mh-line);border-radius:var(--mh-rad);padding:calc(var(--m
 .mh-banner{border:1px solid var(--mh-line);background:var(--mh-glass);border-radius:var(--mh-rad);padding:12px 16px;margin:0 0 16px;font-size:14px}
 .mh-option{border-top:1px solid var(--mh-line);padding:10px 0}
 .mh-option-head{display:flex;align-items:center;gap:8px}
+.mh-addrs{list-style:none;margin:10px 0 0;padding:0;display:grid;gap:6px;font-size:13px}
+.mh-addrs li{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;min-width:0}
+.mh-addrs b{font-weight:400;color:var(--mh-dim);min-width:7rem;flex:none}
+.mh-addrs code{overflow-wrap:anywhere;min-width:0;flex:1 1 12rem;user-select:all;-webkit-user-select:all}
+.mh-addrs .mh-copy{min-height:30px;padding:0 12px;font-size:13px}
+.mh-qrbox{flex-basis:100%}.mh-qrbox summary{cursor:pointer;color:var(--mh-dim)}
+.mh-qr{display:block;width:min(240px,70vw);height:auto;margin:6px 0;border-radius:6px}
+.mh-qrjoin .mh-qr{width:min(280px,80vw)}
+.mh-steps{display:grid;grid-template-columns:minmax(1.5rem,max-content) 1fr;gap:6px 12px;margin:12px 0 0;font-size:13px}
+.mh-steps dt{color:var(--mh-dim)}.mh-steps dd{margin:0;min-width:0}
 .mh-option-group{font-size:13px;font-weight:600;color:var(--mh-dim);margin:12px 0 4px}
 .mh-seg{display:inline-flex;border:1px solid var(--mh-line);border-radius:999px;padding:3px;background:var(--mh-glass)}
 .mh-seg :is(button,span){display:flex;align-items:center;min-height:34px;padding:0 16px;border:0;border-radius:999px;background:transparent;color:var(--c-text);font:inherit;font-size:14px;cursor:pointer}

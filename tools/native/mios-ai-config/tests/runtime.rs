@@ -79,6 +79,13 @@ fn real_http_probe_accepts_only_selected_model_and_preserves_failures() {
     let root = fixture();
     for (status, body, pass) in [
         (200, r#"{"data":[{"id":"chosen"}]}"#, true),
+        // agent-pipe's alias rule: the display name selects its advertised id.
+        (200, r#"{"data":[{"id":"agent-id","name":"Chosen"}]}"#, true),
+        (
+            200,
+            r#"{"data":[{"id":"agent-id","name":"Chosen Other"}]}"#,
+            false,
+        ),
         (200, r#"{"data":[{"id":"mios-igpu"}]}"#, false),
         (200, r#"{"data":[]}"#, false),
         (200, "not json", false),

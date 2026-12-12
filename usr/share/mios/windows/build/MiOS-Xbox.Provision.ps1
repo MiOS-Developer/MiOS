@@ -1,4 +1,4 @@
-# AI-hint: MiOS-Xbox in-guest stages driven by C:\ProgramData\MiOS\xbox-spec.json (the credential-free guest projection staged by answer.py): -Stage Hydrate runs AS the desktop user (its logon task; Store installs are per user) and installs the [windows.xbox.store_hydrate] Store-only packages (winget msstore), logging under its own %LOCALAPPDATA%\MiOS (the SYSTEM state dir is read-only for users); -Stage Retry runs as SYSTEM at startup and re-runs any guest-tool MSI SetupComplete queued (MSDTC first) until its service exists, then removes its task; -Stage Verify runs as SYSTEM (the SetupComplete stage once, then the [windows.xbox.provision].verify_task at startup and desktop logon), first reconciles what Windows' first desktop sign-in changes after SetupComplete (deletes AutoLogonCount once the desktop account holds AutoLogon; re-applies the spec's DEFAULT_USER registry items to the loaded desktop hive), then records, read-only, the guest-tool services, MiOS services/tasks, Store packages, GPU step record, Looking Glass display, sshd/TermService/WinRM and whether RDP, WinRM and sshd listen on their ports, AutoLogon persistence, RID-500 state and any cached Panther answer file into provision-state.json for the host probe; once every Store package is present it removes the hydrate task (a standard user cannot delete a task SYSTEM registered). Every line is mirrored to the guest serial port the host logs. Every name comes from the spec; nothing is hardcoded.
+# AI-hint: MiOS-Xbox in-guest stages driven by C:\ProgramData\MiOS\xbox-spec.json (the credential-free guest projection staged by answer.py): -Stage Hydrate runs AS the desktop user (its logon task; Store installs are per user) and installs the [windows.xbox.store_hydrate] Store-only packages (winget msstore) and registers the MiOS Portal home package for that user (Register-MiOSPortalHome.ps1 -RegisterOnly; [windows.xbox.portal_home], Xbox mode's gaming home), logging under its own %LOCALAPPDATA%\MiOS (the SYSTEM state dir is read-only for users); -Stage Retry runs as SYSTEM at startup and re-runs any guest-tool MSI SetupComplete queued (MSDTC first) until its service exists, then removes its task; -Stage Verify runs as SYSTEM (the SetupComplete stage once, then the [windows.xbox.provision].verify_task at startup and desktop logon), first reconciles what Windows' first desktop sign-in changes after SetupComplete (deletes AutoLogonCount once the desktop account holds AutoLogon; re-applies the spec's DEFAULT_USER registry items to the loaded desktop hive), then records, read-only, the guest-tool services, MiOS services/tasks, Store packages, GPU step record, Looking Glass display, sshd/TermService/WinRM and whether RDP, WinRM and sshd listen on their ports, AutoLogon persistence, whether the portal home package is registered and the desktop user's GamingHomeApp equals its AUMID, RID-500 state and any cached Panther answer file into provision-state.json for the host probe; once every Store package and the portal home are present it removes the hydrate task (a standard user cannot delete a task SYSTEM registered). Every line is mirrored to the guest serial port the host logs. Every name comes from the spec; nothing is hardcoded.
 # AI-related: usr/libexec/mios/win/xbox/answer.py (renders the SYSTEM stage that registers both tasks and calls Verify), usr/libexec/mios/win/xbox/probe.py, usr/share/mios/windows/xbox/mios-gpu-driver.ps1
 #Requires -Version 5.1
 [CmdletBinding()]
@@ -105,8 +105,23 @@ if ($Stage -eq 'Hydrate') {
         & $wg.Source install --id ([string]$pkg.store_id) --source msstore --silent --accept-package-agreements --accept-source-agreements --disable-interactivity | Out-Null
         if (Get-AppxPackage -Name ([string]$pkg.name) -ErrorAction SilentlyContinue) { Log "$($pkg.name) installed" } else { Log "$($pkg.name) not installed yet (winget exit $LASTEXITCODE)" 'WARN'; $pending += $pkg.name }
     }
-    Save-Json (Join-Path $OutDir 'hydrate-state.json') ([ordered]@{ at = [DateTime]::UtcNow.ToString('o'); account = [Security.Principal.WindowsIdentity]::GetCurrent().Name; pending = $pending })
-    if (-not $pending.Count) { Log 'every Store package is provisioned; the SYSTEM Verify task removes the hydrate task' }
+    # the MiOS Portal home package ([windows.xbox.portal_home], Xbox mode's gaming home): registered per user, so here;
+    # the SYSTEM stage laid it out (Register-MiOSPortalHome.ps1 -LayoutOnly). A failure stays pending (retried next logon).
+    $portalHome = [ordered]@{ enable = $false }
+    $ph = Get-Prop $doc 'portal_home'
+    if ($ph -and [bool](Get-Prop $ph 'enable')) {
+        $portalHome = [ordered]@{ enable = $true; aumid = [string]$ph.aumid; registered = $false; exit = $null }
+        $reg = Join-Path $PSScriptRoot (Split-Path -Leaf ([string]$ph.register_script))
+        try {
+            $global:LASTEXITCODE = 0
+            & $reg -ConfigPath ([string]$ph.config_path) -RegisterOnly 2>&1 | ForEach-Object { Log ([string]$_) }
+            $portalHome.exit = $LASTEXITCODE
+        } catch { Log "portal home registration failed: $($_.Exception.Message)" 'WARN'; $portalHome.exit = -1 }
+        $portalHome.registered = [bool](Get-AppxPackage -Name ([string]$ph.name) -ErrorAction SilentlyContinue)
+        if ($portalHome.registered) { Log "$($ph.aumid) registered (Xbox mode home)" } else { Log "$($ph.aumid) not registered yet (exit $($portalHome.exit)); retry at next logon" 'WARN'; $pending += [string]$ph.name }
+    }
+    Save-Json (Join-Path $OutDir 'hydrate-state.json') ([ordered]@{ at = [DateTime]::UtcNow.ToString('o'); account = [Security.Principal.WindowsIdentity]::GetCurrent().Name; pending = $pending; portal_home = $portalHome })
+    if (-not $pending.Count) { Log 'every Store package and the portal home are provisioned; the SYSTEM Verify task removes the hydrate task' }
     return
 }
 
@@ -222,9 +237,20 @@ foreach ($pkg in @($x.store_hydrate.packages)) {
     $store[[string]$pkg.name] = if ($a) { [ordered]@{ installed = $true; version = [string]$a.Version } } else { [ordered]@{ installed = $false } }
     if (-not $a) { $allStore = $false }
 }
+# the MiOS Portal home package (Xbox mode's gaming home): registered for the desktop user by the hydrate task
+$portalHome = [ordered]@{ enable = $false }
+$ph = Get-Prop $doc 'portal_home'
+if ($ph -and [bool](Get-Prop $ph 'enable')) {
+    $pa = Get-AppxPackage -Name ([string]$ph.name) -AllUsers -ErrorAction SilentlyContinue | Select-Object -First 1
+    $portalHome = [ordered]@{ enable = $true; aumid = [string]$ph.aumid; registered = [bool]$pa
+                              version = $(if ($pa) { [string]$pa.Version } else { $null }); install_location = $(if ($pa) { [string]$pa.InstallLocation } else { $null })
+                              developer_mode = ([int](Get-Prop (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -ErrorAction SilentlyContinue) 'AllowDevelopmentWithoutDevLicense') -eq 1)
+                              gaming_home_app = $null; is_home = $false }
+    if (-not $pa) { $allStore = $false }
+}
 if ($allStore -and $hydrateTask[1] -and (Get-ScheduledTask -TaskPath $hydrateTask[0] -TaskName $hydrateTask[1] -ErrorAction SilentlyContinue)) {
     Unregister-ScheduledTask -TaskPath $hydrateTask[0] -TaskName $hydrateTask[1] -Confirm:$false
-    Log 'every Store package is provisioned; hydrate task removed'
+    Log 'every Store package and the portal home are provisioned; hydrate task removed'
 }
 $gpu = [ordered]@{ present = $false }
 $rec = [string]$x.gpu.record_path
@@ -297,6 +323,16 @@ if ($acct) {
         if ($userDefaults.failed.Count) { Log "desktop user defaults NOT applied: $($userDefaults.failed -join ' | ')" 'ERROR' }
     }
 }
+# the gaming home the desktop user boots into: its registry_map item (owner xbox.home_app) read from the loaded hive
+if ($portalHome.enable -and $userDefaults.loaded) {
+    $hi = @(@(Get-Prop $doc 'registry') | Where-Object { [string](Get-Prop $_ 'owner') -eq 'xbox.home_app' }) | Select-Object -First 1
+    if ($hi) {
+        $hk = $hku.OpenSubKey(('{0}\{1}' -f $userDefaults.sid, [string]$hi.key))
+        if ($hk) { try { $portalHome.gaming_home_app = [string]$hk.GetValue([string]$hi.name, $null) } finally { $hk.Close() } }
+    }
+    $portalHome.is_home = ($portalHome.gaming_home_app -eq $portalHome.aumid)
+    if ($portalHome.registered -and -not $portalHome.is_home) { $issues += "GamingHomeApp is $($portalHome.gaming_home_app), not the portal home $($portalHome.aumid)" }
+}
 $wl = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -ErrorAction SilentlyContinue
 $autologon = [ordered]@{ auto_admin_logon = [string](Get-Prop $wl 'AutoAdminLogon'); user = [string](Get-Prop $wl 'DefaultUserName')
                          count_present = [bool]($wl -and @($wl.PSObject.Properties.Name) -contains 'AutoLogonCount'); persisted_at = $persistedAt }
@@ -313,7 +349,7 @@ $setup = Join-Path $StateDir 'setup-state.json'
 Save-Json (Join-Path $StateDir 'provision-state.json') ([ordered]@{
     schema = 'mios-xbox-provision-state/3'; at = [DateTime]::UtcNow.ToString('o'); account = [Security.Principal.WindowsIdentity]::GetCurrent().Name
     environment = [ordered]@{ hypervisor_present = $hv; probe_ok = $pciOk; pci_present = @($pciNow); devices = $devFacts }
-    services = $services; tasks = $tasks; store_packages = $store; gpu_driver = $gpu
+    services = $services; tasks = $tasks; store_packages = $store; portal_home = $portalHome; gpu_driver = $gpu
     looking_glass_idd = ($idd.Count -gt 0); looking_glass = $lookingGlass; issues = @($issues)
     rid500_enabled = $(if ($rid) { [bool]$rid.Enabled } else { $false })
     autologon = $autologon; user_defaults = $userDefaults; listening = $listen; answer_file_cache = @($answerCache)
