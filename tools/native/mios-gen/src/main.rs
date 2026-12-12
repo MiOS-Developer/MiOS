@@ -43,6 +43,7 @@ mod light_tiers;
 mod mem_admit;
 mod metal_vs_hosted;
 mod nested_devices;
+mod nested_headless;
 mod nested_session;
 mod pod_quadlets;
 mod pyfmt;
@@ -56,6 +57,7 @@ mod tmux_desktop;
 mod tmux_desktop_build;
 mod tmux_os;
 mod wl_device_proxy;
+mod wl_screenless;
 mod wsl_kernel;
 
 use ai::{ai_manifest, pipe_boundaries};
@@ -274,6 +276,15 @@ enum Commands {
         #[arg(long)]
         root: Option<PathBuf>,
         /// Compare the archive with the recomputed dropped set by path, mode and content; write nothing.
+        #[arg(long)]
+        check: bool,
+    },
+    /// Pack the published SKILLS archive from the authoritative skill trees SKILLS/MANIFEST.json names (source_files).
+    #[command(name = "skills-archive")]
+    SkillsArchive {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Compare the inventory, archive members and checksum with what the sources pack to; write nothing.
         #[arg(long)]
         check: bool,
     },
@@ -664,8 +675,8 @@ enum Commands {
         root: Option<PathBuf>,
         #[arg(long)]
         dry_run: bool,
-        /// Launch target ([desktop.nested].launch_layout): pip, window, side-by-side, output, remote or hypr3d.
-        #[arg(long="target",visible_alias="layout",value_parser=["pip","window","side-by-side","output","remote","hypr3d"])]
+        /// Launch target ([desktop.nested].launch_layout): pip, window, side-by-side, output, remote, hypr3d or headless (a desktop without a screen).
+        #[arg(long="target",visible_alias="layout",value_parser=["pip","window","side-by-side","output","remote","hypr3d","headless"])]
         layout: Option<String>,
         /// Parent output for the output target (required there) or an explicit remote display output.
         #[arg(long)]
@@ -720,14 +731,14 @@ enum Commands {
         no_libvirt: bool,
     },
 
-    /// Remote desktop transports ([remote.sessions], [remote.transports], [remote.vnc]): the session type -> transport map with per-host availability (transports); the VNC transport into the live MiOS (Hyprland) session on a HEADLESS-* output (vnc-enabled, vnc-config, vnc-serve, vnc-stop); its tailnet-only firewalld allowance (firewall, root).
+    /// Remote desktop transports ([remote.sessions], [remote.transports], [remote.vnc]): the session type -> transport map with per-host availability (transports); the VNC transport (vnc-enabled, vnc-config, vnc-serve); the person's desktop without a screen, started when none runs (session; session-path only names it); its tailnet-only firewalld allowance (firewall, root).
     #[command(name = "remote-desktop")]
     RemoteDesktop {
         #[arg(long)]
         root: Option<PathBuf>,
-        #[arg(value_parser=["transports","provisioners","vnc-enabled","vnc-config","vnc-serve","vnc-stop","firewall"])]
+        #[arg(value_parser=["transports","provisioners","vnc-enabled","vnc-config","vnc-serve","session","session-path","firewall"])]
         action: String,
-        /// transports: only this session type (a [remote.sessions].order entry).
+        /// transports: only this session type (a [remote.sessions].order entry). vnc-serve: "live" shares the live screen on [ports].vnc_live.
         #[arg(long)]
         session: Option<String>,
         /// vnc-*: runtime directory for the wayvnc config and control socket (default $XDG_RUNTIME_DIR/mios-vnc).
@@ -2126,6 +2137,25 @@ fn main() -> ExitCode {
                 Err(archive::Failure::CannotRun(why)) => {
                     println!("[archive] cannot_run: {why}");
                     ExitCode::from(archive::EXIT_CANNOT_RUN)
+                }
+            };
+        }
+        Commands::SkillsArchive { root, check } => {
+            let root = resolve_root(root);
+            return match skills_archive::run(&root, check) {
+                Ok(summary) => {
+                    println!("[skills-archive] {summary}");
+                    ExitCode::SUCCESS
+                }
+                Err(skills_archive::Failure::Violations(findings)) => {
+                    for finding in findings {
+                        println!("[skills-archive] {finding}");
+                    }
+                    ExitCode::from(skills_archive::EXIT_VIOLATIONS)
+                }
+                Err(skills_archive::Failure::CannotRun(why)) => {
+                    println!("[skills-archive] cannot_run: {why}");
+                    ExitCode::from(skills_archive::EXIT_CANNOT_RUN)
                 }
             };
         }
@@ -5260,6 +5290,713 @@ mod archive {
             assert_eq!(tree["l"].mode, "120000");
             assert!(parse_tree(b"100644 blob xyz\tp\0").is_err());
             assert!(parse_tree(b"no tab here\0").is_err());
+        }
+    }
+}
+
+// `skills-archive`: the published SKILLS archive, packed from the authoritative skill trees that
+// SKILLS/MANIFEST.json names (source_files), never from a tracked copy. Sections: inventory, sources,
+// pack, inspect, run.
+mod skills_archive {
+    use serde_json::Value;
+    use sha2::{Digest, Sha256};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::fs;
+    use std::io::{Read, Write};
+    use std::path::{Component, Path};
+    use std::process::Command;
+
+    pub use super::archive::{Failure, EXIT_CANNOT_RUN, EXIT_VIOLATIONS};
+
+    /// The canonical inventory; tests/test-m4-root-git-substrate.py reads the same path.
+    pub const INVENTORY: &str = "SKILLS/MANIFEST.json";
+    /// Files the repository directory tracks itself; every other payload file is packed from its source.
+    const README: &str = "README.md";
+    const MANIFEST: &str = "MANIFEST.json";
+    const SUMS: &str = "SHA256SUMS";
+    /// Fixed packing: ustar, owner 0:0, mode 0644, mtime 0, members sorted, gzip without name or time.
+    const MODE: u32 = 0o644;
+    const RECORD: usize = 10240;
+
+    fn hex(bytes: &[u8]) -> String {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    /// A relative path of plain components, or None.
+    fn plain(rel: &str) -> Option<&str> {
+        let path = Path::new(rel);
+        let ok = !rel.is_empty()
+            && !rel.contains('\\')
+            && path.components().all(|c| matches!(c, Component::Normal(_)));
+        ok.then_some(rel)
+    }
+
+    // ---- inventory ---------------------------------------------------------------------------
+
+    struct Inventory {
+        doc: Value,
+        dir: String,
+        archive: String,
+        checksum: String,
+    }
+
+    fn inventory(root: &Path) -> Result<Inventory, Failure> {
+        let path = root.join(INVENTORY);
+        let text = fs::read_to_string(&path)
+            .map_err(|e| Failure::CannotRun(format!("{INVENTORY}: {e}")))?;
+        let doc: Value = serde_json::from_str(&text)
+            .map_err(|e| Failure::Violations(vec![format!("{INVENTORY}: not JSON: {e}")]))?;
+        let publication = doc.get("publication").cloned().unwrap_or(Value::Null);
+        let field = |key: &str| {
+            publication
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        };
+        let (Some(dir), Some(archive), Some(checksum)) = (
+            field("repository_directory"),
+            field("archive_path"),
+            field("checksum_path"),
+        ) else {
+            return Err(Failure::Violations(vec![format!(
+                "{INVENTORY}: publication must name repository_directory, archive_path and checksum_path"
+            )]));
+        };
+        let dir = dir.trim_end_matches('/').to_string();
+        let inside = |p: &str| {
+            p.strip_prefix(&format!("{dir}/"))
+                .and_then(plain)
+                .is_some_and(|rest| !rest.contains('/'))
+        };
+        if plain(&dir).is_none()
+            || format!("{dir}/{MANIFEST}") != INVENTORY
+            || !inside(&archive)
+            || !inside(&checksum)
+            || archive == checksum
+        {
+            return Err(Failure::Violations(vec![format!(
+                "{INVENTORY}: publication must place the archive and its checksum directly in {dir}/, the directory of the inventory"
+            )]));
+        }
+        Ok(Inventory {
+            doc,
+            dir,
+            archive,
+            checksum,
+        })
+    }
+
+    // ---- sources -----------------------------------------------------------------------------
+
+    /// `git ls-files`: the tracked paths of the checkout at `root`.
+    fn tracked(root: &Path) -> Result<BTreeSet<String>, Failure> {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["-c", "core.quotepath=false", "ls-files", "-z"])
+            .output()
+            .map_err(|e| Failure::CannotRun(format!("git ls-files: {e}")))?;
+        if !out.status.success() {
+            return Err(Failure::CannotRun(format!(
+                "git ls-files under {} exited {}: {}",
+                root.display(),
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
+        }
+        Ok(out
+            .stdout
+            .split(|b| *b == 0)
+            .filter(|r| !r.is_empty())
+            .map(|r| String::from_utf8_lossy(r).into_owned())
+            .collect())
+    }
+
+    /// One packed payload file: its archive-relative path, its source (an FHS path), its kind.
+    struct Entry {
+        path: String,
+        source: String,
+        kind: String,
+    }
+
+    /// The declared payload in canonical order: each SKILL.md skill expands to every tracked file
+    /// under its source folder (sorted), each other skill is its one declared file, and the remaining
+    /// declared entries (context, license) follow in their declared order.
+    fn entries(
+        inv: &Inventory,
+        tracked: &BTreeSet<String>,
+        defects: &mut Vec<String>,
+    ) -> Vec<Entry> {
+        let declared: Vec<&Value> = inv
+            .doc
+            .get("source_files")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().collect())
+            .unwrap_or_default();
+        if declared.is_empty() {
+            defects.push(format!("{INVENTORY}: source_files is absent or empty"));
+        }
+        let text =
+            |v: &Value, key: &str| v.get(key).and_then(Value::as_str).unwrap_or("").to_string();
+        let mut out: Vec<Entry> = Vec::new();
+        let mut claimed: BTreeSet<String> = BTreeSet::new();
+        let skills = inv
+            .doc
+            .get("skills")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        for skill in &skills {
+            let (name, format) = (text(skill, "name"), text(skill, "format"));
+            let (source, destination) = (text(skill, "source"), text(skill, "destination"));
+            let (Some(src), Some(dest)) = (
+                source.strip_prefix('/').and_then(plain),
+                plain(&destination),
+            ) else {
+                defects.push(format!("{INVENTORY}: skill {name:?} needs an absolute source and a relative destination"));
+                continue;
+            };
+            claimed.insert(dest.to_string());
+            if format == "SKILL.md" {
+                let files: Vec<&String> = tracked
+                    .range(format!("{src}/")..)
+                    .take_while(|p| p.starts_with(&format!("{src}/")))
+                    .collect();
+                if !files.iter().any(|p| **p == format!("{src}/SKILL.md")) {
+                    defects.push(format!(
+                        "{INVENTORY}: skill {name} source {source} has no tracked SKILL.md"
+                    ));
+                }
+                for file in files {
+                    let rel = &file[src.len() + 1..];
+                    out.push(Entry {
+                        path: format!("{dest}/{rel}"),
+                        source: format!("/{file}"),
+                        kind: "instruction-skill".into(),
+                    });
+                }
+            } else {
+                let kind = declared
+                    .iter()
+                    .find(|e| text(e, "path") == dest)
+                    .map(|e| text(e, "kind"))
+                    .filter(|k| !k.is_empty())
+                    .unwrap_or_else(|| "procedure".into());
+                out.push(Entry {
+                    path: dest.to_string(),
+                    source: source.clone(),
+                    kind,
+                });
+            }
+        }
+        for e in &declared {
+            let path = text(e, "path");
+            let under_skill = claimed
+                .iter()
+                .any(|d| path == *d || path.starts_with(&format!("{d}/")));
+            if !under_skill {
+                out.push(Entry {
+                    path,
+                    source: text(e, "source"),
+                    kind: text(e, "kind"),
+                });
+            }
+        }
+        let mut seen = BTreeSet::new();
+        let reserved = [README, MANIFEST, SUMS];
+        out.retain(|e| {
+            let ok = plain(&e.path).is_some()
+                && e.source.strip_prefix('/').and_then(plain).is_some()
+                && !reserved.contains(&e.path.as_str());
+            if !ok {
+                defects.push(format!(
+                    "{INVENTORY}: source_files {:?} (source {:?}) must be a relative payload path with an absolute source",
+                    e.path, e.source
+                ));
+            } else if !seen.insert(e.path.clone()) {
+                defects.push(format!("{INVENTORY}: source_files lists {} twice", e.path));
+                return false;
+            }
+            ok
+        });
+        out
+    }
+
+    /// Read every source; a source must be a tracked regular file (not a symlink).
+    fn read_sources(
+        root: &Path,
+        entries: &[Entry],
+        tracked: &BTreeSet<String>,
+        defects: &mut Vec<String>,
+    ) -> BTreeMap<String, Vec<u8>> {
+        let mut out = BTreeMap::new();
+        for e in entries {
+            let rel = &e.source[1..];
+            let path = root.join(rel);
+            let regular = fs::symlink_metadata(&path)
+                .map(|m| m.file_type().is_file())
+                .unwrap_or(false);
+            if !tracked.contains(rel) || !regular {
+                defects.push(format!(
+                    "{INVENTORY}: source_files {}: source {} is not a tracked regular file",
+                    e.path, e.source
+                ));
+                continue;
+            }
+            match fs::read(&path) {
+                Ok(bytes) => {
+                    out.insert(e.path.clone(), bytes);
+                }
+                Err(err) => defects.push(format!("{}: {err}", e.source)),
+            }
+        }
+        out
+    }
+
+    /// The inventory as the sources make it: source_files and each SKILL.md skill's file count.
+    fn render_inventory(
+        inv: &Inventory,
+        entries: &[Entry],
+        bytes: &BTreeMap<String, Vec<u8>>,
+    ) -> Vec<u8> {
+        let mut doc = inv.doc.clone();
+        let files: Vec<Value> = entries
+            .iter()
+            .map(|e| {
+                let data = bytes.get(&e.path).map(Vec::as_slice).unwrap_or_default();
+                serde_json::json!({
+                    "path": e.path, "source": e.source, "sha256": hex(data),
+                    "bytes": data.len(), "kind": e.kind,
+                })
+            })
+            .collect();
+        if let Some(skills) = doc.get_mut("skills").and_then(Value::as_array_mut) {
+            for skill in skills.iter_mut() {
+                if skill.get("format").and_then(Value::as_str) != Some("SKILL.md") {
+                    continue;
+                }
+                let dest = skill
+                    .get("destination")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let count = entries
+                    .iter()
+                    .filter(|e| e.path.starts_with(&format!("{dest}/")))
+                    .count();
+                if let Some(obj) = skill.as_object_mut() {
+                    obj.insert("files".into(), Value::from(count));
+                }
+            }
+        }
+        if let Some(obj) = doc.as_object_mut() {
+            obj.insert("source_files".into(), Value::Array(files));
+        }
+        let mut text = serde_json::to_string_pretty(&doc).unwrap_or_default();
+        text.push('\n');
+        text.into_bytes()
+    }
+
+    // ---- pack ----------------------------------------------------------------------------------
+
+    fn octal(field: &mut [u8], value: u64) {
+        let digits = format!("{value:0width$o}", width = field.len() - 1);
+        field[..digits.len()].copy_from_slice(digits.as_bytes());
+        field[digits.len()] = 0;
+    }
+
+    fn header(name: &str, size: usize) -> Result<[u8; 512], String> {
+        let mut h = [0u8; 512];
+        let raw = name.as_bytes();
+        let (prefix, short) = if raw.len() <= 100 {
+            (&raw[..0], raw)
+        } else {
+            let cut = raw[..raw.len().min(156)]
+                .iter()
+                .rposition(|b| *b == b'/')
+                .filter(|i| raw.len() - i - 1 <= 100)
+                .ok_or_else(|| format!("{name}: too long for a ustar header"))?;
+            (&raw[..cut], &raw[cut + 1..])
+        };
+        h[..short.len()].copy_from_slice(short);
+        octal(&mut h[100..108], u64::from(MODE));
+        octal(&mut h[108..116], 0);
+        octal(&mut h[116..124], 0);
+        octal(&mut h[124..136], size as u64);
+        octal(&mut h[136..148], 0);
+        h[156] = b'0';
+        h[257..263].copy_from_slice(b"ustar\0");
+        h[263..265].copy_from_slice(b"00");
+        octal(&mut h[329..337], 0);
+        octal(&mut h[337..345], 0);
+        h[345..345 + prefix.len()].copy_from_slice(prefix);
+        h[148..156].copy_from_slice(b"        ");
+        let sum: u32 = h.iter().map(|b| u32::from(*b)).sum();
+        let digits = format!("{sum:06o}\0 ");
+        h[148..156].copy_from_slice(digits.as_bytes());
+        Ok(h)
+    }
+
+    /// The canonical tar stream of `members` (name -> bytes), sorted by name.
+    fn tar(members: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+        for (name, data) in members {
+            out.extend_from_slice(&header(name, data.len())?);
+            out.extend_from_slice(data);
+            out.resize(out.len().div_ceil(512) * 512, 0);
+        }
+        out.resize(out.len() + 1024, 0);
+        out.resize(out.len().div_ceil(RECORD) * RECORD, 0);
+        Ok(out)
+    }
+
+    /// `gzip -n -9`: no file name, mtime 0, Unix OS byte.
+    fn gzip(data: &[u8]) -> Vec<u8> {
+        let mut enc = flate2::GzBuilder::new()
+            .mtime(0)
+            .operating_system(3)
+            .write(Vec::new(), flate2::Compression::best());
+        let _ = enc.write_all(data);
+        enc.finish().unwrap_or_default()
+    }
+
+    // ---- inspect -------------------------------------------------------------------------------
+
+    fn parse_octal(field: &[u8]) -> Option<usize> {
+        let text = std::str::from_utf8(field).ok()?;
+        let text = text.trim_matches(|c| c == '\0' || c == ' ');
+        usize::from_str_radix(if text.is_empty() { "0" } else { text }, 8).ok()
+    }
+
+    /// The members of a tar stream: name -> bytes; defects for anything that is not one regular file.
+    fn members(label: &str, raw: &[u8], defects: &mut Vec<String>) -> BTreeMap<String, Vec<u8>> {
+        let mut out = BTreeMap::new();
+        let mut at = 0;
+        while at + 512 <= raw.len() {
+            let h = &raw[at..at + 512];
+            if h.iter().all(|b| *b == 0) {
+                break;
+            }
+            let field = |s: &[u8]| {
+                String::from_utf8_lossy(s.split(|b| *b == 0).next().unwrap_or_default())
+                    .into_owned()
+            };
+            let (name, prefix) = (field(&h[..100]), field(&h[345..500]));
+            let name = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let Some(size) = parse_octal(&h[124..136]) else {
+                defects.push(format!("{label}: member {name} has an unreadable size"));
+                return out;
+            };
+            let start = at + 512;
+            if start + size > raw.len() {
+                defects.push(format!("{label}: member {name} is truncated"));
+                return out;
+            }
+            if !matches!(h[156], b'0' | 0) {
+                defects.push(format!("{label}: member {name} is not a regular file"));
+            } else if out
+                .insert(name.clone(), raw[start..start + size].to_vec())
+                .is_some()
+            {
+                defects.push(format!("{label}: member {name} appears twice"));
+            }
+            at = start + size.div_ceil(512) * 512;
+        }
+        out
+    }
+
+    // ---- run -----------------------------------------------------------------------------------
+
+    struct Plan {
+        manifest: Vec<u8>,
+        members: BTreeMap<String, Vec<u8>>,
+        sources: BTreeMap<String, String>,
+        tar: Vec<u8>,
+    }
+
+    fn plan(root: &Path, inv: &Inventory, defects: &mut Vec<String>) -> Result<Plan, Failure> {
+        let tracked = tracked(root)?;
+        let entries = entries(inv, &tracked, defects);
+        let bytes = read_sources(root, &entries, &tracked, defects);
+        let manifest = render_inventory(inv, &entries, &bytes);
+        let dir = &inv.dir;
+        let readme = fs::read(root.join(dir).join(README))
+            .map_err(|e| Failure::CannotRun(format!("{dir}/{README}: {e}")))?;
+        let mut members: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        let mut sources: BTreeMap<String, String> = BTreeMap::new();
+        for e in &entries {
+            if let Some(data) = bytes.get(&e.path) {
+                members.insert(format!("{dir}/{}", e.path), data.clone());
+                sources.insert(format!("{dir}/{}", e.path), e.source.clone());
+            }
+        }
+        members.insert(format!("{dir}/{README}"), readme);
+        members.insert(format!("{dir}/{MANIFEST}"), manifest.clone());
+        let sums: String = members
+            .iter()
+            .map(|(name, data)| format!("{}  {}\n", hex(data), &name[dir.len() + 1..]))
+            .collect();
+        members.insert(format!("{dir}/{SUMS}"), sums.into_bytes());
+        for own in [README, MANIFEST, SUMS] {
+            sources.insert(format!("{dir}/{own}"), format!("/{dir}/{own}"));
+        }
+        let tar = tar(&members).map_err(|e| Failure::Violations(vec![e]))?;
+        Ok(Plan {
+            manifest,
+            members,
+            sources,
+            tar,
+        })
+    }
+
+    /// Every way the tracked publication differs from what its sources pack to; [] when in sync.
+    fn compare(
+        root: &Path,
+        inv: &Inventory,
+        plan: &Plan,
+        defects: &mut Vec<String>,
+    ) -> Result<(), Failure> {
+        let (dir, archive, checksum) = (&inv.dir, &inv.archive, &inv.checksum);
+        let tracked = tracked(root)?;
+        let own: BTreeSet<String> = [
+            format!("{dir}/{README}"),
+            INVENTORY.to_string(),
+            archive.clone(),
+            checksum.clone(),
+        ]
+        .into_iter()
+        .collect();
+        for path in tracked
+            .range(format!("{dir}/")..)
+            .take_while(|p| p.starts_with(&format!("{dir}/")))
+        {
+            if !own.contains(path) {
+                defects.push(format!(
+                    "{path}: tracked beside the archive; the payload is packed from its sources (`mios-gen skills-archive`), not kept in {dir}/"
+                ));
+            }
+        }
+        for path in &own {
+            if !tracked.contains(path) {
+                defects.push(format!(
+                    "{path}: documented by {INVENTORY} but not a tracked file of {dir}/"
+                ));
+            }
+        }
+        let current = fs::read(root.join(INVENTORY)).unwrap_or_default();
+        if current != plan.manifest {
+            let old: Value = serde_json::from_slice(&current).unwrap_or(Value::Null);
+            let new: Value = serde_json::from_slice(&plan.manifest).unwrap_or(Value::Null);
+            let index = |v: &Value| -> BTreeMap<String, Value> {
+                v.get("source_files")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .map(|e| {
+                                (
+                                    e.get("path")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .to_string(),
+                                    e.clone(),
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let (old_files, new_files) = (index(&old), index(&new));
+            let mut named = false;
+            for (path, want) in &new_files {
+                match old_files.get(path) {
+                    None => defects.push(format!(
+                        "{INVENTORY}: source_files omits {path} (source {})",
+                        want.get("source").and_then(Value::as_str).unwrap_or("")
+                    )),
+                    Some(have) if have != want => defects.push(format!(
+                        "{INVENTORY}: source_files {path} records sha256 {} ({} bytes); its source {} is sha256 {} ({} bytes)",
+                        have.get("sha256").and_then(Value::as_str).unwrap_or("?"),
+                        have.get("bytes").map(Value::to_string).unwrap_or_default(),
+                        want.get("source").and_then(Value::as_str).unwrap_or(""),
+                        want.get("sha256").and_then(Value::as_str).unwrap_or("?"),
+                        want.get("bytes").map(Value::to_string).unwrap_or_default()
+                    )),
+                    Some(_) => continue,
+                }
+                named = true;
+            }
+            for path in old_files.keys().filter(|p| !new_files.contains_key(*p)) {
+                defects.push(format!(
+                    "{INVENTORY}: source_files lists {path}, which no source provides"
+                ));
+                named = true;
+            }
+            if !named {
+                defects.push(format!("{INVENTORY}: differs from what `mios-gen skills-archive` writes (skill file counts or layout)"));
+            }
+        }
+        let data = fs::read(root.join(archive)).unwrap_or_default();
+        let expected = format!(
+            "{}  {}\n",
+            hex(&data),
+            Path::new(archive)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+        );
+        let recorded = fs::read_to_string(root.join(checksum)).unwrap_or_default();
+        if recorded.split_whitespace().collect::<Vec<_>>()
+            != expected.split_whitespace().collect::<Vec<_>>()
+        {
+            defects.push(format!(
+                "{checksum}: records {:?}, the archive is {:?}",
+                recorded.trim(),
+                expected.trim()
+            ));
+        }
+        let mut raw = Vec::new();
+        if let Err(e) = flate2::read::GzDecoder::new(&data[..]).read_to_end(&mut raw) {
+            defects.push(format!("{archive}: not a readable gzip tar archive: {e}"));
+            return Ok(());
+        }
+        if raw == plan.tar {
+            return Ok(());
+        }
+        let before = defects.len();
+        let have = members(archive, &raw, defects);
+        for name in have.keys().filter(|n| !plan.members.contains_key(*n)) {
+            defects.push(format!(
+                "{archive}: member {name} is not generated from the sources"
+            ));
+        }
+        for (name, want) in &plan.members {
+            let source = plan.sources.get(name).map(String::as_str).unwrap_or("");
+            match have.get(name) {
+                None => defects.push(format!("{archive}: omits {name} (source {source})")),
+                Some(got) if got != want => defects.push(format!(
+                    "{archive}: member {name} differs from its source {source}"
+                )),
+                Some(_) => {}
+            }
+        }
+        if defects.len() == before {
+            defects.push(format!(
+                "{archive}: same members, but not the canonical packing (order, owner, mode, mtime or padding)"
+            ));
+        }
+        Ok(())
+    }
+
+    fn write(path: &Path, data: &[u8]) -> Result<bool, Failure> {
+        if fs::read(path).ok().as_deref() == Some(data) {
+            return Ok(false);
+        }
+        let dir = path.parent().unwrap_or(Path::new("."));
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)
+            .map_err(|e| Failure::CannotRun(format!("{}: {e}", dir.display())))?;
+        tmp.write_all(data)
+            .map_err(|e| Failure::CannotRun(format!("{}: {e}", path.display())))?;
+        let tmp = tmp.into_temp_path();
+        #[cfg(unix)]
+        fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o644))
+            .map_err(|e| Failure::CannotRun(format!("{}: {e}", path.display())))?;
+        tmp.persist(path)
+            .map_err(|e| Failure::CannotRun(format!("{}: {e}", path.display())))?;
+        Ok(true)
+    }
+
+    /// Write mode regenerates the inventory, archive and checksum (only what changed), then verifies;
+    /// --check writes nothing. Either way any remaining defect is a violation.
+    pub fn run(root: &Path, check: bool) -> Result<String, Failure> {
+        let inv = inventory(root)?;
+        let mut defects = Vec::new();
+        let mut plan = plan(root, &inv, &mut defects)?;
+        if !check && defects.is_empty() {
+            let mut wrote = Vec::new();
+            if write(&root.join(INVENTORY), &plan.manifest)? {
+                wrote.push(INVENTORY.to_string());
+            }
+            let current = fs::read(root.join(&inv.archive)).unwrap_or_default();
+            let mut raw = Vec::new();
+            let same = flate2::read::GzDecoder::new(&current[..])
+                .read_to_end(&mut raw)
+                .is_ok()
+                && raw == plan.tar;
+            let gz = if same { current } else { gzip(&plan.tar) };
+            if !same && write(&root.join(&inv.archive), &gz)? {
+                wrote.push(inv.archive.clone());
+            }
+            let name = Path::new(&inv.archive)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("");
+            if write(
+                &root.join(&inv.checksum),
+                format!("{}  {name}\n", hex(&gz)).as_bytes(),
+            )? {
+                wrote.push(inv.checksum.clone());
+            }
+            if !wrote.is_empty() {
+                println!("[skills-archive] wrote {}", wrote.join(", "));
+            }
+            let reread = inventory(root)?;
+            plan = self::plan(root, &reread, &mut defects)?;
+        }
+        compare(root, &inv, &plan, &mut defects)?;
+        if defects.is_empty() {
+            Ok(format!(
+                "{} matches its {} members packed from the sources named by {INVENTORY}",
+                inv.archive,
+                plan.members.len()
+            ))
+        } else {
+            Err(Failure::Violations(defects))
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn headers_are_fixed_and_round_trip() {
+            let mut members = BTreeMap::new();
+            members.insert("D/b.md".to_string(), b"bee\n".to_vec());
+            members.insert("D/a.md".to_string(), Vec::new());
+            let raw = tar(&members).unwrap();
+            assert_eq!(raw.len() % RECORD, 0);
+            assert_eq!(&raw[..6], b"D/a.md");
+            assert_eq!(&raw[100..108], b"0000644\0");
+            assert_eq!(&raw[136..148], b"00000000000\0");
+            let mut defects = Vec::new();
+            assert_eq!(super::members("t", &raw, &mut defects), members);
+            assert!(defects.is_empty(), "{defects:?}");
+            assert_eq!(gzip(&raw), gzip(&raw));
+            assert_eq!(&gzip(&raw)[4..10], &[0, 0, 0, 0, 2, 3]);
+        }
+
+        #[test]
+        fn long_names_split_at_a_slash_or_refuse() {
+            let long = format!("{}/{}", "d".repeat(120), "f".repeat(20));
+            let h = header(&long, 0).unwrap();
+            assert_eq!(&h[345..465], "d".repeat(120).as_bytes());
+            assert!(header(&"x".repeat(101), 0).is_err());
+        }
+
+        #[test]
+        fn payload_paths_are_plain() {
+            assert!(plain("a/b.md").is_some());
+            for bad in ["", "/a", "a/../b", "./a", "a\\b"] {
+                assert!(plain(bad).is_none(), "{bad}");
+            }
         }
     }
 }

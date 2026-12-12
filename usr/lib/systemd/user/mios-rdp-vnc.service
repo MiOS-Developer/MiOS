@@ -1,9 +1,6 @@
 [Unit]
-Description=MiOS RDP remote display of the live Hyprland session (per-attach wayvnc + RFB bridge on UNIX sockets, fronted by xrdp)
+Description=MiOS RDP remote display (per-attach wayvnc + RFB bridge on UNIX sockets, fronted by xrdp)
 Documentation=man:wayvnc(1) man:xrdp.ini(5)
-PartOf=mios-desktop.target
-After=graphical-session.target
-Requisite=graphical-session.target
 ConditionPathExists=/usr/bin/wayvnc
 StartLimitIntervalSec=120
 StartLimitBurst=30
@@ -17,4 +14,4 @@ RestartSec=3
 Nice=5
 
 [Install]
-WantedBy=mios-desktop.target
+WantedBy=default.target

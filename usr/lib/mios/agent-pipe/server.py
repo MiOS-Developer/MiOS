@@ -3936,6 +3936,10 @@ from mios_pipe.portal_status import status_router  # noqa: E402
 app.include_router(status_router)
 from mios_pipe.routing.portal_home import home_router  # noqa: E402 -- the Portal home's facts, desktops and bundle
 app.include_router(home_router)
+from mios_pipe.routing.portal_app import app_router  # noqa: E402 -- the phone's full-screen Guacamole desktop
+app.include_router(app_router)
+from mios_pipe.routing.portal_glass import glass_router  # noqa: E402 -- GET /portal/glass.css, the Portal glass every page links
+app.include_router(glass_router)
 
 from mios_http_caps import (  # noqa: E402
     _skill_to_mcp_resource, _recipe_to_mcp_resource, _verb_to_mcp_resource,
