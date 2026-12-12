@@ -24026,7 +24026,8 @@ not_mirrored = [
 # drain goal: 3250 (floor before the step-16 re-baseline)
 # Raised to main's measured count (git ls-files) by operator decision 2026-12-11.
 # task_3662: lowered by the 101 loose vendored files the bundles replace (4684 - 101), keeping the headroom.
-max_tracked_files = 4583
+# MiOS-PS5: +3 (Containerfile.ps5, usr/libexec/mios/ps5/mios-ps5, usr/share/doc/mios/ps5.md).
+max_tracked_files = 4586
 # The sister repo mios-bootstrap's own count (ADR-0030: 500 EACH per repo). Shrink-only.
 # drain goal: 201 (floor before the step-16 re-baseline)
 max_bootstrap_files = 224
@@ -24946,6 +24947,51 @@ archetype = "endpoint"
 artifacts = ["usb-installer", "iso"]
 doc       = "usr/share/doc/mios/adr/0008-mios-cat-unified-entry-and-minification.md"
 status    = "partial"
+
+[variants.entries.mios-ps5]
+title     = "MiOS-PS5"
+summary   = "MiOS on a PlayStation 5: the PS5 kernel and a kexec stage-1 layered over the base image, booted by ps5-linux-loader from a USB stick, root on the M.2 SSD"
+target    = "a PlayStation 5 (original, NXP IW620 Wi-Fi) running ps5-linux-loader"
+config    = ["ps5"]
+archetype = "desktop"
+artifacts = ["oci"]
+doc       = "usr/share/doc/mios/ps5.md"
+status    = "partial"
+
+# [ps5] -- MiOS-PS5 (usr/share/doc/mios/ps5.md). Containerfile.ps5 layers it over the image
+# `just build` makes (`just ps5`); /usr/libexec/mios/ps5/mios-ps5 builds the layer and writes
+# the stick, the M.2 SSD and the network enrollment. Every key is overridable per call with
+# MIOS_PS5_<KEY>.
+[ps5]
+image          = "localhost/mios-ps5:latest"             # the tag `just ps5` builds; make-stick/stage-image read it
+# bootc-ready kernel RPMs (/rpm/*.rpm: kernel-ps5{,-core,-modules}, ps5-platform), NVMe built in
+kernel_image   = "ghcr.io/psboot-dev/ps5-kernel:7.3.3"
+stage1_builder = "docker.io/library/alpine:3.24"         # busybox-static + kexec-tools for stage-1
+target_imgref  = ""                                      # what bootc upgrade follows; "" = the install source
+hostname       = "mios-ps5"                              # /etc/hostname and the tailnet node name
+root_label     = "mios-ps5-m2"                           # M.2 partition 1 name and ext4 label
+rescue_label   = "mios-ps5-rescue"                       # the stick's p1 root, stage-1's fallback
+# The stick's loader FAT. Not "boot": CoreOS-derived bases mount LABEL=boot on /boot.
+fat_label      = "PS5BOOT"
+fat_partlabel  = "ps5boot"                               # boot-efi.mount mounts it on /boot/efi
+fat_mib        = 512                                     # FAT spans 1 MiB .. this
+vram           = "0x40000000"                            # vram.txt (hex bytes); the loader's default is 512 MiB
+stage1_wait    = 10                                      # seconds stage-1 waits for each root
+# cmdline.txt after stage-1's ps5boot.root/fallback/wait: arguments for stage-1's kernel, which
+# stage-1 also appends to the BLS entry it boots where the entry lacks them.
+cmdline        = "rw rootwait console=ttyTitania0 console=tty0 video=DP-1:1920x1080@60 mitigations=off idle=halt preempt=full"
+# Every deployment's kargs (/usr/lib/bootc/kargs.d/10-mios-ps5.toml).
+kargs          = ["console=ttyTitania0", "console=tty0", "video=DP-1:1920x1080@60", "mitigations=off", "idle=halt", "preempt=full", "amdgpu.dpm=0", "bluetooth.disable_ertm=0", "btusb.enable_autosuspend=0", "systemd.gpt_auto=no"]
+# The base's kargs.d files kept; the rest (serial console, VFIO, NVIDIA, hardening against
+# mitigations=off, fixed-address ramoops, kdump, sig_enforce/lockdown that block kexec,
+# the base's composefs digest) is dropped.
+kargs_d_keep   = ["05-mios-blade.toml"]
+mkfs_ext4_features = "verity"                            # composefs verity ([security].composefs_mode)
+oci_archive    = "/var/lib/mios/ps5/mios-ps5.oci.tar"    # stage-image writes it; m2-install's default source
+autoloader_dir = ""                                      # copied to <FAT>/ps5_autoloader/ by make-stick
+hotspot_connection = "mios-ps5-hotspot"                  # NetworkManager connection id (mios-ps5 wifi)
+tailnet_key_file   = "/etc/mios/ps5-tailnet.key"         # one-shot [tailscale].auth_key_file (mios-ps5 tailnet)
+tailscale_ssh      = true                                # `tailscale set --ssh` once enrolled
 
 # Spec coverage (mios-spec-01): the images each spec section applies to; spec_coverage.py fails applicable keys an image never reads.
 [spec.coverage]

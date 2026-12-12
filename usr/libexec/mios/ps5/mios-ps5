@@ -1,0 +1,957 @@
+#!/usr/bin/env bash
+# AI-hint: MiOS-PS5 tool: builds the PS5 layer of the image (kernel swap, stage-1, units, kargs), writes the USB stick the stock PS5 loader reads, partitions and installs the M.2 SSD with bootc, and stages Wi-Fi/tailnet enrollment onto a target root. Reads SSOT [ps5].
+# AI-related: Containerfile.ps5, usr/share/mios/mios.toml, usr/share/doc/mios/ps5.md, /usr/libexec/mios/mios-toml-get, /usr/libexec/mios/mios-tailscale-sync
+# AI-doc: usr/share/doc/mios/ps5.md
+#
+# Parts are adapted from psboot-dev/images (https://github.com/psboot-dev/images,
+# formerly eseiker/ps5-bootc, Apache-2.0): PR #18 stage1/init, stage1/mkinitramfs.sh,
+# build/m2/ps5-m2-install (init), build/warm-reboot/*, build/boot-efi.*,
+# disk/make-disk.sh, build/build.sh and build/ps5/platform.sh. Each adapted
+# function says which. The M.2 layout is the one of ps5-linux-tools' m2_init.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+YES=
+
+die() { echo "mios-ps5: $*" >&2; exit 1; }
+log() { echo "mios-ps5: $*" >&2; }
+
+usage() {
+    cat <<'EOF'
+usage: mios-ps5 <command> [args]   (SSOT: [ps5] in mios.toml)
+
+On a PC or on the PS5:
+  make-stick <dev> [--image REF] [--rescue REF|none] [--autoloader DIR]
+                         erase <dev>: p1 ext4 rescue root (bootc install of the
+                         rescue image), p2 FAT32 the PS5 loader reads (bzImage,
+                         stage-1 initrd.img, cmdline.txt, vram.txt)
+  stage-image <dev|dir> [--image REF]
+                         save the image as an oci-archive for an offline m2-install
+  wifi <ssid> <psk-file> [--root DIR]
+                         NetworkManager keyfile for the hotspot (0600)
+  tailnet <authkey-file> [--root DIR]
+                         one-shot tailnet enrollment via mios-tailscale-sync
+
+On the PS5, booted from the stick:
+  m2-init                partition the M.2 SSD (PS5 OS must have formatted it)
+  m2-install [IMGREF] [--target-imgref REF]
+                         bootc install onto the SSD; IMGREF is registry:REF,
+                         oci-archive:PATH or containers-storage:REF
+
+Internal (image build and units):
+  image-build <rpm-dir>  stage-1-init  stage1-build <out>  warm-reboot-load
+  tailnet-cleanup
+
+Options: -y/--yes skips the ERASE confirmation.
+EOF
+    exit 2
+}
+
+# [ps5].<key>, overridden by MIOS_PS5_<KEY>, else the default.
+cfg() {
+    local env v g
+    env="MIOS_PS5_$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')"
+    v="${!env:-}"
+    if [ -n "$v" ]; then printf '%s\n' "$v"; return 0; fi
+    for g in /usr/libexec/mios/mios-toml-get "$HERE/../mios-toml-get"; do
+        if [ -x "$g" ] && v="$("$g" ps5 "$1" "$2" 2>/dev/null)"; then
+            printf '%s\n' "$v"
+            return 0
+        fi
+    done
+    printf '%s\n' "$2"
+}
+
+ROOT_LABEL="$(cfg root_label mios-ps5-m2)"
+RESCUE_LABEL="$(cfg rescue_label mios-ps5-rescue)"
+FAT_LABEL="$(cfg fat_label PS5BOOT)"
+FAT_PARTLABEL="$(cfg fat_partlabel ps5boot)"
+STAGE1_WAIT="$(cfg stage1_wait 10)"
+STAGE1_PATH=/usr/lib/ps5-boot/stage1.img
+
+need_root() { [ "$(id -u)" -eq 0 ] || die "run as root"; }
+
+confirm() {
+    [ -n "$YES" ] && return 0
+    local answer
+    read -r -p "$1 Type ERASE to go on: " answer
+    [ "$answer" = ERASE ] || die "nothing written"
+}
+
+# Partition N of a disk: sda -> sda2, nvme0n1/mmcblk0/loop0 -> ...p2.
+part() { case "$1" in *[0-9]) echo "${1}p$2" ;; *) echo "$1$2" ;; esac; }
+
+# /etc of a target root: the newest ostree deployment's when DIR is a bootc
+# physical root, else DIR/etc.
+etc_of() {
+    local root="$1" d
+    d="$(find "$root/ostree/deploy" -mindepth 4 -maxdepth 4 -type d -path '*/deploy/*/etc' \
+        -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -n 1 | cut -d' ' -f2-)"
+    if [ -n "$d" ]; then echo "$d"; else echo "$root/etc"; fi
+}
+
+# The persistent /var of a target root (bootc: ostree/deploy/<stateroot>/var).
+var_of() {
+    local root="$1" d
+    d="$(find "$root/ostree/deploy" -mindepth 2 -maxdepth 2 -type d -name var 2>/dev/null | head -n 1)"
+    if [ -n "$d" ]; then echo "$d"; else echo "$root/var"; fi
+}
+
+# Writes stdin to FILE with MODE, labelled like its directory where SELinux is on.
+put() {
+    local file="$1" mode="$2"
+    mkdir -p "$(dirname "$file")"
+    (umask 077; cat > "$file.new")
+    chmod "$mode" "$file.new"
+    mv -f "$file.new" "$file"
+    chcon --reference="$(dirname "$file")" "$file" 2>/dev/null || true
+}
+
+# ---------------------------------------------------------------- stage-1
+
+# The stage-1 init. Adapted from psboot-dev/images PR #18 stage1/init; adds
+# ps5boot.fallback= and falls back when the root has no BLS entry either.
+stage1_init() {
+    sed -e "s|@ROOT@|LABEL=$ROOT_LABEL|" -e "s|@FALLBACK@|LABEL=$RESCUE_LABEL|" \
+        -e "s|@WAIT@|$STAGE1_WAIT|" <<'EOF'
+#!/bin/busybox sh
+# MiOS-PS5 stage-1: find the bootc root, pick a BLS entry, kexec into it.
+# Adapted from psboot-dev/images (Apache-2.0) PR #18 stage1/init.
+#
+# The stock PS5 loader starts bzImage + initrd.img + cmdline.txt from the USB
+# FAT partition. bootc keeps its kernels and BLS entries in /boot of the root
+# filesystem and changes them on every update; this initramfs bridges the two,
+# so the FAT files never change on `bootc upgrade` or rollback.
+#
+#   ps5boot.root=SPEC      root filesystem (default @ROOT@); root= is ignored
+#   ps5boot.fallback=SPEC  tried when the root is not found within
+#                          ps5boot.wait or has no BLS entry (default @FALLBACK@)
+#   ps5boot.entry=N        1 = default deployment, 2 = rollback, ...
+#   ps5boot.wait=SEC       seconds to wait for each root (default @WAIT@)
+#   ps5boot.shell          open a shell with the root on /mnt instead of booting
+# Every other parameter is appended to the chosen entry's options unless the
+# entry already has it. root=, ostree=, rw, ... come from the entry only.
+
+/bin/busybox mkdir -p /proc /sys /dev /mnt /usr/bin /usr/sbin /sbin
+/bin/busybox --install -s
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+exec </dev/console >/dev/console 2>&1
+
+log() { echo "ps5boot: $*"; }
+rescue() {
+    log "$*"
+    log "dropping to a shell"
+    exec setsid cttyhack sh
+}
+
+ROOT=@ROOT@
+FALLBACK=@FALLBACK@
+ENTRY=1
+WAIT=@WAIT@
+SHELL_ONLY=
+PASS=
+for arg in ${PS5BOOT_CMDLINE:-$(cat /proc/cmdline)}; do
+    case "$arg" in
+        ps5boot.root=*)     ROOT="${arg#ps5boot.root=}" ;;
+        ps5boot.fallback=*) FALLBACK="${arg#ps5boot.fallback=}" ;;
+        ps5boot.entry=*)    ENTRY="${arg#ps5boot.entry=}" ;;
+        ps5boot.wait=*)     WAIT="${arg#ps5boot.wait=}" ;;
+        ps5boot.shell)      SHELL_ONLY=1 ;;
+        --|root=*|rw|ro|rootwait|rootflags=*|rootfstype=*|ostree=*|init=*|rdinit=*|initrd=*|BOOT_IMAGE=*) ;;
+        *)                  PASS="${PASS:+$PASS }$arg" ;;
+    esac
+done
+
+finddev() {
+    case "$1" in
+        /dev/*) [ -b "$1" ] && echo "$1" ;;
+        *)      findfs "$1" 2>/dev/null ;;
+    esac
+}
+
+# Mounts SPEC on /mnt; 0 when it is there and has BLS entries.
+try_root() {
+    spec="$1" dev='' i=0
+    [ -n "$spec" ] || return 1
+    while [ "$i" -lt "$WAIT" ]; do
+        dev="$(finddev "$spec")"
+        [ -n "$dev" ] && break
+        sleep 1
+        i=$((i + 1))
+    done
+    [ -n "$dev" ] || { log "root $spec not found after ${WAIT}s"; return 1; }
+    mount -o ro "$dev" /mnt || { log "cannot mount $dev"; return 1; }
+    [ -n "$SHELL_ONLY" ] && rescue "ps5boot.shell is set; $spec is mounted on /mnt"
+    if ls /mnt/boot/loader/entries/*.conf >/dev/null 2>&1; then
+        log "root $spec ($dev)"
+        return 0
+    fi
+    log "no BLS entry on $spec ($dev)"
+    umount /mnt
+    return 1
+}
+
+try_root "$ROOT" || { [ "$FALLBACK" != "$ROOT" ] && try_root "$FALLBACK"; } ||
+    rescue "no bootable root: tried $ROOT and $FALLBACK"
+
+ENTRIES=/mnt/boot/loader/entries
+conf="$(
+    for f in "$ENTRIES"/*.conf; do
+        [ -f "$f" ] || continue
+        v="$(sed -n 's/^version[[:space:]]\{1,\}//p' "$f" | head -1)"
+        echo "${v:-0} $f"
+    done | sort -rn | sed -n "${ENTRY}p" | cut -d' ' -f2-
+)"
+[ -n "$conf" ] || rescue "no BLS entry number $ENTRY in $ENTRIES"
+
+field() { sed -n "s/^$1[[:space:]]\{1,\}//p" "$conf" | head -1; }
+resolve() {
+    for p in "/mnt/boot$1" "/mnt$1"; do
+        [ -f "$p" ] && { echo "$p"; return 0; }
+    done
+    return 1
+}
+
+title="$(field title)"
+kernel="$(resolve "$(field linux)")" || rescue "kernel of $conf not found"
+initrd="$(resolve "$(field initrd)")" || rescue "initrd of $conf not found"
+options="$(field options)"
+EXTRA=
+for arg in $PASS; do
+    case " $options $EXTRA " in
+        *" $arg "*) ;;
+        *) EXTRA="${EXTRA:+$EXTRA }$arg" ;;
+    esac
+done
+options="${options}${EXTRA:+ $EXTRA}"
+
+log "booting ${title:-$conf}"
+[ -n "$EXTRA" ] && log "extra kernel arguments: $EXTRA"
+kexec -l "$kernel" --initrd="$initrd" --command-line="$options" ||
+    rescue "kexec -l failed for $conf"
+umount /mnt
+kexec -e
+rescue "kexec -e returned"
+EOF
+}
+
+# Runs in an Alpine build stage (busybox-static, kexec-tools, cpio, zstd).
+# Adapted from psboot-dev/images PR #18 stage1/mkinitramfs.sh.
+stage1_build() {
+    local out="$1" r lib
+    [ -n "$out" ] || usage
+    [ -x /bin/busybox.static ] || die "stage1-build runs in Alpine with busybox-static"
+    r="$(mktemp -d)"
+    mkdir -p "$r/bin" "$r/lib" "$r/dev" "$r/proc" "$r/sys" "$r/mnt" "$(dirname "$out")"
+    cp /bin/busybox.static "$r/bin/busybox"
+    cp "$(command -v kexec)" "$r/bin/kexec"
+    ldd "$(command -v kexec)" | awk '$2 == "=>" { print $3 } $1 ~ /^\/lib\/ld-musl/ { print $1 }' |
+        while read -r lib; do cp -L "$lib" "$r/lib/"; done
+    stage1_init > "$r/init"
+    chmod 0755 "$r/init"
+    (cd "$r" && find . | sort | cpio -o -H newc -R 0:0 --quiet) | zstd -q -19 -o "$out" -f
+    log "stage-1: $out ($(du -h "$out" | cut -f1))"
+}
+
+# ------------------------------------------------------------ image build
+
+# The PS5 layer over the MiOS image. Adapted from psboot-dev/images
+# build/build.sh, build/family-rpm.sh and build/ps5/platform.sh.
+image_build() {
+    local rpms="$1" locked providers kver d f u keep kargs
+
+    compgen -G "$rpms/*.rpm" >/dev/null || die "no kernel RPMs in ${rpms:-<rpm-dir>}"
+    [ -s "$STAGE1_PATH" ] || die "no $STAGE1_PATH (the stage1 build stage)"
+
+    # Repo packages first, while the stock kernel's repos still resolve.
+    rpm -q kexec-tools >/dev/null 2>&1 || dnf -y install kexec-tools
+    rpm -q dosfstools >/dev/null 2>&1 || dnf -y install dosfstools
+    compgen -G '/usr/lib/firmware/amdgpu/cyan_skillfish2_*' >/dev/null || dnf -y install amd-gpu-firmware
+
+    # Kernel version locks pin the kernel that is about to go.
+    if [ -f /etc/dnf/versionlock.toml ]; then
+        locked="$(sed -nE 's/^[[:space:]]*name[[:space:]]*=[[:space:]]*"(kernel[^"]*)".*/\1/p' \
+            /etc/dnf/versionlock.toml | sort -u)"
+        # shellcheck disable=SC2086 # one name per word
+        [ -z "$locked" ] || dnf -y versionlock delete $locked
+    else
+        dnf -y versionlock delete 'kernel*' >/dev/null 2>&1 || true
+    fi
+
+    # One transaction: ps5-platform conflicts with every other kernel, so
+    # --allowerasing drops the stock kernel and what needs exactly it (kmod-*,
+    # akmods, kernel-devel). No repos: everything comes from the kernel image.
+    dnf -y --disablerepo='*' --setopt=protect_running_kernel=False \
+        install --allowerasing "$rpms"/*.rpm
+    providers="$(rpm -q --whatprovides kernel-uname-r --qf '%{NAME}\n' | sort -u)"
+    [ "$providers" = kernel-ps5-core ] || die "kernel-uname-r is provided by: $providers"
+
+    kver="$(rpm -ql kernel-ps5-core | sed -n 's#^/usr/lib/modules/\([^/]*\)/vmlinuz$#\1#p')"
+    [ -n "$kver" ] && [ -f "/usr/lib/modules/$kver/vmlinuz" ] || die "no vmlinuz from kernel-ps5-core"
+    grep -qx 'CONFIG_BLK_DEV_NVME=y' "/usr/lib/modules/$kver/config" ||
+        die "kernel $kver has NVMe as a module: stage-1 could not see the M.2 SSD"
+    # ostree needs exactly one kernel; akmods leave unowned trees behind.
+    for d in /usr/lib/modules/*; do
+        [ "$(basename "$d")" = "$kver" ] || rm -rf "$d"
+    done
+    depmod -a "$kver"
+
+    # The PS5 amdgpu patches write into the firmware buffer, which is
+    # read-only when the blob was decompressed from .xz/.zst (oops in
+    # gfx_v10_0_early_init). Blobs are links, so decompress all, then swap.
+    if cd /usr/lib/firmware/amdgpu 2>/dev/null; then
+        for f in cyan_skillfish*.xz cyan_skillfish*.zst; do
+            [ -e "$f" ] || continue
+            case "$f" in
+                *.xz) xz -dc "$(readlink -f "$f")" > "${f%.*}.new" ;;
+                *) zstd -q -dc "$(readlink -f "$f")" > "${f%.*}.new" ;;
+            esac
+        done
+        for f in cyan_skillfish*.xz cyan_skillfish*.zst; do
+            [ -e "${f%.*}.new" ] || continue
+            rm -f "$f"
+            mv "${f%.*}.new" "${f%.*}"
+        done
+        cd /
+    fi
+    compgen -G '/usr/lib/firmware/amdgpu/cyan_skillfish2_*.bin' >/dev/null ||
+        die "no uncompressed amdgpu/cyan_skillfish2_*.bin firmware"
+
+    # psboot's own boot loader units need its U-Boot path; MiOS-PS5 boots with
+    # the stock loader and stage-1, so they go if a platform RPM brings them.
+    for u in psboot-update.service ps5boot-bless.service ps5boot-health.service; do
+        find /usr/lib/systemd/system /etc/systemd/system -name "$u" -exec rm -f {} + 2>/dev/null || true
+    done
+
+    # kargs: MiOS's PC kargs (serial console, VFIO, NVIDIA, hardening that
+    # conflicts with mitigations=off, ramoops at a fixed address, kdump,
+    # module.sig_enforce/lockdown that block kexec, the base's composefs
+    # digest) do not fit a PS5. Keep [ps5].kargs_d_keep, add [ps5].kargs.
+    keep="$(cfg kargs_d_keep '["05-mios-blade.toml"]')"
+    kargs="$(cfg kargs '["console=ttyTitania0","console=tty0","video=DP-1:1920x1080@60","mitigations=off","idle=halt","preempt=full","amdgpu.dpm=0","bluetooth.disable_ertm=0","btusb.enable_autosuspend=0","systemd.gpt_auto=no"]')"
+    KEEP="$keep" KARGS="$kargs" python3 - <<'PY'
+import json, os
+d = "/usr/lib/bootc/kargs.d"
+keep = set(json.loads(os.environ["KEEP"]))
+os.makedirs(d, exist_ok=True)
+for name in sorted(os.listdir(d)):
+    if name.endswith(".toml") and name not in keep:
+        os.unlink(os.path.join(d, name))
+kargs = json.loads(os.environ["KARGS"])
+with open(os.path.join(d, "10-mios-ps5.toml"), "w") as fh:
+    fh.write("# Generated by mios-ps5 image-build from SSOT [ps5].kargs.\n")
+    fh.write("kargs = [\n" + "".join("    %s,\n" % json.dumps(k) for k in kargs) + "]\n")
+    fh.write('match-architectures = ["x86_64"]\n')
+PY
+
+    platform_units
+
+    # Identity: the hostname, and the tailnet node name mios-tailscale-sync uses.
+    local host
+    host="$(cfg hostname mios-ps5)"
+    echo "$host" > /etc/hostname
+    mkdir -p /usr/lib/mios/mios.d
+    printf '# Generated by mios-ps5 image-build from SSOT [ps5].hostname.\n[identity]\nhostname = "%s"\n\n[tailscale]\nhostname = "%s"\n' \
+        "$host" "$host" > /usr/lib/mios/mios.d/50-mios-ps5.toml
+
+    # Some base dracut configs add drivers the PS5 kernel does not build
+    # (Hyper-V, virtio); dracut fails on a missing add_drivers module.
+    # Adapted from psboot-dev/images build/build.sh keep_dracut_drivers_we_have.
+    local m mods=() kept=''
+    mapfile -t mods < <(sed -n 's/^[[:space:]]*add_drivers+\{0,1\}=[[:space:]]*"\(.*\)"/\1/p' \
+        /usr/lib/dracut/dracut.conf.d/*.conf /etc/dracut.conf.d/*.conf 2>/dev/null | grep -o '[^[:space:]]\+')
+    for m in "${mods[@]}"; do
+        m="${m//-/_}"
+        if find "/usr/lib/modules/$kver" \( -name "$m.ko*" -o -name "${m//_/-}.ko*" \) | grep -q . ||
+            grep -qE "/(${m}|${m//_/-})\.ko\$" "/usr/lib/modules/$kver/modules.builtin" 2>/dev/null; then
+            kept+=" $m"
+        else
+            log "dracut: dropping add_drivers $m, not in $kver"
+        fi
+    done
+    echo "add_drivers=\"$kept \"" > /usr/lib/dracut/dracut.conf.d/99-mios-ps5-drivers.conf
+
+    # dracut skips the dangling /root link (/var/roothome).
+    local made_roothome='' bootc_module=()
+    if [ -L /root ] && [ ! -e /root ]; then
+        made_roothome="$(readlink -f /root)"
+        mkdir -p "$made_roothome"
+    fi
+    [ -d /usr/lib/dracut/modules.d/51bootc ] && bootc_module=(--add bootc)
+    DRACUT_NO_XATTR=1 dracut --no-hostonly --reproducible --force --add ostree "${bootc_module[@]}" \
+        --add-drivers amdgpu --kver "$kver" "/usr/lib/modules/$kver/initramfs.img"
+    [ -n "$made_roothome" ] && rmdir "$made_roothome"
+    lsinitrd "/usr/lib/modules/$kver/initramfs.img" > /tmp/initramfs.list
+    for f in usr/lib/systemd/systemd usr/lib/ostree/ostree-prepare-root; do
+        grep -q " $f\$" /tmp/initramfs.list || die "initramfs for $kver lacks $f"
+    done
+
+    for f in bootc ostree dracut kexec; do
+        command -v "$f" >/dev/null || die "$f was removed"
+    done
+    rm -rf /var/cache/dnf /var/cache/libdnf5 /var/lib/dnf /var/log/dnf*.log /var/log/hawkey.log
+    rm -f /var/cache/ldconfig/aux-cache
+    log "image-build: kernel $kver, stage-1 $STAGE1_PATH"
+}
+
+# Units of the stock-loader boot. Adapted from psboot-dev/images PR #18
+# build/boot-efi.mount, boot-efi-device.conf, boot-efi.rules, build/warm-reboot/*
+# and build/ps5/rootfs/usr/lib/udev/rules.d/70-ps5-bluetooth.rules.
+platform_units() {
+    local s=/usr/lib/systemd/system dev
+    dev="$(systemd-escape --path --suffix=device "/dev/disk/by-partlabel/$FAT_PARTLABEL")"
+
+    # The FAT the loader reads, on /boot/efi: ps5-stage-firmware and
+    # ps5-bt-sync read the loader's Wi-Fi firmware and Bluetooth dumps there.
+    put "$s/boot-efi.mount" 0644 <<EOF
+# Generated by mios-ps5 image-build. The FAT partition the PS5 loader reads.
+# systemd.gpt_auto=no keeps gpt-auto from mounting it on /boot.
+[Unit]
+Description=MiOS-PS5 loader partition
+Before=ps5-stage-firmware.service
+
+[Mount]
+What=/dev/disk/by-partlabel/$FAT_PARTLABEL
+Where=/boot/efi
+Type=vfat
+Options=umask=0077,shortname=winnt,nofail
+
+[Install]
+WantedBy=local-fs.target
+EOF
+    # Without a stick, local-fs.target would wait 90 s for it.
+    put "$s/$dev.d/10-mios-ps5.conf" 0644 <<'EOF'
+[Unit]
+JobRunningTimeoutSec=10s
+EOF
+    put /usr/lib/udev/rules.d/60-mios-ps5-boot-efi.rules 0644 <<EOF
+# Mounts the loader partition when the stick shows up, also after boot.
+ACTION=="add", SUBSYSTEM=="block", ENV{ID_PART_ENTRY_NAME}=="$FAT_PARTLABEL", ENV{SYSTEMD_WANTS}+="boot-efi.mount"
+EOF
+    put /usr/lib/udev/rules.d/70-mios-ps5-bluetooth.rules 0644 <<'EOF'
+# A suspended chip can take the Salina xHCI down with it.
+#   1286:2059 NXP IW620 (original PS5)  0e8d:3603 MT7921  0e8d:3605 PS5 Pro
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1286", ATTR{idProduct}=="2059", ATTR{power/control}="on"
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0e8d", ATTR{idProduct}=="3603", ATTR{power/control}="on"
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0e8d", ATTR{idProduct}=="3605", ATTR{power/control}="on"
+EOF
+    # A firmware reboot leaves a PS5 at "no signal": reboot by kexec into
+    # stage-1, which reads the BLS entries when it runs, so a staged update
+    # that ostree finalizes later in the shutdown still takes effect.
+    put "$s/mios-ps5-warm-reboot.service" 0644 <<'EOF'
+[Unit]
+Description=MiOS-PS5 load stage-1 for a warm reboot
+DefaultDependencies=no
+WantsMountsFor=/boot/efi
+After=local-fs.target
+Before=shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/true
+ExecStop=/usr/libexec/mios/ps5/mios-ps5 warm-reboot-load
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    put "$s/systemd-reboot.service.d/10-mios-ps5-kexec.conf" 0644 <<'EOF'
+# With no kexec kernel loaded, systemd-shutdown falls back to a firmware reboot.
+[Unit]
+SuccessAction=kexec-force
+EOF
+    mkdir -p "$s/local-fs.target.wants" "$s/multi-user.target.wants"
+    ln -sf ../boot-efi.mount "$s/local-fs.target.wants/boot-efi.mount"
+    ln -sf ../mios-ps5-warm-reboot.service "$s/multi-user.target.wants/mios-ps5-warm-reboot.service"
+}
+
+# Adapted from psboot-dev/images PR #18 build/warm-reboot/ps5-warm-reboot-load.
+warm_reboot_load() {
+    local b=/boot/efi kernel initrd cmdline root
+    if [ -f "$b/bzImage" ] && [ -f "$b/initrd.img" ] && [ -f "$b/cmdline.txt" ]; then
+        kernel="$b/bzImage" initrd="$b/initrd.img"
+        cmdline="$(tr '\r\n' '  ' < "$b/cmdline.txt")"
+    else
+        kernel="/usr/lib/modules/$(uname -r)/vmlinuz" initrd="$STAGE1_PATH"
+        root="$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^root=//p' | tail -n 1)"
+        cmdline="ps5boot.root=$root"
+        if [ ! -f "$kernel" ] || [ ! -f "$initrd" ] || [ -z "$root" ]; then
+            log "no $b/bzImage and no $kernel, $initrd or root=: reboot will not use kexec"
+            exit 0
+        fi
+    fi
+    exec kexec -l "$kernel" --initrd="$initrd" --command-line="$cmdline"
+}
+
+# ------------------------------------------------------------- the stick
+
+# Boot files (vmlinuz, stage1.img) of REF into DIR: from the running system
+# when it is MiOS-PS5 and no REF is named, else from the image.
+boot_files() {
+    local ref="$1" dir="$2" src k
+    if [ -z "$ref" ] && [ -s "$STAGE1_PATH" ]; then
+        src=/
+    else
+        ref="${ref:-$(cfg image localhost/mios-ps5:latest)}"
+        ref="${ref#containers-storage:}"
+        command -v podman >/dev/null || die "podman is needed to read $ref"
+        podman image exists "$ref" || podman pull "$ref" >/dev/null || die "no image $ref"
+        src="$(podman image mount "$ref")" || die "cannot mount $ref"
+        trap 'podman image unmount '"'$ref'"' >/dev/null 2>&1 || true' RETURN
+    fi
+    k="$(find "$src/usr/lib/modules" -mindepth 2 -maxdepth 2 -name vmlinuz | head -n 1)"
+    [ -n "$k" ] && [ -s "$src$STAGE1_PATH" ] || die "${ref:-this system} is not a MiOS-PS5 image (no vmlinuz or $STAGE1_PATH)"
+    cp "$k" "$dir/bzImage"
+    cp "$src$STAGE1_PATH" "$dir/initrd.img"
+}
+
+# cmdline.txt: stage-1's roots first, then [ps5].cmdline for the kernels.
+stick_cmdline() {
+    printf 'ps5boot.root=LABEL=%s ps5boot.fallback=LABEL=%s ps5boot.wait=%s %s\n' \
+        "$ROOT_LABEL" "$RESCUE_LABEL" "$STAGE1_WAIT" \
+        "$(cfg cmdline 'rw rootwait console=ttyTitania0 console=tty0 video=DP-1:1920x1080@60 mitigations=off idle=halt preempt=full')"
+}
+
+# REF -> (source imgref, target imgref, extra bootc args) for bootc install.
+imgrefs() {
+    local ref="$1" tgt="$2"
+    case "$ref" in
+        registry:*|oci-archive:*|containers-storage:*|oci:*) SRC="$ref" ;;
+        *) SRC="registry:$ref" ;;
+    esac
+    TGT_ARGS=()
+    if [ -z "$tgt" ]; then tgt="$(cfg target_imgref '')"; fi
+    if [ -z "$tgt" ]; then
+        case "$SRC" in
+            registry:*) tgt="${SRC#registry:}" ;;
+            containers-storage:*) tgt="${SRC#containers-storage:}"; TGT_ARGS=(--target-transport containers-storage) ;;
+            *) die "name the image bootc upgrade follows: --target-imgref REF or [ps5].target_imgref" ;;
+        esac
+    fi
+    TGT="$tgt"
+}
+
+# bootc install to-filesystem of SRC into the mounted MNT, rooted at LABEL.
+# On a booted bootc host, bootc runs here (like psboot's ps5-install);
+# elsewhere in a container of the image (like make-disk.sh).
+bootc_install() {
+    local mnt="$1" label="$2" img
+    local common=(--root-mount-spec="LABEL=$label" --target-imgref "$TGT" "${TGT_ARGS[@]}"
+        --skip-fetch-check --bootloader=none)
+    log "bootc install $SRC -> $mnt (LABEL=$label, follows $TGT)"
+    if [ -e /run/ostree-booted ] && command -v bootc >/dev/null; then
+        bootc install to-filesystem --source-imgref "$SRC" "${common[@]}" "$mnt"
+    else
+        case "$SRC" in
+            registry:*) img="${SRC#registry:}" ;;
+            containers-storage:*) img="${SRC#containers-storage:}" ;;
+            *) die "$SRC: off a booted bootc host only registry: and containers-storage: images install" ;;
+        esac
+        command -v podman >/dev/null || die "podman is needed to run bootc install here"
+        podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
+            -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$mnt:/target" \
+            "$img" bootc install to-filesystem "${common[@]}" /target
+    fi
+    # Mount point for boot-efi.mount: /boot is read-only once booted, and
+    # with --bootloader=none bootc does not make it.
+    mount -o remount,rw "$mnt"
+    mkdir -p "$mnt/boot/efi"
+}
+
+check_free_disk() {
+    local dev="$1"
+    [ -b "$dev" ] || die "$dev is not a block device"
+    if lsblk -nro MOUNTPOINTS "$dev" 2>/dev/null | grep -q .; then
+        die "something on $dev is mounted: $(lsblk -nro NAME,MOUNTPOINTS "$dev" | tr '\n' ' ')"
+    fi
+}
+
+# Adapted from psboot-dev/images PR #18 disk/make-disk.sh.
+make_stick() {
+    local dev="" image="" rescue="" autoloader="" fat_mib t p1 p2
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --image) image="$2"; shift ;;
+            --rescue) rescue="$2"; shift ;;
+            --autoloader) autoloader="$2"; shift ;;
+            -*) usage ;;
+            *) [ -z "$dev" ] || usage; dev="$1" ;;
+        esac
+        shift
+    done
+    [ -n "$dev" ] || usage
+    need_root
+    check_free_disk "$dev"
+    autoloader="${autoloader:-$(cfg autoloader_dir '')}"
+    [ -z "$autoloader" ] || [ -d "$autoloader" ] || die "no autoloader directory $autoloader"
+    fat_mib="$(cfg fat_mib 512)"
+    rescue="${rescue:-${image:-containers-storage:$(cfg image localhost/mios-ps5:latest)}}"
+
+    log "$dev: p1 ext4 $RESCUE_LABEL (${rescue}), p2 FAT32 $FAT_LABEL/$FAT_PARTLABEL 1..${fat_mib} MiB"
+    confirm "This erases everything on $dev."
+
+    t="$(mktemp -d)"
+    # shellcheck disable=SC2064 # expand now
+    # rmdir, never rm -rf: a mount that would not let go keeps its files.
+    trap "umount '$t/fat' '$t/root' 2>/dev/null; rm -rf '$t/boot'; rmdir '$t/fat' '$t/root' '$t'" EXIT
+    mkdir -p "$t/fat" "$t/root" "$t/boot"
+    boot_files "$image" "$t/boot"
+
+    wipefs -a -q "$dev"
+    # p1 listed first so it is number 1; the FAT sits at the front.
+    sfdisk --quiet "$dev" <<EOF
+label: gpt
+start=$((fat_mib * 2048)), type=linux, name=$RESCUE_LABEL
+start=2048, size=$(((fat_mib - 1) * 2048)), type=uefi, name=$FAT_PARTLABEL
+EOF
+    partprobe "$dev" 2>/dev/null || blockdev --rereadpt "$dev" || true
+    udevadm settle 2>/dev/null || sleep 2
+    p1="$(part "$dev" 1)" p2="$(part "$dev" 2)"
+    mkfs.ext4 -q -F -L "$RESCUE_LABEL" -O "$(cfg mkfs_ext4_features verity)" -m 1 "$p1"
+    mkfs.vfat -F 32 -n "$FAT_LABEL" "$p2" >/dev/null
+
+    if [ "$rescue" != none ]; then
+        imgrefs "$rescue" ""
+        mount "$p1" "$t/root"
+        bootc_install "$t/root" "$RESCUE_LABEL"
+        umount "$t/root"
+    fi
+
+    mount "$p2" "$t/fat"
+    cp "$t/boot/bzImage" "$t/boot/initrd.img" "$t/fat/"
+    cfg vram 0x40000000 > "$t/fat/vram.txt"
+    stick_cmdline > "$t/fat/cmdline.txt"
+    if [ -n "$autoloader" ]; then
+        mkdir -p "$t/fat/ps5_autoloader"
+        cp -r "$autoloader/." "$t/fat/ps5_autoloader/"
+    fi
+    sync
+    ls -la "$t/fat"
+    cat "$t/fat/cmdline.txt"
+    umount "$t/fat"
+    log "done: send the loader to the PS5 with this stick in (see usr/share/doc/mios/ps5.md)"
+}
+
+# The image as an oci-archive: into the stick's rescue /var (m2-install's
+# default source) or into a directory.
+stage_image() {
+    local where="" image="" t dest name
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --image) image="$2"; shift ;;
+            -*) usage ;;
+            *) where="$1" ;;
+        esac
+        shift
+    done
+    [ -n "$where" ] || usage
+    need_root
+    image="${image:-$(cfg image localhost/mios-ps5:latest)}"
+    image="${image#containers-storage:}"
+    name="$(basename "$(cfg oci_archive /var/lib/mios/ps5/mios-ps5.oci.tar)")"
+    if [ -b "$where" ]; then
+        t="$(mktemp -d)"
+        # shellcheck disable=SC2064 # expand now
+        trap "umount '$t' 2>/dev/null; rmdir '$t'" EXIT
+        mount "$(part "$where" 1)" "$t"
+        dest="$(var_of "$t")/lib/mios/ps5/$name"
+    else
+        dest="$where/$name"
+    fi
+    mkdir -p "$(dirname "$dest")"
+    podman save --format oci-archive -o "$dest.new" "$image"
+    mv -f "$dest.new" "$dest"
+    log "staged $image as $dest"
+}
+
+# ------------------------------------------------------------- the M.2 SSD
+
+# LE hex of $2 in $1 bytes, GPT GUIDs, CRC32 via gzip, hex to bytes.
+# Adapted from psboot-dev/images PR #18 build/m2/ps5-m2-install.
+le() {
+    local i out=
+    for ((i = 0; i < $1; i++)); do out+="$(printf %02x $((($2 >> (8 * i)) & 255)))"; done
+    echo "$out"
+}
+guid() {
+    local h="${1//-/}"
+    echo "${h:6:2}${h:4:2}${h:2:2}${h:0:2}${h:10:2}${h:8:2}${h:14:2}${h:12:2}${h:16:16}"
+}
+zeros() { printf "%0$(($1 * 2))d" 0; }
+# shellcheck disable=SC2059 # the format is the bytes
+unhex() { local h="$1"; printf "${h//??/\\x&}" > "$2"; }
+crc32() { gzip -c -n < "$1" | tail -c 8 | head -c 4 | od -An -tu4 | tr -d ' \n'; }
+
+M2_DISK="${MIOS_PS5_M2_DISK:-/dev/nvme0n1}"
+MBR_LBA=65536
+TAIL=34224
+ENTRIES=32
+ENTRY_SECTORS=$((ENTRIES * 128 / 512))
+
+m2_check_disk() {
+    if [ -b "$M2_DISK" ]; then
+        [ "$(blockdev --getss "$M2_DISK")" = 512 ] || die "$M2_DISK does not have 512-byte sectors"
+        check_free_disk "$M2_DISK"
+        SECTORS=$(($(blockdev --getsize64 "$M2_DISK") / 512))
+    else
+        [ -f "$M2_DISK" ] || die "no $M2_DISK: is the M.2 SSD in?"
+        SECTORS=$(($(stat -c %s "$M2_DISK") / 512))
+    fi
+    LAST_LBA=$((SECTORS - 1 - TAIL))
+    [ "$LAST_LBA" -gt $((MBR_LBA + 4 * 2048 * 1024)) ] || die "$M2_DISK is too small"
+}
+
+# PS5 OS keeps the first 32 MiB and the last 34224 sectors; the PS5 kernel's
+# GPT parser (ps5-linux-patches block/partitions/efi.c) reads the protective
+# MBR at LBA 65536 and the GPT right behind it on nvme disks.
+m2_init() {
+    need_root
+    m2_check_disk
+    if [ -z "$(dd if="$M2_DISK" bs=512 count="$MBR_LBA" status=none | tr -d '\0' | head -c 1)" ] &&
+        [ -z "$(dd if="$M2_DISK" bs=512 skip=$((SECTORS - TAIL)) count="$TAIL" status=none | tr -d '\0' | head -c 1)" ]; then
+        die "$M2_DISK looks blank. Format it in PS5 OS first: Settings > Storage > M.2 SSD Storage."
+    fi
+    local first=$((MBR_LBA + 1 + ENTRY_SECTORS + 1))
+    local last=$((LAST_LBA - ENTRY_SECTORS - 1))
+    local start=$(((first + 2047) / 2048 * 2048))
+    local end=$(((last + 1) / 2048 * 2048 - 1))
+    log "$M2_DISK $((SECTORS / 2048 / 1024)) GiB; partition 1: LBA $start..$end, named $ROOT_LABEL"
+    confirm "This erases what PS5 OS stored on $M2_DISK (games, apps) and Linux on it, if any."
+
+    local t name="" c entry entries_crc size disk_guid
+    t="$(mktemp -d)"
+    # shellcheck disable=SC2064 # expand now
+    trap "rm -rf '$t'" EXIT
+    for ((c = 0; c < ${#ROOT_LABEL}; c++)); do name+="$(printf %02x "'${ROOT_LABEL:c:1}")00"; done
+    entry="$(guid 0fc63daf-8483-4772-8e79-3d69d8477de4)$(guid "$(cat /proc/sys/kernel/random/uuid)")"
+    entry+="$(le 8 "$start")$(le 8 "$end")$(le 8 0)$name$(zeros $((72 - ${#name} / 2)))"
+    unhex "$entry$(zeros $((ENTRIES * 128 - 128)))" "$t/entries"
+    entries_crc="$(crc32 "$t/entries")"
+    size=$((LAST_LBA - MBR_LBA))
+    [ "$size" -gt 4294967295 ] && size=4294967295
+    unhex "$(zeros 446)00000000ee000000$(le 4 $((MBR_LBA + 1)))$(le 4 "$size")$(zeros 48)55aa" "$t/mbr"
+    disk_guid="$(guid "$(cat /proc/sys/kernel/random/uuid)")"
+    header() { # my_lba alternate_lba entries_lba
+        local h
+        h="4546492050415254$(le 4 0x10000)$(le 4 92)CRC00000$(le 4 0)$(le 8 "$1")$(le 8 "$2")"
+        h+="$(le 8 "$first")$(le 8 "$last")$disk_guid$(le 8 "$3")"
+        h+="$(le 4 "$ENTRIES")$(le 4 128)$(le 4 "$entries_crc")"
+        unhex "${h/CRC00000/00000000}" "$t/h"
+        h="${h/CRC00000/$(le 4 "$(crc32 "$t/h")")}"
+        unhex "$h$(zeros 420)" "$t/h"
+    }
+    w() { dd if="$1" of="$M2_DISK" bs=512 seek="$2" conv=notrunc,fsync status=none; }
+    # Backup first, so the primary header only points at a finished table.
+    header "$LAST_LBA" $((MBR_LBA + 1)) $((LAST_LBA - ENTRY_SECTORS))
+    w "$t/entries" $((LAST_LBA - ENTRY_SECTORS))
+    w "$t/h" "$LAST_LBA"
+    header $((MBR_LBA + 1)) "$LAST_LBA" $((MBR_LBA + 2))
+    w "$t/entries" $((MBR_LBA + 2))
+    w "$t/h" $((MBR_LBA + 1))
+    w "$t/mbr" "$MBR_LBA"
+    sync
+    [ -b "$M2_DISK" ] && { blockdev --rereadpt "$M2_DISK" || true; }
+    log "done. Boot PS5 OS once and check that it does NOT ask to format the M.2 SSD"
+    log "(if it does, do not format). Then boot the stick again and run: mios-ps5 m2-install"
+}
+
+# The image to install when none is named: the staged oci-archive, else the
+# image this system follows.
+default_imgref() {
+    local archive ref
+    archive="$(cfg oci_archive /var/lib/mios/ps5/mios-ps5.oci.tar)"
+    if [ -s "$archive" ]; then echo "oci-archive:$archive"; return 0; fi
+    ref="$(bootc status --format=json 2>/dev/null | python3 -c '
+import json, sys
+img = ((json.load(sys.stdin).get("spec") or {}).get("image") or {})
+t = img.get("transport") or "registry"
+print("%s:%s" % (t, img["image"]) if img.get("image") else "")' 2>/dev/null || true)"
+    [ -n "$ref" ] || die "name the image: mios-ps5 m2-install registry:REF|oci-archive:PATH|containers-storage:REF"
+    echo "$ref"
+}
+
+m2_install() {
+    local ref="" tgt="" p t fat="" k s hotspot
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --target-imgref) tgt="$2"; shift ;;
+            -*) usage ;;
+            *) [ -z "$ref" ] || usage; ref="$1" ;;
+        esac
+        shift
+    done
+    need_root
+    p="$(part "$M2_DISK" 1)"
+    [ -b "$p" ] || die "no $p. Run: mios-ps5 m2-init"
+    grep -qx "PARTNAME=$ROOT_LABEL" "/sys/class/block/${p#/dev/}/uevent" 2>/dev/null ||
+        die "$p is not the partition m2-init makes. Run: mios-ps5 m2-init"
+    findmnt -rn -S "$p" >/dev/null && die "$p is mounted"
+    ref="${ref:-$(default_imgref)}"
+    imgrefs "$ref" "$tgt"
+    log "installs $SRC to $p (LABEL=$ROOT_LABEL)"
+    confirm "This erases $p."
+
+    t="$(mktemp -d)"
+    # shellcheck disable=SC2064 # expand now
+    trap "umount '$t/root' '$t/fat' 2>/dev/null; rmdir '$t/root' '$t/fat' '$t'" EXIT
+    mkdir -p "$t/root" "$t/fat"
+    mkfs.ext4 -q -F -L "$ROOT_LABEL" -O "$(cfg mkfs_ext4_features verity)" "$p"
+    mount "$p" "$t/root"
+    bootc_install "$t/root" "$ROOT_LABEL"
+
+    # Carry the hotspot connection over, so the SSD system is online at once.
+    hotspot="$(cfg hotspot_connection mios-ps5-hotspot).nmconnection"
+    if [ -f "/etc/NetworkManager/system-connections/$hotspot" ]; then
+        put "$(etc_of "$t/root")/NetworkManager/system-connections/$hotspot" 0600 \
+            < "/etc/NetworkManager/system-connections/$hotspot"
+        log "carried $hotspot over"
+    fi
+
+    # The FAT: stage-1 runs its kernel, which must see the SSD, so it is the
+    # installed image's kernel and stage-1, not whatever made the stick.
+    if findmnt -rn /boot/efi >/dev/null; then
+        fat=/boot/efi
+    else
+        [ -b "/dev/disk/by-partlabel/$FAT_PARTLABEL" ] || die "no loader partition ($FAT_PARTLABEL): is the stick in?"
+        mount "/dev/disk/by-partlabel/$FAT_PARTLABEL" "$t/fat"
+        fat="$t/fat"
+    fi
+    k="$(find "$t/root/ostree/deploy" -path '*/deploy/*/usr/lib/modules/*/vmlinuz' 2>/dev/null | head -n 1)"
+    s="$(find "$t/root/ostree/deploy" -path "*/deploy/*$STAGE1_PATH" 2>/dev/null | head -n 1)"
+    [ -n "$k" ] && [ -n "$s" ] || die "the installed image has no vmlinuz or $STAGE1_PATH: not a MiOS-PS5 image"
+    grep -qx 'CONFIG_BLK_DEV_NVME=y' "$(dirname "$k")/config" || die "the installed kernel has NVMe as a module"
+    cp "$k" "$fat/bzImage.new"
+    cp "$s" "$fat/initrd.img.new"
+    mv -f "$fat/bzImage.new" "$fat/bzImage"
+    mv -f "$fat/initrd.img.new" "$fat/initrd.img"
+    stick_cmdline > "$fat/cmdline.txt.new"
+    mv -f "$fat/cmdline.txt.new" "$fat/cmdline.txt"
+    sync
+    cat "$fat/cmdline.txt"
+    log "done. Reboot: stage-1 starts LABEL=$ROOT_LABEL, and LABEL=$RESCUE_LABEL when it is missing."
+}
+
+# ---------------------------------------------------------------- network
+
+wifi() {
+    local ssid="" pskf="" root=/ psk etc name uuid
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --root) root="$2"; shift ;;
+            -*) usage ;;
+            *) if [ -z "$ssid" ]; then ssid="$1"; elif [ -z "$pskf" ]; then pskf="$1"; else usage; fi ;;
+        esac
+        shift
+    done
+    [ -n "$ssid" ] && [ -f "$pskf" ] || usage
+    case "$ssid" in *$'\n'*|*$'\r'*) die "the SSID has a line break" ;; esac
+    psk="$(tr -d '\r\n' < "$pskf")"
+    [ "${#psk}" -ge 8 ] && [ "${#psk}" -le 64 ] || die "the passphrase in $pskf is not 8..63 characters (or 64 hex)"
+    etc="$(etc_of "$root")"
+    name="$(cfg hotspot_connection mios-ps5-hotspot)"
+    uuid="$(cat /proc/sys/kernel/random/uuid)"
+    put "$etc/NetworkManager/system-connections/$name.nmconnection" 0600 <<EOF
+[connection]
+id=$name
+uuid=$uuid
+type=wifi
+autoconnect=true
+autoconnect-priority=50
+
+[wifi]
+mode=infrastructure
+ssid=$ssid
+
+[wifi-security]
+key-mgmt=wpa-psk
+psk=$psk
+
+[ipv4]
+method=auto
+
+[ipv6]
+method=auto
+addr-gen-mode=default
+EOF
+    log "wrote $etc/NetworkManager/system-connections/$name.nmconnection"
+    if [ "$root" = / ] && command -v nmcli >/dev/null; then nmcli connection reload || true; fi
+}
+
+# Enrollment rides MiOS's own path: mios-tailscale-sync enrolls a logged-out
+# node from [tailscale].auth_key_file. This stages that file and a host
+# fragment naming it; tailnet-cleanup shreds the key once the node is up.
+tailnet() {
+    local keyf="" root=/ etc keypath
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --root) root="$2"; shift ;;
+            -*) usage ;;
+            *) [ -z "$keyf" ] || usage; keyf="$1" ;;
+        esac
+        shift
+    done
+    [ -f "$keyf" ] || usage
+    etc="$(etc_of "$root")"
+    keypath="$(cfg tailnet_key_file /etc/mios/ps5-tailnet.key)"
+    case "$keypath" in /etc/*) ;; *) die "[ps5].tailnet_key_file must be under /etc" ;; esac
+    tr -d '\r\n' < "$keyf" | put "$etc/${keypath#/etc/}" 0600
+    put "$etc/mios/mios.d/50-mios-ps5-tailnet.toml" 0644 <<EOF
+# Written by mios-ps5 tailnet; mios-ps5 tailnet-cleanup removes it once enrolled.
+[tailscale]
+auth_key_file = "$keypath"
+hostname = "$(cfg hostname mios-ps5)"
+EOF
+    put "$etc/systemd/system/mios-tailscale-sync.service.d/50-mios-ps5-tailnet.conf" 0644 <<'EOF'
+# Written by mios-ps5 tailnet: shred the one-shot auth key once enrolled.
+[Service]
+ExecStartPost=-/usr/libexec/mios/ps5/mios-ps5 tailnet-cleanup
+EOF
+    log "staged tailnet enrollment under $etc (key $keypath, 0600)"
+}
+
+tailnet_cleanup() {
+    local keypath state
+    keypath="$(cfg tailnet_key_file /etc/mios/ps5-tailnet.key)"
+    [ -e "$keypath" ] || exit 0
+    state="$(tailscale status --json 2>/dev/null |
+        python3 -c 'import json,sys; print(json.load(sys.stdin).get("BackendState",""))' 2>/dev/null || true)"
+    [ "$state" = Running ] || { log "tailnet not up yet ($state): key kept"; exit 0; }
+    shred -u "$keypath" 2>/dev/null || rm -f "$keypath"
+    rm -f /etc/mios/mios.d/50-mios-ps5-tailnet.toml \
+        /etc/systemd/system/mios-tailscale-sync.service.d/50-mios-ps5-tailnet.conf
+    [ "$(cfg tailscale_ssh true)" = true ] && tailscale set --ssh || true
+    log "enrolled; auth key shredded"
+}
+
+# ------------------------------------------------------------------- main
+
+args=()
+for a in "$@"; do
+    case "$a" in
+        -y|--yes) YES=1 ;;
+        -h|--help) usage ;;
+        *) args+=("$a") ;;
+    esac
+done
+[ "${#args[@]}" -gt 0 ] || usage
+cmd="${args[0]}"
+args=("${args[@]:1}")
+case "$cmd" in
+    make-stick) make_stick "${args[@]}" ;;
+    stage-image) stage_image "${args[@]}" ;;
+    m2-init) [ "${#args[@]}" -eq 0 ] || usage; m2_init ;;
+    m2-install) m2_install "${args[@]}" ;;
+    wifi) need_root; wifi "${args[@]}" ;;
+    tailnet) need_root; tailnet "${args[@]}" ;;
+    tailnet-cleanup) tailnet_cleanup ;;
+    image-build) need_root; image_build "${args[0]:-}" ;;
+    stage1-init) stage1_init ;;
+    stage1-build) stage1_build "${args[0]:-}" ;;
+    warm-reboot-load) warm_reboot_load ;;
+    *) usage ;;
+esac

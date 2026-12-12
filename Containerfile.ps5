@@ -1,0 +1,33 @@
+# AI-hint: MiOS-PS5 variant: layers the PS5 kernel (bootc-ready RPMs from [ps5].kernel_image), a busybox+kexec stage-1 initramfs and the stock-loader boot units over the locally built MiOS image, so the core pipeline stays untouched.
+# AI-related: Containerfile, usr/libexec/mios/ps5/mios-ps5, usr/share/mios/mios.toml, usr/share/doc/mios/ps5.md, Justfile
+# Built by `just ps5` after `just build`; every ARG comes from SSOT [ps5] there.
+# Kernel swap, stage-1 and units follow psboot-dev/images (Apache-2.0) PR #18;
+# see usr/libexec/mios/ps5/mios-ps5 for what is adapted from where.
+ARG BASE_IMAGE=localhost/mios:latest
+ARG KERNEL_IMAGE=ghcr.io/psboot-dev/ps5-kernel:7.3.3
+ARG STAGE1_BUILDER=docker.io/library/alpine:3.24
+
+FROM ${KERNEL_IMAGE} AS kernel
+
+# Stage-1: what the loader starts as initrd.img. It finds the bootc root,
+# picks its default BLS entry and kexecs it, so the FAT never changes on update.
+FROM ${STAGE1_BUILDER} AS stage1
+ARG PS5_ROOT_LABEL=mios-ps5-m2
+ARG PS5_RESCUE_LABEL=mios-ps5-rescue
+ARG PS5_STAGE1_WAIT=10
+COPY usr/libexec/mios/ps5/mios-ps5 /src/mios-ps5
+RUN apk add --no-cache bash busybox-static kexec-tools cpio zstd >/dev/null && \
+    MIOS_PS5_ROOT_LABEL="$PS5_ROOT_LABEL" MIOS_PS5_RESCUE_LABEL="$PS5_RESCUE_LABEL" \
+    MIOS_PS5_STAGE1_WAIT="$PS5_STAGE1_WAIT" bash /src/mios-ps5 stage1-build /out/stage1.img
+
+FROM ${BASE_IMAGE}
+LABEL org.opencontainers.image.title="MiOS-PS5"
+LABEL org.opencontainers.image.description="MiOS for the PlayStation 5, booted by ps5-linux-loader through a kexec stage-1"
+LABEL containers.bootc="1"
+LABEL ostree.bootable="1"
+COPY usr/libexec/mios/ps5/mios-ps5 /usr/libexec/mios/ps5/mios-ps5
+COPY --from=stage1 /out/stage1.img /usr/lib/ps5-boot/stage1.img
+RUN --mount=type=bind,from=kernel,src=/,dst=/ctx-kernel \
+    --mount=type=tmpfs,dst=/tmp \
+    /usr/libexec/mios/ps5/mios-ps5 image-build /ctx-kernel/rpm
+RUN bootc container lint
