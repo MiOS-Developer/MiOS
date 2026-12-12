@@ -4924,6 +4924,17 @@ def main() -> int:
                                                              ("ws_ping_timeout", "ws_ping_timeout_s"))
                if type(term_cfg.get(key)) is int and term_cfg[key] > 0}
 
+    # Bounded drain on stop: uvicorn otherwise waits forever for long SSE
+    # streams and terminal websockets, so every restart ran into systemd's stop
+    # timeout and ended in SIGABRT. [agent_pipe].shutdown_grace_s (default 20).
+    try:
+        grace = float((_toml_section("agent_pipe") or {}).get("shutdown_grace_s", 20))
+        if not grace > 0:
+            grace = 20.0
+    except (TypeError, ValueError):
+        grace = 20.0
+    ws_ping["timeout_graceful_shutdown"] = grace
+
     async def _serve_all():
         http_cls = _make_peercred_protocol()
         if inherited_sockets:

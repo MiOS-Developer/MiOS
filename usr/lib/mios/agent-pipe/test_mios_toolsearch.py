@@ -5,6 +5,8 @@
 import asyncio
 import json
 import math
+import os
+import tempfile
 
 import mios_toolsearch as ts
 
@@ -28,6 +30,8 @@ def _embed_stub(text, prefix=None, **_kw):
         return _QVEC.get(text, [1.0, 0.0])
     return _inner()
 
+_TMP = tempfile.mkdtemp(prefix='mios-ts-test-')
+
 def _reset(*, verb_emb=None, mcp_emb=None, catalog=None, mcp_tools=None,
            embed_one=_embed_stub):
     ts.configure(
@@ -39,6 +43,12 @@ def _reset(*, verb_emb=None, mcp_emb=None, catalog=None, mcp_tools=None,
     ts._VERB_EMBEDDINGS.update(verb_emb or {})
     ts._MCP_EMBEDDINGS.clear()
     ts._MCP_EMBEDDINGS.update(mcp_emb or {})
+    ts._MCP_EMBED_CACHE.clear()
+    ts._MCP_EMBED_CACHE_LOADED = False
+    ts._MCP_EMBED_PERSIST = os.path.join(_TMP, "mcp-embeddings.json")
+    if os.path.exists(ts._MCP_EMBED_PERSIST):
+        os.unlink(ts._MCP_EMBED_PERSIST)
+    ts._embed_cooldown_until = 0.0
 
 _CATALOG = {
     "web_search": {"tier": "core", "sig": "web_search(q)", "desc": "search the web"},
@@ -173,6 +183,41 @@ def test_embedding_prefix_hygiene():
 
     _run(ts._mcp_embed_new_tools())
     assert any(prefix == "search_document: " for _, prefix in embedded_calls), embedded_calls
+
+def test_mcp_embeds_persist_and_failures_stop_the_pass():
+    calls = []
+
+    async def _ok(text, prefix=None, **_kw):
+        calls.append(text)
+        return [1.0, 0.0]
+
+    tools = {f"mcp.srv.t{i}": {"namespace": "srv_", "tool": f"t{i}",
+                               "description": f"tool {i}"} for i in range(3)}
+    _reset(mcp_tools=tools, embed_one=_ok)
+    _run(ts._mcp_embed_new_tools())
+    assert len(calls) == 3 and len(ts._MCP_EMBEDDINGS) == 3, (calls, ts._MCP_EMBEDDINGS)
+    assert os.path.exists(ts._MCP_EMBED_PERSIST)
+
+    # A restart (empty memory, cache file kept) re-embeds nothing.
+    persisted = ts._MCP_EMBED_PERSIST
+    ts._MCP_EMBEDDINGS.clear(); ts._MCP_EMBED_CACHE.clear(); ts._MCP_EMBED_CACHE_LOADED = False
+    calls.clear()
+    _run(ts._mcp_embed_new_tools())
+    assert calls == [] and len(ts._MCP_EMBEDDINGS) == 3, calls
+    assert ts._MCP_EMBED_PERSIST == persisted
+
+    # A failing lane is tried once per pass, then the cooldown holds later probes off.
+    fails = []
+
+    async def _down(text, prefix=None, **_kw):
+        fails.append(text)
+        return None
+
+    _reset(mcp_tools=tools, embed_one=_down)
+    _run(ts._mcp_embed_new_tools())
+    _run(ts._mcp_embed_new_tools())
+    assert len(fails) == 1, fails
+    assert ts._MCP_EMBEDDINGS == {}
 
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]

@@ -3465,6 +3465,7 @@ agent_pipe.stream_keepalive_s  MIOS_AGENT_PIPE_STREAM_KEEPALIVE_S
 agent_pipe.embed_concurrency  MIOS_AGENT_PIPE_EMBED_CONCURRENCY
 agent_pipe.embed_yield_max_s  MIOS_AGENT_PIPE_EMBED_YIELD_MAX_S
 agent_pipe.embed_slow_log_s  MIOS_AGENT_PIPE_EMBED_SLOW_LOG_S
+agent_pipe.shutdown_grace_s  MIOS_AGENT_PIPE_SHUTDOWN_GRACE_S
 agent_pipe.tool_loop_limit  MIOS_AGENT_PIPE_TOOL_LOOP_LIMIT
 agent_pipe.reflexion_limit  MIOS_AGENT_PIPE_REFLEXION_LIMIT
 agent_pipe.tool_max_iters  MIOS_AGENT_PIPE_TOOL_MAX_ITERS
@@ -6034,6 +6035,8 @@ units.mios-agent-pipe.service.Service.ExecStart  MIOS_UNITS_MIOS_AGENT_PIPE_SERV
 units.mios-agent-pipe.service.Service.Restart  MIOS_UNITS_MIOS_AGENT_PIPE_SERVICE_SERVICE_RESTART
 units.mios-agent-pipe.service.Service.RestartSec  MIOS_UNITS_MIOS_AGENT_PIPE_SERVICE_SERVICE_RESTARTSEC
 units.mios-agent-pipe.service.Service.TimeoutStartSec  MIOS_UNITS_MIOS_AGENT_PIPE_SERVICE_SERVICE_TIMEOUTSTARTSEC
+units.mios-agent-pipe.service.Service.comment_stop  MIOS_UNITS_MIOS_AGENT_PIPE_SERVICE_SERVICE_COMMENT_STOP
+units.mios-agent-pipe.service.Service.TimeoutStopSec  MIOS_UNITS_MIOS_AGENT_PIPE_SERVICE_SERVICE_TIMEOUTSTOPSEC
 units.mios-agent-pipe.service.Service.NoNewPrivileges  MIOS_UNITS_MIOS_AGENT_PIPE_SERVICE_SERVICE_NONEWPRIVILEGES
 units.mios-agent-pipe.service.Service.PrivateTmp  MIOS_UNITS_MIOS_AGENT_PIPE_SERVICE_SERVICE_PRIVATETMP
 units.mios-agent-pipe.service.Service.ProtectSystem  MIOS_UNITS_MIOS_AGENT_PIPE_SERVICE_SERVICE_PROTECTSYSTEM
