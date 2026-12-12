@@ -165,16 +165,27 @@ def render_terminal_html(port: int, title: str, palette: dict | None = None, gla
     standalone = f"var(--c-page,{solid})" if glass else solid
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>{safe_title}</title>
+<link rel="manifest" href="/portal/manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="{solid}">
 <link rel="stylesheet" href="/portal/xterm.css">
 {glass}<style>
   html, body, #term {{ margin: 0; padding: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }}
   html:not(.mh-framed), html:not(.mh-framed) body {{ background: {standalone}; }}
+  html:not(.mh-framed) #term {{ box-sizing: border-box; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }}
   .xterm, .xterm .xterm-viewport, .xterm .xterm-screen {{ background-color: transparent !important; }}
+  #closed {{ position: fixed; left: 50%; bottom: calc(var(--mh-sp-9) + env(safe-area-inset-bottom)); transform: translateX(-50%);
+    display: flex; align-items: center; gap: var(--mh-sp-6); padding: var(--mh-sp-3) var(--mh-sp-3) var(--mh-sp-3) var(--mh-sp-8);
+    border-radius: var(--mh-pill); font: var(--mh-fs-md)/var(--mh-line-height) var(--mh-font-sans); }}
+  #closed[hidden] {{ display: none; }}
+  #closed button {{ min-height: var(--mh-compact); padding: 0 var(--mh-sp-8); border: 0; border-radius: var(--mh-pill); font: inherit; font-weight: 600; cursor: pointer;
+    background: color-mix(in srgb, var(--accent) var(--mh-primary-mix), var(--fg)); color: var(--bg); }}
 </style>
 </head><body>
 <div id="term"></div>
+<div id="closed" class="mios-glass" role="status" hidden><span>Disconnected</span><button type="button" id="reconnect">Reconnect</button></div>
 <script src="/portal/xterm.js"></script>
 <script src="/portal/addon-fit.js"></script>
 <script>
@@ -212,7 +223,12 @@ def render_terminal_html(port: int, title: str, palette: dict | None = None, gla
     if (cmd === "0") term.write(payload);
     else if (cmd === "1") document.title = dec.decode(payload);
   }};
-  ws.onclose = function() {{ term.write("\\r\\n[connection closed]\\r\\n"); }};
+  ws.onclose = function() {{
+    term.write("\\r\\n[connection closed]\\r\\n");
+    var bar = document.getElementById("closed"), again = document.getElementById("reconnect");
+    if (bar) bar.hidden = false;
+    if (again) again.onclick = function() {{ location.reload(); }};
+  }};
   term.onData(function(d) {{ if (ws.readyState === 1) ws.send(enc.encode("0" + d)); }});
   term.onResize(function() {{ sendResize(); }});
   window.addEventListener("resize", function() {{ fitAddon.fit(); }});

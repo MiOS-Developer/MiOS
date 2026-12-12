@@ -13,13 +13,13 @@ import { appLinks, deviceFrameHref, frameHref, joinPath, parseRoute, parseUrlTem
 import { desktopOptions, filterDelivery, ideTiles, rdpFilename } from "../../usr/lib/mios/ts/portal/desktops.ts";
 import { appGroups, buildView, hostRows, laneRows, offReason, stubView } from "../../usr/lib/mios/ts/portal/view.ts";
 import { drawer, esc, MACHINE_PAGES, renderAccounts, renderApps, renderBlockedFrame, renderChart, renderChatOff, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderIdeTiles, renderJoin, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "../../usr/lib/mios/ts/portal/render.ts";
-import { homeCss, styleOf } from "../../usr/lib/mios/ts/portal/styles.ts";
+import { homeCss, styleOf, styleVars, withVendorStyle } from "../../usr/lib/mios/ts/portal/styles.ts";
 import { aggregate, answerState, embedHref, gb, keepOf, meshCss, nextLive, renderBand, parseStats, renderLiveDesktops, renderMachineCard, renderMeshOverview, renderMeshStrip, selfStats, statsUrl, streamOf, STATS_OBJECT } from "../../usr/lib/mios/ts/portal/mesh.ts";
 import type { HostLive, MeshStats } from "../../usr/lib/mios/ts/portal/mesh.ts";
 import { glassCss } from "../../usr/lib/mios/ts/portal/styles.ts";
-import { limitsOf } from "../../usr/lib/mios/ts/portal/view.ts";
+import { limitsOf, staleStyleNotice } from "../../usr/lib/mios/ts/portal/view.ts";
 import { parseToml } from "../../usr/lib/mios/ts/portal/toml.ts";
-import { buildBundle } from "../../usr/lib/mios/ts/portal/bundle.ts";
+import { buildBundle, vendorStyle, vendorStylePrelude } from "../../usr/lib/mios/ts/portal/bundle.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "../..");
@@ -556,6 +556,8 @@ test("every device joins by the Portal's service name: join address, QR code and
   assert.deepEqual(desktopOptions(d).options.find(o => o.id === "mios:guacamole-browser")!.addresses, [], "no join name: no relative link offered");
   const html = renderDesktopOptions(opts, "ok", "");
   assert.match(html, /<ul class="mh-addrs"[\s\S]*Full-screen link[\s\S]*<details class="mh-qrbox"><summary>QR code<\/summary><svg/);
+  // Label, then one chip row of value, badge and Copy: never run together as one line of text.
+  assert.match(html, /<li><b>Full-screen link<\/b><span class="mh-addr"><code>[^<]+<\/code>(<span class="mh-badge[^"]*">tailnet only<\/span>)?<button class="mh-btn mh-copy"[^>]*>Copy<\/button><\/span>/);
 });
 
 test("a private remote desktop handoff opens the destination's Portal", () => {
@@ -989,4 +991,65 @@ test("negative: no literal sample cap is left in the page or the Overview", () =
     assert.doesNotMatch(src, /\.slice\(-\d/, f);
     assert.doesNotMatch(src, /SAMPLES_MAX/, f);
   }
+});
+
+// ---------------------------------------------------------------- stale vendor mios.toml (build-time style snapshot)
+
+/** The MIOS_VENDOR_STYLE line of a bundle, parsed. */
+function snapshotOf(bundle: string): Record<string, unknown> {
+  const line = bundle.split("\n").find((l) => l.startsWith("const MIOS_VENDOR_STYLE = "));
+  assert.ok(line, "home.js declares MIOS_VENDOR_STYLE");
+  return JSON.parse(line!.slice("const MIOS_VENDOR_STYLE = ".length, -1));
+}
+
+test("home.js carries the vendor [theme.portal_style] of mios.toml as its fallback, never a hand-kept copy", () => {
+  const home = readFileSync(join(ROOT, "usr/share/mios/portal/home.js"), "utf8");
+  assert.deepEqual(snapshotOf(home), STYLE, "the snapshot is the SSOT table");
+  assert.ok(Object.keys(STYLE!).length > 20);
+  // Negative: a snapshot that drifted from mios.toml is not the build, so the bundle check fails.
+  const drifted = home.replace(/"gap_px":\d+/, '"gap_px":999');
+  assert.notEqual(drifted, home);
+  assert.notEqual(drifted, buildBundle(ROOT), "a drifted snapshot is caught by the bundle check");
+  assert.notDeepEqual(snapshotOf(drifted), STYLE);
+  assert.throws(() => vendorStyle("[theme]\nmode = \"dark\"\n"), /no \[theme.portal_style\]/, "a build without the table refuses");
+  assert.ok(vendorStylePrelude(ROOT).endsWith(";\n"));
+  assert.ok(!buildBundle(ROOT, ["facts.ts", "qr.ts", "links.ts", "styles.ts"], "").includes("MIOS_VENDOR_STYLE ="), "only home.js gets it");
+});
+
+test("withVendorStyle: a stale boot style (empty or partial) is filled key by key; a valid boot value wins", () => {
+  const vendor = STYLE!;
+  const vars = styleVars(vendor);
+  assert.equal(styleVars(withVendorStyle({}, vendor)), vars, "an empty table: every --mh-* var with the vendor value");
+  assert.equal(styleVars(withVendorStyle(undefined, vendor)), vars);
+  const partial = Object.fromEntries(Object.entries(vendor).slice(0, 5));
+  assert.deepEqual(Object.keys(withVendorStyle(partial, vendor)), Object.keys(vendor), "missing keys filled");
+  // An overlay value the page takes still wins; one it cannot take falls back.
+  const won = withVendorStyle({ gap_px: 7 }, vendor);
+  assert.equal(won.gap_px, 7);
+  assert.equal(withVendorStyle({ gap_px: -1 }, vendor).gap_px, vendor.gap_px);
+  assert.equal(withVendorStyle({ gap_px: "x;}" }, vendor).gap_px, vendor.gap_px);
+  assert.ok(homeCss(760, undefined, withVendorStyle({}, vendor)).includes("--mh-gap:"), "the sheet has the tokens");
+  // Without a build snapshot (a module loaded on its own) nothing is invented.
+  assert.deepEqual(withVendorStyle({ gap_px: 7 }), { gap_px: 7 });
+});
+
+test("the bundle's own withVendorStyle reads MIOS_VENDOR_STYLE", () => {
+  const home = readFileSync(join(ROOT, "usr/share/mios/portal/home.js"), "utf8");
+  const probe = home.replace(/\}\)\(\);\n$/, "return withVendorStyle({});\n})();\n").replace("(function () {", "return (function () {");
+  assert.deepEqual(new Function(probe)(), STYLE, "an empty boot style gets the whole vendor table");
+});
+
+test("staleStyleNotice: names the file and the missing keys; nothing when the table is whole", () => {
+  assert.deepEqual(staleStyleNotice(undefined), []);
+  assert.deepEqual(staleStyleNotice({ file: "/usr/share/mios/mios.toml", missing: [] }), []);
+  const [n] = staleStyleNotice({ file: "/usr/share/mios/mios.toml", missing: ["gap_px", "font", "a", "b", "c", "d"] });
+  assert.equal(n.tone, "warn");
+  assert.equal(n.page, "overview");
+  assert.match(n.text, /^\/usr\/share\/mios\/mios\.toml is older than this Portal: \[theme\.portal_style\] lacks gap_px, font, a, b and 2 more\./);
+  const view = stubView({ title: "MiOS", user: "u", host: "h", nav: [], phone_max_px: 760, refresh_s: 5, style_stale: { file: "/f", missing: ["gap_px"] } });
+  assert.ok(view.notices.some((x) => x.text.startsWith("/f is older")), "the boot view shows it");
+  const built = buildView(facts(), null, undefined, STYLE, { file: "/f", missing: ["gap_px"] });
+  assert.ok(built.notices.some((x) => x.text.includes("gap_px")), "and the Overview after facts");
+  assert.ok(renderOverview(built).includes("/f is older than this Portal"));
+  assert.ok(!buildView(facts(), null, undefined, STYLE).notices.some((x) => x.text.includes("older than this Portal")));
 });

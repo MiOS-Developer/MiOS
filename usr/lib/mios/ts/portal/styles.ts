@@ -1,6 +1,6 @@
 // AI-hint: The MiOS Portal stylesheet, laid out like Cockpit: a top bar over a resizable sidebar and the page area, one column with an off-canvas drawer at or below [portal.home].phone_max_px, a compact bar on a short (landscape phone) screen, page content centred at most [theme.portal_style].content_max_px wide (ultrawide), container queries on the page, cards and Settings. Dark and light come only from the [colors] tokens agent-pipe's theme projection puts on :root (--bg, --fg, --panel, --accent, --ok, --bad, --warn, --info, --mut); every other shade is derived from them, never a literal. Every size, step, font, mix and breakpoint is a [theme.portal_style] token of the boot data (a --mh-* custom property, styleVars); corners, padding and glass opacity are the [theme.shell] tokens; every --mh-glass surface is the desktop's glass (the hyprglass preset of the boot data: frost, specular streak, bevel ring, fresnel rim, tint), drawn as the Portal chrome draws its panels (portal-autoconfig.cfg.tmpl miosPanelSheet / miosEdgeLight). glassCss is the part every Portal page shares; agent-pipe's portal_glass.glass_css is its port, kept identical by test_mios_portal_home.py.
 // AI-related: /usr/lib/mios/ts/portal/render.ts, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py (glass_css, style_tokens), /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py (_portal_theme_css), /usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py (glass_tokens), /usr/share/mios/mios.toml [colors] [theme.shell] [theme.portal_style] [portal.home] [desktop.hyprland.hyprglass]
-// AI-functions: styleVar, styleVars, styleOf, glassLook, glassSurfaces, glassCss, homeCss
+// AI-functions: styleVar, styleVars, styleOf, styleValid, withVendorStyle, glassLook, glassSurfaces, ACCESS_CSS, glassCss, homeCss
 
 import type { Glass, GlassPigment, GlassTheme, Style, StyleValue } from "./facts.ts";
 
@@ -52,6 +52,30 @@ export function styleOf(root: unknown): Style | undefined {
   const value = (v: unknown): StyleValue => (v && typeof v === "object" && typeof (v as { raw?: unknown }).raw === "string"
     ? Number((v as { raw: string }).raw.replace(/_/g, "")) : v as StyleValue);
   return Object.fromEntries(Object.entries(style).map(([k, v]) => [k, Array.isArray(v) ? v.map(value) as StyleValue : value(v)]));
+}
+
+/** The vendor [theme.portal_style] table as it was when the bundle was built: bundle.ts reads it from
+ *  usr/share/mios/mios.toml (the same SSOT) and declares it at the top of home.js, so a host whose installed mios.toml is
+ *  older than its Portal (no table, or keys missing) still has every token. Absent when a module is loaded on its own. */
+declare const MIOS_VENDOR_STYLE: Style | undefined;
+
+/** A token the page takes: a valid value, or a non-empty list of valid items. */
+export function styleValid(key: string, value: StyleValue | undefined): boolean {
+  if (value === undefined || value === null) return false;
+  if (!Array.isArray(value)) return styleVar(key, value) !== null;
+  const suffix = (STYLE_UNITS.find(([s]) => key.endsWith(s)) || [""])[0], stem = key.slice(0, key.length - suffix.length);
+  return value.length > 0 && value.every((v, i) => styleVar(stem + "_" + (i + 1) + suffix, v as StyleValue) !== null);
+}
+
+/** The boot data's tokens over the build-time vendor table, key by key: a boot value wins when the page takes it,
+ *  else the build's; a key only the boot data has is kept after them. `vendor` defaults to the build's table. */
+export function withVendorStyle(style: Style | undefined, vendor?: Style): Style {
+  const base = vendor || (typeof MIOS_VENDOR_STYLE !== "undefined" ? MIOS_VENDOR_STYLE : undefined) || {};
+  const given = style || {};
+  const out: Style = {};
+  for (const [k, v] of Object.entries(base)) out[k] = styleValid(k, given[k]) ? given[k] : v;
+  for (const [k, v] of Object.entries(given)) if (!(k in out)) out[k] = v;
+  return out;
 }
 
 /** A breakpoint token as a number (a media or container query cannot read a custom property). */
@@ -107,6 +131,18 @@ export function glassSurfaces(css: string): string[] {
   return out;
 }
 
+/** What every Portal page asks of the person's settings, after the glass: prefers-reduced-transparency drops the frost
+ *  and the see-through fill for the solid surface (--mh-solid), forced-colors gives every surface the system colours
+ *  and an outline, prefers-reduced-motion stops every transition and animation. Shared by glassCss and agent-pipe's
+ *  portal_glass.glass_css_of (ACCESS_CSS there), so the sign-in, desktop, terminal and offline pages honour them too. */
+export const ACCESS_CSS = `@media (prefers-reduced-transparency:reduce){:root{--mh-glass:var(--mh-solid);--mh-fill-tint:var(--mh-solid)}
+*,::before,::after{-webkit-backdrop-filter:none!important;backdrop-filter:none!important}}
+@media (forced-colors:active){:root{--mh-glass:Canvas;--mh-solid:Canvas;--mh-line:CanvasText;--mh-hover:Canvas}
+*,::before,::after{-webkit-backdrop-filter:none!important;backdrop-filter:none!important;box-shadow:none!important}
+.mios-glass{border-color:CanvasText}:focus-visible{outline-color:Highlight}}
+@media (prefers-reduced-motion:reduce){*,::before,::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+`;
+
 /** What every Portal page shares (the home shell, and through agent-pipe's port portal_glass.glass_css the sign-in,
  *  terminal and desktop pages and GET /portal/glass.css): the [theme.shell] corner, padding, fill and outline, every
  *  [theme.portal_style] token, the dark and light roles derived from [colors], the surfaces (--mh-glass, --mh-solid,
@@ -139,7 +175,7 @@ export function glassCss(glass?: Glass, style?: Style): string {
 --mh-dim:color-mix(in srgb,var(--c-text) var(--mh-dim-mix),var(--c-page));--mh-shadow:var(--c-shade);
 --mh-elevation:0 var(--mh-shadow-y) var(--mh-shadow-blur) var(--mh-shadow)}
 .mios-glass{background:var(--mh-glass);color:var(--c-text);border:1px solid var(--mh-line);border-radius:var(--mh-rad)}
-${desk}`;
+${desk}${ACCESS_CSS}`;
 }
 
 /** The home shell's stylesheet for a phone breakpoint, the glass tokens and the [theme.portal_style] tokens. */
@@ -278,7 +314,7 @@ padding:var(--mh-pad-top) calc(var(--mh-pad-side) + var(--mh-safe-right)) calc(v
 .mh-state:is(.off,.error){border-style:solid;border-color:color-mix(in srgb,var(--c-bad) var(--mh-down-mix),var(--mh-line))}
 .mh-card .mh-state,.mh-foot .mh-state{padding:0;border:0}
 .mh-frame>.mh-state{border:0}
-.mh-wrap{position:relative;overflow-x:auto;background:var(--mh-glass);border:1px solid var(--mh-line);border-radius:var(--mh-rad)}
+.mh-wrap{position:relative;overflow-x:auto;container:table/inline-size;background:var(--mh-glass);border:1px solid var(--mh-line);border-radius:var(--mh-rad)}
 .mh-table{width:100%;border-collapse:collapse;font-size:var(--mh-fs-md)}
 .mh-table th{text-align:left;font-weight:600;color:var(--mh-dim);font-size:var(--mh-fs-note);padding:var(--mh-sp-5) var(--mh-sp-8)}
 .mh-table td{padding:var(--mh-sp-5) var(--mh-sp-8);border-top:1px solid var(--mh-line);vertical-align:middle;font-variant-numeric:tabular-nums}
@@ -310,11 +346,14 @@ padding:var(--mh-pad-top) calc(var(--mh-pad-side) + var(--mh-safe-right)) calc(v
 .mh-option-head b{min-width:0;overflow-wrap:anywhere}
 .mh-option-head .mh-badge{flex:none;max-width:none}
 .mh-addrs{list-style:none;margin:var(--mh-sp-5) 0 0;padding:0;display:grid;gap:var(--mh-sp-3);font-size:var(--mh-fs-note)}
-.mh-addrs li{display:flex;flex-wrap:wrap;align-items:center;gap:var(--mh-sp-3) var(--mh-sp-5);min-width:0}
-.mh-addrs b{font-weight:400;color:var(--mh-dim);min-width:var(--mh-label-width);flex:none}
-.mh-addrs code{overflow-wrap:anywhere;min-width:0;flex:1 1 var(--mh-input-min);user-select:all;-webkit-user-select:all}
-.mh-addrs .mh-copy{min-height:var(--mh-compact);padding:0 var(--mh-sp-6);font-size:var(--mh-fs-note)}
-.mh-qrbox{flex-basis:100%}.mh-qrbox summary{cursor:pointer;color:var(--mh-dim)}
+.mh-addrs li{display:grid;grid-template-columns:var(--mh-label-width) minmax(0,1fr);align-items:center;gap:var(--mh-sp-3) var(--mh-sp-5);min-width:0}
+.mh-addrs b{font-weight:400;color:var(--mh-dim);min-width:0}
+.mh-addr{display:flex;flex-wrap:wrap;align-items:center;gap:var(--mh-sp-3);min-width:0}
+.mh-addr code{flex:1 1 var(--mh-input-min);min-width:0;padding:var(--mh-sp-3) var(--mh-sp-5);border:1px solid var(--mh-line);border-radius:var(--mh-rad-in);
+background:color-mix(in srgb,var(--c-page) var(--mh-solid-mix),transparent);line-height:var(--mh-line-height-tight);overflow-wrap:anywhere;user-select:all;-webkit-user-select:all}
+.mh-addr .mh-badge{flex:none}
+.mh-addrs .mh-copy{flex:none;min-height:var(--mh-compact);padding:0 var(--mh-sp-6);font-size:var(--mh-fs-note)}
+.mh-qrbox{grid-column:2;min-width:0}.mh-qrbox summary{color:var(--mh-dim)}
 .mh-qr{display:block;width:min(var(--mh-qr),var(--mh-qr-max));height:auto;margin:var(--mh-sp-3) 0;border-radius:var(--mh-sp-3)}
 .mh-qrjoin .mh-qr{width:min(var(--mh-qr-join),var(--mh-qr-max))}
 .mh-steps{display:grid;grid-template-columns:minmax(var(--mh-sp-10),max-content) 1fr;gap:var(--mh-sp-3) var(--mh-sp-6);margin:var(--mh-sp-6) 0 0;font-size:var(--mh-fs-note)}
@@ -326,8 +365,6 @@ padding:var(--mh-pad-top) calc(var(--mh-pad-side) + var(--mh-safe-right)) calc(v
 .mh-seg input{position:absolute;opacity:0;pointer-events:none}
 .mh-seg input:focus-visible+span{outline:var(--mh-focus) solid var(--c-link);outline-offset:var(--mh-focus)}
 .mh-hostcard>summary{cursor:pointer;list-style:none}
-.mh-hostcard>summary h3::after{content:"\\25BE";margin-left:auto;color:var(--mh-dim)}
-.mh-hostcard[open]>summary h3::after{content:"\\25B4"}
 .mh-frame{border:1px solid var(--mh-line);border-radius:var(--mh-rad);overflow:hidden;background:var(--mh-glass)}
 .mh-frame iframe{display:block;width:100%;height:min(var(--mh-frame),var(--mh-frame-max));border:0}
 .mh-frame.tall iframe{height:calc(var(--mh-viewport) - var(--mh-top-height) - var(--mh-frame-chrome));min-height:var(--mh-frame-min)}
@@ -444,12 +481,48 @@ background:var(--mh-solid);border:1px solid var(--mh-line);border-radius:var(--m
 .mh-savebar a{flex:1;min-width:0}
 .mh-problems{display:block;margin-bottom:var(--mh-sp-4);border-color:var(--c-bad);max-height:var(--mh-pane-max);overflow:auto}
 .mh-problems ul{margin:var(--mh-sp-2) 0 0;padding-left:var(--mh-sp-9)}
+.mh-btn.danger{background:color-mix(in srgb,var(--c-bad) var(--mh-hover-mix),transparent)}
+.mh-btn.danger:hover{border-color:var(--c-bad)}
+.mh-btn:active{background:color-mix(in srgb,var(--c-text) calc(2 * var(--mh-hover-mix)),transparent)}
+.mh-btn.primary:active{background:color-mix(in srgb,var(--accent) var(--mh-primary-hover-mix),var(--fg))}
+.mh-btn:is(:disabled,[aria-disabled=true]){opacity:var(--mh-off-opacity);cursor:not-allowed;border-color:var(--mh-line)}
+:where(.mh-main,.mh-drop) select:not([multiple],[size]){-webkit-appearance:none;appearance:none;cursor:pointer;padding-right:calc(var(--mh-sp-10) + var(--mh-sp-5));
+background-image:linear-gradient(45deg,transparent 50%,var(--mh-dim) 50%),linear-gradient(135deg,var(--mh-dim) 50%,transparent 50%);
+background-size:var(--mh-sp-3) var(--mh-sp-3);background-repeat:no-repeat;background-position:calc(100% - var(--mh-sp-10)) 50%,calc(100% - var(--mh-sp-10) + var(--mh-sp-3)) 50%}
+:where(.mh-main,.mh-filter) :is(input:not([type=checkbox],[type=radio],[type=color],[type=range]),select,textarea):is(:hover,:focus){border-color:var(--c-link)}
+:where(.mh-main) details:not(.mh-menu,.mh-hostcard,.mh-set-nav details)>summary{list-style:none;display:flex;align-items:center;gap:var(--mh-sp-5);cursor:pointer;width:max-content;max-width:100%;border-radius:var(--mh-rad-in)}
+:where(.mh-main) details>summary::-webkit-details-marker{display:none}
+:where(.mh-main) details:not(.mh-menu,.mh-hostcard,.mh-set-nav details)>summary::before,.mh-hostcard>summary h3::after{content:"";flex:none;width:var(--mh-sp-3);height:var(--mh-sp-3);
+border-right:var(--mh-focus) solid currentColor;border-bottom:var(--mh-focus) solid currentColor;transform:rotate(-45deg);opacity:var(--mh-off-opacity)}
+:where(.mh-main) details[open]:not(.mh-menu,.mh-hostcard,.mh-set-nav details)>summary::before{transform:rotate(45deg)}
+.mh-row>summary{width:100%}
+.mh-hostcard>summary h3::after{margin-left:auto;transform:translateY(calc(-1 * var(--mh-sp-1))) rotate(45deg)}
+.mh-hostcard[open]>summary h3::after{transform:translateY(var(--mh-sp-1)) rotate(-135deg)}
+.mh-offline{position:fixed;left:50%;top:calc(var(--mh-top-height) + var(--mh-safe-top) + var(--mh-sp-4));transform:translateX(-50%);z-index:85;display:flex;align-items:center;gap:var(--mh-sp-4);
+max-width:calc(100vw - 2 * var(--mh-sp-7));padding:var(--mh-sp-3) var(--mh-sp-8);border-radius:var(--mh-pill);border:1px solid color-mix(in srgb,var(--c-warn) var(--mh-down-mix),var(--mh-line));
+background:var(--mh-solid);box-shadow:var(--mh-elevation);font-size:var(--mh-fs-md)}
+.mh-offline::before{content:"";flex:none;width:var(--mh-dot);height:var(--mh-dot);border-radius:50%;background:var(--c-warn)}
+@media (display-mode:window-controls-overlay){.mh-top{-webkit-app-region:drag;app-region:drag;min-height:max(var(--mh-top-height),env(titlebar-area-height,0px));
+padding-left:max(calc(var(--mh-sp-4) + var(--mh-safe-left)),env(titlebar-area-x,0px));padding-right:max(calc(var(--mh-sp-6) + var(--mh-safe-right)),calc(100vw - env(titlebar-area-x,0px) - env(titlebar-area-width,100vw)))}
+.mh-top :is(a,button,summary,input,select,details,.mh-drop){-webkit-app-region:no-drag;app-region:no-drag}}
 ${split === undefined ? "" : `@container (min-width:${split}px){.mh-field:not(.wide){grid-template-columns:minmax(0,1fr) minmax(0,var(--mh-field-width));align-items:start}}\n`}${wide === undefined ? "" : `@container (min-width:${wide}px){.mh-set-grid{grid-template-columns:var(--mh-settings-nav) minmax(0,var(--mh-settings-body))}
 .mh-set-top{grid-column:2;margin-bottom:var(--mh-sp-8)}
 .mh-set-nav{grid-row:1/span 3;grid-column:1;margin:0;position:sticky;top:0}
 .mh-set-nav>ul{display:block}
 .mh-set-nav>details{display:none}
-.mh-set-body,.mh-set-foot{grid-column:2}}\n`}${narrow === undefined ? "" : `@container card (max-width:${narrow}px){.mh-kv{flex-direction:column;gap:0}.mh-kv b{min-width:0}}\n`}${glass}@media (prefers-reduced-motion:no-preference){.mh-toast{transition:opacity var(--mh-motion)}.mh-side{transition:transform var(--mh-motion) ease}}
+.mh-set-body,.mh-set-foot{grid-column:2}}\n`}${split === undefined ? "" : `@container table (max-width:${split}px){
+.mh-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.mh-table :is(tbody,tr,td){display:block}
+.mh-table tr{padding:var(--mh-sp-5) var(--mh-sp-7);border-top:1px solid var(--mh-line)}
+.mh-table tr:first-child{border-top:0}
+.mh-table td{padding:var(--mh-sp-1) 0;border:0}
+.mh-table td:first-child{font-weight:600}
+.mh-table td:empty{display:none}
+.mh-table td+td:not(:empty){display:flex;align-items:center;gap:0 var(--mh-sp-5);min-width:0;overflow-wrap:anywhere}
+.mh-table td+td::before{content:attr(data-label);color:var(--mh-dim);flex:0 0 var(--mh-label-width)}}
+`}${narrow === undefined ? "" : `@container card (max-width:${narrow}px){.mh-kv{flex-direction:column;gap:0}.mh-kv b{min-width:0}.mh-addrs li{grid-template-columns:minmax(0,1fr)}.mh-addr code{flex-basis:100%}.mh-qrbox{grid-column:1}}\n`}${glass}@media (prefers-reduced-motion:no-preference){.mh-toast{transition:opacity var(--mh-motion)}.mh-side{transition:transform var(--mh-motion) ease}
+.mh-btn,.mh-nav-link,.mh-seg :is(button,span),.mh-drop>a,.mh-drop>button,:where(.mh-main) :is(input,select,textarea){transition:background-color var(--mh-motion),border-color var(--mh-motion),color var(--mh-motion)}
+:where(.mh-main) summary::before,.mh-hostcard>summary h3::after{transition:transform var(--mh-motion) ease}}
 ${short === undefined ? "" : `@media (max-height:${short}px) and (orientation:landscape){
 :root{--mh-top-height:var(--mh-top-compact)}
 .mh-main{--mh-pad-top:var(--mh-sp-4);--mh-pad-bottom:var(--mh-sp-8)}
@@ -473,13 +546,6 @@ transform:translateX(-100%);visibility:hidden;background:var(--mh-solid);box-sha
 .mh-nav-link,.mh-btn,.mh-drop>a,.mh-drop>button,.mh-pin,.mh-seg :is(button,span){min-height:var(--mh-touch)}
 .mh-home{padding-top:var(--mh-home-top-short);gap:var(--mh-sp-7)}
 .mh-ask-row .mh-btn{padding:0 var(--mh-sp-9)}
-.mh-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-.mh-table :is(tr,td){display:block}
-.mh-table tr{padding:var(--mh-sp-5) var(--mh-sp-7);border-top:1px solid var(--mh-line)}
-.mh-table td{padding:var(--mh-sp-1) 0;border:0}
-.mh-table td:empty{display:none}
-.mh-table td+td:not(:empty){display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--mh-sp-5)}
-.mh-table td+td::before{content:attr(data-label);color:var(--mh-dim);min-width:var(--mh-label-width)}
 }
 `;
 }

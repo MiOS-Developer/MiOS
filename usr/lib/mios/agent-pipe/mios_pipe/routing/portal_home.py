@@ -277,11 +277,13 @@ def glass_tokens(merged: Json) -> Json:
 
 def boot_payload(home: Json, user: str, host: str, merged: Optional[Json] = None) -> Json:
     """What the shell renders before the first facts: title, user, host, navigation, pins, breakpoint, cadence, theme,
-    glass and the [theme.portal_style] tokens (portal_glass.style_tokens)."""
+    glass and the [theme.portal_style] tokens (portal_glass.style_tokens); style_stale ({file, missing}) when the installed
+    vendor mios.toml lacks keys the Portal was built with (portal_glass.style_health: the Overview names them)."""
     return {"title": home["title"], "user": user, "host": host, "nav": home["nav"], "pins": home["pins"],
             "phone_max_px": home["phone_max_px"], "refresh_s": home["refresh_s"],
             "mode": _text(_table(merged or {}, "theme").get("mode"), 8), "glass": glass_tokens(merged or {}),
-            "style": portal_glass.style_tokens(merged or {})}
+            "style": portal_glass.style_tokens(merged or {}),
+            **({"style_stale": stale} if (stale := portal_glass.style_health()) else {})}
 
 
 def plain_list(services: list[Json]) -> str:
@@ -302,7 +304,9 @@ def shell_html(theme_css: str, theme_color: str, boot: Json, plain: str = "") ->
             '<meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes">'
             '<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">'
             f'<meta name="apple-mobile-web-app-title" content="{title}">'
-            '<link rel="icon" href="/portal/icon.svg"><link rel="apple-touch-icon" href="/portal/icon-192.png">'
+            '<meta name="color-scheme" content="dark light">'
+            '<link rel="icon" href="/portal/icon.svg" type="image/svg+xml"><link rel="icon" type="image/png" sizes="192x192" href="/portal/icon-192.png">'
+            '<link rel="apple-touch-icon" sizes="192x192" href="/portal/icon-192.png">'
             + theme_css + '</head><body><div id="mh-root"><noscript>' + plain + '</noscript></div>'
             f'<script type="application/json" id="mh-boot">{data}</script>'
             '<script src="/portal/home.js" defer></script></body></html>')
