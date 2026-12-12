@@ -494,7 +494,9 @@ class TestPortalHome(unittest.TestCase):
         for rule in ("#state{", "#bar a,#bar button{"):
             body = own.split(rule, 1)[1].split("}", 1)[0]
             self.assertIn("backdrop-filter:var(--mh-g-filter)", body, rule)
-            self.assertIn("background:var(--mh-glass)", body, rule)
+            # Over a remote desktop the glass is laid on the opaque menu tint so it reads over a white page too.
+            self.assertIn("background:var(--mios-glass-solid)", body, rule)
+        self.assertIn("--mios-glass-solid:var(--mh-g-spec),linear-gradient(var(--mh-g-tint),var(--mh-g-tint)),var(--mh-solid)}", own)
         self.assertEqual(self._literals(own), [], "the desktop page's own sizes are the SSOT tokens")
         self.assertNotRegex(own, r"blur\(\d|#f55", "no invented frost or colour")
         term = render_terminal_html(8310, "Terminal", {"bg": "#101010"}, head, portal_glass.style_tokens(merged)["terminal_font_px"])

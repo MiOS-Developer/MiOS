@@ -409,6 +409,15 @@ class TestPhoneBrowser(unittest.TestCase):
             with open(os.path.join(cls.dir, how + "-embed.html"), "w") as f:
                 f.write(portal_app.desktop_html("/guac.html#/client/x?how=" + how, cfg, {"bg": "#000000"}, "MiOS desktop",
                                                 True, embed=True, open_href="/portal/desktop?c=abc"))
+        # The vendor look and a top-centre toolbar, for the wide-screen layout.
+        from mios_pipe.routing import portal_glass
+        import mios_toml
+        vendor = mios_toml.load_vendor()
+        wide = {**portal_app.app_config(vendor), "first_frame_s": 2, "toolbar": "top-center"}
+        with open(os.path.join(cls.dir, "wide.html"), "w") as f:
+            f.write(portal_app.desktop_html("/guac.html#/client/x?how=draw", wide, mios_toml.colors(vendor), "MiOS desktop",
+                                            True, portal_glass.glass_head(vendor)))
+        cls.wide_cfg = wide
         with open(os.path.join(cls.dir, "tile.html"), "w") as f:
             f.write('<!DOCTYPE html><body style="margin:0"><iframe id="t" src="/draw-embed.html" style="width:390px;height:220px;border:0">'
                     '</iframe><script>window.msgs=[];addEventListener("message",function(e){msgs.push(e.data);});</script></body>')
@@ -497,6 +506,68 @@ class TestPhoneBrowser(unittest.TestCase):
             page.tap(".mios-osk button[data-k=Hide]")
             self.assertFalse(page.is_visible(".mios-osk"))
             self.assertFalse(page.evaluate("document.body.classList.contains('osk-docked')"))
+        finally:
+            ctx.close()
+
+    def _wide(self, viewport, **device):
+        ctx = self.browser.new_context(viewport=viewport, **device)
+        page = ctx.new_page()
+        page.goto(f"http://127.0.0.1:{self.httpd.server_address[1]}/wide.html")
+        page.wait_for_function("document.body.dataset.stage==='ok'", timeout=5000)
+        return ctx, page
+
+    def test_positive_a_wide_screen_shows_every_button_centres_the_bar_and_floats_a_kept_keyboard(self):
+        ctx, page = self._wide({"width": 1440, "height": 900})
+        try:
+            self.assertTrue(page.evaluate("document.body.hasAttribute('data-wide')"))
+            self.assertFalse(page.is_visible("#morebtn"))
+            self.assertTrue(page.is_visible("#filesbtn"), "the rarer buttons sit in the bar")
+            look = "e=>{var c=getComputedStyle(e);return [c.backgroundImage,c.boxShadow,c.backdropFilter]}"
+            self.assertEqual(page.eval_on_selector("#filesbtn", look), page.eval_on_selector("#keys", look),
+                             "an unfolded More button wears the bar's glass, not the menu's row")
+            left, right = page.eval_on_selector("#bar", "e=>{var r=e.getBoundingClientRect();return [r.left,r.right]}")
+            self.assertAlmostEqual((left + right) / 2, 720, delta=2, msg="[portal.app].toolbar = top-center")
+            page.click("#keys")
+            page.click("#oskbtn")
+            self.assertEqual(page.get_attribute(".mios-osk", "data-float"), "true")
+            self.assertFalse(page.evaluate("document.body.classList.contains('osk-docked')"))
+            box = page.eval_on_selector(".mios-osk", "e=>{var r=e.getBoundingClientRect();return [r.width,r.height]}")
+            self.assertAlmostEqual(box[0], self.wide_cfg["osk"]["px"][0], delta=1, msg="[portal.app].osk_px default")
+            self.assertAlmostEqual(box[1], 900 * self.wide_cfg["osk"]["dvh"][0] / 100, delta=1, msg="[portal.app].osk_dvh default")
+            g = page.eval_on_selector(".mios-osk-grip", "e=>{var r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]}")
+            page.mouse.move(*g)
+            page.mouse.down()
+            page.mouse.move(g[0], g[1] - 90, steps=4)
+            page.mouse.up()
+            grown = page.eval_on_selector(".mios-osk", "e=>e.getBoundingClientRect().height")
+            self.assertAlmostEqual(grown, box[1] + 90, delta=2, msg="the grip resizes the keyboard")
+            self.assertIsNotNone(page.evaluate("localStorage.getItem('mios.osk.h')"))
+            page.reload()
+            page.wait_for_function("document.body.dataset.stage==='ok'", timeout=5000)
+            page.click("#keys")
+            page.click("#oskbtn")
+            kept = page.eval_on_selector(".mios-osk", "e=>e.getBoundingClientRect().height")
+            self.assertAlmostEqual(kept, grown, delta=2, msg="the height is kept on this device")
+        finally:
+            ctx.close()
+
+    def test_negative_a_phone_folds_the_rarer_buttons_and_docks_the_keyboard(self):
+        ctx, page = self._wide({"width": 390, "height": 844}, has_touch=True, is_mobile=True, device_scale_factor=3)
+        try:
+            self.assertFalse(page.evaluate("document.body.hasAttribute('data-wide')"))
+            self.assertTrue(page.is_visible("#morebtn"))
+            self.assertFalse(page.is_visible("#filesbtn"), "folded into More")
+            left = page.eval_on_selector("#bar", "e=>e.getBoundingClientRect().left")
+            self.assertLess(left, 40, "top-center applies only to a wide screen")
+            page.tap("#morebtn")
+            self.assertTrue(page.is_visible("#filesbtn"))
+            page.tap("#keys")
+            page.tap("#oskbtn")
+            self.assertEqual(page.get_attribute(".mios-osk", "data-float"), "false")
+            width = page.eval_on_selector(".mios-osk", "e=>e.getBoundingClientRect().width")
+            self.assertAlmostEqual(width, 390, delta=1, msg="docked full width")
+            self.assertEqual(page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--mh-device-px').trim()"),
+                             str(1 / 3) + "px", "the frost is in device pixels")
         finally:
             ctx.close()
 
@@ -640,8 +711,12 @@ class TestStreamPage(unittest.TestCase):
         self.assertIn(head, page)
         for rule in ("#bar a,#bar button{", ".menu{", "#state{"):
             body = page.split(rule, 1)[1].split("}", 1)[0]
-            self.assertIn("background:var(--mh-glass)", body, rule)
+            # The Portal glass over the opaque menu tint: readable over a white remote page too.
+            self.assertRegex(body, r"background:var\(--mios-glass-solid\)", rule)
             self.assertIn("backdrop-filter:var(--mh-g-filter)", body, rule)
+        self.assertIn("--mios-glass-solid:var(--mh-g-spec),linear-gradient(var(--mh-g-tint),var(--mh-g-tint)),var(--mh-solid)}", page)
+        self.assertIn("background:var(--mh-g-spec),linear-gradient(var(--mh-g-tint),var(--mh-g-tint)),var(--mh-solid);",
+                      portal_app._OSK_CSS.split(".mios-osk{", 1)[1].split("}", 1)[0])
         for rule in (".mios-osk{", ".mios-osk button{"):
             self.assertIn("var(--mh-g-edge)", portal_app._OSK_CSS.split(rule, 1)[1].split("}", 1)[0], rule)
         changed = copy.deepcopy(merged)
@@ -653,6 +728,50 @@ class TestStreamPage(unittest.TestCase):
         changed["theme"]["portal_style"]["fold_opacity_pct"] = 50
         self.assertIn("--mh-fold-opacity:50%;", portal_glass.glass_head(changed))
 
+    def _undefined(self, page: str, head: str) -> set:
+        """--* variables the page reads that neither the shared glass head defines nor the page itself sets (its script, or
+        its own --mios-* compositions of the shared variables)."""
+        # The page CSS is shared by the full page and the tile; the controls' script sets the docked keyboard's height.
+        sets = re.findall(r"setProperty\(\"(--[\w-]+)\"", page + portal_app._CONTROLS_JS)
+        own = re.findall(r"(--mios-[\w-]+)\s*:", page)  # the page's own composed surfaces
+        defined = set(re.findall(r"(--[\w-]+)\s*:", head)) | set(sets) | set(own)
+        return set(re.findall(r"var\((--[\w-]+)", page + portal_app._OSK_CSS)) - defined
+
+    def test_positive_every_variable_the_pages_read_is_defined(self):
+        from mios_pipe.routing import portal_glass
+        merged = self._vendor()
+        head = portal_glass.glass_head(merged)
+        cfg = portal_app.app_config(merged)
+        for embed in (False, True):
+            page = portal_app.desktop_html("/x", cfg, {}, "d", glass=head, embed=embed)
+            self.assertEqual(self._undefined(page, head), set(), embed)
+            # The frost is scaled to device pixels like the Portal home's (app.ts sets the same variable).
+            self.assertIn('setProperty("--mh-device-px",1/dpr+"px")', page)
+        picker = portal_app.picker_html([("a", "/portal/desktop?c=a")], "/g/", {}, "t", head)
+        self.assertEqual(self._undefined(picker, head), set())
+        own = picker.split("<style>", 2)[-1].split("</style>", 1)[0]
+        self.assertEqual(_literals(own), [], "the picker has no literal size or colour")
+
+    def test_negative_an_undefined_variable_or_a_picker_literal_is_found(self):
+        from mios_pipe.routing import portal_glass
+        head = portal_glass.glass_head(self._vendor())
+        page = portal_app.desktop_html("/x", portal_app.app_config({}), {}, "d", glass=head)
+        unscaled = page.replace('document.documentElement.style.setProperty("--mh-device-px",1/dpr+"px");', "")
+        self.assertNotEqual(unscaled, page)
+        self.assertEqual(self._undefined(unscaled, head), {"--mh-device-px"})
+        self.assertEqual(self._undefined(page.replace("var(--mh-g-edge)", "var(--mh-g-edg)", 1), head), {"--mh-g-edg"})
+        picker = portal_app.picker_html([], "", {}, "t", head)
+        own = picker.split("<style>", 2)[-1].split("</style>", 1)[0]
+        self.assertNotEqual(_literals(own.replace("var(--c-text)", "var(--c-text,#fff)")), [])
+
+    def test_the_pages_take_the_ssot_theme(self):
+        cfg = portal_app.app_config({})
+        for theme, want in (("light", "light"), ("dark", "dark"), ("", "dark"), ('x"><script>', "dark")):
+            for page in (portal_app.desktop_html("/x", cfg, {}, "d", theme=theme),
+                         portal_app.desktop_html("/x", cfg, {}, "d", theme=theme, embed=True),
+                         portal_app.picker_html([], "", {}, "t", theme=theme)):
+                self.assertIn(f'<html lang="en" data-theme="{want}">', page, theme)
+
     def test_negative_embed_has_no_controls_and_the_full_page_has_them(self):
         cfg = portal_app.app_config({})
         full = portal_app.desktop_html("/x", cfg, {}, "d")
@@ -662,6 +781,8 @@ class TestStreamPage(unittest.TestCase):
             self.assertNotIn(part, tile, part)
         self.assertIn("<body data-embed>", tile)
         self.assertIn("view.inert=true", tile)
+        self.assertIn("},location.origin);", tile, "the open message goes to this origin only")
+        self.assertNotIn('"*"', tile)
         self.assertNotIn("view.inert=true", full)
         self.assertIn('"open": "/portal/desktop?c=abc"', tile)
         self.assertIn('"open": ""', portal_app.desktop_html("/x", cfg, {}, "d", embed=True, open_href="https://evil/"))
