@@ -134,6 +134,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-log-archiver.timer` | `usr/lib/systemd/system` | Hourly MiOS Journal Log Parquet Compaction Timer |
 | `mios-log-streamer.service` | `usr/lib/systemd/system` | MiOS Unified Journald Log Aggregation & pgvector Vector Streamer |
 | `mios-login-db.container` | `usr/share/containers/systemd` | MiOS' login database, shared by all machines |
+| `mios-login-vote.container` | `usr/share/containers/systemd` | MiOS' vote of the login database (etcd), on three machines |
 | `mios-luks-enroll.service` | `usr/lib/systemd/system` | Enroll LUKS keys automatically using TPM2 |
 | `mios-luks-rotate.service` | `usr/lib/systemd/system` | MiOS LUKS2 Drive Encryption Key Rotation Service |
 | `mios-luks-rotate.timer` | `usr/lib/systemd/system` | Monthly Automated LUKS2 Disk Encryption Key Rotation Timer |
@@ -163,6 +164,8 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-people.timer` | `usr/lib/systemd/system` | MiOS' people from mios.toml schedule |
 | `mios-pgvector-backup.service` | `usr/lib/systemd/system` | MiOS' daily pg_dump backup of the unified agent-plane datastore (pgvector) |
 | `mios-pgvector-backup.timer` | `usr/lib/systemd/system` | MiOS' daily pgvector datastore backup schedule |
+| `mios-pgvector-copy.service` | `usr/lib/systemd/system` | MiOS' copy of this machine's database dump in the shared login database |
+| `mios-pgvector-copy.timer` | `usr/lib/systemd/system` | MiOS' daily copy of this machine's database dump in the shared login database |
 | `mios-pgvector-major-upgrade.service` | `usr/lib/systemd/system` | MiOS' pgvector PostgreSQL-major migration guard |
 | `mios-pgvector-optimize.service` | `usr/lib/systemd/system` | MiOS pgvector Database Optimization Service |
 | `mios-pgvector-optimize.timer` | `usr/lib/systemd/system` | Weekly Automated pgvector Index & Table Maintenance Timer |
@@ -284,5 +287,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (276 unit(s)) -->
+<!-- derived from tracked unit files (279 unit(s)) -->
 <!-- /MIOS-GEN:units -->

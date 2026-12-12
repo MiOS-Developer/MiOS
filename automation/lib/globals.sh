@@ -658,6 +658,7 @@ _mios_input MIOS_PATHS_BLADE_ENV MIOS_BLADE_ENV || { return 1 2>/dev/null || exi
 : "${MIOS_BLADE_REQUIRES_MIOS_LLM_LIGHT:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_LLM_WORKER_:=gpu-serving,service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_LOGIN_DB:=service-plane}"
+: "${MIOS_BLADE_REQUIRES_MIOS_LOGIN_VOTE:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_LOG_ARCHIVER:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_LOG_STREAMER:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_MCP:=service-plane}"
@@ -835,7 +836,7 @@ _mios_input MIOS_PORTS_OPEN_WEBUI MIOS_PORT_OPEN_WEBUI MIOS_OPEN_WEBUI_PORT || {
 : "${MIOS_BUILD_BAKE_CACHE_UNITS_QUICKSHELL_RPMS_FROM:=packages.quickshell-build.pkgs}"
 : "${MIOS_BUILD_BAKE_CACHE_UNITS_QUICKSHELL_SCRIPT:=automation/66-bake-quickshell.sh}"
 : "${MIOS_BUILD_BAKE_CACHE_UNITS_QUICKSHELL_SSOT:=build.bake_refs.quickshell}"
-: "${MIOS_BUILD_BAKE_CORE:=docker.io/library/registry:3.1.2,localhost/mios-sys,localhost/mios-cuda,localhost/mios-piper:latest,localhost/mios-crawl4ai-slim:latest,localhost/mios-firecrawl:v1.0.0,localhost/mios-ide:latest,localhost/mios-coderun-sandbox:latest,code.forgejo.org/forgejo/runner:latest,localhost/mios-forge:latest,docker.io/adguard/adguardhome:latest,docker.io/headscale/headscale:latest,docker.io/guacamole/guacamole:latest,docker.io/guacamole/guacd:latest,docker.io/jaegertracing/all-in-one:latest,localhost/mios-sunshine:latest,docker.io/pgvector/pgvector:pg18,docker.io/rancher/k3s:latest,docker.io/searxng/searxng:latest,docker.io/valkey/valkey:latest,ghcr.io/ggml-org/whisper.cpp:main,ghcr.io/mostlygeek/llama-swap:cpu,ghcr.io/mostlygeek/llama-swap:cuda,ghcr.io/mostlygeek/llama-swap:vulkan,localhost/mios-node:latest,localhost/mios-llamacpp-native:latest,ghcr.io/mios-dev/mios-micro:latest,ghcr.io/open-webui/open-webui:main,quay.io/centos-bootc/bootc-image-builder:latest,quay.io/ceph/ceph:v21,quay.io/cilium/tetragon:v1.8.0,quay.io/poseidon/matchbox:latest}"
+: "${MIOS_BUILD_BAKE_CORE:=docker.io/library/registry:3.1.2,localhost/mios-sys,localhost/mios-cuda,localhost/mios-piper:latest,localhost/mios-crawl4ai-slim:latest,localhost/mios-firecrawl:v1.0.0,localhost/mios-ide:latest,localhost/mios-coderun-sandbox:latest,code.forgejo.org/forgejo/runner:latest,localhost/mios-forge:latest,docker.io/adguard/adguardhome:latest,docker.io/headscale/headscale:latest,docker.io/guacamole/guacamole:latest,docker.io/guacamole/guacd:latest,docker.io/jaegertracing/all-in-one:latest,localhost/mios-sunshine:latest,localhost/mios-login-db:latest,docker.io/pgvector/pgvector:pg18,gcr.io/etcd-development/etcd:v3.6.17,docker.io/rancher/k3s:latest,docker.io/searxng/searxng:latest,docker.io/valkey/valkey:latest,ghcr.io/ggml-org/whisper.cpp:main,ghcr.io/mostlygeek/llama-swap:cpu,ghcr.io/mostlygeek/llama-swap:cuda,ghcr.io/mostlygeek/llama-swap:vulkan,localhost/mios-node:latest,localhost/mios-llamacpp-native:latest,ghcr.io/mios-dev/mios-micro:latest,ghcr.io/open-webui/open-webui:main,quay.io/centos-bootc/bootc-image-builder:latest,quay.io/ceph/ceph:v21,quay.io/cilium/tetragon:v1.8.0,quay.io/poseidon/matchbox:latest}"
 : "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_CODERUN_SANDBOX:=Built on the host by mios-ai-firstboot, in the store of the account that runs the sandboxes}"
 : "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_CRAWL4AI:=Webtools heavy crawl runtime deferred from Day-0 bake}"
 : "${MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_FIRECRAWL:=Webtools heavy crawl runtime deferred from Day-0 bake}"
@@ -847,7 +848,7 @@ _mios_input MIOS_PORTS_OPEN_WEBUI MIOS_PORT_OPEN_WEBUI MIOS_OPEN_WEBUI_PORT || {
 : "${MIOS_BUILD_BAKE_GROUPS:=sys,cuda,heavy,extra}"
 : "${MIOS_BUILD_BAKE_GROUP_MEMBERS_CUDA:=cuda}"
 : "${MIOS_BUILD_BAKE_GROUP_MEMBERS_HEAVY:=open-webui,ceph}"
-: "${MIOS_BUILD_BAKE_GROUP_MEMBERS_SYS:=sys,piper,sunshine,mios-node,mios-forge,mios-llamacpp-native}"
+: "${MIOS_BUILD_BAKE_GROUP_MEMBERS_SYS:=sys,piper,sunshine,mios-node,mios-forge,mios-llamacpp-native,mios-login-db}"
 : "${MIOS_BUILD_BAKE_REFS_HYPRLAND:=main}"
 : "${MIOS_BUILD_BAKE_REFS_LOOKINGGLASS:=latest}"
 : "${MIOS_BUILD_BAKE_REFS_QUICKSHELL:=latest}"
@@ -2953,6 +2954,8 @@ is *also* a local, self-hosted, agentic AI operating system.
 : "${MIOS_ENHANCED_SESSION_ENABLED:=true}"
 : "${MIOS_ENHANCED_SESSION_PORT:=13389}"
 : "${MIOS_ENHANCED_SESSION_RESOLUTION:=auto}"
+: "${MIOS_ETCD_IMAGE:=gcr.io/etcd-development/etcd:v3.6.17}"
+: "${MIOS_ETCD_VERSION:=v3.6.17}"
 _mios_input MIOS_PATHS_ETC_DIR MIOS_ETC_DIR || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PATHS_ETC_DIR:=/etc/mios}"
 [ -n "${MIOS_ETC_DIR+x}" ] || MIOS_ETC_DIR="${MIOS_PATHS_ETC_DIR:-}"
@@ -4354,7 +4357,7 @@ _mios_input MIOS_ROUTING_LAUNCH_TARGET_TRAIL_PHRASES MIOS_LAUNCH_TARGET_TRAIL_PH
 : "${MIOS_LEGIBILITY_MAX_SHELL_LINES:=62131}"
 : "${MIOS_LEGIBILITY_MAX_TOOLING_PYTHON_LINES:=103348}"
 : "${MIOS_LEGIBILITY_MAX_TRACKED_FILES:=4583}"
-: "${MIOS_LEGIBILITY_MAX_TRACKED_MB:=447}"
+: "${MIOS_LEGIBILITY_MAX_TRACKED_MB:=449}"
 : "${MIOS_LEGIBILITY_PYTHON_AI_PLANE_PREFIXES:=usr/lib/mios/agent-pipe/,usr/lib/mios/agents/}"
 : "${MIOS_LEGIBILITY_TRACKED_MB_HEADROOM:=1}"
 _mios_input MIOS_PATHS_LIBEXEC_DIR MIOS_LIBEXEC_DIR || { return 1 2>/dev/null || exit 1; }
@@ -4609,9 +4612,20 @@ _mios_input MIOS_ROUTING_LOCATION_SENSITIVE_PHRASES MIOS_LOCATION_SENSITIVE_PHRA
 : "${MIOS_LOGGING_PIPELINE_MIN_PRIORITY:=3}"
 : "${MIOS_LOGGING_PIPELINE_STREAMER_SERVICE:=mios-log-streamer.service}"
 : "${MIOS_LOGGING_PIPELINE_TARGET_TABLE:=system_logs}"
+_mios_input MIOS_PORTS_LOGIN_DB_API MIOS_PORT_LOGIN_DB_API MIOS_LOGIN_DB_API_PORT || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_PORTS_LOGIN_DB_API:=8660}"
+[ -n "${MIOS_LOGIN_DB_API_PORT+x}" ] || MIOS_LOGIN_DB_API_PORT="${MIOS_PORTS_LOGIN_DB_API:-}"
+: "${MIOS_LOGIN_DB_IMAGE:=localhost/mios-login-db:latest}"
 _mios_input MIOS_PORTS_LOGIN_DB MIOS_PORT_LOGIN_DB MIOS_LOGIN_DB_PORT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PORTS_LOGIN_DB:=8610}"
 [ -n "${MIOS_LOGIN_DB_PORT+x}" ] || MIOS_LOGIN_DB_PORT="${MIOS_PORTS_LOGIN_DB:-}"
+: "${MIOS_LOGIN_DB_VERSION:=latest}"
+_mios_input MIOS_PORTS_LOGIN_DB_VOTE_PEER MIOS_PORT_LOGIN_DB_VOTE_PEER MIOS_LOGIN_DB_VOTE_PEER_PORT || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_PORTS_LOGIN_DB_VOTE_PEER:=8680}"
+[ -n "${MIOS_LOGIN_DB_VOTE_PEER_PORT+x}" ] || MIOS_LOGIN_DB_VOTE_PEER_PORT="${MIOS_PORTS_LOGIN_DB_VOTE_PEER:-}"
+_mios_input MIOS_PORTS_LOGIN_DB_VOTE MIOS_PORT_LOGIN_DB_VOTE MIOS_LOGIN_DB_VOTE_PORT || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_PORTS_LOGIN_DB_VOTE:=8670}"
+[ -n "${MIOS_LOGIN_DB_VOTE_PORT+x}" ] || MIOS_LOGIN_DB_VOTE_PORT="${MIOS_PORTS_LOGIN_DB_VOTE:-}"
 : "${MIOS_LSFS_EMBED_MODEL:=nomic-embed-text}"
 : "${MIOS_LSFS_ENABLE:=true}"
 : "${MIOS_LSFS_MAX_VERSIONS:=10}"
@@ -5124,6 +5138,8 @@ _mios_input MIOS_PGVECTOR_BACKUP_ENABLE MIOS_PG_BACKUP_ENABLE || { return 1 2>/d
 : "${MIOS_PGVECTOR_BACKUP_ENABLE:=true}"
 _mios_input MIOS_PGVECTOR_BACKUP_KEEP MIOS_PG_BACKUP_KEEP || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PGVECTOR_BACKUP_KEEP:=7}"
+_mios_input MIOS_PGVECTOR_COPIES MIOS_PG_COPIES || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_PGVECTOR_COPIES:=2}"
 _mios_input MIOS_PGVECTOR_DATA_DIR MIOS_PG_DATA_DIR || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PGVECTOR_DATA_DIR:=/var/lib/mios/pgvector}"
 _mios_input MIOS_PGVECTOR_DB MIOS_PG_DB || { return 1 2>/dev/null || exit 1; }
@@ -5292,6 +5308,7 @@ _mios_input MIOS_PGVECTOR_USER MIOS_PG_USER || { return 1 2>/dev/null || exit 1;
 [ -n "${MIOS_PG_BACKUP_DIR+x}" ] || MIOS_PG_BACKUP_DIR="${MIOS_PGVECTOR_BACKUP_DIR:-}"
 [ -n "${MIOS_PG_BACKUP_ENABLE+x}" ] || MIOS_PG_BACKUP_ENABLE="${MIOS_PGVECTOR_BACKUP_ENABLE:-}"
 [ -n "${MIOS_PG_BACKUP_KEEP+x}" ] || MIOS_PG_BACKUP_KEEP="${MIOS_PGVECTOR_BACKUP_KEEP:-}"
+[ -n "${MIOS_PG_COPIES+x}" ] || MIOS_PG_COPIES="${MIOS_PGVECTOR_COPIES:-}"
 [ -n "${MIOS_PG_DATA_DIR+x}" ] || MIOS_PG_DATA_DIR="${MIOS_PGVECTOR_DATA_DIR:-}"
 [ -n "${MIOS_PG_DB+x}" ] || MIOS_PG_DB="${MIOS_PGVECTOR_DB:-}"
 [ -n "${MIOS_PG_EMBED_MODEL+x}" ] || MIOS_PG_EMBED_MODEL="${MIOS_PGVECTOR_EMBED_MODEL:-}"
@@ -5572,6 +5589,10 @@ _mios_input MIOS_PORTS_PORTAL_TAILNET MIOS_PORT_PORTAL_TAILNET MIOS_PORTAL_TAILN
 : "${MIOS_PORTS_CATEGORIES_INFERENCE_PINNED_IGPU:=11436}"
 : "${MIOS_PORTS_CATEGORIES_INFERENCE_PINNED_WIN_LLM_LIGHT:=11450}"
 : "${MIOS_PORTS_CATEGORIES_INFERENCE_STRIDE:=10}"
+: "${MIOS_PORTS_CATEGORIES_LOGIN_BASE:=8660}"
+[ -n "${MIOS_PORTS_CATEGORIES_LOGIN_DOC+x}" ] || MIOS_PORTS_CATEGORIES_LOGIN_DOC='Failover of the login database that machines share ([shared_login]): Patroni'"'"'s API, then the etcd vote for clients and between the three voters. Each opens only on the tailnet interface, from the firewalld ipset of the cluster'"'"'s machines.'
+: "${MIOS_PORTS_CATEGORIES_LOGIN_MEMBERS:=login_db_api,login_db_vote,login_db_vote_peer}"
+: "${MIOS_PORTS_CATEGORIES_LOGIN_STRIDE:=10}"
 : "${MIOS_PORTS_CATEGORIES_NODE_BASE:=8642}"
 : "${MIOS_PORTS_CATEGORIES_NODE_DOC:=Field live chat and edge node ports.}"
 : "${MIOS_PORTS_CATEGORIES_NODE_MEMBERS:=field_live_chat,,,,node}"
@@ -5698,6 +5719,9 @@ _mios_input MIOS_PORTS_WIN_LLM_LIGHT MIOS_PORT_WIN_LLM_LIGHT MIOS_WIN_LLM_LIGHT_
 [ -n "${MIOS_PORT_LLM_IGPU+x}" ] || MIOS_PORT_LLM_IGPU="${MIOS_PORTS_LLM_IGPU:-}"
 [ -n "${MIOS_PORT_LLM_LIGHT+x}" ] || MIOS_PORT_LLM_LIGHT="${MIOS_PORTS_LLM_LIGHT:-}"
 [ -n "${MIOS_PORT_LOGIN_DB+x}" ] || MIOS_PORT_LOGIN_DB="${MIOS_PORTS_LOGIN_DB:-}"
+[ -n "${MIOS_PORT_LOGIN_DB_API+x}" ] || MIOS_PORT_LOGIN_DB_API="${MIOS_PORTS_LOGIN_DB_API:-}"
+[ -n "${MIOS_PORT_LOGIN_DB_VOTE+x}" ] || MIOS_PORT_LOGIN_DB_VOTE="${MIOS_PORTS_LOGIN_DB_VOTE:-}"
+[ -n "${MIOS_PORT_LOGIN_DB_VOTE_PEER+x}" ] || MIOS_PORT_LOGIN_DB_VOTE_PEER="${MIOS_PORTS_LOGIN_DB_VOTE_PEER:-}"
 [ -n "${MIOS_PORT_MCP+x}" ] || MIOS_PORT_MCP="${MIOS_PORTS_MCP:-}"
 [ -n "${MIOS_PORT_MCP_GATEWAY+x}" ] || MIOS_PORT_MCP_GATEWAY="${MIOS_PORTS_MCP_GATEWAY:-}"
 [ -n "${MIOS_PORT_MODEL_ROUTER+x}" ] || MIOS_PORT_MODEL_ROUTER="${MIOS_PORTS_MODEL_ROUTER:-}"
@@ -6360,6 +6384,18 @@ _mios_input MIOS_SERVICES_WHISPER_USER MIOS_WHISPER_USER || { return 1 2>/dev/nu
 : "${MIOS_SGLANG_VERSION:=latest}"
 : "${MIOS_SHARED_LOGIN_CERTIFICATE_DAYS:=3650}"
 : "${MIOS_SHARED_LOGIN_CONNECTIONS:=hostssl  login        +portal   all  cert,hostssl  replication  +portal   all  cert,local    all          postgres       trust}"
+: "${MIOS_SHARED_LOGIN_INTERFACE:=tailscale0}"
+: "${MIOS_SHARED_LOGIN_PATRONI_FAILSAFE_MODE:=false}"
+: "${MIOS_SHARED_LOGIN_PATRONI_LOOP_WAIT:=10}"
+: "${MIOS_SHARED_LOGIN_PATRONI_NAMESPACE:=/mios/}"
+: "${MIOS_SHARED_LOGIN_PATRONI_RETRY_TIMEOUT:=10}"
+: "${MIOS_SHARED_LOGIN_PATRONI_SCOPE:=login}"
+: "${MIOS_SHARED_LOGIN_PATRONI_SYNCHRONOUS_MODE:=true}"
+: "${MIOS_SHARED_LOGIN_PATRONI_SYNCHRONOUS_MODE_STRICT:=true}"
+: "${MIOS_SHARED_LOGIN_PATRONI_SYNCHRONOUS_NODE_COUNT:=1}"
+: "${MIOS_SHARED_LOGIN_PATRONI_TTL:=30}"
+: "${MIOS_SHARED_LOGIN_PATRONI_USE_PG_REWIND:=false}"
+: "${MIOS_SHARED_LOGIN_PATRONI_VERSION:=4.1.5}"
 : "${MIOS_SHARED_LOGIN_SETTINGS_LISTEN_ADDRESSES:=127.0.0.1}"
 : "${MIOS_SHARED_LOGIN_SETTINGS_SSL:=on}"
 : "${MIOS_SHARED_LOGIN_SETTINGS_SSL_MIN_PROTOCOL_VERSION:=TLSv1.3}"
@@ -6411,14 +6447,32 @@ CREATE TABLE portal_session (
     device   text
 );
 
+-- The last [pgvector].copies nightly dumps of each machine'"'"'s own database (mios-pgvector-copy). A machine adds and
+-- removes only its own; every machine may read them all, so a lost one is restored on another.
+CREATE TABLE machine_copy (
+    machine text NOT NULL,
+    taken   timestamptz NOT NULL,
+    dump    bytea NOT NULL,
+    PRIMARY KEY (machine, taken)
+);
+ALTER TABLE machine_copy ENABLE ROW LEVEL SECURITY;
+CREATE POLICY every_machine_reads ON machine_copy FOR SELECT USING (true);
+CREATE POLICY adds_its_own ON machine_copy FOR INSERT WITH CHECK (machine = current_user);
+CREATE POLICY removes_its_own ON machine_copy FOR DELETE USING (machine = current_user);
+
 -- Each machine signs in as itself, with a role that mios-login-db.py makes.
 -- It reads the people and never changes them. People are switched off, not deleted, so nobody gets an old user number.
 CREATE ROLE portal NOLOGIN;
 GRANT SELECT ON account TO portal;
 GRANT SELECT, INSERT, UPDATE, DELETE ON portal_client, portal_code, portal_session TO portal;
+GRANT SELECT, INSERT, DELETE ON machine_copy TO portal;
 
 COMMIT;
 '
+: "${MIOS_SHARED_LOGIN_TAKEOVER:=command}"
+: "${MIOS_SHARED_LOGIN_VOTE_ELECTION_MS:=5000}"
+: "${MIOS_SHARED_LOGIN_VOTE_HEARTBEAT_MS:=500}"
+: "${MIOS_SHARED_LOGIN_VOTE_TOKEN:=mios-login-vote}"
 [ -n "${MIOS_SHARE_BRANDING_DIR+x}" ] || MIOS_SHARE_BRANDING_DIR="${MIOS_PATHS_SHARE_BRANDING_DIR:-}"
 [ -n "${MIOS_SHARE_CONFIGURATOR_DIR+x}" ] || MIOS_SHARE_CONFIGURATOR_DIR="${MIOS_PATHS_SHARE_CONFIGURATOR_DIR:-}"
 [ -n "${MIOS_SHARE_DISTROBOX_DIR+x}" ] || MIOS_SHARE_DISTROBOX_DIR="${MIOS_PATHS_SHARE_DISTROBOX_DIR:-}"
@@ -7294,7 +7348,7 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 : "${MIOS_UPDATES_UUPD_MODULES_FLATPAK_DISABLE:=false}"
 : "${MIOS_UPDATES_UUPD_MODULES_SYSTEM_DISABLE:=false}"
 [ -n "${MIOS_URLS_BOOTSTRAP_REPO+x}" ] || MIOS_URLS_BOOTSTRAP_REPO="${MIOS_BOOTSTRAP_REPO_URL:-}"
-: "${MIOS_URLS_NON_ADDRESSABLE:=adguard_dns,adguard_ui,agent_pipe,agent_share,arbiter,ceph_dashboard,mcp_gateway,cockpit_internal,crawl4ai,crawl4ai_internal,field_live_chat,firecrawl_internal,hermes,llm_heavy,llm_light,llm_distributed,login_db,node,pgvector,pgvector_internal,chrome_cdp_worker,cockpit_link,cpu_node,daemon_agent,devpod_agent,igpu,win_llm_light,firecrawl,forge_ssh,guacamole_web,guacd,open_webui_app,open_webui_tailnet,headscale,hermes_dashboard,llm_igpu,rpc_igpu,k3s_api,mcp,model_router,opencode_gateway,oscontrol,otelcol_otlp,piper,portal_tailnet,pxe_hub_api,radosgw,rdp,rdp_gnome,redis,registry,registry_internal,windows_rdp,ssh_wsl,ssh,ssh_ca,tailnet_https,ttyd_bash,ttyd_powershell,whisper,open_terminal,sunshine_https,sunshine,sunshine_web,sunshine_video,sunshine_control,sunshine_audio,sunshine_rtsp,steam_stream_udp,steam_remote_play,steam_stream_tcp,vnc}"
+: "${MIOS_URLS_NON_ADDRESSABLE:=adguard_dns,adguard_ui,agent_pipe,agent_share,arbiter,ceph_dashboard,mcp_gateway,cockpit_internal,crawl4ai,crawl4ai_internal,field_live_chat,firecrawl_internal,hermes,llm_heavy,llm_light,llm_distributed,login_db,login_db_api,login_db_vote,login_db_vote_peer,node,pgvector,pgvector_internal,chrome_cdp_worker,cockpit_link,cpu_node,daemon_agent,devpod_agent,igpu,win_llm_light,firecrawl,forge_ssh,guacamole_web,guacd,open_webui_app,open_webui_tailnet,headscale,hermes_dashboard,llm_igpu,rpc_igpu,k3s_api,mcp,model_router,opencode_gateway,oscontrol,otelcol_otlp,piper,portal_tailnet,pxe_hub_api,radosgw,rdp,rdp_gnome,redis,registry,registry_internal,windows_rdp,ssh_wsl,ssh,ssh_ca,tailnet_https,ttyd_bash,ttyd_powershell,whisper,open_terminal,sunshine_https,sunshine,sunshine_web,sunshine_video,sunshine_control,sunshine_audio,sunshine_rtsp,steam_stream_udp,steam_remote_play,steam_stream_tcp,vnc}"
 [ -n "${MIOS_USER+x}" ] || MIOS_USER="${MIOS_IDENTITY_USERNAME:-}"
 : "${MIOS_USER_FULLNAME:=MiOS Operator}"
 [ -n "${MIOS_USER_GROUPS+x}" ] || MIOS_USER_GROUPS="${MIOS_IDENTITY_GROUPS:-}"
@@ -8236,6 +8290,14 @@ _mios_input MIOS_VERSIONS_FORGEJO MIOS_VERSION_FORGEJO || { return 1 2>/dev/null
 : "${MIOS_WINDOWS_XBOX_PORTAL_HOME_LAUNCHER_SOURCE:=usr/share/mios/windows/portal/mios-portal-home.cs}"
 : "${MIOS_WINDOWS_XBOX_PORTAL_HOME_NAME:=MiOS.PortalHome}"
 : "${MIOS_WINDOWS_XBOX_PORTAL_HOME_PACK_DIR:=/var/lib/mios-build/artifacts/mios-portal-windows}"
+: "${MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_FAMILY:=Microsoft.CommandPalette.Dev_8wekyb3d8bbwe}"
+: "${MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_HOTKEY_ALT:=false}"
+: "${MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_HOTKEY_CODE:=32}"
+: "${MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_HOTKEY_CTRL:=false}"
+: "${MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_HOTKEY_SHIFT:=false}"
+: "${MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_HOTKEY_WIN:=true}"
+: "${MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_POWERTOYS_MODULE:=CmdPal}"
+: "${MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_STOCK_PACKAGES:=Microsoft.CommandPalette}"
 [ -n "${MIOS_WINDOWS_XBOX_PORTAL_HOME_PORTAL_DIR+x}" ] || MIOS_WINDOWS_XBOX_PORTAL_HOME_PORTAL_DIR='C:\Program Files\MiOS\Portal'
 : "${MIOS_WINDOWS_XBOX_PORTAL_HOME_PROFILE_DIR_REF:=desktop.portal.gecko.windows.profile_dir}"
 : "${MIOS_WINDOWS_XBOX_PORTAL_HOME_PUBLISHER:=CN=MiOS}"

@@ -1960,6 +1960,16 @@ max_proposals_per_pass = 3   # cap proposals drafted per loop pass (bounded chan
 machine          = ""     # host only: which of the machines below this one is
 machines         = {}     # host only: the machines that hold the login database, each with its address on the tailnet. Empty: none
 certificate_days = 3650   # each machine's own certificate. The others know it by heart, so a new one has to reach them all
+# Below three voting machines login-db.sh runs PostgreSQL itself, and a copy takes over only by command. The voters are
+# the first three of [k3s].machines once it has three (ADR-0032); when all three are also above, the same container
+# starts Patroni on the same data instead, and mios-login-vote is the vote it asks.
+# "command": another machine takes over only when you type `login-db.sh takeover` there. "automatic": Patroni does it by
+# itself when the machine in charge is gone. It sets Patroni's nofailover mark on the copies; only with Patroni.
+takeover         = "command"
+patroni_version  = "4.1.5"          # built into [image.sidecars].login_db from the PGDG repository of the pgvector image
+interface        = "tailscale0"     # where the other machines reach the database, its Patroni API and the vote
+# The ports open to [k3s].ipset (the tailnet addresses of [k3s].machines, kept by mios-k3s) when every machine above
+# is in [k3s].machines; otherwise, or without that ipset, to the addresses in `machines` above.
 
 # Who may connect: a machine with its own certificate, always encrypted. The certificate's name is the role. No
 # passwords exist. The socket is inside the container and shared with nobody, so only the machine's root reaches it.
@@ -2017,11 +2027,25 @@ CREATE TABLE portal_session (
     device   text
 );
 
+-- The last [pgvector].copies nightly dumps of each machine's own database (mios-pgvector-copy). A machine adds and
+-- removes only its own; every machine may read them all, so a lost one is restored on another.
+CREATE TABLE machine_copy (
+    machine text NOT NULL,
+    taken   timestamptz NOT NULL,
+    dump    bytea NOT NULL,
+    PRIMARY KEY (machine, taken)
+);
+ALTER TABLE machine_copy ENABLE ROW LEVEL SECURITY;
+CREATE POLICY every_machine_reads ON machine_copy FOR SELECT USING (true);
+CREATE POLICY adds_its_own ON machine_copy FOR INSERT WITH CHECK (machine = current_user);
+CREATE POLICY removes_its_own ON machine_copy FOR DELETE USING (machine = current_user);
+
 -- Each machine signs in as itself, with a role that mios-login-db.py makes.
 -- It reads the people and never changes them. People are switched off, not deleted, so nobody gets an old user number.
 CREATE ROLE portal NOLOGIN;
 GRANT SELECT ON account TO portal;
 GRANT SELECT, INSERT, UPDATE, DELETE ON portal_client, portal_code, portal_session TO portal;
+GRANT SELECT, INSERT, DELETE ON machine_copy TO portal;
 
 COMMIT;
 '''
@@ -2031,6 +2055,27 @@ listen_addresses         = "127.0.0.1"     # [tailscale.serve.routes.login_db] t
 ssl                      = "on"
 ssl_min_protocol_version = "TLSv1.3"
 synchronous_commit       = "on"     # a login counts only once it is saved
+
+# patroni.yml, written by mios-login-db.py on each machine with three voters. mios-login-db.py refuses to write one
+# where the four rules below are changed: without them a server that is cut off could still confirm a save.
+[shared_login.patroni]
+scope                   = "login"     # the name of the cluster in the vote
+namespace               = "/mios/"
+ttl                     = 30          # seconds until the permission of the machine in charge runs out
+loop_wait               = 10
+retry_timeout           = 10
+synchronous_mode        = true        # must stay: a save counts only when a copy has it too
+synchronous_mode_strict = true        # must stay: without it a machine that is alone goes on saving
+synchronous_node_count  = 1           # must stay: one named copy confirms each save, never a quorum
+failsafe_mode           = false       # must stay: a server keeps its permission only through the vote
+use_pg_rewind           = false       # an old server that went ahead comes back only by command (patronictl reinit)
+
+# mios-login-vote: the etcd of the three voting machines, static from the start and never grown. Data in vote/ of the
+# login folder, as [services.pgvector].uid. The times suit a tailnet ([k3s] uses the same).
+[shared_login.vote]
+token        = "mios-login-vote"
+heartbeat_ms = 500
+election_ms  = 5000
 
 [portal]
 # Externally-reachable name for the portal's service tiles (e.g. a Tailscale
@@ -9295,6 +9340,9 @@ backup_dir     = "/var/lib/mios/backups"
 # daily snapshots. Read by shell/timer via MIOS_PGVECTOR_BACKUP_KEEP (userenv slot +
 # render allowlist below).
 backup_keep    = 7
+# How many of the newest dumps mios-pgvector-copy keeps per machine in the shared login database ([shared_login]),
+# where every machine holds them, so a lost machine's database is restored on another one.
+copies         = 2
 # Bind the Postgres listener to loopback only. true (default) = 127.0.0.1 (the
 # confined non-root agent-pipe + mios-pg-query reach it over loopback; nothing
 # off-box can). userenv maps this to a concrete bind address (MIOS_PG_BIND_ADDR)
@@ -14021,6 +14069,9 @@ vnc_live           = 8360     # mios-vnc-live: the same, sharing the live screen
 windows_rdp        = 3389     # a Windows host's own RDP listener (Remote Desktop Services), protocol-pinned; [windows.remote]
 pgvector           = 8600     # PostgreSQL + pgvector unified agent DB (WS-9, FOSS; sole agent DB since the WS-A3 cutover)
 login_db           = 8610     # the login database that machines share ([shared_login]), always encrypted
+login_db_api       = 8660     # Patroni's API of the login database, with three voters: the machine's tailnet address, machines' certificates only
+login_db_vote      = 8670     # mios-login-vote, the etcd that Patroni asks: tailnet address and loopback, machines' certificates only
+login_db_vote_peer = 8680     # mios-login-vote between the three voting machines
 pgvector_internal  = 5432     # PostgreSQL internal container listening port (upstream standard 5432; host maps 8600->5432)
 llm_light          = 8500    # mios-llm-light: the primary llama.cpp multi-model + KV-paging lane (WS-10, FOSS; served via the upstream llama-swap proxy image)
 win_llm_light      = 11450   # Windows host llama-swap light lane proxy port
@@ -14134,6 +14185,13 @@ stride  = 10
 members = ["pgvector", "login_db"]
 pinned  = { pgvector_internal = 5432 }
 doc     = "Datastores (the unified agent DB, and the login database that machines share)."
+
+# Its own band: the data category's next slot, 8640, is a retired number ([docs].retired_ports), and 8650 is the node's.
+[ports.categories.login]
+base    = 8660
+stride  = 10
+members = ["login_db_api", "login_db_vote", "login_db_vote_peer"]
+doc     = "Failover of the login database that machines share ([shared_login]): Patroni's API, then the etcd vote for clients and between the three voters. Each opens only on the tailnet interface, from the firewalld ipset of the cluster's machines."
 
 [ports.categories.agent]
 base    = 8700
@@ -14259,7 +14317,8 @@ micro_repo         = "https://github.com/mios-developer/mios-micro.git"       # 
 non_addressable = [
   "adguard_dns", "adguard_ui", "agent_pipe", "agent_share", "arbiter", "ceph_dashboard", "mcp_gateway",
   "cockpit_internal", "crawl4ai", "crawl4ai_internal", "field_live_chat", "firecrawl_internal",
-  "hermes", "llm_heavy", "llm_light", "llm_distributed", "login_db", "node", "pgvector", "pgvector_internal",
+  "hermes", "llm_heavy", "llm_light", "llm_distributed", "login_db", "login_db_api", "login_db_vote", "login_db_vote_peer",
+  "node", "pgvector", "pgvector_internal",
   "chrome_cdp_worker", "cockpit_link", "cpu_node", "daemon_agent",
   "devpod_agent", "igpu", "win_llm_light",
   "firecrawl",
@@ -14320,6 +14379,11 @@ guacd              = "docker.io/guacamole/guacd:latest"
 pxe_hub            = "quay.io/poseidon/matchbox:latest"
 bib_alpine         = "docker.io/library/alpine:latest"
 pgvector           = "docker.io/pgvector/pgvector:pg18"   # pgvector floats per PostgreSQL MAJOR (pgNN); no :latest tag exists. mios-pgvector-major-upgrade migrates PGDATA across majors
+# The shared login database: the pgvector image above with Patroni ([shared_login].patroni_version), built by
+# 57-mios-sys-build.sh from usr/share/mios/login-db/Containerfile.
+login_db           = "localhost/mios-login-db:latest"
+# mios-login-vote. The etcd 3.6 line (Apache-2.0): Patroni 4.1 names no 3.7. Raise the patch, not the minor.
+etcd               = "gcr.io/etcd-development/etcd:v3.6.17"
 # mios-llm-light lane image. The upstream llama-swap proxy (FOSS, MIT) bundles
 # llama-server + on-demand model swap. Tag carries the CUDA build; verify version.
 llm_light          = "ghcr.io/mostlygeek/llama-swap:cuda"
@@ -14972,7 +15036,9 @@ core = [
   "docker.io/guacamole/guacd:latest",
   "docker.io/jaegertracing/all-in-one:latest",
   "localhost/mios-sunshine:latest",
+  "localhost/mios-login-db:latest",
   "docker.io/pgvector/pgvector:pg18",
+  "gcr.io/etcd-development/etcd:v3.6.17",
   "docker.io/rancher/k3s:latest",
   "docker.io/searxng/searxng:latest",
   "docker.io/valkey/valkey:latest",
@@ -15008,7 +15074,7 @@ firstboot_tokens = ["crawl4ai", "firecrawl", "mios-micro", "mios-ide", "coderun-
 # localhost/mios-piper is built by 57-mios-sys-build.sh with mios-sys, so it
 # belongs to the builder-owned sys group: in extra, mios-bake-group would try to
 # PULL a localhost/* ref and exit 1.
-sys = ["sys", "piper", "sunshine", "mios-node", "mios-forge", "mios-llamacpp-native"]
+sys = ["sys", "piper", "sunshine", "mios-node", "mios-forge", "mios-llamacpp-native", "mios-login-db"]
 cuda = ["cuda"]
 heavy = ["open-webui", "ceph"]
 extra = []
@@ -20294,22 +20360,28 @@ Description = "'MiOS' Open WebUI"
 Wants = "network-online.target mios-agent-pipe.service mios-cdi-detect.service"
 
 # The login database that all MiOS machines share [shared_login]. mios-login-db.py makes its folder at every start, and
-# login-db.sh decides whether this machine is in charge or holds a copy.
+# login-db.sh decides whether this machine is in charge or holds a copy; with three voters Patroni decides, and is then
+# the main process, so a crashed Patroni ends PostgreSQL with the container. The names of the machines come from
+# login/hosts, which mios-login-db.py writes from [shared_login].machines (a shipped AddHost cannot know them).
+# mios-login-vote shares the folder, so both carry the same SELinux level.
 [containers.mios-login-db.Container]
+AddDevice = "-/dev/watchdog"      # only where the machine has one; Patroni uses it when it can open it
 ContainerName = "mios-login-db"
 Entrypoint = "/usr/bin/bash"
 Exec = "/login-db.sh start"
 Group = "${MIOS_SERVICES_PGVECTOR_GID:-826}"
-Image = "${MIOS_PGVECTOR_IMAGE:-docker.io/pgvector/pgvector:pg18}"
+Image = "${MIOS_LOGIN_DB_IMAGE:-localhost/mios-login-db:latest}"
 Label = [
   "org.opencontainers.image.title=mios-login-db",
-  "org.opencontainers.image.documentation=https://www.postgresql.org/docs/18/"
+  "org.opencontainers.image.documentation=https://patroni.readthedocs.io/en/latest/existing_data.html"
 ]
 Network = "host"
 RunInit = "true"
+PodmanArgs = "--security-opt=label=level:s0:c826,c827"   # the same as the other container of the login folder
 User = "${MIOS_SERVICES_PGVECTOR_UID:-826}"
 Volume = [
   "/var/lib/mios/login:/login:Z",
+  "/var/lib/mios/login/hosts:/etc/hosts:ro",
   "/usr/share/mios/postgres/login-db.sh:/login-db.sh:ro"
 ]
 
@@ -20331,6 +20403,47 @@ ConditionVirtualization = [
   "|wsl"
 ]
 Description = "'MiOS' login database, shared by all machines"
+Wants = "network-online.target"
+
+# The vote of the login database: etcd on the first three machines of [k3s].machines, when all three hold the login
+# database. `mios-login-db.py vote` writes login/vote.yml and skips the service everywhere else.
+[containers.mios-login-vote.Container]
+ContainerName = "mios-login-vote"
+Exec = "/usr/local/bin/etcd --config-file /login/vote.yml"
+Group = "${MIOS_SERVICES_PGVECTOR_GID:-826}"
+Image = "${MIOS_ETCD_IMAGE:-gcr.io/etcd-development/etcd:v3.6.17}"
+Label = [
+  "org.opencontainers.image.title=mios-login-vote",
+  "org.opencontainers.image.documentation=https://etcd.io/docs/v3.6/op-guide/security/"
+]
+Network = "host"
+PodmanArgs = "--security-opt=label=level:s0:c826,c827"   # the same as the other container of the login folder
+User = "${MIOS_SERVICES_PGVECTOR_UID:-826}"
+Volume = [
+  "/var/lib/mios/login:/login:ro,Z",
+  "/var/lib/mios/login/vote:/login/vote:Z",
+  "/var/lib/mios/login/hosts:/etc/hosts:ro"
+]
+
+[containers.mios-login-vote.Install]
+WantedBy = "multi-user.target default.target"
+
+[containers.mios-login-vote.Service]
+Delegate = "yes"
+ExecCondition = "/usr/bin/python3 /usr/libexec/mios/db/mios-login-db.py vote"
+Restart = "always"
+RestartSec = "10s"
+TimeoutStartSec = "180s"
+
+[containers.mios-login-vote.Unit]
+After = "network-online.target"
+Before = "mios-login-db.service"
+ConditionPathExists = "/var/lib/mios/login/crt"
+ConditionVirtualization = [
+  "|!container",
+  "|wsl"
+]
+Description = "'MiOS' vote of the login database (etcd), on three machines"
 Wants = "network-online.target"
 
 [containers.mios-pgvector.Container]
@@ -21110,6 +21223,7 @@ mios-owui-signin               = ["service-plane"]   # Open WebUI's address for 
 mios-owui-accounts             = ["service-plane"]   # Open WebUI's accounts from the MiOS accounts: beside it
 mios-otelcol                   = ["service-plane"]
 mios-login-db                  = ["service-plane"]   # only once the machine has its certificate
+mios-login-vote                = ["service-plane"]   # the login database's vote; its ExecCondition runs it on the three voters only
 mios-pgvector                  = ["service-plane"]
 mios-piper                     = ["service-plane"]
 mios-powerd                    = ["service-plane"]   # pauses the LLM lane on battery
@@ -23911,7 +24025,7 @@ max_bootstrap_files = 224
 # (83% of the measurement, and Law 12 forbids shedding it) and re-baseline down
 # the way generated globals are excluded from the shell/PowerShell counts -- is
 # recorded in task_988 with the numbers.
-max_tracked_mb    = 447
+max_tracked_mb    = 449
 # The allowance, and the only operator-tunable half: how far the tree may grow
 # between regenerations before the gate says anything. 0 makes the ceiling exact
 # and every MiB boundary a failure, which is the state task_988 was filed about.
@@ -24465,6 +24579,8 @@ unit = [
     "tests/test-thermal-governor-recovery.sh",
     "tests/test-vision-redact.py",
     "tests/test-miosd-secret.sh",
+    "tests/test-login-db-patroni.py",
+    "tests/test-login-db-copy.py",
     "tests/test-quickshell-shell.sh",
     "tests/test-configurator-server.sh",
     "tests/test-cpu-gemm-vectorization.sh",
@@ -29456,6 +29572,37 @@ RandomizedDelaySec = '15m'
 AccuracySec = '5m'
 
 [units."mios-pgvector-backup.timer".Install]
+WantedBy = 'timers.target'
+
+[units."mios-pgvector-copy.service".Unit]
+comment = "# AI-hint: Daily oneshot after the pgvector dump: stores this machine's newest dump in the shared login database (table machine_copy), keeps the last [pgvector].copies, and never touches the running mios-pgvector.\n# AI-related: usr/libexec/mios/db/mios-pgvector-copy.py, usr/lib/systemd/system/mios-pgvector-copy.timer, usr/lib/systemd/system/mios-pgvector-backup.service, usr/share/mios/mios.toml [pgvector], [shared_login]"
+Description = "'MiOS' copy of this machine's database dump in the shared login database"
+Documentation = 'file:///usr/libexec/mios/db/mios-pgvector-copy.py'
+After = 'mios-pgvector-backup.service mios-login-db.service'
+ConditionVirtualization = ['|!container', '|wsl']
+ConditionPathExists = '/var/lib/mios/login/key'
+
+[units."mios-pgvector-copy.service".Service]
+Type = 'oneshot'
+comment_1 = "# Root reads the dump folder and the machine's key; it connects as the machine, so it changes only its own copies."
+ExecStart = '/usr/bin/python3 /usr/libexec/mios/db/mios-pgvector-copy.py store'
+User = 'root'
+ProtectHome = 'true'
+PrivateTmp = 'true'
+NoNewPrivileges = 'yes'
+
+[units."mios-pgvector-copy.timer".Unit]
+comment = "# AI-hint: Daily timer of mios-pgvector-copy.service, an hour after the pgvector dump (mios-pgvector-backup.timer).\n# AI-related: usr/lib/systemd/system/mios-pgvector-copy.service, usr/lib/systemd/system/mios-pgvector-backup.timer"
+Description = "'MiOS' daily copy of this machine's database dump in the shared login database"
+Documentation = 'file:///usr/libexec/mios/db/mios-pgvector-copy.py'
+
+[units."mios-pgvector-copy.timer".Timer]
+OnCalendar = '*-*-* 01:30:00'
+Persistent = 'true'
+RandomizedDelaySec = '15m'
+AccuracySec = '5m'
+
+[units."mios-pgvector-copy.timer".Install]
 WantedBy = 'timers.target'
 
 [units."mios-pgvector-major-upgrade.service".Unit]
