@@ -1,6 +1,6 @@
-# AI-hint: Sibling unit test for portal_app (GET /portal/desktop, the phone's full-screen Guacamole desktop) and portal_guacamole.portal_desktop_href: the stream address and its refusals, [portal.app] fallbacks, the page's pure JS run under node (uniform fit in portrait and landscape at any pixel ratio, keyboard and pinch hold the canvas, each failure stage gives readable text), and an iPhone-emulated browser run of the real page against a stub Guacamole: first picture in portrait, re-fit on rotation, a tap reaching the desktop, and a readable Retry when Guacamole asks for its own login, the tunnel fails or no picture comes.
+# AI-hint: Sibling unit test for portal_app (GET /portal/desktop, the phone's full-screen Guacamole desktop) and portal_guacamole.portal_desktop_href: the stream address and its refusals, [portal.app] fallbacks, the page's pure JS run under node (uniform fit in portrait and landscape at any pixel ratio, keyboard and pinch hold the canvas, each failure stage gives readable text), and an iPhone-emulated browser run of the real page against a stub Guacamole: first picture in portrait, re-fit on rotation, a tap reaching the desktop, and a readable Retry when Guacamole asks for its own login, the tunnel fails, no picture comes or the display is sized but blank; and the owner-only rule: no other signed-in account gets the owner's Guacamole login.
 # AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_guacamole.py, /usr/lib/mios/ts/portal/desktops.ts
-# AI-functions: TestStreamAndConfig, TestPageScript, TestPhoneBrowser
+# AI-functions: TestStreamAndConfig, TestOwnerOnly, TestPageScript, TestPhoneBrowser
 
 import base64
 import json
@@ -98,6 +98,72 @@ class TestStreamAndConfig(unittest.TestCase):
     def test_route_is_registered(self):
         paths = {getattr(r, "path", "") for r in portal_app.app_router.routes}
         self.assertIn("/portal/desktop", paths)
+
+
+class _Req:
+    def __init__(self, headers=None):
+        self.headers = headers or {}
+
+
+class TestOwnerOnly(unittest.TestCase):
+    """The page signs in to Guacamole with the OWNER's login, so only the owner's own Portal session may get it: every
+    other signed-in account fails closed, and Guacamole is never even asked for a token for them."""
+
+    def _run(self, session, raises=False):
+        import asyncio
+        from unittest import mock
+        import types
+        calls = []
+
+        async def signed_in(_request):
+            if raises:
+                raise RuntimeError("database gone")
+            return session
+
+        async def token(*args):
+            calls.append(args)
+            return "T" * 32
+
+        fake_auth = types.ModuleType("mios_pipe.auth")
+        fake_auth._signed_in = signed_in
+        fake_portal = types.ModuleType("mios_pipe.routing.portal")
+        fake_portal._portal_authed = lambda request: True
+        fake_portal.PORTAL_USER, fake_portal.PORTAL_PASSWORD = "machine", "not-a-real-password"
+        fake_home = types.ModuleType("mios_pipe.routing.portal_home")
+        fake_home._merged = lambda: MERGED
+        import mios_pipe
+        import mios_pipe.routing as routing
+        with mock.patch.dict(sys.modules, {"mios_pipe.auth": fake_auth, "mios_pipe.routing.portal": fake_portal,
+                                           "mios_pipe.routing.portal_home": fake_home}), \
+                mock.patch.object(mios_pipe, "auth", fake_auth, create=True), \
+                mock.patch.object(routing, "portal", fake_portal, create=True), \
+                mock.patch.object(routing, "portal_home", fake_home, create=True), \
+                mock.patch.object(portal_app, "guacamole_token", token):
+            response = asyncio.run(portal_app.portal_desktop(_Req(), CID))
+        return response, calls
+
+    def test_owner_gets_the_stream_signed_in(self):
+        response, calls = self._run({"uid": 1000, "is_admin": True, "username": "owner"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("?token=" + "T" * 32, response.body.decode())
+
+    def test_other_accounts_never_inherit_the_owners_login(self):
+        for who in ({"uid": 2000, "is_admin": False, "username": "gaboo"},
+                    {"uid": 1001, "is_admin": True, "username": "another-admin"},
+                    {"uid": "1000", "is_admin": True},          # a uid that is not an int is nobody
+                    {}):                                          # a tailnet identity or caller key, no person
+            response, calls = self._run(who)
+            self.assertEqual(response.status_code, 403, who)
+            self.assertEqual(calls, [], who)
+            self.assertNotIn("token=", response.body.decode(), who)
+            self.assertIn("owner only", response.body.decode(), who)
+
+    def test_no_answer_fails_closed(self):
+        for session, raises in ((None, False), ({"uid": 1000}, True)):
+            response, calls = self._run(session, raises)
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(calls, [])
 
 
 _NODE = shutil.which("node")
@@ -203,12 +269,16 @@ window.taps=[];
 document.addEventListener("pointerdown",function(e){taps.push([e.clientX,e.clientY,innerWidth,innerHeight]);});
 if(how==="login"){document.body.innerHTML='<div class="login-ui"><div class="login-fields"><input type="password"></div></div>';}
 else{
-  var client={client:{sendKeyEvent:function(){},getDisplay:function(){return {getWidth:function(){return w;},getHeight:function(){return w?720:0;}};}},
+  var layer=document.createElement("canvas");layer.width=layer.height=0;
+  var display={getWidth:function(){return w;},getHeight:function(){return w?720:0;},getDefaultLayer:function(){return {getCanvas:function(){return layer;}};}};
+  var client={client:{sendKeyEvent:function(){},getDisplay:function(){return display;}},
               clientState:{connectionState:"CONNECTING"},clientProperties:{}};
   var scope={client:client,$parent:null,$applyAsync:function(){}};
   window.angular={element:function(){return {scope:function(){return scope;}};}};
   setTimeout(function(){
-    if(how==="draw"){w=1280;client.clientState.connectionState="CONNECTED";}
+    if(how==="draw"||how==="sized"){w=1280;layer.width=1280;layer.height=720;client.clientState.connectionState="CONNECTED";}
+    // "sized": Guacamole knows the size but nothing is painted yet (a transparent layer), which is not a picture
+    if(how==="draw"){var x=layer.getContext("2d");x.fillStyle="#000";x.fillRect(0,0,1280,720);x.fillStyle="#2a6";x.fillRect(100,100,200,80);}
     if(how==="tunnel")client.clientState.connectionState="TUNNEL_ERROR";
   },300);
 }
@@ -236,7 +306,7 @@ class TestPhoneBrowser(unittest.TestCase):
         cls.dir = tempfile.mkdtemp()
         with open(os.path.join(cls.dir, "guac.html"), "w") as f:
             f.write(_STUB)
-        for how in ("draw", "login", "tunnel", "never"):
+        for how in ("draw", "login", "tunnel", "never", "sized"):
             cfg = {**portal_app.app_config({}), "first_frame_s": 2}
             with open(os.path.join(cls.dir, how + ".html"), "w") as f:
                 f.write(
@@ -300,6 +370,7 @@ class TestPhoneBrowser(unittest.TestCase):
             ("login", "sign you in"),
             ("tunnel", "connection"),
             ("never", "picture"),
+            ("sized", "picture"),
         ):
             ctx, page = self._page(how)
             try:
