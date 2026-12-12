@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4492,
-  "total_metadata_entries": 3820,
-  "total_hints": 3812,
-  "total_functions_indexed": 3171,
-  "total_related_links": 8299,
+  "total_files_scanned": 4499,
+  "total_metadata_entries": 3827,
+  "total_hints": 3819,
+  "total_functions_indexed": 3183,
+  "total_related_links": 8332,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -6804,7 +6804,8 @@
       "hint": "Runs a test against real PostgreSQL servers in a throwaway container: no network, no volumes, no rights, only images that are already here.",
       "related": [
         "tests/test-shared-login.py",
-        "tests/test-login-db.py"
+        "tests/test-login-db.py",
+        "tests/test-login-db-patroni.py"
       ],
       "functions": [],
       "doc": null,
@@ -9866,6 +9867,37 @@
       "related": [
         "usr/libexec/mios/log/mios-log-streamer",
         "usr/lib/systemd/system/mios-log-streamer.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-login-db-copy.py",
+      "hint": "mios-pgvector-copy against a real login database: a machine's nightly dumps go in and come back byte for byte, only the last [pgvector].copies stay, a machine can change only its own copies but read every one, and nothing happens without shared machines.",
+      "related": [
+        "usr/libexec/mios/db/mios-pgvector-copy.py",
+        "usr/share/mios/mios.toml [pgvector]",
+        "[shared_login]",
+        "usr/share/mios/postgres/login-db.sh",
+        "tests/fixtures/with-postgres.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-login-db-patroni.py",
+      "hint": "The login database on three machines with Patroni and the etcd vote, against real servers: what mios-login-db.py writes at two and at three voters, the switch from script mode to Patroni on the same data, confirmed saves, the takeover by command and an old server that comes back.",
+      "related": [
+        "usr/share/mios/postgres/login-db.sh",
+        "usr/libexec/mios/db/mios-login-db.py",
+        "usr/share/mios/mios.toml [shared_login]",
+        "[ports.categories.login]",
+        "usr/share/mios/login-db/Containerfile",
+        "tests/fixtures/with-postgres.sh"
       ],
       "functions": [],
       "doc": null,
@@ -27402,6 +27434,33 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-pgvector-copy.service",
+      "hint": "Daily oneshot after the pgvector dump: stores this machine's newest dump in the shared login database (table machine_copy), keeps the last [pgvector].copies, and never touches the running mios-pgvector.",
+      "related": [
+        "usr/libexec/mios/db/mios-pgvector-copy.py",
+        "usr/lib/systemd/system/mios-pgvector-copy.timer",
+        "usr/lib/systemd/system/mios-pgvector-backup.service",
+        "usr/share/mios/mios.toml [pgvector]",
+        "[shared_login]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-pgvector-copy.timer",
+      "hint": "Daily timer of mios-pgvector-copy.service, an hour after the pgvector dump (mios-pgvector-backup.timer).",
+      "related": [
+        "usr/lib/systemd/system/mios-pgvector-copy.service",
+        "usr/lib/systemd/system/mios-pgvector-backup.timer"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-pgvector-major-upgrade.service",
       "hint": "Ordered-before oneshot that lets the pgvector image float across PostgreSQL majors -- it dumps an older cluster with the older image into the initdb restore slot and stashes the old data dir so the new major can initialise, and...",
       "related": [],
@@ -30093,18 +30152,27 @@
     },
     {
       "path": "usr/libexec/mios/db/mios-login-db.py",
-      "hint": "Makes the files of the shared login database from [shared_login] in mios.toml, and this machine's own certificate. Every kind of installation uses it, so they all end up the same.",
+      "hint": "Makes the files of the shared login database from [shared_login] in mios.toml, and this machine's own certificate. Every kind of installation uses it, so they all end up the same. With three voting machines it also writes patroni.yml and the vote's etcd settings, and opens their ports to the cluster's machines only.",
       "related": [
         "usr/share/mios/mios.toml [shared_login]",
+        "[k3s]",
+        "[ports.categories.login]",
         "usr/share/mios/postgres/login-db.sh",
         "usr/lib/mios/mios_db_login.py",
-        "usr/lib/mios/agent-pipe/mios_pipe/shared_login.py"
+        "usr/lib/mios/agent-pipe/mios_pipe/shared_login.py",
+        "tests/test-login-db-patroni.py"
       ],
       "functions": [
         "files",
         "certificate",
         "first_account",
+        "voters",
+        "patroni",
+        "vote_settings",
+        "hosts",
+        "firewall",
         "server",
+        "vote",
         "main"
       ],
       "doc": null,
@@ -30122,6 +30190,29 @@
         "people",
         "compare",
         "sql",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/db/mios-pgvector-copy.py",
+      "hint": "Keeps the newest nightly dump of this machine's own database (mios-pgvector) in the shared login database, table machine_copy, as the last [pgvector].copies per machine, and writes one back to a file to restore a lost machine on another. Only reads the dump file; never touches the running mios-pgvector.",
+      "related": [
+        "usr/share/mios/mios.toml [pgvector]",
+        "[shared_login]",
+        "usr/lib/systemd/system/mios-pgvector-copy.service",
+        "usr/lib/systemd/system/mios-pgvector-backup.service",
+        "usr/lib/mios/mios_db_login.py",
+        "tests/test-login-db-copy.py"
+      ],
+      "functions": [
+        "newest_dump",
+        "connect",
+        "store",
+        "restore",
+        "listing",
         "main"
       ],
       "doc": null,
@@ -38559,6 +38650,15 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/containers/systemd/mios-login-vote.container",
+      "hint": "MiOS mios-login-vote container. (WS-7 pods-as-SSOT).",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/containers/systemd/mios-micro.image",
       "hint": "MiOS mios-micro image. (WS-7 pods-as-SSOT).",
       "related": [],
@@ -45976,6 +46076,20 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/mios/login-db/Containerfile",
+      "hint": "The shared login database's image: the pgvector image plus Patroni 4.1 and its PostgreSQL driver, from the PGDG apt repository that image already uses. Below three voting machines login-db.sh runs PostgreSQL itself; with three it starts Patroni on the same data.",
+      "related": [
+        "usr/share/mios/mios.toml [shared_login] [image.sidecars]",
+        "usr/libexec/mios/57-mios-sys-build.sh",
+        "usr/share/mios/postgres/login-db.sh",
+        "usr/libexec/mios/db/mios-login-db.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/mios/looking-glass/source/README.md",
       "hint": "Complete upstream source replacements and verified deployment receipts for Linux Looking Glass capture and hover input.",
       "related": [],
@@ -46376,12 +46490,13 @@
     },
     {
       "path": "usr/share/mios/postgres/login-db.sh",
-      "hint": "Runs the login database in its container: one machine is in charge, the others hold a copy. Decides at every start which one this is, and steps back when another machine took over.",
+      "hint": "Runs the login database in its container: one machine is in charge, the others hold a copy. Below three voting machines it decides at every start which one this is, and steps back when another machine took over; with three it hands the same data to Patroni, which then decides through the vote (mios-login-vote).",
       "related": [
         "usr/libexec/mios/db/mios-login-db.py",
         "usr/share/mios/mios.toml [shared_login]",
         "usr/share/containers/systemd/mios-login-db.container",
-        "tests/test-login-db.py"
+        "tests/test-login-db.py",
+        "tests/test-login-db-patroni.py"
       ],
       "functions": [],
       "doc": null,

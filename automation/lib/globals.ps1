@@ -613,6 +613,7 @@ $script:MIOS_BLADE_REQUIRES_MIOS_LLM_HEAVY = if ($env:MIOS_BLADE_REQUIRES_MIOS_L
 $script:MIOS_BLADE_REQUIRES_MIOS_LLM_LIGHT = if ($env:MIOS_BLADE_REQUIRES_MIOS_LLM_LIGHT) { $env:MIOS_BLADE_REQUIRES_MIOS_LLM_LIGHT } else { 'service-plane' }
 $script:MIOS_BLADE_REQUIRES_MIOS_LLM_WORKER_ = if ($env:MIOS_BLADE_REQUIRES_MIOS_LLM_WORKER_) { $env:MIOS_BLADE_REQUIRES_MIOS_LLM_WORKER_ } else { 'gpu-serving,service-plane' }
 $script:MIOS_BLADE_REQUIRES_MIOS_LOGIN_DB = if ($env:MIOS_BLADE_REQUIRES_MIOS_LOGIN_DB) { $env:MIOS_BLADE_REQUIRES_MIOS_LOGIN_DB } else { 'service-plane' }
+$script:MIOS_BLADE_REQUIRES_MIOS_LOGIN_VOTE = if ($env:MIOS_BLADE_REQUIRES_MIOS_LOGIN_VOTE) { $env:MIOS_BLADE_REQUIRES_MIOS_LOGIN_VOTE } else { 'service-plane' }
 $script:MIOS_BLADE_REQUIRES_MIOS_LOG_ARCHIVER = if ($env:MIOS_BLADE_REQUIRES_MIOS_LOG_ARCHIVER) { $env:MIOS_BLADE_REQUIRES_MIOS_LOG_ARCHIVER } else { 'service-plane' }
 $script:MIOS_BLADE_REQUIRES_MIOS_LOG_STREAMER = if ($env:MIOS_BLADE_REQUIRES_MIOS_LOG_STREAMER) { $env:MIOS_BLADE_REQUIRES_MIOS_LOG_STREAMER } else { 'service-plane' }
 $script:MIOS_BLADE_REQUIRES_MIOS_MCP = if ($env:MIOS_BLADE_REQUIRES_MIOS_MCP) { $env:MIOS_BLADE_REQUIRES_MIOS_MCP } else { 'service-plane' }
@@ -787,7 +788,7 @@ $script:MIOS_BUILD_BAKE_CACHE_UNITS_QUICKSHELL_INPUTS = if ($env:MIOS_BUILD_BAKE
 $script:MIOS_BUILD_BAKE_CACHE_UNITS_QUICKSHELL_RPMS_FROM = if ($env:MIOS_BUILD_BAKE_CACHE_UNITS_QUICKSHELL_RPMS_FROM) { $env:MIOS_BUILD_BAKE_CACHE_UNITS_QUICKSHELL_RPMS_FROM } else { 'packages.quickshell-build.pkgs' }
 $script:MIOS_BUILD_BAKE_CACHE_UNITS_QUICKSHELL_SCRIPT = if ($env:MIOS_BUILD_BAKE_CACHE_UNITS_QUICKSHELL_SCRIPT) { $env:MIOS_BUILD_BAKE_CACHE_UNITS_QUICKSHELL_SCRIPT } else { 'automation/66-bake-quickshell.sh' }
 $script:MIOS_BUILD_BAKE_CACHE_UNITS_QUICKSHELL_SSOT = if ($env:MIOS_BUILD_BAKE_CACHE_UNITS_QUICKSHELL_SSOT) { $env:MIOS_BUILD_BAKE_CACHE_UNITS_QUICKSHELL_SSOT } else { 'build.bake_refs.quickshell' }
-$script:MIOS_BUILD_BAKE_CORE = if ($env:MIOS_BUILD_BAKE_CORE) { $env:MIOS_BUILD_BAKE_CORE } else { 'docker.io/library/registry:3.1.2,localhost/mios-sys,localhost/mios-cuda,localhost/mios-piper:latest,localhost/mios-crawl4ai-slim:latest,localhost/mios-firecrawl:v1.0.0,localhost/mios-ide:latest,localhost/mios-coderun-sandbox:latest,code.forgejo.org/forgejo/runner:latest,localhost/mios-forge:latest,docker.io/adguard/adguardhome:latest,docker.io/headscale/headscale:latest,docker.io/guacamole/guacamole:latest,docker.io/guacamole/guacd:latest,docker.io/jaegertracing/all-in-one:latest,localhost/mios-sunshine:latest,docker.io/pgvector/pgvector:pg18,docker.io/rancher/k3s:latest,docker.io/searxng/searxng:latest,docker.io/valkey/valkey:latest,ghcr.io/ggml-org/whisper.cpp:main,ghcr.io/mostlygeek/llama-swap:cpu,ghcr.io/mostlygeek/llama-swap:cuda,ghcr.io/mostlygeek/llama-swap:vulkan,localhost/mios-node:latest,localhost/mios-llamacpp-native:latest,ghcr.io/mios-dev/mios-micro:latest,ghcr.io/open-webui/open-webui:main,quay.io/centos-bootc/bootc-image-builder:latest,quay.io/ceph/ceph:v21,quay.io/cilium/tetragon:v1.8.0,quay.io/poseidon/matchbox:latest' }
+$script:MIOS_BUILD_BAKE_CORE = if ($env:MIOS_BUILD_BAKE_CORE) { $env:MIOS_BUILD_BAKE_CORE } else { 'docker.io/library/registry:3.1.2,localhost/mios-sys,localhost/mios-cuda,localhost/mios-piper:latest,localhost/mios-crawl4ai-slim:latest,localhost/mios-firecrawl:v1.0.0,localhost/mios-ide:latest,localhost/mios-coderun-sandbox:latest,code.forgejo.org/forgejo/runner:latest,localhost/mios-forge:latest,docker.io/adguard/adguardhome:latest,docker.io/headscale/headscale:latest,docker.io/guacamole/guacamole:latest,docker.io/guacamole/guacd:latest,docker.io/jaegertracing/all-in-one:latest,localhost/mios-sunshine:latest,localhost/mios-login-db:latest,docker.io/pgvector/pgvector:pg18,gcr.io/etcd-development/etcd:v3.6.17,docker.io/rancher/k3s:latest,docker.io/searxng/searxng:latest,docker.io/valkey/valkey:latest,ghcr.io/ggml-org/whisper.cpp:main,ghcr.io/mostlygeek/llama-swap:cpu,ghcr.io/mostlygeek/llama-swap:cuda,ghcr.io/mostlygeek/llama-swap:vulkan,localhost/mios-node:latest,localhost/mios-llamacpp-native:latest,ghcr.io/mios-dev/mios-micro:latest,ghcr.io/open-webui/open-webui:main,quay.io/centos-bootc/bootc-image-builder:latest,quay.io/ceph/ceph:v21,quay.io/cilium/tetragon:v1.8.0,quay.io/poseidon/matchbox:latest' }
 $script:MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_CODERUN_SANDBOX = if ($env:MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_CODERUN_SANDBOX) { $env:MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_CODERUN_SANDBOX } else { 'Built on the host by mios-ai-firstboot, in the store of the account that runs the sandboxes' }
 $script:MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_CRAWL4AI = if ($env:MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_CRAWL4AI) { $env:MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_CRAWL4AI } else { 'Webtools heavy crawl runtime deferred from Day-0 bake' }
 $script:MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_FIRECRAWL = if ($env:MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_FIRECRAWL) { $env:MIOS_BUILD_BAKE_FIRSTBOOT_JUSTIFICATIONS_FIRECRAWL } else { 'Webtools heavy crawl runtime deferred from Day-0 bake' }
@@ -799,7 +800,7 @@ $script:MIOS_BUILD_BAKE_FIRSTBOOT_TOKENS = if ($env:MIOS_BUILD_BAKE_FIRSTBOOT_TO
 $script:MIOS_BUILD_BAKE_GROUPS = if ($env:MIOS_BUILD_BAKE_GROUPS) { $env:MIOS_BUILD_BAKE_GROUPS } else { 'sys,cuda,heavy,extra' }
 $script:MIOS_BUILD_BAKE_GROUP_MEMBERS_CUDA = if ($env:MIOS_BUILD_BAKE_GROUP_MEMBERS_CUDA) { $env:MIOS_BUILD_BAKE_GROUP_MEMBERS_CUDA } else { 'cuda' }
 $script:MIOS_BUILD_BAKE_GROUP_MEMBERS_HEAVY = if ($env:MIOS_BUILD_BAKE_GROUP_MEMBERS_HEAVY) { $env:MIOS_BUILD_BAKE_GROUP_MEMBERS_HEAVY } else { 'open-webui,ceph' }
-$script:MIOS_BUILD_BAKE_GROUP_MEMBERS_SYS = if ($env:MIOS_BUILD_BAKE_GROUP_MEMBERS_SYS) { $env:MIOS_BUILD_BAKE_GROUP_MEMBERS_SYS } else { 'sys,piper,sunshine,mios-node,mios-forge,mios-llamacpp-native' }
+$script:MIOS_BUILD_BAKE_GROUP_MEMBERS_SYS = if ($env:MIOS_BUILD_BAKE_GROUP_MEMBERS_SYS) { $env:MIOS_BUILD_BAKE_GROUP_MEMBERS_SYS } else { 'sys,piper,sunshine,mios-node,mios-forge,mios-llamacpp-native,mios-login-db' }
 $script:MIOS_BUILD_BAKE_REFS_HYPRLAND = if ($env:MIOS_BUILD_BAKE_REFS_HYPRLAND) { $env:MIOS_BUILD_BAKE_REFS_HYPRLAND } else { 'main' }
 $script:MIOS_BUILD_BAKE_REFS_LOOKINGGLASS = if ($env:MIOS_BUILD_BAKE_REFS_LOOKINGGLASS) { $env:MIOS_BUILD_BAKE_REFS_LOOKINGGLASS } else { 'latest' }
 $script:MIOS_BUILD_BAKE_REFS_QUICKSHELL = if ($env:MIOS_BUILD_BAKE_REFS_QUICKSHELL) { $env:MIOS_BUILD_BAKE_REFS_QUICKSHELL } else { 'latest' }
@@ -2795,6 +2796,8 @@ $script:MIOS_ENDPOINT = if ($env:MIOS_ENDPOINT) { $env:MIOS_ENDPOINT } else { "$
 $script:MIOS_ENHANCED_SESSION_ENABLED = if ($env:MIOS_ENHANCED_SESSION_ENABLED) { $env:MIOS_ENHANCED_SESSION_ENABLED } else { 'true' }
 $script:MIOS_ENHANCED_SESSION_PORT = if ($env:MIOS_ENHANCED_SESSION_PORT) { $env:MIOS_ENHANCED_SESSION_PORT } else { 13389 }
 $script:MIOS_ENHANCED_SESSION_RESOLUTION = if ($env:MIOS_ENHANCED_SESSION_RESOLUTION) { $env:MIOS_ENHANCED_SESSION_RESOLUTION } else { 'auto' }
+$script:MIOS_ETCD_IMAGE = if ($env:MIOS_ETCD_IMAGE) { $env:MIOS_ETCD_IMAGE } else { 'gcr.io/etcd-development/etcd:v3.6.17' }
+$script:MIOS_ETCD_VERSION = if ($env:MIOS_ETCD_VERSION) { $env:MIOS_ETCD_VERSION } else { 'v3.6.17' }
 $script:MIOS_PATHS_ETC_DIR = if ($env:MIOS_PATHS_ETC_DIR) { $env:MIOS_PATHS_ETC_DIR } else { Resolve-MiosInput -Canonical 'MIOS_PATHS_ETC_DIR' -Aliases @('MIOS_ETC_DIR') -Default ('/etc/mios') }
 $script:MIOS_ETC_DIR = if ($env:MIOS_ETC_DIR) { $env:MIOS_ETC_DIR } else { "$($script:MIOS_PATHS_ETC_DIR)" }
 $script:MIOS_PATHS_ETC_AI_DIR = if ($env:MIOS_PATHS_ETC_AI_DIR) { $env:MIOS_PATHS_ETC_AI_DIR } else { Resolve-MiosInput -Canonical 'MIOS_PATHS_ETC_AI_DIR' -Aliases @('MIOS_ETC_AI_DIR') -Default ("$($script:MIOS_ETC_DIR)/ai") }
@@ -4134,7 +4137,7 @@ $script:MIOS_LEGIBILITY_MAX_PS_LINES = if ($env:MIOS_LEGIBILITY_MAX_PS_LINES) { 
 $script:MIOS_LEGIBILITY_MAX_SHELL_LINES = if ($env:MIOS_LEGIBILITY_MAX_SHELL_LINES) { $env:MIOS_LEGIBILITY_MAX_SHELL_LINES } else { 62131 }
 $script:MIOS_LEGIBILITY_MAX_TOOLING_PYTHON_LINES = if ($env:MIOS_LEGIBILITY_MAX_TOOLING_PYTHON_LINES) { $env:MIOS_LEGIBILITY_MAX_TOOLING_PYTHON_LINES } else { 103348 }
 $script:MIOS_LEGIBILITY_MAX_TRACKED_FILES = if ($env:MIOS_LEGIBILITY_MAX_TRACKED_FILES) { $env:MIOS_LEGIBILITY_MAX_TRACKED_FILES } else { 4583 }
-$script:MIOS_LEGIBILITY_MAX_TRACKED_MB = if ($env:MIOS_LEGIBILITY_MAX_TRACKED_MB) { $env:MIOS_LEGIBILITY_MAX_TRACKED_MB } else { 447 }
+$script:MIOS_LEGIBILITY_MAX_TRACKED_MB = if ($env:MIOS_LEGIBILITY_MAX_TRACKED_MB) { $env:MIOS_LEGIBILITY_MAX_TRACKED_MB } else { 449 }
 $script:MIOS_LEGIBILITY_PYTHON_AI_PLANE_PREFIXES = if ($env:MIOS_LEGIBILITY_PYTHON_AI_PLANE_PREFIXES) { $env:MIOS_LEGIBILITY_PYTHON_AI_PLANE_PREFIXES } else { 'usr/lib/mios/agent-pipe/,usr/lib/mios/agents/' }
 $script:MIOS_LEGIBILITY_TRACKED_MB_HEADROOM = if ($env:MIOS_LEGIBILITY_TRACKED_MB_HEADROOM) { $env:MIOS_LEGIBILITY_TRACKED_MB_HEADROOM } else { 1 }
 $script:MIOS_PATHS_LIBEXEC_DIR = if ($env:MIOS_PATHS_LIBEXEC_DIR) { $env:MIOS_PATHS_LIBEXEC_DIR } else { Resolve-MiosInput -Canonical 'MIOS_PATHS_LIBEXEC_DIR' -Aliases @('MIOS_LIBEXEC_DIR') -Default ('/usr/libexec/mios') }
@@ -4381,8 +4384,16 @@ $script:MIOS_LOGGING_PIPELINE_FLUSH_INTERVAL_S = if ($env:MIOS_LOGGING_PIPELINE_
 $script:MIOS_LOGGING_PIPELINE_MIN_PRIORITY = if ($env:MIOS_LOGGING_PIPELINE_MIN_PRIORITY) { $env:MIOS_LOGGING_PIPELINE_MIN_PRIORITY } else { 3 }
 $script:MIOS_LOGGING_PIPELINE_STREAMER_SERVICE = if ($env:MIOS_LOGGING_PIPELINE_STREAMER_SERVICE) { $env:MIOS_LOGGING_PIPELINE_STREAMER_SERVICE } else { 'mios-log-streamer.service' }
 $script:MIOS_LOGGING_PIPELINE_TARGET_TABLE = if ($env:MIOS_LOGGING_PIPELINE_TARGET_TABLE) { $env:MIOS_LOGGING_PIPELINE_TARGET_TABLE } else { 'system_logs' }
+$script:MIOS_PORTS_LOGIN_DB_API = if ($env:MIOS_PORTS_LOGIN_DB_API) { $env:MIOS_PORTS_LOGIN_DB_API } else { Resolve-MiosInput -Canonical 'MIOS_PORTS_LOGIN_DB_API' -Aliases @('MIOS_PORT_LOGIN_DB_API', 'MIOS_LOGIN_DB_API_PORT') -Default (8660) }
+$script:MIOS_LOGIN_DB_API_PORT = if ($env:MIOS_LOGIN_DB_API_PORT) { $env:MIOS_LOGIN_DB_API_PORT } else { "$($script:MIOS_PORTS_LOGIN_DB_API)" }
+$script:MIOS_LOGIN_DB_IMAGE = if ($env:MIOS_LOGIN_DB_IMAGE) { $env:MIOS_LOGIN_DB_IMAGE } else { 'localhost/mios-login-db:latest' }
 $script:MIOS_PORTS_LOGIN_DB = if ($env:MIOS_PORTS_LOGIN_DB) { $env:MIOS_PORTS_LOGIN_DB } else { Resolve-MiosInput -Canonical 'MIOS_PORTS_LOGIN_DB' -Aliases @('MIOS_PORT_LOGIN_DB', 'MIOS_LOGIN_DB_PORT') -Default (8610) }
 $script:MIOS_LOGIN_DB_PORT = if ($env:MIOS_LOGIN_DB_PORT) { $env:MIOS_LOGIN_DB_PORT } else { "$($script:MIOS_PORTS_LOGIN_DB)" }
+$script:MIOS_LOGIN_DB_VERSION = if ($env:MIOS_LOGIN_DB_VERSION) { $env:MIOS_LOGIN_DB_VERSION } else { 'latest' }
+$script:MIOS_PORTS_LOGIN_DB_VOTE_PEER = if ($env:MIOS_PORTS_LOGIN_DB_VOTE_PEER) { $env:MIOS_PORTS_LOGIN_DB_VOTE_PEER } else { Resolve-MiosInput -Canonical 'MIOS_PORTS_LOGIN_DB_VOTE_PEER' -Aliases @('MIOS_PORT_LOGIN_DB_VOTE_PEER', 'MIOS_LOGIN_DB_VOTE_PEER_PORT') -Default (8680) }
+$script:MIOS_LOGIN_DB_VOTE_PEER_PORT = if ($env:MIOS_LOGIN_DB_VOTE_PEER_PORT) { $env:MIOS_LOGIN_DB_VOTE_PEER_PORT } else { "$($script:MIOS_PORTS_LOGIN_DB_VOTE_PEER)" }
+$script:MIOS_PORTS_LOGIN_DB_VOTE = if ($env:MIOS_PORTS_LOGIN_DB_VOTE) { $env:MIOS_PORTS_LOGIN_DB_VOTE } else { Resolve-MiosInput -Canonical 'MIOS_PORTS_LOGIN_DB_VOTE' -Aliases @('MIOS_PORT_LOGIN_DB_VOTE', 'MIOS_LOGIN_DB_VOTE_PORT') -Default (8670) }
+$script:MIOS_LOGIN_DB_VOTE_PORT = if ($env:MIOS_LOGIN_DB_VOTE_PORT) { $env:MIOS_LOGIN_DB_VOTE_PORT } else { "$($script:MIOS_PORTS_LOGIN_DB_VOTE)" }
 $script:MIOS_LSFS_EMBED_MODEL = if ($env:MIOS_LSFS_EMBED_MODEL) { $env:MIOS_LSFS_EMBED_MODEL } else { 'nomic-embed-text' }
 $script:MIOS_LSFS_ENABLE = if ($env:MIOS_LSFS_ENABLE) { $env:MIOS_LSFS_ENABLE } else { 'true' }
 $script:MIOS_LSFS_MAX_VERSIONS = if ($env:MIOS_LSFS_MAX_VERSIONS) { $env:MIOS_LSFS_MAX_VERSIONS } else { 10 }
@@ -4842,6 +4853,7 @@ $script:MIOS_PGVECTOR_BACKFILL_BATCH = if ($env:MIOS_PGVECTOR_BACKFILL_BATCH) { 
 $script:MIOS_PGVECTOR_BACKUP_DIR = if ($env:MIOS_PGVECTOR_BACKUP_DIR) { $env:MIOS_PGVECTOR_BACKUP_DIR } else { Resolve-MiosInput -Canonical 'MIOS_PGVECTOR_BACKUP_DIR' -Aliases @('MIOS_PG_BACKUP_DIR') -Default ('/var/lib/mios/backups') }
 $script:MIOS_PGVECTOR_BACKUP_ENABLE = if ($env:MIOS_PGVECTOR_BACKUP_ENABLE) { $env:MIOS_PGVECTOR_BACKUP_ENABLE } else { Resolve-MiosInput -Canonical 'MIOS_PGVECTOR_BACKUP_ENABLE' -Aliases @('MIOS_PG_BACKUP_ENABLE') -Default ('true') }
 $script:MIOS_PGVECTOR_BACKUP_KEEP = if ($env:MIOS_PGVECTOR_BACKUP_KEEP) { $env:MIOS_PGVECTOR_BACKUP_KEEP } else { Resolve-MiosInput -Canonical 'MIOS_PGVECTOR_BACKUP_KEEP' -Aliases @('MIOS_PG_BACKUP_KEEP') -Default (7) }
+$script:MIOS_PGVECTOR_COPIES = if ($env:MIOS_PGVECTOR_COPIES) { $env:MIOS_PGVECTOR_COPIES } else { Resolve-MiosInput -Canonical 'MIOS_PGVECTOR_COPIES' -Aliases @('MIOS_PG_COPIES') -Default (2) }
 $script:MIOS_PGVECTOR_DATA_DIR = if ($env:MIOS_PGVECTOR_DATA_DIR) { $env:MIOS_PGVECTOR_DATA_DIR } else { Resolve-MiosInput -Canonical 'MIOS_PGVECTOR_DATA_DIR' -Aliases @('MIOS_PG_DATA_DIR') -Default ('/var/lib/mios/pgvector') }
 $script:MIOS_PGVECTOR_DB = if ($env:MIOS_PGVECTOR_DB) { $env:MIOS_PGVECTOR_DB } else { Resolve-MiosInput -Canonical 'MIOS_PGVECTOR_DB' -Aliases @('MIOS_PG_DB') -Default ('mios') }
 $script:MIOS_PGVECTOR_EMBED_MODEL = if ($env:MIOS_PGVECTOR_EMBED_MODEL) { $env:MIOS_PGVECTOR_EMBED_MODEL } else { Resolve-MiosInput -Canonical 'MIOS_PGVECTOR_EMBED_MODEL' -Aliases @('MIOS_PG_EMBED_MODEL') -Default ('nomic-embed-text') }
@@ -4931,6 +4943,7 @@ $script:MIOS_PG_BACKFILL_BATCH = if ($env:MIOS_PG_BACKFILL_BATCH) { $env:MIOS_PG
 $script:MIOS_PG_BACKUP_DIR = if ($env:MIOS_PG_BACKUP_DIR) { $env:MIOS_PG_BACKUP_DIR } else { "$($script:MIOS_PGVECTOR_BACKUP_DIR)" }
 $script:MIOS_PG_BACKUP_ENABLE = if ($env:MIOS_PG_BACKUP_ENABLE) { $env:MIOS_PG_BACKUP_ENABLE } else { "$($script:MIOS_PGVECTOR_BACKUP_ENABLE)" }
 $script:MIOS_PG_BACKUP_KEEP = if ($env:MIOS_PG_BACKUP_KEEP) { $env:MIOS_PG_BACKUP_KEEP } else { "$($script:MIOS_PGVECTOR_BACKUP_KEEP)" }
+$script:MIOS_PG_COPIES = if ($env:MIOS_PG_COPIES) { $env:MIOS_PG_COPIES } else { "$($script:MIOS_PGVECTOR_COPIES)" }
 $script:MIOS_PG_DATA_DIR = if ($env:MIOS_PG_DATA_DIR) { $env:MIOS_PG_DATA_DIR } else { "$($script:MIOS_PGVECTOR_DATA_DIR)" }
 $script:MIOS_PG_DB = if ($env:MIOS_PG_DB) { $env:MIOS_PG_DB } else { "$($script:MIOS_PGVECTOR_DB)" }
 $script:MIOS_PG_EMBED_MODEL = if ($env:MIOS_PG_EMBED_MODEL) { $env:MIOS_PG_EMBED_MODEL } else { "$($script:MIOS_PGVECTOR_EMBED_MODEL)" }
@@ -5202,6 +5215,10 @@ $script:MIOS_PORTS_CATEGORIES_INFERENCE_MEMBERS = if ($env:MIOS_PORTS_CATEGORIES
 $script:MIOS_PORTS_CATEGORIES_INFERENCE_PINNED_IGPU = if ($env:MIOS_PORTS_CATEGORIES_INFERENCE_PINNED_IGPU) { $env:MIOS_PORTS_CATEGORIES_INFERENCE_PINNED_IGPU } else { 11436 }
 $script:MIOS_PORTS_CATEGORIES_INFERENCE_PINNED_WIN_LLM_LIGHT = if ($env:MIOS_PORTS_CATEGORIES_INFERENCE_PINNED_WIN_LLM_LIGHT) { $env:MIOS_PORTS_CATEGORIES_INFERENCE_PINNED_WIN_LLM_LIGHT } else { 11450 }
 $script:MIOS_PORTS_CATEGORIES_INFERENCE_STRIDE = if ($env:MIOS_PORTS_CATEGORIES_INFERENCE_STRIDE) { $env:MIOS_PORTS_CATEGORIES_INFERENCE_STRIDE } else { 10 }
+$script:MIOS_PORTS_CATEGORIES_LOGIN_BASE = if ($env:MIOS_PORTS_CATEGORIES_LOGIN_BASE) { $env:MIOS_PORTS_CATEGORIES_LOGIN_BASE } else { 8660 }
+$script:MIOS_PORTS_CATEGORIES_LOGIN_DOC = if ($env:MIOS_PORTS_CATEGORIES_LOGIN_DOC) { $env:MIOS_PORTS_CATEGORIES_LOGIN_DOC } else { 'Failover of the login database that machines share ([shared_login]): Patroni''s API, then the etcd vote for clients and between the three voters. Each opens only on the tailnet interface, from the firewalld ipset of the cluster''s machines.' }
+$script:MIOS_PORTS_CATEGORIES_LOGIN_MEMBERS = if ($env:MIOS_PORTS_CATEGORIES_LOGIN_MEMBERS) { $env:MIOS_PORTS_CATEGORIES_LOGIN_MEMBERS } else { 'login_db_api,login_db_vote,login_db_vote_peer' }
+$script:MIOS_PORTS_CATEGORIES_LOGIN_STRIDE = if ($env:MIOS_PORTS_CATEGORIES_LOGIN_STRIDE) { $env:MIOS_PORTS_CATEGORIES_LOGIN_STRIDE } else { 10 }
 $script:MIOS_PORTS_CATEGORIES_NODE_BASE = if ($env:MIOS_PORTS_CATEGORIES_NODE_BASE) { $env:MIOS_PORTS_CATEGORIES_NODE_BASE } else { 8642 }
 $script:MIOS_PORTS_CATEGORIES_NODE_DOC = if ($env:MIOS_PORTS_CATEGORIES_NODE_DOC) { $env:MIOS_PORTS_CATEGORIES_NODE_DOC } else { 'Field live chat and edge node ports.' }
 $script:MIOS_PORTS_CATEGORIES_NODE_MEMBERS = if ($env:MIOS_PORTS_CATEGORIES_NODE_MEMBERS) { $env:MIOS_PORTS_CATEGORIES_NODE_MEMBERS } else { 'field_live_chat,,,,node' }
@@ -5295,6 +5312,9 @@ $script:MIOS_PORT_LLM_HEAVY = if ($env:MIOS_PORT_LLM_HEAVY) { $env:MIOS_PORT_LLM
 $script:MIOS_PORT_LLM_IGPU = if ($env:MIOS_PORT_LLM_IGPU) { $env:MIOS_PORT_LLM_IGPU } else { "$($script:MIOS_PORTS_LLM_IGPU)" }
 $script:MIOS_PORT_LLM_LIGHT = if ($env:MIOS_PORT_LLM_LIGHT) { $env:MIOS_PORT_LLM_LIGHT } else { "$($script:MIOS_PORTS_LLM_LIGHT)" }
 $script:MIOS_PORT_LOGIN_DB = if ($env:MIOS_PORT_LOGIN_DB) { $env:MIOS_PORT_LOGIN_DB } else { "$($script:MIOS_PORTS_LOGIN_DB)" }
+$script:MIOS_PORT_LOGIN_DB_API = if ($env:MIOS_PORT_LOGIN_DB_API) { $env:MIOS_PORT_LOGIN_DB_API } else { "$($script:MIOS_PORTS_LOGIN_DB_API)" }
+$script:MIOS_PORT_LOGIN_DB_VOTE = if ($env:MIOS_PORT_LOGIN_DB_VOTE) { $env:MIOS_PORT_LOGIN_DB_VOTE } else { "$($script:MIOS_PORTS_LOGIN_DB_VOTE)" }
+$script:MIOS_PORT_LOGIN_DB_VOTE_PEER = if ($env:MIOS_PORT_LOGIN_DB_VOTE_PEER) { $env:MIOS_PORT_LOGIN_DB_VOTE_PEER } else { "$($script:MIOS_PORTS_LOGIN_DB_VOTE_PEER)" }
 $script:MIOS_PORT_MCP = if ($env:MIOS_PORT_MCP) { $env:MIOS_PORT_MCP } else { "$($script:MIOS_PORTS_MCP)" }
 $script:MIOS_PORT_MCP_GATEWAY = if ($env:MIOS_PORT_MCP_GATEWAY) { $env:MIOS_PORT_MCP_GATEWAY } else { "$($script:MIOS_PORTS_MCP_GATEWAY)" }
 $script:MIOS_PORT_MODEL_ROUTER = if ($env:MIOS_PORT_MODEL_ROUTER) { $env:MIOS_PORT_MODEL_ROUTER } else { "$($script:MIOS_PORTS_MODEL_ROUTER)" }
@@ -5931,6 +5951,18 @@ $script:MIOS_SGLANG_TOOL_PARSER = if ($env:MIOS_SGLANG_TOOL_PARSER) { $env:MIOS_
 $script:MIOS_SGLANG_VERSION = if ($env:MIOS_SGLANG_VERSION) { $env:MIOS_SGLANG_VERSION } else { 'latest' }
 $script:MIOS_SHARED_LOGIN_CERTIFICATE_DAYS = if ($env:MIOS_SHARED_LOGIN_CERTIFICATE_DAYS) { $env:MIOS_SHARED_LOGIN_CERTIFICATE_DAYS } else { 3650 }
 $script:MIOS_SHARED_LOGIN_CONNECTIONS = if ($env:MIOS_SHARED_LOGIN_CONNECTIONS) { $env:MIOS_SHARED_LOGIN_CONNECTIONS } else { 'hostssl  login        +portal   all  cert,hostssl  replication  +portal   all  cert,local    all          postgres       trust' }
+$script:MIOS_SHARED_LOGIN_INTERFACE = if ($env:MIOS_SHARED_LOGIN_INTERFACE) { $env:MIOS_SHARED_LOGIN_INTERFACE } else { 'tailscale0' }
+$script:MIOS_SHARED_LOGIN_PATRONI_FAILSAFE_MODE = if ($env:MIOS_SHARED_LOGIN_PATRONI_FAILSAFE_MODE) { $env:MIOS_SHARED_LOGIN_PATRONI_FAILSAFE_MODE } else { 'false' }
+$script:MIOS_SHARED_LOGIN_PATRONI_LOOP_WAIT = if ($env:MIOS_SHARED_LOGIN_PATRONI_LOOP_WAIT) { $env:MIOS_SHARED_LOGIN_PATRONI_LOOP_WAIT } else { 10 }
+$script:MIOS_SHARED_LOGIN_PATRONI_NAMESPACE = if ($env:MIOS_SHARED_LOGIN_PATRONI_NAMESPACE) { $env:MIOS_SHARED_LOGIN_PATRONI_NAMESPACE } else { '/mios/' }
+$script:MIOS_SHARED_LOGIN_PATRONI_RETRY_TIMEOUT = if ($env:MIOS_SHARED_LOGIN_PATRONI_RETRY_TIMEOUT) { $env:MIOS_SHARED_LOGIN_PATRONI_RETRY_TIMEOUT } else { 10 }
+$script:MIOS_SHARED_LOGIN_PATRONI_SCOPE = if ($env:MIOS_SHARED_LOGIN_PATRONI_SCOPE) { $env:MIOS_SHARED_LOGIN_PATRONI_SCOPE } else { 'login' }
+$script:MIOS_SHARED_LOGIN_PATRONI_SYNCHRONOUS_MODE = if ($env:MIOS_SHARED_LOGIN_PATRONI_SYNCHRONOUS_MODE) { $env:MIOS_SHARED_LOGIN_PATRONI_SYNCHRONOUS_MODE } else { 'true' }
+$script:MIOS_SHARED_LOGIN_PATRONI_SYNCHRONOUS_MODE_STRICT = if ($env:MIOS_SHARED_LOGIN_PATRONI_SYNCHRONOUS_MODE_STRICT) { $env:MIOS_SHARED_LOGIN_PATRONI_SYNCHRONOUS_MODE_STRICT } else { 'true' }
+$script:MIOS_SHARED_LOGIN_PATRONI_SYNCHRONOUS_NODE_COUNT = if ($env:MIOS_SHARED_LOGIN_PATRONI_SYNCHRONOUS_NODE_COUNT) { $env:MIOS_SHARED_LOGIN_PATRONI_SYNCHRONOUS_NODE_COUNT } else { 1 }
+$script:MIOS_SHARED_LOGIN_PATRONI_TTL = if ($env:MIOS_SHARED_LOGIN_PATRONI_TTL) { $env:MIOS_SHARED_LOGIN_PATRONI_TTL } else { 30 }
+$script:MIOS_SHARED_LOGIN_PATRONI_USE_PG_REWIND = if ($env:MIOS_SHARED_LOGIN_PATRONI_USE_PG_REWIND) { $env:MIOS_SHARED_LOGIN_PATRONI_USE_PG_REWIND } else { 'false' }
+$script:MIOS_SHARED_LOGIN_PATRONI_VERSION = if ($env:MIOS_SHARED_LOGIN_PATRONI_VERSION) { $env:MIOS_SHARED_LOGIN_PATRONI_VERSION } else { '4.1.5' }
 $script:MIOS_SHARED_LOGIN_SETTINGS_LISTEN_ADDRESSES = if ($env:MIOS_SHARED_LOGIN_SETTINGS_LISTEN_ADDRESSES) { $env:MIOS_SHARED_LOGIN_SETTINGS_LISTEN_ADDRESSES } else { '127.0.0.1' }
 $script:MIOS_SHARED_LOGIN_SETTINGS_SSL = if ($env:MIOS_SHARED_LOGIN_SETTINGS_SSL) { $env:MIOS_SHARED_LOGIN_SETTINGS_SSL } else { 'on' }
 $script:MIOS_SHARED_LOGIN_SETTINGS_SSL_MIN_PROTOCOL_VERSION = if ($env:MIOS_SHARED_LOGIN_SETTINGS_SSL_MIN_PROTOCOL_VERSION) { $env:MIOS_SHARED_LOGIN_SETTINGS_SSL_MIN_PROTOCOL_VERSION } else { 'TLSv1.3' }
@@ -5982,14 +6014,32 @@ CREATE TABLE portal_session (
     device   text
 );
 
+-- The last [pgvector].copies nightly dumps of each machine''s own database (mios-pgvector-copy). A machine adds and
+-- removes only its own; every machine may read them all, so a lost one is restored on another.
+CREATE TABLE machine_copy (
+    machine text NOT NULL,
+    taken   timestamptz NOT NULL,
+    dump    bytea NOT NULL,
+    PRIMARY KEY (machine, taken)
+);
+ALTER TABLE machine_copy ENABLE ROW LEVEL SECURITY;
+CREATE POLICY every_machine_reads ON machine_copy FOR SELECT USING (true);
+CREATE POLICY adds_its_own ON machine_copy FOR INSERT WITH CHECK (machine = current_user);
+CREATE POLICY removes_its_own ON machine_copy FOR DELETE USING (machine = current_user);
+
 -- Each machine signs in as itself, with a role that mios-login-db.py makes.
 -- It reads the people and never changes them. People are switched off, not deleted, so nobody gets an old user number.
 CREATE ROLE portal NOLOGIN;
 GRANT SELECT ON account TO portal;
 GRANT SELECT, INSERT, UPDATE, DELETE ON portal_client, portal_code, portal_session TO portal;
+GRANT SELECT, INSERT, DELETE ON machine_copy TO portal;
 
 COMMIT;
 ' }
+$script:MIOS_SHARED_LOGIN_TAKEOVER = if ($env:MIOS_SHARED_LOGIN_TAKEOVER) { $env:MIOS_SHARED_LOGIN_TAKEOVER } else { 'command' }
+$script:MIOS_SHARED_LOGIN_VOTE_ELECTION_MS = if ($env:MIOS_SHARED_LOGIN_VOTE_ELECTION_MS) { $env:MIOS_SHARED_LOGIN_VOTE_ELECTION_MS } else { 5000 }
+$script:MIOS_SHARED_LOGIN_VOTE_HEARTBEAT_MS = if ($env:MIOS_SHARED_LOGIN_VOTE_HEARTBEAT_MS) { $env:MIOS_SHARED_LOGIN_VOTE_HEARTBEAT_MS } else { 500 }
+$script:MIOS_SHARED_LOGIN_VOTE_TOKEN = if ($env:MIOS_SHARED_LOGIN_VOTE_TOKEN) { $env:MIOS_SHARED_LOGIN_VOTE_TOKEN } else { 'mios-login-vote' }
 $script:MIOS_SHARE_BRANDING_DIR = if ($env:MIOS_SHARE_BRANDING_DIR) { $env:MIOS_SHARE_BRANDING_DIR } else { "$($script:MIOS_PATHS_SHARE_BRANDING_DIR)" }
 $script:MIOS_SHARE_CONFIGURATOR_DIR = if ($env:MIOS_SHARE_CONFIGURATOR_DIR) { $env:MIOS_SHARE_CONFIGURATOR_DIR } else { "$($script:MIOS_PATHS_SHARE_CONFIGURATOR_DIR)" }
 $script:MIOS_SHARE_DISTROBOX_DIR = if ($env:MIOS_SHARE_DISTROBOX_DIR) { $env:MIOS_SHARE_DISTROBOX_DIR } else { "$($script:MIOS_PATHS_SHARE_DISTROBOX_DIR)" }
@@ -6863,7 +6913,7 @@ $script:MIOS_UPDATES_UUPD_MODULES_DISTROBOX_DISABLE = if ($env:MIOS_UPDATES_UUPD
 $script:MIOS_UPDATES_UUPD_MODULES_FLATPAK_DISABLE = if ($env:MIOS_UPDATES_UUPD_MODULES_FLATPAK_DISABLE) { $env:MIOS_UPDATES_UUPD_MODULES_FLATPAK_DISABLE } else { 'false' }
 $script:MIOS_UPDATES_UUPD_MODULES_SYSTEM_DISABLE = if ($env:MIOS_UPDATES_UUPD_MODULES_SYSTEM_DISABLE) { $env:MIOS_UPDATES_UUPD_MODULES_SYSTEM_DISABLE } else { 'false' }
 $script:MIOS_URLS_BOOTSTRAP_REPO = if ($env:MIOS_URLS_BOOTSTRAP_REPO) { $env:MIOS_URLS_BOOTSTRAP_REPO } else { "$($script:MIOS_BOOTSTRAP_REPO_URL)" }
-$script:MIOS_URLS_NON_ADDRESSABLE = if ($env:MIOS_URLS_NON_ADDRESSABLE) { $env:MIOS_URLS_NON_ADDRESSABLE } else { 'adguard_dns,adguard_ui,agent_pipe,agent_share,arbiter,ceph_dashboard,mcp_gateway,cockpit_internal,crawl4ai,crawl4ai_internal,field_live_chat,firecrawl_internal,hermes,llm_heavy,llm_light,llm_distributed,login_db,node,pgvector,pgvector_internal,chrome_cdp_worker,cockpit_link,cpu_node,daemon_agent,devpod_agent,igpu,win_llm_light,firecrawl,forge_ssh,guacamole_web,guacd,open_webui_app,open_webui_tailnet,headscale,hermes_dashboard,llm_igpu,rpc_igpu,k3s_api,mcp,model_router,opencode_gateway,oscontrol,otelcol_otlp,piper,portal_tailnet,pxe_hub_api,radosgw,rdp,rdp_gnome,redis,registry,registry_internal,windows_rdp,ssh_wsl,ssh,ssh_ca,tailnet_https,ttyd_bash,ttyd_powershell,whisper,open_terminal,sunshine_https,sunshine,sunshine_web,sunshine_video,sunshine_control,sunshine_audio,sunshine_rtsp,steam_stream_udp,steam_remote_play,steam_stream_tcp,vnc' }
+$script:MIOS_URLS_NON_ADDRESSABLE = if ($env:MIOS_URLS_NON_ADDRESSABLE) { $env:MIOS_URLS_NON_ADDRESSABLE } else { 'adguard_dns,adguard_ui,agent_pipe,agent_share,arbiter,ceph_dashboard,mcp_gateway,cockpit_internal,crawl4ai,crawl4ai_internal,field_live_chat,firecrawl_internal,hermes,llm_heavy,llm_light,llm_distributed,login_db,login_db_api,login_db_vote,login_db_vote_peer,node,pgvector,pgvector_internal,chrome_cdp_worker,cockpit_link,cpu_node,daemon_agent,devpod_agent,igpu,win_llm_light,firecrawl,forge_ssh,guacamole_web,guacd,open_webui_app,open_webui_tailnet,headscale,hermes_dashboard,llm_igpu,rpc_igpu,k3s_api,mcp,model_router,opencode_gateway,oscontrol,otelcol_otlp,piper,portal_tailnet,pxe_hub_api,radosgw,rdp,rdp_gnome,redis,registry,registry_internal,windows_rdp,ssh_wsl,ssh,ssh_ca,tailnet_https,ttyd_bash,ttyd_powershell,whisper,open_terminal,sunshine_https,sunshine,sunshine_web,sunshine_video,sunshine_control,sunshine_audio,sunshine_rtsp,steam_stream_udp,steam_remote_play,steam_stream_tcp,vnc' }
 $script:MIOS_USER = if ($env:MIOS_USER) { $env:MIOS_USER } else { "$($script:MIOS_IDENTITY_USERNAME)" }
 $script:MIOS_USER_FULLNAME = if ($env:MIOS_USER_FULLNAME) { $env:MIOS_USER_FULLNAME } else { 'MiOS Operator' }
 $script:MIOS_USER_GROUPS = if ($env:MIOS_USER_GROUPS) { $env:MIOS_USER_GROUPS } else { "$($script:MIOS_IDENTITY_GROUPS)" }
@@ -7803,6 +7853,14 @@ $script:MIOS_WINDOWS_XBOX_PORTAL_HOME_KIOSK = if ($env:MIOS_WINDOWS_XBOX_PORTAL_
 $script:MIOS_WINDOWS_XBOX_PORTAL_HOME_LAUNCHER_SOURCE = if ($env:MIOS_WINDOWS_XBOX_PORTAL_HOME_LAUNCHER_SOURCE) { $env:MIOS_WINDOWS_XBOX_PORTAL_HOME_LAUNCHER_SOURCE } else { 'usr/share/mios/windows/portal/mios-portal-home.cs' }
 $script:MIOS_WINDOWS_XBOX_PORTAL_HOME_NAME = if ($env:MIOS_WINDOWS_XBOX_PORTAL_HOME_NAME) { $env:MIOS_WINDOWS_XBOX_PORTAL_HOME_NAME } else { 'MiOS.PortalHome' }
 $script:MIOS_WINDOWS_XBOX_PORTAL_HOME_PACK_DIR = if ($env:MIOS_WINDOWS_XBOX_PORTAL_HOME_PACK_DIR) { $env:MIOS_WINDOWS_XBOX_PORTAL_HOME_PACK_DIR } else { '/var/lib/mios-build/artifacts/mios-portal-windows' }
+$script:MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_FAMILY = if ($env:MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_FAMILY) { $env:MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_FAMILY } else { 'Microsoft.CommandPalette.Dev_8wekyb3d8bbwe' }
+$script:MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_HOTKEY_ALT = if ($env:MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_HOTKEY_ALT) { $env:MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_HOTKEY_ALT } else { 'false' }
+$script:MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_HOTKEY_CODE = if ($env:MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_HOTKEY_CODE) { $env:MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_HOTKEY_CODE } else { 32 }
+$script:MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_HOTKEY_CTRL = if ($env:MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_HOTKEY_CTRL) { $env:MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_HOTKEY_CTRL } else { 'false' }
+$script:MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_HOTKEY_SHIFT = if ($env:MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_HOTKEY_SHIFT) { $env:MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_HOTKEY_SHIFT } else { 'false' }
+$script:MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_HOTKEY_WIN = if ($env:MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_HOTKEY_WIN) { $env:MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_HOTKEY_WIN } else { 'true' }
+$script:MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_POWERTOYS_MODULE = if ($env:MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_POWERTOYS_MODULE) { $env:MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_POWERTOYS_MODULE } else { 'CmdPal' }
+$script:MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_STOCK_PACKAGES = if ($env:MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_STOCK_PACKAGES) { $env:MIOS_WINDOWS_XBOX_PORTAL_HOME_PALETTE_STOCK_PACKAGES } else { 'Microsoft.CommandPalette' }
 $script:MIOS_WINDOWS_XBOX_PORTAL_HOME_PORTAL_DIR = if ($env:MIOS_WINDOWS_XBOX_PORTAL_HOME_PORTAL_DIR) { $env:MIOS_WINDOWS_XBOX_PORTAL_HOME_PORTAL_DIR } else { 'C:\Program Files\MiOS\Portal' }
 $script:MIOS_WINDOWS_XBOX_PORTAL_HOME_PROFILE_DIR_REF = if ($env:MIOS_WINDOWS_XBOX_PORTAL_HOME_PROFILE_DIR_REF) { $env:MIOS_WINDOWS_XBOX_PORTAL_HOME_PROFILE_DIR_REF } else { 'desktop.portal.gecko.windows.profile_dir' }
 $script:MIOS_WINDOWS_XBOX_PORTAL_HOME_PUBLISHER = if ($env:MIOS_WINDOWS_XBOX_PORTAL_HOME_PUBLISHER) { $env:MIOS_WINDOWS_XBOX_PORTAL_HOME_PUBLISHER } else { 'CN=MiOS' }

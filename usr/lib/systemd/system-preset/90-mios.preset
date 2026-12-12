@@ -159,6 +159,7 @@ enable mios-open-webui.service
 # The single code-server IDE is NOT here: it is the operator's rootless user Quadlet
 # mios-ide ([ide]), started by its [Install] WantedBy=default.target in the user manager.
 enable mios-agents.service
+enable mios-login-vote.service
 
 # --- Quadlet Container Services ---
 enable mios-llm-light.service
@@ -397,6 +398,8 @@ disable mios-log-archiver.service
 enable mios-luks-rotate.timer
 disable mios-luks-rotate.service
 enable mios-pgvector-backup.timer
+enable mios-pgvector-copy.timer
+disable mios-pgvector-copy.service
 disable mios-pgvector-backup.service
 enable mios-pgvector-optimize.timer
 disable mios-pgvector-optimize.service

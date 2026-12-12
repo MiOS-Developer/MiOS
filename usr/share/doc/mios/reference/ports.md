@@ -58,6 +58,9 @@ This document is derived directly from `usr/share/mios/mios.toml`.
 | inference | rpc_igpu | 8550 |
 | inference | igpu (pinned) | 11436 |
 | inference | win_llm_light (pinned) | 11450 |
+| login | login_db_api | 8660 |
+| login | login_db_vote | 8670 |
+| login | login_db_vote_peer | 8680 |
 | node | field_live_chat | 8642 |
 | node | node | 8650 |
 | sidecar | guacd | 8560 |
