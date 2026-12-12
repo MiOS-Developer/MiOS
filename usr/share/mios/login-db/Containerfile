@@ -1,0 +1,14 @@
+# AI-hint: The shared login database's image: the pgvector image plus Patroni 4.1 and its PostgreSQL driver, from the PGDG apt repository that image already uses. Below three voting machines login-db.sh runs PostgreSQL itself; with three it starts Patroni on the same data.
+# AI-related: usr/share/mios/mios.toml [shared_login] [image.sidecars], usr/libexec/mios/57-mios-sys-build.sh, usr/share/mios/postgres/login-db.sh, usr/libexec/mios/db/mios-login-db.py
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+ARG PATRONI_VERSION
+USER root
+# Patroni is MIT; python3-psycopg2 and python3-systemd are LGPL. Only these and their Python libraries are added.
+RUN test -n "${PATRONI_VERSION}" && \
+    apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "patroni=${PATRONI_VERSION}-*" python3-psycopg2 && \
+    rm -rf /var/lib/apt/lists/* && \
+    patroni --version | grep -qx "patroni ${PATRONI_VERSION}"
+USER postgres
+LABEL org.opencontainers.image.title="MiOS login database"

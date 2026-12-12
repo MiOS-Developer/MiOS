@@ -26,8 +26,9 @@ class PortalTerminalInit(unittest.TestCase):
 const assert = require("node:assert/strict");
 let resize, input, sock;
 const frames = [];
-global.document = {getElementById(){return {};}, title: ""};
-global.window = {addEventListener(){}};
+const props = {};
+global.document = {getElementById(){return {};}, title: "", documentElement: {className: "", style: {setProperty(k, v){props[k] = v;}}}};
+global.window = {addEventListener(){}, devicePixelRatio: 3};
 global.location = {protocol:"https:", host:"mios.test"};
 global.Terminal = class {
   constructor(){this.cols=92; this.rows=31;}
@@ -48,6 +49,7 @@ sock.onopen(); resize(); input("x");
 assert.deepEqual(JSON.parse(frames[0]),{AuthToken:"",columns:92,rows:31});
 assert.equal(frames[1][0],"1");
 assert.equal(frames[2],"0x");
+assert.equal(props["--mh-device-px"], 1/3 + "px", "frost in device pixels on an iPhone (DPR 3)");
 """
         subprocess.run(["node", "-"], input=node + script + check, text=True, check=True)
 
@@ -155,6 +157,45 @@ class PortalTerminalBridge(unittest.IsolatedAsyncioTestCase):
                                          max_size=None, open_timeout=10)
         self.assertEqual(ws.subprotocol, "tty")
         self.assertEqual(seen, [{"AuthToken": "", "columns": 92, "rows": 31}, b"0printf MIOSTERM_OK\r"])
+
+
+
+DEVICE_PX = 'document.documentElement.style.setProperty("--mh-device-px",1/(window.devicePixelRatio||1)+"px");'
+
+
+def _device_px(script: str, dpr) -> dict:
+    """Run a page script far enough to see what it sets on <html>, with this devicePixelRatio (None: none given)."""
+    stub = ("const props = {};\n"
+            "global.document = {getElementById(){return {};}, title: '', documentElement: {className: '', style: {setProperty(k, v){props[k] = v;}}}};\n"
+            f"global.window = {{addEventListener(){{}}{'' if dpr is None else ', devicePixelRatio: ' + str(dpr)}}};\n"
+            "global.location = {protocol: 'https:', host: 'mios.test'};\n"
+            "global.Terminal = class { loadAddon(){} open(){} focus(){} onData(){} onResize(){} };\n"
+            "global.FitAddon = {FitAddon: class { fit(){} }};\n"
+            "global.WebSocket = class { send(){} };\n"
+            "global.TextEncoder = TextEncoder; global.TextDecoder = TextDecoder;\n")
+    out = subprocess.run(["node", "-"], input=stub + script + "\nprocess.stdout.write(JSON.stringify(props));",
+                         text=True, check=True, capture_output=True).stdout
+    return json.loads(out)
+
+
+@unittest.skipUnless(shutil.which("node"), "Node runs the page script")
+class PortalTerminalDevicePx(unittest.TestCase):
+    """The terminal page sets --mh-device-px from devicePixelRatio, as the home page and /portal/desktop do, so the
+    shared glass' frost (blur(calc(frost * var(--mh-device-px,1px)))) is the same on an iPhone (DPR 3)."""
+
+    def _script(self):
+        return _render(8310, "Terminal", {"bg": "#101010"}, "<style></style>").split("<script>")[-1].split("</script>")[0]
+
+    def test_positive_device_pixels_follow_the_screen(self):
+        script = self._script()
+        self.assertIn(DEVICE_PX, script)
+        self.assertEqual(_device_px(script, 3), {"--mh-device-px": f"{1 / 3}px"})
+        self.assertEqual(_device_px(script, 2), {"--mh-device-px": "0.5px"})
+        self.assertEqual(_device_px(script, None), {"--mh-device-px": "1px"}, "no ratio: one CSS pixel")
+
+    def test_negative_without_the_line_the_frost_falls_back_to_css_pixels(self):
+        script = self._script().replace(DEVICE_PX, "")
+        self.assertEqual(_device_px(script, 3), {}, "nothing sets it: frost would be 3x too strong on an iPhone")
 
 
 if __name__ == "__main__":

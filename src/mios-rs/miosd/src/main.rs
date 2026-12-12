@@ -24,13 +24,15 @@ mod placement;
 #[cfg(target_os = "linux")]
 mod remote_login;
 #[cfg(target_os = "linux")]
-mod resume;
-#[cfg(target_os = "linux")]
 mod remote_sessions;
+#[cfg(target_os = "linux")]
+mod resume;
 #[cfg(target_os = "linux")]
 mod sessions;
 #[cfg(target_os = "linux")]
 mod shaderglass;
+#[cfg(target_os = "linux")]
+mod shell_watchdog;
 #[cfg(target_os = "linux")]
 mod stream_pair;
 #[cfg(target_os = "linux")]
@@ -523,6 +525,12 @@ enum Commands {
     Resume {
         #[command(subcommand)]
         action: resume::ResumeCommand,
+    },
+    /// Restart the desktop shell when it hangs ([desktop.shell_watchdog])
+    #[cfg(target_os = "linux")]
+    ShellWatchdog {
+        #[command(subcommand)]
+        action: shell_watchdog::ShellWatchdogCommand,
     },
     /// Read or update global topbar visibility in the user TOML.
     #[cfg(target_os = "linux")]
@@ -2038,6 +2046,13 @@ async fn main() {
             }
         }
         #[cfg(target_os = "linux")]
+        Commands::ShellWatchdog { action } => {
+            if let Err(error) = shell_watchdog::run(action).await {
+                eprintln!("[miosd] shell-watchdog: {error}");
+                std::process::exit(1);
+            }
+        }
+        #[cfg(target_os = "linux")]
         Commands::Topbar { item, visible } => {
             if let Err(error) = topbar_runtime::run(item.as_deref(), *visible) {
                 eprintln!("[miosd] topbar: {error}");
@@ -3109,10 +3124,9 @@ mod harden_dispatch_tests {
 
     #[test]
     fn plain_and_legacy_refresh_preserve_hardening_order() {
-        for (refresh_trust, expected) in [
-            (false, vec!["harden"]),
-            (true, vec!["harden", "refresh"]),
-        ] {
+        for (refresh_trust, expected) in
+            [(false, vec!["harden"]), (true, vec!["harden", "refresh"])]
+        {
             let calls = RefCell::new(Vec::new());
             dispatch_harden(
                 "/fixture-root",
@@ -3204,7 +3218,8 @@ mod harden_dispatch_tests {
                 root,
                 refresh_trust,
                 refresh_trust_only,
-            } = cli.command else {
+            } = cli.command
+            else {
                 panic!("wrong parsed command");
             };
             assert_eq!(root, "/fixture-root");

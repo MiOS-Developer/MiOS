@@ -114,3 +114,23 @@ test("fluid layout: resizable sidebar, ultrawide centring, short screens and con
   assert.doesNotMatch(moved, /max-height:520px|min-width:560px/);
   assert.doesNotMatch(homeCss(760), /@container|max-height:\d/, "without the SSOT no breakpoint is invented");
 });
+
+test("tables stack into cards by their own container width (split_at_px), not the phone breakpoint", () => {
+  const css = homeCss(760, undefined, STYLE);
+  assert.match(css, /\.mh-wrap\{[^}]*container:table\/inline-size/);
+  assert.match(css, /@container table \(max-width:560px\)\{\s*\.mh-table thead\{position:absolute[^}]*clip-path:inset\(50%\)\}\s*\.mh-table :is\(tbody,tr,td\)\{display:block\}/);
+  const phone = css.split("@media (max-width:760px){", 2)[1] ?? "";
+  assert.doesNotMatch(phone, /\.mh-table/, "the phone block no longer decides it: a narrow card on a wide screen stacks too");
+  const moved = homeCss(760, undefined, { ...STYLE, split_at_px: 480 });
+  assert.match(moved, /@container table \(max-width:480px\)/);
+  assert.doesNotMatch(homeCss(760), /@container table/, "without the SSOT breakpoint no table stacks");
+});
+
+test("every Portal page honours reduced transparency, forced colours and reduced motion after its glass", () => {
+  const css = glassCss(undefined, STYLE);
+  const at = (q: string) => css.indexOf("@media (" + q);
+  for (const q of ["prefers-reduced-transparency:reduce", "forced-colors:active", "prefers-reduced-motion:reduce"]) assert.ok(at(q) > 0, q);
+  assert.ok(at("prefers-reduced-transparency:reduce") > css.indexOf(".mios-glass{background:var(--mh-glass)"), "after the glass, so it wins");
+  assert.match(css, /prefers-reduced-transparency:reduce\)\{:root\{--mh-glass:var\(--mh-solid\)/);
+  assert.match(css, /backdrop-filter:none!important/);
+});
