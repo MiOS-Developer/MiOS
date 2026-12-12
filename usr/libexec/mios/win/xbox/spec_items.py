@@ -467,7 +467,7 @@ def items_from_rendered(doc: Dict[str, Any], root: Optional[str] = None) -> List
         raise SpecError("users.desktop.password: empty credential")
     it = {"id": "users.desktop", "kind": "user", "name": d.get("name", ""), "role": "desktop",
           "autologon": bool(d.get("autologon")), "persistent": bool(d.get("autologon_persistent")),
-          "groups": list(d.get("groups") or []), "password_sha256": sha256_text(pw)}
+          "groups": list(d.get("groups") or []), "password_sha256": sha256_text(pw), "one_off": bool(d.get("one_off"))}
     svc = (users.get("service_account") or {}).get("name")
     if svc:
         it["service_account"] = svc   # never the AutoLogon account (operator decision 2026-10-16)

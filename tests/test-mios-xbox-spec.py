@@ -163,8 +163,14 @@ class TestXboxSpecRender(_Base):
                 self.assertEqual(res[path], render_spec._get(self.merged, target), path)
         users = self.out["users"]
         self.assertEqual(users["desktop"]["name"], FIXTURE_USER)
-        self.assertTrue(users["desktop"]["password"] == FIXTURE_PASSWORD)
-        self.assertTrue(users["builtin_administrator"]["password"] == FIXTURE_PASSWORD)
+        # Images bake no password (Kabu, 12 December): every account gets this render's own random one, never the SSOT's.
+        for acct in (users["desktop"], users["builtin_administrator"]):
+            pw = acct["password"]
+            self.assertNotEqual(pw, FIXTURE_PASSWORD)
+            self.assertEqual(len(pw), render_spec.ONE_OFF_LENGTH)
+            self.assertTrue(any(c.isupper() for c in pw) and any(c.islower() for c in pw) and any(c.isdigit() for c in pw))
+        self.assertTrue(users["desktop"]["one_off"])
+        self.assertNotEqual(users["desktop"]["password"], users["builtin_administrator"]["password"])
         self.assertEqual(users["builtin_administrator"]["disable_at"], "finalize")
 
     def test_feature_toggles_cover_features_file(self):
@@ -210,7 +216,9 @@ class TestXboxSpecNegative(_Base):
             text, n = re.subn(r'(?m)^(default_password\s*=\s*)"[^"]*"', r'\1""', fh.read(), count=1)
         self.assertEqual(n, 1)
         vendor = self.write("vendor-blank.toml", text)
-        lay = self.layers(vendor=vendor, fixture=f'[identity]\nusername = "{FIXTURE_USER}"\n')
+        # A tier that names an SSOT password again (instead of the vendor's one-off) must still supply one.
+        lay = self.layers(vendor=vendor, fixture=f'[identity]\nusername = "{FIXTURE_USER}"\n'
+                          '[windows.xbox.users.desktop]\npassword_ref = "identity.default_password"\n')
         self.assertFailsNaming(lay, "identity.default_password")
 
     def test_blank_credential_ref_fails(self):
