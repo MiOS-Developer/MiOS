@@ -1,6 +1,6 @@
-# AI-hint: GET /portal/desktop?c=<Guacamole client id>: the Portal's full-screen phone desktop. A signed-in page draws this machine's Guacamole stream (through the Portal proxy, same origin) edge to edge, uniformly fitted and centred at screen x devicePixelRatio (capped), re-fitted on rotation and pixel-ratio changes and kept still under the soft keyboard; the Portal signs the owner in to Guacamole (no second login); a small hidden toolbar (back, keyboard, touchpad/direct touch, files, menu, reconnect, full screen, microphone light); and a readable status with Retry when sign-in, the tunnel or the first picture fails instead of a blank page.
+# AI-hint: GET /portal/desktop?c=<Guacamole client id>: the Portal's full-screen phone desktop. A signed-in page draws this machine's Guacamole stream (through the Portal proxy, same origin) edge to edge, uniformly fitted and centred at screen x devicePixelRatio (capped), re-fitted on rotation and pixel-ratio changes and kept still under the soft keyboard; the Portal signs the owner in to Guacamole (no second login), for the owner's own sign-in only (every other account is refused, fail closed); a small hidden toolbar (back, keyboard, touchpad/direct touch, files, menu, reconnect, full screen, microphone light); and a readable status with Retry when sign-in, the tunnel or the first picture fails instead of a blank page.
 # AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_guacamole.py, /usr/lib/mios/ts/portal/desktops.ts, /usr/lib/mios/agent-pipe/test_mios_portal_app.py, /usr/share/mios/mios.toml [portal.app] [guacamole] [ports] [network] [colors]
-# AI-functions: app_config, stream_src, guacamole_token, desktop_html, portal_desktop
+# AI-functions: app_config, stream_src, guacamole_token, desktop_html, owner_signed_in, portal_desktop
 
 from __future__ import annotations
 
@@ -187,7 +187,15 @@ function look(){var g=guac(),d=null,login=false;
   try{login=!!f.contentWindow.document.querySelector(".login-ui input[type=password], .login-ui .login-fields");}catch(e){}
   try{d=g&&g.managed.client.getDisplay();}catch(e){d=null;}
   return {loaded:loaded,login:login&&!g,found:!!g,state:g&&g.managed.clientState?g.managed.clientState.connectionState:"",
-          drawn:!!(d&&d.getWidth()>0&&d.getHeight()>0),ms:Date.now()-asked,limit:cfg.firstFrameS*1000};}
+          drawn:painted(d),ms:Date.now()-asked,limit:cfg.firstFrameS*1000};}
+// A size alone is not a picture: Guacamole's layers start transparent, so only a painted pixel counts (a black desktop
+// is opaque black, still a picture). The layer is sampled small, through a canvas of this page (same origin).
+var probe=document.createElement("canvas");probe.width=probe.height=24;
+function painted(d){try{if(!d||!(d.getWidth()>0&&d.getHeight()>0))return false;
+  var c=d.getDefaultLayer().getCanvas();if(!c||!c.width||!c.height)return false;
+  var x=probe.getContext("2d");x.clearRect(0,0,24,24);x.drawImage(c,0,0,24,24);
+  var p=x.getImageData(0,0,24,24).data;for(var i=3;i<p.length;i+=4)if(p[i])return true;}catch(e){}
+  return false;}
 var watch=setInterval(function(){var st=stageOf(look());document.body.setAttribute("data-stage",st.stage);
   if(st.stage==="ok"){if(!done){done=true;show("",false);showMode();}return;}
   if(st.fail){show(st.text,true);if(st.stage!=="tunnel")clearInterval(watch);}},250);
@@ -324,13 +332,34 @@ def desktop_html(src: str, cfg: Json, palette: Json, title: str, signed_in: bool
     )
 
 
+NOT_FOR_YOU = ("This browser desktop opens for the owner only: the Portal signs in to it with the owner's Guacamole "
+               "login, which no other account inherits. Your own desktop opens with an RDP app from Remote desktops.")
+NO_ANSWER = "The Portal could not check your sign-in just now. Try again in a moment."
+
+
+async def owner_signed_in(request: Request) -> Optional[bool]:
+    """Whether this request carries the OWNER's own Portal sign-in (auth._signed_in: a person's session, uid
+    OWNER_UID). Another person, an administrator who is not the owner, a tailnet identity or caller key with no person
+    behind it: False. None when the login database gives no answer. Fails closed on anything unexpected."""
+    from mios_callers import OWNER_UID
+    from mios_pipe import auth
+    try:
+        session = await auth._signed_in(request)
+    except Exception:  # noqa: BLE001 -- an answer that does not come is not a yes
+        return None
+    if session is None:
+        return None
+    return isinstance(session, dict) and type(session.get("uid")) is int and session["uid"] == OWNER_UID
+
+
 app_router = APIRouter()
 
 
 @app_router.get("/portal/desktop")
 async def portal_desktop(request: Request, c: str = "") -> Response:
-    """One browser stream over the whole screen. Needs the Portal sign-in like every other Portal page (whose pages run
-    with the owner's rights); the Portal then signs the owner in to Guacamole, so the stream opens without a second login."""
+    """One browser stream over the whole screen, for the owner's own Portal sign-in only: the Portal then signs in to
+    Guacamole with the owner's login, so no other account (administrator, other person, tailnet identity or caller key)
+    may inherit it; they get a refusal, never the token."""
     import mios_toml
     from mios_pipe.routing import portal as _portal, portal_home
 
@@ -347,6 +376,14 @@ async def portal_desktop(request: Request, c: str = "") -> Response:
             "<!DOCTYPE html><title>MiOS</title><p>This remote desktop has no browser stream here. "
             '<a href="/#/desktops">Remote desktops</a></p>',
             status_code=404,
+            headers={"Cache-Control": "no-store"},
+        )
+    owner = await owner_signed_in(request)
+    if owner is not True:
+        return HTMLResponse(
+            f"<!DOCTYPE html><title>MiOS</title><p>{html.escape(NO_ANSWER if owner is None else NOT_FOR_YOU)} "
+            '<a href="/#/desktops">Remote desktops</a></p>',
+            status_code=503 if owner is None else 403,
             headers={"Cache-Control": "no-store"},
         )
     cfg = app_config(merged)
