@@ -209,6 +209,24 @@ class TestLogStreamer(unittest.TestCase):
         rec["_SYSTEMD_UNIT"] = "mios-backup-remote.service"
         self.assertIsNotNone(log_streamer.parse_journal_record(rec))
 
+    def test_stderr_non_errors_are_skipped(self):
+        def rec(msg, unit="mios-pgvector.service"):
+            return {"PRIORITY": "3", "MESSAGE": msg, "_SYSTEMD_UNIT": unit}
+        skip = [
+            '2026-12-12 22:06:01.123 UTC [812] LOG:  connection authenticated: identity="mios-ai" method=peer',
+            'time=2026-12-12T22:06:01Z level=debug msg="span finished"',
+            '127.0.0.1 - - [12/Dec/2026 22:06:01] "GET /info HTTP/1.1" 200 -',
+        ]
+        keep = [
+            '2026-12-12 22:06:01.123 UTC [812] FATAL:  password authentication failed for user "x"',
+            'time=2026-12-12T22:06:01Z level=error msg="push failed"',
+            '127.0.0.1 - - [12/Dec/2026 22:06:01] "GET /info HTTP/1.1" 500 -',
+        ]
+        for m in skip:
+            self.assertIsNone(log_streamer.parse_journal_record(rec(m)), m)
+        for m in keep:
+            self.assertIsNotNone(log_streamer.parse_journal_record(rec(m)), m)
+
 def main() -> int:
     suite = unittest.TestLoader().loadTestsFromTestCase(TestLogStreamer)
     result = unittest.TextTestRunner(verbosity=2).run(suite)

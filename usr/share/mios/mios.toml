@@ -19379,6 +19379,11 @@ max_spill_quota_bytes           = 53687091200
 enable                          = true
 streamer_service                = "mios-log-streamer.service"
 exclude_units                   = ["mios-log-streamer.service"]   # never embed these units' lines (the streamer's own errors would feed on themselves)
+not_error_patterns              = [   # stderr lines journald files as errors that are not: PostgreSQL audit LOG lines, debug/info trace spans, HTTP 2xx/3xx access lines
+  '\bLOG:  connection (received|authenticated|authorized)',
+  '\blevel=(debug|info|trace)\b',
+  '"(GET|HEAD|POST) [^"]*" [23]\d\d ',
+]
 min_priority                    = 3
 batch_size                      = 50
 flush_interval_s                = 5
