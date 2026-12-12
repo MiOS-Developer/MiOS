@@ -186,7 +186,7 @@ fn bounded(
         .saturating_duration_since(Instant::now())
         .min(Duration::from_millis(policy.probe_timeout_ms));
     if remaining.is_zero() {
-        return Err("Application startup timed out".into());
+        return Err(PROBE_TIMED_OUT.into());
     }
     let mut output = tempfile::tempfile().map_err(|e| e.to_string())?;
     let mut command = Command::new(program);
@@ -226,7 +226,7 @@ fn bounded(
                 }
                 thread::sleep(Duration::from_millis(5));
             }
-            return Err("Application startup timed out".into());
+            return Err(PROBE_TIMED_OUT.into());
         }
         thread::sleep(Duration::from_millis(10));
     };
@@ -312,7 +312,15 @@ fn ensure_portal(runtime: &Path, policy: &Policy, deadline: Instant) -> Result<b
             policy.document_portal_unit.clone(),
         ],
         deadline,
-    )?;
+    )
+    .map_err(|e| {
+        if e == PROBE_TIMED_OUT {
+            // named apart from a slow sandbox probe, so the journal says which step hung
+            "Application document services recovery timed out".to_string()
+        } else {
+            e
+        }
+    })?;
     if code != 0 {
         eprintln!("Document portal recovery: {}", details.trim());
         return Err("Application document services could not recover".into());
@@ -1149,23 +1157,10 @@ fn check(
         }
         Err(error) => return Err(error),
     };
-    if let Some(id) = &app {
-        let (code, details) = bounded(
-            policy,
-            &policy.flatpak_program,
-            &["run".into(), "--command=true".into(), id.clone()],
-            deadline,
-        )?;
-        if code != 0 {
-            eprintln!("Flatpak sandbox preflight for {id}: {}", details.trim());
-            return Err(if details.contains("not installed") {
-                "Application or its runtime is not installed"
-            } else {
-                "Application sandbox could not start"
-            }
-            .into());
-        }
-    }
+    let sandbox_probe = match &app {
+        Some(id) => sandbox_probe(policy, id, deadline)?,
+        None => "none",
+    };
     let unset_environment: Vec<_> = if app.is_some() && desktop.is_some() {
         policy
             .environment_unset
@@ -1176,9 +1171,42 @@ fn check(
         vec![]
     };
     Ok(
-        json!({"ok":true,"verb":if flatpak.is_some(){"flatpak_preflight"}else{"app_preflight"},"app":app.or_else(||desktop.map(String::from)),"desktop_file":file,"document_portal_recovered":recovered,"unset_environment":unset_environment,"exit_code":0}),
+        json!({"ok":true,"verb":if flatpak.is_some(){"flatpak_preflight"}else{"app_preflight"},"app":app.or_else(||desktop.map(String::from)),"desktop_file":file,"document_portal_recovered":recovered,"sandbox_probe":sandbox_probe,"unset_environment":unset_environment,"exit_code":0}),
     )
 }
+const PROBE_TIMED_OUT: &str = "Application startup timed out";
+
+/// `flatpak run --command=true <id>`: catches an app or runtime that is not installed, or a sandbox that
+/// cannot start, before the launch. A probe that only runs out of time proves nothing against the app: a
+/// cold sandbox on a busy machine (b550 with its CPU model lane under load, Dec 12) takes longer than
+/// probe_timeout_ms, and failing it left "Could not open Files: Application startup timed out" without
+/// ever starting the app. So a slow probe is logged and the launch goes ahead, where the app's own start
+/// is the real test; a probe that exits non-zero still refuses it.
+fn sandbox_probe(policy: &Policy, id: &str, deadline: Instant) -> Result<&'static str, String> {
+    match bounded(
+        policy,
+        &policy.flatpak_program,
+        &["run".into(), "--command=true".into(), id.into()],
+        deadline,
+    ) {
+        Ok((0, _)) => Ok("ok"),
+        Ok((_, details)) => {
+            eprintln!("Flatpak sandbox preflight for {id}: {}", details.trim());
+            Err(if details.contains("not installed") {
+                "Application or its runtime is not installed"
+            } else {
+                "Application sandbox could not start"
+            }
+            .into())
+        }
+        Err(error) if error == PROBE_TIMED_OUT => {
+            eprintln!("Flatpak sandbox preflight for {id} ran out of time; launching anyway");
+            Ok("timed_out")
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub fn run(
     root: &Path,
     desktop: Option<&str>,
@@ -2623,6 +2651,40 @@ mod tests {
         );
         assert!(result.unwrap_err().contains("timed out"));
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
+    #[test]
+    fn slow_sandbox_probe_lets_the_launch_go_ahead_but_a_failed_one_refuses_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .unwrap();
+            path.display().to_string()
+        };
+        let mut p = policy();
+        let deadline = || Instant::now() + Duration::from_secs(1);
+        p.flatpak_program = fake("slow", "exec sleep 30");
+        let started = Instant::now();
+        assert_eq!(
+            sandbox_probe(&p, "org.example.App", deadline()),
+            Ok("timed_out")
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+        p.flatpak_program = fake("ok", "exit 0");
+        assert_eq!(sandbox_probe(&p, "org.example.App", deadline()), Ok("ok"));
+        p.flatpak_program = fake(
+            "missing",
+            "echo 'error: app/org.example.App not installed' >&2; exit 1",
+        );
+        assert!(sandbox_probe(&p, "org.example.App", deadline())
+            .unwrap_err()
+            .contains("not installed"));
+        p.flatpak_program = fake("broken", "echo 'bwrap: setting up uid map' >&2; exit 1");
+        assert_eq!(
+            sandbox_probe(&p, "org.example.App", deadline()).unwrap_err(),
+            "Application sandbox could not start"
+        );
     }
     #[test]
     fn file_capture_does_not_deadlock_when_probe_fills_a_pipe_buffer() {

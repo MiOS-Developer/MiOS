@@ -79,22 +79,9 @@ fi
 mios_log "Depmod -a -b /usr $KVER"
 depmod -a -b /usr "$KVER" || mios_warn "Depmod failed"
 
-PRIV_KEY="/etc/pki/akmods/private/private_key.priv"
-PUB_KEY="/etc/pki/akmods/certs/public_key.der"
-if [[ -f "$PRIV_KEY" && -f "$PUB_KEY" ]]; then
-    mios_log "Signing kvmfr.ko with akmods private key"
-    SIGN_FILE="/usr/src/kernels/$KVER/automation/sign-file"
-    if [[ -x "$SIGN_FILE" ]]; then
-        for ko in /usr/lib/modules/$KVER/extra/kvmfr/*.ko; do
-            [[ -f "$ko" ]] && "$SIGN_FILE" sha256 "$PRIV_KEY" "$PUB_KEY" "$ko" && \
-                mios_ok "Signed: $ko"
-        done
-    else
-        mios_warn "Sign-file not found at $SIGN_FILE; kvmfr unsigned"
-    fi
-else
-    mios_log "Ublue MOK private key not in image; users enroll MOK"
-    mios_log "Kvmfr will use the public cert shipped by ublue-os-akmods-addons"
-fi
+# Signed with the MiOS fleet module key ([build.module_signing]) like every other out-of-tree module.
+# shellcheck source=automation/lib/module-sign.sh
+source "$(dirname "$0")/lib/module-sign.sh"
+mios_sign_modules "$KVER" "/usr/lib/modules/$KVER/extra/kvmfr"
 
 mios_ok "Kvmfr.ko installed under /usr/lib/modules/$KVER/extra/kvmfr/"

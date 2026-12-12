@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-# AI-hint: Hermetic tests for the Open WebUI live tool fixes: broker send fail-closed, structured desktop dispatch, Windows launch resolution and app listing.
+# AI-hint: Hermetic tests for the Open WebUI live tool fixes: the agent-pipe dispatch client, structured desktop dispatch, Windows launch resolution and app listing.
 # AI-related: usr/libexec/mios/mios-launch, usr/libexec/mios/mios-windows, usr/libexec/mios/mios-apps
 """Unit tests for MiOS Open WebUI live tool fixes:
-- _broker_send fail-closed behavior on socket.timeout and empty reply
-  (both mios_verbs.py and mios_computer_use.py)
-- list_windows / screen_layout structured --json dispatch & unwrapping
+- the agent-pipe /v1/dispatch client of both Open WebUI tools (mios_verbs.py and
+  mios_computer_use.py): the signed-in person and chat, refusals, timeouts
+- list_windows / screen_layout dispatch & unwrapping
 - mios-system-status WSL_DISTRO_NAME fallback
 - mios-apps syntax, JSONL escaping, and --category filtering
 """
@@ -50,138 +50,142 @@ SYS_STATUS = _load_mod(
 )
 
 
-class _UnixFakeBroker:
-    """Minimal AF_UNIX server to test _broker_send edge cases deterministically."""
+PERSON = {"id": "owui-user-1", "name": "Pat Example", "email": "pat@example.test", "role": "admin"}
 
-    def __init__(self, handler):
-        self._handler = handler
-        self._dir = tempfile.TemporaryDirectory(prefix="mios-broker-test-")
-        self.sock_path = os.path.join(self._dir.name, "launcher.sock")
-        self._srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self._srv.bind(self.sock_path)
-        self._srv.listen(4)
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._loop, daemon=True)
-        self._thread.start()
 
-    def _loop(self):
-        self._srv.settimeout(0.1)
-        while not self._stop.is_set():
-            try:
-                conn, _ = self._srv.accept()
-            except socket.timeout:
-                continue
-            except OSError:
-                break
-            try:
-                req = conn.recv(4096)
-                self._handler(conn, req)
-            finally:
-                try:
-                    conn.close()
-                except OSError:
-                    pass
+def _reply(output: str = "", *, success: bool = True, exit_code: int = 0, stderr: str = "", **extra) -> dict:
+    """An agent-pipe /v1/dispatch envelope."""
+    return {"success": success, "exit_code": exit_code, "output": output, "stderr": stderr, **extra}
+
+
+class _FakeAgentPipe:
+    """A private HTTP agent-pipe on loopback that records each /v1/dispatch request."""
+
+    def __init__(self, answer):
+        self.requests: list = []
+        fake = self
+
+        class _Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}")
+                fake.requests.append({"path": self.path, "headers": dict(self.headers), "body": body})
+                status, payload = answer(body)
+                if isinstance(payload, (int, float)):
+                    time.sleep(payload)
+                    status, payload = 200, {"success": True, "output": ""}
+                raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, *_args):
+                pass
+
+        self.srv = HTTPServer(("127.0.0.1", 0), _Handler)
+        self.base = f"http://127.0.0.1:{self.srv.server_address[1]}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
 
     def close(self):
-        self._stop.set()
-        try:
-            self._srv.close()
-        except OSError:
-            pass
-        self._thread.join(timeout=1.0)
-        self._dir.cleanup()
+        self.srv.shutdown()
+        self.srv.server_close()
 
 
-# The broker is a private AF_UNIX fake in a temporary directory; no live service is reached.
-@unittest.skipUnless(hasattr(socket, "AF_UNIX"), "the fake broker needs AF_UNIX sockets")
-class BrokerSendTests(unittest.TestCase):
-    def _assert_both(self, handler, *, capture: bool, timeout: float, check):
+# The agent-pipe is a private fake on loopback; no live service is reached.
+class DispatchClientTests(unittest.TestCase):
+    def _both(self, answer, check, *, user=PERSON, chat="chat-9", timeout=2.0):
         for label, mod in (("mios_verbs", VERBS), ("mios_computer_use", CU_TOOL)):
             with self.subTest(module=label):
-                broker = _UnixFakeBroker(handler)
+                pipe = _FakeAgentPipe(answer)
                 try:
-                    with mock.patch.object(mod, "LAUNCHER_SOCKET", broker.sock_path):
-                        res = mod._broker_send("echo hi", timeout=timeout, capture=capture)
-                    check(res)
+                    with mock.patch.dict(os.environ, {"MIOS_AGENT_PIPE_URL": pipe.base}):
+                        res = mod._dispatch_verb("open_app", {"name": "spotify", "drop": None},
+                                                 user=user, chat=chat, timeout=timeout)
+                    check(res, pipe.requests)
                 finally:
-                    broker.close()
+                    pipe.close()
 
-    def test_timeout_empty_reply_fails_closed(self):
-        def stall(conn, _req):
-            time.sleep(0.4)
+    def test_success_names_the_person_and_the_chat(self):
+        def check(res, requests):
+            self.assertTrue(res["success"])
+            self.assertEqual(res["output"], "launched")
+            self.assertEqual(len(requests), 1)
+            sent = requests[0]
+            self.assertEqual(sent["path"], "/v1/dispatch")
+            self.assertEqual(sent["body"], {"tool": "open_app", "args": {"name": "spotify"},
+                                            "conversation": "openwebui:chat-9"})
+            headers = {k.lower(): v for k, v in sent["headers"].items()}
+            self.assertEqual(headers["x-openwebui-user-id"], "owui-user-1")
+            self.assertEqual(headers["x-openwebui-user-email"], "pat@example.test")
+            self.assertEqual(headers["x-openwebui-user-name"], "Pat Example")
+            self.assertEqual(headers["x-openwebui-chat-id"], "chat-9")
 
-        def check(res):
+        self._both(lambda body: (200, _reply("launched")), check)
+
+    def test_nobody_signed_in_is_never_sent(self):
+        def check(res, requests):
             self.assertFalse(res["success"])
-            self.assertEqual(res["exit_code"], -1)
-            self.assertIn("timed out", res["stderr"])
+            self.assertEqual(requests, [])
+            self.assertIn("did not say who is signed in", res["stderr"])
 
-        self._assert_both(stall, capture=True, timeout=0.08, check=check)
+        for user in (None, {}, {"name": "no id"}):
+            self._both(lambda body: (200, _reply("launched")), check, user=user)
 
-    def test_timeout_partial_reply_fails_closed(self):
-        def partial(conn, _req):
-            conn.sendall(b'{"exit_code": 0, "stdout": "trunc')
-            time.sleep(0.4)
+    def test_refusals_and_gates_say_what_failed(self):
+        def refused(body):
+            return 401, {"error": "this account may not use the MiOS tools here"}
 
-        def check(res):
-            self.assertFalse(res["success"])
-            self.assertEqual(res["exit_code"], -1)
-            self.assertIn("timed out", res["stderr"])
+        self._both(refused, lambda res, _r: (
+            self.assertFalse(res["success"]),
+            self.assertIn("HTTP 401", res["stderr"]),
+            self.assertIn("may not use the MiOS tools", res["stderr"]),
+        ))
 
-        self._assert_both(partial, capture=True, timeout=0.08, check=check)
+        def front_end_refused(body):
+            return 403, _reply(success=False, exit_code=126, stderr="open_app did not run: it did not say who is signed in")
 
-    def test_immediate_empty_eof_fails_closed(self):
-        def eof(_conn, _req):
-            pass
+        self._both(front_end_refused, lambda res, _r: (
+            self.assertFalse(res["success"]),
+            self.assertEqual(res["stderr"], "open_app did not run: it did not say who is signed in"),
+        ))
 
-        def check(res):
-            self.assertFalse(res["success"])
-            self.assertEqual(res["exit_code"], -1)
-            self.assertIn("empty reply", res["stderr"])
+        def held(body):
+            return 200, _reply(success=False, exit_code=126, stderr="open_app needs your OK first",
+                               hitl_blocked=True)
 
-        self._assert_both(eof, capture=True, timeout=1.0, check=check)
+        self._both(held, lambda res, _r: (
+            self.assertFalse(res["success"]),
+            self.assertTrue(res["hitl_blocked"]),
+            self.assertEqual(res["stderr"], "open_app needs your OK first"),
+        ))
 
-    def test_capture_json_success_and_failure(self):
-        def ok(conn, _req):
-            conn.sendall(json.dumps({"exit_code": 0, "stdout": "hello", "stderr": ""}).encode())
+        self._both(lambda body: (200, b"not json"), lambda res, _r: self.assertIn("was not JSON", res["stderr"]))
+        self._both(lambda body: (200, _reply(success=False, exit_code=3)),
+                   lambda res, _r: self.assertIn("exit code 3", res["stderr"]))
 
-        self._assert_both(
-            ok,
-            capture=True,
-            timeout=1.0,
-            check=lambda r: (
-                self.assertTrue(r["success"]),
-                self.assertEqual(r["exit_code"], 0),
-                self.assertEqual(r["stdout"], "hello"),
-            ),
-        )
-
-        def fail(conn, _req):
-            conn.sendall(json.dumps({"exit_code": 2, "stdout": "", "stderr": "bad"}).encode())
-
-        self._assert_both(
-            fail,
-            capture=True,
-            timeout=1.0,
-            check=lambda r: (
-                self.assertFalse(r["success"]),
-                self.assertEqual(r["exit_code"], 2),
-                self.assertEqual(r["stderr"], "bad"),
-            ),
-        )
-
-    def test_non_capture_timeout_fails_closed(self):
-        def stall(conn, _req):
-            time.sleep(0.4)
-
-        def check(res):
-            self.assertFalse(res["success"])
-            self.assertIn("timed out", res["stderr"])
-
-        self._assert_both(stall, capture=False, timeout=0.08, check=check)
+    def test_timeout_and_unreachable_say_so(self):
+        self._both(lambda body: (200, 0.6), lambda res, _r: (
+            self.assertFalse(res["success"]),
+            self.assertIn("did not answer within", res["stderr"]),
+        ), timeout=0.2)
+        for label, mod in (("mios_verbs", VERBS), ("mios_computer_use", CU_TOOL)):
+            with self.subTest(module=label):
+                probe = socket.socket()
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+                probe.close()
+                with mock.patch.dict(os.environ, {"MIOS_AGENT_PIPE_URL": f"http://127.0.0.1:{port}"}):
+                    res = mod._dispatch_verb("open_app", {"name": "x"}, user=PERSON, chat="", timeout=1.0)
+                self.assertFalse(res["success"])
+                self.assertIn("could not be reached", res["stderr"])
+                with mock.patch.dict(os.environ, {"MIOS_AGENT_PIPE_URL": "", "OPENAI_API_BASE_URL": ""}):
+                    res = mod._dispatch_verb("open_app", {"name": "x"}, user=PERSON, chat="", timeout=1.0)
+                self.assertIn("OPENAI_API_BASE_URL is not set", res["stderr"])
 
 
 class VerbsStructuredDesktopTests(unittest.TestCase):
-    def test_list_windows_requests_json_and_unwraps_windows(self):
+    def test_list_windows_dispatches_the_verb_and_unwraps_windows(self):
         tools = VERBS.Tools()
         sample = {
             "host": "MIOS",
@@ -189,30 +193,23 @@ class VerbsStructuredDesktopTests(unittest.TestCase):
             "count": 1,
             "windows": [{"hwnd": 1234, "pid": 5678, "title": "Notepad"}],
         }
-        with mock.patch.object(
-            VERBS,
-            "_broker_send",
-            return_value={"success": True, "exit_code": 0, "stdout": json.dumps(sample), "stderr": ""},
-        ) as m_send:
-            out = json.loads(asyncio.run(tools.list_windows()))
+        with mock.patch.object(VERBS, "_dispatch_verb", return_value=_reply(json.dumps(sample))) as m_send:
+            out = json.loads(asyncio.run(tools.list_windows(__user__=PERSON)))
         m_send.assert_called_once()
-        self.assertEqual(m_send.call_args[0][0], "mios-pc-control window-list --json")
+        self.assertEqual(m_send.call_args[0][:2], ("list_windows", {}))
+        self.assertEqual(m_send.call_args.kwargs["user"], PERSON)
         self.assertTrue(out["success"])
         self.assertEqual(out["count"], 1)
         self.assertIsInstance(out["windows"], list)
         self.assertEqual(out["windows"][0]["pid"], 5678)
 
-    def test_screen_layout_requests_json(self):
+    def test_screen_layout_dispatches_the_verb(self):
         tools = VERBS.Tools()
         sample = {"ok": True, "count": 1, "screens": [{"primary": True, "bounds": {"width": 1920, "height": 1080}}]}
-        with mock.patch.object(
-            VERBS,
-            "_broker_send",
-            return_value={"success": True, "exit_code": 0, "stdout": json.dumps(sample), "stderr": ""},
-        ) as m_send:
+        with mock.patch.object(VERBS, "_dispatch_verb", return_value=_reply(json.dumps(sample))) as m_send:
             out = json.loads(asyncio.run(tools.screen_layout()))
         m_send.assert_called_once()
-        self.assertEqual(m_send.call_args[0][0], "mios-pc-control screen-layout --json")
+        self.assertEqual(m_send.call_args[0][:2], ("screen_layout", {}))
         self.assertTrue(out["success"])
         self.assertEqual(out["screens"][0]["bounds"]["width"], 1920)
 
@@ -442,22 +439,19 @@ class WinScanAndBrokerTests(unittest.TestCase):
 
     def test_verbs_launch_timeout_and_json_receipt_parsing(self):
         tools = VERBS.Tools()
-        self.assertGreaterEqual(tools.valves.LAUNCH_TIMEOUT_S, 45.0)
+        self.assertGreaterEqual(tools.valves.DISPATCH_TIMEOUT_S, 60.0)
         receipt = {
             "target": "steam://rungameid/284160",
             "launched": True,
             "fired": True,
             "verdict": {"launched": True, "title": "BeamNG.drive", "pid": 4242},
         }
-        with mock.patch.object(
-            VERBS,
-            "_broker_send",
-            return_value={"success": True, "exit_code": 0, "stdout": json.dumps(receipt), "stderr": ""},
-        ) as m_send:
+        with mock.patch.object(VERBS, "_dispatch_verb", return_value=_reply(json.dumps(receipt))) as m_send:
             out_launch = json.loads(asyncio.run(tools.launch_app("beamng")))
             out_open = json.loads(asyncio.run(tools.open_app("beamng")))
-        self.assertEqual(m_send.call_args_list[0][0][0], "mios-launch beamng")
-        self.assertEqual(m_send.call_args_list[1][0][0], "MIOS_LAUNCH_POSITION=default mios-launch beamng")
+        self.assertEqual(m_send.call_args_list[0][0][:2], ("open_app", {"name": "beamng"}))
+        self.assertEqual(m_send.call_args_list[1][0][:2],
+                         ("open_app", {"name": "beamng", "position": "default", "monitor": 0}))
         self.assertTrue(out_launch["success"])
         self.assertEqual(out_launch["target"], "steam://rungameid/284160")
         self.assertEqual(out_launch["verdict"]["title"], "BeamNG.drive")
@@ -476,13 +470,9 @@ class WinScanAndBrokerTests(unittest.TestCase):
         }
         with mock.patch.object(
             VERBS,
-            "_broker_send",
-            return_value={
-                "success": False,
-                "exit_code": 69,
-                "stdout": json.dumps(receipt),
-                "stderr": "Mios-launch: Windows launch outcome is not confirmed",
-            },
+            "_dispatch_verb",
+            return_value=_reply(json.dumps(receipt), success=False, exit_code=69,
+                                stderr="Mios-launch: Windows launch outcome is not confirmed"),
         ):
             out = json.loads(asyncio.run(tools.launch_app("beamng")))
         self.assertTrue(out["success"])
@@ -502,8 +492,8 @@ class WinScanAndBrokerTests(unittest.TestCase):
         }
         with mock.patch.object(
             VERBS,
-            "_broker_send",
-            return_value={"success": False, "exit_code": 69, "stdout": json.dumps(fail_receipt), "stderr": ""},
+            "_dispatch_verb",
+            return_value=_reply(json.dumps(fail_receipt), success=False, exit_code=69),
         ):
             out_fail = json.loads(asyncio.run(tools.launch_app("missing-app")))
         self.assertFalse(out_fail["success"])
@@ -552,11 +542,7 @@ class WinScanAndBrokerTests(unittest.TestCase):
             "  beta     Beta Browser",
             "  gamma    Gamma Studio",
         ])
-        with mock.patch.object(
-            VERBS,
-            "_broker_send",
-            return_value={"success": True, "exit_code": 0, "stdout": inventory, "stderr": ""},
-        ):
+        with mock.patch.object(VERBS, "_dispatch_verb", return_value=_reply(inventory)):
             out = json.loads(asyncio.run(tools.mios_apps(filter="alpha,beta")))
         self.assertTrue(out["success"])
         self.assertIn("Alpha Tool", out["output"])
@@ -564,11 +550,7 @@ class WinScanAndBrokerTests(unittest.TestCase):
         self.assertNotIn("Gamma Studio", out["output"])
 
         big = "\n".join(f"  app{i}    Sample App {i}" for i in range(500))
-        with mock.patch.object(
-            VERBS,
-            "_broker_send",
-            return_value={"success": True, "exit_code": 0, "stdout": big, "stderr": ""},
-        ):
+        with mock.patch.object(VERBS, "_dispatch_verb", return_value=_reply(big)):
             out_big = json.loads(asyncio.run(tools.mios_apps(filter="")))
         self.assertTrue(out_big["truncated"])
         self.assertLessEqual(len(out_big["output"]), 3500)
@@ -597,11 +579,8 @@ class WinScanAndBrokerTests(unittest.TestCase):
             "launch_rc": 0,
             "navigation_verified": False,
         }
-        with mock.patch.object(
-            VERBS,
-            "_broker_send",
-            return_value={"success": False, "exit_code": 3, "stdout": json.dumps(receipt), "stderr": ""},
-        ):
+        with mock.patch.object(VERBS, "_dispatch_verb",
+                               return_value=_reply(json.dumps(receipt), success=False, exit_code=3)):
             out = json.loads(asyncio.run(tools.open_url("https://example.com")))
         self.assertTrue(out["success"])
         self.assertTrue(out["dispatched"])
@@ -610,11 +589,7 @@ class WinScanAndBrokerTests(unittest.TestCase):
     def test_web_search_adds_grounding_rule_and_mios_apps_derives_searxng_port(self):
         tools = VERBS.Tools()
         sample = {"success": True, "query": "test", "count": 1, "results": [{"title": "Demo", "url": "https://example.com", "content": "hi"}]}
-        with mock.patch.object(
-            VERBS,
-            "_broker_send",
-            return_value={"success": True, "exit_code": 0, "stdout": json.dumps(sample), "stderr": ""},
-        ):
+        with mock.patch.object(VERBS, "_dispatch_verb", return_value=_reply(json.dumps(sample))):
             out = json.loads(asyncio.run(tools.web_search("test")))
         self.assertIn("grounding_rule", out)
         self.assertIn("results[]", out["grounding_rule"])
@@ -646,15 +621,14 @@ class WinScanAndBrokerTests(unittest.TestCase):
         # Fast-path web_extract succeeds
         rich = {"success": True, "title": "Demo Page", "published_date": "2026-11-20",
                 "article_text": "Detailed verified article content " * 20}
-        with mock.patch.object(
-            VERBS, "_broker_send",
-            return_value={"success": True, "exit_code": 0, "stdout": json.dumps(rich), "stderr": ""},
-        ) as m_send:
+        with mock.patch.object(VERBS, "_dispatch_verb", return_value=_reply(json.dumps(rich))) as m_send:
             out = json.loads(asyncio.run(tools.fetch_page("https://news.example/article")))
         self.assertTrue(out["success"])
-        self.assertEqual(out["engine"], "web_extract")
+        self.assertEqual(out["engine"], "text")
         self.assertEqual(out["title"], "Demo Page")
         self.assertEqual(m_send.call_count, 1)
+        self.assertEqual(m_send.call_args[0][:2],
+                         ("fetch_page", {"url": "https://news.example/article", "format": "text"}))
 
         # Thin extract cascades to Crawl4AI (mios-crawl) and strips navbar markdown chrome
         thin = {"success": True, "title": "", "content": "loading..."}
@@ -669,11 +643,8 @@ class WinScanAndBrokerTests(unittest.TestCase):
         crawled = {"success": True, "engine": "chrome-cdp", "title": "JS Rendered",
                    "markdown": nav_chrome}
         with mock.patch.object(
-            VERBS, "_broker_send",
-            side_effect=[
-                {"success": True, "exit_code": 0, "stdout": json.dumps(thin), "stderr": ""},
-                {"success": True, "exit_code": 0, "stdout": json.dumps(crawled), "stderr": ""},
-            ],
+            VERBS, "_dispatch_verb",
+            side_effect=[_reply(json.dumps(thin)), _reply(json.dumps(crawled))],
         ) as m_send2:
             out2 = json.loads(asyncio.run(tools.fetch_page("https://spa.example/page")))
         self.assertTrue(out2["success"])

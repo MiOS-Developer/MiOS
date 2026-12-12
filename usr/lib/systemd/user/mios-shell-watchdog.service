@@ -1,0 +1,13 @@
+[Unit]
+Description=MiOS desktop shell watchdog (restart a hung Quickshell)
+PartOf=mios-desktop.target
+Requisite=graphical-session.target
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/miosd shell-watchdog serve
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=mios-desktop.target
