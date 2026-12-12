@@ -2226,7 +2226,10 @@ fields = [
   { key = "remote.rdp.tailscale_cidrs", text = "Used only when the interface has no zone" },
   { key = "remote.gnome.enabled", label = "GNOME remote login over RDP", text = "[remote.gnome]; credentials only in /etc/mios/secrets.env" },
   { key = "remote.rdp.max_bpp", text = "Capped at 24 while dynamic_resize is on and gfx is off" },
-  { key = "remote.rdp.mode", options = ["virtual", "mirror"] },
+  { key = "remote.rdp.mode", label = "Remote desktop (RDP)", options = ["own", "mirror"], text = "own = a MiOS desktop of your own, without a screen; mirror = share the screen of this machine" },
+  { key = "remote.vnc.mode", label = "Remote desktop (VNC, Portal)", options = ["own", "mirror"], text = "own = a MiOS desktop of your own, without a screen; mirror = share the screen of this machine" },
+  { key = "remote.vnc.share_live", label = "Share this screen on request", text = "A second VNC connection shows the screen of this machine" },
+  { key = "desktop.nested.targets.headless.end_unused_min", label = "End an unused remote desktop after (minutes)", text = "0 = never" },
   { key = "remote.rdp.native.tcp_send_buffer_kib", min = 0, max = 4096 },
   { key = "remote.rdp.native.tcp_notsent_lowat_kib", min = 0, max = 4096 },
   { key = "remote.rdp.native.bitmap_damage_threshold", min = 0, max = 16 },
@@ -9718,7 +9721,7 @@ user       = ""                    # empty = inherits [identity].username
 resolution = "auto"                # "auto" lets mstsc pick from Windows display; otherwise WxH (e.g. "1920x1080")
 
 # ----------------------------------------------------------------------------
-# [remote.rdp] -- RDP access to the operator's LIVE Hyprland session (Microsoft
+# [remote.rdp] -- RDP access to a MiOS desktop of the operator (Microsoft
 # "Windows App" on iOS / Android / macOS / Windows, mstsc, FreeRDP).
 # Chain: RDP client --TLS--> xrdp on [ports].rdp (PAM auth through xrdp-sesman,
 # gateway-only: no session is spawned) --UNIX socket--> mios-rdp-rfb-bridge
@@ -9726,20 +9729,16 @@ resolution = "auto"                # "auto" lets mstsc pick from Windows display
 # wayvnc (started per RDP attach by the bridge in user unit mios-rdp-vnc.service).
 # The VNC hop never listens on TCP: both sockets sit in the operator's 0700
 # $XDG_RUNTIME_DIR, so only that user and root (xrdp) reach them.
-# Remote display (mode): "virtual" gives every RDP client its OWN output of the
-# same live Hyprland -- a headless output (virtual_output, must be HEADLESS-*)
-# created on attach directly below the centre of the primary local output (virtual_attach),
-# sized and oriented by the client (initial size and every resize/rotation: xrdp DISP ->
-# RFB SetDesktopSize -> hl.monitor on the virtual output; [desktop.scaling] scale with
-# output_scale; re-centred after every resize/rotation/scale change); the physical
-# monitor's mode/scale/position are never touched: wayvnc runs --disable-resizing (its
-# wlr-output-management resize re-lists every head and Hyprland 0.56 then replaced the
-# physical monitor's rule) and the bridge applies hl.monitor to the virtual output only,
-# answering xrdp's SetDesktopSize itself. Windows are moved there by
-# the operator (or opened from the remote side); its default workspace is
-# virtual_workspace. The pointer and keyboard focus are one seat: remote input
-# moves the shared cursor onto the virtual output (focus follows it); cursor and
-# windows cross the shared edge (primary's bottom edge) in both directions.
+# Which desktop (mode): "own" gives the person's own desktop without a screen
+# ([desktop.nested.targets.headless]): the first connection starts it, a later one comes back to
+# it. Its display has the size and orientation of the client (initial size and every
+# resize/rotation: the DISP channel -> hl.monitor on its one output; [desktop.scaling] scale with
+# output_scale), and its pointer, keyboard, clipboard and sound are its own: the live desktop gets
+# no output, no input and no window from it. Touch and pen arrive as pointer input, because input
+# devices of the machine would reach the live session. "mirror" shares a live output (output, or
+# the focused one) unscaled; mios-vnc-live.service does that per connection.
+# The virtual_* keys below place the remote display in a WSL guest's one MiOS session, which has no
+# screen; keep_virtual_output and linger_seconds say how long it stays there.
 # wayvnc: the upstream build (automation/70-bake-wayvnc-upstream.sh ->
 # /usr/libexec/mios/wayvnc/wayvnc, latest HEADs, commits recorded in its build.json)
 # is preferred; wayvnc < 0.10 exits when the cursor is on a scaled output, so with it
@@ -9756,8 +9755,8 @@ resolution = "auto"                # "auto" lets mstsc pick from Windows display
 # ----------------------------------------------------------------------------
 [remote.rdp]
 enabled             = true
-operator_uid        = 1000          # desktop operator (first account); its live Hyprland session is the one shared
-allowed_users       = []            # accounts xrdp-sesman admits (managed group mios-rdp, exact membership on every render); [] = the operator (operator_uid) only. Root is never admitted. Each admitted user sees the OPERATOR's live session
+operator_uid        = 1000          # desktop operator (first account); its desktops are the ones served
+allowed_users       = []            # accounts xrdp-sesman admits (managed group mios-rdp, exact membership on every render); [] = the operator (operator_uid) only. Root is never admitted. Each admitted user sees the OPERATOR's desktop
 allowed_group       = ""            # legacy opt-in: admit every PAM user of this existing group instead of allowed_users; "" = use allowed_users
 stale_ports         = ["3389/tcp", "3390/tcp", "5900-5999/tcp"]   # upgrade scrub: mios-rdp firewall removes these plain openings (old 45-firewall.sh / mios-grd-setup) from EVERY zone; the only RDP opening left is the mios-rdp service on the tailnet zone
 allow_tailscale     = true
@@ -9771,8 +9770,8 @@ tls_protocols       = "TLSv1.2, TLSv1.3"
 cert_dir            = "/var/lib/mios-rdp"   # self-signed host cert + key, generated on first start, never baked into the image (outside the git-tracked /var/lib/mios)
 cert_days           = 397           # Apple clients refuse a certificate that is valid for more than 825 days
 keyboard_layout     = "us"          # wayvnc -k <layout>[-<variant>]
-mode                = "virtual"     # "virtual" = client-sized headless output of the live session | "mirror" = share a physical output
-# Single seat: Hyprland has ONE pointer and ONE keyboard focus; wayvnc injects the remote client's
+mode                = "own"         # "own" = the person's MiOS desktop without a screen, in the client's size | "mirror" = share a live output
+# In a shared live session (mirror, a WSL guest) Hyprland has ONE pointer and ONE keyboard focus; wayvnc injects the remote client's
 # input on that same seat, so while the remote client moves its pointer the operator's cursor is on
 # the remote display (local and remote users cannot point independently). The bridge never warps on
 # remote clicks/hover/resize; it saves the local position at attach and hands the cursor + monitor
@@ -9995,16 +9994,17 @@ probe_timeout_ms = 800
 microsoft_account_reason = "{account} on {host} is linked to a Microsoft account: Windows RDP signs in with local MiOS accounts only, so NLA refuses .\\{account}. Switch it to a local account on {host} yourself: Settings > Accounts > Your info > Sign in with a local account instead. Until then the Sunshine stream shows the console with no sign-in."
 
 # ----------------------------------------------------------------------------
-# [remote.vnc] -- VNC (RFB 3.8) into the operator's LIVE MiOS session (Hyprland +
-# extensions + Quickshell, GTK/Qt apps) for VeNCrypt-capable VNC clients: TigerVNC,
-# Remmina, guacd (Guacamole's VNC protocol). GNOME Remote Desktop cannot drive Hyprland, so
-# this is the wlroots-protocol path: wayvnc (the upstream build of
-# automation/70-bake-wayvnc-upstream.sh when installed) captures a dedicated
-# HEADLESS-* output of the same Hyprland (mode "virtual"), so a Blade with no
-# monitor attached still serves a desktop -- the output exists without a display.
-# Unit: user mios-vnc.service (PartOf mios-desktop.target): creates the output,
-# renders the wayvnc config into $XDG_RUNTIME_DIR/mios-vnc (0600) and execs wayvnc
-# on listen_address:[ports].vnc; stopping it removes the output.
+# [remote.vnc] -- VNC (RFB 3.8) into a MiOS desktop for VeNCrypt-capable VNC clients:
+# TigerVNC, Remmina, guacd (Guacamole's VNC protocol). GNOME Remote Desktop cannot
+# drive Hyprland, so this is the wlroots-protocol path: wayvnc (the upstream build of
+# automation/70-bake-wayvnc-upstream.sh when installed). It listens detached; the first
+# client that signed in gets the person's own desktop without a screen (mode "own",
+# [desktop.nested.targets.headless]: started, or the one it left), in the client's size
+# and with its own pointer, keyboard and clipboard. The live desktop gets no output, no
+# input and no window from it. [ports].vnc_live shares the live screen instead
+# (share_live): the choice of a connection to help somebody or to look at what is there.
+# Units: user mios-vnc.service and mios-vnc-live.service render the wayvnc config into
+# $XDG_RUNTIME_DIR/mios-vnc* (0600).
 # Auth: never rendered without it. auth = "pam" (the only mode): wayvnc
 # enable_auth + enable_pam against PAM service usr/lib/pam.d/wayvnc with the
 # operator's own account password -- wayvnc runs as the operator, so no other
@@ -10012,25 +10012,21 @@ microsoft_account_reason = "{account} on {host} is linked to a Microsoft account
 # security type offered) with a self-signed host certificate generated on first start
 # under $XDG_STATE_HOME/<cert_dir> (0600, 0700 dir), never baked into the image.
 # RSA-AES is not offered: the shipped wayvnc build refuses every RSA key and exits.
-# Firewall: system mios-vnc-firewall.service opens [ports].vnc ONLY on the zone that
+# Firewall: system mios-vnc-firewall.service opens [ports].vnc and vnc_live ONLY on the zone that
 # holds [remote.rdp].tailscale_interface (else source rich rules for
 # [remote.rdp].tailscale_cidrs) -- the tailnet definition is [remote.rdp]'s, one copy;
 # allow_lan adds [remote.rdp].lan_cidrs; on a WSL guest with NAT (MiOS-DEV) the
 # tailnet ends on the Windows host, whose portproxy connects from the guest's
 # default-route gateway, so allow_hosting_gateway admits that ONE address (never the
 # NAT subnet). Consumer: tools/native/mios-gen/src/remote_desktop.rs
-# (`mios-gen remote-desktop vnc-enabled|vnc-config|vnc-serve|vnc-stop|firewall`).
+# (`mios-gen remote-desktop vnc-enabled|vnc-config|vnc-serve|session|firewall`).
 # ----------------------------------------------------------------------------
 [remote.vnc]
 enabled             = true
-operator_uid        = 1000          # desktop operator; its live Hyprland session is the one shared (as [remote.rdp].operator_uid)
-mode                = "virtual"     # "virtual" = a dedicated HEADLESS-* output of the live session (no physical display needed) | "mirror" = share a physical output
-virtual_output      = "HEADLESS-MIOS-VNC"   # must start with HEADLESS- and differ from [remote.rdp].virtual_output
-virtual_mode        = "1920x1080@60"  # fixed WxH[@Hz] of the virtual output; wayvnc runs --disable-resizing (a wlr-output-management resize re-lists every head and Hyprland replaced the physical monitor's rule)
-virtual_position    = "auto"        # "auto" = Hyprland places it | "XxY" = fixed logical position
-virtual_workspace   = "vnc"         # default workspace of the virtual output (named; "" = none)
-output              = ""            # mode = "mirror": the output to share; "" = the focused output at start
-keep_virtual_output = false         # true = leave the virtual output in place when the unit stops
+operator_uid        = 1000          # desktop operator; its desktops are the ones served (as [remote.rdp].operator_uid)
+mode                = "own"         # "own" = each person's MiOS desktop without a screen | "mirror" = share a screen of the live session. On a WSL guest, which has no screen, both serve its one MiOS session
+output              = ""            # the live screen that is shared ("mirror", share_live); "" = the focused one at that moment
+share_live          = true          # also serve the live screen on [ports].vnc_live (same sign-in, encryption and firewall; no display is added to it)
 listen_address      = "::"          # wayvnc address ("::" = every IPv6 and v4-mapped IPv4 address; "0.0.0.0" on a host without IPv6); the firewall decides who reaches it
 max_fps             = 60            # wayvnc -f
 keyboard_layout     = "us"          # wayvnc -k <layout>[-<variant>]
@@ -10051,7 +10047,7 @@ allow_hosting_gateway = true        # WSL guest only: admit the single default-r
 #   enabled, title + [[remote.sessions.roles|transports|entries]]  the session
 #       selector's catalogue of client launch targets further down:
 #       `miosd remote-session` and the selector rows. enabled gates that half only.
-# The selector's entry ids ARE the session types: mios, gnome and tmux-os (this type map),
+# The selector's entry ids ARE the session types: mios, mios-live, gnome and tmux-os (this type map),
 # windows and windows-admin (a Windows host's), the ones [guacamole.sessions] streams, so a
 # browser row opens Guacamole's own <id>@<host> connection. The ide row is no session type:
 # it opens a web app (web_apps below), which no greeter or Guacamole connection lists.
@@ -10076,7 +10072,7 @@ allow_hosting_gateway = true        # WSL guest only: admit the single default-r
 [remote.sessions]
 enabled = true
 title   = "Remote sessions"
-order   = ["mios", "gnome", "tmux-os"]
+order   = ["mios", "gnome", "tmux-os", "mios-live"]
 # Web apps a host serves beside its sessions, as [remote.transports.*] names: the availability
 # report judges each like a session's transport (unit, Windows forward, a listening port) and
 # the selector's ide rows follow it. The IDE: code-server inside mios-agents.
@@ -10090,6 +10086,14 @@ compositor    = "hyprland"
 transports    = ["rdp-live", "vnc"]
 # How a WSL guest (MiOS-DEV) serves this session instead: appended to the compositor's reason there.
 wsl_hint      = "Until then the MiOS terminal desktop (miosd desktop, opened through the root -> runuser -l logind hand-off that gives it a Class=user session) serves the MiOS session over the tmux-os row, and the graphical MiOS desktop streams from a Blade"
+
+# What somebody at the machine's screen sees and does: to help them, or to look at what is there.
+[remote.sessions.mios-live]
+label         = "MiOS, the screen of the machine (shared)"
+desktop_names = []
+session_files = []
+compositor    = "hyprland"
+transports    = ["vnc-live"]
 
 [remote.sessions.gnome]
 label         = "GNOME"
@@ -10125,6 +10129,7 @@ transport = "code-server"
 #   binaries      the server program, any one of these absolute paths installed
 #   secrets       dotted SSOT paths naming the secrets.env keys the server signs in with
 #   live_session  it shares the provider's operator_uid's LIVE session: no session, no service
+#   wsl_live_session  the same on a WSL guest only, where that session is the desktop without a screen
 #   wsl_port      the [ports] key a WSL guest's Windows host forwards for it (the provider's
 #                 own wsl_port_key wins); on a WSL guest the key must be in [firewall.windows].expose
 # Probed on the host itself, a port nothing listens on is reported too.
@@ -10141,7 +10146,7 @@ port        = "rdp"
 unit        = "xrdp.service"            # [remote.rdp].server = "native" serves the same port from user mios-rdp-native.service
 scope       = "system"
 provided_by = "remote.rdp"
-live_session = true
+wsl_live_session = true
 binaries    = ["/usr/sbin/xrdp"]
 
 [remote.transports.vnc]
@@ -10150,8 +10155,18 @@ port        = "vnc"
 unit        = "mios-vnc.service"
 scope       = "user"
 provided_by = "remote.vnc"
-live_session = true
+wsl_live_session = true
 # [remote.vnc].wayvnc_binary = "auto" takes the first installed: the upstream build, then the distro package.
+binaries    = ["/usr/libexec/mios/wayvnc/wayvnc", "/usr/bin/wayvnc"]
+
+# The live screen itself, for a connection that asks for it ([remote.vnc].share_live).
+[remote.transports.vnc-live]
+protocol    = "vnc"
+port        = "vnc_live"
+unit        = "mios-vnc-live.service"
+scope       = "user"
+provided_by = "remote.vnc"
+live_session = true
 binaries    = ["/usr/libexec/mios/wayvnc/wayvnc", "/usr/bin/wayvnc"]
 
 # GNOME Remote Desktop in system mode: the RDP client signs in at a headless GDM greeter
@@ -10279,7 +10294,7 @@ settings = ["screen mode id:i:2", "dynamic resolution:i:1", "prompt for credenti
 id          = "vnc"
 label       = "VNC (TigerVNC, Remmina)"
 roles       = ["blade", "dev"]
-port        = "vnc"                 # wayvnc into the live MiOS session, VeNCrypt TLS + PAM: [remote.transports.vnc].port
+port        = "vnc"                 # wayvnc, VeNCrypt TLS + PAM: [remote.transports.vnc].port
 provided_by = "remote.vnc"          # the server's own switch: this row follows [remote.vnc].enabled
 
 # A stream launches its [streaming.hosts.<stream_host>] hint, never a copy of it: on the
@@ -10335,6 +10350,15 @@ type        = "graphical"
 session_key = "desktop.greeter.default_session"
 roles       = ["blade", "dev"]
 transports  = ["rdp", "sunshine", "steam", "guacamole-browser", "vnc"]
+
+[[remote.sessions.entries]]
+id         = "mios-live"
+label      = "MiOS, the screen of the machine (shared)"
+type       = "graphical"
+port       = "vnc_live"
+roles      = ["blade"]
+transports = ["guacamole-browser", "vnc"]
+note       = "Shows {host}'s own screen, with the pointer and keyboard of whoever is there. The MiOS desktop above is a desktop of your own."
 
 [[remote.sessions.entries]]
 id         = "gnome"
@@ -10557,6 +10581,9 @@ self_name           = ""                 # this host's label; "" = its tailnet H
 self_kind           = "blade"            # offer list this host takes; a WSL guest seen through its Windows host ([tailscale.status]) takes "guest" by itself
 discover            = true               # add tailnet peers ([tailscale.status]: this node's, or a WSL guest's Windows host's) the session selector lists ([terminal.sessions] node_host_glob)
 guest_suffix        = "-dev"             # a Windows peer also carries its MiOS-DEV guest, labelled "<host><guest_suffix>"; "" = none
+peer_tags           = ["tag:mios-blade", "tag:mios-full", "tag:mios-dev"]   # a discovered peer needs one of these tailnet tags ([tailscale.services].host_tags): cloud/agent nodes are left out; [] = no filter
+skip_offline        = false              # true = a peer the tailnet reports offline at render time gets no connection (the render runs at container start)
+local_vnc_hostname  = ""                 # "" = VNC to this host over loopback; a host name (the wayvnc certificate's DNS SAN, mapped to loopback in the pod) makes every local VNC connection -- the private desktop and the shared screen -- use it, so a guacd that pins X509Plain by host name verifies both (tools/patches/guacamole/README.md)
 # Host tier: hosts tailnet discovery cannot see (a host with no tailnet view: no tailscale
 # CLI and no Windows host to ask), each a table:
 #   [[guacamole.hosts]]
@@ -10572,7 +10599,7 @@ hosts               = []
 # owns the hardware: a hosted guest has no GPU encoder or display, so its desktops are
 # software VNC/RDP; the Blade's own hardware streams are Sunshine's, not Guacamole's.
 [guacamole.offer]
-blade   = ["mios", "gnome", "tmux-os"]
+blade   = ["mios", "mios-live", "gnome", "tmux-os"]
 windows = ["windows", "windows-admin"]
 guest   = ["mios", "gnome", "tmux-os"]
 
@@ -10603,7 +10630,13 @@ resize-method = "display-update"
 [guacamole.sessions.mios]
 label           = "MiOS (Hyprland)"
 protocol        = "vnc"
-port_key        = "vnc"                  # wayvnc on the live MiOS session: [remote.transports.vnc].port ([remote.vnc], mios-vnc.service)
+port_key        = "vnc"                  # the person's own desktop without a screen: [remote.transports.vnc].port ([remote.vnc], mios-vnc.service)
+password_key    = "MIOS_GUACAMOLE_VNC_PASSWORD"
+
+[guacamole.sessions.mios-live]
+label           = "MiOS, the shared screen"
+protocol        = "vnc"
+port_key        = "vnc_live"             # the screen of the machine ([remote.vnc].share_live, mios-vnc-live.service)
 password_key    = "MIOS_GUACAMOLE_VNC_PASSWORD"
 
 [guacamole.sessions.gnome]
@@ -13038,7 +13071,7 @@ enabled = true
 source_repository = "https://github.com/samine825/Hypr3D.git"
 build_system = "cmake"
 path = "/usr/lib64/mios/hypr3d.so"
-patches = ["usr/share/mios/hyprland/patches/hypr3d-mios-glass.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-render-quality.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-ssaa.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-stills.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-edge-quality.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-frame-rate.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-retina-spawn.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-transform.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-crt.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-hud-cursor.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-enter-morph-scale.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-pip-theatre.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-room-input.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-input-transitions.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-dock-capture.patch"]
+patches = ["usr/share/mios/hyprland/patches/hypr3d-mios-glass.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-render-quality.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-ssaa.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-stills.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-edge-quality.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-frame-rate.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-retina-spawn.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-transform.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-crt.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-hud-cursor.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-enter-morph-scale.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-pip-theatre.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-room-input.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-input-transitions.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-dock-capture.patch", "usr/share/mios/hyprland/patches/hypr3d-mios-glass-snapshot-scope.patch"]
 toggle_key = "SUPER + F12"
 
 # The existing MiOS patch stack targets this compositor ABI. Upstream HEAD changed its
@@ -13046,7 +13079,7 @@ toggle_key = "SUPER + F12"
 [desktop.hyprland.hypr3d.compatibility]
 hyprland_version = "0.57.2"
 revision = "1e9559cc039947fa632477dcea11e10f823a5ccc"
-reason = "MiOS Hypr3D patch stack moved to Hyprland 0.57.2 (the release Fedora 45 ships): all 15 patches apply at this upstream revision."
+reason = "MiOS Hypr3D patch stack moved to Hyprland 0.57.2 (the release Fedora 45 ships): all 16 patches apply at this upstream revision."
 
 [desktop.hyprland.hypr3d.config]
 # One glass look (MiOS rule): the room's glass is the [desktop.hyprland.hyprglass.presets] entry the desktop draws
@@ -13725,7 +13758,8 @@ ceph_dashboard     = 8460     # Ceph dashboard
 radosgw            = 8470     # Ceph RADOS Gateway (S3 object storage)
 rdp                = 8300     # the MiOS (Hyprland) desktop over RDP: xrdp or the native server, [remote.rdp]
 rdp_gnome          = 8340     # GNOME remote login over RDP: GNOME Remote Desktop system daemon + GDM, a new headless GNOME session per login ([remote.gnome])
-vnc                = 8350     # mios-vnc: wayvnc (VeNCrypt TLS / RSA-AES, PAM) into the live MiOS (Hyprland) session on a HEADLESS-* output ([remote.vnc]); opened on the tailnet zone only by mios-vnc-firewall.service
+vnc                = 8350     # mios-vnc: wayvnc (VeNCrypt TLS, PAM) into the person's own MiOS desktop without a screen ([remote.vnc]); opened on the tailnet zone only by mios-vnc-firewall.service
+vnc_live           = 8360     # mios-vnc-live: the same, sharing the live screen
 windows_rdp        = 3389     # a Windows host's own RDP listener (Remote Desktop Services), protocol-pinned; [windows.remote]
 pgvector           = 8600     # PostgreSQL + pgvector unified agent DB (WS-9, FOSS; sole agent DB since the WS-A3 cutover)
 login_db           = 8610     # the login database that machines share ([shared_login]), always encrypted
@@ -13812,9 +13846,9 @@ doc     = "Browser-facing application UIs a human opens directly."
 [ports.categories.desktop]
 base    = 8300
 stride  = 10
-members = ["rdp", "ttyd_bash", "ttyd_powershell", "open_terminal", "rdp_gnome", "vnc"]
+members = ["rdp", "ttyd_bash", "ttyd_powershell", "open_terminal", "rdp_gnome", "vnc", "vnc_live"]
 pinned  = { windows_rdp = 3389 }
-doc     = "Remote desktop and browser-pty session surfaces: the MiOS desktop (rdp), the browser ptys, GNOME remote login (rdp_gnome), then wayvnc into the live MiOS session (vnc). A Windows host's own RDP listener is protocol-pinned at 3389."
+doc     = "Remote desktop and browser-pty session surfaces: the MiOS desktop (rdp), the browser ptys, GNOME remote login (rdp_gnome), then wayvnc into a person's own MiOS desktop (vnc) and into the live one (vnc_live). A Windows host's own RDP listener is protocol-pinned at 3389."
 
 [ports.categories.forge]
 base    = 8400
@@ -17018,7 +17052,10 @@ open_start_after_s = 90               # still no start2.bin after this long -> t
 enable            = true    # Xbox mode baked image-wide (spec s.5)
 device_form_spoof = true    # write OEM DeviceForm so the FSE toggle surfaces on desktops/VMs
 device_form       = 46      # DeviceForm value (0x2E, handheld gaming form) used when device_form_spoof = true
-home_app          = "Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.App"   # Gaming-Configuration GamingHomeApp AUMID ("" = no gaming home)
+# The gaming home Xbox mode (the full screen experience) boots into: the MiOS Portal through its home package
+# ([windows.xbox.portal_home]; render_spec derives "<name>_<publisher id>!<app_id>" from that table and refuses any other
+# value naming its family). The Xbox app stays integrated (source.apps) and reachable inside Xbox mode.
+home_app          = "MiOS.PortalHome_7z5ea2byeaa8p!App"   # Gaming-Configuration GamingHomeApp AUMID ("" = no gaming home)
 start_on_startup  = true    # Gaming-Configuration StartupToGamingHome: boot into the gaming home
 game_mode         = 1       # GameBar AutoGameModeEnabled: 1 = Game Mode on (Q4)
 game_bar          = 1       # GameBar UseNexusForGameBarEnabled: 1 = Game Bar on, controller opens it (Q4)
@@ -17205,6 +17242,47 @@ auto_sr_post_ge_51894012 = { id = 51894012, enabled = false, group = "research_2
 native_nvme_ge_client_55369237 = { id = 55369237, enabled = false, group = "research_2026", name = "NativeNVMeStackForGeClient", desc = "Native NVMe stack for 24H2 client", confidence = "dictionary", builds = "26100+", risk = "medium", sources = ["vive"], note = "off: VM disks are virtio; only matters for a passed-through NVMe" }
 d3d_shader_cache_sqlite_52296014 = { id = 52296014, enabled = false, group = "research_2026", name = "ShaderCache_SQLite", desc = "D3D shader cache on SQLite", confidence = "dictionary", builds = "2025+", risk = "medium", sources = ["vive"], note = "off: undocumented; revisit with Advanced Shader Delivery" }
 vrr_surface_sync_refresh_55182474 = { id = 55182474, enabled = false, group = "research_2026", name = "VRRSurfaceSyncRefreshTime", desc = "VRR surface sync refresh timing", confidence = "dictionary", builds = "2025+", risk = "medium", sources = ["vive"], note = "off: undocumented display timing change; Looking Glass/IDD path untested" }
+
+# --- MiOS Portal as the Xbox mode home app (operator 2026-12-11: "start up in MiOS Portal mode instead") ---
+# Windows lists a packaged app as a gaming home ("Choose home app" in Xbox mode, DeviceForm above) when its Application
+# declares the windows.gamingApp app extension and the package holds runFullTrust, unvirtualizedResources and the
+# Microsoft.appCategory.gamingHome_8wekyb3d8bbwe custom capability. A custom capability without a Microsoft-signed SCCD
+# installs only in Developer Mode, and even there Add-AppxPackage needs CustomCapability.SCCD in the package root (an
+# unsigned AllowAny SCCD under the development catalog FFFF, written by the register script; measured 0x80073CF6
+# without), so render_spec requires developer_mode with settings.enablements.developer_mode = 1.
+# usr/share/mios/windows/portal/Register-MiOSPortalHome.ps1 lays the loose package out (the SYSTEM stage, -LayoutOnly:
+# the launcher compiled with the inbox csc, AppxManifest.xml, logos) and registers it per user (-Stage Hydrate at the
+# desktop user's logon, -RegisterOnly: Add-AppxPackage -Register). The launcher (mios-portal-home.cs) starts the
+# unpackaged MiOS Portal (mios-portal-winpack's app folder, baked at portal_dir) outside the package context, focuses a
+# running one instead, and lives as long as the Portal does. The package family name's publisher id is derived from
+# publisher (SHA-256 of UTF-16LE, first 8 bytes, Crockford base32): render_spec computes it, never a literal here.
+[windows.xbox.portal_home]
+enable                 = true
+name                   = "MiOS.PortalHome"          # package Identity Name
+publisher              = "CN=MiOS"                  # package Identity Publisher (the publisher id is derived from it)
+publisher_display_name = "MiOS"                     # Properties PublisherDisplayName
+app_id                 = "App"                      # Application Id (the AUMID's part after "!")
+display_name_ref       = "desktop.portal.gecko.name"   # the name Xbox mode lists ("MiOS Portal")
+description            = "The MiOS Portal as the Xbox mode home"
+developer_mode         = true                       # the custom capability needs Developer Mode (dev-catalog SCCD only)
+home_dir               = 'C:\Program Files\MiOS\PortalHome'   # the loose package layout (SYSTEM writes it; users read)
+portal_dir             = 'C:\Program Files\MiOS\Portal'       # the MiOS Portal app folder the image carries (mios-portal-winpack <out>/app)
+profile_dir_ref        = "desktop.portal.gecko.windows.profile_dir"   # the Portal's profile (per user, %APPDATA%)
+pack_dir               = "/var/lib/mios-build/artifacts/mios-portal-windows"   # build host: `mios-portal-winpack build --out` output (manifest.json + app/); absent = the payload fails
+config_path            = 'C:\ProgramData\MiOS\portal-home.json'    # rendered inputs of the register script (no credential)
+register_script        = "usr/share/mios/windows/portal/Register-MiOSPortalHome.ps1"
+launcher_source        = "usr/share/mios/windows/portal/mios-portal-home.cs"
+csc                    = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'   # the inbox .NET Framework 4 C# compiler
+tile_color_ref         = "colors.accent"            # logo tile background when the Portal window icon is absent
+
+# The MiOS-Xbox release publisher: usr/share/mios/windows/build/MiOS-Xbox-Release-Signing.cer, a public, self-signed,
+# code-signing-only leaf (pinned by SHA-256 and thumbprint in answer.py; no private key ships). trust_root = true
+# renders a SYSTEM step right after environment_probe that imports it into LocalMachine\Root, so packages signed
+# with it install. false = no such step, the certificate is not read, and no installer depends on it. A self-signed
+# leaf in the machine Root store is trusted for what its own EKU allows (this one: Code Signing only). Kabu chose
+# true (2026-12-12): MiOS-Xbox images trust the MiOS-Xbox release publisher.
+[windows.xbox.release_signing]
+trust_root = true
 
 # Non-feature-id items found by the research: registry / policy / DISM / app-level switches that complement
 # MiOS (gaming VM + passthrough + Looking Glass, remote/mobile access, glass desktop, Linux host). in_spec names
@@ -23701,6 +23779,8 @@ lint = [
 ]
 # Behavioural suites. Each asserts something about the tree it ships from.
 unit = [
+    "tests/test-local-producer-sbom.py",
+    "tests/test-mios-xbox-release-publisher.py",
     "tests/test-keybind-collisions.py",
     "tests/test-mios-inputd.py",
     "tests/test-mios-mon-shared-probe.py",
@@ -24068,6 +24148,7 @@ unit = [
     "tests/test-global-bindings-s0-live.py",
     "tests/test-mios-controls-live.py",
     "tests/test-nested-multiuse-live.py",
+    "tests/test-remote-own-desktop.py",
     "tests/test-nested-session-scaling.py",
     "tests/test-pip-gravity-drawer-live.py",
     "tests/test-pip-resize-gravity.py",
@@ -25213,7 +25294,7 @@ bevel_alpha = 1.0
 # runs only when it is listed here too (tests/test-desktop-session-features.py). Each unit's own conditions still gate it.
 [user_units."mios-desktop.target".Unit]
 Description = "MiOS graphical user session"
-Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-framerate.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service hypridle.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service mios-shell-settings.path"
+Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-framerate.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service hypridle.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-vnc-live.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service mios-shell-settings.path"
 Requires = "graphical-session.target"
 After = "graphical-session.target"
 BindsTo = "graphical-session.target"
@@ -25406,11 +25487,8 @@ WantedBy = "mios-desktop.target"
 # Hyprland instance (lock-file PID + wayland socket) every time so it follows Hyprland restarts.
 # Stopping the unit removes the remote display. xrdp fronts it.
 [user_units."mios-rdp-vnc.service".Unit]
-Description = "MiOS RDP remote display of the live Hyprland session (per-attach wayvnc + RFB bridge on UNIX sockets, fronted by xrdp)"
+Description = "MiOS RDP remote display (per-attach wayvnc + RFB bridge on UNIX sockets, fronted by xrdp)"
 Documentation = "man:wayvnc(1) man:xrdp.ini(5)"
-PartOf = "mios-desktop.target"
-After = "graphical-session.target"
-Requisite = "graphical-session.target"
 ConditionPathExists = "/usr/bin/wayvnc"
 StartLimitIntervalSec = 120
 StartLimitBurst = 30
@@ -25422,16 +25500,13 @@ Restart = "always"
 RestartSec = 3
 Nice = 5
 [user_units."mios-rdp-vnc.service".Install]
-WantedBy = "mios-desktop.target"
+WantedBy = "default.target"
 
 # Global surface alpha reveals Hyprglass beneath opaque apps in every window state.
 
 [user_units."mios-rdp-native.service".Unit]
-Description = "MiOS native RDP server (IronRDP, EGFX AVC420 H.264 via Cisco OpenH264) into the live Hyprland session"
+Description = "MiOS native RDP server (IronRDP, EGFX AVC420 H.264 via Cisco OpenH264)"
 Documentation = "file:///usr/libexec/mios/mios-rdp"
-PartOf = "mios-desktop.target"
-After = "graphical-session.target"
-Requisite = "graphical-session.target"
 ConditionPathExists = "/usr/libexec/mios/rdp-native/mios-rdp-server"
 StartLimitIntervalSec = 120
 StartLimitBurst = 5
@@ -25450,7 +25525,7 @@ KillSignal = "SIGTERM"
 KillMode = "mixed"
 TimeoutStopSec = 15
 [user_units."mios-rdp-native.service".Install]
-WantedBy = "mios-desktop.target"
+WantedBy = "default.target"
 
 [user_units."mios-rdp-native-failed.service".Unit]
 Description = "MiOS native RDP server crash-looped: hand [ports].rdp back to xrdp (until reboot or mios-rdp switch native)"
@@ -25459,29 +25534,65 @@ Documentation = "file:///usr/libexec/mios/mios-rdp"
 Type = "oneshot"
 ExecStart = "/usr/libexec/mios/mios-rdp native-failed \"mios-rdp-native.service failed\""
 
-# [remote.vnc]: wayvnc into the live Hyprland session on a dedicated HEADLESS-* output (no physical
-# display needed), PAM over TLS on [ports].vnc. ExecCondition skips the unit (with the reason in the
-# journal) when the transport is disabled, wayvnc is missing or the PAM service is absent -- an
-# unauthenticated listener is never started. Stopping the unit removes the output.
+# [remote.vnc]: wayvnc, PAM over TLS on [ports].vnc. It shows nothing until a client signed in, so it runs without
+# anybody at the screen. ExecCondition skips the unit (with the reason in the journal) when the transport is disabled,
+# wayvnc is missing or the PAM service is absent -- an unauthenticated listener is never started.
 [user_units."mios-vnc.service".Unit]
-comment = "# AI-hint: wayvnc into the operator's live MiOS (Hyprland) session on a HEADLESS-* output: TLS with PAM sign-in on [ports].vnc, gated by [remote.vnc].enabled -- `mios-gen remote-desktop vnc-serve`.\n# AI-related: tools/native/mios-gen/src/remote_desktop.rs, usr/lib/systemd/system/mios-vnc-firewall.service, usr/lib/pam.d/wayvnc, usr/share/doc/mios/remote-desktop.md, mios.toml [remote.vnc]"
-Description = "MiOS VNC into the live MiOS (Hyprland) session (wayvnc on a headless output, PAM over TLS, [remote.vnc])"
+comment = "# AI-hint: wayvnc into the person's own MiOS desktop without a screen: TLS with PAM sign-in on [ports].vnc, gated by [remote.vnc].enabled -- `mios-gen remote-desktop vnc-serve`.\n# AI-related: tools/native/mios-gen/src/remote_desktop.rs, usr/lib/systemd/user/mios-desktop-session@.service, usr/lib/systemd/system/mios-vnc-firewall.service, usr/lib/pam.d/wayvnc, usr/share/doc/mios/remote-desktop.md, mios.toml [remote.vnc]"
+Description = "MiOS VNC into a MiOS desktop without a screen (wayvnc, PAM over TLS, [remote.vnc])"
 Documentation = "man:wayvnc(1) file:///usr/share/doc/mios/remote-desktop.md"
-PartOf = "mios-desktop.target"
-After = "graphical-session.target"
-Requisite = "graphical-session.target"
 StartLimitIntervalSec = 120
 StartLimitBurst = 10
 [user_units."mios-vnc.service".Service]
 Type = "exec"
 ExecCondition = "/usr/bin/mios-gen remote-desktop vnc-enabled"
 ExecStart = "/usr/bin/mios-gen remote-desktop vnc-serve"
-ExecStopPost = "/usr/bin/mios-gen remote-desktop vnc-stop"
 Restart = "on-failure"
 RestartSec = 5
 Nice = 5
 [user_units."mios-vnc.service".Install]
+WantedBy = "default.target"
+
+[user_units."mios-vnc-live.service".Unit]
+comment = "# AI-hint: wayvnc into the live MiOS session's own screen, for a connection that asks for it ([ports].vnc_live, [remote.vnc].share_live); same sign-in as mios-vnc.service, no output is added.\n# AI-related: tools/native/mios-gen/src/remote_desktop.rs, usr/lib/systemd/user/mios-vnc.service, usr/share/doc/mios/remote-desktop.md, mios.toml [remote.vnc]"
+Description = "MiOS VNC into the live screen (wayvnc, PAM over TLS, [remote.vnc].share_live)"
+Documentation = "man:wayvnc(1) file:///usr/share/doc/mios/remote-desktop.md"
+PartOf = "mios-desktop.target"
+After = "graphical-session.target"
+Requisite = "graphical-session.target"
+StartLimitIntervalSec = 120
+StartLimitBurst = 10
+[user_units."mios-vnc-live.service".Service]
+Type = "exec"
+ExecCondition = "/usr/bin/mios-gen remote-desktop vnc-enabled --session live"
+ExecStart = "/usr/bin/mios-gen remote-desktop vnc-serve --session live"
+Restart = "on-failure"
+RestartSec = 5
+Nice = 5
+[user_units."mios-vnc-live.service".Install]
 WantedBy = "mios-desktop.target"
+
+# The desktop without a screen a remote connection gets ([desktop.nested.targets.headless]), one per seat label. The
+# remote servers start it; it ends by itself when nobody uses it. It gets less processor time than the live session and
+# no real-time priority. It may not see the live session's display: what it starts opens in itself.
+[user_units."mios-desktop-session@.service".Unit]
+comment = "# AI-hint: A MiOS desktop without a screen for remote connections (instance = seat label): own compositor, outputs, input, sound, D-Bus and runtime directory -- `mios-gen nested-session --target headless`.\n# AI-related: tools/native/mios-gen/src/nested_headless.rs, tools/native/mios-gen/src/nested_session.rs, usr/lib/systemd/user/mios-vnc.service, usr/share/doc/mios/remote-desktop.md, mios.toml [desktop.nested.targets.headless]"
+Description = "MiOS desktop without a screen for remote connections (%i)"
+Documentation = "file:///usr/share/doc/mios/remote-desktop.md"
+StartLimitIntervalSec = 60
+StartLimitBurst = 5
+[user_units."mios-desktop-session@.service".Service]
+Type = "exec"
+ExecStart = "/usr/bin/mios-gen nested-session --target headless --seat %i"
+UnsetEnvironment = "WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_SESSION_ID SSH_AUTH_SOCK AQ_DRM_DEVICES WLR_DRM_DEVICES"
+KillMode = "mixed"
+TimeoutStopSec = 10
+SuccessExitStatus = 143
+OOMPolicy = "continue"
+Nice = 5
+CPUWeight = 50
+IOWeight = 50
+LimitRTPRIO = 0
 
 # [wsl2.kernel]: the MiOS desktop (Hyprland, the MiOS extensions, Quickshell, GTK/Qt apps) headless on
 # a WSL guest's vkms card, the same `mios-gen hyprland-session` a Blade's greeter starts. A WSL guest has
@@ -25793,6 +25904,24 @@ outputs = []                          # remote display outputs by exact name, tr
 output_prefixes = ["HEADLESS-"]       # then the first attached output with one of these prefixes ([desktop.displays] remote outputs)
 wait_ms = 0                           # wait this long for a remote client to attach its output; 0 = refuse at once
 scale_mode = "native"
+
+# A desktop without a screen: what a remote connection gets ([remote.vnc] and [remote.rdp] mode "own"). It has no parent compositor, so no
+# output, pointer, window, lock or sound of the live session changes; its runtime directory, D-Bus, PipeWire and
+# terminals are its own. Started on demand by mios-desktop-session@<seat>.service.
+[desktop.nested.targets.headless]
+seat = "remote"                       # seat label without --seat; one desktop per seat, several remote clients of one seat share it
+output = "HEADLESS-MIOS"              # its display, in the size of the remote client ([desktop.nested].width x height until one connects)
+scale_mode = "native"
+shell_entry = "/usr/share/mios/quickshell/Config.qml"   # the whole MiOS shell
+# The desktop programs of the live session that this one runs too (their units' own commands; the user manager runs one of each).
+services = ["mios-wallpaper.service", "mios-appmenu.service", "mios-placement.service"]
+min_available_mb = 2048               # refuse to start below this much free memory (a desktop without programs takes about 500 MB)
+end_unused_min = 1440                 # end it, with its programs, after this long without a client; 0 = never
+end_empty_min = 15                    # the same for a desktop without an open window; 0 = never
+# {home} and {seat} are filled in. A Firefox profile opens once: the Portal of this desktop has its own.
+[desktop.nested.targets.headless.env]
+MIOS_PORTAL_PROFILE = "{home}/.mios-portal-{seat}"
+SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT = "0x0000/0x0000"   # games here do not take the controllers of the machine
 
 [desktop.nested.targets.hypr3d]
 open_room = true                      # open the parent's room through the real hyprland-3d-toggle path when it is closed; false = refuse
