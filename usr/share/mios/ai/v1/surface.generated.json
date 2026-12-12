@@ -30,14 +30,17 @@
     "GET /portal/desktop -> portal_desktop",
     "GET /portal/device -> wait",
     "GET /portal/devices -> devices",
+    "GET /portal/glass.css -> portal_glass_css",
     "GET /portal/home.js -> portal_home_js",
     "GET /portal/home.json -> portal_home_facts",
     "GET /portal/home/desktops -> portal_home_desktops",
+    "GET /portal/home/stats -> portal_home_stats",
     "GET /portal/icon-192.png -> portal_icon_192",
     "GET /portal/icon-512.png -> portal_icon_512",
     "GET /portal/icon.svg -> portal_icon",
     "GET /portal/logout -> portal_logout",
     "GET /portal/manifest.webmanifest -> portal_manifest",
+    "GET /portal/osk.js -> portal_osk_js",
     "GET /portal/proxy/{port} -> portal_proxy_root",
     "GET /portal/proxy/{port}/{path:path} -> portal_proxy_http_route",
     "GET /portal/search -> portal_search_proxy",
@@ -92,6 +95,7 @@
     "GET /v1/verbs -> list_verbs",
     "GET /v1/verbs/openai-tools -> list_verbs_openai_tools",
     "HEAD /portal/proxy/{port}/{path:path} -> portal_proxy_http_route",
+    "OPTIONS /portal/home/stats -> portal_home_stats_preflight",
     "OPTIONS /portal/proxy/{port}/{path:path} -> portal_proxy_http_route",
     "PATCH /portal/proxy/{port}/{path:path} -> portal_proxy_http_route",
     "POST /a2a -> a2a_jsonrpc",
@@ -1378,6 +1382,7 @@
     "functools",
     "get_domain_guidelines",
     "get_psi_monitor",
+    "glass_router",
     "glob",
     "hashlib",
     "health",
@@ -1505,7 +1510,7 @@
     "websockets"
   ],
   "counts": {
-    "routes": 128,
-    "provided": 1373
+    "routes": 132,
+    "provided": 1374
   }
 }
