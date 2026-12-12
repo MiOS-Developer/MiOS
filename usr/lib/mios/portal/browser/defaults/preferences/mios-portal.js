@@ -33,6 +33,11 @@ pref("ui.systemUsesDarkTheme", 1);
 pref("browser.theme.content-theme", 0);
 pref("browser.theme.toolbar-theme", 0);
 
+// Windows: the DWM backdrop behind the frameless window ([desktop.portal.gecko.windows] mica/backdrop). Every Windows
+// build ships these from here; Gecko declares them only under XP_WIN, so elsewhere they are never read.
+pref("widget.windows.mica", true);
+pref("widget.windows.mica.toplevel-backdrop", 2);
+
 // Lockdown Mozilla cloud AI & telemetry defaults
 pref("browser.smartwindow.endpoint", "");
 pref("browser.smartwindow.searchQuery.endpointURL", "");

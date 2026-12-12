@@ -50,7 +50,9 @@ import asyncio
 import json
 import os
 import re
+import select
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -931,10 +933,44 @@ class Hypr:
         self.rt = rt
         self.sig = ""
         self.env = dict(os.environ)
-        # test instances only (display service config "hypr_instance"): one named instance, nested or not
+        # one named instance, nested or not: the person's own desktop (open_desktop) and test instances
+        # (display service config "hypr_instance")
         self.pin = pin
+        self.own = False
+        self.watching: socket.socket | None = None
+
+    def open_desktop(self) -> bool:
+        """[remote.rdp].mode = "own": the person's desktop without a screen, started when none runs. The
+        connection held here keeps its display on."""
+        if self.watching is not None:
+            if not select.select([self.watching], [], [], 0)[0]:
+                return True
+            self.leave()  # that desktop ended
+        try:
+            r = subprocess.run(["mios-gen", "remote-desktop", "session"], capture_output=True, text=True, timeout=85)
+            d = json.loads(r.stdout) if r.returncode == 0 else {}
+            if not d:
+                log(f"no desktop for this connection: {r.stderr.strip()}")
+                return False
+            s = socket.socket(socket.AF_UNIX)
+            s.settimeout(10)
+            s.connect(os.path.join(d["runtime"], "clients.sock"))
+            s.recv(1)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
+            log(f"no desktop for this connection: {e}")
+            return False
+        self.watching, self.rt, self.pin = s, d["runtime"], d["instance"]
+        self.env["XDG_RUNTIME_DIR"] = self.rt
+        return True
+
+    def leave(self) -> None:
+        if self.watching is not None:
+            self.watching.close()
+            self.watching = None
 
     def resolve(self) -> bool:
+        if self.own and not self.open_desktop():
+            return False
         best, bestt = None, -1.0
         base = os.path.join(self.rt, "hypr")
         try:
@@ -1072,6 +1108,7 @@ class Bridge:
         self.mode = cfg.get("mode", "virtual")
         self.vout = cfg.get("virtual_output", "HEADLESS-MIOS-RDP")
         self.hypr = Hypr(cfg["runtime_dir"], str(cfg.get("hypr_instance") or ""))
+        self.hypr.own = cfg.get("own_desktop") is True
         self.lock = asyncio.Lock()
         self.current: asyncio.Task | None = None
         self.linger: asyncio.Task | None = None
@@ -1350,6 +1387,8 @@ class Bridge:
     async def _after_detach(self) -> None:
         # Cursor first: once the output is removed Hyprland relocates the cursor itself.
         await self._restore_local()
+        if self.cfg.get("own_desktop") and self.current is None:
+            self.hypr.leave()
         if self.cfg.get("keep_virtual_output", False) or self.current is not None:
             return
         secs = float(self.cfg.get("linger_seconds", 20))
@@ -1481,7 +1520,7 @@ class Bridge:
 
     async def _session(self, cr, cw) -> None:
         started = time.time()
-        if not self.hypr.resolve():
+        if not await self._call(self.hypr.resolve):
             await _fail_client(cw, "no live Hyprland session")
             return
         async with self.lock:
@@ -2038,7 +2077,7 @@ class DisplayService(Bridge):
 
 async def display_service(cfg: dict) -> int:
     ds = DisplayService(cfg)
-    if ds.mode == "virtual" and ds.hypr.resolve() and not cfg.get("keep_virtual_output", False):
+    if ds.mode == "virtual" and not cfg.get("keep_virtual_output", False) and ds.hypr.resolve():
         await asyncio.to_thread(ds.remove_virtual, "stale from a previous run")
     loop = asyncio.get_running_loop()
     reader = asyncio.StreamReader()
@@ -2080,7 +2119,7 @@ async def display_service(cfg: dict) -> int:
 async def serve(cfg: dict) -> int:
     bridge = Bridge(cfg)
     listen = cfg["listen"]
-    if bridge.hypr.resolve() and not cfg.get("keep_virtual_output", False):
+    if not cfg.get("keep_virtual_output", False) and bridge.hypr.resolve():
         await asyncio.to_thread(bridge.remove_virtual, "stale from a previous run")
     try:
         os.unlink(listen)

@@ -1,5 +1,5 @@
 # AI-hint: Tests for task_910 & task_911: autonomous self-replication build trigger and digest verification.
-# AI-functions: test_build_context_ignores_generated_artifacts, test_build_context_preserves_tracked_sources, test_source_stage_accepts_the_image_build_context, test_every_builder_gives_the_recipe_its_inputs, test_the_shipped_key_is_the_one_that_signs_the_packages, test_the_published_image_reuses_compiled_outputs, test_bound_images_hold_only_links, test_bound_local_images_are_in_the_image, test_the_recipe_runs_only_programs_the_tree_ships, test_self_replication_build_and_digest
+# AI-functions: test_build_context_ignores_generated_artifacts, test_build_context_preserves_tracked_sources, test_source_stage_accepts_the_image_build_context, test_every_builder_gives_the_recipe_its_inputs, test_the_shipped_key_is_the_one_that_signs_the_packages, test_the_published_image_reuses_compiled_outputs, test_bound_images_hold_only_links, test_the_image_renders_the_harness_commands, test_bound_local_images_are_in_the_image, test_the_recipe_runs_only_programs_the_tree_ships, test_self_replication_build_and_digest
 
 """Tests for task_910 & task_911: autonomous self-replication build trigger and digest verification."""
 import base64
@@ -128,6 +128,23 @@ def test_bound_images_hold_only_links():
     for path in subprocess.check_output(["git", "-C", str(root), "ls-files", "usr/lib/bootc/bound-images.d"], text=True).split():
         assert f"rm -f /{path};" in after, f"source-stage puts {path} back into the image"
 
+def test_the_image_renders_the_harness_commands():
+    """/.claude/commands is untracked, so source-stage never stages it; the bake renders every tracked workflow."""
+    root = Path(__file__).resolve().parents[1]
+    after = (root / "Containerfile").read_text().split("mios-gen source-stage", 1)[1]
+    script, flag = re.search(r"bash /(\S+) (--render-shims);", after).groups()
+    tracked = subprocess.check_output(["git", "-C", str(root), "ls-files", "--", ".agents/workflows/*.md"], text=True).split()
+    assert tracked and not subprocess.check_output(["git", "-C", str(root), "ls-files", "--", ".claude/commands"], text=True)
+    with tempfile.TemporaryDirectory() as image:
+        (Path(image) / script).parent.mkdir(parents=True)
+        shutil.copy2(root / script, Path(image) / script)
+        shutil.copytree(root / ".agents/workflows", Path(image) / ".agents/workflows")
+        subprocess.run(["bash", str(Path(image) / script), flag], check=True)
+        rendered = Path(image) / ".claude/commands"
+        assert sorted(p.name for p in rendered.iterdir()) == sorted(Path(t).name for t in tracked), "the image's /.claude/commands differs from the tracked workflows"
+        for path in tracked:
+            assert (rendered / Path(path).name).read_bytes() == (root / path).read_bytes(), path
+
 def test_bound_local_images_are_in_the_image():
     """bootc stops an install while it cannot find a bound image, and no registry serves localhost/."""
     root = Path(__file__).resolve().parents[1]
@@ -213,6 +230,7 @@ if __name__ == "__main__":
     test_the_shipped_key_is_the_one_that_signs_the_packages()
     test_the_published_image_reuses_compiled_outputs()
     test_bound_images_hold_only_links()
+    test_the_image_renders_the_harness_commands()
     test_bound_local_images_are_in_the_image()
     test_the_recipe_runs_only_programs_the_tree_ships()
     test_self_replication_build_and_digest()

@@ -447,6 +447,19 @@ def items_from_rendered(doc: Dict[str, Any], root: Optional[str] = None) -> List
     for pfn in (x.get("source") or {}).get("apps") or []:
         items.append({"id": f"source.apps.{pfn}", "kind": "appx", "name": pfn.rsplit("_", 1)[0], "pfn": pfn,
                       "present": True, "inbox": True})
+    # the MiOS Portal as the Xbox mode home ([windows.xbox.portal_home]): its register script and launcher source by
+    # sha256 (image gate + probe), the package registered for the desktop user (the probe; a loose registration has
+    # no image-side trace)
+    ph = doc.get("portal_home") or {}
+    if ph.get("enable"):
+        for key, rel in (("register_script", f"{dest}/windows/{os.path.basename(str(ph['register_script']))}"),
+                         ("launcher_source", f"{_win_rel(str(ph['home_dir']))}/{os.path.basename(str(ph['launcher_source']))}")):
+            it = {"id": f"portal_home.{key}", "kind": "component", "name": os.path.basename(str(ph[key])), "path": rel}
+            sha = _file_sha(root, str(ph[key]))
+            if sha:
+                it["sha256"] = sha
+            items.append(it)
+        items.append({"id": "portal_home.package", "kind": "appx", "name": ph["name"], "pfn": ph["family"], "present": True})
     users = doc["users"]
     d = users.get("desktop") or {}
     pw = d.get("password")

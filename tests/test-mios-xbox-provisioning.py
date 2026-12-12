@@ -105,6 +105,7 @@ def fake_inputs(tmp: str, doc) -> dict:
         inputs["installers"][role] = {"path": p, "sha256": _sha(f"fixture {role}".encode()), "signer": "Fixture Signer",
                                       "version": "fixture", "url": f"https://example.invalid/{fn}"}
     inputs["shell"] = FX.shell_inputs(os.path.join(tmp, "shell"))   # xbox-bm-39: oh-my-posh + fastfetch
+    inputs["portal_pack_dir"] = FX.portal_pack_inputs(tmp)   # [windows.xbox.portal_home]: mios-portal-winpack output
     drv = os.path.join(tmp, "drivers")
     vw = doc["spec"]["drivers"]["virtio_win"]
     for inf in vw["inf"]:
