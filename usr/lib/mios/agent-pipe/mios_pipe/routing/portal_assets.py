@@ -1,5 +1,5 @@
-# AI-hint: Portal STATIC ASSETS -- dashboard style, SVG/PNG icons, PWA web manifest, service worker, sign-in page, status & goals script and iOS embed test page, split out of portal.py.
-# AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, usr/lib/mios/agent-pipe/test_mios_portal.py, usr/share/mios/portal, usr/lib/mios/agent-pipe/mios_pipe/portal_status.py
+# AI-hint: Portal STATIC ASSETS -- dashboard style, SVG/PNG icons, PWA web manifest, service worker, sign-in page (a .mios-glass card on the shared Portal glass), status & goals script and iOS embed test page, split out of portal.py.
+# AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, usr/lib/mios/agent-pipe/test_mios_portal.py, usr/share/mios/portal, usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py
 # AI-doc: usr/share/doc/mios/manual/routing.md
 
 from __future__ import annotations
@@ -69,7 +69,6 @@ _PORTAL_LOGIN_HTML = r"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>MiOS &middot; Sign in</title>
-<meta name="theme-color" content="#282262">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -79,37 +78,33 @@ _PORTAL_LOGIN_HTML = r"""<!DOCTYPE html>
 <link rel="icon" type="image/png" sizes="192x192" href="/portal/icon-192.png">
 <link rel="apple-touch-icon" href="/portal/icon-192.png">
 <style>
-:root{--bg:#282262;--panel:#1A407F;--fg:#E7DFD3;--mut:#B7C9D7;--accent:#F35C15;
---ok:#3E7765;--bad:#DC271B;--info:#3D6BA8;--warn:#FF8540;
---card:color-mix(in srgb,var(--panel) 24%,var(--bg));
---line:color-mix(in srgb,var(--mut) 24%,transparent);
---sans:-apple-system,"Segoe UI",system-ui,Roboto,sans-serif}
+/* Every colour is a [colors] role and every size a [theme.portal_style] token: the shared Portal glass
+   (portal_glass.glass_css) follows this sheet in the head. The card is .mios-glass, the desktop's glass. */
 *{box-sizing:border-box}
-html{background:var(--bg)}
-body{margin:0;min-height:100vh;min-height:100dvh;display:flex;align-items:center;justify-content:center;color:var(--fg);font:15px/1.5 var(--sans);
-padding:calc(20px + env(safe-area-inset-top)) calc(20px + env(safe-area-inset-right)) calc(20px + env(safe-area-inset-bottom)) calc(20px + env(safe-area-inset-left));
-background:radial-gradient(1000px 500px at 15% -10%, color-mix(in srgb,var(--accent) 14%,transparent),transparent 60%), radial-gradient(900px 520px at 100% 0%, color-mix(in srgb,var(--panel) 32%,transparent),transparent 55%), radial-gradient(820px 520px at 50% 118%, color-mix(in srgb,var(--info) 18%,transparent),transparent 60%),var(--bg)}
+html{background:var(--c-page)}
+body{margin:0;min-height:100vh;min-height:100dvh;display:flex;align-items:center;justify-content:center;color:var(--c-text);font:var(--mh-fs-base)/var(--mh-line-height) var(--mh-font-sans);
+padding:calc(var(--mh-sp-9) + env(safe-area-inset-top)) calc(var(--mh-sp-9) + env(safe-area-inset-right)) calc(var(--mh-sp-9) + env(safe-area-inset-bottom)) calc(var(--mh-sp-9) + env(safe-area-inset-left));
+background:radial-gradient(var(--mh-backdrop-glows-1),var(--c-glow),transparent var(--mh-backdrop-fade)),radial-gradient(var(--mh-backdrop-glows-2),color-mix(in srgb,var(--panel) var(--mh-backdrop-panel-mix),transparent),transparent var(--mh-backdrop-fade)),var(--c-page)}
 @media(display-mode:standalone),(display-mode:fullscreen){body{min-height:100lvh}}
-form{background:var(--card);border:1px solid var(--line);border-radius:16px;
-padding:30px 28px;width:min(360px,100%);box-shadow:0 18px 50px rgba(0,0,0,.5)}
-.brand{font-size:34px;font-weight:700;letter-spacing:.5px;text-align:center}
+form{padding:var(--mh-sp-11);width:min(var(--mh-login-width),100%)}
+.brand{font-size:var(--mh-fs-hero);font-weight:700;text-align:center}
 .brand b{color:var(--accent)}
-.sub{text-align:center;color:var(--mut);font-size:12.5px;letter-spacing:2px;
-text-transform:uppercase;margin:2px 0 22px}
-input{width:100%;background:var(--bg);color:var(--fg);border:1px solid var(--line);
-border-radius:10px;padding:12px 14px;font-size:15px;margin-bottom:12px}
-input:focus{outline:none;border-color:var(--accent)}
-button{width:100%;background:var(--accent);border:0;color:#1a1230;font-weight:700;
-font-size:15px;border-radius:10px;padding:12px;cursor:pointer}
-button:hover{background:color-mix(in srgb,var(--accent) 85%,#fff)}
-.other{background:none;border:1px solid var(--line);color:var(--fg);margin-top:18px}
-.other:hover{background:color-mix(in srgb,var(--fg) 8%,transparent)}
-.err{background:color-mix(in srgb,var(--bad) 18%,transparent);
-border:1px solid color-mix(in srgb,var(--bad) 50%,transparent);color:var(--fg);
-border-radius:9px;padding:9px 12px;font-size:13px;margin-bottom:14px}
-.hint{text-align:center;color:var(--mut);font-size:12px;margin-top:14px}
+.sub{text-align:center;color:var(--mh-dim);font-size:var(--mh-fs-sm);letter-spacing:var(--mh-sp-1);
+text-transform:uppercase;margin:var(--mh-sp-1) 0 var(--mh-sp-10)}
+input{width:100%;min-height:var(--mh-touch);background:var(--c-page);color:var(--c-text);border:1px solid var(--mh-line);
+border-radius:var(--mh-rad-in);padding:0 var(--mh-sp-7);font:inherit;font-size:var(--mh-fs-lg);margin-bottom:var(--mh-sp-6)}
+input:focus{outline:none;border-color:var(--c-link)}
+button{width:100%;min-height:var(--mh-touch);background:color-mix(in srgb,var(--accent) var(--mh-primary-mix),var(--fg));border:0;color:var(--bg);font:inherit;font-weight:700;
+border-radius:var(--mh-pill);padding:0 var(--mh-sp-8);cursor:pointer}
+button:hover{background:color-mix(in srgb,var(--accent) var(--mh-primary-hover-mix),var(--fg))}
+.other{background:none;border:1px solid var(--mh-line);color:var(--c-text);margin-top:var(--mh-sp-9);font-weight:400}
+.other:hover{background:var(--mh-hover)}
+.err{background:color-mix(in srgb,var(--c-bad) var(--mh-active-mix),transparent);
+border:1px solid var(--c-bad);color:var(--c-text);
+border-radius:var(--mh-rad-in);padding:var(--mh-sp-4) var(--mh-sp-6);font-size:var(--mh-fs-note);margin-bottom:var(--mh-sp-7)}
+.hint{text-align:center;color:var(--mh-dim);font-size:var(--mh-fs-xs);margin-top:var(--mh-sp-7)}
 </style></head><body>
-<form method="POST" action="/portal/login">
+<form class="mios-glass" method="POST" action="/portal/login">
   <div class="brand">Mi<b>OS</b></div>
   <div class="sub">Portal</div>
   {ERR}

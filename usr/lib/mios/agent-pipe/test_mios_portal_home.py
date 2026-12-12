@@ -1,4 +1,4 @@
-# AI-hint: Sibling unit test for the portal_home python module: [portal.home] validation against the vendor SSOT, the browser-facing SSOT whitelist (no credential, probe list, identity file or password), this machine's volumes, interfaces, containers and accounts, the chat pane's question from the Portal page, the shell page (phone viewport, </script>-safe boot data, [colors] projection), tailnet/systemctl/session-snapshot parsing, app probe targets, catalogue roles, one host's desktop targets with a stubbed miosd and mios-rdp, and the auth gate on every new route.
+# AI-hint: Sibling unit test for the portal_home python module: [portal.home] validation against the vendor SSOT, the browser-facing SSOT whitelist (no credential, probe list, identity file or password), this machine's volumes, interfaces, containers and accounts, the chat pane's question from the Portal page, the shell page (phone viewport, </script>-safe boot data, [colors] projection), tailnet/systemctl/session-snapshot parsing, app probe targets, catalogue roles, one host's desktop targets with a stubbed miosd and mios-rdp, and the auth gate on every new route. Also portal_glass: the Python glass equals styles.ts glassCss (run in node), style_tokens overlay validation, GET /portal/glass.css without a sign-in, and the sign-in, terminal and desktop pages on the shared glass.
 # AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py, /usr/lib/mios/agent-pipe/test_mios_portal_home.py, /usr/share/mios/mios.toml [portal.home], /tests/fixtures/portal-home/desktops.json
 # AI-functions: TestPortalHome
 
@@ -217,24 +217,35 @@ class TestPortalHome(unittest.TestCase):
     _SURFACES = (".mh-top", ".mh-side", ".mh-card", ".mh-wrap", ".mh-banner", ".mh-seg", ".mh-frame", ".mh-chip",
                  ".mh-set-nav summary", ".mh-set-links")
 
-    def _css(self, glass, styles=None):
-        """homeCss(760, glass) from the page's own stylesheet module (or a mutant of it), run in node."""
+    @staticmethod
+    def _node_flags():
         import shutil
         import subprocess
         if not shutil.which("node"):
-            self.skipTest("node is not installed")
-        flags = ["--experimental-strip-types"] if subprocess.run(["node", "--experimental-strip-types", "-e", "0"],
-                                                                 capture_output=True).returncode == 0 else []
+            raise unittest.SkipTest("node is not installed")
+        return ["--experimental-strip-types"] if subprocess.run(["node", "--experimental-strip-types", "-e", "0"],
+                                                               capture_output=True).returncode == 0 else []
+
+    def _ts(self, call, data, styles=None):
+        """Call a function of the page's stylesheet module (or a mutant of it) in node: `call` is a JS expression over
+        `d`, the JSON `data`."""
+        import subprocess
+        flags = self._node_flags()
         with tempfile.TemporaryDirectory() as tmp:
             script = os.path.join(tmp, "css.ts")
             with open(script, "w", encoding="utf-8") as fh:
-                fh.write(f"import {{ homeCss }} from {json.dumps(styles or self._STYLES)};\n"
+                fh.write(f"import {{ glassCss, homeCss }} from {json.dumps(styles or self._STYLES)};\n"
                          "let raw = ''; process.stdin.on('data', (c) => raw += c);\n"
-                         "process.stdin.on('end', () => process.stdout.write(homeCss(760, JSON.parse(raw))));\n")
-            run = subprocess.run(["node", *flags, "--no-warnings", script], input=json.dumps(glass), capture_output=True,
+                         f"process.stdin.on('end', () => {{ const d = JSON.parse(raw); process.stdout.write({call}); }});\n")
+            run = subprocess.run(["node", *flags, "--no-warnings", script], input=json.dumps(data), capture_output=True,
                                  text=True, timeout=60)
         self.assertEqual(run.returncode, 0, run.stderr)
         return run.stdout
+
+    def _css(self, glass, styles=None):
+        """homeCss(760, glass, the vendor style) from the page's own stylesheet module (or a mutant of it), run in node."""
+        from mios_pipe.routing import portal_glass
+        return self._ts("homeCss(760, d.glass, d.style)", {"glass": glass, "style": portal_glass.style_tokens(_vendor(), _vendor())}, styles)
 
     @staticmethod
     def _glass_problems(css, glass):
@@ -384,6 +395,139 @@ class TestPortalHome(unittest.TestCase):
                 path = Path(tmp, "styles.ts")
                 path.write_text(mutant, encoding="utf-8")
                 self.assertNotEqual(self._glass_problems(self._css(glass, str(path)), glass), [], label)
+
+    # ---------------------------------------------------------------- the shared Portal glass and style (portal_glass)
+
+    def _parity_cases(self):
+        from mios_pipe.routing import portal_glass
+        vendor = _vendor()
+        style = portal_glass.style_tokens(vendor, vendor)
+        merged = _vendor()
+        merged["theme"]["mode"] = "light"
+        preset = merged["desktop"]["hyprland"]["hyprglass"]["presets"]["mios"]
+        preset.update(specular_angle=33.3, bevel_angle=91.0, bevel_size=7.0)
+        preset.setdefault("light", {}).update(palette_tint="fg", tint_alpha=0.125)
+        merged["theme"]["portal_style"].update(gap_px=21.5, font_sans="Inter,sans-serif", sp_px=[1, 3, 5])
+        return [(portal_home.glass_tokens(vendor), style), (portal_home.glass_tokens(merged), portal_glass.style_tokens(merged, vendor)),
+                ({"radius": 1e9, "inset": -1, "fill": float("nan") if False else 300, "outline": 10}, {}), ({}, style)]
+
+    def test_positive_the_python_glass_is_the_pages_glass(self):
+        """portal_glass.glass_css_of is styles.ts glassCss, character for character, for the vendor and a changed SSOT."""
+        from mios_pipe.routing import portal_glass
+        cases = self._parity_cases()
+        ts = json.loads(self._ts("JSON.stringify(d.map(([g, s]) => glassCss(g, s)))", cases))
+        for (glass, style), want in zip(cases, ts):
+            self.assertEqual(portal_glass.glass_css_of(glass, style), want)
+        self.assertIn("--mh-g-filter:blur(calc(1.4142 * var(--mh-device-px,1px)))", ts[0])
+        self.assertIn(".mios-glass{background:var(--mh-glass)", ts[0])
+        self.assertIn("--mh-gap:21.5px;", ts[1])
+
+    def test_negative_the_parity_check_sees_a_drifted_port(self):
+        """A port that drifts by one token, one glass term or one rule no longer equals the page's glass."""
+        from mios_pipe.routing import portal_glass
+        glass, style = self._parity_cases()[0]
+        want = self._ts("glassCss(d[0], d[1])", [glass, style])
+        self.assertEqual(portal_glass.glass_css_of(glass, style), want)
+        self.assertNotEqual(portal_glass.glass_css_of(glass, {**style, "gap_px": 17}), want)
+        self.assertNotEqual(portal_glass.glass_css_of({**glass, "edge_pass": 0}, style), want)
+        with mock.patch.object(portal_glass, "_UNITS", portal_glass._UNITS[1:]):
+            self.assertNotEqual(portal_glass.glass_css_of(glass, style), want, "px tokens dropped")
+
+    def test_style_tokens_take_a_valid_overlay_and_keep_the_vendor_otherwise(self):
+        from mios_pipe.routing import portal_glass
+        vendor = _vendor()
+        base = portal_glass.style_tokens(vendor, vendor)
+        self.assertEqual(list(base), list(vendor["theme"]["portal_style"]), "every vendor key, in its order")
+        self.assertEqual(base["gap_px"], 16)
+        merged = _vendor()
+        merged["theme"]["portal_style"].update(gap_px=20, touch_px=48.5, font_sans="Inter,sans-serif", sp_px=[3, 6])
+        got = portal_glass.style_tokens(merged, vendor)
+        self.assertEqual((got["gap_px"], got["touch_px"], got["font_sans"], got["sp_px"]), (20, 48.5, "Inter,sans-serif", [3, 6]))
+        self.assertIn("--mh-gap:20px;", portal_glass.glass_css(merged, vendor))
+        self.assertNotIn("--mh-gap:20px;", portal_glass.glass_css(vendor, vendor))
+        for key, bad in (("gap_px", -1), ("gap_px", "16px"), ("gap_px", True), ("hover_mix_pct", 140), ("font_sans", "x;}body{display:none"),
+                         ("font_sans", 3), ("sp_px", [2, "4px"]), ("sp_px", 4), ("sp_px", []), ("line_height", 99)):
+            merged = _vendor()
+            merged["theme"]["portal_style"][key] = bad
+            self.assertEqual(portal_glass.style_tokens(merged, vendor)[key], base[key], f"{key}={bad!r}")
+        merged = _vendor()
+        merged["theme"]["portal_style"]["made_up_px"] = 5
+        self.assertNotIn("made_up_px", portal_glass.style_tokens(merged, vendor), "a key the vendor does not have is ignored")
+        self.assertEqual(portal_glass.style_tokens({}, {}), {})
+
+    def test_the_boot_data_carries_the_style(self):
+        from mios_pipe.routing import portal_glass
+        merged = _vendor()
+        boot = portal_home.boot_payload(portal_home.home_config(merged), "mios", "mios-1", merged)
+        self.assertEqual(boot["style"], portal_glass.style_tokens(merged))
+        self.assertEqual(boot["style"]["phone_max_px"] if "phone_max_px" in boot["style"] else boot["phone_max_px"], 760)
+
+    def test_glass_css_is_served_without_a_sign_in(self):
+        from mios_pipe import auth
+        from mios_pipe.routing import portal_glass
+        self.assertIn("/portal/glass.css", auth.SIGN_IN_PATHS)
+        with mock.patch.object(portal_home, "_merged", _vendor):
+            first = _run(portal_glass.portal_glass_css(_Req("/portal/glass.css")))
+            body = bytes(first.body).decode()
+            self.assertEqual(first.media_type, "text/css")
+            self.assertTrue(body.startswith(":root{--bg:#"), body[:40])
+            self.assertIn(portal_glass.glass_css(_vendor()), body)
+            self.assertNotRegex(body, r"password|secret|token", "nothing but style")
+            again = _run(portal_glass.portal_glass_css(_Req("/portal/glass.css", {"if-none-match": first.headers["etag"]})))
+            self.assertEqual(again.status_code, 304)
+
+    @staticmethod
+    def _literals(css):
+        allowed = {"0px", "1px", "50%", "100%", "-50%", "100vw", "100vh", "100dvh", "100lvh"}
+        return [m for m in re.findall(r"-?(?<![\w.#-])\d*\.?\d+(?:px|%|rem|em|vh|vw|dvh|lvh|svh|ch|pt)(?![\w-])", css) if m not in allowed]
+
+    def test_positive_the_other_portal_pages_draw_the_shared_glass(self):
+        from mios_pipe.routing import portal_app, portal_glass
+        from mios_pipe.routing.portal_proxy import render_terminal_html
+        merged = _vendor()
+        head = portal_glass.glass_head(merged)
+        self.assertIn(portal_glass.glass_css(merged), head)
+        cfg = portal_app.app_config(merged)
+        page = portal_app.desktop_html("/x", cfg, {"bg": "#101010", "fg": "#eeeeee"}, "MiOS desktop", glass=head)
+        own = page.split("</style>", 1)[1].split("<style>", 1)[1].split("</style>", 1)[0]
+        self.assertIn(head, page)
+        for rule in ("#state{", "#bar a,#bar button{"):
+            body = own.split(rule, 1)[1].split("}", 1)[0]
+            self.assertIn("backdrop-filter:var(--mh-g-filter)", body, rule)
+            self.assertIn("background:var(--mh-glass)", body, rule)
+        self.assertEqual(self._literals(own), [], "the desktop page's own sizes are the SSOT tokens")
+        self.assertNotRegex(own, r"blur\(\d|#f55", "no invented frost or colour")
+        term = render_terminal_html(8310, "Terminal", {"bg": "#101010"}, head, portal_glass.style_tokens(merged)["terminal_font_px"])
+        self.assertIn(head, term)
+        self.assertIn("background: var(--c-page,#101010);", term)
+        self.assertIn("fontSize: 13, ", term)
+
+    def test_negative_without_the_shared_glass_the_pages_have_none(self):
+        from mios_pipe.routing import portal_app
+        from mios_pipe.routing.portal_proxy import render_terminal_html
+        page = portal_app.desktop_html("/x", portal_app.app_config(_vendor()), {}, "MiOS desktop")
+        self.assertNotIn("--mh-g-filter:", page)
+        term = render_terminal_html(8310, "Terminal", {"bg": "#101010"}, "", "13px")
+        self.assertNotIn("fontSize", term, "a size that is not a number leaves xterm's own")
+        self.assertIn("background: #101010;", term)
+
+    def test_positive_the_chat_pane_is_on_the_shared_glass(self):
+        from mios_pipe.routing import portal_glass
+        from mios_pipe.routing.portal_proxy import render_v1_chat_html
+        head = portal_glass.glass_head(_vendor())
+        page = render_v1_chat_html("#fff", "#000", "#f00", "m", head)
+        self.assertIn(head, page)
+        own = page.split(head, 1)[1].split("<style>", 1)[1].split("</style>", 1)[0]
+        self.assertEqual(self._literals(own), [], "the chat pane's sizes are the SSOT tokens")
+        self.assertIn("background: var(--mh-glass); box-shadow: var(--mh-g-edge);", own.split(".msg {", 1)[1].split("}", 1)[0])
+        self.assertNotRegex(own, r"system-ui|\b1[0-9]px", "no font or size of its own")
+
+    def test_negative_the_chat_pane_without_the_glass_and_a_literal_is_seen(self):
+        from mios_pipe.routing.portal_proxy import render_v1_chat_html
+        page = render_v1_chat_html("#fff", "#000", "#f00", "m")
+        self.assertNotIn("--mh-g-filter:", page, "no glass head given, none invented")
+        own = page.split("<style>", 1)[1].split("</style>", 1)[0]
+        self.assertEqual(self._literals(own.replace("var(--mh-sp-5)", "10px", 1)), ["10px"], "a size brought back is found")
 
     def test_a_cockpit_page_is_a_plain_path(self):
         merged = _vendor()

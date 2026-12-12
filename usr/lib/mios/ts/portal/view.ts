@@ -2,7 +2,7 @@
 // AI-related: /usr/lib/mios/ts/portal/facts.ts, /usr/lib/mios/ts/portal/links.ts, /usr/lib/mios/ts/portal/render.ts, /usr/share/mios/mios.toml [portal.home] [ports.categories] [tailscale.serve] [urls] [units] [terminal.sessions]
 // AI-functions: titleCase, unitTone, offReason, unitRow, hostRows, pageOf, appGroups, laneRows, unitRows, terminalView, chatHref, noticesFor, stubView, buildView
 
-import type { AppGroup, AppTile, Facts, Glass, HostRow, LaneRow, LocalTerminal, NavItem, Notice, SpecNode, TerminalNode, Tone, UnitRow, UnitState, View } from "./facts.ts";
+import type { AppGroup, AppTile, Facts, Glass, HostRow, LaneRow, LocalTerminal, NavItem, Notice, SpecNode, Style, TerminalNode, Tone, UnitRow, UnitState, View } from "./facts.ts";
 import { appLinks, bareDns, parseUrlTemplate, portalJoinHref, portalRoot, serveHref, sshHref, webTerminal } from "./links.ts";
 import type { LinkContext } from "./links.ts";
 
@@ -343,6 +343,7 @@ export interface Boot {
   refresh_s: number;
   mode?: string;
   glass?: Glass;
+  style?: Style;
   pins?: string[];
 }
 

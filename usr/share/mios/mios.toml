@@ -16227,6 +16227,132 @@ selection_opacity_pct = 45   # text selection: accent at this alpha
 scrollbar_opacity_pct = 40   # scrollbar thumb: fg at this alpha
 raised_tint_pct       = 8    # raised site surfaces (cards, menus): bg mixed with this much fg
 
+# The Portal's web style (every Portal page: the home shell usr/lib/mios/ts/portal/styles.ts, the sign-in page, the
+# terminal page and the full-screen desktop, through agent-pipe's mios_pipe/routing/portal_glass.py, also served as
+# GET /portal/glass.css). Colours are never here: they are the [colors] roles; corner, padding, fill and outline are
+# [theme.shell] (inset_px, fill_opacity_pct, outline_opacity_pct, the panel corner); the glass is the hyprglass default
+# preset ([desktop.hyprland.hyprglass.presets.mios]). This table holds every other size, mix and step of the pages.
+# Each key becomes the CSS custom property --mh-<key without its unit suffix, "_" as "-">, in the unit its suffix names:
+# _px px, _rem rem, _pct %, _vw vw, _dvh dvh, _ch ch, _ms ms; no suffix = a plain number, a string, or (an array) one
+# property per item, --mh-<key>-1.. . The *_at_px keys are breakpoints the stylesheet compiles in (CSS cannot read a
+# property in a media or container query). A value that is missing, of another type or out of range takes the vendor's.
+# Kept under [theme] because the pages read it directly (never exported as variables: [generation.walk]).
+[theme.portal_style]
+# -- layout
+side_width_rem      = 16      # sidebar width (the person can drag it between side_min_rem and side_max_rem)
+side_min_rem        = 12
+side_max_rem        = 28
+top_height_rem      = 3.5     # top bar
+top_compact_rem     = 2.75    # top bar on a short screen (a phone held sideways)
+content_max_px      = 1920    # page content is centred at most this wide (ultrawide 21:9 and 32:9 screens)
+gap_px              = 16      # between cards
+card_min_px         = 300     # a card column is at least this wide (grids fit as many as the width takes)
+card_wide_min_px    = 400     # the same for wide cards (machines, desktops)
+chart_min_px        = 220     # one chart's column
+tile_min_rem        = 17      # one app tick column in Settings
+drawer_width_rem    = 20      # the phone's sidebar drawer
+drawer_max_vw       = 86      # ... at most this much of the screen
+menu_width_rem      = 15      # a drop-down menu
+switcher_width_rem  = 21      # the machine switcher's menu
+label_width_rem     = 7       # the label column of a key/value row
+home_width_rem      = 46      # the Home search column
+home_top_dvh        = 9       # space above the Home search
+home_top_short_dvh  = 2       # ... on a phone
+prose_ch            = 68      # the longest line of help text
+measure_ch          = 75      # the longest line of a page note
+settings_nav_rem    = 14      # the Settings table of contents column
+settings_body_rem   = 62      # the Settings form column
+field_width_rem     = 21      # a Settings control beside its label
+input_min_rem       = 12      # a form field
+input_max_rem       = 34
+popover_max_dvh     = 75      # a menu or list taller than this scrolls
+pane_max_dvh        = 55      # a log or text pane taller than this scrolls
+frame_dvh           = 52      # an embedded page (another machine's Portal, a terminal)
+frame_max_px        = 520
+frame_min_px        = 420
+frame_chrome_px     = 130     # what a tall frame leaves for the page head and its bar
+framed_chrome_px    = 78      # ... and a page that is all frame
+qr_px               = 240     # a QR code
+qr_join_px          = 280     # the QR code that joins a device
+qr_max_vw           = 75
+login_width_px      = 360     # the sign-in card
+short_at_px         = 520     # breakpoint: a screen at most this tall is short (compact top bar, tighter page)
+split_at_px         = 560     # breakpoint (container): a Settings field puts its control beside its label
+settings_at_px      = 840     # breakpoint (container): Settings shows its table of contents as a column
+narrow_at_px        = 360     # breakpoint (container): a card this narrow stacks its key/value rows
+# -- type
+font_sans           = '-apple-system,"Segoe UI",system-ui,Roboto,sans-serif'
+font_mono           = 'ui-monospace,"Cascadia Code",Consolas,monospace'
+line_height         = 1.5
+line_height_tight   = 1.2
+fs_xs_px            = 12      # badges, captions
+fs_sm_px            = 12.5    # code, meta lines, group headings
+fs_note_px          = 13.5    # notes and help text
+fs_md_px            = 14      # controls, tables, lists
+fs_base_px          = 15      # body text
+fs_lg_px            = 16      # card titles, links in results, touch fields (16 keeps iOS from zooming)
+fs_xl_px            = 17      # section headings
+fs_2xl_px           = 21      # Settings titles
+fs_h1_px            = 26      # page titles (scaled down fluidly to fs_2xl_px on a narrow screen)
+fs_hero_px          = 30      # the Home question (scaled down fluidly to fs_2xl_px)
+fs_icon_px          = 20      # icon glyphs (the menu button)
+fs_brand_px         = 18      # the MiOS word mark
+fluid_vw            = 1.2     # how fast headings grow with the screen width between their bounds
+# -- spacing: the one step scale, --mh-sp-1 .. --mh-sp-12
+sp_px               = [2, 4, 6, 8, 10, 12, 14, 16, 18, 24, 28, 36]
+# -- controls
+touch_px            = 44      # the smallest touch target (and every control on a touch screen)
+field_px            = 40      # text fields, chips
+control_px          = 38      # buttons
+row_px              = 36      # sidebar links, segmented buttons
+compact_px          = 30      # small inline buttons (pin, copy)
+hero_px             = 48      # the Home question row
+pill_px             = 999     # a capsule (buttons, chips, fields)
+focus_px            = 2       # the keyboard focus ring
+meter_px            = 8       # a usage bar
+chart_px            = 76      # a history chart
+dot_px              = 9       # a status dot
+avatar_px           = 56
+switch_width_px     = 46
+switch_height_px    = 26
+check_px            = 18      # a check box
+swatch_px           = 14      # a palette swatch
+terminal_font_px    = 13      # the browser terminal's text
+# -- elevation and motion
+shadow_y_px         = 14      # a raised surface's shadow (menus, the save bar, the drawer)
+shadow_blur_px      = 36
+motion_ms           = 200     # transitions (only with prefers-reduced-motion: no-preference)
+# -- mixes: how much of a [colors] role each derived shade takes
+fill_boost_pct      = 12      # the glass fill over [theme.shell].fill_opacity_pct
+solid_mix_pct       = 34      # opaque menus: the panel tint over the page
+hover_mix_pct       = 9       # hover and pressed: text over transparent
+dim_mix_pct         = 74      # secondary text: text over the page
+active_mix_pct      = 26      # the current page in the sidebar: accent over transparent
+scrollbar_mix_pct   = 30
+down_mix_pct        = 45      # the border of a card that is down: bad over the outline
+scrim_mix_pct       = 62      # behind the phone drawer: bg over transparent
+primary_mix_pct     = 84      # a primary button: accent over fg
+primary_hover_mix_pct = 70
+area_mix_pct        = 14      # under a chart's line
+off_opacity_pct     = 75      # a stopped item's opacity
+link_mix_pct        = 62      # dark: links, accent over fg
+bad_mix_pct         = 50      # dark: errors, bad over fg
+warn_mix_pct        = 74      # dark: warnings, warn over fg
+glow_mix_pct        = 13      # dark: the page's accent glow
+shade_mix_pct       = 60      # dark: shadows, bg over transparent
+light_ok_mix_pct    = 82      # light: ok over bg
+light_bad_mix_pct   = 78
+light_warn_mix_pct  = 58
+light_glow_mix_pct  = 14      # light: the info glow
+light_shade_mix_pct = 16
+light_page_pct      = 94      # light: the page's oklch lightness from fg
+light_page_chroma   = 0.6     # ... and its chroma factor
+light_tint_pct      = 99.5    # light: the glass tint's oklch lightness
+light_tint_chroma   = 0.2
+backdrop_panel_mix_pct = 30      # the page's panel glow
+backdrop_fade_pct   = 64      # where the page's glows fade out
+backdrop_glows      = ["60rem 30rem at 12% -8%", "54rem 34rem at 100% 0%"]   # the page's two glows: size and centre
+
 # Top bar (usr/share/mios/quickshell/PanelWindow.qml): width follows its live contents.
 [desktop.topbar]
 clock_24h       = true            # false = 12-hour clock with AM/PM
