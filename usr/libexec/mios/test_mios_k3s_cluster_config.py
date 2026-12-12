@@ -76,6 +76,12 @@ class TestRender(unittest.TestCase):
         self.assertIn('  - "k3s.example.ts.net"', text)
         self.assertNotIn("server:", text)
 
+    def test_tls_san_appends_to_base_config(self):
+        text = P.render({"role": "server", "server_url": "https://h:8450", "token_file": "/x", "tls_san": ["a.ts.net"]})
+        lines = text.splitlines()
+        self.assertIn("tls-san+:", lines)
+        self.assertNotIn("tls-san:", lines)
+
     def test_server_join(self):
         text = P.render(
             {

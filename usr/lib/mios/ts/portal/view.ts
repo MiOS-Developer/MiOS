@@ -1,9 +1,9 @@
-// AI-hint: Builds the MiOS Portal home view model from the /portal/home.json facts: mesh hosts (tailnet peers, [[terminal.sessions.peers]] and the global selector's nodes), web apps grouped by [ports.categories] with their resolved links, [units] states, the AI lanes [portal.home].lanes names, tmux sessions across the mesh and the desktop hosts. Pure: no DOM, no fetch.
+// AI-hint: Builds the MiOS Portal home view model from the /portal/home.json facts: mesh hosts (tailnet peers, [[terminal.sessions.peers]] and the global selector's nodes), web apps grouped by [ports.categories] with their resolved links, [units] states, the AI lanes [portal.home].lanes names, tmux sessions across the mesh and the desktop hosts. The usage thresholds are [theme.portal_style].warn_at_pct and bad_at_pct (limitsOf). Pure: no DOM, no fetch.
 // AI-related: /usr/lib/mios/ts/portal/facts.ts, /usr/lib/mios/ts/portal/links.ts, /usr/lib/mios/ts/portal/render.ts, /usr/share/mios/mios.toml [portal.home] [ports.categories] [tailscale.serve] [urls] [units] [terminal.sessions]
-// AI-functions: titleCase, unitTone, offReason, unitRow, hostRows, pageOf, appGroups, laneRows, unitRows, terminalView, chatHref, noticesFor, stubView, buildView
+// AI-functions: titleCase, unitTone, offReason, unitRow, hostRows, pageOf, appGroups, laneRows, unitRows, terminalView, chatHref, noticesFor, limitsOf, stubView, buildView
 
-import type { AppGroup, AppTile, Facts, Glass, HostRow, LaneRow, LocalTerminal, NavItem, Notice, SpecNode, TerminalNode, Tone, UnitRow, UnitState, View } from "./facts.ts";
-import { appLinks, bareDns, parseUrlTemplate, portalRoot, serveHref, sshHref, webTerminal } from "./links.ts";
+import type { AppGroup, AppTile, Facts, Glass, HostRow, LaneRow, LocalTerminal, NavItem, Notice, SpecNode, Style, TerminalNode, Tone, UnitRow, UnitState, View } from "./facts.ts";
+import { appLinks, bareDns, parseUrlTemplate, portalJoinHref, portalRoot, serveHref, sshHref, webTerminal } from "./links.ts";
 import type { LinkContext } from "./links.ts";
 
 /** "open_webui" -> "Open Webui": the fallback when [portal.home.labels] names nothing. */
@@ -112,6 +112,9 @@ export function hostRows(f: Facts): HostRow[] {
       r.kind = "device";
       r.tags = p.tags || [];
       r.online = p.online;
+      // its "Portal" is the tailnet-served KVM page: shown full-bleed in the frame, like a MiOS machine's Portal
+      const vp = ssot.nanokvm && ssot.nanokvm.viewer_port;
+      if (vp && r.dns) r.portal = "https://" + r.dns + ":" + vp + "/";
       add(r);
       continue;
     }
@@ -311,7 +314,7 @@ export function chatHref(groups: AppGroup[]): string {
 }
 
 /** What a person should know about this machine, worst first. */
-export function noticesFor(f: Facts, lanes: LaneRow[], spec: SpecNode | null | undefined): Notice[] {
+export function noticesFor(f: Facts, lanes: LaneRow[], spec: SpecNode | null | undefined, limits: View["limits"] = NO_LIMITS): Notice[] {
   const out: Notice[] = [];
   const p = f.probes;
   const failed = p.failed_units || [];
@@ -320,14 +323,26 @@ export function noticesFor(f: Facts, lanes: LaneRow[], spec: SpecNode | null | u
       " stopped with an error: " + failed.slice(0, 3).join(", ") + (failed.length > 3 ? " and more" : "") + "." });
   }
   for (const v of p.volumes || []) {
-    if (v.used_pct == null || v.used_pct < 90) continue;
-    out.push({ tone: v.used_pct >= 95 ? "bad" : "warn", page: "storage", text: "Storage " + v.mount + " is " + v.used_pct + "% full." });
+    if (v.used_pct == null || v.used_pct < limits.warn) continue;
+    out.push({ tone: v.used_pct >= limits.bad ? "bad" : "warn", page: "storage", text: "Storage " + v.mount + " is " + v.used_pct + "% full." });
   }
-  if ((p.host.mem_used_pct || 0) >= 95) out.push({ tone: "warn", page: "overview", text: "Memory is " + p.host.mem_used_pct + "% used." });
+  if ((p.host.mem_used_pct || 0) >= limits.bad) out.push({ tone: "warn", page: "overview", text: "Memory is " + p.host.mem_used_pct + "% used." });
   if (!p.tailnet) out.push({ tone: "warn", page: "network", text: "Tailscale does not answer, so other machines are not listed." });
   if (lanes.length && lanes.every((l) => l.tone !== "ok")) out.push({ tone: "warn", page: "models", text: "No AI model answers on this machine." });
   if (spec && spec.staged_image) out.push({ tone: "warn", page: "updates", text: "An update is ready. It starts with the next restart." });
   return out.sort((a, b) => Number(b.tone === "bad") - Number(a.tone === "bad"));
+}
+
+/** Without [theme.portal_style].warn_at_pct and bad_at_pct no usage bar warns. */
+const NO_LIMITS = { warn: Infinity, bad: Infinity };
+
+/** The usage bar thresholds of [theme.portal_style]. */
+export function limitsOf(style: Style | undefined): View["limits"] {
+  const n = (k: string) => {
+    const v = style && style[k];
+    return typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 100 ? v : Infinity;
+  };
+  return { warn: n("warn_at_pct"), bad: n("bad_at_pct") };
 }
 
 /** What the shell page carries before the first facts arrive (agent-pipe embeds it as #mh-boot). */
@@ -340,6 +355,7 @@ export interface Boot {
   refresh_s: number;
   mode?: string;
   glass?: Glass;
+  style?: Style;
   pins?: string[];
 }
 
@@ -353,13 +369,15 @@ export function stubView(boot: Boot): View {
     title: boot.title || "MiOS", user: boot.user, self, hosts: [self], nav: boot.nav || [],
     refresh_s: boot.refresh_s, phone_max_px: boot.phone_max_px, host: {}, lanes: [], groups: [], units: [],
     pins: boot.pins || [], volumes: null, network: null, containers: null, accounts: null, failed: null, notices: [], published: [],
-    spec: undefined, ready: false, suffix: "",
+    spec: undefined, ready: false, suffix: "", join: "",
     terminals: { state: "loading", detail: "", age_s: null, nodes: [], local: [] },
-    desktops: { remote_sessions: true, systems: [], nested: [], hosts: [] }, chat: "",
+    desktops: { remote_sessions: true, systems: [], nested: [], hosts: [] }, chat: "", limits: limitsOf(boot.style),
   };
 }
 
-export function buildView(f: Facts, spec?: SpecNode | null): View {
+/** `here` is the page's own address (window.location): the join address falls back to it when no Portal service name is on. */
+export function buildView(f: Facts, spec?: SpecNode | null, here: { protocol: string; host: string } = { protocol: "", host: "" }, style?: Style): View {
+  const limits = limitsOf(style);
   const hosts = hostRows(f);
   const self = hosts.find((h) => h.self) || hosts[0];
   const groups = appGroups(f);
@@ -386,11 +404,12 @@ export function buildView(f: Facts, spec?: SpecNode | null): View {
     containers: f.probes.containers || null,
     accounts: f.probes.accounts || null,
     failed: f.probes.failed_units || null,
-    notices: noticesFor(f, lanes, spec),
+    notices: noticesFor(f, lanes, spec, limits),
     published,
     spec,
     ready: true,
     suffix: bareDns(f.probes.tailnet ? f.probes.tailnet.suffix : ""),
+    join: portalJoinHref(f.ssot, f.probes.tailnet ? f.probes.tailnet.suffix : "", here),
     terminals: terminalView(f, hosts),
     desktops: {
       remote_sessions: f.ssot.remote_sessions,
@@ -399,5 +418,6 @@ export function buildView(f: Facts, spec?: SpecNode | null): View {
       hosts,
     },
     chat: chatHref(groups),
+    limits,
   };
 }

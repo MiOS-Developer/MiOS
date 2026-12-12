@@ -1,6 +1,6 @@
 [Unit]
 Description=MiOS graphical user session
-Wants=mios-launcher.service mios-inputd.service mios-shell.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-framerate.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service hypridle.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service mios-shell-settings.path
+Wants=mios-launcher.service mios-inputd.service mios-shell.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-framerate.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service hypridle.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-vnc-live.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service mios-shell-settings.path
 Requires=graphical-session.target
 After=graphical-session.target
 BindsTo=graphical-session.target

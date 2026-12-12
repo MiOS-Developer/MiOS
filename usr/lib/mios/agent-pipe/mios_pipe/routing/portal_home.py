@@ -1,6 +1,6 @@
-# AI-hint: The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session` (a [nanokvm].devices host: its AI Mode and NanoKVM viewer https pages instead), its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and a plain list of the services for a browser without JavaScript. Never sends a credential, identity file or probe list to the browser.
-# AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, /usr/lib/mios/ts/portal/facts.ts, /usr/share/mios/portal/home.js, src/mios-rs/miosd/src/sessions.rs (miosd sessions --publish), /usr/lib/mios/agent-pipe/test_mios_portal_home.py, /usr/share/mios/mios.toml, mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions] [nanokvm]
-# AI-functions: home_config, ssot_facts, nanokvm_devices, nanokvm_desktops, glass_tokens, boot_payload, shell_html, parse_tailnet, parse_units, parse_sessions, app_probe_targets, system_facts, parse_volumes, volumes, parse_interfaces, containers, accounts, portal_probe_targets, read_sessions, collect_probes, collect_facts, host_index, catalogue_roles, desktop_facts, home_enabled, plain_list, shell_response, home_page
+# AI-hint: The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/stats (this machine's quick stats for the Overview of every Portal of the mesh: counts only, readable cross-origin with the person's session by an https page of this tailnet's MagicDNS suffix or the public host, CORS with credentials), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session` (a [nanokvm].devices host: its AI Mode and NanoKVM viewer https pages instead), its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and a plain list of the services for a browser without JavaScript. Never sends a credential, identity file or probe list to the browser.
+# AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/lib/mios/agent-pipe/mios_pipe/portal_status.py, /usr/lib/mios/ts/portal/facts.ts, /usr/share/mios/portal/home.js, src/mios-rs/miosd/src/sessions.rs (miosd sessions --publish), /usr/lib/mios/agent-pipe/test_mios_portal_home.py, /usr/share/mios/mios.toml, mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions] [nanokvm], /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py (style_tokens), /usr/lib/mios/ts/portal/mesh.ts (the Overview that reads GET /portal/home/stats), /usr/lib/mios/agent-pipe/mios_pipe/auth.py (MESH_READS)
+# AI-functions: home_config, ssot_facts, nanokvm_devices, nanokvm_desktops, glass_frost, glass_tokens, boot_payload, shell_html, parse_tailnet, parse_units, parse_sessions, app_probe_targets, system_facts, parse_volumes, volumes, parse_interfaces, containers, accounts, portal_probe_targets, read_sessions, collect_probes, collect_facts, host_index, catalogue_roles, desktop_facts, quick_stats, mesh_suffixes, origin_allowed, cors_headers, home_enabled, plain_list, shell_response, home_page
 
 from __future__ import annotations
 
@@ -19,10 +19,11 @@ from typing import Any, Awaitable, Callable, Optional
 import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from mios_pipe.routing import portal_glass
 
 from mios_pipe.routing.portal_guacamole import (guacamole_bindings, guacamole_client_binding,  # noqa: F401  (re-exported)
                                                 guacamole_target_available, guacamole_target_roles,
-                                                private_browser_host_portal)
+                                                portal_desktop_href, private_browser_host_portal)
 
 log = logging.getLogger("mios-agent-pipe")
 
@@ -105,7 +106,8 @@ def home_config(merged: Json) -> Optional[Json]:
             "phone_max_px": h["phone_max_px"], "nav": nav, "lanes": _strs(h["lanes"]), "hide_apps": _strs(h["hide_apps"]),
             "labels": _str_map(h.get("labels")), "category_labels": _str_map(h.get("category_labels")),
             "app_paths": {k: v for k, v in _str_map(h.get("app_paths")).items() if v.startswith("/")},
-            "hosts_show_offline": h["hosts_show_offline"], "pins": _strs(h.get("pins"))}
+            "hosts_show_offline": h["hosts_show_offline"], "pins": _strs(h.get("pins")),
+            "mesh_stats": h.get("mesh_stats") is True, "live_desktops": h.get("live_desktops") is True}
 
 
 def ssot_facts(merged: Json, home: Json) -> Json:
@@ -132,8 +134,10 @@ def ssot_facts(merged: Json, home: Json) -> Json:
     kvm = _table(merged, "nanokvm")
     ai_mode = _table(kvm, "ai_mode")
     port = ai_mode.get("port")
+    vport = _table(kvm, "viewer").get("port")
     return {"home": {k: home[k] for k in ("title", "refresh_s", "phone_max_px", "nav", "lanes", "hide_apps", "labels",
-                                          "category_labels", "app_paths", "hosts_show_offline", "pins")},
+                                          "category_labels", "app_paths", "hosts_show_offline", "pins",
+                                          "probe_timeout_s", "mesh_stats", "live_desktops")},
             "public_host": os.environ.get("MIOS_PUBLIC_HOST", "").strip() or public,
             "ports": ports, "port_categories": cats,
             "serve": {"enabled": serve.get("enabled") is True, "routes": routes},
@@ -143,26 +147,119 @@ def ssot_facts(merged: Json, home: Json) -> Json:
             "remote_sessions": remote.get("enabled") is True,
             # [nanokvm]: the KVM devices on the tailnet and their AI Mode page; no account, no config path.
             "nanokvm": {"title": _text(ai_mode.get("title")), "port": port if type(port) is int and 0 < port < 65536 else None,
+                        "embedded": ai_mode.get("embedded") is True,
+                        "viewer_port": vport if type(vport) is int and 0 < vport < 65536 else None,
                         "devices": [d for d in map(_name, _strs(kvm.get("devices"))) if d] if kvm.get("enabled") is True else []}}
 
 
+# Hyprglass' own fallbacks (hyprglass src/BuiltInPresets.hpp), the subset the page draws, copied from mios-gen's
+# HYPRGLASS_{DARK,LIGHT,GLOBAL}_DEFAULTS and HYPRGLASS_BUILTIN_GLASS (tools/native/mios-gen/src/render.rs, hypr3d_glass);
+# test_mios_portal_home.py reads those tables and fails when these drift from them.
+_HYPRGLASS_TONED = {"dark": {"brightness": 0.82, "contrast": 0.90, "saturation": 0.80},
+                    "light": {"brightness": 1.12, "contrast": 0.92, "saturation": 0.85}}
+_HYPRGLASS_GLOBAL = {"blur_strength": 2.0, "blur_iterations": 3.0, "fresnel_strength": 0.6, "specular_strength": 0.8,
+                     "bevel_strength": 0.0, "bevel_size": 6.0, "bevel_angle": 315.0, "bevel_shadow": 0.0, "specular_angle": 0.0}
+_HYPRGLASS_GLASS = {"blur_strength": 1.0, "blur_iterations": 2.0, "fresnel_strength": 0.4, "specular_strength": 0.8}
+# The page's glass terms; the toned ones (brightness, contrast, saturation) usually live in a theme table.
+_GLASS_KEYS = ("blur_strength", "blur_iterations", "specular_strength", "specular_angle", "bevel_strength", "bevel_shadow",
+               "bevel_size", "bevel_angle", "fresnel_strength", "brightness", "contrast", "saturation")
+# A palette role of a theme table (palette_<role>, <role>_alpha) and what it falls back to, as the Portal chrome
+# (portal-autoconfig.cfg.tmpl miosGlassColour) and the shell (Glass.qml rimHex) read it: tint bg, bevel fg, rim subtle.
+_GLASS_ROLES = {"tint": ("bg", 0.0), "bevel": ("fg", 1.0), "fresnel": ("subtle", 1.0)}
+
+
+def _number(value: Any) -> Optional[float]:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _hyprglass_preset(merged: Json) -> tuple[list[Json], bool, Json]:
+    """The default preset's `inherits` chain of SSOT presets, whether it ends in hyprglass' built-in `glass`, and the
+    plugin config: resolved the way hyprglass (and mios-gen's hypr3d_glass) resolves a preset."""
+    glass = _table(merged, "desktop", "hyprland", "hyprglass")
+    config, presets = _table(glass, "config"), _table(glass, "presets")
+    chain: list[Json] = []
+    builtin = False
+    name = config.get("default_preset") if isinstance(config.get("default_preset"), str) else "mios"
+    while isinstance(name, str) and len(chain) < 8:
+        preset = presets.get(name)
+        if not isinstance(preset, dict):
+            builtin = name == "glass"
+            break
+        chain.append(preset)
+        name = preset.get("inherits")
+    return chain, builtin, config
+
+
+def _glass_theme(chain: list[Json], builtin: bool, config: Json, colors: Json, theme: str) -> Json:
+    """One glass theme (dark or light): every term the page draws, and the palette roles as [colors] names."""
+    def resolve(key: str) -> float:
+        for preset in chain:
+            for table in (_table(preset, theme), preset):
+                if _number(table.get(key)) is not None:
+                    return _number(table[key])
+        if builtin and key in _HYPRGLASS_GLASS:
+            return _HYPRGLASS_GLASS[key]
+        for table in (_table(config, theme), config):
+            if _number(table.get(key)) is not None:
+                return _number(table[key])
+        return _HYPRGLASS_TONED[theme].get(key, _HYPRGLASS_GLOBAL.get(key, 0.0))
+
+    out: Json = {key: round(resolve(key), 4) for key in _GLASS_KEYS}
+    for role, (fallback, alpha) in _GLASS_ROLES.items():
+        name, level = fallback, alpha
+        for preset in chain:
+            look = _table(preset, theme)
+            if isinstance(look.get("palette_" + role), str):
+                name = look["palette_" + role]
+                level = _number(look.get(role + "_alpha"))
+                level = alpha if level is None else level
+                break
+        out[role] = {"name": name if isinstance(colors.get(name), str) and re.fullmatch(r"[a-z][a-z0-9_]{0,40}", name) else fallback,
+                     "alpha": round(min(max(level, 0.0), 1.0), 4)}
+    return out
+
+
+def glass_frost(strength: float, iterations: float) -> float:
+    """Hyprglass' frost as one gaussian: blur_iterations passes of a kernel blur_strength x 12 device px wide (sigma a
+    third of it) are sigma 4 x blur_strength x sqrt(blur_iterations) device px -- the one formula mios-gen gives the
+    window controls tab (pill_blur_sigma) and the Hypr3D room (blur_sigma), and the Portal chrome its panels."""
+    return round(4.0 * max(strength, 0.0) * min(max(iterations, 1.0), 5.0) ** 0.5, 4)
+
+
 def glass_tokens(merged: Json) -> Json:
-    """The [theme.shell] design language for the page: a panel's corner, its padding, the glass fill and outline."""
+    """The page's glass: the [theme.shell] design language (a panel's corner, its padding, the fill and outline) and the
+    desktop's own glass, the hyprglass default preset ([desktop.hyprland.hyprglass.presets.mios], its `inherits` chain
+    resolved down to hyprglass' built-in `glass`) for the dark and the light glass theme: frost sigma (device px),
+    specular streak, bevel ring, fresnel rim and tint, the edge pass gain and width, and the theme [theme].mode starts in."""
     shell = _table(merged, "theme", "shell")
     n = {k: v for k, v in {"bar": shell.get("top_height_px"), "inset": shell.get("inset_px"), "fill": shell.get("fill_opacity_pct"),
                            "outline": shell.get("outline_opacity_pct"),
                            "round": _table(merged, "desktop", "hyprland", "config", "decoration").get("rounding")}.items() if type(v) is int}
-    out = {k: n[k] for k in ("inset", "fill", "outline") if k in n}
+    out: Json = {k: n[k] for k in ("inset", "fill", "outline") if k in n}
     if {"bar", "inset", "round"} <= set(n):
         out["radius"] = min(n["round"], n["bar"] // 2 + n["inset"])
+    chain, builtin, config = _hyprglass_preset(merged)
+    if not chain:
+        return out
+    colors = _table(merged, "colors")
+    themes = {theme: _glass_theme(chain, builtin, config, colors, theme) for theme in ("dark", "light")}
+    for look in themes.values():
+        look["frost"] = glass_frost(look["blur_strength"], look["blur_iterations"])
+    mode = _table(merged, "theme").get("mode")
+    default = config.get("default_theme") if config.get("default_theme") in themes else "dark"
+    out.update(themes, theme=mode if mode in themes else default,
+               edge_pass=round(min(max(_number(config.get("edge_pass")) or 0.0, 0.0), 4.0), 4),
+               edge_width=round(min(max(_number(config.get("edge_pass_width")) or 0.0, 0.0), 256.0), 4))
     return out
 
 
 def boot_payload(home: Json, user: str, host: str, merged: Optional[Json] = None) -> Json:
-    """What the shell renders before the first facts: title, user, host, navigation, pins, breakpoint, cadence, theme."""
+    """What the shell renders before the first facts: title, user, host, navigation, pins, breakpoint, cadence, theme,
+    glass and the [theme.portal_style] tokens (portal_glass.style_tokens)."""
     return {"title": home["title"], "user": user, "host": host, "nav": home["nav"], "pins": home["pins"],
             "phone_max_px": home["phone_max_px"], "refresh_s": home["refresh_s"],
-            "mode": _text(_table(merged or {}, "theme").get("mode"), 8), "glass": glass_tokens(merged or {})}
+            "mode": _text(_table(merged or {}, "theme").get("mode"), 8), "glass": glass_tokens(merged or {}),
+            "style": portal_glass.style_tokens(merged or {})}
 
 
 def plain_list(services: list[Json]) -> str:
@@ -603,18 +700,29 @@ NANOKVM_VIEWER = "NanoKVM viewer"
 
 
 def nanokvm_desktops(facts: Json, host: Json) -> Json:
-    """A [nanokvm].devices host's targets: its AI Mode page (https on [nanokvm.ai_mode].port) and the stock NanoKVM
-    viewer (https on 443), by tailnet IPv4 address first (KVMs often lack MagicDNS). No miosd: it is no MiOS node."""
+    """A [nanokvm].devices host's targets: its AI Mode page and the NanoKVM viewer. With [nanokvm.viewer].port (the
+    `tailscale serve` front, tailnet certificate) both go to https://<MagicDNS name>:<port>/, and an [nanokvm.ai_mode]
+    .embedded AI Mode is the viewer's own AI tab; otherwise the device's self-signed https on 443 and on
+    [nanokvm.ai_mode].port, by tailnet IPv4 address first (KVMs often lack MagicDNS). No miosd: it is no MiOS node."""
     kvm = facts["ssot"].get("nanokvm") or {}
-    addr = host["address"] or host["dns_name"] or host["name"]
-    base = "https://" + (f"[{addr}]" if ":" in addr else addr)
-    note = (f"{host['name']} uses a self-signed certificate: the browser asks once to trust it for this address. "
-            f"{kvm.get('title') or 'AI Mode'} also floats inside the NanoKVM viewer.")
+    title = kvm.get("title") or "AI Mode"
+    dns = (host["dns_name"] or "").rstrip(".")
+    served = bool(kvm.get("viewer_port")) and bool(dns)
+    if served:
+        viewer = f"https://{dns}:{kvm['viewer_port']}/"
+        note = f"{title} is a tab inside the NanoKVM viewer." if kvm.get("embedded") else ""
+    else:
+        addr = host["address"] or dns or host["name"]
+        viewer = "https://" + (f"[{addr}]" if ":" in addr else addr) + "/"
+        note = (f"{host['name']} uses a self-signed certificate: the browser asks once to trust it for this address. "
+                f"{title} also floats inside the NanoKVM viewer.")
+    origin = f"https://{dns}" if served else viewer[:-1]
+    ai_web = viewer if kvm.get("embedded") else (f"{origin}:{kvm['port']}/" if kvm.get("port") else "")
     blank = {k: None for k in _TARGET_KEYS}
-    targets = ([{**blank, "entry": "nanokvm", "label": kvm.get("title") or "AI Mode", "transport": "ai-mode", "host": host["name"],
-                 "note": note, "web": f"{base}:{kvm['port']}/"}] if kvm.get("port") else [])
+    targets = ([{**blank, "entry": "nanokvm", "label": title, "transport": "ai-mode", "host": host["name"],
+                 "note": note, "web": ai_web}] if ai_web else [])
     targets.append({**blank, "entry": "nanokvm", "label": NANOKVM_VIEWER, "transport": "viewer", "host": host["name"], "note": note,
-                    "web": f"{base}/"})
+                    "web": viewer})
     catalogue = {"entries": [{"id": "nanokvm", "label": "NanoKVM", "type": "graphical", "transports": [t["transport"] for t in targets]}],
                  "transports": [{"id": t["transport"], "label": t["label"]} for t in targets]}
     return {"object": DESKTOPS_OBJECT, "host": host["name"], "state": "ok", "detail": "", "catalogue": catalogue,
@@ -673,6 +781,8 @@ async def desktop_facts(facts: Json, host_name: str, merged: Json, timeout: floa
                 row = {k: (_text(t[k], 4000) if isinstance(t.get(k), str) else None) for k in _TARGET_KEYS}
                 if host_portal:
                     row["browser"] = host_portal
+                elif portal_desktop_href(t):
+                    row["browser"] = portal_desktop_href(t)
                 # A stream's launch_help (how to open a client the page cannot launch) rides in the note.
                 help_text = _text(t["help"], 4000) if isinstance(t.get("help"), str) else None
                 if help_text:
@@ -764,6 +874,68 @@ async def home_page(request: Request) -> Response:
                         f"<title>MiOS</title></head><body>{plain}</body></html>", headers={"Cache-Control": "no-store, must-revalidate"})
 
 
+STATS_OBJECT = "mios.portal.home.stats"
+_STATS_KEYS = ("host", "os", "kernel", "uptime_s", "cpu", "cpu_ticks", "load", "mem_used_pct", "mem_total_gb", "swap_used_pct",
+               "net_bytes", "disk_bytes")
+_LABELS = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*")
+
+
+def quick_stats(facts: Json) -> Json:
+    """This machine at a glance, for the Overview of any Portal of the mesh: the host counters of the cached facts, the
+    root file system's use, how many services failed, containers running of all, and desktop sessions ready. Counts only:
+    no service, account, address or container name."""
+    p = facts["probes"]
+    host = p.get("host") or {}
+    root = next((v for v in p.get("volumes") or [] if isinstance(v, dict) and v.get("mount") == "/"), None)
+    boxes, failed = p.get("containers"), p.get("failed_units")
+    systems = (p.get("sessions") or {}).get("systems") or []
+    return {"object": STATS_OBJECT, "ts": facts["ts"], **{k: host[k] for k in _STATS_KEYS if k in host},
+            "disk_pct": root.get("used_pct") if root else None,
+            "failed": len(failed) if isinstance(failed, list) else None,
+            "containers": [sum(1 for c in boxes if isinstance(c, dict) and c.get("state") == "running"), len(boxes)]
+            if isinstance(boxes, list) else None,
+            "desktops": sum(1 for x in systems if isinstance(x, dict) and x.get("ready") is True)}
+
+
+def mesh_suffixes(host_header: str) -> set[str]:
+    """Whose pages may read GET /portal/home/stats with the person's session: this tailnet's MagicDNS suffix (the cached
+    `tailscale status`, else the *.ts.net name this request was served under) and the Portal's public host."""
+    from mios_pipe.routing import portal as _portal
+    hit = _CACHE.get("facts")
+    tailnet = (hit[2].get("tailnet") or {}) if hit else {}
+    out = {str(tailnet.get("suffix") or "").strip(".").lower()}
+    own = re.sub(r":\d+$", "", host_header or "").strip("[]").rstrip(".").lower()
+    if own.endswith(".ts.net") and own.count(".") >= 3:
+        out.add(own.split(".", 1)[1])
+    public = str((hit[1].get("public_host") if hit else "") or _portal.PORTAL_PUBLIC_HOST or "").strip(".").lower()
+    return {x for x in out | {"=" + public} if x.count(".") >= 1 and _LABELS.fullmatch(x.lstrip("="))}
+
+
+def origin_allowed(origin: str, host_header: str) -> bool:
+    """An https page of a machine of this tailnet (https://<name>.<MagicDNS suffix>[:port]) or of the public host; never
+    http, a path, a user or another site."""
+    from urllib.parse import urlsplit
+    try:
+        u = urlsplit(origin or "")
+        name = (u.hostname or "").lower()
+        u.port      # noqa: B018 -- a port that is no number raises
+    except ValueError:
+        return False
+    if u.scheme != "https" or u.username or u.password or u.path or u.query or u.fragment or not _LABELS.fullmatch(name):
+        return False
+    for suffix in mesh_suffixes(host_header):
+        if suffix.startswith("=") and name == suffix[1:]:
+            return True
+        if not suffix.startswith("=") and name.endswith("." + suffix) and name != suffix:
+            return True
+    return False
+
+
+def cors_headers(origin: str) -> dict[str, str]:
+    """What lets an allowed page read the answer with the person's session (origin_allowed decides; never "*")."""
+    return {"Access-Control-Allow-Origin": origin, "Access-Control-Allow-Credentials": "true", "Vary": "Origin"}
+
+
 def _request_origin(request: Request) -> tuple[str, str]:
     from mios_pipe.routing import portal_proxy
     host = portal_proxy._strip_host_port(str(request.headers.get("x-forwarded-host", "")).split(",")[0].strip()
@@ -809,6 +981,35 @@ async def portal_home_desktops(request: Request, host: str = "") -> JSONResponse
         return JSONResponse({"error": "unknown host"}, status_code=404)
     _CACHE[key] = (now, out)
     return JSONResponse(out, headers={"Cache-Control": "no-store"})
+
+
+def _mesh_cors(request: Request) -> dict[str, str]:
+    origin = str(request.headers.get("origin") or "")
+    return cors_headers(origin) if origin and origin_allowed(origin, str(request.headers.get("host") or "")) else {}
+
+
+@home_router.options("/portal/home/stats")
+async def portal_home_stats_preflight(request: Request) -> Response:
+    """The browser's preflight from another Portal of the mesh: allowed (204 + CORS) or refused (403, no CORS)."""
+    cors = _mesh_cors(request)
+    if not cors:
+        return Response(status_code=403, headers={"Vary": "Origin"})
+    return Response(status_code=204, headers={**cors, "Access-Control-Allow-Methods": "GET", "Access-Control-Max-Age": "600"})
+
+
+@home_router.get("/portal/home/stats")
+async def portal_home_stats(request: Request) -> JSONResponse:
+    """This machine's quick stats (quick_stats) for the Overview of every Portal of the mesh, from the facts cache;
+    readable cross-origin only by an origin_allowed page, with the person's session on this machine (else 401)."""
+    from mios_pipe.routing import portal as _portal
+    headers = {"Cache-Control": "no-store", "Vary": "Origin", **_mesh_cors(request)}
+    if not _portal._portal_authed(request):
+        return JSONResponse({"error": "sign in to the MiOS Portal first", "signin": True}, status_code=401, headers=headers)
+    host, scheme = _request_origin(request)
+    facts = await collect_facts(host, scheme, _request_user(request), [])
+    if facts is None:
+        return JSONResponse({"error": "[portal.home] is disabled or invalid"}, status_code=404, headers=headers)
+    return JSONResponse(quick_stats(facts), headers=headers)
 
 
 @home_router.get("/portal/home.js")

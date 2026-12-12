@@ -173,6 +173,46 @@ class RenderTests(unittest.TestCase):
         self.assertNotAlmostEqual(float(got["blur_px"]), float(self.cfg["ui"]["panel_glass"]["blur_px"]), places=6)
         self.assertEqual(got["shadow_color"], "#11223344")
 
+    def test_agent_glow_from_theme_palette(self):
+        """The agent frame glow: palette keys resolved in [colors], timing from the captured-dock glow."""
+        got = self.cfg["ui"]["agent_glow"]
+        colors = self.merged["colors"]
+        want = [colors[k] for k in self.merged["nanokvm"]["ai_mode"]["agent_glow"]["palette"]]
+        self.assertEqual(got["colors"], want)
+        dock = self.merged["desktop"]["dock"]["capture"]["border_glow"]
+        self.assertEqual(float(got["width_px"]), float(dock["width_px"]))
+        self.assertEqual(got["period_ms"], int(dock["period_ms"]))
+        self.assertEqual(float(got["bloom_px"]), 3 * float(dock["width_px"]))
+        self.assertTrue(got["enabled"])
+
+    def test_negative_agent_glow_follows_the_theme(self):
+        """A recoloured theme recolours the glow; an unknown palette key is refused."""
+        m = copy.deepcopy(self.merged)
+        m["colors"]["cursor"] = "#00FF00"
+        m["desktop"]["dock"]["capture"]["border_glow"]["period_ms"] = 900
+        got = self.r.render(m, STATUS)["ui"]["agent_glow"]
+        self.assertEqual(got["colors"][0], "#00FF00")
+        self.assertEqual(got["period_ms"], 900)
+        m["nanokvm"]["ai_mode"]["agent_glow"]["palette"] = ["cursor", "no_such_colour"]
+        with self.assertRaises(SystemExit):
+            self.r.render(m, STATUS)
+
+    def test_portal_glass_is_the_portals_own_stylesheet(self):
+        """The viewer loads the Portal's /portal/glass.css over svc:portal, so its overlays draw the Portal glass."""
+        self.assertEqual(self.merged["nanokvm"]["ai_mode"]["portal_glass"], "svc:portal/portal/glass.css")
+        self.assertEqual(self.cfg["ui"]["portal_glass_css"], "https://portal.example.ts.net/portal/glass.css")
+
+    def test_negative_portal_glass_off_unknown_or_no_tailnet(self):
+        """"" or no MagicDNS view leaves the key out (the viewer keeps its own glass); a plain-http URL is refused."""
+        m = copy.deepcopy(self.merged)
+        m["nanokvm"]["ai_mode"]["portal_glass"] = ""
+        self.assertNotIn("portal_glass_css", self.r.render(m, STATUS)["ui"])
+        m["nanokvm"]["ai_mode"]["portal_glass"] = "svc:portal/portal/glass.css"
+        self.assertNotIn("portal_glass_css", self.r.render(m, dict(STATUS, MagicDNSSuffix=""))["ui"])
+        m["nanokvm"]["ai_mode"]["portal_glass"] = "http://100.64.0.3:8700/portal/glass.css"
+        with self.assertRaises(SystemExit):
+            self.r.render(m, STATUS)
+
     def test_terminal_shipped_nodes_are_b550_only(self):
         # X570 MiOS-DEV has no mesh sshd for mios-editor yet, so the SSOT names b550 alone
         self.assertEqual(self.merged["nanokvm"]["ai_mode"]["terminal"]["nodes"], ["mios-b550"])
@@ -199,6 +239,29 @@ class RenderTests(unittest.TestCase):
         m["nanokvm"]["ai_mode"]["terminal"]["host_key_policy"] = "no"
         with self.assertRaises(SystemExit):
             self.r.render(m, STATUS)
+
+    def test_mcp_servers_svc_address_becomes_the_tailnet_gateway(self):
+        servers = self.cfg["mcp_servers"]
+        self.assertEqual(servers[0]["name"], "mios")
+        suffix = STATUS["MagicDNSSuffix"].strip(".")
+        self.assertEqual(servers[0]["url"], f"https://ai.{suffix}/mcp")
+        self.assertEqual(servers[0]["auth"], "portal")
+        self.assertEqual(servers[1]["name"], "computer")
+        self.assertEqual(servers[1]["url"], f"https://ai.{suffix}/mcp/computer")
+
+    def test_negative_mcp_server_without_table_or_bad_address_refused(self):
+        import copy
+        m = copy.deepcopy(self.merged)
+        m["nanokvm"]["ai_mode"]["mcp"]["servers"] = ["ghost"]
+        with self.assertRaises(SystemExit):
+            self.r.render(m, STATUS)
+        m = copy.deepcopy(self.merged)
+        m["nanokvm"]["ai_mode"]["mcp"]["mios"]["address"] = "http://plain/mcp"
+        with self.assertRaises(SystemExit):
+            self.r.render(m, STATUS)
+
+    def test_negative_mcp_svc_without_tailnet_view_is_left_out(self):
+        self.assertEqual(self.r.render(self.merged, {})["mcp_servers"], [])
 
     def test_negative_terminal_disabled_renders_nothing_to_reach(self):
         import copy
