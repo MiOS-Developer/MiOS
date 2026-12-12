@@ -1,0 +1,13 @@
+# AI-hint: Cargo manifest for mios-input-wire -- the versioned input-teleport wire format (pad descriptor, full-state frame, force feedback, lease control) that mios-inputd, the per-user input relays and the Portal bridge share; std only, no dependencies, no unsafe.
+# AI-related: tools/native/Cargo.toml, tools/native/mios-input-wire/src/lib.rs, tools/native/mios-inputd/src/linux.rs
+
+[package]
+name = "mios-input-wire"
+version.workspace = true
+edition.workspace = true
+description = "MiOS input teleport wire format v1: descriptor, full-state frame, force-feedback and lease messages (std only)"
+
+# A library, never an installed binary: [rust.categories.input] lists it beside mios-inputd.
+# No [dependencies] by design: the decoder faces the network, and every relay links it.
+[lib]
+path = "src/lib.rs"
