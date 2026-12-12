@@ -1419,6 +1419,12 @@ exempt = [
     "person_app_install",
     "person_device",
     "person_pref",
+    # Portal sign-in (OAuth 2.1 + PKCE): client ids and redirect URIs, code and
+    # token digests, the login's password-hash digest, expiry times. Digests and
+    # URIs, never prose; redaction would break the lookups.
+    "portal_client",
+    "portal_code",
+    "portal_session",
     "preset",
     "quota_ledger",
     "resolves_to",
