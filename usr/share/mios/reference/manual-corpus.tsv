@@ -21893,8 +21893,8 @@ tools/native/mios-gen/src/native_backends.rs	478	480	3	28	f4b04a92c61a	STAY	mids
 tools/native/mios-gen/src/native_backends.rs	490	490	1	11	4a2f278a7744	STAY	local-scoped		0				0
 tools/native/mios-gen/src/native_backends.rs	860	861	2	23	c3c4b212110e	STAY	local-scoped		0				0
 tools/native/mios-gen/src/native_backends.rs	985	986	2	21	89cc97f9ee7e	STAY	local-scoped		0				0
-tools/native/mios-gen/src/native_backends.rs	1202	1202	1	9	fd22eabbe4c0	STAY	inline-scoped		0				0
-tools/native/mios-gen/src/native_backends.rs	1203	1203	1	6	281d22831855	STAY	inline-scoped		0				0
+tools/native/mios-gen/src/native_backends.rs	1207	1207	1	9	fd22eabbe4c0	STAY	inline-scoped		0				0
+tools/native/mios-gen/src/native_backends.rs	1208	1208	1	6	281d22831855	STAY	inline-scoped		0				0
 tools/native/mios-gen/src/native_sharing.rs	1	2	2	22	1929f5cf96cb	STAY	ai-header		0				0
 tools/native/mios-gen/src/native_sharing.rs	44	44	1	12	066b9a799a6f	STAY	local-scoped		0				0
 tools/native/mios-gen/src/native_sharing.rs	69	69	1	11	5b4281415b97	STAY	local-scoped		0				0
