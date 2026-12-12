@@ -16,7 +16,9 @@ param(
     [switch]$InstallGuard,          # register \MiOS\ tasks that run -HomeOnly at logon (and at startup as SYSTEM when elevated)
     [switch]$Watch,                 # with -HomeOnly: stay running and re-assert the home within WatchSeconds of any change
     [int]$WatchSeconds = 5,
-    [string]$GuardUser              # with -InstallGuard: the desktop user whose logon guard is registered (default: the caller)
+    [string]$GuardUser,             # with -InstallGuard: the desktop user whose logon guard is registered (default: the caller)
+    [switch]$GuardOnly              # make the package the home and install the guards; never lays out or registers (an
+                                    # administrator run for the desktop user: no stray registration for the admin account)
 )
 
 $ErrorActionPreference = 'Stop'
@@ -39,6 +41,7 @@ $ExitNoDeveloperMode = 3
 # home is written to both and the guard tasks write it again at every logon and startup.
 $GamingConfigKey = 'Software\Microsoft\Windows\CurrentVersion\GamingConfiguration'
 $GuardTaskPath = '\MiOS\'
+$SystemGuardDir = 'MiOS\portal-home'   # under %ProgramFiles%: the SYSTEM guard's own script and config (admin-only)
 $XboxAutostartPattern = '(?i)XboxPcApp|XboxPcTray|Microsoft\.GamingApp'
 $XboxStartupFamilies = @('Microsoft.GamingApp_8wekyb3d8bbwe')   # packages whose StartupTask opens the Xbox app at sign-in
 $GuardTasks = @{ User = 'MiOS-PortalHome-Guard-User'; System = 'MiOS-PortalHome-Guard-System' }
@@ -315,7 +318,19 @@ function Install-HomeGuard($c) {
     Register-ScheduledTask -TaskPath $GuardTaskPath -TaskName $GuardTasks.User -Action $watch -Settings $forever -Force `
         -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $user) -User $user -RunLevel Limited | Out-Null
     Write-Output "guard task $GuardTaskPath$($GuardTasks.User) (at logon of $user, watching for the session)"
+    $action = $null
     if (Test-Elevated) {
+        # SYSTEM runs this guard: its script and config must not be writable by a standard user (a script under a
+        # user profile or a user's checkout would be a user-to-SYSTEM path), so both are copied into an
+        # administrators-only folder and the task runs that copy. The copy is refreshed by every elevated run.
+        $sysDir = Join-Path $env:ProgramFiles $SystemGuardDir
+        New-Item -ItemType Directory -Force -Path $sysDir | Out-Null
+        $sysScript = Join-Path $sysDir (Split-Path -Leaf $self)
+        $sysConfig = Join-Path $sysDir 'portal-home.json'
+        if (-not [string]::Equals([IO.Path]::GetFullPath($self), $sysScript, [StringComparison]::OrdinalIgnoreCase)) { Copy-Item -LiteralPath $self -Destination $sysScript -Force }
+        if (-not [string]::Equals([IO.Path]::GetFullPath($ConfigPath), $sysConfig, [StringComparison]::OrdinalIgnoreCase)) { Copy-Item -LiteralPath $ConfigPath -Destination $sysConfig -Force }
+        $sysArg = ('-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -ConfigPath "{1}" -HomeOnly' -f $sysScript, $sysConfig)
+        $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $sysArg
         Register-ScheduledTask -TaskPath $GuardTaskPath -TaskName $GuardTasks.System -Action $action -Force `
             -Trigger (New-ScheduledTaskTrigger -AtStartup) -User 'SYSTEM' -RunLevel Highest | Out-Null
         Write-Output "guard task $GuardTaskPath$($GuardTasks.System) (at startup, SYSTEM)"
@@ -323,6 +338,11 @@ function Install-HomeGuard($c) {
 }
 
 $cfg = Read-Config
+if ($GuardOnly) {
+    Set-GamingHome $cfg
+    Install-HomeGuard $cfg
+    exit 0
+}
 if ($HomeOnly) {
     Set-GamingHome $cfg
     while ($Watch) {
