@@ -11359,7 +11359,7 @@
     },
     {
       "path": "tests/test-postcheck-kargs.sh",
-      "hint": "bash Runs the 99-postcheck kargs.d gate against fixture roots: the shipped kargs.d passes; a missing dir, an empty dir, malformed TOML and a non-string kargs array each fail.",
+      "hint": "bash Runs the 99-postcheck kargs.d gate against fixture roots: the shipped kargs.d passes; a missing dir, an empty dir, malformed TOML, a non-string kargs array and a btrfs-only rootflags=discard=async on a non-btrfs SSOT root each fail.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
@@ -18757,7 +18757,7 @@
     },
     {
       "path": "usr/lib/bootc/kargs.d/15-rootflags.toml",
-      "hint": "Configures kernel arguments for the root filesystem mount, specifically enforcing discard=async and noatime flags to optimize filesystem performance and maintenance on x86_64 systems.",
+      "hint": "Sets the root filesystem mount flag noatime via kernel arguments on x86_64; filesystem-neutral, so it mounts on the xfs, ext4 and btrfs roots that [bootc_install].root_fs_type allows (btrfs-only discard=async is rejected by 99-postcheck).",
       "related": [],
       "functions": [],
       "doc": null,

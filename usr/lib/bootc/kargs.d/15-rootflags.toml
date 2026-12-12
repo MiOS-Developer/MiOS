@@ -1,6 +1,6 @@
-# AI-hint: Configures kernel arguments for the root filesystem mount, specifically enforcing discard=async and noatime flags to optimize filesystem performance and maintenance on x86_64 systems.
+# AI-hint: Sets the root filesystem mount flag noatime via kernel arguments on x86_64; filesystem-neutral, so it mounts on the xfs, ext4 and btrfs roots that [bootc_install].root_fs_type allows (btrfs-only discard=async is rejected by 99-postcheck).
 # 'MiOS' v0.3.0 -- Root filesystem mount flags
 match-architectures = ["x86_64"]
 kargs = [
-    "rootflags=discard=async,noatime"
+    "rootflags=noatime"
 ]
