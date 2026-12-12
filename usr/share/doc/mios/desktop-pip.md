@@ -216,6 +216,7 @@ registry entry. The session's `/dev/input` is empty unless devices are assigned
 | `output` | fullscreen on `--output NAME` (a second local user's display) | native: output pixels 1:1 |
 | `remote` | fullscreen on the remote display output | native |
 | `hypr3d` | a window of the parent's Hypr3D room | fit, at `width` x `height` logical px |
+| `headless` | none: the desktop without a screen a remote connection gets ([remote-desktop.md](remote-desktop.md)) | the size of the client |
 
 * **output** needs an output name (`--output`, the seat preset's `output`, or
   `desktop.nested.targets.output.output`). An output that is not attached is

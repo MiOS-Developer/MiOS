@@ -1990,6 +1990,47 @@ async def chat_completions_logic(request: Request) -> Any:
             await _budget_release_inflight(_budget_turn_token)
     raise RuntimeError("Kernel not configured")
 
+def _responses_heartbeat_s() -> float:
+    """Upstream silence before a Responses stream re-sends response.in_progress.
+
+    [agent_pipe].stream_keepalive_s; 15 s when unset or invalid."""
+    try:
+        value = float((_toml_section("agent_pipe") or {})["stream_keepalive_s"])
+    except (KeyError, TypeError, ValueError):
+        return 15.0
+    return value if 0 < value < float("inf") else 15.0
+
+
+async def _with_heartbeats(lines, interval: float):
+    """Yield each upstream line, or None after `interval` s with no line.
+
+    SSE comment lines are not events to Responses clients: an SDK parser
+    drops them before its idle timer sees them. A slow prompt read (a CPU
+    lane takes minutes on a large tool list) must still produce events, or
+    the client times out, reconnects and cancels the request it waited on.
+    """
+    iterator = lines.__aiter__()
+    pending = None
+    try:
+        while True:
+            if pending is None:
+                pending = asyncio.ensure_future(iterator.__anext__())
+            done, _ = await asyncio.wait({pending}, timeout=interval)
+            if not done:
+                yield None
+                continue
+            task, pending = pending, None
+            try:
+                line = task.result()
+            except StopAsyncIteration:
+                return
+            yield line
+    finally:
+        if pending is not None:
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+
+
 async def responses_api_logic(request: Request) -> Any:
     try:
         body_bytes = await request.body()
@@ -2543,6 +2584,7 @@ async def responses_api_logic(request: Request) -> Any:
                     finish_reason = choice["finish_reason"]
 
         request_body = {**cc_payload, "stream": True, "stream_options": {"include_usage": True}}
+        heartbeat_s = _responses_heartbeat_s()
         try:
             timeout = httpx.Timeout(None, connect=15.0)
             async with httpx.AsyncClient(timeout=timeout) as client:
@@ -2558,7 +2600,10 @@ async def responses_api_logic(request: Request) -> Any:
                             error = {"message": "The response backend rejected the request"}
                     else:
                         data_lines = []
-                        async for line in reply.aiter_lines():
+                        async for line in _with_heartbeats(reply.aiter_lines(), heartbeat_s):
+                            if line is None:
+                                yield event("response.in_progress", response=envelope("in_progress"))
+                                continue
                             if line.startswith(":"):
                                 yield b": keepalive\n\n"
                             if line.startswith("data:"):
