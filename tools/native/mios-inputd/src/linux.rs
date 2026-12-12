@@ -1,4 +1,4 @@
-// AI-hint: Linux evdev/uinput file-descriptor ownership, capability cloning, the virtual pointer and keyboard, and private fixture gates.
+// AI-hint: Linux evdev/uinput file-descriptor ownership, which evdev nodes are controllers (refusal), capability cloning, the virtual pointer and keyboard, and private fixture gates.
 // AI-related: https://docs.kernel.org/input/uinput.html, https://docs.kernel.org/input/event-codes.html, usr/lib/udev/rules.d/71-mios-xbox-gip.rules (xbox_gip_rule_tests)
 use crate::config::VIRTUAL_PREFIX;
 use crate::router::{Axis, Event, EV_ABS, EV_KEY, EV_REL, EV_SYN, SYN_REPORT};
@@ -86,6 +86,23 @@ fn name_of(fd: RawFd) -> io::Result<String> {
     let end = b.iter().position(|c| *c == 0).unwrap_or(b.len());
     Ok(String::from_utf8_lossy(&b[..end]).into())
 }
+/// Why a node that passed the name gates is still not a controller this bridge may own, from its ids (EVIOCGID) and
+/// its key and absolute-axis capabilities (EVIOCGBIT); None when it is one. Pure, so every exclusion is tested
+/// without hardware.
+fn refusal(id: InputId, keys: &[u16], abs: &[u16]) -> Option<&'static str> {
+    if [0x1c, 0x1e, 0x2c].iter().all(|code| keys.contains(code)) {
+        return Some("typing keyboard capabilities: controller bridge must not claim keyboards");
+    }
+    if !keys.contains(&0x130) || !abs.contains(&0) || !abs.contains(&1) {
+        return Some("not a gamepad (requires BTN_SOUTH, ABS_X/Y)");
+    }
+    // This keyboard's auxiliary HID interface advertises a joystick but no typing keys. Preserve the legacy daemon's
+    // hardware exclusion; evdev shape and ID_INPUT_JOYSTICK alone cannot distinguish it.
+    if id.vendor == 0x04d9 && id.product == 0xa293 {
+        return Some("keyboard HID quirk: OBINS auxiliary joystick is not a controller");
+    }
+    None
+}
 pub struct Device {
     pub file: File,
     pub path: PathBuf,
@@ -124,15 +141,14 @@ impl Device {
         }
         let keys = codes(&bitset(fd, EV_KEY as u8)?);
         let ac = codes(&bitset(fd, EV_ABS as u8)?);
-        if [0x1c, 0x1e, 0x2c].iter().all(|code| keys.contains(code)) {
-            return Err(io::Error::other(
-                "typing keyboard capabilities: controller bridge must not claim keyboards",
-            ));
-        }
-        if !keys.contains(&0x130) || !ac.contains(&0) || !ac.contains(&1) {
-            return Err(io::Error::other(
-                "not a gamepad (requires BTN_SOUTH, ABS_X/Y)",
-            ));
+        let mut id = InputId::default();
+        ioctl_ptr(
+            fd,
+            read_ioctl(0x02, std::mem::size_of::<InputId>()),
+            &mut id,
+        )?;
+        if let Some(why) = refusal(id, &keys, &ac) {
+            return Err(io::Error::other(why));
         }
         let mut axes = BTreeMap::new();
         let mut abs = BTreeMap::new();
@@ -152,20 +168,6 @@ impl Device {
                 },
             );
             abs.insert(code, info);
-        }
-        let mut id = InputId::default();
-        ioctl_ptr(
-            fd,
-            read_ioctl(0x02, std::mem::size_of::<InputId>()),
-            &mut id,
-        )?;
-        // This keyboard's auxiliary HID interface advertises a joystick but
-        // no typing keys. Preserve the legacy daemon's hardware exclusion;
-        // evdev shape and ID_INPUT_JOYSTICK alone cannot distinguish it.
-        if id.vendor == 0x04d9 && id.product == 0xa293 {
-            return Err(io::Error::other(
-                "keyboard HID quirk: OBINS auxiliary joystick is not a controller",
-            ));
         }
         Ok(Self {
             file,
@@ -1196,6 +1198,118 @@ pub fn fixture_pad(layout: &str) -> Result<(), String> {
 
 #[cfg(test)]
 include!("mios-controller-acceptance-linux.rs");
+
+#[cfg(test)]
+mod device_class_tests {
+    //! Which evdev nodes the bridge may own, from the ids and capabilities real drivers report.
+    use super::*;
+
+    /// A sysfs capability mask (`capabilities/key` and friends): hex words, most significant first.
+    fn sysfs_bits(mask: &str) -> Vec<u16> {
+        let words: Vec<u64> = mask
+            .split_whitespace()
+            .rev()
+            .map(|w| u64::from_str_radix(w, 16).unwrap())
+            .collect();
+        (0..words.len() * 64)
+            .filter(|n| words[n / 64] & (1 << (n % 64)) != 0)
+            .map(|n| n as u16)
+            .collect()
+    }
+    fn id(bustype: u16, vendor: u16, product: u16) -> InputId {
+        InputId {
+            bustype,
+            vendor,
+            product,
+            version: 1,
+        }
+    }
+    const PAD_ABS: [u16; 8] = [0, 1, 2, 3, 4, 5, 16, 17];
+
+    #[test]
+    fn the_b550_xbox_series_pad_on_xone_is_a_controller_and_gets_the_xbox_face_swap() {
+        // Captured on b550 (045e:0b12 wired, handed from xpad to xone-gip-gamepad, Bus=0006 under gip0.0).
+        let keys = sysfs_bits("7cdb000000000000 0 8000000000 0 0");
+        let abs = sysfs_bits("3003f");
+        assert_eq!(abs, PAD_ABS);
+        assert_eq!(
+            keys,
+            [0xa7, 0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x13a, 0x13b, 0x13c, 0x13d, 0x13e],
+            "KEY_RECORD (Share), A B X Y, LB RB, View Menu Guide, L3 R3: no BTN_C/Z, no digital triggers"
+        );
+        assert_eq!(refusal(id(6, 0x045e, 0x0b12), &keys, &abs), None);
+        // xone reports the Xbox labels as xpad does: X (left) = BTN_X = 0x133 = BTN_NORTH, Y (top) = BTN_Y =
+        // 0x134 = BTN_WEST. The shipped xpad quirk (matched for xone by the USB id) swaps exactly those two; its
+        // dpad_to_buttons sources are codes this pad never reports (its d-pad is the HAT), so they stay inert.
+        let v: toml::Value = include_str!("../../../../usr/share/mios/mios.toml")
+            .parse()
+            .unwrap();
+        let (g, _) = crate::config::GlobalConfig::from_value(&v).unwrap();
+        let (names, mut map) = crate::config::quirk_maps(
+            &g.controller.quirks,
+            Some("xone-gip-gamepad"),
+            0x045e,
+            0x0b12,
+        );
+        assert_eq!(names, ["xpad"]);
+        map.retain(|from, _| keys.contains(from));
+        assert_eq!(map, BTreeMap::from([(0x133, 0x134), (0x134, 0x133)]));
+        assert_eq!(crate::config::quirk_collision(&keys, &map), None);
+        let device = Device {
+            file: tempfile::tempfile().unwrap(),
+            path: PathBuf::from("owned-inert-xone-fixture"),
+            name: "Microsoft Xbox Controller".into(),
+            axes: BTreeMap::new(),
+            keys: keys.clone(),
+            abs: abs.iter().map(|c| (*c, AbsInfo::default())).collect(),
+            id: id(6, 0x045e, 0x0b12),
+            grabbed: false,
+            remap: BTreeMap::new(),
+            unmap: BTreeMap::new(),
+            quirks: vec![],
+        };
+        assert!(
+            device.analog_triggers(),
+            "triggers only as ABS_Z/RZ: nav synthesizes their edges"
+        );
+    }
+
+    #[test]
+    fn keyboards_touchpads_sensors_and_the_obins_joystick_are_not_controllers() {
+        let keyboard: Vec<u16> = (1..=0x58).collect();
+        assert!(refusal(id(3, 0x046d, 0xc31c), &keyboard, &[])
+            .is_some_and(|w| w.contains("typing keyboard")));
+        // DualSense's touchpad and motion-sensor nodes (hid-playstation): no BTN_SOUTH.
+        let touchpad = [0x110, 0x145, 0x14a, 0x14d];
+        assert!(refusal(
+            id(3, 0x054c, 0x0ce6),
+            &touchpad,
+            &[0, 1, 0x2f, 0x35, 0x36, 0x39]
+        )
+        .is_some_and(|w| w.contains("not a gamepad")));
+        assert!(refusal(id(3, 0x054c, 0x0ce6), &[], &[0, 1, 2, 3, 4, 5])
+            .is_some_and(|w| w.contains("not a gamepad")));
+        assert!(refusal(id(3, 0x04d9, 0xa293), &[0x130], &[0, 1])
+            .is_some_and(|w| w.contains("keyboard HID quirk")));
+    }
+
+    #[test]
+    fn dualsense_xpad_and_the_agent_pad_are_controllers() {
+        let dualsense = [
+            0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x138, 0x139, 0x13a, 0x13b, 0x13c, 0x13d,
+            0x13e,
+        ];
+        assert_eq!(refusal(id(3, 0x054c, 0x0ce6), &dualsense, &PAD_ABS), None);
+        let xpad360 = [
+            0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x13a, 0x13b, 0x13c, 0x13d, 0x13e,
+        ];
+        assert_eq!(refusal(id(3, 0x045e, 0x028e), &xpad360, &PAD_ABS), None);
+        assert_eq!(
+            refusal(id(6, 0x1209, 0x4d50), &crate::vpad::KEYS, &PAD_ABS),
+            None
+        );
+    }
+}
 
 #[cfg(test)]
 mod xbox_gip_rule_tests {
