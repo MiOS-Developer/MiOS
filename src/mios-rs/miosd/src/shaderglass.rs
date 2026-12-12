@@ -2183,12 +2183,19 @@ impl Supervisor {
     }
 
     fn close_pane(&mut self, i: usize) {
+        self.close_pane_with(i, false);
+    }
+
+    /// Close pane `i`: through its window when it is mapped, unless `kill`. A pane whose capture never started
+    /// (no source selected before request_ttl) has had no frame, and ShaderGlass' own close path faults in that
+    /// state (a null read in ShaderGlass.exe and a winedbg dialog, live b550 2026-12-12): stop the process.
+    fn close_pane_with(&mut self, i: usize, kill: bool) {
         if self.panes[i].closing.is_some() {
             return;
         }
         self.panes[i].requested_close = true;
         // Keep what the operator chose in this pane for the next one on this class.
-        if self.panes[i].window.is_some() && self.cfg.state.persist {
+        if !kill && self.panes[i].window.is_some() && self.cfg.state.persist {
             let _ = self.save_pane(i);
         }
         let w = self.panes[i].window.clone();
@@ -2207,7 +2214,7 @@ impl Supervisor {
             .and_then(Json::as_bool)
             == Some(true);
         match w {
-            Some(w) if mapped => {
+            Some(w) if mapped && !kill => {
                 self.eval(&follow::actions_lua(&w, &target, &[follow::Action::Close]))
             }
             _ => {
@@ -2413,8 +2420,8 @@ impl Supervisor {
                 Ok(true) => self.panes[i].request = None,
                 Ok(false) => {
                     if p.launched.elapsed() >= self.cfg.capture.request_ttl {
-                        self.log(&format!("{}: capture selection did not complete before request expiry; closing pane", p.target));
-                        self.close_pane(i);
+                        self.log(&format!("{}: capture selection did not complete before request expiry; stopping pane", p.target));
+                        self.close_pane_with(i, true);
                     }
                     return;
                 }

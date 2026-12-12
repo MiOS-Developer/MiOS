@@ -4,7 +4,7 @@
   "total_metadata_entries": 3838,
   "total_hints": 3830,
   "total_functions_indexed": 3211,
-  "total_related_links": 8383,
+  "total_related_links": 8381,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -29333,12 +29333,10 @@
     },
     {
       "path": "usr/lib/systemd/user/xdg-desktop-portal-hyprland.service.d/10-mios.conf",
-      "hint": "Keep xdg-desktop-portal-hyprland bound to mios-desktop.target, prevent StartLimitBurst lockout during compositor restarts so OBS and ScreenCast consumers never lose display sources, and render its xdph.conf (the MiOS share picker) from the SSOT before every start.",
+      "hint": "Keep xdg-desktop-portal-hyprland bound to mios-desktop.target and prevent StartLimitBurst lockout during compositor restarts so OBS and ScreenCast consumers never lose display sources.",
       "related": [
         "usr/lib/systemd/user/mios-desktop.target",
-        "etc/xdg/xdg-desktop-portal/portals.conf",
-        "usr/share/mios/mios.toml [desktop.hyprland.xdph]",
-        "src/mios-rs/miosd/src/shaderglass.rs"
+        "etc/xdg/xdg-desktop-portal/portals.conf"
       ],
       "functions": [],
       "doc": null,
