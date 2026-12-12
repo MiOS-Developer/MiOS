@@ -2674,11 +2674,15 @@ async def chat_completions(request: Request) -> Any:
     if error is not None:
         return error
     if not body.get("stream"):
-        return disconnect_aware_response(await chat_completions_logic(request))
+        from mios_pipe.routing.embedgate import chat_turn
+        async with chat_turn():
+            return disconnect_aware_response(await chat_completions_logic(request))
     try:
         interval = float((_toml_section("agent_pipe") or {})["stream_keepalive_s"])
+        from mios_pipe.routing.embedgate import chat_turn
         return deferred_chat_response(
             lambda: chat_completions_logic(request), keepalive_s=interval,
+            activity=chat_turn,
             model=body.get("model") or BACKEND_MODEL,
             include_usage=bool((body.get("stream_options") or {}).get("include_usage")))
     except (KeyError, TypeError, ValueError):

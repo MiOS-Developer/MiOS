@@ -291,6 +291,9 @@ _mios_input MIOS_PORTS_OPENCODE_GATEWAY MIOS_PORT_OPENCODE_GATEWAY MIOS_OPENCODE
 : "${MIOS_AGENT_PIPE_COUNCIL_AGGREGATOR_BYPASS_THRESHOLD:=0.95}"
 : "${MIOS_AGENT_PIPE_COUNCIL_DIVERSITY_GATE:=false}"
 : "${MIOS_AGENT_PIPE_COUNCIL_DIVERSITY_THRESHOLD:=0.92}"
+: "${MIOS_AGENT_PIPE_EMBED_CONCURRENCY:=1}"
+: "${MIOS_AGENT_PIPE_EMBED_SLOW_LOG_S:=10}"
+: "${MIOS_AGENT_PIPE_EMBED_YIELD_MAX_S:=30}"
 : "${MIOS_AGENT_PIPE_ENABLE:=true}"
 _mios_input MIOS_PORTS_AGENT_PIPE MIOS_PORT_AGENT_PIPE MIOS_AGENT_PIPE_PORT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PORTS_AGENT_PIPE:=8700}"
@@ -308,6 +311,7 @@ _mios_input MIOS_SERVICES_AGENT_PIPE_GID MIOS_AGENT_PIPE_GID || { return 1 2>/de
 : "${MIOS_AGENT_PIPE_REFLEXION_ENABLE:=true}"
 : "${MIOS_AGENT_PIPE_REFLEXION_LIMIT:=2}"
 : "${MIOS_AGENT_PIPE_REPLAN_MAX:=5}"
+: "${MIOS_AGENT_PIPE_SHUTDOWN_GRACE_S:=20}"
 : "${MIOS_AGENT_PIPE_STREAM_KEEPALIVE_S:=15}"
 _mios_input MIOS_PORTS_LLM_LIGHT MIOS_PORT_LLM_LIGHT MIOS_LLM_LIGHT_PORT || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_PORTS_LLM_LIGHT:=8500}"
@@ -628,6 +632,7 @@ _mios_input MIOS_PATHS_BLADE_ENV MIOS_BLADE_ENV || { return 1 2>/dev/null || exi
 : "${MIOS_BLADE_RECONCILE_SESSION:=last-writer-wins}"
 : "${MIOS_BLADE_REQUIRES_HERMES_WORKER:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_K3S:=service-plane}"
+: "${MIOS_BLADE_REQUIRES_K3S_AGENT:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_LLAMA_RPC_SERVER:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOSD:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_ACCOUNT_SYNC:=service-plane}"
@@ -704,7 +709,7 @@ _mios_input MIOS_PATHS_BLADE_ENV MIOS_BLADE_ENV || { return 1 2>/dev/null || exi
 : "${MIOS_BLADE_ROLE_ALIASES_HA:=ha-node}"
 : "${MIOS_BLADE_ROLE_ALIASES_K3S:=k3s-master}"
 : "${MIOS_BLADE_SEAT_SIDE:=mios-agent-pipe,hermes-dashboard,mios-hermes-browser,mios-hermes-tail,mios-ttyd-bash,mios-ttyd-powershell,mios-gdm-remote}"
-: "${MIOS_BLADE_SOFT_OK:=hermes-worker,mios-hermes-browser,mios-ai-firstboot}"
+: "${MIOS_BLADE_SOFT_OK:=hermes-worker,mios-hermes-browser,mios-ai-firstboot,mios-hybrid,mios-k3s-worker}"
 : "${MIOS_BLADE_STORAGE_AT_REST:=dmcrypt}"
 : "${MIOS_BLADE_STORAGE_REPLICATION:=all}"
 : "${MIOS_BLADE_TYPE:=hybrid}"
@@ -1393,7 +1398,7 @@ _mios_input MIOS_IDENTITY_GROUPS MIOS_USER_GROUPS MIOS_DEFAULT_GROUPS || { retur
 : "${MIOS_IDENTITY_GROUPS:=wheel,libvirt,kvm,video,render,input,dialout,docker}"
 [ -n "${MIOS_DEFAULT_GROUPS+x}" ] || MIOS_DEFAULT_GROUPS="${MIOS_IDENTITY_GROUPS:-}"
 _mios_input MIOS_IDENTITY_HOSTNAME MIOS_HOSTNAME MIOS_DEFAULT_HOST || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_IDENTITY_HOSTNAME:=mios}"
+: "${MIOS_IDENTITY_HOSTNAME:=user}"
 [ -n "${MIOS_DEFAULT_HOST+x}" ] || MIOS_DEFAULT_HOST="${MIOS_IDENTITY_HOSTNAME:-}"
 _mios_input MIOS_LOCALE_KEYBOARD_LAYOUT MIOS_KEYBOARD MIOS_DEFAULT_KEYBOARD || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_LOCALE_KEYBOARD_LAYOUT:=us}"
@@ -1401,11 +1406,6 @@ _mios_input MIOS_LOCALE_KEYBOARD_LAYOUT MIOS_KEYBOARD MIOS_DEFAULT_KEYBOARD || {
 _mios_input MIOS_LOCALE_LANGUAGE MIOS_LOCALE MIOS_DEFAULT_LOCALE || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_LOCALE_LANGUAGE:=en_US.UTF-8}"
 [ -n "${MIOS_DEFAULT_LOCALE+x}" ] || MIOS_DEFAULT_LOCALE="${MIOS_LOCALE_LANGUAGE:-}"
-# credential -- NOT baked from the SSOT (env passthrough only); resolve at use: usr/libexec/mios/mios-credential
-_mios_input MIOS_IDENTITY_DEFAULT_PASSWORD MIOS_DEFAULT_PASSWORD || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_IDENTITY_DEFAULT_PASSWORD:=}"
-# credential -- NOT baked from the SSOT (env passthrough only); resolve at use: usr/libexec/mios/mios-credential
-: "${MIOS_DEFAULT_PASSWORD:=}"
 _mios_input MIOS_IDENTITY_SHELL MIOS_USER_SHELL MIOS_DEFAULT_SHELL || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_IDENTITY_SHELL:=/bin/bash}"
 [ -n "${MIOS_DEFAULT_SHELL+x}" ] || MIOS_DEFAULT_SHELL="${MIOS_IDENTITY_SHELL:-}"
@@ -2618,7 +2618,7 @@ _mios_input MIOS_DESKTOP_FLATPAKS MIOS_FLATPAKS || { return 1 2>/dev/null || exi
 : "${MIOS_DESKTOP_SHADERGLASS_WINE_BINARY:=/usr/bin/wine}"
 : "${MIOS_DESKTOP_SHADERGLASS_WINE_D3D:=dxvk}"
 : "${MIOS_DESKTOP_SHADERGLASS_WINE_DEBUG:=-all}"
-: "${MIOS_DESKTOP_SHADERGLASS_WINE_DLL_OVERRIDES:=mscoree,mshtml=}"
+: "${MIOS_DESKTOP_SHADERGLASS_WINE_DLL_OVERRIDES:=mscoree,mshtml=;winedbg.exe=d}"
 : "${MIOS_DESKTOP_SHADERGLASS_WINE_DRIVER:=x11}"
 : "${MIOS_DESKTOP_SHADERGLASS_WINE_GPU:=compositor}"
 : "${MIOS_DESKTOP_SHADERGLASS_WINE_PREFIX:=mios/shaderglass/prefix}"
@@ -2880,30 +2880,8 @@ is *also* a local, self-hosted, agentic AI operating system.
 [ -n "${MIOS_DOCS_SIGNALS_WHY+x}" ] || MIOS_DOCS_SIGNALS_WHY='\b(because|so that|otherwise|avoid|prevents?|must not|never|do not|fail-open|fail-closed|deliberately|intentionally|noqa|workaround|upstream bug|race|deadlock)\b'
 : "${MIOS_DOCS_STAY_MAX_LINES:=2}"
 : "${MIOS_DOCS_STAY_MAX_WORDS:=25}"
-: "${MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_AGENT_PIPE_MAX_FILES_LIMIT:=419}"
-[ -n "${MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_AGENT_PIPE_MAX_FILES_REASON+x}" ] || MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_AGENT_PIPE_MAX_FILES_REASON='Operator decision in the step-16 drift-gate burndown: re-baselined to main'"'"'s measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]'
-: "${MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_AUTOMATION_MAX_FILES_LIMIT:=163}"
-[ -n "${MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_AUTOMATION_MAX_FILES_REASON+x}" ] || MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_AUTOMATION_MAX_FILES_REASON='Operator decision in the step-16 drift-gate burndown: re-baselined to main'"'"'s measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]'
-: "${MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_DATA_MAX_FILES_LIMIT:=672}"
-[ -n "${MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_DATA_MAX_FILES_REASON+x}" ] || MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_DATA_MAX_FILES_REASON='Operator decision in the step-16 drift-gate burndown: re-baselined to main'"'"'s measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]'
-: "${MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_DEPENDENCY_MAX_FILES_LIMIT:=108}"
-[ -n "${MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_DEPENDENCY_MAX_FILES_REASON+x}" ] || MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_DEPENDENCY_MAX_FILES_REASON='Operator decision in the step-16 drift-gate burndown: re-baselined to main'"'"'s measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]'
-: "${MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_DOCS_MAX_FILES_LIMIT:=703}"
-[ -n "${MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_DOCS_MAX_FILES_REASON+x}" ] || MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_DOCS_MAX_FILES_REASON='Operator decision in the step-16 drift-gate burndown: re-baselined to main'"'"'s measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]'
 : "${MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_ETC_MAX_FILES_LIMIT:=86}"
 [ -n "${MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_ETC_MAX_FILES_REASON+x}" ] || MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_ETC_MAX_FILES_REASON='Operator decision in the step-16 drift-gate burndown: re-baselined to main'"'"'s measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]'
-: "${MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_MISC_MAX_FILES_LIMIT:=66}"
-[ -n "${MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_MISC_MAX_FILES_REASON+x}" ] || MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_MISC_MAX_FILES_REASON='Operator decision in the step-16 drift-gate burndown: re-baselined to main'"'"'s measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]'
-: "${MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_MODULES_MAX_FILES_LIMIT:=581}"
-[ -n "${MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_MODULES_MAX_FILES_REASON+x}" ] || MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_MODULES_MAX_FILES_REASON='Operator decision in the step-16 drift-gate burndown: re-baselined to main'"'"'s measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]'
-: "${MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_PROJECTIONS_MAX_FILES_LIMIT:=392}"
-[ -n "${MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_PROJECTIONS_MAX_FILES_REASON+x}" ] || MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_PROJECTIONS_MAX_FILES_REASON='Operator decision in the step-16 drift-gate burndown: re-baselined to main'"'"'s measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]'
-: "${MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_RUST_MAX_FILES_LIMIT:=405}"
-[ -n "${MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_RUST_MAX_FILES_REASON+x}" ] || MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_RUST_MAX_FILES_REASON='Operator decision in the step-16 drift-gate burndown: re-baselined to main'"'"'s measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]'
-: "${MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_TESTS_MAX_FILES_LIMIT:=564}"
-[ -n "${MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_TESTS_MAX_FILES_REASON+x}" ] || MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_TESTS_MAX_FILES_REASON='Operator decision in the step-16 drift-gate burndown: re-baselined to main'"'"'s measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]'
-: "${MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_TOOLS_MAX_FILES_LIMIT:=102}"
-[ -n "${MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_TOOLS_MAX_FILES_REASON+x}" ] || MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_FILE_BUDGET_DOMAINS_TOOLS_MAX_FILES_REASON='Operator decision in the step-16 drift-gate burndown: re-baselined to main'"'"'s measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]'
 : "${MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_MAX_BOOTSTRAP_FILES_LIMIT:=224}"
 [ -n "${MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_MAX_BOOTSTRAP_FILES_REASON+x}" ] || MIOS_DRIFT_BOUNDED_CAPACITIES_LEGIBILITY_MAX_BOOTSTRAP_FILES_REASON='Operator decision in the step-16 drift-gate burndown: re-baselined to main'"'"'s measured count at ac3ccbbdd, which the never-run check had left far over its floor; the drain goal is kept beside the ceiling in [legibility]'
 : "${MIOS_DRIFT_BOUNDED_CAPACITIES_MCP_AGENTS_MAX_AGENTS_LIMIT:=256}"
@@ -2914,11 +2892,24 @@ is *also* a local, self-hosted, agentic AI operating system.
 : "${MIOS_DRIFT_DENYLIST:=mios_ctxpack,mios_deliberate,mios_embed_backfill,mios_persona,mios_provider_translate,mios_smartroute,mios_worker_tools}"
 : "${MIOS_DRIFT_GENERATED_CEILINGS_BUILD_RATCHET_MAX_PHASE_SCRIPTS:=Phase scripts expanded during Phase 2 build features; ceiling raised to 79 to match verified phase scripts on disk (task_459, task_441, task_453)}"
 : "${MIOS_DRIFT_GENERATED_CEILINGS_BUILD_RECHUNK_MAX_LAYERS:=OCI layer ceiling for hhd-dev/rechunk; trades layer count against pull size and rebuild caching, so it is an operator-tunable budget rather than a shrink-only code-debt ratchet (task_3397)}"
+: "${MIOS_DRIFT_GENERATED_CEILINGS_CI_MAX_EXEMPT_SUITES:=Raised 6 -> 7 by operator ruling: tests/test-code-server-bake.py is exempt while the baked Hermes requires Python <3.14 and the CI image ships 3.15; it returns to the unit tier, and this ceiling to 6, once Hermes supports 3.15}"
 : "${MIOS_DRIFT_GENERATED_CEILINGS_LAWS_PROJECTION_REGISTRY_MAX_EXEMPT:=Exempts the three mios-gen build generators that write only build artifacts, never a tracked file: hyprland_build.rs (compositor RPM in --out), rpm_artifacts.rs (signed RPMs and manifest) and source_stage.rs (image-root source and Git seed)}"
-: "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_LIBEXEC_VERBS:=Re-baselined to 332: owner-ordered merge of 2026-12-04}"
-: "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_PS_LINES:=Re-baselined to 27878 following approved merges on main}"
-: "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_SHELL_LINES:=Re-baselined to 54941 following approved merges on main (ADR-0026 task store, operator-approved 2026-09-26)}"
-: "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_TOOLING_PYTHON_LINES:=Re-baselined to 81188 following approved merges on main (ADR-0026 task store, operator-approved 2026-09-26)}"
+[ -n "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_FILE_BUDGET_DOMAINS_AGENT_PIPE_MAX_FILES+x}" ] || MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_FILE_BUDGET_DOMAINS_AGENT_PIPE_MAX_FILES='Operator decision in the 12-10 main-red census: re-baselined to main'"'"'s measured count at 8f93f003f and reclassified from a bounded capacity to an itemised ceiling (operator ruling); the drain goal is unchanged'
+[ -n "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_FILE_BUDGET_DOMAINS_AUTOMATION_MAX_FILES+x}" ] || MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_FILE_BUDGET_DOMAINS_AUTOMATION_MAX_FILES='Operator decision in the 12-10 main-red census: re-baselined to main'"'"'s measured count at 8f93f003f and reclassified from a bounded capacity to an itemised ceiling (operator ruling); the drain goal is unchanged'
+[ -n "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_FILE_BUDGET_DOMAINS_DATA_MAX_FILES+x}" ] || MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_FILE_BUDGET_DOMAINS_DATA_MAX_FILES='Operator decision in the 12-10 main-red census: re-baselined to main'"'"'s measured count at 8f93f003f and reclassified from a bounded capacity to an itemised ceiling (operator ruling); the drain goal is unchanged'
+[ -n "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_FILE_BUDGET_DOMAINS_DEPENDENCY_MAX_FILES+x}" ] || MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_FILE_BUDGET_DOMAINS_DEPENDENCY_MAX_FILES='Operator decision in the 12-10 main-red census: re-baselined to main'"'"'s measured count at 8f93f003f and reclassified from a bounded capacity to an itemised ceiling (operator ruling); the drain goal is unchanged'
+[ -n "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_FILE_BUDGET_DOMAINS_DOCS_MAX_FILES+x}" ] || MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_FILE_BUDGET_DOMAINS_DOCS_MAX_FILES='Operator decision in the 12-10 main-red census: re-baselined to main'"'"'s measured count at 8f93f003f and reclassified from a bounded capacity to an itemised ceiling (operator ruling); the drain goal is unchanged'
+[ -n "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_FILE_BUDGET_DOMAINS_HARNESS_MAX_FILES+x}" ] || MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_FILE_BUDGET_DOMAINS_HARNESS_MAX_FILES='Operator decision in the 12-10 main-red census: re-baselined to main'"'"'s measured count at 8f93f003f and reclassified from a bounded capacity to an itemised ceiling (operator ruling); the drain goal is unchanged'
+[ -n "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_FILE_BUDGET_DOMAINS_MISC_MAX_FILES+x}" ] || MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_FILE_BUDGET_DOMAINS_MISC_MAX_FILES='Operator decision in the 12-10 main-red census: re-baselined to main'"'"'s measured count at 8f93f003f and reclassified from a bounded capacity to an itemised ceiling (operator ruling); the drain goal is unchanged'
+[ -n "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_FILE_BUDGET_DOMAINS_MODULES_MAX_FILES+x}" ] || MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_FILE_BUDGET_DOMAINS_MODULES_MAX_FILES='Operator decision in the 12-10 main-red census: re-baselined to main'"'"'s measured count at 8f93f003f and reclassified from a bounded capacity to an itemised ceiling (operator ruling); the drain goal is unchanged'
+[ -n "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_FILE_BUDGET_DOMAINS_PROJECTIONS_MAX_FILES+x}" ] || MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_FILE_BUDGET_DOMAINS_PROJECTIONS_MAX_FILES='Operator decision in the 12-10 main-red census: re-baselined to main'"'"'s measured count at 8f93f003f and reclassified from a bounded capacity to an itemised ceiling (operator ruling); the drain goal is unchanged'
+[ -n "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_FILE_BUDGET_DOMAINS_RUST_MAX_FILES+x}" ] || MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_FILE_BUDGET_DOMAINS_RUST_MAX_FILES='Operator decision in the 12-10 main-red census: re-baselined to main'"'"'s measured count at 8f93f003f and reclassified from a bounded capacity to an itemised ceiling (operator ruling); the drain goal is unchanged'
+[ -n "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_FILE_BUDGET_DOMAINS_TESTS_MAX_FILES+x}" ] || MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_FILE_BUDGET_DOMAINS_TESTS_MAX_FILES='Operator decision in the 12-10 main-red census: re-baselined to main'"'"'s measured count at 8f93f003f and reclassified from a bounded capacity to an itemised ceiling (operator ruling); the drain goal is unchanged'
+[ -n "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_FILE_BUDGET_DOMAINS_TOOLS_MAX_FILES+x}" ] || MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_FILE_BUDGET_DOMAINS_TOOLS_MAX_FILES='Operator decision in the 12-10 main-red census: re-baselined to main'"'"'s measured count at 8f93f003f and reclassified from a bounded capacity to an itemised ceiling (operator ruling); the drain goal is unchanged'
+[ -n "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_LIBEXEC_VERBS+x}" ] || MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_LIBEXEC_VERBS='Operator decision in the 12-10 main-red census: re-baselined to main'"'"'s measured count at 8f93f003f; the drain goal is unchanged'
+[ -n "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_PS_LINES+x}" ] || MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_PS_LINES='Operator decision in the 12-10 main-red census: re-baselined to main'"'"'s measured count at 8f93f003f; the drain goal is unchanged'
+[ -n "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_SHELL_LINES+x}" ] || MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_SHELL_LINES='Operator decision in the 12-10 main-red census: re-baselined to main'"'"'s measured count at 8f93f003f; the drain goal is unchanged'
+[ -n "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_TOOLING_PYTHON_LINES+x}" ] || MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_TOOLING_PYTHON_LINES='Operator decision in the 12-10 main-red census: re-baselined to main'"'"'s measured count at 8f93f003f; the drain goal is unchanged'
 [ -n "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_TRACKED_MB+x}" ] || MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_TRACKED_MB='emitted by tools/native/mios-size-ceiling as round(tracked MiB) + [legibility].tracked_mb_headroom; it tracks the deliverable'"'"'s size, which Law 12 BAKE-NOT-FETCH requires to grow, so shrink-only is the wrong shape for it (task_988)'
 : "${MIOS_DRIFT_LINT_PYTHON:=python3}"
 : "${MIOS_DRIFT_LINT_PYTHON_EXCLUDE:=usr/libexec/mios/mios-dashboard}"
@@ -3521,7 +3512,7 @@ _mios_input MIOS_SERVICES_HERMES_USER MIOS_HERMES_USER || { return 1 2>/dev/null
 : "${MIOS_IDENTITY_ADMIN_FULLNAME:=MiOS Administrator}"
 : "${MIOS_IDENTITY_ADMIN_USERNAME:=admin}"
 : "${MIOS_IDENTITY_EMAIL:=mios@localhost}"
-: "${MIOS_IDENTITY_FULLNAME:=MiOS Operator}"
+: "${MIOS_IDENTITY_FULLNAME:=User}"
 : "${MIOS_IDENTITY_IPA_DOMAIN:=mios.internal}"
 : "${MIOS_IDENTITY_IPA_ENABLED:=false}"
 : "${MIOS_IDENTITY_IPA_ENROLL_PRINCIPAL:=admin}"
@@ -4318,22 +4309,22 @@ _mios_input MIOS_ROUTING_LAUNCH_TARGET_TRAIL_PHRASES MIOS_LAUNCH_TARGET_TRAIL_PH
 : "${MIOS_LEGIBILITY_ARCHIVE_REF:=legacy}"
 : "${MIOS_LEGIBILITY_ARCHIVE_SINCE:=33ef72f3d2ebaf3c6660faa596db6c625cddb2a7}"
 : "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_AGENT_PIPE_GLOBS:=usr/lib/mios/agent-pipe/*}"
-: "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_AGENT_PIPE_MAX_FILES:=419}"
+: "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_AGENT_PIPE_MAX_FILES:=453}"
 : "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_AGENT_PIPE_TARGET_FILES:=40}"
 : "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_ARCHIVE_GLOBS:=.archive/**}"
 : "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_ARCHIVE_MAX_FILES:=5}"
 : "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_ARCHIVE_TARGET_FILES:=5}"
 : "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_AUTOMATION_GLOBS:=automation/*,Justfile,Containerfile*}"
-: "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_AUTOMATION_MAX_FILES:=163}"
+: "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_AUTOMATION_MAX_FILES:=166}"
 : "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_AUTOMATION_TARGET_FILES:=15}"
 : "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_DATA_GLOBS:=usr/*}"
-: "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_DATA_MAX_FILES:=672}"
+: "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_DATA_MAX_FILES:=713}"
 : "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_DATA_TARGET_FILES:=60}"
 : "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_DEPENDENCY_GLOBS:=usr/share/mios/vendored/*,*Cargo.lock}"
 : "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_DEPENDENCY_MAX_FILES:=8}"
 : "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_DEPENDENCY_TARGET_FILES:=5}"
 : "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_DOCS_GLOBS:=usr/share/doc/*,docs/*,.research/*,.devloop/*,*.md}"
-: "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_DOCS_MAX_FILES:=675}"
+: "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_DOCS_MAX_FILES:=681}"
 : "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_DOCS_TARGET_FILES:=40}"
 : "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_ETC_GLOBS:=etc/*}"
 : "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_ETC_MAX_FILES:=86}"
@@ -4345,29 +4336,29 @@ _mios_input MIOS_ROUTING_LAUNCH_TARGET_TRAIL_PHRASES MIOS_LAUNCH_TARGET_TRAIL_PH
 : "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_MISC_MAX_FILES:=33}"
 : "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_MISC_TARGET_FILES:=20}"
 : "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_MODULES_GLOBS:=usr/libexec/*,usr/bin/*}"
-: "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_MODULES_MAX_FILES:=581}"
+: "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_MODULES_MAX_FILES:=597}"
 : "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_MODULES_TARGET_FILES:=45}"
 : "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_PROJECTIONS_GLOBS:=usr/share/man/*,usr/share/containers/systemd/*,usr/share/applications/*.desktop,usr/share/mios/dropins/*,usr/lib/systemd/system/*,usr/lib/systemd/user/*,usr/lib/tmpfiles.d/*,usr/lib/sysusers.d/*,usr/lib/sysctl.d/*,usr/lib/modprobe.d/*,usr/share/mios/ai/v1/*,usr/share/mios/reference/*,ADR.md,ROADMAP.md,TASKS.md,ARTIFACT-PROMPT.md,automation/manifest.json,usr/share/mios/pipe-boundaries.manifest.json}"
-: "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_PROJECTIONS_MAX_FILES:=392}"
+: "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_PROJECTIONS_MAX_FILES:=458}"
 : "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_PROJECTIONS_TARGET_FILES:=5}"
 : "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_RUST_GLOBS:=src/*,tools/native/*,rust-toolchain.toml}"
-: "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_RUST_MAX_FILES:=405}"
+: "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_RUST_MAX_FILES:=446}"
 : "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_RUST_TARGET_FILES:=60}"
 : "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_TESTS_GLOBS:=tests/*}"
-: "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_TESTS_MAX_FILES:=564}"
+: "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_TESTS_MAX_FILES:=627}"
 : "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_TESTS_TARGET_FILES:=40}"
 : "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_TOOLS_GLOBS:=tools/*,installation/*}"
-: "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_TOOLS_MAX_FILES:=102}"
+: "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_TOOLS_MAX_FILES:=106}"
 : "${MIOS_LEGIBILITY_FILE_BUDGET_DOMAINS_TOOLS_TARGET_FILES:=30}"
 : "${MIOS_LEGIBILITY_FILE_BUDGET_ORDER:=dependency,projections,agent_pipe,modules,harness,docs,tests,rust,automation,etc,data,tools,archive,misc}"
 : "${MIOS_LEGIBILITY_FILE_BUDGET_TARGET_BOOTSTRAP_FILES:=500}"
 : "${MIOS_LEGIBILITY_FILE_BUDGET_TARGET_TRACKED_FILES:=500}"
 [ -n "${MIOS_LEGIBILITY_MAX_AUTOMATION_PHASES+x}" ] || MIOS_LEGIBILITY_MAX_AUTOMATION_PHASES="${MIOS_BUILD_RATCHET_MAX_PHASE_SCRIPTS:-}"
 : "${MIOS_LEGIBILITY_MAX_BOOTSTRAP_FILES:=224}"
-: "${MIOS_LEGIBILITY_MAX_LIBEXEC_VERBS:=332}"
-: "${MIOS_LEGIBILITY_MAX_PS_LINES:=33043}"
-: "${MIOS_LEGIBILITY_MAX_SHELL_LINES:=62131}"
-: "${MIOS_LEGIBILITY_MAX_TOOLING_PYTHON_LINES:=103348}"
+: "${MIOS_LEGIBILITY_MAX_LIBEXEC_VERBS:=339}"
+: "${MIOS_LEGIBILITY_MAX_PS_LINES:=36197}"
+: "${MIOS_LEGIBILITY_MAX_SHELL_LINES:=65668}"
+: "${MIOS_LEGIBILITY_MAX_TOOLING_PYTHON_LINES:=103888}"
 : "${MIOS_LEGIBILITY_MAX_TRACKED_FILES:=4583}"
 : "${MIOS_LEGIBILITY_MAX_TRACKED_MB:=449}"
 : "${MIOS_LEGIBILITY_PYTHON_AI_PLANE_PREFIXES:=usr/lib/mios/agent-pipe/,usr/lib/mios/agents/}"
@@ -4620,8 +4611,10 @@ _mios_input MIOS_ROUTING_LOCATION_SENSITIVE_PHRASES MIOS_LOCATION_SENSITIVE_PHRA
 : "${MIOS_LOGGING_PIPELINE_BATCH_SIZE:=50}"
 : "${MIOS_LOGGING_PIPELINE_EMBEDDING_DIM:=768}"
 : "${MIOS_LOGGING_PIPELINE_ENABLE:=true}"
+: "${MIOS_LOGGING_PIPELINE_EXCLUDE_UNITS:=mios-log-streamer.service}"
 : "${MIOS_LOGGING_PIPELINE_FLUSH_INTERVAL_S:=5}"
 : "${MIOS_LOGGING_PIPELINE_MIN_PRIORITY:=3}"
+[ -n "${MIOS_LOGGING_PIPELINE_NOT_ERROR_PATTERNS+x}" ] || MIOS_LOGGING_PIPELINE_NOT_ERROR_PATTERNS='\bLOG:  connection (received|authenticated|authorized),\blevel=(debug|info|trace)\b,"(GET|HEAD|POST) [^"]*" [23]\d\d '
 : "${MIOS_LOGGING_PIPELINE_STREAMER_SERVICE:=mios-log-streamer.service}"
 : "${MIOS_LOGGING_PIPELINE_TARGET_TABLE:=system_logs}"
 _mios_input MIOS_PORTS_LOGIN_DB_API MIOS_PORT_LOGIN_DB_API MIOS_LOGIN_DB_API_PORT || { return 1 2>/dev/null || exit 1; }
@@ -5820,7 +5813,7 @@ _mios_input MIOS_ROUTING_PREFILTER_CONVERSATIONAL_BYPASS_MODE MIOS_PREFILTER_CON
 : "${MIOS_PREFLIGHT_REQUIRE_ADMIN:=true}"
 : "${MIOS_PREFLIGHT_REQUIRE_VIRT:=true}"
 : "${MIOS_PROFILES_CORE_FLOOR:=true}"
-: "${MIOS_PROFILES_CORE_PACKAGE_SECTIONS:=repos,base,containers,build-toolchain,self-build,utils,ai,critical}"
+: "${MIOS_PROFILES_CORE_PACKAGE_SECTIONS:=repos,base,containers,build-toolchain,self-build,tmux-desktop-build,utils,ai,critical}"
 : "${MIOS_PROFILES_CORE_PHASES:=system-files-overlay,materialize-build-ctx,repos,locale-theme,user,hostname,subuid-alloc,generate-quadlets,render-quadlets,render-ports,services,mios-dropin-fanout,tools,finalize,cleanup,ssot-lint,drift-checks,postcheck}"
 : "${MIOS_PROFILES_CORE_SUMMARY:=the smallest MiOS that is still MiOS: SSOT, miosd, agent-pipe, the datastore, the verbs}"
 : "${MIOS_PROFILES_CORE_TARGETS:=cloud}"
@@ -7373,7 +7366,7 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 [ -n "${MIOS_URLS_BOOTSTRAP_REPO+x}" ] || MIOS_URLS_BOOTSTRAP_REPO="${MIOS_BOOTSTRAP_REPO_URL:-}"
 : "${MIOS_URLS_NON_ADDRESSABLE:=adguard_dns,adguard_ui,agent_pipe,agent_share,arbiter,ceph_dashboard,mcp_gateway,cockpit_internal,crawl4ai,crawl4ai_internal,field_live_chat,firecrawl_internal,hermes,llm_heavy,llm_light,llm_distributed,login_db,login_db_api,login_db_vote,login_db_vote_peer,node,pgvector,pgvector_internal,chrome_cdp_worker,cockpit_link,cpu_node,daemon_agent,devpod_agent,igpu,win_llm_light,firecrawl,forge_ssh,guacamole_web,guacd,open_webui_app,open_webui_tailnet,headscale,hermes_dashboard,llm_igpu,rpc_igpu,k3s_api,mcp,model_router,opencode_gateway,oscontrol,otelcol_otlp,piper,portal_tailnet,pxe_hub_api,radosgw,rdp,rdp_gnome,redis,registry,registry_internal,windows_rdp,ssh_wsl,ssh,ssh_ca,tailnet_https,ttyd_bash,ttyd_powershell,whisper,open_terminal,sunshine_https,sunshine,sunshine_web,sunshine_video,sunshine_control,sunshine_audio,sunshine_rtsp,steam_stream_udp,steam_remote_play,steam_stream_tcp,vnc}"
 [ -n "${MIOS_USER+x}" ] || MIOS_USER="${MIOS_IDENTITY_USERNAME:-}"
-: "${MIOS_USER_FULLNAME:=MiOS Operator}"
+: "${MIOS_USER_FULLNAME:=User}"
 [ -n "${MIOS_USER_GROUPS+x}" ] || MIOS_USER_GROUPS="${MIOS_IDENTITY_GROUPS:-}"
 [ -n "${MIOS_USER_SHELL+x}" ] || MIOS_USER_SHELL="${MIOS_IDENTITY_SHELL:-}"
 : "${MIOS_USER_UNITS_MIOS_APPMENU_SERVICE_INSTALL_WANTEDBY:=mios-desktop.target}"
@@ -7434,6 +7427,8 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 # group + the uinput uaccess udev rule; the default `portal` backend on
 # GNOME/KDE needs neither. Off-switch: `systemctl --user disable --now
 # mios-computer-use-server` or set [computer_use].bind_address = "".'
+: "${MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_COMMENT_DEGRADE_OPEN:=# Degrade open: a profile without python3 (core) skips mios-computer-use-server.service, not 203/EXEC.}"
+: "${MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_CONDITIONFILEISEXECUTABLE:=/usr/lib/mios/agents/.venv/bin/python3}"
 : "${MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_CONDITIONUSER:=!@system}"
 [ -n "${MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_DESCRIPTION+x}" ] || MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_DESCRIPTION=''"'"'MiOS'"'"' computer-use server (dual MCP + A2A + executor for this desktop)'
 : "${MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_DOCUMENTATION:=file:///usr/libexec/mios/mios-computer-use-server}"
@@ -7873,6 +7868,8 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 # at user-bus startup. After this, every dbus-activated service that
 # d-bus launches (including the portal frontends + backends) sees the
 # WSLg env.'
+: "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_COMMENT_DEGRADE_OPEN:=# Degrade open: a profile without dbus-update-activation-environment (core) skips mios-wsl-env-import.service, not 203/EXEC.}"
+: "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_CONDITIONFILEISEXECUTABLE:=/usr/bin/dbus-update-activation-environment}"
 : "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_CONDITIONPATHISDIRECTORY:=/mnt/wslg}"
 : "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_DEFAULTDEPENDENCIES:=no}"
 [ -n "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_DESCRIPTION+x}" ] || MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_DESCRIPTION=''"'"'MiOS'"'"': import WSLg env into systemd user-bus + dbus activation'
@@ -7950,6 +7947,7 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 : "${MIOS_USER_UNITS_MIOS_WSL_THEME_BRIDGE_SERVICE_UNIT_DOCUMENTATION:=https://github.com/mios-dev/MiOS}"
 : "${MIOS_USER_UNITS_ORG_GNOME_SHELL__SERVICE_D_20_MIOS_REMOTE_LOGIN_CONF_SERVICE_ENVIRONMENTFILE:=-/run/mios/rdp/gnome-session.env}"
 [ -n "${MIOS_USER_UNITS_ORG_GNOME_SHELL__SERVICE_D_20_MIOS_REMOTE_LOGIN_CONF_SERVICE_EXECSTART+x}" ] || MIOS_USER_UNITS_ORG_GNOME_SHELL__SERVICE_D_20_MIOS_REMOTE_LOGIN_CONF_SERVICE_EXECSTART=',/usr/bin/gnome-shell --mode=%i $GNOME_SHELL_ARGS'
+: "${MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_CONF_SERVICE_EXECSTARTPRE:=-/usr/bin/miosd shaderglass portal-config --write}"
 : "${MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_CONF_SERVICE_RESTART:=on-failure}"
 : "${MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_CONF_SERVICE_RESTARTSEC:=2s}"
 : "${MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_CONF_UNIT_PARTOF:=mios-desktop.target}"
@@ -8849,16 +8847,16 @@ _mios_input MIOS_VERSIONS_FORGEJO MIOS_VERSION_FORGEJO || { return 1 2>/dev/null
 : "${MIOS_WINDOWS_XBOX_USERS_ADMIN_DISPLAY_NAME_REF:=identity.admin_fullname}"
 : "${MIOS_WINDOWS_XBOX_USERS_ADMIN_GROUPS:=Administrators,Remote Desktop Users}"
 : "${MIOS_WINDOWS_XBOX_USERS_ADMIN_NAME_REF:=identity.admin_username}"
-: "${MIOS_WINDOWS_XBOX_USERS_ADMIN_PASSWORD_REF:=identity.admin_password}"
+: "${MIOS_WINDOWS_XBOX_USERS_ADMIN_PASSWORD_REF:=@one_off}"
 : "${MIOS_WINDOWS_XBOX_USERS_BUILTIN_ADMINISTRATOR_DISABLE_AT:=finalize}"
-: "${MIOS_WINDOWS_XBOX_USERS_BUILTIN_ADMINISTRATOR_PASSWORD_REF:=identity.admin_password}"
+: "${MIOS_WINDOWS_XBOX_USERS_BUILTIN_ADMINISTRATOR_PASSWORD_REF:=@one_off}"
 : "${MIOS_WINDOWS_XBOX_USERS_COMPUTER_NAME_REF:=identity.hostname}"
 : "${MIOS_WINDOWS_XBOX_USERS_DESKTOP_AUTOLOGON:=true}"
 : "${MIOS_WINDOWS_XBOX_USERS_DESKTOP_AUTOLOGON_PERSISTENT:=true}"
 : "${MIOS_WINDOWS_XBOX_USERS_DESKTOP_DISPLAY_NAME_REF:=identity.fullname}"
 : "${MIOS_WINDOWS_XBOX_USERS_DESKTOP_GROUPS:=Users,Remote Desktop Users}"
 : "${MIOS_WINDOWS_XBOX_USERS_DESKTOP_NAME_REF:=identity.username}"
-: "${MIOS_WINDOWS_XBOX_USERS_DESKTOP_PASSWORD_REF:=identity.default_password}"
+: "${MIOS_WINDOWS_XBOX_USERS_DESKTOP_PASSWORD_REF:=@one_off}"
 : "${MIOS_WINDOWS_XBOX_USERS_SERVICE_ACCOUNT_REF:=autounattend.service.svc_user}"
 : "${MIOS_WINDOWS_XBOX_VM_DISK_ALLOCATION:=thin}"
 : "${MIOS_WINDOWS_XBOX_VM_DISK_FORMAT:=qcow2}"

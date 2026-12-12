@@ -111,25 +111,56 @@ def _tool_embedding(name: str):
     v = _VERB_EMBEDDINGS.get(name)
     return v if v is not None else _MCP_EMBEDDINGS.get(name)
 
+def _mcp_embed_text(info: dict) -> str:
+    tool = str(info.get("tool") or "")
+    ns = str(info.get("namespace") or "")
+    facing = tool if (ns and tool.startswith(ns)) else (ns + tool)
+    txt = f"{facing}: {info.get('description') or ''}".strip()
+    ex = [str(e).strip() for e in (info.get("examples") or []) if str(e).strip()]
+    if ex:
+        txt += "\nExample requests: " + " | ".join(ex)
+    return txt
+
+_MCP_EMBED_CACHE: dict[str, list[float]] = {}   # sha256(text) -> vector, persisted
+_MCP_EMBED_CACHE_LOADED = False
+
 async def _mcp_embed_new_tools() -> None:
     """Embed every registered MCP tool not yet in _MCP_EMBEDDINGS (best-effort, off the
     hot path -- called at the end of a server probe). Degrade-open: an embed outage just
-    leaves the tool on its name-keyword priority fallback, never breaks the surface."""
+    leaves the tool on its name-keyword priority fallback, never breaks the surface.
+
+    Vectors are cached on disk by the hash of the tool's text, so a restart or a
+    re-probe reuses them; a failed embed arms the shared cooldown and stops the
+    pass, so a slow lane is not hammered again on every probe."""
+    global _MCP_EMBED_CACHE_LOADED
     try:
+        if not _MCP_EMBED_CACHE_LOADED:
+            cached = _load_persisted_embeddings(_MCP_EMBED_PERSIST)
+            if isinstance(cached, dict):
+                for h, vec in cached.items():
+                    if isinstance(vec, list) and vec:
+                        _MCP_EMBED_CACHE[h] = [float(x) for x in vec]
+            _MCP_EMBED_CACHE_LOADED = True
         async with (_MCP_CLIENT_LOCK or contextlib.nullcontext()):
             items = [(k, dict(v)) for k, v in _MCP_CLIENT_TOOLS.items()
                      if k not in _MCP_EMBEDDINGS]
+        added = 0
         for k, info in items:
-            tool = str(info.get("tool") or "")
-            ns = str(info.get("namespace") or "")
-            facing = tool if (ns and tool.startswith(ns)) else (ns + tool)
-            txt = f"{facing}: {info.get('description') or ''}".strip()
-            ex = [str(e).strip() for e in (info.get("examples") or []) if str(e).strip()]
-            if ex:
-                txt += "\nExample requests: " + " | ".join(ex)
-            vec = await _embed_one(txt, prefix="search_document: ")
-            if vec:
-                _MCP_EMBEDDINGS[k] = vec
+            txt = _mcp_embed_text(info)
+            h = hashlib.sha256(txt.encode("utf-8")).hexdigest()
+            vec = _MCP_EMBED_CACHE.get(h)
+            if vec is None:
+                if _embed_in_cooldown():
+                    break
+                vec = await _embed_one(txt, prefix="search_document: ", background=True)
+                if not vec:
+                    _embed_note_failure()
+                    break
+                _MCP_EMBED_CACHE[h] = vec
+                added += 1
+            _MCP_EMBEDDINGS[k] = vec
+        if added:
+            _save_persisted_embeddings(_MCP_EMBED_PERSIST, _MCP_EMBED_CACHE)
     except Exception:  # noqa: BLE001
         pass
 
@@ -233,6 +264,10 @@ _APP_EMBED_PERSIST = os.environ.get(
     "MIOS_APP_EMBED_PERSIST",
     "/var/lib/mios/agent-env/apps-embeddings.json",
 )
+_MCP_EMBED_PERSIST = os.environ.get(
+    "MIOS_MCP_EMBED_PERSIST",
+    "/var/lib/mios/agent-env/mcp-embeddings.json",
+)
 _VERB_EMBED_PERSIST = os.environ.get(
     "MIOS_VERB_EMBED_PERSIST",
     "/var/lib/mios/agent-env/verb-embeddings.json",
@@ -315,7 +350,7 @@ async def _refresh_app_inventory(force: bool = False) -> None:
             if _embed_in_cooldown():
                 continue
             blob = f"{rec.get('name','')}: {rec.get('description','')}".strip()
-            vec = await _embed_one(blob, prefix="search_document: ")
+            vec = await _embed_one(blob, prefix="search_document: ", background=True)
             if not vec:
                 _embed_note_failure()
                 continue

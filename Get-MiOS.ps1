@@ -269,6 +269,16 @@ function Get-MiosWindowsInstallRoot {
     return Join-Path $LocalAppData 'MiOS'
 }
 
+# The canonical mios-bootstrap checkout: the -RepoDir default and the -Action fetch target.
+# Defined beside the install root because the -Action router runs before the main body.
+function Get-MiosWindowsBootstrapRoot {
+    param([bool]$Elevated = (Test-MiosElevated),
+          [string]$LocalAppData = ([Environment]::GetFolderPath('LocalApplicationData')),
+          [string]$SystemDrive = $env:SystemDrive)
+    if ($Elevated) { return Join-Path $SystemDrive 'mios-bootstrap' }
+    return Join-Path (Get-MiosWindowsInstallRoot -Elevated $false -LocalAppData $LocalAppData -SystemDrive $SystemDrive) 'repo\mios-bootstrap'
+}
+
 # The installed Windows layout, the one source for every native-bin default and both PowerShell profile redirectors.
 # build-mios.ps1 carries the same function; tests/test_install_native_layout.ps1 holds the two to one answer.
 # Unelevated: %LOCALAPPDATA%\MiOS, User scope. Elevated: %SystemDrive%\MiOS, Machine scope. MIOS_NATIVE_BIN overrides
@@ -307,17 +317,31 @@ function Start-MiosBuildMonitor {
 
 function Ensure-MiosBootstrapRepo {
     param(
-        [string]$TargetDir = 'C:\mios-bootstrap',
-        [string]$RepoUrl = 'https://github.com/mios-dev/mios-bootstrap.git',
-        [string]$ZipUrl = 'https://codeload.github.com/mios-dev/mios-bootstrap/zip/refs/heads/main',
+        [string]$TargetDir = '',
+        [string]$CloneUrl = '',
+        [string]$ZipUrl = '',
         [string]$SentinelFile = 'field\autounattend\Build-MiOSXboxISO.ps1'
     )
-    if (Get-Command Get-MiosTomlValue -ErrorAction SilentlyContinue) {
-        # The clone URL is declared once, as written, in [bootstrap].bootstrap_repo
-        # ([urls].bootstrap_repo only names it with a ${...} reference this lexical
-        # reader does not resolve). It is a URL, never the checkout directory.
-        $cfgRepo = Get-MiosTomlValue -Section 'bootstrap' -Key 'bootstrap_repo' -Default $RepoUrl
-        if ($cfgRepo -and $cfgRepo -notmatch '\$\{') { $RepoUrl = $cfgRepo }
+    # Clone URL: [bootstrap].bootstrap_repo, declared there as written ([urls].bootstrap_repo only
+    # names it with a ${...} reference this lexical reader does not resolve), with the script's
+    # -RepoUrl as the fallback. Checkout directory: the script's -RepoDir, else the
+    # canonical Get-MiosWindowsBootstrapRoot. The URL and the directory are separate values:
+    # a URL must never become the `git clone` target.
+    if (-not $CloneUrl) {
+        $CloneUrl = [string]$RepoUrl
+        if (Get-Command Get-MiosTomlValue -ErrorAction SilentlyContinue) {
+            $cfgRepo = [string](Get-MiosTomlValue -Section 'bootstrap' -Key 'bootstrap_repo' -Default $CloneUrl)
+            if ($cfgRepo -and $cfgRepo -notmatch '\$\{') { $CloneUrl = $cfgRepo }
+        }
+    }
+    if (-not $TargetDir) { $TargetDir = [string]$RepoDir }
+    if (-not $TargetDir) { $TargetDir = Get-MiosWindowsBootstrapRoot }
+    if ($TargetDir -match '^[A-Za-z][A-Za-z0-9+.-]*://') {
+        throw "mios-bootstrap checkout directory must be a filesystem path, not a URL: $TargetDir"
+    }
+    # The archive fallback is derived from the same clone URL and the script's -Branch.
+    if (-not $ZipUrl -and $Branch -and $CloneUrl -match '^https://github\.com/(?<slug>[^/]+/[^/]+?)(?:\.git)?/?$') {
+        $ZipUrl = 'https://codeload.github.com/' + $Matches['slug'] + '/zip/refs/heads/' + [string]$Branch
     }
 
     $sentinelPath = Join-Path $TargetDir $SentinelFile
@@ -326,10 +350,10 @@ function Ensure-MiosBootstrapRepo {
     Write-Host "  [*] mios-bootstrap repo missing -- fetching to $TargetDir ..." -ForegroundColor Cyan
 
     if (Get-Command git -ErrorAction SilentlyContinue) {
-        try { & git clone --depth 1 $RepoUrl $TargetDir 2>&1 | Out-Null } catch {}
+        try { & git clone --depth 1 $CloneUrl $TargetDir 2>&1 | Out-Null } catch {}
     }
 
-    if (-not (Test-Path $sentinelPath)) {
+    if ($ZipUrl -and -not (Test-Path $sentinelPath)) {
         $zip = Join-Path $env:TEMP 'mios-bootstrap.zip'
         $tmp = Join-Path $env:TEMP ('mios-bs-' + [System.Guid]::NewGuid().ToString('N').Substring(0,8))
         try {
@@ -2457,14 +2481,6 @@ function Assert-MiosOriginContext {
     Assert-MiosNoReparsePath $Context.ConfigPath
 }
 
-function Get-MiosWindowsBootstrapRoot {
-    param([bool]$Elevated = (Test-MiosElevated),
-          [string]$LocalAppData = ([Environment]::GetFolderPath('LocalApplicationData')),
-          [string]$SystemDrive = $env:SystemDrive)
-    if ($Elevated) { return Join-Path $SystemDrive 'mios-bootstrap' }
-    return Join-Path (Get-MiosWindowsInstallRoot -Elevated $false -LocalAppData $LocalAppData -SystemDrive $SystemDrive) 'repo\mios-bootstrap'
-}
-
 function Initialize-MiosPipePeerApi {
     if (-not ('MiosBootstrapPipePeer' -as [type])) {
         Add-Type -TypeDefinition @'
@@ -2558,7 +2574,7 @@ function Get-MiosMachineWorkerScript {
         'Update-MiosBoundaryInheritance', 'Get-MiosNamedStreams', 'Get-MiosNewReaders', 'Initialize-MiosBoundaryBackupDirectory',
         'Assert-MiosPrivateBackupLeaf', 'Save-MiosTomlBackup', 'Save-MiosBoundaryBackup', 'Invoke-MiosMachineBoundaryRecovery',
         'Write-Info', 'Write-Good', 'Write-Err', 'Initialize-DataDisk',
-        'Test-MiosElevated', 'Get-MiosFeatureState', 'Get-MiosDismEnableOutcome', 'Enable-MiOSWindowsFeatures',
+        'Test-MiosElevated', 'Get-MiosFeatureState', 'Get-MiosDismEnableOutcome', 'Update-MiosWslPackage', 'Enable-MiOSWindowsFeatures',
         'Get-MiosTomlTableArray', 'ConvertTo-MiosWindowsPath', 'Test-MiosDefenderExclusionRefused', 'Get-MiosDefenderExclusionPlan',
         'Add-MiosDefenderExclusions', 'Test-MiosWslVmCreator', 'Register-MiosWslVmCreator', 'Set-MiosWslFirewallPolicy',
         'Get-MiosTomlStringArray', 'Get-MiosWslServicePortPlan', 'ConvertTo-MiosNetworkPrefix', 'Resolve-MiosWslRemoteScope',
@@ -5226,6 +5242,29 @@ function Get-MiosDismEnableOutcome([int]$ExitCode) {
     switch ($ExitCode) { 0 { return 'enabled' } 3010 { return 'restart' } default { return 'unavailable' } }
 }
 
+function Update-MiosWslPackage {
+    # Stable channel unless [bootstrap.prereqs].wsl_pre_release opts into the preview channel.
+    $preRelease = [bool](Get-MiosTomlValue -Section 'bootstrap.prereqs' -Key 'wsl_pre_release' -Default $false)
+    $updateArgs = @('--update')
+    if ($preRelease) { $updateArgs += '--pre-release' }
+    $channel = if ($preRelease) { 'preview' } else { 'stable' }
+    try {
+        Write-Host "  [*] Running 'wsl $($updateArgs -join ' ')' ($channel channel)..." -ForegroundColor Cyan
+        & wsl.exe @updateArgs 2>&1 | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
+        Write-Host "  [+] WSL: $channel channel updated" -ForegroundColor Green
+        # Surface what we actually got
+        try {
+            $verOut = (& wsl.exe --version 2>&1) -join "`n"
+            Write-Host "  [.] wsl --version:" -ForegroundColor DarkGray
+            $verOut -split "`n" | ForEach-Object { Write-Host "      $_" -ForegroundColor DarkGray }
+        } catch {}
+    } catch {
+        Write-Host "  [!] wsl $($updateArgs -join ' '): $($_.Exception.Message)" -ForegroundColor Yellow
+        # An older wsl.exe may not know --pre-release; fall back to the stable channel.
+        if ($preRelease) { try { & wsl.exe --update 2>&1 | Out-Null } catch {} }
+    }
+}
+
 function Enable-MiOSWindowsFeatures {
     # Status: ready | pending (restart first) | error | deferred. Only 'ready' may reach the WSL firewall policy and MiOS-DEV.
     if (-not (Test-MiosElevated)) {
@@ -5312,22 +5351,7 @@ function Enable-MiOSWindowsFeatures {
     }
 
     if (Get-Command wsl.exe -ErrorAction SilentlyContinue) {
-        try {
-            Write-Host "  [*] Running 'wsl --update --pre-release' (preview channel)..." -ForegroundColor Cyan
-            & wsl.exe --update --pre-release 2>&1 | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
-            Write-Host "  [+] WSL: preview channel updated" -ForegroundColor Green
-            # Surface what we actually got
-            try {
-                $verOut = (& wsl.exe --version 2>&1) -join "`n"
-                Write-Host "  [.] wsl --version:" -ForegroundColor DarkGray
-                $verOut -split "`n" | ForEach-Object { Write-Host "      $_" -ForegroundColor DarkGray }
-            } catch {}
-        } catch {
-            Write-Host "  [!] wsl --update --pre-release: $($_.Exception.Message)" -ForegroundColor Yellow
-            # Fallback: try without --pre-release in case the flag isn't
-            # supported by the very-old WSL kernel installed.
-            try { & wsl.exe --update 2>&1 | Out-Null } catch {}
-        }
+        Update-MiosWslPackage
     } else {
         Write-Host "  [-] wsl.exe still not on PATH after install attempts -- next-session reboot may surface it." -ForegroundColor DarkGray
         $rebootPending = $true

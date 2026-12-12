@@ -17,6 +17,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -64,6 +65,9 @@ DEFAULT_EMBED_MODEL = str((_SSOT.get("ai") or {}).get("embed_model") or "nomic-e
 DEFAULT_EMBED_DIM = int(_PIPE.get("embedding_dim", 768))
 DEFAULT_TARGET_TABLE = str(_PIPE.get("target_table", "system_logs"))
 DEFAULT_CURSOR_PATH = "/var/lib/mios/log-streamer/cursor.state"
+DEFAULT_NOT_ERROR_PATTERNS = tuple(re.compile(str(p)) for p in (_PIPE.get("not_error_patterns") or ()))
+DEFAULT_EXCLUDE_UNITS = frozenset(str(u) for u in (_PIPE.get("exclude_units")
+                                                   or [_PIPE.get("streamer_service", "mios-log-streamer.service")]))
 
 
 def generate_deterministic_embedding(text: str, dim: int = DEFAULT_EMBED_DIM) -> List[float]:
@@ -183,6 +187,16 @@ def parse_journal_record(raw_record: Dict[str, Any], max_priority: int = DEFAULT
     )
     if isinstance(unit, list):
         unit = "".join(chr(c) for c in unit if 32 <= c <= 126)
+
+    # The streamer's own errors (an embed or DB failure) would otherwise be
+    # embedded and stored by the same failing path, feeding on themselves.
+    if str(unit) in DEFAULT_EXCLUDE_UNITS:
+        return None
+    # Programs that log everything to stderr get every line filed at error
+    # level (PostgreSQL's audit "LOG:  connection authenticated", debug trace
+    # spans, HTTP access lines). Those are not errors: don't store them as such.
+    if any(rx.search(msg) for rx in DEFAULT_NOT_ERROR_PATTERNS):
+        return None
 
     # 4. Extract Timestamp
     ts_usec = raw_record.get("__REALTIME_TIMESTAMP")
@@ -401,8 +415,11 @@ def process_log_batch(
     if not batch:
         return True
 
-    # 1. Prepare text payloads for vectorization (unit + message)
-    texts_to_embed = [f"[{r['unit']}] {r['message']}" for r in batch]
+    # 1. Prepare text payloads for vectorization (unit + message). Error floods
+    # repeat the same line many times, so each distinct text is embedded once
+    # and its vector shared by every row that carries it (the rows all stay).
+    texts = [f"[{r['unit']}] {r['message']}" for r in batch]
+    texts_to_embed = list(dict.fromkeys(texts))
 
     # 2. Generate embeddings
     remote = None
@@ -411,16 +428,17 @@ def process_log_batch(
         if remote is not None and len(remote) != len(texts_to_embed):
             remote = None
     if remote is not None:
-        embeddings, emb_version = remote, model
+        vectors, emb_version = remote, model
     else:
         # A hash-derived placeholder is not an embedding. Leaving emb_version
         # NULL is what marks the row for repair rather than silently shipping a
         # vector that looks real to every consumer of the HNSW index.
-        embeddings = [generate_deterministic_embedding(t) for t in texts_to_embed]
+        vectors = [generate_deterministic_embedding(t) for t in texts_to_embed]
         emb_version = None
+    by_text = dict(zip(texts_to_embed, vectors))
 
-    for i, emb in enumerate(embeddings):
-        batch[i]["emb"] = emb
+    for i, text in enumerate(texts):
+        batch[i]["emb"] = by_text[text]
         batch[i]["emb_version"] = emb_version
 
     # 3. Insert into database

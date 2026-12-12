@@ -187,7 +187,20 @@ output.write_text("[desktop.portal.builder]\n" + "".join(f"{k} = {json.dumps(v)}
 PY
     # Existing containers belong to their owners: a name collision fails instead
     # of stopping an unrelated build.
+    # The builder is privileged (nested podman), so /proc/sys, /sys and
+    # binfmt_misc are the HOST's. Units that write kernel-global state are
+    # masked here: on a WSL host systemd-binfmt resets binfmt_misc and wipes
+    # WSLInterop (Windows interop dies), and its stop removes the host's qemu
+    # entries; sysctl, udev and modules-load would retune the host the same way.
+    host_masks=()
+    for u in systemd-binfmt.service proc-sys-fs-binfmt_misc.automount proc-sys-fs-binfmt_misc.mount \
+        systemd-sysctl.service systemd-modules-load.service systemd-udevd.service \
+        systemd-udevd-control.socket systemd-udevd-kernel.socket systemd-udev-trigger.service \
+        systemd-udev-settle.service systemd-hwdb-update.service; do
+        host_masks+=(-v "/dev/null:/etc/systemd/system/$u:ro")
+    done
     sudo podman run --detach --name podman-MiOS-DEV --privileged --user 0:0 \
+        "${host_masks[@]}" \
         --cgroupns private --systemd always --memory "$PB_SCOPE_MEM" \
         --memory-swap "$PB_SCOPE_MEM" --cpus "$PB_CPUS" \
         -v "$root:$workspace:rw" -v "$state:/var/lib/mios-build:rw" \
@@ -206,14 +219,10 @@ PY
         -e XDG_RUNTIME_DIR=/run/mios-portal-build \
         podman-MiOS-DEV bash --noprofile --norc -c '
             set -euo pipefail
-            # podman exec starts this shell in the container root cgroup, and
-            # cgroup v2 delegates no controller below a cgroup holding
-            # processes: from a leaf, systemd can give the scope memory.max.
-            if [[ "$(sed -n s/^0:://p /proc/self/cgroup)" == / ]]; then
-                { mkdir -p /sys/fs/cgroup/mios-ci-exec && echo $$ >/sys/fs/cgroup/mios-ci-exec/cgroup.procs \
-                    && echo "+memory +pids" >/sys/fs/cgroup/cgroup.subtree_control; } \
-                    || echo "portal-cgroup: could not delegate from a leaf cgroup" >&2
-            fi
+            # No cgroup writes from here: the container --memory cap above is
+            # the build cap (MIOS_PORTAL_BUILD_SCOPED=1 skips the inner scope),
+            # and moving this shell or writing cgroup.subtree_control froze a
+            # host logind (Dec 12) under a privileged builder.
             mkdir -p /run/systemd/system
             for u in systemd-tmpfiles-setup.service systemd-tmpfiles-clean.service systemd-tmpfiles-clean.timer; do
                 ln -sf /dev/null "/run/systemd/system/$u"

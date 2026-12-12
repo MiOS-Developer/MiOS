@@ -1033,6 +1033,12 @@
         "text"
       ]
     },
+    "usr/lib/mios/agent-pipe/mios_pipe/routing/embedgate.py": {
+      "configure_kwargs": [],
+      "public_symbols": [
+        "chat_active"
+      ]
+    },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/fanout.py": {
       "configure_kwargs": [
         "admit_enable",

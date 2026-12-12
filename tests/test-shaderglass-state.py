@@ -156,6 +156,17 @@ class Source(unittest.TestCase):
                      "desktop.shaderglass.wine.driver", "desktop.shaderglass.launch.cycle_shortcut")
         self.assertEqual(set(fields(*keys, "desktop.shaderglass.no_such_setting")), set(keys))
 
+    def test_winecap_reports_a_completed_selection_to_the_supervisor(self) -> None:
+        # Live b550 2026-12-12: the stock picker answered, no token came back, and miosd closed a streaming pane at
+        # request_ttl. WineCap now writes the selection file once Start answers; miosd retires the request on it.
+        text = PATCH.read_text(encoding="utf-8")
+        self.assertIn('getenv("MIOS_WINECAP_SELECTED_FILE")', text)
+        start = text.index("on_start_response_received_cb")
+        self.assertLess(start, text.index("+\tmios_mark_selected(sc.pipewire_node);"))
+        rs = (ROOT / "src/mios-rs/miosd/src/shaderglass.rs").read_text(encoding="utf-8")
+        self.assertIn('cmd.env("MIOS_WINECAP_SELECTED_FILE"', rs)
+        self.assertIn("p.selected_file.as_deref()", rs, "launch_next passes the selection file to retire_request")
+
     def test_winecap_command_channel_uses_shaderglass_menu_ids(self) -> None:
         text = PATCH.read_text(encoding="utf-8")
         for needle in ("MIOS_WINECAP_COMMAND_FILE", "mios_command_thread", "SendMessageTimeoutW", '"%s.ready"', '"%s.ack"',

@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4508,
-  "total_metadata_entries": 3832,
-  "total_hints": 3824,
-  "total_functions_indexed": 3205,
-  "total_related_links": 8365,
+  "total_files_scanned": 4514,
+  "total_metadata_entries": 3838,
+  "total_hints": 3830,
+  "total_functions_indexed": 3211,
+  "total_related_links": 8381,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -7019,7 +7019,7 @@
     },
     {
       "path": "tests/powershell/InstallationMode.Tests.ps1",
-      "hint": "Pester tests: Get-MiOS.ps1 resolves the installation mode from the SSOT.",
+      "hint": "Pester tests: Get-MiOS.ps1 resolves the installation mode, the WSL update channel and the -Action bootstrap repo fetch (URL and checkout path) from the SSOT.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -7127,6 +7127,19 @@
       ],
       "functions": [],
       "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "tests/powershell/PodmanPrereqFallback.Tests.ps1",
+      "hint": "Pester tests for build-mios.ps1 Install-MiosPrereqDirect -Cmd podman -- the Phase-0 fallback downloads and launches nothing and names the pinned [bootstrap.prereqs] Podman MSI; an AST gate requires a sha256 and Authenticode check before any Start-Process/msiexec of a downloaded file.",
+      "related": [
+        "build-mios.ps1",
+        "Get-MiOS.ps1 Install-MiosPodmanClient",
+        "usr/share/mios/mios.toml [bootstrap.prereqs]"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
       "comment_style": "hash",
       "has_shebang": false
     },
@@ -10651,6 +10664,19 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-mios-xbox-owner-password.py",
+      "hint": "Tests for the MiOS-Xbox no-bake join step (owner_password.py) and the probe's handling of one-off build passwords: only the build's own spec signs in, the desktop account is changed before the admin that is signed in, AutoLogon's password follows only when Winlogon signs the desktop account in, the password never appears in argv or output, and success needs a sign-in with the NEW password.",
+      "related": [
+        "usr/libexec/mios/win/xbox/owner_password.py",
+        "usr/libexec/mios/win/xbox/render_spec.py",
+        "usr/libexec/mios/win/xbox/probe.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-mios-xbox-policy-gates.py",
       "hint": "Two-sided tests for the MiOS-Xbox policy / trust / gate fixes (fixer B, R3 items 3, 7 and 8). Item 3: every",
       "related": [
@@ -11568,7 +11594,7 @@
     },
     {
       "path": "tests/test-postcheck-kargs.sh",
-      "hint": "bash Runs the 99-postcheck kargs.d gate against fixture roots: the shipped kargs.d passes; a missing dir, an empty dir, malformed TOML and a non-string kargs array each fail.",
+      "hint": "bash Runs the 99-postcheck kargs.d gate against fixture roots: the shipped kargs.d passes; a missing dir, an empty dir, malformed TOML, a non-string kargs array and a btrfs-only rootflags=discard=async on a non-btrfs SSOT root each fail.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
@@ -18957,7 +18983,7 @@
     },
     {
       "path": "usr/lib/bootc/kargs.d/15-rootflags.toml",
-      "hint": "Configures kernel arguments for the root filesystem mount, specifically enforcing discard=async and noatime flags to optimize filesystem performance and maintenance on x86_64 systems.",
+      "hint": "Sets the root filesystem mount flag noatime via kernel arguments on x86_64; filesystem-neutral, so it mounts on the xfs, ext4 and btrfs roots that [bootc_install].root_fs_type allows (btrfs-only discard=async is rejected by 99-postcheck).",
       "related": [],
       "functions": [],
       "doc": null,
@@ -21134,6 +21160,15 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/embedgate.py",
+      "hint": "Embedding gate -- caps in-flight /v1/embeddings on the shared light lane and lets live chat turns go first.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/routing.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/fanout.py",
       "hint": "Council/swarm fan-out SELECTION (refactor R3 wave; de-hardcoded per operator \"the scoring IS a hardcode in and of itself\").",
       "related": [],
@@ -23067,6 +23102,15 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/test_mios_embedgate.py",
+      "hint": "Stdlib unit test for mios_pipe.routing.embedgate -- embedding concurrency cap and chat-first yielding.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/routing.md",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -38125,6 +38169,29 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/win/xbox/owner_password.py",
+      "hint": "MiOS-Xbox join step for images that bake no password: the owner types their real password once at a MiOS host, and this signs in to the guest over WinRM with the build's one-off admin password (from that build's 0600 xbox-spec.json) and gives the desktop and admin accounts the owner's password, plus Winlogon's AutoLogon password when AutoLogon signs the desktop account in; then it proves the new password by signing in with it. The password is typed twice at a terminal, never an argument, never printed or logged.",
+      "related": [
+        "usr/libexec/mios/win/xbox/render_spec.py (ONE_OFF_REF)",
+        "usr/libexec/mios/win/xbox/probe.py (WinRM settings",
+        "credentials)",
+        "usr/share/mios/mios.toml [windows.xbox.users]",
+        "[windows.xbox.probe]",
+        "[accounts].owner_password_min_length"
+      ],
+      "functions": [
+        "accounts_to_set",
+        "guest_script",
+        "set_password",
+        "verify",
+        "ask",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/win/xbox/probe.py",
       "hint": "MiOS-Xbox in-guest conformance probe, host side (xb-18, XB-6/XB-3): derives the item list from the same xbox-spec.json as the offline gate, runs usr/share/mios/windows/xbox/mios-xbox-probe.ps1 in the guest over WinRM (read-only; credentials = the SSOT-resolved desktop account from the spec, never printed), optionally checks the host side (qemu-ga guest-ping, listening console ports, Looking Glass shm size), and evaluates the guest's JSON into named findings; `evaluate` replays a recorded probe output offline.",
       "related": [
@@ -46891,6 +46958,20 @@
       "related": [
         "usr/share/mios/mios.toml [image.sidecars] [containers.mios-otelcol] [observability]",
         "TASKS.md",
+        ".prompts/README.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/prompts/upstream-researched-patterns/foss/packaging/agent-runtime-python-version-support.xml.md",
+      "hint": "Primary-source prompt for when the gateway agent runtime MiOS bakes from",
+      "related": [
+        "usr/share/mios/mios.toml [ci.exempt] [drift.generated_ceilings] [ai].hermes_agent_ref [ci.python]",
+        "automation/72-hermes-agent.sh",
+        "tests/test-code-server-bake.py",
         ".prompts/README.md"
       ],
       "functions": [],

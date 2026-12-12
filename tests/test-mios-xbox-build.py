@@ -211,10 +211,21 @@ class TestUsers(unittest.TestCase):
         self.assertIn("RID 500", str(cm.exception))
 
     def test_negative_empty_password(self):
-        def m(d):
+        def m(d):  # a tier that names the SSOT password again must supply one
+            d["windows"]["xbox"]["users"]["desktop"]["password_ref"] = "identity.default_password"
             d["identity"]["default_password"] = ""
         with self.assertRaises(R.SpecError):
             self._render(m)
+
+    def test_one_off_password_needs_no_password_in_any_tier(self):
+        def m(d):
+            d["identity"].pop("default_password", None)
+            d["identity"].pop("admin_password", None)
+        first, second = self._render(m), self._render(m)
+        for role in ("desktop", "builtin_administrator"):
+            self.assertTrue(first["users"][role]["password"])
+            self.assertNotEqual(first["users"][role]["password"], second["users"][role]["password"], role)
+        self.assertTrue(first["users"]["desktop"]["one_off"])
 
     def test_negative_persistent_mismatch(self):
         def m(d):

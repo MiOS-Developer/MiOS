@@ -248,6 +248,14 @@ class TestPass(unittest.TestCase):
         finally:
             fake.close()
 
+    def test_open_webui_not_up_yet_waits_instead_of_failing(self):
+        fake = FakeOpenWebUI([OWNER_BEFORE])
+        fake.close()  # at boot the timer can run before Open WebUI listens
+        lines, status = self.run_pass(fake)
+        self.assertEqual(status, 3, lines)  # SuccessExitStatus=3: the unit does not fail
+        self.assertIn("does not answer", lines[0])
+        self.assertEqual(self.copies, [])
+
     def test_without_its_database_nobody_is_signed_in(self):
         fake = FakeOpenWebUI([OWNER_BEFORE])
         try:
@@ -288,7 +296,7 @@ class TestPass(unittest.TestCase):
         (self.dir / "run/people.json").write_text(json.dumps({"1000": "user@localhost", "1001": "ana@localhost"}))
         down = type("Down", (), {"url": "http://127.0.0.1:9"})()
         _lines, status = self.run_pass(down, people=PEOPLE[:1] + PEOPLE[2:])
-        self.assertEqual(status, 4)
+        self.assertEqual(status, 3)  # waits (not a failure) while Open WebUI is down
         self.assertNotIn("1001", json.loads((self.dir / "run/people.json").read_text()))
 
     def test_without_the_secret_header_nothing_changes(self):
