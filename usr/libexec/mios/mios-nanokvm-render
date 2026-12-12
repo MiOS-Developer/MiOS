@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Renders the NanoKVM AI Mode panel's config (/etc/mios/nanokvm-ai.json on the device) from the layered mios.toml [nanokvm] / [nanokvm.ai_mode] SSOT plus the tailnet view (tailscale status --json): endpoint failover list, vision/chat models ([ai]), theme ([colors]), title, port, limits. --push installs it on each [nanokvm].devices host over ssh, keeping the device-only vision_fallback (its key never leaves the device) unless vision_fallback_allowed is false.
 # AI-related: /usr/share/mios/mios.toml, /usr/lib/mios/mios_toml.py, /usr/share/doc/mios/guides/nanokvm-ai-mode.md
-# AI-functions: render, ui_tokens, panel_glass, agent_glow, motion_tokens, portal_links, mcp_servers, terminal, endpoints, peers_from_status, push, main
+# AI-functions: render, ui_tokens, portal_glass_url, panel_glass, agent_glow, motion_tokens, portal_links, mcp_servers, terminal, endpoints, peers_from_status, push, main
 """mios-nanokvm-render -- [nanokvm.ai_mode] SSOT -> the NanoKVM AI Mode config.
 
 Usage:
@@ -131,6 +131,25 @@ def mcp_servers(merged, status):
             raise SystemExit(f"[nanokvm.ai_mode.mcp.{name}].address must be svc:<label>[/path] or https://...")
         out.append({"name": name, "url": url, "auth": spec.get("auth", "portal"), "note": spec.get("note", "")})
     return out
+
+
+def portal_glass_url(merged, status):
+    """[nanokvm.ai_mode].portal_glass: the Portal's shared glass stylesheet (/portal/glass.css: [theme.portal_style], the
+    [colors] roles and the hyprglass glass as --mh-* properties) as an https URL the viewer page can load, so its
+    panels and stream overlays draw the Portal's own glass. svc:<label>/<path> becomes https://<label>.<tailnet>/<path>;
+    "" (or no tailnet view) leaves it out and the viewer keeps its compiled-in glass."""
+    address = str(mios_toml.section(merged, "nanokvm.ai_mode").get("portal_glass", "") or "")
+    if not address:
+        return ""
+    if address.startswith("svc:"):
+        suffix = (status.get("MagicDNSSuffix") or "").strip(".")
+        label, _, path = address[4:].partition("/")
+        if not suffix or not label or not path:
+            return ""
+        return f"https://{label}.{suffix}/{path}"
+    if address.startswith("https://"):
+        return address
+    raise SystemExit("[nanokvm.ai_mode].portal_glass must be svc:<label>/<path>, https://... or \"\"")
 
 
 def terminal(merged, status):
@@ -328,7 +347,7 @@ def render(merged, status):
         "max_rounds": int(mode.get("max_rounds", 20)),
         "vision_fallback_allowed": bool(mode.get("vision_fallback_allowed", False)),
         "theme": {k: colors[k] for k in THEME_KEYS if k in colors},
-        "ui": ui_tokens(merged),
+        "ui": dict(ui_tokens(merged), **({"portal_glass_css": glass} if (glass := portal_glass_url(merged, status)) else {})),
         "portal": portal_links(merged, status),
         "terminal": terminal(merged, status),
         "mcp_servers": mcp_servers(merged, status),

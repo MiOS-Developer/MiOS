@@ -10524,6 +10524,8 @@ img_keep_n = 3
 max_rounds = 60                           # agent rounds per task; tool calls count as commands (Kabu hit 20 on one terminal task)
 theme = "colors"                          # the SSOT table its colours come from
 vision_fallback_allowed = true
+portal_glass = "svc:portal/portal/glass.css"   # the Portal's shared glass stylesheet the viewer loads ([theme.portal_style] +
+                                         # hyprglass, /portal/glass.css); svc:<label>/<path> via MagicDNS, or https://...; "" = off
 # The panel's tiled panes. Geometry (radii, gaps, margins, bar and control heights, corner curve, glass, blur,
 # shadow, font) is NOT set here: mios-nanokvm-render takes it from the design language ([theme.shell],
 # [desktop.hyprland.config.decoration], [desktop.hyprland.placement]) so the panel matches every MiOS window.
