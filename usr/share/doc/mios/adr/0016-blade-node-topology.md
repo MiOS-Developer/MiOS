@@ -8,7 +8,7 @@ date: 2026-08-22
 deciders: [operator, ai-pair]
 tags: [topology, blades, nodes, mini, offload, addressing, image-variants]
 laws: [1, 3, 5, 7, 8, 9, 12]
-ssot_keys: [urls, ports, blade, blade.archetypes, blade.requires, blade.planes, blade.hardware, blade.cluster, blade.fencing, blade.storage, blade.uplink, blade.mesh, blades, nodes, profile, mini, quadlets.enable, greenboot.critical_services, security.disk_encryption, packages.blade-planes]
+ssot_keys: [urls, ports, blade, blade.archetypes, blade.requires, blade.planes, blade.hardware, blade.cluster, blade.fencing, blade.storage, blade.uplink, blade.mesh, blades, nodes, metal, quadlets.enable, greenboot.critical_services, security.disk_encryption]
 related_ws: [WS-BLADE, WS-MIOSSYS, WS-GUARD]
 supersedes: []
 superseded_by: []

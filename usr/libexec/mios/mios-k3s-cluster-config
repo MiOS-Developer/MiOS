@@ -127,7 +127,7 @@ def render(section, node_ip=""):
     if not isinstance(sans, list) or not all(isinstance(s, str) and s.strip() for s in sans):
         raise ConfigError("[k3s.cluster].tls_san must be a list of non-empty strings")
     if sans:
-        lines.append("tls-san:")
+        lines.append("tls-san+:")
         lines.extend(f"  - {_q(s.strip())}" for s in sans)
 
     etcd_snap = section.get("etcd_snapshot_retention", 0)

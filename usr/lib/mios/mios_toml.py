@@ -590,19 +590,30 @@ def load_merged(layers=None):
     import copy
     native_canonical = (isinstance(nat, dict) and isinstance(nat.get("merged"), dict)
                         and normalize_mons_layer(copy.deepcopy(nat["merged"])) == nat["merged"])
+    # A person's or a service's own layers, kept to see whether they set what only root decides ([settings_page].fixed).
+    own, above = set(), []
+    if layers is None:
+        _, _, _, _, user, user_d = _tier_dirs()
+        own = {user, *_frags(user_d)}
     if native_canonical:
         merged = nat["merged"]
+        above = [_own_layer(p) for p in sorted(own) if os.path.isfile(p)]       # the resolver merged them already
     else:
         merged = {}
         for p in (layers if layers is not None else layer_paths()):
-            deep_merge(merged, _load_one(p))
+            layer = _load_one(p)
+            deep_merge(merged, layer)
+            if layers is None and p in own:
+                above.append(layer)
 
+    db_cfg, db_used = None, False
     if layers is None:
         try:
             import mios_db_config
             if mios_db_config.is_db_authoritative():
                 db_cfg = mios_db_config.load_db_config()
                 if db_cfg:
+                    db_used = True
                     orig_packages = merged.get("packages")
                     deep_merge(merged, normalize_mons_layer(db_cfg))
                     if orig_packages:
@@ -614,6 +625,9 @@ def load_merged(layers=None):
                                     merged["packages"][pkg_name] = pkg_data
         except Exception:
             pass
+
+    if layers is None:      # what a person's or a service's own file, or the database, may not change
+        keep_fixed(merged, above + ([db_cfg] if db_used else []))
 
     # Allocate ports from [ports.categories] AFTER every layer (and the DB
     # overlay) has merged, so operator/user overrides of a category base or
@@ -643,6 +657,59 @@ def load_host():
     vendor, vendor_d, host, host_d, *_ = _tier_dirs()
     return load_merged([vendor, *_frags(vendor_d), host, *_frags(host_d)])
 
+def _own_layer(path):
+    """One file of a person's or a service's own tier, read only to see what it sets; {} when it does not parse."""
+    try:
+        with open(path, "rb") as fh:
+            return _toml.load(fh)
+    except Exception:  # noqa: BLE001 -- a broken layer sets nothing
+        return {}
+
+def fixed_paths(data):
+    """[settings_page].fixed of data: the dotted settings that only the shipped file and the machine's own files set."""
+    names = section(data, "settings_page").get("fixed")
+    return [n for n in names if isinstance(n, str) and n] if isinstance(names, list) else []
+
+def is_fixed(dotted, names):
+    """True when the setting dotted is one of names, lies in one, or holds one."""
+    return any(dotted == n or dotted.startswith(n + ".") or n.startswith(dotted + ".") for n in names)
+
+def _touches(layer, dotted):
+    """True when layer sets dotted, or puts a value in place of a table on the way to it."""
+    for part in dotted.split("."):
+        if not isinstance(layer, dict) or part not in layer:
+            return False
+        layer = layer[part]
+        if not isinstance(layer, dict):
+            return True
+    return True
+
+def keep_fixed(data, above, trusted=None):
+    """data with each fixed setting ([settings_page].fixed) as the vendor and host tiers have it, whenever one of the
+    layers above them sets it: a person's or a service's own file, or the database. These settings widen what a service
+    may run or who may reach it, so only root decides them. trusted: a configuration that already holds them so (else
+    load_host() is read, and only when needed). Changes data in place and returns it."""
+    import copy
+    names = ["settings_page", *fixed_paths(data if trusted is None else trusted)]
+    if not any(_touches(layer, n) for layer in above if isinstance(layer, dict) for n in names):
+        return data
+    trusted = load_host() if trusted is None else trusted
+    for dotted in ["settings_page", *fixed_paths(trusted)]:
+        *parents, leaf = dotted.split(".")
+        want, node = _dotted_get(trusted, dotted), data
+        for part in parents:
+            if not isinstance(node.get(part), dict):
+                if want is None:
+                    break
+                node[part] = {}
+            node = node[part]
+        else:
+            if want is None:
+                node.pop(leaf, None)
+            else:
+                node[leaf] = copy.deepcopy(want)
+    return data
+
 def section(data, name):
     """A [table] (or dotted [a.b]) sub-dict, or {} if absent."""
     cur = data
@@ -657,7 +724,7 @@ def get(sect, key, default=None, data=None):
     if data is None:
         try:
             import mios_db_config
-            if mios_db_config.is_db_authoritative():
+            if mios_db_config.is_db_authoritative() and not is_fixed(f"{sect}.{key}", fixed_paths(load_merged())):
                 db_cfg = mios_db_config.load_db_config()
                 if db_cfg:
                     sect_dict = section(normalize_mons_layer(db_cfg), sect)
@@ -740,6 +807,90 @@ def vendor_tree(root):
     vendor = os.environ.get("MIOS_VENDOR_TOML") or os.path.join(root, "usr", "share", "mios", "mios.toml")
     frag_dir = os.environ.get("MIOS_VENDOR_TOML_D") or os.path.join(root, "usr", "lib", "mios", "mios.d")
     return load_merged([vendor] + _frags(frag_dir))
+
+VENDORED_DIR = "usr/share/mios/vendored"   # tracked only as its bundles (*.tar); the image overlay unpacks them
+_BUNDLE_SHA = {}
+
+def _vendored_cache(root):
+    """$XDG_CACHE_HOME (else ~/.cache)/mios/vendored, or a per-uid temp dir when that is unwritable or inside the
+    tree: unpacked members never land in a checkout below "/"."""
+    import tempfile
+    tree = os.path.realpath(root)
+    for cand in (os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "mios", "vendored"),
+                 os.path.join(tempfile.gettempdir(), f"mios-vendored-{os.getuid()}")):
+        if tree != os.path.sep and os.path.commonpath([os.path.realpath(cand), tree]) == tree:
+            continue
+        try:
+            os.makedirs(cand, mode=0o700, exist_ok=True)
+        except OSError:
+            continue
+        if os.access(cand, os.W_OK):
+            return cand
+    raise OSError(f"no writable cache dir outside {root} for vendored members")
+
+def _sha256_of(fh):
+    import hashlib
+    h = hashlib.sha256()
+    for chunk in iter(lambda: fh.read(1 << 20), b""):
+        h.update(chunk)
+    return h.hexdigest()
+
+def _sha256_path(path):
+    with open(path, "rb") as fh:
+        return _sha256_of(fh)
+
+def vendored_member(root, rel):
+    """The path of vendored file rel (tree-relative, e.g. usr/share/mios/vendored/fonts/geist-nerd.zip) under root.
+
+    A loose file (an image, where 01-system-files-overlay.sh unpacked the bundles, or a checkout after
+    mios-mcp-server --install-native) is returned as is. Otherwise the member is read from the
+    usr/share/mios/vendored/*.tar bundle that holds it into a cache keyed by that bundle's sha256
+    (_vendored_cache), so a rebuilt bundle never serves a stale member; a cached copy is served only
+    when its sha256 matches the member's. Raises FileNotFoundError naming
+    the member when rel leaves the tree, is not under the vendored dir, or no bundle holds it as a file."""
+    import hashlib
+    import shutil
+    import tarfile
+    import tempfile
+    rel = os.path.normpath(str(rel).replace("\\", "/").lstrip("/")).replace(os.sep, "/")
+    if rel == ".." or rel.startswith("../"):
+        raise FileNotFoundError(f"{rel}: leaves the tree")
+    loose = os.path.join(root, *rel.split("/"))
+    if os.path.isfile(loose):
+        return loose
+    member = rel[len(VENDORED_DIR) + 1:] if rel.startswith(VENDORED_DIR + "/") else ""
+    if not member:
+        raise FileNotFoundError(f"{rel}: not a file in the tree and not a member under {VENDORED_DIR}/")
+    vdir = os.path.join(root, *VENDORED_DIR.split("/"))
+    for bundle in sorted(glob.glob(os.path.join(glob.escape(vdir), "*.tar"))):
+        with tarfile.open(bundle) as tf:
+            info = next((i for i in tf.getmembers() if i.name == member and i.isreg()), None)
+            if info is None:
+                continue
+            st = os.stat(bundle)
+            key = (os.path.realpath(bundle), st.st_size, st.st_mtime_ns, st.st_ino)
+            if key not in _BUNDLE_SHA:   # memoised per process: hashing a bundle reads all of it
+                with open(bundle, "rb") as fh:
+                    _BUNDLE_SHA[key] = hashlib.sha256(fh.read()).hexdigest()
+            dest = os.path.join(_vendored_cache(root), _BUNDLE_SHA[key][:32], *member.split("/"))
+            # A cached copy is trusted only when its sha256 equals the member's: the cache sits in a
+            # user-writable dir, and a same-size truncation or edit must not be served.
+            want = _sha256_of(tf.extractfile(info))
+            if not (os.path.isfile(dest) and _sha256_path(dest) == want):
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dest), prefix=".member.")
+                try:
+                    with os.fdopen(fd, "wb") as out:
+                        shutil.copyfileobj(tf.extractfile(info), out, 1 << 20)
+                    if _sha256_path(tmp) != want:
+                        raise OSError(f"vendored member {member}: extracted copy does not match {bundle}")
+                    os.chmod(tmp, 0o644)
+                    os.replace(tmp, dest)
+                finally:
+                    if os.path.exists(tmp):
+                        os.unlink(tmp)
+            return dest
+    raise FileNotFoundError(f"vendored member {member} is in no bundle under {vdir}")
 
 def write_atomic(path, text, *, mode=None):
     """Atomically replace text; preserve the existing mode unless explicitly supplied."""
@@ -957,6 +1108,8 @@ def get_aliases(dotted_path):
         # consumer reads either spelling. REPO/BOOTSTRAP_REPO matched the default.
         if name == "LOCAL_FORGE_REPO":
             aliases.append("MIOS_LOCAL_FORGE_REPO")
+        elif name == "BOOTSTRAP_REPO":
+            pass  # [bootstrap].bootstrap_repo writes MIOS_BOOTSTRAP_REPO_URL; this key names it (names.rs twin)
         elif name != "NON_ADDRESSABLE":
             aliases.append(f"MIOS_{name}_URL")
 
@@ -1061,6 +1214,8 @@ def get_aliases(dotted_path):
                     aliases.append("MIOS_CRAWL_MIN_CHARS")
                 elif key.startswith("FIRECRAWL_") or key.startswith("CRAWL4AI_"):
                     aliases.append(f"MIOS_{key}")
+            elif service == "FORGE" and key == "IMAGE":
+                pass  # [image.sidecars].forge is MIOS_FORGE_IMAGE's one writer (names.rs twin)
             else:
                 aliases.append(f"MIOS_{service}_{key}")
 

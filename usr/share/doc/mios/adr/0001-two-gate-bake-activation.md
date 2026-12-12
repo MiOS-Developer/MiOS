@@ -8,7 +8,7 @@ date: 2026-07-12
 deciders: [operator, ai-pair]
 tags: [build, bake, activation, blade, systemd, topology, universal-image]
 laws: [3, 6, 7, 8, 12]
-ssot_keys: [build.bake, build.bake.core, build.bake_groups, build.bake_group, blade, blade.archetypes, blade.requires]
+ssot_keys: [build.bake, build.bake.core, build.bake.groups, build.bake.group_members, blade, blade.archetypes, blade.requires]
 related_ws: [WS-BAKEGATE, WS-BLADE]
 supersedes: []
 superseded_by: []

@@ -8,7 +8,7 @@ date: 2026-07-28
 deciders: [operator, ai-pair]
 tags: [installation, deployment, dispatch, CLI, mios-install]
 laws: [1, 7, 8, 9]
-ssot_keys: [install.target, cat.mode]
+ssot_keys: []
 related_ws: [WS-INSTALL, WS-CONFIG]
 supersedes: []
 superseded_by: []

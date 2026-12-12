@@ -822,6 +822,24 @@ fn ipa_projects_all_enrollment_fields_without_a_credential_value() {
 }
 
 #[test]
+fn ipa_otp_file_that_names_the_secrets_file_projects_its_path() {
+    let input = format!(
+        "{}\n[remote.gnome]\ncredentials_file = '/etc/mios/secrets.env'\n",
+        service_ssot().replace(
+            "otp_file = '/etc/mios/secrets.env'",
+            "otp_file = '${MIOS_REMOTE_GNOME_CREDENTIALS_FILE}'"
+        )
+    );
+    let body = render_ipa_enroll(&input).unwrap();
+    assert!(
+        body.lines().any(|s| s == "MIOS_IPA_OTP_FILE=\"/etc/mios/secrets.env\""),
+        "{body}"
+    );
+    let unknown = input.replace("MIOS_REMOTE_GNOME_CREDENTIALS_FILE", "MIOS_NO_SUCH_FILE");
+    assert!(render_ipa_enroll(&unknown).is_err());
+}
+
+#[test]
 fn ipa_values_roundtrip_through_bash_without_expanding_shell_syntax() {
     let realm = "quote\" slash\\ dollar$HOME $(printf injected) `printf injected`";
     let input = service_ssot().replace(
@@ -988,6 +1006,36 @@ Wants = "same.service"
     );
     assert_eq!(project_user(temp.path()).unwrap().drifted, ["same.service"]);
     assert_eq!(project(temp.path()).unwrap().faithful, ["same.service"]);
+}
+
+/// A directive systemd cannot expand that is the same fact as another key names that key; the
+/// generator bakes the value the resolver emits for it. A bare Exec*= reference stays for systemd.
+#[test]
+fn a_directive_that_names_another_key_is_baked_from_it() {
+    use mios_unit_gen::render_user_units;
+    let doc = r#"
+[user_units."tool.service".Unit]
+Documentation = "file:///usr/libexec/mios/tool"
+ConditionFileIsExecutable = "${MIOS_USER_UNITS_TOOL_SERVICE_SERVICE_EXECSTART}"
+[user_units."tool.service".Service]
+ExecStart = "/usr/libexec/mios/tool"
+ExecStartPost = "/bin/echo ${MIOS_USER_UNITS_TOOL_SERVICE_SERVICE_EXECSTART}"
+[user_units."tool.timer".Unit]
+Documentation = "${MIOS_USER_UNITS_TOOL_SERVICE_UNIT_DOCUMENTATION}"
+ConditionPathExists = "${MIOS_NO_SUCH_KEY}"
+"#;
+    let rendered = render_user_units(doc).unwrap();
+    let service = &rendered["tool.service"];
+    assert!(service.contains("\nConditionFileIsExecutable=/usr/libexec/mios/tool\n"), "{service}");
+    assert!(
+        service.contains("\nExecStartPost=/bin/echo ${MIOS_USER_UNITS_TOOL_SERVICE_SERVICE_EXECSTART}\n"),
+        "a runtime Exec*= reference is systemd's: {service}"
+    );
+    let timer = &rendered["tool.timer"];
+    assert!(timer.contains("\nDocumentation=file:///usr/libexec/mios/tool\n"), "{timer}");
+    // An unknown name is left as written, so the UNEXPANDABLE gate reports it.
+    assert!(timer.contains("\nConditionPathExists=${MIOS_NO_SUCH_KEY}\n"), "{timer}");
+    assert_eq!(mios_unit_gen::unexpandable_placeholders(timer).len(), 1, "{timer}");
 }
 
 #[test]

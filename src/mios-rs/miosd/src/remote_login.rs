@@ -201,6 +201,20 @@ fn trusted_document() -> Result<Value, String> {
         .map_err(|_| "administrator remote login policy is unreadable or invalid")?;
     Ok(doc)
 }
+/// `[terminal.remote_login].worker` is the installed miosd, so it names
+/// `${MIOS_TERMINAL_SESSIONS_PROGRAM}` rather than restating it. The reference is resolved from
+/// the trusted policy document alone, BEFORE validation: the resolved path must be absolute
+/// plain text here, and `policy()` then holds it to every check a literal gets (a trusted,
+/// root-owned executable that is this very process).
+fn worker_program(doc: &Value) -> Result<PathBuf, String> {
+    let raw = text(doc, "terminal.remote_login.worker")?;
+    let resolved = mios_resolver::emit::resolve_sole_reference(doc, &raw)
+        .map_err(|_| "remote login worker names no setting that resolves".to_owned())?;
+    if resolved.chars().any(char::is_control) || !Path::new(&resolved).is_absolute() {
+        return Err("remote login worker must be absolute".into());
+    }
+    Ok(PathBuf::from(resolved))
+}
 fn remote_enabled() -> Result<bool, String> {
     at(&trusted_document()?, "terminal.remote_login.enabled")?
         .as_bool()
@@ -279,7 +293,7 @@ fn policy() -> Result<Policy, String> {
         daemon_revision: text(&doc, "terminal.remote_login.greetd_source_revision")?,
         scope_runner: path("systemd_run")?,
         greeter: path("tuigreet")?,
-        executable: path("worker")?,
+        executable: worker_program(&doc)?,
         state: path("state_directory")?,
         pam_service,
         greeter_pam_service,
@@ -3285,6 +3299,44 @@ mod tests {
         ] {
             assert!(!canvas_retry_requested(other));
         }
+    }
+
+    #[test]
+    fn worker_reference_resolves_before_it_is_validated() {
+        let doc = |worker: &str, program: &str| -> Value {
+            toml::from_str(&format!(
+                "[terminal.sessions]\nprogram = {program:?}\n[terminal.remote_login]\nworker = {worker:?}\n"
+            ))
+            .unwrap()
+        };
+        let named = "${MIOS_TERMINAL_SESSIONS_PROGRAM}";
+        assert_eq!(
+            worker_program(&doc(named, "/usr/bin/miosd")).unwrap(),
+            PathBuf::from("/usr/bin/miosd")
+        );
+        assert_eq!(
+            worker_program(&doc("/usr/bin/miosd", "/x")).unwrap(),
+            PathBuf::from("/usr/bin/miosd")
+        );
+        // Unresolved, relative after resolution, composed or injected: refused, never run raw.
+        for (w, program) in [
+            ("${MIOS_TERMINAL_SESSIONS_NOPE}", "/usr/bin/miosd"),
+            (named, "miosd"),
+            (named, ""),
+            ("${MIOS_TERMINAL_SESSIONS_PROGRAM}/../sh", "/usr/bin/miosd"),
+            (named, "/usr/bin/miosd\n/bin/sh"),
+        ] {
+            assert!(worker_program(&doc(w, program)).is_err(), "{w} -> {program:?}");
+        }
+        // A reference to a path that is not a trusted root-owned executable resolves, then
+        // fails the same `trusted` check a literal would.
+        let dir = tempfile::tempdir().unwrap();
+        let planted = dir.path().join("miosd");
+        fs::write(&planted, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&planted, fs::Permissions::from_mode(0o755)).unwrap();
+        let resolved = worker_program(&doc(named, planted.to_str().unwrap())).unwrap();
+        assert_eq!(resolved, planted);
+        assert!(trusted(&resolved, true).is_err());
     }
 
     #[test]

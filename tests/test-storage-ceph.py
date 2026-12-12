@@ -315,7 +315,7 @@ class _Machine:
         for name in self.commands:
             self.write(f"bin/{name}", _STUB, 0o755)
         self.write("bin/toml-get", _TOML_GET, 0o755)
-        self.write("mios.json", json.dumps(self.conf, default=str))
+        self.save()
         self.write("hostname.out", "b550\n")
         self.write("ip.out", json.dumps([
             {"ifname": "lo", "addr_info": [{"local": "127.0.0.1", "prefixlen": 8, "scope": "host"}]},
@@ -327,8 +327,19 @@ class _Machine:
         self.env = dict(os.environ, STUB=tmp, PATH=f"{tmp}/bin:{os.environ['PATH']}", MIOS_TOML_GET=f"{tmp}/bin/toml-get",
                         MIOS_MEMINFO=f"{tmp}/meminfo", MIOS_CEPH_ETC=f"{tmp}/etc", MIOS_CEPH_VAR=f"{tmp}/var", MIOS_UNIT_DIR=f"{tmp}/units",
                         MIOS_SHARED_STAGING=f"{tmp}/staging", MIOS_SHARED_WAIT_S="0", MIOS_SHARED_NEWEST=f"{tmp}/newest",
-                        MIOS_CEPH_WAIT_S="0")
+                        MIOS_CEPH_WAIT_S="0",
+                        # mios-shared-data reads a folder through the real resolver: the shipped mios.toml, this machine's
+                        # [storage.shared.folders] as its host layer, no user layer, no database and no installed binary.
+                        MIOS_LIB=os.path.join(_ROOT, "usr/lib/mios"), MIOS_TOML_ROOT=_ROOT, MIOS_HOST_TOML=f"{tmp}/host.toml",
+                        MIOS_USER_TOML=f"{tmp}/no-user.toml", MIOS_DB_AUTHORITATIVE="0", MIOS_RESOLVER_NATIVE="0")
         os.makedirs(os.path.join(tmp, "etc"))
+
+    def save(self):
+        """The settings as both readers see them: the toml-get stub's JSON, and the resolver's host layer."""
+        self.write("mios.json", json.dumps(self.conf, default=str))
+        folders = self.conf["storage"]["shared"]["folders"]
+        self.write("host.toml", "[storage.shared.folders]\n" + "".join(
+            f"{json.dumps(name)} = {json.dumps(folder)}\n" for name, folder in folders.items()))
 
     def write(self, name, text, mode=0o644):
         path = os.path.join(self.dir, name)
@@ -583,7 +594,7 @@ class TestSharedData(_MachineTest):
             fh.write("copied\n")
         second = self.service(on_cephfs=True)
         second.conf["storage"]["shared"]["folders"]["forge"] = first.folder    # the same CephFS folder
-        second.write("mios.json", json.dumps(second.conf, default=str))
+        second.save()
         second.write("hostname.out", "x870e\n")
         running = self.hold(first)
         self.assertIsNone(running.poll())
@@ -602,7 +613,7 @@ class TestSharedData(_MachineTest):
         old = self.hold(before)
         after = self.service(on_cephfs=True)
         after.conf["storage"]["shared"]["folders"]["forge"] = before.folder
-        after.write("mios.json", json.dumps(after.conf, default=str))
+        after.save()
         after.env["MIOS_SHARED_WAIT_S"] = "20"
         threading.Timer(2, old.kill).start()                                   # CephFS gives the old lock up
         self.assertIsNone(self.hold(after).poll())
@@ -648,7 +659,7 @@ class TestSharedData(_MachineTest):
         self.assertIn(f"umount {m.folder}", m.calls())
         self.assertEqual(m.read("mounts"), "")
         m.conf["storage"]["shared"]["services"] = ["forge"]                    # and to CephFS again, without a new copy
-        m.write("mios.json", json.dumps(m.conf, default=str))
+        m.save()
         stale = self.hold(m)
         self.assertEqual(stale.wait(30), 75)
         self.assertIn("newer data in its old folder", stale.stderr.read())
@@ -698,7 +709,18 @@ class TestSharedData(_MachineTest):
             conf = tomllib.load(fh)
         folders = conf["storage"]["shared"]["folders"]
         self.assertEqual(set(folders), {"pgvector", "forge", "open-webui"})
-        self.assertEqual(folders["pgvector"], conf["pgvector"]["data_dir"])
+        # pgvector's folder IS its data_dir: one declaration, which the script reads resolved.
+        self.assertEqual(folders["pgvector"], "${MIOS_PGVECTOR_DATA_DIR}")
+        m = self.machine()
+        folder_of = lambda name: subprocess.run(
+            ["bash", "-c", 'source "$1"; folder_of "$2"', "bash", os.path.join(_ROOT, "usr/libexec/mios/mios-shared-data"), name],
+            env=m.env, text=True, capture_output=True, timeout=60)
+        self.assertEqual(folder_of("pgvector").stdout, conf["pgvector"]["data_dir"] + "\n")
+        self.assertEqual(folder_of("forge").stdout, folders["forge"] + "\n")
+        m.conf["storage"]["shared"]["folders"]["pgvector"] = "${MIOS_NO_SUCH_KEY}"   # a reference to nothing is refused
+        m.save()
+        self.assertNotEqual(folder_of("pgvector").returncode, 0)
+        self.assertEqual(folder_of("pgvector").stdout, "")
         for name, folder in folders.items():
             unit, lock = conf["containers"][f"mios-{name}"], f"mios-shared-data@{name}.service"
             self.assertIn(lock, unit["Unit"]["Requires"].split())

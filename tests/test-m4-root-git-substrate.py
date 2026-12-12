@@ -2,7 +2,7 @@
 # AI-hint: Two-sided verification suite for Milestone M4: Singular Root-Git Substrate,
 # level-by-level .gitignore isolation, Windows host namespace protection, ADR-0030 file budget,
 # bare store .archive/, the SKILLS archive, and standing verification gates.
-# AI-related: .gitignore, usr/share/mios/mios.toml, tools/drift-checks.py, .archive/, SKILLS/MANIFEST.json, usr/lib/greenboot/check/wanted.d/15-mios-root-git.sh
+# AI-related: .gitignore, usr/share/mios/mios.toml, tools/drift-checks.py, .archive/, SKILLS/MANIFEST.json, tools/native/mios-gen/src/main.rs (skills-archive), usr/lib/greenboot/check/wanted.d/15-mios-root-git.sh
 import hashlib
 import io
 import json
@@ -145,6 +145,7 @@ def _ssot_repo(path: Path, track_ssot: bool = True) -> Path:
 # Canonical archive inventory: its publication record names the only tracked tarball outside vendored/.
 ARCHIVE_INVENTORY = "SKILLS/MANIFEST.json"
 TAR_PATHSPECS = ("*.tar", "*.tar.gz", "*.tgz", ":!usr/share/mios/vendored/**")
+GEN_VERB = "skills-archive"
 
 
 def _tracked(root: Path, *pathspecs) -> list:
@@ -167,90 +168,93 @@ def undocumented_tar_bundles(root: Path) -> list:
     return [path for path in _tracked(root, *TAR_PATHSPECS) if path != documented]
 
 
-def archive_drift(root: Path) -> list:
-    """Every way the documented archive differs from the tracked tree it packages; [] when in sync.
+def archive_generator():
+    """The mios-gen under test: MIOS_GEN_BIN, else the tree's own build, else the installed one."""
+    override = os.environ.get("MIOS_GEN_BIN")
+    if override:
+        return override if os.access(override, os.X_OK) else None
+    for cand in (ROOT / "tools/native/target/release/mios-gen", ROOT / "tools/native/target/debug/mios-gen"):
+        if os.access(cand, os.X_OK):
+            return str(cand)
+    return shutil.which("mios-gen")
 
-    The archive holds exactly the tracked files of its repository directory except itself and its
-    checksum, byte for byte; the checksum file matches the archive; SHA256SUMS matches the payload.
+
+def _run_generator(root: Path, *args) -> list:
+    """Run `mios-gen skills-archive`; its findings, [] on exit 0. Not running is a finding, never a pass."""
+    gen = archive_generator()
+    if not gen:
+        return [f"cannot run: no mios-gen for `{GEN_VERB}` (build tools/native or set MIOS_GEN_BIN)"]
+    res = subprocess.run([gen, GEN_VERB, "--root", str(root), *args], capture_output=True, text=True, timeout=300)
+    if res.returncode == 0:
+        return []
+    found = [line.removeprefix(f"[{GEN_VERB}] ") for line in res.stdout.splitlines()]
+    found = [line for line in found if not line.startswith("wrote ")]
+    return found or [f"mios-gen {GEN_VERB} exited {res.returncode}: {res.stderr.strip()}"]
+
+
+def archive_drift(root: Path) -> list:
+    """Every way the documented archive differs from the authoritative sources it packages; [] when in sync.
+
+    `mios-gen skills-archive --check` repacks the sources the inventory's source_files names and compares.
     """
-    pub = archive_publication(root)
-    directory, archive, checksum = (pub.get(key, "") for key in
-                                    ("repository_directory", "archive_path", "checksum_path"))
-    if not (directory and archive and checksum):
-        return [f"{ARCHIVE_INVENTORY}: publication must name repository_directory, archive_path and checksum_path"]
-    prefix = directory.rstrip("/") + "/"
-    tracked = set(_tracked(root, prefix))
-    defects = [f"{path}: documented by {ARCHIVE_INVENTORY} but not a tracked file of {prefix}"
-               for path in (archive, checksum) if path not in tracked]
-    if defects:
-        return defects
-    data = (root / archive).read_bytes()
-    expected = [hashlib.sha256(data).hexdigest(), PurePosixPath(archive).name]
-    recorded = (root / checksum).read_text(encoding="utf-8").split()
-    if recorded != expected:
-        defects.append(f"{checksum}: records {recorded}, the archive is {expected}")
-    payload = tracked - {archive, checksum}
-    members = {}
-    try:
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as bundle:
-            for info in bundle.getmembers():
-                if not info.isreg():
-                    defects.append(f"{archive}: member {info.name} is not a regular file")
-                elif info.name in members:
-                    defects.append(f"{archive}: member {info.name} appears twice")
-                else:
-                    members[info.name] = bundle.extractfile(info).read()
-    except (tarfile.TarError, OSError, EOFError) as error:
-        return defects + [f"{archive}: not a readable gzip tar archive: {error}"]
-    defects += [f"{archive}: member {name} is not a tracked file of {prefix}" for name in sorted(set(members) - payload)]
-    defects += [f"{archive}: omits tracked {name}" for name in sorted(payload - set(members))]
-    defects += [f"{archive}: member {name} differs from the tracked file" for name in sorted(payload & set(members))
-                if members[name] != (root / name).read_bytes()]
-    sums_path = prefix + "SHA256SUMS"
-    if sums_path in payload:
-        sums = {}
-        for line in (root / sums_path).read_text(encoding="utf-8").splitlines():
-            digest, _, rel = line.partition("  ")
-            sums[prefix + rel] = digest
-        covered = payload - {sums_path}
-        defects += [f"{sums_path}: lists {name}, which is not in the payload" for name in sorted(set(sums) - covered)]
-        defects += [f"{sums_path}: omits {name}" for name in sorted(covered - set(sums))]
-        defects += [f"{sums_path}: stale digest for {name}" for name in sorted(covered & set(sums))
-                    if hashlib.sha256((root / name).read_bytes()).hexdigest() != sums[name]]
-    return defects
+    return _run_generator(root, "--check")
 
 
 def _pack_archive(root: Path) -> None:
-    """Regenerate a fixture's documented archive and checksum from its tracked payload."""
+    """Regenerate a fixture's inventory, archive and checksum with the generator under test."""
+    remaining = _run_generator(root)
+    if remaining:
+        raise AssertionError(f"mios-gen {GEN_VERB} did not regenerate a clean fixture: {remaining}")
+
+
+def _rewrite_archive(root: Path, members: dict) -> None:
+    """Replace the fixture archive with `members` (name -> bytes) and a matching checksum, outside the generator."""
     pub = archive_publication(root)
-    prefix = pub["repository_directory"].rstrip("/") + "/"
-    payload = sorted(set(_tracked(root, prefix)) - {pub["archive_path"], pub["checksum_path"]})
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as bundle:
-        for name in payload:
-            bundle.add(str(root / name), arcname=name)
+        for name, data in members.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            bundle.addfile(info, io.BytesIO(data))
     (root / pub["archive_path"]).write_bytes(buffer.getvalue())
     digest = hashlib.sha256(buffer.getvalue()).hexdigest()
     (root / pub["checksum_path"]).write_text(f"{digest}  {PurePosixPath(pub['archive_path']).name}\n")
 
 
+def _archive_members(root: Path) -> dict:
+    with tarfile.open(root / archive_publication(root)["archive_path"], mode="r:gz") as bundle:
+        return {info.name: bundle.extractfile(info).read() for info in bundle.getmembers()}
+
+
 def _archive_fixture(base: Path) -> Path:
-    """A tree shaped like SKILLS/: an inventory, a payload, SHA256SUMS, and its archive, all tracked."""
+    """A tree shaped like the real one: authoritative skill and procedure sources, and a SKILLS/ that
+    tracks only its README, inventory, archive and checksum; the generator packs the rest."""
     root = base / "tree"
-    skills = root / "SKILLS"
-    (skills / "definitions/demo").mkdir(parents=True)
-    (skills / "definitions/demo/SKILL.md").write_text("# demo skill\n")
-    (skills / "README.md").write_text("demo export\n")
-    (skills / "MANIFEST.json").write_text(json.dumps({"publication": {
-        "repository_directory": "SKILLS", "branch": "main",
-        "archive_path": "SKILLS/demo-skills.tar.gz", "checksum_path": "SKILLS/demo-skills.tar.gz.sha256"}}))
-    (skills / "SHA256SUMS").write_text("".join(
-        f"{hashlib.sha256((skills / rel).read_bytes()).hexdigest()}  {rel}\n"
-        for rel in ("MANIFEST.json", "README.md", "definitions/demo/SKILL.md")))
-    (skills / "demo-skills.tar.gz").write_bytes(b"")
-    (skills / "demo-skills.tar.gz.sha256").write_text("")
+    files = {
+        ".agents/skills/demo/SKILL.md": "---\nname: demo\n---\n# demo skill\n",
+        ".agents/skills/demo/ref/notes.md": "notes\n",
+        "usr/share/mios/skills/proc.json": '{"name": "proc"}\n',
+        "LICENSE": "license\n",
+        "SKILLS/README.md": "demo export\n",
+        "SKILLS/demo-skills.tar.gz": "",
+        "SKILLS/demo-skills.tar.gz.sha256": "",
+    }
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text)
+    (root / ARCHIVE_INVENTORY).write_text(json.dumps({
+        "skills": [
+            {"name": "demo", "format": "SKILL.md", "source": "/.agents/skills/demo",
+             "destination": "definitions/demo", "files": 0},
+            {"name": "proc", "format": "procedure-json", "source": "/usr/share/mios/skills/proc.json",
+             "destination": "catalog/proc.json", "status": "promoted"}],
+        "source_files": [
+            {"path": "LICENSE", "source": "/LICENSE", "sha256": "", "bytes": 0, "kind": "license"}],
+        "publication": {
+            "repository_directory": "SKILLS", "branch": "main",
+            "archive_path": "SKILLS/demo-skills.tar.gz", "checksum_path": "SKILLS/demo-skills.tar.gz.sha256"}}))
     _git(base, "init", "-q", "-b", "main", str(root))
-    _git(root, "add", "SKILLS")
+    _git(root, "add", ".")
     _pack_archive(root)
     return root
 
@@ -577,7 +581,8 @@ class TestAdr0030FileBudgetRatchet(unittest.TestCase):
 
 class TestBareStoreLegacyArchive(unittest.TestCase):
     """Verifies that .archive/ exists as a git bare store and that no tracked .tar bundle exists beyond
-    the one archive the canonical inventory (SKILLS/MANIFEST.json) publishes, which must match its tree."""
+    the one archive the canonical inventory (SKILLS/MANIFEST.json) publishes, which must be exactly what
+    the authoritative sources it names pack to (`mios-gen skills-archive --check`)."""
 
     def test_01_archive_bare_store_structure(self):
         """Positive Control: Verify .archive/ contains HEAD and legacy ref."""
@@ -592,23 +597,30 @@ class TestBareStoreLegacyArchive(unittest.TestCase):
         documented = archive_publication(ROOT).get("archive_path")
         allowed = [path for path in _tracked(ROOT, *TAR_PATHSPECS) if path == documented]
         if allowed:
-            # Allowed only while it is the generated packaging of its tracked tree.
-            self.assertEqual(archive_drift(ROOT), [], f"{documented} has drifted from the tree it packages")
+            # Allowed only while it is the generated packaging of its sources.
+            self.assertEqual(archive_drift(ROOT), [], f"{documented} has drifted from the sources it packages")
 
-    def test_03_documented_archive_matches_its_tree(self):
-        """Drift check: the published archive is exactly its tracked directory, and its checksums hold."""
+    def test_03_documented_archive_matches_its_sources(self):
+        """Drift check: the published archive is exactly its sources packed, and its checksums hold."""
         pub = archive_publication(ROOT)
         self.assertEqual(pub.get("archive_path"), "SKILLS/mios-global-skills.tar.gz",
                          f"{ARCHIVE_INVENTORY} must publish the documented SKILLS archive")
         self.assertEqual(archive_drift(ROOT), [])
+        # The payload lives only in the archive: SKILLS/ tracks its README, inventory, archive and checksum.
+        self.assertEqual(sorted(_tracked(ROOT, "SKILLS/")),
+                         sorted(["SKILLS/README.md", ARCHIVE_INVENTORY, pub["archive_path"], pub["checksum_path"]]))
 
     def test_04_planted_negative_controls_fail_the_archive_allowance(self):
-        """Negative controls: an undocumented tarball anywhere, a stale payload, a missing or extra
-        member, a stale checksum, and an undocumented inventory each fail; the regenerated fixture passes."""
+        """Negative controls: an undocumented tarball anywhere, a changed source, a file gained or lost by a
+        skill folder, an extra, missing or re-packed member, a stale checksum, a payload file tracked beside
+        the archive, and an undocumented inventory each fail; the regenerated fixture passes."""
         with tempfile.TemporaryDirectory(prefix="mios-archive-drift-") as temp:
             root = _archive_fixture(Path(temp))
             self.assertEqual(undocumented_tar_bundles(root), [])
             self.assertEqual(archive_drift(root), [], "the generated fixture must pass GREEN")
+            self.assertEqual(sorted(_archive_members(root)), [
+                "SKILLS/LICENSE", "SKILLS/MANIFEST.json", "SKILLS/README.md", "SKILLS/SHA256SUMS",
+                "SKILLS/catalog/proc.json", "SKILLS/definitions/demo/SKILL.md", "SKILLS/definitions/demo/ref/notes.md"])
 
             # No broad exemption: a second tarball beside the documented one, or elsewhere, is reported.
             for extra in ("SKILLS/other-skills.tar.gz", "docs/bundle.tgz", "SKILLS/definitions/demo/x.tar"):
@@ -621,22 +633,37 @@ class TestBareStoreLegacyArchive(unittest.TestCase):
                  "SKILLS/definitions/demo/x.tar")
             for extra in ("SKILLS/other-skills.tar.gz", "docs/bundle.tgz", "SKILLS/definitions/demo/x.tar"):
                 (root / extra).unlink()
+            shutil.rmtree(root / "SKILLS/definitions")
+            self.assertEqual(archive_drift(root), [])
+
+            # A source skill edited without regenerating: the inventory and the archive member are named.
+            source = root / ".agents/skills/demo/SKILL.md"
+            kept = source.read_text()
+            source.write_text(kept + "edited after packing\n")
+            defects = archive_drift(root)
+            self.assertTrue(any(d.startswith("SKILLS/MANIFEST.json: source_files definitions/demo/SKILL.md records")
+                                for d in defects), defects)
+            self.assertIn("SKILLS/demo-skills.tar.gz: member SKILLS/definitions/demo/SKILL.md differs from its "
+                          "source /.agents/skills/demo/SKILL.md", defects)
+            source.write_text(kept)
+            self.assertEqual(archive_drift(root), [])
 
             readme = root / "SKILLS/README.md"
             readme.write_text("edited after packing\n")
-            defects = archive_drift(root)
-            self.assertIn("SKILLS/demo-skills.tar.gz: member SKILLS/README.md differs from the tracked file", defects)
-            self.assertIn("SKILLS/SHA256SUMS: stale digest for SKILLS/README.md", defects)
+            self.assertIn("SKILLS/demo-skills.tar.gz: member SKILLS/README.md differs from its source /SKILLS/README.md",
+                          archive_drift(root))
             readme.write_text("demo export\n")
             self.assertEqual(archive_drift(root), [])
 
-            added = root / "SKILLS/definitions/new/SKILL.md"
-            added.parent.mkdir(parents=True)
+            # A skill folder gains a tracked file: the inventory and the archive both omit it.
+            added = root / ".agents/skills/demo/ref/new.md"
             added.write_text("# new\n")
-            _git(root, "add", "SKILLS/definitions/new/SKILL.md")
+            _git(root, "add", ".agents/skills/demo/ref/new.md")
             defects = archive_drift(root)
-            self.assertIn("SKILLS/demo-skills.tar.gz: omits tracked SKILLS/definitions/new/SKILL.md", defects)
-            self.assertIn("SKILLS/SHA256SUMS: omits SKILLS/definitions/new/SKILL.md", defects)
+            self.assertIn("SKILLS/MANIFEST.json: source_files omits definitions/demo/ref/new.md "
+                          "(source /.agents/skills/demo/ref/new.md)", defects)
+            self.assertIn("SKILLS/demo-skills.tar.gz: omits SKILLS/definitions/demo/ref/new.md "
+                          "(source /.agents/skills/demo/ref/new.md)", defects)
 
             # Repacking with the new member fixes the archive; a stale checksum is still caught.
             checksum = root / "SKILLS/demo-skills.tar.gz.sha256"
@@ -645,21 +672,67 @@ class TestBareStoreLegacyArchive(unittest.TestCase):
             checksum.write_text(stale)
             defects = archive_drift(root)
             self.assertTrue(any(d.startswith("SKILLS/demo-skills.tar.gz.sha256: records") for d in defects), defects)
-            self.assertNotIn("SKILLS/demo-skills.tar.gz: omits tracked SKILLS/definitions/new/SKILL.md", defects)
+            self.assertFalse(any("omits" in d for d in defects), defects)
 
-            _git(root, "rm", "-q", "--cached", "SKILLS/definitions/new/SKILL.md")
+            # The skill folder loses that file again: the inventory and the archive both still carry it.
+            _git(root, "rm", "-q", "--cached", ".agents/skills/demo/ref/new.md")
             added.unlink()
             defects = archive_drift(root)
-            self.assertIn("SKILLS/demo-skills.tar.gz: member SKILLS/definitions/new/SKILL.md is not a tracked file of SKILLS/",
-                          defects)
-
+            self.assertIn("SKILLS/MANIFEST.json: source_files lists definitions/demo/ref/new.md, which no source "
+                          "provides", defects)
+            self.assertIn("SKILLS/demo-skills.tar.gz: member SKILLS/definitions/demo/ref/new.md is not generated "
+                          "from the sources", defects)
             _pack_archive(root)
             self.assertEqual(archive_drift(root), [])
+
+            # The archive gains a stray member, loses one, or holds the right members packed another way.
+            members = _archive_members(root)
+            _rewrite_archive(root, {**members, "SKILLS/definitions/demo/stray.md": b"stray\n"})
+            self.assertEqual(archive_drift(root), [
+                "SKILLS/demo-skills.tar.gz: member SKILLS/definitions/demo/stray.md is not generated from the sources"])
+            _rewrite_archive(root, {k: v for k, v in members.items() if k != "SKILLS/definitions/demo/ref/notes.md"})
+            self.assertEqual(archive_drift(root), [
+                "SKILLS/demo-skills.tar.gz: omits SKILLS/definitions/demo/ref/notes.md "
+                "(source /.agents/skills/demo/ref/notes.md)"])
+            _rewrite_archive(root, members)
+            defects = archive_drift(root)
+            self.assertEqual(len(defects), 1, defects)
+            self.assertIn("not the canonical packing", defects[0])
+            _pack_archive(root)
+            self.assertEqual(archive_drift(root), [])
+
+            # A payload file tracked beside the archive again is refused: the payload is packed, not kept.
+            copy = root / "SKILLS/definitions/demo/SKILL.md"
+            copy.parent.mkdir(parents=True)
+            copy.write_text(kept)
+            _git(root, "add", "SKILLS/definitions/demo/SKILL.md")
+            self.assertTrue(any(d.startswith("SKILLS/definitions/demo/SKILL.md: tracked beside the archive")
+                                for d in archive_drift(root)))
+            _git(root, "rm", "-q", "--cached", "SKILLS/definitions/demo/SKILL.md")
+            shutil.rmtree(root / "SKILLS/definitions")
+            self.assertEqual(archive_drift(root), [])
+
             # Without the inventory's publication record the same archive is an undocumented bundle.
             manifest = root / ARCHIVE_INVENTORY
             manifest.write_text(json.dumps({"publication": {}}))
             self.assertEqual(undocumented_tar_bundles(root), ["SKILLS/demo-skills.tar.gz"])
             self.assertIn("publication must name", archive_drift(root)[0])
+
+    def test_05_generation_is_deterministic(self):
+        """Two fresh packings are byte-identical: sorted members, owner 0:0, mode 0644, mtime 0, gzip -n."""
+        with tempfile.TemporaryDirectory(prefix="mios-archive-determinism-") as temp:
+            root = _archive_fixture(Path(temp))
+            archive = root / archive_publication(root)["archive_path"]
+            first = archive.read_bytes()
+            archive.unlink()
+            _pack_archive(root)
+            self.assertEqual(archive.read_bytes(), first)
+            self.assertEqual(first[3:8], b"\0\0\0\0\0", "gzip header must carry no file name and mtime 0")
+            with tarfile.open(archive, mode="r:gz") as bundle:
+                infos = bundle.getmembers()
+            self.assertEqual([i.name for i in infos], sorted(i.name for i in infos))
+            self.assertEqual({(i.uid, i.gid, i.uname, i.gname, i.mtime, i.mode, i.type) for i in infos},
+                             {(0, 0, "", "", 0, 0o644, tarfile.REGTYPE)})
 
 
 class TestStandingGatesAndVersionLiteralsSsot(unittest.TestCase):

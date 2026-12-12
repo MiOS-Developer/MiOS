@@ -169,8 +169,9 @@ pub fn spawn(p: Params) -> Result<Arc<Shared>> {
     std::thread::Builder::new()
         .name("mios-rdp-clipboard".into())
         .spawn(move || {
-            if let Err(e) = run(p, rx, rd, s2) {
-                warn!("clipboard thread ended: {e:#}");
+            while let Err(e) = run(&p, &rx, &rd, &s2) {
+                warn!("clipboard: the desktop went away: {e:#}");
+                std::thread::sleep(std::time::Duration::from_secs(1));
             }
         })
         .context("spawn clipboard thread")?;
@@ -456,8 +457,8 @@ fn read_offer(conn: &Connection, offer: &ExtDataControlOfferV1, mime: &str, max:
     Ok(out)
 }
 
-fn run(p: Params, rx: Receiver<FromRdp>, wake: OwnedFd, shared: Arc<Shared>) -> Result<()> {
-    let conn = Connection::connect_to_env().context("connect to the Wayland session")?;
+fn run(p: &Params, rx: &Receiver<FromRdp>, wake: &OwnedFd, shared: &Arc<Shared>) -> Result<()> {
+    let conn = crate::input::desktop_connection();
     let (globals, mut queue) = registry_queue_init::<WlState>(&conn)?;
     let qh = queue.handle();
     let seat: wl_seat::WlSeat = globals.bind(&qh, 1..=9, ())?;

@@ -38,6 +38,7 @@ This document is derived directly from `usr/share/mios/mios.toml`.
 | desktop | open_terminal | 8330 |
 | desktop | rdp_gnome | 8340 |
 | desktop | vnc | 8350 |
+| desktop | vnc_live | 8360 |
 | desktop | windows_rdp (pinned) | 3389 |
 | devtools | code_server | 8900 |
 | devtools | devpod_agent | 8910 |
@@ -57,6 +58,9 @@ This document is derived directly from `usr/share/mios/mios.toml`.
 | inference | rpc_igpu | 8550 |
 | inference | igpu (pinned) | 11436 |
 | inference | win_llm_light (pinned) | 11450 |
+| login | login_db_api | 8660 |
+| login | login_db_vote | 8670 |
+| login | login_db_vote_peer | 8680 |
 | node | field_live_chat | 8642 |
 | node | node | 8650 |
 | sidecar | guacd | 8560 |
@@ -84,6 +88,8 @@ This document is derived directly from `usr/share/mios/mios.toml`.
 | webui | open_webui | 8200 |
 | webui | hermes_dashboard | 8210 |
 | webui | guacamole_web | 8220 |
+| webui | open_webui_app | 8230 |
+| webui | open_webui_tailnet | 8240 |
 
 <!-- derived from usr/share/mios/mios.toml [ports.categories] -->
 <!-- /MIOS-GEN:ports -->

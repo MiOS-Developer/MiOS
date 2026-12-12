@@ -1584,6 +1584,34 @@ def _test_responses_api():
         check("responses client cancellation closes a blocked upstream immediately",
               asyncio.run(cancel_waiting_stream()))
 
+        async def slow_prompt_read():
+            async def prompt_read():
+                await asyncio.sleep(0.35)
+            _RespHttpxClient.stream_frames = [prompt_read, frame({"content": "late"}),
+                                              frame({}, finish="stop")]
+            reply = await mios_chat.responses_api_logic(FakeRequest({"input": "probe", "stream": True}))
+            return [json.loads(line[6:]) for line in
+                    b"".join([chunk async for chunk in reply.body_iterator]).decode().splitlines()
+                    if line.startswith("data: ")]
+        orig_heartbeat = mios_chat._responses_heartbeat_s
+        try:
+            mios_chat._responses_heartbeat_s = lambda: 0.1
+            slow_events = asyncio.run(slow_prompt_read())
+            mios_chat._responses_heartbeat_s = lambda: 5.0
+            quick_events = asyncio.run(slow_prompt_read())
+        finally:
+            mios_chat._responses_heartbeat_s = orig_heartbeat
+        progress = [i for i, e in enumerate(slow_events) if e["type"] == "response.in_progress"]
+        first_delta = next(i for i, e in enumerate(slow_events) if e["type"] == "response.output_text.delta")
+        check("responses silent upstream sends in_progress events before the first token",
+              len(progress) >= 3 and progress[-1] < first_delta
+              and all(e.get("sequence_number") == i for i, e in enumerate(slow_events))
+              and slow_events[-1]["type"] == "response.completed"
+              and slow_events[-1]["response"]["output_text"] == "late", str(progress))
+        check("responses upstream faster than the heartbeat adds no extra events",
+              [e["type"] for e in quick_events].count("response.in_progress") == 1
+              and quick_events[-1]["response"]["output_text"] == "late")
+
     finally:
         _RespHttpxClient.post = getattr(_RespHttpxClient, "orig_post", _RespHttpxClient.post)
         _RespHttpxClient._payload = {"choices": [{"message": {"content": "PROXIED ANSWER"}}],

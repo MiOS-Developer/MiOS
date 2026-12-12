@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# AI-hint: MiOS-Xbox payload renderer (xb-05/xb-08/xb-10/xb-12, fix-a M1): from ONE rendered xbox-spec.json (render_spec.py) plus the verified build inputs, writes everything the image carries -- autounattend.xml (accounts/AutoLogon/locale/disk/Xbox home from the spec, credentials from the layered SSOT only, NO FirstLogonCommands: the desktop account is a standard user), SetupComplete.cmd + the rendered SYSTEM stage (individual guest-tool MSIs, never the composite bundle; WinFsp/VirtIO-FS, WebView2, Looking Glass host + IDD, GPU detection task, network profile Private before WinRM, groups, OpenSSH.Server proven/fallback-installed from the staged FOD and configured from the SSOT ssh inputs, MiOS services + tasks + wallpaper, nested-virt features, persistent AutoLogon, the Store hydrate logon task, the SYSTEM Verify task, RDP/WinRM proven by a TCP listener (no false-ok step), the cached Panther answer file removed, RID-500 disabled last), a host-readable log on the guest serial port (System.IO.Ports.SerialPort), the offline registry .reg the worker imports, the credential-free guest spec projection and the MiOS components. No legacy literal, no credential literal outside the answer file, no GPU vendor driver.
+# AI-hint: MiOS-Xbox payload renderer (xb-05/xb-08/xb-10/xb-12, fix-a M1): from ONE rendered xbox-spec.json (render_spec.py) plus the verified build inputs, writes everything the image carries -- autounattend.xml (accounts/AutoLogon/locale/disk/Xbox home from the spec, credentials from the layered SSOT only, NO FirstLogonCommands: the desktop account is a standard user), SetupComplete.cmd + the rendered SYSTEM stage (individual guest-tool MSIs, never the composite bundle; WinFsp/VirtIO-FS, WebView2, Looking Glass host + IDD, GPU detection task, network profile Private before WinRM, groups, OpenSSH.Server proven/fallback-installed from the staged FOD and configured from the SSOT ssh inputs, MiOS services + tasks + wallpaper, nested-virt features, persistent AutoLogon, the MiOS Portal home package ([windows.xbox.portal_home]: the winpack Portal app folder baked at portal_dir, laid out by Register-MiOSPortalHome.ps1 -LayoutOnly, registered per user by the hydrate task), the Store hydrate logon task, the SYSTEM Verify task, RDP/WinRM proven by a TCP listener (no false-ok step), the cached Panther answer file removed, RID-500 disabled last), a host-readable log on the guest serial port (System.IO.Ports.SerialPort), the offline registry .reg the worker imports, the credential-free guest spec projection and the MiOS components. No legacy literal, no credential literal outside the answer file, no GPU vendor driver.
 # AI-related: usr/libexec/mios/win/xbox/render_spec.py, usr/libexec/mios/win/xbox/conform.py, usr/libexec/mios/win/xbox/build.py, usr/share/mios/windows/build/New-MiOSXboxImage.ps1, usr/share/mios/windows/build/MiOS-Xbox.Provision.ps1, tests/test-mios-xbox-build.py
-# AI-functions: render_answer_file, render_registry, render_setup_script, render_setupcomplete_cmd, stage_components, stage_extras, render_payload, main
+# AI-functions: render_answer_file, render_registry, render_setup_script, render_setupcomplete_cmd, stage_components, stage_extras, stage_portal_home, render_payload, main
 """Render the MiOS-Xbox image payload from xbox-spec.json.
 
   answer.py --spec build/xbox-spec.json --inputs build/inputs.json --out build/payload
@@ -16,6 +16,7 @@ Exit 0 rendered; 2 spec/input error (named); 1 usage. Credentials are never prin
 from __future__ import annotations
 
 import argparse
+import base64
 import copy
 import hashlib
 import json
@@ -637,6 +638,62 @@ def service_binpath(doc: Dict[str, Any], name: str, tree_root: str = _TREE) -> T
     raise PayloadError(f"windows.xbox.services.{name}.host: {sv.get('host')!r} unsupported")
 
 
+RELEASE_CERT = "usr/share/mios/windows/build/MiOS-Xbox-Release-Signing.cer"
+RELEASE_CERT_SHA256 = "5cda2fa60260fec3d10c4c6871bfb83b089c14dcf3cf2067cdc00e9db99208af"
+RELEASE_CERT_THUMBPRINT = "5C9B587A51195A7F69571E28ADECE704B29FCB25"
+
+
+def release_trust_root(x: Dict[str, Any]) -> bool:
+    """[windows.xbox.release_signing].trust_root: only an explicit true renders the Root-store import step; false
+    renders nothing for it, so neither the certificate nor any installer depends on it."""
+    v = _req(x, "release_signing.trust_root")
+    if not isinstance(v, bool):
+        raise PayloadError("windows.xbox.release_signing.trust_root: must be true or false")
+    return v
+
+
+def release_publisher_trust(tree_root: str) -> List[str]:
+    """Embed only the pinned public code-signing leaf in the common SYSTEM stage."""
+    try:
+        with open(os.path.join(tree_root, RELEASE_CERT), "rb") as fh:
+            der = fh.read(8192)
+    except OSError as exc:
+        raise PayloadError("MiOS-Xbox release publisher certificate missing") from exc
+    if hashlib.sha256(der).hexdigest() != RELEASE_CERT_SHA256:
+        raise PayloadError("MiOS-Xbox release publisher certificate digest mismatch")
+    encoded = base64.b64encode(der).decode("ascii")
+    return [
+        "$ReleasePublisherReady = $false",
+        "Invoke-MiOSStep 'release_publisher_trust' {",
+        f"    $releaseDer = [Convert]::FromBase64String('{encoded}')",
+        "    $releaseHasher = [Security.Cryptography.SHA256]::Create()",
+        "    try { $releaseHash = [BitConverter]::ToString($releaseHasher.ComputeHash($releaseDer)).Replace('-', '') }",
+        "    finally { $releaseHasher.Dispose() }",
+        f"    if ($releaseHash -ne '{RELEASE_CERT_SHA256.upper()}') {{ throw 'MiOS-Xbox release certificate digest mismatch' }}",
+        "    $publisher = [Security.Cryptography.X509Certificates.X509Certificate2]::new($releaseDer)",
+        "    try {",
+        f"        if ($publisher.Thumbprint -ne '{RELEASE_CERT_THUMBPRINT}' -or $publisher.HasPrivateKey -or",
+        "            $publisher.Subject -ne 'CN=MiOS-Xbox Release Signing' -or $publisher.Issuer -ne $publisher.Subject -or",
+        "            (Get-Date) -lt $publisher.NotBefore -or (Get-Date) -ge $publisher.NotAfter) { throw 'Unexpected MiOS-Xbox publisher certificate' }",
+        "        $eku = @($publisher.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' } | ForEach-Object { $_.EnhancedKeyUsages } | ForEach-Object { $_.Value })",
+        "        $ca = @($publisher.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.19' -and $_.CertificateAuthority })",
+        "        $usage = @($publisher.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.15' })",
+        "        if ($eku.Count -ne 1 -or $eku[0] -ne '1.3.6.1.5.5.7.3.3' -or $ca.Count -or",
+        "            $usage.Count -ne 1 -or [int]$usage[0].KeyUsages -ne 128) { throw 'Expected a code-signing-only leaf' }",
+        "        $releaseStore = [Security.Cryptography.X509Certificates.X509Store]::new('Root', 'LocalMachine')",
+        "        try {",
+        "            $releaseStore.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)",
+        "            if ($releaseStore.Certificates.Find('FindByThumbprint', $publisher.Thumbprint, $false).Count -eq 0) { $releaseStore.Add($publisher) }",
+        "            if ($releaseStore.Certificates.Find('FindByThumbprint', $publisher.Thumbprint, $false).Count -eq 0) { throw 'MiOS-Xbox publisher trust was not installed' }",
+        "            $script:ReleasePublisherReady = $true",
+        "        } finally { $releaseStore.Close() }",
+        "    } finally { $publisher.Dispose() }",
+        "}",
+        "if (-not $ReleasePublisherReady) { throw 'MiOS-Xbox release publisher setup failed' }",
+        "",
+    ]
+
+
 def render_setup_script(doc: Dict[str, Any], inputs: Dict[str, Any], tree_root: str = _TREE) -> str:
     """The SYSTEM stage run by SetupComplete.cmd (Microsoft: SetupComplete.cmd runs with local system permissions,
     after Windows is installed and before the logon screen). EVERY privileged step lives here -- guest tools,
@@ -698,6 +755,7 @@ def render_setup_script(doc: Dict[str, Any], inputs: Dict[str, Any], tree_root: 
         f"    [IO.File]::WriteAllText({_ps(x['devices']['record'])}, ($rec | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))",
         "    Write-MiOSLog ('devices: ' + (@($MiOSDevices.Keys | ForEach-Object { '{0}={1}' -f $_, $(if ($MiOSDevices[$_].present) { 'present' } else { 'absent' }) }) -join ', ') + \"; HypervisorPresent=$hv (fact only)\")",
         "}",
+        *(release_publisher_trust(tree_root) if release_trust_root(x) else []),
         # -- guest tools: one verified MSI each (fix-a 9), each gated on its device (xbox-bm-01) --------------------
         f"Invoke-MiOSGuestStep 'virtio_win_guest_tools' {_ps(need['virtio_win_guest_tools'])} {{",
         f"    $f = Join-Path $Inst {_ps(names['virtio_guest_tools'])}",
@@ -982,12 +1040,23 @@ def render_setup_script(doc: Dict[str, Any], inputs: Dict[str, Any], tree_root: 
             "}"]
     # -- formerly FirstLogonCommands of the (standard) desktop user: now SYSTEM (fix-a 1) ---------------------
     hyd = _req(x, "store_hydrate")
-    if hyd["packages"]:
+    ph = doc.get("portal_home") or {}
+    if ph.get("enable"):
+        # the MiOS Portal home package (Xbox mode's gaming home): laid out once here as SYSTEM (home_dir is
+        # SYSTEM-writable, users read); registered per user by the Hydrate logon task below (-RegisterOnly)
+        reg_script = dest + "\\windows\\" + os.path.basename(str(ph["register_script"]))
+        out += ["Invoke-MiOSStep 'portal_home_layout' {",
+                f"    $o = & {_ps(reg_script)} -ConfigPath {_ps(ph['config_path'])} -LayoutOnly 2>&1",
+                "    $o | ForEach-Object { Write-MiOSLog ([string]$_) }",
+                "    if ($LASTEXITCODE) { throw ('Register-MiOSPortalHome -LayoutOnly exited ' + $LASTEXITCODE) }",
+                "}"]
+    if hyd["packages"] or ph.get("enable"):
         if hyd["stage"] != "first_logon":
             raise PayloadError("windows.xbox.store_hydrate.stage: only first_logon is implemented")
         hp, hn = _task_path(pv["hydrate_task"])
         out += ["Invoke-MiOSStep 'store_hydrate_task' {",
-                "    # Store installs are per user: the task runs AS the desktop user at its logon; SYSTEM only registers it",
+                "    # Store installs and the portal home registration are per user: the task runs AS the desktop user at its",
+                "    # logon; SYSTEM only registers it",
                 "    $a = New-ScheduledTaskAction -Execute $PsExe -Argument ('-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{0}\" -Stage Hydrate' -f $Prov)",
                 f"    $t = New-ScheduledTaskTrigger -AtLogOn -User {_ps(desk['name'])}",
                 f"    $p = New-ScheduledTaskPrincipal -UserId {_ps(desk['name'])} -LogonType Interactive -RunLevel Limited",
@@ -1219,6 +1288,47 @@ def stage_extras(doc: Dict[str, Any], inputs: Dict[str, Any], out_dir: str, tree
     return rows
 
 
+def stage_portal_home(doc: Dict[str, Any], inputs: Dict[str, Any], out_dir: str, tree_root: str = _TREE) -> List[Dict[str, Any]]:
+    """The MiOS Portal as the Xbox mode home ([windows.xbox.portal_home]): the Portal app folder mios-portal-winpack
+    built (every manifest file sha256-checked, then baked at portal_dir), the register script beside
+    MiOS-Xbox.Provision.ps1, the launcher source in home_dir (the SYSTEM stage compiles it there) and the register
+    script's inputs at config_path. No winpack output = no payload (the build fails naming the input)."""
+    rec = doc.get("portal_home")
+    if not isinstance(rec, dict):
+        raise PayloadError("xbox-spec.json has no portal_home record (render it with render_spec.py)")
+    if not rec.get("enable"):
+        return []
+    pack = str(inputs.get("portal_pack_dir") or rec["pack_dir"])
+    try:
+        man = render_spec.read_portal_pack(pack)
+        cfg = render_spec.portal_home_config(rec, man, language=str((doc.get("region") or {}).get("ui_language") or ""))
+    except render_spec.SpecError as e:
+        raise PayloadError(str(e)) from None
+    rows: List[Dict[str, Any]] = []
+    app = os.path.join(pack, man["app_dir"])
+    portal = _win_rel(rec["portal_dir"])
+    for rel, sha in sorted(man["files"].items()):
+        target = render_spec.checked_path(out_dir, f"{portal}/{rel}", "portal_home app file destination")
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.copyfile(render_spec.checked_path(app, rel, "portal_home app file"), target)
+        rows.append({"name": f"portal:{rel}", "path": f"{portal}/{rel}", "sha256": sha})
+    dest = _win_rel(_req(doc["spec"], "components.dest_dir"))
+    for name, key, rel in (("portal-home:register", "register_script", f"{dest}/windows/{os.path.basename(rec['register_script'])}"),
+                           ("portal-home:launcher", "launcher_source", f"{_win_rel(rec['home_dir'])}/{os.path.basename(rec['launcher_source'])}")):
+        try:
+            src = render_spec.checked_tree_file(tree_root, rec[key], f"windows.xbox.portal_home.{key}")
+        except render_spec.SpecError as e:
+            raise PayloadError(str(e)) from None
+        target = os.path.join(out_dir, rel)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.copyfile(src, target)
+        rows.append({"name": name, "path": rel, "sha256": _sha256(target)})
+    rel = _win_rel(rec["config_path"])
+    _write(os.path.join(out_dir, rel), (json.dumps(cfg, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+    rows.append({"name": "portal-home:config", "path": rel, "sha256": _sha256(os.path.join(out_dir, rel))})
+    return rows
+
+
 # ---------------------------------------------------------------------------
 # whole payload
 # ---------------------------------------------------------------------------
@@ -1304,6 +1414,11 @@ def stage_identity(doc: Dict[str, Any], inputs: Dict[str, Any], out_dir: str, tr
             rows.append({"name": f"cursor:{f}", "path": rel, "sha256": hashlib.sha256(data).hexdigest()})
     font = idn["font"]
     arch = render_spec.checked_path(tree_root, font["archive"], "identity.font archive")
+    if not os.path.isfile(arch):   # tracked only inside a vendored bundle: read it from there
+        try:
+            arch = render_spec.mios_toml.vendored_member(tree_root, font["archive"])
+        except FileNotFoundError:
+            pass
     if not os.path.isfile(arch) or _sha256(arch) != str(font["archive_sha256"]).lower():
         raise PayloadError(f"{font['archive']} is absent or changed since the spec was rendered")
     with zipfile.ZipFile(arch) as z:
@@ -1415,6 +1530,7 @@ def render_payload(doc: Dict[str, Any], inputs: Dict[str, Any], out_dir: str, tr
            (json.dumps(render_spec.guest_projection(doc), indent=2, sort_keys=True) + "\n").encode("utf-8"))
     comps = stage_components(doc, out_dir, tree_root, native_dir)
     comps += stage_extras(doc, inputs, out_dir, tree_root)
+    comps += stage_portal_home(doc, inputs, out_dir, tree_root)
     names = installer_names(doc, inputs)
     inst_rel = _win_rel(str(_req(x, "components.dest_dir"))) + "/installers"
     inst_rows = {}

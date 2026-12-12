@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
 # AI-hint: One-command offline asset vendor refresh tool. Re-pulls vendored k3s, cursors, fonts, and wheels at LATEST tag resolution.
-# AI-related: /usr/share/mios/vendored/, /usr/share/mios/vendored/VERSIONS.txt, /usr/share/mios/mios.toml
-# AI-functions: vendor_refresh_k3s, vendor_refresh_cursors, vendor_refresh_fonts, vendor_refresh_wheels
+# AI-related: /usr/share/mios/vendored/, /usr/share/mios/vendored/*.tar, /usr/share/mios/vendored/VERSIONS.txt, /usr/share/mios/mios.toml
+# AI-functions: vendor_refresh_k3s, vendor_refresh_cursors, vendor_refresh_fonts, vendor_refresh_wheels, stage_bundles, rebuild_bundles
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
 VENDORED_DIR="${ROOT_DIR}/usr/share/mios/vendored"
-VERSIONS_FILE="${VENDORED_DIR}/VERSIONS.txt"
-
-mkdir -p "${VENDORED_DIR}/k3s" "${VENDORED_DIR}/cursors" "${VENDORED_DIR}/fonts" "${VENDORED_DIR}/wheels"
+# A checkout tracks the vendored members only inside their bundles (VENDORED_DIR/*.tar, task_3662): the
+# refresh then works on an unpacked stage and rebuilds every bundle whose members changed. A tree with no
+# bundles (an image the overlay already unpacked) is refreshed in place, as before.
+WORK_DIR="${VENDORED_DIR}"
+STAGE_DIR=""
+BEFORE_FILE=""
+VERSIONS_FILE="${WORK_DIR}/VERSIONS.txt"
 
 log() {
     echo "[mios-vendor-refresh] $*"
@@ -17,6 +21,52 @@ log() {
 
 warn() {
     echo "[mios-vendor-refresh] WARN: $*" >&2
+}
+
+# Unpack every bundle into a private stage (never the checkout) and point the refresh at it.
+stage_bundles() {
+    local bundle
+    STAGE_DIR="$(mktemp -d)"
+    BEFORE_FILE="$(mktemp)"
+    trap 'rm -rf "${STAGE_DIR}" "${BEFORE_FILE}"' EXIT
+    for bundle in "${VENDORED_DIR}"/*.tar; do
+        tar -xf "${bundle}" -C "${STAGE_DIR}"
+    done
+    (cd "${STAGE_DIR}" && find . -type f -printf '%P\0' | LC_ALL=C sort -z | xargs -0 -r sha256sum --) > "${BEFORE_FILE}"
+    WORK_DIR="${STAGE_DIR}"
+    VERSIONS_FILE="${WORK_DIR}/VERSIONS.txt"
+}
+
+# Rebuild each bundle a changed member belongs to, byte-reproducibly from its member list: the same flags
+# the bundles were built with (pax, name-sorted, 0/0, mode 0666, the bundle's own whole-second mtime).
+# An unchanged bundle is left byte-identical; a file the refresh wrote that no bundle holds is refused.
+rebuild_bundles() {
+    local bundle members changed stray mtime tmp
+    stray=$(cd "${STAGE_DIR}" && find . -type f -printf '%P\n' | LC_ALL=C sort \
+        | LC_ALL=C comm -23 - <(for bundle in "${VENDORED_DIR}"/*.tar; do tar -tf "${bundle}"; done | LC_ALL=C sort -u))
+    if [[ -n "${stray}" ]]; then
+        warn "refreshed files that no bundle holds (add them to a bundle by hand): ${stray//$'\n'/ }"
+        return 1
+    fi
+    for bundle in "${VENDORED_DIR}"/*.tar; do
+        members=$(tar -tf "${bundle}" | LC_ALL=C sort)
+        # sha256sum lines are "<64 hex>  <path>": the path starts at column 67
+        changed=$(awk 'NR == FNR {m[$0] = 1; next} substr($0, 67) in m' <(printf '%s\n' "${members}") "${BEFORE_FILE}" \
+            | (cd "${STAGE_DIR}" && sha256sum --quiet -c - 2>&1 || true) | grep -c 'FAILED') || true
+        if [[ "${changed}" == 0 ]]; then
+            log "$(basename "${bundle}"): unchanged"
+            continue
+        fi
+        mtime=$(TZ=UTC tar --full-time -tvf "${bundle}" | awk 'NR == 1 {print $4 " " $5}')
+        mtime=$(TZ=UTC date -d "${mtime}" +%s)
+        tmp="${bundle}.tmp"
+        printf '%s\n' "${members}" | tar -C "${STAGE_DIR}" --format=pax \
+            --pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime \
+            --sort=name --owner=0 --group=0 --numeric-owner --mode=0666 --mtime="@${mtime}" \
+            --no-recursion --verbatim-files-from -T - -cf "${tmp}"
+        mv "${tmp}" "${bundle}"
+        log "$(basename "${bundle}"): rebuilt (${changed} member(s) changed)"
+    done
 }
 
 resolve_k3s() {
@@ -81,6 +131,10 @@ resolve_hermes() {
 
 main() {
     log "Starting vendor asset resolution and refresh"
+    if compgen -G "${VENDORED_DIR}/*.tar" > /dev/null; then
+        stage_bundles
+    fi
+    mkdir -p "${WORK_DIR}/k3s" "${WORK_DIR}/cursors" "${WORK_DIR}/fonts" "${WORK_DIR}/wheels"
     rm -f "${VERSIONS_FILE}.tmp"
     echo "# MiOS Vendored Asset Manifest" > "${VERSIONS_FILE}.tmp"
     echo "Updated_at=$" >> "${VERSIONS_FILE}.tmp"
@@ -104,7 +158,12 @@ main() {
     fi
 
     mv "${VERSIONS_FILE}.tmp" "${VERSIONS_FILE}"
-    log "Successfully updated ${VERSIONS_FILE}"
+    if [[ -n "${STAGE_DIR}" ]]; then
+        rebuild_bundles
+        log "Successfully updated the bundles in ${VENDORED_DIR}"
+    else
+        log "Successfully updated ${VERSIONS_FILE}"
+    fi
 }
 
 main "$@"

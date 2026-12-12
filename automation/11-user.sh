@@ -25,7 +25,7 @@ if [[ -z "$_live_operator" ]] && command -v authselect &>/dev/null; then
     authselect apply-changes --force 2>/dev/null || authselect opt-out 2>/dev/null || true
 fi
 
-# Operator account + password come ONLY from the layered SSOT (vendor < host < user + mios.d,
+# The operator account name comes ONLY from the layered SSOT (vendor < host < user + mios.d,
 # resolved for this build tree) or an explicit build input. No literal fallback: a missing
 # value fails the build, naming the key (usr/libexec/mios/mios-credential).
 _cred_bin=""
@@ -117,7 +117,6 @@ done
 
 if getent passwd "${C_USER}" >/dev/null; then
     home=$(getent passwd "${C_USER}" | cut -d: -f6)
-    [[ -n "$_live_operator" ]] || passwd -u "${C_USER}" 2>/dev/null || true
 
     c_uid=$(id -u "${C_USER}" 2>/dev/null || echo 1000)
     alloc_bin="$(dirname "${BASH_SOURCE[0]}")/../usr/libexec/mios/mios-subuid-alloc"
@@ -147,21 +146,12 @@ if getent passwd "${C_USER}" >/dev/null; then
     if [[ -n "$_live_operator" ]]; then
         mios_log "Live install: the password of ${C_USER} is left unchanged"
     else
-        # MIOS_USER_PASSWORD_HASH (alias MIOS_PASSWORD_HASH, the name build-mios.sh used to pass)
-        # > [auth].password_hash > sha512-crypt of [identity].default_password. Fail closed.
-        pw_hash="$(_mios_cred hash)" || { mios_err "SSOT password unresolved ([auth].password_hash / [identity].default_password) -- refusing a literal default"; exit 1; }
-        if [[ "$pw_hash" =~ ^\$6\$ ]]; then
-            echo "${C_USER}:${pw_hash}" | chpasswd -e
-            if command -v chage >/dev/null 2>&1; then
-                chage -d 0 "${C_USER}" 2>/dev/null || true
-            elif [[ -f /etc/shadow ]]; then
-                sed -i -E "s/^(${C_USER}:[^:]*):[0-9]*:(.*)/\1:0:\2/" /etc/shadow 2>/dev/null || true
-            fi
-            mios_ok "Password hash baked into /etc/shadow for ${C_USER} (expired via chage -d 0 per ruling Q5)"
-        else
-            mios_err "Pw_hash is not sha512crypt"
-            exit 1
-        fi
+        # An image bakes no password (Kabu, 12 December). The account is made here and locked
+        # ("!*": no password works, which is not the same as an empty one). On the first join to
+        # the mesh, mios-owner-password gives it the owner's password from the shared login
+        # database; a machine that has no login database asks at its own console instead.
+        usermod -p '!*' "${C_USER}"
+        mios_ok "Account ${C_USER} made with a locked password; it takes its password at runtime (mios-owner-password)"
     fi
 else
     mios_err "failed to create user ${C_USER}"

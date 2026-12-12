@@ -173,7 +173,6 @@ For the Windows build/dev host (the `irm | iex` install path provisions a
 | File | Purpose |
 |------|---------|
 | `windows/Build-MiOS.ps1` | Windows build entry — see [`windows/README-WINDOWS.md`](windows/README-WINDOWS.md) |
-| `fix-token-input.ps1` | One-shot fix for token paste-capture in `mios-build-local.ps1` (PowerShell 7.x `Read-Host -MaskInput`) |
 | `refresh-flatpak-shortcuts.ps1` | Generate Windows Start-Menu `.lnk` shortcuts for `MiOS-DEV` Flatpak apps (WSLg icon-import workaround) |
 
 ---

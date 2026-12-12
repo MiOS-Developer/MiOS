@@ -196,8 +196,13 @@ assert '\n_tg_root=' in text, 'phase 65 no longer starts the greeter block with 
 source=text.split('\n_tg_root=',1)[0]+'\n'
 # Theme renderers are outside this source-lifetime test and must not write /usr.
 theme_start=source.index('# Render each imperative generator')
-plugin_start=source.index('/usr/libexec/mios/mios-gen build-hyprglass')
+# Start at the comment that opens the plugin block, so its `if (( _hl_rc == 0 ))` guard stays whole.
+plugin_start=source.index('# The plugins build against the compositor source')
 source=source[:theme_start]+source[plugin_start:]
+# The compiled-CRT check is an image-producer postcondition that reads the real SSOT getter.
+crt_start=source.index('    # Compiled CRT interface is an image-producer postcondition')
+crt_end=source.index('    fi\n',crt_start)+len('    fi\n')
+source=source[:crt_start]+source[crt_end:]
 source=source.replace('/usr/libexec/mios/mios-gen',sys.argv[3])
 source=source.replace('/usr/libexec/mios/mios-bake-plan',sys.argv[4])
 Path(sys.argv[2]).write_text(source)
@@ -272,8 +277,10 @@ RPM
         fail "compositor/plugin source-lifetime fixture failed"
         return 1
     fi
-    if [[ "$(wc -l < "$fixture/sdk.log")" == 4 && "$(awk '{print $2}' "$fixture/sdk.log" | sort -u | wc -l)" == 1 ]]; then
-        pass "all four plugin builds reuse the original compositor SDK source"
+    local plugin_builds
+    plugin_builds="$(grep -c -- '--srpm "${_hl_sources\[0\]}"' "$fixture/phase.sh")"
+    if (( plugin_builds > 0 )) && [[ "$(wc -l < "$fixture/sdk.log")" == "$plugin_builds" && "$(awk '{print $2}' "$fixture/sdk.log" | sort -u | wc -l)" == 1 ]]; then
+        pass "all $plugin_builds plugin builds reuse the original compositor SDK source"
     else fail "plugins lost their matching SDK source"; return 1; fi
     if grep -qx 'sign hyprland-0.56.2-2.mios2.fc44.x86_64.rpm' "$fixture/rpm.log" \
         && grep -qx 'retain hyprland-0.56.2-2.mios2.fc44.x86_64.rpm hyprland-0.56.2-2.fc44.src.rpm' "$fixture/rpm.log" \

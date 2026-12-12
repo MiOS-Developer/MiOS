@@ -13,15 +13,17 @@ import re
 import shlex
 import socket as _socket
 import time
+import urllib.parse
 import uuid
 from typing import Optional
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 import mios_sandbox
 import mios_ruleof2          # the Rule-of-Two architectural gate (pure evaluator)
 import mios_argval
+from mios_pipe.dbwrite import tool_call_sql
 from mios_argval import _arg_with_synonyms, _validate_enum_args
 from mios_template import _template_to_cmd, _TEMPLATE_PH_RE, _TemplateAbort
 import mios_quarantine       # the CaMeL dual-context quarantine gate (stricter superset)
@@ -76,6 +78,8 @@ _db_fire = None
 _db_post = None
 _db_create = None
 _letta_dispatch_handler = None
+_client_env = None          # grounding._client_env: who a request is for, read as the chat reads it
+_client_env_var = None      # the ContextVar the permission checks (mios_policy._match_user_cfg) read
 
 def _emit_dispatch_dedup_event(tool: str, args: dict,
                                session_id: "Optional[str]") -> None:
@@ -105,10 +109,7 @@ def _record_dispatch_tool_call_row(tool: str, result: dict,
             "tainted": bool(result.get("tainted")),
             "taint_reason": (result.get("taint_reason") or "") or None,
         }
-        sql = _db_create("tool_call", _row, now_fields=("ts",))
-        if session_id:
-            sql = sql.rstrip().rstrip(";") + f", session = {session_id};"
-        _db_fire(_db_post(sql))
+        _db_fire(_db_post(tool_call_sql(_db_create, _row, session_id)))
     except Exception:  # noqa: BLE001 -- degrade-open: verb already ran; audit is best-effort
         pass
 
@@ -125,7 +126,7 @@ def configure(*, verb_catalog=None, verb_arg_synonyms=None,
               emit_dispatch_dedup_event=None,
               trace_span=None, db_fire=None, db_post=None,
               db_create=None, letta_dispatch_handler=None,
-              agent_registry=None) -> None:
+              agent_registry=None, client_env=None, client_env_var=None) -> None:
     """Inject server.py's verb catalog + arg-synonym map, config scalars (incl. the
     sandbox enforce knob + self-confined set), broker socket path, dispatch
     ContextVars + state and the runtime helpers the dispatch chokepoint calls back
@@ -140,7 +141,11 @@ def configure(*, verb_catalog=None, verb_arg_synonyms=None,
     global _hitl_approved_var, _AGENT_REGISTRY
     global _resolve_verb_key, _current_date_str
     global _emit_dispatch_dedup_event, _trace_span, _db_fire, _db_post, _db_create
-    global _letta_dispatch_handler
+    global _letta_dispatch_handler, _client_env, _client_env_var
+    if client_env is not None:
+        _client_env = client_env
+    if client_env_var is not None:
+        _client_env_var = client_env_var
     if agent_registry is not None:
         _AGENT_REGISTRY = agent_registry
     if verb_catalog is not None:
@@ -849,23 +854,65 @@ async def _dispatch_mios_verb_inner_raw(
 
 dispatch_router = APIRouter()
 
+# A conversation key names one chat of one front end ("openwebui:<chat id>"); it also becomes
+# the session the taint and approval checks look at, so it carries no other characters.
+_CONVERSATION_RE = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
+
+
+def _named_person(headers) -> dict:
+    """The person a request says it is for, read exactly as MiOS AI reads a chat turn of
+    the same front end (grounding._client_env: Open WebUI's X-OpenWebUI-User-* headers,
+    with [security].principal_bind_mode applied). {} when it names nobody."""
+    if _client_env is None or headers is None or not any(
+            headers.get(h) for h in ("x-openwebui-user-id", "x-openwebui-user-name", "x-openwebui-user-email")):
+        return {}
+    name = urllib.parse.unquote(str(headers.get("x-openwebui-user-name") or "")).strip()
+    email = str(headers.get("x-openwebui-user-email") or "").strip()
+    env = _client_env({"variables": {"user_name": name, "user_email": email}}, headers)
+    return env if isinstance(env, dict) and (env.get("user_name") or env.get("user_email")) else {}
+
+
+def _refused(tool: str, args: dict, why: str, status: int) -> JSONResponse:
+    return JSONResponse({"success": False, "tool": tool, "args": args, "output": "",
+                         "stderr": why, "exit_code": 126, "latency_ms": 0}, status_code=status)
+
+
 @dispatch_router.post("/v1/dispatch")
-async def dispatch_verb(body: dict) -> JSONResponse:
-    """Dispatch a single MiOS verb. Body: {tool, args, session_id?}.
+async def dispatch_verb(body: dict, request: Request) -> JSONResponse:
+    """Dispatch a single MiOS verb. Body: {tool, args, session_id?, conversation?}.
     Returns the same {success, output, stderr, exit_code, latency_ms,
     tainted, taint_reason} envelope as the DAG executor. Used by
-    mios-mcp-server for MCP `tools/call`."""
+    mios-mcp-server for MCP `tools/call` and by Open WebUI's MiOS tools."""
     tool = str(body.get("tool", "")).strip()
     args = body.get("args") or {}
     if not isinstance(args, dict):
         args = {}
-    session_id = body.get("session_id")
-    # A front end that owns the conversation (Open WebUI's mios_verbs tool) names it,
-    # so an approval-gated call records its ask-to-run proposal under the same key
-    # the chat turn's "yes" is matched against.
-    conversation = str(body.get("conversation") or "").strip()[:200]
+    # A front end that owns the conversation (Open WebUI's MiOS tools) names it, so an
+    # approval-gated call records its ask-to-run proposal under the same key the chat
+    # turn's "yes" is matched against, and the taint of that chat counts like in the chat.
+    conversation = str(body.get("conversation") or "").strip()
+    if conversation and not _CONVERSATION_RE.fullmatch(conversation):
+        return _refused(tool, args, f"{tool} did not run: the conversation key may hold only letters, digits "
+                                    "and . _ : - (at most 200).", 400)
+    person = _named_person(request.headers if request is not None else None)
+    caller = request.scope.get("mios_caller") if request is not None else None
+    if caller is not None and not person:
+        import mios_callers
+        if await asyncio.to_thread(mios_callers.acts_for_people, caller):
+            return _refused(tool, args, f"{tool} did not run: the service that asked serves people who sign in "
+                                        "to it, and it did not say who is signed in. MiOS runs no tool for nobody "
+                                        "in particular.", 403)
+    if person and _client_env_var is not None:
+        _client_env_var.set(person)          # the permission checks of [users.*] see this person
+    session_id = str(body.get("session_id") or "").strip()
+    if session_id and not _CONVERSATION_RE.fullmatch(session_id):
+        return _refused(tool, args, f"{tool} did not run: the session id may hold only letters, digits "
+                                    "and . _ : - (at most 200).", 400)
     if conversation and _conv_key_var is not None:
         _conv_key_var.set(conversation)
-    result = await dispatch_mios_verb(tool, args, session_id=session_id)
-    _record_dispatch_tool_call_row(tool, result, session_id)
+    # The chat checks a high-privilege verb against the taint of its conversation; so does this,
+    # and a verb that taints (a web page) taints that same session, so the next call sees it.
+    session = session_id or conversation or None
+    result = await dispatch_mios_verb(tool, args, session_id=session)
+    _record_dispatch_tool_call_row(tool, result, session)
     return JSONResponse(result)

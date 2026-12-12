@@ -253,11 +253,14 @@ description: |
     * Act      : cu_click / cu_type / cu_key / cu_key_combo / cu_window_list
     * Produce  : docgen_build / docgen_convert  (author/convert artifacts)
 
-  Dispatch goes through the OPERATOR-side launcher broker (unix socket at
-  /run/mios-launcher/launcher.sock), exactly like the sibling mios_verbs
-  tool -- so the verbs inherit the operator's WSLg / Wayland session
-  (WAYLAND_DISPLAY, DBUS, WSL_INTEROP) that an in-container subprocess
-  could never see.
+  Every call goes to MiOS AI (agent-pipe) on the host, POST /v1/dispatch,
+  at the address Open WebUI already uses for chat, exactly like the sibling
+  mios_verbs tool. agent-pipe runs the [verbs.*] entry in the operator's
+  desktop session (whoever asks) with the approval, taint, permission and caller checks of
+  every MiOS AI entry point, for Open WebUI's signed-in person (named by the
+  X-OpenWebUI-User-* headers; a call that names nobody is refused). The
+  container has no launcher socket: SELinux keeps container_t away from the
+  owner's unconfined launcher, and nothing needs it.
 
   GATING + SAFETY (binding rule -- default-off / degrade-open):
     * Master valve ENABLED (default True) toggles the whole tool.
