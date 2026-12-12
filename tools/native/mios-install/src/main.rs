@@ -6,8 +6,9 @@
 #![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use mios_install::{
-    boot_disks, check_target_root, default_sys, loaded_ref, mock_disks, plan, plan_existing_root,
-    plan_filesystem, plan_offline, rank, scan, select, uefi, FsOpts, Source,
+    boot_disks, check_target_root, default_sys, existing_root_preflight, loaded_ref, mock_disks,
+    plan, plan_existing_root, plan_filesystem, plan_offline, rank, root_fstype, scan, select, uefi,
+    FsOpts, Source,
 };
 use mios_resolver::runtime;
 use std::path::PathBuf;
@@ -34,7 +35,9 @@ over the running system (`bootc install to-existing-root`), which keeps running
 until reboot; --cleanup removes the previous install's files at first boot.
 --source installs offline: the archive is loaded with podman, the loaded image
 ([image].local_tag) runs bootc, and the host tracks [image].ref for upgrades.
-A real bootc install needs --yes. --force only skips the UEFI check.
+`existing-root` refuses a root filesystem without fs-verity when
+[security].composefs_mode needs it (xfs under `verity`).
+A real bootc install needs --yes. --force only skips the UEFI and fs-verity checks.
 ";
 
 #[derive(Default)]
@@ -52,6 +55,7 @@ struct Args {
     mock: bool,
     json: bool,
     sys: Option<PathBuf>,
+    mounts: Option<PathBuf>,
     root: Option<String>,
     fs_opts: FsOpts,
 }
@@ -86,6 +90,8 @@ fn parse(argv: &[String]) -> Result<Args, String> {
             }
             // Test hook: read a fixture tree instead of /sys.
             "--sysfs" => a.sys = Some(PathBuf::from(value("--sysfs")?)),
+            // Test hook: read a fixture mount table instead of /proc/self/mounts.
+            "--mounts" => a.mounts = Some(PathBuf::from(value("--mounts")?)),
             "--root-mount-spec" => a.fs_opts.root_mount_spec = Some(value("--root-mount-spec")?),
             "--boot-mount-spec" => a.fs_opts.boot_mount_spec = Some(value("--boot-mount-spec")?),
             "--skip-finalize" => a.fs_opts.skip_finalize = true,
@@ -205,6 +211,17 @@ fn run(a: &Args) -> Result<serde_json::Value, String> {
                     .into(),
             );
         }
+        let composefs_mode = ssot("MIOS_SECURITY_COMPOSEFS_MODE")?;
+        let mounts_path = a
+            .mounts
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("/proc/self/mounts"));
+        let mounts = std::fs::read_to_string(&mounts_path).unwrap_or_default();
+        let fstype = root_fstype(&mounts).unwrap_or_default();
+        if !a.force {
+            existing_root_preflight(&fstype, &composefs_mode)
+                .map_err(|e| format!("{e}; --force skips this check"))?;
+        }
         let command = plan_existing_root(&image, &bound, a.cleanup);
         if run_it {
             execute(
@@ -219,6 +236,8 @@ fn run(a: &Args) -> Result<serde_json::Value, String> {
             "image_ref": image,
             "bound_images": bound,
             "cleanup": a.cleanup,
+            "root_fstype": fstype,
+            "composefs_mode": composefs_mode,
             "command": command,
             "executed": run_it,
             "dry_run": a.dry_run,

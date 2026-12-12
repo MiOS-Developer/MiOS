@@ -4080,6 +4080,9 @@ guacamole.self_name  MIOS_GUACAMOLE_SELF_NAME
 guacamole.self_kind  MIOS_GUACAMOLE_SELF_KIND
 guacamole.discover  MIOS_GUACAMOLE_DISCOVER
 guacamole.guest_suffix  MIOS_GUACAMOLE_GUEST_SUFFIX
+guacamole.peer_tags  MIOS_GUACAMOLE_PEER_TAGS
+guacamole.skip_offline  MIOS_GUACAMOLE_SKIP_OFFLINE
+guacamole.local_vnc_hostname  MIOS_GUACAMOLE_LOCAL_VNC_HOSTNAME
 guacamole.hosts  MIOS_GUACAMOLE_HOSTS
 guacamole.offer.blade  MIOS_GUACAMOLE_OFFER_BLADE
 guacamole.offer.windows  MIOS_GUACAMOLE_OFFER_WINDOWS

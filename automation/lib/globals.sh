@@ -6229,6 +6229,7 @@ _mios_input MIOS_SERVICES_SEARXNG_USER MIOS_SEARXNG_USER || { return 1 2>/dev/nu
 [ -n "${MIOS_SEARXNG_USER+x}" ] || MIOS_SEARXNG_USER="${MIOS_SERVICES_SEARXNG_USER:-}"
 : "${MIOS_SEARXNG_VERSION:=latest}"
 : "${MIOS_SECURITY_ALLOWLIST_HOSTS:=localhost,127.0.0.1,::1,host.containers.internal,mios-llm-light,mios-open-webui,mios-hermes,mios-pgvector,mios-forge,mios-searxng,mios-crawl4ai,mios-code-server}"
+: "${MIOS_SECURITY_COMPOSEFS_MODE:=verity}"
 : "${MIOS_SECURITY_PROBE_VERIFY_TLS:=true}"
 : "${MIOS_SECURITY_PROVENANCE_TAINT:=true}"
 : "${MIOS_SECURITY_SIGSTORE_COSIGN_RELEASE_URL:=https://github.com/sigstore/cosign/releases/download}"
