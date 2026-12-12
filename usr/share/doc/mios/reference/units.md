@@ -159,6 +159,8 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-owui-accounts.timer` | `usr/lib/systemd/system` | MiOS' Open WebUI accounts schedule |
 | `mios-owui-signin.service` | `usr/lib/systemd/system` | MiOS' sign-in to Open WebUI |
 | `mios-passport-provision.service` | `usr/lib/systemd/system` | MiOS' Phase C.3 agent passport provisioning (Ed25519 keypairs) |
+| `mios-people.service` | `usr/lib/systemd/system` | MiOS' people from mios.toml into the login database |
+| `mios-people.timer` | `usr/lib/systemd/system` | MiOS' people from mios.toml schedule |
 | `mios-pgvector-backup.service` | `usr/lib/systemd/system` | MiOS' daily pg_dump backup of the unified agent-plane datastore (pgvector) |
 | `mios-pgvector-backup.timer` | `usr/lib/systemd/system` | MiOS' daily pgvector datastore backup schedule |
 | `mios-pgvector-major-upgrade.service` | `usr/lib/systemd/system` | MiOS' pgvector PostgreSQL-major migration guard |
@@ -282,5 +284,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (274 unit(s)) -->
+<!-- derived from tracked unit files (276 unit(s)) -->
 <!-- /MIOS-GEN:units -->

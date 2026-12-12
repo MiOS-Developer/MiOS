@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Offline assert-script for the owner's answer of 5 December 02:00: per-person rules come from the MiOS accounts. The owner may do everything, a new person chat and search, a person with [users.<name>] those rules.
+# AI-hint: Offline assert-script for the owner's answer of 5 December 02:00: per-person rules come from the MiOS accounts. The owner may do everything, a new person chat and search, a person with [users.<name>] rules those rules, one declared there without rules chat and search.
 # AI-related: usr/lib/mios/agent-pipe/mios_pipe/access/policy.py, usr/lib/mios/agent-pipe/mios_pipe/access/pdp.py, usr/share/mios/mios.toml
 """Run: python3 test_mios_people_rules.py (exit 0 = pass). Nothing is read from a live machine: the mios.toml sections
 are given here, and the person is what Open WebUI names in its X-OpenWebUI-User-* headers."""
@@ -24,7 +24,9 @@ SECTIONS = {
     "accounts": {"new_person": {"allowed_verbs": ["web_search", "fetch_page"], "max_permission": "read",
                                 "catalog_only": True}},
     "users": {"ana": {"allowed_verbs": ["web_search", "create_file"]},
-              "user": {"denied_verbs": ["create_file"]}},       # the owner's entry: ignored, the owner may do everything
+              "user": {"denied_verbs": ["create_file"]},        # the owner's entry: ignored, the owner may do everything
+              # A person declared in mios.toml (SSOT ADDS USERS) with no rule of their own.
+              "gaboo": {"display": "Gaboo", "uid": 2000, "admin": False, "machines": ["*"], "os": ["linux", "windows"]}},
 }
 CATALOG = {"web_search": {"permission": "read"}, "fetch_page": {"permission": "read"},
            "create_file": {"permission": "write"}, "powershell_run": {"permission": "interactive"}}
@@ -62,6 +64,10 @@ check("a person cannot take another person's rules by a display name",
       tools_for("bea@localhost", "ana") == ["web_search", "fetch_page"], repr(tools_for("bea@localhost", "ana")))
 check("nor the owner's", tools_for("bea@localhost", "user") == ["web_search", "fetch_page"])
 check("a principal no MiOS account stands behind keeps the old behaviour", tools_for("", "somebody") == everything)
+check("a person declared in mios.toml without rules of their own may chat and search only",
+      tools_for("gaboo@localhost") == ["web_search", "fetch_page"], repr(tools_for("gaboo@localhost")))
+check("and their call of another verb is refused at dispatch",
+      "not permitted" in str(refused("gaboo@localhost", "create_file")), repr(refused("gaboo@localhost", "create_file")))
 
 SECTIONS["accounts"] = {}
 check("without [accounts].new_person a new person may use no tool at all", tools_for("bea@localhost") == [],

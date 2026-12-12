@@ -251,6 +251,11 @@ def _account_of(uname: str, uemail: str) -> tuple:
     return local, bool(owner) and local == owner
 
 
+# The keys of a [users.<name>] entry that are MiOS AI rules; its other keys say who the person is (mios_people.py).
+_RULE_KEYS = ("allowed_verbs", "denied_verbs", "max_permission", "catalog_only")
+_LIMIT_KEYS = ("rpm_limit", "daily_budget")      # the person's quota, whichever rules apply
+
+
 def _match_user_cfg() -> tuple:
     """WS-6/WS-A9: resolve the [users.<name>] policy for the CURRENT request's
     principal (the surface-claimed user_name/user_email in _client_env_var).
@@ -259,7 +264,9 @@ def _match_user_cfg() -> tuple:
     (surface and dispatch can never diverge).
 
     The owner's answer of 5 December 02:00: the owner may do everything, whatever [users] says, and a person of
-    MiOS whom the owner has given no [users.<name>] yet gets [accounts].new_person (chat and search)."""
+    MiOS whom the owner has given no [users.<name>] yet gets [accounts].new_person (chat and search). Since 5 December
+    13:05 a [users.<name>] entry also declares the person (uid, admin, machines, ...): one without rule keys gives the
+    person [accounts].new_person too, never every right."""
     env = _client_env_var.get() if isinstance(_client_env_var.get(), dict) else {}
     uname = str((env or {}).get("user_name") or "").strip().lower()
     uemail = str((env or {}).get("user_email") or "").strip().lower()
@@ -272,17 +279,23 @@ def _match_user_cfg() -> tuple:
     # A person of Open WebUI chooses their own display name (user_name), never their address: for a person of MiOS
     # only the account and the address say whose rules apply, so nobody takes another's rules by a name.
     names = (person, uemail) if person else (uname, uemail)
+    own = {}
     for k, v in (users.items() if isinstance(users, dict) else ()):
         if not isinstance(v, dict):
             continue
         kk = str(k).strip().lower()
         _vemail = str(v.get("email", "")).strip().lower()
         if (kk and kk in names) or (uemail and _vemail == uemail):
+            if person and not any(r in v for r in _RULE_KEYS):
+                # An entry that only says who the person is gives no rule: [accounts].new_person does (its limits stay).
+                own = {q: v[q] for q in _LIMIT_KEYS if q in v}
+                break
             return (person or uname or uemail), v
     if person:
         rules = (_toml_section("accounts") or {}).get("new_person")
         # No rules in mios.toml must not mean every right: then the person may use no tool at all.
-        return person, dict(rules) if isinstance(rules, dict) and rules else {"allowed_verbs": [""], "catalog_only": True}
+        rules = dict(rules) if isinstance(rules, dict) and rules else {"allowed_verbs": [""], "catalog_only": True}
+        return person, {**rules, **own}
     return "", None
 
 def _user_rbac_filter(tools: list) -> list:

@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4483,
-  "total_metadata_entries": 3811,
-  "total_hints": 3803,
-  "total_functions_indexed": 3142,
-  "total_related_links": 8259,
+  "total_files_scanned": 4492,
+  "total_metadata_entries": 3820,
+  "total_hints": 3812,
+  "total_functions_indexed": 3171,
+  "total_related_links": 8299,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -7128,6 +7128,15 @@
       "has_shebang": false
     },
     {
+      "path": "tests/powershell/WindowsPeople.Tests.ps1",
+      "hint": "Pester tests for Get-MiOS.ps1's people of mios.toml on Windows (SSOT ADDS USERS): a [users.<name>] entry of the host tier with os \"windows\" becomes a LOCAL standard account, made switched off and without a password, never a Microsoft account or an administrator; removed people are switched off, never deleted; what mios-people refuses on Linux is refused here too; accounts MiOS did not make are never taken over; no login while the login database lets every local program in; the first sign-in is opened only from the owner's own console session. Every Windows cmdlet is a recording stub.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "tests/powershell/WindowsRemoteAccess.Tests.ps1",
       "hint": "Pester tests for Get-MiOS.ps1's Windows remote access step ([windows.remote], [remote.sunshine]): RDP admits only existing LOCAL MiOS accounts (missing or Microsoft-linked ones are reported, never created or changed, no password is ever set), built-in accounts are refused, NLA is kept on, Sunshine installs at the system-SSOT pin and is opened from the tailnet alone on the tailnet adapter (its pairing web UI never), and the operator layer cannot move a pin or a port. Every Windows cmdlet is a recording stub.",
       "related": [],
@@ -11214,6 +11223,23 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-people-db.py",
+      "hint": "The people of mios.toml in a real PostgreSQL login database: mios-people adds, updates and switches off rows through mios-pg-query with its own column rights, never deletes one, never reaches the owner, a service, a program's row or a password column; mios-first-password writes a first password hash once.",
+      "related": [
+        "usr/lib/mios/mios_people.py",
+        "usr/libexec/mios/mios-people",
+        "usr/libexec/mios/mios-first-password",
+        "usr/libexec/mios/mios-pg-query",
+        "usr/share/mios/postgres/schema-init.sql",
+        "usr/share/mios/mios.toml [pgvector.signin.roles]",
+        "tests/fixtures/with-postgres.sh"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -23363,7 +23389,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_people_rules.py",
-      "hint": "Offline assert-script for the owner's answer of 5 December 02:00: per-person rules come from the MiOS accounts. The owner may do everything, a new person chat and search, a person with [users.<name>] those rules.",
+      "hint": "Offline assert-script for the owner's answer of 5 December 02:00: per-person rules come from the MiOS accounts. The owner may do everything, a new person chat and search, a person with [users.<name>] rules those rules, one declared there without rules chat and search.",
       "related": [
         "usr/lib/mios/agent-pipe/mios_pipe/access/policy.py",
         "usr/lib/mios/agent-pipe/mios_pipe/access/pdp.py",
@@ -24750,6 +24776,33 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/mios_people.py",
+      "hint": "The people of MiOS as mios.toml declares them ([users.<name>], checked against [accounts.people]) and the plan that makes the login database (the account table) follow them on this machine. No password is ever part of it.",
+      "related": [
+        "usr/libexec/mios/mios-people",
+        "usr/share/mios/mios.toml [accounts.people] [users]",
+        "usr/lib/mios/mios_access.py",
+        "usr/libexec/mios/mios-account-sync",
+        "usr/lib/mios/mios_owui_accounts.py",
+        "usr/lib/mios/test_mios_people.py"
+      ],
+      "functions": [
+        "settings",
+        "this_machine",
+        "declared",
+        "for_machine",
+        "row_for",
+        "plan",
+        "made",
+        "others",
+        "describe",
+        "statements"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/mios_toml.py",
       "hint": "The single shared Python resolver for the layered mios.toml SSOT -- the Python peer of tools/lib/userenv.sh.",
       "related": [],
@@ -24893,6 +24946,32 @@
         "TestPlan",
         "TestPass",
         "TestSettings"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/lib/mios/test_mios_people.py",
+      "hint": "Tests that the people of MiOS come from mios.toml (SSOT ADDS USERS): [users.<name>] is checked against [accounts.people], the login database follows it (added, updated, switched off, never deleted, no number given twice, never the owner, a service or a program's row, never a password), Linux logins, Open WebUI and the MiOS AI rules follow the login database, and a person's own tier cannot add anyone.",
+      "related": [
+        "/usr/lib/mios/mios_people.py",
+        "/usr/libexec/mios/mios-people",
+        "/usr/libexec/mios/mios-account-sync",
+        "/usr/lib/mios/mios_access.py",
+        "/usr/lib/mios/mios_owui_accounts.py",
+        "/usr/share/mios/mios.toml"
+      ],
+      "functions": [
+        "vendor",
+        "with_people",
+        "TestDeclared",
+        "TestPlan",
+        "TestStatements",
+        "TestPass",
+        "TestLogins",
+        "TestOpenWebUI",
+        "TestTiers"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -27277,6 +27356,34 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-people.service",
+      "hint": "Oneshot that makes the login database (the account table) follow the people mios.toml declares ([users.<name>], [accounts.people]): adds, updates and switches off rows, never a password, the owner or a service.",
+      "related": [
+        "/usr/libexec/mios/mios-people",
+        "/usr/lib/mios/mios_people.py",
+        "mios-people.timer",
+        "mios-pgvector.service",
+        "mios-account-sync.service",
+        "mios-owui-accounts.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-people.timer",
+      "hint": "systemd timer that re-runs mios-people.service, so a person added to, changed in or removed from mios.toml is so in the login database within one interval.",
+      "related": [
+        "/usr/lib/systemd/system/mios-people.service",
+        "/usr/share/mios/mios.toml [accounts.people] [users]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-pgvector-backup.service",
       "hint": "Unprivileged daily oneshot that pg_dumps the unified agent-plane Postgres+pgvector database to /var/lib/mios/backups over loopback-trust and prunes to the newest MIOS_PGVECTOR_BACKUP_KEEP snapshots; degrade-open so a backup failure...",
       "related": [],
@@ -29153,6 +29260,18 @@
       "related": [
         "tools/native/mios-inputd/src/linux.rs",
         "keybindings.global.controller"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/udev/rules.d/71-mios-xbox-gip.rules",
+      "hint": "Xbox One/Series pads speak GIP (USB interface ff/47/d0). xone owns them: when xpad (xpad-noone or the",
+      "related": [
+        "usr/share/mios/mios.toml [packages.xbox]",
+        "automation/20-hardware.sh"
       ],
       "functions": [],
       "doc": null,
@@ -31087,7 +31206,7 @@
     },
     {
       "path": "usr/libexec/mios/mios-account-sync",
-      "hint": "Makes the Linux logins of this machine follow the people in PostgreSQL (mios_access). It only reports until [accounts].apply names \"logins\", and never changes the owner's login (UID 1000) or a system account.",
+      "hint": "Makes the Linux logins of this machine follow the people in PostgreSQL (mios_access), whom mios-people renders from mios.toml. It only reports until [accounts].apply names \"logins\" (and always with --check), never changes the owner's login (UID 1000) or a system account, and never gives anyone an administrator's group.",
       "related": [
         "usr/lib/mios/mios_access.py",
         "mios-account-sync.service",
@@ -31097,6 +31216,7 @@
       "functions": [
         "shadow",
         "packaged_logins",
+        "rules",
         "plan",
         "change_login",
         "sync",
@@ -32432,6 +32552,28 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/ch20-firewall-nftables-microsegmentation.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-first-password",
+      "hint": "A person's first password, typed by the person themselves at the owner's unlocked desktop: once per person, only for someone mios.toml declares, never shown, logged or passed in an argument; only its hash reaches the login database, and Linux and the Portal follow from there.",
+      "related": [
+        "usr/lib/mios/mios_people.py",
+        "usr/libexec/mios/mios-people",
+        "usr/libexec/mios/mios-account-sync",
+        "usr/lib/mios/mios_credentials.py",
+        "usr/share/mios/mios.toml [accounts.people]"
+      ],
+      "functions": [
+        "owner_session",
+        "at_a_terminal",
+        "may_set",
+        "acceptable",
+        "save",
+        "main"
+      ],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -33902,6 +34044,26 @@
         "localhost:8450"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-people",
+      "hint": "Makes the login database (the account table) of this machine follow the people mios.toml declares ([users.<name>], [accounts.people]): adds, updates and switches off rows, never deletes one, never writes a password, never touches the owner, a service or a program's row. --check only prints; --validate only checks mios.toml (build, overlay).",
+      "related": [
+        "usr/lib/mios/mios_people.py",
+        "mios-people.service",
+        "mios-people.timer",
+        "usr/libexec/mios/mios-account-sync",
+        "usr/libexec/mios/mios-owui-accounts",
+        "usr/share/mios/mios.toml [accounts.people] [users]"
+      ],
+      "functions": [
+        "run",
+        "validate",
+        "main"
+      ],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
