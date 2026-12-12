@@ -12778,8 +12778,11 @@ scale = 1
 # Per-output monitor rules keyed by connector name ([desktop.hyprland.monitors.HDMI-A-1]),
 # projected after the catch-all so a named output overrides it. Keys: mode
 # ("preferred" | "highres" | "highrr" | "WxH@Hz"), position ("auto" | "XxY"), scale (0.25..4),
-# transform (0..7), disabled (bool), primary (bool, one output: cursor.default_monitor).
-# Vendor ships none; mios-displays saves the operator's layout into the
+# transform (0..7), disabled (bool), primary (bool, one output: cursor.default_monitor),
+# vrr (0 off | 1 on | 2 fullscreen | 3 fullscreen video/game; overrides misc.vrr for that output).
+# An output wired through a KVM or capture device needs vrr = 0: with adaptive sync on, the capture
+# chip and the pass-through display go black (b550 HDMI-A-1 behind the NanoKVM, Dec 12). Keys left
+# out (mode, position, scale) come from the catch-all rule above. Vendor ships none; mios-displays saves the operator's layout into the
 # [desktop.displays].save_tier mios.d drop-in.
 [desktop.hyprland.monitors]
 

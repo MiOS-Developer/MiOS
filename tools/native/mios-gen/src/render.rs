@@ -3909,6 +3909,16 @@ pub mod render_hyprland {
                     ));
                 }
             }
+            if let Some(v) = spec.get("vrr") {
+                // 0 off, 1 on, 2 fullscreen only, 3 fullscreen video/game content (misc.vrr's values).
+                // An output behind a KVM or capture device needs 0: the capture chip and the
+                // pass-through display lose the picture when adaptive sync engages (b550, Dec 12).
+                if !v.as_integer().is_some_and(|t| (0..=3).contains(&t)) {
+                    return Err(format!(
+                        "desktop.hyprland.monitors.{output}.vrr must be 0..3"
+                    ));
+                }
+            }
             for key in ["disabled", "primary"] {
                 if spec.get(key).is_some_and(|v| v.as_bool().is_none()) {
                     return Err(format!(
@@ -3924,6 +3934,18 @@ pub mod render_hyprland {
                 }
             }
             spec.remove("output");
+            // A named rule replaces the catch-all for its output, so a layer that sets only one key
+            // (vrr = 0 for a capture output) still needs mode/position/scale: take them from the
+            // catch-all [desktop.hyprland.monitor] rule.
+            if let Some(base) = h.get("monitor").and_then(Value::as_table) {
+                for key in ["mode", "position", "scale"] {
+                    if !spec.contains_key(key) {
+                        if let Some(v) = base.get(key) {
+                            spec.insert(key.into(), v.clone());
+                        }
+                    }
+                }
+            }
             let mut rule = toml::map::Map::new();
             rule.insert("output".into(), Value::String(output.clone()));
             rule.extend(spec);
@@ -9044,7 +9066,26 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
                 output.contains("[\"default_monitor\"] = \"HDMI-A-1\""),
                 "{output}"
             );
+            // vrr only: the rule keeps the catch-all mode/position/scale and turns VRR off there
+            let layer: Value = toml::from_str("[monitors.HDMI-A-1]\nvrr = 0\n").unwrap();
+            data["desktop"]["hyprland"]["monitors"] = layer["monitors"].clone();
+            let output = project(&data).unwrap();
+            let hdmi = output
+                .lines()
+                .find(|l| l.starts_with("hl.monitor(") && l.contains("[\"output\"] = \"HDMI-A-1\""))
+                .expect(&output)
+                .to_owned();
+            for field in [
+                "[\"vrr\"] = 0",
+                "[\"mode\"] = \"preferred\"",
+                "[\"position\"] = \"auto\"",
+                "[\"scale\"] = 1",
+            ] {
+                assert!(hdmi.contains(field), "{hdmi}");
+            }
             for bad in [
+                "[monitors.HDMI-A-1]\nvrr = 4\n",
+                "[monitors.HDMI-A-1]\nvrr = true\n",
                 "[monitors.HDMI-A-1]\nmode = \"huge\"\n",
                 "[monitors.HDMI-A-1]\nscale = 9\n",
                 "[monitors.HDMI-A-1]\ntransform = 8\n",
