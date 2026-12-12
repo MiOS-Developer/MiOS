@@ -151,6 +151,10 @@ class Refused(Exception):
     """Open WebUI refused or did not answer."""
 
 
+class NotAnswering(Refused):
+    """Open WebUI did not answer at all (not started yet, or restarting): a pass waits for the next one."""
+
+
 class OpenWebUI:
     """Open WebUI's own API on this machine, signed in through the trusted header like a person."""
 
@@ -175,7 +179,7 @@ class OpenWebUI:
                 detail = ""
             return refused.code, {"detail": detail}
         except (OSError, ValueError) as exc:
-            raise Refused(f"Open WebUI does not answer at {self.url}: {type(exc).__name__}") from None
+            raise NotAnswering(f"Open WebUI does not answer at {self.url}: {type(exc).__name__}") from None
 
     def ready(self) -> None:
         """Open WebUI must take the trusted header, and must not let anyone sign up: a sign-in through the header for an

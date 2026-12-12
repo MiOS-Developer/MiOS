@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import contextlib
+
 import asyncio
 import json
 import logging
@@ -401,7 +403,8 @@ def _completion_events(response, *, model: str, include_usage: bool):
 
 
 def deferred_chat_response(response_factory, *, keepalive_s: float,
-                           model: str, include_usage: bool = False):
+                           model: str, include_usage: bool = False,
+                           activity=None):
     """Start SSE before routing, retaining one context through planning and output.
 
     The bounded queue provides backpressure. Only the consumer times out while
@@ -417,6 +420,12 @@ def deferred_chat_response(response_factory, *, keepalive_s: float,
         queue = asyncio.Queue(maxsize=1)
 
         async def produce():
+            # `activity` (an async context manager factory) marks the whole turn
+            # busy, e.g. embedgate.chat_turn so background embeds yield to it.
+            async with (activity() if activity is not None else contextlib.nullcontext()):
+                await _produce()
+
+        async def _produce():
             response = None
             try:
                 response = await response_factory()

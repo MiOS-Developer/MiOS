@@ -1243,6 +1243,8 @@ ExecStart = "/usr/lib/mios/agents/.venv/bin/python3 -u /usr/lib/mios/agent-pipe/
 Restart = "on-failure"
 RestartSec = "5s"
 TimeoutStartSec = "60s"
+comment_stop = "# server.py drains open streams for [agent_pipe].shutdown_grace_s (20 s), then exits; leave headroom so a stop never ends in SIGABRT."
+TimeoutStopSec = "35s"
 NoNewPrivileges = "yes"
 PrivateTmp = "yes"
 ProtectSystem = "strict"
@@ -9359,6 +9361,10 @@ stream_path = "/var/lib/mios/hermes-tail/frontier/frontier.jsonl"
 
 [agent_pipe]
 stream_keepalive_s = 15  # SSE comments keep clients connected during routing and model waits.
+embed_concurrency = 1    # embedding requests in flight from agent-pipe to the shared light lane (embedgate)
+embed_yield_max_s = 30   # a background embed waits at most this long for live chat turns to finish
+embed_slow_log_s = 10    # log caller + timing for any embed slower than this
+shutdown_grace_s = 20    # on stop, open streams get this long to finish before uvicorn closes them (< TimeoutStopSec)
 tool_loop_limit = 20
 reflexion_limit = 2
 tool_max_iters = 15

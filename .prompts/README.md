@@ -52,6 +52,7 @@ in the prompt:
   - [`vector-index-version-assurance.xml.md`](../usr/share/mios/prompts/upstream-researched-patterns/foss/datastore/vector-index-version-assurance.xml.md)
 - FOSS/packaging:
   - [`rpm-scriptlet-offline-manager.xml.md`](../usr/share/mios/prompts/upstream-researched-patterns/foss/packaging/rpm-scriptlet-offline-manager.xml.md)
+  - [`agent-runtime-python-version-support.xml.md`](../usr/share/mios/prompts/upstream-researched-patterns/foss/packaging/agent-runtime-python-version-support.xml.md)
 - FOSS/security:
   - [`tpm2-luks-install-enrollment.xml.md`](../usr/share/mios/prompts/upstream-researched-patterns/foss/security/tpm2-luks-install-enrollment.xml.md)
   - [`systemd-credentials-secret-store.xml.md`](../usr/share/mios/prompts/upstream-researched-patterns/foss/security/systemd-credentials-secret-store.xml.md)

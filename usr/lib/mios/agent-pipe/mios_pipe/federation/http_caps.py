@@ -434,10 +434,18 @@ async def embeddings_logic(request: Request) -> JSONResponse:
     client = await _get_client()
     headers = {k: v for k, v in request.headers.items()
                if k.lower() in ("authorization", "content-type")}
+    from mios_pipe.routing.embedgate import embed_slot
     try:
-        r = await client.post(
-            f"{BACKEND}/embeddings", content=body, headers=headers,
-        )
+        inputs = json.loads(body or b"{}").get("input")
+        count = len(inputs) if isinstance(inputs, list) else 1
+    except (ValueError, AttributeError):
+        count = 1
+    caller = "proxy:" + (request.client.host if request.client else "?")
+    try:
+        async with embed_slot(caller, background=True, inputs=count):
+            r = await client.post(
+                f"{BACKEND}/embeddings", content=body, headers=headers,
+            )
         return JSONResponse(content=r.json(), status_code=r.status_code)
     except httpx.HTTPError as e:
         log.warning("embeddings proxy failed: %s", e)

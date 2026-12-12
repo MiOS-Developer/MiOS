@@ -1,5 +1,5 @@
 diff --git a/WineCap/screencast.c b/WineCap/screencast.c
-index 9009415..ede3d59 100644
+index 9009415..44c05e1 100644
 --- a/WineCap/screencast.c
 +++ b/WineCap/screencast.c
 @@ -31,6 +31,7 @@ Based on: screencast-portal.c
@@ -10,7 +10,7 @@ index 9009415..ede3d59 100644
  
  enum portal_capture_type
  {
-@@ -46,6 +47,100 @@ enum portal_cursor_mode
+@@ -46,6 +47,130 @@ enum portal_cursor_mode
  	PORTAL_CURSOR_MODE_METADATA = 1 << 2,
  };
  
@@ -19,7 +19,9 @@ index 9009415..ede3d59 100644
 + *                              intersected with the portal's AvailableSourceTypes
 + *   MIOS_WINECAP_CURSOR        hidden, embedded or metadata, used when the portal offers it
 + *   MIOS_WINECAP_TOKEN_FILE    persist the selection: SelectSources asks for persist_mode 2 and sends the
-+ *                              restore_token this file holds; the token Start returns replaces it (0600) */
++ *                              restore_token this file holds; the token Start returns replaces it (0600)
++ *   MIOS_WINECAP_SELECTED_FILE written (0600, the PipeWire node id) once Start answers: the portal completed the
++ *                              selection, whichever picker answered it and whether or not a token came back */
 +static uint32_t mios_source_types(uint32_t available)
 +{
 +	const char *v = getenv("MIOS_WINECAP_SOURCE_TYPES");
@@ -108,10 +110,38 @@ index 9009415..ede3d59 100644
 +	info("Restore token saved");
 +}
 +
++static void mios_mark_selected(uint32_t node)
++{
++	const char *path = getenv("MIOS_WINECAP_SELECTED_FILE");
++	char tmp[4096];
++	char text[32];
++	int len;
++	bool ok;
++	int fd;
++	if (!path || !*path)
++		return;
++	if (snprintf(tmp, sizeof(tmp), "%s.tmp.%d", path, (int)getpid()) >= (int)sizeof(tmp))
++		return;
++	len = snprintf(text, sizeof(text), "%u\n", node);
++	fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
++	if (fd < 0)
++	{
++		warn("selected file: cannot create %s", tmp);
++		return;
++	}
++	ok = write(fd, text, len) == (ssize_t)len;
++	close(fd);
++	if (!ok || rename(tmp, path) != 0)
++	{
++		unlink(tmp);
++		warn("selected file: cannot write %s", path);
++	}
++}
++
  struct
  {
  	GDBusConnection *connection;
-@@ -173,6 +268,11 @@ static void on_start_response_received_cb(GVariant *parameters, void *user_data)
+@@ -173,6 +298,12 @@ static void on_start_response_received_cb(GVariant *parameters, void *user_data)
  	}
  
  	g_variant_iter_loop(&iter, "(u@a{sv})", &sc.pipewire_node, &stream_properties);
@@ -120,10 +150,11 @@ index 9009415..ede3d59 100644
 +		if (g_variant_lookup(result, "restore_token", "&s", &restore_token))
 +			mios_write_token(restore_token);
 +	}
++	mios_mark_selected(sc.pipewire_node);
  	info("Source selected, setting up ScreenCast");
  	open_pipewire_remote();
  }
-@@ -244,22 +344,37 @@ static void select_source()
+@@ -244,22 +375,37 @@ static void select_source()
  {
  	GVariantBuilder builder;
  	uint32_t available_cursor_modes;
