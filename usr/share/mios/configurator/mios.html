@@ -10147,7 +10147,7 @@ default = "full"
 floor = true
 summary = "the smallest MiOS that is still MiOS: SSOT, miosd, agent-pipe, the datastore, the verbs"
 targets = ["cloud"]
-package_sections = ["repos", "base", "containers", "build-toolchain", "self-build", "utils", "ai", "critical"]
+package_sections = ["repos", "base", "containers", "build-toolchain", "self-build", "tmux-desktop-build", "utils", "ai", "critical"]
 phases = ["system-files-overlay", "materialize-build-ctx", "repos", "locale-theme", "user", "hostname", "subuid-alloc", "generate-quadlets", "render-quadlets", "render-ports", "services", "mios-dropin-fanout", "tools", "finalize", "cleanup", "ssot-lint", "drift-checks", "postcheck"]
 [profiles.full]
 summary = "every enabled section and every registered phase"
