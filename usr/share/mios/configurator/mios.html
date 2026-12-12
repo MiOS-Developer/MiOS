@@ -198,8 +198,8 @@ disable = false
 disable = false
 [identity]
 username = "user"
-fullname = "MiOS Operator"
-hostname = "mios"
+fullname = "User"
+hostname = "user"
 shell = "/bin/bash"
 name = "mios"
 email = "mios@localhost"
@@ -5025,6 +5025,7 @@ gdk_backend = "x11"
 xcursor_path = "~/.local/share/icons:~/.icons:/run/host/user-share/icons:/run/host/share/icons:/usr/share/icons:/usr/share/pixmaps"
 [ai]
 firstboot_pulls = true
+firstboot_bound_images = []
 vision_grounding_enable = true
 vision_grounding_model = "qwen3-vl:4b"
 kernel_dispatch = true
@@ -10146,7 +10147,7 @@ default = "full"
 floor = true
 summary = "the smallest MiOS that is still MiOS: SSOT, miosd, agent-pipe, the datastore, the verbs"
 targets = ["cloud"]
-package_sections = ["repos", "base", "containers", "build-toolchain", "self-build", "utils", "ai", "critical"]
+package_sections = ["repos", "base", "containers", "build-toolchain", "self-build", "tmux-desktop-build", "utils", "ai", "critical"]
 phases = ["system-files-overlay", "materialize-build-ctx", "repos", "locale-theme", "user", "hostname", "subuid-alloc", "generate-quadlets", "render-quadlets", "render-ports", "services", "mios-dropin-fanout", "tools", "finalize", "cleanup", "ssot-lint", "drift-checks", "postcheck"]
 [profiles.full]
 summary = "every enabled section and every registered phase"

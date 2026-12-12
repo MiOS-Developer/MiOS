@@ -59,10 +59,23 @@ _check_critical_packages() {
     fi
     # Package closures are a space-separated line, not one package per line.
     IFS=$' \t\n' read -r -a critical_packages <<< "$critical"
+    # A profile build (core) selects only some sections: a critical package that is
+    # absent and that no selected section declares (gdm, cockpit, libvirt in core) is
+    # outside the profile, not missing. One a selected section declares still fails.
+    local sel="${BUILD_PROFILE_SECTIONS:-}" section profile_pkgs=' ' scoped=0
+    if [[ -n "${sel// }" && "${sel// }" != "*" ]]; then
+        scoped=1
+        for section in $sel; do
+            [[ "$section" == critical ]] && continue
+            profile_pkgs+="$(get_packages_strict "$section" 2>/dev/null | tr '\n' ' ') "
+        done
+    fi
     for pkg in "${critical_packages[@]}"; do
         if rpm -q "$pkg" > /dev/null 2>&1; then
             printf '|  %-38s [ OK ] |\n' "$pkg"
             PKG_OK=$(( PKG_OK + 1 ))
+        elif (( scoped )) && [[ "$profile_pkgs" != *" $pkg "* ]]; then
+            printf '|  %-38s [SKIP] |\n' "$pkg (outside profile)"
         else
             printf '|  %-38s [MISS] |\n' "$pkg"
             PKG_MISS=$(( PKG_MISS + 1 ))
