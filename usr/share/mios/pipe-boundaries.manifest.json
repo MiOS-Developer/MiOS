@@ -1190,6 +1190,7 @@
         "websockets"
       ],
       "public_symbols": [
+        "connect",
         "run_db_reseed_bg"
       ]
     },
@@ -1317,6 +1318,23 @@
         "masked",
         "own_values",
         "state"
+      ]
+    },
+    "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_term.py": {
+      "configure_kwargs": [],
+      "public_symbols": [
+        "Settings",
+        "TermSession",
+        "Terminals",
+        "claim",
+        "identity",
+        "keep",
+        "page_config",
+        "park",
+        "parked",
+        "resume_of",
+        "settings",
+        "settings_or_none"
       ]
     },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/provider_translate.py": {
