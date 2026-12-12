@@ -3866,12 +3866,7 @@ fn emit(
             continue;
         }
         let mut submitted = false;
-        // input:cursor on|off is router state: the router switched pointer mode when it emitted the action, so
-        // nothing is queued. The log says so instead of reading as a failed dispatch (live b550 2026-12-12).
-        let router_local = is_router_local(&action);
-        if router_local {
-            // Router state: nothing to dispatch.
-        } else if let Some(request) = action.strip_prefix("input:app-key ") {
+        if let Some(request) = action.strip_prefix("input:app-key ") {
             if let Some((app, key)) = request.split_once(' ') {
                 if (sinks.execute_actions || sinks.project)
                     && device.router.app() == Some(app)
@@ -4064,34 +4059,10 @@ fn emit(
         }
         println!(
             "{}",
-            action_log(
-                &device.device.path,
-                &device.router.context,
-                &action,
-                submitted,
-                router_local
-            )
+            serde_json::json!({"device":device.device.path,"context":device.router.context,"action":action,"submitted":submitted,"executed":false})
         );
     }
     Ok(ownership)
-}
-/// Actions the router applies itself (pointer mode): never dispatched, never queued.
-fn is_router_local(action: &str) -> bool {
-    matches!(action, "input:cursor on" | "input:cursor off")
-}
-/// One bridge action line. `applied: "router"` marks router state, which has no worker to submit to.
-fn action_log(
-    device: &impl serde::Serialize,
-    context: &str,
-    action: &str,
-    submitted: bool,
-    router_local: bool,
-) -> serde_json::Value {
-    let mut line = serde_json::json!({"device":device,"context":context,"action":action,"submitted":submitted,"executed":false});
-    if router_local {
-        line["applied"] = "router".into();
-    }
-    line
 }
 fn atomic_packet(path: &Path, pad: &PadState) -> Result<(), String> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -6837,31 +6808,6 @@ pub fn vm_action(action: &str, global: &GlobalConfig) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn cursor_mode_logs_as_router_state_not_as_a_failed_dispatch() {
-        // Live b550 2026-12-12: "input:cursor on" logged submitted:false/executed:false while cursor mode was on.
-        assert!(is_router_local("input:cursor on") && is_router_local("input:cursor off"));
-        assert!(!is_router_local("input:window on") && !is_router_local("pointer:cursor"));
-        let line = action_log(
-            &"/dev/input/event18",
-            "desktop-2d",
-            "input:cursor on",
-            false,
-            true,
-        );
-        assert_eq!(line["applied"], "router");
-        assert_eq!(line["action"], "input:cursor on");
-        let dispatched = action_log(
-            &"/dev/input/event18",
-            "desktop-2d",
-            "hypr:killactive",
-            true,
-            false,
-        );
-        assert!(dispatched.get("applied").is_none());
-        assert_eq!(dispatched["submitted"], true);
-    }
-
     use super::*;
     #[test]
     fn shell_input_requires_a_fresh_valid_local_surface_lease() {
