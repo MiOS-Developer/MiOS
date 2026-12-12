@@ -676,6 +676,7 @@ def test_a_session_lasts_only_while_postgresql_says_so():
     """Every request, event stream and websocket asks: an ended login, a disabled user, a new password or no answer refuses."""
     import http.client
     import time
+    from unittest import mock
 
     from mios_pipe import auth
     from mios_pipe.memory import pg
@@ -728,8 +729,9 @@ def test_a_session_lasts_only_while_postgresql_says_so():
         conn.close()
         pipe.store.run("UPDATE account SET enabled = 1 WHERE name = 'owner'")
 
-        async def stream():
-            """An event stream that never ends by itself, behind the gate: what it sent, and whether it was cut off."""
+        async def stream(blip=0.0):
+            """An event stream that never ends by itself, behind the gate: what it sent, and whether it was cut off.
+            With blip, PostgreSQL gives no answer for that long first, as while the login database restarts."""
             sent, cut = [], []
 
             async def events(_scope, _receive, send):
@@ -750,6 +752,11 @@ def test_a_session_lasts_only_while_postgresql_says_so():
             task = asyncio.ensure_future(gate(scope, None, send))
             await asyncio.sleep(0.5)
             alive = not task.done() and len(sent) > 5
+            if blip:
+                pipe.store.down = True
+                await asyncio.sleep(blip)
+                pipe.store.down = False
+                alive = alive and not task.done()
             pipe.store.run("DELETE FROM portal_session")
             await asyncio.wait({task}, timeout=5)
             done = task.done()
@@ -757,6 +764,11 @@ def test_a_session_lasts_only_while_postgresql_says_so():
             return alive, done, bool(cut)
         got = asyncio.run(stream())
         check("an open event stream ends with its session", got == (True, True, True), got)
+        got = asyncio.run(stream(blip=1.0))
+        check("a login database that gives no answer for a while does not cut an open stream", got == (True, True, True), got)
+        with mock.patch.object(auth, "NO_ANSWER_GRACE_S", 0.5):
+            got = asyncio.run(stream(blip=1.5))
+        check("... but a stream ends once nobody can say for longer than the grace", got[0] is False, got)
 
         # logging out
         session = pipe.sign_in()

@@ -155,6 +155,9 @@ MESH_READS = frozenset({"/portal/home/stats"})
 SERVICE_PAGES = ("/portal/proxy/", "/portal/search")
 # A stream or terminal that is already open outlives its session by at most these two together, 5 seconds.
 RECHECK_S, ANSWER_S = 3, 2      # between two checks, and for one check
+# A check that gets NO answer (the login database restarting, failing over) is not a "signed out": an open stream
+# keeps going while nobody can say, for at most this long. A sign-out can't be saved then either.
+NO_ANSWER_GRACE_S = 60
 
 
 async def _db(sql, params=None):
@@ -406,16 +409,25 @@ class TailnetSignIn:
         """Serve the request, and end it within 5 seconds when its session (or other proof) ends: a terminal can stay
         open for days."""
         async def session_still():
-            return _operates(await _signed_in(conn))
+            session = await _signed_in(conn)
+            return None if session is None else _operates(session)    # None: the database gave no answer
         still = still or session_still
         app = asyncio.ensure_future(self.app(scope, receive, send))
+        unanswered_since = None
         try:
             while not (await asyncio.wait({app}, timeout=RECHECK_S))[0]:
                 try:
                     async with asyncio.timeout(ANSWER_S):
                         held = await still()
                 except Exception:  # noqa: BLE001 -- an answer that does not come is not a yes
-                    held = False
+                    held = None
+                if held is None:
+                    # No answer is not a no: keep the stream for NO_ANSWER_GRACE_S, then treat it as one.
+                    now = asyncio.get_running_loop().time()
+                    unanswered_since = unanswered_since if unanswered_since is not None else now
+                    held = now - unanswered_since < NO_ANSWER_GRACE_S
+                else:
+                    unanswered_since = None
                 if not held:
                     app.cancel()
                     await asyncio.wait({app})
