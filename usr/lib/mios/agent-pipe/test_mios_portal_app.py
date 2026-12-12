@@ -4,6 +4,7 @@
 
 import base64
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -155,7 +156,7 @@ class TestOwnerOnly(unittest.TestCase):
     """The page signs in to Guacamole with the OWNER's login, so only the owner's own Portal session may get it: every
     other signed-in account fails closed, and Guacamole is never even asked for a token for them."""
 
-    def _run(self, session, raises=False):
+    def _run(self, session, raises=False, cid=CID, bindings=frozenset()):
         import asyncio
         from unittest import mock
         import types
@@ -184,8 +185,9 @@ class TestOwnerOnly(unittest.TestCase):
                 mock.patch.object(mios_pipe, "auth", fake_auth, create=True), \
                 mock.patch.object(routing, "portal", fake_portal, create=True), \
                 mock.patch.object(routing, "portal_home", fake_home, create=True), \
-                mock.patch.object(portal_app, "guacamole_token", token):
-            response = asyncio.run(portal_app.portal_desktop(_Req(), CID))
+                mock.patch.object(portal_app, "guacamole_token", token), \
+                mock.patch.object(portal_guacamole, "guacamole_bindings", lambda merged: set(bindings)):
+            response = asyncio.run(portal_app.portal_desktop(_Req(), cid))
         return response, calls
 
     def test_owner_gets_the_stream_signed_in(self):
@@ -204,6 +206,30 @@ class TestOwnerOnly(unittest.TestCase):
             self.assertEqual(calls, [], who)
             self.assertNotIn("token=", response.body.decode(), who)
             self.assertIn("owner only", response.body.decode(), who)
+
+    def test_gateway_lists_each_desktop_for_the_portal_page(self):
+        # /portal/desktop with no connection: one full-screen button per desktop of this machine, Guacamole's own page
+        # only as the fallback, and no Guacamole token on the page.
+        response, calls = self._run({"uid": 1000, "is_admin": True, "username": "owner"}, cid="",
+                                    bindings={("mios@x570", "mios"), ("windows@x570", "mios")})
+        body = response.body.decode()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(calls, [])
+        links = re.findall(r'<a class="go" href="([^"]+)">([^<]+)</a>', body)
+        self.assertEqual([label for _, label in links], ["mios@x570", "windows@x570"])
+        for href, label in links:
+            cid = href.split("c=", 1)[1].replace("%3D", "=").replace("%2F", "/").replace("%2B", "+")
+            self.assertEqual(portal_guacamole.guacamole_client_binding(cid), (label, "mios"))
+        self.assertIn('href="/portal/proxy/8220/guacamole/">Guacamole in the browser', body)
+        self.assertNotIn("token", body)
+        empty, _ = self._run({"uid": 1000}, cid="")
+        self.assertIn("No desktop on this machine", empty.body.decode())
+
+    def test_gateway_list_is_owner_only_too(self):
+        for who, code in (({"uid": 2000, "username": "gaboo"}, 403), ({}, 403), (None, 503)):
+            response, _ = self._run(who, cid="", bindings={("mios@x570", "mios")})
+            self.assertEqual(response.status_code, code, who)
+            self.assertNotIn("/portal/desktop?c=", response.body.decode(), who)
 
     def test_no_answer_fails_closed(self):
         for session, raises in ((None, False), ({"uid": 1000}, True)):

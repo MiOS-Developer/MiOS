@@ -3,7 +3,7 @@
   "total_files_scanned": 4444,
   "total_metadata_entries": 3777,
   "total_hints": 3769,
-  "total_functions_indexed": 3024,
+  "total_functions_indexed": 3026,
   "total_related_links": 8084,
   "entries": [
     {
@@ -21020,6 +21020,8 @@
         "stream_src",
         "guacamole_token",
         "desktop_html",
+        "picker_rows",
+        "picker_html",
         "owner_signed_in",
         "portal_desktop"
       ],

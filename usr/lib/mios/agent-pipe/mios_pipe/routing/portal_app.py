@@ -1,9 +1,10 @@
 # AI-hint: GET /portal/desktop?c=<Guacamole client id>: the Portal's full-screen phone desktop. A signed-in page draws this machine's Guacamole stream (through the Portal proxy, same origin) edge to edge, uniformly fitted and centred at screen x devicePixelRatio (capped), re-fitted on rotation and pixel-ratio changes and kept still under the soft keyboard; the Portal signs the owner in to Guacamole (no second login), for the owner's own sign-in only (every other account is refused, fail closed); a small hidden toolbar (back, keyboard, touchpad/direct touch, files, menu, reconnect, full screen, microphone light); and a readable status with Retry when sign-in, the tunnel or the first picture fails instead of a blank page.
 # AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py, /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_guacamole.py, /usr/lib/mios/ts/portal/desktops.ts, /usr/lib/mios/agent-pipe/test_mios_portal_app.py, /usr/share/mios/mios.toml [portal.app] [guacamole] [ports] [network] [colors]
-# AI-functions: app_config, stream_src, guacamole_token, desktop_html, owner_signed_in, portal_desktop
+# AI-functions: app_config, stream_src, guacamole_token, desktop_html, picker_rows, picker_html, owner_signed_in, portal_desktop
 
 from __future__ import annotations
 
+import base64
 import html
 import json
 import re
@@ -332,6 +333,45 @@ def desktop_html(src: str, cfg: Json, palette: Json, title: str, signed_in: bool
     )
 
 
+def picker_rows(merged: Json, bindings: set) -> list[tuple[str, str]]:
+    """This machine's Guacamole connections the Portal can open full screen, as (label, /portal/desktop?c= link), sorted:
+    the secret-free catalogue (portal_guacamole.guacamole_bindings) gives each id and datasource; the link carries
+    Guacamole's client id (base64 of id NUL "c" NUL datasource), the one /portal/desktop opens."""
+    out = []
+    for ident, source in sorted(bindings):
+        cid = base64.b64encode(f"{ident}\0c\0{source}".encode()).decode()
+        if stream_src(merged, cid) is not None:
+            out.append((ident, "/portal/desktop?c=" + quote(cid, safe="")))
+    return out
+
+
+def picker_html(rows: list[tuple[str, str]], fallback: str, palette: Json, title: str) -> str:
+    """The desktop gateway's own page: one big button per connection, each opening the Portal's full-screen desktop,
+    and Guacamole's own page through the Portal as the fallback for other browsers."""
+    bg = palette.get("bg") if _COLOR.fullmatch(str(palette.get("bg") or "")) else ""
+    fg = palette.get("fg") if _COLOR.fullmatch(str(palette.get("fg") or "")) else ""
+    vars_ = "".join(f"--{k}:{v};" for k, v in (("bg", bg), ("fg", fg)) if v)
+    items = "".join(f'<li><a class="go" href="{html.escape(href, quote=True)}">{html.escape(label)}</a></li>' for label, href in rows)
+    body = (f'<ul>{items}</ul>' if items else
+            "<p>No desktop on this machine opens in the browser right now.</p>")
+    alt = (f'<a href="{html.escape(fallback, quote=True)}">Guacamole in the browser</a> &middot; ' if fallback else "")
+    return (
+        '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">'
+        f"<title>{html.escape(title)}</title>"
+        '<link rel="manifest" href="/portal/manifest.webmanifest">'
+        '<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">'
+        f"<style>:root{{{vars_}color-scheme:dark}}"
+        "body{margin:0;min-height:100vh;background:var(--bg,#000);color:var(--fg,#fff);font:17px/1.4 system-ui,sans-serif;"
+        "padding:max(24px,env(safe-area-inset-top)) max(18px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(18px,env(safe-area-inset-left));box-sizing:border-box}"
+        "h1{font-size:22px;margin:0 0 16px}ul{list-style:none;margin:0;padding:0;display:grid;gap:10px}"
+        ".go{display:block;padding:16px 18px;border-radius:14px;text-decoration:none;color:var(--bg,#000);background:var(--fg,#fff);font-weight:600}"
+        "p{opacity:.8}.alt{margin-top:24px;font-size:14px}.alt a{color:inherit}</style></head><body>"
+        f"<h1>{html.escape(title)}</h1>{body}"
+        f'<p class="alt">{alt}<a href="/#/desktops">Remote desktops</a></p></body></html>'
+    )
+
+
 NOT_FOR_YOU = ("This browser desktop opens for the owner only: the Portal signs in to it with the owner's Guacamole "
                "login, which no other account inherits. Your own desktop opens with an RDP app from Remote desktops.")
 NO_ANSWER = "The Portal could not check your sign-in just now. Try again in a moment."
@@ -370,6 +410,25 @@ async def portal_desktop(request: Request, c: str = "") -> Response:
     if request.headers.get("sec-fetch-site", "none") not in ("none", "same-origin"):
         return RedirectResponse("/#/desktops", status_code=303)
     merged = portal_home._merged()
+    if not c:
+        # No connection named: the gateway's own page, a full-screen button per desktop of this machine (owner only,
+        # like the stream), and Guacamole's own page through the Portal for other browsers.
+        owner = await owner_signed_in(request)
+        if owner is not True:
+            return HTMLResponse(
+                f"<!DOCTYPE html><title>MiOS</title><p>{html.escape(NO_ANSWER if owner is None else NOT_FOR_YOU)} "
+                '<a href="/#/desktops">Remote desktops</a></p>',
+                status_code=503 if owner is None else 403,
+                headers={"Cache-Control": "no-store"},
+            )
+        from mios_pipe.routing.portal_guacamole import guacamole_bindings
+        home = stream_src(merged, base64.b64encode(b"x\0c\0x").decode())
+        fallback = home.split("#", 1)[0] if home else ""
+        return HTMLResponse(
+            picker_html(picker_rows(merged, guacamole_bindings(merged)), fallback, mios_toml.colors(merged),
+                        app_config(merged)["short_name"] + " desktops"),
+            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+        )
     src = stream_src(merged, c)
     if src is None:
         return HTMLResponse(

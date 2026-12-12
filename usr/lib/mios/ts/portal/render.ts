@@ -47,7 +47,7 @@ export function renderState(kind: "loading" | "empty" | "off" | "error", title: 
 
 const VIA_LABEL: Record<string, string> = {
   serve: "tailnet HTTPS", public: "public host", "host-port": "host:port", localhost: "localhost",
-  proxy: "via Portal", service: "mesh service",
+  proxy: "via Portal", service: "mesh service", desktop: "Portal desktop",
 };
 
 function kv(k: string, v: unknown): string {

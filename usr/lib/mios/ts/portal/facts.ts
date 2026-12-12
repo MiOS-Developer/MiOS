@@ -343,7 +343,7 @@ export interface DesktopFacts {
 }
 
 /** How a resolved link reaches its upstream. */
-export type Via = "serve" | "public" | "host-port" | "localhost" | "proxy" | "service";
+export type Via = "serve" | "public" | "host-port" | "localhost" | "proxy" | "service" | "desktop";
 
 export interface Link {
   href: string;

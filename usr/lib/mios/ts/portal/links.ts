@@ -107,6 +107,9 @@ export function appLinks(ctx: LinkContext, app: { portKey: string; routeId: stri
   if (svc) out.push({ href: svc, via: "service" });
   if (typeof port === "number" && ctx.proxyPorts.includes(port)) {
     out.push({ href: "/portal/proxy/" + port + app.path, via: "proxy" });
+    // The desktop gateway opens first in the Portal's own full-screen desktop page (a phone gets the desktop, not
+    // Guacamole's page); every address above stays a fallback for other browsers.
+    if (app.portKey === "guacamole_web") out.unshift({ href: "/portal/desktop", via: "desktop" });
   }
   return out;
 }
