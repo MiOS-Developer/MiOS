@@ -55,20 +55,22 @@ if gate "$fix/type"; then die "case 5: non-string karg passed"; fi
 printf 'match-architectures = ["x86_64"]\n' > "$fix/type/usr/lib/bootc/kargs.d/10-type.toml"
 if gate "$fix/type"; then die "case 5: file without kargs passed"; fi
 
-log "Case 6: a valid expired password (lastchg = 0) passes"
+log "Case 6: a locked owner login ('!*', no password baked) passes"
 mkdir -p "$fix/good_pw/etc"
-printf 'mios:$6$fakehash:0:0:99999:7:::\n' > "$fix/good_pw/etc/shadow"
+printf 'mios:!*:20799:0:99999:7:::\n' > "$fix/good_pw/etc/shadow"
 # shellcheck source=/dev/null
-( source "$PC" && mios_postcheck_expired_password "$fix/good_pw" ) >"$fix/out_pw" 2>&1 || { cat "$fix/out_pw" >&2; die "case 6: valid expired password was rejected"; }
+( source "$PC" && mios_postcheck_expired_password "$fix/good_pw" ) >"$fix/out_pw" 2>&1 || { cat "$fix/out_pw" >&2; die "case 6: locked owner login was rejected"; }
 
-log "Case 7: a non-expired password (lastchg != 0) fails"
+log "Case 7: a baked password fails, expired (lastchg = 0) or not, and so does a locked one that keeps its hash"
 mkdir -p "$fix/bad_pw/etc"
-printf 'mios:$6$fakehash:19800:0:99999:7:::\n' > "$fix/bad_pw/etc/shadow"
-# shellcheck source=/dev/null
-if ( source "$PC" && mios_postcheck_expired_password "$fix/bad_pw" ) >"$fix/out_pw" 2>&1; then
-    die "case 7: non-expired password passed";
-fi
-grep -qE 'lastchg|expired|chage' "$fix/out_pw" || { cat "$fix/out_pw" >&2; die "case 7: failure does not name lastchg/expired"; }
+for row in 'mios:$6$fakehash:0:0:99999:7:::' 'mios:$6$fakehash:19800:0:99999:7:::' 'mios:!$6$fakehash:0:0:99999:7:::' 'mios::0:0:99999:7:::'; do
+    printf '%s\n' "$row" > "$fix/bad_pw/etc/shadow"
+    # shellcheck source=/dev/null
+    if ( source "$PC" && mios_postcheck_expired_password "$fix/bad_pw" ) >"$fix/out_pw" 2>&1; then
+        die "case 7: baked or empty password passed: $row"
+    fi
+    grep -q 'baked password' "$fix/out_pw" || { cat "$fix/out_pw" >&2; die "case 7: failure does not name the baked password"; }
+done
 
 log "Case 8: shipped kargs.d and usr/lib/kernel/cmdline carry conflict-free lockdown=integrity and iommu=pt"
 CMDLINE_SRC="$ROOT/usr/lib/kernel/cmdline"

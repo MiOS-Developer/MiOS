@@ -380,6 +380,8 @@ comment = "# AI-hint: Open WebUI's address for people and programs ([ports].open
 Description = "'MiOS' sign-in to Open WebUI"
 Documentation = "file:///usr/libexec/mios/mios-owui-signin"
 After = "network.target mios-secret-init.service"
+comment_degrade_open = '# Degrade open: a profile without python3 (core) skips mios-owui-signin.service, not 203/EXEC.'
+ConditionFileIsExecutable = '/usr/lib/mios/agents/.venv/bin/python3'
 
 [units."mios-owui-signin.service".Service]
 comment1 = "# People's requests and sign-ins pass through this process, so no other service's uid may read its memory.\n# The header's secret name arrives as a credential; nothing else here can read /etc/mios/secrets."
@@ -15003,6 +15005,11 @@ pinned_refs  = []   # lowercase download-URL substrings deliberately pinned to a
 # Path globs mios-version-lint never reads. .devloop/handoff holds frozen trial records (the exact
 # image a host trial ran); they ship nowhere and are evidence, like the *.md/*.json records beside them.
 exempt_globs = [".devloop/handoff/*"]
+# Read-only registry mirrors the post-image-digests stage asks, only when the registry itself
+# refuses a digest read for rate (Docker Hub's anonymous toomanyrequests from a shared build
+# egress such as a cloud container). Manifest digests are content-addressed, so the mirror's
+# answer is the same image; the version manifest notes "via <mirror>". Any other error fails.
+digest_mirrors = { "docker.io" = "mirror.gcr.io" }
 
 [build.bake_refs]
 quickshell = "latest"
@@ -15429,6 +15436,7 @@ auth_probe_paths = [
   "/mios.html", "/portal/terminal/0", "/portal/search",
   "/portal/proxy/0", "/portal/proxy/0/0", "/portal/session",
   "/portal/home.json", "/portal/home.js", "/portal/home/desktops", "/portal/home/stats", "/portal/classic", "/portal/device", "/portal/devices",
+  "/portal/desktop",
   "ws:/v1/events/ws", "ws:/portal/term/0", "ws:/portal/proxy/0/0",
 ]
 

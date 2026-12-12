@@ -246,7 +246,13 @@ if [[ -d "$_libexec_dir" ]] && command -v python3 >/dev/null 2>&1; then
         _lx_count=$((_lx_count + 1))
         # MIOS_* resolver exports so hermetic libexec tests match the drift-gate.
         # shellcheck disable=SC2046  # compgen emits one name per line; unset needs them split
-        if _lxout="$( cd "$_libexec_dir" && { unset $(compgen -v MIOS_ 2>/dev/null); PYTHONIOENCODING=utf-8 python3 "$(basename "$_t")"; } 2>&1 )"; then
+        # A test that refuses UID 0 (it drives fixtures that must never touch a real host as root) runs as
+        # nobody when the build is root, which an image RUN always is: the image bake is not a host.
+        _lx_as=()
+        if [[ "$(id -u)" -eq 0 ]] && grep -q 'refuse UID 0' "$_t" && command -v setpriv >/dev/null 2>&1; then
+            _lx_as=(setpriv --reuid=65534 --regid=65534 --clear-groups env HOME=/tmp PYTHONDONTWRITEBYTECODE=1)
+        fi
+        if _lxout="$( cd "$_libexec_dir" && { unset $(compgen -v MIOS_ 2>/dev/null); PYTHONIOENCODING=utf-8 "${_lx_as[@]}" python3 "$(basename "$_t")"; } 2>&1 )"; then
             _row "  [ OK ] $(basename "$_t")"
         else
             _row "  [FAIL] $(basename "$_t")"
@@ -267,12 +273,22 @@ fi
 }
 
 _post_image_digests() {
-    local q img resolved digest
+    local q img resolved digest via registry mirror err_file key value
     local inspected=0 failed=0
+    local -A mirrors=()
     if ! command -v skopeo >/dev/null 2>&1; then
         _finding missing "Required image digest inspector skopeo unavailable"
         return 125
     fi
+    # [build.float].digest_mirrors: registry -> read-only mirror asked only
+    # when the registry rate-limits a digest read.
+    while IFS=$'\t' read -r key value; do
+        [[ -n "$key" && -n "$value" ]] && mirrors[$key]="$value"
+    done < <(MIOS_ROOT="${_mios_root:-/}" /usr/bin/mios-toml-get --section build.float 2>/dev/null \
+        | python3 -c 'import json,sys
+d=json.load(sys.stdin).get("digest_mirrors") or {}
+[print(f"{k}\t{v}") for k,v in d.items() if isinstance(v,str)]' 2>/dev/null || true)
+    err_file=$(mktemp)
     shopt -s nullglob
     for q in /usr/share/containers/systemd/*.container /etc/containers/systemd/*.container; do
         img=$(awk -F= '/^Image=/{print $2; exit}' "$q" 2>/dev/null)
@@ -293,15 +309,34 @@ _post_image_digests() {
             failed=$((failed + 1))
             continue
         fi
-        if ! digest=$(skopeo inspect --format '{{.Digest}}' "docker://${resolved}" 2>/dev/null) \
-            || [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+        via=""
+        if ! digest=$(skopeo inspect --format '{{.Digest}}' "docker://${resolved}" 2>"$err_file"); then
+            digest=""
+            # A registry that refuses anonymous reads for rate (Docker Hub's
+            # toomanyrequests from a shared build egress) has not said the tag
+            # is missing. Ask the SSOT mirror of that registry for the same
+            # tag; a manifest digest is content-addressed, so a match there is
+            # the same image. Any other error still fails below.
+            registry="${resolved%%/*}"
+            mirror="${mirrors[$registry]:-}"
+            if [[ -n "$mirror" ]] && grep -qi 'toomanyrequests' "$err_file"; then
+                if digest=$(skopeo inspect --format '{{.Digest}}' "docker://${mirror}/${resolved#*/}" 2>/dev/null); then
+                    via=" via ${mirror}"
+                else
+                    digest=""
+                fi
+            fi
+        fi
+        if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
             printf '[FAIL] Registry image %s has no verified SHA-256 digest\n' "$img" >&2
             failed=$((failed + 1))
             continue
         fi
-        record_version "quadlet:$(basename "$q" .container)" "$resolved" "$digest"
+        [[ -z "$via" ]] || printf '[INFO] Registry image %s rate-limited; digest read%s\n' "$img" "$via"
+        record_version "quadlet:$(basename "$q" .container)" "$resolved" "${digest}${via}"
     done
     shopt -u nullglob
+    rm -f "$err_file"
     [[ "$inspected" -gt 0 ]] || { _finding missing "No registry image digest subjects discovered"; return 125; }
     [[ "$failed" -eq 0 ]]
 }

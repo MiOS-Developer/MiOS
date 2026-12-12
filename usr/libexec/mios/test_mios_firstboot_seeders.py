@@ -473,7 +473,10 @@ class TestPeopleSeed(unittest.TestCase):
 
     def test_after_the_first_start_the_database_decides(self) -> None:
         new, known = self.seed("0"), self.seed("1")
-        self.assertEqual(set(new) - set(known), {"guest", "[]"})  # mios.toml's people and the image's
+        # Only the image's people list ('[]' here) is new: [[autounattend.accounts]] are Windows setup accounts, never
+        # rows of the login database (#239: people come from [users.<name>], which mios-people renders).
+        self.assertEqual(set(new) - set(known), {"[]"})
+        self.assertNotIn("guest", new, "an unattended-Windows-setup account became a login database row")
         for name, sql in known.items():
             for column in ("groups", "is_admin", "enabled"):
                 self.assertEqual(f"{column} = COALESCE(account.{column}," in sql, not name.startswith("agent-"), (name, column))
