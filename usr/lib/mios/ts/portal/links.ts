@@ -1,6 +1,6 @@
 // AI-hint: MiOS Portal link resolution: a web app or host surface opens through its tailscale serve route on the node's MagicDNS name when that route is on, else [portal].public_host, else the host:port the client reached the Portal by, else localhost; also each mesh host's Portal root, web terminal and ssh:// link, and the Portal's own page addresses (#/page, #/@machine/page).
 // AI-related: /usr/lib/mios/ts/portal/facts.ts, /usr/lib/mios/ts/portal/view.ts, /usr/share/mios/mios.toml [tailscale.serve] [tailscale.services] [ports] [urls] [portal]
-// AI-functions: bareDns, isLoopback, hostPart, joinPath, serveHref, parseUrlTemplate, appLinks, portalRoot, webTerminal, sshHref, routeHref, parseRoute, startPlace, deviceFrameHref, frameHref
+// AI-functions: bareDns, isLoopback, hostPart, joinPath, serveHref, parseUrlTemplate, appLinks, portalRoot, webTerminal, sshHref, routeHref, parseRoute, startPlace, deviceFrameHref, frameHref, portalJoinHref
 
 import type { Link, Route, Ssot } from "./facts.ts";
 
@@ -199,4 +199,16 @@ export function frameHref(portal: string, page: string, here: { protocol: string
   const m = /^https:\/\/([A-Za-z0-9.-]+)(?::[0-9]+)?\/$/.exec(portal);
   if (!m || tail === "." || here.protocol !== "https:" || !here.hostname.toLowerCase().endsWith(tail) || !m[1].toLowerCase().endsWith(tail)) return "";
   return portal + routeHref("", page);
+}
+
+/**
+ * The address every device joins the Portal by, for the join QR code and the copyable links: the Portal's Tailscale
+ * Service name https://portal.<tailnet>/ when [tailscale.services] and its portal name are on and the tailnet is known
+ * (one name for all devices, whichever machine serves it now); else this page's own https origin; else "".
+ */
+export function portalJoinHref(ssot: Ssot, suffix: string, here: { protocol: string; host: string }): string {
+  const tail = bareDns(suffix).toLowerCase();
+  const svc = ssot.services;
+  if (svc && svc.enabled && svc.items["portal"] && svc.items["portal"].enabled && /^[a-z0-9.-]+$/.test(tail)) return "https://portal." + tail + "/";
+  return here.protocol === "https:" && /^[A-Za-z0-9.-]+(?::[0-9]+)?$/.test(here.host) ? "https://" + here.host + "/" : "";
 }

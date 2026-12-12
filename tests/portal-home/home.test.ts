@@ -9,10 +9,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { DesktopFacts, Facts, SpecNode, View } from "../../usr/lib/mios/ts/portal/facts.ts";
-import { appLinks, deviceFrameHref, frameHref, joinPath, parseRoute, parseUrlTemplate, portalRoot, routeHref, serveHref, sshHref, startPlace, webTerminal } from "../../usr/lib/mios/ts/portal/links.ts";
+import { appLinks, deviceFrameHref, frameHref, joinPath, parseRoute, parseUrlTemplate, portalJoinHref, portalRoot, routeHref, serveHref, sshHref, startPlace, webTerminal } from "../../usr/lib/mios/ts/portal/links.ts";
 import { desktopOptions, filterDelivery, ideTiles, rdpFilename } from "../../usr/lib/mios/ts/portal/desktops.ts";
 import { appGroups, buildView, hostRows, laneRows, offReason, stubView } from "../../usr/lib/mios/ts/portal/view.ts";
-import { drawer, esc, MACHINE_PAGES, renderAccounts, renderApps, renderBlockedFrame, renderChart, renderChatOff, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderHosts, renderIdeTiles, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "../../usr/lib/mios/ts/portal/render.ts";
+import { drawer, esc, MACHINE_PAGES, renderAccounts, renderApps, renderBlockedFrame, renderChart, renderChatOff, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderHosts, renderIdeTiles, renderJoin, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "../../usr/lib/mios/ts/portal/render.ts";
 import { homeCss } from "../../usr/lib/mios/ts/portal/styles.ts";
 import { buildBundle } from "../../usr/lib/mios/ts/portal/bundle.ts";
 
@@ -498,6 +498,38 @@ test("blade desktops: catalogue order, terminals and unsafe schemes left out, ap
   // A browser row opens its own Guacamole connection (<session>@<host>), never the bare home page.
   assert.match(view.options[3].actions[0].href, /\/guacamole\/#\/client\/[A-Za-z0-9%]+$/);
   assert.ok(filterDelivery(view, "app").every((o) => o.actions.every((a) => a.kind !== "browser")));
+});
+
+test("every device joins by the Portal's service name: join address, QR code and absolute desktop links", () => {
+  const f = facts();
+  const here = { protocol: "https:", host: "mios-1.tail1234.ts.net" };
+  assert.equal(portalJoinHref(f.ssot, "tail1234.ts.net.", here), "https://portal.tail1234.ts.net/", "the svc:portal name, not this node's");
+  assert.equal(buildView(f, null, here).join, "https://portal.tail1234.ts.net/");
+  f.ssot.services.items["portal"].enabled = false;
+  assert.equal(portalJoinHref(f.ssot, "tail1234.ts.net", here), "https://mios-1.tail1234.ts.net/", "no service name: this page's https origin");
+  assert.equal(portalJoinHref(f.ssot, "tail1234.ts.net", { protocol: "http:", host: "localhost:8700" }), "", "never a plain-http or loopback join address");
+  const join = renderJoin("https://portal.tail1234.ts.net/");
+  assert.match(join, /<svg class="mh-qr"[^>]*aria-label="QR code of the Portal address"/);
+  assert.match(join, /data-act="copy" data-value="https:\/\/portal\.tail1234\.ts\.net\/"/);
+  assert.match(join, /tailnet only/);
+  assert.equal((join.match(/<svg/g) || []).length, 1, "one QR code: the address row does not repeat it");
+  assert.equal(renderJoin(""), "");
+  const v = buildView(facts(), null, here);
+  assert.match(renderDesktops(v), /Join from another device/);
+  assert.doesNotMatch(renderDesktops({ ...v, join: "" }), /Join from another device/);
+  // The desktop rows: a same-origin page becomes absolute on the join name; native clients get host:port to copy or scan.
+  const d = desktops("blade");
+  const target = d.targets.find(t => t.entry === "mios" && t.transport === "guacamole-browser")!;
+  target.browser = "/portal/desktop?c=abc";
+  const opts = desktopOptions(d, "https://portal.tail1234.ts.net/").options;
+  const full = opts.find(o => o.id === "mios:guacamole-browser")!.addresses;
+  assert.deepEqual(full.map(a => [a.label, a.value, a.tailnet]), [["Full-screen link", "https://portal.tail1234.ts.net/portal/desktop?c=abc", true]]);
+  assert.deepEqual(opts.find(o => o.id === "mios:rdp")!.addresses.map(a => a.value), ["mios-1.tail1234.ts.net:8300"]);
+  assert.deepEqual(opts.find(o => o.id === "mios:sunshine")!.addresses.map(a => [a.label, a.value]), [["Moonlight host", "mios-1.tail1234.ts.net:47989"]]);
+  assert.deepEqual(opts.find(o => o.id === "mios:steam")!.addresses, [], "Steam has no address");
+  assert.deepEqual(desktopOptions(d).options.find(o => o.id === "mios:guacamole-browser")!.addresses, [], "no join name: no relative link offered");
+  const html = renderDesktopOptions(opts, "ok", "");
+  assert.match(html, /<ul class="mh-addrs"[\s\S]*Full-screen link[\s\S]*<details class="mh-qrbox"><summary>QR code<\/summary><svg/);
 });
 
 test("a private remote desktop handoff opens the destination's Portal", () => {

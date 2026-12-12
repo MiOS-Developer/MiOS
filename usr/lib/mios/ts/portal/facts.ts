@@ -471,6 +471,8 @@ export interface View {
   /** False until the first facts arrive: pages then say they are loading. */
   ready: boolean;
   suffix: string;
+  /** The address every device joins this Portal by (portalJoinHref): the join QR code and the absolute desktop links use it. */
+  join: string;
   terminals: {
     state: string;
     detail: string;
@@ -517,6 +519,17 @@ export interface DesktopOption {
   warning: string;
   isDefault: boolean;
   actions: DesktopAction[];
+  /** The addresses behind the actions, to copy or scan into another device or a native client. */
+  addresses: DesktopAddress[];
+}
+
+/** One address of a desktop option: a full-screen or browser link, or host:port for a native RDP, VNC or Moonlight client. */
+export interface DesktopAddress {
+  kind: DesktopAction["kind"];
+  label: string;
+  value: string;
+  /** Only reachable on the tailnet (a *.ts.net name or a 100.64.0.0/10 address). */
+  tailnet: boolean;
 }
 
 export interface DesktopView {
