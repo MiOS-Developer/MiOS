@@ -130,16 +130,43 @@ def embed_metadata(request: Any, svc: dict, public_url: str) -> tuple[bool, str]
     return True, f"/portal/proxy/{port}{path}"
 
 
-def render_terminal_html(port: int, title: str) -> str:
-    """Render standalone same-origin xterm.js terminal page wired to /portal/term/{port}."""
+def render_terminal_html(port: int, title: str, palette: dict | None = None) -> str:
+    """Render standalone same-origin xterm.js terminal page wired to /portal/term/{port}.
+
+    The page is glass: html, body, the xterm viewport and the terminal's own background are transparent, so the
+    Portal's glass frame (.mh-frame, var(--mh-glass)) and the command palette's acrylic show through, edge to edge,
+    with no black strip where the fitted grid leaves a remainder at the right and bottom. Opened on its own (a new tab,
+    not framed) it paints the SSOT [colors].bg instead. palette = mios_toml.colors(): fg/bg/cursor and the 16 ansi_*
+    keys become the xterm theme; any key that is not #rrggbb is left out (xterm's default stays)."""
+    import json as _json
+    import re as _re
     safe_title = html.escape(title or f"Terminal :{port}")
+    pal = palette if isinstance(palette, dict) else {}
+    hexrgb = _re.compile(r"^#[0-9a-fA-F]{6}$")
+    def _colour(key: str) -> str:
+        v = pal.get(key)
+        return v if isinstance(v, str) and hexrgb.match(v) else ""
+    ansi = {"black": "ansi_0_black", "red": "ansi_1_red", "green": "ansi_2_green", "yellow": "ansi_3_yellow",
+            "blue": "ansi_4_blue", "magenta": "ansi_5_magenta", "cyan": "ansi_6_cyan", "white": "ansi_7_white",
+            "brightBlack": "ansi_8_bright_black", "brightRed": "ansi_9_bright_red",
+            "brightGreen": "ansi_10_bright_green", "brightYellow": "ansi_11_bright_yellow",
+            "brightBlue": "ansi_12_bright_blue", "brightMagenta": "ansi_13_bright_magenta",
+            "brightCyan": "ansi_14_bright_cyan", "brightWhite": "ansi_15_bright_white"}
+    theme = {"background": "rgba(0,0,0,0)"}
+    for name, key in (("foreground", "fg"), ("cursor", "cursor"), ("cursorAccent", "bg")) + tuple(ansi.items()):
+        if _colour(key):
+            theme[name] = _colour(key)
+    solid = _colour("bg") or "#0f111a"
+    theme_js = _json.dumps(theme, sort_keys=True).replace("<", "\\u003c")
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{safe_title}</title>
 <link rel="stylesheet" href="/portal/xterm.css">
 <style>
-  html, body, #term {{ margin: 0; padding: 0; width: 100%; height: 100%; background: #0f111a; overflow: hidden; }}
+  html, body, #term {{ margin: 0; padding: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }}
+  html:not(.mh-framed), html:not(.mh-framed) body {{ background: {solid}; }}
+  .xterm, .xterm .xterm-viewport, .xterm .xterm-screen {{ background-color: transparent !important; }}
 </style>
 </head><body>
 <div id="term"></div>
@@ -147,7 +174,9 @@ def render_terminal_html(port: int, title: str) -> str:
 <script src="/portal/addon-fit.js"></script>
 <script>
 (function() {{
-  var term = new Terminal({{ cursorBlink: true, fontSize: 13 }});
+  try {{ if (window.top !== window.self) document.documentElement.className += " mh-framed"; }}
+  catch (e) {{ document.documentElement.className += " mh-framed"; }}
+  var term = new Terminal({{ cursorBlink: true, fontSize: 13, allowTransparency: true, theme: {theme_js} }});
   var fitAddon = new FitAddon.FitAddon();
   term.loadAddon(fitAddon);
   term.open(document.getElementById("term"));
