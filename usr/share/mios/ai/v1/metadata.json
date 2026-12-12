@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4514,
-  "total_metadata_entries": 3838,
-  "total_hints": 3830,
-  "total_functions_indexed": 3213,
-  "total_related_links": 8387,
+  "total_files_scanned": 4515,
+  "total_metadata_entries": 3839,
+  "total_hints": 3831,
+  "total_functions_indexed": 3218,
+  "total_related_links": 8393,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -10666,9 +10666,10 @@
     },
     {
       "path": "tests/test-mios-xbox-owner-password.py",
-      "hint": "Tests for the MiOS-Xbox no-bake join step (owner_password.py) and the probe's handling of one-off build passwords: only the build's own spec signs in, the desktop account is changed before the admin that is signed in, AutoLogon's password follows only when Winlogon signs the desktop account in, the password never appears in argv or output, and success needs a sign-in with the NEW password.",
+      "hint": "Tests for the MiOS-Xbox no-bake join step (owner_password.py): the owner's password goes to the admin only and only over stdin (never in script text, argv or output); the non-admin desktop account that AutoLogon signs in gets a guest-made password kept as the LSA secret with no DefaultPassword registry value; success needs the admin sign-in AND the guest's proof that AutoLogon's secret signs the desktop in; a run that stopped halfway is repaired by running again. The probe ignores a one-off password replaced on join.",
       "related": [
         "usr/libexec/mios/win/xbox/owner_password.py",
+        "usr/libexec/mios/win/xbox/owner_password_canary.py",
         "usr/libexec/mios/win/xbox/render_spec.py",
         "usr/libexec/mios/win/xbox/probe.py"
       ],
@@ -38175,21 +38176,42 @@
     },
     {
       "path": "usr/libexec/mios/win/xbox/owner_password.py",
-      "hint": "MiOS-Xbox join step for images that bake no password: the owner types their real password once at a MiOS host, and this signs in to the guest over WinRM with the build's one-off admin password (from that build's 0600 xbox-spec.json) and gives the desktop and admin accounts the owner's password, plus Winlogon's AutoLogon password when AutoLogon signs the desktop account in; then it proves the new password by signing in with it. The password is typed twice at a terminal, never an argument, never printed or logged.",
+      "hint": "MiOS-Xbox join step for images that bake no password. The owner types their real password once at a MiOS host; it goes to the ADMIN account only, over the WinRM command's stdin (never in script text, arguments or output). The non-admin desktop account that AutoLogon signs in gets its own random password made on the guest itself, kept only as Winlogon's LSA secret (no DefaultPassword registry value), so the unattended credential is device-local and never the owner's. Success needs both: the admin signs in with the new password, and the guest proves AutoLogon's LSA secret signs the desktop account in. A run that stopped halfway is repaired by running it again.",
       "related": [
+        "usr/libexec/mios/win/xbox/owner_password_canary.py",
         "usr/libexec/mios/win/xbox/render_spec.py (ONE_OFF_REF)",
         "usr/libexec/mios/win/xbox/probe.py (WinRM settings",
         "credentials)",
         "usr/share/mios/mios.toml [windows.xbox.users]",
         "[windows.xbox.probe]",
-        "[accounts].owner_password_min_length"
+        "[accounts].owner_password_min_length",
+        "tests/test-mios-xbox-owner-password.py"
       ],
       "functions": [
         "accounts_to_set",
         "guest_script",
+        "verify_script",
+        "run_ps_input",
+        "connect",
         "set_password",
         "verify",
         "ask",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/win/xbox/owner_password_canary.py",
+      "hint": "Synthetic canary for the MiOS-Xbox join step (owner_password.py), for a DISPOSABLE guest only: a made-up owner password (never a real one, never printed) goes through a run stopped after the desktop step, a full run, a re-run, and a reboot, and each stage must prove the admin sign-in and AutoLogon's LSA secret; after the reboot the desktop account must actually be signed in by AutoLogon (its explorer.exe). It refuses unless --disposable names the guest's own computer name.",
+      "related": [
+        "usr/libexec/mios/win/xbox/owner_password.py",
+        "usr/libexec/mios/win/xbox/probe.py",
+        "tests/test-mios-xbox-owner-password.py"
+      ],
+      "functions": [
+        "run",
         "main"
       ],
       "doc": null,

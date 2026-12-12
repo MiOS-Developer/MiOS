@@ -182,7 +182,8 @@ WORKER_CREDENTIAL_SOURCES = ("base-answer-file",)
 CREDENTIAL_REFS = ("users.desktop.password_ref", "users.builtin_administrator.password_ref", "users.admin.password_ref")
 # A credential ref naming ONE_OFF_REF gets a random password made for this render only (Kabu, 12 December: images
 # bake no password). Nobody knows it and nothing stores it but the 0600 build spec and the image's own answer file; on
-# the first join the owner types the real password once (owner_password.py) and Windows + AutoLogon take it.
+# the first join (owner_password.py) the owner types their password once for the admin account only, and the AutoLogon
+# desktop account gets a new random one made on the device and kept only as Winlogon's LSA secret.
 ONE_OFF_REF = "@one_off"
 ONE_OFF_LENGTH = 24
 
