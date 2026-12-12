@@ -628,27 +628,31 @@ class TestNoLiteralCredentialDefaults(unittest.TestCase):
         s = self._read(ROOT, "automation/11-user.sh")
         self.assertNotRegex(s, r"openssl passwd -6 '")
         self.assertNotIn('MIOS_IDENTITY_USERNAME:-mios', s)
-        self.assertIn("_mios_cred hash", s)
+        # An image bakes no password (Kabu, 12 December): the login is made locked and takes its
+        # password at runtime (mios-owner-password), so no build step hashes or writes one.
+        self.assertNotIn("_mios_cred hash", s)
+        self.assertNotIn("chpasswd", s)
+        self.assertIn("usermod -p '!*'", s)
         b = self._read(ROOT, "automation/build-mios.sh")
         self.assertNotIn('--build-arg MIOS_PASSWORD_HASH=', b)
         cf = self._read(ROOT, "Containerfile")
         self.assertNotIn("ARG MIOS_USER_PASSWORD_HASH", cf)
-        self.assertIn("--mount=type=secret,id=mios_user_password_hash", cf)
+        self.assertNotIn("id=mios_user_password_hash", cf)
         jf = self._read(ROOT, "Justfile")
         self.assertNotIn("--build-arg MIOS_USER_PASSWORD_HASH", jf)
-        self.assertIn("--secret id=mios_user_password_hash", jf)
+        self.assertNotIn("id=mios_user_password_hash", jf)
 
-    def test_every_local_build_bakes_only_the_operator_credential(self):
-        """D0: the Justfile recipes and the `mios build` driver resolve through bake-hash and hand
-        the result to the bake as its secret; none falls back to a default or prompts for one."""
+    def test_no_local_build_bakes_a_password(self):
+        """No image bakes a password: neither the Justfile recipes nor the `mios build` driver
+        resolve one or hand one to the bake, and none falls back to a default or prompts for one."""
         jf = self._read(ROOT, "Justfile")
-        self.assertNotIn("$_MIOS_CRED hash)", jf)
-        self.assertEqual(jf.count("$_MIOS_CRED bake-hash)"), jf.count("--secret id=mios_user_password_hash"))
         drv = self._read(ROOT, "usr/libexec/mios/mios-build-driver")
+        for text in (jf, drv):
+            self.assertNotIn("bake-hash", text)
+            self.assertNotIn("id=mios_user_password_hash", text)
+            self.assertNotIn("$_MIOS_CRED hash)", text)
         for literal in ("_hash_password", ":-mios}", "default: 'mios'", "tee /etc/mios/secrets.env", "read -rsp"):
             self.assertNotIn(literal, drv)
-        self.assertIn('"$_cred_cli" bake-hash', drv)
-        self.assertIn('--secret "id=mios_user_password_hash,src=', drv)
 
     def test_ai_firstboot_seed(self):
         s = self._read(ROOT, "usr/libexec/mios/mios-ai-firstboot")

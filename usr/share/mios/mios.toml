@@ -473,6 +473,62 @@ OnUnitActiveSec = "60s"
 [units."mios-people.timer".Install]
 WantedBy = "timers.target"
 
+[units."mios-owner-password.service".Unit]
+comment = "# AI-hint: Oneshot that gives the owner's locked login (UID 1000) its password from the shared login database, because an image bakes none; it never changes a password that is already set.\n# AI-related: /usr/libexec/mios/mios-owner-password, mios-owner-password.timer, mios-owner-password-console.service, mios-pgvector.service, /usr/share/mios/mios.toml [accounts]"
+Description = "'MiOS' owner password from the login database"
+Documentation = "file:///usr/libexec/mios/mios-owner-password"
+After = "mios-pgvector.service tailscaled.service"
+
+[units."mios-owner-password.service".Service]
+comment1 = "# 4: no password to take yet (the login database does not answer or has no owner row); the timer tries again."
+Type = "oneshot"
+ExecStart = "/usr/libexec/mios/mios-owner-password"
+TimeoutStartSec = "60s"
+SuccessExitStatus = "4"
+NoNewPrivileges = "yes"
+PrivateTmp = "yes"
+ProtectSystem = "strict"
+ReadWritePaths = "/etc"
+ProtectHome = "yes"
+
+[units."mios-owner-password.service".Install]
+WantedBy = "multi-user.target"
+
+[units."mios-owner-password.timer".Unit]
+comment = "# AI-hint: systemd timer that re-runs mios-owner-password.service, so a machine that joins the mesh after its first boot takes the owner's password from the login database within one interval.\n# AI-related: /usr/lib/systemd/system/mios-owner-password.service, /usr/libexec/mios/mios-owner-password"
+Description = "'MiOS' owner password from the login database schedule"
+
+[units."mios-owner-password.timer".Timer]
+OnBootSec = "1min"
+OnUnitActiveSec = "2min"
+
+[units."mios-owner-password.timer".Install]
+WantedBy = "timers.target"
+
+[units."mios-owner-password-console.service".Unit]
+comment = "# AI-hint: On a desktop (graphical.target) that has no login database, asks at the console (tty1) for the owner's password before the desktop starts; it waits [accounts].owner_database_wait_s for the database first and exits at once when the owner's login already has a password.\n# AI-related: /usr/libexec/mios/mios-owner-password, mios-owner-password.service, /usr/share/mios/mios.toml [accounts]"
+Description = "'MiOS' owner password at the console"
+Documentation = "file:///usr/libexec/mios/mios-owner-password"
+After = "mios-pgvector.service tailscaled.service systemd-user-sessions.service"
+Before = "display-manager.service getty@tty1.service"
+ConditionPathExists = "/dev/tty1"
+ConditionVirtualization = ["!container", "!wsl"]
+
+[units."mios-owner-password-console.service".Service]
+Type = "oneshot"
+ExecStart = "/usr/libexec/mios/mios-owner-password --console"
+StandardInput = "tty"
+StandardOutput = "tty"
+TTYPath = "/dev/tty1"
+TTYReset = "yes"
+TTYVHangup = "yes"
+TimeoutStartSec = "infinity"
+SuccessExitStatus = "4"
+RemainAfterExit = "no"
+
+[units."mios-owner-password-console.service".Install]
+WantedBy = "graphical.target"
+
 [units."mios-ssh-ca.service".Unit]
 comment = "# AI-hint: Serves the MiOS user SSH CA ([ssh.ca]) on this node's tailnet IPv4 at [ports].ssh_ca: POST /v1/ssh/certificates signs a short-lived [ssh].user certificate for a node the tailnet names hostname_glob and that is the signer's own or carries a trusted tag. Exits 0 unless [ssh.ca].enabled and this node is [ssh.ca].signer.\n# AI-related: /usr/libexec/mios/mios-ssh-ca, /usr/share/mios/mios.toml, /usr/lib/mios/mios_credentials.py, mios-credential-apply.service, tailscaled.service"
 Description = "'MiOS' user SSH CA signer (tailnet-only [ssh].user certificates for verified cloud nodes)"
@@ -1335,6 +1391,12 @@ groups = []
 # Linux logins that PostgreSQL does not decide about: never changed, never blocked. mios-editor is the login of the cloud
 # machines. Someone who signs in with an SSH key only, without a password in PostgreSQL, belongs here too.
 keep = ["mios-editor"]
+# The owner's login (UID 1000) in an image has no password: images bake none (Kabu, 12 December). On the first join
+# mios-owner-password gives it the owner's password from the login database, and only ever fills a locked login.
+owner_from_database = true
+# A machine with no login database asks at its own console (mios-owner-password-console) after this many seconds.
+owner_database_wait_s = 90
+owner_password_min_length = 8
 
 # The rules of a person of MiOS whom the owner has given no [users.<name>] yet (the owner's answer of 5 December
 # 02:00): chat, and search on the web. The owner ([identity].username) may do everything, whatever [users] says.

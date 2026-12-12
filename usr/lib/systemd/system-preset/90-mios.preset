@@ -389,6 +389,9 @@ enable mios-owui-accounts.service
 enable mios-owui-accounts.timer
 enable mios-people.service
 enable mios-people.timer
+enable mios-owner-password.service
+enable mios-owner-password.timer
+enable mios-owner-password-console.service
 enable mios-ssh-host-cert.timer
 enable mios-doc-distill.timer
 disable mios-doc-distill.service
