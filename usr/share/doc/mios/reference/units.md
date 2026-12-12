@@ -146,6 +146,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-model-router.service` | `usr/lib/systemd/system` | MiOS' model router (OpenAI /v1 lane failover and fan-out, port key `model_router`) |
 | `mios-models-firstboot.service` | `usr/lib/systemd/system` | First-boot model provisioner |
 | `mios-models-firstboot.timer` | `usr/lib/systemd/system` | Retry first-boot model provisioning |
+| `mios-module-signing-cert.service` | `usr/lib/systemd/system` | MiOS kernel module signing certificate |
 | `mios-mok-enroll.service` | `usr/lib/systemd/system` | MiOS' first-boot MOK enrollment for Secure Boot UKI trust |
 | `mios-node-container.container` | `usr/share/containers/systemd` | MiOS' Distributed Edge Micro-Node Quadlet Service |
 | `mios-node.service` | `usr/lib/systemd/system` | MiOS ('My OS') Distributed Edge Micro-Node Runtime Daemon |
@@ -156,6 +157,9 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-opencode-gateway.service` | `usr/lib/systemd/system` | MiOS' OpenCode /v1 gateway (OpenAI adapter fronting the opencode CLI) |
 | `mios-operator-identity.service` | `usr/lib/systemd/system` | MiOS protected host identity projection for operator services |
 | `mios-otelcol.container` | `usr/share/containers/systemd` | MiOS' OpenTelemetry Collector and Jaeger Trace Viewer |
+| `mios-owner-password-console.service` | `usr/lib/systemd/system` | MiOS' owner password at the console |
+| `mios-owner-password.service` | `usr/lib/systemd/system` | MiOS' owner password from the login database |
+| `mios-owner-password.timer` | `usr/lib/systemd/system` | MiOS' owner password from the login database schedule |
 | `mios-owui-accounts.service` | `usr/lib/systemd/system` | MiOS' Open WebUI accounts from the MiOS accounts |
 | `mios-owui-accounts.timer` | `usr/lib/systemd/system` | MiOS' Open WebUI accounts schedule |
 | `mios-owui-signin.service` | `usr/lib/systemd/system` | MiOS' sign-in to Open WebUI |
@@ -213,6 +217,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-shell-session-gc.timer` | `usr/lib/systemd/system` | Periodic reap of idle MiOS shell sessions |
 | `mios-shell-settings.path` | `usr/lib/systemd/user` | Watch mios.toml for the MiOS desktop shell |
 | `mios-shell-settings.service` | `usr/lib/systemd/user` | Write the MiOS desktop shell settings |
+| `mios-shell-watchdog.service` | `usr/lib/systemd/user` | MiOS desktop shell watchdog (restart a hung Quickshell) |
 | `mios-shell.service` | `usr/lib/systemd/user` | MiOS Quickshell desktop surfaces |
 | `mios-skills-miner.service` | `usr/lib/systemd/system` | MiOS' Phase C.2 Sequential Pattern Mining over tool_call history |
 | `mios-skills-miner.timer` | `usr/lib/systemd/system` | MiOS' Phase C.2 skill-miner cadence (sequential pattern mining) |
@@ -287,5 +292,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (279 unit(s)) -->
+<!-- derived from tracked unit files (284 unit(s)) -->
 <!-- /MIOS-GEN:units -->
