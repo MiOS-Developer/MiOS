@@ -17213,7 +17213,9 @@ vrr_surface_sync_refresh_55182474 = { id = 55182474, enabled = false, group = "r
 # Windows lists a packaged app as a gaming home ("Choose home app" in Xbox mode, DeviceForm above) when its Application
 # declares the windows.gamingApp app extension and the package holds runFullTrust, unvirtualizedResources and the
 # Microsoft.appCategory.gamingHome_8wekyb3d8bbwe custom capability. A custom capability without a Microsoft-signed SCCD
-# installs only in Developer Mode, so render_spec requires developer_mode with settings.enablements.developer_mode = 1.
+# installs only in Developer Mode, and even there Add-AppxPackage needs CustomCapability.SCCD in the package root (an
+# unsigned AllowAny SCCD under the development catalog FFFF, written by the register script; measured 0x80073CF6
+# without), so render_spec requires developer_mode with settings.enablements.developer_mode = 1.
 # usr/share/mios/windows/portal/Register-MiOSPortalHome.ps1 lays the loose package out (the SYSTEM stage, -LayoutOnly:
 # the launcher compiled with the inbox csc, AppxManifest.xml, logos) and registers it per user (-Stage Hydrate at the
 # desktop user's logon, -RegisterOnly: Add-AppxPackage -Register). The launcher (mios-portal-home.cs) starts the
@@ -17228,7 +17230,7 @@ publisher_display_name = "MiOS"                     # Properties PublisherDispla
 app_id                 = "App"                      # Application Id (the AUMID's part after "!")
 display_name_ref       = "desktop.portal.gecko.name"   # the name Xbox mode lists ("MiOS Portal")
 description            = "The MiOS Portal as the Xbox mode home"
-developer_mode         = true                       # the custom capability needs Developer Mode (no SCCD)
+developer_mode         = true                       # the custom capability needs Developer Mode (dev-catalog SCCD only)
 home_dir               = 'C:\Program Files\MiOS\PortalHome'   # the loose package layout (SYSTEM writes it; users read)
 portal_dir             = 'C:\Program Files\MiOS\Portal'       # the MiOS Portal app folder the image carries (mios-portal-winpack <out>/app)
 profile_dir_ref        = "desktop.portal.gecko.windows.profile_dir"   # the Portal's profile (per user, %APPDATA%)
