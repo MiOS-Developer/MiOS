@@ -1,6 +1,8 @@
 # AI-hint: Tests of mesh_answer: the fastest lane answers at once, the next one goes on when it fails, the others add what is missing.
 # AI-related: mios_pipe/routing/mesh_answer.py, mios_pipe/routing/fanout.py
 """Runs the real stream code against HTTPX transports in this process. No network, no database."""
+import asyncio
+import functools
 import json
 import pathlib
 import tomllib
@@ -9,7 +11,7 @@ from unittest import mock
 
 import httpx
 
-from mios_pipe.routing import fanout, lanes_resolver as lanes, mesh_answer
+from mios_pipe.routing import fanout, lanes_resolver as lanes, mesh_answer, sse
 
 CARD, OTHER, FLOOR = "http://card.invalid/v1", "http://other.invalid/v1", "http://floor.invalid/v1"
 
@@ -82,6 +84,18 @@ class MeshAnswerTests(unittest.IsolatedAsyncioTestCase):
         _, body = await self.ask()
         self.assertEqual("The sea is blue.", body["choices"][0]["message"]["content"])
         self.assertEqual({"role": "assistant", "content": "The sea "}, self.requests[1][1]["messages"][-1])
+
+    async def test_a_lane_that_never_says_a_word_gives_way(self):
+        class Silent(httpx.AsyncByteStream):      # took the question; its model never loads
+            async def __aiter__(self):
+                await asyncio.sleep(3600)
+                yield b""
+        self.replies = {"card": httpx.Response(200, stream=Silent()), "other": words("Hello")}
+        quick = functools.partial(sse.drain_stream_task, keepalive_s=0.05)
+        with mock.patch.object(mesh_answer, "FIRST_WORD_S", 0.2, create=True), mock.patch.object(mesh_answer, "drain_stream_task", quick):
+            _, body = await asyncio.wait_for(self.ask(), 10)
+        self.assertEqual("Hello", body["choices"][0]["message"]["content"])
+        self.assertEqual(["card.invalid", "other.invalid"], [host for host, _ in self.requests])
 
     async def test_an_answer_at_its_length_limit_is_an_answer(self):
         self.replies = {"card": words("cut", finish="length")}

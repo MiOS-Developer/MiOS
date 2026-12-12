@@ -5067,6 +5067,7 @@ council_review_max_tokens = 96
 council_settle_s       = 1.0    # so long they may still finish when the answer is complete
 council_additions      = true   # add what the answer lacks, when the other lanes know it
 council_beside_answer  = false  # also the processors of the machine that writes the answer; on an RTX 3060 Ti they made it 1.5 to 2.5 times slower
+answer_first_word_s    = 90.0   # a lane that says no word this long after the question (a model that never loads) gives way to the next
 # A card with this much context or less gets short prompts and the few best tools, like a processor. An RTX 3060 Ti
 # with an 8B model needed half a minute for the full set of tools, and as long for a plan of its own.
 compact_context        = 65536
