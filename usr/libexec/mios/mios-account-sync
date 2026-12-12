@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
-# AI-hint: Makes the Linux logins of this machine follow the people in PostgreSQL (mios_access). It only reports until [accounts].apply names "logins", and never changes the owner's login (UID 1000) or a system account.
+# AI-hint: Makes the Linux logins of this machine follow the people in PostgreSQL (mios_access), whom mios-people renders from mios.toml. It only reports until [accounts].apply names "logins" (and always with --check), never changes the owner's login (UID 1000) or a system account, and never gives anyone an administrator's group.
 # AI-related: usr/lib/mios/mios_access.py, mios-account-sync.service, usr/share/mios/mios.toml, account (pgvector table)
-# AI-functions: shadow, packaged_logins, plan, change_login, sync, forge_logins, main
+# AI-functions: shadow, packaged_logins, rules, plan, change_login, sync, forge_logins, main
 """Makes the Linux logins of this machine follow the people in PostgreSQL.
 
   mios-account-sync            one pass, which also compares the logins of Forge
+  mios-account-sync --check    prints what a pass would change, and changes nothing
   mios-account-sync --daemon   a pass every 30 seconds; prints only what is new
 
 It changes nothing and prints what it would change, until the owner adds "logins" to
 [accounts].apply in /etc/mios/mios.toml and the service may write /etc. The owner's login
 (UID 1000) and the system accounts are never changed, whatever PostgreSQL says. Everyone
-else who is not in PostgreSQL is blocked: the password, SSH keys and cron jobs stop working."""
+else who is not in PostgreSQL is blocked: the password, SSH keys and cron jobs stop working.
+The groups of [accounts.people].admin_groups (wheel and the like) are never given or taken.
+While PostgreSQL lets every program of this machine in without proof ([pgvector.signin].closed
+is false), someone who is not an administrator gets no new login: it could make itself one
+there ([accounts.people].logins_before_database_closed lets the owner allow it anyway)."""
 import glob
 import grp
 import os
@@ -41,9 +46,22 @@ def packaged_logins() -> set:
     return names
 
 
-def plan(people, logins, passwords, members, packaged, allowed) -> list[tuple]:
+def rules(data: dict) -> dict:
+    """What a pass needs from mios.toml (vendor and host tiers): [accounts], without the groups that make an
+    administrator, and whether a new login of someone who is not an administrator must wait for a closed database."""
+    accounts = mios_toml.section(data, "accounts")
+    people = mios_toml.section(data, "accounts.people")
+    admin_groups = {str(g) for g in people.get("admin_groups") or ()} | {"wheel"}
+    closed = mios_toml.section(data, "pgvector.signin").get("closed") is True
+    return {"apply": list(accounts.get("apply") or ()), "keep": list(accounts.get("keep") or ()),
+            "groups": [g for g in accounts.get("groups") or () if g not in admin_groups],
+            "open_database": not closed and people.get("logins_before_database_closed") is not True}
+
+
+def plan(people, logins, passwords, members, packaged, allowed, open_database=False) -> list[tuple]:
     """[(what, login, command, input)]: the changes that make the logins follow the people.
-    `members` is {group: its logins}, `allowed` the groups PostgreSQL decides about."""
+    `members` is {group: its logins}, `allowed` the groups PostgreSQL decides about (never an administrator's: rules()).
+    open_database: PostgreSQL lets every local program in, so nobody who is not an administrator gets a new login."""
     steps = []
     have = {login.pw_name: login for login in logins
             if login.pw_uid > mios_access.OWNER_UID and login.pw_name not in packaged}
@@ -55,6 +73,11 @@ def plan(people, logins, passwords, members, packaged, allowed) -> list[tuple]:
         if 0 < uid <= mios_access.OWNER_UID:    # the owner, or a system account
             continue
         if name not in have:
+            if open_database and not p.get("admin"):
+                steps.append((f"not create {name}: this machine's PostgreSQL lets every program in without proof "
+                               "([pgvector.signin].closed is false), so a login of someone who is not an administrator "
+                               "could make itself one", name, [], None))
+                continue
             if uid <= 0:
                 steps.append((f"not create {name}: PostgreSQL has no user number for this person", name, [], None))
                 continue
@@ -99,8 +122,8 @@ def change_login(name: str, command: list[str], stdin: str | None = None) -> boo
     return done.returncode == 0
 
 
-def sync(settings: dict) -> tuple[list[str], list[dict]]:
-    """One pass: (what it did or would do, the people it followed)."""
+def sync(settings: dict, check: bool = False) -> tuple[list[str], list[dict]]:
+    """One pass: (what it did or would do, the people it followed). settings: rules(). check: change nothing."""
     rows = mios_access.from_database()
     if rows is None:
         rows = mios_access.load()
@@ -113,8 +136,8 @@ def sync(settings: dict) -> tuple[list[str], list[dict]]:
             print(f"The signed copy of the people was not renewed: {exc}", flush=True)
     people = mios_access.people(rows)
     steps = plan(people, pwd.getpwall(), shadow(), {g.gr_name: g.gr_mem for g in grp.getgrall()},
-                 packaged_logins() | set(settings["keep"]), settings["groups"])
-    apply = "logins" in settings["apply"] and os.access("/etc", os.W_OK)
+                 packaged_logins() | set(settings["keep"]), settings["groups"], settings["open_database"])
+    apply = not check and "logins" in settings["apply"] and os.access("/etc", os.W_OK)
     for _what, name, command, stdin in steps if apply else ():
         if command:
             change_login(name, command, stdin)
@@ -136,15 +159,15 @@ def forge_logins(people: list[dict], data: dict) -> list[str]:
 
 
 def main() -> int:
-    if sys.argv[1:] not in ([], ["--daemon"]):
+    if sys.argv[1:] not in ([], ["--daemon"], ["--check"]):
         print(__doc__)
         return 0 if sys.argv[1:] in (["-h"], ["--help"]) else 2
     if os.geteuid() != 0:
         sys.exit("mios-account-sync reads /etc/shadow: run it with sudo")
     data = mios_toml.base_view()
-    settings = data["accounts"]
-    if not sys.argv[1:]:
-        lines, people = sync(settings)
+    settings = rules(data)
+    if sys.argv[1:] != ["--daemon"]:
+        lines, people = sync(settings, check=sys.argv[1:] == ["--check"])
         print("\n".join(lines) or "Nothing to change")
         print("\n".join(forge_logins(people, data)) or "Nothing to change on Forge")
         return 0

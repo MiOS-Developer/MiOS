@@ -84,19 +84,17 @@ root, tmp = map(pathlib.Path, sys.argv[1:])
 source = (root / "Containerfile").read_text()
 start = source.index("    set +x; set -e;")
 end = source.index("    install -d -m 0755 /tmp/build;", start)
-secret = tmp / "synthetic-secret"
-secret.write_text("synthetic-test-hash-not-a-credential")
-snippet = source[start:end].replace("\\\n", "").replace(
-    "/run/secrets/mios_user_password_hash", str(secret))
-env = {"PATH": "/usr/bin:/bin"}
+# No image bakes a password: the bake's first statements drop one a caller exports, with tracing
+# off. Negative control: without the unset, the inherited value survives into the bake.
+snippet = source[start:end].replace("\\\n", "")
+assert snippet.lstrip().startswith("set +x;"), "the bake no longer starts with tracing off"
+env = {"PATH": "/usr/bin:/bin", "MIOS_USER_PASSWORD_HASH": "synthetic-not-a-credential"}
 for broken in (False, True):
-    body = snippet.replace("set +x; set -e;", "set -ex;") if broken else snippet
-    result = subprocess.run(["bash", "-x", "-c", body + "\ntest -n \"$MIOS_USER_PASSWORD_HASH\""],
+    body = snippet.replace("unset MIOS_USER_PASSWORD_HASH MIOS_PASSWORD_HASH;", "") if broken else snippet
+    result = subprocess.run(["bash", "-c", body + "\ntest -z \"${MIOS_USER_PASSWORD_HASH:-}\""],
                             env=env, text=True, capture_output=True)
-    assert result.returncode == 0, "synthetic secret was not loaded"
-    exposed = secret.read_text() in result.stderr
-    assert exposed == broken, "secret tracing control did not distinguish the regression"
-print("PASS image secret loading suppresses trace, including inherited xtrace; negative control reproduces exposure")
+    assert (result.returncode == 0) != broken, "an inherited password hash was not dropped before the bake"
+print("PASS the bake drops an inherited password hash with tracing off; negative control keeps it")
 
 sys.path.insert(0, str(root / "usr/lib/mios"))
 import mios_toml

@@ -10,7 +10,15 @@ param(
     [switch]$EnableDeveloperMode,   # turn Developer Mode on when it is off (elevated only)
     [string]$PortalDir,             # override portal_dir (a live host's own Portal install folder)
     [string]$LauncherSource,        # override launcher_source (default: the config's, else beside this script)
-    [string]$RenderManifestTo       # write AppxManifest.xml here and stop (no Windows change)
+    [string]$RenderManifestTo,      # write AppxManifest.xml here and stop (no Windows change)
+    [switch]$SetHome,               # after registering: make the package the gaming home (HKCU; HKLM too when elevated)
+    [switch]$HomeOnly,              # only re-assert the gaming home (the guard tasks); never lays out or registers
+    [switch]$InstallGuard,          # register \MiOS\ tasks that run -HomeOnly at logon (and at startup as SYSTEM when elevated)
+    [switch]$Watch,                 # with -HomeOnly: stay running and re-assert the home within WatchSeconds of any change
+    [int]$WatchSeconds = 5,
+    [string]$GuardUser,             # with -InstallGuard: the desktop user whose logon guard is registered (default: the caller)
+    [switch]$GuardOnly              # make the package the home and install the guards; never lays out or registers (an
+                                    # administrator run for the desktop user: no stray registration for the admin account)
 )
 
 $ErrorActionPreference = 'Stop'
@@ -28,6 +36,15 @@ $Logos = [ordered]@{ 'Square44x44Logo.png' = @(44, 44); 'Square150x150Logo.png' 
                      'Wide310x150Logo.png' = @(310, 150); 'StoreLogo.png' = @(50, 50) }
 $ExitBadInput = 2
 $ExitNoDeveloperMode = 3
+# What Xbox mode (the full screen experience) boots into: Gaming-Configuration, per user and machine-wide. A sign-in
+# can put the per-user value back to the Xbox app, and the machine value is what a new account starts from, so the
+# home is written to both and the guard tasks write it again at every logon and startup.
+$GamingConfigKey = 'Software\Microsoft\Windows\CurrentVersion\GamingConfiguration'
+$GuardTaskPath = '\MiOS\'
+$SystemGuardDir = 'MiOS\portal-home'   # under %ProgramFiles%: the SYSTEM guard's own script and config (admin-only)
+$XboxAutostartPattern = '(?i)XboxPcApp|XboxPcTray|Microsoft\.GamingApp'
+$XboxStartupFamilies = @('Microsoft.GamingApp_8wekyb3d8bbwe')   # packages whose StartupTask opens the Xbox app at sign-in
+$GuardTasks = @{ User = 'MiOS-PortalHome-Guard-User'; System = 'MiOS-PortalHome-Guard-System' }
 
 function Fail([string]$Message, [int]$Code) {
     Write-Error -Message "Register-MiOSPortalHome: $Message" -ErrorAction Continue
@@ -136,7 +153,7 @@ function Assert-DeveloperMode {
               "Developer Mode. Turn it on (Settings > System > For developers), or re-run elevated with -EnableDeveloperMode.") $ExitNoDeveloperMode
     }
     if (-not (Test-Elevated)) { Fail 'Developer Mode is off and -EnableDeveloperMode needs an elevated (administrator) PowerShell to turn it on' $ExitNoDeveloperMode }
-    New-Item -Path $DevModeKey -Force | Out-Null
+    if (-not (Test-Path -LiteralPath $DevModeKey)) { New-Item -Path $DevModeKey | Out-Null }   # forced, it would empty an existing key
     New-ItemProperty -Path $DevModeKey -Name $DevModeValue -PropertyType DWord -Value 1 -Force | Out-Null
     Write-Output "Developer Mode turned on ($DevModeKey $DevModeValue = 1)"
 }
@@ -186,7 +203,8 @@ function Install-Layout($c) {
         [IO.File]::WriteAllText($stamp, $sha)
         Write-Output "compiled $exe"
     }
-    $launch = [ordered]@{ portal_exe = [string]$c.portal_exe; portal_args = @($c.portal_args | ForEach-Object { [string]$_ }); aumid = [string]$c.aumid }
+    $companions = @(@($c.companions) | Where-Object { $_ } | ForEach-Object { [ordered]@{ aumid = [string]$_.aumid; args = [string]$_.args } })
+    $launch = [ordered]@{ portal_exe = [string]$c.portal_exe; portal_args = @($c.portal_args | ForEach-Object { [string]$_ }); aumid = [string]$c.aumid; companions = $companions }
     if (Write-IfChanged (Join-Path $home_ ([IO.Path]::GetFileNameWithoutExtension($exe) + '.json')) ($launch | ConvertTo-Json -Depth 3)) { Write-Output 'wrote the launcher config' }
     $assets = Join-Path $home_ 'Assets'
     Save-Logos $c $assets   # same inputs, same pixels: redrawn every run, so a changed icon or tile colour lands
@@ -214,7 +232,172 @@ function Register-Package($c) {
     Write-Output "registered $($c.aumid) for $([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
 }
 
+function Test-HomeHealthy($c, [bool]$Machine) {
+    # The home is only pointed at a package that is installed and healthy: a broken one would boot into nothing.
+    $pkg = if ($Machine) { Get-AppxPackage -AllUsers -Name ([string]$c.name) -ErrorAction SilentlyContinue | Select-Object -First 1 }
+           else { Get-AppxPackage -Name ([string]$c.name) -ErrorAction SilentlyContinue | Select-Object -First 1 }
+    return [bool]($pkg -and ([string]$pkg.Status -in @('', 'Ok')) -and $pkg.InstallLocation -and (Test-Path -LiteralPath ([string]$pkg.InstallLocation)))
+}
+function Set-GamingHome($c, [switch]$Quiet) {
+    if ($c.PSObject.Properties['set_home'] -and -not [bool]$c.set_home) {
+        Write-Output "$ConfigPath does not make $($c.aumid) the gaming home ([windows.xbox.xbox].home_app names another app)"
+        return
+    }
+    $elevated = Test-Elevated
+    $hives = @()
+    # SYSTEM has no desktop session: its HKCU is not a person's, so it writes only the machine value.
+    if (-not [Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) { $hives += 'HKCU' }
+    if ($elevated) { $hives += 'HKLM' }
+    foreach ($hive in $hives) {
+        if (-not (Test-HomeHealthy $c ($hive -eq 'HKLM'))) { Write-Output "$($c.name) is not installed and healthy; $hive gaming home left as it is"; continue }
+        $key = "${hive}:\$GamingConfigKey"
+        # New-Item -Force on an existing registry key recreates it EMPTY (every value and subkey gone): create only
+        # when absent. The read goes through PSObject.Properties: a missing value must not throw under StrictMode.
+        if (-not (Test-Path -LiteralPath $key)) { New-Item -Path $key | Out-Null }
+        $was = $null
+        $item = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
+        if ($item -and $item.PSObject.Properties['GamingHomeApp']) { $was = [string]$item.GamingHomeApp }
+        if ($was -ne [string]$c.aumid) {
+            Set-ItemProperty -LiteralPath $key -Name GamingHomeApp -Value ([string]$c.aumid) -Type String
+            Write-Output "$hive GamingHomeApp: '$was' -> '$($c.aumid)'"
+        }
+        if ($c.PSObject.Properties['start_on_startup'] -and [bool]$c.start_on_startup) {
+            Set-ItemProperty -LiteralPath $key -Name StartupToGamingHome -Value 1 -Type DWord
+        }
+    }
+    if (-not $elevated -and -not $Quiet) { Write-Output 'not elevated: the machine-wide (HKLM) gaming home is left to an administrator run' }
+    Remove-XboxAutostart $c
+    if (-not $Quiet) { Set-MiOSPalette $c }   # once per run, never on every watch cycle
+}
+# The MiOS command palette as the only palette (config.palette, set only with the Portal home): the stock Command
+# Palette packages are removed for this user (never the MiOS palette's own family), PowerToys' palette module is turned
+# off so PowerToys does not bring it back, and the MiOS palette's activation key is written into its settings.
+function Set-MiOSPalette($c) {
+    if (-not ($c.PSObject.Properties['palette'] -and $c.palette)) { return }
+    if ([Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) { return }
+    $pal = $c.palette
+    $utf8 = New-Object Text.UTF8Encoding $false
+    foreach ($n in @($pal.stock_packages)) {
+        foreach ($pkg in @(Get-AppxPackage -Name ([string]$n) -ErrorAction SilentlyContinue)) {
+            if ([string]$pkg.PackageFamilyName -eq [string]$pal.family) { continue }
+            try { Remove-AppxPackage -Package $pkg.PackageFullName -ErrorAction Stop; Write-Output "removed the stock command palette $($pkg.PackageFullName)" }
+            catch { Write-Output "could not remove $($pkg.PackageFullName): $($_.Exception.Message)" }
+        }
+    }
+    $mod = [string]$pal.powertoys_module
+    $pt = Join-Path $env:LOCALAPPDATA 'Microsoft\PowerToys\settings.json'
+    if ($mod -and (Test-Path -LiteralPath $pt)) {
+        try {
+            $j = Get-Content -LiteralPath $pt -Raw | ConvertFrom-Json
+            if ($j.PSObject.Properties['enabled'] -and $j.enabled.PSObject.Properties[$mod] -and [bool]$j.enabled.$mod) {
+                $j.enabled.$mod = $false
+                [IO.File]::WriteAllText($pt, ($j | ConvertTo-Json -Depth 50 -Compress), $utf8)
+                Write-Output "PowerToys: turned its $mod module off (the MiOS palette is the only palette)"
+            }
+        } catch { Write-Output "PowerToys settings left as they are: $($_.Exception.Message)" }
+    }
+    $state = Join-Path $env:LOCALAPPDATA ('Packages\{0}\LocalState' -f [string]$pal.family)
+    if (-not (Test-Path -LiteralPath $state)) { Write-Output "the MiOS palette ($($pal.family)) has no settings yet; its activation key is written on a later run"; return }
+    $sj = Join-Path $state 'settings.json'
+    try {
+        $j = if (Test-Path -LiteralPath $sj) { Get-Content -LiteralPath $sj -Raw | ConvertFrom-Json } else { New-Object psobject }
+        $hk = $pal.hotkey
+        $want = [ordered]@{ win = [bool]$hk.win; ctrl = [bool]$hk.ctrl; alt = [bool]$hk.alt; shift = [bool]$hk.shift; code = [int]$hk.code; key = '' }
+        $have = if ($j.PSObject.Properties['Hotkey']) { $j.Hotkey } else { $null }
+        $same = $have -and ([bool]$have.win -eq $want.win) -and ([bool]$have.ctrl -eq $want.ctrl) -and ([bool]$have.alt -eq $want.alt) -and
+                ([bool]$have.shift -eq $want.shift) -and ([int]$have.code -eq $want.code) -and
+                $j.PSObject.Properties['UseLowLevelGlobalHotkey'] -and [bool]$j.UseLowLevelGlobalHotkey
+        if (-not $same) {
+            $j | Add-Member -NotePropertyName Hotkey -NotePropertyValue ([pscustomobject]$want) -Force
+            $j | Add-Member -NotePropertyName UseLowLevelGlobalHotkey -NotePropertyValue $true -Force
+            [IO.File]::WriteAllText($sj, ($j | ConvertTo-Json -Depth 50), $utf8)
+            Write-Output "the MiOS palette opens with its configured key (code $($want.code), win=$($want.win))"
+        }
+    } catch { Write-Output "MiOS palette settings left as they are: $($_.Exception.Message)" }
+}
+# The Xbox app's sign-in autostart (HKCU Run: XboxPcApp / XboxPcTray) opens the Xbox app over the Portal home and has
+# been seen to switch the gaming home back to it. Removed while the Portal is home; each removed value is recorded in
+# %LOCALAPPDATA%\MiOS\state\xbox-autostart-removed.json so it can be put back.
+function Remove-XboxAutostart($c) {
+    if (-not ($c.PSObject.Properties['xbox_autostart_off'] -and [bool]$c.xbox_autostart_off)) { return }
+    if ([Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) { return }
+    $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    $item = Get-ItemProperty -LiteralPath $run -ErrorAction SilentlyContinue
+    if (-not $item) { return }
+    foreach ($p in @($item.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' })) {
+        if ([string]$p.Value -notmatch $XboxAutostartPattern) { continue }
+        $state = Join-Path $env:LOCALAPPDATA 'MiOS\state'
+        New-Item -ItemType Directory -Path $state -Force | Out-Null
+        $log = Join-Path $state 'xbox-autostart-removed.json'
+        $kept = @(); if (Test-Path -LiteralPath $log) { $kept = @(Get-Content -LiteralPath $log -Raw | ConvertFrom-Json) }
+        $kept += [ordered]@{ at = [DateTime]::UtcNow.ToString('o'); key = $run; name = $p.Name; value = [string]$p.Value }
+        [IO.File]::WriteAllText($log, (ConvertTo-Json -InputObject @($kept) -Depth 3), (New-Object Text.UTF8Encoding $false))
+        Remove-ItemProperty -LiteralPath $run -Name $p.Name
+        Write-Output "removed the Xbox app's sign-in autostart HKCU Run\$($p.Name) (recorded in $log)"
+    }
+    # The Xbox package's own StartupTask (windows.startupTask): State 2 = enabled; 1 = disabled by the user, which
+    # Settings > Apps > Startup shows as off and can turn back on. Recorded the same way.
+    $sad = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData'
+    foreach ($fam in $XboxStartupFamilies) {
+        foreach ($task in @(Get-ChildItem -LiteralPath (Join-Path $sad $fam) -ErrorAction SilentlyContinue)) {
+            $st = Get-ItemProperty -LiteralPath $task.PSPath -ErrorAction SilentlyContinue
+            if (-not $st -or -not $st.PSObject.Properties['State'] -or [int]$st.State -ne 2) { continue }
+            $state = Join-Path $env:LOCALAPPDATA 'MiOS\state'
+            New-Item -ItemType Directory -Path $state -Force | Out-Null
+            $log = Join-Path $state 'xbox-autostart-removed.json'
+            $kept = @(); if (Test-Path -LiteralPath $log) { $kept = @(Get-Content -LiteralPath $log -Raw | ConvertFrom-Json) }
+            $kept += [ordered]@{ at = [DateTime]::UtcNow.ToString('o'); key = [string]$task.Name; name = 'State'; value = '2' }
+            [IO.File]::WriteAllText($log, (ConvertTo-Json -InputObject @($kept) -Depth 3), (New-Object Text.UTF8Encoding $false))
+            Set-ItemProperty -LiteralPath $task.PSPath -Name State -Value 1 -Type DWord
+            Write-Output "turned off the Xbox app's startup task $fam\$($task.PSChildName) (recorded in $log)"
+        }
+    }
+}
+function Install-HomeGuard($c) {
+    $self = $PSCommandPath
+    $arg = ('-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -ConfigPath "{1}" -HomeOnly' -f $self, $ConfigPath)
+    $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arg
+    # The user guard stays running for the session (-Watch): Windows and the Xbox app rewrite HKCU minutes after sign-in.
+    $watch = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "$arg -Watch"
+    $forever = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    # The desktop user's guard: -GuardUser names them when an administrator runs this for someone else.
+    $user = if ($GuardUser) { $GuardUser } else { [Security.Principal.WindowsIdentity]::GetCurrent().Name }
+    Register-ScheduledTask -TaskPath $GuardTaskPath -TaskName $GuardTasks.User -Action $watch -Settings $forever -Force `
+        -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $user) -User $user -RunLevel Limited | Out-Null
+    Write-Output "guard task $GuardTaskPath$($GuardTasks.User) (at logon of $user, watching for the session)"
+    $action = $null
+    if (Test-Elevated) {
+        # SYSTEM runs this guard: its script and config must not be writable by a standard user (a script under a
+        # user profile or a user's checkout would be a user-to-SYSTEM path), so both are copied into an
+        # administrators-only folder and the task runs that copy. The copy is refreshed by every elevated run.
+        $sysDir = Join-Path $env:ProgramFiles $SystemGuardDir
+        New-Item -ItemType Directory -Force -Path $sysDir | Out-Null
+        $sysScript = Join-Path $sysDir (Split-Path -Leaf $self)
+        $sysConfig = Join-Path $sysDir 'portal-home.json'
+        if (-not [string]::Equals([IO.Path]::GetFullPath($self), $sysScript, [StringComparison]::OrdinalIgnoreCase)) { Copy-Item -LiteralPath $self -Destination $sysScript -Force }
+        if (-not [string]::Equals([IO.Path]::GetFullPath($ConfigPath), $sysConfig, [StringComparison]::OrdinalIgnoreCase)) { Copy-Item -LiteralPath $ConfigPath -Destination $sysConfig -Force }
+        $sysArg = ('-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -ConfigPath "{1}" -HomeOnly' -f $sysScript, $sysConfig)
+        $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $sysArg
+        Register-ScheduledTask -TaskPath $GuardTaskPath -TaskName $GuardTasks.System -Action $action -Force `
+            -Trigger (New-ScheduledTaskTrigger -AtStartup) -User 'SYSTEM' -RunLevel Highest | Out-Null
+        Write-Output "guard task $GuardTaskPath$($GuardTasks.System) (at startup, SYSTEM)"
+    }
+}
+
 $cfg = Read-Config
+if ($GuardOnly) {
+    Set-GamingHome $cfg
+    Install-HomeGuard $cfg
+    exit 0
+}
+if ($HomeOnly) {
+    Set-GamingHome $cfg
+    while ($Watch) {
+        Start-Sleep -Seconds ([Math]::Max(1, $WatchSeconds))
+        Set-GamingHome $cfg -Quiet
+    }
+    exit 0
+}
 if ($RenderManifestTo) {
     [IO.File]::WriteAllText($RenderManifestTo, (Get-Manifest $cfg), (New-Object Text.UTF8Encoding $false))
     [IO.File]::WriteAllText((Join-Path (Split-Path -Parent ([IO.Path]::GetFullPath($RenderManifestTo))) 'CustomCapability.SCCD'), (Get-Sccd), (New-Object Text.UTF8Encoding $false))
@@ -224,10 +407,13 @@ if ($RenderManifestTo) {
 if ($Unregister) {
     Get-AppxPackage -Name ([string]$cfg.name) -ErrorAction SilentlyContinue | Remove-AppxPackage
     Write-Output "unregistered $($cfg.name) for the current user"
+    foreach ($t in $GuardTasks.Values) { Unregister-ScheduledTask -TaskPath $GuardTaskPath -TaskName $t -Confirm:$false -ErrorAction SilentlyContinue }
     if ($LayoutOnly -and (Test-Path -LiteralPath ([string]$cfg.home_dir))) { Remove-Item -LiteralPath ([string]$cfg.home_dir) -Recurse -Force; Write-Output "removed $($cfg.home_dir)" }
     exit 0
 }
 if (-not $RegisterOnly -and -not $LayoutOnly) { Assert-DeveloperMode }   # refuse before touching anything
 if (-not $RegisterOnly) { Install-Layout $cfg }
 if (-not $LayoutOnly) { Register-Package $cfg }
+if ($SetHome -and -not $LayoutOnly) { Set-GamingHome $cfg }
+if ($InstallGuard -and -not $LayoutOnly) { Install-HomeGuard $cfg }
 exit 0

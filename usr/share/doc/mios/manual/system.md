@@ -397,17 +397,6 @@ used because WantedBy=multi-user.target fires after sockets.target anyway.
 
 <!-- mios-src:2b6b463d5603 from usr/lib/systemd/system/mios-gpu-status.service:9-14 -->
 
-### Default hacluster password is "mios" -- 'MiOS' default...
-
-Default hacluster password is "mios" -- 'MiOS' default, override via bootstrap drop-in:
-  /etc/systemd/system/mios-ha-bootstrap.service.d/hacluster.conf
-  [Service]
-  Environment=[redacted]
-  ExecStart=
-  ExecStart=/bin/bash -c "echo 'hacluster:${HA_PASSWORD}' | chpasswd && pcs host auth $(hostname -s) -u hacluster -p '${HA_PASSWORD}' && pcs cluster setup --name mios-ha $(hostname -s) --force && pcs cluster start --all && pcs property set stonith-enabled=false"
-
-<!-- mios-src:ef3c6fb82a88 from usr/lib/systemd/system/mios-ha-bootstrap.service:14-19 -->
-
 ### usr/lib/systemd/system/mios-hermes-browser-worker.service A...
 
 /usr/lib/systemd/system/mios-hermes-browser-worker.service
