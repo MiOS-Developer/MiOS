@@ -66,11 +66,19 @@
 | `tools/native` test | green | not measurable in the replica (musl std) | - |
 | Gate tier | red (39 checks + negatives harness) | still red: 40 checks + negatives cascade (§3) | see §3 |
 
+## 12-12 update (`main` `3119cea52`)
+
+- **#142 is superseded.** `main`'s #214 landed the same clippy 1.100 fixes. `automation/55-native-build.sh` (clippy on every native tool) passes on `3119cea52` with Fedora Rust 1.100. Close #142 rather than land it.
+- **Newly red:** `tools/ci-suites.py --check` fails on `3119cea52` because 108d08d89 added `tests/test-hypr3d-glass-snapshot-scope.py` without a tier, so no tier runner starts. **#228** registers it in `unit` (check green; the suite passes 6/6; removing the line is named).
+- **#199 re-baselined again** to the counts measured on `3119cea52`. `main`'s drain (#204) lowered dependency, harness, docs and misc to their counts; the other eight domains and the four line/verb ceilings are set to the measured counts (0 floors exceeded vs 12 on `main`; 2 plants fail).
+- **Conflicts:** #143, #162, #177, #178, #192, #198 and #199 conflicted with `main` after #204–#226. Each has `main` merged in, with its generated files re-derived against synced `main` (vendor-only sync, fixpoint). Each PR's own positive control was re-run on the merged tree and holds.
+- **#178** now carries `main`'s full projection drift at `3119cea52` (14 files).
+
 ## Open PRs from this census (all drafts; the Integrator lands them)
 
 | PR | Fixes | Proof (local CI replica) |
 |---|---|---|
-| #142 | `mios-gen` clippy 1.100 (native build, native clippy) | clippy `-D warnings` green; `mios-gen` 709/0; planted lint fails |
+| #142 | `mios-gen` clippy 1.100 (native build, native clippy) | superseded by `main` #214 (12-12); close |
 | #143 | `drift-gate-negatives.sh` restores file mode; two cases restore under every exit | planted mode change caught; tree restored |
 | #144 | `test-agent-pipe-scheduling` budget is relative to `ast.parse`, not wall-clock | 10/10 pass vs 0/10; planted superlinear check fails at 4.61x |
 | #145 | `cargo fmt` in both workspaces (rebuilt on `32ff81905`) | both `--check` green; planted misformat named |
@@ -78,7 +86,7 @@
 | #162 | `test_sync-bootstrap` expects the 4 identity mirror keys | 6/6; dropping a key from the SSOT fails it |
 | #164 | `test-blade-port-wiring` expects the port placeholder in templates | 12/12; planted literal fails |
 | #168 | `test-searxng-endpoint-ssot`: templates hold `${MIOS_PORTS_SEARXNG:-N}`, and literals are asserted on bake output (systemd v258/v262 and Quadlet v6.2.1 never expand `:-`) | 74/74 vs 3 failing; 3 plants fail |
-| #176 | registers the 3 untiered suites | check green (661 suites); removing one is named |
+| #176 | registers the 3 untiered suites | superseded by `main` #197; close |
 | #177 + bootstrap#35 | Law 15: 7 drifted mirror surfaces; `[identity]` takes bootstrap's neutral values (operator ruling) | `bootstrap-sync --check` green only as a pair (16 files, 2 tables, 11 keys) |
 | #178 | stale projections (merged with `d86c8dc28`) | CI generated step clean on the branch; 6 files drift on `main` |
 | #181 | `test-audio-tts-piper`: same template/bake split as #168 | 45/45 vs 3 failing; 3 plants fail |
@@ -88,7 +96,7 @@
 | #193 | Codespaces clone uses the canonical lowercase org slug | slug check clean (3906 files) vs `main` naming line 69 |
 | #194 | preset decision for `mios-k3s-cluster-config` | finding gone vs `main` naming it |
 
-**Merge order:** #142 first (it unblocks the native build). Then #145 and #176. #168, #176, #177 and #178 all carry corpus rows: whichever lands later needs a corpus-only re-sync.
+**Merge order:** #145 and #228 first (#142 and #176 are superseded by `main`; close them). #168, #176, #177 and #178 all carry corpus rows: whichever lands later needs a corpus-only re-sync.
 
 ## 2. Unit tier on `main` + #176: 43 red of 653 (11-29: 4 of 584)
 
