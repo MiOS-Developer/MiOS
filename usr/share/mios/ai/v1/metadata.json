@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4458,
-  "total_metadata_entries": 3787,
-  "total_hints": 3779,
-  "total_functions_indexed": 3040,
-  "total_related_links": 8114,
+  "total_files_scanned": 4460,
+  "total_metadata_entries": 3789,
+  "total_hints": 3781,
+  "total_functions_indexed": 3087,
+  "total_related_links": 8144,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -6832,7 +6832,7 @@
     },
     {
       "path": "tests/portal-home/home.test.ts",
-      "hint": "Unit suite for the MiOS Portal (usr/lib/mios/ts/portal): renders every page from fixture SSOT/catalogue facts with its loading, off, empty and error state, the sidebar, its search and pins, the machine switcher, page addresses and another machine's frame, resolves app links (serve route, public host, host:port, localhost, named service, Portal proxy) and desktop launch targets (stream first, warned options last, .rdp files, browser streams, unsafe schemes dropped), checks the phone-width layout contract and that the stylesheet carries no colour literals, and that the committed bundle matches its sources.",
+      "hint": "Unit suite for the MiOS Portal (usr/lib/mios/ts/portal): the Overview of every machine (mesh.ts: aggregate figures with off and silent machines left out, the stream picker that never embeds an option with a warning, checked and escaped foreign stats, the SSOT thresholds and the literal-free sheet, both sides); renders every page from fixture SSOT/catalogue facts with its loading, off, empty and error state, the sidebar, its search and pins, the machine switcher, page addresses and another machine's frame, resolves app links (serve route, public host, host:port, localhost, named service, Portal proxy) and desktop launch targets (stream first, warned options last, .rdp files, browser streams, unsafe schemes dropped), checks the phone-width layout contract and that the stylesheet carries no colour literals, and that the committed bundle matches its sources.",
       "related": [
         "/usr/lib/mios/ts/portal/view.ts",
         "/usr/lib/mios/ts/portal/links.ts",
@@ -6842,12 +6842,15 @@
         "/usr/lib/mios/ts/portal/bundle.ts",
         "/tests/fixtures/portal-home/facts.json",
         "/tests/fixtures/portal-home/desktops.json",
-        "/tests/test-portal-home.sh"
+        "/tests/test-portal-home.sh",
+        "/usr/lib/mios/ts/portal/mesh.ts"
       ],
       "functions": [
+        "renderHosts",
         "facts",
         "desktops",
-        "at"
+        "at",
+        "answered"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -6900,9 +6903,17 @@
     },
     {
       "path": "tests/portal-home/viewport.test.ts",
-      "hint": "Regression checks for the shared Portal's edge-to-edge iPhone PWA canvas.",
-      "related": [],
-      "functions": [],
+      "hint": "Regression checks for the shared Portal's edge-to-edge iPhone PWA canvas and its SSOT style: every size, step, font, mix and breakpoint of the stylesheet is a [theme.portal_style] token (no px/%/rem literal left in styles.ts or the sign-in page), every --mh-* property the sheet reads is one the SSOT defines, a changed token reaches the CSS and a bad one never does, and the fluid layout rules (resizable sidebar, ultrawide centring, short landscape screens, container queries) are compiled from the SSOT breakpoints.",
+      "related": [
+        "/usr/lib/mios/ts/portal/styles.ts",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_assets.py",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py",
+        "/usr/share/mios/mios.toml [theme.portal_style]"
+      ],
+      "functions": [
+        "literals",
+        "undefinedVars"
+      ],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -21100,23 +21111,27 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py",
-      "hint": "GET /portal/desktop?c=<Guacamole client id>: the Portal's full-screen phone desktop. A signed-in page draws this machine's Guacamole stream (through the Portal proxy, same origin) edge to edge, uniformly fitted and centred at screen x devicePixelRatio (capped), re-fitted on rotation and pixel-ratio changes and kept still under the soft keyboard; the Portal signs the owner in to Guacamole (no second login), for the owner's own sign-in only (every other account is refused, fail closed); a small hidden toolbar (back, keyboard, touchpad/direct touch, files, menu, reconnect, full screen, microphone light); and a readable status with Retry when sign-in, the tunnel or the first picture fails instead of a blank page.",
+      "hint": "GET /portal/desktop?c=<Guacamole client id>: the Portal's full-screen phone desktop. A signed-in page draws this machine's Guacamole stream (through the Portal proxy, same origin) edge to edge, uniformly fitted and centred at screen x devicePixelRatio (capped), re-fitted on rotation and pixel-ratio changes and kept still under the soft keyboard; the Portal signs the owner in to Guacamole (no second login), for the owner's own sign-in only (every other account is refused, fail closed); a toolbar that folds to its handle (back, keyboard, touchpad/direct touch, More: files, menu, reconnect, full screen; microphone light), top-left or top-centre per [portal.app].toolbar, folding its rarer buttons into a glass menu on a phone or short screen; and a readable status with Retry when sign-in, the tunnel or the first picture fails instead of a blank page. Everything is drawn on the shared Portal glass (portal_glass.glass_head: [theme.portal_style] tokens, the desktop's hyprglass glass, frost scaled to device pixels by --mh-device-px, light or dark per [theme].mode), no literal size, blur or colour; over the stream the glass is laid on the opaque menu tint (--mh-solid) so it reads over a white desktop too. The Keyboard button offers the glass on-screen keyboard or the device's own (hidden field). GET /portal/osk.js serves the keyboard as a framework-free module, window.MiosOsk: mount(container, {send(keysym, pressed), onAction?, onLayout?, dvh?, px?, repeat?, floatAt?, storage?}) -> {el, engine, show, hide, toggle, visible, layout, destroy}; engine(send, opts) is the DOM-less keyboard; KEYSYMS, LAYERS (abc, sym, fn), LABELS, DEFAULTS ([portal.app] osk_dvh, osk_px, repeat_ms, float breakpoint [portal.home].phone_max_px). It has letters, digits, symbols, F1-F12, Esc, Tab, Enter, Backspace, Del, Ins, Home/End/PgUp/PgDn, arrows, PrtSc, Menu, Caps, sticky Ctrl/Alt/Super/Shift (tap: next key, tap again: lock, again: off; pressed around the key, released in reverse), Ctrl+Alt+Del, key repeat on hold, X11 keysyms; docked full width on a phone (the stream is fitted above it), floating on a tablet or computer; resizable by its grip (height) and side (width), kept in localStorage; it never takes the focus. ?embed=1 from a frame of the same origin (Sec-Fetch-Dest iframe, Sec-Fetch-Site same-origin; frame-ancestors 'self'): the view-only tile, only the fitted stream and a small glass pill, the view inert so no pointer or key reaches the desktop, a click posts {type: 'mios-desktop-open', href} to the framing page.",
       "related": [
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_guacamole.py",
         "/usr/lib/mios/ts/portal/desktops.ts",
         "/usr/lib/mios/agent-pipe/test_mios_portal_app.py",
-        "/usr/share/mios/mios.toml [portal.app] [guacamole] [ports] [network] [colors]"
+        "/usr/share/mios/mios.toml [portal.app] [guacamole] [ports] [network] [colors]",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py"
       ],
       "functions": [
         "app_config",
         "stream_src",
         "guacamole_token",
+        "osk_js",
         "desktop_html",
         "picker_rows",
         "picker_html",
         "owner_signed_in",
+        "embedded",
+        "portal_osk_js",
         "portal_desktop"
       ],
       "doc": null,
@@ -21125,12 +21140,13 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_assets.py",
-      "hint": "Portal STATIC ASSETS -- dashboard style, SVG/PNG icons, PWA web manifest, service worker, sign-in page, status & goals script and iOS embed test page, split out of portal.py.",
+      "hint": "Portal STATIC ASSETS -- dashboard style, SVG/PNG icons, PWA web manifest, service worker, sign-in page (a .mios-glass card on the shared Portal glass), status & goals script and iOS embed test page, split out of portal.py.",
       "related": [
         "usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
         "usr/lib/mios/agent-pipe/test_mios_portal.py",
         "usr/share/mios/portal",
-        "usr/lib/mios/agent-pipe/mios_pipe/portal_status.py"
+        "usr/lib/mios/agent-pipe/mios_pipe/portal_status.py",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py"
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/routing.md",
@@ -21163,6 +21179,36 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py",
+      "hint": "The Portal's one glass and style for every page agent-pipe draws: style_tokens(merged) resolves [theme.portal_style] (every key of the vendor table, an overlay value only when it has the vendor's type and its unit's range, else the vendor's), glass_css(merged) is the CSS of the home shell's shared part (usr/lib/mios/ts/portal/styles.ts glassCss, ported line for line and held identical by test_mios_portal_home.py): the [theme.shell] corner/padding/fill/outline, every style token as a --mh-* custom property, the dark and light roles from [colors], the surfaces (--mh-glass, --mh-solid, --mh-hover, --mh-line, --mh-dim, --mh-elevation), the desktop's hyprglass glass in both themes (--mh-g-filter/-tint/-spec/-edge) and the .mios-glass class. GET /portal/glass.css serves it with the [colors] projection, without a sign-in (no secret in it), ETag-revalidated, so any page (the sign-in, terminal and desktop pages, the NanoKVM AI Mode overlay) can link it.",
+      "related": [
+        "/usr/lib/mios/ts/portal/styles.ts",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py (glass_tokens",
+        "boot_payload)",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py (_portal_theme_css)",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
+        "/usr/lib/mios/agent-pipe/test_mios_portal_home.py",
+        "/usr/share/mios/mios.toml [theme.portal_style] [theme.shell] [desktop.hyprland.hyprglass]"
+      ],
+      "functions": [
+        "js_num",
+        "style_var",
+        "style_vars",
+        "style_tokens",
+        "glass_look",
+        "glass_css_of",
+        "glass_css",
+        "roles_css",
+        "glass_head",
+        "theme_attr",
+        "portal_glass_css"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_guacamole.py",
       "hint": "Guacamole browser-desktop gating for the Portal home's desktop rows: which held roles a Windows peer may serve in the browser, the connection id/datasource bound in a client link, the secret-free connection catalog rendered by this host's Guacamole, and the private same-origin handoff to a Linux peer's own Portal. Pure helpers; imports nothing from the Portal.",
       "related": [
@@ -21184,7 +21230,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
-      "hint": "The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session` (a [nanokvm].devices host: its AI Mode and NanoKVM viewer https pages instead), its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and a plain list of the services for a browser without JavaScript. Never sends a credential, identity file or probe list to the browser.",
+      "hint": "The MiOS Portal home's server side (the page itself is Bun/TS: usr/lib/mios/ts/portal -> usr/share/mios/portal/home.js). Serves the Cockpit-style shell at / when [portal.home].enabled, GET /portal/home.json (a whitelisted projection of the layered SSOT plus live probes: tailnet, [units], AI lanes, web apps, this machine's system information, file systems, interfaces, containers and login accounts, whether the other machines' Portals answer, the operator's published `miosd sessions --list` inventory), GET /portal/home/stats (this machine's quick stats for the Overview of every Portal of the mesh: counts only, readable cross-origin with the person's session by an https page of this tailnet's MagicDNS suffix or the public host, CORS with credentials), GET /portal/home/desktops (one host's [remote.sessions] targets via `miosd remote-session` (a [nanokvm].devices host: its AI Mode and NanoKVM viewer https pages instead), its IDE (code-server) row included, and `mios-rdp windows-sessions` for Windows hosts), the bundle, and a plain list of the services for a browser without JavaScript. Never sends a credential, identity file or probe list to the browser.",
       "related": [
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py",
         "/usr/lib/mios/agent-pipe/mios_pipe/portal_status.py",
@@ -21193,7 +21239,10 @@
         "src/mios-rs/miosd/src/sessions.rs (miosd sessions --publish)",
         "/usr/lib/mios/agent-pipe/test_mios_portal_home.py",
         "/usr/share/mios/mios.toml",
-        "mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions] [nanokvm]"
+        "mios.toml [portal.home] [tailscale.serve] [units] [remote.sessions] [nanokvm]",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py (style_tokens)",
+        "/usr/lib/mios/ts/portal/mesh.ts (the Overview that reads GET /portal/home/stats)",
+        "/usr/lib/mios/agent-pipe/mios_pipe/auth.py (MESH_READS)"
       ],
       "functions": [
         "home_config",
@@ -21221,6 +21270,10 @@
         "host_index",
         "catalogue_roles",
         "desktop_facts",
+        "quick_stats",
+        "mesh_suffixes",
+        "origin_allowed",
+        "cors_headers",
         "home_enabled",
         "plain_list",
         "shell_response",
@@ -21232,7 +21285,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
-      "hint": "Portal URL resolution, embed metadata, same-origin xterm terminal HTML, and SSRF-safe HTTP/WebSocket proxy helpers for mios_pipe.routing.portal.",
+      "hint": "Portal URL resolution, embed metadata, same-origin xterm terminal and local AI chat pages (both on the shared Portal glass, portal_glass.glass_head), and SSRF-safe HTTP/WebSocket proxy helpers for mios_pipe.routing.portal.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/routing.md",
@@ -23275,7 +23328,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_portal_app.py",
-      "hint": "Sibling unit test for portal_app (GET /portal/desktop, the phone's full-screen Guacamole desktop) and portal_guacamole.portal_desktop_href: the stream address and its refusals, [portal.app] fallbacks, the page's pure JS run under node (uniform fit in portrait and landscape at any pixel ratio, keyboard and pinch hold the canvas, each failure stage gives readable text), and an iPhone-emulated browser run of the real page against a stub Guacamole: first picture in portrait, re-fit on rotation, a tap reaching the desktop, and a readable Retry when Guacamole asks for its own login, the tunnel fails, no picture comes or the display is sized but blank; and the owner-only rule: no other signed-in account gets the owner's Guacamole login.",
+      "hint": "Sibling unit test for portal_app (GET /portal/desktop, the phone's full-screen Guacamole desktop) and portal_guacamole.portal_desktop_href: the stream address and its refusals, [portal.app] fallbacks, the page's pure JS run under node (uniform fit in portrait and landscape at any pixel ratio, keyboard and pinch hold the canvas, each failure stage gives readable text), and an iPhone-emulated browser run of the real page against a stub Guacamole: first picture in portrait, re-fit on rotation, a tap reaching the desktop, and a readable Retry when Guacamole asks for its own login, the tunnel fails, no picture comes or the display is sized but blank, the glass keyboard typing Ctrl+c with the modifier held around the key and the stream fitted above it, and a view-only embed tile that takes no tap or key and asks its page to open; the glass keyboard module under node (every key's X11 keysym, sticky and locked modifiers pressed and released in order, Ctrl+Alt+Del, local Caps, key repeat at [portal.app].repeat_ms, mutants that must fail, SSOT defaults and overlay fallback); the page and keyboard CSS free of literal sizes, blurs and colours (and a reintroduced one caught), drawn with and following the SSOT glass; embed only for a same-origin frame; /portal/osk.js with its ETag; and the owner-only rule: no other signed-in account gets the owner's Guacamole login.",
       "related": [
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py",
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_guacamole.py",
@@ -23285,7 +23338,9 @@
         "TestStreamAndConfig",
         "TestOwnerOnly",
         "TestPageScript",
-        "TestPhoneBrowser"
+        "TestPhoneBrowser",
+        "TestGlassKeyboard",
+        "TestStreamPage"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -23307,7 +23362,7 @@
     },
     {
       "path": "usr/lib/mios/agent-pipe/test_mios_portal_home.py",
-      "hint": "Sibling unit test for the portal_home python module: [portal.home] validation against the vendor SSOT, the browser-facing SSOT whitelist (no credential, probe list, identity file or password), this machine's volumes, interfaces, containers and accounts, the chat pane's question from the Portal page, the shell page (phone viewport, </script>-safe boot data, [colors] projection), tailnet/systemctl/session-snapshot parsing, app probe targets, catalogue roles, one host's desktop targets with a stubbed miosd and mios-rdp, and the auth gate on every new route.",
+      "hint": "Sibling unit test for the portal_home python module: GET /portal/home/stats (counts only; CORS with credentials for an https page of this tailnet's MagicDNS suffix or the public host and never another origin; 401 without a session; the preflight; the auth gate takes a mesh page's session for that read alone), [portal.home] validation against the vendor SSOT, the browser-facing SSOT whitelist (no credential, probe list, identity file or password), this machine's volumes, interfaces, containers and accounts, the chat pane's question from the Portal page, the shell page (phone viewport, </script>-safe boot data, [colors] projection), tailnet/systemctl/session-snapshot parsing, app probe targets, catalogue roles, one host's desktop targets with a stubbed miosd and mios-rdp, and the auth gate on every new route. Also portal_glass: the Python glass equals styles.ts glassCss (run in node), style_tokens overlay validation, GET /portal/glass.css without a sign-in, and the sign-in, terminal and desktop pages on the shared glass.",
       "related": [
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
         "/usr/lib/mios/agent-pipe/test_mios_portal_home.py",
@@ -23315,7 +23370,8 @@
         "/tests/fixtures/portal-home/desktops.json"
       ],
       "functions": [
-        "TestPortalHome"
+        "TestPortalHome",
+        "TestPortalMeshStats"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -24666,9 +24722,10 @@
     },
     {
       "path": "usr/lib/mios/ts/portal/app.ts",
-      "hint": "MiOS Portal browser entry: renders the shell at once from #mh-boot, polls GET /portal/home.json every [portal.home].refresh_s (paused while hidden) and shows the page in the address (#/page, #/@machine/page): search and chat on Home (/portal/search, the /v1 chat pane), one topic per page, another machine's own Portal in a frame. Keeps the last page, machine, pins, colors and recent questions in this browser, and the existing Portal features: status.js, configuration, agents, logs, app search, terminals, Open WebUI, settings, PWA install, logout.",
+      "hint": "MiOS Portal browser entry: renders the shell at once from #mh-boot, polls GET /portal/home.json every [portal.home].refresh_s (paused while hidden) and shows the page in the address (#/page, #/@machine/page): search and chat on Home (/portal/search, the /v1 chat pane), one topic per page, another machine's own Portal in a frame. Keeps the last page, machine, pins, colors and recent questions in this browser, and the Overview of every machine (mesh.ts: each machine's quick stats from its own Portal, the mesh's figures, live view-only desktops connected only while on screen and visible), and the existing Portal features: status.js, configuration, agents, logs, app search, terminals, Open WebUI, settings, PWA install, logout.",
       "related": [
         "/usr/lib/mios/ts/portal/render.ts",
+        "/usr/lib/mios/ts/portal/mesh.ts",
         "/usr/lib/mios/ts/portal/view.ts",
         "/usr/lib/mios/ts/portal/links.ts",
         "/usr/lib/mios/ts/portal/desktops.ts",
@@ -24799,6 +24856,42 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/ts/portal/mesh.ts",
+      "hint": "The MiOS Portal Overview of every machine: each online MiOS machine's quick stats (GET /portal/home/stats on its own Portal, signed in there, CORS with credentials; this machine from its own facts), their samples over time, the aggregate figures of the mesh (machines on, CPUs, average and peak CPU, memory, disks over [theme.portal_style].warn_at_pct, failed services, containers, live desktops), one quick-view card per machine with its sign-in state, and a grid of live view-only desktop streams (a /portal/desktop?c= browser target without a warning, framed with &embed=1) or a NanoKVM's viewer link. Pure strings and maths plus its stylesheet (meshCss: every size a [theme.portal_style] token); app.ts fetches and wires.",
+      "related": [
+        "/usr/lib/mios/ts/portal/app.ts",
+        "/usr/lib/mios/ts/portal/render.ts",
+        "/usr/lib/mios/ts/portal/styles.ts",
+        "/usr/lib/mios/ts/portal/desktops.ts",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py (quick_stats",
+        "portal_home_stats",
+        "origin_allowed)",
+        "/usr/share/mios/mios.toml [portal.home] [theme.portal_style]"
+      ],
+      "functions": [
+        "STATS_OBJECT",
+        "statsUrl",
+        "parseStats",
+        "answerState",
+        "selfStats",
+        "nextLive",
+        "cpuOf",
+        "streamOf",
+        "embedHref",
+        "aggregate",
+        "meshSample",
+        "renderBand",
+        "renderMachineCard",
+        "renderLiveDesktops",
+        "renderMeshOverview",
+        "renderMeshStrip",
+        "meshCss"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/ts/portal/qr.ts",
       "hint": "MiOS Portal QR codes: a byte-mode QR encoder (ISO/IEC 18004, error correction M, versions 1-10, the mask with the lowest penalty unless one is asked for) and its SVG, so a phone can scan the Portal's install link and every connection address the Portal lists. No library: the image ships none the Portal can use.",
       "related": [
@@ -24822,6 +24915,7 @@
         "/usr/lib/mios/ts/portal/links.ts",
         "/usr/lib/mios/ts/portal/desktops.ts",
         "/usr/lib/mios/ts/portal/styles.ts",
+        "/usr/lib/mios/ts/portal/mesh.ts (the Overview of all machines)",
         "/usr/lib/mios/ts/portal/app.ts"
       ],
       "functions": [
@@ -24863,7 +24957,6 @@
         "renderDesktopOptions",
         "renderAddresses",
         "renderIdeTiles",
-        "renderHosts",
         "renderMachines",
         "renderPeer",
         "renderSection",
@@ -24938,18 +25031,24 @@
     },
     {
       "path": "usr/lib/mios/ts/portal/styles.ts",
-      "hint": "The MiOS Portal stylesheet, laid out like Cockpit: a top bar over a sidebar and the page area, one column with an off-canvas drawer at or below [portal.home].phone_max_px. Dark and light come only from the [colors] tokens agent-pipe's theme projection puts on :root (--bg, --fg, --panel, --accent, --ok, --bad, --warn, --info, --mut); every other shade is derived from them, never a literal. Corners, padding and glass opacity are the [theme.shell] tokens of the boot data; every --mh-glass surface is the desktop's glass (the hyprglass preset of the boot data: frost, specular streak, bevel ring, fresnel rim, tint), drawn as the Portal chrome draws its panels (portal-autoconfig.cfg.tmpl miosPanelSheet / miosEdgeLight).",
+      "hint": "The MiOS Portal stylesheet, laid out like Cockpit: a top bar over a resizable sidebar and the page area, one column with an off-canvas drawer at or below [portal.home].phone_max_px, a compact bar on a short (landscape phone) screen, page content centred at most [theme.portal_style].content_max_px wide (ultrawide), container queries on the page, cards and Settings. Dark and light come only from the [colors] tokens agent-pipe's theme projection puts on :root (--bg, --fg, --panel, --accent, --ok, --bad, --warn, --info, --mut); every other shade is derived from them, never a literal. Every size, step, font, mix and breakpoint is a [theme.portal_style] token of the boot data (a --mh-* custom property, styleVars); corners, padding and glass opacity are the [theme.shell] tokens; every --mh-glass surface is the desktop's glass (the hyprglass preset of the boot data: frost, specular streak, bevel ring, fresnel rim, tint), drawn as the Portal chrome draws its panels (portal-autoconfig.cfg.tmpl miosPanelSheet / miosEdgeLight). glassCss is the part every Portal page shares; agent-pipe's portal_glass.glass_css is its port, kept identical by test_mios_portal_home.py.",
       "related": [
         "/usr/lib/mios/ts/portal/render.ts",
+        "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py (glass_css",
+        "style_tokens)",
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py (_portal_theme_css)",
         "/usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl",
         "/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py (glass_tokens)",
-        "/usr/share/mios/mios.toml [colors] [theme.shell] [portal.home] [desktop.hyprland.hyprglass]"
+        "/usr/share/mios/mios.toml [colors] [theme.shell] [theme.portal_style] [portal.home] [desktop.hyprland.hyprglass]"
       ],
       "functions": [
-        "homeCss",
+        "styleVar",
+        "styleVars",
+        "styleOf",
         "glassLook",
-        "glassSurfaces"
+        "glassSurfaces",
+        "glassCss",
+        "homeCss"
       ],
       "doc": null,
       "comment_style": "slash",
@@ -24984,7 +25083,7 @@
     },
     {
       "path": "usr/lib/mios/ts/portal/view.ts",
-      "hint": "Builds the MiOS Portal home view model from the /portal/home.json facts: mesh hosts (tailnet peers, [[terminal.sessions.peers]] and the global selector's nodes), web apps grouped by [ports.categories] with their resolved links, [units] states, the AI lanes [portal.home].lanes names, tmux sessions across the mesh and the desktop hosts. Pure: no DOM, no fetch.",
+      "hint": "Builds the MiOS Portal home view model from the /portal/home.json facts: mesh hosts (tailnet peers, [[terminal.sessions.peers]] and the global selector's nodes), web apps grouped by [ports.categories] with their resolved links, [units] states, the AI lanes [portal.home].lanes names, tmux sessions across the mesh and the desktop hosts. The usage thresholds are [theme.portal_style].warn_at_pct and bad_at_pct (limitsOf). Pure: no DOM, no fetch.",
       "related": [
         "/usr/lib/mios/ts/portal/facts.ts",
         "/usr/lib/mios/ts/portal/links.ts",
@@ -25004,6 +25103,7 @@
         "terminalView",
         "chatHref",
         "noticesFor",
+        "limitsOf",
         "stubView",
         "buildView"
       ],
@@ -33162,6 +33262,7 @@
       "functions": [
         "render",
         "ui_tokens",
+        "portal_glass_url",
         "panel_glass",
         "agent_glow",
         "motion_tokens",
@@ -45771,7 +45872,7 @@
     },
     {
       "path": "usr/share/mios/portal/home.js",
-      "hint": "GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,desktops.ts,view.ts,styles.ts,render.ts,toml.ts,settings.ts,setpage.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */",
+      "hint": "GENERATED -- the MiOS Portal home browser bundle, built from usr/lib/mios/ts/portal/{facts.ts,qr.ts,links.ts,desktops.ts,view.ts,styles.ts,render.ts,mesh.ts,toml.ts,settings.ts,setpage.ts,app.ts} by usr/lib/mios/ts/portal/bundle.ts (types stripped, modules in one IIFE). Do not edit: regenerate with `node usr/lib/mios/ts/portal/bundle.ts`; check_portal_home_bundle diffs it. */",
       "related": [],
       "functions": [],
       "doc": null,

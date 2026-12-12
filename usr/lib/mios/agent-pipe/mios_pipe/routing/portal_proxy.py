@@ -1,4 +1,4 @@
-# AI-hint: Portal URL resolution, embed metadata, same-origin xterm terminal HTML, and SSRF-safe HTTP/WebSocket proxy helpers for mios_pipe.routing.portal.
+# AI-hint: Portal URL resolution, embed metadata, same-origin xterm terminal and local AI chat pages (both on the shared Portal glass, portal_glass.glass_head), and SSRF-safe HTTP/WebSocket proxy helpers for mios_pipe.routing.portal.
 # AI-doc: usr/share/doc/mios/manual/routing.md
 """Same-origin Portal proxy, public URL resolver, and terminal page helpers."""
 
@@ -130,14 +130,16 @@ def embed_metadata(request: Any, svc: dict, public_url: str) -> tuple[bool, str]
     return True, f"/portal/proxy/{port}{path}"
 
 
-def render_terminal_html(port: int, title: str, palette: dict | None = None) -> str:
+def render_terminal_html(port: int, title: str, palette: dict | None = None, glass: str = "", font_px: float = 0) -> str:
     """Render standalone same-origin xterm.js terminal page wired to /portal/term/{port}.
 
     The page is glass: html, body, the xterm viewport and the terminal's own background are transparent, so the
     Portal's glass frame (.mh-frame, var(--mh-glass)) and the command palette's acrylic show through, edge to edge,
     with no black strip where the fitted grid leaves a remainder at the right and bottom. Opened on its own (a new tab,
     not framed) it paints the SSOT [colors].bg instead. palette = mios_toml.colors(): fg/bg/cursor and the 16 ansi_*
-    keys become the xterm theme; any key that is not #rrggbb is left out (xterm's default stays)."""
+    keys become the xterm theme; any key that is not #rrggbb is left out (xterm's default stays). glass: the shared Portal
+    head (portal._portal_glass_head), so a page opened on its own paints the SSOT page colour (--c-page); font_px:
+    [theme.portal_style].terminal_font_px (anything but a number from 6 to 64 leaves xterm's own size)."""
     import json as _json
     import re as _re
     safe_title = html.escape(title or f"Terminal :{port}")
@@ -158,14 +160,17 @@ def render_terminal_html(port: int, title: str, palette: dict | None = None) -> 
             theme[name] = _colour(key)
     solid = _colour("bg") or "#0f111a"
     theme_js = _json.dumps(theme, sort_keys=True).replace("<", "\\u003c")
+    size = (f"fontSize: {font_px:g}, " if isinstance(font_px, (int, float)) and not isinstance(font_px, bool)
+            and 6 <= font_px <= 64 else "")
+    standalone = f"var(--c-page,{solid})" if glass else solid
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{safe_title}</title>
 <link rel="stylesheet" href="/portal/xterm.css">
-<style>
+{glass}<style>
   html, body, #term {{ margin: 0; padding: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }}
-  html:not(.mh-framed), html:not(.mh-framed) body {{ background: {solid}; }}
+  html:not(.mh-framed), html:not(.mh-framed) body {{ background: {standalone}; }}
   .xterm, .xterm .xterm-viewport, .xterm .xterm-screen {{ background-color: transparent !important; }}
 </style>
 </head><body>
@@ -176,7 +181,7 @@ def render_terminal_html(port: int, title: str, palette: dict | None = None) -> 
 (function() {{
   try {{ if (window.top !== window.self) document.documentElement.className += " mh-framed"; }}
   catch (e) {{ document.documentElement.className += " mh-framed"; }}
-  var term = new Terminal({{ cursorBlink: true, fontSize: 13, allowTransparency: true, theme: {theme_js} }});
+  var term = new Terminal({{ cursorBlink: true, {size}allowTransparency: true, theme: {theme_js} }});
   var fitAddon = new FitAddon.FitAddon();
   term.loadAddon(fitAddon);
   term.open(document.getElementById("term"));
@@ -521,21 +526,25 @@ async def proxy_ws(
     await bridge_ws(ws, upstream, trace_desktop=norm_path == "/guacamole/websocket-tunnel")
 
 
-def render_v1_chat_html(fg: str, bg: str, cursor: str, model: str) -> str:
-    """Render the local chat page (Portal sidebar): streamed answers from the advertised model id."""
+def render_v1_chat_html(fg: str, bg: str, cursor: str, model: str, glass: str = "") -> str:
+    """Render the local chat page (Portal sidebar): streamed answers from the advertised model id.
+
+    glass: the shared Portal head (portal._portal_glass_head): every size, step, font and mix below is a
+    [theme.portal_style] token read through its --mh-* variables, and the bubbles and the field are the Portal glass."""
     tpl = """<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>MiOS AI Chat</title>
-<style>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>MiOS AI Chat</title>
+__GLASS__<style>
   :root { color-scheme: dark; --fg: __FG__; --bg: __BG__; --accent: __CURSOR__; }
-  body { margin: 0; font: 13px/1.4 system-ui, sans-serif; background: transparent; color: var(--fg); display: flex; flex-direction: column; height: 100vh; }
-  #mios-chat-panel { flex: 1; display: flex; flex-direction: column; padding: 10px; gap: 10px; min-height: 0; }
-  #mios-chat-messages { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
-  .msg { padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--fg) 8%, transparent); white-space: pre-wrap; overflow-wrap: anywhere; }
-  .msg.user { background: color-mix(in srgb, var(--accent) 22%, transparent); }
-  .progress { padding: 0 10px; opacity: 0.7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #mios-chat-form { display: flex; gap: 6px; }
-  #mios-chat-input { flex: 1; height: 34px; padding: 0 10px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--fg) 20%, transparent); background: color-mix(in srgb, var(--bg) 65%, transparent); color: inherit; }
-  #mios-chat-send { height: 34px; padding: 0 12px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); background: color-mix(in srgb, var(--accent) 22%, transparent); color: inherit; font-weight: 600; cursor: pointer; }
+  body { margin: 0; font: var(--mh-fs-md)/var(--mh-line-height) var(--mh-font-sans); background: transparent; color: var(--fg); display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+  #mios-chat-panel { flex: 1; display: flex; flex-direction: column; padding: var(--mh-sp-5); gap: var(--mh-sp-5); min-height: 0; }
+  #mios-chat-messages { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: var(--mh-sp-4); }
+  .msg { padding: var(--mh-sp-4) var(--mh-sp-5); border-radius: var(--mh-rad-in); background: var(--mh-glass); box-shadow: var(--mh-g-edge); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .msg.user { background: color-mix(in srgb, var(--accent) var(--mh-active-mix), transparent); }
+  .progress { padding: 0 var(--mh-sp-5); color: var(--mh-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #mios-chat-form { display: flex; gap: var(--mh-sp-3); }
+  #mios-chat-input, #mios-chat-send { min-height: var(--mh-field); padding: 0 var(--mh-sp-5); border-radius: var(--mh-rad-in); border: 1px solid var(--mh-line); color: inherit; font: inherit; box-sizing: border-box; }
+  #mios-chat-input { flex: 1; min-width: 0; background: var(--mh-fill-tint); }
+  #mios-chat-send { padding: 0 var(--mh-sp-6); background: color-mix(in srgb, var(--accent) var(--mh-active-mix), transparent); font-weight: 600; cursor: pointer; }
 </style></head><body>
 <div id="mios-chat-panel">
   <div id="mios-chat-messages"><div class="msg">MiOS AI ready.</div></div>
@@ -614,5 +623,5 @@ if (host) globalThis.addEventListener("message", (e) => {
   if (e.data.ask) { input.value = String(e.data.ask); form.requestSubmit(); }
 });
 </script></body></html>"""
-    return (tpl.replace("__FG__", fg).replace("__BG__", bg).replace("__CURSOR__", cursor)
+    return (tpl.replace("__GLASS__", glass).replace("__FG__", fg).replace("__BG__", bg).replace("__CURSOR__", cursor)
             .replace("__MODEL__", json.dumps(model).replace("<", "\\u003c")))

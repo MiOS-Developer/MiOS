@@ -48,6 +48,12 @@ export interface GlassTheme {
   fresnel: GlassPigment;
 }
 
+/** One [theme.portal_style] value: a number (its unit is the key's suffix), a string, or a list (one property per item). */
+export type StyleValue = number | string | (number | string)[];
+
+/** [theme.portal_style] as agent-pipe resolves it (portal_glass.style_tokens): every key a CSS custom property. */
+export type Style = Record<string, StyleValue>;
+
 /** The glass tokens of [theme.shell] and the window rounding, and the desktop's glass in its dark and light theme. */
 export interface Glass {
   radius: number;
@@ -74,6 +80,12 @@ export interface HomeConfig {
   app_paths: Record<string, string>;
   hosts_show_offline: boolean;
   pins?: string[];
+  /** Bound on every probe, and on the Overview's question to each other machine's Portal (GET /portal/home/stats). */
+  probe_timeout_s?: number;
+  /** Overview asks every online MiOS machine's Portal for its quick stats. */
+  mesh_stats?: boolean;
+  /** Overview shows the machines' view-only desktop streams by default. */
+  live_desktops?: boolean;
 }
 
 /** One [[terminal.sessions.peers]] row: identity files and known_hosts paths never leave the server. */
@@ -487,6 +499,8 @@ export interface View {
     hosts: HostRow[];
   };
   chat: string;
+  /** The usage bar thresholds ([theme.portal_style].warn_at_pct, bad_at_pct; Infinity without them). */
+  limits: { warn: number; bad: number };
 }
 
 /** One host's IDE (code-server): its tailnet URL, the ssh tunnel and the URL that opens, the phone client's command. */
