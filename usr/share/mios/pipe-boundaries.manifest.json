@@ -1191,6 +1191,18 @@
         "run_db_reseed_bg"
       ]
     },
+    "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_app.py": {
+      "configure_kwargs": [],
+      "public_symbols": [
+        "app_config",
+        "desktop_html",
+        "embedded",
+        "osk_js",
+        "picker_html",
+        "picker_rows",
+        "stream_src"
+      ]
+    },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_edge.py": {
       "configure_kwargs": [],
       "public_symbols": [
@@ -1205,6 +1217,22 @@
         "ttyd_source"
       ]
     },
+    "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_glass.py": {
+      "configure_kwargs": [],
+      "public_symbols": [
+        "glass_css",
+        "glass_css_of",
+        "glass_head",
+        "glass_look",
+        "js_num",
+        "off",
+        "roles_css",
+        "style_tokens",
+        "style_var",
+        "style_vars",
+        "theme_attr"
+      ]
+    },
     "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_guacamole.py": {
       "configure_kwargs": [],
       "public_symbols": [
@@ -1212,6 +1240,7 @@
         "guacamole_client_binding",
         "guacamole_target_available",
         "guacamole_target_roles",
+        "portal_desktop_href",
         "private_browser_host_portal"
       ]
     },
@@ -1223,14 +1252,17 @@
         "boot_payload",
         "catalogue_roles",
         "containers",
+        "cors_headers",
         "glass_frost",
         "glass_tokens",
         "home_config",
         "home_enabled",
         "host_index",
+        "mesh_suffixes",
         "nanokvm_desktops",
         "nanokvm_devices",
         "node",
+        "origin_allowed",
         "parse_interfaces",
         "parse_sessions",
         "parse_tailnet",
@@ -1238,6 +1270,7 @@
         "parse_volumes",
         "plain_list",
         "portal_probe_targets",
+        "quick_stats",
         "read_sessions",
         "resolve",
         "shell_html",
@@ -1252,6 +1285,7 @@
       "public_symbols": [
         "embed_metadata",
         "note_close",
+        "own_base",
         "render_terminal_html",
         "render_v1_chat_html",
         "resolve_public_url"

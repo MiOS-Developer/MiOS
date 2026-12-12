@@ -122,7 +122,7 @@ impl DisplayClient {
 
     /// Create (or reuse) the remote output sized for the client and save the local cursor.
     pub fn attach(&self, width: u32, height: u32) -> Result<Applied> {
-        self.request("attach", json!({"width": width, "height": height}), Duration::from_secs(15)).map(|v| Applied::from(&v))
+        self.request("attach", json!({"width": width, "height": height}), Duration::from_secs(100)).map(|v| Applied::from(&v))
     }
 
     pub fn layout(&self, width: u32, height: u32, dpi: Option<f64>) -> Result<Applied> {

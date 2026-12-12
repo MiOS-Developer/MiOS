@@ -1,10 +1,11 @@
 // AI-hint: MiOS Portal HTML renderers (pure strings, every value escaped), laid out like Cockpit: top bar with the machine switcher, sidebar with search and pinned services, cards and tables, and one clear state (loading, off, empty, error) for every page. Home is web search and AI chat; every other page is a topic ([portal.home].nav) and lists the services that belong to it.
-// AI-related: /usr/lib/mios/ts/portal/view.ts, /usr/lib/mios/ts/portal/links.ts, /usr/lib/mios/ts/portal/desktops.ts, /usr/lib/mios/ts/portal/styles.ts, /usr/lib/mios/ts/portal/app.ts
-// AI-functions: esc, dot, fmtUptime, fmtBytes, renderState, MACHINE_PAGES, findHost, renderChatOff, tilesOf, renderHostList, drawer, renderNav, renderNavSearch, renderHead, renderShell, renderHomeNote, renderHomeMore, hitsOf, renderResults, renderChart, renderOverview, renderServices, renderStorage, renderNetwork, renderLogPicker, renderLog, renderTracing, renderAccounts, renderUpdates, renderModels, renderFiles, renderApps, renderTerminals, renderDesktops, renderDesktopOptions, renderIdeTiles, renderHosts, renderMachines, renderPeer, renderSection, renderBlockedFrame
+// AI-related: /usr/lib/mios/ts/portal/view.ts, /usr/lib/mios/ts/portal/links.ts, /usr/lib/mios/ts/portal/desktops.ts, /usr/lib/mios/ts/portal/styles.ts, /usr/lib/mios/ts/portal/mesh.ts (the Overview of all machines), /usr/lib/mios/ts/portal/app.ts
+// AI-functions: esc, dot, fmtUptime, fmtBytes, renderState, MACHINE_PAGES, findHost, renderChatOff, tilesOf, renderHostList, drawer, renderNav, renderNavSearch, renderHead, renderShell, renderHomeNote, renderHomeMore, hitsOf, renderResults, renderChart, renderOverview, renderServices, renderStorage, renderNetwork, renderLogPicker, renderLog, renderTracing, renderAccounts, renderUpdates, renderModels, renderFiles, renderApps, renderTerminals, renderDesktops, renderJoin, renderDesktopOptions, renderAddresses, renderIdeTiles, renderMachines, renderPeer, renderSection, renderBlockedFrame
 
-import type { AppTile, DesktopOption, HostRow, HostStats, IdeTile, Link, NavItem, Tone, UnitRow, View } from "./facts.ts";
+import type { AppTile, DesktopAddress, DesktopOption, HostRow, HostStats, IdeTile, Link, NavItem, Tone, UnitRow, View } from "./facts.ts";
 import type { Place } from "./links.ts";
 import { routeHref } from "./links.ts";
+import { qrSvg } from "./qr.ts";
 
 export function esc(value: unknown): string {
   return String(value == null ? "" : value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] || c);
@@ -46,7 +47,7 @@ export function renderState(kind: "loading" | "empty" | "off" | "error", title: 
 
 const VIA_LABEL: Record<string, string> = {
   serve: "tailnet HTTPS", public: "public host", "host-port": "host:port", localhost: "localhost",
-  proxy: "via Portal", service: "mesh service",
+  proxy: "via Portal", service: "mesh service", desktop: "Portal desktop",
 };
 
 function kv(k: string, v: unknown): string {
@@ -363,22 +364,22 @@ export function renderChart(title: string, samples: Sample[], key: "cpu" | "mem"
     '<path class="mh-area" d="M0,58L' + pts.join("L") + 'L300,58Z"></path><path class="mh-line" d="M' + pts.join("L") + '"></path></svg></div>';
 }
 
-function meter(label: string, pct: number | null | undefined, text: string): string {
+function meter(label: string, pct: number | null | undefined, text: string, lim: View["limits"]): string {
   if (pct == null) return '<div class="mh-meter"><b>' + esc(label) + "</b><span>" + esc(text) + "</span></div>";
-  const tone = pct >= 95 ? " bad" : pct >= 90 ? " warn" : "";
+  const tone = pct >= lim.bad ? " bad" : pct >= lim.warn ? " warn" : "";
   return '<div class="mh-meter' + tone + '"><b>' + esc(label) + "</b><span>" + esc(text) + '</span><progress max="100" value="' + esc(pct) + '" aria-label="' + esc(label) + '">' + esc(pct) + "%</progress></div>";
 }
 
 export function renderOverview(view: View, samples: Sample[] = []): string {
   if (!view.ready) return renderState("loading", "Loading this machine...");
-  const h = view.host;
+  const h = view.host, l = view.limits;
   const health = view.notices.length
     ? '<ul class="mh-notices">' + view.notices.map((n) => "<li>" + dot(n.tone) + "<span>" + esc(n.text) + "</span>" + (n.page === "overview" ? "" : anchor(routeHref(view.self.name, n.page), "Show")) + "</li>").join("") + "</ul>"
     : '<p class="mh-ok">' + dot("ok") + "This machine is running well.</p>";
   const card = (title: string, body: string, wide = "") => '<section class="mh-card' + wide + '"><h2>' + esc(title) + "</h2>" + body + "</section>";
   return '<div class="mh-grid wide">' + card("Health", health) +
-    card("Usage", meter("Memory", h.mem_used_pct, h.mem_used_pct != null ? h.mem_used_pct + "% of " + (h.mem_total_gb != null ? h.mem_total_gb + " GB" : "?") : "not known") +
-      (h.swap_used_pct ? meter("Swap", h.swap_used_pct, h.swap_used_pct + "%") : "") + meter("Load", null, h.load ? h.load.join(" ") + (h.cpu ? " on " + h.cpu + " CPUs" : "") : "not known")) +
+    card("Usage", meter("Memory", h.mem_used_pct, h.mem_used_pct != null ? h.mem_used_pct + "% of " + (h.mem_total_gb != null ? h.mem_total_gb + " GB" : "?") : "not known", l) +
+      (h.swap_used_pct ? meter("Swap", h.swap_used_pct, h.swap_used_pct + "%", l) : "") + meter("Load", null, h.load ? h.load.join(" ") + (h.cpu ? " on " + h.cpu + " CPUs" : "") : "not known", l)) +
     card("System information", kv("Name", view.self.label) + kv("Address", view.self.dns || view.self.address) + kv("Model", h.model) + kv("Processor", h.cpu_model) +
       kv("System", h.os) + kv("Kernel", h.kernel) + kv("Running for", fmtUptime(h.uptime_s))) +
     '<section class="mh-card" data-fill="config"><h2>Configuration</h2>' + renderState("loading", "Loading...") + "</section>" +
@@ -402,7 +403,7 @@ export function renderServices(view: View): string {
 
 export function renderStorage(view: View): string {
   return renderSection("File systems", table(view, view.volumes, "file systems", "No file system is listed.", ["Mounted at", "Used", "Size", "Device"], (v) =>
-    ["<b>" + esc(v.mount) + "</b>", v.used_pct == null ? (v.network ? "network storage" : "-") : meter("", v.used_pct, v.used_pct + "%"), v.size_gb == null ? "-" : esc(v.size_gb) + " GB",
+    ["<b>" + esc(v.mount) + "</b>", v.used_pct == null ? (v.network ? "network storage" : "-") : meter("", v.used_pct, v.used_pct + "%", view.limits), v.size_gb == null ? "-" : esc(v.size_gb) + " GB",
       "<code>" + esc(v.source) + "</code> " + badge(v.type)])) + placed(view, "storage", "Shared storage");
 }
 
@@ -523,7 +524,21 @@ export function renderDesktops(view: View): string {
   const note = d.remote_sessions ? "" : '<div class="mh-banner info">The [remote.sessions] catalogue is not on this host: Windows hosts still offer their live console stream and RDP options.</div>';
   return note + renderSection("Open a desktop", '<div class="mh-actions" data-delivery></div><div class="mh-grid wide">' + d.hosts.map((h) => desktopHost(h, h.self)).join("") + "</div>",
     "Each opens in its default app (Remote Desktop, Moonlight, Steam) or in the browser. The other machine asks for the password.") +
-    renderSection("Sessions on this machine", sys) + placed(view, "desktops", "Desktop gateway");
+    renderSection("Sessions on this machine", sys) +
+    (view.join ? renderSection("Join from another device", renderJoin(view.join),
+      "Every phone, tablet and computer opens the Portal by this one address, whichever machine serves it.") : "") +
+    placed(view, "desktops", "Desktop gateway");
+}
+
+/** How another device joins: the Portal's one tailnet address with Copy and its QR code (open), and what to do next. */
+export function renderJoin(join: string): string {
+  if (!join) return "";
+  const qr = qrSvg(join, "QR code of the Portal address");
+  return (qr ? '<div class="mh-qrjoin">' + qr + "</div>" : "") +
+    renderAddresses([{ kind: "browser", label: "Portal", value: join, tailnet: /\.ts\.net\/$/.test(join) }], false) +
+    '<dl class="mh-steps"><dt>1</dt><dd>Scan the code with the device\'s camera (it must be on the tailnet) or open the address.</dd>' +
+    "<dt>2</dt><dd>Sign in with your MiOS account.</dd>" +
+    "<dt>3</dt><dd>Keep it as an app: iPhone and iPad Share, Add to Home Screen; Android and computers Install app.</dd></dl>";
 }
 
 /** One host's desktop options; an option with a warning asks before it opens. */
@@ -538,8 +553,19 @@ export function renderDesktopOptions(options: DesktopOption[], state: string, de
       : anchor(a.href, a.label, "mh-btn" + (o.isDefault && (a.kind === "app" || a.kind === "web") ? " primary" : "") + (o.warning ? " danger" : ""), ' data-act="launch"' + confirm)).join("");
     return head + '<div class="mh-option"><div class="mh-option-head">' + dot(o.warning ? "warn" : "ok") + "<b>" + esc(o.label) + "</b>" + (o.isDefault ? badge("default", "ok") : "") + "</div>" +
       (o.note ? '<div class="mh-kv">' + esc(o.note) + "</div>" : "") + (o.warning ? '<div class="mh-warning">' + esc(o.warning) + "</div>" : "") +
-      '<div class="mh-actions">' + acts + "</div></div>";
+      '<div class="mh-actions">' + acts + "</div>" + renderAddresses(o.addresses) + "</div>";
   }).join("");
+}
+
+/** An option's addresses, each with a Copy button and its QR code for a phone or a native client; tailnet-only ones say so. */
+export function renderAddresses(addresses: DesktopAddress[], codes = true): string {
+  if (!addresses.length) return "";
+  return '<ul class="mh-addrs" aria-label="Addresses">' + addresses.map((x) => {
+    const qr = codes ? qrSvg(x.value, "QR code of " + x.label) : "";
+    return "<li><b>" + esc(x.label) + "</b><code>" + esc(x.value) + "</code>" + (x.tailnet ? badge("tailnet only") : "") +
+      '<button class="mh-btn mh-copy" type="button" data-act="copy" data-value="' + esc(x.value) + '" aria-label="Copy ' + esc(x.label) + '">Copy</button>' +
+      (qr ? '<details class="mh-qrbox"><summary>QR code</summary>' + qr + "</details>" : "") + "</li>";
+  }).join("") + "</ul>";
 }
 
 /** One host's IDE tiles: open it on the tailnet, the phone client's command, the ssh tunnel and the URL it opens. */
@@ -553,29 +579,9 @@ export function renderIdeTiles(tiles: IdeTile[]): string {
     "</div></div>").join("");
 }
 
-function hostCard(h: HostRow): string {
-  return '<div class="mh-card' + (h.online ? "" : " off") + '"><h3>' + dot(h.online ? "ok" : "muted") + '<span class="mh-t">' + esc(h.label) + "</span>" +
-    (h.self ? badge("this machine", "ok") : "") + "</h3>" +
-    (h.online ? "" : '<p class="mh-off"><b>Off.</b> It is switched off or out of reach.</p>') +
-    (h.portalUp === false ? '<p class="mh-off"><b>Portal off.</b> Its Portal does not answer.</p>' : "") +
-    kv("Address", h.dns || h.address) + kv("System", h.os) +
-    '<div class="mh-actions">' + anchor(routeHref(h.name, h.kind === "mios" ? "overview" : "desktops"), "Show", "mh-btn primary", ' aria-label="Show ' + esc(h.label) + '"') +
-    (h.online && h.kind === "mios" ? anchor(h.terminal, "Terminal", "mh-btn") + anchor(h.ssh, "SSH", "mh-btn") : "") + "</div></div>";
-}
-
-export function renderHosts(view: View): string {
-  if (!view.ready) return renderState("loading", "Loading machines...");
-  const mios = view.hosts.filter((h) => h.kind === "mios");
-  const win = view.hosts.filter((h) => h.kind === "windows");
-  const kvm = view.hosts.filter((h) => h.kind === "device");
-  return renderSection("Blades and nodes", mios.length ? '<div class="mh-grid">' + mios.map(hostCard).join("") + "</div>" : renderState("empty", "No MiOS machine is listed.")) +
-    (win.length ? renderSection("Windows machines", '<div class="mh-grid">' + win.map(hostCard).join("") + "</div>") : "") +
-    (kvm.length ? renderSection("KVM devices", '<div class="mh-grid">' + kvm.map(hostCard).join("") + "</div>") : "");
-}
-
-/** A machine page while all machines are chosen: the machines themselves, or the choice of one. */
+/** A machine page while all machines are chosen: the choice of one (Overview shows them all: mesh.ts). */
 export function renderMachines(view: View, page: string): string {
-  if (page === "overview" || !view.ready) return renderHosts(view);
+  if (!view.ready) return renderState("loading", "Loading machines...");
   const label = (view.nav.find((n) => n.id === page) || { label: page }).label;
   return renderState("empty", "Choose a machine", label + " shows one machine at a time.",
     view.hosts.filter((h) => h.kind === "mios" && h.online).map((h) => anchor(routeHref(h.name, page), h.label, "mh-btn")).join(""));

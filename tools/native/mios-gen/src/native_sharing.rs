@@ -656,7 +656,9 @@ fn observed_available(unit: &str, reserve_mib: u64) -> Result<u64, String> {
         .ok_or("available memory overflow".into())
 }
 fn journal_cursor(entry: &Value, identity: &Process, invocation: &str) -> Result<String, String> {
-    if entry["_PID"] != identity.process_id.to_string()
+    // Journal JSON carries _PID as a string: compare against the same text, not a JSON number.
+    let pid = identity.process_id.to_string();
+    if entry["_PID"] != pid.as_str()
         || entry["_BOOT_ID"] != identity.boot_id.replace('-', "")
         || entry["_SYSTEMD_INVOCATION_ID"] != invocation
     {

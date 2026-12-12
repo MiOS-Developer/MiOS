@@ -1669,6 +1669,36 @@ class TestWayvncArgv(_FakeEnv):
         self.assertEqual(self.fps(argv), 90)  # wayvnc's capture ceiling stays target_hz either way
 
 
+class TestOwnDesktop(_FakeEnv):
+    """[remote.rdp].mode: a connection gets the person's own desktop without a screen, never a display in the live one."""
+
+    def config(self, **rdp):
+        gen = os.path.join(self.tmp, "gen")
+        with open(gen, "w") as f:
+            f.write("#!/bin/sh\n[ \"$2\" = session-path ] && echo /run/user/1/md-remote HEADLESS-MIOS\n")
+        os.chmod(gen, 0o755)
+        out = tempfile.mkdtemp(dir=self.tmp)
+        p = subprocess.run(["bash", _RDP, "bridge-config", out], capture_output=True, text=True, timeout=30,
+                           env=self.env(FAKE_RDP_JSON=json.dumps(rdp), MIOS_GEN=gen))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        with open(os.path.join(out, "bridge.json")) as f:
+            return json.load(f)
+
+    def test_default_is_the_own_desktop(self):
+        for rdp in ({}, {"mode": "virtual"}):  # "virtual", the second display in the live session, is its old name
+            c = self.config(**rdp)
+            self.assertEqual((c["own_desktop"], c["mode"], c["virtual_output"], c["virtual_attach"], c["keep_virtual_output"]),
+                             (True, "virtual", "HEADLESS-MIOS", "0x0", True))
+            # Input devices of the machine would reach the live session; sound is the desktop's.
+            self.assertEqual((c["redirect"]["touch"], c["redirect"]["pen"]), (False, False))
+            self.assertEqual(c["native"]["audio_server"], "unix:/run/user/1/md-remote/pulse/native")
+
+    def test_negative_a_shared_screen_gets_no_display(self):
+        c = self.config(mode="mirror")
+        self.assertNotIn("own_desktop", c)
+        self.assertEqual(c["mode"], "mirror")
+
+
 class TestSessionInstance(unittest.TestCase):
     """A nested Hyprland (test compositor running as a window, started with WAYLAND_DISPLAY) must never
     capture the remote display, even when it is newer than the operator's session."""
