@@ -14,13 +14,32 @@ const fn ioc(dir: u64, ty: u8, n: u8, size: usize) -> libc::c_ulong {
 const fn read_ioctl(n: u8, size: usize) -> libc::c_ulong {
     ioc(2, b'E', n, size)
 }
+/// The kernel's `struct input_id` (EVIOCGID, `uinput_setup.id`).
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct InputId {
+struct RawInputId {
     bustype: u16,
     vendor: u16,
     product: u16,
     version: u16,
+}
+/// What identifies one evdev node: its bus and ids (EVIOCGID), read once when the node is opened.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InputId {
+    pub bustype: u16,
+    pub vendor: u16,
+    pub product: u16,
+    pub version: u16,
+}
+impl InputId {
+    fn raw(&self) -> RawInputId {
+        RawInputId {
+            bustype: self.bustype,
+            vendor: self.vendor,
+            product: self.product,
+            version: self.version,
+        }
+    }
 }
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -42,7 +61,7 @@ struct InputEvent {
 }
 #[repr(C)]
 struct UinputSetup {
-    id: InputId,
+    id: RawInputId,
     name: [u8; 80],
     ff_effects_max: u32,
 }
@@ -89,7 +108,7 @@ fn name_of(fd: RawFd) -> io::Result<String> {
 /// Why a node that passed the name gates is still not a controller this bridge may own, from its ids (EVIOCGID) and
 /// its key and absolute-axis capabilities (EVIOCGBIT); None when it is one. Pure, so every exclusion is tested
 /// without hardware.
-fn refusal(id: InputId, keys: &[u16], abs: &[u16]) -> Option<&'static str> {
+fn refusal(id: &InputId, keys: &[u16], abs: &[u16]) -> Option<&'static str> {
     if [0x1c, 0x1e, 0x2c].iter().all(|code| keys.contains(code)) {
         return Some("typing keyboard capabilities: controller bridge must not claim keyboards");
     }
@@ -155,13 +174,19 @@ impl Device {
         }
         let keys = codes(&bitset(fd, EV_KEY as u8)?);
         let ac = codes(&bitset(fd, EV_ABS as u8)?);
-        let mut id = InputId::default();
+        let mut raw = RawInputId::default();
         ioctl_ptr(
             fd,
-            read_ioctl(0x02, std::mem::size_of::<InputId>()),
-            &mut id,
+            read_ioctl(0x02, std::mem::size_of::<RawInputId>()),
+            &mut raw,
         )?;
-        if let Some(why) = refusal(id, &keys, &ac) {
+        let id = InputId {
+            bustype: raw.bustype,
+            vendor: raw.vendor,
+            product: raw.product,
+            version: raw.version,
+        };
+        if let Some(why) = refusal(&id, &keys, &ac) {
             return Err(io::Error::other(why));
         }
         let mut axes = BTreeMap::new();
@@ -434,7 +459,7 @@ impl std::fmt::Display for EmitError {
 impl VirtualDevice {
     fn create(
         name: &str,
-        id: InputId,
+        id: RawInputId,
         keys: &[u16],
         abs: &BTreeMap<u16, AbsInfo>,
         rel: &[u16],
@@ -505,7 +530,7 @@ impl VirtualDevice {
                     .unwrap_or_default()
                     .to_string_lossy()
             ),
-            device.id,
+            device.id.raw(),
             &device.keys,
             &device.abs,
             &[],
@@ -517,9 +542,9 @@ impl VirtualDevice {
     pub fn pointer_named(name: &str) -> io::Result<Self> {
         Self::create(
             name,
-            InputId {
+            RawInputId {
                 bustype: 3,
-                ..InputId::default()
+                ..RawInputId::default()
             },
             &[0x110, 0x111],
             &BTreeMap::new(),
@@ -535,7 +560,7 @@ impl VirtualDevice {
     fn keyboard_named(name: &str) -> io::Result<Self> {
         Self::create(
             name,
-            InputId {
+            RawInputId {
                 bustype: 6,
                 vendor: 0,
                 product: 0,
@@ -588,7 +613,7 @@ impl VirtualDevice {
         }
         Self::create(
             name,
-            InputId {
+            RawInputId {
                 bustype: 6,
                 vendor,
                 product,
@@ -614,7 +639,7 @@ impl VirtualDevice {
         let keys = (0x130..=0x13e).collect::<Vec<_>>();
         Self::create(
             "mios-input-fixture-controller",
-            InputId {
+            RawInputId {
                 bustype: 3,
                 vendor: 0x1209,
                 product: 1,
@@ -639,9 +664,9 @@ impl VirtualDevice {
         }
         Self::create(
             "mios-input-fixture-keyboard",
-            InputId {
+            RawInputId {
                 bustype: 3,
-                ..InputId::default()
+                ..RawInputId::default()
             },
             &[0x130, 0x1c, 0x1e, 0x2c],
             &abs,
@@ -662,7 +687,7 @@ impl VirtualDevice {
         }
         Self::create(
             "mios-input-fixture-keyboard-joystick",
-            InputId {
+            RawInputId {
                 bustype: 3,
                 vendor: 0x04d9,
                 product: 0xa293,
@@ -1148,7 +1173,7 @@ pub fn fixture_pad(layout: &str) -> Result<(), String> {
     }
     let mut pad = VirtualDevice::create(
         &format!("mios-input-fixture-{layout}"),
-        InputId {
+        RawInputId {
             bustype: 3,
             vendor,
             product,
@@ -1251,7 +1276,7 @@ mod device_class_tests {
             [0xa7, 0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x13a, 0x13b, 0x13c, 0x13d, 0x13e],
             "KEY_RECORD (Share), A B X Y, LB RB, View Menu Guide, L3 R3: no BTN_C/Z, no digital triggers"
         );
-        assert_eq!(refusal(id(6, 0x045e, 0x0b12), &keys, &abs), None);
+        assert_eq!(refusal(&id(6, 0x045e, 0x0b12), &keys, &abs), None);
         // xone reports the Xbox labels as xpad does: X (left) = BTN_X = 0x133 = BTN_NORTH, Y (top) = BTN_Y =
         // 0x134 = BTN_WEST. The shipped xpad quirk (matched for xone by the USB id) swaps exactly those two; its
         // dpad_to_buttons sources are codes this pad never reports (its d-pad is the HAT), so they stay inert.
@@ -1291,19 +1316,19 @@ mod device_class_tests {
     #[test]
     fn keyboards_touchpads_sensors_and_the_obins_joystick_are_not_controllers() {
         let keyboard: Vec<u16> = (1..=0x58).collect();
-        assert!(refusal(id(3, 0x046d, 0xc31c), &keyboard, &[])
+        assert!(refusal(&id(3, 0x046d, 0xc31c), &keyboard, &[])
             .is_some_and(|w| w.contains("typing keyboard")));
         // DualSense's touchpad and motion-sensor nodes (hid-playstation): no BTN_SOUTH.
         let touchpad = [0x110, 0x145, 0x14a, 0x14d];
         assert!(refusal(
-            id(3, 0x054c, 0x0ce6),
+            &id(3, 0x054c, 0x0ce6),
             &touchpad,
             &[0, 1, 0x2f, 0x35, 0x36, 0x39]
         )
         .is_some_and(|w| w.contains("not a gamepad")));
-        assert!(refusal(id(3, 0x054c, 0x0ce6), &[], &[0, 1, 2, 3, 4, 5])
+        assert!(refusal(&id(3, 0x054c, 0x0ce6), &[], &[0, 1, 2, 3, 4, 5])
             .is_some_and(|w| w.contains("not a gamepad")));
-        assert!(refusal(id(3, 0x04d9, 0xa293), &[0x130], &[0, 1])
+        assert!(refusal(&id(3, 0x04d9, 0xa293), &[0x130], &[0, 1])
             .is_some_and(|w| w.contains("keyboard HID quirk")));
     }
 
@@ -1313,13 +1338,13 @@ mod device_class_tests {
             0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x138, 0x139, 0x13a, 0x13b, 0x13c, 0x13d,
             0x13e,
         ];
-        assert_eq!(refusal(id(3, 0x054c, 0x0ce6), &dualsense, &PAD_ABS), None);
+        assert_eq!(refusal(&id(3, 0x054c, 0x0ce6), &dualsense, &PAD_ABS), None);
         let xpad360 = [
             0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x13a, 0x13b, 0x13c, 0x13d, 0x13e,
         ];
-        assert_eq!(refusal(id(3, 0x045e, 0x028e), &xpad360, &PAD_ABS), None);
+        assert_eq!(refusal(&id(3, 0x045e, 0x028e), &xpad360, &PAD_ABS), None);
         assert_eq!(
-            refusal(id(6, 0x1209, 0x4d50), &crate::vpad::KEYS, &PAD_ABS),
+            refusal(&id(6, 0x1209, 0x4d50), &crate::vpad::KEYS, &PAD_ABS),
             None
         );
     }
@@ -1333,10 +1358,10 @@ mod device_class_tests {
         let steam = [
             0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x13a, 0x13b, 0x13c, 0x13d, 0x13e,
         ];
-        assert!(refusal(id(3, 0x28de, 0x11ff), &steam, &PAD_ABS)
+        assert!(refusal(&id(3, 0x28de, 0x11ff), &steam, &PAD_ABS)
             .is_some_and(|w| w.contains("Steam Input virtual gamepad")));
         // Valve's physical pads stay controllers: the Steam Deck's own hid-steam node is 28de:1205.
-        assert_eq!(refusal(id(3, 0x28de, 0x1205), &steam, &PAD_ABS), None);
+        assert_eq!(refusal(&id(3, 0x28de, 0x1205), &steam, &PAD_ABS), None);
     }
 
     #[test]
@@ -1349,13 +1374,13 @@ mod device_class_tests {
         express_keys.extend(0x130..=0x135);
         express_keys.extend([0x126, 0x127, 0x14b]);
         assert!(
-            refusal(id(3, 0x056a, 0x00f4), &express_keys, &[0, 1, 0x08, 0x28])
+            refusal(&id(3, 0x056a, 0x00f4), &express_keys, &[0, 1, 0x08, 0x28])
                 .is_some_and(|w| w.contains("tablet")),
             "Wacom pad node accepted as a controller"
         );
         // A pen or touch node never has BTN_SOUTH, but a digitizer bit alone is enough to refuse a node.
         assert!(
-            refusal(id(3, 0x056a, 0x00f4), &[0x130, 0x140, 0x14a], &[0, 1])
+            refusal(&id(3, 0x056a, 0x00f4), &[0x130, 0x140, 0x14a], &[0, 1])
                 .is_some_and(|w| w.contains("tablet"))
         );
     }
