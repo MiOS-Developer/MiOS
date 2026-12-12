@@ -11,7 +11,7 @@ import type { TomlTable, TomlValue } from "./toml.ts";
 import { isSecret, makeModel } from "./settings.ts";
 
 /** Bundle order: every module imports only from modules before it. */
-export const MODULES = ["facts.ts", "qr.ts", "links.ts", "desktops.ts", "view.ts", "styles.ts", "render.ts", "toml.ts", "settings.ts", "setpage.ts", "app.ts"];
+export const MODULES = ["facts.ts", "qr.ts", "links.ts", "desktops.ts", "view.ts", "styles.ts", "render.ts", "mesh.ts", "toml.ts", "settings.ts", "setpage.ts", "app.ts"];
 const SRC_DIR = "usr/lib/mios/ts/portal";
 const OUT = "usr/share/mios/portal/home.js";
 const HEADER =
