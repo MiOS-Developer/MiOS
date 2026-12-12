@@ -628,6 +628,7 @@ _mios_input MIOS_PATHS_BLADE_ENV MIOS_BLADE_ENV || { return 1 2>/dev/null || exi
 : "${MIOS_BLADE_RECONCILE_SESSION:=last-writer-wins}"
 : "${MIOS_BLADE_REQUIRES_HERMES_WORKER:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_K3S:=service-plane}"
+: "${MIOS_BLADE_REQUIRES_K3S_AGENT:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_LLAMA_RPC_SERVER:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOSD:=service-plane}"
 : "${MIOS_BLADE_REQUIRES_MIOS_ACCOUNT_SYNC:=service-plane}"
@@ -704,7 +705,7 @@ _mios_input MIOS_PATHS_BLADE_ENV MIOS_BLADE_ENV || { return 1 2>/dev/null || exi
 : "${MIOS_BLADE_ROLE_ALIASES_HA:=ha-node}"
 : "${MIOS_BLADE_ROLE_ALIASES_K3S:=k3s-master}"
 : "${MIOS_BLADE_SEAT_SIDE:=mios-agent-pipe,hermes-dashboard,mios-hermes-browser,mios-hermes-tail,mios-ttyd-bash,mios-ttyd-powershell,mios-gdm-remote}"
-: "${MIOS_BLADE_SOFT_OK:=hermes-worker,mios-hermes-browser,mios-ai-firstboot}"
+: "${MIOS_BLADE_SOFT_OK:=hermes-worker,mios-hermes-browser,mios-ai-firstboot,mios-hybrid,mios-k3s-worker}"
 : "${MIOS_BLADE_STORAGE_AT_REST:=dmcrypt}"
 : "${MIOS_BLADE_STORAGE_REPLICATION:=all}"
 : "${MIOS_BLADE_TYPE:=hybrid}"
@@ -1393,7 +1394,7 @@ _mios_input MIOS_IDENTITY_GROUPS MIOS_USER_GROUPS MIOS_DEFAULT_GROUPS || { retur
 : "${MIOS_IDENTITY_GROUPS:=wheel,libvirt,kvm,video,render,input,dialout,docker}"
 [ -n "${MIOS_DEFAULT_GROUPS+x}" ] || MIOS_DEFAULT_GROUPS="${MIOS_IDENTITY_GROUPS:-}"
 _mios_input MIOS_IDENTITY_HOSTNAME MIOS_HOSTNAME MIOS_DEFAULT_HOST || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_IDENTITY_HOSTNAME:=mios}"
+: "${MIOS_IDENTITY_HOSTNAME:=user}"
 [ -n "${MIOS_DEFAULT_HOST+x}" ] || MIOS_DEFAULT_HOST="${MIOS_IDENTITY_HOSTNAME:-}"
 _mios_input MIOS_LOCALE_KEYBOARD_LAYOUT MIOS_KEYBOARD MIOS_DEFAULT_KEYBOARD || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_LOCALE_KEYBOARD_LAYOUT:=us}"
@@ -1401,11 +1402,6 @@ _mios_input MIOS_LOCALE_KEYBOARD_LAYOUT MIOS_KEYBOARD MIOS_DEFAULT_KEYBOARD || {
 _mios_input MIOS_LOCALE_LANGUAGE MIOS_LOCALE MIOS_DEFAULT_LOCALE || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_LOCALE_LANGUAGE:=en_US.UTF-8}"
 [ -n "${MIOS_DEFAULT_LOCALE+x}" ] || MIOS_DEFAULT_LOCALE="${MIOS_LOCALE_LANGUAGE:-}"
-# credential -- NOT baked from the SSOT (env passthrough only); resolve at use: usr/libexec/mios/mios-credential
-_mios_input MIOS_IDENTITY_DEFAULT_PASSWORD MIOS_DEFAULT_PASSWORD || { return 1 2>/dev/null || exit 1; }
-: "${MIOS_IDENTITY_DEFAULT_PASSWORD:=}"
-# credential -- NOT baked from the SSOT (env passthrough only); resolve at use: usr/libexec/mios/mios-credential
-: "${MIOS_DEFAULT_PASSWORD:=}"
 _mios_input MIOS_IDENTITY_SHELL MIOS_USER_SHELL MIOS_DEFAULT_SHELL || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_IDENTITY_SHELL:=/bin/bash}"
 [ -n "${MIOS_DEFAULT_SHELL+x}" ] || MIOS_DEFAULT_SHELL="${MIOS_IDENTITY_SHELL:-}"
@@ -2914,6 +2910,7 @@ is *also* a local, self-hosted, agentic AI operating system.
 : "${MIOS_DRIFT_DENYLIST:=mios_ctxpack,mios_deliberate,mios_embed_backfill,mios_persona,mios_provider_translate,mios_smartroute,mios_worker_tools}"
 : "${MIOS_DRIFT_GENERATED_CEILINGS_BUILD_RATCHET_MAX_PHASE_SCRIPTS:=Phase scripts expanded during Phase 2 build features; ceiling raised to 79 to match verified phase scripts on disk (task_459, task_441, task_453)}"
 : "${MIOS_DRIFT_GENERATED_CEILINGS_BUILD_RECHUNK_MAX_LAYERS:=OCI layer ceiling for hhd-dev/rechunk; trades layer count against pull size and rebuild caching, so it is an operator-tunable budget rather than a shrink-only code-debt ratchet (task_3397)}"
+: "${MIOS_DRIFT_GENERATED_CEILINGS_CI_MAX_EXEMPT_SUITES:=Raised 6 -> 7 by operator ruling: tests/test-code-server-bake.py is exempt while the baked Hermes requires Python <3.14 and the CI image ships 3.15; it returns to the unit tier, and this ceiling to 6, once Hermes supports 3.15}"
 : "${MIOS_DRIFT_GENERATED_CEILINGS_LAWS_PROJECTION_REGISTRY_MAX_EXEMPT:=Exempts the three mios-gen build generators that write only build artifacts, never a tracked file: hyprland_build.rs (compositor RPM in --out), rpm_artifacts.rs (signed RPMs and manifest) and source_stage.rs (image-root source and Git seed)}"
 : "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_LIBEXEC_VERBS:=Re-baselined to 332: owner-ordered merge of 2026-12-04}"
 : "${MIOS_DRIFT_GENERATED_CEILINGS_LEGIBILITY_MAX_PS_LINES:=Re-baselined to 27878 following approved merges on main}"
@@ -3521,7 +3518,7 @@ _mios_input MIOS_SERVICES_HERMES_USER MIOS_HERMES_USER || { return 1 2>/dev/null
 : "${MIOS_IDENTITY_ADMIN_FULLNAME:=MiOS Administrator}"
 : "${MIOS_IDENTITY_ADMIN_USERNAME:=admin}"
 : "${MIOS_IDENTITY_EMAIL:=mios@localhost}"
-: "${MIOS_IDENTITY_FULLNAME:=MiOS Operator}"
+: "${MIOS_IDENTITY_FULLNAME:=User}"
 : "${MIOS_IDENTITY_IPA_DOMAIN:=mios.internal}"
 : "${MIOS_IDENTITY_IPA_ENABLED:=false}"
 : "${MIOS_IDENTITY_IPA_ENROLL_PRINCIPAL:=admin}"
@@ -5820,7 +5817,7 @@ _mios_input MIOS_ROUTING_PREFILTER_CONVERSATIONAL_BYPASS_MODE MIOS_PREFILTER_CON
 : "${MIOS_PREFLIGHT_REQUIRE_ADMIN:=true}"
 : "${MIOS_PREFLIGHT_REQUIRE_VIRT:=true}"
 : "${MIOS_PROFILES_CORE_FLOOR:=true}"
-: "${MIOS_PROFILES_CORE_PACKAGE_SECTIONS:=repos,base,containers,build-toolchain,self-build,utils,ai,critical}"
+: "${MIOS_PROFILES_CORE_PACKAGE_SECTIONS:=repos,base,containers,build-toolchain,self-build,tmux-desktop-build,utils,ai,critical}"
 : "${MIOS_PROFILES_CORE_PHASES:=system-files-overlay,materialize-build-ctx,repos,locale-theme,user,hostname,subuid-alloc,generate-quadlets,render-quadlets,render-ports,services,mios-dropin-fanout,tools,finalize,cleanup,ssot-lint,drift-checks,postcheck}"
 : "${MIOS_PROFILES_CORE_SUMMARY:=the smallest MiOS that is still MiOS: SSOT, miosd, agent-pipe, the datastore, the verbs}"
 : "${MIOS_PROFILES_CORE_TARGETS:=cloud}"
@@ -6351,6 +6348,7 @@ _mios_input MIOS_SERVICES_SEARXNG_USER MIOS_SEARXNG_USER || { return 1 2>/dev/nu
 [ -n "${MIOS_SEARXNG_USER+x}" ] || MIOS_SEARXNG_USER="${MIOS_SERVICES_SEARXNG_USER:-}"
 : "${MIOS_SEARXNG_VERSION:=latest}"
 : "${MIOS_SECURITY_ALLOWLIST_HOSTS:=localhost,127.0.0.1,::1,host.containers.internal,mios-llm-light,mios-open-webui,mios-hermes,mios-pgvector,mios-forge,mios-searxng,mios-crawl4ai,mios-code-server}"
+: "${MIOS_SECURITY_COMPOSEFS_MODE:=verity}"
 : "${MIOS_SECURITY_PROBE_VERIFY_TLS:=true}"
 : "${MIOS_SECURITY_PROVENANCE_TAINT:=true}"
 : "${MIOS_SECURITY_SIGSTORE_COSIGN_RELEASE_URL:=https://github.com/sigstore/cosign/releases/download}"
@@ -7372,7 +7370,7 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 [ -n "${MIOS_URLS_BOOTSTRAP_REPO+x}" ] || MIOS_URLS_BOOTSTRAP_REPO="${MIOS_BOOTSTRAP_REPO_URL:-}"
 : "${MIOS_URLS_NON_ADDRESSABLE:=adguard_dns,adguard_ui,agent_pipe,agent_share,arbiter,ceph_dashboard,mcp_gateway,cockpit_internal,crawl4ai,crawl4ai_internal,field_live_chat,firecrawl_internal,hermes,llm_heavy,llm_light,llm_distributed,login_db,login_db_api,login_db_vote,login_db_vote_peer,node,pgvector,pgvector_internal,chrome_cdp_worker,cockpit_link,cpu_node,daemon_agent,devpod_agent,igpu,win_llm_light,firecrawl,forge_ssh,guacamole_web,guacd,open_webui_app,open_webui_tailnet,headscale,hermes_dashboard,llm_igpu,rpc_igpu,k3s_api,mcp,model_router,opencode_gateway,oscontrol,otelcol_otlp,piper,portal_tailnet,pxe_hub_api,radosgw,rdp,rdp_gnome,redis,registry,registry_internal,windows_rdp,ssh_wsl,ssh,ssh_ca,tailnet_https,ttyd_bash,ttyd_powershell,whisper,open_terminal,sunshine_https,sunshine,sunshine_web,sunshine_video,sunshine_control,sunshine_audio,sunshine_rtsp,steam_stream_udp,steam_remote_play,steam_stream_tcp,vnc}"
 [ -n "${MIOS_USER+x}" ] || MIOS_USER="${MIOS_IDENTITY_USERNAME:-}"
-: "${MIOS_USER_FULLNAME:=MiOS Operator}"
+: "${MIOS_USER_FULLNAME:=User}"
 [ -n "${MIOS_USER_GROUPS+x}" ] || MIOS_USER_GROUPS="${MIOS_IDENTITY_GROUPS:-}"
 [ -n "${MIOS_USER_SHELL+x}" ] || MIOS_USER_SHELL="${MIOS_IDENTITY_SHELL:-}"
 : "${MIOS_USER_UNITS_MIOS_APPMENU_SERVICE_INSTALL_WANTEDBY:=mios-desktop.target}"
@@ -7433,6 +7431,8 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 # group + the uinput uaccess udev rule; the default `portal` backend on
 # GNOME/KDE needs neither. Off-switch: `systemctl --user disable --now
 # mios-computer-use-server` or set [computer_use].bind_address = "".'
+: "${MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_COMMENT_DEGRADE_OPEN:=# Degrade open: a profile without python3 (core) skips mios-computer-use-server.service, not 203/EXEC.}"
+: "${MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_CONDITIONFILEISEXECUTABLE:=/usr/lib/mios/agents/.venv/bin/python3}"
 : "${MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_CONDITIONUSER:=!@system}"
 [ -n "${MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_DESCRIPTION+x}" ] || MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_DESCRIPTION=''"'"'MiOS'"'"' computer-use server (dual MCP + A2A + executor for this desktop)'
 : "${MIOS_USER_UNITS_MIOS_COMPUTER_USE_SERVER_SERVICE_UNIT_DOCUMENTATION:=file:///usr/libexec/mios/mios-computer-use-server}"
@@ -7872,6 +7872,8 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 # at user-bus startup. After this, every dbus-activated service that
 # d-bus launches (including the portal frontends + backends) sees the
 # WSLg env.'
+: "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_COMMENT_DEGRADE_OPEN:=# Degrade open: a profile without dbus-update-activation-environment (core) skips mios-wsl-env-import.service, not 203/EXEC.}"
+: "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_CONDITIONFILEISEXECUTABLE:=/usr/bin/dbus-update-activation-environment}"
 : "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_CONDITIONPATHISDIRECTORY:=/mnt/wslg}"
 : "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_DEFAULTDEPENDENCIES:=no}"
 [ -n "${MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_DESCRIPTION+x}" ] || MIOS_USER_UNITS_MIOS_WSL_ENV_IMPORT_SERVICE_UNIT_DESCRIPTION=''"'"'MiOS'"'"': import WSLg env into systemd user-bus + dbus activation'
