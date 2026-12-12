@@ -1,0 +1,74 @@
+#!/bin/bash
+# AI-hint: Restarts the desktop shell (mios-shell.service, Quickshell) when its event loop hangs: the shell owns org.freedesktop.Notifications, so a GetServerInformation call that times out [desktop.shell_watchdog].failures times in a row means the HUD is frozen while the compositor still runs. Settings come from mios.toml.
+# AI-related: usr/share/mios/mios.toml [desktop.shell_watchdog], usr/lib/systemd/user/mios-shell-watchdog.service, usr/lib/systemd/user/mios-shell.service, usr/share/mios/quickshell/Config.qml
+# AI-functions: _get, _probe, _shell_pid, _owner_pid
+set -euo pipefail
+
+_here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_get() { "$_here/mios-toml-get" desktop.shell_watchdog "$1" 2>/dev/null || true; }
+
+ENABLED="${MIOS_SHELL_WATCHDOG_ENABLED:-$(_get enabled)}"
+INTERVAL="${MIOS_SHELL_WATCHDOG_INTERVAL_S:-$(_get interval_s)}"
+TIMEOUT="${MIOS_SHELL_WATCHDOG_TIMEOUT_S:-$(_get timeout_s)}"
+FAILURES="${MIOS_SHELL_WATCHDOG_FAILURES:-$(_get failures)}"
+UNIT="${MIOS_SHELL_WATCHDOG_UNIT:-$(_get unit)}"
+BUSCTL="${MIOS_SHELL_WATCHDOG_BUSCTL:-busctl}"
+SYSTEMCTL="${MIOS_SHELL_WATCHDOG_SYSTEMCTL:-systemctl}"
+ONCE="${MIOS_SHELL_WATCHDOG_ONCE:-0}"   # tests: run the loop for this many probes, then exit
+
+if [[ "$ENABLED" != true ]]; then
+    echo "mios-shell-watchdog: [desktop.shell_watchdog] enabled is not true; nothing to watch"
+    exit 0
+fi
+for v in INTERVAL TIMEOUT FAILURES; do
+    if ! [[ "${!v}" =~ ^[1-9][0-9]*$ ]]; then
+        echo "mios-shell-watchdog: [desktop.shell_watchdog] ${v,,} must be a positive whole number" >&2
+        exit 2
+    fi
+done
+[[ -n "$UNIT" ]] || { echo "mios-shell-watchdog: [desktop.shell_watchdog].unit is empty" >&2; exit 2; }
+
+_shell_pid() { "$SYSTEMCTL" --user show -p MainPID --value "$UNIT" 2>/dev/null || echo 0; }
+_owner_pid() {
+    "$BUSCTL" --user --timeout="${TIMEOUT}" call org.freedesktop.DBus /org/freedesktop/DBus \
+        org.freedesktop.DBus GetConnectionUnixProcessID s org.freedesktop.Notifications 2>/dev/null |
+        awk '{print $2}'
+}
+# 0: answered; 1: the shell owns the name and did not answer in time; 2: nothing to judge (no shell, or
+# the name belongs to another notification daemon, which is not ours to restart).
+_probe() {
+    local pid owner
+    pid="$(_shell_pid)"
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 2
+    owner="$(_owner_pid)"
+    [[ "$owner" == "$pid" ]] || return 2
+    if "$BUSCTL" --user --timeout="${TIMEOUT}" call org.freedesktop.Notifications /org/freedesktop/Notifications \
+        org.freedesktop.Notifications GetServerInformation >/dev/null 2>&1; then
+        return 0
+    fi
+    return 1
+}
+
+misses=0
+probes=0
+while :; do
+    rc=0
+    _probe || rc=$?
+    case "$rc" in
+        0|2) misses=0 ;;
+        1)
+            misses=$((misses + 1))
+            echo "mios-shell-watchdog: the shell did not answer within ${TIMEOUT} s (${misses}/${FAILURES})"
+            if (( misses >= FAILURES )); then
+                echo "mios-shell-watchdog: the shell is hung; restarting ${UNIT}"
+                "$SYSTEMCTL" --user restart "$UNIT" || echo "mios-shell-watchdog: restart of ${UNIT} failed" >&2
+                misses=0
+            fi
+            ;;
+    esac
+    probes=$((probes + 1))
+    if [[ "$ONCE" =~ ^[1-9][0-9]*$ ]] && (( probes >= ONCE )); then
+        exit 0
+    fi
+    sleep "$INTERVAL"
+done

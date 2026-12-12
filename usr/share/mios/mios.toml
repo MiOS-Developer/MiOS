@@ -12440,6 +12440,18 @@ environment_program = "env"
 terminal_command = ["alacritty", "--title", "{name}", "-e"]
 application_dirs = ["$XDG_DATA_HOME/applications", "~/.local/share/flatpak/exports/share/applications", "/var/lib/flatpak/exports/share/applications", "/usr/local/share/applications", "/usr/share/applications"]
 
+# The desktop shell (Quickshell) can hang with the compositor still running: the HUD stops answering, the mouse still
+# moves (b550, Dec 12 19:03-19:06Z, after fast drawer toggles under load: every thread parked, nothing logged). The
+# shell owns org.freedesktop.Notifications, so mios-shell-watchdog.service asks it GetServerInformation every
+# interval_s; after `failures` answers missing timeout_s in a row it restarts `unit` (open apps stay open:
+# KillMode=process). It judges only a shell that owns the name, never another notification daemon.
+[desktop.shell_watchdog]
+enabled = true
+interval_s = 20
+timeout_s = 5
+failures = 3
+unit = "mios-shell.service"
+
 # After a logout or a restart, what was open opens again where it was, without asking: on its workspace, floating
 # or tiled, at its size (`miosd resume serve`, mios-session-resume.service; usr/share/doc/mios/desktop-resume.md).
 # Each app opens once, the way it was started: its desktop entry, its Flatpak or its command line. Apps that
@@ -25717,7 +25729,7 @@ bevel_alpha = 1.0
 # runs only when it is listed here too (tests/test-desktop-session-features.py). Each unit's own conditions still gate it.
 [user_units."mios-desktop.target".Unit]
 Description = "MiOS graphical user session"
-Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-portal-home.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-session-resume.service mios-framerate.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service hypridle.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-vnc-live.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service mios-shell-settings.path"
+Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-shell-watchdog.service mios-portal-home.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-session-resume.service mios-framerate.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service hypridle.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-vnc-live.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service mios-shell-settings.path"
 Requires = "graphical-session.target"
 After = "graphical-session.target"
 BindsTo = "graphical-session.target"
@@ -25813,6 +25825,19 @@ KillMode = "process"
 Restart = "on-failure"
 RestartSec = 2
 [user_units."mios-shell.service".Install]
+WantedBy = "mios-desktop.target"
+
+# Restarts the shell when it hangs ([desktop.shell_watchdog]; usr/libexec/mios/mios-shell-watchdog).
+[user_units."mios-shell-watchdog.service".Unit]
+Description = "MiOS desktop shell watchdog (restart a hung Quickshell)"
+PartOf = "mios-desktop.target"
+Requisite = "graphical-session.target"
+[user_units."mios-shell-watchdog.service".Service]
+Type = "exec"
+ExecStart = "/usr/libexec/mios/mios-shell-watchdog"
+Restart = "on-failure"
+RestartSec = 10
+[user_units."mios-shell-watchdog.service".Install]
 WantedBy = "mios-desktop.target"
 
 # The panel reads its settings from a file that the login writes. These two rewrite it when a mios.toml layer changes.
