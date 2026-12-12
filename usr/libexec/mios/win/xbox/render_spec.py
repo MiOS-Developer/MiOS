@@ -161,6 +161,8 @@ REQUIRED = {
     "portal_home.pack_dir": str, "portal_home.config_path": str, "portal_home.register_script": str,
     "portal_home.launcher_source": str, "portal_home.csc": str, "portal_home.tile_color_ref": str,
     "portal_home.kiosk": bool, "portal_home.companions": list, "portal_home.xbox_autostart_off": bool,
+    "portal_home.palette_family": str, "portal_home.palette_stock_packages": list,
+    "portal_home.palette_powertoys_module": str, "portal_home.palette_hotkey": dict,
     # the pinned release publisher certificate: imported into LocalMachine\Root only when true
     "release_signing.trust_root": bool,
 }
@@ -1505,6 +1507,17 @@ def _check_portal_home(x: dict, resolved: dict, tree_root: str = _TREE) -> dict:
                 or not AUMID_RE.fullmatch(c["aumid"]) or not isinstance(c.get("args", ""), str):
             raise SpecError(_full(f"portal_home.companions[{i}]"), "must be { aumid = \"<family>!<app id>\", args = \"...\" }")
         companions.append({"aumid": c["aumid"], "args": c.get("args", "")})
+    pal = {"family": ph["palette_family"], "stock_packages": list(ph["palette_stock_packages"]),
+           "powertoys_module": ph["palette_powertoys_module"], "hotkey": dict(ph["palette_hotkey"])}
+    if not re.fullmatch(r"[A-Za-z0-9.\-]{3,50}_[a-z0-9]{13}", pal["family"]):
+        raise SpecError(_full("portal_home.palette_family"), "must be a package family name (<name>_<publisher id>)")
+    for i, n in enumerate(pal["stock_packages"]):
+        if not isinstance(n, str) or not PACKAGE_NAME_RE.fullmatch(n) or pal["family"].lower().startswith(n.lower() + "_"):
+            raise SpecError(_full(f"portal_home.palette_stock_packages[{i}]"), "must be a package name, never the MiOS palette's own")
+    hk = pal["hotkey"]
+    if set(hk) != {"win", "ctrl", "alt", "shift", "code"} or not all(isinstance(hk[k], bool) for k in ("win", "ctrl", "alt", "shift")) \
+            or not isinstance(hk["code"], int) or isinstance(hk["code"], bool) or not 1 <= hk["code"] <= 254:
+        raise SpecError(_full("portal_home.palette_hotkey"), "must be { win, ctrl, alt, shift = bool, code = virtual-key 1..254 }")
     aumid = portal_home_aumid(ph)
     if home.split("!", 1)[0].lower() == fam.lower() and home != aumid:
         raise SpecError(_full("xbox.home_app"), f"names the portal home family but is not its AUMID {aumid} "
@@ -1517,7 +1530,8 @@ def _check_portal_home(x: dict, resolved: dict, tree_root: str = _TREE) -> dict:
                config_path=ph["config_path"], register_script=ph["register_script"],
                launcher_source=ph["launcher_source"], csc=ph["csc"], tile_color=color.upper(),
                is_home=(home == aumid), start_on_startup=bool(x["xbox"]["start_on_startup"]),
-               kiosk=bool(ph["kiosk"]), companions=companions, xbox_autostart_off=bool(ph["xbox_autostart_off"]))
+               kiosk=bool(ph["kiosk"]), companions=companions, xbox_autostart_off=bool(ph["xbox_autostart_off"]),
+               palette=pal)
     return rec
 
 
@@ -1555,7 +1569,10 @@ def portal_home_config(rec: dict, pack_manifest: dict, portal_dir: str | None = 
                set_home=bool(rec.get("is_home")),
                start_on_startup=bool(rec.get("is_home") and rec.get("start_on_startup")),
                # the Xbox app's own sign-in autostart (HKCU Run) covers the Portal home: removed while the Portal is home
-               xbox_autostart_off=bool(rec.get("is_home") and rec.get("xbox_autostart_off")))
+               xbox_autostart_off=bool(rec.get("is_home") and rec.get("xbox_autostart_off")),
+               # the MiOS palette as the only palette (with the Portal home set): stock packages out, PowerToys'
+               # palette module off, the MiOS palette's activation key written
+               palette=(dict(rec["palette"]) if rec.get("is_home") and rec.get("palette") else None))
     if language:
         cfg["language"] = language   # the package's Resource Language (the image's UI language)
     return cfg

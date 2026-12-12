@@ -17588,6 +17588,13 @@ companions             = [
   { aumid = "Microsoft.CommandPalette.Dev_8wekyb3d8bbwe!App", args = "--mios-primary" },   # the MiOS command palette
 ]
 xbox_autostart_off     = true                       # remove the Xbox app's HKCU Run autostart while the Portal is home
+# The MiOS command palette is the only palette (Kabu 2026-12-12): with the Portal home set, the register script removes
+# the stock Command Palette packages for the user, turns PowerToys' own palette module off (its settings.json
+# enabled.<module>), and writes the MiOS palette's activation key into its LocalState settings.json.
+palette_family         = "Microsoft.CommandPalette.Dev_8wekyb3d8bbwe"   # the MiOS palette's package family
+palette_stock_packages = ["Microsoft.CommandPalette"]   # package Names removed (never the MiOS palette's own family)
+palette_powertoys_module = "CmdPal"                   # PowerToys settings.json enabled.<module> set false
+palette_hotkey         = { win = true, ctrl = false, alt = false, shift = false, code = 32 }   # Win+Space (VK_SPACE)
 
 # The MiOS-Xbox release publisher: usr/share/mios/windows/build/MiOS-Xbox-Release-Signing.cer, a public, self-signed,
 # code-signing-only leaf (pinned by SHA-256 and thumbprint in answer.py; no private key ships). trust_root = true
