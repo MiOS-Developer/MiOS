@@ -35,10 +35,11 @@ class ReleasePublisherTests(unittest.TestCase):
             inputs = fixtures["fake_inputs"](root, doc)
             return answer.render_setup_script(doc, inputs, str(ROOT))
 
-    def test_vendor_default_is_off(self):
+    def test_vendor_default_is_on(self):
+        # operator decision 2026-12-12: MiOS-Xbox images trust the MiOS-Xbox release publisher
         fixtures = runpy.run_path(str(ROOT / "tests/test-mios-xbox-build.py"))
         _, doc = fixtures["Fixture"].get()
-        self.assertIs(doc["spec"]["release_signing"]["trust_root"], False)
+        self.assertIs(doc["spec"]["release_signing"]["trust_root"], True)
 
     def test_trust_root_false_renders_no_step_and_installers_stand_alone(self):
         script = self._setup(False)

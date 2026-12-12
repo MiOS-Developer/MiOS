@@ -17245,9 +17245,10 @@ tile_color_ref         = "colors.accent"            # logo tile background when 
 # code-signing-only leaf (pinned by SHA-256 and thumbprint in answer.py; no private key ships). trust_root = true
 # renders a SYSTEM step right after environment_probe that imports it into LocalMachine\Root, so packages signed
 # with it install. false = no such step, the certificate is not read, and no installer depends on it. A self-signed
-# leaf in the machine Root store is trusted for everything that store grants: Kabu decides; false until then.
+# leaf in the machine Root store is trusted for what its own EKU allows (this one: Code Signing only). Kabu chose
+# true (2026-12-12): MiOS-Xbox images trust the MiOS-Xbox release publisher.
 [windows.xbox.release_signing]
-trust_root = false
+trust_root = true
 
 # Non-feature-id items found by the research: registry / policy / DISM / app-level switches that complement
 # MiOS (gaming VM + passthrough + Looking Glass, remote/mobile access, glass desktop, Linux host). in_spec names
