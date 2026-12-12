@@ -1,18 +1,18 @@
-// AI-hint: Input teleport wire format v1 (std only, no unsafe, no dependencies): byte layout and strict canonical encode/decode of the pad descriptor, full-state frame and lease-control messages that mios-inputd, the per-user input relays and the Portal bridge exchange; the decoder never panics and allocates only within the stated limits.
+// AI-hint: Input teleport wire format v1 (std only, no unsafe, no dependencies): byte layout and strict canonical encode/decode of the pad descriptor, full-state frame, force-feedback and lease-control messages that mios-inputd, the per-user input relays and the Portal bridge exchange; the decoder never panics and allocates only within the stated limits.
 // AI-related: tools/native/mios-input-wire/Cargo.toml, tools/native/mios-inputd/src/linux.rs, tools/native/Cargo.toml
 //! # mios-input-wire: the MiOS input teleport wire format, version 1
 //!
 //! Teleport lets a controller held at one MiOS machine drive a session on another. The origin's
 //! mios-inputd keeps capturing and normalizing the pad and hands its full state to the per-user
 //! input relay over a local socket; the relays carry these messages between machines; the target's
-//! relay recreates the pad and the target's mios-inputd routes it by lease.
+//! relay recreates the pad and the target's mios-inputd routes it by lease. Rumble flows back.
 //! This crate is the one definition of the bytes they exchange. It does no I/O and opens nothing.
 //!
 //! ## Transport
 //!
 //! - **Control stream** (reliable, ordered, one per lease): [`Control`] messages. The
-//!   [`Descriptor`] is sent once per lease, before any frame; lease control and hotplug
-//!   follow.
+//!   [`Descriptor`] is sent once per lease, before any frame; force feedback flows in both
+//!   directions; lease control and hotplug follow.
 //! - **Datagrams**: [`Frame`]s. Each one is the complete pad state, so a lost or reordered
 //!   datagram never leaves a key stuck: a receiver keeps the newest `seq` of the current
 //!   `generation` and drops the rest. Every frame fits in [`MAX_FRAME_LEN`] (1200) bytes.
@@ -47,6 +47,12 @@
 //! |--------|------------------|----------|------------|
 //! | `0x01` | Descriptor       | control  | 17..=3152 |
 //! | `0x02` | Frame            | datagram | 39..=391 |
+//! | `0x10` | FfUpload         | control  | 18, 24 or 32 |
+//! | `0x11` | FfErase          | control  | 2 |
+//! | `0x12` | FfPlay           | control  | 6 |
+//! | `0x13` | FfStop           | control  | 2 |
+//! | `0x14` | FfGain           | control  | 2 |
+//! | `0x15` | FfUploadResult   | control  | 6 |
 //! | `0x20` | LeaseOpen        | control  | 31..=218 |
 //! | `0x21` | LeaseRenew       | control  | 20 |
 //! | `0x22` | LeaseClose       | control  | 21..=149 |
@@ -101,6 +107,42 @@
 //!
 //! The largest frame (0x300 keys, 0x40 axes) is 7 + 39 + 96 + 256 = 398 bytes.
 //!
+//! ## Force feedback (kinds `0x10`..=`0x15`, control stream, both directions)
+//!
+//! Field meanings are those of `struct ff_effect` in `linux/input.h`, in its field order, so a
+//! uinput service maps them 1:1 (`UI_BEGIN_FF_UPLOAD` / `UI_END_FF_UPLOAD`, `EV_FF` writes).
+//! Effect ids are 0..FF_MAX_EFFECTS (0x60); -1 asks the receiver to allocate, as `EVIOCSFF` does.
+//!
+//! FfUpload body:
+//!
+//! | size | field            | rule |
+//! |------|------------------|------|
+//! | 2    | effect_type      | `u16` `ff_effect.type`: FF_RUMBLE 0x50, FF_PERIODIC 0x51, FF_CONSTANT 0x52; others [`Error::UnsupportedEffect`] |
+//! | 2    | effect_id        | `i16` `ff_effect.id`: -1 (allocate) or 0..=0x5f |
+//! | 2    | direction        | `u16` `ff_effect.direction` (0x0000 down, 0x4000 left, 0x8000 up, 0xc000 right) |
+//! | 2    | trigger_button   | `u16` `ff_trigger.button` |
+//! | 2    | trigger_interval | `u16` `ff_trigger.interval` (ms) |
+//! | 2    | replay_length_ms | `u16` `ff_replay.length` (ms) |
+//! | 2    | replay_delay_ms  | `u16` `ff_replay.delay` (ms) |
+//! | 4, 10 or 18 | effect    | by effect_type, below |
+//!
+//! | effect_type | fields |
+//! |-------------|--------|
+//! | FF_RUMBLE   | strong `u16` (`strong_magnitude`), weak `u16` (`weak_magnitude`) |
+//! | FF_CONSTANT | level `i16`, envelope |
+//! | FF_PERIODIC | waveform `u16` (FF_SQUARE 0x58, FF_TRIANGLE 0x59, FF_SINE 0x5a, FF_SAW_UP 0x5b, FF_SAW_DOWN 0x5c; FF_CUSTOM 0x5d and others [`Error::Unsupported`]), period `u16` (ms), magnitude `i16`, offset `i16`, phase `u16`, envelope |
+//!
+//! envelope (`struct ff_envelope`): attack_length `u16` (ms), attack_level `u16`, fade_length
+//! `u16` (ms), fade_level `u16`.
+//!
+//! | kind   | body |
+//! |--------|------|
+//! | FfErase `0x11`        | effect_id `i16` (0..=0x5f) |
+//! | FfPlay `0x12`         | effect_id `i16` (0..=0x5f), count `i32` (at least 1; the `EV_FF` value) |
+//! | FfStop `0x13`         | effect_id `i16` (0..=0x5f) (the `EV_FF` value 0) |
+//! | FfGain `0x14`         | gain `u16` (the `FF_GAIN` value, 0..=0xffff) |
+//! | FfUploadResult `0x15` | effect_id `i16`, errno `i32`: errno 0 = stored, effect_id 0..=0x5f is the slot; errno > 0 = refused (EINVAL 22, ENOSPC 28, ...), effect_id is the request's (may be -1); negative errno refused |
+//!
 //! ## Lease control (kinds `0x20`..=`0x23`, control stream)
 //!
 //! | kind   | body |
@@ -133,13 +175,44 @@ pub mod evdev {
     pub const BUS_USB: u16 = 0x03;
     /// `input_id.bustype` of a Bluetooth device.
     pub const BUS_BLUETOOTH: u16 = 0x05;
+    /// Rumble effect (`ff_rumble_effect`); carried.
+    pub const FF_RUMBLE: u16 = 0x50;
+    /// Periodic effect (`ff_periodic_effect`); carried, except the FF_CUSTOM waveform.
+    pub const FF_PERIODIC: u16 = 0x51;
+    /// Constant-force effect (`ff_constant_effect`); carried.
+    pub const FF_CONSTANT: u16 = 0x52;
+    /// Spring condition effect; refused.
+    pub const FF_SPRING: u16 = 0x53;
+    /// Friction condition effect; refused.
+    pub const FF_FRICTION: u16 = 0x54;
+    /// Damper condition effect; refused.
+    pub const FF_DAMPER: u16 = 0x55;
+    /// Inertia condition effect; refused.
+    pub const FF_INERTIA: u16 = 0x56;
+    /// Ramp effect; refused.
+    pub const FF_RAMP: u16 = 0x57;
+    /// Square periodic waveform.
+    pub const FF_SQUARE: u16 = 0x58;
+    /// Triangle periodic waveform.
+    pub const FF_TRIANGLE: u16 = 0x59;
+    /// Sine periodic waveform.
+    pub const FF_SINE: u16 = 0x5a;
+    /// Rising sawtooth periodic waveform.
+    pub const FF_SAW_UP: u16 = 0x5b;
+    /// Falling sawtooth periodic waveform.
+    pub const FF_SAW_DOWN: u16 = 0x5c;
+    /// Custom periodic waveform; refused (its samples are a user-space pointer).
+    pub const FF_CUSTOM: u16 = 0x5d;
     /// The device gain pseudo-effect (`EV_FF` code); its value is the gain.
     pub const FF_GAIN: u16 = 0x60;
     /// The most effects a device may hold (equal to FF_GAIN: a larger id would collide with it).
     pub const FF_MAX_EFFECTS: u16 = FF_GAIN;
 }
 
-use evdev::{ABS_CNT, ABS_MAX, FF_MAX_EFFECTS, KEY_CNT, KEY_MAX};
+use evdev::{
+    ABS_CNT, ABS_MAX, FF_CONSTANT, FF_CUSTOM, FF_MAX_EFFECTS, FF_PERIODIC, FF_RUMBLE, FF_SAW_DOWN,
+    FF_SAW_UP, FF_SINE, FF_SQUARE, FF_TRIANGLE, KEY_CNT, KEY_MAX,
+};
 
 /// The three magic bytes every message starts with.
 pub const MAGIC: [u8; 3] = *b"MIW";
@@ -183,6 +256,12 @@ const DESCRIPTOR_MAX_BODY: usize = (1 + MAX_CONTROLLER_ID_LEN)
 /// Frame body before the bitmap: lease_id, generation, seq, origin_mono_ns, nkeys, naxes.
 const FRAME_FIXED_BODY: usize = LEASE_ID_LEN + 4 + 8 + 8 + 2 + 1;
 const FRAME_MAX_BODY: usize = frame_len(MAX_KEYS, MAX_AXES) - HEADER_LEN;
+/// FfUpload body before the effect parameters: type, id, direction, trigger (2), replay (2).
+const FF_UPLOAD_FIXED: usize = 7 * 2;
+const FF_ENVELOPE_LEN: usize = 4 * 2;
+const FF_RUMBLE_PARAMS: usize = 2 * 2;
+const FF_CONSTANT_PARAMS: usize = 2 + FF_ENVELOPE_LEN;
+const FF_PERIODIC_PARAMS: usize = 5 * 2 + FF_ENVELOPE_LEN;
 
 // The largest valid descriptor's frames fit a datagram; a limit change that broke this would not compile.
 const _: () = assert!(frame_len(MAX_KEYS, MAX_AXES) <= MAX_FRAME_LEN);
@@ -248,6 +327,11 @@ pub enum Error {
         /// What is not carried.
         what: &'static str,
     },
+    /// A force-feedback effect type other than FF_RUMBLE, FF_PERIODIC and FF_CONSTANT.
+    UnsupportedEffect {
+        /// The `ff_effect.type` received.
+        effect_type: u16,
+    },
 }
 
 impl fmt::Display for Error {
@@ -255,28 +339,23 @@ impl fmt::Display for Error {
         match self {
             Error::Truncated => write!(f, "input wire: the message is truncated"),
             Error::Trailing => write!(f, "input wire: bytes follow the end of the message"),
-            Error::BadMagic => write!(
-                f,
-                "input wire: not a MiOS input wire message (magic is not \"MIW\")"
-            ),
+            Error::BadMagic => write!(f, "input wire: not a MiOS input wire message (magic is not \"MIW\")"),
             Error::BadVersion { got } => {
-                write!(
-                    f,
-                    "input wire: version {got} is not supported (this build speaks {VERSION})"
-                )
+                write!(f, "input wire: version {got} is not supported (this build speaks {VERSION})")
             }
             Error::BadKind { got } => write!(f, "input wire: unknown message kind 0x{got:02x}"),
             Error::LimitExceeded { what } => write!(f, "input wire: {what} exceeds its limit"),
             Error::NotSorted { what } => {
-                write!(
-                    f,
-                    "input wire: {what} are not strictly ascending (sorted, no duplicates)"
-                )
+                write!(f, "input wire: {what} are not strictly ascending (sorted, no duplicates)")
             }
             Error::Mismatch { what } => write!(f, "input wire: {what} disagree"),
             Error::BadUtf8 { what } => write!(f, "input wire: {what} is not UTF-8"),
             Error::Invalid { what } => write!(f, "input wire: invalid {what}"),
             Error::Unsupported { what } => write!(f, "input wire: {what} is not carried"),
+            Error::UnsupportedEffect { effect_type } => write!(
+                f,
+                "input wire: force-feedback effect type 0x{effect_type:04x} is not carried (only FF_RUMBLE, FF_PERIODIC, FF_CONSTANT)"
+            ),
         }
     }
 }
@@ -290,6 +369,18 @@ pub enum Kind {
     Descriptor,
     /// `0x02`, [`Frame`].
     Frame,
+    /// `0x10`, [`Control::FfUpload`].
+    FfUpload,
+    /// `0x11`, [`Control::FfErase`].
+    FfErase,
+    /// `0x12`, [`Control::FfPlay`].
+    FfPlay,
+    /// `0x13`, [`Control::FfStop`].
+    FfStop,
+    /// `0x14`, [`Control::FfGain`].
+    FfGain,
+    /// `0x15`, [`Control::FfUploadResult`].
+    FfUploadResult,
     /// `0x20`, [`Control::LeaseOpen`].
     LeaseOpen,
     /// `0x21`, [`Control::LeaseRenew`].
@@ -302,9 +393,15 @@ pub enum Kind {
 
 impl Kind {
     /// Every kind, in code order.
-    pub const ALL: [Kind; 6] = [
+    pub const ALL: [Kind; 12] = [
         Kind::Descriptor,
         Kind::Frame,
+        Kind::FfUpload,
+        Kind::FfErase,
+        Kind::FfPlay,
+        Kind::FfStop,
+        Kind::FfGain,
+        Kind::FfUploadResult,
         Kind::LeaseOpen,
         Kind::LeaseRenew,
         Kind::LeaseClose,
@@ -316,6 +413,12 @@ impl Kind {
         match self {
             Kind::Descriptor => 0x01,
             Kind::Frame => 0x02,
+            Kind::FfUpload => 0x10,
+            Kind::FfErase => 0x11,
+            Kind::FfPlay => 0x12,
+            Kind::FfStop => 0x13,
+            Kind::FfGain => 0x14,
+            Kind::FfUploadResult => 0x15,
             Kind::LeaseOpen => 0x20,
             Kind::LeaseRenew => 0x21,
             Kind::LeaseClose => 0x22,
@@ -333,6 +436,9 @@ impl Kind {
         match self {
             Kind::Descriptor => DESCRIPTOR_MAX_BODY,
             Kind::Frame => FRAME_MAX_BODY,
+            Kind::FfUpload => FF_UPLOAD_FIXED + FF_PERIODIC_PARAMS,
+            Kind::FfErase | Kind::FfStop | Kind::FfGain => 2,
+            Kind::FfPlay | Kind::FfUploadResult => 2 + 4,
             Kind::LeaseOpen => {
                 LEASE_ID_LEN + 4 + (1 + MAX_CONTROLLER_ID_LEN) + (1 + MAX_LANDING_LEN) + 4
             }
@@ -431,6 +537,18 @@ fn check_text(s: &str, rule: &TextRule) -> Result<(), Error> {
     Ok(())
 }
 
+/// Checks a force-feedback effect id: 0..FF_MAX_EFFECTS, or -1 where allocation may be asked.
+fn check_effect_id(id: i16, allow_allocate: bool) -> Result<(), Error> {
+    let slot = u16::try_from(id).is_ok_and(|slot| slot < FF_MAX_EFFECTS);
+    if slot || (allow_allocate && id == -1) {
+        Ok(())
+    } else {
+        Err(Error::Invalid {
+            what: "effect_id (0..=0x5f, or -1 where the receiver allocates)",
+        })
+    }
+}
+
 /// Little-endian reader over one message body; every read is bounds-checked.
 struct Reader<'a> {
     rest: &'a [u8],
@@ -459,6 +577,10 @@ impl<'a> Reader<'a> {
 
     fn u16(&mut self) -> Result<u16, Error> {
         Ok(u16::from_le_bytes(self.array()?))
+    }
+
+    fn i16(&mut self) -> Result<i16, Error> {
+        Ok(i16::from_le_bytes(self.array()?))
     }
 
     fn u32(&mut self) -> Result<u32, Error> {
@@ -531,6 +653,10 @@ impl Writer {
     }
 
     fn u16(&mut self, v: u16) {
+        self.bytes(&v.to_le_bytes());
+    }
+
+    fn i16(&mut self, v: i16) {
         self.bytes(&v.to_le_bytes());
     }
 
@@ -995,6 +1121,240 @@ impl Frame {
     }
 }
 
+/// `struct ff_envelope`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Envelope {
+    /// Duration of the attack, ms.
+    pub attack_length: u16,
+    /// Level at the start of the attack.
+    pub attack_level: u16,
+    /// Duration of the fade, ms.
+    pub fade_length: u16,
+    /// Level at the end of the fade.
+    pub fade_level: u16,
+}
+
+impl Envelope {
+    fn write(&self, w: &mut Writer) {
+        w.u16(self.attack_length);
+        w.u16(self.attack_level);
+        w.u16(self.fade_length);
+        w.u16(self.fade_level);
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Envelope, Error> {
+        Ok(Envelope {
+            attack_length: r.u16()?,
+            attack_level: r.u16()?,
+            fade_length: r.u16()?,
+            fade_level: r.u16()?,
+        })
+    }
+}
+
+/// A periodic waveform (`ff_periodic_effect.waveform`); FF_CUSTOM is not carried.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Waveform {
+    /// FF_SQUARE.
+    Square,
+    /// FF_TRIANGLE.
+    Triangle,
+    /// FF_SINE.
+    Sine,
+    /// FF_SAW_UP.
+    SawUp,
+    /// FF_SAW_DOWN.
+    SawDown,
+}
+
+impl Waveform {
+    /// The Linux waveform code.
+    pub const fn code(self) -> u16 {
+        match self {
+            Waveform::Square => FF_SQUARE,
+            Waveform::Triangle => FF_TRIANGLE,
+            Waveform::Sine => FF_SINE,
+            Waveform::SawUp => FF_SAW_UP,
+            Waveform::SawDown => FF_SAW_DOWN,
+        }
+    }
+
+    /// The waveform a Linux code names; FF_CUSTOM and non-waveform codes are refused.
+    pub fn from_code(code: u16) -> Result<Waveform, Error> {
+        match code {
+            FF_SQUARE => Ok(Waveform::Square),
+            FF_TRIANGLE => Ok(Waveform::Triangle),
+            FF_SINE => Ok(Waveform::Sine),
+            FF_SAW_UP => Ok(Waveform::SawUp),
+            FF_SAW_DOWN => Ok(Waveform::SawDown),
+            FF_CUSTOM => Err(Error::Unsupported {
+                what: "FF_CUSTOM periodic waveform (its samples are a user-space pointer)",
+            }),
+            _ => Err(Error::Unsupported {
+                what: "periodic waveform (FF_SQUARE..=FF_SAW_DOWN)",
+            }),
+        }
+    }
+}
+
+/// The effect-specific half of an upload (the `ff_effect.u` union members this format carries).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Effect {
+    /// FF_RUMBLE, `struct ff_rumble_effect`.
+    Rumble {
+        /// `strong_magnitude`: the heavy (low-frequency) motor.
+        strong: u16,
+        /// `weak_magnitude`: the light (high-frequency) motor.
+        weak: u16,
+    },
+    /// FF_CONSTANT, `struct ff_constant_effect`.
+    Constant {
+        /// `level`: strength, signed.
+        level: i16,
+        /// `envelope`.
+        envelope: Envelope,
+    },
+    /// FF_PERIODIC, `struct ff_periodic_effect` without the custom waveform data.
+    Periodic {
+        /// `waveform`.
+        waveform: Waveform,
+        /// `period`, ms.
+        period: u16,
+        /// `magnitude`: peak value.
+        magnitude: i16,
+        /// `offset`: mean value.
+        offset: i16,
+        /// `phase`: horizontal shift.
+        phase: u16,
+        /// `envelope`.
+        envelope: Envelope,
+    },
+}
+
+impl Effect {
+    /// The `ff_effect.type` code.
+    pub const fn linux_type(&self) -> u16 {
+        match self {
+            Effect::Rumble { .. } => FF_RUMBLE,
+            Effect::Constant { .. } => FF_CONSTANT,
+            Effect::Periodic { .. } => FF_PERIODIC,
+        }
+    }
+}
+
+/// Whether this format carries a Linux effect type: Ok for FF_RUMBLE, FF_PERIODIC and
+/// FF_CONSTANT, [`Error::UnsupportedEffect`] for every other code (a uinput service answers an
+/// upload of those with EINVAL).
+pub fn effect_type_supported(effect_type: u16) -> Result<(), Error> {
+    match effect_type {
+        FF_RUMBLE | FF_PERIODIC | FF_CONSTANT => Ok(()),
+        _ => Err(Error::UnsupportedEffect { effect_type }),
+    }
+}
+
+/// An effect upload (`EVIOCSFF` / `UI_BEGIN_FF_UPLOAD`): `struct ff_effect` field by field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FfUpload {
+    /// `ff_effect.id`: -1 asks the receiver to allocate; else the slot, 0..=0x5f.
+    pub effect_id: i16,
+    /// `ff_effect.direction`.
+    pub direction: u16,
+    /// `ff_trigger.button`.
+    pub trigger_button: u16,
+    /// `ff_trigger.interval`, ms.
+    pub trigger_interval: u16,
+    /// `ff_replay.length`, ms.
+    pub replay_length_ms: u16,
+    /// `ff_replay.delay`, ms.
+    pub replay_delay_ms: u16,
+    /// The effect type and its parameters.
+    pub effect: Effect,
+}
+
+impl FfUpload {
+    fn write(&self, w: &mut Writer) {
+        w.u16(self.effect.linux_type());
+        w.i16(self.effect_id);
+        w.u16(self.direction);
+        w.u16(self.trigger_button);
+        w.u16(self.trigger_interval);
+        w.u16(self.replay_length_ms);
+        w.u16(self.replay_delay_ms);
+        match self.effect {
+            Effect::Rumble { strong, weak } => {
+                w.u16(strong);
+                w.u16(weak);
+            }
+            Effect::Constant { level, envelope } => {
+                w.i16(level);
+                envelope.write(w);
+            }
+            Effect::Periodic {
+                waveform,
+                period,
+                magnitude,
+                offset,
+                phase,
+                envelope,
+            } => {
+                w.u16(waveform.code());
+                w.u16(period);
+                w.i16(magnitude);
+                w.i16(offset);
+                w.u16(phase);
+                envelope.write(w);
+            }
+        }
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<FfUpload, Error> {
+        let effect_type = r.u16()?;
+        effect_type_supported(effect_type)?;
+        let effect_id = r.i16()?;
+        let direction = r.u16()?;
+        let trigger_button = r.u16()?;
+        let trigger_interval = r.u16()?;
+        let replay_length_ms = r.u16()?;
+        let replay_delay_ms = r.u16()?;
+        // The parameters are read from exactly the effect type's share of the body.
+        let size = match effect_type {
+            FF_RUMBLE => FF_RUMBLE_PARAMS,
+            FF_CONSTANT => FF_CONSTANT_PARAMS,
+            _ => FF_PERIODIC_PARAMS,
+        };
+        let mut p = Reader {
+            rest: r.take(size)?,
+        };
+        let effect = match effect_type {
+            FF_RUMBLE => Effect::Rumble {
+                strong: p.u16()?,
+                weak: p.u16()?,
+            },
+            FF_CONSTANT => Effect::Constant {
+                level: p.i16()?,
+                envelope: Envelope::read(&mut p)?,
+            },
+            _ => Effect::Periodic {
+                waveform: Waveform::from_code(p.u16()?)?,
+                period: p.u16()?,
+                magnitude: p.i16()?,
+                offset: p.i16()?,
+                phase: p.u16()?,
+                envelope: Envelope::read(&mut p)?,
+            },
+        };
+        Ok(FfUpload {
+            effect_id,
+            direction,
+            trigger_button,
+            trigger_interval,
+            replay_length_ms,
+            replay_delay_ms,
+            effect,
+        })
+    }
+}
+
 /// Where a lease lands on the target.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Landing {
@@ -1141,6 +1501,37 @@ impl LeaseOpen {
 pub enum Control {
     /// The pad a lease carries.
     Descriptor(Descriptor),
+    /// Store an effect.
+    FfUpload(FfUpload),
+    /// Erase a stored effect.
+    FfErase {
+        /// The effect slot.
+        effect_id: i16,
+    },
+    /// Play a stored effect `count` times.
+    FfPlay {
+        /// The effect slot.
+        effect_id: i16,
+        /// Repetitions, at least 1.
+        count: i32,
+    },
+    /// Stop a playing effect.
+    FfStop {
+        /// The effect slot.
+        effect_id: i16,
+    },
+    /// Set the device gain.
+    FfGain {
+        /// The gain, 0..=0xffff.
+        gain: u16,
+    },
+    /// The answer to an [`Control::FfUpload`].
+    FfUploadResult {
+        /// errno 0: the slot now holding the effect; else the request's effect_id.
+        effect_id: i16,
+        /// 0 on success, else a positive errno value.
+        errno: i32,
+    },
     /// Open a lease.
     LeaseOpen(LeaseOpen),
     /// Renew a lease for another lease_s.
@@ -1171,6 +1562,12 @@ impl Control {
     pub fn kind(&self) -> Kind {
         match self {
             Control::Descriptor(_) => Kind::Descriptor,
+            Control::FfUpload(_) => Kind::FfUpload,
+            Control::FfErase { .. } => Kind::FfErase,
+            Control::FfPlay { .. } => Kind::FfPlay,
+            Control::FfStop { .. } => Kind::FfStop,
+            Control::FfGain { .. } => Kind::FfGain,
+            Control::FfUploadResult { .. } => Kind::FfUploadResult,
             Control::LeaseOpen(_) => Kind::LeaseOpen,
             Control::LeaseRenew { .. } => Kind::LeaseRenew,
             Control::LeaseClose { .. } => Kind::LeaseClose,
@@ -1182,7 +1579,28 @@ impl Control {
     pub fn validate(&self) -> Result<(), Error> {
         match self {
             Control::Descriptor(d) => d.validate(),
-            Control::LeaseRenew { .. } | Control::Hotplug { .. } => Ok(()),
+            Control::FfUpload(u) => check_effect_id(u.effect_id, true),
+            Control::FfErase { effect_id } | Control::FfStop { effect_id } => {
+                check_effect_id(*effect_id, false)
+            }
+            Control::FfPlay { effect_id, count } => {
+                check_effect_id(*effect_id, false)?;
+                if *count < 1 {
+                    return Err(Error::Invalid {
+                        what: "play count (at least 1; FfStop stops)",
+                    });
+                }
+                Ok(())
+            }
+            Control::FfGain { .. } | Control::LeaseRenew { .. } | Control::Hotplug { .. } => Ok(()),
+            Control::FfUploadResult { effect_id, errno } => {
+                if *errno < 0 {
+                    return Err(Error::Invalid {
+                        what: "errno (0, or a positive errno value)",
+                    });
+                }
+                check_effect_id(*effect_id, *errno != 0)
+            }
             Control::LeaseOpen(open) => open.validate(),
             Control::LeaseClose { reason, .. } => check_text(reason, &REASON),
         }
@@ -1194,6 +1612,17 @@ impl Control {
         let mut w = Writer::new(self.kind());
         match self {
             Control::Descriptor(d) => d.write(&mut w)?,
+            Control::FfUpload(u) => u.write(&mut w),
+            Control::FfErase { effect_id } | Control::FfStop { effect_id } => w.i16(*effect_id),
+            Control::FfPlay { effect_id, count } => {
+                w.i16(*effect_id);
+                w.i32(*count);
+            }
+            Control::FfGain { gain } => w.u16(*gain),
+            Control::FfUploadResult { effect_id, errno } => {
+                w.i16(*effect_id);
+                w.i32(*errno);
+            }
             Control::LeaseOpen(open) => {
                 w.bytes(&open.lease_id);
                 w.u32(open.generation);
@@ -1233,6 +1662,22 @@ impl Control {
                     what: "message kind and decoder (frames decode with Frame::decode against their descriptor)",
                 })
             }
+            Kind::FfUpload => Control::FfUpload(FfUpload::read(&mut r)?),
+            Kind::FfErase => Control::FfErase {
+                effect_id: r.i16()?,
+            },
+            Kind::FfPlay => Control::FfPlay {
+                effect_id: r.i16()?,
+                count: r.i32()?,
+            },
+            Kind::FfStop => Control::FfStop {
+                effect_id: r.i16()?,
+            },
+            Kind::FfGain => Control::FfGain { gain: r.u16()? },
+            Kind::FfUploadResult => Control::FfUploadResult {
+                effect_id: r.i16()?,
+                errno: r.i32()?,
+            },
             Kind::LeaseOpen => Control::LeaseOpen(LeaseOpen {
                 lease_id: r.array()?,
                 generation: r.u32()?,
@@ -1416,6 +1861,127 @@ mod tests {
                 "descriptor",
                 Control::Descriptor(xbox()),
                 XBOX_DESCRIPTOR_HEX,
+            ),
+            (
+                "ff upload rumble",
+                Control::FfUpload(FfUpload {
+                    effect_id: 0,
+                    direction: 0,
+                    trigger_button: 0,
+                    trigger_interval: 0,
+                    replay_length_ms: 500,
+                    replay_delay_ms: 0,
+                    effect: Effect::Rumble {
+                        strong: 0xc000,
+                        weak: 0x4000,
+                    },
+                }),
+                concat!(
+                    "4d4957 01 10 1200 ", // FfUpload, body 18
+                    "5000 0000 0000 ",    // FF_RUMBLE, id 0, direction 0
+                    "0000 0000 ",         // trigger button, interval
+                    "f401 0000 ",         // replay length 500 ms, delay 0
+                    "00c0 0040",          // strong 0xc000, weak 0x4000
+                ),
+            ),
+            (
+                "ff upload constant",
+                Control::FfUpload(FfUpload {
+                    effect_id: -1,
+                    direction: 0x4000,
+                    trigger_button: BTN_SOUTH,
+                    trigger_interval: 100,
+                    replay_length_ms: 1000,
+                    replay_delay_ms: 50,
+                    effect: Effect::Constant {
+                        level: -12000,
+                        envelope: Envelope {
+                            attack_length: 100,
+                            attack_level: 0x2000,
+                            fade_length: 200,
+                            fade_level: 0x1000,
+                        },
+                    },
+                }),
+                concat!(
+                    "4d4957 01 10 1800 ",  // FfUpload, body 24
+                    "5200 ffff 0040 ",     // FF_CONSTANT, id -1 (allocate), direction 0x4000 (left)
+                    "3001 6400 ",          // trigger BTN_SOUTH, interval 100 ms
+                    "e803 3200 ",          // replay 1000 ms after 50 ms
+                    "20d1 ",               // level -12000
+                    "6400 0020 c800 0010", // envelope: attack 100 ms to 0x2000, fade 200 ms to 0x1000
+                ),
+            ),
+            (
+                "ff upload periodic",
+                Control::FfUpload(FfUpload {
+                    effect_id: 3,
+                    direction: 0x8000,
+                    trigger_button: 0,
+                    trigger_interval: 0,
+                    replay_length_ms: 2000,
+                    replay_delay_ms: 0,
+                    effect: Effect::Periodic {
+                        waveform: Waveform::Sine,
+                        period: 50,
+                        magnitude: 0x7fff,
+                        offset: -256,
+                        phase: 0x4000,
+                        envelope: Envelope {
+                            attack_length: 10,
+                            attack_level: 0,
+                            fade_length: 20,
+                            fade_level: 0x7fff,
+                        },
+                    },
+                }),
+                concat!(
+                    "4d4957 01 10 2000 ",        // FfUpload, body 32
+                    "5100 0300 0080 ",           // FF_PERIODIC, id 3, direction 0x8000 (up)
+                    "0000 0000 ",                // no trigger
+                    "d007 0000 ",                // replay 2000 ms, no delay
+                    "5a00 3200 ff7f 00ff 0040 ", // FF_SINE, period 50, magnitude 0x7fff, offset -256, phase 0x4000
+                    "0a00 0000 1400 ff7f",       // envelope
+                ),
+            ),
+            (
+                "ff erase",
+                Control::FfErase { effect_id: 3 },
+                "4d4957 01 11 0200 0300",
+            ),
+            (
+                "ff play",
+                Control::FfPlay {
+                    effect_id: 3,
+                    count: 1,
+                },
+                "4d4957 01 12 0600 0300 01000000",
+            ),
+            (
+                "ff stop",
+                Control::FfStop { effect_id: 3 },
+                "4d4957 01 13 0200 0300",
+            ),
+            (
+                "ff gain",
+                Control::FfGain { gain: 0xc000 },
+                "4d4957 01 14 0200 00c0",
+            ),
+            (
+                "ff upload result ok",
+                Control::FfUploadResult {
+                    effect_id: 3,
+                    errno: 0,
+                },
+                "4d4957 01 15 0600 0300 00000000",
+            ),
+            (
+                "ff upload result ENOSPC",
+                Control::FfUploadResult {
+                    effect_id: -1,
+                    errno: 28,
+                },
+                "4d4957 01 15 0600 ffff 1c000000",
             ),
             (
                 "lease open",
@@ -1664,8 +2230,16 @@ mod tests {
             Control::decode(&empty_reason.encode().unwrap()).unwrap(),
             empty_reason
         );
-        let absent = Control::Hotplug { present: false };
-        assert_eq!(Control::decode(&absent.encode().unwrap()).unwrap(), absent);
+        for msg in [
+            Control::FfPlay {
+                effect_id: (FF_MAX_EFFECTS - 1) as i16,
+                count: i32::MAX,
+            },
+            Control::FfGain { gain: 0 },
+            Control::Hotplug { present: false },
+        ] {
+            assert_eq!(Control::decode(&msg.encode().unwrap()).unwrap(), msg);
+        }
     }
 
     /// What a golden vector decodes to, on its own stream.
@@ -1953,6 +2527,113 @@ mod tests {
     }
 
     #[test]
+    fn force_feedback_rules_are_enforced() {
+        let upload = |effect_type: u16| {
+            let mut m = hex(concat!(
+                "4d4957 01 10 1200 ",
+                "5000 0000 0000 0000 0000 f401 0000 00c0 0040"
+            ));
+            m[HEADER_LEN..HEADER_LEN + 2].copy_from_slice(&effect_type.to_le_bytes());
+            Control::decode(&m)
+        };
+        assert!(upload(FF_RUMBLE).is_ok());
+        for effect_type in [
+            FF_SPRING,
+            FF_FRICTION,
+            FF_DAMPER,
+            FF_INERTIA,
+            FF_RAMP,
+            0,
+            FF_GAIN,
+            0xffff,
+        ] {
+            assert_eq!(
+                upload(effect_type).err(),
+                Some(Error::UnsupportedEffect { effect_type })
+            );
+            assert_eq!(
+                effect_type_supported(effect_type),
+                Err(Error::UnsupportedEffect { effect_type })
+            );
+        }
+        // FF_CUSTOM and non-waveform codes in a periodic upload.
+        let periodic = |waveform: u16| {
+            let mut m = hex(concat!(
+                "4d4957 01 10 2000 5100 0300 0080 0000 0000 d007 0000 ",
+                "5a00 3200 ff7f 00ff 0040 0a00 0000 1400 ff7f"
+            ));
+            m[HEADER_LEN + 14..HEADER_LEN + 16].copy_from_slice(&waveform.to_le_bytes());
+            Control::decode(&m)
+        };
+        for code in [FF_SQUARE, FF_TRIANGLE, FF_SINE, FF_SAW_UP, FF_SAW_DOWN] {
+            assert!(periodic(code).is_ok());
+            assert_eq!(Waveform::from_code(code).unwrap().code(), code);
+        }
+        for code in [FF_CUSTOM, FF_RAMP, 0, FF_GAIN] {
+            assert!(matches!(periodic(code), Err(Error::Unsupported { .. })));
+        }
+        // Effect ids: slots 0..0x60, -1 only where the receiver allocates or reports a refusal.
+        let id_rule = |msg: Control| msg.encode().err();
+        assert!(id_rule(Control::FfErase { effect_id: 0x5f }).is_none());
+        for bad in [-1, 0x60, i16::MIN, i16::MAX] {
+            assert!(matches!(
+                id_rule(Control::FfErase { effect_id: bad }),
+                Some(Error::Invalid { .. })
+            ));
+            assert!(matches!(
+                id_rule(Control::FfStop { effect_id: bad }),
+                Some(Error::Invalid { .. })
+            ));
+            assert!(matches!(
+                id_rule(Control::FfPlay {
+                    effect_id: bad,
+                    count: 1
+                }),
+                Some(Error::Invalid { .. })
+            ));
+        }
+        assert!(matches!(
+            id_rule(Control::FfPlay {
+                effect_id: 0,
+                count: 0
+            }),
+            Some(Error::Invalid { .. })
+        ));
+        assert!(matches!(
+            id_rule(Control::FfUploadResult {
+                effect_id: 0,
+                errno: -22
+            }),
+            Some(Error::Invalid { .. })
+        ));
+        assert!(matches!(
+            id_rule(Control::FfUploadResult {
+                effect_id: -1,
+                errno: 0
+            }),
+            Some(Error::Invalid { .. })
+        ));
+        assert!(id_rule(Control::FfUploadResult {
+            effect_id: -1,
+            errno: 22
+        })
+        .is_none());
+        let Ok(Control::FfUpload(mut upload_msg)) = upload(FF_RUMBLE) else {
+            panic!("the rumble upload vector decodes");
+        };
+        upload_msg.effect_id = -2;
+        assert!(matches!(
+            Control::FfUpload(upload_msg).encode(),
+            Err(Error::Invalid { .. })
+        ));
+        // A play count of 0 on the wire is refused (FfStop stops).
+        assert!(matches!(
+            Control::decode(&hex("4d4957 01 12 0600 0300 00000000")),
+            Err(Error::Invalid { .. })
+        ));
+    }
+
+    #[test]
     fn lease_rules_are_enforced() {
         for bad in [
             "",
@@ -2036,6 +2717,7 @@ mod tests {
                 Error::Unsupported { what: "FF_CUSTOM" },
                 "FF_CUSTOM is not carried",
             ),
+            (Error::UnsupportedEffect { effect_type: 0x53 }, "0x0053"),
         ];
         for (err, needle) in cases {
             let text = err.to_string();
