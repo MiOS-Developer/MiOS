@@ -5703,12 +5703,15 @@ mod guide_layer_contract {
     #[test]
     fn right_stick_flick_moves_the_window_and_no_pointer_moves_under_guide() {
         let mut r = vendor("desktop-2d");
+        // b550, 2026-12-12: Start on the desktop is cursor mode (consuming it left no way to the pointer). As a
+        // Select+Start zoom member it resolves on release.
         let o = key(&mut r, 0x13b, 1);
-        assert!(
-            o.actions.is_empty() && !r.cursor,
-            "unknown-app Start is consumed: {o:?}"
-        );
-        assert!(key(&mut r, 0x13b, 0).actions.is_empty());
+        assert!(o.actions.is_empty() && !r.cursor, "{o:?}");
+        assert_eq!(key(&mut r, 0x13b, 0).actions, ["input:cursor on"]);
+        assert!(r.cursor);
+        assert!(key(&mut r, 0x13b, 1).actions.is_empty());
+        assert_eq!(key(&mut r, 0x13b, 0).actions, ["input:cursor off"]);
+        assert!(!r.cursor);
         r.set_focus("desktop-2d", Some(("0xguide".into(), 1)), false);
         let capture_chord = |r: &mut Router| {
             let mut out = Output::default();
@@ -7187,15 +7190,17 @@ mod global_controller_gestures {
         }
     }
     #[test]
-    fn separate_physical_routers_cannot_form_a_chord_and_unknown_shell_start_is_consumed() {
+    fn separate_physical_routers_cannot_form_a_chord_and_a_lone_start_is_cursor_mode() {
         let mut a = router("terminal");
         let mut b = router("terminal");
         assert!(key(&mut a, SELECT, 1, 1).actions.is_empty());
         assert!(key(&mut b, START, 1, 2).actions.is_empty());
         assert!(!a.app_owned() && !b.app_owned());
         assert_eq!(key(&mut a, SELECT, 0, 3).actions, ["tmux:key w"]);
+        // Outside a verified app Start is the shared cursor toggle (it used to be consumed, leaving no pointer).
         let out = key(&mut b, START, 0, 4);
-        assert!(out.actions.is_empty() && out.app.is_empty() && !b.cursor);
+        assert_eq!(out.actions, ["input:cursor on"]);
+        assert!(out.app.is_empty() && b.cursor && !a.cursor);
     }
     #[test]
     fn app_menu_and_pause_use_private_ipc_and_keep_distinct_singles() {
@@ -7294,5 +7299,139 @@ mod global_controller_gestures {
         );
         let mut r = Router::with_context(cfg, legacy, BTreeMap::new(), "terminal");
         assert_eq!(key(&mut r, START, 1, 1).actions, ["input:cursor on"]);
+    }
+}
+
+/// b550, 2026-12-12: with the shipped SSOT (nav.start_options = true) Start was "none" on the desktop, so an uncaptured
+/// pad had no way into cursor mode and the right stick never moved the pointer. These run against the vendor
+/// mios.toml as shipped; they fail on any SSOT whose desktop or console Start does not toggle cursor mode.
+#[cfg(test)]
+mod shipped_start_cursor {
+    use super::*;
+    const START: u16 = 0x13b;
+    const SELECT: u16 = 0x13a;
+    fn pad_axes() -> BTreeMap<u16, Axis> {
+        let mut axes = BTreeMap::new();
+        for c in [0, 1, 3, 4] {
+            axes.insert(
+                c,
+                Axis {
+                    min: -32768,
+                    max: 32767,
+                    value: 0,
+                },
+            );
+        }
+        for c in [2, 5] {
+            axes.insert(
+                c,
+                Axis {
+                    min: 0,
+                    max: 1023,
+                    value: 0,
+                },
+            );
+        }
+        axes
+    }
+    fn shipped(context: &str) -> Router {
+        let (mut cfg, legacy) = crate::config::tests::fixture_nav();
+        assert!(
+            cfg.controller.nav.start_options,
+            "the shipped SSOT uses Start options"
+        );
+        // The nav fixture keeps its own global table; take the two global chords from the vendor SSOT as shipped.
+        let vendor: toml::Value = include_str!("../../../../usr/share/mios/mios.toml")
+            .parse()
+            .unwrap();
+        let ctl = &vendor["keybindings"]["global"]["controller"];
+        cfg.controller.window_zoom_chord = ctl["window_zoom_chord"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect();
+        cfg.controller.global_capture_toggle = ctl["global_capture_toggle"].as_bool().unwrap();
+        assert_eq!(
+            cfg.controller.window_zoom_chord,
+            ["BTN_SELECT", "BTN_START"]
+        );
+        let mut r = Router::with_context(cfg, legacy, pad_axes(), context);
+        r.set_focus(context, Some(("focus-A:g1".into(), 42)), false);
+        r
+    }
+    fn tap(r: &mut Router, code: u16, at: u64) -> Output {
+        let mut o = r.event(Event::new(EV_KEY, code, 1), at);
+        o.extend(r.event(Event::new(EV_KEY, code, 0), at + 40));
+        o
+    }
+    fn moves_pointer_right(r: &mut Router, at: u64) -> bool {
+        let mut o = r.event(Event::new(EV_ABS, 3, 32767), at);
+        for _ in 0..5 {
+            o.extend(r.tick(0.01));
+        }
+        let moved = o
+            .pointer
+            .iter()
+            .any(|e| e.kind == EV_REL && e.code == 0 && e.value > 0);
+        r.event(Event::new(EV_ABS, 3, 0), at + 60);
+        r.tick(0.01);
+        moved
+    }
+    #[test]
+    fn start_enters_and_leaves_cursor_mode_on_the_desktop_and_the_right_stick_drives_the_pointer() {
+        for context in ["desktop-2d", "game", "vm-passthrough", "terminal"] {
+            let mut r = shipped(context);
+            assert!(
+                !moves_pointer_right(&mut r, 1),
+                "{context}: no pointer before cursor mode"
+            );
+            assert_eq!(
+                tap(&mut r, START, 100).actions,
+                ["input:cursor on"],
+                "{context}"
+            );
+            assert!(r.cursor, "{context}");
+            assert!(
+                moves_pointer_right(&mut r, 200),
+                "{context}: the right stick is the pointer"
+            );
+            assert_eq!(
+                tap(&mut r, START, 300).actions,
+                ["input:cursor off"],
+                "{context}"
+            );
+            assert!(!r.cursor, "{context}");
+            assert!(
+                !moves_pointer_right(&mut r, 400),
+                "{context}: back to navigation"
+            );
+        }
+    }
+    #[test]
+    fn start_toggles_the_console_pointer_on_a_bare_vt() {
+        let mut r = shipped("console");
+        assert_eq!(tap(&mut r, START, 1).actions, ["input:cursor on"]);
+        assert!(r.cursor);
+        assert_eq!(tap(&mut r, START, 100).actions, ["input:cursor off"]);
+    }
+    #[test]
+    fn select_start_zoom_still_wins_over_the_start_single() {
+        let mut r = shipped("desktop-2d");
+        let mut o = r.event(Event::new(EV_KEY, SELECT, 1), 1);
+        o.extend(r.event(Event::new(EV_KEY, START, 1), 2));
+        o.extend(r.event(Event::new(EV_KEY, SELECT, 0), 3));
+        o.extend(r.event(Event::new(EV_KEY, START, 0), 4));
+        assert_eq!(o.actions, ["input:window-zoom"]);
+        assert!(!r.cursor, "a chord member never toggles cursor mode");
+    }
+    #[test]
+    fn the_dock_and_search_layer_keeps_start_inert() {
+        let (cfg, _) = crate::config::tests::fixture_nav();
+        let shell = &cfg.controller.nav.profiles["shell"];
+        assert_eq!(
+            shell.get(&crate::nav::Input::Button(START)),
+            Some(&crate::nav::Value::Press("none".into()))
+        );
     }
 }
