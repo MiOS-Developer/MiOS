@@ -333,9 +333,14 @@ class TestFirstbootPulls(Harness):
         vendor = os.path.join(self.tmp, "vendor.toml")
         with open(SSOT, encoding="utf-8") as fh:
             text = fh.read()
+        # The vendor [ai] declares the bound-image fleet inline, so the test fleet
+        # replaces that declaration rather than appending a second definition.
+        declared = re.compile(r"^firstboot_bound_images = \[\]$", re.M)
+        self.assertEqual(1, len(declared.findall(text)),
+                         "vendor [ai].firstboot_bound_images declaration not found")
+        text = declared.sub('firstboot_bound_images = [{image = "docker.io/example/bound:latest"}]', text)
         _write(vendor, text + f'\n[[ai.firstboot_models]]\nname = "{MODEL_FILE}"\n'
-               + f'source = "https://huggingface.co/{MODEL_REPO}/resolve/main/{MODEL_FILE}"\n'
-               + '\n[[ai.firstboot_bound_images]]\nimage = "docker.io/example/bound:latest"\n')
+               + f'source = "https://huggingface.co/{MODEL_REPO}/resolve/main/{MODEL_FILE}"\n')
         script = self.copy(rel, [("/var/lib/mios", self.state)])
         return subprocess.run([sys.executable, script], capture_output=True, text=True,
                               env=self.env(vendor=vendor, MIOS_TOML=vendor), timeout=60)
@@ -500,6 +505,21 @@ class TestBoundImageCompletion(Harness):
         result = self.run_bound(PATH=empty_path)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(os.path.exists(self.marker), result.stdout)
+
+    def test_every_ai_key_read_is_declared_in_vendor_ssot(self):
+        # A key the provisioner reads but the vendor SSOT never declares falls back
+        # to its compiled default on every host and nobody is told.
+        with open(os.path.join(ROOT, "usr/libexec/mios/mios-bound-images-firstboot"),
+                  encoding="utf-8") as fh:
+            reads = set(re.findall(r"""ai_cfg\.get\(\s*["']([a-z0-9_]+)["']""", fh.read()))
+        self.assertTrue({"firstboot_pulls", "firstboot_bound_images"} <= reads, reads)
+        with open(SSOT, "rb") as fh:
+            ai = tomllib.load(fh)["ai"]
+        missing = sorted(reads - set(ai))
+        self.assertEqual([], missing,
+                         "[ai] key(s) read by mios-bound-images-firstboot but not declared "
+                         "in the vendor SSOT: " + ", ".join("[ai]." + k for k in missing))
+        self.assertIsInstance(ai["firstboot_bound_images"], list)
 
     def test_empty_fleet_can_complete_without_runtime_calls(self):
         self.configure_bound(images=[])

@@ -4080,6 +4080,9 @@ guacamole.self_name  MIOS_GUACAMOLE_SELF_NAME
 guacamole.self_kind  MIOS_GUACAMOLE_SELF_KIND
 guacamole.discover  MIOS_GUACAMOLE_DISCOVER
 guacamole.guest_suffix  MIOS_GUACAMOLE_GUEST_SUFFIX
+guacamole.peer_tags  MIOS_GUACAMOLE_PEER_TAGS
+guacamole.skip_offline  MIOS_GUACAMOLE_SKIP_OFFLINE
+guacamole.local_vnc_hostname  MIOS_GUACAMOLE_LOCAL_VNC_HOSTNAME
 guacamole.hosts  MIOS_GUACAMOLE_HOSTS
 guacamole.offer.blade  MIOS_GUACAMOLE_OFFER_BLADE
 guacamole.offer.windows  MIOS_GUACAMOLE_OFFER_WINDOWS
@@ -4169,6 +4172,7 @@ ai.engine_policy.primary_receipt_file  MIOS_AI_ENGINE_POLICY_PRIMARY_RECEIPT_FIL
 ai.engine_policy.primary_receipt_max_age_s  MIOS_AI_ENGINE_POLICY_PRIMARY_RECEIPT_MAX_AGE_S
 ai.engine_policy.primary_probe_interval_s  MIOS_AI_ENGINE_POLICY_PRIMARY_PROBE_INTERVAL_S
 ai.firstboot_pulls  MIOS_AI_FIRSTBOOT_PULLS
+ai.firstboot_bound_images  MIOS_AI_FIRSTBOOT_BOUND_IMAGES
 ai.vision_grounding_enable  MIOS_AI_VISION_GROUNDING_ENABLE
 ai.vision_grounding_model  MIOS_AI_VISION_GROUNDING_MODEL
 ai.kernel_dispatch  MIOS_AI_KERNEL_DISPATCH
