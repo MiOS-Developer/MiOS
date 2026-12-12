@@ -20,7 +20,7 @@ for _p in (_HERE, _LIB):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from mios_pipe.routing import portal_app, portal_guacamole  # noqa: E402
+from mios_pipe.routing import portal_app, portal_guacamole, portal_proxy  # noqa: E402
 
 MERGED = {
     "ports": {"guacamole_web": 8220},
@@ -98,6 +98,52 @@ class TestStreamAndConfig(unittest.TestCase):
     def test_route_is_registered(self):
         paths = {getattr(r, "path", "") for r in portal_app.app_router.routes}
         self.assertIn("/portal/desktop", paths)
+
+
+class TestProxyBase(unittest.TestCase):
+    """Guacamole's own page through the Portal proxy: its CSS and scripts load by relative name, so the page's base
+    must stay on /portal/proxy/<port>/guacamole/. A base at the proxy root 404s every file: the white page."""
+    # Guacamole 1.5's index.html as served (webpack names; no <base> in the page).
+    INDEX = (
+        '<!DOCTYPE html><html ng-app="index" ng-controller="indexController"><head>'
+        '<meta name="viewport" content="width=device-width, initial-scale=1"/>'
+        '<link rel="icon" type="image/png" href="images/logo-64.png"/>'
+        '<link href="1.guacamole.c2fc0ad3.css" rel="stylesheet"><link href="guacamole.02ba4b77.css" rel="stylesheet">'
+        '</head><body><div ng-view></div>'
+        '<script type="text/javascript" src="guacamole-common-js/all.min.js"></script>'
+        '<script src="1.guacamole.f8f0c1a2.js"></script><script src="guacamole.02ba4b77.js"></script></body></html>'
+    )
+
+    def assets(self, page: str, page_url: str) -> list:
+        from urllib.parse import urljoin
+        import re as _re
+        base = _re.search(r'<base\b[^>]*\bhref="([^"]*)"', page)
+        root = urljoin(page_url, base[1]) if base else page_url
+        return [urljoin(root, u) for u in _re.findall(r'(?:href|src)="([^"]+)"', page) if not u.startswith(("http", "/portal/proxy/8220/guacamole/\""))]
+
+    def test_guacamole_page_loads_its_files_from_its_own_folder(self):
+        for path in ("/guacamole/", "/guacamole/index.html"):
+            page = portal_proxy._rewrite_html(self.INDEX, 8220, path)
+            got = [u for u in self.assets(page, "https://portal.tail0000.ts.net/portal/proxy/8220" + path) if "<base" not in u]
+            self.assertTrue(got)
+            for url in got:
+                if url.endswith("/guacamole/"):
+                    continue
+                self.assertTrue(url.startswith("https://portal.tail0000.ts.net/portal/proxy/8220/guacamole/"), (path, url))
+
+    def test_a_pages_own_base_keeps_its_path_under_the_proxy(self):
+        rewrite = portal_proxy._rewrite_html
+        self.assertIn('<base href="/portal/proxy/8220/guacamole/">', rewrite('<head><base href="/guacamole/"></head>', 8220, "/guacamole/"))
+        self.assertIn('<base href="/portal/proxy/8220/guacamole/">', rewrite('<head><base href=""></head>', 8220, "/guacamole/"))
+        self.assertIn('<base href="/portal/proxy/8220/">', rewrite("<head></head>", 8220, "/index.html"))
+        self.assertIn('<base href="/portal/proxy/8220/">', rewrite("<head></head>", 8220))
+        self.assertIn('<base href="/portal/proxy/8220/x/">', rewrite('<head><base href="/portal/proxy/8220/x/"></head>', 8220, "/"))
+
+    def test_a_path_cannot_break_out_of_the_base_attribute(self):
+        out = portal_proxy._rewrite_html("<head></head>", 8220, '/"><script>alert(1)</script>/x')
+        self.assertNotIn("<script>", out)
+        out = portal_proxy._rewrite_html('<head><base href="/a b"></head>', 8220, "/")
+        self.assertIn('<base href="/portal/proxy/8220/a%20b">', out)
 
 
 class _Req:
