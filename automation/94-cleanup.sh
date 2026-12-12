@@ -21,6 +21,12 @@ done
 rm -rf /var/log/* 2>/dev/null || true
 find /var/cache/* -maxdepth 0 -type d \! -name libdnf5 \! -name rpm-ostree -exec rm -fr {} \; 2>/dev/null || true
 
+mios_log "Removing the base image's privileged Cockpit container"
+# ucore-hci ships cockpit-ws.container (quay.io/cockpit/ws, --privileged, no User=). MiOS runs
+# Cockpit natively from [packages.cockpit] and core has none, so the Quadlet is dropped rather
+# than allowlisted in [security.privileged_quadlets].root (99-postcheck UNPRIVILEGED-QUADLETS).
+rm -f /usr/share/containers/systemd/cockpit-ws.container
+
 mios_log "Cleaning lint triggers"
 rm -f /var/log/lastlog /var/log/dnf5.log* 2>/dev/null || true
 rm -rf /var/cache/ldconfig 2>/dev/null || true
