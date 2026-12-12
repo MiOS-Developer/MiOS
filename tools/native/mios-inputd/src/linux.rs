@@ -96,6 +96,12 @@ fn refusal(id: InputId, keys: &[u16], abs: &[u16]) -> Option<&'static str> {
     if !keys.contains(&0x130) || !abs.contains(&0) || !abs.contains(&1) {
         return Some("not a gamepad (requires BTN_SOUTH, ABS_X/Y)");
     }
+    // Digitizer buttons (BTN_TOOL_PEN..BTN_TOOL_QUADTAP: tools, BTN_TOUCH, BTN_STYLUS*) mark a tablet, pen or touch
+    // node; no gamepad node has them. A Wacom pad with more than ten ExpressKeys reports BTN_A (= BTN_SOUTH) and dummy
+    // ABS_X/ABS_Y, i.e. the gamepad shape, and BTN_STYLUS (the bit udev's input_id classifies tablets by).
+    if keys.iter().any(|k| (0x140..=0x14f).contains(k)) {
+        return Some("tablet or touch digitizer buttons (BTN_TOOL_*, BTN_TOUCH, BTN_STYLUS): not a controller");
+    }
     // This keyboard's auxiliary HID interface advertises a joystick but no typing keys. Preserve the legacy daemon's
     // hardware exclusion; evdev shape and ID_INPUT_JOYSTICK alone cannot distinguish it.
     if id.vendor == 0x04d9 && id.product == 0xa293 {
@@ -1331,6 +1337,27 @@ mod device_class_tests {
             .is_some_and(|w| w.contains("Steam Input virtual gamepad")));
         // Valve's physical pads stay controllers: the Steam Deck's own hid-steam node is 28de:1205.
         assert_eq!(refusal(id(3, 0x28de, 0x1205), &steam, &PAD_ABS), None);
+    }
+
+    #[test]
+    fn a_tablet_pad_with_many_express_keys_is_not_a_controller() {
+        // The wacom driver numbers pad buttons BTN_0..BTN_9, then BTN_A.. (BTN_A is BTN_SOUTH) and BTN_BASE..; it
+        // also gives every pad node a dummy ABS_X/ABS_Y (0..1) and BTN_STYLUS for xf86-input-wacom and libwacom. So a
+        // pad with more than ten buttons (Cintiq 24HD, 22HD, 27QHD, the ExpressKey Remote) has the gamepad shape;
+        // grabbing it takes the tablet's ExpressKeys from the desktop.
+        let mut express_keys: Vec<u16> = (0x100..=0x109).collect();
+        express_keys.extend(0x130..=0x135);
+        express_keys.extend([0x126, 0x127, 0x14b]);
+        assert!(
+            refusal(id(3, 0x056a, 0x00f4), &express_keys, &[0, 1, 0x08, 0x28])
+                .is_some_and(|w| w.contains("tablet")),
+            "Wacom pad node accepted as a controller"
+        );
+        // A pen or touch node never has BTN_SOUTH, but a digitizer bit alone is enough to refuse a node.
+        assert!(
+            refusal(id(3, 0x056a, 0x00f4), &[0x130, 0x140, 0x14a], &[0, 1])
+                .is_some_and(|w| w.contains("tablet"))
+        );
     }
 }
 
