@@ -64,7 +64,7 @@ The MiOS Proactive Thermal Governor (`mios-thermald`) shifts thermal control fro
 - It initiates thermal governance **before** silicon reaches $80^\circ\text{C}$—providing a $15^\circ\text{C}$ to $17^\circ\text{C}$ buffer prior to hardware clamping at $95^\circ\text{C}$.
 - By tracking the derivative of temperature ($dT/dt$) and the PID control signal, it detects explosive thermal gradients (such as multi-modal LLM prompt ingestion or parallel tensor compilation) and throttles power caps before heat accumulates in the silicon substrate.
 - It employs a minimum 10-second hysteresis recovery window strictly below $70^\circ\text{C}$ with intermediate stepped restoration to prevent cyclic sawtooth oscillations.
-- It coordinates with system fans and discrete GPU thermal watchdogs ([`usr/libexec/mios/hw/gpu_thermal_watchdog.py`](file:///usr/libexec/mios/hw/gpu_thermal_watchdog.py)), which strictly maintain a non-zero fan floor ($\ge 25\%$ PWM) to guarantee baseline convection even under idle states.
+- It coordinates with system fans and the fan daemon ventulusd, which strictly maintains a non-zero fan floor ($\ge 25\%$ PWM) to guarantee baseline convection even under idle states.
 
 ---
 

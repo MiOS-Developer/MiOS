@@ -32,7 +32,7 @@
                                      x,y,w,h}], host} -- the grounding SNAPSHOT
                                      the agent records BEFORE+AFTER open/close to
                                      diff exactly what changed (operator 2026-05-26).
-    POST /window/close  {title|hwnd}            -> graceful WM_CLOSE (NOT a kill)
+    POST /window/close  {title|hwnd, force?}    -> graceful WM_CLOSE; force=true ends the window's process
     POST /window/focus  {title|hwnd}            -> raise + foreground
     POST /window/move   {title|hwnd, x, y}      -> reposition
     POST /window/resize {title|hwnd, width, height}
@@ -380,7 +380,7 @@ function Get-MiosWindowReadback([IntPtr]$Hwnd) {
         x=$rect.Left; y=$rect.Top; width=($rect.Right-$rect.Left); height=($rect.Bottom-$rect.Top) }
 }
 
-function Invoke-WindowOp($op, $hwnd, $title, $x, $y, $w, $h, $state, $monitor = -1) {
+function Invoke-WindowOp($op, $hwnd, $title, $x, $y, $w, $h, $state, $monitor = -1, $force = $false) {
     $WM_CLOSE = 0x0010
     # @() keeps a single match an array: PowerShell unrolls a one-element return
     # to the bare window hashtable, whose .Count is its key count, so the final
@@ -389,6 +389,24 @@ function Invoke-WindowOp($op, $hwnd, $title, $x, $y, $w, $h, $state, $monitor = 
     if ($targets.Count -eq 0) {
         return @{ ok = $false; op = $op; count = 0; matched = @();
                   error = "no visible window matches" }
+    }
+    if ($op -eq 'close' -and $force) {
+        # Force ends a process with every window it shows: only when the title names one process and all of its
+        # windows. A process that hosts other windows too (msrdc with every WSLg window, explorer with the taskbar,
+        # a browser's other window) is never ended for one of them (mios-window _force_pick, the same rule).
+        $procs = @($targets | ForEach-Object { [int]$_.pid } | Sort-Object -Unique)
+        $named = @{}
+        foreach ($t in $targets) { $named[[int64]$t.hwnd] = $true }
+        $others = @()
+        if ($procs.Count -eq 1) {
+            $others = @(Get-VisibleWindows | Where-Object { [int]$_.pid -eq $procs[0] -and -not $named.ContainsKey([int64]$_.hwnd) })
+        }
+        if ($procs.Count -ne 1 -or $procs[0] -le 0 -or $others.Count -gt 0) {
+            $why = "its process also shows other windows, which would close too: " + (@($others | ForEach-Object { $_.title }) -join '; ')
+            if ($procs.Count -ne 1) { $why = "the title fits windows of $($procs.Count) processes: name only the one to end" }
+            return @{ ok = $false; op = $op; count = 0; matched = @($targets | ForEach-Object { $_.title });
+                      error = "force refused: $why" }
+        }
     }
     $done = New-Object System.Collections.ArrayList
     $verifiedAll = $true
@@ -401,7 +419,15 @@ function Invoke-WindowOp($op, $hwnd, $title, $x, $y, $w, $h, $state, $monitor = 
             }
         }
         switch ($op) {
-            'close'  { [void][OSCW32]::PostMessage($p, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) }
+            'close'  {
+                if ($force) {
+                    # The owner's answer of 5 December: force kills. The process ends with all its windows, unsaved work too.
+                    $procId = 0; [void][OSCW32]::GetWindowThreadProcessId($p, [ref]$procId)
+                    if ($procId -gt 0) { Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue }
+                } else {
+                    [void][OSCW32]::PostMessage($p, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+                }
+            }
             'focus'  {
                 $ptr = [System.Runtime.InteropServices.Marshal]::AllocHGlobal(4)
                 $oldTimeout = 0
@@ -1453,7 +1479,7 @@ while ($listener.IsListening) {
         elseif ($method -eq 'POST' -and $path -like '/window/*') {
             $op = $path.Substring('/window/'.Length)
             $b  = Read-JsonBody $ctx
-            $hwnd  = $null; $title = ''; $x = 0; $y = 0; $ww = 0; $hh = 0; $state = 'restore'; $monitor = -1
+            $hwnd  = $null; $title = ''; $x = 0; $y = 0; $ww = 0; $hh = 0; $state = 'restore'; $monitor = -1; $force = $false
             if ($b) {
                 if ($b.PSObject.Properties.Name -contains 'hwnd'  -and $b.hwnd)  { $hwnd = [int64]$b.hwnd }
                 if ($b.PSObject.Properties.Name -contains 'title') { $title = "$($b.title)" }
@@ -1463,6 +1489,7 @@ while ($listener.IsListening) {
                 if ($b.PSObject.Properties.Name -contains 'height') { $hh = [int]$b.height }
                 if ($b.PSObject.Properties.Name -contains 'state')  { $state = "$($b.state)" }
                 if ($b.PSObject.Properties.Name -contains 'monitor') { $monitor = [int]$b.monitor }
+                if ($b.PSObject.Properties.Name -contains 'force')   { $force = ($b.force -eq $true) }
             }
             if ($op -notin @('close','focus','move','resize','state','center','position')) {
                 Write-JsonResponse $ctx 404 @{ error = "unknown window op '$op'" }
@@ -1471,7 +1498,7 @@ while ($listener.IsListening) {
                 Write-JsonResponse $ctx 400 @{ error = "need 'hwnd' or 'title'" }
             }
             else {
-                $r = Invoke-WindowOp $op $hwnd $title $x $y $ww $hh $state $monitor
+                $r = Invoke-WindowOp $op $hwnd $title $x $y $ww $hh $state $monitor $force
                 ("{0}  window {1} title='{2}' hwnd={3} count={4}" -f (Get-Date -Format s), $op, $title, $hwnd, $r.count) |
                     Out-File -FilePath $logFile -Append -Encoding utf8
                 $code = 200

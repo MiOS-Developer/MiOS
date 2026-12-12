@@ -2,7 +2,7 @@
 // AI-related: /usr/lib/mios/ts/portal/setpage.ts, /usr/lib/mios/ts/portal/bundle.ts, /usr/share/mios/configurator/mios.html, /build-mios.ps1, /usr/libexec/mios/mios-configurator-launch, /tests/test-portal-settings.sh
 // AI-functions: fileStore, bootEditor
 
-import { homeCss } from "./styles.ts";
+import { homeCss, styleOf } from "./styles.ts";
 import { esc } from "./render.ts";
 import { copyValue, editToml, isTable, parseToml, pathId, sameValue, valueAt } from "./toml.ts";
 import type { TomlEdit, TomlTable } from "./toml.ts";
@@ -113,7 +113,8 @@ export function bootEditor(): void {
   const files = fileStore(seed, staged.trim() ? staged : "", saveFile);
   const store: SettingsStore = local ? files : serverStore("#");
   const style = document.createElement("style");
-  style.textContent = homeCss(0);
+  // The file's own [theme.portal_style] (the seed is the settings file): there is no Portal to resolve it.
+  style.textContent = homeCss(0, undefined, styleOf(parseToml(seed).root));
   document.head.appendChild(style);
   root.innerHTML = '<div class="mh-shell" data-nav-hidden="true"><header class="mh-top"><a class="mh-brand" href="' + (local ? "#" : "/") + '">Mi<b>OS</b></a>' +
     (local ? '<span class="mh-note mh-t mh-file" data-file></span><button class="mh-btn" type="button" data-file-act="new">New</button><button class="mh-btn" type="button" data-file-act="open">Open a file</button><input type="file" accept=".toml,text/plain" hidden>' : "") +
