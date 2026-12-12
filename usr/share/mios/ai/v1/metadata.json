@@ -1,8 +1,8 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4509,
-  "total_metadata_entries": 3833,
-  "total_hints": 3825,
+  "total_files_scanned": 4511,
+  "total_metadata_entries": 3835,
+  "total_hints": 3827,
   "total_functions_indexed": 3205,
   "total_related_links": 8368,
   "entries": [
@@ -21147,6 +21147,15 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/embedgate.py",
+      "hint": "Embedding gate -- caps in-flight /v1/embeddings on the shared light lane and lets live chat turns go first.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/routing.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/routing/fanout.py",
       "hint": "Council/swarm fan-out SELECTION (refactor R3 wave; de-hardcoded per operator \"the scoring IS a hardcode in and of itself\").",
       "related": [],
@@ -23080,6 +23089,15 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/agent-pipe.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/test_mios_embedgate.py",
+      "hint": "Stdlib unit test for mios_pipe.routing.embedgate -- embedding concurrency cap and chat-first yielding.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/routing.md",
       "comment_style": "hash",
       "has_shebang": true
     },

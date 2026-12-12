@@ -9359,6 +9359,9 @@ stream_path = "/var/lib/mios/hermes-tail/frontier/frontier.jsonl"
 
 [agent_pipe]
 stream_keepalive_s = 15  # SSE comments keep clients connected during routing and model waits.
+embed_concurrency = 1    # embedding requests in flight from agent-pipe to the shared light lane (embedgate)
+embed_yield_max_s = 30   # a background embed waits at most this long for live chat turns to finish
+embed_slow_log_s = 10    # log caller + timing for any embed slower than this
 tool_loop_limit = 20
 reflexion_limit = 2
 tool_max_iters = 15

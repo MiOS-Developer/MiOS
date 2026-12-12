@@ -127,7 +127,7 @@ async def _mcp_embed_new_tools() -> None:
             ex = [str(e).strip() for e in (info.get("examples") or []) if str(e).strip()]
             if ex:
                 txt += "\nExample requests: " + " | ".join(ex)
-            vec = await _embed_one(txt, prefix="search_document: ")
+            vec = await _embed_one(txt, prefix="search_document: ", background=True)
             if vec:
                 _MCP_EMBEDDINGS[k] = vec
     except Exception:  # noqa: BLE001
@@ -315,7 +315,7 @@ async def _refresh_app_inventory(force: bool = False) -> None:
             if _embed_in_cooldown():
                 continue
             blob = f"{rec.get('name','')}: {rec.get('description','')}".strip()
-            vec = await _embed_one(blob, prefix="search_document: ")
+            vec = await _embed_one(blob, prefix="search_document: ", background=True)
             if not vec:
                 _embed_note_failure()
                 continue

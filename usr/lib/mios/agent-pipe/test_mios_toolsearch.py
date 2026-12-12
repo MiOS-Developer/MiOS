@@ -23,7 +23,7 @@ def _cos(a, b):
 
 _QVEC = {"find on the web": [1.0, 0.0], "": None}
 
-def _embed_stub(text, prefix=None):
+def _embed_stub(text, prefix=None, **_kw):
     async def _inner():
         return _QVEC.get(text, [1.0, 0.0])
     return _inner()
@@ -160,7 +160,7 @@ def test_verb_embed_fingerprint_deterministic_and_stale():
 def test_embedding_prefix_hygiene():
     embedded_calls = []
 
-    async def _embed_tracker(text, prefix=None):
+    async def _embed_tracker(text, prefix=None, **_kw):
         embedded_calls.append((text, prefix))
         return [1.0, 0.0]
 
