@@ -169,6 +169,8 @@ strict_no_write = [
   "mios-firewall-ports.service", # firewall-cmd asks the separate daemon to persist changes
   "mios-verify-root.service", # measures/verifies existing root files
   "mios-wol-proxy.service", # reads configuration and sends authenticated network packets
+  "mios-owui-signin.service", # passes requests on to Open WebUI and asks the Portal; writes nothing
+  "mios-people.service", # writes only to the login database role mios_people
 ]
 strict_no_write_user = []
 drift = []
@@ -372,6 +374,160 @@ OnUnitActiveSec = "60s"
 
 [units."mios-credential-apply.timer".Install]
 WantedBy = "timers.target"
+
+[units."mios-owui-signin.service".Unit]
+comment = "# AI-hint: Open WebUI's address for people and programs ([ports].open_webui): passes every request on to Open WebUI on loopback and signs a person in through its trusted header, the person the Portal's session or the kernel names.\n# AI-related: /usr/libexec/mios/mios-owui-signin, /usr/lib/mios/mios_owui_accounts.py, mios-open-webui.service, mios-owui-accounts.service, mios-agent-pipe.service"
+Description = "'MiOS' sign-in to Open WebUI"
+Documentation = "file:///usr/libexec/mios/mios-owui-signin"
+After = "network.target mios-secret-init.service"
+
+[units."mios-owui-signin.service".Service]
+comment1 = "# People's requests and sign-ins pass through this process, so no other service's uid may read its memory.\n# The header's secret name arrives as a credential; nothing else here can read /etc/mios/secrets."
+DynamicUser = "yes"
+LoadCredential = "open-webui-signin:/etc/mios/secrets/open-webui-signin.env"
+EnvironmentFile = "/etc/mios/install.env"
+ExecStart = "/usr/lib/mios/agents/.venv/bin/python3 /usr/libexec/mios/mios-owui-signin"
+Restart = "always"
+RestartSec = "5s"
+MemoryMax = "512M"
+NoNewPrivileges = "yes"
+ProtectSystem = "strict"
+ProtectHome = "yes"
+PrivateTmp = "yes"
+PrivateDevices = "yes"
+ProtectKernelTunables = "yes"
+ProtectKernelModules = "yes"
+ProtectControlGroups = "yes"
+comment2 = "# AF_NETLINK: the kernel's answer which account owns a caller's socket (sock_diag)."
+RestrictAddressFamilies = "AF_INET AF_INET6 AF_NETLINK AF_UNIX"
+
+[units."mios-owui-signin.service".Install]
+WantedBy = "multi-user.target"
+
+[units."mios-owui-accounts.service".Unit]
+comment = "# AI-hint: Oneshot that makes Open WebUI's accounts follow the MiOS accounts ([owui.accounts]): the people in PostgreSQL and the owner, admin only when MiOS says so, after a copy of webui.db.\n# AI-related: /usr/libexec/mios/mios-owui-accounts, /usr/lib/mios/mios_owui_accounts.py, mios-owui-accounts.timer, mios-open-webui.service, mios-pgvector.service"
+Description = "'MiOS' Open WebUI accounts from the MiOS accounts"
+Documentation = "file:///usr/libexec/mios/mios-owui-accounts"
+After = "mios-open-webui.service mios-pgvector.service mios-secret-init.service"
+
+[units."mios-owui-accounts.service".Service]
+comment1 = "# Root: it reads the sign-in header's secret name and copies Open WebUI's database (backup_dir, people_map)."
+Type = "oneshot"
+ExecStart = "/usr/libexec/mios/mios-owui-accounts"
+TimeoutStartSec = "120s"
+SuccessExitStatus = "3"
+NoNewPrivileges = "yes"
+PrivateTmp = "yes"
+ProtectSystem = "strict"
+ProtectHome = "yes"
+comment2 = "# SQLite's backup reads webui.db while Open WebUI writes it, and may need its lock files there."
+ReadWritePaths = "-/var/lib/mios/open-webui"
+RuntimeDirectory = "mios-owui-accounts"
+RuntimeDirectoryMode = "0755"
+RuntimeDirectoryPreserve = "yes"
+StateDirectory = "mios/owui-accounts"
+StateDirectoryMode = "0700"
+
+[units."mios-owui-accounts.service".Install]
+WantedBy = "multi-user.target"
+
+[units."mios-owui-accounts.timer".Unit]
+comment = "# AI-hint: systemd timer that re-runs mios-owui-accounts.service, so a person added, removed or made an administrator in MiOS is so in Open WebUI within one interval.\n# AI-related: /usr/lib/systemd/system/mios-owui-accounts.service, /usr/share/mios/mios.toml [owui.accounts]"
+Description = "'MiOS' Open WebUI accounts schedule"
+
+[units."mios-owui-accounts.timer".Timer]
+OnBootSec = "3min"
+OnUnitActiveSec = "60s"
+
+[units."mios-owui-accounts.timer".Install]
+WantedBy = "timers.target"
+
+[units."mios-people.service".Unit]
+comment = "# AI-hint: Oneshot that makes the login database (the account table) follow the people mios.toml declares ([users.<name>], [accounts.people]): adds, updates and switches off rows, never a password, the owner or a service.\n# AI-related: /usr/libexec/mios/mios-people, /usr/lib/mios/mios_people.py, mios-people.timer, mios-pgvector.service, mios-account-sync.service, mios-owui-accounts.service"
+Description = "'MiOS' people from mios.toml into the login database"
+Documentation = "file:///usr/libexec/mios/mios-people"
+After = "mios-pgvector.service tailscaled.service"
+
+[units."mios-people.service".Service]
+comment1 = "# Root reads the host tier; the database role mios_people may write every column of a person but the password."
+Type = "oneshot"
+ExecStart = "/usr/libexec/mios/mios-people"
+TimeoutStartSec = "60s"
+SuccessExitStatus = "4"
+NoNewPrivileges = "yes"
+PrivateTmp = "yes"
+ProtectSystem = "strict"
+ProtectHome = "yes"
+
+[units."mios-people.service".Install]
+WantedBy = "multi-user.target"
+
+[units."mios-people.timer".Unit]
+comment = "# AI-hint: systemd timer that re-runs mios-people.service, so a person added to, changed in or removed from mios.toml is so in the login database within one interval.\n# AI-related: /usr/lib/systemd/system/mios-people.service, /usr/share/mios/mios.toml [accounts.people] [users]"
+Description = "'MiOS' people from mios.toml schedule"
+
+[units."mios-people.timer".Timer]
+OnBootSec = "2min"
+OnUnitActiveSec = "60s"
+
+[units."mios-people.timer".Install]
+WantedBy = "timers.target"
+
+[units."mios-owner-password.service".Unit]
+comment = "# AI-hint: Oneshot that gives the owner's locked login (UID 1000) its password from the shared login database, because an image bakes none; it never changes a password that is already set.\n# AI-related: /usr/libexec/mios/mios-owner-password, mios-owner-password.timer, mios-owner-password-console.service, mios-pgvector.service, /usr/share/mios/mios.toml [accounts]"
+Description = "'MiOS' owner password from the login database"
+Documentation = "file:///usr/libexec/mios/mios-owner-password"
+After = "mios-pgvector.service tailscaled.service"
+
+[units."mios-owner-password.service".Service]
+comment1 = "# 4: no password to take yet (the login database does not answer or has no owner row); the timer tries again."
+Type = "oneshot"
+ExecStart = "/usr/libexec/mios/mios-owner-password"
+TimeoutStartSec = "60s"
+SuccessExitStatus = "4"
+NoNewPrivileges = "yes"
+PrivateTmp = "yes"
+ProtectSystem = "strict"
+ReadWritePaths = "/etc"
+ProtectHome = "yes"
+
+[units."mios-owner-password.service".Install]
+WantedBy = "multi-user.target"
+
+[units."mios-owner-password.timer".Unit]
+comment = "# AI-hint: systemd timer that re-runs mios-owner-password.service, so a machine that joins the mesh after its first boot takes the owner's password from the login database within one interval.\n# AI-related: /usr/lib/systemd/system/mios-owner-password.service, /usr/libexec/mios/mios-owner-password"
+Description = "'MiOS' owner password from the login database schedule"
+
+[units."mios-owner-password.timer".Timer]
+OnBootSec = "1min"
+OnUnitActiveSec = "2min"
+
+[units."mios-owner-password.timer".Install]
+WantedBy = "timers.target"
+
+[units."mios-owner-password-console.service".Unit]
+comment = "# AI-hint: On a desktop (graphical.target) that has no login database, asks at the console (tty1) for the owner's password before the desktop starts; it waits [accounts].owner_database_wait_s for the database first and exits at once when the owner's login already has a password.\n# AI-related: /usr/libexec/mios/mios-owner-password, mios-owner-password.service, /usr/share/mios/mios.toml [accounts]"
+Description = "'MiOS' owner password at the console"
+Documentation = "file:///usr/libexec/mios/mios-owner-password"
+After = "mios-pgvector.service tailscaled.service systemd-user-sessions.service"
+Before = "display-manager.service getty@tty1.service"
+ConditionPathExists = "/dev/tty1"
+ConditionVirtualization = ["!container", "!wsl"]
+
+[units."mios-owner-password-console.service".Service]
+Type = "oneshot"
+ExecStart = "/usr/libexec/mios/mios-owner-password --console"
+StandardInput = "tty"
+StandardOutput = "tty"
+TTYPath = "/dev/tty1"
+TTYReset = "yes"
+TTYVHangup = "yes"
+TimeoutStartSec = "infinity"
+SuccessExitStatus = "4"
+RemainAfterExit = "no"
+
+[units."mios-owner-password-console.service".Install]
+WantedBy = "graphical.target"
 
 [units."mios-ssh-ca.service".Unit]
 comment = "# AI-hint: Serves the MiOS user SSH CA ([ssh.ca]) on this node's tailnet IPv4 at [ports].ssh_ca: POST /v1/ssh/certificates signs a short-lived [ssh].user certificate for a node the tailnet names hostname_glob and that is the signer's own or carries a trusted tag. Exits 0 unless [ssh.ca].enabled and this node is [ssh.ca].signer.\n# AI-related: /usr/libexec/mios/mios-ssh-ca, /usr/share/mios/mios.toml, /usr/lib/mios/mios_credentials.py, mios-credential-apply.service, tailscaled.service"
@@ -1143,7 +1299,7 @@ After = 'mios-pgvector.service'
 Wants = 'mios-pgvector.service'
 
 [units."mios-account-sync.service".Service]
-comment = "# Without PostgreSQL it follows its signed copy. /etc stays read-only until the owner lets it change logins."
+comment = "# Without PostgreSQL it follows its signed copy. It changes logins only while [accounts].apply names logins."
 Type = 'simple'
 EnvironmentFile = '-/etc/mios/install.env'
 ExecStart = '/usr/libexec/mios/mios-account-sync --daemon'
@@ -1153,6 +1309,8 @@ NoNewPrivileges = 'yes'
 ProtectSystem = 'full'
 ProtectHome = 'read-only'
 PrivateTmp = 'yes'
+comment2 = "# useradd and gpasswd write /etc (passwd, shadow, group, gshadow) and a new person's home."
+ReadWritePaths = '/etc -/home -/var/home'
 
 [units."mios-account-sync.service".Install]
 WantedBy = 'multi-user.target'
@@ -1233,6 +1391,63 @@ groups = []
 # Linux logins that PostgreSQL does not decide about: never changed, never blocked. mios-editor is the login of the cloud
 # machines. Someone who signs in with an SSH key only, without a password in PostgreSQL, belongs here too.
 keep = ["mios-editor"]
+# The owner's login (UID 1000) in an image has no password: images bake none (Kabu, 12 December). On the first join
+# mios-owner-password gives it the owner's password from the login database, and only ever fills a locked login.
+owner_from_database = true
+# A machine with no login database asks at its own console (mios-owner-password-console) after this many seconds.
+owner_database_wait_s = 90
+owner_password_min_length = 8
+
+# The rules of a person of MiOS whom the owner has given no [users.<name>] yet (the owner's answer of 5 December
+# 02:00): chat, and search on the web. The owner ([identity].username) may do everything, whatever [users] says.
+# Open WebUI's accounts are these people (mios-owui-accounts), so a chat there names its person.
+[accounts.new_person]
+allowed_verbs  = ["web_search", "fetch_page"]
+max_permission = "read"
+catalog_only   = true          # no tool outside the verb catalogue either (an MCP server's)
+# The names under [tailscale.services] a person reaches unless their [users.<name>].services says otherwise: the Portal's
+# sign-in (its pages stay the administrators') and Open WebUI.
+services       = ["portal", "open-webui"]
+
+# [accounts.people] -- the people of MiOS are declared in mios.toml, never added by a command or by hand in PostgreSQL
+# (the owner, 5 December 13:05: "SSOT ADDS USERS"). Each [users.<name>] is one person; the owner is [identity] and never
+# such an entry. mios-people (service and timer) makes the login database of every machine follow them; Linux logins
+# (mios-account-sync), Open WebUI (mios-owui-accounts), the Portal's sign-in, the MiOS AI rules and local Windows
+# accounts (Get-MiOS.ps1) follow that. A person who is removed or switched off is switched off everywhere; nothing is
+# deleted and a user number is never given twice. No password is ever written from here: the person sets their own
+# at the first sign-in (mios-first-password). People live in the host tier (/etc/mios/mios.d/), which only root writes:
+# a person's name is not shipped in the published vendor file, and an image carries none ([accounts].apply "image").
+#
+#   [users.anna]
+#   display  = "Anna"                  # the name others see
+#   uid      = 2001                    # from uids below: given once, kept for good, never 1000 (the owner's)
+#   admin    = false                   # only true makes an administrator (default false)
+#   machines = ["*"]                   # the MiOS machines (their names on the tailnet) Anna has an account on; "*" = all
+#   os       = ["linux", "windows"]    # what she gets there, from targets below; [] = the apps and services only
+#   groups   = []                      # Linux groups, only from [accounts].groups
+#   services = ["portal", "open-webui"]    # [tailscale.services] she reaches; default [accounts.new_person].services
+#   enabled  = true                    # false switches her off everywhere
+#   # Her MiOS AI rules, as before: allowed_verbs, denied_verbs, max_permission, catalog_only (else [accounts.new_person]).
+[accounts.people]
+uids              = [2000, 29999]          # [first, last]; above the logins packages and the cloud machines use (1001-1999)
+targets           = ["linux", "windows"]   # what a person may get on a machine ([users.<name>].os)
+# Groups and services that make whoever has them an administrator: only an entry with admin = true may name them.
+# wheel, docker and libvirt control the machine; S-1-5-32-544 is Windows' Administrators. The services run with the
+# owner's rights behind the Portal.
+admin_groups      = ["wheel", "sudo", "adm", "docker", "libvirt", "S-1-5-32-544"]
+admin_services    = ["code-server", "cockpit", "ttyd", "guacamole", "ai", "llm-heavy"]
+# Rows of programs in the account table, never a person: usr/bin/mios keeps each chat as mios-cli-<id>.
+reserved_prefixes = ["mios-cli-"]
+# A person's local Windows account (Get-MiOS.ps1): a standard one in these groups (S-1-5-32-545 is Users), marked with
+# this description. MiOS only ever switches off accounts that carry it; it never makes a Microsoft account.
+windows_groups      = ["S-1-5-32-545"]
+windows_description = "MiOS person (mios.toml)"
+# While this machine's PostgreSQL lets every program on it in without proof ([pgvector.signin].closed = false), a login of
+# someone who is not an administrator could make itself one in the login database. Such a person then gets no Linux or
+# Windows login, only the apps and services, unless the owner sets this to true.
+logins_before_database_closed = false
+# mios-first-password: the person's own first password, typed by them at the owner's unlocked desktop.
+first_password_min_length = 12
 
 # ----------------------------------------------------------------------------
 # [mios] -- AI Agent Persona. Replaces hardcoded identity strings in the
@@ -1367,9 +1582,8 @@ provenance_taint = true
 # MIOS_PGVECTOR_PASS in the build environment bakes that value into a 0644 file under
 # /usr and the key-only gate stayed green. Every value below is a placeholder
 # and none is a secret; changing any of them is a NEW finding by design.
-max_literals = 2
+max_literals = 1
 grandfathered = [
-  "usr/lib/systemd/system/mios-ha-bootstrap.service:HA_PASSWORD=mios",
   "usr/share/containers/systemd/mios-open-webui.container:RAG_OPENAI_API_KEY=sk-noop",
 ]
 
@@ -1807,6 +2021,16 @@ max_proposals_per_pass = 3   # cap proposals drafted per loop pass (bounded chan
 machine          = ""     # host only: which of the machines below this one is
 machines         = {}     # host only: the machines that hold the login database, each with its address on the tailnet. Empty: none
 certificate_days = 3650   # each machine's own certificate. The others know it by heart, so a new one has to reach them all
+# Below three voting machines login-db.sh runs PostgreSQL itself, and a copy takes over only by command. The voters are
+# the first three of [k3s].machines once it has three (ADR-0032); when all three are also above, the same container
+# starts Patroni on the same data instead, and mios-login-vote is the vote it asks.
+# "command": another machine takes over only when you type `login-db.sh takeover` there. "automatic": Patroni does it by
+# itself when the machine in charge is gone. It sets Patroni's nofailover mark on the copies; only with Patroni.
+takeover         = "command"
+patroni_version  = "4.1.5"          # built into [image.sidecars].login_db from the PGDG repository of the pgvector image
+interface        = "tailscale0"     # where the other machines reach the database, its Patroni API and the vote
+# The ports open to [k3s].ipset (the tailnet addresses of [k3s].machines, kept by mios-k3s) when every machine above
+# is in [k3s].machines; otherwise, or without that ipset, to the addresses in `machines` above.
 
 # Who may connect: a machine with its own certificate, always encrypted. The certificate's name is the role. No
 # passwords exist. The socket is inside the container and shared with nobody, so only the machine's root reaches it.
@@ -1864,11 +2088,25 @@ CREATE TABLE portal_session (
     device   text
 );
 
+-- The last [pgvector].copies nightly dumps of each machine's own database (mios-pgvector-copy). A machine adds and
+-- removes only its own; every machine may read them all, so a lost one is restored on another.
+CREATE TABLE machine_copy (
+    machine text NOT NULL,
+    taken   timestamptz NOT NULL,
+    dump    bytea NOT NULL,
+    PRIMARY KEY (machine, taken)
+);
+ALTER TABLE machine_copy ENABLE ROW LEVEL SECURITY;
+CREATE POLICY every_machine_reads ON machine_copy FOR SELECT USING (true);
+CREATE POLICY adds_its_own ON machine_copy FOR INSERT WITH CHECK (machine = current_user);
+CREATE POLICY removes_its_own ON machine_copy FOR DELETE USING (machine = current_user);
+
 -- Each machine signs in as itself, with a role that mios-login-db.py makes.
 -- It reads the people and never changes them. People are switched off, not deleted, so nobody gets an old user number.
 CREATE ROLE portal NOLOGIN;
 GRANT SELECT ON account TO portal;
 GRANT SELECT, INSERT, UPDATE, DELETE ON portal_client, portal_code, portal_session TO portal;
+GRANT SELECT, INSERT, DELETE ON machine_copy TO portal;
 
 COMMIT;
 '''
@@ -1878,6 +2116,27 @@ listen_addresses         = "127.0.0.1"     # [tailscale.serve.routes.login_db] t
 ssl                      = "on"
 ssl_min_protocol_version = "TLSv1.3"
 synchronous_commit       = "on"     # a login counts only once it is saved
+
+# patroni.yml, written by mios-login-db.py on each machine with three voters. mios-login-db.py refuses to write one
+# where the four rules below are changed: without them a server that is cut off could still confirm a save.
+[shared_login.patroni]
+scope                   = "login"     # the name of the cluster in the vote
+namespace               = "/mios/"
+ttl                     = 30          # seconds until the permission of the machine in charge runs out
+loop_wait               = 10
+retry_timeout           = 10
+synchronous_mode        = true        # must stay: a save counts only when a copy has it too
+synchronous_mode_strict = true        # must stay: without it a machine that is alone goes on saving
+synchronous_node_count  = 1           # must stay: one named copy confirms each save, never a quorum
+failsafe_mode           = false       # must stay: a server keeps its permission only through the vote
+use_pg_rewind           = false       # an old server that went ahead comes back only by command (patronictl reinit)
+
+# mios-login-vote: the etcd of the three voting machines, static from the start and never grown. Data in vote/ of the
+# login folder, as [services.pgvector].uid. The times suit a tailnet ([k3s] uses the same).
+[shared_login.vote]
+token        = "mios-login-vote"
+heartbeat_ms = 500
+election_ms  = 5000
 
 [portal]
 # Externally-reachable name for the portal's service tiles (e.g. a Tailscale
@@ -1960,6 +2219,7 @@ phone_max_px       = 760    # at or below this viewport width the sidebar is a d
 hosts_show_offline = true   # offline mesh hosts stay listed, dimmed
 mesh_stats         = true   # Overview asks every online MiOS machine's Portal for its quick stats (GET /portal/home/stats, signed in there)
 live_desktops      = true   # Overview shows each machine's view-only browser desktop stream by default (the person can switch it off)
+mesh_limits        = [600, 120]  # [how long a browser may reuse the mesh stats preflight (Access-Control-Max-Age, s), history samples each chart keeps]
 # Sidebar order, labels and groups; each id is a page the Portal renders and the first one opens after signing in.
 # services = the [ports] keys of the web apps listed on that page, and only there (the rest are on "apps").
 # cockpit  = the page of that machine's Cockpit that goes deeper.
@@ -2042,6 +2302,11 @@ guacamole_web = "/guacamole/"
 # second value.
 [portal.app]
 toolbar   = "top-left"
+# The installed Portal app (GET /portal/manifest.webmanifest, portal_assets.manifest): its name is [desktop.portal.gecko].name,
+# its colours [colors].bg. description: the store and install dialog text; shortcuts: [portal.home].nav ids in the app
+# icon's jump list (long-press on a phone, right-click on a desktop), each opening that page.
+description = "Your MiOS machines, services, remote desktops and AI in one place."
+shortcuts   = ["chat", "overview", "desktops", "terminals", "settings"]
 osk_dvh   = [38, 22, 72]
 osk_px    = [980, 420, 1680]
 repeat_ms = [450, 45]
@@ -3165,7 +3430,7 @@ fields = [
   { key = "keybindings.global.bindings", label = "Shortcuts", keep = ["app-drawer", "terminal", "close-window", "toggle-placement", "fullscreen", "hypr3d-toggle", "keymap", "vm-passthrough-toggle", "vm-fullscreen", "vm-command-modifier"], entry = { id = "", tier = 1, chord = "", action = "", realized_by = "hyprland", passthrough = ["vm-passthrough"] } },
 ]
 # Not for the person's own layer: only the shipped file and the machine's own files may set these.
-fixed = ["portal.status.snapshot_dir", "portal.status.repo_root", "portal.status.probe_timeout_s", "portal.status.request_timeout_s", "settings_page", "security.secret_keys", "security.operator_tier"]
+fixed = ["portal.status.snapshot_dir", "portal.status.repo_root", "portal.status.probe_timeout_s", "portal.status.request_timeout_s", "settings_page", "security.secret_keys", "security.operator_tier", "users", "accounts"]
 # What has to fit together: key (times that many) stays below than; most = it may be equal; zero = 0 is always allowed.
 rules = [
   { key = "keybindings.global.controller.nav.app_query_timeout_ms", than = "keybindings.global.controller.nav.app_poll_ms", most = true },
@@ -4203,6 +4468,10 @@ accounts   = [
   "830",                       # mios-node-container, an account only the container has
 ]
 group      = "wheel"
+# Services people sign in to. The kernel names only the service, so a tool call from one of these must name the person
+# signed in to it (Open WebUI forwards its X-OpenWebUI-User-* headers); agent-pipe /v1/dispatch refuses one that names
+# nobody, and checks the named person like the chat of that service.
+front_ends = ["mios-open-webui"]
 # Units that connect as root for whoever connects to them: a connection from one of these counts for nobody.
 # On Windows (WSL), every Windows program arrives as root too, whichever Windows account runs it. Add "/" there (the control
 # group of that relay) to refuse them all: they then use http://localhost:<[ports].portal_tailnet> and sign in.
@@ -6978,7 +7247,7 @@ cmd        = "MIOS_EXECUTION_SESSION={session=} MIOS_LAUNCH_POSITION={position=d
 cmd_args   = "MIOS_EXECUTION_SESSION={session=} MIOS_LAUNCH_POSITION={position=default} mios-launch {name!}{args*}"
   [verbs.open_app.params.name]
   type    = "string"
-  desc    = "App display name, full path (paths get basename-extracted), or protocol URI (scheme://... passed verbatim)."
+  desc    = "Only the app's own name (as installed, or as mios_find reports it), a full path (paths get basename-extracted), or a protocol URI (scheme://... passed verbatim). Words of the request that say where or how to open the app are not part of its name: they go into position, monitor and session."
   aliases = ["query", "title", "app", "target", "program", "path", "file", "binary", "exe"]
   [verbs.open_app.params.position]
   type    = "string"
@@ -6995,7 +7264,7 @@ cmd_args   = "MIOS_EXECUTION_SESSION={session=} MIOS_LAUNCH_POSITION={position=d
 
   [verbs.open_app.params.session]
   type    = "string"
-  desc    = "Requested ready desktop execution target ID, live session ID, or exact registered endpoint ID from the current window/session inventory. Empty selects the operator desktop; stopped guests are never started."
+  desc    = "Which desktop: a ready execution target ID, live session ID, or exact registered endpoint ID from the current window/session inventory. Empty selects the operator's own desktop on this machine, whoever asks; stopped guests are never started."
   aliases = ["target_session", "execution_target_id"]
   default = ""
 
@@ -7144,12 +7413,13 @@ cmd        = "mios-window restore {title}"
 [verbs.close_window]
 section    = "Window / app launch"
 sig        = 'title, mode="graceful"?'
-desc       = "Gracefully CLOSE an OPEN Windows window by title (sends WM_CLOSE so the app saves state). Force-kill is intentionally unsupported. Use to close / quit / dismiss a window -- not to hide it (use minimize_window to send it to the taskbar)."
-examples   = ["close the Firefox window", "quit Notepad", "close the Spotify window", "dismiss the dialog window"]
+desc       = "CLOSE an OPEN window by title. mode='graceful' (default) asks the app to close (WM_CLOSE on Windows), so it can save. mode='force' KILLS the window's process at once and unsaved work is lost -- use it only when graceful did not close the window. Force ends a process only when the title fits that one process and every window it shows (else it refuses and names them). Use to close / quit / dismiss a window -- not to hide it (use minimize_window to send it to the taskbar)."
+examples   = ["close the Firefox window", "quit Notepad", "close the Spotify window", "dismiss the dialog window", "the window does not close, force it"]
 tier = "rare"
 permission = "write"
-hidden     = true   # consolidated into [verbs.window_state]; kept parsed + dispatchable (mode was never in cmd)
-cmd        = "mios-window close {title}"
+hidden     = true   # consolidated into [verbs.window_state]; kept parsed + dispatchable for mode
+# The owner's answer of 5 December 02:00: force kills the window's process.
+cmd        = "mios-window close {title}{mode?--mode}"
   [verbs.close_window.params.title]
   type = "string"
   aliases = ["name", "window", "app"]
@@ -8727,6 +8997,38 @@ display_name = "${MIOS_AI_AGENT_MODEL}"
 # mios-owui-install-tools reconciles only this provider's API type after probing it.
 api_type = "responses"
 
+[owui.accounts]
+# Open WebUI's accounts are the MiOS accounts, on every machine (the owner, 5 December 02:05): every enabled person
+# in PostgreSQL ([accounts]) and the owner ([identity].username), each <name>@<email_domain>. mios-owui-accounts keeps
+# them so (usr/lib/mios/mios_owui_accounts.py); the owner's account from before ([identity].email) becomes the owner's
+# with all its chats. People sign in through MiOS: mios-owui-signin on [ports].open_webui sends Open WebUI the person
+# the Portal's session or the kernel names, in a header whose name is this machine's secret. Nobody has a password
+# of Open WebUI. Off: Open WebUI keeps its own accounts (its sign-in still needs MiOS while the header is set).
+enabled        = true
+email_domain   = "localhost"        # Open WebUI takes <name>@localhost as an address
+# Only MiOS makes an administrator: the owner, and whom PostgreSQL makes one (account.is_admin). Everybody else:
+role           = "user"
+# An account of Open WebUI that is no MiOS account (any more): it keeps its chats, but cannot open them.
+others_role    = "pending"
+# Open WebUI's own role for an account it would make itself (DEFAULT_USER_ROLE), and its sign-up stays off.
+default_role   = "pending"
+# Where Open WebUI reads the trusted header. A request there gets it only from MiOS.
+signin_paths   = ["/api/v1/auths/signin"]
+signin_secret  = "/etc/mios/secrets/open-webui-signin.env"   # its name, made by mios-secret-init
+listen         = "${MIOS_NETWORK_BIND_ALL}"                  # where people reach Open WebUI, as before
+portal_cookies = ["mios_portal", "mios_device"]              # the Portal's own: never passed on to Open WebUI
+# Open WebUI's shared name on the tailnet (the owner, 5 December 04:40): mios-owui-signin's listener on
+# [ports].open_webui_tailnet needs the Portal's sign-in for every request. These pages of the Portal's sign-in (the
+# password, and the sign-in without one that the person allows where they are signed in) pass to the Portal's tailnet
+# listener under that name; Open WebUI has none of these paths.
+tailnet_portal_paths = ["/login", "/portal/login", "/portal/logout", "/portal/device", "/portal/icon.svg",
+                        "/portal/icon-192.png", "/portal/icon-512.png"]
+people_map     = "/run/mios-owui-accounts/people.json"       # {uid: address}, for a person's own programs here
+database       = "/var/lib/mios/open-webui/webui.db"
+# A copy of Open WebUI's database before every pass that changes an account; the newest `backups` stay.
+backup_dir     = "/var/lib/mios/owui-accounts"
+backups        = 20
+
 [owui.skills]
 # Canonical procedural packages, separate from the mined [skills] DAG catalog
 # and the RAG knowledge collection. Open WebUI's native skills tools advertise
@@ -9099,6 +9401,9 @@ backup_dir     = "/var/lib/mios/backups"
 # daily snapshots. Read by shell/timer via MIOS_PGVECTOR_BACKUP_KEEP (userenv slot +
 # render allowlist below).
 backup_keep    = 7
+# How many of the newest dumps mios-pgvector-copy keeps per machine in the shared login database ([shared_login]),
+# where every machine holds them, so a lost machine's database is restored on another one.
+copies         = 2
 # Bind the Postgres listener to loopback only. true (default) = 127.0.0.1 (the
 # confined non-root agent-pipe + mios-pg-query reach it over loopback; nothing
 # off-box can). userenv maps this to a concrete bind address (MIOS_PG_BIND_ADDR)
@@ -9144,6 +9449,13 @@ mios_agents         = { account = "mios-ai", in = ["mios_memory"] }     # Hermes
 mios_operator       = { account = "operator", in = ["mios_memory"] }
 
 mios_account_sync   = { account = "root", services = ["mios-account-sync.service"], may = ["SELECT ON account"] }
+# mios-people writes who the people are and never a password: its rights name every other column.
+mios_people         = { account = "root", services = ["mios-people.service"], may = [
+  "SELECT (id, name, kind, uid, display, groups, is_admin, os_targets, enabled, meta) ON account",
+  "INSERT (name, kind, display, uid, groups, is_admin, os_targets, enabled, meta) ON account",
+  "UPDATE (display, uid, groups, is_admin, os_targets, enabled, meta) ON account",
+] }
+mios_owui_accounts  = { account = "root", services = ["mios-owui-accounts.service"], may = ["SELECT (name, kind, uid, enabled, is_admin) ON account"] }
 mios_tailscale_sync = { account = "root", services = ["mios-tailscale-sync.service"], may = ["SELECT ON account"] }
 mios_backup         = { account = "root", services = ["mios-pgvector-backup.service", "mios-backup-pgvector.service"], in = ["pg_read_all_data"], with = "BYPASSRLS" }
 mios_optimize       = { account = "root", services = ["mios-pgvector-optimize.service"], in = ["pg_maintain", "pg_read_all_data"] }
@@ -12025,6 +12337,8 @@ pkgs = [
     "efitools",
     "sbsigntools",
     "tpm2-tss",
+    "mokutil",    # mios-mok-enroll.service queues the MiOS module CA ([build.module_signing])
+    "keyutils",   # keyctl: mios-module-signing-cert.service loads the module signing cert
 ]
 
 [packages.cockpit]
@@ -12236,6 +12550,35 @@ activation_fallback_program = "gtk-launch"
 environment_program = "env"
 terminal_command = ["alacritty", "--title", "{name}", "-e"]
 application_dirs = ["$XDG_DATA_HOME/applications", "~/.local/share/flatpak/exports/share/applications", "/var/lib/flatpak/exports/share/applications", "/usr/local/share/applications", "/usr/share/applications"]
+
+# The desktop shell (Quickshell) can hang with the compositor still running: the HUD stops answering, the mouse still
+# moves (b550, Dec 12 19:03-19:06Z, after fast drawer toggles under load: every thread parked, nothing logged). The
+# shell owns org.freedesktop.Notifications, so mios-shell-watchdog.service (miosd) asks it GetServerInformation every
+# interval_s; after `failures` answers missing timeout_s in a row it restarts `unit` (open apps stay open:
+# KillMode=process). It judges only a shell that owns the name, never another notification daemon.
+[desktop.shell_watchdog]
+enabled = true
+interval_s = 20
+timeout_s = 5
+failures = 3
+unit = "mios-shell.service"
+
+# After a logout or a restart, what was open opens again where it was, without asking: on its workspace, floating
+# or tiled, at its size (`miosd resume serve`, mios-session-resume.service; usr/share/doc/mios/desktop-resume.md).
+# Each app opens once, the way it was started: its desktop entry, its Flatpak or its command line. Apps that
+# keep their own windows and tabs (the Portal) open once and bring back the rest themselves. A window of a
+# service of the user manager comes back with its unit and is not opened twice.
+[desktop.resume]
+enabled = true
+state = "mios/session.json"        # under $XDG_STATE_HOME, 0600
+settle_ms = 3000                   # a change of which windows are open is kept once the desktop was still this long (a logout closes every window first)
+refresh_s = 60                     # places and sizes of the windows that stay open are kept this often
+start_delay_ms = 1500              # after the desktop started, before the first app opens
+open_timeout_s = 60                # how long the apps have to show their windows; a later one stays where it opens
+launch_gap_ms = 300                # between two apps, so a busy machine is not asked for everything at once
+desktop_launcher = "/usr/libexec/mios/mios-desktop-launch"
+flatpak = ["flatpak", "run", "{app}"]
+command = ["systemd-run", "--user", "--scope", "--slice=app.slice", "--collect", "--quiet", "--"]   # a command line opens in a scope of its own
 
 # Native Lua configuration for Hyprland 0.55+; generated by mios-gen render-hyprland.
 [desktop.hyprland]
@@ -12760,8 +13103,11 @@ scale = 1
 # Per-output monitor rules keyed by connector name ([desktop.hyprland.monitors.HDMI-A-1]),
 # projected after the catch-all so a named output overrides it. Keys: mode
 # ("preferred" | "highres" | "highrr" | "WxH@Hz"), position ("auto" | "XxY"), scale (0.25..4),
-# transform (0..7), disabled (bool), primary (bool, one output: cursor.default_monitor).
-# Vendor ships none; mios-displays saves the operator's layout into the
+# transform (0..7), disabled (bool), primary (bool, one output: cursor.default_monitor),
+# vrr (0 off | 1 on | 2 fullscreen | 3 fullscreen video/game; overrides misc.vrr for that output).
+# An output wired through a KVM or capture device needs vrr = 0: with adaptive sync on, the capture
+# chip and the pass-through display go black (b550 HDMI-A-1 behind the NanoKVM, Dec 12). Keys left
+# out (mode, position, scale) come from the catch-all rule above. Vendor ships none; mios-displays saves the operator's layout into the
 # [desktop.displays].save_tier mios.d drop-in.
 [desktop.hyprland.monitors]
 
@@ -13768,7 +14114,9 @@ firecrawl          = 8820     # self-hosted firecrawl api -- the firecrawl-api m
 firecrawl_internal = 3002     # firecrawl container internal listening port (upstream default 3002)
 hermes             = 8720     # Hermes gateway (canonical /v1). ONE key: hermes-worker.service is the only unit running `hermes gateway run` and binds this.
 hermes_dashboard   = 8210     # Hermes Dashboard web UI (sessions, skills, stats)
-open_webui         = 8200     # Open WebUI (rich LLM interface at http://localhost:3033)
+open_webui         = 8200     # Open WebUI's address for people and programs: mios-owui-signin, which signs people in through MiOS
+open_webui_app     = 8230     # Open WebUI itself, on loopback only: everybody else goes through open_webui
+open_webui_tailnet = 8240     # Open WebUI's shared name on the tailnet: mios-owui-signin's second listener, where every request needs the Portal's sign-in. Loopback, published by [tailscale.serve.routes.open_webui]
 # hermes_workspace REMOVED (port 3033 freed) -- use the
 # hermes-agent dashboard at port 9119 instead.
 code_server        = 8900     # code-server (VS Code in a browser; matches image default)
@@ -13784,6 +14132,9 @@ vnc_live           = 8360     # mios-vnc-live: the same, sharing the live screen
 windows_rdp        = 3389     # a Windows host's own RDP listener (Remote Desktop Services), protocol-pinned; [windows.remote]
 pgvector           = 8600     # PostgreSQL + pgvector unified agent DB (WS-9, FOSS; sole agent DB since the WS-A3 cutover)
 login_db           = 8610     # the login database that machines share ([shared_login]), always encrypted
+login_db_api       = 8660     # Patroni's API of the login database, with three voters: the machine's tailnet address, machines' certificates only
+login_db_vote      = 8670     # mios-login-vote, the etcd that Patroni asks: tailnet address and loopback, machines' certificates only
+login_db_vote_peer = 8680     # mios-login-vote between the three voting machines
 pgvector_internal  = 5432     # PostgreSQL internal container listening port (upstream standard 5432; host maps 8600->5432)
 llm_light          = 8500    # mios-llm-light: the primary llama.cpp multi-model + KV-paging lane (WS-10, FOSS; served via the upstream llama-swap proxy image)
 win_llm_light      = 11450   # Windows host llama-swap light lane proxy port
@@ -13861,7 +14212,7 @@ doc     = "Host administration surfaces (operator SSH, Cockpit console + discove
 [ports.categories.webui]
 base    = 8200
 stride  = 10
-members = ["open_webui", "hermes_dashboard", "guacamole_web"]
+members = ["open_webui", "hermes_dashboard", "guacamole_web", "open_webui_app", "open_webui_tailnet"]
 doc     = "Browser-facing application UIs a human opens directly."
 
 [ports.categories.desktop]
@@ -13897,6 +14248,13 @@ stride  = 10
 members = ["pgvector", "login_db"]
 pinned  = { pgvector_internal = 5432 }
 doc     = "Datastores (the unified agent DB, and the login database that machines share)."
+
+# Its own band: the data category's next slot, 8640, is a retired number ([docs].retired_ports), and 8650 is the node's.
+[ports.categories.login]
+base    = 8660
+stride  = 10
+members = ["login_db_api", "login_db_vote", "login_db_vote_peer"]
+doc     = "Failover of the login database that machines share ([shared_login]): Patroni's API, then the etcd vote for clients and between the three voters. Each opens only on the tailnet interface, from the firewalld ipset of the cluster's machines."
 
 [ports.categories.agent]
 base    = 8700
@@ -14022,11 +14380,12 @@ micro_repo         = "https://github.com/mios-developer/mios-micro.git"       # 
 non_addressable = [
   "adguard_dns", "adguard_ui", "agent_pipe", "agent_share", "arbiter", "ceph_dashboard", "mcp_gateway",
   "cockpit_internal", "crawl4ai", "crawl4ai_internal", "field_live_chat", "firecrawl_internal",
-  "hermes", "llm_heavy", "llm_light", "llm_distributed", "login_db", "node", "pgvector", "pgvector_internal",
+  "hermes", "llm_heavy", "llm_light", "llm_distributed", "login_db", "login_db_api", "login_db_vote", "login_db_vote_peer",
+  "node", "pgvector", "pgvector_internal",
   "chrome_cdp_worker", "cockpit_link", "cpu_node", "daemon_agent",
   "devpod_agent", "igpu", "win_llm_light",
   "firecrawl",
-  "forge_ssh", "guacamole_web", "guacd", "headscale", "hermes_dashboard", "llm_igpu", "rpc_igpu",
+  "forge_ssh", "guacamole_web", "guacd", "open_webui_app", "open_webui_tailnet", "headscale", "hermes_dashboard", "llm_igpu", "rpc_igpu",
   "k3s_api", "mcp", "model_router", "opencode_gateway", "oscontrol",
   "otelcol_otlp", "piper", "portal_tailnet", "pxe_hub_api", "radosgw", "rdp", "rdp_gnome", "redis", "registry", "registry_internal",
   "windows_rdp", "ssh_wsl",
@@ -14083,6 +14442,11 @@ guacd              = "docker.io/guacamole/guacd:latest"
 pxe_hub            = "quay.io/poseidon/matchbox:latest"
 bib_alpine         = "docker.io/library/alpine:latest"
 pgvector           = "docker.io/pgvector/pgvector:pg18"   # pgvector floats per PostgreSQL MAJOR (pgNN); no :latest tag exists. mios-pgvector-major-upgrade migrates PGDATA across majors
+# The shared login database: the pgvector image above with Patroni ([shared_login].patroni_version), built by
+# 57-mios-sys-build.sh from usr/share/mios/login-db/Containerfile.
+login_db           = "localhost/mios-login-db:latest"
+# mios-login-vote. The etcd 3.6 line (Apache-2.0): Patroni 4.1 names no 3.7. Raise the patch, not the minor.
+etcd               = "gcr.io/etcd-development/etcd:v3.6.17"
 # mios-llm-light lane image. The upstream llama-swap proxy (FOSS, MIT) bundles
 # llama-server + on-demand model swap. Tag carries the CUDA build; verify version.
 llm_light          = "ghcr.io/mostlygeek/llama-swap:cuda"
@@ -14735,7 +15099,9 @@ core = [
   "docker.io/guacamole/guacd:latest",
   "docker.io/jaegertracing/all-in-one:latest",
   "localhost/mios-sunshine:latest",
+  "localhost/mios-login-db:latest",
   "docker.io/pgvector/pgvector:pg18",
+  "gcr.io/etcd-development/etcd:v3.6.17",
   "docker.io/rancher/k3s:latest",
   "docker.io/searxng/searxng:latest",
   "docker.io/valkey/valkey:latest",
@@ -14771,7 +15137,7 @@ firstboot_tokens = ["crawl4ai", "firecrawl", "mios-micro", "mios-ide", "coderun-
 # localhost/mios-piper is built by 57-mios-sys-build.sh with mios-sys, so it
 # belongs to the builder-owned sys group: in extra, mios-bake-group would try to
 # PULL a localhost/* ref and exit 1.
-sys = ["sys", "piper", "sunshine", "mios-node", "mios-forge", "mios-llamacpp-native"]
+sys = ["sys", "piper", "sunshine", "mios-node", "mios-forge", "mios-llamacpp-native", "mios-login-db"]
 cuda = ["cuda"]
 heavy = ["open-webui", "ceph"]
 extra = []
@@ -14796,6 +15162,19 @@ optional_packages = ["hyprland-devel"]
 authority = "MiOS Local RPM Signing"
 created_epoch = 1796337697
 expires_epoch = 1890945697
+
+# Out-of-tree kernel modules (akmods: Xbox, NVIDIA fallback, kvmfr) are signed at image build
+# (automation/lib/module-sign.sh) by the MiOS fleet module-signing key, whose private half reaches
+# the bake only as the named Podman build secret (GitHub secret MIOS_MODULE_SIGNING_KEY, or
+# MIOS_MODULE_SIGNING_KEY_FILE for `just build`). Fedora kernels trust a MOK key only when it is a
+# CA cert (CONFIG_INTEGRITY_CA_MACHINE_KEYRING_MAX) and only with Secure Boot on, so the CA is
+# MOK-enrolled once per host (mios-mok-enroll.service) and the signing cert it issued is loaded into
+# .secondary_trusted_keys at boot (mios-module-signing-cert.service).
+[build.module_signing]
+ca_cert = "/usr/share/mios/pki/mios-module-ca.der"
+signing_cert = "/usr/share/mios/pki/mios-module-signing.der"
+secret_name = "mios_module_signing_key"
+authority = "MiOS Module Signing CA"
 
 [build.artifacts]
 output_dir = "build"
@@ -15077,14 +15456,20 @@ upstream = "ttyd_bash"
 require_auth = true
 credential = "ttyd"
 
-# Open WebUI's SPA shell is public by design, so the gate probes its API instead: every
-# path must ask for the OWUI login (ENABLE_SIGNUP=False -- accounts are the operator's).
+# Open WebUI on the tailnet, behind the Portal's sign-in and its device approval (the owner, 5 December 04:40): the
+# upstream is mios-owui-signin's tailnet listener ([owui.accounts]), where nothing, not even Open WebUI's own page,
+# reaches Open WebUI without a Portal session; accounts are the MiOS accounts, and nobody has a password of Open
+# WebUI. The Portal's sign-in pages answer under the same name (public_paths). The shared
+# name open-webui.<tailnet> ([tailscale.services.open-webui]) is offered only while every probe below asks for that
+# sign-in (mios-tailscale-sync's check of the shared names); the node-name route stays off.
 [tailscale.serve.routes.open_webui]
 enabled = false
 proto = "https"
-upstream = "open_webui"
+upstream = "open_webui_tailnet"
 require_auth = true
-auth_probe_paths = ["/api/v1/chats/", "/api/v1/users/", "/ollama/api/tags", "/openai/models"]
+auth_probe_paths = ["/", "/api/v1/chats/", "/api/v1/users/", "/ollama/api/tags", "/openai/models", "/api/v1/auths/signin",
+                    "ws:/ws/socket.io/"]
+public_paths = ["/login"]
 
 # The primary inference lane's OpenAI-compatible /v1. It has no login of its own, so no shared name carries it:
 # the other MiOS machines use it at this machine's own address ([tailscale.ai_lanes]).
@@ -16381,6 +16766,7 @@ desk_tile_px        = 360     # a live desktop's column: the default the person'
 desk_tile_min_px    = 220     # ... and the slider's bounds
 desk_tile_max_px    = 960
 desk_aspect         = "16 / 9"    # a live desktop's frame shape before its stream sizes it
+osk_label_fluid     = 2.6     # the glass keyboard's named keys (Super, Ctrl, Fn): label size in % of the key row's width, at most fs_sm_px
 warn_at_pct         = 90      # a usage bar (memory, swap, a file system) warns from here
 bad_at_pct          = 95      # ... and is bad from here
 
@@ -17431,6 +17817,21 @@ register_script        = "usr/share/mios/windows/portal/Register-MiOSPortalHome.
 launcher_source        = "usr/share/mios/windows/portal/mios-portal-home.cs"
 csc                    = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'   # the inbox .NET Framework 4 C# compiler
 tile_color_ref         = "colors.accent"            # logo tile background when the Portal window icon is absent
+# Kabu 2026-12-12: Xbox mode boots into a bare full-screen Portal, with the MiOS command palette (Win+Space) running.
+kiosk                  = true                       # the Portal starts with Firefox's --kiosk (no browser frame)
+# Apps the home activates beside the Portal (IApplicationActivationManager, with args): Xbox mode holds HKCU Run startup
+# apps back for minutes after sign-in. A companion that is not installed is logged and skipped.
+companions             = [
+  { aumid = "Microsoft.CommandPalette.Dev_8wekyb3d8bbwe!App", args = "--mios-primary" },   # the MiOS command palette
+]
+xbox_autostart_off     = true                       # remove the Xbox app's HKCU Run autostart while the Portal is home
+# The MiOS command palette is the only palette (Kabu 2026-12-12): with the Portal home set, the register script removes
+# the stock Command Palette packages for the user, turns PowerToys' own palette module off (its settings.json
+# enabled.<module>), and writes the MiOS palette's activation key into its LocalState settings.json.
+palette_family         = "Microsoft.CommandPalette.Dev_8wekyb3d8bbwe"   # the MiOS palette's package family
+palette_stock_packages = ["Microsoft.CommandPalette"]   # package Names removed (never the MiOS palette's own family)
+palette_powertoys_module = "CmdPal"                   # PowerToys settings.json enabled.<module> set false
+palette_hotkey         = { win = true, ctrl = false, alt = false, shift = false, code = 32 }   # Win+Space (VK_SPACE)
 
 # The MiOS-Xbox release publisher: usr/share/mios/windows/build/MiOS-Xbox-Release-Signing.cer, a public, self-signed,
 # code-signing-only leaf (pinned by SHA-256 and thumbprint in answer.py; no private key ships). trust_root = true
@@ -18451,14 +18852,16 @@ cmd = "if [ {mode} = list ]; then mios-apps --json || true; elif [ {mode} = sema
 [verbs.fetch_page]
 section = "Discovery / resolution"
 sig = "url, format"
-desc = "Fetch ONE real target web page content (NEVER pass a search-engine SERP URL like google.com/search or bing.com/search). format='text' (lightweight ~4000 char plain text with automatic deep-extraction escalation on thin/JS pages), 'article-md' (clean markdown of a long article via crawl4ai), or 'index-md' (markdown of a news/listing/index page via firecrawl)."
+desc = "Fetch ONE real target web page content (NEVER pass a search-engine SERP URL like google.com/search or bing.com/search). format='text' (lightweight ~4000 char plain text with automatic deep-extraction escalation on thin/JS pages), 'article-md' (clean markdown of a long article via crawl4ai), 'index-md' (markdown of a news/listing/index page via firecrawl), or 'stealth-md' (the article through Camoufox, a stealth Firefox: slower, only for a page that answered the others with a bot check or nothing)."
 tier = "core"
-cmd = "if [ {format} = 'text' ]; then mios-web-extract -n 4000 {url}; elif [ {format} = 'article-md' ]; then mios-crawl --json --max-chars 20000 {url}; else mios-firecrawl --max-chars 20000 {url}; fi"
+# stealth-md: the Camoufox fetch, kept as an option (the owner's answer of 5 December 02:00). The crawl service
+# refuses it while [services.webtools].camoufox is off.
+cmd = "if [ {format} = 'text' ]; then mios-web-extract -n 4000 {url}; elif [ {format} = 'article-md' ]; then mios-crawl --json --max-chars 20000 {url}; elif [ {format} = 'stealth-md' ]; then mios-crawl --camoufox --json --max-chars 20000 {url}; else mios-firecrawl --max-chars 20000 {url}; fi"
   [verbs.fetch_page.params.url]
   type = "string"
   [verbs.fetch_page.params.format]
   type = "string"
-  enum = ["text", "article-md", "index-md"]
+  enum = ["text", "article-md", "index-md", "stealth-md"]
 
 [verbs.search_store]
 section = "Discovery / resolution"
@@ -19934,9 +20337,12 @@ Environment = [
   "OLLAMA_BASE_URL=http://host.containers.internal:${MIOS_PORTS_LLM_LIGHT:-8500}",
   "WEBUI_NAME=\"MiOS AI\"",
   "ENABLE_SIGNUP=False",
-  "DEFAULT_USER_ROLE=admin",
+  # Accounts come from MiOS ([owui.accounts]): an account Open WebUI would make itself is never an administrator.
+  "DEFAULT_USER_ROLE=${MIOS_OWUI_ACCOUNTS_DEFAULT_ROLE}",
   "DEFAULT_MODELS=${MIOS_OWUI_MODEL_ID}",
-  "PORT=${MIOS_PORTS_OPEN_WEBUI:-8200}",
+  # Loopback only: people and programs reach it through mios-owui-signin on [ports].open_webui.
+  "HOST=${MIOS_NETWORK_LOOPBACK}",
+  "PORT=${MIOS_PORTS_OPEN_WEBUI_APP:-8230}",
   "ENABLE_WEB_SEARCH=True",
   "ENABLE_IMAGE_GENERATION=False",
   "ENABLE_CODE_INTERPRETER=True",
@@ -19968,10 +20374,13 @@ EnvironmentFile = [
   "/etc/mios/hermes/api.env",
   "/etc/mios/install.env",
   "/etc/mios/secrets/open-webui.env",     # this machine's own key for sign-ins, made by mios-secret-init
+  # WEBUI_AUTH_TRUSTED_EMAIL_HEADER: the secret name of the header that signs a person in ([owui.accounts]).
+  "/etc/mios/secrets/open-webui-signin.env",
 ]
 Image = "${MIOS_OPEN_WEBUI_IMAGE:-ghcr.io/open-webui/open-webui:main}"
 Group = "${MIOS_SERVICES_OPEN_WEBUI_GID:-817}"
-# Resolve the host broker group from canonical sysusers identities at projection.
+# The host mios-ai group (the agent folders mounted below, such as cron-director), resolved from the
+# canonical sysusers identities at projection.
 GroupAdd = ["host:mios-ai"]
 Label = [
   "org.opencontainers.image.title=mios-open-webui",
@@ -19991,9 +20400,10 @@ Volume = [
   "/var/lib/mios/cron-director:/var/lib/mios/cron-director:ro",
   "/usr/local/sbin:/usr/local/sbin:ro",
   "/usr/libexec/mios:/usr/libexec/mios:ro",
-  "/var/lib/mios/agent-env:/var/lib/mios/agent-env:ro",
-  "/run/mios-launcher:/run/mios-launcher"
+  "/var/lib/mios/agent-env:/var/lib/mios/agent-env:ro"
 ]
+# No /run/mios-launcher: the MiOS tools reach the desktop through agent-pipe /v1/dispatch on the host
+# (OPENAI_API_BASE_URL), which checks approval, taint, the caller and the signed-in person.
 # Windows drives are not vendor volumes: podman refuses a missing bind source and
 # a Blade has no /mnt/c. On WSL, wsl-init binds the [wsl2.open_webui].drive_mounts
 # that exist through a /run/containers/systemd drop-in.
@@ -20026,22 +20436,28 @@ Description = "'MiOS' Open WebUI"
 Wants = "network-online.target mios-agent-pipe.service mios-cdi-detect.service"
 
 # The login database that all MiOS machines share [shared_login]. mios-login-db.py makes its folder at every start, and
-# login-db.sh decides whether this machine is in charge or holds a copy.
+# login-db.sh decides whether this machine is in charge or holds a copy; with three voters Patroni decides, and is then
+# the main process, so a crashed Patroni ends PostgreSQL with the container. The names of the machines come from
+# login/hosts, which mios-login-db.py writes from [shared_login].machines (a shipped AddHost cannot know them).
+# mios-login-vote shares the folder, so both carry the same SELinux level.
 [containers.mios-login-db.Container]
+AddDevice = "-/dev/watchdog"      # only where the machine has one; Patroni uses it when it can open it
 ContainerName = "mios-login-db"
 Entrypoint = "/usr/bin/bash"
 Exec = "/login-db.sh start"
 Group = "${MIOS_SERVICES_PGVECTOR_GID:-826}"
-Image = "${MIOS_PGVECTOR_IMAGE:-docker.io/pgvector/pgvector:pg18}"
+Image = "${MIOS_LOGIN_DB_IMAGE:-localhost/mios-login-db:latest}"
 Label = [
   "org.opencontainers.image.title=mios-login-db",
-  "org.opencontainers.image.documentation=https://www.postgresql.org/docs/18/"
+  "org.opencontainers.image.documentation=https://patroni.readthedocs.io/en/latest/existing_data.html"
 ]
 Network = "host"
 RunInit = "true"
+PodmanArgs = "--security-opt=label=level:s0:c826,c827"   # the same as the other container of the login folder
 User = "${MIOS_SERVICES_PGVECTOR_UID:-826}"
 Volume = [
   "/var/lib/mios/login:/login:Z",
+  "/var/lib/mios/login/hosts:/etc/hosts:ro",
   "/usr/share/mios/postgres/login-db.sh:/login-db.sh:ro"
 ]
 
@@ -20063,6 +20479,47 @@ ConditionVirtualization = [
   "|wsl"
 ]
 Description = "'MiOS' login database, shared by all machines"
+Wants = "network-online.target"
+
+# The vote of the login database: etcd on the first three machines of [k3s].machines, when all three hold the login
+# database. `mios-login-db.py vote` writes login/vote.yml and skips the service everywhere else.
+[containers.mios-login-vote.Container]
+ContainerName = "mios-login-vote"
+Exec = "/usr/local/bin/etcd --config-file /login/vote.yml"
+Group = "${MIOS_SERVICES_PGVECTOR_GID:-826}"
+Image = "${MIOS_ETCD_IMAGE:-gcr.io/etcd-development/etcd:v3.6.17}"
+Label = [
+  "org.opencontainers.image.title=mios-login-vote",
+  "org.opencontainers.image.documentation=https://etcd.io/docs/v3.6/op-guide/security/"
+]
+Network = "host"
+PodmanArgs = "--security-opt=label=level:s0:c826,c827"   # the same as the other container of the login folder
+User = "${MIOS_SERVICES_PGVECTOR_UID:-826}"
+Volume = [
+  "/var/lib/mios/login:/login:ro,Z",
+  "/var/lib/mios/login/vote:/login/vote:Z",
+  "/var/lib/mios/login/hosts:/etc/hosts:ro"
+]
+
+[containers.mios-login-vote.Install]
+WantedBy = "multi-user.target default.target"
+
+[containers.mios-login-vote.Service]
+Delegate = "yes"
+ExecCondition = "/usr/bin/python3 /usr/libexec/mios/db/mios-login-db.py vote"
+Restart = "always"
+RestartSec = "10s"
+TimeoutStartSec = "180s"
+
+[containers.mios-login-vote.Unit]
+After = "network-online.target"
+Before = "mios-login-db.service"
+ConditionPathExists = "/var/lib/mios/login/crt"
+ConditionVirtualization = [
+  "|!container",
+  "|wsl"
+]
+Description = "'MiOS' vote of the login database (etcd), on three machines"
 Wants = "network-online.target"
 
 [containers.mios-pgvector.Container]
@@ -20840,8 +21297,11 @@ mios-log-archiver              = ["service-plane"]
 mios-log-streamer              = ["service-plane"]
 mios-mdns-mesh                 = ["service-plane"]
 mios-open-webui                = ["service-plane"]
+mios-owui-signin               = ["service-plane"]   # Open WebUI's address for people: beside it
+mios-owui-accounts             = ["service-plane"]   # Open WebUI's accounts from the MiOS accounts: beside it
 mios-otelcol                   = ["service-plane"]
 mios-login-db                  = ["service-plane"]   # only once the machine has its certificate
+mios-login-vote                = ["service-plane"]   # the login database's vote; its ExecCondition runs it on the three voters only
 mios-pgvector                  = ["service-plane"]
 mios-piper                     = ["service-plane"]
 mios-powerd                    = ["service-plane"]   # pauses the LLM lane on battery
@@ -23231,6 +23691,10 @@ host_qml = "/usr/share/mios/portal/Host.qml"
 width = 1280                        # initial window size (pixels); the window floats centred at this size
 height = 820
 surface_opacity_pct = 55            # Portal cards, buttons and sticky header over the glass
+# A MiOS desktop signs in to a full Portal session: mios-portal-home.service (mios-desktop.target) runs
+# `mios-portal --login`, which opens the Portal home when this is true. The Linux side of [windows.xbox] home_app
+# (MiOS-Xbox images boot Xbox mode into the MiOS Portal home). false = the Portal starts only when opened.
+start_on_login = true
 
 # Off-image capped builder for the MiOS-Portal Gecko build (mp-04/mp-05; Law 12: the image never
 # fetches or compiles Gecko). usr/libexec/mios/mios-portal-build reads this table, builds the
@@ -23640,7 +24104,7 @@ max_bootstrap_files = 224
 # (83% of the measurement, and Law 12 forbids shedding it) and re-baseline down
 # the way generated globals are excluded from the shell/PowerShell counts -- is
 # recorded in task_988 with the numbers.
-max_tracked_mb    = 447
+max_tracked_mb    = 449
 # The allowance, and the only operator-tunable half: how far the tree may grow
 # between regenerations before the gate says anything. 0 makes the ceiling exact
 # and every MiB boundary a failure, which is the state task_988 was filed about.
@@ -24142,7 +24606,6 @@ unit = [
     "tests/test-agent-worktree.py",
     "tests/test-httpx-transport.py",
     "tests/test-libei-input.py",
-    "tests/test-watchdog.py",
     "tests/test-wireplumber-audio.py",
     "tests/test-git-ops.py",
     "tests/test-iommu-validator.py",
@@ -24194,6 +24657,8 @@ unit = [
     "tests/test-thermal-governor-recovery.sh",
     "tests/test-vision-redact.py",
     "tests/test-miosd-secret.sh",
+    "tests/test-login-db-patroni.py",
+    "tests/test-login-db-copy.py",
     "tests/test-quickshell-shell.sh",
     "tests/test-configurator-server.sh",
     "tests/test-cpu-gemm-vectorization.sh",
@@ -24219,6 +24684,7 @@ unit = [
     "tests/test-database-signin.py",
     "tests/test-shared-login.py",
     "tests/test-login-db.py",
+    "tests/test-people-db.py",
     "tests/test-upstream-latest.sh",
     "tests/test-cosign-trust-anchor.sh",
     "tests/test-models-firstboot-latest.py",
@@ -24387,6 +24853,10 @@ unit = [
     "tests/test-ui-margin-unify-live.py",
     "tests/test-notifications-glass-unify.py",
     "tests/test-owui-live-tools.py",
+    "tests/test-owui-tools-via-agent-pipe.py",
+    "tests/test-owui-signin.py",
+    "tests/test-close-window-force.py",
+    "tests/test-fetch-page-camoufox.py",
     "tests/test-heavy-resource-guard.py",
     "tests/test-model-router-disconnect.py",
     "tests/test-owui-native-mcp.py",
@@ -24957,7 +25427,7 @@ scope = [
   "usr/libexec/mios/ux/diff_auditor.py", "usr/libexec/mios/ux/focus_audio.py",
   "usr/libexec/mios/ux/gnome_extension.py", "usr/libexec/mios/ux/font_scaler.py",
   "usr/lib/mios/mios_mcp_federation.py", "usr/libexec/mios/mcp/sandbox.py",
-  "usr/lib/mios/mios_oscontrol_client.py", "usr/lib/mios/mios_callers.py",
+  "usr/lib/mios/mios_oscontrol_client.py", "usr/lib/mios/mios_callers.py", "usr/lib/mios/mios_owui_accounts.py",
   "usr/lib/mios/ipc/varlink_activator.py", "usr/libexec/mios/ipc/shm_ring.py",
   "usr/libexec/mios/telemetry/log_archiver.py", "usr/libexec/mios/gpu_arbiter.py",
   "usr/libexec/mios/app/snapshot.py", "usr/libexec/mios/containers/native_storage.py",
@@ -25453,7 +25923,7 @@ bevel_alpha = 1.0
 # runs only when it is listed here too (tests/test-desktop-session-features.py). Each unit's own conditions still gate it.
 [user_units."mios-desktop.target".Unit]
 Description = "MiOS graphical user session"
-Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-framerate.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service hypridle.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-vnc-live.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service mios-shell-settings.path"
+Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-shell-watchdog.service mios-portal-home.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-session-resume.service mios-framerate.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service hypridle.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-vnc-live.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service mios-shell-settings.path"
 Requires = "graphical-session.target"
 After = "graphical-session.target"
 BindsTo = "graphical-session.target"
@@ -25481,6 +25951,20 @@ ExecStart = "/usr/bin/mios-wallpaperd host"
 Restart = "on-failure"
 RestartSec = 2
 [user_units."mios-wallpaper.service".Install]
+WantedBy = "mios-desktop.target"
+
+[user_units."mios-portal-home.service".Unit]
+comment = "# AI-hint: Opens the MiOS Portal home when the desktop session starts ([desktop.portal].start_on_login), so a MiOS desktop signs in to a full Portal session, like MiOS-Xbox images boot Xbox mode into the Portal home. One-shot: the Portal belongs to the session, not to this unit, and a second start only focuses the open window.\n# AI-related: /usr/bin/mios-portal (--login), mios.toml [desktop.portal] [windows.xbox.portal_home], usr/share/mios/windows/portal/Register-MiOSPortalHome.ps1"
+Description = "MiOS Portal session at sign-in"
+PartOf = "mios-desktop.target"
+After = "graphical-session.target mios-shell.service"
+Requisite = "graphical-session.target"
+[user_units."mios-portal-home.service".Service]
+Type = "oneshot"
+ExecCondition = "/usr/bin/hyprctl -q version"
+ExecStart = "/usr/bin/mios-portal --login"
+TimeoutStartSec = 30
+[user_units."mios-portal-home.service".Install]
 WantedBy = "mios-desktop.target"
 
 [user_units."mios-status-agents.service".Unit]
@@ -25535,6 +26019,19 @@ KillMode = "process"
 Restart = "on-failure"
 RestartSec = 2
 [user_units."mios-shell.service".Install]
+WantedBy = "mios-desktop.target"
+
+# Restarts the shell when it hangs ([desktop.shell_watchdog]; `miosd shell-watchdog serve`, src/mios-rs/miosd/src/shell_watchdog.rs).
+[user_units."mios-shell-watchdog.service".Unit]
+Description = "MiOS desktop shell watchdog (restart a hung Quickshell)"
+PartOf = "mios-desktop.target"
+Requisite = "graphical-session.target"
+[user_units."mios-shell-watchdog.service".Service]
+Type = "exec"
+ExecStart = "/usr/bin/miosd shell-watchdog serve"
+Restart = "on-failure"
+RestartSec = 10
+[user_units."mios-shell-watchdog.service".Install]
 WantedBy = "mios-desktop.target"
 
 # The panel reads its settings from a file that the login writes. These two rewrite it when a mios.toml layer changes.
@@ -25607,6 +26104,27 @@ ExecStart = "/usr/bin/miosd placement serve"
 Restart = "on-failure"
 RestartSec = 2
 [user_units."mios-placement.service".Install]
+WantedBy = "mios-desktop.target"
+
+# After a logout or a restart, what was open opens again (src/mios-rs/miosd/src/resume.rs); policy in [desktop.resume].
+# A config error is not fixed by retrying: StartLimit* gives up after 5 tries in a minute instead of restarting every
+# 2 s for the life of the session (b550, 2026-12-12: 1,260+ restarts on "[desktop.resume] is missing").
+[user_units."mios-session-resume.service".Unit]
+Description = "MiOS desktop resume: what was open opens again where it was ([desktop.resume])"
+Documentation = "file:///usr/share/doc/mios/desktop-resume.md"
+PartOf = "mios-desktop.target"
+After = "graphical-session.target mios-shell.service mios-placement.service"
+Requisite = "graphical-session.target"
+StartLimitIntervalSec = 60
+StartLimitBurst = 5
+[user_units."mios-session-resume.service".Service]
+Type = "exec"
+ExecStart = "/usr/bin/miosd resume serve"
+# When it ends by itself ([desktop.resume] enabled = false, the compositor ended) it stays "active (exited)".
+RemainAfterExit = true
+Restart = "on-failure"
+RestartSec = 2
+[user_units."mios-session-resume.service".Install]
 WantedBy = "mios-desktop.target"
 
 # Desktop frame-rate policy daemon (src/mios-rs/miosd/src/framerate.rs); policy in [desktop.framerate].
@@ -28448,14 +28966,16 @@ Description = "'MiOS' HA Cluster Bootstrap (Pacemaker/Corosync)"
 ConditionVirtualization = 'no'
 comment_1 = "# Only run if the cluster hasn't been bootstrapped yet"
 ConditionPathExists = '!/etc/corosync/corosync.conf'
-After = 'network-online.target pcsd.service'
+comment_2 = "# HA_PASSWORD comes from /etc/mios/secrets.env (0600), which mios-secret-init generates"
+After = 'network-online.target pcsd.service mios-secret-init.service'
 Wants = 'network-online.target pcsd.service'
+Requires = 'mios-secret-init.service'
 
 [units."mios-ha-bootstrap.service".Service]
 Type = 'oneshot'
 RemainAfterExit = 'yes'
-comment_1 = "# Default hacluster password is \"mios\" -- 'MiOS' default, override via bootstrap drop-in:\n#   /etc/systemd/system/mios-ha-bootstrap.service.d/hacluster.conf\n#   [Service]\n#   Environment=HA_PASSWORD=your-real-password\n#   ExecStart=\n#   ExecStart=/bin/bash -c \"echo 'hacluster:${HA_PASSWORD}' | chpasswd && pcs host auth $(hostname -s) -u hacluster -p '${HA_PASSWORD}' && pcs cluster setup --name mios-ha $(hostname -s) --force && pcs cluster start --all && pcs property set stonith-enabled=false\""
-Environment = 'HA_PASSWORD=mios'
+comment_1 = "# The hacluster password is HA_PASSWORD from /etc/mios/secrets.env (0600), generated per host\n# by mios-secret-init.service (rotate-quadlet-secrets.py --init); no default password ships in this\n# world-readable unit. To set your own, edit HA_PASSWORD in /etc/mios/secrets.env before enabling."
+EnvironmentFile = '/etc/mios/secrets.env'
 ExecStart = "/bin/bash -c \"echo 'hacluster:${HA_PASSWORD}' | chpasswd && pcs host auth $(hostname -s) -u hacluster -p '${HA_PASSWORD}' && pcs cluster setup --name mios-ha $(hostname -s) --force && pcs cluster start --all && pcs property set stonith-enabled=false\""
 comment_2 = "\n"
 ExecStartPost = '/bin/chmod 0600 /etc/corosync/corosync.conf'
@@ -28980,7 +29500,7 @@ Documentation = 'https://github.com/mios-dev/mios'
 comment_1 = "# Idempotency sentinel (ANDed): once we have queued/confirmed enrollment the\n# unit self-disables until the sentinel is removed."
 ConditionPathExists = '!/var/lib/mios/.mok-enrolled'
 comment_2 = "# Trigger group (ORed): run only when a MOK cert is actually baked into the\n# image -- the operator-generated key (generate-mok-key.sh) OR, on ucore-hci\n# variants, the pre-signed ublue akmods key. Same two paths enroll-mok.sh's\n# pick_key() resolves. No key baked -> unit is a clean no-op."
-"ConditionPathExists#2" = ['|/etc/pki/mios/mok.der', '|/etc/pki/akmods/certs/akmods-ublue.der']
+"ConditionPathExists#2" = ['|/usr/share/mios/pki/mios-module-ca.der', '|/etc/pki/mios/mok.der', '|/etc/pki/akmods/certs/akmods-ublue.der']
 After = 'local-fs.target'
 
 [units."mios-mok-enroll.service".Service]
@@ -28991,10 +29511,27 @@ UMask = '0077'
 StandardOutput = 'journal+console'
 StandardError = 'journal+console'
 comment_2 = "# Inline (no runtime dependency on automation/enroll-mok.sh, which only exists\n# in the build sandbox). Uses mokutil throughout -- sbctl is the WRONG tool for\n# the Fedora bootc GRUB2+shim chain. --root-pw binds enrollment to the existing\n# root password hash (non-interactive; MokManager asks for that same password on\n# the next reboot), avoiding any shipped/hardcoded MOK secret."
-ExecStart = "/usr/bin/bash -c '\\\n  command -v mokutil >/dev/null 2>&1 || { echo \"mokutil absent -- skipping MOK enrollment\"; exit 0; }; \\\n  KEY=/etc/pki/mios/mok.der; \\\n  [ -f \"$KEY\" ] || KEY=/etc/pki/akmods/certs/akmods-ublue.der; \\\n  [ -f \"$KEY\" ] || { echo \"no MOK key present -- nothing to enroll\"; exit 0; }; \\\n  if mokutil --sb-state 2>/dev/null | grep -qi \"SecureBoot disabled\"; then \\\n    echo \"Secure Boot disabled -- MOK enrollment not required\"; exit 0; \\\n  fi; \\\n  if mokutil --test-key \"$KEY\" 2>/dev/null | grep -qi \"already enrolled\"; then \\\n    echo \"MOK already enrolled: $KEY\"; \\\n    install -d -m 0755 /var/lib/mios; : > /var/lib/mios/.mok-enrolled; exit 0; \\\n  fi; \\\n  echo \"Queuing MOK for enrollment (root-pw bound): $KEY\"; \\\n  mokutil --import \"$KEY\" --root-pw || { echo \"mokutil --import failed\"; exit 1; }; \\\n  install -d -m 0755 /var/lib/mios; : > /var/lib/mios/.mok-enrolled; \\\n  echo \"MOK import queued -- confirm in MokManager on next reboot (enter the root password).\"'"
+ExecStart = "/usr/bin/bash -c '\\\n  command -v mokutil >/dev/null 2>&1 || { echo \"mokutil absent -- skipping MOK enrollment\"; exit 0; }; \\\n  KEY=/usr/share/mios/pki/mios-module-ca.der; \\\n  [ -f \"$KEY\" ] || KEY=/etc/pki/mios/mok.der; \\\n  [ -f \"$KEY\" ] || KEY=/etc/pki/akmods/certs/akmods-ublue.der; \\\n  [ -f \"$KEY\" ] || { echo \"no MOK key present -- nothing to enroll\"; exit 0; }; \\\n  if mokutil --sb-state 2>/dev/null | grep -qi \"SecureBoot disabled\"; then \\\n    echo \"Secure Boot disabled -- MOK enrollment not required\"; exit 0; \\\n  fi; \\\n  if mokutil --test-key \"$KEY\" 2>/dev/null | grep -qi \"already enrolled\"; then \\\n    echo \"MOK already enrolled: $KEY\"; \\\n    install -d -m 0755 /var/lib/mios; : > /var/lib/mios/.mok-enrolled; exit 0; \\\n  fi; \\\n  echo \"Queuing MOK for enrollment (root-pw bound): $KEY\"; \\\n  mokutil --import \"$KEY\" --root-pw || { echo \"mokutil --import failed\"; exit 1; }; \\\n  install -d -m 0755 /var/lib/mios; : > /var/lib/mios/.mok-enrolled; \\\n  echo \"MOK import queued -- confirm in MokManager on next reboot (enter the root password).\"'"
 
 [units."mios-mok-enroll.service".Install]
 WantedBy = 'multi-user.target'
+
+[units."mios-module-signing-cert.service".Unit]
+comment = "# AI-hint: Loads the MiOS module signing cert ([build.module_signing].signing_cert) into .secondary_trusted_keys before udev and modules-load, so modules the bake signed load under lockdown. The kernel accepts it only when the MiOS CA is in .machine (MOK-enrolled, Secure Boot on).\n# AI-related: automation/lib/module-sign.sh, usr/share/mios/pki/"
+Description = "MiOS kernel module signing certificate"
+comment_1 = "# No After=local-fs.target: with Before=systemd-udev-trigger that ordering makes a boot cycle (seen on b550)."
+DefaultDependencies = 'no'
+Before = 'systemd-udev-trigger.service systemd-modules-load.service sysinit.target'
+ConditionPathExists = '/usr/share/mios/pki/mios-module-signing.der'
+
+[units."mios-module-signing-cert.service".Service]
+Type = 'oneshot'
+RemainAfterExit = 'yes'
+comment_1 = "# '-': a host without the CA enrolled refuses the cert; that must not fail boot."
+ExecStart = "-/usr/bin/sh -c 'keyctl padd asymmetric \"\" %%:.secondary_trusted_keys < /usr/share/mios/pki/mios-module-signing.der'"
+
+[units."mios-module-signing-cert.service".Install]
+WantedBy = 'sysinit.target'
 
 [units."mios-oci-delta-apply.service".Unit]
 comment = "# AI-hint: stub\n# AI-related: stub"
@@ -29132,6 +29669,37 @@ RandomizedDelaySec = '15m'
 AccuracySec = '5m'
 
 [units."mios-pgvector-backup.timer".Install]
+WantedBy = 'timers.target'
+
+[units."mios-pgvector-copy.service".Unit]
+comment = "# AI-hint: Daily oneshot after the pgvector dump: stores this machine's newest dump in the shared login database (table machine_copy), keeps the last [pgvector].copies, and never touches the running mios-pgvector.\n# AI-related: usr/libexec/mios/db/mios-pgvector-copy.py, usr/lib/systemd/system/mios-pgvector-copy.timer, usr/lib/systemd/system/mios-pgvector-backup.service, usr/share/mios/mios.toml [pgvector], [shared_login]"
+Description = "'MiOS' copy of this machine's database dump in the shared login database"
+Documentation = 'file:///usr/libexec/mios/db/mios-pgvector-copy.py'
+After = 'mios-pgvector-backup.service mios-login-db.service'
+ConditionVirtualization = ['|!container', '|wsl']
+ConditionPathExists = '/var/lib/mios/login/key'
+
+[units."mios-pgvector-copy.service".Service]
+Type = 'oneshot'
+comment_1 = "# Root reads the dump folder and the machine's key; it connects as the machine, so it changes only its own copies."
+ExecStart = '/usr/bin/python3 /usr/libexec/mios/db/mios-pgvector-copy.py store'
+User = 'root'
+ProtectHome = 'true'
+PrivateTmp = 'true'
+NoNewPrivileges = 'yes'
+
+[units."mios-pgvector-copy.timer".Unit]
+comment = "# AI-hint: Daily timer of mios-pgvector-copy.service, an hour after the pgvector dump (mios-pgvector-backup.timer).\n# AI-related: usr/lib/systemd/system/mios-pgvector-copy.service, usr/lib/systemd/system/mios-pgvector-backup.timer"
+Description = "'MiOS' daily copy of this machine's database dump in the shared login database"
+Documentation = 'file:///usr/libexec/mios/db/mios-pgvector-copy.py'
+
+[units."mios-pgvector-copy.timer".Timer]
+OnCalendar = '*-*-* 01:30:00'
+Persistent = 'true'
+RandomizedDelaySec = '15m'
+AccuracySec = '5m'
+
+[units."mios-pgvector-copy.timer".Install]
 WantedBy = 'timers.target'
 
 [units."mios-pgvector-major-upgrade.service".Unit]

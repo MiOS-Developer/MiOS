@@ -284,6 +284,13 @@ services:
       - key: "mios.capability/service-plane"
         operator: "Exists"
         effect: "NoSchedule"
+  mios-login-vote:
+    nodeSelector:
+      mios.capability/service-plane: "true"
+    tolerations:
+      - key: "mios.capability/service-plane"
+        operator: "Exists"
+        effect: "NoSchedule"
   mios-mcp:
     nodeSelector:
       mios.capability/service-plane: "true"
@@ -348,6 +355,20 @@ services:
         operator: "Exists"
         effect: "NoSchedule"
   mios-otelcol:
+    nodeSelector:
+      mios.capability/service-plane: "true"
+    tolerations:
+      - key: "mios.capability/service-plane"
+        operator: "Exists"
+        effect: "NoSchedule"
+  mios-owui-accounts:
+    nodeSelector:
+      mios.capability/service-plane: "true"
+    tolerations:
+      - key: "mios.capability/service-plane"
+        operator: "Exists"
+        effect: "NoSchedule"
+  mios-owui-signin:
     nodeSelector:
       mios.capability/service-plane: "true"
     tolerations:

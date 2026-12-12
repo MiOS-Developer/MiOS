@@ -181,15 +181,30 @@ class TestAgentPipeASTBoundary(unittest.TestCase):
     """Validates top-level symbol resolution order and catches symbol relocation defects."""
 
     def test_server_ast_use_before_definition(self):
-        """server.py executes sequentially with 0 use-before-definition violations in <50ms."""
+        """server.py has 0 use-before-definition violations, and the check stays linear:
+        it costs under 3x a bare ast.parse of the same file (it measures about 1.3x)."""
+        import ast
         import time
         server_path = os.path.join(_AGENT_PIPE, "server.py")
-        t0 = time.perf_counter()
         violations = check_ast_use_before_def(file_path=server_path)
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-
         self.assertEqual(violations, [], f"Use-before-def violations in server.py: {violations}")
-        self.assertLess(elapsed_ms, 50.0, f"Execution time {elapsed_ms:.2f}ms exceeded 50ms budget")
+
+        # A fixed millisecond budget measured the runner, not the check: one wall-clock
+        # sample swung from 39 to 74 ms on a loaded host. Best-of-5 CPU time against a
+        # parse of the same source, interleaved, cancels the machine's speed and load.
+        with open(server_path, encoding="utf-8") as fh:
+            source = fh.read()
+        check_s, parse_s = [], []
+        for _ in range(5):
+            t0 = time.process_time()
+            check_ast_use_before_def(file_path=server_path)
+            check_s.append(time.process_time() - t0)
+            t0 = time.process_time()
+            ast.parse(source)
+            parse_s.append(time.process_time() - t0)
+        ratio = min(check_s) / max(min(parse_s), 1e-6)
+        self.assertLess(ratio, 3.0, f"check took {ratio:.2f}x a parse of server.py "
+                                    f"({min(check_s) * 1000:.1f} ms vs {min(parse_s) * 1000:.1f} ms)")
 
     def test_relocation_negative_control_fails_red(self):
         """Planted call relocated above its definition fails RED with exact diagnostic."""
