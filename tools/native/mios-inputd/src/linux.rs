@@ -124,19 +124,31 @@ fn id_string(fd: RawFd, nr: u8) -> String {
 /// The serial of the USB device an evdev node sits under. The walk starts at the node's input device
 /// (`<sys>/class/input/<event>/device`, resolved) and goes up its parents to the first USB device: the first
 /// directory with an `idVendor` file (a USB interface such as `3-4:1.0` has none). That device's `serial` is the
-/// answer; a USB device without one gives empty rather than an ancestor's, because the next serial up belongs to a hub
-/// (a root hub's serial is its PCI address) and would name every pad on it alike. Empty too for a node with no USB
-/// ancestor (Bluetooth, uinput) and when sysfs cannot be read. xone's gip devices sit under the USB interface the pad
-/// was handed over from, so xpad's and xone's nodes for one pad reach the same USB device.
-pub fn usb_serial_under(sys: &Path, event: &std::ffi::OsStr) -> String {
+/// answer only when the device IS the pad: its idVendor:idProduct must equal the node's own `vendor`:`product`.
+/// Otherwise the USB device is a radio the pad talks through (a Bluetooth adapter that hci0 hangs under, the xone
+/// wireless dongle its gip clients sit under), and its serial would give every pad of one model on that radio the same
+/// id; the answer is then empty and the pad's own uniq names it. A matching USB device without a serial gives empty
+/// rather than an ancestor's, because the next serial up belongs to a hub (a root hub's serial is its PCI address).
+/// Empty too for a node with no USB ancestor (Bluetooth on a PCI controller, uinput) and when sysfs cannot be read.
+/// xone's wired gip device sits under the USB interface the pad was handed over from, so xpad's and xone's nodes for
+/// one wired pad reach the same USB device, and both report the pad's 045e:0b12.
+pub fn usb_serial_under(sys: &Path, event: &std::ffi::OsStr, vendor: u16, product: u16) -> String {
     let (Ok(root), Ok(mut dir)) = (
         std::fs::canonicalize(sys),
         std::fs::canonicalize(sys.join("class/input").join(event).join("device")),
     ) else {
         return String::new();
     };
+    let hex = |file: &str, dir: &Path| {
+        std::fs::read_to_string(dir.join(file))
+            .ok()
+            .and_then(|s| u16::from_str_radix(s.trim(), 16).ok())
+    };
     while dir.starts_with(&root) && dir != root {
         if dir.join("idVendor").is_file() {
+            if hex("idVendor", &dir) != Some(vendor) || hex("idProduct", &dir) != Some(product) {
+                return String::new();
+            }
             return std::fs::read_to_string(dir.join("serial"))
                 .map(|s| s.trim().to_owned())
                 .unwrap_or_default();
@@ -360,8 +372,18 @@ const UI_END_FF_ERASE: libc::c_ulong = ioc(1, b'U', 203, std::mem::size_of::<Uin
 /// What a clone offers a game: the physical pad's FF capability bits and min(its effect slots, `configured_max`,
 /// FF_MAX_EFFECTS) effects. Nothing at all (the clone gets no EV_FF) when the pad has no force feedback this bridge
 /// can drive or the count comes to 0 ([keybindings.global.controller].clone_ff_effects_max = 0 turns it off).
-pub fn clone_ff_plan(physical: Option<(Vec<u16>, u32)>, configured_max: u32) -> (Vec<u16>, u32) {
-    let Some((bits, slots)) = physical else {
+/// Nothing either for a pad no kernel driver drives (`kernel_driven` false: a uinput pad another program owns, such
+/// as a streaming host's virtual pad): EVIOCSFF on such a node waits for that program's answer, up to the kernel's
+/// uinput request timeout, and the serve loop must never block on another program. 32-bit builds offer none: the
+/// struct layouts the rumble ioctls carry are asserted for 64-bit targets only.
+pub fn clone_ff_plan(
+    physical: Option<(Vec<u16>, u32)>,
+    configured_max: u32,
+    kernel_driven: bool,
+) -> (Vec<u16>, u32) {
+    let Some((bits, slots)) =
+        physical.filter(|_| kernel_driven && cfg!(target_pointer_width = "64"))
+    else {
         return (vec![], 0);
     };
     let bits: Vec<u16> = bits.into_iter().filter(|b| *b < FF_CNT).collect();
@@ -389,17 +411,27 @@ pub trait FfPhysical {
 pub struct FfLink {
     max: usize,
     map: BTreeMap<i16, i16>,
+    /// Every clone effect the game holds, as last uploaded (physical id field cleared): kept while the pad is not held,
+    /// so its slots are freed then and the effects go back to the pad when it is held again.
+    defs: BTreeMap<i16, FfEffect>,
     playing: BTreeSet<i16>,
+    /// The FF_GAIN the game set, if it set one: undone (FF_GAIN_DEFAULT) whenever the pad leaves this clone, re-applied
+    /// when it comes back, so a game that muted its pad never leaves the pad silent for anyone else.
+    gain: Option<i32>,
     owned: bool,
     gone: bool,
 }
+/// The gain the kernel's force-feedback core gives a pad (ff-memless starts at 0xffff).
+pub const FF_GAIN_DEFAULT: i32 = 0xffff;
 impl FfLink {
     /// A link for a clone that offers `max` effects, starting owned (a clone exists only while its pad is held).
     pub fn new(max: usize) -> Self {
         Self {
             max,
             map: BTreeMap::new(),
+            defs: BTreeMap::new(),
             playing: BTreeSet::new(),
+            gain: None,
             owned: true,
             gone: false,
         }
@@ -424,7 +456,7 @@ impl FfLink {
             return Err(libc::EINVAL);
         }
         let mapped = self.physical_id(effect.id);
-        if mapped.is_none() && self.map.len() >= self.max {
+        if !self.defs.contains_key(&effect.id) && self.defs.len() >= self.max {
             return Err(libc::ENOSPC);
         }
         if !self.owned {
@@ -438,6 +470,8 @@ impl FfLink {
         match pad.upload(&physical) {
             Ok(id) => {
                 self.map.insert(effect.id, id);
+                physical.id = -1;
+                self.defs.insert(effect.id, physical);
                 Ok(())
             }
             Err(errno) => {
@@ -452,6 +486,7 @@ impl FfLink {
     /// physical erase that failed, for the journal. An effect the pad never got (or a gone pad) needs no physical erase.
     pub fn erase(&mut self, pad: &mut impl FfPhysical, clone: i16) -> Result<(), i32> {
         self.playing.remove(&clone);
+        self.defs.remove(&clone);
         let Some(id) = self.map.remove(&clone) else {
             return Ok(());
         };
@@ -472,6 +507,9 @@ impl FfLink {
             return Ok(());
         }
         let target = if code == FF_GAIN || code == FF_AUTOCENTER {
+            if code == FF_GAIN {
+                self.gain = Some(value);
+            }
             code
         } else {
             let Some(clone) = i16::try_from(code).ok() else {
@@ -497,41 +535,76 @@ impl FfLink {
         })
     }
     /// The bridge gained or lost the physical pad (another session owns the seat while it is lost). Losing it stops
-    /// every effect the clone started, so a rumble never runs on in a session that does not own the pad. Err is the
-    /// first stop that failed.
+    /// every effect the clone started, so a rumble never runs on in a session that does not own the pad, erases the
+    /// clone's effects from the pad so the session that owns it has every effect slot (ff-memless pads have 16, and a
+    /// clone may offer as many), and puts back the default gain. Gaining it again uploads every effect the game still
+    /// holds as new and re-applies the game's gain; an effect the pad refuses then is dropped from the map, so a later
+    /// play of it is ignored. Err is the first request that failed.
     pub fn set_owned(&mut self, pad: &mut impl FfPhysical, owned: bool) -> Result<(), i32> {
-        let release = self.owned && !owned;
+        let (release, regain) = (self.owned && !owned, !self.owned && owned);
         self.owned = owned;
-        if !release || self.gone {
+        if self.gone || !(release || regain) {
             return Ok(());
         }
         let mut first = Ok(());
-        for clone in std::mem::take(&mut self.playing) {
-            if let Some(id) = self
-                .physical_id(clone)
-                .and_then(|id| u16::try_from(id).ok())
-            {
-                if let Err(errno) = pad.event(id, 0) {
-                    first = first.and(Err(errno));
+        let mut note = |result: Result<(), i32>| {
+            if let Err(errno) = result {
+                first = first.and(Err(errno));
+            }
+        };
+        if release {
+            for clone in std::mem::take(&mut self.playing) {
+                if let Some(id) = self
+                    .physical_id(clone)
+                    .and_then(|id| u16::try_from(id).ok())
+                {
+                    note(pad.event(id, 0));
                 }
             }
+            for (_, id) in std::mem::take(&mut self.map) {
+                note(pad.erase(id));
+            }
+            if self.gain.is_some() {
+                note(pad.event(FF_GAIN, FF_GAIN_DEFAULT));
+            }
+        } else {
+            for (clone, effect) in &self.defs {
+                match pad.upload(effect) {
+                    Ok(id) => {
+                        self.map.insert(*clone, id);
+                    }
+                    Err(errno) => note(Err(errno)),
+                }
+            }
+            if let Some(gain) = self.gain {
+                note(pad.event(FF_GAIN, gain));
+            }
+        }
+        if first == Err(libc::ENODEV) {
+            self.disconnect();
         }
         first
     }
     /// The physical pad is gone: forget every mapping; later uploads fail with ENODEV and nothing is sent.
     pub fn disconnect(&mut self) {
         self.map.clear();
+        self.defs.clear();
         self.playing.clear();
         self.gone = true;
     }
-    /// The clone is going away: erase every effect it uploaded to the physical pad (an erase also stops it).
+    /// The clone is going away: erase every effect it uploaded to the physical pad (an erase also stops it) and put
+    /// back the default gain if the game changed it while it held the pad.
     pub fn teardown(&mut self, pad: &mut impl FfPhysical) {
         if !self.gone {
             for id in self.map.values() {
                 let _ = pad.erase(*id);
             }
+            if self.owned && self.gain.is_some() {
+                let _ = pad.event(FF_GAIN, FF_GAIN_DEFAULT);
+            }
         }
         self.map.clear();
+        self.defs.clear();
         self.playing.clear();
     }
 }
@@ -694,7 +767,7 @@ impl Device {
         id.uniq = id_string(fd, 0x08);
         id.usb_serial = path
             .file_name()
-            .map(|event| usb_serial_under(Path::new("/sys"), event))
+            .map(|event| usb_serial_under(Path::new("/sys"), event, id.vendor, id.product))
             .unwrap_or_default();
         let mut axes = BTreeMap::new();
         let mut abs = BTreeMap::new();
@@ -1123,7 +1196,12 @@ impl VirtualDevice {
                 .unwrap_or_default()
                 .to_string_lossy()
         );
-        let (ff, ff_max) = clone_ff_plan(device.force_feedback(), ff_effects_max);
+        let (ff, ff_max) = clone_ff_plan(
+            device.force_feedback(),
+            ff_effects_max,
+            // A private test fixture pad is answered in-process by its test, so it never blocks the bridge.
+            device.driver().is_some() || device.name.starts_with("mios-input-fixture-"),
+        );
         if ff_max > 0 {
             if let Ok(physical) = device.file.try_clone() {
                 let extras = UinputExtras {
@@ -1175,7 +1253,7 @@ impl VirtualDevice {
         let mut errors = vec![];
         if let Err(errno) = link.set_owned(&mut pad, owned) {
             errors.push(format!(
-                "stopping effects on release: {}",
+                "moving rumble effects with the pad (held: {owned}): {}",
                 errno_text(errno)
             ));
         }
@@ -2387,7 +2465,9 @@ mod identity_tests {
 
     /// A private sysfs tree laid out as the kernel lays out the b550 pad: the root hub usb3 (its serial is its PCI
     /// address), the pad 3-4 with its serial, the interface 3-4:1.0, xpad's input device under the interface and
-    /// xone's under the gip adapter it creates there; plus a serial-less pad and a Bluetooth pad.
+    /// xone's under the gip adapter it creates there; plus a serial-less pad, a Bluetooth pad on a PCI controller, two
+    /// DualSense pads behind a USB Bluetooth adapter that has a serial (btusb hangs hci0 under the adapter's
+    /// interface), and two Xbox pads on an xone wireless dongle that has a serial.
     #[test]
     fn the_usb_serial_comes_from_the_first_usb_device_above_the_node() {
         let sys = tempfile::tempdir().unwrap();
@@ -2397,14 +2477,23 @@ mod identity_tests {
             std::fs::create_dir_all(&p).unwrap();
             p
         };
+        let usb = |rel: &str, vendor: &str, product: &str, serial: Option<&str>| {
+            std::fs::write(dir(rel).join("idVendor"), format!("{vendor}\n")).unwrap();
+            std::fs::write(dir(rel).join("idProduct"), format!("{product}\n")).unwrap();
+            if let Some(serial) = serial {
+                std::fs::write(dir(rel).join("serial"), format!("{serial}\n")).unwrap();
+            }
+        };
         let hub = "devices/pci0000:00/0000:00:08.1/0000:0b:00.3/usb3";
-        std::fs::write(dir(hub).join("idVendor"), "1d6b\n").unwrap();
-        std::fs::write(dir(hub).join("serial"), "0000:0b:00.3\n").unwrap();
+        usb(hub, "1d6b", "0003", Some("0000:0b:00.3"));
         let pad = format!("{hub}/3-4");
-        std::fs::write(dir(&pad).join("idVendor"), "045e\n").unwrap();
-        std::fs::write(dir(&pad).join("serial"), format!("{SERIAL}\n")).unwrap();
+        usb(&pad, "045e", "0b12", Some(SERIAL));
         let bare = format!("{hub}/3-2");
-        std::fs::write(dir(&bare).join("idVendor"), "1209\n").unwrap();
+        usb(&bare, "1209", "4d50", None);
+        let bt = format!("{hub}/3-14");
+        usb(&bt, "8087", "0026", Some("BTADAPTER0001"));
+        let dongle = format!("{hub}/3-6");
+        usb(&dongle, "045e", "02fe", Some("DONGLE000001"));
         let node = |event: &str, input_dir: &str| {
             let input = dir(input_dir);
             let event_dir = dir(&format!("{input_dir}/{event}"));
@@ -2430,16 +2519,87 @@ mod identity_tests {
             "event19",
             "devices/pci0000:00/0000:00:14.0/bluetooth/hci0/hci0:256/0005:045E:0B13.0007/input/input43",
         );
-        let serial = |event: &str| usb_serial_under(root, std::ffi::OsStr::new(event));
-        assert_eq!(serial("event16"), SERIAL, "xpad");
-        assert_eq!(serial("event17"), SERIAL, "xone");
+        node(
+            "event20",
+            &format!("{bt}/3-14:1.0/bluetooth/hci0/hci0:11/0005:054C:0CE6.0008/input/input44"),
+        );
+        node(
+            "event21",
+            &format!("{bt}/3-14:1.0/bluetooth/hci0/hci0:12/0005:054C:0CE6.0009/input/input45"),
+        );
+        node(
+            "event22",
+            &format!("{dongle}/3-6:1.0/gip1/gip1.0/input/input46"),
+        );
+        node(
+            "event23",
+            &format!("{dongle}/3-6:1.0/gip1/gip1.1/input/input47"),
+        );
+        let serial = |event: &str, vendor: u16, product: u16| {
+            usb_serial_under(root, std::ffi::OsStr::new(event), vendor, product)
+        };
+        assert_eq!(serial("event16", 0x045e, 0x0b12), SERIAL, "xpad");
+        assert_eq!(serial("event17", 0x045e, 0x0b12), SERIAL, "xone wired");
         assert_eq!(
-            serial("event18"),
+            serial("event18", 0x1209, 0x4d50),
             "",
             "a pad without a serial never takes its root hub's"
         );
-        assert_eq!(serial("event19"), "", "Bluetooth has no USB device");
-        assert_eq!(serial("event99"), "", "a node sysfs does not list");
+        assert_eq!(
+            serial("event19", 0x045e, 0x0b13),
+            "",
+            "Bluetooth on a PCI controller has no USB device"
+        );
+        assert_eq!(
+            serial("event20", 0x054c, 0x0ce6),
+            "",
+            "a pad behind a USB Bluetooth adapter never takes the adapter's serial"
+        );
+        assert_eq!(serial("event21", 0x054c, 0x0ce6), "", "second DualSense");
+        assert_eq!(
+            serial("event22", 0x045e, 0x0b12),
+            "",
+            "a pad on the xone wireless dongle never takes the dongle's serial"
+        );
+        assert_eq!(serial("event23", 0x045e, 0x0b12), "", "second dongle pad");
+        assert_eq!(
+            serial("event99", 0x045e, 0x0b12),
+            "",
+            "a node sysfs does not list"
+        );
+    }
+
+    /// The radio case end to end: two DualSense pads with different uniq behind one USB Bluetooth adapter that has a
+    /// serial must get different, strong ids from their uniq.
+    #[test]
+    fn two_pads_behind_one_radio_get_their_own_ids() {
+        let order = [
+            crate::config::IdentitySource::UsbSerial,
+            crate::config::IdentitySource::Uniq,
+            crate::config::IdentitySource::Phys,
+        ];
+        // usb_serial is what usb_serial_under now reports for both: empty, because the adapter is not the pad.
+        let a = controller_identity(
+            0x054c,
+            0x0ce6,
+            "a0:5a:5c:00:00:01",
+            "",
+            "hci0:11",
+            Path::new("/x"),
+            &order,
+        );
+        let b = controller_identity(
+            0x054c,
+            0x0ce6,
+            "a0:5a:5c:00:00:02",
+            "",
+            "hci0:12",
+            Path::new("/y"),
+            &order,
+        );
+        assert_ne!(a.id, b.id);
+        assert_eq!(a.source, "uniq");
+        assert_eq!(a.strength, IdentityStrength::Strong);
     }
 }
 
@@ -2560,33 +2720,38 @@ mod ff_tests {
             FF_GAIN,
         ];
         let pad = |slots| Some((memless.clone(), slots));
-        assert_eq!(clone_ff_plan(pad(16), 16), (memless.clone(), 16));
+        assert_eq!(clone_ff_plan(pad(16), 16, true), (memless.clone(), 16));
         assert_eq!(
-            clone_ff_plan(pad(16), 4),
+            clone_ff_plan(pad(16), 4, true),
             (memless.clone(), 4),
             "the SSOT caps it"
         );
         assert_eq!(
-            clone_ff_plan(pad(2), 16),
+            clone_ff_plan(pad(2), 16, true),
             (memless.clone(), 2),
             "the pad's slots cap it"
         );
         assert_eq!(
-            clone_ff_plan(pad(16), 0),
+            clone_ff_plan(pad(16), 0, true),
             (vec![], 0),
             "0 turns passthrough off"
         );
         assert_eq!(
-            clone_ff_plan(None, 16),
+            clone_ff_plan(None, 16, true),
             (vec![], 0),
             "a pad without force feedback"
         );
-        assert_eq!(clone_ff_plan(Some((vec![], 16)), 16), (vec![], 0));
-        assert_eq!(clone_ff_plan(pad(200), 200).1, 96, "FF_MAX_EFFECTS");
+        assert_eq!(clone_ff_plan(Some((vec![], 16)), 16, true), (vec![], 0));
+        assert_eq!(clone_ff_plan(pad(200), 200, true).1, 96, "FF_MAX_EFFECTS");
         assert_eq!(
-            clone_ff_plan(Some((vec![FF_RUMBLE, 0x80, 0x3ff], 16)), 16).0,
+            clone_ff_plan(Some((vec![FF_RUMBLE, 0x80, 0x3ff], 16)), 16, true).0,
             [FF_RUMBLE],
             "only force-feedback bits"
+        );
+        assert_eq!(
+            clone_ff_plan(pad(16), 16, false),
+            (vec![], 0),
+            "a pad no kernel driver drives (another program's uinput pad) gets no passthrough"
         );
     }
 
@@ -2745,7 +2910,101 @@ mod ff_tests {
         assert_eq!(pad.events.len(), 2, "no second stop");
         link.set_owned(&mut pad, true).unwrap();
         link.event(&mut pad, 0, 1).unwrap();
-        assert_eq!(pad.events.last(), Some(&(5, 1)));
+        assert_eq!(
+            pad.events.last(),
+            Some(&(6, 1)),
+            "the effect went back to the pad as new when it returned"
+        );
+    }
+
+    #[test]
+    fn losing_the_pad_frees_its_effect_slots_and_regaining_it_uploads_them_again() {
+        let (mut link, mut pad) = (FfLink::new(16), RecordingPad::new());
+        link.upload(&mut pad, &effect(0, 0x8000)).unwrap();
+        link.upload(&mut pad, &effect(1, 0x4000)).unwrap();
+        assert_eq!(
+            (link.physical_id(0), link.physical_id(1)),
+            (Some(5), Some(6))
+        );
+        link.set_owned(&mut pad, false).unwrap();
+        assert_eq!(
+            pad.erased,
+            [5, 6],
+            "the session that owns the pad gets every slot"
+        );
+        assert_eq!((link.physical_id(0), link.physical_id(1)), (None, None));
+        assert_eq!(
+            link.upload(&mut pad, &effect(2, 0x8000)),
+            Err(libc::EBUSY),
+            "still refused while not held"
+        );
+        link.set_owned(&mut pad, true).unwrap();
+        assert_eq!(
+            pad.uploads.len(),
+            4,
+            "two uploads (the refusal never reaches the pad), two re-uploads"
+        );
+        assert!(
+            pad.uploads[2..].iter().all(|e| e.id == -1),
+            "re-uploaded as new"
+        );
+        assert_eq!(
+            u16::from_ne_bytes([pad.uploads[2].params.0[0], pad.uploads[2].params.0[1]]),
+            0x8000
+        );
+        assert_eq!(
+            u16::from_ne_bytes([pad.uploads[3].params.0[0], pad.uploads[3].params.0[1]]),
+            0x4000
+        );
+        assert_eq!(
+            (link.physical_id(0), link.physical_id(1)),
+            (Some(7), Some(8))
+        );
+        link.event(&mut pad, 1, 1).unwrap();
+        assert_eq!(pad.events.last(), Some(&(8, 1)));
+    }
+
+    #[test]
+    fn an_effect_the_pad_refuses_on_return_is_dropped_not_played_as_a_stale_id() {
+        let (mut link, mut pad) = (FfLink::new(16), RecordingPad::new());
+        link.upload(&mut pad, &effect(0, 0x8000)).unwrap();
+        link.set_owned(&mut pad, false).unwrap();
+        pad.fail_upload = Some(libc::ENOSPC);
+        assert_eq!(link.set_owned(&mut pad, true), Err(libc::ENOSPC));
+        assert_eq!(link.physical_id(0), None);
+        let sent = pad.events.len();
+        link.event(&mut pad, 0, 1).unwrap();
+        assert_eq!(pad.events.len(), sent, "nothing plays the erased id 5");
+    }
+
+    #[test]
+    fn a_games_gain_never_outlives_its_hold_on_the_pad() {
+        let (mut link, mut pad) = (FfLink::new(16), RecordingPad::new());
+        link.teardown(&mut pad);
+        assert!(
+            pad.events.is_empty(),
+            "no gain written when the game never set one"
+        );
+        let (mut link, mut pad) = (FfLink::new(16), RecordingPad::new());
+        link.event(&mut pad, FF_GAIN, 0).unwrap();
+        link.set_owned(&mut pad, false).unwrap();
+        assert_eq!(
+            pad.events.last(),
+            Some(&(FF_GAIN, FF_GAIN_DEFAULT)),
+            "released: default gain"
+        );
+        link.set_owned(&mut pad, true).unwrap();
+        assert_eq!(
+            pad.events.last(),
+            Some(&(FF_GAIN, 0)),
+            "back: the game's gain"
+        );
+        link.teardown(&mut pad);
+        assert_eq!(
+            pad.events.last(),
+            Some(&(FF_GAIN, FF_GAIN_DEFAULT)),
+            "torn down: default gain"
+        );
     }
 
     #[test]
@@ -2789,11 +3048,19 @@ mod ff_tests {
             [Event::new(EV_FF, 5, 1), Event::new(EV_FF, FF_GAIN, 0xc000)]
         );
         game.write(&[Event::new(EV_FF, 0, 1)]).unwrap();
-        assert_eq!(clone.service_ff(false), Vec::<String>::new());
+        // On release the effect is also erased from the pad (EVIOCRMFF): an ordinary file answers ENOTTY, which is
+        // reported for the journal and changes nothing else.
+        assert_eq!(
+            clone.service_ff(false),
+            ["moving rumble effects with the pad (held: false): Not a tty (os error 25)"]
+        );
         assert_eq!(
             acceptance_events(&node).unwrap()[2..],
-            [Event::new(EV_FF, 5, 0)],
-            "stopped on release; the later play is dropped"
+            [
+                Event::new(EV_FF, 5, 0),
+                Event::new(EV_FF, FF_GAIN, FF_GAIN_DEFAULT)
+            ],
+            "stopped and the default gain back on release; the later play is dropped"
         );
     }
 
