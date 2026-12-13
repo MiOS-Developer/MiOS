@@ -17633,6 +17633,11 @@ taskbar_chat          = 0   # TaskbarMn: 0 = Chat/Teams button off (operator def
 task_view_button      = 1   # ShowTaskViewButton: 1 = Task View button on (operator default Q2)
 touch_keyboard_button = 1   # TipbandDesiredVisibility: 1 = touch keyboard + emoji entry on taskbar (Q2; no EnableExpressiveInputShellHotkey)
 taskbar_end_task      = 1   # TaskbarEndTask: 1 = "End task" in the taskbar context menu (spec s.6)
+# Default console host (HKCU\Console\%%Startup Delegation*): the classic console host, {B23D10C0-...}. With Windows
+# Terminal as the default, every -WindowStyle Hidden task and Run entry opened a maximized terminal window over the
+# Portal home (measured on the X570, 2026-12-13).
+default_console       = "{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}"   # DelegationConsole
+default_terminal      = "{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}"   # DelegationTerminal
 desktop_icons_hidden  = 1   # HideIcons: 1 = no desktop icons at all (spec s.2)
 recycle_bin_hidden    = 1   # HideDesktopIcons\NewStartPanel {645FF040-...}: 1 = Recycle Bin icon hidden (spec s.2)
 edge_desktop_shortcut = 0   # EdgeUpdate CreateDesktopShortcutDefault: 0 = no Edge desktop shortcut (spec s.2)
@@ -18454,6 +18459,8 @@ base_answer_file  = "/var/lib/mios-build/artifacts/mios-xbox/media/autounattend.
 # hive: DEFAULT_USER (Users\Default\NTUSER.DAT offline, HKCU online) | SOFTWARE | SYSTEM (offline
 # ControlSet001). kv_field: the value is a "k=v;" list and only that field is owned.
 [windows.xbox.registry_map]
+"preferences.default_console"       = { hive = "DEFAULT_USER", key = "Console\\%%Startup", name = "DelegationConsole", type = "REG_SZ" }   # classic console host
+"preferences.default_terminal"      = { hive = "DEFAULT_USER", key = "Console\\%%Startup", name = "DelegationTerminal", type = "REG_SZ" }   # no terminal window for hidden tasks
 "preferences.taskbar_align"         = { hive = "DEFAULT_USER", key = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", name = "TaskbarAl", type = "REG_DWORD" }   # centered taskbar
 "preferences.search_box_mode"       = { hive = "DEFAULT_USER", key = "Software\\Microsoft\\Windows\\CurrentVersion\\Search", name = "SearchboxTaskbarMode", type = "REG_DWORD" }   # search hidden
 "preferences.taskbar_widgets"       = { hive = "DEFAULT_USER", key = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", name = "TaskbarDa", type = "REG_DWORD" }   # widgets button

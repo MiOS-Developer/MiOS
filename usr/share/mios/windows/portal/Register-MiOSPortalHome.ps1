@@ -358,7 +358,10 @@ function Install-HomeGuard($c) {
     $arg = ('-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -ConfigPath "{1}" -HomeOnly' -f $self, $ConfigPath)
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arg
     # The user guard stays running for the session (-Watch): Windows and the Xbox app rewrite HKCU minutes after sign-in.
-    $watch = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "$arg -Watch"
+    # In the user's session PowerShell runs under conhost --headless: with Windows Terminal as the default console,
+    # -WindowStyle Hidden still opens a maximized terminal over the Portal home (measured on the X570, 2026-12-13).
+    $conhost = Join-Path $env:SystemRoot 'System32\conhost.exe'
+    $watch = New-ScheduledTaskAction -Execute $conhost -Argument "--headless powershell.exe $arg -Watch"
     $forever = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     # The desktop user's guard: -GuardUser names them when an administrator runs this for someone else.
     $user = if ($GuardUser) { $GuardUser } else { [Security.Principal.WindowsIdentity]::GetCurrent().Name }

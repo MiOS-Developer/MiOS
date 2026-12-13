@@ -58,6 +58,7 @@ REQUIRED = {
     "spec_schema": int,
     "source.provider": str, "source.channel": str, "source.build": str, "source.arch": str,
     "source.edition": str, "source.language_ref": str, "source.apps": list, "source.app_frameworks": str,
+    "preferences.default_console": str, "preferences.default_terminal": str,
     "preferences.taskbar_align": int, "preferences.search_box_mode": int,
     "preferences.taskbar_widgets": int, "preferences.taskbar_chat": int,
     "preferences.task_view_button": int, "preferences.touch_keyboard_button": int,

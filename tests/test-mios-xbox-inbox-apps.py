@@ -715,7 +715,14 @@ class TestPortalHome(Base):
         self.assertLess(main.index("StartCompanions(cfg);"), main.index("WaitForPortal(cfg.Exe);"))
         # the user guard watches for the session; the Xbox autostart goes only when the config says so
         guard = src[src.index("function Install-HomeGuard"):src.index("$cfg = Read-Config")]
-        self.assertIn('"$arg -Watch"', guard)
+        self.assertIn('"--headless powershell.exe $arg -Watch"', guard)
+        self.assertIn("-Execute $conhost", guard)
+        # every desktop-session task in the image runs PowerShell under conhost --headless (Windows Terminal as the
+        # default console turns -WindowStyle Hidden into a maximized window over the Portal home); SYSTEM tasks do not
+        ans = open(os.path.join(P.ROOT, "usr", "libexec", "mios", "win", "xbox", "answer.py"), encoding="utf-8").read()
+        self.assertIn("-Stage Hydrate' -f $PsExe, $Prov)", ans)
+        self.assertIn("New-ScheduledTaskAction -Execute $ConhostExe -Argument ('--headless", ans)
+        self.assertIn('if target.lower().endswith(".ps1") and tk["run_as"] == "desktop":', ans)
         self.assertIn("ExecutionTimeLimit ([TimeSpan]::Zero)", guard)
         rx = src[src.index("function Remove-XboxAutostart"):src.index("function Install-HomeGuard")]
         self.assertLess(rx.index("xbox_autostart_off"), rx.index("Remove-ItemProperty"))
