@@ -45,6 +45,41 @@ $SystemGuardDir = 'MiOS\portal-home'   # under %ProgramFiles%: the SYSTEM guard'
 $XboxAutostartPattern = '(?i)XboxPcApp|XboxPcTray|Microsoft\.GamingApp'
 $XboxStartupFamilies = @('Microsoft.GamingApp_8wekyb3d8bbwe')   # packages whose StartupTask opens the Xbox app at sign-in
 $GuardTasks = @{ User = 'MiOS-PortalHome-Guard-User'; System = 'MiOS-PortalHome-Guard-System' }
+# Portal shell mode (config.portal_shell): the desktop user's own Winlogon Shell runs this script from home_dir instead
+# of Explorer. A per-user Policies\System\Shell value wins over Winlogon\Shell (a leftover one kept the X570 on
+# Explorer, 2026-12-13), so it is removed (recorded first); removing it needs an administrator run (-GuardOnly).
+$ShellScriptName = 'MiOS-PortalShell.ps1'
+$WinlogonKey = 'Software\Microsoft\Windows NT\CurrentVersion\Winlogon'
+$PolicySystemKey = 'Software\Microsoft\Windows\CurrentVersion\Policies\System'
+$ShellScriptBody = @'
+# MiOS Portal shell (the desktop user's Winlogon Shell, written by Register-MiOSPortalHome.ps1): starts what Explorer
+# would have started (HKCU Run), keeps the kiosk Portal home running, and starts Explorer if the Portal home exits
+# within 20 s three times in a row. Log: %LOCALAPPDATA%\MiOS\portal-shell.log
+$ErrorActionPreference = 'Continue'
+$log = Join-Path $env:LOCALAPPDATA 'MiOS\portal-shell.log'
+function Log($m) { try { Add-Content -LiteralPath $log -Value ('{0} {1}' -f [DateTime]::UtcNow.ToString('o'), $m) } catch {} }
+$launcher = Join-Path $PSScriptRoot '__LAUNCHER__'
+Log "shell start ($env:USERNAME)"
+try {
+    $run = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction Stop
+    foreach ($p in @($run.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' })) {
+        try { Start-Process -FilePath 'cmd.exe' -ArgumentList '/d', '/c', ('start "" ' + [string]$p.Value) -WindowStyle Hidden; Log "run $($p.Name)" }
+        catch { Log "run $($p.Name) failed: $($_.Exception.Message)" }
+    }
+} catch { Log "no HKCU Run: $($_.Exception.Message)" }
+$fails = 0
+while ($true) {
+    if (-not (Test-Path -LiteralPath $launcher)) { Log "no launcher at $launcher"; break }
+    $t0 = Get-Date
+    try { $p = Start-Process -FilePath $launcher -PassThru; Log "portal home started (pid $($p.Id))"; $p.WaitForExit() }
+    catch { Log "portal home failed: $($_.Exception.Message)" }
+    if (((Get-Date) - $t0).TotalSeconds -lt 20) { $fails++ } else { $fails = 0 }
+    if ($fails -ge 3) { Log 'the Portal home exits at once, three times in a row'; break }
+    Start-Sleep -Seconds 2
+}
+Log 'falling back to Explorer'
+Start-Process -FilePath (Join-Path $env:SystemRoot 'explorer.exe')
+'@
 
 function Fail([string]$Message, [int]$Code) {
     Write-Error -Message "Register-MiOSPortalHome: $Message" -ErrorAction Continue
@@ -210,6 +245,9 @@ function Install-Layout($c) {
     Save-Logos $c $assets   # same inputs, same pixels: redrawn every run, so a changed icon or tile colour lands
     if (Write-IfChanged (Join-Path $home_ 'AppxManifest.xml') (Get-Manifest $c)) { Write-Output 'wrote AppxManifest.xml' }
     if (Write-IfChanged (Join-Path $home_ 'CustomCapability.SCCD') (Get-Sccd)) { Write-Output 'wrote CustomCapability.SCCD' }
+    if ($c.PSObject.Properties['portal_shell'] -and [bool]$c.portal_shell) {
+        if (Write-IfChanged (Join-Path $home_ $ShellScriptName) ($ShellScriptBody.Replace('__LAUNCHER__', [IO.Path]::GetFileName($exe)))) { Write-Output "wrote $ShellScriptName" }
+    }
 }
 function Register-Package($c) {
     $manifest = Join-Path ([string]$c.home_dir) 'AppxManifest.xml'
@@ -267,7 +305,57 @@ function Set-GamingHome($c, [switch]$Quiet) {
     }
     if (-not $elevated -and -not $Quiet) { Write-Output 'not elevated: the machine-wide (HKLM) gaming home is left to an administrator run' }
     Remove-XboxAutostart $c
-    if (-not $Quiet) { Set-MiOSPalette $c }   # once per run, never on every watch cycle
+    if (-not $Quiet) { Set-MiOSPalette $c; Set-PortalShell $c }   # once per run, never on every watch cycle
+}
+# The registry root of the desktop user whose shell is set: HKCU, or with -GuardUser in an elevated run that user's
+# loaded hive (an administrator's own HKCU is not the desktop user's). SYSTEM has no desktop hive: $null.
+function Get-DesktopHive {
+    if ($GuardUser -and (Test-Elevated)) {
+        $sid = (New-Object Security.Principal.NTAccount($GuardUser)).Translate([Security.Principal.SecurityIdentifier]).Value
+        $hive = "Registry::HKEY_USERS\$sid"
+        if (Test-Path -LiteralPath $hive) { return $hive }
+        Write-Warning "$GuardUser is not signed in (HKEY_USERS\$sid not loaded); their shell is left as it is"
+        return $null
+    }
+    if ([Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) { return $null }
+    return 'HKCU:'
+}
+function Get-PortalShellCommand($c) {
+    $conhost = Join-Path $env:SystemRoot 'System32\conhost.exe'
+    $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    return ('"{0}" --headless "{1}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{2}"' -f $conhost, $ps, (Join-Path ([string]$c.home_dir) $ShellScriptName))
+}
+# Portal shell mode (config.portal_shell): no Xbox full screen experience; the Portal is the desktop user's shell.
+function Set-PortalShell($c) {
+    if (-not ($c.PSObject.Properties['portal_shell'] -and [bool]$c.portal_shell)) { return }
+    $hive = Get-DesktopHive
+    if (-not $hive) { return }
+    $script = Join-Path ([string]$c.home_dir) $ShellScriptName
+    if (-not (Test-Path -LiteralPath $script)) { Write-Output "$script is missing (lay out home_dir first); the Windows shell is left as it is"; return }
+    $cmd = Get-PortalShellCommand $c
+    $wk = "$hive\$WinlogonKey"
+    if (-not (Test-Path -LiteralPath $wk)) { New-Item -Path $wk | Out-Null }
+    $item = Get-ItemProperty -LiteralPath $wk -ErrorAction SilentlyContinue
+    $was = if ($item -and $item.PSObject.Properties['Shell']) { [string]$item.Shell } else { '' }
+    if ($was -ne $cmd) { Set-ItemProperty -LiteralPath $wk -Name Shell -Value $cmd -Type String; Write-Output "Winlogon Shell: '$was' -> the MiOS Portal shell" }
+    # A policy Shell overrides Winlogon\Shell: the per-user one is recorded, then removed (administrator rights).
+    $pk = "$hive\$PolicySystemKey"
+    $pol = Get-ItemProperty -LiteralPath $pk -ErrorAction SilentlyContinue
+    if ($pol -and $pol.PSObject.Properties['Shell']) {
+        $old = [string]$pol.Shell
+        $log = Join-Path ([string]$c.home_dir) 'policy-shell-removed.json'
+        try {
+            if ((Test-Elevated) -or -not (Test-Path -LiteralPath $log)) {
+                [IO.File]::WriteAllText($log, (ConvertTo-Json -InputObject ([ordered]@{ at = [DateTime]::UtcNow.ToString('o'); key = $pk; name = 'Shell'; value = $old }) -Depth 3), (New-Object Text.UTF8Encoding $false))
+            }
+        } catch { Write-Warning "could not record the policy Shell in $log`: $($_.Exception.Message)" }
+        try { Remove-ItemProperty -LiteralPath $pk -Name Shell -ErrorAction Stop; Write-Output "removed the per-user policy Shell '$old' (it overrides the Portal shell)" }
+        catch { Write-Output "the per-user policy Shell '$old' overrides the Portal shell; an administrator run (-GuardOnly -GuardUser) removes it" }
+    }
+    $mpol = Get-ItemProperty -LiteralPath "HKLM:\$PolicySystemKey" -ErrorAction SilentlyContinue
+    if ($mpol -and $mpol.PSObject.Properties['Shell']) { Write-Output "the machine policy Shell '$($mpol.Shell)' overrides every user's shell; left for an administrator" }
+    $keys = @("$hive\$GamingConfigKey"); if (Test-Elevated) { $keys += "HKLM:\$GamingConfigKey" }
+    foreach ($k in $keys) { if (Test-Path -LiteralPath $k) { Set-ItemProperty -LiteralPath $k -Name StartupToGamingHome -Value 0 -Type DWord } }
 }
 # The MiOS command palette as the only palette (config.palette, set only with the Portal home): the stock Command
 # Palette packages are removed for this user (never the MiOS palette's own family), PowerToys' palette module is turned
@@ -411,6 +499,15 @@ if ($Unregister) {
     Get-AppxPackage -Name ([string]$cfg.name) -ErrorAction SilentlyContinue | Remove-AppxPackage
     Write-Output "unregistered $($cfg.name) for the current user"
     foreach ($t in $GuardTasks.Values) { Unregister-ScheduledTask -TaskPath $GuardTaskPath -TaskName $t -Confirm:$false -ErrorAction SilentlyContinue }
+    $hive = Get-DesktopHive
+    if ($hive) {
+        $wk = "$hive\$WinlogonKey"
+        $item = Get-ItemProperty -LiteralPath $wk -ErrorAction SilentlyContinue
+        if ($item -and $item.PSObject.Properties['Shell'] -and ([string]$item.Shell).Contains($ShellScriptName)) {
+            Remove-ItemProperty -LiteralPath $wk -Name Shell
+            Write-Output 'removed the MiOS Portal shell (Explorer is the shell again at the next sign-in)'
+        }
+    }
     if ($LayoutOnly -and (Test-Path -LiteralPath ([string]$cfg.home_dir))) { Remove-Item -LiteralPath ([string]$cfg.home_dir) -Recurse -Force; Write-Output "removed $($cfg.home_dir)" }
     exit 0
 }
