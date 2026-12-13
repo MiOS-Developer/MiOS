@@ -6709,6 +6709,10 @@ pointer_max_speed_px_s = 1200.0     # full-stick logical pixels per second, inde
 pointer_response_exponent = 2.0     # radial response: 1 linear, >1 gives fine control near the deadzone
 pointer_smoothing_ms = 60.0         # velocity response time; center stops immediately (no drift)
 scroll_sensitivity = 45.0
+# Rumble through the virtual pad clone (mios-vctl-eventN): a game's force-feedback effects on the clone play on the
+# grabbed physical pad. The clone offers at most this many effects (count), capped by the pad's own effect slots;
+# 0 turns rumble passthrough off (the clone then has no EV_FF). The kernel holds at most 96 (FF_MAX_EFFECTS).
+clone_ff_effects_max = 16
 
 # Guide held + button (uncaptured contexts; native VT projections are declared in nav.console_actions).
 # One action per press, never repeated. A missing/unsupported VT projection is consumed, never an ordinary button.
@@ -7115,6 +7119,18 @@ max_ms = 10000                       # longest ramp, hold or tap
 tap_ms = 80                          # a button or d-pad tap's press length
 idle_exit_s = 900                    # the holder exits (pad destroyed) after this long at rest without a command
 socket_dir = "mios-inputd/vpad"      # under XDG_RUNTIME_DIR: <pad>.sock (control, 0600), <pad>.json (state), logs
+
+# --- Input teleport (a controller held at one MiOS machine drives a session on another). mios-inputd names every pad by
+# a stable controller id ("ctl-" + 16 hex: FNV-1a over vendor, product, the winning source and its value; never the bus,
+# so one pad keeps its id when xone takes it over from xpad) and reports controller_id, identity_strength and
+# identity_source in observe, the active manifest and the grab journal line. mios-inputd itself has no network code.
+[keybindings.global.controller.teleport]
+enabled = false                      # stays off until the P1 acceptance passes; nothing teleports while false
+# Tried in order; the first source with a non-blank value names the pad. usb_serial = the serial of the USB device the
+# pad sits under (sysfs), uniq = the driver's unique id (EVIOCGUNIQ: a Bluetooth address, the xone serial), phys = the
+# physical path (EVIOCGPHYS). phys is the only weak source (it names a port, not the pad); when no listed source has a
+# value the pad is named weakly by phys, else by its event node ("port:/dev/input/eventN").
+identity_sources = ["usb_serial", "uniq", "phys"]
 
 [routing]
 router_enable = true   # master switch; false = legacy full-surface behaviour
