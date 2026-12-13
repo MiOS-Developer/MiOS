@@ -1,5 +1,5 @@
-// AI-hint: Linux evdev/uinput file-descriptor ownership, which evdev nodes are controllers (refusal), capability cloning, the virtual pointer and keyboard, and private fixture gates.
-// AI-related: https://docs.kernel.org/input/uinput.html, https://docs.kernel.org/input/event-codes.html, usr/lib/udev/rules.d/71-mios-xbox-gip.rules (xbox_gip_rule_tests)
+// AI-hint: Linux evdev/uinput file-descriptor ownership, which evdev nodes are controllers (refusal), each controller's stable identity (EVIOCGUNIQ/EVIOCGPHYS and the sysfs USB serial -> controller_identity), capability cloning, the virtual pointer and keyboard, and private fixture gates.
+// AI-related: https://docs.kernel.org/input/uinput.html, https://docs.kernel.org/input/event-codes.html, usr/lib/udev/rules.d/71-mios-xbox-gip.rules (xbox_gip_rule_tests), usr/share/mios/mios.toml [keybindings.global.controller.teleport]
 use crate::config::VIRTUAL_PREFIX;
 use crate::router::{Axis, Event, EV_ABS, EV_KEY, EV_REL, EV_SYN, SYN_REPORT};
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,13 +23,18 @@ struct RawInputId {
     product: u16,
     version: u16,
 }
-/// What identifies one evdev node: its bus and ids (EVIOCGID), read once when the node is opened.
+/// What identifies one evdev node, read once when the node is opened: its bus and ids (EVIOCGID), the driver's unique
+/// id (EVIOCGUNIQ), its physical path (EVIOCGPHYS) and the serial of the USB device it sits under (sysfs). A value the
+/// node does not have is empty. `controller_identity` derives the stable controller id from these.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InputId {
     pub bustype: u16,
     pub vendor: u16,
     pub product: u16,
     pub version: u16,
+    pub uniq: String,
+    pub phys: String,
+    pub usb_serial: String,
 }
 impl InputId {
     fn raw(&self) -> RawInputId {
@@ -104,6 +109,125 @@ fn name_of(fd: RawFd) -> io::Result<String> {
     ioctl_ptr(fd, read_ioctl(0x06, b.len()), &mut b)?;
     let end = b.iter().position(|c| *c == 0).unwrap_or(b.len());
     Ok(String::from_utf8_lossy(&b[..end]).into())
+}
+/// EVIOCGPHYS (nr 0x07) and EVIOCGUNIQ (nr 0x08) take a buffer of this size.
+const ID_STRING_LEN: usize = 256;
+/// A string the node may not have (EVIOCGPHYS, EVIOCGUNIQ): the kernel answers ENOENT for none, which is empty here.
+fn id_string(fd: RawFd, nr: u8) -> String {
+    let mut b = [0u8; ID_STRING_LEN];
+    if ioctl_ptr(fd, read_ioctl(nr, b.len()), &mut b).is_err() {
+        return String::new();
+    }
+    let end = b.iter().position(|c| *c == 0).unwrap_or(b.len());
+    String::from_utf8_lossy(&b[..end]).into()
+}
+/// The serial of the USB device an evdev node sits under. The walk starts at the node's input device
+/// (`<sys>/class/input/<event>/device`, resolved) and goes up its parents to the first USB device: the first
+/// directory with an `idVendor` file (a USB interface such as `3-4:1.0` has none). That device's `serial` is the
+/// answer; a USB device without one gives empty rather than an ancestor's, because the next serial up belongs to a hub
+/// (a root hub's serial is its PCI address) and would name every pad on it alike. Empty too for a node with no USB
+/// ancestor (Bluetooth, uinput) and when sysfs cannot be read. xone's gip devices sit under the USB interface the pad
+/// was handed over from, so xpad's and xone's nodes for one pad reach the same USB device.
+pub fn usb_serial_under(sys: &Path, event: &std::ffi::OsStr) -> String {
+    let (Ok(root), Ok(mut dir)) = (
+        std::fs::canonicalize(sys),
+        std::fs::canonicalize(sys.join("class/input").join(event).join("device")),
+    ) else {
+        return String::new();
+    };
+    while dir.starts_with(&root) && dir != root {
+        if dir.join("idVendor").is_file() {
+            return std::fs::read_to_string(dir.join("serial"))
+                .map(|s| s.trim().to_owned())
+                .unwrap_or_default();
+        }
+        if !dir.pop() {
+            break;
+        }
+    }
+    String::new()
+}
+/// How well a controller id names the pad: `strong` (a serial or the driver's unique id: the pad itself, in any port)
+/// or `weak` (a physical path or event node: where it is plugged in).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IdentityStrength {
+    Strong,
+    Weak,
+}
+/// A controller's stable identity: `id` is "ctl-" and 16 lowercase hex digits, `source` the source that named it (an
+/// IdentitySource name, or "port" for the event-node fallback).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ControllerIdentity {
+    pub id: String,
+    pub strength: IdentityStrength,
+    pub source: &'static str,
+}
+/// 64-bit FNV-1a: small, stable across builds and releases, and it needs no dependency.
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, b| {
+        (hash ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+/// The stable identity of one controller, from what its node reports. `sources` is
+/// [keybindings.global.controller.teleport].identity_sources: the first source whose value is not blank (empty or
+/// whitespace only) names the pad. When none has a value, `phys` names it (weak), and with no phys either the event
+/// node does, as "port:<event path>" (weak). The id hashes "<vvvv>:<pppp>\0<source>\0<value>" (lowercase hex ids, the
+/// trimmed value) with FNV-1a. The bus type is left out on purpose: xpad reports a wired pad on USB (0003) and xone on
+/// BUS_VIRTUAL (0006) after the boot handover, and one pad must keep one id. Pure, so every rule is tested without
+/// hardware.
+pub fn controller_identity(
+    vendor: u16,
+    product: u16,
+    uniq: &str,
+    usb_serial: &str,
+    phys: &str,
+    event_path: &Path,
+    sources: &[crate::config::IdentitySource],
+) -> ControllerIdentity {
+    use crate::config::IdentitySource;
+    let value_of = |source: IdentitySource| {
+        match source {
+            IdentitySource::UsbSerial => usb_serial,
+            IdentitySource::Uniq => uniq,
+            IdentitySource::Phys => phys,
+        }
+        .trim()
+    };
+    let grade = |strong: bool| {
+        if strong {
+            IdentityStrength::Strong
+        } else {
+            IdentityStrength::Weak
+        }
+    };
+    let (source, value, strength) = sources
+        .iter()
+        .copied()
+        .find(|s| !value_of(*s).is_empty())
+        .map(|s| (s.name(), value_of(s).to_owned(), grade(s.strong())))
+        .or_else(|| {
+            (!value_of(IdentitySource::Phys).is_empty()).then(|| {
+                (
+                    IdentitySource::Phys.name(),
+                    value_of(IdentitySource::Phys).to_owned(),
+                    IdentityStrength::Weak,
+                )
+            })
+        })
+        .unwrap_or_else(|| {
+            (
+                "port",
+                format!("port:{}", event_path.display()),
+                IdentityStrength::Weak,
+            )
+        });
+    let hash = fnv1a64(format!("{vendor:04x}:{product:04x}\0{source}\0{value}").as_bytes());
+    ControllerIdentity {
+        id: format!("ctl-{hash:016x}"),
+        strength,
+        source,
+    }
 }
 /// Why a node that passed the name gates is still not a controller this bridge may own, from its ids (EVIOCGID) and
 /// its key and absolute-axis capabilities (EVIOCGBIT); None when it is one. Pure, so every exclusion is tested
@@ -180,15 +304,23 @@ impl Device {
             read_ioctl(0x02, std::mem::size_of::<RawInputId>()),
             &mut raw,
         )?;
-        let id = InputId {
+        let mut id = InputId {
             bustype: raw.bustype,
             vendor: raw.vendor,
             product: raw.product,
             version: raw.version,
+            ..InputId::default()
         };
         if let Some(why) = refusal(&id, &keys, &ac) {
             return Err(io::Error::other(why));
         }
+        // Only a node accepted as a controller gets its identity read (no sysfs walk for every keyboard scanned).
+        id.phys = id_string(fd, 0x07);
+        id.uniq = id_string(fd, 0x08);
+        id.usb_serial = path
+            .file_name()
+            .map(|event| usb_serial_under(Path::new("/sys"), event))
+            .unwrap_or_default();
         let mut axes = BTreeMap::new();
         let mut abs = BTreeMap::new();
         for code in ac {
@@ -225,6 +357,23 @@ impl Device {
     /// USB vendor and product ids.
     pub fn usb_id(&self) -> (u16, u16) {
         (self.id.vendor, self.id.product)
+    }
+    /// This controller's stable identity under the SSOT's identity source order (see `controller_identity`).
+    pub fn identity(&self, sources: &[crate::config::IdentitySource]) -> ControllerIdentity {
+        controller_identity(
+            self.id.vendor,
+            self.id.product,
+            &self.id.uniq,
+            &self.id.usb_serial,
+            &self.id.phys,
+            &self.path,
+            sources,
+        )
+    }
+    /// Test devices built on ordinary files carry the identity a real node would report.
+    #[cfg(test)]
+    pub(crate) fn set_input_id(&mut self, id: InputId) {
+        self.id = id;
     }
     /// The kernel driver bound to the device behind this event node (sysfs), e.g. xpad or playstation; None for
     /// uinput devices (no parent device).
@@ -456,6 +605,11 @@ impl std::fmt::Display for EmitError {
         }
     }
 }
+/// What a uinput device may carry besides its ids and capabilities: a physical path (UI_SET_PHYS; empty = none).
+#[derive(Default)]
+struct UinputExtras<'a> {
+    phys: &'a str,
+}
 impl VirtualDevice {
     fn create(
         name: &str,
@@ -464,9 +618,21 @@ impl VirtualDevice {
         abs: &BTreeMap<u16, AbsInfo>,
         rel: &[u16],
     ) -> io::Result<Self> {
+        Self::create_with(name, id, keys, abs, rel, &UinputExtras::default())
+    }
+    fn create_with(
+        name: &str,
+        id: RawInputId,
+        keys: &[u16],
+        abs: &BTreeMap<u16, AbsInfo>,
+        rel: &[u16],
+        extras: &UinputExtras<'_>,
+    ) -> io::Result<Self> {
         if name.len() >= 80 || name.as_bytes().contains(&0) {
             return Err(io::Error::other("invalid virtual device name"));
         }
+        let phys = std::ffi::CString::new(extras.phys)
+            .map_err(|_| io::Error::other("invalid virtual device phys"))?;
         let file = OpenOptions::new()
             .write(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
@@ -502,6 +668,20 @@ impl VirtualDevice {
                 ioc(1, b'U', 4, std::mem::size_of::<UinputAbsSetup>()),
                 &mut a,
             )?;
+        }
+        if !extras.phys.is_empty() {
+            // UI_SET_PHYS = _IOW('U', 108, char *): the argument is the string's address.
+            // SAFETY: phys is a live NUL-terminated buffer; uinput copies it before the call returns.
+            let set = unsafe {
+                libc::ioctl(
+                    fd,
+                    ioc(1, b'U', 108, std::mem::size_of::<*const libc::c_char>()) as _,
+                    phys.as_ptr(),
+                )
+            };
+            if set < 0 {
+                return Err(io::Error::last_os_error());
+            }
         }
         let mut setup = UinputSetup {
             id,
@@ -1261,6 +1441,7 @@ mod device_class_tests {
             vendor,
             product,
             version: 1,
+            ..InputId::default()
         }
     }
     const PAD_ABS: [u16; 8] = [0, 1, 2, 3, 4, 5, 16, 17];
@@ -1383,6 +1564,316 @@ mod device_class_tests {
             refusal(&id(3, 0x056a, 0x00f4), &[0x130, 0x140, 0x14a], &[0, 1])
                 .is_some_and(|w| w.contains("tablet"))
         );
+    }
+}
+
+/// Live tests create private uinput devices; without a writable /dev/uinput (a container) they skip and say why.
+#[cfg(test)]
+fn uinput_unwritable() -> Option<String> {
+    OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open("/dev/uinput")
+        .err()
+        .map(|e| e.to_string())
+}
+/// The event node of a private uinput device once it is usable (as private_fixture waits for it).
+#[cfg(test)]
+fn enumerated(pad: &VirtualDevice) -> PathBuf {
+    for _ in 0..200 {
+        if let Ok(path) = pad.event_path() {
+            return path;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("{} did not enumerate", pad.name);
+}
+
+#[cfg(test)]
+mod identity_tests {
+    //! The stable controller id and the sysfs walk to a pad's USB serial, from what the b550 Xbox Series pad
+    //! (045e:0b12, wired) reports under xpad (USB, phys usb-...-4/input0, no uniq) and, after the boot handover, under
+    //! xone (BUS_VIRTUAL, phys gip0.0/input0, uniq 09710287514149). The serial is a stand-in for the pad's own.
+    use super::*;
+    use crate::config::IdentitySource::{self, Phys, Uniq, UsbSerial};
+    const ORDER: [IdentitySource; 3] = [UsbSerial, Uniq, Phys];
+    const SERIAL: &str = "3039000000000001";
+    fn xpad_view(sources: &[IdentitySource]) -> ControllerIdentity {
+        controller_identity(
+            0x045e,
+            0x0b12,
+            "",
+            SERIAL,
+            "usb-0000:0b:00.3-4/input0",
+            Path::new("/dev/input/event16"),
+            sources,
+        )
+    }
+    fn xone_view(sources: &[IdentitySource]) -> ControllerIdentity {
+        controller_identity(
+            0x045e,
+            0x0b12,
+            "09710287514149",
+            SERIAL,
+            "gip0.0/input0",
+            Path::new("/dev/input/event17"),
+            sources,
+        )
+    }
+
+    #[test]
+    fn two_pads_of_one_model_with_different_uniq_get_different_ids() {
+        // Two Bluetooth pads of one model on one adapter: same VID:PID, same phys (the adapter's address), no USB
+        // serial; only uniq (each pad's own address) tells them apart.
+        let pad = |uniq: &str| {
+            controller_identity(
+                0x045e,
+                0x0b13,
+                uniq,
+                "",
+                "c8:5e:a9:00:00:01",
+                Path::new("/dev/input/event20"),
+                &ORDER,
+            )
+        };
+        let (a, b) = (pad("98:7a:14:00:00:01"), pad("98:7a:14:00:00:02"));
+        assert_ne!(a.id, b.id);
+        for id in [&a, &b] {
+            assert_eq!((id.strength, id.source), (IdentityStrength::Strong, "uniq"));
+        }
+    }
+
+    #[test]
+    fn the_same_pad_keeps_its_id_across_replug() {
+        assert_eq!(xpad_view(&ORDER), xpad_view(&ORDER));
+        // Replugged into another port: a new event node and phys, the same serial.
+        let replugged = controller_identity(
+            0x045e,
+            0x0b12,
+            "",
+            SERIAL,
+            "usb-0000:0b:00.3-2/input0",
+            Path::new("/dev/input/event23"),
+            &ORDER,
+        );
+        assert_eq!(replugged, xpad_view(&ORDER));
+        assert!(
+            replugged.id.starts_with("ctl-")
+                && replugged.id.len() == 20
+                && replugged.id[4..]
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            "{}",
+            replugged.id
+        );
+    }
+
+    #[test]
+    fn a_pad_without_uniq_or_usb_serial_is_named_weakly() {
+        let phys = "usb-0000:0b:00.3-4/input0";
+        let named = |phys: &str, event: &str, sources: &[IdentitySource]| {
+            controller_identity(0x054c, 0x0ce6, "", "", phys, Path::new(event), sources)
+        };
+        let by_phys = named(phys, "/dev/input/event16", &ORDER);
+        assert_eq!(
+            (by_phys.strength, by_phys.source),
+            (IdentityStrength::Weak, "phys")
+        );
+        // Even when phys is not listed, it is the weak fallback before the event node.
+        assert_eq!(
+            named(phys, "/dev/input/event16", &[UsbSerial, Uniq]),
+            by_phys
+        );
+        let by_port = named("", "/dev/input/event16", &ORDER);
+        assert_eq!(
+            (by_port.strength, by_port.source),
+            (IdentityStrength::Weak, "port")
+        );
+        assert_ne!(by_port.id, by_phys.id);
+        assert_ne!(named("", "/dev/input/event17", &ORDER).id, by_port.id);
+    }
+
+    #[test]
+    fn xpad_and_xone_name_one_pad_alike_by_its_usb_serial() {
+        let (xpad, xone) = (xpad_view(&ORDER), xone_view(&ORDER));
+        assert_eq!(xpad, xone, "the bus type and phys differ; the id must not");
+        assert_eq!(
+            (xone.strength, xone.source),
+            (IdentityStrength::Strong, "usb_serial")
+        );
+    }
+
+    #[test]
+    fn the_identity_source_order_is_honoured() {
+        let uniq_first = xone_view(&[Uniq, UsbSerial, Phys]);
+        assert_eq!(uniq_first.source, "uniq");
+        assert_ne!(uniq_first.id, xone_view(&ORDER).id);
+        let phys_first = xone_view(&[Phys, Uniq, UsbSerial]);
+        assert_eq!(
+            (phys_first.strength, phys_first.source),
+            (IdentityStrength::Weak, "phys")
+        );
+        assert_ne!(phys_first.id, uniq_first.id);
+        // xpad has no uniq, so a uniq-first order falls through to its serial.
+        assert_eq!(xpad_view(&[Uniq, UsbSerial, Phys]), xpad_view(&ORDER));
+    }
+
+    #[test]
+    fn blank_identity_values_are_skipped_and_values_are_trimmed() {
+        let blank_uniq = controller_identity(
+            0x045e,
+            0x0b12,
+            " \t",
+            " ",
+            "gip0.0/input0",
+            Path::new("/dev/input/event17"),
+            &ORDER,
+        );
+        assert_eq!(blank_uniq.source, "phys");
+        let padded = controller_identity(
+            0x045e,
+            0x0b12,
+            "",
+            &format!(" {SERIAL}\n"),
+            "",
+            Path::new("/dev/input/event16"),
+            &ORDER,
+        );
+        assert_eq!(padded, xpad_view(&ORDER));
+    }
+
+    #[test]
+    fn the_id_is_fnv1a_over_the_documented_bytes() {
+        // Computed outside Rust: FNV-1a 64 of b"045e:0b12\0usb_serial\x003039000000000001". A change here renames every
+        // controller a peer or a lease remembers.
+        assert_eq!(xpad_view(&ORDER).id, "ctl-c756acf80f8cd4d3");
+        assert_eq!(
+            fnv1a64(b"a"),
+            0xaf63_dc4c_8601_ec8c,
+            "the published FNV-1a 64 vector"
+        );
+    }
+
+    /// Live: the kernel's own answers for a node opened as a controller. A private uinput pad with a physical path
+    /// (uinput cannot give a device a uniq, so EVIOCGUNIQ answers ENOENT) is named weakly by that path, exactly as the
+    /// pure derivation names it. Skips without a writable /dev/uinput.
+    #[test]
+    fn an_opened_controller_reads_its_phys_and_an_absent_uniq_from_the_kernel() {
+        if let Some(why) = uinput_unwritable() {
+            eprintln!("skipped: needs a writable /dev/uinput ({why})");
+            return;
+        }
+        let abs: BTreeMap<u16, AbsInfo> = [0u16, 1]
+            .into_iter()
+            .map(|code| {
+                (
+                    code,
+                    AbsInfo {
+                        minimum: -32768,
+                        maximum: 32767,
+                        ..AbsInfo::default()
+                    },
+                )
+            })
+            .collect();
+        let keys: Vec<u16> = (0x130..=0x13e).collect();
+        let pad = VirtualDevice::create_with(
+            "mios-input-fixture-identity",
+            RawInputId {
+                bustype: 3,
+                vendor: 0x1209,
+                product: 1,
+                version: 1,
+            },
+            &keys,
+            &abs,
+            &[],
+            &UinputExtras {
+                phys: "mios-fixture/input0",
+            },
+        )
+        .unwrap();
+        let device = Device::open(&enumerated(&pad), true).unwrap();
+        assert_eq!(device.id.phys, "mios-fixture/input0");
+        assert_eq!(device.id.uniq, "");
+        assert_eq!(
+            device.id.usb_serial, "",
+            "a uinput node has no USB ancestor"
+        );
+        let identity = device.identity(&ORDER);
+        assert_eq!(
+            (identity.strength, identity.source),
+            (IdentityStrength::Weak, "phys")
+        );
+        assert_eq!(
+            identity,
+            controller_identity(
+                0x1209,
+                1,
+                "",
+                "",
+                "mios-fixture/input0",
+                Path::new("/x"),
+                &ORDER
+            )
+        );
+    }
+
+    /// A private sysfs tree laid out as the kernel lays out the b550 pad: the root hub usb3 (its serial is its PCI
+    /// address), the pad 3-4 with its serial, the interface 3-4:1.0, xpad's input device under the interface and
+    /// xone's under the gip adapter it creates there; plus a serial-less pad and a Bluetooth pad.
+    #[test]
+    fn the_usb_serial_comes_from_the_first_usb_device_above_the_node() {
+        let sys = tempfile::tempdir().unwrap();
+        let root = sys.path();
+        let dir = |rel: &str| {
+            let p = root.join(rel);
+            std::fs::create_dir_all(&p).unwrap();
+            p
+        };
+        let hub = "devices/pci0000:00/0000:00:08.1/0000:0b:00.3/usb3";
+        std::fs::write(dir(hub).join("idVendor"), "1d6b\n").unwrap();
+        std::fs::write(dir(hub).join("serial"), "0000:0b:00.3\n").unwrap();
+        let pad = format!("{hub}/3-4");
+        std::fs::write(dir(&pad).join("idVendor"), "045e\n").unwrap();
+        std::fs::write(dir(&pad).join("serial"), format!("{SERIAL}\n")).unwrap();
+        let bare = format!("{hub}/3-2");
+        std::fs::write(dir(&bare).join("idVendor"), "1209\n").unwrap();
+        let node = |event: &str, input_dir: &str| {
+            let input = dir(input_dir);
+            let event_dir = dir(&format!("{input_dir}/{event}"));
+            std::os::unix::fs::symlink(
+                format!("../../{}", input.file_name().unwrap().to_string_lossy()),
+                event_dir.join("device"),
+            )
+            .unwrap();
+            dir("class/input");
+            std::os::unix::fs::symlink(
+                format!("../../{input_dir}/{event}"),
+                root.join("class/input").join(event),
+            )
+            .unwrap();
+        };
+        node("event16", &format!("{pad}/3-4:1.0/input/input40"));
+        node(
+            "event17",
+            &format!("{pad}/3-4:1.0/gip0/gip0.0/input/input41"),
+        );
+        node("event18", &format!("{bare}/3-2:1.0/input/input42"));
+        node(
+            "event19",
+            "devices/pci0000:00/0000:00:14.0/bluetooth/hci0/hci0:256/0005:045E:0B13.0007/input/input43",
+        );
+        let serial = |event: &str| usb_serial_under(root, std::ffi::OsStr::new(event));
+        assert_eq!(serial("event16"), SERIAL, "xpad");
+        assert_eq!(serial("event17"), SERIAL, "xone");
+        assert_eq!(
+            serial("event18"),
+            "",
+            "a pad without a serial never takes its root hub's"
+        );
+        assert_eq!(serial("event19"), "", "Bluetooth has no USB device");
+        assert_eq!(serial("event99"), "", "a node sysfs does not list");
     }
 }
 

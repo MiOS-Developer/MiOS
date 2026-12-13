@@ -7114,6 +7114,18 @@ tap_ms = 80                          # a button or d-pad tap's press length
 idle_exit_s = 900                    # the holder exits (pad destroyed) after this long at rest without a command
 socket_dir = "mios-inputd/vpad"      # under XDG_RUNTIME_DIR: <pad>.sock (control, 0600), <pad>.json (state), logs
 
+# --- Input teleport (a controller held at one MiOS machine drives a session on another). mios-inputd names every pad by
+# a stable controller id ("ctl-" + 16 hex: FNV-1a over vendor, product, the winning source and its value; never the bus,
+# so one pad keeps its id when xone takes it over from xpad) and reports controller_id, identity_strength and
+# identity_source in observe, the active manifest and the grab journal line. mios-inputd itself has no network code.
+[keybindings.global.controller.teleport]
+enabled = false                      # stays off until the P1 acceptance passes; nothing teleports while false
+# Tried in order; the first source with a non-blank value names the pad. usb_serial = the serial of the USB device the
+# pad sits under (sysfs), uniq = the driver's unique id (EVIOCGUNIQ: a Bluetooth address, the xone serial), phys = the
+# physical path (EVIOCGPHYS). phys is the only weak source (it names a port, not the pad); when no listed source has a
+# value the pad is named weakly by phys, else by its event node ("port:/dev/input/eventN").
+identity_sources = ["usb_serial", "uniq", "phys"]
+
 [routing]
 router_enable = true   # master switch; false = legacy full-surface behaviour
 # Context window mios-model-router advertises for every logical model on its /v1/models

@@ -1,5 +1,5 @@
-// AI-hint: Native controller service, bounded compositor IPC with live socket rediscovery, the logind seat view (graphical / console / another session), named action dispatch, the virtual keyboard/tmux/OSD/VT projections and /proc tmux client discovery (focused terminal or active VT).
-// AI-related: keybindings.global, desktop.hyprland.hypr3d.controller, mios-inputd.service
+// AI-hint: Native controller service, bounded compositor IPC with live socket rediscovery, the logind seat view (graphical / console / another session), named action dispatch, the virtual keyboard/tmux/OSD/VT projections, /proc tmux client discovery (focused terminal or active VT), and device records (observe, grab journal, active manifest) that name each controller by its stable controller_id.
+// AI-related: keybindings.global, keybindings.global.controller.teleport, desktop.hyprland.hypr3d.controller, mios-inputd.service
 use crate::config::{GlobalConfig, LegacyConfig};
 use crate::linux::{self, Device, VirtualDevice};
 use crate::router::{Output, PadState, Router, EV_SYN, SYN_DROPPED, SYN_REPORT};
@@ -4239,6 +4239,25 @@ fn native_frontend(
         rate_ms,
     })
 }
+/// A device record with the controller's stable identity added: `controller_id`, `identity_strength` (strong or weak)
+/// and `identity_source`, under the SSOT's [keybindings.global.controller.teleport].identity_sources order. Observe,
+/// the grab journal lines and the active manifest list devices through this.
+fn controller_record(
+    mut record: serde_json::Value,
+    device: &Device,
+    cfg: &GlobalConfig,
+) -> serde_json::Value {
+    let identity = device.identity(&cfg.controller.teleport.identity_sources);
+    if let Some(fields) = record.as_object_mut() {
+        fields.insert("controller_id".into(), identity.id.into());
+        fields.insert(
+            "identity_strength".into(),
+            serde_json::json!(identity.strength),
+        );
+        fields.insert("identity_source".into(), identity.source.into());
+    }
+    record
+}
 struct ManifestFocus<'a> {
     frontend: Option<&'a crate::tmux_capture::Frontend>,
     stale_ms: u64,
@@ -4273,11 +4292,15 @@ fn update_active_manifest(
         .iter()
         .filter(|(_, d)| !d.suspended && !d.dropped && (!bridge || d.device.grabbed()))
         .map(|(p, d)| {
-            serde_json::json!({
-                "path": p,
-                "name": d.device.name,
-                "rearmed": !d.neutral_rearming,
-            })
+            controller_record(
+                serde_json::json!({
+                    "path": p,
+                    "name": d.device.name,
+                    "rearmed": !d.neutral_rearming,
+                }),
+                &d.device,
+                d.router.policy(),
+            )
         })
         .collect();
     let raws: Vec<serde_json::Value> = raw_consumers
@@ -6044,7 +6067,11 @@ pub fn run(
                 };
                 eprintln!(
                     "{}",
-                    serde_json::json!({"mode":if opt.bridge{"bridge"}else{"observe"},"device":path,"name":device.name})
+                    controller_record(
+                        serde_json::json!({"mode":if opt.bridge{"bridge"}else{"observe"},"device":path,"name":device.name}),
+                        &device,
+                        &global,
+                    )
                 );
                 known_devices.lock().unwrap().insert(path.clone());
                 devices.insert(
@@ -6266,7 +6293,14 @@ pub fn run(
                         } else {
                             None
                         };
-                        eprintln!("{}", serde_json::json!({"seat":"owned","device":path}));
+                        eprintln!(
+                            "{}",
+                            controller_record(
+                                serde_json::json!({"seat":"owned","device":path}),
+                                &dev.device,
+                                &global,
+                            )
+                        );
                     }
                     _ => {}
                 }
@@ -9198,6 +9232,82 @@ mod app_detection {
     use super::*;
     use crate::nav::NavApp;
     use std::os::unix::fs::PermissionsExt;
+    /// Every listed controller carries its stable identity: the active manifest (status) and the grab journal line
+    /// report controller_id, identity_strength and identity_source under the SSOT's source order.
+    #[test]
+    fn the_manifest_and_the_grab_line_name_each_controller_by_its_stable_identity() {
+        let runtime = tempfile::tempdir().unwrap();
+        let (cfg, legacy) = crate::config::tests::fixture();
+        let mut device =
+            Device::acceptance_file(&runtime.path().join("event17"), BTreeMap::new()).unwrap();
+        // The b550 pad as xone reports it after the boot handover (serial: a stand-in).
+        device.set_input_id(crate::linux::InputId {
+            bustype: 6,
+            vendor: 0x045e,
+            product: 0x0b12,
+            version: 1,
+            uniq: "09710287514149".into(),
+            phys: "gip0.0/input0".into(),
+            usb_serial: "3039000000000001".into(),
+        });
+        let expected = device.identity(&cfg.controller.teleport.identity_sources);
+        assert_eq!(
+            (expected.strength, expected.source),
+            (crate::linux::IdentityStrength::Strong, "usb_serial")
+        );
+        let path = device.path.clone();
+        let devices = BTreeMap::from([(
+            path.clone(),
+            RunningDevice {
+                device,
+                output: None,
+                router: Router::new(cfg.clone(), legacy, BTreeMap::new()),
+                dropped: false,
+                session: None,
+                session_error: None,
+                session_worker: None,
+                capture: None,
+                remote_input: None,
+                login_generation: 0,
+                capture_recovery_at: Instant::now(),
+                suspended: false,
+                neutral_rearming: false,
+            },
+        )]);
+        super::update_active_manifest(
+            runtime.path(),
+            &devices,
+            &BTreeMap::new(),
+            false,
+            2000,
+            ManifestFocus {
+                frontend: None,
+                stale_ms: 750,
+                focus: None,
+                target: None,
+                owned: false,
+                remote: false,
+            },
+        );
+        let record: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(runtime.path().join("mios-inputd-active.json")).unwrap(),
+        )
+        .unwrap();
+        let listed = &record["devices"][0];
+        assert_eq!(listed["path"], serde_json::json!(path));
+        assert_eq!(listed["controller_id"], serde_json::json!(expected.id));
+        assert_eq!(listed["identity_strength"], "strong");
+        assert_eq!(listed["identity_source"], "usb_serial");
+        let line = controller_record(
+            serde_json::json!({"mode":"bridge","device":path,"name":"pad"}),
+            &devices[&path].device,
+            &cfg,
+        );
+        assert_eq!(line["mode"], "bridge");
+        assert_eq!(line["controller_id"], serde_json::json!(expected.id));
+        assert_eq!(line["identity_strength"], "strong");
+        assert_eq!(line["identity_source"], "usb_serial");
+    }
     #[test]
     fn controller_return_manifest_advertises_supported_protocol() {
         let runtime = tempfile::tempdir().unwrap();
