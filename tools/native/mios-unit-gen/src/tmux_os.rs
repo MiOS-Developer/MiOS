@@ -540,7 +540,7 @@ fn launcher_enabled(tmux: &toml::Value) -> Result<bool, UnitGenError> {
 /// Opens the launcher popup on the client that pressed the key, for the pane it was pressed in.
 fn launcher_opener(extra: &str) -> String {
     format!(
-        "run-shell -b -c '#{{pane_current_path}}' \"TMUX_PANE=#{{pane_id}} {MIOSD} launcher open --client #{{q:client_name}} --console #{{?#{{E:@mios-console-client}},1,0}}{extra}\""
+        "run-shell -b -c '#{{pane_current_path}}' \"TMUX_PANE=#{{pane_id}} {MIOSD} launcher open --client #{{q:client_name}} --console #{{?#{{E:@mios-console-client}},1,0}}{extra} >/dev/null 2>&1 || tmux -S #{{q:socket_path}} display-message -c #{{q:client_name}} 'MiOS launcher closed or unavailable' || :\""
     )
 }
 
@@ -2063,9 +2063,9 @@ mod tests {
             .lines()
             .find(|l| l.contains("\" Space run-shell"))
             .unwrap();
-        assert!(space.contains("TMUX_PANE=#{pane_id} /usr/bin/miosd launcher open --client #{q:client_name} --console #{?#{E:@mios-console-client},1,0}\""), "{space}");
+        assert!(space.contains("TMUX_PANE=#{pane_id} /usr/bin/miosd launcher open --client #{q:client_name} --console #{?#{E:@mios-console-client},1,0} >/dev/null 2>&1 || tmux -S #{q:socket_path} display-message -c #{q:client_name}"), "{space}");
         let e = conf.lines().find(|l| l.contains("\" e run-shell")).unwrap();
-        assert!(e.ends_with("--start apps\""), "{e}");
+        assert!(e.contains("--start apps >/dev/null 2>&1 || tmux"), "{e}");
         assert!(conf.lines().any(
             |l| l.contains("-T root MouseDown1StatusLeft") && l.contains("miosd launcher open")
         ));
