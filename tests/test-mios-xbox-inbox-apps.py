@@ -789,7 +789,7 @@ class TestPortalHome(Base):
         self.assertIn("[int]$st.State -ne 2) { continue }", rx)
         self.assertLess(rx.index("xbox-autostart-removed.json", rx.index("SystemAppData")), rx.index("-Name State -Value 1"))
         guard = src[src.index("function Install-HomeGuard"):src.index("$cfg = Read-Config")]
-        self.assertIn("if ($GuardUser) { $GuardUser }", guard)
+        self.assertIn("$user = Resolve-GuardUser", guard)
         # the SYSTEM guard runs an administrators-only copy, never the caller's (possibly user-writable) script
         sysblk = guard[guard.index("if (Test-Elevated)"):]
         self.assertLess(sysblk.index("Copy-Item -LiteralPath $self"), sysblk.index("-User 'SYSTEM'"))
@@ -799,6 +799,110 @@ class TestPortalHome(Base):
         tail = src[src.rindex("$cfg = Read-Config"):]
         self.assertLess(tail.index("if ($GuardOnly)"), tail.index("Install-Layout $cfg"))
         self.assertLess(tail.index("if ($GuardOnly)"), tail.index("Register-Package $cfg"))
+
+    def _run_guard(self, args, elevated=True, existing="S-1-5-21-1000", caller="S-1-5-21-2000", body=None):
+        # Execute the real dispatch and task construction with OS boundaries mocked. No registry, packages,
+        # scheduled tasks or Windows profile files are touched; the temporary script runs under Linux pwsh too.
+        with open(REGISTER_PS1, encoding="utf-8") as fh:
+            src = fh.read()
+        head, tail = src.rsplit("$cfg = Read-Config", 1)
+        mocks = r"""
+$env:SystemRoot = '/fixture/windows'
+$env:ProgramFiles = '/fixture/programs'
+function Test-Elevated { return __ELEVATED__ }
+function Get-CallerIdentity { return [pscustomobject]@{ Name = 'fixture-caller'; IsSystem = $false; User = [pscustomobject]@{ Value = '__CALLER__' } } }
+function Get-AccountSid([string]$Account) { if ($Account -eq 'fixture-caller') { return '__CALLER__' }; return $Account }
+function Get-ScheduledTask { param($TaskPath, $TaskName, $ErrorAction)
+    if ('__EXISTING__') { return [pscustomobject]@{ Principal = [pscustomobject]@{ UserId = '__EXISTING__' } } }
+}
+function Read-Config { return [pscustomobject]@{ name = 'MiOS.PortalHome'; aumid = 'fixture!App'; home_dir = '/fixture/home'; set_home = $true; xbox_autostart_off = $true; palette = [pscustomobject]@{ stock_packages = @('fixture-stock') }; portal_shell = $false } }
+function Assert-DeveloperMode { 'DEVELOPER' }
+function Install-Layout($c) { 'LAYOUT' }
+function Register-Package($c) { 'PACKAGE' }
+function Set-GamingHome($c) { 'HOME-CALLER=' + (Test-DesktopCaller) }
+function New-ScheduledTaskAction { param($Execute, $Argument) return [pscustomobject]@{ Execute = $Execute; Argument = $Argument } }
+function New-ScheduledTaskSettingsSet { param($ExecutionTimeLimit, $MultipleInstances, [switch]$AllowStartIfOnBatteries, [switch]$DontStopIfGoingOnBatteries) return @{} }
+function New-ScheduledTaskTrigger { param([switch]$AtLogOn, [switch]$AtStartup, $User) return [pscustomobject]@{ User = $User } }
+function Register-ScheduledTask { param($TaskPath, $TaskName, $Action, $Settings, [switch]$Force, $Trigger, $User, $RunLevel)
+    if ($User -ne 'SYSTEM' -and $Trigger.User -ne $User) { throw 'trigger principal mismatch' }
+    if ($Action.Argument -notmatch '-HomeOnly' -or $Action.Argument -match '-GuardUser') { throw 'guard must run in its own user context' }
+    [Console]::WriteLine('TASK=' + $User + ':' + $RunLevel)
+}
+function New-Item { param($ItemType, [switch]$Force, $Path) }
+function Copy-Item { param($LiteralPath, $Destination, [switch]$Force) }
+""".replace("__ELEVATED__", "$true" if elevated else "$false").replace("__EXISTING__", existing).replace("__CALLER__", caller)
+        if body is not None:
+            # For the per-user-effects check, use the real Set-GamingHome too.
+            mocks = mocks.replace("function Set-GamingHome($c) { 'HOME-CALLER=' + (Test-DesktopCaller) }", "")
+        script = os.path.join(self.tmp, "mios-guard-test.ps1")
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write(head + mocks + (body if body is not None else "$cfg = Read-Config" + tail))
+        return subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-File", script,
+                               "-ConfigPath", "/fixture/config.json", *args], capture_output=True, text=True, timeout=30)
+
+    @unittest.skipUnless(PWSH, "pwsh not on PATH")
+    def test_guard_maintenance_preserves_desktop_and_refuses_ambiguous_admin(self):
+        for args in (["-InstallGuard"], ["-RegisterOnly", "-SetHome", "-InstallGuard"]):
+            with self.subTest(args=args):
+                out = self._run_guard(args)
+                self.assertEqual(out.returncode, 2, out.stdout + out.stderr)
+                self.assertIn("Use -GuardOnly", out.stderr)
+                for mutation in ("LAYOUT", "PACKAGE", "HOME-CALLER=", "TASK="):
+                    self.assertNotIn(mutation, out.stdout)
+        # Maintenance preserves the prior desktop SID; explicit selection works without an existing guard.
+        for args, existing, want in [(["-GuardOnly"], "S-1-5-21-1000", "S-1-5-21-1000"),
+                                      (["-GuardOnly", "-GuardUser", "S-1-5-21-3000"], "", "S-1-5-21-3000")]:
+            out = self._run_guard(args, existing=existing)
+            self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+            self.assertIn("TASK=" + want + ":Limited", out.stdout)
+            self.assertIn("TASK=SYSTEM:Highest", out.stdout)
+            self.assertIn("HOME-CALLER=False", out.stdout)
+            self.assertNotIn("PACKAGE", out.stdout)
+            self.assertNotIn("LAYOUT", out.stdout)
+        for existing in ("", "S-1-5-18"):
+            out = self._run_guard(["-GuardOnly"], existing=existing)
+            self.assertEqual(out.returncode, 2, out.stdout + out.stderr)
+            self.assertNotIn("TASK=", out.stdout)
+            self.assertNotIn("HOME-CALLER=", out.stdout)
+
+    @unittest.skipUnless(PWSH, "pwsh not on PATH")
+    def test_guard_desktop_hydration_and_other_user_refusal(self):
+        out = self._run_guard(["-RegisterOnly", "-SetHome", "-InstallGuard"], elevated=False, caller="S-1-5-21-1000")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("PACKAGE", out.stdout)
+        self.assertIn("HOME-CALLER=True", out.stdout)
+        self.assertIn("TASK=S-1-5-21-1000:Limited", out.stdout)
+        self.assertNotIn("TASK=SYSTEM", out.stdout)
+        self.assertNotIn("LAYOUT", out.stdout)
+        out = self._run_guard(["-GuardOnly", "-GuardUser", "S-1-5-21-3000"], elevated=False)
+        self.assertEqual(out.returncode, 2, out.stdout + out.stderr)
+        self.assertNotIn("TASK=", out.stdout)
+        self.assertNotIn("HOME-CALLER=", out.stdout)
+
+    @unittest.skipUnless(PWSH, "pwsh not on PATH")
+    def test_guard_admin_leaves_own_profile_alone(self):
+        # Actual per-user helpers must return before any profile or AppX access for a different desktop principal.
+        # Gaming home maintenance may inspect HKLM; it must not even read the admin's HKCU.
+        body = r"""
+function Test-HomeHealthy($c, [bool]$Machine) { if (-not $Machine) { throw 'wrong-user package probe' }; return $true }
+function Test-Path { param($LiteralPath) return $true }
+function Get-ItemProperty { param($LiteralPath, $ErrorAction)
+    if ($LiteralPath -notlike 'HKLM:*') { throw 'wrong-user registry read' }
+    return [pscustomobject]@{ GamingHomeApp = 'fixture!App' }
+}
+function Get-AppxPackage { throw 'wrong-user package access' }
+function Get-Content { throw 'wrong-user profile access' }
+$GuardUser = Resolve-GuardUser
+Set-GamingHome (Read-Config)
+'PROFILE-UNTOUCHED'
+"""
+        out = self._run_guard([], body=body)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("PROFILE-UNTOUCHED", out.stdout)
+        # Control: the same path must reach HKCU when the caller actually owns the desktop guard.
+        out = self._run_guard([], caller="S-1-5-21-1000", body=body)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("wrong-user package probe", out.stderr)
 
     def _run_palette(self, cfg_palette, stock, extra_pt=None):
         src = open(REGISTER_PS1, encoding="utf-8").read()
@@ -812,7 +916,7 @@ class TestPortalHome(Base):
         with open(os.path.join(root, "Packages", fam, "LocalState", "settings.json"), "w") as f:
             json.dump({"Hotkey": {"win": True, "ctrl": False, "alt": True, "shift": False, "code": 32, "key": ""}, "Other": 7}, f)
         cfgjson = json.dumps({"palette": cfg_palette}).replace("'", "''")
-        ps = "Set-StrictMode -Version 2.0\n$removed = [Collections.Generic.List[string]]::new()\n" + \
+        ps = "$ErrorActionPreference = 'Stop'\nSet-StrictMode -Version 2.0\nfunction Test-DesktopCaller { return $true }\n$removed = [Collections.Generic.List[string]]::new()\n" + \
             "function Get-AppxPackage { param([string]$Name, $ErrorAction) foreach ($p in $script:stock) { if ($p.n -eq $Name) { [pscustomobject]@{ PackageFullName = $p.full; PackageFamilyName = $p.fam } } } }\n" + \
             "function Remove-AppxPackage { param([string]$Package, $ErrorAction) $removed.Add($Package) }\n" + \
             "$script:stock = ConvertFrom-Json '" + json.dumps(stock).replace("'", "''") + "'\n" + fn + \

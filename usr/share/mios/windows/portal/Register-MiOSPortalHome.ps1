@@ -13,10 +13,10 @@ param(
     [string]$RenderManifestTo,      # write AppxManifest.xml here and stop (no Windows change)
     [switch]$SetHome,               # after registering: make the package the gaming home (HKCU; HKLM too when elevated)
     [switch]$HomeOnly,              # only re-assert the gaming home (the guard tasks); never lays out or registers
-    [switch]$InstallGuard,          # register \MiOS\ tasks that run -HomeOnly at logon (and at startup as SYSTEM when elevated)
+    [switch]$InstallGuard,          # desktop-user registration; elevated maintenance must use -GuardOnly. Register \MiOS\ tasks that run -HomeOnly at logon (and at startup as SYSTEM when elevated)
     [switch]$Watch,                 # with -HomeOnly: stay running and re-assert the home within WatchSeconds of any change
     [int]$WatchSeconds = 5,
-    [string]$GuardUser,             # with -InstallGuard: the desktop user whose logon guard is registered (default: the caller)
+    [string]$GuardUser,             # desktop user; elevated -GuardOnly preserves the existing task user or requires this
     [switch]$GuardOnly              # make the package the home and install the guards; never lays out or registers (an
                                     # administrator run for the desktop user: no stray registration for the admin account)
 )
@@ -270,6 +270,34 @@ function Register-Package($c) {
     Write-Output "registered $($c.aumid) for $([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
 }
 
+# Resolve identity before guard maintenance changes anything. An elevated caller is not evidence of which desktop
+# owns the guard: retain its existing principal, or require an explicit user on first installation.
+function Get-CallerIdentity { return [Security.Principal.WindowsIdentity]::GetCurrent() }
+function Get-AccountSid([string]$Account) {
+    if ($Account -match '^S-1-') { return (New-Object Security.Principal.SecurityIdentifier($Account)).Value }
+    return (New-Object Security.Principal.NTAccount($Account)).Translate([Security.Principal.SecurityIdentifier]).Value
+}
+function Test-DesktopCaller {
+    $caller = Get-CallerIdentity
+    if ($caller.IsSystem) { return $false }
+    return (-not $GuardUser -or (Get-AccountSid $GuardUser) -eq $caller.User.Value)
+}
+function Resolve-GuardUser {
+    $user = $GuardUser
+    $elevated = Test-Elevated
+    if (-not $user -and $elevated) {
+        $existing = Get-ScheduledTask -TaskPath $GuardTaskPath -TaskName $GuardTasks.User -ErrorAction SilentlyContinue
+        if ($existing) { $user = [string]$existing.Principal.UserId }
+        if (-not $user) { Fail 'Elevated guard installation requires -GuardUser for the desktop user when no User guard exists.' $ExitBadInput }
+    }
+    $caller = Get-CallerIdentity
+    if (-not $user) { $user = $caller.Name }
+    $sid = Get-AccountSid $user
+    if ($sid -in @('S-1-5-18', 'S-1-5-19', 'S-1-5-20')) { Fail 'The User guard requires a desktop account, not a service account.' $ExitBadInput }
+    if (-not $elevated -and $sid -ne $caller.User.Value) { Fail 'Installing another desktop user guard requires elevation and -GuardOnly.' $ExitBadInput }
+    return $sid
+}
+
 function Test-HomeHealthy($c, [bool]$Machine) {
     # The home is only pointed at a package that is installed and healthy: a broken one would boot into nothing.
     $pkg = if ($Machine) { Get-AppxPackage -AllUsers -Name ([string]$c.name) -ErrorAction SilentlyContinue | Select-Object -First 1 }
@@ -284,7 +312,8 @@ function Set-GamingHome($c, [switch]$Quiet) {
     $elevated = Test-Elevated
     $hives = @()
     # SYSTEM has no desktop session: its HKCU is not a person's, so it writes only the machine value.
-    if (-not [Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) { $hives += 'HKCU' }
+    # Another user's HKCU and profile settings are applied by their logon guard, never in the admin's context.
+    if (Test-DesktopCaller) { $hives += 'HKCU' }
     if ($elevated) { $hives += 'HKLM' }
     foreach ($hive in $hives) {
         if (-not (Test-HomeHealthy $c ($hive -eq 'HKLM'))) { Write-Output "$($c.name) is not installed and healthy; $hive gaming home left as it is"; continue }
@@ -311,7 +340,7 @@ function Set-GamingHome($c, [switch]$Quiet) {
 # loaded hive (an administrator's own HKCU is not the desktop user's). SYSTEM has no desktop hive: $null.
 function Get-DesktopHive {
     if ($GuardUser -and (Test-Elevated)) {
-        $sid = (New-Object Security.Principal.NTAccount($GuardUser)).Translate([Security.Principal.SecurityIdentifier]).Value
+        $sid = Get-AccountSid $GuardUser
         $hive = "Registry::HKEY_USERS\$sid"
         if (Test-Path -LiteralPath $hive) { return $hive }
         Write-Warning "$GuardUser is not signed in (HKEY_USERS\$sid not loaded); their shell is left as it is"
@@ -362,7 +391,7 @@ function Set-PortalShell($c) {
 # off so PowerToys does not bring it back, and the MiOS palette's activation key is written into its settings.
 function Set-MiOSPalette($c) {
     if (-not ($c.PSObject.Properties['palette'] -and $c.palette)) { return }
-    if ([Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) { return }
+    if (-not (Test-DesktopCaller)) { return }
     $pal = $c.palette
     $utf8 = New-Object Text.UTF8Encoding $false
     foreach ($n in @($pal.stock_packages)) {
@@ -408,7 +437,7 @@ function Set-MiOSPalette($c) {
 # %LOCALAPPDATA%\MiOS\state\xbox-autostart-removed.json so it can be put back.
 function Remove-XboxAutostart($c) {
     if (-not ($c.PSObject.Properties['xbox_autostart_off'] -and [bool]$c.xbox_autostart_off)) { return }
-    if ([Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) { return }
+    if (-not (Test-DesktopCaller)) { return }
     $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
     $item = Get-ItemProperty -LiteralPath $run -ErrorAction SilentlyContinue
     if (-not $item) { return }
@@ -452,7 +481,7 @@ function Install-HomeGuard($c) {
     $watch = New-ScheduledTaskAction -Execute $conhost -Argument "--headless powershell.exe $arg -Watch"
     $forever = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     # The desktop user's guard: -GuardUser names them when an administrator runs this for someone else.
-    $user = if ($GuardUser) { $GuardUser } else { [Security.Principal.WindowsIdentity]::GetCurrent().Name }
+    $user = Resolve-GuardUser
     Register-ScheduledTask -TaskPath $GuardTaskPath -TaskName $GuardTasks.User -Action $watch -Settings $forever -Force `
         -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $user) -User $user -RunLevel Limited | Out-Null
     Write-Output "guard task $GuardTaskPath$($GuardTasks.User) (at logon of $user, watching for the session)"
@@ -476,6 +505,14 @@ function Install-HomeGuard($c) {
 }
 
 $cfg = Read-Config
+# AppX registration belongs to the interactive desktop user. Refuse an ambiguous elevated install before layout,
+# registry, package or task writes; -GuardOnly is the explicit maintenance path and never registers a package.
+if ($InstallGuard -and -not $GuardOnly -and -not $LayoutOnly -and -not $HomeOnly -and -not $Unregister -and -not $RenderManifestTo -and (Test-Elevated)) {
+    Fail 'Elevated -InstallGuard does not register packages. Use -GuardOnly (and -GuardUser on first install); run -RegisterOnly as the desktop user separately.' $ExitBadInput
+}
+if ($GuardOnly -or ($InstallGuard -and -not $LayoutOnly -and -not $HomeOnly -and -not $Unregister -and -not $RenderManifestTo)) {
+    $GuardUser = Resolve-GuardUser
+}
 if ($GuardOnly) {
     Set-GamingHome $cfg
     Install-HomeGuard $cfg
