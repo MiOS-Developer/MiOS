@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{File, OpenOptions},
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -477,7 +477,7 @@ mod tests {
             ),
             Some(value)
         );
-        fs::remove_file(dir.path().join("state.json")).unwrap();
+        std::fs::remove_file(dir.path().join("state.json")).unwrap();
         assert!(
             cached(&cfg, Instant::now() + Duration::from_millis(cfg.budget)).is_none(),
             "relay removal suppresses even a fresh cache"
