@@ -2434,6 +2434,11 @@ def _install_agent_clis():
     subprocess.run([str(prefix / "uv/bin/python"), "-m", "pip", "install", cfg["uv_package"]], check=True)
     env = {**os.environ, "UV_TOOL_DIR": str(prefix / "tools"), "UV_TOOL_BIN_DIR": str(prefix / "bin"), "UV_CACHE_DIR": str(prefix / "cache")}
     subprocess.run([str(prefix / "uv/bin/uv"), "tool", "install", "--python", python, cfg["aider_package"]], env=env, check=True)
+    # Every other python-kind row installs its [agent_cli].<name>_package the same way.
+    for row in cfg["tools"]:
+        package = cfg.get(row["name"] + "_package") if row["kind"] == "python" and row["name"] != "aider" else None
+        if package:
+            subprocess.run([str(prefix / "uv/bin/uv"), "tool", "install", "--python", python, package], env=env, check=True)
     native = prefix / "native"
     native.mkdir(exist_ok=True)
     if not (native / "agy").exists():

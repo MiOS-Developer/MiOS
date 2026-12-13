@@ -130,6 +130,12 @@ try {
         $env:UV_CACHE_DIR = Join-Path $directory 'cache'
         & $uv tool install --python $cfg.python.Replace('python','') $cfg.aider_package
         if ($LASTEXITCODE -ne 0) { throw 'Global Aider installation failed' }
+        foreach ($row in @($cfg.tools | Where-Object { $_.kind -eq 'python' -and $_.name -ne 'aider' })) {
+            $package = $cfg."$($row.name)_package"
+            if (-not $package) { continue }
+            & $uv tool install --python $cfg.python.Replace('python','') $package
+            if ($LASTEXITCODE -ne 0) { throw "Global $($row.name) installation failed" }
+        }
     } finally {
         foreach ($name in $priorUv.Keys) { [Environment]::SetEnvironmentVariable($name, $priorUv[$name], 'Process') }
     }
