@@ -494,7 +494,9 @@ class TestPortalHome(Base):
         self.assertEqual(ph["aumid"], R.portal_home_aumid(self.doc["spec"]["portal_home"]))
         self.assertEqual(self.doc["spec"]["xbox"]["home_app"], ph["aumid"])
         self.assertEqual(ph["family"], f"{ph['name']}_{R.publisher_id(ph['publisher'])}")
-        self.assertTrue(self.doc["spec"]["xbox"]["start_on_startup"])
+        # Portal shell mode (Kabu 2026-12-13): the Portal replaces the Windows shell, so Xbox mode never starts at boot
+        self.assertTrue(ph["portal_shell"])
+        self.assertFalse(self.doc["spec"]["xbox"]["start_on_startup"])
         self.assertEqual(ph["profile_dir"], self.merged["desktop"]["portal"]["gecko"]["windows"]["profile_dir"])
         reg = [r for r in self.doc["registry"] if r["owner"] == "xbox.home_app"]
         self.assertEqual([r["data"] for r in reg], [ph["aumid"]])   # GamingHomeApp in the Default user hive too
@@ -672,7 +674,19 @@ class TestPortalHome(Base):
     def test_positive_config_makes_the_portal_the_gaming_home_and_negative(self):
         _, cfg = self.config()
         self.assertTrue(cfg["set_home"])
-        self.assertTrue(cfg["start_on_startup"])
+        self.assertTrue(cfg["portal_shell"])
+        self.assertFalse(cfg["start_on_startup"])
+        # without the Portal shell, the home can boot into Xbox mode
+        m = copy.deepcopy(self.merged)
+        m["windows"]["xbox"]["portal_home"]["portal_shell"] = False
+        m["windows"]["xbox"]["xbox"]["start_on_startup"] = True
+        framed = R.portal_home_config(self.render(m)["portal_home"], R.read_portal_pack(P.FX.portal_pack_inputs(self.tmp)))
+        self.assertTrue(framed["start_on_startup"])
+        self.assertFalse(framed["portal_shell"])
+        # negative: the Portal shell together with booting into Xbox mode is refused (Xbox mode would cover the shell)
+        m["windows"]["xbox"]["portal_home"]["portal_shell"] = True
+        with self.assertRaises(R.SpecError):
+            self.render(m)
         # negative: with the Xbox app as the home, the package is still registered but never made the home
         m = copy.deepcopy(self.merged)
         m["windows"]["xbox"]["xbox"]["home_app"] = "Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.App"
@@ -715,13 +729,43 @@ class TestPortalHome(Base):
         self.assertLess(main.index("StartCompanions(cfg);"), main.index("WaitForPortal(cfg.Exe);"))
         # the user guard watches for the session; the Xbox autostart goes only when the config says so
         guard = src[src.index("function Install-HomeGuard"):src.index("$cfg = Read-Config")]
-        self.assertIn('"$arg -Watch"', guard)
+        self.assertIn('"--headless powershell.exe $arg -Watch"', guard)
+        self.assertIn("-Execute $conhost", guard)
+        # every desktop-session task in the image runs PowerShell under conhost --headless (Windows Terminal as the
+        # default console turns -WindowStyle Hidden into a maximized window over the Portal home); SYSTEM tasks do not
+        ans = open(os.path.join(P.ROOT, "usr", "libexec", "mios", "win", "xbox", "answer.py"), encoding="utf-8").read()
+        self.assertIn("-Stage Hydrate' -f $PsExe, $Prov)", ans)
+        self.assertIn("New-ScheduledTaskAction -Execute $ConhostExe -Argument ('--headless", ans)
+        self.assertIn('if target.lower().endswith(".ps1") and tk["run_as"] == "desktop":', ans)
         self.assertIn("ExecutionTimeLimit ([TimeSpan]::Zero)", guard)
         rx = src[src.index("function Remove-XboxAutostart"):src.index("function Install-HomeGuard")]
         self.assertLess(rx.index("xbox_autostart_off"), rx.index("Remove-ItemProperty"))
         self.assertLess(rx.index("xbox-autostart-removed.json"), rx.index("Remove-ItemProperty"))
         tail = src[src.rindex("if ($HomeOnly)"):]
         self.assertLess(tail.index("while ($Watch)"), tail.index("exit 0"))
+
+    def test_positive_portal_shell_overrides_a_policy_shell_and_negative(self):
+        with open(REGISTER_PS1, encoding="utf-8") as fh:
+            src = fh.read()
+        fn = src[src.index("function Set-PortalShell"):src.index("# The MiOS command palette as the only palette")]
+        # the per-user Winlogon Shell runs the shell script from home_dir under conhost --headless
+        self.assertIn("Set-ItemProperty -LiteralPath $wk -Name Shell -Value $cmd", fn)
+        self.assertIn("--headless", src[src.index("function Get-PortalShellCommand"):src.index("function Set-PortalShell")])
+        # a per-user policy Shell wins over Winlogon\Shell (it kept the X570 on Explorer): recorded, then removed
+        self.assertLess(fn.index("policy-shell-removed.json"), fn.index("Remove-ItemProperty -LiteralPath $pk -Name Shell"))
+        self.assertIn("Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", src)
+        self.assertIn("StartupToGamingHome -Value 0", fn)
+        # negative: an admin run for the desktop user never writes the admin's own HKCU; SYSTEM writes no user shell
+        hive = src[src.index("function Get-DesktopHive"):src.index("function Get-PortalShellCommand")]
+        self.assertLess(hive.index("HKEY_USERS"), hive.index("return 'HKCU:'"))
+        self.assertLess(hive.index("IsSystem"), hive.index("return 'HKCU:'"))
+        # the shell script: HKCU Run first, the Portal home in a loop, Explorer only after three quick exits
+        body = src[src.index("$ShellScriptBody = @'"):src.index("'@", src.index("$ShellScriptBody = @'"))]
+        self.assertLess(body.index("CurrentVersion\\Run"), body.index("while ($true)"))
+        self.assertLess(body.index("$fails -ge 3"), body.index("explorer.exe"))
+        # it runs only once per run (never every watch cycle) and Unregister gives Explorer back
+        self.assertIn("Set-MiOSPalette $c; Set-PortalShell $c", src)
+        self.assertIn("([string]$item.Shell).Contains($ShellScriptName)", src)
 
     def test_negative_registry_keys_are_never_recreated_empty(self):
         # New-Item -Force on an existing registry key deletes every value and subkey (measured on the X570: HKCU

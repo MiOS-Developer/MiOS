@@ -733,6 +733,10 @@ def render_setup_script(doc: Dict[str, Any], inputs: Dict[str, Any], tree_root: 
         f"$Prov = {_ps(prov)}",
         f"$Drv = {_ps(dest + chr(92) + 'drivers')}",
         f"$PsExe = Join-Path $env:SystemRoot 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'",
+        # A task in the desktop user's session runs PowerShell under `conhost.exe --headless`: with Windows Terminal as
+        # the default console, -WindowStyle Hidden still opens a maximized terminal window over the Portal home
+        # (measured on the X570, 2026-12-13); a headless console host never makes a window.
+        f"$ConhostExe = Join-Path $env:SystemRoot 'System32\\conhost.exe'",
         # This ACL is shared by every device shape. The IDD step may be inapplicable on bare metal.
         f"foreach ($d in @($MiOS, {_ps(state_dir)}) | Select-Object -Unique) {{ Protect-MiOSDir $d $true $false }}",
         f"New-Item -ItemType Directory -Force -Path {_ps(state_dir)}, $MiOSLogDir | Out-Null",
@@ -980,7 +984,10 @@ def render_setup_script(doc: Dict[str, Any], inputs: Dict[str, Any], tree_root: 
             if isinstance(pr, bool) or not isinstance(pr, int) or not 0 < pr < 65536:
                 raise PayloadError(f"windows.xbox.tasks.{name}.port_ref: must resolve to a TCP port")
             port_arg = f" -Port {pr}"
-        if target.lower().endswith(".ps1"):
+        if target.lower().endswith(".ps1") and tk["run_as"] == "desktop":
+            action = (f"    $a = New-ScheduledTaskAction -Execute $ConhostExe -Argument "
+                      f"('--headless \"{{0}}\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{{1}}\"{port_arg}' -f $PsExe, {_ps(target)})")
+        elif target.lower().endswith(".ps1"):
             action = (f"    $a = New-ScheduledTaskAction -Execute $PsExe -Argument "
                       f"('-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{{0}}\"{port_arg}' -f {_ps(target)})")
         else:
@@ -1057,7 +1064,7 @@ def render_setup_script(doc: Dict[str, Any], inputs: Dict[str, Any], tree_root: 
         out += ["Invoke-MiOSStep 'store_hydrate_task' {",
                 "    # Store installs and the portal home registration are per user: the task runs AS the desktop user at its",
                 "    # logon; SYSTEM only registers it",
-                "    $a = New-ScheduledTaskAction -Execute $PsExe -Argument ('-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{0}\" -Stage Hydrate' -f $Prov)",
+                "    $a = New-ScheduledTaskAction -Execute $ConhostExe -Argument ('--headless \"{0}\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{1}\" -Stage Hydrate' -f $PsExe, $Prov)",
                 f"    $t = New-ScheduledTaskTrigger -AtLogOn -User {_ps(desk['name'])}",
                 f"    $p = New-ScheduledTaskPrincipal -UserId {_ps(desk['name'])} -LogonType Interactive -RunLevel Limited",
                 "    $s = New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 2)",

@@ -38,7 +38,8 @@ The current global controller policy reserves two chords on each physical contro
   release. This changes geometry without changing controller ownership.
 - **Select** alone opens the selected view/navigation menu. **Start** alone is cursor
   mode wherever no verified app owns it (the desktop, terminals, game and VM windows,
-  a VT), and it leaves cursor mode wherever cursor mode is on. Inside a verified app
+  a VT), and Start again leaves it. Half-capture is the exception: cursor mode is on there,
+  but under `start_options` Start still goes to the app (see below). Inside a verified app
   it is the app's pause/options action: MiOS-Mons gets its menu and pause actions via
   a private per-process endpoint, and no pause key is typed into a shell. In the room
   Start drives the room cursor. Existing long-Select binding help stays in its profile.
@@ -245,8 +246,8 @@ On a VT:
 - **The Guide layer is the desktop's, through `nav.console_actions`.** Guide+D-pad focuses
   panes, Guide+LB/RB switches sessions, Guide+South/East/West float, close and open a terminal
   float, Guide+Start opens the native monitor float, Guide+right stick snaps the pane and
-  Guide+left stick keeps volume and media. Rows without a console adapter (browser, workspaces,
-  lock, VM latch, ShaderGlass, the room) are consumed. A Guide tap opens the tmux-os launcher in
+  Guide+left stick keeps volume and media. Rows without a console adapter (browser, moving a
+  window to another workspace, lock, VM latch, ShaderGlass, the room) are consumed. A Guide tap opens the tmux-os launcher in
   tmux.
 - **The keys are pressed by a virtual keyboard.** The console's own keymap reads them. Every key
   a VT row sends (Enter, Esc, Ctrl+C, Tab, arrows, paging) sits in the same place on the common
@@ -255,8 +256,10 @@ On a VT:
   that VT, so a bare shell never receives a stray `Ctrl-b`. The right stick stops at the pane edge.
 - **Back to the desktop.** With `global_capture_toggle` (shipped) L3+R3 is the attach/detach
   chord here too, so the controller has no route back to the graphical VT; use Ctrl+Alt+F<n>.
-  Without it, L3+R3 fires the console profile's `TOGGLE_CHORD` (`mios:graphical-vt` presses
-  Ctrl+Alt+F<n> for the VT of your graphical session).
+  Without it, L3+R3 is the room toggle, which the shipped `nav.console_actions` consume
+  (`room_toggle` native = none). Only a legacy config with no `console_actions` fires a console
+  profile's `TOGGLE_CHORD` (`mios:graphical-vt` presses Ctrl+Alt+F<n> for the VT of your
+  graphical session); console profiles may not define one while adapters exist.
 - **Cursor mode drives the console pointer.** The sticks move the virtual pointer, which gpm
   draws. RT selects and LT extends a gpm selection.
 - **The mouse reaches tmux.** mios-terminal runs a VT tmux client under

@@ -58,6 +58,7 @@ REQUIRED = {
     "spec_schema": int,
     "source.provider": str, "source.channel": str, "source.build": str, "source.arch": str,
     "source.edition": str, "source.language_ref": str, "source.apps": list, "source.app_frameworks": str,
+    "preferences.default_console": str, "preferences.default_terminal": str,
     "preferences.taskbar_align": int, "preferences.search_box_mode": int,
     "preferences.taskbar_widgets": int, "preferences.taskbar_chat": int,
     "preferences.task_view_button": int, "preferences.touch_keyboard_button": int,
@@ -162,7 +163,7 @@ REQUIRED = {
     "portal_home.launcher_source": str, "portal_home.csc": str, "portal_home.tile_color_ref": str,
     "portal_home.kiosk": bool, "portal_home.companions": list, "portal_home.xbox_autostart_off": bool,
     "portal_home.palette_family": str, "portal_home.palette_stock_packages": list,
-    "portal_home.palette_powertoys_module": str, "portal_home.palette_hotkey": dict,
+    "portal_home.palette_powertoys_module": str, "portal_home.palette_hotkey": dict, "portal_home.portal_shell": bool,
     # the pinned release publisher certificate: imported into LocalMachine\Root only when true
     "release_signing.trust_root": bool,
 }
@@ -1547,6 +1548,9 @@ def _check_portal_home(x: dict, resolved: dict, tree_root: str = _TREE) -> dict:
             or not isinstance(hk["code"], int) or isinstance(hk["code"], bool) or not 1 <= hk["code"] <= 254:
         raise SpecError(_full("portal_home.palette_hotkey"), "must be { win, ctrl, alt, shift = bool, code = virtual-key 1..254 }")
     aumid = portal_home_aumid(ph)
+    if ph["portal_shell"] and home == aumid and x["xbox"]["start_on_startup"]:
+        raise SpecError(_full("xbox.start_on_startup"), "must be false while portal_home.portal_shell is true: the Portal "
+                        "replaces the Windows shell, and booting into Xbox mode would cover it")
     if home.split("!", 1)[0].lower() == fam.lower() and home != aumid:
         raise SpecError(_full("xbox.home_app"), f"names the portal home family but is not its AUMID {aumid} "
                         "(publisher id derived from portal_home.publisher, app id portal_home.app_id)")
@@ -1559,7 +1563,7 @@ def _check_portal_home(x: dict, resolved: dict, tree_root: str = _TREE) -> dict:
                launcher_source=ph["launcher_source"], csc=ph["csc"], tile_color=color.upper(),
                is_home=(home == aumid), start_on_startup=bool(x["xbox"]["start_on_startup"]),
                kiosk=bool(ph["kiosk"]), companions=companions, xbox_autostart_off=bool(ph["xbox_autostart_off"]),
-               palette=pal)
+               palette=pal, portal_shell=bool(ph["portal_shell"]))
     return rec
 
 
@@ -1600,7 +1604,10 @@ def portal_home_config(rec: dict, pack_manifest: dict, portal_dir: str | None = 
                xbox_autostart_off=bool(rec.get("is_home") and rec.get("xbox_autostart_off")),
                # the MiOS palette as the only palette (with the Portal home set): stock packages out, PowerToys'
                # palette module off, the MiOS palette's activation key written
-               palette=(dict(rec["palette"]) if rec.get("is_home") and rec.get("palette") else None))
+               palette=(dict(rec["palette"]) if rec.get("is_home") and rec.get("palette") else None),
+               # the Portal as the desktop user's Windows shell (no Xbox mode): -SetHome / the guards write the per-user
+               # Winlogon Shell, remove a per-user policy Shell and write StartupToGamingHome = 0
+               portal_shell=bool(rec.get("is_home") and rec.get("portal_shell")))
     if language:
         cfg["language"] = language   # the package's Resource Language (the image's UI language)
     return cfg
