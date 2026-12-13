@@ -4,7 +4,7 @@
   "total_metadata_entries": 3838,
   "total_hints": 3830,
   "total_functions_indexed": 3213,
-  "total_related_links": 8387,
+  "total_related_links": 8395,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -15824,6 +15824,32 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-input-wire/Cargo.toml",
+      "hint": "Cargo manifest for mios-input-wire -- the versioned input-teleport wire format (pad descriptor, full-state frame, force feedback, lease control) that mios-inputd, the per-user input relays and the Portal bridge share; std only, no dependencies, no unsafe.",
+      "related": [
+        "tools/native/Cargo.toml",
+        "tools/native/mios-input-wire/src/lib.rs",
+        "tools/native/mios-inputd/src/linux.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-input-wire/src/lib.rs",
+      "hint": "Input teleport wire format v1 (std only, no unsafe, no dependencies): byte layout and strict canonical encode/decode of the pad descriptor, full-state frame, force-feedback and lease-control messages that mios-inputd, the per-user input relays and the Portal bridge exchange; the decoder never panics and allocates only within the stated limits.",
+      "related": [
+        "tools/native/mios-input-wire/Cargo.toml",
+        "tools/native/mios-inputd/src/linux.rs",
+        "tools/native/Cargo.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-inputd/Cargo.toml",
       "hint": "Native global input policy, controller routing and evdev/uinput bridge.",
       "related": [
@@ -15840,7 +15866,8 @@
       "hint": "Layered global input SSOT schema and canonical chord normalization.",
       "related": [
         "usr/share/mios/mios.toml [keybindings.global]",
-        "tools/native/mios-resolver"
+        "tools/native/mios-resolver",
+        "src/mios-rs/mios-gate/src/keybinds.rs (IDENTITY_SOURCES mirrors IdentitySource; FF_MAX_EFFECTS mirrors the clone_ff_effects_max bound)"
       ],
       "functions": [],
       "doc": null,
@@ -15881,11 +15908,14 @@
     },
     {
       "path": "tools/native/mios-inputd/src/linux.rs",
-      "hint": "Linux evdev/uinput file-descriptor ownership, which evdev nodes are controllers (refusal), capability cloning, the virtual pointer and keyboard, and private fixture gates.",
+      "hint": "Linux evdev/uinput file-descriptor ownership, which evdev nodes are controllers (refusal), each controller's stable identity (EVIOCGUNIQ/EVIOCGPHYS and the sysfs USB serial -> controller_identity), capability cloning, rumble through the clone (EV_FF bits, uinput UI_FF_UPLOAD/UI_FF_ERASE replayed on the grabbed pad through FfLink), the virtual pointer and keyboard, and private fixture gates.",
       "related": [
         "https://docs.kernel.org/input/uinput.html",
         "https://docs.kernel.org/input/event-codes.html",
-        "usr/lib/udev/rules.d/71-mios-xbox-gip.rules (xbox_gip_rule_tests)"
+        "https://docs.kernel.org/input/ff.html",
+        "usr/lib/udev/rules.d/71-mios-xbox-gip.rules (xbox_gip_rule_tests)",
+        "usr/share/mios/mios.toml [keybindings.global.controller] (clone_ff_effects_max)",
+        "[keybindings.global.controller.teleport]"
       ],
       "functions": [],
       "doc": null,
@@ -15923,34 +15953,12 @@
       "has_shebang": false
     },
     {
-      "path": "tools/native/mios-inputd/src/mios-controller-late-job-acceptance.rs",
-      "hint": "Additional cfg(test) late-job coverage; no hardware or live login operations.",
-      "related": [],
-      "functions": [],
-      "doc": null,
-      "comment_style": "slash",
-      "has_shebang": false
-    },
-    {
       "path": "tools/native/mios-inputd/src/mios-controller-legacy-client-acceptance.rs",
       "hint": "Private actual-worker client identity and remaining IPC deadline regressions; no hardware or live session access.",
       "related": [
         "runtime::TmuxClient",
         "runtime::ActionWorker",
         "tmux_capture::observe"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "slash",
-      "has_shebang": false
-    },
-    {
-      "path": "tools/native/mios-inputd/src/mios-controller-legacy-job-acceptance.rs",
-      "hint": "Actual worker revocation and positive controls on private C95 clients and owned compositor sockets.",
-      "related": [
-        "runtime::ActionScope",
-        "runtime::ActionWorker",
-        "mios-controller-runtime-acceptance.rs"
       ],
       "functions": [],
       "doc": null,
@@ -16046,9 +16054,10 @@
     },
     {
       "path": "tools/native/mios-inputd/src/runtime.rs",
-      "hint": "Native controller service, bounded compositor IPC with live socket rediscovery, the logind seat view (graphical / console / another session), named action dispatch, the virtual keyboard/tmux/OSD/VT projections and /proc tmux client discovery (focused terminal or active VT).",
+      "hint": "Native controller service, bounded compositor IPC with live socket rediscovery, the logind seat view (graphical / console / another session), named action dispatch, the virtual keyboard/tmux/OSD/VT projections, /proc tmux client discovery (focused terminal or active VT), and device records (observe, grab journal, active manifest) that name each controller by its stable controller_id, and rumble servicing (service_force_feedback answers each clone's force-feedback requests every serve pass; stopped while suspended).",
       "related": [
         "keybindings.global",
+        "keybindings.global.controller.teleport",
         "desktop.hyprland.hypr3d.controller",
         "mios-inputd.service"
       ],
