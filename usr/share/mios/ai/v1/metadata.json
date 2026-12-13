@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 4515,
-  "total_metadata_entries": 3838,
-  "total_hints": 3830,
-  "total_functions_indexed": 3213,
-  "total_related_links": 8387,
+  "total_files_scanned": 4516,
+  "total_metadata_entries": 3839,
+  "total_hints": 3831,
+  "total_functions_indexed": 3216,
+  "total_related_links": 8389,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -14053,6 +14053,22 @@
       "functions": [
         "main",
         "dispatch"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-agent-relay/src/status_segment.rs",
+      "hint": "Bounded cached operational HUD for tmux agent panes; reads local relay metadata only.",
+      "related": [
+        "tools/native/mios-service-core/src/tmux_theme.rs",
+        "usr/share/mios/mios.toml [theme.tmux.presets.agent]"
+      ],
+      "functions": [
+        "main",
+        "collect",
+        "render"
       ],
       "doc": null,
       "comment_style": "slash",
