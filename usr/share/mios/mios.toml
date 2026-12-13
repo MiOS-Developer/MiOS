@@ -6707,6 +6707,10 @@ pointer_max_speed_px_s = 1200.0     # full-stick logical pixels per second, inde
 pointer_response_exponent = 2.0     # radial response: 1 linear, >1 gives fine control near the deadzone
 pointer_smoothing_ms = 60.0         # velocity response time; center stops immediately (no drift)
 scroll_sensitivity = 45.0
+# Rumble through the virtual pad clone (mios-vctl-eventN): a game's force-feedback effects on the clone play on the
+# grabbed physical pad. The clone offers at most this many effects (count), capped by the pad's own effect slots;
+# 0 turns rumble passthrough off (the clone then has no EV_FF). The kernel holds at most 96 (FF_MAX_EFFECTS).
+clone_ff_effects_max = 16
 
 # Guide held + button (uncaptured contexts; native VT projections are declared in nav.console_actions).
 # One action per press, never repeated. A missing/unsupported VT projection is consumed, never an ordinary button.

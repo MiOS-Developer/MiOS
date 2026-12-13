@@ -1063,6 +1063,7 @@ pub fn controller_audit(
         return out;
     };
     teleport_audit(ctl, &mut out);
+    clone_ff_audit(ctl, &mut out);
     let prefix_keys: BTreeSet<String> = ["actions"]
         .iter()
         .filter_map(|k| {
@@ -1524,6 +1525,22 @@ pub fn controller_audit(
 /// (config.rs IdentitySource; a mios-inputd test pins the two lists together).
 const IDENTITY_SOURCES: &[&str] = &["usb_serial", "uniq", "phys"];
 const TELEPORT_KEYS: &[&str] = &["enabled", "identity_sources"];
+/// mios-inputd config.rs FF_MAX_EFFECTS: the most effects [keybindings.global.controller].clone_ff_effects_max may
+/// offer (the kernel clamps every force-feedback device to it).
+const FF_MAX_EFFECTS: i64 = 96;
+
+/// [keybindings.global.controller].clone_ff_effects_max, as mios-inputd accepts it: a whole number of effects in
+/// 0..=FF_MAX_EFFECTS (0 turns rumble passthrough off). Absent: the daemon's default.
+fn clone_ff_audit(ctl: &toml::Table, out: &mut Vec<String>) {
+    if ctl.get("clone_ff_effects_max").is_some_and(|v| {
+        !v.as_integer()
+            .is_some_and(|n| (0..=FF_MAX_EFFECTS).contains(&n))
+    }) {
+        out.push(format!(
+            "controller.clone_ff_effects_max: a whole number of effects in 0..={FF_MAX_EFFECTS} (0 turns rumble passthrough off)"
+        ));
+    }
+}
 
 /// [keybindings.global.controller.teleport], as mios-inputd's TeleportConfig accepts it: a table of known keys,
 /// `enabled` a boolean and `identity_sources` one or more distinct known source names. The table is optional (absent:
@@ -3149,6 +3166,31 @@ direction_deg = 20\nreturn_ms = 250\ncooldown_ms = 400\n";
                 .any(|x| x.contains("controller.teleport: must be a table")),
             "{f:?}"
         );
+    }
+
+    /// [keybindings.global.controller].clone_ff_effects_max is audited as mios-inputd accepts it: 0..=96 effects.
+    #[test]
+    fn clone_ff_effects_max_is_a_bounded_effect_count() {
+        let with = |value: &str| {
+            audit(&NAV.replacen(
+                "[keybindings.global.controller]\n",
+                &format!("[keybindings.global.controller]\nclone_ff_effects_max = {value}\n"),
+                1,
+            ))
+        };
+        for ok in ["0", "16", "96"] {
+            assert!(with(ok).is_empty(), "{ok}: {:?}", with(ok));
+        }
+        for bad in ["97", "-1", "\"16\"", "1.5"] {
+            assert!(
+                with(bad)
+                    .iter()
+                    .any(|x| x
+                        .contains("controller.clone_ff_effects_max: a whole number of effects")),
+                "{bad}: {:?}",
+                with(bad)
+            );
+        }
     }
 
     /// The staged all-steps SSOT (every "#@<STEP>" line enabled, every "@drop" line removed) passes the controller

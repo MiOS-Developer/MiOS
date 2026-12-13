@@ -1,5 +1,5 @@
-// AI-hint: Linux evdev/uinput file-descriptor ownership, which evdev nodes are controllers (refusal), each controller's stable identity (EVIOCGUNIQ/EVIOCGPHYS and the sysfs USB serial -> controller_identity), capability cloning, the virtual pointer and keyboard, and private fixture gates.
-// AI-related: https://docs.kernel.org/input/uinput.html, https://docs.kernel.org/input/event-codes.html, usr/lib/udev/rules.d/71-mios-xbox-gip.rules (xbox_gip_rule_tests), usr/share/mios/mios.toml [keybindings.global.controller.teleport]
+// AI-hint: Linux evdev/uinput file-descriptor ownership, which evdev nodes are controllers (refusal), each controller's stable identity (EVIOCGUNIQ/EVIOCGPHYS and the sysfs USB serial -> controller_identity), capability cloning, rumble through the clone (EV_FF bits, uinput UI_FF_UPLOAD/UI_FF_ERASE replayed on the grabbed pad through FfLink), the virtual pointer and keyboard, and private fixture gates.
+// AI-related: https://docs.kernel.org/input/uinput.html, https://docs.kernel.org/input/event-codes.html, https://docs.kernel.org/input/ff.html, usr/lib/udev/rules.d/71-mios-xbox-gip.rules (xbox_gip_rule_tests), usr/share/mios/mios.toml [keybindings.global.controller] (clone_ff_effects_max), [keybindings.global.controller.teleport]
 use crate::config::VIRTUAL_PREFIX;
 use crate::router::{Axis, Event, EV_ABS, EV_KEY, EV_REL, EV_SYN, SYN_REPORT};
 use std::collections::{BTreeMap, BTreeSet};
@@ -260,6 +260,363 @@ fn refusal(id: &InputId, keys: &[u16], abs: &[u16]) -> Option<&'static str> {
     }
     None
 }
+// --- Force feedback (rumble) through the virtual pad clone. A game uploads, plays and erases effects on the clone; the
+// kernel hands those to the clone's uinput owner (this bridge), which replays them on the grabbed physical pad.
+// Codes: linux/input-event-codes.h and linux/uinput.h.
+pub const EV_FF: u16 = 0x15;
+const EV_UINPUT: u16 = 0x0101;
+const UI_FF_UPLOAD: u16 = 1;
+const UI_FF_ERASE: u16 = 2;
+pub const FF_RUMBLE: u16 = 0x50;
+pub const FF_PERIODIC: u16 = 0x51;
+pub const FF_SINE: u16 = 0x5a;
+pub const FF_CUSTOM: u16 = 0x5d;
+pub const FF_GAIN: u16 = 0x60;
+pub const FF_AUTOCENTER: u16 = 0x61;
+/// FF_CNT: force-feedback capability bits are 0..0x80.
+const FF_CNT: u16 = 0x80;
+/// The kernel's `struct ff_effect`: type, id, direction, trigger (button, interval), replay (length, delay), then the
+/// union of the effect kinds. The union is 32 bytes and 8-aligned on 64-bit Linux because ff_periodic_effect ends in a
+/// user pointer (custom_data), so the struct is 48 bytes with the union at offset 16.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FfEffect {
+    pub kind: u16,
+    pub id: i16,
+    pub direction: u16,
+    pub trigger_button: u16,
+    pub trigger_interval: u16,
+    pub replay_length: u16,
+    pub replay_delay: u16,
+    pub params: FfParams,
+}
+/// The effect union's bytes, passed through as the game wrote them (apart from a periodic effect's custom data).
+#[repr(C, align(8))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FfParams(pub [u8; 32]);
+/// ff_periodic_effect: waveform at union offset 0; custom_len (u32) at 20 and custom_data (a pointer) at 24.
+const PERIODIC_CUSTOM: std::ops::Range<usize> = 20..32;
+impl FfEffect {
+    /// An FF_RUMBLE effect (ff_rumble_effect: strong, then weak magnitude) lasting `length_ms`, id -1 (new).
+    pub fn rumble(strong: u16, weak: u16, length_ms: u16) -> Self {
+        let mut params = FfParams::default();
+        params.0[..2].copy_from_slice(&strong.to_ne_bytes());
+        params.0[2..4].copy_from_slice(&weak.to_ne_bytes());
+        Self {
+            kind: FF_RUMBLE,
+            id: -1,
+            replay_length: length_ms,
+            params,
+            ..Self::default()
+        }
+    }
+    /// A periodic effect of `waveform` (FF_SINE ..., or FF_CUSTOM) at `magnitude`, id -1 (new).
+    pub fn periodic(waveform: u16, magnitude: i16) -> Self {
+        let mut params = FfParams::default();
+        params.0[..2].copy_from_slice(&waveform.to_ne_bytes());
+        params.0[4..6].copy_from_slice(&magnitude.to_ne_bytes());
+        Self {
+            kind: FF_PERIODIC,
+            id: -1,
+            params,
+            ..Self::default()
+        }
+    }
+    fn periodic_waveform(&self) -> Option<u16> {
+        (self.kind == FF_PERIODIC).then(|| u16::from_ne_bytes([self.params.0[0], self.params.0[1]]))
+    }
+}
+/// The kernel's `struct uinput_ff_upload`: the request, the reply and the effect (with the one it replaces).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct UinputFfUpload {
+    request_id: u32,
+    retval: i32,
+    effect: FfEffect,
+    old: FfEffect,
+}
+/// The kernel's `struct uinput_ff_erase`.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct UinputFfErase {
+    request_id: u32,
+    retval: i32,
+    effect_id: u32,
+}
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::size_of::<FfEffect>() == 48);
+    assert!(std::mem::size_of::<UinputFfUpload>() == 104);
+    assert!(std::mem::size_of::<UinputFfErase>() == 12);
+};
+const EVIOCSFF: libc::c_ulong = ioc(1, b'E', 0x80, std::mem::size_of::<FfEffect>());
+const EVIOCRMFF: libc::c_ulong = ioc(1, b'E', 0x81, std::mem::size_of::<libc::c_int>());
+const EVIOCGEFFECTS: libc::c_ulong = read_ioctl(0x84, std::mem::size_of::<libc::c_int>());
+const UI_SET_FFBIT: libc::c_ulong = ioc(1, b'U', 107, std::mem::size_of::<libc::c_int>());
+const UI_BEGIN_FF_UPLOAD: libc::c_ulong = ioc(3, b'U', 200, std::mem::size_of::<UinputFfUpload>());
+const UI_END_FF_UPLOAD: libc::c_ulong = ioc(1, b'U', 201, std::mem::size_of::<UinputFfUpload>());
+const UI_BEGIN_FF_ERASE: libc::c_ulong = ioc(3, b'U', 202, std::mem::size_of::<UinputFfErase>());
+const UI_END_FF_ERASE: libc::c_ulong = ioc(1, b'U', 203, std::mem::size_of::<UinputFfErase>());
+/// What a clone offers a game: the physical pad's FF capability bits and min(its effect slots, `configured_max`,
+/// FF_MAX_EFFECTS) effects. Nothing at all (the clone gets no EV_FF) when the pad has no force feedback this bridge
+/// can drive or the count comes to 0 ([keybindings.global.controller].clone_ff_effects_max = 0 turns it off).
+pub fn clone_ff_plan(physical: Option<(Vec<u16>, u32)>, configured_max: u32) -> (Vec<u16>, u32) {
+    let Some((bits, slots)) = physical else {
+        return (vec![], 0);
+    };
+    let bits: Vec<u16> = bits.into_iter().filter(|b| *b < FF_CNT).collect();
+    let max = slots.min(configured_max).min(crate::config::FF_MAX_EFFECTS);
+    if bits.is_empty() || max == 0 {
+        (vec![], 0)
+    } else {
+        (bits, max)
+    }
+}
+/// What a force-feedback link asks of the physical pad. The bridge's side is the grabbed evdev node (EVIOCSFF,
+/// EVIOCRMFF, EV_FF writes); tests drive the bookkeeping through their own. Errors are errno values.
+pub trait FfPhysical {
+    /// EVIOCSFF. `effect.id` is -1 for a new effect or the physical id it replaces; returns the physical id.
+    fn upload(&mut self, effect: &FfEffect) -> Result<i16, i32>;
+    /// EVIOCRMFF (an erase also stops the effect).
+    fn erase(&mut self, id: i16) -> Result<(), i32>;
+    /// One EV_FF event: play (value = repeat count) or stop (0) an uploaded physical id, or FF_GAIN / FF_AUTOCENTER.
+    fn event(&mut self, code: u16, value: i32) -> Result<(), i32>;
+}
+/// The bookkeeping between a clone's force-feedback effects and the physical pad they play on: clone effect id ->
+/// physical effect id, the clone effects playing, whether the bridge holds the pad (INV-8: an effect never plays on a
+/// pad another session owns) and whether the pad is still there. Pure, so every rule is tested without uinput.
+#[derive(Debug)]
+pub struct FfLink {
+    max: usize,
+    map: BTreeMap<i16, i16>,
+    playing: BTreeSet<i16>,
+    owned: bool,
+    gone: bool,
+}
+impl FfLink {
+    /// A link for a clone that offers `max` effects, starting owned (a clone exists only while its pad is held).
+    pub fn new(max: usize) -> Self {
+        Self {
+            max,
+            map: BTreeMap::new(),
+            playing: BTreeSet::new(),
+            owned: true,
+            gone: false,
+        }
+    }
+    pub fn max(&self) -> usize {
+        self.max
+    }
+    /// The physical id a clone effect plays as.
+    pub fn physical_id(&self, clone: i16) -> Option<i16> {
+        self.map.get(&clone).copied()
+    }
+    /// A game uploaded (or updated) clone effect `effect.id`; the clone's UI_END_FF_UPLOAD answers with the result
+    /// (Err(errno) becomes retval -errno). A new effect goes to the pad as new (id -1) and is remembered; an update
+    /// keeps its mapped physical id. Refused: a clone id the kernel never assigns (negative), a custom waveform (its
+    /// custom_data points into the game's memory, which a pad upload from this process must never dereference), a
+    /// new effect beyond `max` (ENOSPC), any upload while the pad is not held (EBUSY) or gone (ENODEV).
+    pub fn upload(&mut self, pad: &mut impl FfPhysical, effect: &FfEffect) -> Result<(), i32> {
+        if self.gone {
+            return Err(libc::ENODEV);
+        }
+        if effect.id < 0 || effect.periodic_waveform() == Some(FF_CUSTOM) {
+            return Err(libc::EINVAL);
+        }
+        let mapped = self.physical_id(effect.id);
+        if mapped.is_none() && self.map.len() >= self.max {
+            return Err(libc::ENOSPC);
+        }
+        if !self.owned {
+            return Err(libc::EBUSY);
+        }
+        let mut physical = *effect;
+        physical.id = mapped.unwrap_or(-1);
+        if physical.kind == FF_PERIODIC {
+            physical.params.0[PERIODIC_CUSTOM].fill(0);
+        }
+        match pad.upload(&physical) {
+            Ok(id) => {
+                self.map.insert(effect.id, id);
+                Ok(())
+            }
+            Err(errno) => {
+                if errno == libc::ENODEV {
+                    self.disconnect();
+                }
+                Err(errno)
+            }
+        }
+    }
+    /// A game erased clone effect `clone`. The clone's erase always succeeds (the effect is the game's); Err is a
+    /// physical erase that failed, for the journal. An effect the pad never got (or a gone pad) needs no physical erase.
+    pub fn erase(&mut self, pad: &mut impl FfPhysical, clone: i16) -> Result<(), i32> {
+        self.playing.remove(&clone);
+        let Some(id) = self.map.remove(&clone) else {
+            return Ok(());
+        };
+        if self.gone {
+            return Ok(());
+        }
+        pad.erase(id).inspect_err(|errno| {
+            if *errno == libc::ENODEV {
+                self.disconnect();
+            }
+        })
+    }
+    /// An EV_FF event the game wrote to the clone: play/stop of a clone effect goes to the pad as its physical id;
+    /// FF_GAIN and FF_AUTOCENTER pass through. Nothing reaches a pad the bridge does not hold or that is gone, and an
+    /// effect the pad never got is ignored.
+    pub fn event(&mut self, pad: &mut impl FfPhysical, code: u16, value: i32) -> Result<(), i32> {
+        if self.gone || !self.owned {
+            return Ok(());
+        }
+        let target = if code == FF_GAIN || code == FF_AUTOCENTER {
+            code
+        } else {
+            let Some(clone) = i16::try_from(code).ok() else {
+                return Ok(());
+            };
+            let Some(id) = self
+                .physical_id(clone)
+                .and_then(|id| u16::try_from(id).ok())
+            else {
+                return Ok(());
+            };
+            if value > 0 {
+                self.playing.insert(clone);
+            } else {
+                self.playing.remove(&clone);
+            }
+            id
+        };
+        pad.event(target, value).inspect_err(|errno| {
+            if *errno == libc::ENODEV {
+                self.disconnect();
+            }
+        })
+    }
+    /// The bridge gained or lost the physical pad (another session owns the seat while it is lost). Losing it stops
+    /// every effect the clone started, so a rumble never runs on in a session that does not own the pad. Err is the
+    /// first stop that failed.
+    pub fn set_owned(&mut self, pad: &mut impl FfPhysical, owned: bool) -> Result<(), i32> {
+        let release = self.owned && !owned;
+        self.owned = owned;
+        if !release || self.gone {
+            return Ok(());
+        }
+        let mut first = Ok(());
+        for clone in std::mem::take(&mut self.playing) {
+            if let Some(id) = self
+                .physical_id(clone)
+                .and_then(|id| u16::try_from(id).ok())
+            {
+                if let Err(errno) = pad.event(id, 0) {
+                    first = first.and(Err(errno));
+                }
+            }
+        }
+        first
+    }
+    /// The physical pad is gone: forget every mapping; later uploads fail with ENODEV and nothing is sent.
+    pub fn disconnect(&mut self) {
+        self.map.clear();
+        self.playing.clear();
+        self.gone = true;
+    }
+    /// The clone is going away: erase every effect it uploaded to the physical pad (an erase also stops it).
+    pub fn teardown(&mut self, pad: &mut impl FfPhysical) {
+        if !self.gone {
+            for id in self.map.values() {
+                let _ = pad.erase(*id);
+            }
+        }
+        self.map.clear();
+        self.playing.clear();
+    }
+}
+/// UI_END_FF_UPLOAD's retval for an upload result: 0, or -errno.
+fn ff_retval(result: Result<(), i32>) -> i32 {
+    result.map_or_else(|errno| -errno, |()| 0)
+}
+fn errno_text(errno: i32) -> String {
+    io::Error::from_raw_os_error(errno).to_string()
+}
+/// A rumble ioctl or write, retried a few times on EAGAIN or EINTR (a busy queue is not a failure); otherwise the
+/// errno of the attempt.
+fn retry_eagain<T>(mut op: impl FnMut() -> io::Result<T>) -> Result<T, i32> {
+    let mut tries = 0;
+    loop {
+        match op() {
+            Ok(v) => return Ok(v),
+            Err(e) => {
+                let errno = e.raw_os_error().unwrap_or(libc::EIO);
+                if (errno == libc::EAGAIN || errno == libc::EINTR) && tries < 4 {
+                    tries += 1;
+                    continue;
+                }
+                return Err(errno);
+            }
+        }
+    }
+}
+/// The grabbed physical pad as an FfPhysical: a duplicate of its read-write evdev descriptor.
+struct PhysicalPad<'a>(&'a File);
+impl FfPhysical for PhysicalPad<'_> {
+    fn upload(&mut self, effect: &FfEffect) -> Result<i16, i32> {
+        let fd = self.0.as_raw_fd();
+        let mut sent = *effect;
+        retry_eagain(|| ioctl_ptr(fd, EVIOCSFF, &mut sent))?;
+        Ok(sent.id)
+    }
+    fn erase(&mut self, id: i16) -> Result<(), i32> {
+        let fd = self.0.as_raw_fd();
+        retry_eagain(|| ioctl_int(fd, EVIOCRMFF, i32::from(id)))
+    }
+    fn event(&mut self, code: u16, value: i32) -> Result<(), i32> {
+        let event = InputEvent {
+            time: libc::timeval {
+                tv_sec: 0,
+                tv_usec: 0,
+            },
+            kind: EV_FF,
+            code,
+            value,
+        };
+        // SAFETY: all InputEvent bytes (including timeval) are initialized; repr(C) has no padding on Linux input ABIs.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(
+                (&event as *const InputEvent).cast::<u8>(),
+                std::mem::size_of::<InputEvent>(),
+            )
+        };
+        let mut file = self.0;
+        retry_eagain(|| match file.write(bytes) {
+            Ok(n) if n == bytes.len() => Ok(()),
+            Ok(_) => Err(io::Error::other("short EV_FF write")),
+            Err(e) => Err(e),
+        })
+    }
+}
+/// A force-feedback clone's link to its pad: a duplicate of the grabbed pad's descriptor (so the clone's teardown can
+/// still erase what it uploaded) and the effect bookkeeping.
+struct FfClone {
+    physical: File,
+    link: FfLink,
+}
+/// Every live force-feedback clone, by its own uinput descriptor. VirtualDevice keeps its two fields (its literal is
+/// shared with the cfg(test) acceptance include), so the link lives beside it: clone_gamepad inserts the entry and
+/// VirtualDevice's Drop removes it before the descriptor closes, so a key always names a live clone.
+static FF_CLONES: std::sync::Mutex<BTreeMap<RawFd, FfClone>> =
+    std::sync::Mutex::new(BTreeMap::new());
+fn ff_clones() -> std::sync::MutexGuard<'static, BTreeMap<RawFd, FfClone>> {
+    FF_CLONES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+/// At most this many reads of a clone's uinput queue per serve pass (64 events each): a game flooding it cannot stall
+/// the loop; the rest is answered on the next pass.
+const FF_READS_PER_PASS: usize = 4;
 pub struct Device {
     pub file: File,
     pub path: PathBuf,
@@ -277,10 +634,28 @@ pub struct Device {
 }
 impl Device {
     pub fn open(path: &Path, fixture_only: bool) -> io::Result<Self> {
-        let file = OpenOptions::new()
+        // Read-write so the bridge can play the pad's force feedback (an EV_FF write); a node this user may only read
+        // still routes, without rumble.
+        let flags = libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOFOLLOW;
+        let file = match OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOFOLLOW)
-            .open(path)?;
+            .write(true)
+            .custom_flags(flags)
+            .open(path)
+        {
+            Err(e)
+                if matches!(
+                    e.raw_os_error(),
+                    Some(libc::EACCES | libc::EPERM | libc::EROFS)
+                ) =>
+            {
+                OpenOptions::new()
+                    .read(true)
+                    .custom_flags(flags)
+                    .open(path)?
+            }
+            opened => opened?,
+        };
         let fd = file.as_raw_fd();
         let name = name_of(fd)?;
         if name.starts_with(VIRTUAL_PREFIX) {
@@ -357,6 +732,25 @@ impl Device {
     /// USB vendor and product ids.
     pub fn usb_id(&self) -> (u16, u16) {
         (self.id.vendor, self.id.product)
+    }
+    /// The pad's force feedback, when this bridge can drive it: its FF capability bits (EVIOCGBIT(EV_FF)) and how many
+    /// effects it holds (EVIOCGEFFECTS). None without EV_FF or effect slots, and when the node is open read-only
+    /// (playing an effect is a write).
+    pub fn force_feedback(&self) -> Option<(Vec<u16>, u32)> {
+        let fd = self.file.as_raw_fd();
+        // SAFETY: F_GETFL only reads this descriptor's status flags.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags < 0 || flags & libc::O_ACCMODE != libc::O_RDWR {
+            return None;
+        }
+        if !codes(&bitset(fd, 0).ok()?).contains(&EV_FF) {
+            return None;
+        }
+        let bits = codes(&bitset(fd, EV_FF as u8).ok()?);
+        let mut slots: libc::c_int = 0;
+        ioctl_ptr(fd, EVIOCGEFFECTS, &mut slots).ok()?;
+        let slots = u32::try_from(slots).ok().filter(|n| *n > 0)?;
+        (!bits.is_empty()).then_some((bits, slots))
     }
     /// This controller's stable identity under the SSOT's identity source order (see `controller_identity`).
     pub fn identity(&self, sources: &[crate::config::IdentitySource]) -> ControllerIdentity {
@@ -605,10 +999,13 @@ impl std::fmt::Display for EmitError {
         }
     }
 }
-/// What a uinput device may carry besides its ids and capabilities: a physical path (UI_SET_PHYS; empty = none).
+/// What a uinput device may carry besides its ids and key/axis capabilities: a physical path (UI_SET_PHYS; empty =
+/// none) and force feedback (FF capability bits and the effects it offers; none unless both are non-empty/non-zero).
 #[derive(Default)]
 struct UinputExtras<'a> {
     phys: &'a str,
+    ff: &'a [u16],
+    ff_effects_max: u32,
 }
 impl VirtualDevice {
     fn create(
@@ -633,11 +1030,24 @@ impl VirtualDevice {
         }
         let phys = std::ffi::CString::new(extras.phys)
             .map_err(|_| io::Error::other("invalid virtual device phys"))?;
+        let ff_effects_max = if extras.ff.is_empty() {
+            0
+        } else {
+            extras.ff_effects_max
+        };
+        // A force-feedback device's owner reads the kernel's upload/erase requests and the games' EV_FF from it.
         let file = OpenOptions::new()
+            .read(ff_effects_max > 0)
             .write(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
             .open("/dev/uinput")?;
         let fd = file.as_raw_fd();
+        if ff_effects_max > 0 {
+            ioctl_int(fd, ioc(1, b'U', 100, 4), i32::from(EV_FF))?;
+            for bit in extras.ff {
+                ioctl_int(fd, UI_SET_FFBIT, i32::from(*bit))?;
+            }
+        }
         for (kind, items) in [
             (EV_KEY, keys.to_vec()),
             (EV_ABS, abs.keys().copied().collect()),
@@ -686,7 +1096,7 @@ impl VirtualDevice {
         let mut setup = UinputSetup {
             id,
             name: [0; 80],
-            ff_effects_max: 0,
+            ff_effects_max,
         };
         setup.name[..name.len()].copy_from_slice(name.as_bytes());
         ioctl_ptr(
@@ -700,21 +1110,121 @@ impl VirtualDevice {
             name: name.into(),
         })
     }
-    pub fn clone_gamepad(device: &Device) -> io::Result<Self> {
-        Self::create(
-            &format!(
-                "{VIRTUAL_PREFIX}-{}",
-                device
-                    .path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-            ),
-            device.id.raw(),
-            &device.keys,
-            &device.abs,
-            &[],
-        )
+    /// The virtual pad clone (mios-vctl-<eventN>) a captured app reads. When the pad has force feedback this bridge
+    /// can drive and `ff_effects_max` ([keybindings.global.controller].clone_ff_effects_max) is not 0, the clone
+    /// offers the pad's FF capabilities (see clone_ff_plan) and service_ff plays a game's effects on the pad. Rumble
+    /// never costs the pad its clone: if the force-feedback setup fails, the clone is made without it.
+    pub fn clone_gamepad(device: &Device, ff_effects_max: u32) -> io::Result<Self> {
+        let name = format!(
+            "{VIRTUAL_PREFIX}-{}",
+            device
+                .path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+        );
+        let (ff, ff_max) = clone_ff_plan(device.force_feedback(), ff_effects_max);
+        if ff_max > 0 {
+            if let Ok(physical) = device.file.try_clone() {
+                let extras = UinputExtras {
+                    ff: &ff,
+                    ff_effects_max: ff_max,
+                    ..UinputExtras::default()
+                };
+                let clone = Self::create_with(
+                    &name,
+                    device.id.raw(),
+                    &device.keys,
+                    &device.abs,
+                    &[],
+                    &extras,
+                );
+                if let Ok(clone) = clone {
+                    ff_clones().insert(
+                        clone.file.as_raw_fd(),
+                        FfClone {
+                            physical,
+                            link: FfLink::new(ff_max as usize),
+                        },
+                    );
+                    return Ok(clone);
+                }
+            }
+        }
+        Self::create(&name, device.id.raw(), &device.keys, &device.abs, &[])
+    }
+    /// How many force-feedback effects this clone offers (0: no rumble passthrough).
+    pub fn ff_effects_max(&self) -> u32 {
+        ff_clones().get(&self.file.as_raw_fd()).map_or(0, |clone| {
+            u32::try_from(clone.link.max()).unwrap_or(u32::MAX)
+        })
+    }
+    /// Answer the force-feedback requests games sent this clone: EVIOCSFF and EVIOCRMFF on its node arrive as
+    /// EV_UINPUT UI_FF_UPLOAD / UI_FF_ERASE (each answered through UI_BEGIN_* / UI_END_*, the result as retval), and
+    /// play, stop, gain and autocenter as EV_FF; each is replayed on the physical pad through the clone's FfLink.
+    /// `owned`: the bridge holds the pad now (nothing plays on a pad another session owns; losing it stops what plays).
+    /// Returns what failed, for the journal; nothing here may stop serve. A clone without force feedback answers
+    /// nothing.
+    pub fn service_ff(&mut self, owned: bool) -> Vec<String> {
+        let fd = self.file.as_raw_fd();
+        let mut clones = ff_clones();
+        let Some(FfClone { physical, link }) = clones.get_mut(&fd) else {
+            return vec![];
+        };
+        let mut pad = PhysicalPad(physical);
+        let mut errors = vec![];
+        if let Err(errno) = link.set_owned(&mut pad, owned) {
+            errors.push(format!(
+                "stopping effects on release: {}",
+                errno_text(errno)
+            ));
+        }
+        let size = std::mem::size_of::<InputEvent>();
+        let mut bytes = vec![0u8; size * 64];
+        for _ in 0..FF_READS_PER_PASS {
+            let len = match self.file.read(&mut bytes) {
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    errors.push(format!("reading force-feedback requests: {e}"));
+                    break;
+                }
+            };
+            if len % size != 0 {
+                errors.push("partial uinput request".into());
+                break;
+            }
+            for chunk in bytes[..len].chunks_exact(size) {
+                // SAFETY: one complete initialized input_event per chunk, copied out unaligned.
+                let e = unsafe { std::ptr::read_unaligned(chunk.as_ptr().cast::<InputEvent>()) };
+                let result = match (e.kind, e.code) {
+                    (EV_UINPUT, UI_FF_UPLOAD) => answer_upload(fd, e.value as u32, link, &mut pad),
+                    (EV_UINPUT, UI_FF_ERASE) => answer_erase(fd, e.value as u32, link, &mut pad),
+                    (EV_FF, code) => link.event(&mut pad, code, e.value).map_err(|errno| {
+                        format!("EV_FF {code:#x}={}: {}", e.value, errno_text(errno))
+                    }),
+                    _ => Ok(()),
+                };
+                if let Err(why) = result {
+                    errors.push(why);
+                }
+            }
+            if len < bytes.len() {
+                break;
+            }
+        }
+        errors
+    }
+    /// A test clone over ordinary files: `requests` stands in for the uinput queue and `physical` for the pad's node.
+    #[cfg(test)]
+    pub(crate) fn with_ff_link(requests: File, physical: File, link: FfLink) -> Self {
+        let clone = Self {
+            file: requests,
+            name: "mios-vctl-ff-test".into(),
+        };
+        ff_clones().insert(clone.file.as_raw_fd(), FfClone { physical, link });
+        clone
     }
     pub fn pointer() -> io::Result<Self> {
         Self::pointer_named(&format!("{VIRTUAL_PREFIX}-pointer"))
@@ -929,8 +1439,63 @@ impl VirtualDevice {
 }
 impl Drop for VirtualDevice {
     fn drop(&mut self) {
+        // A force-feedback clone first erases what it uploaded to the physical pad (an erase also stops the effect).
+        let link = ff_clones().remove(&self.file.as_raw_fd());
+        if let Some(FfClone { physical, mut link }) = link {
+            link.teardown(&mut PhysicalPad(&physical));
+        }
         let _ = ioctl_int(self.file.as_raw_fd(), ioc(0, b'U', 2, 0), 0);
     }
+}
+/// One UI_FF_UPLOAD request: fetch the effect (UI_BEGIN_FF_UPLOAD), upload it to the pad through the link, and answer
+/// (UI_END_FF_UPLOAD) with retval 0 or -errno so the game's EVIOCSFF returns. Err is for the journal.
+fn answer_upload(
+    fd: RawFd,
+    request_id: u32,
+    link: &mut FfLink,
+    pad: &mut impl FfPhysical,
+) -> Result<(), String> {
+    let mut upload = UinputFfUpload {
+        request_id,
+        ..UinputFfUpload::default()
+    };
+    retry_eagain(|| ioctl_ptr(fd, UI_BEGIN_FF_UPLOAD, &mut upload))
+        .map_err(|errno| format!("UI_BEGIN_FF_UPLOAD {request_id}: {}", errno_text(errno)))?;
+    let result = link.upload(pad, &upload.effect);
+    upload.retval = ff_retval(result);
+    retry_eagain(|| ioctl_ptr(fd, UI_END_FF_UPLOAD, &mut upload))
+        .map_err(|errno| format!("UI_END_FF_UPLOAD {request_id}: {}", errno_text(errno)))?;
+    result.map_err(|errno| {
+        format!(
+            "upload of effect {} (type {:#x}) refused: {}",
+            upload.effect.id,
+            upload.effect.kind,
+            errno_text(errno)
+        )
+    })
+}
+/// One UI_FF_ERASE request: fetch the clone effect id (UI_BEGIN_FF_ERASE), erase its physical effect, and answer
+/// (UI_END_FF_ERASE). The clone's erase succeeds even when the pad's fails (Err, for the journal).
+fn answer_erase(
+    fd: RawFd,
+    request_id: u32,
+    link: &mut FfLink,
+    pad: &mut impl FfPhysical,
+) -> Result<(), String> {
+    let mut erase = UinputFfErase {
+        request_id,
+        ..UinputFfErase::default()
+    };
+    retry_eagain(|| ioctl_ptr(fd, UI_BEGIN_FF_ERASE, &mut erase))
+        .map_err(|errno| format!("UI_BEGIN_FF_ERASE {request_id}: {}", errno_text(errno)))?;
+    let result = match i16::try_from(erase.effect_id) {
+        Ok(clone) => link.erase(pad, clone),
+        Err(_) => Err(libc::EINVAL),
+    };
+    erase.retval = 0;
+    retry_eagain(|| ioctl_ptr(fd, UI_END_FF_ERASE, &mut erase))
+        .map_err(|errno| format!("UI_END_FF_ERASE {request_id}: {}", errno_text(errno)))?;
+    result.map_err(|errno| format!("erase of effect {}: {}", erase.effect_id, errno_text(errno)))
 }
 pub fn singleton(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
@@ -1071,7 +1636,7 @@ pub fn private_fixture() -> Result<serde_json::Value, String> {
         return Err(format!("an ungrabbed emit reached write: {refused:?}"));
     }
     input.grab().map_err(|e| e.to_string())?;
-    let mut output = VirtualDevice::clone_gamepad(&input).map_err(|e| e.to_string())?;
+    let mut output = VirtualDevice::clone_gamepad(&input, 0).map_err(|e| e.to_string())?;
     let mut output_path = None;
     for _ in 0..100 {
         if let Ok(p) = output.event_path() {
@@ -1790,6 +2355,7 @@ mod identity_tests {
             &[],
             &UinputExtras {
                 phys: "mios-fixture/input0",
+                ..UinputExtras::default()
             },
         )
         .unwrap();
@@ -1874,6 +2440,515 @@ mod identity_tests {
         );
         assert_eq!(serial("event19"), "", "Bluetooth has no USB device");
         assert_eq!(serial("event99"), "", "a node sysfs does not list");
+    }
+}
+
+#[cfg(test)]
+mod ff_tests {
+    //! Rumble through the clone: the kernel ABI the bridge speaks, what a clone offers, the FfLink bookkeeping driven
+    //! through a recording pad, service_ff over ordinary files, and the whole path over /dev/uinput (live).
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    /// A pad that records every request and hands out physical ids from 5 up (never equal to a clone id by chance).
+    struct RecordingPad {
+        uploads: Vec<FfEffect>,
+        erased: Vec<i16>,
+        events: Vec<(u16, i32)>,
+        next: i16,
+        fail_upload: Option<i32>,
+    }
+    impl RecordingPad {
+        fn new() -> Self {
+            Self {
+                uploads: vec![],
+                erased: vec![],
+                events: vec![],
+                next: 5,
+                fail_upload: None,
+            }
+        }
+    }
+    impl FfPhysical for RecordingPad {
+        fn upload(&mut self, effect: &FfEffect) -> Result<i16, i32> {
+            self.uploads.push(*effect);
+            if let Some(errno) = self.fail_upload {
+                return Err(errno);
+            }
+            if effect.id >= 0 {
+                return Ok(effect.id);
+            }
+            self.next += 1;
+            Ok(self.next - 1)
+        }
+        fn erase(&mut self, id: i16) -> Result<(), i32> {
+            self.erased.push(id);
+            Ok(())
+        }
+        fn event(&mut self, code: u16, value: i32) -> Result<(), i32> {
+            self.events.push((code, value));
+            Ok(())
+        }
+    }
+    /// Clone effect `clone_id` as the kernel hands it over: a rumble the game uploaded, id already assigned.
+    fn effect(clone_id: i16, strong: u16) -> FfEffect {
+        FfEffect {
+            id: clone_id,
+            ..FfEffect::rumble(strong, strong / 2, 200)
+        }
+    }
+
+    #[test]
+    fn the_force_feedback_structs_and_ioctls_match_the_kernel_abi() {
+        use std::mem::{align_of, offset_of, size_of};
+        assert_eq!((size_of::<FfEffect>(), align_of::<FfEffect>()), (48, 8));
+        assert_eq!(offset_of!(FfEffect, id), 2);
+        assert_eq!(offset_of!(FfEffect, trigger_button), 6);
+        assert_eq!(offset_of!(FfEffect, replay_length), 10);
+        assert_eq!(offset_of!(FfEffect, params), 16);
+        assert_eq!(size_of::<UinputFfUpload>(), 104);
+        assert_eq!(offset_of!(UinputFfUpload, retval), 4);
+        assert_eq!(offset_of!(UinputFfUpload, effect), 8);
+        assert_eq!(offset_of!(UinputFfUpload, old), 56);
+        assert_eq!(size_of::<UinputFfErase>(), 12);
+        assert_eq!(offset_of!(UinputFfErase, effect_id), 8);
+        // The request numbers linux/input.h and linux/uinput.h give on 64-bit Linux (as strace prints them).
+        assert_eq!(EVIOCSFF, 0x4030_4580);
+        assert_eq!(EVIOCRMFF, 0x4004_4581);
+        assert_eq!(EVIOCGEFFECTS, 0x8004_4584);
+        assert_eq!(UI_SET_FFBIT, 0x4004_556b);
+        assert_eq!(UI_BEGIN_FF_UPLOAD, 0xc068_55c8);
+        assert_eq!(UI_END_FF_UPLOAD, 0x4068_55c9);
+        assert_eq!(UI_BEGIN_FF_ERASE, 0xc00c_55ca);
+        assert_eq!(UI_END_FF_ERASE, 0x400c_55cb);
+        assert_eq!(
+            read_ioctl(0x07, ID_STRING_LEN),
+            0x8100_4507,
+            "EVIOCGPHYS(256)"
+        );
+        assert_eq!(
+            read_ioctl(0x08, ID_STRING_LEN),
+            0x8100_4508,
+            "EVIOCGUNIQ(256)"
+        );
+        let rumble = FfEffect::rumble(0x8000, 0x4000, 250);
+        assert_eq!(
+            rumble.params.0[..2],
+            0x8000u16.to_ne_bytes(),
+            "strong_magnitude"
+        );
+        assert_eq!(
+            rumble.params.0[2..4],
+            0x4000u16.to_ne_bytes(),
+            "weak_magnitude"
+        );
+    }
+
+    #[test]
+    fn the_clone_offers_the_pads_force_feedback_capped_by_the_ssot() {
+        // What ff-memless pads (xpad, xone, hid-playstation) report: rumble, periodic with its waveforms, gain.
+        let memless = vec![
+            FF_RUMBLE,
+            FF_PERIODIC,
+            0x58,
+            0x59,
+            FF_SINE,
+            0x5b,
+            0x5c,
+            FF_GAIN,
+        ];
+        let pad = |slots| Some((memless.clone(), slots));
+        assert_eq!(clone_ff_plan(pad(16), 16), (memless.clone(), 16));
+        assert_eq!(
+            clone_ff_plan(pad(16), 4),
+            (memless.clone(), 4),
+            "the SSOT caps it"
+        );
+        assert_eq!(
+            clone_ff_plan(pad(2), 16),
+            (memless.clone(), 2),
+            "the pad's slots cap it"
+        );
+        assert_eq!(
+            clone_ff_plan(pad(16), 0),
+            (vec![], 0),
+            "0 turns passthrough off"
+        );
+        assert_eq!(
+            clone_ff_plan(None, 16),
+            (vec![], 0),
+            "a pad without force feedback"
+        );
+        assert_eq!(clone_ff_plan(Some((vec![], 16)), 16), (vec![], 0));
+        assert_eq!(clone_ff_plan(pad(200), 200).1, 96, "FF_MAX_EFFECTS");
+        assert_eq!(
+            clone_ff_plan(Some((vec![FF_RUMBLE, 0x80, 0x3ff], 16)), 16).0,
+            [FF_RUMBLE],
+            "only force-feedback bits"
+        );
+    }
+
+    #[test]
+    fn a_new_effect_is_uploaded_as_new_and_its_physical_id_remembered() {
+        let (mut link, mut pad) = (FfLink::new(16), RecordingPad::new());
+        assert_eq!(link.upload(&mut pad, &effect(0, 0x8000)), Ok(()));
+        assert_eq!(pad.uploads.len(), 1);
+        assert_eq!(pad.uploads[0].id, -1, "new on the pad");
+        assert_eq!(pad.uploads[0].params, effect(0, 0x8000).params);
+        assert_eq!(link.physical_id(0), Some(5));
+        assert_eq!(ff_retval(Ok(())), 0);
+    }
+
+    #[test]
+    fn an_update_keeps_its_mapped_physical_id() {
+        let (mut link, mut pad) = (FfLink::new(16), RecordingPad::new());
+        link.upload(&mut pad, &effect(0, 0x8000)).unwrap();
+        link.upload(&mut pad, &effect(1, 0x2000)).unwrap();
+        assert_eq!(link.upload(&mut pad, &effect(0, 0xffff)), Ok(()));
+        assert_eq!(
+            pad.uploads[2].id, 5,
+            "the update replaces physical effect 5"
+        );
+        assert_eq!(pad.uploads[2].params, effect(0, 0xffff).params);
+        assert_eq!(
+            (link.physical_id(0), link.physical_id(1)),
+            (Some(5), Some(6))
+        );
+    }
+
+    #[test]
+    fn an_erase_removes_the_mapped_physical_effect() {
+        let (mut link, mut pad) = (FfLink::new(16), RecordingPad::new());
+        link.upload(&mut pad, &effect(0, 0x8000)).unwrap();
+        link.upload(&mut pad, &effect(1, 0x8000)).unwrap();
+        assert_eq!(link.erase(&mut pad, 1), Ok(()));
+        assert_eq!(pad.erased, [6]);
+        assert_eq!(link.physical_id(1), None);
+        assert_eq!(
+            link.erase(&mut pad, 3),
+            Ok(()),
+            "an effect the pad never got"
+        );
+        assert_eq!(pad.erased, [6], "needs no physical erase");
+    }
+
+    #[test]
+    fn play_and_stop_go_to_the_pad_as_its_ids_and_gain_passes_through() {
+        let (mut link, mut pad) = (FfLink::new(16), RecordingPad::new());
+        link.upload(&mut pad, &effect(0, 0x8000)).unwrap();
+        link.upload(&mut pad, &effect(1, 0x8000)).unwrap();
+        for (code, value) in [
+            (1, 3),
+            (1, 0),
+            (2, 1),
+            (FF_GAIN, 0xc000),
+            (FF_AUTOCENTER, 0),
+        ] {
+            assert_eq!(link.event(&mut pad, code, value), Ok(()));
+        }
+        assert_eq!(
+            pad.events,
+            [(6, 3), (6, 0), (FF_GAIN, 0xc000), (FF_AUTOCENTER, 0)],
+            "clone 1 plays as 6; clone 2 was never uploaded"
+        );
+    }
+
+    #[test]
+    fn a_failed_physical_upload_is_the_clones_answer() {
+        let (mut link, mut pad) = (FfLink::new(16), RecordingPad::new());
+        pad.fail_upload = Some(libc::EINVAL);
+        let result = link.upload(&mut pad, &effect(0, 0x8000));
+        assert_eq!(result, Err(libc::EINVAL));
+        assert_eq!(ff_retval(result), -libc::EINVAL, "UI_END_FF_UPLOAD retval");
+        assert_eq!(link.physical_id(0), None);
+        pad.fail_upload = None;
+        assert_eq!(
+            link.upload(&mut pad, &effect(0, 0x8000)),
+            Ok(()),
+            "a later upload still works"
+        );
+    }
+
+    #[test]
+    fn a_vanished_pad_clears_the_map_and_fails_pending_uploads() {
+        let (mut link, mut pad) = (FfLink::new(16), RecordingPad::new());
+        link.upload(&mut pad, &effect(0, 0x8000)).unwrap();
+        link.event(&mut pad, 0, 1).unwrap();
+        pad.fail_upload = Some(libc::ENODEV);
+        assert_eq!(link.upload(&mut pad, &effect(1, 0x8000)), Err(libc::ENODEV));
+        assert_eq!(link.physical_id(0), None, "the map is dropped");
+        let sent = (pad.uploads.len(), pad.events.len());
+        assert_eq!(link.upload(&mut pad, &effect(2, 0x8000)), Err(libc::ENODEV));
+        assert_eq!(link.event(&mut pad, 0, 1), Ok(()));
+        assert_eq!(link.erase(&mut pad, 0), Ok(()));
+        link.teardown(&mut pad);
+        assert_eq!(
+            (pad.uploads.len(), pad.events.len(), pad.erased.len()),
+            (sent.0, sent.1, 0),
+            "nothing more reaches a gone pad"
+        );
+    }
+
+    #[test]
+    fn the_clones_effect_limit_is_respected() {
+        let (mut link, mut pad) = (FfLink::new(2), RecordingPad::new());
+        link.upload(&mut pad, &effect(0, 0x8000)).unwrap();
+        link.upload(&mut pad, &effect(1, 0x8000)).unwrap();
+        assert_eq!(link.upload(&mut pad, &effect(2, 0x8000)), Err(libc::ENOSPC));
+        assert_eq!(pad.uploads.len(), 2, "the pad is not asked");
+        assert_eq!(
+            link.upload(&mut pad, &effect(1, 0x1000)),
+            Ok(()),
+            "an update is not new"
+        );
+        link.erase(&mut pad, 0).unwrap();
+        assert_eq!(
+            link.upload(&mut pad, &effect(2, 0x8000)),
+            Ok(()),
+            "an erase frees a slot"
+        );
+    }
+
+    #[test]
+    fn a_custom_waveform_is_refused_and_periodic_custom_data_never_reaches_the_pad() {
+        let (mut link, mut pad) = (FfLink::new(16), RecordingPad::new());
+        let mut custom = FfEffect::periodic(FF_CUSTOM, 0x4000);
+        custom.id = 0;
+        custom.params.0[24..32].copy_from_slice(&0x7fff_0000_1000u64.to_ne_bytes());
+        assert_eq!(link.upload(&mut pad, &custom), Err(libc::EINVAL));
+        assert!(pad.uploads.is_empty());
+        let mut sine = FfEffect::periodic(FF_SINE, 0x4000);
+        sine.id = 0;
+        sine.params.0[20..32].fill(0xab);
+        assert_eq!(link.upload(&mut pad, &sine), Ok(()));
+        assert_eq!(pad.uploads[0].params.0[20..32], [0; 12]);
+        assert_eq!(pad.uploads[0].params.0[..20], sine.params.0[..20]);
+    }
+
+    #[test]
+    fn losing_the_pad_stops_its_effects_and_refuses_new_ones_until_it_returns() {
+        let (mut link, mut pad) = (FfLink::new(16), RecordingPad::new());
+        link.upload(&mut pad, &effect(0, 0x8000)).unwrap();
+        link.event(&mut pad, 0, 1).unwrap();
+        assert_eq!(link.set_owned(&mut pad, false), Ok(()));
+        assert_eq!(
+            pad.events,
+            [(5, 1), (5, 0)],
+            "the playing effect is stopped"
+        );
+        link.event(&mut pad, 0, 1).unwrap();
+        assert_eq!(link.upload(&mut pad, &effect(1, 0x8000)), Err(libc::EBUSY));
+        assert_eq!((pad.events.len(), pad.uploads.len()), (2, 1));
+        link.set_owned(&mut pad, false).unwrap();
+        assert_eq!(pad.events.len(), 2, "no second stop");
+        link.set_owned(&mut pad, true).unwrap();
+        link.event(&mut pad, 0, 1).unwrap();
+        assert_eq!(pad.events.last(), Some(&(5, 1)));
+    }
+
+    #[test]
+    fn teardown_erases_every_effect_the_clone_uploaded() {
+        let (mut link, mut pad) = (FfLink::new(16), RecordingPad::new());
+        for clone in [0, 1, 2] {
+            link.upload(&mut pad, &effect(clone, 0x8000)).unwrap();
+        }
+        link.erase(&mut pad, 1).unwrap();
+        link.teardown(&mut pad);
+        assert_eq!(pad.erased, [6, 5, 7]);
+        assert_eq!(link.physical_id(0), None);
+    }
+
+    /// service_ff over ordinary files (the queue a game filled, the pad's node): a queued play and FF_GAIN reach the
+    /// pad as its own id and the gain, a play of an effect the pad never got writes nothing, and losing the pad stops
+    /// what plays. Uploads and erases need a real uinput queue (the live test).
+    #[test]
+    fn queued_plays_reach_the_pad_as_its_own_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let (queue, node) = (dir.path().join("uinput"), dir.path().join("pad"));
+        let mut game = VirtualDevice::acceptance_file(&queue).unwrap();
+        game.write(&[
+            Event::new(EV_FF, 0, 1),
+            Event::new(EV_FF, 3, 1),
+            Event::new(EV_FF, FF_GAIN, 0xc000),
+        ])
+        .unwrap();
+        let mut link = FfLink::new(16);
+        link.upload(&mut RecordingPad::new(), &effect(0, 0x8000))
+            .unwrap();
+        let mut clone = VirtualDevice::with_ff_link(
+            File::open(&queue).unwrap(),
+            File::create(&node).unwrap(),
+            link,
+        );
+        assert_eq!(clone.ff_effects_max(), 16);
+        assert_eq!(clone.service_ff(true), Vec::<String>::new());
+        assert_eq!(
+            acceptance_events(&node).unwrap(),
+            [Event::new(EV_FF, 5, 1), Event::new(EV_FF, FF_GAIN, 0xc000)]
+        );
+        game.write(&[Event::new(EV_FF, 0, 1)]).unwrap();
+        assert_eq!(clone.service_ff(false), Vec::<String>::new());
+        assert_eq!(
+            acceptance_events(&node).unwrap()[2..],
+            [Event::new(EV_FF, 5, 0)],
+            "stopped on release; the later play is dropped"
+        );
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum Seen {
+        Upload(FfEffect),
+        Erase(u32),
+        Play(u16, i32),
+    }
+    /// The fixture pad's side of force feedback: answer every upload and erase (retval 0) and record what arrived.
+    fn answer_as_pad(mut queue: File, stop: Arc<AtomicBool>, seen: Arc<Mutex<Vec<Seen>>>) {
+        let fd = queue.as_raw_fd();
+        let size = std::mem::size_of::<InputEvent>();
+        let mut bytes = vec![0u8; size * 16];
+        while !stop.load(Ordering::Relaxed) {
+            let Ok(n) = queue.read(&mut bytes) else {
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
+            };
+            for chunk in bytes[..n].chunks_exact(size) {
+                // SAFETY: one complete kernel input_event per chunk.
+                let e = unsafe { std::ptr::read_unaligned(chunk.as_ptr().cast::<InputEvent>()) };
+                match (e.kind, e.code) {
+                    (EV_UINPUT, UI_FF_UPLOAD) => {
+                        let mut up = UinputFfUpload {
+                            request_id: e.value as u32,
+                            ..UinputFfUpload::default()
+                        };
+                        ioctl_ptr(fd, UI_BEGIN_FF_UPLOAD, &mut up).unwrap();
+                        seen.lock().unwrap().push(Seen::Upload(up.effect));
+                        ioctl_ptr(fd, UI_END_FF_UPLOAD, &mut up).unwrap();
+                    }
+                    (EV_UINPUT, UI_FF_ERASE) => {
+                        let mut erase = UinputFfErase {
+                            request_id: e.value as u32,
+                            ..UinputFfErase::default()
+                        };
+                        ioctl_ptr(fd, UI_BEGIN_FF_ERASE, &mut erase).unwrap();
+                        seen.lock().unwrap().push(Seen::Erase(erase.effect_id));
+                        ioctl_ptr(fd, UI_END_FF_ERASE, &mut erase).unwrap();
+                    }
+                    (EV_FF, code) => seen.lock().unwrap().push(Seen::Play(code, e.value)),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Live: a game's rumble on the clone reaches the grabbed pad. A private uinput pad with FF_RUMBLE (its requests
+    /// answered by a thread that records them) is opened, grabbed and cloned as the bridge does; a game thread uploads
+    /// a rumble on the clone's node, plays it and erases it while this thread runs service_ff. Skips without a
+    /// writable /dev/uinput.
+    #[test]
+    fn a_games_rumble_on_the_clone_reaches_the_grabbed_pad() {
+        if let Some(why) = uinput_unwritable() {
+            eprintln!("skipped: needs a writable /dev/uinput ({why})");
+            return;
+        }
+        let abs: BTreeMap<u16, AbsInfo> = [0u16, 1]
+            .into_iter()
+            .map(|code| {
+                (
+                    code,
+                    AbsInfo {
+                        minimum: -32768,
+                        maximum: 32767,
+                        ..AbsInfo::default()
+                    },
+                )
+            })
+            .collect();
+        let keys: Vec<u16> = (0x130..=0x13e).collect();
+        let pad = VirtualDevice::create_with(
+            "mios-input-fixture-rumble",
+            RawInputId {
+                bustype: 3,
+                vendor: 0x1209,
+                product: 2,
+                version: 1,
+            },
+            &keys,
+            &abs,
+            &[],
+            &UinputExtras {
+                ff: &[FF_RUMBLE],
+                ff_effects_max: 4,
+                ..UinputExtras::default()
+            },
+        )
+        .unwrap();
+        let (stop, seen) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Mutex::new(vec![])),
+        );
+        let answering = std::thread::spawn({
+            let (queue, stop, seen) = (pad.file.try_clone().unwrap(), stop.clone(), seen.clone());
+            move || answer_as_pad(queue, stop, seen)
+        });
+        let mut device = Device::open(&enumerated(&pad), true).unwrap();
+        device.grab().unwrap();
+        let (bits, slots) = device
+            .force_feedback()
+            .expect("the fixture pad has force feedback");
+        assert!(bits.contains(&FF_RUMBLE), "{bits:?}");
+        assert_eq!(slots, 4);
+        let mut clone = VirtualDevice::clone_gamepad(&device, 16).unwrap();
+        assert_eq!(clone.ff_effects_max(), 4, "capped by the pad's own slots");
+        let node = enumerated(&clone);
+        let game = std::thread::spawn(move || -> Result<i16, String> {
+            let node = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(libc::O_CLOEXEC)
+                .open(node)
+                .map_err(|e| e.to_string())?;
+            let mut rumble = FfEffect::rumble(0x8000, 0x4000, 300);
+            ioctl_ptr(node.as_raw_fd(), EVIOCSFF, &mut rumble)
+                .map_err(|e| format!("EVIOCSFF: {e}"))?;
+            let id = u16::try_from(rumble.id).map_err(|_| format!("clone id {}", rumble.id))?;
+            PhysicalPad(&node).event(id, 1).map_err(errno_text)?;
+            ioctl_int(node.as_raw_fd(), EVIOCRMFF, i32::from(rumble.id))
+                .map_err(|e| format!("EVIOCRMFF: {e}"))?;
+            Ok(rumble.id)
+        });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !game.is_finished() && Instant::now() < deadline {
+            assert_eq!(clone.service_ff(true), Vec::<String>::new());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            game.is_finished(),
+            "the game's requests were never answered"
+        );
+        let clone_id = game.join().unwrap().unwrap();
+        assert!(clone_id >= 0);
+        drop(clone);
+        stop.store(true, Ordering::Relaxed);
+        answering.join().unwrap();
+        let seen = seen.lock().unwrap();
+        let uploaded = seen
+            .iter()
+            .find_map(|s| match s {
+                Seen::Upload(e) => Some(*e),
+                _ => None,
+            })
+            .expect("the upload reached the pad");
+        assert_eq!(uploaded.kind, FF_RUMBLE);
+        assert_eq!(
+            uploaded.params.0[..4],
+            FfEffect::rumble(0x8000, 0x4000, 300).params.0[..4]
+        );
+        assert_eq!(uploaded.replay_length, 300);
+        let physical = u16::try_from(uploaded.id).unwrap();
+        assert!(seen.contains(&Seen::Play(physical, 1)), "{seen:?}");
+        assert!(seen.contains(&Seen::Erase(u32::from(physical))), "{seen:?}");
     }
 }
 

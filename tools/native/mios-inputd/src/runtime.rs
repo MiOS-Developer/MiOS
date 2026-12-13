@@ -1,4 +1,4 @@
-// AI-hint: Native controller service, bounded compositor IPC with live socket rediscovery, the logind seat view (graphical / console / another session), named action dispatch, the virtual keyboard/tmux/OSD/VT projections, /proc tmux client discovery (focused terminal or active VT), and device records (observe, grab journal, active manifest) that name each controller by its stable controller_id.
+// AI-hint: Native controller service, bounded compositor IPC with live socket rediscovery, the logind seat view (graphical / console / another session), named action dispatch, the virtual keyboard/tmux/OSD/VT projections, /proc tmux client discovery (focused terminal or active VT), and device records (observe, grab journal, active manifest) that name each controller by its stable controller_id, and rumble servicing (service_force_feedback answers each clone's force-feedback requests every serve pass; stopped while suspended).
 // AI-related: keybindings.global, keybindings.global.controller.teleport, desktop.hyprland.hypr3d.controller, mios-inputd.service
 use crate::config::{GlobalConfig, LegacyConfig};
 use crate::linux::{self, Device, VirtualDevice};
@@ -3743,8 +3743,13 @@ fn emit(
             && device.output.is_none()
             && !device.suspended
         {
-            device.output =
-                Some(VirtualDevice::clone_gamepad(&device.device).map_err(|e| e.to_string())?);
+            device.output = Some(
+                VirtualDevice::clone_gamepad(
+                    &device.device,
+                    device.router.policy().controller.clone_ff_effects_max,
+                )
+                .map_err(|e| e.to_string())?,
+            );
         }
         if let Some(virtual_pad) = &mut device.output {
             // O-7: the clone reports the driver's own codes (a quirk remapped them for routing only).
@@ -4238,6 +4243,20 @@ fn native_frontend(
         camera,
         rate_ms,
     })
+}
+/// Rumble through the local clone: answer the force-feedback requests games sent the pad's virtual clone against the
+/// physical pad. The pad is held unless it is suspended (another session owns the seat: what plays is stopped and
+/// nothing new plays). Rumble is best effort: each failure is one journal line and never stops serve or the pad.
+fn service_force_feedback(path: &Path, dev: &mut RunningDevice) {
+    let owned = !dev.suspended;
+    if let Some(pad) = &mut dev.output {
+        for error in pad.service_ff(owned) {
+            eprintln!(
+                "{}",
+                serde_json::json!({"rumble":"error","device":path,"error":error})
+            );
+        }
+    }
 }
 /// A device record with the controller's stable identity added: `controller_id`, `identity_strength` (strong or weak)
 /// and `identity_source`, under the SSOT's [keybindings.global.controller.teleport].identity_sources order. Observe,
@@ -6060,7 +6079,13 @@ pub fn run(
                     {
                         None
                     } else {
-                        Some(VirtualDevice::clone_gamepad(&device).map_err(|e| e.to_string())?)
+                        Some(
+                            VirtualDevice::clone_gamepad(
+                                &device,
+                                global.controller.clone_ff_effects_max,
+                            )
+                            .map_err(|e| e.to_string())?,
+                        )
                     }
                 } else {
                     None
@@ -6068,7 +6093,8 @@ pub fn run(
                 eprintln!(
                     "{}",
                     controller_record(
-                        serde_json::json!({"mode":if opt.bridge{"bridge"}else{"observe"},"device":path,"name":device.name}),
+                        serde_json::json!({"mode":if opt.bridge{"bridge"}else{"observe"},"device":path,"name":device.name,
+                            "rumble_effects":output.as_ref().map_or(0, VirtualDevice::ff_effects_max)}),
                         &device,
                         &global,
                     )
@@ -6305,6 +6331,7 @@ pub fn run(
                     _ => {}
                 }
                 if dev.suspended {
+                    service_force_feedback(&path, dev);
                     if dev.device.read_events().is_err() {
                         eprintln!("input disconnected {}", path.display());
                         devices.remove(&path);
@@ -6376,6 +6403,7 @@ pub fn run(
                         dev.capture_recovery_at = Instant::now();
                     }
                 }
+                service_force_feedback(&path, dev);
                 match dev.device.read_events() {
                     Ok(events) => {
                         if events.iter().any(|e| {
@@ -6897,6 +6925,77 @@ pub fn vm_action(action: &str, global: &GlobalConfig) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Rumble in serve: a play a game queued on a held pad's clone reaches the physical pad as the pad's own effect
+    /// id; once another session owns the seat (the pad is suspended) the playing effect is stopped and a later play
+    /// never reaches the pad. The clone's queue and the pad's node are ordinary files.
+    #[test]
+    fn rumble_plays_on_a_held_pad_and_stops_when_its_seat_is_lost() {
+        use crate::router::Event;
+        /// The pad's side of the one upload made before serve: physical id 7.
+        struct Assign(i16);
+        impl linux::FfPhysical for Assign {
+            fn upload(&mut self, _: &linux::FfEffect) -> Result<i16, i32> {
+                Ok(self.0)
+            }
+            fn erase(&mut self, _: i16) -> Result<(), i32> {
+                Ok(())
+            }
+            fn event(&mut self, _: u16, _: i32) -> Result<(), i32> {
+                Ok(())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (cfg, legacy) = crate::config::tests::fixture();
+        let (queue, node) = (dir.path().join("uinput"), dir.path().join("pad"));
+        let mut game = VirtualDevice::acceptance_file(&queue).unwrap();
+        game.write(&[Event::new(linux::EV_FF, 0, 1)]).unwrap();
+        let mut link = linux::FfLink::new(16);
+        link.upload(
+            &mut Assign(7),
+            &linux::FfEffect {
+                id: 0,
+                ..linux::FfEffect::rumble(0x8000, 0x4000, 200)
+            },
+        )
+        .unwrap();
+        let device = Device::acceptance_file(&dir.path().join("event17"), BTreeMap::new()).unwrap();
+        let path = device.path.clone();
+        let mut dev = RunningDevice {
+            device,
+            output: Some(VirtualDevice::with_ff_link(
+                std::fs::File::open(&queue).unwrap(),
+                std::fs::File::create(&node).unwrap(),
+                link,
+            )),
+            router: Router::new(cfg, legacy, BTreeMap::new()),
+            dropped: false,
+            session: None,
+            session_error: None,
+            session_worker: None,
+            capture: None,
+            remote_input: None,
+            login_generation: 0,
+            capture_recovery_at: Instant::now(),
+            suspended: false,
+            neutral_rearming: false,
+        };
+        service_force_feedback(&path, &mut dev);
+        assert_eq!(
+            linux::acceptance_events(&node).unwrap(),
+            [Event::new(linux::EV_FF, 7, 1)]
+        );
+        game.write(&[Event::new(linux::EV_FF, 0, 1)]).unwrap();
+        dev.suspended = true;
+        service_force_feedback(&path, &mut dev);
+        assert_eq!(
+            linux::acceptance_events(&node).unwrap(),
+            [
+                Event::new(linux::EV_FF, 7, 1),
+                Event::new(linux::EV_FF, 7, 0)
+            ],
+            "stopped when the seat is lost; the later play is dropped"
+        );
+    }
     #[test]
     fn shell_input_requires_a_fresh_valid_local_surface_lease() {
         let (mut cfg, _) = crate::config::tests::fixture();

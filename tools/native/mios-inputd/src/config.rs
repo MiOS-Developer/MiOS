@@ -1,5 +1,5 @@
 // AI-hint: Layered global input SSOT schema and canonical chord normalization.
-// AI-related: usr/share/mios/mios.toml [keybindings.global], tools/native/mios-resolver, src/mios-rs/mios-gate/src/keybinds.rs (IDENTITY_SOURCES mirrors IdentitySource)
+// AI-related: usr/share/mios/mios.toml [keybindings.global], tools/native/mios-resolver, src/mios-rs/mios-gate/src/keybinds.rs (IDENTITY_SOURCES mirrors IdentitySource; FF_MAX_EFFECTS mirrors the clone_ff_effects_max bound)
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -151,6 +151,10 @@ pub struct ControllerConfig {
     /// input teleport is on.
     #[serde(default)]
     pub teleport: TeleportConfig,
+    /// The most force-feedback effects a virtual pad clone offers a game; the physical pad's own effect slots
+    /// (EVIOCGEFFECTS) cap it and 0 turns rumble passthrough off (the clone then has no EV_FF at all).
+    #[serde(default = "clone_ff_effects_max")]
+    pub clone_ff_effects_max: u32,
     /// Controllers assigned to explicit local or remote terminal panes.
     #[serde(default)]
     pub sessions: Vec<SessionRoute>,
@@ -412,6 +416,11 @@ impl TeleportConfig {
         }
         Ok(())
     }
+}
+/// The kernel's FF_MAX_EFFECTS: no force-feedback device holds more effects (input_ff_create clamps to it).
+pub const FF_MAX_EFFECTS: u32 = 96;
+fn clone_ff_effects_max() -> u32 {
+    16
 }
 /// [keybindings.global.controller.console] (I3, C-18). The console bridge wraps a VT tmux client in a pty and turns
 /// pointer events into mouse reports (SGR 1006, or the legacy encoding) only while the client has mouse mode on.
@@ -986,6 +995,11 @@ impl GlobalConfig {
         c.console.validate()?;
         c.agent_pad.validate()?;
         c.teleport.validate()?;
+        if c.clone_ff_effects_max > FF_MAX_EFFECTS {
+            return Err(format!(
+                "controller.clone_ff_effects_max: 0..={FF_MAX_EFFECTS} effects (the kernel's FF_MAX_EFFECTS; 0 turns rumble passthrough off)"
+            ));
+        }
         for (name, q) in &c.quirks {
             q.codes()
                 .map_err(|e| format!("controller.quirks.{name}: {e}"))?;
@@ -2240,6 +2254,36 @@ BTN_TR2 = [250, 90]
         .err()
         .unwrap_or_else(|| panic!("an unknown teleport key was accepted"));
         assert!(e.contains("unknown field"), "{e}");
+    }
+    /// [keybindings.global.controller].clone_ff_effects_max: rumble passthrough ships on with 16 effects, a tier may
+    /// turn it off with 0, and more than the kernel's FF_MAX_EFFECTS (96) refuses the policy.
+    #[test]
+    fn clone_ff_effects_max_ships_at_16_and_is_bounded_by_the_kernel() {
+        let vendor = serde_json::to_value(vendor_with(|_| {}).unwrap().0.controller).unwrap();
+        assert_eq!(vendor["clone_ff_effects_max"], serde_json::json!(16));
+        let set = |n: i64| {
+            move |v: &mut toml::Value| {
+                controller(v).insert("clone_ff_effects_max".into(), n.into());
+            }
+        };
+        for ok in [0, 1, 96] {
+            assert!(vendor_with(set(ok)).is_ok(), "{ok}");
+        }
+        let e = vendor_with(set(97))
+            .err()
+            .unwrap_or_else(|| panic!("97 effects accepted"));
+        assert!(e.contains("clone_ff_effects_max"), "{e}");
+        assert!(vendor_with(set(-1)).is_err());
+    }
+    /// The mios-gate keybinds audit bounds clone_ff_effects_max by the same FF_MAX_EFFECTS the daemon does.
+    #[test]
+    fn the_gate_bounds_clone_ff_effects_max_like_the_daemon() {
+        let gate = include_str!("../../../../src/mios-rs/mios-gate/src/keybinds.rs");
+        assert!(
+            gate.lines()
+                .any(|l| l == format!("const FF_MAX_EFFECTS: i64 = {FF_MAX_EFFECTS};")),
+            "mios-gate keybinds.rs must declare const FF_MAX_EFFECTS: i64 = {FF_MAX_EFFECTS};"
+        );
     }
     /// The mios-gate keybinds audit refuses exactly the identity sources the daemon refuses: its IDENTITY_SOURCES list
     /// is the daemon's IdentitySource names, in order.
