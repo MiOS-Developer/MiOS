@@ -91,6 +91,32 @@ class Roles(unittest.TestCase):
         self.assertEqual((joiner.kind, joiner.etcd, joiner.server), ("server", True, "mios-b550"))
         self.assertEqual(K3S.compute_role(self.NAMES[:4], "mios-d").kind, "agent")
 
+    def test_explicit_agents_never_vote_and_keep_the_others_order(self):
+        machines = ["mios-x570-wsl", "mios-b550", "mios-x870e"]
+        agents = ["mios-x570-wsl"]
+        self.assertEqual(K3S.voters(machines, agents), ["mios-b550", "mios-x870e"])
+        worker = K3S.compute_role(machines, "mios-x570-wsl", agents=agents)
+        self.assertEqual((worker.kind, worker.voter, worker.etcd, worker.server), ("agent", False, True, "mios-b550"))
+        first = K3S.compute_role(machines, "mios-b550", agents=agents)
+        self.assertEqual((first.kind, first.voter, first.etcd, first.cluster_init), ("server", True, True, True))
+        second = K3S.compute_role(machines, "mios-x870e", agents=agents)
+        self.assertEqual((second.kind, second.voter, second.server), ("server", True, "mios-b550"))
+        # No agents list: unchanged behaviour (three voters).
+        self.assertEqual(K3S.voters(machines), machines)
+        self.assertEqual(K3S.compute_role(machines, "mios-x570-wsl").kind, "server")
+
+    def test_agents_that_leave_fewer_than_two_voters_are_refused(self):
+        with self.assertRaises(K3S.Refused):
+            K3S.voters(self.NAMES[:3], self.NAMES[:2])
+        with self.assertRaises(K3S.Refused):
+            K3S.voters(self.NAMES[:1], self.NAMES[:1])
+
+    def test_agents_must_be_listed_machines(self):
+        data = {"k3s": {"machines": self.NAMES[:3], "agents": ["mios-nowhere"]}}
+        with self.assertRaises(K3S.Refused):
+            K3S.agents_of(data)
+        self.assertEqual(K3S.agents_of({"k3s": {"machines": self.NAMES[:3], "agents": ["mios-b550"]}}), ["mios-b550"])
+
     def test_a_machine_missing_from_a_nonempty_list_is_refused(self):
         with self.assertRaises(K3S.Refused):
             K3S.compute_role(self.NAMES[:2], "mios-x870e")

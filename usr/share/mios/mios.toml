@@ -3682,6 +3682,7 @@ allow_libvirt_bridge   = true   # for VM networking
 [k3s]
 node_ip       = ""
 machines      = []
+agents        = []             # host only: machines of `machines` that never vote, e.g. one whose disk fails fsync_p99_ms under load. With 3+ machines this may leave two voters (owner's choice, never a default)
 volume        = ""
 flannel_iface = ""             # "": the interface that holds this machine's tailnet IPv4 (tailscale0, or on a WSL guest the mirrored adapter of the Windows host's Tailscale): VXLAN between nodes runs over the tailnet
 fsync_p99_ms  = 10             # a voter's p99 synchronous write must stay under this (etcd hardware guide)
