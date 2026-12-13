@@ -295,8 +295,10 @@ pub fn host_tmux_config_with_font(config: &Value, font_verified: bool) -> Result
     engine.sysmon = false;
     let mode = text(config, "/terminal/windows/glyph_mode")?;
     match mode.as_str() {
-        "ascii" => engine.style = "minimal".into(),
-        "auto" if !font_verified => engine.style = "minimal".into(),
+        "ascii" | "auto" if mode == "ascii" || !font_verified => {
+            engine.style = "minimal".into();
+            engine.glyph_mode = "ascii".into();
+        }
         "auto" | "nerd" => (),
         _ => return Err("Invalid SSOT terminal.windows.glyph_mode".into()),
     }

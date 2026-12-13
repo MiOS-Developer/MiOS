@@ -343,7 +343,18 @@ fn menu_page_argv(
     if height > rows {
         return Ok(None);
     }
-    let label_columns = usize::from(menu_columns.saturating_sub(6));
+    let available = usize::from(menu_columns.saturating_sub(6));
+    let full_controls = mios_resolver::popup::header_control_columns(merged);
+    // On tiny consoles retain a reachable menu; controls remain on workspace keys.
+    let controls = if available >= full_controls + 3 {
+        full_controls
+    } else {
+        0
+    };
+    let label_columns = available.saturating_sub(controls);
+    if label_columns < 3 {
+        return Ok(None);
+    }
     if title.chars().count() > label_columns {
         title = format!(
             "{}...",
@@ -357,7 +368,7 @@ fn menu_page_argv(
         title = format!(
             "{:^width$}",
             title,
-            width = usize::from(menu_columns.saturating_sub(4))
+            width = usize::from(menu_columns.saturating_sub(4)).saturating_sub(controls)
         );
     }
     for item in &mut items {
@@ -377,7 +388,11 @@ fn menu_page_argv(
     let mut argv: Vec<String> = vec![
         "display-menu".into(),
         "-T".into(),
-        title,
+        if controls > 0 {
+            surface_title(merged, &title)
+        } else {
+            title
+        },
         "-C".into(),
         "0".into(),
         "-x".into(),
@@ -660,6 +675,20 @@ fn native_float_geometry(
     )))
 }
 
+/// Formats resolve on the opening client; no glyph tier is captured at generation time.
+fn surface_title(merged: &Value, title: &str) -> String {
+    if merged
+        .get("theme")
+        .and_then(|t| t.get("tmux"))
+        .and_then(|t| t.get("header"))
+        .is_some()
+    {
+        format!("#{{E:@mios-header-controls}} #[align=centre]{title}")
+    } else {
+        title.to_string()
+    }
+}
+
 fn open_popup(
     merged: &Value,
     client: &str,
@@ -693,7 +722,7 @@ fn open_popup(
         "-y".into(),
         "C".into(),
         "-T".into(),
-        string(f, "shell_title")?,
+        surface_title(merged, &string(f, "shell_title")?),
         "-d".into(),
         cwd.into(),
     ];
@@ -1093,7 +1122,7 @@ fn app(merged: &Value, a: &Args) -> Result<String, String> {
                 "-y".into(),
                 "C".into(),
                 "-T".into(),
-                format!(" {} ", t.label),
+                surface_title(merged, &format!(" {} ", t.label)),
                 "-d".into(),
                 cwd,
             ]);
@@ -1519,6 +1548,12 @@ mod tests {
             .iter()
             .all(|row| row[0].chars().count() + 6 <= usize::from(width)));
         let title = menu.iter().position(|arg| arg == "-T").unwrap() + 1;
-        assert!(menu[title].chars().count() <= usize::from(width));
+        let text = menu[title]
+            .strip_prefix("#{E:@mios-header-controls} #[align=centre]")
+            .unwrap();
+        assert!(
+            text.chars().count() + mios_resolver::popup::header_control_columns(&data)
+                <= usize::from(width)
+        );
     }
 }

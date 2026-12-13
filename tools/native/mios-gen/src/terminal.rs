@@ -625,7 +625,7 @@ pub mod tmux_theme {
                 "mios-unit-gen not found (set MIOS_UNIT_GEN or build it)".to_string()
             })?;
             let src = dir.join(".keybindings.in.json");
-            // Forward only the console palette and popup switch. Dimensions resolve
+            // Forward only the console/header palette and popup switch. Dimensions resolve
             // at launch time; unrelated layered values never enter this temporary file.
             let console = merged
                 .get("theme")
@@ -642,7 +642,15 @@ pub mod tmux_theme {
             } else {
                 0
             };
-            let payload = serde_json::json!({ "keybindings": kb, "theme": { "tmux": { "console": console } }, "terminal":{"popups":{"enabled":popups,"_menu_columns":columns}} });
+            let mut payload = serde_json::json!({ "keybindings": kb, "theme": { "tmux": { "console": console } }, "terminal":{"popups":{"enabled":popups,"_menu_columns":columns}} });
+            if let Some(header) = merged
+                .get("theme")
+                .and_then(|t| t.get("tmux"))
+                .and_then(|t| t.get("header"))
+            {
+                payload["theme"]["tmux"]["header"] =
+                    serde_json::to_value(header).map_err(|e| e.to_string())?;
+            }
             fs::write(&src, payload.to_string()).map_err(|e| format!("{}: {e}", src.display()))?;
             let out = Command::new(&unit_gen)
                 .args(["keybindings", "--from-json"])
@@ -722,12 +730,184 @@ pub mod tmux_theme {
             Ok(())
         }
 
+        /// Only local sockets owned by this caller are eligible. No relay or remote host is contacted.
+        #[cfg(unix)]
+        pub fn reload_runtime(root: &Path, dir: &Path) -> Result<(), String> {
+            use std::collections::BTreeSet;
+            use std::os::unix::fs::{FileTypeExt, MetadataExt};
+            let uid = rustix::process::geteuid().as_raw();
+            let mut sockets = BTreeSet::new();
+            let merged = load_layered(root)?;
+            let human = merged
+                .get("keybindings")
+                .and_then(|v| v.get("socket_name"))
+                .and_then(toml::Value::as_str)
+                .ok_or("missing human tmux socket name")?;
+            let mut roots = vec![
+                PathBuf::from("/run/mios-tmux"),
+                PathBuf::from(format!("/run/user/{uid}")),
+                PathBuf::from(format!("/tmp/mios-tmux-{uid}")),
+                PathBuf::from(format!("/tmp/tmux-{uid}")),
+            ];
+            for key in [
+                "MIOS_TMUX_RUNTIME_DIR",
+                "XDG_RUNTIME_DIR",
+                "RUNTIME_DIRECTORY",
+            ] {
+                if let Some(value) = env_nonempty(key) {
+                    let path = PathBuf::from(value.split(':').next().unwrap_or(""));
+                    if path.is_absolute() {
+                        roots.push(path);
+                    }
+                }
+            }
+            for root in roots {
+                sockets.extend(mios_service_core::socket::socket_candidates(
+                    &root, human, 0,
+                ));
+            }
+            let mut bases = vec![PathBuf::from("/tmp")];
+            if let Some(base) = env_nonempty("TMUX_TMPDIR")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+            {
+                bases.push(base);
+            }
+            for base in bases {
+                let base = base.join(format!("tmux-{uid}"));
+                let Ok(meta) = fs::symlink_metadata(&base) else {
+                    continue;
+                };
+                if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o022 != 0 {
+                    continue;
+                }
+                let Ok(entries) = fs::read_dir(base) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    if entry.file_name().to_string_lossy().starts_with("mios") {
+                        sockets.insert(entry.path());
+                    }
+                }
+            }
+            if let Some(socket) =
+                env_nonempty("TMUX").and_then(|s| s.split(',').next().map(PathBuf::from))
+            {
+                if socket.is_absolute() {
+                    sockets.insert(socket);
+                }
+            }
+            sockets.retain(|p| {
+                fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_socket() && m.uid() == uid)
+            });
+            reload_sockets(&dir.join("tmux.conf"), sockets.iter().map(PathBuf::as_path))
+        }
+
+        #[cfg(not(unix))]
+        pub fn reload_runtime(_root: &Path, _dir: &Path) -> Result<(), String> {
+            Err("tmux live reload requires a Unix host".into())
+        }
+
+        #[cfg(unix)]
+        fn reload_sockets<'a>(
+            config: &Path,
+            sockets: impl Iterator<Item = &'a Path>,
+        ) -> Result<(), String> {
+            use std::process::Stdio;
+            use std::time::{Duration, Instant};
+            let mut failures = 0;
+            for socket in sockets {
+                let mut child = Command::new("tmux")
+                    .arg("-S")
+                    .arg(socket)
+                    .arg("source-file")
+                    .arg(config)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .map_err(|_| "cannot execute tmux for live reload".to_string())?;
+                let deadline = Instant::now() + Duration::from_secs(2);
+                loop {
+                    match child.try_wait() {
+                        Ok(Some(status)) => {
+                            failures += usize::from(!status.success());
+                            break;
+                        }
+                        Ok(None) if Instant::now() < deadline => {
+                            std::thread::sleep(Duration::from_millis(10))
+                        }
+                        _ => {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            failures += 1;
+                            break;
+                        }
+                    }
+                }
+            }
+            if failures == 0 {
+                Ok(())
+            } else {
+                Err(format!("tmux live reload failed for {failures} local server(s); sessions were preserved"))
+            }
+        }
+
         #[cfg(test)]
         mod tests {
             use super::*;
 
             fn parse(s: &str) -> toml::Value {
                 s.parse().unwrap()
+            }
+
+            #[test]
+            #[cfg(unix)]
+            #[ignore = "requires tmux; run explicitly on the native build host"]
+            fn runtime_reload_preserves_panes_and_reports_failure() {
+                let dir = tempfile::tempdir().unwrap();
+                let socket = dir.path().join("mios-test");
+                struct Server(PathBuf);
+                impl Drop for Server {
+                    fn drop(&mut self) {
+                        let _ = Command::new("tmux")
+                            .arg("-S")
+                            .arg(&self.0)
+                            .arg("kill-server")
+                            .output();
+                    }
+                }
+                let _server = Server(socket.clone());
+                let tmux = |args: &[&str]| {
+                    let out = Command::new("tmux")
+                        .arg("-S")
+                        .arg(&socket)
+                        .args(args)
+                        .output()
+                        .unwrap();
+                    assert!(out.status.success());
+                    String::from_utf8(out.stdout).unwrap()
+                };
+                tmux(&["-f", "/dev/null", "new-session", "-d", "-s", "mios-test"]);
+                let before = tmux(&["list-panes", "-F", "#{pane_id}:#{pane_pid}"]);
+                let config = dir.path().join("tmux.conf");
+                fs::write(&config, "set -g @mios-reload-test projected\n").unwrap();
+                reload_sockets(&config, std::iter::once(socket.as_path())).unwrap();
+                reload_sockets(&config, std::iter::once(socket.as_path())).unwrap();
+                assert_eq!(
+                    tmux(&["show-option", "-gv", "@mios-reload-test"]).trim(),
+                    "projected"
+                );
+                assert_eq!(
+                    tmux(&["list-panes", "-F", "#{pane_id}:#{pane_pid}"]),
+                    before
+                );
+                fs::write(&config, "invalid-mios-test-command\n").unwrap();
+                assert!(reload_sockets(&config, std::iter::once(socket.as_path())).is_err());
+                assert_eq!(
+                    tmux(&["list-panes", "-F", "#{pane_id}:#{pane_pid}"]),
+                    before
+                );
             }
 
             #[test]

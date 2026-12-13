@@ -3,6 +3,38 @@
 
 use toml::Value;
 
+/// Reserve the widest configured control tier plus its separator in popup titles.
+/// Format escapes have no cell width; ASCII is the conservative narrow-client tier.
+pub fn header_control_columns(root: &Value) -> usize {
+    let Some(h) = root
+        .get("theme")
+        .and_then(|t| t.get("tmux"))
+        .and_then(|t| t.get("header"))
+    else {
+        return 0;
+    };
+    let Some(controls) = h.get("controls").and_then(Value::as_array) else {
+        return 0;
+    };
+    ["control_glyphs", "ascii_fallback"]
+        .iter()
+        .map(|tier| {
+            controls
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|key| {
+                    h.get(*tier)
+                        .and_then(|t| t.get(key))
+                        .and_then(Value::as_str)
+                        .map_or(0, |s| s.chars().count())
+                })
+                .sum::<usize>()
+                + controls.len()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SurfaceKind {
     Window,
