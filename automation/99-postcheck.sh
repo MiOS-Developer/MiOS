@@ -46,8 +46,10 @@ PY
     mios_ok "Kargs.d: $(compgen -G "$dir/*.toml" | wc -l) files valid"
 }
 
-# Gate: /etc/shadow under root $1 has expired password (lastchg = 0) for the default user.
-# tests/test-postcheck-kargs.sh sources this. Ruling Q5 (task_3537).
+# Gate: /etc/shadow under root $1 carries NO password for the owner ([identity].username): the
+# login is locked ("!*") and mios-owner-password fills it from the login database on the first
+# join (#242, Kabu 12 December: images bake no credentials). This replaces ruling Q5's expired
+# baked hash. tests/test-postcheck-kargs.sh sources this.
 mios_postcheck_expired_password() {
     local root="${1:-}"
     local shadow="${root}/etc/shadow"
@@ -69,12 +71,12 @@ except Exception:
     local line
     line=$(grep -E "^${default_user}:" "$shadow" 2>/dev/null || true)
     if [[ -n "$line" ]]; then
-        local lastchg
-        lastchg=$(echo "$line" | cut -d: -f3)
-        if [[ "$lastchg" != "0" ]]; then
-            die "User '${default_user}' in $shadow has non-expired password (lastchg='${lastchg}', expected 0 per ruling Q5)"
+        local field
+        field=$(echo "$line" | cut -d: -f2)
+        if [[ ! "$field" =~ ^[!*]+$ ]]; then
+            die "User '${default_user}' in $shadow has a baked password (field is not locked '!*'); images bake no credentials (mios-owner-password sets it at runtime)"
         fi
-        mios_ok "User '${default_user}' in $shadow has expired password (lastchg=0 per ruling Q5)"
+        mios_ok "User '${default_user}' in $shadow is locked ('${field}'); mios-owner-password sets it at runtime"
     fi
 }
 # Gate: every boot-reachable unit under root $1 (enabled links, timer/socket/path
@@ -93,7 +95,7 @@ mios_postcheck_unit_execs() {
 
 mios_step "'MiOS' build-time validation"
 
-mios_log "Validate default user password is expired (ruling Q5)"
+mios_log "Validate the owner's login bakes no password (locked until mios-owner-password)"
 mios_postcheck_expired_password ""
 
 if command -v systemd-sysusers >/dev/null 2>&1; then

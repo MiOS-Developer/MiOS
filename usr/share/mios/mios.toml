@@ -380,6 +380,8 @@ comment = "# AI-hint: Open WebUI's address for people and programs ([ports].open
 Description = "'MiOS' sign-in to Open WebUI"
 Documentation = "file:///usr/libexec/mios/mios-owui-signin"
 After = "network.target mios-secret-init.service"
+comment_degrade_open = '# Degrade open: a profile without python3 (core) skips mios-owui-signin.service, not 203/EXEC.'
+ConditionFileIsExecutable = '/usr/lib/mios/agents/.venv/bin/python3'
 
 [units."mios-owui-signin.service".Service]
 comment1 = "# People's requests and sign-ins pass through this process, so no other service's uid may read its memory.\n# The header's secret name arrives as a credential; nothing else here can read /etc/mios/secrets."
@@ -5938,6 +5940,20 @@ spiral_share = 0.6180339887498949    # each worker cell's share of the remaining
 spiral_start = "down"                # where the remainder goes after the monitor: right|down|left|up (down = monitor on top)
 spiral_turn = "clockwise"            # clockwise | counterclockwise
 spiral_depth = 4                     # worker cells shown in the spiral (1-8, capped by worker_panes and fit)
+
+# Head (top-left chat pane) = the workspace ORCHESTRATOR, for every harness.
+# The operator talks only to the head; it spawns, briefs and relays to the
+# worker panes on the right (tmux-mcp slots) and to relay agents on other nodes
+# (MiOS-MCP agent relay). Any catalogued CLI, or the local MIOS_AI_ENDPOINT via
+# a catalogued CLI, can be head: the chooser / head_agent launch sets
+# MIOS_AGENT_ROLE=head and `mios agent NAME` hands the brief below to the CLI.
+[mcp.tmux.workspace.head]
+role = "orchestrator"
+prompt_file = "/usr/share/mios/ai/head-orchestrator.md"
+relay_id_prefix = "head-"            # registers as head-<short hostname>
+# argv appended to an interactive launch to seed the brief ({prompt} = file
+# text). A CLI without an entry still gets MIOS_HEAD_BRIEF_FILE in its env.
+prompt_args = { codex = ["{prompt}"], claude = ["{prompt}"], gemini = ["-i", "{prompt}"], opencode = ["--prompt", "{prompt}"], copilot = ["-i", "{prompt}"] }
 
 [mcp.tmux.assets.x86_64]
 path = "usr/share/mios/vendored/tmux-mcp/tmux-mcp_linux_amd64.tar.gz"
@@ -15050,6 +15066,11 @@ pinned_refs  = []   # lowercase download-URL substrings deliberately pinned to a
 # Path globs mios-version-lint never reads. .devloop/handoff holds frozen trial records (the exact
 # image a host trial ran); they ship nowhere and are evidence, like the *.md/*.json records beside them.
 exempt_globs = [".devloop/handoff/*"]
+# Read-only registry mirrors the post-image-digests stage asks, only when the registry itself
+# refuses a digest read for rate (Docker Hub's anonymous toomanyrequests from a shared build
+# egress such as a cloud container). Manifest digests are content-addressed, so the mirror's
+# answer is the same image; the version manifest notes "via <mirror>". Any other error fails.
+digest_mirrors = { "docker.io" = "mirror.gcr.io" }
 
 [build.bake_refs]
 quickshell = "latest"
@@ -15485,6 +15506,7 @@ auth_probe_paths = [
   "/mios.html", "/portal/terminal/0", "/portal/search",
   "/portal/proxy/0", "/portal/proxy/0/0", "/portal/session",
   "/portal/home.json", "/portal/home.js", "/portal/home/desktops", "/portal/home/stats", "/portal/classic", "/portal/device", "/portal/devices",
+  "/portal/desktop",
   "ws:/v1/events/ws", "ws:/portal/term/0", "ws:/portal/proxy/0/0",
 ]
 
@@ -17625,6 +17647,11 @@ taskbar_chat          = 0   # TaskbarMn: 0 = Chat/Teams button off (operator def
 task_view_button      = 1   # ShowTaskViewButton: 1 = Task View button on (operator default Q2)
 touch_keyboard_button = 1   # TipbandDesiredVisibility: 1 = touch keyboard + emoji entry on taskbar (Q2; no EnableExpressiveInputShellHotkey)
 taskbar_end_task      = 1   # TaskbarEndTask: 1 = "End task" in the taskbar context menu (spec s.6)
+# Default console host (HKCU\Console\%%Startup Delegation*): the classic console host, {B23D10C0-...}. With Windows
+# Terminal as the default, every -WindowStyle Hidden task and Run entry opened a maximized terminal window over the
+# Portal home (measured on the X570, 2026-12-13).
+default_console       = "{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}"   # DelegationConsole
+default_terminal      = "{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}"   # DelegationTerminal
 desktop_icons_hidden  = 1   # HideIcons: 1 = no desktop icons at all (spec s.2)
 recycle_bin_hidden    = 1   # HideDesktopIcons\NewStartPanel {645FF040-...}: 1 = Recycle Bin icon hidden (spec s.2)
 edge_desktop_shortcut = 0   # EdgeUpdate CreateDesktopShortcutDefault: 0 = no Edge desktop shortcut (spec s.2)
@@ -17677,7 +17704,8 @@ device_form       = 46      # DeviceForm value (0x2E, handheld gaming form) used
 # ([windows.xbox.portal_home]; render_spec derives "<name>_<publisher id>!<app_id>" from that table and refuses any other
 # value naming its family). The Xbox app stays integrated (source.apps) and reachable inside Xbox mode.
 home_app          = "MiOS.PortalHome_7z5ea2byeaa8p!App"   # Gaming-Configuration GamingHomeApp AUMID ("" = no gaming home)
-start_on_startup  = true    # Gaming-Configuration StartupToGamingHome: boot into the gaming home
+start_on_startup  = false   # Gaming-Configuration StartupToGamingHome: boot into the gaming home (false while
+                              # [windows.xbox.portal_home].portal_shell makes the Portal the Windows shell instead)
 game_mode         = 1       # GameBar AutoGameModeEnabled: 1 = Game Mode on (Q4)
 game_bar          = 1       # GameBar UseNexusForGameBarEnabled: 1 = Game Bar on, controller opens it (Q4)
 background_capture = 0      # GameDVR HistoricalCaptureEnabled: 0 = background recording off (Q4)
@@ -17910,6 +17938,12 @@ palette_family         = "Microsoft.CommandPalette.Dev_8wekyb3d8bbwe"   # the Mi
 palette_stock_packages = ["Microsoft.CommandPalette"]   # package Names removed (never the MiOS palette's own family)
 palette_powertoys_module = "CmdPal"                   # PowerToys settings.json enabled.<module> set false
 palette_hotkey         = { win = true, ctrl = false, alt = false, shift = false, code = 32 }   # Win+Space (VK_SPACE)
+# Kabu 2026-12-13 ("Portal replaces the shell"): no Xbox full screen experience at all. The desktop user's own Winlogon
+# Shell runs home_dir\MiOS-PortalShell.ps1 (under conhost --headless): it starts the HKCU Run apps Explorer would have
+# started, keeps the kiosk Portal home running, and falls back to Explorer after three exits in a row inside 20 s. The
+# register script also removes a per-user Policies\System\Shell value (it overrides Winlogon\Shell; a leftover one
+# kept the X570 on Explorer) and writes StartupToGamingHome = 0. Needs [windows.xbox.xbox].start_on_startup = false.
+portal_shell           = true
 
 # The MiOS-Xbox release publisher: usr/share/mios/windows/build/MiOS-Xbox-Release-Signing.cer, a public, self-signed,
 # code-signing-only leaf (pinned by SHA-256 and thumbprint in answer.py; no private key ships). trust_root = true
@@ -18446,6 +18480,8 @@ base_answer_file  = "/var/lib/mios-build/artifacts/mios-xbox/media/autounattend.
 # hive: DEFAULT_USER (Users\Default\NTUSER.DAT offline, HKCU online) | SOFTWARE | SYSTEM (offline
 # ControlSet001). kv_field: the value is a "k=v;" list and only that field is owned.
 [windows.xbox.registry_map]
+"preferences.default_console"       = { hive = "DEFAULT_USER", key = "Console\\%%Startup", name = "DelegationConsole", type = "REG_SZ" }   # classic console host
+"preferences.default_terminal"      = { hive = "DEFAULT_USER", key = "Console\\%%Startup", name = "DelegationTerminal", type = "REG_SZ" }   # no terminal window for hidden tasks
 "preferences.taskbar_align"         = { hive = "DEFAULT_USER", key = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", name = "TaskbarAl", type = "REG_DWORD" }   # centered taskbar
 "preferences.search_box_mode"       = { hive = "DEFAULT_USER", key = "Software\\Microsoft\\Windows\\CurrentVersion\\Search", name = "SearchboxTaskbarMode", type = "REG_DWORD" }   # search hidden
 "preferences.taskbar_widgets"       = { hive = "DEFAULT_USER", key = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", name = "TaskbarDa", type = "REG_DWORD" }   # widgets button

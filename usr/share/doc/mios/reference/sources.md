@@ -559,8 +559,9 @@ The repo root **is** the system root (no `system_files/` directory).
   runs `automation/01-system-files-overlay.sh` pre-pipeline, then
   `CTX=/tmp/build /tmp/build/automation/build.sh` to iterate
   `automation/[0-9][0-9]-*.sh`.
-- Final two `RUN` instructions: `ostree container commit`, then
-  `bootc container lint` (LAW 4, MUST be the final instruction).
+- Final `RUN` instruction: `bootc container lint` (LAW 4, MUST be the final
+  instruction). The deprecated `ostree container commit` is gone: the chunkah-rechunked
+  base carries no `/sysroot/ostree/repo`, so it fails there.
 - OCI labels: `containers.bootc=1`, `ostree.bootable=1`, plus
   `org.opencontainers.image.{title,description,licenses,source,version}`.
 - `CMD ["/sbin/init"]`.

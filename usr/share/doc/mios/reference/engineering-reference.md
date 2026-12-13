@@ -281,8 +281,7 @@ RUN --mount=type=bind,from=ctx,...
     find /run ! -name secrets -delete
 RUN bootc completion bash > /etc/bash_completion.d/bootc
 RUN bash /ctx/tools/mios-sysext-pack.sh /usr/lib/extensions/source || true
-RUN ostree container commit
-RUN bootc container lint            # LAW 4 (FINAL RUN)
+RUN bootc container lint            # LAW 4 (FINAL RUN; no deprecated ostree container commit)
 ```
 
 ### Phase script table (`automation/[NN]-*.sh`)

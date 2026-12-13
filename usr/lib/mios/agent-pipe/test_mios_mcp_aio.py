@@ -845,6 +845,47 @@ class TestAgentProjection(unittest.TestCase):
         for name in ("claude", "claude-cloud"):
             self.assertEqual(rows[name]["env"]["DISABLE_AUTOUPDATER"], "1")
 
+    def test_head_orchestrator_brief_seeds_every_catalogued_head(self):
+        """[mcp.tmux.workspace.head]: any CLI can be head; prompt_args seed the brief."""
+        vendor = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())
+        head = vendor["mcp"]["tmux"]["workspace"]["head"]
+        catalog = {row["name"] for row in vendor["agent_cli"]["tools"]}
+        self.assertEqual(head["role"], "orchestrator")
+        self.assertLessEqual(set(head["prompt_args"]), catalog)
+        brief_path = ROOT / head["prompt_file"].lstrip("/")
+        brief = brief_path.read_text(encoding="utf-8").strip()
+        local = dict(head, prompt_file=str(brief_path))
+        for name in sorted(catalog):
+            args, env = relay._head_brief_args(name, local, [])
+            self.assertEqual(env["MIOS_AGENT_ROLE"], "head")
+            self.assertTrue(env["MIOS_HEAD_RELAY_ID"].startswith(head["relay_id_prefix"]))
+            self.assertEqual(env["MIOS_HEAD_BRIEF_FILE"], str(brief_path))
+            if name in head["prompt_args"]:
+                self.assertIn(brief, args)
+            else:
+                self.assertEqual(args, [])
+        # An explicit `mios agent NAME ARGS` is never rewritten.
+        self.assertEqual(relay._head_brief_args("codex", local, ["--help"])[0], [])
+
+    def test_head_orchestrator_brief_rejects_bad_config(self):
+        for bad in ({"prompt_file": "relative.md"},
+                    {"prompt_file": "/x.md", "relay_id_prefix": "Bad Prefix"}):
+            with self.assertRaises(ValueError):
+                relay._head_brief_args("codex", bad, [])
+        with self.assertRaises(ValueError):
+            relay._head_brief_args("codex", {"prompt_file": __file__, "prompt_args": {"codex": "{prompt}"}}, [])
+        # A missing brief file degrades to env only, never a crash.
+        args, env = relay._head_brief_args("codex", {"prompt_file": "/nonexistent/brief.md",
+                                                     "prompt_args": {"codex": ["{prompt}"]}}, [])
+        self.assertEqual(args, [])
+        self.assertEqual(env["MIOS_AGENT_ROLE"], "head")
+
+    def test_head_orchestrator_brief_is_vendor_neutral(self):
+        """Law 5: the shipped brief names no vendor agent products."""
+        text = (ROOT / "usr/share/mios/ai/head-orchestrator.md").read_text(encoding="utf-8").lower()
+        for vendor_name in ("claude", "codex", "gemini", "openai", "anthropic", "copilot", "antigravity"):
+            self.assertNotIn(vendor_name, text)
+
 
 class TestDesktopMcp(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
