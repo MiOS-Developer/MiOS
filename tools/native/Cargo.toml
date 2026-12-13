@@ -15,6 +15,7 @@ members = [
     "mios-fanctl",
     "mios-gen",
     "mios-hardcode-lint",
+    "mios-input-wire",
     "mios-inputd",
     "mios-install",
     "mios-launch",

@@ -25646,6 +25646,9 @@ binary = "mios-inputd"
 description = "Native global controller input policy and evdev/uinput bridge; observe-first migration of the existing input daemon"
 replaces = []
 scope = ["usr/libexec/mios/mios-gamepad-hypr3d", "usr/libexec/mios/ui/libei_input.py"]
+# mios-input-wire: the input-teleport wire format library (pad descriptor, full-state frame,
+# force feedback, lease control) that mios-inputd and the input relays link; never installed.
+crates = ["mios-input-wire"]
 
 [rust.categories.daemon_meta]
 binary = "miosd"
