@@ -5941,6 +5941,20 @@ spiral_start = "down"                # where the remainder goes after the monito
 spiral_turn = "clockwise"            # clockwise | counterclockwise
 spiral_depth = 4                     # worker cells shown in the spiral (1-8, capped by worker_panes and fit)
 
+# Head (top-left chat pane) = the workspace ORCHESTRATOR, for every harness.
+# The operator talks only to the head; it spawns, briefs and relays to the
+# worker panes on the right (tmux-mcp slots) and to relay agents on other nodes
+# (MiOS-MCP agent relay). Any catalogued CLI, or the local MIOS_AI_ENDPOINT via
+# a catalogued CLI, can be head: the chooser / head_agent launch sets
+# MIOS_AGENT_ROLE=head and `mios agent NAME` hands the brief below to the CLI.
+[mcp.tmux.workspace.head]
+role = "orchestrator"
+prompt_file = "/usr/share/mios/ai/head-orchestrator.md"
+relay_id_prefix = "head-"            # registers as head-<short hostname>
+# argv appended to an interactive launch to seed the brief ({prompt} = file
+# text). A CLI without an entry still gets MIOS_HEAD_BRIEF_FILE in its env.
+prompt_args = { codex = ["{prompt}"], claude = ["{prompt}"], gemini = ["-i", "{prompt}"], opencode = ["--prompt", "{prompt}"], copilot = ["-i", "{prompt}"] }
+
 [mcp.tmux.assets.x86_64]
 path = "usr/share/mios/vendored/tmux-mcp/tmux-mcp_linux_amd64.tar.gz"
 sha256 = "44e8f5749e98230b87585b60131d2116ae00d8e8ceb57348a84b6c8dfd93cd20"

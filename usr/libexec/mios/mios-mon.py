@@ -1344,8 +1344,6 @@ if TEXTUAL_AVAILABLE:
                      "tab-build": "Build", "tab-flash": "Flash"}.get(view, "Monitor")
             self.query_one("#monitor-title", Static).update(f"MiOS Monitor · {title}")
             if self.collectors_enabled and view in {"tab-global", "tab-build", "tab-flash", "tab-agents"}:
-                if view == "tab-global" and self.ui_mode and (self.size.width < 78 or self.size.height < 26):
-                    return
                 self.start_collectors(view)
 
         def compose(self) -> ComposeResult:
@@ -1741,8 +1739,13 @@ if TEXTUAL_AVAILABLE:
                 return
             if target == "tab-agents":
                 self._ensure_agent_events_collector()
+                # The workspace's slim monitor strip opens on this view: keep its
+                # telemetry/identity boxes live instead of drawing them once.
+                self._ensure_telemetry_collector()
             elif target == "tab-global":
                 if self.ui_mode and (self.size.width < 78 or self.size.height < 26):
+                    # A small embedded pane still gets the cheap local telemetry.
+                    self._ensure_telemetry_collector()
                     return
                 self._ensure_logs_collector()
                 self._ensure_telemetry_collector()
@@ -2066,7 +2069,7 @@ if TEXTUAL_AVAILABLE:
             return sample
 
         def update_telemetry(self):
-            if self._collection_paused or self._current_active_tab() not in {"tab-global", "tab-build", "tab-flash"}:
+            if self._collection_paused or self._current_active_tab() not in {"tab-global", "tab-build", "tab-flash", "tab-agents"}:
                 return False
             return self._start_snapshot("telemetry", self.collect_telemetry, self.apply_telemetry)
 
@@ -2628,10 +2631,14 @@ def main():
                                     ansi_color=TRANSPARENT_TERMINAL)
         if not selected:
             break
+        # The client chooser picks the workspace HEAD: [mcp.tmux.workspace.head]
+        # turns whichever CLI was chosen into the orchestrator of the agents tile.
         if IS_WINDOWS:
-            subprocess.run(["wsl.exe", "-d", "podman-MiOS-DEV", "-u", "mios", "--", "/usr/bin/mios", "agent", selected], check=False)
+            subprocess.run(["wsl.exe", "-d", "podman-MiOS-DEV", "-u", "mios", "--", "/usr/bin/env",
+                            "MIOS_AGENT_ROLE=head", "/usr/bin/mios", "agent", selected], check=False)
         else:
-            subprocess.run(["/usr/bin/mios", "agent", selected], check=False)
+            subprocess.run(["/usr/bin/mios", "agent", selected], check=False,
+                           env={**os.environ, "MIOS_AGENT_ROLE": "head"})
 
 if __name__ == '__main__':
     sys.exit(main())

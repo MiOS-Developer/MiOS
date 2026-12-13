@@ -4249,8 +4249,10 @@ fn workspace_menu(request: &Value) -> Result<Value, Box<dyn std::error::Error>> 
         status.clear();
         let name = string(agent, "name")?;
         // Reopen /dev/tty for the CLI; JSON configuration stdin is already consumed.
+        // The chooser picks the workspace head ([mcp.tmux.workspace.head]).
         let status = Command::new("/usr/bin/mios")
             .args(["agent", name])
+            .env("MIOS_AGENT_ROLE", "head")
             .stdin(Stdio::from(
                 OpenOptions::new().read(true).write(true).open("/dev/tty")?,
             ))

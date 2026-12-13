@@ -1060,6 +1060,7 @@
       ],
       "public_symbols": [
         "ContextOverflow",
+        "NoFirstWord",
         "configure_tools_council",
         "machine"
       ]
