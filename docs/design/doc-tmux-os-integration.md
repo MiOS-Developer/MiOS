@@ -94,6 +94,68 @@ lane processes are moved and re-adopted, preserving their pane IDs and PIDs.
 The prefix comes from `[keybindings]` (default `Ctrl+B`); workspace focus,
 paging and scrolling bindings are projected from the SSOT.
 
+#### Navigation and retained geometry
+
+With `[keybindings].mouse` enabled, the generated wheel binding pages the
+agents grid only when the pane under the pointer is an **inactive managed
+worker** with a workspace relay callback. A focused agent retains terminal
+history/application scrolling: wheel-up forwards mouse input in alternate
+screen, copy mode or an application mouse mode; otherwise it enters copy
+mode. Wheel-down follows native mouse handling. Ordinary panes retain those
+same native fallbacks. The SSOT prefix Page Up/Page Down bindings page the
+managed grid and retain copy scrolling outside it.
+
+A border drag at an unchanged viewport records the left column, chat and
+monitor shares in `@mios-workspace-column_share`,
+`@mios-workspace-chat_share` and `@mios-workspace-monitor_share`. The layout
+engine reapplies those window options over `[mcp.tmux.workspace.layout]`
+defaults. They survive layout refreshes within that tmux window; they do not
+persist across server restarts or rewrite the TOML. Monitor drags also retain
+`@mios-workspace-monitor-rows` and update `@mios-workspace-monitor-full`.
+Clicking the monitor border or the SSOT monitor-toggle binding (default
+prefix `M` on Linux) switches full/slim monitor views. The relay exposes the
+same operation as `--workspace-monitor toggle|full|slim` in a managed pane.
+
+#### Fixed lane launch and supervised lifecycle
+
+`mios-agent-relay --workspace-lane NN` resolves the CLI, lane worktree and
+fixed relay identity from `[mcp.tmux.workspace.supervisor]`: `lane_cli`,
+`lane_root`, `lane_directory` and `lane_agents`. A missing identity mapping,
+unavailable worktree, unmanaged window or occupied slot budget refuses the
+launch. The launcher does not invent a replacement lane identity.
+`--workspace-launch CLIENT` uses the selected `[agent_cli]` catalog entry;
+both routes require its `auth_check`, `login`, `start` and `resume` commands.
+
+The supervisor bounds `auth_check` by `auth_timeout_s` and suppresses its
+output. A failed check leaves the slot waiting for sign-in. Only an operator
+typing `login` in that slot requests the configured interactive flow; the
+operator completes authorization. Separately, the `mios agent` dispatcher
+checks the configured inference route before launching a local-runtime
+client and refuses an unavailable selected model. A sign-in check alone does
+not verify that route or the child's projected MCP connection. Diagnose
+identity and MCP availability in the exact failing launch context, recording
+the first sanitized error before changing configuration. Never copy another
+worker's credentials or relay lease; a participating child needs its own
+relay identity and capability.
+
+The child receives `MIOS_WORKSPACE_CONTROL_DIR`, a private per-identity
+control directory. Its `DONE` file stops the active turn and leaves the
+supervisor alive in the done state; `PAUSE` likewise stops the child while
+retaining the parent. `RESUME` clears DONE/PAUSE and resets the retry count.
+An operator `STOP` file ends the supervisor and its child process group.
+These control files are distinct from a lane's Markdown status receipt.
+Successful turns resume the saved session after `idle_backoff_s`; failures
+use `backoff_s` until `max_restarts`, then wait for explicit resume.
+
+The supervisor consumes only its own node's relay inbox. Ordinary peer
+messages enter the next turn as context, never as new operator permission;
+delivery acknowledgements do not certify task completion. The supervisor's
+mailbox capability belongs to that supervisor and is not a child's lease.
+Cross-mesh relay and automatic registration recovery are not implied by this
+lifecycle. The implementation is in
+`tools/native/mios-agent-relay/src/workspace_hook.rs`; mouse projection is in
+`tools/native/mios-unit-gen/src/tmux_desktop.rs`.
+
 #### Agent HUD
 
 `[theme.tmux.presets.agent]` selects an operational status row for `lane-*`
